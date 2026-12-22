@@ -5,17 +5,18 @@ use serde::Deserialize;
 use tokio::sync::{mpsc, oneshot};
 use tokio_tungstenite::tungstenite::Message;
 
-use crate::connection_error::frame_hub_restarting;
 use crate::error::{CliError, Result};
-use crate::http::{self, CLIENT_COMPATIBILITY_PROTOCOL_VERSION, ClientComponent};
+use crate::http::{CLIENT_COMPATIBILITY_PROTOCOL_VERSION, ClientComponent};
 use crate::protocol::{AuthUser, ChannelMessage};
+use crate::websocket::{
+    self, ConnectionOptions, DEFAULT_CONNECT_TIMEOUT as CONNECT_TIMEOUT,
+    DEFAULT_HANDSHAKE_TIMEOUT as INITIAL_HANDSHAKE_TIMEOUT,
+    DEFAULT_READY_TIMEOUT as INITIAL_READY_TIMEOUT, DEFAULT_RECONNECT_BASE as RECONNECT_BASE,
+    DEFAULT_RECONNECT_MAX as RECONNECT_MAX, ReconnectEvents, await_initial_ready,
+    domain_connection_url, frame_hub_restarting, upgrade_required_close_reason,
+};
 
-const CONNECT_TIMEOUT: Duration = Duration::from_secs(15);
-const INITIAL_HANDSHAKE_TIMEOUT: Duration = Duration::from_secs(15);
-const INITIAL_READY_TIMEOUT: Duration = Duration::from_secs(60);
 const HEARTBEAT_INTERVAL: Duration = Duration::from_secs(60);
-const RECONNECT_BASE: Duration = Duration::from_secs(1);
-const RECONNECT_MAX: Duration = Duration::from_secs(30);
 /// The Hub's failure code for a Human token it does not accept.
 const HUMAN_AUTH_INVALID: &str = "human_auth_invalid";
 
@@ -24,10 +25,8 @@ pub(crate) fn derive_connection_url(hub_url: &str) -> String {
 }
 
 pub fn derive_connection_url_for_owner(hub_url: &str, owner_user_id: &str) -> String {
-    crate::websocket::with_runtime_owner(derive_connection_url(hub_url), owner_user_id)
+    websocket::with_runtime_owner(derive_connection_url(hub_url), owner_user_id)
 }
-
-use crate::websocket::domain_connection_url;
 
 /// Human-connection lifecycle and application events.
 ///
@@ -94,27 +93,23 @@ impl HumanConnectionClient {
             ready_tx,
         ));
 
-        match tokio::time::timeout(INITIAL_READY_TIMEOUT, ready_rx).await {
-            Ok(Ok(Ok(()))) => Ok(Self {
+        match await_initial_ready(
+            ready_rx,
+            INITIAL_READY_TIMEOUT,
+            "Human connection stopped before authentication completed",
+            "Timed out waiting for Human connection authentication",
+            false,
+        )
+        .await
+        {
+            Ok(()) => Ok(Self {
                 command_tx,
                 event_rx,
                 task,
             }),
-            Ok(Ok(Err(message))) => {
+            Err(error) => {
                 task.abort();
-                Err(CliError::Relay(message))
-            }
-            Ok(Err(_)) => {
-                task.abort();
-                Err(CliError::Relay(
-                    "Human connection stopped before authentication completed".into(),
-                ))
-            }
-            Err(_) => {
-                task.abort();
-                Err(CliError::Relay(
-                    "Timed out waiting for Human connection authentication".into(),
-                ))
+                Err(error)
             }
         }
     }
@@ -129,24 +124,6 @@ impl HumanConnectionClient {
         let _ = self.command_tx.send(HumanConnectionCommand::Close);
         let _ = tokio::time::timeout(Duration::from_secs(2), self.task).await;
     }
-}
-
-async fn handle_human_connection_failure(
-    ready: &mut Option<oneshot::Sender<std::result::Result<(), String>>>,
-    events: &mpsc::UnboundedSender<HumanConnectionEvent>,
-    reason: String,
-    fatal: bool,
-    backoff: &mut crate::backoff::Backoff,
-) -> bool {
-    crate::websocket::handle_connection_failure(
-        ready,
-        events,
-        reason,
-        fatal,
-        backoff,
-        human_reconnect_events(),
-    )
-    .await
 }
 
 async fn run_human_connection(
@@ -165,9 +142,9 @@ async fn run_human_connection(
     let connection_url = derive_connection_url_for_owner(&hub_url, &owner_user_id);
 
     loop {
-        let Ok(stream) = crate::websocket::connect_with_reconnect(
+        let Ok(stream) = websocket::connect_with_reconnect(
             &connection_url,
-            crate::websocket::ConnectionOptions {
+            ConnectionOptions {
                 component: ClientComponent::Cli,
                 timeout: CONNECT_TIMEOUT,
                 timeout_reason: "Human connection timed out",
@@ -198,17 +175,14 @@ async fn run_human_connection(
                 "protocolVersion": CLIENT_COMPATIBILITY_PROTOCOL_VERSION,
             },
         });
-        if let Err(error) = write
-            .send(Message::Text(connect_message.to_string().into()))
-            .await
-        {
-            let reason = format!("Failed to authenticate Human connection: {error}");
-            if handle_human_connection_failure(
+        if let Err(error) = send_json_frame(&mut write, &connect_message).await {
+            if websocket::handle_connection_failure(
                 &mut ready_tx,
                 &event_tx,
-                reason,
+                format!("Failed to authenticate Human connection: {error}"),
                 false,
                 &mut backoff,
+                human_reconnect_events(),
             )
             .await
             {
@@ -217,19 +191,18 @@ async fn run_human_connection(
             continue;
         }
 
-        let first_text = match crate::websocket::receive_handshake_text(
+        let first_text = match websocket::receive_handshake_text(
             &mut read,
             INITIAL_HANDSHAKE_TIMEOUT,
             "Human connection",
+            "Human connection closed before authentication completed",
             "Human connection closed before authentication completed",
         )
         .await
         {
             Ok(text) => text,
             Err(reason) => {
-                if crate::websocket::fail_handshake_or_wait(&mut ready_tx, &reason, &mut backoff)
-                    .await
-                {
+                if websocket::fail_handshake_or_wait(&mut ready_tx, &reason, &mut backoff).await {
                     return;
                 }
                 continue;
@@ -310,13 +283,11 @@ async fn run_human_connection(
                     match incoming {
                         Some(Ok(message)) => {
                             if let Message::Close(frame) = &message
-                                && http::is_upgrade_required_close(frame.as_ref())
+                                && let Some(reason) = upgrade_required_close_reason(
+                                    frame.as_ref(),
+                                    "This xMatrix CLI must be updated before reconnecting.",
+                                )
                             {
-                                let reason = frame
-                                    .as_ref()
-                                    .map(|frame| frame.reason.to_string())
-                                    .filter(|reason| !reason.is_empty())
-                                    .unwrap_or_else(|| "This xMatrix CLI must be updated before reconnecting.".into());
                                 let _ = event_tx.send(HumanConnectionEvent::Error { message: reason });
                                 return;
                             }
@@ -342,7 +313,7 @@ async fn run_human_connection(
                         "type": "ping",
                         "requestId": uuid::Uuid::new_v4().to_string(),
                     });
-                    if let Err(error) = write.send(Message::Text(ping.to_string().into())).await {
+                    if let Err(error) = send_json_frame(&mut write, &ping).await {
                         break format!("Human connection heartbeat failed: {error}");
                     }
                 }
@@ -357,6 +328,16 @@ async fn run_human_connection(
     }
 }
 
+async fn send_json_frame<S>(
+    write: &mut S,
+    payload: &serde_json::Value,
+) -> std::result::Result<(), tokio_tungstenite::tungstenite::Error>
+where
+    S: futures_util::Sink<Message, Error = tokio_tungstenite::tungstenite::Error> + Unpin,
+{
+    write.send(Message::Text(payload.to_string().into())).await
+}
+
 async fn send_focus_message<S>(
     write: &mut S,
     channel_id: Option<&str>,
@@ -364,12 +345,15 @@ async fn send_focus_message<S>(
 where
     S: futures_util::Sink<Message, Error = tokio_tungstenite::tungstenite::Error> + Unpin,
 {
-    let message = serde_json::json!({
-        "type": "user_focus_channel",
-        "requestId": uuid::Uuid::new_v4().to_string(),
-        "channelId": channel_id,
-    });
-    write.send(Message::Text(message.to_string().into())).await
+    send_json_frame(
+        write,
+        &serde_json::json!({
+            "type": "user_focus_channel",
+            "requestId": uuid::Uuid::new_v4().to_string(),
+            "channelId": channel_id,
+        }),
+    )
+    .await
 }
 
 enum Renewal {
@@ -440,47 +424,43 @@ fn parse_human_connected(text: &str) -> std::result::Result<AuthUser, HandshakeR
 }
 
 fn parse_human_server_event(text: &str) -> Option<HumanConnectionEvent> {
-    let value = serde_json::from_str::<serde_json::Value>(text).ok()?;
-    match value.get("type")?.as_str()? {
-        "channel_message_received" => {
-            // The frame nests the message; there is nothing to re-list here, so
-            // a field this client forgets to copy can no longer go missing.
-            #[derive(Deserialize)]
-            #[serde(rename_all = "camelCase")]
-            struct Received {
-                message: ChannelMessage,
-            }
-            let received = serde_json::from_value::<Received>(value).ok()?;
-            Some(HumanConnectionEvent::ChannelMessageReceived {
-                message: received.message,
-            })
+    #[derive(Deserialize)]
+    #[serde(
+        tag = "type",
+        rename_all = "snake_case",
+        rename_all_fields = "camelCase"
+    )]
+    enum Frame {
+        ChannelMessageReceived {
+            message: ChannelMessage,
+        },
+        ChannelMessageUpdated {
+            channel_id: String,
+            message: ChannelMessage,
+        },
+        Error {
+            message: Option<String>,
+        },
+    }
+    match serde_json::from_str::<Frame>(text).ok()? {
+        Frame::ChannelMessageReceived { message } => {
+            Some(HumanConnectionEvent::ChannelMessageReceived { message })
         }
-        "channel_message_updated" => {
-            #[derive(Deserialize)]
-            #[serde(rename_all = "camelCase")]
-            struct Updated {
-                channel_id: String,
-                message: ChannelMessage,
-            }
-            let updated = serde_json::from_value::<Updated>(value).ok()?;
-            Some(HumanConnectionEvent::ChannelMessageUpdated {
-                channel_id: updated.channel_id,
-                message: updated.message,
-            })
-        }
-        "error" => Some(HumanConnectionEvent::Error {
-            message: value
-                .get("message")
-                .and_then(serde_json::Value::as_str)
-                .unwrap_or("Human connection error")
-                .to_string(),
+        Frame::ChannelMessageUpdated {
+            channel_id,
+            message,
+        } => Some(HumanConnectionEvent::ChannelMessageUpdated {
+            channel_id,
+            message,
         }),
-        _ => None,
+        Frame::Error { message } => Some(HumanConnectionEvent::Error {
+            message: message.unwrap_or_else(|| "Human connection error".to_string()),
+        }),
     }
 }
 
-fn human_reconnect_events() -> crate::websocket::ReconnectEvents<HumanConnectionEvent> {
-    crate::websocket::ReconnectEvents {
+fn human_reconnect_events() -> ReconnectEvents<HumanConnectionEvent> {
+    ReconnectEvents {
         disconnected: |reason| HumanConnectionEvent::Disconnected { reason },
         error: |reason| HumanConnectionEvent::Error { message: reason },
     }

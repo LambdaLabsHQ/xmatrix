@@ -1,9 +1,4 @@
-//! The owner's remote sign-in to a harness (`login_*` harness actions). The
-//! daemon runs the preset's official sign-in command with piped I/O, or in a
-//! pseudo-terminal when its prompt refuses a pipe, reads the verification URL
-//! and one-time code from its output, and keeps the process waiting until the
-//! owner finishes on that page. The argv, the output patterns and the status
-//! command come from the compiled registry only.
+/// The owner's remote sign-in to a harness (`login_*` harness actions).
 use std::collections::BTreeMap;
 use std::io::{Read, Write};
 use std::process::Stdio;
@@ -263,7 +258,10 @@ pub(crate) async fn execute(
             && let Some(obj) = item.as_mut().and_then(serde_json::Value::as_object_mut)
             && obj.get("login").and_then(serde_json::Value::as_str) == Some("unknown")
         {
-            obj.insert("login".into(), serde_json::Value::String("signed_in".into()));
+            obj.insert(
+                "login".into(),
+                serde_json::Value::String("signed_in".into()),
+            );
         }
         outcome.item = item;
     }
@@ -795,18 +793,16 @@ fn expand_tilde_path(raw: &str, home: Option<&std::path::Path>) -> Option<std::p
     Some(std::path::PathBuf::from(trimmed))
 }
 
-fn json_has_non_empty_string_key(raw: &str, keys: &[&str]) -> bool {
-    let Ok(value) = serde_json::from_str::<serde_json::Value>(raw) else {
-        return false;
-    };
-    let Some(object) = value.as_object() else {
-        return false;
-    };
-    keys.iter().any(|key| {
-        object
-            .get(*key)
-            .and_then(serde_json::Value::as_str)
-            .is_some_and(|s| !s.trim().is_empty())
+fn file_has_json_key(path: &std::path::Path, keys: &[&str]) -> bool {
+    read_login_json(path).is_some_and(|value| {
+        value.as_object().is_some_and(|object| {
+            keys.iter().any(|key| {
+                object
+                    .get(*key)
+                    .and_then(serde_json::Value::as_str)
+                    .is_some_and(|s| !s.trim().is_empty())
+            })
+        })
     })
 }
 
@@ -819,39 +815,63 @@ fn unquoted_line_value(raw: &str) -> Option<&str> {
     (!value.is_empty()).then_some(value)
 }
 
+fn any_non_empty_env(env: &dyn Fn(&str) -> Option<String>, names: &[&str]) -> bool {
+    names.iter().any(|name| non_empty_env(env, name))
+}
+
+fn env_dir(
+    env: &dyn Fn(&str) -> Option<String>,
+    home: Option<&std::path::Path>,
+    name: &str,
+) -> Option<std::path::PathBuf> {
+    env(name).and_then(|value| expand_tilde_path(&value, home))
+}
+
+fn env_dir_or_home(
+    env: &dyn Fn(&str) -> Option<String>,
+    home: Option<&std::path::Path>,
+    name: &str,
+    default: &str,
+) -> Option<std::path::PathBuf> {
+    env_dir(env, home, name).or_else(|| home.map(|base| base.join(default)))
+}
+
 fn gemini_local_login(
     home: Option<&std::path::Path>,
     env: &dyn Fn(&str) -> Option<String>,
 ) -> (&'static str, Option<String>) {
-    let vertex_enabled = env("GOOGLE_GENAI_USE_VERTEXAI").is_some_and(|v| {
-        matches!(v.trim().to_ascii_lowercase().as_str(), "1" | "true" | "yes")
-    }) && non_empty_env(env, "GOOGLE_CLOUD_PROJECT");
-    if non_empty_env(env, "GEMINI_API_KEY")
-        || non_empty_env(env, "GOOGLE_API_KEY")
-        || non_empty_env(env, "GOOGLE_APPLICATION_CREDENTIALS")
-        || vertex_enabled
+    let vertex_enabled = env("GOOGLE_GENAI_USE_VERTEXAI")
+        .is_some_and(|v| matches!(v.trim().to_ascii_lowercase().as_str(), "1" | "true" | "yes"))
+        && non_empty_env(env, "GOOGLE_CLOUD_PROJECT");
+    if vertex_enabled
+        || any_non_empty_env(
+            env,
+            &[
+                "GEMINI_API_KEY",
+                "GOOGLE_API_KEY",
+                "GOOGLE_APPLICATION_CREDENTIALS",
+            ],
+        )
     {
         return ("signed_in", None);
     }
     if let Some(dir) = home.map(|base| base.join(".gemini")) {
-        if let Some(raw) = read_bounded_login_file(&dir.join("google_accounts.json"))
-            && let Some(account) = gemini_account_from_json(&raw)
+        if let Some(account) = read_bounded_login_file(&dir.join("google_accounts.json"))
+            .and_then(|raw| gemini_account_from_json(&raw))
         {
             return ("signed_in", Some(account));
         }
-        if let Some(raw) = read_bounded_login_file(&dir.join("oauth_creds.json"))
-            && json_has_non_empty_string_key(&raw, &["access_token", "refresh_token", "id_token"])
-        {
+        if file_has_json_key(
+            &dir.join("oauth_creds.json"),
+            &["access_token", "refresh_token", "id_token"],
+        ) {
             return ("signed_in", None);
         }
     }
     ("signed_out", None)
 }
 
-fn visit_yaml_section_entries(
-    raw: &str,
-    mut on_entry: impl FnMut(&str, &str, &str) -> bool,
-) {
+fn visit_yaml_section_entries(raw: &str, mut on_entry: impl FnMut(&str, &str, &str) -> bool) {
     let mut section = "";
     for line in raw.lines() {
         let trimmed = line.trim();
@@ -906,20 +926,13 @@ fn deepseek_local_login(
     if non_empty_env(env, "DEEPSEEK_API_KEY") {
         return ("signed_in", None);
     }
-    let dsh_home = env("DSH_HOME")
-        .and_then(|value| expand_tilde_path(&value, home))
-        .or_else(|| home.map(|base| base.join(".dsh")));
-    if let Some(dir) = dsh_home {
-        if let Some(raw) = read_bounded_login_file(&dir.join(".credentials.yaml"))
-            && dsh_credentials_yaml_has_secret(&raw)
-        {
-            return ("signed_in", None);
-        }
-        if let Some(raw) = read_bounded_login_file(&dir.join(".env"))
-            && dotenv_has_non_empty_key(&raw, "DEEPSEEK_API_KEY")
-        {
-            return ("signed_in", None);
-        }
+    if let Some(dir) = env_dir_or_home(env, home, "DSH_HOME", ".dsh")
+        && (read_bounded_login_file(&dir.join(".credentials.yaml"))
+            .is_some_and(|raw| dsh_credentials_yaml_has_secret(&raw))
+            || read_bounded_login_file(&dir.join(".env"))
+                .is_some_and(|raw| dotenv_has_non_empty_key(&raw, "DEEPSEEK_API_KEY")))
+    {
+        return ("signed_in", None);
     }
     ("signed_out", None)
 }
@@ -977,38 +990,30 @@ fn copilot_local_login(
     home: Option<&std::path::Path>,
     env: &dyn Fn(&str) -> Option<String>,
 ) -> (&'static str, Option<String>) {
-    if non_empty_env(env, "COPILOT_GITHUB_TOKEN")
-        || non_empty_env(env, "GH_TOKEN")
-        || non_empty_env(env, "GITHUB_TOKEN")
-    {
+    if any_non_empty_env(env, &["COPILOT_GITHUB_TOKEN", "GH_TOKEN", "GITHUB_TOKEN"]) {
         return ("signed_in", None);
     }
-    let mut config_paths = Vec::new();
-    if let Some(xdg) = env("XDG_CONFIG_HOME").and_then(|v| expand_tilde_path(&v, home)) {
-        config_paths.push(xdg.join("copilot").join("config.json"));
-    }
-    if let Some(base) = home {
-        config_paths.push(base.join(".copilot").join("config.json"));
-    }
+    let xdg = env_dir(env, home, "XDG_CONFIG_HOME");
+    let config_paths = xdg
+        .as_ref()
+        .map(|dir| dir.join("copilot/config.json"))
+        .into_iter()
+        .chain(home.map(|base| base.join(".copilot/config.json")));
     for path in config_paths {
-        if let Some(raw) = read_bounded_login_file(&path)
-            && let Some(account) = copilot_config_account(&raw)
+        if let Some(account) =
+            read_bounded_login_file(&path).and_then(|raw| copilot_config_account(&raw))
         {
             return ("signed_in", account);
         }
     }
-    let gh_hosts = env("GH_CONFIG_DIR")
-        .and_then(|v| expand_tilde_path(&v, home))
-        .or_else(|| {
-            env("XDG_CONFIG_HOME")
-                .and_then(|v| expand_tilde_path(&v, home))
-                .map(|dir| dir.join("gh"))
-        })
-        .or_else(|| home.map(|base| base.join(".config").join("gh")))
+    let gh_hosts = env_dir(env, home, "GH_CONFIG_DIR")
+        .or_else(|| xdg.map(|dir| dir.join("gh")))
+        .or_else(|| home.map(|base| base.join(".config/gh")))
         .map(|dir| dir.join("hosts.yml"));
-    if let Some(path) = gh_hosts
-        && let Some(raw) = read_bounded_login_file(&path)
-        && let Some(account) = gh_hosts_github_account(&raw)
+    if let Some(account) = gh_hosts
+        .as_deref()
+        .and_then(read_bounded_login_file)
+        .and_then(|raw| gh_hosts_github_account(&raw))
     {
         return ("signed_in", account);
     }
@@ -1018,14 +1023,12 @@ fn copilot_local_login(
 fn kimi_config_toml_has_credential(raw: &str) -> bool {
     raw.lines().any(|line| {
         let trimmed = line.trim();
-        if trimmed.is_empty() || trimmed.starts_with('#') {
-            return false;
-        }
-        let Some((key, value)) = trimmed.split_once('=') else {
-            return false;
-        };
-        matches!(key.trim(), "api_key" | "access_token" | "refresh_token")
-            && unquoted_line_value(value).is_some()
+        !trimmed.is_empty()
+            && !trimmed.starts_with('#')
+            && trimmed.split_once('=').is_some_and(|(key, value)| {
+                matches!(key.trim(), "api_key" | "access_token" | "refresh_token")
+                    && unquoted_line_value(value).is_some()
+            })
     })
 }
 
@@ -1033,35 +1036,25 @@ fn kimi_local_login(
     home: Option<&std::path::Path>,
     env: &dyn Fn(&str) -> Option<String>,
 ) -> (&'static str, Option<String>) {
-    if non_empty_env(env, "KIMI_API_KEY") || non_empty_env(env, "MOONSHOT_API_KEY") {
+    if any_non_empty_env(env, &["KIMI_API_KEY", "MOONSHOT_API_KEY"]) {
         return ("signed_in", None);
     }
-    let mut roots = Vec::new();
-    if let Some(custom) = env("KIMI_CODE_HOME").and_then(|v| expand_tilde_path(&v, home)) {
-        roots.push(custom);
-    }
-    if let Some(base) = home {
-        roots.push(base.join(".kimi-code"));
-        roots.push(base.join(".kimi"));
-    }
+    let roots = env_dir(env, home, "KIMI_CODE_HOME").into_iter().chain(
+        home.into_iter()
+            .flat_map(|base| [base.join(".kimi-code"), base.join(".kimi")]),
+    );
     for root in roots {
-        let creds_dir = root.join("credentials");
-        if let Ok(entries) = std::fs::read_dir(&creds_dir) {
-            for entry in entries.flatten() {
-                let path = entry.path();
+        if let Ok(entries) = std::fs::read_dir(root.join("credentials")) {
+            for path in entries.flatten().map(|entry| entry.path()) {
                 if path.extension().and_then(|ext| ext.to_str()) == Some("json")
-                    && let Some(raw) = read_bounded_login_file(&path)
-                    && json_has_non_empty_string_key(
-                        &raw,
-                        &["access_token", "refresh_token", "token"],
-                    )
+                    && file_has_json_key(&path, &["access_token", "refresh_token", "token"])
                 {
                     return ("signed_in", None);
                 }
             }
         }
-        if let Some(raw) = read_bounded_login_file(&root.join("config.toml"))
-            && kimi_config_toml_has_credential(&raw)
+        if read_bounded_login_file(&root.join("config.toml"))
+            .is_some_and(|raw| kimi_config_toml_has_credential(&raw))
         {
             return ("signed_in", None);
         }
@@ -1073,21 +1066,19 @@ fn auggie_local_login(
     home: Option<&std::path::Path>,
     env: &dyn Fn(&str) -> Option<String>,
 ) -> (&'static str, Option<String>) {
-    if non_empty_env(env, "AUGMENT_SESSION_AUTH") || non_empty_env(env, "AUGMENT_API_TOKEN") {
-        return ("signed_in", None);
-    }
-    if let Some(path) = home.map(|base| base.join(".augment").join("session.json"))
-        && let Some(raw) = read_bounded_login_file(&path)
-        && json_has_non_empty_string_key(&raw, &["accessToken", "access_token", "token"])
+    if any_non_empty_env(env, &["AUGMENT_SESSION_AUTH", "AUGMENT_API_TOKEN"])
+        || home.is_some_and(|base| {
+            file_has_json_key(
+                &base.join(".augment/session.json"),
+                &["accessToken", "access_token", "token"],
+            )
+        })
     {
         return ("signed_in", None);
     }
     ("signed_out", None)
 }
 
-/// Positive evidence only. These tools can also use OS keychains, profiles,
-/// custom providers or keyless local models, so absence remains unknown.
-/// Only fixed vendor variable names are read from the process environment.
 fn configured_login(
     preset_id: &str,
     home: Option<&std::path::Path>,
@@ -1095,18 +1086,22 @@ fn configured_login(
 ) -> bool {
     let has = |name| non_empty_env(env, name);
     let root = |name: &str, default: &str| {
-        env(name)
-            .and_then(|value| expand_tilde_path(&value, home))
-            .or_else(|| home.map(|base| base.join(default)))
-            .filter(|dir| dir.is_absolute())
+        env_dir_or_home(env, home, name, default).filter(|dir| dir.is_absolute())
     };
+    if let Some((_, key)) = [
+        ("amp", "AMP_API_KEY"),
+        ("junie", "JUNIE_API_KEY"),
+        ("codebuddy", "CODEBUDDY_API_KEY"),
+        ("cline", "CLINE_API_KEY"),
+        ("droid", "FACTORY_API_KEY"),
+        ("prime", "PRIME_API_KEY"),
+    ]
+    .iter()
+    .find(|(id, _)| *id == preset_id)
+    {
+        return has(key);
+    }
     match preset_id {
-        "amp" => has("AMP_API_KEY"),
-        "junie" => has("JUNIE_API_KEY"),
-        "codebuddy" => has("CODEBUDDY_API_KEY"),
-        "cline" => has("CLINE_API_KEY"),
-        "droid" => has("FACTORY_API_KEY"),
-        "prime" => has("PRIME_API_KEY"),
         "goose" => has("GOOSE_PROVIDER") && has("GOOSE_MODEL") && has("GOOSE_PROVIDER__API_KEY"),
         "vibe" => {
             has("MISTRAL_API_KEY")
@@ -1119,7 +1114,6 @@ fn configured_login(
             .and_then(|dir| read_login_json(&dir.join(".qwen/settings.json")))
             .is_some_and(|settings| qwen_configured(&settings, env)),
         "autohand" => root("AUTOHAND_HOME", ".autohand").is_some_and(|dir| {
-            // Do not read a shadowed JSON configuration.
             if ["config.toml", "config.yaml", "config.yml"]
                 .iter()
                 .any(|file| dir.join(file).exists())
@@ -1475,49 +1469,43 @@ fn inventory_status_answer(id: &str, success: bool, text: &str) -> Option<bool> 
     }
 }
 
-/// The inventory's sign-in and account observations for an installed preset.
 pub(crate) async fn inventory_login(
     preset: &AgentPreset,
 ) -> (Option<&'static str>, Option<String>) {
     let management = preset.management.as_ref();
     if let Some(recipe) = management.and_then(|m| m.inventory_status.as_ref()) {
-        let observation = status_output(preset, &recipe.command, &recipe.args, preset.id != "trae")
+        let state = match status_output(preset, &recipe.command, &recipe.args, preset.id != "trae")
             .await
-            .and_then(|(ok, text)| inventory_status_answer(&preset.id, ok, &text));
-        return (
-            Some(match observation {
-                Some(true) => "signed_in",
-                Some(false) => "signed_out",
-                None => "unknown",
-            }),
-            None,
-        );
+            .and_then(|(ok, text)| inventory_status_answer(&preset.id, ok, &text))
+        {
+            Some(true) => "signed_in",
+            Some(false) => "signed_out",
+            None => "unknown",
+        };
+        return (Some(state), None);
     }
-    if let Some(recipe) = management.and_then(|m| m.login.as_ref()?.status.as_ref()) {
-        match check_status(preset, recipe).await {
-            Some((true, account)) => {
-                let account = match account {
-                    Some(account) => Some(account),
-                    None => fallback_login_account(preset).await,
-                };
-                (Some("signed_in"), account)
-            }
-            Some((false, _)) => (Some("signed_out"), None),
-            None => (Some("unknown"), fallback_login_account(preset).await),
-        }
-    } else if let Some((state, account)) = local_login_observation(preset) {
-        let account = if state == "signed_in" {
-            match account {
-                Some(account) => Some(account),
-                None => fallback_login_account(preset).await,
+    let (state, account, allow_unknown_fallback) =
+        if let Some(recipe) = management.and_then(|m| m.login.as_ref()?.status.as_ref()) {
+            match check_status(preset, recipe).await {
+                Some((true, account)) => ("signed_in", account, true),
+                Some((false, _)) => return (Some("signed_out"), None),
+                None => ("unknown", None, true),
             }
         } else {
-            None
+            let Some((state, account)) = local_login_observation(preset) else {
+                return (Some("unknown"), None);
+            };
+            (state, account, false)
         };
-        (Some(state), account)
+    let account = if state == "signed_in" || allow_unknown_fallback {
+        match account {
+            Some(account) => Some(account),
+            None => fallback_login_account(preset).await,
+        }
     } else {
-        (Some("unknown"), None)
-    }
+        None
+    };
+    (Some(state), account)
 }
 
 #[cfg(test)]

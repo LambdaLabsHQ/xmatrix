@@ -318,31 +318,17 @@ pub(crate) async fn websocket_request(
 ) -> Result<tokio_tungstenite::tungstenite::http::Request<()>> {
     let mut request = url.into_client_request()?;
     let headers = request.headers_mut();
-    headers.insert(
-        CLIENT_COMPONENT_HEADER,
-        component.as_str().parse().map_err(|error| {
-            CliError::Relay(format!("Invalid client component header: {error}"))
-        })?,
-    );
-    headers.insert(
-        CLIENT_VERSION_HEADER,
-        crate::version::current()
+    for (name, value) in &client_identity_headers(component) {
+        let name: tokio_tungstenite::tungstenite::http::HeaderName = name
+            .as_str()
             .parse()
-            .map_err(|error| CliError::Relay(format!("Invalid client version header: {error}")))?,
-    );
-    headers.insert(
-        CLIENT_PROTOCOL_HEADER,
-        CLIENT_COMPATIBILITY_PROTOCOL_VERSION
-            .to_string()
-            .parse()
-            .map_err(|error| CliError::Relay(format!("Invalid client protocol header: {error}")))?,
-    );
-    headers.insert(
-        CLIENT_PLATFORM_HEADER,
-        client_platform_name(std::env::consts::OS)
-            .parse()
-            .map_err(|error| CliError::Relay(format!("Invalid client platform header: {error}")))?,
-    );
+            .map_err(|error| CliError::Relay(format!("Invalid client header name: {error}")))?;
+        let value = value
+            .as_bytes()
+            .try_into()
+            .map_err(|error| CliError::Relay(format!("Invalid client header value: {error}")))?;
+        headers.insert(name, value);
+    }
     Ok(request)
 }
 
@@ -438,6 +424,43 @@ fn daemon_route_is_unserved(status: u16, error: Option<&str>) -> bool {
     status == 404 || error == Some("not found")
 }
 
+#[derive(serde::Deserialize)]
+struct DaemonBrokerPayload {
+    #[serde(default)]
+    value: Option<serde_json::Value>,
+    #[serde(default)]
+    error: Option<String>,
+    #[serde(default)]
+    reason: Option<String>,
+}
+
+fn check_daemon_broker_payload(
+    path: &str,
+    status: u16,
+    payload: DaemonBrokerPayload,
+    fallback_message: String,
+) -> std::result::Result<Option<serde_json::Value>, DaemonBrokerRequestError> {
+    if path == "/request/send-recovery"
+        && daemon_route_is_unserved(status, payload.error.as_deref())
+    {
+        return Err(DaemonBrokerRequestError::Other(CliError::UpgradeRequired(
+            "This daemon does not support send recovery".into(),
+        )));
+    }
+    if status == 401 {
+        return Err(DaemonBrokerRequestError::Unauthorized {
+            message: payload.error.unwrap_or(fallback_message),
+            reason: payload.reason,
+        });
+    }
+    if !(200..300).contains(&status) || payload.error.is_some() {
+        return Err(DaemonBrokerRequestError::Other(CliError::Http(
+            payload.error.unwrap_or(fallback_message),
+        )));
+    }
+    Ok(payload.value)
+}
+
 /// The request/response half, over whichever stream the caller connected.
 #[cfg(unix)]
 async fn daemon_json_over_stream<S: tokio::io::AsyncRead + tokio::io::AsyncWrite + Unpin>(
@@ -459,57 +482,29 @@ async fn daemon_json_over_stream<S: tokio::io::AsyncRead + tokio::io::AsyncWrite
     )
     .into_bytes();
     request.extend_from_slice(&encoded);
-    stream.write_all(&request).await.map_err(|err| {
-        DaemonBrokerRequestError::Other(CliError::Auth(format!(
-            "Local daemon Hub request failed: {err}"
-        )))
-    })?;
-    stream.flush().await.map_err(|err| {
-        DaemonBrokerRequestError::Other(CliError::Auth(format!(
-            "Local daemon Hub request failed: {err}"
-        )))
-    })?;
+    for write_res in [stream.write_all(&request).await, stream.flush().await] {
+        write_res.map_err(|err| {
+            DaemonBrokerRequestError::Other(CliError::Auth(format!(
+                "Local daemon Hub request failed: {err}"
+            )))
+        })?;
+    }
 
     let (status, response) = crate::local_http_response::read_local_http_response(&mut stream)
         .await
         .map_err(DaemonBrokerRequestError::Other)?;
-    #[derive(serde::Deserialize)]
-    struct BrokerResponse {
-        #[serde(default)]
-        value: Option<serde_json::Value>,
-        #[serde(default)]
-        error: Option<String>,
-        #[serde(default)]
-        reason: Option<String>,
-    }
-    let payload: BrokerResponse = serde_json::from_slice(&response).map_err(|err| {
+    let payload: DaemonBrokerPayload = serde_json::from_slice(&response).map_err(|err| {
         DaemonBrokerRequestError::Other(CliError::Auth(format!(
             "Invalid local daemon Hub broker response: {err}"
         )))
     })?;
-    if path == "/request/send-recovery"
-        && daemon_route_is_unserved(status, payload.error.as_deref())
-    {
-        return Err(DaemonBrokerRequestError::Other(CliError::UpgradeRequired(
-            "This daemon does not support send recovery".into(),
-        )));
-    }
-    if status == 401 {
-        return Err(DaemonBrokerRequestError::Unauthorized {
-            message: payload.error.unwrap_or_else(|| {
-                format!("Local daemon Hub broker rejected the request ({status})")
-            }),
-            reason: payload.reason,
-        });
-    }
-    if !(200..300).contains(&status) || payload.error.is_some() {
-        return Err(DaemonBrokerRequestError::Other(CliError::Http(
-            payload.error.unwrap_or_else(|| {
-                format!("Local daemon Hub broker rejected the request ({status})")
-            }),
-        )));
-    }
-    Ok(payload.value.unwrap_or(serde_json::Value::Null))
+    let value = check_daemon_broker_payload(
+        path,
+        status,
+        payload,
+        format!("Local daemon Hub broker rejected the request ({status})"),
+    )?;
+    Ok(value.unwrap_or(serde_json::Value::Null))
 }
 
 pub async fn request_json<T: DeserializeOwned>(
@@ -638,7 +633,13 @@ pub async fn request_journaled_message<T: DeserializeOwned>(
         }
     }
     if agent_send {
-        return request_json(url, "POST", Some(token), Some(document_append_payload(body))).await;
+        return request_json(
+            url,
+            "POST",
+            Some(token),
+            Some(document_append_payload(body)),
+        )
+        .await;
     }
     request_json(url, "POST", Some(token), Some(body)).await
 }
@@ -710,23 +711,35 @@ async fn request_daemon_json<T: DeserializeOwned>(
                 crate::access::DaemonRequestCapabilityRediscovery::Replacement {
                     url,
                     capability: rediscovered_capability,
-                } => match request_daemon_json_once(&url, &rediscovered_capability, path, body)
+                } => request_daemon_json_once(&url, &rediscovered_capability, path, body)
                     .await
-                {
-                    Ok(value) => Ok(value),
-                    Err(second_error) => Err(annotate_refused_after_rediscovery(second_error)),
-                },
+                    .map_err(|second_error| {
+                        annotate_rediscovery_error(
+                            second_error.into_cli_error(),
+                            "registry rediscovery found a replacement verifier key but this daemon still refused it",
+                        )
+                    }),
                 crate::access::DaemonRequestCapabilityRediscovery::Ambiguous { distinct_count } => {
-                    Err(annotate_ambiguous_rediscovery(
+                    Err(annotate_rediscovery_error(
                         first_error.into_cli_error(),
-                        distinct_count,
+                        &format!(
+                            "registry rediscovery found {distinct_count} distinct verifier keys for this Run and declined to choose"
+                        ),
                     ))
                 }
-                crate::access::DaemonRequestCapabilityRediscovery::Unreadable { detail } => Err(
-                    annotate_unreadable_rediscovery(first_error.into_cli_error(), detail),
-                ),
+                crate::access::DaemonRequestCapabilityRediscovery::Unreadable { detail } => {
+                    Err(annotate_rediscovery_error(
+                        first_error.into_cli_error(),
+                        &format!(
+                            "registry rediscovery could not read persisted Run state ({detail})"
+                        ),
+                    ))
+                }
                 crate::access::DaemonRequestCapabilityRediscovery::None => {
-                    Err(annotate_no_replacement_found(first_error.into_cli_error()))
+                    Err(annotate_rediscovery_error(
+                        first_error.into_cli_error(),
+                        "registry rediscovery found no replacement verifier key for this Run",
+                    ))
                 }
             }
         }
@@ -767,51 +780,10 @@ impl DaemonBrokerRequestError {
     }
 }
 
-fn annotate_no_replacement_found(error: CliError) -> CliError {
+fn annotate_rediscovery_error(error: CliError, suffix: &str) -> CliError {
     match error {
-        CliError::Http(message) => CliError::Http(format!(
-            "{message}: registry rediscovery found no replacement verifier key for this Run"
-        )),
-        CliError::Auth(message) => CliError::Auth(format!(
-            "{message}: registry rediscovery found no replacement verifier key for this Run"
-        )),
-        other => other,
-    }
-}
-
-fn annotate_ambiguous_rediscovery(error: CliError, distinct_count: usize) -> CliError {
-    match error {
-        CliError::Http(message) => CliError::Http(format!(
-            "{message}: registry rediscovery found {distinct_count} distinct verifier keys for this Run and declined to choose"
-        )),
-        CliError::Auth(message) => CliError::Auth(format!(
-            "{message}: registry rediscovery found {distinct_count} distinct verifier keys for this Run and declined to choose"
-        )),
-        other => other,
-    }
-}
-
-fn annotate_unreadable_rediscovery(error: CliError, detail: String) -> CliError {
-    match error {
-        CliError::Http(message) => CliError::Http(format!(
-            "{message}: registry rediscovery could not read persisted Run state ({detail})"
-        )),
-        CliError::Auth(message) => CliError::Auth(format!(
-            "{message}: registry rediscovery could not read persisted Run state ({detail})"
-        )),
-        other => other,
-    }
-}
-
-fn annotate_refused_after_rediscovery(error: DaemonBrokerRequestError) -> CliError {
-    let error = error.into_cli_error();
-    match error {
-        CliError::Http(message) => CliError::Http(format!(
-            "{message}: registry rediscovery found a replacement verifier key but this daemon still refused it"
-        )),
-        CliError::Auth(message) => CliError::Auth(format!(
-            "{message}: registry rediscovery found a replacement verifier key but this daemon still refused it"
-        )),
+        CliError::Http(message) => CliError::Http(format!("{message}: {suffix}")),
+        CliError::Auth(message) => CliError::Auth(format!("{message}: {suffix}")),
         other => other,
     }
 }
@@ -822,20 +794,6 @@ async fn request_daemon_json_once<T: DeserializeOwned>(
     path: &str,
     body: serde_json::Value,
 ) -> std::result::Result<T, DaemonBrokerRequestError> {
-    #[derive(serde::Deserialize)]
-    struct BrokerResponse {
-        #[serde(default)]
-        value: Option<serde_json::Value>,
-        #[serde(default)]
-        error: Option<String>,
-        #[serde(default)]
-        reason: Option<String>,
-    }
-
-    // Prefer the daemon's Unix socket when it recorded one. `reqwest` speaks
-    // only TCP, so the socket path writes the request itself — the same shape
-    // the auth broker client already uses — rather than adding a second HTTP
-    // client dependency for one transport.
     #[cfg(unix)]
     if let Some(value) = request_daemon_json_over_socket(path, capability, &body).await? {
         return serde_json::from_value::<T>(value).map_err(|err| {
@@ -850,7 +808,7 @@ async fn request_daemon_json_once<T: DeserializeOwned>(
         .header("x-xmatrix-request-capability", capability)
         .json(&body);
     let request = if path == "/request/send-recovery" {
-        request.timeout(std::time::Duration::from_secs(75))
+        request.timeout(Duration::from_secs(75))
     } else {
         request
     };
@@ -860,34 +818,18 @@ async fn request_daemon_json_once<T: DeserializeOwned>(
         )))
     })?;
     let status = response.status();
-    let payload: BrokerResponse = response.json().await.map_err(|err| {
+    let payload: DaemonBrokerPayload = response.json().await.map_err(|err| {
         DaemonBrokerRequestError::Other(CliError::Auth(format!(
             "Invalid local daemon Hub broker response: {err}"
         )))
     })?;
-    if path == "/request/send-recovery"
-        && daemon_route_is_unserved(status.as_u16(), payload.error.as_deref())
-    {
-        return Err(DaemonBrokerRequestError::Other(CliError::UpgradeRequired(
-            "This daemon does not support send recovery".into(),
-        )));
-    }
-    if status.as_u16() == 401 {
-        return Err(DaemonBrokerRequestError::Unauthorized {
-            message: payload
-                .error
-                .unwrap_or_else(|| format!("Local daemon Hub broker failed with {status}")),
-            reason: payload.reason,
-        });
-    }
-    if !status.is_success() || payload.error.is_some() {
-        return Err(DaemonBrokerRequestError::Other(CliError::Http(
-            payload
-                .error
-                .unwrap_or_else(|| format!("Local daemon Hub broker failed with {status}")),
-        )));
-    }
-    serde_json::from_value(payload.value.ok_or_else(|| {
+    let value = check_daemon_broker_payload(
+        path,
+        status.as_u16(),
+        payload,
+        format!("Local daemon Hub broker failed with {status}"),
+    )?;
+    serde_json::from_value(value.ok_or_else(|| {
         DaemonBrokerRequestError::Other(CliError::Http(
             "Local daemon Hub broker returned no value".into(),
         ))

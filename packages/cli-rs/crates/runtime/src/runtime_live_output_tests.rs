@@ -1,9 +1,24 @@
 use super::*;
+use serde_json::json;
+use xmatrix_test_support::splitmix64;
 
 const CHANNEL: &str = "channel:1";
 
 fn reporter() -> Reporter {
     Reporter::new(CHANNEL)
+}
+
+fn started() -> Reporter {
+    let mut r = reporter();
+    r.turn_started();
+    r
+}
+
+fn started_bs() -> Reporter {
+    let mut r = reporter();
+    r.set_use_block_stream(true);
+    r.turn_started();
+    r
 }
 
 fn frames(reporter: &mut Reporter) -> Vec<LiveOutputFrame> {
@@ -18,16 +33,9 @@ fn closed(ends: Vec<ReplyEnd>) -> ClosedReply {
 }
 
 fn test_agent(name: &str, kind: &str) -> SerializedAgent {
-    serde_json::from_value(serde_json::json!({
-        "id": format!("agent:{name}"),
-        "userId": "user:1",
-        "name": name,
-        "type": kind,
-        "email": "",
-        "metadata": {},
-        "connectedAt": "",
-        "lastSeenAt": "",
-        "status": "online",
+    serde_json::from_value(json!({
+        "id": format!("agent:{name}"), "userId": "user:1", "name": name, "type": kind,
+        "email": "", "metadata": {}, "connectedAt": "", "lastSeenAt": "", "status": "online",
     }))
     .unwrap()
 }
@@ -43,11 +51,46 @@ fn committed_work_diff_chars(committed: &CommittedWork) -> usize {
     }
 }
 
-use xmatrix_test_support::splitmix64;
+fn apply_stream_frames(
+    batch: Vec<AgentInstanceClientMessage>,
+    allow_long_reopen: bool,
+    active_id: &mut Option<String>,
+    assembled: &mut String,
+    expected_seq: &mut u64,
+) {
+    for frame in batch {
+        match frame {
+            AgentInstanceClientMessage::BlockStreamOpen {
+                block_id,
+                initial_text,
+                ..
+            } => {
+                let text = initial_text.unwrap_or_default();
+                if !allow_long_reopen {
+                    assert!(text.encode_utf16().count() <= BLOCK_STREAM_DELTA_MAX_CHARS);
+                }
+                *active_id = Some(block_id);
+                *assembled = text;
+                *expected_seq = 1;
+            }
+            AgentInstanceClientMessage::BlockStreamDelta {
+                block_id,
+                seq,
+                append,
+                ..
+            } => {
+                assert_eq!((Some(block_id), seq), (active_id.clone(), *expected_seq));
+                assert!(append.encode_utf16().count() <= BLOCK_STREAM_DELTA_MAX_CHARS);
+                assembled.push_str(&append);
+                *expected_seq += 1;
+            }
+            other => panic!("unexpected frame {other:?}"),
+        }
+    }
+}
 
 #[test]
 fn property_unmarked_adversarial_and_block_stream_v1_convergence() {
-    // 1. Adversarial unmarked/code/invalid/unclosed inputs never leak a Closed reply.
     let adversarial = [
         "⚠ Individual quota reached. Resets in 82h38m6s.",
         "截图显示状态和补丁标记进了正文。我会核对 Channel 回读，再把原验收块改成实际结果。",
@@ -59,14 +102,12 @@ fn property_unmarked_adversarial_and_block_stream_v1_convergence() {
     ];
     let mut rng = 0x11ce_0077_2026_1221u64;
     for input in adversarial {
-        let mut r = reporter();
-        r.turn_started();
+        let mut r = started();
         let mut all_ends = Vec::new();
         let chars: Vec<char> = input.chars().collect();
         let mut idx = 0;
         while idx < chars.len() {
-            let step = (splitmix64(&mut rng) as usize % 5) + 1;
-            let end = (idx + step).min(chars.len());
+            let end = (idx + (splitmix64(&mut rng) as usize % 5) + 1).min(chars.len());
             let chunk: String = chars[idx..end].iter().collect();
             all_ends.extend(r.text(&chunk));
             if !input.starts_with("⟦doc edit:self⟧") {
@@ -86,87 +127,32 @@ fn property_unmarked_adversarial_and_block_stream_v1_convergence() {
         );
     }
 
-    // 2. Seeded block_stream_v1 random chunking, UTF-16 emojis, reconnects & drop rollbacks
-    //    always converge to exact body with strictly monotonic seq and UTF-16 bounded frames.
     let long_a = "a".repeat(2500);
     let alphabet = ["hello ", "中文段落 ", "🚀", "line\n", long_a.as_str()];
-    fn apply_stream_frames(
-        batch: Vec<AgentInstanceClientMessage>,
-        allow_long_reopen: bool,
-        active_id: &mut Option<String>,
-        assembled: &mut String,
-        expected_seq: &mut u64,
-    ) {
-        for frame in batch {
-            match frame {
-                AgentInstanceClientMessage::BlockStreamOpen {
-                    block_id,
-                    initial_text,
-                    ..
-                } => {
-                    let text = initial_text.unwrap_or_default();
-                    if !allow_long_reopen {
-                        assert!(text.encode_utf16().count() <= BLOCK_STREAM_DELTA_MAX_CHARS);
-                    }
-                    *active_id = Some(block_id);
-                    *assembled = text;
-                    *expected_seq = 1;
-                }
-                AgentInstanceClientMessage::BlockStreamDelta {
-                    block_id,
-                    seq,
-                    append,
-                    ..
-                } => {
-                    assert_eq!(Some(block_id), *active_id);
-                    assert_eq!(seq, *expected_seq);
-                    assert!(append.encode_utf16().count() <= BLOCK_STREAM_DELTA_MAX_CHARS);
-                    assembled.push_str(&append);
-                    *expected_seq += 1;
-                }
-                other => panic!("unexpected frame {other:?}"),
-            }
-        }
-    }
     for case in 0..32 {
-        let mut body = String::new();
         let parts = (splitmix64(&mut rng) as usize % 6) + 1;
-        for _ in 0..parts {
-            let tok = alphabet[splitmix64(&mut rng) as usize % alphabet.len()];
-            body.push_str(tok);
-        }
-        let body = body.trim().to_string();
-        let full = format!("⟦doc append final⟧{body}⟦/doc⟧");
-        let mut r = reporter();
-        r.set_use_block_stream(true);
-        r.turn_started();
-
-        let mut assembled = String::new();
-        let mut expected_seq = 0u64;
-        let mut active_id: Option<String> = None;
-
+        let body: String = (0..parts)
+            .map(|_| alphabet[splitmix64(&mut rng) as usize % alphabet.len()])
+            .collect();
+        let full = format!("⟦doc append final⟧{}⟦/doc⟧", body.trim());
+        let mut r = started_bs();
+        let (mut assembled, mut expected_seq, mut active_id, mut closed_reply) =
+            (String::new(), 0u64, None, None);
         let chars: Vec<char> = full.chars().collect();
         let mut idx = 0;
-        let mut closed_reply = None;
         while idx < chars.len() {
-            let step = (splitmix64(&mut rng) as usize % 600) + 1;
-            let end = (idx + step).min(chars.len());
+            let end = (idx + (splitmix64(&mut rng) as usize % 600) + 1).min(chars.len());
             let chunk: String = chars[idx..end].iter().collect();
             let ends = r.text(&chunk);
-            apply_stream_frames(
-                r.drain_block_stream_outbox(),
-                false,
-                &mut active_id,
-                &mut assembled,
-                &mut expected_seq,
-            );
-            apply_stream_frames(
-                r.take_block_stream_frames(),
-                false,
-                &mut active_id,
-                &mut assembled,
-                &mut expected_seq,
-            );
+            for batch in [r.drain_block_stream_outbox(), r.take_block_stream_frames()] {
+                apply_stream_frames(
+                    batch,
+                    false,
+                    &mut active_id,
+                    &mut assembled,
+                    &mut expected_seq,
+                );
+            }
             if case % 4 == 0
                 && end < chars.len()
                 && let Some(id) = active_id.clone()
@@ -186,22 +172,20 @@ fn property_unmarked_adversarial_and_block_stream_v1_convergence() {
             }
             idx = end;
         }
-        apply_stream_frames(
-            r.drain_block_stream_outbox(),
-            false,
-            &mut active_id,
-            &mut assembled,
-            &mut expected_seq,
+        for batch in [r.drain_block_stream_outbox(), r.take_block_stream_frames()] {
+            apply_stream_frames(
+                batch,
+                false,
+                &mut active_id,
+                &mut assembled,
+                &mut expected_seq,
+            );
+        }
+        assert_eq!(
+            assembled,
+            closed_reply.expect("closed reply").body,
+            "case {case}"
         );
-        apply_stream_frames(
-            r.take_block_stream_frames(),
-            false,
-            &mut active_id,
-            &mut assembled,
-            &mut expected_seq,
-        );
-        let reply = closed_reply.expect("closed reply");
-        assert_eq!(assembled, reply.body, "case {case} block stream diverged");
     }
 }
 
@@ -223,10 +207,13 @@ fn local_states_marked_reply_streaming_watch_lapses_chunking_and_abandonment() {
     assert!(r.text("Let me check the secret config.").is_empty());
     r.text(" It says so.");
     let writing = frames(&mut r);
-    assert_eq!(writing.len(), 1);
     assert_eq!(
-        (writing[0].state, writing[0].append.as_deref()),
-        (LiveOutputState::Writing, None)
+        (
+            writing.len(),
+            writing[0].state,
+            writing[0].append.as_deref()
+        ),
+        (1, LiveOutputState::Writing, None)
     );
 
     r.tool(Some("Bash"), Some("cargo test"), None);
@@ -268,24 +255,28 @@ fn local_states_marked_reply_streaming_watch_lapses_chunking_and_abandonment() {
     r.text("- GOAL_COM");
     assert!(r.next_frame(true).is_none());
     let reply = closed(r.text("PLETE -->Done.\n⟦/say⟧ local after"));
-    assert_eq!(reply.body, "The fix is merged.\nDone.");
     assert_eq!(
         (
+            reply.body.as_str(),
             reply.reply.message_id.as_str(),
             reply.reply.reply_to.as_deref(),
             reply.final_reply
         ),
-        (msg_id.as_str(), Some("m-0"), true)
+        (
+            "The fix is merged.\nDone.",
+            msg_id.as_str(),
+            Some("m-0"),
+            true
+        )
     );
     let tail = frames(&mut r);
-    assert_eq!(tail.len(), 1);
-    assert_eq!(tail[0].append.as_deref(), Some("Done."));
+    assert_eq!((tail.len(), tail[0].append.as_deref()), (1, Some("Done.")));
     assert_eq!(
         r.text("⟦say final⟧<!-- GOAL_COMPLETE -->⟦/say⟧"),
         [ReplyEnd::Empty]
     );
 
-    // Unwatched reply still closes cleanly; late watcher gets current tool or full reply in fresh segment.
+    // Unwatched reply closes cleanly; late watcher / dropped frame gets full reply in fresh segment.
     r.turn_started();
     r.text("⟦say⟧Hello ");
     assert!(r.next_frame(false).is_none());
@@ -307,19 +298,17 @@ fn local_states_marked_reply_streaming_watch_lapses_chunking_and_abandonment() {
     assert!(r.next_frame(false).is_none());
     r.text(", the end");
     let f2 = r.next_frame(true).unwrap();
-    assert_ne!(f2.segment_id, f1.segment_id);
-    assert_eq!(
-        f2.append.as_deref(),
-        Some("The first half, the middle, the end")
+    assert!(
+        f2.segment_id != f1.segment_id
+            && f2.append.as_deref() == Some("The first half, the middle, the end")
     );
     r.text(".");
     assert_eq!(r.next_frame(true).unwrap().append.as_deref(), Some("."));
     r.frame_dropped();
     let f3 = r.next_frame(true).unwrap();
-    assert_ne!(f3.segment_id, f2.segment_id);
-    assert_eq!(
-        f3.append.as_deref(),
-        Some("The first half, the middle, the end.")
+    assert!(
+        f3.segment_id != f2.segment_id
+            && f3.append.as_deref() == Some("The first half, the middle, the end.")
     );
     let _ = r.turn_ended();
     let _ = frames(&mut r);
@@ -343,48 +332,57 @@ fn local_states_marked_reply_streaming_watch_lapses_chunking_and_abandonment() {
         .filter_map(|f| f.append.clone())
         .collect();
     assert_eq!(shown, long_reply.body);
-    assert_eq!(after_reply.len(), 1);
-    assert_eq!(after_reply[0].state, LiveOutputState::Thinking);
+    assert_eq!(
+        (after_reply.len(), after_reply[0].state),
+        (1, LiveOutputState::Thinking)
+    );
     assert_ne!(
         after_reply[0].work_message_id.as_deref(),
         Some(init_work.as_str())
     );
 
-    // Local text after non-final reply transitions Thinking -> Writing.
+    // Local text after non-final reply transitions Thinking -> Writing; unclosed/refused abandon.
     assert!(r.text("Thinking aloud.").is_empty());
     assert_eq!(r.next_frame(true).unwrap().state, LiveOutputState::Writing);
-
-    // Unclosed reply / refused reply abandon for watchers; unseen reply does not.
     r.text("⟦say⟧half a rep");
     let shown = r.next_frame(true).unwrap();
     assert_eq!(r.turn_ended(), [ReplyEnd::Unclosed]);
     let after = frames(&mut r);
-    assert_eq!(after.len(), 2);
     assert_eq!(
-        (after[0].reply_abandoned, &after[0].reply_message_id),
-        (Some(true), &shown.reply_message_id)
+        (
+            after.len(),
+            after[0].reply_abandoned,
+            &after[0].reply_message_id,
+            after[1].state
+        ),
+        (
+            2,
+            Some(true),
+            &shown.reply_message_id,
+            LiveOutputState::Idle
+        )
     );
-    assert_eq!(after[1].state, LiveOutputState::Idle);
 
     r.turn_started();
     let whole = closed(r.text("⟦say⟧whole⟦/say⟧"));
     frames(&mut r);
     r.abandon(&whole.reply);
     assert_eq!(r.next_frame(true).unwrap().reply_abandoned, Some(true));
-
     r.text("⟦say⟧unseen");
     assert!(r.next_frame(false).is_none());
     assert_eq!(r.turn_ended(), [ReplyEnd::Unclosed]);
     assert!(r.next_frame(true).is_none());
 
-    // Empty reply, new turn ending open reply, code marker ignored, interrupted keeps closed + retracts unclosed.
+    // Empty reply, code marker ignored, new turn & interrupt abandon unclosed while keeping closed.
     r.turn_started();
     assert_eq!(r.text("⟦say⟧ \n ⟦/say⟧"), [ReplyEnd::Empty]);
     assert!(r.text("Use `⟦say⟧ … ⟦/say⟧`.").is_empty());
     r.text("⟦say⟧left open");
     assert_eq!(r.turn_started(), [ReplyEnd::Unclosed]);
-    let done = closed(r.text("⟦say⟧done block⟦/say⟧⟦say⟧partial"));
-    assert_eq!(done.body, "done block");
+    assert_eq!(
+        closed(r.text("⟦say⟧done block⟦/say⟧⟦say⟧partial")).body,
+        "done block"
+    );
     let _ = frames(&mut r);
     assert_eq!(r.turn_ended(), [ReplyEnd::Unclosed]);
     let ef = frames(&mut r);
@@ -396,8 +394,7 @@ fn local_states_marked_reply_streaming_watch_lapses_chunking_and_abandonment() {
 
 #[test]
 fn cross_channel_edits_questions_status_placement_and_working_presence() {
-    let mut r = reporter();
-    r.turn_started();
+    let mut r = started();
     r.tool(Some("Read"), Some("README.md"), None);
     let _ = frames(&mut r);
 
@@ -425,7 +422,7 @@ fn cross_channel_edits_questions_status_placement_and_working_presence() {
     assert!(
         !cc.targets_channel(CHANNEL)
             && cc.targets_channel("channel:2")
-            && cc.attachments == vec!["/tmp/my shot.png"]
+            && cc.attachments == ["/tmp/my shot.png"]
     );
     r.text("⟦say channel:channel:2⟧unfinished");
     let _ = frames(&mut r);
@@ -473,13 +470,11 @@ fn cross_channel_edits_questions_status_placement_and_working_presence() {
         "idle"
     );
 
-    // Question & bodyless control cards never stream as reply text; status updates cursor only; bare doc invalid.
+    // Question & bodyless control cards never stream as reply text; status updates cursor; bare doc invalid.
     r.turn_started();
     assert!(
-        r.text(
-            "⟦say choose @Daniel option:Approve option:Decline by:2h otherwise:Decline⟧Proceed"
-        )
-        .is_empty()
+        r.text("⟦say choose @Daniel option:Approve option:Decline by:2h otherwise:Decline⟧Proceed")
+            .is_empty()
     );
     assert!(
         frames(&mut r)
@@ -487,34 +482,32 @@ fn cross_channel_edits_questions_status_placement_and_working_presence() {
             .all(|f| f.append.is_none() && f.reply_message_id.is_none())
     );
     let card = closed(r.text("?⟦/say⟧"));
-    assert!(
-        matches!(card.control.as_deref(), Some(MarkedControl::Question(q)) if q.verb == xmatrix_cli_channel::QuestionVerb::Choose && q.options == ["Approve", "Decline"])
-    );
+    assert!(matches!(
+        card.control.as_deref(),
+        Some(MarkedControl::Question(q))
+            if q.verb == xmatrix_cli_channel::QuestionVerb::Choose && q.options == ["Approve", "Decline"]
+    ));
     let del = closed(r.text("⟦say delete:m-1⟧⟦/say⟧"));
     assert!(
         del.body.is_empty()
-            && matches!(del.control.as_deref(), Some(MarkedControl::DeleteMessage { message_id, .. }) if message_id == "m-1")
+            && matches!(
+                del.control.as_deref(),
+                Some(MarkedControl::DeleteMessage { message_id, .. }) if message_id == "m-1"
+            )
     );
     assert!(r.text("⟦status⟧Running Wave 2 tests⟦/status⟧").is_empty());
-    assert!(
-        frames(&mut r)
-            .iter()
-            .any(|f| f.state == LiveOutputState::Tool
-                && f.tool_name.as_deref() == Some("status")
-                && f.tool_detail.as_deref() == Some("Running Wave 2 tests"))
-    );
-    assert!(
-        matches!(r.text("⟦doc⟧missing target⟦/doc⟧").as_slice(), [ReplyEnd::Invalid { header, reason }] if header == "⟦doc⟧" && reason.contains("Missing required target"))
-    );
+    assert!(frames(&mut r).iter().any(|f| {
+        f.state == LiveOutputState::Tool
+            && f.tool_name.as_deref() == Some("status")
+            && f.tool_detail.as_deref() == Some("Running Wave 2 tests")
+    }));
+    assert!(matches!(
+        r.text("⟦doc⟧missing target⟦/doc⟧").as_slice(),
+        [ReplyEnd::Invalid { header, reason }] if header == "⟦doc⟧" && reason.contains("Missing required target")
+    ));
 
     // Placement parity across after / under / tail / default under / default after.
-    let cases: &[(
-        &str,
-        Option<DraftPlacement>,
-        Option<&str>,
-        Option<&str>,
-        bool,
-    )] = &[
+    for (open, default_p, exp_after, exp_under, exp_explicit) in [
         ("⟦say after:b-1⟧A", None, Some("b-1"), None, true),
         ("⟦say under:b-2⟧B", None, None, Some("b-2"), true),
         ("⟦say final⟧C", None, None, None, false),
@@ -532,21 +525,20 @@ fn cross_channel_edits_questions_status_placement_and_working_presence() {
             None,
             false,
         ),
-    ];
-    for (open, default_p, exp_after, exp_under, exp_explicit) in cases {
-        let mut pr = reporter();
-        pr.turn_started();
+    ] {
+        let mut pr = started();
         let _ = frames(&mut pr);
-        pr.set_default_reply_placement(default_p.clone());
+        pr.set_default_reply_placement(default_p);
         assert!(pr.text(open).is_empty());
-        let live = frames(&mut pr);
-        assert!(live.iter().any(|f| f.reply_message_id.is_some()
-            && f.reply_after_message_id.as_deref() == *exp_after
-            && f.reply_under_message_id.as_deref() == *exp_under));
+        assert!(frames(&mut pr).iter().any(|f| {
+            f.reply_message_id.is_some()
+                && f.reply_after_message_id.as_deref() == exp_after
+                && f.reply_under_message_id.as_deref() == exp_under
+        }));
         let c = closed(pr.text("⟦/say⟧"));
         assert_eq!(
             (c.after.as_deref(), c.under.as_deref(), c.explicit_placement),
-            (*exp_after, *exp_under, *exp_explicit)
+            (exp_after, exp_under, exp_explicit)
         );
     }
 
@@ -581,12 +573,14 @@ fn cross_channel_edits_questions_status_placement_and_working_presence() {
     r2.tool(Some("Bash"), Some("pnpm test"), None);
     let tool_f = frames(&mut r2).pop().unwrap();
     assert_eq!(
-        tool_f.anchor_message_id.as_deref(),
-        Some(first.reply.message_id.as_str())
-    );
-    assert_eq!(
-        tool_f.working_presence.as_ref().unwrap().object.as_deref(),
-        Some("Bash · pnpm test")
+        (
+            tool_f.anchor_message_id.as_deref(),
+            tool_f.working_presence.as_ref().unwrap().object.as_deref()
+        ),
+        (
+            Some(first.reply.message_id.as_str()),
+            Some("Bash · pnpm test")
+        )
     );
 }
 
@@ -600,26 +594,29 @@ fn work_spans_diffs_parallel_tools_checkpoints_sanitization_and_message_boundari
         None,
     );
     let name = r.next_frame(true).unwrap().tool_name.unwrap();
-    assert_eq!(name.chars().count(), TOOL_NAME_MAX_CHARS);
-    assert!(!name.contains('\n'));
+    assert!(name.chars().count() == TOOL_NAME_MAX_CHARS && !name.contains('\n'));
     r.tool(Some(""), None, None);
     assert_eq!(r.next_frame(true).unwrap().tool_name, None);
-    assert_eq!(
-        sanitize_tool_detail("curl -H 'Authorization: Bearer secret123' https://user:pass@example.com/api?token=abc&q=1\nsecond").as_deref(),
-        Some("curl -H 'Authorization: Bearer [redacted]' https://[redacted]@example.com/api?token=[redacted]&q=1")
-    );
-    assert_eq!(
-        sanitize_tool_detail("OPENAI_API_KEY=sk-1234567890abcdef --password supersecret")
-            .as_deref(),
-        Some("OPENAI_API_KEY=[redacted] --password [redacted]")
-    );
+    for (raw, expected) in [
+        (
+            "curl -H 'Authorization: Bearer secret123' https://user:pass@example.com/api?token=abc&q=1\nsecond",
+            Some(
+                "curl -H 'Authorization: Bearer [redacted]' https://[redacted]@example.com/api?token=[redacted]&q=1",
+            ),
+        ),
+        (
+            "OPENAI_API_KEY=sk-1234567890abcdef --password supersecret",
+            Some("OPENAI_API_KEY=[redacted] --password [redacted]"),
+        ),
+        (" \n\t ", None),
+    ] {
+        assert_eq!(sanitize_tool_detail(raw).as_deref(), expected);
+    }
     let long = sanitize_tool_detail(&"a".repeat(250)).unwrap();
-    assert_eq!(long.chars().count(), LIVE_OUTPUT_TOOL_DETAIL_MAX_CHARS);
-    assert!(long.ends_with('…') && sanitize_tool_detail(" \n\t ").is_none());
+    assert!(long.chars().count() == LIVE_OUTPUT_TOOL_DETAIL_MAX_CHARS && long.ends_with('…'));
 
     // Work span rotation, BOM trim, 2-phase enrichment, diff budget & repeated unfitted enrichments.
-    let mut r = reporter();
-    r.turn_started();
+    let mut r = started();
     let empty_id = r.next_frame(true).unwrap().work_message_id.unwrap();
     r.turn_ended();
     assert!(r.take_committed_work().is_empty());
@@ -661,17 +658,15 @@ fn work_spans_diffs_parallel_tools_checkpoints_sanitization_and_message_boundari
         (1, span1.as_str())
     );
     match &comm[0].activity {
-        ChannelActivity::Work { steps, .. } => {
-            assert_eq!(
-                (
-                    steps.len(),
-                    steps[0].tool.as_str(),
-                    steps[0].diff.as_deref(),
-                    steps[1].diff.as_deref()
-                ),
-                (2, "Edit", Some("-old\n+new"), Some("@@ -1 +1 @@\n-a\n+b"))
-            );
-        }
+        ChannelActivity::Work { steps, .. } => assert_eq!(
+            (
+                steps.len(),
+                steps[0].tool.as_str(),
+                steps[0].diff.as_deref(),
+                steps[1].diff.as_deref()
+            ),
+            (2, "Edit", Some("-old\n+new"), Some("@@ -1 +1 @@\n-a\n+b"))
+        ),
         other => panic!("{other:?}"),
     }
 
@@ -709,8 +704,7 @@ fn work_spans_diffs_parallel_tools_checkpoints_sanitization_and_message_boundari
         ),
         other => panic!("{other:?}"),
     };
-    let mut r = reporter();
-    r.turn_started();
+    let mut r = started();
     r.tool(Some("Read"), Some("a.ts"), None);
     let _ = r.text("⟦doc edit:block-13⟧v1⟦/doc⟧");
     r.turn_ended();
@@ -731,8 +725,7 @@ fn work_spans_diffs_parallel_tools_checkpoints_sanitization_and_message_boundari
     assert_eq!(work_ids(&r.take_committed_work()).2, None);
 
     // Parallel tools stay in Tool until all finish.
-    let mut r = reporter();
-    r.turn_started();
+    let mut r = started();
     let _ = frames(&mut r);
     r.tool_with_id(
         Some("c-bash"),
@@ -764,8 +757,7 @@ fn work_spans_diffs_parallel_tools_checkpoints_sanitization_and_message_boundari
     );
 
     // Work span checkpoints coalesce then finalize.
-    let mut r = reporter();
-    r.turn_started();
+    let mut r = started();
     let wid = r.next_frame(true).unwrap().work_message_id.unwrap();
     let t0 = std::time::Instant::now();
     assert!(
@@ -776,8 +768,7 @@ fn work_spans_diffs_parallel_tools_checkpoints_sanitization_and_message_boundari
     assert!(r.take_due_work_checkpoint(t0).is_none());
     r.enrich_tool(Some("Edit"), Some("app.tsx"), Some("-a\n+b"), false);
     let t1 = t0 + WORK_CHECKPOINT_FIRST_DELAY + Duration::from_millis(50);
-    let cp1 = r.take_due_work_checkpoint(t1).unwrap();
-    assert_eq!(cp1.message_id, wid);
+    assert_eq!(r.take_due_work_checkpoint(t1).unwrap().message_id, wid);
     assert!(
         r.take_due_work_checkpoint(t1 + Duration::from_secs(10))
             .is_none()
@@ -792,12 +783,12 @@ fn work_spans_diffs_parallel_tools_checkpoints_sanitization_and_message_boundari
             .is_some()
     );
     r.turn_ended();
-    let fin = r.take_committed_work();
-    assert!(
-        matches!(&fin[0].activity, ChannelActivity::Work { steps, in_progress: None, .. } if steps.len() == 2)
-    );
+    assert!(matches!(
+        &r.take_committed_work()[0].activity,
+        ChannelActivity::Work { steps, in_progress: None, .. } if steps.len() == 2
+    ));
 
-    // Beta.286 unclosed prefix + tool boundary + watchdog nudge + message id switch + steer boundary.
+    // Unclosed prefix + tool boundary + watchdog nudge + message id switch + steer boundary.
     for prefix in [
         "`xmatrix --version",
         "```sh\nxmatrix",
@@ -836,13 +827,13 @@ fn work_spans_diffs_parallel_tools_checkpoints_sanitization_and_message_boundari
     for i in 0..8 {
         r.tool(Some("Bash"), Some(&format!("step {i}")), None);
     }
-    let nudge = r.live_sync.take_nudge(
-        std::time::Instant::now() + Duration::from_secs(181),
-        false,
-        true,
-    );
     assert!(
-        nudge
+        r.live_sync
+            .take_nudge(
+                std::time::Instant::now() + Duration::from_secs(181),
+                false,
+                true
+            )
             .as_deref()
             .is_some_and(|s| s.contains("⟦doc edit:self⟧"))
     );
@@ -853,8 +844,7 @@ fn work_spans_diffs_parallel_tools_checkpoints_sanitization_and_message_boundari
         Some("#1")
     );
 
-    let mut r = reporter();
-    r.turn_started();
+    let mut r = started();
     assert_eq!(r.text_for_message(Some("m1"), "⟦doc confirm @codex after:#1⟧ok?⟦/doc⟧\n⟦status⟧`t\n⟦doc patch:self final⟧\n<<<\na\n===\n`x").len(), 1);
     assert!(r.finish_message_boundary().is_empty());
     r.thinking();
@@ -868,8 +858,7 @@ fn work_spans_diffs_parallel_tools_checkpoints_sanitization_and_message_boundari
         "<<<\na\n===\nb\n>>>"
     );
 
-    let mut r = reporter();
-    r.turn_started();
+    let mut r = started();
     assert!(
         r.text_for_message(Some("m1"), "⟦doc under:#1⟧Half")
             .is_empty()
@@ -879,25 +868,19 @@ fn work_spans_diffs_parallel_tools_checkpoints_sanitization_and_message_boundari
         closed(r.text_for_message(Some("m2"), "⟦doc under:#1 final⟧Clean.⟦/doc⟧")).body,
         "Clean."
     );
-    assert!(
-        frames(&mut r)
-            .iter()
-            .any(|f| f.reply_abandoned == Some(true)
-                && f.reply_message_id.as_deref() == Some(ab_id.as_str()))
-    );
+    assert!(frames(&mut r).iter().any(|f| {
+        f.reply_abandoned == Some(true) && f.reply_message_id.as_deref() == Some(ab_id.as_str())
+    }));
 }
 
 #[test]
 fn block_stream_v1_lifecycle_edges_utf16_emoji_and_upgrade() {
     // 1. Marker-only + whitespace waits; first visible text opens immediately; cursor stays text-free.
-    let mut r = reporter();
-    r.set_use_block_stream(true);
-    r.turn_started();
+    let mut r = started_bs();
     assert!(r.text("⟦doc under:m-10⟧").is_empty() && r.drain_block_stream_outbox().is_empty());
     assert!(r.text("   \n\t").is_empty() && r.drain_block_stream_outbox().is_empty());
     assert!(r.text("Hello").is_empty());
-    let open = r.drain_block_stream_outbox();
-    let bid = match &open[..] {
+    let bid = match r.drain_block_stream_outbox().as_slice() {
         [
             AgentInstanceClientMessage::BlockStreamOpen {
                 block_id,
@@ -927,29 +910,30 @@ fn block_stream_v1_lifecycle_edges_utf16_emoji_and_upgrade() {
     );
     assert_eq!(cf.working_presence.as_ref().unwrap().verb, "writing");
     assert!(r.text(" world").is_empty());
-    assert!(
-        matches!(r.take_block_stream_frames().as_slice(), [AgentInstanceClientMessage::BlockStreamDelta { seq: 1, append, .. }] if append == " world")
-    );
-    let rep = closed(r.text("!⟦/doc⟧"));
+    assert!(matches!(
+        r.take_block_stream_frames().as_slice(),
+        [AgentInstanceClientMessage::BlockStreamDelta { seq: 1, append, .. }] if append == " world"
+    ));
     assert_eq!(
-        rep.block_stream,
+        closed(r.text("!⟦/doc⟧")).block_stream,
         Some(ClosedBlockStream {
-            block_id: bid.clone(),
+            block_id: bid,
             mode: BlockStreamMode::Create
         })
     );
-    assert!(
-        matches!(r.drain_block_stream_outbox().as_slice(), [AgentInstanceClientMessage::BlockStreamDelta { seq: 2, append, .. }] if append == "!")
-    );
+    assert!(matches!(
+        r.drain_block_stream_outbox().as_slice(),
+        [AgentInstanceClientMessage::BlockStreamDelta { seq: 2, append, .. }] if append == "!"
+    ));
 
     // 2. Edit open + unclosed abort; live edit before receipt keeps one block across assistant messages.
-    let mut r = reporter();
-    r.set_use_block_stream(true);
-    r.turn_started();
+    let mut r = started_bs();
     assert!(r.text("⟦doc edit:block-99⟧Revised").is_empty());
-    assert!(
-        matches!(r.take_block_stream_frames().as_slice(), [AgentInstanceClientMessage::BlockStreamOpen { block_id, mode: BlockStreamMode::Replace, initial_text: Some(t), .. }] if block_id == "block-99" && t == "Revised")
-    );
+    assert!(matches!(
+        r.take_block_stream_frames().as_slice(),
+        [AgentInstanceClientMessage::BlockStreamOpen { block_id, mode: BlockStreamMode::Replace, initial_text: Some(t), .. }]
+            if block_id == "block-99" && t == "Revised"
+    ));
     assert_eq!(
         r.next_frame(true)
             .unwrap()
@@ -960,15 +944,18 @@ fn block_stream_v1_lifecycle_edges_utf16_emoji_and_upgrade() {
         "editing"
     );
     assert_eq!(r.turn_ended(), [ReplyEnd::Unclosed]);
-    assert!(
-        matches!(r.drain_block_stream_outbox().as_slice(), [AgentInstanceClientMessage::BlockStreamAbort { block_id, reason: Some(reason), .. }] if block_id == "block-99" && reason == "unclosed")
-    );
+    assert!(matches!(
+        r.drain_block_stream_outbox().as_slice(),
+        [AgentInstanceClientMessage::BlockStreamAbort { block_id, reason: Some(reason), .. }]
+            if block_id == "block-99" && reason == "unclosed"
+    ));
 
     let mut r = Reporter::new("live-edit-before-receipt");
     r.set_use_block_stream(true);
     r.turn_started();
-    let first = closed(r.text_for_message(Some("a"), "⟦doc under:q⟧First.⟦/doc⟧"));
-    let fid = first.reply.message_id;
+    let fid = closed(r.text_for_message(Some("a"), "⟦doc under:q⟧First.⟦/doc⟧"))
+        .reply
+        .message_id;
     assert_eq!(r.drain_block_stream_outbox().len(), 1);
     r.text_for_message(Some("b"), "⟦doc edit:self final⟧Second.");
     r.set_use_block_stream(true);
@@ -983,24 +970,24 @@ fn block_stream_v1_lifecycle_edges_utf16_emoji_and_upgrade() {
     );
     r.turn_ended();
     r.turn_started();
-    let next = closed(r.text("⟦doc edit:self⟧Independent.⟦/doc⟧"));
-    assert_ne!(next.reply.message_id, fid);
+    assert_ne!(
+        closed(r.text("⟦doc edit:self⟧Independent.⟦/doc⟧"))
+            .reply
+            .message_id,
+        fid
+    );
 
     // 3. Upgrade pre-connect unshown draft; delta drop rollback; surrogate-pair emoji UTF-16 split.
-    let mut r = reporter();
-    r.set_use_block_stream(false);
-    r.turn_started();
+    let mut r = started();
     assert!(
-        r.text("⟦doc append⟧先吐出的第一行").is_empty()
-            && r.drain_block_stream_outbox().is_empty()
+        r.text("⟦doc append⟧先吐出的第一行").is_empty() && r.drain_block_stream_outbox().is_empty()
     );
     r.set_use_block_stream(true);
-    assert!(
-        matches!(r.drain_block_stream_outbox().as_slice(), [AgentInstanceClientMessage::BlockStreamOpen { initial_text: Some(t), .. }] if t == "先吐出的第一行")
-    );
-    let mut r = reporter();
-    r.set_use_block_stream(true);
-    r.turn_started();
+    assert!(matches!(
+        r.drain_block_stream_outbox().as_slice(),
+        [AgentInstanceClientMessage::BlockStreamOpen { initial_text: Some(t), .. }] if t == "先吐出的第一行"
+    ));
+    let mut r = started_bs();
     assert!(r.text("⟦doc append⟧前半段").is_empty());
     let id = match &r.drain_block_stream_outbox()[0] {
         AgentInstanceClientMessage::BlockStreamOpen { block_id, .. } => block_id.clone(),
@@ -1008,18 +995,17 @@ fn block_stream_v1_lifecycle_edges_utf16_emoji_and_upgrade() {
     };
     assert!(r.text("后半段").is_empty() && r.take_block_stream_frames().len() == 1);
     r.block_stream_open_dropped(&id);
-    assert!(
-        matches!(r.take_block_stream_frames().as_slice(), [AgentInstanceClientMessage::BlockStreamOpen { block_id, initial_text: Some(t), .. }] if block_id == &id && t == "前半段后半段")
-    );
+    assert!(matches!(
+        r.take_block_stream_frames().as_slice(),
+        [AgentInstanceClientMessage::BlockStreamOpen { block_id, initial_text: Some(t), .. }]
+            if block_id == &id && t == "前半段后半段"
+    ));
 
-    let mut r = reporter();
-    r.set_use_block_stream(true);
-    r.turn_started();
+    let mut r = started_bs();
     let _ = closed(r.text(&format!("⟦doc append final⟧{}⟦/doc⟧", "🚀".repeat(5_000))));
     let out = r.drain_block_stream_outbox();
-    assert_eq!(out.len(), 2);
-    match (&out[0], &out[1]) {
-        (
+    match out.as_slice() {
+        [
             AgentInstanceClientMessage::BlockStreamOpen {
                 initial_text: Some(t1),
                 ..
@@ -1027,13 +1013,13 @@ fn block_stream_v1_lifecycle_edges_utf16_emoji_and_upgrade() {
             AgentInstanceClientMessage::BlockStreamDelta {
                 seq: 1, append: t2, ..
             },
-        ) => {
-            assert_eq!(t1.encode_utf16().count(), BLOCK_STREAM_DELTA_MAX_CHARS);
-            assert_eq!(
-                t2.encode_utf16().count(),
+        ] => assert_eq!(
+            (t1.encode_utf16().count(), t2.encode_utf16().count()),
+            (
+                BLOCK_STREAM_DELTA_MAX_CHARS,
                 10_000 - BLOCK_STREAM_DELTA_MAX_CHARS
-            );
-        }
+            )
+        ),
         other => panic!("{other:?}"),
     }
 }
@@ -1044,7 +1030,6 @@ async fn observe_trace_dedups_backends_and_respects_page_co_write_boundary() {
     use xmatrix_cli_core::page_assistant_output::CAPABILITY as PAGE_OUTPUT_CAPABILITY;
     use xmatrix_cli_core::protocol::AgentInstanceServerMessage;
 
-    // 1. Multi-backend trace observation without tool input leakage + codex liveStreamed dedup.
     const TURN: &str = "c-live-observe-trace";
     let mut client = AgentInstanceConnectionClient::new(
         "ws://127.0.0.1:1/ws/agent-instances".into(),
@@ -1056,8 +1041,7 @@ async fn observe_trace_dedups_backends_and_respects_page_co_write_boundary() {
     let mut heard = client.event_rx.take().unwrap();
     let relay = Arc::new(client);
     let agent = test_agent("builder", "codex");
-    let obs =
-        |phase, source, payload| observe_trace(&relay, &agent, TURN, phase, source, &payload);
+    let obs = |phase, source, payload| observe_trace(&relay, &agent, TURN, phase, source, &payload);
     let state = || {
         let all = locked(&LIVE);
         let r = &all.get(TURN).unwrap().reporter;
@@ -1067,22 +1051,10 @@ async fn observe_trace_dedups_backends_and_respects_page_co_write_boundary() {
             r.draft.as_ref().map(|d| d.text.clone()),
         )
     };
-    assert!(!obs(
-        "turn_started",
-        "codex_app_server",
-        serde_json::json!({})
-    ));
+    assert!(!obs("turn_started", "codex_app_server", json!({})));
     assert_eq!(state(), (LiveOutputState::Thinking, None, None));
-    obs(
-        "assistant_delta",
-        "acp",
-        serde_json::json!({"delta":"⟦say⟧Half"}),
-    );
-    obs(
-        "assistant_delta",
-        CLAUDE_SOURCE,
-        serde_json::json!({"delta":" twice"}),
-    );
+    obs("assistant_delta", "acp", json!({"delta": "⟦say⟧Half"}));
+    obs("assistant_delta", CLAUDE_SOURCE, json!({"delta": " twice"}));
     assert_eq!(
         state(),
         (LiveOutputState::Writing, None, Some("Half".into()))
@@ -1090,28 +1062,24 @@ async fn observe_trace_dedups_backends_and_respects_page_co_write_boundary() {
     obs(
         "tool_call",
         "acp",
-        serde_json::json!({"update":{"kind":"execute","title":"rm -rf ./secret"}}),
+        json!({"update": {"kind": "execute", "title": "rm -rf ./secret"}}),
     );
     assert_eq!(state().1.as_deref(), Some("execute"));
     obs(
         "tool_call_started",
         CLAUDE_SOURCE,
-        serde_json::json!({"item":{"name":"Bash","input":{"command":"cat .env"}}}),
+        json!({"item": {"name": "Bash", "input": {"command": "cat .env"}}}),
     );
     assert_eq!(state().1.as_deref(), Some("Bash"));
-    obs("tool_result", CLAUDE_SOURCE, serde_json::json!({}));
+    obs("tool_result", CLAUDE_SOURCE, json!({}));
     assert_eq!(state().0, LiveOutputState::Thinking);
     obs(
         "runtime_event",
         "codex_app_server",
-        serde_json::json!({"category":"tool","status":"started","summary":"ls"}),
+        json!({"category": "tool", "status": "started", "summary": "ls"}),
     );
     assert_eq!((state().0, state().1), (LiveOutputState::Tool, None));
-    assert!(obs(
-        "turn_interrupted",
-        "codex_app_server",
-        serde_json::json!({})
-    ));
+    assert!(obs("turn_interrupted", "codex_app_server", json!({})));
     assert_eq!(state(), (LiveOutputState::Idle, None, None));
     assert!(heard.try_recv().is_err());
 
@@ -1122,7 +1090,7 @@ async fn observe_trace_dedups_backends_and_respects_page_co_write_boundary() {
         CODEX_CH,
         "turn_started",
         "codex_app_server",
-        &serde_json::json!({}),
+        &json!({}),
     );
     text_with_message_id(
         &relay,
@@ -1137,7 +1105,7 @@ async fn observe_trace_dedups_backends_and_respects_page_co_write_boundary() {
         CODEX_CH,
         "assistant_delta",
         "codex_app_server",
-        &serde_json::json!({"delta":"⟦doc append⟧实时首行","messageId":"item-1","liveStreamed":true}),
+        &json!({"delta": "⟦doc append⟧实时首行", "messageId": "item-1", "liveStreamed": true}),
     );
     assert_eq!(
         locked(&LIVE)
@@ -1153,7 +1121,7 @@ async fn observe_trace_dedups_backends_and_respects_page_co_write_boundary() {
         CODEX_CH,
         "turn_interrupted",
         "codex_app_server",
-        &serde_json::json!({}),
+        &json!({}),
     );
 
     // 2. page_assistant_output_v1 does not swallow ordinary Channel marked replies, but Page co-write turns do.
@@ -1217,13 +1185,9 @@ async fn observe_trace_dedups_backends_and_respects_page_co_write_boundary() {
             &p_relay, P_CH, phase, "acp", &agy, None, None, payload,
         )
     };
-    send_trace("turn_started", serde_json::json!({})).await;
+    send_trace("turn_started", json!({})).await;
     assert!(crate::runtime_page_output::enabled(P_CH) && !writes_a_page(P_CH));
-    send_trace(
-        "assistant_delta",
-        serde_json::json!({"delta":"⟦say⟧Hello from ACP"}),
-    )
-    .await;
+    send_trace("assistant_delta", json!({"delta": "⟦say⟧Hello from ACP"})).await;
     let streamed = tokio::time::timeout(Duration::from_secs(2), async {
         while let Some(f) = ws_rx.recv().await {
             if f["type"] == "live_output"
@@ -1238,15 +1202,21 @@ async fn observe_trace_dedups_backends_and_respects_page_co_write_boundary() {
     .await
     .unwrap();
     assert_eq!(streamed["state"], "writing");
-    send_trace("turn_completed", serde_json::json!({})).await;
+    send_trace("turn_completed", json!({})).await;
     let notice = tokio::time::timeout(Duration::from_secs(2), async {
         while let Some(ev) = p_heard.recv().await {
-            if let xmatrix_cli_core::agent_instance_connection::AgentInstanceConnectionEvent::PageCoWrite(xmatrix_cli_core::page_co_write::PageCoWriteEvent::Outcome { prompt, .. }) = ev && prompt.contains("never closed with ⟦/doc⟧") {
+            if let xmatrix_cli_core::agent_instance_connection::AgentInstanceConnectionEvent::PageCoWrite(
+                xmatrix_cli_core::page_co_write::PageCoWriteEvent::Outcome { prompt, .. },
+            ) = ev
+                && prompt.contains("never closed with ⟦/doc⟧")
+            {
                 return prompt;
             }
         }
         panic!("missing unclosed notice");
-    }).await.unwrap();
+    })
+    .await
+    .unwrap();
     assert!(notice.contains("[Reply]"));
 
     text_with_message_id(&p_relay, &agy, P_CH, None, "⟦say⟧Streaming from Claude");
@@ -1257,14 +1227,7 @@ async fn observe_trace_dedups_backends_and_respects_page_co_write_boundary() {
             .map(|d| d.text.as_str()),
         Some("Streaming from Claude")
     );
-    observe_trace(
-        &p_relay,
-        &agy,
-        P_CH,
-        "turn_interrupted",
-        "acp",
-        &serde_json::json!({}),
-    );
+    observe_trace(&p_relay, &agy, P_CH, "turn_interrupted", "acp", &json!({}));
 
     crate::runtime_page_co_write::follow(
         &p_relay,
@@ -1278,11 +1241,11 @@ async fn observe_trace_dedups_backends_and_respects_page_co_write_boundary() {
         false,
     );
     crate::runtime_page_co_write::turn_queued(P_CH, 1);
-    send_trace("turn_started", serde_json::json!({})).await;
+    send_trace("turn_started", json!({})).await;
     assert!(writes_a_page(P_CH));
     send_trace(
         "assistant_delta",
-        serde_json::json!({"delta":"⟦say⟧Not a channel reply"}),
+        json!({"delta": "⟦say⟧Not a channel reply"}),
     )
     .await;
     assert!(
@@ -1291,7 +1254,7 @@ async fn observe_trace_dedups_backends_and_respects_page_co_write_boundary() {
             .and_then(|l| l.reporter.draft.as_ref())
             .is_none()
     );
-    send_trace("turn_completed", serde_json::json!({})).await;
+    send_trace("turn_completed", json!({})).await;
     assert!(!writes_a_page(P_CH));
     server.abort();
 }

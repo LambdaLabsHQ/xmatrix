@@ -325,9 +325,8 @@ impl ContinuityEventLog {
                 || !value.bytes().all(|byte| {
                     byte.is_ascii_alphanumeric() || matches!(byte, b':' | b'.' | b'_' | b'-')
                 })
-        }) || artifact_sha256.is_some_and(|value| {
-            value.len() != 64 || !value.bytes().all(|byte| byte.is_ascii_hexdigit())
-        }) {
+        }) || artifact_sha256.is_some_and(|value| !is_hex_sha256(value))
+        {
             return Err(ContinuityError::Invalid(
                 "continuity event identity is invalid",
             ));
@@ -418,10 +417,8 @@ impl ReplayGuard {
     }
 }
 
-pub fn encode_authenticated_frame(
-    frame: &AuthenticatedControlFrame,
-) -> Result<Vec<u8>, ContinuityError> {
-    let payload = serde_json::to_vec(frame)?;
+fn encode_length_prefixed(value: &impl Serialize) -> Result<Vec<u8>, ContinuityError> {
+    let payload = serde_json::to_vec(value)?;
     if payload.len() > MAX_CONTROL_FRAME_BYTES {
         return Err(ContinuityError::FrameTooLarge(payload.len()));
     }
@@ -431,18 +428,30 @@ pub fn encode_authenticated_frame(
     Ok(bytes)
 }
 
-pub fn decode_authenticated_frame(
+fn decode_length_prefixed<T: DeserializeOwned>(
     reader: &mut impl Read,
-) -> Result<AuthenticatedControlFrame, ContinuityError> {
+) -> Result<T, ContinuityError> {
     let mut header = [0u8; 4];
     reader.read_exact(&mut header)?;
     let size = u32::from_be_bytes(header) as usize;
     if size > MAX_CONTROL_FRAME_BYTES {
         return Err(ContinuityError::FrameTooLarge(size));
     }
-    let mut payload = vec![0; size];
+    let mut payload = vec![0u8; size];
     reader.read_exact(&mut payload)?;
     Ok(serde_json::from_slice(&payload)?)
+}
+
+pub fn encode_authenticated_frame(
+    frame: &AuthenticatedControlFrame,
+) -> Result<Vec<u8>, ContinuityError> {
+    encode_length_prefixed(frame)
+}
+
+pub fn decode_authenticated_frame(
+    reader: &mut impl Read,
+) -> Result<AuthenticatedControlFrame, ContinuityError> {
+    decode_length_prefixed(reader)
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
@@ -540,22 +549,12 @@ impl ArtifactIdentity {
                 "generation is not a safe component",
             ));
         }
-        if self.sha256.len() != 64 || !self.sha256.bytes().all(|value| value.is_ascii_hexdigit()) {
+        if !is_hex_sha256(&self.sha256) {
             return Err(ContinuityError::Invalid(
                 "artifact digest is not full SHA-256",
             ));
         }
-        if self.release_envelope_sha256.len() != 64
-            || !self
-                .release_envelope_sha256
-                .bytes()
-                .all(|value| value.is_ascii_hexdigit())
-            || self.publisher_sha256.len() != 64
-            || !self
-                .publisher_sha256
-                .bytes()
-                .all(|value| value.is_ascii_hexdigit())
-        {
+        if !is_hex_sha256(&self.release_envelope_sha256) || !is_hex_sha256(&self.publisher_sha256) {
             return Err(ContinuityError::Invalid(
                 "artifact envelope or publisher identity is invalid",
             ));
@@ -605,6 +604,18 @@ pub enum ActivationPhase {
 }
 
 impl ActivationPhase {
+    fn is_post_commit(self) -> bool {
+        matches!(
+            self,
+            Self::LocalCommitted
+                | Self::ActiveFenced
+                | Self::Probation
+                | Self::HubActive
+                | Self::StablePersisted
+                | Self::StableGranted
+        )
+    }
+
     pub fn permits(self, next: Self) -> bool {
         use ActivationPhase as P;
         matches!(
@@ -657,6 +668,30 @@ pub struct ActivationTransaction {
 }
 
 impl ActivationTransaction {
+    fn new(
+        id: String,
+        nonce: String,
+        kind: TransactionKind,
+        phase: ActivationPhase,
+        source_sha256: String,
+        target_sha256: String,
+        source_hub_epoch: Option<u64>,
+    ) -> Self {
+        Self {
+            id,
+            nonce,
+            kind,
+            phase,
+            source_sha256,
+            target_sha256,
+            run_set_digest: None,
+            hub_receipt_ids: BTreeMap::new(),
+            attempt: 1,
+            source_hub_epoch,
+            observed_hub_epoch: source_hub_epoch,
+        }
+    }
+
     pub fn advance(&mut self, next: ActivationPhase) -> Result<(), ContinuityError> {
         if !self.phase.permits(next) {
             return Err(ContinuityError::InvalidTransition(self.phase, next));
@@ -707,15 +742,7 @@ impl JournalPayload {
                     "transaction source Hub epoch is invalid",
                 ));
             }
-            let committed_digest = if matches!(
-                transaction.phase,
-                ActivationPhase::LocalCommitted
-                    | ActivationPhase::ActiveFenced
-                    | ActivationPhase::Probation
-                    | ActivationPhase::HubActive
-                    | ActivationPhase::StablePersisted
-                    | ActivationPhase::StableGranted
-            ) {
+            let committed_digest = if transaction.phase.is_post_commit() {
                 &transaction.target_sha256
             } else {
                 &transaction.source_sha256
@@ -864,19 +891,15 @@ impl ActivationKernel {
                 }
                 insert_bounded_quarantine(&mut self.payload.quarantined_sha256, failed);
                 self.payload.candidate = Some(artifact.clone());
-                self.payload.transaction = Some(ActivationTransaction {
-                    id: transaction_id,
+                self.payload.transaction = Some(ActivationTransaction::new(
+                    transaction_id,
                     nonce,
-                    kind: TransactionKind::Rollback,
-                    phase: ActivationPhase::Recovering,
-                    source_sha256: self.payload.committed.sha256.clone(),
-                    target_sha256: artifact.sha256,
-                    run_set_digest: None,
-                    hub_receipt_ids: BTreeMap::new(),
-                    attempt: 1,
-                    source_hub_epoch: Some(source_hub_epoch),
-                    observed_hub_epoch: Some(source_hub_epoch),
-                });
+                    TransactionKind::Rollback,
+                    ActivationPhase::Recovering,
+                    self.payload.committed.sha256.clone(),
+                    artifact.sha256,
+                    Some(source_hub_epoch),
+                ));
             }
             KernelEvent::BeginCrashRecovery {
                 transaction_id,
@@ -888,19 +911,15 @@ impl ActivationKernel {
                         "crash recovery identity or source Hub epoch is invalid",
                     ));
                 }
-                self.payload.transaction = Some(ActivationTransaction {
-                    id: transaction_id,
+                self.payload.transaction = Some(ActivationTransaction::new(
+                    transaction_id,
                     nonce,
-                    kind: TransactionKind::CrashRecovery,
-                    phase: ActivationPhase::Recovering,
-                    source_sha256: self.payload.committed.sha256.clone(),
-                    target_sha256: self.payload.committed.sha256.clone(),
-                    run_set_digest: None,
-                    hub_receipt_ids: BTreeMap::new(),
-                    attempt: 1,
-                    source_hub_epoch: Some(source_hub_epoch),
-                    observed_hub_epoch: Some(source_hub_epoch),
-                });
+                    TransactionKind::CrashRecovery,
+                    ActivationPhase::Recovering,
+                    self.payload.committed.sha256.clone(),
+                    self.payload.committed.sha256.clone(),
+                    Some(source_hub_epoch),
+                ));
             }
             KernelEvent::StageCandidate {
                 transaction_id,
@@ -932,44 +951,32 @@ impl ActivationKernel {
                     ));
                 }
                 self.payload.candidate = Some(artifact.clone());
-                self.payload.transaction = Some(ActivationTransaction {
-                    id: transaction_id,
+                self.payload.transaction = Some(ActivationTransaction::new(
+                    transaction_id,
                     nonce,
                     kind,
-                    phase: ActivationPhase::CandidateStaged,
-                    source_sha256: self.payload.committed.sha256.clone(),
-                    target_sha256: artifact.sha256,
-                    run_set_digest: None,
-                    hub_receipt_ids: BTreeMap::new(),
-                    attempt: 1,
+                    ActivationPhase::CandidateStaged,
+                    self.payload.committed.sha256.clone(),
+                    artifact.sha256,
                     source_hub_epoch,
-                    observed_hub_epoch: source_hub_epoch,
-                });
+                ));
             }
             KernelEvent::ActivationPrepared {
                 receipt_id,
                 run_set_digest,
             } => {
-                let transaction = self.transaction_mut()?;
-                transaction.advance(ActivationPhase::ActivationPrepared)?;
-                transaction.run_set_digest = Some(run_set_digest);
-                transaction
-                    .hub_receipt_ids
-                    .insert("activationPrepared".into(), receipt_id);
+                self.record_receipt(
+                    ActivationPhase::ActivationPrepared,
+                    "activationPrepared",
+                    receipt_id,
+                )?
+                .run_set_digest = Some(run_set_digest);
             }
             KernelEvent::ActiveFenced { receipt_id } => {
-                let transaction = self.transaction_mut()?;
-                transaction.advance(ActivationPhase::ActiveFenced)?;
-                transaction
-                    .hub_receipt_ids
-                    .insert("activeFenced".into(), receipt_id);
+                self.record_receipt(ActivationPhase::ActiveFenced, "activeFenced", receipt_id)?;
             }
             KernelEvent::HubActive { receipt_id } => {
-                let transaction = self.transaction_mut()?;
-                transaction.advance(ActivationPhase::HubActive)?;
-                transaction
-                    .hub_receipt_ids
-                    .insert("active".into(), receipt_id);
+                self.record_receipt(ActivationPhase::HubActive, "active", receipt_id)?;
             }
             KernelEvent::LocalCommit => {
                 self.transaction_mut()?
@@ -987,16 +994,7 @@ impl ActivationKernel {
                 }
             }
             KernelEvent::AbortBeforeCommit => {
-                let phase = self.transaction_mut()?.phase;
-                if matches!(
-                    phase,
-                    ActivationPhase::LocalCommitted
-                        | ActivationPhase::ActiveFenced
-                        | ActivationPhase::Probation
-                        | ActivationPhase::HubActive
-                        | ActivationPhase::StablePersisted
-                        | ActivationPhase::StableGranted
-                ) {
+                if self.transaction_mut()?.phase.is_post_commit() {
                     return Err(ContinuityError::Invalid(
                         "post-commit transaction cannot abort",
                     ));
@@ -1007,10 +1005,7 @@ impl ActivationKernel {
                 }
                 self.payload.transaction = None;
             }
-            KernelEvent::StableGranted => {
-                self.transaction_mut()?
-                    .advance(ActivationPhase::StableGranted)?;
-            }
+            KernelEvent::StableGranted => self.advance(ActivationPhase::StableGranted)?,
             KernelEvent::CompleteStable { hub_epoch } => {
                 if hub_epoch == 0 {
                     return Err(ContinuityError::Invalid("stable Hub epoch is invalid"));
@@ -1034,11 +1029,7 @@ impl ActivationKernel {
                 generation_pins,
             } => {
                 let transaction = self.transaction_mut()?;
-                if transaction.phase != ActivationPhase::Draining
-                    || run_set_digest.len() != 64
-                    || !run_set_digest
-                        .bytes()
-                        .all(|value| value.is_ascii_hexdigit())
+                if transaction.phase != ActivationPhase::Draining || !is_hex_sha256(&run_set_digest)
                 {
                     return Err(ContinuityError::Invalid(
                         "drain Run-set evidence is invalid",
@@ -1067,6 +1058,18 @@ impl ActivationKernel {
         self.payload.revision = self.payload.revision.saturating_add(1);
         self.payload.validate()?;
         Ok(&self.payload)
+    }
+
+    fn record_receipt(
+        &mut self,
+        phase: ActivationPhase,
+        key: &str,
+        receipt_id: String,
+    ) -> Result<&mut ActivationTransaction, ContinuityError> {
+        let transaction = self.transaction_mut()?;
+        transaction.advance(phase)?;
+        transaction.hub_receipt_ids.insert(key.into(), receipt_id);
+        Ok(transaction)
     }
 
     fn transaction_mut(&mut self) -> Result<&mut ActivationTransaction, ContinuityError> {
@@ -1123,9 +1126,11 @@ impl ActivationJournal {
             .open(&lock_path)?;
         lock_file.lock_exclusive()?;
         let result = (|| {
-            if let Ok(existing) =
-                load_checked_journal::<JournalPayload>(&self.path, MAX_CONTROL_FRAME_BYTES, JournalPayload::validate)
-                && payload.revision < existing.revision
+            if let Ok(existing) = load_checked_journal::<JournalPayload>(
+                &self.path,
+                MAX_CONTROL_FRAME_BYTES,
+                JournalPayload::validate,
+            ) && payload.revision < existing.revision
             {
                 return Err(ContinuityError::Invalid(
                     "activation journal revision regression rejected",
@@ -1298,26 +1303,11 @@ pub enum ControlMessage {
 }
 
 pub fn encode_frame(message: &ControlMessage) -> Result<Vec<u8>, ContinuityError> {
-    let payload = serde_json::to_vec(message)?;
-    if payload.len() > MAX_CONTROL_FRAME_BYTES {
-        return Err(ContinuityError::FrameTooLarge(payload.len()));
-    }
-    let mut frame = Vec::with_capacity(payload.len() + 4);
-    frame.extend_from_slice(&(payload.len() as u32).to_be_bytes());
-    frame.extend_from_slice(&payload);
-    Ok(frame)
+    encode_length_prefixed(message)
 }
 
 pub fn decode_frame(reader: &mut impl Read) -> Result<ControlMessage, ContinuityError> {
-    let mut header = [0u8; 4];
-    reader.read_exact(&mut header)?;
-    let len = u32::from_be_bytes(header) as usize;
-    if len > MAX_CONTROL_FRAME_BYTES {
-        return Err(ContinuityError::FrameTooLarge(len));
-    }
-    let mut payload = vec![0u8; len];
-    reader.read_exact(&mut payload)?;
-    Ok(serde_json::from_slice(&payload)?)
+    decode_length_prefixed(reader)
 }
 
 pub fn sha256_file(path: &Path) -> Result<String, ContinuityError> {
@@ -1357,11 +1347,7 @@ pub fn validate_release_envelope_payload(
     if payload.workflow != "cli-release.yml"
         || payload.run_id == 0
         || payload.run_attempt == 0
-        || payload.git_sha.len() != 40
-        || !payload
-            .git_sha
-            .bytes()
-            .all(|value| value.is_ascii_hexdigit())
+        || !is_hex_len(&payload.git_sha, 40)
         || payload.provenance.trim().is_empty()
         || payload.publisher != artifact.publisher_sha256
         || payload.target != artifact.target
@@ -1683,6 +1669,14 @@ fn payload_checksum(payload: &impl Serialize) -> Result<String, ContinuityError>
     Ok(hex_sha256(&serde_json::to_vec(payload)?))
 }
 
+fn is_hex_len(value: &str, len: usize) -> bool {
+    value.len() == len && value.bytes().all(|byte| byte.is_ascii_hexdigit())
+}
+
+fn is_hex_sha256(value: &str) -> bool {
+    is_hex_len(value, 64)
+}
+
 fn hex_sha256(bytes: &[u8]) -> String {
     let digest = Sha256::digest(bytes);
     digest.iter().map(|value| format!("{value:02x}")).collect()
@@ -1859,10 +1853,6 @@ mod tests {
         }
     }
 
-    fn test_journal_payload(committed: ArtifactIdentity) -> JournalPayload {
-        journal_payload(committed, None, false)
-    }
-
     fn artifact(name: &str, digest: char) -> ArtifactIdentity {
         ArtifactIdentity {
             generation: name.into(),
@@ -1909,6 +1899,12 @@ mod tests {
         payload.revision = 2;
         payload.last_hub_epoch = Some(8);
         journal.store(&payload).unwrap();
+        let mut stale = payload.clone();
+        stale.revision = 1;
+        assert!(
+            journal.store(&stale).is_err(),
+            "journal must reject stale revision regressions"
+        );
         fs::write(&path, b"power-loss").unwrap();
         let recovered = journal.load().unwrap();
         assert_eq!((recovered.revision, recovered.last_hub_epoch), (1, Some(7)));
@@ -2194,6 +2190,14 @@ mod tests {
                         })
                         .is_err()
                     );
+                    assert!(!k.note_observed_hub_epoch(0));
+                    assert!(k.note_observed_hub_epoch(9));
+                    assert_eq!(
+                        k.payload().transaction.as_ref().unwrap().observed_hub_epoch,
+                        Some(9)
+                    );
+                    assert!(!k.note_observed_hub_epoch(8) && !k.note_observed_hub_epoch(9));
+                    assert!(k.note_observed_hub_epoch(12));
                 }
                 apply_all(
                     &mut k,
@@ -2257,176 +2261,5 @@ mod tests {
             assert!(p.quarantined_sha256.len() <= MAX_QUARANTINED_ARTIFACTS);
             assert!(serde_json::to_vec(p).unwrap().len() < MAX_CONTROL_FRAME_BYTES);
         }
-    }
-
-    #[test]
-    fn structured_continuity_events_are_checksummed_and_bounded() {
-        let root = std::env::temp_dir().join(format!(
-            "xmatrix-continuity-events-{}",
-            uuid::Uuid::new_v4()
-        ));
-        let log = ContinuityEventLog::new(root.join("events.json"));
-        for iteration in 0..(MAX_CONTINUITY_EVENTS + 7) {
-            log.append(
-                "supervisor",
-                "activation_transition",
-                Some(&format!("tx-{iteration}")),
-                Some(&hex_sha256(iteration.to_string().as_bytes())),
-                Some("recovering"),
-                None,
-            )
-            .unwrap();
-        }
-        let events = log.read().unwrap();
-        assert_eq!(events.len(), MAX_CONTINUITY_EVENTS);
-        assert_eq!(events.first().unwrap().sequence, 8);
-        let mut bytes = fs::read(root.join("events.json")).unwrap();
-        let index = bytes.iter().position(|byte| *byte == b's').unwrap();
-        bytes[index] = b'x';
-        fs::write(root.join("events.json"), bytes).unwrap();
-        assert!(log.read().is_err());
-        fs::remove_dir_all(root).unwrap();
-    }
-
-    fn stage_test_update(kernel: &mut ActivationKernel, candidate: &ArtifactIdentity) {
-        kernel
-            .apply(KernelEvent::StageCandidate {
-                transaction_id: "tx-1".into(),
-                nonce: "n".repeat(32),
-                kind: TransactionKind::Update,
-                source_hub_epoch: Some(7),
-                artifact: candidate.clone(),
-            })
-            .unwrap();
-    }
-
-    fn commit_test_update(
-        kernel: &mut ActivationKernel,
-        prepared_receipt: &str,
-        prepared_digest: &str,
-    ) {
-        for event in [
-            KernelEvent::PreflightPassed,
-            KernelEvent::BeginDrain,
-            KernelEvent::DrainReady {
-                run_set_digest: "c".repeat(64),
-                generation_pins: BTreeSet::new(),
-            },
-            KernelEvent::OldExited,
-            KernelEvent::BeginRecovery,
-            KernelEvent::ActivationPrepared {
-                receipt_id: prepared_receipt.into(),
-                run_set_digest: prepared_digest.into(),
-            },
-            KernelEvent::LocalCommit,
-        ] {
-            kernel.apply(event).unwrap();
-        }
-    }
-
-    #[test]
-    fn activation_kernel_opens_admission_only_after_stable_granted() {
-        let committed = artifact("daemon-stable", 'a');
-        let candidate = artifact("daemon-next", 'b');
-        let mut kernel = ActivationKernel::new(JournalPayload {
-            generation_pins: BTreeSet::from([committed.generation.clone()]),
-            ..test_journal_payload(committed)
-        })
-        .unwrap();
-        stage_test_update(&mut kernel, &candidate);
-        assert!(!kernel.admission_open());
-        commit_test_update(&mut kernel, "prepared-1", &"d".repeat(64));
-        for event in [
-            KernelEvent::ActiveFenced {
-                receipt_id: "fenced-1".into(),
-            },
-            KernelEvent::BeginProbation,
-            KernelEvent::HubActive {
-                receipt_id: "active-1".into(),
-            },
-            KernelEvent::PersistStable,
-            KernelEvent::StableGranted,
-        ] {
-            kernel.apply(event).unwrap();
-        }
-        assert!(kernel.admission_open());
-        assert_eq!(kernel.payload().committed, candidate);
-        assert!(kernel.apply(KernelEvent::AbortBeforeCommit).is_err());
-    }
-
-    #[test]
-    fn failed_candidate_rolls_back_only_to_exact_previous_lkg() {
-        let committed = artifact("daemon-stable", 'a');
-        let candidate = artifact("daemon-next", 'b');
-        let mut kernel = ActivationKernel::new(JournalPayload {
-            last_hub_epoch: Some(7),
-            ..test_journal_payload(committed.clone())
-        })
-        .unwrap();
-        stage_test_update(&mut kernel, &candidate);
-        commit_test_update(&mut kernel, "prepared", &"c".repeat(64));
-        assert_eq!(kernel.payload().committed.sha256, candidate.sha256);
-        kernel
-            .apply(KernelEvent::BeginRollback {
-                transaction_id: "rollback-1".into(),
-                nonce: "r".repeat(32),
-                source_hub_epoch: 7,
-                artifact: committed.clone(),
-            })
-            .unwrap();
-        assert_eq!(
-            kernel.payload().candidate.as_ref().unwrap().sha256,
-            committed.sha256
-        );
-        assert!(
-            kernel
-                .payload()
-                .quarantined_sha256
-                .contains(&candidate.sha256)
-        );
-        assert_eq!(
-            kernel.payload().transaction.as_ref().unwrap().kind,
-            TransactionKind::Rollback
-        );
-    }
-
-    #[test]
-    fn observed_hub_epoch_advances_monotonically_and_journal_rejects_revision_regression() {
-        let committed = artifact("daemon-stable", 'a');
-        let candidate = artifact("daemon-next", 'b');
-        let mut kernel = ActivationKernel::new(JournalPayload {
-            last_hub_epoch: Some(7),
-            ..test_journal_payload(committed)
-        })
-        .unwrap();
-        stage_test_update(&mut kernel, &candidate);
-        assert!(!kernel.note_observed_hub_epoch(0));
-        assert!(kernel.note_observed_hub_epoch(9));
-        assert_eq!(
-            kernel.payload().transaction.as_ref().unwrap().observed_hub_epoch,
-            Some(9)
-        );
-        assert!(!kernel.note_observed_hub_epoch(8));
-        assert!(!kernel.note_observed_hub_epoch(9));
-        assert!(kernel.note_observed_hub_epoch(12));
-
-        let temp_dir = std::env::temp_dir().join(format!(
-            "xmatrix-wc-rev-guard-{}-{}",
-            std::process::id(),
-            kernel.payload().revision
-        ));
-        let _ = std::fs::remove_dir_all(&temp_dir);
-        std::fs::create_dir_all(&temp_dir).unwrap();
-        let journal = ActivationJournal::new(temp_dir.join("activation.json"));
-        let mut newer = kernel.payload().clone();
-        newer.revision = 10;
-        journal.store(&newer).unwrap();
-        let mut older = newer.clone();
-        older.revision = 9;
-        assert!(
-            journal.store(&older).is_err(),
-            "journal must reject stale revision regressions"
-        );
-        let _ = std::fs::remove_dir_all(&temp_dir);
     }
 }

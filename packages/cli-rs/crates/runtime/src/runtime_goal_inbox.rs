@@ -617,7 +617,8 @@ mod tests {
         let partial = goal_inbox_path(&dir, "instance:summon:ghi");
         let mut w = GoalInboxWatcher::new(Some(partial.clone()));
         let mut f = private_append_file(&partial).unwrap();
-        f.write_all(br#"{"action":"set","condition":"half"#).unwrap();
+        f.write_all(br#"{"action":"set","condition":"half"#)
+            .unwrap();
         f.flush().unwrap();
         assert!(w.poll().is_empty());
         f.write_all(b"\",\"issued_at_millis\":1}\n").unwrap();
@@ -655,7 +656,9 @@ mod tests {
             .await
             .unwrap()
             .unwrap();
-        assert!(matches!(ev, AgentInstanceConnectionEvent::LocalCommand { body } if body == "/goal tests pass"));
+        assert!(
+            matches!(ev, AgentInstanceConnectionEvent::LocalCommand { body } if body == "/goal tests pass")
+        );
         handle.abort();
     }
 
@@ -674,18 +677,42 @@ mod tests {
         let paused_pr = st(false, Some("ship PR #513"), "paused");
         let active_ci = st(true, Some("keep CI green"), "active");
         let paused_ci = st(false, Some("keep CI green"), "paused");
-        let same_set = GoalCommand::Set { objective: "  keep CI green  ".into() };
-        let diff_set = GoalCommand::Set { objective: "verify beta deploy".into() };
+        let same_set = GoalCommand::Set {
+            objective: "  keep CI green  ".into(),
+        };
+        let diff_set = GoalCommand::Set {
+            objective: "verify beta deploy".into(),
+        };
 
         use LocalGoalDispatchDecision::{Dispatch, SkipAlreadySatisfied, SkipSelfEcho};
         for (cmd, cur, echo, expected) in [
             (&GoalCommand::Clear, None, None, SkipAlreadySatisfied),
-            (&GoalCommand::Clear, Some(&cleared), None, SkipAlreadySatisfied),
-            (&GoalCommand::Clear, Some(&complete), None, SkipAlreadySatisfied),
-            (&GoalCommand::Clear, Some(&failed), None, SkipAlreadySatisfied),
+            (
+                &GoalCommand::Clear,
+                Some(&cleared),
+                None,
+                SkipAlreadySatisfied,
+            ),
+            (
+                &GoalCommand::Clear,
+                Some(&complete),
+                None,
+                SkipAlreadySatisfied,
+            ),
+            (
+                &GoalCommand::Clear,
+                Some(&failed),
+                None,
+                SkipAlreadySatisfied,
+            ),
             (&GoalCommand::Clear, Some(&active_pr), None, Dispatch),
             (&GoalCommand::Clear, Some(&paused_pr), None, Dispatch),
-            (&GoalCommand::Clear, Some(&active_pr), Some(&GoalCommand::Clear), SkipSelfEcho),
+            (
+                &GoalCommand::Clear,
+                Some(&active_pr),
+                Some(&GoalCommand::Clear),
+                SkipSelfEcho,
+            ),
             (&same_set, None, None, Dispatch),
             (&same_set, Some(&paused_ci), None, Dispatch),
             (&same_set, Some(&active_ci), None, SkipAlreadySatisfied),

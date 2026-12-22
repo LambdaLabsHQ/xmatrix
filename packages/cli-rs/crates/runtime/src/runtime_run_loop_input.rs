@@ -15,8 +15,7 @@ use crate::{
     InboundChannelMessage, PresencePatch, TerminationSignals, ack_inbound_channel_messages,
     agent_instance_connection, emit_agent_connection_reconnected_lifecycle, error,
     is_channel_delivery_connection_event, is_interactive_channel_delivery_connection_event,
-    next_agent_event_or_termination, next_channel_delivery,
-    protocol, send_presence,
+    next_agent_event_or_termination, next_channel_delivery, protocol, send_presence,
 };
 
 type ConnectionEvent = agent_instance_connection::AgentInstanceConnectionEvent;
@@ -379,26 +378,17 @@ impl<'a> RunLoopEvents<'a> {
         let mut applied_any_switch = false;
         let mut applied_request_ids: Vec<String> = Vec::new();
         let mut any_switch_failed = false;
-        if let Some((switch_request_id, requested)) = queued_model {
-            applied_any_switch = true;
-            if self
-                .commit_queued_switch(runtime, true, switch_request_id.clone(), requested)
-                .await
-            {
-                applied_request_ids.push(switch_request_id);
-            } else {
-                any_switch_failed = true;
-            }
-        }
-        if let Some((switch_request_id, requested)) = queued_effort {
-            applied_any_switch = true;
-            if self
-                .commit_queued_switch(runtime, false, switch_request_id.clone(), requested)
-                .await
-            {
-                applied_request_ids.push(switch_request_id);
-            } else {
-                any_switch_failed = true;
+        for (is_model, queued) in [(true, queued_model), (false, queued_effort)] {
+            if let Some((switch_request_id, requested)) = queued {
+                applied_any_switch = true;
+                if self
+                    .commit_queued_switch(runtime, is_model, switch_request_id.clone(), requested)
+                    .await
+                {
+                    applied_request_ids.push(switch_request_id);
+                } else {
+                    any_switch_failed = true;
+                }
             }
         }
         if applied_any_switch || !settled_interrupts.is_empty() {
@@ -478,7 +468,10 @@ impl<'a> RunLoopEvents<'a> {
                 Some(err),
             ),
         };
-        if self.relay.hub_accepts(protocol::AGENT_RUNTIME_QUEUED_CONTROL_SWITCH) {
+        if self
+            .relay
+            .hub_accepts(protocol::AGENT_RUNTIME_QUEUED_CONTROL_SWITCH)
+        {
             let report_id = uuid::Uuid::new_v4().to_string();
             self.relay.send_report(
                 report_id.clone(),
@@ -680,6 +673,33 @@ const SWITCH_CONTINUATION: &str = "switch_continuation";
 /// `agent_switch_continuation` frame rather than a Channel message.
 pub(crate) const SWITCH_CONTINUATION_FRAME: &str = "switch_continuation_frame";
 
+fn switch_result_message(
+    is_model: bool,
+    request_id: String,
+    selected: Option<String>,
+    error: Option<String>,
+    interrupted_turn: Option<bool>,
+    queued: Option<bool>,
+) -> protocol::AgentInstanceClientMessage {
+    if is_model {
+        protocol::AgentInstanceClientMessage::AgentModelSwitchResult {
+            request_id,
+            model: selected,
+            error,
+            interrupted_turn,
+            queued,
+        }
+    } else {
+        protocol::AgentInstanceClientMessage::AgentEffortSwitchResult {
+            request_id,
+            effort: selected,
+            error,
+            interrupted_turn,
+            queued,
+        }
+    }
+}
+
 /// Answer a model or effort switch request; any other event is handed back.
 ///
 /// Each runtime resolves the selection its own way and updates its own
@@ -732,23 +752,14 @@ async fn answer_switch_request<R: ChannelControlledRuntime>(
         request_id: request_id.clone(),
     };
     let interrupted_turn = interrupted_turn.then_some(true);
-    let _ = relay.send_message(if is_model {
-        protocol::AgentInstanceClientMessage::AgentModelSwitchResult {
-            request_id,
-            model: selected,
-            error,
-            interrupted_turn,
-            queued: None,
-        }
-    } else {
-        protocol::AgentInstanceClientMessage::AgentEffortSwitchResult {
-            request_id,
-            effort: selected,
-            error,
-            interrupted_turn,
-            queued: None,
-        }
-    });
+    let _ = relay.send_message(switch_result_message(
+        is_model,
+        request_id,
+        selected,
+        error,
+        interrupted_turn,
+        None,
+    ));
     answer
 }
 
@@ -829,64 +840,30 @@ pub(crate) fn handle_busy_control_switch_event(
             },
         );
     }
-    if cancels_pending {
-        let patch = if is_model {
-            PresencePatch::default()
-                .pending_model_patch(Some(None))
-                .pending_effort_patch(Some(None))
-        } else {
-            PresencePatch::default().pending_effort_patch(Some(None))
-        };
-        send_presence(relay, Some("busy"), patch);
-        let _ = relay.send_message(if is_model {
-            protocol::AgentInstanceClientMessage::AgentModelSwitchResult {
-                request_id,
-                model: Some(value),
-                error: None,
-                interrupted_turn: None,
-                queued: None,
-            }
-        } else {
-            protocol::AgentInstanceClientMessage::AgentEffortSwitchResult {
-                request_id,
-                effort: Some(value),
-                error: None,
-                interrupted_turn: None,
-                queued: None,
-            }
-        });
-        return true;
-    }
+    let pending_value = (!cancels_pending).then(|| value.clone());
     let patch = if is_model {
         PresencePatch::default()
-            .pending_model_patch(Some(Some(value.clone())))
+            .pending_model_patch(Some(pending_value))
             .pending_effort_patch(Some(None))
     } else {
-        PresencePatch::default().pending_effort_patch(Some(Some(value.clone())))
+        PresencePatch::default().pending_effort_patch(Some(pending_value))
     };
     send_presence(relay, Some("busy"), patch);
-    pending_events.push_back(ConnectionEvent::QueuedControlSwitch {
-        switch_request_id: request_id.clone(),
-        kind: if is_model { "model" } else { "effort" }.to_string(),
-        value: value.clone(),
-    });
-    let _ = relay.send_message(if is_model {
-        protocol::AgentInstanceClientMessage::AgentModelSwitchResult {
-            request_id,
-            model: Some(value),
-            error: None,
-            interrupted_turn: None,
-            queued: Some(true),
-        }
-    } else {
-        protocol::AgentInstanceClientMessage::AgentEffortSwitchResult {
-            request_id,
-            effort: Some(value),
-            error: None,
-            interrupted_turn: None,
-            queued: Some(true),
-        }
-    });
+    if !cancels_pending {
+        pending_events.push_back(ConnectionEvent::QueuedControlSwitch {
+            switch_request_id: request_id.clone(),
+            kind: if is_model { "model" } else { "effort" }.to_string(),
+            value: value.clone(),
+        });
+    }
+    let _ = relay.send_message(switch_result_message(
+        is_model,
+        request_id,
+        Some(value),
+        None,
+        None,
+        (!cancels_pending).then_some(true),
+    ));
     true
 }
 
@@ -923,8 +900,15 @@ pub(crate) async fn await_turn_with_event_queue<T>(
     pending_events: &mut VecDeque<ConnectionEvent>,
     on_event: impl AsyncFnMut(&ConnectionEvent, &mut VecDeque<ConnectionEvent>) -> bool,
 ) -> T {
-    await_turn_with_event_queue_and_tick(turn, event_rx, pending_events, None, on_event, async || {})
-        .await
+    await_turn_with_event_queue_and_tick(
+        turn,
+        event_rx,
+        pending_events,
+        None,
+        on_event,
+        async || {},
+    )
+    .await
 }
 
 /// Await an active turn while also running a periodic live-sync watchdog tick
@@ -1085,7 +1069,8 @@ pub(crate) trait ActiveTurnInterrupter {
     async fn cancel_questions(&self) {
         self.cancel_questions_with_reason(None).await;
     }
-    async fn steer_active_turn_blocks(&self, blocks: Vec<serde_json::Value>) -> error::Result<bool>;
+    async fn steer_active_turn_blocks(&self, blocks: Vec<serde_json::Value>)
+    -> error::Result<bool>;
     /// Steer an inbound event into the running turn, retaining enough context
     /// for backends whose steer fails asynchronously (such as ACP) to re-queue
     /// the original event on the next turn without losing it.
@@ -1129,7 +1114,11 @@ pub(crate) async fn handle_active_turn_event<I: ActiveTurnInterrupter>(
     current_effort: Option<&str>,
     pending: &mut VecDeque<ConnectionEvent>,
     materialized_inbound_images: &mut Vec<crate::LocalImageFiles>,
-    build_steer_blocks: impl Fn(&str, Option<&[protocol::ChannelAttachment]>, Option<&[std::path::PathBuf]>) -> Vec<serde_json::Value>,
+    build_steer_blocks: impl Fn(
+        &str,
+        Option<&[protocol::ChannelAttachment]>,
+        Option<&[std::path::PathBuf]>,
+    ) -> Vec<serde_json::Value>,
 ) -> bool {
     if reassert_busy_on_reconnect(event, relay, channel_id, || {
         PresencePatch::usage(latest_usage.clone()).runtime_state(Some(runtime_state.snapshot()))
@@ -1265,4 +1254,69 @@ pub(crate) async fn handle_active_turn_event<I: ActiveTurnInterrupter>(
         }
     }
     false
+}
+
+/// Shared gating for queued/mid-turn local `xmatrix goal` self-commands across
+/// Claude and ACP run loops. Returns `true` when the command should be dispatched.
+pub(crate) fn should_dispatch_local_goal_command(
+    body: &str,
+    command: &crate::GoalCommand,
+    current_goal: Option<&protocol::AgentGoalStatus>,
+    last_goal_command: Option<&crate::GoalCommand>,
+    context_label: &str,
+) -> bool {
+    match crate::runtime_goal_inbox::decide_local_goal_command(
+        command,
+        current_goal,
+        last_goal_command,
+    ) {
+        crate::runtime_goal_inbox::LocalGoalDispatchDecision::Dispatch => true,
+        decision => {
+            eprintln!(
+                "{} Ignoring redundant {context_label} self-command `{body}` ({})",
+                "○".cyan().bold(),
+                decision.label()
+            );
+            false
+        }
+    }
+}
+
+/// Shared idle-loop questionnaire reply dispatch across Claude, Codex, and ACP.
+/// Returns `true` when `event` carried a questionnaire reply that was consumed.
+pub(crate) async fn handle_idle_questionnaire_event<Fut>(
+    event: &ConnectionEvent,
+    relay: &agent_instance_connection::AgentInstanceConnectionClient,
+    answer: impl FnOnce(crate::runtime_harness_questions::QuestionnaireReply) -> Fut,
+) -> bool
+where
+    Fut: Future<Output = bool>,
+{
+    let Some(reply) = crate::runtime_harness_questions::questionnaire_reply(event) else {
+        return false;
+    };
+    let inbox = reply.inbox_id.is_some();
+    let answered = answer(reply.clone()).await;
+    if answered || inbox {
+        crate::runtime_harness_questions::ack_questionnaire_reply(relay, &reply);
+        return true;
+    }
+    false
+}
+
+/// Validate startup `requested_parameters` against a harness's advertised catalog,
+/// rejecting reserved parameter IDs (e.g. `model`/`effort`) before mutating state.
+pub(crate) fn validate_startup_parameters(
+    catalog: &[protocol::HarnessParameter],
+    requested: &std::collections::BTreeMap<String, String>,
+    is_reserved: impl Fn(&str) -> bool,
+    reserved_error: &str,
+) -> error::Result<()> {
+    for (id, value) in requested {
+        if is_reserved(id) {
+            return Err(crate::CliError::Launch(reserved_error.into()));
+        }
+        crate::harness_parameters::validate(catalog, id, value).map_err(crate::CliError::Launch)?;
+    }
+    Ok(())
 }

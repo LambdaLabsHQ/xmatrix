@@ -11,6 +11,7 @@
 //! work it waits behind (see `event_requests_active_turn_interrupt_with_replay`).
 
 use crate::MutexExt;
+use crate::runtime_page_stream_write::tell;
 use std::collections::HashMap;
 use std::sync::{LazyLock, Mutex};
 use std::time::Duration;
@@ -104,16 +105,15 @@ impl Bridge {
         if let Some(events) = &self.events
             && !written.refused().is_empty()
         {
-            let _ = events.send(AgentInstanceConnectionEvent::PageCoWrite(
-                PageCoWriteEvent::Outcome {
-                    channel_id: self.channel_id.clone(),
-                    prompt: format!(
-                        "[Page write] Not all you wrote into page:{} reached it: {}.",
-                        self.page.1,
-                        refused_images_note(written.refused())
-                    ),
-                },
-            ));
+            tell(
+                events,
+                &self.channel_id,
+                format!(
+                    "[Page write] Not all you wrote into page:{} reached it: {}.",
+                    self.page.1,
+                    refused_images_note(written.refused())
+                ),
+            );
         }
     }
 }
@@ -402,16 +402,20 @@ async fn run_bridge(
                                     let event = match request {
                                         PageCoWriteRequest::Turn { turn, text, output_session, initial } => {
                                             if hub_output && output_session.is_none() {
-                                                let _ = events.send(AgentInstanceConnectionEvent::PageCoWrite(PageCoWriteEvent::Outcome {
-                                                    channel_id: channel_id.clone(), prompt: "The Page did not provide an acknowledged output binding; this co-writing request was not submitted.".into(),
-                                                }));
+                                                tell(
+                                                    &events,
+                                                    &channel_id,
+                                                    "The Page did not provide an acknowledged output binding; this co-writing request was not submitted.".into(),
+                                                );
                                                 break;
                                             }
                                             if let Some(bridge) = bridges().get_mut(&channel_id) {
                                                 if bridge.hub_initial && initial != bridge.initial_input.is_some() {
-                                                    let _ = events.send(AgentInstanceConnectionEvent::PageCoWrite(PageCoWriteEvent::Outcome {
-                                                        channel_id: channel_id.clone(), prompt: "The Page did not confirm the complete initial input; this request was not submitted.".into(),
-                                                    }));
+                                                    tell(
+                                                        &events,
+                                                        &channel_id,
+                                                        "The Page did not confirm the complete initial input; this request was not submitted.".into(),
+                                                    );
                                                     break;
                                                 }
                                                 bridge.output_session = output_session;
@@ -489,52 +493,61 @@ mod tests {
     use super::*;
     use serde_json::json;
 
-    fn bridge_for_test(channel_id: &str, with_initial: bool) -> mpsc::UnboundedReceiver<Out> {
-        let (outgoing, frames) = mpsc::unbounded_channel();
-        let (stop, _) = watch::channel(false);
-        let (initial_tx, initial_rx) = if with_initial {
-            let (tx, rx) = oneshot::channel();
-            (Some(tx), Some(rx))
-        } else {
-            (None, None)
-        };
-        bridges().insert(
-            channel_id.to_string(),
-            Bridge {
-                channel_id: channel_id.to_string(),
-                page: ("space".into(), "page".into()),
-                outgoing: Some(outgoing),
-                queued: None,
-                answering: None,
-                hub_output: false,
-                output_session: None,
-                hub_initial: false,
-                initial_input: None,
-                initial_composed: false,
-                images: ToPage::default(),
-                events: None,
-                initial_tx,
-                initial_rx,
-                stop,
-            },
-        );
-        frames
+    struct TestBridge {
+        ch: String,
+        frames: mpsc::UnboundedReceiver<Out>,
     }
 
-    fn body(out: Out) -> serde_json::Value {
-        match out {
-            Out::Started { turn } => json!({ "type": "started", "turn": turn }),
-            Out::Text { turn, text } => json!({ "type": "delta", "turn": turn, "text": text }),
-            Out::Done { turn, failed } => {
-                json!({ "type": if failed { "failed" } else { "done" }, "turn": turn })
+    impl TestBridge {
+        fn new(ch: &str, with_initial: bool) -> Self {
+            let (outgoing, frames) = mpsc::unbounded_channel();
+            let (stop, _) = watch::channel(false);
+            let (initial_tx, initial_rx) = with_initial
+                .then(oneshot::channel)
+                .map_or((None, None), |(tx, rx)| (Some(tx), Some(rx)));
+            bridges().insert(
+                ch.to_string(),
+                Bridge {
+                    channel_id: ch.to_string(),
+                    page: ("space".into(), "page".into()),
+                    outgoing: Some(outgoing),
+                    queued: None,
+                    answering: None,
+                    hub_output: false,
+                    output_session: None,
+                    hub_initial: false,
+                    initial_input: None,
+                    initial_composed: false,
+                    images: ToPage::default(),
+                    events: None,
+                    initial_tx,
+                    initial_rx,
+                    stop,
+                },
+            );
+            Self {
+                ch: ch.to_string(),
+                frames,
             }
+        }
+
+        fn config(&self, f: impl FnOnce(&mut Bridge)) {
+            f(bridges().get_mut(&self.ch).unwrap());
+        }
+
+        fn observe(&self, phase: &str, payload: serde_json::Value) {
+            observe_trace(&self.ch, phase, &payload);
+        }
+
+        fn drain(&mut self) -> Vec<Out> {
+            std::iter::from_fn(|| self.frames.try_recv().ok()).collect()
         }
     }
 
-    fn drain_sent(frames: &mut mpsc::UnboundedReceiver<Out>) -> Vec<serde_json::Value> {
-        std::iter::from_fn(|| frames.try_recv().ok())
-            .map(body)
-            .collect()
+    impl Drop for TestBridge {
+        fn drop(&mut self) {
+            bridges().remove(&self.ch);
+        }
     }
 
     fn initial_turn_for_test(channel: &str) -> Option<String> {
@@ -553,169 +566,171 @@ mod tests {
     #[test]
     fn acknowledged_output_streaming_unended_interrupted_and_interrupt_scoping() {
         // 1. Acknowledged hub output sends only `started` on legacy socket and clears on reconnect.
-        let ch = "acknowledged-page-answer";
-        let mut legacy = bridge_for_test(ch, false);
-        {
-            let mut all = bridges();
-            let b = all.get_mut(ch).unwrap();
+        let mut tb = TestBridge::new("acknowledged-page-answer", false);
+        tb.config(|b| {
             b.hub_output = true;
             b.output_session = Some("socket-one".into());
-        }
-        turn_queued(ch, 42);
-        observe_trace(ch, "turn_started", &json!({}));
+        });
+        turn_queued(&tb.ch, 42);
+        tb.observe("turn_started", json!({}));
         assert_eq!(
-            output_target(ch),
+            output_target(&tb.ch),
             Some(OutputTarget {
                 page: "page".into(),
                 session: "socket-one".into(),
                 turn: 42
             })
         );
-        observe_trace(ch, "assistant_delta", &json!({ "delta": "⟦pass⟧" }));
-        observe_trace(ch, "turn_completed", &json!({}));
-        assert_eq!(
-            drain_sent(&mut legacy),
-            [json!({ "type": "started", "turn": 42 })]
-        );
-        assert!(output_target(ch).is_none());
-        turn_queued(ch, 43);
-        set_outgoing(ch, None);
-        observe_trace(ch, "turn_started", &json!({}));
-        assert!(output_target(ch).is_none());
-        bridges().remove(ch);
+        tb.observe("assistant_delta", json!({ "delta": "⟦pass⟧" }));
+        tb.observe("turn_completed", json!({}));
+        assert_eq!(tb.drain(), [Out::Started { turn: 42 }]);
+        assert!(output_target(&tb.ch).is_none());
+        turn_queued(&tb.ch, 43);
+        set_outgoing(&tb.ch, None);
+        tb.observe("turn_started", json!({}));
+        assert!(output_target(&tb.ch).is_none());
 
         // 2. Queued turn streams deltas across continuations; text outside turn is dropped.
-        let ch = "c-co-write-stream";
-        let mut frames = bridge_for_test(ch, false);
-        observe_trace(ch, "assistant_delta", &json!({ "delta": "earlier" }));
-        turn_queued(ch, 3);
-        observe_trace(ch, "turn_started", &json!({ "input": "…" }));
-        observe_trace(ch, "assistant_delta", &json!({ "delta": "⟦after \"x\"⟧" }));
-        observe_trace(ch, "turn_started", &json!({ "continued": true }));
-        observe_trace(ch, "assistant_delta", &json!({ "delta": "more" }));
-        observe_trace(ch, "turn_completed", &json!({}));
-        observe_trace(ch, "assistant_delta", &json!({ "delta": "after" }));
+        let mut tb = TestBridge::new("c-co-write-stream", false);
+        tb.observe("assistant_delta", json!({ "delta": "earlier" }));
+        turn_queued(&tb.ch, 3);
+        tb.observe("turn_started", json!({ "input": "…" }));
+        tb.observe("assistant_delta", json!({ "delta": "⟦after \"x\"⟧" }));
+        tb.observe("turn_started", json!({ "continued": true }));
+        tb.observe("assistant_delta", json!({ "delta": "more" }));
+        tb.observe("turn_completed", json!({}));
+        tb.observe("assistant_delta", json!({ "delta": "after" }));
         assert_eq!(
-            drain_sent(&mut frames),
+            tb.drain(),
             [
-                json!({ "type": "started", "turn": 3 }),
-                json!({ "type": "delta", "turn": 3, "text": "⟦after \"x\"⟧" }),
-                json!({ "type": "delta", "turn": 3, "text": "more" }),
-                json!({ "type": "done", "turn": 3 }),
+                Out::Started { turn: 3 },
+                Out::Text {
+                    turn: 3,
+                    text: "⟦after \"x\"⟧".into()
+                },
+                Out::Text {
+                    turn: 3,
+                    text: "more".into()
+                },
+                Out::Done {
+                    turn: 3,
+                    failed: false
+                },
             ]
         );
-        bridges().remove(ch);
 
         // 3. Unended turn closes when next unrelated turn starts; interrupted/cancelled end immediately.
-        let ch = "c-co-write-unended";
-        let mut frames = bridge_for_test(ch, false);
-        turn_queued(ch, 4);
-        observe_trace(ch, "turn_started", &json!({}));
-        observe_trace(ch, "turn_started", &json!({}));
-        observe_trace(ch, "assistant_delta", &json!({ "delta": "chat reply" }));
-        observe_trace(ch, "turn_failed", &json!({}));
+        let mut tb = TestBridge::new("c-co-write-unended", false);
+        turn_queued(&tb.ch, 4);
+        tb.observe("turn_started", json!({}));
+        tb.observe("turn_started", json!({}));
+        tb.observe("assistant_delta", json!({ "delta": "chat reply" }));
+        tb.observe("turn_failed", json!({}));
         assert_eq!(
-            drain_sent(&mut frames),
+            tb.drain(),
             [
-                json!({ "type": "started", "turn": 4 }),
-                json!({ "type": "done", "turn": 4 })
+                Out::Started { turn: 4 },
+                Out::Done {
+                    turn: 4,
+                    failed: false
+                }
             ]
         );
-        bridges().remove(ch);
 
         for (turn, phase) in [(5, "turn_interrupted"), (6, "turn_cancelled")] {
-            let ch = format!("c-co-write-{phase}");
-            let mut frames = bridge_for_test(&ch, false);
-            turn_queued(&ch, turn);
-            observe_trace(&ch, "turn_started", &json!({}));
-            observe_trace(&ch, phase, &json!({}));
+            let mut tb = TestBridge::new(&format!("c-co-write-{phase}"), false);
+            turn_queued(&tb.ch, turn);
+            tb.observe("turn_started", json!({}));
+            tb.observe(phase, json!({}));
             assert_eq!(
-                drain_sent(&mut frames),
+                tb.drain(),
                 [
-                    json!({ "type": "started", "turn": turn }),
-                    json!({ "type": "done", "turn": turn })
+                    Out::Started { turn },
+                    Out::Done {
+                        turn,
+                        failed: false
+                    }
                 ]
             );
-            bridges().remove(&ch);
         }
 
         // 4. Page events interrupt only turns answering the page.
-        let ch = "c-co-write-other-work";
-        let mut frames = bridge_for_test(ch, false);
+        let mut tb = TestBridge::new("c-co-write-other-work", false);
         let asks = AgentInstanceConnectionEvent::PageCoWrite(PageCoWriteEvent::Turn {
-            channel_id: ch.into(),
+            channel_id: tb.ch.clone(),
             turn: 7,
             prompt: "changed".into(),
         });
         let edited = AgentInstanceConnectionEvent::PageCoWrite(PageCoWriteEvent::Interrupt {
-            channel_id: ch.into(),
+            channel_id: tb.ch.clone(),
             turn: 7,
         });
-        observe_trace(ch, "turn_started", &json!({}));
+        tb.observe("turn_started", json!({}));
         assert!(!crate::event_requests_active_turn_interrupt(
             &asks,
-            Some(ch),
+            Some(&tb.ch),
             None
         ));
         assert!(!crate::event_requests_active_turn_interrupt(
             &edited,
-            Some(ch),
+            Some(&tb.ch),
             None
         ));
-        assert!(frames.try_recv().is_err());
-        observe_trace(ch, "turn_completed", &json!({}));
-        turn_queued(ch, 7);
-        observe_trace(ch, "turn_started", &json!({}));
-        assert_eq!(
-            frames.try_recv().ok().map(body),
-            Some(json!({ "type": "started", "turn": 7 }))
-        );
+        assert!(tb.drain().is_empty());
+        tb.observe("turn_completed", json!({}));
+        turn_queued(&tb.ch, 7);
+        tb.observe("turn_started", json!({}));
+        assert_eq!(tb.drain(), [Out::Started { turn: 7 }]);
         assert!(crate::event_requests_active_turn_interrupt(
             &asks,
-            Some(ch),
+            Some(&tb.ch),
             None
         ));
         assert!(crate::event_requests_active_turn_interrupt(
             &edited,
-            Some(ch),
+            Some(&tb.ch),
             None
         ));
-        bridges().remove(ch);
     }
 
     #[test]
     fn initial_page_turn_composition_and_hub_complete_envelope() {
-        let ch = "c-co-write-initial";
-        let mut frames = bridge_for_test(ch, true);
+        let mut tb = TestBridge::new("c-co-write-initial", true);
         let (events, mut pending) = mpsc::unbounded_channel();
         assert!(deliver_event(
             &events,
             PageCoWriteEvent::Turn {
-                channel_id: ch.into(),
+                channel_id: tb.ch.clone(),
                 turn: 1,
                 prompt: "[Live] Plan".into()
             }
         ));
         assert_eq!(
-            initial_turn_for_test(ch).as_deref(),
+            initial_turn_for_test(&tb.ch).as_deref(),
             Some("@claude launch:force page:page\n\n[Live] Plan")
         );
         assert!(pending.try_recv().is_err());
-        observe_trace(ch, "turn_started", &json!({}));
-        observe_trace(ch, "assistant_delta", &json!({ "delta": "Next." }));
-        observe_trace(ch, "turn_completed", &json!({}));
+        tb.observe("turn_started", json!({}));
+        tb.observe("assistant_delta", json!({ "delta": "Next." }));
+        tb.observe("turn_completed", json!({}));
         assert_eq!(
-            drain_sent(&mut frames),
+            tb.drain(),
             [
-                json!({ "type": "started", "turn": 1 }),
-                json!({ "type": "delta", "turn": 1, "text": "Next." }),
-                json!({ "type": "done", "turn": 1 })
+                Out::Started { turn: 1 },
+                Out::Text {
+                    turn: 1,
+                    text: "Next.".into()
+                },
+                Out::Done {
+                    turn: 1,
+                    failed: false
+                }
             ]
         );
         assert!(deliver_event(
             &events,
             PageCoWriteEvent::Turn {
-                channel_id: ch.into(),
+                channel_id: tb.ch.clone(),
                 turn: 2,
                 prompt: "Paused.".into()
             }
@@ -726,72 +741,67 @@ mod tests {
                 PageCoWriteEvent::Turn { turn: 2, .. }
             ))
         ));
-        bridges().remove(ch);
 
-        let ch2 = "c-hub-complete-input";
-        let _frames = bridge_for_test(ch2, true);
-        {
-            let mut all = bridges();
-            let b = all.get_mut(ch2).unwrap();
+        let tb2 = TestBridge::new("c-hub-complete-input", true);
+        tb2.config(|b| {
             b.hub_initial = true;
             b.initial_composed = true;
-        }
+        });
         let (events, mut pending) = mpsc::unbounded_channel();
         deliver_event(
             &events,
             PageCoWriteEvent::Turn {
-                channel_id: ch2.into(),
+                channel_id: tb2.ch.clone(),
                 turn: 8,
                 prompt: "Hub envelope\n\nRequest".into(),
             },
         );
         assert_eq!(
-            initial_turn_for_test(ch2).as_deref(),
+            initial_turn_for_test(&tb2.ch).as_deref(),
             Some("Hub envelope\n\nRequest")
         );
         assert!(pending.try_recv().is_err());
-        assert_eq!(bridges().get(ch2).unwrap().queued, Some(8));
-        bridges().remove(ch2);
+        assert_eq!(bridges().get(&tb2.ch).unwrap().queued, Some(8));
     }
 
     #[tokio::test(start_paused = true)]
     async fn slow_hub_and_late_initial_page_inputs() {
-        let ch = "c-hub-slow-input";
-        let _frames = bridge_for_test(ch, true);
-        bridges().get_mut(ch).unwrap().hub_initial = true;
-        let first = tokio::spawn(initial_prompt(ch));
-        tokio::task::yield_now().await;
-        tokio::time::advance(INITIAL_TURN_WAIT + Duration::from_secs(1)).await;
-        assert!(!first.is_finished());
-        bridges().get_mut(ch).unwrap().initial_composed = true;
+        {
+            let tb = TestBridge::new("c-hub-slow-input", true);
+            tb.config(|b| b.hub_initial = true);
+            let first = tokio::spawn(initial_prompt("c-hub-slow-input"));
+            tokio::task::yield_now().await;
+            tokio::time::advance(INITIAL_TURN_WAIT + Duration::from_secs(1)).await;
+            assert!(!first.is_finished());
+            tb.config(|b| b.initial_composed = true);
+            let (events, mut pending) = mpsc::unbounded_channel();
+            deliver_event(
+                &events,
+                PageCoWriteEvent::Turn {
+                    channel_id: tb.ch.clone(),
+                    turn: 9,
+                    prompt: "Whole late input".into(),
+                },
+            );
+            assert_eq!(
+                first.await.unwrap().unwrap(),
+                Some(InitialPageInput::Complete("Whole late input".into()))
+            );
+            assert!(pending.try_recv().is_err());
+        }
+
+        let tb = TestBridge::new("c-hub-slow-input", true);
+        tb.config(|b| b.hub_initial = true);
+        assert!(initial_prompt(&tb.ch).await.is_err());
+        drop(tb);
+
+        let tb2 = TestBridge::new("c-co-write-late-initial", true);
+        assert!(initial_prompt(&tb2.ch).await.unwrap().is_none());
         let (events, mut pending) = mpsc::unbounded_channel();
-        deliver_event(
-            &events,
-            PageCoWriteEvent::Turn {
-                channel_id: ch.into(),
-                turn: 9,
-                prompt: "Whole late input".into(),
-            },
-        );
-        assert_eq!(
-            first.await.unwrap().unwrap(),
-            Some(InitialPageInput::Complete("Whole late input".into()))
-        );
-        assert!(pending.try_recv().is_err());
-        bridges().remove(ch);
-
-        let _frames = bridge_for_test(ch, true);
-        bridges().get_mut(ch).unwrap().hub_initial = true;
-        assert!(initial_prompt(ch).await.is_err());
-        bridges().remove(ch);
-
-        let ch2 = "c-co-write-late-initial";
-        let _frames = bridge_for_test(ch2, true);
-        assert!(initial_prompt(ch2).await.unwrap().is_none());
         assert!(deliver_event(
             &events,
             PageCoWriteEvent::Turn {
-                channel_id: ch2.into(),
+                channel_id: tb2.ch.clone(),
                 turn: 3,
                 prompt: "Later.".into()
             }
@@ -803,6 +813,5 @@ mod tests {
             ))
         ));
         assert!(initial_prompt("ordinary-chat").await.unwrap().is_none());
-        bridges().remove(ch2);
     }
 }
