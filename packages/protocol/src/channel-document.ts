@@ -521,6 +521,7 @@ export interface MarkdownFenceTracker {
   activeFenceLen: number;
 }
 
+/** @testonly */
 export function scanMarkdownHeadingLine(
   rawLine: string,
   fenceState: MarkdownFenceTracker,

@@ -158,6 +158,7 @@ export class ChannelActivityInvalid extends Error {
   }
 }
 
+/** @testonly */
 export function isBoundedMultiLineDiff(value: unknown, maxChars: number): value is string {
   return typeof value === "string" && activityIsBoundedMultiLineDiff(value, maxChars);
 }
