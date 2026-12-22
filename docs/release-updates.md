@@ -1,5 +1,11 @@
 # Release Updates
 
+## Unreleased — Eliminate forced synchronous layout reflows on cached Flow switches
+
+Fast Flow switch staging now notifies the preview render before clearing departing sidebar row classes, caches the timeline scroll root dimensions passively via `ResizeObserver`, avoids unconditional `scrollHeight` reads during opening renders, and memoizes opening edit scopes per message array.
+
+Ship beta Web. Verify channel visibility and opening-tail geometry suites. No migration is needed. Recover with a CI-validated Web revert.
+
 ## Unreleased — Coalesce Channel open sidecar reads and eliminate preload waterfall stalls
 
 Opening a Flow now reads Memory links, cursor trail, evaluation traces, cross-space read notices, and primary approval probes in one Wave-1 PostgreSQL session instead of four separate pool checkouts. On Web, in-flight `/open` requests hold standalone fallback waterfalls for 500 ms, stalled low-priority warmups are bypassed on click, timed-out edge hops briefly cool down to direct Hub, and cache-hit switches bypass unnecessary JSON folding and channel-reference reallocations.
