@@ -335,6 +335,54 @@ async function runPrompt(req) {
     respond(req, { stopReason: "end_turn" });
     return;
   }
+  if (mode === "antigravity-reactive-quota" || mode === "antigravity-reactive-stall") {
+    notify({
+      sessionUpdate: "tool_call",
+      toolCallId: "call-bg-timer",
+      name: "schedule",
+      title: "Run schedule",
+      status: "in_progress",
+      rawInput: { DurationSeconds: 300, Prompt: "Resume long task" },
+    });
+    notify({
+      sessionUpdate: "agent_message_chunk",
+      content: { type: "text", text: "Waiting on timer." },
+    });
+    respond(req, { stopReason: "end_turn" });
+    setTimeout(() => {
+      notify({
+        sessionUpdate: "tool_call_update",
+        toolCallId: "call-bg-timer",
+        name: "schedule",
+        status: "completed",
+      });
+      setTimeout(() => {
+        if (mode === "antigravity-reactive-quota") {
+          // Streamed across chunks with NO usage_update, matching real agy quota exhaustion.
+          notify({
+            sessionUpdate: "agent_message_chunk",
+            content: { type: "text", text: "⚠ Individual quota reached. " },
+          });
+          setTimeout(() => {
+            notify({
+              sessionUpdate: "agent_message_chunk",
+              content: {
+                type: "text",
+                text: "Please upgrade your subscription to increase your limits. Resets in 21m19s.",
+              },
+            });
+          }, 40);
+        } else {
+          // Emits reasoning then hangs silently with NO usage_update.
+          notify({
+            sessionUpdate: "agent_thought_chunk",
+            content: { type: "text", text: "Checking next step..." },
+          });
+        }
+      }, 40);
+    }, 100);
+    return;
+  }
   if (mode === "empty-end-turn-stderr-error") {
     process.stderr.write("ConnectError: [resource_exhausted] Error\n");
     await sleep(30);
