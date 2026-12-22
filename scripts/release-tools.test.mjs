@@ -160,6 +160,29 @@ test("desktop packaging, asar version verification, Windows/Linux staging, and C
   assert.equal(runtime?.version, "9.7.0");
   assert.equal(JSON.parse(fs.readFileSync(path.join(runtime.dir, "package.json"), "utf8")).version, "9.7.0");
 
+  // CI skips the Electron binary. Exercise the protocol subset selected by
+  // the desktop file patterns in isolation, without the workspace dist tree.
+  await withTempDir("xmatrix-desktop-protocol-", async (dir) => {
+    const { FileMatcher } = requireFromBuilder("app-builder-lib/out/fileMatcher.js");
+    const app = path.join(rootDir, "apps/desktop");
+    const { build } = JSON.parse(readRepoFile("apps/desktop/package.json"));
+    const keep = new FileMatcher(app, dir, (value) => value, build.files).createFilter();
+    const protocol = path.join("node_modules", "@xmatrix", "protocol");
+    const target = path.join(dir, protocol);
+    await fsp.mkdir(target, { recursive: true });
+    await fsp.copyFile(path.join(app, protocol, "package.json"), path.join(target, "package.json"));
+    await fsp.cp(path.join(app, protocol, "dist"), path.join(target, "dist"), {
+      recursive: true,
+      filter: (file) => {
+        const stat = fs.statSync(file);
+        return stat.isDirectory() || keep(file, stat);
+      },
+    });
+    await fsp.symlink(path.join(rootDir, "packages/core-mbt"), path.join(target, "../core-mbt"), "junction");
+    const packaged = createRequire(path.join(dir, "main.js"))("@xmatrix/protocol/desktop");
+    assert.equal(packaged.parseReleaseChannel("5.1.38-beta.26"), "dev");
+  });
+
   const asar = (files) => {
     let offset = 0;
     const entries = {};
