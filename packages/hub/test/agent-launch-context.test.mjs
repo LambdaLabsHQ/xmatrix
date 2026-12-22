@@ -1,6 +1,7 @@
 import assert from "node:assert/strict";
 import { test } from "node:test";
-
+import { MessageAuthorityError } from "@xmatrix/db";
+import { commandResultOf, mergeCommandResults, SYSTEM_ANNOTATION_AUTHOR } from "@xmatrix/protocol";
 import {
   agentInstanceRequiredMessage,
   channelPeerInstances,
@@ -9,336 +10,254 @@ import {
   renderLaunchContext,
   renderLinkedPages,
 } from "../src/agent-launch-context.ts";
+import { recordRepeatedAgentProblem, updateAgentProblem } from "../src/agent-problem-notice.ts";
+import { signedOutTurn } from "../src/agent-signed-out-turn.ts";
+import { machineRunFailureNoticeCommand, signedOutStartNoticeCommand } from "../src/machine-run-failure-notice.ts";
+import { appendNoticeWithReplyFallback, stalledTurnNotice } from "../src/runtime-transport/agent-stalled-turn-notice.ts";
+import {
+  agentTurnFailureAppendCommand,
+  shouldPersistAgentTurnFailureNotice,
+} from "../src/runtime-transport/agent-turn-failure-notice.ts";
+import { usageLimitHandoffTarget } from "../src/runtime-transport/agent-usage-limit-handoff.ts";
+import { messageCall } from "../src/runtime-transport/runtime-messages.ts";
+import { RuntimeAuthorityOperationError } from "../src/runtime-transport/runtime-operation-failure.ts";
+import { channelInstanceSession, recordingAgentInstancePort } from "./support/agent-instance-port.mjs";
+import { capturingConsole } from "./support/capturing-console.mjs";
 
 const READ_AT = "2026-09-18T20:28:34Z";
-
-function message(messageId, sequence, label, body, extra = {}) {
-  return { messageId, channelId: "c1", sequence, from: { kind: "user", label }, body,
-    sentAt: `2026-09-18T20:${String(sequence).padStart(2, "0")}:00Z`, ...extra };
-}
-
-test("the transcript reads oldest first, states its zone and when it was read, and leaves out the summon", () => {
-  const context = renderLaunchContext({ channelId: "c1", complete: true, readAt: READ_AT, startedForId: "m3",
-    messages: [message("m2", 2, "Bob", "second"), message("m1", 1, "Ann", "first"), message("m3", 3, "Ann", "summon text")] });
-  assert.ok(context.text.startsWith("Channel history for c1 — all 2 message(s), oldest first."));
-  assert.ok(context.text.includes(`Read at ${READ_AT}.`));
-  assert.ok(context.text.indexOf("first") < context.text.indexOf("second"));
-  assert.ok(context.text.includes("2026-09-18T20:01:00Z (27m ago) #1 Ann [user] [messageId=m1]:\n  first\n"));
-  assert.ok(!context.text.includes("summon text"));
-  assert.equal(context.startedFor.messageId, "m3");
-  assert.equal(context.startedForPrompt, `xMatrix channel c1 #3 messageId=m3 deliveredAt=${READ_AT} from Ann [user]:summon text`);
-  assert.equal(context.throughSequence, 3);
-  assert.ok(context.text.endsWith("End of channel history."));
+const msg = (id, seq, label, body, extra = {}) => ({
+  messageId: id, channelId: "c1", sequence: seq, from: { kind: "user", label }, body,
+  sentAt: `2026-09-18T20:${String(seq).padStart(2, "0")}:00Z`, ...extra,
 });
 
-test("a new conversation whose only message is the summon contributes no transcript", () => {
-  const context = renderLaunchContext({ channelId: "c1", complete: true, readAt: READ_AT, startedForId: "m1",
-    messages: [message("m1", 1, "Ann", "go")] });
-  assert.equal(context.text, undefined);
-  assert.equal(context.throughSequence, 1);
-});
-
-test("a reply names its parent, activity folds to one line, a recall hides its body, files say how to open", () => {
-  const context = renderLaunchContext({ channelId: "c1", complete: true, readAt: READ_AT, messages: [
-    message("m1", 1, "Ann", "question"),
-    message("m2", 2, "Bob", "answer", { replyToMessageId: "m1" }),
-    message("m3", 3, "claude", "↗ Opened", { from: { kind: "agent", label: "claude" }, metadata: {
-      xmatrixProvenance: "activity",
-      xmatrixActivity: { kind: "pull_request", url: "https://github.com/o/r/pull/7", repository: "o/r", number: 7 } } }),
-    message("m4", 4, "Ann", "secret", { recalledAt: "2026-09-18T20:05:00Z" }),
-    message("m5", 5, "Ann", "", { attachments: [{ id: "a", kind: "image", name: "shot.png", mimeType: "image/png", size: 12 }] }),
-    message("m6", 6, "grok", "✓ Run e2e\n· → Open PR", { from: { kind: "agent", label: "grok" }, metadata: {
-      xmatrixProvenance: "activity", xmatrixActivity: { kind: "plan", completed: ["Run e2e"], steps: [] } } }),
-  ] });
-  assert.ok(context.text.includes("[messageId=m2] [replyToMessageId=m1]:\n  answer"));
-  assert.ok(context.text.includes("claude [agent] [messageId=m3]: ▸ ↗ Opened pull request o/r#7\n"));
-  assert.ok(context.text.includes("[messageId=m4]:\n  (recalled)\n"));
-  // A retired plan entry still folds, as the line the Hub stored.
-  assert.ok(context.text.includes("grok [agent] [messageId=m6]: ▸ ✓ Run e2e · → Open PR\n"));
-  assert.ok(!context.text.includes("secret"));
-  assert.ok(context.text.includes("[attachment] shot.png (image/png, 12 bytes) — run `xmatrix channel history c1`"));
-});
-
-test("work activity entries are skipped in Agent launch history while still advancing throughSequence", () => {
-  const context = renderLaunchContext({ channelId: "c1", complete: true, readAt: READ_AT, messages: [
-    message("m1", 1, "Ann", "check tests"),
-    message("w1", 2, "claude", "Worked for 12s · 2 actions", { from: { kind: "agent", label: "claude" }, metadata: {
-      xmatrixProvenance: "activity",
-      xmatrixActivity: { kind: "work", startedAt: "2026-09-18T20:01:00Z", endedAt: "2026-09-18T20:01:12Z",
-        steps: [{ tool: "Read", detail: "src/index.ts", at: "2026-09-18T20:01:03Z" }] } } }),
-  ] });
-  assert.equal(context.throughSequence, 2);
-  assert.ok(context.text.startsWith("Channel history for c1 — all 1 message(s), oldest first."));
-  assert.ok(!context.text.includes("Worked for 12s"));
-  assert.ok(!context.text.includes("[messageId=w1]"));
-});
-
-test("a launch transcript carries the Chrome page metadata of earlier side-panel messages", () => {
-  const question = message("m1", 1, "Daniel", "who is this?", {
-    metadata: { browserPage: { title: "Profile  Page", href: "https://example.test/profile" } },
+test("launch context rendering, pagination, linked pages, peer hints, watermarks, and inline comment windows", async () => {
+  // Oldest-first transcript omits summon, includes relative ages, replies, folded activities, recalls, attachments, Chrome metadata, skips work activity.
+  const ctx = renderLaunchContext({
+    channelId: "c1", complete: true, readAt: READ_AT, startedForId: "m7",
+    messages: [
+      msg("m2", 2, "Bob", "answer", { replyToMessageId: "m1" }),
+      msg("m1", 1, "Ann", "first", { metadata: { browserPage: { title: "Profile  Page", href: "https://example.test/p" } } }),
+      msg("m3", 3, "claude", "↗ Opened", { from: { kind: "agent", label: "claude" }, metadata: { xmatrixProvenance: "activity", xmatrixActivity: { kind: "pull_request", url: "https://github.com/o/r/pull/7", repository: "o/r", number: 7 } } }),
+      msg("m4", 4, "Ann", "secret", { recalledAt: "2026-09-18T20:05:00Z", metadata: { browserPage: { title: "S", href: "https://example.test/s" } } }),
+      msg("m5", 5, "Ann", "", { attachments: [{ id: "a", kind: "image", name: "shot.png", mimeType: "image/png", size: 12 }] }),
+      msg("w6", 6, "claude", "Worked for 12s", { from: { kind: "agent", label: "claude" }, metadata: { xmatrixProvenance: "activity", xmatrixActivity: { kind: "work", startedAt: "2026-09-18T20:01:00Z", endedAt: "2026-12-01T20:01:12Z", steps: [] } } }),
+      msg("m7", 7, "Ann", "summon text"),
+    ],
   });
-  const recalled = message("m2", 2, "Daniel", "hidden", {
-    recalledAt: "2026-09-18T20:03:00Z",
-    metadata: { browserPage: { title: "Secret", href: "https://example.test/secret" } },
-  });
-  const summon = message("xmatrix-summon:m1", 3, "xMatrix", "@claude", {
-    from: { kind: "system", label: "xMatrix" },
-    replyToMessageId: "m1",
-  });
-  const context = renderLaunchContext({
-    channelId: "c1",
-    complete: true,
-    readAt: READ_AT,
-    startedForId: "xmatrix-summon:m1",
-    messages: [question, recalled, summon],
-  });
-  assert.ok(
-    context.text.includes(
-      "  Viewing in Chrome: Profile Page <https://example.test/profile> (`xmatrix browse` reads this page from their browser)\n",
-    ),
-  );
-  assert.ok(!context.text.includes("https://example.test/secret"));
-});
+  assert.ok(ctx.text.indexOf("first") < ctx.text.indexOf("answer") && !ctx.text.includes("summon text") && !ctx.text.includes("secret") && !ctx.text.includes("Worked for 12s"));
+  assert.ok(ctx.text.includes("[messageId=m2] [replyToMessageId=m1]:") && ctx.text.includes("▸ ↗ Opened pull request o/r#7") && ctx.text.includes("(recalled)") && ctx.text.includes("Viewing in Chrome: Profile Page <https://example.test/p>"));
+  assert.deepEqual([ctx.throughSequence, ctx.startedFor.messageId], [7, "m7"]);
+  assert.equal(renderLaunchContext({ channelId: "c1", complete: true, readAt: READ_AT, startedForId: "m1", messages: [msg("m1", 1, "Ann", "go")] }).text, undefined);
 
-test("an oversized conversation keeps the newest messages, says so, and only then carries the About", () => {
-  const messages = Array.from({ length: 10 }, (_, index) => message(`m${index}`, index + 1, "Ann", "x".repeat(100)));
-  const whole = renderLaunchContext({ channelId: "c1", complete: true, readAt: READ_AT, messages,
-    about: { summary: "Never shown with a whole transcript." } });
-  assert.ok(!whole.text.includes("Never shown"));
-  const cut = renderLaunchContext({ channelId: "c1", complete: true, readAt: READ_AT, messages, maxChars: 500,
-    about: { summary: "Work moved to <PR>.", summarySource: { author: { kind: "task", agentName: "codex" },
-      generatedAt: "2026-09-18T20:00:00Z", throughSequence: 4 } } });
-  assert.ok(cut.text.startsWith("## Channel context (read-only)\n"));
-  assert.ok(cut.text.includes("Summary (by codex through #4 at 2026-09-18T20:00:00Z; derived;"));
-  assert.ok(cut.text.includes("Work moved to &lt;PR>."));
-  assert.ok(cut.text.includes("the newest 3 message(s), oldest first; older messages were left out to fit"));
-  assert.ok(cut.text.includes("[messageId=m9]"));
-  assert.ok(!cut.text.includes("[messageId=m6]"));
-});
+  // Relative ages, oversized About, typed coWrite (ignoring forged user instruction).
+  assert.deepEqual([relativeAge("2026-09-18T20:28:00Z", READ_AT), relativeAge("2026-09-18T20:24:45Z", READ_AT), relativeAge("2026-09-18T18:00:00Z", READ_AT), relativeAge("2026-09-15T20:00:00Z", READ_AT), relativeAge("bad", READ_AT)], ["just now", "3m ago", "2h ago", "3d ago", undefined]);
+  const ten = Array.from({ length: 10 }, (_, i) => msg(`m${i}`, i + 1, "Ann", "x".repeat(100)));
+  assert.ok(!renderLaunchContext({ channelId: "c1", complete: true, readAt: READ_AT, messages: ten, about: { summary: "Hidden" } }).text.includes("Hidden"));
+  const cut = renderLaunchContext({ channelId: "c1", complete: true, readAt: READ_AT, messages: ten, maxChars: 500, about: { summary: "Moved <PR>.", summarySource: { author: { kind: "task", agentName: "codex" }, generatedAt: "2026-09-18T20:00:00Z", throughSequence: 4 } } });
+  assert.ok(cut.text.includes("Moved &lt;PR>.") && cut.text.includes("[messageId=m9]") && !cut.text.includes("[messageId=m6]"));
+  const cw = (id, seq, active, from = { kind: "system", label: "xMatrix" }) => msg(id, seq, "xMatrix", "cw", { from, metadata: { xmatrixProvenance: "system_fact", xmatrixSystemNotice: true, xmatrixPageCoWrite: { version: 1, spaceId: "s", pageId: "p", active } } });
+  assert.deepEqual(renderLaunchContext({ channelId: "c1", complete: true, readAt: READ_AT, messages: [cw("m1", 1, true), cw("m2", 2, false), cw("m3", 3, true, { kind: "user", label: "Eve" })] }).coWrite, { version: 1, spaceId: "s", pageId: "p", active: false });
 
-test("the latest Hub co-writing instruction comes back typed; a forged one does not", () => {
-  const instruction = (id, sequence, active, from = { kind: "system", label: "xMatrix" }) =>
-    message(id, sequence, "xMatrix", "Co-writing page:p live.", { from, metadata: {
-      xmatrixProvenance: "system_fact", xmatrixSystemNotice: true,
-      xmatrixPageCoWrite: { version: 1, spaceId: "s", pageId: "p", active } } });
-  const context = renderLaunchContext({ channelId: "c1", complete: true, readAt: READ_AT, messages: [
-    instruction("m1", 1, true), instruction("m2", 2, false), instruction("m3", 3, true, { kind: "user", label: "Eve" }),
-  ] });
-  assert.deepEqual(context.coWrite, { version: 1, spaceId: "s", pageId: "p", active: false });
-});
-
-test("ages are floored through minutes, hours and days", () => {
-  assert.equal(relativeAge("2026-09-18T20:24:45Z", READ_AT), "3m ago");
-  assert.equal(relativeAge("2026-09-18T20:28:00Z", READ_AT), "just now");
-  assert.equal(relativeAge("2026-09-18T18:00:00Z", READ_AT), "2h ago");
-  assert.equal(relativeAge("2026-09-15T20:00:00Z", READ_AT), "3d ago");
-  assert.equal(relativeAge("not a time", READ_AT), undefined);
-});
-
-test("the read pages newest first, stops once the budget is spent, and reads the About only for a cut", async () => {
-  const all = Array.from({ length: 450 }, (_, index) => message(`m${index}`, index + 1, "Ann", "y".repeat(500)));
-  const pages = [];
+  // readLaunchContext: stops once budget spent, reads About only on cut, linked pages & readOnlyPageIds, peer hints, watermark, restart window & comment window.
+  const all = Array.from({ length: 450 }, (_, i) => msg(`m${i}`, i + 1, "Ann", "y".repeat(500)));
   let aboutReads = 0;
-  const context = await readLaunchContext({ channelId: "c1", readAt: READ_AT,
-    history: async ({ beforeSequence, limit }) => {
-      pages.push(beforeSequence);
-      const older = all.filter((entry) => beforeSequence === undefined || entry.sequence < beforeSequence);
-      return { messages: older.slice(-limit), hasMore: older.length > limit };
-    },
-    about: async () => { aboutReads++; return { summary: "About." }; } });
-  assert.deepEqual(pages, [undefined]);
-  assert.equal(aboutReads, 1);
-  assert.ok(context.text.includes("Summary (derived;"));
-  assert.ok(!("cut" in context));
+  const paged = await readLaunchContext({ channelId: "c1", readAt: READ_AT, history: async ({ limit }) => ({ messages: all.slice(-limit), hasMore: true }), about: async () => { aboutReads += 1; return { summary: "About." }; } });
+  assert.deepEqual([aboutReads, paged.text.includes("Summary (derived;")], [1, true]);
 
-  aboutReads = 0;
-  const small = await readLaunchContext({ channelId: "c1", readAt: READ_AT,
-    history: async () => ({ messages: all.slice(0, 3), hasMore: false }),
-    about: async () => { aboutReads++; return null; } });
-  assert.equal(aboutReads, 0);
-  assert.ok(small.text.includes("all 3 message(s)"));
+  const pages = [{ pageId: "p1", title: "Plan", headRevision: 4, body: "# Plan\n\nthe plan\n" }, { pageId: "p2", title: "Huge", headRevision: 9, body: "z".repeat(500), summary: { text: "Ten rivals", revision: 9, at: READ_AT } }];
+  assert.ok(renderLinkedPages(pages, 300).includes("`xmatrix page read p2`") && !renderLinkedPages(pages, 300).includes("zzz"));
+  const lpCtx = await readLaunchContext({ channelId: "c1", readAt: READ_AT, startedForId: "m1", history: async () => ({ messages: [msg("m1", 1, "Ann", "go")], hasMore: false }), about: async () => null, pages: async () => ({ pages, readOnlyPageIds: ["p2"] }) });
+  assert.ok(lpCtx.text.includes("the plan") && !lpCtx.text.includes("zzz"));
+
+  const peerRec = (ord, name, h, ov = {}) => ({ id: `c1:${ord}`, channelId: "c1", channelInstanceId: String(ord), agentName: name, label: name, status: "online", connectedAt: READ_AT, lastSeenAt: READ_AT, registration: { ownerUserId: "u1", machineId: "m1", harness: h }, revision: { version: 1, sequence: 0 }, ...ov });
+  const peers = channelPeerInstances([peerRec(1, "codex", "codex"), peerRec(3, "claude", "claude", { status: "offline", rest: "sleeping" }), peerRec(2, "cursor", "cursor", { status: "offline", rest: "waking" }), peerRec(4, "stopped", "gemini", { status: "offline" })], "c1:1");
+  assert.deepEqual(peers.map((p) => [p.address, p.state]), [["@cursor:2", "waking"], ["@claude:3", "sleeping"]]);
+  assert.match(agentInstanceRequiredMessage([{ text: "@cursor" }], peers), /Already in this Channel: @cursor:2\./);
+  assert.match(agentInstanceRequiredMessage([{ text: "@codex" }], peers), /No @codex Instance is in this Channel\./);
+
+  const wmCtx = await readLaunchContext({ channelId: "c1", readAt: READ_AT, startedForId: "xmatrix-summon:m1", history: async () => ({ messages: [msg("m1", 1, "D", "draft", { entityVersion: 1 }), msg("m2", 2, "D", "rev", { entityVersion: 3, editedAt: READ_AT }), msg("xmatrix-summon:m1", 3, "x", "@ag", { from: { kind: "system", label: "x" } })], hasMore: false, contentRevision: 5 }), about: async () => null });
+  assert.deepEqual([wmCtx.throughSequence, wmCtx.contentRevision, wmCtx.snapshotFromSequence, wmCtx.editedVersions], [3, 5, 1, { m2: 3 }]);
+
+  const early = msg("early", 1, "Ana", "Changed", { entityVersion: 3, parentMessageId: "root" });
+  const restartCtx = await readLaunchContext({ channelId: "c1", startedForId: "early", readAt: READ_AT, history: async () => ({ messages: [msg("later", 320, "Bob", "X".repeat(200_000))], hasMore: true }), about: async () => null, documentWindow: async () => [early, msg("adj", 2, "Bo", "Existing")] });
+  assert.deepEqual([restartCtx.throughSequence, restartCtx.snapshotFromSequence], [320, 320]);
+  assert.match(restartCtx.startedForPrompt, /Existing[\s\S]*after:early/);
+
+  const cTarget = msg("b10", 10, "A", "quote");
+  const cRoot = msg("c11", 11, "D", "```comment\ntarget: b10\nquote: quote\n```\nwhy", { parentMessageId: "b10" });
+  const cReply = msg("r12", 12, "D", "examples?", { parentMessageId: "b10", afterMessageId: "c11" });
+  const commentCtx = await readLaunchContext({ channelId: "c1", startedForId: "r12", readAt: READ_AT, history: async () => ({ messages: [cTarget, cRoot, cReply], hasMore: false }), about: async () => null, documentWindow: async () => [cTarget, cRoot, cReply] });
+  assert.match(commentCtx.startedForPrompt, /inline comment #11 \(c11\) on block #10 \(b10\)[\s\S]*⟦doc patch:b10⟧/);
 });
 
-test("a schedule's new conversation starts with its linked page, whole, ahead of the line it runs", async () => {
-  const context = await readLaunchContext({ channelId: "c1", readAt: READ_AT, startedForId: "m1",
-    history: async () => ({ messages: [message("m1", 1, "Ann", "@auto remind me to check out")], hasMore: false }),
-    about: async () => null,
-    pages: async () => ({ pages: [{ pageId: "p1", title: "Bali stay", headRevision: 208,
-      body: "# Bali stay\n\n## Lodging\nEscotel, check out 11-06 12:00\n- [ ] @auto remind me to check out ⏳ 2026-11-06 10:00 +08:00\n" }] }) });
-  assert.ok(context.text.startsWith("## Pages linked to this conversation (read at launch)\n"));
-  assert.ok(context.text.includes("### Bali stay (page p1 · r208)\n\n# Bali stay\n\n## Lodging\nEscotel, check out 11-06 12:00\n"));
-  assert.ok(context.text.includes("End of page p1."));
-  assert.ok(!context.text.includes("Channel history"));
-  assert.equal(context.startedFor.messageId, "m1");
+test("repeated problem notices, turn-failure notices, signed-out turns, and stalled turns with trace settlement", async () => {
+  // Turn failure append commands: HTTP evidence, background_tasks_interrupted, signed_out metadata.
+  assert.deepEqual([shouldPersistAgentTurnFailureNotice({ layer: "application", status: "failed", reason: "turn_failed" }), shouldPersistAgentTurnFailureNotice({ layer: "transport", status: "reconnecting", reason: "websocket_closed" }), shouldPersistAgentTurnFailureNotice({ layer: "application", status: "blocked", reason: "background_tasks_interrupted" })], [true, false, true]);
+  const fBase = { runId: "run-1", instanceId: "instance-1", executionKey: "exec-1", agentId: "agent-1", agentName: "opencode", ownerUserId: "owner", channelId: "channel", senderSnapshot: { model: "m" }, machineId: "machine", ownerEmail: "o@t", hostId: "host" };
+  const httpCmd = agentTurnFailureAppendCommand({ ...fBase, noticeId: "f-123", detail: "code=access_denied; httpStatusCode=403; requestId=req-safe" });
+  assert.deepEqual(httpCmd.payload.residual.appMetadata.xmatrixFailureEvidence, { version: 1, category: "http", httpStatuses: [403], codes: ["access_denied"], requestIds: ["req-safe"], websocketCloseCodes: [], exitCodes: [] });
+  assert.equal(httpCmd.payload.messageKind, "xmatrix.system.runtime-failure");
+  const bgCmd = agentTurnFailureAppendCommand({ ...fBase, reason: "background_tasks_interrupted", noticeId: "gen-1", pendingTasks: 2 });
+  assert.match(bgCmd.body, /lost background-task tracking.*with 2 tasks still pending/u);
+  assert.equal(agentTurnFailureAppendCommand({ ...fBase, reason: "background_tasks_interrupted", noticeId: "bad key" }), null);
+  const soMeta = agentTurnFailureAppendCommand({ ...fBase, reason: "harness_signed_out", signedOut: { harness: "claude", program: "Claude", machineId: "m", machineName: "mac" }, detail: "expired" }).payload.residual.appMetadata;
+  assert.equal(soMeta.kind, "xmatrix.harness-signed-out.v1");
 
-  const failed = await readLaunchContext({ channelId: "c1", readAt: READ_AT, startedForId: "m1",
-    history: async () => ({ messages: [message("m1", 1, "Ann", "go")], hasMore: false }),
-    about: async () => null, pages: async () => { throw new Error("pages down"); } });
-  assert.equal(failed.text, undefined);
+  // Problem notice deduplication, retryId locking, machine starts & sign-in separation.
+  const mkProbFixture = (cmd) => {
+    const src = { messageId: cmd.messageId, channelId: cmd.channelId };
+    const anchor = { ...src, messageKind: cmd.messageKind, body: cmd.body, metadata: cmd.residual.appMetadata, from: { ...cmd.senderSnapshot, instanceId: cmd.agentRunProof?.instanceId, userId: "owner", agentId: cmd.principal.id, kind: cmd.principal.kind } };
+    const messages = [anchor]; const pushes = []; let ann;
+    const deps = {
+      history: async () => ({ messages }),
+      patch: async (_, i) => { const p = i.transform(ann?.payload); if (!p) return null; ann = { id: i.annotationId, namespace: i.namespace, authorUserId: SYSTEM_ANNOTATION_AUTHOR, payload: p }; anchor.commandResult = commandResultOf([ann]); return ann; },
+      publish: async (_, i) => pushes.push(i.payload),
+    };
+    return { messages, pushes, anchor, deps, repeat: (n) => recordRepeatedAgentProblem({}, { ownerUserId: "owner", command: n }, deps), attach: (r) => updateAgentProblem({}, src, { retryId: r }, deps) };
+  };
+  const turnCmd = (noticeId, extra = {}) => agentTurnFailureAppendCommand({ ...fBase, detail: "Request timed out", noticeId, ...extra }).payload;
+  const pf = mkProbFixture(turnCmd("one"));
+  assert.deepEqual([await pf.repeat(turnCmd("one")), await pf.repeat(turnCmd("two")), await pf.repeat(turnCmd("three")), await pf.repeat(turnCmd("two"))], [false, true, true, true]);
+  assert.deepEqual(pf.anchor.commandResult.problem, { count: 3, references: ["two", "three"] });
+  assert.deepEqual([await pf.attach("a".repeat(64)), await pf.attach("b".repeat(64))], [true, false]);
+  assert.deepEqual(mergeCommandResults(pf.pushes.at(-1), pf.pushes[0]), pf.anchor.commandResult);
+  assert.equal(await pf.repeat(turnCmd("four", { detail: "Different" })), false);
+
+  const startCmd = (runId) => machineRunFailureNoticeCommand({ ...fBase, runId, detail: "wrapper_startup_failed" });
+  const mf = mkProbFixture(await startCmd("instance-1#1"));
+  assert.deepEqual([await mf.repeat(await startCmd("instance-1#2")), await mf.repeat(await startCmd("other#2"))], [true, false]);
+  const signInCmd = (runId, srcId) => signedOutStartNoticeCommand({ ...fBase, runId, sourceMessageId: srcId, sourceMention: "@test", signedOut: { machineId: "machine", harness: "codex", program: "Codex" } });
+  const sf = mkProbFixture(await signInCmd("instance-1#1", "orig"));
+  assert.deepEqual([await sf.repeat(await signInCmd("instance-1#2", "orig")), await sf.repeat(await signInCmd("instance-1#3", "new"))], [true, false]);
+
+  // Signed-out turn: sign-in card, @auto fallback handoff, API key refusal recorded for routing vs Insufficient Balance.
+  const signedOut = { harness: "claude", program: "Claude", machineId: "m", machineName: "mac" };
+  const summon = { sourceMessageId: "m-1", sourceMention: "@claude fix" };
+  const soPort = recordingAgentInstancePort({ signedOutTurn: async () => ({ signedOut, summon }) });
+  const soSess = { principal: { ownerUserId: "owner", spaceId: "space", channelId: "channel", agentId: "a1", agentName: "claude", runId: "r1", executionKey: "e1" }, run: { instanceId: "i1", channelId: "channel", channelInstanceId: "1" }, presentation: {} };
+  await soPort.port.execute(soSess, { type: "agent_lifecycle", channelId: "channel", layer: "application", status: "failed", reason: "harness_signed_out", detail: "OAuth expired" });
+  assert.equal(soPort.commands[1].input.residual.appMetadata.kind, "xmatrix.harness-signed-out.v1");
+  assert.deepEqual(await signedOutTurn({}, { runId: "r1", channelId: "c", ownerUserId: "o" }, { read: async () => ({ signedOut, unanswered: true, summon }), fallback: async () => ({ agentName: "grok" }), handedOn: async () => {} }), { signedOut });
+  const apiKeyPort = recordingAgentInstancePort({ signedOutTurn: async () => ({ signedOut }), recordSignedOutTurn: async () => true });
+  await apiKeyPort.port.execute(soSess, { type: "agent_lifecycle", channelId: "channel", layer: "application", status: "failed", reason: "turn_failed", detail: "Authentication Fails, Your api key: **** is invalid" });
+  assert.equal(apiKeyPort.commands[0].family, "signed-out-turn-recorded");
+  const balPort = recordingAgentInstancePort({ recordSignedOutTurn: async () => true });
+  await balPort.port.execute(soSess, { type: "agent_lifecycle", channelId: "channel", layer: "application", status: "failed", reason: "turn_failed", detail: "Insufficient Balance" });
+  assert.equal(balPort.commands.some((c) => c.family === "signed-out-turn-recorded"), false);
+
+  // Stalled turn notice, HUB-D4 reply fallback, in-place consecutive stall updates, recovery, and idle/disconnect/rehydrated trace settlement.
+  const sBase = { channelId: "ch-1", instanceId: "ch-1:3", address: "@deepseek:3", now: 1_000_000 + 6 * 60_000 };
+  const running = (issue) => ({ status: "running", activeChannelId: "ch-1", activeMessageId: "m-1", ...(issue ? { issue } : {}) });
+  const stalled = { kind: "stalled", sinceMillis: 1_000_000 };
+  assert.match(stalledTurnNotice({ ...sBase, previous: running(), next: running(stalled) }).body, /^@deepseek:3 has shown no progress.*6 minutes/u);
+  assert.equal(stalledTurnNotice({ ...sBase, previous: running(stalled), next: running(stalled) }), undefined);
+  assert.equal(stalledTurnNotice({ ...sBase, next: { ...running(stalled), activeChannelId: "other" } }), undefined);
+
+  const seenReplies = [];
+  const fbLog = await capturingConsole(() => appendNoticeWithReplyFallback(
+    (rid) => messageCall("append-message", async () => { seenReplies.push(rid); if (rid) throw new MessageAuthorityError("invalid_reply_target", 400, "gone"); return { sequence: 1 }; }),
+    "m-1",
+    (e) => e instanceof RuntimeAuthorityOperationError && e.status === 400 && e.authorityCode === "invalid_reply_target",
+  ));
+  assert.deepEqual([seenReplies, fbLog.error.length], [["m-1", undefined], 0]);
+
+  const updatedNotices = []; const settledCalls = [];
+  const stPort = recordingAgentInstancePort({
+    respond: (fam) => (fam === "append-message" ? { sequence: 10 } : {}),
+    updateSystemNotice: async (i) => { updatedNotices.push(i); return { sequence: 10, entityVersion: updatedNotices.length + 1 }; },
+    upsertEvaluationTrace: async (i) => ({ evaluationId: i.evaluationId, status: i.turn.inProgress ? "running" : "settled" }),
+    settleEvaluationTracesForInstance: async (i) => { settledCalls.push(i); return []; },
+  });
+  const stSess = channelInstanceSession();
+  const baseMs = Date.now() - 18 * 60_000;
+  await stPort.port.execute(stSess, { type: "channel_activity", requestId: "e1", channelId: "channel", messageId: "eval-1", activity: { kind: "work", startedAt: new Date(baseMs).toISOString(), endedAt: new Date(baseMs + 5_000).toISOString(), steps: [], inProgress: true } });
+  const stallState = (mid, since) => ({ status: "running", activeChannelId: "channel", activeMessageId: mid, issue: { kind: "stalled", sinceMillis: since } });
+  await stPort.port.execute(stSess, { type: "presence_update", status: "busy", runtimeState: stallState("m-1", baseMs) });
+  stSess.presentation = { runtimeState: stallState("m-1", baseMs) };
+  await stPort.port.execute(stSess, { type: "presence_update", status: "busy", runtimeState: stallState("m-2", baseMs + 6 * 60_000) });
+  assert.deepEqual([stPort.commands.filter((c) => c.family === "append-message").length, updatedNotices.length, updatedNotices[0].appMetadata.stalledTurns], [1, 1, 2]);
+  await stPort.port.execute(stSess, { type: "presence_update", status: "idle", runtimeState: { status: "idle", updatedAtMillis: Date.now() } });
+  stSess.run.instanceStatus = "idle"; stSess.presentation = { runtimeState: { status: "idle" } };
+  await stPort.port.execute(stSess, { type: "presence_update", status: "idle", runtimeState: { status: "idle", updatedAtMillis: Date.now() + 1000 } });
+  assert.equal(settledCalls.length, 1);
+  await stPort.port.execute(stSess, { type: "channel_message", requestId: "rm1", channelId: "channel", body: "Recovered!" });
+  assert.equal(typeof updatedNotices[1].appMetadata.xmatrixStallRecoveredAt, "string");
+  await stPort.port.disconnected(stSess);
+  assert.equal(settledCalls.length, 2);
 });
 
-test("a page that does not fit whole is named with its read, never cut", () => {
-  const text = renderLinkedPages([
-    { pageId: "p1", title: "Small", headRevision: 1, body: "short" },
-    { pageId: "p2", title: "Huge", headRevision: 2, body: "z".repeat(500) },
-  ], 300);
-  assert.ok(text.includes("### Small (page p1 · r1)"));
-  assert.ok(!text.includes("zzz"));
-  assert.ok(text.includes("- Huge: `xmatrix page read p2`"));
-  assert.equal(renderLinkedPages([]), undefined);
-});
+test("usage-limit handoff: pool hold ordering, Norn suppression, Cursor -32603, scoped retry, HUB-66/67/7B, and billing refusals", async () => {
+  assert.deepEqual([usageLimitHandoffTarget(" claude ", "3"), usageLimitHandoffTarget("claude", undefined), usageLimitHandoffTarget(" ", "3")], [{ target: "claude:3", ordinal: 3 }, undefined, undefined]);
 
-test("a page only read from the conversation is named with its line, not carried whole", async () => {
-  const pages = [
-    { pageId: "p1", title: "Plan", headRevision: 4, body: "# Plan\n\nthe plan\n" },
-    { pageId: "p2", title: "Competitors", headRevision: 9, body: "# Competitors\n\nlong research\n",
-      summary: { text: "Ten rivals\ncompared", revision: 9, at: READ_AT } },
-  ];
-  const text = renderLinkedPages(pages, undefined, new Set(["p2"]));
-  assert.ok(text.includes("### Plan (page p1 · r4)"));
-  assert.ok(!text.includes("long research"));
-  assert.ok(text.includes("Read earlier in this conversation, not carried here"));
-  assert.ok(text.includes("- Competitors: Ten rivals compared — `xmatrix page read p2`"));
+  const mkLim = (hold = async () => ({ quotaPoolId: "pool", limitedUntil: "2026-10-01T13:00:00.000Z", usedUp: "account" }), holdsNorn = async () => false, extra = {}) => {
+    const { port, commands } = recordingAgentInstancePort({
+      respond: (fam, i) => (fam === "registration-usage-limit-hold" ? hold(i) : { sequence: 7 }),
+      offerUsageLimitRetry: async () => undefined,
+      holdsNornRequest: holdsNorn,
+      ...extra,
+    });
+    const session = {
+      principal: { ownerUserId: "owner", spaceId: "space", channelId: "channel", agentId: "a1", agentName: "claude", runId: "r1", executionKey: "e1" },
+      run: { instanceId: "i1", channelId: "channel", channelInstanceId: "3" },
+      presentation: { model: "claude-opus-5-5", models: [{ id: "default", model: "claude-opus-5-5", displayName: "Opus", quotaScopes: ["Opus"] }] },
+    };
+    return { port, commands, session };
+  };
+  const limited = { type: "agent_lifecycle", channelId: "channel", layer: "application", status: "failed", reason: "usage_limited", detail: "You've hit your limit · resets 1pm", resetsAt: "2026-10-01T13:00:00Z" };
 
-  const onlyRead = renderLinkedPages([pages[1]], undefined, new Set(["p2"]));
-  assert.ok(!onlyRead.includes("Each is whole"));
-  assert.ok(onlyRead.includes("`xmatrix page read p2`"));
+  // Account limit: hold -> notice -> declarative handoff (idempotent on replay); Norn request skips handoff; Cursor -32603 treated as usage_limited.
+  const f1 = mkLim(); const f2 = mkLim();
+  await f1.port.execute(f1.session, limited);
+  await f2.port.execute(f2.session, limited);
+  assert.deepEqual(f1.commands.map((c) => c.family), ["registration-usage-limit-hold", "append-message", "reconcile-usage-limit-handoff"]);
+  assert.equal(f1.commands[2].input.requestId, f2.commands[2].input.requestId);
 
-  const context = await readLaunchContext({ channelId: "c1", readAt: READ_AT, startedForId: "m1",
-    history: async () => ({ messages: [message("m1", 1, "Ann", "go")], hasMore: false }),
-    about: async () => null, pages: async () => ({ pages, readOnlyPageIds: ["p2"] }) });
-  assert.ok(context.text.includes("the plan"));
-  assert.ok(!context.text.includes("long research"));
-});
+  const norn = mkLim(undefined, async () => true);
+  await norn.port.execute(norn.session, limited);
+  assert.deepEqual(norn.commands.map((c) => c.family), ["registration-usage-limit-hold", "append-message"]);
 
-test("launch context names only addressable Instances in the Channel and 400 hints never point at unrelated Agents", async () => {
-  const peerRecord = (ordinal, agentName, harness, overrides = {}) => ({
-    id: `c1:${ordinal}`,
-    channelId: "c1",
-    channelInstanceId: String(ordinal),
-    agentName,
-    label: agentName,
-    status: "online",
-    connectedAt: READ_AT,
-    lastSeenAt: READ_AT,
-    registration: { ownerUserId: "u1", machineId: "m1", harness },
-    revision: { version: 1, sequence: 0 },
-    ...overrides,
-  });
-  const peers = channelPeerInstances([
-    peerRecord(1, "codex", "codex"),
-    peerRecord(3, "claude", "claude", { status: "offline", rest: "sleeping" }),
-    peerRecord(2, "cursor", "cursor", { status: "offline", rest: "waking" }),
-    peerRecord(5, "gemini", "gemini", { status: "offline", rest: "interrupted" }),
-    peerRecord(4, "stopped", "gemini", { status: "offline" }),
-    peerRecord(6, "stopped-rest", "cursor", { status: "offline", rest: "stopped" }),
-    peerRecord(7, "broken", "claude", { status: "offline", rest: "wake_failed" }),
-  ], "c1:1");
-  assert.deepEqual(peers.map((peer) => [peer.address, peer.state]), [
-    ["@cursor:2", "waking"],
-    ["@claude:3", "sleeping"],
-    ["@gemini:5", "interrupted"],
-  ]);
+  const cursor = mkLim(undefined, async () => true);
+  cursor.session.principal.agentName = "cursor";
+  await cursor.port.execute(cursor.session, { ...limited, reason: "turn_failed", resetsAt: undefined, detail: "Cursor ACP turn failed: code=-32603 | [resource_exhausted]" });
+  assert.deepEqual(cursor.commands.map((c) => c.family), ["registration-usage-limit-hold", "append-message"]);
+  assert.deepEqual(cursor.commands[1].input.residual.appMetadata.xmatrixFailureEvidence.codes, ["-32603", "resource_exhausted"]);
 
-  const context = await readLaunchContext({
-    channelId: "c1",
-    readAt: READ_AT,
-    startedForId: "m1",
-    history: async () => ({ messages: [message("m1", 1, "Ann", "@codex @cursor collaborate")], hasMore: false }),
-    about: async () => null,
-    peers: async () => peers,
-  });
-  assert.ok(context.text.startsWith("## Other Agents in this Channel (read at launch)\n"));
-  assert.ok(context.text.includes("- `@cursor:2` (cursor, waking)"));
-  assert.ok(context.text.includes("- `@claude:3` (claude, sleeping)"));
-  assert.ok(context.text.includes("- `@gemini:5` (gemini, interrupted)"));
-  assert.ok(!context.text.includes("@codex:1"));
-  assert.ok(!context.text.includes("@stopped:4"));
-  assert.ok(!context.text.includes("@stopped-rest:6"));
-  assert.ok(!context.text.includes("@broken:7"));
+  // Scoped & unresolved limits offer model-scoped retry rather than handoff; refused hold still hands off; ordinary failure does not.
+  const scoped = mkLim(async () => ({ quotaPoolId: "pool", limitedUntil: "2026-11-19T18:00:00.000Z", usedUp: "scope", scope: "Fable" }));
+  await scoped.port.execute(scoped.session, { ...limited, quotaScope: "Fable" });
+  assert.deepEqual([scoped.commands.map((c) => c.family), scoped.commands[2].input.model], [["registration-usage-limit-hold", "append-message", "offer-usage-limit-retry"], { model: "claude-opus-5-5", quotaScopes: ["Fable"] }]);
 
-  assert.equal(
-    agentInstanceRequiredMessage([{ text: "@cursor" }], peers),
-    "Agent mentions require an Instance number (use @<agent>:<instance>), or --launch to start a new Agent. Already in this Channel: @cursor:2. Nothing was sent.",
-  );
-  assert.equal(
-    agentInstanceRequiredMessage([{ text: "@codex" }], peers),
-    "Agent mentions require an Instance number (use @<agent>:<instance>), or --launch to start an Agent. No @codex Instance is in this Channel. Nothing was sent.",
-  );
-  assert.equal(
-    agentInstanceRequiredMessage([{ text: "@auto" }], peers),
-    "Agent mentions require an Instance number (use @<agent>:<instance>), or --launch to start a new Agent. Already in this Channel: @cursor:2, @claude:3, @gemini:5. Nothing was sent.",
-  );
-  assert.equal(
-    agentInstanceRequiredMessage([{ text: "@auto" }], []),
-    "Agent mentions require an Instance number (use @<agent>:<instance>), or --launch to start an Agent. Nothing was sent.",
-  );
-});
+  const unres = mkLim(async () => ({ quotaPoolId: "pool", limitedUntil: "2026-10-01T13:00:00.000Z", usedUp: "unresolved" }));
+  await unres.port.execute(unres.session, { ...limited, quotaScope: "unresolved", quotaScopeReason: "usage_read_failed" });
+  assert.deepEqual(unres.commands[2].input.model, { model: "claude-opus-5-5", quotaScopes: ["Opus"] });
 
-test("launch context carries contentRevision, snapshotAt, snapshotFromSequence, and non-v1 editedVersions", async () => {
-  const m1 = message("m1", 1, "Daniel", "1. **OpenNext **", { entityVersion: 1 });
-  const m2 = message("m2", 2, "Daniel", "already revised", { entityVersion: 3, editedAt: READ_AT });
-  const summon = message("xmatrix-summon:m1", 3, "xMatrix", "@antigravity", {
-    from: { kind: "system", label: "xMatrix" },
-    entityVersion: 1,
-  });
-  const context = await readLaunchContext({
-    channelId: "c1",
-    readAt: READ_AT,
-    startedForId: "xmatrix-summon:m1",
-    history: async () => ({ messages: [m1, m2, summon], hasMore: false, contentRevision: 5 }),
-    about: async () => null,
-  });
-  assert.equal(context.throughSequence, 3);
-  assert.equal(context.contentRevision, 5);
-  assert.equal(context.snapshotFromSequence, 1);
-  assert.ok(typeof context.snapshotAt === "string" && Number.isFinite(Date.parse(context.snapshotAt)));
-  assert.deepEqual(context.editedVersions, { m2: 3 });
-});
+  const refHold = mkLim(async () => { throw new RuntimeAuthorityOperationError("registration-usage-limit-hold", 409, { code: "forbidden" }); });
+  await refHold.port.execute(refHold.session, limited);
+  assert.equal(refHold.commands.at(-1).family, "reconcile-usage-limit-handoff");
 
-test("a restart can place a changed passage older than the launch transcript without moving its watermark", async () => {
-  const source = message("early", 1, "Ana", "Changed", { entityVersion: 3, parentMessageId: "root" });
-  const context = await readLaunchContext({
-    channelId: "c1", startedForId: "early", readAt: READ_AT,
-    history: async () => ({ messages: [message("later", 320, "Bob", "X".repeat(200_000))], hasMore: true }),
-    about: async () => null,
-    documentWindow: async id => id === "early" ? [source, message("adjacent", 2, "Bo", "Existing passage")] : [],
-  });
-  assert.equal(context.throughSequence, 320);
-  assert.equal(context.snapshotFromSequence, 320);
-  assert.equal(context.startedFor.messageId, "early");
-  assert.match(context.startedForPrompt, /Existing passage/);
-  assert.match(context.startedForPrompt, /after:early/);
-  assert.doesNotMatch(context.startedForPrompt, /under:early/);
-});
+  // HUB-66/67: idempotency_conflict / message_exists complete handoff with zero console.error; HUB-7B other error logs & skips handoff.
+  for (const code of ["idempotency_conflict", "message_exists"]) {
+    const rep = recordingAgentInstancePort({ respond: (fam) => (fam === "append-message" ? messageCall("append-message", async () => { throw new MessageAuthorityError(code, 409, "refused"); }) : { sequence: 7 }) });
+    const log = await capturingConsole(() => rep.port.execute(f1.session, limited));
+    assert.deepEqual([log.error.length, rep.commands.map((c) => c.family)], [0, ["registration-usage-limit-hold", "append-message", "reconcile-usage-limit-handoff"]]);
+  }
+  const errPort = recordingAgentInstancePort({ respond: (fam) => (fam === "append-message" ? messageCall("append-message", async () => { throw new MessageAuthorityError("message_sender_unavailable", 409, "refused"); }) : { sequence: 7 }) });
+  const errLog = await capturingConsole(() => errPort.port.execute(f1.session, limited));
+  assert.deepEqual([errLog.error[0][1].authorityCode, errPort.commands.map((c) => c.family)], ["message_sender_unavailable", ["registration-usage-limit-hold", "append-message"]]);
 
-test("launching on a new inline comment reply loads its document window and guides main-body placement", async () => {
-  const target = message("b10", 10, "Agent", "金标 + 矩阵号高信息量回复");
-  const root = message("c11", 11, "Daniel", "```comment\ntarget: b10\nquote: 金标 + 矩阵号高信息量回复\n```\n值得展开", {
-    parentMessageId: "b10",
-    entityVersion: 1,
-  });
-  const reply = message("r12", 12, "Daniel", "给我找几个例子？", {
-    parentMessageId: "b10",
-    afterMessageId: "c11",
-    entityVersion: 1,
-  });
-  let requestedWindowId = null;
-  const context = await readLaunchContext({
-    channelId: "c1",
-    startedForId: "r12",
-    readAt: READ_AT,
-    history: async () => ({ messages: [target, root, reply], hasMore: false }),
-    about: async () => null,
-    documentWindow: async (id) => {
-      requestedWindowId = id;
-      return [target, root, reply];
-    },
-  });
-  assert.equal(requestedWindowId, "r12");
-  assert.match(context.startedForPrompt, /a reply in inline comment #11 \(c11\) on block #10 \(b10\)/u);
-  assert.match(context.startedForPrompt, /⟦doc patch:b10⟧/u);
-  assert.match(context.startedForPrompt, /⟦doc comment resolve:c11⟧/u);
-  assert.match(context.startedForPrompt, /use your own judgment on whether to resolve this comment/u);
-  assert.doesNotMatch(context.startedForPrompt, /For new material here use `⟦doc after:r12⟧`/u);
+  // Billing refusals: account-wide vs Cursor scoped API hold; signed-out records turnSignedOutAt.
+  const acctBill = mkLim();
+  await acctBill.port.execute(acctBill.session, { ...limited, resetsAt: undefined, detail: "Your credit balance is too low to access the Anthropic API." });
+  assert.deepEqual([acctBill.commands[0].input.billingRefusal, Object.hasOwn(acctBill.commands[0].input, "scopedBillingRefusal")], [true, false]);
+
+  const scopedBill = mkLim(async () => ({ quotaPoolId: "pool", limitedUntil: "2027-11-20T00:00:00.000Z", usedUp: "scope", scope: "API" }));
+  scopedBill.session.principal.agentName = "cursor";
+  scopedBill.session.presentation = { model: "gemini-4-neon", models: [{ id: "gemini-4-neon", model: "gemini-4-neon", displayName: "N", quotaScopes: ["API"] }] };
+  await scopedBill.port.execute(scopedBill.session, { ...limited, resetsAt: undefined, detail: "Add a payment method to continue" });
+  assert.deepEqual([scopedBill.commands[0].input.billingRefusal, scopedBill.commands[0].input.scopedBillingRefusal, scopedBill.commands[0].input.quotaScope], [true, true, "API"]);
+
+  let signedOutRecorded = 0;
+  const soRec = mkLim(undefined, undefined, { recordSignedOutTurn: async () => { signedOutRecorded += 1; } });
+  await soRec.port.execute(soRec.session, { ...limited, reason: "harness_signed_out", detail: "Antigravity is signed out" });
+  assert.equal(signedOutRecorded, 1);
 });

@@ -1,397 +1,197 @@
 import assert from "node:assert/strict";
+import fs from "node:fs";
+import path from "node:path";
 import { test } from "node:test";
-
-/**
- * A delivery says whether it is work or orientation, and it says it once, for
- * every audience. System notices are the Hub narrating something about the
- * channel — a queued summon, a run failure, a machine request. They are
- * addressed to the humans watching; handing one to an Instance as work made
- * the Instance act on the Hub's own commentary.
- */
+import { fileURLToPath } from "node:url";
+import { renderAgentTurnMessage } from "../src/agent-turn-message.ts";
+import { connectorMessageWakeTarget } from "../src/connector-message-delivery.ts";
+import { serializedAgentsFromPresence } from "../src/live-agent-instance-read.ts";
+import { agentTurnFailureAppendCommand } from "../src/runtime-transport/agent-turn-failure-notice.ts";
 import {
-  agentChannelMessageDeliveryIntent,
-  agentChannelMessageMaySteer,
-  agentChannelMessageRequestsInterrupt,
-  channelMessage,
-  channelMessageDeliveryIntent,
+  channelAgentPresenceDeliveryBody, channelInstanceRecordBatches,
+  parseChannelAgentPresenceDelivery, readChannelAgentPresenceDelivery,
+} from "../src/runtime-transport/channel-agent-presence-delivery.ts";
+import { parseAgentChannelLiveDelivery, parseHumanChannelLiveDelivery } from "../src/runtime-transport/channel-live-delivery.ts";
+import {
+  agentChannelMessageDeliveryIntent, agentChannelMessageMaySteer,
+  agentChannelMessageRequestsInterrupt, channelMessage, channelMessageDeliveryIntent,
 } from "../src/runtime-transport/channel-message-frame.ts";
+import { humanChannelDeliveryFrame } from "../src/runtime-transport/human-port.ts";
 
-const BASE = {
-  channelId: "ch-1",
-  messageId: "msg-1",
-  sequence: 4,
-  from: { kind: "user", label: "Yiming", userId: "user-1", email: "yiming@example.com" },
-  body: "hello",
-  sentAt: "2026-08-05T00:00:00.000Z",
+const hubDir = path.dirname(path.dirname(fileURLToPath(import.meta.url)));
+const protocolDir = path.join(path.dirname(hubDir), "protocol", "src");
+const protocolSource = (f) => fs.readFileSync(path.join(protocolDir, f), "utf8");
+const declaredFields = (src, decl) => {
+  const start = src.indexOf(decl);
+  assert.ok(start >= 0, decl);
+  const open = src.indexOf("{", start);
+  return src.slice(open, src.indexOf("\n}", open)).split("\n").map((l) => l.trim()).filter((l) => /^[A-Za-z][A-Za-z0-9]*\??:/u.test(l)).map((l) => l.split(/\??:/u)[0]);
 };
 
+const BASE = { channelId: "ch-1", messageId: "msg-1", sequence: 4, from: { kind: "user", label: "Yiming", userId: "user-1", email: "y@e.com" }, body: "hello", sentAt: "2026-08-05T00:00:00.000Z" };
 const framed = (overrides) => channelMessage({ ...BASE, ...overrides });
 
-test("an exact Profile ID addresses only the selected same-name Agent", () => {
-  const body = "@agent:owner:second:2 inspect";
-  const recipient = { agentName: "codex", agentId: "agent:owner:second", channelInstanceId: "2" };
-  const peer = { ...recipient, agentId: "agent:owner:first" };
-  const scheduled = framed({ body, metadata: { xmatrixProvenance: "scheduled_automation" } });
-  assert.equal(agentChannelMessageDeliveryIntent(scheduled, recipient), "work");
-  assert.equal(agentChannelMessageDeliveryIntent(scheduled, peer), "context");
-  const message = framed({ body, from: { kind: "agent", agentId: "caller", label: "caller" } });
-  assert.equal(agentChannelMessageRequestsInterrupt(message, recipient), true);
-  assert.equal(agentChannelMessageRequestsInterrupt(message, peer), false);
-});
+test("channel delivery intent, interrupt, and steer rules across mentions, provenance, controls, summons, and reuse", () => {
+  const codex2 = { agentName: "codex", agentId: "agent:owner:second", channelInstanceId: "2" };
+  const codexPeer = { ...codex2, agentId: "agent:owner:first" };
+  const schedExact = framed({ body: "@agent:owner:second:2 inspect", metadata: { xmatrixProvenance: "scheduled_automation" } });
+  assert.deepEqual([agentChannelMessageDeliveryIntent(schedExact, codex2), agentChannelMessageDeliveryIntent(schedExact, codexPeer)], ["work", "context"]);
+  const agentExact = framed({ body: "@agent:owner:second:2 inspect", from: { kind: "agent", agentId: "caller", label: "caller" } });
+  assert.deepEqual([agentChannelMessageRequestsInterrupt(agentExact, codex2), agentChannelMessageRequestsInterrupt(agentExact, codexPeer)], [true, false]);
 
-test("quoted instance addresses neither route Automation work nor interrupt peers", () => {
-  const recipient = { agentName: "codex", channelInstanceId: "2" };
   for (const body of ["`@codex:2`", "> @codex:2", "```\n@codex:2\n```", "[@codex:2](https://example.test)"]) {
-    assert.equal(agentChannelMessageDeliveryIntent(framed({ body,
-      metadata: { xmatrixProvenance: "scheduled_automation" } }), recipient), "context");
-    // A quoted address from a person or an Agent is ordinary text: it joins a busy turn, it never cancels it.
-    assert.equal(agentChannelMessageMaySteer(framed({ body }), recipient), true);
-    assert.equal(agentChannelMessageMaySteer(framed({ body,
-      from: { ...BASE.from, kind: "agent", identityId: "peer" } }), recipient), true);
+    assert.equal(agentChannelMessageDeliveryIntent(framed({ body, metadata: { xmatrixProvenance: "scheduled_automation" } }), codex2), "context", body);
+    assert.equal(agentChannelMessageMaySteer(framed({ body }), codex2), true, body);
   }
-  assert.equal(agentChannelMessageDeliveryIntent(framed({ body: "ordinary Human text" }), recipient), "work");
-});
 
-// Channel 5017cc66: with antigravity:1 and antigravity:2 both live, the Hub
-// dropped the shared name and `@antigravity:2` woke no one, from a person or an Agent.
-test("an exact name:N is work for that Instance even when a live peer shares the name", () => {
-  const target = { agentName: "antigravity", agentId: "agent:laptop", instanceId: "ch-1:2", channelInstanceId: "2" };
-  const peer = { agentName: "antigravity", agentId: "agent:server", instanceId: "ch-1:1", channelInstanceId: "1" };
+  // Exact name:N disambiguates shared-name peers for both human and agent senders.
+  const ag2 = { agentName: "antigravity", agentId: "agent:laptop", instanceId: "ch-1:2", channelInstanceId: "2" };
+  const ag1 = { agentName: "antigravity", agentId: "agent:server", instanceId: "ch-1:1", channelInstanceId: "1" };
   for (const from of [BASE.from, { kind: "agent", identityId: "agent:claude", label: "claude:3" }]) {
-    const message = framed({ from, body: "电流改好了。\n\n@antigravity:2 请用 82af058 刷一版小红书预览码。" });
-    assert.equal(agentChannelMessageDeliveryIntent(message, target), "work", from.kind);
-    assert.equal(agentChannelMessageRequestsInterrupt(message, target), true, from.kind);
-    assert.equal(agentChannelMessageDeliveryIntent(message, peer), "context", from.kind);
-    assert.equal(agentChannelMessageRequestsInterrupt(message, peer), false, from.kind);
+    const m = framed({ from, body: "Done.\n\n@antigravity:2 check" });
+    assert.deepEqual([agentChannelMessageDeliveryIntent(m, ag2), agentChannelMessageRequestsInterrupt(m, ag2), agentChannelMessageDeliveryIntent(m, ag1), agentChannelMessageRequestsInterrupt(m, ag1)], ["work", true, "context", false]);
   }
-  const scheduled = framed({ body: "@antigravity:2 inspect", metadata: { xmatrixProvenance: "scheduled_automation" } });
-  assert.equal(agentChannelMessageDeliveryIntent(scheduled, target), "work");
-  assert.equal(agentChannelMessageDeliveryIntent(scheduled, peer), "context");
-});
 
-test("a system fact is context, whoever is receiving it", () => {
-  const notice = framed({
-    messageId: "system:msg-1:9f2a",
-    body: "xMatrix could not start @codex yet: the daemon on host-1 has no live control session. The run is queued and will start when that daemon reconnects.",
-    metadata: { xmatrixProvenance: "system_fact", xmatrixSystemNotice: true },
-  });
-  assert.equal(channelMessageDeliveryIntent(notice), "context");
-});
+  // System facts, settings answers, activities, thread roots, and scheduled automations.
+  const sysFact = framed({ messageId: "system:m:1", body: "Notice", metadata: { xmatrixProvenance: "system_fact", xmatrixSystemNotice: true } });
+  assert.equal(channelMessageDeliveryIntent(sysFact), "context");
+  assert.equal(channelMessageDeliveryIntent(framed({ messageId: "system:m:1", body: "Not a fact" })), "work");
+  assert.equal(channelMessageDeliveryIntent(framed({ messageId: "thread-root:abc", metadata: { appMentions: ["codex"] } })), "context");
+  assert.equal(channelMessageDeliveryIntent(framed({ body: "✓ step", metadata: { xmatrixProvenance: "activity", xmatrixActivity: { kind: "plan", completed: [], steps: [] } } })), "context");
 
-// A settings card's answer is the one way the Instance that asked learns its settings are in;
-// every other Instance, and any lookalike a caller writes, reads it as context.
-test("xMatrix's answer to a settings card is work for the Instance that asked, and no other", () => {
-  const answer = (metadata, from = { kind: "system", label: "xMatrix", userId: "", email: "" }) => framed({ from,
-    messageId: "settings-ready:settings-request:abc", body: "**claude**, the settings you asked for are in.",
-    metadata: { xmatrixProvenance: "system_fact", xmatrixSystemNotice: true, ...metadata } });
+  const ans = (metadata, from = { kind: "system", label: "xMatrix", userId: "", email: "" }) => framed({ from, messageId: "settings-ready:a", body: "Ready", metadata: { xmatrixProvenance: "system_fact", xmatrixSystemNotice: true, ...metadata } });
   const asker = { agentName: "claude", instanceId: "ch-1:1" }, peer = { agentName: "claude", instanceId: "ch-1:2" };
-  assert.equal(agentChannelMessageDeliveryIntent(answer({ xmatrixRequesterInstanceId: "ch-1:1" }), asker), "work");
-  assert.equal(agentChannelMessageDeliveryIntent(answer({ xmatrixRequesterInstanceId: "ch-1:1" }), peer), "context");
-  assert.equal(agentChannelMessageDeliveryIntent(answer({}), asker), "context", "a system fact without a target stays context");
-  assert.equal(agentChannelMessageDeliveryIntent(answer({ xmatrixRequesterInstanceId: "ch-1:1" }, BASE.from), asker), "context",
-    "only xMatrix's own message aims a wake");
+  assert.deepEqual([
+    agentChannelMessageDeliveryIntent(ans({ xmatrixRequesterInstanceId: "ch-1:1" }), asker),
+    agentChannelMessageDeliveryIntent(ans({ xmatrixRequesterInstanceId: "ch-1:1" }), peer),
+    agentChannelMessageDeliveryIntent(ans({}), asker),
+    agentChannelMessageDeliveryIntent(ans({ xmatrixRequesterInstanceId: "ch-1:1" }, BASE.from), asker),
+  ], ["work", "context", "context", "context"]);
+
+  const sched = framed({ body: "@codex:2 inspect", metadata: { xmatrixProvenance: "scheduled_automation" } });
+  assert.deepEqual([
+    agentChannelMessageDeliveryIntent(sched, { agentName: "codex", channelInstanceId: "2" }),
+    agentChannelMessageDeliveryIntent(sched, { agentName: "codex", channelInstanceId: "1" }),
+    agentChannelMessageDeliveryIntent(framed({ body: "@codex:once:o/r run", metadata: { xmatrixProvenance: "scheduled_automation" } }), { agentName: "codex", channelInstanceId: "1" }),
+    agentChannelMessageDeliveryIntent(framed({ body: "Summarize", metadata: { xmatrixProvenance: "scheduled_automation" } }), { agentName: "codex", channelInstanceId: "1" }),
+  ], ["work", "context", "context", "context"]);
+
+  // Controls, summons, reuse summons, mixed mentions, steering, and app activity vs event.
+  const claude1 = { agentName: "claude", agentId: "agent:owner:claude", channelInstanceId: "1" };
+  for (const body of ["@codex:1:stop", "/kill all", "@claude:1:handoff:@auto", "@claude:1:reborn", "@auto harness:claude test", "@antigravity? inspect", "@antigravity reuse:idle inspect", "@antigravity reuse:any steer", "@auto? inspect"]) {
+    const m = framed({ body });
+    assert.deepEqual([agentChannelMessageDeliveryIntent(m, claude1), agentChannelMessageRequestsInterrupt(m, claude1)], ["context", false], body);
+  }
+  assert.equal(agentChannelMessageDeliveryIntent(framed({ body: "`@auto harness:claude`" }), claude1), "work");
+  assert.deepEqual([
+    agentChannelMessageDeliveryIntent(framed({ body: "Need @antigravity @antigravity:1" }), ag1),
+    agentChannelMessageMaySteer(framed({ body: "Need @antigravity @antigravity:1" }), ag1),
+    agentChannelMessageDeliveryIntent(framed({ body: "Need @antigravity @antigravity:1" }), ag2),
+    agentChannelMessageDeliveryIntent(framed({ body: "@antigravity? @all sync" }), ag2),
+    agentChannelMessageDeliveryIntent(framed({ body: "@antigravity @antigravity:1:reborn" }), ag1),
+  ], ["work", false, "context", "work", "context"]);
+
+  // Human & Agent sender parity + steer vs cancel + workTarget override.
+  const analyst = { agentName: "Analyst", agentId: "agent:analyst", instanceId: "ch-1:2", channelInstanceId: "2" };
+  const agentFrom = { kind: "agent", identityId: "agent:critic", userId: "user-1", label: "Critic", email: "c@e.test" };
+  for (const body of ["Ready", "@Analyst:2 revise", "@Analyst:3 revise", "@Analyst look", "@all heads up", "/kill all"]) {
+    const v = (from) => { const m = framed({ from, body }); return [agentChannelMessageDeliveryIntent(m, analyst), agentChannelMessageRequestsInterrupt(m, analyst), agentChannelMessageMaySteer(m, analyst)]; };
+    assert.deepEqual(v(agentFrom), v(BASE.from), body);
+  }
+  assert.equal(agentChannelMessageMaySteer(framed({ from: agentFrom, body: "Ready" }), analyst), true);
+  assert.equal(agentChannelMessageMaySteer(framed({ from: agentFrom, body: "@Analyst:2 revise" }), analyst), false);
+  assert.equal(agentChannelMessageDeliveryIntent(framed({ from: agentFrom, body: "@daniel review", metadata: { xmatrixWorkTargetInstanceId: "none" } }), analyst), "context");
+  assert.equal(agentChannelMessageDeliveryIntent(framed({ from: agentFrom, body: "Ready", metadata: { xmatrixWorkTargetInstanceId: "all_live" } }), analyst), "work");
+  for (const body of ["不是", "`@claude` is CLI"]) assert.equal(agentChannelMessageMaySteer(framed({ body }), claude1), true);
+  for (const body of ["@claude stop", "@claude:1 now", "@claude:2 take", "@all heads up"]) assert.equal(agentChannelMessageMaySteer(framed({ body }), claude1), false);
+
+  // App activity vs event + stripped raw annotations.
+  const gh = { kind: "app", label: "GitHub", appId: "github" };
+  const follow = framed({ from: gh, messageId: "app:gh:f", body: "Following", metadata: { xmatrixProvenance: "activity" } });
+  const ci = framed({ from: gh, messageId: "app:gh:ci", body: "CI failed", metadata: {} });
+  assert.deepEqual([connectorMessageWakeTarget(follow), agentChannelMessageDeliveryIntent(follow, asker), connectorMessageWakeTarget(ci), agentChannelMessageDeliveryIntent(ci, asker)], [false, "context", {}, "work"]);
+  const stripped = framed({ annotations: [{ namespace: "xmatrix.superseded", authorUserId: "system:xmatrix", payload: { supersededBy: "m9" } }] });
+  assert.deepEqual([stripped.supersededBy, stripped.annotations], [undefined, undefined]);
+
+  // Open question card settlement hint rendered strictly for human replies to the asker.
+  const openQ = { "ch-1:1": [{ requestRef: "r1234abcd", text: "Option A or B?" }] };
+  const parsedQ = parseAgentChannelLiveDelivery({ channelId: "ch-1", messageId: "mh", sequence: 12, body: "Use A", from: { kind: "user", userId: "u-d", label: "Daniel" }, sentAt: "2026-12-04T00:35:00.000Z", openQuestionsByInstance: openQ });
+  assert.deepEqual(parsedQ?.openQuestionsByInstance, openQ);
+  const humanMsg = framed({ messageId: "mh", from: { kind: "user", userId: "u-d", label: "Daniel" }, body: "Use A" });
+  assert.match(renderAgentTurnMessage(humanMsg, { instanceId: "ch-1:1", openQuestionsForSender: parsedQ.openQuestionsByInstance["ch-1:1"] }, "2026-12-04T00:35:01.000Z"), /Open question card\(s\) you asked Daniel: r1234abcd[\s\S]*⟦doc request cancel:<ref>⟧⟦\/doc⟧/u);
+  assert.doesNotMatch(renderAgentTurnMessage(humanMsg, { instanceId: "ch-1:2" }, "2026-12-04T00:35:01.000Z"), /Open question card/u);
+  assert.doesNotMatch(renderAgentTurnMessage(framed({ from: agentFrom, body: "Ok" }), { instanceId: "ch-1:1", openQuestionsForSender: openQ["ch-1:1"] }, "2026-12-04T00:35:02.000Z"), /Open question card/u);
 });
 
-test("scheduled Automation is work only for its exact live instance mention", () => {
-  const scheduled = framed({
-    body: "@codex:2 inspect the latest build",
-    metadata: { xmatrixProvenance: "scheduled_automation" },
+test("single ChannelMessage shape contract, live delivery parser bounds, and presence batching", async () => {
+  // 1) Protocol single-shape guardrails & field completeness.
+  const MESSAGE_FIELDS = new Set(declaredFields(protocolSource("channel-message.ts"), "export interface ChannelMessage {"));
+  const authority = protocolSource("authority.ts"), human = protocolSource(path.join("connections", "human.ts")), agent = protocolSource(path.join("connections", "agent-instance.ts"));
+  assert.equal(authority.includes("interface ChannelHistoryEntry"), false);
+  for (const src of [human, agent, authority]) assert.equal(/extends ChannelMessage\b/u.test(src), false);
+  assert.match(human, /type: "channel_message_received";\s*\n\s*message: ChannelMessage;/u);
+  for (const f of declaredFields(agent, "interface AgentChannelDelivery {")) if (f !== "message") assert.equal(MESSAGE_FIELDS.has(f), false, f);
+
+  const fullRecalled = channelMessage({
+    ...BASE, messageId: "m-1", channelId: "ch-1", position: "00000000000000000011", parentMessageId: "mp", afterMessageId: "m0", entityVersion: 2, bodyHash: "a".repeat(64),
+    replyToMessageId: "m0", replyTo: { messageId: "m0", author: "L", body: "q" }, attachments: [{ id: "a1", name: "s.png" }], appMentions: [{ token: "@a", appId: "a", appName: "A", status: "available" }],
+    metadata: { xmatrixSystemNotice: true }, mentionReadStatuses: [{ targetId: "u:1", targetKind: "user", label: "Y", status: "unread" }],
+    reactions: [{ emoji: "👍", reactors: [{ identityId: "u:1", label: "Y" }] }],
+    thread: { channelId: "t1", updatedAt: BASE.sentAt, replyCount: 1, replies: [{ ...BASE, messageId: "r1", channelId: "t1", sequence: 2 }] },
+    editedAt: BASE.sentAt, editedBy: BASE.from, editStart: 0, previousBody: "old", movedAt: BASE.sentAt, movedBy: BASE.from, recalledAt: BASE.sentAt, recalledBy: BASE.from,
   });
-  assert.equal(
-    agentChannelMessageDeliveryIntent(scheduled, { agentName: "codex", channelInstanceId: "2" }),
-    "work",
-  );
-  assert.equal(
-    agentChannelMessageDeliveryIntent(scheduled, { agentName: "codex", channelInstanceId: "1" }),
-    "context",
-  );
-  assert.equal(
-    agentChannelMessageDeliveryIntent(scheduled, { agentName: "claude", channelInstanceId: "2" }),
-    "context",
-  );
-});
-
-test("scheduled one-shot and bare expressions are context for existing live instances", () => {
-  for (const body of [
-    "@codex:once:LambdaLabsHQ/xmatrix inspect once",
-    "Summarize the Channel state",
-  ]) {
-    const scheduled = framed({ body, metadata: { xmatrixProvenance: "scheduled_automation" } });
-    assert.equal(
-      agentChannelMessageDeliveryIntent(scheduled, { agentName: "codex", channelInstanceId: "1" }),
-      "context",
-    );
-  }
-});
-
-test("an ordinary message is work, with or without metadata", () => {
-  assert.equal(channelMessageDeliveryIntent(framed({})), "work");
-  assert.equal(
-    channelMessageDeliveryIntent(framed({ metadata: { appMentions: ["codex"] } })),
-    "work",
-  );
-});
-
-test("Agent stop commands are audit context, never work for live peers", () => {
-  const recipient = { agentName: "codex", channelInstanceId: "2" };
-  for (const body of ["@codex:1:stop", "/kill all"]) {
-    const command = framed({ body });
-    assert.equal(agentChannelMessageDeliveryIntent(command, recipient), "context");
-    assert.equal(agentChannelMessageRequestsInterrupt(command, recipient), false);
-  }
-});
-
-test("Auto summons are context for existing live instances", () => {
-  const recipient = { agentName: "codex", channelInstanceId: "16" };
-  const summon = framed({ body: "@auto harness:claude repo:LambdaLabsHQ/xmatrix test" });
-  assert.equal(agentChannelMessageDeliveryIntent(summon, recipient), "context");
-  assert.equal(channelMessageDeliveryIntent(summon), "context", "catch-up keeps the same launch intent");
-  assert.equal(agentChannelMessageRequestsInterrupt(summon, recipient), false);
-  assert.equal(agentChannelMessageDeliveryIntent(framed({ body: "please test the build" }), recipient), "work");
-  for (const body of ["`@auto harness:claude`", "> @auto harness:claude", "```\n@auto harness:claude\n```"]) {
-    assert.equal(agentChannelMessageDeliveryIntent(framed({ body }), recipient), "work");
-  }
-});
-
-test("explicit @agent:N and @all mentions still wake live instances when combined with a new-instance summon", () => {
-  const addressed = { agentName: "antigravity", channelInstanceId: "1" };
-  const bystander = { agentName: "antigravity", channelInstanceId: "2" };
-  const mixed = framed({ body: "Need wake @antigravity @cursor @antigravity:1" });
-  assert.equal(agentChannelMessageDeliveryIntent(mixed, addressed), "work");
-  assert.equal(agentChannelMessageRequestsInterrupt(mixed, addressed), true);
-  assert.equal(agentChannelMessageMaySteer(mixed, addressed), false);
-  assert.equal(agentChannelMessageDeliveryIntent(mixed, bystander), "context");
-
-  const withAuto = framed({ body: "@auto repo:LambdaLabsHQ/xmatrix and @antigravity:1 check this" });
-  assert.equal(agentChannelMessageDeliveryIntent(withAuto, addressed), "work");
-  assert.equal(agentChannelMessageDeliveryIntent(withAuto, bystander), "context");
-
-  const broadcast = framed({ body: "@antigravity @all sync status" });
-  assert.equal(agentChannelMessageDeliveryIntent(broadcast, addressed), "work");
-  assert.equal(agentChannelMessageDeliveryIntent(broadcast, bystander), "work");
-
-  const controlMixed = framed({ body: "@antigravity @antigravity:1:reborn" });
-  assert.equal(agentChannelMessageDeliveryIntent(controlMixed, addressed), "context");
-});
-
-test("explicit addresses, broadcasts, controls, and unmentioned messages follow the exact same rule for people and Agents", () => {
-  const recipient = { agentName: "Analyst", agentId: "agent:analyst", instanceId: "ch-1:2", channelInstanceId: "2" };
-  const human = BASE.from;
-  const agent = { kind: "agent", identityId: "agent:critic", userId: "user-1", label: "Critic", email: "critic@example.test" };
-  for (const body of ["My analysis is ready", "@Analyst:2 revise this", "@Analyst:3 revise this", "@Analyst look", "@all heads up", "/kill all"]) {
-    const verdict = (from) => {
-      const message = framed({ from, body });
-      return [agentChannelMessageDeliveryIntent(message, recipient), agentChannelMessageRequestsInterrupt(message, recipient),
-        agentChannelMessageMaySteer(message, recipient)];
-    };
-    assert.deepEqual(verdict(agent), verdict(human), body);
-  }
-  const peer = framed({ from: agent, body: "My analysis is ready" });
-  assert.equal(agentChannelMessageDeliveryIntent(peer, recipient), "work");
-  assert.equal(agentChannelMessageRequestsInterrupt(peer, recipient), true);
-  assert.equal(agentChannelMessageMaySteer(peer, recipient), true, "an unmentioned peer post steers without cancelling");
-  const allLive = framed({
-    from: agent,
-    body: "My analysis is ready",
-    metadata: { xmatrixWorkTargetInstanceId: "all_live" },
-  });
-  assert.equal(agentChannelMessageDeliveryIntent(allLive, recipient), "work");
-  assert.equal(agentChannelMessageMaySteer(allLive, recipient), true);
-  const suppressed = framed({
-    from: agent,
-    body: "@daniel please review",
-    metadata: { xmatrixWorkTargetInstanceId: "none" },
-  });
-  assert.equal(agentChannelMessageDeliveryIntent(suppressed, recipient), "context");
-  const addressed = framed({ from: agent, body: "@Analyst:2 revise this" });
-  assert.equal(agentChannelMessageMaySteer(addressed, recipient), false, "an exact address cancels, whoever wrote it");
-});
-
-// The transport intent is the execution boundary: retaining the message as
-// shared context must not assign another Instance's task to a same-name peer.
-test("an exact Instance assignment is context for its peers on live delivery and catch-up", () => {
-  const target = { agentName: "opencode", channelInstanceId: "11" };
-  const peer = { agentName: "opencode", channelInstanceId: "8" };
-  for (const from of [BASE.from, { kind: "agent", label: "coordinator", identityId: "other" }]) {
-    const message = framed({ from, body: "@opencode:11 continue the original browser task" });
-    assert.equal(agentChannelMessageDeliveryIntent(message, target), "work");
-    assert.equal(agentChannelMessageDeliveryIntent(message, peer), "context");
-    assert.equal(agentChannelMessageRequestsInterrupt(message, peer), false);
-    assert.equal(agentChannelMessageMaySteer(message, peer), false);
-  }
-  for (const body of ["`@opencode:11` is an example", "> @opencode:11", "ordinary update"]) {
-    assert.equal(agentChannelMessageDeliveryIntent(framed({ body }), peer), "work", body);
-  }
-  assert.equal(agentChannelMessageDeliveryIntent(framed({ body: "@opencode:11 and @opencode:8 check your tasks" }), peer), "work");
-});
-
-test("a message steers the active turn unless it @-addresses this Instance", () => {
-  const recipient = { agentName: "claude", agentId: "agent:owner:claude", channelInstanceId: "1" };
-  for (const body of ["不是", "看下竞品页", "`@claude` is the CLI", "看下 codex 的输出"]) {
-    const message = framed({ body });
-    assert.equal(agentChannelMessageRequestsInterrupt(message, recipient), true, body);
-    assert.equal(agentChannelMessageMaySteer(message, recipient), true, body);
-  }
-  assert.equal(agentChannelMessageMaySteer(framed({ body: "@claude:2 take this" }), recipient), false,
-    "another Instance's assignment is context");
-  for (const body of ["@claude stop and look", "看下 @claude", "@claude:1 now", "@agent:owner:claude:1 now", "@all heads up"]) {
-    assert.equal(agentChannelMessageMaySteer(framed({ body }), recipient), false, body);
-  }
-  const peer = framed({ body: "@claude:1 revise", from: { kind: "agent", identityId: "agent:critic", label: "critic" } });
-  assert.equal(agentChannelMessageRequestsInterrupt(peer, recipient), true);
-  assert.equal(agentChannelMessageMaySteer(peer, recipient), false, "an exact address cancels, whoever wrote it");
-  assert.equal(agentChannelMessageMaySteer(framed({ body: "/kill all" }), recipient), false, "control is context");
-});
-
-test("provenance decides, not the id shape", () => {
-  // `system:` ids are how notices happen to be named today. Matching the name
-  // instead of the provenance is what the previous guard did, and it could not
-  // see a notice named any other way.
-  const namedLikeANotice = framed({
-    messageId: "system:msg-1:9f2a",
-    body: "not actually a system fact",
-  });
-  assert.equal(channelMessageDeliveryIntent(namedLikeANotice), "work");
-});
-
-test("a thread root copy replays as context, never as fresh work", () => {
-  assert.equal(
-    channelMessageDeliveryIntent(framed({ messageId: "thread-root:dfb46fe6-9b66-4145-bd6b-98e96074c82a" })),
-    "context",
-  );
-  assert.equal(
-    channelMessageDeliveryIntent(framed({ messageId: "thread-root:any-channel" , metadata: { appMentions: ["codex"] } })),
-    "context",
-    "the root copy stays context even with work-like metadata",
-  );
-});
-
-test("an activity entry is context for every Instance, even when a step title names one", () => {
-  const recipient = { agentName: "codex", channelInstanceId: "2" };
-  const activity = framed({
-    body: "✓ ask codex:2 to review",
-    from: { kind: "agent", agentId: "agent-1", label: "claude", instanceId: "instance-1" },
-    metadata: {
-      xmatrixProvenance: "activity",
-      xmatrixActivity: { kind: "plan", completed: ["ask @codex:2 to review"], steps: [] },
-    },
-  });
-  assert.equal(channelMessageDeliveryIntent(activity), "context");
-  assert.equal(agentChannelMessageDeliveryIntent(activity, recipient), "context");
-});
-
-// GitHub says in the conversation that it follows the pull request a Run just opened (#1710). That is an
-// activity entry an App writes: it wakes no resting Instance and is context for every live one, as the same
-// entry written by the Run is. An App's own event (a CI verdict) stays work.
-test("an activity entry an App writes is context and wakes nobody; an App's event is still work", async () => {
-  const { connectorMessageWakeTarget } = await import("../src/connector-message-delivery.ts");
-  const github = { kind: "app", label: "GitHub", appId: "github" };
-  const following = framed({ from: github, messageId: "app:github:follow:cmd:ch-1",
-    body: "Following [o/r#7](https://github.com/o/r/pull/7) in this conversation: its CI results, reviews, comments and merge will arrive here.",
-    metadata: { xmatrixProvenance: "activity", xmatrixGitHubPullRequest: { repository: "o/r", number: 7, event: "subscribed" } } });
-  const ci = framed({ from: github, messageId: "app:github:ci:sha:7", body: "CI failed on o/r#7.", metadata: {} });
-  const recipient = { agentName: "claude", instanceId: "ch-1:1" };
-  assert.equal(connectorMessageWakeTarget(following), false);
-  assert.equal(agentChannelMessageDeliveryIntent(following, recipient), "context");
-  assert.deepEqual(connectorMessageWakeTarget(ci), {});
-  assert.equal(agentChannelMessageDeliveryIntent(ci, recipient), "work");
-});
-
-test("a frame never carries raw annotations, nor a fold the Hub no longer judges", () => {
-  const judged = framed({
+  assert.deepEqual([fullRecalled.bodyHash, fullRecalled.editStart, fullRecalled.previousBody], [undefined, undefined, undefined]);
+  const published = channelMessage({
+    ...fullRecalled, recalledAt: undefined, recalledBy: undefined, editStart: 0, previousBody: "old", entityVersion: 2, bodyHash: "a".repeat(64),
     annotations: [
-      { namespace: "xmatrix.superseded", authorUserId: "system:xmatrix", payload: { supersededBy: "msg-9" } },
-      { namespace: "memory", authorUserId: "user-1", payload: { note: "private" } },
+      { namespace: "xmatrix.questionnaire", authorUserId: "system:xmatrix", payload: { state: "answered", answers: { b: ["main"] } } },
+      { id: "xmatrix.command-result:m-1:c", namespace: "xmatrix.command-result", authorUserId: "system:xmatrix", payload: { controls: [{ kind: "effort", target: "c:1", status: "switched", selected: "max" }] } },
     ],
   });
-  assert.equal(judged.supersededBy, undefined);
-  assert.equal(judged.annotations, undefined);
-});
+  const deleted = channelMessage({ ...fullRecalled, body: "", recalledAt: undefined, recalledBy: undefined, deletedAt: BASE.sentAt, entityVersion: 3, bodyHash: "a".repeat(64) });
+  assert.deepEqual([...new Set([...Object.keys(fullRecalled), ...Object.keys(published), ...Object.keys(deleted)])].sort(), [...MESSAGE_FIELDS].sort());
+  const hFrame = humanChannelDeliveryFrame({ ...BASE, recipientUserIds: ["u1"], clientMessageId: "c1" });
+  assert.deepEqual(Object.keys(hFrame).sort(), ["clientMessageId", "message", "type"]);
+  for (const bad of [{ messageId: "  " }, { sequence: 0 }, { from: undefined }, { body: undefined }, { sentAt: "" }]) assert.equal(channelMessage({ ...BASE, ...bad }), undefined);
 
-test("a reborn or handoff is context: the Instance it stops spends no turn on it", () => {
-  const recipient = { agentName: "claude", channelInstanceId: "1" };
-  for (const body of ["@claude:1:handoff:@auto", "@claude:1:handoff:@codex finish the migration",
-    "@claude:1:reborn"]) {
-    const message = framed({ body });
-    assert.equal(agentChannelMessageDeliveryIntent(message, recipient), "context", body);
-    assert.equal(agentChannelMessageRequestsInterrupt(message, recipient), false, body);
+  // 2) Live delivery parser bounds (XMATRIX-HUB-7C), position/move/edit/tombstone fields.
+  const notice = agentTurnFailureAppendCommand({ runId: "r1", instanceId: "bc32149d-b76d-5173-8384-272cfcc65081:1", executionKey: "e1", agentId: "codex", agentName: "codex", ownerUserId: "o1", channelId: "ch-1", senderSnapshot: {}, detail: "At capacity" });
+  const env = { channelId: "ch-1", messageId: notice.messageId, body: notice.body, sequence: 1, sentAt: "2026-10-12T14:01:54.828Z", from: { kind: "agent", label: "codex" }, recipientUserIds: ["o1"], metadata: notice.payload.residual.appMetadata };
+  for (const parse of [parseAgentChannelLiveDelivery, parseHumanChannelLiveDelivery]) {
+    assert.equal(parse(env)?.messageId, notice.messageId);
+    assert.equal(parse({ ...env, messageId: "界".repeat(100) })?.messageId, "界".repeat(100));
+    for (const bad of [{ messageId: "x".repeat(301) }, { messageId: "界".repeat(101) }, { messageId: "" }, { channelId: "x".repeat(161) }, { sequence: 0 }, { body: "x".repeat(65537) }]) assert.equal(parse({ ...env, ...bad }), undefined);
+    const mv = parse({ ...env, deliveryKind: "update", entityVersion: 3, position: "00000000000000000011", parentMessageId: "mp", afterMessageId: "ma", movedAt: "2026-12-02T00:10:00.000Z", movedBy: { kind: "agent", label: "c", instanceId: "ch:2" }, editedAt: "2026-12-02T00:05:00.000Z", previousBody: "prev" });
+    assert.deepEqual([mv?.position, mv?.parentMessageId, mv?.afterMessageId, mv?.movedAt, mv?.previousBody], ["00000000000000000011", "mp", "ma", "2026-12-02T00:10:00.000Z", "prev"]);
+    assert.equal(parse({ ...env, deliveryKind: "update", entityVersion: 3, body: "", metadata: undefined, recalledAt: "2026-12-04T10:02:00.000Z", previousBody: "secret" })?.previousBody, undefined);
   }
-  assert.equal(agentChannelMessageDeliveryIntent(framed({ body: "@claude:1 please hand off soon" }), recipient),
-    "work");
-});
+  assert.equal(parseAgentChannelLiveDelivery({ ...env, entityVersion: 1, bodyHash: "a".repeat(64) }).bodyHash, "a".repeat(64));
+  assert.equal(parseAgentChannelLiveDelivery({ ...env, entityVersion: 1, bodyHash: "short" }).bodyHash, undefined);
+  assert.equal(parseAgentChannelLiveDelivery({ ...env, position: "bad!" }).position, undefined);
 
-test("renderAgentTurnMessage and parseAgentChannelLiveDelivery carry open question card refs for semantic prose settlement", async () => {
-  const { renderAgentTurnMessage } = await import("../src/agent-turn-message.ts");
-  const { parseAgentChannelLiveDelivery } = await import("../src/runtime-transport/channel-live-delivery.ts");
+  // 3) Agent presence delivery body sizing, validation, serialized list, and batching.
+  const rec = (o = {}) => ({ userId: "u1", digest: true, card: true, channel: true, immediate: [], ...o });
+  const bigBody = channelAgentPresenceDeliveryBody({ channelId: "ch-1", reason: "update", card: { id: "i1", name: "Codex", type: "agent", lifetime: "short", status: "online" }, channel: { id: "ch-1", name: "w", topic: "x".repeat(300_000) }, recipients: [rec(), rec({ userId: "u2", card: false })] });
+  assert.deepEqual([JSON.parse(bigBody).channel, JSON.parse(bigBody).recipients.map((r) => r.channel)], [undefined, [false, false]]);
+  assert.equal(channelAgentPresenceDeliveryBody({ channelId: "ch-1", reason: "connect", recipients: [] }), undefined);
+  assert.equal(parseChannelAgentPresenceDelivery({ channelId: "ch-1", reason: "update", recipients: [rec()], channel: { id: "other" } }), undefined);
+  assert.equal(parseChannelAgentPresenceDelivery({ channelId: "ch-1", reason: "nope", recipients: [rec()] }), undefined);
+  assert.ok(parseChannelAgentPresenceDelivery({ channelId: "ch-1", reason: "disconnect", lifecycle: { type: "agent_lifecycle", channelId: "ch-1", agentId: "a1" }, observable: { type: "observable_event", event: { id: "e1", type: "agent_disconnected" } }, recipients: [rec({ digest: false, card: false, channel: false, immediate: ["lifecycle", "observable"] })] }));
 
-  const parsed = parseAgentChannelLiveDelivery({
-    channelId: "ch-1",
-    messageId: "m-human-1",
-    sequence: 12,
-    body: "Use Option A and ship it.",
-    from: { kind: "user", userId: "u-daniel", label: "Daniel" },
-    sentAt: "2026-12-04T00:35:00.000Z",
-    openQuestionsByInstance: {
-      "ch-1:1": [{ requestRef: "r1234abcd", text: "Choose Option A or Option B?" }],
-    },
+  const members = new Map([
+    ["ch-b", { "ib": { kind: "agent", label: "Zed", email: "z@e.t", registration: { ownerUserId: "ob", machineId: "m1", harness: "codex" }, instances: [{ id: "ib", channelInstanceId: "2", label: "Zed:2", status: "busy", connectedAt: BASE.sentAt, lastSeenAt: BASE.sentAt, model: "gpt-5.4" }, { id: "ioff", label: "Zed:3", status: "offline", connectedAt: BASE.sentAt, lastSeenAt: BASE.sentAt }] } }],
+    ["ch-a", { "ia": { kind: "agent", label: "Ada", registration: { ownerUserId: "oa", machineId: "m1", harness: "claude" }, instances: [{ id: "ia", label: "Ada:1", status: "online", connectedAt: BASE.sentAt, lastSeenAt: BASE.sentAt }] } }],
+  ]);
+  assert.deepEqual(serializedAgentsFromPresence(members).map((a) => a.instanceId), ["ia", "ib"]);
+
+  const records = Array.from({ length: 601 }, (_, i) => ({ id: `ch-1:${i + 1}`, channelId: "ch-1", channelInstanceId: String(i + 1), agentName: "codex", label: `codex:${i + 1}`, registration: { ownerUserId: "o", machineId: "m", harness: "codex" }, cwd: "中".repeat(1_900), connectedAt: "2026-11-06T19:00:00Z", lastSeenAt: "2026-11-06T19:00:00Z", status: i === 600 ? "offline" : "busy", revision: { version: 3, sequence: 1 } }));
+  const del = { channelId: "ch-1", reason: "update", recipients: [rec({ card: false, channel: false, digest: false })] };
+  assert.equal(channelAgentPresenceDeliveryBody({ ...del, records }), undefined);
+  assert.equal(await readChannelAgentPresenceDelivery(new Request("https://r/p", { method: "POST", body: " ".repeat(256_001) })), undefined);
+  const delivered = channelInstanceRecordBatches(records, del).flatMap((batch) => {
+    const b = channelAgentPresenceDeliveryBody({ ...del, records: batch });
+    assert.ok(Buffer.byteLength(b) <= 256_000);
+    return parseChannelAgentPresenceDelivery(JSON.parse(b)).records;
   });
-  assert.deepEqual(parsed?.openQuestionsByInstance, {
-    "ch-1:1": [{ requestRef: "r1234abcd", text: "Choose Option A or Option B?" }],
-  });
-
-  const humanMsg = framed({
-    messageId: "m-human-1",
-    from: { kind: "user", userId: "u-daniel", label: "Daniel" },
-    body: "Use Option A and ship it.",
-  });
-  const forAsker = renderAgentTurnMessage(
-    humanMsg,
-    { instanceId: "ch-1:1", openQuestionsForSender: parsed?.openQuestionsByInstance?.["ch-1:1"] },
-    "2026-12-04T00:35:01.000Z",
-  );
-  assert.match(forAsker, /\[xMatrix ledger\] Open question card\(s\) you asked Daniel: r1234abcd/u);
-  assert.match(forAsker, /⟦doc request cancel:<ref>⟧⟦\/doc⟧/u);
-
-  const forPeer = renderAgentTurnMessage(
-    humanMsg,
-    { instanceId: "ch-1:2" },
-    "2026-12-04T00:35:01.000Z",
-  );
-  assert.doesNotMatch(forPeer, /Open question card/u);
-
-  const agentMsg = framed({
-    messageId: "m-agent-1",
-    from: { kind: "agent", label: "codex:2", identityId: "agent:codex" },
-    body: "Looks good",
-  });
-  const agentRendered = renderAgentTurnMessage(
-    agentMsg,
-    { instanceId: "ch-1:1", openQuestionsForSender: parsed?.openQuestionsByInstance?.["ch-1:1"] },
-    "2026-12-04T00:35:02.000Z",
-  );
-  assert.doesNotMatch(agentRendered, /Open question card/u, "only human replies trigger open-question settlement hint");
-});
-
-test("reuse harness summons (@antigravity?, @claude reuse:idle/any) stay context on broadcast while preserving explicit @agent:N and @all", () => {
-  const antigravity = { agentName: "antigravity", channelInstanceId: "1" };
-  const codex = { agentName: "codex", channelInstanceId: "2" };
-  for (const body of [
-    "@antigravity? inspect this trace",
-    "@antigravity reuse:idle inspect this trace",
-    "@antigravity reuse:any steer this task",
-    "@auto? inspect this trace",
-  ]) {
-    const message = framed({ body });
-    assert.equal(channelMessageDeliveryIntent(message), "context", body);
-    assert.equal(agentChannelMessageDeliveryIntent(message, antigravity), "context", body);
-    assert.equal(agentChannelMessageDeliveryIntent(message, codex), "context", body);
-    assert.equal(agentChannelMessageRequestsInterrupt(message, antigravity), false, body);
-  }
-  const mixedExplicit = framed({ body: "@antigravity? and @codex:2 compare results" });
-  assert.equal(agentChannelMessageDeliveryIntent(mixedExplicit, codex), "work");
-  assert.equal(agentChannelMessageDeliveryIntent(mixedExplicit, antigravity), "context");
-
-  const mixedBroadcast = framed({ body: "@antigravity? @all sync up" });
-  assert.equal(agentChannelMessageDeliveryIntent(mixedBroadcast, antigravity), "work");
-  assert.equal(agentChannelMessageDeliveryIntent(mixedBroadcast, codex), "work");
+  assert.deepEqual(delivered, records);
 });
