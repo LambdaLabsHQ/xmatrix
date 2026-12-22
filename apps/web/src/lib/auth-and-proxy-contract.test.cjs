@@ -478,7 +478,7 @@ function createFakeBroadcastChannelClass() {
       if (this.closed) return;
       const group = peers.get(this.name);
       if (!group) return;
-      for (const peer of [...group]) {
+      for (const peer of group) {
         if (peer === this || peer.closed) continue;
         queueMicrotask(() => {
           if (!peer.closed && typeof peer.onmessage === "function") peer.onmessage({ data });
