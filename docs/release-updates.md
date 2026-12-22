@@ -1,5 +1,11 @@
 # Release Updates
 
+## Unreleased — Count sidebar reads claimed during a Flow switch
+
+A switch that joins a pending sidebar read counts as a preload even when only the newest messages have arrived. Complete cache hits and message readiness keep their existing definitions.
+
+Ship beta Web. Verify the short-window case in the channel visibility suite. No migration is needed. Recover with a CI-validated Web revert.
+
 ## Unreleased — Edit link text in Flow and Memory
 
 Click a link in editable text to place the caret. Hold Command on Mac or Ctrl on Windows and Linux while clicking to open it. A tap or a click in read-only text still opens the link directly.
