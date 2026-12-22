@@ -1,0 +1,999 @@
+// Generated using `moon info`, DON'T EDIT IT
+package "xmatrix/hub_mbt/agent_ports"
+
+// Values
+pub fn agent_instance_has_live_replacement(FixedArray[String], String) -> Bool
+
+pub fn agent_instance_mention_target(String, String) -> String
+
+pub fn agent_stream_author_label(String, String) -> String
+
+pub fn block_stream_check_close_guards(Bool, Bool, Bool, Int32) -> MbtBlockStreamCloseGuard
+
+pub fn block_stream_commit_delta_reopen(BlockStreamRegistry, String, String, String, Int32, Bool, Int32, Int32) -> Unit
+
+pub fn block_stream_commit_open(BlockStreamRegistry, MbtBlockStreamOpenCommitInput) -> Unit
+
+pub fn block_stream_finish_close(BlockStreamRegistry, String, String, Bool, String, Bool, Int32) -> MbtBlockStreamCloseFinish
+
+pub fn block_stream_handle_delta_result(BlockStreamRegistry, MbtBlockStreamDeltaInput) -> MbtBlockStreamDeltaEffect
+
+pub fn block_stream_has_active(BlockStreamRegistry, String) -> Bool
+
+pub fn block_stream_prepare_close_recovery(BlockStreamRegistry, String, String, String, Bool, String, Bool, String, Int32) -> MbtBlockStreamCloseRecovery
+
+pub fn block_stream_prepare_open(BlockStreamRegistry, String, String, String, Double) -> MbtBlockStreamOpenPrep
+
+pub fn block_stream_record_live_rev(BlockStreamRegistry, String, Int32) -> Unit
+
+pub fn block_stream_registry_create() -> BlockStreamRegistry
+
+pub fn block_stream_take_all_for_instance(BlockStreamRegistry, String) -> FixedArray[MbtTrackedStreamRef]
+
+pub fn block_stream_untrack(BlockStreamRegistry, String, String) -> Bool
+
+pub fn bounded_text_check(String, Int32) -> Bool
+
+pub fn build_activity_append_payloads_json(String, String, String, String, String, String, String, String) -> String
+
+pub fn build_agent_stream_sender_json(String, String, String, String, String, String, String, String) -> String
+
+pub fn build_append_as_run_command_json(String, String, String, String, String, String, String, String, String, String, String, String, String, FixedArray[String]) -> String
+
+pub fn build_auth_run_binding_json(String, String, String, Bool, Int32, Bool, Int32, Int32, String, String, String) -> String
+
+pub fn build_block_stream_close_payload_json(String, String, String, String, String, String) -> String
+
+pub fn build_block_stream_open_plan_json(BlockStreamRegistry, String, String, Double) -> String
+
+pub fn build_block_stream_reopen_request_json(String, String, String, String, String, String, Bool, Int32, Bool, String, Bool, Int32, String, String, Bool, Double, Int32, String) -> String
+
+pub fn build_block_stream_result_json(MbtBlockStreamResultInput) -> String
+
+pub fn build_connected_agent_json(MbtConnectedAgentInput) -> String
+
+pub fn build_history_observable_event_json(String, String, String, String, String, String, String) -> String
+
+pub fn build_parameter_control_result_entry_json(String, String, String, String, String) -> String
+
+pub fn build_stall_notice_payloads_json(String, String, String, String, String, String, String, String, String, Double, Double, Int32, Int32, String, String) -> String
+
+pub fn build_stall_recovery_command_json(PostgresPortState, String, String, String, String) -> String
+
+pub fn build_trace_request_wire_json(String, String, Int32, Int32, Bool, String, Bool, String, Int32, Bool, String, String, String, String, String, String, String) -> String
+
+pub fn build_unregister_transition_json(String, String, String, String, String, String, Int32, Bool) -> String
+
+pub fn build_withdraw_question_command_json(String, String, String, Bool) -> String
+
+pub fn classify_connect_transition_error(Bool, String, Int32) -> MbtConnectErrorPreDecision
+
+pub fn classify_inbound_frame_lane(String) -> String
+
+pub fn classify_transport_offline_error(Bool, Bool, String, Bool, Int32) -> String
+
+pub fn deduplicate_catchup_output_json(EditWakeTracker, String) -> String
+
+pub fn delivery_was_authored_by(String, String, String, String, String, String) -> Bool
+
+pub fn edit_wake_tracker_accept(EditWakeTracker, Bool, Bool, Int32, Bool, Int32, String, String) -> Bool
+
+pub fn edit_wake_tracker_create() -> EditWakeTracker
+
+pub fn evaluate_connect_error_recovery(String, String, String, String, Bool, Int32, Bool, Int32) -> MbtConnectRecoveryDecision
+
+pub fn evaluate_control_switch_result_json(MbtControlSwitchResultInput) -> String
+
+pub fn evaluate_turn_interrupt_result(Bool, String, String, String) -> MbtTurnInterruptResultEval
+
+pub fn find_inbox_wake_targets(String, String, String, FixedArray[MbtSocketTargetMeta]) -> FixedArray[Int32]
+
+pub fn find_unique_switch_continuation_target(String, String, FixedArray[MbtSocketTargetMeta]) -> Int32
+
+pub fn find_unique_turn_retry_target(String, Bool, String, String, String, String, FixedArray[MbtSocketTargetMeta]) -> Int32
+
+pub fn find_want_live_output_targets(String, Double, FixedArray[MbtSocketTargetMeta]) -> FixedArray[Int32]
+
+pub fn format_parameter_control_notice(MbtParameterControlNoticeInput) -> String
+
+pub fn format_turn_interrupt_timeout_message(String) -> String
+
+pub fn has_newer_connection(FixedArray[MbtLiveRunVersion], String, Bool, Int32) -> Bool
+
+pub fn live_output_active_drafts_json(LiveOutputEngine, String, FixedArray[String]) -> FixedArray[String]
+
+pub fn live_output_active_human_editing_block_ids(LiveOutputEngine, String, Double, FixedArray[String]) -> FixedArray[String]
+
+pub fn live_output_active_human_presence_json(LiveOutputEngine, String, Double) -> FixedArray[String]
+
+pub fn live_output_apply_block_state_json(LiveOutputEngine, LiveWatchesEngine, String, String, Bool, Double, FixedArray[String]) -> MbtBlockStatePublishEffect
+
+pub fn live_output_apply_human_draft_json(LiveOutputEngine, LiveWatchesEngine, String, String, String, Double, Double, FixedArray[String], FixedArray[String]) -> MbtHumanDraftApplyEffect
+
+pub fn live_output_apply_human_presence_json(LiveOutputEngine, LiveWatchesEngine, String, String, String, Double, Double, Double, FixedArray[String]) -> MbtHumanPresenceApplyEffect
+
+pub fn live_output_block_state_snapshots_json(LiveOutputEngine, String) -> FixedArray[String]
+
+pub fn live_output_build_agent_focus_json(LiveOutputEngine, String, String, String, String, String, String, Bool, Int32, Bool, Int32, String, String, Double) -> String
+
+pub fn live_output_build_frame_attention(Bool, Bool, String, String, MbtLiveFrameSanitized, String, Double) -> MbtLiveFrameAttentionDecision
+
+pub fn live_output_build_instance_live_json(String, String, String, Bool, String, Double) -> String
+
+pub fn live_output_clear_human_draft_for_commit(LiveOutputEngine, LiveWatchesEngine, String, String, String, String, String, String, Double, FixedArray[String]) -> MbtCommitDraftClearEffect
+
+pub fn live_output_clear_human_drafts(LiveOutputEngine, String, Double) -> FixedArray[MbtClearedChannelDrafts]
+
+pub fn live_output_create() -> LiveOutputEngine
+
+pub fn live_output_forget_block_state(LiveOutputEngine, String, String) -> Bool
+
+pub fn live_output_get_agent_anchor(LiveOutputEngine, String, String) -> MbtAgentAnchorView
+
+pub fn live_output_get_agent_host_channel(LiveOutputEngine, String) -> String
+
+pub fn live_output_list_drafts_for_expiry(LiveOutputEngine, String) -> FixedArray[MbtDraftExpiryProbe]
+
+pub fn live_output_merge_recipients(FixedArray[String], FixedArray[String]) -> FixedArray[String]
+
+pub fn live_output_plan_clear_agent(LiveOutputEngine, String, String, Bool, Bool, String, String, Double) -> MbtAgentRestPlan
+
+pub fn live_output_plan_hydrate_attention(FixedArray[String], FixedArray[String], Bool, FixedArray[String]) -> MbtHydrateAttentionPlan
+
+pub fn live_output_plan_seed_resting(LiveOutputEngine, String, String, String, String, Bool, Double) -> MbtAgentRestPlan
+
+pub fn live_output_pre_plan_frame_json(LiveOutputEngine, String, String, String) -> MbtLiveFramePrePlan
+
+pub fn live_output_probe_block_state(LiveOutputEngine, String, String) -> MbtBlockStateProbe
+
+pub fn live_output_probe_prev_human_presence(LiveOutputEngine, String, String) -> MbtPrevHumanPresenceProbe
+
+pub fn live_output_record_drop(LiveOutputEngine, String, Double) -> MbtDropReportEffect
+
+pub fn live_output_route_attention_event_json(LiveOutputEngine, LiveWatchesEngine, String, String, Bool, Double, FixedArray[String]) -> MbtAttentionRouteEffect
+
+pub fn live_output_sanitize_frame_json(LiveOutputEngine, String, String, MbtLiveFramePrePlan, String, String) -> MbtLiveFrameSanitized
+
+pub fn live_output_set_agent_host_channel(LiveOutputEngine, String, String) -> Unit
+
+pub fn live_output_should_release_editing(LiveOutputEngine, String, String, String, String, FixedArray[String]) -> Bool
+
+pub fn live_output_sync_agent_locus(LiveOutputEngine, String, Bool, String, String, String, Bool, Int32, Bool, Int32) -> Unit
+
+pub fn live_watches_can_renew_locally(LiveWatchesEngine, String, String, Double) -> MbtLocalRenewalResult
+
+pub fn live_watches_can_write(LiveWatchesEngine, String, String, Double) -> Bool
+
+pub fn live_watches_create() -> LiveWatchesEngine
+
+pub fn live_watches_forget_space(LiveWatchesEngine, String, Double) -> MbtWatchPersistEffect
+
+pub fn live_watches_grant(LiveWatchesEngine, MbtWatchGrantInput) -> MbtWatchGrantEffect
+
+pub fn live_watches_has(LiveWatchesEngine, String, String, Double) -> Bool
+
+pub fn live_watches_hydrate_json(LiveWatchesEngine, String, Double) -> Int32
+
+pub fn live_watches_remaining_ms(LiveWatchesEngine, String, Double) -> Double
+
+pub fn live_watches_watchers(LiveWatchesEngine, String, Double) -> FixedArray[String]
+
+pub fn match_control_switch_target(String, String, FixedArray[MbtControlSwitchCandidate]) -> FixedArray[Int32]
+
+pub fn normalize_message_sender_json(String) -> String?
+
+pub fn parse_channel_live_watch_json(String) -> MbtParsedChannelLiveWatch
+
+pub fn parse_inline_join_channel_json(MbtInlineJoinParseInput) -> MbtInlineJoinParseResult
+
+pub fn parse_live_output_frame_json(MbtLiveOutputFrameParseInput) -> MbtParsedLiveOutputFrame
+
+pub fn plan_activity_placement(String, String, String, Bool, String, String, String) -> MbtActivityPlacementPlan
+
+pub fn plan_catchup_edit_dedup(EditWakeTracker, FixedArray[MbtCatchupFrameMeta]) -> MbtCatchupDedupDecision
+
+pub fn plan_channel_message_fanout(MbtFanoutPlanInput) -> FixedArray[MbtFanoutRecipientPlan]
+
+pub fn plan_document_window_recipients(MbtDocWindowRecipientsInput) -> FixedArray[String]
+
+pub fn plan_join_birth_metrics_json(Bool, Int32, String) -> FixedArray[String]
+
+pub fn plan_rehydrate_action(Bool, Bool, Bool, String, String, FixedArray[String], FixedArray[String], FixedArray[Bool]) -> MbtRehydrateDecision
+
+pub fn plan_replay_metric_json(Int32, Int32, String, Int32, Int32) -> String
+
+pub fn plan_turn_failure_post_commit(Bool, String, Bool, Bool) -> String
+
+pub fn plan_turn_interrupt_targets(String, FixedArray[String], FixedArray[MbtTurnInterruptCandidate], Bool) -> FixedArray[MbtTurnInterruptPlan]
+
+pub fn plan_usage_limit_hold(Bool, Bool, Bool, String, Bool, String, String, Bool, String) -> MbtUsageLimitHoldPlan
+
+pub fn postgres_port_state_check_resting(PostgresPortState, String, String, Bool, Bool, Double) -> Bool
+
+pub fn postgres_port_state_clear_resting(PostgresPortState, String, String) -> Unit
+
+pub fn postgres_port_state_commit_presentation_digest(PostgresPortState, String, String, Bool) -> Unit
+
+pub fn postgres_port_state_create() -> PostgresPortState
+
+pub fn postgres_port_state_forget_instance(PostgresPortState, String, Bool) -> Unit
+
+pub fn postgres_port_state_get_stall_notice(PostgresPortState, String) -> String
+
+pub fn postgres_port_state_plan_presentation_persist(PostgresPortState, MbtPresentationPersistInput) -> MbtPresentationPersistPlan
+
+pub fn postgres_port_state_set_stall_notice(PostgresPortState, String, String) -> Unit
+
+pub fn postgres_port_state_take_stall_notice(PostgresPortState, String) -> String
+
+pub fn resolve_control_switch_option(String, String, Bool, String, String, FixedArray[String], Bool) -> MbtControlSwitchSelection
+
+pub fn same_trace_host_session(String, String, String, String) -> Bool
+
+pub fn should_check_repeat_before_append(Bool, String) -> Bool
+
+pub fn should_claim_connect_version(Bool, Bool, String, String, String) -> Bool
+
+pub fn should_clear_active_stall_notice(String, String, String) -> Bool
+
+pub fn should_ignore_dispatch_frame(String, String) -> Bool
+
+pub fn should_observe_quota_from_usage_json(Bool, String) -> Bool
+
+pub fn trace_registry_create() -> TraceRegistry
+
+pub fn trace_registry_find_oldest_wait(TraceRegistry, String) -> String
+
+pub fn trace_registry_find_requests_for_socket(TraceRegistry, Int32) -> FixedArray[String]
+
+pub fn trace_registry_finish_pending(TraceRegistry, String) -> Bool
+
+pub fn trace_registry_forget_terminal(TraceRegistry, String) -> Unit
+
+pub fn trace_registry_is_terminal(TraceRegistry, String) -> Bool
+
+pub fn trace_registry_plan_request(TraceRegistry, MbtTraceRequestPlanInput) -> MbtTraceRequestPlan
+
+pub fn trace_registry_register_pending(TraceRegistry, String, String, Int32, String, String, Bool) -> Unit
+
+pub fn trace_registry_remember_terminal(TraceRegistry, String) -> Unit
+
+pub fn trace_registry_validate_completion(TraceRegistry, String, Int32, String, Bool, String) -> Bool
+
+pub fn validate_agent_append_envelope_keys(FixedArray[String]) -> Bool
+
+pub fn validate_bound_channel(Bool, String, String) -> Bool
+
+pub fn validate_channel_activity_envelope(MbtActivityEnvelopeInput) -> MbtActivityEnvelopeResult
+
+pub fn validate_inbox_ack_input(String, String, String, String) -> MbtInboxAckValidation
+
+pub fn validate_live_instance_status(String) -> Bool
+
+pub fn validate_live_run_status(String) -> Bool
+
+pub fn validate_parameter_control_input(String, String, String) -> Bool
+
+pub fn validate_refresh_claim(Bool, Int32, String, String, Bool, Int32) -> Bool
+
+pub fn validate_run_binding(MbtRunBindingCheckInput) -> MbtBindingValidationResult
+
+pub fn validate_run_binding_json(String, String) -> MbtBindingValidationResult
+
+pub fn validate_same_principal(MbtPrincipalFields, MbtPrincipalFields) -> MbtBindingValidationResult
+
+pub fn validate_settle_queued_switch(String, String, String) -> Bool
+
+pub fn validate_withdraw_question_id(String) -> Bool
+
+// Errors
+
+// Types and methods
+pub struct BlockStreamRegistry {
+  // private fields
+}
+
+pub struct EditWakeTracker {
+  // private fields
+}
+
+pub struct LiveOutputEngine {
+  // private fields
+}
+
+pub struct LiveWatchesEngine {
+  // private fields
+}
+
+pub(all) struct MbtActivityEnvelopeInput {
+  keys : FixedArray[String]
+  hasAfter : Bool
+  afterRaw : String
+  hasUnder : Bool
+  underRaw : String
+  hasMessageId : Bool
+  messageIdRaw : String
+}
+
+pub(all) struct MbtActivityEnvelopeResult {
+  ok : Bool
+  errorCode : String
+  errorReason : String
+  afterMessageId : String
+  underMessageId : String
+  clientMessageId : String
+}
+
+pub(all) struct MbtActivityPlacementPlan {
+  inferredAfterMessageId : String
+  effectiveAfterMessageId : String
+  prAnchorUnder : String
+}
+
+pub(all) struct MbtAgentAnchorView {
+  found : Bool
+  channelId : String
+  blockId : String
+  hasCharOffset : Bool
+  charOffset : Int32
+  hasCharEnd : Bool
+  charEnd : Int32
+}
+
+pub(all) struct MbtAgentRestPlan {
+  shouldPush : Bool
+  attentionInputJson : String
+}
+
+pub(all) struct MbtAttentionRouteEffect {
+  shouldBroadcast : Bool
+  recipients : FixedArray[String]
+  frameJson : String
+}
+
+pub(all) struct MbtBindingValidationResult {
+  ok : Bool
+  source : String
+  field : String
+}
+
+pub(all) struct MbtBlockStateProbe {
+  hasLocal : Bool
+  localEntity : Int32
+  localLive : Int32
+  hadVisibleText : Bool
+}
+
+pub(all) struct MbtBlockStatePublishEffect {
+  recipients : FixedArray[String]
+  immediate : Bool
+}
+
+pub(all) struct MbtBlockStreamCloseFinish {
+  cancelDisconnectAbort : Bool
+  recoverStallNotice : Bool
+  publishStateFrame : Bool
+}
+
+pub(all) struct MbtBlockStreamCloseGuard {
+  allowed : Bool
+  code : String
+  error : String
+}
+
+pub(all) struct MbtBlockStreamCloseRecovery {
+  shouldReopen : Bool
+  channelId : String
+  blockId : String
+  authorLabel : String
+  mode : String
+  initialText : String
+  hasBaseBody : Bool
+  baseBody : String
+  hasExpectedEntityVersion : Bool
+  expectedEntityVersion : Int32
+  placementJson : String
+  fromJson : String
+  hasSince : Bool
+  since : Double
+  minLiveRev : Int32
+  principalJson : String
+}
+
+pub(all) struct MbtBlockStreamDeltaEffect {
+  action : String
+  reopenChannelId : String
+  reopenBlockId : String
+  reopenAuthorLabel : String
+  reopenMode : String
+  reopenInitialText : String
+  reopenInitialSeq : Int32
+  hasBaseBody : Bool
+  reopenBaseBody : String
+  hasExpectedEntityVersion : Bool
+  reopenExpectedEntityVersion : Int32
+  reopenPlacementJson : String
+  reopenFromJson : String
+  hasSince : Bool
+  reopenSince : Double
+  reopenMinLiveRev : Int32
+  reopenPrincipalJson : String
+}
+
+pub(all) struct MbtBlockStreamDeltaInput {
+  instanceId : String
+  channelId : String
+  blockId : String
+  seq : Int32
+  appendText : String
+  resOk : Bool
+  resDuplicate : Bool
+  resCode : String
+  hasStateFrame : Bool
+  stateFrameLiveRev : Int32
+  maxBodyBytes : Int32
+}
+
+pub(all) struct MbtBlockStreamOpenCommitInput {
+  instanceId : String
+  channelId : String
+  blockId : String
+  mode : String
+  authorLabel : String
+  placementJson : String
+  fromJson : String
+  hasSince : Bool
+  since : Double
+  hasBaseBody : Bool
+  baseBody : String
+  hasExpectedEntityVersion : Bool
+  expectedEntityVersion : Int32
+  principalJson : String
+  initialText : String
+  hasStateFrameLiveRev : Bool
+  stateFrameLiveRev : Int32
+  minLiveRev : Int32
+  maxBodyBytes : Int32
+}
+
+pub(all) struct MbtBlockStreamOpenPrep {
+  minLiveRev : Int32
+  hasSince : Bool
+  since : Double
+}
+
+pub(all) struct MbtBlockStreamResultInput {
+  requestId : String
+  channelId : String
+  blockId : String
+  action : String
+  ok : Bool
+  hasEntityVersion : Bool
+  entityVersion : Int32
+  hasSequence : Bool
+  sequence : Int32
+  hasBody : Bool
+  body : String
+  hasNotice : Bool
+  notice : String
+  code : String
+  error : String
+}
+
+pub(all) struct MbtCatchupDedupDecision {
+  keepFlags : FixedArray[Bool]
+  updateFirstJoinedCount : Bool
+  newPendingEditCatchupCount : Int32
+}
+
+pub(all) struct MbtCatchupFrameMeta {
+  frameType : String
+  hasEditedAt : Bool
+  hasWakeEntityVersion : Bool
+  wakeEntityVersion : Int32
+  hasMsgEntityVersion : Bool
+  msgEntityVersion : Int32
+  channelId : String
+  messageId : String
+  hasPendingEditCatchupCount : Bool
+}
+
+pub(all) struct MbtClearedChannelDrafts {
+  channelId : String
+  clearedFramesJson : FixedArray[String]
+  releasedBlockIds : FixedArray[String]
+  releasedUserNames : FixedArray[String]
+}
+
+pub(all) struct MbtCommitDraftClearEffect {
+  recipients : FixedArray[String]
+  clearedFramesJson : FixedArray[String]
+  releasedBlockIds : FixedArray[String]
+  releasedUserNames : FixedArray[String]
+}
+
+pub(all) struct MbtConnectErrorPreDecision {
+  action : String
+  errorCode : String
+}
+
+pub(all) struct MbtConnectRecoveryDecision {
+  action : String
+  errorCode : String
+  recoveredStatus : String
+  recoveredVersion : Int32
+  setRunStatusRunning : Bool
+}
+
+pub(all) struct MbtConnectedAgentInput {
+  agentId : String
+  instanceId : String
+  channelInstanceId : String
+  ownerUserId : String
+  agentName : String
+  runtimeKind : String
+  email : String
+  runId : String
+  executionKey : String
+  channelId : String
+  machineId : String
+  hostId : String
+  cwd : String
+  instanceStatus : String
+  nowIso : String
+  runContextJson : String
+  summaryPresentationJson : String
+  presentationJson : String
+}
+
+pub(all) struct MbtControlSwitchCandidate {
+  sessionIndex : Int32
+  channelId : String
+  agentId : String
+  agentName : String
+  channelInstanceId : String
+}
+
+pub(all) struct MbtControlSwitchResultInput {
+  instanceId : String
+  requestId : String
+  selected : String
+  current : String
+  hasOptions : Bool
+  includeSwitchReceipt : Bool
+  hasValue : Bool
+  value : String
+  hasError : Bool
+  error : String
+  interruptedTurn : Bool
+  queued : Bool
+}
+
+pub(all) struct MbtControlSwitchSelection {
+  outcome : String
+  selected : String
+  message : String
+}
+
+pub(all) struct MbtDocWindowRecipientsInput {
+  channelId : String
+  isUpdate : Bool
+  wakeAllLiveAgents : Bool
+  wakeOnlyTargetedSubscribers : Bool
+  hasWakeSubscribers : Bool
+  wakeSubscriberInstanceIds : FixedArray[String]
+  fromKind : String
+  fromInstanceId : String
+  fromAgentId : String
+  fromIdentityId : String
+  hasEditedBy : Bool
+  editedByKind : String
+  editedByInstanceId : String
+  editedByAgentId : String
+  editedByIdentityId : String
+  sessions : FixedArray[MbtFanoutSessionMeta]
+}
+
+pub(all) struct MbtDraftExpiryProbe {
+  key : String
+  updatedAt : Double
+  expiresAt : Double
+}
+
+pub(all) struct MbtDropReportEffect {
+  shouldReport : Bool
+  wrongChannel : Int32
+  invalid : Int32
+}
+
+pub(all) struct MbtFanoutPlanInput {
+  channelId : String
+  isUpdate : Bool
+  fromKind : String
+  fromInstanceId : String
+  fromAgentId : String
+  fromIdentityId : String
+  hasEditedBy : Bool
+  editedByKind : String
+  editedByInstanceId : String
+  editedByAgentId : String
+  editedByIdentityId : String
+  relayRequesterInstanceId : String
+  relayReplierInstanceId : String
+  isQuiet : Bool
+  isSpaceLiveSource : Bool
+  hasWakeSubscribers : Bool
+  wakeSubscriberInstanceIds : FixedArray[String]
+  hasAttentionTargets : Bool
+  attentionTargetInstanceIds : FixedArray[String]
+  wakeAllLiveAgents : Bool
+  wakeOnlyTargetedSubscribers : Bool
+  sessions : FixedArray[MbtFanoutSessionMeta]
+}
+
+pub(all) struct MbtFanoutRecipientPlan {
+  sessionIndex : Int32
+  instanceId : String
+  agentId : String
+  agentName : String
+  channelInstanceId : String
+  actorName : String
+  effectiveStatus : String
+  lastSeenAt : String
+  connectedAt : String
+  isUpdate : Bool
+  shouldWakeOnUpdate : Bool
+  deliveryIntent : String
+  targetedWork : Bool
+  interruptRequested : Bool
+  steerAllowed : Bool
+  cancelsActiveTurn : Bool
+  explicitlyAddressed : Bool
+  emitAttentionOnWork : Bool
+}
+
+pub(all) struct MbtFanoutSessionMeta {
+  index : Int32
+  channelId : String
+  instanceId : String
+  agentId : String
+  agentName : String
+  channelInstanceId : String
+  instanceStatus : String
+  runtimeStatus : String
+  lastSeenAt : String
+  connectedAt : String
+  defaultDeliveryIntent : String
+  defaultRequestsInterrupt : Bool
+  defaultMaySteer : Bool
+  addressesRecipient : Bool
+}
+
+pub(all) struct MbtHistoryObservabilityParsed {
+  valid : Bool
+  mode : String
+  limit : Int32
+  entryCount : Int32
+  afterSequence : Int32
+  cursorSequence : Int32
+  effectiveAfterSequence : Int32
+  replayedSequence : Int32
+  tailSequence : Int32
+  truncated : Bool
+}
+
+pub(all) struct MbtHumanDraftApplyEffect {
+  recordJson : String
+  frameJson : String
+  recipients : FixedArray[String]
+  presenceAction : String
+  presenceBlockId : String
+}
+
+pub(all) struct MbtHumanPresenceApplyEffect {
+  recordJson : String
+  frameJson : String
+  recipients : FixedArray[String]
+}
+
+pub(all) struct MbtHydrateAttentionItem {
+  instanceId : String
+  hostChannelId : String
+  attentionInputJson : String
+}
+
+pub(all) struct MbtHydrateAttentionPlan {
+  pruned : Bool
+  items : FixedArray[MbtHydrateAttentionItem]
+}
+
+pub(all) struct MbtInboxAckValidation {
+  ok : Bool
+  trimmedInboxId : String
+  requestId : String
+}
+
+pub(all) struct MbtInlineJoinParseInput {
+  rawJson : String
+  editedAfterDateValid : Bool
+  cursorEditedAtDateValid : Bool
+  cursorEditedAtIso : String
+}
+
+pub(all) struct MbtInlineJoinParseResult {
+  valid : Bool
+  joinJson : String
+  fallbackRequestId : String
+}
+
+pub(all) struct MbtLiveFrameAttentionDecision {
+  keepWaiting : Bool
+  attentionInputJson : String
+}
+
+pub(all) struct MbtLiveFramePrePlan {
+  prevSameChannel : Bool
+  attentionAnchor : String
+  structuralTarget : String
+  hasStructuralTarget : Bool
+  hasWorkingPresenceBlock : Bool
+  hasAttentionAnchor : Bool
+  wpMatchesWorkBlock : Bool
+  wpMatchesActiveTrigger : Bool
+  isWritingFrame : Bool
+  hasLastAnchor : Bool
+  lastAnchorBlockId : String
+  hasLastCharOffset : Bool
+  lastCharOffset : Int32
+  hasLastCharEnd : Bool
+  lastCharEnd : Int32
+}
+
+pub(all) struct MbtLiveFrameSanitized {
+  effectiveFrameJson : String
+  explicitTarget : String
+  fallbackBlockId : String
+  hasRestoredCharOffset : Bool
+  restoredCharOffset : Int32
+  hasRestoredCharEnd : Bool
+  restoredCharEnd : Int32
+  hasExplicitPhaseSince : Bool
+  explicitPhaseSince : Double
+}
+
+pub(all) struct MbtLiveOutputFrameParseInput {
+  rawJson : String
+  appendMaxChars : Int32
+  toolDetailMaxChars : Int32
+  toolDiffMaxChars : Int32
+  hasWorkingPresence : Bool
+  workingPresenceValid : Bool
+  workingPresenceJson : String
+}
+
+pub(all) struct MbtLiveRunVersion {
+  instanceId : String
+  hasConnectionVersion : Bool
+  connectionVersion : Int32
+}
+
+pub(all) struct MbtLocalRenewalResult {
+  canRenew : Bool
+  spaceId : String
+  authAt : Double
+}
+
+pub(all) struct MbtParameterControlNoticeInput {
+  label : String
+  action : String
+  parameter : String
+  current : String
+  pending : String
+  choices : FixedArray[String]
+  notice : String
+  error : String
+}
+
+pub(all) struct MbtParsedChannelLiveWatch {
+  valid : Bool
+  channelId : String
+  spaceId : String
+  userId : String
+}
+
+pub(all) struct MbtParsedLiveOutputFrame {
+  valid : Bool
+  frameJson : String
+  channelId : String
+  state : String
+  editMessageId : String
+  replyMessageId : String
+  anchorMessageId : String
+  workMessageId : String
+  replyToMessageId : String
+  hasPhaseSince : Bool
+  phaseSince : Double
+}
+
+pub(all) struct MbtPresentationPersistInput {
+  atomicInstanceConnect : Bool
+  instanceId : String
+  durableSnapshotJson : String
+  machineOffline : Bool
+  parametersReported : Bool
+  catalogReported : Bool
+  hasCanonicalModels : Bool
+  hasCanonicalModelsObservedAt : Bool
+  status : String
+  hasConnectionVersion : Bool
+  connectionVersion : Int32
+  hasPresenceSequence : Bool
+  presenceSequence : Int32
+  runId : String
+}
+
+pub(all) struct MbtPresentationPersistPlan {
+  shouldPersist : Bool
+  snapshotJson : String
+  digest : String
+  liveStatus : String
+  hasOrdering : Bool
+  orderingJson : String
+}
+
+pub(all) struct MbtPrevHumanPresenceProbe {
+  hasPrev : Bool
+  verb : String
+  hasObject : Bool
+  object : String
+  since : Double
+}
+
+pub(all) struct MbtPrincipalFields {
+  ownerUserId : String
+  agentId : String
+  agentName : String
+  spaceId : String
+  runId : String
+  executionKey : String
+  channelId : String
+  machineId : String
+}
+
+pub(all) struct MbtRehydrateDecision {
+  action : String
+  replaceIndices : FixedArray[Int32]
+}
+
+pub(all) struct MbtRunBindingCheckInput {
+  token : String
+  identityId : String
+  name : String
+  ctxRunId : String
+  ctxExecutionKey : String
+  ctxAutoJoinChannelId : String
+  ctxMachineId : String
+  principalAgentId : String
+  principalAgentName : String
+  principalRunId : String
+  principalExecutionKey : String
+  principalChannelId : String
+  principalMachineId : String
+  runRunId : String
+  runAgentId : String
+  runExecutionKey : String
+  runChannelId : String
+  runMachineId : String
+  runInstanceId : String
+  runStatus : String
+  runInstanceStatus : String
+}
+
+pub(all) struct MbtSocketTargetMeta {
+  sessionIndex : Int32
+  runId : String
+  instanceId : String
+  ownerUserId : String
+  channelId : String
+  hasCapability : Bool
+}
+
+pub(all) struct MbtTraceRequestPlan {
+  action : String
+  boundedMaxEvents : Int32
+  coalesceKey : String
+  coalescedRequestId : String
+}
+
+pub(all) struct MbtTraceRequestPlanInput {
+  instanceId : String
+  matchingCount : Int32
+  socketId : Int32
+  maxEvents : Int32
+  maxAllowedEvents : Int32
+  hasSince : Bool
+  since : String
+  hasBefore : Bool
+  before : String
+  waitMs : Int32
+  receivedOrder : Bool
+}
+
+pub(all) struct MbtTrackedStreamRef {
+  channelId : String
+  blockId : String
+}
+
+pub(all) struct MbtTurnInterruptCandidate {
+  sessionIndex : Int32
+  channelId : String
+  instanceId : String
+  agentName : String
+  channelInstanceId : String
+  supportsInterrupt : Bool
+}
+
+pub(all) struct MbtTurnInterruptPlan {
+  sessionIndex : Int32
+  instanceId : String
+  mentionTarget : String
+  action : String
+  message : String
+}
+
+pub(all) struct MbtTurnInterruptResultEval {
+  status : String
+  shouldClearLiveOutput : Bool
+  executionId : String
+  message : String
+}
+
+pub(all) struct MbtUsageLimitHoldPlan {
+  hasResetsAt : Bool
+  resetsAt : String
+  hasQuotaScope : Bool
+  quotaScope : String
+  hasQuotaScopeReason : Bool
+  quotaScopeReason : String
+  billingRefusal : Bool
+  scopedBillingRefusal : Bool
+}
+
+pub(all) struct MbtWatchGrantEffect {
+  granted : Bool
+  shouldPersist : Bool
+  shouldDeleteStorage : Bool
+  persistEntriesJson : String
+}
+
+pub(all) struct MbtWatchGrantInput {
+  channelId : String
+  spaceId : String
+  userId : String
+  nowMs : Double
+  watchTtlMs : Double
+  hasAuthAt : Bool
+  authAt : Double
+  hasLocalOnly : Bool
+  localOnly : Bool
+  hasCanWrite : Bool
+  canWrite : Bool
+}
+
+pub(all) struct MbtWatchPersistEffect {
+  changed : Bool
+  shouldDeleteStorage : Bool
+  persistEntriesJson : String
+}
+
+pub struct PostgresPortState {
+  // private fields
+}
+
+pub struct TraceRegistry {
+  // private fields
+}
+
+// Type aliases
+
+// Traits
