@@ -192,6 +192,8 @@ pub fn shell_state__ss_plan_working_space_redirect(input : @shell_state.MbtWorki
 pub fn shell_state__ss_plan_canonical_path_sync(input : @shell_state.MbtCanonicalPathSyncInput) -> @shell_state.MbtCanonicalPathSyncPlan { @shell_state.ss_plan_canonical_path_sync(input) }
 #export_name("ssViewPreservesReturnLocation")
 pub fn shell_state__ss_view_preserves_return_location(view : String) -> Bool { @shell_state.ss_view_preserves_return_location(view) }
+#export_name("ssShouldAutoOpenDesktopSetup")
+pub fn shell_state__ss_should_auto_open_desktop_setup(input : @shell_state.MbtDesktopSetupAutoOpenInput) -> Bool { @shell_state.ss_should_auto_open_desktop_setup(input) }
 #export_name("ssAuditRevokedSpaces")
 pub fn shell_state__ss_audit_revoked_spaces(input : @shell_state.MbtRevokedSpacesAuditInput) -> @shell_state.MbtRevokedSpacesAuditResult { @shell_state.ss_audit_revoked_spaces(input) }
 #export_name("ssIsHistoryCacheShown")

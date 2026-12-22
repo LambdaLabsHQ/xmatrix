@@ -3127,6 +3127,15 @@ export interface MbtDesktopNotifSelectResult {
   readonly notifyIndex: number;
 }
 
+export interface MbtDesktopSetupAutoOpenInput {
+  readonly hasDesktopBridge: boolean;
+  readonly hasToken: boolean;
+  readonly hasSetupStatus: boolean;
+  readonly hasCompletedAt: boolean;
+  readonly alreadyAutoOpened: boolean;
+  readonly hasCurrentSpaceId: boolean;
+}
+
 export interface MbtDismissProblemPlan {
   readonly shouldRun: boolean;
   readonly cancelQuotaRetries: boolean;
@@ -7070,6 +7079,8 @@ export function ssPlanAgentTraceChannelReconcile(input: MbtAgentTraceReconcileIn
 export function ssIsHistoryCacheShown(input: MbtHistoryCacheShownInput): boolean;
 
 export function ssAuditRevokedSpaces(input: MbtRevokedSpacesAuditInput): MbtRevokedSpacesAuditResult;
+
+export function ssShouldAutoOpenDesktopSetup(input: MbtDesktopSetupAutoOpenInput): boolean;
 
 export function ssViewPreservesReturnLocation(view: string): boolean;
 

@@ -486,6 +486,28 @@ pub fn ss_view_preserves_return_location(view : String) -> Bool {
 }
 
 ///|
+pub(all) struct MbtDesktopSetupAutoOpenInput {
+  hasDesktopBridge : Bool
+  hasToken : Bool
+  hasSetupStatus : Bool
+  hasCompletedAt : Bool
+  alreadyAutoOpened : Bool
+  hasCurrentSpaceId : Bool
+}
+
+///|
+pub fn ss_should_auto_open_desktop_setup(
+  input : MbtDesktopSetupAutoOpenInput,
+) -> Bool {
+  input.hasDesktopBridge &&
+  input.hasToken &&
+  input.hasSetupStatus &&
+  !input.hasCompletedAt &&
+  !input.alreadyAutoOpened &&
+  input.hasCurrentSpaceId
+}
+
+///|
 pub(all) struct MbtRevokedSpacesAuditInput {
   spacesLoaded : Bool
   authorizedSpaceIds : FixedArray[String]

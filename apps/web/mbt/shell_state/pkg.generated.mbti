@@ -232,6 +232,8 @@ pub fn ss_select_connector_result_channel_index(FixedArray[MbtConnectorResultCha
 
 pub fn ss_select_desktop_notification_event_index(MbtDesktopNotifSelectInput) -> MbtDesktopNotifSelectResult
 
+pub fn ss_should_auto_open_desktop_setup(MbtDesktopSetupAutoOpenInput) -> Bool
+
 pub fn ss_should_check_local_runtime(Bool, Bool, Bool) -> Bool
 
 pub fn ss_should_clear_selection_on_provisional_revoke(MbtRevokeProvisionalChannelInput) -> Bool
@@ -642,6 +644,15 @@ pub(all) struct MbtDesktopNotifSelectInput {
 
 pub(all) struct MbtDesktopNotifSelectResult {
   notifyIndex : Int32
+}
+
+pub(all) struct MbtDesktopSetupAutoOpenInput {
+  hasDesktopBridge : Bool
+  hasToken : Bool
+  hasSetupStatus : Bool
+  hasCompletedAt : Bool
+  alreadyAutoOpened : Bool
+  hasCurrentSpaceId : Bool
 }
 
 pub(all) struct MbtDismissProblemPlan {
