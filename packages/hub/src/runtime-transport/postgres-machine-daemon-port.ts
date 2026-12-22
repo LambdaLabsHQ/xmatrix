@@ -126,7 +126,7 @@ export class PostgresMachineDaemonPort implements MachineDaemonSocketBackend {
   }
 
   private machineOnline(route: { ownerUserId: string; machineId: string }) {
-    const woken = this.dependencies.machineConnected?.(route)
+    const woken = this.dependencies.machineConnected?.({ ownerUserId: route.ownerUserId, machineId: route.machineId })
       ?.catch((e: unknown) => console.warn("Machine reconnect could not wake its Channels", { errorCode: e instanceof Error ? e.name : "unknown" }));
     if (woken) this.dependencies.keepAlive?.(woken);
   }
@@ -424,12 +424,12 @@ export class PostgresMachineDaemonPort implements MachineDaemonSocketBackend {
 }
 
 async function causalSnapshotCommandId(session: Readonly<MachineDaemonRuntimeSession>, message: Extract<ExecutableMessage, { type: "machine_run_snapshot" }>): Promise<string> {
-  const key = routeIdentityKeyMbt(session.principal.ownerUserId, session.principal.machineId, session.principal.hostId);
+  const key = routeIdentityKeyMbt(session.principal.ownerUserId ?? "", session.principal.machineId ?? "", session.principal.hostId ?? "");
   return runtimeCommandId("machine-report-snapshot", await sha256Hex(`${key}\0${message.registryConnectionEpoch}\0${message.registrySequence}`));
 }
 
 function machineLeaseKey(session: Readonly<MachineDaemonRuntimeSession>, requestId: string): string {
-  return machineLeaseKeyMbt(session.principal.ownerUserId, session.principal.machineId, session.principal.hostId, requestId);
+  return machineLeaseKeyMbt(session.principal.ownerUserId ?? "", session.principal.machineId ?? "", session.principal.hostId ?? "", requestId);
 }
 
 function machineCommand(principal: MachineDaemonPrincipal, message: MachineDaemonConnectMessage, action: "connect" | "recover_connect"): Record<string, unknown> {
