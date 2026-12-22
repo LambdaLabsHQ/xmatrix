@@ -86,7 +86,7 @@ const ADMISSION_POLICY_IN_FORCE_SQL = `SELECT p.page_id,p.library_name,p.source_
  */
 const ADMISSION_WORK_SQL = `SELECT DISTINCT p.page_id,p.page_name,encode(sha256(convert_to(p.source,'UTF8')),'hex') AS digest
   FROM data.norn_requests r JOIN data.norn_programs p ON p.space_id=r.space_id AND p.program_id=r.program_id
-  WHERE r.space_id=$1 AND r.channel_id=$2 AND r.settled_at IS NULL AND r.delivered_at IS NOT NULL
+  WHERE r.space_id=$1 AND r.channel_id=$2 AND r.settled_at IS NULL
     AND r.holder_user_id IS NULL AND r.delegator_user_id IS NULL
     AND (r.instance_id IS NULL OR r.instance_id=$4)
     AND p.state='running' AND p.stop_reason IS NULL AND p.page_id IS NOT NULL AND p.page_name IS NOT NULL
@@ -98,8 +98,6 @@ const ADMISSION_WORK_SQL = `SELECT DISTINCT p.page_id,p.page_name,encode(sha256(
         AND cut.state='interrupted'
         AND NOT EXISTS (SELECT 1 FROM data.agent_message_executions later WHERE later.instance_id=cut.instance_id
           AND later.started_at_millis>cut.started_at_millis AND later.state IN ('completed','failed','unknown')))
-      OR (r.instance_id=$4 AND NOT EXISTS (SELECT 1 FROM data.agent_message_executions taken
-        WHERE taken.instance_id=r.instance_id AND taken.source_message_id=r.delivery_message_id))
       OR (NOT EXISTS (SELECT 1 FROM data.agent_message_executions any_execution WHERE any_execution.run_id=$3)
         AND EXISTS (SELECT 1 FROM data.agent_launches launch WHERE launch.run_id=$3
           AND launch.channel_id=r.channel_id AND launch.trigger_id=r.delivery_message_id
