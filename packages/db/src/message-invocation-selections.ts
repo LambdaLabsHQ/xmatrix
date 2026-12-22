@@ -5,6 +5,19 @@ import { requireChannelCapability } from "./channel-capability-policy.js";
 import { MessageAuthorityError } from "./message-authority-error.js";
 import { NORN_DELIVERY_SOURCE_SQL } from "./norn-program-constants.js";
 import { CURRENT_SUMMON_SQL } from "./message-choice-source.js";
+import { compact } from "./row-codec.js";
+
+const invocationCapError = (failure: { code: string; status: number; message: string }) =>
+  new MessageAuthorityError(failure.code, failure.status, failure.message);
+
+async function queryRowExists(
+  tx: DatabaseTransaction,
+  name: string,
+  text: string,
+  values: unknown[],
+): Promise<boolean> {
+  return Boolean((await tx.query({ name, text, values, maxRows: 1 }))[0]);
+}
 
 /** The append/edit transaction supplies its authenticated actor and canonical
  * body. A picker reference is intent, never a grant or an execution receipt. */
@@ -22,9 +35,10 @@ export async function authorizeMessageInvocationSelections(tx: DatabaseTransacti
     throw new MessageAuthorityError("invocation_selection_stale", 409,
       "Agent selection no longer matches this message; select the target again");
   }
-  await requireChannelCapability(tx, { spaceId: input.spaceId, channelId: input.channelId,
-    principal: input.principal, capability: "runtime_new_work",
-    error: failure => new MessageAuthorityError(failure.code, failure.status, failure.message) });
+  await requireChannelCapability(tx, {
+    spaceId: input.spaceId, channelId: input.channelId,
+    principal: input.principal, capability: "runtime_new_work", error: invocationCapError,
+  });
   // Take the same membership/access row locks used by admission. This is an
   // initial eligibility check only: dispatch must recheck resources and fences.
   for (const selection of parsed.selections) {
@@ -95,19 +109,14 @@ export async function prepareEditInvocationTargetsJson(
   );
   if (wantsLaunch && authorizedSelections === undefined) {
     await requireChannelCapability(tx, {
-      spaceId, channelId, principal, capability: "runtime_new_work",
-      error: (failure) => new MessageAuthorityError(failure.code, failure.status, failure.message),
+      spaceId, channelId, principal, capability: "runtime_new_work", error: invocationCapError,
     });
   }
   if (!wantsLaunch) return undefined;
-  return JSON.stringify({
-    entityVersion,
-    bodyHash,
-    targets: [],
-    ...(authorizedSelections ? { selections: authorizedSelections } : {}),
-    launch: true,
-    editorUserId: principal.id,
-  });
+  return JSON.stringify(compact({
+    entityVersion, bodyHash, targets: [], selections: authorizedSelections,
+    launch: true, editorUserId: principal.id,
+  }));
 }
 
 /** xMatrix's own `@<harness>` reply summoning the harness decided for a new
@@ -125,40 +134,26 @@ export const firstMessageSummonId = (firstMessageId: string) => `xmatrix-summon:
 export async function messageAuthoredForActor(tx: DatabaseTransaction, input: {
   spaceId: string; channelId: string; messageId: string; authorKind: unknown; authorId: unknown; actorUserId: string;
 }): Promise<boolean> {
-  if (input.authorKind === "user") return input.authorId === input.actorUserId &&
-    (!input.messageId.startsWith(firstMessageSummonId("")) || await firstMessageSummonOfActor(tx, input));
-  if (input.authorKind === "system") {
-    return input.authorId === XMATRIX_SYSTEM_AUTHOR_ID &&
-      (await firstMessageSummonOfActor(tx, input) || await nornDeliveryOfActor(tx, input));
+  const scopeValues = [input.spaceId, input.channelId, input.messageId, input.actorUserId];
+  const isFirstSummon = () => queryRowExists(
+    tx, "message_invocation_first_message_summon_v2", `SELECT 1 AS present WHERE ${CURRENT_SUMMON_SQL}`, scopeValues,
+  );
+  if (input.authorKind === "user") {
+    return input.authorId === input.actorUserId && (!input.messageId.startsWith(firstMessageSummonId("")) || await isFirstSummon());
   }
-  return input.authorKind === "agent" && await agentOfActor(tx, input.spaceId, String(input.authorId), input.actorUserId);
-}
-
-/** The first message this summon answers was decided to start a harness, and is the actor's. */
-async function firstMessageSummonOfActor(tx: DatabaseTransaction, input: {
-  spaceId: string; channelId: string; messageId: string; actorUserId: string }): Promise<boolean> {
-  const rows = await tx.query({ name: "message_invocation_first_message_summon_v2", text: `SELECT 1 AS present WHERE ${CURRENT_SUMMON_SQL}`,
-  values: [input.spaceId, input.channelId, input.messageId, input.actorUserId], maxRows: 1 });
-  return Boolean(rows[0]);
-}
-
-/** xMatrix delivers an open request of a Norn program that runs with the actor's authority. */
-async function nornDeliveryOfActor(tx: DatabaseTransaction, input: {
-  spaceId: string; channelId: string; messageId: string; actorUserId: string }): Promise<boolean> {
-  const rows = await tx.query({ name: "message_invocation_norn_delivery_v1", text: `SELECT 1 AS present WHERE ${NORN_DELIVERY_SOURCE_SQL}`,
-    values: [input.spaceId, input.channelId, input.messageId, input.actorUserId], maxRows: 1 });
-  return Boolean(rows[0]);
-}
-
-/** An Agent's message launches as its owner: the Instance of one of the
- * owner's registered Runs in this Space. */
-async function agentOfActor(tx: DatabaseTransaction, spaceId: string, authorId: string,
-  actorUserId: string): Promise<boolean> {
-  const rows = await tx.query({ name: "message_invocation_agent_author_v2", text: `SELECT 1 AS present
-    FROM data.instances i JOIN data.run_agent_registrations b ON b.run_id=i.run_id
-    WHERE i.instance_id=$1 AND b.space_id=$2 AND b.owner_user_id=$3 LIMIT 1`,
-  values: [authorId, spaceId, actorUserId], maxRows: 1 });
-  return Boolean(rows[0]);
+  if (input.authorKind === "system") {
+    return input.authorId === XMATRIX_SYSTEM_AUTHOR_ID && (
+      await isFirstSummon() || await queryRowExists(
+        tx, "message_invocation_norn_delivery_v1", `SELECT 1 AS present WHERE ${NORN_DELIVERY_SOURCE_SQL}`, scopeValues,
+      )
+    );
+  }
+  return input.authorKind === "agent" && await queryRowExists(
+    tx, "message_invocation_agent_author_v2",
+    `SELECT 1 AS present FROM data.instances i JOIN data.run_agent_registrations b ON b.run_id=i.run_id
+      WHERE i.instance_id=$1 AND b.space_id=$2 AND b.owner_user_id=$3 LIMIT 1`,
+    [String(input.authorId), input.spaceId, input.actorUserId],
+  );
 }
 
 /**
@@ -207,9 +202,11 @@ export async function readMessageInvocationSelections(tx: DatabaseTransaction, i
   /** Its send asked that the Agents it summons start. */
   launch: boolean }) | null> {
   const locked = input.lock !== "none";
-  await requireChannelCapability(tx, { spaceId: input.spaceId, channelId: input.channelId,
-    principal: { kind: "user", id: input.actorUserId }, capability: locked ? "runtime_new_work" : "runtime_check",
-    error: failure => new MessageAuthorityError(failure.code, failure.status, failure.message) });
+  await requireChannelCapability(tx, {
+    spaceId: input.spaceId, channelId: input.channelId,
+    principal: { kind: "user", id: input.actorUserId },
+    capability: locked ? "runtime_new_work" : "runtime_check", error: invocationCapError,
+  });
   const rows = await tx.query({
     name: locked ? "message_invocation_selections_source_v1" : "message_invocation_selections_source_check_v1",
     text: `SELECT author_kind,author_id,

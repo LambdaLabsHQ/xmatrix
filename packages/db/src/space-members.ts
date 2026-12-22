@@ -1,12 +1,56 @@
 import type { QueryResultRow } from "pg";
 import type { DatabaseTransaction } from "./contracts.js";
 
+/** Executes a statement with no returned rows (`maxRows: 0`). */
+export async function execQuery(
+  tx: DatabaseTransaction,
+  name: string,
+  text: string,
+  values?: readonly unknown[],
+): Promise<void> {
+  await tx.query({ name, text, ...(values !== undefined ? { values } : {}), maxRows: 0 });
+}
+
+/** Runs a single-row query (`maxRows: 1`) and returns the first row or undefined. */
+export async function queryOne<Row extends QueryResultRow = QueryResultRow>(
+  tx: DatabaseTransaction,
+  name: string,
+  text: string,
+  values?: readonly unknown[],
+): Promise<Row | undefined> {
+  return (await tx.query<Row>({ name, text, ...(values !== undefined ? { values } : {}), maxRows: 1 }))[0];
+}
+
+/** Runs a single-row query (`maxRows: 1`) and throws `onMissing()` if absent. */
+export async function queryRequired<Row extends QueryResultRow = QueryResultRow>(
+  tx: DatabaseTransaction,
+  name: string,
+  text: string,
+  values: readonly unknown[] | undefined,
+  onMissing: () => Error,
+): Promise<Row> {
+  const row = await queryOne<Row>(tx, name, text, values);
+  if (row === undefined) throw onMissing();
+  return row;
+}
+
+/** Runs a bounded multi-row query. */
+export function queryRows<Row extends QueryResultRow = QueryResultRow>(
+  tx: DatabaseTransaction,
+  name: string,
+  text: string,
+  values: readonly unknown[] | undefined,
+  maxRows: number,
+): Promise<readonly Row[]> {
+  return tx.query<Row>({ name, text, ...(values !== undefined ? { values } : {}), maxRows });
+}
+
 /** The user's role in the Space, or null when they are not a member. */
 export async function spaceMemberRole(transaction: DatabaseTransaction, name: string, spaceId: string,
   userId: string): Promise<string | null> {
-  const rows = await transaction.query<QueryResultRow>({ name, text: `SELECT role
-    FROM data.space_members WHERE space_id=$1 AND user_id=$2 LIMIT 1`, values: [spaceId, userId], maxRows: 1 });
-  return rows[0] ? String(rows[0].role) : null;
+  const row = await queryOne(transaction, name,
+    "SELECT role FROM data.space_members WHERE space_id=$1 AND user_id=$2 LIMIT 1", [spaceId, userId]);
+  return row ? String(row.role) : null;
 }
 
 /**
@@ -30,13 +74,9 @@ export async function insertSpaceMember(
     updatedAt: string;
   },
 ): Promise<void> {
-  await transaction.query({
-    name: input.name,
-    text: `INSERT INTO data.space_members
+  await execQuery(transaction, input.name, `INSERT INTO data.space_members
       (space_id,user_id,role,version,email,display_name,avatar_url,created_at,updated_at)
       VALUES ($1,$2,$3,$4,$5,$6,$7,$8,$9)`,
-    values: [input.spaceId, input.userId, input.role, input.version, input.email,
-      input.displayName, input.avatarUrl, input.createdAt, input.updatedAt],
-    maxRows: 0,
-  });
+    [input.spaceId, input.userId, input.role, input.version, input.email,
+      input.displayName, input.avatarUrl, input.createdAt, input.updatedAt]);
 }

@@ -26,9 +26,8 @@ const testDirectory = join(packageRoot, "test");
 const HEAVY_UNIT_FILES = new Set([
   "test/channel-capability-sql.test.mjs",
   "test/contract-readers.test.mjs",
-  "test/channel-create-hotpath.test.mjs",
   "test/sql-parameter-contract.test.mjs",
-  "test/message-agent-targets.test.mjs",
+  "test/message-domain-unit.test.mjs",
   "test/migrations.test.mjs",
   "test/runtime-control.test.mjs",
 ]);
