@@ -58,6 +58,7 @@
         "$TURBO_ROOT$/scripts/test-content-cache.mjs",
         "$TURBO_ROOT$/scripts/check-unidirectional-ifc.mjs",
         "$TURBO_ROOT$/scripts/check-history-book-ports.mjs",
+        "$TURBO_ROOT$/scripts/generated/scripts_bundle.js",
         "!e2e/**"
       ],
       "passThroughEnv": ["XMATRIX_TEST_CONTENT_CACHE_DIR", "XMATRIX_TEST_CONTENT_CACHE_MODE"],
@@ -70,6 +71,7 @@
         "$TURBO_ROOT$/version.json",
         "$TURBO_ROOT$/scripts/check-unidirectional-ifc.mjs",
         "$TURBO_ROOT$/scripts/check-history-book-ports.mjs",
+        "$TURBO_ROOT$/scripts/generated/scripts_bundle.js",
         "$TURBO_ROOT$/packages/hub/src/channel-block-do-host.ts",
         "$TURBO_ROOT$/packages/hub/src/channel-block-session.ts",
         "$TURBO_ROOT$/packages/hub/src/channel-document-adapter.ts",
@@ -159,6 +161,7 @@
         "$TURBO_ROOT$/scripts/test-content-cache.mjs",
         "$TURBO_ROOT$/scripts/check-unidirectional-ifc.mjs",
         "$TURBO_ROOT$/scripts/check-history-book-ports.mjs",
+        "$TURBO_ROOT$/scripts/generated/scripts_bundle.js",
         "!e2e/**"
       ],
       "passThroughEnv": ["XMATRIX_TEST_CONTENT_CACHE_DIR", "XMATRIX_TEST_CONTENT_CACHE_MODE"],

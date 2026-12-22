@@ -99,7 +99,7 @@ test("root build configuration changes run every partition", () => {
 });
 
 test("shared CI execution changes run every partition", () => {
-  for (const file of ["scripts/ci-node-tests.mjs", "scripts/process-tree.mjs"]) {
+  for (const file of ["scripts/ci-node-tests.mjs", "scripts/process-tree.mjs", "scripts/generated/scripts_bundle.js"]) {
     assert.deepEqual(affectedPartitions([file]), ["node-checks", "web", "web-browser", "hub", "desktop", "android", "rust-cli", "duplicates"]);
   }
 });

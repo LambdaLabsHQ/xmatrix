@@ -366,7 +366,28 @@ test("checkHubTypecheckAndWritePorts caches incrementally, fails closed on confi
     assert.equal(portBreak.violations[0]?.rule, "unauthorized-write-port");
     fs.writeFileSync(routePath, origRoute);
 
-    // 5. Config fingerprint drift invalidates cache fail-closed.
+    // 5. Adding #mbt/* imports or editing scripts in packages/hub/package.json preserves cache warmth,
+    //    while scripts/generated/scripts_bundle.js or config drift invalidates fail-closed.
+    fs.writeFileSync(
+      path.join(dir, "packages/hub/package.json"),
+      JSON.stringify({
+        name: "@xmatrix/hub",
+        private: true,
+        imports: { "#mbt/new_core": { types: "./src/generated/hub_bundle.d.ts", default: "./src/generated/hub_bundle.js" } },
+        scripts: { check: "node check.mjs" },
+      }),
+    );
+    const warmAfterImports = checkHubTypecheckAndWritePorts({ rootDir: dir, cacheDir, cacheMode: "read-write" });
+    assert.equal(warmAfterImports.ok, true);
+    assert.equal(warmAfterImports.cacheStatus, "warm");
+
+    fs.mkdirSync(path.join(dir, "scripts/generated"), { recursive: true });
+    fs.writeFileSync(path.join(dir, "scripts/generated/scripts_bundle.js"), "// updated solver\n");
+    const driftedBundle = checkHubTypecheckAndWritePorts({ rootDir: dir, cacheDir, cacheMode: "read-write" });
+    assert.equal(driftedBundle.ok, true);
+    assert.equal(driftedBundle.cacheStatus, "invalidated");
+    assert.equal(driftedBundle.invalidationReason, "config-fingerprint-mismatch");
+
     fs.writeFileSync(path.join(dir, "pnpm-lock.yaml"), "lockfileVersion: '9.1'\n");
     const drifted = checkHubTypecheckAndWritePorts({ rootDir: dir, cacheDir, cacheMode: "read-write" });
     assert.equal(drifted.ok, true);

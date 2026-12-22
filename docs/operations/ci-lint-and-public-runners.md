@@ -217,15 +217,21 @@ dependencies expanded through verified pure re-export `.d.ts` barrels such as
 `tsconfig.tsbuildinfo` via in-memory `emitDeclarationOnly` with exact
 `tsc --noEmit` diagnostics parity, avoiding TypeScript 5.9's `isolatedModules`
 transitive cascade, JSDoc-only invalidations, unrelated single-export fan-out
-in multi-export protocol/Web modules, and unrelated global-augmentation
-fallbacks),
+in multi-export protocol/Web modules, static `import * as` namespace fan-out
+against consolidated MoonBit bundles (`web_bundle.d.ts`), and unrelated
+global-augmentation fallbacks, plus a fail-closed 0-change pre-program fast-path
+and canonical `package.json` config fingerprinting ignoring pure generated
+`#imports` and `scripts` so adding `#mbt/*` mappings never triggers `stale-meta`
+cold runs),
 `eslint --cache --cache-strategy content`, and fail-closed watched-file
 `ifc-pass.json` (with enclosing-export-scoped IFC activation, dirty-file
 fixed-point propagation, sound symbol/function non-downstream short-circuits,
 propagating-only `importRoots`/`importRootExports`, non-TS asset filtering,
-scoped `packages/protocol/dist/*.d.ts` tracking (resolving `@xmatrix/core-mbt`
-re-exports and comparing comment-stripped per-symbol ABI hashes for watched
-protocol exports), export-gated closed-port reachability, and fail-closed
+scoped `packages/protocol/dist/*.d.ts` and `packages/core-mbt/dist/*.d.ts`
+tracking (resolving `@xmatrix/core-mbt` re-exports and comparing
+comment-stripped per-symbol ABI hashes for watched exports), fail-closed
+`scripts/generated/scripts_bundle.js` and non-generated `#imports` hashing,
+export-gated closed-port reachability, and fail-closed
 reverse-import pre-filtering of disconnected non-editor Web files before
 `ts.createProgram`) via
 `apps/web/scripts/run-check-ci.mjs`, plus `test-pass-cache-Linux-web-unit`
