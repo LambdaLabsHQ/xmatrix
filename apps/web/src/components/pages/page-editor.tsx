@@ -668,7 +668,6 @@ export function PageEditor({ session, canEdit, visible = true, pendingCaret = nu
     for (const local of localMedia.values()) URL.revokeObjectURL(local.url);
     localMedia.clear();
   }, [localMedia]);
-  const [selectionChanged, setSelectionChanged] = useState(false);
   const [mediaFailure, setMediaFailure] = useState<string | null>(null);
   const mediaInputRef = useRef<HTMLInputElement | null>(null);
   const pendingMediaInsertAtRef = useRef<PageMediaInsertAt>(null);
@@ -873,7 +872,6 @@ export function PageEditor({ session, canEdit, visible = true, pendingCaret = nu
     const draftId = restored ? restored.draftId : ++nextDraftIdRef.current;
     const text = restored ? restored.text : "";
     latestDraftIdByAnchorRef.current.set(anchorKey, draftId);
-    setSelectionChanged(false);
     setCommentDraft({ draftId, blockId, anchor, text });
     return true;
   }, [session, setCommentDraft]);
@@ -940,13 +938,15 @@ export function PageEditor({ session, canEdit, visible = true, pendingCaret = nu
     const from = anchorPosition(state, session.fragment, sentDraft.anchor.from);
     const to = anchorPosition(state, session.fragment, sentDraft.anchor.to);
     const live = from !== null && to !== null && from < to ? rangeAnchor(state, session.fragment, from, to) : null;
-    if (!live || live.quote !== sentDraft.anchor.quote) {
-      setSelectionChanged(true);
-      return;
-    }
     sendingDraftIdsRef.current.add(sentId);
-    void passageBasis(state.doc).then(basis =>
-      submit(pageDocBlockAt(state.doc, from!), { ...live, basis }, comment)).then(
+    const submitPromise = live
+      ? passageBasis(state.doc).then(basis => submit(pageDocBlockAt(state.doc, from!), { ...live, basis }, comment))
+      : Promise.resolve().then(() => submit(
+          from !== null ? pageDocBlockAt(state.doc, from) : sentDraft.blockId,
+          { quote: sentDraft.anchor.quote, from: {}, to: {}, passage: { kind: "detached" } },
+          comment,
+        ));
+    void submitPromise.then(
       () => {
         sendingDraftIdsRef.current.delete(sentId);
         const decision = reconcileCommentDraftAfterSend(draftRef.current, normalizedSentDraft, unsent.current);
@@ -1721,10 +1721,6 @@ export function PageEditor({ session, canEdit, visible = true, pendingCaret = nu
           )}
         </PaperPopover>
         </div>
-      )}
-      {selectionChanged && commentDraft && (
-        <ErrorSlip density="compact" message="The selected text changed. Your draft is still here."
-          onDismiss={() => setSelectionChanged(false)} />
       )}
       {mediaFailure !== null && (
         <ErrorSlip

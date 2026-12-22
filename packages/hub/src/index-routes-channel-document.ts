@@ -8,12 +8,12 @@ import {
   channelDocumentSessionSocketPath, parseChannelDocumentCommentCreateRequest, parseChannelDocumentCommentPayload,
   parseChannelDocumentCommentUpdateRequest, parseChannelDocumentCursorRequest, parseChannelDocumentPatchRequest,
   parseChannelDocumentYjsTicketRequest, parseDocumentTransactionRequest, parseDocumentTransactionUndoRequest,
-  type ChannelDocumentCommentPayload, type ChannelDocumentPatchResponse, type ChannelDocumentYjsTicketResponse,
+  type ChannelDocumentCommentCreateRequest, type ChannelDocumentCommentPayload, type ChannelDocumentPatchResponse, type ChannelDocumentYjsTicketResponse,
 } from "@xmatrix/protocol";
 import { messageMutationActor } from "./agent-run-channel-delegation";
 import {
   buildDocumentCommentView, findDocumentCommentById, locateDocumentAnchor, planChannelDocumentPatch,
-  projectChannelDocumentComments, projectChannelDocumentWindow, type StorageChunkInput,
+  projectChannelDocumentComments, projectChannelDocumentWindow, type ChannelDocumentChunk, type ChannelDocumentWindow, type StorageChunkInput,
 } from "./channel-document-adapter";
 import {
   applyDocumentCommentUpdatePayload, createCrossSourceDocumentComment, createFlowDocumentComment,
@@ -411,43 +411,106 @@ export function registerChannelDocumentRoutes(app: Hono<{ Bindings: Env }>): voi
     return c.json({ ok: true, comments, windowToken: loaded.window.view.windowToken }, 200, NO_STORE);
   }));
 
+  const commentEndpoints = (request: ChannelDocumentCommentCreateRequest): DocumentEnds | undefined => {
+    const first = request.range?.anchor.blockId ?? request.startBlockId
+      ?? request.sourceSpans?.[0]?.placement?.blockId ?? request.sourceSpans?.[0]?.startBlockId;
+    const lastSpan = request.sourceSpans?.at(-1);
+    const last = request.range?.focus.blockId ?? request.endBlockId
+      ?? lastSpan?.placement?.blockId ?? lastSpan?.endBlockId ?? lastSpan?.startBlockId ?? first;
+    return first ? [first, last ?? first] : documentEnds(request);
+  };
+
   app.post("/api/channels/:channelId/document/comments", (c) => jsonErrors(c, async () => {
-    const ctx = await loadDocumentWriteContext(c, parseChannelDocumentCommentCreateRequest, "Invalid document comment request", request => documentEnds(request));
+    const ctx = await loadDocumentWriteContext(c, parseChannelDocumentCommentCreateRequest, "Invalid document comment request", commentEndpoints);
     if (!ctx.ok) return ctx.response;
-    const { authUser, channelId, actor, input: createReq, window } = ctx;
-    if (createReq.sourceSpans && createReq.sourceSpans.length > 0) {
-      const comment = await createCrossSourceDocumentComment(c.env, { channelId, authUser, actor, authorLabel: documentActorLabel(actor), window, request: { ...createReq, sourceSpans: createReq.sourceSpans } });
-      await publishDocumentCommentsChanged(c.env, channelId);
-      const delivery = await notifyDocumentCommentAgents(c.env, { channelId, authUser, actor, comment, window, body: createReq.body, waitUntil: (t) => scheduleDocumentBackground(c, t) });
-      return c.json({ ok: true, comment, ...delivery }, 201, NO_STORE);
+    const { authUser, channelId, actor, input: createReq } = ctx;
+    const createInWindow = async (window: ChannelDocumentWindow) => {
+      if (createReq.sourceSpans && createReq.sourceSpans.length > 0) {
+        const comment = await createCrossSourceDocumentComment(c.env, { channelId, authUser, actor, authorLabel: documentActorLabel(actor), window, request: { ...createReq, sourceSpans: createReq.sourceSpans } });
+        return { ok: true as const, comment, window };
+      }
+      let located = locateDocumentAnchor(window, {
+        ...(createReq.quote !== undefined ? { quote: createReq.quote } : {}),
+        ...(createReq.docStart !== undefined ? { docOffset: createReq.docStart } : {}),
+        ...(createReq.docEnd !== undefined ? { docEnd: createReq.docEnd } : {}),
+        ...(createReq.windowToken ? { windowToken: createReq.windowToken } : {}),
+        ...(createReq.range ? { range: createReq.range } : {}),
+        ...(createReq.startBlockId ? { startBlockId: createReq.startBlockId, startCharOffset: createReq.startCharOffset } : {}),
+        ...(createReq.endBlockId ? { endBlockId: createReq.endBlockId, endCharOffset: createReq.endCharOffset } : {}),
+        ...(createReq.contextBefore !== undefined ? { contextBefore: createReq.contextBefore } : {}),
+        ...(createReq.contextAfter !== undefined ? { contextAfter: createReq.contextAfter } : {}),
+      });
+      const explicitStartBlockId = createReq.range?.anchor.blockId ?? createReq.startBlockId;
+      const explicitEndBlockId = createReq.range?.focus.blockId ?? createReq.endBlockId ?? explicitStartBlockId;
+      let detachedFallback: { startChunk: ChannelDocumentChunk; quote: string } | undefined;
+      if (!located.ok && explicitStartBlockId) {
+        const startOffset = createReq.range?.anchor.charOffset ?? createReq.startCharOffset;
+        const endOffset = createReq.range?.focus.charOffset ?? createReq.endCharOffset;
+        const isZeroSpan = explicitStartBlockId === explicitEndBlockId && startOffset === 0 && endOffset === 0;
+        const expectedQuote = createReq.quote ?? createReq.range?.quote;
+        if (!isZeroSpan && startOffset !== undefined && endOffset !== undefined) {
+          const retry = locateDocumentAnchor(window, {
+            ...(expectedQuote !== undefined ? { quote: expectedQuote } : {}),
+            startBlockId: explicitStartBlockId, startCharOffset: startOffset,
+            endBlockId: explicitEndBlockId, endCharOffset: endOffset,
+          });
+          if (retry.ok) located = retry;
+        }
+        if (!located.ok && (located.code === "revision_conflict" || located.code === "window_mismatch" || located.code === "target_not_found")) {
+          const fallbackChunk = window.chunks.find((item) => item.chunkId === explicitStartBlockId)
+            ?? (explicitEndBlockId ? window.chunks.find((item) => item.chunkId === explicitEndBlockId) : undefined);
+          if (fallbackChunk) detachedFallback = { startChunk: fallbackChunk, quote: expectedQuote ?? "" };
+        }
+      }
+      if (!located.ok && !detachedFallback) {
+        return { ok: false as const, response: c.json({ error: located.error, code: located.code }, statusForAnchorError(located.code)) };
+      }
+      let startChunk: ChannelDocumentChunk;
+      let payload: ChannelDocumentCommentPayload;
+      if (detachedFallback) {
+        startChunk = detachedFallback.startChunk;
+        if (detachedFallback.quote.length > 4000) {
+          return { ok: false as const, response: c.json({ error: "Quote too long", code: "document_comment_limit" }, 413) };
+        }
+        payload = {
+          charStart: 0, charEnd: 0, passage: { kind: "detached" }, quote: detachedFallback.quote,
+          body: createReq.body, status: "open", authorLabel: documentActorLabel(actor),
+          authorKind: actor.principal.kind, createdAt: new Date().toISOString(), replies: [],
+        };
+      } else {
+        const resolved = located as Extract<typeof located, { ok: true }>;
+        const foundChunk = window.chunks.find((item) => item.chunkId === resolved.anchor.startChunkId);
+        if (!foundChunk) return { ok: false as const, response: c.json({ error: "Anchor passage is no longer available", code: "target_not_found" }, 404) };
+        startChunk = foundChunk;
+        const anchorSh = shieldJson(resolved.anchor);
+        const quoteSh = shieldJson(createReq.quote ?? "");
+        const bodySh = shieldJson(createReq.body);
+        const payloadPlan = mbt.buildDocumentCommentPayload(
+          anchorSh.json, startChunk.body.length, createReq.quote !== undefined, JSON.parse(quoteSh.json),
+          JSON.parse(bodySh.json), documentActorLabel(actor), actor.principal.kind, new Date().toISOString(),
+        );
+        if (!payloadPlan.ok) return { ok: false as const, response: docPlanErr(c, payloadPlan) };
+        const built = unshieldValue(JSON.parse(payloadPlan.payload_json), anchorSh.shielded || quoteSh.shielded || bodySh.shielded) as ChannelDocumentCommentPayload;
+        payload = built.charStart === built.charEnd && !built.endChunkId
+          ? { ...built, passage: { kind: "detached" } }
+          : built;
+      }
+      const comment = await createFlowDocumentComment(c.env, { channelId, actor, window, anchorBlockId: startChunk.chunkId, payload, uploads: createReq.attachments });
+      return { ok: true as const, comment, window };
+    };
+    let created: Awaited<ReturnType<typeof createInWindow>>;
+    try {
+      created = await createInWindow(ctx.window);
+    } catch (error) {
+      if (!(error instanceof MessageAuthorityError && error.code === "revision_conflict")) throw error;
+      const refreshed = await readMaxDocumentWindow(c.env, channelId, actor.principal, commentEndpoints(createReq));
+      if (!refreshed.ok) return refreshed.response;
+      created = await createInWindow(refreshed.window);
     }
-    const located = resolveAnchorOrResponse(c, window, {
-      ...(createReq.quote !== undefined ? { quote: createReq.quote } : {}),
-      ...(createReq.docStart !== undefined ? { docOffset: createReq.docStart } : {}),
-      ...(createReq.docEnd !== undefined ? { docEnd: createReq.docEnd } : {}),
-      ...(createReq.windowToken ? { windowToken: createReq.windowToken } : {}),
-      ...(createReq.range ? { range: createReq.range } : {}),
-      ...(createReq.startBlockId ? { startBlockId: createReq.startBlockId, startCharOffset: createReq.startCharOffset } : {}),
-      ...(createReq.endBlockId ? { endBlockId: createReq.endBlockId, endCharOffset: createReq.endCharOffset } : {}),
-      ...(createReq.contextBefore !== undefined ? { contextBefore: createReq.contextBefore } : {}),
-      ...(createReq.contextAfter !== undefined ? { contextAfter: createReq.contextAfter } : {}),
-    });
-    if (!located.ok) return located.response;
-    const startChunk = window.chunks.find((item) => item.chunkId === located.anchor.startChunkId);
-    if (!startChunk) return c.json({ error: "Anchor passage is no longer available", code: "target_not_found" }, 404);
-    const anchorSh = shieldJson(located.anchor);
-    const quoteSh = shieldJson(createReq.quote ?? "");
-    const bodySh = shieldJson(createReq.body);
-    const payloadPlan = mbt.buildDocumentCommentPayload(
-      anchorSh.json, startChunk.body.length, createReq.quote !== undefined, JSON.parse(quoteSh.json),
-      JSON.parse(bodySh.json), documentActorLabel(actor), actor.principal.kind, new Date().toISOString(),
-    );
-    if (!payloadPlan.ok) return docPlanErr(c, payloadPlan);
-    const payload = unshieldValue(JSON.parse(payloadPlan.payload_json), anchorSh.shielded || quoteSh.shielded || bodySh.shielded) as ChannelDocumentCommentPayload;
-    const comment = await createFlowDocumentComment(c.env, { channelId, actor, window, anchorBlockId: startChunk.chunkId, payload, uploads: createReq.attachments });
+    if (!created.ok) return created.response;
     await publishDocumentCommentsChanged(c.env, channelId);
-    const delivery = await notifyDocumentCommentAgents(c.env, { channelId, authUser, actor, comment, window, body: createReq.body, waitUntil: (t) => scheduleDocumentBackground(c, t) });
-    return c.json({ ok: true, comment, ...delivery }, 201, NO_STORE);
+    const delivery = await notifyDocumentCommentAgents(c.env, { channelId, authUser, actor, comment: created.comment, window: created.window, body: createReq.body, waitUntil: (t) => scheduleDocumentBackground(c, t) });
+    return c.json({ ok: true, comment: created.comment, ...delivery }, 201, NO_STORE);
   }));
 
   app.post("/api/channels/:channelId/document/comments/:commentId", (c) => jsonErrors(c, async () => {

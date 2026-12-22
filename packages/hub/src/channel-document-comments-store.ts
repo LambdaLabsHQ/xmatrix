@@ -24,7 +24,6 @@ import type {
 import { prepareDocumentCommentUploads, relayContentRepository } from "./relay-r2-upload-private-api";
 import type { AuthUser } from "./auth";
 import {
-  alignDocumentWindowToToken,
   locateDocumentAnchor,
   type ChannelDocumentWindow,
 } from "./channel-document-adapter";
@@ -248,8 +247,12 @@ export async function createFlowDocumentComment(env: Env, input: {
       const command = await commentCommand(tx, spaceId, channelId, actor, input.command);
       if (command?.stored) return { stored: command.stored, reused: true as const, publish: undefined };
       const key = { spaceId, channelId, blockId: anchorBlockId };
-      const document = chunk && !input.payload.endChunkId ? await flowDocumentInTx(tx, key, chunk.body) : undefined;
-      const passage = document?.pin({ start: input.payload.charStart, end: input.payload.charEnd });
+      const isDetached = input.payload.passage?.kind === "detached"
+        || (!input.payload.endChunkId && input.payload.charStart === input.payload.charEnd);
+      const document = chunk && !input.payload.endChunkId && !isDetached ? await flowDocumentInTx(tx, key, chunk.body) : undefined;
+      const passage = isDetached
+        ? { kind: "detached" as const }
+        : document?.pin({ start: input.payload.charStart, end: input.payload.charEnd });
       if (document) await saveFlowDocumentInTx(tx, key, document);
       const payload = {
         ...input.payload, ...commentInstance(actor), ...(passage ? { passage } : {}),
@@ -315,18 +318,13 @@ export async function createCrossSourceDocumentComment(
   return withChannelCommentDb(env, { channelId, requestId, authorityDatabase: input.authorityDatabase }, async ({ db, spaceId, placement }) => {
     const pageRepo = new PostgresPageRepository(db, pageRepositoryOptions(env));
 
-    if (request.windowToken) {
-      const aligned = alignDocumentWindowToToken(window, request.windowToken);
-      if (!aligned.ok) {
-        throw new DocumentTransactionHttpError(aligned.code, 409, aligned.error);
-      }
-    }
-
     const restrictedPageIds: string[] = [];
     let anchorBlockId: string | null = null;
     let endBlockId: string | null = null;
     let startCharOffset = 0;
     let endCharOffset = 0;
+    const normalizedSpans: CrossSourceCommentSpan[] = [];
+    const actualRev = window.view.contentRevision ?? 0;
 
     for (const span of request.sourceSpans) {
       if (span.source.kind === "flow") {
@@ -337,36 +335,33 @@ export async function createCrossSourceDocumentComment(
             "Flow span in cross-source comment must target the host Channel.",
           );
         }
-        const actualRev = window.view.contentRevision ?? 0;
-        if (span.expectedRevision !== actualRev) {
-          throw new DocumentTransactionHttpError(
-            "revision_conflict",
-            409,
-            `Flow revision changed (expected ${span.expectedRevision}, current ${actualRev}).`,
-          );
+        const located = span.passage?.kind !== "detached"
+          ? locateDocumentAnchor(window, {
+              startBlockId: span.startBlockId!,
+              startCharOffset: span.startCharOffset,
+              endBlockId: span.endBlockId ?? span.startBlockId!,
+              endCharOffset: span.endCharOffset,
+            })
+          : null;
+        if (located?.ok && located.anchor.text === span.quote) {
+          if (!anchorBlockId) {
+            anchorBlockId = located.anchor.startChunkId;
+            startCharOffset = located.anchor.startCharOffset;
+          }
+          endBlockId = located.anchor.endChunkId;
+          endCharOffset = located.anchor.endCharOffset;
+          normalizedSpans.push({ ...span, expectedRevision: actualRev });
+        } else {
+          const fallbackChunk = window.chunks.find((ch) => ch.chunkId === span.startBlockId)
+            ?? (span.endBlockId ? window.chunks.find((ch) => ch.chunkId === span.endBlockId) : undefined);
+          if (fallbackChunk && !anchorBlockId) {
+            anchorBlockId = fallbackChunk.chunkId;
+            startCharOffset = 0;
+            endBlockId = fallbackChunk.chunkId;
+            endCharOffset = 0;
+          }
+          normalizedSpans.push({ ...span, expectedRevision: actualRev, passage: { kind: "detached" } });
         }
-        const located = locateDocumentAnchor(window, {
-          startBlockId: span.startBlockId!,
-          startCharOffset: span.startCharOffset,
-          endBlockId: span.endBlockId ?? span.startBlockId!,
-          endCharOffset: span.endCharOffset,
-        });
-        if (!located.ok) {
-          throw new DocumentTransactionHttpError(located.code, 409, located.error);
-        }
-        if (located.anchor.text !== span.quote) {
-          throw new DocumentTransactionHttpError(
-            "revision_conflict",
-            409,
-            "Flow excerpt changed since the comment selection was captured.",
-          );
-        }
-        if (!anchorBlockId) {
-          anchorBlockId = located.anchor.startChunkId;
-          startCharOffset = located.anchor.startCharOffset;
-        }
-        endBlockId = located.anchor.endChunkId;
-        endCharOffset = located.anchor.endCharOffset;
       } else {
         const pageSource = span.source;
         if (pageSource.spaceId !== spaceId) {
@@ -379,25 +374,27 @@ export async function createCrossSourceDocumentComment(
         if (!span.placement) {
           throw new DocumentTransactionHttpError("window_mismatch", 409, "An embedded Page placement is required.");
         }
-        {
-          const hostChunk = window.chunks.find((ch) => ch.chunkId === span.placement!.blockId);
-          const hasPlacement = hostChunk?.transclusions?.some(
-            (ref) => ref.pageId === pageSource.pageId && ref.tokenStart === span.placement!.tokenStart,
+        const hostChunk = window.chunks.find((ch) => ch.chunkId === span.placement!.blockId);
+        if (!hostChunk) {
+          throw new DocumentTransactionHttpError(
+            "window_mismatch",
+            409,
+            "Embedded Memory Page host block was removed.",
           );
-          if (!hasPlacement) {
-            throw new DocumentTransactionHttpError(
-              "window_mismatch",
-              409,
-              "Embedded Memory Page reference moved or was removed.",
-            );
-          }
-          if (!anchorBlockId) {
-            anchorBlockId = hostChunk!.chunkId;
-            startCharOffset = span.placement.tokenStart;
-            endBlockId = hostChunk!.chunkId;
-            endCharOffset = span.placement.tokenStart;
-          }
         }
+        const matchedRef = hostChunk.transclusions?.find(
+          (ref) => ref.pageId === pageSource.pageId && ref.tokenStart === span.placement!.tokenStart,
+        ) ?? hostChunk.transclusions?.find((ref) => ref.pageId === pageSource.pageId);
+        const tokenStart = matchedRef?.tokenStart ?? 0;
+        if (!anchorBlockId) {
+          anchorBlockId = hostChunk.chunkId;
+          startCharOffset = tokenStart;
+          endBlockId = hostChunk.chunkId;
+          endCharOffset = tokenStart;
+        }
+        normalizedSpans.push(matchedRef
+          ? { ...span, placement: { blockId: hostChunk.chunkId, tokenStart } }
+          : { ...span, placement: { blockId: hostChunk.chunkId, tokenStart: 0 }, passage: { kind: "detached" } });
         restrictedPageIds.push(span.source.pageId);
       }
     }
@@ -408,7 +405,7 @@ export async function createCrossSourceDocumentComment(
       throw new DocumentTransactionHttpError("invalid_request", 400, "Source comments require an embedded Page.");
     }
     const files = await prepareAttachments(env, spaceId, channelId, actor, request.attachments);
-    const combinedQuote = request.quote ?? request.sourceSpans.map((s) => s.quote).filter(Boolean).join("\n\n");
+    const combinedQuote = request.quote ?? normalizedSpans.map((s) => s.quote).filter(Boolean).join("\n\n");
     const payload: ChannelDocumentCommentPayload = {
       charStart: startCharOffset,
       charEnd: endCharOffset,
@@ -423,7 +420,7 @@ export async function createCrossSourceDocumentComment(
       authorKind: actor.principal.kind,
       ...commentInstance(actor),
       createdAt: now,
-      sourceSpans: request.sourceSpans,
+      sourceSpans: normalizedSpans,
       crossSource: restrictedPageIds.length > 0,
       replies: [],
     };
@@ -441,16 +438,22 @@ export async function createCrossSourceDocumentComment(
         }
         const blocks = new Map<string, Awaited<ReturnType<typeof flowDocumentInTx>>>();
         const sourceSpans: CrossSourceCommentSpan[] = [];
-        for (const span of request.sourceSpans) {
+        for (const span of normalizedSpans) {
           const start = span.startCharOffset;
           const end = span.endCharOffset;
-          const { passage: _untrusted, ...clean } = span;
+          const { passage: existingPassage, ...clean } = span;
           if (span.source.kind === "page") {
             const page = pages.get(span.source.pageId)!;
-            if (page.revision !== span.expectedRevision || page.body.slice(start, end) !== span.quote) {
-              throw new DocumentTransactionHttpError("revision_conflict", 409, "Embedded Memory Page selection changed.");
+            if (existingPassage?.kind === "detached"
+              || page.revision !== span.expectedRevision
+              || start < 0 || end <= start || end > page.body.length
+              || page.body.slice(start, end) !== span.quote) {
+              sourceSpans.push({ ...clean, expectedRevision: page.revision, passage: { kind: "detached" } });
+            } else {
+              sourceSpans.push({ ...clean, passage: page.document.pin({ start, end }) });
             }
-            sourceSpans.push({ ...clean, passage: page.document.pin({ start, end }) });
+          } else if (existingPassage?.kind === "detached") {
+            sourceSpans.push({ ...clean, passage: { kind: "detached" } });
           } else if (span.startBlockId && (!span.endBlockId || span.endBlockId === span.startBlockId)) {
             const blockId = span.startBlockId;
             let document = blocks.get(blockId);

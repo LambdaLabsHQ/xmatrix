@@ -2,6 +2,7 @@ import {
   CHANNEL_DOCUMENT_SEPARATOR,
   type ChannelDocumentView,
   type ChannelDocumentCommentCreateRequest,
+  type CrossSourceCommentSpan,
   type DirectedDocumentRange,
   type DocumentEndpoint,
   type DocumentTransactionRequest,
@@ -207,13 +208,41 @@ export function pinSourceComment(
   view: ChannelDocumentView, selection: DocumentSelection, body: string,
 ): ChannelDocumentCommentCreateRequest | null {
   const spans = matchSpans(view, selection, false);
-  if (!spans?.some(span => span.source.kind === "page")) return null;
-  const sourceSpans = spans.filter(span => span.expectedText).map(span => ({
-    source: span.source, expectedRevision: span.expectedRevision, quote: span.expectedText,
-    startCharOffset: span.startCharOffset ?? span.from, endCharOffset: span.endCharOffset ?? span.to,
-    ...(span.placement
-      ? { placement: { blockId: span.placement.blockId, tokenStart: span.placement.tokenStart } }
-      : { startBlockId: span.startBlockId, endBlockId: span.endBlockId }),
-  }));
-  return { body, windowToken: view.windowToken, sourceSpans };
+  if (spans?.some(span => span.source.kind === "page")) {
+    const sourceSpans = spans.filter(span => span.expectedText).map(span => ({
+      source: span.source, expectedRevision: span.expectedRevision, quote: span.expectedText,
+      startCharOffset: span.startCharOffset ?? span.from, endCharOffset: span.endCharOffset ?? span.to,
+      ...(span.placement
+        ? { placement: { blockId: span.placement.blockId, tokenStart: span.placement.tokenStart } }
+        : { startBlockId: span.startBlockId, endBlockId: span.endBlockId }),
+    }));
+    return { body, windowToken: view.windowToken, sourceSpans };
+  }
+  if (!selection.fragments.some(part => part.kind === "page")) return null;
+  const sourceSpans = selection.fragments.flatMap<CrossSourceCommentSpan>((part) => {
+    const quote = part.body.slice(part.from, part.to);
+    if (!quote) return [];
+    if (part.kind === "page") {
+      const block = view.blocks?.find(item => item.blockId === part.hostBlockId);
+      const placement = block?.transclusions?.filter(ref =>
+        ref.pageId === part.pageId && ref.sectionSlug === part.section)[part.occurrence ?? 0]
+        ?? block?.transclusions?.find(ref => ref.pageId === part.pageId);
+      return [{
+        source: { kind: "page" as const, spaceId: part.spaceId, pageId: part.pageId },
+        expectedRevision: part.revision, quote,
+        startCharOffset: part.sourceStart + part.from, endCharOffset: part.sourceStart + part.to,
+        placement: { blockId: part.hostBlockId, tokenStart: placement?.tokenStart ?? 0 },
+        ...(!placement ? { passage: { kind: "detached" as const } } : {}),
+      }];
+    }
+    return [{
+      source: { kind: "flow" as const, channelId: view.channelId },
+      expectedRevision: view.contentRevision ?? 0, quote,
+      startBlockId: part.blockId, startCharOffset: part.from,
+      endBlockId: part.blockId, endCharOffset: part.to,
+    }];
+  });
+  return sourceSpans.some(span => span.source.kind === "page")
+    ? { body, ...(view.windowToken ? { windowToken: view.windowToken } : {}), sourceSpans }
+    : null;
 }

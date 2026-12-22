@@ -114,19 +114,37 @@ export function useChannelInlineComments(options: {
 
   const commitComposerDraft = useStableCallback(async (draft: CommentDraftAnchor, body: string, attachments?: readonly ChannelAttachment[]) => {
     if (!canComment || !channel?.id || !token || activeReductionComposer !== draft) throw new UserFacingProblem("当前频道暂不支持发送评论。");
-    const selected = draft.projectSelection && commentBody !== undefined ? draft.projectSelection(commentBody) : projectedDraft;
-    if (!selected) throw new UserFacingProblem("选中的原文已变化，请重新选择。");
+    const selected = (draft.projectSelection && commentBody !== undefined ? draft.projectSelection(commentBody) : projectedDraft) ?? draft;
     const { documentRange: range, documentSources: sources } = selected;
     const { anchor, focus, quote } = range;
+    const effectiveQuote = quote || draft.quote;
     let request: ChannelDocumentCommentCreateRequest | null;
-    if (!sources && anchor.blockId === focus.blockId && anchor.blockId === draft.blockId) {
-      request = quote ? { startBlockId: anchor.blockId, startCharOffset: anchor.charOffset, endBlockId: focus.blockId, endCharOffset: focus.charOffset, quote, body } : null;
+    if (selected.detached) {
+      request = {
+        startBlockId: draft.blockId, startCharOffset: 0,
+        endBlockId: draft.blockId, endCharOffset: 0,
+        quote: effectiveQuote, body,
+      };
+    } else if (!sources && anchor.blockId === focus.blockId && anchor.blockId === draft.blockId) {
+      request = {
+        startBlockId: anchor.blockId, startCharOffset: anchor.charOffset ?? 0,
+        endBlockId: focus.blockId, endCharOffset: focus.charOffset ?? 0,
+        quote: effectiveQuote, body,
+      };
     } else {
       const view = await readDocumentWindow(channel.id, token, anchor.blockId, focus.blockId);
       const pinned = sources ? null : pinDocumentRange(view, range);
-      request = sources ? pinSourceComment(view, sources, body) : pinned ? { range: pinned, quote, body } : null;
+      request = sources
+        ? pinSourceComment(view, sources, body)
+        : pinned
+          ? { range: pinned, quote: effectiveQuote, body }
+          : {
+              startBlockId: anchor.blockId, startCharOffset: anchor.charOffset ?? 0,
+              endBlockId: focus.blockId, endCharOffset: focus.charOffset ?? 0,
+              quote: effectiveQuote, body,
+            };
     }
-    if (!request) throw new UserFacingProblem("选中的原文已变化，请重新选择。");
+    if (!request) throw new UserFacingProblem("当前频道暂不支持发送评论。");
     const result = await xmatrixApiRequest<{ deliveryFailed?: boolean; comment: ChannelDocumentCommentView }>({
       url: WEB_PROXY_ROUTES.channel_document_comments(channel.id), method: "POST", token,
       body: { ...request, ...uploadBindings(attachments) },
@@ -182,7 +200,13 @@ export function useChannelInlineComments(options: {
     for (const targetId of targetIds) {
       const threads = threadsByTarget.get(targetId);
       const draftAnchor = canComment && activeReductionComposer?.blockId === targetId
-        ? { commentMessageId: "__draft__", stableKey: "__draft__", quote: projectedDraft?.quote ?? "", range: projectedDraft?.range } : null;
+        ? {
+            commentMessageId: "__draft__", stableKey: "__draft__",
+            ...(projectedDraft?.detached ? { detached: true } : {}),
+            quote: projectedDraft?.quote ?? "",
+            range: projectedDraft?.detached ? undefined : projectedDraft?.range,
+          }
+        : null;
       if (!threads?.length && !draftAnchor) continue;
       map.set(targetId, [
         ...(threads ?? []).map((t) => ({
