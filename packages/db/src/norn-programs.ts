@@ -366,30 +366,12 @@ async function clearPageProgramEndWaits(tx: DatabaseTransaction, spaceId: string
 }
 
 const NORN_PROGRAM_PASS_COLUMNS_SQL = `p.program_id,p.channel_id,p.source,p.ledger_json,p.stop_reason,p.page_id,p.page_name,p.authority_user_id`;
-const NORN_PRELOAD_REQUESTS_CTE_SQL = `req_rows AS (
-        SELECT r.created_at,r.request_id,r.request_ref,r.epoch,r.holder,r.delivery_message_id,r.delivered_at,r.settled_at,
-          CASE WHEN r.delivered_at IS NOT NULL AND r.settled_at IS NULL THEN ${NORN_REQUEST_ABANDONED_SQL} ELSE FALSE END AS abandoned,
-          CASE WHEN r.holder_user_id IS NULL AND r.delivered_at IS NOT NULL AND r.settled_at IS NULL
-            THEN ${NORN_REQUEST_BROKE_OFF_SQL} ELSE FALSE END AS broke_off
-        FROM locked_program lp
-        JOIN data.norn_requests r ON r.space_id=$1 AND r.program_id=$2
-        ORDER BY r.created_at,r.request_id LIMIT 10000
-      )`;
-const NORN_PRELOAD_SELECT_TAIL_SQL = `(SELECT to_jsonb(lp) FROM locked_program lp) AS program_json,
-        COALESCE((SELECT jsonb_agg(jsonb_build_object(
-          'request_id',req_rows.request_id,'request_ref',req_rows.request_ref,'epoch',req_rows.epoch,
-          'holder',req_rows.holder,'delivery_message_id',req_rows.delivery_message_id,
-          'delivered_at',req_rows.delivered_at,'settled_at',req_rows.settled_at,
-          'abandoned',req_rows.abandoned,'broke_off',req_rows.broke_off
-        ) ORDER BY req_rows.created_at,req_rows.request_id) FROM req_rows),'[]'::jsonb) AS requests_json,
-        floor(extract(epoch from clock_timestamp())*1000)::text AS now_millis,
-        COALESCE((SELECT EXISTS (SELECT 1 FROM data.space_members m WHERE m.space_id=$1 AND m.user_id=lp.authority_user_id)
-          FROM locked_program lp),TRUE) AS authority_present`;
 
-interface PreloadedNornPassContext {
-  readonly rows: QueryResultRow[];
+interface PostLockNornPassContext {
+  readonly rows: readonly QueryResultRow[];
   readonly nowMillis: number;
   readonly authorityPresent: boolean;
+  readonly alreadyDelivered: boolean;
 }
 
 export class PostgresNornProgramRepository {
@@ -413,45 +395,60 @@ export class PostgresNornProgramRepository {
     }, body);
   }
 
+  /**
+   * Reads the program's request index, clock, Space authority membership, and
+   * optional event-delivery status in a fresh READ COMMITTED statement snapshot
+   * AFTER the program row's FOR UPDATE lock has been acquired. Keeping this in a
+   * separate statement after FOR UPDATE prevents PostgreSQL EPQ torn reads
+   * (new `ledger_json` paired with pre-commit `norn_requests` / `space_members`
+   * / `norn_event_deliveries`).
+   */
+  private async readPostLockPassContext(
+    tx: DatabaseTransaction,
+    program: QueryResultRow,
+    settleEventId: string | null = null,
+  ): Promise<PostLockNornPassContext> {
+    const scope = [this.placement.spaceId, String(program.program_id)];
+    const rows = await queryRows<QueryResultRow>(tx, "norn_request_index_v5", `SELECT r.request_id,r.request_ref,r.epoch,
+        r.holder,r.delivery_message_id,r.delivered_at,r.settled_at,
+        CASE WHEN r.delivered_at IS NOT NULL AND r.settled_at IS NULL THEN ${NORN_REQUEST_ABANDONED_SQL} ELSE FALSE END AS abandoned,
+        CASE WHEN r.holder_user_id IS NULL AND r.delivered_at IS NOT NULL AND r.settled_at IS NULL
+          THEN ${NORN_REQUEST_BROKE_OFF_SQL} ELSE FALSE END AS broke_off,
+        floor(extract(epoch from clock_timestamp())*1000)::text AS now_millis,
+        EXISTS (SELECT 1 FROM data.space_members m WHERE m.space_id=$1 AND m.user_id=$3) AS authority_present,
+        ($4::text IS NOT NULL AND EXISTS (
+          SELECT 1 FROM data.norn_event_deliveries d
+          WHERE d.space_id=$1 AND d.program_id=$2 AND d.event_id=$4 AND d.delivered_at IS NOT NULL
+        )) AS already_delivered
+      FROM (SELECT 1) one LEFT JOIN data.norn_requests r ON r.space_id=$1 AND r.program_id=$2
+      ORDER BY r.created_at,r.request_id LIMIT 10000`, [...scope, String(program.authority_user_id), settleEventId], 10_000);
+    return {
+      rows,
+      nowMillis: Number(rows[0]!.now_millis),
+      authorityPresent: rows[0]?.authority_present !== false,
+      alreadyDelivered: rows[0]?.already_delivered === true,
+    };
+  }
+
   private async pass<T>(
     tx: DatabaseTransaction,
     program: QueryResultRow,
     step: NornStep<T>,
-    options?: { readonly preloaded?: PreloadedNornPassContext; readonly settleEventId?: string },
+    options?: { readonly postLock?: PostLockNornPassContext; readonly settleEventId?: string },
   ): Promise<T> {
     const scope = [this.placement.spaceId, String(program.program_id)];
-    let rawRequestRows: readonly QueryResultRow[];
-    let nowMillis: number;
-    let authorityPresent: boolean;
-    if (options?.preloaded) {
-      rawRequestRows = options.preloaded.rows;
-      nowMillis = options.preloaded.nowMillis;
-      authorityPresent = options.preloaded.authorityPresent;
-    } else {
-      const rows = await queryRows<QueryResultRow>(tx, "norn_request_index_v4", `SELECT r.request_id,r.request_ref,r.epoch,
-          r.holder,r.delivery_message_id,r.delivered_at,r.settled_at,
-          CASE WHEN r.delivered_at IS NOT NULL AND r.settled_at IS NULL THEN ${NORN_REQUEST_ABANDONED_SQL} ELSE FALSE END AS abandoned,
-          CASE WHEN r.holder_user_id IS NULL AND r.delivered_at IS NOT NULL AND r.settled_at IS NULL
-            THEN ${NORN_REQUEST_BROKE_OFF_SQL} ELSE FALSE END AS broke_off,
-          floor(extract(epoch from clock_timestamp())*1000)::text AS now_millis,
-          EXISTS (SELECT 1 FROM data.space_members m WHERE m.space_id=$1 AND m.user_id=$3) AS authority_present
-        FROM (SELECT 1) one LEFT JOIN data.norn_requests r ON r.space_id=$1 AND r.program_id=$2
-        ORDER BY r.created_at,r.request_id LIMIT 10000`, [...scope, String(program.authority_user_id)], 10_000);
-      rawRequestRows = rows;
-      nowMillis = Number(rows[0]!.now_millis);
-      authorityPresent = rows[0]?.authority_present !== false;
-    }
-    const existingRequestRows = rawRequestRows.length > 0
+    const ctx = options?.postLock ?? await this.readPostLockPassContext(tx, program, options?.settleEventId ?? null);
+    const existingRequestRows = ctx.rows.length > 0
       ? unshieldLoneSurrogatesInValue(
-        JSON.parse(projectNornRequestRowsJson(encodeMbtSentinelJson(rawRequestRows))) as NornRequestRow[],
+        JSON.parse(projectNornRequestRowsJson(encodeMbtSentinelJson(ctx.rows))) as NornRequestRow[],
       )
       : [];
-    const stopReason = !authorityPresent
+    const stopReason = !ctx.authorityPresent
       ? NORN_AUTHORITY_LEFT_SPACE
       : nullStr(program.stop_reason);
     const { write, result } = step({ spaceId: this.placement.spaceId, channelId: String(program.channel_id),
       programId: String(program.program_id), source: String(program.source), ledger: program.ledger_json,
-      nowMs: nowMillis, stopReason,
+      nowMs: ctx.nowMillis, stopReason,
       pageId: program.page_id === null || program.page_id === undefined ? null : String(program.page_id),
       pageName: program.page_name === null || program.page_name === undefined ? null : String(program.page_name),
       requests: existingRequestRows });
@@ -779,33 +776,19 @@ export class PostgresNornProgramRepository {
       [this.placement.spaceId, input.channelId, input.programId, NORN_REMOVED_FROM_PAGE])));
   }
 
-  /** Locks a running program row and loads its request index, clock, and authority check in one PostgreSQL round trip. */
-  private async runningWithRequests(tx: DatabaseTransaction, input: Scope): Promise<{
-    program: QueryResultRow;
-    preloaded: PreloadedNornPassContext;
-  } | undefined> {
-    const row = await queryOne<QueryResultRow>(tx, "norn_program_lock_with_requests_v1", `WITH locked_program AS MATERIALIZED (
-        SELECT ${NORN_PROGRAM_PASS_COLUMNS_SQL} FROM data.norn_programs p
-        WHERE p.space_id=$1 AND p.program_id=$2 AND p.state='running' FOR UPDATE
-      ), ${NORN_PRELOAD_REQUESTS_CTE_SQL}
-      SELECT ${NORN_PRELOAD_SELECT_TAIL_SQL}`, [this.placement.spaceId, input.programId]);
-    const program = row?.program_json as QueryResultRow | null | undefined;
-    if (!program) return undefined;
-    return {
-      program,
-      preloaded: {
-        rows: Array.isArray(row?.requests_json) ? row.requests_json as QueryResultRow[] : [],
-        nowMillis: Number(row!.now_millis),
-        authorityPresent: row?.authority_present !== false,
-      },
-    };
+  /** The running program's row, held for the rest of the transaction. Matched by Space + programId so branch conversations can advance their parent program. */
+  private running(tx: DatabaseTransaction, input: Scope): Promise<QueryResultRow | undefined> {
+    return queryOne<QueryResultRow>(tx, "norn_program_lock_v3",
+      `SELECT ${NORN_PROGRAM_PASS_COLUMNS_SQL} FROM data.norn_programs p
+        WHERE p.space_id=$1 AND p.program_id=$2 AND p.state='running' FOR UPDATE`,
+      [this.placement.spaceId, input.programId]);
   }
 
   /** One step on a running program, holding its row. `undefined`: no such running program in this Channel. */
   async advance<T>(input: Scope, step: NornStep<T>): Promise<T | undefined> {
     return this.transaction(input.requestId, "advance", async tx => {
-      const loaded = await this.runningWithRequests(tx, input);
-      return loaded ? this.pass(tx, loaded.program, step, { preloaded: loaded.preloaded }) : undefined;
+      const program = await this.running(tx, input);
+      return program ? this.pass(tx, program, step) : undefined;
     });
   }
 
@@ -855,33 +838,15 @@ export class PostgresNornProgramRepository {
    */
   async deliverEvent<T>(input: Scope & { eventId: string }, step: NornStep<T>): Promise<T | undefined> {
     return this.transaction(input.requestId, "deliver-event", async tx => {
-      const row = await queryOne<QueryResultRow>(tx, "norn_deliver_event_read_v1", `WITH delivery AS (
-          SELECT delivered_at FROM data.norn_event_deliveries
-          WHERE space_id=$1 AND program_id=$2 AND event_id=$3
-        ), locked_program AS MATERIALIZED (
-          SELECT ${NORN_PROGRAM_PASS_COLUMNS_SQL} FROM data.norn_programs p
-          WHERE p.space_id=$1 AND p.program_id=$2 AND p.state='running'
-            AND NOT EXISTS (SELECT 1 FROM delivery WHERE delivered_at IS NOT NULL)
-          FOR UPDATE
-        ), ${NORN_PRELOAD_REQUESTS_CTE_SQL}
-        SELECT EXISTS (SELECT 1 FROM delivery WHERE delivered_at IS NOT NULL) AS already_delivered,
-          ${NORN_PRELOAD_SELECT_TAIL_SQL}`,
-      [this.placement.spaceId, input.programId, input.eventId]);
-      if (row?.already_delivered === true) return undefined;
-      const program = row?.program_json as QueryResultRow | null | undefined;
+      const program = await this.running(tx, input);
       if (!program) {
         await execQuery(tx, "norn_event_delivery_settled_v1", NORN_EVENT_DELIVERY_SETTLE_SQL,
           [this.placement.spaceId, input.programId, input.eventId]);
         return undefined;
       }
-      return this.pass(tx, program, step, {
-        preloaded: {
-          rows: Array.isArray(row?.requests_json) ? row.requests_json as QueryResultRow[] : [],
-          nowMillis: Number(row!.now_millis),
-          authorityPresent: row?.authority_present !== false,
-        },
-        settleEventId: input.eventId,
-      });
+      const postLock = await this.readPostLockPassContext(tx, program, input.eventId);
+      if (postLock.alreadyDelivered) return undefined;
+      return this.pass(tx, program, step, { postLock, settleEventId: input.eventId });
     });
   }
 
@@ -913,9 +878,9 @@ export class PostgresNornProgramRepository {
     delegatedAwayInstanceId?: string },
     step: NornStep<T>): Promise<T | undefined> {
     return this.transaction(input.requestId, "delegate", async tx => {
-      const loaded = await this.runningWithRequests(tx, input);
-      if (!loaded) return undefined;
-      const result = await this.pass(tx, loaded.program, step, { preloaded: loaded.preloaded });
+      const program = await this.running(tx, input);
+      if (!program) return undefined;
+      const result = await this.pass(tx, program, step);
       if (result.refusal === undefined) {
         await execQuery(tx, "norn_request_delegator_v2", `UPDATE data.norn_requests
           SET delegator_user_id=$4,delegated_away_instance_id=COALESCE($5,delegated_away_instance_id)

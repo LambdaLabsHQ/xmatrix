@@ -424,13 +424,60 @@ test("OAuth completion replays completed state nonce without re-exchanging consu
     await sendErrorReports();
     assert.deepEqual([tokenCalls, puts, exceptionEvents(envelopes.splice(0)).length], [2, 1, 0]);
 
-    // 4. Genuine first-attempt 400 invalid_grant with a fresh nonce and no replay still reports to Sentry
+    // 4. Concurrent loser recovers even when the winner records replay slightly after the loser's initial invalid_grant
+    const state2b = await makeState();
+    const verified2b = await oauth.verifyOAuthState(linearEnv, state2b);
+    const expectedRedirect2b = `https://xmatrix.test${appViewAddress("space-1", "apps", "linear", { oauth: "connected" })}`;
+    raceFinishOnInvalidGrant = async () => {
+      setTimeout(() => {
+        void repo.recordOAuthCompletionReplay({
+          spaceId: "space-1", providerId: "linear", actorUserId: "admin-1", nonce: verified2b.nonce, redirect: expectedRedirect2b,
+        });
+      }, 60);
+    };
+    assert.equal(await complete(state2b), expectedRedirect2b);
+    await sendErrorReports();
+    assert.deepEqual([tokenCalls, puts, exceptionEvents(envelopes.splice(0)).length], [3, 1, 0]);
+
+    // 5. Genuine first-attempt 400 invalid_grant with a fresh nonce and no replay still reports to Sentry
     const state3 = await makeState();
     assert.match(await complete(state3), /connector=linear&oauth=failed/u);
     await sendErrorReports();
     const genuineEvents = exceptionEvents(envelopes.splice(0));
     assert.equal(genuineEvents.length, 1);
     assert.equal(genuineEvents[0].tags.operation, "connector.oauth.callback");
+
+    // 6. Wrapped token-exchange providers (e.g. PagerDuty/Discord/X) preserve providerErrorCode=invalid_grant for concurrent replay recovery
+    const pdEnv = {
+      CONNECTOR_PAGERDUTY_CLIENT_ID: "pd-id", CONNECTOR_PAGERDUTY_CLIENT_SECRET: "pd-secret",
+      HUB_URL: "https://hub.test", APP_URL: "https://xmatrix.test",
+    };
+    const pdState = new URL(await oauth.oauthAuthorizeUrl(oauth.oauthClient(pdEnv, "pagerduty"), {
+      spaceId: "space-1", userId: "admin-1", redirectUri: "https://hub.test/api/connectors/oauth/callback",
+    })).searchParams.get("state");
+    const pdVerified = await oauth.verifyOAuthState(pdEnv, pdState);
+    const pdExpectedRedirect = `https://xmatrix.test${appViewAddress("space-1", "apps", "pagerduty", { oauth: "connected" })}`;
+    const prevFetch = globalThis.fetch;
+    globalThis.fetch = async (url, init) => {
+      if (String(url) === "https://identity.pagerduty.com/oauth/token") {
+        await repo.recordOAuthCompletionReplay({
+          spaceId: "space-1", providerId: "pagerduty", actorUserId: "admin-1", nonce: pdVerified.nonce, redirect: pdExpectedRedirect,
+        });
+        return Response.json({ error: "invalid_grant", error_description: "code already used" }, { status: 400 });
+      }
+      return prevFetch(url, init);
+    };
+    try {
+      const pdRes = await app.request(HUB_ROUTES.connector_oauth_complete, {
+        method: "POST", headers: { "content-type": "application/json" }, body: JSON.stringify({ state: pdState, code: "pd-code" }),
+      }, pdEnv);
+      assert.equal(pdRes.status, 200);
+      assert.equal((await pdRes.json()).redirect, pdExpectedRedirect);
+      await sendErrorReports();
+      assert.equal(exceptionEvents(envelopes.splice(0)).length, 0);
+    } finally {
+      globalThis.fetch = prevFetch;
+    }
   } finally {
     globalThis.fetch = origFetch;
   }

@@ -158,7 +158,15 @@ async function tokenRequest(client: OAuthClient, grant: Record<string, string>, 
     ? providerJson(oauth.tokenUrl, { method: "POST", headers, json: body, describeError })
     : providerJson(oauth.tokenUrl, { method: "POST", headers: { ...headers, "content-type": "application/x-www-form-urlencoded" }, body: new URLSearchParams(body), describeError });
   const payload = await (client.manifest.id === "x" ? metered(meter, "x", "oauth_token", exchange) : exchange()).catch(error => {
-    if (["pagerduty", "discord", "x"].includes(client.manifest.id) && error instanceof ProviderRequestError) throw new ProviderRequestError(error.status, `${client.manifest.name} token exchange failed (${error.status})`);
+    if (["pagerduty", "discord", "x"].includes(client.manifest.id) && error instanceof ProviderRequestError) {
+      throw new ProviderRequestError(
+        error.status,
+        `${client.manifest.name} token exchange failed (${error.status})`,
+        error.failureKind,
+        error.retryAfterMs,
+        error.providerErrorCode,
+      );
+    }
     throw error;
   });
   const checked = oauth_check_token_payload(client.manifest.id, client.manifest.name, shieldJson(payload).json);
