@@ -1,14 +1,14 @@
 // Zero-dependency deterministic seeded PRNG and property test runner.
 // Keeps every randomized test 100% reproducible across CI shards and machines.
 
-/** Deterministic Mulberry32 PRNG with small combinators for property tests. */
+/** Deterministic Xorshift32 PRNG with small combinators for property tests. */
 export function createPrng(seed = 0x5eed1234) {
-  let state = seed >>> 0;
+  let state = (seed >>> 0) || 0x9e3779b9;
   const next = () => {
-    state = (state + 0x6d2b79f5) >>> 0;
-    let t = Math.imul(state ^ (state >>> 15), 1 | state);
-    t = (t + Math.imul(t ^ (t >>> 7), 61 | t)) ^ t;
-    return ((t ^ (t >>> 14)) >>> 0) / 4294967296;
+    state ^= state << 13;
+    state ^= state >>> 17;
+    state ^= state << 5;
+    return (state >>> 0) / 0x100000000;
   };
   return {
     next,
