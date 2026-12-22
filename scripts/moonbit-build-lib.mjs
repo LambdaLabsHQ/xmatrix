@@ -4,11 +4,48 @@
  * (`packages/<pkg>/mbt` -> `packages/<pkg>/src/generated`, `apps/<app>/mbt` -> `apps/<app>/src/generated`).
  */
 import { execFileSync } from "node:child_process";
+import { randomBytes } from "node:crypto";
 import fs from "node:fs";
 import path from "node:path";
 
 export function normalizeLf(raw) {
   return raw.replace(/\r\n/gu, "\n");
+}
+
+export function readOptionalUtf8(filePath) {
+  try {
+    return fs.readFileSync(filePath, "utf8");
+  } catch (error) {
+    if (error && typeof error === "object" && error.code === "ENOENT") {
+      return null;
+    }
+    throw error;
+  }
+}
+
+export function writeFileAtomically(filePath, content) {
+  const dir = path.dirname(filePath);
+  const base = path.basename(filePath);
+  fs.mkdirSync(dir, { recursive: true });
+  const tempPath = path.join(dir, `.${base}.${process.pid}.${randomBytes(6).toString("hex")}.tmp`);
+  try {
+    fs.writeFileSync(tempPath, content, { encoding: "utf8", flag: "wx" });
+    fs.renameSync(tempPath, filePath);
+  } catch (error) {
+    fs.rmSync(tempPath, { force: true });
+    throw error;
+  }
+}
+
+function readOptionalDirEntries(dirPath) {
+  try {
+    return fs.readdirSync(dirPath);
+  } catch (error) {
+    if (error && typeof error === "object" && error.code === "ENOENT") {
+      return [];
+    }
+    throw error;
+  }
 }
 
 /**
@@ -419,20 +456,17 @@ function collectForeignLibraryPackages(mbtDir) {
     const entries = fs.readdirSync(currentDir, { withFileTypes: true }).sort((a, b) =>
       a.name.localeCompare(b.name),
     );
-    const pkgFile = path.join(currentDir, "moon.pkg");
-    if (fs.existsSync(pkgFile)) {
-      const content = fs.readFileSync(pkgFile, "utf8");
-      if (/pkgtype\s*\(\s*kind\s*:\s*"foreign_library"\s*\)/u.test(content)) {
-        const modText = fs.readFileSync(path.join(mbtDir, "moon.mod"), "utf8");
-        const modNameMatch = modText.match(/^\s*name\s*=\s*"([^"]+)"/mu);
-        const modBase = modNameMatch ? path.posix.basename(modNameMatch[1]) : "core";
-        const leafName = relSubPath ? path.posix.basename(relSubPath) : modBase;
-        results.push({
-          pkgDir: currentDir,
-          relSubPath,
-          leafName,
-        });
-      }
+    const pkgContent = readOptionalUtf8(path.join(currentDir, "moon.pkg"));
+    if (pkgContent !== null && /pkgtype\s*\(\s*kind\s*:\s*"foreign_library"\s*\)/u.test(pkgContent)) {
+      const modText = fs.readFileSync(path.join(mbtDir, "moon.mod"), "utf8");
+      const modNameMatch = modText.match(/^\s*name\s*=\s*"([^"]+)"/mu);
+      const modBase = modNameMatch ? path.posix.basename(modNameMatch[1]) : "core";
+      const leafName = relSubPath ? path.posix.basename(relSubPath) : modBase;
+      results.push({
+        pkgDir: currentDir,
+        relSubPath,
+        leafName,
+      });
     }
     for (const ent of entries) {
       if (!ent.isDirectory()) continue;
@@ -488,20 +522,19 @@ export function verifyOrBuildCoLocatedMoonBitPackage(
   if (!writeMode) {
     for (const fp of foreignPkgs) {
       const mbtiPath = path.join(fp.pkgDir, "pkg.generated.mbti");
-      preInfoMbti.set(
-        mbtiPath,
-        fs.existsSync(mbtiPath) ? normalizeLf(fs.readFileSync(mbtiPath, "utf8")) : null,
-      );
+      const rawBefore = readOptionalUtf8(mbtiPath);
+      preInfoMbti.set(mbtiPath, rawBefore === null ? null : normalizeLf(rawBefore));
     }
   }
   run(["info"]);
   const drifted = [];
   if (!writeMode) {
     for (const [mbtiPath, before] of preInfoMbti.entries()) {
-      const after = fs.existsSync(mbtiPath) ? normalizeLf(fs.readFileSync(mbtiPath, "utf8")) : null;
+      const rawAfter = readOptionalUtf8(mbtiPath);
+      const after = rawAfter === null ? null : normalizeLf(rawAfter);
       if (before !== after) {
         if (before === null) fs.rmSync(mbtiPath, { force: true });
-        else fs.writeFileSync(mbtiPath, before, "utf8");
+        else writeFileAtomically(mbtiPath, before);
         drifted.push(path.relative(repoRoot, mbtiPath).replace(/\\/gu, "/"));
       }
     }
@@ -525,8 +558,11 @@ export function verifyOrBuildCoLocatedMoonBitPackage(
     const dstDtsRel = `${outSubPrefix}.d.ts`;
     const dstMapRel = `${outSubPrefix}.js.map`;
 
-    if (!expectedFiles.has("moonbit.d.ts") && fs.existsSync(srcMoonbitDts)) {
-      expectedFiles.set("moonbit.d.ts", normalizeLf(fs.readFileSync(srcMoonbitDts, "utf8")));
+    if (!expectedFiles.has("moonbit.d.ts")) {
+      const moonbitDts = readOptionalUtf8(srcMoonbitDts);
+      if (moonbitDts !== null) {
+        expectedFiles.set("moonbit.d.ts", normalizeLf(moonbitDts));
+      }
     }
 
     let jsContent = normalizeLf(fs.readFileSync(srcJs, "utf8"));
@@ -537,7 +573,7 @@ export function verifyOrBuildCoLocatedMoonBitPackage(
     expectedFiles.set(dstJsRel, `${banner}${jsContent}`);
 
     const mbtiPath = path.join(fp.pkgDir, "pkg.generated.mbti");
-    const mbtiText = fs.existsSync(mbtiPath) ? fs.readFileSync(mbtiPath, "utf8") : "";
+    const mbtiText = readOptionalUtf8(mbtiPath) ?? "";
     const exportMappings = parseMoonBitExportMappings(fp.pkgDir);
     const richDts = synthesizeRichMoonBitDts({
       rawDts: fs.readFileSync(srcDts, "utf8"),
@@ -547,9 +583,10 @@ export function verifyOrBuildCoLocatedMoonBitPackage(
     });
     expectedFiles.set(dstDtsRel, `${banner}${richDts}`);
 
-    if (fs.existsSync(srcMap)) {
+    const rawMap = readOptionalUtf8(srcMap);
+    if (rawMap !== null) {
       const dstJsAbs = path.join(generatedDir, dstJsRel);
-      const normMap = normalizeGeneratedSourceMap(fs.readFileSync(srcMap, "utf8"), {
+      const normMap = normalizeGeneratedSourceMap(rawMap, {
         repoRoot,
         buildPkgDir: fp.pkgDir,
         dstJsPath: dstJsAbs,
@@ -563,30 +600,26 @@ export function verifyOrBuildCoLocatedMoonBitPackage(
     fs.mkdirSync(generatedDir, { recursive: true });
     for (const [relName, content] of expectedFiles.entries()) {
       const dstAbs = path.join(generatedDir, relName);
-      fs.mkdirSync(path.dirname(dstAbs), { recursive: true });
-      fs.writeFileSync(dstAbs, content, "utf8");
+      writeFileAtomically(dstAbs, content);
     }
     // Remove stale files in `src/generated/` no longer produced by any subpackage.
-    if (fs.existsSync(generatedDir)) {
-      for (const existing of fs.readdirSync(generatedDir)) {
-        if (!expectedFiles.has(existing)) {
-          fs.rmSync(path.join(generatedDir, existing), { recursive: true, force: true });
-        }
+    for (const existing of readOptionalDirEntries(generatedDir)) {
+      if (!expectedFiles.has(existing)) {
+        fs.rmSync(path.join(generatedDir, existing), { recursive: true, force: true });
       }
     }
   } else {
     for (const [relName, expected] of expectedFiles.entries()) {
       const dstAbs = path.join(generatedDir, relName);
-      const actual = fs.existsSync(dstAbs) ? normalizeLf(fs.readFileSync(dstAbs, "utf8")) : null;
+      const rawActual = readOptionalUtf8(dstAbs);
+      const actual = rawActual === null ? null : normalizeLf(rawActual);
       if (actual !== expected) {
         drifted.push(path.relative(repoRoot, dstAbs).replace(/\\/gu, "/"));
       }
     }
-    if (fs.existsSync(generatedDir)) {
-      for (const existing of fs.readdirSync(generatedDir)) {
-        if (!expectedFiles.has(existing)) {
-          drifted.push(path.relative(repoRoot, path.join(generatedDir, existing)).replace(/\\/gu, "/"));
-        }
+    for (const existing of readOptionalDirEntries(generatedDir)) {
+      if (!expectedFiles.has(existing)) {
+        drifted.push(path.relative(repoRoot, path.join(generatedDir, existing)).replace(/\\/gu, "/"));
       }
     }
   }
