@@ -1,5 +1,8 @@
 import assert from "node:assert/strict";
 import { test } from "node:test";
+import { DatabaseContractError } from "@xmatrix/db";
+import { AgentLaunchHandoverUnavailable } from "../src/agent-launch-coordinator-wake.ts";
+import { runMachineReconnectWakes } from "../src/runtime-transport/postgres-machine-daemon-port.ts";
 import { authorityPort, recordingCommands } from "./support/machine-daemon-port.mjs";
 import { capturingConsole } from "./support/capturing-console.mjs";
 
@@ -358,4 +361,38 @@ test("activation recovery, connect hostname/wakes, snapshots, official bootstrap
   assert.equal(directCalls.length, 0);
   const directReply = await directPort.execute(session, { type: "machine_spawn_result", requestId: "spawn-direct-1", runId: "run-1", executionKey: "exec-1", ok: true });
   assert.deepEqual([directReply.type, directCalls[0].input.action, directCalls[0].input.relayLease], ["machine_command_completion_acked", "complete", LEASE]);
+});
+
+test("machine reconnect wake isolates tasks, warns on transient failures, and reports contract bugs", async () => {
+  const runCase = async (failures) => {
+    const ran = [];
+    let flushed = 0;
+    const logs = await capturingConsole(() => runMachineReconnectWakes(
+      ["wake_channels", "wake_instances", "verify_quota"].map((name) => [
+        name,
+        async () => { ran.push(name); if (failures[name]) throw failures[name]; },
+      ]),
+      async () => { flushed += 1; },
+    ));
+    return { ran, flushed, logs };
+  };
+
+  const transient = await runCase({
+    wake_channels: new AgentLaunchHandoverUnavailable(503),
+    wake_instances: Object.assign(new Error("connection failure"), { code: "08006" }),
+  });
+  assert.deepEqual(transient.ran, ["wake_channels", "wake_instances", "verify_quota"]);
+  assert.equal(transient.flushed, 0);
+  assert.equal(transient.logs.warn.length, 2);
+  assert.equal(transient.logs.warn[0][0], "Machine reconnect could not wake its Channels");
+  assert.deepEqual([transient.logs.warn[0][1].task, transient.logs.warn[1][1].task], ["wake_channels", "wake_instances"]);
+
+  const contract = await runCase({
+    wake_channels: new DatabaseContractError("a single read must be a lock-free SELECT"),
+  });
+  assert.deepEqual(contract.ran, ["wake_channels", "wake_instances", "verify_quota"]);
+  assert.equal(contract.flushed, 1);
+  assert.equal(contract.logs.warn.length, 1);
+  assert.equal(contract.logs.warn[0][0], "xMatrix server operation failed");
+  assert.deepEqual([contract.logs.warn[0][1].event, contract.logs.warn[0][1].task], ["machine.reconnect.wake", "wake_channels"]);
 });
