@@ -1341,3 +1341,45 @@ test "github PR event payload extraction and review summaries" {
   assert_eq(@domain_policies.summarize_review_text("## **Handle** empty.\nmore", "fallback"), "Handle empty.")
   assert_eq(@domain_policies.summarize_review_text("   \n", "fallback"), "fallback")
 }
+
+///|
+test "github PR event message formatting" {
+  let payload = "{\"action\":\"closed\",\"pull_request\":{\"number\":7,\"title\":\"Fix it\",\"merged\":true,\"user\":{\"login\":\"opener\"},\"html_url\":\"https://github.com/acme/app/pull/7\"},\"sender\":{\"login\":\"xmatrix-connector[bot]\"}}"
+  let raw = @domain_policies.github_pull_request_event_message_json(
+    "pull_request", payload, "acme", "app", "https://github.com/acme/app", 7, "null",
+  )
+  assert_eq(
+    raw,
+    "{\"body\":\"Merged [acme/app#7](https://github.com/acme/app/pull/7): Fix it\",\"fact\":{\"repository\":\"acme/app\",\"number\":7,\"url\":\"https://github.com/acme/app/pull/7\",\"event\":\"merged\",\"title\":\"Fix it\"}}",
+  )
+  assert_eq(
+    @domain_policies.github_pull_request_event_message_json(
+      "pull_request", payload, "acme", "app", "https://github.com/acme/app", 7, "null",
+    ),
+    raw,
+  )
+  assert_eq(
+    @domain_policies.github_pull_request_event_message_json(
+      "issue_comment",
+      "{\"action\":\"created\",\"issue\":{\"user\":{\"login\":\"opener\"}},\"comment\":{\"body\":\"Why?\",\"user\":{\"login\":\"yiming\"}},\"sender\":{\"login\":\"yiming\"}}",
+      "acme", "app", "https://github.com/acme/app", 7, "null",
+    ).contains("\"event\":\"commented\""),
+    true,
+  )
+  assert_eq(
+    @domain_policies.github_pull_request_event_message_json(
+      "check_suite",
+      "{\"action\":\"completed\",\"check_suite\":{\"head_sha\":\"abcdef1234567\"}}",
+      "acme", "app", "https://github.com/acme/app", 7,
+      "{\"state\":\"passed\",\"failed\":[]}",
+    ),
+    "{\"body\":\"CI passed on [acme/app#7](https://github.com/acme/app/pull/7) at abcdef1.\",\"fact\":{\"repository\":\"acme/app\",\"number\":7,\"url\":\"https://github.com/acme/app/pull/7\",\"event\":\"ci_passed\",\"sha\":\"abcdef1\"}}",
+  )
+  assert_eq(
+    @domain_policies.github_pull_request_event_message_json(
+      "pull_request", payload, "acme", "app", "https://github.com/acme/app", 7,
+      "null",
+    ).length() > 0,
+    true,
+  )
+}

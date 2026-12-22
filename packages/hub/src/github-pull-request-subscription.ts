@@ -7,6 +7,7 @@ import { databaseFailureEvidence, databaseFailureExtras } from "@xmatrix/db";
 import {
   githubPullRequestClosed as mbtGithubPullRequestClosed,
   githubPullRequestEventByAuthor as mbtGithubPullRequestEventByAuthor,
+  githubPullRequestEventMessageJson,
   githubPullRequestRunningCiSha as mbtGithubPullRequestRunningCiSha,
   githubPullRequestRunningCiStartedAt as mbtGithubPullRequestRunningCiStartedAt,
   githubSettledCheckSuiteSha as mbtGithubSettledCheckSuiteSha,
@@ -239,61 +240,16 @@ export function githubPullRequestEventMessage(input: {
   number: number;
   verdict?: GitHubCommitCheckVerdict;
 }): { body: string; fact: GitHubPullRequestFact } | undefined {
-  const { event, payload, repository, number } = input;
-  const subject = record(event.startsWith("pull_request") ? payload.pull_request : payload.issue);
-  const author = login(subject.user);
-  const sender = login(payload.sender);
-  const title = text(subject.title);
-  const ref = `${repository.owner}/${repository.repo}#${number}`;
-  const url = text(subject.html_url) || `${repository.url}/pull/${number}`;
-  const link = `[${ref}](${url})`;
-  const actor = text(record(payload.sender).login) || "GitHub";
-  const own = author !== "" && sender === author;
-  const pullRequest = { repository: `${repository.owner}/${repository.repo}`, number, url };
-  if (event === "pull_request") {
-    if (payload.action !== "closed" || own) return undefined;
-    const verb = subject.merged === true ? "merged" : "closed";
-    const bot = actor.endsWith("[bot]");
-    const headline = bot
-      ? `${verb === "merged" ? "Merged" : "Closed"} ${link}`
-      : `${actor} ${verb} pull request ${link}`;
-    return { body: title ? `${headline}: ${title}` : headline,
-      fact: { ...pullRequest, event: verb, title, ...(bot ? {} : { actor }) } };
-  }
-  if (event === "pull_request_review") {
-    const review = record(payload.review);
-    if (payload.action !== "submitted" || login(review.user) === author) return undefined;
-    const state = text(review.state).toLowerCase().replace(/_/gu, " ") || "reviewed";
-    const verdict = state === "commented" ? "reviewed" : state;
-    const body = text(review.body);
-    return { body: [`${actor} ${verdict} ${link}`, body || undefined].filter(Boolean).join("\n\n"),
-      fact: { ...pullRequest, event: "reviewed", actor, verdict, words: body } };
-  }
-  if (event === "pull_request_review_comment" || event === "issue_comment") {
-    const comment = record(payload.comment);
-    if (payload.action !== "created" || login(comment.user) === author) return undefined;
-    const path = text(comment.path);
-    const at = text(comment.html_url);
-    return { body: [`${actor} commented on ${link}${path ? ` (${path})` : ""}${at ? ` ([comment](${at}))` : ""}`,
-      text(comment.body) || undefined].filter(Boolean).join("\n\n"),
-    fact: { ...pullRequest, event: "commented", actor, words: text(comment.body),
-      ...(path ? { path } : {}), ...(at ? { commentUrl: at } : {}) } };
-  }
-  if (event === "check_suite") {
-    const verdict = input.verdict;
-    if (!verdict || verdict.state === "pending") return undefined;
-    const sha = text(record(payload.check_suite).head_sha).slice(0, 7);
-    if (verdict.state === "passed") {
-      return { body: `CI passed on ${link} at ${sha}.`, fact: { ...pullRequest, event: "ci_passed", sha } };
-    }
-    const shown = verdict.failed.slice(0, 10);
-    const failed = shown.map((check) => check.url ? `[${check.name}](${check.url})` : check.name);
-    const hidden = verdict.failed.length - shown.length;
-    const more = hidden > 0 ? `, and ${hidden} more` : "";
-    return { body: `CI failed on ${link} at ${sha}: ${failed.join(", ")}${more}.`,
-      fact: { ...pullRequest, event: "ci_failed", sha, failed: shown, more: hidden } };
-  }
-  return undefined;
+  const raw = githubPullRequestEventMessageJson(
+    input.event,
+    JSON.stringify(input.payload),
+    input.repository.owner,
+    input.repository.repo,
+    input.repository.url,
+    input.number,
+    JSON.stringify(input.verdict ?? null),
+  );
+  return raw === "null" ? undefined : JSON.parse(raw) as { body: string; fact: GitHubPullRequestFact };
 }
 
 export interface PullRequestSubscriptionDependencies {
