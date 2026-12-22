@@ -514,8 +514,10 @@ export class ChannelBlockYjsSession {
       else throw new Error("missing_document");
     } catch (error: unknown) {
       if (!this.hasSyncedOnce) {
-        const st = (error as { status?: unknown })?.status;
-        this.triggerFallback(cbyFallbackReason(typeof st === "number", typeof st === "number" ? st : 0, error instanceof Error ? error.message : ""));
+        const err = error as { status?: unknown; message?: unknown } | null;
+        const st = err?.status;
+        const reason = typeof err?.message === "string" ? err.message : "";
+        this.triggerFallback(cbyFallbackReason(typeof st === "number", typeof st === "number" ? st : 0, reason));
       }
       throw error;
     }
