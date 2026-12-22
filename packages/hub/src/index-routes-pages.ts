@@ -1218,8 +1218,6 @@ export function registerPageRoutes(app: Hono<{ Bindings: Env }>): void {
       ...(typeof body.agentSuggestOnly === "boolean" ? { agentSuggestOnly: body.agentSuggestOnly } : {}),
       ...(Array.isArray(body.access) ? { access: body.access as Array<{ userId: string; access: "read" | "edit" }> } : {}),
     });
-    const spaceId = c.req.param("spaceId");
-    const pageId = c.req.param("pageId");
     if (typeof body.agentSuggestOnly === "boolean") {
       await refreshSession(c.env, spaceId, pageId, authUser, { agentSuggestOnly: body.agentSuggestOnly });
     }
@@ -1593,10 +1591,10 @@ export function registerPageRoutes(app: Hono<{ Bindings: Env }>): void {
       const resolvedActor = await messageMutationActor(c.env, authUser, targetChannelId);
       if (resolvedActor instanceof Response) throw await pageErrorFromResponse(resolvedActor);
       await requireCrystallizeAudienceContainment(c.env, {
-        spaceId,
-        pageId,
+        spaceId: target.spaceId,
+        pageId: target.pageId,
         channelId: targetChannelId,
-        pagePrincipal: principal,
+        pagePrincipal: target.principal,
         channelPrincipal: resolvedActor.principal,
       });
       channelActor = resolvedActor;
@@ -1715,7 +1713,7 @@ export function registerPageRoutes(app: Hono<{ Bindings: Env }>): void {
     const channelActor = await messageMutationActor(c.env, authUser, link.conversationId);
     if (channelActor instanceof Response) throw await pageErrorFromResponse(channelActor);
     await requireCrystallizeAudienceContainment(c.env, {
-      spaceId,
+      spaceId: c.req.param("spaceId"),
       pageId: link.pageId,
       channelId: link.conversationId,
       pagePrincipal: who,
