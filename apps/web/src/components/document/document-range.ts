@@ -4,7 +4,6 @@ import {
   type ChannelDocumentCommentCreateRequest,
   type CrossSourceCommentSpan,
   type DirectedDocumentRange,
-  type DocumentEndpoint,
   type DocumentTransactionRequest,
   type DocumentTransactionSpan,
 } from "@xmatrix/protocol";
@@ -98,27 +97,11 @@ function windowMatches(view: ChannelDocumentView) {
     && windowToken.contentRevision === view.contentRevision;
 }
 
-/** Check both ends again after the author has finished writing a comment. */
-export function pinDocumentRange(view: ChannelDocumentView, range: DirectedDocumentRange): DirectedDocumentRange | null {
-  if (!windowMatches(view) || !range.quote) return null;
-  const position = ({ blockId, charOffset }: DocumentEndpoint) => {
-    const block = view.blocks?.find(item => item.blockId === blockId);
-    if (!block || charOffset === undefined || !Number.isSafeInteger(charOffset)
-      || charOffset < 0 || charOffset > block.end - block.start) return null;
-    return block.start + charOffset;
-  };
-  const anchor = position(range.anchor);
-  const focus = position(range.focus);
-  if (anchor === null || focus === null || view.text.slice(Math.min(anchor, focus), Math.max(anchor, focus)) !== range.quote) return null;
-  return { ...range, windowToken: view.windowToken };
-}
-
-/** Match each complete selected source against the same server read. Never
- * search by quote or re-interpret a stale offset in a different window. */
+/** Match each complete selected source against the same server read for a text edit.
+ * Never search by quote or re-interpret a stale offset in a different window. */
 function matchSpans(
   view: ChannelDocumentView,
   selection: DocumentSelection,
-  editing: boolean,
 ): DocumentTransactionSpan[] | null {
   const { blocks, windowToken, channelId, text } = view;
   if (!blocks || !windowToken || !windowMatches(view)) return null;
@@ -143,7 +126,7 @@ function matchSpans(
       // reference was removed or replaced in the containing document.
       const placement = block.transclusions?.filter(ref =>
         ref.pageId === part.pageId && ref.sectionSlug === part.section)[part.occurrence ?? 0];
-      if (!placement || (editing && part.readOnly) || !Number.isSafeInteger(part.sourceStart) || part.sourceStart < 0) return null;
+      if (!placement || part.readOnly || !Number.isSafeInteger(part.sourceStart) || part.sourceStart < 0) return null;
       if (expectedText) spans.push({
         source: { kind: "page", spaceId: part.spaceId, pageId: part.pageId },
         expectedRevision: part.revision, placementId: part.placementId,
@@ -155,8 +138,8 @@ function matchSpans(
     }
     const files = block.attachments;
     const removed = part.removeAttachmentIds ?? [];
-    if (editing && (!block.editable || (block.hasAttachments && !files?.length)
-      || removed.some(id => !files?.some(file => file.id === id)))) return null;
+    if (!block.editable || (block.hasAttachments && !files?.length)
+      || removed.some(id => !files?.some(file => file.id === id))) return null;
     if (block.transclusions?.some(ref => ref.tokenStart < part.to && ref.tokenEnd > part.from)) return null;
     const from = block.start + part.from;
     const to = block.start + part.to;
@@ -189,7 +172,7 @@ function matchSpans(
 export function documentRequest(
   view: ChannelDocumentView, selection: DocumentSelection, insertText: string, opId: string,
 ): DocumentTransactionRequest | null {
-  const spans = matchSpans(view, selection, true);
+  const spans = matchSpans(view, selection);
   return spans ? { opId, spans, insertText } : null;
 }
 
@@ -207,17 +190,6 @@ export function commentAnchor(selection: DocumentSelection): DirectedDocumentRan
 export function pinSourceComment(
   view: ChannelDocumentView, selection: DocumentSelection, body: string,
 ): ChannelDocumentCommentCreateRequest | null {
-  const spans = matchSpans(view, selection, false);
-  if (spans?.some(span => span.source.kind === "page")) {
-    const sourceSpans = spans.filter(span => span.expectedText).map(span => ({
-      source: span.source, expectedRevision: span.expectedRevision, quote: span.expectedText,
-      startCharOffset: span.startCharOffset ?? span.from, endCharOffset: span.endCharOffset ?? span.to,
-      ...(span.placement
-        ? { placement: { blockId: span.placement.blockId, tokenStart: span.placement.tokenStart } }
-        : { startBlockId: span.startBlockId, endBlockId: span.endBlockId }),
-    }));
-    return { body, windowToken: view.windowToken, sourceSpans };
-  }
   if (!selection.fragments.some(part => part.kind === "page")) return null;
   const sourceSpans = selection.fragments.flatMap<CrossSourceCommentSpan>((part) => {
     const quote = part.body.slice(part.from, part.to);
@@ -242,7 +214,5 @@ export function pinSourceComment(
       endBlockId: part.blockId, endCharOffset: part.to,
     }];
   });
-  return sourceSpans.some(span => span.source.kind === "page")
-    ? { body, ...(view.windowToken ? { windowToken: view.windowToken } : {}), sourceSpans }
-    : null;
+  return sourceSpans.some(span => span.source.kind === "page") ? { body, sourceSpans } : null;
 }

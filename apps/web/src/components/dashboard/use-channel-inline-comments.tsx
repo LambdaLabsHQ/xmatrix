@@ -8,7 +8,7 @@ import {
 } from "@xmatrix/protocol";
 import { appAddressOrigin } from "@/lib/app-address";
 import { xmatrixApiRequest, xmatrixRawResponse } from "@/lib/query/api-client";
-import { pinDocumentRange, pinSourceComment } from "../document/document-range";
+import { pinSourceComment } from "../document/document-range";
 import { readDocumentWindow } from "../document/use-document-transactions";
 import { UserFacingProblem } from "@/lib/user-facing-error";
 import { absoluteChannelDocumentUrl, effectiveChannelShareState } from "./channel-links";
@@ -125,7 +125,7 @@ export function useChannelInlineComments(options: {
         endBlockId: draft.blockId, endCharOffset: 0,
         quote: effectiveQuote, body,
       };
-    } else if (!sources && anchor.blockId === focus.blockId && anchor.blockId === draft.blockId) {
+    } else if (!sources) {
       request = {
         startBlockId: anchor.blockId, startCharOffset: anchor.charOffset ?? 0,
         endBlockId: focus.blockId, endCharOffset: focus.charOffset ?? 0,
@@ -133,16 +133,7 @@ export function useChannelInlineComments(options: {
       };
     } else {
       const view = await readDocumentWindow(channel.id, token, anchor.blockId, focus.blockId);
-      const pinned = sources ? null : pinDocumentRange(view, range);
-      request = sources
-        ? pinSourceComment(view, sources, body)
-        : pinned
-          ? { range: pinned, quote: effectiveQuote, body }
-          : {
-              startBlockId: anchor.blockId, startCharOffset: anchor.charOffset ?? 0,
-              endBlockId: focus.blockId, endCharOffset: focus.charOffset ?? 0,
-              quote: effectiveQuote, body,
-            };
+      request = pinSourceComment(view, sources, body);
     }
     if (!request) throw new UserFacingProblem("当前频道暂不支持发送评论。");
     const result = await xmatrixApiRequest<{ deliveryFailed?: boolean; comment: ChannelDocumentCommentView }>({

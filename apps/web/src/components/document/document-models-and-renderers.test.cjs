@@ -28,7 +28,7 @@ const {
   readWholeFlowForCopy,
   serializeFlowBlocksForCopy,
 } = require("./document-flow-continuity.ts");
-const { directedRange, documentRequest, pinDocumentRange, pinSourceComment, selectedText } = require("./document-range.ts");
+const { directedRange, documentRequest, pinSourceComment, selectedText } = require("./document-range.ts");
 const {
   computeMediaDragSelectionSpan,
   isFlowMediaDragClickSuppressed,
@@ -243,10 +243,6 @@ test("document-flow-continuity and document-range: continuity, copy, UTF-16 rang
     assert.equal(documentRequest({ ...fx.view, windowToken: { ...fx.view.windowToken, ...mismatch } }, { fragments: fx.fragments }, "!", "op"), null);
   }
   assert.equal(documentRequest({ ...fx.view, contentRevision: 3 }, { fragments: fx.fragments }, "!", "op"), null);
-  const pinFx = makeFixture(["ab", "cd", "ab", "cd"]);
-  const range = directedRange({ fragments: pinFx.fragments.slice(2), backwards: true });
-  assert.deepEqual(pinDocumentRange(pinFx.view, range), { ...range, windowToken: pinFx.view.windowToken });
-  assert.equal(pinDocumentRange({ ...pinFx.view, text: `${pinFx.view.text.slice(0, -1)}x` }, range), null);
 
   const hostBody = "Hello page:page page:page";
   const hostFx = makeFixture([hostBody]);

@@ -242,7 +242,7 @@ export async function createFlowDocumentComment(env: Env, input: {
     const files = await prepareAttachments(env, spaceId, channelId, actor, input.uploads);
     const chunk = window.chunks.find(item => item.chunkId === anchorBlockId);
     const { stored, publish, reused } = await db.transaction({ requestId, operation: "document.comment.create", placement }, async tx => {
-      await new PostgresMessageRepository(db).lockDocumentRevisionInTx(tx, spaceId, channelId, window.view.contentRevision ?? 0);
+      await new PostgresMessageRepository(db).lockDocumentRevisionInTx(tx, spaceId, channelId);
       await requireDocumentMutationInTx(tx, spaceId, channelId, actor.principal);
       const command = await commentCommand(tx, spaceId, channelId, actor, input.command);
       if (command?.stored) return { stored: command.stored, reused: true as const, publish: undefined };
@@ -250,12 +250,21 @@ export async function createFlowDocumentComment(env: Env, input: {
       const isDetached = input.payload.passage?.kind === "detached"
         || (!input.payload.endChunkId && input.payload.charStart === input.payload.charEnd);
       const document = chunk && !input.payload.endChunkId && !isDetached ? await flowDocumentInTx(tx, key, chunk.body) : undefined;
-      const passage = isDetached
+      const sliceMatchesLive = Boolean(
+        document
+        && input.payload.charStart >= 0
+        && input.payload.charEnd > input.payload.charStart
+        && input.payload.charEnd <= document.markdown.length
+        && document.markdown.slice(input.payload.charStart, input.payload.charEnd) === input.payload.quote,
+      );
+      const passage = isDetached || (document && !sliceMatchesLive)
         ? { kind: "detached" as const }
         : document?.pin({ start: input.payload.charStart, end: input.payload.charEnd });
-      if (document) await saveFlowDocumentInTx(tx, key, document);
+      if (document && sliceMatchesLive) await saveFlowDocumentInTx(tx, key, document);
       const payload = {
-        ...input.payload, ...commentInstance(actor), ...(passage ? { passage } : {}),
+        ...input.payload,
+        ...(passage?.kind === "detached" && !input.payload.endChunkId ? { charStart: 0, charEnd: 0 } : {}),
+        ...commentInstance(actor), ...(passage ? { passage } : {}),
         ...(files.attachments.length ? { attachments: files.attachments } : {}),
       };
       const publish = await files.bind(tx, payload);
@@ -428,7 +437,7 @@ export async function createCrossSourceDocumentComment(
     const { stored, publish } = await db.transaction(
       { requestId, operation: "document.comment.create", placement },
       async (tx) => {
-        await new PostgresMessageRepository(db).lockDocumentRevisionInTx(tx, spaceId, channelId, window.view.contentRevision ?? 0);
+        await new PostgresMessageRepository(db).lockDocumentRevisionInTx(tx, spaceId, channelId);
         await requireDocumentMutationInTx(tx, spaceId, channelId, actor.principal);
         // Pin under the same revision locks as the insert. A preflight read
         // could otherwise race an edit or a restriction change on the Page.
@@ -464,7 +473,9 @@ export async function createCrossSourceDocumentComment(
               await saveFlowDocumentInTx(tx, key, document);
               blocks.set(blockId, document);
             }
-            sourceSpans.push({ ...clean, passage: document.pin({ start, end }) });
+            const liveOk = start >= 0 && end > start && end <= document.markdown.length
+              && document.markdown.slice(start, end) === span.quote;
+            sourceSpans.push({ ...clean, passage: liveOk ? document.pin({ start, end }) : { kind: "detached" } });
           } else sourceSpans.push(clean);
         }
         const publish = await files.bind(tx, payload);
@@ -610,16 +621,6 @@ export async function updateCrossSourceDocumentComment(
     }
 
     const files = await prepareAttachments(env, spaceId, channelId, actor, update.action === "reply" ? update.attachments : undefined);
-    const priorPayload = input.note ? applyDocumentCommentUpdatePayload(existing.payload,
-      { action: "reply", body: input.note }, authorLabel, actor, now) : existing.payload;
-    const nextPayload = applyDocumentCommentUpdatePayload(
-      priorPayload,
-      update,
-      authorLabel,
-      actor,
-      now,
-      files.attachments,
-    );
 
     const { updated, publish, reused, replyId } = await db.transaction(
       { requestId, operation: "document.comment.update", placement },
@@ -638,12 +639,19 @@ export async function updateCrossSourceDocumentComment(
         )) {
           throw new DocumentTransactionHttpError("comment_not_found", 404, "Document comment not found");
         }
-        if (locked.version !== existing.version) {
-          throw new DocumentTransactionHttpError("annotation_version_conflict", 409, "Discussion changed");
-        }
         if (update.action === "crystallize" && locked.status !== "open") {
           throw new DocumentTransactionHttpError("annotation_version_conflict", 409, "Discussion is no longer open");
         }
+        const priorPayload = input.note ? applyDocumentCommentUpdatePayload(locked.payload,
+          { action: "reply", body: input.note }, authorLabel, actor, now) : locked.payload;
+        const nextPayload = applyDocumentCommentUpdatePayload(
+          priorPayload,
+          update,
+          authorLabel,
+          actor,
+          now,
+          files.attachments,
+        );
         const publish = await files.bind(tx, nextPayload);
         const updated = await upsertDocumentCommentInTx(tx, {
           native: true,

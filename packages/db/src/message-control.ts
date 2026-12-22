@@ -148,11 +148,12 @@ export type {
 } from "./message-control-shared.js";
 
 export class PostgresMessageRepository extends PostgresMessageMutationRepository {
-  /** Pin the host even when the selected text belongs entirely to embedded Pages. */
+  /** Pin the host even when the selected text belongs entirely to embedded Pages.
+   * Pass `expectedRevision` only for text-mutating transactions that must fence writes. */
   async lockDocumentRevisionInTx(
-    transaction: DatabaseTransaction, spaceId: string, channelId: string, expectedRevision: number,
+    transaction: DatabaseTransaction, spaceId: string, channelId: string, expectedRevision?: number,
   ): Promise<void> {
-    if (!Number.isSafeInteger(expectedRevision) || expectedRevision < 0) {
+    if (expectedRevision !== undefined && (!Number.isSafeInteger(expectedRevision) || expectedRevision < 0)) {
       throw msgErr("invalid_command", 400, "expectedContentRevision is invalid");
     }
     const revRows = await transaction.query<QueryResultRow & { content_revision: string | number }>({
@@ -167,6 +168,7 @@ export class PostgresMessageRepository extends PostgresMessageMutationRepository
       values: [spaceId, channelId],
       maxRows: 1,
     });
+    if (expectedRevision === undefined) return;
     const currentRevision = Number(revRows[0]?.content_revision ?? 0);
     if (currentRevision !== expectedRevision) {
       throw msgErr(
