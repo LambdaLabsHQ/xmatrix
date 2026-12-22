@@ -164,7 +164,7 @@ export const MAX_RECENT_APP_EXECUTIONS = 500;
 
 /** A Space's most recent connector calls, newest first: one bounded page, never the whole history. */
 export async function recentAppExecutions(env: PostgresAuthorityBindingEnv, input: {
-  spaceId: string; actorUserId: string; limit: number;
+  spaceId: string; actorUserId: string; limit: number; providerIds?: readonly string[];
 }): Promise<Record<string, unknown>[]> {
   return (await appRepository(env).listExecutions({ requestId: crypto.randomUUID(), ...input, cursor: null })).executions;
 }

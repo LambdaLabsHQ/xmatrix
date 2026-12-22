@@ -49,7 +49,7 @@ export async function ensureAndWakeNornBranches(
     const [hostPage, restricted] = await Promise.all([
       pages.read({ requestId: crypto.randomUUID(), spaceId: input.spaceId, pageId: input.pageId, principal })
         .then((res) => res.page, () => null),
-      effectivelyRestricted(env, input.spaceId, input.pageId, input.authorityUserId).catch(() => false),
+      effectivelyRestricted(env, input.spaceId, input.pageId, input.authorityUserId).catch(() => true),
     ]);
     const pageTitle = hostPage?.title ?? input.pageName;
     const seen = new Set<string>();

@@ -7,7 +7,7 @@ import {
 
 import type { AuthorityDatabase, DatabaseQuery, DatabaseTransaction } from "./contracts.js";
 import { requireRunRegistrationAccess } from "./agent-registration-run.js";
-import { requireChannelCapability } from "./channel-capability-policy.js";
+import { channelCapabilityPredicate, requireChannelCapability } from "./channel-capability-policy.js";
 import { activeSpaceFence, inActiveSpace, readInActiveSpace } from "./active-space.js";
 import { PostgresChannelSpaceDirectory } from "./placement.js";
 import { PostgresPublicShareRouteDirectory } from "./public-share-routes.js";
@@ -19,7 +19,19 @@ const MAX_CATALOG_RESPONSE_BYTES = 2 * 1024 * 1024;
 const MAX_SECRET_READ_BYTES = 8 * 1024 * 1024;
 const MAX_VALUE_BYTES = 64 * 1024;
 const SECRET_REF = /^[A-Za-z0-9][A-Za-z0-9._:/-]{0,159}$/u;
-const RUN_READABLE_SQL = "(s.access='auto' OR a.run_id IS NOT NULL)";
+/**
+ * A Run's explicit approval remains in force only while its approver still holds
+ * authority (Space owner/admin, or the Run's member-creator for the initial
+ * self-created value version 1) and the secret has not been rotated since approval.
+ * (Secret value rotation bumps `updated_at` and `value_version` via `space_secret_update_v1`.)
+ */
+const RUN_APPROVAL_ACTIVE_SQL = `(a.run_id IS NOT NULL
+  AND a.approved_at >= s.updated_at
+  AND EXISTS (SELECT 1 FROM data.space_members approver
+    WHERE approver.space_id=a.space_id AND approver.user_id=a.approved_by_user_id
+      AND (approver.role IN ('owner','admin')
+        OR (approver.role='member' AND a.approved_by_user_id=s.created_by_user_id AND s.value_version=1))))`;
+const RUN_READABLE_SQL = `(s.access='auto' OR ${RUN_APPROVAL_ACTIVE_SQL})`;
 const SECRET_METADATA_COLUMNS = `s.space_id,s.secret_ref,s.env_name,s.description,s.access,
   s.created_by_user_id,s.created_at,s.updated_at`;
 
@@ -74,19 +86,28 @@ const ADMISSION_POLICY_IN_FORCE_SQL = `SELECT p.page_id,p.library_name,p.source_
  */
 const ADMISSION_WORK_SQL = `SELECT DISTINCT p.page_id,p.page_name,encode(sha256(convert_to(p.source,'UTF8')),'hex') AS digest
   FROM data.norn_requests r JOIN data.norn_programs p ON p.space_id=r.space_id AND p.program_id=r.program_id
-  WHERE r.space_id=$1 AND r.channel_id=$2 AND r.settled_at IS NULL AND r.delegator_user_id IS NULL
+  WHERE r.space_id=$1 AND r.channel_id=$2 AND r.settled_at IS NULL AND r.delivered_at IS NOT NULL
+    AND r.holder_user_id IS NULL AND r.delegator_user_id IS NULL
     AND (r.instance_id IS NULL OR r.instance_id=$4)
     AND p.state='running' AND p.stop_reason IS NULL AND p.page_id IS NOT NULL AND p.page_name IS NOT NULL
     AND (EXISTS (SELECT 1 FROM data.agent_message_executions working WHERE working.run_id=$3
         AND working.channel_id=r.channel_id AND working.source_message_id=r.delivery_message_id
         AND working.state IN ('accepted','running'))
+      OR EXISTS (SELECT 1 FROM data.agent_message_executions cut WHERE cut.run_id=$3
+        AND cut.channel_id=r.channel_id AND cut.source_message_id=r.delivery_message_id
+        AND cut.state='interrupted'
+        AND NOT EXISTS (SELECT 1 FROM data.agent_message_executions later WHERE later.instance_id=cut.instance_id
+          AND later.started_at_millis>cut.started_at_millis AND later.state IN ('completed','failed','unknown')))
+      OR (r.instance_id=$4 AND NOT EXISTS (SELECT 1 FROM data.agent_message_executions taken
+        WHERE taken.instance_id=r.instance_id AND taken.source_message_id=r.delivery_message_id))
       OR (NOT EXISTS (SELECT 1 FROM data.agent_message_executions any_execution WHERE any_execution.run_id=$3)
         AND EXISTS (SELECT 1 FROM data.agent_launches launch WHERE launch.run_id=$3
-          AND launch.channel_id=r.channel_id AND launch.trigger_id=r.delivery_message_id)))
+          AND launch.channel_id=r.channel_id AND launch.trigger_id=r.delivery_message_id
+          AND launch.state NOT IN ('failed','cancelled'))))
   LIMIT 2`;
 
 async function admissionWork(tx: DatabaseTransaction, spaceId: string, run: RunSecretCaller): Promise<AdmissionWork | undefined> {
-  const rows = await tx.query({ name: "space_secret_admission_work_v1", text: ADMISSION_WORK_SQL,
+  const rows = await tx.query({ name: "space_secret_admission_work_v2", text: ADMISSION_WORK_SQL,
     values: [spaceId, run.channelId, run.runId, run.instanceId], maxRows: 2 });
   // Work for two programs at once names neither.
   return rows.length === 1 ? { program: `${String(rows[0]!.page_id)}/${String(rows[0]!.page_name)}`, digest: String(rows[0]!.digest) }
@@ -644,29 +665,39 @@ async function admissionAudit(tx: DatabaseTransaction, spaceId: string, userId: 
   maxRows: 0 });
 }
 
-/** The card names a Run and its Channel; they must agree. */
+/** The card names a live Run and its Channel; they must agree. */
 async function requireRunInChannel(tx: DatabaseTransaction, runId: string, channelId: string) {
-  const rows = await tx.query({ name: "space_secret_run_channel_v1", text: `SELECT 1 FROM data.runs
-    WHERE run_id=$1 AND channel_id=$2 LIMIT 1`, values: [runId, channelId], maxRows: 1 });
-  if (!rows[0]) throw new SpaceSecretError("run_not_found", 404, "That Agent Run is not in this Channel");
+  const rows = await tx.query({ name: "space_secret_run_channel_v2", text: `SELECT 1 FROM data.runs
+    WHERE run_id=$1 AND channel_id=$2 AND status IN ('starting','running') LIMIT 1`, values: [runId, channelId], maxRows: 1 });
+  if (!rows[0]) throw new SpaceSecretError("run_not_found", 404, "That live Agent Run is not in this Channel");
 }
 
 async function approveRun(tx: DatabaseTransaction, spaceId: string, runId: string, ref: string, userId: string) {
-  await tx.query({ name: "space_secret_approve_run_v1", text: `INSERT INTO data.run_secret_approvals
+  await tx.query({ name: "space_secret_approve_run_v2", text: `INSERT INTO data.run_secret_approvals
     (run_id,secret_ref,space_id,approved_by_user_id,approved_at) VALUES ($1,$2,$3,$4,clock_timestamp())
-    ON CONFLICT (run_id,secret_ref) DO NOTHING`, values: [runId, ref, spaceId, userId], maxRows: 0 });
+    ON CONFLICT (run_id,secret_ref) DO UPDATE SET
+      approved_by_user_id=EXCLUDED.approved_by_user_id,
+      approved_at=EXCLUDED.approved_at`, values: [runId, ref, spaceId, userId], maxRows: 0 });
 }
 
 interface CardReader { runId: string; channelId: string; userId: string }
 
 /**
  * Read the Run, current membership and only the requested metadata together.
- * A valid Run always yields a row, even for a missing alias. The membership
- * predicate keeps metadata out of that row for anyone outside the Space.
+ * A valid Run always yields a row, even for a missing alias. Both Space
+ * membership and closed-Channel read capability are enforced so non-members
+ * of a closed Channel cannot probe secret request status as an existence oracle.
  */
 async function cardRows(tx: DatabaseTransaction, spaceId: string, reader: CardReader, refs: string[]) {
   const limit = Math.max(1, refs.length);
-  const rows = await tx.query({ name: "space_secret_card_status_v1", text: `SELECT m.role,
+  const channelReadPredicate = channelCapabilityPredicate({
+    capability: "message_content_read",
+    channelAlias: "c",
+    principalKindSql: "'user'",
+    principalIdSql: "$4::text",
+  });
+  const rows = await tx.query({ name: "space_secret_card_status_v2", text: `SELECT m.role,
+      (${channelReadPredicate}) AS channel_readable,
       ${SECRET_METADATA_COLUMNS},${RUN_READABLE_SQL} AS readable
     FROM data.runs r JOIN data.channels c ON c.channel_id=r.channel_id AND c.space_id=$1
     LEFT JOIN data.space_members m ON m.space_id=c.space_id AND m.user_id=$4 AND m.role=ANY($5::text[])
@@ -676,6 +707,7 @@ async function cardRows(tx: DatabaseTransaction, spaceId: string, reader: CardRe
     values: [spaceId, reader.runId, reader.channelId, reader.userId, SECRET_READERS, refs, limit], maxRows: limit });
   if (!rows[0]) throw new SpaceSecretError("run_not_found", 404, "That Agent Run is not in this Channel");
   if (!rows[0].role) throw new SpaceSecretError("forbidden", 403, "Only a Space member sees its secret requests");
+  if (rows[0].channel_readable !== true) throw new SpaceSecretError("run_not_found", 404, "That Agent Run is not in this Channel");
   return { rows: rows.filter(row => row.secret_ref != null), canApprove: SECRET_ADMINS.includes(String(rows[0].role)) };
 }
 

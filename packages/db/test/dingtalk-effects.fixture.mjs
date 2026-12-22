@@ -10,6 +10,8 @@ export async function effectFixture(run, constructors={}) {
     f.applicationName='dt-effects:'+spaceId;
     f.database=createAuthorityDatabase({connectionString,shardId:'shard-0',applicationName:f.applicationName,statementTimeoutMs:5000,transactionTimeoutMs:10000,lockTimeoutMs:2000});
     f.inbox=new (constructors.PostgresDingTalkInboundInboxRepository??PostgresDingTalkInboundInboxRepository)(f.database,f.key);
+    await f.sql(`INSERT INTO control.postgres_shards(shard_id,state,capacity_class,created_at,updated_at)
+      VALUES('shard-0','active','test',now(),now()) ON CONFLICT DO NOTHING`);
     await Promise.all([
       f.sql(`INSERT INTO data.spaces(space_id,owner_user_id,name,search_rank_sequence,version,metadata_json,created_at,updated_at)
         VALUES($1,'owner','Effect test',$1,1,'{}',now(),now())`,[spaceId]),

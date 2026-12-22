@@ -934,7 +934,7 @@ export class PostgresContentRepository {
    */
   async pageMediaHolding(input: {
     requestId: string; spaceId: string; pageId: string; contentHash: string;
-  }): Promise<{ held: boolean; heldForPage: boolean }> {
+  }): Promise<{ held: boolean; heldForPage: boolean; heldByOpenPage: boolean }> {
     const { requestId, spaceId } = spaceRequest(input);
     const pageId = text(input.pageId, "pageId");
     if (!/^[0-9a-f]{64}$/u.test(input.contentHash)) {
@@ -942,15 +942,41 @@ export class PostgresContentRepository {
     }
     return this.spaces.read(requestId, "content.page-media.read", spaceId, async (tx) => {
       const rows = await tx.query<QueryResultRow>({
-        name: "content_page_media_holding_v1",
-        text: `SELECT
-            EXISTS (SELECT 1 FROM data.content_refs WHERE space_id=$1 AND child_object_id=$2
-              AND owner_kind=$4 AND generation=0) AS held,
-            EXISTS (SELECT 1 FROM data.content_refs WHERE space_id=$1 AND child_object_id=$2
-              AND owner_kind=$4 AND owner_id=$3 AND generation=0) AS held_for_page`,
+        name: "content_page_media_holding_v2",
+        text: `WITH RECURSIVE held_refs AS (
+            SELECT owner_id FROM data.content_refs
+            WHERE space_id=$1 AND child_object_id=$2 AND owner_kind=$4 AND generation=0
+          ),
+          lineage AS (
+            SELECT p.page_id AS holder_id, p.page_id, p.parent_page_id,
+              (p.access_mode = 'restricted') AS restricted, 0 AS depth
+            FROM data.pages p
+            WHERE p.space_id=$1
+              AND p.page_id IN (SELECT owner_id FROM held_refs)
+            UNION ALL
+            SELECT l.holder_id, parent.page_id, parent.parent_page_id,
+              (l.restricted OR parent.access_mode = 'restricted') AS restricted, l.depth + 1
+            FROM lineage l
+            JOIN data.pages parent
+              ON parent.space_id=$1 AND parent.page_id = l.parent_page_id
+            WHERE l.depth < 64
+          ),
+          holder_status AS (
+            SELECT holder_id, bool_or(restricted) AS restricted
+            FROM lineage
+            GROUP BY holder_id
+          )
+          SELECT
+            EXISTS (SELECT 1 FROM held_refs) AS held,
+            EXISTS (SELECT 1 FROM held_refs WHERE owner_id=$3) AS held_for_page,
+            EXISTS (SELECT 1 FROM holder_status WHERE NOT restricted) AS held_by_open_page`,
         values: [spaceId, `sha256:${input.contentHash}`, pageId, PAGE_MEDIA_OWNER_KIND], maxRows: 1,
       });
-      return { held: rows[0]?.held === true, heldForPage: rows[0]?.held_for_page === true };
+      return {
+        held: rows[0]?.held === true,
+        heldForPage: rows[0]?.held_for_page === true,
+        heldByOpenPage: rows[0]?.held_by_open_page === true,
+      };
     });
   }
 

@@ -1,4 +1,4 @@
-import { enqueueNornEventDeliveries, PostgresNornProgramRepository, readWaitingNornPrograms } from "@xmatrix/db";
+import { ControlError, enqueueNornEventDeliveries, PostgresNornProgramRepository, readWaitingNornPrograms } from "@xmatrix/db";
 import { sha256Hex } from "@xmatrix/protocol";
 import { wakeAgentLaunchCoordinator } from "./agent-launch-coordinator-wake";
 import { githubRepositoryDelegated } from "./app-connectors";
@@ -54,7 +54,21 @@ export async function nornEventDeliveryAllowed(env: Env, input: {
 }): Promise<boolean> {
   if (!input.grant) return true;
   if (input.grant.kind === "connector") {
-    return !input.grant.authorizedUserId || input.authorityUserId === input.grant.authorizedUserId;
+    if (input.grant.authorizedUserId && input.authorityUserId !== input.grant.authorizedUserId) {
+      return false;
+    }
+    try {
+      const connection = await findAppConnection(env, {
+        spaceId: input.spaceId,
+        providerId: input.grant.provider,
+        actorUserId: input.authorityUserId,
+      });
+      return connection?.status === "configured";
+    } catch (error) {
+      // Deterministic authorization/not-found errors revoke delivery; transient 5xx/network errors rethrow so coordinator reschedules.
+      if (error instanceof ControlError && error.status >= 400 && error.status < 500) return false;
+      throw error;
+    }
   }
   const [owner, repo] = input.grant.repository.split("/");
   if (!owner || !repo) return false;
@@ -64,8 +78,9 @@ export async function nornEventDeliveryAllowed(env: Env, input: {
     });
     return connection?.status === "configured" &&
       await githubRepositoryDelegated(env, connection, input.grant.installationId, owner, repo);
-  } catch {
-    return false;
+  } catch (error) {
+    if (error instanceof ControlError && error.status >= 400 && error.status < 500) return false;
+    throw error;
   }
 }
 
@@ -78,6 +93,42 @@ export async function nornEventDeliveryAllowed(env: Env, input: {
  * its durable obligation stays due for its Channel coordinator to retry with
  * current grant rechecks. Returns how many programs heard it immediately.
  */
+async function* iterateWaitingNornProgramPages(
+  env: Env,
+  spaceId: string | undefined,
+  options: { swallowShardError?: boolean } = {},
+): AsyncGenerator<{
+  shard: ReturnType<typeof createPostgresAuthorityFleet>["physicalShards"][number];
+  page: number;
+  programs: Awaited<ReturnType<typeof readWaitingNornPrograms>>;
+}> {
+  for (const shard of createPostgresAuthorityFleet(env, { applicationName: "xmatrix-norn-events", statementTimeoutMs: 5_000,
+    transactionTimeoutMs: 15_000, lockTimeoutMs: 2_000 }).physicalShards) {
+    let afterProgramId: string | undefined;
+    for (let page = 0; page < MAX_WAITING_PAGES_PER_SHARD; page++) {
+      let programs: Awaited<ReturnType<typeof readWaitingNornPrograms>>;
+      try {
+        programs = await readWaitingNornPrograms(shard.database, {
+          requestId: crypto.randomUUID(),
+          ...(spaceId ? { spaceId } : {}),
+          ...(afterProgramId ? { afterProgramId } : {}),
+          limit: WAITING_PAGE_LIMIT,
+        });
+      } catch (error) {
+        if (!options.swallowShardError) throw error;
+        console.warn("Norn outside-event shard scan failed", {
+          shardId: shard.shardId, error: error instanceof Error ? error.message : String(error),
+        });
+        break;
+      }
+      if (!programs.length) break;
+      afterProgramId = programs.at(-1)!.programId;
+      yield { shard, page, programs };
+      if (programs.length < WAITING_PAGE_LIMIT) break;
+    }
+  }
+}
+
 export async function occurNornEvent(env: Env, input: {
   id: string; spaceId?: string; what: string;
   cloudEvent?: CloudEventInput;
@@ -87,98 +138,88 @@ export async function occurNornEvent(env: Env, input: {
 }): Promise<number> {
   let heard = 0;
   const id = await sha256Hex(input.id);
-  for (const shard of createPostgresAuthorityFleet(env, { applicationName: "xmatrix-norn-events", statementTimeoutMs: 5_000,
-    transactionTimeoutMs: 15_000, lockTimeoutMs: 2_000 }).physicalShards) {
-    let afterProgramId: string | undefined;
-    for (let page = 0; page < MAX_WAITING_PAGES_PER_SHARD; page++) {
-      let programs: Awaited<ReturnType<typeof readWaitingNornPrograms>>;
+  for await (const { shard, page, programs } of iterateWaitingNornProgramPages(env, input.spaceId, { swallowShardError: true })) {
+    const eligible: Array<{ program: (typeof programs)[number]; payload: NornEventDeliveryPayload }> = [];
+    for (const program of programs) {
+      const streams = program.waits.filter(isNornStream).filter(input.matches);
+      if (!streams.length) continue;
+      const ok = input.allowed ? await input.allowed(program).catch(() => false) : true;
+      if (!ok) continue;
+      eligible.push({
+        program,
+        payload: {
+          what: input.what,
+          streams,
+          ...(input.cloudEvent ? { cloudEvent: input.cloudEvent } : {}),
+          ...(input.grant ? { grant: input.grant } : {}),
+        },
+      });
+    }
+    if (eligible.length) {
+      let enqueued = true;
+      let enqueueError: unknown;
       try {
-        programs = await readWaitingNornPrograms(shard.database, {
-          requestId: crypto.randomUUID(),
-          ...(input.spaceId ? { spaceId: input.spaceId } : {}),
-          ...(afterProgramId ? { afterProgramId } : {}),
-          limit: WAITING_PAGE_LIMIT,
+        await enqueueNornEventDeliveries(shard.database, {
+          requestId: `norn-event-enqueue:${id}:${page}`.slice(0, 200),
+          deliveries: eligible.map(({ program, payload }) => ({
+            spaceId: program.spaceId, channelId: program.channelId,
+            programId: program.programId, eventId: id, payload,
+          })),
         });
       } catch (error) {
-        console.warn("Norn outside-event shard scan failed", {
+        enqueued = false;
+        enqueueError = error;
+        console.warn("Norn outside-event obligation enqueue failed", {
           shardId: shard.shardId, error: error instanceof Error ? error.message : String(error),
         });
-        break;
       }
-      if (!programs.length) break;
-      afterProgramId = programs.at(-1)!.programId;
-      const eligible: Array<{ program: (typeof programs)[number]; payload: NornEventDeliveryPayload }> = [];
-      for (const program of programs) {
-        const streams = program.waits.filter(isNornStream).filter(input.matches);
-        if (!streams.length) continue;
-        const ok = input.allowed ? await input.allowed(program).catch(() => false) : true;
-        if (!ok) continue;
-        eligible.push({
-          program,
-          payload: {
-            what: input.what,
-            streams,
-            ...(input.cloudEvent ? { cloudEvent: input.cloudEvent } : {}),
-            ...(input.grant ? { grant: input.grant } : {}),
-          },
-        });
-      }
-      if (eligible.length) {
+      let undeliveredWithoutObligation = false;
+      for (const { program, payload } of eligible) {
+        const requestId = `norn-event:${id}:${program.programId}`;
+        let stepResult: NornPassResult | undefined;
         try {
-          await enqueueNornEventDeliveries(shard.database, {
-            requestId: `norn-event-enqueue:${id}:${page}`.slice(0, 200),
-            deliveries: eligible.map(({ program, payload }) => ({
-              spaceId: program.spaceId, channelId: program.channelId,
-              programId: program.programId, eventId: id, payload,
-            })),
-          });
+          const repository = new PostgresNornProgramRepository(shard.database,
+            await postgresMessageRoute(env, program.channelId, requestId, { database: shard.database }));
+          stepResult = await repository.deliverEvent(
+            { requestId, channelId: program.channelId, programId: program.programId, eventId: id },
+            nornStep(undefined, { id, streams: payload.streams, what: payload.what,
+              ...(payload.cloudEvent ? { cloudEvent: payload.cloudEvent } : {}) }),
+          );
+          heard++;
         } catch (error) {
-          console.warn("Norn outside-event obligation enqueue failed", {
-            shardId: shard.shardId, error: error instanceof Error ? error.message : String(error),
+          if (!enqueued) undeliveredWithoutObligation = true;
+          console.warn("Norn outside-event immediate delivery deferred to coordinator", {
+            channelId: program.channelId, programId: program.programId,
+            error: error instanceof Error ? error.message : String(error),
           });
         }
-        for (const { program, payload } of eligible) {
-          const requestId = `norn-event:${id}:${program.programId}`;
-          let stepResult: NornPassResult | undefined;
-          try {
-            const repository = new PostgresNornProgramRepository(shard.database,
-              await postgresMessageRoute(env, program.channelId, requestId, { database: shard.database }));
-            stepResult = await repository.deliverEvent(
-              { requestId, channelId: program.channelId, programId: program.programId, eventId: id },
-              nornStep(undefined, { id, streams: payload.streams, what: payload.what,
-                ...(payload.cloudEvent ? { cloudEvent: payload.cloudEvent } : {}) }),
-            );
-            heard++;
-          } catch (error) {
-            console.warn("Norn outside-event immediate delivery deferred to coordinator", {
-              channelId: program.channelId, programId: program.programId,
-              error: error instanceof Error ? error.message : String(error),
+        const wakeChannels = [...new Set([program.channelId, ...(stepResult?.wakeChannels ?? [])])];
+        try {
+          if (stepResult?.branches?.length || wakeChannels.length > 1) {
+            await ensureAndWakeNornBranches(env, {
+              spaceId: program.spaceId,
+              pageId: program.pageId,
+              pageName: program.pageName,
+              programChannelId: program.channelId,
+              authorityUserId: program.authorityUserId,
+              branches: stepResult?.branches,
+              wakeChannels,
             });
+          } else {
+            await wakeAgentLaunchCoordinator(env, program.channelId, ["norn"]);
           }
-          const wakeChannels = [...new Set([program.channelId, ...(stepResult?.wakeChannels ?? [])])];
-          try {
-            if (stepResult?.branches?.length || wakeChannels.length > 1) {
-              await ensureAndWakeNornBranches(env, {
-                spaceId: program.spaceId,
-                pageId: program.pageId,
-                pageName: program.pageName,
-                programChannelId: program.channelId,
-                authorityUserId: program.authorityUserId,
-                branches: stepResult?.branches,
-                wakeChannels,
-              });
-            } else {
-              await wakeAgentLaunchCoordinator(env, program.channelId, ["norn"]);
-            }
-          } catch (error) {
-            console.warn("Norn outside-event coordinator wake failed", {
-              channelId: program.channelId, programId: program.programId,
-              error: error instanceof Error ? error.message : String(error),
-            });
-          }
+        } catch (error) {
+          console.warn("Norn outside-event coordinator wake failed", {
+            channelId: program.channelId, programId: program.programId,
+            error: error instanceof Error ? error.message : String(error),
+          });
         }
       }
-      if (programs.length < WAITING_PAGE_LIMIT) break;
+      if (undeliveredWithoutObligation) {
+        throw enqueueError instanceof Error
+          ? enqueueError
+          : new Error("Norn outside-event delivery lost both durable enqueue and immediate dispatch");
+      }
     }
   }
   return heard;
@@ -195,10 +236,7 @@ export async function hasWaitingNornProgram(env: Env, input: {
   matches: (stream: NornStream) => boolean;
   allowed?: (program: { spaceId: string; authorityUserId: string }) => Promise<boolean>;
 }): Promise<boolean> {
-  for (const shard of createPostgresAuthorityFleet(env, { applicationName: "xmatrix-norn-events", statementTimeoutMs: 5_000,
-    transactionTimeoutMs: 15_000, lockTimeoutMs: 2_000 }).physicalShards) {
-    const programs = await readWaitingNornPrograms(shard.database, { requestId: crypto.randomUUID(),
-      ...(input.spaceId ? { spaceId: input.spaceId } : {}) });
+  for await (const { programs } of iterateWaitingNornProgramPages(env, input.spaceId)) {
     for (const program of programs) {
       if (!program.waits.filter(isNornStream).some(input.matches)) continue;
       if (input.allowed && !await input.allowed(program)) continue;
