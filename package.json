@@ -65,6 +65,7 @@
     "check:unused-imports": "node scripts/check-unused-imports.mjs",
     "moon:build": "node scripts/verify-moonbit.mjs --write",
     "moon:check": "node scripts/verify-moonbit.mjs --check",
+    "moon:share": "node scripts/moonbit-share.mjs",
     "lint:check": "oxlint --config .oxlintrc.json --type-aware --deny-warnings .",
     "lint:clippy": "cargo clippy --manifest-path packages/cli-rs/Cargo.toml --workspace --all-targets --locked -- -D warnings"
   },

@@ -1,0 +1,203 @@
+// Generated using `moon info`, DON'T EDIT IT
+package "xmatrix/protocol_mbt/feed_cards"
+
+// Values
+pub fn agent_message_presentation_json(String) -> String?
+
+pub fn agent_model_label(String, Bool, FixedArray[MbtModelLabelEntry], String?) -> String
+
+pub fn agent_runtime_presentation_json(String) -> String?
+
+pub fn allows_space_flow_fanout_edge(String, String, Bool, String) -> Bool
+
+pub fn app_store_connect_event_card(MbtAppStoreCardInput) -> MbtEventCard
+
+pub fn compact_agent_instance_presentation_for_hibernation_json(String) -> String?
+
+pub fn decide_space_feed_wake(String?, String?, String, Bool, Double) -> MbtWakeDecision
+
+pub fn flush_space_flow_feed_pending_wake_json(String, String, Bool, Double) -> MbtSpaceFlowFlushResult
+
+pub fn flush_space_page_feed_pending_wake_json(String, String, Bool, Double) -> MbtSpacePageFlushResult
+
+pub fn format_space_flow_feed_body(MbtSpaceFlowFeedFact) -> String
+
+pub fn format_space_page_feed_body(MbtSpacePageFeedFact) -> String
+
+pub fn generic_connector_event_card(String?, String?, String, String?, String, String?, FixedArray[String], String?) -> MbtEventCard
+
+pub fn initial_agent_instance_presentation_json(String, String, Bool, String) -> String?
+
+pub fn is_space_live_source_metadata_json(String) -> Bool
+
+pub fn legacy_connector_event_card(String?, String?, String) -> MbtEventCard?
+
+pub fn legacy_connector_event_fact_identity(String?, String?, String) -> MbtFactIdentity?
+
+pub fn legacy_space_flow_feed_message_id(String) -> String
+
+pub fn merge_agent_instance_presentation_json(String, String, String) -> String?
+
+pub fn merge_space_flow_feed_fact_json(String, String) -> MbtSpaceFlowMergeResult
+
+pub fn merge_space_page_feed_fact_json(String, String) -> MbtSpacePageMergeResult
+
+pub fn normalize_agent_instance_durable_presentation_json(String) -> String
+
+pub fn sanitize_agent_instance_presentation_json(String) -> String?
+
+pub fn space_flow_feed_block_fold(MbtSpaceFlowFeedFact) -> MbtBlockFold
+
+pub fn space_flow_feed_fact_of_json(String) -> MbtSpaceFlowFeedFact?
+
+pub fn space_flow_feed_message_id(String) -> String
+
+pub fn space_page_feed_block_fold(MbtSpacePageFeedFact) -> MbtBlockFold
+
+pub fn space_page_feed_fact_of_json(String) -> MbtSpacePageFeedFact?
+
+pub fn space_page_feed_message_id(String) -> String
+
+// Errors
+
+// Types and methods
+pub(all) struct MbtAppStoreCardInput {
+  kind : String
+  app : String?
+  previous : String?
+  next : String?
+  url : String?
+  feedbackKind : String?
+  feedbackId : String?
+  build : String?
+  device : String?
+  os : String?
+  comment : String?
+  screenshotCount : Int32?
+  productKind : String?
+  productId : String?
+}
+
+pub(all) struct MbtBlockFold {
+  defaultCollapsed : Bool
+  kind : String
+  summary : String
+  updatedAt : String?
+}
+
+pub(all) struct MbtEventCard {
+  tone : String
+  provider : String?
+  title : MbtEventCardWords
+  value : String?
+  note : MbtEventCardWords?
+  excerpt : String?
+  meta : FixedArray[MbtEventCardWords]
+  link : MbtEventCardLink?
+}
+
+pub(all) struct MbtEventCardLink {
+  url : String
+  label : MbtEventCardWords
+}
+
+pub(all) struct MbtEventCardWords {
+  en : String
+  zh : String
+}
+
+pub(all) struct MbtFactIdentity {
+  factKey : String
+  factRank : Int32?
+}
+
+pub(all) struct MbtModelLabelEntry {
+  id : String
+  displayName : String?
+}
+
+pub(all) struct MbtSpaceFlowFeedFact {
+  version : Int32
+  spaceId : String
+  scope : String
+  updatedAt : String
+  lastWokeAt : String?
+  pendingWakeSince : String?
+  latest : MbtSpaceFlowFeedItem?
+  items : FixedArray[MbtSpaceFlowFeedItem]
+}
+
+pub(all) struct MbtSpaceFlowFeedItem {
+  channelId : String
+  name : String
+  summary : String?
+  kind : String
+  at : String
+}
+
+pub(all) struct MbtSpaceFlowFlushResult {
+  body : String
+  hasMetadata : Bool
+  fold : MbtBlockFold?
+  terminal : Bool
+  unchanged : Bool
+  fact : MbtSpaceFlowFeedFact?
+}
+
+pub(all) struct MbtSpaceFlowMergeResult {
+  body : String
+  fold : MbtBlockFold
+  terminal : Bool
+  unchanged : Bool
+  fact : MbtSpaceFlowFeedFact
+}
+
+pub(all) struct MbtSpacePageFeedFact {
+  version : Int32
+  spaceId : String
+  scope : String
+  updatedAt : String
+  lastWokeAt : String?
+  pendingWakeSince : String?
+  latest : MbtSpacePageFeedItem?
+  items : FixedArray[MbtSpacePageFeedItem]
+}
+
+pub(all) struct MbtSpacePageFeedItem {
+  pageId : String
+  title : String
+  revision : Double
+  summary : String?
+  resultKind : String?
+  resultText : String?
+  blockId : String?
+  blockTitle : String?
+  at : String
+}
+
+pub(all) struct MbtSpacePageFlushResult {
+  body : String
+  hasMetadata : Bool
+  fold : MbtBlockFold?
+  terminal : Bool
+  unchanged : Bool
+  fact : MbtSpacePageFeedFact?
+}
+
+pub(all) struct MbtSpacePageMergeResult {
+  body : String
+  fold : MbtBlockFold
+  terminal : Bool
+  unchanged : Bool
+  fact : MbtSpacePageFeedFact
+}
+
+pub(all) struct MbtWakeDecision {
+  terminal : Bool
+  lastWokeAt : String?
+  pendingWakeSince : String?
+}
+
+// Type aliases
+
+// Traits
