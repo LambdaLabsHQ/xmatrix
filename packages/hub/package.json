@@ -17,6 +17,10 @@
       "types": "./src/generated/domain_policies.d.ts",
       "default": "./src/generated/domain_policies.js"
     },
+    "#mbt/http_routes_core": {
+      "types": "./src/generated/http_routes_core.d.ts",
+      "default": "./src/generated/http_routes_core.js"
+    },
     "#mbt/message_authority": {
       "types": "./src/generated/message_authority.d.ts",
       "default": "./src/generated/message_authority.js"
