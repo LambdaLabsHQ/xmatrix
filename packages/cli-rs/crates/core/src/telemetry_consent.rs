@@ -259,9 +259,10 @@ pub async fn telemetry_allowed_now(hub_base_url: &str, token: &str) -> bool {
 
 #[cfg(test)]
 mod tests {
-    use super::*;
-    use DiagnosticsChoice::*;
-    use DiagnosticsRegime::*;
+    use std::sync::atomic::Ordering;
+
+    use super::{DiagnosticsChoice::*, DiagnosticsRegime::*, *};
+    use crate::test_support::{http_json, http_reply, spawn_http_replies};
 
     fn consent(
         account_regime: DiagnosticsRegime,
@@ -276,14 +277,14 @@ mod tests {
     }
 
     #[test]
-    fn the_default_matrix_matches_the_apps() {
+    fn consent_decision_matrix_freshness_local_override_and_parsing() {
         for beta in [true, false] {
             for account in [DefaultOk, ConsentRequired] {
                 for request in [DefaultOk, ConsentRequired] {
                     for choice in [None, Some(OptedIn), Some(OptedOut)] {
                         for dnt in [false, true] {
-                            let answer = consent(account, request, choice);
-                            let expected = match choice {
+                            let ans = consent(account, request, choice);
+                            let want = match choice {
                                 Some(OptedIn) => true,
                                 Some(OptedOut) => false,
                                 None => {
@@ -291,206 +292,129 @@ mod tests {
                                 }
                             };
                             assert_eq!(
-                                telemetry_decision(
-                                    None,
-                                    dnt,
-                                    beta,
-                                    Some((&answer, Duration::ZERO))
-                                ),
-                                expected,
-                                "beta={beta} account={account:?} request={request:?} choice={choice:?} dnt={dnt}"
+                                telemetry_decision(None, dnt, beta, Some((&ans, Duration::ZERO))),
+                                want
                             );
                         }
                     }
                 }
             }
         }
-    }
 
-    #[test]
-    fn a_default_ok_account_in_a_consent_required_country_sends_nothing_by_default() {
-        let travelling = consent(DefaultOk, ConsentRequired, None);
-        assert!(!telemetry_decision(
-            None,
-            false,
-            true,
-            Some((&travelling, Duration::ZERO))
-        ));
-    }
-
-    #[test]
-    fn a_failed_or_stale_lookup_sends_nothing_even_after_an_opt_in() {
-        let default_ok = consent(DefaultOk, DefaultOk, None);
-        let opted_in = consent(DefaultOk, DefaultOk, Some(OptedIn));
+        let def = consent(DefaultOk, DefaultOk, None);
+        let yes = consent(DefaultOk, DefaultOk, Some(OptedIn));
+        let no = consent(DefaultOk, DefaultOk, Some(OptedOut));
         assert!(!telemetry_decision(None, false, true, None));
         assert!(!telemetry_decision(Some(OptedIn), false, true, None));
-        for answer in [&default_ok, &opted_in] {
-            assert!(!telemetry_decision(
-                None,
-                false,
-                true,
-                Some((answer, CONSENT_FRESH + Duration::from_secs(1)))
-            ));
+        let stale = CONSENT_FRESH + Duration::from_secs(1);
+        for ans in [&def, &yes] {
+            assert!(!telemetry_decision(None, false, true, Some((ans, stale))));
             assert!(telemetry_decision(
                 None,
                 false,
                 true,
-                Some((answer, CONSENT_FRESH))
+                Some((ans, CONSENT_FRESH))
             ));
         }
-    }
 
-    #[test]
-    fn this_machines_setting_overrides_the_account_and_off_always_wins() {
-        let env_off = |key: &str| (key == TELEMETRY_ENV).then(|| "0".to_string());
-        let env_on = |key: &str| (key == TELEMETRY_ENV).then(|| "1".to_string());
-        let none = |_: &str| None;
-        let config_on = CliConfig {
+        let cfg_on = CliConfig {
             telemetry: Some(true),
             ..CliConfig::default()
         };
-        assert_eq!(local_choice_with(&config_on, &env_off), Some(OptedOut));
+        let env = |v: &'static str| move |k: &str| (k == TELEMETRY_ENV).then(|| v.into());
+        assert_eq!(local_choice_with(&cfg_on, &env("0")), Some(OptedOut));
         assert_eq!(
-            local_choice_with(&CliConfig::default(), &env_on),
+            local_choice_with(&CliConfig::default(), &env("1")),
             Some(OptedIn)
         );
-        assert_eq!(local_choice_with(&config_on, &none), Some(OptedIn));
-        assert_eq!(local_choice_with(&CliConfig::default(), &none), None);
-
-        let account_in = consent(DefaultOk, DefaultOk, Some(OptedIn));
+        assert_eq!(local_choice_with(&cfg_on, &|_| None), Some(OptedIn));
+        assert_eq!(local_choice_with(&CliConfig::default(), &|_| None), None);
         assert!(!telemetry_decision(
             Some(OptedOut),
             false,
             true,
-            Some((&account_in, Duration::ZERO))
+            Some((&yes, Duration::ZERO))
         ));
-        let account_out = consent(DefaultOk, DefaultOk, Some(OptedOut));
         assert!(telemetry_decision(
             Some(OptedIn),
             true,
             false,
-            Some((&account_out, Duration::ZERO))
+            Some((&no, Duration::ZERO))
         ));
-    }
 
-    #[test]
-    fn the_hubs_answer_parses_and_an_unknown_choice_is_none() {
-        let parsed: DiagnosticsConsent = serde_json::from_str(
-            r#"{"accountRegime":"default-ok","requestRegime":"consent-required","choice":"maybe"}"#,
-        )
-        .unwrap();
-        assert_eq!(parsed, consent(DefaultOk, ConsentRequired, None));
+        let raw =
+            r#"{"accountRegime":"default-ok","requestRegime":"consent-required","choice":"maybe"}"#;
+        assert_eq!(
+            serde_json::from_str::<DiagnosticsConsent>(raw).unwrap(),
+            consent(DefaultOk, ConsentRequired, None)
+        );
         assert!(
             serde_json::from_str::<DiagnosticsConsent>(r#"{"accountRegime":"default-ok"}"#)
                 .is_err()
         );
-    }
-
-    #[test]
-    fn beta_builds_are_the_dev_channel_versions() {
         assert!(is_beta_version("2.3.1-beta.4"));
-        assert!(!is_beta_version("2.3.1"));
-        assert!(!is_beta_version("0.0.0-unregistered"));
-    }
-
-    /// A Hub that answers `GET /api/me/diagnostics` once per connection with
-    /// `body`, counting the reads; `None` answers 503.
-    async fn hub(
-        body: Option<&'static str>,
-    ) -> (String, std::sync::Arc<std::sync::atomic::AtomicUsize>) {
-        use tokio::io::{AsyncReadExt, AsyncWriteExt};
-        let _ = rustls::crypto::ring::default_provider().install_default();
-        let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
-        let hub = format!("http://{}", listener.local_addr().unwrap());
-        let reads = std::sync::Arc::new(std::sync::atomic::AtomicUsize::new(0));
-        let counted = reads.clone();
-        tokio::spawn(async move {
-            loop {
-                let Ok((mut socket, _)) = listener.accept().await else {
-                    return;
-                };
-                let mut request = vec![0; 4096];
-                let length = socket.read(&mut request).await.unwrap_or(0);
-                let request = String::from_utf8_lossy(&request[..length]).to_string();
-                assert!(
-                    request.starts_with("GET /api/me/diagnostics?build="),
-                    "{request}"
-                );
-                counted.fetch_add(1, std::sync::atomic::Ordering::SeqCst);
-                let response = match body {
-                    Some(body) => format!(
-                        "HTTP/1.1 200 OK\r\nContent-Type: application/json\r\nContent-Length: {}\r\nConnection: close\r\n\r\n{}",
-                        body.len(),
-                        body
-                    ),
-                    None => "HTTP/1.1 503 Service Unavailable\r\nContent-Length: 0\r\nConnection: close\r\n\r\n".to_string(),
-                };
-                let _ = socket.write_all(response.as_bytes()).await;
-            }
-        });
-        (hub, reads)
+        assert!(!is_beta_version("2.3.1") && !is_beta_version("0.0.0-unregistered"));
     }
 
     #[tokio::test]
-    async fn the_daemon_sends_nothing_from_a_consent_required_country_for_a_default_ok_account() {
-        let (hub, _) = hub(Some(
-            r#"{"accountRegime":"default-ok","requestRegime":"consent-required","choice":null}"#,
-        ))
-        .await;
-        let gate = ConsentGate::new();
-        assert!(!gate.allowed(&hub, "token", None, false, true).await);
-    }
-
-    #[tokio::test]
-    async fn the_daemon_sends_by_default_on_beta_where_both_regimes_are_default_ok_and_reuses_a_fresh_answer()
-     {
-        let (hub, reads) = hub(Some(
+    async fn consent_gate_caches_invalidates_and_fails_closed() {
+        let ok = http_json(
+            "200 OK",
             r#"{"accountRegime":"default-ok","requestRegime":"default-ok","choice":null}"#,
-        ))
-        .await;
+        );
+        let (addr, reads, server) = spawn_http_replies(vec![ok.clone(), ok.clone(), ok]).await;
+        let hub = format!("http://{addr}");
         let gate = ConsentGate::new();
-        assert!(gate.allowed(&hub, "token", None, false, true).await);
-        assert!(gate.allowed(&hub, "token", None, false, true).await);
-        assert_eq!(reads.load(std::sync::atomic::Ordering::SeqCst), 1);
-        // A reconnect asks again.
+        assert!(gate.allowed(&hub, "t", None, false, true).await);
+        assert!(gate.allowed(&hub, "t", None, false, true).await);
+        assert_eq!(reads.load(Ordering::SeqCst), 1);
         gate.invalidate();
-        assert!(gate.allowed(&hub, "token", None, false, true).await);
-        assert_eq!(reads.load(std::sync::atomic::Ordering::SeqCst), 2);
-        // The stable build does not send by default.
+        assert!(gate.allowed(&hub, "t", None, false, true).await);
+        assert_eq!(reads.load(Ordering::SeqCst), 2);
         assert!(
             !ConsentGate::new()
-                .allowed(&hub, "token", None, false, false)
+                .allowed(&hub, "t", None, false, false)
                 .await
         );
-    }
+        for req in server.await.unwrap() {
+            assert!(req.starts_with("GET /api/me/diagnostics?build="), "{req}");
+        }
 
-    #[tokio::test]
-    async fn the_daemon_sends_nothing_when_the_hub_does_not_answer() {
-        let (hub, _) = hub(None).await;
-        let gate = ConsentGate::new();
+        let req_consent = http_json(
+            "200 OK",
+            r#"{"accountRegime":"default-ok","requestRegime":"consent-required","choice":null}"#,
+        );
+        let (addr, _, server) = spawn_http_replies(vec![req_consent]).await;
         assert!(
-            !gate
-                .allowed(&hub, "token", Some(OptedIn), false, true)
+            !ConsentGate::new()
+                .allowed(&format!("http://{addr}"), "t", None, false, true)
                 .await
         );
-        assert!(
-            !gate
-                .allowed("http://127.0.0.1:9", "token", None, false, true)
-                .await
-        );
-    }
+        server.await.unwrap();
 
-    #[tokio::test]
-    async fn xmatrix_telemetry_off_sends_nothing_without_asking_the_hub() {
-        let (hub, reads) = hub(Some(
+        let (addr, _, _) =
+            spawn_http_replies(vec![http_reply("503 Service Unavailable", "", b"")]).await;
+        assert!(
+            !ConsentGate::new()
+                .allowed(&format!("http://{addr}"), "t", Some(OptedIn), false, true)
+                .await
+        );
+        assert!(
+            !ConsentGate::new()
+                .allowed("http://127.0.0.1:9", "t", None, false, true)
+                .await
+        );
+
+        let opted = http_json(
+            "200 OK",
             r#"{"accountRegime":"default-ok","requestRegime":"default-ok","choice":"opted-in"}"#,
-        ))
-        .await;
+        );
+        let (addr, reads, _) = spawn_http_replies(vec![opted]).await;
         assert!(
             !ConsentGate::new()
-                .allowed(&hub, "token", Some(OptedOut), false, true)
+                .allowed(&format!("http://{addr}"), "t", Some(OptedOut), false, true)
                 .await
         );
-        assert_eq!(reads.load(std::sync::atomic::Ordering::SeqCst), 0);
+        assert_eq!(reads.load(Ordering::SeqCst), 0);
     }
 }

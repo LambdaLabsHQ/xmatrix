@@ -1,31 +1,27 @@
-use std::io::Write;
 use std::net::TcpListener;
 
 use serde_json::{Value, json};
-
-use xmatrix_test_support::http as http_fixture;
+use xmatrix_test_support::{TempDir, http as http_fixture};
 
 fn respond(socket: &mut std::net::TcpStream, body: Value) {
-    let body = body.to_string();
-    write!(
+    http_fixture::write_response(
         socket,
-        "HTTP/1.1 200 OK\r\nContent-Type: application/json\r\nContent-Length: {}\r\nConnection: close\r\n\r\n{body}",
-        body.len()
-    )
-    .unwrap();
+        "200 OK",
+        "application/json",
+        body.to_string().as_bytes(),
+    );
 }
 
-// A file larger than the Hub's request size goes in parts read from disk:
-// the upload resumes after the parts the Hub already holds, sends a part again
-// on its own when its connection drops, and publishes before binding the ref.
 #[tokio::test]
-async fn a_file_larger_than_one_request_resumes_in_parts_and_retries_a_dropped_part() {
+async fn multipart_upload_resumes_and_retries_dropped_part() {
     let _ = rustls::crypto::ring::default_provider().install_default();
+    let dir = TempDir::new("private-upload");
     let content: Vec<u8> = (0u8..20).collect();
-    let path = std::env::temp_dir().join(format!("private-upload-parts-{}", std::process::id()));
+    let path = dir.join("payload.flac");
     std::fs::write(&path, &content).unwrap();
     let (hash, size) = super::sha256_file(&path).unwrap();
     assert_eq!(size, 20);
+
     let listener = TcpListener::bind("127.0.0.1:0").unwrap();
     let hub = format!("http://{}", listener.local_addr().unwrap());
     let expected = content.clone();
@@ -57,16 +53,19 @@ async fn a_file_larger_than_one_request_resumes_in_parts_and_retries_a_dropped_p
                         json!({"partBytes": 8, "partCount": 3, "uploadedParts": 1, "complete": false}),
                     );
                 }
-                // The first send of part 2 loses its connection before any answer.
                 2 => assert!(line.starts_with(&format!("PUT {base}/multipart/parts/2{scope} "))),
                 3 => {
-                    assert!(line.starts_with(&format!("PUT {base}/multipart/parts/2{scope} ")));
-                    assert_eq!(body, expected[8..16]);
+                    assert!(
+                        line.starts_with(&format!("PUT {base}/multipart/parts/2{scope} "))
+                            && body == expected[8..16]
+                    );
                     respond(&mut socket, json!({"uploadedParts": 2}));
                 }
                 4 => {
-                    assert!(line.starts_with(&format!("PUT {base}/multipart/parts/3{scope} ")));
-                    assert_eq!(body, expected[16..20]);
+                    assert!(
+                        line.starts_with(&format!("PUT {base}/multipart/parts/3{scope} "))
+                            && body == expected[16..20]
+                    );
                     respond(&mut socket, json!({"uploadedParts": 3}));
                 }
                 5 => {
@@ -80,6 +79,7 @@ async fn a_file_larger_than_one_request_resumes_in_parts_and_retries_a_dropped_p
             }
         }
     });
+
     let result = tokio::time::timeout(
         std::time::Duration::from_secs(30),
         super::upload(
@@ -99,7 +99,6 @@ async fn a_file_larger_than_one_request_resumes_in_parts_and_retries_a_dropped_p
     )
     .await
     .unwrap();
-    std::fs::remove_file(&path).unwrap();
     server.join().unwrap();
     assert_eq!(result.unwrap(), "ref-held");
 }

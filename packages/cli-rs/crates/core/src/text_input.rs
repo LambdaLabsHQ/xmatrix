@@ -243,10 +243,11 @@ fn decode_code_page(bytes: &[u8], code_page: u32) -> Option<String> {
 
 #[cfg(test)]
 mod tests {
-    use super::*;
+    use super::{LossyText::*, TextSource::*, *};
+    use xmatrix_test_support::TempDir;
 
     #[test]
-    fn child_output_keeps_utf8_and_reads_windows_code_pages() {
+    fn lossy_text_detection_and_utf8_decoding_matrix() {
         assert_eq!(
             decode_child_output("系统找不到指定的路径。\n".as_bytes()),
             "系统找不到指定的路径。\n"
@@ -256,180 +257,138 @@ mod tests {
             let gbk = [0xcf, 0xb5, 0xcd, 0xb3, 0xd5, 0xd2, 0xb2, 0xbb, 0xb5, 0xbd];
             assert_eq!(decode_code_page(&gbk, 936).as_deref(), Some("系统找不到"));
         }
-    }
 
-    const GBK: Option<u32> = Some(936);
-
-    #[test]
-    fn question_mark_runs_are_refused_only_under_non_utf8_windows_code_pages() {
-        let mangled = "??Hub???????????";
-        assert_eq!(
-            detect_lossy_text(mangled, TextSource::Argument, GBK),
-            Some(LossyText::QuestionMarkRun { code_page: 936 })
-        );
-        assert_eq!(
-            detect_lossy_text(mangled, TextSource::Stdin, Some(1252)),
-            Some(LossyText::QuestionMarkRun { code_page: 1252 })
-        );
-        // Linux/macOS have no code page to lose characters in.
-        assert_eq!(detect_lossy_text(mangled, TextSource::Argument, None), None);
-        assert_eq!(detect_lossy_text(mangled, TextSource::File, None), None);
-    }
-
-    /// What grok on a Windows machine published: the body went through a
-    /// writer that kept only ASCII, by a route the code page does not see.
-    #[test]
-    fn ascii_only_question_mark_runs_are_refused_on_windows_from_every_source() {
-        let mangled = "?????????????? guardrails?????????? CLI admin aggregate pool get ? D1";
-        for (source, code_page) in [
-            (TextSource::File, GBK),
-            (TextSource::File, Some(UTF8_CODE_PAGE)),
-            (TextSource::Stdin, Some(UTF8_CODE_PAGE)),
-            (TextSource::Argument, Some(UTF8_CODE_PAGE)),
+        let (gbk, utf8) = (Some(936), Some(UTF8_CODE_PAGE));
+        let qm = "??Hub???????????";
+        let ascii = "?????????????? guardrails?????????? CLI admin aggregate pool get ? D1";
+        for (text, src, cp, want) in [
+            (qm, Argument, gbk, Some(QuestionMarkRun { code_page: 936 })),
+            (
+                qm,
+                Stdin,
+                Some(1252),
+                Some(QuestionMarkRun { code_page: 1252 }),
+            ),
+            (qm, Argument, None, None),
+            (qm, File, None, None),
+            (ascii, File, gbk, Some(AsciiOnlyQuestionMarks)),
+            (ascii, File, utf8, Some(AsciiOnlyQuestionMarks)),
+            (ascii, Stdin, utf8, Some(AsciiOnlyQuestionMarks)),
+            (ascii, Argument, utf8, Some(AsciiOnlyQuestionMarks)),
+            ("真的吗??? 好", File, utf8, None),
+            ("Is it ready? Yes? Ok.", Argument, gbk, None),
+            ("really??", File, gbk, None),
+            ("a ?? b", Stdin, utf8, None),
+            ("频道 About", Argument, gbk, None),
         ] {
             assert_eq!(
-                detect_lossy_text(mangled, source, code_page),
-                Some(LossyText::AsciiOnlyQuestionMarks),
-                "{source:?} {code_page:?}"
+                detect_lossy_text(text, src, cp),
+                want,
+                "{text} {src:?} {cp:?}"
             );
         }
-        // Text that still carries non-ASCII characters was not flattened.
-        assert_eq!(
-            detect_lossy_text("真的吗??? 好", TextSource::File, Some(UTF8_CODE_PAGE)),
-            None
-        );
-    }
-
-    #[test]
-    fn single_question_marks_and_file_text_pass() {
-        assert_eq!(
-            detect_lossy_text("Is it ready? Yes? Ok.", TextSource::Argument, GBK),
-            None
-        );
-        assert_eq!(detect_lossy_text("really??", TextSource::File, GBK), None);
-        assert_eq!(
-            detect_lossy_text("a ?? b", TextSource::Stdin, Some(UTF8_CODE_PAGE)),
-            None
-        );
-        assert_eq!(
-            detect_lossy_text("频道 About", TextSource::Argument, GBK),
-            None
-        );
-    }
-
-    #[test]
-    fn replacement_characters_are_refused_everywhere() {
-        for source in [TextSource::Argument, TextSource::Stdin, TextSource::File] {
-            for code_page in [None, Some(UTF8_CODE_PAGE), GBK] {
+        for src in [Argument, Stdin, File] {
+            for cp in [None, utf8, gbk] {
                 assert_eq!(
-                    detect_lossy_text("broken \u{fffd} text", source, code_page),
-                    Some(LossyText::ReplacementCharacter)
+                    detect_lossy_text("broken \u{fffd} text", src, cp),
+                    Some(ReplacementCharacter)
                 );
             }
         }
-    }
 
-    #[test]
-    fn refusal_names_the_field_and_the_utf8_routes() {
-        let mangled = LossyText::QuestionMarkRun { code_page: 936 };
-        let file_only = lossy_text_message(
-            "channel name",
-            mangled,
-            TextRoutes {
-                stdin: false,
-                file_flag: Some("--body-file"),
-            },
-        );
-        assert!(file_only.contains("channel name"));
-        assert!(file_only.contains("code page 936"));
-        assert!(file_only.contains("Nothing was sent"));
-        assert!(file_only.contains("`--body-file <path>`"));
-        assert!(!file_only.contains("--stdin"));
-
-        let stdin_only = lossy_text_message(
-            "message",
-            LossyText::ReplacementCharacter,
-            TextRoutes {
-                stdin: true,
-                file_flag: None,
-            },
-        );
-        assert!(stdin_only.contains("U+FFFD"));
-        assert!(stdin_only.contains("$OutputEncoding = [System.Text.UTF8Encoding]::new($false)"));
-        assert!(stdin_only.contains("`--stdin`"));
-        assert!(stdin_only.contains("never `New-Object`"), "{stdin_only}");
-        assert!(!stdin_only.contains("UTF-8 file"));
-
-        let ascii_only = lossy_text_message(
-            "message",
-            LossyText::AsciiOnlyQuestionMarks,
-            TextRoutes {
-                stdin: true,
-                file_flag: Some("--file"),
-            },
-        );
-        assert!(
-            ascii_only.contains("not one non-ASCII character"),
-            "{ascii_only}"
-        );
-        assert!(
-            ascii_only.contains("Set-Content -Encoding utf8"),
-            "{ascii_only}"
-        );
-        assert!(ascii_only.contains("Nothing was sent"), "{ascii_only}");
-
-        let neither = lossy_text_message("channel name", mangled, TextRoutes::default());
-        assert!(neither.contains("shell whose code page is UTF-8"));
-        let argument_only = lossy_text_message(
-            "command argument",
-            LossyText::AsciiOnlyQuestionMarks,
-            TextRoutes::default(),
-        );
-        assert!(
-            argument_only.contains("as an argument from a UTF-8 PowerShell"),
-            "{argument_only}"
-        );
-    }
-
-    #[test]
-    fn ensure_text_intact_passes_ordinary_text_on_this_platform() {
         let routes = TextRoutes::default();
-        ensure_text_intact("message", "中文 summary", TextSource::Argument, routes).unwrap();
-        assert!(ensure_text_intact("message", "a\u{fffd}b", TextSource::File, routes).is_err());
-    }
+        ensure_text_intact("message", "中文 summary", Argument, routes).unwrap();
+        assert!(ensure_text_intact("message", "a\u{fffd}b", File, routes).is_err());
 
-    #[test]
-    fn utf8_input_is_decoded_strictly() {
         assert_eq!(
             decode_utf8_input("中文".as_bytes().to_vec(), "stdin").unwrap(),
             "中文"
         );
-        // GBK bytes for 中文 are not UTF-8: refuse instead of storing U+FFFD.
-        let error = decode_utf8_input(vec![0xd6, 0xd0, 0xce, 0xc4], "stdin").unwrap_err();
-        let message = error.to_string();
-        assert!(message.contains("stdin is not valid UTF-8"), "{message}");
-        assert!(message.contains("offset 0"), "{message}");
-    }
+        let err = decode_utf8_input(vec![0xd6, 0xd0, 0xce, 0xc4], "stdin")
+            .unwrap_err()
+            .to_string();
+        assert!(err.contains("stdin is not valid UTF-8") && err.contains("offset 0"));
+        let mut bom = vec![0xef, 0xbb, 0xbf];
+        bom.extend_from_slice("频道".as_bytes());
+        assert_eq!(decode_utf8_input(bom, "file").unwrap(), "频道");
 
-    #[test]
-    fn utf8_input_drops_a_leading_byte_order_mark() {
-        let mut bytes = vec![0xef, 0xbb, 0xbf];
-        bytes.extend_from_slice("频道".as_bytes());
-        assert_eq!(decode_utf8_input(bytes, "file").unwrap(), "频道");
-    }
-
-    #[test]
-    fn text_files_are_read_strictly() {
-        let dir = std::env::temp_dir().join(format!("xmatrix-text-input-{}", uuid::Uuid::new_v4()));
-        std::fs::create_dir_all(&dir).unwrap();
-        let good = dir.join("good.txt");
+        let dir = TempDir::new("text-input");
+        let (good, bad) = (dir.join("good.txt"), dir.join("bad.txt"));
         std::fs::write(&good, "\u{feff}频道简介").unwrap();
         assert_eq!(read_text_file(&good).unwrap(), "频道简介");
-        let bad = dir.join("bad.txt");
         std::fs::write(&bad, [b'a', 0xff]).unwrap();
-        let message = read_text_file(&bad).unwrap_err().to_string();
-        assert!(message.contains("not valid UTF-8"), "{message}");
+        assert!(
+            read_text_file(&bad)
+                .unwrap_err()
+                .to_string()
+                .contains("not valid UTF-8")
+        );
         assert!(read_text_file(&dir.join("missing.txt")).is_err());
-        std::fs::remove_dir_all(&dir).unwrap();
+    }
+
+    #[test]
+    fn refusal_messages_name_field_and_available_utf8_routes() {
+        let qm = QuestionMarkRun { code_page: 936 };
+        let r = |stdin, file_flag| TextRoutes { stdin, file_flag };
+        let cases: &[(&str, LossyText, TextRoutes, &[&str], &[&str])] = &[
+            (
+                "channel name",
+                qm,
+                r(false, Some("--body-file")),
+                &[
+                    "channel name",
+                    "code page 936",
+                    "Nothing was sent",
+                    "`--body-file <path>`",
+                ],
+                &["--stdin"],
+            ),
+            (
+                "message",
+                ReplacementCharacter,
+                r(true, None),
+                &[
+                    "U+FFFD",
+                    "$OutputEncoding = [System.Text.UTF8Encoding]::new($false)",
+                    "`--stdin`",
+                    "never `New-Object`",
+                ],
+                &["UTF-8 file"],
+            ),
+            (
+                "message",
+                AsciiOnlyQuestionMarks,
+                r(true, Some("--file")),
+                &[
+                    "not one non-ASCII character",
+                    "Set-Content -Encoding utf8",
+                    "Nothing was sent",
+                ],
+                &[],
+            ),
+            (
+                "channel name",
+                qm,
+                TextRoutes::default(),
+                &["shell whose code page is UTF-8"],
+                &[],
+            ),
+            (
+                "command argument",
+                AsciiOnlyQuestionMarks,
+                TextRoutes::default(),
+                &["as an argument from a UTF-8 PowerShell"],
+                &[],
+            ),
+        ];
+        for (field, lossy, routes, req, forbid) in cases {
+            let msg = lossy_text_message(field, *lossy, *routes);
+            for needle in *req {
+                assert!(msg.contains(needle), "missing `{needle}` in `{msg}`");
+            }
+            for needle in *forbid {
+                assert!(!msg.contains(needle), "unexpected `{needle}` in `{msg}`");
+            }
+        }
     }
 }

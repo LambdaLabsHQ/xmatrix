@@ -247,58 +247,56 @@ pub enum QuotaRead {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::agent_presets;
+    use crate::{agent_preset_by_id, agent_presets};
 
     #[test]
     fn every_registry_recipe_deserializes_with_typed_controls() {
         for preset in agent_presets() {
-            let management = preset
+            let m = preset
                 .management
                 .as_ref()
-                .unwrap_or_else(|| panic!("{} has no management entry", preset.id));
-            for recipe in [
-                &management.install,
-                &management.update,
-                &management.uninstall,
-            ] {
-                for command in [recipe.unix.as_ref(), recipe.windows.as_ref()]
+                .unwrap_or_else(|| panic!("{} missing management", preset.id));
+            for recipe in [&m.install, &m.update, &m.uninstall] {
+                for cmd in [recipe.unix.as_ref(), recipe.windows.as_ref()]
                     .into_iter()
                     .flatten()
                 {
-                    assert!(!command.command.is_empty(), "{}", preset.id);
+                    assert!(!cmd.command.is_empty(), "{}", preset.id);
                 }
             }
-            if let Some(logout) = management.login.as_ref().and_then(|login| login.logout.as_ref())
-            {
-                assert!(!logout.command.is_empty(), "{}", preset.id);
-                assert!(!logout.args.is_empty(), "{}", preset.id);
+            if let Some(logout) = m.login.as_ref().and_then(|l| l.logout.as_ref()) {
+                assert!(
+                    !logout.command.is_empty() && !logout.args.is_empty(),
+                    "{}",
+                    preset.id
+                );
             }
-            if management.auto_update.behavior == AutoUpdateBehavior::Unsupported {
-                assert!(management.install.current().is_none(), "{}", preset.id);
+            if m.auto_update.behavior == AutoUpdateBehavior::Unsupported {
+                assert!(m.install.current().is_none(), "{}", preset.id);
             }
         }
-        let claude = crate::agent_preset_by_id("claude").unwrap();
-        let management = claude.management.as_ref().unwrap();
+        let claude = agent_preset_by_id("claude")
+            .unwrap()
+            .management
+            .as_ref()
+            .unwrap();
         assert_eq!(
-            management.auto_update.controls[0],
+            claude.auto_update.controls[0],
             AutoUpdateControl::Env {
                 key: "DISABLE_AUTOUPDATER".into(),
                 enabled: None,
-                disabled: "1".into(),
+                disabled: "1".into()
             }
         );
-        assert_eq!(
-            management.latest.as_ref().unwrap().kind,
-            LatestRegistry::Npm
-        );
-        let gemini = crate::agent_preset_by_id("gemini").unwrap();
+        assert_eq!(claude.latest.as_ref().unwrap().kind, LatestRegistry::Npm);
         assert!(matches!(
-            &gemini.management.as_ref().unwrap().auto_update.controls[0],
+            &agent_preset_by_id("gemini").unwrap().management.as_ref().unwrap().auto_update.controls[0],
             AutoUpdateControl::Json(FileControl { key, .. }) if key == "general.enableAutoUpdate"
         ));
-        let vibe = crate::agent_preset_by_id("vibe").unwrap();
         assert_eq!(
-            vibe.management
+            agent_preset_by_id("vibe")
+                .unwrap()
+                .management
                 .as_ref()
                 .unwrap()
                 .latest

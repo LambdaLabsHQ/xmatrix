@@ -64,7 +64,10 @@ fn write_daemon_state_file(path: &std::path::Path, contents: &str) {
 }
 
 fn record_daemon_service_manager(manager: &str) {
-    write_daemon_state_file(&daemon_service_manager_state_path(), &format!("{manager}\n"));
+    write_daemon_state_file(
+        &daemon_service_manager_state_path(),
+        &format!("{manager}\n"),
+    );
 }
 
 fn clear_daemon_service_manager() {
@@ -989,27 +992,24 @@ fn install_resolved_daemon_service(binary: &Path) -> error::Result<DaemonService
 mod tests {
     use super::*;
 
-    fn home() -> PathBuf {
-        PathBuf::from("/Users/tester")
+    fn has(haystack: &str, needles: &[&str]) {
+        for n in needles {
+            assert!(haystack.contains(n), "missing `{n}`");
+        }
+    }
+
+    fn lacks(haystack: &str, needles: &[&str]) {
+        for n in needles {
+            assert!(!haystack.contains(n), "unexpected `{n}`");
+        }
     }
 
     #[test]
-    fn windows_setup_turns_long_paths_on_through_one_elevated_command() {
-        let script = windows_long_paths_script();
-        assert!(script.starts_with(r"$key = 'HKLM:\SYSTEM\CurrentControlSet\Control\FileSystem'"));
-        assert!(script.contains("-Verb RunAs"));
-        // The elevated child receives the exact command, single-quoted once.
-        assert!(script.contains(
-            r"'New-ItemProperty -Path ''HKLM:\SYSTEM\CurrentControlSet\Control\FileSystem'' -Name LongPathsEnabled -Value 1 -PropertyType DWord -Force'"
-        ));
-        assert!(script.contains("throw 'LongPathsEnabled is still 0"));
-    }
-
-    #[test]
-    fn daemon_path_puts_the_binary_directory_first_and_covers_user_bins() {
-        let path = daemon_path_unix(Path::new("/opt/xm/bin/xmatrix"), &home());
+    fn unix_path_linger_and_missing_binary_refusal() {
+        let home = PathBuf::from("/Users/tester");
+        let path = daemon_path_unix(Path::new("/opt/xm/bin/xmatrix"), &home);
         assert!(path.starts_with("/opt/xm/bin:"));
-        for required in [
+        for req in [
             "/Users/tester/.cargo/bin",
             "/opt/homebrew/bin",
             "/usr/local/bin",
@@ -1017,319 +1017,188 @@ mod tests {
             "/Users/tester/bin",
             "/usr/bin",
         ] {
-            assert!(
-                path.split(':').any(|segment| segment == required),
-                "{required}"
-            );
+            assert!(path.split(':').any(|s| s == req), "{req}");
         }
-    }
-
-    // Unix artifacts: `Path::join` puts backslashes in these on Windows.
-    #[cfg(unix)]
-    #[test]
-    fn launchd_plist_registers_the_binary_with_agent_survival_and_a_full_path() {
-        let plist = launchd_plist(Path::new("/Users/tester/.local/bin/xmatrix"), &home());
-        assert!(plist.contains("<string>sh.xmatrix.daemon</string>"));
-        assert!(plist.contains(
-            "<array>\n    <string>/Users/tester/.local/bin/xmatrix</string>\n    <string>daemon</string>\n  </array>"
-        ));
-        assert!(plist.contains("<key>AbandonProcessGroup</key>\n  <true/>"));
-        assert!(plist.contains("<key>KeepAlive</key>\n  <true/>"));
-        assert!(
-            plist.contains("<key>XMATRIX_DAEMON_RESTART_WAIT_LOCK</key>\n    <string>1</string>")
-        );
-        assert!(plist.contains("<key>LANG</key>\n    <string>en_US.UTF-8</string>"));
-        assert!(plist.contains("<key>LC_ALL</key>\n    <string>en_US.UTF-8</string>"));
-        assert!(plist.contains("<string>/Users/tester/.local/bin:/Users/tester/.cargo/bin:"));
-        assert!(plist.contains("<string>/Users/tester/Library/Logs/xmatrix-daemon.log</string>"));
-        assert!(
-            plist.contains("<string>/Users/tester/Library/Logs/xmatrix-daemon.err.log</string>")
-        );
-    }
-
-    // Unix artifacts: `Path::join` puts backslashes in these on Windows.
-    #[cfg(unix)]
-    #[test]
-    fn launchd_plist_escapes_xml_in_paths() {
-        let plist = launchd_plist(Path::new("/Users/a&b/<bin>/\"x\"/xmatrix"), &home());
-        assert!(
-            plist.contains("<string>/Users/a&amp;b/&lt;bin&gt;/&quot;x&quot;/xmatrix</string>")
-        );
-        assert!(!plist.contains("a&b"));
-    }
-
-    #[test]
-    fn linux_user_linger_enables_lingering_for_the_current_user() {
         assert_eq!(linux_user_linger_args(), ["enable-linger"]);
-    }
-
-    // Unix artifacts: `Path::join` puts backslashes in these on Windows.
-    #[cfg(unix)]
-    #[test]
-    fn systemd_unit_keeps_agents_alive_across_daemon_restarts() {
-        let unit = systemd_unit(
-            Path::new("/home/tester/.local/bin/xmatrix"),
-            Path::new("/home/tester"),
-        );
-        assert!(unit.contains("ExecStart=\"/home/tester/.local/bin/xmatrix\" daemon\n"));
-        assert!(unit.contains("Environment=PATH=/home/tester/.local/bin:/home/tester/.cargo/bin:"));
-        assert!(unit.contains("KillMode=process\n"));
-        assert!(unit.contains("Restart=always\n"));
-        assert!(unit.contains("WantedBy=default.target\n"));
-    }
-
-    // Unix artifacts: `Path::join` puts backslashes in these on Windows.
-    #[cfg(unix)]
-    #[test]
-    fn definition_paths_follow_each_manager_convention() {
-        assert_eq!(
-            launchd_plist_path(&home()),
-            PathBuf::from("/Users/tester/Library/LaunchAgents/sh.xmatrix.daemon.plist")
-        );
-        assert_eq!(
-            systemd_unit_path(Path::new("/home/tester")),
-            PathBuf::from("/home/tester/.config/systemd/user/xmatrix-daemon.service")
-        );
-    }
-
-    #[test]
-    fn a_missing_binary_is_refused_before_any_service_is_touched() {
-        let error = install_daemon_service(Some(Path::new("/definitely/missing/xmatrix")))
+        let err = install_daemon_service(Some(Path::new("/definitely/missing/xmatrix")))
             .unwrap_err()
             .to_string();
-        assert!(error.contains("is not a file"), "{error}");
+        assert!(err.contains("is not a file"), "{err}");
+    }
+
+    // Unix artifacts: `Path::join` puts backslashes in these on Windows.
+    #[cfg(unix)]
+    #[test]
+    fn unix_launchd_and_systemd_definitions_keep_agents_alive_and_escape_paths() {
+        let home = Path::new("/Users/tester");
+        let plist = launchd_plist(Path::new("/Users/tester/.local/bin/xmatrix"), home);
+        has(&plist, &[
+            "<string>sh.xmatrix.daemon</string>",
+            "<array>\n    <string>/Users/tester/.local/bin/xmatrix</string>\n    <string>daemon</string>\n  </array>",
+            "<key>AbandonProcessGroup</key>\n  <true/>",
+            "<key>KeepAlive</key>\n  <true/>",
+            "<key>XMATRIX_DAEMON_RESTART_WAIT_LOCK</key>\n    <string>1</string>",
+            "<key>LANG</key>\n    <string>en_US.UTF-8</string>",
+            "<key>LC_ALL</key>\n    <string>en_US.UTF-8</string>",
+            "<string>/Users/tester/.local/bin:/Users/tester/.cargo/bin:",
+            "<string>/Users/tester/Library/Logs/xmatrix-daemon.log</string>",
+            "<string>/Users/tester/Library/Logs/xmatrix-daemon.err.log</string>",
+        ]);
+        let esc = launchd_plist(Path::new("/Users/a&b/<bin>/\"x\"/xmatrix"), home);
+        assert!(esc.contains("<string>/Users/a&amp;b/&lt;bin&gt;/&quot;x&quot;/xmatrix</string>"));
+        assert!(!esc.contains("a&b"));
+
+        let lhome = Path::new("/home/tester");
+        let unit = systemd_unit(Path::new("/home/tester/.local/bin/xmatrix"), lhome);
+        has(&unit, &[
+            "ExecStart=\"/home/tester/.local/bin/xmatrix\" daemon\n",
+            "Environment=PATH=/home/tester/.local/bin:/home/tester/.cargo/bin:",
+            "KillMode=process\n",
+            "Restart=always\n",
+            "WantedBy=default.target\n",
+        ]);
+        let lp = PathBuf::from("/Users/tester/Library/LaunchAgents/sh.xmatrix.daemon.plist");
+        let sp = PathBuf::from("/home/tester/.config/systemd/user/xmatrix-daemon.service");
+        assert_eq!(launchd_plist_path(home), lp);
+        assert_eq!(systemd_unit_path(lhome), sp);
     }
 
     #[test]
-    fn windows_scheduled_task_runs_the_daemon_through_conhost_headless() {
-        let script = windows_daemon_scheduled_task_script(
-            Path::new(r"C:\Users\tester\.local\bin\xmatrix.exe"),
-            4242,
-        );
-        assert!(script.contains(r"$InstallPath = 'C:\Users\tester\.local\bin\xmatrix.exe'"));
-        assert!(script.contains(&format!("$taskName = '{WINDOWS_DAEMON_TASK_NAME}'")));
-        assert!(script.contains(&format!(
-            "$legacyTaskName = '{WINDOWS_DAEMON_LEGACY_TASK_NAME}'"
-        )));
-        assert!(script.contains("function New-ConhostDaemonAction"));
-        assert!(script.contains("function Test-ConhostDaemonAction"));
-        assert!(script.contains(r"System32\conhost.exe"));
-        assert!(script.contains("'--headless \"' + $InstallPath + '\" daemon'"));
-        assert!(script.contains("-Execute $conhost"));
-        assert!(
-            script.contains("conhost.exe was not found; refusing to schedule a console daemon")
-        );
-        assert!(script.contains("$action = New-ConhostDaemonAction"));
-        assert!(script.contains("(Test-ConhostDaemonAction $existingAction)"));
-        assert!(!script.contains("-Execute $InstallPath"));
-        assert!(!script.contains("-Argument \"daemon\""));
-        assert!(!script.contains("Install-DaemonLaunchHelper"));
-        assert!(!script.to_ascii_lowercase().contains("csc.exe"));
-        assert!(script.contains("New-ScheduledTaskTrigger -AtLogOn -User $currentUser"));
-        assert!(script.contains("-RestartCount 999"));
-        // Task Scheduler restarts only a task that failed to start; the
-        // repeating trigger is what brings back a daemon that exited (#2054).
-        assert!(script.contains(
-            "New-ScheduledTaskTrigger -Once -At ([DateTime]::Today) -RepetitionInterval (New-TimeSpan -Minutes 1)"
-        ));
-        assert!(script.contains("-Trigger @($trigger, $watchdogTrigger)"));
-        assert!(script.contains("$_.Repetition.Interval -eq 'PT1M'"));
-        assert!(script.contains("$keepExistingTask = ("));
-        assert!(script.contains("if (-not $keepExistingTask)"));
-        assert!(script.contains("Register-ScheduledTask"));
-        assert!(script.contains("Start-ScheduledTask -TaskName $taskName"));
-        assert!(script.contains(&format!(
-            "Unregister-ScheduledTask -TaskName '{WINDOWS_DAEMON_WATCHDOG_TASK_NAME}'"
-        )));
-        assert!(script.contains(&format!(
-            "Unregister-ScheduledTask -TaskName '{WINDOWS_DAEMON_USER_WATCHDOG_TASK_NAME}'"
-        )));
-        assert!(!script.to_ascii_lowercase().contains("wscript"));
-        assert!(!script.to_ascii_lowercase().contains("launch-hidden"));
-        assert!(!script.to_ascii_lowercase().contains("active-generation"));
+    fn windows_service_and_watchdog_scripts_enforce_conhost_quoting_and_cleanup() {
+        let lp = windows_long_paths_script();
+        assert!(lp.starts_with(r"$key = 'HKLM:\SYSTEM\CurrentControlSet\Control\FileSystem'"));
+        has(&lp, &[
+            "-Verb RunAs",
+            r"'New-ItemProperty -Path ''HKLM:\SYSTEM\CurrentControlSet\Control\FileSystem'' -Name LongPathsEnabled -Value 1 -PropertyType DWord -Force'",
+            "throw 'LongPathsEnabled is still 0",
+        ]);
+
+        let task = format!("$taskName = '{WINDOWS_DAEMON_TASK_NAME}'");
+        let legacy = format!("$legacyTaskName = '{WINDOWS_DAEMON_LEGACY_TASK_NAME}'");
+        let unreg_wd = format!("Unregister-ScheduledTask -TaskName '{WINDOWS_DAEMON_WATCHDOG_TASK_NAME}'");
+        let unreg_u = format!("Unregister-ScheduledTask -TaskName '{WINDOWS_DAEMON_USER_WATCHDOG_TASK_NAME}'");
+        let install = Path::new(r"C:\Users\tester\.local\bin\xmatrix.exe");
+        let script = windows_daemon_scheduled_task_script(install, 4242);
+        let wd = windows_daemon_watchdog_register_script(install);
+
+        for s in [&script, &wd] {
+            has(s, &[
+                r"$InstallPath = 'C:\Users\tester\.local\bin\xmatrix.exe'",
+                r"System32\conhost.exe",
+                "'--headless \"' + $InstallPath + '\" daemon'",
+                "-Execute $conhost",
+                "conhost.exe was not found; refusing to schedule a console daemon",
+                "Test-ConhostDaemonAction $existingAction",
+                "New-ScheduledTaskTrigger -AtLogOn -User $currentUser",
+                "New-ScheduledTaskTrigger -Once -At ([DateTime]::Today) -RepetitionInterval (New-TimeSpan -Minutes 1)",
+                "$_.Repetition.Interval -eq 'PT1M'",
+            ]);
+            lacks(s, &["Install-DaemonLaunchHelper"]);
+            lacks(&s.to_ascii_lowercase(), &["csc.exe", "wscript"]);
+        }
+
+        has(&script, &[
+            &task,
+            &legacy,
+            "function New-ConhostDaemonAction",
+            "function Test-ConhostDaemonAction",
+            "$action = New-ConhostDaemonAction",
+            "-RestartCount 999",
+            "-Trigger @($trigger, $watchdogTrigger)",
+            "$keepExistingTask = (",
+            "if (-not $keepExistingTask)",
+            "Register-ScheduledTask",
+            "Start-ScheduledTask -TaskName $taskName",
+            &unreg_wd,
+            &unreg_u,
+            "$callerPid = 4242",
+            "$_.ProcessId -ne $callerPid",
+            r#"xmatrix\.exe"?\s+daemon(\s|$)"#,
+        ]);
+        lacks(&script, &["-Execute $InstallPath", "-Argument \"daemon\"", r"\sdaemon(\s|$)"]);
+        lacks(&script.to_ascii_lowercase(), &["launch-hidden", "active-generation"]);
+
+        let qpath = Path::new(r"C:\Users\O'Brien\.local\bin\xmatrix.exe");
+        let quoted = windows_daemon_scheduled_task_script(qpath, 1);
+        has(&quoted, &[
+            r"$InstallPath = 'C:\Users\O''Brien\.local\bin\xmatrix.exe'",
+            "Remove-ItemProperty -Path $runKey -Name $runValueName",
+        ]);
+
+        let fb = windows_daemon_run_key_fallback_script(qpath, 4242);
+        has(&fb, &[
+            r"$InstallPath = 'C:\Users\O''Brien\.local\bin\xmatrix.exe'",
+            WINDOWS_DAEMON_RUN_KEY_PATH,
+            WINDOWS_DAEMON_RUN_VALUE_NAME,
+            "New-ItemProperty -Path $runKey -Name $runValueName",
+            "$_.ProcessId -ne $callerPid",
+            "Start-Process -FilePath $InstallPath -ArgumentList 'daemon' -WorkingDirectory $installDirectory -WindowStyle Hidden",
+        ]);
+        lacks(&fb, &["Register-ScheduledTask"]);
+
+        let un = windows_daemon_uninstall_script(4242);
+        has(&un, &[
+            &task,
+            &legacy,
+            WINDOWS_DAEMON_RUN_KEY_PATH,
+            WINDOWS_DAEMON_RUN_VALUE_NAME,
+            "Unregister-ScheduledTask -TaskName $taskName",
+            "Unregister-ScheduledTask -TaskName $legacyTaskName",
+            &unreg_wd,
+            &unreg_u,
+            "Remove-ItemProperty -Path $runKey -Name $runValueName",
+            "$callerPid = 4242",
+            "Stop-XMatrixDaemonProcesses",
+        ]);
+        lacks(&un, &["xmatrix-daemon-launch.exe"]);
+
+        let wd_name = format!("$watchdogTaskName = '{WINDOWS_DAEMON_WATCHDOG_TASK_NAME}'");
+        let wd_user = format!("$watchdogUserTaskName = '{WINDOWS_DAEMON_USER_WATCHDOG_TASK_NAME}'");
+        has(&wd, &[
+            &wd_name,
+            &wd_user,
+            "added the daemon watchdog trigger to the scheduled task",
+            "updated the login task action to conhost --headless",
+            "Set-ScheduledTask -TaskName $taskName -Action $loginAction -Trigger $triggers",
+            "Test-ReadyWatchdogTask",
+            "Register-WatchdogTask $watchdogUserTaskName",
+            "-MultipleInstances IgnoreNew",
+            "Register-StandaloneDaemonWatchdog",
+            "[char]0x62D2",
+            WATCHDOG_RESTART_ABSENT,
+        ]);
+        assert!(wd.contains("$existingWatchdog.Settings.Enabled") || wd.contains("$task.Settings.Enabled"));
+        lacks(&wd, &["Stop-XMatrixDaemonProcesses", "Stop-ScheduledTask"]);
     }
 
-    #[test]
-    fn windows_daemon_stop_filter_skips_the_setup_daemon_caller() {
-        let script = windows_daemon_scheduled_task_script(
-            Path::new(r"C:\Users\tester\.local\bin\xmatrix.exe"),
-            4242,
-        );
-        assert!(script.contains("$callerPid = 4242"));
-        assert!(script.contains("$_.ProcessId -ne $callerPid"));
-        assert!(script.contains(r#"xmatrix\.exe"?\s+daemon(\s|$)"#));
-        assert!(
-            !script.contains(r"\sdaemon(\s|$)"),
-            "loose daemon substring must not remain; it matches `setup daemon`"
-        );
-    }
-
-    // The failure text a Chinese-locale PowerShell reports (`拒绝访问。`) must
-    // reach the caller readable, not as OEM-code-page bytes decoded as U+FFFD.
     #[cfg(windows)]
     #[test]
-    fn windows_setup_script_failures_reach_the_caller_as_utf8() {
-        let detail = run_windows_setup_script(
-            "$path = 'C:\\Users\\张三\\.local\\bin\\xmatrix.exe'\nthrow \"拒绝访问。 $path\"",
-        )
-        .unwrap()
-        .unwrap_err();
-        assert!(
-            detail.contains(r"拒绝访问。 C:\Users\张三\.local\bin\xmatrix.exe"),
-            "{detail}"
-        );
-        assert!(!detail.contains('\u{fffd}'), "{detail}");
-    }
-
-    #[cfg(windows)]
-    #[test]
-    fn a_successful_windows_setup_script_reports_no_failure() {
-        assert_eq!(
-            run_windows_setup_script("Write-Output 'ok'").unwrap(),
-            Ok(())
-        );
+    fn windows_setup_script_reports_utf8_failures_and_success() {
+        let s = "$path = 'C:\\Users\\张三\\.local\\bin\\xmatrix.exe'\nthrow \"拒绝访问。 $path\"";
+        let detail = run_windows_setup_script(s).unwrap().unwrap_err();
+        let want = r"拒绝访问。 C:\Users\张三\.local\bin\xmatrix.exe";
+        assert!(detail.contains(want) && !detail.contains('\u{fffd}'), "{detail}");
+        assert_eq!(run_windows_setup_script("Write-Output 'ok'").unwrap(), Ok(()));
     }
 
     #[test]
-    fn windows_scheduled_task_script_escapes_single_quotes_in_paths() {
-        let script = windows_daemon_scheduled_task_script(
-            Path::new(r"C:\Users\O'Brien\.local\bin\xmatrix.exe"),
-            1,
-        );
-        assert!(script.contains(r"$InstallPath = 'C:\Users\O''Brien\.local\bin\xmatrix.exe'"));
-        assert!(script.contains("Remove-ItemProperty -Path $runKey -Name $runValueName"));
-    }
-
-    #[test]
-    fn windows_task_permission_denied_matches_english_hresult_and_chinese_errors() {
-        assert!(is_windows_task_permission_denied(
-            "Register-ScheduledTask : Access is denied.\n+ CategoryInfo : PermissionDenied"
-        ));
-        assert!(is_windows_task_permission_denied(
-            "FullyQualifiedErrorId : HRESULT 0x80070005,Register-ScheduledTask"
-        ));
-        assert!(is_windows_task_permission_denied(
-            "Register-ScheduledTask : 拒绝访问。"
-        ));
-        assert!(!is_windows_task_permission_denied(
-            "The system cannot find the file specified."
-        ));
-    }
-
-    #[test]
-    fn windows_run_key_fallback_registers_hkcu_logon_and_starts_daemon_directly() {
-        let script = windows_daemon_run_key_fallback_script(
-            Path::new(r"C:\Users\O'Brien\.local\bin\xmatrix.exe"),
-            4242,
-        );
-        assert!(script.contains(r"$InstallPath = 'C:\Users\O''Brien\.local\bin\xmatrix.exe'"));
-        assert!(script.contains(WINDOWS_DAEMON_RUN_KEY_PATH));
-        assert!(script.contains(WINDOWS_DAEMON_RUN_VALUE_NAME));
-        assert!(script.contains("New-ItemProperty -Path $runKey -Name $runValueName"));
-        assert!(script.contains("$_.ProcessId -ne $callerPid"));
-        assert!(script.contains(
-            "Start-Process -FilePath $InstallPath -ArgumentList 'daemon' -WorkingDirectory $installDirectory -WindowStyle Hidden"
-        ));
-        assert!(!script.contains("Register-ScheduledTask"));
-    }
-
-    #[test]
-    fn windows_daemon_uninstall_removes_scheduled_tasks_hkcu_run_and_stops_processes() {
-        let script = windows_daemon_uninstall_script(4242);
-        assert!(script.contains(&format!("$taskName = '{WINDOWS_DAEMON_TASK_NAME}'")));
-        assert!(script.contains(&format!(
-            "$legacyTaskName = '{WINDOWS_DAEMON_LEGACY_TASK_NAME}'"
-        )));
-        assert!(script.contains(WINDOWS_DAEMON_RUN_KEY_PATH));
-        assert!(script.contains(WINDOWS_DAEMON_RUN_VALUE_NAME));
-        assert!(script.contains("Unregister-ScheduledTask -TaskName $taskName"));
-        assert!(script.contains("Unregister-ScheduledTask -TaskName $legacyTaskName"));
-        assert!(script.contains(&format!(
-            "Unregister-ScheduledTask -TaskName '{WINDOWS_DAEMON_WATCHDOG_TASK_NAME}'"
-        )));
-        assert!(script.contains(&format!(
-            "Unregister-ScheduledTask -TaskName '{WINDOWS_DAEMON_USER_WATCHDOG_TASK_NAME}'"
-        )));
-        assert!(script.contains("Remove-ItemProperty -Path $runKey -Name $runValueName"));
-        assert!(script.contains("$callerPid = 4242"));
-        assert!(script.contains("Stop-XMatrixDaemonProcesses"));
-        assert!(!script.contains("xmatrix-daemon-launch.exe"));
-    }
-
-    #[test]
-    fn windows_watchdog_follows_the_recorded_outcome_not_the_manager_name() {
-        let run_key_without = DaemonServiceInstall {
-            manager: WINDOWS_RUN_KEY_MANAGER,
-            definition_path: PathBuf::from(WINDOWS_DAEMON_RUN_KEY_PATH),
-            watchdog: false,
-        };
-        assert!(!run_key_without.has_watchdog());
-
-        let run_key_with = DaemonServiceInstall {
-            manager: WINDOWS_RUN_KEY_MANAGER,
-            definition_path: PathBuf::from(WINDOWS_DAEMON_RUN_KEY_PATH),
-            watchdog: true,
-        };
-        assert!(run_key_with.has_watchdog());
-
-        let scheduled = DaemonServiceInstall {
-            manager: "scheduled-task",
-            definition_path: PathBuf::from(WINDOWS_DAEMON_TASK_NAME),
-            watchdog: true,
-        };
-        assert!(scheduled.has_watchdog());
-
-        let elevated_without = DaemonServiceInstall {
-            manager: "scheduled-task",
-            definition_path: PathBuf::from(WINDOWS_DAEMON_TASK_NAME),
-            watchdog: false,
-        };
-        assert!(!elevated_without.has_watchdog());
-    }
-
-    #[test]
-    fn windows_standalone_watchdog_task_uses_the_current_user_and_minute_trigger() {
-        let script = windows_daemon_watchdog_register_script(Path::new(
-            r"C:\Users\tester\.local\bin\xmatrix.exe",
-        ));
-        assert!(script.contains(&format!(
-            "$watchdogTaskName = '{WINDOWS_DAEMON_WATCHDOG_TASK_NAME}'"
-        )));
-        assert!(script.contains(&format!(
-            "$watchdogUserTaskName = '{WINDOWS_DAEMON_USER_WATCHDOG_TASK_NAME}'"
-        )));
-        assert!(script.contains(r"$InstallPath = 'C:\Users\tester\.local\bin\xmatrix.exe'"));
-        assert!(script.contains(r"System32\conhost.exe"));
-        assert!(script.contains("'--headless \"' + $InstallPath + '\" daemon'"));
-        assert!(script.contains("-Execute $conhost"));
-        assert!(
-            script.contains("conhost.exe was not found; refusing to schedule a console daemon")
-        );
-        assert!(script.contains("added the daemon watchdog trigger to the scheduled task"));
-        assert!(script.contains("updated the login task action to conhost --headless"));
-        assert!(script.contains(
-            "Set-ScheduledTask -TaskName $taskName -Action $loginAction -Trigger $triggers"
-        ));
-        assert!(script.contains("Test-ConhostDaemonAction $existingAction"));
-        assert!(!script.contains("Install-DaemonLaunchHelper"));
-        assert!(!script.to_ascii_lowercase().contains("csc.exe"));
-        assert!(script.contains("New-ScheduledTaskTrigger -AtLogOn -User $currentUser"));
-        assert!(script.contains(
-            "New-ScheduledTaskTrigger -Once -At ([DateTime]::Today) -RepetitionInterval (New-TimeSpan -Minutes 1)"
-        ));
-        assert!(script.contains("$_.Repetition.Interval -eq 'PT1M'"));
-        assert!(script.contains("Test-ReadyWatchdogTask"));
-        assert!(script.contains("Register-WatchdogTask $watchdogUserTaskName"));
-        assert!(
-            script.contains("$existingWatchdog.Settings.Enabled")
-                || script.contains("$task.Settings.Enabled")
-        );
-        assert!(script.contains("-MultipleInstances IgnoreNew"));
-        assert!(script.contains("Register-StandaloneDaemonWatchdog"));
-        assert!(!script.contains("Stop-XMatrixDaemonProcesses"));
-        assert!(!script.contains("Stop-ScheduledTask"));
-        assert!(!script.to_ascii_lowercase().contains("wscript"));
-        assert!(script.contains("[char]0x62D2"));
-        assert!(script.contains(WATCHDOG_RESTART_ABSENT));
+    fn windows_permission_errors_and_watchdog_flags_classify_accurately() {
+        for (msg, exp) in [
+            ("Register-ScheduledTask : Access is denied.\n+ CategoryInfo : PermissionDenied", true),
+            ("FullyQualifiedErrorId : HRESULT 0x80070005,Register-ScheduledTask", true),
+            ("Register-ScheduledTask : 拒绝访问。", true),
+            ("The system cannot find the file specified.", false),
+        ] {
+            assert_eq!(is_windows_task_permission_denied(msg), exp, "{msg}");
+        }
+        for (manager, path, watchdog) in [
+            (WINDOWS_RUN_KEY_MANAGER, WINDOWS_DAEMON_RUN_KEY_PATH, false),
+            (WINDOWS_RUN_KEY_MANAGER, WINDOWS_DAEMON_RUN_KEY_PATH, true),
+            ("scheduled-task", WINDOWS_DAEMON_TASK_NAME, true),
+            ("scheduled-task", WINDOWS_DAEMON_TASK_NAME, false),
+        ] {
+            let inst = DaemonServiceInstall { manager, definition_path: path.into(), watchdog };
+            assert_eq!(inst.has_watchdog(), watchdog);
+        }
     }
 }

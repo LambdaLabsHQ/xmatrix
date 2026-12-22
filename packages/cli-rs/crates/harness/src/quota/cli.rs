@@ -279,21 +279,19 @@ mod tests {
     use super::*;
 
     #[test]
-    fn semver_is_the_first_dotted_triple() {
-        assert_eq!(
-            parse_cli_semver("2.1.331 (Claude Code)\n"),
-            Some((2, 1, 331))
-        );
-        assert_eq!(parse_cli_semver("opencode v2.4.1"), Some((2, 4, 1)));
-        assert_eq!(parse_cli_semver("1.19.6"), Some((1, 19, 6)));
-        assert_eq!(parse_cli_semver("build 7"), None);
-    }
+    fn semver_cache_key_and_credential_fingerprints() {
+        for (input, expected) in [
+            ("2.1.331 (Claude Code)\n", Some((2, 1, 331))),
+            ("opencode v2.4.1", Some((2, 4, 1))),
+            ("1.19.6", Some((1, 19, 6))),
+            ("build 7", None),
+        ] {
+            assert_eq!(parse_cli_semver(input), expected);
+        }
 
-    #[test]
-    fn login_cache_key_holds_no_raw_override_value() {
-        let env = |key: &str| match key {
-            "TOKEN" => Some("secret-token".to_string()),
-            "CONFIG_DIR" => Some("/opt/config".to_string()),
+        let env = |k: &str| match k {
+            "TOKEN" => Some("secret-token".into()),
+            "CONFIG_DIR" => Some("/opt/config".into()),
             _ => None,
         };
         let key = login_cache_key(
@@ -303,30 +301,30 @@ mod tests {
             &["CONFIG_DIR"],
             &env,
         );
-        assert!(!key.contains("secret-token"), "{key}");
-        assert!(key.contains("CONFIG_DIR=/opt/config"), "{key}");
-        assert!(!key.contains("UNSET"), "{key}");
-        let without = login_cache_key(
-            "process",
-            Some(Path::new("/home/u")),
-            &["TOKEN"],
-            &[],
-            &|_| None,
+        assert!(
+            !key.contains("secret-token")
+                && key.contains("CONFIG_DIR=/opt/config")
+                && !key.contains("UNSET")
         );
-        assert_ne!(key, without);
-    }
+        assert_ne!(
+            key,
+            login_cache_key(
+                "process",
+                Some(Path::new("/home/u")),
+                &["TOKEN"],
+                &[],
+                &|_| None
+            )
+        );
 
-    #[test]
-    fn credential_state_fingerprint_tracks_metadata_changes_without_opening() {
         let dir = crate::quota::TestTempDir::new("cli", "cred-fp");
         let file = dir.join("token");
         let missing = credential_state_fingerprint(std::slice::from_ref(&file));
         std::fs::write(&file, "acct-a").unwrap();
         let first = credential_state_fingerprint(std::slice::from_ref(&file));
-        assert_ne!(missing, first);
         std::fs::write(&file, "acct-b-longer").unwrap();
         let second = credential_state_fingerprint(std::slice::from_ref(&file));
-        assert_ne!(first, second);
+        assert!(missing != first && first != second);
     }
 
     #[cfg(unix)]
@@ -334,9 +332,9 @@ mod tests {
     fn credential_state_fingerprint_never_opens_fifo() {
         let dir = crate::quota::TestTempDir::new("cli", "cred-fifo");
         let fifo = dir.join("token");
-        let fifo_for_task = fifo.clone();
-        let fp = crate::quota::read_beside_fifos(std::slice::from_ref(&fifo), async move {
-            credential_state_fingerprint(&[fifo_for_task])
+        let path = fifo.clone();
+        let fp = crate::quota::read_beside_fifos(&[fifo], async move {
+            credential_state_fingerprint(&[path])
         });
         assert!(fp.starts_with("cred#"));
     }

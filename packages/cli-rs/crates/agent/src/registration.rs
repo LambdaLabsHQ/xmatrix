@@ -1004,72 +1004,143 @@ async fn command_request(
 #[cfg(test)]
 mod tests {
     use super::*;
+    use serde_json::json;
+
+    fn key(harness: &str) -> Value {
+        space_key("space", "owner".into(), "machine".into(), harness.into())
+    }
 
     fn registration_details() -> Value {
-        serde_json::json!({
+        json!({
             "displayName": "antigravity", "version": 4,
             "canManageOwnerGrant": true, "canConfigureSpace": true,
-            "configuration": {"workingMode": "autonomous", "instructions": "Keep it short.",
-                "workspaceReferences": ["ws-1"], "model": "gemini-4-argon-medium"},
+            "configuration": {
+                "workingMode": "autonomous", "instructions": "Keep it short.",
+                "workspaceReferences": ["ws-1"], "model": "gemini-4-argon-medium"
+            },
             "access": {"grant": {"state": "active", "revision": 7,
                 "limits": {"workspaces": ["ws-1"], "models": [], "capabilities": []}}},
         })
     }
 
     #[test]
-    fn setting_a_model_changes_only_the_model_and_keeps_the_rest_of_the_configuration() {
-        let key = space_key(
-            "space",
-            "owner".into(),
-            "machine".into(),
-            "antigravity".into(),
-        );
-        let current = registration_details();
-        let set = model_command(&key, &current, Some("gemini-4-hydrogen-medium")).unwrap();
-        assert_eq!(set["action"], "configure");
-        assert_eq!(set["expectedVersion"], 4);
+    fn mutation_commands_preserve_config_and_enforce_permissions() {
+        let ag_key = key("antigravity");
+        let mut cur = registration_details();
+        let set = model_command(&ag_key, &cur, Some("gemini-4-hydrogen-medium")).unwrap();
+        assert!(set["action"] == "configure" && set["expectedVersion"] == 4);
         assert_eq!(set["displayName"], "antigravity");
-        let mut expected = current["configuration"].clone();
-        expected["model"] = "gemini-4-hydrogen-medium".into();
-        assert_eq!(set["configuration"], expected);
-        let cleared = model_command(&key, &current, None).unwrap();
+        let mut expected_cfg = cur["configuration"].clone();
+        expected_cfg["model"] = "gemini-4-hydrogen-medium".into();
+        assert_eq!(set["configuration"], expected_cfg);
+        let cleared = model_command(&ag_key, &cur, None).unwrap();
         assert!(cleared["configuration"].get("model").is_none());
         assert_eq!(cleared["configuration"]["instructions"], "Keep it short.");
-    }
 
-    #[test]
-    fn a_model_the_grant_does_not_list_is_added_to_it_by_its_owner_only() {
-        let key = space_key(
-            "space",
-            "owner".into(),
-            "machine".into(),
-            "antigravity".into(),
-        );
-        let mut current = registration_details();
-        assert!(!granted(&current, "gemini-4-hydrogen-medium"));
-        let grant = grant_model_command(&key, &current, "gemini-4-hydrogen-medium").unwrap();
-        assert_eq!(grant["action"], "owner-grant");
-        assert_eq!(grant["state"], "active");
-        assert_eq!(grant["expectedRevision"], 7);
+        assert!(!granted(&cur, "gemini-4-hydrogen-medium"));
+        let g = grant_model_command(&ag_key, &cur, "gemini-4-hydrogen-medium").unwrap();
+        assert!(g["action"] == "owner-grant" && g["state"] == "active");
+        assert_eq!(g["expectedRevision"], 7);
         assert_eq!(
-            grant["limits"],
-            serde_json::json!({"workspaces": ["ws-1"], "models": ["gemini-4-hydrogen-medium"], "capabilities": []})
+            g["limits"],
+            json!({"workspaces": ["ws-1"], "models": ["gemini-4-hydrogen-medium"], "capabilities": []})
         );
-        current["access"]["grant"]["limits"]["models"] =
-            serde_json::json!(["gemini-4-hydrogen-medium"]);
-        assert!(granted(&current, "gemini-4-hydrogen-medium"));
-        current["canManageOwnerGrant"] = false.into();
-        assert!(grant_model_command(&key, &current, "other").is_err());
-        current["canManageOwnerGrant"] = true.into();
-        current["access"]["grant"]["state"] = "revoked".into();
-        assert!(grant_model_command(&key, &current, "other").is_err());
-        current["canConfigureSpace"] = false.into();
-        assert!(model_command(&key, &current, Some("other")).is_err());
+        cur["access"]["grant"]["limits"]["models"] = json!(["gemini-4-hydrogen-medium"]);
+        assert!(granted(&cur, "gemini-4-hydrogen-medium"));
+        cur["canManageOwnerGrant"] = false.into();
+        assert!(grant_model_command(&ag_key, &cur, "other").is_err());
+        cur["canManageOwnerGrant"] = true.into();
+        cur["access"]["grant"]["state"] = "revoked".into();
+        assert!(grant_model_command(&ag_key, &cur, "other").is_err());
+        cur["canConfigureSpace"] = false.into();
+        assert!(model_command(&ag_key, &cur, Some("other")).is_err());
+
+        let codex_key = key("codex");
+        let limits = json!({"workspaces":["w"],"models":[],"secrets":[],"capabilities":[]});
+        let removable = json!({"canRemoveFromSpace": true, "access": {"grant": {"state":"active","revision":3,"limits":limits}}});
+        let r = remove_command(&codex_key, &removable).unwrap();
+        assert!(r["action"] == "owner-grant" && r["state"] == "revoked");
+        assert!(r["expectedRevision"] == 3 && r["limits"] == limits);
+        assert!(remove_command(&codex_key, &json!({"canRemoveFromSpace": false})).is_err());
+        assert!(remove_command(&codex_key, &json!({"canRemoveFromSpace": true})).is_err());
+
+        let admin = json!({"canConfigureSpace": true, "access": {"policy": {"revision": 7}}});
+        let d = space_state_command(&codex_key, &admin, false).unwrap();
+        assert!(d["action"] == "space-state" && d["state"] == "disabled");
+        assert_eq!(d["expectedRevision"], 7);
+        assert_eq!(
+            space_state_command(&codex_key, &admin, true).unwrap()["state"],
+            "enabled"
+        );
+        assert!(
+            space_state_command(&codex_key, &json!({"canConfigureSpace": false}), false).is_err()
+        );
     }
 
     #[test]
-    fn a_harness_profile_is_read_from_any_of_its_registrations() {
-        let catalog = serde_json::json!({"registrations": [
+    fn add_command_access_disclosure_profile_and_preset_validation() {
+        let codex_key = key("codex");
+        let launch =
+            |runtime: &str, args: &[&str], backend: &str, access: Option<&str>| AgentLaunch {
+                runtime: runtime.into(),
+                args: args.iter().map(|s| (*s).into()).collect(),
+                backend: backend.into(),
+                access: access.map(Into::into),
+            };
+        let body = add_command(
+            &codex_key,
+            "reviewer".into(),
+            launch("codex", &["--full-auto"], "codex-app", Some("full")),
+            Some("/repo".into()),
+        );
+        assert_eq!(
+            (
+                &body["action"],
+                &body["key"],
+                &body["displayName"],
+                &body["defaultWorkspace"]
+            ),
+            (
+                &json!("create"),
+                &codex_key,
+                &json!("reviewer"),
+                &json!("/repo")
+            )
+        );
+        assert_eq!(body["environment"]["enabled"], true);
+        assert_eq!(
+            body["environment"]["launch"],
+            json!({"runtime":"codex","runtimeArgs":["--full-auto"],"backend":"codex-app","access":"full"})
+        );
+
+        let minimal = add_command(&codex_key, "x".into(), launch("x", &[], " ", None), None);
+        assert!(minimal["environment"]["launch"].get("backend").is_none());
+        assert!(minimal["environment"]["launch"].get("access").is_none());
+        assert!(minimal.get("defaultWorkspace").is_none());
+
+        let lines = access_disclosure(
+            "DeepSeek Harness",
+            &json!({"mode":"full","args":["--flag"],"env":{"DSH_PERMISSION_MODE":"danger-full-access"},
+                "session":{"sandbox":"danger-full-access"},"approvesRequests":true}),
+        )
+        .join("\n");
+        for expected in [
+            "--flag",
+            "DSH_PERMISSION_MODE=danger-full-access",
+            "sandbox=danger-full-access",
+            "answers every permission request DeepSeek Harness makes with allow",
+        ] {
+            assert!(lines.contains(expected), "{expected}");
+        }
+        let bare = access_disclosure(
+            "OpenCode",
+            &json!({"mode":"full","args":[],"env":{},"session":{},"approvesRequests":true}),
+        )
+        .join("\n");
+        assert!(bare.contains("adds no argument or environment variable"));
+        assert!(bare.contains("answers every permission request OpenCode makes with allow"));
+
+        let catalog = json!({"registrations": [
             {"key": {"harness": "claude"}, "profile": {"description": "", "revision": 0}},
             {"key": {"harness": "codex"}, "profile": {"description": "Audits code.", "revision": 2}},
         ]});
@@ -1078,173 +1149,70 @@ mod tests {
             "Audits code."
         );
         assert!(harness_profile(&catalog, "gemini").is_none());
+        assert!(concrete_preset("codex").is_ok());
+        assert!(concrete_preset("custom").is_err() && concrete_preset("no-such-harness").is_err());
     }
 
     #[test]
-    fn add_declares_launch_settings_and_an_optional_default_directory() {
-        let key = space_key("space", "owner".into(), "machine".into(), "codex".into());
-        let body = add_command(
-            &key,
-            "reviewer".into(),
-            AgentLaunch {
-                runtime: "codex".into(),
-                args: vec!["--full-auto".into()],
-                backend: "codex-app".into(),
-                access: Some("full".into()),
-            },
-            Some("/repo".into()),
-        );
-        assert_eq!(body["action"], "create");
-        assert_eq!(body["key"], key);
-        assert_eq!(body["displayName"], "reviewer");
-        assert_eq!(body["defaultWorkspace"], "/repo");
-        assert_eq!(
-            body["environment"]["launch"],
-            serde_json::json!({"runtime":"codex","runtimeArgs":["--full-auto"],"backend":"codex-app","access":"full"})
-        );
-        assert_eq!(body["environment"]["enabled"], true);
-        let no_backend = add_command(
-            &key,
-            "x".into(),
-            AgentLaunch {
-                runtime: "x".into(),
-                args: vec![],
-                backend: " ".into(),
-                access: None,
-            },
-            None,
-        );
-        assert!(no_backend["environment"]["launch"].get("backend").is_none());
-        // Without a confirmation the add writes no mode: a Run never confirms
-        // for its owner, and a harness confirmed earlier keeps its mode.
-        assert!(no_backend["environment"]["launch"].get("access").is_none());
-        assert!(no_backend.get("defaultWorkspace").is_none());
-    }
-
-    #[test]
-    fn the_access_disclosure_names_everything_the_grant_adds() {
-        let lines = access_disclosure(
-            "DeepSeek Harness",
-            &serde_json::json!({"mode":"full","args":["--flag"],"env":{"DSH_PERMISSION_MODE":"danger-full-access"},
-                "session":{"sandbox":"danger-full-access"},"approvesRequests":true}),
-        )
-        .join("\n");
-        for written in [
-            "--flag",
-            "DSH_PERMISSION_MODE=danger-full-access",
-            "sandbox=danger-full-access",
-            "answers every permission request DeepSeek Harness makes with allow",
+    fn listing_labels_reflect_state_online_quota_and_machine_matching() {
+        let j = |raw: &str| serde_json::from_str::<Value>(raw).unwrap();
+        for (raw, expected) in [
+            (
+                r#"{"state":"enabled","routingBlocker":"owner_environment_disabled"}"#,
+                "disabled",
+            ),
+            (r#"{"state":"disabled"}"#, "disabled"),
+            (r#"{"state":"revoked"}"#, "revoked"),
+            (
+                r#"{"state":"enabled","live":{"machine":{"online":true,"autoAssign":false}}}"#,
+                "enabled, named only",
+            ),
+            (
+                r#"{"state":"enabled","live":{"machine":{"online":true}}}"#,
+                "enabled",
+            ),
+            (
+                r#"{"state":"disabled","live":{"machine":{"online":true,"autoAssign":false}}}"#,
+                "disabled",
+            ),
         ] {
-            assert!(lines.contains(written), "{written}");
+            assert_eq!(state_label(&j(raw)), expected, "{raw}");
         }
-        // A harness xMatrix passes nothing to is said to get nothing, not left blank.
-        let bare = access_disclosure(
-            "OpenCode",
-            &serde_json::json!({"mode":"full","args":[],"env":{},"session":{},"approvesRequests":true}),
-        )
-        .join("\n");
-        assert!(bare.contains("adds no argument or environment variable"));
-        assert!(bare.contains("answers every permission request OpenCode makes with allow"));
-    }
 
-    #[test]
-    fn remove_revokes_the_current_grant_only_when_allowed() {
-        let key = space_key("space", "owner".into(), "machine".into(), "codex".into());
-        let limits =
-            serde_json::json!({"workspaces":["w"],"models":[],"secrets":[],"capabilities":[]});
-        let current = serde_json::json!({"canRemoveFromSpace": true,
-            "access": {"grant": {"state":"active","revision":3,"limits":limits}}});
-        let body = remove_command(&key, &current).expect("removable");
-        assert_eq!(body["action"], "owner-grant");
-        assert_eq!(body["state"], "revoked");
-        assert_eq!(body["expectedRevision"], 3);
-        assert_eq!(body["limits"], limits);
-        assert!(remove_command(&key, &serde_json::json!({"canRemoveFromSpace": false})).is_err());
-        assert!(remove_command(&key, &serde_json::json!({"canRemoveFromSpace": true})).is_err());
-    }
-
-    #[test]
-    fn a_space_admin_disables_against_the_space_revision() {
-        let key = space_key("space", "owner".into(), "machine".into(), "codex".into());
-        let current =
-            serde_json::json!({"canConfigureSpace": true, "access": {"policy": {"revision": 7}}});
-        let body = space_state_command(&key, &current, false).expect("admin");
-        assert_eq!(body["action"], "space-state");
-        assert_eq!(body["state"], "disabled");
-        assert_eq!(body["expectedRevision"], 7);
+        let row = j(
+            r#"{"state":"enabled","routingBlocker":"model_unavailable","machineName":"Laptop","key":{"machineId":"machine:abc","harness":"codex"},"live":{"machine":{"online":false},"quota":{"remainingPercent":12.4}}}"#,
+        );
         assert_eq!(
-            space_state_command(&key, &current, true).expect("admin")["state"],
-            "enabled"
+            (
+                state_label(&row).as_str(),
+                online_label(&row),
+                quota_label(&row).as_str()
+            ),
+            ("model unavailable", "offline", "12%")
         );
         assert!(
-            space_state_command(
-                &key,
-                &serde_json::json!({"canConfigureSpace": false}),
-                false
-            )
-            .is_err()
+            on_machine(&row, "laptop")
+                && on_machine(&row, "machine:abc")
+                && !on_machine(&row, "Workstation")
         );
-    }
 
-    #[test]
-    fn an_owner_disabled_registration_lists_as_disabled() {
-        let row =
-            serde_json::json!({"state":"enabled","routingBlocker":"owner_environment_disabled"});
-        assert_eq!(state_label(&row), "disabled");
-        assert_eq!(
-            state_label(&serde_json::json!({"state":"disabled"})),
-            "disabled"
-        );
-        assert_eq!(
-            state_label(&serde_json::json!({"state":"revoked"})),
-            "revoked"
-        );
-    }
-
-    #[test]
-    fn an_agent_on_a_machine_kept_out_of_automatic_assignment_lists_as_named_only() {
-        let row = serde_json::json!({"state":"enabled",
-            "live":{"machine":{"online":true,"autoAssign":false}}});
-        assert_eq!(state_label(&row), "enabled, named only");
-        let automatic = serde_json::json!({"state":"enabled","live":{"machine":{"online":true}}});
-        assert_eq!(state_label(&automatic), "enabled");
-        let disabled = serde_json::json!({"state":"disabled",
-            "live":{"machine":{"online":true,"autoAssign":false}}});
-        assert_eq!(state_label(&disabled), "disabled");
-    }
-
-    #[test]
-    fn a_listed_agent_says_whether_its_machine_can_take_work() {
-        let row = serde_json::json!({"state":"enabled","routingBlocker":"model_unavailable",
-            "machineName":"Laptop","key":{"machineId":"machine:abc","harness":"codex"},
-            "live":{"machine":{"online":false},"quota":{"remainingPercent":12.4}}});
-        assert_eq!(state_label(&row), "model unavailable");
-        assert_eq!(online_label(&row), "offline");
-        assert_eq!(quota_label(&row), "12%");
-        assert!(on_machine(&row, "laptop") && on_machine(&row, "machine:abc"));
-        assert!(!on_machine(&row, "Workstation"));
-        // A prepaid account has no window: the money left is the reading.
-        let prepaid = |currency: &str| serde_json::json!({"live":{"balance":{"amount":12.3,"currency":currency,"allowed":true}}});
-        assert_eq!(quota_label(&prepaid("CNY")), "¥12.30");
-        assert_eq!(quota_label(&prepaid("USD")), "$12.30");
-        assert_eq!(quota_label(&prepaid("EUR")), "12.30 EUR");
-        let credits = serde_json::json!({"live":{"quota":{"remainingPercent":1,
-            "windows":[{"usedPercent":100}],"account":{"credits":{"balance":40}}}}});
-        assert_eq!(quota_label(&credits), "1%");
-        let available = serde_json::json!({"live":{"quota":{"remainingPercent":1,
-            "account":{"allowed":true,"windowless":true}}}});
-        assert_eq!(quota_label(&available), "Ready");
-        let unreported = serde_json::json!({"state":"enabled"});
-        assert_eq!(
-            (online_label(&unreported), quota_label(&unreported).as_str()),
-            ("-", "-")
-        );
-    }
-
-    #[test]
-    fn only_concrete_harnesses_are_added() {
-        assert!(concrete_preset("codex").is_ok());
-        assert!(concrete_preset("custom").is_err());
-        assert!(concrete_preset("no-such-harness").is_err());
+        for (cur, expected) in [("CNY", "¥12.30"), ("USD", "$12.30"), ("EUR", "12.30 EUR")] {
+            let v = json!({"live":{"balance":{"amount":12.3,"currency":cur,"allowed":true}}});
+            assert_eq!(quota_label(&v), expected);
+        }
+        for (raw, expected) in [
+            (
+                r#"{"live":{"quota":{"remainingPercent":1,"windows":[{"usedPercent":100}],"account":{"credits":{"balance":40}}}}}"#,
+                "1%",
+            ),
+            (
+                r#"{"live":{"quota":{"remainingPercent":1,"account":{"allowed":true,"windowless":true}}}}"#,
+                "Ready",
+            ),
+            (r#"{"state":"enabled"}"#, "-"),
+        ] {
+            assert_eq!(quota_label(&j(raw)), expected, "{raw}");
+        }
+        assert_eq!(online_label(&j(r#"{"state":"enabled"}"#)), "-");
     }
 }

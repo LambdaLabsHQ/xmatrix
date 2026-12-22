@@ -3278,138 +3278,74 @@ mod restored_run_auth_capability_tests {
     }
 
     fn capabilities(key: &str) -> Arc<Mutex<HashMap<String, DaemonAgentAuthGrantState>>> {
-        let mut map = HashMap::new();
-        map.insert(
+        Arc::new(Mutex::new(HashMap::from([(
             key.to_string(),
             DaemonAgentAuthGrantState {
                 context: context(),
                 held_token: None,
                 run_env: None,
             },
-        );
-        Arc::new(Mutex::new(map))
+        )])))
     }
 
     #[test]
-    fn only_a_claimed_standby_slot_answers_with_a_run_environment() {
+    fn restored_and_live_run_capabilities_run_env_and_broker_admission() {
         let raw = "3f0f0b9e-0000-4000-8000-0000000000aa";
-        let map = capabilities(&daemon_capability_key(raw));
-        // An ordinary Run has its identity in its environment already.
-        assert!(daemon_agent_run_env(&map, raw).is_none());
-        let env: std::collections::BTreeMap<String, String> =
-            [("XMATRIX_RUN_ID".to_string(), "run:1".to_string())].into();
-        map.lock()
-            .unwrap()
-            .get_mut(&daemon_capability_key(raw))
-            .unwrap()
-            .run_env = Some(Arc::new(env.clone()));
-        assert_eq!(daemon_agent_run_env(&map, raw).as_deref(), Some(&env));
-        // An unclaimed slot capability is unknown to the broker.
-        assert!(daemon_agent_run_env(&map, "3f0f0b9e-0000-4000-8000-0000000000bb").is_none());
-    }
-
-    #[test]
-    fn a_live_run_still_mints_from_its_raw_capability() {
-        let raw = "3f0f0b9e-0000-4000-8000-000000000001";
-        let map = capabilities(&daemon_capability_key(raw));
-        let (resolved, _) = take_daemon_agent_auth_grant(&map, raw).expect("raw must authorize");
-        assert_eq!(resolved.run_id, context().run_id);
-    }
-
-    #[test]
-    fn a_restored_run_mints_from_the_persisted_verifier_key() {
-        let raw = "3f0f0b9e-0000-4000-8000-000000000002";
         let key = daemon_capability_key(raw);
         let map = capabilities(&key);
-        // What a replacement daemon actually holds for this Run: the persisted
-        // key, never the raw capability. Hashing it again matched nothing and
-        // the Run could never send again.
-        let (resolved, _) =
-            take_daemon_agent_auth_grant(&map, &key).expect("a restored key must authorize");
-        assert_eq!(resolved.run_id, context().run_id);
-    }
 
-    #[test]
-    fn an_unrelated_capability_or_key_is_still_refused() {
-        let raw = "3f0f0b9e-0000-4000-8000-000000000003";
-        let map = capabilities(&daemon_capability_key(raw));
-        assert!(
-            take_daemon_agent_auth_grant(&map, "3f0f0b9e-0000-4000-8000-000000000004").is_none()
-        );
-        assert!(
-            take_daemon_agent_auth_grant(&map, &daemon_capability_key("other")).is_none(),
-            "a well-formed key for another Run must not authorize this one",
-        );
-        assert!(
-            take_daemon_agent_auth_grant(&map, "sha256:not-hex").is_none(),
-            "a malformed key must not be treated as a capability",
-        );
-    }
+        // Standby run env returned only when claimed.
+        assert!(daemon_agent_run_env(&map, raw).is_none());
+        let env: std::collections::BTreeMap<String, String> =
+            [("XMATRIX_RUN_ID".into(), "run:1".into())].into();
+        map.lock().unwrap().get_mut(&key).unwrap().run_env = Some(Arc::new(env.clone()));
+        assert_eq!(daemon_agent_run_env(&map, raw).as_deref(), Some(&env));
+        assert!(daemon_agent_run_env(&map, "3f0f0b9e-0000-4000-8000-0000000000bb").is_none());
 
-    /// The two brokers must admit a Run on identical terms. They did not: only
-    /// the auth side learned to accept a restored Run's persisted key, and a
-    /// divergence like that is invisible until the day something presents the
-    /// other shape to the other broker.
-    #[test]
-    fn both_brokers_admit_a_run_on_the_same_terms() {
-        let raw = "3f0f0b9e-0000-4000-8000-00000000000a";
-        let key = daemon_capability_key(raw);
+        // Both raw capability and persisted verifier key authorize; unrelated/malformed keys fail.
         for presented in [raw, key.as_str()] {
-            let admitted: Vec<String> = daemon_capability_candidates(presented).collect();
-            assert!(
-                admitted.contains(&key),
-                "a broker presented {presented} must reach the stored grant",
-            );
+            assert_eq!(take_daemon_agent_auth_grant(&map, presented).unwrap().0.run_id, "run:reborn:abc");
+            assert!(daemon_capability_candidates(presented).any(|c| c == key));
         }
-        // A capability that names nothing stored is still refused by both.
-        let stranger = daemon_capability_candidates("3f0f0b9e-0000-4000-8000-00000000000b")
-            .collect::<Vec<_>>();
-        assert!(!stranger.contains(&key));
-        // A malformed key is not silently treated as a raw capability that
-        // happens to hash to something.
+        for bad in [
+            "3f0f0b9e-0000-4000-8000-000000000004".to_string(),
+            daemon_capability_key("other"),
+            "sha256:not-hex".to_string(),
+        ] {
+            assert!(take_daemon_agent_auth_grant(&map, &bad).is_none());
+        }
+        assert!(!daemon_capability_candidates("3f0f0b9e-0000-4000-8000-00000000000b").any(|c| c == key));
         assert_eq!(
             daemon_capability_candidates("sha256:not-hex").collect::<Vec<_>>(),
-            vec![daemon_capability_key("sha256:not-hex")],
+            vec![daemon_capability_key("sha256:not-hex")]
         );
     }
 
     #[test]
-    fn a_minted_token_is_reused_only_while_it_outlives_the_wrapper_refresh() {
+    fn minted_run_token_reuse_window_and_replaced_grant_rejection() {
         let raw = "3f0f0b9e-0000-4000-8000-000000000005";
         let map = capabilities(&daemon_capability_key(raw));
         assert_eq!(take_daemon_agent_auth_grant(&map, raw).unwrap().1, None);
 
+        // Stale run or unknown capability cannot populate the held token.
+        let mut other = context();
+        other.run_id = "run:other".into();
+        hold_daemon_agent_run_token(&map, raw, &other, "stale");
+        hold_daemon_agent_run_token(&map, "unknown-capability", &context(), "stray");
+        assert_eq!(take_daemon_agent_auth_grant(&map, raw).unwrap().1, None);
+
+        // Matching grant reuses token across back-to-back calls within reuse window only.
         hold_daemon_agent_run_token(&map, raw, &context(), "minted");
         for _ in 0..2 {
-            assert_eq!(
-                take_daemon_agent_auth_grant(&map, raw).unwrap().1.as_deref(),
-                Some("minted"),
-                "back-to-back commands share one token",
-            );
+            assert_eq!(take_daemon_agent_auth_grant(&map, raw).unwrap().1.as_deref(), Some("minted"));
         }
-
         let held = HeldAgentRunToken::now("minted".into());
         assert_eq!(held.reusable_at(held.minted_at + AGENT_RUN_TOKEN_REUSE), None);
-        // A day asleep is a day by the wall clock, and a clock set back
-        // before the mint proves nothing about its age.
         assert_eq!(held.reusable_at(held.minted_at + Duration::from_secs(25 * 3600)), None);
         assert_eq!(held.reusable_at(held.minted_at - Duration::from_secs(1)), None);
-        // Ten-minute tokens: whatever is reused still covers a full refresh
-        // interval of the wrapper that holds it.
         assert!(
             Duration::from_secs(600) - AGENT_RUN_TOKEN_REUSE
                 > Duration::from_secs(AGENT_RUN_TOKEN_REFRESH_INTERVAL_SECS)
         );
-    }
-
-    #[test]
-    fn a_token_minted_for_a_replaced_grant_is_not_kept() {
-        let raw = "3f0f0b9e-0000-4000-8000-000000000006";
-        let map = capabilities(&daemon_capability_key(raw));
-        let mut other_run = context();
-        other_run.run_id = "run:other".into();
-        hold_daemon_agent_run_token(&map, raw, &other_run, "stale");
-        hold_daemon_agent_run_token(&map, "unknown-capability", &context(), "stray");
-        assert_eq!(take_daemon_agent_auth_grant(&map, raw).unwrap().1, None);
     }
 }

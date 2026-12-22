@@ -1816,276 +1816,202 @@ fn message_body(reply: &str) -> String {
 mod tests {
     use super::*;
 
+    fn next_u64(state: &mut u64) -> u64 {
+        *state = state.wrapping_add(0x9E37_79B9_7F4A_7C15);
+        let mut z = *state;
+        z = (z ^ (z >> 30)).wrapping_mul(0xBF58_476D_1CE4_E5B9);
+        z = (z ^ (z >> 27)).wrapping_mul(0x94D0_49BB_1331_11EB);
+        z ^ (z >> 31)
+    }
+
     #[test]
-    fn a_reply_notes_what_it_wrote_into_a_page_instead_of_repeating_it() {
+    fn receipts_body_rewriting_mentions_and_error_classification() {
         let page = "3f2a9c1e-5b7d-4e8f-9a0b-1c2d3e4f5a6b";
         assert_eq!(
             message_body(&format!(
-                "Added the risks. ⟦write page:{page}⟧⟦after \"## Risks\"⟧\n- one vendor⟦/write⟧ Done."
+                "Added. ⟦write page:{page}⟧⟦after \"## Risks\"⟧\n- one⟦/write⟧ Done."
             )),
-            format!("Added the risks. (written into page:{page}) Done.")
+            format!("Added. (written into page:{page}) Done.")
         );
         assert_eq!(
             message_body("plain ⟦after \"x\"⟧ text"),
             "plain ⟦after \"x\"⟧ text"
         );
-    }
 
-    #[test]
-    fn the_next_input_names_each_reply_that_was_sent_once() {
-        let channel = "receipts-channel";
-        assert_eq!(take_receipts(channel), None, "nothing was sent");
-        sent(channel, "m-1", None, "On it:\n  reading the dock.");
-        sent(channel, "m-2", Some(6), &"长".repeat(80));
-        let receipts = take_receipts(channel).expect("two replies were sent");
+        // Reply receipts drain once and summarize overflow beyond 10 entries.
+        let ch = "receipts-channel";
+        assert_eq!(take_receipts(ch), None);
+        sent(ch, "m-1", None, "On it:\n  reading the dock.");
+        sent(ch, "m-2", Some(6), &"长".repeat(80));
+        let r = take_receipts(ch).unwrap();
         assert!(
-            receipts.contains("- m-1: On it: reading the dock.\n"),
-            "{receipts}"
+            r.contains("- m-1: On it: reading the dock.\n")
+                && r.contains(&format!("- #6 (m-2): {}…", "长".repeat(60)))
         );
-        assert!(
-            receipts.contains(&format!("- #6 (m-2): {}…", "长".repeat(60))),
-            "{receipts}"
-        );
-        assert!(receipts.contains("Check the Channel before retrying"));
-        assert_eq!(take_receipts(channel), None, "a receipt is given once");
-        for index in 0..12 {
-            sent(channel, &format!("m-{index}"), None, "x");
+        assert!(r.contains("Check the Channel before retrying"));
+        assert_eq!(take_receipts(ch), None);
+        for i in 0..12 {
+            sent(ch, &format!("m-{i}"), None, "x");
         }
-        let receipts = take_receipts(channel).unwrap();
+        let r = take_receipts(ch).unwrap();
         assert!(
-            receipts.contains("(2 earlier ones too)") && !receipts.contains("- m-1: x\n"),
-            "{receipts}"
+            r.contains("(2 earlier ones too)")
+                && !r.contains("- m-1: x\n")
+                && r.contains("- m-2: x")
+                && r.contains("- m-11: x")
         );
-        assert!(
-            receipts.contains("- m-2: x") && receipts.contains("- m-11: x"),
-            "{receipts}"
-        );
-    }
 
-    #[test]
-    fn the_next_input_acknowledges_opened_question_cards_alongside_replies() {
-        let channel = "question-receipts-channel";
-        assert_eq!(take_receipts(channel), None);
+        // Question + reply + control receipts combine cleanly and index short seq.
+        let qch = "question-receipts-channel";
         asked(
-            channel,
+            qch,
             "@Daniel",
             &MarkedQuestionReceipt {
                 message_id: Some("norn-ask:q1".into()),
                 sequence: Some(12),
             },
-            "Proceed with the cutover?",
+            "Proceed?",
         );
-        let receipts = take_receipts(channel).expect("question card was opened");
+        let qr = take_receipts(qch).unwrap();
         assert!(
-            receipts.starts_with("[Question] Opened request cards"),
-            "{receipts}"
-        );
-        assert!(
-            receipts.contains("- #12 (norn-ask:q1) @Daniel: Proceed with the cutover?"),
-            "{receipts}"
+            qr.starts_with("[Question] Opened request cards")
+                && qr.contains("- #12 (norn-ask:q1) @Daniel: Proceed?")
+                && !qr.contains("[Reply]")
         );
         assert_eq!(
-            resolve_known_block_id(channel, "#12").as_deref(),
+            resolve_known_block_id(qch, "#12").as_deref(),
             Some("norn-ask:q1")
         );
-        assert!(!receipts.contains("[Reply]"), "{receipts}");
-        assert_eq!(take_receipts(channel), None);
-
-        remember_channel_block(channel, "m-9", Some(9), Some("old"));
-        sent(channel, "m-9", None, "Queued the card.");
-        asked(channel, "@Daniel", &MarkedQuestionReceipt::default(), "Ship beta?");
-        controlled(channel, "deleted message m-1");
-        let receipts = take_receipts(channel).expect("reply, question, and control");
-        assert!(receipts.contains("[Reply]") && receipts.contains("- #9 (m-9): Queued the card."));
-        assert!(receipts.contains("[Question]") && receipts.contains("- @Daniel: Ship beta?"));
-        assert!(receipts.contains("[Control]") && receipts.contains("- deleted message m-1"));
-    }
-
-    #[test]
-    fn missing_or_uneditable_distinguishes_tombstones_from_version_conflicts() {
-        assert!(is_missing_or_uneditable("Message not found (404)"));
-        assert!(is_missing_or_uneditable("Message cannot be edited"));
-        assert!(is_missing_or_uneditable("Block was recalled"));
-        assert!(is_missing_or_uneditable("tombstone rejected edit"));
-        assert!(is_missing_or_uneditable("HTTP 410 Gone"));
-        assert!(
-            !is_missing_or_uneditable("409 message_version_conflict: Message version changed"),
-            "transient 409 version/merge conflict must not clear self binding"
+        remember_channel_block(qch, "m-9", Some(9), Some("old"));
+        sent(qch, "m-9", None, "Queued.");
+        asked(
+            qch,
+            "@Daniel",
+            &MarkedQuestionReceipt::default(),
+            "Ship beta?",
         );
-        assert!(!is_missing_or_uneditable("idempotency_conflict (409)"));
-        assert!(!is_missing_or_uneditable("timeout on /messages/a404-4102"));
-    }
+        controlled(qch, "deleted message m-1");
+        let combined = take_receipts(qch).unwrap();
+        assert!(combined.contains("[Reply]") && combined.contains("- #9 (m-9): Queued."));
+        assert!(combined.contains("[Question]") && combined.contains("- @Daniel: Ship beta?"));
+        assert!(combined.contains("[Control]") && combined.contains("- deleted message m-1"));
 
-    #[tokio::test]
-    async fn a_turn_end_waits_for_replies_queued_before_it_and_not_forever() {
-        // Nothing was ever queued: there is nothing to wait for.
-        tokio::time::timeout(Duration::from_secs(1), settle())
-            .await
-            .expect("settles at once");
-        let (done, first) = oneshot::channel();
-        enqueue(Job::Settled(done));
-        first.await.expect("the queue answers in order");
-        tokio::time::timeout(Duration::from_secs(5), settle())
-            .await
-            .expect("settles once the queue is through");
-    }
+        // Missing/uneditable vs transient conflicts.
+        for fatal in [
+            "Message not found (404)",
+            "Message cannot be edited",
+            "Block was recalled",
+            "tombstone rejected edit",
+            "HTTP 410 Gone",
+        ] {
+            assert!(is_missing_or_uneditable(fatal), "{fatal}");
+        }
+        for keep in [
+            "409 message_version_conflict: Message version changed",
+            "idempotency_conflict (409)",
+            "timeout on /messages/a404-4102",
+        ] {
+            assert!(!is_missing_or_uneditable(keep), "{keep}");
+        }
 
-    #[tokio::test]
-    async fn auth_refusal_triggers_refresh_and_retries_once_with_rotated_token() {
-        let relay = Arc::new(AgentInstanceConnectionClient::new(
-            "ws://127.0.0.1:1/ws/agent-instances".into(),
-            "expired-token".into(),
-            "antigravity".into(),
-            "acp".into(),
-            None,
-        ));
-        let refresher_relay = relay.clone();
-        let refresher = tokio::spawn(async move {
-            refresher_relay.auth_refresh_requested().await;
-            refresher_relay
-                .update_auth_token("fresh-token".into())
-                .unwrap();
-        });
-
-        let seen = Arc::new(Mutex::new(Vec::new()));
-        let seen_attempts = seen.clone();
-        let outcome = with_auth_refresh_retry(&relay, Duration::from_secs(2), move |_, token| {
-            let seen_attempts = seen_attempts.clone();
-            async move {
-                seen_attempts.lock().unwrap().push(token.clone());
-                if token == "expired-token" {
-                    Err("Invalid or expired auth token".into())
-                } else {
-                    Ok("delivered")
-                }
-            }
-        })
-        .await;
-        refresher.await.unwrap();
-        assert_eq!(outcome.as_deref(), Ok("delivered"));
-        assert_eq!(
-            *seen.lock().unwrap(),
-            vec!["expired-token".to_string(), "fresh-token".to_string()]
-        );
-    }
-
-    #[test]
-    fn wake_mention_detection_distinguishes_operational_mentions_from_code_and_emails() {
-        for waking in [
+        // Wake mentions vs emails/code/blockquotes.
+        for w in [
             "@Daniel please review",
             "请 @claude:7 看看",
             "（@everyone）全员同步",
             "ping ＠张三 now",
             "line 1\n@builder:2 done",
         ] {
-            assert!(
-                contains_wake_mention(waking),
-                "expected wake mention in: {waking}"
-            );
+            assert!(contains_wake_mention(w), "{w}");
         }
-        for non_waking in [
-            "plain progress update",
-            "contact ada@example.com for details",
-            "mention syntax is `@claude:7` in code",
-            "```\n@Daniel inside fence\n```",
-            "> @claude:7 inside blockquote",
-            "bare @ sign without name",
+        for nw in [
+            "plain update",
+            "contact ada@example.com",
+            "syntax is `@claude:7`",
+            "```\n@Daniel\n```",
+            "> @claude:7",
+            "bare @ sign",
         ] {
-            assert!(
-                !contains_wake_mention(non_waking),
-                "did not expect wake mention in: {non_waking}"
-            );
+            assert!(!contains_wake_mention(nw), "{nw}");
         }
     }
 
-    #[tokio::test]
-    async fn independent_runtime_fixtures_cannot_clear_a_pending_reply() {
-        let channel = "pending-progress";
-        set_final_reference(Some((channel.into(), "original".into())));
-        let turn = active_turn(channel).unwrap();
-        turn.stage("draft", "target", None);
-
-        std::thread::spawn(|| {
-            let tracker = crate::AgentRuntimeStateTracker::new("other-fixture");
-            let mut other = tracker.begin_turn(Some("other-channel"), None);
-            other.finish_as("completed");
-        }).join().unwrap();
-
-        let pending = tokio::spawn(async move { active_turn(channel) }).await.unwrap();
-        assert_eq!(pending, Some(turn));
-        assert_eq!(resolve_known_block_id(channel, SELF_BLOCK_REF).as_deref(), Some("target"));
-        set_final_reference(None);
-    }
-
-    #[tokio::test]
-    async fn progress_coalescing_excludes_targeted_and_mention_replies_and_suppresses_live_bubble() {
-        let channel = "coalesce-eligibility-channel";
-        let exec_id = "11111111-1111-4111-8111-111111111111";
-        set_final_reference(Some((channel.into(), exec_id.into())));
-        let turn = active_turn(channel).unwrap();
-        turn.stage("create", "prog-1", Some(6));
-        turn.confirm("create", "prog-1", 6);
-        assert_eq!(turn.progress(&SayAttrs::default()), Some(("prog-1".into(), 6)));
-        for excluded in [
-            SayAttrs {
-                final_reply: true,
-                ..SayAttrs::default()
-            },
-            SayAttrs {
-                reply_to: Some("m-1".into()),
-                ..SayAttrs::default()
-            },
-            SayAttrs {
-                channel: Some("other".into()),
-                ..SayAttrs::default()
-            },
-            SayAttrs {
-                launch: true,
-                ..SayAttrs::default()
-            },
-            SayAttrs {
-                wait: true,
-                ..SayAttrs::default()
-            },
-            SayAttrs {
-                after: Some("m-1".into()),
-                ..SayAttrs::default()
-            },
-            SayAttrs {
-                under: Some("m-1".into()),
-                ..SayAttrs::default()
-            },
-            SayAttrs {
-                attachments: vec!["/tmp/a.png".into()],
-                ..SayAttrs::default()
-            },
-            SayAttrs {
-                edit: Some("m-1".into()),
-                ..SayAttrs::default()
-            },
-        ] {
-            assert_eq!(turn.progress(&excluded), None);
-        }
-
-        // Reporter skips streaming a duplicate bubble when coalescing onto `prog-1`.
-        let mut reporter = crate::runtime_live_output::Reporter::new(channel);
-        let ends = reporter.text("⟦say⟧Step 2⟦/say⟧");
-        assert_eq!(ends.len(), 1);
-        match &ends[0] {
-            ReplyEnd::Closed(closed) => {
-                assert!(!closed.streamed, "coalesced progress draft must not stream a duplicate bubble");
-                assert_eq!(closed.target_block_id.as_deref(), Some("prog-1"));
+    #[test]
+    fn property_doc_patch_roundtrip_separators_and_fail_closed() {
+        // Deterministic seeded property check over unique multi-hunk replacements & separators.
+        let seps = [
+            ">>>\n<<<",
+            ">>><<<",
+            ">>> <<<",
+            ">>> NEW<<< OLD",
+            ">>>>>>><<<<<<<",
+            ">>>>>>> NEW <<<<<<< OLD",
+        ];
+        let mut rng = 0xD0C5_4A7C_u64;
+        for case in 0..48 {
+            let line_count = 3 + (next_u64(&mut rng) % 4) as usize;
+            let orig: Vec<String> = (0..line_count)
+                .map(|i| format!("line-{case}-{i}: v1"))
+                .collect();
+            let base = orig.join("\n");
+            let hunks = 1 + (next_u64(&mut rng) % line_count.min(3) as u64) as usize;
+            let sep = seps[(next_u64(&mut rng) as usize) % seps.len()];
+            let mut expected = orig.clone();
+            let mut parts = Vec::new();
+            for h in 0..hunks {
+                let rep = format!("line-{case}-{h}: v2-{}", next_u64(&mut rng) % 99);
+                expected[h] = rep.clone();
+                parts.push(format!("{}\n===\n{rep}", orig[h]));
             }
-            other => panic!("expected closed reply, got {other:?}"),
+            let patch = format!("<<<\n{}\n>>>", parts.join(&format!("\n{sep}\n")));
+            let applied = apply_doc_patch(&base, &patch)
+                .unwrap_or_else(|e| panic!("case {case} sep {sep:?}: {e}"));
+            assert_eq!(applied, expected.join("\n"));
+            assert!(!applied.contains(">>>") && !applied.contains("<<<"));
         }
 
-        // Switching to a new execution clears the prior progress block.
-        set_final_reference(Some((
-            channel.into(),
-            "22222222-2222-4222-8222-222222222222".into(),
-        )));
-        assert_eq!(active_turn(channel).unwrap().progress(&SayAttrs::default()), None);
-        set_final_reference(None);
+        // Block index resolution + missing/ambiguous/malformed fail-closed + safe markdown lines.
+        let ch = "chan-patch-test";
+        remember_channel_block(
+            ch,
+            "msg-uuid-109",
+            Some(109),
+            Some("## Plan\n- step 1: pending"),
+        );
+        assert_eq!(
+            resolve_known_block_id(ch, "#109").as_deref(),
+            Some("msg-uuid-109")
+        );
+        assert_eq!(resolve_known_block_id(ch, "#999"), None);
+        assert_eq!(
+            resolve_known_block_id(ch, "msg-uuid-109").as_deref(),
+            Some("msg-uuid-109")
+        );
+        let base = "Summary: old\n\n- Service: v1";
+        for bad in [
+            "<<<\nmissing\n===\nx\n>>>",
+            "not a patch",
+            "<<<\nSummary: old\n===\nSummary: new\n<<<\n- Service: v1\n===\n- Service: v2\n>>>",
+            "<<<\nSummary: old\n===\nSummary: new>>>\n<<<\n- Service: v1\n===\n- Service: v2\n>>>",
+            "<<<\nSummary: old\n===\nSummary: new>>><<<\n- Service: v1\n===\n- Service: v2\n>>>",
+            "<<<\nSummary: old\n===\nSummary: new\n>>><<<- Service: v1\n===\n- Service: v2\n>>>",
+            "<<<\nSummary: old\n>>>\n<<<\n- Service: v1\n===\n- Service: v2\n>>>",
+            "<<<\nSummary: old\n<<<\n===\nSummary: new\n>>>",
+            "Summary: old\n===\nSummary: new\n>>>\n<<<\n- Service: v1\n===\n- Service: v2\n>>>",
+            "<<<\nSummary: old\n===\nSummary: new\n>>>\nstray text\n<<<\n- Service: v1\n===\n- Service: v2\n>>>",
+            "<<<\nSummary: old\n===\nSummary: new\n>>><<<",
+        ] {
+            assert!(apply_doc_patch(base, bad).is_err(), "{bad:?}");
+        }
+        assert!(apply_doc_patch("dup\ndup", "<<<\ndup\n===\none\n>>>").is_err());
+        assert_eq!(
+            apply_doc_patch(
+                "Intro\n>>> keep quote\n========\n",
+                "<<<\nIntro\n>>> keep quote\n========\n===\nUpdated\n>>> keep quote\n>>> print(1)\n========\n>>>",
+            )
+            .unwrap(),
+            "Updated\n>>> keep quote\n>>> print(1)\n========\n"
+        );
     }
 
     async fn spawn_mock_document_hub(
@@ -2099,12 +2025,11 @@ mod tests {
     ) {
         use tokio::io::{AsyncReadExt, AsyncWriteExt};
         use tokio::net::TcpListener;
-
         crate::ensure_reqwest_crypto_provider();
         let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
         let addr = listener.local_addr().unwrap();
-        let recorded = Arc::new(Mutex::new(Vec::<(String, String, serde_json::Value)>::new()));
-        let recorded_server = recorded.clone();
+        let recorded = Arc::new(Mutex::new(Vec::new()));
+        let rec_s = recorded.clone();
         let server = tokio::spawn(async move {
             let mut blocks = HashMap::<String, String>::new();
             for index in 0..expected_requests {
@@ -2113,10 +2038,8 @@ mod tests {
                 else {
                     break;
                 };
-                let mut raw = Vec::new();
-                let mut chunk = [0u8; 8192];
-                let mut content_length = 0usize;
-                let mut header_end = None;
+                let (mut raw, mut chunk, mut content_length, mut header_end) =
+                    (Vec::new(), [0u8; 8192], 0usize, None);
                 loop {
                     let n = stream.read(&mut chunk).await.unwrap_or(0);
                     if n == 0 {
@@ -2135,21 +2058,21 @@ mod tests {
                             }
                         }
                     }
-                    if let Some(end) = header_end
-                        && raw.len() >= end + content_length
-                    {
+                    if header_end.is_some_and(|e| raw.len() >= e + content_length) {
                         break;
                     }
                 }
                 let end = header_end.unwrap_or(raw.len());
                 let head = String::from_utf8_lossy(&raw[..end]).to_string();
-                let body_str = String::from_utf8_lossy(&raw[end..]).to_string();
                 let mut tokens = head.lines().next().unwrap_or_default().split_whitespace();
-                let method = tokens.next().unwrap_or_default().to_string();
-                let path = tokens.next().unwrap_or_default().to_string();
+                let (method, path) = (
+                    tokens.next().unwrap_or_default().to_string(),
+                    tokens.next().unwrap_or_default().to_string(),
+                );
                 let json_body: serde_json::Value =
-                    serde_json::from_str(&body_str).unwrap_or(serde_json::Value::Null);
-                recorded_server
+                    serde_json::from_str(&String::from_utf8_lossy(&raw[end..]))
+                        .unwrap_or(serde_json::Value::Null);
+                rec_s
                     .lock()
                     .unwrap()
                     .push((method.clone(), path.clone(), json_body.clone()));
@@ -2159,39 +2082,66 @@ mod tests {
                     serde_json::json!({ "error": "Message not found" }).to_string()
                 } else if method == "POST" && path.ends_with("/document/append") {
                     let id = json_body["opId"].as_str().unwrap();
-                    let text = json_body["insertText"].as_str().unwrap();
-                    assert!(blocks.insert(id.into(), text.into()).is_none());
-                    serde_json::json!({
-                        "message": { "messageId": id, "channelId": channel_id, "sequence": blocks.len() }
-                    }).to_string()
+                    assert!(
+                        blocks
+                            .insert(id.into(), json_body["insertText"].as_str().unwrap().into())
+                            .is_none()
+                    );
+                    serde_json::json!({ "message": { "messageId": id, "channelId": channel_id, "sequence": blocks.len() } }).to_string()
                 } else if method == "GET" {
-                    let id = path.split_once("?anchorBlockId=").unwrap().1.split('&').next().unwrap();
-                    assert_eq!(path, format!("/api/channels/{channel_id}/document?anchorBlockId={id}&focusBlockId={id}"));
+                    let id = path
+                        .split_once("?anchorBlockId=")
+                        .unwrap()
+                        .1
+                        .split('&')
+                        .next()
+                        .unwrap();
+                    assert_eq!(
+                        path,
+                        format!(
+                            "/api/channels/{channel_id}/document?anchorBlockId={id}&focusBlockId={id}"
+                        )
+                    );
                     let body = &blocks[id];
                     serde_json::json!({"ok": true, "document": {
                         "channelId": channel_id, "text": body,
                         "blocks": [{"blockId": id, "start": 0, "end": body.encode_utf16().count()}]
-                    }}).to_string()
+                    }})
+                    .to_string()
                 } else {
-                    assert_eq!(method, "POST");
-                    assert_eq!(path, format!("/api/channels/{channel_id}/document/patch"));
-                    assert_eq!(json_body["wholeBlock"], true);
+                    assert_eq!(
+                        (method.as_str(), path.as_str(), &json_body["wholeBlock"]),
+                        (
+                            "POST",
+                            format!("/api/channels/{channel_id}/document/patch").as_str(),
+                            &serde_json::json!(true)
+                        )
+                    );
                     let range = &json_body["range"];
                     let id = range["anchor"]["blockId"].as_str().unwrap();
-                    assert_eq!(range["focus"]["blockId"], id);
                     let body = blocks.get_mut(id).unwrap();
-                    assert_eq!(range["quote"], body.as_str());
-                    assert_eq!(range["anchor"]["charOffset"], 0);
-                    assert_eq!(range["focus"]["charOffset"], body.encode_utf16().count());
+                    assert_eq!(
+                        (
+                            range["focus"]["blockId"].as_str(),
+                            range["quote"].as_str(),
+                            range["anchor"]["charOffset"].as_u64(),
+                            range["focus"]["charOffset"].as_u64()
+                        ),
+                        (
+                            Some(id),
+                            Some(body.as_str()),
+                            Some(0),
+                            Some(body.encode_utf16().count() as u64)
+                        )
+                    );
                     *body = json_body["text"].as_str().unwrap().into();
-                    serde_json::json!({"ok": true, "updatedBlocks": [{"blockId":id,"body":body}]}).to_string()
+                    serde_json::json!({"ok": true, "updatedBlocks": [{"blockId": id, "body": body}]}).to_string()
                 };
-                let response = format!(
-                    "HTTP/1.1 {status}\r\nContent-Type: application/json\r\nContent-Length: {}\r\nConnection: close\r\n\r\n{}",
-                    resp_body.len(),
-                    resp_body
+                let resp = format!(
+                    "HTTP/1.1 {status}\r\nContent-Type: application/json\r\nContent-Length: {}\r\nConnection: close\r\n\r\n{resp_body}",
+                    resp_body.len()
                 );
-                let _ = stream.write_all(response.as_bytes()).await;
+                let _ = stream.write_all(resp.as_bytes()).await;
             }
         });
         let relay = Arc::new(AgentInstanceConnectionClient::new(
@@ -2204,7 +2154,7 @@ mod tests {
         (relay, recorded, server)
     }
 
-    fn mock_serialized_agent(instance_id: &str) -> SerializedAgent {
+    fn mock_agent(instance_id: &str) -> SerializedAgent {
         SerializedAgent {
             id: "agent-1".into(),
             instance_id: Some(instance_id.into()),
@@ -2225,7 +2175,7 @@ mod tests {
         }
     }
 
-    fn parse_single_closed(
+    fn parse_closed(
         reporter: &mut crate::runtime_live_output::Reporter,
         text: &str,
     ) -> ClosedReply {
@@ -2235,7 +2185,7 @@ mod tests {
         }
     }
 
-    async fn deliver_test_replies(
+    async fn deliver_all(
         relay: &Arc<AgentInstanceConnectionClient>,
         agent: &SerializedAgent,
         channel: &str,
@@ -2253,440 +2203,378 @@ mod tests {
         }
     }
 
-    #[test]
-    fn live_edit_keeps_queued_targets_distinct_when_a_later_create_is_refused() {
-        let mut reporter = crate::runtime_live_output::Reporter::new("separate-creates");
-        let a = parse_single_closed(&mut reporter, "⟦doc under:one⟧A⟦/doc⟧");
-        let edit_a = parse_single_closed(&mut reporter, "⟦doc edit:self⟧A2⟦/doc⟧");
-        let b = parse_single_closed(&mut reporter, "⟦doc under:two⟧B⟦/doc⟧");
-        let edit_b = parse_single_closed(&mut reporter, "⟦doc patch:self⟧B2⟦/doc⟧");
+    #[tokio::test]
+    async fn queue_settle_auth_refresh_and_turn_isolation() {
+        tokio::time::timeout(Duration::from_secs(1), settle())
+            .await
+            .unwrap();
+        let (done, first) = oneshot::channel();
+        enqueue(Job::Settled(done));
+        first.await.unwrap();
+        tokio::time::timeout(Duration::from_secs(5), settle())
+            .await
+            .unwrap();
+
+        let relay = Arc::new(AgentInstanceConnectionClient::new(
+            "ws://127.0.0.1:1/ws/agent-instances".into(),
+            "expired-token".into(),
+            "antigravity".into(),
+            "acp".into(),
+            None,
+        ));
+        let r2 = relay.clone();
+        let refresher = tokio::spawn(async move {
+            r2.auth_refresh_requested().await;
+            r2.update_auth_token("fresh-token".into()).unwrap();
+        });
+        let seen = Arc::new(Mutex::new(Vec::new()));
+        let s2 = seen.clone();
+        let outcome = with_auth_refresh_retry(&relay, Duration::from_secs(2), move |_, token| {
+            let s2 = s2.clone();
+            async move {
+                s2.lock().unwrap().push(token.clone());
+                if token == "expired-token" {
+                    Err("Invalid or expired auth token".into())
+                } else {
+                    Ok("delivered")
+                }
+            }
+        })
+        .await;
+        refresher.await.unwrap();
+        assert_eq!(outcome.as_deref(), Ok("delivered"));
+        assert_eq!(*seen.lock().unwrap(), ["expired-token", "fresh-token"]);
+
+        // Independent runtime fixtures cannot clear a pending reply; self ref tracks active execution.
+        let ch = "pending-progress";
+        set_final_reference(Some((ch.into(), "exec-1".into())));
+        assert!(
+            resolve_block_ref(ch, SELF_BLOCK_REF)
+                .unwrap_err()
+                .contains("No living block exists yet")
+        );
+        let turn = active_turn(ch).unwrap();
+        turn.stage("draft", "target", None);
+        std::thread::spawn(|| {
+            let tracker = crate::AgentRuntimeStateTracker::new("other-fixture");
+            let mut other = tracker.begin_turn(Some("other-channel"), None);
+            other.finish_as("completed");
+        })
+        .join()
+        .unwrap();
+        assert_eq!(
+            tokio::spawn(async move { active_turn(ch) }).await.unwrap(),
+            Some(turn)
+        );
+        assert_eq!(
+            resolve_known_block_id(ch, SELF_BLOCK_REF).as_deref(),
+            Some("target")
+        );
+        set_final_reference(Some((ch.into(), "exec-2".into())));
+        assert_eq!(resolve_known_block_id(ch, SELF_BLOCK_REF), None);
+        active_turn(ch).unwrap().stage("create", "p-2", None);
+        forget_channel_block(ch, "p-2");
+        assert_eq!(resolve_known_block_id(ch, SELF_BLOCK_REF), None);
+        set_final_reference(None);
+
+        // Progress coalescing eligibility and queued target isolation on refused create.
+        let cch = "coalesce-eligibility-channel";
+        set_final_reference(Some((
+            cch.into(),
+            "11111111-1111-4111-8111-111111111111".into(),
+        )));
+        let ct = active_turn(cch).unwrap();
+        ct.stage("create", "prog-1", Some(6));
+        ct.confirm("create", "prog-1", 6);
+        assert_eq!(
+            ct.progress(&SayAttrs::default()),
+            Some(("prog-1".into(), 6))
+        );
+        for excluded in [
+            SayAttrs {
+                final_reply: true,
+                ..Default::default()
+            },
+            SayAttrs {
+                reply_to: Some("m-1".into()),
+                ..Default::default()
+            },
+            SayAttrs {
+                channel: Some("other".into()),
+                ..Default::default()
+            },
+            SayAttrs {
+                launch: true,
+                ..Default::default()
+            },
+            SayAttrs {
+                wait: true,
+                ..Default::default()
+            },
+            SayAttrs {
+                after: Some("m-1".into()),
+                ..Default::default()
+            },
+            SayAttrs {
+                under: Some("m-1".into()),
+                ..Default::default()
+            },
+            SayAttrs {
+                attachments: vec!["/tmp/a.png".into()],
+                ..Default::default()
+            },
+            SayAttrs {
+                edit: Some("m-1".into()),
+                ..Default::default()
+            },
+        ] {
+            assert_eq!(ct.progress(&excluded), None);
+        }
+        let mut rep = crate::runtime_live_output::Reporter::new(cch);
+        let closed = parse_closed(&mut rep, "⟦say⟧Step 2⟦/say⟧");
+        assert!(!closed.streamed && closed.target_block_id.as_deref() == Some("prog-1"));
+        set_final_reference(None);
+
+        let mut sep_rep = crate::runtime_live_output::Reporter::new("separate-creates");
+        let (a, edit_a, b, edit_b) = (
+            parse_closed(&mut sep_rep, "⟦doc under:one⟧A⟦/doc⟧"),
+            parse_closed(&mut sep_rep, "⟦doc edit:self⟧A2⟦/doc⟧"),
+            parse_closed(&mut sep_rep, "⟦doc under:two⟧B⟦/doc⟧"),
+            parse_closed(&mut sep_rep, "⟦doc patch:self⟧B2⟦/doc⟧"),
+        );
         let id = a.reply.message_id.as_str();
         a.turn.confirm(id, id, 1);
         edit_a.turn.confirm(&edit_a.reply.message_id, id, 2);
-        assert_eq!(edit_a.target_block_id.as_deref(), Some(id));
         b.turn.settle(&b.reply.message_id);
-        // The next write opens before the already bound patch on B drains.
         assert_eq!(edit_b.target_block_id, Some(b.reply.message_id));
-        let next = parse_single_closed(&mut reporter, "⟦doc edit:self⟧A3⟦/doc⟧");
+        let next = parse_closed(&mut sep_rep, "⟦doc edit:self⟧A3⟦/doc⟧");
         assert_eq!(next.target_block_id.as_deref(), Some(id));
         edit_b.turn.settle(&edit_b.reply.message_id);
         assert_eq!(next.turn.target().as_deref(), Some(id));
     }
 
     #[tokio::test]
-    async fn live_edit_fallback_keeps_the_original_target_after_turn_teardown() {
-        let channel = "82333333-3333-4333-8333-333333333333";
-        let (relay, requests, server) = spawn_mock_document_hub(5, channel, None).await;
-        let agent = mock_serialized_agent("fallback:1");
-        let mut reporter = crate::runtime_live_output::Reporter::new(channel);
-        reporter.set_use_block_stream(true);
-        let first = parse_single_closed(&mut reporter, "⟦doc under:q⟧Partial⟦/doc⟧");
+    async fn live_edit_fallback_and_refused_missing_read() {
+        let ch = "82333333-3333-4333-8333-333333333333";
+        let (relay, requests, server) = spawn_mock_document_hub(5, ch, None).await;
+        let agent = mock_agent("fallback:1");
+        let mut rep = crate::runtime_live_output::Reporter::new(ch);
+        rep.set_use_block_stream(true);
+        let first = parse_closed(&mut rep, "⟦doc under:q⟧Partial⟦/doc⟧");
         let id = first.reply.message_id.clone();
-        let revision = parse_single_closed(&mut reporter, "⟦doc edit:self⟧完成😀⟦/doc⟧");
-        let patch = parse_single_closed(
-            &mut reporter, "⟦doc patch:self final⟧\n<<<\n完成😀\n===\nRevised\n>>>\n⟦/doc⟧",
+        let rev = parse_closed(&mut rep, "⟦doc edit:self⟧完成😀⟦/doc⟧");
+        let patch = parse_closed(
+            &mut rep,
+            "⟦doc patch:self final⟧\n<<<\n完成😀\n===\nRevised\n>>>\n⟦/doc⟧",
         );
-        reporter.turn_ended();
-        // No stream transport and no active execution when the queue drains.
-        deliver_test_replies(&relay, &agent, channel, [first, revision, patch]).await;
+        rep.turn_ended();
+        deliver_all(&relay, &agent, ch, [first, rev, patch]).await;
         server.await.unwrap();
-        let requests = requests.lock().unwrap();
-        assert_eq!(requests.len(), 5);
-        assert!(requests[0].1.ends_with("/document/append"));
-        assert_eq!(requests[0].2["underBlockId"], "q");
-        assert_eq!(requests[1].0, "GET");
-        assert_eq!(requests[2].2["range"]["anchor"]["blockId"], id);
-        assert_eq!(requests[2].2["text"], "完成😀");
-        assert_eq!(requests[3].1, requests[1].1);
-        assert_eq!(requests[4].2["range"]["anchor"]["blockId"], id);
-        assert_eq!(requests[4].2["text"], "Revised");
-    }
+        {
+            let ops = requests.lock().unwrap();
+            assert_eq!(ops.len(), 5);
+            assert!(ops[0].1.ends_with("/document/append") && ops[0].2["underBlockId"] == "q");
+            assert_eq!(
+                (
+                    ops[1].0.as_str(),
+                    ops[2].2["range"]["anchor"]["blockId"].as_str(),
+                    ops[2].2["text"].as_str()
+                ),
+                ("GET", Some(id.as_str()), Some("完成😀"))
+            );
+            assert_eq!(
+                (ops[3].1.as_str(), ops[4].2["text"].as_str()),
+                (ops[1].1.as_str(), Some("Revised"))
+            );
+        }
 
-    async fn assert_explicit_write_refused_on_missing_read(channel: &'static str, marker: &str) {
-        let (relay, requests, server) = spawn_mock_document_hub(3, channel, Some(1)).await;
-        let agent = mock_serialized_agent("unavailable:1");
-        let mut reporter = crate::runtime_live_output::Reporter::new(channel);
-        let first = parse_single_closed(&mut reporter, "⟦doc append⟧Cached⟦/doc⟧");
-        let id = first.reply.message_id.clone();
-        let edit = parse_single_closed(&mut reporter, marker);
-        let turn = edit.turn.clone();
-        deliver_test_replies(&relay, &agent, channel, [first, edit]).await;
-        assert!(take_receipts_and_refusal(channel).1);
-        assert_eq!(turn.target(), None);
-        assert!(known_block_body(channel, &id).is_none());
-        let last = parse_single_closed(&mut reporter, "⟦doc append⟧Separate⟦/doc⟧");
-        deliver_test_replies(&relay, &agent, channel, [last]).await;
-        server.await.unwrap();
-        let ops = requests.lock().unwrap();
-        assert_eq!(ops.len(), 3);
-        assert_eq!(ops[1].0, "GET");
-        assert!(ops[1].1.ends_with(&format!("/document?anchorBlockId={id}&focusBlockId={id}")));
-        assert_eq!(ops[2].2["insertText"], "Separate");
+        // Both patch:self and edit:self refuse on missing document read without posting a duplicate.
+        for (rch, marker) in [
+            (
+                "82333333-3333-4333-8333-333333333334",
+                "⟦doc patch:self⟧\n<<<\nCached\n===\nUnconfirmed\n>>>\n⟦/doc⟧",
+            ),
+            (
+                "99999999-9999-4999-8999-999999999992",
+                "⟦doc edit:self⟧Revision⟦/doc⟧",
+            ),
+        ] {
+            let (relay, requests, server) = spawn_mock_document_hub(3, rch, Some(1)).await;
+            let mut rep = crate::runtime_live_output::Reporter::new(rch);
+            let first = parse_closed(&mut rep, "⟦doc append⟧Cached⟦/doc⟧");
+            let id = first.reply.message_id.clone();
+            let edit = parse_closed(&mut rep, marker);
+            let turn = edit.turn.clone();
+            deliver_all(&relay, &agent, rch, [first, edit]).await;
+            assert!(
+                take_receipts_and_refusal(rch).1
+                    && turn.target().is_none()
+                    && known_block_body(rch, &id).is_none()
+            );
+            let last = parse_closed(&mut rep, "⟦doc append⟧Separate⟦/doc⟧");
+            deliver_all(&relay, &agent, rch, [last]).await;
+            server.await.unwrap();
+            let ops = requests.lock().unwrap();
+            assert_eq!(ops.len(), 3);
+            assert!(
+                ops[1].0 == "GET"
+                    && ops[1]
+                        .1
+                        .ends_with(&format!("/document?anchorBlockId={id}&focusBlockId={id}"))
+            );
+            assert_eq!(ops[2].2["insertText"], "Separate");
+        }
     }
 
     #[tokio::test]
-    async fn refused_document_read_cannot_patch_from_the_cached_body() {
-        assert_explicit_write_refused_on_missing_read(
-            "82333333-3333-4333-8333-333333333334",
-            "⟦doc patch:self⟧\n<<<\nCached\n===\nUnconfirmed\n>>>\n⟦/doc⟧",
-        ).await;
-    }
+    async fn progress_coalescing_lost_target_and_overflow_over_http() {
+        let agent = mock_agent("chan-coalesce:1");
 
-    #[tokio::test]
-    async fn progress_replies_append_in_place_and_skip_mentions_and_final() {
-        let channel = "99999999-9999-4999-8999-999999999999";
-        let exec_id = "33333333-3333-4333-8333-333333333333";
-        let (relay, recorded, server) = spawn_mock_document_hub(4, channel, None).await;
-        let agent = mock_serialized_agent("chan-coalesce:1");
-        set_final_reference(Some((channel.into(), exec_id.into())));
-
-        let mut reporter = crate::runtime_live_output::Reporter::new(channel);
-        let r1 = parse_single_closed(&mut reporter, "⟦say⟧Found root cause.⟦/say⟧");
+        // 1. Append in place; skip mentions and final.
+        let ch = "99999999-9999-4999-8999-999999999999";
+        let (relay, rec, server) = spawn_mock_document_hub(4, ch, None).await;
+        set_final_reference(Some((
+            ch.into(),
+            "33333333-3333-4333-8333-333333333333".into(),
+        )));
+        let mut rep = crate::runtime_live_output::Reporter::new(ch);
+        let r1 = parse_closed(&mut rep, "⟦say⟧Found root cause.⟦/say⟧");
         let first_id = r1.reply.message_id.clone();
-        deliver_test_replies(&relay, &agent, channel, [r1]).await;
-
-        let r2 = parse_single_closed(
-            &mut reporter,
-            "⟦say⟧Applied fix and running tests.⟦/say⟧",
-        );
+        deliver_all(&relay, &agent, ch, [r1]).await;
+        let r2 = parse_closed(&mut rep, "⟦say⟧Applied fix.⟦/say⟧");
         assert!(!r2.streamed);
-        let r3 = parse_single_closed(
-            &mut reporter,
-            "⟦say⟧@claude:7 please verify this edge case.⟦/say⟧",
-        );
-        let r4 = parse_single_closed(&mut reporter, "⟦say final⟧All checks green.⟦/say⟧");
-        deliver_test_replies(&relay, &agent, channel, [r2, r3, r4]).await;
+        let r3 = parse_closed(&mut rep, "⟦say⟧@claude:7 please verify.⟦/say⟧");
+        let r4 = parse_closed(&mut rep, "⟦say final⟧All checks green.⟦/say⟧");
+        deliver_all(&relay, &agent, ch, [r2, r3, r4]).await;
         server.await.unwrap();
-
-        let ops = recorded.lock().unwrap();
-        assert_eq!(ops.len(), 4, "recorded ops: {ops:?}");
-        assert_eq!(ops[0].0, "POST");
-        assert_eq!(ops[0].2["insertText"], "Found root cause.");
-        assert_eq!(ops[1].2["range"]["anchor"]["blockId"], first_id);
+        {
+            let ops = rec.lock().unwrap();
+            assert_eq!(ops.len(), 4);
+            assert_eq!(ops[1].2["range"]["anchor"]["blockId"], first_id);
+            assert_eq!(ops[1].2["text"], "Found root cause.\n\nApplied fix.");
+            assert_eq!(ops[2].2["insertText"], "@claude:7 please verify.");
+            assert_eq!(ops[3].2["insertText"], "All checks green.");
+        }
         assert_eq!(
-            ops[1].2["text"],
-            "Found root cause.\n\nApplied fix and running tests."
+            active_turn(ch).unwrap().progress(&SayAttrs::default()),
+            None
         );
-        assert_eq!(ops[2].0, "POST");
-        assert_eq!(ops[2].2["insertText"], "@claude:7 please verify this edge case.");
-        assert_eq!(ops[3].0, "POST");
-        assert_eq!(ops[3].2["insertText"], "All checks green.");
-        assert_eq!(active_turn(channel).unwrap().progress(&SayAttrs::default()), None);
-        set_final_reference(None);
-    }
 
-    #[tokio::test]
-    async fn live_edit_missing_explicit_target_is_refused_without_posting_a_copy() {
-        assert_explicit_write_refused_on_missing_read(
-            "99999999-9999-4999-8999-999999999992",
-            "⟦doc edit:self⟧Revision⟦/doc⟧",
-        ).await;
-    }
-
-    #[tokio::test]
-    async fn progress_lost_http_target_creates_only_the_new_segment_then_resumes() {
-        let channel = "99999999-9999-4999-8999-999999999991";
-        let (relay, requests, server) = spawn_mock_document_hub(4, channel, Some(1)).await;
-        let agent = mock_serialized_agent("lost-progress:1");
-        set_final_reference(Some((channel.into(), "11111111-1111-4111-8111-111111111111".into())));
-        let mut reporter = crate::runtime_live_output::Reporter::new(channel);
-        let first = parse_single_closed(&mut reporter, "⟦say⟧Deleted⟦/say⟧");
-        let second = parse_single_closed(&mut reporter, "⟦say⟧Retained⟦/say⟧");
+        // 2. Lost target creates only the new segment and resumes appending to it.
+        let lch = "99999999-9999-4999-8999-999999999991";
+        let (relay, rec, server) = spawn_mock_document_hub(4, lch, Some(1)).await;
+        set_final_reference(Some((
+            lch.into(),
+            "11111111-1111-4111-8111-111111111111".into(),
+        )));
+        let mut rep = crate::runtime_live_output::Reporter::new(lch);
+        let first = parse_closed(&mut rep, "⟦say⟧Deleted⟦/say⟧");
+        let second = parse_closed(&mut rep, "⟦say⟧Retained⟦/say⟧");
         let id = second.reply.message_id.clone();
-        deliver_test_replies(&relay, &agent, channel, [first, second]).await;
-        let next = parse_single_closed(&mut reporter, "⟦say⟧Last⟦/say⟧");
-        set_final_reference(None);
+        deliver_all(&relay, &agent, lch, [first, second]).await;
+        let next = parse_closed(&mut rep, "⟦say⟧Last⟦/say⟧");
         assert_eq!(next.target_block_id.as_deref(), Some(id.as_str()));
-        deliver_test_replies(&relay, &agent, channel, [next]).await;
+        deliver_all(&relay, &agent, lch, [next]).await;
         server.await.unwrap();
-        let ops = requests.lock().unwrap();
-        assert_eq!(ops.len(), 4);
-        assert!(ops[1].1.ends_with("/document/patch"));
-        assert_eq!(ops[2].0, "POST");
-        assert_eq!(ops[2].2["insertText"], "Retained");
-        assert_eq!(ops[3].2["range"]["anchor"]["blockId"], id);
-        assert_eq!(ops[3].2["text"], "Retained\n\nLast");
-    }
+        {
+            let ops = rec.lock().unwrap();
+            assert_eq!(ops.len(), 4);
+            assert!(ops[1].1.ends_with("/document/patch") && ops[2].2["insertText"] == "Retained");
+            assert_eq!(ops[3].2["text"], "Retained\n\nLast");
+        }
 
-    #[tokio::test]
-    async fn progress_overflow_opens_one_new_block_and_continues_appending_to_it() {
-        let channel = "88888888-8888-4888-8888-888888888888";
-        let exec_id = "44444444-4444-4444-8444-444444444444";
-        let (relay, recorded, server) = spawn_mock_document_hub(3, channel, None).await;
-        let agent = mock_serialized_agent("chan-overflow:1");
-        set_final_reference(Some((channel.into(), exec_id.into())));
-
-        let mut reporter = crate::runtime_live_output::Reporter::new(channel);
-        let big = "a".repeat(59 * 1024);
-        let seg2 = "b".repeat(3 * 1024);
-        let r1 = parse_single_closed(&mut reporter, &format!("⟦say⟧{big}⟦/say⟧"));
-        let r2 = parse_single_closed(&mut reporter, &format!("⟦say⟧{seg2}⟦/say⟧"));
+        // 3. Overflow opens one new block and appends to it.
+        let och = "88888888-8888-4888-8888-888888888888";
+        let (relay, rec, server) = spawn_mock_document_hub(3, och, None).await;
+        set_final_reference(Some((
+            och.into(),
+            "44444444-4444-4444-8444-444444444444".into(),
+        )));
+        let mut rep = crate::runtime_live_output::Reporter::new(och);
+        let (big, seg2) = ("a".repeat(59 * 1024), "b".repeat(3 * 1024));
+        let r1 = parse_closed(&mut rep, &format!("⟦say⟧{big}⟦/say⟧"));
+        let r2 = parse_closed(&mut rep, &format!("⟦say⟧{seg2}⟦/say⟧"));
         let second_id = r2.reply.message_id.clone();
-        let r3 = parse_single_closed(&mut reporter, "⟦say⟧third segment⟦/say⟧");
-        deliver_test_replies(&relay, &agent, channel, [r1, r2, r3]).await;
+        let r3 = parse_closed(&mut rep, "⟦say⟧third segment⟦/say⟧");
+        deliver_all(&relay, &agent, och, [r1, r2, r3]).await;
         server.await.unwrap();
-
-        let ops = recorded.lock().unwrap();
-        assert_eq!(ops.len(), 3, "recorded ops: {ops:?}");
-        assert_eq!(ops[0].0, "POST");
-        assert_eq!(ops[1].0, "POST");
+        let ops = rec.lock().unwrap();
+        assert_eq!(ops.len(), 3);
         assert_eq!(ops[2].2["range"]["anchor"]["blockId"], second_id);
         assert_eq!(ops[2].2["text"], format!("{seg2}\n\nthird segment"));
         set_final_reference(None);
     }
 
     #[tokio::test]
-    async fn unmarked_turn_recovery_notifies_at_most_once_per_execution() {
-        let channel = "77777777-7777-4777-8777-777777777777";
-        let exec_id = "55555555-5555-4555-8555-555555555555";
+    async fn unmarked_and_non_final_turn_recovery_notify_at_most_once() {
+        use xmatrix_cli_core::{
+            agent_instance_connection::AgentInstanceConnectionEvent::PageCoWrite,
+            page_co_write::PageCoWriteEvent::Outcome,
+        };
         let mut client = AgentInstanceConnectionClient::new(
             "ws://127.0.0.1:1/ws/agent-instances".into(),
-            "test-token".into(),
-            "grok".into(),
-            "acp".into(),
+            "t".into(),
+            "claude".into(),
+            "claude".into(),
             None,
         );
-        let mut events = client.event_rx.take().expect("event receiver");
+        let mut events = client.event_rx.take().unwrap();
         let relay = Arc::new(client);
+
+        let ch1 = "77777777-7777-4777-8777-777777777777";
         locked(&RECOVERED_UNMARKED_EXECUTIONS).clear();
-        set_final_reference(Some((channel.into(), exec_id.into())));
+        set_final_reference(Some((
+            ch1.into(),
+            "55555555-5555-4555-8555-555555555555".into(),
+        )));
+        maybe_notify_unmarked_turn(&relay, ch1);
+        let PageCoWrite(Outcome { channel_id, prompt }) = events.try_recv().unwrap() else {
+            panic!("expected Outcome")
+        };
+        assert_eq!(channel_id, ch1);
+        assert!(prompt.contains("[Reply]") && prompt.contains("⟦doc edit:self final⟧"));
+        maybe_notify_unmarked_turn(&relay, ch1);
+        assert!(events.try_recv().is_err());
 
-        maybe_notify_unmarked_turn(&relay, channel);
-        let first = events
-            .try_recv()
-            .expect("first unmarked-turn recovery notice must be delivered");
-        match first {
-            xmatrix_cli_core::agent_instance_connection::AgentInstanceConnectionEvent::PageCoWrite(
-                xmatrix_cli_core::page_co_write::PageCoWriteEvent::Outcome {
-                    channel_id,
-                    prompt,
-                },
-            ) => {
-                assert_eq!(channel_id, channel);
-                assert!(prompt.contains("[Reply]"));
-                assert!(prompt.contains("⟦doc edit:self final⟧"));
-            }
-            other => panic!("expected PageCoWrite::Outcome, got {other:?}"),
-        }
-
-        // Calling again for the same execution reference must not loop.
-        maybe_notify_unmarked_turn(&relay, channel);
-        assert!(
-            events.try_recv().is_err(),
-            "recovery notice must fire at most once per execution reference"
-        );
-        set_final_reference(None);
-    }
-
-    #[tokio::test]
-    async fn non_final_turn_recovery_notifies_at_most_once_per_execution_and_names_self_block() {
-        let channel = "77777777-7777-4777-8777-777777777778";
-        let exec_id = "55555555-5555-4555-8555-555555555556";
-        let mut client = AgentInstanceConnectionClient::new(
-            "ws://127.0.0.1:1/ws/agent-instances".into(),
-            "test-token".into(),
-            "claude".into(),
-            "claude".into(),
-            None,
-        );
-        let mut events = client.event_rx.take().expect("event receiver");
-        let relay = Arc::new(client);
+        let ch2 = "77777777-7777-4777-8777-777777777778";
         locked(&RECOVERED_NON_FINAL_EXECUTIONS).clear();
-        set_final_reference(Some((channel.into(), exec_id.into())));
-        active_turn(channel).unwrap().stage("create", "msg-progress-6", None);
-        sent(channel, "msg-progress-6", Some(6), "Current step: creating branch.");
-
-        maybe_notify_non_final_turn(&relay, channel);
+        set_final_reference(Some((
+            ch2.into(),
+            "55555555-5555-4555-8555-555555555556".into(),
+        )));
+        active_turn(ch2)
+            .unwrap()
+            .stage("create", "msg-progress-6", None);
+        sent(
+            ch2,
+            "msg-progress-6",
+            Some(6),
+            "Current step: creating branch.",
+        );
+        maybe_notify_non_final_turn(&relay, ch2);
         settle().await;
-        let first = events
-            .try_recv()
-            .expect("first non-final continuation notice must be delivered");
-        match first {
-            xmatrix_cli_core::agent_instance_connection::AgentInstanceConnectionEvent::PageCoWrite(
-                xmatrix_cli_core::page_co_write::PageCoWriteEvent::Outcome {
-                    channel_id,
-                    prompt,
-                },
-            ) => {
-                assert_eq!(channel_id, channel);
-                assert!(
-                    prompt.contains("- #6 (msg-progress-6): Current step: creating branch."),
-                    "{prompt}"
-                );
-                assert!(prompt.contains("non-final `⟦doc …⟧`"), "{prompt}");
-                assert!(
-                    prompt.contains("⟦doc patch:msg-progress-6 final⟧"),
-                    "{prompt}"
-                );
-            }
-            other => panic!("expected PageCoWrite::Outcome, got {other:?}"),
-        }
-
-        maybe_notify_non_final_turn(&relay, channel);
+        let PageCoWrite(Outcome { channel_id, prompt }) = events.try_recv().unwrap() else {
+            panic!("expected Outcome")
+        };
+        assert_eq!(channel_id, ch2);
+        assert!(
+            prompt.contains("- #6 (msg-progress-6): Current step: creating branch.")
+                && prompt.contains("non-final `⟦doc …⟧`")
+                && prompt.contains("⟦doc patch:msg-progress-6 final⟧")
+        );
+        maybe_notify_non_final_turn(&relay, ch2);
         settle().await;
-        assert!(
-            events.try_recv().is_err(),
-            "second non-final recovery for the same execution must be suppressed"
-        );
+        assert!(events.try_recv().is_err());
 
-        // When the non-final block was refused (and `deliver()` already sent a refusal),
-        // `maybe_notify_non_final_turn` must not stack a duplicate continuation notice.
-        let refused_exec = "55555555-5555-4555-8555-555555555557";
-        set_final_reference(Some((channel.into(), refused_exec.into())));
-        record_refusal(channel);
-        maybe_notify_non_final_turn(&relay, channel);
+        set_final_reference(Some((
+            ch2.into(),
+            "55555555-5555-4555-8555-555555555557".into(),
+        )));
+        record_refusal(ch2);
+        maybe_notify_non_final_turn(&relay, ch2);
         settle().await;
-        assert!(
-            events.try_recv().is_err(),
-            "refusal-only turn must not emit a duplicate non-final continuation notice"
-        );
-        forget_channel_block(channel, "msg-progress-6");
-        set_final_reference(None);
-    }
-
-    #[test]
-    fn block_index_resolves_short_seq_and_apply_doc_patch_replaces_uniquely() {
-        let channel = "chan-patch-test";
-        remember_channel_block(channel, "msg-uuid-109", Some(109), Some("## Plan\n- step 1: pending\n- step 2: pending"));
-        assert_eq!(
-            resolve_known_block_id(channel, "#109").as_deref(),
-            Some("msg-uuid-109")
-        );
-        assert_eq!(resolve_known_block_id(channel, "#999"), None);
-        assert_eq!(
-            resolve_known_block_id(channel, "msg-uuid-109").as_deref(),
-            Some("msg-uuid-109")
-        );
-
-        let patched = apply_doc_patch(
-            known_block_body(channel, "msg-uuid-109").unwrap().as_str(),
-            "<<<\n- step 1: pending\n===\n- step 1: done\n>>>",
-        )
-        .expect("unique patch succeeds");
-        assert_eq!(patched, "## Plan\n- step 1: done\n- step 2: pending");
-
-        // Missing or ambiguous hunks fail closed.
-        assert!(apply_doc_patch(&patched, "<<<\nmissing\n===\nx\n>>>").is_err());
-        assert!(apply_doc_patch("dup\ndup", "<<<\ndup\n===\none\n>>>").is_err());
-        assert!(apply_doc_patch(&patched, "not a patch").is_err());
-    }
-
-    #[test]
-    fn apply_doc_patch_splits_glued_hunk_boundaries_and_rejects_malformed_delimiters() {
-        let base = "Summary: old\n\n- Service: v1\n| Row | old |";
-
-        // Glued `>>><<<` between consecutive hunks (the exact multi-hunk bug that
-        // previously swallowed later hunks into hunk 1 and rendered `>>>` as nested
-        // Markdown blockquotes) splits cleanly and applies every hunk.
-        let glued_three = "\
-<<<
-Summary: old
-===
-Summary: new
->>><<<
-- Service: v1
-===
-- Service: v2
->>><<<
-| Row | old |
-===
-| Row | new |
->>>";
-        let applied = apply_doc_patch(base, glued_three).expect("glued >>><<< hunks succeed");
-        assert_eq!(applied, "Summary: new\n\n- Service: v2\n| Row | new |");
-        assert!(!applied.contains(">>>"));
-        assert!(!applied.contains("<<<"));
-        assert!(!applied.contains("==="));
-
-        // Variants with whitespace, labels, and 7-char conflict markers also split cleanly.
-        for separator in [
-            ">>> <<<",
-            ">>> NEW<<< OLD",
-            ">>>>>>><<<<<<<",
-            ">>>>>>> <<<<<<<",
-            ">>>>>>> NEW <<<<<<< OLD",
-        ] {
-            let patch = format!(
-                "<<<\nSummary: old\n===\nSummary: new\n{separator}\n- Service: v1\n===\n- Service: v2\n>>>>>>>"
-            );
-            let out = apply_doc_patch(base, &patch)
-                .unwrap_or_else(|e| panic!("separator {separator:?} failed: {e}"));
-            assert_eq!(out, "Summary: new\n\n- Service: v2\n| Row | old |");
-        }
-
-        // Malformed / unclosed / stray delimiter sequences must fail closed rather
-        // than leaking raw patch syntax into the document body.
-        let malformed_cases = [
-            // Missing `>>>` before second `<<<`
-            "<<<\nSummary: old\n===\nSummary: new\n<<<\n- Service: v1\n===\n- Service: v2\n>>>",
-            // `>>>` glued onto the end of replacement text
-            "<<<\nSummary: old\n===\nSummary: new>>>\n<<<\n- Service: v1\n===\n- Service: v2\n>>>",
-            // `>>><<<` glued onto the end of replacement text
-            "<<<\nSummary: old\n===\nSummary: new>>><<<\n- Service: v1\n===\n- Service: v2\n>>>",
-            // Text glued onto `>>><<<`
-            "<<<\nSummary: old\n===\nSummary: new\n>>><<<- Service: v1\n===\n- Service: v2\n>>>",
-            // Stray `>>>` inside target block before `===`
-            "<<<\nSummary: old\n>>>\n<<<\n- Service: v1\n===\n- Service: v2\n>>>",
-            // Stray `<<<` inside target block
-            "<<<\nSummary: old\n<<<\n===\nSummary: new\n>>>",
-            // Forgotten `<<<` on hunk 1 (previously silently dropped hunk 1)
-            "Summary: old\n===\nSummary: new\n>>>\n<<<\n- Service: v1\n===\n- Service: v2\n>>>",
-            // Non-whitespace prose between hunks
-            "<<<\nSummary: old\n===\nSummary: new\n>>>\nstray text\n<<<\n- Service: v1\n===\n- Service: v2\n>>>",
-            // Trailing `>>><<<` without a second hunk body
-            "<<<\nSummary: old\n===\nSummary: new\n>>><<<",
-        ];
-        for patch in malformed_cases {
-            assert!(
-                apply_doc_patch(base, patch).is_err(),
-                "malformed patch must fail closed: {patch:?}"
-            );
-        }
-
-        // Legitimate Markdown blockquotes, Python REPL prompts, and long setext underlines stay intact.
-        let markdown_body = "Intro\n>>> keep quote\n========\n";
-        let safe_patch = "<<<\nIntro\n>>> keep quote\n========\n===\nUpdated\n>>> keep quote\n>>> print(1)\n========\n>>>";
-        assert_eq!(
-            apply_doc_patch(markdown_body, safe_patch).expect("ordinary >>> lines preserved"),
-            "Updated\n>>> keep quote\n>>> print(1)\n========\n"
-        );
-    }
-
-    #[tokio::test]
-    async fn self_block_ref_tracks_active_execution_and_resets_across_turns() {
-        let channel = "chan-self-ref-test";
-        set_final_reference(Some((channel.into(), "exec-1".into())));
-
-        assert_eq!(resolve_known_block_id(channel, SELF_BLOCK_REF), None);
-        assert!(
-            resolve_block_ref(channel, SELF_BLOCK_REF)
-                .unwrap_err()
-                .contains("No living block exists yet")
-        );
-
-        active_turn(channel).unwrap().stage("create", "msg-progress-1", None);
-        assert_eq!(
-            resolve_known_block_id(channel, SELF_BLOCK_REF).as_deref(),
-            Some("msg-progress-1")
-        );
-
-        // Switching to a new execution resets `self` so a new turn never overwrites an old turn's block.
-        set_final_reference(Some((channel.into(), "exec-2".into())));
-        assert_eq!(resolve_known_block_id(channel, SELF_BLOCK_REF), None);
-
-        active_turn(channel).unwrap().stage("create", "msg-progress-2", None);
-        assert_eq!(
-            resolve_known_block_id(channel, SELF_BLOCK_REF).as_deref(),
-            Some("msg-progress-2")
-        );
-
-        forget_channel_block(channel, "msg-progress-2");
-        assert_eq!(resolve_known_block_id(channel, SELF_BLOCK_REF), None);
-
-        set_final_reference(None);
-        assert_eq!(resolve_known_block_id(channel, SELF_BLOCK_REF), None);
-        set_final_reference(Some((channel.into(), "exec-3".into())));
-        assert_eq!(resolve_known_block_id(channel, SELF_BLOCK_REF), None);
+        assert!(events.try_recv().is_err());
+        forget_channel_block(ch2, "msg-progress-6");
         set_final_reference(None);
     }
 

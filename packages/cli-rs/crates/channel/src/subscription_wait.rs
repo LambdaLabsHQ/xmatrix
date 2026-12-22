@@ -155,7 +155,9 @@ fn pr_status_fingerprint(fact: &Value) -> Option<BaselineFingerprint> {
         .and_then(|ci| ci.get("settledAt"))
         .and_then(Value::as_str)
         .unwrap_or("");
-    Some(BaselineFingerprint(format!("{state}|{ci_sha}|{ci_settled}")))
+    Some(BaselineFingerprint(format!(
+        "{state}|{ci_sha}|{ci_settled}"
+    )))
 }
 
 fn run_entry_fingerprint(entry: &Value) -> Option<BaselineFingerprint> {
@@ -300,8 +302,7 @@ pub(crate) fn check_structured_blocks(
                 let status = entry.get("status").and_then(Value::as_str).unwrap_or("");
                 match status {
                     "handed_off" => {
-                        if let Some(next_id) =
-                            entry.get("replacedByRunId").and_then(Value::as_u64)
+                        if let Some(next_id) = entry.get("replacedByRunId").and_then(Value::as_u64)
                         {
                             current_id = next_id;
                             continue;
@@ -428,11 +429,7 @@ where
         // Read the recent window (without `after_sequence`) so in-place edited
         // older blocks AND newly appended messages are both observed.
         let mut messages = match fetch_channel_chat_history(
-            hub_url,
-            &token,
-            channel_id,
-            READ_LIMIT,
-            None,
+            hub_url, &token, channel_id, READ_LIMIT, None,
         )
         .await
         {
@@ -524,300 +521,190 @@ fn reported(target: &WaitTarget, report: &protocol::ChannelMessage) -> error::Re
 #[cfg(test)]
 mod tests {
     use super::*;
+    use serde_json::json;
 
-    fn message(id: &str, body: &str) -> protocol::ChannelMessage {
-        serde_json::from_value(serde_json::json!({
-            "messageId": id,
-            "channelId": "c1",
-            "sequence": 10,
+    fn msg(id: &str, seq: u64, body: &str, meta: Option<Value>) -> protocol::ChannelMessage {
+        let mut obj = json!({
+            "messageId": id, "channelId": "c1", "sequence": seq, "body": body,
             "from": { "kind": "app", "label": "GitHub", "userId": "", "email": "" },
-            "body": body,
             "sentAt": "2026-11-25T00:00:00Z",
-        }))
-        .expect("message")
+        });
+        if let Some(m) = meta {
+            obj["metadata"] = m;
+        }
+        serde_json::from_value(obj).unwrap()
     }
 
-    fn message_with_metadata(id: &str, sequence: u64, body: &str, metadata: Value) -> protocol::ChannelMessage {
-        serde_json::from_value(serde_json::json!({
-            "messageId": id,
-            "channelId": "c1",
-            "sequence": sequence,
-            "from": { "kind": "app", "label": "GitHub", "userId": "", "email": "" },
-            "body": body,
-            "metadata": metadata,
-            "sentAt": "2026-11-25T00:00:00Z",
-        }))
-        .expect("message")
+    fn pr_block(
+        sha: &str,
+        state: &str,
+        ci: &str,
+        settled: Option<&str>,
+    ) -> protocol::ChannelMessage {
+        let mut latest = json!({ "sha": sha, "state": ci });
+        if let Some(at) = settled {
+            latest["settledAt"] = json!(at);
+        }
+        msg(
+            "app:github:pr:lambdalabshq/xmatrix#2447:c1",
+            5,
+            &format!("PR #2447 · {state}"),
+            Some(json!({
+                "xmatrixGitHubPullRequest": {
+                    "repository": "LambdaLabsHQ/xmatrix", "number": 2447, "event": "status", "state": state,
+                    "url": "https://github.com/LambdaLabsHQ/xmatrix/pull/2447", "latestCi": latest
+                }
+            })),
+        )
+    }
+
+    fn wf_block(body: &str, state: &str, runs: Value) -> protocol::ChannelMessage {
+        msg(
+            "app:github:commit:lambdalabshq/xmatrix@628cb53:c1",
+            7,
+            body,
+            Some(json!({
+                "xmatrixGitHubWorkflowRun": { "kind": "group", "repository": "LambdaLabsHQ/xmatrix", "commitSha": "628cb53", "state": state, "runs": runs }
+            })),
+        )
     }
 
     #[test]
-    fn in_place_pr_block_returns_when_structured_state_reaches_terminal() {
-        let target = wait_target("https://github.com/LambdaLabsHQ/xmatrix/pull/2447").expect("pr target");
-        let running = message_with_metadata(
-            "app:github:pr:lambdalabshq/xmatrix#2447:c1",
-            5,
-            "[LambdaLabsHQ/xmatrix#2447](https://github.com/LambdaLabsHQ/xmatrix/pull/2447) · CI 跑着\nCI (aaa1111): 跑着",
-            serde_json::json!({
-                "xmatrixGitHubPullRequest": {
-                    "repository": "LambdaLabsHQ/xmatrix",
-                    "number": 2447,
-                    "url": "https://github.com/LambdaLabsHQ/xmatrix/pull/2447",
-                    "event": "status",
-                    "state": "ci_running",
-                    "latestCi": { "sha": "aaa1111", "state": "running" }
-                }
-            }),
-        );
-        let base = baseline_fingerprint(&target, std::slice::from_ref(&running));
+    fn in_place_pr_and_workflow_blocks_track_terminal_and_handoff_states() {
+        let pr = wait_target("https://github.com/LambdaLabsHQ/xmatrix/pull/2447").unwrap();
+        let running = pr_block("aaa1111", "ci_running", "running", None);
+        let base = baseline_fingerprint(&pr, std::slice::from_ref(&running));
         assert_eq!(base, None);
         assert_eq!(
-            check_structured_blocks(&target, base.as_ref(), std::slice::from_ref(&running)),
+            check_structured_blocks(&pr, base.as_ref(), &[running]),
             StructuredWaitOutcome::Pending
         );
-
-        // Edited in place (same sequence 5, no editedAt needed): transitions to ci_passed -> returns Passed!
-        let passed = message_with_metadata(
-            "app:github:pr:lambdalabshq/xmatrix#2447:c1",
-            5,
-            "[LambdaLabsHQ/xmatrix#2447](https://github.com/LambdaLabsHQ/xmatrix/pull/2447) · CI 绿待评审\nCI (aaa1111): 通过",
-            serde_json::json!({
-                "xmatrixGitHubPullRequest": {
-                    "repository": "LambdaLabsHQ/xmatrix",
-                    "number": 2447,
-                    "url": "https://github.com/LambdaLabsHQ/xmatrix/pull/2447",
-                    "event": "status",
-                    "state": "ci_passed",
-                    "latestCi": { "sha": "aaa1111", "state": "passed", "settledAt": "2026-12-02T08:00:00Z" }
-                }
-            }),
+        let passed = pr_block(
+            "aaa1111",
+            "ci_passed",
+            "passed",
+            Some("2026-12-02T08:00:00Z"),
         );
         assert!(matches!(
-            check_structured_blocks(&target, base.as_ref(), &[passed]),
+            check_structured_blocks(&pr, base.as_ref(), &[passed]),
             StructuredWaitOutcome::Passed { .. }
         ));
 
-        // Pre-existing failed state on older SHA is ignored until a new SHA settles.
-        let old_fail = message_with_metadata(
-            "app:github:pr:lambdalabshq/xmatrix#2447:c1",
-            5,
-            "CI red on old sha",
-            serde_json::json!({
-                "xmatrixGitHubPullRequest": {
-                    "repository": "LambdaLabsHQ/xmatrix",
-                    "number": 2447,
-                    "url": "https://github.com/LambdaLabsHQ/xmatrix/pull/2447",
-                    "event": "status",
-                    "state": "ci_failed",
-                    "latestCi": { "sha": "aaa1111", "state": "failed", "settledAt": "2026-12-02T07:00:00Z" }
-                }
-            }),
+        let old_fail = pr_block(
+            "aaa1111",
+            "ci_failed",
+            "failed",
+            Some("2026-12-02T07:00:00Z"),
         );
-        let old_base = baseline_fingerprint(&target, std::slice::from_ref(&old_fail));
+        let old_base = baseline_fingerprint(&pr, std::slice::from_ref(&old_fail));
         assert!(old_base.is_some());
         assert_eq!(
-            check_structured_blocks(&target, old_base.as_ref(), std::slice::from_ref(&old_fail)),
+            check_structured_blocks(&pr, old_base.as_ref(), &[old_fail]),
             StructuredWaitOutcome::Pending
         );
-        let new_fail = message_with_metadata(
-            "app:github:pr:lambdalabshq/xmatrix#2447:c1",
-            5,
-            "CI red on new sha",
-            serde_json::json!({
-                "xmatrixGitHubPullRequest": {
-                    "repository": "LambdaLabsHQ/xmatrix",
-                    "number": 2447,
-                    "url": "https://github.com/LambdaLabsHQ/xmatrix/pull/2447",
-                    "event": "status",
-                    "state": "ci_failed",
-                    "latestCi": { "sha": "bbb2222", "state": "failed", "settledAt": "2026-12-02T08:05:00Z" }
-                }
-            }),
+        let new_fail = pr_block(
+            "bbb2222",
+            "ci_failed",
+            "failed",
+            Some("2026-12-02T08:05:00Z"),
         );
         assert!(matches!(
-            check_structured_blocks(&target, old_base.as_ref(), &[new_fail]),
+            check_structured_blocks(&pr, old_base.as_ref(), &[new_fail]),
             StructuredWaitOutcome::Failed { .. }
         ));
-    }
 
-    #[test]
-    fn in_place_workflow_group_block_tracks_handoff_and_terminal_state() {
-        let target = wait_target("https://github.com/LambdaLabsHQ/xmatrix/actions/runs/101").expect("run target");
-        let handed_off_running = message_with_metadata(
-            "app:github:commit:lambdalabshq/xmatrix@628cb53:c1",
-            7,
-            "提交 `628cb53`（LambdaLabsHQ/xmatrix）· 跑着",
-            serde_json::json!({
-                "xmatrixGitHubWorkflowRun": {
-                    "kind": "group",
-                    "repository": "LambdaLabsHQ/xmatrix",
-                    "commitSha": "628cb53",
-                    "state": "running",
-                    "runs": [
-                        { "runId": 101, "name": "Train", "url": "https://github.com/LambdaLabsHQ/xmatrix/actions/runs/101", "status": "handed_off", "replacedByRunId": 102 },
-                        { "runId": 102, "name": "Train", "url": "https://github.com/LambdaLabsHQ/xmatrix/actions/runs/102", "status": "running" }
-                    ]
-                }
-            }),
+        let run = wait_target("https://github.com/LambdaLabsHQ/xmatrix/actions/runs/101").unwrap();
+        let r101 = json!({ "runId": 101, "name": "Train", "url": "https://github.com/LambdaLabsHQ/xmatrix/actions/runs/101", "status": "handed_off", "replacedByRunId": 102 });
+        let ho = wf_block(
+            "提交 `628cb53`· 跑着",
+            "running",
+            json!([r101, { "runId": 102, "name": "Train", "url": "https://github.com/LambdaLabsHQ/xmatrix/actions/runs/102", "status": "running" }]),
         );
         assert_eq!(
-            check_structured_blocks(&target, None, &[handed_off_running]),
+            check_structured_blocks(&run, None, &[ho]),
             StructuredWaitOutcome::HandedOff {
                 next_run_id: "102".into(),
-                summary: "提交 `628cb53`（LambdaLabsHQ/xmatrix）· 跑着".into(),
+                summary: "提交 `628cb53`· 跑着".into()
             }
         );
-
-        let successor_passed = message_with_metadata(
-            "app:github:commit:lambdalabshq/xmatrix@628cb53:c1",
-            7,
-            "提交 `628cb53`（LambdaLabsHQ/xmatrix）· 已通过",
-            serde_json::json!({
-                "xmatrixGitHubWorkflowRun": {
-                    "kind": "group",
-                    "repository": "LambdaLabsHQ/xmatrix",
-                    "commitSha": "628cb53",
-                    "state": "passed",
-                    "runs": [
-                        { "runId": 101, "name": "Train", "url": "https://github.com/LambdaLabsHQ/xmatrix/actions/runs/101", "status": "handed_off", "replacedByRunId": 102 },
-                        { "runId": 102, "name": "Train", "url": "https://github.com/LambdaLabsHQ/xmatrix/actions/runs/102", "status": "passed", "verdict": "passed" }
-                    ]
-                }
-            }),
+        let ok = wf_block(
+            "提交 `628cb53`· 已通过",
+            "passed",
+            json!([r101, { "runId": 102, "name": "Train", "url": "https://github.com/LambdaLabsHQ/xmatrix/actions/runs/102", "status": "passed", "verdict": "passed" }]),
         );
         assert!(matches!(
-            check_structured_blocks(&target, None, &[successor_passed]),
+            check_structured_blocks(&run, None, &[ok]),
             StructuredWaitOutcome::Passed { .. }
         ));
     }
 
     #[test]
-    fn a_rerun_attempt_and_a_replacement_are_followed() {
-        let target = WaitTarget::Run {
+    fn target_parsing_report_matching_handoff_and_failure_classification() {
+        let r123 = WaitTarget::Run {
             run_id: "123".into(),
         };
-        assert!(is_report(
-            &target,
-            "c1",
-            &message("app:github:run:123:c1:a2", "x passed.")
-        ));
-        assert!(!is_report(
-            &target,
-            "c1",
-            &message("app:github:run:123:c1:ax", "x passed.")
-        ));
-        assert!(!is_report(
-            &target,
-            "c1",
-            &message("app:github:run:1234:c1:a2", "x passed.")
-        ));
-        assert_eq!(
-            handed_to(
-                &target,
-                "Workflow run [A #1](https://github.com/o/r/actions/runs/123) in o/r was cancelled; [B #2](https://github.com/o/r/actions/runs/456) took its place, and this conversation follows it now."
-            ),
-            Some("456".into())
-        );
-        assert_eq!(
-            handed_to(
-                &target,
-                "Workflow run [A #1](https://github.com/o/r/actions/runs/123) in o/r cancelled."
-            ),
-            None
-        );
-    }
-
-    #[test]
-    fn reads_targets_from_urls() {
-        assert_eq!(
-            wait_target("https://github.com/O/R/actions/runs/123"),
-            Some(WaitTarget::Run {
-                run_id: "123".into()
-            })
-        );
-        assert_eq!(
-            wait_target("https://github.com/O/R/actions/runs/123/job/9"),
-            Some(WaitTarget::Run {
-                run_id: "123".into()
-            })
-        );
-        assert_eq!(
-            wait_target("https://github.com/O/R/pull/42#issuecomment-1"),
-            Some(WaitTarget::PullRequest {
-                link: "github.com/o/r/pull/42".into(),
-                repository: "o/r".into(),
-                number: 42,
-            })
-        );
-        assert_eq!(wait_target("https://gitlab.com/O/R/pull/42"), None);
-        assert_eq!(wait_target("https://github.com/O/R/pull/x"), None);
-    }
-
-    #[test]
-    fn matches_only_its_report() {
-        let run = WaitTarget::Run {
-            run_id: "123".into(),
-        };
-        assert!(is_report(
-            &run,
-            "c1",
-            &message("app:github:run:123:c1", "x passed.")
-        ));
-        assert!(!is_report(
-            &run,
-            "c1",
-            &message("app:github:run:1234:c1", "x passed.")
-        ));
-        assert!(!is_report(
-            &run,
-            "c2",
-            &message("app:github:run:123:c1", "x passed.")
-        ));
-
-        let pr = WaitTarget::PullRequest {
+        let pr42 = WaitTarget::PullRequest {
             link: "github.com/o/r/pull/42".into(),
             repository: "o/r".into(),
             number: 42,
         };
-        let ci = "CI passed on [O/R#42](https://github.com/O/R/pull/42) at abc.";
-        assert!(is_report(
-            &pr,
-            "c1",
-            &message("app:github:ci:abc:42:t:c1", ci)
-        ));
-        assert!(!is_report(
-            &pr,
-            "c1",
-            &message("app:github:follow:x:c1", ci)
-        ));
-        assert!(!is_report(
-            &pr,
-            "c1",
-            &message(
-                "app:github:ci:abc:420:t:c1",
-                "CI passed on [O/R#420](https://github.com/O/R/pull/420) at abc."
-            )
-        ));
-        assert!(!is_report(&pr, "c1", &message("user-message", ci)));
-    }
+        for (url, exp) in [
+            (
+                "https://github.com/O/R/actions/runs/123",
+                Some(r123.clone()),
+            ),
+            (
+                "https://github.com/O/R/actions/runs/123/job/9",
+                Some(r123.clone()),
+            ),
+            (
+                "https://github.com/O/R/pull/42#issuecomment-1",
+                Some(pr42.clone()),
+            ),
+            ("https://gitlab.com/O/R/pull/42", None),
+            ("https://github.com/O/R/pull/x", None),
+        ] {
+            assert_eq!(wait_target(url), exp, "{url}");
+        }
 
-    #[test]
-    fn renews_only_refused_credentials() {
+        let ci = "CI passed on [O/R#42](https://github.com/O/R/pull/42) at abc.";
+        let ci420 = "CI passed on [O/R#420](https://github.com/O/R/pull/420) at abc.";
+        for (t, ch, id, body, exp) in [
+            (&r123, "c1", "app:github:run:123:c1", "x passed.", true),
+            (&r123, "c1", "app:github:run:123:c1:a2", "x passed.", true),
+            (&r123, "c1", "app:github:run:123:c1:ax", "x passed.", false),
+            (&r123, "c1", "app:github:run:1234:c1", "x passed.", false),
+            (&r123, "c1", "app:github:run:1234:c1:a2", "x passed.", false),
+            (&r123, "c2", "app:github:run:123:c1", "x passed.", false),
+            (&pr42, "c1", "app:github:ci:abc:42:t:c1", ci, true),
+            (&pr42, "c1", "app:github:follow:x:c1", ci, false),
+            (&pr42, "c1", "app:github:ci:abc:420:t:c1", ci420, false),
+            (&pr42, "c1", "user-message", ci, false),
+        ] {
+            assert_eq!(is_report(t, ch, &msg(id, 10, body, None)), exp, "{id}");
+        }
+
+        let replaced = "Workflow run [A #1](https://github.com/o/r/actions/runs/123) in o/r was cancelled; [B #2](https://github.com/o/r/actions/runs/456) took its place, and this conversation follows it now.";
+        assert_eq!(handed_to(&r123, replaced).as_deref(), Some("456"));
+        assert_eq!(
+            handed_to(
+                &r123,
+                "Workflow run [A #1](https://github.com/o/r/actions/runs/123) in o/r cancelled."
+            ),
+            None
+        );
+
+        for (t, text, failed) in [
+            (&r123, "Workflow run [x](u) in o/r passed.", false),
+            (&r123, "Workflow run [x](u) in o/r failed.", true),
+            (&r123, "Workflow run [x](u) in o/r cancelled.", true),
+            (&pr42, "CI failed on [O/R#1](u) at abc.", true),
+            (&pr42, "Merged [O/R#1](u)", false),
+        ] {
+            assert_eq!(report_failed(t, text), failed, "{text}");
+        }
+
         assert!(refused_credential(&CliError::Auth("expired".into())));
         assert!(!refused_credential(&CliError::Http("reset".into())));
-    }
-
-    #[test]
-    fn tells_failures() {
-        let run = WaitTarget::Run { run_id: "1".into() };
-        assert!(!report_failed(&run, "Workflow run [x](u) in o/r passed."));
-        assert!(report_failed(&run, "Workflow run [x](u) in o/r failed."));
-        assert!(report_failed(&run, "Workflow run [x](u) in o/r cancelled."));
-        let pr = WaitTarget::PullRequest {
-            link: "l".into(),
-            repository: "o/r".into(),
-            number: 1,
-        };
-        assert!(report_failed(&pr, "CI failed on [O/R#1](u) at abc."));
-        assert!(!report_failed(&pr, "Merged [O/R#1](u)"));
     }
 }

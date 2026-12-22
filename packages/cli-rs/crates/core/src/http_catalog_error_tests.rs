@@ -1,7 +1,9 @@
 use super::*;
+use reqwest::StatusCode;
+use serde_json::{Value, json};
 
 #[test]
-fn catalog_timeout_names_the_failed_boundary() {
+fn catalog_timeout_boundary_rendering_and_other_refusals() {
     for boundary in [
         "directory",
         "authority_page",
@@ -9,60 +11,53 @@ fn catalog_timeout_names_the_failed_boundary() {
         "projection",
         "runtime_presence",
     ] {
-        let body = serde_json::json!({
-            "error": "Channel catalog is temporarily unavailable",
-            "code": "channel_catalog_timeout",
-            "retryable": true,
-            "boundary": boundary,
-        });
-        let error =
-            response_status_error(reqwest::StatusCode::SERVICE_UNAVAILABLE, &body.to_string());
-        assert!(matches!(error.http_message(), Some(detail)
-            if detail == format!("Channel catalog is temporarily unavailable (boundary: {boundary})")));
+        let body = json!({"error": "Catalog timeout", "code": "channel_catalog_timeout", "retryable": true, "boundary": boundary});
+        let err = response_status_error(StatusCode::SERVICE_UNAVAILABLE, &body.to_string());
+        assert_eq!(
+            err.http_message(),
+            Some(format!("Catalog timeout (boundary: {boundary})").as_str())
+        );
     }
-}
 
-#[test]
-fn unknown_or_missing_boundary_is_not_rendered() {
     for boundary in [
-        serde_json::Value::Null,
-        serde_json::json!("none"),
-        serde_json::json!("future_stage"),
-        serde_json::json!("private-provider-value\nsecond line"),
-        serde_json::json!({"secret": "private-provider-value"}),
+        Value::Null,
+        json!("none"),
+        json!("future_stage"),
+        json!("private\nsecond"),
+        json!({"secret": "private"}),
     ] {
-        let body = serde_json::json!({
-            "error": "unavailable",
-            "code": "channel_catalog_timeout",
-            "boundary": boundary,
-        });
-        let error =
-            response_status_error(reqwest::StatusCode::SERVICE_UNAVAILABLE, &body.to_string());
-        assert!(error.http_message() == Some("unavailable"));
+        let body = json!({"error": "unavailable", "code": "channel_catalog_timeout", "boundary": boundary});
+        assert_eq!(
+            response_status_error(StatusCode::SERVICE_UNAVAILABLE, &body.to_string())
+                .http_message(),
+            Some("unavailable")
+        );
     }
-    let error = response_status_error(
-        reqwest::StatusCode::SERVICE_UNAVAILABLE,
-        r#"{"error":"unavailable","code":"channel_catalog_timeout"}"#,
+    assert_eq!(
+        response_status_error(
+            StatusCode::SERVICE_UNAVAILABLE,
+            r#"{"error":"unavailable","code":"channel_catalog_timeout"}"#
+        )
+        .http_message(),
+        Some("unavailable")
     );
-    assert!(error.http_message() == Some("unavailable"));
-}
 
-#[test]
-fn other_refusals_keep_their_status_and_message() {
     let body = r#"{"error":"refused","code":"channel_catalog_timeout","boundary":"directory"}"#;
-    for status in [
-        reqwest::StatusCode::FORBIDDEN,
-        reqwest::StatusCode::BAD_REQUEST,
-    ] {
-        assert!(response_status_error(status, body).http_message() == Some("refused"));
+    for status in [StatusCode::FORBIDDEN, StatusCode::BAD_REQUEST] {
+        assert_eq!(
+            response_status_error(status, body).http_message(),
+            Some("refused")
+        );
     }
     assert!(
-        matches!(response_status_error(reqwest::StatusCode::UPGRADE_REQUIRED, body),
-        CliError::UpgradeRequired(detail) if detail == "refused")
+        matches!(response_status_error(StatusCode::UPGRADE_REQUIRED, body), CliError::UpgradeRequired(m) if m == "refused")
     );
-    let error = response_status_error(
-        reqwest::StatusCode::SERVICE_UNAVAILABLE,
-        r#"{"error":"unavailable","code":"postgres_unavailable","boundary":"directory"}"#,
+    assert_eq!(
+        response_status_error(
+            StatusCode::SERVICE_UNAVAILABLE,
+            r#"{"error":"unavailable","code":"postgres_unavailable","boundary":"directory"}"#
+        )
+        .http_message(),
+        Some("unavailable")
     );
-    assert!(error.http_message() == Some("unavailable"));
 }
