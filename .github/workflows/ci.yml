@@ -408,7 +408,18 @@ jobs:
           XMATRIX_WEB_CHECK_CACHE_MODE: ${{ needs.changes.outputs.tier == 'fast' && 'read-write' || 'write-only' }}
         # Keep the complete browser matrix required remotely while allowing
         # developers to run/retry it independently of the commit hook.
-        run: node scripts/ci.mjs ${{ matrix.partitions }}
+        # Full-tier hosted `web` runs the identical `web-unit`, `web-check`, and
+        # `web-build` stages sequentially so `@xmatrix/web:test:ci` does not
+        # hang under concurrent `e2e:build` + `check:ci` contention on 4-vCPU runners.
+        shell: bash
+        run: |
+          if [[ "${{ matrix.partitions }}" == "web" ]]; then
+            node scripts/ci.mjs web-unit
+            node scripts/ci.mjs web-check
+            node scripts/ci.mjs web-build
+          else
+            node scripts/ci.mjs ${{ matrix.partitions }}
+          fi
       - name: Save Web content-addressed test pass cache
         if: steps.ledger.outputs.hit != 'true' && runner.environment == 'github-hosted' && matrix.scope == 'web-unit' && (needs.changes.outputs.tier == 'fast' || (github.ref == format('refs/heads/{0}', github.event.repository.default_branch) && inputs.ref == '')) && success()
         uses: ./.github/actions/test-pass-cache-save
