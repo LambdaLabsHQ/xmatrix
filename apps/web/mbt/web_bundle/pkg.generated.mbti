@@ -1650,8 +1650,6 @@ pub fn shell_state__ss_select_connector_result_channel_index(FixedArray[@shell_s
 
 pub fn shell_state__ss_select_desktop_notification_event_index(@shell_state.MbtDesktopNotifSelectInput) -> @shell_state.MbtDesktopNotifSelectResult
 
-pub fn shell_state__ss_should_auto_open_desktop_setup(@shell_state.MbtDesktopSetupAutoOpenInput) -> Bool
-
 pub fn shell_state__ss_should_check_local_runtime(Bool, Bool, Bool) -> Bool
 
 pub fn shell_state__ss_should_clear_selection_on_provisional_revoke(@shell_state.MbtRevokeProvisionalChannelInput) -> Bool

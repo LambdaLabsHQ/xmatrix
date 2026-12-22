@@ -35,5 +35,9 @@ export function usePageWriters(spaceId: string | null, token: string, enabled: b
     setChosen({ userId, spaceId, harness });
     writer.write({ userId, spaceId }, harness);
   }, [spaceId, userId]);
-  return { agents, favourite: agents[0]?.harness ?? null, choose };
+  const hasEnabledAgent = useMemo(
+    () => (catalog.data?.registrations ?? []).some((registration) => registration.state === "enabled"),
+    [catalog.data],
+  );
+  return { agents, favourite: agents[0]?.harness ?? null, choose, ready: catalog.isSuccess, hasEnabledAgent };
 }

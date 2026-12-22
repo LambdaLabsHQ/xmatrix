@@ -24,6 +24,7 @@ const {
   supportsOwnerPreflight,
 } = require("./desktop-setup-progress.ts");
 const { ownerHarnessLoginAccount } = require("./harness-login-account.ts");
+const { resolveHarnessInstallTarget } = require("./harness-install-button.tsx");
 const { deriveHarnessSignIn, uninstalledRegistrations } = require("./harness-sign-in.tsx");
 const {
   harnessSpaceCreateCommand,
@@ -490,4 +491,71 @@ test("machine daemon presence, harness state/action status, load/history, name p
   assert.deepEqual(machineHarnessLatencySummary(netClean, "codex"),
     { label: "API failed", stale: false, failed: true });
   assert.equal(machineHarnessLatencySummary(undefined, "claude"), null);
+});
+
+test("onboarding journey: harness_missing install target, localized zero-space copy, and desktop Welcome continuity", () => {
+  const fs = require("node:fs");
+  const path = require("node:path");
+
+  // 1. resolveHarnessInstallTarget for harness_missing in-conversation install & retry
+  const onlineWin = {
+    id: "d-win",
+    userId: "u1",
+    machineId: "m-win",
+    hostId: "h-win",
+    status: "online",
+    metadata: { platform: "windows", capabilities: ["machine_harness_action_v1"] },
+  };
+  const onlineMac = {
+    id: "d-mac",
+    userId: "u1",
+    machineId: "m-mac",
+    hostId: "h-mac",
+    status: "online",
+    metadata: { platform: "macos", capabilities: ["machine_harness_action_v1"] },
+  };
+  assert.deepEqual(
+    resolveHarnessInstallTarget([onlineWin, onlineMac], "u1", "m-win", "codex"),
+    { machineId: "m-win", hostId: "h-win", presetId: "codex", program: "Codex" },
+  );
+  assert.deepEqual(
+    resolveHarnessInstallTarget([onlineWin, onlineMac], "u1", "m-mac", "claude"),
+    { machineId: "m-mac", hostId: "h-mac", presetId: "claude", program: "Claude Code" },
+  );
+  // Non-owner, offline, missing capability, or custom harness must not offer install.
+  assert.equal(resolveHarnessInstallTarget([onlineWin], "u2", "m-win", "codex"), null);
+  assert.equal(resolveHarnessInstallTarget([{ ...onlineWin, status: "offline" }], "u1", "m-win", "codex"), null);
+  assert.equal(resolveHarnessInstallTarget([{ ...onlineWin, metadata: { platform: "windows", capabilities: [] } }], "u1", "m-win", "codex"), null);
+  assert.equal(resolveHarnessInstallTarget([onlineWin], "u1", "m-win", "custom"), null);
+  assert.equal(resolveHarnessInstallTarget([onlineWin], "u1", "m-win", "nonexistent"), null);
+
+  // 2. Zero-space + reply-after-enable + harness-install copy exist in both EN and ZH
+  for (const locale of ["en", "zh"]) {
+    const c = ONBOARDING_COPY[locale];
+    assert.ok(c.zeroSpace.title.length > 0);
+    assert.ok(c.zeroSpace.scratchTitle.length > 0);
+    assert.ok(c.zeroSpace.importTitle.length > 0);
+    assert.ok(c.zeroSpace.desktopConnected("MacBook").includes("MacBook"));
+    assert.ok(c.bringThemInAndReply.length > 0);
+    assert.ok(c.bringSelectedInAndReply(2).includes("2"));
+    assert.ok(c.harnessInstall.installAndRetry("Codex").includes("Codex"));
+    assert.ok(c.harnessInstall.installing("Codex").includes("Codex"));
+  }
+
+  // 3. Desktop first-Space creation stays in Welcome instead of auto-redirecting to legacy view="local"
+  const shellStateSrc = fs.readFileSync(path.join(__dirname, "use-workspace-shell-state.ts"), "utf8");
+  assert.doesNotMatch(shellStateSrc, /ssShouldAutoOpenDesktopSetup/u);
+
+  // 4. Import-created Space Overview renders BringAgentsIn when no Agent is enabled yet
+  const overviewSrc = fs.readFileSync(path.join(__dirname, "../pages/page-overview.tsx"), "utf8");
+  assert.match(overviewSrc, /data-testid="overview-bring-agents"/u);
+  assert.match(overviewSrc, /<BringAgentsIn\b/u);
+
+  // 5. connect-agents wires onAgentsEnabled -> onAnswerSourceMessage, and both harness_missing surfaces wire HarnessInstallButton
+  const onboardingSrc = fs.readFileSync(path.join(__dirname, "onboarding-message.tsx"), "utf8");
+  assert.match(onboardingSrc, /onAgentsEnabled=\{props\.onAnswerSourceMessage\}/u);
+  const chromeSrc = fs.readFileSync(path.join(__dirname, "message-row-chrome.tsx"), "utf8");
+  assert.match(chromeSrc, /code === "harness_missing"[\s\S]*?<HarnessInstallButton\b/u);
+  const chipSrc = fs.readFileSync(path.join(__dirname, "mention-invocation-chip.tsx"), "utf8");
+  assert.match(chipSrc, /notice\.code === "harness_missing"[\s\S]*?<HarnessInstallButton\b/u);
 });

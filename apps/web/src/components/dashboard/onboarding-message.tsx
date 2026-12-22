@@ -30,7 +30,13 @@ export function OnboardingMessage({ stage, recoverGuide, ...props }: WelcomeProp
   if (stage === "connect-agents") return (
     <div data-onboarding-stage="connect-agents">
       <p className="mb-2 text-[15px] leading-6">{copy.unanswered}</p>
-      <BringAgentsIn spaceId={spaceId} token={token} userId={userId} surface="conversation" />
+      <BringAgentsIn
+        spaceId={spaceId}
+        token={token}
+        userId={userId}
+        surface="conversation"
+        onAgentsEnabled={props.onAnswerSourceMessage}
+      />
     </div>
   );
   if (stage === "bring-agents") return <>
@@ -42,6 +48,8 @@ export function OnboardingMessage({ stage, recoverGuide, ...props }: WelcomeProp
 
 type WelcomeProps = {
   spaceId: string | null; token: string | null; userId: string; onStartFlow?: () => void;
+  /** Dispatches the unanswered message this notice replies to once an agent is enabled. */
+  onAnswerSourceMessage?: (harness: string) => Promise<boolean>;
 };
 
 // Project missing controls outside the editable document. Never replay a

@@ -13,6 +13,7 @@ import {
   faceKey,
   isLiveAgentStatus,
   isLiveOverviewTimeline,
+  parseMessageInteraction,
   resolveVisualInsertAnchorId,
   staticFace,
   WEB_PROXY_ROUTES,
@@ -449,6 +450,25 @@ export function useFlowDocument(rawProps: FlowDocumentProps) {
     await launchAnyway(sourceMessageId, source.body, sourceMention);
     return true;
   }, [launchAnyway]);
+  const answerAgentlessMessage = useCallback(async (sourceMessageId: string, harness: string) => {
+    const source = timelineRef.current.find((i) => i.messageId === sourceMessageId);
+    if (!source?.own || !channelId) return false;
+    try {
+      const plan = parseMessageInteraction(source.body);
+      if (plan.launches.length > 0) {
+        await launchAnyway(sourceMessageId, source.body, plan.launches[0]!.text);
+      } else {
+        await postInvocation(WEB_PROXY_ROUTES.channel_message_launch_choice(channelId, sourceMessageId), {
+          body: source.body,
+          harness,
+          ask: true,
+        });
+      }
+      return true;
+    } catch {
+      return false;
+    }
+  }, [channelId, launchAnyway, postInvocation]);
   const ownsRefusedSummon = useCallback(
     (sourceMessageId: string) => timelineRef.current.find((i) => i.messageId === sourceMessageId)?.own === true,
     [],
@@ -964,6 +984,7 @@ export function useFlowDocument(rawProps: FlowDocumentProps) {
     launchAnyway,
     timelineRef,
     resendRefusedSummon,
+    answerAgentlessMessage,
     ownsRefusedSummon,
     mediaStore,
     handleTimelineRowMount,

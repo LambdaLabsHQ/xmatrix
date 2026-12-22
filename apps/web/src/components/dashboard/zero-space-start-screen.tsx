@@ -1,12 +1,34 @@
 "use client";
 
 import { useState } from "react";
-import { Download, Loader2, PlusCircle } from "lucide-react";
+import { Check, Download, Loader2, PlusCircle } from "lucide-react";
 import { WORKSPACE_IMPORT_SOURCES, type SerializedSpace } from "@xmatrix/protocol";
 import { actionClass } from "@/components/ui/action-tone";
 import { AnimatedIcon } from "@/components/ui/animated-icon";
 import { ErrorSlip } from "@/components/ui/error-notice";
 import { Input } from "@/components/ui/input";
+import { ONBOARDING_COPY } from "@/lib/onboarding-copy";
+import { useReaderLocale } from "@/lib/onboarding-locale";
+
+export type ZeroSpaceDesktopMachine = {
+  readonly connected: boolean;
+  readonly label?: string;
+};
+
+export function resolveZeroSpaceDesktopMachine(input: {
+  readonly client?: string;
+  readonly daemonState?: string;
+  readonly machineId?: string;
+  readonly localMachineName?: string | null;
+  readonly hostname?: string | null;
+  readonly hostName?: string | null;
+}): ZeroSpaceDesktopMachine | null {
+  if (input.client !== "desktop") return null;
+  return {
+    connected: Boolean(input.daemonState === "running" && input.machineId),
+    label: input.localMachineName || input.hostname || input.hostName || undefined,
+  };
+}
 
 /**
  * First-time landing choice for a brand-new account with 0 Spaces.
@@ -19,14 +41,17 @@ export function ZeroSpaceStartScreen({
   onClearError,
   onCreateBlankSpace,
   onOpenImport,
+  desktopMachine,
 }: {
   readonly creatingSpace: boolean;
   readonly error: string | null;
   readonly onClearError?: () => void;
   readonly onCreateBlankSpace: (name?: string) => Promise<SerializedSpace | undefined>;
   readonly onOpenImport: () => void;
+  readonly desktopMachine?: ZeroSpaceDesktopMachine | null;
 }) {
   const [workspaceName, setWorkspaceName] = useState("");
+  const copy = ONBOARDING_COPY[useReaderLocale()].zeroSpace;
   const sourceNames = WORKSPACE_IMPORT_SOURCES.map((source) => source.label).join(", ");
 
   async function handleCreateSubmit(event: React.FormEvent) {
@@ -43,10 +68,10 @@ export function ZeroSpaceStartScreen({
       <div className="w-full max-w-2xl space-y-6 pt-[calc(var(--mobile-topbar-space,3.75rem)+1rem)] pb-24 md:py-12">
         <div className="space-y-1.5">
           <h1 className="text-2xl font-semibold tracking-tight text-foreground">
-            Choose how to start
+            {copy.title}
           </h1>
           <p className="text-sm text-muted-foreground">
-            Create a fresh workspace or bring in your existing pages, threads, and docs.
+            {copy.subtitle}
           </p>
         </div>
 
@@ -59,10 +84,10 @@ export function ZeroSpaceStartScreen({
             <div className="space-y-2">
               <div className="inline-flex items-center gap-2 text-base font-semibold text-foreground">
                 <PlusCircle className="size-4 text-muted-foreground" />
-                Start from scratch
+                {copy.scratchTitle}
               </div>
               <p className="text-xs leading-relaxed text-muted-foreground">
-                Create a new empty Space for your team, flows, and Memory pages.
+                {copy.scratchBody}
               </p>
               <Input
                 value={workspaceName}
@@ -71,8 +96,8 @@ export function ZeroSpaceStartScreen({
                   if (error) onClearError?.();
                 }}
                 disabled={creatingSpace}
-                placeholder="My workspace"
-                aria-label="Workspace name"
+                placeholder={copy.namePlaceholder}
+                aria-label={copy.nameAriaLabel}
                 data-testid="zero-space-name-input"
               />
             </div>
@@ -83,7 +108,7 @@ export function ZeroSpaceStartScreen({
               data-testid="zero-space-create-btn"
             >
               {creatingSpace ? <AnimatedIcon icon={Loader2} className="size-4 animate-spin" /> : <PlusCircle className="size-4" />}
-              {creatingSpace ? "Creating…" : "Create workspace"}
+              {creatingSpace ? copy.creating : copy.createAction}
             </button>
           </form>
 
@@ -94,13 +119,13 @@ export function ZeroSpaceStartScreen({
             <div className="space-y-2">
               <div className="inline-flex items-center gap-2 text-base font-semibold text-foreground">
                 <Download className="size-4 text-muted-foreground" />
-                Import existing content
+                {copy.importTitle}
               </div>
               <p className="text-xs leading-relaxed text-muted-foreground">
-                Preview your content first, then create a new Space or merge into an existing one.
+                {copy.importBody}
               </p>
               <p className="text-[11px] leading-relaxed text-muted-foreground/80">
-                Supports {sourceNames}.
+                {copy.supports(sourceNames)}
               </p>
             </div>
             <button
@@ -110,10 +135,27 @@ export function ZeroSpaceStartScreen({
               data-testid="zero-space-import-btn"
             >
               <Download className="size-4" />
-              Import content
+              {copy.importAction}
             </button>
           </div>
         </div>
+
+        {desktopMachine && (
+          <p
+            role="status"
+            data-testid="zero-space-desktop-status"
+            className="flex items-center gap-2 text-xs text-muted-foreground"
+          >
+            {desktopMachine.connected
+              ? <Check className="size-3.5 shrink-0 text-foreground" aria-hidden="true" />
+              : <AnimatedIcon icon={Loader2} className="size-3.5 shrink-0 animate-spin" />}
+            <span>
+              {desktopMachine.connected && desktopMachine.label
+                ? copy.desktopConnected(desktopMachine.label)
+                : copy.desktopConnecting}
+            </span>
+          </p>
+        )}
 
         {error ? (
           <ErrorSlip testId="zero-space-error" message={error} onDismiss={onClearError} />
