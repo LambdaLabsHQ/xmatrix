@@ -232,3 +232,22 @@ test("Gmail drain stops further chunks and suppresses duplicate finish failure o
   assert.deepEqual(seen, ["route-1", "route-2", "route-3", "route-4"], "second 4-job chunk must not launch after PG outage");
   assert.equal(reported.length, 4);
 });
+
+test("Gmail drain schedules quiet retry on first-attempt TimeoutError and escalates repeated timeouts (XMATRIX-HUB-DP)", async (t) => {
+  t.mock.method(console, "warn", () => {});
+  t.mock.method(globalThis, "fetch", async () => {
+    throw new DOMException("The operation was aborted due to timeout", "TimeoutError");
+  });
+  const first = await drainer();
+  first.job.attempts = 1;
+  await first.run();
+  assert.deepEqual(first.calls.finish, ["retry"]);
+  assert.equal(first.calls.reported.length, 0, "first-attempt transient TimeoutError defers to durable retry without paging Sentry");
+
+  const second = await drainer();
+  second.job.attempts = 2;
+  await second.run();
+  assert.deepEqual(second.calls.finish, ["retry"]);
+  assert.equal(second.calls.reported.length, 1, "repeated TimeoutError on retry must be reported to Sentry");
+  assert.equal(second.calls.reported[0].name, "TimeoutError");
+});
