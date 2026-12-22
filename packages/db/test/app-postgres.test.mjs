@@ -106,7 +106,7 @@ integration("credentials, encryption, cross-Space isolation, permissions, and ch
     const readConn = async (actor = "member") => (await apps.getConnection({ requestId: randomUUID(), connectionId: `${space}:webhook`, actorUserId: actor })).connection;
     const memberView = await readConn("member");
     assert.deepEqual(memberView.credentialFields, ["ingressKey", "signingSecret"]);
-    assert.doesNotMatch(JSON.stringify(memberView), /key-1|sig/u);
+    assert.doesNotMatch(JSON.stringify(memberView), /key-1|sig-1/u);
     const check = async (input) => apps.command({ commandId: randomUUID(), connectionId: `${space}:webhook`, expectedVersion: (await readConn()).version, principal: { kind: "user", id: "owner" }, message: "checked", ...input }, "check");
     await check({ ok: true, account: "owner@example.com" });
     assert.equal((await readConn()).metadata.connectedAccount, "owner@example.com");
@@ -325,7 +325,7 @@ integration("GitHub: catalog invalidation, subscription routes, installation lin
 
     await upsert({ status: "configured", authMode: "oauth", metadata: { installationIds: ["111", "222"] } });
     const record = (actor, installationIds, githubUserId = 77) => apps.recordGitHubInstallationLinks({ requestId: randomUUID(), spaceId: space, actorUserId: actor, githubUserId, installationIds, at });
-    const current = async () => (await apps.getConnection({ requestId: randomUUID(), connectionId: `${space}:github`, actorUserId: "member" })).connection;
+    const current = async () => (await apps.getConnection({ requestId: randomUUID(), connectionId: `${space}:github`, actorUserId: "owner" })).connection;
     await assert.rejects(record("member", ["111"]), (e) => e.code === "space_not_found");
     assert.deepEqual((await current()).githubLinks, []);
     assert.deepEqual((await record("owner", ["111", "333"])).recorded, ["111"]);

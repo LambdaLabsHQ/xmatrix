@@ -710,7 +710,7 @@ integration("owner grants, Space policy mutations, and Run registration authorit
     await deniesRun({}, "registration_revoked");
     await repo.change({ ...grant, expectedRevision: 4, state: "active", commandId: "restore-a" });
     await deniesRun({}, "registration_stale_authorization");
-    await client.query(`UPDATE ${schema}.run_agent_registrations SET grant_revision=5,grant_execution_revision=5`);
+    await client.query(`UPDATE ${schema}.run_agent_registrations r SET grant_revision=a.grant_revision, grant_execution_revision=a.grant_execution_revision, policy_revision=a.policy_revision, policy_execution_revision=a.policy_execution_revision FROM ${schema}.space_agent_registration_access a WHERE a.space_id='a'`);
     await checkRun();
 
     assert.equal((await client.query(`SELECT count(*)::int n FROM ${schema}.space_agent_registration_access WHERE space_id='b'`)).rows[0].n, 0);
