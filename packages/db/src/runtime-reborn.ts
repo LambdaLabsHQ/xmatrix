@@ -2,8 +2,10 @@ import { isActiveRunStatus, isTerminalRunStatus, parseNaturalRunId } from "@xmat
 import type { QueryResultRow } from "pg";
 import type { DatabaseTransaction } from "./contracts.js";
 import { naturalInstanceOrdinal } from "./natural-keys.js";
+import { compact } from "./row-codec.js";
 import { RuntimeControlError } from "./runtime-control-shared.js";
 import { readContinuationSource } from "./runtime-continuation-source.js";
+import { execQuery, queryOne, queryRequired } from "./space-members.js";
 
 function object(value: unknown): Record<string, unknown> {
   if (!value || typeof value !== "object" || Array.isArray(value)) throw new RuntimeControlError(
@@ -39,13 +41,13 @@ function validateHandoffResume(previous: QueryResultRow, runId: string, instance
   }
 }
 async function source(tx: DatabaseTransaction, instanceId: string, returningHandoff = false): Promise<QueryResultRow> {
-  const row = (await tx.query<QueryResultRow>({ name: "reborn_source_lock_v2", text: `SELECT
+  const row = await queryRequired(tx, "reborn_source_lock_v2", `SELECT
     instance.run_id,instance.channel_id,instance.channel_instance_id,instance.status AS instance_status,instance.rest_state,
     run.owner_user_id,run.status AS run_status,run.metadata_json,
     run.workspace_machine_id,run.workspace_canonical_cwd
     FROM data.instances instance JOIN data.runs run ON run.run_id=instance.run_id
-    WHERE instance.instance_id=$1 FOR UPDATE OF instance,run`, values: [instanceId], maxRows: 1 }))[0];
-  if (!row) throw new RuntimeControlError("not_found", 404, "Reborn predecessor not found");
+    WHERE instance.instance_id=$1 FOR UPDATE OF instance,run`, [instanceId],
+    () => new RuntimeControlError("not_found", 404, "Reborn predecessor not found"));
   rejectFenced(object(row.metadata_json), returningHandoff);
   return row;
 }
@@ -88,9 +90,8 @@ function sameSourceExecution(previous: QueryResultRow, successor: { sourceRunId:
 /** A replay of the same continuation receives its recorded intent. */
 async function existingIntent(tx: DatabaseTransaction, runId: string, actorUserId: string, sourceRunId: string,
   sourceInstanceId: string, instanceId: string, kind: ContinuationKind): Promise<Record<string, unknown> | undefined> {
-  const prior = (await tx.query<QueryResultRow>({ name: "continuation_intent_existing_v2", text: `SELECT
-    actor_user_id,source_run_id,source_instance_id,state,kind FROM data.agent_reborn_intents WHERE intent_id=$1`,
-    values: [runId], maxRows: 1 }))[0];
+  const prior = await queryOne(tx, "continuation_intent_existing_v2",
+    "SELECT actor_user_id,source_run_id,source_instance_id,state,kind FROM data.agent_reborn_intents WHERE intent_id=$1", [runId]);
   if (!prior) return undefined;
   // A delivered version stays delivered when the Instance sleeps again on
   // a later Run. Only a completed automatic wake can outlive its predecessor.
@@ -113,83 +114,102 @@ async function recordIntent(tx: DatabaseTransaction, input: { kind: Continuation
       !["sleeping", "interrupted"].includes(String(previous.rest_state)))) {
     throw new RuntimeControlError("instance_not_resting", 409, "Instance no longer accepts an automatic wake");
   }
-  const pending = await tx.query({ name: "continuation_source_pending_v1", text: `SELECT intent_id
-    FROM data.agent_reborn_intents WHERE source_instance_id=$1 AND state IN ('waiting','prepared') LIMIT 1`,
-    values: [sourceInstanceId], maxRows: 1 });
-  if (pending.length) throw new RuntimeControlError("reborn_pending", 409, "This Instance already has a pending continuation");
+  if (await queryOne(tx, "continuation_source_pending_v1",
+    "SELECT intent_id FROM data.agent_reborn_intents WHERE source_instance_id=$1 AND state IN ('waiting','prepared') LIMIT 1",
+    [sourceInstanceId])) throw new RuntimeControlError("reborn_pending", 409, "This Instance already has a pending continuation");
   const stopControlId = `${input.kind}:0-stop:${input.suffix}`;
   const stopRequired = isActiveRunStatus(previous.run_status) ||
     ["online", "busy", "idle"].includes(String(previous.instance_status));
-  const stopPayload = { type: "machine_stop_agent", requestId: stopControlId, runId: input.sourceRunId,
+  const stopPayload = compact({
+    type: "machine_stop_agent", requestId: stopControlId, runId: input.sourceRunId,
     channelId: input.channelId, executionKey: text(before.executionKey), agentId: sourceInstanceId, instanceId: sourceInstanceId,
-    ...(before.resumeSessionKey ? { resumeSessionKey: text(before.resumeSessionKey) } : {}),
-    preserveInstanceForReborn: true,
-    worktreeDisposition: "retain", reason: input.kind === "handoff" ? "Handoff requested" : "Durable reborn requested" };
-  await tx.query({ name: "continuation_intent_insert_v1", text: `INSERT INTO data.agent_reborn_intents
+    resumeSessionKey: before.resumeSessionKey ? text(before.resumeSessionKey) : undefined,
+    preserveInstanceForReborn: true, worktreeDisposition: "retain",
+    reason: input.kind === "handoff" ? "Handoff requested" : "Durable reborn requested",
+  });
+  await execQuery(tx, "continuation_intent_insert_v1", `INSERT INTO data.agent_reborn_intents
     (intent_id,space_id,channel_id,actor_user_id,owner_user_id,source_run_id,source_instance_id,
       successor_run_id,stop_control_id,machine_id,hostname,stop_required,stop_payload_json,
       run_input_json,instance_input_json,spawn_payload_json,source_cancellation_json,created_at,updated_at,expires_at,kind)
     VALUES ($1,$2,$3,$4,$5,$6,$7,$1,$8,$9,$10,$11,$12::jsonb,$13::jsonb,$14::jsonb,$15::jsonb,
       $16::jsonb,$17,$17,$17::timestamptz+interval '24 hours',$18)`,
-    values: [input.runId, input.spaceId, input.channelId, input.actorUserId, previous.owner_user_id, input.sourceRunId,
+    [input.runId, input.spaceId, input.channelId, input.actorUserId, previous.owner_user_id, input.sourceRunId,
       sourceInstanceId, stopControlId, input.machineId, input.hostId, stopRequired, JSON.stringify(stopPayload),
       JSON.stringify(input.run), JSON.stringify(input.instance), JSON.stringify(input.spawn),
-      JSON.stringify(cancellationIdentity(before.executionCancellation)), input.at, input.kind], maxRows: 0 });
+      JSON.stringify(cancellationIdentity(before.executionCancellation)), input.at, input.kind]);
   return { entityId: String(input.instance.instanceId), intentId: input.runId, state: "waiting", reused: false };
+}
+
+/** Shared successor binding, invocation-source, replay, and source-execution checks for reborn/wake/handoff. */
+async function prepareContinuation(tx: DatabaseTransaction, input: Record<string, unknown>,
+  actorUserId: string, spaceId: string, at: string,
+  spec: {
+    kind: ContinuationKind;
+    prefix: "reborn" | "handoff";
+    sourceInstanceId: string;
+    returningHandoff?: boolean;
+    label: string;
+    checkParts: (parts: ReturnType<typeof continuationParts>, suffix: string) => boolean;
+    checkSource: (previous: QueryResultRow, before: Record<string, unknown>, parts: ReturnType<typeof continuationParts>) => boolean;
+    sourceChangedMessage: string;
+  }): Promise<Record<string, unknown>> {
+  const parts = continuationParts(input);
+  const { run, instance, spawn, metadata, runId, instanceId, channelId, sourceRunId } = parts;
+  const suffix = new RegExp(`^${spec.prefix}:1-spawn:([a-f0-9]{64})$`, "u").exec(String(spawn.requestId))?.[1];
+  if (!suffix || instance.runId !== runId || run.channelId !== channelId || instance.channelId !== channelId ||
+      run.status !== "starting" || instance.status !== "offline" || spawn.runId !== runId ||
+      spawn.instanceId !== instanceId || spawn.channelId !== channelId || spawn.executionKey !== metadata.executionKey ||
+      spawn.identityId !== instanceId || spawn.type !== "machine_spawn_agent" ||
+      run.spaceId !== spaceId || instance.spaceId !== spaceId || spawn.spaceId !== spaceId ||
+      !spec.checkParts(parts, suffix)) {
+    throw new RuntimeControlError("invalid_runtime_request", 400, `${spec.label} successor binding is invalid`);
+  }
+  if (spec.kind === "wake" && run.invocationSource !== undefined) {
+    throw new RuntimeControlError("invalid_runtime_request", 400, "A wake answers no message");
+  }
+  if (run.invocationSource !== undefined) {
+    const continuation = readContinuationSource(run.invocationSource);
+    if (!continuation || continuation.kind !== spec.prefix || continuation.sourceInstanceId !== spec.sourceInstanceId ||
+        continuation.targetInstanceId !== instanceId || continuation.sourceRunId !== sourceRunId ||
+        continuation.sourceMessageId !== metadata.sourceMessageId) {
+      throw new RuntimeControlError("invalid_runtime_request", 400, `${spec.label} continuation source is invalid`);
+    }
+  }
+  const reused = await existingIntent(tx, runId, actorUserId, sourceRunId, spec.sourceInstanceId, instanceId, spec.kind);
+  if (reused) return reused;
+  const previous = await source(tx, spec.sourceInstanceId, spec.returningHandoff === true);
+  if (spec.returningHandoff) validateHandoffResume(previous, sourceRunId, instanceId);
+  const { before, machineId, hostId } = sourceMachineScope(previous);
+  if (!sameSourceExecution(previous, { sourceRunId, channelId, machineId, hostId, run, metadata, spawn }) ||
+      !spec.checkSource(previous, before, parts)) {
+    throw new RuntimeControlError("reborn_source_changed", 409, spec.sourceChangedMessage);
+  }
+  return recordIntent(tx, { kind: spec.kind, suffix, runId, spaceId, channelId, actorUserId, previous, before,
+    sourceRunId, sourceInstanceId: spec.sourceInstanceId, machineId, hostId, run, instance, spawn, at });
 }
 
 /** Runs inside Runtime's authenticated Channel transaction, before any stop. */
 export async function prepareReborn(tx: DatabaseTransaction, input: Record<string, unknown>,
   actorUserId: string, spaceId: string, at: string): Promise<Record<string, unknown>> {
-  const { run, instance, spawn, metadata, runId, instanceId, channelId, sourceRunId } = continuationParts(input);
+  const { metadata, instanceId } = continuationParts(input);
   const kind = input.kind === "wake" ? "wake" : "reborn";
   text(metadata.resumeSessionKey);
-  // The spawn request carries the reborn key. The successor Run is either the
-  // legacy id derived from it or the next natural Run of this Instance.
-  const suffix = /^reborn:1-spawn:([a-f0-9]{64})$/u.exec(String(spawn.requestId))?.[1];
-  const naturalRun = parseNaturalRunId(runId), instanceOrdinal = naturalInstanceOrdinal(channelId, instanceId);
-  const successorRun = runId === `run:reborn:${suffix}` || (naturalRun !== null && !("about" in naturalRun) &&
-    naturalRun.channelId === channelId && (instanceOrdinal === null || String(instanceOrdinal) === naturalRun.channelInstanceId));
-  if (!suffix || !successorRun || instanceId !== input.sourceInstanceId || instance.runId !== runId ||
-      run.channelId !== channelId || instance.channelId !== channelId || run.status !== "starting" ||
-      instance.status !== "offline" || metadata.resumeInstanceId !== instanceId ||
-      spawn.runId !== runId || spawn.instanceId !== instanceId || spawn.channelId !== channelId ||
-      spawn.executionKey !== metadata.executionKey || spawn.identityId !== instanceId ||
-      spawn.resumeInstanceId !== instanceId || spawn.resume !== true ||
-      spawn.resumeSessionKey !== metadata.resumeSessionKey ||
-      spawn.type !== "machine_spawn_agent" ||
-      run.spaceId !== spaceId || instance.spaceId !== spaceId || spawn.spaceId !== spaceId) {
-    throw new RuntimeControlError("invalid_runtime_request", 400, "Reborn successor binding is invalid");
-  }
-  // The intent is where a reborn's status is read from, from acceptance on;
-  // its source must name exactly this predecessor and message. A wake has none.
-  if (kind === "wake" && run.invocationSource !== undefined) {
-    throw new RuntimeControlError("invalid_runtime_request", 400, "A wake answers no message");
-  }
-  if (run.invocationSource !== undefined) {
-    const continuation = readContinuationSource(run.invocationSource);
-    if (!continuation || continuation.kind !== "reborn" || continuation.sourceInstanceId !== instanceId ||
-        continuation.targetInstanceId !== instanceId || continuation.sourceRunId !== sourceRunId ||
-        continuation.sourceMessageId !== metadata.sourceMessageId) {
-      throw new RuntimeControlError("invalid_runtime_request", 400, "Reborn continuation source is invalid");
-    }
-  }
-  const reused = await existingIntent(tx, runId, actorUserId, sourceRunId, instanceId, instanceId, kind);
-  if (reused) return reused;
-  const returningHandoff = kind === "reborn" && metadata.resumeAfterHandoff === true;
-  const previous = await source(tx, instanceId, returningHandoff);
-  if (returningHandoff) validateHandoffResume(previous, sourceRunId, instanceId);
-  const { before, machineId, hostId } = sourceMachineScope(previous);
-  if (!sameSourceExecution(previous, { sourceRunId, channelId, machineId, hostId, run, metadata, spawn }) ||
-      run.registration === undefined ||
-      Number(previous.channel_instance_id) !== instance.channelInstanceId ||
-      (before.resumeSessionKey !== undefined && (metadata.resumeSessionKey !== before.resumeSessionKey ||
-        spawn.resumeSessionKey !== before.resumeSessionKey))) {
-    throw new RuntimeControlError("reborn_source_changed", 409, "Reborn predecessor binding changed");
-  }
-  return recordIntent(tx, { kind, suffix, runId, spaceId, channelId, actorUserId, previous, before,
-    sourceRunId, sourceInstanceId: instanceId, machineId, hostId, run, instance, spawn, at });
-
+  return prepareContinuation(tx, input, actorUserId, spaceId, at, {
+    kind, prefix: "reborn", sourceInstanceId: instanceId, label: "Reborn",
+    returningHandoff: kind === "reborn" && metadata.resumeAfterHandoff === true,
+    checkParts: ({ runId, channelId, metadata, spawn }, suffix) => {
+      const naturalRun = parseNaturalRunId(runId), instanceOrdinal = naturalInstanceOrdinal(channelId, instanceId);
+      const successorRun = runId === `run:reborn:${suffix}` || (naturalRun !== null && !("about" in naturalRun) &&
+        naturalRun.channelId === channelId && (instanceOrdinal === null || String(instanceOrdinal) === naturalRun.channelInstanceId));
+      return successorRun && instanceId === input.sourceInstanceId && metadata.resumeInstanceId === instanceId &&
+        spawn.resumeInstanceId === instanceId && spawn.resume === true && spawn.resumeSessionKey === metadata.resumeSessionKey;
+    },
+    checkSource: (previous, before, { run, instance, metadata, spawn }) =>
+      run.registration !== undefined && Number(previous.channel_instance_id) === instance.channelInstanceId &&
+      (before.resumeSessionKey === undefined || (metadata.resumeSessionKey === before.resumeSessionKey &&
+        spawn.resumeSessionKey === before.resumeSessionKey)),
+    sourceChangedMessage: "Reborn predecessor binding changed",
+  });
 }
 
 /**
@@ -199,38 +219,16 @@ export async function prepareReborn(tx: DatabaseTransaction, input: Record<strin
  */
 export async function prepareHandoff(tx: DatabaseTransaction, input: Record<string, unknown>,
   actorUserId: string, spaceId: string, at: string): Promise<Record<string, unknown>> {
-  const { run, instance, spawn, metadata, runId, instanceId, channelId, sourceRunId } = continuationParts(input);
   const sourceInstanceId = text(input.sourceInstanceId);
-  const suffix = /^handoff:1-spawn:([a-f0-9]{64})$/u.exec(String(spawn.requestId))?.[1];
-  if (!suffix || run.handoff !== true || instanceId === sourceInstanceId || instance.runId !== runId ||
-      run.channelId !== channelId || instance.channelId !== channelId || run.status !== "starting" ||
-      instance.status !== "offline" || spawn.runId !== runId || spawn.instanceId !== instanceId ||
-      spawn.channelId !== channelId || spawn.executionKey !== metadata.executionKey ||
-      spawn.identityId !== instanceId || spawn.handoffTransfer !== true ||
-      spawn.handoffSourceInstanceId !== sourceInstanceId || metadata.handoffSourceInstanceId !== sourceInstanceId ||
-      spawn.type !== "machine_spawn_agent" ||
-      run.spaceId !== spaceId || instance.spaceId !== spaceId || spawn.spaceId !== spaceId) {
-    throw new RuntimeControlError("invalid_runtime_request", 400, "Handoff successor binding is invalid");
-  }
-  if (run.invocationSource !== undefined) {
-    const continuation = readContinuationSource(run.invocationSource);
-    if (!continuation || continuation.kind !== "handoff" || continuation.sourceInstanceId !== sourceInstanceId ||
-        continuation.targetInstanceId !== instanceId || continuation.sourceRunId !== sourceRunId ||
-        continuation.sourceMessageId !== metadata.sourceMessageId) {
-      throw new RuntimeControlError("invalid_runtime_request", 400, "Handoff continuation source is invalid");
-    }
-  }
-  const reused = await existingIntent(tx, runId, actorUserId, sourceRunId, sourceInstanceId, instanceId, "handoff");
-  if (reused) return reused;
-  const previous = await source(tx, sourceInstanceId);
-  const { before, machineId, hostId } = sourceMachineScope(previous);
-  if (!sameSourceExecution(previous, { sourceRunId, channelId, machineId, hostId, run, metadata, spawn }) ||
-      (before.resumeSessionKey !== undefined && spawn.handoffSourceResumeSessionKey !== before.resumeSessionKey)) {
-    throw new RuntimeControlError("reborn_source_changed", 409, "Handoff source binding changed");
-  }
-  return recordIntent(tx, { kind: "handoff", suffix, runId, spaceId, channelId, actorUserId, previous, before,
-    sourceRunId, sourceInstanceId, machineId, hostId, run, instance, spawn, at });
-
+  return prepareContinuation(tx, input, actorUserId, spaceId, at, {
+    kind: "handoff", prefix: "handoff", sourceInstanceId, label: "Handoff",
+    checkParts: ({ run, instanceId, metadata, spawn }) =>
+      run.handoff === true && instanceId !== sourceInstanceId && spawn.handoffTransfer === true &&
+      spawn.handoffSourceInstanceId === sourceInstanceId && metadata.handoffSourceInstanceId === sourceInstanceId,
+    checkSource: (_previous, before, { spawn }) =>
+      before.resumeSessionKey === undefined || spawn.handoffSourceResumeSessionKey === before.resumeSessionKey,
+    sourceChangedMessage: "Handoff source binding changed",
+  });
 }
 
 /** Creation and exact Instance rebind advance the durable spawn intent atomically. */
@@ -239,9 +237,8 @@ export async function advanceReborn(tx: DatabaseTransaction, input: Record<strin
   create: (run: Record<string, unknown>, instance: Record<string, unknown>) => Promise<void>,
 ): Promise<Record<string, unknown>> {
   const intentId = text(input.intentId);
-  const row = (await tx.query<QueryResultRow>({ name: "reborn_intent_lock_v1", text: `SELECT *,expires_at>clock_timestamp() AS unexpired
-    FROM data.agent_reborn_intents WHERE intent_id=$1 AND space_id=$2 FOR UPDATE`,
-    values: [intentId, spaceId], maxRows: 1 }))[0];
+  const row = await queryOne(tx, "reborn_intent_lock_v1", `SELECT *,expires_at>clock_timestamp() AS unexpired
+    FROM data.agent_reborn_intents WHERE intent_id=$1 AND space_id=$2 FOR UPDATE`, [intentId, spaceId]);
   if (!row || row.actor_user_id !== actorUserId || row.channel_id !== input.channelId) {
     throw new RuntimeControlError("forbidden", 403, "Reborn intent is unavailable");
   }
@@ -300,8 +297,8 @@ export async function advanceReborn(tx: DatabaseTransaction, input: Record<strin
     await settleRebornBacklog(tx, { spaceId, channelId: String(row.channel_id),
       instanceId: String(instance.instanceId), at });
   }
-  await tx.query({ name: "reborn_intent_prepared_v1", text: `UPDATE data.agent_reborn_intents
-    SET state='prepared',updated_at=$2 WHERE intent_id=$1`, values: [intentId, at], maxRows: 0 });
+  await execQuery(tx, "reborn_intent_prepared_v1",
+    "UPDATE data.agent_reborn_intents SET state='prepared',updated_at=$2 WHERE intent_id=$1", [intentId, at]);
   return { entityId: intentId, runId: row.successor_run_id, instanceId: String(instance.instanceId), state: "prepared" };
 }
 
@@ -320,39 +317,25 @@ async function settleRebornBacklog(tx: DatabaseTransaction,
   input: { spaceId: string; channelId: string; instanceId: string; at: string }): Promise<void> {
   const { spaceId, channelId, at } = input;
   const subjectId = `agent:${input.instanceId}`;
-  const heads = await tx.query<QueryResultRow & { sequence: string | number }>({
-    name: "reborn_backlog_head_v1",
-    text: `SELECT COALESCE(MAX(timeline_sequence), 0) AS sequence FROM data.messages
-      WHERE space_id = $1 AND channel_id = $2`,
-    values: [spaceId, channelId], maxRows: 1,
-  });
-  const head = Number(heads[0]?.sequence ?? 0);
+  const headRow = await queryOne<QueryResultRow & { sequence: string | number }>(tx, "reborn_backlog_head_v1",
+    "SELECT COALESCE(MAX(timeline_sequence), 0) AS sequence FROM data.messages WHERE space_id = $1 AND channel_id = $2",
+    [spaceId, channelId]);
+  const head = Number(headRow?.sequence ?? 0);
   if (head <= 0) return;
-  const cursors = await tx.query<QueryResultRow & { acknowledged_sequence: string | number }>({
-    name: "reborn_backlog_cursor_lock_v1",
-    text: `SELECT acknowledged_sequence FROM data.delivery_cursors
-      WHERE space_id = $1 AND subject_id = $2 AND channel_id = $3 FOR UPDATE`,
-    values: [spaceId, subjectId, channelId], maxRows: 1,
-  });
-  if (cursors[0] && Number(cursors[0].acknowledged_sequence) >= head) return;
-  await tx.query({
-    name: "reborn_backlog_cursor_write_v1",
-    text: `INSERT INTO data.delivery_cursors
+  const cursor = await queryOne<QueryResultRow & { acknowledged_sequence: string | number }>(tx, "reborn_backlog_cursor_lock_v1",
+    "SELECT acknowledged_sequence FROM data.delivery_cursors WHERE space_id = $1 AND subject_id = $2 AND channel_id = $3 FOR UPDATE",
+    [spaceId, subjectId, channelId]);
+  if (cursor && Number(cursor.acknowledged_sequence) >= head) return;
+  await execQuery(tx, "reborn_backlog_cursor_write_v1", `INSERT INTO data.delivery_cursors
       (space_id, subject_id, channel_id, acknowledged_sequence, version, updated_at)
       VALUES ($1,$2,$3,$4,1,$5)
       ON CONFLICT (space_id, subject_id, channel_id) DO UPDATE SET
-        acknowledged_sequence = GREATEST(data.delivery_cursors.acknowledged_sequence,
-          EXCLUDED.acknowledged_sequence),
-        version = data.delivery_cursors.version + 1,
-        updated_at = EXCLUDED.updated_at`,
-    values: [spaceId, subjectId, channelId, head, at], maxRows: 0,
-  });
-  await tx.query({
-    name: "reborn_backlog_attention_revision_v1",
-    text: `INSERT INTO data.message_attention_revisions
+        acknowledged_sequence = GREATEST(data.delivery_cursors.acknowledged_sequence, EXCLUDED.acknowledged_sequence),
+        version = data.delivery_cursors.version + 1, updated_at = EXCLUDED.updated_at`,
+    [spaceId, subjectId, channelId, head, at]);
+  await execQuery(tx, "reborn_backlog_attention_revision_v1", `INSERT INTO data.message_attention_revisions
       (space_id, subject_id, channel_id, revision, updated_at) VALUES ($1,$2,$3,1,$4)
       ON CONFLICT (space_id, subject_id, channel_id) DO UPDATE SET
         revision = data.message_attention_revisions.revision + 1, updated_at = EXCLUDED.updated_at`,
-    values: [spaceId, subjectId, channelId, at], maxRows: 0,
-  });
+    [spaceId, subjectId, channelId, at]);
 }
