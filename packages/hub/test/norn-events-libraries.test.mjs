@@ -274,7 +274,12 @@ test("occurNornEvent wakes branch conversations or falls back to program channel
       "./norn-branches": { ensureAndWakeNornBranches: async (_e, i) => void branchSyncs.push(i) },
       "./norn-host": { isNornStream, nornStep: (_a, occurred) => ({ occurred }) },
       "./postgres-authority-fleet": { createPostgresAuthorityFleet: () => ({ physicalShards: [{ shardId: "s1", database: {} }] }) },
-      "./postgres-message-authority": { postgresMessageRoute: async () => ({ spaceId: "space-1", channelId: "prog-chan" }) },
+      "./postgres-message-authority": {
+        postgresMessageRoute: async () => ({ spaceId: "space-1", channelId: "prog-chan", shardId: "s1", placementEpoch: 1 }),
+        postgresCachedMessageRoute: async () => ({ placement: { spaceId: "space-1", channelId: "prog-chan", shardId: "s1", placementEpoch: 1 }, fromCache: true }),
+        evictCachedMessageRoute: () => {},
+        staleChannelRoute: () => false,
+      },
     })[name]);
     const heard = await occurNornEvent({}, { id: "sentry:e1", spaceId: "space-1", what: "Issue", matches: eventsStream("sentry", "issue.created", "sentry:demo-app") });
     return { heard, wakes, branchSyncs, delivered };

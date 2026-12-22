@@ -6,7 +6,12 @@ import { findAppConnection } from "./apps";
 import { ensureAndWakeNornBranches } from "./norn-branches";
 import { isNornStream, nornStep, type NornPassResult, type NornStream } from "./norn-host";
 import { createPostgresAuthorityFleet } from "./postgres-authority-fleet";
-import { postgresMessageRoute } from "./postgres-message-authority";
+import {
+  evictCachedMessageRoute,
+  postgresCachedMessageRoute,
+  postgresMessageRoute,
+  staleChannelRoute,
+} from "./postgres-message-authority";
 import type { Env } from "./types";
 import type { CloudEventInput } from "./vendor/norn/runtime/ledger";
 
@@ -178,13 +183,24 @@ export async function occurNornEvent(env: Env, input: {
         const requestId = `norn-event:${id}:${program.programId}`;
         let stepResult: NornPassResult | undefined;
         try {
-          const repository = new PostgresNornProgramRepository(shard.database,
-            await postgresMessageRoute(env, program.channelId, requestId, { database: shard.database }));
-          stepResult = await repository.deliverEvent(
-            { requestId, channelId: program.channelId, programId: program.programId, eventId: id },
-            nornStep(undefined, { id, streams: payload.streams, what: payload.what,
-              ...(payload.cloudEvent ? { cloudEvent: payload.cloudEvent } : {}) }),
-          );
+          const cached = await postgresCachedMessageRoute(env, program.channelId, requestId);
+          const placement = cached.placement.shardId === shard.shardId
+            ? cached.placement
+            : await postgresMessageRoute(env, program.channelId, requestId, { database: shard.database });
+          const runDelivery = (resolvedPlacement: typeof placement) =>
+            new PostgresNornProgramRepository(shard.database, resolvedPlacement).deliverEvent(
+              { requestId, channelId: program.channelId, programId: program.programId, eventId: id },
+              nornStep(undefined, { id, streams: payload.streams, what: payload.what,
+                ...(payload.cloudEvent ? { cloudEvent: payload.cloudEvent } : {}) }),
+            );
+          try {
+            stepResult = await runDelivery(placement);
+          } catch (deliveryError) {
+            if (!cached.fromCache || !staleChannelRoute(deliveryError)) throw deliveryError;
+            evictCachedMessageRoute(env, program.channelId, shard.database);
+            const freshPlacement = await postgresMessageRoute(env, program.channelId, requestId, { database: shard.database });
+            stepResult = await runDelivery(freshPlacement);
+          }
           heard++;
         } catch (error) {
           if (!enqueued) undeliveredWithoutObligation = true;
