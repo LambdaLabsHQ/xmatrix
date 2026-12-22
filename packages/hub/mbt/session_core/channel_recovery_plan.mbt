@@ -315,7 +315,6 @@ fn parse_restore_context_obj(obj : Map[String, Json]) -> RevokedRestoreContext {
 
 ///|
 /// Build aggregated restore context from decoded revoked anchors.
-#export_name("buildRevokedRestoreContextJson")
 pub fn build_revoked_restore_context_json(input_json : String) -> String {
   let root = match parse_json_obj_opt(input_json) {
     Some(m) => m
@@ -383,7 +382,6 @@ pub fn build_revoked_restore_context_json(input_json : String) -> String {
 /// Effect-as-Data planner for `exciseYjsItemsByRelativeIdentity`.
 /// Input JSON: `{ targetClient, minClock, maxClock, nodes: [{ items: [{ client, clock, length, deleted, countable }], preRanges: [...] }] }`
 /// Output JSON: `{ excisedCount, nodeDeletes: [{ nodeIndex, spans: [{ offset, length }] }] }` (spans in reverse order).
-#export_name("planExciseYjsItemsJson")
 pub fn plan_excise_yjs_items_json(input_json : String) -> String {
   let root = match parse_json_obj_opt(input_json) {
     Some(m) => m
@@ -562,7 +560,6 @@ fn subtree_belongs_solely_to_revoked_op(
 /// Effect-as-Data planner for `restoreDroppedChildrenInContainer`.
 /// Input JSON: `{ items: [{ client, clock, length, deleted, countable, childLiveIndex, subtree }], savedChildKeys: [...], savedChildSpecs: { key: node }, context, beforeStateVector, frameDeletedIds }`
 /// Output JSON: `{ insertions: [{ index, kind: "clone"|"materialize", savedKey?, spec? }], shellLiveIndices: [...] }`
-#export_name("planRestoreDroppedChildrenJson")
 pub fn plan_restore_dropped_children_json(input_json : String) -> String {
   let root = match parse_json_obj_opt(input_json) {
     Some(m) => m
@@ -755,7 +752,6 @@ pub fn plan_restore_dropped_children_json(input_json : String) -> String {
 /// Effect-as-Data planner for reverting `Y.XmlElement` attributes owned by revoked ops.
 /// Input JSON: `{ elements: [{ hasItem, itemClient, itemClock, hasSavedAttrs, savedAttrs: { [k]: { value, markClient, markClock } }, currentAttrs: { [k]: { present, value, hasHead, headDeleted, headClient, headClock, headLength } } }], context, beforeStateVector, frameDeletedIds }`
 /// Output JSON: `{ ops: [{ elementIndex, op: "set"|"remove", key, value? }] }`
-#export_name("planRestoreElementAttrsJson")
 pub fn plan_restore_element_attrs_json(input_json : String) -> String {
   let root = match parse_json_obj_opt(input_json) {
     Some(m) => m
@@ -977,7 +973,6 @@ pub fn plan_restore_element_attrs_json(input_json : String) -> String {
 /// Effect-as-Data planner for restoring deleted text slices inside one `Y.XmlText` node.
 /// Input JSON: `{ items: [{ client, clock, length, deleted, countable, fmtKey?, fmtVal? }], savedRanges: [...], context }`
 /// Output JSON: `{ insertions: [{ offset, str, attrs }] }` (in reverse order ready for `node.insert`).
-#export_name("planRestoreTextInsertionsJson")
 pub fn plan_restore_text_insertions_json(input_json : String) -> String {
   let root = match parse_json_obj_opt(input_json) {
     Some(m) => m
@@ -1169,7 +1164,6 @@ pub fn plan_restore_text_insertions_json(input_json : String) -> String {
 /// Effect-as-Data planner for per-character format rollback on one `Y.XmlText` node.
 /// Input JSON: `{ items: [{ client, clock, length, deleted, countable, fmtKey?, fmtVal? }], savedRanges: [...], context, beforeStateVector, frameDeletedIds }`
 /// Output JSON: `{ formatReverts: [{ offset, length, attrs }] }`
-#export_name("planRestoreTextFormatsJson")
 pub fn plan_restore_text_formats_json(input_json : String) -> String {
   let root = match parse_json_obj_opt(input_json) {
     Some(m) => m
@@ -1523,7 +1517,6 @@ fn has_live_element_attr_changes_in_map(
 /// Effect-as-Data classifier for `classifyYjsRecoveryOps`.
 /// Input JSON: `{ entries: [{ opId, revoked, text, hasAnchors, liveText, createdRange, formatChanges, attrChanges }], liveContainerItems: [[c, k, l], ...], liveTextNodes: [[{ client, clock, length, deleted, countable, fmtKey?, fmtVal? }]], liveElementAttrs: { "c:k": { [attr]: { present, value } } } }`
 /// Output JSON: `{ live: [...], invalidated: [...] }`
-#export_name("classifyYjsRecoveryOpsJson")
 pub fn classify_yjs_recovery_ops_json(input_json : String) -> String {
   let root = match parse_json_obj_opt(input_json) {
     Some(m) => m
@@ -1643,7 +1636,6 @@ pub fn classify_yjs_recovery_ops_json(input_json : String) -> String {
 /// Pure planner for `collectLiveRecoveryOpIds`.
 /// Input JSON: `{ body, liveYjsOpIds, invalidatedYjsOpIds, revokedYjsOpIds, hasExplicit, explicitRecoveryOpIds, pendingFlushRecoveryOps }`
 /// Output JSON: `{ opIds, pendingFlushRecoveryOps }`
-#export_name("collectLiveRecoveryOpIdsJson")
 pub fn collect_live_recovery_op_ids_json(input_json : String) -> String {
   let root = match parse_json_obj_opt(input_json) {
     Some(m) => m
@@ -1711,7 +1703,6 @@ pub fn collect_live_recovery_op_ids_json(input_json : String) -> String {
 
 ///|
 /// Pure planner for `clearSettledRecoveryOpIds`.
-#export_name("clearSettledRecoveryOpIdsJson")
 pub fn clear_settled_recovery_op_ids_json(input_json : String) -> String {
   let root = match parse_json_obj_opt(input_json) {
     Some(m) => m
@@ -1746,7 +1737,6 @@ pub fn clear_settled_recovery_op_ids_json(input_json : String) -> String {
 /// Compute exact text slice spanning 1 or more `Y.XmlText` nodes (`readYjsRangeText`).
 /// Input JSON: `{ sameNode, startNodeIdx, startIndex, endNodeIdx, endIndex, nodeTexts: [...] }`
 /// Output JSON: `{ found: bool, text: string }`
-#export_name("readYjsRangeTextJson")
 pub fn read_yjs_range_text_json(input_json : String) -> String {
   let root = match parse_json_obj_opt(input_json) {
     Some(m) => m
@@ -1795,7 +1785,6 @@ pub fn read_yjs_range_text_json(input_json : String) -> String {
 /// Plan exact `(nodeIndex, offset, length)` delete operations across `Y.XmlText` nodes (`deleteYjsRange`).
 /// Input JSON: `{ sameNode, startNodeIdx, startIndex, endNodeIdx, endIndex, nodeLengths: [...] }`
 /// Output JSON: `{ ops: [{ nodeIndex, offset, length }] }`
-#export_name("planDeleteYjsRangeJson")
 pub fn plan_delete_yjs_range_json(input_json : String) -> String {
   let root = match parse_json_obj_opt(input_json) {
     Some(m) => m
@@ -1857,7 +1846,6 @@ pub fn plan_delete_yjs_range_json(input_json : String) -> String {
 
 ///|
 /// Evaluate whether legacy text-match excision should execute when CRDT-identity excision matched nothing.
-#export_name("shouldDeleteLegacyFallbackAnchor")
 pub fn should_delete_legacy_fallback_anchor(
   excised_by_identity : Bool,
   has_created_range : Bool,

@@ -67,7 +67,6 @@ fn parse_struct_deps_list(raw : Json) -> Array[DecodedStructDep]? {
 /// unlockable subset of indices!
 /// Input JSON: `{ entries: [null | [{ client, clock, length, origin, rightOrigin, parent }]], stateVector: [[client, clock], ...] }`
 /// Output JSON: `{ unlockedIndices: [...], remainingIndices: [...] }`
-#export_name("extractUnlockablePendingIndicesJson")
 pub fn extract_unlockable_pending_indices_json(input_json : String) -> String {
   let root = match parse_json_obj_opt(input_json) {
     Some(m) => m
@@ -194,7 +193,6 @@ const MAX_PENDING_OOO_BYTES : Int = 1048576
 /// and if so, how to admit/compact it into the pending OOO queue (#195, #214).
 /// Input JSON: `{ isDuplicate, existingClientIdx, existingClientBytes, queueLen, totalBytes, incomingBytes, mergedBytes }`
 /// Output JSON: `{ action: "noop"|"compact_in_place"|"push_new"|"resync_cap", mutated: bool }`
-#export_name("planOooQueueAdmissionJson")
 pub fn plan_ooo_queue_admission_json(input_json : String) -> String {
   let root = match parse_json_obj_opt(input_json) {
     Some(m) => m
@@ -232,7 +230,6 @@ pub fn plan_ooo_queue_admission_json(input_json : String) -> String {
 /// processing a Yjs SYNC write frame.
 /// Input JSON: `{ isWriteUpdate, hasDiff, matchesCommitted, dirty, revokedGrew, candidatesChanged, oooChanged }`
 /// Output JSON: `{ action: "mark_dirty"|"clear_dirty_and_persist"|"persist_meta_only"|"noop" }`
-#export_name("planPostSyncWriteTransitionJson")
 pub fn plan_post_sync_write_transition_json(input_json : String) -> String {
   let root = match parse_json_obj_opt(input_json) {
     Some(m) => m
@@ -271,7 +268,6 @@ pub fn plan_post_sync_write_transition_json(input_json : String) -> String {
 ///|
 /// Decide whether an incoming sync write frame should check out-of-order deferral,
 /// whether to buffer broadcasts for revocation filtering, and how to route captured broadcasts.
-#export_name("planSyncFrameFlagsJson")
 pub fn plan_sync_frame_flags_json(input_json : String) -> String {
   let root = match parse_json_obj_opt(input_json) {
     Some(m) => m

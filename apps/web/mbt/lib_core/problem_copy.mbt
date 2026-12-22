@@ -68,7 +68,6 @@ pub(all) struct MbtProblemCopyStatic {
 }
 
 ///|
-#export_name("computeRelativeTimeParts")
 pub fn compute_relative_time_parts(
   has_then : Bool,
   then_ms : Double,
@@ -92,7 +91,6 @@ pub fn compute_relative_time_parts(
 }
 
 ///|
-#export_name("getProblemCopyStatic")
 pub fn get_problem_copy_static(locale : String) -> MbtProblemCopyStatic {
   if locale == "zh" {
     return {
@@ -279,7 +277,6 @@ pub fn get_problem_copy_static(locale : String) -> MbtProblemCopyStatic {
 }
 
 ///|
-#export_name("formatProblemTemplate")
 pub fn format_problem_template(
   locale : String,
   kind : String,
@@ -349,7 +346,6 @@ pub fn format_problem_template(
 }
 
 ///|
-#export_name("formatProblemCount")
 pub fn format_problem_count(
   locale : String,
   kind : String,
@@ -371,7 +367,6 @@ pub fn format_problem_count(
 }
 
 ///|
-#export_name("formatStalledTurnTitle")
 pub fn format_stalled_turn_title(
   locale : String,
   has_agent : Bool,
@@ -409,7 +404,6 @@ pub fn format_stalled_turn_title(
 }
 
 ///|
-#export_name("formatStalledTurnSettledSummary")
 pub fn format_stalled_turn_settled_summary(
   locale : String,
   has_agent : Bool,

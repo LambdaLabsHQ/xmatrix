@@ -17,7 +17,6 @@ const CB_ALARM_RETRY_MAX_ATTEMPTS : Int = 6
 const CB_INLINE_STATE_LIMIT_BYTES : Int = 65536
 
 ///|
-#export_name("channelBlockAlarmRetryDelayMs")
 pub fn channel_block_alarm_retry_delay_ms(attempt_index : Double) -> Int {
   let floored = attempt_index.floor().to_int()
   let clamped = int_min(int_max(0, floored), CB_ALARM_RETRY_MAX_ATTEMPTS - 1)
@@ -25,7 +24,6 @@ pub fn channel_block_alarm_retry_delay_ms(attempt_index : Double) -> Int {
 }
 
 ///|
-#export_name("channelBlockRouteRequest")
 pub fn channel_block_route_request(method_str : String, pathname : String) -> String {
   if pathname == "/ws-channel-block" {
     return "ws"
@@ -48,7 +46,6 @@ pub fn channel_block_route_request(method_str : String, pathname : String) -> St
 }
 
 ///|
-#export_name("buildBlockStreamCreateCommandJson")
 pub fn build_block_stream_create_command_json(input_json : String) -> String {
   let obj = match parse_json_obj(input_json) {
     Some(o) => o
@@ -92,7 +89,6 @@ pub fn build_block_stream_create_command_json(input_json : String) -> String {
 }
 
 ///|
-#export_name("channelBlockPlanPersistStateJson")
 pub fn channel_block_plan_persist_state_json(
   encoded_bytes : Int,
   prev_count : Int,
@@ -109,7 +105,6 @@ pub fn channel_block_plan_persist_state_json(
 }
 
 ///|
-#export_name("channelBlockComputeDormantDriftJson")
 pub fn channel_block_compute_dormant_drift_json(
   persisted_entity_version : Double,
   persisted_dirty : Bool,
@@ -134,7 +129,6 @@ pub fn channel_block_compute_dormant_drift_json(
 }
 
 ///|
-#export_name("channelBlockValidateTicketJson")
 pub fn channel_block_validate_ticket_json(body_json : String) -> String {
   let out : Map[String, Json] = Map([])
   let obj = match parse_json_obj(body_json) {
@@ -184,7 +178,6 @@ pub fn channel_block_validate_ticket_json(body_json : String) -> String {
 }
 
 ///|
-#export_name("channelBlockValidateSyncJson")
 pub fn channel_block_validate_sync_json(is_meta_only : Bool, body_json : String) -> String {
   let out : Map[String, Json] = Map([])
   let obj = match parse_json_obj(body_json) {
@@ -211,7 +204,6 @@ pub fn channel_block_validate_sync_json(is_meta_only : Bool, body_json : String)
 }
 
 ///|
-#export_name("channelBlockValidateStreamOpenJson")
 pub fn channel_block_validate_stream_open_json(payload_json : String) -> String {
   let out : Map[String, Json] = Map([])
   let obj = match parse_json_obj(payload_json) {
@@ -289,7 +281,6 @@ pub fn channel_block_validate_stream_open_json(payload_json : String) -> String 
 }
 
 ///|
-#export_name("channelBlockValidateSubmitEditJson")
 pub fn channel_block_validate_submit_edit_json(payload_json : String) -> String {
   let out : Map[String, Json] = Map([])
   let obj = match parse_json_obj(payload_json) {
@@ -319,7 +310,6 @@ pub fn channel_block_validate_submit_edit_json(payload_json : String) -> String 
 }
 
 ///|
-#export_name("channelBlockMergeRecoveryOpIdsJson")
 pub fn channel_block_merge_recovery_op_ids_json(
   cmd_ids_json : String,
   folded_ids_json : String,
@@ -346,7 +336,6 @@ pub fn channel_block_merge_recovery_op_ids_json(
 }
 
 ///|
-#export_name("channelBlockPlanStreamCloseCreateJson")
 pub fn channel_block_plan_stream_close_create_json(
   channel_id : String,
   block_id : String,
@@ -473,7 +462,6 @@ pub fn channel_block_plan_stream_close_create_json(
 }
 
 ///|
-#export_name("channelBlockPlanSocketMessageAlarm")
 pub fn channel_block_plan_socket_message_alarm(
   epoch_changed : Bool,
   has_pending_edits : Bool,
@@ -494,7 +482,6 @@ pub fn channel_block_plan_socket_message_alarm(
 }
 
 ///|
-#export_name("channelBlockPlanAlarmPostFlushJson")
 pub fn channel_block_plan_alarm_post_flush_json(
   action : String,
   outcome : String,
@@ -537,7 +524,6 @@ pub fn channel_block_plan_alarm_post_flush_json(
 }
 
 ///|
-#export_name("channelBlockBuildCommandId")
 pub fn channel_block_build_tombstone_command_id(
   command_kind : String,
   caller_command_id : String,
@@ -553,7 +539,6 @@ pub fn channel_block_build_tombstone_command_id(
 }
 
 ///|
-#export_name("channelBlockFormatSubmitEditErrorJson")
 pub fn channel_block_format_submit_edit_error_json(
   err_json : String,
   fallback_message : String,
@@ -583,7 +568,6 @@ pub fn channel_block_format_submit_edit_error_json(
 }
 
 ///|
-#export_name("channelBlockFormatCommitReceiptJson")
 pub fn channel_block_format_commit_receipt_json(receipt_json : String, now_iso : String) -> String {
   let r = parse_json_obj(receipt_json).unwrap_or(Map([]))
   let out : Map[String, Json] = Map([])

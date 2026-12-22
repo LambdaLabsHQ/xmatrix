@@ -59,7 +59,6 @@ pub(all) struct MbtSlashCompletionEdit {
 }
 
 ///|
-#export_name("scNormalizeSlashToken")
 pub fn sc_normalize_slash_token(token : String) -> String {
   let trimmed = trim_ws(token)
   let len = trimmed.length()
@@ -149,7 +148,6 @@ fn sc_expression_end(draft : String, cursor : Int) -> Int {
 }
 
 ///|
-#export_name("scFindActiveSlashCommand")
 pub fn sc_find_active_slash_command(
   draft : String,
   cursor : Int,
@@ -260,7 +258,6 @@ fn sc_cmp_ci_then_lex(a : String, b : String) -> Int {
 }
 
 ///|
-#export_name("scBuildSlashCommands")
 pub fn sc_build_slash_commands(
   targets : FixedArray[MbtSlashTargetSortKey],
   options : FixedArray[MbtRawSlashOption],
@@ -335,7 +332,6 @@ pub fn sc_build_slash_commands(
 }
 
 ///|
-#export_name("scFilterSlashCommandIndices")
 pub fn sc_filter_slash_command_indices(
   commands : FixedArray[MbtSlashFilterCommandInput],
   query : String,
@@ -364,7 +360,6 @@ pub fn sc_filter_slash_command_indices(
 }
 
 ///|
-#export_name("scFilterSlashTargetIndices")
 pub fn sc_filter_slash_target_indices(
   targets : FixedArray[MbtSlashFilterTargetInput],
   query : String,
@@ -395,7 +390,6 @@ pub fn sc_filter_slash_target_indices(
 }
 
 ///|
-#export_name("scCompleteSlashCommandToken")
 pub fn sc_complete_slash_command_token(
   draft : String,
   cursor : Int,
@@ -414,7 +408,6 @@ pub fn sc_complete_slash_command_token(
 }
 
 ///|
-#export_name("scCompleteSlashCommandTarget")
 pub fn sc_complete_slash_command_target(
   draft : String,
   cursor : Int,

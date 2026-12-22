@@ -47,7 +47,6 @@ fn same_waiting_on_opt(a : Json?, b : Json?) -> Bool {
 }
 
 ///|
-#export_name("sameAttentionLocusJson")
 pub fn same_attention_locus_json(a_json : String, b_json : String) -> Bool {
   let a = match unwrap_sentinel_root(a_json) {
     Some(j) => as_plain_obj(j)
@@ -136,7 +135,6 @@ fn locus_map_to_wp_record(lm : Map[String, Json]) -> Json {
 }
 
 ///|
-#export_name("locusToWorkingPresenceRecordJson")
 pub fn locus_to_working_presence_record_json(locus_json : String) -> String {
   match unwrap_sentinel_root(locus_json) {
     Some(j) =>
@@ -208,7 +206,6 @@ fn same_phase_object_internal(
 }
 
 ///|
-#export_name("prepareAttentionStepJson")
 pub fn prepare_attention_step_json(
   prev_json : String,
   input_json : String,
@@ -350,7 +347,6 @@ pub fn prepare_attention_step_json(
 }
 
 ///|
-#export_name("finalizeAttentionLocusJson")
 pub fn finalize_attention_locus_json(
   prev_json : String,
   input_json : String,
@@ -433,7 +429,6 @@ pub fn finalize_attention_locus_json(
 }
 
 ///|
-#export_name("buildAttentionDiffEventsJson")
 pub fn build_attention_diff_events_json(
   prev_json : String,
   next_json : String,

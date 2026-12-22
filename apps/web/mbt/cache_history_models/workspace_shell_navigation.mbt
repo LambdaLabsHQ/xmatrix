@@ -20,7 +20,6 @@ pub(all) struct MbtAppRouteInfo {
 }
 
 ///|
-#export_name("wsnMobileBackState")
 pub fn wsn_mobile_back_state(
   view : String,
   channel : Bool,
@@ -42,13 +41,11 @@ pub fn wsn_mobile_back_state(
 }
 
 ///|
-#export_name("wsnIsFleetView")
 pub fn wsn_is_fleet_view(view : String) -> Bool {
   view == "status" || view == "agents" || view == "machines" || view == "local"
 }
 
 ///|
-#export_name("wsnDockTabOf")
 pub fn wsn_dock_tab_of(view : String) -> String {
   if view == "pages" || view == "messages" {
     view
@@ -60,7 +57,6 @@ pub fn wsn_dock_tab_of(view : String) -> String {
 }
 
 ///|
-#export_name("wsnIsAppView")
 pub fn wsn_is_app_view(value : String) -> Bool {
   match value {
     "pages"
@@ -82,7 +78,6 @@ pub fn wsn_is_app_view(value : String) -> Bool {
 }
 
 ///|
-#export_name("wsnViewForRouteSegment")
 pub fn wsn_view_for_route_segment(value : String) -> String? {
   if value.length() == 0 {
     return None
@@ -96,13 +91,11 @@ pub fn wsn_view_for_route_segment(value : String) -> String? {
 }
 
 ///|
-#export_name("wsnConversationViewOpen")
 pub fn wsn_conversation_view_open(view : String) -> Bool {
   view == "messages" || view == "pages"
 }
 
 ///|
-#export_name("wsnAppRouteInfo")
 pub fn wsn_app_route_info(
   decoded_segments : FixedArray[String],
   legacy_channel_id_raw : String,
@@ -176,7 +169,6 @@ pub fn wsn_app_route_info(
 }
 
 ///|
-#export_name("wsnAppViewPath")
 pub fn wsn_app_view_path(
   view : String,
   has_channel : Bool,
@@ -204,7 +196,6 @@ pub fn wsn_app_view_path(
 }
 
 ///|
-#export_name("wsnPathnameOnly")
 pub fn wsn_pathname_only(path : String) -> String {
   let len = path.length()
   let mut end = len
@@ -219,7 +210,6 @@ pub fn wsn_pathname_only(path : String) -> String {
 }
 
 ///|
-#export_name("wsnPlanBrowserPathPush")
 pub fn wsn_plan_browser_path_push(
   current_return_path : String,
   current_location : String,
@@ -236,7 +226,6 @@ pub fn wsn_plan_browser_path_push(
 }
 
 ///|
-#export_name("wsnPlanPendingNavStatus")
 pub fn wsn_plan_pending_nav_status(
   now : Double,
   requested_at : Double,

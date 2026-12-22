@@ -1665,7 +1665,6 @@ fn message_presentation_to_json(mp : MbtAgentMessagePresentation) -> Json {
 }
 
 ///|
-#export_name("agentRuntimePresentationJson")
 pub fn agent_runtime_presentation_json(rawJson : String) -> String? {
   match clean_runtime_state_val(parse_wrapped_json(rawJson)) {
     Some(rs) => Some(runtime_state_to_json(rs).stringify())
@@ -2372,7 +2371,6 @@ fn merge_usage_preferring_quotas(
 }
 
 ///|
-#export_name("agentModelLabel")
 pub fn agent_model_label(
   model : String,
   hasModels : Bool,
@@ -2951,7 +2949,6 @@ fn sanitize_presentation_from_json(
 }
 
 ///|
-#export_name("normalizeAgentInstanceDurablePresentationJson")
 pub fn normalize_agent_instance_durable_presentation_json(
   inputJson : String,
 ) -> String {
@@ -2967,7 +2964,6 @@ pub fn normalize_agent_instance_durable_presentation_json(
 }
 
 ///|
-#export_name("sanitizeAgentInstancePresentationJson")
 pub fn sanitize_agent_instance_presentation_json(
   valueJson : String,
 ) -> String? {
@@ -2978,7 +2974,6 @@ pub fn sanitize_agent_instance_presentation_json(
 }
 
 ///|
-#export_name("initialAgentInstancePresentationJson")
 pub fn initial_agent_instance_presentation_json(
   messageJson : String,
   runMetadataJson : String,
@@ -3090,7 +3085,6 @@ pub fn initial_agent_instance_presentation_json(
 }
 
 ///|
-#export_name("agentMessagePresentationJson")
 pub fn agent_message_presentation_json(presentationJson : String) -> String? {
   let canonical = match
     sanitize_presentation_from_json(parse_wrapped_json(presentationJson), 16) {
@@ -3122,7 +3116,6 @@ pub fn agent_message_presentation_json(presentationJson : String) -> String? {
 }
 
 ///|
-#export_name("compactAgentInstancePresentationForHibernationJson")
 pub fn compact_agent_instance_presentation_for_hibernation_json(
   presentationJson : String,
 ) -> String? {
@@ -3250,7 +3243,6 @@ pub fn compact_agent_instance_presentation_for_hibernation_json(
 let synthetic_model_name : String = "<synthetic>"
 
 ///|
-#export_name("mergeAgentInstancePresentationJson")
 pub fn merge_agent_instance_presentation_json(
   currentJson : String,
   updateJson : String,

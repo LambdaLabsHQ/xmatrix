@@ -81,7 +81,6 @@ fn is_codex_voice_event_kind_str(s : String) -> Bool {
 }
 
 ///|
-#export_name("isCodexVoiceName")
 pub fn is_codex_voice_name(value : String) -> Bool {
   is_lower_slug(value, 32, true)
 }
@@ -92,13 +91,11 @@ fn is_codex_tool_name(value : String) -> Bool {
 }
 
 ///|
-#export_name("isCodexVoiceRequestId")
 pub fn is_codex_voice_request_id(value : String) -> Bool {
   str_starts_with(value, "voice:") && is_hex_dash_36(value, 6)
 }
 
 ///|
-#export_name("isCodexVoiceSessionId")
 pub fn is_codex_voice_session_id(value : String) -> Bool {
   is_hex_dash_36(value, 0)
 }
@@ -356,7 +353,6 @@ fn parse_voice_catalog_json(v : Json) -> Result[Array[String], String] {
 }
 
 ///|
-#export_name("parseCodexVoicePreferenceJson")
 pub fn parse_codex_voice_preference_json(raw : String) -> MbtJsonParseResult {
   let root = match parse_sentinel_root(raw) {
     Some(v) => v
@@ -384,7 +380,6 @@ pub fn parse_codex_voice_preference_json(raw : String) -> MbtJsonParseResult {
 }
 
 ///|
-#export_name("parseCodexVoiceRequestJson")
 pub fn parse_codex_voice_request_json(raw : String) -> MbtJsonParseResult {
   let root = match parse_sentinel_root(raw) {
     Some(v) => v
@@ -660,7 +655,6 @@ pub fn parse_codex_voice_request_json(raw : String) -> MbtJsonParseResult {
 }
 
 ///|
-#export_name("parseCodexVoiceResultJson")
 pub fn parse_codex_voice_result_json(
   raw : String,
   has_expected : Bool,

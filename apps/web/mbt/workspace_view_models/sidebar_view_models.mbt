@@ -15,7 +15,6 @@ pub(all) struct WvmChannelActivityInput {
 }
 
 ///|
-#export_name("wvmChannelActivityAt")
 pub fn wvm_channel_activity_at(input : WvmChannelActivityInput) -> String? {
   match input.lastMessageSentAt {
     None => input.updatedAt
@@ -48,7 +47,6 @@ pub(all) struct WvmSidebarSectionBucket {
 }
 
 ///|
-#export_name("wvmPartitionChannelListSections")
 pub fn wvm_partition_channel_list_sections(
   channels : FixedArray[WvmSidebarSectionChannelInput],
   needs_you_label : String,
@@ -99,7 +97,6 @@ pub fn wvm_partition_channel_list_sections(
 }
 
 ///|
-#export_name("wvmSliceDirectSectionCounts")
 pub fn wvm_slice_direct_section_counts(
   section_counts : FixedArray[Int],
   max_rows : Int,
@@ -151,7 +148,6 @@ pub(all) struct WvmSidebarViewState {
 }
 
 ///|
-#export_name("wvmDeriveSidebarViewState")
 pub fn wvm_derive_sidebar_view_state(
   input : WvmSidebarViewStateInput,
 ) -> WvmSidebarViewState {
@@ -216,7 +212,6 @@ pub(all) struct WvmContextMenuPoint {
 }
 
 ///|
-#export_name("wvmClampChannelContextMenuPoint")
 pub fn wvm_clamp_channel_context_menu_point(
   input : WvmContextMenuPositionInput,
 ) -> WvmContextMenuPoint {
@@ -249,7 +244,6 @@ pub(all) struct WvmChannelContextMenuModel {
 }
 
 ///|
-#export_name("wvmBuildChannelContextMenuModel")
 pub fn wvm_build_channel_context_menu_model(
   channel_title : String,
   waits_on_reader : Bool,
@@ -273,7 +267,6 @@ pub fn wvm_build_channel_context_menu_model(
 }
 
 ///|
-#export_name("wvmBuildCreateButtonTitle")
 pub fn wvm_build_create_button_title(
   label : String,
   shortcut_label : String?,
@@ -315,7 +308,6 @@ pub(all) struct WvmSpaceSwitcherViewModel {
 }
 
 ///|
-#export_name("wvmBuildSpaceSwitcherViewModel")
 pub fn wvm_build_space_switcher_view_model(
   spaces : FixedArray[WvmSpaceSwitcherInputItem],
   current_space_id : String?,
@@ -404,7 +396,6 @@ pub(all) struct WvmSpaceRenameValidation {
 }
 
 ///|
-#export_name("wvmValidateSpaceRename")
 pub fn wvm_validate_space_rename(
   has_current_space : Bool,
   current_name : String,
@@ -422,7 +413,6 @@ pub fn wvm_validate_space_rename(
 }
 
 ///|
-#export_name("wvmPlanSpaceRowClickAction")
 pub fn wvm_plan_space_row_click_action(
   has_open_in_own_window : Bool,
   meta_key : Bool,
@@ -443,7 +433,6 @@ pub(all) struct WvmChannelSecondLineModel {
 }
 
 ///|
-#export_name("wvmBuildChannelSecondLineModel")
 pub fn wvm_build_channel_second_line_model(
   attention_count : Int,
   has_mention : Bool,
@@ -496,7 +485,6 @@ pub(all) struct WvmChannelNavItemModel {
 }
 
 ///|
-#export_name("wvmBuildChannelNavItemModel")
 pub fn wvm_build_channel_nav_item_model(
   input : WvmChannelNavItemInput,
 ) -> WvmChannelNavItemModel {
@@ -528,7 +516,6 @@ pub fn wvm_build_channel_nav_item_model(
 }
 
 ///|
-#export_name("wvmMobilePointerExceededTolerance")
 pub fn wvm_mobile_pointer_exceeded_tolerance(
   dx : Double,
   dy : Double,
@@ -538,7 +525,6 @@ pub fn wvm_mobile_pointer_exceeded_tolerance(
 }
 
 ///|
-#export_name("wvmClassifyMobileRowKeydown")
 pub fn wvm_classify_mobile_row_keydown(
   key : String,
   shift_key : Bool,
@@ -571,7 +557,6 @@ pub(all) struct WvmMobileInlineActionsModel {
 }
 
 ///|
-#export_name("wvmBuildMobileInlineActionsModel")
 pub fn wvm_build_mobile_inline_actions_model(
   channel_title : String,
   pinned : Bool,
@@ -613,7 +598,6 @@ pub fn wvm_build_mobile_inline_actions_model(
 }
 
 ///|
-#export_name("wvmShouldShowMobileChannelSkeleton")
 pub fn wvm_should_show_mobile_channel_skeleton(
   painted_confirmed : Bool,
   conversation_count : Int,
@@ -624,7 +608,6 @@ pub fn wvm_should_show_mobile_channel_skeleton(
 }
 
 ///|
-#export_name("wvmResolveMobileRowBadgeCount")
 pub fn wvm_resolve_mobile_row_badge_count(
   same_channel : Bool,
   has_baseline_ready : Bool,
@@ -642,7 +625,6 @@ pub fn wvm_resolve_mobile_row_badge_count(
 }
 
 ///|
-#export_name("wvmShouldStartLongPress")
 pub fn wvm_should_start_long_press(
   is_primary : Bool,
   pointer_type : String,
@@ -658,7 +640,6 @@ pub(all) struct WvmMobileRowModel {
 }
 
 ///|
-#export_name("wvmBuildMobileRowModel")
 pub fn wvm_build_mobile_row_model(
   channel_title : String,
   has_mention : Bool,
@@ -693,7 +674,6 @@ pub(all) struct WvmMobileChannelListState {
 }
 
 ///|
-#export_name("wvmDeriveMobileChannelListState")
 pub fn wvm_derive_mobile_channel_list_state(
   input : WvmMobileChannelListStateInput,
 ) -> WvmMobileChannelListState {
@@ -736,7 +716,6 @@ pub(all) struct WvmStartupShellLayout {
 }
 
 ///|
-#export_name("wvmPlanStartupShellLayout")
 pub fn wvm_plan_startup_shell_layout(
   input : WvmStartupShellLayoutInput,
 ) -> WvmStartupShellLayout {

@@ -99,7 +99,6 @@ fn json_is_strict_true(j : Json?) -> Bool {
 }
 
 ///|
-#export_name("parseReusableInstanceRowJson")
 pub fn parse_reusable_instance_row_json(sentinel_json : String) -> String {
   let root = match json_unwrap_envelope(sentinel_json) {
     Some(v) => v
@@ -350,7 +349,6 @@ pub(all) struct ReusableSelectionResult {
 }
 
 ///|
-#export_name("selectReusableChannelInstanceCandidate")
 pub fn select_reusable_channel_instance_candidate(
   candidates : FixedArray[ReusableCandidateInput],
   policy_is_any : Bool,

@@ -217,7 +217,6 @@ fn parse_github_url_at(
 }
 
 ///|
-#export_name("fieParseConnectorEmbedHref")
 pub fn fie_parse_connector_embed_href(href : String) -> String? {
   if !href.has_prefix("xmatrix:connector/") {
     return None
@@ -231,7 +230,6 @@ pub fn fie_parse_connector_embed_href(href : String) -> String? {
 }
 
 ///|
-#export_name("fieParseConnectorEmbedCode")
 pub fn fie_parse_connector_embed_code(text : String) -> String? {
   let trimmed = trim_str(text)
   if !match_ci_prefix(trimmed, 0, "connector:") {
@@ -246,7 +244,6 @@ pub fn fie_parse_connector_embed_code(text : String) -> String? {
 }
 
 ///|
-#export_name("fieNormalizeEmbedUrl")
 pub fn fie_normalize_embed_url(raw : String) -> String? {
   let t = trim_str(raw)
   let mut end = t.length()
@@ -342,7 +339,6 @@ pub fn fie_normalize_embed_url(raw : String) -> String? {
 }
 
 ///|
-#export_name("fieParseGitHubPullRequestUrlKey")
 pub fn fie_parse_github_pr_url_key(url : String) -> String? {
   let trimmed = trim_str(url)
   match parse_github_url_at(trimmed, 0, "/pull/") {
@@ -360,7 +356,6 @@ pub fn fie_parse_github_pr_url_key(url : String) -> String? {
 }
 
 ///|
-#export_name("fieParseGitHubWorkflowRunUrlKey")
 pub fn fie_parse_github_run_url_key(url : String) -> String? {
   let trimmed = trim_str(url)
   match parse_github_url_at(trimmed, 0, "/actions/runs/") {
@@ -378,7 +373,6 @@ pub fn fie_parse_github_run_url_key(url : String) -> String? {
 }
 
 ///|
-#export_name("fieParseGitHubRunMessageId")
 pub fn fie_parse_github_run_message_id(message_id : String) -> String? {
   if !match_ci_prefix(message_id, 0, "app:github:run:") {
     return None
@@ -409,7 +403,6 @@ pub fn fie_parse_github_run_message_id(message_id : String) -> String? {
 }
 
 ///|
-#export_name("fieExtractTextEmbedRefs")
 pub fn fie_extract_text_embed_refs(
   body : String,
   include_connector_refs : Bool,
@@ -514,7 +507,6 @@ pub fn fie_extract_text_embed_refs(
 }
 
 ///|
-#export_name("fieCollapsePlainText")
 pub fn fie_collapse_plain_text(raw : String) -> String {
   collapse_whitespace(raw)
 }
@@ -615,7 +607,6 @@ fn resolve_cursor_anchor_idx(
 }
 
 ///|
-#export_name("fiePlanParagraphEmbeds")
 pub fn fie_plan_paragraph_embeds(
   paragraphs : FixedArray[MbtParagraphEmbedInput],
   memory_keys : FixedArray[String],
@@ -815,7 +806,6 @@ pub fn fie_plan_paragraph_embeds(
 }
 
 ///|
-#export_name("fieBuildSlotKey")
 pub fn fie_build_slot_key(
   edit_page_ids : FixedArray[String],
   memory_keys : FixedArray[String],

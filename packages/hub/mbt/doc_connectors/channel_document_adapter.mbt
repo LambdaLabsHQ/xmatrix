@@ -72,7 +72,6 @@ fn contains_page_colon_ci(s : String) -> Bool {
 }
 
 ///|
-#export_name("scanTransclusionCandidateLinesJson")
 pub fn scan_transclusion_candidate_lines_json(body : String) -> String {
   if !contains_page_colon_ci(body) {
     return "[]"
@@ -120,7 +119,6 @@ pub fn scan_transclusion_candidate_lines_json(body : String) -> String {
 }
 
 ///|
-#export_name("isCollaborativeEditableChunkJson")
 pub fn is_collaborative_editable_chunk_json(
   chunk_sentinel_json : String,
   is_read_only_kind : Bool,
@@ -157,7 +155,6 @@ pub fn is_collaborative_editable_chunk_json(
 }
 
 ///|
-#export_name("locateUniqueTextSpanMbt")
 pub fn locate_unique_text_span_mbt(
   text : String,
   needle : String,
@@ -217,7 +214,6 @@ pub fn locate_unique_text_span_mbt(
 }
 
 ///|
-#export_name("prepareWindowTokenAlignment")
 pub fn prepare_window_token_alignment(
   chunk_ids : FixedArray[String],
   chunk_starts : FixedArray[Int],
@@ -278,7 +274,6 @@ pub fn prepare_window_token_alignment(
 }
 
 ///|
-#export_name("findChunkIndicesForSpan")
 pub fn find_chunk_indices_for_span(
   chunk_starts : FixedArray[Int],
   chunk_ends : FixedArray[Int],
@@ -336,7 +331,6 @@ fn compare_msg_pos(pos_a : String, id_a : String, pos_b : String, id_b : String)
 }
 
 ///|
-#export_name("projectChannelDocumentWindowJson")
 pub fn project_channel_document_window_json(
   channel_id : String,
   prepared_messages_json : String,
@@ -670,7 +664,6 @@ fn resolve_endpoint_offset(
 }
 
 ///|
-#export_name("planLocateDocumentAnchorJson")
 pub fn plan_locate_document_anchor_json(
   window_json : String,
   query_json : String,
@@ -1542,7 +1535,6 @@ fn plan_err_json(code : String, msg : String) -> String {
 }
 
 ///|
-#export_name("planRangeEditsPrepareJson")
 pub fn plan_range_edits_prepare_json(
   window_json : String,
   raw_edits_json : String,
@@ -1768,7 +1760,6 @@ pub fn plan_range_edits_prepare_json(
 }
 
 ///|
-#export_name("planRangeEditsExpandStepJson")
 pub fn plan_range_edits_expand_step_json(
   window_json : String,
   sorted_edits_json : String,
@@ -1858,7 +1849,6 @@ pub fn plan_range_edits_expand_step_json(
 }
 
 ///|
-#export_name("planRangeEditsFinalizeJson")
 pub fn plan_range_edits_finalize_json(
   window_json : String,
   sorted_edits_json : String,
@@ -2142,7 +2132,6 @@ pub fn plan_range_edits_finalize_json(
 }
 
 ///|
-#export_name("truncateCommentQuoteMbt")
 pub fn truncate_comment_quote_mbt(text : String) -> String {
   let sliced = if text.length() > 4000 { sub_str(text, 0, 4000) } else { text }
   let slen = sliced.length()

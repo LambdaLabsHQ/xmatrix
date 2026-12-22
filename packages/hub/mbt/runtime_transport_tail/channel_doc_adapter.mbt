@@ -8,7 +8,6 @@ const DOC_SEPARATOR_LEN : Int = 2
 const DOC_COMMENT_NAMESPACE : String = "xmatrix.doc_comment.v1"
 
 ///|
-#export_name("deriveWindowTokenJson")
 pub fn derive_window_token_json(
   has_token : Bool,
   content_revision : Int,
@@ -42,7 +41,6 @@ fn strip_leading_newlines(s : String) -> String {
 }
 
 ///|
-#export_name("planTailAppendValidationJson")
 pub fn plan_tail_append_validation_json(
   edits_json : String,
   total_chars : Int,
@@ -122,7 +120,6 @@ pub fn plan_tail_append_validation_json(
 }
 
 ///|
-#export_name("planTailAppendFinalJson")
 pub fn plan_tail_append_final_json(
   appended_body : String,
   window_total_chars : Int,
@@ -195,7 +192,6 @@ pub fn plan_tail_append_final_json(
 }
 
 ///|
-#export_name("planChannelDocPatchPrelimJson")
 pub fn plan_channel_doc_patch_prelim_json(
   has_expected_rev : Bool,
   expected_rev : Int,
@@ -231,7 +227,6 @@ pub fn plan_channel_doc_patch_prelim_json(
 }
 
 ///|
-#export_name("formatLocateTextErrorMbt")
 pub fn format_locate_text_error(code : String) -> String {
   if code == "ambiguous_match" {
     "Target text matched multiple places in the document; include more context so the edit is unambiguous."
@@ -241,7 +236,6 @@ pub fn format_locate_text_error(code : String) -> String {
 }
 
 ///|
-#export_name("buildDocumentCommentViewJson")
 pub fn build_document_comment_view_json(
   id : String,
   chunk_start : Int,
@@ -309,7 +303,6 @@ pub fn build_document_comment_view_json(
 }
 
 ///|
-#export_name("extractRawCommentAnnotationsJson")
 pub fn extract_raw_comment_annotations_json(chunks_json : String) -> String {
   let chunks = parse_json_arr(chunks_json).unwrap_or([])
   let out : Array[Json] = []
@@ -363,7 +356,6 @@ pub(all) struct ZeroSpanEditTransform {
 }
 
 ///|
-#export_name("transformZeroSpanCommentEditMbt")
 pub fn transform_zero_span_comment_edit(
   pos : Int,
   undo : Bool,
@@ -386,7 +378,6 @@ pub fn transform_zero_span_comment_edit(
 }
 
 ///|
-#export_name("isEnclosingRewriteEditMbt")
 pub fn is_enclosing_rewrite_edit(
   start : Int,
   end : Int,
@@ -402,7 +393,6 @@ pub fn is_enclosing_rewrite_edit(
 }
 
 ///|
-#export_name("planWindowTokenAlignVerdictJson")
 pub fn plan_window_token_align_verdict_json(
   verdict : String,
   is_empty_token : Bool,
@@ -432,7 +422,6 @@ pub fn plan_window_token_align_verdict_json(
 }
 
 ///|
-#export_name("planWholeBlockConflictMbt")
 pub fn plan_whole_block_conflict(
   has_block : Bool,
   block_body : String,
@@ -454,7 +443,6 @@ pub fn plan_whole_block_conflict(
 }
 
 ///|
-#export_name("buildCommentMoveResultJson")
 pub fn build_comment_move_result_json(
   id : String,
   has_version : Bool,
@@ -538,7 +526,6 @@ pub fn build_comment_move_result_json(
 }
 
 ///|
-#export_name("buildResolvedAnchorJson")
 pub fn build_resolved_anchor_json(
   start_chunk_id : String,
   start_char_offset : Int,

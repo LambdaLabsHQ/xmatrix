@@ -151,7 +151,6 @@ fn parse_placement_json_val(v : Json?, id_max_chars : Int) -> RawBlockStreamPlac
 }
 
 ///|
-#export_name("parseBlockStreamPlacementJson")
 pub fn parse_block_stream_placement_json(
   raw : String,
   id_max_chars : Int,
@@ -193,7 +192,6 @@ fn parse_stream_scope_json(
 }
 
 ///|
-#export_name("parseHumanChannelBlockStateJson")
 pub fn parse_human_channel_block_state_json(
   raw : String,
   delta_max_chars : Int,
@@ -296,7 +294,6 @@ pub fn parse_human_channel_block_state_json(
 }
 
 ///|
-#export_name("parseAgentBlockStreamOpenJson")
 pub fn parse_agent_block_stream_open_json(
   raw : String,
   body_max_bytes : Int,
@@ -369,7 +366,6 @@ pub fn parse_agent_block_stream_open_json(
 }
 
 ///|
-#export_name("parseAgentBlockStreamDeltaJson")
 pub fn parse_agent_block_stream_delta_json(
   raw : String,
   delta_max_chars : Int,
@@ -398,7 +394,6 @@ pub fn parse_agent_block_stream_delta_json(
 }
 
 ///|
-#export_name("parseAgentBlockStreamCloseJson")
 pub fn parse_agent_block_stream_close_json(
   raw : String,
   body_max_bytes : Int,
@@ -475,7 +470,6 @@ pub fn parse_agent_block_stream_close_json(
 }
 
 ///|
-#export_name("parseAgentBlockStreamAbortJson")
 pub fn parse_agent_block_stream_abort_json(
   raw : String,
   id_max_chars : Int,

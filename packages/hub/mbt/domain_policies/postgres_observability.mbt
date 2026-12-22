@@ -321,7 +321,6 @@ fn pg_version(raw : String) -> String {
 }
 
 ///|
-#export_name("postgresSampleRate")
 pub fn postgres_sample_rate(raw : String?, fallback : Int) -> Int {
   match raw {
     None => fallback
@@ -348,7 +347,6 @@ fn pg_retention(rate : Int, outcome : String, slow : Bool, sampled : Bool) -> (S
 }
 
 ///|
-#export_name("buildPostgresQueryPoint")
 pub fn build_postgres_query_point(
   input : MbtPostgresQueryPointInput,
 ) -> MbtPostgresObservabilityPoint? {
@@ -409,7 +407,6 @@ pub fn build_postgres_query_point(
 }
 
 ///|
-#export_name("buildPostgresSessionPoint")
 pub fn build_postgres_session_point(
   input : MbtPostgresSessionPointInput,
 ) -> MbtPostgresObservabilityPoint? {
@@ -478,7 +475,6 @@ pub fn build_postgres_session_point(
 }
 
 ///|
-#export_name("buildPostgresReadinessPoint")
 pub fn build_postgres_readiness_point(
   shardId : String,
   outcome : String,
@@ -510,7 +506,6 @@ pub fn build_postgres_readiness_point(
 }
 
 ///|
-#export_name("buildAgentLaunchStagePoint")
 pub fn build_agent_launch_stage_point(
   stage : String,
   outcome : String,

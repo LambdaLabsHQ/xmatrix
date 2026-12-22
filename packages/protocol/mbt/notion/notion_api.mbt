@@ -100,7 +100,6 @@ fn rich_text_plain_from_json(items_opt : Json?) -> String {
 
 ///|
 /// Extracts the display title from a Notion Page or Database API JSON payload.
-#export_name("notionObjectTitleJson")
 pub fn notion_object_title_json(obj_json : String) -> String {
   let obj = as_obj(parse_json_safe(obj_json))
   if json_str(obj.get("object")) == "database" {
@@ -133,7 +132,6 @@ pub fn notion_object_title_json(obj_json : String) -> String {
 
 ///|
 /// Extracts the plain text from a Notion `rich_text` JSON array.
-#export_name("notionRichTextPlainJson")
 pub fn notion_rich_text_plain_json(items_json : String) -> String {
   rich_text_plain_from_json(Some(parse_json_safe(items_json)))
 }
@@ -280,7 +278,6 @@ fn rich_text_to_markdown_from_json(
 
 ///|
 /// Converts a Notion `rich_text` JSON array into formatted Markdown with `page:<id>` rewriting.
-#export_name("notionRichTextToMarkdownJson")
 pub fn notion_rich_text_to_markdown_json(
   items_json : String,
   notion_id_entries : FixedArray[MbtKeyValue],
@@ -464,7 +461,6 @@ fn format_property_value_from_json(
 
 ///|
 /// Formats a single Notion page property JSON value for Markdown display or database tables.
-#export_name("formatNotionPropertyValueJson")
 pub fn format_notion_property_value_json(
   prop_json : String,
   notion_id_entries : FixedArray[MbtKeyValue],
@@ -475,7 +471,6 @@ pub fn format_notion_property_value_json(
 
 ///|
 /// Renders non-title properties of a Notion database row page as a concise Markdown metadata block.
-#export_name("notionPagePropertiesToMarkdownJson")
 pub fn notion_page_properties_to_markdown_json(
   page_json : String,
   notion_id_entries : FixedArray[MbtKeyValue],
@@ -502,7 +497,6 @@ pub fn notion_page_properties_to_markdown_json(
 
 ///|
 /// Converts a Notion Database schema + queried rows JSON into a Markdown table with `page:<rowId>` links.
-#export_name("notionDatabaseToMarkdownJson")
 pub fn notion_database_to_markdown_json(
   database_json : String,
   rows_json : String,
@@ -699,7 +693,6 @@ fn media_url_and_name(
 
 ///|
 /// Converts a tree of Notion API blocks (as JSON) into Markdown while recording child pages/databases and media refs.
-#export_name("notionBlocksToMarkdownJson")
 pub fn notion_blocks_to_markdown_json(
   blocks_json : String,
   parent_notion_id : String,

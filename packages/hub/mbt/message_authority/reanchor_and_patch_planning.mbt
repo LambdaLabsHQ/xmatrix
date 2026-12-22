@@ -7,7 +7,6 @@
 ///|
 /// Validates and plans a single `edit` operation inside
 /// `prepareDocumentPatchOperations`.
-#export_name("planDocumentPatchEditOpJson")
 pub fn plan_document_patch_edit_op_json(
   actor_kind : String,
   launch_not_false : Bool,
@@ -39,7 +38,6 @@ pub fn plan_document_patch_edit_op_json(
 ///|
 /// Validates version fencing and revision recording for a `recall` operation
 /// inside `prepareDocumentPatchOperations`.
-#export_name("planDocumentPatchRecallOp")
 pub fn plan_document_patch_recall_op(
   expected_entity_version : Int,
   has_op_expected_version : Bool,
@@ -62,7 +60,6 @@ pub fn plan_document_patch_recall_op(
 ///|
 /// Resolves fallback sender snapshot and metadata for a `restore` operation
 /// inside `prepareDocumentPatchOperations`.
-#export_name("planDocumentPatchRestoreFieldsJson")
 pub fn plan_document_patch_restore_fields_json(
   candidate_json : String,
   actor_kind : String,
@@ -117,7 +114,6 @@ pub fn plan_document_patch_restore_fields_json(
 
 ///|
 /// Decides whether `reanchorTargetInlineComments` should scan the database.
-#export_name("shouldScanInlineComments")
 pub fn should_scan_inline_comments(
   previous_body : String,
   next_body : String,
@@ -133,7 +129,6 @@ pub fn should_scan_inline_comments(
 ///|
 /// Decides whether a parsed inline comment row should be reanchored for
 /// `target_message_id`.
-#export_name("shouldReanchorInlineComment")
 pub fn should_reanchor_inline_comment(
   parsed_exists : Bool,
   parsed_target_message_id : String,
@@ -150,7 +145,6 @@ pub fn should_reanchor_inline_comment(
 ///|
 /// Enriches `recovery_op_already_settled` error details with authoritative
 /// current block state.
-#export_name("buildRecoveryOpConflictDetailsJson")
 pub fn build_recovery_op_conflict_details_json(
   existing_details_json : String,
   current_entity_version : Int,
@@ -169,7 +163,6 @@ pub fn build_recovery_op_conflict_details_json(
 
 ///|
 /// Builds the canonical response envelope for `postgresMessageHistory`.
-#export_name("buildHistoryResponseMetaJson")
 pub fn build_history_response_meta_json(
   channel_id : String,
   base_has_more : Bool,
@@ -212,7 +205,6 @@ pub fn build_history_response_meta_json(
 ///|
 /// Builds the `edit-message` mutation return envelope combining `editResult`,
 /// `candidate` fields, `editedMessage`, and optional `reanchoredCommentMessages`.
-#export_name("buildEditMutationEnvelopeJson")
 pub fn build_edit_mutation_envelope_json(
   edit_result_json : String,
   candidate_json : String,
@@ -259,7 +251,6 @@ pub fn build_edit_mutation_envelope_json(
 ///|
 /// Extracts `agentMessageIds` for empty `pageEdits` on a batch channel tail
 /// when `hasPageEdits === false`.
-#export_name("extractBatchTailAgentMessageIds")
 pub fn extract_batch_tail_agent_message_ids(
   messages_json : String,
 ) -> FixedArray[String] {
@@ -291,7 +282,6 @@ pub fn extract_batch_tail_agent_message_ids(
 ///|
 /// Validates `postgresUpsertChannelEvaluationTrace` bounded fields and builds
 /// the bounded `requestId`.
-#export_name("planEvaluationTraceUpsertJson")
 pub fn plan_evaluation_trace_upsert_json(
   command_id_or_uuid : String,
   evaluation_id_raw : String,
@@ -334,7 +324,6 @@ pub fn plan_evaluation_trace_upsert_json(
 /// `editingAgentInstanceId`, `editedBody`, `prevBody`, `storedPrevBody`,
 /// `editedMessageId`, `entityVersion`, `editedSequence`, and whether to
 /// resolve presence, dispatch launches, or sync Yjs.
-#export_name("planChannelEditCommandContextJson")
 pub fn plan_channel_edit_command_context_json(
   input_json : String,
   edited_json : String,
@@ -421,7 +410,6 @@ pub fn plan_channel_edit_command_context_json(
 ///|
 /// Decides whether `channelMessageCommand` should run post-mutation Yjs
 /// metadata sync (`syncLiveChannelBlockMeta`) and whether `hasAttachments` is set.
-#export_name("planChannelCommandMetaSyncJson")
 pub fn plan_channel_command_meta_sync_json(
   family : String,
   receipt_json : String,
@@ -462,7 +450,6 @@ pub fn plan_channel_command_meta_sync_json(
 ///|
 /// Plans `channelMessageMove` update list and Yjs metadata sync descriptors
 /// from `movedMessage` and `movedChildren`.
-#export_name("planChannelMoveUpdatesJson")
 pub fn plan_channel_move_updates_json(
   moved_message_json : String,
   moved_children_json : String,
@@ -503,7 +490,6 @@ pub fn plan_channel_move_updates_json(
 
 ///|
 /// Builds the per-cell delivery JSON payload for `deliverChannelMessage`.
-#export_name("buildDeliveryShareRequestJson")
 pub fn build_delivery_share_request_json(
   delivered_payload_json : String,
   share_owner : String,
@@ -545,7 +531,6 @@ pub fn build_delivery_share_request_json(
 /// Builds the fallback targeted delivery payload when zero work was delivered
 /// in `deliverChannelMessage`, stripping `deliveryKind` and stamping
 /// `WORK_TARGET_INSTANCE_KEY` with the chosen fallback instance ID.
-#export_name("buildFallbackWorkPayloadJson")
 pub fn build_fallback_work_payload_json(
   delivered_payload_json : String,
   sanitized_metadata_json : String,
@@ -567,7 +552,6 @@ pub fn build_fallback_work_payload_json(
 
 ///|
 /// Plans `markCardAnswered` post-ack read-broadcast fields from the ack result.
-#export_name("planMarkCardAnsweredResultJson")
 pub fn plan_mark_card_answered_result_json(result_json : String) -> String {
   let res = match parse_json_obj(result_json) {
     Some(m) => m

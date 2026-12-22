@@ -296,7 +296,6 @@ fn dt_err_json(err : DtErr) -> String {
 }
 
 ///|
-#export_name("dingtalkStructuredJsonMbt")
 pub fn dingtalk_structured_json_mbt(source : String) -> String {
   match dt_structured_json_internal(source) {
     Ok(val) => {
@@ -477,7 +476,6 @@ fn dt_safe_pos_int_json(val : Json?) -> Int64? {
 }
 
 ///|
-#export_name("parseDingTalkSyncHttpJson")
 pub fn parse_dingtalk_sync_http_json(
   source : String,
   suite_id : String,

@@ -265,7 +265,6 @@ fn format_hex32_uuid(hex_codes : FixedArray[Int]) -> String {
 
 ///|
 /// Normalizes a 32-hex Notion ID (with or without dashes) into canonical dashed lowercase UUID.
-#export_name("normalizeNotionId")
 pub fn normalize_notion_id(raw : String) -> String? {
   let (start, end) = trim_js_ws_bounds(raw)
   let buf = FixedArray::make(32, 0)
@@ -410,7 +409,6 @@ fn parse_http_url_host_and_path(raw : String) -> (String, String)? {
 
 ///|
 /// Extracts a Notion UUID from a `notion.so` / `notion.site` URL if present.
-#export_name("extractNotionIdFromUrl")
 pub fn extract_notion_id_from_url(url : String) -> String? {
   match parse_http_url_host_and_path(url) {
     None => None
@@ -443,7 +441,6 @@ pub fn extract_notion_id_from_url(url : String) -> String? {
 
 ///|
 /// Deterministic seed for `notionMigratedPageId(spaceId, sourceKey)`.
-#export_name("notionMigratedPageSeed")
 pub fn notion_migrated_page_seed(
   space_id : String,
   source_key : String,
@@ -453,7 +450,6 @@ pub fn notion_migrated_page_seed(
 
 ///|
 /// Deterministic seed for `notionMigrationSpaceId(ownerUserId, importKey)`.
-#export_name("notionMigrationSpaceSeed")
 pub fn notion_migration_space_seed(
   owner_user_id : String,
   import_key : String,
@@ -463,7 +459,6 @@ pub fn notion_migration_space_seed(
 
 ///|
 /// Strips Notion's trailing 32-hex export suffix from a filename or directory segment.
-#export_name("stripNotionIdSuffix")
 pub fn strip_notion_id_suffix(raw_segment : String) -> MbtNotionIdSuffix {
   let trimmed = trim_js_ws(raw_segment)
   let tlen = trimmed.length()
@@ -656,7 +651,6 @@ fn truncate_code_points_200(s : String) -> String {
 
 ///|
 /// Sanitizes a Notion page title to match xMatrix Page title constraints (1..200 code points).
-#export_name("safeNotionPageTitle")
 pub fn safe_notion_page_title(title : String?, fallback : String) -> String {
   match sanitize_page_title_str(title) {
     Some(normalized) => truncate_code_points_200(normalized)
@@ -670,7 +664,6 @@ pub fn safe_notion_page_title(title : String?, fallback : String) -> String {
 ///|
 /// Synchronous topological tree planner (parents strictly before children, deterministic cycle
 /// breaking, orphan promotion, depth clamping, and page budget calculation).
-#export_name("planNotionMigrationTreeSync")
 pub fn plan_notion_migration_tree_sync(
   items : FixedArray[MbtMigrationTreeNodeInput],
   existing_page_count : Int,
@@ -900,7 +893,6 @@ fn row_has_non_empty(row : Array[String]) -> Bool {
 
 ///|
 /// RFC 4180 CSV parser supporting UTF-8 BOM, quoted fields, escaped quotes, and multiline cells.
-#export_name("parseCsvRows")
 pub fn parse_csv_rows(input : String) -> FixedArray[FixedArray[String]] {
   let text = if input.length() > 0 && code_at(input, 0) == 0xFEFF {
     input.unsafe_substring(start=1, end=input.length())
@@ -1020,7 +1012,6 @@ fn join_strings(items : Array[String], sep : String) -> String {
 
 ///|
 /// Converts a Notion database CSV into a GFM Markdown table, optionally linking rows to child pages.
-#export_name("csvToMarkdownTable")
 pub fn csv_to_markdown_table(
   csv : String,
   row_page_ids : FixedArray[MbtKeyValue],
@@ -1218,7 +1209,6 @@ fn match_inline_summary_line(trimmed : String) -> String? {
 
 ///|
 /// Cleans Notion export HTML fragments (`<aside>` callouts, `<details>` toggles) into clean Markdown.
-#export_name("cleanNotionExportMarkdown")
 pub fn clean_notion_export_markdown(markdown : String) -> String {
   let no_bom = if markdown.length() > 0 && code_at(markdown, 0) == 0xFEFF {
     markdown.unsafe_substring(start=1, end=markdown.length())
@@ -1277,7 +1267,6 @@ pub fn clean_notion_export_markdown(markdown : String) -> String {
 
 ///|
 /// Normalizes a relative POSIX export path (collapsing `.` and `..` and converting backslashes).
-#export_name("normalizeNotionPosixPath")
 pub fn normalize_notion_posix_path(path : String) -> String {
   let normalized_slashes = if path.contains("\\") {
     path.replace_all(old="\\", new="/")
@@ -1656,7 +1645,6 @@ fn strip_trailing_all_ci(stem : String) -> String {
 /// Rewrites internal Notion links (relative `.md`/`.csv` paths and `notion.so` URLs) into native
 /// `page:<pageId>` tokens and records local asset link spans in linear O(n) time, skipping fenced
 /// code blocks and inline code spans.
-#export_name("rewriteNotionMarkdownLinksCore")
 pub fn rewrite_notion_markdown_links_core(
   markdown : String,
   current_path : String,
@@ -2064,7 +2052,6 @@ priv struct RawExportPage {
 
 ///|
 /// Parses a flat list of Notion Markdown & CSV export entries into a clean page hierarchy + asset index.
-#export_name("parseNotionExportEntries")
 pub fn parse_notion_export_entries(
   entries : FixedArray[MbtExportFileEntry],
   default_workspace_name : String,

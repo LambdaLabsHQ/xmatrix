@@ -14,7 +14,6 @@ const MD_CLOSE_FAILED_DELIVER : Int = 4004
 const MD_CLOSE_SILENT_HEARTBEAT : Int = 4005
 
 ///|
-#export_name("machineDaemonSameRouteIdentity")
 pub fn machine_daemon_same_route_identity(
   left_owner : String,
   left_machine : String,
@@ -25,20 +24,17 @@ pub fn machine_daemon_same_route_identity(
 }
 
 ///|
-#export_name("machineDaemonRouteKey")
 pub fn machine_daemon_route_key(owner_user_id : String, machine_id : String) -> String {
   to_json_str(j_arr([j_str(owner_user_id), j_str(machine_id)]))
 }
 
 ///|
-#export_name("machineDaemonShouldPersistOffline")
 pub fn machine_daemon_should_persist_offline(close_code : Int, remaining_owners : Int) -> Bool {
   (close_code == MD_CLOSE_FAILED_DELIVER || close_code == MD_CLOSE_SILENT_HEARTBEAT) &&
   remaining_owners == 0
 }
 
 ///|
-#export_name("machineDaemonCompareRecency")
 pub fn machine_daemon_compare_recency(
   left_seen_ms : Double,
   left_conn_ms : Double,
@@ -55,7 +51,6 @@ pub fn machine_daemon_compare_recency(
 }
 
 ///|
-#export_name("machineDaemonValidateConnectBinding")
 pub fn machine_daemon_validate_connect_binding(
   msg_token : String,
   msg_display_name : String,
@@ -76,7 +71,6 @@ pub fn machine_daemon_validate_connect_binding(
 }
 
 ///|
-#export_name("machineDaemonCleanCapabilitiesJson")
 pub fn machine_daemon_clean_capabilities_json(caps_json : String) -> String {
   let seen : Map[String, Bool] = Map([])
   let items : Array[String] = []
@@ -101,7 +95,6 @@ pub fn machine_daemon_clean_capabilities_json(caps_json : String) -> String {
 }
 
 ///|
-#export_name("machineDaemonPlanCatalogHealJson")
 pub fn machine_daemon_plan_catalog_heal_json(
   has_confirm : Bool,
   has_session : Bool,
@@ -126,7 +119,6 @@ pub fn machine_daemon_plan_catalog_heal_json(
 }
 
 ///|
-#export_name("machineDaemonPlanEvictSilentJson")
 pub fn machine_daemon_plan_evict_silent_json(
   candidates_json : String,
   now_ms : Double,
@@ -160,7 +152,6 @@ pub fn machine_daemon_plan_evict_silent_json(
 }
 
 ///|
-#export_name("machineDaemonPlanRehydrateRouteJson")
 pub fn machine_daemon_plan_rehydrate_route_json(
   incoming_seen_ms : Double,
   incoming_conn_ms : Double,
@@ -195,7 +186,6 @@ pub fn machine_daemon_plan_rehydrate_route_json(
 }
 
 ///|
-#export_name("machineDaemonPlanResolveSoleRouteJson")
 pub fn machine_daemon_plan_resolve_sole_route_json(candidates_json : String) -> String {
   let out : Map[String, Json] = Map([])
   let arr = parse_json_arr(candidates_json).unwrap_or([])
@@ -261,7 +251,6 @@ pub fn machine_daemon_plan_resolve_sole_route_json(candidates_json : String) -> 
 }
 
 ///|
-#export_name("machineDaemonPlanStandbySlotsJson")
 pub fn machine_daemon_plan_standby_slots_json(
   sessions_json : String,
   owner_user_id : String,
@@ -324,7 +313,6 @@ pub fn machine_daemon_plan_standby_slots_json(
 }
 
 ///|
-#export_name("machineDaemonPlanDispatchGateJson")
 pub fn machine_daemon_plan_dispatch_gate_json(
   has_activation_phase : Bool,
   msg_type : String,
@@ -347,7 +335,6 @@ pub fn machine_daemon_plan_dispatch_gate_json(
 }
 
 ///|
-#export_name("machineDaemonPlanDispatchPostJson")
 pub fn machine_daemon_plan_dispatch_post_json(
   delivered : Bool,
   msg_type : String,
@@ -394,7 +381,6 @@ pub fn machine_daemon_plan_dispatch_post_json(
 }
 
 ///|
-#export_name("machineDaemonPlanDeliverPreparedGate")
 pub fn machine_daemon_plan_deliver_prepared_gate(
   has_owner : Bool,
   socket_open : Bool,

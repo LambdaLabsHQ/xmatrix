@@ -11,7 +11,6 @@
 const NORN_REQUEST_MESSAGE_KIND : String = "xmatrix.system.norn-request"
 
 ///|
-#export_name("nornProgramReplyToId")
 pub fn norn_program_reply_to_id(
   program_id : String,
   on_page : Bool,
@@ -27,7 +26,6 @@ pub fn norn_program_reply_to_id(
 }
 
 ///|
-#export_name("nornProgramBuildSayPayloadJson")
 pub fn norn_program_build_say_payload_json(input_json : String) -> String {
   let inp = match parse_json_obj(input_json) {
     Some(o) => o
@@ -104,7 +102,6 @@ pub fn norn_program_build_say_payload_json(input_json : String) -> String {
 }
 
 ///|
-#export_name("nornProgramFormatStartProblems")
 pub fn norn_program_format_start_problems(
   total : Int,
   partition_outcome : String,
@@ -163,7 +160,6 @@ pub fn norn_program_format_start_problems(
 }
 
 ///|
-#export_name("nornProgramPlanSyncDiffJson")
 pub fn norn_program_plan_sync_diff_json(
   prev_blocks_json : String,
   next_blocks_json : String,
@@ -217,7 +213,6 @@ pub fn norn_program_plan_sync_diff_json(
 }
 
 ///|
-#export_name("nornProgramEventRetryDelayMs")
 pub fn norn_program_event_retry_delay_ms(attempts : Int) -> Int {
   let exp = int_min(int_max(0, attempts), 6)
   int_min(60000, 1000 * pow2_int(exp))
@@ -266,7 +261,6 @@ fn is_valid_delegate_mention(s : String) -> Bool {
 }
 
 ///|
-#export_name("nornProgramValidateDelegateSyntaxJson")
 pub fn norn_program_validate_delegate_syntax_json(raw_to : String) -> String {
   let to = trim_js(raw_to)
   let out : Map[String, Json] = Map([])
@@ -283,7 +277,6 @@ pub fn norn_program_validate_delegate_syntax_json(raw_to : String) -> String {
 }
 
 ///|
-#export_name("nornProgramDelegateTargetRefusal")
 pub fn norn_program_delegate_target_refusal(
   to : String,
   is_person : Bool,
@@ -321,7 +314,6 @@ pub fn norn_program_delegate_target_refusal(
 }
 
 ///|
-#export_name("nornProgramBuildReopenPlanJson")
 pub fn norn_program_build_reopen_plan_json(
   author_mention : String,
   request_ref : String,
@@ -370,7 +362,6 @@ pub fn norn_program_build_reopen_plan_json(
 }
 
 ///|
-#export_name("nornProgramBuildCardNoteJson")
 pub fn norn_program_build_card_note_json(
   kind : String,
   actor_kind : String,
@@ -419,7 +410,6 @@ pub fn norn_program_build_card_note_json(
 }
 
 ///|
-#export_name("nornProgramExtractHarnessAnswerJson")
 pub fn norn_program_extract_harness_answer_json(ended_json : String) -> String {
   let out : Map[String, Json] = Map([])
   let ended = match parse_json_obj(ended_json) {

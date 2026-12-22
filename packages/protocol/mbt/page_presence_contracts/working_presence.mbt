@@ -5,7 +5,6 @@ pub(all) struct CommonAffixResult {
 }
 
 ///|
-#export_name("workingPresenceActorKey")
 pub fn working_presence_actor_key(kind : String, id : String) -> String {
   kind + ":" + id
 }
@@ -174,7 +173,6 @@ fn wp_parse_input_obj(m : Map[String, Json]) -> Map[String, Json]? {
 }
 
 ///|
-#export_name("parseWorkingPresenceInputJson")
 pub fn parse_working_presence_input_json(raw_json : String) -> String? {
   let m = match unwrap_sentinel_root(raw_json) {
     Some(j) =>
@@ -191,7 +189,6 @@ pub fn parse_working_presence_input_json(raw_json : String) -> String? {
 }
 
 ///|
-#export_name("parseWorkingPresenceRecordJson")
 pub fn parse_working_presence_record_json(raw_json : String) -> String? {
   let m = match unwrap_sentinel_root(raw_json) {
     Some(j) =>
@@ -259,7 +256,6 @@ fn looks_like_ci_label(label : String) -> Bool {
 }
 
 ///|
-#export_name("workingPresenceFromRuntimeWaitingJson")
 pub fn working_presence_from_runtime_waiting_json(
   actor_json : String,
   waiting_json : String,
@@ -365,7 +361,6 @@ pub fn working_presence_from_runtime_waiting_json(
 }
 
 ///|
-#export_name("workingPresenceFromLiveFrameJson")
 pub fn working_presence_from_live_frame_json(
   frame_json : String,
   has_fallback_since : Bool,
@@ -507,7 +502,6 @@ pub fn working_presence_from_live_frame_json(
 }
 
 ///|
-#export_name("commonAffixLengths")
 pub fn common_affix_lengths(before : String, after : String) -> CommonAffixResult {
   let blen = before.length()
   let alen = after.length()

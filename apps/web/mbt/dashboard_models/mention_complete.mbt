@@ -347,7 +347,6 @@ fn locale_compare_like(a : String, b : String) -> Int {
 }
 
 ///|
-#export_name("mcMentionToken")
 pub fn mc_mention_token(value : String) -> String {
   let t = trim_str(value)
   let start = if t.length() > 0 && t.code_unit_at(0) == 64 { 1 } else { 0 }
@@ -371,7 +370,6 @@ pub fn mc_mention_token(value : String) -> String {
 }
 
 ///|
-#export_name("mcIsComposableAgentMentionName")
 pub fn mc_is_composable_agent_mention_name(value : String) -> Bool {
   let len = value.length()
   if len < 1 || len > 124 {
@@ -389,7 +387,6 @@ pub fn mc_is_composable_agent_mention_name(value : String) -> Bool {
 }
 
 ///|
-#export_name("mcConnectorCompletionErrorMessage")
 pub fn mc_connector_completion_error_message(message : String) -> String {
   match message {
     "App connection not found" =>
@@ -410,7 +407,6 @@ pub fn mc_connector_completion_error_message(message : String) -> String {
 }
 
 ///|
-#export_name("mcConnectorCompletionRecovery")
 pub fn mc_connector_completion_recovery(message : String) -> String? {
   match message {
     "App connection not found"
@@ -423,7 +419,6 @@ pub fn mc_connector_completion_recovery(message : String) -> String? {
 }
 
 ///|
-#export_name("mcLocalMentionContextFromDaemon")
 pub fn mc_local_mention_context_from_daemon(
   daemons : FixedArray[MbtMentionDaemonInput],
   has_desktop : Bool,
@@ -480,7 +475,6 @@ pub fn mc_local_mention_context_from_daemon(
 }
 
 ///|
-#export_name("mcLastMentionAtIndex")
 pub fn mc_last_mention_at_index(draft : String, cursor : Int) -> Int {
   if cursor < 0 {
     return -1
@@ -524,7 +518,6 @@ fn is_agent_command_query(query : String) -> Bool {
 }
 
 ///|
-#export_name("mcBuildActiveMention")
 pub fn mc_build_active_mention(
   draft : String,
   cursor : Int,
@@ -562,7 +555,6 @@ pub fn mc_build_active_mention(
 }
 
 ///|
-#export_name("mcCompleteMention")
 pub fn mc_complete_mention(
   draft : String,
   start : Int,
@@ -606,7 +598,6 @@ pub fn mc_complete_mention(
 }
 
 ///|
-#export_name("mcFilterMentionCandidates")
 pub fn mc_filter_mention_candidates(
   candidates : FixedArray[MbtFilterCandidateInput],
   query : String,
@@ -675,7 +666,6 @@ pub fn mc_filter_mention_candidates(
 }
 
 ///|
-#export_name("mcGroupedMentionCandidates")
 pub fn mc_grouped_mention_candidates(
   candidates : FixedArray[MbtGroupCandidateInput],
   limit_per_kind : Int,
@@ -760,7 +750,6 @@ pub fn mc_grouped_mention_candidates(
 }
 
 ///|
-#export_name("mcParseAppMentions")
 pub fn mc_parse_app_mentions(
   draft : String,
   apps : FixedArray[MbtAppConnectorInput],
@@ -844,7 +833,6 @@ pub fn mc_parse_app_mentions(
 }
 
 ///|
-#export_name("mcAppCompletionCacheKey")
 pub fn mc_app_completion_cache_key(
   space_id : String,
   channel_id : String,
@@ -864,7 +852,6 @@ pub fn mc_app_completion_cache_key(
 }
 
 ///|
-#export_name("mcAdvertisedInstanceCommands")
 pub fn mc_advertised_instance_commands(
   raw_commands : FixedArray[MbtRawInstanceCommand],
   has_parameters_field : Bool,
@@ -925,7 +912,6 @@ pub fn mc_advertised_instance_commands(
 }
 
 ///|
-#export_name("mcAgentSupportsGoalCommand")
 pub fn mc_agent_supports_goal_command(
   agent_type : String,
   capabilities : FixedArray[String],
@@ -942,7 +928,6 @@ pub fn mc_agent_supports_goal_command(
 }
 
 ///|
-#export_name("mcAgentSupportsGoalControl")
 pub fn mc_agent_supports_goal_control(
   capabilities : FixedArray[String],
   control : String,
@@ -987,7 +972,6 @@ fn valid_mention_action(action : String?) -> String? {
 }
 
 ///|
-#export_name("mcInstanceCommandOptions")
 pub fn mc_instance_command_options(
   agent_type : String,
   capabilities : FixedArray[String],
@@ -1062,7 +1046,6 @@ pub fn mc_instance_command_options(
 }
 
 ///|
-#export_name("mcInstanceEffortOptions")
 pub fn mc_instance_effort_options(
   sources : FixedArray[MbtModelEffortSource],
 ) -> FixedArray[MbtEffortOption] {
@@ -1094,7 +1077,6 @@ pub fn mc_instance_effort_options(
 }
 
 ///|
-#export_name("mcAgentInstanceMentionLabel")
 pub fn mc_agent_instance_mention_label(
   agent_name : String,
   channel_instance_id : String,
@@ -1121,7 +1103,6 @@ pub fn mc_agent_instance_mention_label(
 }
 
 ///|
-#export_name("mcIsLocalAgentCandidate")
 pub fn mc_is_local_agent_candidate(
   local_machine_keys : FixedArray[String],
   has_instance : Bool,
@@ -1159,7 +1140,6 @@ pub fn mc_is_local_agent_candidate(
 }
 
 ///|
-#export_name("mcSortChannelTargetIndices")
 pub fn mc_sort_channel_target_indices(
   items : FixedArray[MbtTargetSortItem],
 ) -> FixedArray[Int] {
@@ -1197,7 +1177,6 @@ pub fn mc_sort_channel_target_indices(
 }
 
 ///|
-#export_name("mcParseMentionQuery")
 pub fn mc_parse_mention_query(query : String) -> MbtMentionQueryParse {
   let len = query.length()
   // Check command match: ^(\S+)\s+\/(.*)$
@@ -1273,7 +1252,6 @@ pub fn mc_parse_mention_query(query : String) -> MbtMentionQueryParse {
 }
 
 ///|
-#export_name("mcResolveAppArgumentStep")
 pub fn mc_resolve_app_argument_step(
   argument_tail : String,
   schemas : FixedArray[MbtAppArgSchemaStep],

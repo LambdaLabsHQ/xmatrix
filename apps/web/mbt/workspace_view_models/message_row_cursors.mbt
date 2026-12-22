@@ -72,7 +72,6 @@ pub(all) struct WvmCursorBaselinePlan {
 }
 
 ///|
-#export_name("wvmPlanCursorBaseline")
 pub fn wvm_plan_cursor_baseline(
   input : WvmCursorBaselineInput,
 ) -> WvmCursorBaselinePlan {
@@ -295,7 +294,6 @@ fn wvm_collect_extra_cursors(
 }
 
 ///|
-#export_name("wvmResolveCollaborativeCursorTree")
 pub fn wvm_resolve_collaborative_cursor_tree(
   input : WvmResolveCursorTreeInput,
 ) -> WvmResolvedCursorTree {

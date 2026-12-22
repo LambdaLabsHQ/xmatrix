@@ -96,13 +96,11 @@ fn encode_component_impl(input : String, form_mode : Bool) -> String {
 }
 
 ///|
-#export_name("encodeUriComponent")
 pub fn encode_uri_component(input : String) -> String {
   encode_component_impl(input, false)
 }
 
 ///|
-#export_name("encodeFormComponent")
 pub fn encode_form_component(input : String) -> String {
   encode_component_impl(input, true)
 }
@@ -111,7 +109,6 @@ pub fn encode_form_component(input : String) -> String {
 /// Expand a route template of the form `/spaces/{0}/pages/{1}` with optional
 /// raw (`{!0}`), optional encoded slash-segment (`{?1}`), or optional raw
 /// slash-segment (`{?!1}`) placeholders.
-#export_name("expandRouteTemplate")
 pub fn expand_route_template(
   prefix : String,
   template : String,
@@ -179,7 +176,6 @@ pub fn expand_route_template(
 }
 
 ///|
-#export_name("buildCompletionRoute")
 pub fn build_completion_route(
   api : String,
   space_id : String,
@@ -205,7 +201,6 @@ pub fn build_completion_route(
 }
 
 ///|
-#export_name("buildGithubAppInstallRoute")
 pub fn build_github_app_install_route(
   api : String,
   space_id : String,
@@ -228,7 +223,6 @@ pub fn build_github_app_install_route(
 }
 
 ///|
-#export_name("buildSpaceAppConnectionsRoute")
 pub fn build_space_app_connections_route(
   api : String,
   space_id : String,
@@ -243,7 +237,6 @@ pub fn build_space_app_connections_route(
 }
 
 ///|
-#export_name("buildWebProxyAgentInstanceRoute")
 pub fn build_web_proxy_agent_instance_route(
   space_id : String,
   channel_id : String,
@@ -258,19 +251,16 @@ pub fn build_web_proxy_agent_instance_route(
 }
 
 ///|
-#export_name("defaultHubUrl")
 pub fn default_hub_url() -> String {
   default_hub_url_const
 }
 
 ///|
-#export_name("appSignInFinishPath")
 pub fn app_sign_in_finish_path() -> String {
   app_sign_in_finish_path_const
 }
 
 ///|
-#export_name("normalizeHubUrl")
 pub fn normalize_hub_url(input : String) -> String {
   let raw = if input.length() == 0 { default_hub_url_const } else { input }
   let value = trim_end_char(trim_js(raw), 0x2F)
@@ -371,7 +361,6 @@ fn parse_ascii_http_origin(normalized : String) -> (String, String)? {
 }
 
 ///|
-#export_name("deriveHumanConnectionUrlFast")
 pub fn derive_human_connection_url_fast(hub_url : String) -> String? {
   let normalized = normalize_hub_url(hub_url)
   match parse_ascii_http_origin(normalized) {
@@ -432,7 +421,6 @@ fn is_simple_absolute_route(route : String) -> Bool {
 }
 
 ///|
-#export_name("withRouteFast")
 pub fn with_route_fast(base_url : String, route : String) -> String? {
   if !is_simple_absolute_route(route) {
     return None

@@ -168,7 +168,6 @@ fn build_client_defect_actions_set() -> Map[String, Bool] {
 }
 
 ///|
-#export_name("clientDefectAction")
 pub fn client_defect_action(value : String) -> String? {
   if client_defect_actions_set.contains(value) {
     Some(value)
@@ -388,7 +387,6 @@ fn is_valid_defect_stack(stack : String) -> Bool {
 }
 
 ///|
-#export_name("parseClientDefectReportJson")
 pub fn parse_client_defect_report_json(raw : String) -> ClientDefectReportMbt? {
   let root = match unwrap_sentinel_envelope(raw) {
     Some(v) => v

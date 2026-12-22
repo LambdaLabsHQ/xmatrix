@@ -73,7 +73,6 @@ fn hex_to_base36(hex : String) -> String {
 }
 
 ///|
-#export_name("clShareSnapshotTag")
 pub fn cl_share_snapshot_tag(
   version_str : String,
   updated_at : String,
@@ -88,7 +87,6 @@ pub fn cl_share_snapshot_tag(
 }
 
 ///|
-#export_name("clEffectiveShareState")
 pub fn cl_effective_share_state(
   has_overlay : Bool,
   overlay_has_public_id : Bool,
@@ -131,7 +129,6 @@ pub fn cl_effective_share_state(
 }
 
 ///|
-#export_name("clEntityToken")
 pub fn cl_entity_token(id : String, prefix : String) -> String {
   let buf = StringBuilder()
   let mut all_hex = true
@@ -157,7 +154,6 @@ pub fn cl_entity_token(id : String, prefix : String) -> String {
 }
 
 ///|
-#export_name("clSanitizeRouteSlug")
 pub fn cl_sanitize_route_slug(value : String) -> String {
   let lowered = vw_lower_ascii(vw_trim(value))
   let len = lowered.length()
@@ -201,7 +197,6 @@ fn internal_slug_for_route(value : String) -> String {
 }
 
 ///|
-#export_name("clChannelTitle")
 pub fn cl_channel_title(name : String, id : String) -> String {
   let base = if name.length() > 0 { name } else { vw_slice(id, 0, 10) }
   if base.length() > 0 && base.code_unit_at(0).to_int() == 0x23 {
@@ -212,7 +207,6 @@ pub fn cl_channel_title(name : String, id : String) -> String {
 }
 
 ///|
-#export_name("clSpaceRouteKey")
 pub fn cl_space_route_key(
   has_space : Bool,
   space_name : String,
@@ -225,7 +219,6 @@ pub fn cl_space_route_key(
 }
 
 ///|
-#export_name("clChannelRouteKey")
 pub fn cl_channel_route_key(name : String, id : String) -> String {
   let title = cl_channel_title(name, id)
   let label = internal_slug_for_route(if title.length() > 0 { title } else { "channel" })
@@ -233,7 +226,6 @@ pub fn cl_channel_route_key(name : String, id : String) -> String {
 }
 
 ///|
-#export_name("clExactChannelIdFromDecodedKey")
 pub fn cl_exact_channel_id_from_decoded_key(decoded : String) -> String? {
   let trimmed = vw_trim(decoded)
   let sep = vw_index_of(trimmed, "--", 0)
@@ -263,7 +255,6 @@ fn is_uuid_shape(s : String) -> Bool {
 }
 
 ///|
-#export_name("clRouteEntityTokenFromKey")
 pub fn cl_route_entity_token_from_key(key : String, prefix : String) -> String? {
   if prefix.length() != 1 {
     return None
@@ -289,7 +280,6 @@ pub fn cl_route_entity_token_from_key(key : String, prefix : String) -> String? 
 }
 
 ///|
-#export_name("clRouteChannelTarget")
 pub fn cl_route_channel_target(raw_key : String, decoded_key : String) -> MbtRouteChannelTarget {
   let trimmed = vw_trim(raw_key)
   if trimmed.length() == 0 {
@@ -309,7 +299,6 @@ pub fn cl_route_channel_target(raw_key : String, decoded_key : String) -> MbtRou
 }
 
 ///|
-#export_name("clParseInternalPath")
 pub fn cl_parse_internal_path(
   segments : FixedArray[String],
   search_channel : String,
@@ -348,7 +337,6 @@ pub fn cl_parse_internal_path(
 }
 
 ///|
-#export_name("clResolveSpaceRouteKey")
 pub fn cl_resolve_space_route_key(
   space_ids : FixedArray[String],
   space_names : FixedArray[String],
@@ -386,7 +374,6 @@ pub fn cl_resolve_space_route_key(
 }
 
 ///|
-#export_name("clResolveCachedSpaceId")
 pub fn cl_resolve_cached_space_id(
   channel_space_ids : FixedArray[String],
   channel_norm_space_ids : FixedArray[String],
@@ -416,7 +403,6 @@ pub fn cl_resolve_cached_space_id(
 }
 
 ///|
-#export_name("clResolveChannelRouteIndex")
 pub fn cl_resolve_channel_route_index(
   channel_ids : FixedArray[String],
   channel_space_ids : FixedArray[String],

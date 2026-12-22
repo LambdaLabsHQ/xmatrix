@@ -29,7 +29,6 @@ fn enclosing_section_slug(
 }
 
 ///|
-#export_name("splitPageMarkdownToBlocksJson")
 pub fn split_page_markdown_to_blocks_json(
   normalized : String,
   children_json : String,
@@ -183,13 +182,11 @@ pub fn split_page_markdown_to_blocks_json(
 }
 
 ///|
-#export_name("normalizePageMarkdownLf")
 pub fn normalize_page_markdown_lf(markdown : String) -> String {
   normalize_lf(markdown)
 }
 
 ///|
-#export_name("listPageNornRunNamesFromBlocksJson")
 pub fn list_page_norn_run_names_from_blocks_json(
   blocks_json : String,
 ) -> FixedArray[String] {
@@ -219,7 +216,6 @@ pub fn list_page_norn_run_names_from_blocks_json(
 }
 
 ///|
-#export_name("pageProseLengthInRangeFromBlocksJson")
 pub fn page_prose_length_in_range_from_blocks_json(
   blocks_json : String,
   norm_len : Int,
@@ -263,7 +259,6 @@ pub fn page_prose_length_in_range_from_blocks_json(
 }
 
 ///|
-#export_name("measurePageWriteBudgetFromSizesJson")
 pub fn measure_page_write_budget_from_sizes_json(
   before_page_chars : Int,
   after_page_chars : Int,

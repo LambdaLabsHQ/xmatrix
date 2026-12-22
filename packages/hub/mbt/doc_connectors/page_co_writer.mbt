@@ -33,7 +33,6 @@ let co_writer_instructions : String =
   "comes whenever people change the page and pause, and every few seconds while they keep typing."
 
 ///|
-#export_name("coWriterIsLocalImage")
 pub fn co_writer_is_local_image(src : String) -> Bool {
   let value = js_trim(src)
   let len = value.length()
@@ -61,7 +60,6 @@ pub fn co_writer_is_local_image(src : String) -> Bool {
 }
 
 ///|
-#export_name("coWriterShortened")
 pub fn co_writer_shortened(text : String) -> String {
   let trimmed = js_trim(text)
   let len = trimmed.length()
@@ -87,7 +85,6 @@ pub fn co_writer_shortened(text : String) -> String {
 }
 
 ///|
-#export_name("coWriterOccurrences")
 pub fn co_writer_occurrences(text : String, part : String) -> Int {
   let plen = part.length()
   if plen == 0 {
@@ -132,7 +129,6 @@ fn unicode_code_point_length(s : String) -> Int {
 }
 
 ///|
-#export_name("coWriterEvaluatePacedAllowance")
 pub fn co_writer_evaluate_paced_allowance(
   allowance : Double,
   allowance_at : Double,
@@ -167,7 +163,6 @@ pub fn co_writer_evaluate_paced_allowance(
 }
 
 ///|
-#export_name("coWriterReplaceMarkdown")
 pub fn co_writer_replace_markdown(
   original : String,
   quote : String,
@@ -191,7 +186,6 @@ pub(all) struct CoWriterBeginPlan {
 }
 
 ///|
-#export_name("coWriterPlanBeginAction")
 pub fn co_writer_plan_begin_action(
   kind : String,
   quote : String,
@@ -259,7 +253,6 @@ pub fn co_writer_plan_begin_action(
 }
 
 ///|
-#export_name("coWriterBuildTurnPromptJson")
 pub fn co_writer_build_turn_prompt_json(input_json : String) -> String {
   let m = match parse_json_opt(input_json) {
     Some(Object(o)) => o
@@ -349,7 +342,6 @@ pub fn co_writer_build_turn_prompt_json(input_json : String) -> String {
 }
 
 ///|
-#export_name("coWriterRefusalMessage")
 pub fn co_writer_refusal_message(still_writing : Bool) -> String {
   if still_writing {
     "You were still writing into the page; write one \u{27E6}write\u{27E7} at a time."
@@ -359,7 +351,6 @@ pub fn co_writer_refusal_message(still_writing : Bool) -> String {
 }
 
 ///|
-#export_name("coWriterActionOutcomeMessage")
 pub fn co_writer_action_outcome_message(
   kind : String,
   written_count : Int,

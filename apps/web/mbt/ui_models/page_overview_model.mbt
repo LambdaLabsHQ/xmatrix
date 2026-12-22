@@ -5,7 +5,6 @@ const OVERVIEW_WEEK_MS : Double = 604800000.0
 const BRIEFING_DISCUSSION_MAX_PAGES : Int = 3
 
 ///|
-#export_name("overviewIsVirtualPageId")
 pub fn overview_is_virtual_page_id(page_id : String?) -> Bool {
   match page_id {
     Some("overview") | Some("dream") => true
@@ -14,13 +13,11 @@ pub fn overview_is_virtual_page_id(page_id : String?) -> Bool {
 }
 
 ///|
-#export_name("overviewResultKey")
 pub fn overview_result_key(page_id : String, revision : Int) -> String {
   page_id + ":" + revision.to_string()
 }
 
 ///|
-#export_name("overviewListsIndicesJson")
 pub fn overview_lists_indices_json(
   results_json : String,
   handled_json : String,
@@ -80,7 +77,6 @@ pub fn overview_lists_indices_json(
 }
 
 ///|
-#export_name("overviewChangesIndicesJson")
 pub fn overview_changes_indices_json(
   updated_at_ms : FixedArray[Double],
   has_seen : Bool,
@@ -121,7 +117,6 @@ pub fn overview_changes_indices_json(
 }
 
 ///|
-#export_name("overviewSeenThroughIndex")
 pub fn overview_seen_through_index(
   has_seen : Bool,
   seen_ms : Double,
@@ -142,7 +137,6 @@ pub fn overview_seen_through_index(
 }
 
 ///|
-#export_name("overviewNeedsByAgeIndicesJson")
 pub fn overview_needs_by_age_indices_json(
   at_ms : FixedArray[Double],
   now_ms : Double,
@@ -165,7 +159,6 @@ pub fn overview_needs_by_age_indices_json(
 }
 
 ///|
-#export_name("overviewKeptOrderJson")
 pub fn overview_kept_order_json(
   current_keys : FixedArray[String],
   handled_keys : FixedArray[String],
@@ -219,7 +212,6 @@ pub fn overview_kept_order_json(
 }
 
 ///|
-#export_name("overviewNeedsOrderJson")
 pub fn overview_needs_order_json(
   request_refs : FixedArray[String],
   request_ats : FixedArray[String],
@@ -271,7 +263,6 @@ pub fn overview_needs_order_json(
 }
 
 ///|
-#export_name("overviewWaitsIndicesJson")
 pub fn overview_waits_indices_json(
   channels_json : String,
   requests_json : String,
@@ -353,7 +344,6 @@ pub fn overview_waits_indices_json(
 }
 
 ///|
-#export_name("overviewAttentionKeyJson")
 pub fn overview_attention_key_json(channels_json : String) -> String {
   let parts : Array[String] = []
   match parse_sentinel_root(channels_json) {
@@ -392,7 +382,6 @@ pub fn overview_attention_key_json(channels_json : String) -> String {
 }
 
 ///|
-#export_name("overviewDigestSignalsJson")
 pub fn overview_digest_signals_json(
   input_json : String,
   limit : Int,
@@ -488,7 +477,6 @@ pub fn overview_digest_signals_json(
 }
 
 ///|
-#export_name("overviewTreeKey")
 pub fn overview_tree_key(
   head_revs : FixedArray[Int],
   summary_revs : FixedArray[Int],
@@ -509,7 +497,6 @@ pub fn overview_tree_key(
 }
 
 ///|
-#export_name("overviewBriefingDiscussionPlanJson")
 pub fn overview_briefing_discussion_plan_json(
   window_label : String,
   part_label : String?,
@@ -555,7 +542,6 @@ pub fn overview_briefing_discussion_plan_json(
 }
 
 ///|
-#export_name("overviewSystemHarnessShortName")
 pub fn overview_system_harness_short_name(harness : String) -> String {
   match to_ascii_lower(harness) {
     "antigravity" => "agy"
@@ -567,7 +553,6 @@ pub fn overview_system_harness_short_name(harness : String) -> String {
 }
 
 ///|
-#export_name("overviewSystemCellAttention")
 pub fn overview_system_cell_attention(brief : String) -> String {
   if brief == "Not installed on this machine" {
     "Install"
@@ -593,7 +578,6 @@ pub fn overview_system_cell_attention(brief : String) -> String {
 }
 
 ///|
-#export_name("overviewSystemVisibleMachinesIndicesJson")
 pub fn overview_system_visible_machines_indices_json(
   machines_json : String,
   limit : Int,
@@ -705,7 +689,6 @@ priv struct SysMachineEntry {
 }
 
 ///|
-#export_name("overviewSystemStatusJson")
 pub fn overview_system_status_json(input_json : String) -> String? {
   let root_obj = match parse_sentinel_root(input_json) {
     Some(v) =>
@@ -1083,7 +1066,6 @@ pub fn overview_system_status_json(input_json : String) -> String? {
 }
 
 ///|
-#export_name("overviewCanShowLiveControl")
 pub fn overview_can_show_live_control(
   can_manage : Bool,
   enabled : Bool,
@@ -1135,7 +1117,6 @@ fn name_matches_live_overview(name : String) -> Bool {
 }
 
 ///|
-#export_name("overviewRankLiveFlowCandidatesJson")
 pub fn overview_rank_live_flow_candidates_json(
   channels_json : String,
   space_id : String,

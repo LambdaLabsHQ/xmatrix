@@ -50,7 +50,6 @@ fn cs_hex_digit_val(cu : Int) -> Int {
 }
 
 ///|
-#export_name("csSelectionBackground")
 pub fn cs_selection_background(color : String, alpha : Double) -> String {
   let trimmed = trim_ws(color)
   if trimmed.length() > 0 && trimmed.code_unit_at(0).to_int() == 35 {
@@ -102,7 +101,6 @@ pub fn cs_selection_background(color : String, alpha : Double) -> String {
 }
 
 ///|
-#export_name("csCommentAnchorStyle")
 pub fn cs_comment_anchor_style(color : String, active : Bool) -> String {
   let bg = cs_selection_background(
     color,
@@ -324,7 +322,6 @@ fn cs_reading_line_prefix_len(line : String) -> Int {
 }
 
 ///|
-#export_name("csExtractReadingFocusRange")
 pub fn cs_extract_reading_focus_range(
   body : String,
   actor_name : String,
@@ -405,7 +402,6 @@ pub fn cs_extract_reading_focus_range(
 }
 
 ///|
-#export_name("csNormalizeRawOffsetForLf")
 pub fn cs_normalize_raw_offset_for_lf(raw : String, offset : Int) -> Int {
   let clamped = if offset < 0 {
     0
@@ -480,7 +476,6 @@ fn cs_slice_text_node_obj(
 }
 
 ///|
-#export_name("csSliceHastTextNodeJson")
 pub fn cs_slice_hast_text_node_json(
   node_json : String,
   text : String,
@@ -520,7 +515,6 @@ fn cs_collect_visible_text_into(
 }
 
 ///|
-#export_name("csCollectVisibleHastTextJson")
 pub fn cs_collect_visible_hast_text_json(node_json : String) -> String {
   let node = match parse_json_safe(node_json) {
     Some(Json::Object(m)) => m
@@ -652,7 +646,6 @@ fn cs_collect_runs_rec(
 }
 
 ///|
-#export_name("csExtractRunsAndCodeSpansJson")
 pub fn cs_extract_runs_and_code_spans_json(
   tree_json : String,
   raw_source : String?,
@@ -1181,7 +1174,6 @@ fn cs_collect_hosts_rec(
 }
 
 ///|
-#export_name("csWrapSelectionsAndCollectHostsJson")
 pub fn cs_wrap_selections_and_collect_hosts_json(
   tree_json : String,
   mapped_ranges_json : String,
@@ -1427,7 +1419,6 @@ fn cs_collect_splittable_rec(
 }
 
 ///|
-#export_name("csCollectSplittableHostAnchorEndsJson")
 pub fn cs_collect_splittable_host_anchor_ends_json(
   tree_json : String,
   ids_by_host_json : String,
@@ -2051,7 +2042,6 @@ fn cs_emit_slots_rec(
 }
 
 ///|
-#export_name("csEmitInlineCommentSlotsJson")
 pub fn cs_emit_inline_comment_slots_json(
   tree_json : String,
   ids_by_host_json : String,

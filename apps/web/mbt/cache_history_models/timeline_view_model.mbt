@@ -75,7 +75,6 @@ pub(all) struct MbtChannelHighWater {
 }
 
 ///|
-#export_name("tvmCompactInvocationBodyKey")
 pub fn tvm_compact_invocation_body_key(body : String) -> String {
   let len = body.length()
   if len <= 48 {
@@ -100,7 +99,6 @@ pub fn tvm_compact_invocation_body_key(body : String) -> String {
 }
 
 ///|
-#export_name("tvmSelectInvocationPlaceholderIds")
 pub fn tvm_select_invocation_placeholder_ids(
   entries : FixedArray[MbtPlaceholderRevEntry],
 ) -> MbtPlaceholderSelection {
@@ -127,7 +125,6 @@ pub fn tvm_select_invocation_placeholder_ids(
 }
 
 ///|
-#export_name("tvmHeldScopeReuse")
 pub fn tvm_held_scope_reuse(
   same_channel : Bool,
   prev_ids : FixedArray[String],
@@ -152,7 +149,6 @@ pub fn tvm_held_scope_reuse(
 }
 
 ///|
-#export_name("tvmSelectPrioritizedScopeIds")
 pub fn tvm_select_prioritized_scope_ids(
   all_ids : FixedArray[String],
   visible_ids : FixedArray[String],
@@ -206,7 +202,6 @@ pub fn tvm_select_prioritized_scope_ids(
 }
 
 ///|
-#export_name("tvmCollectVisibleRowScopes")
 pub fn tvm_collect_visible_row_scopes(
   items : FixedArray[MbtVisibleRowItem],
   valid_timeline_ids : FixedArray[String],
@@ -265,7 +260,6 @@ pub fn tvm_collect_visible_row_scopes(
 }
 
 ///|
-#export_name("tvmResolveNextFirstItemIndex")
 pub fn tvm_resolve_next_first_item_index(
   same_channel : Bool,
   prev_item_ids : FixedArray[String],
@@ -407,7 +401,6 @@ pub fn tvm_resolve_next_first_item_index(
 }
 
 ///|
-#export_name("tvmHasNonTailRowStructureChange")
 pub fn tvm_has_non_tail_row_structure_change(
   same_channel : Bool,
   prev_item_ids : FixedArray[String],
@@ -430,7 +423,6 @@ pub fn tvm_has_non_tail_row_structure_change(
 }
 
 ///|
-#export_name("tvmAssignStableTimelineRowKeys")
 pub fn tvm_assign_stable_timeline_row_keys(
   rows : FixedArray[MbtRowKeyInput],
   prev_member_ids : FixedArray[String],
@@ -495,7 +487,6 @@ pub fn tvm_assign_stable_timeline_row_keys(
 }
 
 ///|
-#export_name("tvmEstimateTimelineRowHeight")
 pub fn tvm_estimate_timeline_row_height(
   recalled : Bool,
   is_work_activity : Bool,
@@ -535,7 +526,6 @@ pub fn tvm_estimate_timeline_row_height(
 }
 
 ///|
-#export_name("tvmComputeExposedHighWater")
 pub fn tvm_compute_exposed_high_water(
   entries : FixedArray[MbtExposedSeqEntry],
   fallback_channel_id : String,
@@ -568,13 +558,11 @@ pub fn tvm_compute_exposed_high_water(
 }
 
 ///|
-#export_name("tvmMessageAnchorId")
 pub fn tvm_message_anchor_id(message_id : String) -> String? {
   if message_id.length() > 0 { Some("message:\{message_id}") } else { None }
 }
 
 ///|
-#export_name("tvmMessageCopyText")
 pub fn tvm_message_copy_text(
   body : String,
   is_event : Bool,
@@ -584,7 +572,6 @@ pub fn tvm_message_copy_text(
 }
 
 ///|
-#export_name("tvmReactionReactorsSummary")
 pub fn tvm_reaction_reactors_summary(
   reactor_identity_ids : FixedArray[String],
   reactor_labels : FixedArray[String],
@@ -623,7 +610,6 @@ pub fn tvm_reaction_reactors_summary(
 }
 
 ///|
-#export_name("tvmAttachmentCopyLabel")
 pub fn tvm_attachment_copy_label(
   name : String,
   failed : Bool,

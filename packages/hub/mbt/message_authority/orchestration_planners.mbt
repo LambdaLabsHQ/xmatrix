@@ -6,7 +6,6 @@
 ///|
 /// Classifies an error caught during `upsertChannelAppFact` append attempt:
 /// returns `"fallback_tail"`, `"retry"`, or `"rethrow"`.
-#export_name("classifyAppFactAppendError")
 pub fn classify_app_fact_append_error(
   is_authority_error : Bool,
   error_code : String,
@@ -29,7 +28,6 @@ pub fn classify_app_fact_append_error(
 ///|
 /// Decides whether `upsertChannelAppFact` should schedule channel-about refresh
 /// and with which event kind (`"none"`, `"edit"`, `"first_message"`, `"new_message"`).
-#export_name("planAppFactAboutScheduleKind")
 pub fn plan_app_fact_about_schedule_kind(
   schedule_about : Bool,
   include_activity_provenance : Bool,
@@ -53,7 +51,6 @@ pub fn plan_app_fact_about_schedule_kind(
 ///|
 /// Builds the initial live delivery payload for an appended app fact block, or
 /// `"null"` if `senderSnapshot` or valid positive `sequence` is missing.
-#export_name("buildAppFactInitialDeliveryPayloadJson")
 pub fn build_app_fact_initial_delivery_payload_json(
   channel_id : String,
   message_id : String,
@@ -118,7 +115,6 @@ pub fn build_app_fact_initial_delivery_payload_json(
 /// Plans `deliverDocumentPatchBatchSideEffects` post-commit entries,
 /// substantive-edit escalation (`"first_message_edit"` | `"edit"` | `""`),
 /// and tombstone block IDs to close.
-#export_name("planDocumentPatchPostEffectsJson")
 pub fn plan_document_patch_post_effects_json(
   channel_id : String,
   edits_json : String,
@@ -222,7 +218,6 @@ pub fn plan_document_patch_post_effects_json(
 ///|
 /// Builds the `workTarget` request payload for `messages.prepareAppend` when
 /// `resolveWorkTarget` is true.
-#export_name("buildPrepareAppendWorkTargetJson")
 pub fn build_prepare_append_work_target_json(
   body : String,
   sender_kind : String,
@@ -255,7 +250,6 @@ pub fn build_prepare_append_work_target_json(
 ///|
 /// Determines whether `postgresMessageMutation` should retry on a
 /// `message_version_conflict` error.
-#export_name("shouldRetryMessageMutationConflict")
 pub fn should_retry_message_mutation_conflict(
   explicit_expected_version : Bool,
   is_authority_error : Bool,
@@ -271,7 +265,6 @@ pub fn should_retry_message_mutation_conflict(
 
 ///|
 /// Classifies the final error code for `postgresMessageAppend` telemetry.
-#export_name("classifyAppendCoordinationErrorCode")
 pub fn classify_append_coordination_error_code(
   is_authority_error : Bool,
   authority_code : String,
@@ -290,7 +283,6 @@ pub fn classify_append_coordination_error_code(
 ///|
 /// Plans `maybeFanoutEditedChannelBlock` payload, or `"null"` when fanout
 /// should be skipped.
-#export_name("planBlockPlacementFanoutJson")
 pub fn plan_block_placement_fanout_json(
   placements_enabled : Bool,
   fanout_space_id : String?,
@@ -345,7 +337,6 @@ pub fn plan_block_placement_fanout_json(
 ///|
 /// Plans `channelMessageCommand` external-edit DO routing decision and
 /// computes the previous body for cursor-span calculation.
-#export_name("planExternalEditRouteDecisionJson")
 pub fn plan_external_edit_route_decision_json(
   family : String,
   has_message_id : Bool,
@@ -378,7 +369,6 @@ pub fn plan_external_edit_route_decision_json(
 ///|
 /// Builds the `deliverTargetedAgentWorkMessage` payload with `WORK_TARGET_INSTANCE_KEY`
 /// stamped onto sanitized metadata.
-#export_name("buildTargetedAgentWorkPayloadJson")
 pub fn build_targeted_agent_work_payload_json(
   channel_id : String,
   message_id : String,

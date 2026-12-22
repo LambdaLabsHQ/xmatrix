@@ -53,7 +53,6 @@ pub(all) struct RawLiveOverviewDigest {
 }
 
 ///|
-#export_name("isLiveOverviewChannel")
 pub fn is_live_overview_channel(
   has_channel : Bool,
   channel_id : String,
@@ -94,7 +93,6 @@ fn is_live_overview_content_block(block : RawLiveOverviewSourceBlock) -> Bool {
 }
 
 ///|
-#export_name("extractLiveOverviewDocumentBlocks")
 pub fn extract_live_overview_document_blocks(
   blocks : FixedArray[RawLiveOverviewSourceBlock],
   fallback_updated_at : String,
@@ -967,7 +965,6 @@ fn extract_colon_topic(plain_bullet : String) -> (String, String)? {
 }
 
 ///|
-#export_name("extractLiveOverviewDigest")
 pub fn extract_live_overview_digest(
   blocks : FixedArray[RawLiveOverviewSourceBlock],
   fallback_updated_at : String,

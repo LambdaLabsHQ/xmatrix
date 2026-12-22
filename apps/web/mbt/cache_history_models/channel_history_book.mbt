@@ -48,7 +48,6 @@ pub(all) struct MbtCompactChannelAction {
 }
 
 ///|
-#export_name("chbHistoryRevisionFloor")
 pub fn chb_history_revision_floor(
   has_content_rev : Bool,
   content_rev : Double,
@@ -65,7 +64,6 @@ pub fn chb_history_revision_floor(
 }
 
 ///|
-#export_name("chbCanAcceptDelta")
 pub fn chb_can_accept_delta(
   held_has_pending : Bool,
   held_has_rev : Bool,
@@ -91,7 +89,6 @@ pub fn chb_can_accept_delta(
 }
 
 ///|
-#export_name("chbPlanCommitMeta")
 pub fn chb_plan_commit_meta(
   has_held : Bool,
   held_has_rev : Bool,
@@ -274,7 +271,6 @@ pub fn chb_plan_commit_meta(
 }
 
 ///|
-#export_name("chbPlanApplyPage")
 pub fn chb_plan_apply_page(
   has_held : Bool,
   held_has_floor : Bool,
@@ -332,7 +328,6 @@ pub fn chb_plan_apply_page(
 }
 
 ///|
-#export_name("chbPlanWarmPage")
 pub fn chb_plan_warm_page(
   has_held : Bool,
   held_provisional : Bool,
@@ -356,7 +351,6 @@ pub fn chb_plan_warm_page(
 }
 
 ///|
-#export_name("chbPlanSocketUpdate")
 pub fn chb_plan_socket_update(
   has_held : Bool,
   same_channel : Bool,
@@ -384,7 +378,6 @@ pub fn chb_plan_socket_update(
 }
 
 ///|
-#export_name("chbPlanInvalidate")
 pub fn chb_plan_invalidate(
   has_held : Bool,
   removal_has_rev : Bool,
@@ -417,7 +410,6 @@ pub fn chb_plan_invalidate(
 }
 
 ///|
-#export_name("chbCanProjectFlush")
 pub fn chb_can_project_flush(
   has_row : Bool,
   recalled_or_deleted : Bool,
@@ -440,7 +432,6 @@ pub fn chb_can_project_flush(
 }
 
 ///|
-#export_name("chbPlanSettleFlush")
 pub fn chb_plan_settle_flush(
   has_change : Bool,
   is_saving : Bool,
@@ -473,7 +464,6 @@ pub fn chb_plan_settle_flush(
 }
 
 ///|
-#export_name("chbPlanCompactOrder")
 pub fn chb_plan_compact_order(
   ids : FixedArray[String],
   pinned_id : String,

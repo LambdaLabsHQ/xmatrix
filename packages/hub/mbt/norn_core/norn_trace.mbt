@@ -1195,7 +1195,6 @@ fn trace_project_internal(
 }
 
 ///|
-#export_name("resolveRequestBindingsFromTraceJson")
 pub fn resolve_request_bindings_from_trace_json(payload_json : String) -> String {
   let root = match parse_json_opt(payload_json) {
     Some(Object(m)) => m
@@ -1216,7 +1215,6 @@ pub fn resolve_request_bindings_from_trace_json(payload_json : String) -> String
 }
 
 ///|
-#export_name("projectProgramTraceJson")
 pub fn project_program_trace_json(payload_json : String) -> String {
   let root = match parse_json_opt(payload_json) {
     Some(Object(m)) => m
@@ -1235,7 +1233,6 @@ pub fn project_program_trace_json(payload_json : String) -> String {
 }
 
 ///|
-#export_name("projectProgramTraceAndBindingsJson")
 pub fn project_program_trace_and_bindings_json(payload_json : String) -> String {
   let root = match parse_json_opt(payload_json) {
     Some(Object(m)) => m

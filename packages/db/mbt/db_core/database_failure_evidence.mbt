@@ -528,7 +528,6 @@ fn clamp_duration_double(v : Double) -> Double {
 }
 
 ///|
-#export_name("parseDatabaseFailureEvidenceJson")
 pub fn parse_database_failure_evidence_json(sentinel_json : String) -> String {
   let root = match json_unwrap_envelope(sentinel_json) {
     Some(v) => v
@@ -538,7 +537,6 @@ pub fn parse_database_failure_evidence_json(sentinel_json : String) -> String {
 }
 
 ///|
-#export_name("normalizeDatabaseFailureEvidenceJson")
 pub fn normalize_database_failure_evidence_json(
   sentinel_json : String,
   is_error : Bool,
@@ -619,7 +617,6 @@ pub fn normalize_database_failure_evidence_json(
 }
 
 ///|
-#export_name("encodeDatabaseFailureExtrasJson")
 pub fn encode_database_failure_extras_json(attempts_json : String) -> String {
   let parsed = @json.parse(attempts_json) catch { _ => return "{}" }
   let arr = match parsed {
@@ -661,7 +658,6 @@ pub fn encode_database_failure_extras_json(attempts_json : String) -> String {
 }
 
 ///|
-#export_name("parseDatabaseFailureExtrasJson")
 pub fn parse_database_failure_extras_json(
   failure_slots : FixedArray[String],
   lock_wait_slots : FixedArray[String],

@@ -96,7 +96,6 @@ fn flm_last_preceding_message(
 }
 
 ///|
-#export_name("flmEarliestMessageMs")
 pub fn flm_earliest_message_ms(
   timed : FixedArray[MbtTimedFlowMemoryMessage],
 ) -> MbtEarliestMsResult {
@@ -113,7 +112,6 @@ pub fn flm_earliest_message_ms(
 }
 
 ///|
-#export_name("flmResolveOwnerMessageId")
 pub fn flm_resolve_owner_message_id(
   has_timestamp : Bool,
   timestamp_ms : Double,
@@ -270,7 +268,6 @@ pub fn flm_resolve_owner_message_id(
 }
 
 ///|
-#export_name("flmAssignEntries")
 pub fn flm_assign_entries(
   entries : FixedArray[MbtFlowMemoryEntryInput],
   timed : FixedArray[MbtTimedFlowMemoryMessage],

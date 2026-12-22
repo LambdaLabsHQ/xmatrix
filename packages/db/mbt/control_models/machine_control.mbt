@@ -110,7 +110,6 @@ pub(all) struct PreCommitDaemonDecision {
 }
 
 ///|
-#export_name("utf8PrefixUpperBound")
 pub fn utf8_prefix_upper_bound(prefix : String) -> String? {
   let len = prefix.length()
   let offsets : Array[Int] = []
@@ -146,13 +145,11 @@ pub fn utf8_prefix_upper_bound(prefix : String) -> String? {
 }
 
 ///|
-#export_name("isFullSha256Hex")
 pub fn is_full_sha256_hex(value : String) -> Bool {
   is_hex_lower_64(value)
 }
 
 ///|
-#export_name("isHostDerivedMachineId")
 pub fn is_host_derived_machine_id(machine_id : String) -> Bool {
   str_starts_with(machine_id, "machine:") &&
   is_hex_lower_64(slice_str(machine_id, 8, machine_id.length()))
@@ -165,7 +162,6 @@ fn is_minted_machine_id(machine_id : String) -> Bool {
 }
 
 ///|
-#export_name("classifyMachineAction")
 pub fn classify_machine_action(
   action : String,
   machine_id : String,
@@ -211,7 +207,6 @@ pub fn classify_machine_action(
 }
 
 ///|
-#export_name("isValidMachineCommandType")
 pub fn is_valid_machine_command_type(command_type : String) -> Bool {
   match command_type {
     "spawn" | "stop" | "cleanup" | "request_resolve" | "recover_reply" |
@@ -241,7 +236,6 @@ fn machine_result_event_type(command_type : String) -> String? {
 }
 
 ///|
-#export_name("validateMachinePrincipal")
 pub fn validate_machine_principal(
   action : String,
   owner_user_id : String,
@@ -273,7 +267,6 @@ pub fn validate_machine_principal(
 }
 
 ///|
-#export_name("shouldStoreMachineReplay")
 pub fn should_store_machine_replay(
   replayable_is_false : Bool,
   action : String,
@@ -306,7 +299,6 @@ fn default_machine_inline_lease_ms(
 }
 
 ///|
-#export_name("decideInlineLeaseTarget")
 pub fn decide_inline_lease_target(
   action : String,
   has_inline_claim : Bool,
@@ -339,7 +331,6 @@ pub fn decide_inline_lease_target(
 }
 
 ///|
-#export_name("decideMachinePreCommitGuard")
 pub fn decide_machine_pre_commit_guard(
   action : String,
   has_current : Bool,
@@ -498,7 +489,6 @@ pub fn decide_machine_pre_commit_guard(
 }
 
 ///|
-#export_name("activationMayClaimEpoch")
 pub fn activation_may_claim_epoch(
   has_row : Bool,
   phase : String?,
@@ -516,7 +506,6 @@ pub fn activation_may_claim_epoch(
 }
 
 ///|
-#export_name("decideActivationBegin")
 pub fn decide_activation_begin(
   artifact_sha256 : String,
   nonce_len : Int,
@@ -649,7 +638,6 @@ fn same_str_set(left : Array[String], right : Array[String]) -> Bool {
 }
 
 ///|
-#export_name("decideActivationPrepare")
 pub fn decide_activation_prepare(
   row_json : String,
   payload_json : String,
@@ -841,7 +829,6 @@ pub fn decide_activation_prepare(
 }
 
 ///|
-#export_name("verifyActivationDbEvidence")
 pub fn verify_activation_db_evidence(
   adopted_run_ids : FixedArray[String],
   terminal_run_ids : FixedArray[String],
@@ -950,7 +937,6 @@ pub fn verify_activation_db_evidence(
 }
 
 ///|
-#export_name("decideActivationAdvance")
 pub fn decide_activation_advance(
   row_json : String,
   payload_json : String,
@@ -1047,7 +1033,6 @@ pub fn decide_activation_advance(
 }
 
 ///|
-#export_name("prepareDaemonCommitPlan")
 pub fn prepare_daemon_commit_plan(
   action : String,
   has_current : Bool,
@@ -1096,7 +1081,6 @@ pub fn prepare_daemon_commit_plan(
 }
 
 ///|
-#export_name("requiredHarnessCapabilities")
 pub fn required_harness_capabilities(
   preset_id : String,
   action : String,
@@ -1176,7 +1160,6 @@ pub fn required_harness_capabilities(
 }
 
 ///|
-#export_name("validateIssueSleepOrRecoverPayload")
 pub fn validate_issue_sleep_or_recover_payload(
   command_type : String,
   payload_json : String,
@@ -1240,7 +1223,6 @@ pub fn validate_issue_sleep_or_recover_payload(
 }
 
 ///|
-#export_name("evaluateMachineLeaseFence")
 pub fn evaluate_machine_lease_fence(
   action : String,
   fence : String,
@@ -1346,7 +1328,6 @@ pub fn evaluate_machine_lease_fence(
 }
 
 ///|
-#export_name("validateRenewExpectedJson")
 pub fn validate_renew_expected_json(
   expected_json : String,
   issued_json : String,
@@ -1419,7 +1400,6 @@ pub fn validate_renew_expected_json(
 }
 
 ///|
-#export_name("validateExactCommandResultJson")
 pub fn validate_exact_command_result_json(
   command_type : String,
   issued_json : String,
@@ -1529,7 +1509,6 @@ pub fn validate_exact_command_result_json(
 }
 
 ///|
-#export_name("validateCommandStatusMatchJson")
 pub fn validate_command_status_match_json(
   row_command_type : String,
   expected_command_type : String,
@@ -1556,7 +1535,6 @@ pub fn validate_command_status_match_json(
 }
 
 ///|
-#export_name("normalizeTextTaskTargets")
 pub fn normalize_text_task_targets(
   owner_ids : FixedArray[String],
   machine_ids : FixedArray[String],
@@ -1586,7 +1564,6 @@ pub fn normalize_text_task_targets(
 }
 
 ///|
-#export_name("deduplicateResourceHistoryBuckets")
 pub fn deduplicate_resource_history_buckets(
   observed_ms : FixedArray[Double],
 ) -> ResourceHistoryBucketResult {
@@ -1629,7 +1606,6 @@ pub fn deduplicate_resource_history_buckets(
 }
 
 ///|
-#export_name("projectActivationReceiptJson")
 pub fn project_activation_receipt_json(
   row_json : String,
   explicit_receipt_id : String?,
@@ -1695,7 +1671,6 @@ pub fn project_activation_receipt_json(
 }
 
 ///|
-#export_name("mergeDaemonCommitMetadataJson")
 pub fn merge_daemon_commit_metadata_json(
   updates_metadata : Bool,
   input_metadata_json : String?,
@@ -1784,7 +1759,6 @@ pub fn merge_daemon_commit_metadata_json(
 }
 
 ///|
-#export_name("projectDaemonRowJson")
 pub fn project_daemon_row_json(
   row_json : String,
   created_at_iso : String,
@@ -1864,7 +1838,6 @@ pub(all) struct UnansweredSpawnReportsResult {
 }
 
 ///|
-#export_name("buildUnansweredSpawnReportsJson")
 pub fn build_unanswered_spawn_reports_json(
   rows_json : String,
   owner_user_id : String,
@@ -1940,7 +1913,6 @@ pub(all) struct SnapshotRoutesPlan {
 }
 
 ///|
-#export_name("planMachineSnapshotRoutes")
 pub fn plan_machine_snapshot_routes(
   runs_json : String,
   received_ms : Double,
@@ -1972,7 +1944,6 @@ pub fn plan_machine_snapshot_routes(
 }
 
 ///|
-#export_name("validateMachineStatusBatchIds")
 pub fn validate_machine_status_batch_ids(
   control_ids : FixedArray[String],
   max_batch : Int,
@@ -1992,7 +1963,6 @@ pub fn validate_machine_status_batch_ids(
 }
 
 ///|
-#export_name("validateMachineIssueBatchUniqueness")
 pub fn validate_machine_issue_batch_uniqueness(
   control_ids : FixedArray[String],
   run_ids : FixedArray[String],

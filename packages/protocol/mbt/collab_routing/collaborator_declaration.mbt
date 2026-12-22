@@ -458,7 +458,6 @@ fn detect_retired_chat_control_kind(line : String) -> String {
 }
 
 ///|
-#export_name("collabParseDeclaration")
 pub fn collab_parse_declaration(text : String) -> MbtCollabParseResult {
   let facts : Array[MbtCollabFact] = []
   let errors : Array[MbtCollabParseError] = []
@@ -591,7 +590,6 @@ pub fn collab_parse_declaration(text : String) -> MbtCollabParseResult {
 }
 
 ///|
-#export_name("collabParseSelfReconcile")
 pub fn collab_parse_self_reconcile(
   text : String,
   scope : String,
@@ -770,7 +768,6 @@ fn format_one_fact(fact : MbtCollabFact) -> String {
 }
 
 ///|
-#export_name("collabFormatDeclaration")
 pub fn collab_format_declaration(facts : FixedArray[MbtCollabFact]) -> String {
   let n = facts.length()
   if n == 0 {
@@ -797,7 +794,6 @@ pub fn collab_format_declaration(facts : FixedArray[MbtCollabFact]) -> String {
 }
 
 ///|
-#export_name("collabSpawnSignature")
 pub fn collab_spawn_signature(fact : MbtCollabFact) -> String {
   let no_ord : MbtCollabFact = {
     agent: fact.agent,
@@ -818,7 +814,6 @@ pub fn collab_spawn_signature(fact : MbtCollabFact) -> String {
 }
 
 ///| Match `^(?:collaborators|norn(?:\s+1)?\s+facts\s+collaborators)$` case-insensitive
-#export_name("collabIsCollaboratorFenceInfo")
 pub fn collab_is_collaborator_fence_info(info : String) -> Bool {
   let lower = to_ascii_lower(info)
   if lower == "collaborators" {
@@ -854,7 +849,6 @@ pub fn collab_is_collaborator_fence_info(info : String) -> Bool {
 }
 
 ///| Match `^norn(?:\s|$)` case-insensitive
-#export_name("collabIsNornFenceInfo")
 pub fn collab_is_norn_fence_info(info : String) -> Bool {
   let lower = to_ascii_lower(info)
   if !str_starts_with(lower, "norn") {
@@ -864,7 +858,6 @@ pub fn collab_is_norn_fence_info(info : String) -> Bool {
 }
 
 ///|
-#export_name("collabStripFenceSpans")
 pub fn collab_strip_fence_spans(
   lines : FixedArray[String],
   spans : FixedArray[MbtCollabFenceSpan],
@@ -886,7 +879,6 @@ pub fn collab_strip_fence_spans(
 }
 
 ///|
-#export_name("collabExtractFenceBlocks")
 pub fn collab_extract_fence_blocks(
   lines : FixedArray[String],
   spans : FixedArray[MbtCollabFenceSpan],
@@ -920,7 +912,6 @@ fn nonempty_opt(s : String?) -> Bool {
 }
 
 ///|
-#export_name("collabSlotDeltaFields")
 pub fn collab_slot_delta_fields(
   prev_agent : String,
   prev_machine : String?,
@@ -962,7 +953,6 @@ pub fn collab_slot_delta_fields(
 }
 
 ///|
-#export_name("collabBirthplaceDeltaFields")
 pub fn collab_birthplace_delta_fields(
   summon_removed : Bool,
   inst_agent : String,
@@ -1039,7 +1029,6 @@ pub fn collab_birthplace_delta_fields(
 }
 
 ///|
-#export_name("collabParsePositiveOrdinal")
 pub fn collab_parse_positive_ordinal(raw : String?) -> Int {
   match raw {
     Some(s) => parse_positive_int_digits(trim_js(s), 9)
@@ -1048,7 +1037,6 @@ pub fn collab_parse_positive_ordinal(raw : String?) -> Int {
 }
 
 ///| Strip trailing `:[1-9]\d*` from agent display name, fallback `"agent"`.
-#export_name("collabNormalizeAgentName")
 pub fn collab_normalize_agent_name(raw : String) -> String {
   let t = trim_js(raw)
   let len = t.length()
@@ -1093,7 +1081,6 @@ fn span_matches_agent(span : MbtUnboundSpanCandidate, agent_name : String?) -> B
 }
 
 ///|
-#export_name("collabLocateUnboundBirthplaceSpan")
 pub fn collab_locate_unbound_birthplace_span(
   spans : FixedArray[MbtUnboundSpanCandidate],
   has_selection_index : Bool,
@@ -1134,7 +1121,6 @@ pub fn collab_locate_unbound_birthplace_span(
 }
 
 ///|
-#export_name("collabIsConditionSummonPrefixField")
 pub fn collab_is_condition_summon_prefix_field(field : String) -> Bool {
   if field == "repo" ||
     field == "pwd" ||
@@ -1161,7 +1147,6 @@ pub fn collab_is_condition_summon_prefix_field(field : String) -> Bool {
 }
 
 ///|
-#export_name("collabIsLaunchFieldPrefixWord")
 pub fn collab_is_launch_field_prefix_word(
   word : String,
   auto_launch_fields : FixedArray[String],
@@ -1187,7 +1172,6 @@ fn is_ws_or_line_end(c : Int) -> Bool {
 }
 
 ///|
-#export_name("collabScanIncompleteFieldTokenEnd")
 pub fn collab_scan_incomplete_field_token_end(
   markdown : String,
   field_start : Int,
@@ -1233,7 +1217,6 @@ pub fn collab_scan_incomplete_field_token_end(
 }
 
 ///|
-#export_name("collabScanImmediateIncompleteFieldLength")
 pub fn collab_scan_immediate_incomplete_field_length(
   markdown : String,
   after_offset : Int,
@@ -1251,7 +1234,6 @@ pub fn collab_scan_immediate_incomplete_field_length(
 }
 
 ///| Scan all `@field:` / `@field:"...` candidate spans (TS filters open boundary + operational start).
-#export_name("collabScanIncompleteConditionCandidates")
 pub fn collab_scan_incomplete_condition_candidates(
   markdown : String,
 ) -> FixedArray[MbtSpanOffset] {
@@ -1274,7 +1256,6 @@ pub fn collab_scan_incomplete_condition_candidates(
 }
 
 ///|
-#export_name("collabScanTrailingErrorFields")
 pub fn collab_scan_trailing_error_fields(
   markdown : String,
   after_offset : Int,
@@ -1368,7 +1349,6 @@ fn trailing_partial_field_name(tail : String) -> String? {
 }
 
 ///|
-#export_name("collabComputeTypedCommandEnd")
 pub fn collab_compute_typed_command_end(
   markdown : String,
   end : Int,
@@ -1404,7 +1384,6 @@ pub fn collab_compute_typed_command_end(
 }
 
 ///|
-#export_name("collabLineStartOffsets")
 pub fn collab_line_start_offsets(
   markdown : String,
   lines : FixedArray[String],
@@ -1427,7 +1406,6 @@ pub fn collab_line_start_offsets(
 }
 
 ///|
-#export_name("collabSortCommandsByStart")
 pub fn collab_sort_commands_by_start(
   commands : FixedArray[MbtWrittenCommand],
 ) -> FixedArray[MbtWrittenCommand] {
@@ -1449,7 +1427,6 @@ pub fn collab_sort_commands_by_start(
 }
 
 ///|
-#export_name("collabPendingBlockCommands")
 pub fn collab_pending_block_commands(
   landed : FixedArray[MbtWrittenCommand],
   current : FixedArray[MbtWrittenCommand],
@@ -1483,7 +1460,6 @@ pub fn collab_pending_block_commands(
 }
 
 ///| O(n) command diff & non-shortcut prose projection.
-#export_name("collabDiffBlockCommandsCore")
 pub fn collab_diff_block_commands_core(
   landed_markdown : String,
   current_markdown : String,
@@ -1604,7 +1580,6 @@ pub fn collab_diff_block_commands_core(
 }
 
 ///|
-#export_name("collabResolveBlockFlushDecision")
 pub fn collab_resolve_block_flush_decision(
   reason : String,
   current_markdown : String,
@@ -1655,7 +1630,6 @@ pub fn collab_resolve_block_flush_decision(
 }
 
 ///|
-#export_name("collabCommandsSignatureEqual")
 pub fn collab_commands_signature_equal(
   prev_keys : FixedArray[String],
   next_keys : FixedArray[String],

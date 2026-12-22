@@ -40,13 +40,11 @@ pub(all) struct MbtNonApiErrorDecision {
 }
 
 ///|
-#export_name("isAbortErrorName")
 pub fn is_abort_error_name(name : String) -> Bool {
   name == "AbortError" || name == "CancelledError"
 }
 
 ///|
-#export_name("isSessionEndedMessage")
 pub fn is_session_ended_message(message : String) -> Bool {
   index_of_str_from(message, session_ended_reason, 0) >= 0
 }
@@ -147,7 +145,6 @@ fn is_readable_api_message(message : String, code : String) -> Bool {
 }
 
 ///|
-#export_name("classifyApiError")
 pub fn classify_api_error(
   status : Int,
   code : String,
@@ -211,7 +208,6 @@ pub fn classify_api_error(
 }
 
 ///|
-#export_name("formatUserFacingProblem")
 pub fn format_user_facing_problem(
   problem_message : String,
   specific : String,
@@ -285,7 +281,6 @@ fn is_ios_purchase_binding_refusal(message : String) -> Bool {
 }
 
 ///|
-#export_name("classifyNonApiError")
 pub fn classify_non_api_error(
   action : String,
   specific : String,

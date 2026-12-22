@@ -616,7 +616,6 @@ fn mdm_walk_compact(
 }
 
 ///|
-#export_name("mdmCompactRichDiffDocJson")
 pub fn mdm_compact_rich_diff_doc_json(
   doc_json : String,
   min_line_chars : Int,
@@ -778,7 +777,6 @@ fn mdm_wrap_preview_paragraph(nodes : Array[Map[String, Json]]) -> String {
 }
 
 ///|
-#export_name("mdmClipRichDiffPreviewDocJson")
 pub fn mdm_clip_rich_diff_preview_doc_json(
   doc_json : String,
   lead_chars : Int,
@@ -822,7 +820,6 @@ pub fn mdm_clip_rich_diff_preview_doc_json(
 }
 
 ///|
-#export_name("mdmShouldFoldRemovedRichDiff")
 pub fn mdm_should_fold_removed_rich_diff(
   kind : String,
   plain_text : String,
@@ -834,7 +831,6 @@ pub fn mdm_should_fold_removed_rich_diff(
 }
 
 ///|
-#export_name("mdmFormatFoldedTextPreview")
 pub fn mdm_format_folded_text_preview(
   text : String,
   max_chars : Int,
@@ -864,7 +860,6 @@ pub fn mdm_format_folded_text_preview(
 }
 
 ///|
-#export_name("mdmShouldAwaitRevisionSummary")
 pub fn mdm_should_await_revision_summary(
   activity : String,
   has_doc : Bool,

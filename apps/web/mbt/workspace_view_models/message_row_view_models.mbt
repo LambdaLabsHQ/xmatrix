@@ -33,7 +33,6 @@ pub(all) struct WvmFastRestingProseInput {
 }
 
 ///|
-#export_name("wvmCanRenderFastRestingProseRow")
 pub fn wvm_can_render_fast_resting_prose_row(
   input : WvmFastRestingProseInput,
 ) -> Bool {
@@ -82,7 +81,6 @@ pub(all) struct WvmFastGitHubSlipInput {
 }
 
 ///|
-#export_name("wvmCanRenderFastGitHubSlipRow")
 pub fn wvm_can_render_fast_github_slip_row(
   input : WvmFastGitHubSlipInput,
 ) -> Bool {
@@ -108,7 +106,6 @@ pub fn wvm_can_render_fast_github_slip_row(
 }
 
 ///|
-#export_name("wvmFastRowClassVariant")
 pub fn wvm_fast_row_class_variant(
   compact_layout : Bool,
   is_write_target : Bool,
@@ -166,7 +163,6 @@ pub(all) struct WvmCardBodyRoutePlan {
 }
 
 ///|
-#export_name("wvmResolveCardBodyRoute")
 pub fn wvm_resolve_card_body_route(
   input : WvmCardBodyRouteInput,
 ) -> WvmCardBodyRoutePlan {
@@ -293,7 +289,6 @@ pub(all) struct WvmRowCapabilities {
 }
 
 ///|
-#export_name("wvmPlanRowCapabilities")
 pub fn wvm_plan_row_capabilities(
   input : WvmRowCapabilitiesInput,
 ) -> WvmRowCapabilities {
@@ -420,7 +415,6 @@ pub(all) struct WvmLiveEditCommitPlan {
 }
 
 ///|
-#export_name("wvmPlanLiveEditCommit")
 pub fn wvm_plan_live_edit_commit(
   input : WvmLiveEditCommitInput,
 ) -> WvmLiveEditCommitPlan {
@@ -498,7 +492,6 @@ pub(all) struct WvmLocalSaveFailureModel {
 }
 
 ///|
-#export_name("wvmBuildLocalSaveFailureModel")
 pub fn wvm_build_local_save_failure_model(
   local_failure : String?,
   has_conflicting_body : Bool,
@@ -554,7 +547,6 @@ pub(all) struct WvmRowContextMenuPoint {
 }
 
 ///|
-#export_name("wvmResolveRowContextMenuPoint")
 pub fn wvm_resolve_row_context_menu_point(
   client_x : Double,
   client_y : Double,
@@ -569,7 +561,6 @@ pub fn wvm_resolve_row_context_menu_point(
 }
 
 ///|
-#export_name("wvmResolveFastContextMenuReturnFocus")
 pub fn wvm_resolve_fast_context_menu_return_focus(
   on_gutter : Bool,
   on_resting_block : Bool,
@@ -587,7 +578,6 @@ pub fn wvm_resolve_fast_context_menu_return_focus(
 }
 
 ///|
-#export_name("wvmFastContextMenuExcludedSelector")
 pub fn wvm_fast_context_menu_excluded_selector(has_card_body : Bool) -> String {
   if has_card_body {
     "a, button, input, textarea, select"
@@ -608,7 +598,6 @@ pub(all) struct WvmAttachmentTileModel {
 }
 
 ///|
-#export_name("wvmBuildAttachmentTileModel")
 pub fn wvm_build_attachment_tile_model(
   kind : String,
   name : String,
@@ -640,7 +629,6 @@ pub fn wvm_build_attachment_tile_model(
 }
 
 ///|
-#export_name("wvmResolveAuthorClickAction")
 pub fn wvm_resolve_author_click_action(
   writing : Bool,
   sender_kind : String,
@@ -659,7 +647,6 @@ pub fn wvm_resolve_author_click_action(
 }
 
 ///|
-#export_name("wvmStripUserPrefix")
 pub fn wvm_strip_user_prefix(identity_id : String) -> String {
   if wvm_starts_with(identity_id, "user:") {
     identity_id.unsafe_substring(start=5, end=identity_id.length())
@@ -669,7 +656,6 @@ pub fn wvm_strip_user_prefix(identity_id : String) -> String {
 }
 
 ///|
-#export_name("wvmShouldShowRowProvenanceBadge")
 pub fn wvm_should_show_row_provenance_badge(
   base_show : Bool,
   has_onboarding : Bool,
@@ -699,7 +685,6 @@ pub(all) struct WvmRemoveDeclarationPlan {
 }
 
 ///|
-#export_name("wvmPlanRemoveDeclaration")
 pub fn wvm_plan_remove_declaration(
   current_body : String,
   after_removal : String,
@@ -723,13 +708,11 @@ pub fn wvm_plan_remove_declaration(
 }
 
 ///|
-#export_name("wvmIsPositiveAttachmentIndex")
 pub fn wvm_is_positive_attachment_index(ref_id : String) -> Bool {
   wvm_is_positive_int_str(ref_id)
 }
 
 ///|
-#export_name("wvmSelectRichMessageBody")
 pub fn wvm_select_rich_message_body(
   has_card_body : Bool,
   reduction_content : String?,
@@ -756,7 +739,6 @@ pub(all) struct WvmRebornButtonModel {
 }
 
 ///|
-#export_name("wvmBuildRebornButtonModel")
 pub fn wvm_build_reborn_button_model(
   author : String,
   armed : Bool,
@@ -769,13 +751,11 @@ pub fn wvm_build_reborn_button_model(
 }
 
 ///|
-#export_name("wvmIsFastRestingEditKey")
 pub fn wvm_is_fast_resting_edit_key(key : String) -> Bool {
   key == "Enter" || key == "Backspace" || key == "Delete"
 }
 
 ///|
-#export_name("wvmFullRowHighlightVariant")
 pub fn wvm_full_row_highlight_variant(
   is_jump_highlighted : Bool,
   has_card_body : Bool,
@@ -794,7 +774,6 @@ pub fn wvm_full_row_highlight_variant(
 }
 
 ///|
-#export_name("wvmCanOpenFullRowContextMenu")
 pub fn wvm_can_open_full_row_context_menu(
   has_hover : Bool,
   recalled : Bool,
@@ -814,7 +793,6 @@ pub fn wvm_can_open_full_row_context_menu(
 }
 
 ///|
-#export_name("wvmCanStartProseInteraction")
 pub fn wvm_can_start_prose_interaction(
   can_co_edit : Bool,
   editing : Bool,
@@ -826,7 +804,6 @@ pub fn wvm_can_start_prose_interaction(
 }
 
 ///|
-#export_name("wvmShouldCheckEventCard")
 pub fn wvm_should_check_event_card(
   sender_kind : String,
   is_system_fact : Bool,
@@ -844,7 +821,6 @@ pub fn wvm_should_check_event_card(
 }
 
 ///|
-#export_name("wvmCanSwipeCommentRow")
 pub fn wvm_can_swipe_comment_row(
   has_quick_comment : Bool,
   editing : Bool,
@@ -865,7 +841,6 @@ pub fn wvm_can_swipe_comment_row(
 }
 
 ///|
-#export_name("wvmShouldShowBrowserPageFooter")
 pub fn wvm_should_show_browser_page_footer(
   recalled : Bool,
   has_browser_page : Bool,
@@ -876,7 +851,6 @@ pub fn wvm_should_show_browser_page_footer(
 }
 
 ///|
-#export_name("wvmIsCoEditTraceEnabled")
 pub fn wvm_is_co_edit_trace_enabled(
   recalled : Bool,
   editing : Bool,
@@ -895,7 +869,6 @@ pub fn wvm_is_co_edit_trace_enabled(
 }
 
 ///|
-#export_name("wvmShouldShowFullAuthorGutter")
 pub fn wvm_should_show_full_author_gutter(
   compact_layout : Bool,
   folds_discussion_head : Bool,

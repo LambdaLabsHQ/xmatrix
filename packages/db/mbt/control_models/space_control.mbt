@@ -109,7 +109,6 @@ pub(all) struct MembershipRoutePayload {
 }
 
 ///|
-#export_name("validateSpacePageLimit")
 pub fn validate_space_page_limit(
   has_value : Bool,
   value : Double,
@@ -136,7 +135,6 @@ pub fn validate_space_page_limit(
 }
 
 ///|
-#export_name("validateSpaceExpectedVersion")
 pub fn validate_space_expected_version(
   has_value : Bool,
   value : Double,
@@ -149,7 +147,6 @@ pub fn validate_space_expected_version(
 }
 
 ///|
-#export_name("computeChannelNameStorageKey")
 pub fn compute_channel_name_storage_key(
   portable_name : String,
   channel_id : String,
@@ -169,7 +166,6 @@ pub fn compute_channel_name_storage_key(
 }
 
 ///|
-#export_name("validateSpaceInviteLimits")
 pub fn validate_space_invite_limits(
   has_expires : Bool,
   expires_in_hours : Double,
@@ -187,7 +183,6 @@ pub fn validate_space_invite_limits(
 }
 
 ///|
-#export_name("validateMetadataHistoryBounds")
 pub fn validate_metadata_history_bounds(
   has_before : Bool,
   before_rev : Double,
@@ -205,7 +200,6 @@ pub fn validate_metadata_history_bounds(
 }
 
 ///|
-#export_name("normalizeSpaceFlowLimit")
 pub fn normalize_space_flow_limit(
   has_limit : Bool,
   limit : Double,
@@ -221,7 +215,6 @@ pub fn normalize_space_flow_limit(
 }
 
 ///|
-#export_name("decideSpaceMutationPolicy")
 pub fn decide_space_mutation_policy(
   kind : String,
   has_expected_version : Bool,
@@ -297,7 +290,6 @@ pub fn decide_space_mutation_policy(
 }
 
 ///|
-#export_name("collectSortedUniqueIds")
 pub fn collect_sorted_unique_ids(
   owner_id : String,
   member_ids : FixedArray[String],
@@ -317,7 +309,6 @@ pub fn collect_sorted_unique_ids(
 }
 
 ///|
-#export_name("decideSpaceRestorePolicy")
 pub fn decide_space_restore_policy(
   has_deletion : Bool,
   deletion_owner_id : String?,
@@ -377,7 +368,6 @@ pub fn decide_space_restore_policy(
 }
 
 ///|
-#export_name("mergeSpaceDeletionsJson")
 pub fn merge_space_deletions_json(per_shard_json : String) -> String {
   let shards = match parse_json_arr(per_shard_json) {
     Some(a) => a
@@ -417,7 +407,6 @@ pub fn merge_space_deletions_json(per_shard_json : String) -> String {
 }
 
 ///|
-#export_name("decideMemberCreationPolicy")
 pub fn decide_member_creation_policy(
   agent_input : String?,
   auto_input : String?,
@@ -471,7 +460,6 @@ pub fn decide_member_creation_policy(
 }
 
 ///|
-#export_name("decideSpaceMemberMutation")
 pub fn decide_space_member_mutation(
   kind : String,
   actor_user_id : String,
@@ -547,7 +535,6 @@ pub fn decide_space_member_mutation(
 }
 
 ///|
-#export_name("decideChannelAccessMutation")
 pub fn decide_channel_access_mutation(
   kind : String,
   actor_user_id : String,
@@ -640,7 +627,6 @@ pub fn decide_channel_access_mutation(
 }
 
 ///|
-#export_name("decideAcceptSpaceInvite")
 pub fn decide_accept_space_invite(
   invite_status : String,
   has_expires_at : Bool,
@@ -706,7 +692,6 @@ pub fn decide_accept_space_invite(
 }
 
 ///|
-#export_name("decideJoinOpenSpace")
 pub fn decide_join_open_space(
   has_space : Bool,
   deletion_pending : Bool,
@@ -746,7 +731,6 @@ pub fn decide_join_open_space(
 }
 
 ///|
-#export_name("decideChannelConfigurePreflight")
 pub fn decide_channel_configure_preflight(
   has_root : Bool,
   root_mode : String?,
@@ -807,7 +791,6 @@ pub fn decide_channel_configure_preflight(
 }
 
 ///|
-#export_name("applyChannelMetadataPatchJson")
 pub fn apply_channel_metadata_patch_json(
   root_name : String,
   root_metadata_json : String,
@@ -929,7 +912,6 @@ pub fn apply_channel_metadata_patch_json(
 }
 
 ///|
-#export_name("verifyMoveTreeSnapshot")
 pub fn verify_move_tree_snapshot(
   actual_ids : FixedArray[String],
   actual_versions : FixedArray[Double],
@@ -958,7 +940,6 @@ pub fn verify_move_tree_snapshot(
 }
 
 ///|
-#export_name("decideTransferProposalReplay")
 pub fn decide_transfer_proposal_replay(
   has_existing : Bool,
   existing_channel_id : String?,
@@ -1003,7 +984,6 @@ pub fn decide_transfer_proposal_replay(
 }
 
 ///|
-#export_name("decideMembershipRoutePayload")
 pub fn decide_membership_route_payload(
   has_source : Bool,
   commit_sequence : Double,
@@ -1039,7 +1019,6 @@ pub fn decide_membership_route_payload(
 }
 
 ///|
-#export_name("buildArchiveStopTargetsJson")
 pub fn build_archive_stop_targets_json(live_rows_json : String) -> String {
   let rows = match parse_json_arr(live_rows_json) {
     Some(a) => a
@@ -1078,7 +1057,6 @@ pub fn build_archive_stop_targets_json(live_rows_json : String) -> String {
 }
 
 ///|
-#export_name("serializeSpaceJson")
 pub fn serialize_space_json(
   row_json : String,
   members_json : String,
@@ -1169,7 +1147,6 @@ pub fn serialize_space_json(
 }
 
 ///|
-#export_name("partitionChannelPublicRoutesJson")
 pub fn partition_channel_public_routes_json(rows_json : String) -> String {
   let rows = match parse_json_arr(rows_json) {
     Some(a) => a
@@ -1255,7 +1232,6 @@ pub fn partition_channel_public_routes_json(rows_json : String) -> String {
 }
 
 ///|
-#export_name("extractDeletedChannelVersionsJson")
 pub fn extract_deleted_channel_versions_json(
   deleted_ids : FixedArray[String],
   projection_mutations_json : String,
@@ -1298,7 +1274,6 @@ pub(all) struct SerializeChannelResult {
 }
 
 ///|
-#export_name("serializeChannelJson")
 pub fn serialize_channel_json(
   identity_json : String,
   metadata_json : String?,
@@ -1383,7 +1358,6 @@ pub(all) struct CreateChannelChecksDecision {
 }
 
 ///|
-#export_name("decideCreateChannelChecks")
 pub fn decide_create_channel_checks(
   has_check : Bool,
   has_space : Bool,
@@ -1423,7 +1397,6 @@ pub fn decide_create_channel_checks(
 }
 
 ///|
-#export_name("decideCrossSpaceTransferGate")
 pub fn decide_cross_space_transfer_gate(
   has_proposal : Bool,
   proposal_status : String?,
@@ -1456,7 +1429,6 @@ pub fn decide_cross_space_transfer_gate(
 }
 
 ///|
-#export_name("projectJoinRequestsPageJson")
 pub fn project_join_requests_page_json(
   rows_json : String,
   space_id : String,
@@ -1506,7 +1478,6 @@ pub fn project_join_requests_page_json(
 }
 
 ///|
-#export_name("projectSpaceFlowsJson")
 pub fn project_space_flows_json(
   rows_json : String,
   include_null_summary : Bool,

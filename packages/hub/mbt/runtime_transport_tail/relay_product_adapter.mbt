@@ -2,7 +2,6 @@
 /// Effect-as-Data pure routing, transition & fanout planners for `relay-runtime-product-adapter.ts`.
 
 ///|
-#export_name("isRelayRuntimeProductConnectPathMbt")
 pub fn is_relay_runtime_product_connect_path(path : String) -> Bool {
   path == "/internal/product-connect/human" ||
   path == "/internal/product-connect/agent-instance" ||
@@ -10,7 +9,6 @@ pub fn is_relay_runtime_product_connect_path(path : String) -> Bool {
 }
 
 ///|
-#export_name("isProductHibernationAttachmentDomainMbt")
 pub fn is_product_hibernation_attachment_domain(domain : String) -> Bool {
   domain == "human" || domain == "agent_instance" || domain == "machine_daemon"
 }
@@ -23,7 +21,6 @@ pub(all) struct ProductFetchRoutePlan {
 }
 
 ///|
-#export_name("planProductFetchRouteMbt")
 pub fn plan_product_fetch_route(
   http_method : String,
   path : String,
@@ -50,7 +47,6 @@ pub fn plan_product_fetch_route(
 }
 
 ///|
-#export_name("formatAgentActorNameMbt")
 pub fn format_agent_actor_name(
   agent_name : String,
   channel_instance_id : String,
@@ -68,7 +64,6 @@ pub fn format_agent_actor_name(
 }
 
 ///|
-#export_name("planAgentPresenceLiveOutputActionMbt")
 pub fn plan_agent_presence_live_output_action(
   reason : String,
   status : String,
@@ -101,7 +96,6 @@ pub fn plan_agent_presence_live_output_action(
 }
 
 ///|
-#export_name("buildClientNetworkSampleEventJson")
 pub fn build_client_network_sample_event_json(
   owner_user_id : String,
   agent_id : String,
@@ -143,7 +137,6 @@ pub fn build_client_network_sample_event_json(
 }
 
 ///|
-#export_name("planHumanCommitDraftClearJson")
 pub fn plan_human_commit_draft_clear_json(input_json : String) -> String {
   let obj = parse_json_obj(input_json).unwrap_or(Map([]))
   let channel_id = trim_str(obj_str_or(obj, "channelId", ""))
@@ -207,7 +200,6 @@ pub fn plan_human_commit_draft_clear_json(input_json : String) -> String {
 }
 
 ///|
-#export_name("planWatchGrantFlagsMbt")
 pub fn plan_watch_grant_flags(
   has_cells : Bool,
   all_owners_local : Bool,
@@ -221,7 +213,6 @@ pub fn plan_watch_grant_flags(
 }
 
 ///|
-#export_name("extractOfflineInstanceRecordIdsMbt")
 pub fn extract_offline_instance_record_ids(records_json : String) -> FixedArray[String] {
   let arr = parse_json_arr(records_json).unwrap_or([])
   let out : Array[String] = []
@@ -244,7 +235,6 @@ pub fn extract_offline_instance_record_ids(records_json : String) -> FixedArray[
 }
 
 ///|
-#export_name("planChannelAgentPresenceDeliveryJson")
 pub fn plan_channel_agent_presence_delivery_json(
   has_card : Bool,
   has_channel : Bool,
@@ -290,7 +280,6 @@ pub fn plan_channel_agent_presence_delivery_json(
 }
 
 ///|
-#export_name("planRecordAgentAttentionJson")
 pub fn plan_record_agent_attention_json(
   delivery_json : String,
   live_agent_name : String,

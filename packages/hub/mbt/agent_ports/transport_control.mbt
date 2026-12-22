@@ -126,7 +126,6 @@ pub(all) struct MbtRehydrateDecision {
 }
 
 ///|
-#export_name("traceRegistryCreate")
 pub fn trace_registry_create() -> TraceRegistry {
   {
     terminal_set: Map([]),
@@ -138,7 +137,6 @@ pub fn trace_registry_create() -> TraceRegistry {
 }
 
 ///|
-#export_name("traceRegistryRememberTerminal")
 pub fn trace_registry_remember_terminal(
   reg : TraceRegistry,
   instance_id : String,
@@ -155,7 +153,6 @@ pub fn trace_registry_remember_terminal(
 }
 
 ///|
-#export_name("traceRegistryForgetTerminal")
 pub fn trace_registry_forget_terminal(
   reg : TraceRegistry,
   instance_id : String,
@@ -177,7 +174,6 @@ pub fn trace_registry_forget_terminal(
 }
 
 ///|
-#export_name("traceRegistryIsTerminal")
 pub fn trace_registry_is_terminal(
   reg : TraceRegistry,
   instance_id : String,
@@ -208,7 +204,6 @@ fn build_trace_coalesce_key(
 }
 
 ///|
-#export_name("traceRegistryPlanRequest")
 pub fn trace_registry_plan_request(
   reg : TraceRegistry,
   input : MbtTraceRequestPlanInput,
@@ -273,7 +268,6 @@ pub fn trace_registry_plan_request(
 }
 
 ///|
-#export_name("traceRegistryRegisterPending")
 pub fn trace_registry_register_pending(
   reg : TraceRegistry,
   request_id : String,
@@ -297,7 +291,6 @@ pub fn trace_registry_register_pending(
 }
 
 ///|
-#export_name("traceRegistryFinishPending")
 pub fn trace_registry_finish_pending(
   reg : TraceRegistry,
   request_id : String,
@@ -326,7 +319,6 @@ pub fn trace_registry_finish_pending(
 }
 
 ///|
-#export_name("traceRegistryValidateCompletion")
 pub fn trace_registry_validate_completion(
   reg : TraceRegistry,
   request_id : String,
@@ -346,7 +338,6 @@ pub fn trace_registry_validate_completion(
 }
 
 ///|
-#export_name("traceRegistryFindOldestWait")
 pub fn trace_registry_find_oldest_wait(
   reg : TraceRegistry,
   instance_id : String,
@@ -365,7 +356,6 @@ pub fn trace_registry_find_oldest_wait(
 }
 
 ///|
-#export_name("traceRegistryFindRequestsForSocket")
 pub fn trace_registry_find_requests_for_socket(
   reg : TraceRegistry,
   socket_id : Int,
@@ -382,7 +372,6 @@ pub fn trace_registry_find_requests_for_socket(
 }
 
 ///|
-#export_name("matchControlSwitchTarget")
 pub fn match_control_switch_target(
   channel_id : String,
   target : String,
@@ -409,7 +398,6 @@ pub fn match_control_switch_target(
 }
 
 ///|
-#export_name("resolveControlSwitchOption")
 pub fn resolve_control_switch_option(
   kind : String,
   target : String,
@@ -476,7 +464,6 @@ pub fn resolve_control_switch_option(
 }
 
 ///|
-#export_name("evaluateControlSwitchResultJson")
 pub fn evaluate_control_switch_result_json(
   input : MbtControlSwitchResultInput,
 ) -> String {
@@ -528,7 +515,6 @@ pub fn evaluate_control_switch_result_json(
 }
 
 ///|
-#export_name("planTurnInterruptTargets")
 pub fn plan_turn_interrupt_targets(
   channel_id : String,
   requested_instance_ids : FixedArray[String],
@@ -584,7 +570,6 @@ pub fn plan_turn_interrupt_targets(
 }
 
 ///|
-#export_name("formatTurnInterruptTimeoutMessage")
 pub fn format_turn_interrupt_timeout_message(mention_target : String) -> String {
   "@" +
   mention_target +
@@ -592,7 +577,6 @@ pub fn format_turn_interrupt_timeout_message(mention_target : String) -> String 
 }
 
 ///|
-#export_name("evaluateTurnInterruptResult")
 pub fn evaluate_turn_interrupt_result(
   has_outcome : Bool,
   outcome : String,
@@ -610,7 +594,6 @@ pub fn evaluate_turn_interrupt_result(
 }
 
 ///|
-#export_name("findUniqueTurnRetryTarget")
 pub fn find_unique_turn_retry_target(
   action : String,
   has_input : Bool,
@@ -640,7 +623,6 @@ pub fn find_unique_turn_retry_target(
 }
 
 ///|
-#export_name("findUniqueSwitchContinuationTarget")
 pub fn find_unique_switch_continuation_target(
   channel_id : String,
   instance_id : String,
@@ -661,7 +643,6 @@ pub fn find_unique_switch_continuation_target(
 }
 
 ///|
-#export_name("findInboxWakeTargets")
 pub fn find_inbox_wake_targets(
   channel_id : String,
   instance_id : String,
@@ -682,7 +663,6 @@ pub fn find_inbox_wake_targets(
 }
 
 ///|
-#export_name("findWantLiveOutputTargets")
 pub fn find_want_live_output_targets(
   channel_id : String,
   for_ms : Double,
@@ -702,7 +682,6 @@ pub fn find_want_live_output_targets(
 }
 
 ///|
-#export_name("buildTraceRequestWireJson")
 pub fn build_trace_request_wire_json(
   request_id : String,
   instance_id : String,
@@ -757,7 +736,6 @@ pub fn build_trace_request_wire_json(
 }
 
 ///|
-#export_name("planRehydrateAction")
 pub fn plan_rehydrate_action(
   compatible : Bool,
   refused_by_cell : Bool,

@@ -16,7 +16,6 @@ fn has_meaningful_product_field(obj : Map[String, Json], field : String) -> Bool
 }
 
 ///|
-#export_name("resolveCollaboratorRequestId")
 pub fn resolve_collaborator_request_id(
   body_json : String,
   uuid_fallback : String,
@@ -35,7 +34,6 @@ pub fn resolve_collaborator_request_id(
 }
 
 ///|
-#export_name("planCollaboratorReconcile")
 pub fn plan_collaborator_reconcile(
   body_json : String,
   is_agent_run : Bool,
@@ -131,7 +129,6 @@ pub fn plan_collaborator_reconcile(
 }
 
 ///|
-#export_name("validateLocalePreferencePatch")
 pub fn validate_locale_preference_patch(body_json : String) -> RoutePlan {
   let body = match parse_json_obj(body_json) {
     Some(o) => o
@@ -174,7 +171,6 @@ pub fn validate_locale_preference_patch(body_json : String) -> RoutePlan {
 }
 
 ///|
-#export_name("validateChannelViewPreferencePatch")
 pub fn validate_channel_view_preference_patch(body_json : String) -> RoutePlan {
   let body = match parse_json_obj(body_json) {
     Some(o) => o
@@ -238,7 +234,6 @@ pub fn validate_channel_view_preference_patch(body_json : String) -> RoutePlan {
 }
 
 ///|
-#export_name("parseChannelsListQuery")
 pub fn parse_channels_list_query(
   family_of_raw : String,
   find_raw : String,
@@ -262,7 +257,6 @@ pub fn parse_channels_list_query(
 }
 
 ///|
-#export_name("planChannelCreatePreSpace")
 pub fn plan_channel_create_pre_space(body_text : String) -> RoutePlan {
   if trim_str(body_text).length() == 0 {
     return plan_err(400, "Channel create body is required")
@@ -294,7 +288,6 @@ pub fn plan_channel_create_pre_space(body_text : String) -> RoutePlan {
 }
 
 ///|
-#export_name("planChannelCreatePostSpace")
 pub fn plan_channel_create_post_space(
   body_json : String,
   effective_space_id : String,
@@ -387,7 +380,6 @@ pub fn plan_channel_create_post_space(
 }
 
 ///|
-#export_name("validateChannelOpenRequest")
 pub fn validate_channel_open_request(body_json : String) -> RoutePlan {
   let body = parse_json_obj(body_json).unwrap_or(Map([]))
   let channel_id = j_get_trimmed(body, "channelId")
@@ -457,7 +449,6 @@ pub fn validate_channel_open_request(body_json : String) -> RoutePlan {
 }
 
 ///|
-#export_name("validateChannelTailsRequest")
 pub fn validate_channel_tails_request(body_json : String) -> RoutePlan {
   let body = parse_json_obj(body_json).unwrap_or(Map([]))
   let space_id = j_get_trimmed(body, "spaceId")
@@ -511,7 +502,6 @@ pub fn validate_channel_tails_request(body_json : String) -> RoutePlan {
 }
 
 ///|
-#export_name("planChannelPatch")
 pub fn plan_channel_patch(body_text : String) -> RoutePlan {
   let patch = match parse_json_obj(body_text) {
     Some(o) => o
@@ -573,7 +563,6 @@ pub fn plan_channel_patch(body_text : String) -> RoutePlan {
 }
 
 ///|
-#export_name("planChannelHistoryQuery")
 pub fn plan_channel_history_query(query_json : String) -> RoutePlan {
   let q = parse_json_obj(query_json).unwrap_or(Map([]))
   if j_get_str(q, "before").unwrap_or("").length() > 0 {
@@ -614,7 +603,6 @@ pub fn plan_channel_history_query(query_json : String) -> RoutePlan {
 }
 
 ///|
-#export_name("pickHistoryAttentionBlock")
 pub fn pick_history_attention_block(
   before_id : String,
   after_id : String,
@@ -632,7 +620,6 @@ pub fn pick_history_attention_block(
 }
 
 ///|
-#export_name("planAnnotationCreate")
 pub fn plan_annotation_create(body_text : String, uuid_fallback : String) -> RoutePlan {
   let ann = match parse_json_obj(body_text) {
     Some(o) => o
@@ -670,7 +657,6 @@ pub fn plan_annotation_create(body_text : String, uuid_fallback : String) -> Rou
 }
 
 ///|
-#export_name("validateChannelReadAckBody")
 pub fn validate_channel_read_ack_body(body_json : String) -> RoutePlan {
   let body = parse_json_obj(body_json).unwrap_or(Map([]))
   let out : Map[String, Json] = Map([])
@@ -730,7 +716,6 @@ pub fn validate_channel_read_ack_body(body_json : String) -> RoutePlan {
 }
 
 ///|
-#export_name("planChannelReadPostAck")
 pub fn plan_channel_read_post_ack(
   payload_json : String,
   channel_id : String,

@@ -120,13 +120,11 @@ fn parse_moved_children_json(v : Json) -> FixedArray[RawBlockPlacementChildDiff]
 }
 
 ///|
-#export_name("maxBlockCrossContainerPlacements")
 pub fn max_block_cross_container_placements() -> Int32 {
   32
 }
 
 ///|
-#export_name("parseUnifiedBlockDiffFrameJson")
 pub fn parse_unified_block_diff_frame_json(raw : String) -> RawUnifiedBlockDiffFrame? {
   let root = match parse_sentinel_root(raw) {
     Some(v) => v

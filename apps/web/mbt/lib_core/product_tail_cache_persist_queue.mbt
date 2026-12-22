@@ -38,7 +38,6 @@ pub(all) struct MbtPersistCancelResult {
 }
 
 ///|
-#export_name("createPersistQueueState")
 pub fn create_persist_queue_state(debounce_ms : Double) -> MbtPersistQueueState {
   {
     debounceMs: debounce_ms,
@@ -121,13 +120,11 @@ fn drain_background_dirty(state : MbtPersistQueueState) -> FixedArray[String] {
 ///|
 /// Fail-closed until `readAll()` establishes the authoritative on-disk key set:
 /// `has_known_key_state`: `-1` = undefined, `0` = false, `1` = true.
-#export_name("persistQueueShouldDeleteMissing")
 pub fn persist_queue_should_delete_missing(has_known_key_state : Int) -> Bool {
   has_known_key_state != 0
 }
 
 ///|
-#export_name("persistQueueSchedule")
 pub fn persist_queue_schedule(
   state : MbtPersistQueueState,
   channel_id : String,
@@ -169,7 +166,6 @@ pub fn persist_queue_schedule(
 }
 
 ///|
-#export_name("persistQueueOnImmediateTimerFired")
 pub fn persist_queue_on_immediate_timer_fired(
   state : MbtPersistQueueState,
   channel_id : String,
@@ -179,7 +175,6 @@ pub fn persist_queue_on_immediate_timer_fired(
 }
 
 ///|
-#export_name("persistQueueOnBatchTimerFired")
 pub fn persist_queue_on_batch_timer_fired(
   state : MbtPersistQueueState,
   has_store : Bool,
@@ -196,7 +191,6 @@ pub fn persist_queue_on_batch_timer_fired(
 }
 
 ///|
-#export_name("persistQueueRecordPersisted")
 pub fn persist_queue_record_persisted(
   state : MbtPersistQueueState,
   channel_id : String,
@@ -206,7 +200,6 @@ pub fn persist_queue_record_persisted(
 }
 
 ///|
-#export_name("persistQueueHoldTimers")
 pub fn persist_queue_hold_timers(
   state : MbtPersistQueueState,
 ) -> MbtPersistHoldResult {
@@ -224,7 +217,6 @@ pub fn persist_queue_hold_timers(
 }
 
 ///|
-#export_name("persistQueueFlushPending")
 pub fn persist_queue_flush_pending(
   state : MbtPersistQueueState,
   has_store : Bool,
@@ -249,7 +241,6 @@ pub fn persist_queue_flush_pending(
 }
 
 ///|
-#export_name("persistQueuePurgeAll")
 pub fn persist_queue_purge_all(
   state : MbtPersistQueueState,
 ) -> MbtPersistCancelResult {
@@ -263,7 +254,6 @@ pub fn persist_queue_purge_all(
 }
 
 ///|
-#export_name("persistQueuePurgeChannel")
 pub fn persist_queue_purge_channel(
   state : MbtPersistQueueState,
   channel_id : String,
@@ -275,7 +265,6 @@ pub fn persist_queue_purge_channel(
 }
 
 ///|
-#export_name("persistQueueCancelTimers")
 pub fn persist_queue_cancel_timers(
   state : MbtPersistQueueState,
 ) -> MbtPersistCancelResult {

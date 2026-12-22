@@ -16,14 +16,12 @@ pub const MAX_SEEN_CO_WRITERS : Int = 64
 
 ///|
 /// Canonical principal key `"{kind}:{id}"`.
-#export_name("pagePrincipalKey")
 pub fn page_principal_key(kind : String, id : String) -> String {
   kind + ":" + id
 }
 
 ///|
 /// Identifies one live co-writer Run across socket reconnects (returns `""` when not a trackable agent run).
-#export_name("pageCoWriterRunKey")
 pub fn page_co_writer_run_key(
   kind : String,
   id : String,
@@ -68,7 +66,6 @@ fn u32_to_lower_hex(v : UInt) -> String {
 ///|
 /// Fast synchronous fingerprint of canonical page markdown for reconnect change detection.
 /// Matches `page-session.ts` `markdownFingerprint` bit-for-bit.
-#export_name("pageMarkdownFingerprint")
 pub fn page_markdown_fingerprint(text : String) -> String {
   let mut h1 : UInt = 0x811c9dc5U
   let mut h2 : UInt = 0x01000193U
@@ -84,7 +81,6 @@ pub fn page_markdown_fingerprint(text : String) -> String {
 ///|
 /// Stable 31-bit awareness client id for an Agent (`(hash & 0x3fffffff) | 0x40000000`).
 /// Matches `page-session.ts` `agentClientId` bit-for-bit including surrogate pairs.
-#export_name("pageAgentClientId")
 pub fn page_agent_client_id(key : String) -> Int {
   let mut hash : UInt = 2166136261U
   let len = key.length()
@@ -131,7 +127,6 @@ fn sv_shares_client(
 /// Evaluate whether a decoded Yjs update matches the server's CRDT lineage.
 /// Input JSON: `{ serverSv: [[client, clock], ...], structCount, dsClients: [client, ...], structRefs: [client, ...] }`
 /// Output: `"empty"` | `"shared"` | `"foreign"`
-#export_name("classifyPageUpdateLineage")
 pub fn classify_page_update_lineage(input_json : String) -> String {
   let root = match parse_json_obj_opt(input_json) {
     Some(m) => m
@@ -177,7 +172,6 @@ pub fn classify_page_update_lineage(input_json : String) -> String {
 /// Effect-as-Data planner for `PageSession.receive` SYNC frame lineage & write gate.
 /// Input JSON: `{ lineage: "pending"|"verified"|"rejected", canEdit, isSyncStep1, isUpdateOrStep2, fragmentHasContent, clientSv, serverSv, updateStructCount, updateDsClients, updateStructRefs }`
 /// Output JSON: `{ action: "ignore"|"reject_foreign"|"apply", nextLineage: "pending"|"verified"|"rejected" }`
-#export_name("planPageSyncReceiveJson")
 pub fn plan_page_sync_receive_json(input_json : String) -> String {
   let root = match parse_json_obj_opt(input_json) {
     Some(m) => m
@@ -245,7 +239,6 @@ pub fn plan_page_sync_receive_json(input_json : String) -> String {
 /// Effect-as-Data planner for `PageSession.persistOnce` storage budgeting and chunking.
 /// Input JSON: `{ baseBodyBytes, rawUpdateBytes, limit, hasLoadBaseBodyChunks, hasLoadDocChunks, shardingActive, hasLoadBlockManifestChunks, manifestBytes, maxInlineManifestBytes }`
 /// Output JSON: `{ chunkBaseBody, chunkUpdate, clearUpdateForShards, chunkManifest }`
-#export_name("planPagePersistChunkingJson")
 pub fn plan_page_persist_chunking_json(input_json : String) -> String {
   let root = match parse_json_obj_opt(input_json) {
     Some(m) => m
@@ -295,7 +288,6 @@ pub fn plan_page_persist_chunking_json(input_json : String) -> String {
 /// Filter persisted `resting` agents and `seenCoWriters` on cold wake.
 /// Input JSON: `{ nowMs, agents: [{ clientId, state, at }], coWriters: [{ key, bodyHash, at }] }`
 /// Output JSON: `{ validAgents, validCoWriters, droppedInvalidAgent }`
-#export_name("filterPersistedPageAgentsJson")
 pub fn filter_persisted_page_agents_json(input_json : String) -> String {
   let root = match parse_json_obj_opt(input_json) {
     Some(m) => m
@@ -359,7 +351,6 @@ pub fn filter_persisted_page_agents_json(input_json : String) -> String {
 /// legacy markdown conversion, stored typing completion, legacy writing merge, or orphan reset.
 /// Input JSON: `{ hasLegacyMarkdown, hasTyping, hasWriting, editorsCount, liveEqualsBase }`
 /// Output: `"convert_legacy"` | `"finish_typing"` | `"merge_writing"` | `"reset_orphan"` | `"none"`
-#export_name("planPageRestoreMigration")
 pub fn plan_page_restore_migration(
   has_legacy_markdown : Bool,
   has_typing : Bool,
@@ -386,7 +377,6 @@ pub fn plan_page_restore_migration(
 /// Decide how to reconcile persisted PageSession baseline against authoritative PG head metadata.
 /// Input JSON: `{ hasPgMeta, principalId, pgRevision, baseRevision, pgAgentSuggestOnly, baseAgentSuggestOnly }`
 /// Output: `"adopt_fresh_head"` | `"update_suggest_only"` | `"noop"`
-#export_name("planPagePgHeadReconcile")
 pub fn plan_page_pg_head_reconcile(
   has_pg_meta : Bool,
   principal_id : String,
@@ -411,7 +401,6 @@ pub fn plan_page_pg_head_reconcile(
 /// Decide shard restoration mode when loading persisted PageSession state.
 /// Input JSON: `{ persistedShardModeBlocks, hasBlockManifest, hasPersistedUpdate, restoredFromShards, wantsBlockShards }`
 /// Output JSON: `{ docSource: "persisted_update"|"rebuild_shards"|"load_fresh_head", activateSharding, syncShardsFromLive, rollbackStaleShards, seedShardsFromFreshHead, needsPersist }`
-#export_name("planPageShardRestoreJson")
 pub fn plan_page_shard_restore_json(input_json : String) -> String {
   let root = match parse_json_obj_opt(input_json) {
     Some(m) => m

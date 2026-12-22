@@ -11,7 +11,6 @@ const DREAM_LAUNCH_GRACE_MS : Double = 15000.0
 const SPACE_DREAM_OPEN_SCOPE_STR : String = "open"
 
 ///|
-#export_name("selectFirstUndeletedChannelIdMbt")
 pub fn select_first_undeleted_channel_id(
   candidates : FixedArray[String],
   deleted : FixedArray[String],
@@ -114,7 +113,6 @@ fn format_id_labels(
 }
 
 ///|
-#export_name("buildSpaceDreamInputJson")
 pub fn build_space_dream_input_json(
   pages_json : String,
   entropy_json : String,
@@ -417,7 +415,6 @@ fn attach_flow_link(
 }
 
 ///|
-#export_name("planReadSpaceDreamJson")
 pub fn plan_read_space_dream_json(input_json : String) -> String {
   let input = match parse_json_obj(input_json) {
     Some(m) => m
@@ -513,7 +510,6 @@ pub(all) struct DreamScheduleInputs {
 }
 
 ///|
-#export_name("computeDreamScheduleInputsMbt")
 pub fn compute_dream_schedule_inputs(
   has_last_completed : Bool,
   last_completed_started_ms : Double,
@@ -556,7 +552,6 @@ pub fn compute_dream_schedule_inputs(
 }
 
 ///|
-#export_name("buildRunningDreamReadJson")
 pub fn build_running_dream_read_json(input_json : String) -> String {
   let input = match parse_json_obj(input_json) {
     Some(m) => m
@@ -588,7 +583,6 @@ pub(all) struct DreamAppendHeaderParsed {
 }
 
 ///|
-#export_name("parseDreamAppendHeaderJson")
 pub fn parse_dream_append_header_json(
   body_json : String,
   now_iso : String,
@@ -619,7 +613,6 @@ pub fn parse_dream_append_header_json(
 }
 
 ///|
-#export_name("buildDreamReuseEntryJson")
 pub fn build_dream_reuse_entry_json(
   instance_id : String,
   agent_name : String,
@@ -650,7 +643,6 @@ pub(all) struct DreamGuardError {
 }
 
 ///|
-#export_name("mapDreamProposalGuardErrorMbt")
 pub fn map_dream_proposal_guard_error(guard_verdict : String) -> DreamGuardError {
   if guard_verdict == "block_unauthorized" {
     {
@@ -686,7 +678,6 @@ pub fn map_dream_proposal_guard_error(guard_verdict : String) -> DreamGuardError
 }
 
 ///|
-#export_name("planApplyDreamProposalPrecheckJson")
 pub fn plan_apply_dream_proposal_precheck_json(input_json : String) -> String {
   let input = match parse_json_obj(input_json) {
     Some(m) => m
@@ -759,7 +750,6 @@ pub fn plan_apply_dream_proposal_precheck_json(input_json : String) -> String {
 }
 
 ///|
-#export_name("buildDreamProposalResolutionJson")
 pub fn build_dream_proposal_resolution_json(
   status : String,
   at : String,
@@ -781,13 +771,11 @@ pub fn build_dream_proposal_resolution_json(
 }
 
 ///|
-#export_name("normalizeDreamRulesPageIdMbt")
 pub fn normalize_dream_rules_page_id(raw : String) -> String {
   trim_str(raw)
 }
 
 ///|
-#export_name("buildDreamFlowLinkJson")
 pub fn build_dream_flow_link_json(
   channel_id : String,
   channel_exists : Bool,
@@ -819,7 +807,6 @@ pub fn build_dream_flow_link_json(
 }
 
 ///|
-#export_name("validateDreamRulesPageOpenMbt")
 pub fn validate_dream_rules_page_open(
   access_mode : String,
   effectively_restricted : Bool,
@@ -828,7 +815,6 @@ pub fn validate_dream_rules_page_open(
 }
 
 ///|
-#export_name("findDreamProposalJson")
 pub fn find_dream_proposal_json(
   dream_json : String,
   proposal_id : String,
@@ -860,7 +846,6 @@ pub fn find_dream_proposal_json(
 }
 
 ///|
-#export_name("planDreamApplyMutationJson")
 pub fn plan_dream_apply_mutation_json(
   kind : String,
   suggested_title : String,

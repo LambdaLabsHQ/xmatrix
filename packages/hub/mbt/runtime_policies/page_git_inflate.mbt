@@ -116,7 +116,6 @@ fn inflate_err(msg : String) -> MbtInflateResult {
 }
 
 ///|
-#export_name("inflateAt")
 pub fn inflate_at(input : Bytes, start : Int) -> MbtInflateResult {
   if start < 0 || start + 2 > input.length() {
     return inflate_err("not a zlib stream")

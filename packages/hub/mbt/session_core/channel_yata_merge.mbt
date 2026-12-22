@@ -1150,7 +1150,6 @@ fn merge_saved_with_recorded_xml_node(
 ///|
 /// Public FFI entry point for `mergeSavedWithRecordedXmlNode`.
 /// Input JSON: `{ saved, recorded, beforeStateVector, frameDeletedIds, explicitDeletedRanges }`
-#export_name("mergeSavedWithRecordedXmlNodeJson")
 pub fn merge_saved_with_recorded_xml_node_json(input_json : String) -> String {
   let root = match parse_json_obj_opt(input_json) {
     Some(m) => m

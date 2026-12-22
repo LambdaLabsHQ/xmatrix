@@ -614,7 +614,6 @@ fn compile_dag_node(
 }
 
 ///|
-#export_name("compileChannelLoadPlanDagJson")
 pub fn compile_channel_load_plan_dag_json(
   plan_name : String,
   spec_json : String,
@@ -737,7 +736,6 @@ fn round_nonneg_ms_to_us(j : Json?) -> Int {
 }
 
 ///|
-#export_name("normalizeHubOpenTimingsUsJson")
 pub fn normalize_hub_open_timings_us_json(timings_json : String) -> FixedArray[Int] {
   let m : Map[String, Json] = match unwrap_sentinel_root(timings_json) {
     Some(j) =>

@@ -31,7 +31,6 @@ pub(all) struct MbtHistoryRequestPlan {
 }
 
 ///|
-#export_name("planHistoryRequest")
 pub fn plan_history_request(
   has_after_sequence : Bool,
   has_after_position : Bool,
@@ -102,7 +101,6 @@ pub(all) struct MbtHistoryPageBudgetResult {
 /// Computes the contiguous `[startIndex, endIndex)` slice of `candidates` that
 /// fits within `page_byte_budget` (`4 * 1024 * 1024` bytes), preserving
 /// newest-first selection on backward reads and oldest-first on forward reads.
-#export_name("selectHistoryPageByBudget")
 pub fn select_history_page_by_budget(
   candidate_wire_bytes : FixedArray[Int],
   forward : Bool,
@@ -189,7 +187,6 @@ pub fn select_history_page_by_budget(
 /// Trims decoded batch channel tails newest-first under per-channel and
 /// batch-wide wire-byte budgets, returning for each channel:
 /// `{ channelId, keepStartIndex, keepCount, hasMore, omitChannel }`.
-#export_name("planBatchTailByteTrimsJson")
 pub fn plan_batch_tail_byte_trims_json(
   channels_json : String,
   per_channel_budget : Int,
@@ -255,7 +252,6 @@ pub(all) struct MbtBatchFoldPhase2Plan {
 }
 
 ///|
-#export_name("planBatchTailsFoldPhase2")
 pub fn plan_batch_tails_fold_phase2(
   underfilled_count : Int,
   phase1_estimated_bytes : Int,
@@ -292,7 +288,6 @@ pub(all) struct MbtSearchQueryPlan {
 }
 
 ///|
-#export_name("planMessageSearchQuery")
 pub fn plan_message_search_query(
   query : String,
   has_channel_id : Bool,
@@ -385,7 +380,6 @@ fn search_agent_name_matches_map(
 /// searchRankSequence, timelineSequence, sentAt, body, bodyLower,
 /// senderSnapshot, attachmentNames, attachmentNamesLower }`.
 /// Returns `"null"` if no match, or the serialized `MessageSearchHit` JSON.
-#export_name("matchSearchCandidateJson")
 pub fn match_search_candidate_json(
   candidate_json : String,
   needle_lower : String,
@@ -522,7 +516,6 @@ pub(all) struct MbtSearchStepDecision {
 }
 
 ///|
-#export_name("planSearchLoopStep")
 pub fn plan_search_loop_step(
   scanned : Int,
   budget : Int,

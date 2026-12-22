@@ -405,7 +405,6 @@ fn split_alert_check_items(raw : String) -> Array[String] {
 }
 
 ///|
-#export_name("carParseLegacyGitHubCiAlertBody")
 pub fn car_parse_legacy_github_ci_alert_body(
   body : String,
 ) -> MbtGitHubCiAlertFact? {
@@ -520,7 +519,6 @@ pub fn car_parse_legacy_github_ci_alert_body(
 
 ///|
 /// String-based run ID extractor so 64-bit GitHub Actions run IDs (> 2^31) never overflow 32-bit Int!
-#export_name("carWorkflowRunIdKeyFromUrl")
 pub fn car_workflow_run_id_key_from_url(url : String) -> String {
   let marker = "/actions/runs/"
   let idx = str_index_of(url, marker, 0)
@@ -609,7 +607,6 @@ fn parse_failure_alert_internal(
 }
 
 ///|
-#export_name("carActorKey")
 pub fn car_actor_key(
   sender_id : String,
   sender_kind : String,
@@ -627,7 +624,6 @@ pub fn car_actor_key(
 }
 
 ///|
-#export_name("carSameTurn")
 pub fn car_same_turn(
   previous : MbtTurnCompatItem,
   item : MbtTurnCompatItem,
@@ -649,7 +645,6 @@ pub fn car_same_turn(
 }
 
 ///|
-#export_name("carCollectConnectorReceipts")
 pub fn car_collect_connector_receipts(
   items : FixedArray[MbtReceiptPrepassItem],
 ) -> MbtConnectorReceiptPlan {
@@ -734,7 +729,6 @@ pub fn car_collect_connector_receipts(
 }
 
 ///|
-#export_name("carCollectAnchoredReplyTargets")
 pub fn car_collect_anchored_reply_targets(
   items : FixedArray[MbtAnchorScanItem],
   ignored_indices : FixedArray[Int],
@@ -768,7 +762,6 @@ pub fn car_collect_anchored_reply_targets(
 }
 
 ///|
-#export_name("carCollectOwnedNornCards")
 pub fn car_collect_owned_norn_cards(
   items : FixedArray[MbtNornCardScanItem],
   anchored_ids : FixedArray[String],
@@ -813,7 +806,6 @@ pub fn car_collect_owned_norn_cards(
 }
 
 ///|
-#export_name("carCollectAbsorbedFailureAlerts")
 pub fn car_collect_absorbed_failure_alerts(
   items : FixedArray[MbtAlertScanItem],
   anchored_ids : FixedArray[String],
@@ -976,7 +968,6 @@ priv struct MutableSlipEntry {
 }
 
 ///|
-#export_name("carPlanConversationPass1")
 pub fn car_plan_conversation_pass1(
   items : FixedArray[MbtPass1Item],
 ) -> MbtPass1Plan {
@@ -1196,7 +1187,6 @@ pub fn car_plan_conversation_pass1(
 }
 
 ///|
-#export_name("carPlanPass2Assembly")
 pub fn car_plan_pass2_assembly(
   row_count : Int,
   decisions : FixedArray[MbtTraceDecisionInput],
@@ -1341,7 +1331,6 @@ pub fn car_plan_pass2_assembly(
 }
 
 ///|
-#export_name("carCoalesceContiguousAppFacts")
 pub fn car_coalesce_contiguous_app_facts(
   items : FixedArray[MbtAppFactRowInput],
 ) -> FixedArray[MbtCoalescedRowGroup] {
@@ -1413,7 +1402,6 @@ pub fn car_coalesce_contiguous_app_facts(
 }
 
 ///|
-#export_name("carPlanProseAbsorption")
 pub fn car_plan_prose_absorption(
   rows : FixedArray[MbtAbsorptionRowInput],
 ) -> MbtAbsorptionPlan {

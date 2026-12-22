@@ -1,7 +1,6 @@
 ///| Shared same-origin BroadcastChannel naming and event delivery filtering.
 
 ///|
-#export_name("broadcastChannelName")
 pub fn broadcast_channel_name(
   hub_origin : String,
   user_id : String,
@@ -16,7 +15,6 @@ pub fn broadcast_channel_name(
 }
 
 ///|
-#export_name("formatFallbackBroadcastSenderId")
 pub fn format_fallback_broadcast_sender_id(
   now_ms : Double,
   random_chunk : String,
@@ -26,7 +24,6 @@ pub fn format_fallback_broadcast_sender_id(
 }
 
 ///|
-#export_name("shouldDeliverBroadcastEvent")
 pub fn should_deliver_broadcast_event(
   has_valid_type : Bool,
   event_type : String,
