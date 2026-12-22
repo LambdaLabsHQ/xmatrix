@@ -11,6 +11,7 @@ import { useAgentRegistrationCatalog } from "./agent-capability-select";
 import { AgentIdentityLabels } from "./agent-identity-labels";
 import { formatMessageClockTime, formatMessageDateTime, formatMessageTimestamp } from "./channel-history";
 import { ContentSkeleton } from "./content-skeleton";
+import { HarnessInstallButton } from "./harness-install-button";
 import { messageMachineIdentity, registrationMachineBusy, registrationMachineName } from "./machine-name-presentation";
 import { messageLinkOriginLabel, messageLinkOriginTitle, type MessageLinkOrigin } from "./message-link-origin";
 import { MEDIA_UNAVAILABLE_CLASS, MEDIA_UNAVAILABLE_TEXT } from "./message-media-frame";
@@ -104,8 +105,8 @@ export function NamedAgentIdentityLabels({ message, spaceId, token }: { message:
   );
 }
 
-export function NamedMachineRunFailureNotice({ body, metadata, spaceId, token, actions }: {
-  body: string; metadata?: Record<string, unknown>; spaceId?: string; token: string | null; actions?: ReactNode;
+export function NamedMachineRunFailureNotice({ body, metadata, spaceId, token, userId, actions }: {
+  body: string; metadata?: Record<string, unknown>; spaceId?: string; token: string | null; userId?: string; actions?: ReactNode;
 }) {
   const registrations = useAgentRegistrationCatalog(spaceId ?? "", token ?? "", Boolean(spaceId && token)).data?.registrations ?? [];
   const machineId = typeof metadata?.machineId === "string" ? metadata.machineId : undefined;
@@ -114,12 +115,22 @@ export function NamedMachineRunFailureNotice({ body, metadata, spaceId, token, a
     ?? (typeof metadata?.machineName === "string" ? metadata.machineName : undefined);
   const text = (k: string) => (typeof metadata?.[k] === "string" && metadata[k] ? (metadata[k] as string) : undefined);
   const code = text("failureCode");
+  const harness = text("harness");
   const agent = text("agentName") ?? body.match(/^Couldn't start (@\S+?)(?: on |\.| during )/u)?.[1];
+  const installAction = code === "harness_missing" && token && userId && machineId && harness ? (
+    <HarnessInstallButton token={token} userId={userId} machineId={machineId} harness={harness} />
+  ) : null;
+  const combinedActions = installAction || actions ? (
+    <>
+      {installAction}
+      {actions}
+    </>
+  ) : undefined;
   if (code && agent) {
-    return <StartupFailureProblem code={code} agent={agent.startsWith("@") ? agent : `@${agent}`} machine={machineName} cause={text("failureDetail")} phase={text("statusPhase")} actions={actions} />;
+    return <StartupFailureProblem code={code} agent={agent.startsWith("@") ? agent : `@${agent}`} machine={machineName} cause={text("failureDetail")} phase={text("statusPhase")} actions={combinedActions} />;
   }
-  const notice = <MachineRunFailureNotice body={body} machineName={machineName} {...(typeof metadata?.harness === "string" && metadata.harness ? { harness: metadata.harness } : {})} />;
-  return actions ? <div className="app-paper-card space-y-2">{notice}{actions}</div> : notice;
+  const notice = <MachineRunFailureNotice body={body} machineName={machineName} {...(harness ? { harness } : {})} />;
+  return combinedActions ? <div className="app-paper-card space-y-2">{notice}{combinedActions}</div> : notice;
 }
 
 export function AttachmentMediaUnavailable({ className }: { className?: string } = {}) {
