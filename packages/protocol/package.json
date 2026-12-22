@@ -94,6 +94,10 @@
       "types": "./src/generated/protocol_bundle.d.ts",
       "default": "./src/generated/protocol_bundle.js"
     },
+    "#mbt/protocol_models": {
+      "types": "./src/generated/protocol_bundle.d.ts",
+      "default": "./src/generated/protocol_bundle.js"
+    },
     "#mbt/protocol_tail": {
       "types": "./src/generated/protocol_bundle.d.ts",
       "default": "./src/generated/protocol_bundle.js"
