@@ -58,8 +58,16 @@ jobs each finish in about two minutes including setup:
   need no test run (synchronized versions, dependency reachability, unused
   imports, the pinned Apple and Google catalogs, duplicate CSS rules and the
   source line limit), on their own runner. It builds the package exports
-  first, which reachability reads. Tokenization uses byte-balanced worker
-  batches before the cross-file duplicate check.
+  first, which both Knip modes read. Simple Node checks run directly from
+  the root manifest. Compound scripts and lifecycle hooks still use pnpm.
+  The default branch warms a single duplicate-token archive after the Node
+  tests. Hosted fast PRs only restore it. Release jobs scan cold. The scanner
+  verifies the archive against its own code, lockfile, runtime and tokenizer
+  settings, then matches files by format and content. A damaged or incompatible
+  archive falls back to full tokenization. Every run rechecks ignore markers
+  and compares windows across the entire current file set, including new and
+  cached files. Check the worker count and cache hits in the scan summary
+  alongside the restore duration when investigating a slow static job.
 - `web-unit`, `web-build` and `web-check` run the Web unit tests, browser
   fixture build and TypeScript/ESLint checks in parallel. The full tier runs
   all three tasks in one Turbo graph. A production build may reuse a

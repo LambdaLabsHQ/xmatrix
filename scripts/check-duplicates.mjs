@@ -1,6 +1,6 @@
 #!/usr/bin/env node
 import { spawnSync } from "node:child_process";
-import { hash, randomUUID } from "node:crypto";
+import { createHash, hash, randomUUID } from "node:crypto";
 import {
   closeSync,
   constants as fsConstants,
@@ -210,18 +210,30 @@ if (!isMainThread && workerData?.checkDuplicatesTokenize) {
   parentPort.postMessage(results, transfer);
 }
 
-function resolveCacheFile(cacheSignature) {
-  const rawDir = process.env.XMATRIX_JSCPD_CACHE_DIR?.trim();
+function resolveCacheFile(cacheDir) {
+  const rawDir = cacheDir?.trim();
   if (!rawDir || rawDir === "off" || rawDir === "0") return null;
   const dir = rawDir.startsWith("~/") ? path.join(os.homedir(), rawDir.slice(2)) : path.resolve(rawDir);
-  return path.join(dir, `tokens-${cacheSignature.slice(0, 16)}.bin`);
+  return path.join(dir, "tokens.bin");
 }
 
-function saveTokenCache(cacheFile, activeItems) {
+// A restored archive can come from an older beta. Bind the complete payload
+// to the scanner, installed dependency graph, runtime and Prism initialization.
+const DIGEST_BYTES = 32;
+function cacheDigest(payload, settings) {
+  return createHash("sha256")
+    .update(readFileSync(new URL(import.meta.url)))
+    .update(readFileSync(path.join(rootDir, "pnpm-lock.yaml")))
+    .update(JSON.stringify([process.version, os.endianness(), Intl.DateTimeFormat().resolvedOptions().locale, settings]))
+    .update(payload)
+    .digest();
+}
+
+function saveTokenCache(cacheFile, activeItems, settings) {
   if (!cacheFile) return;
   try {
     mkdirSync(path.dirname(cacheFile), { recursive: true });
-    let totalBytes = 8;
+    let totalBytes = DIGEST_BYTES + 8;
     const encoded = [];
     for (const item of activeItems) {
       const keyBuf = Buffer.from(item.cacheKey, "utf8");
@@ -238,7 +250,7 @@ function saveTokenCache(cacheFile, activeItems) {
       encoded.push({ keyBuf, segMeta });
     }
     const out = Buffer.allocUnsafe(totalBytes);
-    let offset = 0;
+    let offset = DIGEST_BYTES;
     out.writeUInt32LE(CACHE_MAGIC, offset);
     offset += 4;
     out.writeUInt32LE(encoded.length, offset);
@@ -266,6 +278,7 @@ function saveTokenCache(cacheFile, activeItems) {
         }
       }
     }
+    cacheDigest(out.subarray(DIGEST_BYTES, offset), settings).copy(out);
     const tmpFile = `${cacheFile}.${process.pid}.${randomUUID()}.tmp`;
     try {
       writeFileSync(tmpFile, out.subarray(0, offset), { flag: "wx", mode: 0o600 });
@@ -283,11 +296,13 @@ function saveTokenCache(cacheFile, activeItems) {
   }
 }
 
-function loadTokenCacheAligned(cacheFile) {
+function loadTokenCacheAligned(cacheFile, settings) {
   const entries = new Map();
   if (!cacheFile) return entries;
   try {
-    const buf = readFileSync(cacheFile);
+    const archive = readFileSync(cacheFile);
+    const buf = archive.subarray(DIGEST_BYTES);
+    if (!cacheDigest(buf, settings).equals(archive.subarray(0, DIGEST_BYTES))) return entries;
     if (buf.byteLength < 8 || buf.readUInt32LE(0) !== CACHE_MAGIC) return entries;
     let offset = 4;
     const fileCount = buf.readUInt32LE(offset);
@@ -322,6 +337,7 @@ function loadTokenCacheAligned(cacheFile) {
       }
       entries.set(cacheKey, segments);
     }
+    if (offset !== buf.length) return new Map();
   } catch {
     return new Map();
   }
@@ -435,7 +451,11 @@ function detectClonesFromSegments(orderedFileResults, filesByIndex, minLines) {
   return clones;
 }
 
-export async function checkDuplicates(root = rootDir, { silent = false, configFile = ".jscpd.json" } = {}) {
+export async function checkDuplicates(root = rootDir, {
+  silent = false,
+  configFile = ".jscpd.json",
+  cacheDir = root === rootDir ? process.env.XMATRIX_JSCPD_CACHE_DIR : undefined,
+} = {}) {
   const startedAt = Date.now();
   const config = JSON.parse(await readFile(path.resolve(root, configFile), "utf8"));
   const found = spawnSync("git", [
@@ -519,12 +539,9 @@ export async function checkDuplicates(root = rootDir, { silent = false, configFi
   }
 
   const usedFormatOrder = config.format.filter(format => usedFormats.has(format));
-  const cacheSignature = hash(
-    "sha256",
-    JSON.stringify({ v: 1, minTokens, minLines, modeName, ignoreCase, usedFormatOrder }),
-  );
-  const cacheFile = root === rootDir ? resolveCacheFile(cacheSignature) : null;
-  const cachedMap = loadTokenCacheAligned(cacheFile);
+  const settings = { minTokens, minLines, modeName, ignoreCase, usedFormatOrder };
+  const cacheFile = resolveCacheFile(cacheDir);
+  const cachedMap = loadTokenCacheAligned(cacheFile, settings);
 
   const cachedResults = [];
   const uncachedEntries = [];
@@ -571,8 +588,8 @@ export async function checkDuplicates(root = rootDir, { silent = false, configFi
   }
 
   const allResults = [...cachedResults, ...freshResults];
-  if (cacheFile && (freshResults.length > 0 || cachedMap.size !== allResults.length)) {
-    saveTokenCache(cacheFile, allResults);
+  if (cacheFile && process.env.XMATRIX_JSCPD_CACHE_READ_ONLY !== "1" && freshResults.length > 0) {
+    saveTokenCache(cacheFile, allResults, settings);
   }
 
   // Match @jscpd/finder's InFilesDetector (`files.pop()`) reverse scan order so

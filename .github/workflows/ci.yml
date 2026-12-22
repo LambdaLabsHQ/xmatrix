@@ -226,13 +226,8 @@ jobs:
           retention-days: 3
 
   node-checks:
-    # This common gate runs for every non-release-notes change; the aggregate
-    # still fails on an unselected failure. It waits only for the tier. Shared checks use the
-    # existing Linux CI pool by default; release callers retain their explicit
-    # offload_runner override. With parallel jscpd (~28s) and shared-worker
-    # protocol tests, `node-checks` and `duplicates` fit comfortably in one job
-    # (~110s, well under the Hub wall time) and avoid burning a second hosted
-    # runner slot (and duplicate checkout/pnpm/build setup) on every PR and train.
+    # Package tests and static analysis each have a runner. Both must
+    # succeed before the common gate can earn a ledger entry.
     # A pull request names the job `node-tests`, which scripts/ci-ledger.mjs
     # maps to `node-checks` so a release train of the tested tree reuses it.
     needs: changes
@@ -283,9 +278,19 @@ jobs:
           # `test-pass-cache` so stamped manifests never overwrite beta's cache.
           restore-test-pass-cache: ${{ needs.changes.outputs.tier == 'fast' || (github.ref == format('refs/heads/{0}', github.event.repository.default_branch) && inputs.ref == '') }}
           test-pass-lookup-only: ${{ needs.changes.outputs.tier != 'fast' }}
+      - name: Restore duplicate scan tokens
+        id: duplicate-tokens
+        if: steps.ledger.outputs.hit != 'true' && runner.environment == 'github-hosted' && matrix.partitions == 'duplicates' && needs.changes.outputs.tier == 'fast' && inputs.ref == ''
+        uses: actions/cache/restore@v6
+        with:
+          path: ~/.cache/xmatrix/duplicate-tokens/tokens.bin
+          key: duplicate-tokens-${{ runner.os }}-${{ github.sha }}
+          restore-keys: duplicate-tokens-${{ runner.os }}-
       - name: Run shared Node checks
         if: steps.ledger.outputs.hit != 'true'
         env:
+          XMATRIX_JSCPD_CACHE_DIR: ${{ steps.duplicate-tokens.outputs.cache-matched-key != '' && '~/.cache/xmatrix/duplicate-tokens' || '' }}
+          XMATRIX_JSCPD_CACHE_READ_ONLY: "1"
           XMATRIX_TEST_CONTENT_CACHE_DIR: ${{ runner.environment == 'github-hosted' && (needs.changes.outputs.tier == 'fast' || (github.ref == format('refs/heads/{0}', github.event.repository.default_branch) && inputs.ref == '')) && contains(matrix.partitions, 'node-checks') && '~/.cache/xmatrix/test-pass-cache' || '' }}
           XMATRIX_TEST_CONTENT_CACHE_MODE: ${{ needs.changes.outputs.tier == 'fast' && 'read-write' || 'write-only' }}
         run: node scripts/ci.mjs ${{ matrix.partitions }}
