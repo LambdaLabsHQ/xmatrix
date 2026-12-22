@@ -4,9 +4,17 @@
   "private": true,
   "license": "FSL-1.1-ALv2",
   "imports": {
+    "#mbt/cache_history_models": {
+      "types": "./src/generated/cache_history_models.d.ts",
+      "default": "./src/generated/cache_history_models.js"
+    },
     "#mbt/dashboard_models": {
       "types": "./src/generated/dashboard_models.d.ts",
       "default": "./src/generated/dashboard_models.js"
+    },
+    "#mbt/editor_bridge_models": {
+      "types": "./src/generated/editor_bridge_models.d.ts",
+      "default": "./src/generated/editor_bridge_models.js"
     },
     "#mbt/lib_core": {
       "types": "./src/generated/lib_core.d.ts",

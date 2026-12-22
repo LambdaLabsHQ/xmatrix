@@ -1,4 +1,11 @@
 import {
+  pomFindResultAgentIndex,
+  pomFindSuggestedActionsIndex,
+  pomNormalizeSystemMachine,
+  pomPlanPhoneSummary,
+  pomVisibleHarnessesCount,
+} from "#mbt/cache_history_models";
+import {
   encodeMbtSentinelJson,
   PAGE_BRIEFING_WINDOWS,
   pageBriefingWindow,
@@ -36,12 +43,6 @@ import {
   overviewWaitsIndicesJson,
 } from "#mbt/ui_models";
 import { discussionQuote, discussionTitle, type DiscussionQuote } from "../dashboard/selection-discussion";
-
-/**
- * The Overview (docs/design/pages-overview.md) as its view reads it: what
- * changed in the week, and what a reader has to handle. Core pure logic is
- * implemented in `#mbt/ui_models`.
- */
 
 export const OVERVIEW_PAGE_ID = "overview";
 export const OVERVIEW_TITLE = "Overview";
@@ -241,7 +242,8 @@ export function overviewAttentionKey(channels: readonly OverviewWaitSource[]): s
 }
 
 export function resultAgent(result: Pick<PageResult, "authors">): string | null {
-  return result.authors.find((author) => author.kind === "agent")?.label ?? null;
+  const idx = pomFindResultAgentIndex(result.authors.map((a) => a.kind));
+  return idx >= 0 ? result.authors[idx]!.label : null;
 }
 
 export interface OverviewDigestSignal {
@@ -330,13 +332,17 @@ export function overviewSuggestedActions(
     read: PageBriefingRead | undefined;
   }>,
 ): OverviewSuggestedActions | null {
-  for (const stretch of stretches) {
-    if (stretch.read?.state !== "written") continue;
-    if (stretch.read.briefing.calls.length > 0) {
-      return { windowKey: stretch.key, windowLabel: stretch.label, calls: stretch.read.briefing.calls };
-    }
-  }
-  return null;
+  const idx = pomFindSuggestedActionsIndex(
+    stretches.map((s) => s.read?.state === "written"),
+    stretches.map((s) => (s.read?.state === "written" ? s.read.briefing.calls.length : 0)),
+  );
+  if (idx < 0) return null;
+  const stretch = stretches[idx]!;
+  return {
+    windowKey: stretch.key,
+    windowLabel: stretch.label,
+    calls: (stretch.read as Extract<PageBriefingRead, { state: "written" }>).briefing.calls,
+  };
 }
 
 export type OverviewSystemCellKind = "working" | "attention" | "ready" | "paused" | "absent";
@@ -405,8 +411,9 @@ export function overviewSystemVisibleHarnesses(
   harnesses: readonly string[],
   limit = OVERVIEW_SYSTEM_MAX_HARNESSES,
 ): { readonly visible: readonly string[]; readonly hiddenCount: number } {
-  if (harnesses.length <= limit) return { visible: harnesses, hiddenCount: 0 };
-  return { visible: harnesses.slice(0, limit), hiddenCount: harnesses.length - limit };
+  const count = pomVisibleHarnessesCount(harnesses.length, limit);
+  if (count.hiddenCount === 0) return { visible: harnesses, hiddenCount: 0 };
+  return { visible: harnesses.slice(0, count.visibleCount), hiddenCount: count.hiddenCount };
 }
 
 export function overviewSystemVisibleMachines(
@@ -446,13 +453,23 @@ export function overviewSystemStatus<
   const payload = {
     machines: input.machines.map((machine) => {
       const online = machine.status === "online";
+      const workingVal = online ? input.workingOn(machine) : undefined;
+      const loadAlertVal = online ? input.loadAlertOf?.(machine) : undefined;
+      const norm = pomNormalizeSystemMachine(
+        online,
+        online && Boolean(input.stalledMachine?.(machine)),
+        workingVal !== undefined,
+        workingVal ?? 0,
+        machine.activeRuns ?? 0,
+        loadAlertVal !== undefined,
+      );
       return {
         id: machine.machineId ?? machine.id,
         name: machine.name,
-        online,
-        stalled: online && Boolean(input.stalledMachine?.(machine)),
-        working: online ? Math.max(0, input.workingOn(machine) ?? machine.activeRuns ?? 0) : 0,
-        loadAlert: online ? input.loadAlertOf?.(machine) : undefined,
+        online: norm.online,
+        stalled: norm.stalled,
+        working: norm.working,
+        loadAlert: norm.includeLoadAlert ? loadAlertVal : undefined,
       };
     }),
     registrations: input.registrations ?? [],
@@ -496,7 +513,13 @@ export function overviewPhoneSummary(
     readonly behind?: "writing" | "waiting";
   } | null,
 ): OverviewPhoneSummary | null {
-  if (liveOverview?.enabled && liveOverview.digest) {
+  const plan = pomPlanPhoneSummary(
+    Boolean(liveOverview?.enabled && liveOverview.digest),
+    Boolean(briefing),
+    briefing ? briefing.briefing.calls.map((c) => c.urgency) : [],
+    briefing?.behind ?? "",
+  );
+  if (plan.source === "live" && liveOverview?.digest) {
     const digest: LiveOverviewDigest = liveOverview.digest;
     return {
       source: "live",
@@ -509,11 +532,8 @@ export function overviewPhoneSummary(
       updating: false,
     };
   }
-  if (!briefing) return null;
-  const topCall =
-    briefing.briefing.calls.find((call) => call.urgency === "now") ??
-    briefing.briefing.calls[0] ??
-    null;
+  if (plan.source !== "briefing" || !briefing) return null;
+  const topCall = plan.topCallIndex >= 0 ? briefing.briefing.calls[plan.topCallIndex] ?? null : null;
   return {
     source: "briefing",
     label: briefing.label,
@@ -522,7 +542,7 @@ export function overviewPhoneSummary(
     notes: briefing.briefing.notes,
     topCallTitle: topCall?.title ?? null,
     writtenAt: briefing.briefing.writtenAt,
-    updating: briefing.behind === "writing",
+    updating: plan.updating,
   };
 }
 
