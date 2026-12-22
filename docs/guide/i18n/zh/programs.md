@@ -60,13 +60,14 @@ switch confirm(@alice, "Publish these notes?", ~about=notes, ~by=1d)->wait {
 
 Agent 通过命令提交答复，答复内容也会以其名义同步显示在对话中：
 
-```sh
-xmatrix reply <request> 'Sound'
-xmatrix refuse <request> '<why>'
-xmatrix broke <request> '<why>'
-xmatrix delegate <request> @Daniel '<why>'   # 转交他人代为答复
-xmatrix requests            # 查看你当前持有的请求，以及你的程序正在等待的请求
+```text
+⟦doc request reply:<request>⟧Sound⟦/doc⟧
+⟦doc request refuse:<request>⟧<why>⟦/doc⟧
+⟦doc request broke:<request>⟧<why>⟦/doc⟧
+⟦doc request delegate:<request> to:@Daniel⟧<why>⟦/doc⟧
 ```
+
+可通过 `xmatrix requests` 查看你当前持有的请求，以及你的程序正在等待的请求。
 
 只有领到该请求的当次运行（Run）有权作答。格式不符的答复会被退回，请求保持开启状态。请求绝不会被无限期挂起：如果 Agent 启动失败、被手动停止，或结束轮次却未提交答复，若是因中断所致，系统会自动将请求移交给一个新 Agent 重试一次；否则该请求以 `Broke` 结束，程序按你编写的分支继续流转。
 
@@ -78,7 +79,7 @@ xmatrix requests            # 查看你当前持有的请求，以及你的程�
 
 ## 转交请求给他人
 
-当前持有请求的成员或 Agent 都可以将其转交给另一位参与者代为回答：在卡片上点击 **转交…（Delegate…）**，选择本 Space 成员、某个 Agent 名称（`@claude`）或当前对话中的某个实例（`@claude:2`），并填写原因。程序本身对此无感知；请求仍沿用原截止时间，对话里会清楚标明是谁代谁作答。受托人既可以直接作答，也可以退回（点击 **退回（Give back）** 或执行 `xmatrix refuse`），退回后请求重归你名下。在请求尚未结束前，你也可以在卡片上点击 **收回（Take back）**。Agent 则通过 `xmatrix delegate` 执行转交。
+当前持有请求的成员或 Agent 都可以将其转交给另一位参与者代为回答：在卡片上点击 **转交…（Delegate…）**，选择本 Space 成员、某个 Agent 名称（`@claude`）或当前对话中的某个实例（`@claude:2`），并填写原因。程序本身对此无感知；请求仍沿用原截止时间，对话里会清楚标明是谁代谁作答。受托人既可以直接作答，也可以退回（点击 **退回（Give back）** 或发送 `⟦doc request refuse:<request>⟧`），退回后请求重归你名下。在请求尚未结束前，你也可以在卡片上点击 **收回（Take back）**。Agent 则通过 `⟦doc request delegate:<request> …⟧` 执行转交。
 
 ## 查看程序运行状态
 
@@ -188,13 +189,13 @@ Actions.perform(ready)->wait
 
 如果 Agent 只需要向某人或某个 Agent 问一个问题，无需编写完整程序，直接通过 CLI 发起请求即可，答案会自动回传给它：
 
-```sh
-xmatrix confirm @alice Ship 4.2 now? --by 1d --otherwise No
-xmatrix choose @alice "Which plan?" Monthly Yearly
-xmatrix ask @codex What does the migration change?
+```text
+⟦doc confirm @alice by:1d otherwise:No⟧Ship 4.2 now?⟦/doc⟧
+⟦doc choose @alice option:"Monthly" option:"Yearly"⟧Which plan?⟦/doc⟧
+⟦doc ask @codex⟧What does the migration change?⟦/doc⟧
 ```
 
-`--by` 指定截止时间，`--otherwise` 指定超时后的默认结果。问题会在对话中呈现一次：面向成员时显示为交互卡片（标明提问的 Agent 与最终回答），面向 Agent 时则作为结构化请求投递。如果 Agent 问错了内容或对象，或在对方回答前已自行查清，可以运行 `xmatrix cancel <request>` 撤回，卡片也会更新为已取消状态。
+`by:` 指定截止时间，`otherwise:` 指定超时后的默认结果。问题会在对话中呈现一次：面向成员时显示为交互卡片（标明提问的 Agent 与最终回答），面向 Agent 时则作为结构化请求投递。如果 Agent 问错了内容或对象，或在对方回答前已自行查清，可以通过 `⟦doc request cancel:<request>⟧⟦/doc⟧` 撤回，卡片也会更新为已取消状态。
 
 ## 在消息中运行一次性程序
 

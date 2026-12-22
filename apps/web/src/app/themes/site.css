@@ -1,18 +1,11 @@
 @reference "../liquid-glass.css";
 
-/* Public site layout. Material fill comes from the app primitives
-   (WoodPanel, LiquidGlassCard, LiquidGlassPill) so homepage glass/wood
-   matches the product app instead of a second blur/paper recipe. */
-
+/* Public site layout sharing app WoodPanel / LiquidGlass primitives. */
 .site-canvas {
-  /* One corner for every site slab, wood or glass: the 20px a liquid glass
-     card already has. Pill-shaped controls stay pills. */
   --site-surface-radius: 1.25rem;
   overflow-x: clip;
   color: var(--foreground);
-  background:
-    radial-gradient(circle at 15% -8%, oklch(1 0.018 92 / 0.95), transparent 34rem),
-    linear-gradient(180deg, oklch(0.994 0.004 88), oklch(0.961 0.008 80));
+  background: radial-gradient(circle at 15% -8%, oklch(1 0.018 92 / 0.95), transparent 34rem), linear-gradient(180deg, oklch(0.994 0.004 88), oklch(0.961 0.008 80));
   background-attachment: fixed;
 }
 
@@ -31,31 +24,15 @@ html[data-highlight-inherit] .site-page::selection {
   text-wrap: balance;
 }
 
-/* Display headings: Manrope's open letterforms at a slight negative track.
-   Inter pulled tight enough to look "designed" at this size crowds instead. */
 .site-display {
   font-family: var(--font-site-display-family);
   letter-spacing: -0.02em;
 }
 
-/* Keep site-level `text-wrap: pretty` out of embedded `.xmatrix-app` live previews:
-   Chromium's `text-wrap: pretty` drops trailing `position: absolute` collaborator
-   carets onto a phantom line below wrapped paragraphs. */
 .site-page :is(p, li):not(.xmatrix-app *) {
   text-wrap: pretty;
 }
 
-/* Quiet warm grid: alignment aid rather than a sci-fi motif. */
-.site-page .matrix-grid {
-  background-image:
-    linear-gradient(var(--site-wood-line) 1px, transparent 1px),
-    linear-gradient(90deg, var(--site-wood-line) 1px, transparent 1px);
-  background-size: 64px 64px;
-  opacity: 0.12 !important;
-  mask-image: linear-gradient(to bottom, transparent, black 18%, black 82%, transparent);
-}
-
-/* A stage's shadow reaches past its section, so a section does not clip. */
 .site-page .x-section {
   padding-block: clamp(2.5rem, 5.5vw, 5rem);
   overflow: visible;
@@ -63,8 +40,6 @@ html[data-highlight-inherit] .site-page::selection {
   background: none;
 }
 
-/* The page is one sheet of paper: no tinted bands or ruled margins between
-   sections; spacing alone separates them. */
 .site-page .x-section::before {
   content: none;
 }
@@ -94,10 +69,7 @@ html[data-highlight-inherit] .site-page::selection {
   border-radius: var(--site-surface-radius);
   color: var(--site-wood-ink);
   font-weight: 700;
-  box-shadow:
-    inset 0 1px 0 oklch(1 0.02 90 / 0.48),
-    inset 0 -1px 0 oklch(0.4 0.07 60 / 0.2),
-    0 12px 24px -14px oklch(0.18 0.04 55 / 0.72);
+  box-shadow: inset 0 1px 0 oklch(1 0.02 90 / 0.48), inset 0 -1px 0 oklch(0.4 0.07 60 / 0.2), 0 12px 24px -14px oklch(0.18 0.04 55 / 0.72);
 }
 
 .site-page .app-material-wood-panel :where(h1, h2, h3, h4, h5, p, li, span, a, label, small, strong, em, code, button),
@@ -106,7 +78,6 @@ html[data-highlight-inherit] .site-page::selection {
   font-weight: 700 !important;
 }
 
-/* A WoodPanel used as a call-to-action button: the same plank, pill-shaped. */
 .site-page .app-material-wood-panel.site-wood-pill {
   border-radius: 999px;
 }
@@ -122,10 +93,6 @@ html[data-highlight-inherit] .site-page::selection {
   overflow: hidden;
 }
 
-/* `.app-glass-select-trigger` is in this list because a picker on a marketing
-   page is a `<button>` now, not a `<select>` — the native control is banned
-   app-wide. Without it the billing Space picker would be the one control on
-   the page wearing plain `bg-background` instead of paper. */
 .site-page :is(input, textarea, select, .app-glass-select-trigger):not(.xmatrix-app *) {
   border-color: oklch(0.46 0.05 60 / 18%);
   border-radius: 0.75rem;
@@ -138,15 +105,10 @@ html[data-highlight-inherit] .site-page::selection {
   box-shadow: 0 0 0 3px oklch(0.73 0.07 72 / 0.18);
 }
 
-/* The open list is the same paper, lifted. `.app-glass-select-list` carries
-   `.app-dialog-inset` too, but that is `.xmatrix-app`-scoped, so out here the
-   list would otherwise be a transparent rectangle of rows on the page. */
 .site-page .app-glass-select-list:not(.xmatrix-app *) {
   border-radius: 0.75rem;
   background: var(--m-paper-bg, oklch(1 0.008 88 / 0.92));
-  box-shadow:
-    inset 0 0 0 1px oklch(0.46 0.05 60 / 18%),
-    0 10px 28px -12px oklch(0.4 0.04 58 / 0.35);
+  box-shadow: inset 0 0 0 1px oklch(0.46 0.05 60 / 18%), 0 10px 28px -12px oklch(0.4 0.04 58 / 0.35);
 }
 
 .site-page .app-glass-select-option[data-active="true"]:not(.xmatrix-app *) {
@@ -164,7 +126,6 @@ html[data-highlight-inherit] .site-page::selection {
   background: transparent;
 }
 
-/* One glass capsule holds the logo, links and actions, centered as a whole. */
 .site-navbar-layout {
   pointer-events: auto;
   position: relative;
@@ -184,9 +145,6 @@ html[data-highlight-inherit] .site-page::selection {
   pointer-events: none;
 }
 
-/* Fade the glass itself, never its wrapper: an ancestor below full opacity
-   becomes the glass's backdrop root, so the blur samples nothing and the bar
-   paints grey until the fade ends and it snaps to the real page. */
 .site-navbar-glass > .app-liquid-glass-surface {
   opacity: var(--navbar-glass-reveal);
 }
@@ -220,7 +178,6 @@ html[data-highlight-inherit] .site-page::selection {
   color: var(--site-ink);
 }
 
-/* Start Free is text on the bar glass like its neighbours, set apart by full ink and an arrow. */
 .site-navbar a.site-navbar-cta {
   color: var(--site-ink);
   font-weight: 800;
@@ -241,13 +198,9 @@ html[data-highlight-inherit] .site-page::selection {
 .site-nav-sheet [data-slot="sheet-close"] {
   border-radius: 999px;
   background: oklch(1 0 0 / 0.46);
-  box-shadow:
-    inset 0 1px 0 oklch(1 0 0 / 0.72),
-    0 6px 16px -10px oklch(0.2 0.04 55 / 0.55);
+  box-shadow: inset 0 1px 0 oklch(1 0 0 / 0.72), 0 6px 16px -10px oklch(0.2 0.04 55 / 0.55);
 }
 
-/* Paper as a surface: a hairline and no shadow, so it reads as the same
-   sheet as the page, just bounded. */
 .site-paper-sheet {
   border: 1px solid var(--site-wood-line);
   border-radius: var(--site-surface-radius);
@@ -255,19 +208,14 @@ html[data-highlight-inherit] .site-page::selection {
   color: var(--site-ink);
 }
 
-/* The homepage's app window: the real app (AppWindowPreview) in a macOS
-   window frame with a macOS window shadow. The content box's `contain` and
-   transform keep the app's position: fixed layers inside it. */
+/* Homepage live app window & iPhone frames */
 .site-app-window {
   position: relative;
   height: 40rem;
   overflow: hidden;
   border-radius: 12px;
   background: var(--background);
-  box-shadow:
-    0 0 0 0.5px oklch(0 0 0 / 0.22),
-    0 22px 70px 4px oklch(0.25 0.03 60 / 0.32),
-    0 6px 16px oklch(0.25 0.03 60 / 0.12);
+  box-shadow: 0 0 0 0.5px oklch(0 0 0 / 0.22), 0 22px 70px 4px oklch(0.25 0.03 60 / 0.32), 0 6px 16px oklch(0.25 0.03 60 / 0.12);
 }
 
 .site-app-window-content {
@@ -279,8 +227,6 @@ html[data-highlight-inherit] .site-page::selection {
   transform: translateZ(0);
 }
 
-/* The app sizes itself to the browser window (100dvh); in the frame it is
-   the frame's height instead. */
 .site-app-window .xmatrix-app.xmatrix-app > .app-rail {
   height: 100% !important;
 }
@@ -305,31 +251,29 @@ html[data-highlight-inherit] .site-page::selection {
   box-shadow: inset 0 0 0 0.5px oklch(0 0 0 / 0.18);
 }
 
-.site-app-window-lights > span:nth-child(1) { background: #ff5f57; }
-.site-app-window-lights > span:nth-child(2) { background: #febc2e; }
-.site-app-window-lights > span:nth-child(3) { background: #28c840; }
+.site-app-window-lights > span:nth-child(1) {
+  background: #ff5f57;
+}
 
-/* On a phone the app sits in an iPhone: a dark bezel with side buttons, the
-   screen's rounded corners and the Dynamic Island over the status bar. The
-   app lays out at an iPhone's own width (390px, status bar included) and is
-   scaled to the 280px screen, so it reads as the iOS app does. */
+.site-app-window-lights > span:nth-child(2) {
+  background: #febc2e;
+}
+
+.site-app-window-lights > span:nth-child(3) {
+  background: #28c840;
+}
+
 .site-phone {
-  /* `--site-phone-size` scales the whole phone; 1 is 300px wide. */
   --site-phone-size: 1;
   --site-phone-scale: calc(280 / 390 * var(--site-phone-size));
   position: relative;
   width: calc(300px * var(--site-phone-size));
   height: calc(640px * var(--site-phone-size));
-  /* Centred even where the page column is narrower than the phone. */
   margin-left: calc(50% - 150px * var(--site-phone-size));
   padding: calc(10px * var(--site-phone-size));
   border-radius: calc(50px * var(--site-phone-size));
   background: linear-gradient(145deg, #3a3a3c, #1c1c1e 45%, #2c2c2e);
-  box-shadow:
-    inset 0 0 0 1.5px oklch(1 0 0 / 0.14),
-    0 0 0 1px oklch(0 0 0 / 0.35),
-    0 24px 60px oklch(0.25 0.03 60 / 0.35),
-    0 6px 16px oklch(0.25 0.03 60 / 0.15);
+  box-shadow: inset 0 0 0 1.5px oklch(1 0 0 / 0.14), 0 0 0 1px oklch(0 0 0 / 0.35), 0 24px 60px oklch(0.25 0.03 60 / 0.35), 0 6px 16px oklch(0.25 0.03 60 / 0.15);
 }
 
 .site-phone::before,
@@ -341,16 +285,17 @@ html[data-highlight-inherit] .site-page::selection {
   background: #2c2c2e;
 }
 
-/* The narrowest phones (320px) leave 272px inside the page's padding. */
-@media (max-width: 359px) {
-  .site-phone {
-    --site-phone-size: 0.9;
-  }
+.site-phone::before {
+  left: -3px;
+  top: 22%;
+  height: 16%;
 }
 
-/* Volume on the left, power on the right. */
-.site-phone::before { left: -3px; top: 22%; height: 16%; }
-.site-phone::after { right: -3px; top: 27%; height: 20%; }
+.site-phone::after {
+  right: -3px;
+  top: 27%;
+  height: 20%;
+}
 
 .site-phone-screen {
   position: relative;
@@ -365,9 +310,7 @@ html[data-highlight-inherit] .site-page::selection {
   top: 0;
   left: 0;
   width: 390px;
-  /* The screen's 620px at the app's own scale. */
   height: calc(620px * 390 / 280);
-  /* The status bar's height; the composer keeps the home indicator's strip. */
   padding-top: 54px;
   transform: scale(var(--site-phone-scale));
   transform-origin: 0 0;
@@ -393,9 +336,6 @@ html[data-highlight-inherit] .site-page::selection {
   display: none;
 }
 
-/* Beside the Mac window the phone is on a desktop page, where the app's own
-   phone rules (max-width: 767px) do not apply; a sender's tags are drawn as
-   the phone draws them: plain grey words with their icons (globals.css). */
 .site-phone .xmatrix-app .app-message-meta {
   column-gap: 0.75rem;
   row-gap: 0;
@@ -406,18 +346,9 @@ html[data-app-theme] .site-phone .xmatrix-app.xmatrix-app.xmatrix-app.xmatrix-ap
   padding-inline: 0 !important;
 }
 
-/* The phone's back-sign plaque reuses the exact walnut wood recipe inside
-   the scaled 390px preview screen where `@media (max-width: 767px)` does not
-   fire; match the shell specificity so globals.css's universal background-image
-   reset never strips the wood grain. */
 html[data-app-theme] .site-phone .xmatrix-app.xmatrix-app.xmatrix-app.xmatrix-app-shell .app-topbar .app-mobile-back-sign {
   @apply app-wood-panel-recipe;
-  box-shadow:
-    inset 0 1px 0 oklch(1 0 0 / 0.45),
-    inset 1px 0 0 oklch(1 0 0 / 0.18),
-    inset 0 -1px 0 oklch(0 0 0 / 0.3),
-    inset -1px 0 0 oklch(0 0 0 / 0.18),
-    0 12px 22px -12px oklch(0 0 0 / 0.5) !important;
+  box-shadow: inset 0 1px 0 oklch(1 0 0 / 0.45), inset 1px 0 0 oklch(1 0 0 / 0.18), inset 0 -1px 0 oklch(0 0 0 / 0.3), inset -1px 0 0 oklch(0 0 0 / 0.18), 0 12px 22px -12px oklch(0 0 0 / 0.5) !important;
 }
 
 .site-phone .xmatrix-app .app-workspace-panel.app-workspace-panel {
@@ -425,11 +356,9 @@ html[data-app-theme] .site-phone .xmatrix-app.xmatrix-app.xmatrix-app.xmatrix-ap
   width: 100%;
 }
 
-
+/* Auth, live page preview & FAQ */
 .site-login {
-  background:
-    radial-gradient(circle at 50% 8%, oklch(1 0.02 90 / 0.95), transparent 30rem),
-    linear-gradient(150deg, oklch(0.946 0.011 78), var(--background));
+  background: radial-gradient(circle at 50% 8%, oklch(1 0.02 90 / 0.95), transparent 30rem), linear-gradient(150deg, oklch(0.946 0.011 78), var(--background));
 }
 
 .site-login-panel {
@@ -437,6 +366,30 @@ html[data-app-theme] .site-phone .xmatrix-app.xmatrix-app.xmatrix-app.xmatrix-ap
   border-radius: 1.5rem !important;
   background: var(--site-paper) !important;
   box-shadow: var(--site-paper-shadow) !important;
+}
+
+.site-live-page-window {
+  overflow: hidden;
+  border-radius: 12px;
+  background: var(--background);
+  box-shadow: 0 0 0 0.5px oklch(0 0 0 / 0.16), 0 22px 70px 4px oklch(0.25 0.03 60 / 0.24), 0 6px 16px oklch(0.25 0.03 60 / 0.1);
+}
+
+.site-live-page-window > .site-live-page.xmatrix-app.xmatrix-app {
+  background: transparent;
+}
+
+.site-live-page {
+  pointer-events: none;
+  user-select: none;
+}
+
+.site-live-page-column {
+  max-width: 44rem;
+}
+
+.site-faq summary::-webkit-details-marker {
+  display: none;
 }
 
 @media (max-width: 1023px) {
@@ -455,36 +408,6 @@ html[data-app-theme] .site-phone .xmatrix-app.xmatrix-app.xmatrix-app.xmatrix-ap
   }
 }
 
-/* One project's page, written live, as a sheet of paper on the page. */
-.site-live-page-window {
-  overflow: hidden;
-  border-radius: 12px;
-  background: var(--background);
-  box-shadow:
-    0 0 0 0.5px oklch(0 0 0 / 0.16),
-    0 22px 70px 4px oklch(0.25 0.03 60 / 0.24),
-    0 6px 16px oklch(0.25 0.03 60 / 0.1);
-}
-
-/* The live page is drawn by the app's own DocumentSurface + PageHeader +
-   PageEditor (`.xmatrix-app`), on the site's warm paper. */
-.site-live-page-window > .site-live-page.xmatrix-app.xmatrix-app {
-  background: transparent;
-}
-
-.site-live-page {
-  pointer-events: none;
-  user-select: none;
-}
-
-.site-live-page-column {
-  max-width: 44rem;
-}
-
-.site-faq summary::-webkit-details-marker {
-  display: none;
-}
-
 @media (max-width: 767px) {
   .site-canvas {
     background-attachment: scroll;
@@ -493,7 +416,12 @@ html[data-app-theme] .site-phone .xmatrix-app.xmatrix-app.xmatrix-app.xmatrix-ap
   .site-navbar {
     padding: 0.5rem;
   }
+}
 
+@media (max-width: 359px) {
+  .site-phone {
+    --site-phone-size: 0.9;
+  }
 }
 
 @media (prefers-reduced-motion: reduce) {
@@ -502,4 +430,8 @@ html[data-app-theme] .site-phone .xmatrix-app.xmatrix-app.xmatrix-app.xmatrix-ap
   }
 }
 
-@keyframes public-page-face-beat { 50% { transform: scale(1.12); } }
+@keyframes public-page-face-beat {
+  50% {
+    transform: scale(1.12);
+  }
+}

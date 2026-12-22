@@ -69,40 +69,48 @@ const channelScopedMessageAuthorities = [
 const containerKindFilteredAuthorities = [
   "account-message-profile-erasure.ts",
   "block-placement-control.ts",
-  "channel-deletion.ts",
   "content-control.ts",
   "message-agent-targets.ts",
   "message-comment-reanchor.ts",
   "page-block-storage.ts",
   "space-control.ts",
+  "table-lifecycle-registry.ts",
 ];
 
-/** Full-Space purge deletes every table belonging to the deleted Space. */
+/** Full-Space/Channel purge executes steps from the declarative lifecycle registry. */
 const spaceLifecycleAuthorities = [
-  "space-deletion.ts",
+  "channel-deletion.ts",
 ];
 
 const blockRevisionAuthorities = new Set([
+  "account-message-profile-erasure.ts",
   "block-placement-control.ts",
   "block-revision-control.ts",
+  "channel-deletion.ts",
   "message-control.ts",
   "page-block-storage.ts",
+  "space-control.ts",
 ]);
 
 const containerBlockAuthorities = new Set([
   "block-placement-control.ts",
   "channel-deletion.ts",
   "page-block-storage.ts",
+  "space-control.ts",
 ]);
 
 const containerRevisionAuthorities = new Set([
+  "channel-deletion.ts",
   "page-block-storage.ts",
+  "space-control.ts",
 ]);
 
 const containerBlockEventAuthorities = new Set([
   "block-placement-control.ts",
   "channel-deletion.ts",
   "page-block-storage.ts",
+  "page-control.ts",
+  "space-control.ts",
 ]);
 
 test("every PostgreSQL data.messages reader is audited for container_kind isolation", () => {
@@ -155,9 +163,9 @@ test("every PostgreSQL data.messages reader is audited for container_kind isolat
 
 test("Phase 2/3/4 unified block storage table isolation", () => {
   for (const file of sourceTsFiles()) {
-    // Space purge classification registers every space_id-keyed table, and
+    // Space/Channel lifecycle registry classifies every owned table, and
     // block-store.ts holds only JSDoc/type boundary interfaces.
-    if (file === "space-deletion.ts" || file === "block-store.ts") continue;
+    if (file === "space-deletion.ts" || file === "table-lifecycle-registry.ts" || file === "block-store.ts") continue;
     const text = source(file);
     if (!blockRevisionAuthorities.has(file)) {
       assert.equal(

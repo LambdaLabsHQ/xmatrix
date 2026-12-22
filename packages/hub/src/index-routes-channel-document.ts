@@ -37,7 +37,7 @@ import {
 } from "./channel-document-comments-store";
 import { publishDocumentCommentsChanged } from "./channel-live-judgment";
 import { notifyDocumentCommentAgents, updateDocumentThread } from "./document-comment-delivery";
-import { channelDocumentSessionStub } from "./channel-document-do-host";
+import { CHANNEL_DOC_LIVE_SCOPE, channelDocumentSessionStub } from "./channel-document-do-host";
 import {
   channelDocumentFileResponse,
   channelDocumentMediaResponse,
@@ -474,7 +474,9 @@ export function registerChannelDocumentRoutes(app: Hono<{ Bindings: Env }>): voi
     const windowScopeHash = await computeChannelDocumentWindowScopeHash(
       window.chunks.map((ch) => ch.chunkId),
     );
-    const stub = channelDocumentSessionStub(c.env, channelId, windowScopeHash);
+    const isLiveTailWindow = !req.anchorBlockId && req.beforePosition === undefined;
+    const routingScope = isLiveTailWindow ? CHANNEL_DOC_LIVE_SCOPE : windowScopeHash;
+    const stub = channelDocumentSessionStub(c.env, channelId, routingScope);
     if (!stub) {
       return c.json(
         { error: "Live document co-editing sessions are unavailable", code: "channel_document_session_unavailable" },
@@ -524,7 +526,7 @@ export function registerChannelDocumentRoutes(app: Hono<{ Bindings: Env }>): voi
 
     const response: ChannelDocumentYjsTicketResponse = {
       protocol: `${CHANNEL_DOC_YJS_SUBPROTOCOL_PREFIX}${ticket}`,
-      socketPath: channelDocumentSessionSocketPath(channelId, windowScopeHash),
+      socketPath: channelDocumentSessionSocketPath(channelId, routingScope),
       windowScopeHash,
       canEdit: canWrite,
       canAppend,

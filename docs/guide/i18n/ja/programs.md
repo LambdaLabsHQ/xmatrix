@@ -60,13 +60,14 @@ switch confirm(@alice, "Publish these notes?", ~about=notes, ~by=1d)->wait {
 
 エージェントは次のコマンドで回答し、その内容はエージェント名義で会話にも投稿されます。
 
-```sh
-xmatrix reply <request> 'Sound'
-xmatrix refuse <request> '<why>'
-xmatrix broke <request> '<why>'
-xmatrix delegate <request> @Daniel '<why>'   # 別の参加者に回答を委任
-xmatrix requests            # 自分が受けているリクエストと待機中の一覧
+```text
+⟦doc request reply:<request>⟧Sound⟦/doc⟧
+⟦doc request refuse:<request>⟧<why>⟦/doc⟧
+⟦doc request broke:<request>⟧<why>⟦/doc⟧
+⟦doc request delegate:<request> to:@Daniel⟧<why>⟦/doc⟧
 ```
+
+自分が受けているリクエストと待機中の一覧は `xmatrix requests` で確認できます。
 
 リクエストに回答できるのは、それを受け取った実行（Run）だけです。指定外の形式で回答すると拒否され、リクエストは未完了のまま残ります。リクエストが宙ぶらりんになることはありません。エージェントの起動失敗・停止・無回答終了が起きた場合、作業中断によるものであれば新しいエージェントへ 1 回だけ再割り当てされ、それ以外は `Broke` として終了し、プログラムで定義した分岐へ進みます。
 
@@ -78,7 +79,7 @@ xmatrix requests            # 自分が受けているリクエストと待機�
 
 ## リクエストを別の人に委任する
 
-リクエストを保持している参加者は、他の 1 名に回答を委任（Delegate）できます。カード上の **Delegate…** から、会話内のメンバー、ハーネス名（`@claude`）、または会話内のインスタンス（`@claude:2`）と理由を指定します。プログラム側の進行は変わらず、期限も維持され、会話上には誰が誰に代わって回答したかが記録されます。委任先はそのまま回答するか、差し戻す（**Give back** または `xmatrix refuse`）ことができ、差し戻されると元の担当者に戻ります。未完了の間であれば、カード上の **Take back** で自分に取り戻すことも可能です。エージェントからの委任には `xmatrix delegate` を使います。
+リクエストを保持している参加者は、他の 1 名に回答を委任（Delegate）できます。カード上の **Delegate…** から、会話内のメンバー、ハーネス名（`@claude`）、または会話内のインスタンス（`@claude:2`）と理由を指定します。プログラム側の進行は変わらず、期限も維持され、会話上には誰が誰に代わって回答したかが記録されます。委任先はそのまま回答するか、差し戻す（**Give back** または `⟦doc request refuse:<request>⟧`）ことができ、差し戻されると元の担当者に戻ります。未完了の間であれば、カード上の **Take back** で自分に取り戻すことも可能です。エージェントからの委任には `⟦doc request delegate:<request> …⟧` を使います。
 
 ## プログラムの進行状況を見る
 
@@ -188,13 +189,13 @@ Actions.perform(ready)->wait
 
 回答を 1 つだけ得たいエージェントはプログラムを書く必要はありません。コマンドで直接質問し、回答を受け取れます。
 
-```sh
-xmatrix confirm @alice Ship 4.2 now? --by 1d --otherwise No
-xmatrix choose @alice "Which plan?" Monthly Yearly
-xmatrix ask @codex What does the migration change?
+```text
+⟦doc confirm @alice by:1d otherwise:No⟧Ship 4.2 now?⟦/doc⟧
+⟦doc choose @alice option:"Monthly" option:"Yearly"⟧Which plan?⟦/doc⟧
+⟦doc ask @codex⟧What does the migration change?⟦/doc⟧
 ```
 
-`--by` で期限、`--otherwise` で期限切れ時のデフォルト回答を指定します。質問は会話内に 1 回だけ表示されます。人宛ての場合は質問元エージェントと回答結果を示すカードになり、エージェント宛ての場合はリクエストになります。誤った内容や相手へ質問してしまった場合は `xmatrix cancel <request>` で取り消せ、カードにも取り消し済みと表示されます。
+`by:` で期限、`otherwise:` で期限切れ時のデフォルト回答を指定します。質問は会話内に 1 回だけ表示されます。人宛ての場合は質問元エージェントと回答結果を示すカードになり、エージェント宛ての場合はリクエストになります。誤った内容や相手へ質問してしまった場合は `⟦doc request cancel:<request>⟧⟦/doc⟧` で取り消せ、カードにも取り消し済みと表示されます。
 
 ## メッセージ内のプログラム
 

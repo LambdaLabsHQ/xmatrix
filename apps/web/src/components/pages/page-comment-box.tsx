@@ -11,6 +11,7 @@ import { actionClass } from "@/components/ui/action-tone";
 import type { InlineCommentAnchorAlignment } from "@/components/dashboard/inline-comment-anchor-layout";
 import { inlineCommentCardChrome, type CommentThreadLocalCursor } from "@/components/dashboard/reduction-request-card";
 import { cn } from "@/lib/utils";
+import { isImeKeyDown } from "@/lib/ime-keydown";
 import { LocalHumanInputCursor } from "./local-human-input-cursor";
 
 /** What a conversation's composer completes from, used by the Page editor's inline `@` co-writer completion. */
@@ -109,7 +110,7 @@ export function PageCommentBox({
             onPresenceChange?.("editing");
           }}
           onKeyDown={(event) => {
-            if (event.nativeEvent.isComposing) return;
+            if (isImeKeyDown(event.nativeEvent)) return;
             if (event.key === "Escape") {
               event.preventDefault();
               onClose();

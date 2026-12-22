@@ -26,10 +26,9 @@ import {
   hubOrigin,
   internalClientHeaders,
   requestFailure,
-  requireAuth,
-  requireHumanAuth,
 } from "./index-shared";
 import { failureResponse } from "./error-contract";
+import { NO_STORE, readJsonObject, withHubRoute } from "./route-helpers";
 import type { Env } from "./types";
 
 /** How recently an account was made for a provider sign-in to count as having made it. */
@@ -192,39 +191,34 @@ export function registerAppSignInRoutes(app: Hono<{ Bindings: Env }>): void {
     }
   });
 
-  app.post(HUB_ROUTES.extension_sign_in_authorize, async (c) => {
-    try {
-      const bearer = readBearerToken(c.req.header("authorization"));
-      const authUser = requireHumanAuth(await requireAuth(c.req.raw, c.env));
-      if (bearer && !await accessTokenSessionAlive(c.env, bearer)) {
-        throw new InvalidAuthTokenError();
-      }
-      const body = (await c.req.json<{
-        codeChallenge?: unknown; codeChallengeMethod?: unknown; state?: unknown;
-      }>().catch(() => ({}))) as {
-        codeChallenge?: unknown; codeChallengeMethod?: unknown; state?: unknown;
-      };
-      const challenge = typeof body.codeChallenge === "string" ? body.codeChallenge : undefined;
-      const state = typeof body.state === "string" ? body.state : undefined;
-      if (body.codeChallengeMethod !== "S256" || !isPkceChallenge(challenge) || !isAppSignInState(state)) {
-        await logAuthMetric({ routeGroup: "extension_sign_in_authorize", status: 400, outcome: "invalid_request", userId: authUser.id });
-        return c.json({ error: "Invalid Chrome extension sign-in parameters" }, 400, { "cache-control": "no-store" });
-      }
-      const authorized = await brokerJson<{ code: string; state: string }>(c, "authorize", {
-        challenge,
-        state,
-        user: authUser,
-        sessionLabel: SESSION_LABELS.extension,
-      });
-      if (!authorized?.code) {
-        return c.json({ error: "xMatrix couldn't finish the extension sign-in. Try again." }, 503, { "cache-control": "no-store" });
-      }
-      await logAuthMetric({ routeGroup: "extension_sign_in_authorize", status: 200, outcome: "authorized", userId: authUser.id });
-      return c.json({ code: authorized.code, state: authorized.state }, 200, { "cache-control": "no-store" });
-    } catch (error) {
-      return failureResponse(requestFailure(error));
+  app.post(HUB_ROUTES.extension_sign_in_authorize, withHubRoute({
+    auth: "human",
+    headers: NO_STORE,
+    errors: (_c, error) => failureResponse(requestFailure(error)),
+  }, async ({ c, user: authUser }) => {
+    const bearer = readBearerToken(c.req.header("authorization"));
+    if (bearer && !await accessTokenSessionAlive(c.env, bearer)) {
+      throw new InvalidAuthTokenError();
     }
-  });
+    const body = await readJsonObject(c);
+    const challenge = typeof body.codeChallenge === "string" ? body.codeChallenge : undefined;
+    const state = typeof body.state === "string" ? body.state : undefined;
+    if (body.codeChallengeMethod !== "S256" || !isPkceChallenge(challenge) || !isAppSignInState(state)) {
+      await logAuthMetric({ routeGroup: "extension_sign_in_authorize", status: 400, outcome: "invalid_request", userId: authUser.id });
+      return c.json({ error: "Invalid Chrome extension sign-in parameters" }, 400, NO_STORE);
+    }
+    const authorized = await brokerJson<{ code: string; state: string }>(c, "authorize", {
+      challenge,
+      state,
+      user: authUser,
+      sessionLabel: SESSION_LABELS.extension,
+    });
+    if (!authorized?.code) {
+      return c.json({ error: "xMatrix couldn't finish the extension sign-in. Try again." }, 503, NO_STORE);
+    }
+    await logAuthMetric({ routeGroup: "extension_sign_in_authorize", status: 200, outcome: "authorized", userId: authUser.id });
+    return { code: authorized.code, state: authorized.state };
+  }));
 }
 
 function extensionSessionCorsHeaders(): Record<string, string> {

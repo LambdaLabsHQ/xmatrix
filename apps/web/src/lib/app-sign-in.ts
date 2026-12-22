@@ -68,9 +68,39 @@ export async function signInAppWithProvider(
 /** Set while this app window holds a person's sign-out; its session storage ends with the window. */
 const SIGNED_OUT_KEY = "xmatrix.app-signed-out";
 
+function signOutStorage(): Storage | null {
+  try {
+    return typeof window !== "undefined" ? window.sessionStorage : null;
+  } catch {
+    return null;
+  }
+}
+
 /** The person signed out in this window: the browser's web session is no longer theirs to resume. */
 export function rememberAppSignOut(): void {
-  window.sessionStorage.setItem(SIGNED_OUT_KEY, "1");
+  try {
+    signOutStorage()?.setItem(SIGNED_OUT_KEY, "1");
+  } catch {
+    // Ignore storage unavailability in restricted contexts.
+  }
+}
+
+/** True after an explicit sign-out in this shell session (forces ephemeral/fresh browser sign-in). */
+export function hasSignedOutInApp(): boolean {
+  try {
+    return signOutStorage()?.getItem(SIGNED_OUT_KEY) === "1";
+  } catch {
+    return false;
+  }
+}
+
+/** Clears the local sign-out marker once a fresh sign-in has succeeded. */
+export function clearAppSignOut(): void {
+  try {
+    signOutStorage()?.removeItem(SIGNED_OUT_KEY);
+  } catch {
+    // Ignore storage unavailability.
+  }
 }
 
 /**
@@ -83,7 +113,7 @@ export function rememberAppSignOut(): void {
 export async function signInAppWithExistingSession(
   bridge: DesktopBridge,
 ): Promise<{ session: AuthResponse; newAccount: boolean } | null> {
-  if (!bridge.authorizeInBrowser || window.sessionStorage.getItem(SIGNED_OUT_KEY)) return null;
+  if (!bridge.authorizeInBrowser || hasSignedOutInApp()) return null;
   const verifier = randomBase64Url(32);
   const state = randomBase64Url(16);
   const start = new URL(HUB_ROUTES.app_sign_in_start, authBaseUrl());

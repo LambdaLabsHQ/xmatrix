@@ -15,7 +15,12 @@ import {
   ifc_stream_persisted_merge_decision,
   ifc_validate_live_token_pin,
 } from "#mbt";
-import { bi64, i64, int, nat } from "./primitives.js";
+import { clampBi64, clampInt, i64, int, nat } from "./primitives.js";
+
+const IFC_I64_MAX = 9_007_199_254_740_989n;
+const IFC_INT_MAX = 999_999_999;
+const ifcBi64 = (v: bigint) => clampBi64(v, 0n, IFC_I64_MAX);
+const ifcNat = (v: number) => clampInt(v, 0, IFC_INT_MAX, 0);
 
 // --- Unidirectional IFC-DSL Kernel & Pure Reducers ---
 
@@ -44,18 +49,18 @@ export interface IfcStepOutcome {
 
 function toMbtIfcState(s: IfcDocState) {
   return {
-    authored_body_hash: bi64(s.authoredBodyHash),
-    pending_op_count: nat(s.pendingOpCount),
-    active_ticket_id: bi64(s.activeTicketId),
-    committed_body_hash: bi64(s.committedBodyHash),
-    committed_version: bi64(s.committedVersion),
-    settled_op_count: nat(s.settledOpCount),
-    preview_body_hash: bi64(s.previewBodyHash),
-    warmup_version: bi64(s.warmupVersion),
-    acked_hint_seq: bi64(s.ackedHintSeq),
-    runtime_chip_tag: int(s.runtimeChipTag),
+    authored_body_hash: ifcBi64(s.authoredBodyHash),
+    pending_op_count: ifcNat(s.pendingOpCount),
+    active_ticket_id: ifcBi64(s.activeTicketId),
+    committed_body_hash: ifcBi64(s.committedBodyHash),
+    committed_version: ifcBi64(s.committedVersion),
+    settled_op_count: ifcNat(s.settledOpCount),
+    preview_body_hash: ifcBi64(s.previewBodyHash),
+    warmup_version: ifcBi64(s.warmupVersion),
+    acked_hint_seq: ifcBi64(s.ackedHintSeq),
+    runtime_chip_tag: ifcNat(s.runtimeChipTag),
     low_branch_flag: s.lowBranchFlag,
-    ime_candidate_hash: bi64(s.imeCandidateHash),
+    ime_candidate_hash: ifcBi64(s.imeCandidateHash),
   };
 }
 
@@ -107,7 +112,7 @@ export const ifcDslApplyAuthoredOp = (
   opCommitNow: boolean,
 ): IfcStepOutcome =>
   fromMbtIfcOutcome(
-    ifc_dsl_apply_authored_op(toMbtIfcState(state), bi64(opBodyHash), opCommitNow) as Parameters<typeof fromMbtIfcOutcome>[0],
+    ifc_dsl_apply_authored_op(toMbtIfcState(state), ifcBi64(opBodyHash), opCommitNow) as Parameters<typeof fromMbtIfcOutcome>[0],
   );
 
 export const ifcDslApplyVerifiedCheckpoint = (
@@ -119,9 +124,9 @@ export const ifcDslApplyVerifiedCheckpoint = (
   fromMbtIfcOutcome(
     ifc_dsl_apply_verified_checkpoint(
       toMbtIfcState(state),
-      bi64(checkpointBodyHash),
-      bi64(checkpointVersion),
-      nat(checkpointSettledCount),
+      ifcBi64(checkpointBodyHash),
+      ifcBi64(checkpointVersion),
+      ifcNat(checkpointSettledCount),
     ) as Parameters<typeof fromMbtIfcOutcome>[0],
   );
 
@@ -131,7 +136,7 @@ export const ifcDslIngestHistoryWarmup = (
   pageVersion: bigint,
 ): IfcStepOutcome =>
   fromMbtIfcOutcome(
-    ifc_dsl_ingest_history_warmup(toMbtIfcState(state), bi64(pageBodyHash), bi64(pageVersion)) as Parameters<typeof fromMbtIfcOutcome>[0],
+    ifc_dsl_ingest_history_warmup(toMbtIfcState(state), ifcBi64(pageBodyHash), ifcBi64(pageVersion)) as Parameters<typeof fromMbtIfcOutcome>[0],
   );
 
 export const ifcDslIngestPersistenceAck = (
@@ -139,7 +144,7 @@ export const ifcDslIngestPersistenceAck = (
   ackSeq: bigint,
 ): IfcStepOutcome =>
   fromMbtIfcOutcome(
-    ifc_dsl_ingest_persistence_ack(toMbtIfcState(state), bi64(ackSeq)) as Parameters<typeof fromMbtIfcOutcome>[0],
+    ifc_dsl_ingest_persistence_ack(toMbtIfcState(state), ifcBi64(ackSeq)) as Parameters<typeof fromMbtIfcOutcome>[0],
   );
 
 export const ifcDslIngestRuntimeProjection = (
@@ -151,9 +156,9 @@ export const ifcDslIngestRuntimeProjection = (
   fromMbtIfcOutcome(
     ifc_dsl_ingest_runtime_projection(
       toMbtIfcState(state),
-      int(chipTag),
+      ifcNat(chipTag),
       branchFlag,
-      bi64(candidateHash),
+      ifcBi64(candidateHash),
     ) as Parameters<typeof fromMbtIfcOutcome>[0],
   );
 

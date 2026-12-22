@@ -4,7 +4,7 @@
  * the app, not the browser, then finishes it with its own sign-in.
  */
 
-const CONNECT_KEYS = ["state", "code", "configurationId", "teamId", "next", "flow", "error"];
+import { CONNECT_RETURN_KEYS } from "@xmatrix/protocol/desktop";
 
 /** The app path for a deep link; anything unknown opens the app itself. */
 export function deepLinkAppPath(value: string, protocol = "xmatrix"): string {
@@ -18,7 +18,7 @@ export function deepLinkAppPath(value: string, protocol = "xmatrix"): string {
   if (url.hostname === "login") return `/login${url.search}`;
   if (url.hostname === "connect" && url.pathname === "/oauth") {
     const query = new URLSearchParams();
-    for (const key of CONNECT_KEYS) {
+    for (const key of CONNECT_RETURN_KEYS) {
       const values = url.searchParams.getAll(key);
       if (values.length === 1 && values[0]!.length <= 4_096) query.set(key, values[0]!);
     }

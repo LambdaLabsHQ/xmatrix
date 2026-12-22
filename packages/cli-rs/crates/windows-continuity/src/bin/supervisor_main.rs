@@ -291,7 +291,7 @@ fn run() -> Result<(), Box<dyn std::error::Error>> {
             if let Some(transaction) = kernel.payload().transaction.clone()
                 && transaction.kind == xmatrix_windows_continuity::TransactionKind::Update
             {
-                let source_hub_epoch = transaction
+                let fallback_epoch = transaction
                     .source_hub_epoch
                     .ok_or("failed update has no source Hub epoch")?
                     .saturating_add(u64::from(matches!(
@@ -302,6 +302,10 @@ fn run() -> Result<(), Box<dyn std::error::Error>> {
                             | xmatrix_windows_continuity::ActivationPhase::StablePersisted
                             | xmatrix_windows_continuity::ActivationPhase::StableGranted
                     )));
+                let source_hub_epoch = transaction
+                    .observed_hub_epoch
+                    .filter(|&epoch| epoch > 0)
+                    .map_or(fallback_epoch, |observed| observed.max(fallback_epoch));
                 let rollback = if transaction.target_sha256 == kernel.payload().committed.sha256 {
                     kernel
                         .payload()
@@ -433,6 +437,9 @@ fn supervise_activation(
                     return Err(
                         "Hub receipt does not match the exact Supervisor transaction".into(),
                     );
+                }
+                if kernel.note_observed_hub_epoch(hub_epoch) {
+                    journal.store(kernel.payload())?;
                 }
                 match phase.as_str() {
                     "activation_prepared" => {
@@ -647,175 +654,180 @@ fn supervise_stable_daemon(
         ControlMessage, KernelEvent, TransactionKind, current_unix_time, verify_signed_artifact,
     };
 
-    let message = receive_authenticated(control, receive_guard)?;
-    let ControlMessage::StageCandidate {
-        transaction_id,
-        nonce,
-        source_hub_epoch,
-        artifact,
-    } = message
-    else {
-        return Err("stable daemon sent an unexpected Supervisor control message".into());
-    };
-    if transaction_id.trim().is_empty() || nonce.len() < 32 || source_hub_epoch == 0 {
-        return Err("candidate transaction identity is invalid".into());
-    }
-    artifact.validate()?;
-    let candidate = std::fs::canonicalize(&artifact.executable_path)?;
-    let release_envelope = std::fs::canonicalize(&artifact.release_envelope_path)?;
-    let canonical_root = std::fs::canonicalize(root)?;
-    if !candidate.starts_with(&canonical_root) || !release_envelope.starts_with(&canonical_root) {
-        return Err("candidate or signed envelope escaped its managed root".into());
-    }
-    verify_signed_artifact(
-        &artifact,
-        current_unix_time()?,
-        kernel.payload().committed.release_sequence,
-        Some(&kernel.payload().committed.publisher_sha256),
-        false,
-    )?;
-    // The envelope signs these bytes and their release sequence, which one
-    // core's betas share, but not the version the daemon reported for them. Run
-    // the verified bytes to prove that version before the kernel orders it
-    // against the committed release.
-    xmatrix_windows_continuity::verify_reported_version(
-        &reported_version(&candidate)?,
-        &artifact.version,
-    )?;
-    kernel.apply(KernelEvent::StageCandidate {
-        transaction_id: transaction_id.clone(),
-        nonce: nonce.clone(),
-        kind: TransactionKind::Update,
-        source_hub_epoch: Some(source_hub_epoch),
-        artifact,
-    })?;
-    journal.store(kernel.payload())?;
-    events.append(
-        "supervisor",
-        "candidate_staged",
-        Some(&transaction_id),
-        kernel
-            .payload()
-            .candidate
-            .as_ref()
-            .map(|value| value.sha256.as_str()),
-        Some("candidate_staged"),
-        None,
-    )?;
-
-    let mut preflight = std::process::Command::new(&candidate);
-    preflight
-        .arg("daemon")
-        .env("XMATRIX_DAEMON_PREFLIGHT", "1")
-        .env_remove("XMATRIX_SUPERVISOR_CONTROL_PROTOCOL")
-        .env_remove("XMATRIX_SUPERVISOR_CONTROL_READ_HANDLE")
-        .env_remove("XMATRIX_SUPERVISOR_CONTROL_WRITE_HANDLE")
-        .stdin(Stdio::null())
-        .stdout(Stdio::null())
-        .stderr(Stdio::null());
-    const CREATE_NO_WINDOW: u32 = 0x0800_0000;
-    preflight.creation_flags(CREATE_NO_WINDOW);
-    if !preflight.status()?.success() {
-        kernel.apply(KernelEvent::AbortBeforeCommit)?;
-        journal.store(kernel.payload())?;
-        send_authenticated(
-            control,
-            send_sequence,
-            control_nonce,
-            ControlMessage::FailClosed {
-                transaction_id: Some(transaction_id),
-                reason: "candidate daemon preflight failed".into(),
-            },
+    loop {
+        let message = receive_authenticated(control, receive_guard)?;
+        let ControlMessage::StageCandidate {
+            transaction_id,
+            nonce,
+            source_hub_epoch,
+            artifact,
+        } = message
+        else {
+            return Err("stable daemon sent an unexpected Supervisor control message".into());
+        };
+        if transaction_id.trim().is_empty() || nonce.len() < 32 || source_hub_epoch == 0 {
+            return Err("candidate transaction identity is invalid".into());
+        }
+        artifact.validate()?;
+        let candidate = std::fs::canonicalize(&artifact.executable_path)?;
+        let release_envelope = std::fs::canonicalize(&artifact.release_envelope_path)?;
+        let canonical_root = std::fs::canonicalize(root)?;
+        if !candidate.starts_with(&canonical_root) || !release_envelope.starts_with(&canonical_root) {
+            return Err("candidate or signed envelope escaped its managed root".into());
+        }
+        verify_signed_artifact(
+            &artifact,
+            current_unix_time()?,
+            kernel.payload().committed.release_sequence,
+            Some(&kernel.payload().committed.publisher_sha256),
+            false,
         )?;
-        return supervise_stable_daemon(
-            root,
-            journal,
-            kernel,
-            control,
-            receive_guard,
-            send_sequence,
-            control_nonce,
-            events,
-        );
-    }
-    kernel.apply(KernelEvent::PreflightPassed)?;
-    journal.store(kernel.payload())?;
-    kernel.apply(KernelEvent::BeginDrain)?;
-    journal.store(kernel.payload())?;
-    send_authenticated(
-        control,
-        send_sequence,
-        control_nonce,
-        ControlMessage::BeginDrain {
+        // The envelope signs these bytes and their release sequence, which one
+        // core's betas share, but not the version the daemon reported for them. Run
+        // the verified bytes to prove that version before the kernel orders it
+        // against the committed release.
+        xmatrix_windows_continuity::verify_reported_version(
+            &reported_version(&candidate)?,
+            &artifact.version,
+        )?;
+        kernel.apply(KernelEvent::StageCandidate {
             transaction_id: transaction_id.clone(),
             nonce: nonce.clone(),
-        },
-    )?;
-    match receive_authenticated(control, receive_guard)? {
-        ControlMessage::DrainReady {
-            transaction_id: received_transaction,
-            nonce: received_nonce,
-            run_set_digest,
-            generation_pins,
-        } if received_transaction == transaction_id && received_nonce == nonce => {
-            kernel.apply(KernelEvent::DrainReady {
-                run_set_digest,
-                generation_pins,
-            })?;
-            journal.store(kernel.payload())?;
-            events.append(
-                "supervisor",
-                "drain_ready",
-                Some(&transaction_id),
-                kernel
-                    .payload()
-                    .candidate
-                    .as_ref()
-                    .map(|value| value.sha256.as_str()),
-                Some("draining"),
-                None,
-            )?;
-        }
-        ControlMessage::AbortDrain {
-            transaction_id: received_transaction,
-            nonce: received_nonce,
-            reason: _,
-        } if received_transaction == transaction_id && received_nonce == nonce => {
+            kind: TransactionKind::Update,
+            source_hub_epoch: Some(source_hub_epoch),
+            artifact,
+        })?;
+        journal.store(kernel.payload())?;
+        events.append(
+            "supervisor",
+            "candidate_staged",
+            Some(&transaction_id),
+            kernel
+                .payload()
+                .candidate
+                .as_ref()
+                .map(|value| value.sha256.as_str()),
+            Some("candidate_staged"),
+            None,
+        )?;
+
+        let mut preflight = std::process::Command::new(&candidate);
+        preflight
+            .arg("daemon")
+            .env("XMATRIX_DAEMON_PREFLIGHT", "1")
+            .env_remove("XMATRIX_SUPERVISOR_CONTROL_PROTOCOL")
+            .env_remove("XMATRIX_SUPERVISOR_CONTROL_READ_HANDLE")
+            .env_remove("XMATRIX_SUPERVISOR_CONTROL_WRITE_HANDLE")
+            .stdin(Stdio::null())
+            .stdout(Stdio::null())
+            .stderr(Stdio::null());
+        const CREATE_NO_WINDOW: u32 = 0x0800_0000;
+        preflight.creation_flags(CREATE_NO_WINDOW);
+        let preflight_ok = run_bounded_preflight(&mut preflight, std::time::Duration::from_secs(30))?;
+        if !preflight_ok {
             kernel.apply(KernelEvent::AbortBeforeCommit)?;
             journal.store(kernel.payload())?;
             send_authenticated(
                 control,
                 send_sequence,
                 control_nonce,
-                ControlMessage::DrainAborted {
-                    transaction_id,
-                    nonce,
+                ControlMessage::FailClosed {
+                    transaction_id: Some(transaction_id),
+                    reason: "candidate daemon preflight failed".into(),
                 },
             )?;
-            return supervise_stable_daemon(
-                root,
-                journal,
-                kernel,
-                control,
-                receive_guard,
-                send_sequence,
-                control_nonce,
-                events,
-            );
+            continue;
         }
-        _ => return Err("daemon drain evidence does not match the candidate transaction".into()),
+        kernel.apply(KernelEvent::PreflightPassed)?;
+        journal.store(kernel.payload())?;
+        kernel.apply(KernelEvent::BeginDrain)?;
+        journal.store(kernel.payload())?;
+        send_authenticated(
+            control,
+            send_sequence,
+            control_nonce,
+            ControlMessage::BeginDrain {
+                transaction_id: transaction_id.clone(),
+                nonce: nonce.clone(),
+            },
+        )?;
+        match receive_authenticated(control, receive_guard)? {
+            ControlMessage::DrainReady {
+                transaction_id: received_transaction,
+                nonce: received_nonce,
+                run_set_digest,
+                generation_pins,
+            } if received_transaction == transaction_id && received_nonce == nonce => {
+                kernel.apply(KernelEvent::DrainReady {
+                    run_set_digest,
+                    generation_pins,
+                })?;
+                journal.store(kernel.payload())?;
+                events.append(
+                    "supervisor",
+                    "drain_ready",
+                    Some(&transaction_id),
+                    kernel
+                        .payload()
+                        .candidate
+                        .as_ref()
+                        .map(|value| value.sha256.as_str()),
+                    Some("draining"),
+                    None,
+                )?;
+            }
+            ControlMessage::AbortDrain {
+                transaction_id: received_transaction,
+                nonce: received_nonce,
+                reason: _,
+            } if received_transaction == transaction_id && received_nonce == nonce => {
+                kernel.apply(KernelEvent::AbortBeforeCommit)?;
+                journal.store(kernel.payload())?;
+                send_authenticated(
+                    control,
+                    send_sequence,
+                    control_nonce,
+                    ControlMessage::DrainAborted {
+                        transaction_id,
+                        nonce,
+                    },
+                )?;
+                continue;
+            }
+            _ => return Err("daemon drain evidence does not match the candidate transaction".into()),
+        }
+        send_authenticated(
+            control,
+            send_sequence,
+            control_nonce,
+            ControlMessage::CommitExit {
+                transaction_id,
+                nonce,
+            },
+        )?;
+        append_kernel_event(events, kernel, "commit_exit_granted", "draining", None)?;
+        return Ok(true);
     }
-    send_authenticated(
-        control,
-        send_sequence,
-        control_nonce,
-        ControlMessage::CommitExit {
-            transaction_id,
-            nonce,
-        },
-    )?;
-    append_kernel_event(events, kernel, "commit_exit_granted", "draining", None)?;
-    Ok(true)
+}
+
+#[cfg(windows)]
+fn run_bounded_preflight(
+    command: &mut std::process::Command,
+    timeout: std::time::Duration,
+) -> Result<bool, Box<dyn std::error::Error>> {
+    let mut child = command.spawn()?;
+    let deadline = std::time::Instant::now() + timeout;
+    loop {
+        if let Some(status) = child.try_wait()? {
+            return Ok(status.success());
+        }
+        if std::time::Instant::now() >= deadline {
+            let _ = child.kill();
+            let _ = child.wait();
+            return Ok(false);
+        }
+        std::thread::sleep(std::time::Duration::from_millis(50));
+    }
 }
 
 #[cfg(windows)]

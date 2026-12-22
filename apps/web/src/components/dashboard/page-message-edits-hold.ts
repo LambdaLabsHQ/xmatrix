@@ -1,4 +1,5 @@
 import type { QueryClient } from "@tanstack/react-query";
+import { flowLayoutRetention } from "@/lib/query/flow-layout-retention";
 import { xmatrixQueryKeys } from "@/lib/query/query-keys";
 import { shouldRetryXMatrixQuery, withAttemptTimeout, XMatrixApiError } from "@/lib/query/api-client";
 import { xmatrixHubRead } from "@/lib/query/hub-read";
@@ -58,7 +59,9 @@ export function initialPageEditsFromWiderScope(
   const prior = scope.messageIds;
   const state = client.getQueryState<VersionedPageEditsResult>(pageEditsQueryKey(userId, channelId, revision, prior));
   if (!state || state.status !== "success" || state.isInvalidated || state.fetchStatus !== "idle"
-    || now < state.dataUpdatedAt || now - state.dataUpdatedAt >= PAGE_EDITS_STALE_MS
+    // Pass the original age to useQuery. An exact revision can paint while
+    // a stale result revalidates, just like the bundled window.
+    || now < state.dataUpdatedAt || now - state.dataUpdatedAt > flowLayoutRetention.gcTime
     || state.data?.contentRevision !== revision
     || !Array.isArray(state.data.edits)) return;
   const covered = new Set(prior);

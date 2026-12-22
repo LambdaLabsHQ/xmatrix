@@ -20,6 +20,10 @@ import {
   parseMoonBitPackage,
   parseMoonCoverageSummary,
 } from "./formal-coverage.mjs";
+import {
+  discoverCoLocatedMoonBitPackages,
+  verifyOrBuildCoLocatedMoonBitPackage,
+} from "./moonbit-build-lib.mjs";
 
 const rootDir = path.resolve(path.dirname(fileURLToPath(import.meta.url)), "..");
 const mbtDir = path.join(rootDir, "packages/core-mbt/mbt");
@@ -124,14 +128,31 @@ function main() {
     }
   }
 
+  const coLocated = discoverCoLocatedMoonBitPackages(rootDir);
+  const proverEnv = buildProverEnv();
+  for (const pkgInfo of coLocated) {
+    const res = verifyOrBuildCoLocatedMoonBitPackage(rootDir, pkgInfo, {
+      writeMode,
+      env: proverEnv,
+    });
+    drifted.push(...res.drifted);
+    console.log(
+      `MoonBit domain package ${pkgInfo.relMbtDir}: ${res.packageCount} foreign_library bundle(s) ${writeMode ? "built" : "verified"}.`,
+    );
+  }
+
   if (drifted.length > 0) {
     console.error("MoonBit generated artifacts are out of date:");
     for (const file of drifted) console.error(`  - ${file}`);
-    console.error("Run `pnpm run moon:build` to regenerate from packages/core-mbt/mbt.");
+    console.error("Run `pnpm run moon:build` to regenerate MoonBit artifacts.");
     process.exit(1);
   }
 
-  console.log(writeMode ? "OK: MoonBit core proved and generated artifacts updated." : "OK: MoonBit core proved with zero generated artifact drift.");
+  console.log(
+    writeMode
+      ? `OK: MoonBit core proved and ${1 + coLocated.length} MoonBit module root(s) updated.`
+      : `OK: MoonBit core proved and ${1 + coLocated.length} MoonBit module root(s) verified with zero drift.`,
+  );
 }
 
 main();

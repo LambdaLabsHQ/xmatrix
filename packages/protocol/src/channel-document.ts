@@ -1,20 +1,21 @@
-import type { ChannelAttachment } from "./authority-runtime.js";
 import {
-  anyStr,
-  arr,
-  asRecord,
-  bool,
-  decodeRecord,
-  filterArr,
-  nonNegInt,
-  nullableId,
-  oneOf,
-  opt,
-  posInt,
-  str,
-  trimmedStr,
-} from "./codec.js";
-import { isPlainRecord } from "./plain-record.js";
+  extractChannelDocumentOutlineMbt,
+  isOutlineEligibleChannelBodyMbt,
+  plainOutlineHeadingText as plainOutlineHeadingTextMbt,
+  scanMarkdownHeadingStep,
+  validateChannelDocumentCommentCreateRequestJson,
+  validateChannelDocumentCommentPayloadJson,
+  validateChannelDocumentCommentUpdateRequestJson,
+  validateChannelDocumentCursorRequestJson,
+  validateChannelDocumentPatchRequestJson,
+  validateCrossSourceCommentSpanJson,
+  validateDirectedDocumentRangeJson,
+  validateDocumentTransactionRequestJson,
+  validateDocumentTransactionUndoRequestJson,
+  validateDocumentWindowTokenJson,
+} from "#mbt/channel_doc";
+import type { ChannelAttachment } from "./authority-runtime.js";
+import { isPlainRecord, shieldLoneSurrogatesInString, unshieldLoneSurrogatesInValue } from "./plain-record.js";
 import type { WorkingPresenceVerb } from "./working-presence.js";
 
 /** Canonical separator inserted between adjacent storage chunks in the blockless document view. */
@@ -444,552 +445,111 @@ export interface ChannelDocumentCursorRequest {
   readonly object?: string;
 }
 
-const MAX_PATCH_TEXT_CHARS = 200_000;
-const MAX_ID_LEN = 300;
-const MAX_TRANSACTION_SPANS = 64;
-const MAX_DOC_COMMENT_BODY_CHARS = 16_000;
-const MAX_DOC_COMMENT_QUOTE_CHARS = 4_000;
-const MAX_DOC_COMMENT_REPLIES = 200;
-const MAX_CROSS_SOURCE_COMMENT_SPANS = 16;
-const MAX_SPAN_REMOVE_ATTACHMENTS = 64;
-
-const idStr = trimmedStr(MAX_ID_LEN);
-const opIdStr = trimmedStr(200);
-const nullableDocId = nullableId(MAX_ID_LEN);
-const patchText = str(MAX_PATCH_TEXT_CHARS);
-const anyPatchText = anyStr(MAX_PATCH_TEXT_CHARS);
-const ctxText = anyStr(2_000);
-const cursorVerb = oneOf(["reading", "editing", "writing"] as const);
-const affinityDec = oneOf(["before", "after"] as const);
-const commentStatusDec = oneOf(["open", "resolving", "resolved"] as const);
-const attachmentIdStr = str(128, { pattern: /^[a-zA-Z0-9_-]+$/u });
-const sha256Str = str(64, { pattern: /^[a-f0-9]{64}$/u });
-
-const PATCH_CTX_SHAPE = { contextBefore: opt(ctxText), contextAfter: opt(ctxText) };
-const BLOCK_ENDPOINTS_SHAPE = {
-  startBlockId: opt(idStr),
-  startCharOffset: opt(nonNegInt),
-  endBlockId: opt(idStr),
-  endCharOffset: opt(nonNegInt),
-};
-
-export function parseDocumentWindowToken(value: unknown): DocumentWindowToken | undefined {
-  const token = decodeRecord(value, {
-    contentRevision: nonNegInt,
-    firstBlockId: nullableDocId,
-    lastBlockId: nullableDocId,
-    totalChars: nonNegInt,
-  });
-  return token && (token.firstBlockId === null) === (token.lastBlockId === null) ? token : undefined;
-}
-
-export function parseUnifiedDocumentRef(value: unknown): UnifiedDocumentRef | undefined {
-  const rec = asRecord(value);
-  if (!rec) return undefined;
-  if (rec.kind === "flow") {
-    const channelId = idStr(rec.channelId);
-    return channelId ? { kind: "flow", channelId } : undefined;
+function toPlainRecordJson(value: unknown): { readonly raw: string; readonly shieldedSurrogates: boolean } {
+  if (!isPlainRecord(value)) return { raw: "", shieldedSurrogates: false };
+  let shieldedSurrogates = false;
+  try {
+    const raw =
+      JSON.stringify(value, (_k, v) => {
+        if (typeof v === "number" && !Number.isFinite(v)) {
+          return { __nonFiniteNumber: true };
+        }
+        if (typeof v === "string") {
+          const res = shieldLoneSurrogatesInString(v);
+          if (res.shielded) shieldedSurrogates = true;
+          return res.text;
+        }
+        if (v !== null && typeof v === "object" && !Array.isArray(v) && !isPlainRecord(v)) {
+          return { __nonPlainObject: true };
+        }
+        return v;
+      }) ?? "";
+    return { raw, shieldedSurrogates };
+  } catch {
+    return { raw: "", shieldedSurrogates: false };
   }
-  if (rec.kind === "page") {
-    const parsed = decodeRecord(rec, { spaceId: idStr, pageId: idStr, sectionSlug: opt(idStr) });
-    return parsed ? { kind: "page", ...parsed } : undefined;
-  }
-  return undefined;
 }
 
-export function parseDocumentEndpoint(value: unknown): DocumentEndpoint | undefined {
-  const ep = decodeRecord(value, {
-    blockId: opt(idStr),
-    charOffset: opt(nonNegInt),
-    docOffset: opt(nonNegInt),
-    affinity: opt(affinityDec),
-  });
-  if (!ep) return undefined;
-  if (ep.blockId !== undefined && ep.charOffset === undefined) return undefined;
-  if (ep.blockId === undefined && ep.docOffset === undefined) return undefined;
-  return ep;
+function runJsonParser<T>(value: unknown, validator: (rawJson: string) => string | undefined): T | undefined {
+  const { raw, shieldedSurrogates } = toPlainRecordJson(value);
+  if (!raw) return undefined;
+  const out = validator(raw);
+  if (out === undefined) return undefined;
+  const parsed = JSON.parse(out) as T;
+  return shieldedSurrogates ? unshieldLoneSurrogatesInValue(parsed) : parsed;
 }
 
-export function parseDirectedDocumentRange(value: unknown): DirectedDocumentRange | undefined {
-  return decodeRecord(value, {
-    anchor: parseDocumentEndpoint,
-    focus: parseDocumentEndpoint,
-    windowToken: opt(parseDocumentWindowToken),
-    quote: opt(anyPatchText),
-    ...PATCH_CTX_SHAPE,
-  });
-}
+/** @testonly */
+export const parseDocumentWindowToken = (value: unknown): DocumentWindowToken | undefined =>
+  runJsonParser<DocumentWindowToken>(value, validateDocumentWindowTokenJson);
 
-const PATCH_META_SHAPE = {
-  windowToken: opt(parseDocumentWindowToken),
-  expectedRevision: opt(nonNegInt),
-  opId: opt(opIdStr),
-};
+/** @testonly */
+export const parseDirectedDocumentRange = (value: unknown): DirectedDocumentRange | undefined =>
+  runJsonParser<DirectedDocumentRange>(value, validateDirectedDocumentRangeJson);
 
-export function parseChannelDocumentPatchRequest(value: unknown): ChannelDocumentPatchRequest | undefined {
-  const rec = asRecord(value);
-  if (!rec || typeof rec.mode !== "string") return undefined;
-  const meta = decodeRecord(rec, PATCH_META_SHAPE);
-  if (!meta) return undefined;
-  if (rec.mode === "patch") {
-    const p = decodeRecord(rec, { oldText: patchText, newText: anyPatchText, ...PATCH_CTX_SHAPE });
-    return p ? { mode: "patch", ...p, ...meta } : undefined;
-  }
-  if (rec.mode === "insert_after") {
-    const p = decodeRecord(rec, { anchorText: patchText, text: patchText, ...PATCH_CTX_SHAPE });
-    return p ? { mode: "insert_after", ...p, ...meta } : undefined;
-  }
-  if (rec.mode === "append") {
-    const text = patchText(rec.text);
-    return text && text.trim().length > 0 ? { mode: "append", text, ...meta } : undefined;
-  }
-  if (rec.mode === "replace_range") {
-    const p = decodeRecord(rec, { range: parseDirectedDocumentRange, text: anyPatchText, wholeBlock: opt(bool) });
-    if (!p) return undefined;
-    return { mode: "replace_range", range: p.range, text: p.text, ...(p.wholeBlock ? { wholeBlock: true } : {}), ...meta };
-  }
-  return undefined;
-}
+export const parseChannelDocumentPatchRequest = (value: unknown): ChannelDocumentPatchRequest | undefined =>
+  runJsonParser<ChannelDocumentPatchRequest>(value, validateChannelDocumentPatchRequestJson);
 
-export function parseChannelDocumentCursorRequest(value: unknown): ChannelDocumentCursorRequest | undefined {
-  const p = decodeRecord(value, {
-    verb: opt(cursorVerb),
-    quote: opt(str(4_000)),
-    docOffset: opt(nonNegInt),
-    docEnd: opt(nonNegInt),
-    windowToken: opt(parseDocumentWindowToken),
-    range: opt(parseDirectedDocumentRange),
-    object: opt(trimmedStr(160)),
-  });
-  if (!p) return undefined;
-  if (p.docEnd !== undefined && p.docOffset !== undefined && p.docEnd < p.docOffset) return undefined;
-  if (p.quote === undefined && p.docOffset === undefined && !p.range) return undefined;
-  return { ...p, verb: p.verb ?? "reading" };
-}
+export const parseChannelDocumentCursorRequest = (value: unknown): ChannelDocumentCursorRequest | undefined =>
+  runJsonParser<ChannelDocumentCursorRequest>(value, validateChannelDocumentCursorRequestJson);
 
-export function parseCrossSourceCommentSpan(raw: unknown): CrossSourceCommentSpan | undefined {
-  const rec = asRecord(raw);
-  const p = decodeRecord(rec, {
-    source: parseUnifiedDocumentRef,
-    expectedRevision: nonNegInt,
-    startBlockId: opt(idStr),
-    startCharOffset: nonNegInt,
-    endBlockId: opt(idStr),
-    endCharOffset: nonNegInt,
-    quote: anyStr(MAX_DOC_COMMENT_QUOTE_CHARS),
-  });
-  if (!p || !rec) return undefined;
-  if (p.source.kind === "flow" && !p.startBlockId) return undefined;
-  if (p.source.kind === "page" && p.endCharOffset < p.startCharOffset) return undefined;
-  if (p.source.kind === "flow" && (!p.endBlockId || p.endBlockId === p.startBlockId) && p.endCharOffset < p.startCharOffset) {
-    return undefined;
-  }
-  let placement: CrossSourceCommentSpan["placement"];
-  if (rec.placement !== undefined) {
-    if (p.source.kind !== "page") return undefined;
-    placement = decodeRecord(rec.placement, { blockId: idStr, tokenStart: nonNegInt });
-    if (!placement) return undefined;
-  }
-  return {
-    ...p,
-    ...(placement ? { placement } : {}),
-    ...(asRecord(rec.passage)?.kind === "detached" ? { passage: { kind: "detached" as const } } : {}),
-  };
-}
+/** @testonly */
+export const parseCrossSourceCommentSpan = (raw: unknown): CrossSourceCommentSpan | undefined =>
+  runJsonParser<CrossSourceCommentSpan>(raw, validateCrossSourceCommentSpanJson);
 
-const crossSourceSpansDec = arr(parseCrossSourceCommentSpan, { min: 1, max: MAX_CROSS_SOURCE_COMMENT_SPANS });
+export const parseChannelDocumentCommentPayload = (raw: unknown): ChannelDocumentCommentPayload | undefined =>
+  runJsonParser<ChannelDocumentCommentPayload>(raw, validateChannelDocumentCommentPayloadJson);
 
-const parseAttachmentRestoreEntry = (raw: unknown): DocumentAttachmentRestoreEntry | undefined =>
-  decodeRecord(raw, {
-    blockId: idStr,
-    id: idStr,
-    objectKey: trimmedStr(2_000),
-    contentHash: trimmedStr(128),
-    size: nonNegInt,
-    mimeType: trimmedStr(300),
-    name: trimmedStr(1_000),
-    slot: opt(posInt),
-  });
-
-function parseCommentAuthor(raw: Record<string, unknown>, authorLabel: string): CommentAuthor {
-  if (raw.authorKind !== "agent") return { authorKind: "user", authorLabel };
-  const authorInstanceId = nullableDocId(raw.authorInstanceId);
-  return { authorKind: "agent", authorLabel, ...(authorInstanceId ? { authorInstanceId } : {}) };
-}
-
-function parseCommentReply(raw: unknown): ChannelDocumentCommentReply | undefined {
-  const rec = asRecord(raw);
-  const p = decodeRecord(rec, {
-    id: str(128),
-    body: str(MAX_DOC_COMMENT_BODY_CHARS),
-    authorLabel: str(160),
-    createdAt: str(64),
-  });
-  if (!p || !rec) return undefined;
-  const authorUserId = rec.authorKind === "user" ? nullableDocId(rec.authorUserId) : undefined;
-  return {
-    id: p.id,
-    body: p.body,
-    ...parseCommentAuthor(rec, p.authorLabel),
-    ...(authorUserId ? { authorUserId } : {}),
-    createdAt: p.createdAt,
-  };
-}
-
-export function parseChannelDocumentCommentPayload(raw: unknown): ChannelDocumentCommentPayload | undefined {
-  const rec = asRecord(raw);
-  const p = decodeRecord(rec, {
-    charStart: nonNegInt,
-    charEnd: nonNegInt,
-    endChunkId: opt(idStr),
-    endCharOffset: opt(nonNegInt),
-    quote: anyStr(MAX_DOC_COMMENT_QUOTE_CHARS),
-    body: str(MAX_DOC_COMMENT_BODY_CHARS),
-    authorLabel: str(160),
-    createdAt: str(64),
-    status: commentStatusDec,
-    sourceSpans: opt(crossSourceSpansDec),
-  });
-  if (!p || !rec || p.charEnd < p.charStart) return undefined;
-  const resolvedAt = str(64)(rec.resolvedAt);
-  const resolvedBy = str(160)(rec.resolvedBy);
-  const replies = filterArr(parseCommentReply, MAX_DOC_COMMENT_REPLIES)(rec.replies) ?? [];
-  const crossSource = rec.crossSource === true || Boolean(p.sourceSpans?.some((s) => s.source.kind === "page"));
-  const rawPassage = asRecord(rec.passage);
-  const passage = rawPassage?.kind === "detached"
-    ? { kind: "detached" as const }
-    : rawPassage?.kind === "tree"
-      ? (() => {
-          const t = decodeRecord(rawPassage, { from: nonNegInt, to: nonNegInt });
-          return t && t.to > t.from ? { kind: "tree" as const, ...t } : undefined;
-        })()
-      : undefined;
-  return {
-    ...(passage ? { passage } : {}),
-    charStart: p.charStart,
-    charEnd: p.charEnd,
-    ...(p.endChunkId ? { endChunkId: p.endChunkId } : {}),
-    ...(p.endCharOffset !== undefined ? { endCharOffset: p.endCharOffset } : {}),
-    quote: p.quote,
-    body: p.body,
-    status: p.status,
-    ...parseCommentAuthor(rec, p.authorLabel),
-    createdAt: p.createdAt,
-    ...(resolvedAt ? { resolvedAt } : {}),
-    ...(resolvedBy ? { resolvedBy } : {}),
-    ...(p.sourceSpans ? { sourceSpans: p.sourceSpans } : {}),
-    ...(crossSource ? { crossSource: true } : {}),
-    replies,
-  };
-}
-
-function parseOptionalBlockEndpoints(value: Record<string, unknown>): DocumentBlockEndpointPair | undefined {
-  const ep = decodeRecord(value, BLOCK_ENDPOINTS_SHAPE);
-  if (!ep) return undefined;
-  if ((ep.startBlockId !== undefined) !== (ep.startCharOffset !== undefined)) return undefined;
-  if ((ep.endBlockId !== undefined) !== (ep.endCharOffset !== undefined)) return undefined;
-  return ep;
-}
-
-const parseCommentUpload = (item: unknown): DocumentCommentUpload | undefined =>
-  decodeRecord(item, {
-    attachmentId: attachmentIdStr,
-    intentId: str(200),
-    contentHash: sha256Str,
-    mimeType: str(200),
-    name: str(512),
-    encodedBytes: posInt,
-  });
-
-function parseCommentInput(value: Record<string, unknown>) {
-  const uploads = value.attachments === undefined
-    ? []
-    : arr(parseCommentUpload, { max: 16 })(value.attachments);
-  if (!uploads) return undefined;
-  const ids = new Set<string>();
-  for (const u of uploads) {
-    if (ids.has(u.attachmentId)) return undefined;
-    ids.add(u.attachmentId);
-  }
-  const body = anyStr(MAX_DOC_COMMENT_BODY_CHARS)(value.body)?.trim();
-  if (body === undefined || (!body && !uploads.length)) return undefined;
-  return { body, ...(uploads.length ? { attachments: uploads } : {}) };
-}
-
-export function parseChannelDocumentCommentCreateRequest(
+export const parseChannelDocumentCommentCreateRequest = (
   value: unknown,
-): ChannelDocumentCommentCreateRequest | undefined {
-  const rec = asRecord(value);
-  if (!rec) return undefined;
-  const entry = parseCommentInput(rec);
-  const p = decodeRecord(rec, {
-    quote: opt(str(MAX_DOC_COMMENT_QUOTE_CHARS)),
-    docStart: opt(nonNegInt),
-    docEnd: opt(nonNegInt),
-    windowToken: opt(parseDocumentWindowToken),
-    range: opt(parseDirectedDocumentRange),
-    sourceSpans: opt(crossSourceSpansDec),
-    ...PATCH_CTX_SHAPE,
-  });
-  const blockEndpoints = parseOptionalBlockEndpoints(rec);
-  if (!entry || !p || !blockEndpoints) return undefined;
-  if (p.docEnd !== undefined && p.docEnd < (p.docStart ?? 0)) return undefined;
-  if (p.quote === undefined && p.docStart === undefined && !p.range && !blockEndpoints.startBlockId && !p.sourceSpans) {
-    return undefined;
-  }
-  return { ...p, ...blockEndpoints, ...entry };
-}
+): ChannelDocumentCommentCreateRequest | undefined =>
+  runJsonParser<ChannelDocumentCommentCreateRequest>(value, validateChannelDocumentCommentCreateRequestJson);
 
-export function parseChannelDocumentCommentUpdateRequest(
+export const parseChannelDocumentCommentUpdateRequest = (
   value: unknown,
-): ChannelDocumentCommentUpdateRequest | undefined {
-  const rec = asRecord(value);
-  if (!rec || typeof rec.action !== "string") return undefined;
-  if (rec.action === "resolve" || rec.action === "resolving" || rec.action === "reopen") {
-    return { action: rec.action };
-  }
-  if (rec.action === "delete") {
-    if (rec.source === "annotation") {
-      const version = posInt(rec.version);
-      return version ? { action: "delete", source: "annotation", version } : undefined;
-    }
-    if (rec.source !== "message") return undefined;
-    const entries = arr(
-      (e) => decodeRecord(e, { id: idStr, version: posInt }),
-      { min: 1, max: MAX_DOC_COMMENT_REPLIES + 1 },
-    )(rec.entries);
-    return entries ? { action: "delete", source: "message", entries } : undefined;
-  }
-  if (rec.action === "reply") {
-    const entry = parseCommentInput(rec);
-    return entry ? { action: "reply", ...entry } : undefined;
-  }
-  if (rec.action === "crystallize") {
-    if (rec.to === undefined) return { action: "crystallize" };
-    const to = trimmedStr(160)(rec.to);
-    return to ? { action: "crystallize", to } : undefined;
-  }
-  return undefined;
-}
+): ChannelDocumentCommentUpdateRequest | undefined =>
+  runJsonParser<ChannelDocumentCommentUpdateRequest>(value, validateChannelDocumentCommentUpdateRequestJson);
 
-function parseTransactionSpanCommon(value: unknown): DocumentTransactionSpan | undefined {
-  const rec = asRecord(value);
-  const p = decodeRecord(rec, {
-    source: parseUnifiedDocumentRef,
-    placementId: opt(idStr),
-    expectedRevision: nonNegInt,
-    from: nonNegInt,
-    to: nonNegInt,
-    windowToken: opt(parseDocumentWindowToken),
-    appendAtTail: opt(bool),
-    expectedText: anyPatchText,
-  });
-  if (!p || !rec || p.to < p.from) return undefined;
-  if (p.appendAtTail === true && p.source.kind !== "flow") return undefined;
-  let placement: DocumentTransactionSpan["placement"];
-  if (rec.placement !== undefined) {
-    if (p.source.kind !== "page") return undefined;
-    const pl = decodeRecord(rec.placement, {
-      blockId: idStr,
-      tokenStart: nonNegInt,
-      windowToken: parseDocumentWindowToken,
-    });
-    if (!pl || !pl.windowToken.firstBlockId) return undefined;
-    placement = pl;
-  }
-  const blockEndpoints = parseOptionalBlockEndpoints(rec);
-  if (!blockEndpoints) return undefined;
-  let removeAttachmentIds: string[] | undefined;
-  if (rec.removeAttachmentIds !== undefined) {
-    if (p.source.kind !== "flow") return undefined;
-    const parsedIds = arr(idStr, { max: MAX_SPAN_REMOVE_ATTACHMENTS })(rec.removeAttachmentIds);
-    if (!parsedIds) return undefined;
-    removeAttachmentIds = [...new Set(parsedIds)];
-  }
-  return {
-    source: p.source,
-    ...(p.placementId ? { placementId: p.placementId } : {}),
-    ...(placement ? { placement } : {}),
-    expectedRevision: p.expectedRevision,
-    from: p.from,
-    to: p.to,
-    ...(p.windowToken ? { windowToken: p.windowToken } : {}),
-    ...blockEndpoints,
-    ...(removeAttachmentIds?.length ? { removeAttachmentIds } : {}),
-    ...(p.appendAtTail ? { appendAtTail: true } : {}),
-    expectedText: p.expectedText,
-  };
-}
+export const parseDocumentTransactionRequest = (value: unknown): DocumentTransactionRequest | undefined =>
+  runJsonParser<DocumentTransactionRequest>(value, validateDocumentTransactionRequestJson);
 
-export function parseDocumentTransactionRequest(value: unknown): DocumentTransactionRequest | undefined {
-  return decodeRecord(value, {
-    opId: opIdStr,
-    spans: arr(parseTransactionSpanCommon, { min: 1, max: MAX_TRANSACTION_SPANS }),
-    insertText: anyPatchText,
-  });
-}
-
-const parseInverseSpan = (item: unknown): DocumentInverseSpan | undefined => {
-  const rec = asRecord(item);
-  const common = parseTransactionSpanCommon(rec);
-  const extra = decodeRecord(rec, {
-    restoreText: anyPatchText,
-    restoreAttachments: opt(arr(parseAttachmentRestoreEntry, { max: MAX_SPAN_REMOVE_ATTACHMENTS })),
-  });
-  if (!common || !extra) return undefined;
-  return {
-    ...common,
-    restoreText: extra.restoreText,
-    ...(extra.restoreAttachments?.length ? { restoreAttachments: extra.restoreAttachments } : {}),
-  };
-};
-
-export function parseDocumentTransactionUndoRequest(value: unknown): DocumentTransactionUndoRequest | undefined {
-  return decodeRecord(value, {
-    opId: opIdStr,
-    undo: (u) => decodeRecord(u, {
-      transactionGroupId: opIdStr,
-      inverseSpans: arr(parseInverseSpan, { min: 1, max: MAX_TRANSACTION_SPANS }),
-    }),
-  });
-}
-
-const FENCE_OPEN_RE = /^[ \t]{0,3}(`{3,}|~{3,})/u;
-
-function parseAtxHeadingLine(
-  line: string,
-): { readonly level: 1 | 2 | 3 | 4 | 5 | 6; readonly title: string } | null {
-  let idx = 0;
-  let indent = 0;
-  while (indent < 3 && idx < line.length && (line[idx] === " " || line[idx] === "\t")) {
-    idx += 1;
-    indent += 1;
-  }
-  const hashStart = idx;
-  while (idx < line.length && idx - hashStart < 6 && line[idx] === "#") {
-    idx += 1;
-  }
-  const level = idx - hashStart;
-  if (level === 0 || idx >= line.length || (line[idx] !== " " && line[idx] !== "\t")) {
-    return null;
-  }
-  while (idx < line.length && (line[idx] === " " || line[idx] === "\t")) {
-    idx += 1;
-  }
-  let end = line.length;
-  while (end > idx && line[end - 1] === "#") {
-    end -= 1;
-  }
-  while (end > idx && (line[end - 1] === " " || line[end - 1] === "\t")) {
-    end -= 1;
-  }
-  const title = line.slice(idx, end).trim();
-  if (!title) return null;
-  return { level: level as 1 | 2 | 3 | 4 | 5 | 6, title };
-}
+export const parseDocumentTransactionUndoRequest = (value: unknown): DocumentTransactionUndoRequest | undefined =>
+  runJsonParser<DocumentTransactionUndoRequest>(value, validateDocumentTransactionUndoRequestJson);
 
 export interface MarkdownFenceTracker {
   activeFenceChar: string | null;
   activeFenceLen: number;
 }
 
-/**
- * Advances fence state by one line and returns an ATX heading `{ level, title, lineLength }`
- * iff the line is outside any fenced code block (including fences opened in an earlier chunk!).
- */
 export function scanMarkdownHeadingLine(
   rawLine: string,
   fenceState: MarkdownFenceTracker,
 ): { readonly level: 1 | 2 | 3 | 4 | 5 | 6; readonly title: string; readonly lineLength: number } | null {
-  const line = rawLine.endsWith("\r") ? rawLine.slice(0, -1) : rawLine;
-  const fenceMatch = FENCE_OPEN_RE.exec(line);
-  if (fenceMatch) {
-    const marker = fenceMatch[1]!;
-    const fenceChar = marker[0]!;
-    if (fenceState.activeFenceChar === null) {
-      fenceState.activeFenceChar = fenceChar;
-      fenceState.activeFenceLen = marker.length;
-    } else if (
-      fenceChar === fenceState.activeFenceChar &&
-      marker.length >= fenceState.activeFenceLen &&
-      line.trim().length === marker.length
-    ) {
-      fenceState.activeFenceChar = null;
-      fenceState.activeFenceLen = 0;
-    }
-    return null;
-  }
-  if (fenceState.activeFenceChar !== null) return null;
-  const heading = parseAtxHeadingLine(line);
-  if (!heading) return null;
-  return { level: heading.level, title: heading.title, lineLength: line.length };
+  const step = scanMarkdownHeadingStep(
+    rawLine,
+    fenceState.activeFenceChar ?? undefined,
+    fenceState.activeFenceLen,
+  );
+  fenceState.activeFenceChar = step.nextFenceChar ?? null;
+  fenceState.activeFenceLen = step.nextFenceLen;
+  if (!step.matched) return null;
+  return {
+    level: step.level as 1 | 2 | 3 | 4 | 5 | 6,
+    title: step.title,
+    lineLength: step.lineLength,
+  };
 }
 
-/**
- * Projects a live hierarchical outline directly from Markdown ATX headings in
- * continuous document text, skipping fenced code blocks so shell/Python comments
- * never leak into the heading tree. Zero separate storage required.
- */
-export function extractChannelDocumentOutline(text: string): ChannelDocumentHeading[] {
-  if (!text) return [];
-  const headings: ChannelDocumentHeading[] = [];
-  const fenceState: MarkdownFenceTracker = { activeFenceChar: null, activeFenceLen: 0 };
-  let offset = 0;
+export const extractChannelDocumentOutline = (text: string): ChannelDocumentHeading[] =>
+  extractChannelDocumentOutlineMbt(text) as ChannelDocumentHeading[];
 
-  while (offset <= text.length) {
-    const newlineIdx = text.indexOf("\n", offset);
-    const lineEnd = newlineIdx === -1 ? text.length : newlineIdx;
-    const rawLine = text.slice(offset, lineEnd);
-    const heading = scanMarkdownHeadingLine(rawLine, fenceState);
-    if (heading) {
-      headings.push({
-        level: heading.level,
-        title: heading.title,
-        docOffset: offset,
-        docEnd: offset + heading.lineLength,
-      });
-    }
+export const plainOutlineHeadingText = (raw: string): string => plainOutlineHeadingTextMbt(raw);
 
-    if (newlineIdx === -1) break;
-    offset = newlineIdx + 1;
-  }
-  return headings;
-}
-
-const INLINE_COMMENT_OR_NORN_FENCE_RE = /^[ \t]*```(?:comment|norn)\b/u;
-
-/**
- * Strips common inline Markdown formatting from an ATX heading title so the
- * projected Table of Contents reads like rendered prose while preserving code
- * identifiers (including underscores inside snake_case names).
- */
-export function plainOutlineHeadingText(raw: string): string {
-  return raw
-    .replace(/!\[([^[\]]*)\]\([^()]*\)/gu, "$1")
-    .replace(/\[([^[\]]+)\]\([^()]*\)/gu, "$1")
-    .replace(/`([^`]+)`/gu, "$1")
-    .replace(/\*\*([^*]+)\*\*/gu, "$1")
-    .replace(/__([^_]+)__/gu, "$1")
-    .replace(/~~([^~]+)~~/gu, "$1")
-    .replace(/(^|[\s(])\*([^*]+)\*(?=[\s).,!?:;]|$)/gu, "$1$2")
-    .replace(/\s+/gu, " ")
-    .trim();
-}
-
-/**
- * True when a raw Channel message body + metadata may contribute headings to
- * the projected Table of Contents (skipping empty bodies, inline comment/norn
- * fences, system facts, events, and channel activity rows).
- */
 export function isOutlineEligibleChannelBody(
   body: string,
   metadata?: Record<string, unknown> | null,
 ): boolean {
   if (!body) return false;
-  if (INLINE_COMMENT_OR_NORN_FENCE_RE.test(body)) return false;
-  if (metadata && isPlainRecord(metadata)) {
-    if (metadata.provenance === "system_fact" || metadata.isEvent === true) return false;
-    if (isPlainRecord(metadata.channelActivity)) return false;
-  }
-  return true;
+  const metaJson = metadata && isPlainRecord(metadata) ? toPlainRecordJson(metadata).raw : "";
+  return isOutlineEligibleChannelBodyMbt(body, metaJson);
 }

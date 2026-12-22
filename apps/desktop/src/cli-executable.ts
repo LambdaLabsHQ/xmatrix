@@ -1,3 +1,4 @@
+import { extractProbeVersionToken } from "@xmatrix/protocol/desktop";
 import fs from "node:fs";
 import path from "node:path";
 
@@ -394,16 +395,10 @@ export function resolveLauncherCandidates(
   return results;
 }
 
-// Matches the unified version regex across packages/protocol/src/agent-presets.json.
-const PROBE_VERSION_TOKEN = /\bv?(\d+(?:\.\d+){1,3}(?:[-+][0-9A-Za-z.-]+)?)\b/u;
-
 /** Extract a strict semver-like version token from `--version` output without
  * leaking surrounding stdout/stderr text. */
 export function extractProbeVersion(output: string): string | undefined {
-  const match = PROBE_VERSION_TOKEN.exec(output);
-  const version = match?.[1];
-  if (!version || version.length > 64) return undefined;
-  return version;
+  return extractProbeVersionToken(output);
 }
 
 export function resolveCliExecutable(options: ResolveCliExecutableOptions): string | null {

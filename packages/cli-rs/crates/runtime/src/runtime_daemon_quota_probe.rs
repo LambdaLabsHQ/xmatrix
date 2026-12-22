@@ -470,12 +470,42 @@ fn positive_verdict(result: &MachineQuotaProbeTargetResult) -> bool {
             .is_some_and(|account| account.allowed == Some(true))
 }
 
+fn exhausted_unitless_credits(result: &MachineQuotaProbeTargetResult) -> bool {
+    !has_balance(result)
+        && result.quota_account.as_ref().is_some_and(|account| {
+            account.allowed == Some(false)
+                && account.credits.as_ref().is_some_and(|credits| {
+                    !credits.unlimited
+                        && credits
+                            .balance
+                            .is_some_and(|amount| amount.is_finite() && amount <= 0.0)
+                })
+        })
+}
+
+fn valid_iso_currency(currency: &str) -> Option<String> {
+    let trimmed = currency.trim();
+    if trimmed.len() == 3 && trimmed.bytes().all(|b| b.is_ascii_alphabetic()) {
+        Some(trimmed.to_ascii_uppercase())
+    } else {
+        None
+    }
+}
+
 fn has_balance(result: &MachineQuotaProbeTargetResult) -> bool {
     result
         .quota_account
         .as_ref()
         .and_then(|account| account.credits.as_ref())
-        .is_some_and(|credits| credits.balance.is_some() && credits.currency.is_some())
+        .is_some_and(|credits| {
+            credits
+                .balance
+                .is_some_and(|amount| amount.is_finite() && amount >= 0.0)
+                && credits
+                    .currency
+                    .as_deref()
+                    .is_some_and(|currency| valid_iso_currency(currency).is_some())
+        })
 }
 
 /// The Hub rejects the whole response for one field it did not ask for, so
@@ -496,10 +526,28 @@ fn accept_only_what_the_hub_asked(
         }
         if !probe.quota_account {
             result.quota_account = None;
-        } else if !probe.reset_credits
-            && let Some(account) = result.quota_account.as_mut()
-        {
-            account.reset_credits = None;
+        } else if let Some(account) = result.quota_account.as_mut() {
+            if !probe.reset_credits {
+                account.reset_credits = None;
+            }
+            if let Some(credits) = account.credits.as_mut() {
+                // Sanitize invalid balance/currency values before serialization so one
+                // malformed target cannot cause the Hub to reject the entire probe batch.
+                if credits
+                    .balance
+                    .is_some_and(|amount| !amount.is_finite() || amount < 0.0)
+                {
+                    credits.balance = None;
+                }
+                if !probe.account_balance || credits.balance.is_none() {
+                    credits.currency = None;
+                } else {
+                    credits.currency = credits
+                        .currency
+                        .as_deref()
+                        .and_then(valid_iso_currency);
+                }
+            }
         }
         // A Hub that did not ask about grants reads a missing grant as a
         // configuration this daemon cannot read under.
@@ -511,7 +559,8 @@ fn accept_only_what_the_hub_asked(
         let account_only = if has_balance(result) {
             probe.account_balance
         } else {
-            probe.account_verdict_only && positive_verdict(result)
+            probe.account_verdict_only
+                && (positive_verdict(result) || exhausted_unitless_credits(result))
         };
         if result.status == "observed" && !has_window(result) && !account_only {
             *result = unavailable(
@@ -562,6 +611,78 @@ mod tests {
             resolve_target("profile:does-not-exist:probe-test"),
             Resolution::Unsupported
         );
+    }
+
+    #[test]
+    fn accept_only_what_the_hub_asked_strips_currency_and_sanitizes_invalid_credits() {
+        let balance_result =
+            |target_id: &str, with_window: bool, balance: f64, currency: &str| {
+                MachineQuotaProbeTargetResult {
+                    target_id: target_id.to_string(),
+                    configuration_digest: "d".to_string(),
+                    status: "observed".to_string(),
+                    reason: None,
+                    quota_source: Some("provider_api".to_string()),
+                    quota_observed_at: Some("2026-12-21T10:00:00Z".to_string()),
+                    quota_usages: if with_window {
+                        vec![MachineQuotaProbeWindow {
+                            percent: 10.0,
+                            reset_at: Some("2026-12-21T11:00:00Z".to_string()),
+                            label: None,
+                            scope: None,
+                        }]
+                    } else {
+                        vec![]
+                    },
+                    scoped_quota_usages: None,
+                    quota_account: Some(xmatrix_cli_core::protocol::LlmQuotaAccount {
+                        allowed: Some(true),
+                        credits: Some(xmatrix_cli_core::protocol::LlmQuotaCredits {
+                            balance: Some(balance),
+                            currency: Some(currency.to_string()),
+                            unlimited: false,
+                        }),
+                        reset_credits: None,
+                    }),
+                }
+            };
+        let mut results = vec![balance_result("registration:codex", true, 12.5, "cny")];
+        // Hub asked for quota_account but NOT account_balance: currency must be stripped
+        // so the Hub does not reject the entire probe batch with QuotaProbeValidationError("credits").
+        accept_only_what_the_hub_asked(
+            &mut results,
+            &asking(serde_json::json!({ "quotaAccount": true, "accountBalance": false })),
+        );
+        assert_eq!(
+            results[0]
+                .quota_account
+                .as_ref()
+                .and_then(|a| a.credits.as_ref())
+                .and_then(|c| c.currency.as_deref()),
+            None
+        );
+
+        // When Hub asks for account_balance, valid lowercase ISO currency is normalized to uppercase,
+        // and invalid currency/negative balance is dropped instead of poisoning the batch.
+        let mut results_asked = vec![
+            balance_result("registration:a", false, 12.5, "cny"),
+            balance_result("registration:b", false, -1.0, "yuan"),
+        ];
+        accept_only_what_the_hub_asked(
+            &mut results_asked,
+            &asking(serde_json::json!({ "quotaAccount": true, "accountBalance": true })),
+        );
+        assert_eq!(results_asked[0].status, "observed");
+        assert_eq!(
+            results_asked[0]
+                .quota_account
+                .as_ref()
+                .and_then(|a| a.credits.as_ref())
+                .and_then(|c| c.currency.as_deref()),
+            Some("CNY")
+        );
+        assert_eq!(results_asked[1].status, "unavailable");
+        assert_eq!(results_asked[1].reason.as_deref(), Some("provider_unavailable"));
     }
 
     #[tokio::test]

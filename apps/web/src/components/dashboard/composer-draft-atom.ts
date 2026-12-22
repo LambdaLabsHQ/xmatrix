@@ -1,4 +1,4 @@
-/** Thin functional reactive cell (`ComposerDraftAtom`) + RAII-scoped ephemeral DOM surface registry. */
+/** Thin functional reactive cell (`ComposerDraftAtom`). */
 
 import { createScope, type Disposer, type Scope } from "@/lib/lifecycle/scope";
 import {
@@ -7,14 +7,6 @@ import {
 } from "./composer-draft-algebra";
 
 export type PersistMode = "none" | "debounced" | "immediate";
-
-export interface ComposerSurfaceHandlers {
-  focus(): void;
-  reopenCompletion(): void;
-  dismissCompletion(): void;
-  syncCaret(cursor: number, text: string): void;
-  readLiveCursor(): number | undefined;
-}
 
 export interface ComposerDraftAtomOptions {
   readonly accountId?: AccountId | null;
@@ -32,19 +24,11 @@ export function createComposerDraftAtom(options: ComposerDraftAtomOptions = {}) 
   let hydratedAccount: AccountId | null = options.accountId ?? null;
   let book: DraftBook = hydratedAccount !== null ? createDraftBook(hydratedAccount, storage) : emptyDraftBook(null);
   let cancelPersist: Disposer = NOOP;
-  let pendingFocus: { readonly channel: ChannelKey; readonly cancel: Disposer } | null = null;
-  let pendingSurfaceSync: {
-    readonly channel: ChannelKey;
-    readonly opts: { readonly cursor: number; readonly text: string; readonly completion: "reopen" | "dismiss"; readonly focus?: boolean };
-  } | null = null;
 
   const globalListeners = new Set<() => void>();
   const channelListeners = new Map<ChannelKey, Set<() => void>>();
-  const surfaces = new Map<ChannelKey, ComposerSurfaceHandlers>();
 
   const stopPersist = () => { cancelPersist(); cancelPersist = NOOP; };
-  const clearPendingFocus = () => { if (pendingFocus) { const c = pendingFocus; pendingFocus = null; c.cancel(); } };
-  const clearPendingSurfaceSync = () => { pendingSurfaceSync = null; };
   const notifyGlobal = () => { for (const fn of Array.from(globalListeners)) fn(); };
   const notifyChannel = (ch: ChannelKey) => {
     const list = channelListeners.get(ch);
@@ -83,18 +67,6 @@ export function createComposerDraftAtom(options: ComposerDraftAtomOptions = {}) 
     schedulePersist(mode);
   };
 
-  const focusChannel = (channel: ChannelKey) => {
-    clearPendingFocus();
-    const surface = surfaces.get(channel);
-    if (surface) { surface.focus(); return; }
-    if (!accountScope.alive) return;
-    const cancel = accountScope.raf(() => {
-      if (pendingFocus?.channel === channel) pendingFocus = null;
-      surfaces.get(channel)?.focus();
-    });
-    pendingFocus = { channel, cancel };
-  };
-
   return {
     getBook: () => book,
     read: (channel: ChannelKey | null | undefined) => readChannel(book, channel),
@@ -116,8 +88,6 @@ export function createComposerDraftAtom(options: ComposerDraftAtomOptions = {}) 
         return;
       }
       stopPersist();
-      clearPendingFocus();
-      clearPendingSurfaceSync();
       accountScope.dispose();
       accountScope = appScope.child("account", `composer-account:${nextAccount ?? "signed-out"}`);
       hydratedAccount = nextAccount;
@@ -129,7 +99,7 @@ export function createComposerDraftAtom(options: ComposerDraftAtomOptions = {}) 
       if (typeof window === "undefined" || typeof document === "undefined") return;
       scope.listen(window, "pagehide", flush);
       scope.listen(document, "visibilitychange", () => { if (document.visibilityState === "hidden") flush(); });
-      scope.defer(() => { clearPendingFocus(); flush(); });
+      scope.defer(() => { flush(); });
     },
     subscribeChannel(channel: ChannelKey | null | undefined, listener: () => void): Disposer {
       if (!channel) return NOOP;
@@ -142,39 +112,8 @@ export function createComposerDraftAtom(options: ComposerDraftAtomOptions = {}) 
       globalListeners.add(listener);
       return () => { globalListeners.delete(listener); };
     },
-    registerSurface(scope: Scope, channel: ChannelKey, handlers: ComposerSurfaceHandlers): void {
-      if (!scope.alive) return;
-      surfaces.set(channel, handlers);
-      scope.defer(() => { if (surfaces.get(channel) === handlers) surfaces.delete(channel); });
-      if (pendingSurfaceSync?.channel === channel) {
-        const { opts } = pendingSurfaceSync;
-        pendingSurfaceSync = null;
-        if (opts.focus) { clearPendingFocus(); handlers.focus(); }
-        handlers.syncCaret(opts.cursor, opts.text);
-        if (opts.completion === "reopen") handlers.reopenCompletion(); else handlers.dismissCompletion();
-        return;
-      }
-      if (pendingFocus?.channel === channel) { clearPendingFocus(); handlers.focus(); }
-    },
-    focusChannel,
-    readLiveCursor: (channel: ChannelKey) => surfaces.get(channel)?.readLiveCursor(),
-    syncSurfaceAfterInsert(channel: ChannelKey, opts: { readonly cursor: number; readonly text: string; readonly completion: "reopen" | "dismiss"; readonly focus?: boolean }): void {
-      const surface = surfaces.get(channel);
-      if (surface) {
-        pendingSurfaceSync = null;
-        if (opts.focus) focusChannel(channel);
-        surface.syncCaret(opts.cursor, opts.text);
-        if (opts.completion === "reopen") surface.reopenCompletion(); else surface.dismissCompletion();
-        return;
-      }
-      pendingSurfaceSync = { channel, opts };
-      if (opts.focus) focusChannel(channel);
-    },
     dispose(): void {
       stopPersist();
-      clearPendingFocus();
-      clearPendingSurfaceSync();
-      surfaces.clear();
       channelListeners.clear();
       globalListeners.clear();
       appScope.dispose();

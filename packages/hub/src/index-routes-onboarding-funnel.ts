@@ -7,7 +7,7 @@ import {
 import type { Env } from "./types";
 import { resolveHubHandshakeIdentity } from "./runtime-transport/hub-handshake-metadata";
 import { diagnosticsDataPoint } from "./diagnostics";
-import { jsonErrors, requireAuth, requireHumanAuth } from "./index-shared";
+import { withHubRoute } from "./route-helpers";
 
 /**
  * What only the person's own screen or machine sees of getting started
@@ -39,8 +39,7 @@ function diagnosticsReportRoute<T>(
   refusal: { error: string; code: string },
   dataPoint: (report: T, userId: string, hashKey: string | undefined, env: Env) => Promise<AnalyticsEngineDataPoint>,
 ): void {
-  app.post(route, (c) => jsonErrors(c, async () => {
-    const person = requireHumanAuth(await requireAuth(c.req.raw, c.env));
+  app.post(route, withHubRoute({ auth: "human" }, async ({ c, user: person }) => {
     const report = parse(await c.req.json().catch(() => undefined));
     if (!report) return c.json(refusal, 400);
     if (!c.env.DIAGNOSTICS_AE) return c.json({ error: "telemetry sink unavailable", code: "telemetry_unavailable" }, 503);

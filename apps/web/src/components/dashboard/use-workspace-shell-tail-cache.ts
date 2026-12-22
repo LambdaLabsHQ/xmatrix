@@ -189,6 +189,8 @@ export function useWorkspaceShellTailCache(deps: {
     clientMessageId?: string,
   ) => void;
   onRemoteChannelDeleted?: (channelId: string) => void;
+  onRemoteSpaceEvicted?: (spaceId: string) => void;
+  onRemotePageEvicted?: (spaceId: string, pageId: string) => void;
 }) {
   const {
     user,
@@ -213,12 +215,18 @@ export function useWorkspaceShellTailCache(deps: {
     syncChannelSummaryFromHistory,
     onRemoteHistoryMessages,
     onRemoteChannelDeleted,
+    onRemoteSpaceEvicted,
+    onRemotePageEvicted,
   } = deps;
 
   const onRemoteHistoryMessagesRef = useRef(onRemoteHistoryMessages);
   onRemoteHistoryMessagesRef.current = onRemoteHistoryMessages;
   const onRemoteChannelDeletedRef = useRef(onRemoteChannelDeleted);
   onRemoteChannelDeletedRef.current = onRemoteChannelDeleted;
+  const onRemoteSpaceEvictedRef = useRef(onRemoteSpaceEvicted);
+  onRemoteSpaceEvictedRef.current = onRemoteSpaceEvicted;
+  const onRemotePageEvictedRef = useRef(onRemotePageEvicted);
+  onRemotePageEvictedRef.current = onRemotePageEvicted;
   const hasAuthoritativeCatalogRef = useRef(hasAuthoritativeCatalog);
   hasAuthoritativeCatalogRef.current = hasAuthoritativeCatalog;
 
@@ -505,6 +513,10 @@ export function useWorkspaceShellTailCache(deps: {
     broadcastRef.current?.post({ type: "channel-delete", channelId });
   }, []);
 
+  const broadcastSpaceEvict = useCallback((spaceId: string) => {
+    broadcastRef.current?.post({ type: "space-evict", spaceId });
+  }, []);
+
   const broadcastOutgoingUpsert = useCallback((outgoing: OutgoingMessage) => {
     const userId = productTailCacheUserIdRef.current;
     if (!userId) return;
@@ -617,14 +629,19 @@ export function useWorkspaceShellTailCache(deps: {
           targetSenderId: event.senderId,
           requestId: event.requestId,
           channel: snapshotChannelForBroadcast(channel),
+          contentRevision: cached?.contentRevision ?? null,
           messages,
           hasOlderMessages,
           outgoing,
         });
       } else if (event.type === "snapshot-reply") {
         setChannels((current) => current.some(item => item.id === event.channel.id)
-          ? current : replaceChannel(current, event.channel));
-        if (event.messages.length > 0) {
+          ? mergePeerBroadcastChannel(current, event.channel)
+          : replaceChannel(current, event.channel));
+        const localRev = historyBook.snapshot(event.channel.id)?.contentRevision;
+        const peerRev = typeof event.contentRevision === "number" ? event.contentRevision : undefined;
+        const peerSnapshotStale = localRev !== undefined && (peerRev === undefined || peerRev < localRev);
+        if (event.messages.length > 0 && !peerSnapshotStale) {
           onRemoteHistoryMessagesRef.current?.(
             event.channel.id,
             event.messages,
@@ -652,6 +669,10 @@ export function useWorkspaceShellTailCache(deps: {
         setChannels((current) => mergePeerBroadcastChannel(current, event.channel));
       } else if (event.type === "channel-delete") {
         onRemoteChannelDeletedRef.current?.(event.channelId);
+      } else if (event.type === "space-evict") {
+        onRemoteSpaceEvictedRef.current?.(event.spaceId);
+      } else if (event.type === "page-evict") {
+        onRemotePageEvictedRef.current?.(event.spaceId, event.pageId);
       } else if (event.type === "history-messages") {
         onRemoteHistoryMessagesRef.current?.(
           event.channelId,
@@ -666,11 +687,26 @@ export function useWorkspaceShellTailCache(deps: {
         );
         if (confirmed) return;
         const nextOutgoing = sharedToOutgoing(event.message);
+        const rank = (status: OutgoingMessage["status"]): number =>
+          status === "failed" ? 2 : status === "unconfirmed" ? 1 : 0;
         setOutgoingMessages((current) => {
-          const exists = current.some((item) => item.clientMessageId === nextOutgoing.clientMessageId);
-          return exists
-            ? current.map((item) => (item.clientMessageId === nextOutgoing.clientMessageId ? nextOutgoing : item))
-            : [...current, nextOutgoing];
+          const existing = current.find((item) => item.clientMessageId === nextOutgoing.clientMessageId);
+          if (!existing) return [...current, nextOutgoing];
+          // Outgoing state lattice (`D3-F12`): delayed peer `pending` broadcasts never downgrade
+          // local `failed`/`unconfirmed` state or wipe local attachments.
+          const mergedStatus = rank(existing.status) > rank(nextOutgoing.status)
+            ? existing.status
+            : nextOutgoing.status;
+          const mergedError = mergedStatus === existing.status && existing.error
+            ? existing.error
+            : (nextOutgoing.error ?? existing.error);
+          const merged: OutgoingMessage = {
+            ...nextOutgoing,
+            status: mergedStatus,
+            ...(mergedError ? { error: mergedError } : {}),
+            attachments: existing.attachments.length > 0 ? existing.attachments : nextOutgoing.attachments,
+          };
+          return current.map((item) => (item.clientMessageId === merged.clientMessageId ? merged : item));
         });
       } else if (event.type === "outgoing-remove") {
         setOutgoingMessages((current) =>
@@ -1071,6 +1107,7 @@ export function useWorkspaceShellTailCache(deps: {
     requestLiveChannelSnapshot,
     broadcastChannelUpsert,
     broadcastChannelDelete,
+    broadcastSpaceEvict,
     broadcastOutgoingUpsert,
     broadcastOutgoingRemove,
     broadcastHistoryMessages,

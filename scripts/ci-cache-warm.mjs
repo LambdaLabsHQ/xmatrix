@@ -4,6 +4,7 @@
 // inputs were untouched so commits confined to Hub, Rust CLI, or native clients
 // do not spend hosted Linux runner slots.
 import fs from "node:fs";
+import { RUST_CROSS_PACKAGE_INPUTS } from "./ci-areas.mjs";
 import { isCliMain } from "./cli-entrypoint.mjs";
 import { isReleaseNotesDocPath } from "./release-notes.mjs";
 
@@ -54,6 +55,7 @@ const WEB_CACHE_PATHS = [
 
 const RUST_CACHE_PATHS = [
   "packages/cli-rs",
+  ...RUST_CROSS_PACKAGE_INPUTS,
   "scripts/kache-env.mjs",
   "scripts/kache.toml",
   ".github/actions/cache-kache-bin",

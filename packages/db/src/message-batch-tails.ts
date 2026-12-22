@@ -328,7 +328,8 @@ export async function readBatchChannelHistoryTails(
             WHERE hm.space_id = s.space_id AND hm.channel_id = s.channel_id
             ORDER BY hm.timeline_sequence DESC LIMIT 1), 0) AS history_head_sequence,
           EXISTS (SELECT 1 FROM data.page_links pl
-            WHERE pl.space_id = s.space_id AND pl.conversation_id = s.channel_id AND pl.source = 'edit')
+            WHERE pl.space_id = s.space_id AND pl.conversation_id = s.channel_id
+              AND (pl.source = 'edit' OR pl.last_edited_at IS NOT NULL))
             AS has_page_edits,
           NOT EXISTS (SELECT 1 FROM data.page_links pl
             WHERE pl.space_id = s.space_id AND pl.conversation_id = s.channel_id)

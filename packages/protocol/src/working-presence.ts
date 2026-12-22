@@ -1,5 +1,5 @@
-import { cursorInkSpanBounds, workingPresenceBlockAnchorSlot, workingPresenceDerivedVerb } from "@xmatrix/core-mbt";
-import { asRecord, decodeRecord, nonNegInt, oneOf, opt, str } from "./codec.js";
+import { attentionIsActiveVerb, cursorInkSpanBounds, workingPresenceBlockAnchorSlot, workingPresenceDerivedVerb } from "@xmatrix/core-mbt";
+import { isPlainRecord } from "./plain-record.js";
 import type { AgentRuntimeWaiting } from "./authority.js";
 
 /** Maximum length of a working-presence `object` summary (already-sanitized single line, no control chars). */
@@ -115,7 +115,7 @@ export function workingPresenceActorKey(actor: Pick<WorkingPresenceActor, "kind"
 
 /** True when the verb represents active presence (including unknown future verbs). */
 export function isActiveWorkingPresenceVerb(verb: string): boolean {
-  return verb !== "idle";
+  return attentionIsActiveVerb(verb);
 }
 
 function boundedId(value: unknown): string | undefined {
@@ -136,48 +136,118 @@ function boundedSingleLine(value: unknown, maxChars: number): string | undefined
   return trimmed;
 }
 
-const waitingKindDec = oneOf(WORKING_PRESENCE_WAITING_KINDS);
-const verbDec = str(undefined, { pattern: WORKING_PRESENCE_VERB_PATTERN });
-const charPosDec = (v: unknown): number | undefined => {
-  const n = nonNegInt(v);
-  return n !== undefined && n <= 10_000_000 ? n : undefined;
-};
-const parseWaitingOn = (value: unknown): WorkingPresenceWaitingOn | undefined =>
-  decodeRecord(value, { kind: waitingKindDec, id: opt(boundedId, { nullish: true }) });
-const actorDec = (value: unknown): WorkingPresenceActor | undefined =>
-  decodeRecord(value, {
-    kind: oneOf(["agent", "user"] as const),
-    id: boundedId,
-    name: opt((v) => boundedSingleLine(v, WORKING_PRESENCE_NAME_MAX_CHARS), { nullish: true }),
-  });
+function parseWaitingOn(value: unknown): WorkingPresenceWaitingOn | undefined {
+  if (!isPlainRecord(value)) return undefined;
+  const kind = value.kind;
+  if (typeof kind !== "string" || !(WORKING_PRESENCE_WAITING_KINDS as readonly string[]).includes(kind)) {
+    return undefined;
+  }
+  const rawId = value.id ?? undefined;
+  if (rawId === undefined) {
+    return { kind: kind as WorkingPresenceWaitingKind };
+  }
+  const id = boundedId(rawId);
+  if (!id) return undefined;
+  return { kind: kind as WorkingPresenceWaitingKind, id };
+}
 
 /**
  * Validates an untrusted client-provided `WorkingPresenceInput` payload.
  * Accepts unknown lowercase verb tokens for forward compatibility.
  */
 export function parseWorkingPresenceInput(value: unknown): WorkingPresenceInput | undefined {
-  const p = decodeRecord(value, {
-    verb: verbDec,
-    blockId: opt(boundedId, { nullish: true }),
-    targetPageId: opt(boundedId, { nullish: true }),
-    charOffset: opt(charPosDec, { nullish: true }),
-    charEnd: opt(charPosDec, { nullish: true }),
-    object: opt((v) => boundedSingleLine(v, WORKING_PRESENCE_OBJECT_MAX_CHARS), { nullish: true }),
-    waitingOn: opt(parseWaitingOn, { nullish: true }),
-    since: opt(nonNegInt, { nullish: true }),
-  });
-  if (!p) return undefined;
-  if (p.charEnd !== undefined && p.charOffset !== undefined && p.charEnd < p.charOffset) return undefined;
-  return p as WorkingPresenceInput;
+  if (!isPlainRecord(value)) return undefined;
+  const verb = value.verb;
+  if (typeof verb !== "string" || !WORKING_PRESENCE_VERB_PATTERN.test(verb)) {
+    return undefined;
+  }
+  const rawBlockId = value.blockId ?? undefined;
+  const rawTargetPageId = value.targetPageId ?? undefined;
+  const rawCharOffset = value.charOffset ?? undefined;
+  const rawCharEnd = value.charEnd ?? undefined;
+  const rawObject = value.object ?? undefined;
+  const rawWaitingOn = value.waitingOn ?? undefined;
+  const rawSince = value.since ?? undefined;
+
+  let blockId: string | undefined;
+  if (rawBlockId !== undefined) {
+    blockId = boundedId(rawBlockId);
+    if (!blockId) return undefined;
+  }
+  let targetPageId: string | undefined;
+  if (rawTargetPageId !== undefined) {
+    targetPageId = boundedId(rawTargetPageId);
+    if (!targetPageId) return undefined;
+  }
+  let charOffset: number | undefined;
+  if (rawCharOffset !== undefined) {
+    if (typeof rawCharOffset !== "number" || !Number.isSafeInteger(rawCharOffset) || rawCharOffset < 0 || rawCharOffset > 10_000_000) {
+      return undefined;
+    }
+    charOffset = rawCharOffset;
+  }
+  let charEnd: number | undefined;
+  if (rawCharEnd !== undefined) {
+    if (typeof rawCharEnd !== "number" || !Number.isSafeInteger(rawCharEnd) || rawCharEnd < 0 || rawCharEnd > 10_000_000) {
+      return undefined;
+    }
+    if (charOffset !== undefined && rawCharEnd < charOffset) return undefined;
+    charEnd = rawCharEnd;
+  }
+  let object: string | undefined;
+  if (rawObject !== undefined) {
+    object = boundedSingleLine(rawObject, WORKING_PRESENCE_OBJECT_MAX_CHARS);
+    if (!object) return undefined;
+  }
+  let waitingOn: WorkingPresenceWaitingOn | undefined;
+  if (rawWaitingOn !== undefined) {
+    waitingOn = parseWaitingOn(rawWaitingOn);
+    if (!waitingOn) return undefined;
+  }
+  let since: number | undefined;
+  if (rawSince !== undefined) {
+    if (typeof rawSince !== "number" || !Number.isSafeInteger(rawSince) || rawSince < 0) {
+      return undefined;
+    }
+    since = rawSince;
+  }
+  return {
+    verb: verb as WorkingPresenceVerb,
+    ...(blockId ? { blockId } : {}),
+    ...(targetPageId ? { targetPageId } : {}),
+    ...(charOffset !== undefined ? { charOffset } : {}),
+    ...(charEnd !== undefined ? { charEnd } : {}),
+    ...(object ? { object } : {}),
+    ...(waitingOn ? { waitingOn } : {}),
+    ...(since !== undefined ? { since } : {}),
+  };
 }
 
 /** Validates a full `WorkingPresenceRecord` (as relayed by Hub to Human clients). */
 export function parseWorkingPresenceRecord(value: unknown): WorkingPresenceRecord | undefined {
-  const rec = asRecord(value);
-  const actor = rec ? actorDec(rec.actor) : undefined;
-  const input = actor ? parseWorkingPresenceInput(rec) : undefined;
-  if (!actor || !input || input.since === undefined) return undefined;
-  return { ...input, actor, since: input.since };
+  if (!isPlainRecord(value) || !isPlainRecord(value.actor)) return undefined;
+  const { kind, id, name: rawName } = value.actor;
+  if (kind !== "agent" && kind !== "user") return undefined;
+  const validId = boundedId(id);
+  if (!validId) return undefined;
+  let name: string | undefined;
+  if (rawName !== undefined && rawName !== null) {
+    name = boundedSingleLine(rawName, WORKING_PRESENCE_NAME_MAX_CHARS);
+    if (!name) return undefined;
+  }
+  const input = parseWorkingPresenceInput(value);
+  if (!input || input.since === undefined) return undefined;
+  return {
+    actor: { kind, id: validId, ...(name ? { name } : {}) },
+    verb: input.verb,
+    since: input.since,
+    ...(input.blockId ? { blockId: input.blockId } : {}),
+    ...(input.targetPageId ? { targetPageId: input.targetPageId } : {}),
+    ...(input.charOffset !== undefined ? { charOffset: input.charOffset } : {}),
+    ...(input.charEnd !== undefined ? { charEnd: input.charEnd } : {}),
+    ...(input.object ? { object: input.object } : {}),
+    ...(input.waitingOn ? { waitingOn: input.waitingOn } : {}),
+  };
 }
 
 /**

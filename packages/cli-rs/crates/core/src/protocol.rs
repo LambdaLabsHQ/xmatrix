@@ -29,6 +29,7 @@ impl HubRoutes {
     pub const MACHINE_DAEMON_AGENT_RUN_TOKEN: &str = "/api/machine-daemon/agent-runs/token";
     pub const MACHINE_DAEMON_GITHUB_REPOSITORY_TOKEN: &str =
         "/api/machine-daemon/github/repository-token";
+    pub const MACHINE_DAEMON_RUN_CHECKOUT: &str = "/api/machine-daemon/runs/checkout";
     pub const MACHINE_DAEMON_HANDOFF_RELAY: &str = "/api/machine-daemon/handoff-relay";
     pub const MACHINE_DAEMON_HANDOFF_PIPE: &str = "/ws/handoff-pipe";
     pub const SECRETS: &str = "/api/secrets";
@@ -1443,6 +1444,8 @@ pub const AGENT_RUNTIME_TURN_INTERRUPT: &str = "turn_interrupt_v1";
 pub const AGENT_RUNTIME_QUEUED_CONTROL_SWITCH: &str = "queued_control_switch_v1";
 /// Unified single-writer DO block streaming capability (`BLOCK_STREAM_V1_CAPABILITY` in protocol/block-stream.ts).
 pub const BLOCK_STREAM_V1_CAPABILITY: &str = "block_stream_v1";
+/// Wire schema version for daemon channel-history content authority caching (`wire-contracts.json`).
+pub const HISTORY_CONTENT_PROTOCOL_VERSION: u64 = 1;
 /// Runtime capability: consumes durable Agent Inbox wakes as typed frames
 /// (`AGENT_INBOX_FRAME_CAPABILITY` in protocol/connections/agent-instance.ts).
 pub const AGENT_INBOX_FRAME_CAPABILITY: &str = "agent_inbox_frame";
@@ -1978,6 +1981,8 @@ pub enum AgentInstanceClientMessage {
         initial_text: Option<String>,
         #[serde(skip_serializing_if = "Option::is_none", default)]
         base_body: Option<String>,
+        #[serde(skip_serializing_if = "Option::is_none", default)]
+        expected_entity_version: Option<u64>,
     },
     BlockStreamDelta {
         channel_id: String,
@@ -3310,6 +3315,7 @@ mod tests {
             }),
             initial_text: Some("Hello".into()),
             base_body: None,
+            expected_entity_version: None,
         })
         .unwrap();
         assert_eq!(open["type"], "block_stream_open");
@@ -3362,5 +3368,32 @@ mod tests {
                 ..
             } if rid == "req-close"
         ));
+    }
+
+    #[test]
+    fn wire_contracts_json_matches_rust_constants() {
+        let contracts: serde_json::Value =
+            serde_json::from_str(include_str!("../../../../protocol/src/wire-contracts.json"))
+                .expect("checked-in wire-contracts.json");
+        assert_eq!(
+            contracts["blockStream"]["capability"].as_str(),
+            Some(BLOCK_STREAM_V1_CAPABILITY)
+        );
+        assert_eq!(
+            contracts["liveOutput"]["capability"].as_str(),
+            Some(AGENT_RUNTIME_LIVE_OUTPUT)
+        );
+        assert_eq!(
+            contracts["liveOutput"]["turnInterruptCapability"].as_str(),
+            Some(AGENT_RUNTIME_TURN_INTERRUPT)
+        );
+        assert_eq!(
+            contracts["liveOutput"]["queuedControlSwitchCapability"].as_str(),
+            Some(AGENT_RUNTIME_QUEUED_CONTROL_SWITCH)
+        );
+        assert_eq!(
+            contracts["historyContentProtocolVersion"].as_u64(),
+            Some(HISTORY_CONTENT_PROTOCOL_VERSION)
+        );
     }
 }

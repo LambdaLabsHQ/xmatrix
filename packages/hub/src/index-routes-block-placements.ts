@@ -4,10 +4,11 @@ import {
   type BlockPlacementPrincipal,
 } from "@xmatrix/db";
 import type { ContainerBlockRole } from "@xmatrix/protocol";
-import type { Context, Hono } from "hono";
+import type { Hono } from "hono";
 import { isBlockPlacementsEnabled } from "./block-placements-flag";
 import {
   createBlockPlacementRepository,
+  fanoutBlockPlacementChanged,
   fanoutBlockUpdatedToNonHomeContainers,
   syncHomePageSessionBlockShard,
 } from "./block-placement-fanout";
@@ -20,6 +21,14 @@ import { createPostgresAuthorityDatabase } from "./postgres-authority-fleet";
 import { authorityFailure, runPrincipalOf } from "./run-principal";
 import { computeEditCursorSpan } from "@xmatrix/protocol";
 import { scheduleAgentRunAttention } from "./runtime-transport/agent-attention";
+import {
+  NO_STORE,
+  optionalPositiveInt,
+  readJsonObject,
+  trimmedString,
+  waitUntilSafe,
+  type HubContext,
+} from "./route-helpers";
 import type { Env } from "./types";
 
 /**
@@ -30,29 +39,8 @@ import type { Env } from "./types";
  * allowlist via `BLOCK_PLACEMENTS_SPACE_IDS`).
  */
 
-const NO_STORE = { "cache-control": "no-store" } as const;
-
-type HubContext = Context<{ Bindings: Env }>;
-
-async function readJsonBody(c: HubContext): Promise<Record<string, unknown>> {
-  const raw = await c.req.json().catch(() => null);
-  return raw && typeof raw === "object" && !Array.isArray(raw)
-    ? (raw as Record<string, unknown>)
-    : {};
-}
-
-function optionalString(value: unknown): string | undefined {
-  return typeof value === "string" && value.trim().length > 0 ? value.trim() : undefined;
-}
-
 function optionalRole(value: unknown): ContainerBlockRole | undefined {
-  if (value === "body" || value === "stream" || value === "pinned") return value;
-  return undefined;
-}
-
-function optionalInt(value: unknown): number | undefined {
-  const parsed = typeof value === "number" ? value : typeof value === "string" ? Number.parseInt(value, 10) : Number.NaN;
-  return Number.isSafeInteger(parsed) && parsed >= 1 ? parsed : undefined;
+  return value === "body" || value === "stream" || value === "pinned" ? value : undefined;
 }
 
 async function resolvePlacementAuth(c: HubContext) {
@@ -82,13 +70,25 @@ function parseAnchorOptions(body: Record<string, unknown>): {
   underBlockId?: string;
   role?: ContainerBlockRole;
 } {
-  const afterBlockId = optionalString(body.afterBlockId);
-  const underBlockId = optionalString(body.underBlockId);
+  const afterBlockId = trimmedString(body.afterBlockId);
+  const underBlockId = trimmedString(body.underBlockId);
   return {
     ...(afterBlockId ? { afterBlockId } : {}),
     ...(underBlockId ? { underBlockId } : {}),
     ...(body.role !== undefined ? { role: optionalRole(body.role) ?? (body.role as ContainerBlockRole) } : {}),
   };
+}
+
+async function dispatchPlacementChangedFanout(
+  c: HubContext,
+  input: Parameters<typeof fanoutBlockPlacementChanged>[1],
+): Promise<void> {
+  const fanout = fanoutBlockPlacementChanged(c.env, input).catch(() => undefined);
+  try {
+    c.executionCtx.waitUntil(fanout);
+  } catch {
+    await fanout;
+  }
 }
 
 async function runPlacementRoute<T>(
@@ -134,7 +134,7 @@ export function registerBlockPlacementRoutes(app: Hono<{ Bindings: Env }>): void
 
   app.get(`${containersBase}/blocks`, (c) =>
     runPlacementRoute(c, async ({ spaceId, containerId, repo }) => {
-      const limit = optionalInt(c.req.query("limit"));
+      const limit = optionalPositiveInt(c.req.query("limit"));
       return repo.listContainerBlocks({
         requestId: crypto.randomUUID(),
         spaceId,
@@ -148,7 +148,7 @@ export function registerBlockPlacementRoutes(app: Hono<{ Bindings: Env }>): void
 
   app.get(`${containersBase}/blocks/search`, (c) =>
     runPlacementRoute(c, async ({ spaceId, containerId, repo }) => {
-      const limit = optionalInt(c.req.query("limit"));
+      const limit = optionalPositiveInt(c.req.query("limit"));
       return repo.searchContainerBlocks({
         requestId: crypto.randomUUID(),
         spaceId,
@@ -162,8 +162,8 @@ export function registerBlockPlacementRoutes(app: Hono<{ Bindings: Env }>): void
 
   app.get(`${containersBase}/block-events`, (c) =>
     runPlacementRoute(c, async ({ spaceId, containerId, repo }) => {
-      const filterBlockId = optionalString(c.req.query("blockId"));
-      const limit = optionalInt(c.req.query("limit"));
+      const filterBlockId = trimmedString(c.req.query("blockId"));
+      const limit = optionalPositiveInt(c.req.query("limit"));
       return repo.listContainerBlockEvents({
         requestId: crypto.randomUUID(),
         spaceId,
@@ -216,12 +216,7 @@ export function registerBlockPlacementRoutes(app: Hono<{ Bindings: Env }>): void
               }],
             }));
           }
-          const combined = Promise.allSettled(tasks).then(() => undefined);
-          try {
-            c.executionCtx.waitUntil(combined);
-          } catch {
-            // Unit tests often invoke Hono routes without an executionCtx.
-          }
+          waitUntilSafe(c, Promise.allSettled(tasks));
         }
       }
       return result;
@@ -232,10 +227,10 @@ export function registerBlockPlacementRoutes(app: Hono<{ Bindings: Env }>): void
     runPlacementRoute(
       c,
       async ({ spaceId, containerId, repo }) => {
-        const body = await readJsonBody(c);
+        const body = await readJsonObject(c);
         const headingSlug = typeof body.headingSlug === "string" ? body.headingSlug : undefined;
         const { principal, agentRun } = await resolvePlacementAuth(c);
-        const targetBlockId = optionalString(body.blockId) ?? "";
+        const targetBlockId = trimmedString(body.blockId) ?? "";
         const result = await repo.placeBlock({
           requestId: crypto.randomUUID(),
           spaceId,
@@ -258,6 +253,19 @@ export function registerBlockPlacementRoutes(app: Hono<{ Bindings: Env }>): void
             source: "explicit_write",
           });
         }
+        await dispatchPlacementChangedFanout(c, {
+          spaceId,
+          containerId,
+          containerKind: result.placement.containerKind,
+          blockId: result.placement.blockId,
+          homeContainerId: result.placement.homeContainerId,
+          action: "placed",
+          position: result.placement.position,
+          parentBlockId: result.placement.parentBlockId,
+          role: result.placement.role,
+          localSequence: result.placement.localSequence,
+          updatedAt: result.placement.updatedAt,
+        });
         return result;
       },
       201,
@@ -266,7 +274,7 @@ export function registerBlockPlacementRoutes(app: Hono<{ Bindings: Env }>): void
 
   app.post(`${containersBase}/blocks/:blockId/move`, (c) =>
     runPlacementRoute(c, async ({ spaceId, containerId, blockId, repo }) => {
-      const body = await readJsonBody(c);
+      const body = await readJsonObject(c);
       const { principal, agentRun } = await resolvePlacementAuth(c);
       const result = await repo.movePlacedBlock({
         requestId: crypto.randomUUID(),
@@ -288,28 +296,51 @@ export function registerBlockPlacementRoutes(app: Hono<{ Bindings: Env }>): void
           source: "explicit_write",
         });
       }
+      await dispatchPlacementChangedFanout(c, {
+        spaceId,
+        containerId,
+        containerKind: result.placement.containerKind,
+        blockId: result.placement.blockId,
+        homeContainerId: result.placement.homeContainerId,
+        action: "moved",
+        position: result.placement.position,
+        parentBlockId: result.placement.parentBlockId,
+        role: result.placement.role,
+        localSequence: result.placement.localSequence,
+        updatedAt: result.placement.updatedAt,
+      });
       return result;
     }),
   );
 
   app.delete(`${containersBase}/blocks/:blockId`, (c) =>
-    runPlacementRoute(c, async ({ spaceId, containerId, blockId, repo }) =>
-      repo.unplaceBlock({
+    runPlacementRoute(c, async ({ spaceId, containerId, blockId, repo }) => {
+      const result = await repo.unplaceBlock({
         requestId: crypto.randomUUID(),
         spaceId,
         principal: await resolvePlacementPrincipal(c),
         containerId,
         blockId,
-      }),
-    ),
+      });
+      await dispatchPlacementChangedFanout(c, {
+        spaceId,
+        containerId,
+        containerKind: result.placement.containerKind,
+        blockId: result.placement.blockId,
+        homeContainerId: result.placement.homeContainerId,
+        action: "removed",
+        updatedAt: result.placement.updatedAt,
+      });
+      return result;
+    }),
   );
 
   app.patch(`${containersBase}/blocks/:blockId`, (c) =>
     runPlacementRoute(c, async ({ spaceId, containerId, blockId, repo }) => {
-      const body = await readJsonBody(c);
-      const expectedVersion = optionalInt(body.expectedVersion);
-      const sourceExecutionId = optionalString(body.sourceExecutionId);
-      const { principal, agentRun } = await resolvePlacementAuth(c);
+      const body = await readJsonObject(c);
+      const expectedVersion = optionalPositiveInt(body.expectedVersion);
+      const sourceExecutionId = trimmedString(body.sourceExecutionId);
+      const { authUser, principal, agentRun } = await resolvePlacementAuth(c);
       const nextBody = typeof body.body === "string" ? body.body : "";
       const { block: existing } = await repo.readContainerBlock({
         requestId: crypto.randomUUID(),
@@ -393,8 +424,12 @@ export function registerBlockPlacementRoutes(app: Hono<{ Bindings: Env }>): void
       if (result.kind === "edit") {
         const tasks: Promise<unknown>[] = [];
         if (result.homeContainerKind === "page") {
-          tasks.push(
-            syncHomePageSessionBlockShard(c.env, {
+          tasks.push((async () => {
+            // Always synchronize the home PageSession: try incremental shard sync
+            // when enabled, and fall back to `/internal/reload` whenever sharding
+            // is off (default) or the shard sync returns `applied: false` (except
+            // `session_inactive`, where no DO state exists).
+            const shardOutcome = await syncHomePageSessionBlockShard(c.env, {
               spaceId,
               pageId: result.homeContainerId,
               blockId: result.blockId,
@@ -405,8 +440,17 @@ export function registerBlockPlacementRoutes(app: Hono<{ Bindings: Env }>): void
                 principal.kind === "user" || principal.kind === "agent"
                   ? (principal.label ?? principal.id)
                   : "external",
-            }),
-          );
+            });
+            if (
+              !shardOutcome.applied
+              && shardOutcome.reason !== "session_inactive"
+              && c.env.RELAY_PAGE_SESSION
+            ) {
+              await sessionCall(c.env, spaceId, result.homeContainerId, "/internal/reload", {
+                principal: sessionPrincipal(authUser),
+              }).catch(() => undefined);
+            }
+          })());
           if (principal.kind === "user" || principal.kind === "agent") {
             tasks.push((async () => {
               const pagesRepo = new PostgresPageRepository(
@@ -476,17 +520,65 @@ export function registerBlockPlacementRoutes(app: Hono<{ Bindings: Env }>): void
 
   app.post("/api/spaces/:spaceId/blocks/:blockId/transfer-home", (c) =>
     runPlacementRoute(c, async ({ spaceId, blockId, repo }) => {
-      const body = await readJsonBody(c);
-      return repo.transferHome({
+      const body = await readJsonObject(c);
+      const { authUser, principal } = await resolvePlacementAuth(c);
+      const result = await repo.transferHome({
         requestId: crypto.randomUUID(),
         spaceId,
-        principal: await resolvePlacementPrincipal(c),
+        principal,
         blockId,
-        targetContainerId: optionalString(body.targetContainerId) ?? "",
+        targetContainerId: trimmedString(body.targetContainerId) ?? "",
         confirmExposureWidening: body.confirmExposureWidening === true,
         ...(typeof body.keepInOldHome === "boolean" ? { keepInOldHome: body.keepInOldHome } : {}),
         ...parseAnchorOptions(body),
       });
+      if (result.transferred && result.placement) {
+        const tasks: Promise<unknown>[] = [
+          fanoutBlockPlacementChanged(c.env, {
+            spaceId,
+            containerId: result.newHomeContainerId,
+            containerKind: result.newHomeContainerKind,
+            blockId,
+            homeContainerId: result.newHomeContainerId,
+            homeContainerKind: result.newHomeContainerKind,
+            action: "home_transferred",
+            position: result.placement.position,
+            parentBlockId: result.placement.parentBlockId,
+            role: result.placement.role,
+            localSequence: result.placement.localSequence,
+            updatedAt: result.placement.updatedAt,
+          }).catch(() => undefined),
+          fanoutBlockPlacementChanged(c.env, {
+            spaceId,
+            containerId: result.oldHomeContainerId,
+            containerKind: result.oldHomeContainerKind,
+            blockId,
+            homeContainerId: result.newHomeContainerId,
+            homeContainerKind: result.newHomeContainerKind,
+            action: "home_transferred",
+            updatedAt: result.placement.updatedAt,
+          }).catch(() => undefined),
+        ];
+        if (c.env.RELAY_PAGE_SESSION) {
+          const reloadPrincipal = sessionPrincipal(authUser);
+          if (result.newHomeContainerKind === "page") {
+            tasks.push(
+              sessionCall(c.env, spaceId, result.newHomeContainerId, "/internal/reload", {
+                principal: reloadPrincipal,
+              }).catch(() => undefined),
+            );
+          }
+          if (result.oldHomeContainerKind === "page") {
+            tasks.push(
+              sessionCall(c.env, spaceId, result.oldHomeContainerId, "/internal/reload", {
+                principal: reloadPrincipal,
+              }).catch(() => undefined),
+            );
+          }
+        }
+        await Promise.allSettled(tasks);
+      }
+      return result;
     }),
   );
 

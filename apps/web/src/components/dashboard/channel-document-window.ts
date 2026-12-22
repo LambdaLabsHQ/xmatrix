@@ -212,7 +212,13 @@ class DocumentWindow {
 
   private receive(notice: ChannelDocumentYjsNotice) {
     if (notice.type === "closed") {
-      this.end(notice.reason === "lineage_reset" ? { type: "fallback", reason: notice.reason } : { type: "closed", reason: "forbidden" });
+      if (notice.reason === "lineage_reset") {
+        this.end({ type: "fallback", reason: notice.reason });
+      } else if (notice.reason === "deleted" || notice.reason === "not_found" || notice.reason === "forbidden") {
+        this.end({ type: "closed", reason: notice.reason });
+      } else {
+        this.end({ type: "fallback", reason: "closed" });
+      }
       return;
     }
     // An old Hub's diagnostic cannot identify even a single pending save.

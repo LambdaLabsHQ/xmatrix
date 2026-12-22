@@ -2031,6 +2031,10 @@ async fn end_idle_daemon_child(
             return false;
         }
     }
+    let pool_authority = daemon_repo_pool_run_authority(managed).ok().flatten();
+    let checkout_run = managed.run_id.clone();
+    let checkout_session = managed.resume_session_key.clone();
+    managed.stop_in_progress = true;
     let terminated = match managed.process_tree.as_mut() {
         Some(process_tree) => process_tree
             .terminate()
@@ -2048,9 +2052,51 @@ async fn end_idle_daemon_child(
                 "{verb}_requested key={key} pid={pid} run={}",
                 managed.run_id.as_deref().unwrap_or("unknown")
             ));
+            drop(guard);
+            // Wait (bounded) for the child process to exit and settle retained repo-pool
+            // authority before reporting `slept: true` so concurrent wake/stop never races (`D5-15`).
+            let exit_deadline = tokio::time::Instant::now() + Duration::from_secs(5);
+            loop {
+                let exited = {
+                    let mut guard = registry.lock().await;
+                    match guard.get_mut(key).filter(|current| current.pid == pid) {
+                        Some(current) => match current.child.as_mut() {
+                            Some(child) => matches!(child.try_wait(), Ok(Some(_)) | Err(_)),
+                            None => true,
+                        },
+                        None => true,
+                    }
+                };
+                if exited || tokio::time::Instant::now() >= exit_deadline {
+                    break;
+                }
+                tokio::time::sleep(Duration::from_millis(25)).await;
+            }
+            if sleep.is_some() {
+                if let Some(authority) = pool_authority.as_ref() {
+                    let _ = retain_repo_pool_authority(authority).await;
+                }
+                let _ = settle_run_checkouts(
+                    checkout_run.as_deref(),
+                    checkout_session.as_deref(),
+                    pool_authority
+                        .as_ref()
+                        .map(|authority| authority.binding.slot_id.as_str()),
+                    RunCheckoutsSettle::Retain,
+                )
+                .await;
+            }
+            let mut guard = registry.lock().await;
+            if let Some(current) = guard
+                .get_mut(key)
+                .filter(|current| current.pid == pid && current.stop_in_progress)
+            {
+                current.stop_in_progress = false;
+            }
             true
         }
         Err(error) => {
+            managed.stop_in_progress = false;
             // Still running: the stamp must not report a sleep that never happened.
             if let (Some((observed_phase, _)), Some(status_path)) = (sleep, status_path.as_deref())
             {
@@ -2117,7 +2163,9 @@ async fn return_repo_pool_without_live_registry(
         0
     };
     if repo_fields.iter().all(|value| value.is_none()) {
-        if checkouts > 0 {
+        if checkouts > 0 || resume_session_key.is_some() {
+            // Managed-workspace Run with no launch `repo:` slot: either checkouts were
+            // just settled or all bindings/rehydrate snapshots were already clean (idempotent retry).
             return Ok(());
         }
         return Err(CliError::Launch(

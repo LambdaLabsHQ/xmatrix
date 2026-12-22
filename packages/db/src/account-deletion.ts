@@ -48,7 +48,7 @@ async function lockAccountDeletion(tx: DatabaseTransaction, userId: string): Pro
 /** A bounded read of authoritative rows on one physical shard, not directory hints. */
 export async function accountDeletionBlockers(tx: DatabaseTransaction, userId: string): Promise<AccountDeletionBlocker[]> {
   const rows = await tx.query<QueryResultRow & AccountDeletionBlocker>({
-    name: "account_deletion_blockers_v1",
+    name: "account_deletion_blockers_v2",
     text: `SELECT DISTINCT kind,space_id AS "spaceId",name FROM (
       SELECT 'owned_space' AS kind,s.space_id,s.name FROM data.spaces s
         WHERE s.owner_user_id=$1 AND NOT EXISTS (
@@ -65,14 +65,29 @@ export async function accountDeletionBlockers(tx: DatabaseTransaction, userId: s
       UNION ALL
       SELECT 'active_execution',NULL,NULL FROM data.machine_daemon_commands m WHERE m.owner_user_id=$1
         AND m.status IN ('pending','leased') AND m.command_type IN ('spawn','harness_action','worktree_action','request_resolve')
-      UNION ALL
-      SELECT 'capacity',NULL,NULL WHERE (SELECT count(*) FROM (
-        SELECT id FROM control.auth_sessions WHERE user_id=$1 UNION ALL SELECT id FROM control.auth_accounts WHERE user_id=$1 LIMIT 551) credentials)>550
     ) blockers LIMIT $2`, values: [userId, LIMIT + 1], maxRows: LIMIT + 1,
   });
   return rows.length > LIMIT ? [{ kind: "capacity" }] : rows.map(({ kind, spaceId, name }) => ({
     kind, ...(spaceId ? { spaceId } : {}), ...(name ? { name } : {}),
   }));
+}
+
+/** Auth credential capacity check runs once on the directory database (where `control.auth_*` lives). */
+async function directoryCredentialCapacityBlocker(
+  tx: DatabaseTransaction,
+  userId: string,
+): Promise<AccountDeletionBlocker[]> {
+  const rows = await tx.query<{ exceeded: boolean }>({
+    name: "account_deletion_credential_capacity_v1",
+    text: `SELECT (SELECT count(*) FROM (
+      SELECT id FROM control.auth_sessions WHERE user_id=$1
+      UNION ALL SELECT id FROM control.auth_accounts WHERE user_id=$1
+      LIMIT 551
+    ) credentials) > 550 AS exceeded`,
+    values: [userId],
+    maxRows: 1,
+  });
+  return rows[0]?.exceeded ? [{ kind: "capacity" }] : [];
 }
 
 export class PostgresAccountDeletionRepository {
@@ -94,10 +109,16 @@ export class PostgresAccountDeletionRepository {
 
   async preview(userId: string): Promise<{ blockers: AccountDeletionBlocker[] }> {
     await this.assertFleet();
-    const results = await Promise.all(this.shards.map((db) => db.transaction(
-      { requestId: crypto.randomUUID(), operation: "account-deletion.preview" },
-      (tx) => accountDeletionBlockers(tx, userId))));
-    return { blockers: results.flat() };
+    const [directoryBlockers, ...shardResults] = await Promise.all([
+      this.directory.transaction(
+        { requestId: crypto.randomUUID(), operation: "account-deletion.preview-directory", statement: "single_read" },
+        (tx) => directoryCredentialCapacityBlocker(tx, userId),
+      ),
+      ...this.shards.map((db) => db.transaction(
+        { requestId: crypto.randomUUID(), operation: "account-deletion.preview" },
+        (tx) => accountDeletionBlockers(tx, userId))),
+    ]);
+    return { blockers: [...directoryBlockers, ...shardResults.flat()] };
   }
 
   /** Authoritative cross-shard inspection for a platform-admin account deletion. */
@@ -320,6 +341,7 @@ export class PostgresAccountDeletionRepository {
         return;
       }
       if (job.state === "blocked") { await this.unfence(userId,job.request_id,lease); return; }
+      let committedUserEmail: string | null = null;
       if (job.state === "preparing") {
         for (const db of this.shards) await db.transaction({ requestId: lease, operation: "account-deletion.fence" }, async (tx) => {
           await lockAccountDeletion(tx,userId);
@@ -341,7 +363,8 @@ export class PostgresAccountDeletionRepository {
           const active = await tx.query({ name: "account_deletion_commit_lock_v1", text: `SELECT user_id FROM control.account_deletion_requests
             WHERE user_id=$1 AND lease_token=$2 AND state='preparing' AND lease_until>clock_timestamp() FOR UPDATE`, values: [userId,lease], maxRows: 1 });
           if (!active.length) return false;
-          await tx.query({name:"account_deletion_profile_lock_v1",text:"SELECT id FROM control.auth_users WHERE id=$1 FOR UPDATE",values:[userId],maxRows:1});
+          const authRows = await tx.query<{ id: string; email: string | null }>({name:"account_deletion_profile_lock_v2",text:"SELECT id,email FROM control.auth_users WHERE id=$1 FOR UPDATE",values:[userId],maxRows:1});
+          committedUserEmail = authRows[0]?.email?.trim().toLowerCase() ?? null;
           const counts = await tx.query<{ count: number }>({ name: "account_deletion_credentials_count_v1", text: `SELECT count(*)::int AS count FROM (
             SELECT id FROM control.auth_sessions WHERE user_id=$1 UNION ALL SELECT id FROM control.auth_accounts WHERE user_id=$1 LIMIT 551) entries`,
             values: [userId], maxRows: 1 });
@@ -366,7 +389,7 @@ export class PostgresAccountDeletionRepository {
           await lockAccountDeletion(tx,userId);
           await tx.query({ name: "account_deletion_commit_fence_v1", text:`INSERT INTO data.account_deletion_fences(user_id,request_id,committed) VALUES($1,$2,true)
             ON CONFLICT(user_id) DO UPDATE SET request_id=EXCLUDED.request_id,committed=true`,values:[userId,job.request_id],maxRows:0 });
-          const done = await erasePrivateAccountRows(tx,userId);
+          const done = await erasePrivateAccountRows(tx,userId,committedUserEmail);
           if (done) await tx.query({name:"account_deletion_cleaned_v1",text:"UPDATE data.account_deletion_fences SET cleaned=true WHERE user_id=$1 AND request_id=$2",values:[userId,job.request_id],maxRows:0});
           return done;
         });

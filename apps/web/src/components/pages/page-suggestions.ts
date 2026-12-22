@@ -6,6 +6,7 @@ import { DOMSerializer, type Node as DocNode } from "prosemirror-model";
 import { Plugin, PluginKey, type Transaction } from "prosemirror-state";
 import { Decoration, DecorationSet, type EditorView } from "prosemirror-view";
 import { addBounded } from "@/lib/bounded-collection";
+import { sealDocumentCommand } from "../document/document-transaction";
 import { edgeRoom, edgeRoomAt } from "./page-editor-setup";
 
 /**
@@ -333,7 +334,7 @@ function onCurrent(view: EditorView, act: (hunk: PageDocHunk) => Transaction): b
   const hunk = value?.hunks[value.current];
   if (!hunk) return false;
   bringIntoView.add(view);
-  view.dispatch(act(hunk));
+  view.dispatch(sealDocumentCommand(act(hunk)));
   return true;
 }
 

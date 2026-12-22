@@ -20,14 +20,12 @@ import {
   isMachineField,
   issueToOnlineDaemon,
   MACHINE_ACTION_DELIVERY,
-  NO_STORE,
   readActionBody,
   refuse,
-  signedInHuman,
   type MachineActionDelivery,
 } from "./machine-action-routes";
 import { machineDatabase } from "./machines";
-import { privateRouteResponse } from "./private-route-response";
+import { hubRouter, PRIVATE_NO_STORE } from "./route-helpers";
 import { listSpaces } from "./space-reads";
 import type { Env } from "./types";
 
@@ -240,18 +238,16 @@ export function selectOwnerCodexVoiceAvailability(
   };
 }
 
-async function authorizeSpaceMember(
-  request: Request,
+async function requireSpaceMember(
   env: Env,
+  userId: string,
   spaceId: string,
   port: CodexVoicePort,
-): Promise<{ id: string } | Response> {
-  const user = await signedInHuman(port.authenticate, request, env);
-  if (!user) return refuse(HUMAN_ONLY, 403);
-  if (!spaceId || !(await port.isSpaceMember(env, user.id, spaceId))) {
+): Promise<Response | undefined> {
+  if (!spaceId || !(await port.isSpaceMember(env, userId, spaceId))) {
     return refuse(SPACE_FORBIDDEN, 403);
   }
-  return user;
+  return undefined;
 }
 
 export function registerCodexVoiceRoutes(
@@ -259,18 +255,16 @@ export function registerCodexVoiceRoutes(
   dependencies: Partial<CodexVoicePort> = {},
 ): void {
   const port = { ...CODEX_VOICE_PORT, ...dependencies };
+  const humanAuth = { kind: "human", forbidden: HUMAN_ONLY, headers: PRIVATE_NO_STORE } as const;
+  const routes = hubRouter(app, { errors: "private", headers: PRIVATE_NO_STORE, authenticate: port.authenticate });
 
-  app.get(HUB_ROUTES.me_codex_voice, (c) => privateRouteResponse(c, async () => {
-    const user = await signedInHuman(port.authenticate, c.req.raw, c.env);
-    if (!user) return refuse(HUMAN_ONLY, 403);
+  routes.get(HUB_ROUTES.me_codex_voice, { auth: humanAuth }, async ({ c, user }) => {
     const preference = await port.readPreference(c.env, user.id);
     if (!preference) return refuse(ACCOUNT_NOT_FOUND, 404);
-    return Response.json(preference, { headers: NO_STORE });
-  }));
+    return preference;
+  });
 
-  app.put(HUB_ROUTES.me_codex_voice, (c) => privateRouteResponse(c, async () => {
-    const user = await signedInHuman(port.authenticate, c.req.raw, c.env);
-    if (!user) return refuse(HUMAN_ONLY, 403);
+  routes.put(HUB_ROUTES.me_codex_voice, { auth: humanAuth }, async ({ c, user }) => {
     const body = await readActionBody(c.req.raw, MAX_PREFERENCE_BODY_BYTES, "Codex voice preference");
     if (body instanceof Response) return body;
     let parsed: CodexVoicePreference;
@@ -281,19 +275,19 @@ export function registerCodexVoiceRoutes(
     }
     const updated = await port.writePreference(c.env, user.id, parsed.voice);
     if (!updated) return refuse(ACCOUNT_NOT_FOUND, 404);
-    return Response.json(parsed, { headers: NO_STORE });
-  }));
+    return parsed;
+  });
 
-  app.get("/api/spaces/:spaceId/voice/codex/status", (c) => privateRouteResponse(c, async () => {
-    const member = await authorizeSpaceMember(c.req.raw, c.env, c.req.param("spaceId") ?? "", port);
-    if (member instanceof Response) return member;
-    const daemons = await port.daemons(c.env, member.id);
-    return Response.json(selectOwnerCodexVoiceAvailability(daemons), { headers: NO_STORE });
-  }));
+  routes.get("/api/spaces/:spaceId/voice/codex/status", { auth: humanAuth }, async ({ c, user }) => {
+    const denied = await requireSpaceMember(c.env, user.id, c.req.param("spaceId") ?? "", port);
+    if (denied) return denied;
+    const daemons = await port.daemons(c.env, user.id);
+    return selectOwnerCodexVoiceAvailability(daemons);
+  });
 
-  app.post("/api/spaces/:spaceId/voice/codex/actions", (c) => privateRouteResponse(c, async () => {
-    const member = await authorizeSpaceMember(c.req.raw, c.env, c.req.param("spaceId") ?? "", port);
-    if (member instanceof Response) return member;
+  routes.post("/api/spaces/:spaceId/voice/codex/actions", { auth: humanAuth, status: 202 }, async ({ c, user }) => {
+    const denied = await requireSpaceMember(c.env, user.id, c.req.param("spaceId") ?? "", port);
+    if (denied) return denied;
     const body = await readActionBody(c.req.raw, MAX_ACTION_BODY_BYTES, "Codex voice");
     if (body instanceof Response) return body;
 
@@ -314,17 +308,17 @@ export function registerCodexVoiceRoutes(
       return refuse(error instanceof Error ? error.message : "Invalid Codex voice request", 400);
     }
 
-    const daemons = await port.daemons(c.env, member.id);
+    const daemons = await port.daemons(c.env, user.id);
     const availability = selectOwnerCodexVoiceAvailability(daemons, requestedMachineId);
     if (!availability.available) {
       return Response.json(
         { error: availability.message, reason: availability.reason, ...(availability.machineName ? { machineName: availability.machineName } : {}) },
-        { status: 409, headers: NO_STORE },
+        { status: 409, headers: PRIVATE_NO_STORE },
       );
     }
 
     const refused = await issueToOnlineDaemon(port, c.env, {
-      ownerUserId: member.id,
+      ownerUserId: user.id,
       machineId: availability.machineId,
       requestId,
       commandType: "codex_voice",
@@ -333,26 +327,23 @@ export function registerCodexVoiceRoutes(
     });
     if (refused) return refused;
 
-    return Response.json(
-      {
-        controlId: requestId,
-        sessionId: parsed.sessionId,
-        action: parsed.action,
-        machineId: availability.machineId,
-        machineName: availability.machineName,
-        status: "queued",
-      },
-      { status: 202, headers: NO_STORE },
-    );
-  }));
+    return {
+      controlId: requestId,
+      sessionId: parsed.sessionId,
+      action: parsed.action,
+      machineId: availability.machineId,
+      machineName: availability.machineName,
+      status: "queued",
+    };
+  });
 
-  app.get("/api/spaces/:spaceId/voice/codex/actions/:controlId", (c) => privateRouteResponse(c, async () => {
-    const member = await authorizeSpaceMember(c.req.raw, c.env, c.req.param("spaceId") ?? "", port);
-    if (member instanceof Response) return member;
+  routes.get("/api/spaces/:spaceId/voice/codex/actions/:controlId", { auth: humanAuth }, async ({ c, user }) => {
+    const denied = await requireSpaceMember(c.env, user.id, c.req.param("spaceId") ?? "", port);
+    if (denied) return denied;
     const controlId = c.req.param("controlId") ?? "";
     if (!isCodexVoiceRequestId(controlId)) return refuse(NOT_FOUND, 404);
-    const actionStatus = await port.status(c.env, member.id, controlId);
+    const actionStatus = await port.status(c.env, user.id, controlId);
     if (actionStatus.status === "missing") return refuse(NOT_FOUND, 404);
-    return Response.json(actionStatus, { headers: NO_STORE });
-  }));
+    return actionStatus;
+  });
 }

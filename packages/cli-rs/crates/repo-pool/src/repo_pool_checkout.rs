@@ -148,3 +148,36 @@ pub async fn bindings_where_at(
     }
     found
 }
+
+/// Removes evicted `RehydrateRecord`s matching `should_remove` across all pools
+/// under `pools_root` so abandoning a deleted Instance/Run also cleans up
+/// previously evicted self-checkout snapshots (`D5-13`).
+pub async fn prune_rehydrate_records_where_at(
+    pools_root: &Path,
+    should_remove: impl Fn(&RehydrateRecord) -> bool,
+) -> usize {
+    let mut removed_total = 0usize;
+    for layout in pool_layouts_at(pools_root) {
+        let Ok(records) = load_rehydrate_records(&layout) else {
+            continue;
+        };
+        if !records.iter().any(&should_remove) {
+            continue;
+        }
+        let Ok(_guard) =
+            acquire_pool_guard_with_timeout(&layout, BINDINGS_SCAN_LOCK_TIMEOUT).await
+        else {
+            continue;
+        };
+        let Ok(mut locked_records) = load_rehydrate_records(&layout) else {
+            continue;
+        };
+        let before = locked_records.len();
+        locked_records.retain(|record| !should_remove(record));
+        let removed = before.saturating_sub(locked_records.len());
+        if removed > 0 && save_rehydrate_records(&layout, &locked_records).is_ok() {
+            removed_total += removed;
+        }
+    }
+    removed_total
+}

@@ -333,6 +333,7 @@ export const HUB_ROUTES = {
   machine_daemon_workspaces: "/api/machine-daemon/workspaces",
   machine_daemon_agent_run_token: "/api/machine-daemon/agent-runs/token",
   machine_daemon_github_repository_token: "/api/machine-daemon/github/repository-token",
+  machine_daemon_run_checkout: "/api/machine-daemon/runs/checkout",
   /** Successor daemon requests a zero-storage E2EE rendezvous pipe when direct P2P TCP cannot connect. */
   machine_daemon_handoff_relay: "/api/machine-daemon/handoff-relay",
   /** Ephemeral zero-storage binary WebSocket pipe pairing sender and receiver daemons. */

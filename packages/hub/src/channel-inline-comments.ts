@@ -7,7 +7,9 @@ import {
 import {
   compareInlineCommentReplyEntries,
   deterministicUuid,
+  pageBlockAt,
   pageBlocks,
+  pageSection,
   parseInlineCommentBlock,
   sanitizeInlineCommentQuote,
   type ClassifiedCrystallizeTarget,
@@ -534,8 +536,9 @@ export function resolvePageCommentAnchor(
 ): ResolvedPageCommentAnchor {
   const blocks = pageBlocks(pageMarkdown);
   const requestedBlock = input.blockId?.trim();
-  const candidates = requestedBlock
-    ? blocks.filter((item) => item.id === requestedBlock)
+  const requestedSection = requestedBlock ? pageSection(pageMarkdown, requestedBlock) : null;
+  const candidates: ReadonlyArray<{ id: string; start: number; end: number }> = requestedBlock
+    ? (requestedSection ? [{ id: requestedBlock, start: requestedSection.start, end: requestedSection.end }] : [])
     : blocks;
   if (requestedBlock && candidates.length === 0) {
     return { ok: false, status: 404, code: "target_not_found", error: `Page section "${requestedBlock}" was not found.`, matchCount: 0 };
@@ -555,13 +558,18 @@ export function resolvePageCommentAnchor(
     },
   );
   if (!matched.ok) return matched;
+  const rangeStart = matched.item.start + matched.range.start;
+  const rangeEnd = matched.item.start + matched.range.end;
+  const resolvedLeafBlockId = requestedBlock
+    ? (pageBlockAt(pageMarkdown, rangeStart) || matched.item.id)
+    : matched.item.id;
   return {
     ok: true,
-    blockId: matched.item.id,
+    blockId: resolvedLeafBlockId,
     quote: matched.quote,
     range: {
-      start: matched.item.start + matched.range.start,
-      end: matched.item.start + matched.range.end,
+      start: rangeStart,
+      end: rangeEnd,
     },
     ...(input.contextBefore ? { contextBefore: input.contextBefore } : {}),
     ...(input.contextAfter ? { contextAfter: input.contextAfter } : {}),

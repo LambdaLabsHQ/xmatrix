@@ -12,8 +12,8 @@ import {
 import type { Context } from "hono";
 import type { Env } from "./types";
 import { accountIdentityRevoked } from "./account-identity-status";
-import { hubOrigin, requireAuth, readBoundedRequestBody } from "./index-shared";
-import { requireHumanAuth, requestErrorStatus } from "./index-shared";
+import { hubOrigin, readBoundedRequestBody, requestErrorStatus } from "./index-shared";
+import { hubRouter } from "./route-helpers";
 import {
   humanProfileFromStored,
   readStoredProfile,
@@ -91,66 +91,59 @@ export function registerIndexRoutesHumanAvatar(app: Hono<{ Bindings: Env }>): vo
     });
   });
 
-  app.post(HUB_ROUTES.me_avatar, async (c) => {
-    try {
-      const authUser = requireHumanAuth(await requireAuth(c.req.raw, c.env));
-      const bucket = c.env.ATTACHMENT_BUCKET;
-      if (!bucket) return c.json({ code: "avatar_storage_unavailable", message: "Avatar storage is unavailable" }, 503);
+  const routes = hubRouter(app, {
+    errors: (c, error) => c.json({ code: "avatar_update_failed", message: (error as Error).message }, requestErrorStatus(error)),
+  });
 
-      const mimeType = humanAvatarMimeType(c.req.header("content-type"));
-      if (!mimeType) {
-        return c.json({ code: "avatar_type_unsupported", message: "Upload a PNG, JPEG, or WebP image" }, 415);
-      }
-      /* Read with a ceiling rather than trusting Content-Length: the header is
-         a claim, and a streamed body can exceed whatever it declared. */
-      const declared = Number(c.req.header("content-length") ?? "");
-      if (Number.isFinite(declared) && declared > HUMAN_AVATAR_MAX_BYTES) {
-        return c.json({ code: "avatar_too_large", message: "Image is too large" }, 413);
-      }
-      const boundedBytes = await readBoundedRequestBody(c.req.raw,HUMAN_AVATAR_MAX_BYTES);
-      if (!boundedBytes) return c.json({code:"avatar_too_large",message:"Image is too large"},413);
-      const bytes = new Uint8Array(boundedBytes);
-      if (bytes.byteLength === 0) {
-        return c.json({ code: "avatar_empty", message: "Image is empty" }, 400);
-      }
-      if (bytes.byteLength > HUMAN_AVATAR_MAX_BYTES) {
-        return c.json({ code: "avatar_too_large", message: "Image is too large" }, 413);
-      }
-      if (!humanAvatarBytesMatchMimeType(bytes, mimeType)) {
-        return c.json({ code: "avatar_bytes_mismatch", message: "Image does not match its declared type" }, 400);
-      }
+  routes.post(HUB_ROUTES.me_avatar, { auth: "human" }, async ({ c, user: authUser }) => {
+    const bucket = c.env.ATTACHMENT_BUCKET;
+    if (!bucket) return c.json({ code: "avatar_storage_unavailable", message: "Avatar storage is unavailable" }, 503);
 
-      const contentHash = await sha256Hex(bytes);
-      const key = humanAvatarObjectKey(authUser.id, contentHash, mimeType);
-      if (await accountIdentityRevoked(c.env,authUser.id)) return c.json({code:"profile_not_found",message:"Profile not found"},404);
-      const upload = (async () => {
-        try {
-          await bucket.put(key, bytes as unknown as ArrayBuffer, { httpMetadata: { contentType: mimeType, cacheControl: IMMUTABLE_CACHE_CONTROL } });
-          if (await accountIdentityRevoked(c.env,authUser.id)) return c.json({code:"profile_not_found",message:"Profile not found"},404);
-          const objectPath = `${authUser.id}/${contentHash}.${key.split(".").pop()}`;
-          return await commitAvatarPointer(c,authUser.id,`${hubOrigin(c.req.raw, c.env)}${HUB_ROUTES.human_avatar(objectPath)}`);
-        } finally {
-          // Compensate an upload already in flight when account deletion commits.
-          // The deletion maintenance pass also sweeps this exact owner's prefix.
-          if (await accountIdentityRevoked(c.env,authUser.id)) await bucket.delete(key);
-        }
-      })();
-      c.executionCtx.waitUntil(upload.then(()=>undefined,()=>undefined));
-      return await upload;
-    } catch (error) {
-      return c.json({ code: "avatar_update_failed", message: (error as Error).message }, requestErrorStatus(error));
+    const mimeType = humanAvatarMimeType(c.req.header("content-type"));
+    if (!mimeType) {
+      return c.json({ code: "avatar_type_unsupported", message: "Upload a PNG, JPEG, or WebP image" }, 415);
     }
+    /* Read with a ceiling rather than trusting Content-Length: the header is
+       a claim, and a streamed body can exceed whatever it declared. */
+    const declared = Number(c.req.header("content-length") ?? "");
+    if (Number.isFinite(declared) && declared > HUMAN_AVATAR_MAX_BYTES) {
+      return c.json({ code: "avatar_too_large", message: "Image is too large" }, 413);
+    }
+    const boundedBytes = await readBoundedRequestBody(c.req.raw,HUMAN_AVATAR_MAX_BYTES);
+    if (!boundedBytes) return c.json({code:"avatar_too_large",message:"Image is too large"},413);
+    const bytes = new Uint8Array(boundedBytes);
+    if (bytes.byteLength === 0) {
+      return c.json({ code: "avatar_empty", message: "Image is empty" }, 400);
+    }
+    if (bytes.byteLength > HUMAN_AVATAR_MAX_BYTES) {
+      return c.json({ code: "avatar_too_large", message: "Image is too large" }, 413);
+    }
+    if (!humanAvatarBytesMatchMimeType(bytes, mimeType)) {
+      return c.json({ code: "avatar_bytes_mismatch", message: "Image does not match its declared type" }, 400);
+    }
+
+    const contentHash = await sha256Hex(bytes);
+    const key = humanAvatarObjectKey(authUser.id, contentHash, mimeType);
+    if (await accountIdentityRevoked(c.env,authUser.id)) return c.json({code:"profile_not_found",message:"Profile not found"},404);
+    const upload = (async () => {
+      try {
+        await bucket.put(key, bytes as unknown as ArrayBuffer, { httpMetadata: { contentType: mimeType, cacheControl: IMMUTABLE_CACHE_CONTROL } });
+        if (await accountIdentityRevoked(c.env,authUser.id)) return c.json({code:"profile_not_found",message:"Profile not found"},404);
+        const objectPath = `${authUser.id}/${contentHash}.${key.split(".").pop()}`;
+        return await commitAvatarPointer(c,authUser.id,`${hubOrigin(c.req.raw, c.env)}${HUB_ROUTES.human_avatar(objectPath)}`);
+      } finally {
+        // Compensate an upload already in flight when account deletion commits.
+        // The deletion maintenance pass also sweeps this exact owner's prefix.
+        if (await accountIdentityRevoked(c.env,authUser.id)) await bucket.delete(key);
+      }
+    })();
+    c.executionCtx.waitUntil(upload.then(()=>undefined,()=>undefined));
+    return await upload;
   });
 
   /* Removing a photo clears the pointer only. The object stays: another
      profile version may still reference the same bytes, and an orphan in R2 is
      cheaper than a delete that races a reader. */
-  app.delete(HUB_ROUTES.me_avatar, async (c) => {
-    try {
-      const authUser = requireHumanAuth(await requireAuth(c.req.raw, c.env));
-      return await commitAvatarPointer(c, authUser.id, null);
-    } catch (error) {
-      return c.json({ code: "avatar_update_failed", message: (error as Error).message }, requestErrorStatus(error));
-    }
-  });
+  routes.delete(HUB_ROUTES.me_avatar, { auth: "human" }, ({ c, user: authUser }) =>
+    commitAvatarPointer(c, authUser.id, null));
 }

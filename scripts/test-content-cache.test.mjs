@@ -1,5 +1,5 @@
 import assert from "node:assert/strict";
-import { mkdtemp, mkdir, rm, writeFile } from "node:fs/promises";
+import { mkdtemp, mkdir, readFile, rm, writeFile } from "node:fs/promises";
 import os from "node:os";
 import path from "node:path";
 import test from "node:test";
@@ -69,11 +69,62 @@ test("fails closed when a test uses dynamic imports or PostgreSQL migrations cha
   assert.deepEqual(afterSrc.cachedFiles, ["packages/hub/test/pg.test.mjs"]);
   afterSrc.recordPassed();
 
+  // The database is prepared by the CLI before the test imports anything.
+  await writeFile(path.join(root, "packages/db/scripts/online-index-migration.mjs"), "export const online = true;");
+  const afterHelper = partitionCachedTests({ rootDir: root, scope: "hub", files, env });
+  assert.deepEqual(afterHelper.uncachedFiles, ["packages/hub/test/pg.test.mjs"]);
+  afterHelper.recordPassed();
+
+  await writeFile(path.join(root, "scripts/setup-test-postgres.sh"), "# new PostgreSQL version");
+  const afterToolchain = partitionCachedTests({ rootDir: root, scope: "hub", files, env });
+  assert.deepEqual(afterToolchain.uncachedFiles, ["packages/hub/test/pg.test.mjs"]);
+  afterToolchain.recordPassed();
+
   // PG test invalidates when any migration changes.
   await writeFile(path.join(root, "packages/db/migrations/0001.sql"), "CREATE TABLE t(id bigint);\n");
   const afterMig = partitionCachedTests({ rootDir: root, scope: "hub", files, env });
   assert.deepEqual(afterMig.uncachedFiles, ["packages/hub/test/pg.test.mjs"]);
   assert.deepEqual(afterMig.cachedFiles, ["packages/hub/test/dyn.test.mjs"]);
+});
+
+test("PostgreSQL fixture replays only while the complete migration inputs stay unchanged", async (t) => {
+  const fixture = "packages/db/test/postgres-database.fixture.mjs";
+  const source = await readFile(new URL("../packages/db/test/postgres-database.fixture.mjs", import.meta.url), "utf8");
+  const entry = "packages/db/test/example-postgres.test.mjs";
+  const sql = "packages/db/migrations/0000_expand_test.sql";
+  const helper = "packages/db/scripts/online-index-migration.mjs";
+  const { root, env } = await setupFixture(t, {
+    [entry]: "import { isolatedPostgres } from './postgres-database.fixture.mjs';",
+    [fixture]: source,
+    [sql]: "SELECT 1;",
+    [helper]: "export const online = true;",
+    "packages/db/package.json": JSON.stringify({ name: "@xmatrix/db" }),
+    "packages/db/dist/index.js": "export const createAuthorityDatabase = () => {};",
+    "packages/db/scripts/migrate.mjs": "import './online-index-migration.mjs';",
+  });
+  const plan = () => partitionCachedTests({ rootDir: root, scope: "hub-packages", files: [entry], env });
+  plan().recordPassed();
+  assert.deepEqual(plan().cachedFiles, [entry]);
+  for (const file of [sql, helper, "packages/db/scripts/migrate.mjs"]) {
+    await writeFile(path.join(root, file), "// changed");
+    const edited = plan();
+    assert.deepEqual(edited.uncachedFiles, [entry], file);
+    edited.recordPassed();
+    assert.deepEqual(plan().cachedFiles, [entry]);
+  }
+  const dynamic = "import { readFileSync } from 'node:fs';\nreadFileSync(process.env.INPUT);";
+  await writeFile(path.join(root, fixture), source + "\n" + dynamic);
+  assert.deepEqual(plan().uncacheableFiles, [entry]);
+});
+
+test("a destructured fs binding does not hide later reads on the same line", async (t) => {
+  const files = ["scripts/read.test.mjs", "scripts/read.test.cjs"];
+  const { root, env } = await setupFixture(t, {
+    [files[0]]: "import { readFileSync } from 'node:fs'; readFileSync(process.env.INPUT);",
+    [files[1]]: "const { readFileSync } = require('node:fs'); readFileSync(process.env.INPUT);",
+  });
+  const result = partitionCachedTests({ rootDir: root, scope: "node-scripts", files, env });
+  assert.deepEqual(result.uncacheableFiles, files);
 });
 
 test("invalidates dependents when an imported @xmatrix/* workspace package changes", async (t) => {
@@ -478,10 +529,13 @@ test("scopes script tests to exact repo assets, ignores fixture strings, and kee
       "",
     ].join("\n"),
     "scripts/temp-readdir.test.mjs": [
-      "import { readdirSync } from 'node:fs';",
+      "import { mkdtempSync, readdirSync } from 'node:fs';",
+      "import os from 'node:os';",
+      "import path from 'node:path';",
       "const fixture = `import { ghost } from './does-not-exist.js'; console.log('unused import(s)');`;",
       "const fakeWorkflow = '.github/workflows/fake.yml';",
-      "export { readdirSync, fixture, fakeWorkflow };",
+      "const dir = mkdtempSync(path.join(os.tmpdir(), 'tcc-'));",
+      "export const entries = [readdirSync(dir), fixture, fakeWorkflow];",
       "",
     ].join("\n"),
     "scripts/deploy.test.mjs": "import { profileDir, hubCfg } from './deploy-helper.mjs';\nconsole.log(profileDir, hubCfg);\n",
@@ -914,4 +968,196 @@ test("pure generated ESM modules slice named imports by symbol closure and fail 
   const afterSideEffect = partitionCachedTests({ rootDir: root, scope: "protocol-unit", files, env });
   assert.deepEqual(afterSideEffect.cachedFiles, []);
   assert.deepEqual(afterSideEffect.uncachedFiles, files);
+});
+
+test("resolves wildcard #mbt/* subpath imports to co-located generated MoonBit bundles with per-symbol closures", async (t) => {
+  const { root, env } = await setupFixture(t, {
+    "packages/hub/package.json": JSON.stringify({
+      name: "@xmatrix/hub",
+      imports: { "#mbt/*": { types: "./src/generated/*.d.ts", default: "./src/generated/*.js" } },
+    }),
+    "packages/hub/src/generated/planner.js": [
+      "function _M0FPplanner5first(x) { return x + 1; }",
+      "function _M0FPplanner6second(x) { return x + 10; }",
+      "export { _M0FPplanner5first as firstPlan, _M0FPplanner6second as secondPlan }",
+      "",
+    ].join("\n"),
+    "packages/hub/src/first.ts": "import { firstPlan } from '#mbt/planner';\nexport const execFirst = (n) => firstPlan(n);\n",
+    "packages/hub/src/second.ts": "import { secondPlan } from '#mbt/planner';\nexport const execSecond = (n) => secondPlan(n);\n",
+    "packages/hub/test/first.test.mjs": "import { execFirst } from '../src/first.ts';\nconsole.log(execFirst(1));\n",
+    "packages/hub/test/second.test.mjs": "import { execSecond } from '../src/second.ts';\nconsole.log(execSecond(1));\n",
+  });
+  const hubTests = ["packages/hub/test/first.test.mjs", "packages/hub/test/second.test.mjs"];
+  partitionCachedTests({ rootDir: root, scope: "hub-mbt", files: hubTests, env }).recordPassed();
+
+  await writeFile(
+    path.join(root, "packages/hub/src/generated/planner.js"),
+    [
+      "function _M0FPplanner5first(x) { return x + 1; }",
+      "function _M0FPplanner6second(x) { return x + 20; }",
+      "export { _M0FPplanner5first as firstPlan, _M0FPplanner6second as secondPlan }",
+      "",
+    ].join("\n"),
+  );
+  const next = partitionCachedTests({ rootDir: root, scope: "hub-mbt", files: hubTests, env });
+  assert.deepEqual(next.cachedFiles, ["packages/hub/test/first.test.mjs"]);
+  assert.deepEqual(next.uncachedFiles, ["packages/hub/test/second.test.mjs"]);
+});
+
+test("tracks canonical protocol corpus, TS/CJS loaders, Hub E2E/resources, DB migrate, and script fixture soundly while failing closed on drift", async (t) => {
+  const { root, env } = await setupFixture(t, {
+    "docs/guide/intro.md": "# Intro\n",
+    "docs/releases/5.1.39/web.md": "# Web 5.1.39\n",
+    "packages/protocol/package.json": JSON.stringify({ name: "@xmatrix/protocol" }),
+    "packages/protocol/src/hex.ts": "export const hex = () => '00';\n",
+    "packages/protocol/test/load-typescript-module.mjs": [
+      'import { existsSync } from "node:fs";',
+      'import { readFile } from "node:fs/promises";',
+      "export async function loadTypescriptModule(sourceUrl) {",
+      '  const distPath = ""; if (existsSync(distPath)) return {};',
+      '  const source = await readFile(sourceUrl, "utf8");',
+      '  const json = await readFile(new URL(specifier, sourceUrl), "utf8");',
+      "  return { source, json };",
+      "}",
+    ].join("\n"),
+    "packages/protocol/test/page-document-corpus.mjs": [
+      'import { readdirSync, readFileSync, statSync } from "node:fs";',
+      'const docsRoot = new URL("../../../docs/", import.meta.url);',
+      "export function walk(dir) {",
+      '  return readdirSync(dir).flatMap((name) => { const entry = new URL(name, dir); if (statSync(entry).isDirectory()) { if (name === "releases") return []; return []; } return [readFileSync(file, "utf8")]; });',
+      "}",
+    ].join("\n"),
+    "packages/protocol/test/corpus.test.mjs": 'import { walk } from "./page-document-corpus.mjs";\nconsole.log(walk);\n',
+    "packages/protocol/test/static-loader.test.mjs": 'import { loadTypescriptModule } from "./load-typescript-module.mjs";\nawait loadTypescriptModule(new URL("../src/hex.ts", import.meta.url));\n',
+    "packages/protocol/test/dynamic-loader.test.mjs": 'import { loadTypescriptModule } from "./load-typescript-module.mjs";\nconst p = "../src/hex.ts";\nawait loadTypescriptModule(new URL(p, import.meta.url));\n',
+    "packages/hub/package.json": JSON.stringify({ name: "@xmatrix/hub" }),
+    "packages/hub/wrangler.test.toml": 'name = "hub-test"\n',
+    "packages/hub/src/route.ts": "export const route = 1;\n",
+    "packages/hub/test/support/commonjs-source-module.mjs": [
+      'import { readFile } from "node:fs/promises";',
+      "export async function loadCommonJsSourceModule(sourcefile) {",
+      '  return readFile(sourcefile, "utf8");',
+      "}",
+    ].join("\n"),
+    "packages/hub/test/hub-test-resources.mjs": [
+      'import { readFileSync, readdirSync } from "node:fs";',
+      'export const a = () => [readFileSync("/sys/fs/cgroup/memory.max", "utf8"), readFileSync("/proc/stat", "utf8"), readFileSync("/proc/pressure/cpu", "utf8"), readFileSync("/proc/meminfo", "utf8"), readdirSync(directory)];',
+    ].join("\n"),
+    "packages/hub/test/e2e-utils.mjs": [
+      'import { existsSync } from "node:fs";',
+      'import { a } from "./hub-test-resources.mjs";',
+      "export const startHubWorker = () => existsSync(process.env.XMATRIX_HUB_PREBUNDLED_DEFAULT_ENTRY) && existsSync(process.env.XMATRIX_HUB_PREBUNDLED_DEFAULT_CONFIG) && a;",
+    ].join("\n"),
+    "packages/hub/test/static-cjs.test.mjs": 'import { loadCommonJsSourceModule } from "./support/commonjs-source-module.mjs";\nawait loadCommonJsSourceModule(new URL("../src/route.ts", import.meta.url));\n',
+    "packages/hub/test/dynamic-cjs.test.mjs": 'import { loadCommonJsSourceModule } from "./support/commonjs-source-module.mjs";\nconst n = "route";\nawait loadCommonJsSourceModule(new URL("../src/" + n + ".ts", import.meta.url));\n',
+    "packages/hub/test/sample.e2e.mjs": 'import { startHubWorker } from "./e2e-utils.mjs";\nconsole.log(startHubWorker);\n',
+    "packages/db/package.json": JSON.stringify({ name: "@xmatrix/db" }),
+    "packages/db/migrations/0000_init.sql": "CREATE TABLE t(id int);\n",
+    "packages/db/scripts/migrate.mjs": [
+      'import { readdir, readFile } from "node:fs/promises";',
+      'const defaultDir = "packages/db/migrations";',
+      'export async function loadMigrationManifest(directory = defaultDir) { const names = await readdir(directory); return Promise.all(names.map((name) => readFile(resolve(directory, name), "utf8"))); }',
+    ].join("\n"),
+    "packages/db/test/migrate-ok.test.mjs": 'import { loadMigrationManifest } from "../scripts/migrate.mjs";\nawait loadMigrationManifest();\n',
+    "packages/db/test/migrate-bad.test.mjs": 'import path from "node:path";\nimport { loadMigrationManifest } from "../scripts/migrate.mjs";\nconst customDir = path.join(__dirname, "..");\nawait loadMigrationManifest(customDir);\n',
+    ".github/workflows/ci.yml": "name: CI\n",
+    "scripts/script-test-fixture.mjs": [
+      'import fs from "node:fs";',
+      'import path from "node:path";',
+      'export const rootDir = path.resolve(".");',
+      'export const readRepoFile = (relative) => fs.readFileSync(path.join(rootDir, relative), "utf8");',
+      'export function finishDaemonHarness(workDir, callLog, result) { return fs.existsSync(callLog) ? fs.readFileSync(callLog, "utf8") : ""; }',
+    ].join("\n"),
+    "scripts/fixture-static.test.mjs": [
+      'import { readFileSync, mkdtempSync } from "node:fs";',
+      'import { tmpdir } from "node:os";',
+      'import path from "node:path";',
+      'import { readRepoFile } from "./script-test-fixture.mjs";',
+      'const read = (file) => readFileSync(new URL(`../.github/workflows/${file}`, import.meta.url), "utf8");',
+      'const wf = read("ci.yml");',
+      'const dir = mkdtempSync(path.join(tmpdir(), "fx-"));',
+      'const out = readFileSync(path.join(dir, "out.txt"), "utf8");',
+      'console.log(readRepoFile(".github/workflows/ci.yml"), wf, out);',
+    ].join("\n"),
+    "scripts/fixture-dynamic.test.mjs": [
+      'import { readRepoFile } from "./script-test-fixture.mjs";',
+      'const target = ".github/workflows/ci.yml";',
+      "console.log(readRepoFile(target));",
+    ].join("\n"),
+  });
+
+  // 1. Protocol corpus + TS loader
+  const protoFiles = [
+    "packages/protocol/test/corpus.test.mjs",
+    "packages/protocol/test/static-loader.test.mjs",
+    "packages/protocol/test/dynamic-loader.test.mjs",
+  ];
+  const p1 = partitionCachedTests({ rootDir: root, scope: "proto-sound", files: protoFiles, env });
+  assert.deepEqual(p1.uncacheableFiles, ["packages/protocol/test/dynamic-loader.test.mjs"]);
+  p1.recordPassed();
+  // Editing docs/releases/** must NOT invalidate corpus.test.mjs
+  await writeFile(path.join(root, "docs/releases/5.1.39/web.md"), "# Web 5.1.39 updated\n");
+  const pAfterReleaseDoc = partitionCachedTests({ rootDir: root, scope: "proto-sound", files: protoFiles, env });
+  assert.deepEqual(pAfterReleaseDoc.cachedFiles, [
+    "packages/protocol/test/corpus.test.mjs",
+    "packages/protocol/test/static-loader.test.mjs",
+  ]);
+  // Editing docs/guide/intro.md MUST invalidate corpus.test.mjs (not static-loader.test.mjs)
+  await writeFile(path.join(root, "docs/guide/intro.md"), "# Intro v2\n");
+  const pAfterDoc = partitionCachedTests({ rootDir: root, scope: "proto-sound", files: protoFiles, env });
+  assert.deepEqual(pAfterDoc.cachedFiles, ["packages/protocol/test/static-loader.test.mjs"]);
+  assert.deepEqual(pAfterDoc.uncachedFiles, [
+    "packages/protocol/test/corpus.test.mjs",
+    "packages/protocol/test/dynamic-loader.test.mjs",
+  ]);
+  // Editing packages/protocol/src/hex.ts MUST invalidate static-loader.test.mjs
+  await writeFile(path.join(root, "packages/protocol/src/hex.ts"), "export const hex = () => 'ff';\n");
+  const pAfterHex = partitionCachedTests({ rootDir: root, scope: "proto-sound", files: protoFiles, env });
+  assert.deepEqual(pAfterHex.cachedFiles, []);
+
+  // 2. Hub CJS loader + E2E utils
+  const hubFiles = [
+    "packages/hub/test/static-cjs.test.mjs",
+    "packages/hub/test/dynamic-cjs.test.mjs",
+    "packages/hub/test/sample.e2e.mjs",
+  ];
+  const h1 = partitionCachedTests({ rootDir: root, scope: "hub-sound", files: hubFiles, env });
+  assert.deepEqual(h1.uncacheableFiles, ["packages/hub/test/dynamic-cjs.test.mjs"]);
+  h1.recordPassed();
+  const h2 = partitionCachedTests({ rootDir: root, scope: "hub-sound", files: hubFiles, env });
+  assert.deepEqual(h2.cachedFiles, [
+    "packages/hub/test/static-cjs.test.mjs",
+    "packages/hub/test/sample.e2e.mjs",
+  ]);
+  await writeFile(path.join(root, "packages/hub/src/route.ts"), "export const route = 2;\n");
+  const h3 = partitionCachedTests({ rootDir: root, scope: "hub-sound", files: hubFiles, env });
+  assert.deepEqual(h3.cachedFiles, []);
+
+  // 3. DB migrate.mjs
+  const dbFiles = [
+    "packages/db/test/migrate-ok.test.mjs",
+    "packages/db/test/migrate-bad.test.mjs",
+  ];
+  const d1 = partitionCachedTests({ rootDir: root, scope: "db-sound", files: dbFiles, env });
+  assert.deepEqual(d1.uncacheableFiles, ["packages/db/test/migrate-bad.test.mjs"]);
+  d1.recordPassed();
+  const d2 = partitionCachedTests({ rootDir: root, scope: "db-sound", files: dbFiles, env });
+  assert.deepEqual(d2.cachedFiles, ["packages/db/test/migrate-ok.test.mjs"]);
+  await writeFile(path.join(root, "packages/db/migrations/0000_init.sql"), "CREATE TABLE t(id bigint);\n");
+  const d3 = partitionCachedTests({ rootDir: root, scope: "db-sound", files: dbFiles, env });
+  assert.deepEqual(d3.cachedFiles, []);
+
+  // 4. Script fixture + mixed static/tmpdir test
+  const scriptFiles = [
+    "scripts/fixture-static.test.mjs",
+    "scripts/fixture-dynamic.test.mjs",
+  ];
+  const s1 = partitionCachedTests({ rootDir: root, scope: "script-sound", files: scriptFiles, env });
+  assert.deepEqual(s1.uncacheableFiles, ["scripts/fixture-dynamic.test.mjs"]);
+  s1.recordPassed();
+  const s2 = partitionCachedTests({ rootDir: root, scope: "script-sound", files: scriptFiles, env });
+  assert.deepEqual(s2.cachedFiles, ["scripts/fixture-static.test.mjs"]);
+  await writeFile(path.join(root, ".github/workflows/ci.yml"), "name: CI v2\n");
+  const s3 = partitionCachedTests({ rootDir: root, scope: "script-sound", files: scriptFiles, env });
+  assert.deepEqual(s3.cachedFiles, []);
 });

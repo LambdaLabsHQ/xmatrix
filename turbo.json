@@ -8,7 +8,7 @@
     },
     "@xmatrix/web#build": {
       "dependsOn": ["^build"],
-      "inputs": ["$TURBO_DEFAULT$", "$TURBO_ROOT$/docs/guide/**", "$TURBO_ROOT$/apps/chrome-extension/scripts/build-app-cache.mjs", "!test/**", "!**/*.test.*", "!**/*.e2e.*", "!**/*.spec.*"],
+      "inputs": ["$TURBO_DEFAULT$", "$TURBO_ROOT$/version.json", "$TURBO_ROOT$/docs/guide/**", "$TURBO_ROOT$/apps/chrome-extension/scripts/build-app-cache.mjs", "!test/**", "!**/*.test.*", "!**/*.e2e.*", "!**/*.spec.*"],
       "outputs": ["dist/**"]
     },
     "ci:build": {
@@ -17,7 +17,7 @@
     },
     "@xmatrix/web#ci:build": {
       "dependsOn": ["^build"],
-      "inputs": ["$TURBO_DEFAULT$", "$TURBO_ROOT$/docs/guide/**", "$TURBO_ROOT$/apps/chrome-extension/scripts/build-app-cache.mjs"],
+      "inputs": ["$TURBO_DEFAULT$", "$TURBO_ROOT$/version.json", "$TURBO_ROOT$/docs/guide/**", "$TURBO_ROOT$/apps/chrome-extension/scripts/build-app-cache.mjs"],
       "outputs": []
     },
     "e2e:build": {
@@ -27,7 +27,7 @@
     },
     "@xmatrix/web#e2e:build": {
       "dependsOn": ["^build"],
-      "inputs": ["$TURBO_DEFAULT$", "$TURBO_ROOT$/docs/guide/**", "$TURBO_ROOT$/apps/chrome-extension/scripts/build-app-cache.mjs", "!test/**", "!**/*.test.*", "!**/*.e2e.*", "!**/*.spec.*"],
+      "inputs": ["$TURBO_DEFAULT$", "$TURBO_ROOT$/version.json", "$TURBO_ROOT$/docs/guide/**", "$TURBO_ROOT$/apps/chrome-extension/scripts/build-app-cache.mjs", "!test/**", "!**/*.test.*", "!**/*.e2e.*", "!**/*.spec.*"],
       "env": ["XMATRIX_WEB_BUILD_SKIP_CHECKS"],
       "outputs": ["dist/**"]
     },
@@ -49,8 +49,12 @@
       "dependsOn": ["^build"],
       "inputs": [
         "$TURBO_DEFAULT$",
+        "$TURBO_ROOT$/version.json",
         "$TURBO_ROOT$/docs/guide/**",
         "$TURBO_ROOT$/apps/chrome-extension/scripts/build-app-cache.mjs",
+        "$TURBO_ROOT$/packages/hub/src/runtime-transport/human-presence-digest.ts",
+        "$TURBO_ROOT$/packages/hub/src/runtime-transport/human-port.ts",
+        "$TURBO_ROOT$/scripts/check-css-duplicate-rules.mjs",
         "$TURBO_ROOT$/scripts/test-content-cache.mjs",
         "$TURBO_ROOT$/scripts/check-unidirectional-ifc.mjs",
         "$TURBO_ROOT$/scripts/check-history-book-ports.mjs",
@@ -63,6 +67,7 @@
       "dependsOn": ["^build"],
       "inputs": [
         "$TURBO_DEFAULT$",
+        "$TURBO_ROOT$/version.json",
         "$TURBO_ROOT$/scripts/check-unidirectional-ifc.mjs",
         "$TURBO_ROOT$/scripts/check-history-book-ports.mjs",
         "$TURBO_ROOT$/packages/hub/src/channel-block-do-host.ts",
@@ -82,17 +87,38 @@
       "inputs": [
         "$TURBO_DEFAULT$",
         "$TURBO_ROOT$/scripts/compile-ifc-dsl.mjs",
+        "$TURBO_ROOT$/scripts/moonbit-build-lib.mjs",
         "$TURBO_ROOT$/scripts/verify-moonbit.mjs",
         "$TURBO_ROOT$/scripts/formal-coverage.mjs",
         "$TURBO_ROOT$/scripts/check-formal-verification-hygiene.mjs",
-        "$TURBO_ROOT$/scripts/coverage-ratchet.json"
+        "$TURBO_ROOT$/scripts/check-declarative-control-invariants.mjs",
+        "$TURBO_ROOT$/scripts/cli-entrypoint.mjs",
+        "$TURBO_ROOT$/scripts/coverage-ratchet.json",
+        "$TURBO_ROOT$/.github/actions/setup-moonbit-prover/action.yml",
+        "$TURBO_ROOT$/packages/*/mbt/**",
+        "$TURBO_ROOT$/packages/*/src/generated/**",
+        "$TURBO_ROOT$/apps/*/mbt/**",
+        "$TURBO_ROOT$/apps/*/src/generated/**"
       ],
       "passThroughEnv": ["PATH", "HOME", "MOON_HOME", "Z3_BIN"],
       "outputs": []
     },
     "@xmatrix/protocol#test": {
       "dependsOn": ["^build"],
-      "inputs": ["$TURBO_DEFAULT$", "$TURBO_ROOT$/scripts/test-content-cache.mjs", "$TURBO_ROOT$/scripts/shared-test-workers.mjs"],
+      "inputs": [
+        "$TURBO_DEFAULT$",
+        "$TURBO_ROOT$/scripts/test-content-cache.mjs",
+        "$TURBO_ROOT$/scripts/shared-test-workers.mjs",
+        "$TURBO_ROOT$/scripts/check-live-document-boundaries.mjs",
+        "$TURBO_ROOT$/packages/hub/src/**",
+        "$TURBO_ROOT$/packages/db/src/**",
+        "$TURBO_ROOT$/packages/db/scripts/space-shard-move.mjs",
+        "$TURBO_ROOT$/packages/cli-rs/crates/runtime/src/runtime_usage_limit.rs",
+        "$TURBO_ROOT$/apps/web/src/**",
+        "$TURBO_ROOT$/apps/web/public/**",
+        "$TURBO_ROOT$/apps/desktop/src/**",
+        "$TURBO_ROOT$/docs/**/*.md"
+      ],
       "passThroughEnv": ["XMATRIX_TEST_CONTENT_CACHE_DIR", "XMATRIX_TEST_CONTENT_CACHE_MODE"],
       "outputs": []
     },
@@ -111,6 +137,8 @@
       "dependsOn": ["^build"],
       "inputs": [
         "$TURBO_DEFAULT$",
+        "$TURBO_ROOT$/version.json",
+        "$TURBO_ROOT$/apps/web/package.json",
         "$TURBO_ROOT$/apps/web/src/**",
         "$TURBO_ROOT$/apps/web/public/**",
         "!$TURBO_ROOT$/apps/web/src/**/*.test.*",
@@ -122,8 +150,12 @@
       "dependsOn": ["^build"],
       "inputs": [
         "$TURBO_DEFAULT$",
+        "$TURBO_ROOT$/version.json",
         "$TURBO_ROOT$/docs/guide/**",
         "$TURBO_ROOT$/apps/chrome-extension/scripts/build-app-cache.mjs",
+        "$TURBO_ROOT$/packages/hub/src/runtime-transport/human-presence-digest.ts",
+        "$TURBO_ROOT$/packages/hub/src/runtime-transport/human-port.ts",
+        "$TURBO_ROOT$/scripts/check-css-duplicate-rules.mjs",
         "$TURBO_ROOT$/scripts/test-content-cache.mjs",
         "$TURBO_ROOT$/scripts/check-unidirectional-ifc.mjs",
         "$TURBO_ROOT$/scripts/check-history-book-ports.mjs",

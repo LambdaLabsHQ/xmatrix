@@ -70,7 +70,7 @@ import {
 import { productMessageSenderPresentation } from "./message-sender-presentation";
 import { compactMessageBodyPreview } from "./message-body-preview";
 import { canonicalizeAttachmentRefsByList } from "./channel-block-attachment-refs";
-import { createPostgresAuthorityDatabase } from "./postgres-authority-fleet";
+import { createPostgresAuthorityDatabase, forgetChannelRouteHint } from "./postgres-authority-fleet";
 import { stablePostgresCacheKey } from "./postgres-cache-key";
 import {
   postgresRetryAfterSeconds, postgresTransactionConflict, retryablePostgresFailure, TRANSACTION_CONFLICT,
@@ -902,12 +902,12 @@ export async function postgresMessageRoute(
   env: Env,
   channelId: string,
   requestId: string,
-  dependencies: { database?: AuthorityDatabase } = {},
+  dependencies: { database?: AuthorityDatabase; fresh?: boolean } = {},
 ): Promise<PostgresMessagePlacement> {
   const authorityDatabase = dependencies.database ?? database(env);
   const route = await new PostgresSpaceControlRepository(
     authorityDatabase, configuredShardId(env),
-  ).resolveChannelSpaceRoute({ requestId, channelId });
+  ).resolveChannelSpaceRoute({ requestId, channelId, ...(dependencies.fresh ? { fresh: true } : {}) });
   const placement: PostgresMessagePlacement = {
     spaceId: route.spaceId,
     shardId: route.shardId,
@@ -945,8 +945,14 @@ export function staleChannelRoute(error: unknown): boolean {
   return failure?.status === 404 || failure?.code === "space_placement_unavailable";
 }
 
-export function evictCachedMessageRoute(env: Env, channelId: string): void {
+export function evictCachedMessageRoute(
+  env: Env,
+  channelId: string,
+  authorityDatabase?: AuthorityDatabase,
+): void {
   directoryChannelRouteHints(env)?.delete(channelId);
+  authorityDatabase?.placementHints?.forgetChannelRoute(channelId);
+  forgetChannelRouteHint(env, channelId);
 }
 
 export async function postgresMessageReceipt(
@@ -1048,10 +1054,10 @@ async function runChannelReadWithCachedRoute<T>(
   );
   const hints = channelSpaceHints(env, dependencies, authorityDatabase);
   const freshHint = hints.get(channelId);
-  const resolveRoute = async (): Promise<CachedChannelSpacePlacement> => {
+  const resolveRoute = async (fresh = false): Promise<CachedChannelSpacePlacement> => {
     const resolved = await new PostgresSpaceControlRepository(
       authorityDatabase, configuredShardId(env),
-    ).resolveChannelSpacePlacement({ requestId, channelId });
+    ).resolveChannelSpacePlacement({ requestId, channelId, ...(fresh ? { fresh: true } : {}) });
     hints.set(
       channelId,
       { spaceId: resolved.spaceId, placement: resolved.placement },
@@ -1069,7 +1075,8 @@ async function runChannelReadWithCachedRoute<T>(
     // evict and fall back to an authoritative directory read once.
     if (!staleChannelRoute(error)) throw error;
     hints.delete(channelId);
-    return { channelId, value: await execute(await resolveRoute()) };
+    authorityDatabase.placementHints?.forgetChannelRoute(channelId);
+    return { channelId, value: await execute(await resolveRoute(true)) };
   }
 }
 
@@ -2465,6 +2472,7 @@ export async function postgresMessageMutation(
               updateError.reason,
               {
                 ...updateError.details,
+                currentEntityVersion: Number(candidate.entityVersion),
                 currentBody: bundle.body,
                 rejectedIncomingBody: incomingBody,
               },
@@ -2900,11 +2908,18 @@ export async function postgresMessageMove(
       !Array.isArray(input.actorSnapshot)
     ? input.actorSnapshot as Record<string, unknown>
     : undefined;
+  const expectedEntityVersion =
+    typeof input.expectedEntityVersion === "number" &&
+    Number.isSafeInteger(input.expectedEntityVersion) &&
+    input.expectedEntityVersion >= 1
+      ? input.expectedEntityVersion
+      : undefined;
   const requestDigest = await sha256Hex(canonicalJson(JSON.parse(JSON.stringify({
     kind,
     channelId: ctx.channelId,
     messageId,
     principal: ctx.actor,
+    ...(expectedEntityVersion !== undefined ? { expectedEntityVersion } : {}),
     ...(typeof input.afterMessageId === "string" ? { afterMessageId: input.afterMessageId } : {}),
     ...(typeof input.underMessageId === "string" ? { underMessageId: input.underMessageId } : {}),
   }))));
@@ -2912,6 +2927,7 @@ export async function postgresMessageMove(
     requestId: ctx.requestId, commandId: ctx.commandId, requestDigest,
     spaceId: ctx.spaceId, channelId: ctx.channelId, messageId,
     principal: ctx.actor, actorSnapshot,
+    ...(expectedEntityVersion !== undefined ? { expectedEntityVersion } : {}),
   };
   const committed = kind === "move-message"
     ? await ctx.messages.moveMessage({

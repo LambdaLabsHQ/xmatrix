@@ -42,6 +42,13 @@ const OPAQUE_READFILE_CALL_RE = /\breadFile\s*\(/u;
 const HAS_FS_IMPORT_RE = /(?:from|require\s*\()\s*["'](?:node:)?fs(?:\/promises)?["']|\bfs(?:\s*\.\s*promises)?\s*\.\s*readFile\b/u;
 const WORKSPACE_SHELL_FIXTURE_REL = "apps/web/src/components/dashboard/workspace-shell-source-fixture.cjs";
 const SOURCE_SCAN_FIXTURE_REL = "apps/web/src/components/dashboard/source-scan-fixture.cjs";
+const PROTOCOL_TS_LOADER_REL = "packages/protocol/test/load-typescript-module.mjs";
+const PROTOCOL_DOC_CORPUS_REL = "packages/protocol/test/page-document-corpus.mjs";
+const HUB_CJS_LOADER_REL = "packages/hub/test/support/commonjs-source-module.mjs";
+const HUB_E2E_UTILS_REL = "packages/hub/test/e2e-utils.mjs";
+const HUB_TEST_RESOURCES_REL = "packages/hub/test/hub-test-resources.mjs";
+const DB_MIGRATE_SCRIPT_REL = "packages/db/scripts/migrate.mjs";
+const SCRIPT_TEST_FIXTURE_REL = "scripts/script-test-fixture.mjs";
 const WORKERD_OR_FULL_HUB_RE = /\b(?:startHubWorker|startPgHubWorker|startMockUserHubWorker|startJwtPgHubWorker|startGitHubUserWorker|startInProcessHub|createInProcessHub|unstable_dev)\b|index-scoped-authority-test|wrangler\.test\.toml|in-process-hub/u;
 const POSTGRES_OR_MIGRATION_RE = /\b(?:XMATRIX_TEST_POSTGRES_URL|XMATRIX_REQUIRE_POSTGRES_TEST|isolatedPostgres|spaceSecretFixture|inTestTransaction)\b|from\s+["']pg["']|packages\/db\/migrations/u;
 const WHOLE_REPO_SCAN_RE = /\b(?:scanWholeRepo\w*|scanRepo\w*|collectFormalCoverageReport)\s*\(/u;
@@ -411,12 +418,8 @@ function extractConstAssignments(commentStripped) {
 }
 
 function isInsideImportOrRequireDestructure(commentStripped, idx) {
-  const lineStart = commentStripped.lastIndexOf("\n", idx) + 1;
-  const lineEndIdx = commentStripped.indexOf("\n", idx);
-  const line = commentStripped.slice(lineStart, lineEndIdx === -1 ? undefined : lineEndIdx);
-  if (/^\s*import\s+\{[^}]*\}\s+from\s+["']/u.test(line)) return true;
-  if (/^\s*(?:const|let|var)\s+\{[^}]*\}\s*=\s*require\s*\(/u.test(line)) return true;
-  // Multi-line import `{ ... } from "..."` or destructuring `= require(...)`
+  // Only the identifier between the braces declares a binding. Another
+  // occurrence on the same line can be a read whose input we must track.
   const before = commentStripped.slice(Math.max(0, idx - 320), idx);
   const after = commentStripped.slice(idx, Math.min(commentStripped.length, idx + 320));
   if (/\bimport\s+\{[^{}]*$/u.test(before) && /^[^{}]*\}\s*from\s+["']/u.test(after)) return true;
@@ -837,9 +840,21 @@ function createTestHasher(rawRootDir) {
         const pkg = JSON.parse(readFileSync(pkgJsonPath, "utf8"));
         if (typeof pkg.name === "string") {
           const importsMap = new Map();
+          const importsPatterns = [];
           if (pkg.imports && typeof pkg.imports === "object") {
             for (const [key, val] of Object.entries(pkg.imports)) {
-              const target = resolvePackageEntry(pkgDir, extractExportTargetPath(val));
+              const rawTarget = extractExportTargetPath(val);
+              if (!rawTarget) continue;
+              const starIdx = key.indexOf("*");
+              if (starIdx !== -1 && key.indexOf("*", starIdx + 1) === -1 && rawTarget.includes("*")) {
+                importsPatterns.push({
+                  prefix: key.slice(0, starIdx),
+                  suffix: key.slice(starIdx + 1),
+                  targetTemplate: rawTarget,
+                });
+                continue;
+              }
+              const target = resolvePackageEntry(pkgDir, rawTarget);
               if (target) importsMap.set(key, target);
             }
           }
@@ -851,6 +866,7 @@ function createTestHasher(rawRootDir) {
             deps: Object.keys({ ...pkg.dependencies, ...pkg.devDependencies })
               .filter((dep) => dep.startsWith("@xmatrix/")),
             importsMap,
+            importsPatterns,
           };
           workspaceMap.set(pkg.name, meta);
           workspaceByDir.set(pkgDir, meta);
@@ -892,18 +908,21 @@ function createTestHasher(rawRootDir) {
     }
   }
 
-  function hashDirectory(absDir, { excludeTests = false } = {}) {
-    const key = `${absDir}|${excludeTests ? "notest" : "all"}`;
+  function hashDirectory(absDir, { excludeTests = false, excludeTopLevelDirs = null } = {}) {
+    const excludeTopKey = excludeTopLevelDirs?.length ? excludeTopLevelDirs.join(",") : "";
+    const key = `${absDir}|${excludeTests ? "notest" : "all"}|${excludeTopKey}`;
     const cached = dirHashCache.get(key);
     if (cached !== undefined) return cached;
     if (!existsSync(absDir)) {
       dirHashCache.set(key, "missing");
       return "missing";
     }
+    const excludeTopSet = excludeTopLevelDirs?.length ? new Set(excludeTopLevelDirs) : null;
     const collected = [];
     const walk = (dir) => {
       for (const entry of readdirSync(dir, { withFileTypes: true })) {
         if (IGNORED_DIRS.has(entry.name)) continue;
+        if (dir === absDir && excludeTopSet?.has(entry.name)) continue;
         if (excludeTests && (entry.name === "test" || entry.name === "e2e" || /\.test\.|\.spec\.|\.e2e\./u.test(entry.name))) {
           continue;
         }
@@ -1022,7 +1041,20 @@ function createTestHasher(rawRootDir) {
     if (specifier.startsWith("#")) {
       const ownerDir = owningPackageDir(fromFile);
       const ownerMeta = ownerDir ? workspaceByDir.get(ownerDir) : null;
-      const target = ownerMeta?.importsMap.get(specifier) ?? null;
+      let target = ownerMeta?.importsMap.get(specifier) ?? null;
+      if (!target && ownerMeta?.importsPatterns?.length) {
+        for (const pat of ownerMeta.importsPatterns) {
+          if (
+            specifier.length > pat.prefix.length + pat.suffix.length
+            && specifier.startsWith(pat.prefix)
+            && specifier.endsWith(pat.suffix)
+          ) {
+            const wild = specifier.slice(pat.prefix.length, specifier.length - pat.suffix.length);
+            target = resolvePackageEntry(ownerMeta.dir, pat.targetTemplate.replaceAll("*", wild));
+            if (target) break;
+          }
+        }
+      }
       return target ? { kind: "file", target, pkgName: ownerMeta.name } : { kind: "unresolved", target: null, pkgName: null };
     }
     if (specifier.startsWith("@xmatrix/")) {
@@ -1500,6 +1532,7 @@ function createTestHasher(rawRootDir) {
         repoAssetFiles: [],
         repoAssetDirs: [],
         repoAssetDirsNoTest: [],
+        repoAssetDocsCorpus: false,
         unresolvedRelative: true,
         dynamicImport: false,
         opaqueIo: false,
@@ -1519,6 +1552,7 @@ function createTestHasher(rawRootDir) {
     const repoAssetFiles = new Set();
     const repoAssetDirs = new Set();
     const repoAssetDirsNoTest = new Set();
+    let repoAssetDocsCorpus = false;
     let unresolvedRelative = false;
 
     const recordExistingRepoTarget = (absTarget, { allowRootDir = false, filesOnly = false, shallowWorkspaceRoot = false } = {}) => {
@@ -1907,18 +1941,24 @@ function createTestHasher(rawRootDir) {
     };
 
     const verifyFixtureCallers = () => {
-      const importsShellFixture = [...relativeImports].some((t) => relPosix(t) === WORKSPACE_SHELL_FIXTURE_REL);
-      if (importsShellFixture) {
-        const callRe = /\b(loadWorkspaceShellModuleMap|loadWorkspaceShellSource)\s*\(/gu;
+      const forEachTrackedCall = (callRe, onArgs, scanText = stripped) => {
         let m;
-        while ((m = callRe.exec(commentStripped)) !== null) {
+        while ((m = callRe.exec(scanText)) !== null) {
           if (isInsideImportOrRequireDestructure(commentStripped, m.index)) continue;
-          const before = commentStripped.slice(Math.max(0, m.index - 24), m.index);
+          const before = scanText.slice(Math.max(0, m.index - 24), m.index);
           if (/\bfunction\s*$/u.test(before)) continue;
           const openIdx = m.index + m[0].length - 1;
           const closeIdx = findMatchingDelim(commentStripped, openIdx, "(", ")");
           if (closeIdx === -1) return false;
           const args = splitTopLevelArgs(commentStripped.slice(openIdx + 1, closeIdx));
+          if (!onArgs(args, m)) return false;
+        }
+        return true;
+      };
+
+      const importsShellFixture = [...relativeImports].some((t) => relPosix(t) === WORKSPACE_SHELL_FIXTURE_REL);
+      if (importsShellFixture) {
+        if (!forEachTrackedCall(/\b(loadWorkspaceShellModuleMap|loadWorkspaceShellSource)\s*\(/gu, (args, m) => {
           if (args.length > 0 && unwrapParens(args[0]) !== "__dirname") return false;
           if (m[1] === "loadWorkspaceShellSource" && args.length > 1) return false;
           if (args.length > 2) return false;
@@ -1931,7 +1971,8 @@ function createTestHasher(rawRootDir) {
               repoAssetFiles.add(target);
             }
           }
-        }
+          return true;
+        }, commentStripped)) return false;
       }
 
       const importsScanFixture = [...relativeImports].some((t) => relPosix(t) === SOURCE_SCAN_FIXTURE_REL);
@@ -2008,10 +2049,123 @@ function createTestHasher(rawRootDir) {
           }
         }
       }
+
+      const resolveForOfStringList = (ident, callIdx, stringArrayEnv) => {
+        const before = commentStripped.slice(Math.max(0, callIdx - 600), callIdx);
+        const forVar = new RegExp(`for\\s*\\(\\s*const\\s+${ident}\\s+of\\s+([A-Za-z_$][A-Za-z0-9_$]*)\\s*\\)`, "u").exec(before);
+        if (forVar) return stringArrayEnv.get(forVar[1]) ?? null;
+        const forLit = new RegExp(`for\\s*\\(\\s*const\\s+${ident}\\s+of\\s*(\\[[^\\]]*\\])\\s*\\)`, "u").exec(before);
+        return forLit ? parsePureStringArrayLiteral(forLit[1]) : null;
+      };
+
+      const verifyStaticModuleLoader = (loaderRel, callRe, { exactOneArg, allowStringLiteral }) => {
+        if (relFile === loaderRel || ![...relativeImports].some((t) => relPosix(t) === loaderRel)) return true;
+        const { evalExpr } = buildStaticPathEnv();
+        return forEachTrackedCall(callRe, (args) => {
+          if (exactOneArg ? args.length !== 1 : args.length === 0) return false;
+          const lit = allowStringLiteral ? parsePureStringLiteral(args[0]) : null;
+          const targetVal = lit !== null ? path.resolve(path.dirname(absFile), lit) : evalExpr(args[0]);
+          const existing = targetVal ? resolveExistingFileInRepo(targetVal) : null;
+          if (!existing) return false;
+          relativeImports.add(existing);
+          return true;
+        });
+      };
+
+      if (!verifyStaticModuleLoader(PROTOCOL_TS_LOADER_REL, /\bloadTypescriptModule\s*\(/gu, { exactOneArg: true, allowStringLiteral: false })) {
+        return false;
+      }
+      if (!verifyStaticModuleLoader(HUB_CJS_LOADER_REL, /\b(?:compileCommonJsSourceModule|loadCommonJsSourceModule)\s*\(/gu, { exactOneArg: false, allowStringLiteral: true })) {
+        return false;
+      }
+
+      const importsDbMigrate = [...relativeImports].some((t) => relPosix(t) === DB_MIGRATE_SCRIPT_REL);
+      if (importsDbMigrate && relFile !== DB_MIGRATE_SCRIPT_REL) {
+        const { pathEnv } = buildStaticPathEnv();
+        if (!forEachTrackedCall(/\bloadMigrationManifest\s*\(/gu, (args) => {
+          if (args.length === 0) return true;
+          if (args.length > 1) return false;
+          const arg0 = unwrapParens(args[0]);
+          const rootIdent = /^[A-Za-z_$][A-Za-z0-9_$]*/u.exec(arg0)?.[0] ?? "";
+          return Boolean(
+            rootIdent
+            && rootIdent !== "process"
+            && rootIdent !== "__dirname"
+            && rootIdent !== "__filename"
+            && !pathEnv.has(rootIdent)
+            && !/import\.meta\.url/u.test(arg0),
+          );
+        })) return false;
+      }
+
+      const importsScriptFixture = [...relativeImports].some((t) => relPosix(t) === SCRIPT_TEST_FIXTURE_REL);
+      if (importsScriptFixture && relFile !== SCRIPT_TEST_FIXTURE_REL && /\breadRepoFile\b/u.test(stripped)) {
+        const { stringArrayEnv } = buildStaticPathEnv();
+        const helperSpans = [];
+        const trackedFns = new Set(["readRepoFile"]);
+        const aliasRe = /\b(?:const|let|var)\s+([A-Za-z_$][A-Za-z0-9_$]*)\s*=\s*readRepoFile\b/gu;
+        let am;
+        while ((am = aliasRe.exec(stripped)) !== null) {
+          trackedFns.add(am[1]);
+          helperSpans.push([am.index, am.index + am[0].length]);
+        }
+        const wrapperRe = /\bconst\s+([A-Za-z_$][A-Za-z0-9_$]*)\s*=\s*\(\s*([A-Za-z_$][A-Za-z0-9_$]*)\s*\)\s*=>\s*(?:[A-Za-z_$][A-Za-z0-9_$.]*\s*\(\s*)?readRepoFile\s*\(\s*([A-Za-z_$][A-Za-z0-9_$]*)\s*\)\s*\)?/gu;
+        let wm;
+        while ((wm = wrapperRe.exec(stripped)) !== null) {
+          if (wm[2] !== wm[3]) continue;
+          trackedFns.add(wm[1]);
+          helperSpans.push([wm.index, wm.index + wm[0].length]);
+        }
+        const inSpan = (idx) => helperSpans.some(([s, e]) => idx >= s && idx < e);
+        const resolveStaticRepoRel = (lit) => {
+          const target = resolveExistingFileInRepo(path.resolve(rootDir, lit));
+          if (!target) return false;
+          if (/\.(?:[cm]?[jt]sx?)$/u.test(target)) relativeImports.add(target);
+          else repoAssetFiles.add(target);
+          return true;
+        };
+        for (const fnName of trackedFns) {
+          const useRe = new RegExp(`\\b${fnName}\\b`, "gu");
+          let um;
+          while ((um = useRe.exec(stripped)) !== null) {
+            if (inSpan(um.index) || isInsideImportOrRequireDestructure(commentStripped, um.index)) continue;
+            if ((stripped[um.index - 1] ?? "") === ".") continue;
+            const args = extractCallArgsAfter(commentStripped, um.index + fnName.length);
+            if (!args || args.length !== 1) return false;
+            const lit = parsePureStringLiteral(args[0]);
+            if (lit !== null) {
+              if (!resolveStaticRepoRel(lit)) return false;
+              continue;
+            }
+            const rawArg = unwrapParens(args[0]);
+            const tpl = /^`([^`$]*)\$\{([A-Za-z_$][A-Za-z0-9_$]*)\}([^`$]*)`$/u.exec(rawArg);
+            const ident = tpl ? tpl[2] : (/^[A-Za-z_$][A-Za-z0-9_$]*$/u.test(rawArg) ? rawArg : null);
+            const list = ident ? resolveForOfStringList(ident, um.index, stringArrayEnv) : null;
+            if (!list || list.length === 0) return false;
+            for (const item of list) {
+              const relTarget = tpl ? `${tpl[1]}${item}${tpl[3]}` : item;
+              if (!resolveStaticRepoRel(relTarget)) return false;
+            }
+          }
+        }
+      }
       return true;
     };
 
     const resolveStaticOpaqueIo = () => {
+      const countNonImportFsCalls = () => {
+        const re = /\b(?:readFileSync|readdirSync|readFile|readdir|existsSync|statSync|lstatSync|globSync|evalTypeScriptModule|loadTypeScriptModule)\b/gu;
+        let count = 0;
+        let m;
+        while ((m = re.exec(stripped)) !== null) {
+          if (isInsideImportOrRequireDestructure(commentStripped, m.index)) continue;
+          const before = stripped.slice(Math.max(0, m.index - 24), m.index);
+          if (/\bfunction\s*$/u.test(before)) continue;
+          count += 1;
+        }
+        return count;
+      };
+
       if (relFile === WORKSPACE_SHELL_FIXTURE_REL) {
         const { assignments } = buildStaticPathEnv();
         const reqDecl = assignments.find((a) => a.name === "REQUIRED_SHELL_MODULES");
@@ -2035,6 +2189,82 @@ function createTestHasher(rawRootDir) {
         return fsMatches.length === 3 && !DYNAMIC_REQUIRE_RE.test(stripped);
       }
 
+      if (relFile === PROTOCOL_DOC_CORPUS_REL) {
+        if (
+          countNonImportFsCalls() === 3
+          && commentStripped.includes('new URL("../../../docs/", import.meta.url)')
+          && commentStripped.includes('name === "releases"')
+          && commentStripped.includes("readdirSync(dir)")
+          && commentStripped.includes("statSync(entry)")
+          && commentStripped.includes('readFileSync(file, "utf8")')
+        ) {
+          repoAssetDirs.delete(path.join(rootDir, "docs"));
+          repoAssetDocsCorpus = true;
+          return true;
+        }
+        return false;
+      }
+
+      if (relFile === PROTOCOL_TS_LOADER_REL) {
+        return (
+          countNonImportFsCalls() === 3
+          && commentStripped.includes("existsSync(distPath)")
+          && commentStripped.includes('readFile(sourceUrl, "utf8")')
+          && commentStripped.includes('readFile(new URL(specifier, sourceUrl), "utf8")')
+          && !DYNAMIC_REQUIRE_RE.test(stripped)
+        );
+      }
+
+      if (relFile === HUB_CJS_LOADER_REL) {
+        return (
+          countNonImportFsCalls() === 1
+          && commentStripped.includes('readFile(sourcefile, "utf8")')
+          && !DYNAMIC_REQUIRE_RE.test(stripped)
+        );
+      }
+
+      if (relFile === HUB_TEST_RESOURCES_REL) {
+        return (
+          countNonImportFsCalls() === 5
+          && commentStripped.includes('"/sys/fs/cgroup/memory.max"')
+          && commentStripped.includes('readFileSync("/proc/stat", "utf8")')
+          && commentStripped.includes('readFileSync("/proc/pressure/cpu", "utf8")')
+          && commentStripped.includes('readFileSync("/proc/meminfo", "utf8")')
+          && commentStripped.includes("readdirSync(directory)")
+          && !DYNAMIC_REQUIRE_RE.test(stripped)
+        );
+      }
+
+      if (relFile === HUB_E2E_UTILS_REL) {
+        return (
+          countNonImportFsCalls() === 2
+          && commentStripped.includes("existsSync(process.env.XMATRIX_HUB_PREBUNDLED_DEFAULT_ENTRY)")
+          && commentStripped.includes("existsSync(process.env.XMATRIX_HUB_PREBUNDLED_DEFAULT_CONFIG)")
+          && WORKERD_OR_FULL_HUB_RE.test(source)
+          && !DYNAMIC_REQUIRE_RE.test(stripped)
+        );
+      }
+
+      if (relFile === DB_MIGRATE_SCRIPT_REL) {
+        return (
+          countNonImportFsCalls() === 2
+          && commentStripped.includes("readdir(directory)")
+          && commentStripped.includes('readFile(resolve(directory, name), "utf8")')
+          && POSTGRES_OR_MIGRATION_RE.test(source)
+          && !DYNAMIC_REQUIRE_RE.test(stripped)
+        );
+      }
+
+      if (relFile === SCRIPT_TEST_FIXTURE_REL) {
+        return (
+          countNonImportFsCalls() === 3
+          && commentStripped.includes('fs.readFileSync(path.join(rootDir, relative), "utf8")')
+          && commentStripped.includes("fs.existsSync(callLog)")
+          && commentStripped.includes('fs.readFileSync(callLog, "utf8")')
+          && !DYNAMIC_REQUIRE_RE.test(stripped)
+        );
+      }
+
       if (/\bevalTypeScriptModule\b/u.test(stripped)) return false;
 
       const { pathEnv, stringArrayEnv, evalExpr } = buildStaticPathEnv();
@@ -2047,86 +2277,40 @@ function createTestHasher(rawRootDir) {
         }
       };
 
-      // Pure os.tmpdir() fixture tests (e.g. run-check-ci.test.mjs): every fs.* call
-      // inspects temp paths created via mkdtempSync(path.join(os.tmpdir(), ...)) and
-      // any import.meta.url/__dirname binding only names an already-imported sibling file.
-      if (
-        /\.test\./u.test(relFile)
-        && /\bmkdtemp(?:Sync)?\s*\(\s*(?:path\s*\.\s*)?join\s*\(\s*os\s*\.\s*tmpdir\s*\(\s*\)/u.test(commentStripped)
-        && !/\bloadTypeScriptModule\b/u.test(stripped)
-        && !DYNAMIC_REQUIRE_RE.test(stripped)
-      ) {
-        let pureTmpdir = true;
-        for (const [varName, boundPath] of pathEnv.entries()) {
-          if (varName === "__dirname" || varName === "__filename") continue;
-          if (!relativeImports.has(boundPath)) {
-            pureTmpdir = false;
-            break;
-          }
-        }
-        if (pureTmpdir) {
-          const fsCallRe = /\b(?:readFileSync|readdirSync|readFile|existsSync|statSync|lstatSync|globSync)\b/gu;
-          let fm;
-          while ((fm = fsCallRe.exec(commentStripped)) !== null) {
-            if (isInsideImportOrRequireDestructure(commentStripped, fm.index)) continue;
-            const args = extractCallArgsAfter(commentStripped, fm.index + fm[0].length);
-            if (!args || args.length === 0) {
-              pureTmpdir = false;
-              break;
-            }
-            const firstArg = unwrapParens(args[0]);
-            const isSafeTempExpr = (cand) => {
-              if (!/^[A-Za-z_$][A-Za-z0-9_$]*(?:\.[A-Za-z_$][A-Za-z0-9_$]*)*$/u.test(cand)) return false;
-              const rootIdent = cand.split(".")[0];
-              if (
-                rootIdent === "process"
-                || rootIdent === "globalThis"
-                || rootIdent === "global"
-                || rootIdent === "__dirname"
-                || rootIdent === "__filename"
-                || pathEnv.has(rootIdent)
-                || pathEnv.has(cand)
-              ) {
-                return false;
-              }
-              return true;
-            };
-            const isTempIdent = isSafeTempExpr(firstArg);
-            let isTempJoin = false;
-            if (!isTempIdent) {
-              const joinMatch = /^(?:path\s*\.\s*)?(?:join|resolve)\s*\(([\s\S]*)\)$/u.exec(firstArg);
-              if (joinMatch) {
-                const jArgs = splitTopLevelArgs(joinMatch[1]);
-                if (jArgs.length >= 2) {
-                  const base = unwrapParens(jArgs[0]);
-                  if (
-                    isSafeTempExpr(base)
-                    && jArgs.slice(1).every((a) => parsePureStringLiteral(a) !== null)
-                  ) {
-                    isTempJoin = true;
-                  }
-                }
-              }
-            }
-            if (!isTempIdent && !isTempJoin) {
-              pureTmpdir = false;
-              break;
-            }
-          }
-        }
-        if (pureTmpdir) {
-          return { ok: true, pureTmpdirTest: true };
-        }
-      }
-
       // Recognize simple top-level single-statement reader helpers:
       //   const read = (rel) => fs.readFileSync(path.join(BASE, rel), "utf8");
       //   const read = (...parts) => fs.readFileSync(path.join(BASE, ...parts), "utf8");
+      //   const read = (file) => [parse(]readFileSync(new URL(`prefix${file}`, import.meta.url), "utf8")[)];
       const helperSpans = [];
       const localFiles = [];
       const localModules = [];
       const localDirs = [];
       const scannedDirVars = new Set();
+
+      const registerStaticReaderHelper = (fnName, declStart, declEnd, allowMultiArgs, resolveLits) => {
+        const useRe = new RegExp(`\\b${fnName}\\b`, "gu");
+        let um;
+        const helperTargets = [];
+        while ((um = useRe.exec(stripped)) !== null) {
+          if (um.index >= declStart && um.index < declEnd) continue;
+          if ((stripped[um.index - 1] ?? "") === ".") continue;
+          const args = extractCallArgsAfter(commentStripped, um.index + fnName.length);
+          if (!args || args.length === 0 || (!allowMultiArgs && args.length !== 1)) return;
+          const lits = [];
+          for (const arg of args) {
+            const lit = parsePureStringLiteral(arg);
+            if (lit === null) return;
+            lits.push(lit);
+          }
+          const existing = resolveExistingFileInRepo(resolveLits(lits));
+          if (!existing) return;
+          helperTargets.push(existing);
+        }
+        if (helperTargets.length > 0) {
+          helperSpans.push([declStart, declEnd]);
+          for (const t of helperTargets) localFiles.push(t);
+        }
+      };
 
       const helperRe = /\bconst\s+([A-Za-z_$][A-Za-z0-9_$]*)\s*=\s*\(\s*(\.\.\.)?([A-Za-z_$][A-Za-z0-9_$]*)\s*\)\s*=>\s*(?:fs\s*\.\s*)?readFileSync\s*\(\s*(?:path\s*\.\s*)?(join|resolve)\s*\(\s*([A-Za-z_$][A-Za-z0-9_$]*)\s*,\s*(\.\.\.)?([A-Za-z_$][A-Za-z0-9_$]*)\s*\)(?:\s*,\s*["'][^"']+["'])?\s*\)/gu;
       let hm;
@@ -2135,63 +2319,28 @@ function createTestHasher(rawRootDir) {
         if (param1 !== param2 || Boolean(rest1) !== Boolean(rest2)) continue;
         const basePath = pathEnv.get(baseVar);
         if (!basePath) continue;
-        const declStart = hm.index;
-        const declEnd = hm.index + hm[0].length;
-        const useRe = new RegExp(`\\b${fnName}\\b`, "gu");
-        let um;
-        let allHelperCallsStatic = true;
-        const helperTargets = [];
-        while ((um = useRe.exec(stripped)) !== null) {
-          if (um.index >= declStart && um.index < declEnd) continue;
-          const prevChar = stripped[um.index - 1] ?? "";
-          if (prevChar === ".") continue;
-          const after = commentStripped.slice(um.index + fnName.length, um.index + fnName.length + 32);
-          const openRel = /^\s*\(/u.exec(after);
-          if (!openRel) {
-            allHelperCallsStatic = false;
-            break;
-          }
-          const openIdx = um.index + fnName.length + openRel[0].length - 1;
-          const closeIdx = findMatchingDelim(commentStripped, openIdx, "(", ")");
-          if (closeIdx === -1) {
-            allHelperCallsStatic = false;
-            break;
-          }
-          const args = splitTopLevelArgs(commentStripped.slice(openIdx + 1, closeIdx));
-          if (args.length === 0 || (!rest1 && args.length !== 1)) {
-            allHelperCallsStatic = false;
-            break;
-          }
-          const lits = [];
-          for (const arg of args) {
-            const lit = parsePureStringLiteral(arg);
-            if (lit === null) {
-              allHelperCallsStatic = false;
-              break;
-            }
-            lits.push(lit);
-          }
-          if (!allHelperCallsStatic) break;
-          const absTarget = joinKind === "resolve"
-            ? path.resolve(basePath, ...lits)
-            : path.resolve(path.join(basePath, ...lits));
-          const existing = resolveExistingFileInRepo(absTarget);
-          if (!existing) {
-            allHelperCallsStatic = false;
-            break;
-          }
-          helperTargets.push(existing);
-        }
-        if (allHelperCallsStatic && helperTargets.length > 0) {
-          helperSpans.push([declStart, declEnd]);
-          for (const t of helperTargets) localFiles.push(t);
-        }
+        registerStaticReaderHelper(fnName, hm.index, hm.index + hm[0].length, Boolean(rest1), (lits) =>
+          joinKind === "resolve" ? path.resolve(basePath, ...lits) : path.resolve(path.join(basePath, ...lits)));
+      }
+
+      const urlHelperRe = /\bconst\s+([A-Za-z_$][A-Za-z0-9_$]*)\s*=\s*\(\s*([A-Za-z_$][A-Za-z0-9_$]*)\s*\)\s*=>\s*(?:[A-Za-z_$][A-Za-z0-9_$.]*\s*\(\s*)?(?:fs\s*\.\s*)?readFileSync\s*\(\s*new\s+URL\s*\(\s*`([^`$]*)\$\{([A-Za-z_$][A-Za-z0-9_$]*)\}([^`$]*)`\s*,\s*import\.meta\.url\s*\)(?:\s*,\s*["'][^"']+["'])?\s*\)\s*\)?/gu;
+      let uhm;
+      while ((uhm = urlHelperRe.exec(commentStripped)) !== null) {
+        const [, fnName, param1, prefix, param2, suffix] = uhm;
+        if (param1 !== param2) continue;
+        registerStaticReaderHelper(fnName, uhm.index, uhm.index + uhm[0].length, false, ([lit]) =>
+          path.resolve(path.dirname(absFile), `${prefix}${lit}${suffix}`));
       }
 
       const inHelperSpan = (idx) => helperSpans.some(([s, e]) => idx >= s && idx < e);
 
-      // Fail closed on statSync/lstatSync/existsSync/globSync outside pure-tmpdir tests.
-      if (/\b(?:existsSync|statSync|lstatSync|globSync)\b/u.test(stripped)) return false;
+      // Pure os.tmpdir() fixture tests (and tests combining static repo reads with
+      // mkdtemp/withTempDir temp paths): every fs.* call must EITHER resolve to a
+      // static repo file/dir (hashed in repoAssetFiles/repoAssetDirs) OR inspect a
+      // local temp path not rooted in pathEnv / process / __dirname / __filename.
+      const hasTmpdirCreation =
+        /\bmkdtemp(?:Sync)?\s*\(\s*(?:path\s*\.\s*)?join\s*\(\s*(?:os\s*\.\s*)?tmpdir\s*\(\s*\)/u.test(commentStripped)
+        || /\bwithTempDir\s*\(/u.test(stripped);
 
       // Helper to expand a `for (const v of STATIC_ARRAY)` or `[...].map((v) => ...)` binding
       // for a single loop variable inside `new URL(\`prefix${v}suffix\`, import.meta.url)` or `path.join(BASE, ..., v)`.
@@ -2252,6 +2401,156 @@ function createTestHasher(rawRootDir) {
         return null;
       };
 
+      if (
+        /\.test\./u.test(relFile)
+        && hasTmpdirCreation
+        && !/\bloadTypeScriptModule\b/u.test(stripped)
+        && !DYNAMIC_REQUIRE_RE.test(stripped)
+      ) {
+        let allTmpOrStatic = true;
+        let hasStaticRepoTarget = false;
+        const tmpLocalFiles = [];
+        const tmpLocalDirs = [];
+        // Track any static repo files bound in pathEnv (e.g. spawned .sh/.mjs scripts).
+        for (const [varName, boundPath] of pathEnv.entries()) {
+          if (varName === "__dirname" || varName === "__filename") continue;
+          if (boundPath === rootDir || boundPath === path.dirname(absFile)) continue;
+          if (relativeImports.has(boundPath)) continue;
+          const existingFile = resolveExistingFileInRepo(boundPath);
+          if (existingFile) {
+            tmpLocalFiles.push(existingFile);
+            hasStaticRepoTarget = true;
+            continue;
+          }
+          const existingDir = resolveExistingDirInRepo(boundPath);
+          if (existingDir) {
+            // Only keep going if the dir binding is never used with unresolved fs calls (checked below).
+            hasStaticRepoTarget = true;
+            continue;
+          }
+          allTmpOrStatic = false;
+          break;
+        }
+        if (allTmpOrStatic) {
+          const isSafeTempExpr = (cand) => {
+            const trimmed = unwrapParens(cand);
+            if (!/^[A-Za-z_$][A-Za-z0-9_$]*(?:\.[A-Za-z_$][A-Za-z0-9_$]*)*$/u.test(trimmed)) return false;
+            const rootIdent = trimmed.split(".")[0];
+            if (
+              rootIdent === "process"
+              || rootIdent === "globalThis"
+              || rootIdent === "global"
+              || rootIdent === "__dirname"
+              || rootIdent === "__filename"
+              || pathEnv.has(rootIdent)
+              || pathEnv.has(trimmed)
+            ) {
+              return false;
+            }
+            return true;
+          };
+          const isSafeTempPathArg = (rawArg) => {
+            const firstArg = unwrapParens(rawArg);
+            if (isSafeTempExpr(firstArg)) return true;
+            const tplMatch = /^`\$\{([A-Za-z_$][A-Za-z0-9_$.]*)\}(?:[^`$]|\$\{[A-Za-z_$][A-Za-z0-9_$.]*\})*`$/u.exec(firstArg);
+            if (tplMatch && isSafeTempExpr(tplMatch[1])) return true;
+            const joinMatch = /^(?:path\s*\.\s*)?(?:join|resolve)\s*\(([\s\S]*)\)$/u.exec(firstArg);
+            if (joinMatch) {
+              const jArgs = splitTopLevelArgs(joinMatch[1]);
+              if (jArgs.length >= 2) {
+                const base = unwrapParens(jArgs[0]);
+                const isSafeTempPart = (rawPart) => {
+                  const u = unwrapParens(rawPart);
+                  if (parsePureStringLiteral(u) !== null || isSafeTempExpr(u) || /^`[^`]*`$/u.test(u)) return true;
+                  const spreadSplit = /^\.\.\.\s*(`[^`]*`|[A-Za-z_$][A-Za-z0-9_$.]*)\s*\.\s*split\s*\(\s*["'][^"']+["']\s*\)$/u.exec(u);
+                  if (spreadSplit) {
+                    return spreadSplit[1].startsWith("`") || isSafeTempExpr(spreadSplit[1]);
+                  }
+                  return false;
+                };
+                if (isSafeTempExpr(base) && jArgs.slice(1).every(isSafeTempPart)) {
+                  return true;
+                }
+              }
+            }
+            return false;
+          };
+
+          const fsCallRe = /\b(readFileSync|readdirSync|readFile|readdir|existsSync|statSync|lstatSync|globSync)\b/gu;
+          let fm;
+          while ((fm = fsCallRe.exec(stripped)) !== null) {
+            if (inHelperSpan(fm.index) || isInsideImportOrRequireDestructure(commentStripped, fm.index)) continue;
+            const kind = fm[1];
+            if ((kind === "readFile" || kind === "readdir") && !HAS_FS_IMPORT_RE.test(stripped)) continue;
+            const before = stripped.slice(Math.max(0, fm.index - 24), fm.index);
+            if (/\bfunction\s*$/u.test(before)) continue;
+            const args = extractCallArgsAfter(commentStripped, fm.index + kind.length);
+            if (!args) {
+              if (kind === "readFile" || kind === "readdir") continue;
+              allTmpOrStatic = false;
+              break;
+            }
+            if (args.length === 0) {
+              allTmpOrStatic = false;
+              break;
+            }
+            const firstArg = unwrapParens(args[0]);
+            // Case 1: statically resolved repo file or dir.
+            const targetVal = evalExpr(firstArg);
+            if (targetVal) {
+              if (kind === "readdirSync" || kind === "readdir") {
+                const existingDir = resolveExistingDirInRepo(targetVal);
+                if (!existingDir) {
+                  allTmpOrStatic = false;
+                  break;
+                }
+                tmpLocalDirs.push(existingDir);
+                hasStaticRepoTarget = true;
+                continue;
+              }
+              const existingFile = resolveExistingFileInRepo(targetVal);
+              if (existingFile) {
+                tmpLocalFiles.push(existingFile);
+                hasStaticRepoTarget = true;
+                continue;
+              }
+              allTmpOrStatic = false;
+              break;
+            }
+            // Case 2: static loop over repo files/dirs.
+            const expanded = expandStaticLoopPaths(firstArg, fm.index);
+            if (expanded && expanded.length > 0) {
+              if (kind === "readdirSync" || kind === "readdir") {
+                if (expanded.every((d) => resolveExistingDirInRepo(d))) {
+                  for (const d of expanded) tmpLocalDirs.push(resolveExistingDirInRepo(d));
+                  hasStaticRepoTarget = true;
+                  continue;
+                }
+              } else if (expanded.every((f) => resolveExistingFileInRepo(f))) {
+                for (const f of expanded) tmpLocalFiles.push(resolveExistingFileInRepo(f));
+                hasStaticRepoTarget = true;
+                continue;
+              }
+            }
+            // Case 3: pure temp-dir path (strictly not rooted in pathEnv / process / __dirname).
+            if (isSafeTempPathArg(firstArg)) {
+              continue;
+            }
+            allTmpOrStatic = false;
+            break;
+          }
+        }
+        if (allTmpOrStatic) {
+          for (const f of localFiles) recordStaticFile(f, false);
+          for (const f of tmpLocalFiles) recordStaticFile(f, false);
+          for (const d of tmpLocalDirs) repoAssetDirs.add(d);
+          return { ok: true, pureTmpdirTest: !hasStaticRepoTarget && localFiles.length === 0 };
+        }
+      }
+
+      // Fail closed on statSync/lstatSync/existsSync/globSync outside pure-tmpdir tests.
+      if (/\b(?:existsSync|statSync|lstatSync|globSync)\b/u.test(stripped)) return false;
+
       // Pass 1: verify every readdirSync / readdir call resolves to a static repo directory.
       const readdirRe = /\b(readdirSync|readdir)\b/gu;
       let rm;
@@ -2297,6 +2596,7 @@ function createTestHasher(rawRootDir) {
         }
         if (args.length === 0) return false;
         const arg0 = unwrapParens(args[0]);
+        if (kind === "readFileSync" && arg0 === "0") continue;
         const targetVal = evalExpr(arg0);
         if (targetVal) {
           const existing = resolveExistingFileInRepo(targetVal);
@@ -2375,14 +2675,14 @@ function createTestHasher(rawRootDir) {
       repoAssetFiles: [...repoAssetFiles].sort(),
       repoAssetDirs: [...repoAssetDirs].sort(),
       repoAssetDirsNoTest: [...repoAssetDirsNoTest].sort(),
+      repoAssetDocsCorpus,
       unresolvedRelative,
       dynamicImport: hasUnsafeDynamicImport(stripped, source),
       opaqueIo,
       pureTmpdirTest,
       fullHub: WORKERD_OR_FULL_HUB_RE.test(source),
       postgres: POSTGRES_OR_MIGRATION_RE.test(source),
-      wholeRepoScan: relFile.startsWith("scripts/")
-        && (WHOLE_REPO_SCAN_RE.test(stripped) || GIT_LS_FILES_RE.test(commentStripped)),
+      wholeRepoScan: WHOLE_REPO_SCAN_RE.test(stripped) || GIT_LS_FILES_RE.test(commentStripped),
     };
     fileAnalysisCache.set(absFile, analysis);
     return analysis;
@@ -2395,7 +2695,7 @@ function createTestHasher(rawRootDir) {
 
   function computeTestInputHash(
     testRelPath,
-    { extraFiles = [], forcePostgres = false, skipOpaqueIo = false, ignoreOpaqueFiles = [] } = {},
+    { extraFiles = [], forcePostgres = false, skipOpaqueIo = true, ignoreOpaqueFiles = [] } = {},
   ) {
     const absEntry = path.resolve(rootDir, testRelPath);
     const ignoreOpaqueSet = skipOpaqueIo && ignoreOpaqueFiles.length > 0
@@ -2410,10 +2710,10 @@ function createTestHasher(rawRootDir) {
     const repoAssetFiles = new Set();
     const repoAssetDirs = new Set();
     const repoAssetDirsNoTest = new Set();
+    let needsDocsCorpus = false;
     let needsFullHub = testRelPath.endsWith(".e2e.mjs");
     let needsPostgres = forcePostgres;
     let needsRepoMeta = false;
-    const isScriptEntry = toPosix(path.relative(rootDir, absEntry)).startsWith("scripts/");
     let entryIsPureTmpdir = false;
 
     while (queue.length > 0) {
@@ -2428,7 +2728,7 @@ function createTestHasher(rawRootDir) {
       if (current === absEntry && analysis.pureTmpdirTest) {
         entryIsPureTmpdir = true;
       }
-      if (isScriptEntry && analysis.wholeRepoScan) {
+      if (analysis.wholeRepoScan) {
         return null;
       }
       const isIgnoredOpaque = Boolean(ignoreOpaqueSet?.has(relPosix(current)));
@@ -2456,6 +2756,7 @@ function createTestHasher(rawRootDir) {
         for (const assetFile of analysis.repoAssetFiles) repoAssetFiles.add(assetFile);
         for (const assetDir of analysis.repoAssetDirs) repoAssetDirs.add(assetDir);
         for (const assetDir of analysis.repoAssetDirsNoTest) repoAssetDirsNoTest.add(assetDir);
+        if (analysis.repoAssetDocsCorpus) needsDocsCorpus = true;
       }
       if (analysis.fullHub) needsFullHub = true;
       if (analysis.postgres) needsPostgres = true;
@@ -2549,7 +2850,12 @@ function createTestHasher(rawRootDir) {
     }
     if (needsPostgres) {
       parts.push(`pg-migrations:${hashDirectory(path.join(rootDir, "packages/db/migrations"))}`);
-      parts.push(`pg-migrate:${hashFile(path.join(rootDir, "packages/db/scripts/migrate.mjs"))}`);
+      // PostgreSQL setup runs the CLI out of process. Include the scripts
+      // it loads even for tests that only connect to a prepared database.
+      repoAssetDirs.add(path.join(rootDir, "packages/db/scripts"));
+      for (const input of ["run-auto-routing-repro.mjs", "setup-test-postgres.sh", "test-postgres-apt.conf", "test-postgres-tools.mjs"]) {
+        repoAssetFiles.add(path.join(rootDir, "scripts", input));
+      }
     }
     for (const assetFile of [...repoAssetFiles].sort()) {
       parts.push(`asset-file:${relPosix(assetFile)}=${hashFile(assetFile)}`);
@@ -2559,6 +2865,9 @@ function createTestHasher(rawRootDir) {
     }
     for (const assetDir of [...repoAssetDirsNoTest].sort()) {
       parts.push(`asset-dir-notest:${relPosix(assetDir)}=${hashDirectory(assetDir, { excludeTests: true })}`);
+    }
+    if (needsDocsCorpus) {
+      parts.push(`asset-dir-docs-corpus:docs=${hashDirectory(path.join(rootDir, "docs"), { excludeTopLevelDirs: ["releases"] })}`);
     }
 
     if (needsRepoMeta) {
@@ -2681,7 +2990,7 @@ export function partitionCachedTests({
   files,
   extraFiles = [],
   forcePostgres = false,
-  skipOpaqueIo = false,
+  skipOpaqueIo = true,
   ignoreOpaqueFiles = [],
   planFile = "",
   env = process.env,

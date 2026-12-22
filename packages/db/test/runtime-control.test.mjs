@@ -1197,6 +1197,30 @@ test("markRunResting replays once on 55P03 and pre-COMMIT loss, never replays an
   assert.equal(typeof finish, "function");
   assert.equal(await finish(), undefined);
   assert.equal(watchPostgresLockWait("runtime_idle_sleep_run_lock_v1", undefined, options), undefined);
+
+  let sampledConfig;
+  const finishSampled = watchPostgresLockWait("runtime_idle_sleep_run_lock_v1", 42, {
+    connectionString: "postgres://fixture:6432/xmatrix_prod",
+    lockTimeoutMs: 2,
+    clientFactory(config) {
+      sampledConfig = config;
+      return {
+        on() {},
+        async connect() {},
+        async query() { return { rows: [] }; },
+        async end() {},
+      };
+    },
+  });
+  assert.equal(typeof finishSampled, "function");
+  await new Promise((resolve) => setTimeout(resolve, 20));
+  const result = await finishSampled();
+  assert.deepEqual(result, { status: "missing", blockers: [] });
+  assert.equal(sampledConfig?.application_name, "xmatrix-lock-diagnostic");
+  assert.equal(sampledConfig?.connectionTimeoutMillis, 250);
+  assert.equal(sampledConfig?.query_timeout, 250);
+  assert.equal(sampledConfig?.statement_timeout, undefined,
+    "PgBouncer :6432 rejects libpq startup statement_timeout (08P01)");
 });
 
 test("invocation history exposes the same-channel handoff edge and the resumed model", async () => {

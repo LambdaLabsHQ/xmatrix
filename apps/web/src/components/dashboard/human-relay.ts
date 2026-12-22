@@ -47,6 +47,7 @@ import {
 } from "./registration-quota-patch";
 import {
   applyChannelOpenBundleToCaches,
+  channelEvaluationTracesQueryKey,
   hasMissingWindowLayoutDeps,
   hydrateMissingWindowLayoutDeps,
   invalidateChannelOpenBundleSidecars,
@@ -112,6 +113,7 @@ export interface HumanRelayContext {
   desktopBridgeRef: React.RefObject<DesktopBridge | null>;
   eventsRef: React.RefObject<ObservabilityEvent[]>;
   forgetDeletedChannel: (channelId: string, options?: { broadcast?: boolean }) => void;
+  onSpaceRevoked?: (spaceId: string) => void;
   getAuthoritativeHistoryHead?: (channelId: string) => number | undefined;
   hasToken: boolean;
   historyBook: HistoryBook;
@@ -633,11 +635,11 @@ export function startHumanRelay(ctx: HumanRelayContext): (() => void) | undefine
               at: Date.now(),
             });
           }
-          if (message.event.type === "channel_evaluation_trace_updated" && message.event.channelId) {
+          if (message.event.type === "channel_evaluation_trace_updated" && message.event.channelId && userId) {
             const rawTrace = message.event.metadata?.trace;
             if (isValidBlockEvaluationTraceRecord(rawTrace)) {
               queryClient.setQueryData<readonly BlockEvaluationTraceRecord[]>(
-                ["channel-evaluation-traces", message.event.channelId],
+                channelEvaluationTracesQueryKey(userId, message.event.channelId),
                 (prev) => mergeEvaluationTraceRecord(prev, rawTrace),
               );
             }
@@ -756,7 +758,12 @@ export function startHumanRelay(ctx: HumanRelayContext): (() => void) | undefine
               setAgentTraceTarget(null);
             }
           }
-          setSpaces((current) => replaceSpace(current, message.space));
+          if (retainsAccess) {
+            setSpaces((current) => replaceSpace(current, message.space));
+          } else {
+            setSpaces((current) => current.filter((space) => space.id !== message.space.id));
+            ctx.onSpaceRevoked?.(message.space.id);
+          }
           break;
         }
         case "space_deleted": {
@@ -765,6 +772,7 @@ export function startHumanRelay(ctx: HumanRelayContext): (() => void) | undefine
             .map((channel) => channel.id);
           invalidateAgentTraceChannels(affectedChannelIds, "close");
           setSpaces((current) => current.filter((space) => space.id !== message.spaceId));
+          ctx.onSpaceRevoked?.(message.spaceId);
           break;
         }
         case "agent_list":

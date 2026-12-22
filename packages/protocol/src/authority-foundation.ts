@@ -1,5 +1,4 @@
 import { agentFailureEvidence, agentFailureStatusLines, safeAgentFailureDetail } from "./agent-failure-detail.js";
-import { asRecord, isOneOf, trimmedStr } from "./codec.js";
 
 export * from "./agent-status-tags.js";
 import type { AgentStatusChip } from "./agent-status-tags.js";
@@ -103,30 +102,68 @@ export type LiveAgentStatus = (typeof LIVE_AGENT_STATUSES)[number];
 export const AGENT_STATUSES = [...LIVE_AGENT_STATUSES, "offline"] as const;
 export type AgentStatus = (typeof AGENT_STATUSES)[number];
 
-export const isLiveAgentStatus = isOneOf(LIVE_AGENT_STATUSES);
-export const isAgentStatus = isOneOf(AGENT_STATUSES);
+export function isLiveAgentStatus(value: unknown): value is LiveAgentStatus {
+  return typeof value === "string" &&
+    (LIVE_AGENT_STATUSES as readonly string[]).includes(value);
+}
 
-const sqlInList = (values: readonly string[]) => values.map((v) => `'${v}'`).join(",");
+export function isAgentStatus(value: unknown): value is AgentStatus {
+  return typeof value === "string" &&
+    (AGENT_STATUSES as readonly string[]).includes(value);
+}
 
 /** `... AND i.status IN (${LIVE_AGENT_STATUS_SQL})` — the same set as the predicate. */
-export const LIVE_AGENT_STATUS_SQL = sqlInList(LIVE_AGENT_STATUSES);
+export const LIVE_AGENT_STATUS_SQL = LIVE_AGENT_STATUSES
+  .map((status) => `'${status}'`)
+  .join(",");
 
+/**
+ * Why an offline Instance still belongs to its Channel (docs/instance-sleep.md).
+ * `sleeping` and `interrupted` Instances are woken by the next message in their
+ * Channel; `waking` is either of them while its wake is in progress;
+ * `wake_failed` is one whose wake failed (`restReason` says why), which only an
+ * explicit `:reborn` resumes. A stopped Instance has no rest state here: it has
+ * left the Channel.
+ */
 export const AGENT_INSTANCE_RESTS = ["sleeping", "interrupted", "waking", "wake_failed"] as const;
 export type AgentInstanceRest = (typeof AGENT_INSTANCE_RESTS)[number];
-export const isAgentInstanceRest = isOneOf(AGENT_INSTANCE_RESTS);
 
+export function isAgentInstanceRest(value: unknown): value is AgentInstanceRest {
+  return typeof value === "string" &&
+    (AGENT_INSTANCE_RESTS as readonly string[]).includes(value);
+}
+
+/**
+ * Rest states an ordinary `@<name>:<instance>` message can wake. `wake_failed`
+ * and stopped (`offline` with no rest) need an explicit `:reborn` and are
+ * excluded from peer rosters, 400 hints, and the `@` menu's in-conversation list.
+ */
 export const ADDRESSABLE_AGENT_INSTANCE_RESTS = ["sleeping", "interrupted", "waking"] as const;
-const isAddressableRest = isOneOf(ADDRESSABLE_AGENT_INSTANCE_RESTS);
 
 export function isAddressableAgentInstance(
   instance: { status?: unknown; rest?: unknown },
 ): boolean {
-  return isLiveAgentStatus(instance.status) || isAddressableRest(instance.rest);
+  return isLiveAgentStatus(instance.status) ||
+    (typeof instance.rest === "string" &&
+      (ADDRESSABLE_AGENT_INSTANCE_RESTS as readonly string[]).includes(instance.rest));
 }
 
+/**
+ * Why a connected Instance is projected `offline`. `machine_offline`: the
+ * Instance's own socket is open, but the Machine Daemon that hosts its Run is
+ * not (disconnected or failed delivery), so
+ * nothing it is sent is acted on until that machine returns. It is a presence
+ * projection only: it changes no membership, access or Run state. A resting
+ * Instance carries it as its `rest_reason` once a message could not wake it
+ * because its machine is offline; the machine's reconnect wakes it.
+ */
 export const AGENT_INSTANCE_OFFLINE_REASONS = ["machine_offline"] as const;
 export type AgentInstanceOfflineReason = (typeof AGENT_INSTANCE_OFFLINE_REASONS)[number];
-export const isAgentInstanceOfflineReason = isOneOf(AGENT_INSTANCE_OFFLINE_REASONS);
+
+export function isAgentInstanceOfflineReason(value: unknown): value is AgentInstanceOfflineReason {
+  return typeof value === "string" &&
+    (AGENT_INSTANCE_OFFLINE_REASONS as readonly string[]).includes(value);
+}
 
 /**
  * An Instance the Channel still shows: live, offline and resting, or offline
@@ -173,7 +210,6 @@ export interface AgentRuntimeExecutionEvidence {
  */
 export const AGENT_RUNTIME_WAITING_KINDS = ["tool", "background"] as const;
 export type AgentRuntimeWaitingKind = (typeof AGENT_RUNTIME_WAITING_KINDS)[number];
-export const isAgentRuntimeWaitingKind = isOneOf(AGENT_RUNTIME_WAITING_KINDS);
 export interface AgentRuntimeWaiting {
   kind: AgentRuntimeWaitingKind;
   /**
@@ -212,7 +248,6 @@ export interface AgentRuntimeState {
 
 export const AGENT_RUNTIME_ISSUE_KINDS = ["retrying", "failed", "stalled"] as const;
 export type AgentRuntimeIssueKind = (typeof AGENT_RUNTIME_ISSUE_KINDS)[number];
-export const isAgentRuntimeIssueKind = isOneOf(AGENT_RUNTIME_ISSUE_KINDS);
 export interface AgentRuntimeIssue {
   kind: AgentRuntimeIssueKind;
   /** The first retry/failure, or the last progress for a stalled turn. */
@@ -221,7 +256,6 @@ export interface AgentRuntimeIssue {
 
 export const AGENT_RUNTIME_NOTICE_SEVERITIES = ["info", "warning", "error", "unknown"] as const;
 export type AgentRuntimeNoticeSeverity = (typeof AGENT_RUNTIME_NOTICE_SEVERITIES)[number];
-export const isAgentRuntimeNoticeSeverity = isOneOf(AGENT_RUNTIME_NOTICE_SEVERITIES);
 /** Public presence carries a safe summary; the supplied text stays in the host trace. */
 export interface AgentRuntimeNotice {
   severity: AgentRuntimeNoticeSeverity;
@@ -673,15 +707,30 @@ export type TerminalRunStatus = (typeof TERMINAL_RUN_STATUSES)[number];
 export const RUN_STATUSES = [...ACTIVE_RUN_STATUSES, ...TERMINAL_RUN_STATUSES] as const;
 export type RunStatus = (typeof RUN_STATUSES)[number];
 
-export const isActiveRunStatus = isOneOf(ACTIVE_RUN_STATUSES);
-export const isTerminalRunStatus = isOneOf(TERMINAL_RUN_STATUSES);
-export const isRunStatus = isOneOf(RUN_STATUSES);
+export function isActiveRunStatus(value: unknown): value is ActiveRunStatus {
+  return typeof value === "string" &&
+    (ACTIVE_RUN_STATUSES as readonly string[]).includes(value);
+}
+
+export function isTerminalRunStatus(value: unknown): value is TerminalRunStatus {
+  return typeof value === "string" &&
+    (TERMINAL_RUN_STATUSES as readonly string[]).includes(value);
+}
+
+export function isRunStatus(value: unknown): value is RunStatus {
+  return typeof value === "string" &&
+    (RUN_STATUSES as readonly string[]).includes(value);
+}
 
 /** `... AND r.status IN (${ACTIVE_RUN_STATUS_SQL})` — the same set as the predicate. */
-export const ACTIVE_RUN_STATUS_SQL = sqlInList(ACTIVE_RUN_STATUSES);
+export const ACTIVE_RUN_STATUS_SQL = ACTIVE_RUN_STATUSES
+  .map((status) => `'${status}'`)
+  .join(",");
 
 /** `... AND r.status IN (${TERMINAL_RUN_STATUS_SQL})` — the same set as the predicate. */
-export const TERMINAL_RUN_STATUS_SQL = sqlInList(TERMINAL_RUN_STATUSES);
+export const TERMINAL_RUN_STATUS_SQL = TERMINAL_RUN_STATUSES
+  .map((status) => `'${status}'`)
+  .join(",");
 
 /** Kept only for the spawn field older daemons read; Agents no longer run in a local sandbox. */
 export type AgentSandboxMode = "off";
@@ -696,7 +745,10 @@ export const SECRET_ENV_NAME_PATTERN = /^[A-Za-z_][A-Za-z0-9_]{0,119}$/u;
  * a card in its Channel. Nothing is injected when a Run starts. */
 export const SPACE_SECRET_ACCESS = ["auto", "ask"] as const;
 export type SpaceSecretAccess = (typeof SPACE_SECRET_ACCESS)[number];
-export const isSpaceSecretAccess = isOneOf(SPACE_SECRET_ACCESS);
+
+export function isSpaceSecretAccess(value: unknown): value is SpaceSecretAccess {
+  return value === "auto" || value === "ask";
+}
 
 /** A secret of a Space, as its members see it; the value is never included. */
 export interface SpaceSecretEntry {
@@ -727,25 +779,16 @@ export interface SecretRequestCard {
 
 /** The trusted `secretRequest` metadata of a card, or null. */
 export function parseSecretRequestCard(value: unknown): SecretRequestCard | null {
-  const row = asRecord(value);
-  if (!row) return null;
-  const secretRef = trimmedStr(160)(row.secretRef);
-  const envName = trimmedStr(120)(row.envName);
-  const runId = trimmedStr(300)(row.runId);
-  const channelId = trimmedStr(200)(row.channelId);
+  if (!value || typeof value !== "object" || Array.isArray(value)) return null;
+  const row = value as Record<string, unknown>;
+  const text = (field: string, max: number) => typeof row[field] === "string" && (row[field] as string).trim() &&
+    (row[field] as string).length <= max ? (row[field] as string).trim() : undefined;
+  const secretRef = text("secretRef", 160), envName = text("envName", 120);
+  const runId = text("runId", 300), channelId = text("channelId", 200);
   if (!secretRef || (envName && !SECRET_ENV_NAME_PATTERN.test(envName)) || !runId || !channelId) return null;
-  const description = trimmedStr(600)(row.description);
-  const reason = trimmedStr(600)(row.reason);
-  const agentName = trimmedStr(120)(row.agentName);
-  return {
-    secretRef,
-    ...(envName ? { envName } : {}),
-    ...(description ? { description } : {}),
-    ...(reason ? { reason } : {}),
-    ...(agentName ? { agentName } : {}),
-    runId,
-    channelId,
-  };
+  const optional = (field: string, max: number) => { const item = text(field, max); return item ? { [field]: item } : {}; };
+  return { secretRef, ...(envName ? { envName } : {}), ...optional("description", 600), ...optional("reason", 600),
+    ...optional("agentName", 120), runId, channelId };
 }
 
 /** A card an Agent posts asking that Space secrets be read without asking each time. */
@@ -766,16 +809,16 @@ export interface SecretAccessRequestCard {
 
 /** The trusted `secretAccessRequest` metadata of a card, or null. */
 export function parseSecretAccessRequestCard(value: unknown): SecretAccessRequestCard | null {
-  const row = asRecord(value);
-  if (!row) return null;
-  const listed = Array.isArray(row.secretRefs) ? row.secretRefs.map((item) => trimmedStr(160)(item)) : [];
+  if (!value || typeof value !== "object" || Array.isArray(value)) return null;
+  const row = value as Record<string, unknown>;
+  const text = (item: unknown, max: number) => typeof item === "string" && item.trim() && item.length <= max
+    ? item.trim() : undefined;
+  const listed = Array.isArray(row.secretRefs) ? row.secretRefs.map((item) => text(item, 160)) : [];
   const secretRefs = [...new Set(listed.filter((item): item is string => item !== undefined))];
-  const runId = trimmedStr(300)(row.runId);
-  const channelId = trimmedStr(200)(row.channelId);
+  const runId = text(row.runId, 300), channelId = text(row.channelId, 200);
   if (!secretRefs.length || secretRefs.length !== listed.length || secretRefs.length > SECRET_ACCESS_REQUEST_MAX ||
       !runId || !channelId) return null;
-  const reason = trimmedStr(600)(row.reason);
-  const agentName = trimmedStr(120)(row.agentName);
+  const reason = text(row.reason, 600), agentName = text(row.agentName, 120);
   return { secretRefs, ...(reason ? { reason } : {}), ...(agentName ? { agentName } : {}), runId, channelId };
 }
 

@@ -1,4 +1,4 @@
-import type { ParsedNotionExport } from "./notion-migration.js";
+import type { ParsedNotionExport, ParsedNotionExportPage } from "./notion-migration.js";
 
 /**
  * Shared contract for multi-source workspace imports into xMatrix Spaces.
@@ -129,4 +129,49 @@ export interface ParsedWorkspaceImport extends ParsedNotionExport {
   readonly extractedBinaries?: ReadonlyMap<string, Uint8Array>;
   /** Non-fatal parser warnings surfaced in preview/progress. */
   readonly warnings?: readonly string[];
+}
+
+export interface RawWorkspaceImportResult {
+  readonly workspaceName: string;
+  readonly pages: readonly {
+    readonly sourceKey: string;
+    readonly parentSourceKey?: string;
+    readonly exportPath: string;
+    readonly title: string;
+    readonly rawBody: string;
+    readonly sourceKind: string;
+    readonly aliasPaths: readonly string[];
+  }[];
+  readonly assetPaths: readonly string[];
+  readonly extractedBinaries: readonly { readonly path: string; readonly bytes: Uint8Array }[];
+  readonly warnings: readonly string[];
+}
+
+export function toParsedWorkspaceImport(
+  sourceId: WorkspaceImportSourceId,
+  raw: RawWorkspaceImportResult,
+  includeBinaries = false,
+): ParsedWorkspaceImport {
+  const pages: ParsedNotionExportPage[] = raw.pages.map((page) => ({
+    sourceKey: page.sourceKey,
+    notionId: null,
+    parentSourceKey: page.parentSourceKey ?? null,
+    exportPath: page.exportPath,
+    title: page.title,
+    rawBody: page.rawBody,
+    sourceKind: page.sourceKind as ParsedNotionExportPage["sourceKind"],
+    aliasPaths: [...page.aliasPaths],
+  }));
+  const extractedBinaries =
+    includeBinaries && raw.extractedBinaries.length > 0
+      ? new Map(raw.extractedBinaries.map((entry) => [entry.path, entry.bytes]))
+      : undefined;
+  return {
+    sourceId,
+    workspaceName: raw.workspaceName,
+    pages,
+    assetPaths: [...raw.assetPaths],
+    ...(extractedBinaries ? { extractedBinaries } : {}),
+    ...(raw.warnings.length > 0 ? { warnings: [...raw.warnings] } : {}),
+  };
 }

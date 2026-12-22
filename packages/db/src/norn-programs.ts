@@ -82,6 +82,24 @@ interface Scope { requestId: string; channelId: string; programId: string }
  * quota or starting, or a Run it started that has not taken the message yet.
  * With none of these an unanswered request has been abandoned.
  */
+/** Maximum retry attempts for a single owed Norn external event delivery before dead-lettering. */
+export const NORN_EVENT_MAX_ATTEMPTS = 12;
+
+/**
+ * Single authoritative SQL predicate establishing whether Run `runIdParam` /
+ * Instance `instanceIdParam` currently holds request `r` (`delivered_at IS NOT NULL`,
+ * not person-held, and either explicitly assigned to `instanceIdParam`, already
+ * executing the delivery message, or launched by the delivery without failing).
+ */
+export function nornRunHoldsRequestSql(r: string, runIdParam: string, instanceIdParam: string): string {
+  return `(${r}.delivered_at IS NOT NULL AND ${r}.holder_user_id IS NULL AND (${r}.instance_id=${instanceIdParam}
+    OR EXISTS (SELECT 1 FROM data.agent_message_executions execution WHERE execution.run_id=${runIdParam}
+      AND execution.channel_id=${r}.channel_id AND execution.source_message_id=${r}.delivery_message_id)
+    OR (${r}.instance_id IS NULL AND EXISTS (SELECT 1 FROM data.agent_launches launch WHERE launch.run_id=${runIdParam}
+      AND launch.channel_id=${r}.channel_id AND launch.trigger_id=${r}.delivery_message_id
+      AND launch.state NOT IN ('failed','cancelled')))))`;
+}
+
 /** An Instance that takes a message sent to it: live with a live Run, or at rest where the message wakes it. */
 const instanceTakesMessages = (instance: string) => `((${instance}.status IN ('online','busy','idle') AND EXISTS (SELECT 1
       FROM data.runs live WHERE live.run_id=${instance}.run_id AND live.status IN ('starting','running')))
@@ -573,7 +591,7 @@ export class PostgresNornProgramRepository {
    */
   async settledRequestForReopen(input: { requestId: string; channelId: string; requestRef: string; userId: string }) {
     return this.read(input.requestId, "settled-request-reopen", async tx => {
-      const [row] = await tx.query<QueryResultRow>({ name: "norn_request_settled_reopen_v1", text: `SELECT r.program_id,r.request_id,
+      const [row] = await tx.query<QueryResultRow>({ name: "norn_request_settled_reopen_v2", text: `SELECT r.program_id,r.request_id,
           r.holder,r.holder_user_id,r.delivery_message_id,p.source,p.authority_user_id,
           p.ledger_json->'requests'->r.request_id->'reply' AS reply_json,
           ${AUTHOR_MENTION_SQL} AS author_mention
@@ -581,8 +599,10 @@ export class PostgresNornProgramRepository {
           JOIN data.norn_programs p ON p.space_id=r.space_id AND p.program_id=r.program_id
           JOIN data.channels c ON c.space_id=r.space_id AND c.channel_id=r.channel_id
         WHERE r.space_id=$1 AND r.channel_id=$2 AND r.request_ref=$3 AND r.settled_at IS NOT NULL
-          AND ${channelCapabilityPredicate({ capability: "message_content_read", channelAlias: "c", principalKindSql: "'user'",
+          AND ${channelCapabilityPredicate({ capability: "message_append", channelAlias: "c", principalKindSql: "'user'",
             principalIdSql: "$4" })}
+          AND (r.holder_user_id=$4 OR EXISTS (SELECT 1 FROM data.space_members m
+            WHERE m.space_id=r.space_id AND m.user_id=$4 AND m.role IN ('owner','admin')))
         LIMIT 1`, values: [this.placement.spaceId, input.channelId, input.requestRef, input.userId], maxRows: 1 });
       return row ? {
         programId: String(row.program_id),
@@ -595,6 +615,47 @@ export class PostgresNornProgramRepository {
         reply: row.reply_json as unknown,
         authorMention: typeof row.author_mention === "string" ? row.author_mention : null,
       } : undefined;
+    });
+  }
+
+  /** Records a revised human answer inside `ledger_json->'requests'->requestId` so view/page/card stay aligned. */
+  async recordSettledRequestRevision(input: {
+    requestId: string;
+    channelId: string;
+    programId: string;
+    ledgerRequestId: string;
+    reply: unknown;
+    revisedByUserId: string;
+    revisedAt: string;
+  }): Promise<boolean> {
+    return this.transaction(input.requestId, "record-settled-request-revision", async tx => {
+      const [row] = await tx.query<QueryResultRow>({
+        name: "norn_request_settled_revision_v1",
+        text: `UPDATE data.norn_programs
+          SET ledger_json = jsonb_set(
+            jsonb_set(
+              jsonb_set(
+                ledger_json,
+                ARRAY['requests', $3, 'previousReply'],
+                COALESCE(ledger_json->'requests'->$3->'reply', 'null'::jsonb),
+                true
+              ),
+              ARRAY['requests', $3, 'reply'],
+              $4::jsonb,
+              true
+            ),
+            ARRAY['requests', $3, 'revisedAt'],
+            to_jsonb($5::text),
+            true
+          ),
+          updated_at = clock_timestamp()
+          WHERE space_id=$1 AND program_id=$2
+            AND ledger_json->'requests' ? $3
+          RETURNING program_id`,
+        values: [this.placement.spaceId, input.programId, input.ledgerRequestId, JSON.stringify(input.reply), input.revisedAt],
+        maxRows: 1,
+      });
+      return Boolean(row);
     });
   }
 
@@ -905,14 +966,15 @@ export class PostgresNornProgramRepository {
           n.recipient,n.body,p.authority_user_id,p.page_id
         FROM data.norn_notices n JOIN data.norn_programs p ON p.space_id=n.space_id AND p.program_id=n.program_id
         WHERE n.channel_id=$1 AND n.posted_at IS NULL ORDER BY n.created_at,n.notice_id LIMIT 200`, values, maxRows: 200 });
-      const eventDeliveries = await tx.query<QueryResultRow>({ name: "norn_channel_event_deliveries_v3", text: `SELECT d.space_id,
+      const eventDeliveries = await tx.query<QueryResultRow>({ name: "norn_channel_event_deliveries_v4", text: `SELECT d.space_id,
           d.program_id,d.event_id,d.payload_json,d.attempts,p.state,p.stop_reason,p.authority_user_id,p.page_id,p.page_name,
           (member.user_id IS NOT NULL) AS authority_allowed
         FROM data.norn_event_deliveries d
           JOIN data.norn_programs p ON p.space_id=d.space_id AND p.program_id=d.program_id
           LEFT JOIN data.space_members member ON member.space_id=p.space_id AND member.user_id=p.authority_user_id
             AND member.role NOT IN ('viewer','participant')
-        WHERE d.channel_id=$1 AND d.delivered_at IS NULL AND d.next_attempt_at<=clock_timestamp()
+        WHERE d.channel_id=$1 AND d.delivered_at IS NULL AND d.attempts < ${NORN_EVENT_MAX_ATTEMPTS}
+          AND d.next_attempt_at<=clock_timestamp()
         ORDER BY d.next_attempt_at,d.created_at,d.program_id,d.event_id LIMIT 50`, values, maxRows: 50 });
       return {
         eventDeliveries: eventDeliveries.map(row => ({ spaceId: String(row.space_id), programId: String(row.program_id),
@@ -1128,15 +1190,13 @@ export class PostgresNornProgramRepository {
    */
   async heldRequest(input: { requestId: string; channelId: string; requestRef: string; runId: string; instanceId: string }) {
     return this.read(input.requestId, "held-request", async tx => {
-      const [row] = await tx.query<QueryResultRow>({ name: "norn_request_held_v5", text: `SELECT r.program_id,r.request_id,r.epoch,
+      const [row] = await tx.query<QueryResultRow>({ name: "norn_request_held_v6", text: `SELECT r.program_id,r.request_id,r.epoch,
           r.holder,r.delivery_message_id,r.settled_at,p.source,p.channel_id AS program_channel_id,p.page_id,p.page_name,p.authority_user_id,
-          (r.instance_id=$5 OR EXISTS (SELECT 1 FROM data.agent_launches launch WHERE launch.run_id=$4
-              AND launch.channel_id=r.channel_id AND launch.trigger_id=r.delivery_message_id)
-            OR EXISTS (SELECT 1 FROM data.agent_message_executions execution WHERE execution.run_id=$4
-              AND execution.channel_id=r.channel_id AND execution.source_message_id=r.delivery_message_id)) AS held,
+          ${nornRunHoldsRequestSql("r", "$4", "$5")} AS held,
           -- The delivery started this Run for the request: it was not handed to an Instance already here.
           (r.instance_id IS DISTINCT FROM $5 AND EXISTS (SELECT 1 FROM data.agent_launches launch WHERE launch.run_id=$4
-              AND launch.channel_id=r.channel_id AND launch.trigger_id=r.delivery_message_id)) AS started_for
+              AND launch.channel_id=r.channel_id AND launch.trigger_id=r.delivery_message_id
+              AND launch.state NOT IN ('failed','cancelled'))) AS started_for
         FROM data.norn_requests r JOIN data.norn_programs p ON p.space_id=r.space_id AND p.program_id=r.program_id
         WHERE r.space_id=$1 AND r.channel_id=$2 AND r.request_ref=$3 LIMIT 1`,
         values: [this.placement.spaceId, input.channelId, input.requestRef, input.runId, input.instanceId], maxRows: 1 });
@@ -1152,14 +1212,11 @@ export class PostgresNornProgramRepository {
   /** The open requests this Run holds, and those of the programs its Instance started. */
   async openRequests(input: { requestId: string; channelId: string; runId: string; instanceId: string }) {
     return this.read(input.requestId, "open-requests", async tx => (await tx.query<QueryResultRow>({
-      name: "norn_requests_open_v2", text: `SELECT r.request_ref,r.holder,r.program_id,
+      name: "norn_requests_open_v3", text: `SELECT r.request_ref,r.holder,r.program_id,
           p.ledger_json->'requests'->r.request_id->>'text' AS text,
           p.ledger_json->'requests'->r.request_id->>'by' AS by_millis,
           (p.author_kind='agent' AND p.author_id=$4) AS asked,
-          (r.instance_id=$4 OR EXISTS (SELECT 1 FROM data.agent_launches launch WHERE launch.run_id=$3
-              AND launch.channel_id=r.channel_id AND launch.trigger_id=r.delivery_message_id)
-            OR EXISTS (SELECT 1 FROM data.agent_message_executions execution WHERE execution.run_id=$3
-              AND execution.channel_id=r.channel_id AND execution.source_message_id=r.delivery_message_id)) AS held
+          ${nornRunHoldsRequestSql("r", "$3", "$4")} AS held
         FROM data.norn_requests r JOIN data.norn_programs p ON p.space_id=r.space_id AND p.program_id=r.program_id
         WHERE r.space_id=$1 AND r.channel_id=$2 AND r.settled_at IS NULL
         ORDER BY r.created_at,r.request_id LIMIT 200`,
@@ -1311,13 +1368,15 @@ export async function readDeletedConversations(database: AuthorityDatabase, inpu
 export async function readPageNornPrograms(database: AuthorityDatabase, input: { requestId: string; spaceId: string; pageId: string }) {
   return readInActiveSpace(database, { requestId: input.requestId, operation: "norn.page-programs", spaceId: input.spaceId }, NornSpaceError,
     async tx => (await tx.query<QueryResultRow>({
-      name: "norn_page_programs_v2", text: `SELECT DISTINCT ON (p.page_name) p.page_name,p.program_id,p.channel_id,p.source,p.state,
-          p.stop_reason,p.ledger_json,(SELECT count(*) FROM data.norn_programs earlier WHERE earlier.space_id=p.space_id
+      name: "norn_page_programs_v3", text: `SELECT DISTINCT ON (p.page_name) p.page_name,p.program_id,p.channel_id,p.source,p.state,
+          p.stop_reason,p.retired_from_page_at,p.ledger_json,(SELECT count(*) FROM data.norn_programs earlier WHERE earlier.space_id=p.space_id
             AND earlier.page_id=p.page_id AND earlier.page_name=p.page_name)::int AS runs
         FROM data.norn_programs p WHERE p.space_id=$1 AND p.page_id=$2
         ORDER BY p.page_name,p.created_at DESC LIMIT 200`, values: [input.spaceId, input.pageId], maxRows: 200 }))
       .map(row => ({ name: String(row.page_name), programId: String(row.program_id), channelId: String(row.channel_id),
         source: String(row.source), state: String(row.state), stopReason: row.stop_reason == null ? null : String(row.stop_reason),
+        retiredFromPageAt: row.retired_from_page_at == null ? null
+          : row.retired_from_page_at instanceof Date ? row.retired_from_page_at.toISOString() : String(row.retired_from_page_at),
         runs: Number(row.runs), ledger: row.ledger_json as unknown })));
 }
 
@@ -1410,6 +1469,7 @@ export async function listRetirableCompletedPageNorns(database: AuthorityDatabas
   readonly shardId: string;
   readonly limit?: number;
   readonly graceMs?: number;
+  readonly after?: { readonly updatedAt: string; readonly spaceId: string; readonly pageId: string; readonly pageName: string };
 }): Promise<RetirableCompletedPageNorn[]> {
   const limit = Math.max(1, Math.min(50, Math.trunc(input.limit ?? 20)));
   const graceSecs = Math.max(60, Math.trunc((input.graceMs ?? 24 * 60 * 60 * 1000) / 1000));
@@ -1422,7 +1482,7 @@ export async function listRetirableCompletedPageNorns(database: AuthorityDatabas
         stop_reason: string | null; ended_error: string | null;
         is_governance: boolean | null; agent_suggest_only: boolean | null;
       }>({
-        name: "norn_retirable_completed_page_v3",
+        name: "norn_retirable_completed_page_v4",
         text: `SELECT p.space_id, p.page_id, p.page_name, p.program_id, p.channel_id, p.source,
             p.authority_user_id, p.updated_at, p.stop_reason,
             NULLIF(COALESCE(p.ledger_json->'ended'->>'error', ''), '') AS ended_error,
@@ -1443,6 +1503,7 @@ export async function listRetirableCompletedPageNorns(database: AuthorityDatabas
             AND COALESCE(p.page_id = (s.metadata_json->>'governancePageId'), false) = false
             AND COALESCE(pg.agent_suggest_only, false) = false
             AND p.updated_at <= now() - make_interval(secs => $2::double precision)
+            AND ($4::timestamptz IS NULL OR (p.updated_at, p.space_id, p.page_id, p.page_name) > ($4::timestamptz, $5::text, $6::text, $7::text))
             AND NOT EXISTS (
               SELECT 1 FROM data.norn_programs newer
               WHERE newer.space_id=p.space_id
@@ -1452,7 +1513,15 @@ export async function listRetirableCompletedPageNorns(database: AuthorityDatabas
             )
           ORDER BY p.updated_at ASC, p.space_id, p.page_id, p.page_name
           LIMIT $3`,
-        values: [input.shardId, graceSecs, limit],
+        values: [
+          input.shardId,
+          graceSecs,
+          limit,
+          input.after?.updatedAt ?? null,
+          input.after?.spaceId ?? null,
+          input.after?.pageId ?? null,
+          input.after?.pageName ?? null,
+        ],
         maxRows: limit,
       });
       return rows.map((row) => ({

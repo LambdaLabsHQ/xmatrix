@@ -19,6 +19,8 @@
     // Generated deterministic MoonBit ESM output; verified for zero drift by CI.
     "packages/core-mbt/generated/**",
     "packages/core-mbt/mbt/_build/**",
+    "**/src/generated/**",
+    "**/mbt/_build/**",
     "apps/android/app/build/**",
     "apps/android/app/src/main/assets/xmatrix-web/**",
     "packages/cli-rs/crates/runtime/tests/fixtures/**",
@@ -55,7 +57,6 @@
         "postcss.config.mjs",
         "src/app/**/*.{ts,tsx}!",
         "src/web/application.tsx!",
-        "src/components/dashboard/agent-trace-stream.ts",
         // The app the Chrome extension packages: apps/chrome-extension/scripts/build-app.mjs
         // bundles main.tsx and resolves proxy routes to its browser transport.
         // They are production code of the extension, so the production pass starts from them too.

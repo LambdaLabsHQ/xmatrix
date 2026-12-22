@@ -1,5 +1,6 @@
 import { PostgresPageRepository, type PostgresMessagePlacement } from "@xmatrix/db";
 import {
+  CHANNEL_LOAD_PLAN_SPEC,
   hasOperationalAgentInvocation,
   MAX_FOLD_EXPANDED_HISTORY_LIMIT,
   messageReferenceSpans,
@@ -35,10 +36,10 @@ import { relayContentRepository } from "./relay-r2-upload-private-api";
 import { runtimeRepository } from "./runtime-repository";
 import type { Env } from "./types";
 
-const MAX_BUNDLE_MESSAGE_IDS = 100;
-const MAX_BUNDLE_PAGE_DOCUMENTS = 16;
-const MAX_BUNDLE_PAGE_SUMMARIES = 24;
-const MAX_BUNDLE_PAGE_REVISIONS = 24;
+const MAX_BUNDLE_MESSAGE_IDS = CHANNEL_LOAD_PLAN_SPEC.envelope.maxFoldedHistoryScan;
+const MAX_BUNDLE_PAGE_DOCUMENTS = CHANNEL_LOAD_PLAN_SPEC.envelope.maxDocuments;
+const MAX_BUNDLE_PAGE_SUMMARIES = CHANNEL_LOAD_PLAN_SPEC.envelope.maxSummaries;
+const MAX_BUNDLE_PAGE_REVISIONS = CHANNEL_LOAD_PLAN_SPEC.envelope.maxRevisions;
 const MAX_BUNDLE_LINKED_PAGES = 12;
 const MAX_BATCH_TAIL_PAGE_SUMMARIES = 48;
 
