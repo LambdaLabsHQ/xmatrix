@@ -625,6 +625,8 @@ export function startHumanRelay(ctx: HumanRelayContext): (() => void) | undefine
         scheduleOfflineReconcile(message.event.channelId, instanceId);
         return;
       }
+      default:
+        return;
     }
   }
 

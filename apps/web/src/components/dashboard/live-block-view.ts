@@ -1626,7 +1626,10 @@ export function mountLiveBlockView(b: LiveBlockBindings, session: LiveBlockSessi
               ...(event.opId ? { flushId: event.opId } : {}),
             } : null);
           }
+          return;
         }
+        default:
+          return;
       }
     });
     if (!session.crdtAttached && !session.crdtFallback && session.crdtSession.synced) scheduleCrdtAttach();

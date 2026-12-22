@@ -677,6 +677,8 @@ export function useWorkspaceShellTailCache(deps: {
         case "outgoing-remove":
           setOutgoingMessages((current) => current.filter((item) => item.clientMessageId !== event.clientMessageId));
           return;
+        default:
+          return;
       }
     };
     broadcastRef.current = openSharedWorkspaceBroadcast(namespace, handleBroadcastEvent);
