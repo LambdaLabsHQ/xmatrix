@@ -6,7 +6,6 @@ import {
   msmFinalizeSectionSlice,
   msmFindMemoryProseBlockRange,
   msmFormatSectionForSave,
-  msmNormalizeMemoryMatchText,
   msmPrepareSectionSlice,
   msmReconcileSlice,
   msmResolveDiffFocusTexts,
@@ -96,11 +95,6 @@ function fromMbtSlice(slice: MbtSliceShape): MemorySectionSlice {
     sectionTitle: slice.sectionTitle ?? null,
     headingLine: slice.headingLine ?? null,
   };
-}
-
-/** Normalizes Markdown prose or rendered text into a lowercase plain-text comparison string. */
-export function normalizeMemoryMatchText(text: string): string {
-  return msmNormalizeMemoryMatchText(text);
 }
 
 /**
