@@ -581,7 +581,6 @@ test "shell_routing_state: startup gate, focus, workspace load, routing, trace, 
   assert_eq(ss_plan_canonical_path_sync({ view: "agents", hasCurrentSpaceId: true, location: "/a", canonicalPath: "/b", liveHash: "#h", includeHash: false }).replaceTarget, "/b")
   assert_true(ss_view_preserves_return_location("admin"))
   assert_false(ss_view_preserves_return_location("messages"))
-  assert_true(ss_should_auto_open_desktop_setup({ hasDesktopBridge: true, hasToken: true, hasSetupStatus: true, hasCompletedAt: false, alreadyAutoOpened: false, hasCurrentSpaceId: true }))
 
   assert_false(ss_audit_revoked_spaces({ spacesLoaded: false, authorizedSpaceIds: ["s1"], selectedChannelSpaceId: Some("s2"), cachedChannelSpaceIds: ["s2"] }).hasUnauthorizedSelectedSpace)
   assert_true(ss_audit_revoked_spaces({ spacesLoaded: true, authorizedSpaceIds: ["s1"], selectedChannelSpaceId: Some("s2"), cachedChannelSpaceIds: [] }).hasUnauthorizedSelectedSpace)

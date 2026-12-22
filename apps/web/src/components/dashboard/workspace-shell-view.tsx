@@ -197,7 +197,7 @@ import {
   type ChosenWorkspace,
 } from "./space-first-task-choose-workspace";
 import { SpaceFirstTaskCard } from "./space-first-task-card";
-import { ZeroSpaceStartScreen } from "./zero-space-start-screen";
+import { resolveZeroSpaceDesktopMachine, ZeroSpaceStartScreen } from "./zero-space-start-screen";
 import { OpeningStandbyBar } from "./opening-standby";
 import { useRealtimeChannelValue } from "./realtime-channels";
 import { DraftStandbyCollaboratorBar } from "./draft-standby-collaborator";
@@ -3910,6 +3910,7 @@ export function WorkspaceShellView({ model }: { model: WorkspaceShellModel }) {
   );
 
   const showZeroSpaceStart = onboardingVm.showZeroSpaceStart;
+  const zeroSpaceDesktopMachine = resolveZeroSpaceDesktopMachine({ client: desktopBridge?.client, daemonState: desktopDaemonStatus?.state, machineId: desktopContext?.machineId, localMachineName: model.localMachineName, hostname: desktopContext?.hostname, hostName: desktopContext?.hostName });
   const mobileChannelListPane = (
     /* The outer slab clips the fixed edge lighting. The texture lives
        on the full-height content wrapper inside the scroll viewport,
@@ -3920,13 +3921,7 @@ export function WorkspaceShellView({ model }: { model: WorkspaceShellModel }) {
        selector now that both stay mounted. */
     <div className="app-mobile-chat-pane app-mobile-channel-list-pane relative flex min-h-0 min-w-0 flex-1 flex-col overflow-hidden md:hidden" data-testid="mobile-flow-list">
       {showZeroSpaceStart ? (
-        <ZeroSpaceStartScreen
-          creatingSpace={creatingSpace}
-          error={spaceCreateError?.text ?? null}
-          onClearError={() => setSpaceCreateError(null)}
-          onCreateBlankSpace={startBlankSpace}
-          onOpenImport={() => changeAppView("import")}
-        />
+        <ZeroSpaceStartScreen creatingSpace={creatingSpace} error={spaceCreateError?.text ?? null} onClearError={() => setSpaceCreateError(null)} onCreateBlankSpace={startBlankSpace} onOpenImport={() => changeAppView("import")} desktopMachine={zeroSpaceDesktopMachine} />
       ) : showMobileAgentSetup ? renderSpaceAgentSetup() : <MobileChannelChatList
             currentSpaceId={currentSpaceId}
             catalogPaging={currentSpaceCatalog}
@@ -4226,13 +4221,7 @@ export function WorkspaceShellView({ model }: { model: WorkspaceShellModel }) {
         </div>
       )}
       {!isDraftSurface && showZeroSpaceStart && (
-        <ZeroSpaceStartScreen
-          creatingSpace={creatingSpace}
-          error={spaceCreateError?.text ?? null}
-          onClearError={() => setSpaceCreateError(null)}
-          onCreateBlankSpace={startBlankSpace}
-          onOpenImport={() => changeAppView("import")}
-        />
+        <ZeroSpaceStartScreen creatingSpace={creatingSpace} error={spaceCreateError?.text ?? null} onClearError={() => setSpaceCreateError(null)} onCreateBlankSpace={startBlankSpace} onOpenImport={() => changeAppView("import")} desktopMachine={zeroSpaceDesktopMachine} />
       )}
       {!isDraftSurface && !showZeroSpaceStart && showSpaceAgentSetup && !showMobileAgentSetup && renderSpaceAgentSetup()}
       {!isDraftSurface && !showZeroSpaceStart && showSpaceFirstTask && (

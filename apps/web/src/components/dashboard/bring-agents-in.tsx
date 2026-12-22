@@ -23,6 +23,7 @@ import { SignedOutAgents } from "./signed-out-agents";
 import { AgentInstallPicker, AgentsLine } from "./supported-agents";
 import { DesktopSetupSteps, useDesktopSetupProgress } from "./desktop-setup-steps";
 import { FoundAgentsList } from "./found-agents-list";
+import { isCandidateSignedIn } from "./found-agents-access";
 import { useInstalledHarnesses } from "./use-installed-harnesses";
 import { welcomeRow } from "./welcome-row";
 import { useSetupIntent } from "./use-setup-intent";
@@ -45,7 +46,7 @@ function connectStage(step: ConnectStep | null): Stage {
   return step.kind === "approval" || step.kind === "connecting" ? 2 : 3;
 }
 
-export function BringAgentsIn({ spaceId, token, userId, surface, another = false }: {
+export function BringAgentsIn({ spaceId, token, userId, surface, another = false, onAgentsEnabled }: {
   spaceId: string | null; token: string | null | undefined; userId: string | undefined;
   /** Where it is shown, for counting who gets through (onboarding-funnel.ts). */
   surface: OnboardingSurface;
@@ -56,6 +57,8 @@ export function BringAgentsIn({ spaceId, token, userId, surface, another = false
    * elsewhere, and nobody is counted through onboarding a second time.
    */
   another?: boolean;
+  /** When set (e.g. under an unanswered message), immediately dispatches that message once an agent is enabled. */
+  onAgentsEnabled?: (harness: string) => Promise<boolean>;
 }) {
   // Read once, before a setup command would be prepared for this screen.
   const [phone] = useState(() => onboardingDevice() === "phone");
@@ -66,6 +69,7 @@ export function BringAgentsIn({ spaceId, token, userId, surface, another = false
   const [platformReady, setPlatformReady] = useState(false);
   const [intelMac, setIntelMac] = useState(false);
   const [useTerminal, setUseTerminal] = useState(false);
+  const [replyOutcome, setReplyOutcome] = useState<"sent" | "fallback" | null>(null);
   useEffect(() => {
     const detected = detectPlatform();
     setOs(detected);
@@ -147,6 +151,12 @@ export function BringAgentsIn({ spaceId, token, userId, surface, another = false
         <SetupRow n={1} state="done" title={copy.setupComputers(enabledMachines.length)} aside={listNames(enabledMachines)} />
         <SetupRow n={2} state="done" title={copy.setupAgents} aside={copy.enabledCount(enabled.length)} />
       </ol>
+      {replyOutcome && (
+        <p role="status" className="mt-2 text-[13px] leading-5 text-muted-foreground" data-testid="connect-agents-reply-outcome">
+          {replyOutcome === "sent" ? copy.enabledAnswering : copy.enabledAnswerFallback}
+        </p>
+      )}
+
       {signedOutList}
     </div>
   );
@@ -234,7 +244,21 @@ export function BringAgentsIn({ spaceId, token, userId, surface, another = false
           aside={stage === 4 ? listNames(enabled.map((registration) => registration.displayName))
             : stage === 3 && step?.kind === "looking" ? <span className="flex items-center gap-1.5">{spinner} {copy.looking}</span> : null}>
           {stage === 3 && found && (
-            <FoundAgentsList fleet={fleet} copy={copy} />
+            <FoundAgentsList
+              fleet={fleet}
+              copy={copy}
+              submitLabel={onAgentsEnabled
+                ? (count, all) => (all ? copy.bringThemInAndReply : copy.bringSelectedInAndReply(count))
+                : undefined}
+              onAfterEnable={onAgentsEnabled
+                ? async (enabledCandidates) => {
+                  const preferred = enabledCandidates.find(isCandidateSignedIn) ?? enabledCandidates[0];
+                  if (!preferred) return;
+                  const sent = await onAgentsEnabled(preferred.preset.id).catch(() => false);
+                  setReplyOutcome(sent ? "sent" : "fallback");
+                }
+                : undefined}
+            />
           )}
           {stage === 3 && !found && step?.kind === "found" && (
             <p role="status">{copy.found(listNames(step.harnesses.map((harness) => harness.name)))}</p>
@@ -248,6 +272,12 @@ export function BringAgentsIn({ spaceId, token, userId, surface, another = false
           )}
         </SetupRow>}
       </ol>
+
+      {replyOutcome && (
+        <p role="status" className="mt-2 text-[13px] leading-5 text-muted-foreground" data-testid="connect-agents-reply-outcome">
+          {replyOutcome === "sent" ? copy.enabledAnswering : copy.enabledAnswerFallback}
+        </p>
+      )}
 
       {signedOutList}
 

@@ -235,6 +235,7 @@ export function useDocumentRows(
     launchAnyway,
     timelineRef,
     resendRefusedSummon,
+    answerAgentlessMessage,
     ownsRefusedSummon,
     mediaStore,
     handleTimelineRowMount,
@@ -892,6 +893,7 @@ export function useDocumentRows(
               onLaunchAnyway={launchAnyway}
               onRunCommand={onRunChannelCommand}
               onResendRefusedSummon={resendRefusedSummon}
+              onAnswerAgentlessMessage={answerAgentlessMessage}
               ownsRefusedSummon={ownsRefusedSummon}
               initiallyExpanded={isThread && rp.index < (hasThreadRootMessage ? 1 : 2)}
               foldsDiscussionHead={inPageMargin}
@@ -1062,7 +1064,7 @@ export function useDocumentRows(
     mergeSavedInsert, handleNavigateAdjacentBlock, handleQuickCommentBlock, startInlineComment,
     hasThreadRootMessage, inPageMargin, inlineInsertOwner, isJoined, isRowStreaming, isThread, launchAnyway,
     liveEditCrdtConfig, localCrdtUserColor, onRunChannelCommand, focusSubmittedEdit, openLiveEditBlock,
-    ownsRefusedSummon, prewarmBlockCrdt, reborningSenderKeys, resendRefusedSummon,
+    ownsRefusedSummon, prewarmBlockCrdt, reborningSenderKeys, resendRefusedSummon, answerAgentlessMessage,
     resolveRemoteDraftPresentation, rowChannel, selectAllFlow, sharedRowProps, callbacks,
     stableOnRerunCommand, stableOnWriteAtBlock, stopReceiptsReady, toggleAutoFoldGroup, unifiedDocumentFlow,
     workingCursorColors,
