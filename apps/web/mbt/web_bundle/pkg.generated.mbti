@@ -1688,6 +1688,8 @@ pub fn shell_state__ss_view_preserves_return_location(String) -> Bool
 
 pub fn site_content_models__adjacent_platforms_json() -> String
 
+pub fn site_content_models__alternatives_copy_ja_json() -> String
+
 pub fn site_content_models__alternatives_copy_zh_json() -> String
 
 pub fn site_content_models__alternatives_copy_zh_tw_json() -> String
