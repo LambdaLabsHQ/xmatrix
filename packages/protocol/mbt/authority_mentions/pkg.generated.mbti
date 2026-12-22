@@ -1,0 +1,136 @@
+// Generated using `moon info`, DON'T EDIT IT
+package "xmatrix/protocol_mbt/authority_mentions"
+
+// Values
+pub fn agent_invocation_tail_length(String) -> Int32
+
+pub fn app_sign_in_finish_path() -> String
+
+pub fn assign_condition_field_json(String, String, String) -> AssignConditionResultMbt
+
+pub fn auto_launch_summon_prefix_len(String) -> Int32
+
+pub fn build_completion_route(String, String, String, String, String, String) -> String
+
+pub fn build_github_app_install_route(String, String, String, String) -> String
+
+pub fn build_space_app_connections_route(String, String, String) -> String
+
+pub fn build_web_proxy_agent_instance_route(String, String, String) -> String
+
+pub fn check_trailing_condition_error(String) -> String?
+
+pub fn client_defect_action(String) -> String?
+
+pub fn decode_condition_value(String) -> String
+
+pub fn default_hub_url() -> String
+
+pub fn derive_human_connection_url_fast(String) -> String?
+
+pub fn direct_hub_methods(String) -> FixedArray[String]
+
+pub fn encode_form_component(String) -> String
+
+pub fn encode_uri_component(String) -> String
+
+pub fn expand_route_template(String, String, FixedArray[String]) -> String
+
+pub fn format_auto_launch_mention_json(String, String) -> String
+
+pub fn format_handoff_mention_json(String, String, String, Bool, Bool) -> String
+
+pub fn github_repository_reference(String) -> GitHubRepoRefMbt?
+
+pub fn has_reuse_sugar_suffix(String) -> Bool
+
+pub fn hub_transport(String, String) -> String?
+
+pub fn hub_transport_routes() -> FixedArray[HubTransportRouteEntry]
+
+pub fn is_absolute_local_path(String) -> Bool
+
+pub fn is_agent_name(String) -> Bool
+
+pub fn is_auto_handoff_successor(String) -> Bool
+
+pub fn is_condition_summon_text(String) -> Bool
+
+pub fn is_edge_hub_route_allowed(String, String) -> Bool
+
+pub fn is_handoff_successor_name(String) -> Bool
+
+pub fn launch_reuse_policy(String) -> String?
+
+pub fn machine_launch_tag_value(String) -> String
+
+pub fn machine_mention_value(String, String) -> String
+
+pub fn machine_tag_selects(String, String, Bool, String) -> Bool
+
+pub fn matches_hub_transport_segment(String, String) -> Bool
+
+pub fn normalize_hub_url(String) -> String
+
+pub fn parse_auto_launch_tags_json(String, Bool, String) -> TagValidationResultMbt
+
+pub fn parse_client_defect_report_json(String) -> ClientDefectReportMbt?
+
+pub fn parse_handoff_instance_target(String) -> ParsedHandoffInstanceMentionMbt?
+
+pub fn parse_launch_parameter_evidence_json(String) -> String?
+
+pub fn quote_condition_value(String) -> String
+
+pub fn repo_summon_reference(String) -> String?
+
+pub fn validate_auto_launch_tags_json(String, Bool, String) -> TagValidationResultMbt
+
+pub fn web_proxy_hub_path(String) -> String?
+
+pub fn with_route_fast(String, String) -> String?
+
+// Errors
+
+// Types and methods
+pub(all) struct AssignConditionResultMbt {
+  ok : Bool
+  field : String
+  error : String
+  tagsJson : String
+}
+
+pub(all) struct ClientDefectReportMbt {
+  action : String
+  name : String
+  code : String?
+  stack : String
+}
+
+pub(all) struct GitHubRepoRefMbt {
+  owner : String
+  repo : String
+}
+
+pub(all) struct HubTransportRouteEntry {
+  httpMethod : String
+  transport : String
+  path : String
+}
+
+pub(all) struct ParsedHandoffInstanceMentionMbt {
+  target : String
+  sourceAgentName : String
+  channelInstanceId : Double
+  successorName : String
+}
+
+pub(all) struct TagValidationResultMbt {
+  ok : Bool
+  error : String
+  normalizedJson : String
+}
+
+// Type aliases
+
+// Traits

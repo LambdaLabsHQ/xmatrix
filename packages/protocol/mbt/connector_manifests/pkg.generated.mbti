@@ -1,0 +1,253 @@
+// Generated using `moon info`, DON'T EDIT IT
+package "xmatrix/protocol_mbt/connector_manifests"
+
+// Values
+pub fn app_connector_provider_manifests() -> FixedArray[MbtConnectorManifest]
+
+pub fn app_result_retention_days(String) -> Int32?
+
+pub fn app_result_retention_notice(String) -> String?
+
+pub fn connector_fix_settled(String, String?, Bool, String, String?, Bool, FixedArray[String], String) -> Bool
+
+pub fn connector_receipt_body(FixedArray[String]) -> String
+
+pub fn connector_receipt_fixes_of_json(String) -> String
+
+pub fn connector_receipt_message_id(String, String) -> String
+
+pub fn connector_receipt_preview(String) -> String?
+
+pub fn connector_result_preview_of(String, String) -> String
+
+pub fn event_connector_manifests() -> FixedArray[MbtConnectorManifest]
+
+pub fn format_github_pull_request_status_body(MbtGitHubPullRequestStatusFact) -> String
+
+pub fn format_github_workflow_run_fact_json(String) -> String?
+
+pub fn github_commit_run_block_message_id(String, String, String) -> String
+
+pub fn github_default_repository_features() -> FixedArray[String]
+
+pub fn github_pull_request_block_message_id(String, Double, String) -> String
+
+pub fn github_pull_request_fact_of_json(String) -> String?
+
+pub fn github_pull_request_status_label(String, String?, String?, Int32) -> String
+
+pub fn github_repository_feature_label(String) -> String?
+
+pub fn github_repository_features() -> FixedArray[String]
+
+pub fn github_required_capabilities(FixedArray[String]) -> FixedArray[String]
+
+pub fn github_standalone_run_block_message_id(Double, String) -> String
+
+pub fn github_workflow_run_entry_status_label(String, String?, Double) -> String
+
+pub fn github_workflow_run_fact_of_json(String) -> String?
+
+pub fn github_workflow_run_group_state_label(String) -> String
+
+pub fn google_identity_scopes() -> FixedArray[String]
+
+pub fn normalize_github_workflow_run_name(String) -> String
+
+pub fn normalize_sentry_public_integration_scopes_json(String) -> String?
+
+pub fn parse_connector_receipt(String) -> FixedArray[MbtConnectorReceiptEntry]?
+
+pub fn parse_legacy_github_workflow_run_body_json(String) -> String?
+
+pub fn proposed_value_json(String) -> String?
+
+pub fn proposed_value_str(String) -> String?
+
+pub fn resolve_connector_result_preview(String?, String?, String?) -> String
+
+pub fn sentry_public_integration_project_admin_scopes() -> FixedArray[String]
+
+pub fn sentry_public_integration_project_write_scopes() -> FixedArray[String]
+
+pub fn sentry_public_integration_scopes() -> FixedArray[String]
+
+pub fn setting_address(String, String, String?) -> String
+
+pub fn setting_address_fix_json(String) -> String?
+
+pub fn space_connector_manifest() -> MbtConnectorManifest
+
+// Errors
+
+// Types and methods
+pub(all) struct MbtCompletionArgument {
+  id : String
+  label : String
+  source : String
+  trailingDelimiter : String?
+  next : MbtCompletionLeafArgument?
+}
+
+pub(all) struct MbtCompletionLeafArgument {
+  id : String
+  label : String
+  source : String
+  trailingDelimiter : String?
+}
+
+pub(all) struct MbtConnectorAction {
+  id : String
+  label : String
+  description : String
+  requiredCapabilities : FixedArray[String]?
+  effect : String?
+  resultPreview : String?
+  usage : String?
+  completion : MbtConnectorActionCompletion?
+}
+
+pub(all) struct MbtConnectorActionCompletion {
+  trailingDelimiter : String?
+  arguments : MbtCompletionArgument?
+}
+
+pub(all) struct MbtConnectorAuth {
+  authType : String
+  scopes : FixedArray[String]
+  secretRefs : FixedArray[String]
+  capabilities : FixedArray[MbtConnectorAuthCapability]?
+}
+
+pub(all) struct MbtConnectorAuthCapability {
+  id : String
+  label : String
+  description : String
+  scopes : FixedArray[String]
+}
+
+pub(all) struct MbtConnectorCredential {
+  id : String
+  label : String
+  description : String
+  generated : Bool
+  managed : Bool
+  required : Bool
+  signIn : String?
+  plain : Bool
+  verify : String?
+}
+
+pub(all) struct MbtConnectorEventFeature {
+  id : String
+  label : String
+  description : String
+}
+
+pub(all) struct MbtConnectorEventSource {
+  label : String
+  description : String
+  pattern : String
+  placeholder : String
+}
+
+pub(all) struct MbtConnectorEvents {
+  ingressDisabled : Bool
+  singleSource : String?
+  source : MbtConnectorEventSource
+  features : FixedArray[MbtConnectorEventFeature]
+  defaultFeatures : FixedArray[String]
+}
+
+pub(all) struct MbtConnectorManifest {
+  id : String
+  builtIn : Bool
+  name : String
+  kind : String
+  status : String
+  description : String
+  defaultPermission : String?
+  resultRetentionDays : Int32?
+  resultPreview : String?
+  auth : MbtConnectorAuth
+  connectionMetadata : FixedArray[MbtConnectorMetadataField]?
+  oauth : MbtConnectorOAuth?
+  credentials : FixedArray[MbtConnectorCredential]?
+  events : MbtConnectorEvents?
+  actions : FixedArray[MbtConnectorAction]
+}
+
+pub(all) struct MbtConnectorMetadataField {
+  id : String
+  label : String
+  description : String
+  required : Bool
+  placeholder : String?
+  pattern : String?
+  valueType : String?
+  maxItems : Int32?
+  itemMaxLength : Int32?
+}
+
+pub(all) struct MbtConnectorOAuth {
+  authorizeUrl : String
+  tokenUrl : String
+  scopes : FixedArray[String]
+  scopeSeparator : String?
+  tokenRequest : String?
+  clientAuth : String?
+  pkce : String?
+  stateLimit : Int32?
+  tokenField : String
+  extraAuthorizeParams : FixedArray[MbtStringPair]?
+  flow : String?
+}
+
+pub(all) struct MbtConnectorReceiptEntry {
+  subject : String
+  status : String?
+  detail : String
+  isPrivate : Bool
+}
+
+pub(all) struct MbtGitHubPullRequestFactCheck {
+  name : String
+  url : String?
+}
+
+pub(all) struct MbtGitHubPullRequestLatestCi {
+  sha : String
+  state : String
+  failed : FixedArray[MbtGitHubPullRequestFactCheck]?
+  more : Double
+}
+
+pub(all) struct MbtGitHubPullRequestPendingReview {
+  actor : String
+  summary : String
+  path : String?
+  line : Double
+  url : String?
+}
+
+pub(all) struct MbtGitHubPullRequestStatusFact {
+  repository : String
+  number : Double
+  url : String
+  state : String
+  title : String?
+  reviewState : String?
+  latestCi : MbtGitHubPullRequestLatestCi?
+  releaseLabel : String?
+  actor : String?
+  pendingReviews : FixedArray[MbtGitHubPullRequestPendingReview]?
+}
+
+pub(all) struct MbtStringPair {
+  key : String
+  value : String
+}
+
+// Type aliases
+
+// Traits

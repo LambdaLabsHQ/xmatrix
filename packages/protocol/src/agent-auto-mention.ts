@@ -1,12 +1,27 @@
+import {
+  assignConditionFieldJson,
+  autoLaunchSummonPrefixLen,
+  checkTrailingConditionError,
+  formatAutoLaunchMentionJson,
+  formatHandoffMentionJson,
+  hasReuseSugarSuffix as mbtHasReuseSugarSuffix,
+  isConditionSummonText as mbtIsConditionSummonText,
+  launchReusePolicy as mbtLaunchReusePolicy,
+  machineLaunchTagValue as mbtMachineLaunchTagValue,
+  machineMentionValue as mbtMachineMentionValue,
+  machineTagSelects as mbtMachineTagSelects,
+  parseAutoLaunchTagsJson,
+  validateAutoLaunchTagsJson,
+} from "#mbt/authority_mentions";
 import { INTERACTION_LAUNCH_FIELDS } from "./message-interaction-grammar.js";
-import { isHarnessParameterId, parseHarnessParameterValues } from "./harness-parameters.js";
+import { parseHarnessParameterValues } from "./harness-parameters.js";
 import { agentPresetForLauncher } from "./agent-presets.js";
-import { createInstanceMentionScanner, isAbsoluteLocalPath, repoSummonReference } from "./agent-mention.js";
-import { CONDITION_BREAK, CONDITION_FIELDS, launchConditionWords, launchHeads } from "./launch-condition-syntax.js";
-import { CONDITION_DELIMITER_SOURCE, isMentionCloseBoundary } from "./mention-boundary.js";
+import { createInstanceMentionScanner } from "./agent-mention.js";
+import { launchConditionWords, launchHeads } from "./launch-condition-syntax.js";
+import { isMentionCloseBoundary } from "./mention-boundary.js";
 import { filterOperationalMentions, type NonOperationalMentionRange } from "./operational-mention-context.js";
-import { hasControlCharacter } from "./field-validation.js";
 import { APP_CONNECTOR_PROVIDER_ID_SET } from "./app-connector-provider-ids.js";
+import { encodeMbtSentinelJson, shieldLoneSurrogatesInString, unshieldLoneSurrogatesInValue } from "./plain-record.js";
 
 export type AutoLaunchField = "repo" | "pwd" | "machine" | "model" | "effort" | "harness" | "launch" | "parameters" | "goal" | "reuse";
 export type LaunchReusePolicy = "idle" | "any";
@@ -17,36 +32,29 @@ export const RETIRED_AGENT_LAUNCH_NOTICE = "The :new and :once launch suffixes a
 
 /** True when a mention token ends with the ASCII `?` reuse syntactic sugar (`@auto?`, `@claude?`). */
 export function hasReuseSugarSuffix(text: string): boolean {
-  return text.endsWith("?");
+  return mbtHasReuseSugarSuffix(text);
 }
 
 /** Canonical reuse policy (`idle` or `any`) from parsed launch tags, if requested. */
 export function launchReusePolicy(tags: AutoLaunchTags | undefined): LaunchReusePolicy | undefined {
-  return tags?.reuse === "idle" || tags?.reuse === "any" ? tags.reuse : undefined;
+  return tags?.reuse !== undefined
+    ? (mbtLaunchReusePolicy(tags.reuse) as LaunchReusePolicy | undefined)
+    : undefined;
 }
-
-const MACHINE_UUID = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/iu;
-const UNNAMED_MACHINE = "Registered machine";
 
 /** The field already says `machine:`; keep a UUID identity fully scoped. */
 export function machineLaunchTagValue(machineId: string): string {
-  const value = machineId.startsWith("machine:") ? machineId.slice("machine:".length) : "";
-  return MACHINE_UUID.test(value) ? value : machineId;
+  return mbtMachineLaunchTagValue(machineId);
 }
 
 /** What a person writes after `machine:`. The owner's Machine name replaces the UUID. */
 export function machineMentionValue(machineId: string, machineName: string): string {
-  const name = machineName.trim();
-  if (!name || name === UNNAMED_MACHINE || name.length > 160 || MACHINE_UUID.test(name) ||
-      hasControlCharacter(name)) return machineId;
-  return name;
+  return mbtMachineMentionValue(machineId, machineName);
 }
 
 /** A written machine tag selects that machine by its id or by its owner's name for it, never a hostname. */
 export function machineTagSelects(tag: string, machineId: string, machineName?: string): boolean {
-  if (tag === machineId) return true;
-  const name = machineName?.trim();
-  return !!name && name !== UNNAMED_MACHINE && tag === name;
+  return mbtMachineTagSelects(tag, machineId, machineName !== undefined, machineName ?? "");
 }
 
 /**
@@ -64,6 +72,7 @@ export function hasRetiredAgentLaunchMention(body: string): boolean {
   });
   return filterOperationalMentions(body, mentions).length > 0;
 }
+
 /** Where one condition sits in the body, so a reader can highlight the author's own text. */
 export interface AutoLaunchCondition {
   field: AutoLaunchField;
@@ -81,10 +90,12 @@ export interface AutoLaunchMention {
   error?: string;
 }
 
-const QUOTE_CONDITION = new RegExp(`[${CONDITION_DELIMITER_SOURCE}]`, "u");
-
-function formatConditionValue(value: string): string {
-  return QUOTE_CONDITION.test(value) ? `"${value.replaceAll('"', '""')}"` : value;
+function encodeStringRecord(tags: AutoLaunchTags): string {
+  const clean: Record<string, string> = {};
+  for (const [key, val] of Object.entries(tags)) {
+    if (val !== undefined) clean[key] = shieldLoneSurrogatesInString(val).text;
+  }
+  return JSON.stringify(clean);
 }
 
 /**
@@ -96,18 +107,9 @@ function formatConditionValue(value: string): string {
  * backslash escapes — so one convention covers both.
  */
 export function formatAutoLaunchMention(tags: AutoLaunchTags, directHarness = false): string {
+  if (tags.parameters) launchHarnessParameters(tags);
   const harness = directHarness && tags.harness ? agentPresetForLauncher(tags.harness)?.id : undefined;
-  return AUTO_LAUNCH_FIELDS.reduce((text, key) => {
-    if (key === "harness" && harness) return text;
-    if (key === "parameters" && tags.parameters) {
-      return Object.entries(launchHarnessParameters(tags)).reduce((result, [id, value]) =>
-        `${result} param.${id}:${formatConditionValue(value)}`, text);
-    }
-    const value = key === "machine" && tags.machine !== undefined
-      ? machineLaunchTagValue(tags.machine) : tags[key];
-    return value === undefined ? text
-      : `${text} ${key}:${formatConditionValue(value)}`;
-  }, harness ? `@${harness}` : "@auto");
+  return unshieldLoneSurrogatesInValue(formatAutoLaunchMentionJson(encodeStringRecord(tags), harness ?? ""));
 }
 
 /**
@@ -116,54 +118,18 @@ export function formatAutoLaunchMention(tags: AutoLaunchTags, directHarness = fa
  * instead of `@auto <field>:<value>`.
  */
 export function formatHandoffMention(sourceAddress: string, tags: AutoLaunchTags, conditionFirst = false): string {
-  const source = sourceAddress.trim().replace(/^[@＠]/u, "");
-  const successor = formatAutoLaunchMention(tags, true);
-  const target = conditionFirst && !tags.harness && successor.startsWith("@auto ")
-    ? `@${successor.slice("@auto ".length)}`
-    : successor;
-  return `@${source}:handoff:${target}`;
-}
-
-function conditionValue(source: string): string {
-  if (source.startsWith('"')) {
-    return source.slice(1, -1).replaceAll('""', '"').replaceAll('\\"', '"');
-  }
-  if (source.startsWith("'")) {
-    return source.slice(1, -1).replaceAll("\\'", "'");
-  }
-  return source;
-}
-
-/** Cross-field rules stay here so both the current and the legacy grammar fail closed alike. */
-function validateTags(tags: AutoLaunchTags): void {
-  for (const [key, value] of Object.entries(tags) as [AutoLaunchField, string][]) {
-    if (!value.trim() || value.length > (key === "pwd" || key === "repo" || key === "parameters" || key === "goal" ? 4000 : 160) ||
-        hasControlCharacter(value)) throw new Error("Invalid launch parameter value.");
-  }
   if (tags.parameters) launchHarnessParameters(tags);
-  if (tags.repo && tags.pwd) throw new Error("Choose either a repository or a directory.");
-  if (tags.repo) {
-    const repo = repoSummonReference(tags.repo);
-    if (!repo || repo !== tags.repo) throw new Error("Use a canonical repository reference without credentials.");
-  }
-  if (tags.pwd && !isAbsoluteLocalPath(tags.pwd)) throw new Error("Choose a registered absolute directory.");
-  if (tags.machine && MACHINE_UUID.test(tags.machine)) {
-    tags.machine = `machine:${tags.machine.toLowerCase()}`;
-  }
-  if (tags.harness) {
-    const preset = agentPresetForLauncher(tags.harness);
-    if (!preset) throw new Error("Unknown harness.");
-    tags.harness = preset.id;
-  }
-  if (tags.launch && tags.launch !== "force") throw new Error("Launch must be force.");
-  if (tags.reuse && tags.reuse !== "idle" && tags.reuse !== "any") {
-    throw new Error("Reuse must be idle or any.");
-  }
+  const harness = tags.harness ? agentPresetForLauncher(tags.harness)?.id : undefined;
+  return unshieldLoneSurrogatesInValue(
+    formatHandoffMentionJson(
+      shieldLoneSurrogatesInString(sourceAddress).text,
+      encodeStringRecord(tags),
+      harness ?? "",
+      Boolean(tags.harness),
+      conditionFirst,
+    ),
+  );
 }
-
-const PREVIEW_LAUNCH_FIELDS: ReadonlySet<string> = new Set([
-  "repo", "pwd", "machine", "model", "effort", "harness", "parameters", "goal", "reuse",
-]);
 
 /** Validate untrusted JSON launch tags using the same rules as message mentions. */
 export function parseAutoLaunchTags(value: unknown): AutoLaunchTags {
@@ -171,44 +137,11 @@ export function parseAutoLaunchTags(value: unknown): AutoLaunchTags {
   if (!value || typeof value !== "object" || Array.isArray(value)) {
     throw new Error("Launch tags must be an object.");
   }
-  const tags: AutoLaunchTags = {};
-  for (const [key, raw] of Object.entries(value as Record<string, unknown>)) {
-    if (raw === undefined) continue;
-    if (!PREVIEW_LAUNCH_FIELDS.has(key) || typeof raw !== "string") {
-      throw new Error("Invalid launch parameter value.");
-    }
-    tags[key as AutoLaunchField] = raw;
-  }
-  validateTags(tags);
-  return tags;
-}
-
-const BROKEN_CONDITION = new RegExp(`^${CONDITION_BREAK}+(?:${CONDITION_FIELDS}|param\\.[^\\s:]*):`, "u");
-const RETIRED_MODE = new RegExp(`^${CONDITION_BREAK}+(?:mode|oneshot):`, "u");
-
-function assignConditionField(
-  rawKey: string,
-  rawValue: string,
-  start: number,
-  end: number,
-  valueStart: number,
-  tags: AutoLaunchTags,
-  conditions: AutoLaunchCondition[],
-): string | undefined {
-  const parameter = rawKey.startsWith("param.") ? rawKey.slice(6) : rawKey === "fast" ? "fast" : undefined;
-  const field = parameter ? "parameters" : rawKey as AutoLaunchField;
-  let selectedParameters: Record<string, string>;
-  try { selectedParameters = tags.parameters ? launchHarnessParameters(tags) : {}; }
-  catch { return "Invalid harness parameters."; }
-  if (parameter && !isHarnessParameterId(parameter)) return "Invalid harness parameter.";
-  if (parameter ? Object.hasOwn(selectedParameters, parameter) : Object.hasOwn(tags, field)) {
-    return "Each launch parameter can appear only once.";
-  }
-  const decoded = conditionValue(rawValue);
-  if (parameter) tags.parameters = JSON.stringify({ ...selectedParameters, [parameter]: decoded });
-  else tags[field] = decoded;
-  conditions.push({ field, start, end, valueStart });
-  return undefined;
+  const rawHarness = (value as Record<string, unknown>).harness;
+  const preset = typeof rawHarness === "string" && rawHarness ? agentPresetForLauncher(rawHarness) : undefined;
+  const result = parseAutoLaunchTagsJson(encodeMbtSentinelJson(value), preset !== undefined, preset?.id ?? "");
+  if (!result.ok) throw new Error(result.error);
+  return unshieldLoneSurrogatesInValue(JSON.parse(result.normalizedJson) as AutoLaunchTags);
 }
 
 /**
@@ -223,44 +156,63 @@ export function parseLaunchConditions(
   from: number,
   mentionStart?: number,
 ): Omit<AutoLaunchMention, "start" | "text"> {
-  const tags: AutoLaunchTags = {};
+  let tagsJson = "{}";
   const conditions: AutoLaunchCondition[] = [];
   let end = from;
   for (const { key, rawValue, start, itemEnd } of launchConditionWords(body, from, mentionStart)) {
-    const err = assignConditionField(
-      key,
-      rawValue,
-      start,
-      itemEnd,
-      start + key.length + 1,
-      tags,
-      conditions,
+    const assigned = assignConditionFieldJson(
+      shieldLoneSurrogatesInString(key).text,
+      shieldLoneSurrogatesInString(rawValue).text,
+      tagsJson,
     );
-    if (err) return { end, tags, conditions, error: err };
+    if (!assigned.ok) {
+      return {
+        end,
+        tags: unshieldLoneSurrogatesInValue(JSON.parse(tagsJson) as AutoLaunchTags),
+        conditions,
+        error: assigned.error,
+      };
+    }
+    tagsJson = assigned.tagsJson;
+    conditions.push({
+      field: assigned.field as AutoLaunchField,
+      start,
+      end: itemEnd,
+      valueStart: start + key.length + 1,
+    });
     end = itemEnd;
   }
-  if (BROKEN_CONDITION.test(body.slice(end))) {
-    return { end, tags, conditions, error: "Invalid launch parameter value." };
+  const trailingError = checkTrailingConditionError(body.slice(end));
+  if (trailingError !== undefined) {
+    return {
+      end,
+      tags: unshieldLoneSurrogatesInValue(JSON.parse(tagsJson) as AutoLaunchTags),
+      conditions,
+      error: trailingError,
+    };
   }
-  if (RETIRED_MODE.test(body.slice(end))) {
-    return { end, tags, conditions, error: "This lifecycle option was removed. A launched Agent stays available for follow-up messages." };
+  const parsedTags = unshieldLoneSurrogatesInValue(JSON.parse(tagsJson) as AutoLaunchTags);
+  const preset = parsedTags.harness ? agentPresetForLauncher(parsedTags.harness) : undefined;
+  const validated = validateAutoLaunchTagsJson(tagsJson, preset !== undefined, preset?.id ?? "");
+  if (!validated.ok) {
+    return { end, tags: parsedTags, conditions, error: validated.error };
   }
-  try { validateTags(tags); }
-  catch (failure) { return { end, tags, conditions, error: (failure as Error).message }; }
-  return { end, tags, conditions };
+  return {
+    end,
+    tags: unshieldLoneSurrogatesInValue(JSON.parse(validated.normalizedJson) as AutoLaunchTags),
+    conditions,
+  };
 }
-
-const CONDITION_SUMMON_TEXT = new RegExp(`^[@＠](?:${CONDITION_FIELDS}):`, "u");
 
 /** Whether a summon's text starts with a condition rather than an address. */
 export function isConditionSummonText(text: string): boolean {
-  return CONDITION_SUMMON_TEXT.test(text);
+  return mbtIsConditionSummonText(text);
 }
 
 /** Whether a summon lets Jev choose the harness: `@auto …`, `@auto? …` or `@machine:…`. */
 export function isAutoLaunchSummonText(text: string): boolean {
-  const autoMatch = /^[@＠]auto\??/iu.exec(text);
-  if (autoMatch && isMentionCloseBoundary(text, autoMatch[0].length)) return true;
+  const prefixLen = autoLaunchSummonPrefixLen(text);
+  if (prefixLen > 0 && isMentionCloseBoundary(text, prefixLen)) return true;
   return isConditionSummonText(text);
 }
 
