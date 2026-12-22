@@ -389,6 +389,8 @@ export type ChannelNavItemProps = {
   readCountsBaselineReady?: boolean;
   hasUnreadMention?: boolean;
   isPinnedRoot: boolean;
+  /** Monotonic token set briefly when the reader just pinned this row, to drive its pin-in animation. */
+  justPinnedSeq?: number;
   /** True on the last pinned row in unified desktop when unpinned Flows follow it. */
   pinnedSectionEnd?: boolean;
   /* The row passes its own Channel, so one stable handler serves every row. */
