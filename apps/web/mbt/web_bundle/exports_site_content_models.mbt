@@ -8,3 +8,5 @@ pub fn site_content_models__adjacent_platforms_json() -> String { @site_content_
 pub fn site_content_models__alternatives_copy_zh_json() -> String { @site_content_models.sc_alternatives_copy_zh_json() }
 #export_name("scAlternativesCopyZhTwJson")
 pub fn site_content_models__alternatives_copy_zh_tw_json() -> String { @site_content_models.sc_alternatives_copy_zh_tw_json() }
+#export_name("scAlternativesCopyJaJson")
+pub fn site_content_models__alternatives_copy_ja_json() -> String { @site_content_models.sc_alternatives_copy_ja_json() }
