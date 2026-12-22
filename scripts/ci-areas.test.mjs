@@ -76,6 +76,8 @@ test("shared database and protocol source, manifests, and tests run every depend
   for (const file of [
     "packages/core-mbt/mbt/attention.mbt",
     "packages/core-mbt/generated/core.js",
+    "scripts/verify-moonbit.mjs",
+    "scripts/moonbit-build-lib.mjs",
     "packages\\protocol\\src\\index.ts",
     "packages/protocol/package.json",
     "packages/protocol/test/agent-mention.test.mjs",

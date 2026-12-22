@@ -7,6 +7,19 @@
  * only, so operating the platform does not require a content-read authority.
  */
 
+import {
+  adminAuditLimit as mbtAdminAuditLimit,
+  adminHandleBackfillLimit as mbtAdminHandleBackfillLimit,
+  adminOverviewActivityDays as mbtAdminOverviewActivityDays,
+  adminOverviewRowLimit as mbtAdminOverviewRowLimit,
+  adminOverviewUserLimit as mbtAdminOverviewUserLimit,
+  adminUserDeleteHubRoute as mbtAdminUserDeleteHubRoute,
+  adminUserDeleteWebRoute as mbtAdminUserDeleteWebRoute,
+  adminUserDeletionHubRoute as mbtAdminUserDeletionHubRoute,
+  adminUserDeletionWebRoute as mbtAdminUserDeletionWebRoute,
+  adminUserDetailHubRoute as mbtAdminUserDetailHubRoute,
+  adminUserDetailWebRoute as mbtAdminUserDetailWebRoute,
+} from "#mbt/runtime_contracts";
 import type { AccountDeletionState } from "./account-deletion.js";
 
 /**
@@ -34,14 +47,12 @@ export const ADMIN_OVERVIEW_WEB_ROUTE = "/api/xmatrix/admin/overview";
  */
 export const ADMIN_HUMAN_HANDLE_BACKFILL_HUB_ROUTE = "/api/admin/human-handle-backfill";
 
-/** Accounts minted per call. Bounded so one request cannot outrun its budget. */
-export const ADMIN_HANDLE_BACKFILL_DEFAULT_LIMIT = 100;
+/** Accounts minted per call. Bounded so one request cannot outrun its budget. @testonly */
 export const ADMIN_HANDLE_BACKFILL_MAX_LIMIT = 500;
 
 export function adminHandleBackfillLimit(raw: unknown): number {
   const value = Number(raw);
-  if (!Number.isFinite(value) || value < 1) return ADMIN_HANDLE_BACKFILL_DEFAULT_LIMIT;
-  return Math.min(Math.floor(value), ADMIN_HANDLE_BACKFILL_MAX_LIMIT);
+  return mbtAdminHandleBackfillLimit(Number.isFinite(value), Number.isFinite(value) ? value : 0);
 }
 
 export interface AdminPlatformTotals {
@@ -170,50 +181,43 @@ export interface AdminPlatformOverview {
   };
 }
 
-/** Maximum Space rows the Hub will return. */
+/**
+ * Maximum Space rows the Hub will return.
+ * @testonly
+ */
 export const ADMIN_OVERVIEW_MAX_ROWS = 200;
 
 /** Complete user inventory bound. A proven overflow fails instead of truncating silently. */
 export const ADMIN_OVERVIEW_MAX_USER_ROWS = 10_000;
 
-/** Default rows returned when the caller does not ask for a specific limit. */
-export const ADMIN_OVERVIEW_DEFAULT_ROWS = 50;
-
 /** Maximum days of daily activity the Hub will aggregate in one read. */
 export const ADMIN_OVERVIEW_MAX_ACTIVITY_DAYS = 365;
 
+/** @testonly */
 export const ADMIN_OVERVIEW_DEFAULT_ACTIVITY_DAYS = 14;
 
-export function adminOverviewRowLimit(value: unknown): number {
-  return boundedAdminNumber(value, ADMIN_OVERVIEW_DEFAULT_ROWS, 1, ADMIN_OVERVIEW_MAX_ROWS);
-}
-
-export function adminOverviewUserLimit(value: unknown): number {
-  return boundedAdminNumber(
-    value,
-    ADMIN_OVERVIEW_DEFAULT_ROWS,
-    1,
-    ADMIN_OVERVIEW_MAX_USER_ROWS,
-  );
-}
-
-export function adminOverviewActivityDays(value: unknown): number {
-  return boundedAdminNumber(
-    value,
-    ADMIN_OVERVIEW_DEFAULT_ACTIVITY_DAYS,
-    1,
-    ADMIN_OVERVIEW_MAX_ACTIVITY_DAYS,
-  );
-}
-
-function boundedAdminNumber(value: unknown, fallback: number, min: number, max: number): number {
+function parseAdminNumericArg(value: unknown): [boolean, number] {
   const parsed = typeof value === "number"
     ? value
     : typeof value === "string" && value.trim()
       ? Number(value)
       : Number.NaN;
-  if (!Number.isFinite(parsed)) return fallback;
-  return Math.min(max, Math.max(min, Math.floor(parsed)));
+  return Number.isFinite(parsed) ? [true, parsed] : [false, 0];
+}
+
+export function adminOverviewRowLimit(value: unknown): number {
+  const [finite, parsed] = parseAdminNumericArg(value);
+  return mbtAdminOverviewRowLimit(finite, parsed);
+}
+
+export function adminOverviewUserLimit(value: unknown): number {
+  const [finite, parsed] = parseAdminNumericArg(value);
+  return mbtAdminOverviewUserLimit(finite, parsed);
+}
+
+export function adminOverviewActivityDays(value: unknown): number {
+  const [finite, parsed] = parseAdminNumericArg(value);
+  return mbtAdminOverviewActivityDays(finite, parsed);
 }
 
 /**
@@ -223,32 +227,31 @@ function boundedAdminNumber(value: unknown, fallback: number, min: number, max: 
  * addresses and user agents, and Machine host names never appear here.
  */
 export const ADMIN_USER_DETAIL_HUB_ROUTE = "/api/admin/users/:userId";
-export const ADMIN_USER_DETAIL_WEB_ROUTE = "/api/xmatrix/admin/users";
 export const ADMIN_USER_DELETION_HUB_ROUTE = "/api/admin/users/:userId/deletion";
 export const ADMIN_USER_DELETE_HUB_ROUTE = "/api/admin/users/:userId/delete";
 
 export function adminUserDetailHubRoute(userId: string): string {
-  return ADMIN_USER_DETAIL_HUB_ROUTE.replace(":userId", encodeURIComponent(userId));
+  return mbtAdminUserDetailHubRoute(userId);
 }
 
 export function adminUserDetailWebRoute(userId: string): string {
-  return `${ADMIN_USER_DETAIL_WEB_ROUTE}/${encodeURIComponent(userId)}`;
+  return mbtAdminUserDetailWebRoute(userId);
 }
 
 export function adminUserDeletionHubRoute(userId: string): string {
-  return ADMIN_USER_DELETION_HUB_ROUTE.replace(":userId", encodeURIComponent(userId));
+  return mbtAdminUserDeletionHubRoute(userId);
 }
 
 export function adminUserDeletionWebRoute(userId: string): string {
-  return `${ADMIN_USER_DETAIL_WEB_ROUTE}/${encodeURIComponent(userId)}/deletion`;
+  return mbtAdminUserDeletionWebRoute(userId);
 }
 
 export function adminUserDeleteHubRoute(userId: string): string {
-  return ADMIN_USER_DELETE_HUB_ROUTE.replace(":userId", encodeURIComponent(userId));
+  return mbtAdminUserDeleteHubRoute(userId);
 }
 
 export function adminUserDeleteWebRoute(userId: string): string {
-  return `${ADMIN_USER_DETAIL_WEB_ROUTE}/${encodeURIComponent(userId)}/delete`;
+  return mbtAdminUserDeleteWebRoute(userId);
 }
 
 export type AdminUserDeletionBlockerKind =
@@ -435,5 +438,6 @@ export interface AdminAuditEvent {
 }
 
 export function adminAuditLimit(value: unknown): number {
-  return boundedAdminNumber(value, 100, 1, ADMIN_AUDIT_MAX_ROWS);
+  const [finite, parsed] = parseAdminNumericArg(value);
+  return mbtAdminAuditLimit(finite, parsed);
 }

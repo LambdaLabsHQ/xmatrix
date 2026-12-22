@@ -1,19 +1,34 @@
 /**
  * Pure presence / trace-matching helpers (no workspace UI view module imports).
  */
+import {
+  wspAgentInstanceDisplayStatus,
+  wspAgentInstancePresenceLabel,
+  wspIsAgentTraceEvent,
+  wspIsOlderThan,
+  wspPartitionChannelEventIndicesJson,
+  wspPresenceDisplayStatus,
+  wspPresenceStatusLabel,
+  wspSortWorkEventIndices,
+} from "#mbt/voice_workspace_models";
 import { agentTraceExactInstanceIds, agentTraceInstanceIds } from "@/components/dashboard/agent-trace-target";
 import { traceEventChannelInstanceId } from "@/components/dashboard/agent-trace-replica";
 import type { AgentTraceTarget } from "./workspace-shell-message-model";
-import { channelPresenceInstances, channelPresenceMember, isChannelResidentInstance, isLiveAgentStatus, type ChannelSnapshot, type LiveChannel } from "@xmatrix/protocol";
+import {
+  channelPresenceInstances,
+  channelPresenceMember,
+  isChannelResidentInstance,
+  isLiveAgentStatus,
+  type ChannelHumanMemberPresence,
+  type ChannelMemberPresence,
+  type ChannelSnapshot,
+  type LiveChannel,
+  type ObservabilityEvent,
+  type SerializedAgent,
+  type SerializedAgentInstance,
+} from "@xmatrix/protocol";
 import { formatRelativeAge } from "./time-display";
 import { sameValue } from "../../lib/same-value";
-import type {
-  ChannelMemberPresence,
-  ChannelHumanMemberPresence,
-  ObservabilityEvent,
-  SerializedAgent,
-  SerializedAgentInstance,
-} from "@xmatrix/protocol";
 
 export type PresentedChannelMemberPresence = ChannelMemberPresence |
   (Omit<ChannelHumanMemberPresence, "status"> & { status?: undefined });
@@ -32,22 +47,11 @@ export function isChannelResidentPresence(instance: Pick<SerializedAgentInstance
 }
 
 export function isOlderThan(timestamp: string | undefined, maxAgeMs: number): boolean {
-  const time = Date.parse(timestamp || "");
-  if (!Number.isFinite(time)) return false;
-  return Date.now() - time > maxAgeMs;
+  return wspIsOlderThan(Date.parse(timestamp || ""), Date.now(), maxAgeMs);
 }
 
 export function relativeTime(value: string): string {
   return formatRelativeAge(value) ?? value;
-}
-
-/** Display status of an Instance whose own socket is open but whose machine is not. */
-export const MACHINE_OFFLINE_DISPLAY_STATUS = "machine offline";
-
-export function isMachineOfflineInstance(
-  instance: { status?: string; offlineReason?: string } | undefined,
-): boolean {
-  return instance?.status === "offline" && instance.offlineReason === "machine_offline";
 }
 
 type DisplayPresence = { status?: string; rest?: string; activity?: string; offlineReason?: string };
@@ -55,23 +59,16 @@ type DisplayPresence = { status?: string; rest?: string; activity?: string; offl
 /** A socket can still be offline during a launch. Use the Hub's lifecycle
  * state for display only, never to decide whether a message can be sent. */
 export function presenceDisplayStatus(presence: DisplayPresence): string {
-  if (isMachineOfflineInstance(presence)) return MACHINE_OFFLINE_DISPLAY_STATUS;
-  if (presence.status === "offline" && presence.rest) return presence.rest;
-  return presence.status || "offline";
+  return wspPresenceDisplayStatus(presence.status ?? "", presence.rest ?? "", presence.offlineReason ?? "");
 }
 
 export function presenceStatusLabel(presence: DisplayPresence): string {
-  const status = presenceDisplayStatus(presence);
-  // The previous Run's last activity cannot describe this start or failure.
-  if (status === MACHINE_OFFLINE_DISPLAY_STATUS) return "Machine offline";
-  if (status === "waking") return "Starting";
-  if (status === "wake_failed") return "Wake failed";
-  if (status === "sleeping") return "Sleeping";
-  if (status === "interrupted") return "Interrupted";
-  if (presence.activity) return presence.activity;
-  if (status === "busy") return "Busy";
-  if (status === "waiting") return "Waiting";
-  return status;
+  return wspPresenceStatusLabel(
+    presence.status ?? "",
+    presence.rest ?? "",
+    presence.activity ?? "",
+    presence.offlineReason ?? "",
+  );
 }
 
 export function agentInstancePresenceLabel(
@@ -79,14 +76,19 @@ export function agentInstancePresenceLabel(
   usageLimit?: { severity: "limit" | "warning"; title: string },
 ): string {
   // The status column is one word wide; the full sentence is its hover title.
-  if (usageLimit?.severity === "limit") return "Limit";
-  return presenceStatusLabel(presence);
+  return wspAgentInstancePresenceLabel(
+    presence.status ?? "",
+    presence.rest ?? "",
+    presence.activity ?? "",
+    presence.offlineReason ?? "",
+    usageLimit?.severity ?? "",
+  );
 }
 
 export function memberPresence(
   channel: ChannelSnapshot,
   member: string,
-  agentsById?: Map<string, SerializedAgent>
+  agentsById?: Map<string, SerializedAgent>,
 ): PresentedChannelMemberPresence {
   const presence = channelPresenceMember(channel, member);
   if (presence) return presence;
@@ -105,31 +107,41 @@ export function memberPresence(
     };
   }
   return (member.startsWith("user:")
-      ? { kind: "user" as const, status: "offline" as const }
-      : { kind: "agent" as const });
+    ? { kind: "user" as const, status: "offline" as const }
+    : { kind: "agent" as const });
 }
 
 export function channelMembersByPresence(channel: LiveChannel): string[] {
-  return [...(channel.presence?.humans.keys() ?? []),
-    ...channelPresenceInstances(channel.presence).map(instance => instance.id)];
+  return [
+    ...(channel.presence?.humans.keys() ?? []),
+    ...channelPresenceInstances(channel.presence).map((instance) => instance.id),
+  ];
 }
 
 export function isAgentTraceEvent(
   event: ObservabilityEvent,
   target: AgentTraceTarget,
-  options: { ignoreInstanceScope?: boolean } = {}
+  options: { ignoreInstanceScope?: boolean } = {},
 ): boolean {
-  if (target.channelId && event.channelId && event.channelId !== target.channelId) return false;
-  if (target.instanceScoped && !options.ignoreInstanceScope) {
-    if (!target.instanceIds || target.instanceIds.length === 0) return false;
-    const instanceId = traceEventChannelInstanceId(event);
-    if (!instanceId || !target.instanceIds.includes(instanceId)) return false;
-    if (agentTraceExactInstanceIds(target).includes(instanceId)) return true;
-  }
-  const targetName = target.name.trim().toLowerCase();
-  if (target.id && (event.agentId === target.id || event.targetAgentId === target.id)) return true;
-  if (event.agentName?.trim().toLowerCase() === targetName) return true;
-  return false;
+  const instanceScoped = Boolean(target.instanceScoped);
+  const ignoreScope = Boolean(options.ignoreInstanceScope);
+  const instanceIds = instanceScoped && !ignoreScope ? (target.instanceIds ?? []) : [];
+  const exactIds = instanceScoped && !ignoreScope ? agentTraceExactInstanceIds(target) : [];
+  const eventInstanceId = instanceScoped && !ignoreScope ? (traceEventChannelInstanceId(event) ?? "") : "";
+  return wspIsAgentTraceEvent(
+    event.channelId ?? "",
+    eventInstanceId,
+    event.agentId ?? "",
+    event.targetAgentId ?? "",
+    event.agentName ?? "",
+    target.channelId ?? "",
+    instanceScoped,
+    instanceIds,
+    exactIds,
+    target.id ?? "",
+    target.name,
+    ignoreScope,
+  );
 }
 
 export function isLlmTraceEvent(event: ObservabilityEvent): boolean {
@@ -139,11 +151,9 @@ export function isLlmTraceEvent(event: ObservabilityEvent): boolean {
 export function isAgentLlmTraceEvent(
   event: ObservabilityEvent,
   target: AgentTraceTarget,
-  options: { ignoreInstanceScope?: boolean } = {}
+  options: { ignoreInstanceScope?: boolean } = {},
 ): boolean {
-  if (event.metadata?.eventType !== "llm_trace") return false;
-  if (!isAgentTraceEvent(event, target, options)) return false;
-  return isLlmTraceEvent(event);
+  return isLlmTraceEvent(event) && isAgentTraceEvent(event, target, options);
 }
 
 export function isAgentSpawnEvent(event: ObservabilityEvent, target: AgentTraceTarget): boolean {
@@ -156,18 +166,15 @@ const sortedWorkEventsCache = new WeakMap<readonly ObservabilityEvent[], readonl
 function sortedWorkEventsOf(events: readonly ObservabilityEvent[]): readonly ObservabilityEvent[] {
   const cached = sortedWorkEventsCache.get(events);
   if (cached) return cached;
-  const work: Array<{ event: ObservabilityEvent; ts: number }> = [];
-  for (const event of events) {
-    if (
+  const isWorkFlags = events.map(
+    (event) =>
       event.metadata?.eventType === "llm_trace"
       || event.type === "agent_spawn_started"
-      || event.type === "agent_spawn_finished"
-    ) {
-      work.push({ event, ts: Date.parse(event.timestamp) || 0 });
-    }
-  }
-  work.sort((left, right) => right.ts - left.ts);
-  const sorted = work.map((entry) => entry.event);
+      || event.type === "agent_spawn_finished",
+  );
+  const timestamps = events.map((event) => Date.parse(event.timestamp) || 0);
+  const indices = wspSortWorkEventIndices(isWorkFlags, timestamps);
+  const sorted = indices.map((idx) => events[idx]!);
   sortedWorkEventsCache.set(events, sorted);
   return sorted;
 }
@@ -175,7 +182,7 @@ function sortedWorkEventsOf(events: readonly ObservabilityEvent[]): readonly Obs
 export function latestAgentWorkEvent(
   events: readonly ObservabilityEvent[],
   target: AgentTraceTarget,
-  channelId?: string
+  channelId?: string,
 ): ObservabilityEvent | undefined {
   const candidates = sortedWorkEventsOf(events);
   for (const event of candidates) {
@@ -187,13 +194,7 @@ export function latestAgentWorkEvent(
   return undefined;
 }
 
-export function isTraceDeltaPhase(phase: string): boolean {
-  return phase === "assistant_delta" || phase === "output_delta";
-}
-
-export function agentTraceEventPhase(
-  event: ObservabilityEvent | undefined
-): string {
+export function agentTraceEventPhase(event: ObservabilityEvent | undefined): string {
   const payload = event?.metadata?.payload;
   if (!payload || typeof payload !== "object") return "";
   const phase = (payload as Record<string, unknown>).phase;
@@ -217,30 +218,42 @@ export function agentInstanceDisplayStatus({
   name: string;
   activity?: string;
 }): string {
-  // A resting or unreachable Instance has no live trace to read.
-  if (instance?.status === "offline") return presenceDisplayStatus(instance);
-  // Work in hand that its runtime says waits on something outside the model
-  // (docs/design/agent-status.md). Only the runtime knows; a trace never says.
-  if (instance && isLiveAgentStatus(instance.status) && instance.runtimeState?.waiting) return "waiting";
-  if (instance && isLiveAgentStatus(instance.status) && instance.runtimeState?.issue?.kind === "retrying") return "waiting";
-  if (instance?.status === "busy" || fallbackStatus === "busy") return "busy";
-  if (!instance || !agentId) return fallbackStatus || instance?.status || "offline";
-
-  const target: AgentTraceTarget = {
-    id: agentId,
-    instanceId: instance.id,
-    instanceIds: agentTraceInstanceIds(instance),
-    exactInstanceIds: [instance.id],
-    instanceScoped: true,
-    connectedAt: instance.connectedAt,
-    name,
-    status: instance.status,
-    activity: activity || presenceStatusLabel(instance),
-  };
-  const latestEvent = latestAgentWorkEvent(events, target, channelId);
-  const phase = agentTraceEventPhase(latestEvent);
-  if (phase === "turn_started" || isTraceDeltaPhase(phase)) return "busy";
-  return instance.status || fallbackStatus || "offline";
+  const isLive = instance ? isLiveAgentStatus(instance.status) : false;
+  const needsTrace = Boolean(
+    instance
+    && agentId
+    && instance.status !== "offline"
+    && !(isLive && (instance.runtimeState?.waiting || instance.runtimeState?.issue?.kind === "retrying"))
+    && instance.status !== "busy"
+    && fallbackStatus !== "busy",
+  );
+  let latestPhase = "";
+  if (needsTrace && instance) {
+    const target: AgentTraceTarget = {
+      id: agentId,
+      instanceId: instance.id,
+      instanceIds: agentTraceInstanceIds(instance),
+      exactInstanceIds: [instance.id],
+      instanceScoped: true,
+      connectedAt: instance.connectedAt,
+      name,
+      status: instance.status,
+      activity: activity || presenceStatusLabel(instance),
+    };
+    latestPhase = agentTraceEventPhase(latestAgentWorkEvent(events, target, channelId));
+  }
+  return wspAgentInstanceDisplayStatus(
+    instance !== undefined,
+    instance?.status ?? "",
+    instance?.rest ?? "",
+    instance?.offlineReason ?? "",
+    isLive,
+    Boolean(instance?.runtimeState?.waiting),
+    instance?.runtimeState?.issue?.kind === "retrying",
+    fallbackStatus ?? "",
+    Boolean(agentId),
+    latestPhase,
+  );
 }
 
 /**
@@ -255,21 +268,15 @@ export function channelEventViews(
   channelIds: readonly string[],
   previous: ReadonlyMap<string, readonly ObservabilityEvent[]>,
 ): Map<string, readonly ObservabilityEvent[]> {
-  const wanted = new Set(channelIds);
-  const own = new Map<string, ObservabilityEvent[]>();
-  const unscoped: ObservabilityEvent[] = [];
-  for (const event of events) {
-    if (!event.channelId) unscoped.push(event);
-    else if (wanted.has(event.channelId)) {
-      const list = own.get(event.channelId);
-      if (list) list.push(event);
-      else own.set(event.channelId, [event]);
-    }
-  }
+  const partitioned = JSON.parse(
+    wspPartitionChannelEventIndicesJson(
+      events.map((e) => e.channelId ?? ""),
+      channelIds,
+    ),
+  ) as Record<string, number[]>;
   const views = new Map<string, readonly ObservabilityEvent[]>();
-  for (const channelId of wanted) {
-    const ownEvents = own.get(channelId);
-    const view = ownEvents ? (unscoped.length ? ownEvents.concat(unscoped) : ownEvents) : unscoped;
+  for (const [channelId, indices] of Object.entries(partitioned)) {
+    const view = indices.map((idx) => events[idx]!);
     const before = previous.get(channelId);
     views.set(channelId, before && sameValue(before, view) ? before : view);
   }

@@ -1,3 +1,4 @@
+import { machineDaemonContractConstants } from "#mbt/runtime_contracts";
 import type {
   MachineHandoffContext, MachineHandoffContextRequest, MachineHandoffPackageOffer,
 } from "../handoff-export.js";
@@ -156,7 +157,9 @@ export type MachineWorktreeDisposition = "retain" | "abandon";
  * round trip. Never persisted in PostgreSQL; omitted on refusal so the daemon
  * falls back to the HTTP preflight and receives the exact error.
  */
-export const MACHINE_SPAWN_INLINE_AUTH_CAPABILITY = "machine_spawn_inline_auth_v1";
+const MACHINE_DAEMON_CONTRACTS = machineDaemonContractConstants();
+
+export const MACHINE_SPAWN_INLINE_AUTH_CAPABILITY = MACHINE_DAEMON_CONTRACTS.spawn_inline_auth_capability;
 
 /**
  * Daemon capability: alongside `inlineAdmission`, Hub may attach a bounded
@@ -164,7 +167,7 @@ export const MACHINE_SPAWN_INLINE_AUTH_CAPABILITY = "machine_spawn_inline_auth_v
  * non-resume `machine_spawn_agent` push frames so the wrapper skips its cold
  * HTTP launch-context round trip.
  */
-export const MACHINE_SPAWN_INLINE_LAUNCH_CONTEXT_CAPABILITY = "machine_spawn_inline_launch_context_v1";
+export const MACHINE_SPAWN_INLINE_LAUNCH_CONTEXT_CAPABILITY = MACHINE_DAEMON_CONTRACTS.spawn_inline_launch_context_capability;
 
 export interface MachineDaemonInlineSpawnAdmission {
   leaseUntil: string;
@@ -593,10 +596,10 @@ export interface MachineDaemonWorktreeActionCommand {
 }
 
 /** The capability a daemon advertises when it puts a Run to sleep on the Hub's word. */
-export const MACHINE_SLEEP_CAPABILITY = "machine_sleep_agent_v1";
+export const MACHINE_SLEEP_CAPABILITY = MACHINE_DAEMON_CONTRACTS.sleep_capability;
 
 /** The capability a daemon advertises when it updates itself on a CLI release notice. */
-export const MACHINE_CLI_RELEASE_CAPABILITY = "machine_cli_release_v1";
+export const MACHINE_CLI_RELEASE_CAPABILITY = MACHINE_DAEMON_CONTRACTS.cli_release_capability;
 
 /** The CLI release channels: a stable `X.Y.Z` follows `stable`, a beta `X.Y.Z-beta.N` follows `dev`. */
 export type CliReleaseChannel = "stable" | "dev";
@@ -619,7 +622,7 @@ export interface MachineDaemonCliReleaseNotice {
  * Hub's `machine_cli_update_check` and reports what that check is doing
  * (`MachineRunSnapshot.cliUpdate`).
  */
-export const MACHINE_CLI_UPDATE_CHECK_CAPABILITY = "machine_cli_update_check_v1";
+export const MACHINE_CLI_UPDATE_CHECK_CAPABILITY = MACHINE_DAEMON_CONTRACTS.cli_update_check_capability;
 
 /**
  * A person is looking at this daemon's version and it may be behind: check the
@@ -668,7 +671,7 @@ export interface MachineCliUpdateCheckResponse {
 }
 
 /** A request within this long of the last one joins it instead of asking the daemon again. */
-export const MACHINE_CLI_UPDATE_CHECK_COALESCE_MS = 60_000;
+export const MACHINE_CLI_UPDATE_CHECK_COALESCE_MS = MACHINE_DAEMON_CONTRACTS.cli_update_check_coalesce_ms;
 
 /**
  * The Hub decided a resting Run has been idle long enough to sleep

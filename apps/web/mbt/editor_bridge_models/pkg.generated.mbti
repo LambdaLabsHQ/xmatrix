@@ -1,0 +1,649 @@
+// Generated using `moon info`, DON'T EDIT IT
+package "xmatrix/web_mbt/editor_bridge_models"
+
+// Values
+pub fn compute_whole_doc_diff_bounds(String, String) -> WholeDocDiffBounds
+
+pub fn doc_compute_cursor_doc_coords(Double, Double, Double, Double, Bool, Double, Double, Double, Double, Double, Double) -> CursorMeasureResult
+
+pub fn doc_has_remote_awareness_change(FixedArray[Int32], FixedArray[Int32], FixedArray[Int32], Int32) -> Bool
+
+pub fn doc_is_live_cursor_activity(String, Bool) -> Bool
+
+pub fn doc_normalize_task_preview(String) -> String
+
+pub fn doc_plan_bullet_list_update(Bool, Bool, Bool, Bool, Bool, Bool, Bool, String, String, Bool) -> BulletListUpdatePlan
+
+pub fn doc_plan_cursor_glide_prune(FixedArray[Int32], FixedArray[Int32], FixedArray[Int32], FixedArray[Int32], Int32) -> FixedArray[Int32]
+
+pub fn doc_plan_delete_adjacent_inline_atom(Bool, Bool, Bool, Bool, Bool, Int32, Int32, Bool) -> DeleteInlineAtomPlan
+
+pub fn doc_plan_local_cursor_publish_schedule(Bool, Int32, Int32, Bool) -> CursorPublishSchedulePlan
+
+pub fn doc_plan_paste_link(String, Bool, Bool) -> PasteLinkPlan
+
+pub fn doc_plan_remote_change_deco(Int32, Int32, String, Bool, Int32, Bool, Bool, Int32, Bool, Int32, Int32, Bool, Int32, Int32, Bool, Int32) -> RemoteChangeDecoPlan
+
+pub fn doc_plan_remote_change_expiry(FixedArray[Int32], Int32) -> RemoteChangeExpiryPlan
+
+pub fn doc_plan_set_block_kind(String, String) -> SetBlockKindPlan
+
+pub fn doc_plan_set_link(String, Bool) -> SetLinkPlan
+
+pub fn doc_plan_shared_yjs_cursor_apply(Bool, Bool, Bool) -> String
+
+pub fn doc_plan_shared_yjs_cursor_deco(Bool, Bool, String, Bool, String, Int32, Bool, Int32, Bool, Int32, Int32) -> SharedYjsCursorDecoPlan
+
+pub fn doc_plan_task_shortcut(Bool, Bool, String, Int32) -> TaskShortcutPlan
+
+pub fn doc_resolve_block_kind(Bool, Bool, Bool, Bool, String, Int32) -> String
+
+pub fn doc_resolve_task_preview_text(Bool, Int32, FixedArray[Int32], FixedArray[String]) -> String
+
+pub fn map_caret_across_whole_doc_diff(String, String, Int32) -> Int32
+
+pub fn map_span_across_whole_doc_diff(String, String, Int32, Int32, String) -> MappedSpanResult
+
+pub fn match_bounded_dictation_replacement_start(String, Int32, Int32, Int32, String, String) -> BoundedDictationMatch
+
+pub fn normalize_dom_spaces(String) -> String
+
+pub fn session_build_attachment_place_map(FixedArray[String], FixedArray[Int32], FixedArray[String], FixedArray[String]) -> AttachmentPlaceMapResult
+
+pub fn session_can_auto_commit_precheck(Bool, Bool, Bool, Bool, Bool, Bool, Int32, Bool, Bool, Bool) -> Bool
+
+pub fn session_can_flush_unmount_snapshot(String, String, Int32, Bool) -> Bool
+
+pub fn session_can_resume_confirmation(Bool, Bool, Bool, Bool, Bool, Bool, Bool, Bool, Bool, Bool, Bool) -> Bool
+
+pub fn session_combine_staged_append(String, String, String) -> String
+
+pub fn session_is_positive_decimal_ref(String) -> Bool
+
+pub fn session_plan_auto_commit_trigger_check(String, Bool, Bool) -> AutoCommitTriggerCheck
+
+pub fn session_plan_blur_commit(Bool, Bool, Bool, Bool, Bool, Bool, Int32, Bool, Bool, Bool, Bool) -> BlurCommitPlan
+
+pub fn session_plan_commit_failure(String, Bool, Bool, Bool, Bool) -> CommitFailurePlan
+
+pub fn session_plan_commit_precheck(Bool, Int32, Bool, Bool, String, Bool, Bool) -> CommitPrecheckPlan
+
+pub fn session_plan_commit_receipt(String, Bool, Bool, String, String, String, Bool, Bool, String, Bool) -> CommitReceiptPlan
+
+pub fn session_plan_commit_transport_route(Bool, Bool, String, Bool, Bool, Bool, Bool, Bool, Bool, Bool, Bool, Bool, Bool) -> CommitTransportRoutePlan
+
+pub fn session_plan_confirmed_draft_report(Bool, Bool, String, Bool, Bool, Bool, Bool, String, String) -> ConfirmedDraftReportPlan
+
+pub fn session_plan_defer_commit_ime(String, Bool, Bool) -> DeferCommitImePlan
+
+pub fn session_plan_early_input_insert(Bool, Int32, Int32, Int32, Int32, Int32, Int32, Bool) -> EarlyInputInsertPlan
+
+pub fn session_plan_emit_draft_throttle(Bool, Bool, Bool, Bool, Int32, Int32, Int32, Bool) -> EmitDraftThrottlePlan
+
+pub fn session_plan_escape_editing(Bool, Bool, String, String, Bool) -> String
+
+pub fn session_plan_staged_append_after_ime(String, Bool, String, String) -> StagedAppendImePlan
+
+pub fn session_plan_unmount_dirty(Bool, String, String, Bool, Bool, Int32, Bool, Int32, Int32, Int32, Int32, Int32, Int32, Bool, Bool, Bool, Bool, Bool, String, Bool, Bool) -> UnmountDirtyPlan
+
+pub fn session_plan_unmount_teardown(Bool, Bool, Int32, Bool, Bool, Bool, Bool, Bool, Bool, Bool, Bool, Bool, Bool, Bool, Bool) -> UnmountTeardownPlan
+
+pub fn session_should_record_command_landing(Bool, Bool, Bool, Bool, String) -> Bool
+
+pub fn tail_compute_max_sequence(FixedArray[Int32]) -> Int32
+
+pub fn tail_filter_new_peer_outgoing_indices(FixedArray[String], FixedArray[String], String, FixedArray[String], FixedArray[String]) -> FixedArray[Int32]
+
+pub fn tail_has_page_bundle_refs(Bool, Int32, Int32) -> Bool
+
+pub fn tail_plan_candidate_admission_action(String, Bool, Bool) -> String
+
+pub fn tail_plan_catalog_sync_action(Int32, Bool, Bool, Int32, Int32) -> String
+
+pub fn tail_plan_commit_hydrated_guard(Bool, Bool, String, String, Bool, Bool, Int32, Int32, Bool, Int32, Int32) -> CommitHydratedGuardPlan
+
+pub fn tail_plan_evict_cached_channel(String, String, FixedArray[String], FixedArray[String]) -> EvictCachedChannelPlan
+
+pub fn tail_plan_outgoing_upsert_merge(FixedArray[String], FixedArray[String], FixedArray[String], FixedArray[Bool], String, String, String) -> OutgoingUpsertMergePlan
+
+pub fn tail_plan_post_hydration_ui(Bool, String, String, Bool, Int32) -> PostHydrationUiPlan
+
+pub fn tail_plan_pre_auth_reset(Bool, String, String, String) -> PreAuthResetPlan
+
+pub fn tail_plan_render1_boot(Bool, Bool, String, String, String, String, String, Bool) -> Render1BootPlan
+
+pub fn tail_plan_stale_stamp_invalidations(FixedArray[String], FixedArray[Int32], FixedArray[Bool], FixedArray[Bool], FixedArray[Int32]) -> FixedArray[String]
+
+pub fn tail_plan_sync_startup_boot(Bool, Bool, String, String, String, FixedArray[String], String) -> SyncStartupBootPlan
+
+pub fn tail_select_snapshot_preload_indices(FixedArray[String], FixedArray[Double], FixedArray[Bool], String, Int32) -> FixedArray[Int32]
+
+pub fn tail_should_apply_peer_snapshot_messages(Bool, Int32, Bool, Int32, Int32) -> Bool
+
+pub fn tcb_clamp_pinned_completion_range(Int32, Int32, Int32) -> PinnedCompletionClamp
+
+pub fn tcb_has_line_break(String) -> Bool
+
+pub fn tcb_matches_native_deletion_text(String, String, Int32) -> Bool
+
+pub fn tcb_plan_before_input_envelope(String, Bool, Bool, String, String, String, String) -> BeforeInputEnvelopePlan
+
+pub fn tcb_plan_before_input_guard(String, String, Bool) -> BeforeInputGuardPlan
+
+pub fn tcb_plan_ime_insert_effect(Bool, Int32, Int32, Bool, Int32, Int32, Int32, Int32, Int32, Int32) -> ImeInsertEffectPlan
+
+pub fn tcb_plan_ime_state_transition(Int32, String, String, Int32, String, Int32, Bool, Int32, Int32) -> ImeTransitionPlan
+
+pub fn tcb_plan_input_settled_confirm(Bool, Bool, Bool, Bool, String, String, String) -> Bool
+
+pub fn tcb_plan_keydown_envelope(Bool, Bool, String, Bool, String) -> KeyDownEnvelopePlan
+
+pub fn tcb_plan_live_anchor_rebase_precheck(Bool, Bool, Int32, Int32, Int32, Int32, String, String, String, String, Int32, Int32) -> LiveAnchorRebasePrecheck
+
+pub fn tcb_plan_native_commit_timer(String, Bool, Bool, Int32, Int32) -> Bool
+
+pub fn tcb_plan_non_insert_dictation_span(String, Bool, String, String, String, Int32, Int32, Bool, Int32, Int32) -> DictationUpdatePlan
+
+pub fn tcb_plan_pending_input_identity(String, Int32, Int32, Bool, Int32, Bool, Bool, Int32) -> PendingInputIdentityPlan
+
+pub fn tcb_plan_text_input_ack(Bool, Bool, String, String, String) -> Bool
+
+pub fn tcb_plan_token_pin_apply(Bool, Int32, Int32, Int32, String, Bool, Bool, String, Int32, Int32, String, Int32, Bool, Bool, Int32, Bool, Int32, Bool, Int32, String) -> TokenPinApplyResult
+
+pub fn tcb_plan_trusted_event_guard(String, Bool, String, Bool, Bool) -> TrustedEventGuardPlan
+
+pub fn tcb_plan_verify_dom_batch(String, String, Bool, Bool, Bool, Bool, String, Int32, Int32, String) -> VerifyDomBatchPlan
+
+pub fn tcb_resolve_live_anchor_rebase(String, Bool, Int32, Int32, String, String, Int32) -> LiveAnchorRebaseResult
+
+pub fn tcb_should_tag_composition_identity(Bool, String, Bool, Bool) -> Bool
+
+pub fn tcb_verify_insert_text_guard(String, String, String, Int32, Int32, Int32, Int32, Int32, Bool, Bool, Bool, Bool, Int32, Int32) -> InsertTextTamperPlan
+
+pub fn view_build_invocation_scope_key(Bool, Int32, Int32, Int32, Int32, Int32, Int32, Int32, Int32, Bool, Bool) -> String
+
+pub fn view_can_mount_crdt_frame_zero(Bool, Bool, Int32, Int32, Int32, Bool, Bool) -> Bool
+
+pub fn view_default_upload_name(String, String) -> String
+
+pub fn view_plan_anchored_caret_scroll(Double, Double, Double) -> AnchoredCaretScrollPlan
+
+pub fn view_plan_backspace_guard(String, Bool, Int32, Int32) -> Bool
+
+pub fn view_plan_click_link(Bool, Bool, Bool, Bool, Int32, Bool, String) -> ClickLinkActionPlan
+
+pub fn view_plan_crdt_closed_action(Bool, Bool) -> String
+
+pub fn view_plan_crdt_committed_event(Bool, Bool, String, String, Bool, String, String, Bool, Bool, Int32, Int32) -> CrdtCommittedEventPlan
+
+pub fn view_plan_crdt_error_event(Bool, String, String, Bool, Bool) -> CrdtErrorEventPlan
+
+pub fn view_plan_crdt_external_sync_event(Bool, Bool, Bool, String, String, Bool) -> CrdtExternalSyncPlan
+
+pub fn view_plan_crdt_fallback_event(Bool, String, Bool, Bool, String, Bool) -> CrdtFallbackEventPlan
+
+pub fn view_plan_crdt_flush_confirmed(String, String, Bool, Bool) -> CrdtFlushConfirmedPlan
+
+pub fn view_plan_crdt_schedule_guard(Int32, Int32, String, String, Bool, Bool, Bool, Int32) -> CrdtScheduleGuardPlan
+
+pub fn view_plan_crdt_user_display_name(String, String) -> String
+
+pub fn view_plan_detach_crdt_idle(Bool, Bool, Bool, Bool, Bool, Bool, Bool, Bool, Bool, Bool, Bool, Bool, Bool) -> DetachCrdtPlan
+
+pub fn view_plan_dispatch_doc_change(Bool, Bool, Bool, Bool, Bool, Bool, Bool, Bool, Bool, Bool, Bool, Bool, Bool, Bool, Bool) -> DispatchDocChangePlan
+
+pub fn view_plan_dispatch_selection(Bool, Bool, Bool, Bool, Bool, Bool) -> DispatchSelectionPlan
+
+pub fn view_plan_escape_key(Bool, Bool, Bool, Bool, Bool, String, Bool, Bool, Bool) -> EscapeKeyPlan
+
+pub fn view_plan_initial_draft_emit(Bool, Bool, Bool, String, Bool, String) -> Bool
+
+pub fn view_plan_inline_attachment_sync(FixedArray[String], FixedArray[Bool], FixedArray[String], FixedArray[String], FixedArray[String]) -> InlineAttachmentSyncPlan
+
+pub fn view_plan_key_down(Bool, String, Bool, Bool, Bool, Bool, Bool, Bool) -> ViewKeyDownPlan
+
+pub fn view_plan_land_command_on_enter(Int32, Bool, Bool, Bool, String, String, String, Bool, Bool) -> LandCommandEnterPlan
+
+pub fn view_plan_mention_menu_route(Bool, Bool, Bool, Bool, Bool, Bool, Bool) -> String
+
+pub fn view_plan_mount_focus(Bool, String, Bool, Bool, Bool, Bool) -> MountFocusPlan
+
+pub fn view_plan_upload_complete(Bool, Bool, Bool, Bool, String, Bool, String, String) -> UploadCompletePlan
+
+pub fn view_plan_vertical_nav_index(Int32, Int32, Bool) -> Int32
+
+pub fn view_should_paste_transfer_files(FixedArray[String], FixedArray[String], String) -> Bool
+
+// Errors
+
+// Types and methods
+pub(all) struct AnchoredCaretScrollPlan {
+  should_scroll : Bool
+  next_scroll_top : Double
+}
+
+pub(all) struct AttachmentPlaceMapResult {
+  total_count : Int32
+  ids : FixedArray[String]
+  places : FixedArray[Int32]
+}
+
+pub(all) struct AutoCommitTriggerCheck {
+  needs_at_check : Bool
+  tail : String
+  at_index : Int32
+  has_ws_after_at : Bool
+}
+
+pub(all) struct BeforeInputEnvelopePlan {
+  tamper_detected : Bool
+  action : String
+  ime_kind : String
+  history_direction : String
+  confirm_uncertain_first : Bool
+  capture_insert : Bool
+}
+
+pub(all) struct BeforeInputGuardPlan {
+  keep_dictation_span : Bool
+  from_keydown : Bool
+}
+
+pub(all) struct BlurCommitPlan {
+  action : String
+  detach_after_blur : Bool
+}
+
+pub(all) struct BoundedDictationMatch {
+  matched : Bool
+  replace_start : Int32
+}
+
+pub(all) struct BulletListUpdatePlan {
+  accept : Bool
+  migrate_fold_key : Bool
+}
+
+pub(all) struct ClickLinkActionPlan {
+  action : String
+}
+
+pub(all) struct CommitFailurePlan {
+  clear_committed_once : Bool
+  mark_opening_retry : Bool
+  failure_action : String
+}
+
+pub(all) struct CommitHydratedGuardPlan {
+  can_commit : Bool
+  should_hydrate_bundle : Bool
+  catalog_revision : Int32
+  catalog_head_seq : Int32
+}
+
+pub(all) struct CommitPrecheckPlan {
+  allowed : Bool
+  close_after : Bool
+  settle_persistent_after : Bool
+}
+
+pub(all) struct CommitReceiptPlan {
+  is_opening_replay : Bool
+  has_committed_id : Bool
+  committed_id : String
+  queued_close_clean : Bool
+  has_block_id : Bool
+}
+
+pub(all) struct CommitTransportRoutePlan {
+  route : String
+  first_append : Bool
+  append_through_document : Bool
+  document_write : Bool
+  should_queue_pending_confirm : Bool
+}
+
+pub(all) struct ConfirmedDraftReportPlan {
+  should_emit : Bool
+  body : String
+}
+
+pub(all) struct CrdtCommittedEventPlan {
+  is_stale_notice : Bool
+  land_new_baseline : Bool
+  mark_post_commit_sync : Bool
+  should_schedule_attach : Bool
+}
+
+pub(all) struct CrdtErrorEventPlan {
+  ignore : Bool
+  set_fallback : Bool
+  schedule_auto_commit : Bool
+  set_retryable_error : Bool
+}
+
+pub(all) struct CrdtExternalSyncPlan {
+  land_current_as_baseline : Bool
+  mark_post_commit_sync : Bool
+  should_schedule_attach : Bool
+}
+
+pub(all) struct CrdtFallbackEventPlan {
+  recreate_base_state : Bool
+  schedule_auto_commit : Bool
+  evict_and_destroy : Bool
+  retry_ensure_session : Bool
+}
+
+pub(all) struct CrdtFlushConfirmedPlan {
+  matches_inline : Bool
+  land_in_flight : Bool
+  schedule_auto_commit : Bool
+}
+
+pub(all) struct CrdtScheduleGuardPlan {
+  is_lagging_version : Bool
+  is_fresh_tail : Bool
+}
+
+pub(all) struct CursorMeasureResult {
+  valid : Bool
+  doc_x : Double
+  doc_y : Double
+}
+
+pub(all) struct CursorPublishSchedulePlan {
+  action : String
+  delay_ms : Int32
+}
+
+pub(all) struct DeferCommitImePlan {
+  should_defer : Bool
+  next_close_after : Bool
+}
+
+pub(all) struct DeleteInlineAtomPlan {
+  should_delete : Bool
+  from : Int32
+  to : Int32
+}
+
+pub(all) struct DetachCrdtPlan {
+  should_detach : Bool
+  pool_action : String
+  drain_flush : Bool
+}
+
+pub(all) struct DictationUpdatePlan {
+  has_span : Bool
+  start : Int32
+  end : Int32
+  text : String
+}
+
+pub(all) struct DispatchDocChangePlan {
+  route : String
+  land_remote_baseline : Bool
+  notify_user_engaged : Bool
+  should_schedule_crdt_attach : Bool
+  record_history : Bool
+  update_picks_and_draft : Bool
+  emit_after_local : Bool
+  commit_task_toggle_pause : Bool
+}
+
+pub(all) struct DispatchSelectionPlan {
+  update_mention : Bool
+  emit_draft : Bool
+}
+
+pub(all) struct EarlyInputInsertPlan {
+  insert_pos : Int32
+  next_early_count : Int32
+  selection_mode : String
+  selection_pos : Int32
+}
+
+pub(all) struct EmitDraftThrottlePlan {
+  action : String
+  delay_ms : Int32
+}
+
+pub(all) struct EscapeKeyPlan {
+  action : String
+}
+
+pub(all) struct EvictCachedChannelPlan {
+  valid : Bool
+  found_in_cache : Bool
+  resolved_space_id : String
+}
+
+pub(all) struct ImeInsertEffectPlan {
+  skip_duplicate : Bool
+  tx_token : Int32
+  next_dom_tx_token : Int32
+  replace_from : Int32
+  replace_to : Int32
+}
+
+pub(all) struct ImeTransitionPlan {
+  next_update_seq : Int32
+  has_session_tx_token : Bool
+  session_tx_token : Int32
+  next_dom_tx_token : Int32
+}
+
+pub(all) struct InlineAttachmentSyncPlan {
+  removed_ids : FixedArray[String]
+  restored_ids : FixedArray[String]
+  changed : Bool
+}
+
+pub(all) struct InsertTextTamperPlan {
+  tampered : Bool
+  expected : String
+  safe_from : Int32
+  safe_to : Int32
+  has_dictation_update : Bool
+  dictation_start : Int32
+  dictation_end : Int32
+  dictation_text : String
+}
+
+pub(all) struct KeyDownEnvelopePlan {
+  clear_envelope : Bool
+  emit_focus_leave : Bool
+  confirm_uncertain : Bool
+}
+
+pub(all) struct LandCommandEnterPlan {
+  should_commit : Bool
+  sends_message : Bool
+}
+
+pub(all) struct LiveAnchorRebasePrecheck {
+  anchor_intact : Bool
+  text_unchanged : Bool
+  mapped_from : Int32
+  mapped_to : Int32
+}
+
+pub(all) struct LiveAnchorRebaseResult {
+  from : Int32
+  to : Int32
+  collapsed : Bool
+}
+
+pub(all) struct MappedSpanResult {
+  valid : Bool
+  start : Int32
+  end : Int32
+}
+
+pub(all) struct MountFocusPlan {
+  should_set_editor_view : Bool
+  should_auto_focus : Bool
+}
+
+pub(all) struct OutgoingUpsertMergePlan {
+  mode : String
+  replace_index : Int32
+  merged_status : String
+  has_merged_error : Bool
+  merged_error : String
+  keep_existing_attachments : Bool
+}
+
+pub(all) struct PasteLinkPlan {
+  should_link : Bool
+  trimmed_url : String
+}
+
+pub(all) struct PendingInputIdentityPlan {
+  kind : String
+  session_id : Int32
+  update_seq : Int32
+  has_tx_token : Bool
+  tx_token : Int32
+}
+
+pub(all) struct PinnedCompletionClamp {
+  safe_from : Int32
+  safe_to : Int32
+  has_slice : Bool
+}
+
+pub(all) struct PostHydrationUiPlan {
+  clear_loading : Bool
+  bump_tick : Bool
+}
+
+pub(all) struct PreAuthResetPlan {
+  clear_store_before_close : Bool
+  close_page_store : Bool
+  clear_cached_catalog : Bool
+}
+
+pub(all) struct RemoteChangeDecoPlan {
+  kind : String
+  from : Int32
+  to : Int32
+  client_id : Int32
+  style : String
+  is_agent : Bool
+}
+
+pub(all) struct RemoteChangeExpiryPlan {
+  keep_indices : FixedArray[Int32]
+  has_next_expiry : Bool
+  next_expiry_delay_ms : Int32
+}
+
+pub(all) struct Render1BootPlan {
+  should_check : Bool
+  boot_target_id : String
+  boot_key : String
+}
+
+pub(all) struct SetBlockKindPlan {
+  action : String
+  heading_level : Int32
+  list_is_ordered : Bool
+}
+
+pub(all) struct SetLinkPlan {
+  action : String
+  trimmed_href : String
+}
+
+pub(all) struct SharedYjsCursorDecoPlan {
+  valid : Bool
+  needs_user_patch : Bool
+  color : String
+  name : String
+  head : Int32
+  has_selection : Bool
+  sel_from : Int32
+  sel_to : Int32
+}
+
+pub(all) struct StagedAppendImePlan {
+  should_consume : Bool
+  combined : String
+}
+
+pub(all) struct SyncStartupBootPlan {
+  should_run : Bool
+  boot_target_id : String
+}
+
+pub(all) struct TaskShortcutPlan {
+  matched : Bool
+  checked : Bool
+}
+
+pub(all) struct TokenPinApplyResult {
+  active : Bool
+  id : Int32
+  from : Int32
+  to : Int32
+  expected_trigger_text : String
+  item_deleted : Bool
+  first_item_matches : Bool
+  next_seq : Int32
+}
+
+pub(all) struct TrustedEventGuardPlan {
+  action : String
+  clear_dictation : Bool
+  should_open_pending : Bool
+  from_keydown : Bool
+  is_composing : Bool
+}
+
+pub(all) struct UnmountDirtyPlan {
+  untouched_clean : Bool
+  active_ime_composing : Bool
+  should_flush_dom_observer : Bool
+  is_bound_or_edit : Bool
+  cleared_body : Bool
+  clears_caption : Bool
+  has_empty_delete_on_unmount : Bool
+  has_dirty_on_unmount : Bool
+}
+
+pub(all) struct UnmountTeardownPlan {
+  defer_view_destroy : Bool
+  stop_dom_observer : Bool
+  crdt_action : String
+  drain_flush : Bool
+}
+
+pub(all) struct UploadCompletePlan {
+  reuse_preview_url : Bool
+  should_remove_inline : Bool
+  revoke_uploaded_blob : Bool
+  fallback_alt : String
+}
+
+pub(all) struct VerifyDomBatchPlan {
+  outcome : String
+  expected_text : String
+}
+
+pub(all) struct ViewKeyDownPlan {
+  is_plain_enter : Bool
+  can_settle_ime_shortcut : Bool
+}
+
+pub(all) struct WholeDocDiffBounds {
+  lcp : Int32
+  lcs : Int32
+  prev_change_end : Int32
+  delta : Int32
+}
+
+// Type aliases
+
+// Traits

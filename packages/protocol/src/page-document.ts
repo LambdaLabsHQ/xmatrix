@@ -1,3 +1,25 @@
+import {
+  canSerializeTopLevelBlocksIndependently as mbtCanSerializeTopLevelBlocksIndependently,
+  computePageSourceTextSpans,
+  pageDocBlockAtIndex,
+  pageDocBlockKey,
+  pageDocBuildWordHunkChangesJson,
+  pageDocDropAllUnprotectedEscapes,
+  pageDocDropPlainEscapes,
+  pageDocIsMarkupEscapeAt,
+  pageDocIsOffsetProtected,
+  pageDocLineRunsFlat,
+  pageDocMergeWordHunksFlat,
+  pageDocOriginalOffsets,
+  pageDocPreprocessUnescapeLines,
+  pageDocProtectedInlineSpansFlat,
+  pageDocRemovedTextFromTokens,
+  pageDocRunAllowsLocal,
+  pageDocSpanStarts,
+  pageDocTrimCommonStringSpan,
+  planPageDocHunksFlat,
+  planPreserveLiveEmptyParagraphs,
+} from "#mbt/page_presence_contracts";
 import { trimAsciiSpacesEnd, trimTrailingNewlines } from "@xmatrix/core-mbt";
 import { gfmToMarkdown } from "mdast-util-gfm";
 import { toMarkdown } from "mdast-util-to-markdown";
@@ -139,14 +161,11 @@ function cellDom(node: DocNode): Record<string, string> {
 /** The parser consumes LF. Map its boundaries back to the original UTF-16 input. */
 function originalOffsets(markdown: string) {
   if (!markdown.includes("\r\n")) return (offset: number) => offset;
-  const offsets = new Int32Array(markdown.length + 1);
-  let next = 0;
-  for (let i = 0; i <= markdown.length; i++) {
-    offsets[next++] = i;
-    if (markdown[i] === "\r" && markdown[i + 1] === "\n") i++;
-  }
+  const offsets = pageDocOriginalOffsets(markdown);
   return (offset: number) => offsets[offset] ?? -1;
 }
+
+const SOURCE_CHAR_REF_RE = /&(?:#(?:[xX][0-9a-fA-F]{1,6}|\d{1,7})|[a-zA-Z0-9]{1,31});/gu;
 
 /**
  * Each inline position owns a half-open span in the original Markdown.
@@ -157,44 +176,28 @@ function originalOffsets(markdown: string) {
 export function markdownToPageDocSources(markdown: string) {
   const original = originalOffsets(markdown);
   const spans: number[] = [];
-  const reference = /&(?:#(?:[xX][0-9a-fA-F]{1,6}|\d{1,7})|[a-zA-Z0-9]{1,31});/y;
   const json = markdownToPageJson(markdown, {
     onSourceAtom(node) {
       const from = node.position?.start?.offset ?? 0;
       spans.push(from, node.position?.end?.offset ?? from);
     },
     onSourceText(source, node, text, fenced) {
-      let at = node.position?.start?.offset ?? 0;
-      const end = node.position?.end?.offset ?? at;
-      if (fenced && /^ {0,3}(?:`{3,}|~{3,})/u.test(source.slice(at, end))) at = source.indexOf("\n", at) + 1 || end;
-      if (node.type === "inlineCode") {
-        while (at < end && source[at] === "`") at++;
-        // CommonMark strips one padding space on both sides of nonblank code.
-        const last = source.slice(at, end).replace(/`+$/u, "");
-        if (last.length === text.length + 2 && /^[ \n]/u.test(last) && /[ \n]$/u.test(last)) at++;
-      }
-      for (let i = 0; i < text.length; i++) {
-        if (node.type === "text" && source[at] === "&") {
-          reference.lastIndex = at;
-          const raw = reference.exec(source)?.[0];
-          if (raw && at + raw.length <= end) {
-            const decoded = decodeString(raw);
-            if (decoded !== raw && text.startsWith(decoded, i)) {
-              for (let unit = 0; unit < decoded.length; unit++) spans.push(at, at + raw.length);
-              i += decoded.length - 1;
-              at += raw.length;
-              continue;
-            }
+      const start = node.position?.start?.offset ?? 0;
+      const end = node.position?.end?.offset ?? start;
+      let refMapJson = "{}";
+      if (node.type === "text") {
+        const slice = source.slice(start, end);
+        if (slice.includes("&")) {
+          const refMap: Record<string, string> = {};
+          for (const m of slice.matchAll(SOURCE_CHAR_REF_RE)) {
+            const raw = m[0]!;
+            if (!(raw in refMap)) refMap[raw] = decodeString(raw);
           }
-        }
-        // Mark delimiters, escapes and continuation prefixes have no glyph.
-        while (at < end && source[at] !== text[i]) at++;
-        if (at === end) spans.push(-1, -1);
-        else {
-          spans.push(at, at + 1);
-          at++;
+          refMapJson = JSON.stringify(refMap);
         }
       }
+      const computed = computePageSourceTextSpans(source, node.type, start, end, text, fenced, refMapJson);
+      for (let i = 0; i < computed.length; i += 1) spans.push(computed[i]!);
     },
   });
   const doc = pageSchema.nodeFromJSON(json);
@@ -225,9 +228,7 @@ function isEmptyParagraphNode(node: DocNode): boolean {
 /**
  * Markdown cannot represent empty paragraphs (`<p></p>`), so projecting edited
  * Markdown back into a live ProseMirror/Yjs document strips blank lines a human
- * opened with Enter while waiting to type or dictate. Preserves:
- * 1. trailing empty paragraphs whenever both `before` and `target` have non-empty content;
- * 2. leading/interior empty paragraphs sitting inside unchanged prefix/suffix block runs.
+ * opened with Enter while waiting to type or dictate.
  */
 export function preserveLiveEmptyParagraphs(before: DocNode, target: DocNode): DocNode {
   let beforeHasContent = false;
@@ -247,72 +248,29 @@ export function preserveLiveEmptyParagraphs(before: DocNode, target: DocNode): D
   }
   if (!targetHasContent) return target;
 
-  let bEnd = before.childCount;
-  while (bEnd > 0 && isEmptyParagraphNode(before.child(bEnd - 1))) bEnd -= 1;
-  const trailingEmpty = before.childCount - bEnd;
-
-  let tEnd = target.childCount;
-  while (tEnd > 0 && isEmptyParagraphNode(target.child(tEnd - 1))) tEnd -= 1;
-  const targetTrailingEmpty = target.childCount - tEnd;
-
-  const leading: DocNode[] = [];
-  let bStart = 0;
-  let tStart = 0;
-  while (bStart < bEnd && tStart < tEnd) {
-    const bNode = before.child(bStart);
-    if (isEmptyParagraphNode(bNode)) {
-      if (isEmptyParagraphNode(target.child(tStart))) tStart += 1;
-      leading.push(bNode);
-      bStart += 1;
-      continue;
-    }
-    if (bNode.eq(target.child(tStart))) {
-      leading.push(target.child(tStart));
-      bStart += 1;
-      tStart += 1;
-    } else {
-      break;
-    }
+  const beforeEmpty: boolean[] = [];
+  const beforeKeys: string[] = [];
+  for (let i = 0; i < before.childCount; i += 1) {
+    const child = before.child(i);
+    const empty = isEmptyParagraphNode(child);
+    beforeEmpty.push(empty);
+    beforeKeys.push(empty ? "" : docBlockKey(child));
   }
-  while (bStart < bEnd && isEmptyParagraphNode(before.child(bStart))) {
-    if (tStart < tEnd && isEmptyParagraphNode(target.child(tStart))) tStart += 1;
-    leading.push(before.child(bStart));
-    bStart += 1;
+  const targetEmpty: boolean[] = [];
+  const targetKeys: string[] = [];
+  for (let i = 0; i < target.childCount; i += 1) {
+    const child = target.child(i);
+    const empty = isEmptyParagraphNode(child);
+    targetEmpty.push(empty);
+    targetKeys.push(empty ? "" : docBlockKey(child));
   }
-
-  const trailingRev: DocNode[] = [];
-  while (bEnd > bStart && tEnd > tStart) {
-    const bNode = before.child(bEnd - 1);
-    if (isEmptyParagraphNode(bNode)) {
-      if (isEmptyParagraphNode(target.child(tEnd - 1))) tEnd -= 1;
-      trailingRev.push(bNode);
-      bEnd -= 1;
-      continue;
-    }
-    if (bNode.eq(target.child(tEnd - 1))) {
-      trailingRev.push(target.child(tEnd - 1));
-      bEnd -= 1;
-      tEnd -= 1;
-    } else {
-      break;
-    }
-  }
-  while (bEnd > bStart && isEmptyParagraphNode(before.child(bEnd - 1))) {
-    if (tEnd > tStart && isEmptyParagraphNode(target.child(tEnd - 1))) tEnd -= 1;
-    trailingRev.push(before.child(bEnd - 1));
-    bEnd -= 1;
-  }
-
-  const children: DocNode[] = [...leading];
-  for (let i = tStart; i < tEnd; i += 1) {
-    children.push(target.child(i));
-  }
-  for (let i = trailingRev.length - 1; i >= 0; i -= 1) {
-    children.push(trailingRev[i]!);
-  }
-  const finalTrailingEmpty = Math.max(trailingEmpty, targetTrailingEmpty);
-  for (let i = 0; i < finalTrailingEmpty; i += 1) {
-    children.push(pageSchema.nodes.paragraph!.create());
+  const plan = planPreserveLiveEmptyParagraphs(beforeEmpty, targetEmpty, beforeKeys, targetKeys);
+  const children: DocNode[] = [];
+  for (let i = 0; i < plan.length; i += 1) {
+    const op = plan[i]!;
+    if (op >= 0) children.push(target.child(op));
+    else if (op === -1_000_000_000) children.push(pageSchema.nodes.paragraph!.create());
+    else children.push(before.child(-op - 1));
   }
   const result = pageSchema.topNodeType.create(target.attrs, Fragment.fromArray(children));
   return result.eq(target) ? target : result;
@@ -459,26 +417,17 @@ function mdBlock(node: DocNode): MdNode | null {
   }
 }
 
-const FENCE_LINE = /^\s*(`{3,}|~{3,})/u;
-const MATH_FENCE_LINE = /^\s*\$\$\s*$/u;
-const SINGLE_LINE_MATH_BLOCK = /^\s*\$\$[^$][\s\S]*\$\$\s*$/u;
-const TABLE_DELIMITER = /^(\s*(?:>\s*)*)\|((?:\s*:?-+:?\s*\|)+)\s*$/u;
+interface LineRun { start: number; end: number; doc?: DocNode; local?: boolean; spans?: number[] }
 
-/**
- * The serializer escapes every character that could ever be markup. Agents
- * and people read this markdown, so an escape stays only on lines where
- * dropping it would change the document, and delimiter rows read `---`.
- *
- * An escape of a character that cannot start markup is dropped without a
- * parse, except inside inline code, where the backslash is text. What remains
- * of a line is tried once inside its own block. A tight list is a single run,
- * so the block is one item rather than the whole page. A run that holds a
- * fence or a link definition, or a line whose block marker would change, is
- * still judged against the whole run. Only a line whose escapes disagree is
- * taken one character at a time. The joined lines are checked once against
- * the document already in hand. A mismatch checks each remaining line against
- * that same document.
- */
+function lineRuns(lines: string[]): LineRun[] {
+  const flat = pageDocLineRunsFlat(lines);
+  const runs: LineRun[] = [];
+  for (let i = 0; i + 1 < flat.length; i += 2) {
+    runs.push({ start: flat[i]!, end: flat[i + 1]! });
+  }
+  return runs;
+}
+
 function tidy(markdown: string, doc: DocNode): string {
   const lines = markdown.split("\n");
   const runs = lineRuns(lines);
@@ -489,213 +438,24 @@ function tidy(markdown: string, doc: DocNode): string {
   return unescape(whole, lineRuns(whole), doc).lines.join("\n");
 }
 
-interface LineRun { start: number; end: number; doc?: DocNode; local?: boolean; spans?: Uint32Array }
-
-/**
- * An escaped character that can begin markdown markup. A backslash stays,
- * including inside a Windows path. Parentheses, periods and the other
- * punctuation below are text wherever they stand, so their escape is dropped
- * without parsing the line.
- */
-const MARKUP_ESCAPE = /\\[*_<>`#[\]|\\$-]/u;
-const PLAIN_ESCAPED = new Set("!\"%&'()+,./:;=?@^_{}~".split(""));
-
-/** Runs of lines between blank lines outside code/math fences; a fence stays in one run. */
-function lineRuns(lines: string[]): LineRun[] {
-  const runs: LineRun[] = [];
-  let fence: string | null = null;
-  let inMathFence = false;
-  let start = 0;
-  for (let index = 0; index <= lines.length; index++) {
-    const line = lines[index];
-    const marker = line === undefined || inMathFence ? undefined : FENCE_LINE.exec(line)?.[1];
-    if (marker) {
-      if (fence === null) fence = marker[0]!;
-      else if (marker[0] === fence) fence = null;
-    } else if (fence === null && line !== undefined && MATH_FENCE_LINE.test(line)) {
-      inMathFence = !inMathFence;
-    }
-    if (line === undefined || (fence === null && !inMathFence && !line.trim())) {
-      if (index > start) runs.push({ start, end: index });
-      start = index + 1;
-    }
-  }
-  return runs;
-}
-
-/**
- * Returns `[start, end)` ranges of inline code spans and inline math spans on
- * `line` whose internal backslashes are literal content rather than Markdown escapes.
- */
-function protectedInlineSpans(line: string): Array<[number, number]> {
-  const spans: Array<[number, number]> = [];
-  let at = 0;
-  while (at < line.length) {
-    if (line[at] === "\\") {
-      at += 2;
-      continue;
-    }
-    if (line[at] === "`") {
-      let endTicks = at;
-      while (endTicks < line.length && line[endTicks] === "`") endTicks += 1;
-      const ticks = line.slice(at, endTicks);
-      const close = line.indexOf(ticks, endTicks);
-      if (close >= 0) {
-        spans.push([at, close + ticks.length]);
-        at = close + ticks.length;
-        continue;
-      }
-      at = endTicks;
-      continue;
-    }
-    if (line[at] === "$") {
-      const isDouble = line[at + 1] === "$" && line[at + 2] !== "$";
-      const delimLen = isDouble ? 2 : 1;
-      if (!isDouble && line[at + 1] === "$") {
-        while (at < line.length && line[at] === "$") at += 1;
-        continue;
-      }
-      let cursor = at + delimLen;
-      let backslashes = 0;
-      let foundEnd = -1;
-      while (cursor < line.length) {
-        if (line[cursor] === "$" && backslashes % 2 === 0) {
-          if (isDouble) {
-            if (line[cursor + 1] === "$" && line[cursor + 2] !== "$") {
-              foundEnd = cursor + 2;
-              break;
-            }
-          } else {
-            foundEnd = cursor + 1;
-            break;
-          }
-        }
-        backslashes = line[cursor] === "\\" ? backslashes + 1 : 0;
-        cursor += 1;
-      }
-      if (foundEnd > at + delimLen) {
-        spans.push([at, foundEnd]);
-        at = foundEnd;
-        continue;
-      }
-    }
-    at += 1;
-  }
-  return spans;
-}
-
-function isOffsetProtected(spans: readonly [number, number][], offset: number): boolean {
-  for (const [start, end] of spans) {
-    if (offset >= start && offset < end) return true;
-    if (start > offset) break;
-  }
-  return false;
-}
-
-function stripUnprotectedEscapes(line: string, shouldDrop: (character: string) => boolean): string {
-  const spans = protectedInlineSpans(line);
-  let out = "";
-  for (let at = 0; at < line.length; at++) {
-    const character = line[at + 1];
-    if (!isOffsetProtected(spans, at) && line[at] === "\\" && character && shouldDrop(character)) {
-      out += character;
-      at++;
-      continue;
-    }
-    out += line[at];
-  }
-  return out;
-}
-
-/**
- * The line with escapes of non-markup characters removed outside inline code and math.
- * Inside code or math the backslash is literal content (`\.`, `\{`, `\;`), so it stays.
- */
-function dropPlainEscapes(line: string): string {
-  return stripUnprotectedEscapes(line, (ch) => PLAIN_ESCAPED.has(ch));
-}
-
-function dropAllUnprotectedEscapes(line: string): string {
-  return stripUnprotectedEscapes(line, (ch) => /[!-/:-@[-`{-~]/u.test(ch));
-}
-
-/** The block marker a line would be parsed as. Two lines with the same key stay in one block. */
-function blockKey(line: string): string {
-  const match = /^( {0,3})(#{1,6} |[-*+] |\d{1,9}[.)] |>|`{3,}|~{3,})/u.exec(line);
-  if (match) return match[0];
-  return line.trim() ? "text" : "blank";
-}
-
-/**
- * A run may be judged one block at a time when nothing in it can change a
- * different block: a fence, or a link or footnote definition.
- */
-function runAllowsLocal(lines: string[], run: LineRun): boolean {
-  for (let index = run.start; index < run.end; index++) {
-    const line = lines[index]!;
-    if (FENCE_LINE.test(line) || MATH_FENCE_LINE.test(line)) return false;
-    if (/^ {0,3}(?:\[[^\]]+\]|\[\^[^\]]+\])\s*:/u.test(line)) return false;
-  }
-  return true;
-}
-
-/** Start index of each line's top-level block. A tight list item is its own block. */
-function spanStarts(lines: string[], run: LineRun): Uint32Array {
-  const starts = new Uint32Array(run.end);
-  const boundary = /^(?:#{1,6} |[-*+] |\d{1,9}[.)] )/u;
-  let start = run.start;
-  for (let index = run.start; index < run.end; index++) {
-    if (index > run.start && boundary.test(lines[index]!)) start = index;
-    starts[index] = start;
-  }
-  return starts;
-}
-
-/**
- * Tidies delimiter rows and drops escapes that leave the document unchanged.
- * A line is tried whole first. `doc` judges it against that document;
- * otherwise it is judged inside its own block, falling back to its run.
- */
-function unescape(lines: string[], runs: LineRun[], doc: DocNode | null): { lines: string[]; hadEscapes: boolean } {
-  let fence: string | null = null;
-  let inMathFence = false;
-  const escaped: number[] = [];
-  for (let index = 0; index < lines.length; index++) {
-    const line = lines[index]!;
-    const marker = inMathFence ? undefined : FENCE_LINE.exec(line)?.[1];
-    if (marker) {
-      if (fence === null) fence = marker[0]!;
-      else if (marker[0] === fence) fence = null;
-      continue;
-    }
-    if (fence !== null) continue;
-    if (MATH_FENCE_LINE.test(line)) {
-      inMathFence = !inMathFence;
-      continue;
-    }
-    if (inMathFence || SINGLE_LINE_MATH_BLOCK.test(line)) continue;
-    const delimiter = TABLE_DELIMITER.exec(line);
-    if (delimiter) {
-      lines[index] = `${delimiter[1]}|${delimiter[2]!.split("|").slice(0, -1)
-        .map((cell) => ` ${cell.trim().replace(/-+/u, "---")} `).join("|")}|`;
-    } else if (/\\[!-/:-@[-`{-~]/u.test(line)) {
-      escaped.push(index);
-    }
-  }
+function unescape(rawLines: string[], runs: LineRun[], doc: DocNode | null): { lines: string[]; hadEscapes: boolean } {
+  const pre = pageDocPreprocessUnescapeLines(rawLines);
+  const lines = pre.lines;
+  const escaped = pre.escaped_indices;
   if (escaped.length === 0) return { lines, hadEscapes: false };
   const source = doc ? [...lines] : null;
   if (!doc) {
     for (const run of runs) {
-      if (run.end - run.start <= 8 || !runAllowsLocal(lines, run)) continue;
+      if (run.end - run.start <= 8 || !pageDocRunAllowsLocal(lines, run.start, run.end)) continue;
       run.local = true;
-      run.spans = spanStarts(lines, run);
+      run.spans = pageDocSpanStarts(lines, run.start, run.end);
     }
   }
   const same = (index: number, run: LineRun, line: string) => {
     if (source && doc) {
       return markdownToPageDoc([...source.slice(0, index), line, ...source.slice(index + 1)].join("\n")).eq(doc);
     }
-    if (run.local && run.spans && blockKey(lines[index]!) === blockKey(line)) {
+    if (run.local && run.spans && pageDocBlockKey(lines[index]!) === pageDocBlockKey(line)) {
       const start = run.spans[index]!;
       let end = index + 1;
       while (end < run.end && run.spans[end] === start) end++;
@@ -711,15 +471,14 @@ function unescape(lines: string[], runs: LineRun[], doc: DocNode | null): { line
   };
   for (const index of escaped) {
     const run = runs.find((candidate) => candidate.start <= index && index < candidate.end)!;
-    const line = dropPlainEscapes(lines[index]!);
-    const bare = dropAllUnprotectedEscapes(line);
+    const line = pageDocDropPlainEscapes(lines[index]!);
+    const bare = pageDocDropAllUnprotectedEscapes(line);
     if (line === bare || same(index, run, bare)) { lines[index] = bare; continue; }
-    // Some remaining escapes matter: drop the others one at a time outside code/math.
     let current = line;
     for (let at = current.indexOf("\\"); at >= 0; at = current.indexOf("\\", at + 1)) {
-      const spans = protectedInlineSpans(current);
-      if (isOffsetProtected(spans, at)) continue;
-      if (!MARKUP_ESCAPE.test(current.slice(at, at + 2))) continue;
+      const spans = pageDocProtectedInlineSpansFlat(current);
+      if (pageDocIsOffsetProtected(spans, at)) continue;
+      if (!pageDocIsMarkupEscapeAt(current, at)) continue;
       const candidate = current.slice(0, at) + current.slice(at + 1);
       if (same(index, run, candidate)) current = candidate;
       else at++;
@@ -747,23 +506,13 @@ const TO_MARKDOWN_OPTIONS: NonNullable<Parameters<typeof toMarkdown>[1]> = {
 const pageDocMarkdownCache = new WeakMap<DocNode, string>();
 const pageTopBlockTidyCache = new WeakMap<DocNode, string>();
 
-function isListNodeType(name: string): boolean {
-  return name === "bullet_list" || name === "ordered_list";
-}
-
 function canSerializeTopLevelBlocksIndependently(doc: DocNode): boolean {
   if (doc.childCount < 2) return false;
-  let prevName = "";
+  const typeNames: string[] = [];
   for (let i = 0; i < doc.childCount; i += 1) {
-    const name = doc.child(i).type.name;
-    // Raw markdown/html nodes may contain link definitions or comments; consecutive
-    // lists or blockquotes use special joiners (`<!-- -->`) in mdast-util-to-markdown.
-    if (name === "markdown") return false;
-    if (isListNodeType(name) && isListNodeType(prevName)) return false;
-    if (name === "blockquote" && prevName === "blockquote") return false;
-    prevName = name;
+    typeNames.push(doc.child(i).type.name);
   }
-  return true;
+  return mbtCanSerializeTopLevelBlocksIndependently(typeNames);
 }
 
 function serializeTopLevelBlockTidy(child: DocNode): string {
@@ -874,15 +623,8 @@ export function pageDocBlocks(doc: DocNode): PageDocBlock[] {
 /** The section a document position is in, or '' before the first heading. */
 export function pageDocBlockAt(doc: DocNode, pos: number): string {
   const blocks = cachedPageDocBlocks(doc);
-  if (blocks.length === 0 || pos < blocks[0]!.pos) return "";
-  let lo = 0;
-  let hi = blocks.length - 1;
-  while (lo < hi) {
-    const mid = (lo + hi + 1) >>> 1;
-    if (blocks[mid]!.pos <= pos) lo = mid;
-    else hi = mid - 1;
-  }
-  return blocks[lo]!.id;
+  const idx = pageDocBlockAtIndex(blocks.map((b) => b.pos), pos);
+  return idx >= 0 ? blocks[idx]!.id : "";
 }
 
 /**
@@ -969,43 +711,26 @@ function unitTokens(units: readonly DocUnit[]): DocToken[] {
 
 /** Text that is not in the document, as it read: runs of space as one, and a space at its edge kept. */
 function removedText(tokens: readonly DocToken[]): string {
-  return tokens.map((token) => token.text).join("").replace(/\s+/gu, " ");
+  return pageDocRemovedTextFromTokens(tokens.map((token) => token.text));
 }
 
-/**
- * Word hunks, with hunks that only spaces keep apart joined into one, so a
- * rewritten phrase reads as one change rather than word, space, word.
- */
-function wordHunks(a: readonly DocToken[], b: readonly DocToken[]): Array<{ buffer1: [number, number];
-  buffer2: [number, number] }> {
-  const minLen = Math.min(a.length, b.length);
-  let prefix = 0;
-  while (prefix < minLen && a[prefix]!.key === b[prefix]!.key) prefix += 1;
+function wordHunksFlat(a: readonly DocToken[], b: readonly DocToken[]): number[] {
+  const aAll = a.map((t) => t.key);
+  const bAll = b.map((t) => t.key);
+  const { prefix, suffix } = pageDocTrimCommonStringSpan(aAll, bAll);
   if (prefix === a.length && prefix === b.length) return [];
-  let suffix = 0;
-  while (prefix + suffix < minLen && a[a.length - 1 - suffix]!.key === b[b.length - 1 - suffix]!.key) {
-    suffix += 1;
-  }
-  const aKeys: string[] = [];
-  for (let i = prefix; i < a.length - suffix; i += 1) aKeys.push(a[i]!.key);
-  const bKeys: string[] = [];
-  for (let i = prefix; i < b.length - suffix; i += 1) bKeys.push(b[i]!.key);
-  const out: Array<{ buffer1: [number, number]; buffer2: [number, number] }> = [];
+  const aKeys = aAll.slice(prefix, a.length - suffix);
+  const bKeys = bAll.slice(prefix, b.length - suffix);
+  const rawFlat: number[] = [];
   for (const hunk of diffIndices(aKeys, bKeys)) {
-    const b1Start = prefix + hunk.buffer1[0];
-    const b1Len = hunk.buffer1[1];
-    const b2Start = prefix + hunk.buffer2[0];
-    const b2Len = hunk.buffer2[1];
-    const last = out[out.length - 1];
-    const lastEnd = last ? last.buffer2[0] + last.buffer2[1] : 0;
-    if (last && b.slice(lastEnd, b2Start).every((token) => !token.separator && !token.text.trim())) {
-      last.buffer1 = [last.buffer1[0], b1Start + b1Len - last.buffer1[0]];
-      last.buffer2 = [last.buffer2[0], b2Start + b2Len - last.buffer2[0]];
-    } else {
-      out.push({ buffer1: [b1Start, b1Len], buffer2: [b2Start, b2Len] });
-    }
+    rawFlat.push(hunk.buffer1[0], hunk.buffer1[1], hunk.buffer2[0], hunk.buffer2[1]);
   }
-  return out;
+  return pageDocMergeWordHunksFlat(
+    rawFlat,
+    prefix,
+    b.map((t) => t.separator),
+    b.map((t) => t.text),
+  );
 }
 
 function trimCommonUnitSpan(old: readonly DocUnit[], now: readonly DocUnit[]): { prefix: number; suffix: number } {
@@ -1056,33 +781,21 @@ export function pageDocChanges(before: DocNode, after: DocNode): PageDocChange[]
       blocks();
       continue;
     }
-    const before = changes.length;
-    for (const words of wordHunks(a, b)) {
-      const [takenStart, takenLength] = words.buffer1;
-      const [putStart, putLength] = words.buffer2;
-      const put = b.slice(putStart, putStart + putLength).filter((token) => !token.separator);
-      // The spaces at a change's edges are not the change.
-      while (put.length && !put[0]!.text.trim() && put[0]!.to - put[0]!.from === put[0]!.text.length) put.shift();
-      while (put.length && !put[put.length - 1]!.text.trim() &&
-        put[put.length - 1]!.to - put[put.length - 1]!.from === put[put.length - 1]!.text.length) put.pop();
-      const ranges: Array<{ from: number; to: number; text: string }> = [];
-      for (const token of put) {
-        const last = ranges[ranges.length - 1];
-        if (last && last.to === token.from) { last.to = token.to; last.text += token.text; }
-        else ranges.push({ from: token.from, to: token.to, text: token.text });
-      }
-      const shown = ranges.filter((range) => range.text.trim() || range.to - range.from > range.text.length);
-      for (const range of shown) changes.push({ kind: "added", from: range.from, to: range.to, block: false });
-      const text = removedText(a.slice(takenStart, takenStart + takenLength));
-      // A word that only changed its marks shows as new, not as also taken out.
-      if (text.trim() && text.trim() !== removedText(put).trim()) {
-        const at = putStart > 0 ? b[putStart - 1]!.to : b[0]!.from;
-        // Beside what took its place it reads whole; alone, it keeps the space that parts it from its neighbours.
-        changes.push({ kind: "removed", at, text: put.length ? text.trim() : text, block: false });
-      }
-    }
+    const beforeCount = changes.length;
+    const mergedFlat = wordHunksFlat(a, b);
+    const wordChanges = JSON.parse(
+      pageDocBuildWordHunkChangesJson(
+        a.map((t) => t.text),
+        b.map((t) => t.text),
+        b.map((t) => t.from),
+        b.map((t) => t.to),
+        b.map((t) => t.separator),
+        mergedFlat,
+      ),
+    ) as PageDocChange[];
+    for (const c of wordChanges) changes.push(c);
     // The blocks changed only in kind or place, as a paragraph that became a list item.
-    if (changes.length === before) blocks();
+    if (changes.length === beforeCount) blocks();
   }
   return changes.slice(0, MAX_DOC_CHANGES);
 }
@@ -1187,34 +900,34 @@ export function pageDocHunks(doc: DocNode, suggested: DocNode): PageDocHunk[] {
     next.push({ node: child, pos: 0, key: docBlockKey(child) });
   }
 
+  const rawHunksFlat: number[] = [];
+  for (const hunk of diffIndices(now.map((block) => block.key), next.map((block) => block.key))) {
+    rawHunksFlat.push(hunk.buffer1[0], hunk.buffer1[1], hunk.buffer2[0], hunk.buffer2[1]);
+  }
+  const planned = planPageDocHunksFlat(
+    rawHunksFlat,
+    now.map((b) => b.pos),
+    now.map((b) => b.node.nodeSize),
+    prefixPos,
+    MAX_DOC_HUNKS,
+  );
   const hunks: PageDocHunk[] = [];
-  const offer = (taken: typeof now, put: typeof next, at: number) => {
+  for (let i = 0; i + 4 < planned.length; i += 5) {
+    const takenStart = planned[i]!;
+    const takenLen = planned[i + 1]!;
+    const putStart = planned[i + 2]!;
+    const putLen = planned[i + 3]!;
+    const at = planned[i + 4]!;
+    const taken = now.slice(takenStart, takenStart + takenLen);
+    const put = next.slice(putStart, putStart + putLen);
     const last = taken[taken.length - 1];
     const from = taken[0]?.pos ?? at;
     const to = last ? last.pos + last.node.nodeSize : from;
-    // Word by word within the run: what is in the document's blocks and not the suggestion's is taken out.
     const changes = pageDocChanges(pageSchema.topNodeType.create(null, put.map((block) => block.node)),
       pageSchema.topNodeType.create(null, taken.map((block) => block.node)))
       .map((change) => change.kind === "added" ? { ...change, from: change.from + from, to: change.to + from }
         : { ...change, at: change.at + from });
     hunks.push({ from, to, content: Fragment.fromArray(put.map((block) => block.node)), changes });
-  };
-  for (const hunk of diffIndices(now.map((block) => block.key), next.map((block) => block.key))) {
-    const [takenStart, takenLength] = hunk.buffer1;
-    const [putStart, putLength] = hunk.buffer2;
-    const taken = now.slice(takenStart, takenStart + takenLength);
-    const put = next.slice(putStart, putStart + putLength);
-    const before = takenStart > 0 ? now[takenStart - 1]! : null;
-    let at = before ? before.pos + before.node.nodeSize : prefixPos;
-    // A run of changed blocks is offered block by block, so each is taken on its own; what one side has
-    // more of is offered after them, as one.
-    const paired = Math.min(taken.length, put.length);
-    for (let index = 0; index < paired; index++) {
-      offer(taken.slice(index, index + 1), put.slice(index, index + 1), at);
-      at = taken[index]!.pos + taken[index]!.node.nodeSize;
-    }
-    if (taken.length > paired || put.length > paired) offer(taken.slice(paired), put.slice(paired), at);
-    if (hunks.length >= MAX_DOC_HUNKS) break;
   }
-  return hunks.slice(0, MAX_DOC_HUNKS);
+  return hunks;
 }

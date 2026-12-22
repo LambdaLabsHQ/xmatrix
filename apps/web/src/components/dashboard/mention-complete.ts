@@ -200,9 +200,6 @@ export type MentionDesktopContext = {
 
 type MentionSpace = Pick<SerializedSpace, "id" | "members">;
 
-/** Characters after which completion should not insert a leading space (spaces, brackets, Markdown emphasis). */
-export const MENTION_GRAMMAR_OPEN_BEFORE_RE = /[\s([{*（【《「『]/u;
-
 function agentFace(agent: SerializedAgent, instanceId = agent.instanceId): FaceOf {
   return { kind: "agent", name: agent.name, harness: agent.type || null, id: instanceId ?? null };
 }
