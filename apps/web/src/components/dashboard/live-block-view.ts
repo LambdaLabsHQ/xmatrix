@@ -502,7 +502,7 @@ export function mountLiveBlockView(bindings: LiveBlockBindings, session: LiveBlo
   const syncProgramsIfPresent = () => { if (propsRef.current.programs?.length) view.dispatch(view.state.tr.setMeta(programsKey, buildProgramsMap(propsRef.current.programs))); };
 
   const attachCrdt = () => {
-    if (!session.crdtSession || session.crdtAttached || session.crdtFallback || session.dismissed || view.isDestroyed) return;
+    if (!session.crdtSession || !session.crdtSession.synced || session.crdtAttached || session.crdtFallback || session.dismissed || view.isDestroyed) return;
     const preSyncDoc = view.state.doc; const preSyncMd = editableMarkdownOf(preSyncDoc);
     const preSyncBaseline = session.baselineMarkdown; const preSyncHasUserChange = session.hasUserDocChange;
     const preSyncHasLocalHttpCommit = session.hasLocalHttpCommit; const preSyncPreHttpServerBody = session.preHttpCommitServerBody;
