@@ -1689,8 +1689,9 @@ html[data-app-theme="wood"] .xmatrix-app .app-rail button.bg-primary {
     -webkit-app-region: drag;
   }
 
+  .xmatrix-app:is(.xmatrix-desktop-macos, :where(html[data-desktop-platform="darwin"]) *) :is(.app-message-timeline, .app-details, .app-channel-bottom-dock),
   .xmatrix-app:is(.xmatrix-desktop-macos, :where(html[data-desktop-platform="darwin"]) *) .app-sidebar > :not(.app-sidebar-space-header),
-.xmatrix-app:is(.xmatrix-desktop-macos, :where(html[data-desktop-platform="darwin"]) *) :is(.app-topbar, .app-panel-header) > * {
+  .xmatrix-app:is(.xmatrix-desktop-macos, :where(html[data-desktop-platform="darwin"]) *) :is(.app-topbar, .app-panel-header) > * {
     -webkit-app-region: no-drag;
   }
 }
@@ -1782,7 +1783,13 @@ html[data-app-theme="wood"] .xmatrix-app .app-rail button.bg-primary {
     -webkit-app-region: drag;
   }
 
-  .xmatrix-app:is(.xmatrix-desktop-windows, :where(html[data-desktop-platform="win32"]) *) :is(
+  /* Both shells drag the rail. Electron consumes hover and clicks unless
+     each control is explicitly cut out of the window drag region. */
+  .xmatrix-app:is(
+    .xmatrix-desktop-macos,
+    .xmatrix-desktop-windows,
+    :where(html[data-desktop-platform="darwin"], html[data-desktop-platform="win32"]) *
+  ) :is(
     button,
     a,
     input,
