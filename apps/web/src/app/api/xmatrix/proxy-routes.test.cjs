@@ -356,6 +356,7 @@ test("route registry aligns with transport policies, WEB_PROXY_ROUTES, standalon
     "web-build",
     "cli/install",
     "releases/latest",
+    "xmatrix/app-sign-in-handoff",
     "xmatrix/native-session",
     "xmatrix/native-auth/[...path]",
     "xmatrix/browser-auth/[...path]",

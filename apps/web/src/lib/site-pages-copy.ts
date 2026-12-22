@@ -6,6 +6,8 @@ export interface DownloadPageCopy {
   getXMatrix: string;
   useOnWeb: string;
   openWebApp: string;
+  signInToConnectComputer: string;
+  signInToXMatrix: string;
   chooseBelow: string;
   downloadFor: (platform: string) => string;
   noNative: (platform: string) => string;
@@ -109,6 +111,8 @@ export const sitePagesCopy: Readonly<Record<SiteLocale, SitePagesCopy>> = {
       getXMatrix: "Get xMatrix",
       useOnWeb: "Use xMatrix on the Web",
       openWebApp: "Open Web App",
+      signInToConnectComputer: "Sign in to xMatrix to get ready to connect this computer",
+      signInToXMatrix: "Sign in to xMatrix",
       chooseBelow: "Choose your platform below.",
       downloadFor: (p) => `Download for ${p}`,
       noNative: (p) => `No native ${p} app yet. Use the web app in your browser.`,
@@ -207,6 +211,8 @@ export const sitePagesCopy: Readonly<Record<SiteLocale, SitePagesCopy>> = {
       getXMatrix: "获取 xMatrix",
       useOnWeb: "在浏览器中使用 xMatrix",
       openWebApp: "打开在线应用",
+      signInToConnectComputer: "登录 xMatrix，以准备好连接电脑",
+      signInToXMatrix: "登录 xMatrix",
       chooseBelow: "请在下方选择对应平台。",
       downloadFor: (p) => `下载 ${p} 版`,
       noNative: (p) => `暂未提供原生 ${p} 客户端，请在浏览器中打开在线应用。`,
@@ -299,6 +305,8 @@ export const sitePagesCopy: Readonly<Record<SiteLocale, SitePagesCopy>> = {
       getXMatrix: "取得 xMatrix",
       useOnWeb: "在瀏覽器中使用 xMatrix",
       openWebApp: "開啟網頁應用",
+      signInToConnectComputer: "登入 xMatrix，以準備好連接電腦",
+      signInToXMatrix: "登入 xMatrix",
       chooseBelow: "請在下方選擇你的平台。",
       downloadFor: (p) => `下載 ${p} 版`,
       noNative: (p) => `尚未提供原生 ${p} 應用，請直接使用瀏覽器版本。`,
@@ -391,6 +399,8 @@ export const sitePagesCopy: Readonly<Record<SiteLocale, SitePagesCopy>> = {
       getXMatrix: "xMatrix を入手",
       useOnWeb: "ブラウザで xMatrix を使う",
       openWebApp: "Web アプリを開く",
+      signInToConnectComputer: "xMatrix にログインして、この PC を接続する準備をする",
+      signInToXMatrix: "xMatrix にログイン",
       chooseBelow: "以下からプラットフォームを選択してください。",
       downloadFor: (p) => `${p} 版をダウンロード`,
       noNative: (p) => `${p} 向けネイティブアプリは現在未対応です。ブラウザ版をご利用ください。`,
@@ -483,6 +493,8 @@ export const sitePagesCopy: Readonly<Record<SiteLocale, SitePagesCopy>> = {
       getXMatrix: "xMatrix 받기",
       useOnWeb: "웹에서 xMatrix 사용하기",
       openWebApp: "웹 앱 열기",
+      signInToConnectComputer: "이 컴퓨터를 연결할 수 있도록 xMatrix에 로그인하세요",
+      signInToXMatrix: "xMatrix 로그인",
       chooseBelow: "아래에서 플랫폼을 선택하세요.",
       downloadFor: (p) => `${p}용 다운로드`,
       noNative: (p) => `아직 네이티브 ${p} 앱이 없습니다. 브라우저에서 웹 앱을 이용하세요.`,
@@ -575,6 +587,8 @@ export const sitePagesCopy: Readonly<Record<SiteLocale, SitePagesCopy>> = {
       getXMatrix: "Obtén xMatrix",
       useOnWeb: "Usa xMatrix en la web",
       openWebApp: "Abrir app web",
+      signInToConnectComputer: "Inicia sesión en xMatrix para preparar la conexión de este equipo",
+      signInToXMatrix: "Iniciar sesión en xMatrix",
       chooseBelow: "Elige tu plataforma abajo.",
       downloadFor: (p) => `Descargar para ${p}`,
       noNative: (p) => `Aún no hay app nativa para ${p}. Usa la app web desde tu navegador.`,
