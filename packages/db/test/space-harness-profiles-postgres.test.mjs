@@ -1,5 +1,6 @@
 import assert from "node:assert/strict";
-import { connectorDatabase, beginTestSchema, applyTestMigrations, integration } from "./postgres-database.fixture.mjs";
+import { connectorDatabase, beginTestSchema, integration } from "./postgres-database.fixture.mjs";
+import { applyTestMigrations } from "./postgres-migration.fixture.mjs";
 
 // The description routing reads moved from each registration to one profile
 // per Space and harness. Whatever people had written must survive the move:

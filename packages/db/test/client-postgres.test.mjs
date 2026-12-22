@@ -73,6 +73,11 @@ integration("a real driver reports each statement's result bytes as they crossed
   assert.equal(sessions[0].resultBytes, bytes.database_phase_begin_v1 + 1011 + 63);
 });
 
+// Keep the lock live through the 500 ms sample delay, both 250 ms driver
+// deadlines and the concurrent case's 150 ms delay, with scheduling margin.
+// After a timeout PostgreSQL already reverted the transaction-local owner.
+const liveLockTimeoutMs = 1_250;
+
 // HUB-AY: a lock timeout erases pg_blocking_pids' wait edge. Existing driver
 // recovery tests cannot prove the diagnostic was taken while the SQL was waiting.
 integration("writer lock failures retain the live blocker without identities or SQL", async () => {
@@ -98,7 +103,7 @@ integration("writer lock failures retain the live blocker without identities or 
       ["available", "unavailable", "disconnect"].map(mode => [...writer, mode]))) {
       let diagnosticConnections = 0;
       const database = createAuthorityDatabase({ connectionString, shardId: "lock-diagnostic",
-        applicationName, lockTimeoutMs: 300, clientFactory: config => {
+        applicationName, lockTimeoutMs: mode === "available" ? liveLockTimeoutMs : 300, clientFactory: config => {
           // A real driver owns the command. Only the independent diagnostic
           // connection is unavailable in the negative case.
           if (config.application_name === "xmatrix-lock-diagnostic") {
@@ -138,7 +143,7 @@ integration("writer lock failures retain the live blocker without identities or 
     }
     let samples = 0;
     const concurrent = createAuthorityDatabase({ connectionString, shardId: "lock-diagnostic",
-      lockTimeoutMs: 600, clientFactory: config => {
+      lockTimeoutMs: liveLockTimeoutMs, clientFactory: config => {
         const client = new Client(config);
         if (config.application_name !== "xmatrix-lock-diagnostic") return client;
         samples++;
@@ -180,7 +185,7 @@ integration("Agent message Channel lock failures retain either Channel's live bl
   const holder = isolated.client;
   let samples = 0;
   const database = createAuthorityDatabase({ connectionString: isolated.url.toString(), shardId: "shard-0",
-    applicationName: "xmatrix-hub-message-authority", lockTimeoutMs: 300,
+    applicationName: "xmatrix-hub-message-authority", lockTimeoutMs: liveLockTimeoutMs,
     clientFactory: config => {
       if (config.application_name === "xmatrix-lock-diagnostic") samples++;
       return new Client(config);
