@@ -11,10 +11,8 @@ import type { Node as DocNode } from "prosemirror-model";
 import { splitListItem } from "prosemirror-schema-list";
 import { type EditorState, Plugin, PluginKey, TextSelection, type Transaction } from "prosemirror-state";
 import { Decoration, DecorationSet, type EditorView } from "prosemirror-view";
-import {
-  defaultDeleteFilter, defaultProtectedNodes, redo,
-  undo, ySyncPluginKey, yUndoPlugin,
-} from "y-prosemirror";
+import { createSharedYjsUndoManager } from "../document/yjs-undo-manager";
+import { redo, undo, ySyncPluginKey, yUndoPlugin } from "y-prosemirror";
 import type { Awareness } from "y-protocols/awareness";
 import * as Y from "yjs";
 import {
@@ -100,11 +98,7 @@ export interface PageWrites {
  */
 export function pageUndo(fragment: Y.XmlFragment, session: PageWrites, awareness: Awareness,
   onChanges?: (changes: PageSessionChanges | null) => void): Plugin[] {
-  const undoManager = new Y.UndoManager(fragment, {
-    trackedOrigins: new Set<unknown>([ySyncPluginKey]),
-    deleteFilter: (item) => defaultDeleteFilter(item, defaultProtectedNodes),
-    captureTransaction: (tr) => tr.meta.get("addToHistory") !== false,
-  });
+  const undoManager = createSharedYjsUndoManager(fragment);
   const opened = () => undoManager.addTrackedOrigin(session);
   // This person's write is theirs; another's is named by the presence of the client that wrote it.
   const writerOf = (origin: unknown, insertions: PageChangeItems): PageChangeWriter | null => {
