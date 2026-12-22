@@ -1,4 +1,8 @@
 import {
+  buildChannelOpenObservationPoint,
+  createChannelOpenPhaseMetrics as mbtCreateChannelOpenPhaseMetrics,
+} from "#mbt/runtime_policies";
+import {
   CHANNEL_LOAD_PLAN_SPEC,
   evaluateChannelLoadPlanDag,
   evaluateHubOpenObservedDag,
@@ -55,27 +59,9 @@ export interface ChannelOpenPhaseMetrics {
 }
 
 export function createChannelOpenPhaseMetrics(mode: ChannelOpenMode = "initial"): ChannelOpenPhaseMetrics {
-  return {
-    mode,
-    authParseWallMs: 0,
-    historyWallMs: 0,
-    bundleWallMs: 0,
-    privateResultsWallMs: 0,
-    privateRefsFirstWallMs: 0,
-    privateObjectsWallMs: 0,
-    privateRefsReauthWallMs: 0,
-    editsAndPagesWallMs: 0,
-    launchesWallMs: 0,
-    memoryContextWallMs: 0,
-    sidecarsWallMs: 0,
-    revocationWallMs: 0,
-    historyRowCount: 0,
-    privateResultCount: 0,
-  };
+  const m = mbtCreateChannelOpenPhaseMetrics(mode);
+  return { ...m, mode };
 }
-
-const clampWallMs = (ms: number): number => (Number.isFinite(ms) && ms > 0 ? ms : 0);
-const clampRowCount = (n: number): number => (Number.isSafeInteger(n) && n > 0 ? n : 0);
 
 export function recordChannelOpenObservation(
   env: Pick<
@@ -90,9 +76,6 @@ export function recordChannelOpenObservation(
 ): void {
   const dataset = env.RELAY_AUTHORITY_OBSERVABILITY_AE;
   if (!dataset || env.RELAY_AUTHORITY_OBSERVABILITY_ENABLED !== "true") return;
-  const outcome: ChannelOpenOutcome =
-    input.outcome === "ok" || input.outcome === "client_error" ? input.outcome : "server_error";
-  const version = env.CF_VERSION_METADATA?.id?.trim().slice(0, 40) || "unknown";
   const m = input.metrics;
   try {
     const dagEval = evaluateHubOpenObservedDag({
@@ -106,27 +89,17 @@ export function recordChannelOpenObservation(
       sidecarsWallMs: m.sidecarsWallMs,
       revocationWallMs: m.revocationWallMs,
     });
+    const point = buildChannelOpenObservationPoint(
+      input.outcome,
+      env.CF_VERSION_METADATA?.id,
+      input.totalWallMs,
+      dagEval.unaccountedWallMs,
+      m,
+    );
     dataset.writeDataPoint({
       indexes: [CHANNEL_OPEN_OBSERVABILITY_SCHEMA],
-      blobs: [outcome, version, m.mode],
-      doubles: [
-        clampWallMs(input.totalWallMs),
-        clampWallMs(m.historyWallMs),
-        clampWallMs(m.bundleWallMs),
-        clampWallMs(m.privateResultsWallMs),
-        clampWallMs(m.editsAndPagesWallMs),
-        clampWallMs(m.launchesWallMs),
-        clampWallMs(m.memoryContextWallMs),
-        clampRowCount(m.historyRowCount),
-        clampRowCount(m.privateResultCount),
-        clampWallMs(m.privateRefsFirstWallMs),
-        clampWallMs(m.privateObjectsWallMs),
-        clampWallMs(m.privateRefsReauthWallMs),
-        clampWallMs(m.authParseWallMs),
-        clampWallMs(m.revocationWallMs),
-        clampWallMs(m.sidecarsWallMs),
-        clampWallMs(dagEval.unaccountedWallMs),
-      ],
+      blobs: point.blobs,
+      doubles: point.doubles,
     });
   } catch {
     // Telemetry must never fail a Channel read.
