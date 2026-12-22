@@ -1,0 +1,164 @@
+// Generated using `moon info`, DON'T EDIT IT
+package "xmatrix/web_mbt/ui_models"
+
+// Values
+pub fn invocation_chip_status_json(String, String, Bool) -> String
+
+pub fn invocation_continuation_view_json(String, Bool, String?, String?) -> String
+
+pub fn invocation_control_next_step_json(String, String, String?, String?) -> String?
+
+pub fn invocation_control_view_json(String, String?, String?, Bool) -> String
+
+pub fn invocation_failure_description(String) -> String
+
+pub fn invocation_failure_stage_label(String) -> String
+
+pub fn invocation_handoff_successor_launch_index(FixedArray[String], FixedArray[String], String, String?) -> Int32
+
+pub fn invocation_handoff_view_json(String?, Bool, Bool, Bool, String?, String?) -> String
+
+pub fn invocation_instance_call_view_json(String) -> String
+
+pub fn invocation_launch_instance_ordinal(String?) -> Int32
+
+pub fn invocation_lifecycle_refusal_view_json(FixedArray[String], String?, String) -> String
+
+pub fn invocation_match_message_launches_json(String) -> String
+
+pub fn invocation_startup_duration(FixedArray[Double]) -> String?
+
+pub fn invocation_stop_view_json(String, String, Int32, Bool, Bool, String?) -> String
+
+pub fn invocation_summon_view_json(String, String, Bool, String?) -> String
+
+pub fn invocation_turn_interrupt_view_json(String?, Bool) -> String
+
+pub fn invocation_working_for(Double, Double) -> String
+
+pub fn mention_agent_subject_id(String) -> String
+
+pub fn mention_chip_label(String, String, String?) -> String
+
+pub fn mention_directory_partition_json(FixedArray[String], FixedArray[String], FixedArray[String]) -> String
+
+pub fn mention_extract_written_launch_token(String?, String) -> String?
+
+pub fn mention_has_ordinal_suffix(String) -> Bool
+
+pub fn mention_merge_invocation_targets_json(String) -> String
+
+pub fn mention_plan_composer_spans_json(String) -> String
+
+pub fn mention_split_segments_plan_json(Int32, String) -> String
+
+pub fn mention_status_subject_id(String, String) -> String
+
+pub fn overview_attention_key_json(String) -> String
+
+pub fn overview_briefing_discussion_plan_json(String, String?, FixedArray[String], FixedArray[String]) -> String
+
+pub fn overview_can_show_live_control(Bool, Bool, Bool, String?) -> Bool
+
+pub fn overview_changes_indices_json(FixedArray[Double], Bool, Double, Double) -> String
+
+pub fn overview_digest_signals_json(String, Int32) -> String
+
+pub fn overview_is_virtual_page_id(String?) -> Bool
+
+pub fn overview_kept_order_json(FixedArray[String], FixedArray[String], FixedArray[String?]) -> String
+
+pub fn overview_lists_indices_json(String, String) -> String
+
+pub fn overview_needs_by_age_indices_json(FixedArray[Double], Double) -> String
+
+pub fn overview_needs_order_json(FixedArray[String], FixedArray[String], FixedArray[Double], FixedArray[String], FixedArray[String], FixedArray[Double]) -> String
+
+pub fn overview_rank_live_flow_candidates_json(String, String, String?) -> String
+
+pub fn overview_result_key(String, Int32) -> String
+
+pub fn overview_seen_through_index(Bool, Double, FixedArray[Double]) -> Int32
+
+pub fn overview_system_cell_attention(String) -> String
+
+pub fn overview_system_harness_short_name(String) -> String
+
+pub fn overview_system_status_json(String) -> String?
+
+pub fn overview_system_visible_machines_indices_json(String, Int32) -> String
+
+pub fn overview_tree_key(FixedArray[Int32], FixedArray[Int32]) -> String
+
+pub fn overview_waits_indices_json(String, String) -> String
+
+pub fn tcb_analyze_stale_safe_completion(String, String, String) -> TcbStaleCompletionAnalysis
+
+pub fn tcb_ledger_context_matches(String, Int32, String, String) -> Bool
+
+pub fn tcb_prepare_semantic_ledger(String, String?, String?, FixedArray[String], FixedArray[String]) -> TcbLedgerPrep
+
+pub fn tcb_reduce_ime_envelope_plan(String, Bool, Bool, String, String, String, Bool, String, Int32, Int32, Int32, Int32, Bool) -> TcbImeEnvelopeDecision
+
+pub fn timeline_extract_commit_sha(FixedArray[String], String) -> String?
+
+pub fn timeline_fold_plan_json(String) -> String
+
+pub fn timeline_format_pr_status_label(String, String?) -> String
+
+pub fn timeline_parse_pr_ref_from_text_json(String) -> String?
+
+pub fn timeline_parse_workflow_pr_event_json(String, String, String?, String?, Bool, String?, String, String) -> String?
+
+pub fn timeline_pr_fact_key(String, Int32) -> String
+
+pub fn timeline_pr_review_badge_copy_json(String, Int32) -> String?
+
+pub fn voice_classify_dc_event_json(String) -> String?
+
+pub fn voice_classify_sideband_event(String) -> String?
+
+pub fn voice_collector_reduce_event_json(String, String, String?, Bool, Double, Double, Double, Int32, Int32) -> String
+
+pub fn voice_collector_reduce_sample_json(String, String, Int32, Int32) -> String
+
+pub fn voice_extract_track_settings_json(String, String?) -> String
+
+pub fn voice_format_diagnostics_summary_json(String) -> String
+
+pub fn voice_normalize_peer_state_tag(String?) -> String?
+
+pub fn voice_sample_peer_stats_json(String, Int32, Double, Double, String?, String?) -> String
+
+// Errors
+
+// Types and methods
+pub(all) struct TcbImeEnvelopeDecision {
+  next_candidate_text : String
+  next_target_from : Int32
+  next_target_to : Int32
+  next_focus_gesture : Bool
+  emit_insert : Bool
+  insert_text : String
+}
+
+pub(all) struct TcbLedgerPrep {
+  existing_disp : String
+  prev_disp : String
+  predecessor_discarded : Bool
+  higher_seq_settled : Bool
+}
+
+pub(all) struct TcbStaleCompletionAnalysis {
+  mode : String
+  item_deleted : Bool
+  start_pos : Int32
+  end_pos : Int32
+  first_item_matches : Bool
+  trigger_token : String
+  replacement : String
+}
+
+// Type aliases
+
+// Traits
