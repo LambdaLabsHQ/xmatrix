@@ -2859,10 +2859,13 @@ mod tests {
     #[cfg(windows)]
     fn pointer_setup(slug: &str) -> (TempDir, PathBuf, PathBuf, PathBuf) {
         let root = TempDir::new(slug);
-        let install = root.join("bin/xmatrix.exe");
-        let dr = root.join("bin/xmatrix-daemon");
-        let daemon = dr.join("ping/xmatrix.exe");
-        let next = dr.join("generations/0.15.35-test/xmatrix.exe");
+        let install = root.join("bin").join("xmatrix.exe");
+        let dr = root.join("bin").join("xmatrix-daemon");
+        let daemon = dr.join("ping").join("xmatrix.exe");
+        let next = dr
+            .join("generations")
+            .join("0.15.35-test")
+            .join("xmatrix.exe");
         fs::create_dir_all(daemon.parent().unwrap()).unwrap();
         fs::create_dir_all(next.parent().unwrap()).unwrap();
         (root, install, daemon, next)
@@ -2929,7 +2932,10 @@ mod tests {
     #[test]
     fn windows_launcher_pointer_switches_generations_rejects_unmanaged_and_rolls_back() {
         let (root, install, daemon, next) = pointer_setup("xmatrix-task-acl-fallback-test");
-        let launcher = root.join("bin/xmatrix-daemon/launch-hidden.vbs");
+        let launcher = root
+            .join("bin")
+            .join("xmatrix-daemon")
+            .join("launch-hidden.vbs");
         fs::write(&daemon, b"old-daemon").unwrap();
         fs::write(&next, b"new-daemon").unwrap();
         fs::write(&launcher, WINDOWS_DAEMON_LAUNCHER).unwrap();
@@ -2977,8 +2983,11 @@ mod tests {
     fn windows_launcher_transaction_and_atomic_helper_roundtrip() {
         let root = TempDir::new("xmatrix-launcher-transaction-test");
         let dr = root.join("xmatrix-daemon");
-        let gen_dir = dr.join("generations/0.15.35-test");
-        let (launcher, legacy) = (dr.join("launch-hidden.vbs"), dr.join("ping/xmatrix.exe"));
+        let gen_dir = dr.join("generations").join("0.15.35-test");
+        let (launcher, legacy) = (
+            dr.join("launch-hidden.vbs"),
+            dr.join("ping").join("xmatrix.exe"),
+        );
         fs::create_dir_all(&gen_dir).unwrap();
         fs::create_dir_all(legacy.parent().unwrap()).unwrap();
         fs::write(&launcher, WINDOWS_DAEMON_LAUNCHER).unwrap();
