@@ -86,15 +86,24 @@ export async function exchangeDesktopCliSession(token: string): Promise<DesktopC
  * a session of their own. That part may fail (an old daemon, no CLI yet)
  * without failing the app's own sign-in.
  */
-export async function handDesktopSessionToCli(bridge: DesktopBridge | null, token: string): Promise<void> {
+export async function handDesktopSessionToCli(
+  bridge: DesktopBridge | null,
+  token: string,
+  options?: { isCurrent?: () => boolean },
+): Promise<void> {
   if (!bridge?.saveCliSession) return;
+  const stillCurrent = () => options?.isCurrent?.() ?? true;
+  if (!stillCurrent()) return;
   try {
-    const saved = await trackDesktopSessionSync(async () =>
-      bridge.saveCliSession!(await exchangeDesktopCliSession(token)));
+    const exchanged = await exchangeDesktopCliSession(token);
+    if (!stillCurrent()) return;
+    const saved = await trackDesktopSessionSync(async () => bridge.saveCliSession!(exchanged));
+    if (!stillCurrent()) return;
     if (saved.daemon !== "owner-busy" && saved.daemon !== "restarting") {
       await bridge.startDaemon?.();
     }
   } catch (cliError) {
+    if (!stillCurrent()) return;
     console.warn("Signed in, but this computer's CLI session could not be updated", cliError);
   }
 }

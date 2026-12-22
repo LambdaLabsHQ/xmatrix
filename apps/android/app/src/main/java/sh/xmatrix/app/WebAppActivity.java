@@ -6,8 +6,13 @@ import android.content.BroadcastReceiver;
 import android.content.Context;
 import android.content.Intent;
 import android.content.IntentFilter;
+import android.content.SharedPreferences;
 import android.content.pm.PackageManager;
 import android.graphics.Color;
+import android.net.ConnectivityManager;
+import android.net.Network;
+import android.net.NetworkCapabilities;
+import android.net.NetworkRequest;
 import android.net.Uri;
 import android.os.Build;
 import android.os.Bundle;
@@ -16,6 +21,7 @@ import android.os.SystemClock;
 import android.view.ViewGroup;
 import android.view.ViewParent;
 import android.widget.FrameLayout;
+import android.webkit.CookieManager;
 import android.webkit.PermissionRequest;
 import android.webkit.RenderProcessGoneDetail;
 import android.webkit.ValueCallback;
@@ -24,8 +30,15 @@ import android.webkit.WebResourceError;
 import android.webkit.WebResourceResponse;
 import android.webkit.WebResourceRequest;
 import android.webkit.WebSettings;
+import android.webkit.WebStorage;
 import android.webkit.WebView;
 import android.webkit.WebViewClient;
+import java.net.HttpURLConnection;
+import java.net.URL;
+import java.util.ArrayList;
+import java.util.List;
+import java.util.concurrent.atomic.AtomicBoolean;
+import org.json.JSONObject;
 import androidx.activity.ComponentActivity;
 import androidx.activity.OnBackPressedCallback;
 import androidx.activity.result.ActivityResultLauncher;
@@ -48,6 +61,19 @@ public final class WebAppActivity extends ComponentActivity {
   private static final int AUDIO_PERMISSION_REQUEST = 9002;
   private static final long RENDER_CRASH_WINDOW_MS = 10_000L;
   private static final int MAX_RENDER_CRASHES_IN_WINDOW = 2;
+  private static final String PREFS_NAME = "xmatrix_shell";
+  private static final String PREF_NOTIFICATION_REQUESTED = "notification_permission_requested";
+
+  private static final class PendingAppLink {
+    final long id;
+    final String url;
+
+    PendingAppLink(long id, String url) {
+      this.id = id;
+      this.url = url;
+    }
+  }
+
   private FrameLayout contentRoot;
   private WebView webView;
   private NativeBridge bridge;
@@ -55,11 +81,15 @@ public final class WebAppActivity extends ComponentActivity {
   private WebViewAssetLoader assetLoader;
   private boolean bridgeInstalled;
   private boolean backRequestInFlight;
+  private boolean pausedSinceLastResume;
   private boolean stoppedSinceLastResume;
   private boolean voiceSessionActive;
   private volatile boolean usePackagedAssets;
+  private final AtomicBoolean liveRecoveryProbeInFlight = new AtomicBoolean(false);
   private String lastRequestedUrl;
   private PowerManager powerManager;
+  private ConnectivityManager connectivityManager;
+  private ConnectivityManager.NetworkCallback networkCallback;
   private Object thermalStatusListener;
   private final BroadcastReceiver powerSaveReceiver = new BroadcastReceiver() {
     @Override
@@ -69,9 +99,12 @@ public final class WebAppActivity extends ComponentActivity {
   };
   private final ArrayDeque<Long> renderCrashTimestamps = new ArrayDeque<>();
   private PermissionRequest pendingAudioPermissionRequest;
+  private final List<Runnable> pendingNotificationCallbacks = new ArrayList<>();
   private ValueCallback<Uri[]> pendingFilePathCallback;
-  /** The link the running page is asked to open; it collects it over the bridge. */
-  private String pendingAppLink;
+  /** ID-keyed FIFO queue of links the running page is asked to open. */
+  private final ArrayDeque<PendingAppLink> pendingAppLinks = new ArrayDeque<>();
+  private long nextAppLinkId = 1;
+  private Runnable pendingSignInCloseCheck;
   private final ActivityResultLauncher<Intent> fileChooserLauncher = registerForActivityResult(
     new ActivityResultContracts.StartActivityForResult(),
     result -> deliverFileChooserResult(result.getResultCode(), result.getData())
@@ -112,6 +145,80 @@ public final class WebAppActivity extends ComponentActivity {
       showUnsupportedWebView();
     }
     watchPowerState();
+    watchNetworkRecovery();
+  }
+
+  /** Automatically recovers from offline APK packaged fallback once live HTTPS becomes reachable. */
+  private void watchNetworkRecovery() {
+    connectivityManager = (ConnectivityManager) getSystemService(Context.CONNECTIVITY_SERVICE);
+    if (connectivityManager == null) return;
+    NetworkRequest request = new NetworkRequest.Builder()
+      .addCapability(NetworkCapabilities.NET_CAPABILITY_INTERNET)
+      .addCapability(NetworkCapabilities.NET_CAPABILITY_VALIDATED)
+      .build();
+    networkCallback = new ConnectivityManager.NetworkCallback() {
+      @Override
+      public void onAvailable(Network network) {
+        probeLiveAndRecoverIfPackaged();
+      }
+    };
+    try {
+      connectivityManager.registerNetworkCallback(request, networkCallback);
+    } catch (Exception ignored) {
+      networkCallback = null;
+    }
+  }
+
+  private void unwatchNetworkRecovery() {
+    if (connectivityManager != null && networkCallback != null) {
+      try {
+        connectivityManager.unregisterNetworkCallback(networkCallback);
+      } catch (Exception ignored) {
+        // Callback was already unregistered.
+      }
+    }
+    networkCallback = null;
+  }
+
+  private void probeLiveAndRecoverIfPackaged() {
+    if (!usePackagedAssets || !liveRecoveryProbeInFlight.compareAndSet(false, true)) return;
+    new Thread(() -> {
+      boolean reachable = false;
+      HttpURLConnection connection = null;
+      try {
+        connection = (HttpURLConnection) new URL(AppConfiguration.START_URL).openConnection();
+        connection.setRequestMethod("HEAD");
+        connection.setConnectTimeout(5_000);
+        connection.setReadTimeout(5_000);
+        connection.setInstanceFollowRedirects(false);
+        int status = connection.getResponseCode();
+        reachable = status >= 200 && status < 500;
+      } catch (Exception ignored) {
+        reachable = false;
+      } finally {
+        if (connection != null) connection.disconnect();
+        liveRecoveryProbeInFlight.set(false);
+      }
+      if (reachable && usePackagedAssets) {
+        runOnUiThread(() -> {
+          if (isFinishing() || isDestroyed() || !usePackagedAssets || webView == null) return;
+          usePackagedAssets = false;
+          String target = webView.getUrl();
+          if (target == null || target.isEmpty()) {
+            target = lastRequestedUrl != null ? lastRequestedUrl : AppConfiguration.START_URL;
+          }
+          lastRequestedUrl = target;
+          webView.loadUrl(target);
+        });
+      }
+    }, "xmatrix-live-recovery").start();
+  }
+
+  String initialPowerStateScript() {
+    PowerManager pm = powerManager != null ? powerManager : (PowerManager) getSystemService(Context.POWER_SERVICE);
+    int thermalStatus = Build.VERSION.SDK_INT >= Build.VERSION_CODES.Q && pm != null ? pm.getCurrentThermalStatus() : 0;
+    boolean powerSave = pm != null && pm.isPowerSaveMode();
+    return NativePowerState.script(NativePowerState.thermalStateName(thermalStatus), powerSave);
   }
 
   /** Battery Saver and thermal changes reach the page as they happen, as on iOS. */
@@ -201,8 +308,20 @@ public final class WebAppActivity extends ComponentActivity {
 
   @Override
   protected void onPause() {
-    if (webView != null && VoiceCallService.shouldPauseWebView(voiceSessionActive)) {
-      webView.onPause();
+    pausedSinceLastResume = true;
+    WebView currentWebView = webView;
+    boolean shouldPause = currentWebView != null && VoiceCallService.shouldPauseWebView(voiceSessionActive);
+    if (shouldPause) {
+      if (bridgeInstalled && !voiceSessionActive && currentWebView.getUrl() != null) {
+        // Dispatch suspend BEFORE webView.onPause() halts Chromium JS timers so live streams/timers stop cleanly.
+        currentWebView.evaluateJavascript(NativePowerState.SUSPEND_SCRIPT, value -> {
+          if (pausedSinceLastResume && webView == currentWebView && VoiceCallService.shouldPauseWebView(voiceSessionActive)) {
+            currentWebView.onPause();
+          }
+        });
+      } else {
+        currentWebView.onPause();
+      }
     }
     super.onPause();
   }
@@ -210,10 +329,8 @@ public final class WebAppActivity extends ComponentActivity {
   @Override
   protected void onStop() {
     stoppedSinceLastResume = true;
-    // Stop the page's clocks and heartbeats in the background, as iOS does; a
-    // live voice call keeps them running.
-    if (webView != null && bridgeInstalled && !voiceSessionActive && webView.getUrl() != null) {
-      webView.evaluateJavascript(NativePowerState.SUSPEND_SCRIPT, null);
+    if (webView != null && VoiceCallService.shouldPauseWebView(voiceSessionActive)) {
+      webView.onPause();
     }
     super.onStop();
   }
@@ -221,32 +338,61 @@ public final class WebAppActivity extends ComponentActivity {
   @Override
   protected void onResume() {
     super.onResume();
+    boolean wasSuspended = pausedSinceLastResume || stoppedSinceLastResume;
+    pausedSinceLastResume = false;
+    stoppedSinceLastResume = false;
     if (webView != null) {
       webView.onResume();
-      if (stoppedSinceLastResume) {
-        stoppedSinceLastResume = false;
-        if (bridgeInstalled && webView.getUrl() != null) {
-          webView.evaluateJavascript("window.dispatchEvent(new Event('xmatrix:native-resume'));", null);
-        }
+      if (wasSuspended && bridgeInstalled && webView.getUrl() != null) {
+        webView.evaluateJavascript("window.dispatchEvent(new Event('xmatrix:native-resume'));", null);
       }
       publishPowerState();
+      probeLiveAndRecoverIfPackaged();
     }
     if (bridge != null && bridge.signInPending() && webView != null) {
-      // A returning sign-in arrives through onNewIntent first; anything still waiting
-      // a moment later means the tab was closed.
-      webView.postDelayed(() -> {
-        if (bridge != null && bridge.signInPending()) bridge.signInClosed();
-      }, 600);
+      // A returning sign-in arrives through onNewIntent first; tag the delayed check with
+      // the exact attempt ID so a newer sign-in attempt can never be aborted by an older timer.
+      cancelPendingSignInCloseCheck();
+      long attemptId = bridge.currentSignInAttemptId();
+      Runnable check = () -> {
+        pendingSignInCloseCheck = null;
+        if (bridge != null && bridge.signInPending()) bridge.signInClosed(attemptId);
+      };
+      pendingSignInCloseCheck = check;
+      webView.postDelayed(check, 600);
     }
+  }
+
+  void cancelPendingSignInCloseCheck() {
+    if (pendingSignInCloseCheck != null && webView != null) {
+      webView.removeCallbacks(pendingSignInCloseCheck);
+    }
+    pendingSignInCloseCheck = null;
+  }
+
+  void clearWebViewSession(Runnable onDone) {
+    WebStorage.getInstance().deleteAllData();
+    if (webView != null) {
+      webView.clearCache(true);
+      webView.clearFormData();
+      webView.clearHistory();
+    }
+    CookieManager cookieManager = CookieManager.getInstance();
+    cookieManager.removeAllCookies(removed -> {
+      cookieManager.flush();
+      onDone.run();
+    });
   }
 
   @Override
   protected void onDestroy() {
+    cancelPendingSignInCloseCheck();
     backRequestInFlight = false;
     setVoiceSessionActive(false);
     denyPendingAudioPermission();
     cancelPendingFileChooser();
     unwatchPowerState();
+    unwatchNetworkRecovery();
     if (bridge != null) {
       bridge.destroy();
       bridge = null;
@@ -311,8 +457,34 @@ public final class WebAppActivity extends ComponentActivity {
     }
   }
 
+  boolean wasNotificationPermissionRequested() {
+    SharedPreferences prefs = getSharedPreferences(PREFS_NAME, MODE_PRIVATE);
+    return prefs.getBoolean(PREF_NOTIFICATION_REQUESTED, false);
+  }
+
+  private void markNotificationPermissionRequested() {
+    getSharedPreferences(PREFS_NAME, MODE_PRIVATE)
+      .edit()
+      .putBoolean(PREF_NOTIFICATION_REQUESTED, true)
+      .apply();
+  }
+
   void requestNotificationPermissionIfNeeded() {
     if (Build.VERSION.SDK_INT >= 33 && checkSelfPermission(Manifest.permission.POST_NOTIFICATIONS) != PackageManager.PERMISSION_GRANTED) {
+      markNotificationPermissionRequested();
+      requestPermissions(new String[] { Manifest.permission.POST_NOTIFICATIONS }, NOTIFICATION_PERMISSION_REQUEST);
+    }
+  }
+
+  void requestNotificationPermissionAsync(Runnable onSettled) {
+    if (Build.VERSION.SDK_INT < 33 || checkSelfPermission(Manifest.permission.POST_NOTIFICATIONS) == PackageManager.PERMISSION_GRANTED) {
+      onSettled.run();
+      return;
+    }
+    boolean shouldPrompt = pendingNotificationCallbacks.isEmpty();
+    pendingNotificationCallbacks.add(onSettled);
+    if (shouldPrompt) {
+      markNotificationPermissionRequested();
       requestPermissions(new String[] { Manifest.permission.POST_NOTIFICATIONS }, NOTIFICATION_PERMISSION_REQUEST);
     }
   }
@@ -383,6 +555,14 @@ public final class WebAppActivity extends ComponentActivity {
   @Override
   public void onRequestPermissionsResult(int requestCode, String[] permissions, int[] grantResults) {
     super.onRequestPermissionsResult(requestCode, permissions, grantResults);
+    if (requestCode == NOTIFICATION_PERMISSION_REQUEST) {
+      List<Runnable> callbacks = new ArrayList<>(pendingNotificationCallbacks);
+      pendingNotificationCallbacks.clear();
+      for (Runnable callback : callbacks) {
+        callback.run();
+      }
+      return;
+    }
     if (requestCode != AUDIO_PERMISSION_REQUEST) {
       return;
     }
@@ -544,24 +724,37 @@ public final class WebAppActivity extends ComponentActivity {
     }
     String targetUrl = intentUrl(intent);
     if (targetUrl == null) return;
-    pendingAppLink = targetUrl;
+    long linkId = nextAppLinkId++;
+    pendingAppLinks.addLast(new PendingAppLink(linkId, targetUrl));
     WebAppLinks.announce(currentWebView, announced -> {
-      if (!announced && webView == currentWebView) appLinkHandled(false);
+      if (!announced && webView == currentWebView) appLinkHandled(linkId, false);
     });
   }
 
-  String pendingAppLink() {
-    return pendingAppLink;
+  JSONObject pendingAppLinkEntry() throws Exception {
+    PendingAppLink head = pendingAppLinks.peekFirst();
+    if (head == null) return null;
+    return new JSONObject().put("id", head.id).put("url", head.url);
   }
 
-  /** The page opened the link itself, or the app loads it. */
-  void appLinkHandled(boolean opened) {
-    String targetUrl = pendingAppLink;
-    pendingAppLink = null;
-    if (opened || targetUrl == null || webView == null) return;
+  /** The page opened the link itself, or the app loads it (matched strictly by link ID). */
+  void appLinkHandled(long id, boolean opened) {
+    PendingAppLink matched = null;
+    if (id < 0) {
+      matched = pendingAppLinks.pollFirst();
+    } else {
+      for (PendingAppLink entry : pendingAppLinks) {
+        if (entry.id == id) {
+          matched = entry;
+          pendingAppLinks.remove(entry);
+          break;
+        }
+      }
+    }
+    if (opened || matched == null || webView == null) return;
     usePackagedAssets = false;
-    lastRequestedUrl = targetUrl;
-    webView.loadUrl(targetUrl);
+    lastRequestedUrl = matched.url;
+    webView.loadUrl(matched.url);
   }
 
   private static String intentUrl(Intent intent) {
