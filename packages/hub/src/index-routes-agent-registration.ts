@@ -8,8 +8,8 @@ import { readBoundedRequestBody, requireAuth, requireHumanAuth, requestFailure }
 import { failureResponse } from "./error-contract";
 import { changeAgentEnvironment, controlAgentRegistration, describeAgentHarness, getAgentEnvironment, getAgentRegistration,
   listAgentRegistrations, refreshAgentRegistrationQuota } from "./agent-registrations";
+import { PRIVATE_NO_STORE as NO_STORE, waitUntilSafe } from "./route-helpers";
 
-const NO_STORE = { "cache-control": "private, no-store" };
 /** The catalog the Agents page groups; a Space past it is refused rather than truncated. */
 const CATALOG_LIMIT = 500;
 
@@ -92,10 +92,9 @@ export function registerAgentRegistrationRoutes(app: Hono<{ Bindings: Env }>, de
     if (c.req.query("quota") === "refresh") {
       // The Agents page is open: ask the Space's daemons to read quota again
       // after answering. Each daemon is probed at most once a minute.
-      const refresh = port.refreshQuota(c.env, { actorUserId: user.id, spaceId })
+      waitUntilSafe(c, port.refreshQuota(c.env, { actorUserId: user.id, spaceId })
         .catch((error: unknown) => console.warn("Registration quota refresh failed", {
-          error: error instanceof Error ? error.message : String(error) }));
-      try { c.executionCtx.waitUntil(refresh); } catch { /* no ExecutionContext outside Workers */ }
+          error: error instanceof Error ? error.message : String(error) })));
     }
     return c.json({ registrations, capabilities: groupAgentRegistrationCatalog(spaceId, registrations) }, 200, NO_STORE);
   }));

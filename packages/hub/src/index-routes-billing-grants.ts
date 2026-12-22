@@ -11,7 +11,8 @@ import { recordAdminAudit } from "./admin-audit";
 import { authDirectoryEmails, authDirectoryUserIdBy } from "./auth-authority";
 import { internalAddress, listedInternalAddresses } from "./internal-accounts";
 import { platformAdminForRequest } from "./index-routes-admin";
-import { PermissionFailure, jsonErrors, readBoundedRequestBody, requireAuth, requireLiveAgentRun } from "./index-shared";
+import { PermissionFailure, requireAuth, requireLiveAgentRun } from "./index-shared";
+import { hubRouter, PRIVATE_NO_STORE as PRIVATE, readBoundedJsonObject } from "./route-helpers";
 import { createPostgresAuthorityDatabase } from "./postgres-authority-fleet";
 import { POSTGRES_AUTHORITY_TIMEOUTS, controlErrorResponse, postgresAuthorityShardId } from "./postgres-authority-http";
 import { readPostgresAdminUserDetail } from "./postgres-admin-user-detail";
@@ -21,7 +22,6 @@ export const BILLING_GRANT_CANDIDATE_ROUTE = "/api/admin/billing-grants/candidat
 /** The audit actor recorded when the grant credential, not a person, makes the call. */
 export const BILLING_GRANT_TOKEN_ACTOR = "operator-token:billing-grant";
 const MAX_GRANT_REQUEST_BYTES = 4_096;
-const PRIVATE = { "cache-control": "private, no-store" };
 
 export async function grantRecipient(env: Env, userId: string): Promise<string> {
   const email = (await authDirectoryEmails(env, [userId])).get(userId);
@@ -71,9 +71,10 @@ export async function grantOperator(
 }
 
 export function registerIndexRoutesBillingGrants(app: Hono<{ Bindings: Env }>): void {
+  const r = hubRouter(app, { headers: PRIVATE });
   /* Who a piece of feedback belongs to, by email or xMatrix handle: their user id, the Spaces they own with
      plan and activity, and any grant they already received. */
-  app.get(BILLING_GRANT_CANDIDATE_ROUTE, (c) => jsonErrors(c, async () => {
+  r.get(BILLING_GRANT_CANDIDATE_ROUTE, {}, async ({ c }) => {
     const email = c.req.query("email")?.trim() ?? "";
     const handle = c.req.query("handle")?.trim() ?? "";
     const userIdQuery = c.req.query("userId")?.trim() ?? "";
@@ -82,8 +83,7 @@ export function registerIndexRoutesBillingGrants(app: Hono<{ Bindings: Env }>): 
     }
     await grantOperator(c.req.raw, c.env, "billing-grant.read", userIdQuery ? { kind: "user", id: userIdQuery }
       : email ? { kind: "email", id: email } : { kind: "handle", id: handle });
-    const userId = userIdQuery ||
-      await authDirectoryUserIdBy(c.env, email ? "email" : "handle", email || handle);
+    const userId = userIdQuery || await authDirectoryUserIdBy(c.env, email ? "email" : "handle", email || handle);
     if (!userId) return c.json({ error: "No registered user", code: "billing_grant_user_not_found" }, 404, PRIVATE);
     const now = new Date().toISOString();
     const [detail, grant, emails] = await Promise.all([
@@ -91,7 +91,7 @@ export function registerIndexRoutesBillingGrants(app: Hono<{ Bindings: Env }>): 
       grantRepositories(c.env).grants.read(crypto.randomUUID(), userId),
       authDirectoryEmails(c.env, [userId]).catch(() => new Map<string, string>()),
     ]);
-    return c.json({
+    return {
       userId,
       internal: internalAddress(c.env, emails.get(userId) ?? email, await listedInternalAddresses(c.env)),
       email: emails.get(userId) ?? (email || undefined),
@@ -101,21 +101,16 @@ export function registerIndexRoutesBillingGrants(app: Hono<{ Bindings: Env }>): 
         spaceId: space.spaceId, name: space.name, members: space.members, messages: space.messages,
         ...(space.billing ? { billing: space.billing } : {}),
       })),
-    }, 200, PRIVATE);
-  }));
+    };
+  });
 
   // No legacy Space-targeted request may silently turn into outbound mail.
-  app.post(ADMIN_BILLING_GRANTS_HUB_ROUTE, (c) => jsonErrors(c, async () => {
-    const buffer = await readBoundedRequestBody(c.req.raw, MAX_GRANT_REQUEST_BYTES);
+  r.post(ADMIN_BILLING_GRANTS_HUB_ROUTE, {}, async ({ c }) => {
     const invalid = () => c.json({ error: "Use billing grant issue with a recipient and reference, without a Space.",
       code: "invalid_billing_grant" }, 400, PRIVATE);
-    if (!buffer) return invalid();
-    let body: Record<string, unknown>;
-    try {
-      const parsed: unknown = JSON.parse(new TextDecoder().decode(buffer));
-      if (!parsed || typeof parsed !== "object" || Array.isArray(parsed)) return invalid();
-      body = parsed as Record<string, unknown>;
-    } catch { return invalid(); }
+    const parsed = await readBoundedJsonObject(c.req.raw, MAX_GRANT_REQUEST_BYTES);
+    if (!parsed.ok) return invalid();
+    const body = parsed.body;
     const target = typeof body.userId === "string" ? body.userId.trim() : "";
     const address = typeof body.email === "string" ? body.email.trim().toLowerCase() : "";
     const manual = body.delivery === "manual";
@@ -136,7 +131,7 @@ export function registerIndexRoutesBillingGrants(app: Hono<{ Bindings: Env }>): 
       const { grant, send } = await grants.issue({
         requestId, userId, reference: body.reference, reason: body.reason, actor, digest, resend: body.resend === true,
       });
-      if (!send) return c.json({ grant, replayed: true }, 200, PRIVATE);
+      if (!send) return { grant, replayed: true };
       if (manual) return c.json({ grant, replayed: false, code }, 201, PRIVATE);
       try {
         await sendEmail(c.env, email, grantCodeEmail(code, appOrigin(c.env)));
@@ -149,5 +144,5 @@ export function registerIndexRoutesBillingGrants(app: Hono<{ Bindings: Env }>): 
     } catch (error) {
       return controlErrorResponse(error);
     }
-  }));
+  });
 }

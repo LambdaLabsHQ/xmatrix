@@ -6,12 +6,12 @@ import {
 import type { Env } from "./types";
 import type { SetupIntentRead } from "./device-auth";
 import { readBearerToken } from "./auth";
-import { getDeviceAuthBroker, internalClientHeaders, jsonErrors, requireAuth, requireHumanAuth } from "./index-shared";
+import { getDeviceAuthBroker, internalClientHeaders } from "./index-shared";
+import { relayResponse } from "./private-response";
+import { hubRouter, PRIVATE_NO_STORE as NO_STORE, readJsonObject } from "./route-helpers";
 import { listAgentRegistrations } from "./agent-registrations";
 import { listOwnerMachineDaemons, machineRepository } from "./machines";
 import { getSpace } from "./space-reads";
-
-const NO_STORE = { "cache-control": "private, no-store" };
 
 /**
  * Connecting a machine from the Web (docs/design/onboarding-connect-machine.md).
@@ -19,47 +19,44 @@ const NO_STORE = { "cache-control": "private, no-store" };
  * Machine and the Space say, so the page reads one derived status.
  */
 export function registerSetupIntentRoutes(app: Hono<{ Bindings: Env }>): void {
-  app.post(HUB_ROUTES.setup_intents, (c) => jsonErrors(c, async () => {
-    const owner = requireHumanAuth(await requireAuth(c.req.raw, c.env));
-    const body = (await c.req.json().catch(() => ({}))) as { spaceId?: unknown };
+  const r = hubRouter(app, { headers: NO_STORE });
+  const relay = (response: Response) => relayResponse(response, NO_STORE);
+
+  r.post(HUB_ROUTES.setup_intents, { auth: "human" }, async ({ c, user: owner }) => {
+    const body = await readJsonObject(c);
     if (typeof body.spaceId !== "string" || !body.spaceId) return c.json({ error: "spaceId is required" }, 400);
     // Membership only: adding an Agent later is decided by the Space's own policy.
     await getSpace(c.env, { spaceId: body.spaceId, principal: { kind: "user", id: owner.id } });
     const response = await broker(c, "create", { ownerUserId: owner.id, spaceId: body.spaceId });
     if (!response.ok) return relay(response);
     const { intent } = await response.json() as { intent: SetupIntentRead["intent"] };
-    return c.json(await setupIntentStatus(c.env, owner.id, { intent }), 200, NO_STORE);
-  }));
+    return setupIntentStatus(c.env, owner.id, { intent });
+  });
 
-  app.get("/api/setup-intents/:intentId", (c) => jsonErrors(c, async () => {
-    const owner = requireHumanAuth(await requireAuth(c.req.raw, c.env));
+  r.get("/api/setup-intents/:intentId", { auth: "human" }, async ({ c, user: owner }) => {
     const response = await broker(c, "read", { ownerUserId: owner.id, intentId: c.req.param("intentId") });
     if (!response.ok) return relay(response);
-    return c.json(await setupIntentStatus(c.env, owner.id, await response.json() as SetupIntentRead), 200, NO_STORE);
-  }));
+    return setupIntentStatus(c.env, owner.id, await response.json() as SetupIntentRead);
+  });
 
-  app.post("/api/setup-intents/:intentId/approve", (c) => jsonErrors(c, async () => {
+  r.post("/api/setup-intents/:intentId/approve", { auth: "human" }, async ({ c, user: owner }) => {
     const authorization = c.req.header("authorization");
-    const owner = requireHumanAuth(await requireAuth(c.req.raw, c.env));
-    const body = (await c.req.json().catch(() => ({}))) as { userCode?: unknown };
+    const body = await readJsonObject(c);
     return relay(await broker(c, "approve", {
       ownerUserId: owner.id, intentId: c.req.param("intentId"), userCode: body.userCode,
     }, readBearerToken(authorization) ? authorization : undefined));
-  }));
+  });
 
-  app.post("/api/setup-intents/:intentId/decline", (c) => jsonErrors(c, async () => {
-    const owner = requireHumanAuth(await requireAuth(c.req.raw, c.env));
-    return relay(await broker(c, "decline", { ownerUserId: owner.id, intentId: c.req.param("intentId") }));
-  }));
+  r.post("/api/setup-intents/:intentId/decline", { auth: "human" }, async ({ c, user: owner }) =>
+    relay(await broker(c, "decline", { ownerUserId: owner.id, intentId: c.req.param("intentId") })));
 
   /* The terminal, now signed in as the owner, says which Machine it became. */
-  app.post("/api/setup-intents/:intentId/machine", (c) => jsonErrors(c, async () => {
-    const owner = requireHumanAuth(await requireAuth(c.req.raw, c.env));
-    const body = (await c.req.json().catch(() => ({}))) as { machineId?: unknown };
+  r.post("/api/setup-intents/:intentId/machine", { auth: "human" }, async ({ c, user: owner }) => {
+    const body = await readJsonObject(c);
     return relay(await broker(c, "machine", {
       ownerUserId: owner.id, intentId: c.req.param("intentId"), machineId: body.machineId,
     }));
-  }));
+  });
 }
 
 async function broker(c: Context<{ Bindings: Env }>, action: string, body: Record<string, unknown>,
@@ -72,13 +69,6 @@ async function broker(c: Context<{ Bindings: Env }>, action: string, body: Recor
     }),
     body: JSON.stringify(body),
   }));
-}
-
-function relay(response: Response): Response {
-  return new Response(response.body, {
-    status: response.status,
-    headers: { "content-type": "application/json", ...NO_STORE },
-  });
 }
 
 /** What the page shows, from the broker's read plus the Machine and the Space. */

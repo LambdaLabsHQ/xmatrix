@@ -1,3 +1,9 @@
+import { unifiedSharePath } from "@xmatrix/protocol";
+import type { AuthUser } from "./auth";
+import { shareSiteOrigin } from "./deployment-origins";
+import { sendPageShareEmails } from "./page-share-email";
+import { waitUntilSafe, type HubContext } from "./route-helpers";
+
 /**
  * Shared HTTP validation helpers (`ETag`, `If-None-Match`, `HEAD` / `304`) for
  * public share endpoints (`/api/public/pages/*` and `/api/public/channels/*`).
@@ -92,4 +98,71 @@ export function notifyPublicShareIndexNow(input: {
     .then((response) => response.ok)
     .catch(() => false)
     .finally(() => clearTimeout(timer));
+}
+
+/** Parses optional publication mutation fields; returns null when none are provided. */
+export function parsePublicationPatch(body: Record<string, unknown>): {
+  readonly published?: boolean;
+  readonly publicSlug?: string | null;
+  readonly publicHistoryEnabled?: boolean;
+} | null {
+  const published = typeof body.published === "boolean" ? body.published : undefined;
+  const publicSlug = "publicSlug" in body
+    ? (typeof body.publicSlug === "string" || body.publicSlug === null ? body.publicSlug : undefined)
+    : undefined;
+  const publicHistoryEnabled = typeof body.publicHistoryEnabled === "boolean" ? body.publicHistoryEnabled : undefined;
+  if (published === undefined && publicSlug === undefined && publicHistoryEnabled === undefined) return null;
+  return {
+    ...(published !== undefined ? { published } : {}),
+    ...(publicSlug !== undefined ? { publicSlug } : {}),
+    ...(publicHistoryEnabled !== undefined ? { publicHistoryEnabled } : {}),
+  };
+}
+
+/** Schedules a best-effort IndexNow ping after publishing a Page or Channel. */
+export function schedulePublicShareIndexNow(
+  c: HubContext,
+  kind: "page" | "channel",
+  target: { readonly publicId: string; readonly publicSlug?: string | null; readonly title?: string },
+): void {
+  const canonicalPath = unifiedSharePath(kind, {
+    publicId: target.publicId,
+    publicSlug: target.publicSlug ?? null,
+    ...(target.title !== undefined ? { title: target.title } : {}),
+    published: true,
+  });
+  waitUntilSafe(c, notifyPublicShareIndexNow({
+    siteOrigin: shareSiteOrigin(c.env),
+    canonicalPath,
+  }));
+}
+
+/** Sends guest share invitation emails for a Page or Channel when new addresses were added. */
+export async function deliverSharedGuestEmails(
+  c: HubContext,
+  kind: "page" | "channel",
+  authUser: AuthUser,
+  shared: {
+    readonly added: readonly string[];
+    readonly spaceName: string;
+    readonly title: string;
+    readonly sharing: { readonly publicId?: string | null; readonly publicSlug?: string | null; readonly published: boolean };
+  },
+  fallbackUrl: string,
+): Promise<{ sent: string[]; failed: Array<{ email: string; error: string }> }> {
+  if (!shared.added.length) return { sent: [], failed: [] };
+  const url = shared.sharing.publicId
+    ? `${shareSiteOrigin(c.env)}${unifiedSharePath(kind, {
+        publicId: shared.sharing.publicId,
+        publicSlug: shared.sharing.publicSlug,
+        title: shared.title,
+        published: shared.sharing.published,
+      })}`
+    : fallbackUrl;
+  return sendPageShareEmails(c.env, [...shared.added], {
+    sharedBy: authUser.name?.trim() || authUser.email,
+    spaceName: shared.spaceName,
+    title: shared.title,
+    url,
+  });
 }

@@ -6,7 +6,8 @@ import {
   channelBlockUndo,
   channelMessageResult,
 } from "./channel-messages";
-import { jsonErrors, productCommandId, requireAuth } from "./index-shared";
+import { productCommandId, requireAuth } from "./index-shared";
+import { hubRouter, PRIVATE_NO_STORE } from "./route-helpers";
 import { recordChannelBlockAttention } from "./runtime-transport/agent-attention";
 import type { Env } from "./types";
 
@@ -106,32 +107,25 @@ export function registerBlockRevisionRoutes(
 ): void {
   const readHistory = deps.history ?? channelBlockHistory;
   const runUndo = deps.undo ?? channelBlockUndo;
+  const r = hubRouter(app);
 
-  app.get("/api/channels/:channelId/messages/:messageId/revisions", (c) => jsonErrors(c, async () => {
+  r.get("/api/channels/:channelId/messages/:messageId/revisions", { headers: PRIVATE_NO_STORE }, async ({ c }) => {
     const resolved = await resolveRevisionActor(c, deps);
     if (resolved instanceof Response) return resolved;
     const { channelId, messageId, principal } = resolved;
-    const limitParam = c.req.query("limit");
-    const limit = parsePositiveInt(limitParam, MAX_REVISION_LIMIT);
-    if (limit === null) {
-      return c.json({ error: "limit must be a positive integer" }, 400);
-    }
+    const limit = parsePositiveInt(c.req.query("limit"), MAX_REVISION_LIMIT);
+    if (limit === null) return c.json({ error: "limit must be a positive integer" }, 400);
     const result = await channelMessageResult(async () => ({
       ...sanitizeBlockRevisionHistory(
-        await readHistory(c.env, {
-          channelId,
-          blockId: messageId,
-          principal,
-          ...(limit !== undefined ? { limit } : {}),
-        }),
+        await readHistory(c.env, { channelId, blockId: messageId, principal, ...(limit !== undefined ? { limit } : {}) }),
       ),
     }));
     if (!result.ok) return result.response;
     recordChannelBlockAttention(c, resolved.run, channelId, messageId, "reading");
-    return c.json(result.payload, 200, { "cache-control": "private, no-store" });
-  }));
+    return result.payload;
+  });
 
-  app.post("/api/channels/:channelId/messages/:messageId/undo", (c) => jsonErrors(c, async () => {
+  r.post("/api/channels/:channelId/messages/:messageId/undo", {}, async ({ c }) => {
     const resolved = await resolveRevisionActor(c, deps);
     if (resolved instanceof Response) return resolved;
     const { channelId, messageId, principal } = resolved;
@@ -139,30 +133,21 @@ export function registerBlockRevisionRoutes(
     if (rawBody !== null && (typeof rawBody !== "object" || Array.isArray(rawBody))) {
       return c.json({ error: "Undo request must be a JSON object" }, 400);
     }
-    const body = (rawBody ?? {}) as {
-      targetRevision?: unknown;
-      expectedEntityVersion?: unknown;
-    };
+    const body = (rawBody ?? {}) as { targetRevision?: unknown; expectedEntityVersion?: unknown };
     const targetRevision = parsePositiveInt(body.targetRevision);
-    if (targetRevision === null) {
-      return c.json({ error: "targetRevision must be a positive integer" }, 400);
-    }
+    if (targetRevision === null) return c.json({ error: "targetRevision must be a positive integer" }, 400);
     const expectedEntityVersion = parsePositiveInt(body.expectedEntityVersion);
-    if (expectedEntityVersion === null) {
-      return c.json({ error: "expectedEntityVersion must be a positive integer" }, 400);
-    }
+    if (expectedEntityVersion === null) return c.json({ error: "expectedEntityVersion must be a positive integer" }, 400);
     const result = await channelMessageResult(() =>
       runUndo(c.env, channelId, {
         commandId: productCommandId(c.req.raw, "block-undo"),
-        channelId,
-        blockId: messageId,
-        principal,
+        channelId, blockId: messageId, principal,
         ...(targetRevision !== undefined ? { targetRevision } : {}),
         ...(expectedEntityVersion !== undefined ? { expectedEntityVersion } : {}),
       }),
     );
     if (!result.ok) return result.response;
     recordChannelBlockAttention(c, resolved.run, channelId, messageId, "editing");
-    return c.json({ ok: true, ...result.payload });
-  }));
+    return { ok: true, ...result.payload };
+  });
 }
