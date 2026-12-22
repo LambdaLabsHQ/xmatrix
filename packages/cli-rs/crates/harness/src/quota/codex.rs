@@ -590,10 +590,9 @@ async fn app_server_rpc_request(
     let mut child = probe_command(program, home).spawn().map_err(|error| {
         CodexResetCreditError::Failed(format!("Could not start Codex app-server: {error}"))
     })?;
-    let mut stdin = child
-        .stdin
-        .take()
-        .ok_or_else(|| CodexResetCreditError::Failed("Codex app-server stdin unavailable".into()))?;
+    let mut stdin = child.stdin.take().ok_or_else(|| {
+        CodexResetCreditError::Failed("Codex app-server stdin unavailable".into())
+    })?;
     let stdout = child.stdout.take().ok_or_else(|| {
         CodexResetCreditError::Failed("Codex app-server stdout unavailable".into())
     })?;
@@ -704,551 +703,261 @@ async fn read_rpc_response(
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::quota::assert_provider_window_labels as assert_labels;
+    use serde_json::json;
 
-    /// A real `account/rateLimits/read` result (Codex 0.172.0, account id
-    /// removed), with the 5-hour primary and weekly secondary windows.
     fn sample_response() -> Value {
-        let snapshot = serde_json::json!({
+        let snap = json!({
             "limitId": "codex",
             "primary": { "usedPercent": 3, "windowDurationMins": 300, "resetsAt": 1795559834 },
             "secondary": { "usedPercent": 41, "windowDurationMins": 10080, "resetsAt": 1796146634 },
             "credits": { "hasCredits": true, "unlimited": false, "balance": "137.5" },
-            "individualLimit": null,
-            "spendControlReached": false,
-            "planType": "plus",
-            "rateLimitReachedType": null
+            "individualLimit": null, "spendControlReached": false, "planType": "plus", "rateLimitReachedType": null
         });
-        serde_json::json!({
-            "ordinaryUsageAllowed": true,
-            "rateLimits": snapshot.clone(),
-            "rateLimitsByLimitId": { "codex": snapshot },
-            "rateLimitResetCredits": { "availableCount": 1, "credits": null },
-            "rateLimitUpsell": null
+        json!({
+            "ordinaryUsageAllowed": true, "rateLimits": snap.clone(),
+            "rateLimitsByLimitId": { "codex": snap },
+            "rateLimitResetCredits": { "availableCount": 1, "credits": null }, "rateLimitUpsell": null
         })
     }
 
-    #[test]
-    fn account_read_extracts_chatgpt_email_and_ignores_api_key_or_blank() {
-        assert_eq!(
-            codex_account_email_from_response(&serde_json::json!({
-                "account": { "type": "chatgpt", "email": " dev@example.com ", "planType": "plus" }
-            })),
-            Some("dev@example.com".to_string())
-        );
-        assert_eq!(
-            codex_account_email_from_response(&serde_json::json!({
-                "account": { "type": "apiKey", "email": null }
-            })),
-            None
-        );
-        assert_eq!(
-            codex_account_email_from_response(&serde_json::json!({
-                "account": { "email": "   " }
-            })),
-            None
-        );
+    fn acct_of(v: &Value) -> LlmQuotaAccount {
+        codex_account_usage_from_response(v).unwrap().quota_account.unwrap()
     }
 
     #[test]
-    fn account_read_yields_one_codex_meter_with_5h_and_1w_windows() {
+    fn account_parsing_credits_buckets_snake_case_and_rejections() {
+        for (payload, expected) in [
+            (json!({ "account": { "type": "chatgpt", "email": " dev@example.com ", "planType": "plus" } }), Some("dev@example.com")),
+            (json!({ "account": { "type": "apiKey", "email": null } }), None),
+            (json!({ "account": { "email": "   " } }), None),
+        ] {
+            assert_eq!(codex_account_email_from_response(&payload).as_deref(), expected);
+        }
+
         let usage = codex_account_usage_from_response(&sample_response()).unwrap();
         assert!(usage.quota_observed_at.is_some());
-        let quotas = super::super::assert_provider_window_labels(usage.clone(), &["5h", "1w"]);
-        assert!(quotas.iter().all(|q| q.window.as_deref() == Some("Codex")));
-        assert_eq!(quotas[0].percent, Some(3.0));
-        assert_eq!(quotas[0].reset_at.as_deref(), Some("1795559834"));
-        assert_eq!(quotas[1].percent, Some(41.0));
-        assert_eq!(
-            usage.quota_account,
-            Some(LlmQuotaAccount {
-                allowed: Some(true),
-                credits: Some(LlmQuotaCredits {
-                    balance: Some(137.5),
-                    currency: None,
-                    unlimited: false
-                }),
-                reset_credits: Some(LlmQuotaResetCredits {
-                    available_count: 1,
-                    next_expires_at: None,
-                }),
-            })
-        );
-    }
+        let q = assert_labels(usage.clone(), &["5h", "1w"]);
+        assert!(q.iter().all(|w| w.window.as_deref() == Some("Codex")));
+        assert_eq!((q[0].percent, q[0].reset_at.as_deref(), q[1].percent), (Some(3.0), Some("1795559834"), Some(41.0)));
+        let exp_acct = LlmQuotaAccount {
+            allowed: Some(true),
+            credits: Some(LlmQuotaCredits { balance: Some(137.5), currency: None, unlimited: false }),
+            reset_credits: Some(LlmQuotaResetCredits { available_count: 1, next_expires_at: None }),
+        };
+        assert_eq!(usage.quota_account, Some(exp_acct));
 
-    #[test]
-    fn reset_credits_pick_earliest_available_expiry_and_skip_zero_or_redeemed() {
-        let mut response = sample_response();
-        response["rateLimitResetCredits"] = serde_json::json!({
+        let mut rc = sample_response();
+        rc["rateLimitResetCredits"] = json!({
             "availableCount": 3,
             "credits": [
-                { "id": "redeemed", "status": "redeemed", "resetType": "codexRateLimits", "grantedAt": 1790000000, "expiresAt": 1795000000 },
-                { "id": "later", "status": "available", "resetType": "codexRateLimits", "grantedAt": 1790000000, "expiresAt": 1797000000 },
-                { "id": "no-expiry", "status": "available", "resetType": "codexRateLimits", "grantedAt": 1790000000, "expiresAt": null },
-                { "id": "soonest", "status": "available", "resetType": "codexRateLimits", "grantedAt": 1790000000, "expiresAt": 1796000000 }
+                { "id": "r", "status": "redeemed", "resetType": "codexRateLimits", "grantedAt": 1790000000, "expiresAt": 1795000000 },
+                { "id": "l", "status": "available", "resetType": "codexRateLimits", "grantedAt": 1790000000, "expiresAt": 1797000000 },
+                { "id": "n", "status": "available", "resetType": "codexRateLimits", "grantedAt": 1790000000, "expiresAt": null },
+                { "id": "s", "status": "available", "resetType": "codexRateLimits", "grantedAt": 1790000000, "expiresAt": 1796000000 }
             ]
         });
-        let account = codex_account_usage_from_response(&response)
-            .unwrap()
-            .quota_account
-            .unwrap();
-        assert_eq!(
-            account.reset_credits,
-            Some(LlmQuotaResetCredits {
-                available_count: 3,
-                next_expires_at: Some("2026-11-30T00:53:20Z".to_string()),
-            })
-        );
+        let exp_rc = LlmQuotaResetCredits { available_count: 3, next_expires_at: Some("2026-11-30T00:53:20Z".into()) };
+        assert_eq!(acct_of(&rc).reset_credits, Some(exp_rc));
+        rc["rateLimitResetCredits"] = json!({ "availableCount": 0, "credits": [] });
+        assert_eq!(acct_of(&rc).reset_credits, None);
 
-        response["rateLimitResetCredits"] = serde_json::json!({
-            "availableCount": 0,
-            "credits": []
-        });
-        assert_eq!(
-            codex_account_usage_from_response(&response)
-                .unwrap()
-                .quota_account
-                .unwrap()
-                .reset_credits,
-            None
-        );
-    }
+        let mut multi = sample_response();
+        multi["rateLimits"]["primary"]["usedPercent"] = 90.into();
+        multi["rateLimitsByLimitId"]["other_model"] = json!({ "primary": { "usedPercent": 77, "windowDurationMins": 300 } });
+        let qm = codex_account_usage_from_response(&multi).unwrap().quota_usages.unwrap();
+        assert_eq!((qm.len(), qm[0].percent), (2, Some(3.0)));
+        multi.as_object_mut().unwrap().remove("rateLimitsByLimitId");
+        let qm2 = codex_account_usage_from_response(&multi).unwrap().quota_usages.unwrap();
+        assert_eq!(qm2[0].percent, Some(90.0));
 
-    #[test]
-    fn codex_bucket_wins_over_the_single_bucket_view() {
-        let mut response = sample_response();
-        response["rateLimits"]["primary"]["usedPercent"] = 90.into();
-        response["rateLimitsByLimitId"]["other_model"] = serde_json::json!({
-            "primary": { "usedPercent": 77, "windowDurationMins": 300 }
-        });
-        let quotas = codex_account_usage_from_response(&response)
-            .unwrap()
-            .quota_usages
-            .unwrap();
-        assert_eq!(quotas.len(), 2, "one account meter, not one per bucket");
-        assert_eq!(quotas[0].percent, Some(3.0));
+        let legacy = json!({ "rateLimits": {
+            "primary": { "used_percent": 12.5, "window_minutes": 300, "resets_at": 1784012345 },
+            "secondary": { "used_percent": 40.0, "window_minutes": 10080, "resets_at": 1784487804 }
+        }});
+        let lu = codex_account_usage_from_response(&legacy).unwrap();
+        assert_eq!(lu.quota_account, None);
+        let lq = assert_labels(lu, &["5h", "1w"]);
+        assert_eq!((lq[0].percent, lq[1].reset_at.as_deref()), (Some(12.5), Some("1784487804")));
 
-        let mut single = sample_response();
-        single
-            .as_object_mut()
-            .unwrap()
-            .remove("rateLimitsByLimitId");
-        single["rateLimits"]["primary"]["usedPercent"] = 90.into();
-        let quotas = codex_account_usage_from_response(&single)
-            .unwrap()
-            .quota_usages
-            .unwrap();
-        assert_eq!(quotas[0].percent, Some(90.0));
-    }
-
-    #[test]
-    fn earliest_release_snake_case_windows_parse() {
-        // Codex 0.48.0 serialized the snapshot without camelCase renames.
-        let response = serde_json::json!({
-            "rateLimits": {
-                "primary": { "used_percent": 12.5, "window_minutes": 300, "resets_at": 1784012345 },
-                "secondary": { "used_percent": 40.0, "window_minutes": 10080, "resets_at": 1784487804 }
+        for (patch, exp_allowed, has_credits) in [
+            (json!({}), Some(true), true),
+            (json!({ "spendControlReached": true }), Some(false), true),
+            (json!({ "rateLimitReachedType": "workspace_member_credits_depleted" }), Some(false), true),
+            (json!({ "credits": { "hasCredits": false, "unlimited": false, "balance": "0" } }), Some(false), false),
+        ] {
+            let mut r = sample_response();
+            r.as_object_mut().unwrap().remove("rateLimitsByLimitId");
+            r["ordinaryUsageAllowed"] = false.into();
+            r["rateLimits"]["primary"]["usedPercent"] = 100.into();
+            for (k, v) in patch.as_object().unwrap() {
+                r["rateLimits"][k] = v.clone();
             }
-        });
-        let usage = codex_account_usage_from_response(&response).unwrap();
-        assert_eq!(
-            usage.quota_account, None,
-            "no account flags in that release"
-        );
-        let quotas = super::super::assert_provider_window_labels(usage, &["5h", "1w"]);
-        assert_eq!(quotas[0].percent, Some(12.5));
-        assert_eq!(quotas[1].reset_at.as_deref(), Some("1784487804"));
-    }
+            let acct = acct_of(&r);
+            assert_eq!((acct.allowed, acct.credits.is_some()), (exp_allowed, has_credits));
+        }
 
-    #[test]
-    fn used_up_plan_windows_stay_allowed_only_while_credits_serve() {
-        let blocked = |patch: Value| {
-            let mut response = sample_response();
-            response
-                .as_object_mut()
-                .unwrap()
-                .remove("rateLimitsByLimitId");
-            response["ordinaryUsageAllowed"] = false.into();
-            response["rateLimits"]["primary"]["usedPercent"] = 100.into();
-            for (key, value) in patch.as_object().unwrap() {
-                response["rateLimits"][key] = value.clone();
-            }
-            codex_account_usage_from_response(&response)
-                .unwrap()
-                .quota_account
-                .unwrap()
-        };
-        assert_eq!(blocked(serde_json::json!({})).allowed, Some(true));
-        assert_eq!(
-            blocked(serde_json::json!({ "spendControlReached": true })).allowed,
-            Some(false)
-        );
-        assert_eq!(
-            blocked(serde_json::json!({
-                "rateLimitReachedType": "workspace_member_credits_depleted"
-            }))
-            .allowed,
-            Some(false)
-        );
-        let no_credits = blocked(serde_json::json!({
-            "credits": { "hasCredits": false, "unlimited": false, "balance": "0" }
-        }));
-        assert_eq!(no_credits.allowed, Some(false));
-        assert_eq!(no_credits.credits, None);
-    }
-
-    #[test]
-    fn windowless_codex_account_requires_permission_to_serve() {
-        let read = |response: Value| codex_account_usage_from_response(&response);
-        let usage = read(serde_json::json!({
-            "ordinaryUsageAllowed": true, "rateLimits": { "primary": null, "secondary": null }
-        }))
-        .unwrap();
-        assert!(usage.quota_usages.is_none());
-        assert!(usage.has_account_quota());
-        let mut credit = serde_json::json!({
-            "rateLimits": { "credits": { "hasCredits": true, "balance": "24" } }
-        });
-        assert_eq!(
-            read(credit.clone()).unwrap().quota_account.unwrap().allowed,
-            Some(true)
-        );
+        let wl = json!({ "ordinaryUsageAllowed": true, "rateLimits": { "primary": null, "secondary": null } });
+        let winless = codex_account_usage_from_response(&wl).unwrap();
+        assert!(winless.quota_usages.is_none() && winless.has_account_quota());
+        let mut credit = json!({ "rateLimits": { "credits": { "hasCredits": true, "balance": "24" } } });
+        assert_eq!(acct_of(&credit).allowed, Some(true));
         credit["rateLimits"]["spendControlReached"] = true.into();
-        assert!(read(credit).is_none());
-        assert!(
-            read(serde_json::json!({
-                "ordinaryUsageAllowed": true, "rateLimits": { "primary": { "usedPercent": 12 } }
-            }))
-            .is_none()
-        );
-        assert!(
-            read(serde_json::json!({
-                "rateLimits": {}, "rateLimitResetCredits": { "availableCount": 2 }
-            }))
-            .is_none()
-        );
+        for bad in [
+            credit,
+            json!({ "ordinaryUsageAllowed": true, "rateLimits": { "primary": { "usedPercent": 12 } } }),
+            json!({ "rateLimits": {}, "rateLimitResetCredits": { "availableCount": 2 } }),
+            json!({ "primary": { "usedPercent": 12, "windowDurationMins": 300 }, "secondary": { "usedPercent": 34, "windowDurationMins": 10080 } }),
+            json!({}),
+            json!({ "rateLimits": {} }),
+        ] {
+            assert!(codex_account_usage_from_response(&bad).is_none());
+        }
     }
 
     #[test]
-    fn bare_window_snapshots_are_not_an_account_read() {
-        // A per-thread snapshot is the inner object, not the read's envelope.
-        let thread_snapshot = serde_json::json!({
-            "primary": { "usedPercent": 12, "windowDurationMins": 300 },
-            "secondary": { "usedPercent": 34, "windowDurationMins": 10080 }
-        });
-        assert!(codex_account_usage_from_response(&thread_snapshot).is_none());
-        assert!(codex_account_usage_from_response(&serde_json::json!({})).is_none());
-        assert!(
-            codex_account_usage_from_response(&serde_json::json!({ "rateLimits": {} })).is_none()
-        );
-    }
-
-    #[test]
-    fn version_gate_reads_initialize_user_agent() {
-        let init = |agent: &str| serde_json::json!({ "userAgent": agent });
-        assert_eq!(
-            codex_version_from_initialize(&init(
-                "xmatrix/0.172.0 (Ubuntu 24.4.0; x86_64) unknown (xmatrix; 0.0.0)"
-            )),
-            Some((0, 172, 0))
-        );
-        assert_eq!(
-            codex_version_from_initialize(&init("codex_cli_rs/0.48.0-alpha.2 (Mac OS 15.0)")),
-            Some((0, 48, 0))
-        );
-        assert_eq!(
-            codex_version_from_initialize(&init("xmatrix/0.0.0 (Linux)")),
-            None
-        );
-        assert_eq!(codex_version_from_initialize(&serde_json::json!({})), None);
-
+    fn version_gate_params_and_cache_keys() {
+        for (ua, exp) in [
+            ("xmatrix/0.172.0 (Ubuntu 24.4.0; x86_64) unknown (xmatrix; 0.0.0)", Some((0, 172, 0))),
+            ("codex_cli_rs/0.48.0-alpha.2 (Mac OS 15.0)", Some((0, 48, 0))),
+            ("xmatrix/0.0.0 (Linux)", None),
+        ] {
+            assert_eq!(codex_version_from_initialize(&json!({ "userAgent": ua })), exp);
+        }
+        assert_eq!(codex_version_from_initialize(&json!({})), None);
         assert!(!account_rate_limits_supported(Some((0, 47, 9))));
-        assert!(account_rate_limits_supported(Some((0, 48, 0))));
-        assert!(account_rate_limits_supported(None));
+        assert!(account_rate_limits_supported(Some((0, 48, 0))) && account_rate_limits_supported(None));
         assert_eq!(account_rate_limits_params(Some((0, 48, 0))), Value::Null);
         assert_eq!(account_rate_limits_params(None), Value::Null);
-        assert_eq!(
-            account_rate_limits_params(Some((0, 172, 0))),
-            serde_json::json!({ "excludeResetCreditDetails": false })
-        );
-    }
+        assert_eq!(account_rate_limits_params(Some((0, 172, 0))), json!({ "excludeResetCreditDetails": false }));
 
-    #[test]
-    fn cache_key_separates_homes_from_the_process_login() {
-        let a = PathBuf::from("accounts/alpha");
-        let b = PathBuf::from("accounts/beta");
-        assert_ne!(
-            codex_quota_cache_key(Some(&a)),
-            codex_quota_cache_key(Some(&b))
-        );
-        assert_eq!(
-            codex_quota_cache_key(Some(&a)),
-            codex_quota_cache_key(Some(&a))
-        );
+        let (a, b) = (PathBuf::from("accounts/alpha"), PathBuf::from("accounts/beta"));
+        assert_eq!(codex_quota_cache_key(Some(&a)), codex_quota_cache_key(Some(&a)));
+        assert_ne!(codex_quota_cache_key(Some(&a)), codex_quota_cache_key(Some(&b)));
         assert_ne!(codex_quota_cache_key(Some(&a)), codex_quota_cache_key(None));
     }
 
     #[cfg(unix)]
     mod unix_app_server_tests {
         use super::*;
+        use crate::quota::TestTempDir;
 
-        fn unique_temp_dir(name: &str) -> crate::quota::TestTempDir {
-            crate::quota::TestTempDir::new("codex-quota", name)
-        }
-
-        /// A stand-in `codex` that speaks the app-server handshake on stdio,
-        /// records each message it receives and its `CODEX_HOME`, and answers
-        /// as release `version`.
-        fn fake_codex(dir: &Path, version: &str, response: &Value) -> PathBuf {
+        fn fake_codex(dir: &Path, version: &str, method: &str, reply: &str) -> PathBuf {
             let log = dir.join("received");
             let script = format!(
-                r#"#!/bin/sh
-[ "$1" = "app-server" ] || exit 2
-printf 'CODEX_HOME=%s\n' "$CODEX_HOME" >> "{log}"
-while IFS= read -r line; do
-  printf '%s\n' "$line" >> "{log}"
-  case "$line" in
-    *'"method":"initialize"'*)
-      printf '%s\n' '{{"method":"configWarning","params":{{}}}}'
-      printf '%s\n' '{{"id":1,"result":{{"userAgent":"xmatrix/{version} (Linux) unknown"}}}}' ;;
-    *'"method":"account/rateLimits/read"'*)
-      printf '%s\n' '{{"method":"account/updated","params":{{}}}}'
-      printf '%s\n' '{{"id":2,"result":{response}}}' ;;
-  esac
-done
-"#,
-                log = log.display(),
-                response = response,
+                "#!/bin/sh\n[ \"$1\" = \"app-server\" ] || exit 2\nprintf 'CODEX_HOME=%s\\n' \"$CODEX_HOME\" >> \"{l}\"\n\
+                 while IFS= read -r line; do\n  printf '%s\\n' \"$line\" >> \"{l}\"\n  case \"$line\" in\n    \
+                 *'\"method\":\"initialize\"'*) printf '%s\\n' '{{\"method\":\"configWarning\",\"params\":{{}}}}'; printf '%s\\n' '{{\"id\":1,\"result\":{{\"userAgent\":\"xmatrix/{version} (Linux) unknown\"}}}}' ;;\n    \
+                 *'\"method\":\"{method}\"'*) printf '%s\\n' '{{\"method\":\"account/updated\",\"params\":{{}}}}'; printf '%s\\n' '{reply}' ;;\n  esac\ndone\n",
+                l = log.display()
             );
             let path = dir.join("codex");
             crate::quota::write_test_executable(&path, &script);
             path
+        }
+
+        fn fake_limits(dir: &Path, ver: &str) -> PathBuf {
+            let reply = format!(r#"{{"id":2,"result":{}}}"#, sample_response());
+            fake_codex(dir, ver, "account/rateLimits/read", &reply)
         }
 
         fn received(dir: &Path) -> String {
             std::fs::read_to_string(dir.join("received")).unwrap_or_default()
         }
 
+        async fn read_prog(prog: &Path, home: &Path, force: bool) -> Option<LlmUsage> {
+            read_codex_account_usage_with_program(prog, Some(home), force, Duration::from_secs(10)).await
+        }
+
         #[tokio::test]
-        async fn probe_asks_the_app_server_for_the_home_without_credential_files() {
-            let dir = unique_temp_dir("probe");
-            // The home holds no credential file: Codex owns its sign-in, and
-            // the reader neither needs nor opens one.
+        async fn app_server_probe_caching_disable_version_gate_and_timeout() {
+            let dir = TestTempDir::new("codex-quota", "probe");
             let home = dir.join("home");
             std::fs::create_dir_all(&home).unwrap();
-            let program = fake_codex(&dir, "0.172.0", &sample_response());
+            let prog = fake_limits(&dir, "0.172.0");
 
-            let usage = read_codex_account_usage_with_program(
-                &program,
-                Some(&home),
-                true,
-                Duration::from_secs(10),
-            )
-            .await
-            .expect("account usage");
-            let quotas = super::super::super::assert_provider_window_labels(usage, &["5h", "1w"]);
-            assert_eq!(quotas[1].percent, Some(41.0));
-
+            let usage = read_prog(&prog, &home, true).await.unwrap();
+            assert_eq!(assert_labels(usage, &["5h", "1w"])[1].percent, Some(41.0));
             let log = received(&dir);
-            assert!(
-                log.contains(&format!("CODEX_HOME={}\n", home.display())),
-                "{log}"
-            );
-            assert!(log.contains(r#""method":"initialized""#), "{log}");
-            assert!(
-                log.contains(r#""method":"account/rateLimits/read","params":{"excludeResetCreditDetails":false}"#),
-                "{log}"
-            );
-            // A cached reading answers without starting the app-server again.
+            assert!(log.contains(&format!("CODEX_HOME={}\n", home.display())));
+            assert!(log.contains(r#""method":"initialized""#));
+            assert!(log.contains(r#""method":"account/rateLimits/read","params":{"excludeResetCreditDetails":false}"#));
+
             std::fs::remove_file(dir.join("received")).unwrap();
-            assert!(
-                read_codex_account_usage_with_program(
-                    &program,
-                    Some(&home),
-                    false,
-                    Duration::from_secs(10)
-                )
-                .await
-                .is_some()
-            );
+            assert!(read_prog(&prog, &home, false).await.is_some());
             assert_eq!(received(&dir), "");
+
+            let dis = TestTempDir::new("codex-quota", "disabled");
+            let dis_prog = fake_limits(&dis, "0.172.0");
+            let resolved = std::sync::atomic::AtomicBool::new(false);
+            let off = read_codex_account_usage_unless(
+                true,
+                || {
+                    resolved.store(true, Ordering::Relaxed);
+                    Some(dis_prog.clone())
+                },
+                Some(&dis),
+                true,
+            )
+            .await;
+            assert!(off.is_none() && !resolved.load(Ordering::Relaxed) && received(&dis).is_empty());
+            let on = read_codex_account_usage_unless(false, || Some(dis_prog.clone()), Some(&dis), true).await;
+            assert!(on.is_some());
+
+            let old = TestTempDir::new("codex-quota", "old");
+            let old_home = old.join("home");
+            std::fs::create_dir_all(&old_home).unwrap();
+            assert!(read_prog(&fake_limits(&old, "0.47.0"), &old_home, true).await.is_none());
+            let old_log = received(&old);
+            assert!(old_log.contains(r#""method":"initialize""#) && !old_log.contains(ACCOUNT_RATE_LIMITS_METHOD));
+
+            let hang = TestTempDir::new("codex-quota", "hang");
+            let hang_prog = hang.join("codex");
+            crate::quota::write_test_executable(&hang_prog, "#!/bin/sh\nexec sleep 30\n");
+            let t0 = std::time::Instant::now();
+            assert!(probe_account_rate_limits(&hang_prog, None, Duration::from_millis(300)).await.is_none());
+            assert!(t0.elapsed() < Duration::from_secs(5));
         }
 
         #[test]
         fn the_reader_opens_no_codex_login_file() {
-            let dir = unique_temp_dir("no-login-file");
+            let dir = TestTempDir::new("codex-quota", "no-login-file");
             let home = dir.join("home");
-            std::fs::create_dir_all(&home).unwrap();
-            // Codex's login file is a FIFO with no writer: opening it for
-            // reading blocks forever, so a reader that touched it never
-            // returns. The stand-in app-server does not open it either.
-            let status = std::process::Command::new("mkfifo")
-                .arg(home.join("auth.json"))
-                .status()
-                .expect("mkfifo");
-            assert!(status.success());
-            let program = fake_codex(&dir, "0.172.0", &sample_response());
-
-            let (done, finished) = std::sync::mpsc::channel();
-            let (thread_home, thread_program) = (home.clone(), program.clone());
-            std::thread::spawn(move || {
-                let rt = tokio::runtime::Builder::new_current_thread()
-                    .enable_all()
-                    .build()
-                    .expect("runtime");
-                let usage = rt.block_on(read_codex_account_usage_with_program(
-                    &thread_program,
-                    Some(&thread_home),
-                    true,
-                    Duration::from_secs(10),
-                ));
-                let _ = done.send(usage);
+            let prog = fake_limits(&dir, "0.172.0");
+            let usage = crate::quota::read_beside_fifos(&[home.join("auth.json")], async move {
+                read_prog(&prog, &home, true).await
             });
-            let usage = finished
-                .recv_timeout(Duration::from_secs(20))
-                .expect("the reader blocked: it opened the Codex login file");
             assert!(usage.is_some());
         }
 
         #[tokio::test]
-        async fn disabled_probes_never_start_codex() {
-            let dir = unique_temp_dir("disabled");
-            let program = fake_codex(&dir, "0.172.0", &sample_response());
-            let resolved = std::sync::atomic::AtomicBool::new(false);
-            let usage = read_codex_account_usage_unless(
-                true,
-                || {
-                    resolved.store(true, Ordering::Relaxed);
-                    Some(program.clone())
-                },
-                Some(&dir),
-                true,
-            )
-            .await;
-            assert!(usage.is_none());
-            assert!(!resolved.load(Ordering::Relaxed), "codex was looked up");
-            assert_eq!(received(&dir), "", "codex was started");
-
-            let enabled =
-                read_codex_account_usage_unless(false, || Some(program.clone()), Some(&dir), true)
-                    .await;
-            assert!(enabled.is_some());
-        }
-
-        #[tokio::test]
-        async fn older_release_is_never_asked_the_method() {
-            let dir = unique_temp_dir("old");
-            let home = dir.join("home");
-            std::fs::create_dir_all(&home).unwrap();
-            let program = fake_codex(&dir, "0.47.0", &sample_response());
-
-            assert!(
-                read_codex_account_usage_with_program(
-                    &program,
-                    Some(&home),
-                    true,
-                    Duration::from_secs(10)
-                )
-                .await
-                .is_none()
-            );
-            let log = received(&dir);
-            assert!(log.contains(r#""method":"initialize""#), "{log}");
-            assert!(!log.contains(ACCOUNT_RATE_LIMITS_METHOD), "{log}");
-        }
-
-        #[tokio::test]
-        async fn unanswered_probe_times_out_and_stops_the_server() {
-            let dir = unique_temp_dir("hang");
-            let program = dir.join("codex");
-            crate::quota::write_test_executable(&program, "#!/bin/sh\nexec sleep 30\n");
-
-            let started = std::time::Instant::now();
-            assert!(
-                probe_account_rate_limits(&program, None, Duration::from_millis(300))
-                    .await
-                    .is_none()
-            );
-            assert!(started.elapsed() < Duration::from_secs(5));
-        }
-
-        fn fake_consume_codex(dir: &Path, version: &str, reply_line: &str) -> PathBuf {
-            let log = dir.join("received");
-            let script = format!(
-                r#"#!/bin/sh
-[ "$1" = "app-server" ] || exit 2
-while IFS= read -r line; do
-  printf '%s\n' "$line" >> "{log}"
-  case "$line" in
-    *'"method":"initialize"'*)
-      printf '%s\n' '{{"id":1,"result":{{"userAgent":"xmatrix/{version} (Linux) unknown"}}}}' ;;
-    *'"method":"account/rateLimitResetCredit/consume"'*)
-      printf '%s\n' '{reply_line}' ;;
-  esac
-done
-"#,
-                log = log.display(),
-            );
-            let path = dir.join("codex");
-            crate::quota::write_test_executable(&path, &script);
-            path
-        }
-
-        #[tokio::test]
         async fn consume_reset_credit_maps_outcomes_and_unsupported_versions() {
-            for (outcome, expected) in [
+            let t = Duration::from_secs(10);
+            let m = ACCOUNT_RATE_LIMIT_RESET_CREDIT_CONSUME_METHOD;
+            for (outcome, exp) in [
                 ("reset", CodexResetCreditOutcome::Reset),
                 ("alreadyRedeemed", CodexResetCreditOutcome::AlreadyRedeemed),
                 ("nothingToReset", CodexResetCreditOutcome::NothingToReset),
                 ("noCredit", CodexResetCreditOutcome::NoCredit),
             ] {
-                let dir = unique_temp_dir(&format!("consume-{outcome}"));
+                let dir = TestTempDir::new("codex-quota", outcome);
                 let reply = format!(r#"{{"id":2,"result":{{"outcome":"{outcome}"}}}}"#);
-                let program = fake_consume_codex(&dir, "0.172.0", &reply);
-                let result = consume_codex_reset_credit_with_program(
-                    &program,
-                    Some(&dir),
-                    "key-123",
-                    Duration::from_secs(10),
-                )
-                .await;
-                assert_eq!(result, Ok(expected));
-                let log = received(&dir);
-                assert!(
-                    log.contains(r#""method":"account/rateLimitResetCredit/consume","params":{"idempotencyKey":"key-123"}"#),
-                    "{log}"
-                );
+                let prog = fake_codex(&dir, "0.172.0", m, &reply);
+                assert_eq!(consume_codex_reset_credit_with_program(&prog, Some(&dir), "key-123", t).await, Ok(exp));
+                assert!(received(&dir).contains(r#""method":"account/rateLimitResetCredit/consume","params":{"idempotencyKey":"key-123"}"#));
             }
-
-            let old_dir = unique_temp_dir("consume-old");
-            let old_program = fake_consume_codex(
-                &old_dir,
-                "0.153.0",
-                r#"{"id":2,"result":{"outcome":"reset"}}"#,
-            );
-            let old_result = consume_codex_reset_credit_with_program(
-                &old_program,
-                Some(&old_dir),
-                "key-old",
-                Duration::from_secs(10),
-            )
-            .await;
-            assert!(matches!(old_result, Err(CodexResetCreditError::Unsupported(_))));
-            assert!(!received(&old_dir).contains(ACCOUNT_RATE_LIMIT_RESET_CREDIT_CONSUME_METHOD));
-
-            let err_dir = unique_temp_dir("consume-err");
-            let err_program = fake_consume_codex(
-                &err_dir,
-                "0.172.0",
-                r#"{"id":2,"error":{"code":-32601,"message":"method not found"}}"#,
-            );
-            let err_result = consume_codex_reset_credit_with_program(
-                &err_program,
-                Some(&err_dir),
-                "key-err",
-                Duration::from_secs(10),
-            )
-            .await;
-            assert!(matches!(err_result, Err(CodexResetCreditError::Unsupported(_))));
+            for (slug, ver, reply, must_omit) in [
+                ("consume-old", "0.153.0", r#"{"id":2,"result":{"outcome":"reset"}}"#, true),
+                ("consume-err", "0.172.0", r#"{"id":2,"error":{"code":-32601,"message":"method not found"}}"#, false),
+            ] {
+                let dir = TestTempDir::new("codex-quota", slug);
+                let prog = fake_codex(&dir, ver, m, reply);
+                let res = consume_codex_reset_credit_with_program(&prog, Some(&dir), "key", t).await;
+                assert!(matches!(res, Err(CodexResetCreditError::Unsupported(_))));
+                if must_omit {
+                    assert!(!received(&dir).contains(m));
+                }
+            }
         }
     }
 }

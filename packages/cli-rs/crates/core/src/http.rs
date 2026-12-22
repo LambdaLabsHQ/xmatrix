@@ -996,157 +996,129 @@ pub fn normalize_hub_origin(value: &str, parse_error: &str, origin_error: &str) 
 
 #[cfg(test)]
 mod tests {
-    use super::*;
+    use std::sync::atomic::Ordering;
 
-    #[test]
-    fn agent_send_keeps_the_run_token_when_the_request_broker_rejects() {
-        assert!(agent_send_may_use_run_token(&CliError::Http(
-            "unauthorized".into()
-        )));
-        assert!(agent_send_may_use_run_token(&CliError::Auth(
-            "unauthorized".into()
-        )));
-        assert!(agent_send_may_use_run_token(&CliError::Http(
-            "unauthorized: capability not granted by this daemon (stale after update?)".into()
-        )));
-        assert!(agent_send_may_use_run_token(&CliError::Http(
-            "unauthorized: registry rediscovery found no replacement verifier key for this Run"
-                .into()
-        )));
-        assert!(!agent_send_may_use_run_token(&CliError::Http(
-            "principal cannot access this channel".into()
-        )));
-        assert!(!agent_send_may_use_run_token(&CliError::Launch(
-            "A message needs a body".into()
-        )));
-    }
+    use serde_json::{Value, json};
+    use tokio_tungstenite::tungstenite::{self, http::StatusCode};
+
+    use super::*;
+    use crate::test_support::{http_json, http_reply, spawn_http_replies};
+
+    const RESTARTING: &[u8] =
+        br#"{"error":"xMatrix is restarting; try again","code":"service_restarting","retryable":true}"#;
 
     fn reply(status: u16, retry_after: Option<&str>) -> reqwest::Response {
-        let mut response = tokio_tungstenite::tungstenite::http::Response::builder().status(status);
+        let mut resp = tungstenite::http::Response::builder().status(status);
         if let Some(value) = retry_after {
-            response = response.header("retry-after", value);
+            resp = resp.header("retry-after", value);
         }
-        reqwest::Response::from(response.body(Vec::<u8>::new()).unwrap())
+        reqwest::Response::from(resp.body(Vec::<u8>::new()).unwrap())
     }
 
-    #[test]
-    fn a_rate_limited_reply_is_waited_out_for_as_long_as_it_asks_within_a_minute() {
-        assert_eq!(
-            rate_limit_wait(&reply(429, Some("5"))),
-            Some(Duration::from_secs(5))
-        );
-        assert_eq!(
-            rate_limit_wait(&reply(429, Some("3600"))),
-            Some(MAX_RATE_LIMIT_WAIT)
-        );
-        assert_eq!(
-            rate_limit_wait(&reply(429, None)),
-            Some(MAX_RATE_LIMIT_WAIT)
-        );
-        assert_eq!(rate_limit_wait(&reply(503, Some("5"))), None);
-        assert_eq!(rate_limit_wait(&reply(200, None)), None);
-    }
-
-    #[test]
-    fn compatibility_headers_identify_cli_and_daemon_independently() {
-        for (component, expected) in [
-            (ClientComponent::Cli, "cli"),
-            (ClientComponent::Daemon, "daemon"),
-        ] {
-            let headers = client_identity_headers(component);
-            assert_eq!(headers.get(CLIENT_COMPONENT_HEADER).unwrap(), expected);
-            assert_eq!(
-                headers.get(CLIENT_VERSION_HEADER).unwrap(),
-                crate::version::current()
-            );
-            assert_eq!(headers.get(CLIENT_PROTOCOL_HEADER).unwrap(), "2");
-        }
+    fn ws_err(status: StatusCode, body: Option<Vec<u8>>) -> CliError {
+        let resp = tungstenite::http::Response::builder()
+            .status(status)
+            .body(body)
+            .unwrap();
+        websocket_connect_error(
+            "WebSocket handshake failed",
+            tungstenite::Error::Http(Box::new(resp)),
+        )
     }
 
     #[tokio::test]
-    async fn websocket_request_carries_the_same_compatibility_identity() {
-        let request = websocket_request(
+    async fn identity_headers_run_token_fallback_and_ws_errors() {
+        for (err, expected) in [
+            (CliError::Http("unauthorized".into()), true),
+            (CliError::Auth("unauthorized".into()), true),
+            (
+                CliError::Http("unauthorized: capability not granted by this daemon".into()),
+                true,
+            ),
+            (
+                CliError::Http(
+                    "unauthorized: registry rediscovery found no replacement verifier key".into(),
+                ),
+                true,
+            ),
+            (
+                CliError::Http("principal cannot access this channel".into()),
+                false,
+            ),
+            (CliError::Launch("A message needs a body".into()), false),
+        ] {
+            assert_eq!(agent_send_may_use_run_token(&err), expected);
+        }
+
+        let check = |h: &reqwest::header::HeaderMap, comp: &str| {
+            assert_eq!(h.get(CLIENT_COMPONENT_HEADER).unwrap(), comp);
+            assert_eq!(
+                h.get(CLIENT_VERSION_HEADER).unwrap(),
+                crate::version::current()
+            );
+            assert_eq!(h.get(CLIENT_PROTOCOL_HEADER).unwrap(), "2");
+        };
+        check(&client_identity_headers(ClientComponent::Cli), "cli");
+        check(&client_identity_headers(ClientComponent::Daemon), "daemon");
+        let ws = websocket_request(
             "wss://hub.example/ws/machine-daemons",
             ClientComponent::Daemon,
         )
         .await
-        .expect("valid WebSocket request");
-        assert_eq!(
-            request.headers().get(CLIENT_COMPONENT_HEADER).unwrap(),
-            "daemon"
-        );
-        assert_eq!(
-            request.headers().get(CLIENT_VERSION_HEADER).unwrap(),
-            crate::version::current()
-        );
-        assert_eq!(request.headers().get(CLIENT_PROTOCOL_HEADER).unwrap(), "2");
-    }
+        .unwrap();
+        check(ws.headers(), "daemon");
 
-    #[test]
-    fn websocket_upgrade_response_is_terminal_and_actionable() {
-        let response = tokio_tungstenite::tungstenite::http::Response::builder()
-            .status(tokio_tungstenite::tungstenite::http::StatusCode::UPGRADE_REQUIRED)
-            .body(Some(
-                br#"{"error":"Run xmatrix update before reconnecting."}"#.to_vec(),
-            ))
-            .expect("valid response");
-        let error = websocket_connect_error(
+        let up = ws_err(
+            StatusCode::UPGRADE_REQUIRED,
+            Some(br#"{"error":"Run xmatrix update before reconnecting."}"#.to_vec()),
+        );
+        assert!(
+            matches!(up, CliError::UpgradeRequired(m) if m == "Run xmatrix update before reconnecting.")
+        );
+        let denied = ws_err(StatusCode::FORBIDDEN, None);
+        assert!(matches!(denied, CliError::Relay(_)) && !denied.is_transient());
+        assert!(ws_err(StatusCode::SERVICE_UNAVAILABLE, None).is_transient());
+        let closed = websocket_connect_error(
             "WebSocket handshake failed",
-            tokio_tungstenite::tungstenite::Error::Http(Box::new(response)),
+            tungstenite::Error::ConnectionClosed,
         );
-        assert!(matches!(
-            error,
-            CliError::UpgradeRequired(message) if message == "Run xmatrix update before reconnecting."
-        ));
-    }
-
-    #[test]
-    fn a_websocket_handshake_the_hub_refused_is_not_transient() {
-        let denied = tokio_tungstenite::tungstenite::Error::Http(Box::new(
-            tokio_tungstenite::tungstenite::http::Response::builder()
-                .status(tokio_tungstenite::tungstenite::http::StatusCode::FORBIDDEN)
-                .body(None)
-                .unwrap(),
-        ));
-        let error = websocket_connect_error("WebSocket handshake failed", denied);
-        assert!(matches!(error, CliError::Relay(_)));
-        assert!(!error.is_transient());
-    }
-
-    #[test]
-    fn a_websocket_handshake_the_hub_could_not_answer_is_transient() {
-        let unavailable = tokio_tungstenite::tungstenite::Error::Http(Box::new(
-            tokio_tungstenite::tungstenite::http::Response::builder()
-                .status(tokio_tungstenite::tungstenite::http::StatusCode::SERVICE_UNAVAILABLE)
-                .body(None)
-                .unwrap(),
-        ));
-        let error = websocket_connect_error("WebSocket handshake failed", unavailable);
-        assert!(error.is_transient(), "{error:?}");
-        let dropped = websocket_connect_error(
-            "WebSocket handshake failed",
-            tokio_tungstenite::tungstenite::Error::ConnectionClosed,
-        );
-        assert!(dropped.is_transient());
+        assert!(closed.is_transient());
         assert_eq!(
-            dropped.to_string(),
+            closed.to_string(),
             "WebSocket handshake failed: Connection closed normally"
         );
     }
 
-    fn refusal(status: u16, body: &str) -> CliError {
-        response_status_error(reqwest::StatusCode::from_u16(status).unwrap(), body)
-    }
-
     #[test]
-    fn a_hub_refusal_keeps_its_status_code_and_verdict_and_reads_as_before() {
-        let error = refusal(
-            503,
-            r#"{"error":"xMatrix is restarting; try again","code":"service_restarting","retryable":true}"#,
-        );
-        assert_eq!(error.to_string(), "xMatrix is restarting; try again");
+    fn status_errors_rate_limits_and_retry_verdicts() {
+        let s = Duration::from_secs;
+        for (st, ra, want) in [
+            (429, Some("5"), Some(s(5))),
+            (429, Some("3600"), Some(MAX_RATE_LIMIT_WAIT)),
+            (429, None, Some(MAX_RATE_LIMIT_WAIT)),
+            (503, Some("5"), None),
+            (200, None, None),
+        ] {
+            assert_eq!(rate_limit_wait(&reply(st, ra)), want);
+        }
+        for (raw, want) in [
+            ("5", Some(s(5))),
+            (" 0 ", Some(Duration::ZERO)),
+            ("Wed, 21 Oct 2015 07:28:00 GMT", None),
+            ("-1", None),
+            ("", None),
+        ] {
+            assert_eq!(parse_retry_after(raw), want);
+        }
+
+        let refusal = |st: u16, body: &str| {
+            response_status_error(reqwest::StatusCode::from_u16(st).unwrap(), body)
+        };
+        let err = refusal(503, std::str::from_utf8(RESTARTING).unwrap());
+        assert_eq!(err.to_string(), "xMatrix is restarting; try again");
+        assert!(err.is_transient());
         assert_eq!(
-            error.http_status(),
+            err.http_status(),
             Some(&HttpStatusError {
                 status: 503,
                 code: Some("service_restarting".into()),
@@ -1154,9 +1126,7 @@ mod tests {
                 message: "xMatrix is restarting; try again".into(),
             })
         );
-        assert!(error.is_transient());
-
-        for (status, body) in [
+        for (st, body) in [
             (
                 500,
                 r#"{"error":"Internal error","code":"internal_error","retryable":false}"#,
@@ -1165,349 +1135,227 @@ mod tests {
             (503, r#"{"error":"unavailable"}"#),
             (502, "<html>bad gateway</html>"),
         ] {
-            let error = refusal(status, body);
-            assert!(!error.is_transient(), "{status} {body}");
-            assert_eq!(error.http_status().map(|error| error.status), Some(status));
+            let e = refusal(st, body);
+            assert!(!e.is_transient() && e.http_status().map(|x| x.status) == Some(st));
         }
         assert_eq!(
             refusal(502, "<html>bad gateway</html>").to_string(),
             "Request failed with status 502 Bad Gateway"
         );
-    }
 
-    const RESTARTING: &[u8] = br#"{"error":"xMatrix is restarting; try again","code":"service_restarting","retryable":true}"#;
-
-    #[test]
-    fn a_retryable_hub_failure_is_replayed_for_any_method_after_its_retry_after() {
-        for safe_method in [true, false] {
-            assert_eq!(
-                transient_retry_wait(503, Some("2"), RESTARTING, safe_method, false, 1),
-                Some(Duration::from_secs(2))
-            );
+        let refused: &[u8] = br#"{"error":"Internal error","retryable":false}"#;
+        let edge: &[u8] = b"<html>503 Service Unavailable</html>";
+        for (st, ra, body, safe, idem, att, want) in [
+            (503, Some("2"), RESTARTING, true, false, 1, Some(s(2))),
+            (503, Some("2"), RESTARTING, false, false, 1, Some(s(2))),
+            (503, None, RESTARTING, false, false, 1, Some(s(1))),
+            (503, None, RESTARTING, false, false, 2, Some(s(2))),
+            (
+                503,
+                Some("3600"),
+                RESTARTING,
+                true,
+                false,
+                1,
+                Some(MAX_TRANSIENT_WAIT),
+            ),
+            (
+                503,
+                Some("1"),
+                RESTARTING,
+                true,
+                false,
+                TRANSIENT_ATTEMPTS - 1,
+                Some(s(1)),
+            ),
+            (
+                503,
+                Some("1"),
+                RESTARTING,
+                true,
+                false,
+                TRANSIENT_ATTEMPTS,
+                None,
+            ),
+            (503, Some("1"), refused, true, true, 1, None),
+            (503, None, edge, true, false, 1, None),
+        ] {
+            assert_eq!(transient_retry_wait(st, ra, body, safe, idem, att), want);
         }
-        // Without Retry-After the wait starts at a second and doubles.
-        assert_eq!(
-            transient_retry_wait(503, None, RESTARTING, false, false, 1),
-            Some(Duration::from_secs(1))
-        );
-        assert_eq!(
-            transient_retry_wait(503, None, RESTARTING, false, false, 2),
-            Some(Duration::from_secs(2))
-        );
-        // A long Retry-After is capped rather than waited out.
-        assert_eq!(
-            transient_retry_wait(503, Some("3600"), RESTARTING, true, false, 1),
-            Some(MAX_TRANSIENT_WAIT)
-        );
-    }
-
-    #[test]
-    fn a_transient_failure_is_replayed_a_bounded_number_of_times() {
-        assert!(
-            transient_retry_wait(503, Some("1"), RESTARTING, true, false, TRANSIENT_ATTEMPTS - 1)
-                .is_some()
-        );
-        assert_eq!(
-            transient_retry_wait(503, Some("1"), RESTARTING, true, false, TRANSIENT_ATTEMPTS),
-            None
-        );
-    }
-
-    #[test]
-    fn only_the_hub_verdict_an_idempotency_key_or_a_safe_method_permits_a_replay() {
-        let refused = br#"{"error":"Internal error","retryable":false}"#;
-        // The Hub's explicit verdict wins, even for a GET or idempotent request.
-        assert_eq!(
-            transient_retry_wait(503, Some("1"), refused, true, true, 1),
-            None
-        );
-        // No verdict: a GET or HEAD the reply asks to retry later is replayed,
-        // a non-idempotent POST is not — it may already have taken effect.
-        let edge = b"<html>503 Service Unavailable</html>";
-        for status in [502, 503, 504] {
+        for st in [502, 503, 504] {
             assert_eq!(
-                transient_retry_wait(status, Some("3"), edge, true, false, 1),
-                Some(Duration::from_secs(3))
+                transient_retry_wait(st, Some("3"), edge, true, false, 1),
+                Some(s(3))
             );
             assert_eq!(
-                transient_retry_wait(status, Some("3"), edge, false, false, 1),
+                transient_retry_wait(st, Some("3"), edge, false, false, 1),
                 None
             );
-            // With an idempotency key, plain edge 502/503/504 without Retry-After
-            // is safely replayed on exponential backoff.
             assert_eq!(
-                transient_retry_wait(status, None, b"Bad Gateway", false, true, 1),
-                Some(Duration::from_secs(1))
+                transient_retry_wait(st, None, b"Bad", false, true, 1),
+                Some(s(1))
             );
         }
-        assert_eq!(transient_retry_wait(503, None, edge, true, false, 1), None);
-        // Other statuses are never transient here, whatever they say.
-        for status in [400, 404, 409, 500] {
+        for st in [400, 404, 409, 500] {
             assert_eq!(
-                transient_retry_wait(status, Some("1"), RESTARTING, true, true, 1),
+                transient_retry_wait(st, Some("1"), RESTARTING, true, true, 1),
                 None
             );
         }
     }
-
-    #[test]
-    fn retry_after_is_read_as_delta_seconds() {
-        assert_eq!(parse_retry_after("5"), Some(Duration::from_secs(5)));
-        assert_eq!(parse_retry_after(" 0 "), Some(Duration::ZERO));
-        assert_eq!(parse_retry_after("Wed, 21 Oct 2015 07:28:00 GMT"), None);
-        assert_eq!(parse_retry_after("-1"), None);
-        assert_eq!(parse_retry_after(""), None);
-    }
-
-    /// Serves the given raw replies in order, one per connection, and counts
-    /// the requests that arrived.
-    async fn serve_replies(
-        replies: Vec<&'static str>,
-    ) -> (String, std::sync::Arc<std::sync::atomic::AtomicUsize>) {
-        use tokio::io::{AsyncReadExt as _, AsyncWriteExt as _};
-        let _ = rustls::crypto::ring::default_provider().install_default();
-        let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
-        let url = format!("http://{}/api/fixture", listener.local_addr().unwrap());
-        let served = std::sync::Arc::new(std::sync::atomic::AtomicUsize::new(0));
-        let count = served.clone();
-        tokio::spawn(async move {
-            for reply in replies {
-                let (mut stream, _) = listener.accept().await.unwrap();
-                let mut request = Vec::new();
-                let mut buffer = [0u8; 4096];
-                // Read the head and the small fixture body before answering.
-                while !String::from_utf8_lossy(&request).contains("\r\n\r\n") {
-                    let read = stream.read(&mut buffer).await.unwrap();
-                    if read == 0 {
-                        break;
-                    }
-                    request.extend_from_slice(&buffer[..read]);
-                }
-                count.fetch_add(1, std::sync::atomic::Ordering::SeqCst);
-                stream.write_all(reply.as_bytes()).await.unwrap();
-                let _ = stream.shutdown().await;
-            }
-        });
-        (url, served)
-    }
-
-    const RESTARTING_REPLY: &str = "HTTP/1.1 503 Service Unavailable\r\nconnection: close\r\ncontent-type: application/json\r\nretry-after: 0\r\ncontent-length: 89\r\n\r\n{\"error\":\"xMatrix is restarting; try again\",\"code\":\"service_restarting\",\"retryable\":true}";
-    const REFUSED_REPLY: &str = "HTTP/1.1 503 Service Unavailable\r\nconnection: close\r\ncontent-type: application/json\r\nretry-after: 0\r\ncontent-length: 60\r\n\r\n{\"error\":\"Internal error\",\"code\":\"failed\",\"retryable\":false}";
-    const EDGE_502_REPLY: &str = "HTTP/1.1 502 Bad Gateway\r\nconnection: close\r\ncontent-type: text/plain\r\nretry-after: 0\r\ncontent-length: 11\r\n\r\nBad Gateway";
-    const OK_REPLY: &str = "HTTP/1.1 200 OK\r\nconnection: close\r\ncontent-type: application/json\r\ncontent-length: 11\r\n\r\n{\"ok\":true}";
 
     #[tokio::test]
-    async fn a_post_with_idempotency_key_replays_edge_502_while_one_without_does_not() {
-        let (url, served) = serve_replies(vec![EDGE_502_REPLY, OK_REPLY]).await;
-        let response = send_with_retry(
-            client()
+    async fn http_retry_and_buffered_response_end_to_end() {
+        let hdrs = "content-type: application/json\r\nretry-after: 0\r\n";
+        let rest = http_reply("503 Service Unavailable", hdrs, RESTARTING);
+        let refused = http_reply(
+            "503 Service Unavailable",
+            hdrs,
+            br#"{"error":"Internal error","code":"failed","retryable":false}"#,
+        );
+        let edge_502 = http_reply(
+            "502 Bad Gateway",
+            "content-type: text/plain\r\nretry-after: 0\r\n",
+            b"Bad",
+        );
+        let ok = http_json("200 OK", r#"{"ok":true}"#);
+
+        for (idem, want_status, want_calls) in [
+            (Some("idem-502-1"), reqwest::StatusCode::OK, 2),
+            (None, reqwest::StatusCode::BAD_GATEWAY, 1),
+        ] {
+            let (addr, n, _) = spawn_http_replies(vec![edge_502.clone(), ok.clone()]).await;
+            let mut req = client()
                 .unwrap()
-                .post(&url)
-                .header(IDEMPOTENCY_KEY_HEADER, "idem-502-1")
-                .body(r#"{"body":"hi"}"#),
-        )
-        .await
-        .expect("replayed POST succeeds");
-        assert_eq!(response.status(), reqwest::StatusCode::OK);
-        assert_eq!(served.load(std::sync::atomic::Ordering::SeqCst), 2);
+                .post(format!("http://{addr}/api/f"))
+                .body(r#"{"b":1}"#);
+            if let Some(key) = idem {
+                req = req.header(IDEMPOTENCY_KEY_HEADER, key);
+            }
+            assert_eq!(send_with_retry(req).await.unwrap().status(), want_status);
+            assert_eq!(n.load(Ordering::SeqCst), want_calls);
+        }
 
-        let (url, served) = serve_replies(vec![EDGE_502_REPLY, OK_REPLY]).await;
-        let response = send_with_retry(client().unwrap().post(&url).body(r#"{"body":"hi"}"#))
+        let (addr, n, _) = spawn_http_replies(vec![rest.clone(), rest.clone(), ok.clone()]).await;
+        let url = format!("http://{addr}/api/f");
+        let body: Value = request_json(&url, "POST", None, Some(json!({"n": 1})))
             .await
-            .expect("non-idempotent POST returns 502 without replaying");
-        assert_eq!(response.status(), reqwest::StatusCode::BAD_GATEWAY);
-        assert_eq!(served.load(std::sync::atomic::Ordering::SeqCst), 1);
-    }
+            .unwrap();
+        assert_eq!((body, n.load(Ordering::SeqCst)), (json!({"ok": true}), 3));
 
-    #[tokio::test]
-    async fn a_post_the_hub_calls_retryable_is_replayed_until_it_succeeds() {
-        let (url, served) = serve_replies(vec![RESTARTING_REPLY, RESTARTING_REPLY, OK_REPLY]).await;
-        let reply: serde_json::Value =
-            request_json(&url, "POST", None, Some(serde_json::json!({"n": 1})))
-                .await
-                .expect("third send succeeds");
-        assert_eq!(reply, serde_json::json!({"ok": true}));
-        assert_eq!(served.load(std::sync::atomic::Ordering::SeqCst), 3);
-    }
-
-    #[tokio::test]
-    async fn a_transient_failure_that_outlasts_the_attempts_keeps_the_hub_verdict() {
-        let (url, served) = serve_replies(vec![
-            RESTARTING_REPLY,
-            RESTARTING_REPLY,
-            RESTARTING_REPLY,
-            OK_REPLY,
-        ])
-        .await;
-        let error = request_json::<serde_json::Value>(&url, "POST", None, None)
+        let (addr, n, _) =
+            spawn_http_replies(vec![rest.clone(), rest.clone(), rest, ok.clone()]).await;
+        let err = request_json::<Value>(&format!("http://{addr}/api/f"), "POST", None, None)
             .await
-            .expect_err("three outages are reported");
-        assert_eq!(served.load(std::sync::atomic::Ordering::SeqCst), 3);
-        assert_eq!(error.to_string(), "xMatrix is restarting; try again");
-        let status = error.http_status().expect("structured refusal");
-        assert_eq!(status.status, 503);
-        assert_eq!(status.code.as_deref(), Some("service_restarting"));
-        assert!(status.retryable && error.is_transient());
-    }
+            .unwrap_err();
+        assert_eq!(n.load(Ordering::SeqCst), 3);
+        assert_eq!(err.to_string(), "xMatrix is restarting; try again");
+        let st = err.http_status().unwrap();
+        assert!(st.status == 503 && st.code.as_deref() == Some("service_restarting"));
+        assert!(st.retryable && err.is_transient());
 
-    #[tokio::test]
-    async fn a_failure_the_hub_calls_final_is_not_replayed() {
-        let (url, served) = serve_replies(vec![REFUSED_REPLY, OK_REPLY]).await;
-        let error = request_json::<serde_json::Value>(&url, "GET", None, None)
+        let (addr, n, _) = spawn_http_replies(vec![refused, ok]).await;
+        let err = request_json::<Value>(&format!("http://{addr}/api/f"), "GET", None, None)
             .await
-            .expect_err("reported");
-        assert_eq!(served.load(std::sync::atomic::Ordering::SeqCst), 1);
-        assert!(!error.is_transient());
-        assert_eq!(error.to_string(), "Internal error");
-    }
+            .unwrap_err();
+        assert_eq!(n.load(Ordering::SeqCst), 1);
+        assert!(!err.is_transient() && err.to_string() == "Internal error");
 
-    #[tokio::test]
-    async fn a_buffered_reply_reports_the_same_status_headers_and_body() {
-        let response = tokio_tungstenite::tungstenite::http::Response::builder()
+        let resp = tungstenite::http::Response::builder()
             .status(503)
             .header("retry-after", "1")
             .body(RESTARTING.to_vec())
             .unwrap();
-        let (rebuilt, body) = buffered(reqwest::Response::from(response)).await.unwrap();
-        assert_eq!(body, RESTARTING);
+        let (rebuilt, body) = buffered(reqwest::Response::from(resp)).await.unwrap();
+        assert_eq!(body.as_slice(), RESTARTING);
         assert_eq!(rebuilt.status(), reqwest::StatusCode::SERVICE_UNAVAILABLE);
         assert_eq!(rebuilt.headers().get("retry-after").unwrap(), "1");
         assert_eq!(rebuilt.bytes().await.unwrap(), RESTARTING);
     }
 }
 
-/// The broker request path over a Unix socket. `reqwest` cannot speak UDS, so
-/// this half is hand written and has to be exercised directly.
 #[cfg(all(test, unix))]
 mod daemon_socket_transport_tests {
-    use super::*;
+    use serde_json::{Value, json};
     use tokio::io::{AsyncReadExt as _, AsyncWriteExt as _};
 
-    /// Answers one request, returning what it received so the test can assert
-    /// the wire shape rather than only the decoded result.
-    async fn serve_once(
-        response: &'static str,
-    ) -> (std::path::PathBuf, tokio::task::JoinHandle<String>) {
-        let path = std::env::temp_dir().join(format!("xm-broker-{}.sock", uuid::Uuid::new_v4()));
+    use super::*;
+    use crate::test_support::http_json;
+
+    async fn call_uds(
+        route: &str,
+        body: Value,
+        status: &str,
+        resp_body: &str,
+    ) -> (std::result::Result<Value, DaemonBrokerRequestError>, String) {
+        let dir = xmatrix_test_support::TempDir::new("xm-broker");
+        let path = dir.join("broker.sock");
         let listener = tokio::net::UnixListener::bind(&path).unwrap();
-        let handle = tokio::spawn(async move {
+        let reply = http_json(status, resp_body);
+        let served = tokio::spawn(async move {
             let (mut stream, _) = listener.accept().await.unwrap();
             let mut seen = vec![0u8; 4096];
             let read = stream.read(&mut seen).await.unwrap();
-            stream.write_all(response.as_bytes()).await.unwrap();
+            stream.write_all(&reply).await.unwrap();
             stream.flush().await.unwrap();
             String::from_utf8_lossy(&seen[..read]).to_string()
         });
-        (path, handle)
+        let stream = tokio::net::UnixStream::connect(&path).await.unwrap();
+        let res = daemon_json_over_stream(stream, route, "cap-123", &body).await;
+        (res, served.await.unwrap())
     }
 
     #[tokio::test]
-    async fn a_broker_request_carries_its_capability_and_body_over_the_socket() {
-        let (path, served) = serve_once(
-            "HTTP/1.1 200 OK\r\ncontent-type: application/json\r\ncontent-length: 28\r\n\r\n{\"value\":{\"messageId\":\"m1\"}}",
+    async fn unix_socket_broker_roundtrip_errors_and_upgrade_detection() {
+        let ok_body = r#"{"value":{"messageId":"m1"}}"#;
+        let (val, req) = call_uds(
+            "/request/hub-json",
+            json!({"url":"https://hub.test"}),
+            "200 OK",
+            ok_body,
         )
         .await;
-        let stream = tokio::net::UnixStream::connect(&path).await.unwrap();
-        let value = daemon_json_over_stream(
-            stream,
+        assert_eq!(val.unwrap()["messageId"], "m1");
+        for needle in [
+            "POST /request/hub-json HTTP/1.1",
+            "x-xmatrix-request-capability: cap-123",
+            "\"url\":\"https://hub.test\"",
+            "content-length: 26",
+        ] {
+            assert!(req.contains(needle), "{req}");
+        }
+
+        let (err, _) = call_uds(
             "/request/hub-json",
-            "cap-123",
-            &serde_json::json!({ "url": "https://hub.test" }),
-        )
-        .await
-        .unwrap();
-        assert_eq!(value["messageId"], "m1");
-
-        let request = served.await.unwrap();
-        assert!(
-            request.starts_with("POST /request/hub-json HTTP/1.1"),
-            "{request}"
-        );
-        assert!(
-            request.contains("x-xmatrix-request-capability: cap-123"),
-            "{request}"
-        );
-        assert!(
-            request.contains("\"url\":\"https://hub.test\""),
-            "{request}"
-        );
-        // Without a correct content-length the daemon would block waiting for
-        // a body that never finishes arriving.
-        assert!(request.contains("content-length: 26"), "{request}");
-        let _ = std::fs::remove_file(&path);
-    }
-
-    #[tokio::test]
-    async fn a_broker_error_is_surfaced_rather_than_returned_as_a_value() {
-        let (path, _served) = serve_once(
-            "HTTP/1.1 403 Forbidden\r\ncontent-type: application/json\r\ncontent-length: 24\r\n\r\n{\"error\":\"unauthorized\"}",
+            json!({}),
+            "403 Forbidden",
+            r#"{"error":"unauthorized"}"#,
         )
         .await;
-        let stream = tokio::net::UnixStream::connect(&path).await.unwrap();
-        let error = daemon_json_over_stream(
-            stream,
-            "/request/hub-json",
-            "cap-123",
-            &serde_json::json!({}),
-        )
-        .await
-        .unwrap_err();
         assert!(
-            matches!(
-                error,
-                DaemonBrokerRequestError::Other(CliError::Http(ref message))
-                    if message.contains("unauthorized")
-            ),
-            "non-401 refusals must not be classified as capability Unauthorized: {error:?}"
+            matches!(err.unwrap_err(), DaemonBrokerRequestError::Other(CliError::Http(ref m)) if m.contains("unauthorized"))
         );
-        let _ = std::fs::remove_file(&path);
-    }
 
-    async fn assert_send_recovery_upgrade(response: &'static str, reason: &str) {
-        let (path, _served) = serve_once(response).await;
-        let stream = tokio::net::UnixStream::connect(&path).await.unwrap();
-        let error = daemon_json_over_stream(
-            stream,
-            "/request/send-recovery",
-            "cap-123",
-            &serde_json::json!({}),
-        )
-        .await
-        .unwrap_err();
-        assert!(
-            matches!(
-                error,
+        for (st, body) in [
+            ("404 Not Found", r#"{"value":null}"#),
+            ("200 OK", r#"{"error":"not found"}"#),
+        ] {
+            let (err, _) = call_uds("/request/send-recovery", json!({}), st, body).await;
+            assert!(matches!(
+                err.unwrap_err(),
                 DaemonBrokerRequestError::Other(CliError::UpgradeRequired(_))
-            ),
-            "{reason}: {error:?}"
-        );
-        let _ = std::fs::remove_file(&path);
-    }
+            ));
+        }
 
-    #[tokio::test]
-    async fn an_old_daemon_without_send_recovery_is_named_as_needing_an_upgrade() {
-        assert_send_recovery_upgrade("HTTP/1.1 404 Not Found\r\ncontent-type: application/json\r\ncontent-length: 14\r\n\r\n{\"value\":null}", "a 404 on send recovery must keep its upgrade meaning over the socket too").await;
-    }
-
-    #[tokio::test]
-    async fn a_daemon_that_answers_not_found_with_200_still_asks_for_an_upgrade() {
-        // Every daemon shipped so far writes its fallback arm as `200 OK` with
-        // this body, so this — not the 404 — is the shape a real older daemon
-        // presents. Keying the hint on the status alone never fired.
-        assert_send_recovery_upgrade("HTTP/1.1 200 OK\r\ncontent-type: application/json\r\ncontent-length: 21\r\n\r\n{\"error\":\"not found\"}", "an older daemon must be named as needing an upgrade, not reported as a bare error").await;
-    }
-
-    #[test]
-    fn only_a_missing_route_counts_as_an_unserved_one() {
-        assert!(daemon_route_is_unserved(404, None));
-        assert!(daemon_route_is_unserved(200, Some("not found")));
-        // A route that exists and failed must never be read as "upgrade me".
-        assert!(!daemon_route_is_unserved(500, Some("run refused")));
-        assert!(!daemon_route_is_unserved(200, None));
-        assert!(!daemon_route_is_unserved(
-            400,
-            Some("invalid run payload: x")
-        ));
+        for (st, err_msg, want) in [
+            (404, None, true),
+            (200, Some("not found"), true),
+            (500, Some("run refused"), false),
+            (200, None, false),
+            (400, Some("invalid run payload: x"), false),
+        ] {
+            assert_eq!(daemon_route_is_unserved(st, err_msg), want);
+        }
     }
 }
 
@@ -1521,64 +1369,21 @@ mod capability_rediscovery_decision_tests {
 
     #[test]
     fn rediscovery_retries_unless_the_daemon_named_malformed() {
-        // Old daemon: real 401, bare unauthorized, no reason field.
-        let old = DaemonBrokerRequestError::Unauthorized {
+        let unauth = |reason: Option<&str>| DaemonBrokerRequestError::Unauthorized {
             message: "unauthorized".into(),
-            reason: None,
+            reason: reason.map(str::to_string),
         };
-        assert!(
-            old.should_rediscover_capability(),
-            "old daemons are exactly who #2551 must still rediscover for"
-        );
-
-        // New daemon: grant miss.
-        let not_granted = DaemonBrokerRequestError::Unauthorized {
-            message: "unauthorized: capability not granted by this daemon (stale after update?)"
-                .into(),
-            reason: Some("capability_not_granted".into()),
-        };
-        assert!(not_granted.should_rediscover_capability());
-
-        // New daemon: caller presented junk — must NOT be papered over by a
-        // registry key that happens to work.
-        let malformed = DaemonBrokerRequestError::Unauthorized {
-            message: "unauthorized: malformed request capability".into(),
-            reason: Some("capability_malformed".into()),
-        };
-        assert!(
-            !malformed.should_rediscover_capability(),
-            "malformed must fail even when rediscovery would find a usable key"
-        );
-
-        // Unknown future reason still retries — only explicit malformed opts out.
-        let unknown = DaemonBrokerRequestError::Unauthorized {
-            message: "unauthorized".into(),
-            reason: Some("capability_expired".into()),
-        };
-        assert!(
-            unknown.should_rediscover_capability(),
-            "an older client must still rediscover when it does not recognize a new reason"
-        );
-
-        // Non-401 failures never enter rediscovery.
-        let other = DaemonBrokerRequestError::Other(CliError::Http("unauthorized".into()));
-        assert!(
-            !other.should_rediscover_capability(),
-            "a 200 body that merely mentions unauthorized must not trigger rediscovery"
-        );
-    }
-
-    #[test]
-    fn malformed_refusal_is_not_rescued_by_a_registry_hit() {
-        // The gate must live in should_rediscover_capability: rediscovery itself
-        // will happily return a Replacement when the registry has a key.
-        let refusal = DaemonBrokerRequestError::Unauthorized {
-            message: "unauthorized: malformed request capability".into(),
-            reason: Some("capability_malformed".into()),
-        };
-        assert!(
-            !refusal.should_rediscover_capability(),
-            "a working registry key must not turn a malformed presentation into success"
-        );
+        for (err, want) in [
+            (unauth(None), true),
+            (unauth(Some("capability_not_granted")), true),
+            (unauth(Some("capability_malformed")), false),
+            (unauth(Some("capability_expired")), true),
+            (
+                DaemonBrokerRequestError::Other(CliError::Http("unauthorized".into())),
+                false,
+            ),
+        ] {
+            assert_eq!(err.should_rediscover_capability(), want, "{err:?}");
+        }
     }
 }

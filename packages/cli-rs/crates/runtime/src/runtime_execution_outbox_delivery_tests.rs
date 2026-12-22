@@ -1,26 +1,41 @@
 use super::super::tests::{Fixture, report};
 use super::*;
+
 fn receipt(body: &Value) -> Value {
-    json!({"requestId": body["requestId"], "runId": body["scope"]["runId"],
-        "executionId":body["report"]["executionId"], "revision":body["report"]["revision"], "status":"recorded"})
+    json!({
+        "requestId": body["requestId"], "runId": body["scope"]["runId"],
+        "executionId": body["report"]["executionId"], "revision": body["report"]["revision"], "status": "recorded"
+    })
 }
+
 fn cursor() -> Arc<Mutex<Option<String>>> {
     Arc::new(Mutex::new(None))
 }
+
+fn entries(root: &Path) -> Vec<String> {
+    let mut names: Vec<_> = fs::read_dir(root)
+        .unwrap()
+        .map(|e| e.unwrap().file_name().to_string_lossy().into_owned())
+        .collect();
+    names.sort();
+    names
+}
+
 #[tokio::test]
-async fn failure_and_mismatched_receipts_retain_the_exact_report_until_confirmed() {
-    let fixture = Fixture::new();
-    let outbox = fixture.outbox();
-    let report = report();
-    outbox.save(&report).unwrap();
-    let path = outbox.path(&report.execution_id).unwrap();
-    let original = fs::read(&path).unwrap();
-    let position = cursor();
+async fn outbox_delivery_receipts_revisions_rotation_overfull_and_lock_reclamation() {
+    // 1. Offline & mismatched receipt fields retain exact record; valid receipt clears it.
+    let f = Fixture::new();
+    let o = f.outbox();
+    let r = report();
+    o.save(&r).unwrap();
+    let p = o.path(&r.execution_id).unwrap();
+    let orig = fs::read(&p).unwrap();
+    let pos = cursor();
     assert_eq!(
         drain_with(
-            outbox.root.clone(),
-            outbox.scope.hub_origin.clone(),
-            position.clone(),
+            o.root.clone(),
+            o.scope.hub_origin.clone(),
+            pos.clone(),
             |_| async { Err("offline".into()) }
         )
         .await
@@ -30,11 +45,11 @@ async fn failure_and_mismatched_receipts_retain_the_exact_report_until_confirmed
     for field in ["requestId", "runId", "executionId", "revision", "status"] {
         assert_eq!(
             drain_with(
-                outbox.root.clone(),
-                outbox.scope.hub_origin.clone(),
-                position.clone(),
-                |body| async move {
-                    let mut reply = receipt(&body);
+                o.root.clone(),
+                o.scope.hub_origin.clone(),
+                pos.clone(),
+                |b| async move {
+                    let mut reply = receipt(&b);
                     reply[field] = json!("wrong");
                     Ok(reply)
                 }
@@ -43,43 +58,42 @@ async fn failure_and_mismatched_receipts_retain_the_exact_report_until_confirmed
             .unwrap(),
             0
         );
-        assert_eq!(fs::read(&path).unwrap(), original);
+        assert_eq!(fs::read(&p).unwrap(), orig);
     }
     assert_eq!(
         drain_with(
-            outbox.root.clone(),
-            outbox.scope.hub_origin.clone(),
-            position,
-            |body| async move {
-                assert!(body["scope"].get("executionKey").is_none());
-                Ok(receipt(&body))
+            o.root.clone(),
+            o.scope.hub_origin.clone(),
+            pos,
+            |b| async move {
+                assert!(b["scope"].get("executionKey").is_none());
+                Ok(receipt(&b))
             }
         )
         .await
         .unwrap(),
         1
     );
-    assert!(!path.exists());
-}
-#[tokio::test]
-async fn an_older_ack_cannot_delete_a_newer_persisted_result() {
-    let fixture = Fixture::new();
-    let outbox = fixture.outbox();
-    let first = report();
-    outbox.save(&first).unwrap();
-    let mut newer = first.clone();
-    newer.revision += 1;
-    newer.state = "completed".into();
-    newer.finished_at_millis = Some(200);
-    newer.updated_at_millis = 200;
+    assert!(!p.exists());
+
+    // 2. Older ack cannot delete a newer persisted revision.
+    let f2 = Fixture::new();
+    let o2 = f2.outbox();
+    let r1 = report();
+    o2.save(&r1).unwrap();
+    let mut r2 = r1.clone();
+    r2.revision += 1;
+    r2.state = "completed".into();
+    r2.finished_at_millis = Some(200);
+    r2.updated_at_millis = 200;
     assert_eq!(
         drain_with(
-            outbox.root.clone(),
-            outbox.scope.hub_origin.clone(),
+            o2.root.clone(),
+            o2.scope.hub_origin.clone(),
             cursor(),
-            |body| {
-                outbox.save(&newer).unwrap();
-                std::future::ready(Ok(receipt(&body)))
+            |b| {
+                o2.save(&r2).unwrap();
+                std::future::ready(Ok(receipt(&b)))
             }
         )
         .await
@@ -87,152 +101,114 @@ async fn an_older_ack_cannot_delete_a_newer_persisted_result() {
         0
     );
     assert_eq!(
-        read(&outbox.path(&first.execution_id).unwrap())
-            .unwrap()
-            .report,
-        newer
+        read(&o2.path(&r1.execution_id).unwrap()).unwrap().report,
+        r2
     );
-}
-#[tokio::test]
-async fn bounded_batches_rotate_past_failures_and_do_not_cross_hubs() {
-    let fixture = Fixture::new();
-    let outbox = fixture.outbox();
+
+    // 3. Bounded batches rotate past failures & stay hub-scoped.
+    let f3 = Fixture::new();
+    let o3 = f3.outbox();
     for _ in 0..20 {
-        outbox.save(&report()).unwrap();
+        o3.save(&report()).unwrap();
     }
-    let mut foreign = outbox.clone();
+    let mut foreign = o3.clone();
     foreign.scope.hub_origin = "https://other.test".into();
-    let foreign_report = report();
-    foreign.save(&foreign_report).unwrap();
-    let position = cursor();
-    let denied = Arc::new(Mutex::new(std::collections::HashSet::new()));
-    let initial = batch(&outbox.root, &outbox.scope.hub_origin, None).unwrap();
+    let fr = report();
+    foreign.save(&fr).unwrap();
+    let pos = cursor();
+    let initial = batch(&o3.root, &o3.scope.hub_origin, None).unwrap();
     assert_eq!(initial.len(), 8);
-    for (_, record) in initial {
-        denied.lock().unwrap().insert(record.report.execution_id);
-    }
+    let denied: std::collections::HashSet<_> = initial
+        .into_iter()
+        .map(|(_, rec)| rec.report.execution_id)
+        .collect();
     let mut count = 0;
     for _ in 0..4 {
         count += drain_with(
-            outbox.root.clone(),
-            outbox.scope.hub_origin.clone(),
-            position.clone(),
-            |body| {
-                assert_eq!(body["scope"]["hubOrigin"], "https://hub.test");
-                std::future::ready(
-                    if denied
-                        .lock()
-                        .unwrap()
-                        .contains(body["report"]["executionId"].as_str().unwrap())
-                    {
-                        Err("refused".into())
-                    } else {
-                        Ok(receipt(&body))
-                    },
-                )
+            o3.root.clone(),
+            o3.scope.hub_origin.clone(),
+            pos.clone(),
+            |b| {
+                assert_eq!(b["scope"]["hubOrigin"], "https://hub.test");
+                let id = b["report"]["executionId"].as_str().unwrap().to_string();
+                std::future::ready(if denied.contains(&id) {
+                    Err("refused".into())
+                } else {
+                    Ok(receipt(&b))
+                })
             },
         )
         .await
         .unwrap();
     }
     assert_eq!(count, 12);
-    assert!(foreign.path(&foreign_report.execution_id).unwrap().exists());
-    // Records are the `.json` files. Each now sits beside a lock file of its
-    // own, which is bookkeeping and must never be counted as a pending report
-    // nor keep an acknowledged one alive.
-    let records = |root: &Path| {
-        fs::read_dir(root)
+    assert!(foreign.path(&fr.execution_id).unwrap().exists());
+    assert_eq!(
+        fs::read_dir(&o3.root)
             .unwrap()
             .filter_map(Result::ok)
-            .filter(|entry| entry.path().extension().is_some_and(|ext| ext == "json"))
-            .count()
-    };
-    assert_eq!(records(&outbox.root), 9); // 8 refused and still pending + the foreign Hub's record.
+            .filter(|e| e.path().extension().is_some_and(|x| x == "json"))
+            .count(),
+        9
+    );
     assert!(
-        batch(&outbox.root, &outbox.scope.hub_origin, None)
+        batch(&o3.root, &o3.scope.hub_origin, None)
             .unwrap()
             .iter()
-            .all(|(path, _)| path.extension().is_some_and(|ext| ext == "json")),
-        "a lock file must never be drained as if it were a report",
+            .all(|(p, _)| p.extension().is_some_and(|x| x == "json"))
     );
-}
 
-/// Admission stops growth; the drain is what shrinks an outbox. An outbox past
-/// its bound must therefore still be drainable, or it can never recover.
-#[test]
-fn an_over_full_outbox_is_still_drainable() {
-    let fixture = Fixture::new();
-    let outbox = fixture.outbox();
-    let first = report();
-    outbox.save(&first).unwrap();
-    fs::create_dir_all(&outbox.root).unwrap();
-    for n in 0..(MAX_ENTRIES + 4) {
-        fs::write(outbox.root.join(format!("filler-{n}.txt")), b"x").unwrap();
-    }
-    let selected = batch(&outbox.root, &outbox.scope.hub_origin, None).unwrap();
-    assert!(
-        selected
-            .iter()
-            .any(|(_, record)| record.report.execution_id == first.execution_id),
-        "an over-full outbox must still surface its pending reports",
-    );
-}
-
-fn entries(root: &Path) -> Vec<String> {
-    let mut names = fs::read_dir(root)
-        .unwrap()
-        .map(|entry| entry.unwrap().file_name().to_string_lossy().into_owned())
-        .collect::<Vec<_>>();
-    names.sort();
-    names
-}
-
-/// A confirmed report leaves nothing behind. Its lock file used to stay, and
-/// admission counts every entry, so 1024 delivered reports filled the outbox
-/// for good.
-#[tokio::test]
-async fn a_delivered_report_leaves_no_lock_behind() {
-    let fixture = Fixture::new();
-    let outbox = fixture.outbox();
-    let report = report();
-    outbox.save(&report).unwrap();
-    let lock = outbox.record_lock(&report.execution_id).unwrap();
-    batch(&outbox.root, &outbox.scope.hub_origin, None).unwrap();
-    assert!(lock.exists(), "a pending report keeps its lock");
+    // 4. Delivered report removes its lock; over-full & leftover-lock outboxes still drain and recover.
+    let f4 = Fixture::new();
+    let o4 = f4.outbox();
+    let r4 = report();
+    o4.save(&r4).unwrap();
+    assert!(o4.record_lock(&r4.execution_id).unwrap().exists());
     assert_eq!(
         drain_with(
-            outbox.root.clone(),
-            outbox.scope.hub_origin.clone(),
+            o4.root.clone(),
+            o4.scope.hub_origin.clone(),
             cursor(),
-            |body| async move { Ok(receipt(&body)) }
+            |b| async move { Ok(receipt(&b)) }
         )
         .await
         .unwrap(),
         1
     );
-    batch(&outbox.root, &outbox.scope.hub_origin, None).unwrap();
-    assert_eq!(entries(&outbox.root), Vec::<String>::new());
-}
+    batch(&o4.root, &o4.scope.hub_origin, None).unwrap();
+    assert!(entries(&o4.root).is_empty());
 
-/// The state machines in the field are in: every slot taken by the lock of a
-/// report delivered long ago. One pass frees them and the outbox admits again.
-#[test]
-fn an_outbox_filled_by_leftover_locks_admits_again() {
-    let fixture = Fixture::new();
-    let outbox = fixture.outbox();
-    fs::create_dir_all(&outbox.root).unwrap();
-    for n in 0..MAX_ENTRIES - 1 {
-        fs::write(outbox.root.join(format!("{n:064}.lock")), b"").unwrap();
+    let f5 = Fixture::new();
+    let o5 = f5.outbox();
+    let r5 = report();
+    o5.save(&r5).unwrap();
+    for n in 0..(MAX_ENTRIES + 4) {
+        fs::write(o5.root.join(format!("filler-{n}.txt")), b"x").unwrap();
     }
-    let pending = report();
-    assert!(outbox.save(&pending).unwrap_err().contains("full"));
-    let held = outbox.root.join(format!("{:064}.lock", 0));
-    let holder = crate::runtime_private_journal::lock(&held).unwrap();
-    batch(&outbox.root, &outbox.scope.hub_origin, None).unwrap();
-    assert_eq!(entries(&outbox.root), vec![format!("{:064}.lock", 0)]);
+    assert!(
+        batch(&o5.root, &o5.scope.hub_origin, None)
+            .unwrap()
+            .iter()
+            .any(|(_, rec)| rec.report.execution_id == r5.execution_id)
+    );
+
+    let f6 = Fixture::new();
+    let o6 = f6.outbox();
+    fs::create_dir_all(&o6.root).unwrap();
+    for n in 0..MAX_ENTRIES - 1 {
+        fs::write(o6.root.join(format!("{n:064}.lock")), b"").unwrap();
+    }
+    let pend = report();
+    assert!(o6.save(&pend).unwrap_err().contains("full"));
+    let holder =
+        crate::runtime_private_journal::lock(&o6.root.join(format!("{:064}.lock", 0))).unwrap();
+    batch(&o6.root, &o6.scope.hub_origin, None).unwrap();
+    assert_eq!(entries(&o6.root), [format!("{:064}.lock", 0)]);
     drop(holder);
-    outbox.save(&pending).unwrap();
-    batch(&outbox.root, &outbox.scope.hub_origin, None).unwrap();
-    assert!(outbox.path(&pending.execution_id).unwrap().exists());
-    assert!(outbox.record_lock(&pending.execution_id).unwrap().exists());
+    o6.save(&pend).unwrap();
+    batch(&o6.root, &o6.scope.hub_origin, None).unwrap();
+    assert!(
+        o6.path(&pend.execution_id).unwrap().exists()
+            && o6.record_lock(&pend.execution_id).unwrap().exists()
+    );
 }

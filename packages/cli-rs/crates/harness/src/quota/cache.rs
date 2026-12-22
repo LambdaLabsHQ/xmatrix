@@ -312,10 +312,10 @@ mod tests {
 
     fn usage(observed_at: &str, percent: f64) -> LlmUsage {
         LlmUsage {
-            quota_source: Some("provider_api".to_string()),
-            quota_observed_at: Some(observed_at.to_string()),
+            quota_source: Some("provider_api".into()),
+            quota_observed_at: Some(observed_at.into()),
             quota_usages: Some(vec![LlmQuotaUsage {
-                label: Some("1w".to_string()),
+                label: Some("1w".into()),
                 percent: Some(percent),
                 ..Default::default()
             }]),
@@ -324,30 +324,41 @@ mod tests {
     }
 
     #[test]
-    fn cache_freshness_uses_the_distinct_success_and_error_ttls() {
-        let fetched_at = Instant::now() - Duration::from_secs(2);
-        let success = (fetched_at, Some(usage("2026-09-21T18:00:00Z", 1.0)));
-        let failure = (fetched_at, None);
-        let fresh_ttl = Duration::from_secs(3);
-        let error_ttl = Duration::from_secs(1);
-        assert!(usage_is_fresh(&success, fresh_ttl, error_ttl));
-        assert!(!usage_is_fresh(&failure, fresh_ttl, error_ttl));
-        assert!(!usage_is_fresh(&success, Duration::ZERO, error_ttl));
-    }
+    fn cache_ttls_account_isolation_negative_entries_and_eviction() {
+        let s1 = Duration::from_secs(1);
+        let s3 = Duration::from_secs(3);
+        let past = Instant::now() - Duration::from_secs(2);
+        let ok = (past, Some(usage("2026-09-21T18:00:00Z", 1.0)));
+        assert!(usage_is_fresh(&ok, s3, s1));
+        assert!(!usage_is_fresh(&(past, None), s3, s1));
+        assert!(!usage_is_fresh(&ok, Duration::ZERO, s1));
 
-    #[test]
-    fn keyed_cache_does_not_share_between_accounts() {
         let cache = KeyedProviderUsageCache::new(Duration::from_secs(120), Duration::from_secs(60));
         cache.store("home-a", Some(usage("2026-09-21T18:00:00Z", 100.0)));
-        assert!(
-            cache.hit("home-b").is_none(),
-            "a different home must not read home-a's slot"
-        );
-        let hit = cache.hit("home-a").expect("home-a hit");
+        assert!(cache.hit("home-b").is_none());
+        let hit = cache.hit("home-a").unwrap().unwrap();
         assert_eq!(
-            hit.and_then(|value| value.quota_observed_at),
-            Some("2026-09-21T18:00:00Z".to_string()),
-            "the cached observation time is preserved, not re-stamped"
+            hit.quota_observed_at.as_deref(),
+            Some("2026-09-21T18:00:00Z")
+        );
+
+        cache.store("neg", None);
+        assert!(cache.hit_unless_forced("neg", true).is_none());
+        assert!(cache.hit_unless_forced("neg", false).is_some());
+
+        let hr = Duration::from_secs(3600);
+        let bounded = KeyedProviderUsageCache::new(hr, hr);
+        for i in 0..(MAX_KEYED_SLOTS + 8) {
+            bounded.store(
+                &format!("home-{i}"),
+                Some(usage("2026-09-21T18:00:00Z", 1.0)),
+            );
+        }
+        assert!(bounded.hit("home-0").is_none());
+        assert!(
+            bounded
+                .hit(&format!("home-{}", MAX_KEYED_SLOTS + 7))
+                .is_some()
         );
     }
 
@@ -355,62 +366,24 @@ mod tests {
     async fn concurrent_reads_of_one_account_share_one_request() {
         use std::sync::atomic::{AtomicUsize, Ordering};
         let cache = KeyedProviderUsageCache::new(Duration::from_secs(120), Duration::from_secs(60));
-        let requests = AtomicUsize::new(0);
+        let reqs = AtomicUsize::new(0);
         let read = |key: &'static str| {
-            let (cache, requests) = (&cache, &requests);
+            let (cache, reqs) = (&cache, &reqs);
             async move {
                 cache
                     .single_flight(key, || async {
-                        requests.fetch_add(1, Ordering::SeqCst);
+                        reqs.fetch_add(1, Ordering::SeqCst);
                         tokio::time::sleep(Duration::from_millis(20)).await;
-                        let reading = Some(usage("2026-11-15T18:00:00Z", 100.0));
-                        cache.store(key, reading.clone());
-                        reading
+                        let r = Some(usage("2026-11-15T18:00:00Z", 100.0));
+                        cache.store(key, r.clone());
+                        r
                     })
                     .await
             }
         };
-        let (first, second, other) = tokio::join!(read("a"), read("a"), read("b"));
-        assert!(first.is_some() && second.is_some() && other.is_some());
-        assert_eq!(requests.load(Ordering::SeqCst), 2, "one per account");
-        // A read asked after that one finished goes to the provider again.
+        let (a, b, c) = tokio::join!(read("a"), read("a"), read("b"));
+        assert!(a.is_some() && b.is_some() && c.is_some() && reqs.load(Ordering::SeqCst) == 2);
         read("a").await;
-        assert_eq!(requests.load(Ordering::SeqCst), 3);
-    }
-
-    #[test]
-    fn keyed_cache_honours_force_and_negative_entries() {
-        let cache = KeyedProviderUsageCache::new(Duration::from_secs(120), Duration::from_secs(60));
-        cache.store("home-a", None);
-        assert!(
-            cache.hit_unless_forced("home-a", true).is_none(),
-            "a forced read ignores the cache"
-        );
-        assert!(
-            cache.hit_unless_forced("home-a", false).is_some(),
-            "a negative entry still answers while its error TTL holds"
-        );
-    }
-
-    #[test]
-    fn keyed_cache_slots_stay_bounded() {
-        let cache =
-            KeyedProviderUsageCache::new(Duration::from_secs(3600), Duration::from_secs(3600));
-        for index in 0..(MAX_KEYED_SLOTS + 8) {
-            cache.store(
-                &format!("home-{index}"),
-                Some(usage("2026-09-21T18:00:00Z", 1.0)),
-            );
-        }
-        assert!(
-            cache.hit("home-0").is_none(),
-            "the oldest slot is evicted once the bound is exceeded"
-        );
-        assert!(
-            cache
-                .hit(&format!("home-{}", MAX_KEYED_SLOTS + 7))
-                .is_some(),
-            "the newest slot is retained"
-        );
+        assert_eq!(reqs.load(Ordering::SeqCst), 3);
     }
 }

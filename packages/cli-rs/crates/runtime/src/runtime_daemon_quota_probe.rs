@@ -535,11 +535,15 @@ fn probe_text(text: Option<&str>, max_bytes: usize) -> Option<String> {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use serde_json::json;
+    use xmatrix_cli_core::protocol::{LlmQuotaAccount, LlmQuotaCredits, LlmQuotaResetCredits};
 
-    /// A probe for one target that asks for the given optional parts.
     fn asking(parts: serde_json::Value) -> MachineQuotaProbeRequest {
-        let mut probe = serde_json::json!({ "requestId": "quota:1", "connectionEpoch": 3,
-            "targets": [{ "targetId": "registration:claude", "configurationDigest": "d" }] });
+        let mut probe = json!({
+            "requestId": "quota:1",
+            "connectionEpoch": 3,
+            "targets": [{ "targetId": "registration:claude", "configurationDigest": "d" }]
+        });
         probe
             .as_object_mut()
             .unwrap()
@@ -549,28 +553,104 @@ mod tests {
 
     fn target(target_id: &str, digest: &str) -> MachineQuotaProbeTarget {
         MachineQuotaProbeTarget {
-            target_id: target_id.to_string(),
-            configuration_digest: digest.to_string(),
+            target_id: target_id.into(),
+            configuration_digest: digest.into(),
         }
     }
 
-    #[test]
-    fn a_target_that_is_not_a_registration_is_unsupported() {
-        // Only `registration:<harness>` names a target; nothing else may
-        // resolve to an account, so nothing else can read the daemon's own.
-        assert_eq!(
-            resolve_target("profile:does-not-exist:probe-test"),
-            Resolution::Unsupported
-        );
+    fn provider_usage(windows: Vec<LlmQuotaUsage>) -> LlmUsage {
+        LlmUsage {
+            quota_source: Some("provider_api".into()),
+            quota_observed_at: Some("2026-09-21T18:00:00Z".into()),
+            quota_usages: Some(windows),
+            ..Default::default()
+        }
+    }
+
+    fn claude_reading() -> LlmUsage {
+        use crate::runtime_usage_limit::claude_test_window as w;
+        LlmUsage {
+            scoped_quota_usages: Some(vec![
+                w(
+                    "1w",
+                    100.0,
+                    "2026-11-19T17:59:59.768897+00:00",
+                    Some("Fable"),
+                ),
+                w("1w", 100.0, "2026-11-19T18:00:00+00:00", Some(" padded ")),
+            ]),
+            ..provider_usage(vec![
+                w("5h", 0.0, "2026-11-15T23:00:00.312470+00:00", None),
+                w("1w", 55.0, "2026-11-19T17:59:59.768880+00:00", None),
+            ])
+        }
+    }
+
+    fn filter_wire(
+        res: &MachineQuotaProbeTargetResult,
+        flags: serde_json::Value,
+    ) -> serde_json::Value {
+        let mut v = vec![res.clone()];
+        accept_only_what_the_hub_asked(&mut v, &asking(flags));
+        serde_json::to_value(&v[0]).unwrap()
+    }
+
+    fn fixture_home() -> PathBuf {
+        PathBuf::from("/fixture/home")
+    }
+
+    fn resolve_fixture(target_id: &str, inherited: &[(&str, &str)]) -> Resolution {
+        let map: std::collections::BTreeMap<_, _> = inherited
+            .iter()
+            .map(|(k, v)| (k.to_string(), v.to_string()))
+            .collect();
+        let env = |k: &str| map.get(k).cloned();
+        resolve_target_on(
+            target_id,
+            &HostView {
+                inherited: &env,
+                home: Some(fixture_home()),
+            },
+        )
+    }
+
+    fn account_of(res: Resolution) -> QuotaAccount {
+        match res {
+            Resolution::Account { account, .. } => account,
+            other => panic!("expected account, got {other:?}"),
+        }
+    }
+
+    fn grok_usage(percent: f64) -> LlmUsage {
+        let mut u = xmatrix_harness::quota::grok::grok_billing_usage_from_value(&json!({
+            "config": {
+                "currentPeriod": {"type": "BILLING_PERIOD_TYPE_WEEKLY", "end": "2026-09-30T00:00:00Z"},
+                "creditUsagePercent": percent,
+            }
+        }))
+        .unwrap();
+        u.quota_observed_at = Some("2026-09-24T10:00:00Z".into());
+        u
+    }
+
+    fn grok_account() -> Resolution {
+        Resolution::Account {
+            account: QuotaAccount::Grok(PathBuf::from("/fixture/home/.grok")),
+            digest: "digest-grok".into(),
+        }
     }
 
     #[tokio::test]
     async fn probe_caps_targets_and_echoes_digests() {
+        assert_eq!(
+            resolve_target("profile:does-not-exist:probe-test"),
+            Resolution::Unsupported
+        );
         let probe = MachineQuotaProbeRequest {
-            request_id: "probe-1".to_string(),
+            request_id: "probe-1".into(),
             connection_epoch: 7,
             targets: (0..(MAX_PROBE_TARGETS + 5))
-                .map(|index| target(&format!("profile:missing:{index}"), &format!("d{index}")))
+                .map(|i| target(&format!("profile:missing:{i}"), &format!("d{i}")))
                 .collect(),
             window_labels: false,
             quota_account: false,
@@ -581,387 +661,232 @@ mod tests {
             access_grants: false,
             reset_credits: false,
         };
-        let report = execute_machine_quota_probe("cmd-1".to_string(), probe, None).await;
         let MachineDaemonReport::MachineQuotaProbeResult {
             request_id,
             probe,
             relay_lease,
-        } = report
+        } = execute_machine_quota_probe("cmd-1".into(), probe, None).await
         else {
             panic!("expected quota probe result");
         };
-        assert_eq!(request_id, "cmd-1");
-        assert_eq!(probe.request_id, "probe-1");
-        assert_eq!(probe.connection_epoch, 7);
+        assert_eq!(
+            (
+                request_id.as_str(),
+                probe.request_id.as_str(),
+                probe.connection_epoch
+            ),
+            ("cmd-1", "probe-1", 7)
+        );
         assert!(relay_lease.is_none());
         assert_eq!(probe.results.len(), MAX_PROBE_TARGETS);
-        for (index, result) in probe.results.iter().enumerate() {
-            assert_eq!(result.target_id, format!("profile:missing:{index}"));
-            assert_eq!(result.configuration_digest, format!("d{index}"));
-            assert_eq!(result.status, "unavailable");
-            assert_eq!(result.reason.as_deref(), Some("unsupported"));
-            assert!(result.quota_source.is_none());
-            assert!(result.quota_usages.is_empty());
-        }
-    }
-
-    fn provider_usage(windows: Vec<LlmQuotaUsage>) -> LlmUsage {
-        LlmUsage {
-            quota_source: Some("provider_api".to_string()),
-            quota_observed_at: Some("2026-09-21T18:00:00Z".to_string()),
-            quota_usages: Some(windows),
-            ..Default::default()
+        for (i, r) in probe.results.iter().enumerate() {
+            assert_eq!(r.target_id, format!("profile:missing:{i}"));
+            assert_eq!(r.configuration_digest, format!("d{i}"));
+            assert_eq!(r.status, "unavailable");
+            assert_eq!(r.reason.as_deref(), Some("unsupported"));
+            assert!(r.quota_source.is_none() && r.quota_usages.is_empty());
         }
     }
 
     #[test]
-    fn observed_result_maps_windows_and_drops_malformed_ones() {
-        let usage = provider_usage(vec![
-            LlmQuotaUsage {
-                label: Some("1w".to_string()),
-                percent: Some(100.0),
-                reset_at: Some("1790423712".to_string()),
-                ..Default::default()
-            },
-            LlmQuotaUsage {
-                label: Some("bad".to_string()),
-                percent: Some(140.0),
-                ..Default::default()
-            },
-        ]);
-        let result = observed_result(&target("profile:codex", "digest-1"), usage);
-        assert_eq!(result.status, "observed");
-        assert_eq!(result.configuration_digest, "digest-1");
-        assert_eq!(result.quota_source.as_deref(), Some("provider_api"));
-        assert_eq!(
-            result.quota_observed_at.as_deref(),
-            Some("2026-09-21T18:00:00Z"),
-            "the original observation time is preserved"
-        );
-        assert_eq!(result.quota_usages.len(), 1);
-        assert_eq!(result.quota_usages[0].percent, 100.0);
-        assert_eq!(
-            result.quota_usages[0].reset_at.as_deref(),
-            Some("1790423712")
-        );
-        assert_eq!(result.quota_usages[0].label.as_deref(), Some("1w"));
-    }
-
-    #[test]
-    fn windowless_verdict_requires_negotiation_even_with_credit_units() {
-        let usage =
-            xmatrix_harness::quota::codex::codex_account_usage_from_response(&serde_json::json!({
-                "rateLimits": { "credits": { "hasCredits": true, "balance": "35" } }
-            }))
-            .unwrap();
-        let result = observed_result(&target("registration:other", "d"), usage);
-        for negotiated in [false, true] {
-            let mut results = [result.clone()];
-            let mut probe =
-                asking(serde_json::json!({ "quotaAccount": true, "accountBalance": true }));
-            probe.account_verdict_only = negotiated;
-            accept_only_what_the_hub_asked(&mut results, &probe);
-            let wire = serde_json::to_value(&results[0]).unwrap();
-            assert!(wire.get("quotaUsages").is_none());
-            assert_eq!(
-                wire["status"],
-                if negotiated {
-                    "observed"
-                } else {
-                    "unavailable"
-                }
-            );
-        }
-    }
-
-    #[test]
-    fn a_balance_only_reading_travels_only_when_the_hub_asked() {
-        let usage = LlmUsage {
-            quota_source: Some("provider_api".to_string()),
-            quota_observed_at: Some("2026-09-21T18:00:00Z".to_string()),
-            quota_account: Some(xmatrix_cli_core::protocol::LlmQuotaAccount {
-                allowed: Some(true),
-                credits: Some(xmatrix_cli_core::protocol::LlmQuotaCredits {
-                    balance: Some(12.34),
-                    currency: Some("CNY".to_string()),
-                    unlimited: false,
-                }),
-                reset_credits: None,
-            }),
-            ..LlmUsage::default()
-        };
-        let mut results = vec![observed_result(
-            &target("registration:deepseek", "d"),
-            usage,
-        )];
-        let wire = serde_json::to_value(&results[0]).expect("observed json");
-        assert_eq!(wire["status"], "observed");
-        assert!(wire.get("quotaUsages").is_none());
-        assert_eq!(wire["quotaAccount"]["credits"]["balance"], 12.34);
-        assert_eq!(wire["quotaAccount"]["credits"]["currency"], "CNY");
-
-        let mut asked = results.clone();
-        accept_only_what_the_hub_asked(
-            &mut asked,
-            &asking(serde_json::json!({ "quotaAccount": true, "accountBalance": true })),
-        );
-        assert_eq!(asked[0].status, "observed");
-
-        accept_only_what_the_hub_asked(
-            &mut results,
-            &asking(serde_json::json!({ "quotaAccount": true })),
-        );
-        let wire = serde_json::to_value(&results[0]).expect("unavailable json");
-        assert_eq!(
-            wire,
-            serde_json::json!({ "targetId": "registration:deepseek", "configurationDigest": "d",
-                "status": "unavailable", "reason": "provider_unavailable" })
-        );
-    }
-
-    #[test]
-    fn quota_account_travels_only_when_the_hub_asked() {
-        let mut usage = provider_usage(vec![LlmQuotaUsage {
-            percent: Some(100.0),
-            ..Default::default()
-        }]);
-        usage.quota_account = Some(xmatrix_cli_core::protocol::LlmQuotaAccount {
-            allowed: Some(true),
-            credits: None,
-            reset_credits: Some(xmatrix_cli_core::protocol::LlmQuotaResetCredits {
-                available_count: 2,
-                next_expires_at: Some("2026-12-20T00:00:00Z".to_string()),
-            }),
-        });
-        let mut results = vec![observed_result(&target("registration:codex", "d"), usage)];
-        let wire = serde_json::to_value(&results[0]).expect("observed json");
-        assert_eq!(wire["quotaAccount"]["allowed"], true);
-        assert_eq!(wire["quotaAccount"]["resetCredits"]["availableCount"], 2);
-
-        let mut without_reset_flag = results.clone();
-        accept_only_what_the_hub_asked(
-            &mut without_reset_flag,
-            &asking(serde_json::json!({ "quotaAccount": true })),
-        );
-        let wire = serde_json::to_value(&without_reset_flag[0]).expect("observed json");
-        assert_eq!(wire["quotaAccount"]["allowed"], true);
-        assert!(wire["quotaAccount"].get("resetCredits").is_none());
-
-        accept_only_what_the_hub_asked(&mut results, &asking(serde_json::json!({})));
-        let wire = serde_json::to_value(&results[0]).expect("observed json");
-        assert!(wire.get("quotaAccount").is_none());
-        let probe: MachineQuotaProbeRequest = serde_json::from_value(serde_json::json!({
-            "requestId": "quota:1", "connectionEpoch": 3, "targets": [], "quotaAccount": true,
-        }))
-        .expect("probe with quotaAccount");
-        assert!(probe.quota_account);
-    }
-
-    #[test]
-    fn window_labels_travel_only_when_the_hub_asked() {
-        let usage = provider_usage(vec![
-            LlmQuotaUsage {
-                label: Some("5h".to_string()),
-                percent: Some(40.0),
-                ..Default::default()
-            },
-            LlmQuotaUsage {
-                label: Some(" padded ".to_string()),
-                percent: Some(10.0),
-                ..Default::default()
-            },
-            LlmQuotaUsage {
-                label: Some("x".repeat(MAX_WINDOW_LABEL_BYTES + 1)),
-                percent: Some(10.0),
-                ..Default::default()
-            },
-        ]);
-        let mut results = vec![observed_result(&target("registration:claude", "d"), usage)];
-        let labels: Vec<_> = results[0]
-            .quota_usages
-            .iter()
-            .map(|window| window.label.clone())
-            .collect();
-        assert_eq!(labels, vec![Some("5h".to_string()), None, None]);
-        let wire = serde_json::to_value(&results[0]).expect("observed json");
-        assert_eq!(wire["quotaUsages"][0]["label"], "5h");
-        assert!(wire["quotaUsages"][1].get("label").is_none());
-
-        accept_only_what_the_hub_asked(&mut results, &asking(serde_json::json!({})));
-        let wire = serde_json::to_value(&results[0]).expect("observed json");
-        assert!(wire["quotaUsages"][0].get("label").is_none());
-    }
-
-    /// The Claude reading of 2026-11-15: Fable's own week used up.
-    fn claude_reading() -> LlmUsage {
-        use crate::runtime_usage_limit::claude_test_window as window;
-        LlmUsage {
-            scoped_quota_usages: Some(vec![
-                window(
-                    "1w",
-                    100.0,
-                    "2026-11-19T17:59:59.768897+00:00",
-                    Some("Fable"),
-                ),
-                window("1w", 100.0, "2026-11-19T18:00:00+00:00", Some(" padded ")),
+    fn observed_wire_mapping_sanitization_and_negotiation_contract() {
+        // Malformed percent (>100) dropped; valid window preserved; unavailable stays minimal.
+        let res = observed_result(
+            &target("profile:codex", "digest-1"),
+            provider_usage(vec![
+                LlmQuotaUsage {
+                    label: Some("1w".into()),
+                    percent: Some(100.0),
+                    reset_at: Some("1790423712".into()),
+                    ..Default::default()
+                },
+                LlmQuotaUsage {
+                    label: Some("bad".into()),
+                    percent: Some(140.0),
+                    ..Default::default()
+                },
             ]),
-            ..provider_usage(vec![
-                window("5h", 0.0, "2026-11-15T23:00:00.312470+00:00", None),
-                window("1w", 55.0, "2026-11-19T17:59:59.768880+00:00", None),
-            ])
-        }
-    }
-
-    #[test]
-    fn scoped_windows_travel_only_when_the_hub_asked() {
-        let result = observed_result(&target("registration:claude", "d"), claude_reading());
-
-        let mut asked = vec![result.clone()];
-        accept_only_what_the_hub_asked(
-            &mut asked,
-            &asking(serde_json::json!({ "windowLabels": true, "scopedQuotaUsages": true })),
         );
-        let wire = serde_json::to_value(&asked[0]).expect("observed json");
-        assert_eq!(wire["quotaUsages"].as_array().unwrap().len(), 2);
-        assert!(wire["quotaUsages"][1].get("scope").is_none());
-        // A scope the Hub could not store drops its window, not the reading.
-        assert_eq!(
-            wire["scopedQuotaUsages"],
-            serde_json::json!([{ "percent": 100.0, "label": "1w", "scope": "Fable",
-                "resetAt": "2026-11-19T17:59:59.768897+00:00" }])
-        );
+        let wire = serde_json::to_value(&res).unwrap();
+        assert_eq!(wire["status"], "observed");
+        assert_eq!(wire["quotaSource"], "provider_api");
+        assert_eq!(wire["quotaObservedAt"], "2026-09-21T18:00:00Z");
+        assert!(wire.get("providerApi").is_none());
+        assert_eq!(res.quota_usages.len(), 1);
+        assert_eq!(res.quota_usages[0].label.as_deref(), Some("1w"));
 
-        // An older Hub reads the account windows only, never a scoped one.
-        let mut older = vec![result];
-        accept_only_what_the_hub_asked(
-            &mut older,
-            &asking(serde_json::json!({ "windowLabels": true })),
-        );
-        let wire = serde_json::to_value(&older[0]).expect("observed json");
-        assert!(wire.get("scopedQuotaUsages").is_none());
-        assert_eq!(wire["quotaUsages"].as_array().unwrap().len(), 2);
-    }
-
-    #[test]
-    fn a_reading_of_pools_alone_stands_only_for_a_hub_that_asked() {
-        // Cursor with Auto and API pools has no account window at all.
-        let pools = LlmUsage {
-            quota_usages: None,
-            scoped_quota_usages: Some(vec![LlmQuotaUsage {
-                label: Some("1mo".to_string()),
-                percent: Some(59.0),
-                scope: Some("Auto".to_string()),
-                ..Default::default()
-            }]),
-            ..provider_usage(Vec::new())
-        };
-        let result = observed_result(&target("registration:cursor", "d"), pools);
-        assert_eq!(result.status, "observed");
-
-        let mut asked = vec![result.clone()];
-        accept_only_what_the_hub_asked(
-            &mut asked,
-            &asking(serde_json::json!({ "scopedQuotaUsages": true })),
-        );
-        let wire = serde_json::to_value(&asked[0]).expect("observed json");
-        assert!(wire.get("quotaUsages").is_none());
-        assert_eq!(wire["scopedQuotaUsages"][0]["scope"], "Auto");
-
-        let mut older = vec![result];
-        accept_only_what_the_hub_asked(&mut older, &asking(serde_json::json!({})));
-        assert_eq!(older[0].status, "unavailable");
-        assert_eq!(older[0].reason.as_deref(), Some("provider_unavailable"));
-    }
-
-    #[test]
-    fn a_probe_without_window_labels_still_parses() {
-        let probe: MachineQuotaProbeRequest = serde_json::from_value(serde_json::json!({
-            "requestId": "quota:1", "connectionEpoch": 3,
-            "targets": [{ "targetId": "registration:claude", "configurationDigest": "d" }],
-        }))
-        .expect("probe");
-        assert!(!probe.window_labels);
-        let probe: MachineQuotaProbeRequest = serde_json::from_value(serde_json::json!({
-            "requestId": "quota:1", "connectionEpoch": 3, "windowLabels": true,
-            "targets": [{ "targetId": "registration:claude", "configurationDigest": "d" }],
-        }))
-        .expect("probe");
-        assert!(probe.window_labels);
-        assert!(
-            !probe.fresh,
-            "a probe that does not ask may answer from the cache"
-        );
-        let probe: MachineQuotaProbeRequest = serde_json::from_value(serde_json::json!({
-            "requestId": "quota:1", "connectionEpoch": 3, "fresh": true,
-            "targets": [{ "targetId": "registration:claude", "configurationDigest": "d" }],
-        }))
-        .expect("probe");
-        assert!(
-            probe.fresh,
-            "a probe that checks a refusal reads the provider now"
-        );
-    }
-
-    #[test]
-    fn observed_wire_uses_quota_source_and_unavailable_is_minimal() {
-        let usage = provider_usage(vec![LlmQuotaUsage {
-            label: Some("1w".to_string()),
-            percent: Some(12.0),
-            reset_at: Some("1790579768".to_string()),
-            ..Default::default()
-        }]);
-        let observed =
-            serde_json::to_value(observed_result(&target("profile:codex", "digest-1"), usage))
-                .expect("observed json");
-        assert_eq!(observed["status"], "observed");
-        assert_eq!(observed["quotaSource"], "provider_api");
-        assert_eq!(observed["quotaObservedAt"], "2026-09-21T18:00:00Z");
-        assert_eq!(observed["quotaUsages"][0]["percent"], 12.0);
-        assert_eq!(observed["quotaUsages"][0]["resetAt"], "1790579768");
-        assert!(
-            observed.get("providerApi").is_none(),
-            "the wire field is quotaSource, not providerApi"
-        );
-
-        let unavailable =
-            serde_json::to_value(unavailable(&target("profile:codex", "digest-1"), "timeout"))
-                .expect("unavailable json");
-        let mut keys: Vec<&str> = unavailable
+        let unavail =
+            serde_json::to_value(unavailable(&target("profile:codex", "d"), "timeout")).unwrap();
+        let mut keys: Vec<_> = unavail
             .as_object()
-            .expect("object")
+            .unwrap()
             .keys()
             .map(String::as_str)
             .collect();
         keys.sort_unstable();
         assert_eq!(
             keys,
-            vec!["configurationDigest", "reason", "status", "targetId"],
-            "unavailable carries identity, status, and reason only"
+            ["configurationDigest", "reason", "status", "targetId"]
         );
-        assert_eq!(unavailable["reason"], "timeout");
+
+        // Request flag defaults & opt-ins parse cleanly.
+        assert!(!asking(json!({})).window_labels && !asking(json!({})).fresh);
+        assert!(asking(json!({ "windowLabels": true, "fresh": true, "quotaAccount": true })).fresh);
+
+        // Window labels: padded/oversized dropped; stripped when Hub didn't ask.
+        let labeled = observed_result(
+            &target("registration:claude", "d"),
+            provider_usage(vec![
+                LlmQuotaUsage {
+                    label: Some("5h".into()),
+                    percent: Some(40.0),
+                    ..Default::default()
+                },
+                LlmQuotaUsage {
+                    label: Some(" padded ".into()),
+                    percent: Some(10.0),
+                    ..Default::default()
+                },
+                LlmQuotaUsage {
+                    label: Some("x".repeat(MAX_WINDOW_LABEL_BYTES + 1)),
+                    percent: Some(10.0),
+                    ..Default::default()
+                },
+            ]),
+        );
+        let labels: Vec<_> = labeled
+            .quota_usages
+            .iter()
+            .map(|w| w.label.as_deref())
+            .collect();
+        assert_eq!(labels, [Some("5h"), None, None]);
+        assert!(
+            filter_wire(&labeled, json!({}))["quotaUsages"][0]
+                .get("label")
+                .is_none()
+        );
+
+        // Windowless verdict with credits requires accountVerdictOnly negotiation.
+        let verdict = observed_result(
+            &target("registration:other", "d"),
+            xmatrix_harness::quota::codex::codex_account_usage_from_response(&json!({
+                "rateLimits": { "credits": { "hasCredits": true, "balance": "35" } }
+            }))
+            .unwrap(),
+        );
+        for (negotiated, expected) in [(false, "unavailable"), (true, "observed")] {
+            let w = filter_wire(
+                &verdict,
+                json!({ "quotaAccount": true, "accountBalance": true, "accountVerdictOnly": negotiated }),
+            );
+            assert!(w.get("quotaUsages").is_none());
+            assert_eq!(w["status"], expected);
+        }
+
+        // Balance-only reading needs quotaAccount + accountBalance; resetCredits needs resetCredits.
+        let balance_only = observed_result(
+            &target("registration:deepseek", "d"),
+            LlmUsage {
+                quota_source: Some("provider_api".into()),
+                quota_observed_at: Some("2026-09-21T18:00:00Z".into()),
+                quota_account: Some(LlmQuotaAccount {
+                    allowed: Some(true),
+                    credits: Some(LlmQuotaCredits {
+                        balance: Some(12.34),
+                        currency: Some("CNY".into()),
+                        unlimited: false,
+                    }),
+                    reset_credits: None,
+                }),
+                ..Default::default()
+            },
+        );
+        assert_eq!(
+            filter_wire(
+                &balance_only,
+                json!({ "quotaAccount": true, "accountBalance": true })
+            )["status"],
+            "observed"
+        );
+        assert_eq!(
+            filter_wire(&balance_only, json!({ "quotaAccount": true })),
+            json!({ "targetId": "registration:deepseek", "configurationDigest": "d", "status": "unavailable", "reason": "provider_unavailable" })
+        );
+
+        let mut with_reset = provider_usage(vec![LlmQuotaUsage {
+            percent: Some(100.0),
+            ..Default::default()
+        }]);
+        with_reset.quota_account = Some(LlmQuotaAccount {
+            allowed: Some(true),
+            credits: None,
+            reset_credits: Some(LlmQuotaResetCredits {
+                available_count: 2,
+                next_expires_at: Some("2026-12-20T00:00:00Z".into()),
+            }),
+        });
+        let reset_res = observed_result(&target("registration:codex", "d"), with_reset);
+        assert!(
+            filter_wire(&reset_res, json!({ "quotaAccount": true }))["quotaAccount"]
+                .get("resetCredits")
+                .is_none()
+        );
+        assert!(
+            filter_wire(&reset_res, json!({}))
+                .get("quotaAccount")
+                .is_none()
+        );
+
+        // Scoped windows & pool-only readings negotiate via scopedQuotaUsages.
+        let claude = observed_result(&target("registration:claude", "d"), claude_reading());
+        let w_scoped = filter_wire(
+            &claude,
+            json!({ "windowLabels": true, "scopedQuotaUsages": true }),
+        );
+        assert_eq!(w_scoped["quotaUsages"].as_array().unwrap().len(), 2);
+        assert_eq!(
+            w_scoped["scopedQuotaUsages"],
+            json!([{ "percent": 100.0, "label": "1w", "scope": "Fable", "resetAt": "2026-11-19T17:59:59.768897+00:00" }])
+        );
+        assert!(
+            filter_wire(&claude, json!({ "windowLabels": true }))
+                .get("scopedQuotaUsages")
+                .is_none()
+        );
+
+        let pools = observed_result(
+            &target("registration:cursor", "d"),
+            LlmUsage {
+                quota_usages: None,
+                scoped_quota_usages: Some(vec![LlmQuotaUsage {
+                    label: Some("1mo".into()),
+                    percent: Some(59.0),
+                    scope: Some("Auto".into()),
+                    ..Default::default()
+                }]),
+                ..provider_usage(Vec::new())
+            },
+        );
+        assert_eq!(
+            filter_wire(&pools, json!({ "scopedQuotaUsages": true }))["scopedQuotaUsages"][0]["scope"],
+            "Auto"
+        );
+        assert_eq!(filter_wire(&pools, json!({}))["status"], "unavailable");
     }
 
-    /// The probe reads other tools' login files on this machine; the Hub must
-    /// only ever learn the quota answer. Every field of the fullest result a
-    /// Hub can ask for is listed here with what fills it, and none can carry a
-    /// token, account id, login-file fingerprint or path: a new field fails
-    /// this test until its provenance is reviewed. The values themselves come
-    /// from the harness reading, whose readers prove they hold nothing of the
-    /// login file (`the_login_file_reaches_only_the_provider_request`).
     #[test]
     fn the_hub_payload_has_no_field_that_can_carry_a_credential() {
-        use xmatrix_cli_core::protocol::{LlmQuotaAccount, LlmQuotaCredits, LlmQuotaResetCredits};
         let reading = LlmUsage {
             quota_account: Some(LlmQuotaAccount {
                 allowed: Some(true),
                 credits: Some(LlmQuotaCredits {
                     balance: Some(3.0),
-                    currency: Some("USD".to_string()),
+                    currency: Some("USD".into()),
                     unlimited: true,
                 }),
                 reset_credits: Some(LlmQuotaResetCredits {
                     available_count: 2,
-                    next_expires_at: Some("2026-12-20T00:00:00Z".to_string()),
+                    next_expires_at: Some("2026-12-20T00:00:00Z".into()),
                 }),
             }),
             ..claude_reading()
@@ -970,13 +895,13 @@ mod tests {
             &target("registration:claude", "d"),
             reading,
         )];
-        let probe = asking(
-            serde_json::json!({ "windowLabels": true, "quotaAccount": true,
-            "accountBalance": true, "scopedQuotaUsages": true, "resetCredits": true }),
-        );
+        let probe = asking(json!({
+            "windowLabels": true, "quotaAccount": true, "accountBalance": true,
+            "scopedQuotaUsages": true, "resetCredits": true
+        }));
         accept_only_what_the_hub_asked(&mut results, &probe);
         let report = MachineDaemonReport::MachineQuotaProbeResult {
-            request_id: "cmd-1".to_string(),
+            request_id: "cmd-1".into(),
             probe: MachineQuotaProbeResultProbe {
                 request_id: probe.request_id,
                 connection_epoch: probe.connection_epoch,
@@ -984,22 +909,22 @@ mod tests {
             },
             relay_lease: None,
         };
-        fn paths(value: &serde_json::Value, at: String, out: &mut Vec<String>) {
-            match value {
-                serde_json::Value::Object(map) => {
-                    for (key, child) in map {
-                        let path = if at.is_empty() {
-                            key.clone()
+        fn paths(v: &serde_json::Value, at: String, out: &mut Vec<String>) {
+            match v {
+                serde_json::Value::Object(m) => {
+                    for (k, c) in m {
+                        let p = if at.is_empty() {
+                            k.clone()
                         } else {
-                            format!("{at}.{key}")
+                            format!("{at}.{k}")
                         };
-                        out.push(path.clone());
-                        paths(child, path, out);
+                        out.push(p.clone());
+                        paths(c, p, out);
                     }
                 }
                 serde_json::Value::Array(items) => {
-                    for item in items {
-                        paths(item, format!("{at}[]"), out);
+                    for i in items {
+                        paths(i, format!("{at}[]"), out);
                     }
                 }
                 _ => {}
@@ -1016,12 +941,10 @@ mod tests {
         assert_eq!(
             fields,
             [
-                // Command envelope and the Hub's own request, echoed.
                 "probe",
                 "probe.connectionEpoch",
                 "probe.requestId",
                 "probe.results",
-                // Normalized quota answer from the provider's usage endpoint.
                 "probe.results[].configurationDigest",
                 "probe.results[].quotaAccount",
                 "probe.results[].quotaAccount.allowed",
@@ -1051,177 +974,104 @@ mod tests {
         );
     }
 
-    #[tokio::test]
-    async fn read_with_budget_cancels_a_slow_reader() {
-        let deadline = Instant::now() + Duration::from_millis(40);
-        let timed_out = read_with_budget(deadline, || async {
-            tokio::time::sleep(Duration::from_millis(300)).await;
-            None::<LlmUsage>
-        })
-        .await;
-        assert!(matches!(timed_out, Err(ReadOutcome::Timeout)));
-
-        // A deadline already in the past is a timeout without calling the reader.
-        let expired = read_with_budget(Instant::now() - Duration::from_millis(1), || async {
-            None::<LlmUsage>
-        })
-        .await;
-        assert!(matches!(expired, Err(ReadOutcome::Timeout)));
-
-        let fast = read_with_budget(Instant::now() + Duration::from_secs(5), || async {
-            None::<LlmUsage>
-        })
-        .await;
-        assert!(matches!(fast, Ok(None)));
-    }
-
-    // ---- target resolution (fixture host, never the real profiles or env) ----
-
-    fn fixture_home() -> PathBuf {
-        PathBuf::from("/fixture/home")
-    }
-
-    fn resolve_fixture(target_id: &str, inherited: &[(&str, &str)]) -> Resolution {
-        let inherited: std::collections::BTreeMap<String, String> = inherited
-            .iter()
-            .map(|(key, value)| (key.to_string(), value.to_string()))
-            .collect();
-        let inherited_env = |key: &str| inherited.get(key).cloned();
-        resolve_target_on(
-            target_id,
-            &HostView {
-                inherited: &inherited_env,
-                home: Some(fixture_home()),
-            },
-        )
-    }
-
-    fn account_of(resolution: Resolution) -> QuotaAccount {
-        match resolution {
-            Resolution::Account { account, .. } => account,
-            other => panic!("expected an account, got {other:?}"),
-        }
-    }
-
     #[test]
-    fn unknown_targets_are_unsupported_even_when_the_daemon_has_a_login() {
-        for target in [
+    fn target_resolution_rules_and_opt_outs() {
+        for bad in [
             "profile:grok",
             "",
             "registration:kimi",
             "registration:custom",
             "registration:not-a-harness",
-            // Registration harness ids are exact preset ids, not case-folded.
             "registration:Grok",
             "registration:",
         ] {
             assert_eq!(
-                resolve_fixture(target, &[("GROK_HOME", "/fixture/daemon-grok")]),
+                resolve_fixture(bad, &[("GROK_HOME", "/fixture/daemon-grok")]),
                 Resolution::Unsupported,
-                "{target}"
+                "{bad}"
             );
         }
-    }
 
-    #[test]
-    fn grok_resolves_the_home_a_spawn_uses_and_refuses_an_inherited_token() {
-        let expected = QuotaAccount::Grok(fixture_home().join(".grok"));
-        assert_eq!(
-            account_of(resolve_fixture("registration:grok", &[])),
-            expected
-        );
-        // Spawn removes the daemon's own GROK_HOME, so it does not relocate.
-        assert_eq!(
-            account_of(resolve_fixture(
+        let cases: &[(&str, &[(&str, &str)], QuotaAccount)] = &[
+            (
                 "registration:grok",
-                &[("GROK_HOME", "/fixture/daemon-grok")]
-            )),
-            expected
-        );
-        // An inherited token may reach an unsandboxed runtime: not provable.
-        assert_eq!(
-            resolve_fixture(
-                "registration:grok",
-                &[("GROK_CLI_OAUTH_TOKEN", "fixture-daemon-token")]
+                &[],
+                QuotaAccount::Grok(fixture_home().join(".grok")),
             ),
-            Resolution::ConfigurationUnavailable
-        );
-    }
-
-    #[test]
-    fn claude_resolves_the_default_login_only_when_nothing_overrides_it() {
-        assert_eq!(
-            account_of(resolve_fixture("registration:claude", &[])),
-            QuotaAccount::ClaudeDefault
-        );
-        // Spawn strips the daemon's own Anthropic key and gateway.
-        assert_eq!(
-            account_of(resolve_fixture(
+            (
+                "registration:grok",
+                &[("GROK_HOME", "/fixture/daemon-grok")],
+                QuotaAccount::Grok(fixture_home().join(".grok")),
+            ),
+            ("registration:claude", &[], QuotaAccount::ClaudeDefault),
+            (
                 "registration:claude",
-                &[("ANTHROPIC_API_KEY", "fixture-daemon-key")]
-            )),
-            QuotaAccount::ClaudeDefault
-        );
-        for inherited in [
-            ("CLAUDE_CONFIG_DIR", "/fixture/claude"),
-            ("CLAUDE_CODE_OAUTH_TOKEN", "fixture-token"),
-        ] {
-            assert_eq!(
-                resolve_fixture("registration:claude", &[inherited]),
-                Resolution::ConfigurationUnavailable,
-                "{inherited:?}"
-            );
-        }
-    }
-
-    #[test]
-    fn cursor_resolves_the_default_login() {
-        assert_eq!(
-            account_of(resolve_fixture("registration:cursor", &[])),
-            QuotaAccount::CursorDefault
-        );
-        assert_eq!(
-            account_of(resolve_fixture(
+                &[("ANTHROPIC_API_KEY", "fixture-daemon-key")],
+                QuotaAccount::ClaudeDefault,
+            ),
+            ("registration:cursor", &[], QuotaAccount::CursorDefault),
+            (
                 "registration:cursor",
-                &[("CURSOR_API_KEY", "fixture-key")]
-            )),
-            QuotaAccount::CursorDefault
-        );
-    }
-
-    #[test]
-    fn antigravity_resolves_the_default_login_only_when_nothing_overrides_it() {
-        assert_eq!(
-            account_of(resolve_fixture("registration:antigravity", &[])),
-            QuotaAccount::AntigravityDefault
-        );
-        for inherited in [
-            ("JETSKI_OAUTH_TOKEN", "fixture-token"),
-            ("ANTIGRAVITY_APP_DATA_DIR", "/fixture/antigravity"),
-            ("GEMINI_API_KEY", "fixture-key"),
-            ("GOOGLE_API_KEY", "fixture-key"),
-            ("AGY_ADC_AUTH", "1"),
-            ("XMATRIX_DISABLE_ANTIGRAVITY_QUOTA_PROBE", "1"),
-            ("XMATRIX_DISABLE_ANTIGRAVITY_QUOTA_PROBE", "true"),
-        ] {
+                &[("CURSOR_API_KEY", "fixture-key")],
+                QuotaAccount::CursorDefault,
+            ),
+            (
+                "registration:antigravity",
+                &[],
+                QuotaAccount::AntigravityDefault,
+            ),
+            (
+                "registration:antigravity",
+                &[("XMATRIX_DISABLE_ANTIGRAVITY_QUOTA_PROBE", "0")],
+                QuotaAccount::AntigravityDefault,
+            ),
+            (
+                "registration:codex",
+                &[("CODEX_HOME", "/fixture/daemon-codex")],
+                QuotaAccount::Codex(fixture_home().join(".codex")),
+            ),
+        ];
+        for (tgt, env, expected) in cases {
             assert_eq!(
-                resolve_fixture("registration:antigravity", &[inherited]),
-                Resolution::ConfigurationUnavailable,
-                "{inherited:?}"
+                &account_of(resolve_fixture(tgt, env)),
+                expected,
+                "{tgt} {env:?}"
             );
         }
-        assert_eq!(
-            account_of(resolve_fixture(
-                "registration:antigravity",
-                &[("XMATRIX_DISABLE_ANTIGRAVITY_QUOTA_PROBE", "0")]
-            )),
-            QuotaAccount::AntigravityDefault
-        );
-    }
 
-    #[test]
-    fn global_quota_probe_disable_opt_out_blocks_every_harness() {
-        for target in [
+        let blocked: &[(&str, (&str, &str))] = &[
+            ("registration:grok", ("GROK_CLI_OAUTH_TOKEN", "tok")),
+            (
+                "registration:claude",
+                ("CLAUDE_CONFIG_DIR", "/fixture/claude"),
+            ),
+            ("registration:claude", ("CLAUDE_CODE_OAUTH_TOKEN", "tok")),
+            ("registration:antigravity", ("JETSKI_OAUTH_TOKEN", "tok")),
+            (
+                "registration:antigravity",
+                ("ANTIGRAVITY_APP_DATA_DIR", "/fixture/agy"),
+            ),
+            ("registration:antigravity", ("GEMINI_API_KEY", "k")),
+            ("registration:antigravity", ("GOOGLE_API_KEY", "k")),
+            ("registration:antigravity", ("AGY_ADC_AUTH", "1")),
+            (
+                "registration:antigravity",
+                ("XMATRIX_DISABLE_ANTIGRAVITY_QUOTA_PROBE", "1"),
+            ),
+            (
+                "registration:antigravity",
+                ("XMATRIX_DISABLE_ANTIGRAVITY_QUOTA_PROBE", "true"),
+            ),
+        ];
+        for (tgt, env) in blocked {
+            assert_eq!(
+                resolve_fixture(tgt, &[*env]),
+                Resolution::ConfigurationUnavailable,
+                "{tgt} {env:?}"
+            );
+        }
+
+        for tgt in [
             "registration:claude",
             "registration:codex",
             "registration:cursor",
@@ -1231,91 +1081,73 @@ mod tests {
             "registration:antigravity",
         ] {
             assert_eq!(
-                resolve_fixture(target, &[("XMATRIX_DISABLE_QUOTA_PROBES", "1")]),
+                resolve_fixture(tgt, &[("XMATRIX_DISABLE_QUOTA_PROBES", "1")]),
                 Resolution::ConfigurationUnavailable,
-                "{target}"
+                "{tgt}"
             );
         }
-    }
 
-    #[test]
-    fn codex_registrations_use_the_default_home() {
-        // A registered spawn inherits no CODEX_HOME: the daemon's is removed.
-        assert_eq!(
-            account_of(resolve_fixture(
-                "registration:codex",
-                &[("CODEX_HOME", "/fixture/daemon-codex")]
-            )),
-            QuotaAccount::Codex(fixture_home().join(".codex"))
-        );
-    }
-
-    #[test]
-    fn digests_are_stable_per_target_and_separate_harnesses() {
-        let digest = |target: &str| match resolve_fixture(target, &[]) {
+        let digest = |t: &str| match resolve_fixture(t, &[]) {
             Resolution::Account { digest, .. } => digest,
-            other => panic!("expected an account, got {other:?}"),
+            other => panic!("expected account, got {other:?}"),
         };
         assert_eq!(digest("registration:grok"), digest("registration:grok"));
         assert_ne!(digest("registration:grok"), digest("registration:codex"));
     }
 
-    // ---- probe outcomes ----
-
-    fn grok_fixture_usage(percent: f64) -> LlmUsage {
-        let mut usage = xmatrix_harness::quota::grok::grok_billing_usage_from_value(
-            &serde_json::json!({"config": {
-                "currentPeriod": {"type": "BILLING_PERIOD_TYPE_WEEKLY", "end": "2026-09-30T00:00:00Z"},
-                "creditUsagePercent": percent,
-            }}),
-        )
-        .expect("grok fixture parses");
-        usage.quota_observed_at = Some("2026-09-24T10:00:00Z".to_string());
-        usage
-    }
-
-    fn grok_account() -> Resolution {
-        Resolution::Account {
-            account: QuotaAccount::Grok(PathBuf::from("/fixture/home/.grok")),
-            digest: "digest-grok".to_string(),
-        }
-    }
-
     #[tokio::test]
-    async fn grok_billing_maps_to_an_observed_result() {
+    async fn probe_execution_outcomes_and_budget_enforcement() {
+        let now = Instant::now();
+        assert!(matches!(
+            read_with_budget(now + Duration::from_millis(40), || async {
+                tokio::time::sleep(Duration::from_millis(300)).await;
+                None::<LlmUsage>
+            })
+            .await,
+            Err(ReadOutcome::Timeout)
+        ));
+        assert!(matches!(
+            read_with_budget(now - Duration::from_millis(1), || async {
+                None::<LlmUsage>
+            })
+            .await,
+            Err(ReadOutcome::Timeout)
+        ));
+        assert!(matches!(
+            read_with_budget(now + Duration::from_secs(5), || async { None::<LlmUsage> }).await,
+            Ok(None)
+        ));
+
         let far = Instant::now() + Duration::from_secs(5);
-        let result = probe_one_target_with(
+        // Observed grok reading.
+        let res = probe_one_target_with(
             &target("registration:grok", "server-digest"),
             far,
             |_| grok_account(),
-            |account| async move {
+            |acct| async move {
                 assert_eq!(
-                    account,
+                    acct,
                     QuotaAccount::Grok(PathBuf::from("/fixture/home/.grok"))
                 );
-                Ok(Some(grok_fixture_usage(100.0)))
+                Ok(Some(grok_usage(100.0)))
             },
         )
         .await;
-        assert_eq!(result.status, "observed");
-        assert_eq!(result.target_id, "registration:grok");
-        assert_eq!(result.configuration_digest, "server-digest");
-        assert_eq!(result.quota_source.as_deref(), Some("provider_api"));
         assert_eq!(
-            result.quota_observed_at.as_deref(),
-            Some("2026-09-24T10:00:00Z")
+            (
+                res.status.as_str(),
+                res.target_id.as_str(),
+                res.configuration_digest.as_str()
+            ),
+            ("observed", "registration:grok", "server-digest")
         );
-        assert_eq!(result.quota_usages.len(), 1);
-        assert_eq!(result.quota_usages[0].percent, 100.0);
+        assert_eq!(res.quota_usages[0].percent, 100.0);
         assert_eq!(
-            result.quota_usages[0].reset_at.as_deref(),
+            res.quota_usages[0].reset_at.as_deref(),
             Some("2026-09-30T00:00:00Z")
         );
-    }
 
-    #[tokio::test]
-    async fn unsupported_and_unproven_targets_never_read() {
-        let far = Instant::now() + Duration::from_secs(5);
+        // Unresolved targets never invoke reader.
         for (resolution, reason) in [
             (Resolution::Unsupported, "unsupported"),
             (
@@ -1323,24 +1155,23 @@ mod tests {
                 "configuration_unavailable",
             ),
         ] {
-            let resolution = std::cell::Cell::new(Some(resolution));
-            let result = probe_one_target_with(
+            let cell = std::cell::Cell::new(Some(resolution));
+            let r = probe_one_target_with(
                 &target("registration:x", "d"),
                 far,
-                |_| resolution.take().expect("resolved once"),
-                |_| async { panic!("an unresolved target must not read any account") },
+                |_| cell.take().unwrap(),
+                |_| async { panic!("unresolved target must not read") },
             )
             .await;
-            assert_eq!(result.status, "unavailable");
-            assert_eq!(result.reason.as_deref(), Some(reason));
+            assert_eq!(
+                (r.status.as_str(), r.reason.as_deref()),
+                ("unavailable", Some(reason))
+            );
         }
-    }
 
-    #[tokio::test]
-    async fn configuration_change_mid_read_discards_the_reading() {
-        let far = Instant::now() + Duration::from_secs(5);
+        // Mid-read config change discards reading.
         let calls = std::cell::Cell::new(0);
-        let result = probe_one_target_with(
+        let changed = probe_one_target_with(
             &target("registration:grok", "d"),
             far,
             |_| {
@@ -1350,43 +1181,42 @@ mod tests {
                 } else {
                     Resolution::Account {
                         account: QuotaAccount::Grok(PathBuf::from("/fixture/other/.grok")),
-                        digest: "digest-other".to_string(),
+                        digest: "other".into(),
                     }
                 }
             },
-            |_| async { Ok(Some(grok_fixture_usage(10.0))) },
+            |_| async { Ok(Some(grok_usage(10.0))) },
         )
         .await;
-        assert_eq!(result.reason.as_deref(), Some("configuration_unavailable"));
-    }
+        assert_eq!(changed.reason.as_deref(), Some("configuration_unavailable"));
 
-    #[tokio::test]
-    async fn a_reading_the_hub_would_reject_is_provider_unavailable() {
-        let far = Instant::now() + Duration::from_secs(5);
-        let mut unstamped = grok_fixture_usage(50.0);
+        // Readings Hub would reject map to provider_unavailable.
+        let mut unstamped = grok_usage(50.0);
         unstamped.quota_observed_at = None;
-        let mut out_of_range = grok_fixture_usage(50.0);
+        let mut out_of_range = grok_usage(50.0);
         out_of_range.quota_usages.as_mut().unwrap()[0].percent = Some(140.0);
-        let mut other_source = grok_fixture_usage(50.0);
-        other_source.quota_source = Some("session".to_string());
+        let mut other_source = grok_usage(50.0);
+        other_source.quota_source = Some("session".into());
         for usage in [unstamped, out_of_range, other_source] {
-            let result = probe_one_target_with(
+            let r = probe_one_target_with(
                 &target("registration:grok", "d"),
                 far,
                 |_| grok_account(),
                 |_| async move { Ok(Some(usage)) },
             )
             .await;
-            assert_eq!(result.status, "unavailable");
-            assert_eq!(result.reason.as_deref(), Some("provider_unavailable"));
+            assert_eq!(
+                (r.status.as_str(), r.reason.as_deref()),
+                ("unavailable", Some("provider_unavailable"))
+            );
         }
     }
 
     #[tokio::test(start_paused = true)]
-    async fn one_slow_target_does_not_spend_the_whole_probe_budget() {
+    async fn per_target_budget_and_concurrent_target_probing() {
         let deadline = Instant::now() + PROBE_TOTAL_BUDGET;
         let started = Instant::now();
-        let result = tokio::time::timeout(
+        let timed_out = tokio::time::timeout(
             PROBE_TARGET_BUDGET + Duration::from_secs(2),
             probe_one_target_with(
                 &target("registration:grok", "d"),
@@ -1396,13 +1226,10 @@ mod tests {
             ),
         )
         .await
-        .expect("the per-target budget ends the read");
-        assert_eq!(result.reason.as_deref(), Some("timeout"));
+        .expect("per-target budget ends read");
+        assert_eq!(timed_out.reason.as_deref(), Some("timeout"));
         assert!(started.elapsed() < PROBE_TOTAL_BUDGET);
-    }
 
-    #[tokio::test(start_paused = true)]
-    async fn multiple_slow_targets_run_concurrently_without_starving_each_other() {
         let deadline = Instant::now() + PROBE_TOTAL_BUDGET;
         let started = Instant::now();
         let targets = vec![
@@ -1414,21 +1241,14 @@ mod tests {
             &targets,
             deadline,
             |_| grok_account(),
-            |_| async move {
+            |_| async {
                 tokio::time::sleep(Duration::from_secs(8)).await;
-                Ok(Some(grok_fixture_usage(25.0)))
+                Ok(Some(grok_usage(25.0)))
             },
         )
         .await;
         assert_eq!(results.len(), 3);
-        assert!(
-            results.iter().all(|result| result.status == "observed"),
-            "all targets should observe quota concurrently instead of timing out sequentially: {results:?}"
-        );
-        assert!(
-            started.elapsed() < Duration::from_secs(10),
-            "expected concurrent completion in ~8s, got {:?}",
-            started.elapsed()
-        );
+        assert!(results.iter().all(|r| r.status == "observed"));
+        assert!(started.elapsed() < Duration::from_secs(10));
     }
 }

@@ -87,61 +87,29 @@ fn describe_age(seconds: i64) -> String {
 mod tests {
     use super::*;
 
-    /// The instants that produced the defect, kept as the regression it is:
-    /// 20:24:45Z answered at 20:28:34Z is four minutes, and was reported as
-    /// eight hours because the reader subtracted a UTC+8 wall clock.
     #[test]
-    fn the_eight_hour_report_was_four_minutes() {
-        assert_eq!(
-            relative_age("2026-09-18T20:24:45Z", "2026-09-18T20:28:34Z").as_deref(),
-            Some("3m ago")
-        );
-    }
-
-    #[test]
-    fn ages_climb_through_minutes_hours_and_days() {
+    fn relative_age_utc_clock_and_interval_clamping() {
         let now = "2026-09-18T20:28:34Z";
-        assert_eq!(
-            relative_age("2026-09-18T20:28:00Z", now).as_deref(),
-            Some("just now")
-        );
-        assert_eq!(
-            relative_age("2026-09-18T19:29:00Z", now).as_deref(),
-            Some("59m ago")
-        );
-        assert_eq!(
-            relative_age("2026-09-18T12:28:34Z", now).as_deref(),
-            Some("8h ago")
-        );
-        assert_eq!(
-            relative_age("2026-09-16T20:28:34Z", now).as_deref(),
-            Some("2d ago")
-        );
-    }
+        for (ts, reference, expected) in [
+            ("2026-09-18T20:24:45Z", now, Some("3m ago")),
+            ("2026-09-18T20:28:00Z", now, Some("just now")),
+            ("2026-09-18T19:29:00Z", now, Some("59m ago")),
+            ("2026-09-18T12:28:34Z", now, Some("8h ago")),
+            ("2026-09-16T20:28:34Z", now, Some("2d ago")),
+            ("2026-09-18T20:30:00Z", now, Some("just now")),
+            ("yesterday", now, None),
+            (now, "now", None),
+        ] {
+            assert_eq!(
+                relative_age(ts, reference).as_deref(),
+                expected,
+                "{ts} vs {reference}"
+            );
+        }
 
-    #[test]
-    fn a_sender_clock_running_ahead_reads_as_just_now() {
-        assert_eq!(
-            relative_age("2026-09-18T20:30:00Z", "2026-09-18T20:28:34Z").as_deref(),
-            Some("just now")
-        );
-    }
+        let current = now_utc_rfc3339().unwrap();
+        assert!(current.ends_with('Z') && time::OffsetDateTime::parse(&current, RFC3339).is_ok());
 
-    #[test]
-    fn an_unparseable_instant_has_no_age_instead_of_a_guess() {
-        assert_eq!(relative_age("yesterday", "2026-09-18T20:28:34Z"), None);
-        assert_eq!(relative_age("2026-09-18T20:28:34Z", "now"), None);
-    }
-
-    #[test]
-    fn the_clock_reads_in_utc() {
-        let now = now_utc_rfc3339().expect("a formattable clock");
-        assert!(now.ends_with('Z'), "{now} must be UTC, not a local offset");
-        assert!(time::OffsetDateTime::parse(&now, RFC3339).is_ok());
-    }
-
-    #[test]
-    fn clamp_utc_rfc3339_not_before_prevents_inverted_intervals() {
         let start = "2026-12-02T00:03:19.500Z";
         assert_eq!(
             clamp_utc_rfc3339_not_before(start, "2026-12-02T00:03:19.100Z".into()),

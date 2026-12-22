@@ -1719,8 +1719,6 @@ mod tests {
     use super::SayEvent::{LocalText, ReplyClosed, ReplyOpened, ReplyText, ReplyUnclosed};
     use super::*;
 
-    /// The events of `chunks` and the text's end, adjacent text joined: how
-    /// the text was cut never shows in them.
     fn parse(chunks: &[&str]) -> Vec<SayEvent> {
         let mut parser = SayParser::default();
         let mut all = Vec::new();
@@ -1732,12 +1730,20 @@ mod tests {
         all.extend(parser.finish().1);
         all.into_iter().fold(Vec::new(), |mut joined, event| {
             match (joined.last_mut(), event) {
-                (Some(ReplyText(text)), ReplyText(more))
-                | (Some(LocalText(text)), LocalText(more)) => text.push_str(&more),
+                (Some(ReplyText(t)), ReplyText(m)) | (Some(LocalText(t)), LocalText(m)) => {
+                    t.push_str(&m);
+                }
                 (_, event) => joined.push(event),
             }
             joined
         })
+    }
+
+    fn parse_finish(input: &str) -> (SayParser, Vec<SayEvent>) {
+        let (parser, mut events) = SayParser::default().push(input);
+        let (parser, tail) = parser.finish();
+        events.extend(tail);
+        (parser, events)
     }
 
     fn plain() -> SayEvent {
@@ -1752,32 +1758,122 @@ mod tests {
         ReplyText(text.into())
     }
 
-    /// `text` parses to `expected` whole, a character at a time, and cut in
-    /// two at every byte a chunk can end on.
+    fn opened(attrs: SayAttrs) -> SayEvent {
+        ReplyOpened(attrs)
+    }
+
+    fn ctrl(control: MarkedControl) -> SayEvent {
+        opened(SayAttrs {
+            control: Some(Box::new(control)),
+            ..SayAttrs::default()
+        })
+    }
+
     fn assert_however_cut(text: &str, expected: &[SayEvent]) {
-        assert_eq!(parse(&[text]), expected, "in one piece");
-        let characters: Vec<String> = text.chars().map(String::from).collect();
-        let pieces: Vec<&str> = characters.iter().map(String::as_str).collect();
-        assert_eq!(parse(&pieces), expected, "a character at a time");
+        assert_eq!(parse(&[text]), expected, "whole: {text:?}");
+        let chars: Vec<String> = text.chars().map(String::from).collect();
+        let pieces: Vec<&str> = chars.iter().map(String::as_str).collect();
+        assert_eq!(parse(&pieces), expected, "char-by-char: {text:?}");
         for at in (0..text.len()).filter(|&at| text.is_char_boundary(at)) {
+            assert_eq!(parse(&[&text[..at], &text[at..]]), expected, "cut @{at}");
+        }
+    }
+
+    fn splitmix64(state: &mut u64) -> u64 {
+        *state = state.wrapping_add(0x9e37_79b9_7f4a_7c15);
+        let mut z = *state;
+        z = (z ^ (z >> 30)).wrapping_mul(0xbf58_476d_1ce4_e5b9);
+        z = (z ^ (z >> 27)).wrapping_mul(0x94d0_49bb_1331_11eb);
+        z ^ (z >> 31)
+    }
+
+    fn random_utf8_chunks<'a>(text: &'a str, rng: &mut u64) -> Vec<&'a str> {
+        let bounds: Vec<usize> = text
+            .char_indices()
+            .map(|(i, _)| i)
+            .chain([text.len()])
+            .collect();
+        let mut out = Vec::new();
+        let mut idx = 0;
+        while idx + 1 < bounds.len() {
+            let max_step = (bounds.len() - 1 - idx).min(9);
+            let step = (splitmix64(rng) as usize % max_step) + 1;
+            out.push(&text[bounds[idx]..bounds[idx + step]]);
+            idx += step;
+        }
+        out
+    }
+
+    #[test]
+    fn property_chunk_split_invariance_and_non_text_boundary_reset() {
+        let fragments = [
+            "local prose ",
+            "中文片段\n",
+            "`⟦say⟧inline code⟦/say⟧`",
+            "```md\n⟦doc append⟧fenced <!-- GOAL_COMPLETE -->⟦/doc⟧\n```\n",
+            "⟦say⟧reply one<!-- GOAL_COMPLETE -->⟦/say⟧",
+            "⟦doc edit:self final⟧updated body⟦/doc⟧",
+            "⟦doc patch:#12⟧<<<\nold\n===\nnew\n>>>⟦/doc⟧",
+            "⟦status⟧Running check `tick`⟦/status⟧",
+            "⟦status⟧Unclosed status",
+            "⟦move msg-1 after:msg-2⟧",
+            "⟦doc⟧bare invalid⟦/doc⟧",
+            "⟦say⟧see `⟦/say⟧` and ⟦write page:x⟧⟦/write⟧⟦/say⟧",
+        ];
+        let mut rng = 0x5a7e_c0de_2026_1221u64;
+        for case in 0..96 {
+            let mut stream = String::new();
+            let count = (splitmix64(&mut rng) as usize % 5) + 1;
+            for _ in 0..count {
+                let frag = fragments[splitmix64(&mut rng) as usize % fragments.len()];
+                stream.push_str(frag);
+            }
+            let whole = parse(&[&stream]);
+            let chunks = random_utf8_chunks(&stream, &mut rng);
+            assert_eq!(parse(&chunks), whole, "case {case} chunk invariance failed");
+
+            // Random prefix + non-text boundary must never emit ReplyClosed and always
+            // leaves the parser clean for a subsequent patch:self final.
+            let prefix_cut = {
+                let bs: Vec<usize> = stream.char_indices().map(|(i, _)| i).collect();
+                bs[splitmix64(&mut rng) as usize % bs.len()]
+            };
+            let (p, _) = SayParser::default().push(&stream[..prefix_cut]);
+            let (p, b_events) = p.on_non_text_boundary();
+            assert!(
+                !b_events.iter().any(|e| matches!(e, ReplyClosed)),
+                "case {case}"
+            );
+            let (_, post) = p.push("⟦doc patch:self final⟧ok⟦/doc⟧");
             assert_eq!(
-                parse(&[&text[..at], &text[at..]]),
-                expected,
-                "cut at byte {at}"
+                post,
+                [
+                    opened(SayAttrs {
+                        patch: Some("self".into()),
+                        final_reply: true,
+                        ..SayAttrs::default()
+                    }),
+                    reply("ok"),
+                    ReplyClosed,
+                ],
+                "case {case}: parser state leaked across non-text boundary"
             );
         }
     }
 
     #[test]
-    fn only_what_is_inside_the_marker_is_the_reply_however_the_text_is_cut() {
+    fn opening_headers_parse_reply_flags_placement_attachments_and_doc_targets() {
+        let id = "0b6f6d0e-2f0c-4e57-9d0a-5b8f3c1d2e4f";
+        let ch = "d2efd7ec-f81b-21e8-0d96-169886005dad";
+
         assert_however_cut(
-            "Looking at the logs.\n⟦say⟧The deploy failed on step 3.⟦/say⟧\nNow fixing it.",
+            "Looking.\n⟦say⟧Deploy failed.⟦/say⟧\nFixing.",
             &[
-                local("Looking at the logs.\n"),
+                local("Looking.\n"),
                 plain(),
-                reply("The deploy failed on step 3."),
+                reply("Deploy failed."),
                 ReplyClosed,
-                local("\nNow fixing it."),
+                local("\nFixing."),
             ],
         );
         assert_eq!(
@@ -1785,385 +1881,120 @@ mod tests {
             [local("no markers at all")]
         );
         assert!(parse(&[]).is_empty());
-    }
 
-    #[test]
-    fn the_opening_marker_names_the_message_answered_and_the_final_reply() {
-        let attrs = |reply_to: Option<&str>, final_reply| {
-            ReplyOpened(SayAttrs {
-                reply_to: reply_to.map(str::to_string),
-                final_reply,
-                ..SayAttrs::default()
-            })
-        };
-        let id = "0b6f6d0e-2f0c-4e57-9d0a-5b8f3c1d2e4f";
-        assert_however_cut(
-            &format!("⟦say reply:{id}⟧yes⟦/say⟧"),
-            &[attrs(Some(id), false), reply("yes"), ReplyClosed],
-        );
-        assert_however_cut(
-            "⟦say final⟧done⟦/say⟧",
-            &[attrs(None, true), reply("done"), ReplyClosed],
-        );
-        for both in [
-            format!("⟦say reply:{id} final⟧ok⟦/say⟧"),
-            format!("⟦say  final\treply:{id} ⟧ok⟦/say⟧"),
-        ] {
-            assert_however_cut(&both, &[attrs(Some(id), true), reply("ok"), ReplyClosed]);
-        }
-    }
-
-    #[test]
-    fn the_opening_marker_parses_launch_wait_channel_edit_and_attachments() {
-        let channel = "d2efd7ec-f81b-21e8-0d96-169886005dad";
-        let expected = ReplyOpened(SayAttrs {
-            reply_to: Some("m-1".into()),
-            final_reply: true,
-            launch: true,
-            wait: true,
-            channel: Some(channel.into()),
-            attachments: vec![
-                "/tmp/report.png".into(),
-                "/tmp/my dir/screen \"1\".png".into(),
-                r"C:\Users\alice\shot.png".into(),
-            ],
-            ..SayAttrs::default()
-        });
-        assert_however_cut(
-            &format!(
-                r#"⟦say launch wait channel:{channel} attach:/tmp/report.png reply:m-1 attach:"/tmp/my dir/screen \"1\".png" final attach:"C:\Users\alice\shot.png"⟧@codex:1 look⟦/say⟧"#
+        let cases = [
+            (
+                format!("⟦say reply:{id}⟧yes⟦/say⟧"),
+                SayAttrs {
+                    reply_to: Some(id.into()),
+                    ..Default::default()
+                },
+                "yes",
             ),
-            &[expected, reply("@codex:1 look"), ReplyClosed],
-        );
-        assert_however_cut(
-            r#"⟦say attach:"/tmp/a\\b.txt"⟧hi⟦/say⟧"#,
-            &[
-                ReplyOpened(SayAttrs {
+            (
+                "⟦say final⟧done⟦/say⟧".into(),
+                SayAttrs {
+                    final_reply: true,
+                    ..Default::default()
+                },
+                "done",
+            ),
+            (
+                format!("⟦say  final\treply:{id} ⟧ok⟦/say⟧"),
+                SayAttrs {
+                    reply_to: Some(id.into()),
+                    final_reply: true,
+                    ..Default::default()
+                },
+                "ok",
+            ),
+            (
+                format!(
+                    r#"⟦say launch wait channel:{ch} attach:/tmp/report.png reply:m-1 attach:"/tmp/my dir/screen \"1\".png" final attach:"C:\Users\alice\shot.png"⟧@codex:1 look⟦/say⟧"#
+                ),
+                SayAttrs {
+                    reply_to: Some("m-1".into()),
+                    final_reply: true,
+                    launch: true,
+                    wait: true,
+                    channel: Some(ch.into()),
+                    attachments: vec![
+                        "/tmp/report.png".into(),
+                        "/tmp/my dir/screen \"1\".png".into(),
+                        r"C:\Users\alice\shot.png".into(),
+                    ],
+                    ..Default::default()
+                },
+                "@codex:1 look",
+            ),
+            (
+                r#"⟦say attach:"/tmp/a\\b.txt"⟧hi⟦/say⟧"#.into(),
+                SayAttrs {
                     attachments: vec![r"/tmp/a\b.txt".into()],
-                    ..SayAttrs::default()
-                }),
-                reply("hi"),
-                ReplyClosed,
-            ],
-        );
-        assert_however_cut(
-            &format!("⟦say edit:m-42 channel:{channel}⟧updated status⟦/say⟧"),
-            &[
-                ReplyOpened(SayAttrs {
+                    ..Default::default()
+                },
+                "hi",
+            ),
+            (
+                format!("⟦say edit:m-42 channel:{ch}⟧upd⟦/say⟧"),
+                SayAttrs {
                     edit: Some("m-42".into()),
-                    channel: Some(channel.into()),
-                    ..SayAttrs::default()
-                }),
-                reply("updated status"),
-                ReplyClosed,
-            ],
-        );
-    }
+                    channel: Some(ch.into()),
+                    ..Default::default()
+                },
+                "upd",
+            ),
+            (
+                "⟦say after:msg-1 final⟧ins⟦/say⟧".into(),
+                SayAttrs {
+                    after: Some("msg-1".into()),
+                    final_reply: true,
+                    ..Default::default()
+                },
+                "ins",
+            ),
+            (
+                "⟦say under:msg-1 channel:chan-2⟧child⟦/say⟧".into(),
+                SayAttrs {
+                    under: Some("msg-1".into()),
+                    channel: Some("chan-2".into()),
+                    ..Default::default()
+                },
+                "child",
+            ),
+            (
+                "⟦doc patch:#109 final⟧<<<\nold\n===\nnew\n>>>⟦/doc⟧".into(),
+                SayAttrs {
+                    patch: Some("#109".into()),
+                    final_reply: true,
+                    ..Default::default()
+                },
+                "<<<\nold\n===\nnew\n>>>",
+            ),
+            (
+                "⟦doc edit:#109 final⟧updated⟦/doc⟧".into(),
+                SayAttrs {
+                    edit: Some("#109".into()),
+                    final_reply: true,
+                    ..Default::default()
+                },
+                "updated",
+            ),
+            (
+                "⟦doc append final⟧new topic⟦/doc⟧".into(),
+                SayAttrs {
+                    explicit_append: true,
+                    final_reply: true,
+                    ..Default::default()
+                },
+                "new topic",
+            ),
+        ];
+        for (text, attrs, body) in cases {
+            assert_however_cut(&text, &[opened(attrs), reply(body), ReplyClosed]);
+        }
 
-    #[test]
-    fn question_markers_parse_ask_confirm_and_choose_headers() {
-        assert_however_cut(
-            "⟦say ask @Daniel by:4h⟧Which account?⟦/say⟧",
-            &[
-                ReplyOpened(SayAttrs {
-                    control: Some(Box::new(MarkedControl::Question(MarkedQuestion {
-                        verb: QuestionVerb::Ask,
-                        who: "@Daniel".into(),
-                        options: Vec::new(),
-                        header: None,
-                        multiple: false,
-                        allow_other: false,
-                        suggestions: Vec::new(),
-                        by: Some("4h".into()),
-                        otherwise: None,
-                    }))),
-                    ..SayAttrs::default()
-                }),
-                reply("Which account?"),
-                ReplyClosed,
-            ],
-        );
-        assert_however_cut(
-            "⟦say confirm @Daniel by:2026-11-20T09:00Z otherwise:No⟧Deploy now?⟦/say⟧",
-            &[
-                ReplyOpened(SayAttrs {
-                    control: Some(Box::new(MarkedControl::Question(MarkedQuestion {
-                        verb: QuestionVerb::Confirm,
-                        who: "@Daniel".into(),
-                        options: Vec::new(),
-                        header: None,
-                        multiple: false,
-                        allow_other: false,
-                        suggestions: Vec::new(),
-                        by: Some("2026-11-20T09:00Z".into()),
-                        otherwise: Some("No".into()),
-                    }))),
-                    ..SayAttrs::default()
-                }),
-                reply("Deploy now?"),
-                ReplyClosed,
-            ],
-        );
-        assert_however_cut(
-            "⟦say choose @Daniel option:Approve option:Decline by:2h otherwise:Decline⟧Ship?⟦/say⟧",
-            &[
-                ReplyOpened(SayAttrs {
-                    control: Some(Box::new(MarkedControl::Question(MarkedQuestion {
-                        verb: QuestionVerb::Choose,
-                        who: "@Daniel".into(),
-                        options: vec!["Approve".into(), "Decline".into()],
-                        header: None,
-                        multiple: false,
-                        allow_other: false,
-                        suggestions: Vec::new(),
-                        by: Some("2h".into()),
-                        otherwise: Some("Decline".into()),
-                    }))),
-                    ..SayAttrs::default()
-                }),
-                reply("Ship?"),
-                ReplyClosed,
-            ],
-        );
-        assert_however_cut(
-            "⟦say choose-many @Daniel header:\"范围\" option:\"方案 A :: 保留对比\" option:\"方案 B :: 折叠\" other⟧选哪几个？⟦/say⟧",
-            &[
-                ReplyOpened(SayAttrs {
-                    control: Some(Box::new(MarkedControl::Question(MarkedQuestion {
-                        verb: QuestionVerb::Choose,
-                        who: "@Daniel".into(),
-                        options: vec!["方案 A :: 保留对比".into(), "方案 B :: 折叠".into()],
-                        header: Some("范围".into()),
-                        multiple: true,
-                        allow_other: true,
-                        suggestions: Vec::new(),
-                        by: None,
-                        otherwise: None,
-                    }))),
-                    ..SayAttrs::default()
-                }),
-                reply("选哪几个？"),
-                ReplyClosed,
-            ],
-        );
-    }
-
-    #[test]
-    fn question_marker_keeps_after_placement_and_suggestion() {
-        // Channel 319f6515 dropped this card: `after:` on `ask` used to fail
-        // the whole header, so the question never left the Run.
-        let (_, events) = parse_finish(
-            "⟦doc ask @Daniel after:#1 suggest:\"写明对象\"⟧要提高哪一项？⟦/doc⟧",
-        );
-        let Some(SayEvent::ReplyOpened(attrs)) = events.first() else {
-            panic!("question did not open: {events:?}");
-        };
-        assert_eq!(attrs.after.as_deref(), Some("#1"));
-        let Some(MarkedControl::Question(question)) = attrs.control.as_deref() else {
-            panic!("expected a question, got {:?}", attrs.control);
-        };
-        assert_eq!(question.verb, QuestionVerb::Ask);
-        assert_eq!(question.who, "@Daniel");
-        assert_eq!(question.suggestions, vec!["写明对象".to_string()]);
-        assert_eq!(events.get(1), Some(&reply("要提高哪一项？")));
-        assert_eq!(events.get(2), Some(&SayEvent::ReplyClosed));
-        assert_however_cut(
-            "⟦doc nope⟧body⟦/doc⟧",
-            &[SayEvent::InvalidMarker {
-                header: "⟦doc nope⟧".into(),
-                reason: "Could not parse this ⟦doc⟧ header. Use edit:, patch:, under:, after:, append, reply:, or a control (ask, confirm, choose, request, card, …). after:, under:, and append are allowed on a control.".into(),
-            }],
-        );
-    }
-
-    #[test]
-    fn control_markers_parse_message_request_card_channel_page_and_goal_actions() {
-        assert_however_cut(
-            "⟦say delete:m-1 permanent⟧⟦/say⟧",
-            &[
-                ReplyOpened(SayAttrs {
-                    control: Some(Box::new(MarkedControl::DeleteMessage {
-                        message_id: "m-1".into(),
-                        channel: None,
-                        permanent: true,
-                    })),
-                    ..SayAttrs::default()
-                }),
-                ReplyClosed,
-            ],
-        );
-        assert_however_cut(
-            "⟦say react:m-2 emoji:👍 channel:ch-9⟧⟦/say⟧",
-            &[
-                ReplyOpened(SayAttrs {
-                    control: Some(Box::new(MarkedControl::ReactMessage {
-                        message_id: "m-2".into(),
-                        emoji: "👍".into(),
-                        channel: Some("ch-9".into()),
-                    })),
-                    ..SayAttrs::default()
-                }),
-                ReplyClosed,
-            ],
-        );
-        assert_however_cut(
-            "⟦say request delegate:r1234567 @codex:1⟧Take this one⟦/say⟧",
-            &[
-                ReplyOpened(SayAttrs {
-                    control: Some(Box::new(MarkedControl::RequestDelegate {
-                        request_ref: "r1234567".into(),
-                        to: "@codex:1".into(),
-                    })),
-                    ..SayAttrs::default()
-                }),
-                reply("Take this one"),
-                ReplyClosed,
-            ],
-        );
-        assert_however_cut(
-            r#"⟦say card secret-add:stripe_key env:STRIPE_KEY description:"Billing key"⟧Needed for checkout⟦/say⟧"#,
-            &[
-                ReplyOpened(SayAttrs {
-                    control: Some(Box::new(MarkedControl::CardSecretAdd {
-                        secret_ref: "stripe_key".into(),
-                        env_name: Some("STRIPE_KEY".into()),
-                        description: Some("Billing key".into()),
-                    })),
-                    ..SayAttrs::default()
-                }),
-                reply("Needed for checkout"),
-                ReplyClosed,
-            ],
-        );
-        assert_however_cut(
-            r#"⟦say card settings setting:secret:token propose:connector:a/b=123⟧For release⟦/say⟧"#,
-            &[
-                ReplyOpened(SayAttrs {
-                    control: Some(Box::new(MarkedControl::CardSettings {
-                        settings: vec!["secret:token".into()],
-                        proposals: vec![("connector:a/b".into(), "123".into())],
-                    })),
-                    ..SayAttrs::default()
-                }),
-                reply("For release"),
-                ReplyClosed,
-            ],
-        );
-        assert_however_cut(
-            "⟦say channel subscribe url:https://github.com/LambdaLabsHQ/xmatrix/pull/1⟧⟦/say⟧",
-            &[
-                ReplyOpened(SayAttrs {
-                    control: Some(Box::new(MarkedControl::ChannelSubscribe {
-                        url: "https://github.com/LambdaLabsHQ/xmatrix/pull/1".into(),
-                        channel: None,
-                        under: None,
-                        after: None,
-                    })),
-                    ..SayAttrs::default()
-                }),
-                ReplyClosed,
-            ],
-        );
-        assert_however_cut(
-            "⟦doc channel subscribe url:space:flows⟧⟦/doc⟧",
-            &[
-                ReplyOpened(SayAttrs {
-                    control: Some(Box::new(MarkedControl::ChannelSubscribe {
-                        url: "space:flows".into(),
-                        channel: None,
-                        under: None,
-                        after: None,
-                    })),
-                    ..SayAttrs::default()
-                }),
-                ReplyClosed,
-            ],
-        );
-        assert_however_cut(
-            "⟦doc channel unsubscribe url:https://github.com/LambdaLabsHQ/xmatrix/pull/9⟧⟦/doc⟧",
-            &[
-                ReplyOpened(SayAttrs {
-                    control: Some(Box::new(MarkedControl::ChannelUnsubscribe {
-                        target: "https://github.com/LambdaLabsHQ/xmatrix/pull/9".into(),
-                        is_relation_id: false,
-                        channel: None,
-                    })),
-                    ..SayAttrs::default()
-                }),
-                ReplyClosed,
-            ],
-        );
-        assert_however_cut(
-            "⟦doc channel unsubscribe source:appstoreconnect:sh.xmatrix.app channel:ch-1⟧⟦/doc⟧",
-            &[
-                ReplyOpened(SayAttrs {
-                    control: Some(Box::new(MarkedControl::ChannelUnsubscribe {
-                        target: "appstoreconnect:sh.xmatrix.app".into(),
-                        is_relation_id: false,
-                        channel: Some("ch-1".into()),
-                    })),
-                    ..SayAttrs::default()
-                }),
-                ReplyClosed,
-            ],
-        );
-        assert_however_cut(
-            "⟦doc channel unsubscribe id:rel-42⟧⟦/doc⟧",
-            &[
-                ReplyOpened(SayAttrs {
-                    control: Some(Box::new(MarkedControl::ChannelUnsubscribe {
-                        target: "rel-42".into(),
-                        is_relation_id: true,
-                        channel: None,
-                    })),
-                    ..SayAttrs::default()
-                }),
-                ReplyClosed,
-            ],
-        );
-        assert_however_cut(
-            "⟦doc channel subscribe url:https://github.com/LambdaLabsHQ/xmatrix/pull/9 under:#12⟧⟦/doc⟧",
-            &[
-                ReplyOpened(SayAttrs {
-                    control: Some(Box::new(MarkedControl::ChannelSubscribe {
-                        url: "https://github.com/LambdaLabsHQ/xmatrix/pull/9".into(),
-                        channel: None,
-                        under: Some("#12".into()),
-                        after: None,
-                    })),
-                    ..SayAttrs::default()
-                }),
-                ReplyClosed,
-            ],
-        );
-        assert_however_cut(
-            "⟦say page resolve:link-1 reopen⟧⟦/say⟧",
-            &[
-                ReplyOpened(SayAttrs {
-                    control: Some(Box::new(MarkedControl::PageResolve {
-                        link_id: "link-1".into(),
-                        reopen: true,
-                    })),
-                    ..SayAttrs::default()
-                }),
-                ReplyClosed,
-            ],
-        );
-        assert_however_cut(
-            "⟦say goal set⟧All checks pass⟦/say⟧",
-            &[
-                ReplyOpened(SayAttrs {
-                    control: Some(Box::new(MarkedControl::GoalSet)),
-                    ..SayAttrs::default()
-                }),
-                reply("All checks pass"),
-                ReplyClosed,
-            ],
-        );
-    }
-
-    #[test]
-    fn several_replies_follow_one_another() {
+        // Multiple replies + unclosed / partial / EOF reset.
         assert_however_cut(
             "⟦say⟧one⟦/say⟧ then ⟦say final⟧two⟦/say⟧",
             &[
@@ -2171,40 +2002,395 @@ mod tests {
                 reply("one"),
                 ReplyClosed,
                 local(" then "),
-                ReplyOpened(SayAttrs {
+                opened(SayAttrs {
                     final_reply: true,
-                    ..SayAttrs::default()
+                    ..Default::default()
                 }),
                 reply("two"),
                 ReplyClosed,
             ],
         );
-    }
-
-    #[test]
-    fn a_reply_the_text_ends_inside_was_never_closed() {
         assert_however_cut(
-            "⟦say⟧half a sentence ⟦/sa",
-            &[plain(), reply("half a sentence ⟦/sa"), ReplyUnclosed],
+            "⟦say⟧half ⟦/sa",
+            &[plain(), reply("half ⟦/sa"), ReplyUnclosed],
         );
         assert_however_cut("⟦say⟧", &[plain(), ReplyUnclosed]);
-        // An opening marker that never became whole is text.
         assert_however_cut("so ⟦say reply:m-1", &[local("so ⟦say reply:m-1")]);
+
+        let (p, _) = SayParser::default().push("⟦say⟧unfinished `code");
+        assert!(p.active.is_some());
+        let (p, ev) = p.finish();
+        assert_eq!(ev, [ReplyUnclosed]);
+        assert!(p.active.is_none());
+        assert_eq!(
+            p.push("⟦say⟧next⟦/say⟧").1,
+            [plain(), reply("next"), ReplyClosed]
+        );
+
+        // Incremental non-holding flush & backtick waiting.
+        let (p, ev) = SayParser::default().push("thinking ⟦sa");
+        assert_eq!(ev, [local("thinking ")]);
+        let (p, ev) = p.push("y⟧ hel");
+        assert_eq!(ev, [plain(), reply(" hel")]);
+        let (p, ev) = p.push("lo ⟦/");
+        assert_eq!(ev, [reply("lo ")]);
+        let (p, ev) = p.push("say⟧ and ⟦x");
+        assert_eq!(ev, [ReplyClosed, local(" and ⟦x")]);
+        assert!(p.push("``").1.is_empty());
     }
 
     #[test]
-    fn a_new_text_starts_outside_any_reply() {
-        let (parser, _) = SayParser::default().push("⟦say⟧unfinished `code");
-        assert!(parser.active.is_some());
-        let (parser, events) = parser.finish();
-        assert_eq!(events, [ReplyUnclosed]);
-        assert!(parser.active.is_none());
-        let (_, events) = parser.push("⟦say⟧next⟦/say⟧");
-        assert_eq!(events, [plain(), reply("next"), ReplyClosed]);
+    fn question_and_control_markers_cover_every_supported_variant() {
+        let q = |verb,
+                 options: Vec<&str>,
+                 header: Option<&str>,
+                 multiple,
+                 allow_other,
+                 suggestions: Vec<&str>,
+                 by: Option<&str>,
+                 otherwise: Option<&str>| {
+            MarkedControl::Question(MarkedQuestion {
+                verb,
+                who: "@Daniel".into(),
+                options: options.into_iter().map(str::to_string).collect(),
+                header: header.map(str::to_string),
+                multiple,
+                allow_other,
+                suggestions: suggestions.into_iter().map(str::to_string).collect(),
+                by: by.map(str::to_string),
+                otherwise: otherwise.map(str::to_string),
+            })
+        };
+
+        for (src, control, body) in [
+            (
+                "⟦say ask @Daniel by:4h⟧Which?⟦/say⟧",
+                q(
+                    QuestionVerb::Ask,
+                    vec![],
+                    None,
+                    false,
+                    false,
+                    vec![],
+                    Some("4h"),
+                    None,
+                ),
+                Some("Which?"),
+            ),
+            (
+                "⟦say confirm @Daniel by:2026-11-20T09:00Z otherwise:No⟧Deploy?⟦/say⟧",
+                q(
+                    QuestionVerb::Confirm,
+                    vec![],
+                    None,
+                    false,
+                    false,
+                    vec![],
+                    Some("2026-11-20T09:00Z"),
+                    Some("No"),
+                ),
+                Some("Deploy?"),
+            ),
+            (
+                "⟦say choose @Daniel option:Approve option:Decline by:2h otherwise:Decline⟧Ship?⟦/say⟧",
+                q(
+                    QuestionVerb::Choose,
+                    vec!["Approve", "Decline"],
+                    None,
+                    false,
+                    false,
+                    vec![],
+                    Some("2h"),
+                    Some("Decline"),
+                ),
+                Some("Ship?"),
+            ),
+            (
+                "⟦say choose-many @Daniel header:\"范围\" option:\"方案 A :: 保留对比\" option:\"方案 B :: 折叠\" other⟧选？⟦/say⟧",
+                q(
+                    QuestionVerb::Choose,
+                    vec!["方案 A :: 保留对比", "方案 B :: 折叠"],
+                    Some("范围"),
+                    true,
+                    true,
+                    vec![],
+                    None,
+                    None,
+                ),
+                Some("选？"),
+            ),
+            (
+                "⟦say delete:m-1 permanent⟧⟦/say⟧",
+                MarkedControl::DeleteMessage {
+                    message_id: "m-1".into(),
+                    channel: None,
+                    permanent: true,
+                },
+                None,
+            ),
+            (
+                "⟦say react:m-2 emoji:👍 channel:ch-9⟧⟦/say⟧",
+                MarkedControl::ReactMessage {
+                    message_id: "m-2".into(),
+                    emoji: "👍".into(),
+                    channel: Some("ch-9".into()),
+                },
+                None,
+            ),
+            (
+                "⟦say request delegate:r1234567 @codex:1⟧Take this⟦/say⟧",
+                MarkedControl::RequestDelegate {
+                    request_ref: "r1234567".into(),
+                    to: "@codex:1".into(),
+                },
+                Some("Take this"),
+            ),
+            (
+                r#"⟦say card secret-add:stripe_key env:STRIPE_KEY description:"Billing key"⟧Needed⟦/say⟧"#,
+                MarkedControl::CardSecretAdd {
+                    secret_ref: "stripe_key".into(),
+                    env_name: Some("STRIPE_KEY".into()),
+                    description: Some("Billing key".into()),
+                },
+                Some("Needed"),
+            ),
+            (
+                "⟦say card settings setting:secret:token propose:connector:a/b=123⟧For release⟦/say⟧",
+                MarkedControl::CardSettings {
+                    settings: vec!["secret:token".into()],
+                    proposals: vec![("connector:a/b".into(), "123".into())],
+                },
+                Some("For release"),
+            ),
+            (
+                "⟦say channel subscribe url:https://github.com/LambdaLabsHQ/xmatrix/pull/1⟧⟦/say⟧",
+                MarkedControl::ChannelSubscribe {
+                    url: "https://github.com/LambdaLabsHQ/xmatrix/pull/1".into(),
+                    channel: None,
+                    under: None,
+                    after: None,
+                },
+                None,
+            ),
+            (
+                "⟦doc channel subscribe url:space:flows⟧⟦/doc⟧",
+                MarkedControl::ChannelSubscribe {
+                    url: "space:flows".into(),
+                    channel: None,
+                    under: None,
+                    after: None,
+                },
+                None,
+            ),
+            (
+                "⟦doc channel subscribe url:https://github.com/LambdaLabsHQ/xmatrix/pull/9 under:#12⟧⟦/doc⟧",
+                MarkedControl::ChannelSubscribe {
+                    url: "https://github.com/LambdaLabsHQ/xmatrix/pull/9".into(),
+                    channel: None,
+                    under: Some("#12".into()),
+                    after: None,
+                },
+                None,
+            ),
+            (
+                "⟦doc channel unsubscribe url:https://github.com/LambdaLabsHQ/xmatrix/pull/9⟧⟦/doc⟧",
+                MarkedControl::ChannelUnsubscribe {
+                    target: "https://github.com/LambdaLabsHQ/xmatrix/pull/9".into(),
+                    is_relation_id: false,
+                    channel: None,
+                },
+                None,
+            ),
+            (
+                "⟦doc channel unsubscribe source:appstoreconnect:sh.xmatrix.app channel:ch-1⟧⟦/doc⟧",
+                MarkedControl::ChannelUnsubscribe {
+                    target: "appstoreconnect:sh.xmatrix.app".into(),
+                    is_relation_id: false,
+                    channel: Some("ch-1".into()),
+                },
+                None,
+            ),
+            (
+                "⟦doc channel unsubscribe id:rel-42⟧⟦/doc⟧",
+                MarkedControl::ChannelUnsubscribe {
+                    target: "rel-42".into(),
+                    is_relation_id: true,
+                    channel: None,
+                },
+                None,
+            ),
+            (
+                "⟦say page resolve:link-1 reopen⟧⟦/say⟧",
+                MarkedControl::PageResolve {
+                    link_id: "link-1".into(),
+                    reopen: true,
+                },
+                None,
+            ),
+            (
+                "⟦say goal set⟧All checks pass⟦/say⟧",
+                MarkedControl::GoalSet,
+                Some("All checks pass"),
+            ),
+            (
+                "⟦doc move:#225 after:#109⟧⟦/doc⟧",
+                MarkedControl::MoveMessage {
+                    message_id: "#225".into(),
+                    target: MoveTarget::After("#109".into()),
+                },
+                None,
+            ),
+            (
+                "⟦doc collaborators channel:ch-9⟧@claude:1 model:opus⟦/doc⟧",
+                MarkedControl::CollaboratorsReconcile {
+                    channel: Some("ch-9".into()),
+                },
+                Some("@claude:1 model:opus"),
+            ),
+        ] {
+            let mut expected = vec![ctrl(control)];
+            if let Some(b) = body {
+                expected.push(reply(b));
+            }
+            expected.push(ReplyClosed);
+            assert_however_cut(src, &expected);
+        }
+
+        // Question with `after:` placement + `suggest:`.
+        let (_, evs) =
+            parse_finish("⟦doc ask @Daniel after:#1 suggest:\"写明对象\"⟧要提高哪一项？⟦/doc⟧");
+        assert_eq!(
+            evs,
+            [
+                opened(SayAttrs {
+                    after: Some("#1".into()),
+                    control: Some(Box::new(q(
+                        QuestionVerb::Ask,
+                        vec![],
+                        None,
+                        false,
+                        false,
+                        vec!["写明对象"],
+                        None,
+                        None
+                    ))),
+                    ..Default::default()
+                }),
+                reply("要提高哪一项？"),
+                ReplyClosed,
+            ]
+        );
+
+        // Standalone ⟦move ...⟧ directives preserve order with ⟦say⟧.
+        assert_however_cut(
+            "⟦say⟧s1⟦/say⟧\n⟦move m1 after:m2⟧\n⟦move m3 under:m2⟧\n⟦move m1 revert⟧\n⟦say final⟧done⟦/say⟧",
+            &[
+                plain(),
+                reply("s1"),
+                ReplyClosed,
+                local("\n"),
+                SayEvent::Control(Box::new(MarkedControl::MoveMessage {
+                    message_id: "m1".into(),
+                    target: MoveTarget::After("m2".into()),
+                })),
+                local("\n"),
+                SayEvent::Control(Box::new(MarkedControl::MoveMessage {
+                    message_id: "m3".into(),
+                    target: MoveTarget::Under("m2".into()),
+                })),
+                local("\n"),
+                SayEvent::Control(Box::new(MarkedControl::MoveMessage {
+                    message_id: "m1".into(),
+                    target: MoveTarget::Revert,
+                })),
+                local("\n"),
+                opened(SayAttrs {
+                    final_reply: true,
+                    ..Default::default()
+                }),
+                reply("done"),
+                ReplyClosed,
+            ],
+        );
+
+        // Inline comment, page comment, and crystallize controls.
+        let check_ctrl = |src: &str, pred: fn(&SayAttrs) -> bool| {
+            let evs = parse(&[src]);
+            assert!(
+                matches!(evs.first(), Some(ReplyOpened(a)) if pred(a)),
+                "{src} -> {evs:?}"
+            );
+        };
+        check_ctrl(
+            "⟦doc comment:#12 quote:\"selected\" before:\"pre \" after:\" post\" launch wait final⟧Tighten.⟦/doc⟧",
+            |a| {
+                a.final_reply
+                    && a.launch
+                    && a.wait
+                    && matches!(a.control.as_deref(), Some(MarkedControl::CommentCreate { target_message_id: Some(t), quote, before: Some(b), after: Some(af), launch: true, wait: true, .. }) if t == "#12" && quote == "selected" && b == "pre " && af == " post")
+            },
+        );
+        check_ctrl(
+            "⟦doc comment quote:\"unique text\" final⟧Check.⟦/doc⟧",
+            |a| {
+                a.final_reply
+                    && matches!(a.control.as_deref(), Some(MarkedControl::CommentCreate { target_message_id: None, quote, .. }) if quote == "unique text")
+            },
+        );
+        check_ctrl("⟦doc comment reply:#15 final⟧Updated.⟦/doc⟧", |a| {
+            a.final_reply
+                && matches!(a.control.as_deref(), Some(MarkedControl::CommentReply { comment_id, .. }) if comment_id == "#15")
+        });
+        check_ctrl(
+            "⟦doc comment resolve:#15 reopen final⟧⟦/doc⟧",
+            |a| {
+                a.final_reply
+                    && matches!(a.control.as_deref(), Some(MarkedControl::CommentResolve { comment_id, reopen: true, .. }) if comment_id == "#15")
+            },
+        );
+        check_ctrl(
+            "⟦doc page comment:page-1 quote:\"live doc\" block:intro⟧Keep.⟦/doc⟧",
+            |a| matches!(a.control.as_deref(), Some(MarkedControl::PageCommentCreate { page_id, quote, block_id: Some(b), .. }) if page_id == "page-1" && quote == "live doc" && b == "intro"),
+        );
+        check_ctrl(
+            "⟦doc page comment-reply:page-1 id:cmt-1⟧Done.⟦/doc⟧",
+            |a| matches!(a.control.as_deref(), Some(MarkedControl::PageCommentReply { page_id, comment_id }) if page_id == "page-1" && comment_id == "cmt-1"),
+        );
+        check_ctrl(
+            "⟦doc page comment-resolve:page-1 id:cmt-1 reopen⟧⟦/doc⟧",
+            |a| matches!(a.control.as_deref(), Some(MarkedControl::PageCommentResolve { page_id, comment_id, reopen: true }) if page_id == "page-1" && comment_id == "cmt-1"),
+        );
+        check_ctrl(
+            "⟦doc comment crystallize:#15 to:@claude:1 wait final⟧Record.⟦/doc⟧",
+            |a| {
+                a.final_reply
+                    && a.wait
+                    && matches!(a.control.as_deref(), Some(MarkedControl::CommentCrystallize { comment_id, to: Some(t), wait: true, launch: false, .. }) if comment_id == "#15" && t == "@claude:1")
+            },
+        );
+        check_ctrl("⟦doc comment crystallize:#15 to:self⟧⟦/doc⟧", |a| {
+            !a.final_reply
+                && matches!(a.control.as_deref(), Some(MarkedControl::CommentCrystallize { comment_id, to: Some(t), .. }) if comment_id == "#15" && t == "self")
+        });
+        check_ctrl(
+            "⟦doc page comment-crystallize:page-1 id:cmt-1 to:@auto channel:ch-2 launch final⟧⟦/doc⟧",
+            |a| {
+                a.final_reply
+                    && a.launch
+                    && matches!(a.control.as_deref(), Some(MarkedControl::PageCommentCrystallize { page_id, comment_id, to: Some(t), channel: Some(ch), launch: true, wait: false }) if page_id == "page-1" && comment_id == "cmt-1" && t == "@auto" && ch == "ch-2")
+            },
+        );
+        check_ctrl(
+            "⟦doc page crystallize:lnk-1 to:@codex:1 final⟧Wrap.⟦/doc⟧",
+            |a| {
+                a.final_reply
+                    && matches!(a.control.as_deref(), Some(MarkedControl::PageCrystallize { link_id, to: Some(t), .. }) if link_id == "lnk-1" && t == "@codex:1")
+            },
+        );
     }
 
     #[test]
-    fn other_markers_and_malformed_ones_are_text() {
+    fn malformed_over_limit_code_fenced_and_invalid_doc_markers_fail_closed() {
         for text in [
             "⟦after \"x\"⟧ and ⟦write page:3f2a9c1e⟧ words ⟦/write⟧",
             "⟦saying⟧ hello ⟦/say⟧",
@@ -2240,58 +2426,50 @@ mod tests {
             "⟦say attach:\"/tmp/a\"extra⟧ hello",
             "⟦say attach:bad\"quote⟧ hello",
             "⟦say\nfinal⟧ hello",
-            "⟦say ⟦say⟧",
             "a closing ⟦/say⟧ with nothing open",
             "⟦ say⟧ and ⟦Say⟧",
+            "⟦say after:m1 under:m2⟧nope⟦/say⟧",
+            "⟦say edit:m1 after:m2⟧nope⟦/say⟧",
+            "⟦say edit:m1 under:m2⟧nope⟦/say⟧",
+            "`⟦move msg-1 after:msg-2⟧`",
+            "```\n⟦move msg-1 after:msg-2⟧\n```",
+            "⟦move msg-1 after:msg-1⟧",
+            "⟦move msg-1 after:msg-2 channel:other⟧",
+            "⟦move msg-1⟧",
+            "Write `⟦say⟧ text ⟦/say⟧` or ``⟦say final⟧ ` ⟦/say⟧`` to reply.",
+            "````\n```\n~~~~\n⟦say⟧ still code ⟦/say⟧",
         ] {
-            let events = parse(&[text]);
-            if text == "⟦say ⟦say⟧" {
-                // The first is no marker; the second is one, left open.
-                assert_eq!(events, [local("⟦say "), plain(), ReplyUnclosed]);
-            } else {
-                assert_however_cut(text, &[local(text)]);
-            }
+            assert_however_cut(text, &[local(text)]);
         }
-        let too_many_attachments = format!(
+        assert_eq!(
+            parse(&["⟦say ⟦say⟧"]),
+            [local("⟦say "), plain(), ReplyUnclosed]
+        );
+
+        // Over-limit headers & endless open header.
+        let too_many_att = format!(
             "⟦say {}⟧ hello",
             (0..=MAX_ATTACHMENTS)
                 .map(|i| format!("attach:/tmp/{i}.png"))
                 .collect::<Vec<_>>()
                 .join(" ")
         );
-        for over_limit in [
+        for over in [
             format!("⟦say reply:{}⟧ hello", "a".repeat(MAX_MESSAGE_ID + 1)),
             format!("⟦say channel:{}⟧ hello", "c".repeat(MAX_CHANNEL_ID + 1)),
             format!("⟦say attach:/{}⟧ hello", "p".repeat(MAX_ATTACHMENT_PATH)),
-            too_many_attachments,
+            too_many_att,
             format!("⟦say {}⟧ hello", " ".repeat(MAX_OPEN_REST + 1)),
         ] {
-            assert_however_cut(&over_limit, &[local(&over_limit)]);
+            assert_however_cut(&over, &[local(&over)]);
         }
         let endless = format!("⟦say {}", "final ".repeat(400));
         assert_eq!(
             parse(&[&endless, "more"]),
             [local(&format!("{endless}more"))]
         );
-    }
 
-    #[test]
-    fn markers_inside_a_reply_other_than_its_close_are_part_of_it() {
-        assert_however_cut(
-            "⟦say⟧see ⟦say⟧ and ⟦write page:x⟧ ⟦/write⟧⟦/say⟧",
-            &[
-                plain(),
-                reply("see ⟦say⟧ and ⟦write page:x⟧ ⟦/write⟧"),
-                ReplyClosed,
-            ],
-        );
-    }
-
-    #[test]
-    fn a_marker_in_inline_code_does_not_reply() {
-        let text = "Write `⟦say⟧ text ⟦/say⟧` or ``⟦say final⟧ ` ⟦/say⟧`` to reply.";
-        assert_however_cut(text, &[local(text)]);
-        // Inline code ends with its line, so a stray backtick hides no later reply.
+        // Inline/fenced code boundaries.
         assert_however_cut(
             "a stray ` here ⟦say⟧no⟦/say⟧\n⟦say⟧yes⟦/say⟧",
             &[
@@ -2302,13 +2480,9 @@ mod tests {
             ],
         );
         assert_however_cut(
-            "`code` ⟦say⟧after code⟦/say⟧",
-            &[local("`code` "), plain(), reply("after code"), ReplyClosed],
+            "`code` ⟦say⟧after⟦/say⟧",
+            &[local("`code` "), plain(), reply("after"), ReplyClosed],
         );
-    }
-
-    #[test]
-    fn a_marker_in_a_fenced_code_block_does_not_reply() {
         for fence in ["```", "~~~", "````", "   ```"] {
             let block = format!("Example:\n{fence}text\n⟦say⟧ hello ⟦/say⟧\n`` ` ~~\n{fence}\n");
             assert_however_cut(
@@ -2316,10 +2490,6 @@ mod tests {
                 &[local(&block), plain(), reply("real"), ReplyClosed],
             );
         }
-        // A shorter run, or one of the other mark, does not close the block.
-        let open = "````\n```\n~~~~\n⟦say⟧ still code ⟦/say⟧";
-        assert_however_cut(open, &[local(open)]);
-        // Four spaces in, or after other words, it is no fence.
         assert_however_cut(
             "    ```\n⟦say⟧a⟦/say⟧",
             &[local("    ```\n"), plain(), reply("a"), ReplyClosed],
@@ -2328,10 +2498,6 @@ mod tests {
             "x ~~~\n⟦say⟧b⟦/say⟧",
             &[local("x ~~~\n"), plain(), reply("b"), ReplyClosed],
         );
-    }
-
-    #[test]
-    fn code_inside_a_reply_does_not_close_it() {
         assert_however_cut(
             "⟦say⟧Close with `⟦/say⟧`:\n```\n⟦/say⟧\n```\nlike so.⟦/say⟧ bye",
             &[
@@ -2341,105 +2507,48 @@ mod tests {
                 local(" bye"),
             ],
         );
-    }
 
-    #[test]
-    fn after_and_under_placement_attributes_parse_and_reject_conflicts() {
-        assert_however_cut(
-            "⟦say after:msg-1 final⟧inserted⟦/say⟧",
-            &[
-                ReplyOpened(SayAttrs {
-                    after: Some("msg-1".into()),
-                    final_reply: true,
-                    ..SayAttrs::default()
-                }),
-                reply("inserted"),
-                ReplyClosed,
-            ],
-        );
-        assert_however_cut(
-            "⟦say under:msg-1 channel:chan-2⟧child⟦/say⟧",
-            &[
-                ReplyOpened(SayAttrs {
-                    under: Some("msg-1".into()),
-                    channel: Some("chan-2".into()),
-                    ..SayAttrs::default()
-                }),
-                reply("child"),
-                ReplyClosed,
-            ],
-        );
-        // Combining after+under or pairing either with edit is not a valid marker.
-        for invalid in [
-            "⟦say after:m1 under:m2⟧nope⟦/say⟧",
-            "⟦say edit:m1 after:m2⟧nope⟦/say⟧",
-            "⟦say edit:m1 under:m2⟧nope⟦/say⟧",
+        // Invalid ⟦doc …⟧ markers fail closed with InvalidMarker.
+        for (src, header) in [
+            ("⟦doc⟧oops⟦/doc⟧", "⟦doc⟧"),
+            ("⟦doc final⟧oops⟦/doc⟧", "⟦doc final⟧"),
+            ("⟦doc nope⟧body⟦/doc⟧", "⟦doc nope⟧"),
+            (
+                "⟦doc agent stop:@codex:2⟧done⟦/doc⟧",
+                "⟦doc agent stop:@codex:2⟧",
+            ),
+            ("⟦doc comment:#1⟧No quote⟦/doc⟧", "⟦doc comment:#1⟧"),
+            (
+                "⟦doc page crystallize:lnk-1 to:self⟧⟦/doc⟧",
+                "⟦doc page crystallize:lnk-1 to:self⟧",
+            ),
         ] {
-            assert_however_cut(invalid, &[local(invalid)]);
+            let evs = parse(&[src]);
+            assert!(
+                matches!(evs.first(), Some(SayEvent::InvalidMarker { header: h, .. }) if h == header),
+                "{src} -> {evs:?}"
+            );
         }
-    }
 
-    #[test]
-    fn move_directives_parse_across_chunks_respect_code_and_keep_order_with_say() {
-        assert_however_cut(
-            "⟦say⟧step 1⟦/say⟧\n⟦move msg-1 after:msg-2⟧\n⟦move msg-3 under:msg-2⟧\n⟦move msg-1 revert⟧\n⟦say final⟧done⟦/say⟧",
+        // Unclosed invalid doc with backticks auto-closes before valid doc.
+        let (_, evs) =
+            parse_finish("⟦doc⟧stray `tick\n```rs\nlet x = 1;⟦doc edit:self⟧Recovered.⟦/doc⟧");
+        assert!(matches!(&evs[0], SayEvent::InvalidMarker { header, .. } if header == "⟦doc⟧"));
+        assert_eq!(
+            &evs[1..],
             &[
-                plain(),
-                reply("step 1"),
-                ReplyClosed,
-                local("\n"),
-                SayEvent::Control(Box::new(MarkedControl::MoveMessage {
-                    message_id: "msg-1".into(),
-                    target: MoveTarget::After("msg-2".into()),
-                })),
-                local("\n"),
-                SayEvent::Control(Box::new(MarkedControl::MoveMessage {
-                    message_id: "msg-3".into(),
-                    target: MoveTarget::Under("msg-2".into()),
-                })),
-                local("\n"),
-                SayEvent::Control(Box::new(MarkedControl::MoveMessage {
-                    message_id: "msg-1".into(),
-                    target: MoveTarget::Revert,
-                })),
-                local("\n"),
-                ReplyOpened(SayAttrs {
-                    final_reply: true,
-                    ..SayAttrs::default()
+                opened(SayAttrs {
+                    edit: Some("self".into()),
+                    ..Default::default()
                 }),
-                reply("done"),
-                ReplyClosed,
-            ],
+                reply("Recovered."),
+                ReplyClosed
+            ]
         );
-        // Inline code, fenced code, self-move, cross-channel, and malformed directives stay plain text.
-        for ignored in [
-            "`⟦move msg-1 after:msg-2⟧`",
-            "```\n⟦move msg-1 after:msg-2⟧\n```",
-            "⟦move msg-1 after:msg-1⟧",
-            "⟦move msg-1 after:msg-2 channel:other⟧",
-            "⟦move msg-1⟧",
-        ] {
-            assert_however_cut(ignored, &[local(ignored)]);
-        }
     }
 
     #[test]
-    fn text_that_cannot_be_a_marker_is_not_held_back() {
-        let (parser, events) = SayParser::default().push("thinking ⟦sa");
-        assert_eq!(events, [local("thinking ")]);
-        let (parser, events) = parser.push("y⟧ hel");
-        assert_eq!(events, [plain(), reply(" hel")]);
-        let (parser, events) = parser.push("lo ⟦/");
-        assert_eq!(events, [reply("lo ")]);
-        let (parser, events) = parser.push("say⟧ and ⟦x");
-        assert_eq!(events, [ReplyClosed, local(" and ⟦x")]);
-        let (_, events) = parser.push("``");
-        assert!(events.is_empty(), "a run of backticks waits for its end");
-    }
-
-    #[test]
-    fn doc_protocol_enforces_mandatory_target_supports_patch_short_seq_edit_final_and_status() {
-        // Ephemeral cursor status emits SayEvent::Status without opening a reply.
+    fn status_auto_close_goal_sentinel_stripping_and_boundary_exhaustive_states() {
         assert_however_cut(
             "local ⟦status⟧Running cargo test\nand clippy⟦/status⟧ more",
             &[
@@ -2448,141 +2557,6 @@ mod tests {
                 local(" more"),
             ],
         );
-
-        // ⟦doc patch:#109 final⟧ and ⟦doc edit:#109 final⟧ are valid and carry final_reply.
-        assert_however_cut(
-            "⟦doc patch:#109 final⟧<<<\nold\n===\nnew\n>>>⟦/doc⟧",
-            &[
-                ReplyOpened(SayAttrs {
-                    patch: Some("#109".into()),
-                    final_reply: true,
-                    ..SayAttrs::default()
-                }),
-                reply("<<<\nold\n===\nnew\n>>>"),
-                ReplyClosed,
-            ],
-        );
-        assert_however_cut(
-            "⟦doc edit:#109 final⟧updated⟦/doc⟧",
-            &[
-                ReplyOpened(SayAttrs {
-                    edit: Some("#109".into()),
-                    final_reply: true,
-                    ..SayAttrs::default()
-                }),
-                reply("updated"),
-                ReplyClosed,
-            ],
-        );
-
-        // Explicit append & positional inserts work under ⟦doc …⟧.
-        assert_however_cut(
-            "⟦doc append final⟧new topic⟦/doc⟧",
-            &[
-                ReplyOpened(SayAttrs {
-                    explicit_append: true,
-                    final_reply: true,
-                    ..SayAttrs::default()
-                }),
-                reply("new topic"),
-                ReplyClosed,
-            ],
-        );
-
-        // Controls under ⟦doc …⟧ including move:#225 after:#109 work cleanly.
-        assert_however_cut(
-            "⟦doc move:#225 after:#109⟧⟦/doc⟧",
-            &[
-                ReplyOpened(SayAttrs {
-                    control: Some(Box::new(MarkedControl::MoveMessage {
-                        message_id: "#225".into(),
-                        target: MoveTarget::After("#109".into()),
-                    })),
-                    ..SayAttrs::default()
-                }),
-                ReplyClosed,
-            ],
-        );
-
-        // Bare ⟦doc⟧ or ⟦doc final⟧ without a target fails closed with InvalidMarker.
-        let events = parse(&["⟦doc⟧oops⟦/doc⟧"]);
-        assert_eq!(events.len(), 1);
-        assert!(matches!(
-            &events[0],
-            SayEvent::InvalidMarker { header, reason }
-                if header == "⟦doc⟧" && reason.contains("Missing required target")
-        ));
-        let final_only = parse(&["⟦doc final⟧oops⟦/doc⟧"]);
-        assert_eq!(final_only.len(), 1);
-        assert!(matches!(
-            &final_only[0],
-            SayEvent::InvalidMarker { header, .. } if header == "⟦doc final⟧"
-        ));
-    }
-
-    #[test]
-    fn goal_sentinels_are_stripped_from_reply_prose_across_any_chunk_cut() {
-        assert_however_cut(
-            "⟦say final⟧All checks green.<!-- GOAL_COMPLETE -->⟦/say⟧",
-            &[
-                ReplyOpened(SayAttrs {
-                    final_reply: true,
-                    ..SayAttrs::default()
-                }),
-                reply("All checks green."),
-                ReplyClosed,
-            ],
-        );
-        assert_however_cut(
-            "⟦say edit:m-1⟧Stopped.<!-- GOAL_CANCELLED -->⟦/say⟧",
-            &[
-                ReplyOpened(SayAttrs {
-                    edit: Some("m-1".into()),
-                    ..SayAttrs::default()
-                }),
-                reply("Stopped."),
-                ReplyClosed,
-            ],
-        );
-        // Inline code, fenced code blocks, ordinary HTML comments/angle brackets, and
-        // local text outside ⟦say⟧ stay verbatim.
-        assert_however_cut(
-            "local <!-- GOAL_COMPLETE --> ⟦say⟧Use `<!-- GOAL_COMPLETE -->`:\n```md\n<!-- GOAL_CANCELLED -->\n```\na < b <!-- keep --> done.<!-- GOAL_COMPLETE -->⟦/say⟧ tail <!-- GOAL_CANCELLED -->",
-            &[
-                local("local <!-- GOAL_COMPLETE --> "),
-                plain(),
-                reply("Use `<!-- GOAL_COMPLETE -->`:\n```md\n<!-- GOAL_CANCELLED -->\n```\na < b <!-- keep --> done."),
-                ReplyClosed,
-                local(" tail <!-- GOAL_CANCELLED -->"),
-            ],
-        );
-        // An unclosed prefix at EOF or a mismatched angle bracket is flushed immediately.
-        let (parser, events) = SayParser::default().push("⟦say⟧a < b <!-- note");
-        assert_eq!(events, [plain(), reply("a < b <!-- note")]);
-        let (parser, events) = parser.push(" <!-- GOAL_");
-        assert_eq!(events, [reply(" ")]);
-        let (_, events) = parser.finish();
-        assert_eq!(events, [reply("<!-- GOAL_"), SayEvent::ReplyUnclosed]);
-    }
-
-    #[test]
-    fn unclosed_status_auto_closes_before_new_marker_tool_boundary_or_eof() {
-        // Exact `493a18b7` regression: an unclosed `⟦status⟧` followed directly
-        // by `⟦doc under:#1⟧...⟦/doc⟧` must close the status and deliver the doc block.
-        assert_however_cut(
-            "⟦status⟧PR #2673 opened; checking CI⟦doc under:#1⟧Summary posted.⟦/doc⟧",
-            &[
-                SayEvent::Status("PR #2673 opened; checking CI".into()),
-                ReplyOpened(SayAttrs {
-                    under: Some("#1".into()),
-                    ..SayAttrs::default()
-                }),
-                reply("Summary posted."),
-                ReplyClosed,
-            ],
-        );
-
-        // Unclosed `⟦status⟧` followed by another `⟦status⟧` closes the first cleanly.
         assert_however_cut(
             "⟦status⟧Step 1⟦status⟧Step 2⟦/status⟧",
             &[
@@ -2590,171 +2564,108 @@ mod tests {
                 SayEvent::Status("Step 2".into()),
             ],
         );
-
-        // Message/tool boundary flush (`finish`) prevents cross-tool swallowing and
-        // drops a lone partial `⟦` fragment at the end of an unclosed status.
-        let (parser, events) = SayParser::default().push("⟦status⟧Running cargo test⟦");
-        assert!(events.is_empty());
-        let (parser, flushed) = parser.finish();
-        assert_eq!(flushed, [SayEvent::Status("Running cargo test".into())]);
-        let (_, doc_events) = parser.push("⟦doc edit:self⟧Tests passed.⟦/doc⟧");
-        assert_eq!(
-            doc_events,
-            [
-                ReplyOpened(SayAttrs {
-                    edit: Some("self".into()),
-                    ..SayAttrs::default()
-                }),
-                reply("Tests passed."),
-                ReplyClosed,
-            ]
-        );
-
-        // Unclosed `⟦status⟧` containing an unmatched backtick or code fence must
-        // never block 0-width auto-closing before a subsequent `⟦doc …⟧` block.
         assert_however_cut(
-            "⟦status⟧Checking `foo\n```rs\nlet x = 1;⟦doc edit:self⟧Recovered doc.⟦/doc⟧",
+            "⟦status⟧Checking `foo\n```rs\nlet x = 1;⟦doc edit:self⟧Recovered.⟦/doc⟧",
             &[
                 SayEvent::Status("Checking `foo ```rs let x = 1;".into()),
-                ReplyOpened(SayAttrs {
+                opened(SayAttrs {
                     edit: Some("self".into()),
-                    ..SayAttrs::default()
+                    ..Default::default()
                 }),
-                reply("Recovered doc."),
+                reply("Recovered."),
                 ReplyClosed,
             ],
         );
-
-        // Unclosed `⟦status⟧` at EOF flushes cleanly instead of dropping.
-        let (_, eof_events) = parse_finish("⟦status⟧Done");
-        assert_eq!(eof_events, [SayEvent::Status("Done".into())]);
-    }
-
-    #[test]
-    fn doc_collaborators_parses_and_imperative_doc_agent_is_rejected() {
-        assert_however_cut(
-            "⟦doc collaborators channel:ch-9⟧@claude:1 machine:Mac model:opus⟦/doc⟧",
-            &[
-                ReplyOpened(SayAttrs {
-                    control: Some(Box::new(MarkedControl::CollaboratorsReconcile {
-                        channel: Some("ch-9".into()),
-                    })),
-                    ..SayAttrs::default()
-                }),
-                reply("@claude:1 machine:Mac model:opus"),
-                ReplyClosed,
-            ],
-        );
-
-        // Imperative `⟦doc agent stop|handoff|reborn|...⟧` markers are retired and rejected.
-        let (_, retired_events) = parse_finish("⟦doc agent stop:@codex:2⟧done⟦/doc⟧");
-        assert!(matches!(
-            retired_events.first(),
-            Some(SayEvent::InvalidMarker { header, .. }) if header == "⟦doc agent stop:@codex:2⟧"
-        ));
-    }
-
-    #[test]
-    fn unclosed_invalid_doc_with_backticks_auto_closes_before_valid_doc() {
-        let (_, events) = parse_finish(
-            "⟦doc⟧stray `tick\n```rs\nlet x = 1;⟦doc edit:self⟧Recovered doc.⟦/doc⟧",
-        );
-        assert_eq!(events.len(), 4, "got {events:?}");
-        assert!(matches!(
-            &events[0],
-            SayEvent::InvalidMarker { header, .. } if header == "⟦doc⟧"
-        ));
         assert_eq!(
-            &events[1..],
-            &[
-                ReplyOpened(SayAttrs {
+            parse_finish("⟦status⟧Done").1,
+            [SayEvent::Status("Done".into())]
+        );
+        let (p, ev) = SayParser::default().push("⟦status⟧Running cargo test⟦");
+        assert!(ev.is_empty());
+        let (p, flushed) = p.finish();
+        assert_eq!(flushed, [SayEvent::Status("Running cargo test".into())]);
+        assert_eq!(
+            p.push("⟦doc edit:self⟧Ok.⟦/doc⟧").1,
+            [
+                opened(SayAttrs {
                     edit: Some("self".into()),
-                    ..SayAttrs::default()
+                    ..Default::default()
                 }),
-                reply("Recovered doc."),
-                ReplyClosed,
+                reply("Ok."),
+                ReplyClosed
             ]
         );
-    }
 
-    #[test]
-    fn non_text_boundary_resets_code_state_and_fails_closed_for_all_parser_states() {
-        // Exhaustively cover (active_kind × code_state) before a tool/thinking
-        // boundary to mirror the Z3-proved `marked_parser_boundary_outcome` and
-        // `marked_parser_boundary_next_code` laws.
-        let prefixes: &[(&str, &str)] = &[
-            ("local-plain", "Checking status without tags"),
-            ("local-inline-code", "`xmatrix --version"),
-            ("local-fence-code", "```sh\nxmatrix --version"),
-            ("local-held-mark", "Checking ⟦"),
-            ("doc-plain", "⟦doc edit:self⟧Unclosed progress"),
-            ("doc-inline-code", "⟦doc edit:self⟧`xmatrix --version"),
-            ("doc-fence-code", "⟦doc edit:self⟧\n```sh\nxmatrix --version"),
-            ("say-plain", "⟦say⟧Unclosed legacy say"),
-            ("say-inline-code", "⟦say⟧`unclosed"),
-            ("say-fence-code", "⟦say⟧\n```txt\nunclosed"),
-            ("status-plain", "⟦status⟧Running check"),
-            ("status-inline-code", "⟦status⟧Checking `tick"),
-            ("status-fence-code", "⟦status⟧Checking\n```rs\nlet x = 1;"),
-            ("invalid-doc-plain", "⟦doc⟧Missing target"),
-            ("invalid-doc-inline-code", "⟦doc⟧Missing `tick"),
-            ("invalid-doc-fence-code", "⟦doc⟧\n```rs\nlet x = 1;"),
-        ];
+        // Goal sentinel stripping preserves code & ordinary HTML comments and flushes partial prefix at EOF.
+        assert_however_cut(
+            "local <!-- GOAL_COMPLETE --> ⟦say⟧Use `<!-- GOAL_COMPLETE -->`:\n```md\n<!-- GOAL_CANCELLED -->\n```\na < b <!-- keep --> done.<!-- GOAL_COMPLETE -->⟦/say⟧ tail <!-- GOAL_CANCELLED -->",
+            &[
+                local("local <!-- GOAL_COMPLETE --> "),
+                plain(),
+                reply(
+                    "Use `<!-- GOAL_COMPLETE -->`:\n```md\n<!-- GOAL_CANCELLED -->\n```\na < b <!-- keep --> done.",
+                ),
+                ReplyClosed,
+                local(" tail <!-- GOAL_CANCELLED -->"),
+            ],
+        );
+        let (p, ev) = SayParser::default().push("⟦say⟧a < b <!-- note");
+        assert_eq!(ev, [plain(), reply("a < b <!-- note")]);
+        let (p, ev) = p.push(" <!-- GOAL_");
+        assert_eq!(ev, [reply(" ")]);
+        assert_eq!(p.finish().1, [reply("<!-- GOAL_"), ReplyUnclosed]);
 
-        for &(label, prefix) in prefixes {
-            let (parser, pre_events) = SayParser::default().push(prefix);
-            assert!(
-                !pre_events.iter().any(|e| matches!(e, ReplyClosed)),
-                "case {label}: unclosed prefix must never close a reply: {pre_events:?}"
-            );
-
-            let (parser, boundary_events) = parser.on_non_text_boundary();
-            assert!(
-                !boundary_events.iter().any(|e| matches!(e, ReplyClosed)),
-                "case {label}: non-text boundary must never commit a reply: {boundary_events:?}"
-            );
+        // Exhaustive (active_kind x code_state) non-text boundary laws.
+        for &(label, prefix) in &[
+            ("local-plain", "Checking status"),
+            ("local-inline", "`xmatrix"),
+            ("local-fence", "```sh\nxmatrix"),
+            ("local-held", "Checking ⟦"),
+            ("doc-plain", "⟦doc edit:self⟧Unclosed"),
+            ("doc-inline", "⟦doc edit:self⟧`x"),
+            ("doc-fence", "⟦doc edit:self⟧\n```sh\nx"),
+            ("say-plain", "⟦say⟧Unclosed"),
+            ("say-inline", "⟦say⟧`x"),
+            ("say-fence", "⟦say⟧\n```txt\nx"),
+            ("status-plain", "⟦status⟧Run"),
+            ("status-inline", "⟦status⟧`x"),
+            ("status-fence", "⟦status⟧\n```rs\nx"),
+            ("invalid-plain", "⟦doc⟧Miss"),
+            ("invalid-inline", "⟦doc⟧`x"),
+            ("invalid-fence", "⟦doc⟧\n```rs\nx"),
+        ] {
+            let (p, pre) = SayParser::default().push(prefix);
+            assert!(!pre.iter().any(|e| matches!(e, ReplyClosed)), "{label}");
+            let (p, bev) = p.on_non_text_boundary();
+            assert!(!bev.iter().any(|e| matches!(e, ReplyClosed)), "{label}");
             if label.starts_with("doc-") || label.starts_with("say-") {
-                assert!(
-                    boundary_events
-                        .iter()
-                        .any(|e| matches!(e, SayEvent::ReplyUnclosed)),
-                    "case {label}: unclosed Doc/Say must fail-closed as ReplyUnclosed: {boundary_events:?}"
-                );
+                assert!(bev.iter().any(|e| matches!(e, ReplyUnclosed)), "{label}");
             } else if label.starts_with("status-") {
                 assert!(
-                    boundary_events
-                        .iter()
-                        .any(|e| matches!(e, SayEvent::Status(_))),
-                    "case {label}: unclosed Status must flush cursor-only: {boundary_events:?}"
+                    bev.iter().any(|e| matches!(e, SayEvent::Status(_))),
+                    "{label}"
                 );
-            } else if label.starts_with("invalid-doc-") {
+            } else if label.starts_with("invalid-") {
                 assert!(
-                    boundary_events
-                        .iter()
+                    bev.iter()
                         .any(|e| matches!(e, SayEvent::InvalidMarker { .. })),
-                    "case {label}: unclosed InvalidDoc must emit InvalidMarker: {boundary_events:?}"
+                    "{label}"
                 );
             }
-
-            // After ANY boundary, the parser must be completely clean (`Code::None`,
-            // `active == None`, `past_line_start == false`) so a subsequent unclosed
-            // status with backticks + `patch:self final` parses cleanly.
-            let (_, post_events) = parser.push(
-                "⟦status⟧验证含反引号 `tick` 的未闭合状态\n⟦doc patch:self final⟧\n<<<\nold\n===\nnew\n>>>\n⟦/doc⟧",
-            );
+            let (_, post) = p.push("⟦status⟧含 `tick`\n⟦doc patch:self final⟧ok⟦/doc⟧");
             assert_eq!(
-                post_events,
+                post,
                 [
-                    SayEvent::Status("验证含反引号 `tick` 的未闭合状态".into()),
-                    ReplyOpened(SayAttrs {
+                    SayEvent::Status("含 `tick`".into()),
+                    opened(SayAttrs {
                         patch: Some("self".into()),
                         final_reply: true,
-                        ..SayAttrs::default()
+                        ..Default::default()
                     }),
-                    reply("\n<<<\nold\n===\nnew\n>>>\n"),
-                    ReplyClosed,
+                    reply("ok"),
+                    ReplyClosed
                 ],
-                "case {label}: parser state leaked across non-text boundary"
+                "{label}"
             );
         }
     }
@@ -2762,45 +2673,42 @@ mod tests {
     #[test]
     fn marked_doc_verbs_and_prompt_match_channel_control_contract_ssot() {
         #[derive(serde::Deserialize)]
-        struct MarkedDocVerbs {
+        struct Verbs {
             allowed: Vec<String>,
             forbidden: Vec<String>,
         }
         #[derive(serde::Deserialize)]
-        struct ChannelControlContract {
+        struct Contract {
             #[serde(rename = "markedDocControlVerbs")]
-            marked_doc_control_verbs: MarkedDocVerbs,
+            verbs: Verbs,
         }
-
-        let contract: ChannelControlContract = serde_json::from_str(include_str!(
+        let contract: Contract = serde_json::from_str(include_str!(
             "../../../../protocol/src/channel-control-contract.json"
         ))
-        .expect("channel-control-contract.json must parse");
+        .unwrap();
         let prompt = include_str!("../../core/prompts/channel-contract-marked.md");
 
-        // Every forbidden verb in the canonical SSOT must be rejected by the parser AND absent from the prompt.
-        for verb in &contract.marked_doc_control_verbs.forbidden {
-            let marker = format!("⟦doc {verb} stop:@grok:1⟧⟦/doc⟧");
-            let events = parse(&[&marker]);
+        for verb in &contract.verbs.forbidden {
+            let evs = parse(&[&format!("⟦doc {verb} stop:@grok:1⟧⟦/doc⟧")]);
             assert!(
-                events
-                    .iter()
+                evs.iter()
                     .any(|e| matches!(e, SayEvent::InvalidMarker { .. })),
-                "forbidden marked-doc verb `{verb}` must fail-closed as InvalidMarker: {events:?}"
+                "{verb}"
             );
-            assert!(
-                !prompt.contains(&format!("⟦doc {verb} ")),
-                "channel-contract-marked.md must never advertise forbidden verb `⟦doc {verb} ...⟧`"
-            );
+            assert!(!prompt.contains(&format!("⟦doc {verb} ")), "{verb}");
         }
-
-        // Spot-check every allowed verb in the canonical SSOT parses to a valid control and is documented in the prompt.
-        let sample_headers: &[(&str, &str)] = &[
-            ("ask", "⟦doc ask @Daniel⟧question⟦/doc⟧"),
+        let samples = [
+            ("ask", "⟦doc ask @Daniel⟧q⟦/doc⟧"),
             ("confirm", "⟦doc confirm @Daniel⟧ok?⟦/doc⟧"),
             ("choose", "⟦doc choose @Daniel option:\"A\"⟧pick⟦/doc⟧"),
-            ("choose-many", "⟦doc choose-many @Daniel option:\"A\"⟧pick⟦/doc⟧"),
-            ("comment", "⟦doc comment:#1 quote:\"hello\" final⟧note⟦/doc⟧"),
+            (
+                "choose-many",
+                "⟦doc choose-many @Daniel option:\"A\"⟧pick⟦/doc⟧",
+            ),
+            (
+                "comment",
+                "⟦doc comment:#1 quote:\"hello\" final⟧note⟦/doc⟧",
+            ),
             ("move", "⟦doc move:#1 after:#2⟧⟦/doc⟧"),
             ("delete", "⟦doc delete:#1⟧⟦/doc⟧"),
             ("react", "⟦doc react:#1 emoji:👍⟧⟦/doc⟧"),
@@ -2809,226 +2717,23 @@ mod tests {
             ("channel", "⟦doc channel leave⟧⟦/doc⟧"),
             ("page", "⟦doc page link:p1⟧⟦/doc⟧"),
             ("goal", "⟦doc goal clear⟧⟦/doc⟧"),
-            ("collaborators", "⟦doc collaborators⟧@claude:1 model:opus⟦/doc⟧"),
+            (
+                "collaborators",
+                "⟦doc collaborators⟧@claude:1 model:opus⟦/doc⟧",
+            ),
         ];
-        for verb in &contract.marked_doc_control_verbs.allowed {
-            let (_, sample) = sample_headers
+        for verb in &contract.verbs.allowed {
+            let (_, sample) = samples
                 .iter()
                 .find(|(v, _)| v == verb)
-                .unwrap_or_else(|| panic!("missing SSOT test vector for allowed verb `{verb}`"));
-            let events = parse(&[sample]);
+                .unwrap_or_else(|| panic!("missing vector {verb}"));
             assert!(
-                events
+                parse(&[sample])
                     .iter()
-                    .any(|e| matches!(e, ReplyOpened(attrs) if attrs.control.is_some())),
-                "allowed SSOT verb `{verb}` must parse to a control: {events:?}"
+                    .any(|e| matches!(e, ReplyOpened(a) if a.control.is_some())),
+                "{verb}"
             );
-            assert!(
-                prompt.contains(verb),
-                "channel-contract-marked.md must document allowed SSOT verb `{verb}`"
-            );
+            assert!(prompt.contains(verb), "{verb}");
         }
-    }
-
-    #[test]
-    fn parses_channel_and_page_inline_comment_controls() {
-        let events = parse(&[
-            "⟦doc comment:#12 quote:\"selected phrase\" before:\"pre \" after:\" post\" launch wait final⟧Tighten this wording.⟦/doc⟧",
-        ]);
-        assert!(matches!(
-            &events[0],
-            ReplyOpened(attrs)
-                if attrs.final_reply
-                    && attrs.launch
-                    && attrs.wait
-                    && matches!(
-                        attrs.control.as_deref(),
-                        Some(MarkedControl::CommentCreate {
-                            target_message_id: Some(target),
-                            quote,
-                            before: Some(before),
-                            after: Some(after),
-                            launch: true,
-                            wait: true,
-                            ..
-                        }) if target == "#12"
-                            && quote == "selected phrase"
-                            && before == "pre "
-                            && after == " post"
-                    )
-        ));
-
-        let no_target = parse(&["⟦doc comment quote:\"unique text\" final⟧Check this.⟦/doc⟧"]);
-        assert!(matches!(
-            &no_target[0],
-            ReplyOpened(attrs)
-                if attrs.final_reply
-                    && matches!(
-                        attrs.control.as_deref(),
-                        Some(MarkedControl::CommentCreate {
-                            target_message_id: None,
-                            quote,
-                            ..
-                        }) if quote == "unique text"
-                    )
-        ));
-
-        let reply = parse(&["⟦doc comment reply:#15 final⟧Updated prose.⟦/doc⟧"]);
-        assert!(matches!(
-            &reply[0],
-            ReplyOpened(attrs)
-                if attrs.final_reply
-                    && matches!(
-                        attrs.control.as_deref(),
-                        Some(MarkedControl::CommentReply { comment_id, .. }) if comment_id == "#15"
-                    )
-        ));
-
-        let resolve = parse(&["⟦doc comment resolve:#15 reopen final⟧⟦/doc⟧"]);
-        assert!(matches!(
-            &resolve[0],
-            ReplyOpened(attrs)
-                if attrs.final_reply
-                    && matches!(
-                        attrs.control.as_deref(),
-                        Some(MarkedControl::CommentResolve { comment_id, reopen: true, .. })
-                            if comment_id == "#15"
-                    )
-        ));
-
-        let page_add = parse(&[
-            "⟦doc page comment:page-1 quote:\"live doc\" block:intro⟧Keep this synced.⟦/doc⟧",
-        ]);
-        assert!(matches!(
-            &page_add[0],
-            ReplyOpened(attrs)
-                if matches!(
-                    attrs.control.as_deref(),
-                    Some(MarkedControl::PageCommentCreate {
-                        page_id,
-                        quote,
-                        block_id: Some(block),
-                        ..
-                    }) if page_id == "page-1" && quote == "live doc" && block == "intro"
-                )
-        ));
-
-        let page_reply = parse(&["⟦doc page comment-reply:page-1 id:cmt-1⟧Done.⟦/doc⟧"]);
-        assert!(matches!(
-            &page_reply[0],
-            ReplyOpened(attrs)
-                if matches!(
-                    attrs.control.as_deref(),
-                    Some(MarkedControl::PageCommentReply { page_id, comment_id })
-                        if page_id == "page-1" && comment_id == "cmt-1"
-                )
-        ));
-
-        let page_resolve =
-            parse(&["⟦doc page comment-resolve:page-1 id:cmt-1 reopen⟧⟦/doc⟧"]);
-        assert!(matches!(
-            &page_resolve[0],
-            ReplyOpened(attrs)
-                if matches!(
-                    attrs.control.as_deref(),
-                    Some(MarkedControl::PageCommentResolve {
-                        page_id,
-                        comment_id,
-                        reopen: true
-                    }) if page_id == "page-1" && comment_id == "cmt-1"
-                )
-        ));
-
-        // Fail-closed: comment without quote is invalid.
-        let missing_quote = parse(&["⟦doc comment:#1⟧No quote⟦/doc⟧"]);
-        assert!(missing_quote
-            .iter()
-            .any(|e| matches!(e, SayEvent::InvalidMarker { .. })));
-
-        // Crystallize controls on Flow comments, Page comments, and Page discussions.
-        let ch_cryst = parse(&[
-            "⟦doc comment crystallize:#15 to:@claude:1 wait final⟧Record final spec.⟦/doc⟧",
-        ]);
-        assert!(matches!(
-            &ch_cryst[0],
-            ReplyOpened(attrs)
-                if attrs.final_reply
-                    && attrs.wait
-                    && matches!(
-                        attrs.control.as_deref(),
-                        Some(MarkedControl::CommentCrystallize {
-                            comment_id,
-                            to: Some(to),
-                            wait: true,
-                            launch: false,
-                            ..
-                        }) if comment_id == "#15" && to == "@claude:1"
-                    )
-        ));
-
-        let ch_self = parse(&["⟦doc comment crystallize:#15 to:self⟧⟦/doc⟧"]);
-        assert!(matches!(
-            &ch_self[0],
-            ReplyOpened(attrs)
-                if !attrs.final_reply
-                    && matches!(
-                        attrs.control.as_deref(),
-                        Some(MarkedControl::CommentCrystallize {
-                            comment_id,
-                            to: Some(to),
-                            ..
-                        }) if comment_id == "#15" && to == "self"
-                    )
-        ));
-
-        let page_cmt_cryst = parse(&[
-            "⟦doc page comment-crystallize:page-1 id:cmt-1 to:@auto channel:ch-2 launch final⟧⟦/doc⟧",
-        ]);
-        assert!(matches!(
-            &page_cmt_cryst[0],
-            ReplyOpened(attrs)
-                if attrs.final_reply
-                    && attrs.launch
-                    && matches!(
-                        attrs.control.as_deref(),
-                        Some(MarkedControl::PageCommentCrystallize {
-                            page_id,
-                            comment_id,
-                            to: Some(to),
-                            channel: Some(ch),
-                            launch: true,
-                            wait: false,
-                        }) if page_id == "page-1" && comment_id == "cmt-1" && to == "@auto" && ch == "ch-2"
-                    )
-        ));
-
-        let page_disc_cryst =
-            parse(&["⟦doc page crystallize:lnk-1 to:@codex:1 final⟧Wrap up.⟦/doc⟧"]);
-        assert!(matches!(
-            &page_disc_cryst[0],
-            ReplyOpened(attrs)
-                if attrs.final_reply
-                    && matches!(
-                        attrs.control.as_deref(),
-                        Some(MarkedControl::PageCrystallize {
-                            link_id,
-                            to: Some(to),
-                            ..
-                        }) if link_id == "lnk-1" && to == "@codex:1"
-                    )
-        ));
-
-        // Fail-closed: `page crystallize` rejects `to:self`.
-        let page_disc_self = parse(&["⟦doc page crystallize:lnk-1 to:self⟧⟦/doc⟧"]);
-        assert!(page_disc_self
-            .iter()
-            .any(|e| matches!(e, SayEvent::InvalidMarker { .. })));
-    }
-
-    fn parse_finish(input: &str) -> (SayParser, Vec<SayEvent>) {
-        let (parser, mut events) = SayParser::default().push(input);
-        let (parser, tail) = parser.finish();
-        events.extend(tail);
-        (parser, events)
     }
 }

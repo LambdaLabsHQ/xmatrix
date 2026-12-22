@@ -107,46 +107,30 @@ mod tests {
     }
 
     #[test]
-    fn a_thread_marks_its_root_as_picked_up() {
+    fn thread_markers_precedence_and_summary_attribution() {
         let threads = [thread("root-1", "thread-a"), thread("root-1", "thread-b")];
-        let marker = thread_root_marker(&threads, "root-1").expect("root has threads");
+        let marker = thread_root_marker(&threads, "root-1").unwrap();
         assert_eq!(marker.matches("picked up; work continues").count(), 2);
         assert!(marker.contains("thread=thread-a"));
-    }
-
-    #[test]
-    fn a_message_without_a_thread_carries_no_marker() {
-        let threads = [thread("root-1", "thread-a")];
-        assert!(thread_root_marker(&threads, "root-2").is_none());
+        assert!(thread_root_marker(&threads[..1], "root-2").is_none());
         assert!(thread_root_marker(&[], "root-1").is_none());
-    }
 
-    #[test]
-    fn the_context_says_the_thread_list_beats_the_derived_summary() {
-        let output = render_channel_read_context(
-            Some("four items unclaimed"),
-            None,
-            &[thread("root-1", "thread-a")],
-        );
-        assert!(
-            output
-                .contains("where it contradicts the transcript or the thread list below, they win")
-        );
-        assert!(output.contains("never report it as unclaimed"));
-        assert!(output.contains("\"channelId\":\"thread-a\""));
-    }
+        let out = render_channel_read_context(Some("four items unclaimed"), None, &threads[..1]);
+        for needle in [
+            "where it contradicts the transcript or the thread list below, they win",
+            "never report it as unclaimed",
+            "\"channelId\":\"thread-a\"",
+        ] {
+            assert!(out.contains(needle), "{out}");
+        }
 
-    #[test]
-    fn the_context_names_who_wrote_the_summary_and_how_far_it_reads() {
         let source: ChannelSummarySource = serde_json::from_value(serde_json::json!({
             "author": { "kind": "task", "agentName": "claude" },
             "generatedAt": "2026-10-02T08:57:23.000Z",
             "throughSequence": 65,
         }))
         .unwrap();
-        let output = render_channel_read_context(Some("summary"), Some(&source), &[]);
-        assert!(output.contains(
-            "Summary (by claude through #65 at 2026-10-02T08:57:23.000Z; derived; may lag recent messages;"
-        ));
+        let attr = render_channel_read_context(Some("summary"), Some(&source), &[]);
+        assert!(attr.contains("Summary (by claude through #65 at 2026-10-02T08:57:23.000Z; derived; may lag recent messages;"));
     }
 }

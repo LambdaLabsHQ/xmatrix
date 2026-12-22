@@ -1101,6 +1101,7 @@ fn message_timestamp_nanos(value: &Value, path: &Path) -> i128 {
 mod tests {
     use super::*;
     use serde_json::json;
+    use xmatrix_test_support::TempDir;
 
     fn wait(label: &str) -> ToolWait {
         ToolWait {
@@ -1109,67 +1110,73 @@ mod tests {
         }
     }
 
-    #[test]
-    fn a_call_becomes_a_wait_only_past_the_threshold() {
-        let start = Instant::now();
-        let mut waits = ToolWaits::default();
-        assert_eq!(waits.deadline(start), None);
-        let ci = ToolWait {
-            label: "Wait for CI on PR #7".into(),
-            details: vec!["gh pr checks 7 --watch".into()],
-        };
-        waits.open("t1".into(), ci, start, 1_000);
-        assert_eq!(waits.deadline(start), Some(start + TOOL_WAIT_THRESHOLD));
-        assert_eq!(waits.waiting(start + Duration::from_secs(14)), None);
-        let waiting = waits.waiting(start + TOOL_WAIT_THRESHOLD).expect("a wait");
-        assert_eq!(waiting.kind, "tool");
-        assert_eq!(waiting.label.as_deref(), Some("Wait for CI on PR #7"));
-        assert_eq!(waiting.details, vec!["gh pr checks 7 --watch".to_string()]);
-        assert_eq!(waiting.since_millis, 1_000);
-        // Past the threshold nothing is left to schedule.
-        assert_eq!(waits.deadline(start + TOOL_WAIT_THRESHOLD), None);
-        waits.close("t1");
-        assert_eq!(waits.waiting(start + Duration::from_secs(60)), None);
+    fn write_file(path: PathBuf, body: &str) {
+        std::fs::create_dir_all(path.parent().unwrap()).unwrap();
+        std::fs::write(path, body).unwrap();
     }
 
     #[test]
-    fn the_oldest_open_call_names_the_wait_and_a_turn_end_clears_it() {
+    fn tool_waits_thresholds_ordering_updates_stale_and_turn_clearing() {
         let start = Instant::now();
         let mut waits = ToolWaits::default();
-        waits.open("old".into(), wait("cargo build"), start, 1);
+        assert_eq!(waits.deadline(start), None);
+        waits.open(
+            "old".into(),
+            ToolWait {
+                label: "Wait for CI".into(),
+                details: vec!["gh pr checks 7 --watch".into()],
+            },
+            start,
+            1_000,
+        );
         waits.open(
             "new".into(),
             wait("git push"),
             start + Duration::from_secs(10),
-            2,
+            2_000,
         );
-        // A repeated id keeps its first open time.
         waits.open(
             "old".into(),
-            wait("cargo test"),
+            wait("ignored-dup"),
             start + Duration::from_secs(12),
-            3,
+            3_000,
         );
-        let at = start + Duration::from_secs(20);
-        assert_eq!(
-            waits.waiting(at).and_then(|w| w.label).as_deref(),
-            Some("cargo build")
-        );
-        waits.close("old");
-        assert_eq!(waits.waiting(at), None);
-        assert_eq!(waits.deadline(at), Some(start + Duration::from_secs(25)));
-        waits.clear();
-        assert_eq!(waits.waiting(start + Duration::from_secs(60)), None);
-    }
+        assert_eq!(waits.deadline(start), Some(start + TOOL_WAIT_THRESHOLD));
+        assert_eq!(waits.waiting(start + Duration::from_secs(14)), None);
 
-    #[test]
-    fn has_fresh_open_except_drops_stale_and_daemon_calls() {
-        let start = Instant::now();
-        let mut waits = ToolWaits::default();
+        let w = waits.waiting(start + TOOL_WAIT_THRESHOLD).unwrap();
+        assert_eq!(
+            (w.kind.as_str(), w.label.as_deref(), w.since_millis),
+            ("tool", Some("Wait for CI"), 1_000)
+        );
+        assert_eq!(w.details, ["gh pr checks 7 --watch"]);
+        assert_eq!(waits.deadline(start + TOOL_WAIT_THRESHOLD), None);
+
+        waits.update(
+            "old".into(),
+            wait("cargo test"),
+            start + Duration::from_secs(16),
+            4_000,
+        );
+        let updated = waits.waiting(start + Duration::from_secs(16)).unwrap();
+        assert_eq!(
+            (updated.label.as_deref(), updated.since_millis),
+            (Some("cargo test"), 1_000)
+        );
+
+        waits.close("old");
+        assert_eq!(waits.waiting(start + Duration::from_secs(20)), None);
+        assert_eq!(
+            waits.deadline(start + Duration::from_secs(20)),
+            Some(start + Duration::from_secs(25))
+        );
+        waits.clear();
+        assert!(waits.is_empty());
+
+        // Fresh open check ignores daemons and stale calls.
         let daemons = HashSet::from(["daemon-1".to_string()]);
         waits.open("daemon-1".into(), wait("dev server"), start, 1);
         assert!(!waits.has_fresh_open_except(&daemons, start, ANTIGRAVITY_TASK_STALE_AFTER));
-
         waits.open("tool-1".into(), wait("slow test"), start, 2);
         assert!(waits.has_fresh_open_except(
             &daemons,
@@ -1181,48 +1188,35 @@ mod tests {
             start + ANTIGRAVITY_TASK_STALE_AFTER,
             ANTIGRAVITY_TASK_STALE_AFTER
         ));
-    }
 
-    #[test]
-    fn a_turn_end_clears_a_tool_wait_but_not_background_tasks() {
+        // Turn end clears tool wait but preserves background wait; background_wait caps details at 4.
         let tracker = crate::AgentRuntimeStateTracker::new("test");
         let turn = tracker.begin_turn(Some("channel-1"), None);
         let ci = protocol::AgentRuntimeWaiting {
             count: None,
             kind: "tool".into(),
-            label: Some("gh pr checks 1 --watch".into()),
+            label: Some("gh".into()),
             details: Vec::new(),
             since_millis: 5,
         };
-        assert!(tracker.set_waiting(Some(ci.clone())));
-        assert!(
-            !tracker.set_waiting(Some(ci)),
-            "an unchanged wait is not reported again"
-        );
-        assert_eq!(
-            tracker.snapshot().waiting.map(|w| w.kind).as_deref(),
-            Some("tool")
-        );
+        assert!(tracker.set_waiting(Some(ci.clone())) && !tracker.set_waiting(Some(ci)));
         drop(turn);
-        assert!(
-            tracker.waiting_snapshot().is_none(),
-            "a tool call cannot outlive its turn"
-        );
+        assert!(tracker.waiting_snapshot().is_none());
 
         let turn = tracker.begin_turn(Some("channel-1"), None);
         assert!(tracker.set_waiting(background_wait(2, &[], 7)));
         drop(turn);
-        let between = tracker
-            .waiting_snapshot()
-            .expect("background tasks outlive the turn");
-        assert_eq!(between.status, "idle");
-        assert_eq!(between.waiting.and_then(|w| w.count), Some(2));
-    }
+        let between = tracker.waiting_snapshot().unwrap();
+        assert_eq!(
+            (
+                between.status.as_str(),
+                between.waiting.and_then(|w| w.count)
+            ),
+            ("idle", Some(2))
+        );
 
-    #[test]
-    fn background_tasks_are_a_wait_with_their_count_and_descriptions() {
         assert_eq!(background_wait(0, &[], 5), None);
-        let one = background_wait(1, &["Watch CI\n for  PR #3781"], 5).expect("a wait");
+        let one = background_wait(1, &["Watch CI\n for  PR #3781"], 5).unwrap();
         assert_eq!(
             (
                 one.kind.as_str(),
@@ -1232,490 +1226,122 @@ mod tests {
             ),
             ("background", Some(1), None, 5)
         );
-        assert_eq!(one.details, vec!["Watch CI for PR #3781"]);
-        let many = background_wait(6, &["", "a", "b", "c", "d", "e"], 5).expect("a wait");
+        assert_eq!(one.details, ["Watch CI for PR #3781"]);
+        let many = background_wait(6, &["", "a", "b", "c", "d", "e"], 5).unwrap();
         assert_eq!(many.count, Some(6));
-        assert_eq!(many.details, vec!["a", "b", "c", "d"]);
+        assert_eq!(many.details, ["a", "b", "c", "d"]);
     }
 
     #[test]
-    fn a_wait_says_what_the_harness_says_about_the_call() {
-        // A description leads, with the command under it.
-        assert_eq!(
-            claude_tool_wait(
+    fn harness_wait_extraction_and_acp_terminal_and_background_pruning() {
+        for (tool, input, expected) in [
+            (
                 "Bash",
-                &json!({ "command": "gh pr checks 3591 --watch", "description": " Wait for CI " })
+                json!({ "command": "gh pr checks 3591 --watch", "description": " Wait for CI " }),
+                Some(ToolWait {
+                    label: "Wait for CI".into(),
+                    details: vec!["gh pr checks 3591 --watch".into()],
+                }),
             ),
-            Some(ToolWait {
-                label: "Wait for CI".into(),
-                details: vec!["gh pr checks 3591 --watch".into()],
-            })
-        );
-        // Without one, the command itself.
-        assert_eq!(
-            claude_tool_wait(
+            (
                 "Bash",
-                &json!({ "command": "cargo test -p xmatrix-cli-runtime" })
+                json!({ "command": "cargo test" }),
+                Some(wait("cargo test")),
             ),
-            Some(wait("cargo test -p xmatrix-cli-runtime"))
-        );
-        assert_eq!(
-            claude_tool_wait(
+            (
                 "WebFetch",
-                &json!({ "url": "https://x.test/a", "prompt": "p" })
+                json!({ "url": "https://x.test/a", "prompt": "p" }),
+                Some(wait("https://x.test/a")),
             ),
-            Some(wait("https://x.test/a"))
-        );
-        assert_eq!(
-            claude_tool_wait("WebSearch", &json!({ "query": "rust select" })),
-            Some(wait("rust select"))
-        );
-        assert_eq!(
-            claude_tool_wait(
+            (
+                "WebSearch",
+                json!({ "query": "rust select" }),
+                Some(wait("rust select")),
+            ),
+            (
                 "AskUserQuestion",
-                &json!({ "questions": [{ "question": "Merge now?" }] })
+                json!({ "questions": [{ "question": "Merge now?" }] }),
+                Some(wait("Merge now?")),
             ),
-            Some(wait("Merge now?"))
-        );
-        assert_eq!(
-            claude_tool_wait("mcp__server__tool", &json!({})),
-            Some(wait("mcp__server__tool"))
-        );
-        assert_eq!(claude_tool_wait("Task", &json!({})), None);
-        assert_eq!(claude_tool_wait("Agent", &json!({})), None);
-        let long =
-            claude_tool_wait("Bash", &json!({ "command": "x".repeat(400) })).expect("a wait");
-        assert_eq!(long.label.chars().count(), LABEL_MAX_CHARS);
-        assert!(long.label.ends_with('…'));
-        assert_eq!(long.details[0].chars().count(), DETAIL_MAX_CHARS);
-
-        assert_eq!(
-            codex_item_wait(
-                &json!({ "type": "commandExecution", "command": ["gh", "run", "watch", "7"] })
+            (
+                "mcp__server__tool",
+                json!({}),
+                Some(wait("mcp__server__tool")),
             ),
-            Some(wait("gh run watch 7"))
-        );
-        assert_eq!(
-            codex_item_wait(&json!({ "type": "webSearch", "query": "q" })),
-            Some(wait("q"))
-        );
-        assert_eq!(
-            codex_item_wait(
-                &json!({ "type": "mcpToolCall", "server": "github", "tool": "get_pr" })
-            ),
-            Some(wait("github get_pr"))
-        );
-        for never in [
-            "agentMessage",
-            "reasoning",
-            "fileChange",
-            "collabAgentToolCall",
+            ("Task", json!({}), None),
+            ("Agent", json!({}), None),
         ] {
-            assert_eq!(codex_item_wait(&json!({ "type": never })), None, "{never}");
+            assert_eq!(claude_tool_wait(tool, &input), expected, "{tool}");
         }
-    }
+        let long = claude_tool_wait("Bash", &json!({ "command": "x".repeat(400) })).unwrap();
+        assert_eq!(
+            (
+                long.label.chars().count(),
+                long.label.ends_with('…'),
+                long.details[0].chars().count()
+            ),
+            (LABEL_MAX_CHARS, true, DETAIL_MAX_CHARS)
+        );
 
-    #[test]
-    fn acp_tool_waits_extract_antigravity_and_generic_fields_and_skip_subagents() {
-        assert_eq!(
-            acp_tool_wait(&json!({
-                "name": "run_command",
-                "title": "gh pr checks 7 --watch",
-                "rawInput": {
-                    "CommandLine": "gh pr checks 7 --watch",
-                    "toolSummary": "Wait for CI"
-                }
-            })),
-            Some(ToolWait {
-                label: "Wait for CI".into(),
-                details: vec!["gh pr checks 7 --watch".into()],
-            })
-        );
-        assert_eq!(
-            acp_tool_wait(&json!({
-                "name": "schedule",
-                "title": "Run schedule",
-                "rawInput": {
-                    "DurationSeconds": 300,
-                    "Prompt": "Check PR #1816 CI"
-                }
-            })),
-            Some(wait("Check PR #1816 CI"))
-        );
-        assert_eq!(
-            acp_tool_wait(&json!({
-                "name": "run_workflow",
-                "title": "Run workflow",
-                "rawInput": { "Description": "Audit all routes" }
-            })),
-            Some(wait("Audit all routes"))
-        );
-        assert_eq!(
-            acp_tool_wait(&json!({
-                "title": "bash",
-                "rawInput": { "command": "pnpm test" }
-            })),
-            Some(wait("pnpm test"))
-        );
-        assert_eq!(
-            acp_tool_wait(&json!({
-                "title": "Read repository files"
-            })),
-            Some(wait("Read repository files"))
-        );
-        for subagent in ["invoke_subagent", "Task", "Agent"] {
-            assert_eq!(
-                acp_tool_wait(&json!({ "name": subagent, "title": "Run subagent" })),
-                None,
-                "{subagent}"
-            );
+        for (item, expected) in [
+            (
+                json!({ "type": "commandExecution", "command": ["gh", "run", "watch", "7"] }),
+                Some(wait("gh run watch 7")),
+            ),
+            (
+                json!({ "type": "webSearch", "query": "q" }),
+                Some(wait("q")),
+            ),
+            (
+                json!({ "type": "mcpToolCall", "server": "github", "tool": "get_pr" }),
+                Some(wait("github get_pr")),
+            ),
+            (json!({ "type": "agentMessage" }), None),
+            (json!({ "type": "reasoning" }), None),
+            (json!({ "type": "fileChange" }), None),
+            (json!({ "type": "collabAgentToolCall" }), None),
+        ] {
+            assert_eq!(codex_item_wait(&item), expected, "{item}");
         }
-        assert!(acp_tool_is_daemon(&json!({
-            "name": "run_command",
-            "rawInput": { "CommandLine": "pnpm dev", "IsDaemon": true }
-        })));
-        assert!(!acp_tool_is_daemon(&json!({
-            "name": "run_command",
-            "rawInput": { "CommandLine": "sleep 60", "IsDaemon": false }
-        })));
-        assert!(acp_tool_is_terminal(Some("completed")));
-        assert!(acp_tool_is_terminal(Some("failed")));
-        assert!(acp_tool_is_terminal(Some("cancelled")));
-        assert!(!acp_tool_is_terminal(Some("in_progress")));
-        assert!(!acp_tool_is_terminal(Some("pending")));
-        assert!(!acp_tool_is_terminal(None));
-    }
 
-    #[test]
-    fn tool_waits_update_preserves_open_time_and_acp_background_tasks_report_sorted_details() {
-        let start = Instant::now();
-        let mut waits = ToolWaits::default();
-        waits.open("c1".into(), wait("bash"), start, 100);
-        waits.update(
-            "c1".into(),
-            wait("cargo test -p xmatrix-cli-runtime"),
-            start + Duration::from_secs(10),
-            200,
-        );
-        waits.open(
-            "c2".into(),
-            wait("Check PR CI"),
-            start + Duration::from_secs(5),
-            150,
-        );
-        let at = start + TOOL_WAIT_THRESHOLD;
-        let waiting = waits.waiting(at).expect("original open time preserved");
-        assert_eq!(
-            waiting.label.as_deref(),
-            Some("cargo test -p xmatrix-cli-runtime")
-        );
-        assert_eq!(waiting.since_millis, 100);
-
-        let drained = waits.drain_open();
-        assert_eq!(drained.len(), 2);
-        assert_eq!(drained[0].0, "c1");
-        assert_eq!(drained[1].0, "c2");
-        assert!(waits.is_empty());
-
-        let mut bg = AcpBackgroundTasks::default();
-        assert_eq!(bg.waiting(), None);
-        for (id, wait, opened_millis) in drained {
-            bg.insert(id, wait.label, opened_millis);
-        }
-        let bg_wait = bg.waiting().expect("background wait");
-        assert_eq!(bg_wait.kind, "background");
-        assert_eq!(bg_wait.count, Some(2));
-        assert_eq!(bg_wait.since_millis, 100);
-        assert_eq!(
-            bg_wait.details,
-            vec![
-                "cargo test -p xmatrix-cli-runtime".to_string(),
-                "Check PR CI".to_string()
-            ]
-        );
-        assert!(bg.remove("c1"));
-        assert_eq!(bg.count(), 1);
-        assert!(bg.remove("c2"));
-        assert_eq!(bg.waiting(), None);
-    }
-
-    #[test]
-    fn antigravity_running_tasks_count_background_commands_until_they_finish() {
-        let root =
-            std::env::temp_dir().join(format!("xmatrix-agy-task-test-{}", uuid::Uuid::new_v4()));
-        let brain = root.join("brain");
-        let session = "parent-session";
-        let sys = brain.join(session).join(".system_generated");
-        let write = |path: PathBuf, body: &str| {
-            std::fs::create_dir_all(path.parent().unwrap()).unwrap();
-            std::fs::write(path, body).unwrap();
-        };
-        let now = std::time::SystemTime::now();
-        assert_eq!(
-            read_antigravity_running_task_count_at(&brain, session, now),
-            0
-        );
-
-        // Two background commands start; neither has finished.
-        write(sys.join("tasks/task-39.log"), "");
-        write(sys.join("tasks/task-64.log"), "");
-        write(sys.join("tasks/notes.txt"), "");
-        assert_eq!(
-            read_antigravity_running_task_count_at(&brain, session, now),
-            2
-        );
-
-        // task-39 finishes: its message may still be undelivered.
-        let finished = json!({
-            "id": "m1",
-            "sender": format!("{session}/task-39"),
-            "recipient": session,
-            "timestamp": "2026-12-04T21:05:56Z",
-            "content": format!("Task id \"{session}/task-39\" finished with result:")
-        });
-        write(
-            sys.join("messages/undelivered/m1.json"),
-            &finished.to_string(),
-        );
-        assert_eq!(
-            read_antigravity_running_task_count_at(&brain, session, now),
-            1
-        );
-
-        // A log untouched for longer than the stale window no longer counts.
-        let later = now + ANTIGRAVITY_TASK_STALE_AFTER + Duration::from_secs(60);
-        assert_eq!(
-            read_antigravity_running_task_count_at(&brain, session, later),
-            0
-        );
-
-        // A server restart stops every task written before it.
-        let restart = json!({
-            "id": "m2",
-            "sender": "system",
-            "recipient": session,
-            "timestamp": "2999-01-01T00:00:00Z",
-            "content": "[Notice] All your subagents and background tasks have been stopped due to server restart."
-        });
-        write(sys.join("messages/m2.json"), &restart.to_string());
-        assert_eq!(
-            read_antigravity_running_task_count_at(&brain, session, now),
-            0
-        );
-
-        let _ = std::fs::remove_dir_all(&root);
-    }
-
-    #[test]
-    fn antigravity_subagent_state_tracks_active_read_followup_and_killed_children() {
-        let root = std::env::temp_dir().join(format!(
-            "xmatrix-agy-subagent-test-{}",
-            uuid::Uuid::new_v4()
-        ));
-        let brain = root.join("brain");
-        let parent = "parent-session";
-        let child_a = "child-a";
-        let child_b = "child-b";
-        let write_json = |path: PathBuf, body: Value| {
-            std::fs::create_dir_all(path.parent().unwrap()).unwrap();
-            std::fs::write(path, serde_json::to_string(&body).unwrap()).unwrap();
-        };
-
-        assert_eq!(
-            read_antigravity_subagent_state(&brain, parent),
-            AntigravitySubagentState::default()
-        );
-
-        // Spawn two alive subagents with initial assignments from parent.
-        for child in [child_a, child_b] {
-            write_json(
-                brain
-                    .join(parent)
-                    .join(".system_generated/subagents")
-                    .join(format!("{child}.json")),
-                json!({
-                    "conversationId": child,
-                    "subagentDescriptor": { "typeName": "self", "role": "Worker" },
-                    "state": "SUBAGENT_STATE_ALIVE"
+        for (item, expected) in [
+            (
+                json!({ "name": "run_command", "title": "gh", "rawInput": { "CommandLine": "gh", "toolSummary": "Wait for CI" } }),
+                Some(ToolWait {
+                    label: "Wait for CI".into(),
+                    details: vec!["gh".into()],
                 }),
-            );
-            write_json(
-                brain
-                    .join(child)
-                    .join(".system_generated/messages/assign-1.json"),
-                json!({
-                    "id": "assign-1",
-                    "sender": parent,
-                    "recipient": child,
-                    "timestamp": "2026-11-20T09:10:00Z"
-                }),
-            );
+            ),
+            (
+                json!({ "name": "schedule", "rawInput": { "DurationSeconds": 300, "Prompt": "Check CI" } }),
+                Some(wait("Check CI")),
+            ),
+            (
+                json!({ "name": "run_workflow", "rawInput": { "Description": "Audit routes" } }),
+                Some(wait("Audit routes")),
+            ),
+            (
+                json!({ "title": "bash", "rawInput": { "command": "pnpm test" } }),
+                Some(wait("pnpm test")),
+            ),
+            (
+                json!({ "title": "Read repository files" }),
+                Some(wait("Read repository files")),
+            ),
+            (json!({ "name": "invoke_subagent", "title": "sub" }), None),
+            (json!({ "name": "Task", "title": "sub" }), None),
+            (json!({ "name": "Agent", "title": "sub" }), None),
+        ] {
+            assert_eq!(acp_tool_wait(&item), expected, "{item}");
         }
-        assert_eq!(
-            read_antigravity_subagent_state(&brain, parent),
-            AntigravitySubagentState {
-                active_count: 2,
-                read_report_count: 0,
-            }
-        );
-
-        // Child A reports back via send_message, not yet read by parent -> still active.
-        write_json(
-            brain
-                .join(parent)
-                .join(".system_generated/messages/rep-a1.json"),
-            json!({
-                "id": "rep-a1",
-                "sender": child_a,
-                "recipient": parent,
-                "timestamp": "2026-11-20T09:10:05Z",
-                "content": "done"
-            }),
-        );
-        assert_eq!(
-            read_antigravity_subagent_state(&brain, parent),
-            AntigravitySubagentState {
-                active_count: 2,
-                read_report_count: 0,
-            }
-        );
-
-        // Once parent reads rep-a1, only Child B remains active.
-        write_json(
-            brain
-                .join(parent)
-                .join(".system_generated/messages/read.json"),
-            json!({ "rep-a1": true }),
-        );
-        assert_eq!(
-            read_antigravity_subagent_state(&brain, parent),
-            AntigravitySubagentState {
-                active_count: 1,
-                read_report_count: 1,
-            }
-        );
-
-        // Child B finishes without send_message -> system idle report, marked read.
-        write_json(
-            brain
-                .join(parent)
-                .join(".system_generated/messages/rep-b1.json"),
-            json!({
-                "id": "rep-b1",
-                "sender": "system",
-                "recipient": parent,
-                "timestamp": "2026-11-20T09:10:10Z",
-                "content": format!("Subagent {child_b} has gone idle.")
-            }),
-        );
-        write_json(
-            brain
-                .join(parent)
-                .join(".system_generated/messages/read.json"),
-            json!({ "rep-a1": true, "rep-b1": true }),
-        );
-        assert_eq!(
-            read_antigravity_subagent_state(&brain, parent),
-            AntigravitySubagentState {
-                active_count: 0,
-                read_report_count: 2,
-            }
-        );
-
-        // A follow-up assignment to Child A reactivates it.
-        write_json(
-            brain
-                .join(child_a)
-                .join(".system_generated/messages/assign-2.json"),
-            json!({
-                "id": "assign-2",
-                "sender": parent,
-                "recipient": child_a,
-                "timestamp": "2026-11-20T09:10:20Z"
-            }),
-        );
-        assert_eq!(
-            read_antigravity_subagent_state(&brain, parent).active_count,
-            1
-        );
-
-        // Killing Child A clears it without bumping read_report_count.
-        write_json(
-            brain
-                .join(parent)
-                .join(".system_generated/subagents")
-                .join(format!("{child_a}.json")),
-            json!({
-                "conversationId": child_a,
-                "state": "SUBAGENT_STATE_KILLED"
-            }),
-        );
-        assert_eq!(
-            read_antigravity_subagent_state(&brain, parent),
-            AntigravitySubagentState {
-                active_count: 0,
-                read_report_count: 1,
-            }
-        );
-
-        // An undelivered message to Child B also counts as active.
-        write_json(
-            brain
-                .join(child_b)
-                .join(".system_generated/messages/undelivered/u1.json"),
-            json!({ "id": "u1" }),
-        );
-        assert_eq!(
-            read_antigravity_subagent_state(&brain, parent).active_count,
-            1
-        );
-
-        let _ = std::fs::remove_dir_all(&root);
-    }
-
-    #[test]
-    fn antigravity_disk_activity_tracks_transcript_steps_and_bounded_undelivered_wakeup() {
-        let root = std::env::temp_dir().join(format!(
-            "xmatrix-agy-disk-activity-test-{}",
-            uuid::Uuid::new_v4()
+        assert!(acp_tool_is_daemon(
+            &json!({ "name": "run_command", "rawInput": { "IsDaemon": true } })
         ));
-        let brain = root.join("brain");
-        let session = "parent-session";
-        let sys = brain.join(session).join(".system_generated");
-        let now = std::time::SystemTime::now();
+        assert!(!acp_tool_is_daemon(
+            &json!({ "name": "run_command", "rawInput": { "IsDaemon": false } })
+        ));
 
-        assert_eq!(
-            read_antigravity_disk_activity_at(&brain, session, now),
-            AntigravityDiskActivity::default()
-        );
-
-        // Writing transcript records advances latest_progress_nanos.
-        let transcript = sys.join("logs/transcript.jsonl");
-        std::fs::create_dir_all(transcript.parent().unwrap()).unwrap();
-        std::fs::write(&transcript, "{\"type\":\"STEP\"}\n").unwrap();
-        let after_transcript = read_antigravity_disk_activity_at(&brain, session, now);
-        assert!(after_transcript.latest_progress_nanos.is_some());
-        assert!(!after_transcript.has_recent_undelivered_wakeup);
-
-        // Fresh undelivered wakeup message counts within grace, but expires after grace.
-        let undelivered = sys.join("messages/undelivered/m1.json");
-        std::fs::create_dir_all(undelivered.parent().unwrap()).unwrap();
-        std::fs::write(&undelivered, "{\"id\":\"m1\"}").unwrap();
-        assert!(
-            read_antigravity_disk_activity_at(&brain, session, now).has_recent_undelivered_wakeup
-        );
-        let past_grace = now + ANTIGRAVITY_UNDELIVERED_WAKEUP_GRACE + Duration::from_secs(5);
-        assert!(
-            !read_antigravity_disk_activity_at(&brain, session, past_grace)
-                .has_recent_undelivered_wakeup
-        );
-
-        let _ = std::fs::remove_dir_all(&root);
-    }
-
-    #[test]
-    fn acp_background_tasks_prune_stale_and_recognize_terminal_statuses() {
-        for status in [
+        for s in [
             "completed",
             "failed",
             "cancelled",
@@ -1727,154 +1353,239 @@ mod tests {
             "rejected",
             "aborted",
         ] {
-            assert!(
-                acp_tool_is_terminal(Some(status)),
-                "expected {status} to be terminal"
-            );
+            assert!(acp_tool_is_terminal(Some(s)), "{s}");
         }
-        for status in ["pending", "in_progress", "running", ""] {
-            assert!(
-                !acp_tool_is_terminal(Some(status)),
-                "expected {status} not to be terminal"
-            );
+        for s in [
+            Some("pending"),
+            Some("in_progress"),
+            Some("running"),
+            Some(""),
+            None,
+        ] {
+            assert!(!acp_tool_is_terminal(s), "{s:?}");
         }
-        assert!(!acp_tool_is_terminal(None));
 
+        let mut waits = ToolWaits::default();
+        let now = Instant::now();
+        waits.open("c1".into(), wait("cargo test"), now, 100);
+        waits.open(
+            "c2".into(),
+            wait("Check PR CI"),
+            now + Duration::from_secs(5),
+            50_000,
+        );
         let mut bg = AcpBackgroundTasks::default();
-        bg.insert("old".into(), "stale tool".into(), 1_000);
-        bg.insert("fresh".into(), "recent tool".into(), 50_000);
-        assert_eq!(bg.count(), 2);
+        for (id, w, opened) in waits.drain_open() {
+            bg.insert(id, w.label, opened);
+        }
+        assert_eq!(
+            bg.waiting().map(|w| (w.count, w.since_millis, w.details)),
+            Some((
+                Some(2),
+                100,
+                vec!["cargo test".into(), "Check PR CI".into()]
+            ))
+        );
         assert!(!bg.prune_stale(55_000, Duration::from_secs(60)));
-        assert_eq!(bg.count(), 2);
-
-        // Once "old" crosses max_age, it is pruned and since_millis advances to "fresh".
         assert!(bg.prune_stale(62_000, Duration::from_secs(60)));
-        assert_eq!(bg.count(), 1);
-        assert_eq!(bg.waiting().map(|w| w.since_millis), Some(50_000));
-
-        // Once "fresh" also ages out, waiting clears completely.
-        assert!(bg.prune_stale(120_000, Duration::from_secs(60)));
-        assert!(bg.is_empty());
-        assert!(bg.waiting().is_none());
+        assert_eq!(
+            (bg.count(), bg.waiting().map(|w| w.since_millis)),
+            (1, Some(50_000))
+        );
+        assert!(
+            bg.prune_stale(120_000, Duration::from_secs(60))
+                && bg.is_empty()
+                && bg.waiting().is_none()
+        );
     }
 
     #[test]
-    fn cursor_background_commands_track_surviving_shell_pids_and_ignore_baseline_children() {
+    fn antigravity_tasks_subagents_and_disk_activity_state_machines() {
+        let dir = TempDir::new("xmatrix-agy-wait");
+        let brain = dir.path().join("brain");
+        let session = "parent-session";
+        let sys = brain.join(session).join(".system_generated");
+        let now = std::time::SystemTime::now();
+
+        // 1. Background task logs, finish message, staleness, and restart notice.
+        assert_eq!(
+            read_antigravity_running_task_count_at(&brain, session, now),
+            0
+        );
+        write_file(sys.join("tasks/task-39.log"), "");
+        write_file(sys.join("tasks/task-64.log"), "");
+        write_file(sys.join("tasks/notes.txt"), "");
+        assert_eq!(
+            read_antigravity_running_task_count_at(&brain, session, now),
+            2
+        );
+        write_file(
+            sys.join("messages/undelivered/m1.json"),
+            &json!({ "id": "m1", "sender": format!("{session}/task-39"), "recipient": session, "timestamp": "2026-12-04T21:05:56Z", "content": format!("Task id \"{session}/task-39\" finished with result:") }).to_string(),
+        );
+        assert_eq!(
+            read_antigravity_running_task_count_at(&brain, session, now),
+            1
+        );
+        assert_eq!(
+            read_antigravity_running_task_count_at(
+                &brain,
+                session,
+                now + ANTIGRAVITY_TASK_STALE_AFTER + Duration::from_secs(60)
+            ),
+            0
+        );
+        write_file(
+            sys.join("messages/m2.json"),
+            &json!({ "id": "m2", "sender": "system", "recipient": session, "timestamp": "2999-01-01T00:00:00Z", "content": "[Notice] All your subagents and background tasks have been stopped due to server restart." }).to_string(),
+        );
+        assert_eq!(
+            read_antigravity_running_task_count_at(&brain, session, now),
+            0
+        );
+
+        // 2. Subagent active / unread / read / idle / reactivated / killed / undelivered states.
+        let (a, b) = ("child-a", "child-b");
+        assert_eq!(
+            read_antigravity_subagent_state(&brain, session),
+            AntigravitySubagentState::default()
+        );
+        for c in [a, b] {
+            write_file(
+                sys.join(format!("subagents/{c}.json")),
+                &json!({ "conversationId": c, "state": "SUBAGENT_STATE_ALIVE" }).to_string(),
+            );
+            write_file(brain.join(c).join(".system_generated/messages/assign-1.json"), &json!({ "id": "assign-1", "sender": session, "recipient": c, "timestamp": "2026-11-20T09:10:00Z" }).to_string());
+        }
+        assert_eq!(
+            read_antigravity_subagent_state(&brain, session),
+            AntigravitySubagentState {
+                active_count: 2,
+                read_report_count: 0
+            }
+        );
+        write_file(sys.join("messages/rep-a1.json"), &json!({ "id": "rep-a1", "sender": a, "recipient": session, "timestamp": "2026-11-20T09:10:05Z", "content": "done" }).to_string());
+        assert_eq!(
+            read_antigravity_subagent_state(&brain, session).active_count,
+            2
+        );
+        write_file(
+            sys.join("messages/read.json"),
+            &json!({ "rep-a1": true }).to_string(),
+        );
+        assert_eq!(
+            read_antigravity_subagent_state(&brain, session),
+            AntigravitySubagentState {
+                active_count: 1,
+                read_report_count: 1
+            }
+        );
+        write_file(sys.join("messages/rep-b1.json"), &json!({ "id": "rep-b1", "sender": "system", "recipient": session, "timestamp": "2026-11-20T09:10:10Z", "content": format!("Subagent {b} has gone idle.") }).to_string());
+        write_file(
+            sys.join("messages/read.json"),
+            &json!({ "rep-a1": true, "rep-b1": true }).to_string(),
+        );
+        assert_eq!(
+            read_antigravity_subagent_state(&brain, session),
+            AntigravitySubagentState {
+                active_count: 0,
+                read_report_count: 2
+            }
+        );
+        write_file(brain.join(a).join(".system_generated/messages/assign-2.json"), &json!({ "id": "assign-2", "sender": session, "recipient": a, "timestamp": "2026-11-20T09:10:20Z" }).to_string());
+        assert_eq!(
+            read_antigravity_subagent_state(&brain, session).active_count,
+            1
+        );
+        write_file(
+            sys.join(format!("subagents/{a}.json")),
+            &json!({ "conversationId": a, "state": "SUBAGENT_STATE_KILLED" }).to_string(),
+        );
+        assert_eq!(
+            read_antigravity_subagent_state(&brain, session),
+            AntigravitySubagentState {
+                active_count: 0,
+                read_report_count: 1
+            }
+        );
+        write_file(
+            brain
+                .join(b)
+                .join(".system_generated/messages/undelivered/u1.json"),
+            &json!({ "id": "u1" }).to_string(),
+        );
+        assert_eq!(
+            read_antigravity_subagent_state(&brain, session).active_count,
+            1
+        );
+
+        // 3. Disk activity transcript progress + bounded undelivered wakeup grace.
+        let s2 = "disk-session";
+        let sys2 = brain.join(s2).join(".system_generated");
+        assert_eq!(
+            read_antigravity_disk_activity_at(&brain, s2, now),
+            AntigravityDiskActivity::default()
+        );
+        write_file(sys2.join("logs/transcript.jsonl"), "{\"type\":\"STEP\"}\n");
+        let after = read_antigravity_disk_activity_at(&brain, s2, now);
+        assert!(after.latest_progress_nanos.is_some() && !after.has_recent_undelivered_wakeup);
+        write_file(sys2.join("messages/undelivered/m1.json"), "{\"id\":\"m1\"}");
+        assert!(read_antigravity_disk_activity_at(&brain, s2, now).has_recent_undelivered_wakeup);
+        assert!(
+            !read_antigravity_disk_activity_at(
+                &brain,
+                s2,
+                now + ANTIGRAVITY_UNDELIVERED_WAKEUP_GRACE + Duration::from_secs(5)
+            )
+            .has_recent_undelivered_wakeup
+        );
+    }
+
+    #[test]
+    fn cursor_background_commands_track_surviving_pids_and_ignore_baseline_and_daemons() {
         let mut tracker = CursorBackgroundCommands::new(true);
-        // Persistent MCP server PID 100 is already running before session/prompt is sent.
         tracker.begin_turn_with(|| HashSet::from([100]));
         tracker.observe_tool_update_with(
-            &json!({
-                "toolCallId": "call-1\nfc_1_0",
-                "title": "Terminal",
-                "kind": "execute",
-                "status": "pending",
-                "rawInput": {}
-            }),
+            &json!({ "toolCallId": "c1", "kind": "execute", "status": "pending", "rawInput": {} }),
             1_000,
-            || panic!("snapshot only runs on terminal execute completion"),
+            || panic!("no snapshot"),
         );
-        // Cursor's second frame carries the command without a status field.
+        tracker.observe_tool_update_with(&json!({ "toolCallId": "c1", "rawInput": { "command": "xmatrix channel subscribe c pr --wait" } }), 1_001, || panic!("no snapshot"));
         tracker.observe_tool_update_with(
-            &json!({
-                "toolCallId": "call-1\nfc_1_0",
-                "title": "`xmatrix channel subscribe c pr --wait`",
-                "rawInput": { "command": "xmatrix channel subscribe c pr --wait" }
-            }),
-            1_001,
-            || panic!("snapshot only runs on terminal execute completion"),
-        );
-        // Cursor's background Shell reports completed while child PID 200 survives.
-        tracker.observe_tool_update_with(
-            &json!({
-                "toolCallId": "call-1\nfc_1_0",
-                "status": "completed",
-                "rawOutput": { "exitCode": 0, "stdout": "", "stderr": "" }
-            }),
+            &json!({ "toolCallId": "c1", "status": "completed" }),
             1_002,
             || HashSet::from([100, 200]),
         );
-        assert!(tracker.has_running());
-        assert_eq!(tracker.count(), 1);
-        let waiting = tracker.waiting().expect("background wait");
-        assert_eq!(waiting.kind, "background");
-        assert_eq!(waiting.count, Some(1));
-        assert_eq!(waiting.since_millis, 1_000);
+        let w = tracker.waiting().unwrap();
         assert_eq!(
-            waiting.details,
-            vec!["xmatrix channel subscribe c pr --wait".to_string()]
+            (w.kind.as_str(), w.count, w.since_millis),
+            ("background", Some(1), 1_000)
         );
+        assert_eq!(w.details, ["xmatrix channel subscribe c pr --wait"]);
 
-        // Foreground command whose child already exited leaves only the existing bg shell.
+        // Foreground command with no new surviving PID leaves count at 1; daemon PID 300 is ignored and never adopted.
+        tracker.observe_tool_update_with(&json!({ "toolCallId": "c2", "kind": "execute", "status": "pending", "rawInput": { "command": "echo hi" } }), 2_000, || panic!("no snapshot"));
         tracker.observe_tool_update_with(
-            &json!({
-                "toolCallId": "call-2",
-                "kind": "execute",
-                "status": "pending",
-                "rawInput": { "command": "echo hi" }
-            }),
-            2_000,
-            || panic!("snapshot only runs on terminal execute completion"),
-        );
-        tracker.observe_tool_update_with(
-            &json!({
-                "toolCallId": "call-2",
-                "status": "completed"
-            }),
+            &json!({ "toolCallId": "c2", "status": "completed" }),
             2_010,
             || HashSet::from([100, 200]),
         );
         assert_eq!(tracker.count(), 1);
-
-        // Once PID 200 exits (even with baseline MCP PID 100 still alive), wait clears.
-        assert!(!tracker.refresh_with(|| HashSet::from([100])));
-        assert!(!tracker.has_running());
-        assert!(tracker.waiting().is_none());
-    }
-
-    #[test]
-    fn cursor_background_commands_ignore_explicit_daemon_tools() {
-        let mut tracker = CursorBackgroundCommands::new(true);
-        tracker.begin_turn_with(HashSet::new);
+        tracker.observe_tool_update_with(&json!({ "toolCallId": "d1", "kind": "execute", "status": "pending", "rawInput": { "command": "pnpm dev", "IsDaemon": true } }), 2_100, || panic!("no snapshot"));
         tracker.observe_tool_update_with(
-            &json!({
-                "toolCallId": "call-daemon",
-                "kind": "execute",
-                "status": "pending",
-                "rawInput": { "command": "pnpm dev", "IsDaemon": true }
-            }),
-            1_000,
-            || panic!("snapshot only runs on terminal execute completion"),
+            &json!({ "toolCallId": "d1", "status": "completed" }),
+            2_110,
+            || HashSet::from([100, 200, 300]),
         );
+        assert_eq!(tracker.count(), 1);
+        tracker.observe_tool_update_with(&json!({ "toolCallId": "c3", "kind": "execute", "status": "pending", "rawInput": { "command": "echo ok" } }), 2_200, || panic!("no snapshot"));
         tracker.observe_tool_update_with(
-            &json!({
-                "toolCallId": "call-daemon",
-                "status": "completed"
-            }),
-            1_010,
-            || HashSet::from([300]),
+            &json!({ "toolCallId": "c3", "status": "completed" }),
+            2_210,
+            || HashSet::from([100, 200, 300]),
         );
-        assert!(!tracker.has_running());
-        assert!(tracker.waiting().is_none());
-        // A subsequent non-daemon command in the same turn must not adopt daemon PID 300.
-        tracker.observe_tool_update_with(
-            &json!({
-                "toolCallId": "call-echo",
-                "kind": "execute",
-                "status": "pending",
-                "rawInput": { "command": "echo ok" }
-            }),
-            2_000,
-            || panic!("snapshot only runs on terminal execute completion"),
-        );
-        tracker.observe_tool_update_with(
-            &json!({
-                "toolCallId": "call-echo",
-                "status": "completed"
-            }),
-            2_010,
-            || HashSet::from([300]),
-        );
-        assert!(!tracker.has_running());
+        assert_eq!(tracker.count(), 1);
+        assert!(!tracker.refresh_with(|| HashSet::from([100, 300])));
+        assert!(!tracker.has_running() && tracker.waiting().is_none());
     }
 }

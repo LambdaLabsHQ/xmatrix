@@ -198,11 +198,15 @@ pub async fn fetch_document_section(
     if response["ok"] != true || document["channelId"] != channel_id {
         return Err("unexpected document response for the requested Channel".into());
     }
-    section_body(document, block_id).ok_or_else(|| "document section not found or unavailable".into())
+    section_body(document, block_id)
+        .ok_or_else(|| "document section not found or unavailable".into())
 }
 
 fn section_body(document: &serde_json::Value, id: &str) -> Option<String> {
-    let mut matches = document["blocks"].as_array()?.iter().filter(|b| b["blockId"] == id);
+    let mut matches = document["blocks"]
+        .as_array()?
+        .iter()
+        .filter(|b| b["blockId"] == id);
     let block = matches.next()?;
     if matches.next().is_some() {
         return None;
@@ -238,8 +242,9 @@ fn outgoing<'a>(
 #[cfg(test)]
 mod tests {
     use super::*;
+    use serde_json::json;
 
-    fn test_sender() -> AgentSenderIdentity {
+    fn sender() -> AgentSenderIdentity {
         AgentSenderIdentity {
             agent_name: Some("claude".into()),
             agent_id: Some("agent:1".into()),
@@ -249,172 +254,138 @@ mod tests {
         }
     }
 
-    #[test]
-    fn a_marked_reply_is_an_agent_message_that_starts_no_one_by_default() {
-        let reply = MarkedReply {
-            message_id: "m-1",
-            body: "@builder:2 please look",
-            reply_to: Some("m-0"),
+    fn base_reply<'a>(id: &'a str, body: &'a str) -> MarkedReply<'a> {
+        MarkedReply {
+            message_id: id,
+            body,
+            reply_to: None,
             after: None,
             under: None,
-            final_for: Some("11111111-1111-4111-8111-111111111111"),
+            final_for: None,
             launch: false,
             wait: false,
             attachments: &[],
-        };
-        let payload = serde_json::Value::Object(super::super::message_payload(
-            test_sender(),
-            outgoing("channel", "m-1", &reply, Vec::new()),
-        ));
-        assert_eq!(
-            payload,
-            serde_json::json!({
-                "body": "@builder:2 please look",
-                "clientMessageId": "m-1",
-                "replyToMessageId": "m-0",
-                "finalReplyExecutionId": "11111111-1111-4111-8111-111111111111",
-                "senderAgentId": "agent:1",
-                "senderAgentName": "claude",
-                "senderAgentInstanceId": "channel:1",
-                "senderRunId": "channel:1#1",
-                "senderExecutionKey": "key",
-            }),
-            "no `launch` or `awaitsResponse` unless explicitly marked"
-        );
+        }
+    }
+
+    fn build_payload(
+        chan: &str,
+        r: &MarkedReply<'_>,
+        atts: Vec<serde_json::Value>,
+    ) -> serde_json::Value {
+        serde_json::Value::Object(super::super::message_payload(
+            sender(),
+            outgoing(chan, r.message_id, r, atts),
+        ))
     }
 
     #[test]
-    fn a_marked_reply_with_launch_wait_and_attachments_carries_them_on_the_payload() {
-        let attachment_path = PathBuf::from("/tmp/diagram.png");
-        let reply = MarkedReply {
-            message_id: "m-2",
-            body: "@builder:2 see attached",
-            reply_to: None,
+    fn marked_reply_payload_and_utf16_section_reads() {
+        let r1 = MarkedReply {
+            reply_to: Some("m-0"),
+            final_for: Some("11111111-1111-4111-8111-111111111111"),
+            ..base_reply("m-1", "@builder:2 look")
+        };
+        assert_eq!(
+            build_payload("channel", &r1, vec![]),
+            json!({
+                "body": "@builder:2 look", "clientMessageId": "m-1", "replyToMessageId": "m-0",
+                "finalReplyExecutionId": "11111111-1111-4111-8111-111111111111", "senderAgentId": "agent:1",
+                "senderAgentName": "claude", "senderAgentInstanceId": "channel:1", "senderRunId": "channel:1#1", "senderExecutionKey": "key"
+            })
+        );
+
+        let path = PathBuf::from("/tmp/diagram.png");
+        let r2 = MarkedReply {
             after: Some("m-1"),
-            under: None,
-            final_for: None,
             launch: true,
             wait: true,
-            attachments: std::slice::from_ref(&attachment_path),
+            attachments: std::slice::from_ref(&path),
+            ..base_reply("m-2", "see")
         };
-        let binding = serde_json::json!({
-            "attachmentId": "att-1",
-            "objectKey": "objects/abc",
-            "contentHash": "abc",
-            "encodedBytes": 42,
-            "mimeType": "image/png",
-            "name": "diagram.png",
-        });
-        let payload = serde_json::Value::Object(super::super::message_payload(
-            test_sender(),
-            outgoing("channel-2", "m-2", &reply, vec![binding.clone()]),
-        ));
-        assert_eq!(payload["launch"], serde_json::json!(true));
-        assert_eq!(payload["awaitsResponse"], serde_json::json!(true));
-        assert_eq!(payload["afterMessageId"], serde_json::json!("m-1"));
-        assert!(payload.get("underMessageId").is_none());
-        assert_eq!(payload["attachments"], serde_json::json!([binding]));
+        let b = json!({ "attachmentId": "att-1", "objectKey": "objects/abc", "contentHash": "abc", "encodedBytes": 42, "mimeType": "image/png", "name": "diagram.png" });
+        let p2 = build_payload("ch-2", &r2, vec![b.clone()]);
+        assert_eq!(
+            (&p2["launch"], &p2["awaitsResponse"], &p2["afterMessageId"]),
+            (&json!(true), &json!(true), &json!("m-1"))
+        );
+        assert!(p2.get("underMessageId").is_none() && p2["attachments"] == json!([b]));
 
-        let under_reply = MarkedReply {
-            message_id: "m-2b",
-            body: "child block",
-            reply_to: None,
-            after: None,
-            under: Some("m-1"),
-            final_for: None,
-            launch: false,
-            wait: false,
-            attachments: &[],
-        };
-        let under_payload = serde_json::Value::Object(super::super::message_payload(
-            test_sender(),
-            outgoing("channel-2", "m-2b", &under_reply, Vec::new()),
-        ));
-        assert_eq!(under_payload["underMessageId"], serde_json::json!("m-1"));
-        assert!(under_payload.get("afterMessageId").is_none());
+        let p3 = build_payload(
+            "ch-2",
+            &MarkedReply {
+                under: Some("m-1"),
+                ..base_reply("m-2b", "child")
+            },
+            vec![],
+        );
+        assert_eq!(p3["underMessageId"], "m-1");
+        assert!(p3.get("afterMessageId").is_none());
+
+        let doc =
+            json!({ "text": "😀\n\n改😀", "blocks": [{"blockId": "b", "start": 4, "end": 7}] });
+        assert_eq!(section_body(&doc, "b").as_deref(), Some("改😀"));
+        assert_eq!(section_body(&doc, "a"), None);
+        let mut bad = doc.clone();
+        bad["blocks"][0]["end"] = 6.into();
+        assert_eq!(section_body(&bad, "b"), None);
+        bad["blocks"] = json!([doc["blocks"][0], doc["blocks"][0]]);
+        assert_eq!(section_body(&bad, "b"), None);
     }
 
     #[tokio::test]
-    async fn send_and_edit_marked_reply_validate_locally_before_network() {
+    async fn send_and_edit_validate_locally_and_read_merged_hub_response() {
         let missing = PathBuf::from("/nonexistent/xmatrix-marked-reply-missing.png");
+        let author = ReplyAuthor {
+            agent_name: "claude",
+            agent_id: "agent:1",
+            instance_id: Some("channel:1"),
+        };
         let err = send_marked_reply(
             "http://127.0.0.1:1",
-            "token",
-            "channel-1",
-            ReplyAuthor {
-                agent_name: "claude",
-                agent_id: "agent:1",
-                instance_id: Some("channel:1"),
-            },
+            "tok",
+            "ch-1",
+            author,
             MarkedReply {
-                message_id: "m-3",
-                body: "attached",
-                reply_to: None,
-                after: None,
-                under: None,
-                final_for: None,
-                launch: false,
-                wait: false,
                 attachments: std::slice::from_ref(&missing),
+                ..base_reply("m-3", "x")
             },
         )
         .await
-        .expect_err("missing attachment must fail locally");
-        assert!(err.contains("Cannot read"), "unexpected error: {err}");
+        .unwrap_err();
+        assert!(err.contains("Cannot read"), "{err}");
 
-        let empty_edit = edit_marked_reply_with_options(
+        let empty = edit_marked_reply_with_options(
             "http://127.0.0.1:1",
-            "token",
-            "channel-1",
+            "tok",
+            "ch-1",
             "m-1",
             "  ",
             EditMessageOptions::default(),
         )
         .await
-        .expect_err("empty edit must fail locally");
-        assert!(empty_edit.contains("body is required"), "{empty_edit}");
-    }
+        .unwrap_err();
+        assert!(empty.contains("body is required"), "{empty}");
 
-    #[test]
-    fn section_reads_use_the_exact_utf16_span() {
-        let doc = serde_json::json!({
-            "text": "😀\n\n改😀",
-            "blocks": [{"blockId":"b", "start":4, "end":7}]
-        });
-        assert_eq!(section_body(&doc, "b").as_deref(), Some("改😀"));
-        assert_eq!(section_body(&doc, "a"), None);
-        let mut malformed = doc.clone();
-        malformed["blocks"][0]["end"] = 6.into();
-        assert_eq!(section_body(&malformed, "b"), None);
-        malformed["blocks"] = serde_json::json!([doc["blocks"][0], doc["blocks"][0]]);
-        assert_eq!(section_body(&malformed, "b"), None);
-    }
-
-    #[tokio::test]
-    async fn edit_marked_reply_reads_nested_hub_merged_body_and_sequence() {
         let _ = rustls::crypto::ring::default_provider().install_default();
-        let (hub_url, server) = crate::http_fixture::spawn_barrier_server(
+        let (hub, server) = crate::http_fixture::spawn_barrier_server(
             1,
             "application/json",
-            |headers, body| {
-                assert!(
-                    headers.starts_with("POST /api/channels/ch-1/document/patch HTTP/1.1\r\n"),
-                    "{headers}"
-                );
-                let parsed: serde_json::Value = serde_json::from_slice(body).unwrap();
-                assert_eq!(parsed["mode"], "replace_range");
-                assert_eq!(parsed["wholeBlock"], true);
-                assert!(parsed["opId"].as_str().unwrap().starts_with("agent-edit-"));
-                assert_eq!(parsed["text"], "v2-local");
-                assert_eq!(parsed["range"]["anchor"]["blockId"], "m-9");
-                assert_eq!(parsed["range"]["focus"]["charOffset"], 2);
-                assert_eq!(parsed["range"]["quote"], "v1");
-                br#"{"ok":true,"mode":"replace_range","appliedStart":0,"appliedEnd":9,"totalChars":9,"mutatedChunks":1,"updatedBlocks":[{"blockId":"m-9","entityVersion":2,"body":"v2-merged","sequence":9,"editedAt":"2026-12-20T22:00:00Z"}]}"#
-                    .to_vec()
+            |h, body| {
+                assert!(h.starts_with("POST /api/channels/ch-1/document/patch HTTP/1.1\r\n"));
+                let p: serde_json::Value = serde_json::from_slice(body).unwrap();
+                assert_eq!(p["mode"], "replace_range");
+                assert_eq!(p["wholeBlock"], true);
+                assert_eq!(p["text"], "v2-local");
+                assert!(p["opId"].as_str().unwrap().starts_with("agent-edit-"));
+                assert_eq!(p["range"]["anchor"]["blockId"], "m-9");
+                assert_eq!(p["range"]["focus"]["charOffset"], 2);
+                assert_eq!(p["range"]["quote"], "v1");
+                br#"{"ok":true,"mode":"replace_range","appliedStart":0,"appliedEnd":9,"totalChars":9,"mutatedChunks":1,"updatedBlocks":[{"blockId":"m-9","entityVersion":2,"body":"v2-merged","sequence":9,"editedAt":"2026-12-20T22:00:00Z"}]}"#.to_vec()
             },
         );
-        let outcome = edit_marked_reply_with_options(
-            &hub_url,
+        let out = edit_marked_reply_with_options(
+            &hub,
             "run-token",
             "ch-1",
             "m-9",
@@ -425,8 +396,10 @@ mod tests {
         )
         .await
         .unwrap();
-        assert_eq!(outcome.body.as_deref(), Some("v2-merged"));
-        assert_eq!(outcome.sequence, Some(9));
+        assert_eq!(
+            (out.body.as_deref(), out.sequence),
+            (Some("v2-merged"), Some(9))
+        );
         server.join().unwrap();
     }
 }

@@ -511,287 +511,29 @@ async fn ask_claude_program(
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::quota::{assert_provider_window_labels as assert_labels, check_quotas};
+    use serde_json::json;
 
-    /// A `get_usage` answer in Claude Code 2.1.331's shape (trimmed, made-up
-    /// values): Fable's own week used up while the account's week is at 60%.
-    fn live_get_usage_report() -> Value {
-        serde_json::json!({
-            "session": { "total_cost_usd": 0 },
-            "subscription_type": "pro",
-            "rate_limits_available": true,
+    fn report() -> Value {
+        json!({
+            "session": { "total_cost_usd": 0 }, "subscription_type": "pro", "rate_limits_available": true,
             "rate_limits": {
-                "five_hour": { "utilization": 30, "resets_at": "2030-01-01T05:00:00.000001+00:00",
-                               "limit_dollars": null, "locked_reason": null },
+                "five_hour": { "utilization": 30, "resets_at": "2030-01-01T05:00:00.000001+00:00", "limit_dollars": null, "locked_reason": null },
                 "seven_day": { "utilization": 60, "resets_at": "2030-01-03T18:00:00.000002+00:00" },
-                "seven_day_oauth_apps": null,
-                "seven_day_opus": null,
-                "seven_day_sonnet": null,
-                "extra_usage": { "is_enabled": false, "monthly_limit": null, "used_credits": null,
-                                 "utilization": null, "currency": null },
-                "model_scoped": [
-                    { "display_name": "Fable", "utilization": 100,
-                      "resets_at": "2030-01-03T17:59:59.000003+00:00" }
-                ]
+                "seven_day_oauth_apps": null, "seven_day_opus": null, "seven_day_sonnet": null,
+                "extra_usage": { "is_enabled": false, "monthly_limit": null, "used_credits": null, "utilization": null, "currency": null },
+                "model_scoped": [{ "display_name": "Fable", "utilization": 100, "resets_at": "2030-01-03T17:59:59.000003+00:00" }]
             },
             "behaviors": null
         })
     }
 
-    #[test]
-    fn get_usage_maps_to_account_and_scoped_windows() {
-        let usage = claude_usage_report_from_value(&live_get_usage_report()).unwrap();
-        assert!(usage.quota_observed_at.is_some());
-        let account = super::super::assert_provider_window_labels(usage.clone(), &["5h", "1w"]);
-        assert_eq!(account[0].percent, Some(30.0));
-        assert_eq!(account[1].percent, Some(60.0));
-        assert_eq!(
-            account[1].reset_at.as_deref(),
-            Some("2030-01-03T18:00:00.000002+00:00")
-        );
-        assert!(account.iter().all(|window| window.scope.is_none()));
-        let scoped = usage.scoped_quota_usages.unwrap();
-        assert_eq!(scoped.len(), 1);
-        assert_eq!(scoped[0].label.as_deref(), Some("1w"));
-        assert_eq!(scoped[0].scope.as_deref(), Some("Fable"));
-        assert_eq!(scoped[0].percent, Some(100.0));
-        assert!(usage.quota_account.is_none(), "extra usage is off");
-    }
-
-    #[test]
-    fn model_scoped_states_completeness_only_when_present() {
-        let mut report = live_get_usage_report();
-        report["rate_limits"]["model_scoped"] = serde_json::json!([]);
-        let cleared = claude_usage_report_from_value(&report).unwrap();
-        assert!(
-            cleared
-                .scoped_quota_usages
-                .is_some_and(|scoped| scoped.is_empty())
-        );
-
-        report["rate_limits"]
-            .as_object_mut()
-            .unwrap()
-            .remove("model_scoped");
-        let unknown = claude_usage_report_from_value(&report).unwrap();
-        assert!(unknown.scoped_quota_usages.is_none());
-    }
-
-    #[test]
-    fn extra_usage_that_still_pays_marks_the_account_served() {
-        let mut report = live_get_usage_report();
-        report["rate_limits"]["extra_usage"] = serde_json::json!({
-            "is_enabled": true, "monthly_limit": 5000, "used_credits": 100, "utilization": 2.0
-        });
-        let account = claude_usage_report_from_value(&report)
-            .unwrap()
-            .quota_account
-            .unwrap();
-        assert!(account.credits.is_some());
-        assert_eq!(account.allowed, None);
-
-        report["rate_limits"]["extra_usage"]["utilization"] = serde_json::json!(100);
-        assert!(
-            claude_usage_report_from_value(&report)
-                .unwrap()
-                .quota_account
-                .is_none()
-        );
-    }
-
-    #[test]
-    fn unavailable_or_unknown_answers_are_not_a_reading() {
-        // An API-key, Bedrock or Vertex session.
-        let api_key = serde_json::json!({ "rate_limits_available": false, "rate_limits": null });
-        assert!(claude_usage_report_from_value(&api_key).is_none());
-        let windowless = serde_json::json!({
-            "rate_limits_available": true,
-            "rate_limits": { "five_hour": null, "seven_day": { "utilization": null } }
-        });
-        assert!(claude_usage_report_from_value(&windowless).is_none());
-        assert!(claude_usage_report_from_value(&serde_json::json!("nope")).is_none());
-        assert!(claude_usage_report_from_value(&serde_json::json!({})).is_none());
-    }
-
-    #[test]
-    fn get_usage_request_and_answer_correlate_by_request_id() {
-        let request = claude_get_usage_control_request("r-7", false);
-        assert_eq!(request["type"], "control_request");
-        assert_eq!(request["request_id"], "r-7");
-        assert_eq!(
-            request["request"],
-            serde_json::json!({ "subtype": "get_usage", "skip_behaviors": true })
-        );
-        assert_eq!(
-            claude_get_usage_control_request("r-8", true)["request"]["detached"],
-            true
-        );
-
-        let answer = |id: &str, subtype: &str| {
-            serde_json::json!({ "type": "control_response",
-                "response": { "subtype": subtype, "request_id": id, "response": { "ok": 1 } } })
-        };
-        assert_eq!(
-            claude_get_usage_answer(&answer("r-7", "success"), "r-7"),
-            Some(Some(serde_json::json!({ "ok": 1 })))
-        );
-        assert_eq!(
-            claude_get_usage_answer(&answer("r-7", "error"), "r-7"),
-            Some(None)
-        );
-        assert_eq!(
-            claude_get_usage_answer(&answer("other", "success"), "r-7"),
-            None
-        );
-        assert_eq!(
-            claude_get_usage_answer(&serde_json::json!({ "type": "system" }), "r-7"),
-            None
-        );
-    }
-
-    #[tokio::test]
-    async fn the_disabled_switch_never_asks_claude() {
-        let disabled =
-            |key: &str| (key == super::super::QUOTA_PROBES_DISABLE_ENV).then(|| "1".to_string());
-        let asked = std::sync::atomic::AtomicBool::new(false);
-        let usage = read_claude_usage_as(
-            ClaudeLogin::DefaultLogin,
-            true,
-            false,
-            &disabled,
-            || async {
-                asked.store(true, Ordering::SeqCst);
-                Some(live_get_usage_report())
-            },
-        )
-        .await;
-        assert!(usage.is_none());
-        assert!(!asked.load(Ordering::SeqCst));
-    }
-
-    #[test]
-    fn default_login_spawn_removes_every_login_override() {
-        let removed = |login| {
-            claude_usage_command(Path::new("claude"), login, None)
-                .as_std()
-                .get_envs()
-                .filter(|(_, value)| value.is_none())
-                .map(|(key, _)| key.to_string_lossy().into_owned())
-                .collect::<Vec<_>>()
-        };
-        let default_login = removed(ClaudeLogin::DefaultLogin);
-        for key in CLAUDE_LOGIN_OVERRIDE_KEYS {
-            assert!(default_login.iter().any(|removed| removed == key), "{key}");
-        }
-        assert!(removed(ClaudeLogin::Process).is_empty());
-    }
-
-    #[cfg(unix)]
-    mod fake_cli {
-        use super::*;
-
-        fn temp_dir(name: &str) -> crate::quota::TestTempDir {
-            crate::quota::TestTempDir::new("claude-usage", name)
-        }
-
-        /// A `claude` that prints `version`, logs every stdin line to
-        /// `stdin.log`, and answers a `get_usage` with `report`.
-        fn fake_claude(dir: &Path, version: &str, report: &Value) -> PathBuf {
-            let log = dir.join("stdin.log");
-            let answer = serde_json::json!({ "type": "control_response",
-                "response": { "subtype": "success", "request_id": "__ID__", "response": report } })
-            .to_string();
-            let script = format!(
-                r#"#!/bin/sh
-if [ "$1" = "--version" ]; then echo "{version} (Claude Code)"; exit 0; fi
-echo '{{"type":"system","subtype":"status"}}'
-while IFS= read -r line; do
-  printf '%s\n' "$line" >> "{log}"
-  id=$(printf '%s' "$line" | sed -n 's/.*"request_id":"\([^"]*\)".*/\1/p')
-  printf '%s\n' '{answer}' | sed "s/__ID__/$id/"
-done
-"#,
-                log = log.display()
-            );
-            let path = dir.join("claude");
-            crate::quota::write_test_executable(&path, &script);
-            path
-        }
-
-        #[tokio::test]
-        async fn a_spawned_claude_is_asked_get_usage_and_never_a_prompt() {
-            let dir = temp_dir("ask");
-            let program = fake_claude(&dir, "2.1.331", &live_get_usage_report());
-            let report = ask_claude_program(
-                &program,
-                ClaudeLogin::DefaultLogin,
-                Some(&dir),
-                Duration::from_secs(10),
-            )
-            .await
-            .expect("an answer");
-            assert!(claude_usage_report_from_value(&report).is_some());
-            let sent = std::fs::read_to_string(dir.join("stdin.log")).unwrap();
-            let lines: Vec<Value> = sent
-                .lines()
-                .map(|line| serde_json::from_str(line).unwrap())
-                .collect();
-            assert_eq!(lines.len(), 1, "{sent}");
-            assert_eq!(lines[0]["type"], "control_request");
-            assert_eq!(lines[0]["request"]["subtype"], "get_usage");
-            assert_eq!(lines[0]["request"]["skip_behaviors"], true);
-        }
-
-        #[tokio::test]
-        async fn a_claude_older_than_get_usage_is_never_started_in_stream_mode() {
-            let dir = temp_dir("old");
-            let program = fake_claude(&dir, "2.1.260", &live_get_usage_report());
-            let report = ask_claude_program(
-                &program,
-                ClaudeLogin::DefaultLogin,
-                Some(&dir),
-                Duration::from_secs(10),
-            )
-            .await;
-            assert!(report.is_none());
-            assert!(!dir.join("stdin.log").exists());
-        }
-
-        /// The reader's home holds Claude credentials as FIFOs: opening one
-        /// for reading blocks until a writer appears, so a reader that
-        /// touched them would never return.
-        #[test]
-        fn a_read_opens_no_claude_credential() {
-            let dir = temp_dir("no-credentials");
-            let program = fake_claude(&dir, "2.1.331", &live_get_usage_report());
-            let home = dir.to_path_buf();
-            let report = crate::quota::read_beside_fifos(
-                &[
-                    dir.join(".claude").join(".credentials.json"),
-                    dir.join(".claude.json"),
-                ],
-                async move {
-                    ask_claude_program(
-                        &program,
-                        ClaudeLogin::DefaultLogin,
-                        Some(&home),
-                        Duration::from_secs(10),
-                    )
-                    .await
-                },
-            );
-            assert!(report.is_some());
-        }
-    }
-
-    fn rate_limit_event(status: &str, kind: &str, seven_day: f64, overage: bool) -> Value {
-        serde_json::json!({
+    fn rle(status: &str, kind: &str, seven_day: f64, overage: bool) -> Value {
+        json!({
             "type": "rate_limit_event",
             "rate_limit_info": {
-                "status": status,
-                "resetsAt": 1_791_482_400,
-                "rateLimitType": kind,
-                "utilization": seven_day,
-                "isUsingOverage": overage,
+                "status": status, "resetsAt": 1_791_482_400, "rateLimitType": kind,
+                "utilization": seven_day, "isUsingOverage": overage,
                 "unifiedWindows": {
                     "five_hour": { "utilization": 0.35, "resetsAt": 1_791_237_600 },
                     "seven_day": { "utilization": seven_day, "resetsAt": 1_791_482_400 }
@@ -801,115 +543,244 @@ done
     }
 
     #[test]
-    fn an_account_claude_still_serves_reads_below_its_limit_and_allowed() {
-        // 2026-10-05: the usage endpoint said 1w 100.0 while Claude Code was told
-        // `allowed_warning` at 0.99, and the agent kept working under a red Limit.
-        let usage = claude_rate_limit_event_usage(&rate_limit_event(
-            "allowed_warning",
-            "seven_day",
-            0.99,
-            false,
-        ))
-        .unwrap();
-        let quotas = usage.quota_usages.unwrap();
-        assert_eq!(quotas[0].label.as_deref(), Some("5h"));
-        assert_eq!(quotas[0].percent, Some(35.0));
-        assert_eq!(quotas[1].label.as_deref(), Some("1w"));
-        assert_eq!(quotas[1].percent, Some(99.0));
-        assert_eq!(quotas[1].reset_at.as_deref(), Some("2026-10-08T18:00:00Z"));
-        assert_eq!(usage.quota_source.as_deref(), Some("provider_api"));
-        assert!(usage.quota_observed_at.is_some());
-        // A verdict is a partial reading: it never states the scoped windows.
-        assert!(usage.scoped_quota_usages.is_none());
-        let account = usage.quota_account.unwrap();
-        assert_eq!(account.allowed, Some(true));
-        assert_eq!(account.credits, None, "no extra usage on this account");
-    }
+    fn get_usage_reports_control_messages_env_overrides_and_verdicts() {
+        let u = claude_usage_report_from_value(&report()).unwrap();
+        assert!(u.quota_observed_at.is_some() && u.quota_account.is_none());
+        let acct = assert_labels(u.clone(), &["5h", "1w"]);
+        check_quotas(
+            &acct,
+            &[
+                (None, Some("5h"), 30.0, None),
+                (
+                    None,
+                    Some("1w"),
+                    60.0,
+                    Some("2030-01-03T18:00:00.000002+00:00"),
+                ),
+            ],
+        );
+        check_quotas(
+            &u.scoped_quota_usages.unwrap(),
+            &[(Some("Fable"), Some("1w"), 100.0, None)],
+        );
 
-    #[test]
-    fn an_overage_served_account_says_so() {
-        let on_overage =
-            claude_rate_limit_event_usage(&rate_limit_event("allowed", "seven_day", 1.0, true))
+        let mut r = report();
+        r["rate_limits"]["model_scoped"] = json!([]);
+        assert!(
+            claude_usage_report_from_value(&r)
+                .unwrap()
+                .scoped_quota_usages
+                .is_some_and(|v| v.is_empty())
+        );
+        r["rate_limits"]
+            .as_object_mut()
+            .unwrap()
+            .remove("model_scoped");
+        assert!(
+            claude_usage_report_from_value(&r)
+                .unwrap()
+                .scoped_quota_usages
+                .is_none()
+        );
+        r["rate_limits"]["extra_usage"] = json!({ "is_enabled": true, "monthly_limit": 5000, "used_credits": 100, "utilization": 2.0 });
+        let paid = claude_usage_report_from_value(&r)
+            .unwrap()
+            .quota_account
+            .unwrap();
+        assert!(paid.credits.is_some() && paid.allowed.is_none());
+        r["rate_limits"]["extra_usage"]["utilization"] = json!(100);
+        assert!(
+            claude_usage_report_from_value(&r)
                 .unwrap()
                 .quota_account
-                .unwrap();
-        assert_eq!(on_overage.allowed, Some(true));
-        assert!(on_overage.credits.is_some());
-    }
-
-    #[test]
-    fn a_rejection_keeps_the_account_windows_and_states_no_account_state() {
-        // Fable's own limit refused the request while the account's week was
-        // at half: the account still serves every other model.
-        for kind in ["seven_day_fable", "seven_day"] {
-            let usage =
-                claude_rate_limit_event_usage(&rate_limit_event("rejected", kind, 0.5, true))
-                    .unwrap();
-            assert!(usage.quota_account.is_none(), "{kind}");
-            assert!(usage.scoped_quota_usages.is_none(), "{kind}");
-            let quotas = usage.quota_usages.unwrap();
-            assert_eq!(quotas.len(), 2);
-            assert!(quotas.iter().all(|window| window.scope.is_none()));
-            assert_eq!(quotas[1].percent, Some(50.0));
-        }
-    }
-
-    #[test]
-    fn other_events_and_windowless_verdicts_are_not_quota() {
-        assert!(
-            claude_rate_limit_event_usage(&serde_json::json!({ "type": "assistant" })).is_none()
+                .is_none()
         );
-        let windowless = serde_json::json!({
-            "type": "rate_limit_event",
-            "rate_limit_info": { "status": "allowed", "rateLimitType": "five_hour" }
-        });
-        assert!(claude_rate_limit_event_usage(&windowless).is_none());
+
+        for bad in [
+            json!({ "rate_limits_available": false, "rate_limits": null }),
+            json!({ "rate_limits_available": true, "rate_limits": { "five_hour": null, "seven_day": { "utilization": null } } }),
+            json!("nope"),
+            json!({}),
+        ] {
+            assert!(claude_usage_report_from_value(&bad).is_none());
+        }
+
+        let req = claude_get_usage_control_request("r-7", false);
+        assert_eq!(req["type"], "control_request");
+        assert_eq!(req["request_id"], "r-7");
+        assert_eq!(
+            req["request"],
+            json!({ "subtype": "get_usage", "skip_behaviors": true })
+        );
+        assert_eq!(
+            claude_get_usage_control_request("r-8", true)["request"]["detached"],
+            true
+        );
+        let ans = |id: &str, st: &str| json!({ "type": "control_response", "response": { "subtype": st, "request_id": id, "response": { "ok": 1 } } });
+        assert_eq!(
+            claude_get_usage_answer(&ans("r-7", "success"), "r-7"),
+            Some(Some(json!({ "ok": 1 })))
+        );
+        assert_eq!(
+            claude_get_usage_answer(&ans("r-7", "error"), "r-7"),
+            Some(None)
+        );
+        assert_eq!(
+            claude_get_usage_answer(&ans("other", "success"), "r-7"),
+            None
+        );
+        assert_eq!(
+            claude_get_usage_answer(&json!({ "type": "system" }), "r-7"),
+            None
+        );
+
+        let dcmd = claude_usage_command(Path::new("claude"), ClaudeLogin::DefaultLogin, None);
+        let denvs: Vec<_> = dcmd.as_std().get_envs().collect();
+        for k in CLAUDE_LOGIN_OVERRIDE_KEYS {
+            assert!(
+                denvs.iter().any(|(ek, ev)| *ek == *k && ev.is_none()),
+                "{k}"
+            );
+        }
+        let pcmd = claude_usage_command(Path::new("claude"), ClaudeLogin::Process, None);
+        assert!(pcmd.as_std().get_envs().all(|(_, v)| v.is_some()));
+
+        let warn = claude_rate_limit_event_usage(&rle("allowed_warning", "seven_day", 0.99, false))
+            .unwrap();
+        assert!(warn.quota_observed_at.is_some() && warn.scoped_quota_usages.is_none());
+        let wq = assert_labels(warn.clone(), &["5h", "1w"]);
+        check_quotas(
+            &wq,
+            &[
+                (None, Some("5h"), 35.0, None),
+                (None, Some("1w"), 99.0, Some("2026-10-08T18:00:00Z")),
+            ],
+        );
+        let wa = warn.quota_account.unwrap();
+        assert!(wa.allowed == Some(true) && wa.credits.is_none());
+
+        let ov = claude_rate_limit_event_usage(&rle("allowed", "seven_day", 1.0, true))
+            .unwrap()
+            .quota_account
+            .unwrap();
+        assert!(ov.allowed == Some(true) && ov.credits.is_some());
+
+        for kind in ["seven_day_fable", "seven_day"] {
+            let rej = claude_rate_limit_event_usage(&rle("rejected", kind, 0.5, true)).unwrap();
+            assert!(rej.quota_account.is_none() && rej.scoped_quota_usages.is_none());
+            let rq = rej.quota_usages.unwrap();
+            assert!(
+                rq.len() == 2
+                    && rq.iter().all(|w| w.scope.is_none())
+                    && rq[1].percent == Some(50.0)
+            );
+        }
+        assert!(claude_rate_limit_event_usage(&json!({ "type": "assistant" })).is_none());
+        assert!(claude_rate_limit_event_usage(&json!({ "type": "rate_limit_event", "rate_limit_info": { "status": "allowed", "rateLimitType": "five_hour" } })).is_none());
     }
 
     #[tokio::test]
-    async fn a_recorded_verdict_answers_before_claude_is_asked() {
-        record_claude_rate_limit_event(&rate_limit_event(
-            "allowed_warning",
-            "seven_day",
-            0.99,
-            false,
-        ))
-        .unwrap();
+    async fn disabled_switch_and_recorded_verdict_short_circuit_claude() {
+        let off = |k: &str| (k == super::super::QUOTA_PROBES_DISABLE_ENV).then(|| "1".into());
         let asked = std::sync::atomic::AtomicBool::new(false);
-        let usage = read_claude_usage_with(true, true, || async {
+        let u = read_claude_usage_as(ClaudeLogin::DefaultLogin, true, false, &off, || async {
+            asked.store(true, Ordering::SeqCst);
+            Some(report())
+        })
+        .await;
+        assert!(u.is_none() && !asked.load(Ordering::SeqCst));
+
+        record_claude_rate_limit_event(&rle("allowed_warning", "seven_day", 0.99, false)).unwrap();
+        let cached = read_claude_usage_with(true, true, || async {
             asked.store(true, Ordering::SeqCst);
             None
         })
         .await
         .unwrap();
         assert!(!asked.load(Ordering::SeqCst));
-        assert_eq!(usage.quota_account.unwrap().allowed, Some(true));
-        assert_eq!(usage.quota_usages.unwrap()[1].percent, Some(99.0));
+        assert_eq!(cached.quota_account.unwrap().allowed, Some(true));
+        assert_eq!(cached.quota_usages.unwrap()[1].percent, Some(99.0));
     }
 
-    /// The installed `claude` answers `get_usage` for its default login.
+    #[cfg(unix)]
+    mod fake_cli {
+        use super::*;
+        use crate::quota::TestTempDir;
+
+        fn fake_claude(dir: &Path, ver: &str, rep: &Value) -> PathBuf {
+            let log = dir.join("stdin.log");
+            let ans = json!({ "type": "control_response", "response": { "subtype": "success", "request_id": "__ID__", "response": rep } }).to_string();
+            let s = format!(
+                "#!/bin/sh\nif [ \"$1\" = \"--version\" ]; then echo \"{ver} (Claude Code)\"; exit 0; fi\n\
+                 echo '{{\"type\":\"system\",\"subtype\":\"status\"}}'\n\
+                 while IFS= read -r line; do\n  printf '%s\\n' \"$line\" >> \"{}\"\n  id=$(printf '%s' \"$line\" | sed -n 's/.*\"request_id\":\"\\([^\"]*\\)\".*/\\1/p')\n  printf '%s\\n' '{ans}' | sed \"s/__ID__/$id/\"\ndone\n",
+                log.display()
+            );
+            let p = dir.join("claude");
+            crate::quota::write_test_executable(&p, &s);
+            p
+        }
+
+        async fn ask(p: &Path, d: &Path) -> Option<Value> {
+            ask_claude_program(
+                p,
+                ClaudeLogin::DefaultLogin,
+                Some(d),
+                Duration::from_secs(10),
+            )
+            .await
+        }
+
+        #[tokio::test]
+        async fn spawned_claude_sends_get_usage_and_respects_version_gate() {
+            let d = TestTempDir::new("claude", "ask");
+            let rep = ask(&fake_claude(&d, "2.1.331", &report()), &d)
+                .await
+                .unwrap();
+            assert!(claude_usage_report_from_value(&rep).is_some());
+            let raw = std::fs::read_to_string(d.join("stdin.log")).unwrap();
+            let lines: Vec<Value> = raw
+                .lines()
+                .map(|l| serde_json::from_str(l).unwrap())
+                .collect();
+            assert_eq!(lines.len(), 1);
+            assert_eq!(lines[0]["type"], "control_request");
+            assert_eq!(lines[0]["request"]["subtype"], "get_usage");
+            assert_eq!(lines[0]["request"]["skip_behaviors"], true);
+
+            let old = TestTempDir::new("claude", "old");
+            assert!(
+                ask(&fake_claude(&old, "2.1.260", &report()), &old)
+                    .await
+                    .is_none()
+            );
+            assert!(!old.join("stdin.log").exists());
+        }
+
+        #[test]
+        fn a_read_opens_no_claude_credential() {
+            let d = TestTempDir::new("claude", "fifo");
+            let p = fake_claude(&d, "2.1.331", &report());
+            let home = d.to_path_buf();
+            let fifos = [d.join(".claude/.credentials.json"), d.join(".claude.json")];
+            assert!(
+                crate::quota::read_beside_fifos(&fifos, async move { ask(&p, &home).await })
+                    .is_some()
+            );
+        }
+    }
+
     #[tokio::test]
     async fn live_e2e_claude_get_usage() {
         if std::env::var("XMATRIX_LIVE_QUOTA_E2E").ok().as_deref() != Some("1") {
-            eprintln!("skip live e2e (set XMATRIX_LIVE_QUOTA_E2E=1)");
             return;
         }
-        let usage = read_claude_usage_for_default_account(true)
-            .await
-            .expect("claude answered get_usage");
-        let windows = usage.quota_usages.clone().expect("account windows");
+        let u = read_claude_usage_for_default_account(true).await.unwrap();
         assert!(
-            windows
+            u.quota_usages
+                .unwrap()
                 .iter()
-                .any(|window| window.label.as_deref() == Some("1w"))
-        );
-        eprintln!(
-            "LIVE_E2E_OK claude windows={:?} scoped={:?}",
-            windows
-                .iter()
-                .map(|window| (window.label.clone(), window.percent))
-                .collect::<Vec<_>>(),
-            usage.scoped_quota_usages.as_ref().map(Vec::len)
+                .any(|w| w.label.as_deref() == Some("1w"))
         );
     }
 }

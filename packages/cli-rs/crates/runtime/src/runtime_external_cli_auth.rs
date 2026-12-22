@@ -4291,8 +4291,8 @@ mod daemon_auth_refresh_outcome_tests {
         }
     }
 
-    #[test]
-    fn run_gone_and_announced_authority_loss_keep_slow_cadence() {
+    #[tokio::test]
+    async fn run_gone_and_announced_authority_loss_keep_slow_cadence() {
         let relay = test_relay();
         let mut outcomes = DaemonAuthRefreshOutcomes::default();
 

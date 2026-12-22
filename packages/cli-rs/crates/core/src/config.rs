@@ -1058,31 +1058,9 @@ fn parse_session(raw: &str) -> serde_json::Result<CliSession> {
 
 #[cfg(test)]
 mod tests {
-    use super::{
-        CliConfig, DaemonTaskSet, SESSION_MAX_AGE_SECS, config_path, derive_machine_id,
-        forget_legacy_machine_ids, is_derived_machine_id, legacy_machine_ids, load_config,
-        load_session_for_hub, parse_config, parse_machine_guid, pending_legacy_machine_ids,
-        renewed_session_expires_at, replace_file_atomically, save_session, scope_daemon_tasks,
-        session_path_for_hub, spawn_daemon_task, stable_fingerprint_value, unique_temporary_path,
-        unix_now_secs, valid_machine_id, wsl_distro_from_unc,
-    };
+    use super::*;
     use crate::protocol::AuthUser;
     use xmatrix_test_support::{EnvGuard, TempDir};
-
-    #[tokio::test]
-    async fn nested_daemon_tasks_are_tracked_and_aborted() {
-        let tasks = DaemonTaskSet::new();
-        scope_daemon_tasks(tasks.clone(), async {
-            let _handle = spawn_daemon_task(async {
-                std::future::pending::<()>().await;
-            });
-            tokio::task::yield_now().await;
-            assert_eq!(tasks.live(), 1);
-        })
-        .await;
-        assert_eq!(tasks.abort_all().await, 1);
-        assert_eq!(tasks.live(), 0);
-    }
 
     fn temp_config_env(name: &str) -> (TempDir, EnvGuard) {
         let dir = TempDir::new(name);
@@ -1090,75 +1068,68 @@ mod tests {
         (dir, env)
     }
 
+    async fn save_test_session(hub_url: &str, token: &str, user_id: &str) {
+        let user = AuthUser {
+            id: user_id.into(),
+            email: format!("{user_id}@example.com"),
+            name: Some(user_id.into()),
+        };
+        save_session(
+            token.into(),
+            None,
+            user,
+            hub_url.into(),
+            "wss://xmatrix.test/ws".into(),
+            None,
+        )
+        .await
+        .unwrap();
+    }
+
     #[test]
-    fn parse_config_accepts_utf8_bom() {
-        let config = parse_config(
+    fn config_parsing_machine_ids_paths_and_preferences() {
+        let cfg = parse_config(
             "\u{feff}{\"machineId\":\"machine:test\",\"machineFingerprint\":{\"source\":\"test\",\"value\":\"test:1\"}}",
         )
         .unwrap();
-
-        assert_eq!(config.machine_id.as_deref(), Some("machine:test"));
+        assert_eq!(cfg.machine_id.as_deref(), Some("machine:test"));
         assert_eq!(
-            config
-                .machine_fingerprint
-                .as_ref()
-                .map(|value| value.source.as_str()),
+            cfg.machine_fingerprint.as_ref().map(|f| f.source.as_str()),
             Some("test")
         );
-    }
 
-    #[test]
-    fn valid_machine_id_requires_prefixed_non_empty_value() {
-        assert_eq!(valid_machine_id(Some(" machine:abc ")), Some("machine:abc"));
-        assert_eq!(valid_machine_id(Some("machine:")), None);
-        assert_eq!(valid_machine_id(Some("host:abc")), None);
-        assert_eq!(valid_machine_id(None), None);
-    }
+        for (raw, expected) in [
+            (Some(" machine:abc "), Some("machine:abc")),
+            (Some("machine:"), None),
+            (Some("host:abc"), None),
+            (None, None),
+        ] {
+            assert_eq!(valid_machine_id(raw), expected);
+        }
 
-    #[test]
-    fn renewed_session_expiry_is_seven_days_from_now() {
         let before = unix_now_secs().saturating_add(SESSION_MAX_AGE_SECS);
-        let expires_at = renewed_session_expires_at().parse::<u64>().unwrap();
-        let after = unix_now_secs().saturating_add(SESSION_MAX_AGE_SECS);
+        let expires = renewed_session_expires_at().parse::<u64>().unwrap();
+        assert!((before..=unix_now_secs().saturating_add(SESSION_MAX_AGE_SECS)).contains(&expires));
 
-        assert!(expires_at >= before);
-        assert!(expires_at <= after);
-    }
-
-    #[test]
-    fn atomic_file_replace_overwrites_an_existing_destination() {
         let dir = TempDir::new("atomic-replace");
-        let destination = dir.join("state.json");
-        let temporary = dir.join("state.json.tmp");
-        std::fs::write(&destination, "old").unwrap();
-        std::fs::write(&temporary, "new").unwrap();
+        let (dst, tmp) = (dir.join("state.json"), dir.join("state.json.tmp"));
+        std::fs::write(&dst, "old").unwrap();
+        std::fs::write(&tmp, "new").unwrap();
+        replace_file_atomically(&tmp, &dst).unwrap();
+        assert_eq!(std::fs::read_to_string(&dst).unwrap(), "new");
+        assert!(!tmp.exists());
 
-        replace_file_atomically(&temporary, &destination).unwrap();
-
-        assert_eq!(std::fs::read_to_string(&destination).unwrap(), "new");
-        assert!(!temporary.exists());
-    }
-
-    #[test]
-    fn unique_temporary_files_stay_beside_the_destination() {
-        let destination = std::path::PathBuf::from("root").join("state.json");
-        let first = unique_temporary_path(&destination);
-        let second = unique_temporary_path(&destination);
-
-        assert_eq!(first.parent(), destination.parent());
-        assert_eq!(second.parent(), destination.parent());
-        assert_ne!(first, second);
+        let (u1, u2) = (unique_temporary_path(&dst), unique_temporary_path(&dst));
+        assert_eq!((u1.parent(), u2.parent()), (dst.parent(), dst.parent()));
         assert!(
-            first
-                .file_name()
-                .unwrap()
-                .to_string_lossy()
-                .starts_with("state.json.tmp-")
+            u1 != u2
+                && u1
+                    .file_name()
+                    .unwrap()
+                    .to_string_lossy()
+                    .starts_with("state.json.tmp-")
         );
-    }
 
-    #[test]
-    fn machine_id_is_derived_from_owner_and_host_only() {
         let first = derive_machine_id("owner", "darwin-ioplatformuuid:abc");
         assert!(is_derived_machine_id(&first));
         assert_eq!(
@@ -1176,23 +1147,23 @@ mod tests {
         assert!(!is_derived_machine_id(
             "machine:11111111-1111-4111-8111-111111111111"
         ));
-    }
 
-    #[test]
-    fn machine_guid_is_read_from_its_value_line_not_the_key_path() {
-        let output = "\r\nHKEY_LOCAL_MACHINE\\SOFTWARE\\Microsoft\\Cryptography\r\n    MachineGuid    REG_SZ    8c4a2f1e-0000-4000-8000-000000000001\r\n\r\n";
+        let fp = stable_fingerprint_value("darwin-ioplatformuuid", "ABC-123");
+        assert!(fp.starts_with("darwin-ioplatformuuid:") && !fp.contains("ABC-123"));
         assert_eq!(
-            parse_machine_guid(output).as_deref(),
+            fp,
+            stable_fingerprint_value("darwin-ioplatformuuid", "ABC-123")
+        );
+
+        let reg_out = "\r\nHKEY_LOCAL_MACHINE\\SOFTWARE\\Microsoft\\Cryptography\r\n    MachineGuid    REG_SZ    8c4a2f1e-0000-4000-8000-000000000001\r\n";
+        assert_eq!(
+            parse_machine_guid(reg_out).as_deref(),
             Some("8c4a2f1e-0000-4000-8000-000000000001")
         );
         assert_eq!(
             parse_machine_guid("HKEY_LOCAL_MACHINE\\SOFTWARE\\Microsoft\\Cryptography\r\n"),
             None
         );
-    }
-
-    #[test]
-    fn wsl_distribution_name_comes_from_its_unc_root() {
         assert_eq!(
             wsl_distro_from_unc("\\\\wsl.localhost\\Ubuntu-22.04\\\n").as_deref(),
             Some("Ubuntu-22.04")
@@ -1202,149 +1173,89 @@ mod tests {
             Some("Debian")
         );
         assert_eq!(wsl_distro_from_unc("/"), None);
-    }
 
-    #[test]
-    fn legacy_ids_are_minted_ids_other_than_the_current_one() {
         let derived = derive_machine_id("owner", "test:1");
-        let config: CliConfig = parse_config(&format!(
-            r#"{{"machineId":"machine:old","previousMachineIds":[
-              {{"machineId":"machine:older","rotatedAt":"1","reason":"test"}},
-              {{"machineId":"machine:old","rotatedAt":"1","reason":"test"}},
-              {{"machineId":"{derived}","rotatedAt":"1","reason":"test"}}]}}"#
+        let cfg = parse_config(&format!(
+            r#"{{"machineId":"machine:old","previousMachineIds":[{{"machineId":"machine:older","rotatedAt":"1","reason":"t"}},{{"machineId":"machine:old","rotatedAt":"1","reason":"t"}},{{"machineId":"{derived}","rotatedAt":"1","reason":"t"}}]}}"#
         ))
         .unwrap();
         assert_eq!(
-            legacy_machine_ids(&config, &derived),
+            legacy_machine_ids(&cfg, &derived),
             vec!["machine:old", "machine:older"]
         );
+
+        let opt_out = CliConfig {
+            quota_probes: Some(false),
+            ..CliConfig::default()
+        };
+        let env_val =
+            |v: &'static str| move |k: &str| (k == QUOTA_PROBES_DISABLE_ENV).then(|| v.into());
+        assert!(!quota_probes_disabled_with(&CliConfig::default(), |_| None));
+        assert!(quota_probes_disabled_with(
+            &CliConfig::default(),
+            env_val("1")
+        ));
+        assert!(quota_probes_disabled_with(&opt_out, |_| None));
+        assert!(!quota_probes_disabled_with(&opt_out, env_val("0")));
     }
 
     #[tokio::test]
-    async fn adopted_legacy_ids_are_forgotten_and_others_kept() {
-        let (_dir, _env) = temp_config_env("forget-legacy");
-        tokio::fs::write(
-            config_path(),
-            r#"{"machineId":"machine:old","machineFingerprint":{"source":"test","value":"test:1"},
-              "previousMachineIds":[{"machineId":"machine:older","rotatedAt":"1","reason":"test"}]}"#,
-        )
-        .await
-        .unwrap();
-
-        forget_legacy_machine_ids(&["machine:old".to_string()])
-            .await
-            .unwrap();
-        let config = load_config().await;
-        assert_eq!(config.machine_id, None);
-        assert_eq!(config.machine_fingerprint, None);
-        assert_eq!(
-            pending_legacy_machine_ids("machine:x").await,
-            vec!["machine:older"]
-        );
-    }
-
-    #[test]
-    fn stable_fingerprint_value_hides_raw_platform_identifier() {
-        let value = stable_fingerprint_value("darwin-ioplatformuuid", "ABC-123");
-        assert!(value.starts_with("darwin-ioplatformuuid:"));
-        assert!(!value.contains("ABC-123"));
-        assert_eq!(
-            value,
-            stable_fingerprint_value("darwin-ioplatformuuid", "ABC-123")
-        );
+    async fn daemon_task_set_tracks_nested_tasks_and_allows_untracked() {
+        let tasks = DaemonTaskSet::new();
+        let (tx, rx) = tokio::sync::oneshot::channel();
+        scope_daemon_tasks(tasks.clone(), async move {
+            spawn_daemon_task(async move {
+                spawn_daemon_task(std::future::pending::<()>());
+                let _ = tx.send(());
+                std::future::pending::<()>().await;
+            });
+        })
+        .await;
+        rx.await.unwrap();
+        assert_eq!(tasks.live(), 2);
+        assert_eq!(tasks.abort_all().await, 2);
+        assert_eq!(tasks.live(), 0);
+        assert_eq!(spawn_daemon_task(async { 7 }).await.unwrap(), 7);
     }
 
     #[tokio::test]
-    async fn load_session_falls_back_to_legacy_config_session() {
-        let (_dir, _env) = temp_config_env("legacy-session");
-        tokio::fs::write(
-            config_path(),
-            r#"{
-              "machineId": "machine:test",
-              "machineFingerprint": { "source": "test", "value": "test:1" },
-              "session": {
-                "token": "legacy-access",
-                "refreshToken": "legacy-refresh",
-                "user": { "id": "user:test", "email": "test@example.com" },
-                "hubUrl": "https://xmatrix.test",
-                "relayUrl": "wss://xmatrix.test/ws",
-                "updatedAt": "1",
-                "expiresAt": "2"
-              }
-            }"#,
-        )
-        .await
-        .unwrap();
+    async fn sessions_legacy_migration_origin_selection_and_forgetting_legacy_ids() {
+        let (_dir, _env) = temp_config_env("sessions-and-legacy");
+        let legacy_json = r#"{"machineId":"machine:test","machineFingerprint":{"source":"test","value":"test:1"},"previousMachineIds":[{"machineId":"machine:old","rotatedAt":"1","reason":"test"}],"session":{"token":"legacy-access","refreshToken":"legacy-refresh","user":{"id":"user:test","email":"test@example.com"},"hubUrl":"https://xmatrix.test","relayUrl":"wss://xmatrix.test/ws","updatedAt":"1","expiresAt":"2"}}"#;
+        tokio::fs::write(config_path(), legacy_json).await.unwrap();
 
-        let session = load_session_for_hub("https://xmatrix.test").await.unwrap();
-
-        assert_eq!(session.token, "legacy-access");
-        assert_eq!(session.refresh_token.as_deref(), Some("legacy-refresh"));
-    }
-
-    #[tokio::test]
-    async fn save_session_writes_split_session_and_clears_legacy_config_session() {
-        let (_dir, _env) = temp_config_env("split-session");
-        tokio::fs::write(
-            config_path(),
-            r#"{
-              "machineId": "machine:test",
-              "machineFingerprint": { "source": "test", "value": "test:1" },
-              "previousMachineIds": [
-                {
-                  "machineId": "machine:old",
-                  "machineFingerprint": { "source": "test", "value": "test:0" },
-                  "rotatedAt": "1",
-                  "reason": "test"
-                }
-              ],
-              "session": {
-                "token": "legacy-access",
-                "user": { "id": "user:test", "email": "test@example.com" },
-                "hubUrl": "https://xmatrix.test",
-                "relayUrl": "wss://xmatrix.test/ws",
-                "updatedAt": "1",
-                "expiresAt": "2"
-              }
-            }"#,
-        )
-        .await
-        .unwrap();
+        let fallback = load_session_for_hub("https://xmatrix.test").await.unwrap();
+        assert_eq!(fallback.token, "legacy-access");
+        assert_eq!(fallback.refresh_token.as_deref(), Some("legacy-refresh"));
 
         let saved = save_session(
-            "split-access".to_string(),
-            Some("split-refresh".to_string()),
+            "split-access".into(),
+            Some("split-refresh".into()),
             AuthUser {
-                id: "user:test".to_string(),
-                email: "test@example.com".to_string(),
+                id: "user:test".into(),
+                email: "test@example.com".into(),
                 name: None,
             },
-            "https://xmatrix.test".to_string(),
-            "wss://xmatrix.test/ws".to_string(),
-            Some("3".to_string()),
+            "https://xmatrix.test".into(),
+            "wss://xmatrix.test/ws".into(),
+            Some("3".into()),
         )
         .await
         .unwrap();
-        let config = load_config().await;
-        let raw_config = tokio::fs::read_to_string(config_path()).await.unwrap();
-        let raw_session = tokio::fs::read_to_string(session_path_for_hub("https://xmatrix.test"))
+        let cfg = load_config().await;
+        let raw_cfg = tokio::fs::read_to_string(config_path()).await.unwrap();
+        let raw_sess = tokio::fs::read_to_string(session_path_for_hub("https://xmatrix.test"))
             .await
             .unwrap();
-
         assert_eq!(saved.token, "split-access");
-        assert_eq!(config.machine_id.as_deref(), Some("machine:test"));
-        assert_eq!(
-            config
-                .machine_fingerprint
-                .as_ref()
-                .map(|value| value.value.as_str()),
-            Some("test:1")
+        assert_eq!(cfg.machine_id.as_deref(), Some("machine:test"));
+        assert_eq!(cfg.previous_machine_ids.len(), 1);
+        assert!(
+            cfg.session.is_none()
+                && !raw_cfg.contains("split-access")
+                && !raw_cfg.contains("legacy-access")
         );
-        assert_eq!(config.previous_machine_ids.len(), 1);
-        assert!(config.session.is_none());
-        assert!(!raw_config.contains("split-access"));
-        assert!(!raw_config.contains("legacy-access"));
-        assert!(raw_session.contains("split-access"));
+        assert!(raw_sess.contains("split-access"));
         assert_eq!(
             load_session_for_hub("https://xmatrix.test")
                 .await
@@ -1352,171 +1263,56 @@ mod tests {
                 .token,
             "split-access"
         );
-    }
 
-    #[tokio::test]
-    async fn sessions_are_selected_only_by_exact_hub_origin() {
-        let (_dir, _env) = temp_config_env("origin-sessions");
-        let user = AuthUser {
-            id: "user:test".to_string(),
-            email: "test@example.com".to_string(),
-            name: None,
-        };
-        save_session(
-            "production-token".to_string(),
-            None,
-            user.clone(),
-            "https://xmatrix-hub.xmatrix.sh".to_string(),
-            "wss://xmatrix-hub.xmatrix.sh/ws".to_string(),
-            None,
-        )
-        .await
-        .unwrap();
-        save_session(
-            "custom-token".to_string(),
-            None,
-            user,
-            "https://hub.example".to_string(),
-            "wss://hub.example/ws".to_string(),
-            None,
-        )
-        .await
-        .unwrap();
-
+        forget_legacy_machine_ids(&["machine:test".into()])
+            .await
+            .unwrap();
+        let cfg = load_config().await;
+        assert!(cfg.machine_id.is_none() && cfg.machine_fingerprint.is_none());
         assert_eq!(
-            load_session_for_hub("https://xmatrix-hub.xmatrix.sh")
-                .await
-                .unwrap()
-                .token,
-            "production-token"
+            pending_legacy_machine_ids("machine:x").await,
+            vec!["machine:old"]
         );
-        assert_eq!(
-            load_session_for_hub("https://hub.example")
-                .await
-                .unwrap()
-                .token,
-            "custom-token"
-        );
-        assert_eq!(
-            load_session_for_hub("https://hub.example/api/ignored")
-                .await
-                .unwrap()
-                .token,
-            "custom-token"
-        );
-        assert!(
-            load_session_for_hub("https://hub.example:8443")
-                .await
-                .is_none()
-        );
-        assert!(
-            load_session_for_hub("https://other.example")
-                .await
-                .is_none()
-        );
+
+        save_test_session("https://xmatrix-hub.xmatrix.sh", "prod-token", "u1").await;
+        save_test_session("https://hub.example", "custom-token", "u1").await;
+        for (url, expected) in [
+            ("https://xmatrix-hub.xmatrix.sh", Some("prod-token")),
+            ("https://hub.example", Some("custom-token")),
+            ("https://hub.example/api/ignored", Some("custom-token")),
+            ("https://hub.example:8443", None),
+            ("https://other.example", None),
+        ] {
+            let tok = load_session_for_hub(url).await.map(|s| s.token);
+            assert_eq!(tok.as_deref(), expected, "{url}");
+        }
     }
 
     #[tokio::test]
-    async fn a_profile_actor_takes_its_spawned_tasks_down_with_it() {
-        let tasks = DaemonTaskSet::new();
-        let (started_tx, started_rx) = tokio::sync::oneshot::channel();
-        let scoped = tasks.clone();
-        scope_daemon_tasks(scoped, async move {
-            // A broker accept loop and the task it hands each connection to:
-            // the grandchild must be tracked through the inherited scope.
-            spawn_daemon_task(async move {
-                spawn_daemon_task(std::future::pending::<()>());
-                let _ = started_tx.send(());
-                std::future::pending::<()>().await;
-            });
-        })
-        .await;
-        started_rx.await.expect("the tracked task ran");
-        assert_eq!(tasks.live(), 2);
-
-        let cancelled = tasks.abort_all().await;
-
-        assert_eq!(cancelled, 2);
-        assert_eq!(tasks.live(), 0);
-    }
-
-    #[tokio::test]
-    async fn an_untracked_profile_task_still_spawns() {
-        let handle = spawn_daemon_task(async { 7 });
-        assert_eq!(handle.await.unwrap(), 7);
-    }
-
-    #[test]
-    fn quota_probe_preference_respects_env_and_saved_config() {
-        use super::{CliConfig, QUOTA_PROBES_DISABLE_ENV, quota_probes_disabled_with};
-        let default_cfg = CliConfig::default();
-        assert!(!quota_probes_disabled_with(&default_cfg, |_| None));
-        assert!(quota_probes_disabled_with(&default_cfg, |k| {
-            (k == QUOTA_PROBES_DISABLE_ENV).then(|| "1".to_string())
-        }));
-        let opt_out_cfg = CliConfig {
-            quota_probes: Some(false),
-            ..CliConfig::default()
-        };
-        assert!(quota_probes_disabled_with(&opt_out_cfg, |_| None));
-        // Explicit env re-enable overrides saved config.
-        assert!(!quota_probes_disabled_with(&opt_out_cfg, |k| {
-            (k == QUOTA_PROBES_DISABLE_ENV).then(|| "0".to_string())
-        }));
-    }
-
-    async fn save_test_session(hub_url: &str, user_id: &str) {
-        save_session(
-            format!("{user_id}-token"),
-            None,
-            AuthUser {
-                id: user_id.into(),
-                email: format!("{user_id}@example.com"),
-                name: Some(user_id.into()),
-            },
-            hub_url.into(),
-            "wss://xmatrix.test".into(),
-            None,
-        )
-        .await
-        .unwrap();
-    }
-
-    #[tokio::test]
-    async fn run_machine_identity_uses_run_owner_even_when_saved_session_differs() {
+    async fn run_machine_identity_uses_run_or_registration_owner_and_fails_closed() {
         let (_dir, env) = temp_config_env("run-owner-machine-id");
-        let hub_url = "https://xmatrix.test";
-        save_test_session(hub_url, "user-saved-on-disk").await;
+        let hub = "https://xmatrix.test";
+        save_test_session(hub, "saved-token", "user-saved-on-disk").await;
 
-        let expected_run_owner = super::machine_identity_for_owner("user-run-owner")
+        let run_owner = machine_identity_for_owner("user-run-owner")
             .await
             .unwrap()
             .machine_id;
-        let expected_saved_owner = super::machine_identity_for_owner("user-saved-on-disk")
+        let reg_owner = machine_identity_for_owner("user-reg-owner")
             .await
             .unwrap()
             .machine_id;
-        assert_ne!(expected_run_owner, expected_saved_owner);
+        let saved_owner = machine_identity_for_owner("user-saved-on-disk")
+            .await
+            .unwrap()
+            .machine_id;
+        assert_ne!(run_owner, saved_owner);
 
-        let _env = env
+        let env = env
             .set("XMATRIX_RUN_ID", "chan:1#1")
             .set("XMATRIX_OWNER_USER_ID", "user-run-owner");
-        assert_eq!(
-            super::get_or_create_machine_id(hub_url).await.unwrap(),
-            expected_run_owner
-        );
-    }
+        assert_eq!(get_or_create_machine_id(hub).await.unwrap(), run_owner);
 
-    #[tokio::test]
-    async fn run_machine_identity_falls_back_to_registration_owner_and_refuses_saved_session() {
-        let (_dir, env) = temp_config_env("run-owner-machine-id-fail-closed");
-        let hub_url = "https://xmatrix.test";
-        save_test_session(hub_url, "user-saved-on-disk").await;
-
-        let expected_registration_owner = super::machine_identity_for_owner("user-reg-owner")
-            .await
-            .unwrap()
-            .machine_id;
         let env = env
             .set("XMATRIX_RUN_ID", "chan:2#1")
             .remove("XMATRIX_OWNER_USER_ID")
@@ -1524,19 +1320,12 @@ mod tests {
                 "XMATRIX_AGENT_REGISTRATION",
                 r#"{"ownerUserId":"user-reg-owner","spaceId":"space-1"}"#,
             );
-        assert_eq!(
-            super::get_or_create_machine_id(hub_url).await.unwrap(),
-            expected_registration_owner
-        );
+        assert_eq!(get_or_create_machine_id(hub).await.unwrap(), reg_owner);
 
         let _env = env
             .set("XMATRIX_RUN_ID", "chan:3#1")
-            .remove("XMATRIX_OWNER_USER_ID")
             .remove("XMATRIX_AGENT_REGISTRATION");
-        let err = super::get_or_create_machine_id(hub_url).await.unwrap_err();
-        assert!(
-            err.to_string().contains("XMATRIX_OWNER_USER_ID"),
-            "unexpected error: {err}"
-        );
+        let err = get_or_create_machine_id(hub).await.unwrap_err();
+        assert!(err.to_string().contains("XMATRIX_OWNER_USER_ID"), "{err}");
     }
 }

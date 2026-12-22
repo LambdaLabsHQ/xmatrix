@@ -35,49 +35,45 @@ fn process_birth_within_parent_lifetime(
 
 #[cfg(test)]
 mod lineage_tests {
-    use super::process_birth_within_parent_lifetime as related;
+    use std::io::{Error, ErrorKind};
+
+    use super::{
+        collect_descendants, missing_fresh_child_exited as exited,
+        process_birth_within_parent_lifetime as related,
+    };
 
     #[test]
-    fn recycled_parent_pid_does_not_adopt_older_system_processes() {
-        assert!(!related(900, None, 100));
-        assert!(related(900, None, 901));
-        assert!(!related(0, None, 100));
-    }
+    fn lineage_birth_descendants_and_exit_classification() {
+        for (start, end, child_birth, ok) in [
+            (900, None, 100, false),
+            (900, None, 901, true),
+            (0, None, 100, false),
+            (100, Some(200), 150, true),
+            (100, Some(200), 201, false),
+            (100, Some(50), 125, false),
+        ] {
+            assert_eq!(related(start, end, child_birth), ok);
+        }
 
-    #[test]
-    fn exited_parent_only_authorizes_children_born_during_its_lifetime() {
-        assert!(related(100, Some(200), 150));
-        assert!(!related(100, Some(200), 201));
-        assert!(!related(100, Some(50), 125));
-    }
-
-    #[test]
-    fn collect_descendants_walks_nested_children_and_ignores_cycles() {
-        let mut children = std::collections::HashMap::new();
-        children.insert(10, vec![20, 30]);
-        children.insert(20, vec![40]);
-        children.insert(40, vec![10, 50]);
-        children.insert(99, vec![100]);
-        let descendants = super::collect_descendants(10, &children);
-        assert_eq!(descendants, std::collections::HashSet::from([20, 30, 40, 50]));
-    }
-
-    #[test]
-    fn missing_fresh_child_exited_skips_dead_child_and_rejects_live_drift() {
-        assert!(super::missing_fresh_child_exited(Ok(())).unwrap());
-        assert!(
-            !super::missing_fresh_child_exited(Err(std::io::Error::new(
-                std::io::ErrorKind::TimedOut,
-                "still alive",
-            )))
-            .unwrap()
+        let children = std::collections::HashMap::from([
+            (10, vec![20, 30]),
+            (20, vec![40]),
+            (40, vec![10, 50]),
+            (99, vec![100]),
+        ]);
+        assert_eq!(
+            collect_descendants(10, &children),
+            std::collections::HashSet::from([20, 30, 40, 50])
         );
-        let err = super::missing_fresh_child_exited(Err(std::io::Error::new(
-            std::io::ErrorKind::PermissionDenied,
-            "wait failed",
-        )))
-        .unwrap_err();
-        assert_eq!(err.kind(), std::io::ErrorKind::PermissionDenied);
+
+        assert!(exited(Ok(())).unwrap());
+        assert!(!exited(Err(Error::new(ErrorKind::TimedOut, "alive"))).unwrap());
+        assert_eq!(
+            exited(Err(Error::new(ErrorKind::PermissionDenied, "denied")))
+                .unwrap_err()
+                .kind(),
+            ErrorKind::PermissionDenied
+        );
     }
 }
 
@@ -570,7 +566,6 @@ mod platform {
         use std::process::{Child, Command, Stdio};
 
         struct Fixture(Child);
-
         impl Fixture {
             fn spawn() -> Self {
                 Self(
@@ -583,154 +578,122 @@ mod platform {
                 )
             }
         }
-
         impl Drop for Fixture {
             fn drop(&mut self) {
-                // Cleanup uses the actual Child handle, never a system snapshot.
                 let _ = self.0.kill();
                 let _ = self.0.wait();
             }
         }
 
-        #[test]
-        fn recycled_parent_edge_preserves_an_unrelated_owned_fixture() {
-            let mut unrelated = Fixture::spawn();
-            std::thread::sleep(Duration::from_millis(25));
-            let mut root = Fixture::spawn();
-            let parents = HashMap::from([(root.0.id(), vec![unrelated.0.id()])]);
-            let handles =
-                owned_tree_handles_with_snapshot(stop_handle(root.0.id()).unwrap(), || {
-                    Ok(parents.clone())
-                })
-                .unwrap();
-            assert_eq!(
-                handles.len(),
-                1,
-                "an older process must not enter the termination set"
-            );
-            terminate_one(&handles[0]).unwrap();
-            wait_for_process_exit(&handles[0], 3_000).unwrap();
-            assert!(root.0.try_wait().unwrap().is_some());
-            assert!(
-                unrelated.0.try_wait().unwrap().is_none(),
-                "unrelated fixture was terminated"
-            );
-        }
-
-        fn older_protected_pid() -> u32 {
-            let raw = unsafe { CreateToolhelp32Snapshot(TH32CS_SNAPPROCESS, 0) };
-            assert_ne!(raw, INVALID_HANDLE_VALUE);
-            let snapshot = unsafe { OwnedHandle::from_raw_handle(raw as RawHandle) };
-            let mut entry: PROCESSENTRY32W = unsafe { std::mem::zeroed() };
-            entry.dwSize = size_of::<PROCESSENTRY32W>() as u32;
-            let mut more =
-                unsafe { Process32FirstW(snapshot.as_raw_handle() as HANDLE, &mut entry) } != 0;
-            while more {
-                let len = entry.szExeFile.iter().position(|&c| c == 0).unwrap_or(0);
-                let name = String::from_utf16_lossy(&entry.szExeFile[..len]);
-                if name.eq_ignore_ascii_case("csrss.exe") {
-                    return entry.th32ProcessID;
-                }
-                more =
-                    unsafe { Process32NextW(snapshot.as_raw_handle() as HANDLE, &mut entry) } != 0;
-            }
-            panic!("csrss.exe is always running on Windows");
-        }
-
-        #[test]
-        fn recycled_parent_edge_to_an_unterminable_older_process_is_skipped() {
-            let protected = older_protected_pid();
-            let root = Fixture::spawn();
-            let parents = HashMap::from([(root.0.id(), vec![protected])]);
-            let handles =
-                owned_tree_handles_with_snapshot(stop_handle(root.0.id()).unwrap(), || {
-                    Ok(parents.clone())
-                })
-                .expect("an older process we may not open cannot block cleanup");
-            assert_eq!(handles.len(), 1);
-        }
-
-        #[test]
-        fn changed_parent_after_opening_a_pid_aborts_without_termination() {
-            let mut root = Fixture::spawn();
-            std::thread::sleep(Duration::from_millis(25));
-            let mut unrelated = Fixture::spawn();
-            let mut reads = 0;
-            let result =
-                owned_tree_handles_with_snapshot(stop_handle(root.0.id()).unwrap(), || {
-                    reads += 1;
-                    Ok(if reads == 1 {
-                        HashMap::from([(root.0.id(), vec![unrelated.0.id()])])
-                    } else {
-                        HashMap::new()
-                    })
-                });
-            assert!(
-                result.is_err(),
-                "a stale parent snapshot cannot authorize a stop"
-            );
-            assert!(root.0.try_wait().unwrap().is_none());
-            assert!(unrelated.0.try_wait().unwrap().is_none());
-        }
-
-        #[test]
-        fn exited_child_missing_from_fresh_snapshot_is_skipped() {
-            let root = Fixture::spawn();
-            std::thread::sleep(Duration::from_millis(25));
-            let mut short_lived = Fixture::spawn();
-            let short_pid = short_lived.0.id();
-            let mut reads = 0;
-            let handles =
-                owned_tree_handles_with_snapshot(stop_handle(root.0.id()).unwrap(), || {
-                    reads += 1;
-                    if reads == 1 {
-                        Ok(HashMap::from([(root.0.id(), vec![short_pid])]))
-                    } else {
-                        let _ = short_lived.0.kill();
-                        let _ = short_lived.0.wait();
-                        Ok(HashMap::new())
-                    }
-                })
-                .expect("a short-lived child that exited before re-verification must not abort stop");
-            assert_eq!(handles.len(), 1);
-        }
-
-        #[test]
-        fn exited_process_with_still_active_exit_code_is_not_alive() {
+        fn run_cmd_exit(code: i32) -> u32 {
             let mut child = Command::new("cmd.exe")
-                .args(["/C", "exit 259"])
-                .stdout(Stdio::null())
-                .stderr(Stdio::null())
-                .spawn()
-                .unwrap();
-            assert_eq!(child.wait().unwrap().code(), Some(259));
-            assert!(!process_alive(child.id()));
-        }
-
-        #[test]
-        fn dead_wrapper_pid_is_an_empty_tree() {
-            let mut child = Command::new("cmd.exe")
-                .args(["/C", "exit 0"])
+                .args(["/C", &format!("exit {code}")])
                 .stdout(Stdio::null())
                 .stderr(Stdio::null())
                 .spawn()
                 .unwrap();
             let pid = child.id();
-            assert_eq!(child.wait().unwrap().code(), Some(0));
-            terminate_process_tree(pid).expect("gone wrapper cannot authorize another tree");
+            assert_eq!(child.wait().unwrap().code(), Some(code));
+            pid
+        }
+
+        fn older_protected_pid() -> u32 {
+            let mut found = None;
+            visit_process_entries(|entry| {
+                if found.is_none() {
+                    let len = entry.szExeFile.iter().position(|&c| c == 0).unwrap_or(0);
+                    if String::from_utf16_lossy(&entry.szExeFile[..len])
+                        .eq_ignore_ascii_case("csrss.exe")
+                    {
+                        found = Some(entry.th32ProcessID);
+                    }
+                }
+            })
+            .unwrap();
+            found.expect("csrss.exe is always running on Windows")
+        }
+
+        fn snapshot_handles(
+            root: &Fixture,
+            snap: impl FnMut() -> io::Result<HashMap<u32, Vec<u32>>>,
+        ) -> io::Result<Vec<OwnedHandle>> {
+            owned_tree_handles_with_snapshot(stop_handle(root.0.id()).unwrap(), snap)
         }
 
         #[test]
-        fn invalid_parameter_means_the_termination_target_is_gone() {
-            let err = io::Error::from_raw_os_error(ERROR_INVALID_PARAMETER as i32);
-            assert!(termination_target_is_gone(&err));
+        fn snapshot_ownership_guards_against_recycled_changed_and_protected_edges() {
+            let tick = || std::thread::sleep(Duration::from_millis(25));
+            let pair = |p: u32, c: u32| HashMap::from([(p, vec![c])]);
+
+            // Recycled parent edge to an older owned process is skipped.
+            let mut unrelated = Fixture::spawn();
+            tick();
+            let mut root = Fixture::spawn();
+            let parents = pair(root.0.id(), unrelated.0.id());
+            let handles = snapshot_handles(&root, || Ok(parents.clone())).unwrap();
+            assert_eq!(handles.len(), 1);
+            terminate_one(&handles[0]).unwrap();
+            wait_for_process_exit(&handles[0], 3_000).unwrap();
+            assert!(root.0.try_wait().unwrap().is_some() && unrelated.0.try_wait().unwrap().is_none());
+
+            // Unopenable protected older process cannot block cleanup.
+            let root = Fixture::spawn();
+            let parents = pair(root.0.id(), older_protected_pid());
+            assert_eq!(
+                snapshot_handles(&root, || Ok(parents.clone()))
+                    .unwrap()
+                    .len(),
+                1
+            );
+
+            // Changed parent between snapshots aborts without terminating either process.
+            let mut root = Fixture::spawn();
+            tick();
+            let mut other = Fixture::spawn();
+            let mut reads = 0;
+            let res = snapshot_handles(&root, || {
+                reads += 1;
+                Ok(if reads == 1 {
+                    pair(root.0.id(), other.0.id())
+                } else {
+                    HashMap::new()
+                })
+            });
+            assert!(res.is_err());
+            assert!(root.0.try_wait().unwrap().is_none() && other.0.try_wait().unwrap().is_none());
+
+            // Exited child missing from re-verification snapshot is skipped cleanly.
+            let root = Fixture::spawn();
+            tick();
+            let mut short_lived = Fixture::spawn();
+            let short_pid = short_lived.0.id();
+            let mut reads = 0;
+            let handles = snapshot_handles(&root, || {
+                reads += 1;
+                if reads == 1 {
+                    Ok(pair(root.0.id(), short_pid))
+                } else {
+                    let _ = short_lived.0.kill();
+                    let _ = short_lived.0.wait();
+                    Ok(HashMap::new())
+                }
+            })
+            .unwrap();
+            assert_eq!(handles.len(), 1);
+        }
+
+        #[test]
+        fn exit_status_wait_and_termination_error_classification() {
+            assert!(!process_alive(run_cmd_exit(259)));
+            terminate_process_tree(run_cmd_exit(0)).expect("gone wrapper is an empty tree");
+
+            assert!(termination_target_is_gone(&io::Error::from_raw_os_error(
+                ERROR_INVALID_PARAMETER as i32
+            )));
             assert!(!termination_target_is_gone(&io::Error::from(
                 io::ErrorKind::PermissionDenied
             )));
-        }
 
-        #[test]
-        fn critical_or_unreadable_classification_never_reaches_termination() {
             for kind in [io::ErrorKind::PermissionDenied, io::ErrorKind::Other] {
                 let mut child = Fixture::spawn();
                 let handle = stop_handle(child.0.id()).unwrap();
@@ -738,6 +701,16 @@ mod platform {
                 assert_eq!(outcome.unwrap_err().kind(), kind);
                 assert!(child.0.try_wait().unwrap().is_none());
             }
+
+            let mut child = Fixture::spawn();
+            let handle = process_handle(child.0.id(), PROCESS_SYNCHRONIZE).unwrap();
+            assert_eq!(
+                wait_for_process_exit(&handle, 0).unwrap_err().kind(),
+                io::ErrorKind::TimedOut
+            );
+            let _ = child.0.kill();
+            let _ = child.0.wait();
+            wait_for_process_exit(&handle, 0).expect("reaped process handle is signaled");
         }
     }
 
@@ -751,22 +724,6 @@ mod platform {
             WAIT_FAILED => Err(io::Error::last_os_error()),
             _ => Err(io::Error::other("unexpected process wait result")),
         }
-    }
-
-    #[test]
-    fn process_exit_wait_distinguishes_live_and_signaled_owned_handles() {
-        let mut child = std::process::Command::new("ping.exe")
-            .args(["-n", "60", "127.0.0.1"])
-            .stdout(std::process::Stdio::null())
-            .stderr(std::process::Stdio::null())
-            .spawn()
-            .expect("spawn owned wait fixture");
-        let handle = process_handle(child.id(), PROCESS_SYNCHRONIZE).unwrap();
-        let pending = wait_for_process_exit(&handle, 0);
-        let _ = child.kill();
-        let _ = child.wait();
-        assert_eq!(pending.unwrap_err().kind(), io::ErrorKind::TimedOut);
-        wait_for_process_exit(&handle, 0).expect("reaped process handle is signaled");
     }
 
     fn terminate_one(handle: &OwnedHandle) -> io::Result<()> {
@@ -1432,27 +1389,36 @@ pub fn guard_portable_pty_child(
 #[cfg(test)]
 mod test_support {
     use std::path::{Path, PathBuf};
+    use std::process::{Child, Command, Stdio};
     use std::time::{Duration, Instant, SystemTime, UNIX_EPOCH};
 
-    use super::process_alive;
+    use super::{guard_std_child, process_alive, terminate_process_tree, track_detached_std_child};
 
-    pub(super) fn temp_pid_file(label: &str) -> PathBuf {
-        let nonce = SystemTime::now()
-            .duration_since(UNIX_EPOCH)
-            .expect("system time")
-            .as_nanos();
-        std::env::temp_dir().join(format!(
-            "xmatrix-process-tree-{label}-{}-{nonce}.pid",
-            std::process::id()
-        ))
+    pub(super) struct PidFile(PathBuf);
+    impl PidFile {
+        pub(super) fn new(label: &str) -> Self {
+            let nonce = SystemTime::now()
+                .duration_since(UNIX_EPOCH)
+                .unwrap()
+                .as_nanos();
+            Self(std::env::temp_dir().join(format!(
+                "xmatrix-process-tree-{label}-{}-{nonce}.pid",
+                std::process::id()
+            )))
+        }
+        pub(super) fn path(&self) -> &Path {
+            &self.0
+        }
+    }
+    impl Drop for PidFile {
+        fn drop(&mut self) {
+            let _ = std::fs::remove_file(&self.0);
+        }
     }
 
     pub(super) fn read_descendant_pid(pid_file: &Path) -> u32 {
-        // A cold PowerShell startup on a shared Windows runner can exceed
-        // five seconds. Give fixture readiness its own bounded budget;
-        // assert_process_exits still checks termination within five seconds.
-        let startup_wait = Duration::from_secs(if cfg!(windows) { 30 } else { 5 });
-        let deadline = Instant::now() + startup_wait;
+        let wait = Duration::from_secs(if cfg!(windows) { 30 } else { 5 });
+        let deadline = Instant::now() + wait;
         loop {
             if let Ok(text) = std::fs::read_to_string(pid_file)
                 && let Ok(pid) = text.trim().parse::<u32>()
@@ -1461,45 +1427,73 @@ mod test_support {
             }
             assert!(
                 Instant::now() < deadline,
-                "descendant pid file {} was not written within {startup_wait:?}",
+                "pid file {} timed out",
                 pid_file.display()
             );
             std::thread::sleep(Duration::from_millis(20));
         }
     }
 
-    pub(super) fn configure_fixture_command(command: &mut std::process::Command, pid_file: &Path) {
+    pub(super) fn configure_fixture_command(command: &mut Command, pid_file: &Path) {
         command
             .env("XMATRIX_TEST_CHILD_PID_FILE", pid_file)
-            .stdin(std::process::Stdio::null())
-            .stdout(std::process::Stdio::null())
-            .stderr(std::process::Stdio::null());
+            .stdin(Stdio::null())
+            .stdout(Stdio::null())
+            .stderr(Stdio::null());
     }
 
-    pub(super) fn reap_descendant(
-        parent: &mut std::process::Child,
-        descendant: u32,
-        pid_file: &Path,
-    ) {
+    pub(super) fn reap_descendant(parent: &mut Child, descendant: u32) {
         let _ = parent.wait();
         assert_process_exits(descendant);
-        let _ = std::fs::remove_file(pid_file);
     }
 
-    pub(super) fn detached_tracker_preserves_tree(
+    pub(super) fn guard_terminates_descendants(
         slug: &str,
-        spawn: impl FnOnce(&Path) -> std::process::Child,
+        explicit: bool,
+        spawn: impl FnOnce(&Path) -> Child,
     ) {
-        let pid_file = temp_pid_file(slug);
-        let mut parent = spawn(&pid_file);
-        let parent_pid = parent.id();
-        let descendant = read_descendant_pid(&pid_file);
-        let guard = super::track_detached_std_child(&parent);
-        drop(guard);
-        assert!(super::process_alive(parent_pid));
-        assert!(super::process_alive(descendant));
-        super::terminate_process_tree(parent_pid).expect("clean up detached process tree");
-        reap_descendant(&mut parent, descendant, &pid_file);
+        let pf = PidFile::new(slug);
+        let mut parent = spawn(pf.path());
+        let mut guard = guard_std_child(&mut parent).expect("bind parent guard");
+        let desc = read_descendant_pid(pf.path());
+        assert!(process_alive(desc));
+        if explicit {
+            guard.terminate().expect("terminate guarded tree");
+        } else {
+            drop(guard);
+        }
+        reap_descendant(&mut parent, desc);
+    }
+
+    pub(super) fn detached_tracker_preserves_and_stops_tree(
+        slug: &str,
+        spawn: impl FnOnce(&Path) -> Child,
+    ) {
+        let pf = PidFile::new(slug);
+        let mut parent = spawn(pf.path());
+        let (ppid, desc) = (parent.id(), read_descendant_pid(pf.path()));
+        drop(track_detached_std_child(&parent));
+        assert!(process_alive(ppid) && process_alive(desc));
+        track_detached_std_child(&parent)
+            .terminate()
+            .expect("stop detached tree");
+        reap_descendant(&mut parent, desc);
+    }
+
+    pub(super) fn exited_root_terminates_descendants(
+        slug: &str,
+        spawn: impl FnOnce(&Path) -> Child,
+        kill_root: impl FnOnce(&mut Child),
+    ) {
+        let pf = PidFile::new(slug);
+        let mut parent = spawn(pf.path());
+        let (ppid, desc) = (parent.id(), read_descendant_pid(pf.path()));
+        assert!(process_alive(desc));
+        kill_root(&mut parent);
+        let _ = parent.wait();
+        assert!(process_alive(desc));
+        terminate_process_tree(ppid).expect("terminate descendants of exited root");
+        assert_process_exits(desc);
     }
 
     pub(super) fn assert_process_exits(pid: u32) {
@@ -1517,12 +1511,13 @@ mod tests {
     use std::process::{Child, Command, Stdio};
 
     use super::test_support::{
-        assert_process_exits, configure_fixture_command, detached_tracker_preserves_tree,
-        read_descendant_pid, reap_descendant, temp_pid_file,
+        PidFile, configure_fixture_command, detached_tracker_preserves_and_stops_tree,
+        exited_root_terminates_descendants, guard_terminates_descendants, read_descendant_pid,
+        reap_descendant,
     };
     use super::{
-        bind_current_process_lifetime, current_process_in_run_job, guard_std_child, process_alive,
-        terminate_process_tree, track_detached_std_child,
+        bind_current_process_lifetime, current_process_in_run_job, process_alive,
+        terminate_process_tree,
     };
 
     fn spawn_parent_with_descendant(pid_file: &Path) -> Child {
@@ -1541,107 +1536,39 @@ mod tests {
     }
 
     #[test]
-    fn a_bound_wrapper_proves_membership_of_its_own_run_job_by_pid() {
-        // Parallel tests bind this same process more than once; whichever call
-        // took the pid name, this process is in that Job.
+    fn windows_job_guard_detached_tracker_and_hard_stop_contracts() {
         bind_current_process_lifetime().expect("bind wrapper lifetime job");
         assert!(current_process_in_run_job(std::process::id()));
-        // No Job is named after a pid that never bound one.
         assert!(!current_process_in_run_job(u32::MAX - 7));
-    }
 
-    #[test]
-    fn job_guard_terminates_descendants() {
-        bind_current_process_lifetime().expect("bind wrapper lifetime job");
-        let pid_file = temp_pid_file("job");
-        let mut parent = spawn_parent_with_descendant(&pid_file);
-        let mut guard = guard_std_child(&mut parent).expect("bind parent to job");
-        let descendant = read_descendant_pid(&pid_file);
-        assert!(process_alive(descendant));
+        guard_terminates_descendants("job", true, spawn_parent_with_descendant);
+        guard_terminates_descendants("job-drop", false, spawn_parent_with_descendant);
+        detached_tracker_preserves_and_stops_tree("detached", spawn_parent_with_descendant);
 
-        guard.terminate().expect("terminate job");
-        reap_descendant(&mut parent, descendant, &pid_file);
-    }
-
-    #[test]
-    fn dropping_job_guard_terminates_descendants() {
-        bind_current_process_lifetime().expect("bind wrapper lifetime job");
-        let pid_file = temp_pid_file("job-drop");
-        let mut parent = spawn_parent_with_descendant(&pid_file);
-        let guard = guard_std_child(&mut parent).expect("bind parent to job");
-        let descendant = read_descendant_pid(&pid_file);
-        assert!(process_alive(descendant));
-
-        drop(guard);
-        reap_descendant(&mut parent, descendant, &pid_file);
-    }
-
-    #[test]
-    fn hard_stop_waits_for_the_owned_process_handle_before_returning() {
         for _ in 0..16 {
             let mut child = Command::new("ping.exe")
                 .args(["-n", "60", "127.0.0.1"])
                 .stdout(Stdio::null())
                 .stderr(Stdio::null())
                 .spawn()
-                .expect("spawn owned stop fixture");
+                .unwrap();
             let outcome = terminate_process_tree(child.id());
-            let exited = child
-                .try_wait()
-                .expect("observe owned process handle")
-                .is_some();
+            let exited = child.try_wait().unwrap().is_some();
             let _ = child.kill();
             let _ = child.wait();
-            assert!(outcome.is_ok(), "stop failed: {outcome:?}");
-            assert!(exited, "stop returned before the process handle signaled");
+            assert!(outcome.is_ok() && exited);
         }
-    }
 
-    #[test]
-    fn hard_stop_terminates_unmanaged_descendants() {
-        let pid_file = temp_pid_file("hard-stop");
-        let mut parent = spawn_parent_with_descendant(&pid_file);
-        let descendant = read_descendant_pid(&pid_file);
-        assert!(process_alive(descendant));
+        let pf = PidFile::new("hard-stop");
+        let mut parent = spawn_parent_with_descendant(pf.path());
+        let desc = read_descendant_pid(pf.path());
+        assert!(process_alive(desc));
+        terminate_process_tree(parent.id()).expect("terminate unmanaged tree");
+        reap_descendant(&mut parent, desc);
 
-        terminate_process_tree(parent.id()).expect("terminate unmanaged process tree");
-        reap_descendant(&mut parent, descendant, &pid_file);
-    }
-
-    #[test]
-    fn dropping_detached_tracker_preserves_process_tree() {
-        detached_tracker_preserves_tree("detached-drop", spawn_parent_with_descendant);
-    }
-
-    #[test]
-    fn detached_tracker_explicitly_terminates_process_tree() {
-        let pid_file = temp_pid_file("detached-stop");
-        let mut parent = spawn_parent_with_descendant(&pid_file);
-        let descendant = read_descendant_pid(&pid_file);
-        assert!(process_alive(descendant));
-        let mut guard = track_detached_std_child(&parent);
-
-        guard.terminate().expect("terminate detached process tree");
-        assert_process_exits(descendant);
-        let _ = parent.wait();
-        let _ = std::fs::remove_file(pid_file);
-    }
-
-    #[test]
-    fn exited_root_still_identifies_and_terminates_descendants() {
-        let pid_file = temp_pid_file("exited-root");
-        let mut parent = spawn_parent_with_descendant(&pid_file);
-        let parent_pid = parent.id();
-        let descendant = read_descendant_pid(&pid_file);
-        assert!(process_alive(descendant));
-
-        parent.kill().expect("kill process-tree root only");
-        let _ = parent.wait();
-        assert!(process_alive(descendant));
-
-        terminate_process_tree(parent_pid).expect("terminate descendants of exited root");
-        assert_process_exits(descendant);
-        let _ = std::fs::remove_file(pid_file);
+        exited_root_terminates_descendants("exited-root", spawn_parent_with_descendant, |p| {
+            p.kill().expect("kill root only");
+        });
     }
 }
 
@@ -1652,22 +1579,14 @@ mod unix_tests {
     use std::process::{Child, Command, Stdio};
 
     use super::test_support::{
-        assert_process_exits, configure_fixture_command, detached_tracker_preserves_tree,
-        read_descendant_pid, reap_descendant, temp_pid_file,
+        PidFile, assert_process_exits, configure_fixture_command,
+        detached_tracker_preserves_and_stops_tree, exited_root_terminates_descendants,
+        guard_terminates_descendants, read_descendant_pid, reap_descendant,
     };
-    use super::{guard_std_child, process_alive, terminate_process_tree, track_detached_std_child};
+    use super::{guard_std_child, process_alive, terminate_process_tree};
 
-    fn descendant_script() -> &'static str {
-        "sleep 30 </dev/null >/dev/null 2>&1 & echo $! > \"$XMATRIX_TEST_CHILD_PID_FILE\"; wait"
-    }
-
-    fn spawn_group_with_descendant(pid_file: &Path) -> Child {
-        let mut command = Command::new("sh");
-        command.args(["-c", descendant_script()]);
-        configure_fixture_command(&mut command, pid_file);
-        super::configure_std_process_tree(&mut command);
-        command.spawn().expect("spawn process-group test parent")
-    }
+    const DESCENDANT_SCRIPT: &str =
+        "sleep 30 </dev/null >/dev/null 2>&1 & echo $! > \"$XMATRIX_TEST_CHILD_PID_FILE\"; wait";
 
     fn configure_fixture_session(command: &mut Command) {
         unsafe {
@@ -1681,287 +1600,129 @@ mod unix_tests {
         }
     }
 
-    fn spawn_session_with_descendant(pid_file: &Path) -> Child {
-        let mut command = Command::new("sh");
-        command.args(["-c", descendant_script()]);
-        configure_fixture_command(&mut command, pid_file);
-        configure_fixture_session(&mut command);
-        command.spawn().expect("spawn process-session test parent")
+    fn configure_mode(command: &mut Command, new_session: bool) {
+        if new_session {
+            configure_fixture_session(command);
+        } else {
+            super::configure_std_process_tree(command);
+        }
     }
 
-    fn spawn_session_with_separate_group_descendant(pid_file: &Path) -> Child {
-        let mut command = Command::new(std::env::current_exe().expect("resolve test executable"));
-        command
-            .args([
-                "--exact",
-                "unix_tests::separate_group_wrapper_helper",
-                "--ignored",
-            ])
-            .env("XMATRIX_TEST_SEPARATE_GROUP_HELPER", "1");
+    fn spawn_sh(pid_file: &Path, new_session: bool) -> Child {
+        let mut command = Command::new("sh");
+        command.args(["-c", DESCENDANT_SCRIPT]);
         configure_fixture_command(&mut command, pid_file);
-        configure_fixture_session(&mut command);
-        command
-            .spawn()
-            .expect("spawn separate-process-group session parent")
+        configure_mode(&mut command, new_session);
+        command.spawn().expect("spawn test parent")
+    }
+
+    fn spawn_helper(slug: &str, new_session: bool) -> (PidFile, Child, u32) {
+        let pf = PidFile::new(slug);
+        let mut cmd = Command::new(std::env::current_exe().unwrap());
+        cmd.args(["--exact", "unix_tests::sleep_child_helper", "--ignored"])
+            .env(
+                "XMATRIX_TEST_SLEEP_HELPER",
+                if new_session { "session" } else { "group" },
+            );
+        configure_fixture_command(&mut cmd, pf.path());
+        configure_fixture_session(&mut cmd);
+        let parent = cmd.spawn().unwrap();
+        let desc = read_descendant_pid(pf.path());
+        (pf, parent, desc)
     }
 
     #[test]
-    #[ignore = "subprocess helper for the separate process-group regression"]
-    fn separate_group_wrapper_helper() {
-        if std::env::var("XMATRIX_TEST_SEPARATE_GROUP_HELPER").as_deref() != Ok("1") {
+    #[ignore = "subprocess helper for separate-group and detached-session regressions"]
+    fn sleep_child_helper() {
+        let Ok(mode) = std::env::var("XMATRIX_TEST_SLEEP_HELPER") else {
             return;
-        }
-        let pid_file = std::env::var_os("XMATRIX_TEST_CHILD_PID_FILE")
-            .expect("separate-group helper pid-file path");
-        let mut command = Command::new("sleep");
-        command
-            .arg("30")
+        };
+        let pf = std::env::var_os("XMATRIX_TEST_CHILD_PID_FILE").unwrap();
+        let mut cmd = Command::new("sleep");
+        cmd.arg("30")
             .stdin(Stdio::null())
             .stdout(Stdio::null())
             .stderr(Stdio::null());
-        super::configure_std_process_tree(&mut command);
-        let mut child = command.spawn().expect("spawn separate process-group child");
-        std::fs::write(pid_file, child.id().to_string()).expect("write separate-group child pid");
+        configure_mode(&mut cmd, mode == "session");
+        let mut child = cmd.spawn().unwrap();
+        std::fs::write(pf, child.id().to_string()).unwrap();
         let _ = child.wait();
     }
 
     #[test]
-    fn dropping_group_guard_terminates_descendants() {
-        let pid_file = temp_pid_file("unix-drop");
-        let mut parent = spawn_group_with_descendant(&pid_file);
-        let guard = guard_std_child(&mut parent).expect("bind parent process group");
-        let descendant = read_descendant_pid(&pid_file);
-        assert!(process_alive(descendant));
+    fn unix_group_session_detached_and_record_boundary_contracts() {
+        guard_terminates_descendants("unix-drop", false, |p| spawn_sh(p, false));
+        detached_tracker_preserves_and_stops_tree("unix-detached", |p| spawn_sh(p, true));
+        exited_root_terminates_descendants(
+            "unix-exited-session",
+            |p| spawn_sh(p, true),
+            |p| {
+                assert_eq!(
+                    unsafe { libc::kill(p.id() as libc::pid_t, libc::SIGKILL) },
+                    0
+                );
+            },
+        );
 
-        drop(guard);
-        reap_descendant(&mut parent, descendant, &pid_file);
-    }
+        // Separate descendant process group inside the same session is terminated.
+        let (_pf1, mut parent, desc) = spawn_helper("unix-session-separate-group", false);
+        let mut guard = guard_std_child(&mut parent).unwrap();
+        assert!(process_alive(desc));
+        let pg = |p: u32| unsafe { libc::getpgid(p as libc::pid_t) };
+        assert!(pg(parent.id()) > 0 && pg(desc) > 0 && pg(parent.id()) != pg(desc));
+        guard.terminate().unwrap();
+        reap_descendant(&mut parent, desc);
 
-    #[test]
-    fn dropping_detached_tracker_preserves_process_tree() {
-        detached_tracker_preserves_tree("unix-detached-drop", spawn_session_with_descendant);
-    }
+        // Detached setsid() child session is observed by live_descendant_pids and survives cleanup.
+        let (_pf2, mut leader, detached) = spawn_helper("unix-detached-session-isolation", true);
+        let mut guard = guard_std_child(&mut leader).unwrap();
+        assert!(process_alive(detached));
+        assert!(super::live_descendant_pids(leader.id()).contains(&detached));
+        let sid = |p: u32| unsafe { libc::getsid(p as libc::pid_t) };
+        assert!(sid(leader.id()) > 0 && sid(detached) > 0 && sid(leader.id()) != sid(detached));
+        guard.terminate().unwrap();
+        let _ = leader.wait();
+        assert!(process_alive(detached), "detached session must survive");
+        let _ = terminate_process_tree(detached);
+        assert_process_exits(detached);
+        assert!(!super::live_descendant_pids(leader.id()).contains(&detached));
 
-    #[test]
-    fn detached_tracker_explicitly_terminates_process_tree() {
-        let pid_file = temp_pid_file("unix-detached-stop");
-        let mut parent = spawn_session_with_descendant(&pid_file);
-        let descendant = read_descendant_pid(&pid_file);
-        let mut guard = track_detached_std_child(&parent);
-
-        guard.terminate().expect("terminate detached process tree");
-        reap_descendant(&mut parent, descendant, &pid_file);
-    }
-
-    #[test]
-    fn exited_session_leader_still_identifies_and_terminates_descendants() {
-        let pid_file = temp_pid_file("unix-exited-session");
-        let mut parent = spawn_session_with_descendant(&pid_file);
-        let parent_pid = parent.id();
-        let descendant = read_descendant_pid(&pid_file);
-        assert!(process_alive(descendant));
-
-        let result = unsafe { libc::kill(parent_pid as libc::pid_t, libc::SIGKILL) };
-        assert_eq!(result, 0, "kill process-session leader only");
-        let _ = parent.wait();
-        assert!(process_alive(descendant));
-
-        terminate_process_tree(parent_pid).expect("terminate exited wrapper session");
-        assert_process_exits(descendant);
-        let _ = std::fs::remove_file(pid_file);
-    }
-
-    #[test]
-    fn session_guard_terminates_separate_descendant_process_groups() {
-        let pid_file = temp_pid_file("unix-session-separate-group");
-        let mut parent = spawn_session_with_separate_group_descendant(&pid_file);
-        let mut guard = guard_std_child(&mut parent).expect("bind wrapper session leader");
-        let descendant = read_descendant_pid(&pid_file);
-        assert!(process_alive(descendant));
-        let parent_group = unsafe { libc::getpgid(parent.id() as libc::pid_t) };
-        let descendant_group = unsafe { libc::getpgid(descendant as libc::pid_t) };
-        assert!(parent_group > 0 && descendant_group > 0);
-        assert_ne!(parent_group, descendant_group);
-
-        guard
-            .terminate()
-            .expect("terminate complete wrapper session tree");
-        reap_descendant(&mut parent, descendant, &pid_file);
-    }
-
-    #[test]
-    fn process_tree_records_stops_at_setsid_session_boundary_and_excluded_root() {
+        // Pure record tree stops at setsid() session boundaries and explicit exclusions.
         use super::platform::{ProcessRecord, process_tree_records};
-
-        // Mirrors a live-update handoff where `old_wrapper` (100) spawned
-        // `update-self` (200) inside its session, and `update-self` spawned
-        // `new_wrapper` (300) via `setsid()` while `update-self` is still
-        // polling for readiness.
-        let records = vec![
-            ProcessRecord {
-                pid: 100,
-                parent_pid: 1,
-                process_group: 100,
-                session: 100,
-            },
-            ProcessRecord {
-                pid: 101,
-                parent_pid: 100,
-                process_group: 101,
-                session: 100,
-            },
-            ProcessRecord {
-                pid: 200,
-                parent_pid: 100,
-                process_group: 200,
-                session: 100,
-            },
-            ProcessRecord {
-                pid: 300,
-                parent_pid: 200,
-                process_group: 300,
-                session: 300,
-            },
-            ProcessRecord {
-                pid: 301,
-                parent_pid: 300,
-                process_group: 301,
-                session: 300,
-            },
-        ];
-
-        let mut pids: Vec<u32> = process_tree_records(100, &records, None)
-            .into_iter()
-            .map(|r| r.pid)
-            .collect();
-        pids.sort_unstable();
-        assert_eq!(pids, vec![100, 101, 200]);
-
-        // Even if a replacement had not yet completed setsid(), explicit
-        // exclusion keeps it and its subtree out of the blast radius.
-        let same_session_records = vec![
-            ProcessRecord {
-                pid: 100,
-                parent_pid: 1,
-                process_group: 100,
-                session: 100,
-            },
-            ProcessRecord {
-                pid: 200,
-                parent_pid: 100,
-                process_group: 200,
-                session: 100,
-            },
-            ProcessRecord {
-                pid: 300,
-                parent_pid: 200,
-                process_group: 300,
-                session: 100,
-            },
-            ProcessRecord {
-                pid: 301,
-                parent_pid: 300,
-                process_group: 300,
-                session: 100,
-            },
-        ];
-        let mut excluded_pids: Vec<u32> =
-            process_tree_records(100, &same_session_records, Some(300))
+        let r = |pid, parent_pid, process_group, session| ProcessRecord {
+            pid,
+            parent_pid,
+            process_group,
+            session,
+        };
+        let check = |recs: &[ProcessRecord], exclude, expected: &[u32]| {
+            let mut pids: Vec<u32> = process_tree_records(100, recs, exclude)
                 .into_iter()
-                .map(|r| r.pid)
+                .map(|p| p.pid)
                 .collect();
-        excluded_pids.sort_unstable();
-        assert_eq!(excluded_pids, vec![100, 200]);
-    }
-
-    #[test]
-    #[ignore = "subprocess helper for detached-session handoff isolation"]
-    fn detached_session_bridge_helper() {
-        if std::env::var("XMATRIX_TEST_DETACHED_SESSION_HELPER").as_deref() != Ok("1") {
-            return;
-        }
-        let pid_file = std::env::var_os("XMATRIX_TEST_CHILD_PID_FILE")
-            .expect("detached-session helper pid-file path");
-        // Spawn a detached child via setsid() while staying alive as its
-        // parent inside the outer session, matching `old_wrapper -> update-self
-        // -> new_wrapper` during the 0-250ms readiness poll window.
-        let mut command = Command::new("sleep");
-        command
-            .arg("30")
-            .stdin(Stdio::null())
-            .stdout(Stdio::null())
-            .stderr(Stdio::null());
-        configure_fixture_session(&mut command);
-        let mut detached = command.spawn().expect("spawn detached session child");
-        std::fs::write(pid_file, detached.id().to_string()).expect("write detached child pid");
-        let _ = detached.wait();
-    }
-
-    fn spawn_detached_session_bridge_helper(
-        prefix: &str,
-    ) -> (std::path::PathBuf, std::process::Child, u32) {
-        let pid_file = temp_pid_file(prefix);
-        let mut command = Command::new(std::env::current_exe().expect("resolve test executable"));
-        command
-            .args([
-                "--exact",
-                "unix_tests::detached_session_bridge_helper",
-                "--ignored",
-            ])
-            .env("XMATRIX_TEST_DETACHED_SESSION_HELPER", "1");
-        configure_fixture_command(&mut command, &pid_file);
-        configure_fixture_session(&mut command);
-        let parent = command.spawn().expect("spawn detached-session helper");
-        let detached_pid = read_descendant_pid(&pid_file);
-        (pid_file, parent, detached_pid)
-    }
-
-    #[test]
-    fn session_guard_preserves_detached_child_session() {
-        let (pid_file, mut old_leader, detached_pid) =
-            spawn_detached_session_bridge_helper("unix-detached-session-isolation");
-        let mut guard = guard_std_child(&mut old_leader).expect("bind old session leader");
-        assert!(process_alive(detached_pid));
-
-        let old_session = unsafe { libc::getsid(old_leader.id() as libc::pid_t) };
-        let detached_session = unsafe { libc::getsid(detached_pid as libc::pid_t) };
-        assert!(old_session > 0 && detached_session > 0);
-        assert_ne!(old_session, detached_session);
-
-        guard
-            .terminate()
-            .expect("terminate old session without killing detached replacement");
-        let _ = old_leader.wait();
-        assert!(
-            process_alive(detached_pid),
-            "detached replacement session must survive retiring wrapper tree cleanup"
+            pids.sort_unstable();
+            assert_eq!(pids, expected);
+        };
+        check(
+            &[
+                r(100, 1, 100, 100),
+                r(101, 100, 101, 100),
+                r(200, 100, 200, 100),
+                r(300, 200, 300, 300),
+                r(301, 300, 301, 300),
+            ],
+            None,
+            &[100, 101, 200],
         );
-
-        let _ = terminate_process_tree(detached_pid);
-        assert_process_exits(detached_pid);
-        let _ = std::fs::remove_file(pid_file);
-    }
-
-    #[test]
-    fn live_descendant_pids_observes_detached_session_child_until_exit() {
-        let (pid_file, mut parent, detached_pid) =
-            spawn_detached_session_bridge_helper("unix-live-descendant-pids");
-
-        let descendants = super::live_descendant_pids(parent.id());
-        assert!(
-            descendants.contains(&detached_pid),
-            "expected setsid() child {detached_pid} under parent {}, saw {descendants:?}",
-            parent.id()
+        check(
+            &[
+                r(100, 1, 100, 100),
+                r(200, 100, 200, 100),
+                r(300, 200, 300, 100),
+                r(301, 300, 300, 100),
+            ],
+            Some(300),
+            &[100, 200],
         );
-
-        let _ = terminate_process_tree(detached_pid);
-        assert_process_exits(detached_pid);
-        let _ = parent.wait();
-        let after = super::live_descendant_pids(parent.id());
-        assert!(
-            !after.contains(&detached_pid),
-            "exited child {detached_pid} must disappear from live_descendant_pids"
-        );
-        let _ = std::fs::remove_file(pid_file);
     }
 }

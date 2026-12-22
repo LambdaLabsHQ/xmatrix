@@ -624,206 +624,113 @@ impl GoalInboxWatcher {
 #[cfg(test)]
 mod tests {
     use super::*;
-
-    fn temp_dir(label: &str) -> PathBuf {
-        let dir =
-            std::env::temp_dir().join(format!("xmatrix-goal-inbox-{label}-{}", std::process::id()));
-        let _ = std::fs::remove_dir_all(&dir);
-        std::fs::create_dir_all(&dir).expect("temp dir");
-        dir
-    }
+    use xmatrix_test_support::TempDir;
 
     #[test]
-    fn watcher_returns_queued_commands_in_order() {
-        let dir = temp_dir("order");
-        let path = goal_inbox_path(&dir, "instance:summon:abc");
-        let mut watcher = GoalInboxWatcher::new(Some(path.clone()));
-        assert!(watcher.poll().is_empty());
+    fn goal_inbox_watcher_ordering_preexisting_partial_lines_and_state_roundtrip() {
+        let dir = TempDir::new("goal-inbox");
 
-        append_goal_command(&path, &GoalInboxRecord::set("tests pass", 1)).expect("append set");
-        append_goal_command(&path, &GoalInboxRecord::clear(2)).expect("append clear");
-
-        let drained = watcher.poll();
+        // 1. Queued commands drain once in order.
+        let order_path = goal_inbox_path(&dir, "instance:summon:abc");
+        let mut w = GoalInboxWatcher::new(Some(order_path.clone()));
+        assert!(w.poll().is_empty());
+        append_goal_command(&order_path, &GoalInboxRecord::set("tests pass", 1)).unwrap();
+        append_goal_command(&order_path, &GoalInboxRecord::clear(2)).unwrap();
+        let drained = w.poll();
         assert_eq!(drained.len(), 2);
         assert_eq!(drained[0].condition_for_set(), Some("tests pass"));
-        assert!(drained[1].is_clear());
-        // Draining is not repeatable: the wrapper must not re-apply a goal.
-        assert!(watcher.poll().is_empty());
-    }
+        assert!(drained[1].is_clear() && w.poll().is_empty());
 
-    #[test]
-    fn watcher_starts_at_the_end_of_a_preexisting_inbox() {
-        let dir = temp_dir("reborn");
-        let path = goal_inbox_path(&dir, "instance:summon:def");
-        append_goal_command(&path, &GoalInboxRecord::set("stale goal", 1)).expect("append");
-
-        let mut watcher = GoalInboxWatcher::new(Some(path.clone()));
-        assert!(watcher.poll().is_empty());
-
-        append_goal_command(&path, &GoalInboxRecord::set("fresh goal", 2)).expect("append");
-        let drained = watcher.poll();
+        // 2. New watcher skips preexisting commands.
+        let reborn = goal_inbox_path(&dir, "instance:summon:def");
+        append_goal_command(&reborn, &GoalInboxRecord::set("stale goal", 1)).unwrap();
+        let mut w = GoalInboxWatcher::new(Some(reborn.clone()));
+        assert!(w.poll().is_empty());
+        append_goal_command(&reborn, &GoalInboxRecord::set("fresh goal", 2)).unwrap();
+        let drained = w.poll();
         assert_eq!(drained.len(), 1);
         assert_eq!(drained[0].condition_for_set(), Some("fresh goal"));
-    }
 
-    #[test]
-    fn partially_written_lines_are_re_read_whole() {
-        let dir = temp_dir("partial");
-        let path = goal_inbox_path(&dir, "instance:summon:ghi");
-        let mut watcher = GoalInboxWatcher::new(Some(path.clone()));
+        // 3. Partial lines are held until newline.
+        let partial = goal_inbox_path(&dir, "instance:summon:ghi");
+        let mut w = GoalInboxWatcher::new(Some(partial.clone()));
+        let mut f = private_append_file(&partial).unwrap();
+        f.write_all(br#"{"action":"set","condition":"half"#).unwrap();
+        f.flush().unwrap();
+        assert!(w.poll().is_empty());
+        f.write_all(b"\",\"issued_at_millis\":1}\n").unwrap();
+        f.flush().unwrap();
+        assert_eq!(w.poll()[0].condition_for_set(), Some("half"));
 
-        let mut file = private_append_file(&path).expect("open");
-        file.write_all(br#"{"action":"set","condition":"half"#)
-            .expect("partial write");
-        file.flush().expect("flush");
-        assert!(watcher.poll().is_empty());
-
-        file.write_all(b"\",\"issued_at_millis\":1}\n")
-            .expect("finish write");
-        file.flush().expect("flush");
-        let drained = watcher.poll();
-        assert_eq!(drained.len(), 1);
-        assert_eq!(drained[0].condition_for_set(), Some("half"));
-    }
-
-    #[test]
-    fn a_set_without_a_condition_is_not_a_clear() {
-        let record = GoalInboxRecord {
-            action: GOAL_ACTION_SET.to_string(),
-            condition: Some("   ".to_string()),
+        // 4. Blank set is not clear; state round-trips through sibling file.
+        let blank = GoalInboxRecord {
+            action: GOAL_ACTION_SET.into(),
+            condition: Some("   ".into()),
             issued_at_millis: 1,
         };
-        assert_eq!(record.condition_for_set(), None);
-        assert!(!record.is_clear());
-    }
+        assert!(blank.condition_for_set().is_none() && !blank.is_clear());
 
-    #[test]
-    fn state_round_trips_through_the_sibling_file() {
-        let dir = temp_dir("state");
-        let inbox = goal_inbox_path(&dir, "instance:summon:jkl");
-        let state_path = goal_state_path(&inbox);
+        let state_path = goal_state_path(&goal_inbox_path(&dir, "instance:summon:jkl"));
         assert!(read_goal_state(&state_path).is_none());
-
         let state = GoalInboxState {
-            condition: Some("tests pass".to_string()),
-            status: Some("active".to_string()),
-            last_reason: Some("two suites still failing".to_string()),
+            condition: Some("tests pass".into()),
+            status: Some("active".into()),
+            last_reason: Some("two suites still failing".into()),
             updated_at_millis: 7,
         };
-        write_goal_state(&state_path, &state).expect("write state");
+        write_goal_state(&state_path, &state).unwrap();
         assert_eq!(read_goal_state(&state_path), Some(state));
     }
 
     #[tokio::test]
     async fn poller_forwards_a_command_queued_after_it_started() {
-        let dir = std::env::temp_dir().join(format!("xmatrix-goal-poller-{}", std::process::id()));
-        let _ = std::fs::remove_dir_all(&dir);
-        std::fs::create_dir_all(&dir).expect("temp dir");
+        let dir = TempDir::new("goal-poller");
         let path = goal_inbox_path(&dir, "instance:poller:1");
         let (tx, mut rx) = mpsc::unbounded_channel();
         let handle = spawn_goal_inbox_poller(path.clone(), tx);
-        append_goal_command(&path, &GoalInboxRecord::set("tests pass", 1)).expect("append");
-        let event = tokio::time::timeout(Duration::from_secs(5), rx.recv())
+        append_goal_command(&path, &GoalInboxRecord::set("tests pass", 1)).unwrap();
+        let ev = tokio::time::timeout(Duration::from_secs(5), rx.recv())
             .await
-            .expect("poller forwards within five seconds")
-            .expect("sender alive");
-        let AgentInstanceConnectionEvent::LocalCommand { body } = event else {
-            panic!("expected a local command");
-        };
-        assert_eq!(body, "/goal tests pass");
+            .unwrap()
+            .unwrap();
+        assert!(matches!(ev, AgentInstanceConnectionEvent::LocalCommand { body } if body == "/goal tests pass"));
         handle.abort();
     }
 
-    fn goal_status(
-        active: Option<bool>,
-        objective: Option<&str>,
-        status: Option<&str>,
-    ) -> protocol::AgentGoalStatus {
-        protocol::AgentGoalStatus {
-            active,
+    #[test]
+    fn decide_local_goal_command_contract_matrix() {
+        let st = |active: bool, objective: Option<&str>, status: &str| protocol::AgentGoalStatus {
+            active: Some(active),
             objective: objective.map(str::to_string),
-            status: status.map(str::to_string),
+            status: Some(status.into()),
             ..Default::default()
+        };
+        let cleared = st(false, None, "cleared");
+        let complete = st(false, Some("ship PR #513"), "complete");
+        let failed = st(false, Some("ship PR #513"), "failed");
+        let active_pr = st(true, Some("ship PR #513"), "active");
+        let paused_pr = st(false, Some("ship PR #513"), "paused");
+        let active_ci = st(true, Some("keep CI green"), "active");
+        let paused_ci = st(false, Some("keep CI green"), "paused");
+        let same_set = GoalCommand::Set { objective: "  keep CI green  ".into() };
+        let diff_set = GoalCommand::Set { objective: "verify beta deploy".into() };
+
+        use LocalGoalDispatchDecision::{Dispatch, SkipAlreadySatisfied, SkipSelfEcho};
+        for (cmd, cur, echo, expected) in [
+            (&GoalCommand::Clear, None, None, SkipAlreadySatisfied),
+            (&GoalCommand::Clear, Some(&cleared), None, SkipAlreadySatisfied),
+            (&GoalCommand::Clear, Some(&complete), None, SkipAlreadySatisfied),
+            (&GoalCommand::Clear, Some(&failed), None, SkipAlreadySatisfied),
+            (&GoalCommand::Clear, Some(&active_pr), None, Dispatch),
+            (&GoalCommand::Clear, Some(&paused_pr), None, Dispatch),
+            (&GoalCommand::Clear, Some(&active_pr), Some(&GoalCommand::Clear), SkipSelfEcho),
+            (&same_set, None, None, Dispatch),
+            (&same_set, Some(&paused_ci), None, Dispatch),
+            (&same_set, Some(&active_ci), None, SkipAlreadySatisfied),
+            (&same_set, None, Some(&same_set), SkipSelfEcho),
+            (&diff_set, Some(&active_ci), Some(&same_set), Dispatch),
+        ] {
+            assert_eq!(decide_local_goal_command(cmd, cur, echo), expected);
         }
-    }
-
-    #[test]
-    fn decide_local_goal_command_blocks_clear_when_absent_or_terminal() {
-        assert_eq!(
-            decide_local_goal_command(&GoalCommand::Clear, None, None),
-            LocalGoalDispatchDecision::SkipAlreadySatisfied
-        );
-        let cleared = goal_status(Some(false), None, Some("cleared"));
-        assert_eq!(
-            decide_local_goal_command(&GoalCommand::Clear, Some(&cleared), None),
-            LocalGoalDispatchDecision::SkipAlreadySatisfied
-        );
-        let completed = goal_status(Some(false), Some("ship PR #513"), Some("complete"));
-        assert_eq!(
-            decide_local_goal_command(&GoalCommand::Clear, Some(&completed), None),
-            LocalGoalDispatchDecision::SkipAlreadySatisfied
-        );
-        let failed = goal_status(Some(false), Some("ship PR #513"), Some("failed"));
-        assert_eq!(
-            decide_local_goal_command(&GoalCommand::Clear, Some(&failed), None),
-            LocalGoalDispatchDecision::SkipAlreadySatisfied
-        );
-    }
-
-    #[test]
-    fn decide_local_goal_command_allows_clear_when_active_or_paused_and_blocks_self_echo() {
-        let active = goal_status(Some(true), Some("ship PR #513"), Some("active"));
-        assert_eq!(
-            decide_local_goal_command(&GoalCommand::Clear, Some(&active), None),
-            LocalGoalDispatchDecision::Dispatch
-        );
-        let paused = goal_status(Some(false), Some("ship PR #513"), Some("paused"));
-        assert_eq!(
-            decide_local_goal_command(&GoalCommand::Clear, Some(&paused), None),
-            LocalGoalDispatchDecision::Dispatch
-        );
-        // Self-echo during or right after a `/goal clear` turn is suppressed even if
-        // `current_goal` has not settled yet.
-        assert_eq!(
-            decide_local_goal_command(
-                &GoalCommand::Clear,
-                Some(&active),
-                Some(&GoalCommand::Clear)
-            ),
-            LocalGoalDispatchDecision::SkipSelfEcho
-        );
-    }
-
-    #[test]
-    fn decide_local_goal_command_deduplicates_set_and_allows_real_changes() {
-        let active = goal_status(Some(true), Some("keep CI green"), Some("active"));
-        let paused = goal_status(Some(false), Some("keep CI green"), Some("paused"));
-        let same_set = GoalCommand::Set {
-            objective: "  keep CI green  ".to_string(),
-        };
-        let different_set = GoalCommand::Set {
-            objective: "verify beta deploy".to_string(),
-        };
-
-        assert_eq!(
-            decide_local_goal_command(&same_set, None, None),
-            LocalGoalDispatchDecision::Dispatch
-        );
-        assert_eq!(
-            decide_local_goal_command(&same_set, Some(&paused), None),
-            LocalGoalDispatchDecision::Dispatch
-        );
-        assert_eq!(
-            decide_local_goal_command(&same_set, Some(&active), None),
-            LocalGoalDispatchDecision::SkipAlreadySatisfied
-        );
-        assert_eq!(
-            decide_local_goal_command(&same_set, None, Some(&same_set)),
-            LocalGoalDispatchDecision::SkipSelfEcho
-        );
-        assert_eq!(
-            decide_local_goal_command(&different_set, Some(&active), Some(&same_set)),
-            LocalGoalDispatchDecision::Dispatch
-        );
     }
 }
