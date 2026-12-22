@@ -227,7 +227,31 @@ function daemonLockSql(lean: boolean): string {
   SELECT fence.account_deleted, locked.* FROM fence LEFT JOIN locked ON true`;
 }
 
-function daemon(row: QueryResultRow): Record<string, unknown> {
+type ProjectedDaemonRow = {
+  id: string;
+  userId: string;
+  email: string;
+  name: string;
+  status: string;
+  machineId: string;
+  hostId: string;
+  hostName?: string;
+  hostname?: string;
+  machineName?: string;
+  parentMachineId?: string;
+  autoAssign?: false;
+  activeRuns?: number;
+  unansweredSince?: string;
+  codexVoiceFailedAt?: string;
+  capabilities: unknown[];
+  metadata: Record<string, unknown>;
+  version: number;
+  connectedAt: string;
+  firstSeenAt: string;
+  lastSeenAt: string;
+};
+
+function daemon(row: QueryResultRow): ProjectedDaemonRow {
   const normalized = {
     daemon_id: String(row.daemon_id), owner_user_id: String(row.owner_user_id), owner_email: String(row.owner_email),
     hostname: row.hostname ?? null, display_name: row.display_name ?? null, status: String(row.status),
@@ -241,7 +265,7 @@ function daemon(row: QueryResultRow): Record<string, unknown> {
   return JSON.parse(projectDaemonRowJson(
     JSON.stringify(normalized), storedIso(row.created_at), storedIso(row.updated_at),
     optIso(row.unanswered_since), optIso(row.codex_voice_failed_at),
-  )) as Record<string, unknown>;
+  )) as ProjectedDaemonRow;
 }
 
 async function replay(tx: DatabaseTransaction, ownerUserId: string, commandId: string,
