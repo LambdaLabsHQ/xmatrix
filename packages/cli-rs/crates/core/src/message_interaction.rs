@@ -258,6 +258,13 @@ fn close_boundary_ok(tail: &str) -> bool {
     GRAMMAR.close_char.is_match(next.encode_utf8(&mut buf))
 }
 
+/// Checks whether a candidate `@mention` token bounded by `prefix` (text before
+/// `@`) and `tail` (text immediately after the mention handle) satisfies the
+/// shared `message-interaction-grammar.json` open/close boundary rules.
+pub fn mention_boundaries_ok(prefix: &str, tail: &str) -> bool {
+    open_boundary_ok(prefix) && close_boundary_ok(tail)
+}
+
 fn build_match(
     body: &str,
     compiled: &CompiledRule,

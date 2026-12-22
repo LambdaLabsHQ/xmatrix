@@ -29,6 +29,7 @@ impl HubRoutes {
     pub const MACHINE_DAEMON_AGENT_RUN_TOKEN: &str = "/api/machine-daemon/agent-runs/token";
     pub const MACHINE_DAEMON_GITHUB_REPOSITORY_TOKEN: &str =
         "/api/machine-daemon/github/repository-token";
+    pub const MACHINE_DAEMON_RUN_CHECKOUT: &str = "/api/machine-daemon/runs/checkout";
     pub const MACHINE_DAEMON_HANDOFF_RELAY: &str = "/api/machine-daemon/handoff-relay";
     pub const MACHINE_DAEMON_HANDOFF_PIPE: &str = "/ws/handoff-pipe";
     pub const SECRETS: &str = "/api/secrets";
@@ -1978,6 +1979,8 @@ pub enum AgentInstanceClientMessage {
         initial_text: Option<String>,
         #[serde(skip_serializing_if = "Option::is_none", default)]
         base_body: Option<String>,
+        #[serde(skip_serializing_if = "Option::is_none", default)]
+        expected_entity_version: Option<u64>,
     },
     BlockStreamDelta {
         channel_id: String,
@@ -3310,6 +3313,7 @@ mod tests {
             }),
             initial_text: Some("Hello".into()),
             base_body: None,
+            expected_entity_version: None,
         })
         .unwrap();
         assert_eq!(open["type"], "block_stream_open");

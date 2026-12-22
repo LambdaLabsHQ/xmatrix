@@ -9,6 +9,7 @@ pub use invocation_diagnostics::{cmd_decision_evidence, cmd_diagnose};
 mod marked_control;
 pub use marked_control::{
     MarkedControl, MarkedControlOutcome, MoveTarget, RequestOutcome, execute_marked_control,
+    execute_marked_control_with_version,
 };
 mod marked_question;
 pub use marked_question::{
@@ -16,8 +17,9 @@ pub use marked_question::{
 };
 mod marked_reply;
 pub use marked_reply::{
-    EditMessageOptions, EditMessageOutcome, MarkedReply, MarkedReplyReceipt, ReplyAuthor,
-    edit_marked_reply_with_options, fetch_document_section, send_marked_reply,
+    DocumentSectionSnapshot, EditMessageOptions, EditMessageOutcome, MarkedReply,
+    MarkedReplyReceipt, ReplyAuthor, edit_marked_reply_with_options, fetch_document_section,
+    fetch_document_section_snapshot, send_marked_reply,
 };
 mod message_receipt;
 pub use message_receipt::cmd_message_receipt;

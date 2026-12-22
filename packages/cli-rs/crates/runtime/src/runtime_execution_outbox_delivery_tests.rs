@@ -236,3 +236,40 @@ fn an_outbox_filled_by_leftover_locks_admits_again() {
     assert!(outbox.path(&pending.execution_id).unwrap().exists());
     assert!(outbox.record_lock(&pending.execution_id).unwrap().exists());
 }
+
+#[tokio::test]
+async fn terminal_http_rejection_drops_poison_pill_without_blocking_siblings() {
+    let fixture = Fixture::new();
+    let outbox = fixture.outbox();
+    let poison = report();
+    let healthy = report();
+    outbox.save(&poison).unwrap();
+    outbox.save(&healthy).unwrap();
+    let poison_id = poison.execution_id.clone();
+    let position = cursor();
+    let backoff: RecordBackoffMap = Arc::new(Mutex::new(std::collections::HashMap::new()));
+    let delivered = drain_with_policy(
+        outbox.root.clone(),
+        outbox.scope.hub_origin.clone(),
+        position,
+        Some(backoff),
+        move |body| {
+            let poison_id = poison_id.clone();
+            async move {
+                if body["report"]["executionId"].as_str() == Some(poison_id.as_str()) {
+                    Err(DrainSendError::Terminal {
+                        status: 404,
+                        message: "not found".into(),
+                    })
+                } else {
+                    Ok(receipt(&body))
+                }
+            }
+        },
+    )
+    .await
+    .unwrap();
+    assert_eq!(delivered, 1);
+    assert!(!outbox.path(&poison.execution_id).unwrap().exists());
+    assert!(!outbox.path(&healthy.execution_id).unwrap().exists());
+}

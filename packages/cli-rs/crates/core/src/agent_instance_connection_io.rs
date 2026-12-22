@@ -780,6 +780,32 @@ fn spawn_reader(mut read: WsRead, ctx: ReaderContext) -> tokio::task::JoinHandle
                 continue;
             }
 
+            if let AgentInstanceServerMessage::BlockStreamResult {
+                ref channel_id,
+                ref block_id,
+                ref action,
+                ok: false,
+                ref code,
+                ref error,
+                ..
+            } = server_msg
+                && action == "open"
+            {
+                let reason = error
+                    .clone()
+                    .or_else(|| code.clone())
+                    .unwrap_or_else(|| "block_stream_open_rejected".to_string());
+                note_block_stream_open_rejected(
+                    &ctx.live_output,
+                    ctx.generation_id,
+                    channel_id.clone(),
+                    block_id.clone(),
+                    reason,
+                );
+                ctx.live_output_notify.notify_one();
+                continue;
+            }
+
             let _ = ctx
                 .event_tx
                 .send(AgentInstanceConnectionEvent::Server(server_msg));

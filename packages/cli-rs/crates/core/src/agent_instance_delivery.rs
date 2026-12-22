@@ -241,12 +241,78 @@ pub(crate) fn delivery_is_acknowledged_and_dropped(
 /// idle through more than this reads the channel itself; the newest is what
 /// tells it how things stand.
 const CONTEXT_FOR_NEXT_TURN_MAX: usize = 20;
+const CONTEXT_HIGH_WATER_MAX_PER_CHANNEL: usize = 512;
+
+#[derive(Default)]
+struct ContextHighWater {
+    /// Per `message_id`: `(highest_observed_entity_version, tombstoned)`.
+    entries: HashMap<String, (Option<u64>, bool)>,
+    order: VecDeque<String>,
+}
+
+impl ContextHighWater {
+    fn accepts_and_record(&mut self, message_id: &str, version: Option<u64>, tombstoned: bool) -> bool {
+        if let Some((old_ver, old_tomb)) = self.entries.get_mut(message_id) {
+            if *old_tomb && !tombstoned {
+                return false;
+            }
+            let accepts = match (*old_ver, version) {
+                (Some(old), Some(new)) => new > old || (new == old && tombstoned && !*old_tomb),
+                (Some(_), None) => tombstoned && !*old_tomb,
+                (None, Some(_)) => true,
+                (None, None) => tombstoned || !*old_tomb,
+            };
+            if !accepts {
+                return false;
+            }
+            if let Some(new) = version {
+                *old_ver = Some(old_ver.map_or(new, |old| old.max(new)));
+            }
+            if tombstoned {
+                *old_tomb = true;
+            }
+            return true;
+        }
+        self.entries.insert(message_id.to_string(), (version, tombstoned));
+        self.order.push_back(message_id.to_string());
+        while self.order.len() > CONTEXT_HIGH_WATER_MAX_PER_CHANNEL {
+            if let Some(evicted) = self.order.pop_front() {
+                self.entries.remove(&evicted);
+            }
+        }
+        true
+    }
+}
+
+#[derive(Default)]
+struct DeliveredEditWakeLru {
+    versions: HashMap<(String, String), u64>,
+    order: VecDeque<(String, String)>,
+}
+
+impl DeliveredEditWakeLru {
+    fn accept(&mut self, key: (String, String), version: u64) -> bool {
+        if self.versions.get(&key).is_some_and(|&prev| version <= prev) {
+            return false;
+        }
+        if self.versions.insert(key.clone(), version).is_some() {
+            self.order.retain(|existing| existing != &key);
+        }
+        self.order.push_back(key);
+        while self.order.len() > DELIVERED_EDIT_WAKE_MAX {
+            if let Some(evicted) = self.order.pop_front() {
+                self.versions.remove(&evicted);
+            }
+        }
+        true
+    }
+}
 
 static CONTEXT_FOR_NEXT_TURN: OnceLock<Mutex<HashMap<String, VecDeque<ChannelMessage>>>> =
     OnceLock::new();
+static CONTEXT_HIGH_WATER: OnceLock<Mutex<HashMap<String, ContextHighWater>>> = OnceLock::new();
 static CONTEXT_EVICTED_COUNT: OnceLock<Mutex<HashMap<String, usize>>> = OnceLock::new();
-static DELIVERED_EDIT_WAKE_VERSIONS: OnceLock<Mutex<HashMap<(String, String), u64>>> =
-    OnceLock::new();
+static DELIVERED_EDIT_WAKE_VERSIONS: OnceLock<Mutex<DeliveredEditWakeLru>> = OnceLock::new();
 
 const DELIVERED_EDIT_WAKE_MAX: usize = 256;
 
@@ -282,14 +348,7 @@ pub(crate) fn accept_or_deduplicate_edit_wake(
         return true;
     };
     let key = (message.channel_id.clone(), message.message_id.clone());
-    if seen.get(&key).is_some_and(|&prev| version <= prev) {
-        return false;
-    }
-    if seen.len() >= DELIVERED_EDIT_WAKE_MAX && !seen.contains_key(&key) {
-        seen.clear();
-    }
-    seen.insert(key, version);
-    true
+    seen.accept(key, version)
 }
 
 /// Whether a dropped delivery is orientation this run has not been shown.
@@ -394,6 +453,13 @@ pub(crate) fn keep_updated_block_for_next_turn(
 }
 
 fn push_context_entry(channel_id: &str, message: &ChannelMessage, replace_existing: bool) {
+    let incoming_tombstone = message.recalled_at.is_some() || message.deleted_at.is_some();
+    if let Ok(mut high_water) = CONTEXT_HIGH_WATER.get_or_init(Default::default).lock() {
+        let tracker = high_water.entry(channel_id.to_string()).or_default();
+        if !tracker.accepts_and_record(&message.message_id, message.entity_version, incoming_tombstone) {
+            return;
+        }
+    }
     let Ok(mut kept) = CONTEXT_FOR_NEXT_TURN.get_or_init(Default::default).lock() else {
         return;
     };
@@ -403,22 +469,7 @@ fn push_context_entry(channel_id: &str, message: &ChannelMessage, replace_existi
         .find(|held| held.message_id == message.message_id)
     {
         if replace_existing {
-            let incoming_tombstone = message.recalled_at.is_some() || message.deleted_at.is_some();
-            let existing_tombstone =
-                existing.recalled_at.is_some() || existing.deleted_at.is_some();
-            // Tombstones are terminal: a non-tombstone frame can never resurrect a recalled/deleted block.
-            if existing_tombstone && !incoming_tombstone {
-                return;
-            }
-            let accepts_update = match (existing.entity_version, message.entity_version) {
-                (Some(old), Some(new)) => new > old || (new == old && incoming_tombstone && !existing_tombstone),
-                (Some(_), None) => incoming_tombstone && !existing_tombstone,
-                (None, Some(_)) => true,
-                (None, None) => incoming_tombstone || !existing_tombstone,
-            };
-            if accepts_update {
-                *existing = message.clone();
-            }
+            *existing = message.clone();
         }
         return;
     }
@@ -516,12 +567,7 @@ pub fn record_prompt_carried_history_snapshot(carried: PromptCarriedHistory) {
                 continue;
             }
             let key = (carried.channel_id.clone(), message_id.clone());
-            if seen.len() >= DELIVERED_EDIT_WAKE_MAX && !seen.contains_key(&key) {
-                seen.clear();
-            }
-            seen.entry(key)
-                .and_modify(|prev| *prev = (*prev).max(version))
-                .or_insert(version);
+            seen.accept(key, version);
         }
     }
     let _ = PROMPT_CARRIED_HISTORY.set(carried);

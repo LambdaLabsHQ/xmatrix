@@ -205,7 +205,7 @@ async fn cmd_migrate_notion(
             });
         }
 
-        let http_client = reqwest::Client::new();
+        let http_client = xmatrix_cli_core::http::client()?;
         let mut media_uploaded = 0usize;
         let mut attachment_failed_pages = 0usize;
         let mut warnings = Vec::new();

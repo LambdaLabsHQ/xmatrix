@@ -121,6 +121,33 @@ impl Drop for SpawnCommandInFlight {
     }
 }
 
+/// RAII in-flight deduplication guard keyed by `control_id` across ALL daemon
+/// command types so Hub redeliveries while a long-running command is executing
+/// never spawn concurrent duplicate tasks (`D5-10`).
+struct InFlightDaemonCommand {
+    set: Arc<std::sync::Mutex<HashSet<String>>>,
+    control_id: String,
+}
+
+impl InFlightDaemonCommand {
+    fn try_enter(set: &Arc<std::sync::Mutex<HashSet<String>>>, control_id: String) -> Option<Self> {
+        let mut guard = set.lock_unpoisoned();
+        if !guard.insert(control_id.clone()) {
+            return None;
+        }
+        Some(Self {
+            set: set.clone(),
+            control_id,
+        })
+    }
+}
+
+impl Drop for InFlightDaemonCommand {
+    fn drop(&mut self) {
+        self.set.lock_unpoisoned().remove(&self.control_id);
+    }
+}
+
 /// Longest a self-update handoff waits for spawn commands already received.
 const SPAWN_HANDOFF_WAIT: std::time::Duration = std::time::Duration::from_secs(90);
 
@@ -226,6 +253,7 @@ fn spawn_admitted_daemon_command<F, Fut>(
     relay: &SharedMachineDaemonConnection,
     command_results: &DaemonCommandResults,
     control_id: String,
+    in_flight_guard: InFlightDaemonCommand,
     command: MachineDaemonCommand,
     failure_label: &'static str,
     execute: F,
@@ -241,6 +269,7 @@ where
     let relay = relay.clone();
     let command_results = command_results.clone();
     config::spawn_daemon_task(async move {
+        let _in_flight_guard = in_flight_guard;
         if admit_deferred_daemon_command(&context.hub_url, &context.relay, &command)
             .await
             .is_err()
@@ -1969,6 +1998,8 @@ async fn run_daemon_connection(
     )
     .await?;
     let spawn_inflight: DaemonSpawnInflight = Arc::new(AsyncMutex::new(HashSet::new()));
+    let in_flight_commands: Arc<std::sync::Mutex<HashSet<String>>> =
+        Arc::new(std::sync::Mutex::new(HashSet::new()));
     // Spawn commands between receipt and a started (or refused) process. A
     // self-update handoff waits for these, so a summon is not dropped halfway.
     let spawn_commands_in_flight = Arc::new(std::sync::atomic::AtomicUsize::new(0));
@@ -2080,7 +2111,12 @@ async fn run_daemon_connection(
                         // is one stop per Instance) behind one slow
                         // acknowledgement until the later leases expire.
                         Ok(CommandResultDispatch::Execute(control_id)) => {
-                            Some((control_id, None::<String>))
+                            let Some(guard) =
+                                InFlightDaemonCommand::try_enter(&in_flight_commands, control_id.clone())
+                            else {
+                                continue;
+                            };
+                            Some((control_id, guard))
                         }
                         Ok(CommandResultDispatch::Replay { control_id, report }) => {
                             if let Err(error) =
@@ -2101,10 +2137,11 @@ async fn run_daemon_connection(
                 match event {
                     MachineDaemonConnectionEvent::Command(command @ MachineDaemonCommand::MachineSpawnAgent { .. }) => {
                         let runtime = spawn_runtime.clone();
-                        let (control_id, _) =
+                        let (control_id, command_guard) =
                             command_dispatch.expect("command has a control ID");
                         let in_flight = SpawnCommandInFlight::enter(&spawn_commands_in_flight);
                         config::spawn_daemon_task(async move {
+                            let _command_guard = command_guard;
                             let _in_flight = in_flight;
                             let DaemonSpawnRuntime { hub_url, relay, command_results, .. } = &runtime;
                             let admission =
@@ -2167,8 +2204,10 @@ async fn run_daemon_connection(
                         let command_results = command_results.clone();
                         let handoff_p2p = handoff_p2p.clone();
                         let own_machine_id = machine_id.clone();
-                        let (control_id, _) = command_dispatch.expect("command has a control ID");
+                        let (control_id, command_guard) =
+                            command_dispatch.expect("command has a control ID");
                         config::spawn_daemon_task(async move {
+                            let _command_guard = command_guard;
                             let Some(request) = DaemonStopRequest::from_command(command.clone()) else {
                                 return;
                             };
@@ -2241,7 +2280,7 @@ async fn run_daemon_connection(
                         });
                     }
                     MachineDaemonConnectionEvent::Command(command) => {
-                        let Some((control_id, _)) = command_dispatch else { continue; };
+                        let Some((control_id, command_guard)) = command_dispatch else { continue; };
                         let failure_label = match &command {
                             MachineDaemonCommand::MachineRecoverReply { .. } => "send reply recovery result",
                             MachineDaemonCommand::MachineRequestResolve { .. } => {
@@ -2261,7 +2300,7 @@ async fn run_daemon_connection(
                         };
                         let broker = request_broker.clone();
                         let run_registry = run_registry.clone();
-                        spawn_admitted_daemon_command(hub_url, &relay, &command_results, control_id, command, failure_label, move |context, command| async move {
+                        spawn_admitted_daemon_command(hub_url, &relay, &command_results, control_id, command_guard, command, failure_label, move |context, command| async move {
                             match command {
                                 MachineDaemonCommand::MachineRecoverReply { .. } => {
                                     runtime_reply_recovery::execute(broker.as_ref(), command).await.ok()
@@ -3346,15 +3385,69 @@ async fn mint_repository_token(
     relay: &SharedMachineDaemonConnection,
     grant: &DaemonGitCredentialGrantState,
 ) -> error::Result<String> {
+    mint_repository_token_with_options(hub_url, relay, grant, false).await
+}
+
+async fn mint_repository_token_deferred(
+    hub_url: &str,
+    relay: &SharedMachineDaemonConnection,
+    grant: &DaemonGitCredentialGrantState,
+) -> error::Result<String> {
+    mint_repository_token_with_options(hub_url, relay, grant, true).await
+}
+
+async fn mint_repository_token_with_options(
+    hub_url: &str,
+    relay: &SharedMachineDaemonConnection,
+    grant: &DaemonGitCredentialGrantState,
+    defer_checkout_record: bool,
+) -> error::Result<String> {
     let machine_credential = relay.machine_credential()?;
+    let mut payload = repository_token_request(grant);
+    if defer_checkout_record {
+        payload["deferCheckoutRecord"] = serde_json::json!(true);
+    }
     let response: RepositoryTokenResponse = http::request_json(
         &with_route(hub_url, HubRoutes::MACHINE_DAEMON_GITHUB_REPOSITORY_TOKEN),
         "POST",
         Some(&machine_credential),
-        Some(repository_token_request(grant)),
+        Some(payload),
     )
     .await?;
     Ok(response.token)
+}
+
+/// Reports a completed local `xmatrix repo checkout` (GitHub or non-GitHub)
+/// to Hub after `checkout_for_session_at` succeeds (`D5-13`).
+async fn confirm_run_checkout(
+    hub_url: &str,
+    relay: &SharedMachineDaemonConnection,
+    channel_id: &str,
+    run_id: &str,
+    execution_key: &str,
+    repository: &str,
+) {
+    let Ok(machine_credential) = relay.machine_credential() else {
+        return;
+    };
+    let payload = serde_json::json!({
+        "channelId": channel_id,
+        "runId": run_id,
+        "executionKey": execution_key,
+        "repository": repository,
+    });
+    let result: error::Result<serde_json::Value> = http::request_json(
+        &with_route(hub_url, HubRoutes::MACHINE_DAEMON_RUN_CHECKOUT),
+        "POST",
+        Some(&machine_credential),
+        Some(payload),
+    )
+    .await;
+    if let Err(error) = result {
+        append_daemon_registry_audit(&format!(
+            "repo_checkout_confirm_failed run={run_id} repo={repository} error={error}"
+        ));
+    }
 }
 
 async fn mint_daemon_agent_run_token(

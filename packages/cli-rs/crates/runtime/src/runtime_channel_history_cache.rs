@@ -121,6 +121,13 @@ fn load_cached_entry(dir: &Path, channel_id: &str) -> Option<CachedChannelHistor
 
 fn persist_entry(dir: &Path, entry: &CachedChannelHistory) -> error::Result<()> {
     let path = cache_path_for(dir, &entry.channel_id)?;
+    if let Some(existing) = load_cached_entry(dir, &entry.channel_id)
+        && (existing.content_revision > entry.content_revision
+            || (existing.content_revision == entry.content_revision
+                && existing.max_sequence > entry.max_sequence))
+    {
+        return Ok(());
+    }
     let encoded = serde_json::to_string(entry)
         .map_err(|err| CliError::Relay(format!("history cache encode: {err}")))?;
     if encoded.len() as u64 > HISTORY_CACHE_MAX_ENTRY_BYTES {
@@ -247,13 +254,22 @@ async fn walk_history(
     let mut collected: Vec<serde_json::Value> = Vec::new();
     let mut seen: HashSet<String> = HashSet::new();
     let mut authority: Option<ContentAuthority> = None;
+    let mut authority_drifted = false;
     let mut page = match first_page {
         Some(page) => page,
         None => fetch_history_page(hub_url, run_token, channel_id, None).await?,
     };
+    let mut is_first_page = true;
     loop {
-        if authority.is_none() {
-            authority = page_authority(&page);
+        let current_authority = page_authority(&page);
+        if is_first_page {
+            authority = current_authority;
+            is_first_page = false;
+        } else if authority.is_some() && current_authority != authority {
+            // A concurrent mutation bumped contentRevision mid-walk; serve the
+            // collected rows without stamping a mixed-revision snapshot into disk cache.
+            authority = None;
+            authority_drifted = true;
         }
         if page.messages.is_empty() {
             if page.has_more {
@@ -283,7 +299,7 @@ async fn walk_history(
     }
     Ok(WalkOutcome {
         messages: collected,
-        authority,
+        authority: (!authority_drifted).then_some(authority).flatten(),
     })
 }
 
@@ -412,7 +428,9 @@ pub(crate) async fn serve_daemon_channel_history(
             );
             let merged = extend_cache(&entry, authority, &tail, root);
             let response = assembled_response(&merged);
-            persist_entry_locked(merged).await;
+            if walk.authority == Some(authority) {
+                persist_entry_locked(merged).await;
+            }
             Ok(response)
         }
         ReadPlan::FullRead => {

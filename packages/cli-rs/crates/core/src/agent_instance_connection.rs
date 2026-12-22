@@ -582,6 +582,10 @@ struct LiveOutputLink {
     wanted_until: HashMap<String, std::time::Instant>,
     /// The number of the last frame written.
     seq: u64,
+    /// Unsolicited `block_stream_result { action: "open", ok: false }` rejections
+    /// keyed by `(channel_id, block_id)` so the live-output reporter stops sending
+    /// orphan deltas on rejected streams immediately.
+    rejected_block_stream_opens: HashMap<(String, String), String>,
 }
 
 impl LiveOutputLink {
@@ -622,6 +626,24 @@ fn note_live_output_wanted(
     }
     let lasts = std::time::Duration::from_millis(for_ms.min(LIVE_OUTPUT_WANT_MAX_MS));
     link.wanted_until.insert(channel_id, now + lasts);
+}
+
+fn note_block_stream_open_rejected(
+    link: &Mutex<LiveOutputLink>,
+    generation: u64,
+    channel_id: String,
+    block_id: String,
+    reason: String,
+) {
+    let Ok(mut link) = link.lock() else {
+        return;
+    };
+    let link = link.on_generation(generation);
+    if link.rejected_block_stream_opens.len() >= 128 {
+        link.rejected_block_stream_opens.clear();
+    }
+    link.rejected_block_stream_opens
+        .insert((channel_id, block_id), reason);
 }
 
 struct PendingInlineJoin {
@@ -1929,6 +1951,22 @@ impl AgentInstanceConnectionClient {
             return false;
         }
         self.send(message).is_ok()
+    }
+
+    /// Consumes any unsolicited Hub `block_stream_result { action: "open", ok: false }`
+    /// error received for `(channel_id, block_id)` on the current WS session.
+    pub fn take_block_stream_open_rejection(
+        &self,
+        channel_id: &str,
+        block_id: &str,
+    ) -> Option<String> {
+        let mut link = self.live_output.lock().ok()?;
+        let generation = self.connection_generation();
+        if link.generation != generation {
+            return None;
+        }
+        link.rejected_block_stream_opens
+            .remove(&(channel_id.to_string(), block_id.to_string()))
     }
 
     /// Closes an active `block_stream_v1` stream on the same FIFO WS connection
