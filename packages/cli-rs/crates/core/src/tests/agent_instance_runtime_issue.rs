@@ -11,7 +11,7 @@ fn client(kind: &str) -> (AgentInstanceConnectionClient, mpsc::Receiver<String>)
         None,
     );
     let (writer, rx) = mpsc::channel(64);
-    *c.write_tx.lock().unwrap() = Some(writer);
+    *c.io.write_tx.lock().unwrap() = Some(writer);
     (c, rx)
 }
 
@@ -104,10 +104,10 @@ fn harnesses_publish_safe_retries_notices_lifecycle_failures_and_reconnect_repla
     let (c, mut rx) = client("codex");
     send_presence(&c, "busy");
     frame(&mut rx);
-    *c.write_tx.lock().unwrap() = None;
+    *c.io.write_tx.lock().unwrap() = None;
     send_trace(&c, "runtime_event", retry_ev);
     let (writer, mut replay) = mpsc::channel(4);
-    install_connected_writer(&c.write_tx, &c.latest_presence, writer).unwrap();
+    install_connected_writer(&c.io.write_tx, &c.io.latest_presence, writer).unwrap();
     let restored = frame(&mut replay);
     assert_eq!(restored["runtimeState"]["issue"]["kind"], "retrying");
     assert_eq!(restored["intent"], "retain this task");
@@ -124,13 +124,7 @@ async fn maintenance_timer_reports_silence_once_and_retries_full_queue() {
     frame(&mut rx);
     let clock = Arc::new(AtomicU64::new(now_ms()));
     let task_clock = clock.clone();
-    let handle = spawn_trace_reaper(
-        c.trace_store.clone(),
-        c.intentional_close.clone(),
-        c.latest_presence.clone(),
-        c.write_tx.clone(),
-        move || task_clock.load(Ordering::Acquire),
-    );
+    let handle = spawn_trace_reaper(c.io.clone(), move || task_clock.load(Ordering::Acquire));
     tokio::task::yield_now().await;
     clock.fetch_add(
         crate::agent_runtime_issue::NO_PROGRESS_MS,
@@ -146,14 +140,14 @@ async fn maintenance_timer_reports_silence_once_and_retries_full_queue() {
 
     let (writer, mut full_queue) = mpsc::channel(1);
     writer.try_send("already queued".into()).unwrap();
-    *c.write_tx.lock().unwrap() = Some(writer);
+    *c.io.write_tx.lock().unwrap() = Some(writer);
     send_trace(
         &c,
         "runtime_event",
         json!({"category":"connection","status":"retrying"}),
     );
     assert!(
-        c.latest_presence
+        c.io.latest_presence
             .lock()
             .unwrap()
             .as_ref()
@@ -161,18 +155,19 @@ async fn maintenance_timer_reports_silence_once_and_retries_full_queue() {
             .issue_dirty
     );
     full_queue.try_recv().unwrap();
-    c.latest_presence
+    c.io.latest_presence
         .lock()
         .unwrap()
         .as_mut()
         .unwrap()
-        .publish_issue(&c.write_tx);
+        .publish_issue(&c.io.write_tx);
     assert_eq!(
         frame(&mut full_queue)["runtimeState"]["issue"]["kind"],
         "retrying"
     );
     assert!(
-        !c.latest_presence
+        !c.io
+            .latest_presence
             .lock()
             .unwrap()
             .as_ref()

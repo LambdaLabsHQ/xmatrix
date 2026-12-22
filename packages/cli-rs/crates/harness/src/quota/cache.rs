@@ -1,16 +1,8 @@
-// The TTL cache and the bounded request behind every provider quota read.
-//
-// Each provider reader used to carry its own OnceLock slot, its own store
-// helper, and its own pair of TTL constants, then repeat the same "still fresh?"
-// test inline before fetching. Four copies of one caching policy meant a change
-// to the rule had four places to land and no name to change it by.
-//
-// The same was true of the request itself: four readers each spelled out the
-// transport / HTTP-status / body-parse failure arms, each with its own debug
-// line and its own negative cache write. Only one of the four bounded the
-// request, which is exactly the kind of drift four copies invite.
+// Shared TTL caching, generation-fenced single-flight deduplication, and
+// bounded HTTP JSON fetching behind every provider quota reader.
 
 use std::collections::HashMap;
+use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
 use std::sync::{Arc, Mutex, OnceLock};
 use std::time::{Duration, Instant};
 
@@ -19,36 +11,18 @@ use serde_json::Value;
 
 use crate::usage::LlmUsage;
 
-/// How long any provider quota request may take before the reader gives up.
-///
-/// A quota read runs in front of the presence frames that carry `busy` and the
-/// model/quota chips, so an unbounded request does not merely lose a meter — it
-/// holds back the whole live Agent card. Only the Codex reader used to set a
-/// deadline; the other three inherited reqwest's wait-forever default.
 const PROVIDER_USAGE_READ_TIMEOUT: Duration = Duration::from_secs(10);
+pub(crate) const MAX_KEYED_SLOTS: usize = 128;
 
-/// A provider's last usage answer and the instant it was taken.
-type CachedUsage = (Instant, Option<LlmUsage>);
+type CachedEntry<T> = (Instant, Option<T>);
 
-fn usage_is_fresh(entry: &CachedUsage, fresh_ttl: Duration, error_ttl: Duration) -> bool {
-    let (fetched_at, usage) = entry;
-    let ttl = if usage.is_some() {
+fn is_fresh<T>(entry: &CachedEntry<T>, fresh_ttl: Duration, error_ttl: Duration) -> bool {
+    let ttl = if entry.1.is_some() {
         fresh_ttl
     } else {
         error_ttl
     };
-    fetched_at.elapsed() < ttl
-}
-
-/// One provider's cached usage read.
-///
-/// A success and a failure expire on different clocks on purpose: a provider
-/// that is briefly unreachable is retried sooner than a good reading is
-/// refreshed, so a blip does not leave the meters dark for the full success TTL.
-pub(crate) struct ProviderUsageCache {
-    slot: OnceLock<Mutex<Option<CachedUsage>>>,
-    fresh_ttl: Duration,
-    error_ttl: Duration,
+    entry.0.elapsed() < ttl
 }
 
 /// Distinct provider-owned account meters never reuse one another's observation.
@@ -68,89 +42,8 @@ pub(crate) fn account_meter_cache(provider: AccountMeter) -> &'static ProviderUs
     }
 }
 
-impl ProviderUsageCache {
-    pub const fn new(fresh_ttl: Duration, error_ttl: Duration) -> Self {
-        Self {
-            slot: OnceLock::new(),
-            fresh_ttl,
-            error_ttl,
-        }
-    }
-
-    /// Account meters share a two-minute successful read and one-minute failure TTL.
-    pub(crate) const fn account_meter() -> Self {
-        Self::new(Duration::from_secs(120), Duration::from_secs(60))
-    }
-
-    fn slot(&self) -> &Mutex<Option<CachedUsage>> {
-        self.slot.get_or_init(|| Mutex::new(None))
-    }
-
-    /// The cached answer while it is still current, or `None` when the caller
-    /// must go to the provider.
-    ///
-    /// The outer `Option` reports whether the cache answered at all; the inner
-    /// one carries what the provider said, so a remembered failure still counts
-    /// as an answer and suppresses the refetch until its own TTL runs out.
-    pub(crate) fn hit(&self) -> Option<Option<LlmUsage>> {
-        let cache = self.slot().lock().ok()?;
-        let entry = cache.as_ref()?;
-        usage_is_fresh(entry, self.fresh_ttl, self.error_ttl).then(|| entry.1.clone())
-    }
-
-    pub(crate) fn store(&self, usage: Option<LlmUsage>) {
-        if let Ok(mut cache) = self.slot().lock() {
-            *cache = Some((Instant::now(), usage));
-        }
-    }
-
-    /// The cached answer, unless this caller insists on going to the provider.
-    pub(crate) fn hit_unless_forced(&self, force: bool) -> Option<Option<LlmUsage>> {
-        if force { None } else { self.hit() }
-    }
-
-    /// Forget the last answer: it belongs to a sign-in that no longer counts.
-    pub(crate) fn clear(&self) {
-        if let Ok(mut cache) = self.slot().lock() {
-            *cache = None;
-        }
-    }
-
-    /// Remember that the provider had no answer, and report that to the caller.
-    ///
-    /// Every reader's giving-up arms are a `store(None)` followed by a `None`;
-    /// naming the pair keeps the negative cache entry from being forgotten at
-    /// one arm of one reader.
-    pub(crate) fn unavailable(&self) -> Option<LlmUsage> {
-        self.store(None);
-        None
-    }
-
-    /// Send one bounded provider request and return its JSON body.
-    ///
-    /// A transport, HTTP-status, or body-parse failure is remembered as a
-    /// negative cache entry so a provider that is briefly unreachable is
-    /// retried on the shorter error TTL rather than the success TTL.
-    pub(crate) async fn fetch_json(
-        &self,
-        vendor: &str,
-        request: reqwest::RequestBuilder,
-    ) -> Option<Value> {
-        let value = fetch_provider_json(vendor, request).await;
-        if value.is_none() {
-            self.store(None);
-        }
-        value
-    }
-}
-
-/// Send one bounded provider request and return its JSON body.
-///
-/// Owns the three ways a quota read fails — transport, HTTP status, body
-/// parse — so every provider fails the same way: bounded and reported through
-/// `XMATRIX_<VENDOR>_QUOTA_DEBUG`. The caller decides how the outcome is
-/// cached: the single-slot cache stores a negative entry, while the keyed cache
-/// stores it under the caller's account key.
+/// Send one bounded provider request and return its JSON body, logging failures
+/// under `XMATRIX_<VENDOR>_QUOTA_DEBUG`.
 pub(crate) async fn fetch_provider_json(
     vendor: &str,
     request: reqwest::RequestBuilder,
@@ -185,45 +78,88 @@ pub(crate) async fn fetch_provider_json(
     }
 }
 
-/// A provider cache whose entries are keyed by the account/config context that
-/// produced them.
-///
-/// A Codex quota reading belongs to the exact `CODEX_HOME` it was taken from, so
-/// the single-slot [`ProviderUsageCache`] would let one account's reading answer
-/// for another. This keeps one slot per key, each expiring on the same
-/// success/error clocks.
-/// A host serves a bounded set of accounts, so the keyed cache keeps a bounded
-/// number of slots. Without this a long-lived daemon probing many homes would
-/// grow the map without limit.
-pub(crate) const MAX_KEYED_SLOTS: usize = 128;
-
-pub(crate) struct KeyedProviderUsageCache {
-    slots: OnceLock<Mutex<HashMap<String, CachedUsage>>>,
-    /// One gate per key while a read of it is wanted: see [`Self::single_flight`].
+/// Keyed, bounded, generation-fenced TTL cache with per-key single-flight
+/// deduplication. Separate TTLs apply to positive vs negative (error) entries.
+pub(crate) struct KeyedCache<T> {
+    slots: OnceLock<Mutex<HashMap<String, CachedEntry<T>>>>,
     gates: OnceLock<Mutex<HashMap<String, Arc<tokio::sync::Mutex<()>>>>>,
+    generation: AtomicU64,
     fresh_ttl: Duration,
     error_ttl: Duration,
 }
 
-impl KeyedProviderUsageCache {
+pub(crate) type KeyedProviderUsageCache = KeyedCache<LlmUsage>;
+
+impl<T: Clone> KeyedCache<T> {
     pub const fn new(fresh_ttl: Duration, error_ttl: Duration) -> Self {
         Self {
             slots: OnceLock::new(),
             gates: OnceLock::new(),
+            generation: AtomicU64::new(0),
             fresh_ttl,
             error_ttl,
         }
     }
 
-    /// Run `read` for `key` unless a read of the same key is already in
-    /// flight; a caller that arrives meanwhile waits for it and gets the
-    /// reading it stored, so one account is never asked twice at once.
-    /// `read` stores its own result; a read that stored nothing (it gave up)
-    /// is not shared and the next waiter reads for itself.
-    pub(crate) async fn single_flight<F, Fut>(&self, key: &str, read: F) -> Option<LlmUsage>
+    fn slots(&self) -> &Mutex<HashMap<String, CachedEntry<T>>> {
+        self.slots.get_or_init(|| Mutex::new(HashMap::new()))
+    }
+
+    pub(crate) fn hit(&self, key: &str) -> Option<Option<T>> {
+        let cache = self.slots().lock().ok()?;
+        let entry = cache.get(key)?;
+        is_fresh(entry, self.fresh_ttl, self.error_ttl).then(|| entry.1.clone())
+    }
+
+    pub(crate) fn hit_unless_forced(&self, key: &str, force: bool) -> Option<Option<T>> {
+        if force { None } else { self.hit(key) }
+    }
+
+    pub(crate) fn store(&self, key: &str, value: Option<T>) {
+        let Ok(mut cache) = self.slots().lock() else {
+            return;
+        };
+        cache.insert(key.to_string(), (Instant::now(), value));
+        if cache.len() <= MAX_KEYED_SLOTS {
+            return;
+        }
+        cache.retain(|_, entry| is_fresh(entry, self.fresh_ttl, self.error_ttl));
+        while cache.len() > MAX_KEYED_SLOTS {
+            let Some(oldest) = cache
+                .iter()
+                .min_by_key(|(_, (fetched_at, _))| *fetched_at)
+                .map(|(key, _)| key.clone())
+            else {
+                break;
+            };
+            cache.remove(&oldest);
+        }
+    }
+
+    pub(crate) fn unavailable(&self, key: &str) -> Option<T> {
+        self.store(key, None);
+        None
+    }
+
+    pub(crate) fn clear(&self) {
+        if let Ok(mut cache) = self.slots().lock() {
+            cache.clear();
+        }
+    }
+
+    /// Bump the generation counter and drop all cached slots so any in-flight
+    /// read started before this point is discarded instead of poisoning the
+    /// cache with a previous account's snapshot.
+    pub(crate) fn invalidate(&self) {
+        self.generation.fetch_add(1, Ordering::AcqRel);
+        self.clear();
+    }
+
+    /// Run `read` for `key` unless another read for `key` is already in flight.
+    pub(crate) async fn single_flight<F, Fut>(&self, key: &str, read: F) -> Option<T>
     where
         F: FnOnce() -> Fut,
-        Fut: std::future::Future<Output = Option<LlmUsage>>,
+        Fut: std::future::Future<Output = Option<T>>,
     {
         let asked = Instant::now();
         let gate = {
@@ -237,58 +173,59 @@ impl KeyedProviderUsageCache {
         };
         let _turn = gate.lock().await;
         let shared = self.slots().lock().ok().and_then(|cache| {
-            let (fetched_at, usage) = cache.get(key)?;
-            (*fetched_at >= asked).then(|| usage.clone())
+            let (fetched_at, value) = cache.get(key)?;
+            (*fetched_at >= asked).then(|| value.clone())
         });
         match shared {
-            Some(usage) => usage,
+            Some(value) => value,
             None => read().await,
         }
     }
 
-    fn slots(&self) -> &Mutex<HashMap<String, CachedUsage>> {
-        self.slots.get_or_init(|| Mutex::new(HashMap::new()))
-    }
-
-    /// The cached answer for `key` while it is still current, or `None` when the
-    /// caller must go to the provider. A key with no entry is always a miss.
-    pub(crate) fn hit(&self, key: &str) -> Option<Option<LlmUsage>> {
-        let cache = self.slots().lock().ok()?;
-        let entry = cache.get(key)?;
-        usage_is_fresh(entry, self.fresh_ttl, self.error_ttl).then(|| entry.1.clone())
-    }
-
-    pub(crate) fn store(&self, key: &str, usage: Option<LlmUsage>) {
-        let Ok(mut cache) = self.slots().lock() else {
-            return;
-        };
-        cache.insert(key.to_string(), (Instant::now(), usage));
-        if cache.len() <= MAX_KEYED_SLOTS {
-            return;
+    /// Generation- and key-fenced single-flight read: discards results if
+    /// [`Self::invalidate`] ran or `key_fn()` changed mid-flight, optionally
+    /// retrying once when forced and the login key switched mid-flight.
+    pub(crate) async fn read_fenced<K, F, Fut>(
+        &self,
+        force: bool,
+        retry_on_switch: bool,
+        key_fn: K,
+        mut fetch: F,
+    ) -> Option<T>
+    where
+        K: Fn() -> String,
+        F: FnMut() -> Fut,
+        Fut: std::future::Future<Output = Option<T>>,
+    {
+        let attempts = if retry_on_switch { 2 } else { 1 };
+        for attempt in 0..attempts {
+            let key = key_fn();
+            if let Some(cached) = self.hit_unless_forced(&key, force || attempt > 0) {
+                return cached;
+            }
+            let switched = AtomicBool::new(false);
+            let result = self
+                .single_flight(&key, || async {
+                    let gen_before = self.generation.load(Ordering::Acquire);
+                    let value = fetch().await;
+                    let gen_same = self.generation.load(Ordering::Acquire) == gen_before;
+                    let key_same = key_fn() == key;
+                    if !gen_same || !key_same {
+                        if gen_same && !key_same {
+                            switched.store(true, Ordering::Release);
+                        }
+                        return None;
+                    }
+                    self.store(&key, value.clone());
+                    value
+                })
+                .await;
+            if retry_on_switch && switched.load(Ordering::Acquire) && force && attempt == 0 {
+                continue;
+            }
+            return result;
         }
-        // Reclaim expired slots first, then the oldest, so the map stays bounded
-        // without evicting a still-current reading for an active account.
-        cache.retain(|_, entry| usage_is_fresh(entry, self.fresh_ttl, self.error_ttl));
-        while cache.len() > MAX_KEYED_SLOTS {
-            let Some(oldest) = cache
-                .iter()
-                .min_by_key(|(_, (fetched_at, _))| *fetched_at)
-                .map(|(key, _)| key.clone())
-            else {
-                break;
-            };
-            cache.remove(&oldest);
-        }
-    }
-
-    pub(crate) fn hit_unless_forced(&self, key: &str, force: bool) -> Option<Option<LlmUsage>> {
-        if force { None } else { self.hit(key) }
-    }
-
-    pub(crate) fn clear(&self) {
-        if let Ok(mut cache) = self.slots().lock() {
-            cache.clear();
-        }
+        None
     }
 
     pub(crate) async fn fetch_json(
@@ -302,6 +239,43 @@ impl KeyedProviderUsageCache {
             self.store(key, None);
         }
         value
+    }
+}
+
+/// Single-slot provider usage cache built on [`KeyedProviderUsageCache`].
+pub(crate) struct ProviderUsageCache(KeyedProviderUsageCache);
+
+impl ProviderUsageCache {
+    pub const fn new(fresh_ttl: Duration, error_ttl: Duration) -> Self {
+        Self(KeyedCache::new(fresh_ttl, error_ttl))
+    }
+
+    pub(crate) const fn account_meter() -> Self {
+        Self::new(Duration::from_secs(120), Duration::from_secs(60))
+    }
+
+    pub(crate) fn store(&self, usage: Option<LlmUsage>) {
+        self.0.store("", usage);
+    }
+
+    pub(crate) fn hit_unless_forced(&self, force: bool) -> Option<Option<LlmUsage>> {
+        self.0.hit_unless_forced("", force)
+    }
+
+    pub(crate) fn clear(&self) {
+        self.0.clear();
+    }
+
+    pub(crate) fn unavailable(&self) -> Option<LlmUsage> {
+        self.0.unavailable("")
+    }
+
+    pub(crate) async fn fetch_json(
+        &self,
+        vendor: &str,
+        request: reqwest::RequestBuilder,
+    ) -> Option<Value> {
+        self.0.fetch_json("", vendor, request).await
     }
 }
 
@@ -325,20 +299,22 @@ mod tests {
 
     #[test]
     fn cache_ttls_account_isolation_negative_entries_and_eviction() {
-        let s1 = Duration::from_secs(1);
-        let s3 = Duration::from_secs(3);
+        let (s1, s3) = (Duration::from_secs(1), Duration::from_secs(3));
         let past = Instant::now() - Duration::from_secs(2);
         let ok = (past, Some(usage("2026-09-21T18:00:00Z", 1.0)));
-        assert!(usage_is_fresh(&ok, s3, s1));
-        assert!(!usage_is_fresh(&(past, None), s3, s1));
-        assert!(!usage_is_fresh(&ok, Duration::ZERO, s1));
+        assert!(is_fresh(&ok, s3, s1) && !is_fresh::<LlmUsage>(&(past, None), s3, s1));
+        assert!(!is_fresh(&ok, Duration::ZERO, s1));
 
         let cache = KeyedProviderUsageCache::new(Duration::from_secs(120), Duration::from_secs(60));
         cache.store("home-a", Some(usage("2026-09-21T18:00:00Z", 100.0)));
         assert!(cache.hit("home-b").is_none());
-        let hit = cache.hit("home-a").unwrap().unwrap();
         assert_eq!(
-            hit.quota_observed_at.as_deref(),
+            cache
+                .hit("home-a")
+                .unwrap()
+                .unwrap()
+                .quota_observed_at
+                .as_deref(),
             Some("2026-09-21T18:00:00Z")
         );
 
@@ -364,7 +340,7 @@ mod tests {
 
     #[tokio::test]
     async fn concurrent_reads_of_one_account_share_one_request() {
-        use std::sync::atomic::{AtomicUsize, Ordering};
+        use std::sync::atomic::AtomicUsize;
         let cache = KeyedProviderUsageCache::new(Duration::from_secs(120), Duration::from_secs(60));
         let reqs = AtomicUsize::new(0);
         let read = |key: &'static str| {

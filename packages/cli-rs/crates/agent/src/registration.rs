@@ -2,10 +2,44 @@ use super::*;
 use std::io::{IsTerminal, Write};
 use xmatrix_cli_core::protocol;
 
+async fn hub_get(hub_url: &str, token: &str, route: &str) -> error::Result<Value> {
+    http::request_json(&with_route(hub_url, route), "GET", Some(token), None).await
+}
+
+async fn hub_post(hub_url: &str, token: &str, route: &str, body: Value) -> error::Result<Value> {
+    http::request_json(&with_route(hub_url, route), "POST", Some(token), Some(body)).await
+}
+
+async fn session_owner_id(hub_url: &str, auth_msg: &str) -> error::Result<String> {
+    Ok(config::load_session_for_hub(hub_url)
+        .await
+        .ok_or_else(|| CliError::Auth(auth_msg.into()))?
+        .user
+        .id)
+}
+
+fn owner_grant_command(
+    prefix: &str,
+    key: &Value,
+    state: &str,
+    revision: u64,
+    limits: Value,
+) -> Value {
+    serde_json::json!({
+        "action": "owner-grant",
+        "commandId": format!("{prefix}:{}", uuid::Uuid::new_v4()),
+        "key": key,
+        "state": state,
+        "expectedRevision": revision,
+        "limits": limits,
+    })
+}
+
 /// A field of the registration of the Run this CLI runs inside.
 fn run_registration_field(field: &str) -> Option<String> {
     let registration: Value =
-        serde_json::from_str(&xmatrix_cli_core::run_env::var("XMATRIX_AGENT_REGISTRATION").ok()?).ok()?;
+        serde_json::from_str(&xmatrix_cli_core::run_env::var("XMATRIX_AGENT_REGISTRATION").ok()?)
+            .ok()?;
     registration[field]
         .as_str()
         .filter(|value| !value.is_empty())
@@ -77,15 +111,11 @@ pub(super) async fn run(hub_url: &str, token: &str, command: AgentCommand) -> er
             let owner_user_id = match run_owner {
                 Some(owner) => owner,
                 None => {
-                    config::load_session_for_hub(hub_url)
-                        .await
-                        .ok_or_else(|| {
-                            CliError::Auth(
-                                "Log in as the machine owner before adding its Agent".into(),
-                            )
-                        })?
-                        .user
-                        .id
+                    session_owner_id(
+                        hub_url,
+                        "Log in as the machine owner before adding its Agent",
+                    )
+                    .await?
                 }
             };
             let preset = concrete_preset(&harness)?;
@@ -105,12 +135,7 @@ pub(super) async fn run(hub_url: &str, token: &str, command: AgentCommand) -> er
             let machine_id = config::machine_identity_for_owner(&owner_user_id)
                 .await?
                 .machine_id;
-            let key = space_key(
-                &space,
-                owner_user_id,
-                machine_id,
-                preset.id.clone(),
-            );
+            let key = space_key(&space, owner_user_id, machine_id, preset.id.clone());
             // The Agent is granted the owner's Workspaces on this machine, so a
             // default directory that is not one yet is registered first.
             let default_workspace = match workspace {
@@ -171,11 +196,10 @@ pub(super) async fn run(hub_url: &str, token: &str, command: AgentCommand) -> er
             let key = resolve_key(hub_url, &space, owner, machine, harness).await?;
             let mut value = details(hub_url, token, &space, &key).await?;
             // What a launch of it adds on its machine, as the Hub resolves it.
-            let catalog: Value = http::request_json(
-                &with_route(hub_url, &protocol::space_agent_registrations_route(&space)),
-                "GET",
-                Some(token),
-                None,
+            let catalog = hub_get(
+                hub_url,
+                token,
+                &protocol::space_agent_registrations_route(&space),
             )
             .await?;
             if let Some(listed) = catalog["registrations"]
@@ -192,9 +216,7 @@ pub(super) async fn run(hub_url: &str, token: &str, command: AgentCommand) -> er
                     "/api/spaces/{}/app-connections",
                     urlencoding::encode(&space)
                 );
-                let catalog: Value =
-                    http::request_json(&with_route(hub_url, &route), "GET", Some(token), None)
-                        .await?;
+                let catalog = hub_get(hub_url, token, &route).await?;
                 value["connections"] = Value::Array(
                     catalog["connections"]
                         .as_array()
@@ -280,14 +302,13 @@ async fn list(
 ) -> error::Result<()> {
     // Like the Agents page, the list asks the Space's daemons to read quota
     // again (each at most once a minute); the next list shows that reading.
-    let value: Value = http::request_json(
+    let value = hub_get(
+        hub_url,
+        token,
         &format!(
             "{}?quota=refresh",
-            with_route(hub_url, &protocol::space_agent_registrations_route(space))
+            protocol::space_agent_registrations_route(space)
         ),
-        "GET",
-        Some(token),
-        None,
     )
     .await?;
     let mut registrations = value["registrations"]
@@ -322,18 +343,13 @@ async fn list(
         return Ok(());
     }
     if registrations.is_empty() {
-        match machine {
-            Some(machine) => {
-                xmatrix_cli_core::stdout::write_stdout_line(format_args!(
-                    "No Agents on Machine {machine} in Space {space}."
-                ))?;
-            }
-            None => {
-                xmatrix_cli_core::stdout::write_stdout_line(format_args!(
-                    "No Agents in Space {space}. Add one with `xmatrix agent add <harness> --space {space}`."
-                ))?;
-            }
-        }
+        let msg = match machine {
+            Some(m) => format!("No Agents on Machine {m} in Space {space}."),
+            None => format!(
+                "No Agents in Space {space}. Add one with `xmatrix agent add <harness> --space {space}`."
+            ),
+        };
+        xmatrix_cli_core::stdout::write_stdout_line(format_args!("{msg}"))?;
         return Ok(());
     }
     let text = |value: &Value| value.as_str().unwrap_or("-").to_string();
@@ -430,11 +446,10 @@ async fn describe(
     text: Option<String>,
 ) -> error::Result<()> {
     let Some(text) = text else {
-        let value: Value = http::request_json(
-            &with_route(hub_url, &protocol::space_agent_registrations_route(space)),
-            "GET",
-            Some(token),
-            None,
+        let value = hub_get(
+            hub_url,
+            token,
+            &protocol::space_agent_registrations_route(space),
         )
         .await?;
         let profile = harness_profile(&value, harness)
@@ -450,14 +465,11 @@ async fn describe(
         }
         return Ok(());
     };
-    let saved: Value = http::request_json(
-        &with_route(
-            hub_url,
-            &protocol::space_harness_profile_command_route(space),
-        ),
-        "POST",
-        Some(token),
-        Some(serde_json::json!({"harness": harness, "description": text})),
+    let saved = hub_post(
+        hub_url,
+        token,
+        &protocol::space_harness_profile_command_route(space),
+        serde_json::json!({"harness": harness, "description": text}),
     )
     .await?;
     let cleared = saved["description"].as_str().is_none_or(str::is_empty);
@@ -533,14 +545,20 @@ async fn set_space_state(
     Ok(())
 }
 
-fn space_state_command(key: &Value, current: &Value, enabled: bool) -> error::Result<Value> {
-    if current["canConfigureSpace"].as_bool() != Some(true)
-        && current["canManageOwnerGrant"].as_bool() != Some(true)
-    {
-        return Err(CliError::Launch(
-            "Only the Agent's owner or a Space owner or admin can disable or enable it".into(),
-        ));
+fn require_perm(allowed: bool, msg: &str) -> error::Result<()> {
+    if allowed {
+        Ok(())
+    } else {
+        Err(CliError::Launch(msg.into()))
     }
+}
+
+fn space_state_command(key: &Value, current: &Value, enabled: bool) -> error::Result<Value> {
+    require_perm(
+        current["canConfigureSpace"].as_bool() == Some(true)
+            || current["canManageOwnerGrant"].as_bool() == Some(true),
+        "Only the Agent's owner or a Space owner or admin can disable or enable it",
+    )?;
     let revision = current["access"]["policy"]["revision"]
         .as_u64()
         .ok_or_else(|| CliError::Launch("The Agent's Space access is unavailable".into()))?;
@@ -623,42 +641,40 @@ fn granted(current: &Value, model: &str) -> bool {
 
 /// The owner's grant, as it stands, with `model` added to the models it allows.
 fn grant_model_command(key: &Value, current: &Value, model: &str) -> error::Result<Value> {
-    if current["canManageOwnerGrant"].as_bool() != Some(true) {
-        return Err(CliError::Launch(format!(
+    require_perm(
+        current["canManageOwnerGrant"].as_bool() == Some(true),
+        &format!(
             "The Agent's owner allows {model} first: only they, or a Run of theirs, can set a model their grant does not list"
-        )));
-    }
+        ),
+    )?;
     let grant = &current["access"]["grant"];
     let revision = grant["revision"]
         .as_u64()
         .ok_or_else(|| CliError::Launch("The Agent's grant is unavailable".into()))?;
-    if grant["state"].as_str() != Some("active") {
-        return Err(CliError::Launch(
-            "The Agent is removed from this Space; add it back before setting its model".into(),
-        ));
-    }
+    require_perm(
+        grant["state"].as_str() == Some("active"),
+        "The Agent is removed from this Space; add it back before setting its model",
+    )?;
     let mut limits = grant["limits"].clone();
-    match limits["models"].as_array_mut() {
-        Some(models) => models.push(Value::String(model.to_string())),
-        None => return Err(CliError::Launch("The Agent's grant is unavailable".into())),
-    }
-    Ok(serde_json::json!({
-        "action": "owner-grant",
-        "commandId": format!("registration-model-grant:{}", uuid::Uuid::new_v4()),
-        "key": key,
-        "state": "active",
-        "expectedRevision": revision,
-        "limits": limits,
-    }))
+    limits["models"]
+        .as_array_mut()
+        .ok_or_else(|| CliError::Launch("The Agent's grant is unavailable".into()))?
+        .push(Value::String(model.to_string()));
+    Ok(owner_grant_command(
+        "registration-model-grant",
+        key,
+        "active",
+        revision,
+        limits,
+    ))
 }
 
 /// The Space's configuration, as it stands, with only its model changed.
 fn model_command(key: &Value, current: &Value, model: Option<&str>) -> error::Result<Value> {
-    if current["canConfigureSpace"].as_bool() != Some(true) {
-        return Err(CliError::Launch(
-            "Only a Space owner or admin, or a Run of theirs, can set an Agent's model".into(),
-        ));
-    }
+    require_perm(
+        current["canConfigureSpace"].as_bool() == Some(true),
+        "Only a Space owner or admin, or a Run of theirs, can set an Agent's model",
+    )?;
     let mut configuration = current["configuration"].clone();
     let fields = configuration
         .as_object_mut()
@@ -705,13 +721,7 @@ async fn resolve_key(
 ) -> error::Result<Value> {
     let owner = match owner {
         Some(owner) => owner,
-        None => {
-            config::load_session_for_hub(hub_url)
-                .await
-                .ok_or_else(|| CliError::Auth("Log in, or name the Agent's --owner".into()))?
-                .user
-                .id
-        }
+        None => session_owner_id(hub_url, "Log in, or name the Agent's --owner").await?,
     };
     let machine = match machine {
         Some(machine) => machine,
@@ -770,6 +780,20 @@ fn access_disclosure(name: &str, grant: &Value) -> Vec<String> {
     lines
 }
 
+fn emit_access_disclosure(name: &str, held: &Value, to_stderr: bool) {
+    let mut lines = access_disclosure(name, &held["fullAccess"]);
+    if offers_ask(held) {
+        lines.push(ask_disclosure(name));
+    }
+    for line in lines {
+        if to_stderr {
+            eprintln!("{line}");
+        } else {
+            println!("{line}");
+        }
+    }
+}
+
 /// The access mode this add confirms, or none when the owner already
 /// confirmed one for this harness on this machine. The disclosure is printed
 /// before anything is written; without `--access` a person at a terminal is
@@ -789,13 +813,8 @@ async fn confirm_access(
         );
         return Ok(None);
     }
-    for line in access_disclosure(&preset.display_name, &held["fullAccess"]) {
-        eprintln!("{line}");
-    }
     let asks = offers_ask(&held);
-    if asks {
-        eprintln!("{}", ask_disclosure(&preset.display_name));
-    }
+    emit_access_disclosure(&preset.display_name, &held, true);
     if access.is_some() {
         return Ok(access);
     }
@@ -828,14 +847,15 @@ async fn confirm_access(
 /// The machine owner's environment for a harness, with what full access adds
 /// to its launch and the modes it can be given, as the Hub resolves them.
 async fn held_environment(hub_url: &str, token: &str, key: &Value) -> error::Result<Value> {
-    http::request_json(
-        &with_route(hub_url, protocol::AGENT_ENVIRONMENT_QUERY_ROUTE),
-        "POST",
-        Some(token),
-        Some(
-            serde_json::json!({ "ownerUserId": key["ownerUserId"], "machineId": key["machineId"],
-            "harness": key["harness"] }),
-        ),
+    hub_post(
+        hub_url,
+        token,
+        protocol::AGENT_ENVIRONMENT_QUERY_ROUTE,
+        serde_json::json!({
+            "ownerUserId": key["ownerUserId"],
+            "machineId": key["machineId"],
+            "harness": key["harness"],
+        }),
     )
     .await
 }
@@ -860,11 +880,7 @@ async fn machine_access(
     harness: String,
     mode: Option<String>,
 ) -> error::Result<()> {
-    let owner_user_id = config::load_session_for_hub(hub_url)
-        .await
-        .ok_or_else(|| CliError::Auth("Log in as the machine owner first".into()))?
-        .user
-        .id;
+    let owner_user_id = session_owner_id(hub_url, "Log in as the machine owner first").await?;
     let preset = concrete_preset(&harness)?;
     let machine_id = config::machine_identity_for_owner(&owner_user_id)
         .await?
@@ -887,22 +903,21 @@ async fn machine_access(
                 preset.display_name
             ),
         }
-        for line in access_disclosure(&preset.display_name, &held["fullAccess"]) {
-            println!("{line}");
-        }
-        if offers_ask(&held) {
-            println!("{}", ask_disclosure(&preset.display_name));
-        }
+        emit_access_disclosure(&preset.display_name, &held, false);
         return Ok(());
     };
     let mut environment = held["environment"].clone();
     environment["launch"]["access"] = Value::String(mode.clone());
-    let _: Value = http::request_json(
-        &with_route(hub_url, protocol::AGENT_ENVIRONMENT_COMMAND_ROUTE),
-        "POST",
-        Some(token),
-        Some(serde_json::json!({ "key": key, "commandId": format!("registration-access:{}", uuid::Uuid::new_v4()),
-            "expectedVersion": held["version"], "environment": environment })),
+    hub_post(
+        hub_url,
+        token,
+        protocol::AGENT_ENVIRONMENT_COMMAND_ROUTE,
+        serde_json::json!({
+            "key": key,
+            "commandId": format!("registration-access:{}", uuid::Uuid::new_v4()),
+            "expectedVersion": held["version"],
+            "environment": environment,
+        }),
     )
     .await?;
     println!(
@@ -955,32 +970,29 @@ fn add_command(
 /// Removing an Agent from a Space revokes its owner's grant there, which its
 /// owner or a Space admin may do.
 fn remove_command(key: &Value, current: &Value) -> error::Result<Value> {
-    if current["canRemoveFromSpace"].as_bool() != Some(true) {
-        return Err(CliError::Launch(
-            "Only the Agent's owner or a Space admin can remove it from this Space".into(),
-        ));
-    }
+    require_perm(
+        current["canRemoveFromSpace"].as_bool() == Some(true),
+        "Only the Agent's owner or a Space admin can remove it from this Space",
+    )?;
     let grant = &current["access"]["grant"];
     let revision = grant["revision"]
         .as_u64()
         .ok_or_else(|| CliError::Launch("The Agent's access grant is unavailable".into()))?;
-    Ok(serde_json::json!({
-        "action": "owner-grant",
-        "commandId": format!("registration-remove:{}", uuid::Uuid::new_v4()),
-        "key": key,
-        "state": "revoked",
-        "expectedRevision": revision,
-        "limits": grant["limits"],
-    }))
+    Ok(owner_grant_command(
+        "registration-remove",
+        key,
+        "revoked",
+        revision,
+        grant["limits"].clone(),
+    ))
 }
 
 async fn details(hub_url: &str, token: &str, space: &str, key: &Value) -> error::Result<Value> {
-    let route = protocol::space_agent_registration_query_route(space);
-    http::request_json(
-        &with_route(hub_url, &route),
-        "POST",
-        Some(token),
-        Some(key.clone()),
+    hub_post(
+        hub_url,
+        token,
+        &protocol::space_agent_registration_query_route(space),
+        key.clone(),
     )
     .await
 }
@@ -991,12 +1003,11 @@ async fn command_request(
     space: &str,
     body: Value,
 ) -> error::Result<Value> {
-    let route = protocol::space_agent_registration_command_route(space);
-    http::request_json(
-        &with_route(hub_url, &route),
-        "POST",
-        Some(token),
-        Some(body),
+    hub_post(
+        hub_url,
+        token,
+        &protocol::space_agent_registration_command_route(space),
+        body,
     )
     .await
 }

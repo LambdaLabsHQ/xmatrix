@@ -1,5 +1,6 @@
 use std::time::Duration;
 
+use reqwest::Method;
 use serde::{Deserialize, Serialize};
 use serde_json::{Map, Value, json};
 use urlencoding::encode as enc;
@@ -7,6 +8,11 @@ use uuid::Uuid;
 use xmatrix_cli_core::http;
 use xmatrix_cli_core::protocol::{HubRoutes, with_route};
 
+use crate::hub::{
+    SubscribeKind, channel_path, format_block_address, format_subscription_placement_note,
+    non_empty, put_comment_flags, space_path, str_map, subscribe_request, unsubscribe_request,
+    with_query,
+};
 use crate::{MarkedQuestion, ReplyAuthor, send_marked_question};
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize)]
@@ -173,7 +179,6 @@ pub enum MarkedControl {
 }
 
 impl MarkedControl {
-    /// Whether the action can close with an empty body (e.g. `delete`, `react`, `cancel`, cards with optional reason).
     pub fn allows_empty_body(&self) -> bool {
         !matches!(
             self,
@@ -191,9 +196,6 @@ impl MarkedControl {
         )
     }
 
-    /// Whether executing this control counts as a visible document contribution
-    /// (inline comments on Flow blocks or Memory Pages), so turns that respond
-    /// purely with inline comments satisfy live-sync without appending chat prose.
     pub fn counts_as_doc_contribution(&self) -> bool {
         matches!(
             self,
@@ -209,10 +211,6 @@ impl MarkedControl {
         )
     }
 
-    /// Whether executing this control intentionally yields the Agent's turn to
-    /// wait on a person, another Agent, an external subscription, or a
-    /// lifecycle transition (unlike housekeeping actions such as `react`,
-    /// `move`, or `page link`).
     pub fn yields_turn(&self) -> bool {
         match self {
             Self::CommentCreate { launch, wait, .. }
@@ -232,6 +230,28 @@ impl MarkedControl {
             | Self::RequestDelegate { .. }
             | Self::GoalClear => true,
             _ => false,
+        }
+    }
+
+    /// Explicit channel override carried by this control, if any.
+    pub fn channel_override(&self) -> Option<&str> {
+        match self {
+            Self::CommentCreate { channel, .. }
+            | Self::CommentReply { channel, .. }
+            | Self::CommentResolve { channel, .. }
+            | Self::CommentCrystallize { channel, .. }
+            | Self::DeleteMessage { channel, .. }
+            | Self::ReactMessage { channel, .. }
+            | Self::ChannelSubscribe { channel, .. }
+            | Self::ChannelUnsubscribe { channel, .. }
+            | Self::ChannelRename { channel }
+            | Self::ChannelLeave { channel }
+            | Self::PageLink { channel, .. }
+            | Self::PageUnlink { channel, .. }
+            | Self::PageCommentCrystallize { channel, .. }
+            | Self::CollaboratorsReconcile { channel } => channel.as_deref(),
+            Self::ChannelJoin { channel, .. } => Some(channel.as_str()),
+            _ => None,
         }
     }
 
@@ -282,113 +302,177 @@ struct HubAck {
     error: Option<String>,
 }
 
-async fn send_hub_json(
-    method: reqwest::Method,
-    url: &str,
-    token: &str,
-    body: Option<Value>,
-) -> Result<Value, String> {
-    send_hub_json_inner(method, url, token, body, false).await
+/// Shared execution context for Hub-backed marked controls, factoring route
+/// construction, idempotency headers, auth, body validation, and outcome shaping.
+struct HubControlRpc<'a> {
+    hub_url: &'a str,
+    token: &'a str,
+    current_channel_id: &'a str,
+    author: ReplyAuthor<'a>,
+    body: &'a str,
+    final_for: Option<&'a str>,
 }
 
-async fn send_hub_json_idempotent(
-    method: reqwest::Method,
-    url: &str,
-    token: &str,
-    body: Option<Value>,
-) -> Result<Value, String> {
-    send_hub_json_inner(method, url, token, body, true).await
-}
-
-async fn send_hub_json_inner(
-    method: reqwest::Method,
-    url: &str,
-    token: &str,
-    body: Option<Value>,
-    idempotent: bool,
-) -> Result<Value, String> {
-    let client = http::client().map_err(|err| err.to_string())?;
-    let mut request = client
-        .request(method, url)
-        .bearer_auth(token)
-        .timeout(Duration::from_secs(30));
-    if idempotent {
-        request = request.header(http::IDEMPOTENCY_KEY_HEADER, Uuid::new_v4().to_string());
+impl<'a> HubControlRpc<'a> {
+    fn target_channel(&self, channel: &'a Option<String>) -> &'a str {
+        channel.as_deref().unwrap_or(self.current_channel_id)
     }
-    if let Some(body) = body {
-        let bytes = serde_json::to_vec(&body).map_err(|err| err.to_string())?;
-        if bytes.len() > 64 * 1024 {
-            return Err("the control payload exceeds the Hub's 64 KiB limit".into());
+
+    fn require_body(&self, err: &str) -> Result<&'a str, String> {
+        non_empty(Some(self.body)).ok_or_else(|| err.into())
+    }
+
+    fn optional_reason(&self) -> Option<String> {
+        non_empty(Some(self.body)).map(str::to_string)
+    }
+
+    fn scoped_final(&self, target_channel: &str) -> Option<&'a str> {
+        self.final_for
+            .filter(|_| target_channel == self.current_channel_id)
+    }
+
+    async fn send(
+        &self,
+        method: Method,
+        route: &str,
+        body: Option<Value>,
+        idempotent: bool,
+    ) -> Result<Value, String> {
+        let client = http::client().map_err(|e| e.to_string())?;
+        let mut request = client
+            .request(method, with_route(self.hub_url, route))
+            .bearer_auth(self.token)
+            .timeout(Duration::from_secs(30));
+        if idempotent {
+            request = request.header(http::IDEMPOTENCY_KEY_HEADER, Uuid::new_v4().to_string());
         }
-        request = request
-            .header(reqwest::header::CONTENT_TYPE, "application/json")
-            .body(bytes);
+        if let Some(body) = body {
+            let bytes = serde_json::to_vec(&body).map_err(|e| e.to_string())?;
+            if bytes.len() > 64 * 1024 {
+                return Err("the control payload exceeds the Hub's 64 KiB limit".into());
+            }
+            request = request
+                .header(reqwest::header::CONTENT_TYPE, "application/json")
+                .body(bytes);
+        }
+        let response = http::send_with_retry(request)
+            .await
+            .map_err(|e| e.to_string())?;
+        let status = response.status();
+        let text = response.text().await.unwrap_or_default();
+        let parsed: Option<Value> = serde_json::from_str(&text).ok();
+        if let Some(ref value) = parsed
+            && let Ok(ack) = serde_json::from_value::<HubAck>(value.clone())
+            && let Some(reason) = ack.refusal.or(ack.error)
+        {
+            return Err(reason);
+        }
+        if !status.is_success() {
+            return Err(format!("the Hub rejected the action ({status})"));
+        }
+        Ok(parsed.unwrap_or(Value::Null))
     }
-    let response = http::send_with_retry(request)
-        .await
-        .map_err(|err| err.to_string())?;
-    let status = response.status();
-    let text = response.text().await.unwrap_or_default();
-    let parsed: Option<Value> = serde_json::from_str(&text).ok();
-    if let Some(ref value) = parsed
-        && let Ok(ack) = serde_json::from_value::<HubAck>(value.clone())
-        && let Some(reason) = ack.refusal.or(ack.error)
-    {
-        return Err(reason);
+
+    async fn send_channel(
+        &self,
+        ch: &str,
+        suffix: &str,
+        method: Method,
+        body: Option<Value>,
+        idemp: bool,
+    ) -> Result<Value, String> {
+        self.send(method, &channel_path(ch, suffix), body, idemp)
+            .await
     }
-    if !status.is_success() {
-        return Err(format!("the Hub rejected the action ({status})"));
+
+    async fn send_space(
+        &self,
+        ch: &str,
+        suffix: &str,
+        method: Method,
+        body: Option<Value>,
+        idemp: bool,
+    ) -> Result<Value, String> {
+        let value = self
+            .send_channel(ch, "/page-space", Method::GET, None, true)
+            .await?;
+        let space = non_empty(value["spaceId"].as_str())
+            .ok_or_else(|| "could not resolve this Channel's Space".to_string())?;
+        self.send(method, &space_path(space, suffix), body, idemp)
+            .await
     }
-    Ok(parsed.unwrap_or(Value::Null))
+
+    async fn post_summary(
+        &self,
+        route: &str,
+        body: Value,
+        summary: String,
+    ) -> Result<MarkedControlOutcome, String> {
+        self.send(Method::POST, route, Some(body), false).await?;
+        Ok(MarkedControlOutcome::summary(summary))
+    }
+
+    async fn post_card(
+        &self,
+        route: &str,
+        body: Value,
+        base: String,
+    ) -> Result<MarkedControlOutcome, String> {
+        let answer = self.send(Method::POST, route, Some(body), false).await?;
+        Ok(MarkedControlOutcome::from_card(base, &answer))
+    }
+
+    async fn ch_summary(
+        &self,
+        ch: &str,
+        suffix: &str,
+        method: Method,
+        body: Option<Value>,
+        summary: String,
+    ) -> Result<MarkedControlOutcome, String> {
+        self.send_channel(ch, suffix, method, body, true).await?;
+        Ok(MarkedControlOutcome::summary(summary))
+    }
+
+    async fn sp_summary(
+        &self,
+        ch: &str,
+        suffix: &str,
+        method: Method,
+        body: Option<Value>,
+        idemp: bool,
+        summary: String,
+    ) -> Result<MarkedControlOutcome, String> {
+        self.send_space(ch, suffix, method, body, idemp).await?;
+        Ok(MarkedControlOutcome::summary(summary))
+    }
+
+    async fn resolve_machine_id(&self, machine: &str) -> Result<String, String> {
+        let target = machine.trim();
+        if target.starts_with("machine:") {
+            return Ok(target.to_string());
+        }
+        let value = self
+            .send(Method::GET, HubRoutes::MACHINE_DAEMONS, None, true)
+            .await?;
+        let matches: std::collections::BTreeSet<String> = value["daemons"]
+            .as_array()
+            .into_iter()
+            .flatten()
+            .filter_map(|d| {
+                let id = d["machineId"].as_str()?;
+                let name = d["machineName"].as_str().unwrap_or_default();
+                (id == target || name.eq_ignore_ascii_case(target)).then(|| id.to_string())
+            })
+            .collect();
+        match matches.len() {
+            1 => Ok(matches.into_iter().next().unwrap()),
+            0 => Err(format!("no Machine named '{target}'")),
+            _ => Err(format!("machine '{target}' matches more than one Machine")),
+        }
+    }
 }
 
-async fn resolve_page_space(
-    hub_url: &str,
-    token: &str,
-    channel_id: &str,
-) -> Result<String, String> {
-    let url = with_route(
-        hub_url,
-        &format!("/api/channels/{}/page-space", enc(channel_id)),
-    );
-    let value = send_hub_json_idempotent(reqwest::Method::GET, &url, token, None).await?;
-    value["spaceId"]
-        .as_str()
-        .map(str::trim)
-        .filter(|id| !id.is_empty())
-        .map(str::to_string)
-        .ok_or_else(|| "could not resolve this Channel's Space".into())
-}
-
-async fn resolve_machine_id(hub_url: &str, token: &str, machine: &str) -> Result<String, String> {
-    let target = machine.trim();
-    if target.starts_with("machine:") {
-        return Ok(target.to_string());
-    }
-    let url = with_route(hub_url, HubRoutes::MACHINE_DAEMONS);
-    let value = send_hub_json_idempotent(reqwest::Method::GET, &url, token, None).await?;
-    let daemons = value["daemons"].as_array().cloned().unwrap_or_default();
-    let matches: std::collections::BTreeSet<String> = daemons
-        .iter()
-        .filter_map(|daemon| {
-            let id = daemon["machineId"].as_str()?;
-            let name = daemon["machineName"].as_str().unwrap_or_default();
-            (id == target || name.eq_ignore_ascii_case(target)).then(|| id.to_string())
-        })
-        .collect();
-    match matches.len() {
-        1 => Ok(matches.into_iter().next().unwrap()),
-        0 => Err(format!("no Machine named '{target}'")),
-        _ => Err(format!("machine '{target}' matches more than one Machine")),
-    }
-}
-
-fn optional_reason(body: &str) -> Option<String> {
-    let trimmed = body.trim();
-    (!trimmed.is_empty()).then(|| trimmed.to_string())
-}
-
-/// Committed result of executing a Hub-backed `MarkedControl`.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct MarkedControlOutcome {
     pub summary: String,
@@ -408,20 +492,23 @@ impl MarkedControlOutcome {
     }
 
     fn from_card(base: String, value: &Value) -> Self {
-        let block_id = value["messageId"]
-            .as_str()
-            .or_else(|| value["blockMessageId"].as_str())
-            .map(str::trim)
-            .filter(|id| !id.is_empty())
-            .map(str::to_string);
-        let sequence = value["sequence"].as_u64().filter(|seq| *seq > 0);
-        let address = match (&block_id, sequence) {
-            (Some(id), Some(seq)) => format!(" [#{seq} ({id})]"),
-            (Some(id), None) => format!(" [{id}]"),
-            _ => String::new(),
-        };
+        let block_id = non_empty(
+            value["messageId"]
+                .as_str()
+                .or_else(|| value["blockMessageId"].as_str()),
+        )
+        .map(str::to_string);
+        Self::with_address(
+            base,
+            block_id,
+            value["sequence"].as_u64().filter(|seq| *seq > 0),
+        )
+    }
+
+    fn with_address(base: String, block_id: Option<String>, sequence: Option<u64>) -> Self {
+        let addr = format_block_address(block_id.as_deref(), sequence);
         Self {
-            summary: format!("{base}{address}"),
+            summary: format!("{base}{addr}"),
             block_id,
             sequence,
             block_channel: None,
@@ -429,73 +516,25 @@ impl MarkedControlOutcome {
     }
 
     fn with_channel(mut self, channel: Option<&str>) -> Self {
-        self.block_channel = channel
-            .map(str::trim)
-            .filter(|id| !id.is_empty())
-            .map(str::to_string);
+        self.block_channel = non_empty(channel).map(str::to_string);
         self
-    }
-}
-
-fn insert_comment_context(
-    payload: &mut Map<String, Value>,
-    before: Option<&str>,
-    after: Option<&str>,
-) {
-    if let Some(ctx_before) = before {
-        payload.insert(
-            "contextBefore".into(),
-            Value::String(ctx_before.to_string()),
-        );
-    }
-    if let Some(ctx_after) = after {
-        payload.insert("contextAfter".into(), Value::String(ctx_after.to_string()));
-    }
-}
-
-fn insert_comment_delivery_flags(
-    payload: &mut Map<String, Value>,
-    launch: bool,
-    wait: bool,
-    final_for: Option<&str>,
-    target_channel: &str,
-    current_channel_id: &str,
-) {
-    if launch {
-        payload.insert("launch".into(), Value::Bool(true));
-    }
-    if wait {
-        payload.insert("wait".into(), Value::Bool(true));
-    }
-    if let Some(exec_id) = final_for
-        && target_channel == current_channel_id
-    {
-        payload.insert(
-            "finalForExecutionId".into(),
-            Value::String(exec_id.to_string()),
-        );
     }
 }
 
 fn build_crystallize_payload(
     to: Option<&str>,
     channel_id: Option<&str>,
-    body: &str,
+    note: Option<String>,
     launch: bool,
     wait: bool,
     final_for: Option<&str>,
 ) -> Value {
-    let mut payload = Map::new();
-    if let Some(target) = to {
-        payload.insert("to".into(), Value::String(target.to_string()));
-    }
-    if let Some(channel) = channel_id {
-        payload.insert("channelId".into(), Value::String(channel.to_string()));
-    }
-    if let Some(note) = optional_reason(body) {
-        payload.insert("note".into(), Value::String(note));
-    }
-    insert_comment_delivery_flags(&mut payload, launch, wait, final_for, "", "");
+    let mut payload = str_map(&[
+        ("to", to),
+        ("channelId", channel_id),
+        ("note", note.as_deref()),
+    ]);
+    put_comment_flags(&mut payload, launch, wait, final_for);
     Value::Object(payload)
 }
 
@@ -505,26 +544,27 @@ fn crystallize_control_outcome(
     capture_channel: bool,
 ) -> MarkedControlOutcome {
     if answer["mode"].as_str() == Some("self") {
-        let card_ref = if answer["noteReply"].is_object() {
+        let card = if answer["noteReply"].is_object() {
             &answer["noteReply"]
         } else {
             &answer["comment"]
         };
-        return if card_ref.is_object() {
-            MarkedControlOutcome::from_card(format!("marked {subject} resolving (self)"), card_ref)
+        let base = format!("marked {subject} resolving (self)");
+        return if card.is_object() {
+            MarkedControlOutcome::from_card(base, card)
         } else {
-            MarkedControlOutcome::summary(format!("marked {subject} resolving (self)"))
+            MarkedControlOutcome::summary(base)
         };
     }
     let resolver = answer["resolver"].as_str().unwrap_or("auto");
-    let card_ref = if answer["triggerMessage"].is_object() {
+    let card = if answer["triggerMessage"].is_object() {
         &answer["triggerMessage"]
     } else {
         &answer["comment"]
     };
     let outcome = MarkedControlOutcome::from_card(
         format!("initiated crystallization on {subject} via @{resolver}"),
-        card_ref,
+        card,
     );
     if capture_channel {
         outcome.with_channel(answer["channelId"].as_str())
@@ -533,8 +573,6 @@ fn crystallize_control_outcome(
     }
 }
 
-/// Executes a Hub-backed token-stream control action (`MarkedControl`) as the Run.
-/// Goal actions are handled locally by `runtime_marked_reply`.
 pub async fn execute_marked_control(
     hub_url: &str,
     token: &str,
@@ -568,854 +606,214 @@ pub async fn execute_marked_control_with_version(
     final_for: Option<&str>,
     expected_entity_version: Option<u64>,
 ) -> Result<MarkedControlOutcome, String> {
+    let rpc = HubControlRpc {
+        hub_url,
+        token,
+        current_channel_id,
+        author,
+        body,
+        final_for,
+    };
+    let version = expected_entity_version.filter(|&v| v >= 1);
+
     match control {
         MarkedControl::Question(question) => {
-            let receipt = send_marked_question(hub_url, token, question, body).await?;
-            let address = match (&receipt.message_id, receipt.sequence) {
-                (Some(id), Some(seq)) => format!(" [#{seq} ({id})]"),
-                (Some(id), None) => format!(" [{id}]"),
-                _ => String::new(),
-            };
-            Ok(MarkedControlOutcome {
-                summary: format!("question card for {}{address}", question.who),
-                block_id: receipt.message_id,
-                sequence: receipt.sequence,
-                block_channel: None,
-            })
+            let r = send_marked_question(hub_url, token, question, body).await?;
+            Ok(MarkedControlOutcome::with_address(format!("question card for {}", question.who), r.message_id, r.sequence))
         }
-        MarkedControl::CommentCreate {
-            target_message_id,
-            quote,
-            before,
-            after,
-            channel,
-            launch,
-            wait,
-        } => {
-            let text = body.trim();
-            if text.is_empty() {
-                return Err("inline comment body is required".into());
-            }
-            let target_channel = channel.as_deref().unwrap_or(current_channel_id);
-            let mut payload = Map::new();
-            payload.insert("quote".into(), Value::String(quote.clone()));
-            payload.insert("body".into(), Value::String(text.to_string()));
-            if let Some(target_id) = target_message_id.as_deref() {
-                payload.insert(
-                    "targetMessageId".into(),
-                    Value::String(target_id.to_string()),
-                );
-            }
-            insert_comment_context(&mut payload, before.as_deref(), after.as_deref());
-            insert_comment_delivery_flags(
-                &mut payload,
-                *launch,
-                *wait,
-                final_for,
-                target_channel,
-                current_channel_id,
-            );
-            let route = format!("/api/channels/{}/inline-comments", enc(target_channel));
-            let answer = send_hub_json_idempotent(
-                reqwest::Method::POST,
-                &with_route(hub_url, &route),
-                token,
-                Some(Value::Object(payload)),
-            )
-            .await?;
+        MarkedControl::CommentCreate { target_message_id, quote, before, after, channel, launch, wait } => {
+            let text = rpc.require_body("inline comment body is required")?;
+            let target = rpc.target_channel(channel);
+            let mut payload = str_map(&[
+                ("quote", Some(quote)), ("body", Some(text)), ("targetMessageId", target_message_id.as_deref()),
+                ("contextBefore", before.as_deref()), ("contextAfter", after.as_deref()),
+            ]);
+            put_comment_flags(&mut payload, *launch, *wait, rpc.scoped_final(target));
+            let ans = rpc.send_channel(target, "/inline-comments", Method::POST, Some(Value::Object(payload)), true).await?;
             let preview: String = quote.chars().take(40).collect();
-            Ok(MarkedControlOutcome::from_card(
-                format!("commented on \"{preview}\""),
-                &answer["comment"],
-            ))
+            Ok(MarkedControlOutcome::from_card(format!("commented on \"{preview}\""), &ans["comment"]))
         }
-        MarkedControl::CommentReply {
-            comment_id,
-            channel,
-            launch,
-            wait,
-        } => {
-            let text = body.trim();
-            if text.is_empty() {
-                return Err("inline comment reply body is required".into());
-            }
-            let target_channel = channel.as_deref().unwrap_or(current_channel_id);
-            let mut payload = Map::new();
-            payload.insert("body".into(), Value::String(text.to_string()));
-            insert_comment_delivery_flags(
-                &mut payload,
-                *launch,
-                *wait,
-                final_for,
-                target_channel,
-                current_channel_id,
-            );
-            let route = format!(
-                "/api/channels/{}/inline-comments/{}/replies",
-                enc(target_channel),
-                enc(comment_id)
-            );
-            let answer = send_hub_json_idempotent(
-                reqwest::Method::POST,
-                &with_route(hub_url, &route),
-                token,
-                Some(Value::Object(payload)),
-            )
-            .await?;
-            Ok(MarkedControlOutcome::from_card(
-                format!("replied to comment {comment_id}"),
-                &answer["reply"],
-            ))
+        MarkedControl::CommentReply { comment_id, channel, launch, wait } => {
+            let text = rpc.require_body("inline comment reply body is required")?;
+            let target = rpc.target_channel(channel);
+            let mut payload = str_map(&[("body", Some(text))]);
+            put_comment_flags(&mut payload, *launch, *wait, rpc.scoped_final(target));
+            let ans = rpc.send_channel(target, &format!("/inline-comments/{}/replies", enc(comment_id)), Method::POST, Some(Value::Object(payload)), true).await?;
+            Ok(MarkedControlOutcome::from_card(format!("replied to comment {comment_id}"), &ans["reply"]))
         }
-        MarkedControl::CommentResolve {
-            comment_id,
-            reopen,
-            channel,
-        } => {
-            let target_channel = channel.as_deref().unwrap_or(current_channel_id);
-            let mut payload = Map::new();
-            payload.insert(
-                "status".into(),
-                Value::String(if *reopen { "open" } else { "resolved" }.into()),
-            );
-            if let Some(note) = optional_reason(body) {
-                payload.insert("note".into(), Value::String(note));
-            }
-            if let Some(exec_id) = final_for
-                && target_channel == current_channel_id
-            {
-                payload.insert(
-                    "finalForExecutionId".into(),
-                    Value::String(exec_id.to_string()),
-                );
-            }
-            let route = format!(
-                "/api/channels/{}/inline-comments/{}",
-                enc(target_channel),
-                enc(comment_id)
-            );
-            let answer = send_hub_json_idempotent(
-                reqwest::Method::PATCH,
-                &with_route(hub_url, &route),
-                token,
-                Some(Value::Object(payload)),
-            )
-            .await?;
+        MarkedControl::CommentResolve { comment_id, reopen, channel } => {
+            let target = rpc.target_channel(channel);
+            let reason = rpc.optional_reason();
+            let payload = str_map(&[
+                ("status", Some(if *reopen { "open" } else { "resolved" })),
+                ("note", reason.as_deref()),
+                ("finalForExecutionId", rpc.scoped_final(target)),
+            ]);
+            let ans = rpc.send_channel(target, &format!("/inline-comments/{}", enc(comment_id)), Method::PATCH, Some(Value::Object(payload)), true).await?;
             let verb = if *reopen { "reopened" } else { "resolved" };
-            let card_ref = if answer["noteReply"].is_object() {
-                &answer["noteReply"]
-            } else {
-                &answer["comment"]
-            };
-            Ok(MarkedControlOutcome::from_card(
-                format!("{verb} comment {comment_id}"),
-                card_ref,
-            ))
+            let card = if ans["noteReply"].is_object() { &ans["noteReply"] } else { &ans["comment"] };
+            Ok(MarkedControlOutcome::from_card(format!("{verb} comment {comment_id}"), card))
         }
-        MarkedControl::CommentCrystallize {
-            comment_id,
-            to,
-            channel,
-            launch,
-            wait,
-        } => {
-            let target_channel = channel.as_deref().unwrap_or(current_channel_id);
-            let scoped_final = final_for.filter(|_| target_channel == current_channel_id);
-            let payload =
-                build_crystallize_payload(to.as_deref(), None, body, *launch, *wait, scoped_final);
-            let route = format!(
-                "/api/channels/{}/inline-comments/{}/crystallize",
-                enc(target_channel),
-                enc(comment_id)
-            );
-            let answer = send_hub_json(
-                reqwest::Method::POST,
-                &with_route(hub_url, &route),
-                token,
-                Some(payload),
-            )
-            .await?;
-            Ok(crystallize_control_outcome(
-                &format!("comment {comment_id}"),
-                &answer,
-                false,
-            ))
+        MarkedControl::CommentCrystallize { comment_id, to, channel, launch, wait } => {
+            let target = rpc.target_channel(channel);
+            let payload = build_crystallize_payload(to.as_deref(), None, rpc.optional_reason(), *launch, *wait, rpc.scoped_final(target));
+            let ans = rpc.send_channel(target, &format!("/inline-comments/{}/crystallize", enc(comment_id)), Method::POST, Some(payload), false).await?;
+            Ok(crystallize_control_outcome(&format!("comment {comment_id}"), &ans, false))
         }
         MarkedControl::MoveMessage { message_id, target } => {
-            let base = format!(
-                "/api/channels/{}/messages/{}/move",
-                enc(current_channel_id),
-                enc(message_id)
-            );
-            let (route, mut payload, summary) = match target {
-                MoveTarget::After(anchor) => (
-                    base,
-                    json!({ "afterMessageId": anchor }),
-                    format!("moved message {message_id} after {anchor}"),
-                ),
-                MoveTarget::Under(anchor) => (
-                    base,
-                    json!({ "underMessageId": anchor }),
-                    format!("moved message {message_id} under {anchor}"),
-                ),
-                MoveTarget::Revert => (
-                    format!("{base}/revert"),
-                    json!({}),
-                    format!("reverted move of message {message_id}"),
-                ),
+            let base = format!("/messages/{}/move", enc(message_id));
+            let (suffix, mut payload, summary) = match target {
+                MoveTarget::After(a) => (base, json!({ "afterMessageId": a }), format!("moved message {message_id} after {a}")),
+                MoveTarget::Under(a) => (base, json!({ "underMessageId": a }), format!("moved message {message_id} under {a}")),
+                MoveTarget::Revert => (format!("{base}/revert"), json!({}), format!("reverted move of message {message_id}")),
             };
-            if let Some(version) = expected_entity_version.filter(|&v| v >= 1) {
-                payload["expectedEntityVersion"] = json!(version);
+            if let Some(v) = version {
+                payload["expectedEntityVersion"] = json!(v);
             }
-            send_hub_json_idempotent(
-                reqwest::Method::POST,
-                &with_route(hub_url, &route),
-                token,
-                Some(payload),
-            )
-            .await?;
-            Ok(MarkedControlOutcome::summary(summary))
+            rpc.ch_summary(current_channel_id, &suffix, Method::POST, Some(payload), summary).await
         }
-        MarkedControl::DeleteMessage {
-            message_id,
-            channel,
-            permanent,
-        } => {
-            let target = channel.as_deref().unwrap_or(current_channel_id);
-            let mut route = format!(
-                "/api/channels/{}/messages/{}",
-                enc(target),
-                enc(message_id)
-            );
-            let mut query_parts: Vec<String> = Vec::new();
-            if *permanent {
-                query_parts.push("permanent=true".to_string());
-            }
-            if let Some(version) = expected_entity_version.filter(|&v| v >= 1) {
-                query_parts.push(format!("expectedEntityVersion={version}"));
-            }
-            if !query_parts.is_empty() {
-                route.push('?');
-                route.push_str(&query_parts.join("&"));
-            }
-            send_hub_json_idempotent(
-                reqwest::Method::DELETE,
-                &with_route(hub_url, &route),
-                token,
-                None,
-            )
-            .await?;
-            Ok(MarkedControlOutcome::summary(format!(
-                "{} message {message_id}",
-                if *permanent { "deleted" } else { "recalled" }
-            )))
+        MarkedControl::DeleteMessage { message_id, channel, permanent } => {
+            let ver = version.map(|v| v.to_string());
+            let suffix = with_query(&format!("/messages/{}", enc(message_id)), &[("permanent", permanent.then_some("true")), ("expectedEntityVersion", ver.as_deref())]);
+            let verb = if *permanent { "deleted" } else { "recalled" };
+            rpc.ch_summary(rpc.target_channel(channel), &suffix, Method::DELETE, None, format!("{verb} message {message_id}")).await
         }
-        MarkedControl::ReactMessage {
-            message_id,
-            emoji,
-            channel,
-        } => {
-            let target = channel.as_deref().unwrap_or(current_channel_id);
-            let route = format!(
-                "/api/channels/{}/messages/{}/reactions",
-                enc(target),
-                enc(message_id)
-            );
-            send_hub_json_idempotent(
-                reqwest::Method::POST,
-                &with_route(hub_url, &route),
-                token,
-                Some(json!({ "emoji": emoji })),
-            )
-            .await?;
-            Ok(MarkedControlOutcome::summary(format!(
-                "reacted {emoji} on {message_id}"
-            )))
+        MarkedControl::ReactMessage { message_id, emoji, channel } => {
+            rpc.ch_summary(rpc.target_channel(channel), &format!("/messages/{}/reactions", enc(message_id)), Method::POST, Some(json!({ "emoji": emoji })), format!("reacted {emoji} on {message_id}")).await
         }
-        MarkedControl::RequestAnswer {
-            request_ref,
-            outcome,
-        } => {
-            send_hub_json(
-                reqwest::Method::POST,
-                &with_route(hub_url, HubRoutes::NORN_REQUEST_ANSWER),
-                token,
-                Some(json!({
-                    "requestRef": request_ref,
-                    "outcome": outcome,
-                    "text": body.trim(),
-                })),
-            )
-            .await?;
-            Ok(MarkedControlOutcome::summary(format!(
-                "recorded {:?} on request {request_ref}",
-                outcome
-            )))
+        MarkedControl::RequestAnswer { request_ref, outcome } => {
+            rpc.post_summary(HubRoutes::NORN_REQUEST_ANSWER, json!({ "requestRef": request_ref, "outcome": outcome, "text": body.trim() }), format!("recorded {outcome:?} on request {request_ref}")).await
         }
         MarkedControl::RequestDelegate { request_ref, to } => {
-            send_hub_json(
-                reqwest::Method::POST,
-                &with_route(hub_url, HubRoutes::NORN_REQUEST_DELEGATE),
-                token,
-                Some(json!({
-                    "requestRef": request_ref,
-                    "to": to,
-                    "reason": body.trim(),
-                })),
-            )
-            .await?;
-            Ok(MarkedControlOutcome::summary(format!(
-                "delegated request {request_ref} to {to}"
-            )))
+            rpc.post_summary(HubRoutes::NORN_REQUEST_DELEGATE, json!({ "requestRef": request_ref, "to": to, "reason": body.trim() }), format!("delegated request {request_ref} to {to}")).await
         }
         MarkedControl::RequestCancel { request_ref } => {
-            send_hub_json(
-                reqwest::Method::POST,
-                &with_route(hub_url, HubRoutes::NORN_REQUEST_CALL_OFF),
-                token,
-                Some(json!({ "requestRef": request_ref })),
-            )
-            .await?;
-            Ok(MarkedControlOutcome::summary(format!(
-                "cancelled request {request_ref}"
-            )))
+            rpc.post_summary(HubRoutes::NORN_REQUEST_CALL_OFF, json!({ "requestRef": request_ref }), format!("cancelled request {request_ref}")).await
         }
-        MarkedControl::CardSecretAdd {
-            secret_ref,
-            env_name,
-            description,
-        } => {
-            let answer = send_hub_json(
-                reqwest::Method::POST,
-                &with_route(hub_url, HubRoutes::SECRET_REQUESTS),
-                token,
-                Some(json!({
-                    "secretRef": secret_ref,
-                    "envName": env_name,
-                    "description": description,
-                    "reason": optional_reason(body),
-                })),
-            )
-            .await?;
-            Ok(MarkedControlOutcome::from_card(
-                format!("opened secret-add card for {secret_ref}"),
-                &answer,
-            ))
+        MarkedControl::CardSecretAdd { secret_ref, env_name, description } => {
+            rpc.post_card(HubRoutes::SECRET_REQUESTS, json!({ "secretRef": secret_ref, "envName": env_name, "description": description, "reason": rpc.optional_reason() }), format!("opened secret-add card for {secret_ref}")).await
         }
         MarkedControl::CardSecretAccess { secret_refs } => {
-            let answer = send_hub_json(
-                reqwest::Method::POST,
-                &with_route(hub_url, HubRoutes::SECRET_REQUESTS),
-                token,
-                Some(json!({
-                    "access": "auto",
-                    "secretRefs": secret_refs,
-                    "reason": optional_reason(body),
-                })),
-            )
-            .await?;
-            Ok(MarkedControlOutcome::from_card(
-                format!("opened secret-access card for {}", secret_refs.join(", ")),
-                &answer,
-            ))
+            rpc.post_card(HubRoutes::SECRET_REQUESTS, json!({ "access": "auto", "secretRefs": secret_refs, "reason": rpc.optional_reason() }), format!("opened secret-access card for {}", secret_refs.join(", "))).await
         }
         MarkedControl::CardSignIn { harness, machine } => {
-            let mut payload = json!({
-                "harness": harness,
-                "requestId": Uuid::new_v4().to_string(),
-            });
-            if let Some(machine) = machine.as_deref() {
-                payload["machineId"] = resolve_machine_id(hub_url, token, machine).await?.into();
+            let mut payload = json!({ "harness": harness, "requestId": Uuid::new_v4().to_string() });
+            if let Some(m) = machine.as_deref() {
+                payload["machineId"] = rpc.resolve_machine_id(m).await?.into();
             }
-            if let Some(reason) = optional_reason(body) {
+            if let Some(reason) = rpc.optional_reason() {
                 payload["reason"] = reason.into();
             }
-            let answer = send_hub_json(
-                reqwest::Method::POST,
-                &with_route(hub_url, HubRoutes::HARNESS_SIGN_IN_REQUESTS),
-                token,
-                Some(payload),
-            )
-            .await?;
-            Ok(MarkedControlOutcome::from_card(
-                format!("opened sign-in card for {harness}"),
-                &answer,
-            ))
+            rpc.post_card(HubRoutes::HARNESS_SIGN_IN_REQUESTS, payload, format!("opened sign-in card for {harness}")).await
         }
-        MarkedControl::CardSettings {
-            settings,
-            proposals,
-        } => {
-            let mut proposal_map = Map::new();
-            for (address, value) in proposals {
-                proposal_map.insert(address.clone(), Value::from(value.clone()));
-            }
-            let mut payload = json!({
-                "settings": settings,
-                "proposals": proposal_map,
-                "requestId": Uuid::new_v4().to_string(),
-            });
-            if let Some(reason) = optional_reason(body) {
+        MarkedControl::CardSettings { settings, proposals } => {
+            let pmap: Map<String, Value> = proposals.iter().map(|(k, v)| (k.clone(), Value::from(v.clone()))).collect();
+            let mut payload = json!({ "settings": settings, "proposals": pmap, "requestId": Uuid::new_v4().to_string() });
+            if let Some(reason) = rpc.optional_reason() {
                 payload["reason"] = reason.into();
             }
-            let answer = send_hub_json(
-                reqwest::Method::POST,
-                &with_route(hub_url, HubRoutes::SETTINGS_REQUESTS),
-                token,
-                Some(payload),
-            )
-            .await?;
-            Ok(MarkedControlOutcome::from_card(
-                format!("opened settings card for {}", settings.join(", ")),
-                &answer,
-            ))
+            rpc.post_card(HubRoutes::SETTINGS_REQUESTS, payload, format!("opened settings card for {}", settings.join(", "))).await
         }
-        MarkedControl::ChannelSubscribe {
-            url,
-            channel,
-            under,
-            after,
-        } => {
-            let target = channel.as_deref().unwrap_or(current_channel_id);
-            let trimmed_url = url.trim();
-            let is_space_flows = trimmed_url.eq_ignore_ascii_case("space:flows");
-            let is_space_pages = trimmed_url.eq_ignore_ascii_case("space:pages");
-            let is_space_source = is_space_flows || is_space_pages;
-            let is_workflow =
-                url.starts_with("https://github.com/") && url.contains("/actions/runs/");
-            let suffix = if is_space_source {
-                "space-flows"
-            } else if is_workflow {
-                "workflow-runs"
-            } else {
-                "pull-requests"
-            };
-            let route = format!("/api/channels/{}/{suffix}", enc(target));
-            let payload = if is_space_source {
-                let mut body = json!({
-                    "enabled": true,
-                    "source": if is_space_pages { "pages" } else { "flows" }
-                });
-                if let Some(u) = under.as_deref().map(str::trim).filter(|s| !s.is_empty()) {
-                    body["underMessageId"] = json!(u);
-                }
-                if let Some(a) = after.as_deref().map(str::trim).filter(|s| !s.is_empty()) {
-                    body["afterMessageId"] = json!(a);
-                }
-                body
-            } else {
-                crate::build_subscribe_payload(url, under.as_deref(), after.as_deref())
-            };
-            let answer = send_hub_json_idempotent(
-                reqwest::Method::POST,
-                &with_route(hub_url, &route),
-                token,
-                Some(payload),
-            )
-            .await?;
-            if !is_workflow
-                && !is_space_flows
-                && answer["subscription"].as_str() != Some("subscribed")
-            {
-                return Err(format!(
-                    "subscription was not accepted ({})",
-                    answer["subscription"].as_str().unwrap_or("unsubscribed")
-                ));
+        MarkedControl::ChannelSubscribe { url, channel, under, after } => {
+            let target = rpc.target_channel(channel);
+            let (kind, suffix, payload) = subscribe_request(url, under.as_deref(), after.as_deref());
+            let ans = rpc.send_channel(target, suffix, Method::POST, Some(payload), true).await?;
+            if !matches!(kind, SubscribeKind::WorkflowRun | SubscribeKind::SpaceFlows) && ans["subscription"].as_str() != Some("subscribed") {
+                return Err(format!("subscription was not accepted ({})", ans["subscription"].as_str().unwrap_or("unsubscribed")));
             }
-            let block_note = crate::format_subscription_placement_note(&answer);
             Ok(MarkedControlOutcome {
-                summary: format!("subscribed {url} in channel {target}{block_note}"),
-                block_id: answer["blockMessageId"]
-                    .as_str()
-                    .map(str::trim)
-                    .filter(|id| !id.is_empty())
-                    .map(str::to_string),
-                sequence: answer["sequence"].as_u64().filter(|seq| *seq > 0),
+                summary: format!("subscribed {url} in channel {target}{}", format_subscription_placement_note(&ans)),
+                block_id: non_empty(ans["blockMessageId"].as_str()).map(str::to_string),
+                sequence: ans["sequence"].as_u64().filter(|seq| *seq > 0),
                 block_channel: None,
             })
         }
-        MarkedControl::ChannelUnsubscribe {
-            target: sub_target,
-            is_relation_id,
-            channel,
-        } => {
-            let target_channel = channel.as_deref().unwrap_or(current_channel_id);
-            let answer = if *is_relation_id {
-                let route = format!(
-                    "/api/channels/{}/subscriptions/{}",
-                    enc(target_channel),
-                    enc(sub_target),
-                );
-                send_hub_json_idempotent(
-                    reqwest::Method::DELETE,
-                    &with_route(hub_url, &route),
-                    token,
-                    None,
-                )
-                .await?
+        MarkedControl::ChannelUnsubscribe { target: sub, is_relation_id, channel } => {
+            let ch = rpc.target_channel(channel);
+            let (route, payload) = unsubscribe_request(ch, (!is_relation_id).then_some(sub.as_str()), is_relation_id.then_some(sub.as_str()), None, None).map_err(|e| e.to_string())?;
+            let ans = rpc.send(Method::DELETE, &route, payload, true).await?;
+            let label = non_empty(ans["source"].as_str()).unwrap_or(sub.as_str());
+            let warn = non_empty(ans["warning"].as_str()).map(|w| format!(" (warning: {w})")).unwrap_or_default();
+            let summary = if ans["removed"].as_bool().unwrap_or(false) {
+                format!("unsubscribed {label} in channel {ch}{warn}")
             } else {
-                let route = format!("/api/channels/{}/subscriptions", enc(target_channel));
-                let payload = if sub_target.starts_with("https://") {
-                    json!({ "url": sub_target })
-                } else {
-                    json!({ "source": sub_target })
-                };
-                send_hub_json_idempotent(
-                    reqwest::Method::DELETE,
-                    &with_route(hub_url, &route),
-                    token,
-                    Some(payload),
-                )
-                .await?
-            };
-            let label = answer["source"]
-                .as_str()
-                .filter(|s| !s.is_empty())
-                .unwrap_or(sub_target.as_str());
-            let removed = answer["removed"].as_bool().unwrap_or(false);
-            let warning_note = answer["warning"]
-                .as_str()
-                .filter(|s| !s.is_empty())
-                .map(|w| format!(" (warning: {w})"))
-                .unwrap_or_default();
-            let summary = if removed {
-                format!("unsubscribed {label} in channel {target_channel}{warning_note}")
-            } else {
-                format!("{label} was not subscribed in channel {target_channel}")
+                format!("{label} was not subscribed in channel {ch}")
             };
             Ok(MarkedControlOutcome::summary(summary))
         }
         MarkedControl::ChannelRename { channel } => {
-            let target = channel.as_deref().unwrap_or(current_channel_id);
+            let target = rpc.target_channel(channel);
             let name = body.trim().trim_start_matches('#');
             if name.is_empty() {
                 return Err("channel name is required".into());
             }
-            let route = format!("/api/channels/{}", enc(target));
-            send_hub_json_idempotent(
-                reqwest::Method::PATCH,
-                &with_route(hub_url, &route),
-                token,
-                Some(json!({ "name": name })),
-            )
-            .await?;
-            Ok(MarkedControlOutcome::summary(format!(
-                "renamed channel {target} to {name}"
-            )))
+            rpc.ch_summary(target, "", Method::PATCH, Some(json!({ "name": name })), format!("renamed channel {target} to {name}")).await
         }
-        MarkedControl::ChannelJoin {
-            channel,
-            member_name,
-        } => {
-            let route = format!("/api/channels/{}/join", enc(channel));
-            let member = member_name.as_deref().unwrap_or(author.agent_name);
-            send_hub_json_idempotent(
-                reqwest::Method::POST,
-                &with_route(hub_url, &route),
-                token,
-                Some(json!({
-                    "memberName": member,
-                    "senderAgentId": author.agent_id,
-                    "senderAgentName": author.agent_name,
-                    "senderAgentInstanceId": author.instance_id,
-                })),
-            )
-            .await?;
-            Ok(MarkedControlOutcome::summary(format!(
-                "joined channel {channel}"
-            )))
+        MarkedControl::ChannelJoin { channel, member_name } => {
+            let member = member_name.as_deref().unwrap_or(rpc.author.agent_name);
+            rpc.ch_summary(channel, "/join", Method::POST, Some(json!({ "memberName": member, "senderAgentId": rpc.author.agent_id, "senderAgentName": rpc.author.agent_name, "senderAgentInstanceId": rpc.author.instance_id })), format!("joined channel {channel}")).await
         }
         MarkedControl::ChannelLeave { channel } => {
-            let target = channel.as_deref().unwrap_or(current_channel_id);
-            let route = format!("/api/channels/{}/leave", enc(target));
-            send_hub_json_idempotent(
-                reqwest::Method::POST,
-                &with_route(hub_url, &route),
-                token,
-                None,
-            )
-            .await?;
-            Ok(MarkedControlOutcome::summary(format!(
-                "left channel {target}"
-            )))
+            let target = rpc.target_channel(channel);
+            rpc.ch_summary(target, "/leave", Method::POST, None, format!("left channel {target}")).await
         }
-        MarkedControl::PageLink {
-            page_id,
-            block_id,
-            channel,
-        } => {
-            let target = channel.as_deref().unwrap_or(current_channel_id);
-            let space = resolve_page_space(hub_url, token, target).await?;
-            let route = format!("/api/spaces/{}/page-links", enc(&space));
-            send_hub_json_idempotent(
-                reqwest::Method::POST,
-                &with_route(hub_url, &route),
-                token,
-                Some(json!({
-                    "conversationId": target,
-                    "pageId": page_id,
-                    "blockId": block_id,
-                    "source": "reference",
-                })),
-            )
-            .await?;
-            Ok(MarkedControlOutcome::summary(format!(
-                "linked page {page_id} to {target}"
-            )))
+        MarkedControl::PageLink { page_id, block_id, channel } => {
+            let target = rpc.target_channel(channel);
+            rpc.sp_summary(target, "/page-links", Method::POST, Some(json!({ "conversationId": target, "pageId": page_id, "blockId": block_id, "source": "reference" })), true, format!("linked page {page_id} to {target}")).await
         }
         MarkedControl::PageUnlink { page_id, channel } => {
-            let target = channel.as_deref().unwrap_or(current_channel_id);
-            let space = resolve_page_space(hub_url, token, target).await?;
-            let route = format!(
-                "/api/spaces/{}/page-links?pageId={}&conversationId={}",
-                enc(&space),
-                enc(page_id),
-                enc(target),
-            );
-            send_hub_json_idempotent(
-                reqwest::Method::DELETE,
-                &with_route(hub_url, &route),
-                token,
-                None,
-            )
-            .await?;
-            Ok(MarkedControlOutcome::summary(format!(
-                "unlinked page {page_id} from {target}"
-            )))
+            let target = rpc.target_channel(channel);
+            let suffix = with_query("/page-links", &[("pageId", Some(page_id)), ("conversationId", Some(target))]);
+            rpc.sp_summary(target, &suffix, Method::DELETE, None, true, format!("unlinked page {page_id} from {target}")).await
         }
         MarkedControl::PageResolve { link_id, reopen } => {
-            let space = resolve_page_space(hub_url, token, current_channel_id).await?;
-            let route = format!(
-                "/api/spaces/{}/page-links/{}/resolution",
-                enc(&space),
-                enc(link_id),
-            );
-            send_hub_json_idempotent(
-                reqwest::Method::PUT,
-                &with_route(hub_url, &route),
-                token,
-                Some(json!({ "resolved": !reopen })),
-            )
-            .await?;
-            Ok(MarkedControlOutcome::summary(format!(
-                "{} page discussion {link_id}",
-                if *reopen { "reopened" } else { "resolved" }
-            )))
+            let verb = if *reopen { "reopened" } else { "resolved" };
+            rpc.sp_summary(current_channel_id, &format!("/page-links/{}/resolution", enc(link_id)), Method::PUT, Some(json!({ "resolved": !reopen })), true, format!("{verb} page discussion {link_id}")).await
         }
-        MarkedControl::PageCrystallize {
-            link_id,
-            to,
-            launch,
-            wait,
-        } => {
-            let space_id = resolve_page_space(hub_url, token, current_channel_id).await?;
-            let payload =
-                build_crystallize_payload(to.as_deref(), None, body, *launch, *wait, final_for);
-            let route = format!(
-                "/api/spaces/{}/page-links/{}/crystallize",
-                enc(&space_id),
-                enc(link_id),
-            );
-            let answer = send_hub_json(
-                reqwest::Method::POST,
-                &with_route(hub_url, &route),
-                token,
-                Some(payload),
-            )
-            .await?;
-            Ok(crystallize_control_outcome(
-                &format!("page discussion {link_id}"),
-                &answer,
-                true,
-            ))
+        MarkedControl::PageCrystallize { link_id, to, launch, wait } => {
+            let payload = build_crystallize_payload(to.as_deref(), None, rpc.optional_reason(), *launch, *wait, final_for);
+            let ans = rpc.send_space(current_channel_id, &format!("/page-links/{}/crystallize", enc(link_id)), Method::POST, Some(payload), false).await?;
+            Ok(crystallize_control_outcome(&format!("page discussion {link_id}"), &ans, true))
         }
         MarkedControl::PageRename { page_id } => {
-            let title = body.trim();
-            if title.is_empty() {
-                return Err("page title is required".into());
-            }
-            let space = resolve_page_space(hub_url, token, current_channel_id).await?;
-            let route = format!("/api/spaces/{}/pages/{}", enc(&space), enc(page_id));
-            send_hub_json_idempotent(
-                reqwest::Method::PATCH,
-                &with_route(hub_url, &route),
-                token,
-                Some(json!({ "title": title })),
-            )
-            .await?;
-            Ok(MarkedControlOutcome::summary(format!(
-                "renamed page {page_id} to {title}"
-            )))
+            let title = rpc.require_body("page title is required")?;
+            rpc.sp_summary(current_channel_id, &format!("/pages/{}", enc(page_id)), Method::PATCH, Some(json!({ "title": title })), true, format!("renamed page {page_id} to {title}")).await
         }
         MarkedControl::PageDelete { page_id } => {
-            let space = resolve_page_space(hub_url, token, current_channel_id).await?;
-            let route = format!("/api/spaces/{}/pages/{}", enc(&space), enc(page_id));
-            let answer = send_hub_json_idempotent(
-                reqwest::Method::DELETE,
-                &with_route(hub_url, &route),
-                token,
-                None,
-            )
-            .await?;
-            if answer["removed"].as_bool() == Some(false) {
+            let ans = rpc.send_space(current_channel_id, &format!("/pages/{}", enc(page_id)), Method::DELETE, None, true).await?;
+            if ans["removed"].as_bool() == Some(false) {
                 return Err(format!("page {page_id} was not deleted"));
             }
-            Ok(MarkedControlOutcome::summary(format!(
-                "deleted page {page_id}"
-            )))
+            Ok(MarkedControlOutcome::summary(format!("deleted page {page_id}")))
         }
-        MarkedControl::PageCommentCreate {
-            page_id,
-            quote,
-            block_id,
-            before,
-            after,
-        } => {
-            let text = body.trim();
-            if text.is_empty() {
-                return Err("page comment body is required".into());
-            }
-            let space_id = resolve_page_space(hub_url, token, current_channel_id).await?;
-            let mut payload = Map::new();
-            payload.insert("quote".into(), Value::String(quote.clone()));
-            payload.insert("body".into(), Value::String(text.to_string()));
-            if let Some(block) = block_id.as_deref() {
-                payload.insert("blockId".into(), Value::String(block.to_string()));
-            }
-            insert_comment_context(&mut payload, before.as_deref(), after.as_deref());
-            let route = format!(
-                "/api/spaces/{}/pages/{}/comments",
-                enc(&space_id),
-                enc(page_id)
-            );
-            let answer = send_hub_json(
-                reqwest::Method::POST,
-                &with_route(hub_url, &route),
-                token,
-                Some(Value::Object(payload)),
-            )
-            .await?;
-            let comment_id = answer["comment"]["commentId"].as_str().unwrap_or("unknown");
-            Ok(MarkedControlOutcome::summary(format!(
-                "commented on page {page_id} (commentId={comment_id})"
-            )))
+        MarkedControl::PageCommentCreate { page_id, quote, block_id, before, after } => {
+            let text = rpc.require_body("page comment body is required")?;
+            let payload = str_map(&[
+                ("quote", Some(quote)), ("body", Some(text)), ("blockId", block_id.as_deref()),
+                ("contextBefore", before.as_deref()), ("contextAfter", after.as_deref()),
+            ]);
+            let ans = rpc.send_space(current_channel_id, &format!("/pages/{}/comments", enc(page_id)), Method::POST, Some(Value::Object(payload)), false).await?;
+            let cid = ans["comment"]["commentId"].as_str().unwrap_or("unknown");
+            Ok(MarkedControlOutcome::summary(format!("commented on page {page_id} (commentId={cid})")))
         }
-        MarkedControl::PageCommentReply {
-            page_id,
-            comment_id,
-        } => {
-            let text = body.trim();
-            if text.is_empty() {
-                return Err("page comment reply body is required".into());
-            }
-            let space_id = resolve_page_space(hub_url, token, current_channel_id).await?;
-            let route = format!(
-                "/api/spaces/{}/pages/{}/comments/{}/replies",
-                enc(&space_id),
-                enc(page_id),
-                enc(comment_id)
-            );
-            send_hub_json(
-                reqwest::Method::POST,
-                &with_route(hub_url, &route),
-                token,
-                Some(json!({ "body": text })),
-            )
-            .await?;
-            Ok(MarkedControlOutcome::summary(format!(
-                "replied to page {page_id} comment {comment_id}"
-            )))
+        MarkedControl::PageCommentReply { page_id, comment_id } => {
+            let text = rpc.require_body("page comment reply body is required")?;
+            rpc.sp_summary(current_channel_id, &format!("/pages/{}/comments/{}/replies", enc(page_id), enc(comment_id)), Method::POST, Some(json!({ "body": text })), false, format!("replied to page {page_id} comment {comment_id}")).await
         }
-        MarkedControl::PageCommentResolve {
-            page_id,
-            comment_id,
-            reopen,
-        } => {
-            let space_id = resolve_page_space(hub_url, token, current_channel_id).await?;
-            let route = format!(
-                "/api/spaces/{}/pages/{}/comments/{}",
-                enc(&space_id),
-                enc(page_id),
-                enc(comment_id)
-            );
-            send_hub_json_idempotent(
-                reqwest::Method::PATCH,
-                &with_route(hub_url, &route),
-                token,
-                Some(json!({ "status": if *reopen { "open" } else { "resolved" } })),
-            )
-            .await?;
-            let verb = if *reopen { "reopened" } else { "resolved" };
-            Ok(MarkedControlOutcome::summary(format!(
-                "{verb} page {page_id} comment {comment_id}"
-            )))
+        MarkedControl::PageCommentResolve { page_id, comment_id, reopen } => {
+            let (status, verb) = if *reopen { ("open", "reopened") } else { ("resolved", "resolved") };
+            rpc.sp_summary(current_channel_id, &format!("/pages/{}/comments/{}", enc(page_id), enc(comment_id)), Method::PATCH, Some(json!({ "status": status })), true, format!("{verb} page {page_id} comment {comment_id}")).await
         }
-        MarkedControl::PageCommentCrystallize {
-            page_id,
-            comment_id,
-            to,
-            channel,
-            launch,
-            wait,
-        } => {
-            let space_id = resolve_page_space(hub_url, token, current_channel_id).await?;
-            let payload = build_crystallize_payload(
-                to.as_deref(),
-                channel.as_deref(),
-                body,
-                *launch,
-                *wait,
-                final_for,
-            );
-            let route = format!(
-                "/api/spaces/{}/pages/{}/comments/{}/crystallize",
-                enc(&space_id),
-                enc(page_id),
-                enc(comment_id)
-            );
-            let answer = send_hub_json(
-                reqwest::Method::POST,
-                &with_route(hub_url, &route),
-                token,
-                Some(payload),
-            )
-            .await?;
-            Ok(crystallize_control_outcome(
-                &format!("page {page_id} comment {comment_id}"),
-                &answer,
-                true,
-            ))
+        MarkedControl::PageCommentCrystallize { page_id, comment_id, to, channel, launch, wait } => {
+            let payload = build_crystallize_payload(to.as_deref(), channel.as_deref(), rpc.optional_reason(), *launch, *wait, final_for);
+            let ans = rpc.send_space(current_channel_id, &format!("/pages/{}/comments/{}/crystallize", enc(page_id), enc(comment_id)), Method::POST, Some(payload), false).await?;
+            Ok(crystallize_control_outcome(&format!("page {page_id} comment {comment_id}"), &ans, true))
         }
-        MarkedControl::GoalSet | MarkedControl::GoalClear => {
-            Err("goal actions are handled by the runtime inbox".into())
-        }
+        MarkedControl::GoalSet | MarkedControl::GoalClear => Err("goal actions are handled by the runtime inbox".into()),
         MarkedControl::CollaboratorsReconcile { channel } => {
-            let target_channel = channel.as_deref().unwrap_or(current_channel_id);
-            let declaration = body.trim();
-            if declaration.is_empty() {
-                return Err("collaborator declaration is required".into());
-            }
-            let route = format!(
-                "/api/channels/{}/collaborators/reconcile",
-                enc(target_channel)
-            );
-            let answer = send_hub_json(
-                reqwest::Method::POST,
-                &with_route(hub_url, &route),
-                token,
-                Some(json!({
-                    "declaration": declaration,
-                    "requestId": Uuid::new_v4().to_string(),
-                })),
-            )
-            .await?;
-            let count = answer["applied"]
-                .as_array()
-                .map(|items| items.len())
-                .unwrap_or(0);
-            Ok(MarkedControlOutcome::summary(format!(
-                "reconciled collaborators ({count} action(s))"
-            )))
+            let decl = rpc.require_body("collaborator declaration is required")?;
+            let ans = rpc.send_channel(rpc.target_channel(channel), "/collaborators/reconcile", Method::POST, Some(json!({ "declaration": decl, "requestId": Uuid::new_v4().to_string() })), false).await?;
+            Ok(MarkedControlOutcome::summary(format!("reconciled collaborators ({} action(s))", ans["applied"].as_array().map_or(0, Vec::len))))
         }
     }
 }
@@ -1423,6 +821,7 @@ pub async fn execute_marked_control_with_version(
 #[cfg(test)]
 mod tests {
     use super::{MarkedControl as C, *};
+    use crate::hub::test_util::assert_ptrs;
 
     async fn exec(hub: &str, ctrl: &C, body: &str, exec_id: Option<&str>) -> MarkedControlOutcome {
         let author = ReplyAuthor {
@@ -1436,7 +835,12 @@ mod tests {
     }
 
     fn cmt_reply(id: &str) -> C {
-        C::CommentReply { comment_id: id.into(), channel: None, launch: false, wait: false }
+        C::CommentReply {
+            comment_id: id.into(),
+            channel: None,
+            launch: false,
+            wait: false,
+        }
     }
 
     fn cmt_cryst(id: &str, to: &str) -> C {
@@ -1452,88 +856,118 @@ mod tests {
     #[tokio::test]
     async fn channel_card_collaborator_and_inline_comment_controls_hit_hub_routes() {
         let _ = rustls::crypto::ring::default_provider().install_default();
-        let (hub, server) = crate::http_fixture::spawn_barrier_server(10, "application/json", |h, body| {
-            if h.starts_with("DELETE /api/channels/ch-1/messages/m-7?permanent=true ") {
-                return b"{}".to_vec();
-            }
-            let p: Value = serde_json::from_slice(body).unwrap();
-            if h.starts_with("POST /api/channels/ch-1/messages/m-7/reactions ") {
-                assert_eq!(p, json!({ "emoji": "👍" }));
-                b"{}".to_vec()
-            } else if h.starts_with("POST /api/norn/requests/call-off ") {
-                assert_eq!(p, json!({ "requestRef": "r1234567" }));
-                b"{}".to_vec()
-            } else if h.starts_with("POST /api/secret-requests ") {
-                br#"{"readable":false,"messageId":"secret-request:abc","sequence":14}"#.to_vec()
-            } else if h.starts_with("POST /api/channels/ch-1/collaborators/reconcile ") {
-                assert_eq!(p["declaration"], "@claude:1 model:opus effort:high");
-                br#"{"ok":true,"applied":[]}"#.to_vec()
-            } else if h.starts_with("POST /api/channels/ch-1/inline-comments ") {
-                assert_eq!(p["targetMessageId"], "m-1");
-                assert_eq!(p["quote"], "selected phrase");
-                assert_eq!(p["body"], "Clarify edge case");
-                assert_eq!(p["finalForExecutionId"], "exec-1");
-                br#"{"ok":true,"comment":{"messageId":"m-9","sequence":9}}"#.to_vec()
-            } else if h.starts_with("POST /api/channels/ch-1/inline-comments/m-9/replies ") {
-                assert_eq!(p["body"], "Updated");
-                br#"{"ok":true,"reply":{"messageId":"m-10","sequence":10}}"#.to_vec()
-            } else if h.starts_with("PATCH /api/channels/ch-1/inline-comments/m-9 ") {
-                assert_eq!(p["status"], "resolved");
-                assert_eq!(p["note"], "Done");
-                br#"{"ok":true,"comment":{"messageId":"m-9","sequence":9},"noteReply":{"messageId":"m-11","sequence":11}}"#.to_vec()
-            } else if h.starts_with("POST /api/channels/ch-1/inline-comments/m-9/crystallize ") {
-                if p["to"] == "self" {
-                    return br#"{"ok":true,"mode":"self","comment":{"messageId":"m-9","sequence":9,"status":"resolving"}}"#.to_vec();
+        let (hub, server) = crate::http_fixture::spawn_barrier_server(
+            10,
+            "application/json",
+            |h, body| {
+                if h.starts_with("DELETE /api/channels/ch-1/messages/m-7?permanent=true ") {
+                    return b"{}".to_vec();
                 }
-                assert_eq!(p["to"], "@claude:1");
-                assert_eq!(p["note"], "Fold into arch page");
-                assert_eq!(p["finalForExecutionId"], "exec-9");
-                br#"{"ok":true,"mode":"delegated","resolver":"claude:1","launch":false,"comment":{"messageId":"m-9","sequence":9},"triggerMessage":{"messageId":"m-12","sequence":12}}"#.to_vec()
-            } else {
-                panic!("unexpected: {h}");
-            }
-        });
+                let p: Value = serde_json::from_slice(body).unwrap();
+                if h.starts_with("POST /api/channels/ch-1/messages/m-7/reactions ") {
+                    assert_eq!(p, json!({ "emoji": "👍" }));
+                    b"{}".to_vec()
+                } else if h.starts_with("POST /api/norn/requests/call-off ") {
+                    assert_eq!(p, json!({ "requestRef": "r1234567" }));
+                    b"{}".to_vec()
+                } else if h.starts_with("POST /api/secret-requests ") {
+                    br#"{"readable":false,"messageId":"secret-request:abc","sequence":14}"#.to_vec()
+                } else if h.starts_with("POST /api/channels/ch-1/collaborators/reconcile ") {
+                    assert_eq!(p["declaration"], "@claude:1 model:opus effort:high");
+                    br#"{"ok":true,"applied":[]}"#.to_vec()
+                } else if h.starts_with("POST /api/channels/ch-1/inline-comments ") {
+                    assert_ptrs(
+                        &p,
+                        r#"{"/targetMessageId":"m-1","/quote":"selected phrase","/body":"Clarify edge case","/finalForExecutionId":"exec-1"}"#,
+                    );
+                    br#"{"ok":true,"comment":{"messageId":"m-9","sequence":9}}"#.to_vec()
+                } else if h.starts_with("POST /api/channels/ch-1/inline-comments/m-9/replies ") {
+                    assert_eq!(p["body"], "Updated");
+                    br#"{"ok":true,"reply":{"messageId":"m-10","sequence":10}}"#.to_vec()
+                } else if h.starts_with("PATCH /api/channels/ch-1/inline-comments/m-9 ") {
+                    assert_ptrs(&p, r#"{"/status":"resolved","/note":"Done"}"#);
+                    br#"{"ok":true,"comment":{"messageId":"m-9","sequence":9},"noteReply":{"messageId":"m-11","sequence":11}}"#.to_vec()
+                } else if h.starts_with("POST /api/channels/ch-1/inline-comments/m-9/crystallize ")
+                {
+                    if p["to"] == "self" {
+                        return br#"{"ok":true,"mode":"self","comment":{"messageId":"m-9","sequence":9,"status":"resolving"}}"#.to_vec();
+                    }
+                    assert_ptrs(
+                        &p,
+                        r#"{"/to":"@claude:1","/note":"Fold into arch page","/finalForExecutionId":"exec-9"}"#,
+                    );
+                    br#"{"ok":true,"mode":"delegated","resolver":"claude:1","launch":false,"comment":{"messageId":"m-9","sequence":9},"triggerMessage":{"messageId":"m-12","sequence":12}}"#.to_vec()
+                } else {
+                    panic!("unexpected: {h}");
+                }
+            },
+        );
 
+        let c_del = C::DeleteMessage {
+            message_id: "m-7".into(),
+            channel: None,
+            permanent: true,
+        };
+        let c_react = C::ReactMessage {
+            message_id: "m-7".into(),
+            emoji: "👍".into(),
+            channel: None,
+        };
+        let c_cancel = C::RequestCancel {
+            request_ref: "r1234567".into(),
+        };
+        let c_sec = C::CardSecretAdd {
+            secret_ref: "openai".into(),
+            env_name: Some("OPENAI_API_KEY".into()),
+            description: None,
+        };
+        let c_collab = C::CollaboratorsReconcile { channel: None };
+        let c_add = C::CommentCreate {
+            target_message_id: Some("m-1".into()),
+            quote: "selected phrase".into(),
+            before: None,
+            after: None,
+            channel: None,
+            launch: false,
+            wait: false,
+        };
+        let c_res = C::CommentResolve {
+            comment_id: "m-9".into(),
+            reopen: false,
+            channel: None,
+        };
         let ctrls = [
-            (C::DeleteMessage { message_id: "m-7".into(), channel: None, permanent: true }, "", None),
-            (C::ReactMessage { message_id: "m-7".into(), emoji: "👍".into(), channel: None }, "", None),
-            (C::RequestCancel { request_ref: "r1234567".into() }, "", None),
-            (
-                C::CardSecretAdd {
-                    secret_ref: "openai".into(),
-                    env_name: Some("OPENAI_API_KEY".into()),
-                    description: None,
-                },
-                "Needed",
-                None,
-            ),
-            (C::CollaboratorsReconcile { channel: None }, "@claude:1 model:opus effort:high", None),
-            (
-                C::CommentCreate {
-                    target_message_id: Some("m-1".into()),
-                    quote: "selected phrase".into(),
-                    before: None,
-                    after: None,
-                    channel: None,
-                    launch: false,
-                    wait: false,
-                },
-                "Clarify edge case",
-                Some("exec-1"),
-            ),
+            (c_del, "", None),
+            (c_react, "", None),
+            (c_cancel, "", None),
+            (c_sec, "Needed", None),
+            (c_collab, "@claude:1 model:opus effort:high", None),
+            (c_add, "Clarify edge case", Some("exec-1")),
             (cmt_reply("m-9"), "Updated", None),
-            (C::CommentResolve { comment_id: "m-9".into(), reopen: false, channel: None }, "Done", None),
-            (cmt_cryst("m-9", "@claude:1"), "Fold into arch page", Some("exec-9")),
+            (c_res, "Done", None),
+            (
+                cmt_cryst("m-9", "@claude:1"),
+                "Fold into arch page",
+                Some("exec-9"),
+            ),
             (cmt_cryst("m-9", "self"), "", None),
         ];
-        let futs: Vec<_> = ctrls.iter().map(|(c, b, e)| exec(&hub, c, b, *e)).collect();
-        let res = futures_util::future::join_all(futs).await;
+        let res =
+            futures_util::future::join_all(ctrls.iter().map(|(c, b, e)| exec(&hub, c, b, *e)))
+                .await;
         server.join().unwrap();
-        assert_eq!(res[0].summary, "deleted message m-7");
-        assert_eq!(res[1].summary, "reacted 👍 on m-7");
-        assert_eq!(res[2].summary, "cancelled request r1234567");
-        assert_eq!(res[3].summary, "opened secret-add card for openai [#14 (secret-request:abc)]");
-        assert_eq!(res[4].summary, "reconciled collaborators (0 action(s))");
+        for (i, want) in [
+            (0, "deleted message m-7"),
+            (1, "reacted 👍 on m-7"),
+            (2, "cancelled request r1234567"),
+            (
+                3,
+                "opened secret-add card for openai [#14 (secret-request:abc)]",
+            ),
+            (4, "reconciled collaborators (0 action(s))"),
+        ] {
+            assert_eq!(res[i].summary, want);
+        }
         for (i, id, seq) in [
             (3, "secret-request:abc", 14),
             (5, "m-9", 9),
@@ -1541,11 +975,16 @@ mod tests {
             (7, "m-11", 11),
             (8, "m-12", 12),
         ] {
-            assert_eq!((res[i].block_id.as_deref(), res[i].sequence), (Some(id), Some(seq)));
+            assert_eq!(
+                (res[i].block_id.as_deref(), res[i].sequence),
+                (Some(id), Some(seq))
+            );
         }
-        assert!(res[8].summary.contains("@claude:1"));
-        assert_eq!(res[9].block_id.as_deref(), Some("m-9"));
-        assert!(res[9].summary.contains("resolving (self)"));
+        assert!(
+            res[8].summary.contains("@claude:1")
+                && res[9].block_id.as_deref() == Some("m-9")
+                && res[9].summary.contains("resolving (self)")
+        );
     }
 
     #[tokio::test]
@@ -1558,11 +997,12 @@ mod tests {
         let hub = format!("http://127.0.0.1:{}", listener.local_addr().unwrap().port());
         let server = tokio::spawn(async move {
             let ok = r#"{"ok":true,"reply":{"messageId":"m-10","sequence":10}}"#;
-            let replies = [
-                "HTTP/1.1 502 Bad Gateway\r\nconnection: close\r\ncontent-type: text/plain\r\nretry-after: 0\r\ncontent-length: 11\r\n\r\nBad Gateway".into(),
-                format!("HTTP/1.1 201 Created\r\nconnection: close\r\ncontent-type: application/json\r\ncontent-length: {}\r\n\r\n{ok}", ok.len()),
-            ];
-            for reply in replies {
+            let r502 = "HTTP/1.1 502 Bad Gateway\r\nconnection: close\r\ncontent-type: text/plain\r\nretry-after: 0\r\ncontent-length: 11\r\n\r\nBad Gateway".to_string();
+            let r201 = format!(
+                "HTTP/1.1 201 Created\r\nconnection: close\r\ncontent-type: application/json\r\ncontent-length: {}\r\n\r\n{ok}",
+                ok.len()
+            );
+            for reply in [r502, r201] {
                 let (mut sock, _) = listener.accept().await.unwrap();
                 let mut buf = [0u8; 4096];
                 let n = sock.read(&mut buf).await.unwrap();
@@ -1570,7 +1010,8 @@ mod tests {
                 assert!(req.starts_with("POST /api/channels/ch-1/inline-comments/m-9/replies "));
                 let key = req.lines().find_map(|l| {
                     let (k, v) = l.split_once(':')?;
-                    k.eq_ignore_ascii_case(http::IDEMPOTENCY_KEY_HEADER).then(|| v.trim().into())
+                    k.eq_ignore_ascii_case(http::IDEMPOTENCY_KEY_HEADER)
+                        .then(|| v.trim().into())
                 });
                 seen_ref.lock().unwrap().push(key.unwrap());
                 sock.write_all(reply.as_bytes()).await.unwrap();
@@ -1579,7 +1020,10 @@ mod tests {
         });
         let out = exec(&hub, &cmt_reply("m-9"), "Confirmed plan B", None).await;
         server.await.unwrap();
-        assert_eq!((out.block_id.as_deref(), out.sequence), (Some("m-10"), Some(10)));
+        assert_eq!(
+            (out.block_id.as_deref(), out.sequence),
+            (Some("m-10"), Some(10))
+        );
         {
             let keys = seen.lock().unwrap();
             assert!(keys.len() == 2 && !keys[0].is_empty() && keys[0] == keys[1]);
@@ -1593,18 +1037,29 @@ mod tests {
                 let (h, body) = crate::http_fixture::read_request(&mut sock);
                 let payload = if h.starts_with("GET /api/channels/ch-1/page-space ") {
                     br#"{"spaceId":"sp-1"}"#.to_vec()
-                } else if h.starts_with("POST /api/spaces/sp-1/pages/page-1/comments/cmt-1/crystallize ") {
-                    let p: Value = serde_json::from_slice(&body).unwrap();
-                    assert_eq!((&p["to"], &p["channelId"], &p["launch"]), (&json!("@auto"), &json!("ch-2"), &json!(true)));
+                } else if h
+                    .starts_with("POST /api/spaces/sp-1/pages/page-1/comments/cmt-1/crystallize ")
+                {
+                    assert_ptrs(
+                        &serde_json::from_slice(&body).unwrap(),
+                        r#"{"/to":"@auto","/channelId":"ch-2","/launch":true}"#,
+                    );
                     br#"{"ok":true,"mode":"delegated","channelId":"ch-2","resolver":"auto","launch":true,"triggerMessage":{"messageId":"m-20","sequence":20}}"#.to_vec()
                 } else if h.starts_with("POST /api/spaces/sp-1/page-links/lnk-1/crystallize ") {
-                    let p: Value = serde_json::from_slice(&body).unwrap();
-                    assert_eq!(p["note"], "Summarize consensus");
+                    assert_eq!(
+                        serde_json::from_slice::<Value>(&body).unwrap()["note"],
+                        "Summarize consensus"
+                    );
                     br#"{"ok":true,"linkId":"lnk-1","channelId":"ch-3","resolver":"codex:1","launch":false,"triggerMessage":{"messageId":"m-30","sequence":30}}"#.to_vec()
                 } else {
                     panic!("unexpected: {h}");
                 };
-                crate::http_fixture::write_response(&mut sock, "200 OK", "application/json", &payload);
+                crate::http_fixture::write_response(
+                    &mut sock,
+                    "200 OK",
+                    "application/json",
+                    &payload,
+                );
             }
         });
         let pcc = C::PageCommentCrystallize {
@@ -1615,11 +1070,22 @@ mod tests {
             launch: true,
             wait: false,
         };
+        let pdc = C::PageCrystallize {
+            link_id: "lnk-1".into(),
+            to: None,
+            launch: false,
+            wait: false,
+        };
         let pc = exec(&phub, &pcc, "", None).await;
-        assert_eq!((pc.block_id.as_deref(), pc.block_channel.as_deref()), (Some("m-20"), Some("ch-2")));
-        let pdc = C::PageCrystallize { link_id: "lnk-1".into(), to: None, launch: false, wait: false };
         let pd = exec(&phub, &pdc, "Summarize consensus", None).await;
-        assert_eq!((pd.block_id.as_deref(), pd.block_channel.as_deref()), (Some("m-30"), Some("ch-3")));
+        assert_eq!(
+            (pc.block_id.as_deref(), pc.block_channel.as_deref()),
+            (Some("m-20"), Some("ch-2"))
+        );
+        assert_eq!(
+            (pd.block_id.as_deref(), pd.block_channel.as_deref()),
+            (Some("m-30"), Some("ch-3"))
+        );
         pserver.join().unwrap();
     }
 }

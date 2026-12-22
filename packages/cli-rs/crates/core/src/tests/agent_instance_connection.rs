@@ -14,13 +14,13 @@ use std::sync::{
 };
 use std::time::Duration;
 
+use futures_util::{SinkExt, StreamExt};
 use serde_json::{Value, json};
 use tokio::sync::{Notify, mpsc};
 use tokio_tungstenite::tungstenite::Message;
 
 use crate::agent_trace_store::{
-    AgentHostTraceAvailability as Avail, AgentHostTraceHistoryQuery as Query, AgentHostTraceStore,
-    HOST_TRACE_MAX_AGE_MS,
+    AgentHostTraceAvailability as Avail, AgentHostTraceHistoryQuery as Query, HOST_TRACE_MAX_AGE_MS,
 };
 use crate::protocol::{
     AgentInstanceClientMessage as Cli, AgentInstanceJoinEditWatermark,
@@ -53,7 +53,7 @@ fn test_client() -> AgentInstanceConnectionClient {
 fn connected_client(cap: usize) -> (Arc<AgentInstanceConnectionClient>, mpsc::Receiver<String>) {
     let client = Arc::new(test_client());
     let (write_tx, rx) = mpsc::channel(cap);
-    *client.write_tx.lock().unwrap() = Some(write_tx);
+    *client.io.write_tx.lock().unwrap() = Some(write_tx);
     (client, rx)
 }
 
@@ -293,7 +293,7 @@ async fn presence_commit_lifecycle_and_cancellation() {
     ] {
         let (client, mut frames) = connected_client(if scenario == "queue-full" { 1 } else { 4 });
         if scenario == "offline" {
-            *client.write_tx.lock().unwrap() = None;
+            *client.io.write_tx.lock().unwrap() = None;
         }
         let c = client.clone();
         let commit = tokio::spawn(async move {
@@ -304,7 +304,7 @@ async fn presence_commit_lifecycle_and_cancellation() {
         });
         if matches!(scenario, "offline" | "queue-full") {
             assert!(commit.await.unwrap().is_err());
-            assert!(client.pending.lock().await.is_empty());
+            assert!(client.io.pending.lock().await.is_empty());
             continue;
         }
         let (p, ping) = (recv_json(&mut frames).await, recv_json(&mut frames).await);
@@ -316,7 +316,7 @@ async fn presence_commit_lifecycle_and_cancellation() {
         assert!(!commit.is_finished());
         let id = ping["requestId"].as_str().unwrap().to_string();
         if scenario == "reconnected" {
-            client.generation.fetch_add(1, Ordering::AcqRel);
+            client.io.generation.fetch_add(1, Ordering::AcqRel);
         }
         let resp: Srv = if scenario == "refused" {
             from_json(json!({"type":"error","requestId":id,"message":"refused"}))
@@ -324,6 +324,7 @@ async fn presence_commit_lifecycle_and_cancellation() {
             from_json(json!({"type":"pong","requestId":id,"ts":"2026-10-03T23:00:00Z"}))
         };
         client
+            .io
             .pending
             .lock()
             .await
@@ -332,33 +333,23 @@ async fn presence_commit_lifecycle_and_cancellation() {
             .send(resp)
             .unwrap();
         assert_eq!(commit.await.unwrap().is_ok(), scenario == "committed");
-        assert!(client.pending.lock().await.is_empty());
+        assert!(client.io.pending.lock().await.is_empty());
     }
 
     let (client, _frames, commit) = pending_presence_commit().await;
-    assert_eq!(client.pending.lock().await.len(), 1);
+    assert_eq!(client.io.pending.lock().await.len(), 1);
     commit.abort();
     assert!(commit.await.unwrap_err().is_cancelled());
-    assert!(client.pending.lock().await.is_empty());
+    assert!(client.io.pending.lock().await.is_empty());
 }
 
 #[tokio::test(start_paused = true)]
 async fn paused_timers_cover_heartbeat_commit_timeout_and_trace_reaping() {
     let (write_tx, mut frames) = mpsc::channel::<String>(4);
     let (event_tx, _events) = mpsc::unbounded_channel();
-    let signals = ConnectionSignals {
-        generation: Arc::new(AtomicU64::new(7)),
-        intentional_close: Arc::new(AtomicBool::new(false)),
-        disconnect_notify: Arc::new(Notify::new()),
-        disconnect_generation: Arc::new(AtomicU64::new(0)),
-    };
-    let ping = spawn_ping(
-        write_tx,
-        7,
-        Arc::new(AtomicU64::new(now_ms())),
-        signals,
-        event_tx,
-    );
+    let ping_io = Arc::new(SessionIo::new(event_tx, None));
+    ping_io.generation.store(7, Ordering::Release);
+    let ping = spawn_ping(write_tx, 7, ping_io);
     tokio::time::advance(Duration::from_millis(HEARTBEAT_INTERVAL_MS + 1)).await;
     let frame = frames.recv().await.unwrap();
     ping.abort();
@@ -381,11 +372,12 @@ async fn paused_timers_cover_heartbeat_commit_timeout_and_trace_reaping() {
             .to_string()
             .contains("timed out")
     );
-    assert!(client.pending.lock().await.is_empty());
+    assert!(client.io.pending.lock().await.is_empty());
 
-    let trace_store = Arc::new(Mutex::new(AgentHostTraceStore::default()));
+    let (reap_tx, _reap_rx) = mpsc::unbounded_channel();
+    let reap_io = Arc::new(SessionIo::new(reap_tx, None));
     {
-        let mut s = trace_store.lock().unwrap();
+        let mut s = reap_io.trace_store.lock().unwrap();
         s.bind_session(&test_agent("i:1"), 1_000);
         s.record(
             "ch:1",
@@ -397,20 +389,17 @@ async fn paused_timers_cover_heartbeat_commit_timeout_and_trace_reaping() {
     }
     let clock = Arc::new(AtomicU64::new(1_000));
     let tc = clock.clone();
-    let reaper = spawn_trace_reaper(
-        trace_store.clone(),
-        Arc::new(AtomicBool::new(false)),
-        Arc::new(Mutex::new(None)),
-        Arc::new(Mutex::new(None)),
-        move || tc.load(Ordering::Acquire),
-    );
+    let reaper = spawn_trace_reaper(reap_io.clone(), move || tc.load(Ordering::Acquire));
     tokio::task::yield_now().await;
-    assert_eq!(trace_store.lock().unwrap().retained_event_count(), 1);
+    assert_eq!(
+        reap_io.trace_store.lock().unwrap().retained_event_count(),
+        1
+    );
     clock.store(1_000 + HOST_TRACE_MAX_AGE_MS + 1, Ordering::Release);
     tokio::time::advance(Duration::from_millis(TRACE_REAP_INTERVAL_MS)).await;
     tokio::task::yield_now().await;
     {
-        let s = trace_store.lock().unwrap();
+        let s = reap_io.trace_store.lock().unwrap();
         assert_eq!(
             (s.retained_event_count(), s.has_expired_history()),
             (0, true)
@@ -506,12 +495,13 @@ async fn trace_store_writer_drop_and_real_ws_waiting_read() {
     let client = test_client();
     let agent = test_agent("i:1");
     client
+        .io
         .trace_store
         .lock()
         .unwrap()
         .bind_session(&agent, 1_000);
     let (tx, mut rx) = mpsc::channel(1);
-    *client.write_tx.lock().unwrap() = Some(tx);
+    *client.io.write_tx.lock().unwrap() = Some(tx);
     client.send(from_json(json!({"type":"event_publish","channelId":"ch:1","eventType":"llm_trace","payload":{"payload":{"delta":"secret"}}}))).unwrap();
     assert!(rx.try_recv().is_err());
     let mut term: Cli = from_json(
@@ -523,15 +513,16 @@ async fn trace_store_writer_drop_and_real_ws_waiting_read() {
         ..Default::default()
     };
     let h = client
+        .io
         .trace_store
         .lock()
         .unwrap()
         .history("i:1", q, now_ms());
     assert_eq!((h.availability, h.events.len()), (Avail::Available, 1));
-    let store_ref = client.trace_store.clone();
+    let io_ref = client.io.clone();
     drop(client);
     {
-        let mut s = store_ref.lock().unwrap();
+        let mut s = io_ref.trace_store.lock().unwrap();
         assert_eq!(
             (s.current_instance_id(), s.retained_event_count()),
             (None, 0)
@@ -565,6 +556,7 @@ async fn trace_store_writer_drop_and_real_ws_waiting_read() {
     let client = registered_client(addr).await;
     assert!(client.hub_accepts("channel_activity") && !client.hub_accepts("channel_unknown"));
     client
+        .io
         .trace_store
         .lock()
         .unwrap()
@@ -613,7 +605,7 @@ fn signal_disconnect_waterlines_acks_and_unanswered_reports() {
         let (tx, mut rx) = mpsc::unbounded_channel();
         for idx in 0..calls {
             let r = if idx == 0 { "first" } else { "second" };
-            signal_disconnect(call_gen, &generation, &ic, &notify, &dgen, &tx, r.into());
+            signal_disconnect_raw(call_gen, &generation, &ic, &notify, &dgen, &tx, r.into());
         }
         assert_eq!(dgen.load(Ordering::Acquire), want_gen);
         match want_reason {
@@ -649,7 +641,7 @@ fn signal_disconnect_waterlines_acks_and_unanswered_reports() {
         .unwrap();
     assert_eq!(client.pending_acks.lock().unwrap().len(), 1);
     assert_eq!(
-        client.channel_waterlines.lock().unwrap().get("ch-1"),
+        client.io.channel_waterlines.lock().unwrap().get("ch-1"),
         Some(&7)
     );
     let (w, mut rx) = mpsc::channel(4);
@@ -663,14 +655,17 @@ fn signal_disconnect_waterlines_acks_and_unanswered_reports() {
 
     let client = test_client();
     let (w, dead_rx) = mpsc::channel(4);
-    install_connected_writer(&client.write_tx, &client.latest_presence, w).unwrap();
+    install_connected_writer(&client.io.write_tx, &client.io.latest_presence, w).unwrap();
     client
         .ack_channel_message("msg-7".into(), "ch-1".into(), Some(7))
         .unwrap();
     assert!(client.pending_acks.lock().unwrap().is_empty());
     drop(dead_rx);
     let (w2, mut rx2) = mpsc::channel(4);
-    assert_eq!(replay_last_channel_acks(&client.last_channel_acks, &w2), 1);
+    assert_eq!(
+        replay_last_channel_acks(&client.io.last_channel_acks, &w2),
+        1
+    );
     assert_eq!(next_json(&mut rx2)["sequence"], 7);
 
     let acks = Arc::new(Mutex::new(HashMap::new()));
@@ -716,7 +711,7 @@ fn signal_disconnect_waterlines_acks_and_unanswered_reports() {
     }
     let (w1, mut rx1) = mpsc::channel(8);
     assert_eq!(
-        replay_unanswered_reports(&client.unanswered_reports, &w1),
+        replay_unanswered_reports(&client.io.unanswered_reports, &w1),
         3
     );
     assert_json_subset(
@@ -725,7 +720,7 @@ fn signal_disconnect_waterlines_acks_and_unanswered_reports() {
     );
     let (w2, _rx2) = mpsc::channel(8);
     assert_eq!(
-        replay_unanswered_reports(&client.unanswered_reports, &w2),
+        replay_unanswered_reports(&client.io.unanswered_reports, &w2),
         3
     );
     for msg in [
@@ -733,11 +728,11 @@ fn signal_disconnect_waterlines_acks_and_unanswered_reports() {
         json!({"type":"error","requestId":"r-2","message":"no","failure":{"code":"runtime.authority_rejected","diagnosticId":"d","retryable":false,"stage":"authority.request"}}),
         json!({"type":"error","requestId":"r-3","message":"no","failure":{"code":"runtime.authority_rejected","diagnosticId":"d","retryable":true,"stage":"authority.request"}}),
     ] {
-        settle_unanswered_report(&client.unanswered_reports, &from_json(msg));
+        settle_unanswered_report(&client.io.unanswered_reports, &from_json(msg));
     }
     let (w3, mut rx3) = mpsc::channel(8);
     assert_eq!(
-        replay_unanswered_reports(&client.unanswered_reports, &w3),
+        replay_unanswered_reports(&client.io.unanswered_reports, &w3),
         1
     );
     assert_eq!(next_json(&mut rx3)["requestId"], "r-3");
@@ -1045,6 +1040,7 @@ fn quota_and_presence_snapshot_merging_across_reconnects() {
     client.prepare_outbound_message(&mut recovered);
     let latest_v = to_val(
         &client
+            .io
             .latest_presence
             .lock()
             .unwrap()
@@ -1066,7 +1062,7 @@ fn quota_and_presence_snapshot_merging_across_reconnects() {
     assert!(client.send_message(full).is_err());
     assert!(client.send_message(from_json(json!({"type":"presence_update","usage":{"inputTokens":150,"outputTokens":30,"totalTokens":180}}))).is_err());
     let (writer, mut rx) = mpsc::channel(2);
-    install_connected_writer(&client.write_tx, &client.latest_presence, writer).unwrap();
+    install_connected_writer(&client.io.write_tx, &client.io.latest_presence, writer).unwrap();
     assert_json_subset(
         &next_json(&mut rx),
         &json!({
@@ -1095,6 +1091,7 @@ fn quota_and_presence_snapshot_merging_across_reconnects() {
     assert!(client.send_message(clear_msg).is_err());
     let cleared = to_val(
         &client
+            .io
             .latest_presence
             .lock()
             .unwrap()
@@ -1123,20 +1120,20 @@ fn live_output_watch_headroom_and_session_reset_contracts() {
 
     let (client, mut frames) = connected_client(WRITE_CHANNEL_CAPACITY);
     assert!(!client.live_output_wanted("ch:1") && !client.send_live_output(lf("ch:1")));
-    note_live_output_wanted(&client.live_output, 0, "ch:1".into(), 60_000);
+    note_live_output_wanted(&client.io.live_output, 0, "ch:1".into(), 60_000);
     assert!(client.live_output_wanted("ch:1") && !client.send_live_output(lf("ch:2")));
     assert!(client.send_live_output(lf("ch:1")) && client.send_live_output(lf("ch:1")));
     assert_eq!(
         (next_seq(&mut frames), next_seq(&mut frames)),
         (Some(1), Some(2))
     );
-    note_live_output_wanted(&client.live_output, 0, "ch:1".into(), 0);
+    note_live_output_wanted(&client.io.live_output, 0, "ch:1".into(), 0);
     assert!(!client.live_output_wanted("ch:1") && !client.send_live_output(lf("ch:1")));
     assert!(frames.try_recv().is_err());
 
     let (client, mut frames) = connected_client(WRITE_CHANNEL_CAPACITY);
-    let writer = client.write_tx.lock().unwrap().clone().unwrap();
-    note_live_output_wanted(&client.live_output, 0, "ch:1".into(), 60_000);
+    let writer = client.io.write_tx.lock().unwrap().clone().unwrap();
+    note_live_output_wanted(&client.io.live_output, 0, "ch:1".into(), 60_000);
     assert!(client.send_live_output(lf("ch:1")));
     assert_eq!(next_seq(&mut frames), Some(1));
     for _ in 0..=WRITE_CHANNEL_CAPACITY - LIVE_OUTPUT_WRITER_HEADROOM {
@@ -1149,14 +1146,14 @@ fn live_output_watch_headroom_and_session_reset_contracts() {
     assert_eq!(next_seq(&mut frames), Some(2));
 
     let (client, mut frames) = connected_client(WRITE_CHANNEL_CAPACITY);
-    note_live_output_wanted(&client.live_output, 0, "ch:1".into(), 60_000);
+    note_live_output_wanted(&client.io.live_output, 0, "ch:1".into(), 60_000);
     assert!(client.send_live_output(lf("ch:1")));
     assert_eq!(next_seq(&mut frames), Some(1));
-    client.generation.store(1, Ordering::Release);
+    client.io.generation.store(1, Ordering::Release);
     assert!(!client.send_live_output(lf("ch:1")));
-    note_live_output_wanted(&client.live_output, 0, "ch:1".into(), 60_000);
+    note_live_output_wanted(&client.io.live_output, 0, "ch:1".into(), 60_000);
     assert!(!client.live_output_wanted("ch:1"));
-    note_live_output_wanted(&client.live_output, 1, "ch:1".into(), 60_000);
+    note_live_output_wanted(&client.io.live_output, 1, "ch:1".into(), 60_000);
     assert!(client.send_live_output(lf("ch:1")));
     assert_eq!(next_seq(&mut frames), Some(1));
 }
@@ -1320,7 +1317,10 @@ async fn handshake_failures_inline_join_edit_pagination_prebind_and_block_stream
     ));
     let (registered, _) = client.register().await.unwrap();
     assert_eq!(registered.instance_id, provisional.instance_id);
-    assert_eq!(client.trace_store.lock().unwrap().retained_event_count(), 1);
+    assert_eq!(
+        client.io.trace_store.lock().unwrap().retained_event_count(),
+        1
+    );
     tokio::time::timeout(Duration::from_secs(5), seen_rx)
         .await
         .unwrap()
@@ -1365,7 +1365,7 @@ async fn handshake_failures_inline_join_edit_pagination_prebind_and_block_stream
         )
     );
     let rid = f3["requestId"].as_str().unwrap().to_string();
-    let tx = client.pending.lock().await.remove(&rid).unwrap();
+    let tx = client.io.pending.lock().await.remove(&rid).unwrap();
     let _ = tx.send(from_json(json!({"type":"block_stream_result","requestId":rid,"channelId":"ch-1","blockId":"b-1","action":"close","ok":true,"entityVersion":1,"sequence":9,"body":"Hi there"})));
     let out = close.await.unwrap().unwrap();
     assert_eq!(

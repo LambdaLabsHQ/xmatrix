@@ -3,6 +3,7 @@
 #![deny(warnings)]
 
 use xmatrix_cli_core::failure_detail;
+pub(crate) mod git;
 pub mod machine_worktree_actions;
 pub mod machine_worktrees;
 pub mod repo_pool;

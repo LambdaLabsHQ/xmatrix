@@ -862,8 +862,7 @@ impl AgentRuntimeStateTracker {
                 return (None, false);
             };
             let already_bound = execution.sources.iter().any(|existing| {
-                existing.channel_id == source.channel_id
-                    && existing.message_id == source.message_id
+                existing.channel_id == source.channel_id && existing.message_id == source.message_id
             });
             if already_bound {
                 false
@@ -1980,14 +1979,20 @@ impl CodexAppSession {
 
     async fn clear_goal(&mut self) -> error::Result<Value> {
         let thread_id = self.require_thread_id()?;
-        self.request("thread/goal/clear", serde_json::json!({ "threadId": thread_id }))
-            .await
+        self.request(
+            "thread/goal/clear",
+            serde_json::json!({ "threadId": thread_id }),
+        )
+        .await
     }
 
     async fn get_goal(&mut self) -> error::Result<Value> {
         let thread_id = self.require_thread_id()?;
-        self.request("thread/goal/get", serde_json::json!({ "threadId": thread_id }))
-            .await
+        self.request(
+            "thread/goal/get",
+            serde_json::json!({ "threadId": thread_id }),
+        )
+        .await
     }
 
     async fn resume_goal(&mut self) -> error::Result<Value> {
@@ -2000,6 +2005,24 @@ impl CodexAppSession {
     async fn pause_goal(&mut self) -> error::Result<Value> {
         self.update_goal(serde_json::json!({ "status": "paused" }))
             .await
+    }
+
+    fn park_questionnaire(
+        &mut self,
+        relay: &Arc<agent_instance_connection::AgentInstanceConnectionClient>,
+        channel_id: &str,
+        key: String,
+        questions: &[crate::runtime_harness_questions::HarnessQuestion],
+        parked: CodexParkedRequest,
+    ) {
+        let card = crate::runtime_harness_questions::publish_questionnaire(
+            relay,
+            channel_id,
+            crate::runtime_harness_questions::questionnaire_message(
+                "codex", "Codex", &key, questions,
+            ),
+        );
+        self.questions.park(key, parked, card);
     }
 
     /// Show a requestUserInput as a card and park it for the answer; with no
@@ -2020,15 +2043,13 @@ impl CodexAppSession {
             .unwrap_or_else(|| request_id.to_string());
         match (relay, channel_id) {
             (Some(relay), Some(channel_id)) if !questions.is_empty() => {
-                let card = crate::runtime_harness_questions::publish_questionnaire(
+                self.park_questionnaire(
                     relay,
                     channel_id,
-                    crate::runtime_harness_questions::questionnaire_message(
-                        "codex", "Codex", &key, &questions,
-                    ),
+                    key,
+                    &questions,
+                    CodexParkedRequest::UserInput { request_id },
                 );
-                self.questions
-                    .park(key, CodexParkedRequest::UserInput { request_id }, card);
             }
             _ => {
                 let _ =
@@ -2078,24 +2099,17 @@ impl CodexAppSession {
         }
         match (relay, channel_id) {
             (Some(relay), Some(channel_id)) => {
-                let question = crate::runtime_harness_questions::codex_approval_question(&spec.what);
-                let card = crate::runtime_harness_questions::publish_questionnaire(
+                let question =
+                    crate::runtime_harness_questions::codex_approval_question(&spec.what);
+                self.park_questionnaire(
                     relay,
                     channel_id,
-                    crate::runtime_harness_questions::questionnaire_message(
-                        "codex",
-                        "Codex",
-                        &spec.key,
-                        &[question],
-                    ),
-                );
-                self.questions.park(
                     spec.key,
+                    &[question],
                     CodexParkedRequest::Approval {
                         request_id,
                         kind: spec.kind,
                     },
-                    card,
                 );
             }
             _ => {
@@ -2292,12 +2306,7 @@ impl CodexAppSession {
                 None
             } else if parameter.id == "fast" {
                 self.observed_parameters.get("serviceTier").map(|tier| {
-                    if tier.as_str()
-                        == model
-                            .and_then(|m| self.fast_tiers.get(m))
-                            .map(String::as_str)
-                        && tier.is_string()
-                    {
+                    if self.is_fast_tier(model, tier) {
                         "on".into()
                     } else {
                         "off".into()
@@ -2393,6 +2402,15 @@ impl CodexAppSession {
         }
     }
 
+    fn is_fast_tier(&self, model: Option<&str>, value: &Value) -> bool {
+        value.as_str().is_some_and(|tier| {
+            model
+                .and_then(|m| self.fast_tiers.get(m))
+                .map(String::as_str)
+                == Some(tier)
+        })
+    }
+
     fn pending_parameter_value(&self, id: &str, model: Option<&str>) -> Option<String> {
         let binding = if id == "fast" { "serviceTier" } else { id };
         self.selected_parameters
@@ -2400,12 +2418,7 @@ impl CodexAppSession {
             .filter(|value| !self.native_setting_confirmed(binding, value))
             .map(|value| {
                 if id == "fast" {
-                    if value.as_str().is_some_and(|tier| {
-                        model
-                            .and_then(|m| self.fast_tiers.get(m))
-                            .map(String::as_str)
-                            == Some(tier)
-                    }) {
+                    if self.is_fast_tier(model, value) {
                         "on".into()
                     } else {
                         "off".into()
@@ -2827,6 +2840,38 @@ impl CodexAppSession {
                 .await;
         }
 
+        let publish_lifecycle =
+            |layer: &str, status: &str, reason: &str, detail: &str, process: &str| {
+                if let (Some(relay), Some(channel_id)) = (trace_relay, trace_channel_id) {
+                    send_agent_lifecycle(
+                        relay,
+                        Some(channel_id),
+                        agent,
+                        layer,
+                        status,
+                        Some(reason),
+                        Some(detail),
+                        Some(protocol::AgentLifecycleSnapshot {
+                            presence: Some("online".to_string()),
+                            run: Some("failed".to_string()),
+                            process: Some(process.to_string()),
+                        }),
+                    );
+                }
+            };
+        let publish_busy = |model: Option<String>,
+                            usage: Option<protocol::LlmUsage>,
+                            goal: Option<protocol::AgentGoalStatus>| {
+            if let Some(relay) = trace_relay {
+                send_presence(
+                    relay,
+                    Some("busy"),
+                    PresencePatch::presentation(model_presentation(model, None, usage))
+                        .goal(goal)
+                        .runtime_state(runtime_state.map(AgentRuntimeStateTracker::snapshot)),
+                );
+            }
+        };
         let mut progress = CodexTurnProgress {
             latest_model: self.current_model.clone(),
             ..CodexTurnProgress::default()
@@ -2889,25 +2934,13 @@ impl CodexAppSession {
                                     ),
                                     wait_timeout.as_secs().max(1),
                                 );
-                                if let (Some(relay), Some(channel_id)) =
-                                    (trace_relay, trace_channel_id)
-                                {
-                                    let relay = relay.clone();
-                                    send_agent_lifecycle(
-                                        &relay,
-                                        Some(channel_id),
-                                        agent,
-                                        "application",
-                                        "failed",
-                                        Some("codex_connection_lost"),
-                                        Some(&error),
-                                        Some(protocol::AgentLifecycleSnapshot {
-                                            presence: Some("online".to_string()),
-                                            run: Some("failed".to_string()),
-                                            process: Some("online".to_string()),
-                                        }),
-                                    );
-                                }
+                                publish_lifecycle(
+                                    "application",
+                                    "failed",
+                                    "codex_connection_lost",
+                                    &error,
+                                    "online",
+                                );
                                 if let Some(result) = self
                                     .abandon_turn(
                                         trace,
@@ -2945,20 +2978,17 @@ impl CodexAppSession {
                 if self.inbox.has_failure() {
                     let error = self.inbox.error().to_string();
                     let retryable = self.inbox.retryable();
-                    if let Some(result) = self
-                        .abandon_turn(
+                    return Ok(self
+                        .abandon_or_fail(
                             trace,
                             &thread_id,
                             turn_id.as_deref(),
-                            &progress,
-                            &error,
+                            progress,
+                            error,
                             retryable,
+                            latest_goal,
                         )
-                        .await
-                    {
-                        return Ok(result);
-                    }
-                    return Ok(progress.into_failure(error, retryable, latest_goal));
+                        .await);
                 }
                 break;
             };
@@ -3037,19 +3067,11 @@ impl CodexAppSession {
                     }
                 }
                 CodexThreadActivityEvent::Active => {
-                    if let Some(relay) = trace_relay {
-                        send_presence(
-                            relay,
-                            Some("busy"),
-                            PresencePatch::presentation(model_presentation(
-                                progress.latest_model.clone(),
-                                None,
-                                progress.latest_usage.clone(),
-                            ))
-                            .goal(latest_goal.clone())
-                            .runtime_state(runtime_state.map(AgentRuntimeStateTracker::snapshot)),
-                        );
-                    }
+                    publish_busy(
+                        progress.latest_model.clone(),
+                        progress.latest_usage.clone(),
+                        latest_goal.clone(),
+                    );
                 }
                 _ => {}
             }
@@ -3076,30 +3098,22 @@ impl CodexAppSession {
             {
                 if let CodexGoalToolCallOutcome::Applied(goal) = outcome {
                     latest_goal = goal.clone();
-                    if let Some(relay) = trace_relay {
-                        send_presence(
+                    publish_busy(
+                        progress.latest_model.clone(),
+                        progress.latest_usage.clone(),
+                        goal.clone(),
+                    );
+                    if let (Some(relay), Some(channel_id)) = (trace_relay, trace_channel_id) {
+                        send_llm_trace(
                             relay,
-                            Some("busy"),
-                            PresencePatch::presentation(model_presentation(
-                                progress.latest_model.clone(),
-                                None,
-                                progress.latest_usage.clone(),
-                            ))
-                            .goal(goal.clone())
-                            .runtime_state(runtime_state.map(AgentRuntimeStateTracker::snapshot)),
-                        );
-                        if let Some(channel_id) = trace_channel_id {
-                            send_llm_trace(
-                                relay,
-                                channel_id,
-                                "goal_updated",
-                                agent,
-                                progress.latest_usage.clone(),
-                                progress.latest_model.clone(),
-                                serde_json::json!({ "codexGoal": goal }),
-                            )
-                            .await;
-                        }
+                            channel_id,
+                            "goal_updated",
+                            agent,
+                            progress.latest_usage.clone(),
+                            progress.latest_model.clone(),
+                            serde_json::json!({ "codexGoal": goal }),
+                        )
+                        .await;
                     }
                 }
                 continue;
@@ -3113,51 +3127,27 @@ impl CodexAppSession {
                 if let Some(model) = discovered_model {
                     progress.latest_model = Some(model.clone());
                     write_current_run_model(Some(&model));
-                    if let Some(relay) = trace_relay {
-                        send_presence(
-                            relay,
-                            Some("busy"),
-                            PresencePatch::presentation(model_presentation(
-                                Some(model),
-                                None,
-                                progress.latest_usage.clone(),
-                            ))
-                            .goal(latest_goal.clone())
-                            .runtime_state(runtime_state.map(AgentRuntimeStateTracker::snapshot)),
-                        );
-                    }
+                    publish_busy(
+                        Some(model),
+                        progress.latest_usage.clone(),
+                        latest_goal.clone(),
+                    );
                 }
             }
             if same_thread && method == Some("thread/goal/cleared") {
                 latest_goal = None;
-                if let Some(relay) = trace_relay {
-                    send_presence(
-                        relay,
-                        Some("busy"),
-                        PresencePatch::presentation(model_presentation(
-                            progress.latest_model.clone(),
-                            None,
-                            progress.latest_usage.clone(),
-                        ))
-                        .goal(None)
-                        .runtime_state(runtime_state.map(AgentRuntimeStateTracker::snapshot)),
-                    );
-                }
+                publish_busy(
+                    progress.latest_model.clone(),
+                    progress.latest_usage.clone(),
+                    None,
+                );
             } else if same_thread && let Some(goal) = codex_goal_status_from_app_event(&message) {
                 latest_goal = Some(goal.clone());
-                if let Some(relay) = trace_relay {
-                    send_presence(
-                        relay,
-                        Some("busy"),
-                        PresencePatch::presentation(model_presentation(
-                            progress.latest_model.clone(),
-                            None,
-                            progress.latest_usage.clone(),
-                        ))
-                        .goal(Some(goal))
-                        .runtime_state(runtime_state.map(AgentRuntimeStateTracker::snapshot)),
-                    );
-                }
+                publish_busy(
+                    progress.latest_model.clone(),
+                    progress.latest_usage.clone(),
+                    Some(goal),
+                );
             }
             if let Some(method) = method {
                 let runtime_trace_in_scope = same_thread || same_active_turn || method == "error";
@@ -3200,11 +3190,7 @@ impl CodexAppSession {
                         // instead of waiting behind the 400ms / 160-byte trace coalesce buffer.
                         if let (Some(relay), Some(channel_id)) = (trace_relay, trace_channel_id) {
                             crate::runtime_live_output::text_with_message_id(
-                                relay,
-                                agent,
-                                channel_id,
-                                item_id,
-                                delta,
+                                relay, agent, channel_id, item_id, delta,
                             );
                         }
                         if let Some(item_id) = codex_response_item_id(params) {
@@ -3443,37 +3429,45 @@ impl CodexAppSession {
         }
 
         let error = "Codex app-server exited during turn";
-        if let (Some(relay), Some(channel_id)) = (trace_relay, trace_channel_id) {
-            let relay = relay.clone();
-            send_agent_lifecycle(
-                &relay,
-                Some(channel_id),
-                agent,
-                "process",
-                "exited",
-                Some("app_server_exited"),
-                Some(error),
-                Some(protocol::AgentLifecycleSnapshot {
-                    presence: Some("online".to_string()),
-                    run: Some("failed".to_string()),
-                    process: Some("exited".to_string()),
-                }),
-            );
-        }
-        if let Some(result) = self
-            .abandon_turn(
+        publish_lifecycle("process", "exited", "app_server_exited", error, "exited");
+        Ok(self
+            .abandon_or_fail(
                 trace,
                 &thread_id,
                 turn_id.as_deref(),
-                &progress,
-                error,
+                progress,
+                error.to_string(),
                 true,
+                latest_goal,
+            )
+            .await)
+    }
+
+    #[allow(clippy::too_many_arguments)]
+    async fn abandon_or_fail(
+        &mut self,
+        trace: TurnTrace<'_>,
+        thread_id: &str,
+        turn_id: Option<&str>,
+        progress: CodexTurnProgress,
+        error: String,
+        recover_partial: bool,
+        goal: Option<protocol::AgentGoalStatus>,
+    ) -> CodexTurnResult {
+        if let Some(result) = self
+            .abandon_turn(
+                trace,
+                thread_id,
+                turn_id,
+                &progress,
+                &error,
+                recover_partial,
             )
             .await
         {
-            return Ok(result);
+            return result;
         }
-        Ok(progress.into_failure(error.to_string(), true, latest_goal))
+        progress.into_failure(error, recover_partial, goal)
     }
 
     /// Close a turn that broke off with `error`: flush its buffered delta,

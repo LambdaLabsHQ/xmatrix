@@ -1,7 +1,7 @@
 //! Host side of a trace history read, including a live delta that waits
 //! (long-polls) for an event newer than its watermark.
 
-use std::sync::{Arc, Mutex};
+use std::sync::Mutex;
 
 use crate::agent_instance_connection::now_ms;
 use crate::agent_trace_store::{
@@ -39,7 +39,7 @@ impl TraceHistoryRead {
 }
 
 pub(crate) fn read_trace_history(
-    store: &Arc<Mutex<AgentHostTraceStore>>,
+    store: &Mutex<AgentHostTraceStore>,
     read: &TraceHistoryRead,
 ) -> AgentHostTraceHistory {
     let query = AgentHostTraceHistoryQuery {
@@ -68,7 +68,7 @@ pub(crate) fn try_start_trace_wait(waits: &std::sync::atomic::AtomicUsize) -> bo
 /// history stops being available, or `wait` elapses. `since` is inclusive,
 /// so the events already at the watermark are the baseline, not news.
 pub(crate) async fn wait_for_trace_history(
-    store: &Arc<Mutex<AgentHostTraceStore>>,
+    store: &Mutex<AgentHostTraceStore>,
     read: &TraceHistoryRead,
     wait: std::time::Duration,
 ) -> AgentHostTraceHistory {
@@ -99,6 +99,7 @@ pub(crate) async fn wait_for_trace_history(
 
 #[cfg(test)]
 mod tests {
+    use std::sync::Arc;
     use std::time::{Duration, Instant};
 
     use super::*;
