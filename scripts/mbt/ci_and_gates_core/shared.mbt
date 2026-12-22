@@ -281,6 +281,14 @@ fn obj_get_int(m : Map[String, Json], k : String, fallback : Int) -> Int {
 }
 
 ///|
+fn obj_get_int64(m : Map[String, Json], k : String, fallback : Int64) -> Int64 {
+  match m.get(k) {
+    Some(Number(n, ..)) => n.to_int64()
+    _ => fallback
+  }
+}
+
+///|
 fn obj_get_str_array(m : Map[String, Json], k : String) -> Array[String] {
   let out : Array[String] = []
   match m.get(k) {
