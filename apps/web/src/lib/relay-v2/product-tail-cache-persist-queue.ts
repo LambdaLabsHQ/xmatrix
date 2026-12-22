@@ -1,3 +1,16 @@
+import {
+  createPersistQueueState,
+  persistQueueCancelTimers,
+  persistQueueFlushPending,
+  persistQueueHoldTimers,
+  persistQueueOnBatchTimerFired,
+  persistQueueOnImmediateTimerFired,
+  persistQueuePurgeAll,
+  persistQueuePurgeChannel,
+  persistQueueRecordPersisted,
+  persistQueueSchedule,
+  persistQueueShouldDeleteMissing,
+} from "#mbt/lib_core";
 import type { ProductTailCacheEntry } from "./product-tail-cache";
 
 export interface TailCachePersistStoreLike {
@@ -20,6 +33,12 @@ const systemPersistClock: TailCachePersistClock = {
   cancelScheduled: (token) => globalThis.clearTimeout(token as ReturnType<typeof globalThis.setTimeout>),
 };
 
+function knownKeyState(store: TailCachePersistStoreLike, channelId: string): number {
+  const known = store.hasKnownKey(channelId);
+  if (known === undefined) return -1;
+  return known ? 1 : 0;
+}
+
 /**
  * Coordinates write-through persistence for the durable tail cache:
  * - Focused/immediate channels write on the leading edge (0 ms latency) and
@@ -37,63 +56,49 @@ export function createProductTailCachePersistQueue(options: {
   readonly clock?: TailCachePersistClock;
 }) {
   const clock = options.clock ?? systemPersistClock;
-  const immediateTimers = new Map<string, unknown>();
-  const lastPersistAt = new Map<string, number>();
-  const backgroundDirty = new Set<string>();
-  let batchTimer: unknown = null;
+  const state = createPersistQueueState(options.debounceMs);
+  const immediateTokens = new Map<string, unknown>();
+  let batchToken: unknown = null;
 
-  const shouldDeleteMissingEntry = (store: TailCachePersistStoreLike, channelId: string): boolean => {
-    // Fail-closed until `readAll()` has established the authoritative on-disk key set.
-    return store.hasKnownKey(channelId) !== false;
-  };
-
-  const clearScheduledWork = () => {
-    for (const token of immediateTimers.values()) clock.cancelScheduled(token);
-    immediateTimers.clear();
-    if (batchTimer !== null) {
-      clock.cancelScheduled(batchTimer);
-      batchTimer = null;
+  const cancelHandles = (channelIds: readonly string[], cancelBatch: boolean) => {
+    for (const channelId of channelIds) {
+      const token = immediateTokens.get(channelId);
+      if (token !== undefined) {
+        clock.cancelScheduled(token);
+        immediateTokens.delete(channelId);
+      }
     }
-    backgroundDirty.clear();
+    if (cancelBatch && batchToken !== null) {
+      clock.cancelScheduled(batchToken);
+      batchToken = null;
+    }
   };
 
   const flushSingleImmediate = (channelId: string) => {
-    backgroundDirty.delete(channelId);
     const store = options.getStore();
     if (!store) return;
     const built = options.buildEntry(channelId);
     if (!built.ready) return;
-    lastPersistAt.set(channelId, clock.now());
+    persistQueueRecordPersisted(state, channelId, clock.now());
     if (built.entry) {
       void store.put(built.entry);
-    } else if (shouldDeleteMissingEntry(store, channelId)) {
+    } else if (persistQueueShouldDeleteMissing(knownKeyState(store, channelId))) {
       void store.delete(channelId);
     }
   };
 
-  const flushBackgroundBatch = () => {
-    if (batchTimer !== null) {
-      clock.cancelScheduled(batchTimer);
-      batchTimer = null;
-    }
-    if (backgroundDirty.size === 0) return;
-    const store = options.getStore();
-    if (!store) {
-      backgroundDirty.clear();
-      return;
-    }
-    const ids = Array.from(backgroundDirty);
-    backgroundDirty.clear();
+  const flushBatchIds = (store: TailCachePersistStoreLike | null, ids: readonly string[]) => {
+    if (!store || ids.length === 0) return;
     const stamp = clock.now();
     const puts: ProductTailCacheEntry[] = [];
     const deletes: string[] = [];
     for (const channelId of ids) {
       const built = options.buildEntry(channelId);
       if (!built.ready) continue;
-      lastPersistAt.set(channelId, stamp);
+      persistQueueRecordPersisted(state, channelId, stamp);
       if (built.entry) {
         puts.push(built.entry);
-      } else if (shouldDeleteMissingEntry(store, channelId)) {
+      } else if (persistQueueShouldDeleteMissing(knownKeyState(store, channelId))) {
         deletes.push(channelId);
       }
     }
@@ -104,33 +109,24 @@ export function createProductTailCachePersistQueue(options: {
 
   return {
     schedule(channelId: string, immediate: boolean) {
-      if (!channelId || !options.getStore()) return;
-      if (!immediate) {
-        // If an immediate trailing timer is already pending for this channel, let it own the flush.
-        if (immediateTimers.has(channelId)) return;
-        backgroundDirty.add(channelId);
-        if (batchTimer === null) {
-          batchTimer = clock.scheduleAfter(() => {
-            batchTimer = null;
-            flushBackgroundBatch();
-          }, options.debounceMs);
-        }
-        return;
-      }
-      backgroundDirty.delete(channelId);
-      const now = clock.now();
-      const last = lastPersistAt.get(channelId) ?? 0;
-      const elapsed = now - last;
-      if (elapsed >= options.debounceMs && !immediateTimers.has(channelId)) {
+      const store = options.getStore();
+      const plan = persistQueueSchedule(state, channelId, immediate, clock.now(), Boolean(store));
+      if (plan.action === "flush_immediate") {
         flushSingleImmediate(channelId);
-        return;
+      } else if (plan.action === "start_batch_timer") {
+        batchToken = clock.scheduleAfter(() => {
+          batchToken = null;
+          const activeStore = options.getStore();
+          const ids = persistQueueOnBatchTimerFired(state, Boolean(activeStore));
+          flushBatchIds(activeStore, ids);
+        }, plan.delayMs);
+      } else if (plan.action === "start_immediate_timer") {
+        immediateTokens.set(channelId, clock.scheduleAfter(() => {
+          immediateTokens.delete(channelId);
+          persistQueueOnImmediateTimerFired(state, channelId);
+          flushSingleImmediate(channelId);
+        }, plan.delayMs));
       }
-      if (immediateTimers.has(channelId)) return;
-      const waitMs = Math.max(0, options.debounceMs - elapsed);
-      immediateTimers.set(channelId, clock.scheduleAfter(() => {
-        immediateTimers.delete(channelId);
-        flushSingleImmediate(channelId);
-      }, waitMs));
     },
 
     /**
@@ -140,48 +136,40 @@ export function createProductTailCachePersistQueue(options: {
      * `visibilitychange` / `pagehide`).
      */
     holdTimersForPostPaintFlush(): boolean {
-      for (const [channelId, token] of immediateTimers) {
-        clock.cancelScheduled(token);
-        backgroundDirty.add(channelId);
-      }
-      immediateTimers.clear();
-      if (batchTimer !== null) {
-        clock.cancelScheduled(batchTimer);
-        batchTimer = null;
-      }
-      return backgroundDirty.size > 0;
+      const held = persistQueueHoldTimers(state);
+      cancelHandles(held.cancelChannelIds, held.cancelBatch);
+      return held.hasDirty;
     },
 
     /** Flush every pending immediate timer and background batch synchronously into one transaction. */
     flushPending() {
-      for (const [channelId, token] of immediateTimers) {
-        clock.cancelScheduled(token);
-        backgroundDirty.add(channelId);
-      }
-      immediateTimers.clear();
-      flushBackgroundBatch();
+      const store = options.getStore();
+      const flushed = persistQueueFlushPending(state, Boolean(store));
+      cancelHandles(flushed.cancelChannelIds, flushed.cancelBatch);
+      flushBatchIds(store, flushed.flushChannelIds);
     },
 
     purge(channelId?: string) {
       const store = options.getStore();
       if (channelId === undefined) {
-        clearScheduledWork();
-        lastPersistAt.clear();
+        const cancelled = persistQueuePurgeAll(state);
+        cancelHandles(cancelled.cancelChannelIds, cancelled.cancelBatch);
         void store?.clear();
         return;
       }
-      const pending = immediateTimers.get(channelId);
-      if (pending !== undefined) {
-        clock.cancelScheduled(pending);
-        immediateTimers.delete(channelId);
+      if (persistQueuePurgeChannel(state, channelId)) {
+        const pending = immediateTokens.get(channelId);
+        if (pending !== undefined) {
+          clock.cancelScheduled(pending);
+          immediateTokens.delete(channelId);
+        }
       }
-      backgroundDirty.delete(channelId);
-      lastPersistAt.delete(channelId);
       void store?.delete(channelId);
     },
 
     cancelTimers() {
-      clearScheduledWork();
+      const cancelled = persistQueueCancelTimers(state);
+      cancelHandles(cancelled.cancelChannelIds, cancelled.cancelBatch);
     },
   };
 }

@@ -1,3 +1,8 @@
+import {
+  broadcastChannelName as mbtBroadcastChannelName,
+  formatFallbackBroadcastSenderId,
+  shouldDeliverBroadcastEvent,
+} from "#mbt/lib_core";
 import type { ChannelMessage, ChannelSnapshot } from "@xmatrix/protocol";
 import type { ProductTailCacheStoreNamespace } from "./product-tail-cache-store";
 
@@ -63,15 +68,11 @@ export interface SharedWorkspaceBroadcastHandle {
   close(): void;
 }
 
-function broadcastChannelName(namespace: ProductTailCacheStoreNamespace): string {
-  return `xmatrix-workspace-sync:${namespace.hubOrigin}|${namespace.userId}|${namespace.clientProfileId}`;
-}
-
 function makeSenderId(): string {
   if (typeof crypto !== "undefined" && typeof crypto.randomUUID === "function") {
     return crypto.randomUUID();
   }
-  return `view-${Date.now()}-${Math.random().toString(36).slice(2, 10)}`;
+  return formatFallbackBroadcastSenderId(Date.now(), Math.random().toString(36).slice(2, 10));
 }
 
 /**
@@ -97,13 +98,25 @@ export function openSharedWorkspaceBroadcast(
   }
   let channel: BroadcastChannel | null = null;
   try {
-    channel = new ChannelCtor(broadcastChannelName(namespace));
+    channel = new ChannelCtor(
+      mbtBroadcastChannelName(namespace.hubOrigin, namespace.userId, namespace.clientProfileId),
+    );
     channel.addEventListener("message", (event: MessageEvent) => {
       const data = event.data as SharedWorkspaceBroadcastEvent | null;
-      if (!data || typeof data !== "object" || typeof data.type !== "string") return;
-      if (data.senderId === senderId) return;
-      if (data.type === "snapshot-reply" && data.targetSenderId !== senderId) return;
-      onEvent(data);
+      const hasValidType = Boolean(data && typeof data === "object" && typeof data.type === "string");
+      if (
+        !hasValidType ||
+        !shouldDeliverBroadcastEvent(
+          hasValidType,
+          data!.type,
+          typeof data!.senderId === "string" ? data!.senderId : "",
+          "targetSenderId" in data! && typeof data!.targetSenderId === "string" ? data!.targetSenderId : "",
+          senderId,
+        )
+      ) {
+        return;
+      }
+      onEvent(data!);
     });
   } catch {
     channel = null;

@@ -1,44 +1,62 @@
+import {
+  createHumanPacketState,
+  humanPacketDispose,
+  humanPacketPush,
+  humanPacketTake,
+  isDeferredHumanFrame as mbtIsDeferredHumanFrame,
+  resolveHumanPacketMs as mbtResolveHumanPacketMs,
+} from "#mbt/lib_core";
 import { mobilePlatform } from "../mobile-power";
 import type { ParsedSocketFrame } from "./reconnecting-socket";
 
-function blockStateHasVisibleText(record: { body?: unknown; append?: unknown }): boolean {
-  if (typeof record.body === "string" && record.body.trim().length > 0) return true;
-  if (typeof record.append === "string" && record.append.trim().length > 0) return true;
-  return false;
+function extractFrameFields(value: unknown): {
+  frameType: string;
+  blockId: string;
+  status: string;
+  hasLiveRev: boolean;
+  liveRev: number;
+  hasVisibleText: boolean;
+} {
+  if (!value || typeof value !== "object") {
+    return { frameType: "", blockId: "", status: "", hasLiveRev: false, liveRev: 0, hasVisibleText: false };
+  }
+  const record = value as {
+    type?: unknown;
+    blockId?: unknown;
+    liveRev?: unknown;
+    status?: unknown;
+    body?: unknown;
+    append?: unknown;
+  };
+  const hasVisibleText =
+    (typeof record.body === "string" && record.body.trim().length > 0) ||
+    (typeof record.append === "string" && record.append.trim().length > 0);
+  return {
+    frameType: typeof record.type === "string" ? record.type : "",
+    blockId: typeof record.blockId === "string" ? record.blockId : "",
+    status: typeof record.status === "string" ? record.status : "",
+    hasLiveRev: typeof record.liveRev === "number" && Number.isInteger(record.liveRev),
+    liveRev: typeof record.liveRev === "number" && Number.isInteger(record.liveRev) ? record.liveRev : 0,
+    hasVisibleText,
+  };
 }
 
 /** Transport deferral only; validation and authorization remain with the owner. */
 export function isDeferredHumanFrame(value: unknown): boolean {
-  if (!value || typeof value !== "object") return false;
-  switch ((value as { type?: unknown }).type) {
-    case "instance_activity":
-    case "instance_live":
-    case "instance_records":
-    case "presence":
-    case "enhanced_presence":
-    case "observable_event":
-    case "agent_lifecycle":
-    case "channel_updated":
-      return true;
-    case "channel_block_state": {
-      const record = value as { liveRev?: unknown; status?: unknown; body?: unknown; append?: unknown };
-      // Terminal transitions (`persisted`/`abandoned`) and an opening frame carrying
-      // non-empty visible text flush immediately at 0ms; an empty open shell stays
-      // deferred so it never wastes the fast-path ahead of the first real text delta.
-      if (record.status !== "streaming") return false;
-      if (record.liveRev === 1 && blockStateHasVisibleText(record)) return false;
-      return true;
-    }
-    default:
-      return false;
-  }
+  const fields = extractFrameFields(value);
+  return mbtIsDeferredHumanFrame(
+    fields.frameType,
+    fields.status,
+    fields.hasLiveRev,
+    fields.liveRev,
+    fields.hasVisibleText,
+  );
 }
 
 export const HUMAN_PACKET_MS = 16;
 /** Z3-proved iOS WS packet coalescing floor (`ws_packet_coalesce_ms >= 100`). */
+/** @testonly */
 export const IOS_HUMAN_PACKET_MS = 100;
-const MAX_PACKET_FRAMES = 256;
-const MAX_PACKET_CHARACTERS = 1_048_576;
 
 /**
  * Returns the deferred-frame coalescing window for the current JS context
@@ -48,8 +66,8 @@ const MAX_PACKET_CHARACTERS = 1_048_576;
  * and chat messages still flush immediately at 0 ms.
  */
 export function resolveHumanPacketMs(explicitMs?: number): number {
-  if (typeof explicitMs === "number" && explicitMs > 0) return explicitMs;
-  return mobilePlatform() ? IOS_HUMAN_PACKET_MS : HUMAN_PACKET_MS;
+  const hasExplicit = typeof explicitMs === "number";
+  return mbtResolveHumanPacketMs(hasExplicit, hasExplicit ? explicitMs : 0, Boolean(mobilePlatform()));
 }
 
 /** Lossless FIFO packets. A control frame flushes earlier state and itself at once. */
@@ -62,44 +80,16 @@ export function createHumanFramePackets(options: {
   const setTimer = options.setTimer ?? ((callback, ms) => setTimeout(callback, ms));
   const clearTimer = options.clearTimer ?? ((timer) => clearTimeout(timer as ReturnType<typeof setTimeout>));
   const packetMs = resolveHumanPacketMs(options.packetMs);
+  const state = createHumanPacketState();
   let frames: ParsedSocketFrame[] = [];
-  let characters = 0;
   let timer: unknown = null;
-  let disposed = false;
-  /** Bounded set of streaming blockIds whose first non-empty visible text has already flushed. */
-  const visibleBlockStreams = new Set<string>();
-
-  function shouldFlushBlockStateImmediately(value: unknown): boolean {
-    if (!value || typeof value !== "object") return false;
-    const record = value as { type?: unknown; blockId?: unknown; status?: unknown; body?: unknown; append?: unknown };
-    if (record.type !== "channel_block_state" || typeof record.blockId !== "string" || !record.blockId) {
-      return false;
-    }
-    if (record.status !== "streaming") {
-      visibleBlockStreams.delete(record.blockId);
-      return true;
-    }
-    if (!blockStateHasVisibleText(record)) {
-      // Never spend the immediate flush on an empty open frame; keep it ready for the first visible delta.
-      return false;
-    }
-    if (visibleBlockStreams.has(record.blockId)) {
-      return false;
-    }
-    if (visibleBlockStreams.size >= 256) {
-      const oldest = visibleBlockStreams.values().next().value;
-      if (oldest !== undefined) visibleBlockStreams.delete(oldest);
-    }
-    visibleBlockStreams.add(record.blockId);
-    return true;
-  }
 
   function take(): ParsedSocketFrame[] {
-    if (timer !== null) clearTimer(timer);
+    const hadTimer = humanPacketTake(state);
+    if (hadTimer && timer !== null) clearTimer(timer);
     timer = null;
     const packet = frames;
     frames = [];
-    characters = 0;
     return packet;
   }
 
@@ -110,31 +100,40 @@ export function createHumanFramePackets(options: {
 
   return {
     push(data: unknown): void {
-      if (disposed) return;
       let frame: ParsedSocketFrame;
       try {
         frame = typeof data === "string" ? { kind: "json", value: JSON.parse(data) } : { kind: "raw", data };
       } catch {
         frame = { kind: "raw", data };
       }
+      const fields = frame.kind === "json"
+        ? extractFrameFields(frame.value)
+        : { frameType: "", blockId: "", status: "", hasLiveRev: false, liveRev: 0, hasVisibleText: false };
+      const action = humanPacketPush(
+        state,
+        frame.kind === "json",
+        fields.frameType,
+        fields.blockId,
+        fields.status,
+        fields.hasLiveRev,
+        fields.liveRev,
+        fields.hasVisibleText,
+        typeof data === "string" ? data.length : 0,
+      );
+      if (action === "ignore") return;
       frames.push(frame);
-      characters += typeof data === "string" ? data.length : 0;
-      // Register visible opens and forget terminal blocks even if their frame
-      // already qualifies for immediate delivery on its own.
-      const immediate = frame.kind !== "json"
-        || shouldFlushBlockStateImmediately(frame.value)
-        || !isDeferredHumanFrame(frame.value);
-      if (immediate || frames.length >= MAX_PACKET_FRAMES || characters >= MAX_PACKET_CHARACTERS) {
+      if (action === "flush") {
         flush();
-      } else if (timer === null) {
+      } else if (action === "start_timer") {
         timer = setTimer(flush, packetMs);
       }
     },
     flush,
     dispose(): void {
-      disposed = true;
-      visibleBlockStreams.clear();
-      take();
+      const hadTimer = humanPacketDispose(state);
+      if (hadTimer && timer !== null) clearTimer(timer);
+      timer = null;
+      frames = [];
     },
   };
 }
