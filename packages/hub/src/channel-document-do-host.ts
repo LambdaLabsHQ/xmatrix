@@ -15,6 +15,14 @@ import {
 } from "./channel-document-window";
 import { executeDocumentSessionChanges, type DocumentWriteActor } from "./document-transactions";
 import { concatByteChunks, DOC_UPDATE_CHUNK_SIZE_BYTES, splitBytesIntoChunks } from "./page-block-shards";
+import {
+  consumeDoTicket,
+  deleteByteChunks,
+  forEachAttachedSocket,
+  issueDoTicket,
+  loadByteChunks,
+  writeByteChunks,
+} from "./do-chunked-storage";
 import { channelDocumentSessionAccess, postgresMessageFailure } from "./postgres-message-authority";
 import type { Env } from "./types";
 export {
@@ -28,7 +36,6 @@ const CHANNEL_DOC_MAX_CONNECTIONS = 64;
 const CHANNEL_DOC_STATE_KEY = "channelDocState";
 const CHANNEL_DOC_CHUNK_PREFIX = "channelDocChunk:";
 const CHANNEL_DOC_INLINE_UPDATE_LIMIT_BYTES = 64 * 1024;
-const CHANNEL_DOC_STORAGE_BATCH_LIMIT = 128;
 
 interface ChannelDocumentSocketAttachment {
   readonly kind: "channel-doc";
@@ -50,9 +57,12 @@ interface ChannelDocumentTicket {
   readonly expiresAt: number;
 }
 
+function isChannelDocumentAttachment(att: unknown): att is ChannelDocumentSocketAttachment {
+  return Boolean(att && typeof att === "object" && (att as { kind?: unknown }).kind === "channel-doc");
+}
+
 export function isChannelDocumentSocket(socket: WebSocket): boolean {
-  const att = socket.deserializeAttachment() as { kind?: unknown } | null;
-  return att?.kind === "channel-doc";
+  return isChannelDocumentAttachment(socket.deserializeAttachment());
 }
 
 function sectionsFromWindow(
@@ -78,19 +88,6 @@ export class ChannelDocumentDoHost {
     private readonly ctx: DurableObjectState,
     private readonly env: Env,
   ) {}
-
-  private async deleteChannelDocChunks(
-    storage: DurableObjectStorage,
-    gen: string | undefined,
-    count: number,
-  ): Promise<void> {
-    if (!gen || count <= 0) return;
-    const prefix = `${CHANNEL_DOC_CHUNK_PREFIX}${gen}:`;
-    const keys = Array.from({ length: count }, (_, idx) => `${prefix}${idx}`);
-    for (let i = 0; i < keys.length; i += CHANNEL_DOC_STORAGE_BATCH_LIMIT) {
-      await storage.delete(keys.slice(i, i + CHANNEL_DOC_STORAGE_BATCH_LIMIT));
-    }
-  }
 
   private async loadWindowHeadFromPg(
     channelId: string,
@@ -127,14 +124,7 @@ export class ChannelDocumentDoHost {
       const chunks = splitBytesIntoChunks(snapshot.update, DOC_UPDATE_CHUNK_SIZE_BYTES);
       nextChunkGen = crypto.randomUUID();
       nextChunkCount = chunks.length;
-      const prefix = `${CHANNEL_DOC_CHUNK_PREFIX}${nextChunkGen}:`;
-      for (let i = 0; i < chunks.length; i += CHANNEL_DOC_STORAGE_BATCH_LIMIT) {
-        const batch: Record<string, Uint8Array> = {};
-        for (let j = i; j < Math.min(i + CHANNEL_DOC_STORAGE_BATCH_LIMIT, chunks.length); j += 1) {
-          batch[`${prefix}${j}`] = chunks[j]!;
-        }
-        await storage.put(batch);
-      }
+      await writeByteChunks(storage, CHANNEL_DOC_CHUNK_PREFIX, chunks, nextChunkGen);
       stateToStore = {
         ...snapshot,
         update: new Uint8Array(0),
@@ -143,8 +133,8 @@ export class ChannelDocumentDoHost {
       };
     }
     await storage.put(CHANNEL_DOC_STATE_KEY, stateToStore);
-    if (this.persistedChunkGen !== nextChunkGen) {
-      await this.deleteChannelDocChunks(storage, this.persistedChunkGen, this.persistedChunkCount);
+    if (this.persistedChunkGen !== nextChunkGen && this.persistedChunkGen) {
+      await deleteByteChunks(storage, CHANNEL_DOC_CHUNK_PREFIX, this.persistedChunkCount, this.persistedChunkGen);
     }
     this.persistedChunkCount = nextChunkCount;
     this.persistedChunkGen = nextChunkGen;
@@ -154,7 +144,9 @@ export class ChannelDocumentDoHost {
     const storage = this.ctx.storage;
     if (!storage) return;
     await storage.delete(CHANNEL_DOC_STATE_KEY);
-    await this.deleteChannelDocChunks(storage, this.persistedChunkGen, this.persistedChunkCount);
+    if (this.persistedChunkGen) {
+      await deleteByteChunks(storage, CHANNEL_DOC_CHUNK_PREFIX, this.persistedChunkCount, this.persistedChunkGen);
+    }
     this.persistedChunkCount = 0;
     this.persistedChunkGen = undefined;
   }
@@ -173,18 +165,8 @@ export class ChannelDocumentDoHost {
         if (!persisted) return;
         let update = persisted.update;
         if ((persisted.updateChunkCount ?? 0) > 0 && persisted.updateChunkGen) {
-          const prefix = `${CHANNEL_DOC_CHUNK_PREFIX}${persisted.updateChunkGen}:`;
-          const keys = Array.from({ length: persisted.updateChunkCount! }, (_, idx) => `${prefix}${idx}`);
-          const chunks: Uint8Array[] = [];
-          for (let i = 0; i < keys.length; i += CHANNEL_DOC_STORAGE_BATCH_LIMIT) {
-            const slice = keys.slice(i, i + CHANNEL_DOC_STORAGE_BATCH_LIMIT);
-            const loaded = await storage.get<Uint8Array>(slice);
-            for (const key of slice) {
-              const chunk = loaded.get(key);
-              if (!(chunk instanceof Uint8Array)) return;
-              chunks.push(chunk);
-            }
-          }
+          const chunks = await loadByteChunks(storage, CHANNEL_DOC_CHUNK_PREFIX, persisted.updateChunkCount!, persisted.updateChunkGen);
+          if (!chunks) return;
           update = concatByteChunks(chunks);
           this.persistedChunkCount = persisted.updateChunkCount!;
           this.persistedChunkGen = persisted.updateChunkGen;
@@ -246,15 +228,7 @@ export class ChannelDocumentDoHost {
   }
 
   private forEachSocket(fn: (socket: WebSocket, att: ChannelDocumentSocketAttachment) => void): void {
-    for (const socket of this.ctx.getWebSockets()) {
-      const att = socket.deserializeAttachment() as ChannelDocumentSocketAttachment | null;
-      if (!att || att.kind !== "channel-doc") continue;
-      try {
-        fn(socket, att);
-      } catch {
-        /* socket already closed */
-      }
-    }
+    forEachAttachedSocket(this.ctx, isChannelDocumentAttachment, fn);
   }
 
   private createSession(channelId: string, windowScopeHash: string): ChannelDocumentSession {
@@ -362,22 +336,16 @@ export class ChannelDocumentDoHost {
         return Response.json({ error: "Invalid channel document ticket" }, { status: 400 });
       }
       this.bind(body.channelId, body.windowScopeHash);
-      const now = Date.now();
-      for (const [key, item] of this.tickets) {
-        if (item.expiresAt < now) this.tickets.delete(key);
-      }
-      if (this.tickets.size >= CHANNEL_DOC_MAX_CONNECTIONS) {
-        return Response.json({ error: "Too many pending channel document tickets" }, { status: 429 });
-      }
-      this.tickets.set(body.ticket, {
+      if (!issueDoTicket(this.tickets, body.ticket, {
         channelId: body.channelId,
         windowScopeHash: body.windowScopeHash,
         principal: body.principal,
         canEdit: body.canEdit === true,
         canAppend: body.canAppend === true,
         ...(body.head ? { head: body.head } : {}),
-        expiresAt: now + CHANNEL_DOC_TICKET_TTL_MS,
-      });
+      }, CHANNEL_DOC_TICKET_TTL_MS, CHANNEL_DOC_MAX_CONNECTIONS)) {
+        return Response.json({ error: "Too many pending channel document tickets" }, { status: 429 });
+      }
       return Response.json({ ok: true });
     }
 
@@ -418,10 +386,8 @@ export class ChannelDocumentDoHost {
       if (request.headers.get("upgrade")?.toLowerCase() !== "websocket") {
         return new Response("Expected WebSocket upgrade", { status: 426 });
       }
-      const ticketValue = request.headers.get("x-xmatrix-channel-doc-ticket") ?? "";
-      const ticket = this.tickets.get(ticketValue);
-      this.tickets.delete(ticketValue);
-      if (!ticket || ticket.expiresAt < Date.now()) {
+      const ticket = consumeDoTicket(this.tickets, request.headers.get("x-xmatrix-channel-doc-ticket") ?? "");
+      if (!ticket) {
         return new Response("Invalid or expired channel document ticket", { status: 401 });
       }
       const status = await this.accessStatus(ticket);
