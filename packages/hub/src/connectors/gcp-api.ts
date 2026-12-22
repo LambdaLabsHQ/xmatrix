@@ -1,23 +1,24 @@
 import { ProviderRequestError } from "./http";
 import { record, text } from "./event-format";
 import type { ConnectorAction, ConnectorActionStatement } from "./provider";
-import { GCP_PROJECT, PAGE_SIZE, request, list, report, columns, project, projectOnly } from "./gcp-common";
-import { GCP_BILLING_ACTIONS } from "./gcp-billing";
-import { GCP_SERVICE_ACTIONS } from "./gcp-services";
-import { GCP_COST_REPORT_ACTIONS } from "./gcp-cost-report";
+import {
+  columns, gcpAction, GCP_PROJECT, hasControlChars, isIntInRange, list, listRecords,
+  optionsJson, PAGE_SIZE, project, projectOnly, report, request,
+} from "./gcp-common";
 import { GCP_ANALYSIS_ACTIONS } from "./gcp-analysis";
-import { GCP_CALLER_ACTIONS } from "./gcp-caller";
 import { GCP_API_KEY_ACTIONS } from "./gcp-api-keys";
-import { GCP_DNS_ACTIONS } from "./gcp-dns";
+import { GCP_BILLING_ACTIONS } from "./gcp-billing";
+import { GCP_CALLER_ACTIONS } from "./gcp-caller";
 import { GCP_COMPUTE_ACTIONS } from "./gcp-compute";
+import { GCP_COST_REPORT_ACTIONS } from "./gcp-cost-report";
+import { GCP_DNS_ACTIONS } from "./gcp-dns";
 import { GCP_MONITORING_ACTIONS } from "./gcp-monitoring";
+import { GCP_SERVICE_ACTIONS } from "./gcp-services";
 
-/* Google IAM remains authoritative. Fixed endpoints and typed resource names
- * prevent targets from becoming arbitrary URLs; no container environment,
- * metadata, access policies or credentials are returned with resource status. */
 const REGION = /^[a-z]+-[a-z]+[1-9][0-9]?$/u;
 const SERVICE = /^[a-z][a-z0-9-]{0,61}[a-z0-9]$|^[a-z]$/u;
 const MAX_MINUTES = 10_080;
+const SEVERITIES = ["DEFAULT", "DEBUG", "INFO", "NOTICE", "WARNING", "ERROR", "CRITICAL", "ALERT", "EMERGENCY"];
 type Credentials = Readonly<Record<string, string>>;
 
 function runTarget(statement: ConnectorActionStatement, service: boolean) {
@@ -28,154 +29,133 @@ function runTarget(statement: ConnectorActionStatement, service: boolean) {
     : `use <project>/<region>${service ? "/<service>" : ""}`;
 }
 
-/* JSON options avoid ambiguous whitespace and keep all query fragments typed.
- * A log text search is a quoted SEARCH literal, never a caller-authored filter. */
 function options(statement: ConnectorActionStatement, metrics: boolean): Record<string, string> | string {
   const target = project(statement);
   if (typeof target === "string") return target;
-  if (statement.text.length > 2_000) return "options must be at most 2000 characters";
-  let raw: Record<string, unknown>;
-  try {
-    const parsed: unknown = statement.text.trim() ? JSON.parse(statement.text) : {};
-    if (!parsed || typeof parsed !== "object" || Array.isArray(parsed)) return "options must be a JSON object";
-    raw = parsed as Record<string, unknown>;
-  } catch { return "options must be a JSON object"; }
-  const keys = metrics ? ["minutes", "metric"] : ["minutes", "severity", "service", "text"];
-  if (Object.keys(raw).some(key => !keys.includes(key))) return `options are ${keys.join(", ")}`;
+  const raw = optionsJson(statement, metrics ? ["minutes", "metric"] : ["minutes", "severity", "service", "text"], true, 2_000);
+  if (typeof raw === "string") return raw;
   const minutes = raw.minutes ?? 60;
-  if (typeof minutes !== "number" || !Number.isSafeInteger(minutes) || minutes < 1 || minutes > MAX_MINUTES) {
-    return `minutes must be a whole number from 1 to ${MAX_MINUTES}`;
-  }
+  if (!isIntInRange(minutes, 1, MAX_MINUTES)) return `minutes must be a whole number from 1 to ${MAX_MINUTES}`;
   if (metrics) {
-    if (typeof raw.metric !== "string" || raw.metric.length > 200 ||
-        !/^[a-z][a-z0-9_.]+\/[A-Za-z0-9_./]+$/u.test(raw.metric)) return "name a metric type, e.g. compute.googleapis.com/instance/cpu/utilization";
+    if (typeof raw.metric !== "string" || raw.metric.length > 200 || !/^[a-z][a-z0-9_.]+\/[A-Za-z0-9_./]+$/u.test(raw.metric)) {
+      return "name a metric type, e.g. compute.googleapis.com/instance/cpu/utilization";
+    }
     return { ...target, minutes: String(minutes), metric: raw.metric };
   }
   const severity = raw.severity ?? "DEFAULT";
-  if (typeof severity !== "string" || !["DEFAULT", "DEBUG", "INFO", "NOTICE", "WARNING", "ERROR", "CRITICAL", "ALERT", "EMERGENCY"].includes(severity)) {
-    return "severity must be a Google Cloud log severity, e.g. ERROR";
-  }
+  if (typeof severity !== "string" || !SEVERITIES.includes(severity)) return "severity must be a Google Cloud log severity, e.g. ERROR";
   if (raw.service !== undefined && (typeof raw.service !== "string" || !SERVICE.test(raw.service))) return "service must be a Cloud Run service name";
-  if (raw.text !== undefined && (typeof raw.text !== "string" || raw.text.length > 200 ||
-      [...raw.text].some(character => character.charCodeAt(0) < 32))) return "text must be at most 200 characters without control characters";
-  return { ...target, minutes: String(minutes), severity, ...(raw.service ? { service: String(raw.service) } : {}),
-    ...(raw.text ? { text: String(raw.text) } : {}) };
+  if (raw.text !== undefined && (typeof raw.text !== "string" || raw.text.length > 200 || hasControlChars(raw.text))) {
+    return "text must be at most 200 characters without control characters";
+  }
+  return {
+    ...target, minutes: String(minutes), severity,
+    ...(raw.service ? { service: String(raw.service) } : {}),
+    ...(raw.text ? { text: String(raw.text) } : {}),
+  };
 }
 
-async function projects(credentials: Credentials) {
-  return request(credentials, `https://cloudresourcemanager.googleapis.com/v3/projects:search?pageSize=${PAGE_SIZE}`);
-}
+const projects = (credentials: Credentials) =>
+  request(credentials, `https://cloudresourcemanager.googleapis.com/v3/projects:search?pageSize=${PAGE_SIZE}`);
 
 export async function verifyGcp(credentials: Credentials): Promise<void> {
   list(await projects(credentials), "projects");
 }
 
 export const GCP_ACTIONS: Record<string, ConnectorAction> = {
-  ...GCP_BILLING_ACTIONS,
-  ...GCP_SERVICE_ACTIONS,
-  ...GCP_COST_REPORT_ACTIONS,
-  ...GCP_ANALYSIS_ACTIONS,
-  ...GCP_CALLER_ACTIONS,
-  ...GCP_API_KEY_ACTIONS,
-  ...GCP_DNS_ACTIONS,
-  ...GCP_COMPUTE_ACTIONS,
-  ...GCP_MONITORING_ACTIONS,
-  list_projects: {
-    effect: "read", requires: ["oauthToken"],
-    parse: statement => statement.target === "*" && !statement.text.trim() ? {} : "use @gcp:list_projects:*",
-    async execute({ credentials }) {
+  ...GCP_BILLING_ACTIONS, ...GCP_SERVICE_ACTIONS, ...GCP_COST_REPORT_ACTIONS, ...GCP_ANALYSIS_ACTIONS,
+  ...GCP_CALLER_ACTIONS, ...GCP_API_KEY_ACTIONS, ...GCP_DNS_ACTIONS, ...GCP_COMPUTE_ACTIONS, ...GCP_MONITORING_ACTIONS,
+
+  list_projects: gcpAction("read",
+    (s) => s.target === "*" && !s.text.trim() ? {} : "use @gcp:list_projects:*",
+    async ({ credentials }) => {
       const result = await projects(credentials);
-      return report("Google Cloud projects (ID, name, state, resource name)", list(result, "projects").map(value => {
-        const row = record(value);
-        return columns(row.projectId, row.displayName, row.state, row.name);
-      }), result);
+      return report(
+        "Google Cloud projects (ID, name, state, resource name)",
+        listRecords(result, "projects").map((r) => columns(r.projectId, r.displayName, r.state, r.name)),
+        result,
+      );
     },
-  },
-  list_resources: {
-    effect: "read", requires: ["oauthToken"], parse: projectOnly,
-    async execute({ credentials }, input) {
-      const result = await request(credentials, `https://cloudasset.googleapis.com/v1/projects/${input.project}:searchAllResources?pageSize=${PAGE_SIZE}`);
-      return report(`${input.project} resources (name, type, location, state)`, list(result, "results").map(value => {
-        const row = record(value);
-        return columns(row.name, row.assetType, row.location, row.state);
-      }), result, `https://console.cloud.google.com/asset-inventory?project=${input.project}`);
-    },
-  },
-  list_services: {
-    effect: "read", requires: ["oauthToken"], parse: statement => runTarget(statement, false),
-    async execute({ credentials }, input) {
-      const result = await request(credentials, `https://run.googleapis.com/v2/projects/${input.project}/locations/${input.region}/services?pageSize=${PAGE_SIZE}`);
-      const rows = list(result, "services").map(value => {
-        const row = record(value);
-        return columns(row.name, record(row.terminalCondition).state, row.latestReadyRevision);
-      });
-      if (Array.isArray(result.unreachable) && result.unreachable.length) rows.push(columns("Unreachable regions", result.unreachable.join(", ")));
-      return report("Cloud Run services (name, state, ready revision)", rows, result,
-        `https://console.cloud.google.com/run?project=${input.project}`);
-    },
-  },
-  read_service: {
-    effect: "read", requires: ["oauthToken"], parse: statement => runTarget(statement, true),
-    async execute({ credentials }, input) {
-      const name = `projects/${input.project}/locations/${input.region}/services/${input.service}`;
-      const result = await request(credentials, `https://run.googleapis.com/v2/${name}`);
-      if (result.name !== name) throw new ProviderRequestError(502, "Google Cloud did not return the requested service");
-      const condition = record(result.terminalCondition);
-      const rows = [columns("State", condition.state, condition.reason, condition.message),
-        columns("Ready revision", result.latestReadyRevision), columns("Created revision", result.latestCreatedRevision),
-        columns("Reconciling", result.reconciling === true ? "yes" : "no")];
-      for (const traffic of list(result, "trafficStatuses")) {
-        const row = record(traffic);
-        rows.push(columns("Traffic", row.revision, row.percent, row.tag));
-      }
-      return report(name, rows, result, `https://console.cloud.google.com/run/detail/${input.region}/${input.service}/metrics?project=${input.project}`);
-    },
-  },
-  query_logs: {
-    effect: "read", requires: ["oauthToken"], parse: statement => options(statement, false),
-    async execute({ credentials }, input) {
-      const end = Date.now();
-      const filter = [`timestamp >= ${JSON.stringify(new Date(end - Number(input.minutes) * 60_000).toISOString())}`,
-        `timestamp <= ${JSON.stringify(new Date(end).toISOString())}`, `severity >= ${input.severity}`];
-      if (input.service) filter.push('resource.type = "cloud_run_revision"', `resource.labels.service_name = ${JSON.stringify(input.service)}`);
-      if (input.text) filter.push(`SEARCH(${JSON.stringify(input.text)})`);
-      const result = await request(credentials, "https://logging.googleapis.com/v2/entries:list", {
-        resourceNames: [`projects/${input.project}`], filter: filter.join(" AND "), orderBy: "timestamp desc", pageSize: PAGE_SIZE });
-      return report(`${input.project} logs, last ${input.minutes} minutes (time, severity, resource, message)`, list(result, "entries").map(value => {
-        const row = record(value);
-        const message = row.textPayload ?? record(row.jsonPayload).message ?? (row.jsonPayload ? JSON.stringify(row.jsonPayload) : "(structured/protobuf log; open Logs Explorer)");
-        return columns(row.timestamp, row.severity, record(row.resource).type, message);
-      }), result, `https://console.cloud.google.com/logs/query?project=${input.project}`);
-    },
-  },
-  query_metrics: {
-    effect: "read", requires: ["oauthToken"], parse: statement => options(statement, true),
-    async execute({ credentials }, input) {
-      const end = Date.now();
-      const url = new URL(`https://monitoring.googleapis.com/v3/projects/${input.project}/timeSeries`);
-      url.search = new URLSearchParams({ filter: `metric.type = ${JSON.stringify(input.metric)}`, view: "FULL", pageSize: String(PAGE_SIZE),
-        "interval.startTime": new Date(end - Number(input.minutes) * 60_000).toISOString(), "interval.endTime": new Date(end).toISOString() }).toString();
-      const result = await request(credentials, url);
-      return report(`${input.project} ${input.metric}, last ${input.minutes} minutes (resource, labels, newest returned point)`, list(result, "timeSeries").map(value => {
-        const row = record(value);
-        const point = record(Array.isArray(row.points) ? row.points[0] : undefined);
-        const sample = record(point.value);
-        const distribution = record(sample.distributionValue);
-        return columns(record(row.resource).type, JSON.stringify(record(row.resource).labels ?? {}),
-          JSON.stringify(record(row.metric).labels ?? {}), record(point.interval).endTime,
-          sample.doubleValue ?? sample.int64Value ?? sample.boolValue ?? sample.stringValue ??
-          (sample.distributionValue ? `count=${text(distribution.count)} mean=${text(distribution.mean)}` : "(no point)"));
-      }), result, `https://console.cloud.google.com/monitoring/metrics-explorer?project=${input.project}`);
-    },
-  },
-  list_alert_policies: {
-    effect: "read", requires: ["oauthToken"], parse: projectOnly,
-    async execute({ credentials }, input) {
-      const result = await request(credentials, `https://monitoring.googleapis.com/v3/projects/${input.project}/alertPolicies?pageSize=${PAGE_SIZE}`);
-      return report(`${input.project} alert policies (name, display name, enabled)`, list(result, "alertPolicies").map(value => {
-        const row = record(value);
-        return columns(row.name, row.displayName, row.enabled === true ? "enabled" : "disabled");
-      }), result, `https://console.cloud.google.com/monitoring/alerting?project=${input.project}`);
-    },
-  },
+  ),
+  list_resources: gcpAction("read", projectOnly, async ({ credentials }, input) => {
+    const result = await request(credentials, `https://cloudasset.googleapis.com/v1/projects/${input.project}:searchAllResources?pageSize=${PAGE_SIZE}`);
+    return report(
+      `${input.project} resources (name, type, location, state)`,
+      listRecords(result, "results").map((r) => columns(r.name, r.assetType, r.location, r.state)),
+      result, `https://console.cloud.google.com/asset-inventory?project=${input.project}`,
+    );
+  }),
+  list_services: gcpAction("read", (s) => runTarget(s, false), async ({ credentials }, input) => {
+    const url = `https://run.googleapis.com/v2/projects/${input.project}/locations/${input.region}/services?pageSize=${PAGE_SIZE}`;
+    const result = await request(credentials, url);
+    const rows = listRecords(result, "services").map((r) => columns(r.name, record(r.terminalCondition).state, r.latestReadyRevision));
+    if (Array.isArray(result.unreachable) && result.unreachable.length) rows.push(columns("Unreachable regions", result.unreachable.join(", ")));
+    return report("Cloud Run services (name, state, ready revision)", rows, result, `https://console.cloud.google.com/run?project=${input.project}`);
+  }),
+  read_service: gcpAction("read", (s) => runTarget(s, true), async ({ credentials }, input) => {
+    const name = `projects/${input.project}/locations/${input.region}/services/${input.service}`;
+    const result = await request(credentials, `https://run.googleapis.com/v2/${name}`);
+    if (result.name !== name) throw new ProviderRequestError(502, "Google Cloud did not return the requested service");
+    const c = record(result.terminalCondition);
+    const rows = [
+      columns("State", c.state, c.reason, c.message),
+      columns("Ready revision", result.latestReadyRevision),
+      columns("Created revision", result.latestCreatedRevision),
+      columns("Reconciling", result.reconciling === true ? "yes" : "no"),
+      ...listRecords(result, "trafficStatuses").map((r) => columns("Traffic", r.revision, r.percent, r.tag)),
+    ];
+    return report(name, rows, result, `https://console.cloud.google.com/run/detail/${input.region}/${input.service}/metrics?project=${input.project}`);
+  }),
+  query_logs: gcpAction("read", (s) => options(s, false), async ({ credentials }, input) => {
+    const end = Date.now();
+    const filter = [
+      `timestamp >= ${JSON.stringify(new Date(end - Number(input.minutes) * 60_000).toISOString())}`,
+      `timestamp <= ${JSON.stringify(new Date(end).toISOString())}`,
+      `severity >= ${input.severity}`,
+      ...(input.service ? ['resource.type = "cloud_run_revision"', `resource.labels.service_name = ${JSON.stringify(input.service)}`] : []),
+      ...(input.text ? [`SEARCH(${JSON.stringify(input.text)})`] : []),
+    ];
+    const result = await request(credentials, "https://logging.googleapis.com/v2/entries:list", {
+      resourceNames: [`projects/${input.project}`], filter: filter.join(" AND "), orderBy: "timestamp desc", pageSize: PAGE_SIZE,
+    });
+    const rows = listRecords(result, "entries").map((r) => {
+      const msg = r.textPayload ?? record(r.jsonPayload).message ?? (r.jsonPayload ? JSON.stringify(r.jsonPayload)
+        : "(structured/protobuf log; open Logs Explorer)");
+      return columns(r.timestamp, r.severity, record(r.resource).type, msg);
+    });
+    return report(
+      `${input.project} logs, last ${input.minutes} minutes (time, severity, resource, message)`,
+      rows, result, `https://console.cloud.google.com/logs/query?project=${input.project}`,
+    );
+  }),
+  query_metrics: gcpAction("read", (s) => options(s, true), async ({ credentials }, input) => {
+    const end = Date.now();
+    const url = new URL(`https://monitoring.googleapis.com/v3/projects/${input.project}/timeSeries`);
+    url.search = new URLSearchParams({
+      filter: `metric.type = ${JSON.stringify(input.metric)}`, view: "FULL", pageSize: String(PAGE_SIZE),
+      "interval.startTime": new Date(end - Number(input.minutes) * 60_000).toISOString(), "interval.endTime": new Date(end).toISOString(),
+    }).toString();
+    const result = await request(credentials, url);
+    const rows = listRecords(result, "timeSeries").map((r) => {
+      const point = record(Array.isArray(r.points) ? r.points[0] : undefined), sample = record(point.value), dist = record(sample.distributionValue);
+      return columns(
+        record(r.resource).type, JSON.stringify(record(r.resource).labels ?? {}), JSON.stringify(record(r.metric).labels ?? {}),
+        record(point.interval).endTime,
+        sample.doubleValue ?? sample.int64Value ?? sample.boolValue ?? sample.stringValue ??
+        (sample.distributionValue ? `count=${text(dist.count)} mean=${text(dist.mean)}` : "(no point)"),
+      );
+    });
+    return report(
+      `${input.project} ${input.metric}, last ${input.minutes} minutes (resource, labels, newest returned point)`,
+      rows, result, `https://console.cloud.google.com/monitoring/metrics-explorer?project=${input.project}`,
+    );
+  }),
+  list_alert_policies: gcpAction("read", projectOnly, async ({ credentials }, input) => {
+    const result = await request(credentials, `https://monitoring.googleapis.com/v3/projects/${input.project}/alertPolicies?pageSize=${PAGE_SIZE}`);
+    return report(
+      `${input.project} alert policies (name, display name, enabled)`,
+      listRecords(result, "alertPolicies").map((r) => columns(r.name, r.displayName, r.enabled === true ? "enabled" : "disabled")),
+      result, `https://console.cloud.google.com/monitoring/alerting?project=${input.project}`,
+    );
+  }),
 };

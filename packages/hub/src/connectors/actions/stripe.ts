@@ -1,19 +1,12 @@
-import { createDeclarativeGatewayActions } from "../gateway";
+import { createDeclarativeGatewayActions, gatewayRoutes } from "../gateway";
 import { ProviderRequestError } from "../http";
 import type { ConnectorAction, ConnectorActionContext } from "../provider";
 import { STRIPE_ACCOUNT_ID } from "../stripe-oauth";
 
-/*
- * Read-only Stripe REPL gateway over the Space's retained Stripe App OAuth
- * grants (docs/connectors/stripe.md). Restricted to the five granted read
- * permissions: event_read, payment_intent_read, invoice_read,
- * subscription_read, dispute_read.
- */
-
-function capability(context: ConnectorActionContext) {
+const capability = (context: ConnectorActionContext) => {
   if (!context.stripe) throw new ProviderRequestError(403, "Connect a Stripe account with OAuth before running this action");
   return context.stripe;
-}
+};
 
 function requireAccount({ account }: { account?: string }): void {
   if (!account || !STRIPE_ACCOUNT_ID.test(account)) {
@@ -36,31 +29,28 @@ const STRIPE_GATEWAY = createDeclarativeGatewayActions({
     const qs = new URLSearchParams(query as [string, string][]).toString();
     return capability(context).request(account!, qs ? `${path}?${qs}` : path);
   },
-  routes: [
-    { method: "GET", pattern: "/v1/events", effect: "read", guard: requireAccount, summary: "List Stripe events (type, limit, starting_after, created[gte/lte])" },
-    { method: "GET", pattern: "/v1/events/{id}", effect: "read", params: { id: /^evt_[A-Za-z0-9_]{1,128}$/u }, guard: requireAccount, summary: "Read one Stripe event (evt_…)" },
-    { method: "GET", pattern: "/v1/payment_intents", effect: "read", guard: requireAccount, summary: "List PaymentIntents (customer, limit, starting_after, created[gte/lte])" },
-    { method: "GET", pattern: "/v1/payment_intents/{id}", effect: "read", params: { id: /^pi_[A-Za-z0-9_]{1,128}$/u }, guard: requireAccount, summary: "Read one PaymentIntent including last_payment_error (pi_…)" },
-    { method: "GET", pattern: "/v1/invoices", effect: "read", guard: requireAccount, summary: "List invoices (status, customer, subscription, limit, starting_after)" },
-    { method: "GET", pattern: "/v1/invoices/{id}", effect: "read", params: { id: /^in_[A-Za-z0-9_]{1,128}$/u }, guard: requireAccount, summary: "Read one invoice (in_…)" },
-    { method: "GET", pattern: "/v1/subscriptions", effect: "read", guard: requireAccount, summary: "List subscriptions (status, customer, limit, starting_after)" },
-    { method: "GET", pattern: "/v1/subscriptions/{id}", effect: "read", params: { id: /^sub_[A-Za-z0-9_]{1,128}$/u }, guard: requireAccount, summary: "Read one subscription (sub_…)" },
-    { method: "GET", pattern: "/v1/disputes", effect: "read", guard: requireAccount, summary: "List disputes (payment_intent, limit, starting_after)" },
-    { method: "GET", pattern: "/v1/disputes/{id}", effect: "read", params: { id: /^(?:dp|du)_[A-Za-z0-9_]{1,128}$/u }, guard: requireAccount, summary: "Read one dispute (dp_… / du_…)" },
-  ],
+  routes: gatewayRoutes([
+    ["/v1/events", "List Stripe events (type, limit, starting_after, created[gte/lte])"],
+    ["/v1/events/{id}", "Read one Stripe event (evt_…)", { params: { id: /^evt_[A-Za-z0-9_]{1,128}$/u } }],
+    ["/v1/payment_intents", "List PaymentIntents (customer, limit, starting_after, created[gte/lte])"],
+    ["/v1/payment_intents/{id}", "Read one PaymentIntent including last_payment_error (pi_…)", { params: { id: /^pi_[A-Za-z0-9_]{1,128}$/u } }],
+    ["/v1/invoices", "List invoices (status, customer, subscription, limit, starting_after)"],
+    ["/v1/invoices/{id}", "Read one invoice (in_…)", { params: { id: /^in_[A-Za-z0-9_]{1,128}$/u } }],
+    ["/v1/subscriptions", "List subscriptions (status, customer, limit, starting_after)"],
+    ["/v1/subscriptions/{id}", "Read one subscription (sub_…)", { params: { id: /^sub_[A-Za-z0-9_]{1,128}$/u } }],
+    ["/v1/disputes", "List disputes (payment_intent, limit, starting_after)"],
+    ["/v1/disputes/{id}", "Read one dispute (dp_… / du_…)", { params: { id: /^(?:dp|du)_[A-Za-z0-9_]{1,128}$/u } }],
+  ], { guard: requireAccount }),
 });
 
 export const STRIPE_ACTIONS: Record<string, ConnectorAction> = {
   accounts: {
     effect: "read", requires: [],
-    parse: statement => statement.target === "*" && !statement.text.trim() ? {} : "list connected Stripe accounts with @stripe:accounts:*",
+    parse: s => s.target === "*" && !s.text.trim() ? {} : "list connected Stripe accounts with @stripe:accounts:*",
     async execute(context) {
       const ids = await capability(context).accounts();
-      return {
-        summary: ids.length
-          ? `Connected Stripe accounts (${ids.length}):\n${ids.join("\n")}`
-          : "No active OAuth-connected Stripe accounts in this Space.",
-      };
+      return { summary: ids.length ? `Connected Stripe accounts (${ids.length}):\n${ids.join("\n")}`
+        : "No active OAuth-connected Stripe accounts in this Space." };
     },
   },
   ...STRIPE_GATEWAY,

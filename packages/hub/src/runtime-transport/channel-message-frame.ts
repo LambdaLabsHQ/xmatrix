@@ -16,31 +16,31 @@ import {
 } from "#mbt/domain_policies";
 import {
   CHANNEL_QUIET_MESSAGE_KIND,
-  voiceHandoffOf,
-  plainRecord as protocolRecord,
-  crossChannelReplyRelay,
-  isAgentContextMessage,
-  questionnaireStateOf,
-  commandResultOf,
-  mentionAddressTokens,
-  scanMentionAddresses,
-  filterOperationalMentions,
-  existingInstanceMentionScanner,
+  MENTION_BROADCAST_NAMES,
   addressesInstance,
-  type AddressableInstance,
+  commandResultOf,
+  crossChannelReplyRelay,
+  existingInstanceMentionScanner,
+  extractCollaboratorDeclarationBlocks,
+  filterOperationalMentions,
+  isAgentContextMessage,
+  launchReusePolicy,
+  mentionAddressTokens,
   messagePublicationEvidence,
   parseAgentGoalCommands,
   parseAgentInterruptCommand,
   parseAutoLaunchMentions,
-  extractCollaboratorDeclarationBlocks,
-  stripCollaboratorDeclarationBlocks,
   parseBlockRevisionCommand,
   parseHarnessCapabilityMentions,
   parseLaunchConditions,
-  launchReusePolicy,
+  plainRecord as protocolRecord,
+  questionnaireStateOf,
+  scanMentionAddresses,
   selectionLaunchConditions,
+  stripCollaboratorDeclarationBlocks,
   summonMentions,
-  MENTION_BROADCAST_NAMES,
+  voiceHandoffOf,
+  type AddressableInstance,
   type ChannelMessage,
 } from "@xmatrix/protocol";
 import { connectorMessageWakeTarget } from "../connector-message-delivery";
@@ -48,35 +48,25 @@ import { parseProductAgentStopCommand } from "../product-agent-intervention";
 import { parseProductHandoffInstanceMentions, parseProductRebornInstanceMentions } from "../product-agent-mention";
 import { parseProductAgentControlCommands } from "../product-agent-model-effort";
 
-/** Hub-stamped metadata key naming the work target for an unaddressed Channel
- *  message: a single Instance ID, {@link WORK_TARGET_ALL_LIVE} when every live
- *  Instance wakes, or {@link WORK_TARGET_NONE} when zero Agents wake.
- *  Stripped from untrusted caller metadata and never re-decided on edit. */
 export const WORK_TARGET_INSTANCE_KEY = "xmatrixWorkTargetInstanceId";
 /** @testonly */
 export const WORK_TARGET_ALL_LIVE = "all_live";
 /** @testonly */
 export const WORK_TARGET_NONE = "none";
 
-export function workTargetMetadataValue(
-  workTarget: { mode: string; targetInstanceId: string | null },
-): string {
+export function workTargetMetadataValue(workTarget: { mode: string; targetInstanceId: string | null }): string {
   return mbtWorkTargetMetadataValue(workTarget.mode, workTarget.targetInstanceId ?? undefined);
 }
 
 export function workTargetInstanceIdOf(metadata: unknown): string | undefined {
-  const record = protocolRecord(metadata);
-  const raw = record?.[WORK_TARGET_INSTANCE_KEY];
+  const raw = protocolRecord(metadata)?.[WORK_TARGET_INSTANCE_KEY];
   return mbtWorkTargetInstanceIdOf(typeof raw === "string" ? raw : undefined);
 }
 
-/** Removes any untrusted caller-supplied work-target metadata key. */
 export function stripCallerWorkTargetMetadata(
   metadata: Record<string, unknown> | undefined,
 ): Record<string, unknown> | undefined {
-  if (!metadata || !Object.prototype.hasOwnProperty.call(metadata, WORK_TARGET_INSTANCE_KEY)) {
-    return metadata;
-  }
+  if (!metadata || !Object.prototype.hasOwnProperty.call(metadata, WORK_TARGET_INSTANCE_KEY)) return metadata;
   const { [WORK_TARGET_INSTANCE_KEY]: _stripped, ...rest } = metadata;
   return rest;
 }
@@ -96,25 +86,15 @@ export function hasExactInstanceMention(body: string): boolean {
 }
 
 export function hasBroadcastMention(body: string): boolean {
-  return filterOperationalMentions(body, scanMentionAddresses(body,
-    mentionAddressTokens(MENTION_BROADCAST_NAMES))).length > 0;
+  return filterOperationalMentions(body, scanMentionAddresses(body, mentionAddressTokens(MENTION_BROADCAST_NAMES))).length > 0;
 }
 
-/**
- * Resolves the effective operational `@` mention text for an in-place block edit:
- * - Newly introduced `@all` or `@name:N` tokens always take precedence over pre-existing mentions;
- * - When an edit adds no new `@` mention on an Agent-authored block (whose original prose may mention
- *   other peers), stale `@peer:N` tokens inside the Agent's reply never hijack or suppress wakeup;
- * - When an edit refines a Human-authored block without adding a new `@`, its existing `@name:N`
- *   address continues targeting that recipient.
- */
 export function effectiveEditMentionScope(
   edited: Record<string, unknown>,
   previousBody?: string,
 ): { readonly body: string; readonly hasBroadcast: boolean; readonly hasExact: boolean } {
   const nextBody = typeof edited.body === "string" ? edited.body : "";
   const from = protocolRecord(edited.from);
-  const authorKind = typeof from?.kind === "string" ? from.kind : undefined;
   const res = mbtEffectiveEditMentionScope(
     nextBody,
     previousBody !== undefined,
@@ -122,22 +102,11 @@ export function effectiveEditMentionScope(
     hasBroadcastMention(nextBody),
     previousBody !== undefined ? operationalExactMentionTokens(previousBody) : [],
     operationalExactMentionTokens(nextBody),
-    authorKind,
+    typeof from?.kind === "string" ? from.kind : undefined,
   );
-  return {
-    body: res.body,
-    hasBroadcast: res.hasBroadcast,
-    hasExact: res.hasExact,
-  };
+  return { body: res.body, hasBroadcast: res.hasBroadcast, hasExact: res.hasExact };
 }
 
-/**
- * Canonical routing scope persisted alongside a waking edit mutation so later
- * silent edits adding or removing `@mentions` never hijack or redirect catch-up:
- * - `"@all"` for broadcast;
- * - space-separated exact `@name:N` tokens for directed mentions;
- * - `""` (empty string) for unmentioned wake-all.
- */
 export function canonicalEditWakeMentionScope(
   scope: { readonly body: string; readonly hasBroadcast: boolean; readonly hasExact: boolean },
 ): string {
@@ -149,36 +118,31 @@ export function canonicalEditWakeMentionScope(
 }
 
 function extractSummonPhrases(body: string): string[] {
-  return summonMentions(body).map((mention) =>
-    body.slice(mention.start, selectionLaunchConditions(body, mention).end),
-  );
+  return summonMentions(body).map((mention) => body.slice(mention.start, selectionLaunchConditions(body, mention).end));
 }
 
-/**
- * Returns operational new-instance summon phrases (`@harness`, `@auto`,
- * `@harness machine:...`, etc.) that were newly added by an edit from
- * `previousBody` to `nextBody`.
- */
 export function addedSummonTexts(previousBody: string, nextBody: string): string[] {
   return mbtAddedSummonTexts(extractSummonPhrases(previousBody), extractSummonPhrases(nextBody));
 }
 
-function isControlPlaneCommandBody(body: string): boolean {
-  return Boolean(
-    parseProductAgentStopCommand(body) ||
-    parseAgentInterruptCommand(body) ||
-    parseProductAgentControlCommands(body).length > 0 ||
-    parseAgentGoalCommands(body).length > 0 ||
-    (extractCollaboratorDeclarationBlocks(body).length > 0 &&
-      stripCollaboratorDeclarationBlocks(body).trim().length === 0) ||
-    parseBlockRevisionCommand(body) ||
-    parseProductHandoffInstanceMentions(body).length > 0 ||
-    parseProductRebornInstanceMentions(body).length > 0,
-  );
+function controlPlaneFlags(body: string) {
+  return {
+    hasStopCommand: Boolean(parseProductAgentStopCommand(body)),
+    hasInterruptCommand: Boolean(parseAgentInterruptCommand(body)),
+    hasControlCommands: parseProductAgentControlCommands(body).length > 0,
+    hasGoalCommands: parseAgentGoalCommands(body).length > 0,
+    isOnlyCollaboratorDecl: extractCollaboratorDeclarationBlocks(body).length > 0 &&
+      stripCollaboratorDeclarationBlocks(body).trim().length === 0,
+    hasBlockRevisionCommand: Boolean(parseBlockRevisionCommand(body)),
+    hasHandoffOrReborn: parseProductHandoffInstanceMentions(body).length > 0 ||
+      parseProductRebornInstanceMentions(body).length > 0,
+  };
 }
 
-/** Whether a normal Human/Agent message without explicit Agent `@` or broadcast
- *  should resolve a single authoritative work target in PostgreSQL at append. */
+function isControlPlaneCommandBody(body: string): boolean {
+  return Object.values(controlPlaneFlags(body)).some(Boolean);
+}
+
 export function shouldResolveDefaultWorkTarget(input: {
   body: string;
   messageId: string;
@@ -187,7 +151,7 @@ export function shouldResolveDefaultWorkTarget(input: {
   containerKind?: string;
   metadata?: Record<string, unknown>;
 }): boolean {
-  const metadata = input.metadata;
+  const { metadata } = input;
   return mbtShouldResolveDefaultWorkTarget({
     hasContainerKind: input.containerKind !== undefined,
     containerKind: input.containerKind ?? "",
@@ -201,15 +165,7 @@ export function shouldResolveDefaultWorkTarget(input: {
     hasCrossChannelReplyRelay: Boolean(crossChannelReplyRelay(metadata)),
     hasConnectorWakeTarget: Boolean(connectorMessageWakeTarget({ from: { kind: input.senderKind }, metadata })),
     hasAutoLaunch: parseAutoLaunchMentions(input.body).length > 0,
-    hasStopCommand: Boolean(parseProductAgentStopCommand(input.body)),
-    hasInterruptCommand: Boolean(parseAgentInterruptCommand(input.body)),
-    hasControlCommands: parseProductAgentControlCommands(input.body).length > 0,
-    hasGoalCommands: parseAgentGoalCommands(input.body).length > 0,
-    isOnlyCollaboratorDecl: extractCollaboratorDeclarationBlocks(input.body).length > 0 &&
-      stripCollaboratorDeclarationBlocks(input.body).trim().length === 0,
-    hasBlockRevisionCommand: Boolean(parseBlockRevisionCommand(input.body)),
-    hasHandoffOrReborn: parseProductHandoffInstanceMentions(input.body).length > 0 ||
-      parseProductRebornInstanceMentions(input.body).length > 0,
+    ...controlPlaneFlags(input.body),
     hasBroadcast: hasBroadcastMention(input.body),
     hasExact: hasExactInstanceMention(input.body),
     hasHarnessCapability: filterOperationalMentions(input.body, parseHarnessCapabilityMentions(input.body)).length > 0,
@@ -230,15 +186,11 @@ function isStructuralContextMessage(message: ChannelMessage): boolean {
 
 function hasReuseHarnessSummon(body: string): boolean {
   return filterOperationalMentions(body, parseHarnessCapabilityMentions(body)).some(
-    (mention) =>
-      mention.reuse !== undefined ||
-      launchReusePolicy(parseLaunchConditions(body, mention.end, mention.start).tags) !== undefined,
+    (mention) => mention.reuse !== undefined || launchReusePolicy(parseLaunchConditions(body, mention.end, mention.start).tags) !== undefined,
   );
 }
 
-export function channelMessageDeliveryIntent(
-  message: ChannelMessage,
-): "work" | "context" {
+export function channelMessageDeliveryIntent(message: ChannelMessage): "work" | "context" {
   return mbtChannelMessageDeliveryIntent(
     isStructuralContextMessage(message),
     parseAutoLaunchMentions(message.body).length > 0,
@@ -246,7 +198,6 @@ export function channelMessageDeliveryIntent(
   ) as "work" | "context";
 }
 
-/** The live Instance a delivery is framed for. */
 type AgentDeliveryRecipient = {
   agentName: string;
   agentId?: string;
@@ -254,14 +205,10 @@ type AgentDeliveryRecipient = {
   channelInstanceId?: string;
 };
 
-/** The names a live Instance answers to, for the shared addressing rule. */
 function addressable(recipient: AgentDeliveryRecipient): AddressableInstance {
   return { names: [recipient.agentName, recipient.agentId], ordinal: recipient.channelInstanceId };
 }
 
-/**
- * Resolve a committed message for one exact live Agent Instance.
- */
 export function agentChannelMessageDeliveryIntent(
   message: ChannelMessage,
   recipient: AgentDeliveryRecipient,
@@ -284,38 +231,17 @@ export function agentChannelMessageDeliveryIntent(
   }) as "work" | "context";
 }
 
-/**
- * Whether one live delivery reaches the recipient's active provider turn.
- */
-export function agentChannelMessageRequestsInterrupt(
-  message: ChannelMessage,
-  recipient: AgentDeliveryRecipient,
-): boolean {
-  return mbtAgentChannelMessageRequestsInterrupt(
-    message.from.kind,
-    agentChannelMessageDeliveryIntent(message, recipient),
-  );
+export function agentChannelMessageRequestsInterrupt(message: ChannelMessage, recipient: AgentDeliveryRecipient): boolean {
+  return mbtAgentChannelMessageRequestsInterrupt(message.from.kind, agentChannelMessageDeliveryIntent(message, recipient));
 }
 
-/**
- * Whether a delivery that reaches the active turn joins it instead of
- * cancelling it.
- */
-export function agentChannelMessageMaySteer(
-  message: ChannelMessage,
-  recipient: AgentDeliveryRecipient,
-): boolean {
+export function agentChannelMessageMaySteer(message: ChannelMessage, recipient: AgentDeliveryRecipient): boolean {
   return mbtAgentChannelMessageMaySteer(
     agentChannelMessageRequestsInterrupt(message, recipient),
     messageAddressesRecipient(message.body, recipient),
   );
 }
 
-/**
- * Whether an in-place edited block caught up during `join_channel` /
- * `replay_channel_history` should wake `recipient` as work (mirroring live
- * `planDocumentWork`).
- */
 export function agentEditedMessageShouldWake(
   message: ChannelMessage,
   recipient: AgentDeliveryRecipient,
@@ -344,10 +270,9 @@ export function agentEditedMessageMaySteer(
   recipient: AgentDeliveryRecipient,
   mentionScopeBody?: string | null,
 ): boolean {
-  const scopeBody = typeof mentionScopeBody === "string" ? mentionScopeBody : message.body;
   return mbtAgentEditedMessageMaySteer(
     message.from.kind,
-    messageAddressesRecipient(scopeBody, recipient),
+    messageAddressesRecipient(typeof mentionScopeBody === "string" ? mentionScopeBody : message.body, recipient),
   );
 }
 
@@ -355,8 +280,9 @@ export function messageAddressesRecipient(body: string, recipient: AgentDelivery
   if (addressesInstance(body, addressable(recipient))) return true;
   const names = [recipient.agentName?.trim() ?? "", recipient.agentId?.trim() ?? ""].filter(Boolean);
   const tokens = mentionAddressTokens([...names, ...MENTION_BROADCAST_NAMES]);
-  return filterOperationalMentions(body, scanMentionAddresses(body, tokens)).some((match) =>
-    !/^[:：]\d/u.test(body.slice(match.start + 1 + match.token.length)));
+  return filterOperationalMentions(body, scanMentionAddresses(body, tokens)).some(
+    (match) => !/^[:：]\d/u.test(body.slice(match.start + 1 + match.token.length)),
+  );
 }
 
 export type ChannelMessageFrameInput = {
@@ -388,56 +314,41 @@ export type ChannelMessageFrameInput = {
   recalledAt?: unknown;
   deletedAt?: unknown;
   recalledBy?: unknown;
-  /** Read for the Hub's own judgments only; never forwarded as is. */
   annotations?: unknown;
 };
 
-function plainRecord(value: unknown): boolean {
-  return protocolRecord(value) !== undefined;
-}
+const plainRecord = (value: unknown) => protocolRecord(value) !== undefined;
+const boundedId = (value: unknown) => (typeof value === "string" ? value.trim() : "");
+const presentArray = (value: unknown) => Array.isArray(value) && value.length > 0;
 
-function boundedId(value: unknown): string {
-  return typeof value === "string" ? value.trim() : "";
-}
-
-function presentArray(value: unknown): boolean {
-  return Array.isArray(value) && value.length > 0;
+function stripUndefined<T extends Record<string, unknown>>(obj: T): T {
+  const out: Record<string, unknown> = {};
+  for (const [k, v] of Object.entries(obj)) {
+    if (v !== undefined) out[k] = v;
+  }
+  return out as T;
 }
 
 function normalizedThreadSummary(value: unknown): ChannelMessage["thread"] | undefined {
-  if (!plainRecord(value)) return undefined;
-  const input = value as Record<string, unknown>;
+  const input = protocolRecord(value);
+  if (!input) return undefined;
   const channelId = boundedId(input.channelId);
   const updatedAt = boundedId(input.updatedAt);
   const archivedAt = boundedId(input.archivedAt);
   const replyCount = Number(input.replyCount);
   if (!channelId || !updatedAt || !Number.isSafeInteger(replyCount) || replyCount < 0) return undefined;
-  const replies = Array.isArray(input.replies) ? input.replies.flatMap((reply) => {
-    if (!plainRecord(reply)) return [];
-    const normalized = channelMessage({ ...(reply as Record<string, unknown>), thread: undefined });
-    return normalized ? [normalized] : [];
-  }).slice(0, 2) : [];
-  return {
-    channelId,
-    updatedAt,
-    replyCount,
-    replies,
-    ...(archivedAt ? { archivedAt } : {}),
-  };
+  const replies = Array.isArray(input.replies)
+    ? input.replies.flatMap((reply) => {
+        const rec = protocolRecord(reply);
+        const normalized = rec ? channelMessage({ ...rec, thread: undefined }) : undefined;
+        return normalized ? [normalized] : [];
+      }).slice(0, 2)
+    : [];
+  return { channelId, updatedAt, replyCount, replies, ...(archivedAt ? { archivedAt } : {}) };
 }
 
-/**
- * Normalize one committed message into the shape every reader shares.
- *
- * Returns undefined when the message cannot be addressed — a delivery without
- * an id, body, sender, timestamp, or sequence is not a message anyone can act on.
- */
-export function channelMessage(
-  input: ChannelMessageFrameInput,
-): ChannelMessage | undefined {
+export function channelMessage(input: ChannelMessageFrameInput): ChannelMessage | undefined {
   const body = typeof input.body === "string" ? input.body : undefined;
-  const sequenceValue = Number(input.sequence);
-  const evValue = Number(input.entityVersion);
   const fields = normalizeChannelMessageFields({
     channelId: typeof input.channelId === "string" ? input.channelId : undefined,
     messageId: typeof input.messageId === "string" ? input.messageId : undefined,
@@ -445,14 +356,14 @@ export function channelMessage(
     hasBody: body !== undefined,
     bodyLength: body?.length ?? 0,
     hasSequence: true,
-    sequence: sequenceValue,
+    sequence: Number(input.sequence),
     hasFrom: plainRecord(input.from),
     position: typeof input.position === "string" ? input.position : undefined,
     parentMessageId: typeof input.parentMessageId === "string" ? input.parentMessageId : undefined,
     afterMessageId: typeof input.afterMessageId === "string" ? input.afterMessageId : undefined,
     replyToMessageId: typeof input.replyToMessageId === "string" ? input.replyToMessageId : undefined,
     hasEntityVersion: Number.isSafeInteger(input.entityVersion),
-    entityVersion: Number.isSafeInteger(input.entityVersion) ? evValue : 0,
+    entityVersion: Number.isSafeInteger(input.entityVersion) ? Number(input.entityVersion) : 0,
     editedAt: typeof input.editedAt === "string" ? input.editedAt : undefined,
     hasPreviousBody: typeof input.previousBody === "string",
     previousBodySameAsBody: input.previousBody === body,
@@ -464,60 +375,38 @@ export function channelMessage(
     deletedAt: typeof input.deletedAt === "string" ? input.deletedAt : undefined,
   });
   if (!fields || body === undefined) return undefined;
-  const thread = normalizedThreadSummary(input.thread);
-  const questionnaireState = fields.recalledAt ? undefined : questionnaireStateOf(input.annotations);
-  const commandResult = fields.recalledAt ? undefined : commandResultOf(input.annotations);
-  return {
+  return stripUndefined({
     messageId: fields.messageId,
     channelId: fields.channelId,
     sequence: fields.sequence,
-    ...(fields.position ? { position: fields.position } : {}),
-    ...(fields.parentMessageId ? { parentMessageId: fields.parentMessageId } : {}),
-    ...(fields.afterMessageId ? { afterMessageId: fields.afterMessageId } : {}),
+    position: fields.position || undefined,
+    parentMessageId: fields.parentMessageId || undefined,
+    afterMessageId: fields.afterMessageId || undefined,
     ...messagePublicationEvidence(input),
-    ...(fields.hasEntityVersion ? { entityVersion: fields.entityVersion } : {}),
+    entityVersion: fields.hasEntityVersion ? fields.entityVersion : undefined,
     from: input.from as ChannelMessage["from"],
     body,
     sentAt: fields.sentAt,
-    ...(fields.replyToMessageId ? { replyToMessageId: fields.replyToMessageId } : {}),
-    ...(plainRecord(input.replyTo)
-      ? { replyTo: input.replyTo as ChannelMessage["replyTo"] }
-      : {}),
-    ...(presentArray(input.attachments)
-      ? { attachments: input.attachments as ChannelMessage["attachments"] }
-      : {}),
-    ...(presentArray(input.appMentions)
-      ? { appMentions: input.appMentions as ChannelMessage["appMentions"] }
-      : {}),
-    ...(plainRecord(input.metadata)
-      ? { metadata: input.metadata as Record<string, unknown> }
-      : {}),
-    ...(presentArray(input.mentionReadStatuses)
-      ? {
-          mentionReadStatuses:
-            input.mentionReadStatuses as ChannelMessage["mentionReadStatuses"],
-        }
-      : {}),
-    ...(presentArray(input.reactions)
-      ? { reactions: input.reactions as ChannelMessage["reactions"] }
-      : {}),
-    ...(thread ? { thread } : {}),
-    ...(fields.editedAt ? { editedAt: fields.editedAt } : {}),
-    ...(fields.editedAt && plainRecord(input.editedBy)
-      ? { editedBy: input.editedBy as ChannelMessage["editedBy"] }
-      : {}),
-    ...(fields.hasValidEditStart ? { editStart: fields.editStart } : {}),
-    ...(fields.keepPreviousBody ? { previousBody: input.previousBody as string } : {}),
-    ...(fields.movedAt ? { movedAt: fields.movedAt } : {}),
-    ...(fields.movedAt && plainRecord(input.movedBy)
-      ? { movedBy: input.movedBy as ChannelMessage["movedBy"] }
-      : {}),
-    ...(fields.recalledAt ? { recalledAt: fields.recalledAt } : {}),
-    ...(fields.deletedAt ? { deletedAt: fields.deletedAt } : {}),
-    ...(fields.recalledAt && plainRecord(input.recalledBy)
-      ? { recalledBy: input.recalledBy as ChannelMessage["recalledBy"] }
-      : {}),
-    ...(questionnaireState ? { questionnaireState } : {}),
-    ...(commandResult ? { commandResult } : {}),
-  };
+    replyToMessageId: fields.replyToMessageId || undefined,
+    replyTo: plainRecord(input.replyTo) ? (input.replyTo as ChannelMessage["replyTo"]) : undefined,
+    attachments: presentArray(input.attachments) ? (input.attachments as ChannelMessage["attachments"]) : undefined,
+    appMentions: presentArray(input.appMentions) ? (input.appMentions as ChannelMessage["appMentions"]) : undefined,
+    metadata: plainRecord(input.metadata) ? (input.metadata as Record<string, unknown>) : undefined,
+    mentionReadStatuses: presentArray(input.mentionReadStatuses)
+      ? (input.mentionReadStatuses as ChannelMessage["mentionReadStatuses"])
+      : undefined,
+    reactions: presentArray(input.reactions) ? (input.reactions as ChannelMessage["reactions"]) : undefined,
+    thread: normalizedThreadSummary(input.thread),
+    editedAt: fields.editedAt || undefined,
+    editedBy: fields.editedAt && plainRecord(input.editedBy) ? (input.editedBy as ChannelMessage["editedBy"]) : undefined,
+    editStart: fields.hasValidEditStart ? fields.editStart : undefined,
+    previousBody: fields.keepPreviousBody ? (input.previousBody as string) : undefined,
+    movedAt: fields.movedAt || undefined,
+    movedBy: fields.movedAt && plainRecord(input.movedBy) ? (input.movedBy as ChannelMessage["movedBy"]) : undefined,
+    recalledAt: fields.recalledAt || undefined,
+    deletedAt: fields.deletedAt || undefined,
+    recalledBy: fields.recalledAt && plainRecord(input.recalledBy) ? (input.recalledBy as ChannelMessage["recalledBy"]) : undefined,
+    questionnaireState: fields.recalledAt ? undefined : questionnaireStateOf(input.annotations),
+    commandResult: fields.recalledAt ? undefined : commandResultOf(input.annotations),
+  }) as ChannelMessage;
 }

@@ -1,5 +1,5 @@
-import type { Hono } from "hono";
 import { HUB_ROUTES } from "@xmatrix/protocol";
+import type { Hono } from "hono";
 import type { AuthUser } from "./auth";
 import {
   discoverNotionWorkspace,
@@ -12,12 +12,16 @@ import {
 import { MAX_NOTION_MIGRATION_MEDIA_BYTES } from "./notion-migration-media";
 import { completeNotionImportOAuth, startNotionImportOAuth } from "./notion-migration-oauth";
 import { readBoundedRequestBody } from "./request-body";
-import { hubRouter, NO_STORE, readJsonObject, stringList, type HubContext } from "./route-helpers";
+import { hubRouter, NO_STORE, plainObject, readJsonObject, stringList, trimmedString, type HubContext } from "./route-helpers";
 import type { Env } from "./types";
+
+const optStr = (value: unknown) => (typeof value === "string" ? value : undefined);
+const reqStr = (value: unknown) => (typeof value === "string" ? value : "");
+const nullableTrimmed = (value: unknown) => trimmedString(value) ?? null;
 
 function parseSharedWriteOptions(body: Record<string, unknown>) {
   return {
-    parentPageId: typeof body.parentPageId === "string" && body.parentPageId.trim() ? body.parentPageId.trim() : null,
+    parentPageId: nullableTrimmed(body.parentPageId),
     accessMode: (body.accessMode === "restricted" ? "restricted" : "open") as "open" | "restricted",
     onDuplicate: (body.onDuplicate === "update" ? "update" : "skip") as "skip" | "update",
     plannedNewPages: typeof body.plannedNewPages === "number" ? body.plannedNewPages : undefined,
@@ -25,9 +29,7 @@ function parseSharedWriteOptions(body: Record<string, unknown>) {
 }
 
 function recordObjects(raw: unknown): Record<string, unknown>[] {
-  return Array.isArray(raw)
-    ? raw.filter((item): item is Record<string, unknown> => Boolean(item && typeof item === "object" && !Array.isArray(item)))
-    : [];
+  return Array.isArray(raw) ? raw.map(plainObject).filter((item): item is Record<string, unknown> => Boolean(item)) : [];
 }
 
 export interface NotionMigrationRouteHandlers {
@@ -40,11 +42,6 @@ export interface NotionMigrationRouteHandlers {
   readonly oauthComplete?: typeof completeNotionImportOAuth;
 }
 
-/**
- * Full-Space Notion migration routes (creating a new Space or merging into an existing Space).
- * All durable page writes go through `PostgresPageRepository.importNotionPages` and all media
- * blobs go through `RELAY_PAYLOAD_BUCKET` + `PostgresContentRepository`.
- */
 export function registerNotionMigrationRoutes(
   app: Hono<{ Bindings: Env }>,
   handlers: NotionMigrationRouteHandlers = {},
@@ -64,99 +61,72 @@ export function registerNotionMigrationRoutes(
 
   postAuthed(HUB_ROUTES.migrations_notion_oauth_start, (c, user, body) =>
     oauthStart(c.env, c.req.raw, user, {
-      returnOrigin: typeof body.returnOrigin === "string" ? body.returnOrigin : undefined,
-      returnPath: typeof body.returnPath === "string" ? body.returnPath : undefined,
-      desktop: body.returnTo === "desktop",
-    }),
-  );
+      returnOrigin: optStr(body.returnOrigin), returnPath: optStr(body.returnPath), desktop: body.returnTo === "desktop",
+    }));
 
   postAuthed(HUB_ROUTES.migrations_notion_oauth_complete, (c, user, body) =>
     oauthComplete(c.env, c.req.raw, user, {
-      state: typeof body.state === "string" ? body.state : undefined,
-      code: typeof body.code === "string" ? body.code : undefined,
-      error: typeof body.error === "string" ? body.error : undefined,
-    }),
-  );
+      state: optStr(body.state), code: optStr(body.code), error: optStr(body.error),
+    }));
 
   postAuthed(HUB_ROUTES.migrations_notion_prepare, (c, user, body) =>
     prepare(c.env, c.req.raw, user, {
       mode: body.mode === "existing_space" ? "existing_space" : body.mode === "new_space" ? "new_space" : ("" as never),
-      spaceName: typeof body.spaceName === "string" ? body.spaceName : undefined,
-      importKey: typeof body.importKey === "string" ? body.importKey : undefined,
-      spaceId: typeof body.spaceId === "string" ? body.spaceId : undefined,
-      parentPageId: typeof body.parentPageId === "string" && body.parentPageId.trim() ? body.parentPageId.trim() : null,
+      spaceName: optStr(body.spaceName), importKey: optStr(body.importKey), spaceId: optStr(body.spaceId),
+      parentPageId: nullableTrimmed(body.parentPageId),
       plannedTotalPages: typeof body.plannedTotalPages === "number" ? body.plannedTotalPages : undefined,
       candidateSourceKeys: Array.isArray(body.candidateSourceKeys) ? stringList(body.candidateSourceKeys) : undefined,
-    }),
-  );
+    }));
 
   r.post(HUB_ROUTES.migrations_notion_discover, { auth: "human", errors: "json" }, async ({ c, user }) => {
     const body = await readJsonObject(c);
     return discover(c.env, user, {
-      importSession: typeof body.importSession === "string" ? body.importSession : undefined,
-      sourceSpaceId: typeof body.sourceSpaceId === "string" ? body.sourceSpaceId : undefined,
-      notionToken: typeof body.notionToken === "string" ? body.notionToken : undefined,
-      cursor: typeof body.cursor === "string" ? body.cursor : undefined,
+      importSession: optStr(body.importSession), sourceSpaceId: optStr(body.sourceSpaceId),
+      notionToken: optStr(body.notionToken), cursor: optStr(body.cursor),
     });
   });
 
-  postAuthed(HUB_ROUTES.migrations_notion_sync_pages, (c, user, body) => {
-    const items = recordObjects(body.items).map((item) => ({
-      notionId: typeof item.notionId === "string" ? item.notionId : "",
-      kind: (item.kind === "database" ? "database" : "page") as "page" | "database",
-      parentSourceKey: typeof item.parentSourceKey === "string" && item.parentSourceKey.trim()
-        ? item.parentSourceKey.trim()
-        : null,
-      titleHint: typeof item.titleHint === "string" ? item.titleHint : undefined,
-      ...(item.repairUnmodified === true ? { repairUnmodified: true } : {}),
-    }));
-    return syncPages(c.env, user, {
-      targetSpaceId: typeof body.targetSpaceId === "string" ? body.targetSpaceId : "",
-      importSession: typeof body.importSession === "string" ? body.importSession : undefined,
-      sourceSpaceId: typeof body.sourceSpaceId === "string" ? body.sourceSpaceId : undefined,
-      notionToken: typeof body.notionToken === "string" ? body.notionToken : undefined,
+  postAuthed(HUB_ROUTES.migrations_notion_sync_pages, (c, user, body) =>
+    syncPages(c.env, user, {
+      targetSpaceId: reqStr(body.targetSpaceId), importSession: optStr(body.importSession),
+      sourceSpaceId: optStr(body.sourceSpaceId), notionToken: optStr(body.notionToken),
       ...parseSharedWriteOptions(body),
       knownNotionIds: Array.isArray(body.knownNotionIds) ? stringList(body.knownNotionIds) : undefined,
-      items,
-    });
-  });
-
-  postAuthed(HUB_ROUTES.migrations_notion_import_batch, (c, user, body) => {
-    const pages = recordObjects(body.pages).map((item) => ({
-      sourceKey: typeof item.sourceKey === "string" ? item.sourceKey : "",
-      parentSourceKey: typeof item.parentSourceKey === "string" && item.parentSourceKey.trim()
-        ? item.parentSourceKey.trim()
-        : null,
-      title: typeof item.title === "string" ? item.title : "",
-      body: typeof item.body === "string" ? item.body : "",
-      ...(item.preserveExisting === true ? { preserveExisting: true } : {}),
-      ...(item.repairUnmodified === true ? { repairUnmodified: true } : {}),
+      items: recordObjects(body.items).map((item) => ({
+        notionId: reqStr(item.notionId),
+        kind: (item.kind === "database" ? "database" : "page") as "page" | "database",
+        parentSourceKey: nullableTrimmed(item.parentSourceKey),
+        titleHint: optStr(item.titleHint),
+        ...(item.repairUnmodified === true ? { repairUnmodified: true } : {}),
+      })),
     }));
-    return importBatch(c.env, user, {
-      spaceId: typeof body.spaceId === "string" ? body.spaceId : "",
+
+  postAuthed(HUB_ROUTES.migrations_notion_import_batch, (c, user, body) =>
+    importBatch(c.env, user, {
+      spaceId: reqStr(body.spaceId),
       ...parseSharedWriteOptions(body),
-      pages,
-    });
-  });
+      pages: recordObjects(body.pages).map((item) => ({
+        sourceKey: reqStr(item.sourceKey),
+        parentSourceKey: nullableTrimmed(item.parentSourceKey),
+        title: reqStr(item.title), body: reqStr(item.body),
+        ...(item.preserveExisting === true ? { preserveExisting: true } : {}),
+        ...(item.repairUnmodified === true ? { repairUnmodified: true } : {}),
+      })),
+    }));
 
   r.post(HUB_ROUTES.migrations_notion_media, { auth: "human" }, async ({ c, user }) => {
-    const spaceId = c.req.query("spaceId") ?? c.req.header("x-xmatrix-space-id") ?? "";
-    const sourceKey = c.req.query("sourceKey") ?? c.req.header("x-xmatrix-source-key") ?? "";
-    const parentPageId = c.req.query("parentPageId") ?? c.req.header("x-xmatrix-parent-page-id") ?? null;
-    const filename = c.req.query("filename") ?? c.req.header("x-xmatrix-filename") ?? "attachment";
-    const mimeType = c.req.header("content-type")?.split(";", 1)[0]?.trim() ?? "application/octet-stream";
-
     const bounded = await readBoundedRequestBody(c.req.raw, MAX_NOTION_MIGRATION_MEDIA_BYTES);
-    if (bounded === null) {
-      throw new NotionMigrationError("request_too_large", 413, "Notion attachment exceeds 25 MiB limit");
-    }
+    if (bounded === null) throw new NotionMigrationError("request_too_large", 413, "Notion attachment exceeds 25 MiB limit");
     const bytes = new Uint8Array(bounded);
-    if (bytes.byteLength === 0) {
-      throw new NotionMigrationError("invalid_request", 400, "Attachment body must not be empty");
-    }
-
+    if (bytes.byteLength === 0) throw new NotionMigrationError("invalid_request", 400, "Attachment body must not be empty");
+    const field = (query: string, header: string) => c.req.query(query) ?? c.req.header(header);
     return uploadMedia(c.env, user, {
-      spaceId, sourceKey, parentPageId: parentPageId?.trim() || null, filename, mimeType, bytes,
+      spaceId: field("spaceId", "x-xmatrix-space-id") ?? "",
+      sourceKey: field("sourceKey", "x-xmatrix-source-key") ?? "",
+      parentPageId: field("parentPageId", "x-xmatrix-parent-page-id")?.trim() || null,
+      filename: field("filename", "x-xmatrix-filename") ?? "attachment",
+      mimeType: c.req.header("content-type")?.split(";", 1)[0]?.trim() ?? "application/octet-stream",
+      bytes,
     });
   });
 }

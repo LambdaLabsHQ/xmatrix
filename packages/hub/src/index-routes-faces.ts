@@ -1,10 +1,10 @@
-import type { Context, Hono } from "hono";
 import { readAgentFaces, readUserFaces, userFacesOf } from "@xmatrix/db";
 import { MAX_FACES_PER_READ, type FacesRead } from "@xmatrix/protocol";
+import type { Hono } from "hono";
 import { authAuthority, authPostgresTransaction, requireAuthD1 } from "./auth-authority";
 import { createPostgresAuthorityDatabase } from "./postgres-authority-fleet";
 import { POSTGRES_MESSAGE_CONNECT_TIMEOUT_MS } from "./postgres-message-database-policy";
-import { hubRouter, PRIVATE_NO_STORE } from "./route-helpers";
+import { hubRouter, PRIVATE_NO_STORE, type HubContext } from "./route-helpers";
 import type { Env } from "./types";
 
 const facesDatabaseOptions = {
@@ -15,7 +15,6 @@ const facesDatabaseOptions = {
   lockTimeoutMs: 2_000,
 } as const;
 
-/** Each person's picture, read where accounts are kept. */
 async function accountFaces(env: Env, userIds: readonly string[]): Promise<FacesRead["users"]> {
   if (userIds.length === 0) return [];
   if (authAuthority(env) === "postgres") {
@@ -27,32 +26,21 @@ async function accountFaces(env: Env, userIds: readonly string[]): Promise<Faces
   return userFacesOf(userIds, results);
 }
 
-/** The distinct ids named by a repeated query parameter. */
-function ids(c: Context<{ Bindings: Env }>, name: string): string[] {
-  return [...new Set((c.req.queries(name) ?? []).map((id) => id.trim()).filter((id) => id && id.length <= 300))];
-}
+const ids = (c: HubContext, name: string) =>
+  [...new Set((c.req.queries(name) ?? []).map((id) => id.trim()).filter((id) => id && id.length <= 300))];
 
-/**
- * Faces read by id (protocol faces.ts): `GET /api/spaces/:spaceId/faces?user=<userId>&agent=<instanceId>…`
- * answers each person's picture and each Agent Instance's harness mark, for a member of the Space. The Web
- * keeps them in its face directory, so a page asks once for every face it draws.
- */
 export function registerFaceRoutes(app: Hono<{ Bindings: Env }>): void {
   hubRouter(app).get("/api/spaces/:spaceId/faces", {
-    auth: "any",
-    errors: "authority",
-    headers: PRIVATE_NO_STORE,
-  }, async ({ c, user: authUser }) => {
+    auth: "any", errors: "authority", headers: PRIVATE_NO_STORE,
+  }, async ({ c, user }): Promise<FacesRead | Response> => {
     const users = ids(c, "user");
     const agents = ids(c, "agent");
     if (users.length + agents.length > MAX_FACES_PER_READ) {
       return c.json({ code: "faces_too_many", message: `At most ${MAX_FACES_PER_READ} faces are read at once` }, 400);
     }
-    // The Space's members read faces in it: the Agents' read checks that the reader is one.
     const agentFaces = await readAgentFaces(createPostgresAuthorityDatabase(c.env, facesDatabaseOptions), {
-      requestId: crypto.randomUUID(), spaceId: c.req.param("spaceId"), userId: authUser.id, instanceIds: agents,
+      requestId: crypto.randomUUID(), spaceId: c.req.param("spaceId"), userId: user.id, instanceIds: agents,
     });
-    const read: FacesRead = { users: await accountFaces(c.env, users), agents: agentFaces };
-    return read;
+    return { users: await accountFaces(c.env, users), agents: agentFaces };
   });
 }
