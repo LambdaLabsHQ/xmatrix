@@ -876,6 +876,12 @@ html[data-app-theme="wood"] .xmatrix-app :is(.app-sidebar, .app-mobile-chat-pane
   user-select: none;
 }
 
+.xmatrix-app :is(.app-rail, .app-topbar, .app-panel-header, .app-message-timeline, .app-details)::before,
+.xmatrix-app :is(.app-rail, .app-topbar, .app-panel-header, .app-message-timeline, .app-details)::after {
+  content: none !important;
+  display: none !important;
+}
+
 .xmatrix-app .app-message-timeline > div,
 .xmatrix-app .app-message-timeline .group,
 .xmatrix-app .app-message-timeline [id^="message-"] {
