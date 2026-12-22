@@ -1,3 +1,9 @@
+import {
+  pemTimelineEntranceKeyframes,
+  pemTimelineRiseAt,
+  pemTimelineRiseWay,
+  pemTimelineRiseWayLasting,
+} from "#mbt/page_editor_models";
 import { MESSAGE_SURFACE_METRICS_EVENT, messageSurfaceOf } from "./message-surface-metrics";
 import { observeTimelineBoxes } from "./timeline-reading-anchor";
 
@@ -39,11 +45,6 @@ import { observeTimelineBoxes } from "./timeline-reading-anchor";
 const TIMELINE_RISE_ENABLED = false;
 
 const SEND_RISE_MS = 260;
-/* The spring's ω, per millisecond: a row's room travelled in about 0.3 s. */
-const SEND_RISE_RATE = 0.026;
-/* A short timeline has nothing to scroll, so its rows stay put and the new row
-   alone rises this far. */
-const SEND_RISE_MIN_PX = 24;
 /* A row counts as just sent only this long after the send. The virtualizer
    mounts rows again as they scroll back into view, and a queued send can be
    restored much later; neither is a send the reader is watching. The layout
@@ -51,13 +52,9 @@ const SEND_RISE_MIN_PX = 24;
 const SEND_RISE_FRESH_MS = 1_500;
 /* Closer to its place than this, the list is drawn in it. */
 const SEND_RISE_REST_PX = 0.25;
-/* The spring is followed until it is this close and moves less than this in
-   a piece: a last piece any longer would go faster than the spring there. */
-const SEND_RISE_SETTLED_PX = 0.05;
 /* The way to rest is given to the compositor as straight pieces of the
    spring this long, so it is drawn without a frame of the page's own work. */
 const SEND_RISE_PIECE_MS = 8;
-const SEND_RISE_LONGEST_MS = 1_200;
 
 /** Marks the elements that are as tall as the list's content (see their component). */
 export const TIMELINE_HEIGHT_PROBE_ATTRIBUTE = "data-timeline-height-probe";
@@ -94,42 +91,17 @@ function motionReduced(): boolean {
   return window.matchMedia("(prefers-reduced-motion: reduce)").matches;
 }
 
-/* The new row's own way up, fading in over the first three fifths of it: on
-   this curve, as straight pieces of it, so the same way can be given a still
-   end without being drawn any differently. */
-const ENTRANCE_CURVE = [0.2, 0.8, 0.2, 1] as const;
-const ENTRANCE_PIECES = 16;
-
-/** How far along the entrance is `time` of SEND_RISE_MS in (cubic-bezier ENTRANCE_CURVE). */
-function entranceProgress(time: number): number {
-  if (time <= 0) return 0;
-  if (time >= 1) return 1;
-  const [x1, y1, x2, y2] = ENTRANCE_CURVE;
-  const at = (a: number, b: number, u: number) => 3 * a * u * (1 - u) ** 2 + 3 * b * u * u * (1 - u) + u ** 3;
-  let low = 0;
-  let high = 1;
-  for (let step = 0; step < 24; step += 1) {
-    const middle = (low + high) / 2;
-    if (at(x1, x2, middle) < time) low = middle;
-    else high = middle;
-  }
-  return at(y1, y2, (low + high) / 2);
-}
 
 /**
  * The entrance drawn over `duration` ms: the way up in its first
  * SEND_RISE_MS, the row standing in its place for the rest.
  */
 function entranceKeyframes(duration: number): Keyframe[] {
-  const frames: Keyframe[] = Array.from({ length: ENTRANCE_PIECES + 1 }, (_, piece) => {
-    const progress = entranceProgress(piece / ENTRANCE_PIECES);
-    return {
-      offset: (SEND_RISE_MS * piece) / ENTRANCE_PIECES / duration,
-      opacity: Math.min(1, progress / 0.6),
-      transform: piece === ENTRANCE_PIECES ? "none" : `translateY(${SEND_RISE_MIN_PX * (1 - progress)}px)`,
-    };
-  });
-  return duration > SEND_RISE_MS ? [...frames, { offset: 1, opacity: 1, transform: "none" }] : frames;
+  return pemTimelineEntranceKeyframes(duration).map((frame) => ({
+    offset: frame.offset,
+    opacity: frame.opacity,
+    transform: frame.transform,
+  }));
 }
 
 /**
@@ -154,42 +126,34 @@ function lastEntrance(entrance: Animation | null, duration: number) {
   effect.updateTiming({ duration: length });
 }
 
-/** The spring `elapsed` ms after it was where `from` is, going at `velocity`. */
-function springAt(from: number, velocity: number, elapsed: number): RiseState {
-  const carry = velocity + SEND_RISE_RATE * from;
-  const decay = Math.exp(-SEND_RISE_RATE * elapsed);
-  return { offset: (from + carry * elapsed) * decay, velocity: (velocity - SEND_RISE_RATE * carry * elapsed) * decay };
-}
 
 /** The list's way to rest from `from` at `velocity`: the spring as the compositor draws it. */
 type RiseWay = { from: number; velocity: number; corners: number[]; duration: number };
 
 function riseWay(from: number, velocity: number): RiseWay {
-  /* The list only ever goes towards its place. Going there faster than the
-     spring itself would, it would pass it and come back, so it slows to the
-     spring's own speed. Going away from it (the layout moved past where the
-     list is drawn), it would carry on and come back, so it sets off from
-     standing instead. */
-  const towards = Math.sign(velocity) === -Math.sign(from);
-  const speed = !towards ? 0
-    : Math.abs(velocity) > SEND_RISE_RATE * Math.abs(from) ? -SEND_RISE_RATE * from : velocity;
-  const corners = [from];
-  for (let elapsed = SEND_RISE_PIECE_MS; elapsed < SEND_RISE_LONGEST_MS; elapsed += SEND_RISE_PIECE_MS) {
-    const at = springAt(from, speed, elapsed);
-    corners.push(at.offset);
-    if (Math.abs(at.offset) < SEND_RISE_SETTLED_PX && Math.abs(at.velocity) * SEND_RISE_PIECE_MS < SEND_RISE_SETTLED_PX) break;
-  }
-  // The last piece only puts the list in its place from closer than can be seen.
-  corners.push(0);
-  return { from, velocity: speed, corners, duration: (corners.length - 1) * SEND_RISE_PIECE_MS };
+  const result = pemTimelineRiseWay(from, velocity);
+  return {
+    from: result.from,
+    velocity: result.velocity,
+    corners: result.corners,
+    duration: result.durationMs,
+  };
 }
 
 /** The way, standing in its place at its end until `duration` ms have passed. */
 function riseWayLasting(way: RiseWay, duration: number): RiseWay {
-  const pieces = Math.ceil(duration / SEND_RISE_PIECE_MS);
-  const corners = [...way.corners];
-  while (corners.length - 1 < pieces) corners.push(0);
-  return { ...way, corners, duration: (corners.length - 1) * SEND_RISE_PIECE_MS };
+  const result = pemTimelineRiseWayLasting({
+    from: way.from,
+    velocity: way.velocity,
+    corners: way.corners,
+    durationMs: way.duration,
+  }, duration);
+  return {
+    from: result.from,
+    velocity: result.velocity,
+    corners: result.corners,
+    duration: result.durationMs,
+  };
 }
 
 function riseKeyframes(way: RiseWay): Keyframe[] {
@@ -198,12 +162,13 @@ function riseKeyframes(way: RiseWay): Keyframe[] {
 
 /** Where a way draws the list `elapsed` ms in, and how fast it goes there. */
 function riseAt(way: RiseWay, elapsed: number): RiseState {
-  if (elapsed >= way.duration) return AT_REST;
-  if (elapsed <= 0) return { offset: way.from, velocity: way.velocity };
-  const position = elapsed / SEND_RISE_PIECE_MS;
-  const piece = Math.floor(position);
-  const offset = way.corners[piece]! + (way.corners[piece + 1]! - way.corners[piece]!) * (position - piece);
-  return { offset, velocity: springAt(way.from, way.velocity, elapsed).velocity };
+  const result = pemTimelineRiseAt({
+    from: way.from,
+    velocity: way.velocity,
+    corners: way.corners,
+    durationMs: way.duration,
+  }, elapsed);
+  return { offset: result.offset, velocity: result.velocity };
 }
 
 /**

@@ -1070,7 +1070,11 @@ pub fn memory_selection__sc_normalize_slash_token(String) -> String
 
 pub fn memory_selection__stabilize_streaming_markdown_links(String) -> @memory_selection.MbtStabilizedStreamingLinks
 
+pub fn page_editor_models__access_token_needs_refresh(String, Double, Double) -> Bool
+
 pub fn page_editor_models__adjacent_invocation_span_index(FixedArray[Int32], FixedArray[Int32], Int32, Bool) -> Int32?
+
+pub fn page_editor_models__build_page_focus_needles(FixedArray[String]) -> FixedArray[String]
 
 pub fn page_editor_models__compute_cursor_glide(Double, Double, Double, Bool) -> @page_editor_models.CursorGlidePlan?
 
@@ -1078,13 +1082,27 @@ pub fn page_editor_models__compute_media_drag_selection_span(Int32?, Int32?, Fix
 
 pub fn page_editor_models__decide_crdt_attach(Bool, Bool, Double, Double, Double, Bool, String, String, Bool) -> @page_editor_models.CrdtAttachDecision
 
+pub fn page_editor_models__decode_unverified_jwt_claims(String) -> @page_editor_models.JwtClaims?
+
 pub fn page_editor_models__is_live_block_ime_input_event(String?, Bool) -> Bool
 
 pub fn page_editor_models__is_live_block_ime_key_event(Bool, String?, Int32) -> Bool
 
+pub fn page_editor_models__is_transient_auth_status(Int32?) -> Bool
+
+pub fn page_editor_models__is_transient_network_session_error(String?, String?) -> Bool
+
+pub fn page_editor_models__jwt_expires_at_seconds(String) -> @page_editor_models.JwtExpiresAt?
+
+pub fn page_editor_models__jwt_subject_and_exp(String) -> @page_editor_models.JwtSubjectExp?
+
+pub fn page_editor_models__matches_focus_needles(String, FixedArray[String]) -> Bool
+
 pub fn page_editor_models__message_provenance(String?) -> String?
 
 pub fn page_editor_models__minimal_text_patch(String, String) -> @page_editor_models.TextPatch
+
+pub fn page_editor_models__normalize_page_focus_text(String) -> String
 
 pub fn page_editor_models__older_history_query_scope_key(Bool, Double) -> Int32
 
@@ -1092,25 +1110,45 @@ pub fn page_editor_models__older_page_advanced_cursor(Bool, String, String, Bool
 
 pub fn page_editor_models__plan_next_older_prefetch_cursor(Bool, String, String?, FixedArray[@page_editor_models.OlderPageEntry], Int32, Double, Int32, Double) -> @page_editor_models.OlderCursor?
 
+pub fn page_editor_models__plan_page_focus_scroll(Bool, Bool, Double, Double, Double, Double, Double, Double, Double) -> @page_editor_models.FocusScrollPlan
+
 pub fn page_editor_models__rect_intersects_drag_sweep(Double, Double, Double, Double, Double, Double, Double, Double) -> Bool
 
 pub fn page_editor_models__remap_markdown_offset_across_diff(String, String, Int32) -> Int32
 
 pub fn page_editor_models__remove_declaration_from_markdown(String, String) -> String
 
+pub fn page_editor_models__same_subject_replacement_jwt(String, String?, Bool, Double, Bool) -> String?
+
 pub fn page_editor_models__selection_enters_invocation_span(Int32, Int32, Int32, Int32) -> Bool
 
 pub fn page_editor_models__short_id(String) -> String
+
+pub fn page_editor_models__should_apply_session_read(Bool, Bool) -> Bool
 
 pub fn page_editor_models__should_defer_live_block_commit(Bool, Bool, Bool) -> Bool
 
 pub fn page_editor_models__should_keep_live_block_open_on_blur(Bool, Bool, Bool, Bool) -> Bool
 
+pub fn page_editor_models__should_refresh_auth_session_state(Bool, Bool, Bool, Bool, Bool, Double, Double, Double) -> Bool
+
 pub fn page_editor_models__step_into_invocation_span(FixedArray[Int32], FixedArray[Int32], Int32, Bool) -> Int32?
 
 pub fn page_editor_models__system_notice_tone(String) -> String
 
+pub fn page_editor_models__timeline_entrance_keyframes(Double) -> FixedArray[@page_editor_models.EntranceKeyframe]
+
+pub fn page_editor_models__timeline_entrance_progress(Double) -> Double
+
 pub fn page_editor_models__timeline_item_id(String?, String?) -> String
+
+pub fn page_editor_models__timeline_rise_at(@page_editor_models.RiseWay, Double) -> @page_editor_models.RiseState
+
+pub fn page_editor_models__timeline_rise_way(Double, Double) -> @page_editor_models.RiseWay
+
+pub fn page_editor_models__timeline_rise_way_lasting(@page_editor_models.RiseWay, Double) -> @page_editor_models.RiseWay
+
+pub fn page_editor_models__timeline_spring_at(Double, Double, Double) -> @page_editor_models.RiseState
 
 pub fn relay_and_lib_models__ar_assemble_authored_release_notes(FixedArray[String], FixedArray[String]) -> String
 

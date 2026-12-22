@@ -40,3 +40,41 @@ pub fn page_editor_models__message_provenance(value : String?) -> String? { @pag
 pub fn page_editor_models__timeline_item_id(clientMessageId : String?, messageId : String?) -> String { @page_editor_models.timeline_item_id(clientMessageId, messageId) }
 #export_name("pemShortId")
 pub fn page_editor_models__short_id(id : String) -> String { @page_editor_models.short_id(id) }
+#export_name("pemNormalizePageFocusText")
+pub fn page_editor_models__normalize_page_focus_text(text : String) -> String { @page_editor_models.normalize_page_focus_text(text) }
+#export_name("pemBuildPageFocusNeedles")
+pub fn page_editor_models__build_page_focus_needles(focusTexts : FixedArray[String]) -> FixedArray[String] { @page_editor_models.build_page_focus_needles(focusTexts) }
+#export_name("pemMatchesFocusNeedles")
+pub fn page_editor_models__matches_focus_needles(haystack : String, needles : FixedArray[String]) -> Bool { @page_editor_models.matches_focus_needles(haystack, needles) }
+#export_name("pemPlanPageFocusScroll")
+pub fn page_editor_models__plan_page_focus_scroll(alignStart : Bool, kindIsHeading : Bool, containerTop : Double, containerHeight : Double, elementTop : Double, elementHeight : Double, scrollTop : Double, scrollHeight : Double, clientHeight : Double) -> @page_editor_models.FocusScrollPlan { @page_editor_models.plan_page_focus_scroll(alignStart, kindIsHeading, containerTop, containerHeight, elementTop, elementHeight, scrollTop, scrollHeight, clientHeight) }
+#export_name("pemDecodeUnverifiedJwtClaims")
+pub fn page_editor_models__decode_unverified_jwt_claims(token : String) -> @page_editor_models.JwtClaims? { @page_editor_models.decode_unverified_jwt_claims(token) }
+#export_name("pemJwtSubjectAndExp")
+pub fn page_editor_models__jwt_subject_and_exp(token : String) -> @page_editor_models.JwtSubjectExp? { @page_editor_models.jwt_subject_and_exp(token) }
+#export_name("pemSameSubjectReplacementJwt")
+pub fn page_editor_models__same_subject_replacement_jwt(callerToken : String, candidateToken : String?, hasNow : Bool, nowSeconds : Double, requireStrictlyLaterExp : Bool) -> String? { @page_editor_models.same_subject_replacement_jwt(callerToken, candidateToken, hasNow, nowSeconds, requireStrictlyLaterExp) }
+#export_name("pemIsTransientAuthStatus")
+pub fn page_editor_models__is_transient_auth_status(status : Int?) -> Bool { @page_editor_models.is_transient_auth_status(status) }
+#export_name("pemJwtExpiresAtSeconds")
+pub fn page_editor_models__jwt_expires_at_seconds(token : String) -> @page_editor_models.JwtExpiresAt? { @page_editor_models.jwt_expires_at_seconds_result(token) }
+#export_name("pemAccessTokenNeedsRefresh")
+pub fn page_editor_models__access_token_needs_refresh(token : String, nowSeconds : Double, refreshMarginSeconds : Double) -> Bool { @page_editor_models.access_token_needs_refresh(token, nowSeconds, refreshMarginSeconds) }
+#export_name("pemShouldRefreshAuthSessionState")
+pub fn page_editor_models__should_refresh_auth_session_state(loading : Bool, hasSession : Bool, hasUser : Bool, hasAccessToken : Bool, hasExpiresAt : Bool, expiresAt : Double, nowSeconds : Double, refreshMarginSeconds : Double) -> Bool { @page_editor_models.should_refresh_auth_session_state(loading, hasSession, hasUser, hasAccessToken, hasExpiresAt, expiresAt, nowSeconds, refreshMarginSeconds) }
+#export_name("pemIsTransientNetworkSessionError")
+pub fn page_editor_models__is_transient_network_session_error(name : String?, message : String?) -> Bool { @page_editor_models.is_transient_network_session_error(name, message) }
+#export_name("pemShouldApplySessionRead")
+pub fn page_editor_models__should_apply_session_read(currentTruthy : Bool, nextTruthy : Bool) -> Bool { @page_editor_models.should_apply_session_read(currentTruthy, nextTruthy) }
+#export_name("pemTimelineEntranceProgress")
+pub fn page_editor_models__timeline_entrance_progress(time : Double) -> Double { @page_editor_models.timeline_entrance_progress(time) }
+#export_name("pemTimelineEntranceKeyframes")
+pub fn page_editor_models__timeline_entrance_keyframes(duration : Double) -> FixedArray[@page_editor_models.EntranceKeyframe] { @page_editor_models.timeline_entrance_keyframes(duration) }
+#export_name("pemTimelineSpringAt")
+pub fn page_editor_models__timeline_spring_at(from : Double, velocity : Double, elapsed : Double) -> @page_editor_models.RiseState { @page_editor_models.timeline_spring_at(from, velocity, elapsed) }
+#export_name("pemTimelineRiseWay")
+pub fn page_editor_models__timeline_rise_way(from : Double, velocity : Double) -> @page_editor_models.RiseWay { @page_editor_models.timeline_rise_way(from, velocity) }
+#export_name("pemTimelineRiseWayLasting")
+pub fn page_editor_models__timeline_rise_way_lasting(way : @page_editor_models.RiseWay, duration : Double) -> @page_editor_models.RiseWay { @page_editor_models.timeline_rise_way_lasting(way, duration) }
+#export_name("pemTimelineRiseAt")
+pub fn page_editor_models__timeline_rise_at(way : @page_editor_models.RiseWay, elapsed : Double) -> @page_editor_models.RiseState { @page_editor_models.timeline_rise_at(way, elapsed) }
