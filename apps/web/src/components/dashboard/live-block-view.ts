@@ -1,5 +1,6 @@
 "use client";
 
+import { activatesDocumentLink, reserveLinkPress } from "../document/document-link";
 import { channelEditFocusPreventScroll, liveMediaCanRevokeLocalUrl } from "@xmatrix/core-mbt";
 import { hasIncompleteAgentDeclaration, pendingBlockCommands, type ChannelAttachment } from "@xmatrix/protocol";
 import { pageSchema, preserveLiveEmptyParagraphs } from "@xmatrix/protocol/page-document";
@@ -501,7 +502,7 @@ export function mountLiveBlockView(bindings: LiveBlockBindings, session: LiveBlo
   const syncProgramsIfPresent = () => { if (propsRef.current.programs?.length) view.dispatch(view.state.tr.setMeta(programsKey, buildProgramsMap(propsRef.current.programs))); };
 
   const attachCrdt = () => {
-    if (!session.crdtSession || session.crdtAttached || session.crdtFallback || session.dismissed || view.isDestroyed) return;
+    if (!session.crdtSession || !session.crdtSession.synced || session.crdtAttached || session.crdtFallback || session.dismissed || view.isDestroyed) return;
     const preSyncDoc = view.state.doc; const preSyncMd = editableMarkdownOf(preSyncDoc);
     const preSyncBaseline = session.baselineMarkdown; const preSyncHasUserChange = session.hasUserDocChange;
     const preSyncHasLocalHttpCommit = session.hasLocalHttpCommit; const preSyncPreHttpServerBody = session.preHttpCommitServerBody;
@@ -607,7 +608,8 @@ export function mountLiveBlockView(bindings: LiveBlockBindings, session: LiveBlo
 
   if ((!isPersistentEdit() || propsRef.current.autoFocus !== false || Boolean(propsRef.current.initialDirty)) && propsRef.current.mode === "edit" && propsRef.current.blockId) {
     const initialCrdt = acquireCrdtSession();
-    if (initialCrdt && viewCanMountCrdtFrameZero(initialCrdt.synced, initialCrdt.fallback, propsRef.current.crdtSession?.expectedEntityVersion ?? 0, initialCrdt.entityVersion, initialCrdt.fragment.length, Boolean(propsRef.current.initialDirty), propsRef.current.initialBaselineBody !== undefined)) {
+    // A cold section has no fragment until its first successful sync.
+    if (initialCrdt && viewCanMountCrdtFrameZero(initialCrdt.synced, initialCrdt.fallback, propsRef.current.crdtSession?.expectedEntityVersion ?? 0, initialCrdt.entityVersion, initialCrdt.synced ? initialCrdt.fragment.length : 0, Boolean(propsRef.current.initialDirty), propsRef.current.initialBaselineBody !== undefined)) {
       mountDoc = yXmlFragmentToProseMirrorRootNode(initialCrdt.fragment, pageSchema);
       mountPlugins = [...buildCrdtPlugins(initialCrdt), ...mountPlugins];
       session.crdtAttached = true;
@@ -678,6 +680,7 @@ export function mountLiveBlockView(bindings: LiveBlockBindings, session: LiveBlo
     },
     handleDOMEvents: {
       ...imeGuard.domEvents,
+      mousedown: reserveLinkPress,
       touchstart: (tv, ev) => {
         if (isPersistentEdit() && isTargetOwnedByEditorDom(tv.dom, ev.target)) {
           const touch = (ev as TouchEvent).touches?.[0];
@@ -708,7 +711,10 @@ export function mountLiveBlockView(bindings: LiveBlockBindings, session: LiveBlo
         if (action === "blur_cross_doc") { event.preventDefault(); event.stopPropagation(); clearPointerDownEditIntent(clickedView.dom.ownerDocument); clickedView.dom.blur(); return true; }
         if (action === "ignore") return false;
         event.preventDefault();
-        if (action === "open_link" && anchor && !propsRef.current.onOpenInternalAppLink?.(anchor.href)) window.open(anchor.href, "_blank", "noopener,noreferrer");
+        if (action === "open_link" && anchor && (!clickedView.editable || activatesDocumentLink(event))
+          && !propsRef.current.onOpenInternalAppLink?.(anchor.href)) {
+          window.open(anchor.href, "_blank", "noopener,noreferrer");
+        }
         return true;
       },
       focus: (focusedView) => {
@@ -965,7 +971,7 @@ export function mountLiveBlockView(bindings: LiveBlockBindings, session: LiveBlo
         return;
       }
       if (event.type === "external_sync") {
-        const syncedFragmentMd = !session.crdtAttached && session.crdtSession && session.crdtSession.fragment.length > 0 ? editableMarkdownOf(yXmlFragmentToProseMirrorRootNode(session.crdtSession.fragment, pageSchema)) : "";
+        const syncedFragmentMd = !session.crdtAttached && session.crdtSession?.synced && session.crdtSession.fragment.length > 0 ? editableMarkdownOf(yXmlFragmentToProseMirrorRootNode(session.crdtSession.fragment, pageSchema)) : "";
         const plan = viewPlanCrdtExternalSyncEvent(session.crdtAttached, session.hasUserDocChange, session.hasLocalHttpCommit, syncedFragmentMd, session.lastConfirmedServerBody, session.pendingCrdtAttach);
         if (plan.land_current_as_baseline) { const syncedNow = currentMarkdown(); landBaseline(syncedNow); session.lastConfirmedServerBody = syncedNow; }
         if (plan.mark_post_commit_sync) session.hasReceivedPostCommitSync = true;

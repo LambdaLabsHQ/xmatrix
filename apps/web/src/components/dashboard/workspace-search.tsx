@@ -1,99 +1,96 @@
 "use client";
 
-/**
- * Search in a Space, reached by ⌘F or a search control. Every result shows in
- * the panel that drops from that control: places by name, conversations,
- * people, pages and messages, with older messages read on request. Pressed
- * inside a conversation, ⌘F starts with `in:` that conversation; Backspace
- * takes it off.
- */
 import { memo, useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState, useSyncExternalStore } from "react";
+import { ArrowRight, AtSign, Clock, FileText, Hash, MessageSquare, X } from "lucide-react";
+import type {
+  ChannelSnapshot, MessageSearchHit, ObservabilityEvent, PageSearchHit, PageSummary,
+  SerializedAgent, SerializedMachineDaemon, SerializedSpace, SerializedWorkspace,
+} from "@xmatrix/protocol";
+import { channelTitle } from "@/components/dashboard/channel-links";
 import { useAuth } from "@/lib/auth-context";
 import { cn } from "@/lib/utils";
 import type { RealtimeCollection } from "./realtime-collection";
-import { ArrowRight, AtSign, Clock, FileText, Hash, MessageSquare, X } from "lucide-react";
-import type {
-  MessageSearchHit,
-  ObservabilityEvent,
-  PageSearchHit,
-  PageSummary,
-  SerializedAgent,
-  ChannelSnapshot,
-  SerializedMachineDaemon,
-  SerializedSpace,
-  SerializedWorkspace,
-} from "@xmatrix/protocol";
-import { channelTitle } from "@/components/dashboard/channel-links";
-import { useCatalogSearch } from "./workspace-shell-chrome";
+import type { SpaceChannelCatalog } from "./use-channel-catalog-paging";
+import { useSearchRerank, type WorkspaceSearchRerank } from "./use-search-rerank";
+import {
+  matchingSearchDestinations, readRecentSearches, rememberRecentSearch, searchAuthorParam,
+  searchHasFilters, searchHighlightParts, searchIsRunnable, searchRequestFromParams,
+  searchRequestKey, searchRequestLabel, type SearchAuthor, type SearchFilters, type SearchRequest,
+} from "./workspace-search-model";
 import { SearchPanel, SearchResultRow } from "./workspace-search-panel";
 import {
-  buildWorkspaceSearchResults, scrollActiveCommandResultIntoView, searchResultIcon,
-} from "./workspace-shell-helpers-extra";
-import {
-  applySearchRerank, rankSearchResults, searchActivityMs, searchMatchTier, type SearchRank,
-  type SearchRerankCandidate,
+  applySearchRerank, rankSearchResults, searchActivityMs, searchMatchTier,
+  type SearchRank, type SearchRerankCandidate,
 } from "./workspace-search-rank";
-import { useSearchRerank, type WorkspaceSearchRerank } from "./use-search-rerank";
+import { useCatalogSearch } from "./workspace-shell-chrome";
 import type { WorkspaceMessageSearch } from "./workspace-shell-helpers";
-import type { SpaceChannelCatalog } from "./use-channel-catalog-paging";
+import {
+  buildWorkspaceSearchResults,
+  scrollActiveCommandResultIntoView,
+  searchResultIcon,
+} from "./workspace-shell-helpers-extra";
 import type { AppView } from "./workspace-shell-navigation";
 import { relativeTime } from "./workspace-shell-presence";
-import {
-  matchingSearchDestinations,
-  readRecentSearches,
-  rememberRecentSearch,
-  searchAuthorParam,
-  searchHasFilters,
-  searchHighlightParts,
-  searchIsRunnable,
-  searchRequestFromParams,
-  searchRequestKey,
-  searchRequestLabel,
-  type SearchAuthor,
-  type SearchFilters,
-  type SearchRequest,
-} from "./workspace-search-model";
 
 type MessageSearchState = {
   hits: MessageSearchHit[];
   status: "idle" | "loading" | "ready" | "unavailable";
-  /** Older messages remain to be read; `loadMore` reads them. */
   more: boolean;
   loadingMore: boolean;
   loadMore: () => void;
 };
 
-/**
- * The Hub's message search for one request. The first page is read at once;
- * `loadMore` continues from where the Hub stopped. A failure is shown as one,
- * never as an empty result.
- */
-export function useMessageSearch(reader: WorkspaceMessageSearch | undefined, request: SearchRequest,
-  enabled: boolean, keepResults = false): MessageSearchState {
+type FilterKind = "in" | "from";
+type ActiveChip = { kind: FilterKind; label: string; title: string };
+type DialogRow =
+  | { key: string; kind: "recent"; request: SearchRequest }
+  | { key: string; kind: "filter-in"; channel: ChannelSnapshot }
+  | { key: string; kind: "filter-from"; author: SearchAuthor; detail: string }
+  | { key: string; kind: "destination"; view: AppView; label: string }
+  | {
+    key: string;
+    kind: "directory";
+    result: ReturnType<typeof buildWorkspaceSearchResults>[number]
+  }
+  | { key: string; kind: "message"; hit: MessageSearchHit }
+  | { key: string; kind: "page"; hit: PageSearchHit }
+  | { key: string; kind: "more" };
+type DialogSection = { title?: string; rows: DialogRow[] };
+type RankedRow = { row: DialogRow; rank: SearchRank };
+
+const RERANK_CANDIDATE_LIMIT = 20;
+
+export function useMessageSearch(
+  reader: WorkspaceMessageSearch | undefined, request: SearchRequest, enabled: boolean, keepResults = false,
+): MessageSearchState {
   const key = searchRequestKey(request);
-  const [state, setState] = useState<{ key: string; hits: MessageSearchHit[]; resumeToken?: string;
-    status: MessageSearchState["status"]; loadingMore: boolean }>({ key: "", hits: [], status: "idle", loadingMore: false });
+  const [state, setState] = useState<{
+    key: string; hits: MessageSearchHit[]; resumeToken?: string;
+    status: MessageSearchState["status"]; loadingMore: boolean;
+  }>({ key: "", hits: [], status: "idle", loadingMore: false });
   const requestRef = useRef(request);
   requestRef.current = request;
-
-  const filters = (current: SearchRequest) => ({
-    ...(current.channel ? { channelId: current.channel.id } : {}),
-    ...(current.from ? { from: searchAuthorParam(current.from) } : {}),
+  const filtersOf = (cur: SearchRequest) => ({
+    ...(cur.channel ? { channelId: cur.channel.id } : {}),
+    ...(cur.from ? { from: searchAuthorParam(cur.from) } : {}),
   });
 
   useEffect(() => {
-    const current = requestRef.current;
-    if (!enabled || !reader || !searchIsRunnable(current)) {
+    const cur = requestRef.current;
+    if (!enabled || !reader || !searchIsRunnable(cur)) {
       if (!keepResults) setState({ key, hits: [], status: "idle", loadingMore: false });
       return undefined;
     }
     let cancelled = false;
     setState({ key, hits: [], status: "loading", loadingMore: false });
     const timer = window.setTimeout(() => {
-      reader(current.text.trim(), undefined, filters(current)).then((page) => {
-        if (cancelled) return;
-        setState({ key, hits: page.results, status: "ready", loadingMore: false,
-          ...(page.execution !== "proven" && page.resumeToken ? { resumeToken: page.resumeToken } : {}) });
+      reader(cur.text.trim(), undefined, filtersOf(cur)).then((page) => {
+        if (!cancelled) {
+          setState({
+            key, hits: page.results, status: "ready", loadingMore: false,
+            ...(page.execution !== "proven" && page.resumeToken ? { resumeToken: page.resumeToken } : {}),
+          });
+        }
       }, () => {
         if (!cancelled) setState({ key, hits: [], status: "unavailable", loadingMore: false });
       });
@@ -113,33 +110,37 @@ export function useMessageSearch(reader: WorkspaceMessageSearch | undefined, req
     loadMore: () => {
       if (!reader || state.key !== key || !state.resumeToken || state.loadingMore) return;
       const resumeToken = state.resumeToken;
-      setState((previous) => ({ ...previous, loadingMore: true }));
-      reader(requestRef.current.text.trim(), resumeToken, filters(requestRef.current)).then((page) => {
-        setState((previous) => previous.key !== key ? previous : {
-          key, status: "ready", loadingMore: false, hits: [...previous.hits, ...page.results],
-          ...(page.execution !== "proven" && page.resumeToken && page.resumeToken !== resumeToken
-            ? { resumeToken: page.resumeToken } : {}),
-        });
+      setState((prev) => ({ ...prev, loadingMore: true }));
+      reader(requestRef.current.text.trim(), resumeToken, filtersOf(requestRef.current)).then((page) => {
+        setState((prev) => (prev.key !== key ? prev : {
+          key, status: "ready", loadingMore: false, hits: [...prev.hits, ...page.results],
+          ...(page.execution !== "proven" && page.resumeToken && page.resumeToken !== resumeToken ? { resumeToken: page.resumeToken } : {}),
+        }));
       }, () => {
-        setState((previous) => previous.key !== key ? previous : { ...previous, loadingMore: false, status: "unavailable" });
+        setState((prev) => (prev.key !== key ? prev : {
+          ...prev,
+          loadingMore: false,
+          status: "unavailable",
+        }));
       });
     },
   };
 }
 
-function usePageSearch(searchPages: ((query: string) => Promise<{ results: PageSearchHit[] }>) | undefined,
-  text: string, enabled: boolean, keepResults = false): PageSearchHit[] {
+function usePageSearch(
+  searchPages: ((query: string) => Promise<{ results: PageSearchHit[] }>) | undefined,
+  text: string, enabled: boolean, keepResults = false,
+): PageSearchHit[] {
   const [state, setState] = useState<{ text: string; hits: PageSearchHit[] }>({ text: "", hits: [] });
   const trimmed = text.trim();
   useEffect(() => {
     if (!enabled || !searchPages || !trimmed) return undefined;
     let cancelled = false;
     const timer = window.setTimeout(() => {
-      searchPages(trimmed).then((page) => {
-        if (!cancelled) setState({ text: trimmed, hits: page.results });
-      }, () => {
-        if (!cancelled) setState({ text: trimmed, hits: [] });
-      });
+      searchPages(trimmed).then(
+        (page) => { if (!cancelled) setState({ text: trimmed, hits: page.results }); },
+        () => { if (!cancelled) setState({ text: trimmed, hits: [] }); },
+      );
     }, 120);
     return () => {
       cancelled = true;
@@ -152,34 +153,34 @@ function usePageSearch(searchPages: ((query: string) => Promise<{ results: PageS
 export function Highlighted({ text, needle }: { text: string; needle: string }) {
   return (
     <>
-      {searchHighlightParts(text, needle).map((part, index) => part.match
-        ? <mark key={index} className="app-search-match">{part.text}</mark>
-        : <span key={index}>{part.text}</span>)}
+      {searchHighlightParts(text, needle).map((part, index) => (
+        part.match ? <mark
+          key={index}
+          className="app-search-match"
+        >{part.text}</mark> : <span key={index}>{part.text}</span>
+      ))}
     </>
   );
 }
 
-function hitChannelLabel(hit: MessageSearchHit, channelById: Map<string, ChannelSnapshot>): string {
+const hitChannelLabel = (hit: MessageSearchHit, channelById: Map<string, ChannelSnapshot>): string => {
   const channel = channelById.get(hit.channelId);
   return channel ? `#${channelTitle(channel)}` : "a conversation";
+};
+
+const stripPendingFilter = (text: string, start: number): string => text.slice(0, start).trimEnd();
+
+function pendingFilter(text: string): { kind: FilterKind; needle: string; start: number } | null {
+  const match = /(^|\s)(in|from):(\S*)$/u.exec(text);
+  if (!match) return null;
+  return {
+    kind: match[2] as FilterKind,
+    needle: match[3].replace(/^[#@]/u, "").toLowerCase(),
+    start: match.index + match[1].length,
+  };
 }
 
-type FilterKind = "in" | "from";
-type ActiveChip = { kind: FilterKind; label: string; title: string };
-
-/** Remove a trailing pending `in:` / `from:` token without disturbing the rest of the query. */
-function stripPendingFilter(text: string, start: number): string {
-  return text.slice(0, start).trimEnd();
-}
-
-function ActiveFilterChip({
-  kind,
-  label,
-  title,
-  selected,
-  onEdit,
-  onRemove,
-}: {
+function ActiveFilterChip({ kind, label, title, selected, onEdit, onRemove }: {
   kind: FilterKind;
   label: string;
   title: string;
@@ -190,9 +191,7 @@ function ActiveFilterChip({
   const Icon = kind === "in" ? Hash : AtSign;
   return (
     <span
-      title={title}
-      data-search-filter-chip={kind}
-      data-selected={selected ? "true" : undefined}
+      title={title} data-search-filter-chip={kind} data-selected={selected ? "true" : undefined}
       className={cn(
         "app-search-chip inline-flex min-w-0 shrink items-center overflow-hidden rounded-md bg-[color-mix(in_oklch,var(--app-wood-panel-base,oklch(0.83_0.07_76))_34%,transparent)] text-xs font-semibold text-[oklch(0.32_0.06_58)] transition-colors",
         kind === "in" ? "max-w-[11rem] sm:max-w-[13rem] md:max-w-[15rem]" : "max-w-[9.5rem] sm:max-w-[11rem] md:max-w-[12rem]",
@@ -208,123 +207,75 @@ function ActiveFilterChip({
         <Icon className="size-3 shrink-0 opacity-70" />
         <span className="truncate">{label}</span>
       </button>
-      <button
-        type="button"
-        aria-label={`Remove ${title}`}
-        onClick={onRemove}
-        onKeyDown={(event) => {
-          if (event.key === "Backspace" || event.key === "Delete") {
-            event.preventDefault();
-            onRemove();
-          }
-        }}
-        className="mr-0.5 flex size-5 shrink-0 items-center justify-center rounded-sm opacity-70 transition-colors hover:bg-[oklch(0.32_0.06_58/0.1)] hover:opacity-100"
-      >
+      <button type="button" aria-label={`Remove ${title}`} onClick={onRemove}
+        onKeyDown={(e) => { if (e.key === "Backspace" || e.key === "Delete") {
+          e.preventDefault();
+          onRemove();
+        } }}
+        className="mr-0.5 flex size-5 shrink-0 items-center justify-center rounded-sm opacity-70 transition-colors hover:bg-[oklch(0.32_0.06_58/0.1)] hover:opacity-100">
         <X className="size-3" />
       </button>
     </span>
   );
 }
 
-/** A trailing `in:` or `from:` being typed, to complete into a filter. */
-function pendingFilter(text: string): { kind: FilterKind; needle: string; start: number } | null {
-  const match = /(^|\s)(in|from):(\S*)$/u.exec(text);
-  if (!match) return null;
-  return { kind: match[2] as FilterKind, needle: match[3].replace(/^[#@]/u, "").toLowerCase(),
-    start: match.index + match[1].length };
-}
-
-type DialogRow =
-  | { key: string; kind: "recent"; request: SearchRequest }
-  | { key: string; kind: "filter-in"; channel: ChannelSnapshot }
-  | { key: string; kind: "filter-from"; author: SearchAuthor; detail: string }
-  | { key: string; kind: "destination"; view: AppView; label: string }
-  | { key: string; kind: "directory"; result: ReturnType<typeof buildWorkspaceSearchResults>[number] }
-  | { key: string; kind: "message"; hit: MessageSearchHit }
-  | { key: string; kind: "page"; hit: PageSearchHit }
-  | { key: string; kind: "more" };
-
-type DialogSection = { title?: string; rows: DialogRow[] };
-
-/** How many of the ranked rows Jev reads; the rest keep their place after them. */
-const RERANK_CANDIDATE_LIMIT = 20;
-
-type RankedRow = { row: DialogRow; rank: SearchRank };
-
-/** A row as Jev reads it: what it is, the title shown and one line about it. */
 function rerankCandidate(row: DialogRow, channelById: Map<string, ChannelSnapshot>): SearchRerankCandidate {
   const clip = (text: string, limit: number) => text.trim().slice(0, limit);
   if (row.kind === "destination") return { key: row.key, kind: "place in the app", title: row.label };
   if (row.kind === "directory") {
-    return { key: row.key, kind: row.result.kind === "channel" ? "conversation" : row.result.kind,
-      title: clip(row.result.title, 300) || row.result.kind, detail: clip(row.result.subtitle, 400) };
+    return {
+      key: row.key, kind: row.result.kind === "channel" ? "conversation" : row.result.kind,
+      title: clip(row.result.title, 300) || row.result.kind, detail: clip(row.result.subtitle, 400),
+    };
   }
   if (row.kind === "message") {
-    return { key: row.key, kind: "message", title: clip(row.hit.snippet, 300) || "Message",
-      detail: clip(`${row.hit.senderLabel} in ${hitChannelLabel(row.hit, channelById)}`, 400) };
+    return {
+      key: row.key, kind: "message", title: clip(row.hit.snippet, 300) || "Message",
+      detail: clip(`${row.hit.senderLabel} in ${hitChannelLabel(row.hit, channelById)}`, 400),
+    };
   }
   if (row.kind === "page") {
-    return { key: row.key, kind: "page section", title: clip(row.hit.blockTitle || row.hit.title, 300) || "Page",
-      detail: clip(row.hit.snippet, 400) };
+    return {
+      key: row.key, kind: "page section", title: clip(row.hit.blockTitle || row.hit.title, 300) || "Page",
+      detail: clip(row.hit.snippet, 400),
+    };
   }
   return { key: row.key, kind: row.kind, title: row.key };
 }
 
-/** Authors `from:` can name: the Space's people and its Agents. */
-function searchAuthors(space: SerializedSpace | undefined, agents: readonly SerializedAgent[]):
-  Array<{ author: SearchAuthor; detail: string; searchable: string }> {
-  const people = (space?.members ?? []).map((member) => {
-    const label = member.name?.trim() || member.handle?.trim() || member.email?.trim() || member.userId;
-    return {
-      author: { kind: "user" as const, userId: member.userId, label },
-      detail: member.handle ? `@${member.handle}` : member.email ?? "",
-      searchable: [member.name, member.handle, member.email].filter(Boolean).join(" ").toLowerCase(),
-    };
-  });
+function searchAuthors(space: SerializedSpace | undefined, agents: readonly SerializedAgent[]) {
+  const people = (space?.members ?? []).map((m) => ({
+    author: {
+      kind: "user" as const,
+      userId: m.userId,
+      label: m.name?.trim() || m.handle?.trim() || m.email?.trim() || m.userId,
+    },
+    detail: m.handle ? `@${m.handle}` : m.email ?? "",
+    searchable: [m.name, m.handle, m.email].filter(Boolean).join(" ").toLowerCase(),
+  }));
   const seenAgents = new Set<string>();
   const agentAuthors = agents.flatMap((agent) => {
     if (seenAgents.has(agent.name)) return [];
     seenAgents.add(agent.name);
-    return [{ author: { kind: "agent" as const, name: agent.name, label: agent.name }, detail: "Agent",
-      searchable: agent.name.toLowerCase() }];
+    return [{
+      author: { kind: "agent" as const, name: agent.name, label: agent.name },
+      detail: "Agent",
+      searchable: agent.name.toLowerCase(),
+    }];
   });
   return [...people, ...agentAuthors];
 }
 
 export const WorkspaceSearchDialog = memo(function WorkspaceSearchDialog({
-  open,
-  initialFilters,
-  currentChannel = null,
-  spaceId,
-  channels,
-  spaces,
-  agents: catalogAgents,
-  realtimeAgents,
-  projects,
-  machineDaemons,
-  pages = [],
-  searchMessages,
-  searchPages,
-  searchRerank,
-  catalogPaging,
-  onSelectChannel,
-  onSelectMessage,
-  onSelectPage,
-  onSelectMember,
-  onChangeView,
-  onCancel,
-  onWarmChannels,
-  keepMounted = false,
-  onExited,
+  open, initialFilters, currentChannel = null, spaceId, channels, spaces, agents: catalogAgents,
+  realtimeAgents, projects, machineDaemons, pages = [], searchMessages, searchPages, searchRerank,
+  catalogPaging, onSelectChannel, onSelectMessage, onSelectPage, onSelectMember, onChangeView,
+  onCancel, onWarmChannels, keepMounted = false, onExited,
 }: {
   open: boolean;
-  /** Keep last displayed rows frozen while the closing transition runs. */
   keepMounted?: boolean;
-  /** Called once the closing transition completes and the drawer unmounts. */
   onExited?: () => void;
-  /** Where ⌘F was pressed: the conversation it is scoped to. */
   initialFilters: SearchFilters;
-  /** Currently open conversation, offered as a quick scope tab even when search opened unscoped. */
   currentChannel?: { id: string; label: string } | null;
   spaceId: string | null;
   channels: ChannelSnapshot[];
@@ -336,7 +287,6 @@ export const WorkspaceSearchDialog = memo(function WorkspaceSearchDialog({
   pages?: readonly PageSummary[];
   searchMessages?: WorkspaceMessageSearch;
   searchPages?: (query: string) => Promise<{ results: PageSearchHit[] }>;
-  /** Jev's reordering of the first results; Pro Spaces only. */
   searchRerank?: WorkspaceSearchRerank;
   catalogPaging: SpaceChannelCatalog;
   onSelectChannel: (channelId: string) => void;
@@ -347,14 +297,12 @@ export const WorkspaceSearchDialog = memo(function WorkspaceSearchDialog({
   onCancel: () => void;
   onWarmChannels?: (channels: ChannelSnapshot[]) => void;
 }) {
-  const { user } = useAuth();
-  const userId = user?.id;
-  // Subscribe only the open picker; Agent discovery must not require a shell
-  // render or an obsolete agent_list roster on the Hub.
-  const subscribeAgents = useCallback((notify: () => void) =>
-    open && realtimeAgents ? realtimeAgents.subscribe(notify) : () => {}, [open, realtimeAgents]);
-  const agents = useSyncExternalStore(subscribeAgents,
-    open && realtimeAgents ? realtimeAgents.getSnapshot : () => catalogAgents, () => catalogAgents);
+  const userId = useAuth().user?.id;
+  const subscribeAgents = useCallback(
+    (notify: () => void) => (open && realtimeAgents ? realtimeAgents.subscribe(notify) : () => {}),
+    [open, realtimeAgents],
+  );
+  const agents = useSyncExternalStore(subscribeAgents, open && realtimeAgents ? realtimeAgents.getSnapshot : () => catalogAgents, () => catalogAgents);
   const [text, setText] = useState("");
   const [filters, setFilters] = useState<SearchFilters>(initialFilters);
   const [activeIndex, setActiveIndex] = useState(0);
@@ -377,12 +325,18 @@ export const WorkspaceSearchDialog = memo(function WorkspaceSearchDialog({
     setSelectedChipIndex(null);
   }, [text, filters]);
 
-  const activeChips = useMemo<ActiveChip[]>(() => {
-    const chips: ActiveChip[] = [];
-    if (filters.channel) chips.push({ kind: "in", label: filters.channel.label, title: `in #${filters.channel.label}` });
-    if (filters.from) chips.push({ kind: "from", label: filters.from.label, title: `from ${filters.from.label}` });
-    return chips;
-  }, [filters.channel, filters.from]);
+  const activeChips = useMemo<ActiveChip[]>(() => [
+    ...(filters.channel ? [{
+      kind: "in" as const,
+      label: filters.channel.label,
+      title: `in #${filters.channel.label}`,
+    }] : []),
+    ...(filters.from ? [{
+      kind: "from" as const,
+      label: filters.from.label,
+      title: `from ${filters.from.label}`,
+    }] : []),
+  ], [filters.channel, filters.from]);
 
   const focusInputAtEnd = useCallback((length?: number) => {
     window.requestAnimationFrame(() => {
@@ -394,31 +348,16 @@ export const WorkspaceSearchDialog = memo(function WorkspaceSearchDialog({
   }, []);
 
   const removeFilter = useCallback((kind: FilterKind) => {
-    setFilters((current) => kind === "in"
-      ? { ...current, channel: undefined }
-      : { ...current, from: undefined });
+    setFilters((cur) => (kind === "in" ? { ...cur, channel: undefined } : { ...cur, from: undefined }));
     setSelectedChipIndex(null);
     focusInputAtEnd();
   }, [focusInputAtEnd]);
 
   const pending = pendingFilter(text);
-
   const toggleFilterPicker = useCallback((kind: FilterKind) => {
     setSelectedChipIndex(null);
-    if (pending) {
-      const base = stripPendingFilter(text, pending.start);
-      if (pending.kind === kind) {
-        setText(base);
-        focusInputAtEnd(base.length);
-        return;
-      }
-      const next = base ? `${base} ${kind}:` : `${kind}:`;
-      setText(next);
-      focusInputAtEnd(next.length);
-      return;
-    }
-    const base = text.trimEnd();
-    const next = base ? `${base} ${kind}:` : `${kind}:`;
+    const base = pending ? stripPendingFilter(text, pending.start) : text.trimEnd();
+    const next = pending?.kind === kind ? base : (base ? `${base} ${kind}:` : `${kind}:`);
     setText(next);
     focusInputAtEnd(next.length);
   }, [focusInputAtEnd, pending, text]);
@@ -443,9 +382,7 @@ export const WorkspaceSearchDialog = memo(function WorkspaceSearchDialog({
     const atStart = event.currentTarget.selectionStart === 0 && event.currentTarget.selectionEnd === 0;
     if (event.key === "Backspace" && !event.repeat && atStart && activeChips.length > 0) {
       event.preventDefault();
-      const target = selectedChipIndex !== null && activeChips[selectedChipIndex]
-        ? activeChips[selectedChipIndex]
-        : activeChips[activeChips.length - 1];
+      const target = (selectedChipIndex !== null && activeChips[selectedChipIndex]) || activeChips[activeChips.length - 1]!;
       removeFilter(target.kind);
       return true;
     }
@@ -456,16 +393,17 @@ export const WorkspaceSearchDialog = memo(function WorkspaceSearchDialog({
     }
     if (event.key === "ArrowLeft" && atStart && activeChips.length > 0) {
       event.preventDefault();
-      setSelectedChipIndex((current) => current === null ? activeChips.length - 1 : Math.max(0, current - 1));
+      setSelectedChipIndex((cur) => (cur === null ? activeChips.length - 1 : Math.max(0, cur - 1)));
       return true;
     }
     if (event.key === "ArrowRight" && selectedChipIndex !== null) {
       event.preventDefault();
-      setSelectedChipIndex((current) => current === null || current >= activeChips.length - 1 ? null : current + 1);
+      setSelectedChipIndex((cur) => (cur === null || cur >= activeChips.length - 1 ? null : cur + 1));
       return true;
     }
     return false;
   }, [activeChips, handleEscape, pending, removeFilter, selectedChipIndex]);
+
   const searchText = pending ? text.slice(0, pending.start).trim() : text.trim();
   const request: SearchRequest = { text: searchText, ...filters };
   const scoped = searchHasFilters(filters);
@@ -473,85 +411,104 @@ export const WorkspaceSearchDialog = memo(function WorkspaceSearchDialog({
   const pageHits = usePageSearch(searchPages, searchText, open && !pending && !scoped, keepMounted);
   useCatalogSearch(open && !scoped, searchText, catalogPaging);
   const space = spaces.find((item) => item.id === spaceId);
-  const channelById = useMemo(() => new Map(channels.map((channel) => [channel.id, channel])), [channels]);
+  const channelById = useMemo(() => new Map(channels.map((c) => [c.id, c])), [channels]);
 
-  const directory = useMemo(() => (open || keepMounted) && !scoped && searchText
+  const directory = useMemo(() => ((open || keepMounted) && !scoped && searchText
     ? buildWorkspaceSearchResults({
-        query: searchText, channels: channels.filter((channel) => !spaceId || channel.spaceId === spaceId),
-        spaces: space ? [space] : [], agents, projects, machineDaemons, events: [] as ObservabilityEvent[],
-        messages: [], pages,
-      }).filter((result) => result.kind !== "message" && result.kind !== "event" && result.kind !== "space")
-    : [], [agents, channels, keepMounted, machineDaemons, open, pages, projects, scoped, searchText, space, spaceId]);
+      query: searchText,
+      channels: channels.filter((c) => !spaceId || c.spaceId === spaceId),
+      spaces: space ? [space] : [],
+      agents,
+      projects,
+      machineDaemons,
+      events: [] as ObservabilityEvent[],
+      messages: [],
+      pages,
+    }).filter((r) => r.kind !== "message" && r.kind !== "event" && r.kind !== "space")
+    : []), [agents, channels, keepMounted, machineDaemons, open, pages, projects, scoped, searchText, space, spaceId]);
 
-  // One list ranked by match and recency (`workspace-search-rank.ts`); the
-  // icon on each row says what kind of thing it is. On Pro, Jev then reorders
-  // the first of them once the reader pauses.
   const rankedRows = useMemo(() => {
     if (pending || !searchIsRunnable(request)) return [];
-    const pageUpdatedAt = new Map(pages.map((page) => [page.pageId, page.updatedAt]));
+    const pageUpdatedAt = new Map(pages.map((p) => [p.pageId, p.updatedAt]));
     return rankSearchResults<RankedRow>([
-      ...matchingSearchDestinations(searchText).map((destination) => ({
-        row: { key: `view:${destination.view}`, kind: "destination" as const, view: destination.view,
-          label: destination.label },
-        rank: { tier: searchMatchTier(searchText, destination.label), activityMs: 0 } })),
-      ...directory.map((item) => ({ row: { key: item.id, kind: "directory" as const, result: item },
-        rank: item.rank })),
-      ...messages.hits.map((hit) => ({ row: { key: `message:${hit.entityId}`, kind: "message" as const, hit },
-        rank: { tier: 3 as const, activityMs: searchActivityMs(hit.sentAt) } })),
+      ...matchingSearchDestinations(searchText).map((d) => ({
+        row: { key: `view:${d.view}`, kind: "destination" as const, view: d.view, label: d.label },
+        rank: { tier: searchMatchTier(searchText, d.label), activityMs: 0 },
+      })),
+      ...directory.map((item) => ({
+        row: { key: item.id, kind: "directory" as const, result: item },
+        rank: item.rank,
+      })),
+      ...messages.hits.map((hit) => ({
+        row: { key: `message:${hit.entityId}`, kind: "message" as const, hit },
+        rank: { tier: 3 as const, activityMs: searchActivityMs(hit.sentAt) },
+      })),
       ...pageHits.filter((hit) => hit.field === "body").map((hit) => ({
         row: { key: `page:${hit.pageId}:${hit.blockId}`, kind: "page" as const, hit },
-        rank: { tier: 3 as const, activityMs: searchActivityMs(pageUpdatedAt.get(hit.pageId)) } })),
+        rank: { tier: 3 as const, activityMs: searchActivityMs(pageUpdatedAt.get(hit.pageId)) },
+      })),
     ], (item) => item.rank);
-    // `request` is rebuilt every render; its parts are the dependencies.
-    // eslint-disable-next-line react-hooks/exhaustive-deps
+    // eslint-disable-next-line react-hooks/exhaustive-deps -- request parts are tracked directly
   }, [directory, filters, messages.hits, pageHits, pages, pending, searchText]);
-  const rerankCandidates = useMemo(() => rankedRows.slice(0, RERANK_CANDIDATE_LIMIT)
-    .map((item) => rerankCandidate(item.row, channelById)), [channelById, rankedRows]);
+  const rerankCandidates = useMemo(
+    () => rankedRows.slice(0, RERANK_CANDIDATE_LIMIT).map((item) => rerankCandidate(item.row, channelById)),
+    [channelById, rankedRows],
+  );
   const rerankReading = useSearchRerank(searchRerank, searchText, rerankCandidates, open && !pending && !scoped);
 
   const sections = useMemo<DialogSection[]>(() => {
     if (pending) {
       if (pending.kind === "in") {
-        const matching = channels.filter((channel) => (!spaceId || channel.spaceId === spaceId)
-          && channelTitle(channel).toLowerCase().includes(pending.needle));
+        const matching = channels.filter((c) => (!spaceId || c.spaceId === spaceId) && channelTitle(c).toLowerCase().includes(pending.needle));
         if (currentChannel && !pending.needle) {
           matching.sort((a, b) => (a.id === currentChannel.id ? -1 : b.id === currentChannel.id ? 1 : 0));
         }
-        return [{ title: "Search in", rows: matching
-          .slice(0, 8)
-          .map((channel) => ({ key: `in:${channel.id}`, kind: "filter-in" as const, channel })) }];
+        return [{
+          title: "Search in",
+          rows: matching.slice(0, 8).map((channel) => ({
+            key: `in:${channel.id}`,
+            kind: "filter-in" as const,
+            channel,
+          })),
+        }];
       }
-      return [{ title: "From", rows: searchAuthors(space, agents)
-        .filter((item) => item.searchable.includes(pending.needle))
-        .slice(0, 8)
-        .map((item) => ({ key: `from:${searchAuthorParam(item.author)}`, kind: "filter-from" as const,
-          author: item.author, detail: item.detail })) }];
+      return [{
+        title: "From",
+        rows: searchAuthors(space, agents).filter((i) => i.searchable.includes(pending.needle)).slice(0, 8)
+          .map((i) => ({
+            key: `from:${searchAuthorParam(i.author)}`,
+            kind: "filter-from" as const,
+            author: i.author,
+            detail: i.detail,
+          })),
+      }];
     }
     if (!searchIsRunnable(request)) {
       const recent = readRecentSearches({ userId, spaceId });
-      return recent.length ? [{ title: "Recent", rows: recent.map((item) => ({
-        key: `recent:${searchRequestKey(item)}`, kind: "recent" as const, request: item })) }] : [];
+      return recent.length ? [{
+        title: "Recent",
+        rows: recent.map((item) => ({
+          key: `recent:${searchRequestKey(item)}`,
+          kind: "recent" as const,
+          request: item,
+        })),
+      }] : [];
     }
-    const ranked = applySearchRerank(rankedRows, (item) => item.row.key, (item) => item.rank.tier, rerankReading);
-    const rows: DialogRow[] = ranked.map((item) => item.row);
+    const rows: DialogRow[] = applySearchRerank(rankedRows, (i) => i.row.key, (i) => i.rank.tier, rerankReading).map((i) => i.row);
     if (messages.more) rows.push({ key: "more", kind: "more" });
     return rows.length ? [{ rows }] : [];
-    // `request` is rebuilt every render; its parts are the dependencies.
-    // eslint-disable-next-line react-hooks/exhaustive-deps
+    // eslint-disable-next-line react-hooks/exhaustive-deps -- request parts are tracked directly
   }, [agents, channels, currentChannel, filters, messages.more, pending, rankedRows, rerankReading, searchText, space, spaceId, userId]);
 
-  const rows = useMemo(() => sections.flatMap((section) => section.rows), [sections]);
+  const rows = useMemo(() => sections.flatMap((s) => s.rows), [sections]);
   useEffect(() => {
     if (!open || !onWarmChannels || rows.length === 0) return;
     const seen = new Set<string>();
     const targets: ChannelSnapshot[] = [];
     for (const row of rows) {
-      let channel: ChannelSnapshot | undefined;
-      if (row.kind === "directory" && row.result.kind === "channel" && row.result.channelId) {
-        channel = channelById.get(row.result.channelId);
-      } else if (row.kind === "message") {
-        channel = channelById.get(row.hit.channelId);
-      }
+      const channel = row.kind === "directory" && row.result.kind === "channel" && row.result.channelId
+        ? channelById.get(row.result.channelId)
+        : row.kind === "message" ? channelById.get(row.hit.channelId) : undefined;
       if (channel && !seen.has(channel.id)) {
         seen.add(channel.id);
         targets.push(channel);
@@ -561,9 +518,7 @@ export const WorkspaceSearchDialog = memo(function WorkspaceSearchDialog({
     onWarmChannels(targets);
     return () => onWarmChannels([]);
   }, [channelById, onWarmChannels, open, rows]);
-  useLayoutEffect(() => {
-    scrollActiveCommandResultIntoView(rowRefs.current[activeIndex]);
-  }, [activeIndex, rows.length]);
+  useLayoutEffect(() => { scrollActiveCommandResultIntoView(rowRefs.current[activeIndex]); }, [activeIndex, rows.length]);
 
   const choose = (row: DialogRow) => {
     if (row.kind === "more") return messages.loadMore();
@@ -574,9 +529,13 @@ export const WorkspaceSearchDialog = memo(function WorkspaceSearchDialog({
       return;
     }
     if (row.kind === "filter-in" || row.kind === "filter-from") {
-      setFilters((current) => row.kind === "filter-in"
-        ? { ...current, channel: { id: row.channel.id, label: channelTitle(row.channel) } }
-        : { ...current, from: row.author });
+      setFilters((cur) => (row.kind === "filter-in" ? {
+        ...cur,
+        channel: { id: row.channel.id, label: channelTitle(row.channel) },
+      } : {
+        ...cur,
+        from: row.author,
+      }));
       setText(pending ? text.slice(0, pending.start) : text);
       inputRef.current?.focus();
       return;
@@ -595,49 +554,89 @@ export const WorkspaceSearchDialog = memo(function WorkspaceSearchDialog({
 
   const runnable = !pending && searchIsRunnable(request);
   const status = runnable
-    ? messages.status === "loading" ? "Searching messages…"
-      : messages.status === "unavailable" ? "Message search is unavailable right now."
-        : undefined
+    ? (messages.status === "loading" ? "Searching messages…" : messages.status === "unavailable" ? "Message search is unavailable right now." : undefined)
     : undefined;
 
-  const addChipClass = (picking: boolean) => cn(
-    "inline-flex shrink-0 items-center gap-1 rounded-md px-2 py-1 text-xs transition-colors",
-    picking
-      ? "bg-[color-mix(in_oklch,var(--app-wood-panel-base,oklch(0.83_0.07_76))_22%,transparent)] font-semibold text-[oklch(0.32_0.06_58)]"
-      : "bg-[oklch(0.42_0.012_238/0.06)] font-medium text-muted-foreground hover:bg-[oklch(0.42_0.012_238/0.11)] hover:text-foreground",
-  );
-  const hasAddButtons = !filters.channel || !filters.from;
-  const renderAddButtons = () => (
-    <>
-      {!filters.channel && (
-        <button
-          type="button"
-          aria-label="Filter by channel"
-          aria-pressed={pending?.kind === "in"}
-          onClick={() => toggleFilterPicker("in")}
-          className={addChipClass(pending?.kind === "in")}
-        >
-          <Hash className="size-3 shrink-0 opacity-70" />
-          <span>In</span>
-        </button>
-      )}
-      {!filters.from && (
-        <button
-          type="button"
-          aria-label="Filter by sender"
-          aria-pressed={pending?.kind === "from"}
-          onClick={() => toggleFilterPicker("from")}
-          className={addChipClass(pending?.kind === "from")}
-        >
-          <AtSign className="size-3 shrink-0 opacity-70" />
-          <span>From</span>
-        </button>
-      )}
-    </>
-  );
-  const inlineChips = activeChips.length > 0 ? (
-    <>
-      {activeChips.map((chip, chipIndex) => (
+  const filterButtons = [
+    ...(!filters.channel ? [{
+      kind: "in" as const,
+      icon: Hash,
+      label: "In",
+      ariaLabel: "Filter by channel",
+    }] : []),
+    ...(!filters.from ? [{
+      kind: "from" as const,
+      icon: AtSign,
+      label: "From",
+      ariaLabel: "Filter by sender",
+    }] : []),
+  ];
+  const renderAddButtons = () => filterButtons.map(({ kind, icon: Icon, label, ariaLabel }) => (
+    <button key={kind} type="button" aria-label={ariaLabel} aria-pressed={pending?.kind === kind}
+      onClick={() => toggleFilterPicker(kind)}
+      className={cn(
+        "inline-flex shrink-0 items-center gap-1 rounded-md px-2 py-1 text-xs transition-colors",
+        pending?.kind === kind
+          ? "bg-[color-mix(in_oklch,var(--app-wood-panel-base,oklch(0.83_0.07_76))_22%,transparent)] font-semibold text-[oklch(0.32_0.06_58)]"
+          : "bg-[oklch(0.42_0.012_238/0.06)] font-medium text-muted-foreground hover:bg-[oklch(0.42_0.012_238/0.11)] hover:text-foreground",
+      )}>
+      <Icon className="size-3 shrink-0 opacity-70" />
+      <span>{label}</span>
+    </button>
+  ));
+
+  const rowDisplay = (row: DialogRow) => {
+    switch (row.kind) {
+      case "more": return {
+        icon: Clock,
+        title: messages.loadingMore ? "Reading older messages…" : "Search older messages",
+        subtitle: searchRequestLabel(request),
+      };
+      case "recent": return {
+        icon: Clock,
+        title: searchRequestLabel(row.request),
+        subtitle: "Recent search",
+      };
+      case "filter-in": return {
+        icon: Hash,
+        title: `#${channelTitle(row.channel)}`,
+        subtitle: "Search only this conversation",
+      };
+      case "filter-from": return {
+        icon: AtSign,
+        title: row.author.label,
+        subtitle: row.detail || "Only their messages",
+      };
+      case "destination": return { icon: ArrowRight, title: row.label, subtitle: "Open" };
+      case "message": return {
+        icon: MessageSquare,
+        title: <Highlighted text={row.hit.snippet.trim() || "Attachment"} needle={searchText} />,
+        subtitle: [row.hit.senderLabel, hitChannelLabel(row.hit, channelById), row.hit.sentAt ? relativeTime(row.hit.sentAt) : ""].filter(Boolean).join(" · "),
+      };
+      case "page": return {
+        icon: FileText,
+        title: <Highlighted text={row.hit.snippet.trim() || row.hit.title} needle={searchText} />,
+        subtitle: row.hit.blockTitle ? `${row.hit.title} · ${row.hit.blockTitle}` : row.hit.title,
+      };
+      case "directory": return {
+        icon: searchResultIcon(row.result.kind),
+        title: <Highlighted text={row.result.title} needle={searchText} />,
+        subtitle: row.result.subtitle,
+      };
+    }
+  };
+
+  let index = -1;
+  return (
+    <SearchPanel
+      open={open} title="Search workspace" query={text} inputRef={inputRef}
+      placeholder={scoped ? "Search here" : `Search ${space?.name ?? "this Space"}`}
+      emptyLabel={pending
+        ? (pending.kind === "in" ? "No conversation by that name" : "Nobody by that name")
+        : runnable ? (status ?? "No results")
+          : "Search messages, pages, conversations and people. Type in: or from: to narrow it."}
+      activeIndex={activeIndex} resultCount={rows.length}
+      chips={activeChips.length > 0 ? activeChips.map((chip, chipIndex) => (
         <ActiveFilterChip
           key={chip.kind}
           kind={chip.kind}
@@ -647,44 +646,20 @@ export const WorkspaceSearchDialog = memo(function WorkspaceSearchDialog({
           onEdit={() => toggleFilterPicker(chip.kind)}
           onRemove={() => removeFilter(chip.kind)}
         />
-      ))}
-    </>
-  ) : null;
-  const fieldTrailing = hasAddButtons ? (
-    <div role="group" aria-label="Add search filter" className="hidden shrink-0 items-center gap-1.5 md:flex">
-      {renderAddButtons()}
-    </div>
-  ) : null;
-  const mobileScopeBar = hasAddButtons ? (
-    <div role="group" aria-label="Add search filter" className="flex min-w-0 flex-wrap items-center gap-1.5">
-      {renderAddButtons()}
-    </div>
-  ) : null;
-
-  let index = -1;
-  return (
-    <SearchPanel
-      open={open}
-      title="Search workspace"
-      query={text}
-      inputRef={inputRef}
-      placeholder={scoped ? "Search here" : `Search ${space?.name ?? "this Space"}`}
-      emptyLabel={pending
-        ? pending.kind === "in" ? "No conversation by that name" : "Nobody by that name"
-        : runnable ? status ?? "No results"
-          : "Search messages, pages, conversations and people. Type in: or from: to narrow it."}
-      activeIndex={activeIndex}
-      resultCount={rows.length}
-      chips={inlineChips}
-      fieldTrailing={fieldTrailing}
-      scopeBar={mobileScopeBar}
-      onInputKeyDown={handleScopeKeyDown}
-      onInputMouseDown={() => setSelectedChipIndex(null)}
-      onEscape={handleEscape}
-      onQueryChange={setText}
-      onActiveIndexChange={setActiveIndex}
-      onCancel={onCancel}
-      onExited={onExited}
+      )) : null}
+      fieldTrailing={filterButtons.length > 0 ? <div
+        role="group"
+        aria-label="Add search filter"
+        className="hidden shrink-0 items-center gap-1.5 md:flex"
+      >{renderAddButtons()}</div> : null}
+      scopeBar={filterButtons.length > 0 ? <div
+        role="group"
+        aria-label="Add search filter"
+        className="flex min-w-0 flex-wrap items-center gap-1.5"
+      >{renderAddButtons()}</div> : null}
+      onInputKeyDown={handleScopeKeyDown} onInputMouseDown={() => setSelectedChipIndex(null)}
+      onEscape={handleEscape} onQueryChange={setText} onActiveIndexChange={setActiveIndex}
+      onCancel={onCancel} onExited={onExited}
       onSubmit={() => {
         const row = rows[activeIndex] ?? rows[0];
         if (row) choose(row);
@@ -700,51 +675,26 @@ export const WorkspaceSearchDialog = memo(function WorkspaceSearchDialog({
           {section.rows.map((row) => {
             index += 1;
             const rowIndex = index;
-            const common = {
-              refCallback: (node: HTMLButtonElement | null) => { rowRefs.current[rowIndex] = node; },
-              active: rowIndex === activeIndex,
-              onMouseEnter: () => setActiveIndex(rowIndex),
-              onSelect: () => choose(row),
-            };
-            if (row.kind === "more") {
-              return <SearchResultRow key={row.key} {...common} icon={Clock}
-                title={messages.loadingMore ? "Reading older messages…" : "Search older messages"}
-                subtitle={searchRequestLabel(request)} />;
-            }
-            if (row.kind === "recent") {
-              return <SearchResultRow key={row.key} {...common} icon={Clock}
-                title={searchRequestLabel(row.request)} subtitle="Recent search" />;
-            }
-            if (row.kind === "filter-in") {
-              return <SearchResultRow key={row.key} {...common} icon={Hash}
-                title={`#${channelTitle(row.channel)}`} subtitle="Search only this conversation" />;
-            }
-            if (row.kind === "filter-from") {
-              return <SearchResultRow key={row.key} {...common} icon={AtSign}
-                title={row.author.label} subtitle={row.detail || "Only their messages"} />;
-            }
-            if (row.kind === "destination") {
-              return <SearchResultRow key={row.key} {...common} icon={ArrowRight}
-                title={row.label} subtitle="Open" />;
-            }
-            if (row.kind === "message") {
-              return <SearchResultRow key={row.key} {...common} icon={MessageSquare}
-                title={<Highlighted text={row.hit.snippet.trim() || "Attachment"} needle={searchText} />}
-                subtitle={[row.hit.senderLabel, hitChannelLabel(row.hit, channelById), row.hit.sentAt ? relativeTime(row.hit.sentAt) : ""]
-                  .filter(Boolean).join(" · ")} />;
-            }
-            if (row.kind === "page") {
-              return <SearchResultRow key={row.key} {...common} icon={FileText}
-                title={<Highlighted text={row.hit.snippet.trim() || row.hit.title} needle={searchText} />}
-                subtitle={row.hit.blockTitle ? `${row.hit.title} · ${row.hit.blockTitle}` : row.hit.title} />;
-            }
-            return <SearchResultRow key={row.key} {...common} icon={searchResultIcon(row.result.kind)}
-              title={<Highlighted text={row.result.title} needle={searchText} />} subtitle={row.result.subtitle} />;
+            return (
+              <SearchResultRow
+                key={row.key}
+                refCallback={(node) => { rowRefs.current[rowIndex] = node; }}
+                active={rowIndex === activeIndex}
+                onMouseEnter={() => setActiveIndex(rowIndex)}
+                onSelect={() => choose(row)}
+                {...rowDisplay(row)}
+              />
+            );
           })}
         </div>
       ))}
       {status && rows.length > 0 && (
-        <div className="app-search-panel-status px-[calc(var(--mobile-content-inset,20px)-0.5rem)] py-2 text-xs text-muted-foreground md:px-2.5" role="status">{status}</div>
+        <div
+          className="app-search-panel-status px-[calc(var(--mobile-content-inset,20px)-0.5rem)] py-2 text-xs text-muted-foreground md:px-2.5"
+          role="status"
+        >
+          {status}
+        </div>
       )}
     </SearchPanel>
   );

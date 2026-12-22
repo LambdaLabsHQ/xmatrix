@@ -474,6 +474,42 @@ test("extractBundleWindowTargets filtering/caps, finishChannelOpenBundle single-
     assert.equal(metrics.memoryContextWallMs, expectedMs);
   }
 
+  // Combined Wave-1 memoryContext + sidecar probes on primary shard avoid extra DB checkouts
+  const combinedSidecarCalls = [];
+  const prCombined = startChannelOpenParallelReads(
+    { RELAY_POSTGRES_SHARD_ID: "shard-0" },
+    { channelId: "ch-combined", actorUserId: "u1" },
+    {
+      route: Promise.resolve({ placement: ACTIVE_PLACEMENT, fromCache: true }),
+      pageRepo: {
+        readConversationMemoryContext: async (args) => {
+          combinedSidecarCalls.push(args);
+          return {
+            spaceId: "sp-1",
+            entries: [],
+            links: [],
+            memberRole: "owner",
+            hasEvaluationTraces: false,
+            crossSpaceReadNotices: [],
+            hasPendingActionRequests: false,
+          };
+        },
+      },
+    },
+  );
+  assert.equal(combinedSidecarCalls.length, 0);
+  const [tracesRes, grantsRes, actionsRes] = await Promise.all([
+    prCombined.evaluationTraces,
+    prCombined.pendingCrossSpaceReads,
+    prCombined.connectorActionRequests,
+  ]);
+  assert.equal(combinedSidecarCalls.length, 1);
+  assert.equal(combinedSidecarCalls[0].includeChannelSidecars, true);
+  assert.equal(combinedSidecarCalls[0].includePrimaryActionRequestProbe, true);
+  assert.deepEqual(tracesRes, []);
+  assert.deepEqual(grantsRes, []);
+  assert.deepEqual(actionsRes, []);
+
   // Private results timings, partial corruption, all-corrupt skip, and reauth revocation
   const encodePayload = async (detail) => {
     const bytes = new TextEncoder().encode(JSON.stringify({ version: 1, detail }));

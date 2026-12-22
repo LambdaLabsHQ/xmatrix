@@ -1,11 +1,10 @@
-import { parseAgentTraceOrder, rfc3339TimestampEpochNanoseconds } from "@xmatrix/protocol";
-import type { ObservabilityEvent } from "@xmatrix/protocol";
+import {
+  parseAgentTraceOrder,
+  rfc3339TimestampEpochNanoseconds,
+  type ObservabilityEvent,
+} from "@xmatrix/protocol";
 
-type AgentTraceScope = {
-  channelId: string;
-  agentId: string;
-  instanceId: string;
-};
+type AgentTraceScope = { channelId: string; agentId: string; instanceId: string };
 
 export type AgentTraceReplica = {
   scope: AgentTraceScope;
@@ -13,50 +12,73 @@ export type AgentTraceReplica = {
   eventIds: string[];
   liveEventIds: string[];
 };
-
 export type AgentTraceReplicaMergeOptions = {
   maxEventsPerReplica?: number;
-  source?: "history" | "live";
+  source?: "history" | "live"
 };
-
 export type AgentTraceReplicaPurgeBoundary = {
   agentId?: string;
   channelIds?: readonly string[];
-  instanceIds?: readonly string[];
+  instanceIds?: readonly string[]
 };
-
 export type AgentTraceReplicaHistoryReadState = {
   instanceId: string;
-  phase: "loading" | "available" | "unavailable" | "expired" | "error";
+  phase: "loading" | "available" | "unavailable" | "expired" | "error"
 };
 
-function emptyAgentTraceReplica(scope: AgentTraceScope): AgentTraceReplica {
-  return {
-    scope,
-    events: [],
-    eventIds: [],
-    liveEventIds: [],
-  };
+const traceInstantCache = new WeakMap<ObservabilityEvent, bigint>();
+
+const isNonEmptyString = (v: unknown): v is string => typeof v === "string" && v.trim().length > 0;
+const traceScopeKey = (s: AgentTraceScope) => `${s.channelId}:${s.agentId}:${s.instanceId}`;
+const tracePayloadRecord = (e: ObservabilityEvent) =>
+  e.metadata?.payload && typeof e.metadata.payload === "object" ? (e.metadata.payload as Record<string, unknown>) : null;
+const tracePayloadAgent = (e: ObservabilityEvent) => {
+  const agent = tracePayloadRecord(e)?.agent;
+  return agent && typeof agent === "object" ? (agent as Record<string, unknown>) : null;
+};
+
+export function traceEventChannelInstanceId(event: ObservabilityEvent): string | null {
+  const agent = tracePayloadAgent(event);
+  const id = agent?.instanceId || agent?.channelInstanceId;
+  return isNonEmptyString(id) ? id : null;
 }
 
-/**
- * Merge a batch into per-scope replicas. A same-id live event replaces history;
- * late history never replaces live data. Each touched replica sorts once, so a
- * whole history page costs one sort rather than one per event.
- */
+export function compareAgentTraceEvents(left: ObservabilityEvent, right: ObservabilityEvent): number {
+  const lo = parseAgentTraceOrder(left.traceOrder);
+  const ro = parseAgentTraceOrder(right.traceOrder);
+  if (lo && ro && lo.streamId === ro.streamId) return lo.sequence - ro.sequence;
+  const lt = traceEventInstant(left);
+  const rt = traceEventInstant(right);
+  return lt !== rt ? (lt < rt ? -1 : 1) : left.id.localeCompare(right.id);
+}
+
+function traceEventInstant(event: ObservabilityEvent): bigint {
+  const cached = traceInstantCache.get(event);
+  if (cached !== undefined) return cached;
+  const instant = rfc3339TimestampEpochNanoseconds(event.timestamp) ?? 0n;
+  traceInstantCache.set(event, instant);
+  return instant;
+}
+
+function traceEventScope(event: ObservabilityEvent): AgentTraceScope | null {
+  if (event.metadata?.eventType !== "llm_trace") return null;
+  const payloadChannel = tracePayloadRecord(event)?.channelId;
+  const payloadAgentId = tracePayloadAgent(event)?.id;
+  const channelId = event.channelId || (isNonEmptyString(payloadChannel) ? payloadChannel : undefined);
+  const agentId = event.agentId || event.targetAgentId || (isNonEmptyString(payloadAgentId) ? payloadAgentId : undefined);
+  const instanceId = traceEventChannelInstanceId(event);
+  return channelId && agentId && instanceId ? { channelId, agentId, instanceId } : null;
+}
+
 export function mergeAgentTraceReplicas(
-  current: AgentTraceReplica[],
-  incoming: ObservabilityEvent[],
-  options: AgentTraceReplicaMergeOptions = {}
+  current: AgentTraceReplica[], incoming: ObservabilityEvent[], options: AgentTraceReplicaMergeOptions = {},
 ): AgentTraceReplica[] {
   const source = options.source || "live";
-  const replicas = new Map<string, AgentTraceReplica>(
-    current.map((replica) => [traceScopeKey(replica.scope), replica])
-  );
+  const replicas = new Map<string, AgentTraceReplica>(current.map((r) => [traceScopeKey(r.scope), r]));
   const touched = new Map<string, {
     scope: AgentTraceScope;
     byId: Map<string, ObservabilityEvent>;
-    liveEventIds: Set<string>;
+    liveEventIds: Set<string>
   }>();
 
   for (const event of incoming) {
@@ -65,11 +87,11 @@ export function mergeAgentTraceReplicas(
     const key = traceScopeKey(scope);
     let draft = touched.get(key);
     if (!draft) {
-      const replica = replicas.get(key) || emptyAgentTraceReplica(scope);
+      const existing = replicas.get(key);
       draft = {
-        scope: replica.scope,
-        byId: new Map(replica.events.map((item) => [item.id, item])),
-        liveEventIds: new Set(replica.liveEventIds || []),
+        scope: existing?.scope ?? scope,
+        byId: new Map((existing?.events ?? []).map((i) => [i.id, i])),
+        liveEventIds: new Set(existing?.liveEventIds ?? []),
       };
       touched.set(key, draft);
     }
@@ -86,152 +108,45 @@ export function mergeAgentTraceReplicas(
   }
 
   for (const [key, draft] of touched) {
-    const events = Array.from(draft.byId.values()).sort(compareAgentTraceEvents);
-    replicas.set(key, trimAgentTraceReplica({
-      scope: draft.scope,
-      events,
-      eventIds: events.map((item) => item.id),
-      liveEventIds: Array.from(draft.liveEventIds).filter((eventId) => draft.byId.has(eventId)),
-    }, options.maxEventsPerReplica));
+    let events = Array.from(draft.byId.values()).sort(compareAgentTraceEvents);
+    if (options.maxEventsPerReplica && events.length > options.maxEventsPerReplica) {
+      events = events.slice(-options.maxEventsPerReplica);
+    }
+    const kept = new Set(events.map((e) => e.id));
+    replicas.set(key, {
+      scope: draft.scope, events,
+      eventIds: events.map((e) => e.id),
+      liveEventIds: Array.from(draft.liveEventIds).filter((id) => kept.has(id)),
+    });
   }
 
-  return sortAgentTraceReplicas(Array.from(replicas.values()));
+  return Array.from(replicas.values()).sort((l, r) =>
+    l.scope.channelId.localeCompare(r.scope.channelId)
+    || l.scope.agentId.localeCompare(r.scope.agentId)
+    || l.scope.instanceId.localeCompare(r.scope.instanceId),
+  );
 }
 
-export function purgeAgentTraceReplicas(
-  current: AgentTraceReplica[],
-  boundary: AgentTraceReplicaPurgeBoundary
-): AgentTraceReplica[] {
+export function purgeAgentTraceReplicas(current: AgentTraceReplica[], boundary: AgentTraceReplicaPurgeBoundary): AgentTraceReplica[] {
   const agentId = boundary.agentId?.trim();
   const channelIds = new Set((boundary.channelIds || []).filter(isNonEmptyString));
   const instanceIds = new Set((boundary.instanceIds || []).filter(isNonEmptyString));
   if (!agentId && channelIds.size === 0 && instanceIds.size === 0) return current;
-  const kept = current.filter((replica) => {
-    if (agentId && replica.scope.agentId !== agentId) return true;
-    if (channelIds.size > 0 && !channelIds.has(replica.scope.channelId)) return true;
-    if (instanceIds.size > 0 && !instanceIds.has(replica.scope.instanceId)) return true;
-    return false;
-  });
+  const kept = current.filter((r) =>
+    (Boolean(agentId) && r.scope.agentId !== agentId)
+    || (channelIds.size > 0 && !channelIds.has(r.scope.channelId))
+    || (instanceIds.size > 0 && !instanceIds.has(r.scope.instanceId)),
+  );
   return kept.length === current.length ? current : kept;
 }
 
-/**
- * A Human reconnect invalidates third-party Channel-read evidence until the
- * host trace endpoint reauthorizes it. Keep only replicas whose every event is
- * owned by the reconnecting
- * user; missing or mixed ownership is treated as third-party and fails closed.
- */
-export function purgeThirdPartyAgentTraceReplicas(
-  current: AgentTraceReplica[],
-  currentUserId: string
-): AgentTraceReplica[] {
-  const ownerUserId = currentUserId.trim();
-  if (!ownerUserId) return [];
-  return current.filter((replica) =>
-    replica.events.length > 0 &&
-    replica.events.every((event) => event.workspaceUserId === ownerUserId)
-  );
+export function purgeThirdPartyAgentTraceReplicas(current: AgentTraceReplica[], currentUserId: string): AgentTraceReplica[] {
+  const owner = currentUserId.trim();
+  return owner ? current.filter((r) => r.events.length > 0 && r.events.every((e) => e.workspaceUserId === owner)) : [];
 }
 
-export function visibleAgentTraceReplicasForHistoryReads(
-  current: AgentTraceReplica[],
-  reads: readonly AgentTraceReplicaHistoryReadState[]
-): AgentTraceReplica[] {
-  const unavailableInstanceIds = reads
-    .filter((read) =>
-      read.phase === "unavailable" || read.phase === "expired" || read.phase === "error"
-    )
-    .map((read) => read.instanceId);
-  return purgeAgentTraceReplicas(current, { instanceIds: unavailableInstanceIds });
-}
-
-function sortAgentTraceReplicas(replicas: AgentTraceReplica[]): AgentTraceReplica[] {
-  return replicas.sort((left, right) => {
-    const byChannel = left.scope.channelId.localeCompare(right.scope.channelId);
-    if (byChannel !== 0) return byChannel;
-    const byAgent = left.scope.agentId.localeCompare(right.scope.agentId);
-    if (byAgent !== 0) return byAgent;
-    return left.scope.instanceId.localeCompare(right.scope.instanceId);
+export function visibleAgentTraceReplicasForHistoryReads(current: AgentTraceReplica[], reads: readonly AgentTraceReplicaHistoryReadState[]): AgentTraceReplica[] {
+  return purgeAgentTraceReplicas(current, {
+    instanceIds: reads.filter((r) => r.phase === "unavailable" || r.phase === "expired" || r.phase === "error").map((r) => r.instanceId),
   });
-}
-
-function trimAgentTraceReplica(
-  replica: AgentTraceReplica,
-  maxEventsPerReplica: number | undefined
-): AgentTraceReplica {
-  if (!maxEventsPerReplica || replica.events.length <= maxEventsPerReplica) return replica;
-  const events = replica.events.slice(-maxEventsPerReplica);
-  const kept = new Set(events.map((event) => event.id));
-  return {
-    ...replica,
-    events,
-    eventIds: events.map((event) => event.id),
-    liveEventIds: replica.liveEventIds.filter((eventId) => kept.has(eventId)),
-  };
-}
-
-function traceScopeKey(scope: AgentTraceScope): string {
-  return `${scope.channelId}:${scope.agentId}:${scope.instanceId}`;
-}
-
-function traceEventScope(event: ObservabilityEvent): AgentTraceScope | null {
-  if (event.metadata?.eventType !== "llm_trace") return null;
-  const channelId = event.channelId || tracePayloadChannelId(event);
-  const agentId = event.agentId || event.targetAgentId || tracePayloadAgentId(event);
-  const instanceId = traceEventChannelInstanceId(event);
-  if (!channelId || !agentId || !instanceId) return null;
-  return { channelId, agentId, instanceId };
-}
-
-export function traceEventChannelInstanceId(event: ObservabilityEvent): string | null {
-  const agent = tracePayloadRecord(event)?.agent;
-  if (!agent || typeof agent !== "object") return null;
-  const agentRecord = agent as Record<string, unknown>;
-  const instanceId = agentRecord.instanceId || agentRecord.channelInstanceId;
-  return typeof instanceId === "string" && instanceId.trim() ? instanceId : null;
-}
-
-/** Match the host's (instant, id) order without truncating rapid stream chunks. */
-export function compareAgentTraceEvents(left: ObservabilityEvent, right: ObservabilityEvent): number {
-  const leftOrder = parseAgentTraceOrder(left.traceOrder);
-  const rightOrder = parseAgentTraceOrder(right.traceOrder);
-  if (leftOrder && rightOrder && leftOrder.streamId === rightOrder.streamId) return leftOrder.sequence - rightOrder.sequence;
-  const leftTime = traceEventInstant(left);
-  const rightTime = traceEventInstant(right);
-  if (leftTime !== rightTime) return leftTime < rightTime ? -1 : 1;
-  return left.id.localeCompare(right.id);
-}
-
-const traceInstantCache = new WeakMap<ObservabilityEvent, bigint>();
-
-function traceEventInstant(event: ObservabilityEvent): bigint {
-  const cached = traceInstantCache.get(event);
-  if (cached !== undefined) return cached;
-  const instant = rfc3339TimestampEpochNanoseconds(event.timestamp) ?? 0n;
-  traceInstantCache.set(event, instant);
-  return instant;
-}
-
-function tracePayloadChannelId(event: ObservabilityEvent): string | undefined {
-  const channelId = tracePayloadRecord(event)?.channelId;
-  return typeof channelId === "string" && channelId.trim() ? channelId : undefined;
-}
-
-function tracePayloadAgentId(event: ObservabilityEvent): string | undefined {
-  const agent = tracePayloadRecord(event)?.agent;
-  if (!agent || typeof agent !== "object") return undefined;
-  const id = (agent as Record<string, unknown>).id;
-  return typeof id === "string" && id.trim() ? id : undefined;
-}
-
-function tracePayloadRecord(event: ObservabilityEvent): Record<string, unknown> | null {
-  const candidate: unknown = event.metadata?.payload;
-  if (!candidate || typeof candidate !== "object") return null;
-  return candidate as Record<string, unknown>;
-}
-
-
-
-function isNonEmptyString(value: unknown): value is string {
-  return typeof value === "string" && value.trim().length > 0;
 }

@@ -88,6 +88,12 @@ test("shared database and protocol source, manifests, and tests run every depend
   }
 });
 
+test("new MoonBit domains cannot skip artifact checks before they have a CI partition", () => {
+  for (const file of ["packages/future/mbt/moon.mod", "apps/future/src/generated/view.js.map"]) {
+    assert.ok(affectedPartitions([file]).includes("node-checks"), file);
+  }
+});
+
 test("root build configuration changes run every partition", () => {
   assert.deepEqual(affectedPartitions(["turbo.json"]), ["node-checks", "web", "web-browser", "hub", "desktop", "android", "rust-cli", "duplicates"]);
 });

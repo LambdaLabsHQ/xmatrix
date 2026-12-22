@@ -19,16 +19,9 @@ import { PageCollaborativeCursor } from "@/components/pages/collaborative-cursor
 import { LocalHumanInputCursor } from "@/components/pages/local-human-input-cursor";
 import { actionClass } from "@/components/ui/action-tone";
 import {
-  COMMENT_PILL_BUTTON_CLASS,
-  CollapsibleCommentBody,
-  CommentAuthorMeta,
-  CommentBubbleIcon,
-  CommentPromoteButton,
-  CommentResolveControls,
-  CommentThreadFoldToggle,
-  useCommentActionRunner,
-  useCommentThreadWindow,
-  useViewerCommentFace,
+  COMMENT_PILL_BUTTON_CLASS, CollapsibleCommentBody, CommentAuthorMeta, CommentBubbleIcon,
+  CommentPromoteButton, CommentResolveControls, CommentThreadFoldToggle,
+  useCommentActionRunner, useCommentThreadWindow, useViewerCommentFace,
 } from "@/components/ui/comment-thread-primitives";
 import { PaperPopover } from "@/components/ui/material-surfaces";
 import { statusInkClass } from "@/components/ui/status-tone";
@@ -49,10 +42,7 @@ import { extractTransferFiles } from "./composer-attachment-drop";
 import { InlineCommentTextarea } from "./inline-comment-textarea";
 import { buildMentionReadMessageScope, MentionReadMessageScopeProvider, useChannelBlockInvocationScope } from "./mention-read-chip";
 import { MessagePicturesContext } from "./inline-pictures";
-import {
-  DEFAULT_INLINE_COMMENT_ALIGNMENT,
-  type InlineCommentAnchorAlignment,
-} from "./inline-comment-anchor-layout";
+import { DEFAULT_INLINE_COMMENT_ALIGNMENT, type InlineCommentAnchorAlignment } from "./inline-comment-anchor-layout";
 import {
   commentThreadMountKey,
   type CommentDraftAnchor,
@@ -70,15 +60,59 @@ export interface CommentThreadLocalCursor {
   readonly face: FaceOf;
 }
 
+interface CommentThreadEntry {
+  readonly id: string;
+  readonly messageId?: string;
+  readonly author: string;
+  readonly senderKind?: "user" | "agent" | "system" | "app";
+  readonly senderId?: string;
+  readonly senderInstanceId?: string;
+  readonly face?: FaceOf;
+  readonly sentAt: string;
+  readonly body?: string;
+  readonly renderedBody?: ReactNode;
+  readonly writing?: boolean;
+  readonly attachments?: readonly ChannelAttachment[];
+  readonly sendStatus?: "pending" | "unconfirmed" | "failed";
+  readonly sendError?: string;
+  readonly onRetryFailed?: () => void;
+  readonly onDiscardFailed?: () => void;
+}
+
+interface CommentCardSharedProps {
+  readonly canEdit: boolean;
+  readonly onUploadImage?: (file: File) => Promise<ChannelAttachment | null>;
+  readonly resolveAttachment?: CommentAttachmentResolver;
+  readonly localCursor?: CommentThreadLocalCursor;
+  readonly onCursorClick?: (cursor: BlockAttachedCursorItem, event: ReactMouseEvent<HTMLButtonElement>) => void;
+}
+
+export interface CommentSlotMessageLike {
+  readonly id: string;
+  readonly messageId?: string;
+  readonly clientMessageId?: string;
+  readonly author: string;
+  readonly senderKind?: "user" | "agent" | "system" | "app";
+  readonly senderId?: string;
+  readonly senderInstanceId?: string;
+  readonly face?: FaceOf;
+  readonly sentAt: string;
+  readonly body: string;
+  readonly writing?: boolean;
+  readonly sendStatus?: "pending" | "unconfirmed" | "failed";
+  readonly sendError?: string;
+  readonly attachments?: readonly ChannelAttachment[];
+}
 
 export function inlineCommentCardChrome(alignment?: InlineCommentAnchorAlignment) {
   const resolved = alignment ?? DEFAULT_INLINE_COMMENT_ALIGNMENT;
   const cardLeft = resolved.cardLeft > 0 ? resolved.cardLeft : 0;
   return {
     className: `app-paper-card relative w-full max-w-[28rem] min-w-0 px-3.5 py-3 ${resolved.showPointer ? "mt-1.5 mb-2" : "my-2"}`,
-    style: cardLeft > 0
-      ? { marginLeft: `${cardLeft}px`, maxWidth: `min(28rem, calc(100% - ${cardLeft}px))` }
-      : undefined,
+    style: cardLeft > 0 ? {
+      marginLeft: `${cardLeft}px`,
+      maxWidth: `min(28rem, calc(100% - ${cardLeft}px))`,
+    } : undefined,
     dataAttrs: {
       "data-comment-anchor-aligned": resolved.showPointer ? "true" : "false",
       "data-comment-card-left": String(cardLeft),
@@ -86,18 +120,14 @@ export function inlineCommentCardChrome(alignment?: InlineCommentAnchorAlignment
     },
     pointerNode: resolved.showPointer ? (
       <span
-        aria-hidden="true"
-        data-comment-anchor-pointer="true"
-        style={{ left: `${resolved.pointerLeft}px` }}
+        aria-hidden="true" data-comment-anchor-pointer="true" style={{ left: `${resolved.pointerLeft}px` }}
         className="pointer-events-none absolute -top-[5px] size-2.5 -translate-x-1/2 rotate-45 rounded-[1.5px] bg-[inherit]"
       />
     ) : null,
   };
 }
 
-function useCommentPasteAttachments(
-  onUploadImage?: (file: File) => Promise<ChannelAttachment | null>,
-) {
+function useCommentPasteAttachments(onUploadImage?: (file: File) => Promise<ChannelAttachment | null>) {
   const [attachments, setAttachments] = useState<readonly ChannelAttachment[]>([]);
   const [uploadingCount, setUploadingCount] = useState(0);
   const [uploadError, setUploadError] = useState<string | null>(null);
@@ -125,7 +155,7 @@ function useCommentPasteAttachments(
     if (files.length === 0) return;
     event.preventDefault();
     setUploadError(null);
-    setUploadingCount((count) => count + files.length);
+    setUploadingCount((c) => c + files.length);
     for (const file of files) {
       void onUploadImage(file)
         .then((uploaded) => {
@@ -141,34 +171,34 @@ function useCommentPasteAttachments(
           if (url) previews.current.set(uploaded.id, url);
           setAttachments((prev) => [...prev, uploaded]);
         })
-        .catch((err) => {
-          if (!mountedRef.current) return;
-          setUploadError(err instanceof Error && err.message ? err.message : "图片上传失败，请重试。");
-        })
-        .finally(() => {
-          if (mountedRef.current) setUploadingCount((count) => Math.max(0, count - 1));
-        });
+        .catch((err) => { if (mountedRef.current) setUploadError(err instanceof Error && err.message ? err.message : "图片上传失败，请重试。"); })
+        .finally(() => { if (mountedRef.current) setUploadingCount((c) => Math.max(0, c - 1)); });
     }
   };
 
   return {
-    attachments,
-    uploadingCount,
-    uploadError,
-    handlePaste,
+    attachments, uploadingCount, uploadError, handlePaste,
     removeAttachment: (id: string) => {
       releasePreview(id);
-      setAttachments((prev) => prev.filter((item) => item.id !== id));
+      setAttachments((p) => p.filter((i) => i.id !== id));
     },
     clearAttachments: () => {
-      for (const item of attachments) releasePreview(item.id);
+      for (const i of attachments) releasePreview(i.id);
       setAttachments([]);
       setUploadError(null);
     },
   };
 }
 
-/** In-flow paper comment composer embedded directly beneath the owning block. */
+const pendingCommentEntry = (
+  face: FaceOf | null,
+  text: string,
+  attachments: readonly ChannelAttachment[],
+): CommentThreadEntry => ({
+  id: "__pending__", author: face?.name ?? "You", face: face ?? undefined,
+  body: text.trim(), attachments, sendStatus: "pending", sentAt: "",
+});
+
 function InlineCommentComposerCard({
   anchorAlignment,
   localCursor,
@@ -200,14 +230,11 @@ function InlineCommentComposerCard({
     cardRef.current?.scrollIntoView({ block: "nearest" });
     inputRef.current?.focus({ preventScroll: true });
     presenceChangeRef.current?.("writing");
-    return () => {
-      presenceChangeRef.current?.("idle");
-    };
+    return () => { presenceChangeRef.current?.("idle"); };
   }, []);
 
   const submitting = actions.busyAction === "submit";
   const canSend = Boolean((text.trim() || paste.attachments.length > 0) && !submitting && paste.uploadingCount === 0);
-
   const handleSubmit = () => {
     if (!canSend) return;
     void actions.run("submit", async () => {
@@ -217,84 +244,70 @@ function InlineCommentComposerCard({
   };
 
   if (submitting) {
-    return <InlineCommentThreadCard
-      commentId="__draft__" status="open" canEdit anchorAlignment={anchorAlignment}
-      entries={[pendingCommentEntry(viewerFace, text, paste.attachments)]}
-      renderBody={renderBody}
-      serverActionsEnabled={false} replySubmitEnabled={false}
-      showReplyPreview
-    />;
+    return (
+      <InlineCommentThreadCard
+        commentId="__draft__" status="open" canEdit anchorAlignment={anchorAlignment}
+        entries={[pendingCommentEntry(viewerFace, text, paste.attachments)]}
+        renderBody={renderBody} serverActionsEnabled={false} replySubmitEnabled={false} showReplyPreview
+      />
+    );
   }
 
   const chrome = inlineCommentCardChrome(anchorAlignment);
-
   return (
     <PaperPopover
       ref={cardRef}
       data-reduction-request-card="composer"
       data-testid="reduction-request-composer"
       {...chrome.dataAttrs}
-      onClick={(event) => event.stopPropagation()}
+      onClick={(e) => e.stopPropagation()}
       style={chrome.style}
       className={chrome.className}
     >
       {chrome.pointerNode}
       <div ref={inputWrapRef} className="relative flex items-start gap-2">
         <span className="mt-0.5 shrink-0 text-foreground/70">
-          {viewerFace
-            ? <Face of={viewerFace} size="xs" shape="circle" />
-            : <CommentBubbleIcon className="mt-0.5 size-3.5" />}
+          {viewerFace ? <Face
+            of={viewerFace}
+            size="xs"
+            shape="circle"
+          /> : <CommentBubbleIcon className="mt-0.5 size-3.5" />}
         </span>
         <InlineCommentTextarea
-          inputRef={inputRef}
-          rows={2}
-          value={text}
-          disabled={submitting}
-          onPaste={paste.handlePaste}
-          onFocus={() => onPresenceChange?.("writing")}
-          onBlur={() => onPresenceChange?.("idle")}
-          onText={(value) => {
-            setText(value);
+          inputRef={inputRef} rows={2} value={text} disabled={submitting} onPaste={paste.handlePaste}
+          onFocus={() => onPresenceChange?.("writing")} onBlur={() => onPresenceChange?.("idle")}
+          onText={(v) => {
+            setText(v);
             onPresenceChange?.("writing");
           }}
-          onSubmit={handleSubmit}
-          onCancel={onCancel}
-          placeholder="添加评论…"
+          onSubmit={handleSubmit} onCancel={onCancel} placeholder="添加评论…"
         />
-        {localCursor && (
-          <LocalHumanInputCursor
-            inputRef={inputRef}
-            containerRef={inputWrapRef}
-            label={localCursor.label}
-            color={localCursor.color}
-            face={localCursor.face}
-            editable={!submitting}
-            statusText="正在写"
-          />
-        )}
+        {localCursor && <LocalHumanInputCursor
+          inputRef={inputRef}
+          containerRef={inputWrapRef}
+          label={localCursor.label}
+          color={localCursor.color}
+          face={localCursor.face}
+          editable={!submitting}
+          statusText="正在写"
+        />}
       </div>
-
       <PendingCommentAttachmentsStrip
         attachments={paste.attachments}
         uploadingCount={paste.uploadingCount}
         onRemove={paste.removeAttachment}
       />
-
-      {(actions.error || paste.uploadError) && (
-        <p role="alert" className={statusInkClass("alert", "mt-1 text-[12px]")}>
-          {actions.error ?? paste.uploadError}
-        </p>
-      )}
-
+      {(actions.error || paste.uploadError) && <p
+        role="alert"
+        className={statusInkClass("alert", "mt-1 text-[12px]")}
+      >{actions.error ?? paste.uploadError}</p>}
       <div className="mt-2 flex items-center justify-end gap-1.5">
         <button
           type="button"
           disabled={submitting}
           onClick={onCancel}
           className={actionClass({ variant: "quiet", size: "sm" }, "cursor-pointer rounded-lg! font-normal")}
-        >
-          取消
-        </button>
+        >取消</button>
         <button
           type="button"
           data-action="submit-reduction-request"
@@ -309,52 +322,21 @@ function InlineCommentComposerCard({
   );
 }
 
-interface CommentThreadEntry {
-  readonly id: string;
-  readonly messageId?: string;
-  readonly author: string;
-  readonly senderKind?: "user" | "agent" | "system" | "app";
-  readonly senderId?: string;
-  readonly senderInstanceId?: string;
-  readonly face?: FaceOf;
-  readonly sentAt: string;
-  readonly body?: string;
-  readonly renderedBody?: ReactNode;
-  readonly writing?: boolean;
-  readonly attachments?: readonly ChannelAttachment[];
-  readonly sendStatus?: "pending" | "unconfirmed" | "failed";
-  readonly sendError?: string;
-  readonly onRetryFailed?: () => void;
-  readonly onDiscardFailed?: () => void;
-}
-
-// A preview belongs to the open composer, never to shared history or the send journal.
-function pendingCommentEntry(
-  face: FaceOf | null, text: string, attachments: readonly ChannelAttachment[],
-): CommentThreadEntry {
-  return {
-    id: "__pending__", author: face?.name ?? "You", face: face ?? undefined,
-    body: text.trim(), attachments, sendStatus: "pending", sentAt: "",
-  };
-}
-
 function renderPlacedCommentCursor(
-  cursor: PlacedCommentCursor,
-  blockId: string,
+  cursor: PlacedCommentCursor, blockId: string,
   options?: {
     readonly streaming?: boolean;
     readonly typing?: boolean;
     readonly className?: string;
-    readonly onCursorClick?: (cursor: BlockAttachedCursorItem, event: ReactMouseEvent<HTMLButtonElement>) => void;
+    readonly onCursorClick?: (cursor: BlockAttachedCursorItem, event: ReactMouseEvent<HTMLButtonElement>) => void
   },
 ) {
   const { descriptor } = cursor;
-  const actorKey = `${descriptor.actorKind}:${descriptor.actorId}`;
   const live = descriptor.showCaret;
   return (
     <PageCollaborativeCursor
-      key={actorKey}
-      actorKey={actorKey}
+      key={`${descriptor.actorKind}:${descriptor.actorId}`}
+      actorKey={`${descriptor.actorKind}:${descriptor.actorId}`}
       blockId={blockId}
       color={descriptor.color}
       actorKind={descriptor.actorKind}
@@ -367,25 +349,12 @@ function renderPlacedCommentCursor(
       streaming={options?.streaming}
       typing={options?.typing}
       className={options?.className}
-      onFlagClick={options?.onCursorClick
-        ? (event) => options.onCursorClick!(descriptor, event)
-        : undefined}
+      onFlagClick={options?.onCursorClick ? (e) => options.onCursorClick!(descriptor, e) : undefined}
     />
   );
 }
 
-/**
- * Renders a comment root/reply body identically across live-streaming (`writing`),
- * in-place `block_stream_v1` edits, optimistic pending sends, and persisted
- * history so writing and committed replies never diverge in layout or content.
- */
-function InlineCommentEntryBody({
-  commentId,
-  entry,
-  entryCursors,
-  renderBody,
-  onCursorClick,
-}: {
+function InlineCommentEntryBody({ commentId, entry, entryCursors, renderBody, onCursorClick }: {
   readonly commentId: string;
   readonly entry: CommentThreadEntry;
   readonly entryCursors?: readonly PlacedCommentCursor[];
@@ -396,74 +365,50 @@ function InlineCommentEntryBody({
   const rawBody = blockStreamView?.text ?? entry.body;
   const unifiedStream = useSmoothStreamState(rawBody, Boolean(blockStreamView?.streaming));
   const effectiveBody = unifiedStream.text ?? rawBody;
-  const isTyping = unifiedStream.advancing;
   const cursorBlockId = entry.messageId ?? commentId;
-  // The enclosing row owns a different message. Match receipts to this entry
-  // and offsets to its displayed Markdown, without the root's comment header.
   const invocationScope = useChannelBlockInvocationScope(entry.messageId ?? null, effectiveBody ?? "");
   const scope = useMemo(() => invocationScope ?? buildMentionReadMessageScope({
-    displayBody: effectiveBody ?? "", contextOnly: true,
+    displayBody: effectiveBody ?? "",
+    contextOnly: true,
   }), [invocationScope, effectiveBody]);
 
   let cursorNodes: ReactNode = null;
-  if (entryCursors && entryCursors.length > 0) {
+  if (entryCursors?.length) {
     cursorNodes = (
       <span className="inline-flex flex-wrap items-center gap-1 align-baseline" data-comment-entry-writing={entry.writing ? "true" : undefined}>
-        {entryCursors.map((cursor) => renderPlacedCommentCursor(cursor, cursorBlockId, {
+        {entryCursors.map((c) => renderPlacedCommentCursor(c, cursorBlockId, {
           streaming: Boolean(entry.writing || blockStreamView?.streaming || unifiedStream.advancing),
-          typing: isTyping,
-          onCursorClick,
+          typing: unifiedStream.advancing, onCursorClick,
         }))}
       </span>
     );
   } else if (entry.writing) {
     const actorKind: "agent" | "user" = entry.senderKind === "user" ? "user" : "agent";
-    const actorId = actorKind === "agent"
-      ? (entry.senderInstanceId || entry.senderId || entry.author)
-      : (entry.senderId || entry.author);
-    const color = resolveWorkingCursorColor({ kind: actorKind, id: actorId, name: entry.author });
+    const actorId = actorKind === "agent" ? (entry.senderInstanceId || entry.senderId || entry.author) : (entry.senderId || entry.author);
     cursorNodes = (
       <span className="inline-flex items-center align-baseline" data-comment-entry-writing="true">
         <PageCollaborativeCursor
-          actorKey={`${actorKind}:${actorId}`}
-          blockId={cursorBlockId}
-          color={color}
-          actorKind={actorKind}
-          label={entry.author}
-          statusText="正在写"
-          face={entry.face}
+          actorKey={`${actorKind}:${actorId}`} blockId={cursorBlockId}
+          color={resolveWorkingCursorColor({ kind: actorKind, id: actorId, name: entry.author })}
+          actorKind={actorKind} label={entry.author} statusText="正在写" face={entry.face}
           liveInstanceId={actorKind === "agent" && entry.senderInstanceId ? entry.senderInstanceId : undefined}
-          live
-          streaming
-          typing={isTyping}
+          live streaming typing={unifiedStream.advancing}
         />
       </span>
     );
   }
   return (
     <CollapsibleCommentBody
-      contentKey={entry.body}
-      cursors={cursorNodes}
+      contentKey={entry.body} cursors={cursorNodes}
       className="mt-1.5 text-[13.5px] leading-[1.6] text-foreground/90 [&_.rich-message]:mt-0 [&_.rich-message]:text-[13.5px] [&_.rich-message]:leading-[1.6] [&_.rich-message_p:not(:first-child)]:mt-1.5 [&_.rich-message_ul:not(:first-child)]:mt-1.5 [&_.rich-message_ul]:pl-[1.25em] [&_.rich-message_ol:not(:first-child)]:mt-1.5 [&_.rich-message_ol]:pl-[1.45em] [&_.rich-message_li+li]:mt-1 [&_.rich-message_li_ul]:mt-1 [&_.rich-message_li_ol]:mt-1 [&_.rich-message_blockquote:not(:first-child)]:mt-1.5 [&_.rich-message_pre:not(:first-child)]:mt-1.5"
     >
       <MentionReadMessageScopeProvider scope={scope}>
-        {renderBody && effectiveBody !== undefined
-          ? (effectiveBody ? renderBody(effectiveBody) : null)
-          : entry.renderedBody}
+        {renderBody && effectiveBody !== undefined ? (effectiveBody ? renderBody(effectiveBody) : null) : entry.renderedBody}
       </MentionReadMessageScopeProvider>
     </CollapsibleCommentBody>
   );
 }
 
-interface CommentCardSharedProps {
-  readonly canEdit: boolean;
-  readonly onUploadImage?: (file: File) => Promise<ChannelAttachment | null>;
-  readonly resolveAttachment?: CommentAttachmentResolver;
-  readonly localCursor?: CommentThreadLocalCursor;
-  readonly onCursorClick?: (cursor: BlockAttachedCursorItem, event: ReactMouseEvent<HTMLButtonElement>) => void;
-}
-
-/** Unified in-flow paper comment thread card embedded directly in the document body. */
 export function InlineCommentThreadCard({
   commentId,
   status,
@@ -497,10 +442,8 @@ export function InlineCommentThreadCard({
   readonly cursors?: readonly PlacedCommentCursor[];
   readonly onPresenceChange?: (verb: "reading" | "writing" | "idle") => void;
   readonly renderBody?: (markdown: string) => ReactNode;
-  /** Gates server mutations (`resolve`, `dismiss`, `promote`) while keeping identical card chrome across pending -> persisted. */
   readonly showReplyPreview?: boolean;
   readonly serverActionsEnabled?: boolean;
-  /** Gates reply submission while keeping the reply bar rendered with identical layout height across pending -> persisted. */
   readonly replySubmitEnabled?: boolean;
   readonly onInitiateResolve?: () => Promise<void>;
   readonly onDismiss?: () => Promise<void>;
@@ -508,9 +451,10 @@ export function InlineCommentThreadCard({
   readonly onPromoteToChannel?: () => Promise<void>;
   readonly onReply?: (replyBody: string, attachments?: readonly ChannelAttachment[]) => Promise<void>;
 }) {
-  const resolveAttachment = useMemo<CommentAttachmentResolver | undefined>(() => loadAttachment
-    ? (entryId, attachment) => loadAttachment(entryId, attachment, documentCommentId)
-    : undefined, [loadAttachment, documentCommentId]);
+  const resolveAttachment = useMemo<CommentAttachmentResolver | undefined>(
+    () => (loadAttachment ? (entryId, att) => loadAttachment(entryId, att, documentCommentId) : undefined),
+    [loadAttachment, documentCommentId],
+  );
   const [replyText, setReplyText] = useState("");
   const [resolvedAttachments, setResolvedAttachments] = useState<ReadonlyMap<string, ChannelAttachment>>(() => new Map());
   const [openLightboxKey, setOpenLightboxKey] = useState<string | null>(null);
@@ -525,45 +469,28 @@ export function InlineCommentThreadCard({
   const viewerFace = useViewerCommentFace();
 
   const handleAttachmentResolved = useCallback((key: string, loaded: ChannelAttachment) => {
-    setResolvedAttachments((prev) => {
-      if (prev.get(key) === loaded) return prev;
-      const next = new Map(prev);
-      next.set(key, loaded);
-      return next;
-    });
+    setResolvedAttachments((prev) => (prev.get(key) === loaded ? prev : new Map(prev).set(key, loaded)));
   }, []);
-
   const lightboxOriginFor = useCallback((key: string) => {
     const origin = cardRef.current?.querySelector<HTMLElement>(`[data-lightbox-origin="${CSS.escape(key)}"]`);
     return origin?.querySelector("img") ?? origin ?? null;
   }, []);
 
-  useEffect(() => {
-    return () => {
-      if (writingPresenceRef.current) {
-        writingPresenceRef.current = false;
-        presenceChangeRef.current?.("idle");
-      }
-    };
-  }, []);
+  useEffect(() => () => { if (writingPresenceRef.current) {
+    writingPresenceRef.current = false;
+    presenceChangeRef.current?.("idle");
+  } }, []);
 
   const deleting = actions.busyAction === "delete";
-  const submitting = actions.busyAction === "reply" || deleting;
+  const sendingReply = actions.busyAction === "reply";
+  const submitting = sendingReply || deleting;
   const resolving = actions.busyAction === "resolve" || actions.busyAction === "dismiss";
-  const promoting = actions.busyAction === "promote";
-  const canReply = Boolean(
-    onReply
-    && replySubmitEnabled
-    && (replyText.trim() || paste.attachments.length > 0)
-    && !actions.busyAction
-    && paste.uploadingCount === 0,
-  );
+  const canReply = Boolean(onReply && replySubmitEnabled && (replyText.trim() || paste.attachments.length > 0) && !actions.busyAction && paste.uploadingCount === 0);
 
   const handleReplySubmit = () => {
     if (!canReply || !onReply) return;
     const bodyToSend = replyText.trim();
     const attachmentsToSend = paste.attachments.length > 0 ? paste.attachments : undefined;
-    // Keep the draft and uploads until the server acknowledges the reply.
     void actions.run("reply", async () => {
       await onReply(bodyToSend, attachmentsToSend);
       setReplyText("");
@@ -575,35 +502,21 @@ export function InlineCommentThreadCard({
     <div className="ml-auto flex min-h-6 max-w-full flex-wrap items-center justify-end gap-1">
       {onPromoteToChannel && (
         <CommentPromoteButton
-          busy={promoting}
+          busy={actions.busyAction === "promote"}
           disabled={resolving || submitting || !serverActionsEnabled}
-          onPromote={() => {
-            if (!serverActionsEnabled) return;
-            void actions.run("promote", onPromoteToChannel, "拆出频道失败，请重试。");
-          }}
+          onPromote={() => { if (serverActionsEnabled) void actions.run("promote", onPromoteToChannel, "拆出频道失败，请重试。"); }}
         />
       )}
       <CommentResolveControls
-        status={status}
-        busy={resolving || !serverActionsEnabled}
-        onInitiateResolve={onInitiateResolve ? () => {
-          if (!serverActionsEnabled) return;
-          void actions.run("resolve", onInitiateResolve, "操作失败，请重试。");
-        } : undefined}
-        onDismiss={onDismiss ? () => {
-          if (!serverActionsEnabled) return;
-          void actions.run("dismiss", onDismiss, "操作失败，请重试。");
-        } : undefined}
+        status={status} busy={resolving || !serverActionsEnabled}
+        onInitiateResolve={onInitiateResolve ? () => { if (serverActionsEnabled) void actions.run("resolve", onInitiateResolve, "操作失败，请重试。"); } : undefined}
+        onDismiss={onDismiss ? () => { if (serverActionsEnabled) void actions.run("dismiss", onDismiss, "操作失败，请重试。"); } : undefined}
       />
       {onDelete && (
         <button
-          type="button"
-          data-action="delete-comment"
-          aria-label="删除评论"
-          title="删除评论"
+          type="button" data-action="delete-comment" aria-label="删除评论" title="删除评论"
           className={`${COMMENT_PILL_BUTTON_CLASS} hover:text-destructive`}
-          disabled={!serverActionsEnabled || !!actions.busyAction || paste.uploadingCount > 0
-            || entries.some(entry => entry.writing || entry.sendStatus || !entry.messageId)}
+          disabled={!serverActionsEnabled || Boolean(actions.busyAction) || paste.uploadingCount > 0 || entries.some((e) => e.writing || e.sendStatus || !e.messageId)}
           onClick={() => {
             const replies = entries.length - 1;
             const prompt = replies > 0 ? `删除这条评论和全部 ${replies} 条回复？` : "删除这条评论？";
@@ -617,139 +530,33 @@ export function InlineCommentThreadCard({
     </div>
   ) : null;
 
-  const sendingReply = actions.busyAction === "reply";
-  const threadWindow = useCommentThreadWindow(sendingReply
-    ? [...entries, pendingCommentEntry(viewerFace, replyText, paste.attachments)]
-    : entries);
-  const galleryItems = useMemo(
-    () => collectCommentGalleryItems(threadWindow.visibleEntries),
-    [threadWindow.visibleEntries],
-  );
-  const activeLightboxKey = openLightboxKey && galleryItems.some((item) => item.key === openLightboxKey)
-    ? openLightboxKey
-    : null;
+  const threadWindow = useCommentThreadWindow(sendingReply ? [...entries, pendingCommentEntry(viewerFace, replyText, paste.attachments)] : entries);
+  const galleryItems = useMemo(() => collectCommentGalleryItems(threadWindow.visibleEntries), [threadWindow.visibleEntries]);
+  const activeLightboxKey = openLightboxKey && galleryItems.some((i) => i.key === openLightboxKey) ? openLightboxKey : null;
+
   const entryCursorsByKey = new Map<string, PlacedCommentCursor[]>();
   const threadFooterCursors: PlacedCommentCursor[] = [];
-  const visibleEntryKeySet = new Set<string>();
-  for (const entry of threadWindow.visibleEntries) {
-    visibleEntryKeySet.add(entry.id);
-    if (entry.messageId) visibleEntryKeySet.add(entry.messageId);
-  }
+  const visibleEntryKeySet = new Set(threadWindow.visibleEntries.flatMap((e) => (e.messageId ? [e.id, e.messageId] : [e.id])));
   for (const cursor of cursors ?? []) {
     if (cursor.entryId && visibleEntryKeySet.has(cursor.entryId)) {
       const list = entryCursorsByKey.get(cursor.entryId);
-      if (list) list.push(cursor);
-      else entryCursorsByKey.set(cursor.entryId, [cursor]);
-    } else {
-      threadFooterCursors.push(cursor);
-    }
+      if (list) list.push(cursor); else entryCursorsByKey.set(cursor.entryId, [cursor]);
+    } else threadFooterCursors.push(cursor);
   }
 
   const hasTopToolbar = threadWindow.collapsibleCount > 0 || threadWindow.visibleEntries.length === 0;
-
-  const entryList = (
-    <div className="min-w-0 space-y-2.5 break-words [overflow-wrap:anywhere]">
-      {threadWindow.visibleEntries.map((entry, index) => {
-        const entryCursors = (entry.messageId ? entryCursorsByKey.get(entry.messageId) : undefined)
-          ?? entryCursorsByKey.get(entry.id);
-        const inlinePlaces = collectInlineCommentAttachmentPlaces(entry.body, entry.attachments?.length ?? 0);
-        const footerAttachments = unplacedCommentAttachments(entry.attachments, inlinePlaces);
-        const drawPicture = entry.attachments && entry.attachments.length > 0
-          ? (place: number | string) => {
-              const attachment = mediaPlace(entry.attachments, place);
-              if (!attachment) return null;
-              const originKey = commentAttachmentOriginKey(entry.id, attachment.id);
-              return (
-                <CommentAttachmentItem
-                  originKey={originKey}
-                  messageId={entry.messageId}
-                  attachment={attachment}
-                  resolvedAttachment={resolvedAttachments.get(originKey)}
-                  resolveAttachment={resolveAttachment}
-                  onResolved={handleAttachmentResolved}
-                  onOpenImage={setOpenLightboxKey}
-                />
-              );
-            }
-          : null;
-        const showInlineActions = index === 0 && !hasTopToolbar && Boolean(actionControls);
-        return (
-          <div
-            key={entry.id}
-            data-comment-entry-id={entry.messageId ?? entry.id}
-            data-comment-entry-status={entry.sendStatus}
-            className={index > 0 ? "min-w-0 border-t border-foreground/[0.06] pt-2.5" : "min-w-0"}
-          >
-            <div className="flex flex-wrap items-center justify-between gap-x-2 gap-y-1">
-              <div className="flex min-w-0 flex-auto items-center gap-1.5">
-                <CommentAuthorMeta author={entry.author} face={entry.face} timestamp={entry.sentAt} />
-                {entry.sendStatus === "pending" && (
-                  <span className="shrink-0 text-[11px] text-muted-foreground">发送中…</span>
-                )}
-              </div>
-              {showInlineActions ? actionControls : null}
-            </div>
-            <MessagePicturesContext.Provider value={drawPicture}>
-              <InlineCommentEntryBody
-                commentId={commentId}
-                entry={entry}
-                entryCursors={entryCursors}
-                renderBody={renderBody}
-                onCursorClick={onCursorClick}
-              />
-            </MessagePicturesContext.Provider>
-            {(entry.sendStatus === "failed" || entry.sendStatus === "unconfirmed") && (
-              <div role="alert" className="mt-1.5 flex flex-wrap items-center gap-2 text-[11.5px]">
-                <span className={statusInkClass("alert")}>
-                  {entry.sendError || (entry.sendStatus === "unconfirmed" ? "发送结果未确认" : "发送失败")}
-                </span>
-                {entry.onRetryFailed && (
-                  <button
-                    type="button"
-                    onClick={entry.onRetryFailed}
-                    className="cursor-pointer font-medium text-foreground underline underline-offset-2"
-                  >
-                    重试
-                  </button>
-                )}
-                {entry.onDiscardFailed && (
-                  <button
-                    type="button"
-                    onClick={entry.onDiscardFailed}
-                    className="cursor-pointer text-muted-foreground hover:text-foreground"
-                  >
-                    删除
-                  </button>
-                )}
-              </div>
-            )}
-            {footerAttachments.length > 0 && (
-              <div className="mt-1.5 flex flex-wrap gap-1.5">
-                {footerAttachments.map((attachment) => {
-                  const originKey = commentAttachmentOriginKey(entry.id, attachment.id);
-                  return (
-                    <CommentAttachmentItem
-                      key={attachment.id}
-                      originKey={originKey}
-                      messageId={entry.messageId}
-                      attachment={attachment}
-                      resolvedAttachment={resolvedAttachments.get(originKey)}
-                      resolveAttachment={resolveAttachment}
-                      onResolved={handleAttachmentResolved}
-                      onOpenImage={setOpenLightboxKey}
-                    />
-                  );
-                })}
-              </div>
-            )}
-          </div>
-        );
-      })}
-    </div>
-  );
+  const renderAttachment = (entry: CommentThreadEntry, attachment: ChannelAttachment) => {
+    const originKey = commentAttachmentOriginKey(entry.id, attachment.id);
+    return (
+      <CommentAttachmentItem
+        key={attachment.id} originKey={originKey} messageId={entry.messageId} attachment={attachment}
+        resolvedAttachment={resolvedAttachments.get(originKey)} resolveAttachment={resolveAttachment}
+        onResolved={handleAttachmentResolved} onOpenImage={setOpenLightboxKey}
+      />
+    );
+  };
 
   const chrome = inlineCommentCardChrome(anchorAlignment);
-
   return (
     <PaperPopover
       ref={cardRef}
@@ -757,8 +564,8 @@ export function InlineCommentThreadCard({
       data-comment-card-id={commentId}
       data-testid="inline-comment-thread"
       {...chrome.dataAttrs}
-      onClick={(event) => {
-        event.stopPropagation();
+      onClick={(e) => {
+        e.stopPropagation();
         if (!writingPresenceRef.current) onPresenceChange?.("reading");
       }}
       style={chrome.style}
@@ -768,24 +575,77 @@ export function InlineCommentThreadCard({
       {hasTopToolbar && (
         <div
           data-comment-header-bar="true"
-          className={
-            threadWindow.visibleEntries.length > 0
-              ? "mb-2.5 flex flex-wrap items-center justify-between gap-x-2 gap-y-1 border-b border-foreground/[0.07] pb-2"
-              : "flex flex-wrap items-center justify-between gap-x-2 gap-y-1"
-          }
+          className={threadWindow.visibleEntries.length > 0
+            ? "mb-2.5 flex flex-wrap items-center justify-between gap-x-2 gap-y-1 border-b border-foreground/[0.07] pb-2"
+            : "flex flex-wrap items-center justify-between gap-x-2 gap-y-1"}
         >
           <div className="min-w-0">
             <CommentThreadFoldToggle
               expanded={threadWindow.expanded}
               hiddenCount={threadWindow.hiddenCount}
               collapsibleCount={threadWindow.collapsibleCount}
-              onToggle={() => threadWindow.setExpanded((prev) => !prev)}
+              onToggle={() => threadWindow.setExpanded((p) => !p)}
             />
           </div>
           {actionControls}
         </div>
       )}
-      {entryList}
+
+      <div className="min-w-0 space-y-2.5 break-words [overflow-wrap:anywhere]">
+        {threadWindow.visibleEntries.map((entry, index) => {
+          const entryCursors = (entry.messageId ? entryCursorsByKey.get(entry.messageId) : undefined) ?? entryCursorsByKey.get(entry.id);
+          const footerAttachments = unplacedCommentAttachments(entry.attachments, collectInlineCommentAttachmentPlaces(entry.body, entry.attachments?.length ?? 0));
+          const drawPicture = entry.attachments?.length
+            ? (place: number | string) => {
+              const att = mediaPlace(entry.attachments, place);
+              return att ? renderAttachment(entry, att) : null;
+            }
+            : null;
+          return (
+            <div
+              key={entry.id}
+              data-comment-entry-id={entry.messageId ?? entry.id}
+              data-comment-entry-status={entry.sendStatus}
+              className={index > 0 ? "min-w-0 border-t border-foreground/[0.06] pt-2.5" : "min-w-0"}
+            >
+              <div className="flex flex-wrap items-center justify-between gap-x-2 gap-y-1">
+                <div className="flex min-w-0 flex-auto items-center gap-1.5">
+                  <CommentAuthorMeta author={entry.author} face={entry.face} timestamp={entry.sentAt} />
+                  {entry.sendStatus === "pending" && <span className="shrink-0 text-[11px] text-muted-foreground">发送中…</span>}
+                </div>
+                {index === 0 && !hasTopToolbar ? actionControls : null}
+              </div>
+              <MessagePicturesContext.Provider value={drawPicture}>
+                <InlineCommentEntryBody
+                  commentId={commentId}
+                  entry={entry}
+                  entryCursors={entryCursors}
+                  renderBody={renderBody}
+                  onCursorClick={onCursorClick}
+                />
+              </MessagePicturesContext.Provider>
+              {(entry.sendStatus === "failed" || entry.sendStatus === "unconfirmed") && (
+                <div role="alert" className="mt-1.5 flex flex-wrap items-center gap-2 text-[11.5px]">
+                  <span className={statusInkClass("alert")}>{entry.sendError || (entry.sendStatus === "unconfirmed" ? "发送结果未确认" : "发送失败")}</span>
+                  {entry.onRetryFailed && <button
+                    type="button"
+                    onClick={entry.onRetryFailed}
+                    className="cursor-pointer font-medium text-foreground underline underline-offset-2"
+                  >重试</button>}
+                  {entry.onDiscardFailed && <button
+                    type="button"
+                    onClick={entry.onDiscardFailed}
+                    className="cursor-pointer text-muted-foreground hover:text-foreground"
+                  >删除</button>}
+                </div>
+              )}
+              {footerAttachments.length > 0 && (
+                <div className="mt-1.5 flex flex-wrap gap-1.5">{footerAttachments.map((att) => renderAttachment(entry, att))}</div>
+              )}
+            </div>
+          );
+        })}
+      </div>
 
       {threadFooterCursors.length > 0 && (
         <div
@@ -793,27 +653,23 @@ export function InlineCommentThreadCard({
           data-working-cursor-strip="true"
           className={WORKING_CURSOR_STRIP_CLASS_NAME}
         >
-          {threadFooterCursors.map((cursor) =>
-            renderPlacedCommentCursor(cursor, commentId, {
-              className: "ml-0!",
-              onCursorClick,
-            }),
-          )}
+          {threadFooterCursors.map((c) => renderPlacedCommentCursor(c, commentId, {
+            className: "ml-0!",
+            onCursorClick,
+          }))}
         </div>
       )}
-
-      {(actions.error || paste.uploadError) && (
-        <p role="alert" className={statusInkClass("alert", "mt-2 text-[12px]")}>
-          {actions.error ?? paste.uploadError}
-        </p>
-      )}
-
+      {(actions.error || paste.uploadError) && <p
+        role="alert"
+        className={statusInkClass("alert", "mt-2 text-[12px]")}
+      >{actions.error ?? paste.uploadError}</p>}
       {dismissDeliveryWarning && (
         <div role="alert" className={statusInkClass("alert", "mt-2 text-[12px]")}>
           评论已保存，未能唤醒 Agent。
           <button type="button" className="ml-2 underline" onClick={dismissDeliveryWarning}>知道了</button>
         </div>
       )}
+
       {canEdit && (onReply || showReplyPreview) && (
         <div className="mt-2.5 border-t border-foreground/[0.08] pt-2">
           <PendingCommentAttachmentsStrip
@@ -822,11 +678,11 @@ export function InlineCommentThreadCard({
             onRemove={paste.removeAttachment}
           />
           <div ref={replyWrapRef} className="relative flex items-start gap-2">
-            {viewerFace && (
-              <span className="mt-0.5 shrink-0">
-                <Face of={viewerFace} size="xs" shape="circle" />
-              </span>
-            )}
+            {viewerFace && <span className="mt-0.5 shrink-0"><Face
+              of={viewerFace}
+              size="xs"
+              shape="circle"
+            /></span>}
             <InlineCommentTextarea
               inputRef={replyInputRef}
               rows={1}
@@ -837,32 +693,27 @@ export function InlineCommentThreadCard({
                 writingPresenceRef.current = true;
                 onPresenceChange?.("writing");
               }}
-              onBlur={(event) => {
+              onBlur={(e) => {
                 writingPresenceRef.current = false;
-                const stayedInsideCard = Boolean(
-                  event.relatedTarget instanceof Node && cardRef.current?.contains(event.relatedTarget),
-                );
-                onPresenceChange?.(stayedInsideCard ? "reading" : "idle");
+                onPresenceChange?.(e.relatedTarget instanceof Node && cardRef.current?.contains(e.relatedTarget) ? "reading" : "idle");
               }}
-              onText={(value) => {
-                setReplyText(value);
+              onText={(v) => {
+                setReplyText(v);
                 writingPresenceRef.current = true;
                 onPresenceChange?.("writing");
               }}
               onSubmit={handleReplySubmit}
               placeholder="回复…"
             />
-            {localCursor && (
-              <LocalHumanInputCursor
-                inputRef={replyInputRef}
-                containerRef={replyWrapRef}
-                label={localCursor.label}
-                color={localCursor.color}
-                face={localCursor.face}
-                editable={!submitting && replySubmitEnabled}
-                statusText="正在写"
-              />
-            )}
+            {localCursor && <LocalHumanInputCursor
+              inputRef={replyInputRef}
+              containerRef={replyWrapRef}
+              label={localCursor.label}
+              color={localCursor.color}
+              face={localCursor.face}
+              editable={!submitting && replySubmitEnabled}
+              statusText="正在写"
+            />}
             <button
               type="button"
               data-action="reply-reduction-request"
@@ -893,23 +744,6 @@ export function InlineCommentThreadCard({
   );
 }
 
-export interface CommentSlotMessageLike {
-  readonly id: string;
-  readonly messageId?: string;
-  readonly clientMessageId?: string;
-  readonly author: string;
-  readonly senderKind?: "user" | "agent" | "system" | "app";
-  readonly senderId?: string;
-  readonly senderInstanceId?: string;
-  readonly face?: FaceOf;
-  readonly sentAt: string;
-  readonly body: string;
-  readonly writing?: boolean;
-  readonly sendStatus?: "pending" | "unconfirmed" | "failed";
-  readonly sendError?: string;
-  readonly attachments?: readonly ChannelAttachment[];
-}
-
 export function renderInlineCommentSlotItems<T extends CommentSlotMessageLike>(options: CommentCardSharedProps & {
   readonly commentIds: readonly string[];
   readonly anchorAlignments?: ReadonlyMap<string, InlineCommentAnchorAlignment>;
@@ -922,11 +756,7 @@ export function renderInlineCommentSlotItems<T extends CommentSlotMessageLike>(o
   readonly renderBody: (markdown: string) => ReactNode;
   readonly onCancelComposer: () => void;
   readonly onCommitComposerDraft: (draft: CommentDraftAnchor, body: string, attachments?: readonly ChannelAttachment[]) => Promise<void>;
-  readonly onReplyToThread: (
-    thread: InlineCommentThread<T>,
-    body: string,
-    attachments?: readonly ChannelAttachment[],
-  ) => Promise<void>;
+  readonly onReplyToThread: (thread: InlineCommentThread<T>, body: string, attachments?: readonly ChannelAttachment[]) => Promise<void>;
   readonly onInitiateResolveThread: (thread: InlineCommentThread<T>) => void | Promise<void>;
   readonly onDeleteThread?: (thread: InlineCommentThread<T>) => Promise<void>;
   readonly onDismissThread: (thread: InlineCommentThread<T>) => void | Promise<void>;
@@ -934,19 +764,35 @@ export function renderInlineCommentSlotItems<T extends CommentSlotMessageLike>(o
   readonly onUnsentAction?: (message: T, action: "retry" | "discard") => void;
   readonly canReply: boolean;
 }): ReactNode {
+  const toEntry = (item: T, body: string): CommentThreadEntry => ({
+    id: item.id, author: item.author, sentAt: item.sentAt, body,
+    ...(item.messageId ? { messageId: item.messageId } : {}),
+    ...(item.senderKind ? { senderKind: item.senderKind } : {}),
+    ...(item.senderId ? { senderId: item.senderId } : {}),
+    ...(item.senderInstanceId ? { senderInstanceId: item.senderInstanceId } : {}),
+    ...(item.face ? { face: item.face } : {}),
+    ...(item.writing ? { writing: true } : {}),
+    ...(item.attachments?.length ? { attachments: item.attachments } : {}),
+    ...(item.sendStatus ? { sendStatus: item.sendStatus } : {}),
+    ...(item.sendError ? { sendError: item.sendError } : {}),
+    ...(options.onUnsentAction && (item.sendStatus === "failed" || item.sendStatus === "unconfirmed")
+      ? {
+        onRetryFailed: () => options.onUnsentAction!(item, "retry"),
+        onDiscardFailed: () => options.onUnsentAction!(item, "discard"),
+      }
+      : {}),
+  });
+
   const nodes: ReactNode[] = [];
   for (const id of options.commentIds) {
     if (id === "__draft__" && options.activeComposer) {
       const draft = options.activeComposer;
-      const targetId = draft.blockId;
       nodes.push(
         <InlineCommentComposerCard
-          key={`draft:${targetId}:${draft.range.start}:${draft.range.end}`}
+          key={`draft:${draft.blockId}:${draft.range.start}:${draft.range.end}`}
           anchorAlignment={options.anchorAlignments?.get("__draft__")}
           localCursor={options.localCursor}
-          onPresenceChange={options.onCommentPresenceChange
-            ? (verb) => options.onCommentPresenceChange!(targetId, verb)
-            : undefined}
+          onPresenceChange={options.onCommentPresenceChange ? (v) => options.onCommentPresenceChange!(draft.blockId, v) : undefined}
           onUploadImage={options.onUploadImage}
           renderBody={options.renderBody}
           onCancel={options.onCancelComposer}
@@ -966,47 +812,19 @@ export function renderInlineCommentSlotItems<T extends CommentSlotMessageLike>(o
       canReply: options.canReply && !thread.legacy,
       hasServerMessageId: Boolean(thread.root.messageId),
     });
-    const toEntry = (item: T, body: string): CommentThreadEntry => ({
-      id: item.id,
-      ...(item.messageId ? { messageId: item.messageId } : {}),
-      author: item.author,
-      ...(item.senderKind ? { senderKind: item.senderKind } : {}),
-      ...(item.senderId ? { senderId: item.senderId } : {}),
-      ...(item.senderInstanceId ? { senderInstanceId: item.senderInstanceId } : {}),
-      ...(item.face ? { face: item.face } : {}),
-      sentAt: item.sentAt,
-      body,
-      ...(item.writing ? { writing: true } : {}),
-      ...(item.attachments?.length ? { attachments: item.attachments } : {}),
-      ...(item.sendStatus ? { sendStatus: item.sendStatus } : {}),
-      ...(item.sendError ? { sendError: item.sendError } : {}),
-      ...(options.onUnsentAction && (item.sendStatus === "failed" || item.sendStatus === "unconfirmed")
-        ? {
-            onRetryFailed: () => options.onUnsentAction!(item, "retry"),
-            onDiscardFailed: () => options.onUnsentAction!(item, "discard"),
-          }
-        : {}),
-    });
-    const entries: CommentThreadEntry[] = [
-      toEntry(thread.root, thread.parsed.content),
-      ...thread.replies.map((reply) => toEntry(reply, reply.body)),
-    ];
-    const mountKey = commentThreadMountKey(thread.root) || thread.id;
     const presenceBlockId = thread.root.messageId ?? thread.id;
     nodes.push(
       <InlineCommentThreadCard
-        key={mountKey}
+        key={commentThreadMountKey(thread.root) || thread.id}
         commentId={thread.id}
         status={thread.parsed.status === "resolving" ? "resolving" : "open"}
-        entries={entries}
+        entries={[toEntry(thread.root, thread.parsed.content), ...thread.replies.map((r) => toEntry(r, r.body))]}
         canEdit={cardState.showThreadChrome}
         anchorAlignment={options.anchorAlignments?.get(id)}
         cursors={options.cursorsByThread?.get(thread.id)}
         localCursor={options.localCursor}
         onCursorClick={options.onCursorClick}
-        onPresenceChange={options.onCommentPresenceChange && thread.root.messageId
-          ? (verb) => options.onCommentPresenceChange!(presenceBlockId, verb)
-          : undefined}
+        onPresenceChange={options.onCommentPresenceChange && thread.root.messageId ? (v) => options.onCommentPresenceChange!(presenceBlockId, v) : undefined}
         renderBody={options.renderBody}
         serverActionsEnabled={cardState.enableServerActions}
         replySubmitEnabled={cardState.enableReplySubmit}
@@ -1017,20 +835,8 @@ export function renderInlineCommentSlotItems<T extends CommentSlotMessageLike>(o
         onInitiateResolve={thread.legacy ? undefined : async () => options.onInitiateResolveThread(thread)}
         onDelete={options.onDeleteThread ? () => options.onDeleteThread!(thread) : undefined}
         onDismiss={thread.legacy ? undefined : async () => options.onDismissThread(thread)}
-        onPromoteToChannel={
-          !thread.legacy && !thread.sourceSpans && options.onPromoteThreadToChannel
-            ? async () => {
-                await options.onPromoteThreadToChannel!(thread);
-              }
-            : undefined
-        }
-        onReply={
-          !thread.legacy && cardState.showReplyBar
-            ? async (replyBody, attachments) => {
-                await options.onReplyToThread(thread, replyBody, attachments);
-              }
-            : undefined
-        }
+        onPromoteToChannel={!thread.legacy && !thread.sourceSpans && options.onPromoteThreadToChannel ? async () => { await options.onPromoteThreadToChannel!(thread); } : undefined}
+        onReply={!thread.legacy && cardState.showReplyBar ? async (replyBody, atts) => { await options.onReplyToThread(thread, replyBody, atts); } : undefined}
       />,
     );
   }

@@ -1,5 +1,6 @@
 "use client";
 
+import { EDITABLE_LINK_CLASS, activatesDocumentLink, isAppleContextMenuCtrlClick, startLinkSelection } from "../document/document-link";
 import { useEffect, useLayoutEffect, useRef, type MutableRefObject } from "react";
 import { markdownToPageDoc } from "@xmatrix/protocol/page-document";
 import { useDocumentSessionPool } from "@/components/document/document-session-context";
@@ -194,11 +195,12 @@ export function PageDocumentStatic({
   return (
     <div
       ref={host}
-      className={`ProseMirror page-document${canEdit ? " [@media(hover:hover)]:cursor-text" : ""}`}
+      className={`ProseMirror page-document${canEdit ? ` ${EDITABLE_LINK_CLASS} [@media(hover:hover)]:cursor-text` : ""}`}
       data-editable="false"
       data-coeditable-preview={canEdit ? "true" : undefined}
       translate="no"
       data-testid={testId}
+      onPointerDown={canEdit && onClickProse ? (event) => startLinkSelection(event.nativeEvent) : undefined}
       onClick={(event) => {
         const target = event.target as HTMLElement | null;
         if (target?.tagName === "INPUT") {
@@ -206,12 +208,23 @@ export function PageDocumentStatic({
           return;
         }
         const anchor = target?.closest<HTMLAnchorElement>("a[href]");
-        if (anchor && event.button === 0 && onOpenInternalLink?.(anchor.href)) {
-          event.preventDefault();
+        if (anchor && event.button === 0) {
+          if (canEdit && onClickProse && !anchor.hasAttribute("download")) {
+            if (!event.currentTarget.ownerDocument.getSelection()?.isCollapsed) {
+              event.preventDefault();
+              return;
+            }
+            if (!activatesDocumentLink(event.nativeEvent)) {
+              event.preventDefault();
+              if (!isAppleContextMenuCtrlClick(event)) onClickProse({ left: event.clientX, top: event.clientY });
+              return;
+            }
+          }
+          if (onOpenInternalLink?.(anchor.href)) event.preventDefault();
           return;
         }
         if (!canEdit || !onClickProse || event.button !== 0) return;
-        if (target?.closest("a[href], button, input, textarea, select, summary, [role='button']")) return;
+        if (target?.closest("button, input, textarea, select, summary, [role='button']")) return;
         const selection = event.currentTarget.ownerDocument.getSelection();
         if (selection && !selection.isCollapsed && selection.toString().length > 0) return;
         onClickProse({ left: event.clientX, top: event.clientY });

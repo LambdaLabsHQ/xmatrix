@@ -1,5 +1,47 @@
 # Release Updates
 
+## Unreleased — Collapse Wave-1 Memory context read into a single PostgreSQL round-trip
+
+Human `page.conversation.memory_context` reads during Flow `/open` now fetch conversation links, recent cursor trail rows, ancestor-chain access tree rows, and zero-payload sidecar probes in one `WITH RECURSIVE` `singleRead` statement instead of three sequential PostgreSQL round-trips, falling back to full trail pagination only if restricted pages hide older accessible entries beyond the trail limit.
+
+Ship Hub. Verify single-query Memory context reads and restricted-page filtering in Postgres page-control tests. No migration is needed. Recover with a CI-validated revert.
+
+## Unreleased — Keep evaluation-trace payloads off the Memory-context critical path and memoize rich Memory diff AST/HAST conversions
+
+Channel `/open` Wave-1 Memory-context reads now probe `block_evaluation_traces` with a zero-payload `EXISTS` check instead of aggregating up to 200 full `turns_json` trace rows inline, preventing heavy trace payloads from stalling Wave-2 `editsAndPages` while still skipping the trace session on channels without traces. On Hub, `/api/channels/open` and `/api/channels/tails` also overlap signed-token verification with request-body JSON reading. On Web, Memory edit cards memoize clipped/compacted rich diff ASTs and read-only HAST trees by document identity so revisiting a Flow skips repeated JSON-to-MoonBit round-trips on Frame 0.
+
+Ship Hub and beta Web. Verify single-session sidecar probes in Hub/DB tests and Memory diff memoization in Web unit tests. No migration is needed. Recover with a CI-validated revert.
+
+## Unreleased — Allow submitting inline comments after selected text changes
+
+Inline comments in Flow, Memory Pages, and cross-source selections always submit instead of blocking when the selected text or document revision changes while composing. Live endpoints follow edits in place, and deleted or concurrently rewritten selections save as detached comments with their original quote without jumping to another occurrence.
+
+Ship Hub and beta Web. Verify commenting on a Flow paragraph, a Memory Page, and a cross-source selection after modifying or deleting the selected text before submitting. No migration is needed. Recover with a CI-validated revert.
+
+## Unreleased — Eliminate forced synchronous layout reflows on cached Flow switches
+
+Fast Flow switch staging now notifies the preview render before clearing departing sidebar row classes, caches the timeline scroll root dimensions passively via `ResizeObserver`, avoids unconditional `scrollHeight` reads during opening renders, and memoizes opening edit scopes per message array.
+
+Ship beta Web. Verify channel visibility and opening-tail geometry suites. No migration is needed. Recover with a CI-validated Web revert.
+
+## Unreleased — Coalesce Channel open sidecar reads and eliminate preload waterfall stalls
+
+Opening a Flow now reads Memory links, cursor trail, evaluation traces, cross-space read notices, and primary approval probes in one Wave-1 PostgreSQL session instead of four separate pool checkouts. On Web, in-flight `/open` requests hold standalone fallback waterfalls for 500 ms, stalled low-priority warmups are bypassed on click, timed-out edge hops briefly cool down to direct Hub, and cache-hit switches bypass unnecessary JSON folding and channel-reference reallocations.
+
+Ship Hub and beta Web. Verify single-session sidecar reads in Hub/DB tests and preload/transport cooldown in Web tests. No migration is needed. Recover with a CI-validated revert.
+
+## Unreleased — Count sidebar reads claimed during a Flow switch
+
+A switch that joins a pending sidebar read counts as a preload even when only the newest messages have arrived. Complete cache hits and message readiness keep their existing definitions.
+
+Ship beta Web. Verify the short-window case in the channel visibility suite. No migration is needed. Recover with a CI-validated Web revert.
+
+## Unreleased — Edit link text in Flow and Memory
+
+Click a link in editable text to place the caret. Hold Command on Mac or Ctrl on Windows and Linux while clicking to open it. A tap or a click in read-only text still opens the link directly.
+
+Ship beta Web. Verify selection, opening and first-click editing before and after document sync. No migration is needed. Recover through a CI-validated Web revert.
+
 ## Unreleased — Prepare missing Page labels and edit cards before opening a Flow
 
 The sidebar checks whether citations and edit cards have the data needed to draw them. Returning to a shorter history can reuse verified edits while they refresh. Touch timing includes messages received between pressing and opening a row.

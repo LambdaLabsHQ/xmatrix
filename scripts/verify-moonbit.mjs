@@ -23,6 +23,7 @@ import {
   parseMoonCoverageSummary,
 } from "./formal-coverage.mjs";
 import {
+  checkMoonBitOutput,
   countMoonBitSourceFiles,
   discoverCoLocatedMoonBitPackages,
   hashMoonBitRootInputs,
@@ -268,6 +269,11 @@ async function main() {
     for (const file of drifted) console.error(`  - ${file}`);
     console.error("Run `pnpm run moon:build` to regenerate MoonBit artifacts.");
     process.exit(1);
+  }
+
+  // A proof cache hit does not exempt a domain from the output budget.
+  if (checkMode) {
+    for (const task of allTasks) console.log(checkMoonBitOutput(task));
   }
 
   if (cacheConfig.enabled && cacheConfig.canWrite && computedHashes.size > 0) {

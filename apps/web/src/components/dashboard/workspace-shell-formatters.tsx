@@ -1,79 +1,53 @@
 "use client";
 import {
-  usageWithoutQuota,
+  AGENT_PRESETS,
   accountQuotaUsageFromCandidates,
   agentModelEntry,
+  compactMessageBodyPreview,
   formatQuotaBalance,
   mergeUsageAttributes,
   quotaAccountBalance,
   routingQuotaScopeConstrains,
+  usageWithoutQuota,
   type AgentModelInfo,
+  type AgentPreset,
+  type ChannelMemberPresence,
+  type ChannelMessage,
+  type ChannelSnapshot,
+  type ObservabilityEvent,
+  type SerializedAgentInstance,
+  type SerializedSpace,
 } from "@xmatrix/protocol";
-export { accountQuotaUsageFromCandidates, mergeAccountLevelLlmUsage, mergeUsageAttributes } from "@xmatrix/protocol";
-export { exchangeDesktopCliSession } from "@/lib/desktop/session-exchange";
+import type { AgentTraceTimelineBlock, AgentTraceTimelineField } from "@/components/dashboard/agent-trace-stream";
+import type { DesktopUpdateStatus } from "@/lib/desktop/bridge";
 import { isSafeMessageImageSrc, isSafeRichTextHref } from "./attachment-media-type";
+import { textEditAt } from "./flow-preview";
 import { formatInstant, formatZonedDateTime } from "./time-display";
-
-import { messageRichMetadata } from "./workspace-shell-message-model";
-import { isOnlinePresence } from "./workspace-shell-presence";
-
 import {
   COLLAPSED_MESSAGE_PREVIEW_LENGTH,
   COLLAPSED_MESSAGE_PREVIEW_LINES,
   COLLAPSIBLE_MESSAGE_LENGTH,
   COLLAPSIBLE_MESSAGE_LINES,
 } from "./workspace-shell-constants";
+import type { LlmQuotaUsage, LlmUsage, UsageLimitSummary } from "./workspace-shell-domain-types";
+import { messageRichMetadata } from "./workspace-shell-message-model";
+import { isOnlinePresence } from "./workspace-shell-presence";
 
-import type {
-  LlmQuotaUsage,
-  LlmUsage,
-  UsageLimitSummary,
-} from "./workspace-shell-domain-types";
-
-export type {
-  LlmQuotaUsage,
-  LlmUsage,
-  LocalManagedAgent,
-  UsageLimitSummary,
-} from "./workspace-shell-domain-types";
-
-import { compactMessageBodyPreview } from "@xmatrix/protocol";
-
-import {
-  type AgentTraceTimelineBlock,
-  type AgentTraceTimelineField,
-} from "@/components/dashboard/agent-trace-stream";
-
+export { accountQuotaUsageFromCandidates, mergeAccountLevelLlmUsage, mergeUsageAttributes } from "@xmatrix/protocol";
+export { exchangeDesktopCliSession } from "@/lib/desktop/session-exchange";
 export { channelAgentInstanceWorkspaceTag } from "./workspace-labels";
-
-import {
-  type DesktopUpdateStatus,
-} from "@/lib/desktop/bridge";
-
-import { AGENT_PRESETS } from "@xmatrix/protocol";
-
-import type {
-  AgentPreset,
-  ChannelMessage,
-  ChannelMemberPresence,
-  ObservabilityEvent,
-  SerializedAgentInstance,
-  ChannelSnapshot,
-  SerializedSpace,
-} from "@xmatrix/protocol";
+export { isSafeMessageImageSrc, isSafeRichTextHref };
+export type { LlmQuotaUsage, LlmUsage, LocalManagedAgent, UsageLimitSummary } from "./workspace-shell-domain-types";
 
 export function collapsedMessagePreview(body: string): string {
-  if (body.length <= COLLAPSED_MESSAGE_PREVIEW_LENGTH) {
-    const lineBreaks = body.match(/\n/g);
-    if (!lineBreaks || lineBreaks.length < COLLAPSED_MESSAGE_PREVIEW_LINES) return body;
-  }
-
   const normalized = body.replace(/\r\n?/g, "\n");
   const lines = normalized.split("\n");
   const lineLimited = lines.length > COLLAPSED_MESSAGE_PREVIEW_LINES
     ? lines.slice(0, COLLAPSED_MESSAGE_PREVIEW_LINES).join("\n")
     : normalized;
-  if (lineLimited.length <= COLLAPSED_MESSAGE_PREVIEW_LENGTH) return lineLimited;
+  if (lineLimited.length <= COLLAPSED_MESSAGE_PREVIEW_LENGTH) {
+    return lines.length > COLLAPSED_MESSAGE_PREVIEW_LINES ? lineLimited : body;
+  }
   return lineLimited.slice(0, COLLAPSED_MESSAGE_PREVIEW_LENGTH);
 }
 
@@ -102,8 +76,8 @@ export function formatCompactNumber(value: number): string {
 }
 
 export function busiestAgentInstance(
-  instances: import("@xmatrix/protocol").SerializedAgentInstance[] | undefined
-): import("@xmatrix/protocol").SerializedAgentInstance | undefined {
+  instances: SerializedAgentInstance[] | undefined,
+): SerializedAgentInstance | undefined {
   if (!instances?.length) return undefined;
   return (
     instances.find((instance) => instance.status === "busy") ||
@@ -112,15 +86,14 @@ export function busiestAgentInstance(
   );
 }
 
-export { isSafeMessageImageSrc, isSafeRichTextHref };
-
 export function spacePreferredLanguage(space: SerializedSpace | null): "zh" | "en" | undefined {
   const locale = space?.metadata?.locale;
   if (locale && typeof locale === "object" && !Array.isArray(locale)) {
     const defaultLocale = (locale as { defaultLocale?: unknown }).defaultLocale;
     if (typeof defaultLocale === "string") {
-      if (defaultLocale.toLowerCase().startsWith("zh")) return "zh";
-      if (defaultLocale.toLowerCase().startsWith("en")) return "en";
+      const lower = defaultLocale.toLowerCase();
+      if (lower.startsWith("zh")) return "zh";
+      if (lower.startsWith("en")) return "en";
     }
   }
   // Read the earlier setting while existing Spaces migrate to `metadata.locale`.
@@ -144,8 +117,8 @@ export function latestChannelConnectorStateMessageId(history: ChannelMessage[]):
 }
 
 export function isLongMessageBody(body: string): boolean {
-  if (body.length > COLLAPSIBLE_MESSAGE_LENGTH) return true;
-  return body.replace(/\r\n?/g, "\n").split("\n").length > COLLAPSIBLE_MESSAGE_LINES;
+  return body.length > COLLAPSIBLE_MESSAGE_LENGTH ||
+    body.replace(/\r\n?/g, "\n").split("\n").length > COLLAPSIBLE_MESSAGE_LINES;
 }
 
 export function traceFieldValue(fields: AgentTraceTimelineField[], label: string): string {
@@ -158,21 +131,21 @@ export function traceBlockText(blocks: AgentTraceTimelineBlock[], label: string)
 
 export function traceToolPreviewText(value: string): string {
   const parsed = parseTracePreviewJson(value);
-  if (parsed !== null) return tracePreviewText(formatTracePreviewValue(parsed));
-  return tracePreviewText(value);
+  return tracePreviewText(parsed !== null ? formatTracePreviewValue(parsed) : value);
 }
 
 export function tracePreviewText(value: string): string {
   const text = value.trim();
   if (!text) return "";
-  const lines = text.split("\n").slice(0, 4);
+  const allLines = text.split("\n");
+  const lines = allLines.slice(0, 4);
   const preview = lines.join("\n").trim();
-  return text.length > preview.length || text.split("\n").length > lines.length ? `${preview}\n...` : preview;
+  return text.length > preview.length || allLines.length > lines.length ? `${preview}\n...` : preview;
 }
 
 export function parseTracePreviewJson(value: string): unknown | null {
   const text = value.trim();
-  if (!text || !["{", "["].includes(text[0] || "")) return null;
+  if (!text || (text[0] !== "{" && text[0] !== "[")) return null;
   try {
     return JSON.parse(text);
   } catch {
@@ -182,15 +155,15 @@ export function parseTracePreviewJson(value: string): unknown | null {
 
 export function formatTracePreviewValue(value: unknown): string {
   if (Array.isArray(value)) {
-    const items = value.slice(0, 4).map((item) => formatTracePreviewArrayItem(item));
+    const items = value.slice(0, 4).map(formatTracePreviewArrayItem);
     return value.length > items.length ? [...items, `... ${value.length - items.length} more`].join("\n") : items.join("\n");
   }
   if (value && typeof value === "object") {
-    const entries = Object.entries(value as Record<string, unknown>)
+    return Object.entries(value as Record<string, unknown>)
       .filter(([, itemValue]) => itemValue !== undefined && itemValue !== null && itemValue !== "")
       .slice(0, 4)
-      .map(([key, itemValue]) => `${key}: ${formatTracePreviewScalar(itemValue)}`);
-    return entries.join("\n");
+      .map(([key, itemValue]) => `${key}: ${formatTracePreviewScalar(itemValue)}`)
+      .join("\n");
   }
   return formatTracePreviewScalar(value);
 }
@@ -211,14 +184,10 @@ export function formatTracePreviewScalar(value: unknown): string {
   if (typeof value === "string") return value;
   if (typeof value === "number" || typeof value === "boolean") return String(value);
   if (Array.isArray(value)) return `${value.length} item${value.length === 1 ? "" : "s"}`;
-  if (value && typeof value === "object") return JSON.stringify(value);
-  return "";
+  return value && typeof value === "object" ? JSON.stringify(value) : "";
 }
 
-/**
- * One tag. `percent` turns it into a meter; `resetLabel` is the window it
- * resets at. Nothing here says where the value came from.
- */
+/** One tag. `percent` turns it into a meter; `resetLabel` is the window it resets at. */
 export type Tag = {
   key: string;
   label: string;
@@ -256,42 +225,34 @@ export function tagsFromUsage(usage: LlmUsage, model?: Pick<AgentModelInfo, "quo
   if (usage.quotaState === "exhausted") {
     tags.push({ key: "quota:exhausted", label: "Quota exhausted", title: "Provider quota exhausted", percent: 100 });
   }
-
   const contextPercent = usageContextPercent(usage);
   if (contextPercent !== undefined) {
     tags.push({ key: "ctx", label: "ctx", title: "Context usage", percent: contextPercent });
   }
-
-  for (const [key, label] of [
-    ["input", usage.inputTokens !== undefined ? `in ${formatCompactNumber(usage.inputTokens)}` : undefined],
-    ["output", usage.outputTokens !== undefined ? `out ${formatCompactNumber(usage.outputTokens)}` : undefined],
-    ["total", usage.totalTokens !== undefined ? `total ${formatCompactNumber(usage.totalTokens)}` : undefined],
+  const countMetric = (key: string, prefix: string, value: number | undefined): [string, string | undefined] => [
+    key,
+    value !== undefined ? `${prefix} ${formatCompactNumber(value)}` : undefined,
+  ];
+  const metrics: Array<[string, string | undefined]> = [
+    countMetric("input", "in", usage.inputTokens),
+    countMetric("output", "out", usage.outputTokens),
+    countMetric("total", "total", usage.totalTokens),
     [
       "context-tokens",
       usage.contextUsedTokens !== undefined && usage.contextWindowTokens !== undefined
         ? `${formatCompactNumber(usage.contextUsedTokens)}/${formatCompactNumber(usage.contextWindowTokens)}`
         : undefined,
     ],
-    ["cached", usage.cachedInputTokens !== undefined ? `cached ${formatCompactNumber(usage.cachedInputTokens)}` : undefined],
-    [
-      "cache-write",
-      usage.cacheCreationInputTokens !== undefined
-        ? `cache write ${formatCompactNumber(usage.cacheCreationInputTokens)}`
-        : undefined,
-    ],
-    [
-      "cache-read",
-      usage.cacheReadInputTokens !== undefined
-        ? `cache read ${formatCompactNumber(usage.cacheReadInputTokens)}`
-        : undefined,
-    ],
-    ["reasoning", usage.reasoningTokens !== undefined ? `reasoning ${formatCompactNumber(usage.reasoningTokens)}` : undefined],
-    ["tools", usage.toolCallCount !== undefined ? `tools ${formatCompactNumber(usage.toolCallCount)}` : undefined],
+    countMetric("cached", "cached", usage.cachedInputTokens),
+    countMetric("cache-write", "cache write", usage.cacheCreationInputTokens),
+    countMetric("cache-read", "cache read", usage.cacheReadInputTokens),
+    countMetric("reasoning", "reasoning", usage.reasoningTokens),
+    countMetric("tools", "tools", usage.toolCallCount),
     ["cost", usage.costUsd !== undefined ? `$${usage.costUsd.toFixed(4)}` : undefined],
-  ] as Array<[string, string | undefined]>) {
+  ];
+  for (const [key, label] of metrics) {
     if (label !== undefined) tags.push({ key, label, title: label });
   }
-
   return tags;
 }
 
@@ -308,25 +269,12 @@ export function quotaTagKey(quota: LlmQuotaUsage): string {
   return `quota:${quotaLabel(quota).toLowerCase()}`;
 }
 
-/** 0-100, on the same terms as {@link quotaPercent}: every producer of this
- * field computes it as `used / window * 100`. */
+/** 0-100, on the same terms as {@link quotaPercent}: `used / window * 100`. */
 export function usageContextPercent(usage: LlmUsage): number | undefined {
-  if (
-    usage.contextUsedTokens !== undefined &&
-    usage.contextWindowTokens !== undefined &&
-    usage.contextWindowTokens > 0
-  ) {
+  if (usage.contextUsedTokens !== undefined && usage.contextWindowTokens !== undefined && usage.contextWindowTokens > 0) {
     return (usage.contextUsedTokens / usage.contextWindowTokens) * 100;
   }
-  if (usage.contextUsagePercent !== undefined) return usage.contextUsagePercent;
-  if (
-    usage.contextUsedTokens !== undefined &&
-    usage.contextWindowTokens !== undefined &&
-    usage.contextWindowTokens > 0
-  ) {
-    return (usage.contextUsedTokens / usage.contextWindowTokens) * 100;
-  }
-  return undefined;
+  return usage.contextUsagePercent;
 }
 
 export function normalizeQuotaUsageList(value: LlmQuotaUsage[] | undefined): LlmQuotaUsage[] {
@@ -337,25 +285,14 @@ export function normalizeQuotaUsageList(value: LlmQuotaUsage[] | undefined): Llm
       percent: quotaPercent(quota),
       ...(quota.resetAt && !parseQuotaResetAt(quota.resetAt) ? { resetAt: undefined } : {}),
     }))
-    .filter((quota) => !quotaResetHasPassed(quota))
-    // A percentage on its own does not identify a window. Keeping those meant an
-    // unnamed quota reached the renderers, which then had to invent a name for
-    // it — so an unrelated model's limit could surface as this agent's.
-    .filter((quota) => quota.label || quota.window);
+    .filter((quota) => !quotaResetHasPassed(quota) && (quota.label || quota.window));
   const exactCodexQuotas = quotaUsages.filter((quota) => quota.window?.toLowerCase() === "codex");
   const codexQuotas = quotaUsages.filter((quota) => isCodexQuotaUsage(quota));
-  const selected = (exactCodexQuotas.length > 0
-    ? exactCodexQuotas
-    : codexQuotas.length > 0
-      ? codexQuotas
-      : quotaUsages).filter((quota) => {
-      const label = quotaWindowLabel(quota).toLowerCase();
-      // Codex/Claude: 5h + weekly. Grok Build billing: monthly credits (1mo).
-      // Grok consumer-style short windows are often 2h.
-      return label === "5h" || label === "1w" || label === "2h" || label === "1mo";
-    });
-  // Keep every deduplicated window: slicing here would hide scoped pools from
-  // both rendered chips and `usageLimitSummary` limit verdicts.
+  const base = exactCodexQuotas.length > 0 ? exactCodexQuotas : codexQuotas.length > 0 ? codexQuotas : quotaUsages;
+  const selected = base.filter((quota) => {
+    const label = quotaWindowLabel(quota).toLowerCase();
+    return label === "5h" || label === "1w" || label === "2h" || label === "1mo";
+  });
   return dedupeQuotaUsagesByLabel(selected.sort(compareQuotaUsageForDisplay));
 }
 
@@ -372,22 +309,16 @@ export function dedupeQuotaUsagesByLabel(value: LlmQuotaUsage[]): LlmQuotaUsage[
 
 const QUOTA_DISPLAY_ORDER = ["5h", "1w", "2h", "1mo"] as const;
 
-/** Provider array order is transport detail; the visible order is
- * deterministic. A window's account form comes before its scoped ones. */
+/** Provider array order is transport detail; the visible order is deterministic. */
 export function compareQuotaUsageForDisplay(left: LlmQuotaUsage, right: LlmQuotaUsage): number {
   const leftRank = QUOTA_DISPLAY_ORDER.indexOf(quotaWindowLabel(left).toLowerCase() as typeof QUOTA_DISPLAY_ORDER[number]);
   const rightRank = QUOTA_DISPLAY_ORDER.indexOf(quotaWindowLabel(right).toLowerCase() as typeof QUOTA_DISPLAY_ORDER[number]);
   if (leftRank !== rightRank) return leftRank - rightRank;
   if (Boolean(left.scope) !== Boolean(right.scope)) return left.scope ? 1 : -1;
-  const leftLabel = quotaLabel(left).toLowerCase();
-  const rightLabel = quotaLabel(right).toLowerCase();
-  if (leftLabel !== rightLabel) return leftLabel.localeCompare(rightLabel);
-  // Duplicate provider records for one window must resolve independently of
-  // array order. Prefer the window that remains current longer; if both reset
-  // together, conservatively show the higher reported usage.
+  const labelOrder = quotaLabel(left).toLowerCase().localeCompare(quotaLabel(right).toLowerCase());
+  if (labelOrder !== 0) return labelOrder;
   const resetOrder = (right.resetAt || "").localeCompare(left.resetAt || "");
-  if (resetOrder !== 0) return resetOrder;
-  return (right.percent ?? -1) - (left.percent ?? -1);
+  return resetOrder !== 0 ? resetOrder : (right.percent ?? -1) - (left.percent ?? -1);
 }
 
 export function quotaResetHasPassed(quota: LlmQuotaUsage, now = Date.now()): boolean {
@@ -396,66 +327,39 @@ export function quotaResetHasPassed(quota: LlmQuotaUsage, now = Date.now()): boo
   return resetAt !== null && resetAt.getTime() <= now;
 }
 
-/**
- * The one limit verdict for a live agent instance. Every surface that marks an
- * instance as limited reads it from here, so a compact badge and the detail row
- * beside it can never disagree about whether the agent is out of quota.
- *
- * Quota windows are account-level, so this merges the instance's own report with
- * the account quota any live instance of the agent reported. Being at the limit
- * is the fact; which window ran out is detail that belongs in the hover title,
- * not in whether the mark appears.
- *
- * A scoped window (Claude's per-model week, Cursor's Auto and API pools) limits
- * the instance when it constrains the model the instance runs, by the same rule
- * the Hub refuses a launch on (`routingQuotaScopeConstrains`).
- */
+/** The single limit verdict for a live agent instance across all surfaces. */
 export function agentInstanceUsageLimit(
   presence: ChannelMemberPresence,
-  instance: SerializedAgentInstance
+  instance: SerializedAgentInstance,
 ): UsageLimitSummary | undefined {
   return usageLimitSummary(
     mergeUsageAttributes(usageWithoutQuota(instance.usage), accountQuotaUsage(agentMemberUsage(presence))),
-    agentModelEntry(instance.models, instance.model)
+    agentModelEntry(instance.models, instance.model),
   );
 }
 
-/** `model` is the catalog entry of the model the verdict is about; without one
- * only the account's windows count, as in the Hub. */
+/** `model` is the catalog entry of the model the verdict is about; without one only the account's windows count. */
 export function usageLimitSummary(usage?: LlmUsage, model?: Pick<AgentModelInfo, "quotaScopes">): UsageLimitSummary | undefined {
   if (usage?.quotaState === "exhausted") return { label: "limit", severity: "limit", title: "Provider quota exhausted" };
-  // The provider's verdict on the account outranks its windows: it may refuse
-  // an account whose windows look fine, or keep serving one past a used-up
-  // window on credits. Whether to spend them is the account's own setting.
   const allowed = usage?.quotaAccount?.allowed;
   if (allowed === false) return { label: "limit", severity: "limit", title: "Usage limit reached: provider refuses requests" };
   const quota = providerQuotaUsages(usage)
-    // A scoped window limits only the models of its scope.
     .filter((candidate) => !candidate.scope || routingQuotaScopeConstrains(candidate.scope, model))
     .map((candidate) => ({ quota: candidate, percent: quotaPercent(candidate) }))
-    // A limit warning is time-sensitive: keep this guard at the verdict boundary
-    // even though providerQuotaUsages normalizes its display list as well.
-    .filter(({ quota }) => !quotaResetHasPassed(quota))
-    .filter(({ quota, percent }) =>
-      (quota.remaining !== undefined && quota.remaining <= 0) ||
-      (quota.used !== undefined && quota.limit !== undefined && quota.limit > 0 && quota.used >= quota.limit) ||
+    .filter(({ quota: q, percent }) => !quotaResetHasPassed(q) && (
+      (q.remaining !== undefined && q.remaining <= 0) ||
+      (q.used !== undefined && q.limit !== undefined && q.limit > 0 && q.used >= q.limit) ||
       (percent !== undefined && percent >= 90)
-    )
+    ))
     .sort((left, right) => {
-      const leftSeverity = quotaAtLimit(left.quota, left.percent) ? 0 : 1;
-      const rightSeverity = quotaAtLimit(right.quota, right.percent) ? 0 : 1;
-      if (leftSeverity !== rightSeverity) return leftSeverity - rightSeverity;
-      return (right.percent || 0) - (left.percent || 0);
+      const severityDelta = (quotaAtLimit(left.quota, left.percent) ? 0 : 1) - (quotaAtLimit(right.quota, right.percent) ? 0 : 1);
+      return severityDelta !== 0 ? severityDelta : (right.percent || 0) - (left.percent || 0);
     })[0];
   if (!quota) return undefined;
 
   const atLimit = quotaAtLimit(quota.quota, quota.percent);
-  // The window's own usage tag carries the verdict, so it names that window
-  // and says what the tag adds: what pays for requests now, or when they come back.
   const window = quotaLabel(quota.quota);
-  const percent = quota.percent;
-  // Being served is the provider's answer on one request's model: it lifts the
-  // account's windows, never a model's own (`routingQuotaObservation`).
+  const { percent } = quota;
   if (atLimit && allowed === true && !quota.quota.scope) {
     return {
       label: "credits",
@@ -479,7 +383,7 @@ export function usageLimitSummary(usage?: LlmUsage, model?: Pick<AgentModelInfo,
     };
   }
   return {
-    label: `${formatPercent(quota.percent || 0)}+`,
+    label: `${formatPercent(percent || 0)}+`,
     severity: "warning",
     title: `Usage near limit: ${quotaTitle(quota.quota)}`,
     window,
@@ -501,9 +405,11 @@ function creditsTitle(usage?: LlmUsage): string {
 }
 
 export function quotaAtLimit(quota: LlmQuotaUsage, percent?: number): boolean {
-  if (quota.remaining !== undefined && quota.remaining <= 0) return true;
-  if (quota.used !== undefined && quota.limit !== undefined && quota.limit > 0 && quota.used >= quota.limit) return true;
-  return percent !== undefined && percent >= 100;
+  return (
+    (quota.remaining !== undefined && quota.remaining <= 0) ||
+    (quota.used !== undefined && quota.limit !== undefined && quota.limit > 0 && quota.used >= quota.limit) ||
+    (percent !== undefined && percent >= 100)
+  );
 }
 
 export function isCodexQuotaUsage(quota: LlmQuotaUsage): boolean {
@@ -514,25 +420,20 @@ export function hasQuotaMeterUsage(usage?: LlmUsage): boolean {
   return providerQuotaUsages(usage).length > 0;
 }
 
-/**
- * Quota windows are an account-level fact, so any live instance of the agent may
- * report them — unlike tokens and context, which belong to one instance.
- */
+/** Quota windows are an account-level fact, unlike tokens and context which belong to one instance. */
 export function accountQuotaUsage(usage?: LlmUsage): LlmUsage | undefined {
   if (usage?.quotaState === "exhausted") return { quotaState: "exhausted", quotaObservedAt: usage.quotaObservedAt };
   const quotaUsages = providerQuotaUsages(usage);
   if (quotaUsages.length === 0 && !providerAccountBalance(usage)) return undefined;
-  const quotaObservedAt = usage?.quotaObservedAt;
   return {
     quotaSource: "provider_api",
     quotaUsages,
-    ...(quotaObservedAt ? { quotaObservedAt } : {}),
+    ...(usage?.quotaObservedAt ? { quotaObservedAt: usage.quotaObservedAt } : {}),
     ...(usage?.quotaAccount ? { quotaAccount: usage.quotaAccount } : {}),
   };
 }
 
-/** Provider API provenance is required before an account meter can render.
- * A model's own windows (`scopedQuotaUsages`) follow the account's. */
+/** Provider API provenance is required before an account meter can render. */
 export function providerQuotaUsages(usage?: LlmUsage): LlmQuotaUsage[] {
   return usage?.quotaSource === "provider_api"
     ? normalizeQuotaUsageList([...usage.quotaUsages ?? [], ...usage.scopedQuotaUsages ?? []])
@@ -541,22 +442,20 @@ export function providerQuotaUsages(usage?: LlmUsage): LlmQuotaUsage[] {
 
 /** Prefer any usage that still has displayable 5h/1w/2h/1mo meters. */
 function preferredQuotaUsage(...candidates: Array<LlmUsage | undefined>): LlmUsage | undefined {
-  for (const usage of candidates) {
-    if (hasQuotaMeterUsage(usage)) return usage;
-  }
-  return candidates.find((usage) => Boolean(usage));
+  return candidates.find(hasQuotaMeterUsage) ?? candidates.find(Boolean);
 }
 
 export function agentMemberUsage(presence: ChannelMemberPresence): LlmUsage | undefined {
   const instances = presence.instances || [];
   const busy = busiestAgentInstance(instances);
-  const quota = accountQuotaUsageFromCandidates(...instances.map(instance => instance.usage), presence.usage);
+  const instanceUsages = instances.map((instance) => instance.usage);
+  const quota = accountQuotaUsageFromCandidates(...instanceUsages, presence.usage);
   return mergeUsageAttributes(
     usageWithoutQuota(busy?.usage),
     quota,
-    ...instances.map(instance => usageWithoutQuota(instance.usage)),
+    ...instanceUsages.map(usageWithoutQuota),
     usageWithoutQuota(presence.usage),
-    quota ? undefined : preferredQuotaUsage(busy?.usage, ...instances.map(instance => instance.usage), presence.usage)
+    quota ? undefined : preferredQuotaUsage(busy?.usage, ...instanceUsages, presence.usage),
   );
 }
 
@@ -568,61 +467,20 @@ export function quotaLabel(quota: LlmQuotaUsage): string {
 
 /** The window alone (`5h`, `1w`), whatever it constrains. */
 function quotaWindowLabel(quota: LlmQuotaUsage): string {
-  // Unnamed windows have no label to normalise; they are filtered out upstream
-  // rather than given a generic one here.
   const raw = quota.label || quota.window || "";
   const normalized = raw.trim().toLowerCase().replace(/[_\s-]+/g, "");
-  if (
-    normalized === "week" ||
-    normalized === "weekly" ||
-    normalized === "1week" ||
-    normalized === "7d" ||
-    normalized === "1w" ||
-    normalized === "sevenday"
-  ) {
-    return "1w";
-  }
-  if (
-    normalized === "5h" ||
-    normalized === "5hour" ||
-    normalized === "5hours" ||
-    normalized === "fivehour" ||
-    normalized === "fivehours"
-  ) {
-    return "5h";
-  }
-  if (
-    normalized === "2h" ||
-    normalized === "2hour" ||
-    normalized === "2hours" ||
-    normalized === "twohour" ||
-    normalized === "twohours"
-  ) {
-    return "2h";
-  }
-  if (
-    normalized === "1mo" ||
-    normalized === "mo" ||
-    normalized === "month" ||
-    normalized === "monthly" ||
-    normalized === "1month"
-  ) {
-    return "1mo";
-  }
-  if (normalized === "day" || normalized === "daily" || normalized === "1day") return "1d";
-  if (normalized === "hour" || normalized === "hourly" || normalized === "1hour") return "1h";
-  return raw.replace(/\s+/g, "");
+  const aliases: Record<string, string> = {
+    week: "1w", weekly: "1w", "1week": "1w", "7d": "1w", "1w": "1w", sevenday: "1w",
+    "5h": "5h", "5hour": "5h", "5hours": "5h", fivehour: "5h", fivehours: "5h",
+    "2h": "2h", "2hour": "2h", "2hours": "2h", twohour: "2h", twohours: "2h",
+    "1mo": "1mo", mo: "1mo", month: "1mo", monthly: "1mo", "1month": "1mo",
+    day: "1d", daily: "1d", "1day": "1d",
+    hour: "1h", hourly: "1h", "1hour": "1h",
+  };
+  return aliases[normalized] ?? raw.replace(/\s+/g, "");
 }
 
-/**
- * `percent` arrives as 0-100; the runtime settled the scale where it still knew
- * the provider. Reading it any other way here is what let this disagree with the
- * runtime's own status chips, which pass the same number through unscaled: a
- * reported 1% became 100% on this path alone, and the agent was marked at its
- * limit while the meter beside it read 1%.
- *
- * `used`/`limit` come first because a ratio needs no convention at all.
- */
+/** `percent` arrives as 0-100; `used`/`limit` come first because a ratio needs no convention. */
 export function quotaPercent(quota: LlmQuotaUsage): number | undefined {
   if (quota.used !== undefined && quota.limit !== undefined && quota.limit > 0) return (quota.used / quota.limit) * 100;
   if (quota.percent !== undefined) return quota.percent;
@@ -633,8 +491,6 @@ export function quotaPercent(quota: LlmQuotaUsage): number | undefined {
 }
 
 export function quotaTitle(quota: LlmQuotaUsage): string {
-  // No `"Quota"` stand-in: naming an unnamed window is how a foreign limit got
-  // presented as this agent's. Unnamed quotas are dropped before they get here.
   const parts = [quota.scope, quota.label || quota.window].filter((part): part is string => Boolean(part));
   const percent = quotaPercent(quota);
   if (percent !== undefined) parts.push(formatPercent(percent));
@@ -654,16 +510,7 @@ export function quotaResetLabel(quota: LlmQuotaUsage): string | undefined {
 export function formatQuotaResetAt(value: string, length: "short" | "long"): string | undefined {
   const date = parseQuotaResetAt(value);
   if (!date) return undefined;
-
-  /* The parsed `date` is passed on rather than the raw value: a quota reset
-     may arrive as an epoch number, which only parseQuotaResetAt understands.
-     The long form is read on its own — "quota resets at ..." — so it names its
-     zone. The short form sits in a chip beside other local times and stays
-     bare. */
-  if (length === "long") {
-    return formatZonedDateTime(date, undefined, undefined, { month: "short" });
-  }
-
+  if (length === "long") return formatZonedDateTime(date, undefined, undefined, { month: "short" });
   const now = new Date();
   const sameDay =
     date.getFullYear() === now.getFullYear() &&
@@ -680,15 +527,12 @@ export function formatQuotaResetAt(value: string, length: "short" | "long"): str
 export function parseQuotaResetAt(value: string): Date | null {
   const trimmed = value.trim();
   if (!trimmed) return null;
-
   const numeric = Number(trimmed);
   if (Number.isFinite(numeric)) {
     if (numeric <= 0) return null;
-    const milliseconds = numeric > 1_000_000_000_000 ? numeric : numeric * 1000;
-    const date = new Date(milliseconds);
+    const date = new Date(numeric > 1_000_000_000_000 ? numeric : numeric * 1000);
     return Number.isNaN(date.getTime()) || date.getTime() <= 0 ? null : date;
   }
-
   const date = new Date(trimmed);
   return Number.isNaN(date.getTime()) || date.getTime() <= 0 ? null : date;
 }
@@ -699,41 +543,22 @@ export function formatPercent(value: number): string {
 }
 
 export function optimisticDesktopUpdateInstallStatus(status: DesktopUpdateStatus | null): DesktopUpdateStatus | null {
-  if (!status) return status;
-  if (status.state === "available") {
-    return {
-      ...status,
-      state: "downloading",
-      message: "Downloading update.",
-      updatedAt: new Date().toISOString(),
-    };
-  }
-  if (status.state === "downloaded") {
-    return {
+  if (!status || (status.state !== "available" && status.state !== "downloaded")) return status;
+  return status.state === "available"
+    ? { ...status, state: "downloading", message: "Downloading update.", updatedAt: new Date().toISOString() }
+    : {
       ...status,
       state: "installing",
       percent: 100,
       message: "Restarting xMatrix to install the downloaded update.",
       updatedAt: new Date().toISOString(),
     };
-  }
-  return status;
 }
 
-import { textEditAt } from "./flow-preview";
-
 /* Uses the same protocol compactor as the Hub so live local updates match stored previews. */
-export function channelLastMessagePreviewFromEntry(
-  entry: ChannelMessage
-): ChannelSnapshot["lastMessage"] {
-  const body = entry.recalledAt
-    ? "Message recalled"
-    : compactMessageBodyPreview(entry.body || "");
-  const bodyPreview = body
-    ? body
-    : entry.attachments && entry.attachments.length > 0
-      ? "Attachment"
-      : "";
+export function channelLastMessagePreviewFromEntry(entry: ChannelMessage): ChannelSnapshot["lastMessage"] {
+  const body = entry.recalledAt ? "Message recalled" : compactMessageBodyPreview(entry.body || "");
+  const bodyPreview = body || (entry.attachments?.length ? "Attachment" : "");
   const sequence = typeof entry.sequence === "number" && Number.isSafeInteger(entry.sequence) && entry.sequence > 0
     ? entry.sequence
     : undefined;
@@ -749,10 +574,7 @@ export function channelLastMessagePreviewFromEntry(
 }
 
 export function parseConfigList(value: string): string[] {
-  return value
-    .split(/[\n,]/)
-    .map((item) => item.trim())
-    .filter(Boolean);
+  return value.split(/[\n,]/).map((item) => item.trim()).filter(Boolean);
 }
 
 export function agentPresetOrCustom(id: string | undefined | null): AgentPreset {
@@ -762,17 +584,11 @@ export function agentPresetOrCustom(id: string | undefined | null): AgentPreset 
 }
 
 export function defaultAgentName(preset: AgentPreset): string {
-  const runtimeLabel = sanitizeAgentNamePart(preset.id === "custom" ? preset.runtime || "agent" : preset.id);
-  return runtimeLabel.slice(0, 64);
+  return sanitizeAgentNamePart(preset.id === "custom" ? preset.runtime || "agent" : preset.id).slice(0, 64);
 }
 
 export function sanitizeAgentNamePart(value: string): string {
-  const sanitized = value
-    .trim()
-    .replace(/[^a-zA-Z0-9._:-]+/g, "-")
-    .replace(/^[^a-zA-Z0-9]+/, "")
-    .replace(/-+/g, "-");
-  return sanitized || "local";
+  return value.trim().replace(/[^a-zA-Z0-9._:-]+/g, "-").replace(/^[^a-zA-Z0-9]+/, "").replace(/-+/g, "-") || "local";
 }
 
 export function metadataString(metadata: Record<string, unknown> | undefined, key: string): string {
@@ -791,9 +607,7 @@ export function attentionSummaryFromEvent(event: ObservabilityEvent): ChannelSna
 }
 
 export function validChannelReadSequence(value: unknown): number | undefined {
-  return typeof value === "number" && Number.isFinite(value) && value >= 0
-    ? value
-    : undefined;
+  return typeof value === "number" && Number.isFinite(value) && value >= 0 ? value : undefined;
 }
 
 export function isChannelAttentionSummary(value: unknown): value is NonNullable<ChannelSnapshot["attention"]> {
@@ -814,7 +628,6 @@ export function releaseVersionStatus(
   if (!version || !latestVersion) return "unknown";
   const release = compareReleaseVersions(version, latestVersion);
   if (release !== 0) return release < 0 ? "outdated" : "current";
-  // Betas of one release are ordered by their number: 2.2.1-beta.19 < 2.2.1-beta.20.
   return (betaNumber(version) ?? Infinity) < (betaNumber(latestVersion) ?? Infinity) ? "outdated" : "current";
 }
 
@@ -824,7 +637,8 @@ function betaNumber(version: string): number | undefined {
 }
 
 export function formatVersion(version: string): string {
-  return version.trim().startsWith("v") ? version.trim() : `v${version.trim()}`;
+  const trimmed = version.trim();
+  return trimmed.startsWith("v") ? trimmed : `v${trimmed}`;
 }
 
 export function compareReleaseVersions(left: string, right: string): number {
@@ -839,8 +653,6 @@ export function compareReleaseVersions(left: string, right: string): number {
 }
 
 export function parseReleaseVersion(version: string): number[] | undefined {
-  const authority = version.trim().replace(/^v/i, "").split(/[+-]/, 1)[0];
-  const parts = authority.split(".").map((part) => Number.parseInt(part, 10));
-  if (!parts.length || parts.some((part) => Number.isNaN(part))) return undefined;
-  return parts;
+  const parts = version.trim().replace(/^v/i, "").split(/[+-]/, 1)[0].split(".").map((part) => Number.parseInt(part, 10));
+  return !parts.length || parts.some(Number.isNaN) ? undefined : parts;
 }

@@ -6,7 +6,7 @@ import type { PageDiffJsonNode, PageRichDiffEntry } from "@xmatrix/protocol";
 import { cn } from "@/lib/utils";
 import { RICH_MESSAGE_CLASS_NAME } from "./row-frames";
 import { NonOperationalMentions } from "./mention-read-chip";
-import { pageJsonToHast } from "./page-doc-hast";
+import { pageJsonToReadonlyHast } from "./page-doc-hast";
 import { renderPageHastToReact } from "./page-doc-react-renderer";
 import {
   clipRichDiffPreviewDoc,
@@ -37,8 +37,12 @@ const MEMORY_DIFF_PROSE_CLASS = cn(
 
 const REMOVED_TEXTBLOCK_TYPES = new Set(["paragraph", "heading", "table_cell", "table_header"]);
 
+const wholeRemovedDocCache = new WeakMap<PageDiffJsonNode, PageDiffJsonNode>();
+
 /** Marks every inline child of whole-removed textblocks with `deleted` so semantic `<del>` renders cleanly. */
 function markWholeRemovedDoc(doc: PageDiffJsonNode): PageDiffJsonNode {
+  const cached = wholeRemovedDocCache.get(doc);
+  if (cached) return cached;
   const walk = (node: PageDiffJsonNode): PageDiffJsonNode => {
     if (!node.content?.length) return node;
     if (REMOVED_TEXTBLOCK_TYPES.has(node.type)) {
@@ -52,7 +56,9 @@ function markWholeRemovedDoc(doc: PageDiffJsonNode): PageDiffJsonNode {
     }
     return { ...node, content: node.content.map(walk) };
   };
-  return walk(doc);
+  const marked = walk(doc);
+  wholeRemovedDocCache.set(doc, marked);
+  return marked;
 }
 
 export function MemoryDiffStats({
@@ -101,7 +107,7 @@ function RichDiffDocContent({
 }) {
   const hast = useMemo(() => {
     const target = wholeRemoved ? markWholeRemovedDoc(doc) : doc;
-    return pageJsonToHast(target, new Set(), { count: 0 });
+    return pageJsonToReadonlyHast(target);
   }, [doc, wholeRemoved]);
 
   return (

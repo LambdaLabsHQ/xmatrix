@@ -278,8 +278,10 @@ function changedLine(target: HTMLElement, edit: { body: string; start?: number }
   return range.getClientRects()[0];
 }
 
-export function TimelineOpeningTail({ scrollRoot, includesHeader, focusIndex, edit, hidden = false, holdSettle = false, deferCapGesture = false, guaranteedViewportFilled = false, measureKey, header, footer, footerClassName, children, onMeasured, onListLanded, onSettled }: {
+export function TimelineOpeningTail({ scrollRoot, viewportHeightPx, includesHeader, focusIndex, edit, hidden = false, holdSettle = false, deferCapGesture = false, guaranteedViewportFilled = false, measureKey, header, footer, footerClassName, children, onMeasured, onListLanded, onSettled }: {
   scrollRoot: HTMLElement;
+  /** Passively observed viewport height to avoid forcing synchronous layout reads during render. */
+  viewportHeightPx?: number;
   /** The preview includes the first row and needs the real header above it. */
   includesHeader: boolean;
   /** Zero-based row to center, or null for an ordinary tail opening. */
@@ -320,7 +322,9 @@ export function TimelineOpeningTail({ scrollRoot, includesHeader, focusIndex, ed
   const onSettledRef = useRef(onSettled);
   onSettledRef.current = onSettled;
   const [listAttachTick, setListAttachTick] = useState(0);
-  const initialViewportHeight = scrollRoot.clientHeight;
+  const initialViewportHeight = viewportHeightPx !== undefined && viewportHeightPx > 0
+    ? viewportHeightPx
+    : scrollRoot.clientHeight;
   const initialViewportHeightRef = useRef(initialViewportHeight);
   initialViewportHeightRef.current = initialViewportHeight;
 

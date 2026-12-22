@@ -733,6 +733,14 @@ integration("pages: in-place comments, cursor trail, and delegated agent / syste
     const ownerTrail = await call("conversationCursorTrail", { principal: owner, conversationId: ids.open });
     assert.equal(ownerTrail.entries[0].pageTitle, "Architecture");
     assert.deepEqual((await call("readConversationMemoryContext", { principal: owner, conversationId: ids.open })).entries, ownerTrail.entries);
+    const combinedContext = await call("readConversationMemoryContext", {
+      principal: owner, conversationId: ids.open, includeChannelSidecars: true, includePrimaryActionRequestProbe: true,
+    });
+    assert.deepEqual(combinedContext.entries, ownerTrail.entries);
+    assert.equal(combinedContext.memberRole, "owner");
+    assert.equal(combinedContext.hasEvaluationTraces, false);
+    assert.deepEqual(combinedContext.crossSpaceReadNotices, []);
+    assert.equal(combinedContext.hasPendingActionRequests, false);
     assert.deepEqual(ownerTrail.entries.map((e) => [e.pageId === openPage.pageId ? "open" : "secret", e.blockId, e.verb, e.scope]), [
       ["open", "", "reading", "outline"], ["open", "alpha", "reading", "section"],
       ["open", "beta", "reading", "section"], ["open", "beta", "editing", "section"], ["secret", "secret", "reading", "search"],
@@ -741,6 +749,8 @@ integration("pages: in-place comments, cursor trail, and delegated agent / syste
     const viewerTrail = await call("conversationCursorTrail", { principal: viewer, conversationId: ids.open });
     assert.equal(viewerTrail.entries.length, 4);
     assert.equal(viewerTrail.entries.some((e) => e.pageId === secretPage.pageId), false);
+    const viewerLimited = await call("readConversationMemoryContext", { principal: viewer, conversationId: ids.open, trailLimit: 1 });
+    assert.deepEqual(viewerLimited.entries, viewerTrail.entries.slice(-1));
     await call("unlinkPage", { principal: owner, conversationId: ids.open, pageId: openPage.pageId });
     assert.deepEqual((await call("conversationCursorTrail", { principal: owner, conversationId: ids.open })).entries.map((e) => e.pageId), [secretPage.pageId]);
     await call("remove", { principal: owner, pageId: secretPage.pageId });

@@ -13,10 +13,14 @@ import {
   logProxyFailure,
 } from "@/lib/xmatrix-proxy-failure";
 
-/**
- * Stream one browser upload — a whole body, or one part of a multipart
- * upload — to the exact scoped Hub authority selected by its intent.
- */
+const FORWARDED_UPLOAD_HEADERS = [
+  "content-type",
+  "content-length",
+  RELAY_V2_BLOB_UPLOAD_CHECKSUM_HEADER,
+  RELAY_V2_BLOB_UPLOAD_PART_STATE_HEADER,
+] as const;
+
+/** Stream one browser upload (whole body or multipart part) to its scoped Hub authority route. */
 export async function proxyMessageAttachmentUpload(input: {
   request: Request;
   intentId: string;
@@ -27,39 +31,23 @@ export async function proxyMessageAttachmentUpload(input: {
   const timeout = setTimeout(() => controller.abort(), 15 * 60_000);
   const uploadPath = input.partNumber !== undefined && input.visibilityScopeId !== undefined
     ? relayV2BlobUploadPaths(input.intentId, input.visibilityScopeId).part(input.partNumber)
-    : `${RELAY_V2_BLOB_UPLOAD_PREFIX}/${encodeURIComponent(input.intentId)}` +
-      (input.visibilityScopeId === undefined
-        ? ""
-        : `/scope/${encodeURIComponent(input.visibilityScopeId)}`);
+    : `${RELAY_V2_BLOB_UPLOAD_PREFIX}/${encodeURIComponent(input.intentId)}${
+      input.visibilityScopeId === undefined ? "" : `/scope/${encodeURIComponent(input.visibilityScopeId)}`
+    }`;
 
   const startedAt = Date.now();
   try {
-    const authorization = await getProxyAuthorization(
-      input.request.headers.get("authorization") || undefined,
-    ).catch((cause) => { throw new ProxySessionRefreshError(cause); });
+    const authorization = await getProxyAuthorization(input.request.headers.get("authorization") || undefined)
+      .catch((cause) => { throw new ProxySessionRefreshError(cause); });
+    const headers: Record<string, string> = authorization ? { authorization } : {};
+    for (const name of FORWARDED_UPLOAD_HEADERS) {
+      const value = input.request.headers.get(name);
+      if (value) headers[name] = value;
+    }
+
     const response = await fetch(withRoute(getXMatrixHubUrl(), uploadPath), {
       method: "PUT",
-      headers: {
-        ...(authorization ? { authorization } : {}),
-        ...(input.request.headers.get("content-type")
-          ? { "content-type": input.request.headers.get("content-type") || "" }
-          : {}),
-        ...(input.request.headers.get("content-length")
-          ? { "content-length": input.request.headers.get("content-length") || "" }
-          : {}),
-        ...(input.request.headers.get(RELAY_V2_BLOB_UPLOAD_CHECKSUM_HEADER)
-          ? {
-              [RELAY_V2_BLOB_UPLOAD_CHECKSUM_HEADER]:
-                input.request.headers.get(RELAY_V2_BLOB_UPLOAD_CHECKSUM_HEADER) || "",
-            }
-          : {}),
-        ...(input.request.headers.get(RELAY_V2_BLOB_UPLOAD_PART_STATE_HEADER)
-          ? {
-              [RELAY_V2_BLOB_UPLOAD_PART_STATE_HEADER]:
-                input.request.headers.get(RELAY_V2_BLOB_UPLOAD_PART_STATE_HEADER) || "",
-            }
-          : {}),
-      },
+      headers,
       body: input.request.body,
       credentials: "omit",
       cache: "no-store",
@@ -83,7 +71,10 @@ export async function proxyMessageAttachmentUpload(input: {
       failure,
       cause,
     });
-    return Response.json({ error: failure.error, reason: failure.reason, retryable: failure.retryable }, { status: failure.status });
+    return Response.json(
+      { error: failure.error, reason: failure.reason, retryable: failure.retryable },
+      { status: failure.status },
+    );
   } finally {
     clearTimeout(timeout);
   }

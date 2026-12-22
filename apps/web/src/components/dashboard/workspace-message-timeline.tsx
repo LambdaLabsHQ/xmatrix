@@ -1,9 +1,6 @@
 "use client";
 
-import {
-  computeMergedBlockBody,
-  findLastCoEditableRow
-} from "@/components/document/document-flow-continuity";
+import { computeMergedBlockBody, findLastCoEditableRow } from "@/components/document/document-flow-continuity";
 import {
   DOCUMENT_TAIL_TRIGGER_ATTACH_BUTTON_CLASS,
   DOCUMENT_TAIL_TRIGGER_TEXT_CLASS,
@@ -28,7 +25,7 @@ import {
   useState,
   type CSSProperties,
   type MouseEvent as ReactMouseEvent,
-  type ReactNode
+  type ReactNode,
 } from "react";
 import { createPortal } from "react-dom";
 import { Virtuoso, type Components as VirtuosoComponents } from "react-virtuoso";
@@ -38,48 +35,34 @@ import { channelTitle } from "./channel-links";
 import { openBrowserFileInput, openNativeAttachmentPanel } from "./composer-attachment-picker";
 import { isFoldOnlyTimelineRow } from "./conversation-activity-rows";
 import { CursorInstancePopover } from "./cursor-instance-popover";
-import {
-  DocumentJumpToTail
-} from "./document-block-controls";
+import { DocumentJumpToTail } from "./document-block-controls";
 import { FlowActiveMemoryCursorWindows, FlowTimelineMemoryHeader } from "./flow-linked-memory";
-import {
-  type LiveBlockCaretTarget
-} from "./lazy-live-block-editor";
-import {
-  hasNonEmptyDocumentSelection
-} from "./live-block-dom-helpers";
-import {
-  TAIL_INSERT_ANCHOR_KEY
-} from "./live-block-draft-state";
+import { type LiveBlockCaretTarget } from "./lazy-live-block-editor";
+import { hasNonEmptyDocumentSelection } from "./live-block-dom-helpers";
+import { TAIL_INSERT_ANCHOR_KEY } from "./live-block-draft-state";
 import { RemoteLiveInsertBlock } from "./live-block-slots";
+import { ChannelBlockInvocationProvider, MentionReadChannelScopeProvider } from "./mention-read-chip";
 import {
-  ChannelBlockInvocationProvider,
-  MentionReadChannelScopeProvider
-} from "./mention-read-chip";
-import {
-  EmptyConversation, MessageTimelineSkeleton,
-  TimelineHeightProbe
+  EmptyConversation,
+  MessageTimelineSkeleton,
+  TimelineHeightProbe,
 } from "./message-row-chrome";
-import {
-  MobileCursorRail
-} from "./mobile-cursor-rail";
+import { MobileCursorRail } from "./mobile-cursor-rail";
 import { PageReferenceScopeProvider } from "./page-reference-chip";
 import { createPostPaintScheduler } from "./post-paint-scheduler";
 import { AnsweredQuestionnairesProvider } from "./questionnaire-card";
-import {
-  blockCommentDraft, selectedAnchorQuoteRange
-} from "./reduction-request";
+import { blockCommentDraft, selectedAnchorQuoteRange } from "./reduction-request";
 import { ReductionRequestSelectionPopover } from "./reduction-request-selection";
 import {
   DESKTOP_TAIL_TRIGGER_SPACER_CLASS_NAME,
   DOCUMENT_COLUMN_CLASS_NAME,
-  TIMELINE_TOP_PADDING_CLASS_NAME
+  TIMELINE_TOP_PADDING_CLASS_NAME,
 } from "./row-frames";
 import {
   adoptTimelineRowHost,
   TIMELINE_OPENING_ROW_ATTRIBUTE,
   TimelineOpeningTail,
-  TimelineRowSlot
+  TimelineRowSlot,
 } from "./timeline-opening-tail";
 import {
   EMPTY_HEIGHT_ESTIMATES,
@@ -89,33 +72,30 @@ import {
   TAIL_TRIGGER_TEXT_HIDDEN_DESKTOP_CLASS_NAME,
   TIMELINE_SCROLLER_BASE_CLASS_NAME,
   TIMELINE_SCROLLER_SETTLING_CLASS_NAME,
-  TIMELINE_TOP_SLOT_FLOW_CLASS_NAME
+  TIMELINE_TOP_SLOT_FLOW_CLASS_NAME,
 } from "./timeline-precompute-cache";
-import {
-  estimateTimelineRowHeight
-} from "./timeline-view-model";
+import { estimateTimelineRowHeight } from "./timeline-view-model";
 import { TimelineVirtuosoScroller } from "./timeline-virtuoso-scroller";
 import { useDocumentRows } from "./use-document-rows";
 import { useDocumentViewport } from "./use-document-viewport";
 import { useFlowDocument } from "./use-flow-document";
+import { WORKING_CURSOR_STRIP_CLASS_NAME, WorkingCursorEdgeCounter } from "./working-cursor-row";
+import { TIMELINE_VIRTUAL_MIN_OVERSCAN_ITEMS, TIMELINE_VIRTUAL_VIEWPORT_PRELOAD_PX } from "./workspace-shell-constants";
 import {
-  WORKING_CURSOR_STRIP_CLASS_NAME,
-  WorkingCursorEdgeCounter
-} from "./working-cursor-row";
-import {
-  TIMELINE_VIRTUAL_MIN_OVERSCAN_ITEMS,
-  TIMELINE_VIRTUAL_VIEWPORT_PRELOAD_PX
-} from "./workspace-shell-constants";
-import {
-  isTimelineNearBottom, scrollTimelineToBottom,
-  useStableCallback
+  isTimelineNearBottom,
+  scrollTimelineToBottom,
+  useStableCallback,
 } from "./workspace-shell-helpers";
 import { type TimelineItem } from "./workspace-shell-message-model";
 
 const MOBILE_VIRTUAL_VIEWPORT_PRELOAD_PX = { top: 320, bottom: 240 };
+const CANVAS_CLICK_EXCLUSION_SELECTOR =
+  ".app-message-row, [data-testid='timeline-underfilled-top-spacer'], [data-testid='timeline-cap-tail-spacer'], [data-live-block-editor-wrap], [data-testid='document-tail-trigger'], [data-testid='message-selection-menu'], [data-testid='block-context-menu'], a, button, input, textarea, select, [role='button'], [role='link'], [role='menu'], [role='listbox'], [role='dialog']";
+
 export { timelineBelongsToChannel } from "./timeline-view-model";
 export type { TimelineJumpHandle, TimelineJumpOptions, TimelineJumpOutcome } from "./use-flow-document";
 export type { TimelineItem } from "./workspace-shell-message-model";
+
 interface TimelineVirtuosoContext {
   header: ReactNode;
   footer: ReactNode;
@@ -125,36 +105,57 @@ const TIMELINE_VIRTUOSO_COMPONENTS: VirtuosoComponents<TimelineItem, TimelineVir
   Footer: ({ context }) => context.footer,
   Scroller: TimelineVirtuosoScroller,
 };
-
 const exactTimelineRowHeight = (row: HTMLElement): number => row.getBoundingClientRect().height;
 
 export const MessageTimeline = memo(function MessageTimeline(props: Parameters<typeof useFlowDocument>[0]) {
   const model = useFlowDocument(props);
   const viewport = useDocumentViewport(model);
   const rendered = useDocumentRows(model, viewport);
+
+  const { callbacks } = model;
   const {
-    catalogChannel, isJoined, loading, timeline, hasWorkDock, hasChannels, olderLoading, error,
-    timelineScrollRef, messagesEndRef, onInterruptAgentInstance, onHandoffCursorInstance,
-    onComposeMention, inPageMargin, compactLayout, mobileHeaderSlot, documentHeaderSlot,
-    desktopDocumentFlow, draftChannelMode, provisional, onOpenTailDraft, onFocusTailComposer,
-    timelineEditBridgeRef, channel, activeLiveEdit, setActiveLiveEdit, focusedLiveBlockId,
-    setFocusedLiveBlockId, activeLiveInsert, setActiveLiveInsert, timelineListKey,
-    openingVirtuosoReadyKey, effectiveAgentScopeIds, loadingPageEdits, timelineById,
-    setActiveReductionComposer, messageById, inlineEditingActiveRef, isRowStreaming, openLiveEditBlock,
-    focusSubmittedEdit, stableOnEdit, stableOnRecall, stableOnOpenAgentTrace, stableOnOpenHumanProfile,
-    stableOnJumpToMessage, stableOnScrollPositionChange, timelineVirtuosoRef, timelineScrollRoot,
-    timelineUserGestureRef, postPrependWaitForUpwardGestureRef, prependSettlingRef, lastOlderRequestAtRef,
-    cancelAutoFillPin, hasTimelineContent, mobileCursorRailEnabled, openCursorPopover, closeCursorPopover,
-    cursorInstancesById, resolveRemoteDraftPresentation, crdtSessionPool, rows, tailAgentCursors,
-    memoryOwnerEligibleIds, pendingPlacement, linkedMemoryAssignment, activeLiveMemoryItems,
-    remoteInsertDraftsMap, openRedexes, jumpToNextOpenRedex, readingAnchor, canCommentOnRow,
-    effectiveTailSlot, hasSuppressedTailBlock, tailDraftHostRef, tailDraftHost, emptyTailSlotRef,
-    openingTailSlotRef, virtuosoTailSlotRef, leadingSuppressedTail, editorAboveReplies, listRows,
-    rowsAfterEditor, hasEditorAtEnd, initialOpeningAnchor, openingLocalOutbox,
+    channel: catalogChannel,
+    isJoined,
+    loading,
+    timeline,
+    hasWorkDock,
+    hasChannels,
+    olderLoading,
+    error,
+    timelineScrollRef,
+    messagesEndRef,
+    onInterruptAgentInstance,
+    onHandoffCursorInstance,
+    onComposeMention,
+    inPageMargin = false,
+    compactLayout = false,
+    mobileHeaderSlot,
+    documentHeaderSlot,
+    desktopDocumentFlow = false,
+    draftChannelMode = false,
+    provisional = false,
+    onOpenTailDraft,
+    onFocusTailComposer,
+    timelineEditBridgeRef,
+  } = props;
+  const {
+    channel, activeLiveEdit, setActiveLiveEdit, focusedLiveBlockId, setFocusedLiveBlockId,
+    activeLiveInsert, setActiveLiveInsert, timelineListKey, openingVirtuosoReadyKey,
+    effectiveAgentScopeIds, loadingPageEdits, timelineById, setActiveReductionComposer, messageById,
+    inlineEditingActiveRef, isRowStreaming, openLiveEditBlock, focusSubmittedEdit, timelineVirtuosoRef,
+    timelineScrollRoot, timelineUserGestureRef, postPrependWaitForUpwardGestureRef, prependSettlingRef,
+    lastOlderRequestAtRef, cancelAutoFillPin, hasTimelineContent, mobileCursorRailEnabled,
+    openCursorPopover, closeCursorPopover, cursorInstancesById, resolveRemoteDraftPresentation,
+    crdtSessionPool, rows, tailAgentCursors, memoryOwnerEligibleIds, pendingPlacement,
+    linkedMemoryAssignment, activeLiveMemoryItems, remoteInsertDraftsMap, openRedexes,
+    jumpToNextOpenRedex, readingAnchor, canCommentOnRow, effectiveTailSlot, hasSuppressedTailBlock,
+    tailDraftHostRef, tailDraftHost, emptyTailSlotRef, openingTailSlotRef, virtuosoTailSlotRef,
+    leadingSuppressedTail, editorAboveReplies, listRows, rowsAfterEditor, hasEditorAtEnd,
+    initialOpeningAnchor, openingLocalOutbox,
   } = model;
   const {
     stableTimelineItemKey, opening, settling, tailHandedOver, tailMounted, newestRowId, focusIndex,
-    openingStart, openingRows, openingIncludesHeader, openingViewportHeightPx, resolvedOpeningMeasure,
+    openingStart, openingRows, openingIncludesHeader, openingViewportHeightPx, openingViewportWidthPx, resolvedOpeningMeasure,
     capTailSpacerActive, canFillOlderDuringOpening, retryOpening, holdOpeningList, openingHoldActive,
     openingMeasureKey, openingHosts, releaseOpeningHost, handleOpeningMeasured, openingRef,
     tailHandedOverRef, handleOpeningListLanded, handleOpeningSettled, setTimelineScrollRoot,
@@ -168,26 +169,20 @@ export const MessageTimeline = memo(function MessageTimeline(props: Parameters<t
     mentionReadScope, channelBlockInvocationSource, pageReferenceScope, timelineFooterClassName,
     documentHeader, timelineHeader, handleCursorFlagClick, cursorPartition, aboveOffscreenItems,
     belowOffscreenItems, inspectedMobileActorKey, mobileCursorRailItems, handleMobileRailJump,
-    handleMobileRailInspect, transactions, mergeSavedInsert,
-    renderTimelineRow,
+    handleMobileRailInspect, transactions, mergeSavedInsert, renderTimelineRow,
   } = rendered;
-
 
   const openingRowHeights = resolvedOpeningMeasure?.rowHeights;
   const measuredRowHeights = openingRowHeights ? Array.from(openingRowHeights.values()) : [];
   const openingFallbackRowHeight = measuredRowHeights.length > 0
     ? measuredRowHeights.reduce((sum, h) => sum + h, 0) / measuredRowHeights.length : 64;
 
-  // A first message still owned by its editor stays pinned in `emptyTailSlotRef`
-  // above `<Virtuoso>` even after `xmatrix-summon:<id>` or early Agent replies
-  // arrive below it, preserving both document order and uninterrupted focus/IME.
   const tailInList = Boolean(tailDraftHost && rows.length > 0 && !leadingSuppressedTail && timelineScrollRoot);
-  const tailHandoverRef = useRef<{ listKey: string; parked: boolean; held: boolean }>({ listKey: "", parked: true, held: false });
+  const tailHandoverRef = useRef({ listKey: "", parked: true, held: false });
   const [, setTailHandoverTick] = useState(0);
   const parkedInEmpty = tailHandoverRef.current.listKey === timelineListKey ? tailHandoverRef.current.parked : true;
   const heldOpeningForHandover = tailHandoverRef.current.listKey === timelineListKey ? tailHandoverRef.current.held : false;
-  const effectiveParkedInEmpty = tailInList ? false : parkedInEmpty;
-  const keepListForTailHandover = Boolean(tailDraftHost && !tailInList && !effectiveParkedInEmpty && timelineScrollRoot);
+  const keepListForTailHandover = Boolean(tailDraftHost && !tailInList && !parkedInEmpty && timelineScrollRoot);
 
   useLayoutEffect(() => {
     if (!tailDraftHost) {
@@ -202,15 +197,11 @@ export const MessageTimeline = memo(function MessageTimeline(props: Parameters<t
       return;
     }
     tailHandoverRef.current = { listKey: timelineListKey, parked: false, held: tailMounted };
-    if (!opening && virtuosoTailSlotRef.current) {
-      adoptTimelineRowHost(virtuosoTailSlotRef.current, tailDraftHost);
-    }
+    if (!opening && virtuosoTailSlotRef.current) adoptTimelineRowHost(virtuosoTailSlotRef.current, tailDraftHost);
   }, [emptyTailSlotRef, tailDraftHostRef, virtuosoTailSlotRef, opening, tailDraftHost, tailInList, tailMounted, timelineListKey]);
 
   const hasDesktopTailDraftFlow = desktopDocumentFlow || Boolean(effectiveTailSlot);
-  const stableOnAttachTailFiles = useStableCallback((files: readonly File[]) => {
-    if (files.length > 0) onOpenTailDraft?.(files);
-  });
+  const stableOnAttachTailFiles = useStableCallback((files: readonly File[]) => { if (files.length > 0) onOpenTailDraft?.(files); });
   const tailAttachInputRef = useRef<HTMLInputElement | null>(null);
   const [tailAttachOwnerId] = useState(() => `tail-attach:${crypto.randomUUID()}`);
   const openTailMediaPicker = useStableCallback(() => {
@@ -219,138 +210,91 @@ export const MessageTimeline = memo(function MessageTimeline(props: Parameters<t
       openNativeAttachmentPanel({
         multiple: true,
         origin: { ownerId: tailAttachOwnerId, draftRevision: 0, scope: channel?.id ?? null },
-        deliver: (files) => {
-          if (files && files.length > 0) stableOnAttachTailFiles(Array.from(files));
-        },
+        deliver: (files) => { if (files?.length) stableOnAttachTailFiles(Array.from(files)); },
       });
       return;
     }
     openBrowserFileInput(tailAttachInputRef.current);
   });
-  const stableOnFocusTailComposer = useStableCallback(() => {
-    if (hasEditorAtEnd) onFocusTailComposer?.();
-  });
+  const stableOnFocusTailComposer = useStableCallback(() => { if (hasEditorAtEnd) onFocusTailComposer?.(); });
+
   const prevTailFollowRowCountRef = useRef<{ channelId: string | null; count: number; lastRowId?: string }>({
-    channelId: channel?.id ?? null,
-    count: rows.length,
-    lastRowId: newestRowId,
+    channelId: channel?.id ?? null, count: rows.length, lastRowId: newestRowId,
   });
   useLayoutEffect(() => {
-    const channelId = channel?.id ?? null;
+    const cid = channel?.id ?? null;
     const prev = prevTailFollowRowCountRef.current;
-    prevTailFollowRowCountRef.current = { channelId, count: rows.length, lastRowId: newestRowId };
+    prevTailFollowRowCountRef.current = { channelId: cid, count: rows.length, lastRowId: newestRowId };
     if (
-      !timelineScrollRoot ||
-      opening ||
-      settling ||
-      !tailInList ||
-      editorAboveReplies ||
-      prev.channelId !== channelId ||
-      rows.length <= prev.count ||
-      !newestRowId ||
-      newestRowId === prev.lastRowId ||
-      !effectiveTailSlot
-    ) {
-      return;
-    }
-    const tailFocused = Boolean(
-      typeof document !== "undefined" &&
-      document.activeElement instanceof Element &&
-      document.activeElement.closest('[data-testid="document-tail-slot"]'),
-    );
-    if (inlineEditingActiveRef.current) {
-      return;
-    }
-    if (!wasNearBottomRef.current && !tailFocused) {
-      return;
-    }
+      !timelineScrollRoot || opening || settling || !tailInList || editorAboveReplies
+      || prev.channelId !== cid || rows.length <= prev.count || !newestRowId || newestRowId === prev.lastRowId || !effectiveTailSlot
+    ) return;
+    const tailFocused = Boolean(typeof document !== "undefined" && document.activeElement instanceof Element && document.activeElement.closest('[data-testid="document-tail-slot"]'));
+    if (inlineEditingActiveRef.current || (!wasNearBottomRef.current && !tailFocused)) return;
+
     let cancelled = false;
-    let frame = 0;
-    let frame2 = 0;
-    let timer = 0;
-    let timer2 = 0;
-    const cancelPendingTailPin = () => {
+    let f1 = 0;
+    let f2 = 0;
+    let t1 = 0;
+    let t2 = 0;
+    const cancel = () => {
       if (cancelled) return;
       cancelled = true;
-      window.cancelAnimationFrame(frame);
-      window.cancelAnimationFrame(frame2);
-      window.clearTimeout(timer);
-      window.clearTimeout(timer2);
-      if (cancelPendingTailPinRef.current === cancelPendingTailPin) {
-        cancelPendingTailPinRef.current = null;
-      }
+      window.cancelAnimationFrame(f1);
+      window.cancelAnimationFrame(f2);
+      window.clearTimeout(t1);
+      window.clearTimeout(t2);
+      if (cancelPendingTailPinRef.current === cancel) cancelPendingTailPinRef.current = null;
     };
     cancelPendingTailPinRef.current?.();
-    cancelPendingTailPinRef.current = cancelPendingTailPin;
-    const pinTailInView = (force = false) => {
+    cancelPendingTailPinRef.current = cancel;
+    const pinTailInView = () => {
       if (cancelled || !wasNearBottomRef.current || inlineEditingActiveRef.current) return;
-      const activeRow = typeof document !== "undefined" && document.activeElement instanceof Element
-        ? document.activeElement.closest("[id^='message:']")
-        : null;
-      if (activeRow) return;
+      if (typeof document !== "undefined" && document.activeElement instanceof Element && document.activeElement.closest("[id^='message:']")) return;
       const root = timelineScrollRef.current;
       if (!root) return;
       const maxScrollTop = Math.max(0, root.scrollHeight - root.clientHeight);
-      if (!force && maxScrollTop - root.scrollTop <= 2) {
+      if (maxScrollTop - root.scrollTop <= 2) {
         wasNearBottomRef.current = true;
         return;
       }
       readingAnchor.setReadingMode(false);
       readingAnchor.release();
-      // Only invoke Virtuoso's `scrollToIndex` when far above the tail: `align: "end"` on `"LAST"`
-      // targets the row ABOVE the footer spacer, which otherwise pulls `scrollTop` upward and back
-      // down on every arriving message and remounts rows at the top of the overscan window.
       if (rows.length > 0 && maxScrollTop - root.scrollTop > root.clientHeight) {
         timelineVirtuosoRef.current?.scrollToIndex({ index: "LAST", align: "end" });
       }
       root.scrollTop = root.scrollHeight;
       wasNearBottomRef.current = true;
     };
-    // Wait for Frame 1 ResizeObserver (which runs after Frame 1 rAF) so Virtuoso
-    // replaces its defaultItemHeight estimate with the new row's measured height
-    // before we pin scrollTop; scrolling in Frame 1 rAF overshoots and remounts top rows.
-    frame = window.requestAnimationFrame(() => {
-      if (cancelled) return;
-      frame2 = window.requestAnimationFrame(() => pinTailInView());
-    });
-    timer = window.setTimeout(() => pinTailInView(), 80);
-    timer2 = window.setTimeout(() => pinTailInView(), 220);
-    return cancelPendingTailPin;
-  }, [cancelPendingTailPinRef, inlineEditingActiveRef, timelineVirtuosoRef, wasNearBottomRef, channel?.id, editorAboveReplies, effectiveTailSlot, messagesEndRef, newestRowId, opening, readingAnchor, rows.length, settling, tailInList, timelineScrollRef, timelineScrollRoot]);
+    f1 = window.requestAnimationFrame(() => { if (!cancelled) f2 = window.requestAnimationFrame(pinTailInView); });
+    t1 = window.setTimeout(pinTailInView, 80);
+    t2 = window.setTimeout(pinTailInView, 220);
+    return cancel;
+  }, [cancelPendingTailPinRef, inlineEditingActiveRef, timelineVirtuosoRef, wasNearBottomRef, channel?.id, editorAboveReplies, effectiveTailSlot, newestRowId, opening, readingAnchor, rows.length, settling, tailInList, timelineScrollRef, timelineScrollRoot]);
 
   const jumpToTailDraft = useStableCallback(() => {
-    readingAnchor.setReadingMode(false);
-    readingAnchor.release();
-    wasNearBottomRef.current = true;
-    const scrollRoot = timelineScrollRef.current;
-    if (rows.length > 0) {
-      timelineVirtuosoRef.current?.scrollToIndex({ index: "LAST", align: "end" });
-    }
-    if (scrollRoot) {
-      scrollRoot.scrollTop = scrollRoot.scrollHeight;
-      scrollTimelineToBottom(scrollRoot, messagesEndRef.current);
-      stableOnScrollPositionChange(true, scrollRoot.scrollTop);
-    }
-    stableOnFocusTailComposer();
+    const settleTailBottom = (withIndex: boolean, includeSlotScroll = true) => {
+      const root = timelineScrollRef.current;
+      readingAnchor.setReadingMode(false);
+      readingAnchor.release();
+      wasNearBottomRef.current = true;
+      if (withIndex && rows.length > 0) timelineVirtuosoRef.current?.scrollToIndex({
+        index: "LAST",
+        align: "end",
+      });
+      if (root) {
+        root.scrollTop = root.scrollHeight;
+        scrollTimelineToBottom(root, messagesEndRef.current);
+        if (includeSlotScroll && hasEditorAtEnd) {
+          root.querySelector<HTMLElement>('[data-testid="document-tail-slot"]')?.scrollIntoView({ block: "end" });
+          root.scrollTop = root.scrollHeight;
+        }
+        callbacks.onScrollPositionChange(true, root.scrollTop);
+      }
+      stableOnFocusTailComposer();
+    };
+    settleTailBottom(true, false);
     if (typeof window !== "undefined") {
-      const settleTailBottom = (withIndex: boolean) => {
-        const currentRoot = timelineScrollRef.current;
-        if (!currentRoot) return;
-        readingAnchor.setReadingMode(false);
-        readingAnchor.release();
-        if (withIndex && rows.length > 0) {
-          timelineVirtuosoRef.current?.scrollToIndex({ index: "LAST", align: "end" });
-        }
-        currentRoot.scrollTop = currentRoot.scrollHeight;
-        scrollTimelineToBottom(currentRoot, messagesEndRef.current);
-        if (hasEditorAtEnd) {
-          currentRoot.querySelector<HTMLElement>('[data-testid="document-tail-slot"]')?.scrollIntoView({ block: "end" });
-          currentRoot.scrollTop = currentRoot.scrollHeight;
-        }
-        wasNearBottomRef.current = true;
-        stableOnScrollPositionChange(true, currentRoot.scrollTop);
-        stableOnFocusTailComposer();
-      };
       window.requestAnimationFrame(() => {
         settleTailBottom(true);
         window.requestAnimationFrame(() => {
@@ -366,8 +310,7 @@ export const MessageTimeline = memo(function MessageTimeline(props: Parameters<t
     if (!hasDesktopTailDraftFlow || typeof window === "undefined") return;
     const onKeyDown = (event: KeyboardEvent) => {
       if (event.defaultPrevented || event.key !== "End" || event.metaKey || event.ctrlKey || event.altKey || event.shiftKey) return;
-      const target = event.target instanceof Element ? event.target : null;
-      if (target?.closest("input, textarea, select, [contenteditable='true'], [role='textbox'], [role='dialog']")) return;
+      if (event.target instanceof Element && event.target.closest("input, textarea, select, [contenteditable='true'], [role='textbox'], [role='dialog']")) return;
       event.preventDefault();
       jumpToTailDraft();
     };
@@ -396,7 +339,6 @@ export const MessageTimeline = memo(function MessageTimeline(props: Parameters<t
     const scheduler = createPostPaintScheduler(update, 64);
     scheduler.enqueue();
     timelineScrollRoot.addEventListener("scroll", scheduler.schedule, { passive: true });
-    // ResizeObserver already fires strictly post-layout before paint (0ms cached read).
     const resize = new ResizeObserver(update);
     resize.observe(timelineScrollRoot);
     resize.observe(anchor);
@@ -407,45 +349,32 @@ export const MessageTimeline = memo(function MessageTimeline(props: Parameters<t
     };
   }, [editorAboveReplies, hasDesktopTailDraftFlow, messagesEndRef, opening, rows.length, settling, tailDraftHost, timelineScrollRoot]);
 
-  const openingFooterMinHeight = opening && !tailHandedOver && tailDraftHost && resolvedOpeningMeasure
-    ? resolvedOpeningMeasure.footerHeight
-    : undefined;
+  const openingFooterMinHeight = opening && !tailHandedOver && tailDraftHost && resolvedOpeningMeasure ? resolvedOpeningMeasure.footerHeight : undefined;
   const attachOpeningTailSlot = useCallback((slot: HTMLDivElement | null) => {
     openingTailSlotRef.current = slot;
-    if (slot && tailDraftHost && openingRef.current && !tailHandedOverRef.current) {
-      adoptTimelineRowHost(slot, tailDraftHost);
-    }
+    if (slot && tailDraftHost && openingRef.current && !tailHandedOverRef.current) adoptTimelineRowHost(slot, tailDraftHost);
   }, [openingRef, openingTailSlotRef, tailHandedOverRef, tailDraftHost]);
   const attachVirtuosoTailSlot = useCallback((slot: HTMLDivElement | null) => {
     virtuosoTailSlotRef.current = slot;
-    if (slot && tailDraftHost && tailInList && !openingRef.current) {
-      adoptTimelineRowHost(slot, tailDraftHost);
-    }
+    if (slot && tailDraftHost && tailInList && !openingRef.current) adoptTimelineRowHost(slot, tailDraftHost);
   }, [openingRef, virtuosoTailSlotRef, tailDraftHost, tailInList]);
 
   const applyFlowSelectionDeletePlan = useStableCallback((plan: FlowSelectionDeletePlan) => {
-    // Only a single native editor or a standalone legacy grid can reach
-    // this path. Never split a range into independent mutations.
     if (plan.ops.length !== 1) return;
     const op = plan.ops[0]!;
     const item = timelineById.get(op.blockId);
     if (!item || !channel?.id) return;
     crdtSessionPool.evict(channel.id, op.blockId);
-    if (op.kind === "edit") {
-      void stableOnEdit(item, op.nextBody, { baseBody: op.baseBody });
-    } else {
-      stableOnRecall(item, { expectedEntityVersion: item.entityVersion });
-    }
-    if (plan.focusBlockId) {
-      focusSubmittedEdit(plan.focusBlockId, plan.focusCaretOffset, plan.focusBodyOverride);
-    } else {
+    if (op.kind === "edit") void callbacks.onEdit(item, op.nextBody, { baseBody: op.baseBody });
+    else callbacks.onRecall(item, { expectedEntityVersion: item.entityVersion });
+    if (plan.focusBlockId) focusSubmittedEdit(plan.focusBlockId, plan.focusCaretOffset, plan.focusBodyOverride);
+    else {
       setActiveLiveEdit(null);
       setFocusedLiveBlockId(null);
     }
   });
 
   const [rangeComment, setRangeComment] = useState<RangeComment | null>(null);
-
   useFlowSelectionDelete({
     containerRef: timelineScrollRef,
     openingTailMounted: tailMounted,
@@ -460,9 +389,8 @@ export const MessageTimeline = memo(function MessageTimeline(props: Parameters<t
   useEffect(() => {
     if (!timelineEditBridgeRef) return;
     timelineEditBridgeRef.current = {
-      openBlockEdit: (blockId, caret, initialBodyOverride, initialBaselineBody, initialFiles) => (
-        openLiveEditBlock(blockId, caret, initialBodyOverride, initialBaselineBody, initialFiles)
-      ),
+      openBlockEdit: (blockId, caret, initialBodyOverride, initialBaselineBody, initialFiles) =>
+        openLiveEditBlock(blockId, caret, initialBodyOverride, initialBaselineBody, initialFiles),
       closeInlineDrafts: () => {
         setActiveLiveEdit(null);
         setActiveLiveInsert(null);
@@ -484,57 +412,42 @@ export const MessageTimeline = memo(function MessageTimeline(props: Parameters<t
         }
         const { merged, joinOffset } = computeMergedBlockBody(last.body, tailBody);
         if (channel?.id) crdtSessionPool.evict(channel.id, last.messageId);
-        void stableOnEdit(last, merged, { baseBody: last.body });
+        void callbacks.onEdit(last, merged, { baseBody: last.body });
         focusSubmittedEdit(last.messageId, joinOffset, merged);
         return true;
       },
     };
-    return () => {
-      timelineEditBridgeRef.current = null;
-    };
-  }, [setActiveLiveEdit, setActiveLiveInsert, setActiveReductionComposer, channel?.id, crdtSessionPool, focusSubmittedEdit, isRowStreaming, mergeSavedInsert, openLiveEditBlock, rows, stableOnEdit, timelineEditBridgeRef]);
+    return () => { timelineEditBridgeRef.current = null; };
+  }, [setActiveLiveEdit, setActiveLiveInsert, setActiveReductionComposer, channel?.id, crdtSessionPool, focusSubmittedEdit, isRowStreaming, mergeSavedInsert, openLiveEditBlock, rows, callbacks, timelineEditBridgeRef]);
 
   const showDesktopTailTrigger = Boolean(desktopDocumentFlow && !hasEditorAtEnd && !activeLiveInsert && onOpenTailDraft && channel && isJoined);
-  // The inline card already sizes itself to its editor. A desktop refocus
-  // target below that editor would push the quote off the top on scroll-to-end.
-  const showDesktopTailRefocusSpacer = Boolean(
-    desktopDocumentFlow && hasEditorAtEnd && !activeLiveInsert && onOpenTailDraft && channel && isJoined && !isExtensionInlinePopover(),
-  );
+  const showDesktopTailRefocusSpacer = Boolean(desktopDocumentFlow && hasEditorAtEnd && !activeLiveInsert && onOpenTailDraft && channel && isJoined && !isExtensionInlinePopover());
   const showUnjoinedTailNotice = Boolean(desktopDocumentFlow && channel && !isJoined && !provisional);
   const quietTailCueVisibleOnAll = compactLayout || inPageMargin;
   const openOrFocusTailDraft = useStableCallback(() => {
-    if (!desktopDocumentFlow || !onOpenTailDraft || !channel || !isJoined) return;
-    if (hasNonEmptyDocumentSelection()) return;
+    if (!desktopDocumentFlow || !onOpenTailDraft || !channel || !isJoined || hasNonEmptyDocumentSelection()) return;
     if (hasEditorAtEnd && onFocusTailComposer?.()) return;
     onOpenTailDraft();
   });
+
   const handleTimelineCanvasClick = (event: ReactMouseEvent<HTMLDivElement>) => {
-    if (!desktopDocumentFlow || !isJoined) return;
-    if (!draftChannelMode && (!onOpenTailDraft || !channel)) return;
-    if (
-      event.button !== 0
-      || hasNonEmptyDocumentSelection()
-      || prependSettlingRef.current
-      || olderLoading
-      || performance.now() - lastOlderRequestAtRef.current < 400
-    ) {
-      return;
-    }
-    const target = event.target instanceof Element ? event.target : null;
-    if (!target) return;
-    if (
-      target.closest(
-        ".app-message-row, [data-testid='timeline-underfilled-top-spacer'], [data-testid='timeline-cap-tail-spacer'], [data-live-block-editor-wrap], [data-testid='document-tail-trigger'], [data-testid='message-selection-menu'], [data-testid='block-context-menu'], a, button, input, textarea, select, [role='button'], [role='link'], [role='menu'], [role='listbox'], [role='dialog']",
-      )
-    ) {
-      return;
-    }
-    if (draftChannelMode) {
-      onFocusTailComposer?.();
-      return;
-    }
-    openOrFocusTailDraft();
+    if (!desktopDocumentFlow || !isJoined || (!draftChannelMode && (!onOpenTailDraft || !channel))) return;
+    if (event.button !== 0 || hasNonEmptyDocumentSelection() || prependSettlingRef.current || olderLoading || performance.now() - lastOlderRequestAtRef.current < 400) return;
+    if (!(event.target instanceof Element) || event.target.closest(CANVAS_CLICK_EXCLUSION_SELECTOR)) return;
+    if (draftChannelMode) onFocusTailComposer?.();
+    else openOrFocusTailDraft();
   };
+
+  const unjoinedTailNotice = useMemo(() => (showUnjoinedTailNotice ? (
+    <div className={cn(
+      !compactLayout && !inPageMargin && DOCUMENT_COLUMN_CLASS_NAME,
+      compactLayout ? "px-4 py-3" : "px-[var(--mobile-content-inset,1.75rem)] py-3 md:px-[var(--app-doc-inset,1.25rem)]",
+      "text-sm text-muted-foreground/70",
+    )}>
+      Join this channel to write.
+    </div>
+  ) : null), [compactLayout, inPageMargin, showUnjoinedTailNotice]);
+
   const tailAttentionElement = useMemo(() => (
     tailAgentCursors.length > 0 || (activeLiveMemoryItems.length > 0 && channel) ? (
       <div
@@ -563,18 +476,14 @@ export const MessageTimeline = memo(function MessageTimeline(props: Parameters<t
                 liveInstanceId={placed.descriptor.liveInstanceId}
                 live={!placed.resting}
                 parked={placed.resting}
-                onFlagClick={(event) =>
-                  handleCursorFlagClick(
-                    {
-                      actorKind: "agent",
-                      actorId: placed.instanceId,
-                      label: placed.descriptor.label,
-                      statusText: placed.descriptor.verbText,
-                      face: placed.descriptor.face,
-                      color: placed.descriptor.color,
-                    },
-                    event,
-                  )}
+                onFlagClick={(event) => handleCursorFlagClick({
+                  actorKind: "agent",
+                  actorId: placed.instanceId,
+                  label: placed.descriptor.label,
+                  statusText: placed.descriptor.verbText,
+                  face: placed.descriptor.face,
+                  color: placed.descriptor.color,
+                }, event)}
               />
             ))}
           </div>
@@ -590,32 +499,19 @@ export const MessageTimeline = memo(function MessageTimeline(props: Parameters<t
         role="button"
         tabIndex={0}
         aria-label="Write in document"
-        onClick={() => {
+        onClick={openOrFocusTailDraft}
+        onKeyDown={(event) => { if (event.key === "Enter" || event.key === " ") {
+          event.preventDefault();
           openOrFocusTailDraft();
-        }}
-        onKeyDown={(event) => {
-          if (event.key === "Enter" || event.key === " ") {
-            event.preventDefault();
-            openOrFocusTailDraft();
-          }
-        }}
+        } }}
         className={TAIL_TRIGGER_BUTTON_CLASS_NAME}
       >
         <div
-          className={
-            !compactLayout && !inPageMargin
-              ? TAIL_TRIGGER_INNER_FLOW_CLASS_NAME
-              : cn(
-                  compactLayout
-                    ? cn("px-5", DOCUMENT_TAIL_TRIGGER_TOP_PADDING_CLASS)
-                    : cn("px-[var(--mobile-content-inset,1.75rem)] md:px-[var(--app-doc-inset,1.25rem)]", DOCUMENT_TAIL_TRIGGER_TOP_PADDING_CLASS),
-                  "flex items-center justify-between gap-2",
-                )
-          }
+          className={!compactLayout && !inPageMargin
+            ? TAIL_TRIGGER_INNER_FLOW_CLASS_NAME
+            : cn(compactLayout ? "px-5" : "px-[var(--mobile-content-inset,1.75rem)] md:px-[var(--app-doc-inset,1.25rem)]", DOCUMENT_TAIL_TRIGGER_TOP_PADDING_CLASS, "flex items-center justify-between gap-2")}
         >
-          <span
-            className={!quietTailCueVisibleOnAll ? TAIL_TRIGGER_TEXT_HIDDEN_DESKTOP_CLASS_NAME : DOCUMENT_TAIL_TRIGGER_TEXT_CLASS}
-          >
+          <span className={!quietTailCueVisibleOnAll ? TAIL_TRIGGER_TEXT_HIDDEN_DESKTOP_CLASS_NAME : DOCUMENT_TAIL_TRIGGER_TEXT_CLASS}>
             Write, or @agent…
           </span>
           {onOpenTailDraft && (
@@ -634,11 +530,8 @@ export const MessageTimeline = memo(function MessageTimeline(props: Parameters<t
                 }}
               />
               <button
-                type="button"
-                aria-label="Attach photo or video"
-                title="Attach photo, video, or file"
-                data-testid="document-tail-attach"
-                data-live-block-attach-trigger="true"
+                type="button" aria-label="Attach photo or video" title="Attach photo, video, or file"
+                data-testid="document-tail-attach" data-live-block-attach-trigger="true"
                 onClick={(event) => {
                   event.stopPropagation();
                   openTailMediaPicker();
@@ -652,18 +545,16 @@ export const MessageTimeline = memo(function MessageTimeline(props: Parameters<t
         </div>
       </div>
     ) : showDesktopTailRefocusSpacer ? (
-      <div
-        aria-hidden="true"
-        className={cn(DESKTOP_TAIL_TRIGGER_SPACER_CLASS_NAME, "cursor-text")}
-      />
+      <div aria-hidden="true" className={cn(DESKTOP_TAIL_TRIGGER_SPACER_CLASS_NAME, "cursor-text")} />
     ) : null
   ), [compactLayout, inPageMargin, onOpenTailDraft, openOrFocusTailDraft, openTailMediaPicker, quietTailCueVisibleOnAll, showDesktopTailRefocusSpacer, showDesktopTailTrigger, stableOnAttachTailFiles]);
-  const editorReplies = useMemo(() => rowsAfterEditor.length
-    ? (
-      <div ref={observeEditorReplies}>
-        {rowsAfterEditor.map((row, index) => renderTimelineRow(nextTimelineFirstItemIndex + listRows.length + index, row))}
-      </div>
-    ) : null, [listRows.length, nextTimelineFirstItemIndex, observeEditorReplies, renderTimelineRow, rowsAfterEditor]);
+
+  const editorReplies = useMemo(() => rowsAfterEditor.length ? (
+    <div ref={observeEditorReplies}>
+      {rowsAfterEditor.map((row, index) => renderTimelineRow(nextTimelineFirstItemIndex + listRows.length + index, row))}
+    </div>
+  ) : null, [listRows.length, nextTimelineFirstItemIndex, observeEditorReplies, renderTimelineRow, rowsAfterEditor]);
+
   const sharedTimelineFooterTrailing = useMemo(() => (
     <>
       {editorReplies}
@@ -683,19 +574,10 @@ export const MessageTimeline = memo(function MessageTimeline(props: Parameters<t
       })}
       {tailAttentionElement}
       <LiveChannelVoiceBlock channelId={channel?.id ?? null} compactLayout={compactLayout} inPageMargin={inPageMargin} />
-      {showUnjoinedTailNotice && (
-        <div
-          className={cn(
-            !compactLayout && !inPageMargin && DOCUMENT_COLUMN_CLASS_NAME,
-            compactLayout ? "px-4 py-3" : "px-[var(--mobile-content-inset,1.75rem)] py-3 md:px-[var(--app-doc-inset,1.25rem)]",
-            "text-sm text-muted-foreground/70",
-          )}
-        >
-          Join this channel to write.
-        </div>
-      )}
+      {unjoinedTailNotice}
     </>
-  ), [editorReplies, remoteInsertDraftsMap, resolveRemoteDraftPresentation, compactLayout, inPageMargin, tailAttentionElement, channel?.id, showUnjoinedTailNotice]);
+  ), [editorReplies, remoteInsertDraftsMap, resolveRemoteDraftPresentation, compactLayout, inPageMargin, tailAttentionElement, channel?.id, unjoinedTailNotice]);
+
   const virtuosoContext = useMemo(() => ({
     header: opening
       ? openingIncludesHeader
@@ -714,51 +596,47 @@ export const MessageTimeline = memo(function MessageTimeline(props: Parameters<t
         <TimelineHeightProbe />
       </div>
     ),
-  }), [
-    opening, openingIncludesHeader, resolvedOpeningMeasure, timelineHeader, messagesEndRef,
-    timelineFooterClassName, openingFooterMinHeight, attachVirtuosoTailSlot,
-    sharedTimelineFooterTrailing, tailTriggerElement,
-  ]);
+  }), [opening, openingIncludesHeader, resolvedOpeningMeasure, timelineHeader, messagesEndRef, timelineFooterClassName, openingFooterMinHeight, attachVirtuosoTailSlot, sharedTimelineFooterTrailing, tailTriggerElement]);
 
   const shouldMountVirtuoso = Boolean(
-    (hasTimelineContent || keepListForTailHandover)
-    && !holdOpeningList
+    (hasTimelineContent || keepListForTailHandover) && !holdOpeningList
     && (!opening || keepListForTailHandover || (!openingHoldActive && openingVirtuosoReadyKey === timelineListKey))
     && timelineScrollRoot,
   );
   const computeTimelineItemKey = useCallback((_index: number, message: TimelineItem) => stableTimelineItemKey(message), [stableTimelineItemKey]);
   const timelineHeightEstimates = useMemo(
-    () => (shouldMountVirtuoso
-      ? listRows.map((row) => resolvedOpeningMeasure?.rowHeights.get(stableTimelineItemKey(row)) ?? estimateTimelineRowHeight(row))
-      : EMPTY_HEIGHT_ESTIMATES),
+    () => (shouldMountVirtuoso ? listRows.map((row) => resolvedOpeningMeasure?.rowHeights.get(stableTimelineItemKey(row)) ?? estimateTimelineRowHeight(row)) : EMPTY_HEIGHT_ESTIMATES),
     [resolvedOpeningMeasure?.rowHeights, listRows, shouldMountVirtuoso, stableTimelineItemKey],
   );
-  const rowEntryById = useMemo(
-    () => {
-      if (openingHosts.size === 0) return null;
-      if (opening && !shouldMountVirtuoso) {
-        return new Map(openingRows.map((item, idx) => [stableTimelineItemKey(item), { item, index: openingStart + idx }] as const));
-      }
-      return new Map(rows.map((item, idx) => [stableTimelineItemKey(item), { item, index: idx }] as const));
-    },
-    [opening, openingHosts.size, openingRows, openingStart, rows, shouldMountVirtuoso, stableTimelineItemKey],
-  );
+  const rowEntryById = useMemo(() => {
+    if (openingHosts.size === 0) return null;
+    if (opening && !shouldMountVirtuoso) return new Map(openingRows.map((item, idx) => [stableTimelineItemKey(item), {
+      item,
+      index: openingStart + idx,
+    }] as const));
+    return new Map(rows.map((item, idx) => [stableTimelineItemKey(item), { item, index: idx }] as const));
+  }, [opening, openingHosts.size, openingRows, openingStart, rows, shouldMountVirtuoso, stableTimelineItemKey]);
   const renderVirtuosoItem = useCallback((index: number, message: TimelineItem) => {
     const rowKey = stableTimelineItemKey(message);
     const host = openingHosts.get(rowKey);
     if (opening && (host || !settling)) return <div style={{ height: openingRowHeights?.get(rowKey) ?? openingFallbackRowHeight }} />;
-    return host
-      ? <TimelineRowSlot host={host} onRelease={() => releaseOpeningHost(rowKey)} />
-      : renderTimelineRow(index, message);
+    return host ? <TimelineRowSlot
+      host={host}
+      onRelease={() => releaseOpeningHost(rowKey)}
+    /> : renderTimelineRow(index, message);
   }, [opening, openingFallbackRowHeight, openingHosts, openingRowHeights, releaseOpeningHost, renderTimelineRow, settling, stableTimelineItemKey]);
 
-  const bottomDockReserveStyle: CSSProperties | undefined = !inPageMargin
-    ? {
-        paddingBottom: hasWorkDock
-          ? "var(--app-channel-bottom-dock-clearance, calc(7.5rem + var(--app-safe-area-bottom, 0px)))"
-          : "var(--mobile-bottom-safe, var(--app-safe-area-bottom, 0px))",
-      }
-    : undefined;
+  const bottomDockReserveStyle: CSSProperties | undefined = !inPageMargin ? {
+    paddingBottom: hasWorkDock
+      ? "var(--app-channel-bottom-dock-clearance, calc(7.5rem + var(--app-safe-area-bottom, 0px)))"
+      : "var(--mobile-bottom-safe, var(--app-safe-area-bottom, 0px))",
+  } : undefined;
+  const timelineSkeleton = <MessageTimelineSkeleton
+    messageCount={catalogChannel?.messageCount}
+    compactLayout={compactLayout}
+    reserveDesktopTail={showDesktopTailTrigger}
+  />;
+  const isAgentPopover = openCursorPopover?.details.actorKind !== "user";
 
   return (
     <PageReferenceScopeProvider scope={pageReferenceScope}>
@@ -766,406 +644,371 @@ export const MessageTimeline = memo(function MessageTimeline(props: Parameters<t
         <MentionReadChannelScopeProvider scope={mentionReadScope}>
           <ChannelBlockInvocationProvider source={channelBlockInvocationSource}>
             <CursorMotionScopeProvider scopeKey={channel?.id ?? null} scrollContainer={timelineScrollRoot}>
-            <div
-              data-timeline-frame
-              data-mobile-cursor-rail={mobileCursorRailEnabled ? "true" : undefined}
-              data-desktop-tail-flow={hasDesktopTailDraftFlow ? "true" : undefined}
-              style={bottomDockReserveStyle}
-              className="app-message-timeline-frame @container/doc-surface relative flex min-h-0 flex-1 flex-col"
-            >
-              {!inPageMargin && (
-                // Match the timeline's usable width before centering either edge rail.
-                // Classic scrollbars reserve a gutter here, overlay scrollbars reserve none.
-                <div className="pointer-events-none absolute inset-x-0 top-0 z-20 overflow-hidden [scrollbar-gutter:stable]">
-                  <div
-                    data-timeline-top-slot
-                    data-open-redex-count={openRedexes.length || undefined}
-                    className={
-                      !compactLayout
-                        ? TIMELINE_TOP_SLOT_FLOW_CLASS_NAME
-                        : "flex items-center justify-between gap-2 px-[var(--mobile-content-inset,1.75rem)] py-1.5 empty:hidden md:px-[var(--app-doc-inset,1.25rem)] [&>button]:pointer-events-auto"
-                    }
-                  >
-                    {!mobileCursorRailEnabled && (
-                      <WorkingCursorEdgeCounter
-                        direction="above"
-                        blockIds={cursorPartition.aboveBlockIds}
-                        items={aboveOffscreenItems}
-                        onJump={stableOnJumpToMessage}
-                      />
-                    )}
-                    {openRedexes.length > 0 && (
-                      <button
-                        type="button"
-                        data-testid="open-redex-jump-pill"
-                        onClick={jumpToNextOpenRedex}
-                        className="ml-auto inline-flex shrink-0 items-center gap-1 rounded-full bg-[color-mix(in_oklab,var(--m-ink-attention,var(--accent))_12%,transparent)] px-2.5 py-0.5 text-[11.5px] font-medium text-[var(--m-ink-attention,var(--accent))] transition-colors hover:bg-[color-mix(in_oklab,var(--m-ink-attention,var(--accent))_20%,transparent)]"
-                        title={openRedexes.map((entry) => entry.label).join(" · ")}
-                      >
-                        <span>{openRedexes.length} 项待处理</span>
-                      </button>
-                    )}
-                  </div>
-                </div>
-              )}
               <div
-                ref={setTimelineScrollRoot}
-                data-document-tail-flow={hasDesktopTailDraftFlow ? "true" : undefined}
-                data-editor-above-replies={editorAboveReplies ? "" : undefined}
-                data-opening-focus={opening && focusIndex !== null ? focusIndex : undefined}
-                data-opening-edit={opening && !initialOpeningAnchor.useTailOpening && initialOpeningAnchor.edit ? "" : undefined}
-                onClick={handleTimelineCanvasClick}
-                onPointerDown={handleTimelinePointerDown}
-                onKeyDown={handleTimelineKeyDown}
-                onTouchStart={handleTimelineScrollGesture}
-                onTouchMove={handleTimelineScrollStart}
-                onWheel={() => { handleTimelineScrollGesture(); handleTimelineScrollStart(); }}
-                onScroll={(event) => {
-                  const scrollTop = event.currentTarget.scrollTop;
-                  const nearBottom = isTimelineNearBottom(event.currentTarget);
-                  const movedUp = !jumpStartRef.current && scrollTop < lastObservedTimelineScrollTopRef.current - 1;
-                  lastObservedTimelineScrollTopRef.current = scrollTop;
-                  wasNearBottomRef.current = nearBottom;
-                  if (!opening && !settling && !nearBottom && movedUp) {
-                    timelineUserGestureRef.current = true;
-                    cancelAutoFillPin();
-                    cancelPendingTailPinRef.current?.();
-                  } else if (!nearBottom) {
-                    cancelPendingTailPinRef.current?.();
-                  }
-                  readingAnchor.setReadingMode(!opening && !settling && rows.length > 0);
-                  stableOnScrollPositionChange(nearBottom, scrollTop);
-                  const postPrependTopThresholdPx = Math.round((event.currentTarget.clientHeight || 800) * 0.5);
-                  const blockedByPostPrepend = postPrependWaitForUpwardGestureRef.current && (prependSettlingRef.current || scrollTop > 200);
-                  if (!prependSettlingRef.current && movedUp && scrollTop <= 200) postPrependWaitForUpwardGestureRef.current = false;
-                  if (!blockedByPostPrepend && ((movedUp && scrollTop <= olderPrefetchThresholdPx) || scrollTop <= postPrependTopThresholdPx)) {
-                    requestOlderHistoryIfEligible();
-                  }
-                }}
-                style={compactLayout ? ({ "--app-message-avatar-size": "2rem" } as CSSProperties) : undefined}
-                className={
-                  !draftChannelMode && !hasWorkDock && !compactLayout
-                    ? (settling ? TIMELINE_SCROLLER_SETTLING_CLASS_NAME : TIMELINE_SCROLLER_BASE_CLASS_NAME)
-                    : cn(
-                        TIMELINE_SCROLLER_BASE_CLASS_NAME,
-                        draftChannelMode && "cursor-text",
-                        hasWorkDock && "app-message-timeline-work-dock-offset",
-                        compactLayout && "pt-2 [&_.rich-message]:text-[14px] [&_.rich-message]:leading-[1.68] [&_.app-message-meta_.app-shared-chip]:!bg-transparent [&_.app-message-meta_.app-shared-chip]:!px-1 [&_.app-message-meta_.app-shared-chip]:!text-[11px] [&_.app-message-meta_.app-shared-chip]:!shadow-none",
-                        settling && "[&_[data-testid=virtuoso-item-list]]:invisible",
-                      )
-                }
+                data-timeline-frame
+                data-mobile-cursor-rail={mobileCursorRailEnabled ? "true" : undefined}
+                data-desktop-tail-flow={hasDesktopTailDraftFlow ? "true" : undefined}
+                style={bottomDockReserveStyle}
+                className="app-message-timeline-frame @container/doc-surface relative flex min-h-0 flex-1 flex-col"
               >
-                {!draftChannelMode && !hasSuppressedTailBlock && loading && !hasTimelineContent && (
-                  <MessageTimelineSkeleton
-                    messageCount={catalogChannel?.messageCount}
-                    compactLayout={compactLayout}
-                    reserveDesktopTail={showDesktopTailTrigger}
-                  />
-                )}
-                {!draftChannelMode && !loading && !hasChannels && (
-                  <EmptyConversation title="No flows yet" body="Start one with New flow, then mention an agent in it." />
-                )}
-                {!draftChannelMode && !loading && hasChannels && !channel && (
-                  <EmptyConversation title="No conversation open" body="Pick one from the list, or start a new one." />
-                )}
-                {!draftChannelMode && !hasSuppressedTailBlock && !loading && hasChannels && channel && !hasTimelineContent && (
-                  <div>
-                    {mobileHeaderSlot && <div className="-mt-2 md:hidden">{mobileHeaderSlot}</div>}
-                    {(documentHeaderSlot || linkedMemoryAssignment.headerEntries.length > 0) && (
-                      <div className={cn(!compactLayout && !inPageMargin && TIMELINE_TOP_PADDING_CLASS_NAME, !compactLayout && !inPageMargin && DOCUMENT_COLUMN_CLASS_NAME)}>
-                        <FlowTimelineMemoryHeader
-                          documentHeaderSlot={documentHeaderSlot}
-                          channelId={channel.id}
-                          headerEntries={linkedMemoryAssignment.headerEntries}
-                          canWriteFlow={isJoined}
+                {!inPageMargin && (
+                  <div className="pointer-events-none absolute inset-x-0 top-0 z-20 overflow-hidden [scrollbar-gutter:stable]">
+                    <div
+                      data-timeline-top-slot
+                      data-open-redex-count={openRedexes.length || undefined}
+                      className={!compactLayout
+                        ? TIMELINE_TOP_SLOT_FLOW_CLASS_NAME
+                        : "flex items-center justify-between gap-2 px-[var(--mobile-content-inset,1.75rem)] py-1.5 empty:hidden md:px-[var(--app-doc-inset,1.25rem)] [&>button]:pointer-events-auto"}
+                    >
+                      {!mobileCursorRailEnabled && (
+                        <WorkingCursorEdgeCounter
+                          direction="above"
+                          blockIds={cursorPartition.aboveBlockIds}
+                          items={aboveOffscreenItems}
+                          onJump={callbacks.onJumpToMessage}
                         />
-                      </div>
-                    )}
-                    <EmptyConversation title={`#${channelTitle(channel)}`} body={error || "No messages yet."} nothingSaid={!error} />
-                    {tailAttentionElement}
-      <LiveChannelVoiceBlock channelId={channel?.id ?? null} compactLayout={compactLayout} inPageMargin={inPageMargin} />
-                    {tailTriggerElement}
-                    {showUnjoinedTailNotice && (
-                      <div
-                        className={cn(
-                          !compactLayout && !inPageMargin && DOCUMENT_COLUMN_CLASS_NAME,
-                          compactLayout ? "px-4 py-3" : "px-[var(--mobile-content-inset,1.75rem)] py-3 md:px-[var(--app-doc-inset,1.25rem)]",
-                          "text-sm text-muted-foreground/70",
-                        )}
-                      >
-                        Join this channel to write.
-                      </div>
-                    )}
+                      )}
+                      {openRedexes.length > 0 && (
+                        <button
+                          type="button" data-testid="open-redex-jump-pill" onClick={jumpToNextOpenRedex}
+                          className="ml-auto inline-flex shrink-0 items-center gap-1 rounded-full bg-[color-mix(in_oklab,var(--m-ink-attention,var(--accent))_12%,transparent)] px-2.5 py-0.5 text-[11.5px] font-medium text-[var(--m-ink-attention,var(--accent))] transition-colors hover:bg-[color-mix(in_oklab,var(--m-ink-attention,var(--accent))_20%,transparent)]"
+                          title={openRedexes.map((entry) => entry.label).join(" · ")}
+                        >
+                          <span>{openRedexes.length} 项待处理</span>
+                        </button>
+                      )}
+                    </div>
                   </div>
                 )}
-                {/* The header precedes the first block even when its editor
-                    is pinned outside the list to preserve focus and IME. */}
-                {leadingSuppressedTail && documentHeader}
-                {tailDraftHost && (
-                  <section
-                    ref={emptyTailSlotRef}
-                    data-tail-empty-slot=""
-                    data-pending-inline-host={loading || tailInList ? "" : undefined}
-                    className={cn(
-                      (draftChannelMode || hasSuppressedTailBlock)
-                        && !leadingSuppressedTail
-                        && !tailInList
-                        && !compactLayout
-                        && !inPageMargin
-                        && TIMELINE_TOP_PADDING_CLASS_NAME,
-                    )}
-                  />
-                )}
-                {/* Mount row & tail portals BEFORE TimelineOpeningTail so every persistent
-                    LiveBlockEditor creates its ProseMirror EditorView in useLayoutEffect
-                    before TimelineOpeningTail adopts hosts and measures first-frame heights. */}
-                {openingHosts.size > 0 && rowEntryById && Array.from(openingHosts.entries()).map(([rowId, host]) => {
-                  const entry = rowEntryById.get(rowId);
-                  return entry ? createPortal(renderTimelineRow(nextTimelineFirstItemIndex + entry.index, entry.item), host, rowId) : null;
-                })}
-                {tailDraftHost && effectiveTailSlot ? createPortal(effectiveTailSlot, tailDraftHost, "document-tail-slot") : null}
-                {(tailMounted || (keepListForTailHandover && heldOpeningForHandover)) && timelineScrollRoot && (
-                  <TimelineOpeningTail
-                    key={`opening:${timelineListKey}`} scrollRoot={timelineScrollRoot} includesHeader={openingIncludesHeader}
-                    focusIndex={focusIndex}
-                    edit={initialOpeningAnchor.useTailOpening ? undefined : initialOpeningAnchor.edit}
-                    hidden={openingHoldActive}
-                    holdSettle={openingHoldActive}
-                    deferCapGesture={capTailSpacerActive}
-                    guaranteedViewportFilled={
-                      openingViewportHeightPx > 0
-                      && !pendingPlacement
-                      && !loadingPageEdits
-                      && (
-                        (openingStart === 0 && !canFillOlderDuringOpening)
-                        || openingRows.reduce(
-                          (sum, row) => sum + (row.autoFold || row.githubSlip || row.isEvent || isFoldOnlyTimelineRow(row) ? 28 : 31),
-                          0,
-                        ) >= openingViewportHeightPx
-                      )
+                <div
+                  ref={setTimelineScrollRoot}
+                  data-document-tail-flow={hasDesktopTailDraftFlow ? "true" : undefined}
+                  data-editor-above-replies={editorAboveReplies ? "" : undefined}
+                  data-opening-focus={opening && focusIndex !== null ? focusIndex : undefined}
+                  data-opening-edit={opening && !initialOpeningAnchor.useTailOpening && initialOpeningAnchor.edit ? "" : undefined}
+                  onClick={handleTimelineCanvasClick}
+                  onPointerDown={handleTimelinePointerDown}
+                  onKeyDown={handleTimelineKeyDown}
+                  onTouchStart={handleTimelineScrollGesture}
+                  onTouchMove={handleTimelineScrollStart}
+                  onWheel={() => {
+                    handleTimelineScrollGesture();
+                    handleTimelineScrollStart();
+                  }}
+                  onScroll={(event) => {
+                    const scrollTop = event.currentTarget.scrollTop;
+                    const nearBottom = isTimelineNearBottom(event.currentTarget);
+                    const movedUp = !jumpStartRef.current && scrollTop < lastObservedTimelineScrollTopRef.current - 1;
+                    lastObservedTimelineScrollTopRef.current = scrollTop;
+                    wasNearBottomRef.current = nearBottom;
+                    if (!opening && !settling && !nearBottom && movedUp) {
+                      timelineUserGestureRef.current = true;
+                      cancelAutoFillPin();
+                      cancelPendingTailPinRef.current?.();
+                    } else if (!nearBottom) {
+                      cancelPendingTailPinRef.current?.();
                     }
-                    measureKey={openingMeasureKey}
-                    header={pendingPlacement?.header ? <><span hidden data-flow-layout-pending />{timelineHeader}</> : timelineHeader}
-                    footer={
-                      tailDraftHost || showDesktopTailTrigger || showDesktopTailRefocusSpacer || tailAttentionElement || showUnjoinedTailNotice || Boolean(remoteInsertDraftsMap.get(TAIL_INSERT_ANCHOR_KEY)?.length) ? (
-                        <>
-                          {tailDraftHost ? <div ref={attachOpeningTailSlot} /> : null}
-                          {sharedTimelineFooterTrailing}
-                          {(showDesktopTailTrigger || showDesktopTailRefocusSpacer) ? (
-                            <div aria-hidden="true" className={DESKTOP_TAIL_TRIGGER_SPACER_CLASS_NAME} />
-                          ) : null}
-                        </>
-                      ) : undefined
+                    readingAnchor.setReadingMode(!opening && !settling && rows.length > 0);
+                    callbacks.onScrollPositionChange(nearBottom, scrollTop);
+                    const postPrependTopThresholdPx = Math.round((event.currentTarget.clientHeight || 800) * 0.5);
+                    const blocked = postPrependWaitForUpwardGestureRef.current && (prependSettlingRef.current || scrollTop > 200);
+                    if (!prependSettlingRef.current && movedUp && scrollTop <= 200) postPrependWaitForUpwardGestureRef.current = false;
+                    if (!blocked && ((movedUp && scrollTop <= olderPrefetchThresholdPx) || scrollTop <= postPrependTopThresholdPx)) {
+                      requestOlderHistoryIfEligible();
                     }
-                    footerClassName={timelineFooterClassName}
-                    onMeasured={handleOpeningMeasured} onListLanded={handleOpeningListLanded} onSettled={handleOpeningSettled}
-                  >
-                    {openingRows.map((message, index) => {
-                      const rowKey = stableTimelineItemKey(message);
-                      const host = openingHosts.get(rowKey);
-                      const pendingEdits = loadingPageEdits && message.messageId
-                        && memoryOwnerEligibleIds.has(message.messageId) && effectiveAgentScopeIds.includes(message.messageId);
-                      return host && (
-                        <div
-                          key={rowKey}
-                          ref={(slot) => {
-                            if (slot) adoptTimelineRowHost(slot, host);
-                          }}
-                          data-flow-layout-pending={pendingEdits || pendingPlacement?.rows.has(message.messageId || message.id) || undefined}
-                          data-opening-index={focusIndex === openingStart + index ? focusIndex : undefined}
-                          {...{ [TIMELINE_OPENING_ROW_ATTRIBUTE]: rowKey }}
-                        />
-                      );
-                    })}
-                  </TimelineOpeningTail>
-                )}
-                {shouldMountVirtuoso && timelineScrollRoot && (
-                  <Virtuoso
-                    key={timelineListKey} ref={timelineVirtuosoRef} customScrollParent={timelineScrollRoot}
-                    skipAnimationFrameInResizeObserver data={listRows} firstItemIndex={nextTimelineFirstItemIndex}
-                    initialTopMostItemIndex={openingLocalOutbox ? 0 : { index: initialOpeningAnchor.index, align: initialOpeningAnchor.align }}
-                    initialItemCount={openingLocalOutbox ? listRows.length : 0}
-                    heightEstimates={timelineHeightEstimates}
-                    increaseViewportBy={
-                      (compactLayout || timelineScrollRoot.clientWidth < 768)
-                      && !focusedLiveBlockId
-                      && !activeLiveEdit
-                      && !activeLiveInsert
-                        ? MOBILE_VIRTUAL_VIEWPORT_PRELOAD_PX
-                        : TIMELINE_VIRTUAL_VIEWPORT_PRELOAD_PX
-                    }
-                    minOverscanItemCount={TIMELINE_VIRTUAL_MIN_OVERSCAN_ITEMS} atTopThreshold={olderPrefetchThresholdPx}
-                    atTopStateChange={handleTimelineAtTopStateChange} computeItemKey={computeTimelineItemKey}
-                    itemSize={exactTimelineRowHeight} itemsRendered={handleTimelineItemsRendered}
-                    components={TIMELINE_VIRTUOSO_COMPONENTS} context={virtuosoContext} itemContent={renderVirtuosoItem}
-                  />
-                )}
-              </div>
-              {!draftChannelMode && !hasSuppressedTailBlock && (holdOpeningList || (hasTimelineContent && !timelineScrollRoot)) && (
-                <div className="pointer-events-none absolute inset-0 z-[2] overflow-hidden bg-background">
-                  {retryOpening ? (
-                    <div role="alert" className="pointer-events-auto flex h-full items-center justify-center gap-3 p-4 text-sm">
-                      <span>Couldn’t load the latest conversation.</span>
-                      <button type="button" className="font-medium underline" onClick={retryOpening}>Retry</button>
+                  }}
+                  style={compactLayout ? ({ "--app-message-avatar-size": "2rem" } as CSSProperties) : undefined}
+                  className={
+                    !draftChannelMode && !hasWorkDock && !compactLayout
+                      ? (settling ? TIMELINE_SCROLLER_SETTLING_CLASS_NAME : TIMELINE_SCROLLER_BASE_CLASS_NAME)
+                      : cn(
+                          TIMELINE_SCROLLER_BASE_CLASS_NAME,
+                          draftChannelMode && "cursor-text",
+                          hasWorkDock && "app-message-timeline-work-dock-offset",
+                          compactLayout && "pt-2 [&_.rich-message]:text-[14px] [&_.rich-message]:leading-[1.68] [&_.app-message-meta_.app-shared-chip]:!bg-transparent [&_.app-message-meta_.app-shared-chip]:!px-1 [&_.app-message-meta_.app-shared-chip]:!text-[11px] [&_.app-message-meta_.app-shared-chip]:!shadow-none",
+                          settling && "[&_[data-testid=virtuoso-item-list]]:invisible",
+                        )
+                  }
+                >
+                  {!draftChannelMode && !hasSuppressedTailBlock && loading && !hasTimelineContent && timelineSkeleton}
+                  {!draftChannelMode && !loading && !hasChannels && (
+                    <EmptyConversation
+                      title="No flows yet"
+                      body="Start one with New flow, then mention an agent in it."
+                    />
+                  )}
+                  {!draftChannelMode && !loading && hasChannels && !channel && (
+                    <EmptyConversation
+                      title="No conversation open"
+                      body="Pick one from the list, or start a new one."
+                    />
+                  )}
+                  {!draftChannelMode && !hasSuppressedTailBlock && !loading && hasChannels && channel && !hasTimelineContent && (
+                    <div>
+                      {mobileHeaderSlot && <div className="-mt-2 md:hidden">{mobileHeaderSlot}</div>}
+                      {(documentHeaderSlot || linkedMemoryAssignment.headerEntries.length > 0) && (
+                        <div className={cn(!compactLayout && !inPageMargin && TIMELINE_TOP_PADDING_CLASS_NAME, !compactLayout && !inPageMargin && DOCUMENT_COLUMN_CLASS_NAME)}>
+                          <FlowTimelineMemoryHeader
+                            documentHeaderSlot={documentHeaderSlot}
+                            channelId={channel.id}
+                            headerEntries={linkedMemoryAssignment.headerEntries}
+                            canWriteFlow={isJoined}
+                          />
+                        </div>
+                      )}
+                      <EmptyConversation
+                        title={`#${channelTitle(channel)}`}
+                        body={error || "No messages yet."}
+                        nothingSaid={!error}
+                      />
+                      {tailAttentionElement}
+                      <LiveChannelVoiceBlock
+                        channelId={channel?.id ?? null}
+                        compactLayout={compactLayout}
+                        inPageMargin={inPageMargin}
+                      />
+                      {tailTriggerElement}
+                      {unjoinedTailNotice}
                     </div>
-                  ) : (
-                    <MessageTimelineSkeleton
-                      messageCount={catalogChannel?.messageCount}
-                      compactLayout={compactLayout}
-                      reserveDesktopTail={showDesktopTailTrigger}
+                  )}
+                  {leadingSuppressedTail && documentHeader}
+                  {tailDraftHost && (
+                    <section
+                      ref={emptyTailSlotRef}
+                      data-tail-empty-slot=""
+                      data-pending-inline-host={loading || tailInList ? "" : undefined}
+                      className={cn((draftChannelMode || hasSuppressedTailBlock) && !leadingSuppressedTail && !tailInList && !compactLayout && !inPageMargin && TIMELINE_TOP_PADDING_CLASS_NAME)}
+                    />
+                  )}
+                  {openingHosts.size > 0 && rowEntryById && Array.from(openingHosts.entries()).map(([rowId, host]) => {
+                    const entry = rowEntryById.get(rowId);
+                    return entry ? createPortal(renderTimelineRow(nextTimelineFirstItemIndex + entry.index, entry.item), host, rowId) : null;
+                  })}
+                  {tailDraftHost && effectiveTailSlot ? createPortal(effectiveTailSlot, tailDraftHost, "document-tail-slot") : null}
+                  {(tailMounted || (keepListForTailHandover && heldOpeningForHandover)) && timelineScrollRoot && (
+                    <TimelineOpeningTail
+                      key={`opening:${timelineListKey}`}
+                      scrollRoot={timelineScrollRoot}
+                      viewportHeightPx={openingViewportHeightPx}
+                      includesHeader={openingIncludesHeader}
+                      focusIndex={focusIndex}
+                      edit={initialOpeningAnchor.useTailOpening ? undefined : initialOpeningAnchor.edit}
+                      hidden={openingHoldActive}
+                      holdSettle={openingHoldActive}
+                      deferCapGesture={capTailSpacerActive}
+                      guaranteedViewportFilled={
+                        openingViewportHeightPx > 0 && !pendingPlacement && !loadingPageEdits
+                        && ((openingStart === 0 && !canFillOlderDuringOpening)
+                          || openingRows.reduce((sum, row) => sum + (row.autoFold || row.githubSlip || row.isEvent || isFoldOnlyTimelineRow(row) ? 28 : 31), 0) >= openingViewportHeightPx)
+                      }
+                      measureKey={openingMeasureKey}
+                      header={pendingPlacement?.header ? <><span
+                        hidden
+                        data-flow-layout-pending
+                      />{timelineHeader}</> : timelineHeader}
+                      footer={
+                        tailDraftHost || showDesktopTailTrigger || showDesktopTailRefocusSpacer || tailAttentionElement || showUnjoinedTailNotice || Boolean(remoteInsertDraftsMap.get(TAIL_INSERT_ANCHOR_KEY)?.length) ? (
+                          <>
+                            {tailDraftHost ? <div ref={attachOpeningTailSlot} /> : null}
+                            {sharedTimelineFooterTrailing}
+                            {(showDesktopTailTrigger || showDesktopTailRefocusSpacer) ? <div
+                              aria-hidden="true"
+                              className={DESKTOP_TAIL_TRIGGER_SPACER_CLASS_NAME}
+                            /> : null}
+                          </>
+                        ) : undefined
+                      }
+                      footerClassName={timelineFooterClassName}
+                      onMeasured={handleOpeningMeasured}
+                      onListLanded={handleOpeningListLanded}
+                      onSettled={handleOpeningSettled}
+                    >
+                      {openingRows.map((message, index) => {
+                        const rowKey = stableTimelineItemKey(message);
+                        const host = openingHosts.get(rowKey);
+                        const pendingEdits = loadingPageEdits && message.messageId
+                          && memoryOwnerEligibleIds.has(message.messageId) && effectiveAgentScopeIds.includes(message.messageId);
+                        return host && (
+                          <div
+                            key={rowKey}
+                            ref={(slot) => { if (slot) adoptTimelineRowHost(slot, host); }}
+                            data-flow-layout-pending={pendingEdits || pendingPlacement?.rows.has(message.messageId || message.id) || undefined}
+                            data-opening-index={focusIndex === openingStart + index ? focusIndex : undefined}
+                            {...{ [TIMELINE_OPENING_ROW_ATTRIBUTE]: rowKey }}
+                          />
+                        );
+                      })}
+                    </TimelineOpeningTail>
+                  )}
+                  {shouldMountVirtuoso && timelineScrollRoot && (
+                    <Virtuoso
+                      key={timelineListKey}
+                      ref={timelineVirtuosoRef}
+                      customScrollParent={timelineScrollRoot}
+                      skipAnimationFrameInResizeObserver
+                      data={listRows}
+                      firstItemIndex={nextTimelineFirstItemIndex}
+                      initialTopMostItemIndex={openingLocalOutbox ? 0 : {
+                        index: initialOpeningAnchor.index,
+                        align: initialOpeningAnchor.align,
+                      }}
+                      initialItemCount={openingLocalOutbox ? listRows.length : 0}
+                      heightEstimates={timelineHeightEstimates}
+                      increaseViewportBy={
+                        (compactLayout || openingViewportWidthPx < 768) && !focusedLiveBlockId && !activeLiveEdit && !activeLiveInsert
+                          ? MOBILE_VIRTUAL_VIEWPORT_PRELOAD_PX
+                          : TIMELINE_VIRTUAL_VIEWPORT_PRELOAD_PX
+                      }
+                      minOverscanItemCount={TIMELINE_VIRTUAL_MIN_OVERSCAN_ITEMS}
+                      atTopThreshold={olderPrefetchThresholdPx}
+                      atTopStateChange={handleTimelineAtTopStateChange}
+                      computeItemKey={computeTimelineItemKey}
+                      itemSize={exactTimelineRowHeight}
+                      itemsRendered={handleTimelineItemsRendered}
+                      components={TIMELINE_VIRTUOSO_COMPONENTS}
+                      context={virtuosoContext}
+                      itemContent={renderVirtuosoItem}
                     />
                   )}
                 </div>
-              )}
-              {!inPageMargin && (
-                (!mobileCursorRailEnabled && (belowOffscreenItems.length > 0 || cursorPartition.belowBlockIds.length > 0))
-                || tailDraftBelowViewport
-              ) && (
-                <nav
-                  aria-label="Below view"
-                  data-timeline-bottom-slot
-                  style={bottomDockReserveStyle ? { bottom: bottomDockReserveStyle.paddingBottom } : undefined}
-                  className="pointer-events-none absolute inset-x-0 bottom-0 z-20 overflow-hidden [scrollbar-gutter:stable]"
-                >
-                  <div
-                    className={cn(
-                      "flex items-center justify-end gap-2 px-[var(--mobile-content-inset,1.75rem)] py-1 md:px-[var(--app-doc-inset,1.25rem)] [&>*]:pointer-events-auto",
-                      !compactLayout && DOCUMENT_COLUMN_CLASS_NAME,
-                    )}
-                  >
-                    {!mobileCursorRailEnabled && (belowOffscreenItems.length > 0 || cursorPartition.belowBlockIds.length > 0) && (
-                      <WorkingCursorEdgeCounter
-                        direction="below"
-                        blockIds={cursorPartition.belowBlockIds}
-                        items={belowOffscreenItems}
-                        onJump={stableOnJumpToMessage}
-                      />
-                    )}
-                    {tailDraftBelowViewport && <DocumentJumpToTail preserveEditor={hasEditorAtEnd} onClick={jumpToTailDraft} />}
+                {!draftChannelMode && !hasSuppressedTailBlock && (holdOpeningList || (hasTimelineContent && !timelineScrollRoot)) && (
+                  <div className="pointer-events-none absolute inset-0 z-[2] overflow-hidden bg-background">
+                    {retryOpening ? (
+                      <div
+                        role="alert"
+                        className="pointer-events-auto flex h-full items-center justify-center gap-3 p-4 text-sm"
+                      >
+                        <span>Couldn’t load the latest conversation.</span>
+                        <button
+                          type="button"
+                          className="font-medium underline"
+                          onClick={retryOpening}
+                        >Retry</button>
+                      </div>
+                    ) : timelineSkeleton}
                   </div>
-                </nav>
-              )}
-              {mobileCursorRailEnabled && (
-                <MobileCursorRail
-                  items={mobileCursorRailItems}
-                  inspectedActorKey={inspectedMobileActorKey}
-                  bottomInsetPx={
-                    typeof bottomDockReserveStyle?.paddingBottom === "number"
+                )}
+                {!inPageMargin && ((!mobileCursorRailEnabled && (belowOffscreenItems.length > 0 || cursorPartition.belowBlockIds.length > 0)) || tailDraftBelowViewport) && (
+                  <nav
+                    aria-label="Below view" data-timeline-bottom-slot
+                    style={bottomDockReserveStyle ? { bottom: bottomDockReserveStyle.paddingBottom } : undefined}
+                    className="pointer-events-none absolute inset-x-0 bottom-0 z-20 overflow-hidden [scrollbar-gutter:stable]"
+                  >
+                    <div className={cn("flex items-center justify-end gap-2 px-[var(--mobile-content-inset,1.75rem)] py-1 md:px-[var(--app-doc-inset,1.25rem)] [&>*]:pointer-events-auto", !compactLayout && DOCUMENT_COLUMN_CLASS_NAME)}>
+                      {!mobileCursorRailEnabled && (belowOffscreenItems.length > 0 || cursorPartition.belowBlockIds.length > 0) && (
+                        <WorkingCursorEdgeCounter
+                          direction="below"
+                          blockIds={cursorPartition.belowBlockIds}
+                          items={belowOffscreenItems}
+                          onJump={callbacks.onJumpToMessage}
+                        />
+                      )}
+                      {tailDraftBelowViewport && <DocumentJumpToTail
+                        preserveEditor={hasEditorAtEnd}
+                        onClick={jumpToTailDraft}
+                      />}
+                    </div>
+                  </nav>
+                )}
+                {mobileCursorRailEnabled && (
+                  <MobileCursorRail
+                    items={mobileCursorRailItems}
+                    inspectedActorKey={inspectedMobileActorKey}
+                    bottomInsetPx={typeof bottomDockReserveStyle?.paddingBottom === "number"
                       ? bottomDockReserveStyle.paddingBottom
                       : typeof bottomDockReserveStyle?.paddingBottom === "string"
-                        ? (Number.parseFloat(bottomDockReserveStyle.paddingBottom) || 0)
-                        : 0
-                  }
-                  onJump={handleMobileRailJump}
-                  onInspect={handleMobileRailInspect}
+                        ? (Number.parseFloat(bottomDockReserveStyle.paddingBottom) || 0) : 0}
+                    onJump={handleMobileRailJump}
+                    onInspect={handleMobileRailInspect}
+                  />
+                )}
+                {transactions.error && createPortal(
+                  <div className="xmatrix-app fixed bottom-6 left-1/2 z-[var(--z-toast)] -translate-x-1/2 bg-transparent! p-0!">
+                    <PaperPopover role="alert" className="p-3 text-sm">
+                      {transactions.error}
+                      <button
+                        type="button"
+                        className="ml-3 underline"
+                        onClick={transactions.dismiss}
+                      >Dismiss</button>
+                    </PaperPopover>
+                  </div>,
+                  document.body,
+                )}
+                {canCommentOnRow && rangeComment && createPortal(
+                  <div
+                    data-document-range-toolbar="" data-testid="reduction-selection-popover"
+                    className="xmatrix-app fixed z-[var(--z-popover)] -translate-x-1/2"
+                    style={{
+                      left: `clamp(64px, ${rangeComment.x}px, 100vw - 64px)`,
+                      top: Math.max(8, rangeComment.y - 52),
+                    }}
+                  >
+                    <SelectionToolbarPopover primaryAction={{
+                      label: "Comment", ariaLabel: "评论", dataAction: "start-reduction-request",
+                      onMouseDown: (event) => event.preventDefault(),
+                      onClick: () => {
+                        const { anchor, focus, quote } = rangeComment.range;
+                        const first = rows.find((row) => row.messageId && (row.messageId === anchor.blockId || row.messageId === focus.blockId));
+                        if (!first?.messageId || !quote) return;
+                        rangeComment.clear();
+                        setActiveLiveEdit(null);
+                        setActiveLiveInsert(null);
+                        setActiveReductionComposer({
+                          blockId: first.messageId, quote,
+                          range: {
+                            start: (first.messageId === anchor.blockId ? anchor : focus).charOffset ?? 0,
+                            end: first.body.length,
+                          },
+                          documentRange: rangeComment.range, documentSources: rangeComment.sources,
+                        });
+                      },
+                    }} />
+                  </div>,
+                  document.body,
+                )}
+                <ReductionRequestSelectionPopover
+                  containerRef={timelineScrollRef}
+                  enabled={canCommentOnRow}
+                  onStartAnnotation={(anchor) => {
+                    const message = messageById.get(anchor.targetMessageId);
+                    if (!message) return;
+                    const range = selectedAnchorQuoteRange(message.body, anchor.quote, anchor.passageStart, anchor.passageEnd, anchor.textBeforeSelection);
+                    if (!range) return;
+                    setActiveLiveEdit(null);
+                    setActiveLiveInsert(null);
+                    setActiveReductionComposer(blockCommentDraft(anchor.targetMessageId, message.body, {
+                      quote: anchor.quote,
+                      range,
+                    }));
+                  }}
                 />
-              )}
-              {transactions.error && createPortal(
-                <div className="xmatrix-app fixed bottom-6 left-1/2 z-[var(--z-toast)] -translate-x-1/2 bg-transparent! p-0!">
-                  <PaperPopover role="alert" className="p-3 text-sm">
-                    {transactions.error}
-                    <button type="button" className="ml-3 underline" onClick={transactions.dismiss}>Dismiss</button>
-                  </PaperPopover>
-                </div>, document.body,
-              )}
-              {canCommentOnRow && rangeComment && createPortal(
-                <div data-document-range-toolbar="" data-testid="reduction-selection-popover"
-                  className="xmatrix-app fixed z-[var(--z-popover)] -translate-x-1/2"
-                  style={{ left: "clamp(64px, " + rangeComment.x + "px, 100vw - 64px)", top: Math.max(8, rangeComment.y - 52) }}>
-                  <SelectionToolbarPopover primaryAction={{
-                    label: "Comment", ariaLabel: "评论", dataAction: "start-reduction-request",
-                    onMouseDown: event => event.preventDefault(),
-                    onClick: () => {
-                      const { anchor, focus, quote } = rangeComment.range;
-                      const first = rows.find(row => row.messageId && (row.messageId === anchor.blockId || row.messageId === focus.blockId));
-                      if (!first?.messageId || !quote) return;
-                      const start = (first.messageId === anchor.blockId ? anchor : focus).charOffset ?? 0;
-                      rangeComment.clear();
-                      setActiveLiveEdit(null);
-                      setActiveLiveInsert(null);
-                      setActiveReductionComposer({
-                        blockId: first.messageId, quote, range: { start, end: first.body.length },
-                        documentRange: rangeComment.range, documentSources: rangeComment.sources,
+                {openCursorPopover && (
+                  <CursorInstancePopover
+                    channelId={channel?.id}
+                    point={openCursorPopover.point}
+                    mobileAnchor={openCursorPopover.mobileAnchor}
+                    details={openCursorPopover.details}
+                    onClose={closeCursorPopover}
+                    onOpenProfile={!isAgentPopover ? () => {
+                      const userId = openCursorPopover.details.instanceId.replace(/^user:/, "");
+                      if (userId) callbacks.onOpenHumanProfile(userId);
+                    } : undefined}
+                    onOpenTrace={isAgentPopover ? () => {
+                      const id = openCursorPopover.details.instanceId;
+                      const inst = cursorInstancesById.get(id);
+                      callbacks.onOpenAgentTrace({
+                        id, instanceId: id, instanceIds: [id], exactInstanceIds: [id], instanceScoped: true,
+                        channelId: channel?.id, name: openCursorPopover.details.name, status: inst?.status,
+                        goal: inst?.goal, face: openCursorPopover.details.face,
                       });
-                    },
-                  }} />
-                </div>, document.body,
-              )}
-              <ReductionRequestSelectionPopover
-                containerRef={timelineScrollRef}
-                enabled={canCommentOnRow}
-                onStartAnnotation={(anchor) => {
-                  const message = messageById.get(anchor.targetMessageId);
-                  if (!message) return;
-                  const range = selectedAnchorQuoteRange(
-                    message.body, anchor.quote, anchor.passageStart, anchor.passageEnd, anchor.textBeforeSelection,
-                  );
-                  if (!range) return;
-                  setActiveLiveEdit(null);
-                  setActiveLiveInsert(null);
-                  setActiveReductionComposer(blockCommentDraft(anchor.targetMessageId, message.body, { quote: anchor.quote, range }));
-                }}
-              />
-              {openCursorPopover && (
-                <CursorInstancePopover
-                  channelId={channel?.id}
-                  point={openCursorPopover.point}
-                  mobileAnchor={openCursorPopover.mobileAnchor}
-                  details={openCursorPopover.details}
-                  onClose={closeCursorPopover}
-                  onOpenProfile={
-                    openCursorPopover.details.actorKind === "user"
-                      ? () => {
-                          const userId = openCursorPopover.details.instanceId.replace(/^user:/, "");
-                          if (userId) stableOnOpenHumanProfile(userId);
-                        }
-                      : undefined
-                  }
-                  onOpenTrace={
-                    openCursorPopover.details.actorKind === "user"
-                      ? undefined
-                      : () => {
-                          const inst = cursorInstancesById.get(openCursorPopover.details.instanceId);
-                          stableOnOpenAgentTrace({
-                            id: openCursorPopover.details.instanceId,
-                            instanceId: openCursorPopover.details.instanceId,
-                            instanceIds: [openCursorPopover.details.instanceId],
-                            exactInstanceIds: [openCursorPopover.details.instanceId],
-                            instanceScoped: true,
-                            channelId: channel?.id,
-                            name: openCursorPopover.details.name,
-                            status: inst?.status,
-                            goal: inst?.goal,
-                            face: openCursorPopover.details.face,
-                          });
-                        }
-                  }
-                  onMention={
-                    openCursorPopover.details.actorKind !== "user" && onComposeMention
-                      ? () => onComposeMention(`@${openCursorPopover.details.name}`)
-                      : undefined
-                  }
-                  onInterrupt={
-                    openCursorPopover.details.actorKind !== "user" && onInterruptAgentInstance
-                      ? () => onInterruptAgentInstance(
-                          openCursorPopover.details.name,
-                          openCursorPopover.details.instanceId,
-                        )
-                      : undefined
-                  }
-                  onHandoff={
-                    openCursorPopover.details.actorKind !== "user" && onHandoffCursorInstance
-                      ? (successorAgent) => onHandoffCursorInstance(
-                          openCursorPopover.details.instanceId,
-                          openCursorPopover.details.name,
-                          channel?.id,
-                          successorAgent,
-                        )
-                      : undefined
-                  }
-                />
-              )}
-            </div>
+                    } : undefined}
+                    onMention={isAgentPopover && onComposeMention ? () => onComposeMention(`@${openCursorPopover.details.name}`) : undefined}
+                    onInterrupt={isAgentPopover && onInterruptAgentInstance ? () => onInterruptAgentInstance(openCursorPopover.details.name, openCursorPopover.details.instanceId) : undefined}
+                    onHandoff={isAgentPopover && onHandoffCursorInstance ? (successor) => onHandoffCursorInstance(openCursorPopover.details.instanceId, openCursorPopover.details.name, channel?.id, successor) : undefined}
+                  />
+                )}
+              </div>
             </CursorMotionScopeProvider>
           </ChannelBlockInvocationProvider>
         </MentionReadChannelScopeProvider>

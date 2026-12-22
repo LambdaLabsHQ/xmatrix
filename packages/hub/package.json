@@ -33,9 +33,17 @@
       "types": "./src/generated/routes_orchestration.d.ts",
       "default": "./src/generated/routes_orchestration.js"
     },
+    "#mbt/runtime_and_do_core": {
+      "types": "./src/generated/runtime_and_do_core.d.ts",
+      "default": "./src/generated/runtime_and_do_core.js"
+    },
     "#mbt/runtime_policies": {
       "types": "./src/generated/runtime_policies.d.ts",
       "default": "./src/generated/runtime_policies.js"
+    },
+    "#mbt/runtime_transport_tail": {
+      "types": "./src/generated/runtime_transport_tail.d.ts",
+      "default": "./src/generated/runtime_transport_tail.js"
     },
     "#mbt/session_core": {
       "types": "./src/generated/session_core.d.ts",

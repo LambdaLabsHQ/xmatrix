@@ -179,13 +179,13 @@ type FlowKey = { spaceId: string; channelId: string; blockId: string };
 /** The channel revision lock always precedes a block lock. These bytes never
  * enter a message payload, browser history, agent export or public share. */
 export async function flowDocumentInTx(tx: Transaction, key: FlowKey, body: string) {
-  const [row] = await tx.query<{ crdt_state: Uint8Array | null }>({
-    name: "document_crdt_lock_v1",
-    text: `SELECT crdt_state FROM data.channel_document_blocks
+  const [row] = await tx.query<{ body: string | null; crdt_state: Uint8Array | null }>({
+    name: "document_crdt_lock_v2",
+    text: `SELECT body, crdt_state FROM data.channel_document_blocks
       WHERE space_id=$1 AND channel_id=$2 AND block_id=$3 FOR UPDATE`,
     values: [key.spaceId, key.channelId, key.blockId], maxRows: 1,
   });
-  return openDocumentCrdt(body, row?.crdt_state);
+  return openDocumentCrdt(row?.body ?? body, row?.crdt_state);
 }
 
 /** Locks and opens CRDT states for a set of edited blocks in one round trip. */

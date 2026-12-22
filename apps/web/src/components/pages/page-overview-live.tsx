@@ -40,47 +40,38 @@ export { useSpaceLiveOverview };
 
 const PAPER_TOOL_BUTTON =
   "inline-flex h-7 shrink-0 items-center gap-1.5 rounded-[6px] border-0 bg-transparent px-2 text-[12.5px] font-medium text-muted-foreground transition-colors hover:bg-foreground/[0.06] hover:text-foreground disabled:pointer-events-none disabled:opacity-50";
-
 const PAPER_PICK_ROW =
   "flex w-full min-w-0 items-center gap-2 rounded-[7px] px-2 py-1.5 text-left text-[12.5px] transition-colors hover:bg-foreground/[0.055] disabled:pointer-events-none disabled:opacity-50";
 
 function useLiveOverviewActions(spaceId: string, token: string) {
   const queryClient = useQueryClient();
-  const invalidate = () => void queryClient.invalidateQueries({
+  const onSuccess = () => void queryClient.invalidateQueries({
     predicate: ({ queryKey }) => queryKey.includes(spaceId) && queryKey.includes("page-overview-live"),
   });
   const update = useMutation({
     mutationFn: (patch: { enabled?: boolean; channelId?: string | null; rulesPageId?: string | null }) =>
       pageApi.updateLiveOverview(spaceId, token, patch),
-    onSuccess: invalidate,
+    onSuccess,
   });
   const initialize = useMutation({
     mutationFn: (input: { channelId?: string | null; launchAgent?: boolean }) =>
       pageApi.initializeLiveOverview(spaceId, token, input),
-    onSuccess: invalidate,
+    onSuccess,
   });
   const rotate = useMutation({
     mutationFn: () => pageApi.rotateLiveOverview(spaceId, token),
-    onSuccess: invalidate,
+    onSuccess,
   });
-  const busy = update.isPending || initialize.isPending || rotate.isPending;
   const rawError = update.error ?? initialize.error ?? rotate.error;
-  const error = rawError ? userErrorMessage(rawError, "That didn't work") : null;
-  return { update, initialize, rotate, busy, error };
+  return {
+    update, initialize, rotate,
+    busy: update.isPending || initialize.isPending || rotate.isPending,
+    error: rawError ? userErrorMessage(rawError, "That didn't work") : null,
+  };
 }
 
-function RotateAgentButton({
-  pending,
-  disabled,
-  label,
-  testId,
-  onClick,
-}: {
-  pending: boolean;
-  disabled: boolean;
-  label: string;
-  testId: string;
-  onClick: () => void;
+function RotateAgentButton({ pending, disabled, label, testId, onClick }: {
+  pending: boolean; disabled: boolean; label: string; testId: string; onClick: () => void;
 }) {
   return (
     <button
@@ -91,30 +82,20 @@ function RotateAgentButton({
       onClick={onClick}
       title="Refresh or fail over the resident Live Overview Agent"
     >
-      {pending ? (
-        <Loader2 className="size-3.5 animate-spin" aria-hidden="true" />
-      ) : (
-        <RefreshCw className="size-3.5" aria-hidden="true" />
-      )}
+      {pending ? <Loader2
+        className="size-3.5 animate-spin"
+        aria-hidden="true"
+      /> : <RefreshCw
+        className="size-3.5"
+        aria-hidden="true"
+      />}
       <span>{label}</span>
     </button>
   );
 }
 
-/**
- * Header-bar control button & warm-paper popover letting Space owners/admins
- * turn Live Overview on or off, bind an existing open Flow (such as
- * `Live Overview（实验）`), initialize a managed Live Overview Flow, or manage
- * baseline/custom rules without leaving the Overview workspace.
- */
 export function LiveOverviewControlButton({
-  spaceId,
-  token,
-  liveOverview,
-  channels,
-  pages,
-  onOpenConversation,
-  onOpenSection,
+  spaceId, token, liveOverview, channels, pages, onOpenConversation, onOpenSection,
 }: {
   spaceId: string;
   token: string;
@@ -130,17 +111,13 @@ export function LiveOverviewControlButton({
   const [flowQuery, setFlowQuery] = useState("");
   const triggerRef = useRef<HTMLButtonElement | null>(null);
   const panelRef = useRef<HTMLDivElement | null>(null);
-
   const { update, initialize, rotate, busy, error } = useLiveOverviewActions(spaceId, token);
 
-  useEffect(() => {
-    if (!open) return;
-    return listenForOverlayDismissal((event) => {
-      const target = event.target as Node | null;
-      if (panelRef.current?.contains(target) || triggerRef.current?.contains(target)) return;
-      setOpen(false);
-    }, () => setOpen(false));
-  }, [open]);
+  useEffect(() => (open ? listenForOverlayDismissal((event) => {
+    const target = event.target as Node | null;
+    if (panelRef.current?.contains(target) || triggerRef.current?.contains(target)) return;
+    setOpen(false);
+  }, () => setOpen(false)) : undefined), [open]);
 
   const rankedFlows = useMemo(
     () => rankLiveOverviewFlowCandidates(channels, spaceId, liveOverview.channelId),
@@ -148,34 +125,19 @@ export function LiveOverviewControlButton({
   );
   const visibleFlows = useMemo(() => {
     const q = flowQuery.trim().toLowerCase();
-    const matched = q
-      ? rankedFlows.filter((ch) => (ch.name ?? "").toLowerCase().includes(q))
-      : rankedFlows;
-    return matched.slice(0, 8);
+    return (q ? rankedFlows.filter((ch) => (ch.name ?? "").toLowerCase().includes(q)) : rankedFlows).slice(0, 8);
   }, [flowQuery, rankedFlows]);
-  const openPages = useMemo(
-    () => pages.filter((page) => page.accessMode === "open"),
-    [pages],
-  );
+  const openPages = useMemo(() => pages.filter((p) => p.accessMode === "open"), [pages]);
 
   return (
     <div className="relative inline-flex items-center">
       <button
-        ref={triggerRef}
-        type="button"
-        aria-expanded={open}
-        data-testid="live-overview-control-trigger"
-        onClick={() => setOpen((current) => !current)}
-        className={cn(
-          PAPER_TOOL_BUTTON,
-          (open || liveOverview.enabled) && "bg-foreground/[0.06] text-foreground",
-        )}
+        ref={triggerRef} type="button" aria-expanded={open} data-testid="live-overview-control-trigger"
+        onClick={() => setOpen((cur) => !cur)}
+        className={cn(PAPER_TOOL_BUTTON, (open || liveOverview.enabled) && "bg-foreground/[0.06] text-foreground")}
       >
         <span
-          className={cn(
-            "size-1.5 shrink-0 rounded-full",
-            liveOverview.enabled ? "bg-[oklch(0.6_0.16_150)]" : "bg-muted-foreground/45",
-          )}
+          className={cn("size-1.5 shrink-0 rounded-full", liveOverview.enabled ? "bg-[oklch(0.6_0.16_150)]" : "bg-muted-foreground/45")}
           aria-hidden="true"
         />
         <span>Live Overview</span>
@@ -208,19 +170,11 @@ export function LiveOverviewControlButton({
                     data-testid="live-overview-disable"
                     onClick={() => update.mutate({ enabled: false })}
                     className={PAPER_TOOL_BUTTON}
-                  >
-                    Turn off
-                  </button>
+                  >Turn off</button>
                 ) : liveOverview.channelId ? (
-                  <button
-                    type="button"
-                    disabled={busy}
-                    data-testid="live-overview-enable-bound"
+                  <button type="button" disabled={busy} data-testid="live-overview-enable-bound"
                     onClick={() => update.mutate({ enabled: true, channelId: liveOverview.channelId })}
-                    className={cn(PAPER_TOOL_BUTTON, "bg-foreground/[0.08] font-semibold text-foreground")}
-                  >
-                    Turn on
-                  </button>
+                    className={cn(PAPER_TOOL_BUTTON, "bg-foreground/[0.08] font-semibold text-foreground")}>Turn on</button>
                 ) : null}
                 <button
                   type="button"
@@ -233,15 +187,11 @@ export function LiveOverviewControlButton({
               </div>
             </div>
 
-            {error && (
-              <p role="alert" className="mb-2 text-[12px] text-destructive">{error}</p>
-            )}
+            {error && <p role="alert" className="mb-2 text-[12px] text-destructive">{error}</p>}
 
             <div className="space-y-1.5 border-t border-foreground/[0.08] pt-2.5">
               <div className="flex items-center justify-between gap-2">
-                <span className="text-[11px] font-semibold text-muted-foreground">
-                  Bound open Flow
-                </span>
+                <span className="text-[11px] font-semibold text-muted-foreground">Bound open Flow</span>
                 {liveOverview.channelId && (
                   <button
                     type="button"
@@ -261,7 +211,7 @@ export function LiveOverviewControlButton({
                 <input
                   type="search"
                   value={flowQuery}
-                  onChange={(event) => setFlowQuery(event.target.value)}
+                  onChange={(e) => setFlowQuery(e.target.value)}
                   placeholder="Filter open Flows…"
                   className="h-7 w-full rounded-[6px] border border-foreground/12 bg-background/70 px-2 text-[12px] placeholder:text-muted-foreground/70 focus:outline-none"
                 />
@@ -285,23 +235,19 @@ export function LiveOverviewControlButton({
                     </button>
                   );
                 })}
-                {visibleFlows.length === 0 && (
-                  <p className="px-2 py-1 text-[12px] text-muted-foreground">No matching open Flows.</p>
-                )}
+                {visibleFlows.length === 0 && <p className="px-2 py-1 text-[12px] text-muted-foreground">No matching open Flows.</p>}
               </div>
 
-              <button
-                type="button"
-                disabled={busy}
-                data-testid="live-overview-initialize-new"
+              <button type="button" disabled={busy} data-testid="live-overview-initialize-new"
                 onClick={() => initialize.mutate({ channelId: null, launchAgent: true })}
-                className={cn(PAPER_PICK_ROW, "mt-1 text-muted-foreground hover:text-foreground")}
-              >
-                {initialize.isPending ? (
-                  <Loader2 className="size-3.5 shrink-0 animate-spin" aria-hidden="true" />
-                ) : (
-                  <Plus className="size-3.5 shrink-0" aria-hidden="true" />
-                )}
+                className={cn(PAPER_PICK_ROW, "mt-1 text-muted-foreground hover:text-foreground")}>
+                {initialize.isPending ? <Loader2
+                  className="size-3.5 shrink-0 animate-spin"
+                  aria-hidden="true"
+                /> : <Plus
+                  className="size-3.5 shrink-0"
+                  aria-hidden="true"
+                />}
                 <span>Create &amp; initialize new Live Overview Flow</span>
               </button>
             </div>
@@ -311,13 +257,8 @@ export function LiveOverviewControlButton({
                 <div className="flex items-center justify-between gap-2">
                   <span className="text-[11px] font-semibold text-muted-foreground">Rules &amp; Agent</span>
                   <div className="flex items-center gap-1">
-                    <RotateAgentButton
-                      pending={rotate.isPending}
-                      disabled={busy}
-                      label="Rotate Agent"
-                      testId="live-overview-rotate-popover"
-                      onClick={() => rotate.mutate()}
-                    />
+                    <RotateAgentButton pending={rotate.isPending} disabled={busy} label="Rotate Agent"
+                      testId="live-overview-rotate-popover" onClick={() => rotate.mutate()} />
                     <button
                       type="button"
                       onClick={() => setBaselineOpen((shown) => !shown)}
@@ -364,34 +305,27 @@ export function LiveOverviewControlButton({
 
                 {rulesPickerOpen && (
                   <div className="max-h-32 space-y-0.5 overflow-y-auto rounded-[7px] bg-foreground/[0.03] p-1">
-                    <button
-                      type="button"
-                      disabled={busy}
-                      onClick={() => {
-                        update.mutate({ rulesPageId: null });
-                        setRulesPickerOpen(false);
-                      }}
-                      className={cn(PAPER_PICK_ROW, !liveOverview.rulesPageId && "bg-foreground/[0.07] font-semibold")}
-                    >
-                      <span className="flex-1 truncate">None (official baseline only)</span>
-                      {!liveOverview.rulesPageId && <Check className="size-3.5 shrink-0" aria-hidden="true" />}
-                    </button>
-                    {openPages.map((page) => (
-                      <button
-                        key={page.pageId}
-                        type="button"
-                        disabled={busy}
-                        onClick={() => {
-                          update.mutate({ rulesPageId: page.pageId });
-                          setRulesPickerOpen(false);
-                        }}
-                        className={cn(PAPER_PICK_ROW, liveOverview.rulesPageId === page.pageId && "bg-foreground/[0.07] font-semibold")}
-                      >
-                        <FileText className="size-3.5 shrink-0 text-muted-foreground" aria-hidden="true" />
-                        <span className="flex-1 truncate">{page.title}</span>
-                        {liveOverview.rulesPageId === page.pageId && <Check className="size-3.5 shrink-0" aria-hidden="true" />}
-                      </button>
-                    ))}
+                    {[{
+                      pageId: null as string | null,
+                      title: "None (official baseline only)",
+                    }, ...openPages].map((entry) => {
+                      const selected = liveOverview.rulesPageId === entry.pageId;
+                      return (
+                        <button key={entry.pageId ?? "none"} type="button" disabled={busy}
+                          onClick={() => {
+                            update.mutate({ rulesPageId: entry.pageId });
+                            setRulesPickerOpen(false);
+                          }}
+                          className={cn(PAPER_PICK_ROW, selected && "bg-foreground/[0.07] font-semibold")}>
+                          {entry.pageId && <FileText
+                            className="size-3.5 shrink-0 text-muted-foreground"
+                            aria-hidden="true"
+                          />}
+                          <span className="flex-1 truncate">{entry.title}</span>
+                          {selected && <Check className="size-3.5 shrink-0" aria-hidden="true" />}
+                        </button>
+                      );
+                    })}
                   </div>
                 )}
               </div>
@@ -403,18 +337,8 @@ export function LiveOverviewControlButton({
   );
 }
 
-/**
- * Primary left-column Live Overview document surface for Spaces that opted in.
- * Renders the bound open Live Overview Flow's live blocks directly in warm-paper
- * prose (supporting inline `channel:` / `page:` chips and selection-driven Discuss)
- * while offering 1-click navigation to the collaborative Flow and Agent rotation.
- */
 export function LiveOverviewDocumentPanel({
-  spaceId,
-  token,
-  liveOverview,
-  onOpenConversation,
-  onOpenInternalLink,
+  spaceId, token, liveOverview, onOpenConversation, onOpenInternalLink,
 }: {
   spaceId: string;
   token: string;
@@ -423,16 +347,13 @@ export function LiveOverviewDocumentPanel({
   onOpenInternalLink?: (href: string) => boolean;
 }) {
   const { rotate, error } = useLiveOverviewActions(spaceId, token);
-
   const renderedBlocks = useMemo(() => liveOverview.blocks.map((block) => ({
     messageId: block.messageId,
-    updatedAt: block.updatedAt,
     content: renderPageHastToReact(
       pageJsonToHast(markdownToPageJson(block.body), new Set<number>(), { count: 0 }),
       { onOpenInternalAppLink: onOpenInternalLink },
     ),
   })), [liveOverview.blocks, onOpenInternalLink]);
-
   const newestAt = liveOverview.digest?.updatedAt || liveOverview.blocks[0]?.updatedAt || null;
 
   return (
@@ -444,10 +365,7 @@ export function LiveOverviewDocumentPanel({
       <div className="mb-3 flex min-w-0 flex-wrap items-center gap-2 border-b border-foreground/10 pb-2">
         <span className="inline-flex min-w-0 items-center gap-1.5 text-[15px] font-extrabold tracking-tight">
           <Radio
-            className={cn(
-              "size-4 shrink-0",
-              liveOverview.activeAgentCount > 0 ? "animate-pulse text-[oklch(0.55_0.16_150)]" : "text-muted-foreground",
-            )}
+            className={cn("size-4 shrink-0", liveOverview.activeAgentCount > 0 ? "animate-pulse text-[oklch(0.55_0.16_150)]" : "text-muted-foreground")}
             aria-hidden="true"
           />
           <span className="truncate">{liveOverview.channelName || "Live Overview"}</span>
@@ -459,21 +377,12 @@ export function LiveOverviewDocumentPanel({
         )}
         <div className="ml-auto flex items-center gap-1">
           {liveOverview.canManage && (
-            <RotateAgentButton
-              pending={rotate.isPending}
-              disabled={rotate.isPending}
-              label="Rotate"
-              testId="live-overview-rotate"
-              onClick={() => rotate.mutate()}
-            />
+            <RotateAgentButton pending={rotate.isPending} disabled={rotate.isPending} label="Rotate"
+              testId="live-overview-rotate" onClick={() => rotate.mutate()} />
           )}
           {liveOverview.channelId && (
-            <button
-              type="button"
-              className={PAPER_TOOL_BUTTON}
-              data-testid="live-overview-open-flow"
-              onClick={() => onOpenConversation(liveOverview.channelId!)}
-            >
+            <button type="button" className={PAPER_TOOL_BUTTON} data-testid="live-overview-open-flow"
+              onClick={() => onOpenConversation(liveOverview.channelId!)}>
               <span>Open Flow</span>
               <ArrowUpRight className="size-3.5" aria-hidden="true" />
             </button>
@@ -481,9 +390,7 @@ export function LiveOverviewDocumentPanel({
         </div>
       </div>
 
-      {error && (
-        <p role="alert" className="mb-3 text-xs text-destructive">{error}</p>
-      )}
+      {error && <p role="alert" className="mb-3 text-xs text-destructive">{error}</p>}
 
       {renderedBlocks.length > 0 ? (
         <div className="space-y-5">
@@ -516,11 +423,6 @@ export function LiveOverviewDocumentPanel({
   );
 }
 
-/**
- * Collapsible long-horizon briefings (`7d / 30d / 1y`) docked beneath the real-time
- * Live Overview document so historical arcs remain one click away without repeating
- * the 24-hour snapshot.
- */
 export function LiveOverviewArchiveBriefings({
   windows,
   opened,
@@ -567,22 +469,28 @@ export function LiveOverviewArchiveBriefings({
   );
 }
 
-/**
- * Per-reader restricted overlay rendered in the Overview right rail whenever the
- * caller has recently active closed Flows or restricted Memory Pages. Strictly
- * server-authorized per reader and never mixed into the open Live Overview Flow.
- */
 export function OverviewPersonalRestrictedCard({
-  personalRestricted,
-  onOpenConversation,
-  onOpenSection,
+  personalRestricted, onOpenConversation, onOpenSection,
 }: {
   personalRestricted: SpaceLiveOverviewRead["personalRestricted"];
   onOpenConversation: (conversationId: string) => void;
   onOpenSection: (pageId: string, blockId: string | null) => void;
 }) {
-  const count = personalRestricted.flows.length + personalRestricted.pages.length;
-  if (count === 0) return null;
+  const rows = [
+    ...personalRestricted.flows.map((f) => ({
+      key: `flow:${f.channelId}`,
+      icon: MessageSquare,
+      title: f.name,
+      updatedAt: f.updatedAt,
+      summary: f.summary,
+      onClick: () => onOpenConversation(f.channelId),
+    })),
+    ...personalRestricted.pages.map((p) => ({
+      key: `page:${p.pageId}`, icon: FileText, title: p.title, updatedAt: p.updatedAt, summary: p.summary,
+      onClick: () => onOpenSection(p.pageId, null),
+    })),
+  ];
+  if (rows.length === 0) return null;
 
   return (
     <section data-testid="overview-personal-restricted">
@@ -590,52 +498,28 @@ export function OverviewPersonalRestrictedCard({
         <h2 className="inline-flex items-center gap-1.5 text-[15px] font-extrabold tracking-tight">
           <Lock className="size-3.5 shrink-0 text-muted-foreground" aria-hidden="true" />
           <span>Private to you</span>
-          <span className="font-medium text-muted-foreground tabular-nums">{count}</span>
+          <span className="font-medium text-muted-foreground tabular-nums">{rows.length}</span>
         </h2>
         <span className="truncate text-[13px] text-muted-foreground">only visible to you</span>
       </div>
       <div className={OVERVIEW_CARD_CLASS}>
         <ul className="min-w-0 divide-y divide-foreground/10">
-          {personalRestricted.flows.map((flow) => (
-            <li key={`flow:${flow.channelId}`} className="min-w-0 py-2 first:pt-0.5 last:pb-0.5">
-              <button
-                type="button"
-                onClick={() => onOpenConversation(flow.channelId)}
-                className="-mx-1.5 flex w-[calc(100%+0.75rem)] min-w-0 items-start gap-2 rounded-lg px-1.5 py-1 text-left hover:bg-foreground/[0.045]"
-              >
-                <MessageSquare className="mt-0.5 size-3.5 shrink-0 text-muted-foreground" aria-hidden="true" />
+          {rows.map(({ key, icon: Icon, title, updatedAt, summary, onClick }) => (
+            <li key={key} className="min-w-0 py-2 first:pt-0.5 last:pb-0.5">
+              <button type="button" onClick={onClick}
+                className="-mx-1.5 flex w-[calc(100%+0.75rem)] min-w-0 items-start gap-2 rounded-lg px-1.5 py-1 text-left hover:bg-foreground/[0.045]">
+                <Icon className="mt-0.5 size-3.5 shrink-0 text-muted-foreground" aria-hidden="true" />
                 <span className="min-w-0 flex-1">
                   <span className="flex min-w-0 items-baseline justify-between gap-2">
-                    <span className="truncate text-[14px] font-semibold">{flow.name}</span>
-                    <time className="shrink-0 text-[12px] text-muted-foreground tabular-nums" dateTime={flow.updatedAt}>
-                      {mobileChatTimeLabel(flow.updatedAt)}
+                    <span className="truncate text-[14px] font-semibold">{title}</span>
+                    <time
+                      className="shrink-0 text-[12px] text-muted-foreground tabular-nums"
+                      dateTime={updatedAt}
+                    >
+                      {mobileChatTimeLabel(updatedAt)}
                     </time>
                   </span>
-                  {flow.summary && (
-                    <span className="mt-0.5 block truncate text-[13px] text-muted-foreground">{flow.summary}</span>
-                  )}
-                </span>
-              </button>
-            </li>
-          ))}
-          {personalRestricted.pages.map((page) => (
-            <li key={`page:${page.pageId}`} className="min-w-0 py-2 first:pt-0.5 last:pb-0.5">
-              <button
-                type="button"
-                onClick={() => onOpenSection(page.pageId, null)}
-                className="-mx-1.5 flex w-[calc(100%+0.75rem)] min-w-0 items-start gap-2 rounded-lg px-1.5 py-1 text-left hover:bg-foreground/[0.045]"
-              >
-                <FileText className="mt-0.5 size-3.5 shrink-0 text-muted-foreground" aria-hidden="true" />
-                <span className="min-w-0 flex-1">
-                  <span className="flex min-w-0 items-baseline justify-between gap-2">
-                    <span className="truncate text-[14px] font-semibold">{page.title}</span>
-                    <time className="shrink-0 text-[12px] text-muted-foreground tabular-nums" dateTime={page.updatedAt}>
-                      {mobileChatTimeLabel(page.updatedAt)}
-                    </time>
-                  </span>
-                  {page.summary && (
-                    <span className="mt-0.5 block truncate text-[13px] text-muted-foreground">{page.summary}</span>
-                  )}
+                  {summary && <span className="mt-0.5 block truncate text-[13px] text-muted-foreground">{summary}</span>}
                 </span>
               </button>
             </li>

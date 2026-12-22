@@ -16,6 +16,9 @@ function cancel(entry?: Preload<unknown>): void {
   entry.controller.abort();
 }
 
+const PRELOAD_TTL_MS = 7_500;
+const MAX_REUSABLE_WARMUP_AGE_MS = 2_500;
+
 /** One speculative read and the one already claimed by the active Channel.
  * Neither grants permission to render. */
 export class ChannelHistoryPreload<T extends {
@@ -27,23 +30,31 @@ export class ChannelHistoryPreload<T extends {
   private opening?: Preload<T>;
 
   // The bounded sidebar lanes own these reads and their abort signals. Expose
-  // only in-flight work, never a second cache of resolved history.
-  private readonly warming = new Map<string, Promise<T>>();
+  // only fresh in-flight work, never a second cache of resolved history or a
+  // stalled low-priority warmup that would delay a foreground click.
+  private readonly warming = new Map<string, { readonly promise: Promise<T>; readonly startedAt: number }>();
 
-  async warm(key: string, read: () => Promise<T>): Promise<T | undefined> {
-    if (this.has(key) || this.warming.has(key)) return undefined;
+  async warm(key: string, read: () => Promise<T>, now = Date.now()): Promise<T | undefined> {
+    if (this.has(key, now) || this.warming.has(key)) return undefined;
     const request = read();
-    this.warming.set(key, request);
+    const entry = { promise: request, startedAt: now };
+    this.warming.set(key, entry);
     try {
       const page = await request;
-      return this.warming.get(key) === request ? page : undefined;
+      return this.warming.get(key)?.promise === request ? page : undefined;
     } finally {
-      if (this.warming.get(key) === request) this.warming.delete(key);
+      if (this.warming.get(key)?.promise === request) this.warming.delete(key);
     }
   }
 
-  isWarming(key: string): boolean {
-    return this.warming.has(key);
+  private reusableWarmup(key: string, now = Date.now()): Promise<T> | undefined {
+    const entry = this.warming.get(key);
+    if (!entry || now - entry.startedAt > MAX_REUSABLE_WARMUP_AGE_MS) return undefined;
+    return entry.promise;
+  }
+
+  isWarming(key: string, now = Date.now()): boolean {
+    return this.reusableWarmup(key, now) !== undefined;
   }
 
   start(key: string, read: (signal: AbortSignal, warmup?: Promise<T>) => Promise<T>, now = Date.now()): void {
@@ -52,17 +63,17 @@ export class ChannelHistoryPreload<T extends {
     cancel(this.pending);
     const controller = new AbortController();
     const entry: Preload<T> = {
-      key, controller, expiresAt: now + 15_000,
+      key, controller, expiresAt: now + PRELOAD_TTL_MS,
       timer: setTimeout(() => {
         if (this.pending?.controller === controller) this.pending = undefined;
         if (this.opening?.controller === controller) this.opening = undefined;
         controller.abort();
-      }, 15_000),
+      }, PRELOAD_TTL_MS),
       // A speculative failure must not become an unhandled rejection or poison
       // the normal authorized read's retry path.
       promise: Promise.resolve(undefined),
     };
-    entry.promise = read(controller.signal, this.warming.get(key)).then(
+    entry.promise = read(controller.signal, this.reusableWarmup(key, now)).then(
       (value) => {
         if (!controller.signal.aborted) entry.settled = { value };
         return value;
