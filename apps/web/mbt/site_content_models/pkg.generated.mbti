@@ -1,0 +1,21 @@
+// Generated using `moon info`, DON'T EDIT IT
+package "xmatrix/web_mbt/site_content_models"
+
+// Values
+pub fn sc_adjacent_platforms_json() -> String
+
+pub fn sc_control_planes_json() -> String
+
+pub fn sc_direct_competitors_json() -> String
+
+pub fn site_content_json_valid(String) -> Bool
+
+pub fn test_json() -> String
+
+// Errors
+
+// Types and methods
+
+// Type aliases
+
+// Traits

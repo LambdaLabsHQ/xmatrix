@@ -1,0 +1,6 @@
+#export_name("scDirectCompetitorsJson")
+pub fn site_content_models__direct_competitors_json() -> String { @site_content_models.sc_direct_competitors_json() }
+#export_name("scControlPlanesJson")
+pub fn site_content_models__control_planes_json() -> String { @site_content_models.sc_control_planes_json() }
+#export_name("scAdjacentPlatformsJson")
+pub fn site_content_models__adjacent_platforms_json() -> String { @site_content_models.sc_adjacent_platforms_json() }

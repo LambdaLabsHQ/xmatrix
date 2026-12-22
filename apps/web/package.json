@@ -40,6 +40,10 @@
       "types": "./src/generated/web_bundle.d.ts",
       "default": "./src/generated/web_bundle.js"
     },
+    "#mbt/site_content_models": {
+      "types": "./src/generated/web_bundle.d.ts",
+      "default": "./src/generated/web_bundle.js"
+    },
     "#mbt/ui_models": {
       "types": "./src/generated/web_bundle.d.ts",
       "default": "./src/generated/web_bundle.js"
