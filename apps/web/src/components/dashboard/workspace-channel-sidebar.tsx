@@ -534,7 +534,28 @@ export const ChannelSidebar = memo(function ChannelSidebar({
   const selectIntakeRow = useStableCallback((channel: ChannelSnapshot) => {
     invokeChannelRowSelect(channel, { onSelect, hasUnreadMention: false });
   });
-  const togglePinnedRow = useStableCallback((channel: ChannelSnapshot) => onTogglePinned(channel.id));
+  const [justPinned, setJustPinned] = useState<{ channelId: string; seq: number } | null>(null);
+  const justPinnedTimerRef = useRef<number | null>(null);
+  useEffect(() => () => {
+    if (justPinnedTimerRef.current !== null) window.clearTimeout(justPinnedTimerRef.current);
+  }, []);
+  const togglePinnedRow = useStableCallback((channel: ChannelSnapshot) => {
+    const willPin = !channelPinLookup.pinnedChannelIds.has(channel.id);
+    if (justPinnedTimerRef.current !== null) {
+      window.clearTimeout(justPinnedTimerRef.current);
+      justPinnedTimerRef.current = null;
+    }
+    if (willPin) {
+      setJustPinned((current) => ({ channelId: channel.id, seq: (current?.seq ?? 0) + 1 }));
+      justPinnedTimerRef.current = window.setTimeout(() => {
+        justPinnedTimerRef.current = null;
+        setJustPinned((current) => (current?.channelId === channel.id ? null : current));
+      }, 650);
+    } else {
+      setJustPinned((current) => (current?.channelId === channel.id ? null : current));
+    }
+    onTogglePinned(channel.id);
+  });
   const markDoneRow = useStableCallback((channel: ChannelSnapshot) => onMarkDone(channel.id));
   const channelEventsRef = useRef<ReadonlyMap<string, readonly ObservabilityEvent[]>>(new Map());
   const channelEvents = useMemo(() => {
@@ -595,6 +616,7 @@ export const ChannelSidebar = memo(function ChannelSidebar({
         readCountsBaselineReady={readCountsBaselineReady}
         hasUnreadMention={hasUnreadMention}
         isPinnedRoot={channelPinLookup.pinnedChannelIds.has(channel.id)}
+        justPinnedSeq={justPinned?.channelId === channel.id ? justPinned.seq : undefined}
         pinnedSectionEnd={unifiedDesktop && channel.id === lastPinnedBoundaryChannelId}
         onSelect={selectConversationRow}
         onTogglePinned={togglePinnedRow}
@@ -1920,7 +1942,7 @@ export const MobileChannelChatRow = memo(function MobileChannelChatRow({
         <span className={CHANNEL_ROW_TITLE_CLASS_NAME}>
           {pinned ? (
             <Pin
-              className="mr-1 size-3 shrink-0 self-center rotate-45 fill-current text-[var(--m-ink-attention,oklch(0.46_0.11_64))]"
+              className="mr-1 size-3 shrink-0 self-center -rotate-45 fill-current text-[var(--m-ink-attention,oklch(0.46_0.11_64))]"
               aria-hidden="true"
             />
           ) : (
@@ -2293,6 +2315,7 @@ export const ChannelNavItem = memo(function ChannelNavItem({
   readCountsBaselineReady,
   hasUnreadMention = false,
   isPinnedRoot,
+  justPinnedSeq,
   pinnedSectionEnd = false,
   onSelect,
   onTogglePinned,
@@ -2324,6 +2347,7 @@ export const ChannelNavItem = memo(function ChannelNavItem({
     <div
       data-channel-row-id={channel.id}
       data-pinned={isPinnedRoot ? "true" : undefined}
+      data-just-pinned={justPinnedSeq !== undefined ? "true" : undefined}
       data-pinned-boundary={navVm.pinnedBoundaryAttr ? "true" : undefined}
       data-unread-mention={hasUnreadMention ? "true" : undefined}
       data-linked-peer={navVm.linkedPeerAttr ? "true" : undefined}
@@ -2334,6 +2358,7 @@ export const ChannelNavItem = memo(function ChannelNavItem({
         unifiedDesktop && UNIFIED_FLOW_ROW_CLASS_NAME,
         unifiedDesktop && active && "[--app-row-title-weight:670]",
         navVm.showPinnedBg && "bg-[color-mix(in_oklch,var(--app-wood-panel-base,oklch(0.83_0.07_76))_7%,transparent)]",
+        justPinnedSeq !== undefined && navVm.showPinnedBg && "motion-safe:animate-[app-channel-pin-row-settle_560ms_ease-out]",
         active && "app-channel-row-active text-sidebar-accent-foreground",
       )}
       style={unifiedDesktop ? undefined : { paddingLeft: `${channelRowIndentPx(0)}px` }}
@@ -2355,11 +2380,21 @@ export const ChannelNavItem = memo(function ChannelNavItem({
           />
         )}
         {navVm.showPinnedMark && (
-          <Pin
+          <span
             data-channel-pin-mark="true"
-            className="pointer-events-none absolute top-1/2 -left-[18px] size-[11px] -translate-y-1/2 rotate-45 fill-current text-[var(--m-ink-attention,oklch(0.46_0.11_64))]"
+            data-just-pinned={justPinnedSeq !== undefined ? "true" : undefined}
+            className="pointer-events-none absolute top-1/2 -left-[18px] inline-flex size-[11px] -translate-y-1/2 items-center justify-center text-[var(--m-ink-attention,oklch(0.46_0.11_64))]"
             aria-hidden="true"
-          />
+          >
+            <Pin
+              key={justPinnedSeq ?? 0}
+              className={cn(
+                "size-[11px] fill-current [transform:rotate(-45deg)]",
+                justPinnedSeq !== undefined && "motion-safe:animate-[app-channel-pin-in_380ms_cubic-bezier(0.22,1.28,0.36,1)_both]",
+              )}
+              aria-hidden="true"
+            />
+          </span>
         )}
         <button
           type="button"
@@ -2429,28 +2464,25 @@ export const ChannelNavItem = memo(function ChannelNavItem({
           <button
             type="button"
             data-channel-row-action="true"
+            data-pin-state="pinned"
             aria-label={navVm.pinActionLabel}
             title={navVm.pinActionLabel}
             onClick={(event) => {
               event.stopPropagation();
               onTogglePinned(channel);
             }}
-            className="group/pin-toggle relative z-0 inline-flex shrink-0 items-center justify-center rounded-full border-0! bg-transparent! p-0 text-[var(--m-ink-attention,oklch(0.42_0.11_64))] shadow-none! focus-visible:outline-none focus-visible:ring-1 focus-visible:ring-[var(--m-ink-attention,oklch(0.42_0.11_64))]"
+            className={cn(
+              "group/pin-toggle relative z-0 inline-flex shrink-0 items-center justify-center rounded-full border-0! bg-transparent! p-0 text-[var(--m-ink-attention,oklch(0.42_0.11_64))] shadow-none! focus-visible:outline-none focus-visible:ring-1 focus-visible:ring-[var(--m-ink-attention,oklch(0.42_0.11_64))]",
+              unifiedDesktop && "pointer-events-none size-5 opacity-0 transition-opacity duration-150 group-focus-within/channel-row:pointer-events-auto group-focus-within/channel-row:opacity-100 group-hover/channel-row:pointer-events-auto group-hover/channel-row:opacity-100",
+            )}
           >
             {unifiedDesktop ? (
-              <span className="inline-flex h-[18px] items-center gap-1 rounded-full bg-[color-mix(in_oklch,var(--app-wood-panel-base,oklch(0.83_0.07_76))_18%,transparent)] px-1.5 text-[10.5px] leading-none font-semibold tracking-[0.01em] transition-colors group-focus-visible/pin-toggle:bg-[color-mix(in_oklch,var(--app-wood-panel-base,oklch(0.83_0.07_76))_28%,transparent)] group-hover/pin-toggle:bg-[color-mix(in_oklch,var(--app-wood-panel-base,oklch(0.83_0.07_76))_28%,transparent)]">
-                <span className="inline-flex items-center gap-1 group-focus-visible/pin-toggle:hidden group-hover/pin-toggle:hidden">
-                  <Pin className="size-2.5 shrink-0 rotate-45 fill-current" aria-hidden="true" />
-                  <span aria-hidden="true">Pinned</span>
-                </span>
-                <span className="hidden items-center gap-1 group-focus-visible/pin-toggle:inline-flex group-hover/pin-toggle:inline-flex">
-                  <PinOff className="size-2.5 shrink-0" aria-hidden="true" />
-                  <span aria-hidden="true">Unpin</span>
-                </span>
+              <span className="inline-flex size-5 items-center justify-center rounded-full bg-[color-mix(in_oklch,var(--app-wood-panel-base,oklch(0.83_0.07_76))_20%,transparent)] transition-colors group-focus-visible/pin-toggle:bg-[color-mix(in_oklch,var(--app-wood-panel-base,oklch(0.83_0.07_76))_34%,transparent)] group-hover/pin-toggle:bg-[color-mix(in_oklch,var(--app-wood-panel-base,oklch(0.83_0.07_76))_34%,transparent)]">
+                <PinOff className="size-3" aria-hidden="true" />
               </span>
             ) : (
               <span className="relative inline-flex size-5 items-center justify-center rounded-full bg-[color-mix(in_oklch,var(--app-wood-panel-base,oklch(0.83_0.07_76))_18%,transparent)] transition-colors group-focus-visible/pin-toggle:bg-[color-mix(in_oklch,var(--app-wood-panel-base,oklch(0.83_0.07_76))_28%,transparent)] group-hover/pin-toggle:bg-[color-mix(in_oklch,var(--app-wood-panel-base,oklch(0.83_0.07_76))_28%,transparent)]">
-                <Pin className="size-3 rotate-45 fill-current transition-opacity group-focus-visible/pin-toggle:opacity-0 group-hover/pin-toggle:opacity-0" aria-hidden="true" />
+                <Pin className="size-3 -rotate-45 fill-current transition-opacity group-focus-visible/pin-toggle:opacity-0 group-hover/pin-toggle:opacity-0" aria-hidden="true" />
                 <PinOff className="absolute size-3 opacity-0 transition-opacity group-focus-visible/pin-toggle:opacity-100 group-hover/pin-toggle:opacity-100" aria-hidden="true" />
               </span>
             )}
@@ -2459,6 +2491,7 @@ export const ChannelNavItem = memo(function ChannelNavItem({
           <button
             type="button"
             data-channel-row-action="true"
+            data-pin-state="unpinned"
             aria-label={navVm.pinActionLabel}
             title={navVm.pinActionLabel}
             onClick={(event) => {
@@ -2466,13 +2499,15 @@ export const ChannelNavItem = memo(function ChannelNavItem({
               onTogglePinned(channel);
             }}
             className={cn(
-              "group/pin-toggle relative z-0 flex size-5 shrink-0 items-center justify-center rounded text-sidebar-foreground/55 hover:bg-sidebar-accent hover:text-sidebar-accent-foreground",
+              "group/pin-toggle relative z-0 flex size-5 shrink-0 items-center justify-center rounded border-0! bg-transparent! p-0 text-sidebar-foreground/55 shadow-none! transition-opacity duration-150",
               unifiedDesktop
                 ? "pointer-events-none opacity-0 group-focus-within/channel-row:pointer-events-auto group-focus-within/channel-row:opacity-100 group-hover/channel-row:pointer-events-auto group-hover/channel-row:opacity-100"
                 : "[@media(hover:hover)_and_(pointer:fine)]:pointer-events-none [@media(hover:hover)_and_(pointer:fine)]:opacity-0 [@media(hover:hover)_and_(pointer:fine)]:group-focus-within/channel-row:pointer-events-auto [@media(hover:hover)_and_(pointer:fine)]:group-focus-within/channel-row:opacity-100 [@media(hover:hover)_and_(pointer:fine)]:group-hover/channel-row:pointer-events-auto [@media(hover:hover)_and_(pointer:fine)]:group-hover/channel-row:opacity-100",
             )}
           >
-            <Pin className="size-3.5" aria-hidden="true" />
+            <span className="inline-flex size-5 items-center justify-center rounded transition-colors group-focus-visible/pin-toggle:bg-sidebar-accent group-focus-visible/pin-toggle:text-sidebar-accent-foreground group-hover/pin-toggle:bg-sidebar-accent group-hover/pin-toggle:text-sidebar-accent-foreground">
+              <Pin className="size-3.5 -rotate-45" aria-hidden="true" />
+            </span>
           </button>
         )}</>}
       />
