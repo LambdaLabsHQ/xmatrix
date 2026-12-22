@@ -2533,27 +2533,27 @@ html[data-overlay-scrollbars] ::-webkit-scrollbar {
 @keyframes app-channel-pin-in {
   0% {
     opacity: 0;
-    transform: translate3d(-9px, 0, 0) rotate(-90deg) scale(1.3);
+    transform: translate3d(-9px, 0, 0) scale(1.25);
   }
   58% {
     opacity: 1;
-    transform: translate3d(1.5px, 0, 0) rotate(-90deg) scale(0.9);
+    transform: translate3d(1.5px, 0, 0) scale(0.92);
   }
   82% {
     opacity: 1;
-    transform: translate3d(-0.5px, 0, 0) rotate(-90deg) scale(1.04);
+    transform: translate3d(-0.5px, 0, 0) scale(1.03);
   }
   100% {
     opacity: 1;
-    transform: translate3d(0, 0, 0) rotate(-90deg) scale(1);
+    transform: translate3d(0, 0, 0) scale(1);
   }
 }
 
 @keyframes app-channel-pin-row-settle {
   0% {
-    background-color: color-mix(in oklch, var(--app-wood-panel-base, oklch(0.83 0.07 76)) 24%, transparent);
+    background-color: color-mix(in oklch, var(--app-panel-ink, var(--foreground)) 7%, transparent);
   }
   100% {
-    background-color: color-mix(in oklch, var(--app-wood-panel-base, oklch(0.83 0.07 76)) 7%, transparent);
+    background-color: transparent;
   }
 }
