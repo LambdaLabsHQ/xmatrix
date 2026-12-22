@@ -3910,7 +3910,10 @@ export function WorkspaceShellView({ model }: { model: WorkspaceShellModel }) {
   );
 
   const showZeroSpaceStart = onboardingVm.showZeroSpaceStart;
-  const zeroSpaceDesktopMachine = resolveZeroSpaceDesktopMachine({ client: desktopBridge?.client, daemonState: desktopDaemonStatus?.state, machineId: desktopContext?.machineId, localMachineName: model.localMachineName, hostname: desktopContext?.hostname, hostName: desktopContext?.hostName });
+  const zeroSpaceDesktopMachine = showZeroSpaceStart ? resolveZeroSpaceDesktopMachine({
+    client: desktopBridge?.client, daemonState: desktopDaemonStatus?.state,
+    machineId: desktopContext?.machineId, userId: user?.id, daemons: machineDaemons,
+  }) : null;
   const mobileChannelListPane = (
     /* The outer slab clips the fixed edge lighting. The texture lives
        on the full-height content wrapper inside the scroll viewport,

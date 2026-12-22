@@ -2,32 +2,34 @@
 
 import { useState } from "react";
 import { Check, Download, Loader2, PlusCircle } from "lucide-react";
-import { WORKSPACE_IMPORT_SOURCES, type SerializedSpace } from "@xmatrix/protocol";
+import { WORKSPACE_IMPORT_SOURCES, type SerializedMachineDaemon, type SerializedSpace } from "@xmatrix/protocol";
 import { actionClass } from "@/components/ui/action-tone";
 import { AnimatedIcon } from "@/components/ui/animated-icon";
 import { ErrorSlip } from "@/components/ui/error-notice";
 import { Input } from "@/components/ui/input";
 import { ONBOARDING_COPY } from "@/lib/onboarding-copy";
 import { useReaderLocale } from "@/lib/onboarding-locale";
+import { isLiveMachineDaemon } from "./machine-daemon-presence";
 
-export type ZeroSpaceDesktopMachine = {
-  readonly connected: boolean;
-  readonly label?: string;
-};
+export type ZeroSpaceDesktopMachine =
+  | { readonly connected: false }
+  | { readonly connected: true; readonly label: string };
 
 export function resolveZeroSpaceDesktopMachine(input: {
   readonly client?: string;
   readonly daemonState?: string;
   readonly machineId?: string;
-  readonly localMachineName?: string | null;
-  readonly hostname?: string | null;
-  readonly hostName?: string | null;
+  readonly userId?: string;
+  readonly daemons: readonly SerializedMachineDaemon[];
 }): ZeroSpaceDesktopMachine | null {
   if (input.client !== "desktop") return null;
-  return {
-    connected: Boolean(input.daemonState === "running" && input.machineId),
-    label: input.localMachineName || input.hostname || input.hostName || undefined,
-  };
+  // A local service can be running before it connects or for a previous account.
+  const online = input.daemonState === "running" && input.machineId && input.userId
+    && input.daemons.find((daemon) => daemon.userId === input.userId
+      && daemon.machineId === input.machineId && isLiveMachineDaemon(daemon));
+  return online
+    ? { connected: true, label: online.machineName || online.name }
+    : { connected: false };
 }
 
 /**
@@ -150,7 +152,7 @@ export function ZeroSpaceStartScreen({
               ? <Check className="size-3.5 shrink-0 text-foreground" aria-hidden="true" />
               : <AnimatedIcon icon={Loader2} className="size-3.5 shrink-0 animate-spin" />}
             <span>
-              {desktopMachine.connected && desktopMachine.label
+              {desktopMachine.connected
                 ? copy.desktopConnected(desktopMachine.label)
                 : copy.desktopConnecting}
             </span>
