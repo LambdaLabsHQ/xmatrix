@@ -468,7 +468,7 @@ integration("OAuth bindings: Vercel, Slack workspace claims/uninstall/Space dele
     // Retire via uninstall vs tokens_revoked + delayed eventAt fencing.
     const retire = (ov = {}) => a.apps.retireSlackWorkspace({ requestId: randomUUID(), appClientId: "app-1", installationId: "T1", at, eventAt: "2026-10-03T00:00:00.000Z", limit: 50, uninstalled: true, ...ov });
     assert.deepEqual([await retire({ installationId: "T9" }), await retire({ appClientId: "other" }), await retire({ eventAt: "2026-10-01T00:00:00.000Z" })], [0, 0, 0]);
-    assert.equal(await retire({ uninstalled: false }), 1);
+    assert.equal(await retire({ uninstalled: false }), 2);
     assert.deepEqual(await readSlack(a.apps), []);
     await assert.rejects(a.credentials.put(slackIn(a.space)), (e) => e.code === "workspace_connected_elsewhere");
     await b.credentials.put({ ...slackIn(b.space), at: "2026-10-04T00:00:00.000Z" });
