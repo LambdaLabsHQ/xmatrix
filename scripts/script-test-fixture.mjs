@@ -1,5 +1,7 @@
 import { execFileSync, spawnSync } from "node:child_process";
 import fs from "node:fs";
+import fsp from "node:fs/promises";
+import os from "node:os";
 import path from "node:path";
 import { fileURLToPath } from "node:url";
 
@@ -10,10 +12,27 @@ export { execFileSync, spawnSync };
 export { mkdtempSync, rmSync, writeFileSync, mkdirSync } from "node:fs";
 export { tmpdir } from "node:os";
 export { fileURLToPath } from "node:url";
-export { default as os } from "node:os";
-export { fs, path };
+export { os, fs, fsp, path };
 export const rootDir = path.resolve(path.dirname(fileURLToPath(import.meta.url)), "..");
 export const readRepoFile = (relative) => fs.readFileSync(path.join(rootDir, relative), "utf8");
+
+export async function withTempDir(prefix, fn) {
+  const dir = await fsp.mkdtemp(path.join(os.tmpdir(), prefix));
+  try {
+    return await fn(dir);
+  } finally {
+    await fsp.rm(dir, { recursive: true, force: true });
+  }
+}
+
+export async function writeFixtureFiles(root, files) {
+  for (const [rel, body] of Object.entries(files)) {
+    const abs = path.join(root, rel);
+    await fsp.mkdir(path.dirname(abs), { recursive: true });
+    await fsp.writeFile(abs, body);
+  }
+}
+
 
 // Detached `gc` / `maintenance` keeps writing `.git/objects/pack` after git returns.
 // Node's recursive rm then fails the test hook with ENOTEMPTY: its retry only
