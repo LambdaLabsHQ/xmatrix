@@ -23,6 +23,14 @@ inputs:
     description: Check exact-SHA Hub pass cache without downloading (full tier)
     required: false
     default: "false"
+  restore-hub-typecheck-cache:
+    description: Restore the incremental Hub TypeScript buildinfo cache
+    required: false
+    default: "true"
+  hub-typecheck-lookup-only:
+    description: Check exact-SHA Hub typecheck cache without downloading (full tier)
+    required: false
+    default: "false"
 outputs:
   pg-seed-cache-hit:
     value: ${{ steps.pg-seed-cache.outputs.cache-hit }}
@@ -30,6 +38,12 @@ outputs:
     value: ${{ steps.test-pass-cache.outputs.cache-hit }}
   timing-history-cache-hit:
     value: ${{ steps.timing-history-cache.outputs.cache-hit }}
+  hub-typecheck-cache-hit:
+    value: ${{ steps.hub-typecheck-cache.outputs.cache-hit }}
+  hub-typecheck-matched-key:
+    value: ${{ steps.hub-typecheck-cache.outputs.cache-matched-key }}
+  hub-typecheck-fingerprint:
+    value: ${{ steps.hub-typecheck-fingerprint.outputs.fingerprint }}
   turbo-fingerprint:
     value: ${{ steps.turbo-prepare.outputs.fingerprint }}
   turbo-cache-hit:
@@ -84,3 +98,17 @@ runs:
         path: artifacts/test-telemetry/hub-timing-history.json
         key: hub-timing-history-${{ runner.os }}-${{ github.sha }}
         restore-keys: hub-timing-history-${{ runner.os }}-
+    - name: Restore Hub typecheck incremental cache
+      id: hub-typecheck-cache
+      if: runner.environment == 'github-hosted' && (inputs.partition == 'hub-typecheck' || inputs.partition == 'hub') && inputs.restore-hub-typecheck-cache == 'true'
+      uses: actions/cache/restore@v6
+      with:
+        path: ~/.cache/xmatrix/hub-typecheck
+        key: hub-typecheck-cache-${{ runner.os }}-${{ hashFiles('tsconfig.base.json', 'packages/hub/tsconfig.json', 'packages/hub/package.json', 'pnpm-lock.yaml', 'scripts/check-hub-db-write-ports.mjs') }}-${{ github.sha }}
+        restore-keys: hub-typecheck-cache-${{ runner.os }}-${{ hashFiles('tsconfig.base.json', 'packages/hub/tsconfig.json', 'packages/hub/package.json', 'pnpm-lock.yaml', 'scripts/check-hub-db-write-ports.mjs') }}-
+        lookup-only: ${{ inputs.hub-typecheck-lookup-only == 'true' }}
+    - name: Fingerprint restored Hub typecheck cache
+      id: hub-typecheck-fingerprint
+      if: runner.environment == 'github-hosted' && (inputs.partition == 'hub-typecheck' || inputs.partition == 'hub') && inputs.restore-hub-typecheck-cache == 'true' && inputs.hub-typecheck-lookup-only != 'true'
+      shell: bash
+      run: node scripts/check-hub-db-write-ports.mjs --fingerprint --dir "$HOME/.cache/xmatrix/hub-typecheck" --github-output

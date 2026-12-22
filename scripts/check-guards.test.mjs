@@ -1,3 +1,4 @@
+import fs from "node:fs";
 import ts from "typescript";
 import { assert, path, test, withTempDir, writeFixtureFiles } from "./script-test-fixture.mjs";
 import { unusedImports } from "./check-unused-imports.mjs";
@@ -7,7 +8,13 @@ import { checkModuleBoundaries } from "./check-module-boundaries.mjs";
 import { compareToBudget, lifecycleShapes } from "./check-lifecycle-ratchet.mjs";
 import { checkDbSqlSchema } from "./check-db-sql-schema.mjs";
 import { checkProblemSurfaceSource } from "./check-problem-surface.mjs";
-import { analyzeProgramHubWritePorts } from "./check-hub-db-write-ports.mjs";
+import {
+  analyzeProgramHubWritePorts,
+  checkHubTypecheckAndWritePorts,
+  fingerprintHubTypecheckCache,
+  resolveHubTypecheckCacheDir,
+  resolveHubTypecheckCacheMode,
+} from "./check-hub-db-write-ports.mjs";
 
 test("check-unused-imports flags comment-only/unused imports while counting JSX, type positions, and re-exports", () => {
   const names = (fileName, lines) => unusedImports(fileName, lines.join("\n")).map((e) => e.name);
@@ -253,24 +260,122 @@ test("check-hub-db-write-ports blocks unauthorized write escapes and allows sing
   const bad = await runFixture({
     "rogue-route.ts": `
       import type { PostgresMessageRepository, PostgresPageRepository } from "../../../repo-stub";
+      type UnknownAlias = unknown;
       export async function bypass(msg: PostgresMessageRepository, page: PostgresPageRepository, key: string) {
         const alias = msg; await alias.append({});
         const { edit } = page; await edit({});
+        const { ...spread } = msg; void spread;
         await msg["append"]({});
+        void msg[key as keyof PostgresMessageRepository];
         void (msg as any)[key];
         void (page as unknown);
+        void (page as UnknownAlias);
       }
     `,
   });
   const badRules = new Set(bad.violations.map((v) => v.rule));
   assert.ok(badRules.has("unauthorized-write-port"));
+  assert.ok(badRules.has("rest-destructure-write-port"));
+  assert.ok(badRules.has("dynamic-write-port-access"));
   assert.ok(badRules.has("repository-cast-escape"));
-  assert.ok(bad.violations.length >= 5);
+  assert.ok(bad.violations.length >= 8);
 
   const good = await runFixture({
     "postgres-message-authority.ts": `import type { PostgresMessageRepository } from "../../../repo-stub";\nexport async function okWrite(msg: PostgresMessageRepository) { await msg.append({}); }`,
     "page-session-do.ts": `import type { PostgresPageRepository } from "../../../repo-stub";\nexport async function okPageEdit(page: PostgresPageRepository) { await page.edit({}); }`,
-    "readonly-route.ts": `import type { PostgresMessageRepository, PostgresPageRepository } from "../../../repo-stub";\nexport async function okRead(msg: PostgresMessageRepository, page: PostgresPageRepository) { await msg.history({}); await page.read({}); }`,
+    "readonly-route.ts": `import type { PostgresMessageRepository, PostgresPageRepository } from "../../../repo-stub";\nexport async function okRead(msg: PostgresMessageRepository, page: PostgresPageRepository) { const tuple = [msg, page] as const; void tuple[0]; await msg.history({}); await page.read({}); }`,
   });
   assert.deepEqual(good.violations, []);
+});
+
+test("checkHubTypecheckAndWritePorts caches incrementally, fails closed on config drift, and catches .d.ts/type/write-port breaks", async () => {
+  assert.equal(resolveHubTypecheckCacheDir({}, "/home/tester"), null);
+  assert.equal(resolveHubTypecheckCacheDir({ XMATRIX_HUB_TYPECHECK_CACHE_DIR: "~/.cache/xmatrix/hub-typecheck" }, "/home/tester"), "/home/tester/.cache/xmatrix/hub-typecheck");
+  assert.throws(() => resolveHubTypecheckCacheDir({ XMATRIX_HUB_TYPECHECK_CACHE_DIR: "/.cache/xmatrix/hub-typecheck" }, "/home/tester"), /Refusing root-relative/u);
+  assert.equal(resolveHubTypecheckCacheMode({}), "read-write");
+  assert.equal(resolveHubTypecheckCacheMode({ XMATRIX_HUB_TYPECHECK_CACHE_MODE: "write-only" }), "write-only");
+  assert.throws(() => resolveHubTypecheckCacheMode({ XMATRIX_HUB_TYPECHECK_CACHE_MODE: "invalid" }), /Unsupported/u);
+
+  await withTempDir("xmatrix-hub-typecheck-", async (dir) => {
+    const cacheDir = path.join(dir, "cache");
+    const repoStubSrc = [
+      "export declare class PostgresMessageRepository { append(input: string): Promise<void>; history(): Promise<string[]>; }",
+      "export declare function greet(name: string): string;",
+    ].join("\n");
+    await writeFixtureFiles(dir, {
+      "tsconfig.base.json": JSON.stringify({
+        compilerOptions: {
+          target: "ES2022",
+          module: "ESNext",
+          moduleResolution: "bundler",
+          strict: true,
+          skipLibCheck: true,
+          declaration: true,
+        },
+      }),
+      "pnpm-lock.yaml": "lockfileVersion: '9.0'\n",
+      "scripts/check-hub-db-write-ports.mjs": "// fixture\n",
+      "packages/hub/package.json": JSON.stringify({ name: "@xmatrix/hub", private: true }),
+      "packages/hub/tsconfig.json": JSON.stringify({
+        extends: "../../tsconfig.base.json",
+        compilerOptions: { outDir: "./dist", rootDir: "./src" },
+        include: ["src/**/*"],
+      }),
+      "packages/dep/dist/index.d.ts": repoStubSrc,
+      "packages/hub/src/postgres-message-authority.ts":
+        'import { greet, type PostgresMessageRepository } from "../../dep/dist/index";\nexport async function writeOk(repo: PostgresMessageRepository) { await repo.append(greet("ok")); }\n',
+      "packages/hub/src/route.ts":
+        'import { greet, type PostgresMessageRepository } from "../../dep/dist/index";\nexport async function readOk(repo: PostgresMessageRepository) { void greet("hi"); return repo.history(); }\n',
+    });
+
+    // 1. Cold run populates buildinfo + meta without emitting packages/hub/dist.
+    assert.equal(fingerprintHubTypecheckCache(cacheDir), "empty");
+    const cold = checkHubTypecheckAndWritePorts({ rootDir: dir, cacheDir, cacheMode: "read-write" });
+    assert.equal(cold.ok, true, cold.formattedDiagnostics);
+    assert.equal(cold.cacheStatus, "miss");
+    assert.equal(cold.filesScanned, 2);
+    assert.equal(fs.existsSync(path.join(dir, "packages/hub/dist")), false);
+    const fpAfterCold = fingerprintHubTypecheckCache(cacheDir);
+    assert.notEqual(fpAfterCold, "empty");
+
+    // 2. Warm unchanged run reuses cache and keeps deterministic fingerprint.
+    const warm = checkHubTypecheckAndWritePorts({ rootDir: dir, cacheDir, cacheMode: "read-write" });
+    assert.equal(warm.ok, true);
+    assert.equal(warm.cacheStatus, "warm");
+    assert.equal(fingerprintHubTypecheckCache(cacheDir), fpAfterCold);
+
+    // 3. Breaking .d.ts signature change is caught immediately even with skipLibCheck: true.
+    fs.writeFileSync(
+      path.join(dir, "packages/dep/dist/index.d.ts"),
+      repoStubSrc.replace("greet(name: string)", "greet(name: number)"),
+    );
+    const dtsBreak = checkHubTypecheckAndWritePorts({ rootDir: dir, cacheDir, cacheMode: "read-write" });
+    assert.equal(dtsBreak.ok, false);
+    assert.match(dtsBreak.formattedDiagnostics, /not assignable to parameter of type 'number'/u);
+    fs.writeFileSync(path.join(dir, "packages/dep/dist/index.d.ts"), repoStubSrc);
+
+    // 4. Unauthorized write-port escape on a warm program is still blocked and does not poison cache.
+    const routePath = path.join(dir, "packages/hub/src/route.ts");
+    const origRoute = fs.readFileSync(routePath, "utf8");
+    fs.writeFileSync(
+      routePath,
+      'import type { PostgresMessageRepository } from "../../dep/dist/index";\nexport async function bad(repo: PostgresMessageRepository) { await repo.append("bypass"); }\n',
+    );
+    const portBreak = checkHubTypecheckAndWritePorts({ rootDir: dir, cacheDir, cacheMode: "read-write" });
+    assert.equal(portBreak.ok, false);
+    assert.equal(portBreak.violations[0]?.rule, "unauthorized-write-port");
+    fs.writeFileSync(routePath, origRoute);
+
+    // 5. Config fingerprint drift invalidates cache fail-closed.
+    fs.writeFileSync(path.join(dir, "pnpm-lock.yaml"), "lockfileVersion: '9.1'\n");
+    const drifted = checkHubTypecheckAndWritePorts({ rootDir: dir, cacheDir, cacheMode: "read-write" });
+    assert.equal(drifted.ok, true);
+    assert.equal(drifted.cacheStatus, "invalidated");
+    assert.equal(drifted.invalidationReason, "config-fingerprint-mismatch");
+
+    // 6. write-only mode discards stale cache before running and refreshes cleanly.
+    const writeOnly = checkHubTypecheckAndWritePorts({ rootDir: dir, cacheDir, cacheMode: "write-only" });
+    assert.equal(writeOnly.ok, true);
+    assert.equal(writeOnly.cacheStatus, "write-only");
+  });
 });

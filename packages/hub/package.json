@@ -26,7 +26,7 @@
     "test:ci": "node ../../scripts/run-with-process-tree.mjs -- node ../../scripts/run-auto-routing-repro.mjs --hub-suite",
     "pretypecheck": "node ../../scripts/ensure-workspace-dep-build.mjs @xmatrix/protocol packages/protocol/dist/index.js",
     "typecheck": "pnpm run typecheck:ci",
-    "typecheck:ci": "tsc --noEmit",
+    "typecheck:ci": "node ../../scripts/check-hub-db-write-ports.mjs --typecheck",
     "message:inspect": "tsx scripts/postgres-message-inspect.ts",
     "apple:smoke": "tsx scripts/apple-notification-smoke.ts",
     "test:campaign": "node ../../scripts/run-with-process-tree.mjs -- node test/run-suite.mjs --campaign --test-concurrency=auto --test-timeout=300000",
