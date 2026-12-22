@@ -3,6 +3,7 @@ import { test } from "node:test";
 import { Hono } from "hono";
 import { HUB_ROUTES, appViewAddress } from "@xmatrix/protocol";
 import { gmailPollCallback } from "../src/connectors/gmail-poll-oauth.ts";
+import { ProviderRequestError } from "../src/connectors/http.ts";
 import { exchangeOAuthGrant, oauthAuthorizeUrl, oauthClient, refreshOAuthFields, verifyOAuthState } from "../src/connectors/oauth.ts";
 import { connectorProvider } from "../src/connectors/registry.ts";
 import { sentryInstallationClient } from "../src/connectors/sentry-installation.ts";
@@ -146,6 +147,7 @@ test("Vercel OAuth callback writes credentials only after verified state, provid
     "./app-connection-check": { checkAppConnection: async () => { effects.push("check"); return { ok: checkPasses }; } },
     "./app-connectors": { getAppConnectorProvider: () => client.manifest },
     "./connectors/credentials": { INGRESS_KEY_FIELD: "ingressKey", mintConnectorSecret: () => "fixture-ingress", connectorCredentialRepository: () => ({ authorizeAdmin: async () => {}, put: async () => { effects.push("credentials"); } }) },
+    "./connectors/http": { ProviderRequestError },
     "./connectors/oauth": {
       verifyOAuthState: async () => (validState ? { client, spaceId: "space-vercel", userId: "admin" } : undefined),
       exchangeOAuthGrant: async () => { effects.push("exchange"); return { fields }; },
