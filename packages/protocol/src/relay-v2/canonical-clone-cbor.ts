@@ -15,6 +15,11 @@ import {
   validateFieldPresence,
   validateLogicalRecord,
 } from "#mbt/cbor_crypto";
+import {
+  tailCborApplicationTagsJson,
+  tailCborMakePrimitiveNode,
+  tailCborParseArrayIndex,
+} from "#mbt/protocol_tail";
 
 export const CANONICAL_CLONE_CBOR_V1_ENCODING = "canonical-clone-cbor-v1" as const;
 
@@ -25,22 +30,21 @@ export const CANONICAL_CLONE_CBOR_V1_ENCODING = "canonical-clone-cbor-v1" as con
  * value must use a new codec version rather than changing this registry.
  */
 /** @testonly */
-export const CANONICAL_CLONE_CBOR_V1_APPLICATION_TAGS = Object.freeze({
-  undefined: 60_000,
-  hole: 60_001,
-  number: 60_002,
-  bigint: 60_003,
-  date: 60_004,
-  arrayBuffer: 60_005,
-  arrayBufferView: 60_006,
-  object: 60_007,
-  fieldPresence: 60_008,
-  array: 60_009,
-  logicalRecord: 60_010,
-  cloneString: 60_011,
-} as const);
+export const CANONICAL_CLONE_CBOR_V1_APPLICATION_TAGS: Readonly<{
+  readonly undefined: 60_000;
+  readonly hole: 60_001;
+  readonly number: 60_002;
+  readonly bigint: 60_003;
+  readonly date: 60_004;
+  readonly arrayBuffer: 60_005;
+  readonly arrayBufferView: 60_006;
+  readonly object: 60_007;
+  readonly fieldPresence: 60_008;
+  readonly array: 60_009;
+  readonly logicalRecord: 60_010;
+  readonly cloneString: 60_011;
+}> = Object.freeze(JSON.parse(tailCborApplicationTagsJson()));
 
-const MAX_ARRAY_LENGTH = 0xffff_ffff;
 const EMPTY_BYTES = new Uint8Array(0);
 const EMPTY_STRINGS: string[] = [];
 const EMPTY_NUMBERS: number[] = [];
@@ -282,11 +286,8 @@ function viewSubtype(value: ArrayBufferView): number {
 }
 
 function arrayIndex(key: string): number | null {
-  if (key === "" || key === "-0") return null;
-  const parsed = Number(key);
-  return Number.isInteger(parsed) && parsed >= 0 && parsed < MAX_ARRAY_LENGTH && String(parsed) === key
-    ? parsed
-    : null;
+  const parsed = tailCborParseArrayIndex(key);
+  return parsed >= 0 ? parsed : null;
 }
 
 type DataDescriptor = PropertyDescriptor & { value: unknown };
@@ -311,19 +312,16 @@ function getArrayElementDescriptors(value: unknown[], path: string): Map<number,
 }
 
 function toCborNode(value: unknown, seen: WeakSet<object>, path: string): CborNode {
-  if (value === null) return makeNode(0);
-  if (typeof value === "boolean") return makeNode(1, { boolVal: value });
-  if (value === undefined) return makeNode(2);
-  if (typeof value === "number") return makeNode(4, { numVal: value });
+  if (value === null) return tailCborMakePrimitiveNode(0, false, 0, "", 0);
+  if (typeof value === "boolean") return tailCborMakePrimitiveNode(1, value, 0, "", 0);
+  if (value === undefined) return tailCborMakePrimitiveNode(2, false, 0, "", 0);
+  if (typeof value === "number") return tailCborMakePrimitiveNode(4, false, value, "", 0);
   if (typeof value === "bigint") {
     const negative = value < 0n;
     const magnitude = negative ? -value : value;
-    return makeNode(5, {
-      intVal: negative ? 1 : 0,
-      strVal: magnitude === 0n ? "" : magnitude.toString(16),
-    });
+    return tailCborMakePrimitiveNode(5, false, 0, magnitude === 0n ? "" : magnitude.toString(16), negative ? 1 : 0);
   }
-  if (typeof value === "string") return makeNode(13, { strVal: value });
+  if (typeof value === "string") return tailCborMakePrimitiveNode(13, false, 0, value, 0);
   if (typeof value !== "object") {
     fail("unsupported-type", `${path} contains unsupported ${typeof value}`);
   }

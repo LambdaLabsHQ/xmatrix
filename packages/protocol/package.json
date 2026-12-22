@@ -62,14 +62,6 @@
       "types": "./src/generated/protocol_bundle.d.ts",
       "default": "./src/generated/protocol_bundle.js"
     },
-    "#mbt/page_presence_contracts": {
-      "types": "./src/generated/protocol_bundle.d.ts",
-      "default": "./src/generated/protocol_bundle.js"
-    },
-    "#mbt/runtime_contracts": {
-      "types": "./src/generated/protocol_bundle.d.ts",
-      "default": "./src/generated/protocol_bundle.js"
-    },
     "#mbt/collab_routing": {
       "types": "./src/generated/protocol_bundle.d.ts",
       "default": "./src/generated/protocol_bundle.js"
@@ -94,7 +86,19 @@
       "types": "./src/generated/protocol_bundle.d.ts",
       "default": "./src/generated/protocol_bundle.js"
     },
+    "#mbt/page_presence_contracts": {
+      "types": "./src/generated/protocol_bundle.d.ts",
+      "default": "./src/generated/protocol_bundle.js"
+    },
     "#mbt/preview": {
+      "types": "./src/generated/protocol_bundle.d.ts",
+      "default": "./src/generated/protocol_bundle.js"
+    },
+    "#mbt/protocol_tail": {
+      "types": "./src/generated/protocol_bundle.d.ts",
+      "default": "./src/generated/protocol_bundle.js"
+    },
+    "#mbt/runtime_contracts": {
       "types": "./src/generated/protocol_bundle.d.ts",
       "default": "./src/generated/protocol_bundle.js"
     },

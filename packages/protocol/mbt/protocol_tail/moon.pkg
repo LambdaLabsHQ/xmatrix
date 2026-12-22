@@ -1,0 +1,12 @@
+import {
+  "moonbitlang/core/json",
+  "moonbitlang/core/string",
+  "xmatrix/protocol_mbt/authority_mentions",
+  "xmatrix/protocol_mbt/cbor_crypto",
+  "xmatrix/protocol_mbt/collab_routing",
+  "xmatrix/protocol_mbt/markdown_ast",
+  "xmatrix/protocol_mbt/page_diff_cards",
+  "xmatrix/protocol_mbt/page_presence_contracts",
+  "xmatrix/protocol_mbt/runtime_contracts",
+  "xmatrix/protocol_mbt/voice_harness",
+}

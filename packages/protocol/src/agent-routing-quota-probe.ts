@@ -15,8 +15,19 @@ import {
   quotaProbeWindowMatchSameBucket,
 } from "#mbt/collab_routing";
 import {
+  tailQuotaProbeAccountPartExpiry,
+  tailQuotaProbeApplyRefusalUpdateJson,
+  tailQuotaProbeAssembleRecordWithWindowsJson,
+  tailQuotaProbeBuildRecordJson,
+  tailQuotaProbeBuildUsageForWindowsJson,
+  tailQuotaProbeExtractTargetHarness,
+  tailQuotaProbeIsVerdictOnly,
+  tailQuotaProbeRebuildMergedWindowJson,
+  tailQuotaProbeResolveRefusalTarget,
+  tailQuotaProbeUsageWindowsJson,
+} from "#mbt/protocol_tail";
+import {
   clampRoutingQuotaObservedTime,
-  ROUTING_QUOTA_MAX_AGE_MS,
   routingQuotaObservation,
   routingScopedQuotaExpiry,
   type RoutingObservation,
@@ -98,27 +109,21 @@ export function routingQuotaRecord(usage: unknown, now: number, harness?: string
   const observed = clampRoutingQuotaObservedTime(
     typeof row.quotaObservedAt === "string" ? Date.parse(row.quotaObservedAt) : NaN, now);
   if (row.quotaSource !== "provider_api" || observed === undefined) return undefined;
+  const rowJson = encodeMbtSentinelJson(row);
   const parsed = parseLlmQuotaAccount(row.quotaAccount);
-  const empty = (value: unknown) => value === undefined || (Array.isArray(value) && !value.length);
-  const verdictOnly = parsed?.allowed === true && !quotaAccountBalance(parsed)
-    && empty(row.quotaUsages) && empty(row.scopedQuotaUsages);
-  const quotaAccount = verdictOnly ? { ...parsed, windowless: true as const } : parsed;
+  const verdictOnly = tailQuotaProbeIsVerdictOnly(rowJson, parsed?.allowed === true, Boolean(quotaAccountBalance(parsed)));
+  const quotaAccount = verdictOnly ? { ...parsed!, windowless: true as const } : parsed;
   const account = routingQuotaObservation(verdictOnly ? { ...row, quotaAccount } : row, now);
-  const complete = Array.isArray(row.scopedQuotaUsages);
-  const scopedExpiresAt = complete ? routingScopedQuotaExpiry(row, now) : undefined;
-  if (!account && !scopedExpiresAt) return undefined;
-  return {
-    observedAt: new Date(observed).toISOString(),
-    ...(account ? { account } : {}),
-    windows: currentRoutingQuotaWindows(usageWindows(row.quotaUsages, false), now),
-    ...(quotaAccount ? { quotaAccount } : {}),
-    ...(complete ? {
-      scoped: {
-        windows: currentRoutingQuotaWindows(usageWindows(row.scopedQuotaUsages, true), now),
-        ...(scopedExpiresAt ? { expiresAt: scopedExpiresAt } : {}),
-      },
-    } : {}),
-  };
+  const scopedExpiresAt = Array.isArray(row.scopedQuotaUsages) ? routingScopedQuotaExpiry(row, now) : undefined;
+  const out = tailQuotaProbeBuildRecordJson(
+    rowJson,
+    observed,
+    now,
+    account ? JSON.stringify(account) : undefined,
+    scopedExpiresAt,
+    quotaAccount ? JSON.stringify(quotaAccount) : undefined,
+  );
+  return out !== undefined ? unshieldLoneSurrogatesInValue(JSON.parse(out) as RoutingQuotaRecord) : undefined;
 }
 
 export function fromPreScopeCursorWire(usage: unknown, harness: string): unknown {
@@ -127,17 +132,8 @@ export function fromPreScopeCursorWire(usage: unknown, harness: string): unknown
   return rewritten === undefined ? usage : unshieldLoneSurrogatesInValue(JSON.parse(rewritten));
 }
 
-function usageWindows(value: unknown, scoped: boolean): unknown[] {
-  return (Array.isArray(value) ? value : []).flatMap((item) => {
-    if (!item || typeof item !== "object") return [];
-    const { label, window, percent, resetAt, reset_at, scope } = item as Record<string, unknown>;
-    if (scoped && (typeof scope !== "string" || !scope.trim())) return [];
-    return [{ label: label ?? window, usedPercent: percent, resetAt: resetAt ?? reset_at, ...(scoped ? { scope } : {}) }];
-  });
-}
-
 export function routingQuotaAccountPartExpiry(record: RoutingQuotaRecord): string {
-  return record.account?.expiresAt ?? new Date(Date.parse(record.observedAt) + ROUTING_QUOTA_MAX_AGE_MS).toISOString();
+  return tailQuotaProbeAccountPartExpiry(record.account?.expiresAt, Date.parse(record.observedAt));
 }
 
 export function routingQuotaProbeObservations(
@@ -148,8 +144,7 @@ export function routingQuotaProbeObservations(
   const response = parseRoutingQuotaProbeResponse(value, expected, now);
   return response.results.flatMap((result) => {
     if (result.status !== "observed") return [];
-    const harness = result.targetId.startsWith("registration:") ? result.targetId.slice("registration:".length) : "";
-    const record = routingQuotaRecord(result, now, harness);
+    const record = routingQuotaRecord(result, now, tailQuotaProbeExtractTargetHarness(result.targetId));
     return record ? [{ targetId: result.targetId, configurationDigest: result.configurationDigest, record }] : [];
   });
 }
@@ -165,7 +160,9 @@ function readQuotaWindows(value: unknown, now: number, stored: boolean): StoredQ
 }
 
 export function routingQuotaUsageWindows(windows: readonly RoutingQuotaWindow[]) {
-  return windows.map(({ usedPercent, refused: _refused, ...window }: StoredQuotaWindow) => ({ ...window, percent: usedPercent }));
+  return unshieldLoneSurrogatesInValue(
+    JSON.parse(tailQuotaProbeUsageWindowsJson(encodeMbtSentinelJson(windows))) as RoutingQuotaProbeWindow[],
+  );
 }
 
 export type RoutingQuotaRefusalAttribution =
@@ -203,36 +200,18 @@ export function attributeRoutingQuotaRefusal(
     hasAccountUsedUp: summary.hasAccountUsedUp,
     distinctUsedUpScopes: summary.distinctUsedUpScopes,
   });
-  let targetIsAccount = false;
-  let targetIndex = -1;
-  let targetScope = "";
-  if (mode === "sole_candidate") {
-    targetIsAccount = summary.soleCandidateIsAccount;
-    targetIndex = summary.soleCandidateIndex;
-    targetScope = summary.soleCandidateScope;
-  } else if (mode === "sole_used_up" || mode === "uniform_scope_used_up") {
-    targetIsAccount = summary.firstUsedUpIsAccount;
-    targetIndex = summary.firstUsedUpIndex;
-    targetScope = summary.firstUsedUpScope;
-  } else if (mode === "account_used_up") {
-    targetIsAccount = true;
-    targetIndex = summary.accountUsedUpIndex;
-    targetScope = ACCOUNT_QUOTA_SCOPE;
-  } else {
-    return undefined;
-  }
-  if (targetIndex < 0) return undefined;
-  const windows = record.windows.map((window, idx) =>
-    targetIsAccount && idx === targetIndex ? { ...window, usedPercent: 100, refused: true as const } : window,
-  );
-  const scoped = record.scoped
-    ? record.scoped.windows.map((window, idx) =>
-        !targetIsAccount && idx === targetIndex ? { ...window, usedPercent: 100, refused: true as const } : window,
-      )
+  const target = tailQuotaProbeResolveRefusalTarget(mode, summary);
+  if (!target.ok) return undefined;
+  const patched = tailQuotaProbeApplyRefusalUpdateJson(encodeMbtSentinelJson(record), target.is_account, target.index);
+  const windows = unshieldLoneSurrogatesInValue(JSON.parse(patched.windows_json) as StoredQuotaWindow[]);
+  const scoped = patched.scoped_json !== undefined
+    ? unshieldLoneSurrogatesInValue(JSON.parse(patched.scoped_json) as StoredQuotaWindow[])
     : undefined;
   const updated = routingQuotaRecordWithWindows(record, windows, scoped, now);
   if (!updated) return undefined;
-  return targetIsAccount ? { usedUp: "account", record: updated } : { usedUp: "scope", scope: targetScope, record: updated };
+  return target.is_account
+    ? { usedUp: "account", record: updated }
+    : { usedUp: "scope", scope: target.scope, record: updated };
 }
 
 export function routingQuotaRecordWithWindows(
@@ -241,23 +220,23 @@ export function routingQuotaRecordWithWindows(
   scoped: StoredQuotaWindow[] | undefined,
   now: number,
 ): RoutingQuotaRecord | undefined {
-  const usage = {
-    quotaSource: "provider_api",
-    quotaObservedAt: record.observedAt,
-    quotaUsages: routingQuotaUsageWindows(windows),
-    ...(scoped ? { scopedQuotaUsages: routingQuotaUsageWindows(scoped) } : {}),
-    ...(record.quotaAccount ? { quotaAccount: record.quotaAccount } : {}),
-  };
+  const windowsJson = encodeMbtSentinelJson(windows);
+  const scopedJson = scoped ? encodeMbtSentinelJson(scoped) : undefined;
+  const quotaAccountJson = record.quotaAccount ? encodeMbtSentinelJson(record.quotaAccount) : undefined;
+  const usage = unshieldLoneSurrogatesInValue(
+    JSON.parse(tailQuotaProbeBuildUsageForWindowsJson(record.observedAt, windowsJson, scopedJson, quotaAccountJson)),
+  );
   const account = windows.length ? routingQuotaObservation(usage, now) : record.account;
   const expiresAt = scoped ? routingScopedQuotaExpiry(usage, now) : undefined;
-  if (!account && !expiresAt) return undefined;
-  return {
-    observedAt: record.observedAt,
-    windows,
-    ...(account ? { account } : {}),
-    ...(record.quotaAccount ? { quotaAccount: record.quotaAccount } : {}),
-    ...(scoped ? { scoped: { windows: scoped, ...(expiresAt ? { expiresAt } : {}) } } : {}),
-  };
+  const out = tailQuotaProbeAssembleRecordWithWindowsJson(
+    record.observedAt,
+    windowsJson,
+    scopedJson,
+    account ? encodeMbtSentinelJson(account) : undefined,
+    quotaAccountJson,
+    expiresAt,
+  );
+  return out !== undefined ? unshieldLoneSurrogatesInValue(JSON.parse(out) as RoutingQuotaRecord) : undefined;
 }
 
 export function mergeRoutingQuotaWindows(
@@ -281,8 +260,11 @@ export function mergeRoutingQuotaWindows(
     }));
     const merged = quotaProbeMergeWindowHighWater(window.usedPercent, window.refused === true, entries);
     if (merged.usedPercent === window.usedPercent && merged.refused === (window.refused === true)) return window;
-    const { refused: _oldRefused, ...base } = window;
-    return { ...base, usedPercent: merged.usedPercent, ...(merged.refused ? { refused: true as const } : {}) };
+    return unshieldLoneSurrogatesInValue(
+      JSON.parse(
+        tailQuotaProbeRebuildMergedWindowJson(encodeMbtSentinelJson(window), merged.usedPercent, merged.refused),
+      ) as StoredQuotaWindow,
+    );
   });
 }
 
