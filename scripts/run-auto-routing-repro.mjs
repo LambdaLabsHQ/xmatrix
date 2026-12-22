@@ -385,7 +385,7 @@ try {
           ["dingtalk-inbound-postgres.test.mjs", 15],
           ["drop-automations-migration-postgres.test.mjs", 13],
           ["space-secret-postgres.test.mjs", 11],
-          ["client-postgres.test.mjs", 10],
+          ["client-postgres.test.mjs", 15],
           ["release-migrations-postgres.test.mjs", 10],
           ["machine-control-lock-postgres.test.mjs", 10],
           ["account-deletion-postgres.test.mjs", 9],

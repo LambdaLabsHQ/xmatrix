@@ -31,14 +31,14 @@ test("a Free Space admits its first three human seats", async () => {
 
 test("a paid Space admits the seats it bought, and none during a past-due grace period", async () => {
   const paid = transaction({
-    official_space_seat_subscription_v1: [{ status: "active", grace_until: null, seat_quantity: 10 }],
+    official_space_seat_subscription_v2: [{ status: "active", grace_until: null, seat_quantity: 10 }],
     official_space_seat_count_v1: [{ count: 9 }],
   });
   assert.equal(await spaceBilling.seatAdmission(paid, { spaceId: "space-1", now: NOW }), null);
   assert.match(paid.calls[0].text, /FOR UPDATE/u);
 
   const pastDue = transaction({
-    official_space_seat_subscription_v1: [{ status: "past_due", grace_until: LATER, seat_quantity: 10 }],
+    official_space_seat_subscription_v2: [{ status: "past_due", grace_until: LATER, seat_quantity: 10 }],
   });
   assert.equal((await spaceBilling.seatAdmission(pastDue, { spaceId: "space-1", now: NOW }))?.code,
     "billing_grace_read_only");

@@ -2,6 +2,7 @@ import { APP_CONNECTOR_PROVIDER_MANIFESTS } from "@xmatrix/protocol";
 import { PostgresContentRepository } from "@xmatrix/db";
 import { createPostgresAuthorityFleet, type PostgresAuthorityFleetDependencies } from "../postgres-authority-fleet";
 import { POSTGRES_AUTHORITY_TIMEOUTS } from "../postgres-authority-http";
+import { getLocatedDurableObjectStub } from "../relay-authority-locator";
 import type { Env } from "../types";
 
 /*
@@ -43,13 +44,16 @@ export async function expireRetainedAppResults(content: Retention, spaceId: stri
   return { expired, next };
 }
 
+function summonClockStub(env: Env, spaceId: string) {
+  return getLocatedDurableObjectStub(env.RELAY_SUMMON_DECISION_CLOCK!, spaceId, env) as unknown as {
+    arm(spaceId: string): Promise<void>;
+  };
+}
+
 /** Start the Space's retention clock when a retained provider's results change. */
 export async function armAppResultRetention(env: Env, spaceId: string, appId: string): Promise<void> {
   if (!RETAINED_APP_RESULTS.has(appId) || !env.RELAY_SUMMON_DECISION_CLOCK) return;
-  const clock = env.RELAY_SUMMON_DECISION_CLOCK.get(env.RELAY_SUMMON_DECISION_CLOCK.idFromName(spaceId)) as unknown as {
-    arm(spaceId: string): Promise<void>;
-  };
-  await clock.arm(spaceId);
+  await summonClockStub(env, spaceId).arm(spaceId);
 }
 
 /**
@@ -91,10 +95,7 @@ export async function armDueRetainedAppResultSpaces(
     for (const spaceId of spaceIds) {
       if (armed.has(spaceId)) continue;
       try {
-        const clock = env.RELAY_SUMMON_DECISION_CLOCK.get(env.RELAY_SUMMON_DECISION_CLOCK.idFromName(spaceId)) as unknown as {
-          arm(spaceId: string): Promise<void>;
-        };
-        await clock.arm(spaceId);
+        await summonClockStub(env, spaceId).arm(spaceId);
         armed.add(spaceId);
       } catch (error) {
         errors.push(error);

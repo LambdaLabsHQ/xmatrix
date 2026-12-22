@@ -51,6 +51,8 @@ test("a row says what the location is doing, or why it cannot take work", () => 
   // A prepaid account reads as money: fine while the provider serves it, attention once it cannot pay.
   const balance = (amount, allowed) => ({ amount, currency: "CNY", allowed, observedAt: "", expiresAt: "" });
   assert.equal(activity({ live: live({ balance: balance(6.57, true) }) }).line, "Ready");
+  assert.equal(activity({ live: live({ balance: balance(0, true) }) }).line, "Ready");
+  assert.deepEqual(activity({ live: live({ balance: balance(10, false) }) }), says("attention", "Out of balance", 2));
   assert.deepEqual(activity({ live: live({ balance: balance(0, false) }) }), says("attention", "Out of balance", 2));
   assert.deepEqual(activity({ live: live({ quota: { remainingPercent: 0, observedAt: "", expiresAt: "" } }) }),
     says("attention", "Out of quota · window unavailable", 2));

@@ -185,6 +185,17 @@ most one speculative opening per connection. Local edits, provisional
 windows and known stale history remain ineligible. Clicking before the
 read completes can still incur the remaining network wait.
 
+An empty Memory index proves that the Channel has no links or cursor trail.
+An unedited Page citation can still need a label. For the newest 40 messages,
+check that the reader has the summary or current document in this Space.
+A diff card also needs the immutable endpoints of each continuous edit run,
+even if its index survived cache eviction. An absent endpoint or label
+disqualifies a local hit. The existing desktop lanes may complete the bundle
+before the press. A hover can fill missing edit snapshots directly.
+A narrower edit query can inherit a verified superset at the same content
+revision for up to one hour. Preserve its age so it revalidates after one
+minute. Invalidation and cache eviction still take precedence.
+
 A batch tail can contain 25 or more messages but still
 fall short of 25 visible blocks after connector receipts and calls fold. With
 older history available, the client uses the protocol's fold count to request
@@ -251,6 +262,13 @@ can already hold 20 current messages with older history remaining. When
 those rows fill the viewport while the full read is pending, the switch
 reports a preload and zero message wait. The warmup row target determines
 whether to fetch more. It cannot establish when the first rows arrived.
+
+The touch case releases the batch between pointer down and activation.
+The press starts the clock, so a tail accepted in that interval has a positive
+arrival time even though the previous Channel is still selected. The citation
+case omits the reference summary from a batch with empty Memory. It requires
+one background open, holds all later reads and checks the first active frame
+and the resolved section label.
 
 A separate race selects a Channel
 with 18 messages and an Agent edit after the batch delivered the prose.

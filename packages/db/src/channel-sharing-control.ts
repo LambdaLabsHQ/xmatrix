@@ -101,12 +101,16 @@ async function queryChannelWithSpace(
     ? "c.mode = 'open' AND c.published_at IS NOT NULL"
     : "c.mode <> 'deleted'";
   const rows = await tx.query<ChannelShareRow & { space_name: string }>({
-    name: requirePublic ? "channel_sharing_public_meta_v4" : "channel_sharing_shared_meta_v4",
+    name: requirePublic ? "channel_sharing_public_meta_v5" : "channel_sharing_shared_meta_v5",
     text: `SELECT c.channel_id, c.space_id, c.name, c.mode, c.published_at, c.public_id, c.public_slug,
         c.public_history_enabled, c.version, c.agent_suggest_only, c.updated_at, s.name AS space_name
       FROM data.channels c
       JOIN data.spaces s ON s.space_id = c.space_id
       WHERE c.space_id = $1 AND c.channel_id = $2 AND ${filter}
+        AND NOT EXISTS (
+          SELECT 1 FROM data.space_deletions sd
+          WHERE sd.space_id = s.space_id AND sd.state <> 'restored'
+        )
       LIMIT 1`,
     values: [spaceId, channelId],
     maxRows: 1,
@@ -190,14 +194,14 @@ async function readChannelMessagesStamp(
     max_seq: string | number;
     max_updated: Date | string | null;
   }>({
-    name: "channel_sharing_messages_stamp_v1",
+    name: "channel_sharing_messages_stamp_v2",
     text: `SELECT COUNT(*)::text AS msg_count,
         COALESCE(SUM(entity_version), 0)::text AS version_sum,
         COALESCE(MAX(timeline_sequence), 0)::text AS max_seq,
         MAX(updated_at) AS max_updated
       FROM data.messages
       WHERE space_id = $1 AND channel_id = $2
-        AND container_kind = 'channel'
+        AND COALESCE(container_kind, 'channel') = 'channel'
         AND deleted_at IS NULL AND recalled_at IS NULL
         AND message_kind = 'xmatrix.message.text'
         AND payload_bundle_base64 IS NOT NULL`,
@@ -250,43 +254,46 @@ async function readChannelBlocks(
   const out: ChannelReaderBlockRow[] = [];
   let totalPayloadBytes = 0;
   let hasCursor = false;
-  let cursorPosition: string | null = null;
+  let cursorEffectivePosition = "";
   let cursorSequence = 0;
 
   for (;;) {
-    const rows: readonly ChannelReaderQueryRow[] = await tx.query<ChannelReaderQueryRow>(hasCursor
+    const rows: readonly (ChannelReaderQueryRow & { effective_position?: string })[] = await tx.query<ChannelReaderQueryRow & { effective_position?: string }>(hasCursor
       ? {
-          name: "channel_sharing_reader_blocks_cursor_v2",
-          text: `SELECT message_id, position, timeline_sequence, payload_bundle_base64, author_kind, author_id, sent_at, entity_version, updated_at
+          name: "channel_sharing_reader_blocks_cursor_v3",
+          text: `SELECT message_id, position,
+              COALESCE(position, lpad(timeline_sequence::text, 19, '0')) COLLATE "C" AS effective_position,
+              timeline_sequence, payload_bundle_base64, author_kind, author_id, sent_at, entity_version, updated_at
             FROM data.messages
             WHERE space_id = $1 AND channel_id = $2
-              AND container_kind = 'channel'
+              AND COALESCE(container_kind, 'channel') = 'channel'
               AND deleted_at IS NULL AND recalled_at IS NULL
               AND message_kind = 'xmatrix.message.text'
               AND payload_bundle_base64 IS NOT NULL
               AND (
-                ($3::text IS NULL AND position IS NULL AND timeline_sequence > $4)
-                OR ($3::text IS NOT NULL AND (
-                  position IS NULL
-                  OR position > $3
-                  OR (position = $3 AND timeline_sequence > $4)
-                ))
+                (COALESCE(position, lpad(timeline_sequence::text, 19, '0')) COLLATE "C") > ($3::text COLLATE "C")
+                OR (
+                  (COALESCE(position, lpad(timeline_sequence::text, 19, '0')) COLLATE "C") = ($3::text COLLATE "C")
+                  AND timeline_sequence > $4
+                )
               )
-            ORDER BY position ASC NULLS LAST, timeline_sequence ASC
+            ORDER BY (COALESCE(position, lpad(timeline_sequence::text, 19, '0')) COLLATE "C") ASC, timeline_sequence ASC
             LIMIT $5`,
-          values: [spaceId, channelId, cursorPosition, cursorSequence, CHANNEL_READER_BATCH_SIZE],
+          values: [spaceId, channelId, cursorEffectivePosition, cursorSequence, CHANNEL_READER_BATCH_SIZE],
           maxRows: CHANNEL_READER_BATCH_SIZE,
         }
       : {
-          name: "channel_sharing_reader_blocks_first_v2",
-          text: `SELECT message_id, position, timeline_sequence, payload_bundle_base64, author_kind, author_id, sent_at, entity_version, updated_at
+          name: "channel_sharing_reader_blocks_first_v3",
+          text: `SELECT message_id, position,
+              COALESCE(position, lpad(timeline_sequence::text, 19, '0')) COLLATE "C" AS effective_position,
+              timeline_sequence, payload_bundle_base64, author_kind, author_id, sent_at, entity_version, updated_at
             FROM data.messages
             WHERE space_id = $1 AND channel_id = $2
-              AND container_kind = 'channel'
+              AND COALESCE(container_kind, 'channel') = 'channel'
               AND deleted_at IS NULL AND recalled_at IS NULL
               AND message_kind = 'xmatrix.message.text'
               AND payload_bundle_base64 IS NOT NULL
-            ORDER BY position ASC NULLS LAST, timeline_sequence ASC
+            ORDER BY (COALESCE(position, lpad(timeline_sequence::text, 19, '0')) COLLATE "C") ASC, timeline_sequence ASC
             LIMIT $3`,
           values: [spaceId, channelId, CHANNEL_READER_BATCH_SIZE],
           maxRows: CHANNEL_READER_BATCH_SIZE,
@@ -314,7 +321,9 @@ async function readChannelBlocks(
     if (rows.length < CHANNEL_READER_BATCH_SIZE) break;
     const last = rows[rows.length - 1]!;
     hasCursor = true;
-    cursorPosition = last.position === null ? null : String(last.position);
+    cursorEffectivePosition = String(
+      last.effective_position ?? last.position ?? String(last.timeline_sequence).padStart(19, "0"),
+    );
     cursorSequence = Number(last.timeline_sequence);
   }
   return { blocks: out, truncated: false };

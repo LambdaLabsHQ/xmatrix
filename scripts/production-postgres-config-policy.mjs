@@ -7,7 +7,7 @@ import { parse as parseToml } from "smol-toml";
 import { runCliMain } from "./cli-entrypoint.mjs";
 import { parseWranglerJsonValue } from "./wrangler-d1-readback.mjs";
 import {
-  PRODUCTION_HYPERDRIVE_BINDINGS, productionHyperdrivePolicy, productionPostgresOrigin, verifyProductionHyperdrive,
+  PRODUCTION_HYPERDRIVE_BINDINGS, productionHyperdriveOrigin, productionHyperdrivePolicy, verifyProductionHyperdrive,
 } from "./production-hyperdrive-prepare.mjs";
 
 function parseHyperdriveReadback(raw) {
@@ -115,7 +115,7 @@ export function verifyProductionPostgresConfig(source) {
 export function verifyProductionPostgresProvider(configSource, readbacks, source = process.env) {
   const config = verifyProductionPostgresConfig(configSource);
   const evidence = {};
-  for (const [binding, expected] of Object.entries(productionHyperdrivePolicy(productionPostgresOrigin(source)))) {
+  for (const [binding, expected] of Object.entries(productionHyperdrivePolicy(productionHyperdriveOrigin(source)))) {
     const actual = readbacks[binding];
     if (!actual) throw new Error(`missing provider readback for ${binding}`);
     if (actual.id !== config.hyperdrives[binding]) {

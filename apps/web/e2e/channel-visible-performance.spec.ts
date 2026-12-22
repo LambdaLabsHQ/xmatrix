@@ -136,11 +136,12 @@ test("a return with independently loaded Memory paints a cache hit on the first 
 
 for (const [scenario, description] of [
   ["fast", "a current batch arriving after selection fills an unopened Flow while its foreground read is pending"],
+  ["touch", "a batch arriving between touch down and activation records message arrival before the frame"],
   ["stall", "a stalled switch reports its wait before a visible frame, exactly once"],
   ["leave", "a first selection from the list retains wait evidence when abandoned without a frame"],
 ] as const) {
   test(description, async ({ page }) => {
-    const stalled = scenario !== "fast";
+    const stalled = scenario === "stall" || scenario === "leave";
     const target = { ...E2E_CHANNEL, id: "channel-racing", name: "racing", messageCount: 1,
       historyHeadSequence: 1, lastMessageSequence: 1, contentAuthority: tail({ id: "channel-racing" }).contentAuthority };
     await routeHumanSocket(page);
@@ -157,7 +158,23 @@ for (const [scenario, description] of [
       id: "held-open", pattern: "**/api/xmatrix/channels/open",
       responder: { kind: "deferred", json: { history: tail(target) } },
     });
-    await page.locator(`[data-channel-row-id="${target.id}"]`).click();
+    const row = page.locator(`[data-channel-row-id="${target.id}"]`);
+    if (scenario === "touch") {
+      // Touch selects on click. Hold the foreground open while the tail
+      // arrives after the press, before the shell changes selection.
+      await row.dispatchEvent("pointerdown", { pointerType: "touch" });
+      await page.waitForTimeout(30);
+      await releaseFixture(page, "racing-batch");
+      await row.evaluate(el => {
+        return new Promise<void>(resolve => requestAnimationFrame(() => {
+          el.dispatchEvent(new PointerEvent("pointerup", { pointerType: "touch", bubbles: true }));
+          el.click();
+          resolve();
+        }));
+      });
+    } else {
+      await row.click();
+    }
     await expect.poll(() => fixtureRequests(page, "held-open")).not.toHaveLength(0);
     if (stalled) {
       await expect.poll(() => fixtureRequestBodies(page, "sample-timing"), { timeout: 3000 }).toHaveLength(1);
@@ -325,6 +342,40 @@ test("a short preloaded window can paint and report message readiness while the 
   await expect.poll(() => fixtureRequestBodies(page, "sample-timing"), { timeout: 2000 }).toEqual([
     expect.objectContaining({ cache: "preload", messagesMs: 0, visibleMs: expect.any(Number) }),
   ]);
+});
+
+test("an empty Memory index does not hide missing page labels from sidebar warmup", async ({ page }) => {
+  const id = "channel-citation";
+  const target = buildChannelRow(id, "citation", 30_000, 1, 1);
+  const [citation] = buildSwitchMessages(id, "");
+  const history = { ...tail(target), messages: [citation!] };
+  const { pageSummaries, pageDocuments } = buildSwitchBundle(id);
+  await routeHumanSocket(page);
+  await installWorkspaceStubs(page, { spaces: [E2E_SPACE], channels: [E2E_CHANNEL, target] });
+  await recordSwitchTiming(page);
+  // The batch may hit its summary cap. This unedited section needs only
+  // its label, even though there are no Page links, trail entries or edits.
+  await fixtureJson(page, "citation-tail", "**/api/xmatrix/channels/tails", { tails: [history] });
+  await fixtureRule(page, {
+    id: "citation-bundle", pattern: "**/api/xmatrix/channels/open",
+    responder: { kind: "static", forChannelId: id, json: {
+      history, openBundle: { channelId: id, spaceId: E2E_SPACE.id, linkedPages: [], memoryCursorTrail: [], pageSummaries, pageDocuments },
+    } },
+  });
+  await page.goto("/app/personal-sspaceperso/channels/general-cchannelgen", { waitUntil: "domcontentloaded" });
+  await expect.poll(() => fixtureRequests(page, "citation-tail")).not.toHaveLength(0);
+  await expect.poll(() => fixtureRequests(page, "citation-bundle"), { timeout: 3000 }).toHaveLength(1);
+  await deferAllChannelReads(page, id);
+  const row = `[data-channel-row-id="${id}"]`;
+  await recordPaintedTimelineFrames(page, row + ".app-channel-row-active");
+  await page.locator(row).click();
+  await expect(page.getByRole("button", { name: "Open page Switch Spec › Status" })).toBeInViewport();
+  await expect.poll(() => fixtureRequestBodies(page, "sample-timing")).toEqual([
+    expect.objectContaining({ cache: "hit", messagesMs: 0 }),
+  ]);
+  expect((await paintedTimelineFrames(page)).find(frame => frame.open)?.tops[`message:${id}-m1`]).toBeDefined();
+  await assertNoReplacementOpen(page, id);
+  expect(await fixtureRequests(page, "held-pages")).toHaveLength(0);
 });
 
 async function prepareOffscreenChannel(page: Page) {

@@ -181,6 +181,17 @@ test("ci-cache-warm.yml shares cache actions and exact keys with ci.yml, stays r
   assert.match(ciNodeRun.env.XMATRIX_TEST_CONTENT_CACHE_DIR, /inputs\.ref == ''/u);
   assert.match(ciNodeSave.with["save-test-pass-cache"], /inputs\.ref == ''/u);
 
+  // A release build never consumes PR-side token caches. Only a successful
+  // default-branch warm run can publish a seed for subsequent PRs.
+  const seed = stepById(warm.jobs["warm-node"].steps, "duplicate-tokens");
+  const restore = stepById(ci.jobs["node-checks"].steps, "duplicate-tokens");
+  assert.match(seed.if, /github\.ref == .*github\.event\.repository\.default_branch/u);
+  assert.match(restore.uses, /^actions\/cache\/restore@/u);
+  assert.deepEqual(restore.with, seed.with);
+  assert.match(restore.if, /inputs\.ref == ''/u);
+  assert.match(restore.if, /tier == 'fast'/u);
+  assert.match(ciNodeRun.env.XMATRIX_JSCPD_CACHE_READ_ONLY, /matrix\.partitions == 'duplicates' && '1'/u);
+
   const turbo = JSON.parse(readRepoFile("turbo.json"));
   for (const taskName of ["@xmatrix/protocol#test", "@xmatrix/db#test:unit", "@xmatrix/web#test:ci", "@xmatrix/web#test"]) {
     assert.ok(
@@ -431,6 +442,13 @@ test("ci-cache-warm.yml shares cache actions and exact keys with ci.yml, stays r
   assert.equal(stepById(hubRestore, "turbo-cache").with.scope, "hub");
   assert.equal(stepById(hubRestore, "test-pass-cache").with["lookup-only"], "${{ inputs.test-pass-lookup-only == 'true' }}");
   assert.match(stepByName(hubSave, "Save Hub content-addressed test pass cache").if, /inputs\.test-pass-cache-hit != 'true'/u);
+  const restoreSeed = stepById(hubRestore, "pg-seed-cache").with;
+  const saveSeed = stepByName(hubSave, "Save pre-migrated PostgreSQL 17 template cluster").with;
+  assert.equal(saveSeed.key, restoreSeed.key);
+  assert.equal(restoreSeed["restore-keys"], undefined, "a previous schema must never seed a different migration tree");
+  for (const input of ["packages/db/scripts/**", "packages/db/migrations/**", "scripts/run-auto-routing-repro.mjs", "pnpm-lock.yaml"]) {
+    assert.ok(restoreSeed.key.includes(`'${input}'`), `PostgreSQL seed must invalidate on ${input}`);
+  }
   assert.match(stepByName(hubSave, "Save pre-migrated PostgreSQL 17 template cluster").if, /inputs\.pg-seed-cache-hit != 'true'/u);
   const hubSaveTurbo = stepByName(hubSave, "Save the Turbo cache");
   assert.equal(hubSaveTurbo.uses, "./.github/actions/scoped-turbo-cache-save");

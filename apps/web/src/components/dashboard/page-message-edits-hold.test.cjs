@@ -27,7 +27,11 @@ test("a narrower scope inherits the verified cards and original age, including v
   assert.deepEqual(read(["empty"]).initialData.edits, []);
   assert.equal(read(["empty", "missing"]), undefined);
   assert.equal(read(["shown"], 8), undefined);
-  assert.equal(read(["shown"], 7, updatedAt + PAGE_EDITS_STALE_MS), undefined);
+  const { flowLayoutRetention } = require("../../lib/query/flow-layout-retention.ts");
+  assert.deepEqual(read(["shown"], 7, updatedAt + PAGE_EDITS_STALE_MS), {
+    initialData: { contentRevision: 7, edits: cards }, initialDataUpdatedAt: updatedAt,
+  }, "a fresh scope may shrink after the background revalidation threshold without resetting its age");
+  assert.equal(read(["shown"], 7, updatedAt + flowLayoutRetention.gcTime + 1), undefined);
   assert.equal(initialPageEditsFromWiderScope(client, "u", "c", undefined, ["shown"]), undefined);
   assert.equal(initialPageEditsFromWiderScope(client, "other", "c", 7, ["shown"]), undefined);
   assert.equal(initialPageEditsFromWiderScope(client, "u", "other", 7, ["shown"]), undefined);

@@ -1,6 +1,8 @@
 import assert from "node:assert/strict";
 import { test } from "node:test";
-import { RuntimeControlError } from "@xmatrix/db";
+import { DatabaseCircuitOpenError, RuntimeControlError } from "@xmatrix/db";
+import { sendErrorReports } from "@xmatrix/protocol/error-reporting";
+import { captureErrorReports, exceptionEvents } from "./support/error-reports.mjs";
 
 // The port receives all operational dependencies below. Platform classes are
 // imported by its production factory but must never execute in these tests.
@@ -58,7 +60,9 @@ function fixture() {
         }
         assert.equal(input.kind, "instance_transition");
         await hooks.disconnecting?.();
-        if (input.expectedVersion !== state.instanceVersion) throw new Error("Instance version changed");
+        if (input.expectedVersion !== state.instanceVersion) {
+          throw new RuntimeControlError("conflict", 409, "Instance version changed");
+        }
         state.instanceStatus = input.status;
         return { entityVersion: ++state.instanceVersion };
       },
@@ -663,4 +667,95 @@ test("instance_connect recovery does not mask 403 refusals or adopt an unchanged
   const auth = await committed.port.authenticate(committed.message);
   assert.equal(auth.run.connectionVersion, 3);
   assert.equal(committed.queries.length, 2);
+});
+
+test("XMATRIX-HUB-K9: transport offline CAS fencing skips retries and Sentry reporting while preserving real failure diagnostics", async (t) => {
+  const envelopes = captureErrorReports(t);
+  const warns = [];
+  t.mock.method(console, "warn", (...args) => { warns.push(args); });
+
+  const makeSession = (connectionVersion) => ({
+    principal: {
+      ownerUserId: "owner", agentId: "instance", agentName: "Agent",
+      spaceId: "space", runId: "run", executionKey: "execution",
+      channelId: "channel", machineId: "machine", hostId: "host",
+    },
+    run: {
+      runId: "run", agentId: "instance", instanceId: "instance",
+      executionKey: "execution", channelId: "channel",
+      machineId: "machine", hostId: "host",
+      status: "running", instanceStatus: "online", connectionVersion,
+    },
+    connectedAt: new Date().toISOString(),
+    lastSeenAt: new Date().toISOString(),
+  });
+
+  // 1. Expected CAS/lifecycle fencing rejections must neither retry nor report to Sentry.
+  for (const [code, status, message] of [
+    ["conflict", 409, "Instance version changed"],
+    ["conflict", 409, "A deleted or deleting Instance cannot transition"],
+    ["conflict", 409, "Instance transition does not change status"],
+    ["not_found", 404, "Instance not found"],
+    ["space_not_found", 404, "Space not found"],
+  ]) {
+    let attempts = 0;
+    const f = onlineFixture(async () => {
+      attempts += 1;
+      throw new RuntimeControlError(code, status, message);
+    });
+    await f.port.disconnected(makeSession(2));
+    assert.equal(attempts, 1, `${code} (${message}) must not retry`);
+  }
+  await sendErrorReports();
+  assert.deepEqual(exceptionEvents(envelopes), []);
+  assert.deepEqual(warns, []);
+
+  // 2. Transient outage retries once; if a successor advances the version before retry, treat as fenced without Sentry error.
+  {
+    let attempts = 0;
+    const f = onlineFixture(async () => {
+      attempts += 1;
+      if (attempts === 1) throw Object.assign(new Error("Connection to the origin database was lost."), { code: "08006" });
+      throw new RuntimeControlError("conflict", 409, "Instance version changed");
+    });
+    await f.port.disconnected(makeSession(2));
+    assert.equal(attempts, 2);
+    await sendErrorReports();
+    assert.deepEqual(exceptionEvents(envelopes), []);
+    assert.deepEqual(warns, []);
+  }
+
+  // 3. Persistent transient outage retries once and then reports to Sentry.
+  {
+    let attempts = 0;
+    const f = onlineFixture(async () => {
+      attempts += 1;
+      throw Object.assign(new Error("Connection to the origin database was lost."), { code: "08006" });
+    });
+    await f.port.disconnected(makeSession(2));
+    assert.equal(attempts, 2);
+    await sendErrorReports();
+    const events = exceptionEvents(envelopes);
+    assert.equal(events.length, 1);
+    assert.equal(events[0].tags.operation, "agent.transport_offline_persist");
+  }
+
+  // 4. Unexpected permanent 4xx (e.g. forbidden) and open circuit breaker skip wasted retry but still report to Sentry.
+  for (const error of [
+    new RuntimeControlError("forbidden", 403, "Instance owner mismatch"),
+    new DatabaseCircuitOpenError("shard-0", 1_000),
+  ]) {
+    const before = exceptionEvents(envelopes).length;
+    let attempts = 0;
+    const f = onlineFixture(async () => {
+      attempts += 1;
+      throw error;
+    });
+    await f.port.disconnected(makeSession(2));
+    assert.equal(attempts, 1, `${error.constructor.name} must not retry`);
+    await sendErrorReports();
+    const events = exceptionEvents(envelopes);
+    assert.equal(events.length, before + 1);
+    assert.equal(events.at(-1).tags.operation, "agent.transport_offline_persist");
+  }
 });

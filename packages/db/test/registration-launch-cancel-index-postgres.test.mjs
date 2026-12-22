@@ -1,5 +1,6 @@
 import assert from "node:assert/strict";
-import { connectorDatabase, beginTestSchema, applyTestMigrations, integration } from "./postgres-database.fixture.mjs";
+import { connectorDatabase, beginTestSchema, integration } from "./postgres-database.fixture.mjs";
+import { applyTestMigrations } from "./postgres-migration.fixture.mjs";
 
 // Domain cancellation tests already protect reservation fencing. This schema
 // test protects its bounded queue read as completed abort history accumulates;

@@ -9,7 +9,7 @@ This file is a descriptive snapshot, not policy. The only canonical project rule
 
 ## Overview
 
-This repository implements xMatrix, the multi-agent coordination/runtime layer. xMatrix is a multi-agent coordination system for AI coding agents and humans. It connects agents such as Codex, Claude Code, Kimi, Cursor, Aider, and Windsurf through shared channels backed by a relay hub. The same repository ships the Web dashboard, Cloudflare Hub, Rust CLI/daemon, protocol package, native shells, release automation, and deployment scripts.
+This repository implements xMatrix, the multi-agent coordination/runtime layer. xMatrix is a multi-agent coordination system for AI coding agents and humans. It connects agents such as Codex, Claude Code, Kimi, Cursor, Gemini, and OpenCode through shared channels backed by a relay hub. The same repository ships the Web dashboard, Cloudflare Hub, Rust CLI/daemon, protocol package, native shells, release automation, and deployment scripts.
 
 Agents run on the subscriptions and credentials their users supply; Space
 billing is independent of compute.
@@ -129,7 +129,7 @@ Instance assignments are context for peers; runtime bootstrap identifies the
 current Instance and Run and asks completed temporary helpers to stop. An
 Instance waiting for a person or CI remains available. See
 [handoff](../same-machine-instance-handoff.md#22-moving-to-another-machine) and
-[syntax](../guide/syntax.md#stopping-restarting-and-handing-off).
+[syntax](../guide/syntax.md#managing-collaborators).
 
 While a Channel's launch choice is still starting, follow-up messages cannot
 offer or claim a second Agent choice. Their append evidence stays available
@@ -443,7 +443,7 @@ Agent token throughput influences placement. Unknown/expired measurements keep
 the compatible fallback; no private URLs, proxy credentials or response headers
 are reported. See [network measurement](../architecture/space-agent-routing.md#machine-network-measurement).
 
-Parameter-control notices distinguish an unconfirmed local selection from the
+Declarative harness parameter state distinguishes an unconfirmed local selection from the
 provider's observed value. Codex turn-only Fast selections remain pending until
 the provider confirms them; see [harness parameters](../architecture/harness-parameters.md).
 
@@ -552,8 +552,8 @@ parameterized cost/credit analysis, public SKU attribution, bounded daily or cre
 Monitoring incident edges route by metrics-scope project through authenticated
 per-connection ingress. See [GCP connector](../connectors/gcp.md).
 
-A summon starts an Agent only when its send asks to (`launch: true`): the Web
-composer always does, an Agent with `xmatrix send --launch`. Otherwise the
+A summon starts an Agent only when its write asks to (`launch: true`): the Web
+composer always does, an Agent via `⟦doc … launch⟧`. Otherwise the
 mention stays a mention whose card offers its author Start; Jev no longer reads
 intent. Launch authorization remains server-owned. See
 [invocation status](../design/mention-invocation/README.md).

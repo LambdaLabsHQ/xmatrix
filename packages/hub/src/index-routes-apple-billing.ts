@@ -64,8 +64,11 @@ async function assignedSeat(c: BillingContext, config: AppleSubscriptionConfig, 
     // A group starts in the Space it is first restored from; that Space must not already be paid for.
     if (!await apple.seatGroupSpace(requestId, subscription.environment, groupKey)) {
       const current = await billing.readSpaceBilling({ requestId, spaceId: actor.spaceId, actorUserId: actor.userId });
-      if (current.billing.plan === "pro") throw new AppleBillingError("apple_seat_space_has_plan",
-        "This Space already has a paid plan. Open a Space you own without one to start your organization's App Store seats there");
+      const existingProvider = (current.billing.subscription as { billingProvider?: unknown } | null)?.billingProvider;
+      if (current.billing.plan === "pro" && existingProvider !== "grant") {
+        throw new AppleBillingError("apple_seat_space_has_plan",
+          "This Space already has a paid plan. Open a Space you own without one to start your organization's App Store seats there");
+      }
     }
     group = await apple.claimAssignedSeat(requestId, { ...seat, userId: actor.userId, spaceId: actor.spaceId, groupKey });
   } else {
@@ -76,9 +79,12 @@ async function assignedSeat(c: BillingContext, config: AppleSubscriptionConfig, 
     throw new AppleBillingError("apple_sandbox_not_enabled", "Sandbox purchases are not enabled for this Space");
   }
   const fact = appleSeatGroupFact(subscription.environment, group);
-  const digest = await sha256Hex(JSON.stringify({ fact, signedAt: subscription.signedAt, seat: subscription.originalTransactionId }));
+  const groupEventCreatedAt = Date.parse(group.maxSignedAt) >= Date.parse(subscription.signedAt)
+    ? group.maxSignedAt
+    : subscription.signedAt;
+  const digest = await sha256Hex(JSON.stringify({ fact, signedAt: groupEventCreatedAt, seat: subscription.originalTransactionId }));
   const result = await billing.applyProviderEvent({ requestId: `apple:${digest}`, commandId: `apple:${digest}`, providerEventId: `apple:${digest}`,
-    eventType: "apple.assigned-seats.reconciled", payloadDigest: digest, eventCreatedAt: subscription.signedAt, subscription: fact });
+    eventType: "apple.assigned-seats.reconciled", payloadDigest: digest, eventCreatedAt: groupEventCreatedAt, subscription: fact });
   // Seats come first: the Space admits the new member against them.
   if (actor && subscription.active && !group.holderRole) {
     await changeMembership(c.env, { commandId: `apple-seat:${subscription.environment}:${subscription.originalTransactionId}`.slice(0, 200),

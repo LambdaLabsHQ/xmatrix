@@ -1,7 +1,7 @@
 "use client";
 
 import type { PageDocument, PageSummary } from "@xmatrix/protocol";
-import { browserTailCacheNamespace } from "@/components/dashboard/workspace-shell-modules";
+import { browserTailCacheNamespace } from "@/components/dashboard/workspace-shell-helpers";
 import { ProductTailCacheStore } from "@/lib/relay-v2/product-tail-cache-store";
 
 interface PagePresentationStoreSlot {
@@ -122,4 +122,29 @@ export function writeCachedPageRevisionBody(
   body: string,
 ): Promise<void> {
   return withStore(userId, (store) => store.putPageRevision(spaceId, pageId, revision, body), undefined);
+}
+
+/** Durably purges one revoked/reset Page document and its cached revisions from IDB. */
+export function deleteCachedPageDocument(
+  userId: string | null | undefined,
+  spaceId: string,
+  pageId: string,
+): Promise<void> {
+  return withStore(userId, (store) => store.deletePageDoc(spaceId, pageId), undefined);
+}
+
+/** Durably purges one revoked/deleted Space's cached channels and pages from IDB. */
+export function deleteCachedSpaceData(
+  userId: string | null | undefined,
+  spaceId: string,
+): Promise<void> {
+  return withStore(userId, (store) => store.deleteSpaceData(spaceId), undefined);
+}
+
+/** Durably clears all cached presentation stores for `userId` and closes any pooled IDB handle. */
+export async function clearCachedPagePresentationData(userId: string | null | undefined): Promise<void> {
+  if (userId) {
+    await withStore(userId, (store) => store.clearAll(), undefined);
+  }
+  closeCachedPagePresentationStore();
 }

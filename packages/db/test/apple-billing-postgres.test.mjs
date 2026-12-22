@@ -88,8 +88,9 @@ integration("an organization's assigned seats bind for good and are counted in t
     await assert.rejects(apple.claimAssignedSeat(randomUUID(), { ...seat("500"), userId: "org-member", spaceId: "org-space", groupKey: "org:9" }),
       { code: "apple_seat_space_owner_required" }, "a group starts only in a Space its first restorer owns");
     const first = await apple.claimAssignedSeat(randomUUID(), { ...seat("500"), userId: "org-owner", spaceId: "org-space", groupKey: "org:9" });
-    assert.deepEqual({ ...first, periodEnd: undefined }, { groupKey: "org:9", spaceId: "org-space", ownerUserId: "org-owner",
-      holderRole: "owner", activeSeats: 1, productId: "sh.xmatrix.app.pro.monthly", periodEnd: undefined });
+    assert.equal(typeof first.maxSignedAt, "string");
+    assert.deepEqual({ ...first, periodEnd: undefined, maxSignedAt: undefined }, { groupKey: "org:9", spaceId: "org-space", ownerUserId: "org-owner",
+      holderRole: "owner", activeSeats: 1, productId: "sh.xmatrix.app.pro.monthly", periodEnd: undefined, maxSignedAt: undefined });
     const second = await apple.claimAssignedSeat(randomUUID(), { ...seat("501"), userId: "org-member", spaceId: "member-space", groupKey: "org:9" });
     assert.equal(second.spaceId, "org-space", "a later seat of the group joins the group's Space, not the restorer's own");
     assert.equal(second.holderRole, "viewer");

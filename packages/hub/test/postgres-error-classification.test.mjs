@@ -106,3 +106,23 @@ test("a Hyperdrive pool-slot timeout the db client captured is retryable (XMATRI
   // The same text without the db client's capture is not evidence of an outage.
   assert.equal(retryablePostgresFailure(timedOut()), false);
 });
+
+test("Hyperdrive 58000 pool-acquire and connection_refused captured by db client retry as 503", async () => {
+  const { createAuthorityDatabase, classifyHyperdriveProviderReason } = await import("@xmatrix/db");
+  const { retryPool } = await import("../../db/test/retry-pool.fixture.mjs");
+  for (const [message, expectedReason] of [
+    ["Failed to acquire a connection from the pool.", "hyperdrive_pool_acquire"],
+    ["Server connection attempt failed: connection_refused", "hyperdrive_connection_refused"],
+  ]) {
+    const mk = () => Object.assign(new Error(message), { code: "58000" });
+    const fake = retryPool(/single_read/u, [mk(), mk()]);
+    const error = await createAuthorityDatabase({
+      connectionString: "postgres://example.invalid/xmatrix", shardId: `shard-${expectedReason}`, poolFactory: fake.factory,
+    }).transaction({ requestId: expectedReason, operation: "read", statement: "single_read" },
+      (transaction) => transaction.query({ name: "read_v1", text: "SELECT 1", maxRows: 1 })).catch((caught) => caught);
+    assert.equal(retryablePostgresFailure(error), true, message);
+    assert.equal(classifyHyperdriveProviderReason(error), expectedReason, message);
+    const response = postgresMessageErrorResponse(error);
+    assert.equal(response.status, 503, message);
+  }
+});

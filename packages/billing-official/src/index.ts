@@ -17,6 +17,11 @@ export const FREE_SPACE_MESSAGE_LIMIT = 500;
 export const CREDIT_PACK_CREDITS = 5_000;
 export const FREE_SPACES_PER_ACCOUNT = 2;
 
+/** Store providers whose single-seat pending checkout blocks adding billable members. */
+export const SINGLE_SEAT_STORE_PROVIDERS_SQL = "'apple','google'";
+/** Providers whose entitlement ends strictly at `current_period_end` regardless of stored status. */
+export const PERIOD_BOUNDED_PROVIDERS_SQL = "'apple','google','grant'";
+
 interface SubscriptionRow extends Record<string, unknown> {
   status: string;
   grace_until: Date | string | null;
@@ -40,15 +45,15 @@ async function seatAdmission(
 ): Promise<BillingRejection | null> {
   await transaction.query({ name: "official_space_billing_mutex_v1",
     text: "SELECT space_id FROM data.spaces WHERE space_id=$1 FOR UPDATE", values: [spaceId], maxRows: 1 });
-  const pendingApple = await transaction.query({ name: "official_space_apple_pending_v1",
+  const pendingStore = await transaction.query({ name: "official_space_store_pending_v1",
     text: `SELECT checkout_intent_id FROM data.space_billing_checkout_intents WHERE space_id=$1
-      AND billing_provider='apple' AND status IN ('pending','created') AND expires_at>$2 LIMIT 1`,
+      AND billing_provider IN (${SINGLE_SEAT_STORE_PROVIDERS_SQL}) AND status IN ('pending','created') AND expires_at>$2 LIMIT 1`,
     values: [spaceId, now], maxRows: 1 });
-  if (pendingApple.length) return { code: "billing_checkout_in_progress", status: 409,
-    message: "Complete the pending single-seat App Store purchase before adding billable members" };
+  if (pendingStore.length) return { code: "billing_checkout_in_progress", status: 409,
+    message: "Complete the pending single-seat store purchase before adding billable members" };
   const subscription = (await transaction.query<SubscriptionRow>({
-    name: "official_space_seat_subscription_v1",
-    text: `SELECT CASE WHEN billing_provider IN ('apple','grant') AND
+    name: "official_space_seat_subscription_v2",
+    text: `SELECT CASE WHEN billing_provider IN (${PERIOD_BOUNDED_PROVIDERS_SQL}) AND
         (current_period_end IS NULL OR current_period_end <= $2::timestamptz)
         THEN 'canceled' ELSE status END AS status,grace_until,seat_quantity
       FROM data.space_billing_subscriptions
@@ -76,7 +81,7 @@ async function seatAdmission(
  * ended is over even before the provider says so. */
 function subscriptionCte(space: string, now: string): string {
   return `subscription AS MATERIALIZED (
-        SELECT CASE WHEN billing_provider IN ('apple','grant') AND
+        SELECT CASE WHEN billing_provider IN (${PERIOD_BOUNDED_PROVIDERS_SQL}) AND
           (current_period_end IS NULL OR current_period_end <= ${now})
           THEN 'canceled' ELSE status END AS status,grace_until,seat_quantity
         FROM data.space_billing_subscriptions
@@ -254,13 +259,13 @@ async function spaceCreation(
     text: "SELECT pg_advisory_xact_lock(hashtextextended('official-space-ownership:'||$1,0))",
     values: [ownerUserId], maxRows: 1 });
   const counts = await transaction.query<{ count: string | number }>({
-    name: "official_free_space_count_v1",
+    name: "official_free_space_count_v2",
     text: `SELECT COUNT(*) AS count FROM data.spaces space
       WHERE space.owner_user_id=$1 AND space.space_id <> ALL($2::text[])
         AND NOT EXISTS (SELECT 1 FROM data.space_deletions deletion WHERE deletion.space_id=space.space_id)
         AND NOT EXISTS (SELECT 1 FROM data.space_billing_subscriptions subscription
           WHERE subscription.space_id=space.space_id AND subscription.status IN ('active','trialing')
-            AND NOT (subscription.billing_provider IN ('apple','grant') AND (subscription.current_period_end IS NULL
+            AND NOT (subscription.billing_provider IN (${PERIOD_BOUNDED_PROVIDERS_SQL}) AND (subscription.current_period_end IS NULL
               OR subscription.current_period_end <= $3::timestamptz)))`,
     values: [ownerUserId, [...personalSpaceIds], now], maxRows: 1,
   });
@@ -367,27 +372,17 @@ export const spaceBilling: SpaceBillingPolicy = {
         AND NOT (status='past_due' AND grace_until IS NOT NULL
           AND grace_until>$6::timestamptz) AND free_message_count IS NOT NULL)`,
     rejection(row, { now }) {
-      if (graceActive(row, now)) return PAST_DUE_READ_ONLY;
-      if (row.status === "active" || row.status === "trialing") {
-        if (Number(row.seat_count ?? 0) > Number(row.seat_quantity)) {
-          return {
-            code: "billing_seat_limit", status: 409,
-            message: "This Space has more billable members than its purchased seat limit",
-          };
-        }
-        return creditRefused(row) ? creditsExhausted(now) : null;
-      }
-      return freeRefused(row);
+      return writeAdmissionRejection(row, now);
     },
     notice: creditNotice,
   },
 
   async durableWrite(transaction, { spaceId, now, author, creditsWaived, ownerUserId, authorName }) {
     // A Free Space's revision takes the same counter as its messages; a paid
-    // Space charges an Agent's. A page revision has no Channel to tell, so it
-    // never raises the notice level.
+    // Space charges an Agent's and enforces the exact same seat limit as messages.
+    // A page revision has no Channel to tell, so it never raises the notice level.
     const row = (await transaction.query({
-      name: "official_space_durable_write_v2",
+      name: "official_space_durable_write_v3",
       text: `WITH ${subscriptionCte("$1", "$2::timestamptz")}, ${paidSeatsCte("$1")},
         ${creditMeterCte("$2::timestamptz", "NOT $3 AND $4='agent'")}, ${creditChargeCte("$1", "$2::timestamptz", false)},
         prior_usage AS MATERIALIZED (
@@ -405,6 +400,8 @@ export const spaceBilling: SpaceBillingPolicy = {
           writeKind: "page_revision", waived: "$3 AND $4='agent'" })}
         SELECT (SELECT status FROM subscription) AS status,
           (SELECT grace_until FROM subscription) AS grace_until,
+          (SELECT seat_quantity FROM subscription) AS seat_quantity,
+          (SELECT seat_count FROM paid_seats) AS seat_count,
           (SELECT free_message_count FROM prior_usage) AS prior_free_message_count,
           (SELECT free_message_count FROM usage) AS free_message_count,
           ${CREDIT_COLUMNS}`,
@@ -412,8 +409,20 @@ export const spaceBilling: SpaceBillingPolicy = {
         author === "agent" ? authorName.slice(0, 200) : ""], maxRows: 1,
     }))[0];
     if (!row) return null;
-    if (graceActive(row, now)) return PAST_DUE_READ_ONLY;
-    if (row.status === "active" || row.status === "trialing") return creditRefused(row) ? creditsExhausted(now) : null;
-    return freeRefused(row);
+    return writeAdmissionRejection(row, now);
   },
 };
+
+function writeAdmissionRejection(row: Record<string, unknown>, now: string): BillingRejection | null {
+  if (graceActive(row, now)) return PAST_DUE_READ_ONLY;
+  if (row.status === "active" || row.status === "trialing") {
+    if (Number(row.seat_count ?? 0) > Number(row.seat_quantity)) {
+      return {
+        code: "billing_seat_limit", status: 409,
+        message: "This Space has more billable members than its purchased seat limit",
+      };
+    }
+    return creditRefused(row) ? creditsExhausted(now) : null;
+  }
+  return freeRefused(row);
+}

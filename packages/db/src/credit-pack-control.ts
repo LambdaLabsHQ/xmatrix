@@ -1,7 +1,7 @@
 import type { QueryResultRow } from "pg";
 import { spaceBilling, type SpaceBillingPolicy } from "@xmatrix/billing";
 import type { AuthorityDatabase } from "./contracts.js";
-import { BillingControlError, billingWritableSpacePlacements, commitBillingMutation } from "./billing-control.js";
+import { BillingControlError, billingWritableSpacePlacements, commitBillingMutation, PERIOD_BOUNDED_PROVIDERS_SQL } from "./billing-control.js";
 import type { WritableSpacePlacements } from "./placement.js";
 import { commandFields } from "./command-fields.js";
 
@@ -40,9 +40,9 @@ export class PostgresCreditPackRepository {
       values: [spaceId, owner], maxRows: 1 }).then(rows => {
         if (!rows[0]) throw new BillingControlError("billing_owner_required", 403, "Space owner permission is required for billing");
       });
-      const subscription = await tx.query({ name: "credit_pack_subscription_v1", text: `SELECT space_id
+      const subscription = await tx.query({ name: "credit_pack_subscription_v2", text: `SELECT space_id
         FROM data.space_billing_subscriptions WHERE space_id=$1 AND status IN ('active','trialing')
-          AND (billing_provider NOT IN ('apple','grant') OR current_period_end>now()) LIMIT 1`, values: [spaceId], maxRows: 1 });
+          AND (billing_provider NOT IN (${PERIOD_BOUNDED_PROVIDERS_SQL}) OR current_period_end>now()) LIMIT 1`, values: [spaceId], maxRows: 1 });
       if (!subscription[0]) throw new BillingControlError("credit_pack_pro_required", 409, "Credit packs require an active Pro plan");
       const existing = (await tx.query({ name: "credit_pack_existing_v1", text: `SELECT * FROM data.space_credit_purchases
         WHERE space_id=$1 AND (command_id=$2 OR (status IN ('pending','created') AND expires_at>now()))

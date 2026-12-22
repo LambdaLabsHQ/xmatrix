@@ -58,7 +58,7 @@ export async function loadPublicTargetRow(
   maxDepth: number,
 ): Promise<PublicTargetRow | undefined> {
   const rows = await tx.query<PublicTargetRow>({
-    name: includeBody ? "page_public_read_target_v3" : "page_public_head_target_v3",
+    name: includeBody ? "page_public_read_target_v4" : "page_public_head_target_v4",
     text: `WITH RECURSIVE chain AS (
         SELECT p.page_id, p.parent_page_id, p.access_mode, p.published_at, 0 AS depth
         FROM data.pages p
@@ -90,6 +90,10 @@ export async function loadPublicTargetRow(
       JOIN data.page_revisions r
         ON r.space_id=p.space_id AND r.page_id=p.page_id AND r.revision=p.head_revision
       WHERE p.space_id=$1 AND p.page_id=$2 AND p.published_at IS NOT NULL
+        AND NOT EXISTS (
+          SELECT 1 FROM data.space_deletions sd
+          WHERE sd.space_id=s.space_id AND sd.state<>'restored'
+        )
       LIMIT 1`,
     values: [spaceId, pageId], maxRows: 1,
   });

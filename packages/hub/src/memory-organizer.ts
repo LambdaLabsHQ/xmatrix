@@ -250,29 +250,38 @@ async function readOrganizerSnapshot(
         .catch(() => ({ spaceId, pages: [], readOnlyPageIds: [] })),
     ]);
     const channel = channelResp.channel as Record<string, unknown>;
+    const flowMode = typeof channel.mode === "string" ? channel.mode : "open";
     const authority = (history as { contentAuthority?: { contentRevision?: unknown } }).contentAuthority;
     const rev = Number(authority?.contentRevision ?? 0);
     const readOnlySet = new Set(convPages.readOnlyPageIds);
     const presence = channel.memberPresence as Record<string, ChannelMemberPresence> | undefined;
+    const effectiveMode = (page: { accessMode: "open" | "restricted"; effectivelyRestricted?: boolean }) =>
+      (page.effectivelyRestricted ?? page.accessMode === "restricted") ? "restricted" as const : "open" as const;
+    const visibleTreePages = flowMode === "open"
+      ? tree.pages.filter((page) => effectiveMode(page) === "open")
+      : tree.pages;
+    const visibleLinkedPages = flowMode === "open"
+      ? convPages.pages.filter((page) => effectiveMode(page) === "open")
+      : convPages.pages;
     return {
       channel,
       channelMetadata: channelMetadataRecord(channel),
       activeAgentCount: countActiveDreamAgents(presence),
       messages: Array.isArray(history.messages) ? (history.messages as HistoryMessage[]) : [],
       contentRevision: Number.isSafeInteger(rev) && rev >= 0 ? rev : 0,
-      pages: tree.pages.map((page) => ({
+      pages: visibleTreePages.map((page) => ({
         pageId: page.pageId,
         parentPageId: page.parentPageId,
         title: page.title,
-        accessMode: page.accessMode,
+        accessMode: effectiveMode(page),
         canEdit: page.canEdit,
         summary: page.summary?.text ?? null,
       })),
-      linkedPages: convPages.pages.map((page) => ({
+      linkedPages: visibleLinkedPages.map((page) => ({
         pageId: page.pageId,
         parentPageId: page.parentPageId,
         title: page.title,
-        accessMode: page.accessMode,
+        accessMode: effectiveMode(page),
         headRevision: page.headRevision,
         updatedAt: page.updatedAt,
         body: page.body,
@@ -432,6 +441,7 @@ function allowedWriteGuardForTarget(
   flowMode: string,
   target: {
     readonly accessMode: string;
+    readonly effectivelyRestricted?: boolean;
     readonly governance?: unknown;
     readonly agentSuggestOnly: boolean;
     readonly canEdit: boolean;
@@ -439,7 +449,7 @@ function allowedWriteGuardForTarget(
 ): "allow_direct" | "suggest_only" | null {
   const { guard } = evaluateMemoryOrganizerWrite({
     flowMode,
-    targetAccessMode: target.accessMode === "restricted" ? "restricted" : "open",
+    targetAccessMode: (target.effectivelyRestricted ?? target.accessMode === "restricted") ? "restricted" : "open",
     targetIsGovernance: Boolean(target.governance),
     targetAgentSuggestOnly: target.agentSuggestOnly,
     targetCanEdit: target.canEdit,
@@ -647,19 +657,27 @@ export async function memoryOrganizerAnswered(
   if (!tree) return;
 
   const readOnlySet = new Set(convPages.readOnlyPageIds);
-  const treePages: MemoryOrganizerTreePage[] = tree.pages.map((page) => ({
+  const effectiveMode = (page: { accessMode: "open" | "restricted"; effectivelyRestricted?: boolean }) =>
+    (page.effectivelyRestricted ?? page.accessMode === "restricted") ? "restricted" as const : "open" as const;
+  const treePages: MemoryOrganizerTreePage[] = (flowMode === "open"
+    ? tree.pages.filter((page) => effectiveMode(page) === "open")
+    : tree.pages
+  ).map((page) => ({
     pageId: page.pageId,
     parentPageId: page.parentPageId,
     title: page.title,
-    accessMode: page.accessMode,
+    accessMode: effectiveMode(page),
     canEdit: page.canEdit,
     summary: page.summary?.text ?? null,
   }));
-  const linkedPages: MemoryOrganizerLinkedPage[] = convPages.pages.map((page) => ({
+  const linkedPages: MemoryOrganizerLinkedPage[] = (flowMode === "open"
+    ? convPages.pages.filter((page) => effectiveMode(page) === "open")
+    : convPages.pages
+  ).map((page) => ({
     pageId: page.pageId,
     parentPageId: page.parentPageId,
     title: page.title,
-    accessMode: page.accessMode,
+    accessMode: effectiveMode(page),
     headRevision: page.headRevision,
     updatedAt: page.updatedAt,
     readOnly: readOnlySet.has(page.pageId),
@@ -709,6 +727,15 @@ export async function memoryOrganizerAnswered(
     harness: presetId,
     ownerUserId: task.ownerUserId,
   };
+  const visibleIds = newPageAccessMode === "restricted" && Array.isArray(channel.visibleHumanMemberIds)
+    ? channel.visibleHumanMemberIds
+      .filter((entry): entry is string => typeof entry === "string" && entry.startsWith("user:"))
+      .map((entry) => entry.slice("user:".length))
+      .filter(Boolean)
+    : [];
+  const initialAccess = newPageAccessMode === "restricted"
+    ? [...new Set([task.ownerUserId, ...visibleIds])].map((userId) => ({ userId, access: "edit" as const }))
+    : undefined;
   const created = await repo.create({
     requestId: crypto.randomUUID(),
     spaceId: request.spaceId,
@@ -716,6 +743,7 @@ export async function memoryOrganizerAnswered(
     title: decision.title,
     body: decision.body,
     accessMode: newPageAccessMode,
+    ...(initialAccess?.length ? { initialAccess } : {}),
     ...(decision.parentPageId ? { parentPageId: decision.parentPageId } : {}),
   }).catch(() => null);
   if (created?.page?.pageId) {

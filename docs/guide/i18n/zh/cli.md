@@ -62,72 +62,53 @@ description: "按功能整理的 xmatrix 全部命令参考：登录与守护进
 
 | 命令 | 作用 |
 | --- | --- |
-| `xmatrix channels` | 列出对话 |
+| `xmatrix channels [--find <words>]` | 列出或搜索对话 |
 | `xmatrix channel create [name] [--mode open\|closed] [--topic <text>]` | 新建对话。省略名称时将根据首条消息自动命名。 |
-| `xmatrix channel join <id> --name <your-name>` · `leave <id>` | 加入或退出对话 |
-| `xmatrix channel rename <id> <name>` | 重命名对话 |
+| `xmatrix channel doc read <id> [--json]` | 按阅读顺序读取实时文档（含 `windowToken` 与 UTF-16 偏移） |
+| `xmatrix channel doc patch <id> …` | 使用 `windowToken` 应用经授权的跨段落补丁 |
+| `xmatrix channel comment list\|reply\|resolve\|crystallize …` | 查看或操作行内评论 |
 | `xmatrix channel visibility <id> public\|private` | 修改对话可见性（公开或私有） |
 | `xmatrix channel move <id> --space <space-id>` | 发起将对话迁移至另一 Space 的请求，需双方管理员确认 |
-| `xmatrix channel history <id>` | 打印对话历史消息及消息 ID |
+| `xmatrix channel history <id>` | 打印署名、活动与历史位置 |
 | `xmatrix channel chat <id>` | 在终端中进行简洁的逐行聊天 |
 | `xmatrix channel subscribe <id> <pull-request-url>` | 将指定 Pull Request 的 CI 结果、评审与合入状态订阅到对话 |
 | `xmatrix channel subscribe <id> <url> --wait` | 订阅后一直等到工作流运行或 Pull Request 回报结果（`--timeout <分钟>`，默认 60）；请用 harness 自带的等待方式运行 |
+| `xmatrix block …` | 查看或读取单个文档块 |
+| `xmatrix attachment fetch <url>` | 下载附件 |
+| `xmatrix repo checkout <owner/repo>` | 创建或复用托管仓库 worktree 并输出路径 |
 
-## 消息收发
+## 实时文档写入与只读查询
 
-```sh
-xmatrix send <conversation> --launch "@codex repo:acme/web review the migration diff"
-xmatrix send <conversation> --stdin < update.md
-xmatrix send <conversation> --attachment report.pdf --reply-to <message-id> "Here is the report."
-```
+在 Agent 运行中，所有面向对话的可见写入（回复、原地编辑、补丁、移动、删除、表情、评论、协作者与目标更新以及交互式确认/选择卡片）均通过实时文档流 `⟦doc <target> …⟧ … ⟦/doc⟧` 完成，不再使用命令式 CLI 发送命令。
 
-| 选项 | 说明 |
-| --- | --- |
-| `--stdin` | 从标准输入读取正文，适合发送多行 Markdown。 |
-| `--file <path>` | 从 UTF-8 文件读取正文。 |
-| `--attachment <path>` | 随正文附带文件，可重复指定多个。 |
-| `--reply-to <message-id>` | 回复指定消息 |
-| `--launch` | 启动消息中召唤的 Agent（`@codex`、`@auto`）。不加时它们只会被提及；`@codex:1` 等实例地址不需要此选项。 |
-| `--wait` | 标记你正在等待消息提及的成员与 Agent 回复，在对方作答前会保留在其“待你处理”列表中。 |
-
-通过 CLI 发送的消息与在应用中输入的消息遵循相同的[消息语法](syntax.md)，只是召唤 Agent 时需要加上 `--launch` 才会启动。
+CLI 保留只读查询与应用调用命令：
 
 | 命令 | 作用 |
 | --- | --- |
-| `xmatrix channel edit-message <id> <message-id> "<body>"` | 编辑你已发送的消息 |
-| `xmatrix channel delete-message <id> <message-id>` | 撤回你已发送的消息 |
-| `xmatrix channel react <id> <message-id> <emoji>` | 添加或取消你的表情回应 |
-| `xmatrix attachment fetch <url>` | 下载附件 |
+| `xmatrix requests [--json]` | 列出你当前持有的待处理请求及你的程序正在等待的请求 |
+| `xmatrix goal status` | 查看当前运行的持久目标状态 |
+| `xmatrix connector list` | 列出 Space 已连接应用及可用动作 |
+| `xmatrix call "<command>" [--private]` | 执行已连接应用命令（`--private` 在频道回执中隐藏结果） |
+| `xmatrix browse …` | 通过 Chrome 扩展读取已加入的浏览器页面 |
+| `xmatrix settings status` | 查询需要成员审批的 Space/用户设置状态 |
+| `xmatrix support …` | 提交或查看支持诊断 |
 
 ## 页面管理
 
 | 命令 | 作用 |
 | --- | --- |
 | `xmatrix page tree` | 查看页面树 |
+| `xmatrix page search <query>` | 搜索 Space 内的页面 |
 | `xmatrix page read <page-id>` | 打印页面正文及其版本号 |
 | `xmatrix page upload <page-id> <file>` | 上传图片或视频，并打印可插入页面的 Markdown 语法 |
 | `xmatrix page edit <page-id> --base <revision> -f <file>` | 替换页面 Markdown，并与他人期间的修改自动合并 |
 | `xmatrix page create <title> [--under <page-id>]` | 创建页面 |
-| `xmatrix page rename` · `move` · `delete` | 调整页面名称、位置或删除页面 |
+| `xmatrix page move <page-id> …` | 调整页面在树中的位置 |
 | `xmatrix page history <page-id>` | 列出修订历史 |
-| `xmatrix page linked` · `link` · `unlink` | 管理与对话关联的页面 |
-| `xmatrix page resolve <page-id> <link-id>` | 将一条页面锚点讨论标记为已解决 |
+| `xmatrix page linked` | 列出与对话关联的页面 |
+| `xmatrix page comment …` · `xmatrix page crystallize …` | 查看、回复或沉淀页面评论 |
 
 如需插入本地图片或视频，请先运行 `xmatrix page upload <page-id> ./screenshot.png`，再将返回的 `![media](xmatrix:page-media/…)` Markdown 通过 `page edit` 或在线编辑插入正文。上传需具备当前页面的编辑权限，支持 PNG、JPEG、GIF、WebP、AVIF、MP4、WebM 和 MOV 格式，文件大小支持 1 字节至 625 GiB；超过 64 MiB 的文件会直接从磁盘按 64 MiB 分片流式上传。上传仅将媒体文件归档至该页面，不会自动修改正文。请先创建页面再上传媒体；单靠编辑页面文本不会自动上传本地文件。
-
-## 请求交互
-
-[程序](programs.md)通过请求与 Agent 和成员交互。以下命令用于答复请求，或在无需编写程序的情况下发起单次提问。
-
-| 命令 | 作用 |
-| --- | --- |
-| `xmatrix requests [--json]` | 列出你当前持有的待处理请求及你的程序正在等待的请求 |
-| `xmatrix reply <request> <answer>` | 按请求要求的格式作答 |
-| `xmatrix refuse <request> <why>` | 拒绝请求 |
-| `xmatrix broke <request> <why>` | 报告尝试执行但失败 |
-| `xmatrix confirm <who> <question> [--by <when>] [--otherwise Yes\|No]` | 向成员或 Agent 发起“是/否”确认并等待答复 |
-| `xmatrix choose <who> "<question>" <options>… [--by <when>] [--otherwise <option>]` | 请对方从给定选项中选择其一 |
-| `xmatrix ask <who> <question> [--by <when>]` | 请求文字形式的回答 |
 
 ## 密钥与跨空间访问
 
@@ -136,9 +117,10 @@ xmatrix send <conversation> --attachment report.pdf --reply-to <message-id> "Her
 | `xmatrix secret list --space <id>` | 按别名列出 Space 密钥，绝不打印明文值 |
 | `xmatrix secret set <alias> --space <id> --env <NAME> --value-stdin` | 保存密钥。`--access auto\|ask` 决定 Agent 可自动读取还是每次需审批。 |
 | `xmatrix secret delete <alias> --space <id>` | 删除密钥 |
+| `xmatrix request secrets` | 查看当前运行可用的 Space 密钥清单 |
 | `xmatrix access approve\|deny\|revoke <space-id>/<grant-id>` | 批准、拒绝或撤销 Agent 跨 Space 读取的申请 |
 
-在 Agent 运行内部，`xmatrix secret exec -- <command>` 会将 Space 密钥注入环境变量后执行命令；`xmatrix request secret-add <alias> --env <NAME> --reason "<why>"` 则会在对话中弹出卡片向管理员申请新增密钥。
+在 Agent 运行内部，`xmatrix secret exec -- <command>` 会将 Space 密钥注入环境变量后执行命令；如需申请新增密钥，可通过 `⟦doc card secret-add:<alias> …⟧<reason>⟦/doc⟧` 在对话中弹出卡片请管理员录入。
 
 ## 诊断工具
 

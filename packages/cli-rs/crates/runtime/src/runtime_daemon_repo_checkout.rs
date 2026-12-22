@@ -163,7 +163,7 @@ async fn serve_repo_checkout_inner(
             };
             tokio::time::timeout(
                 REPO_CHECKOUT_TOKEN_TIMEOUT,
-                mint_repository_token(hub_url, relay, &grant),
+                mint_repository_token_deferred(hub_url, relay, &grant),
             )
             .await
             .map_err(|_| {
@@ -201,6 +201,24 @@ async fn serve_repo_checkout_inner(
             .map_err(|error| CliError::Launch(format!("{repository} could not be checked out ({error})")))
     })
     .await?;
+    // Confirm the completed checkout with Hub AFTER local git checkout succeeded
+    // (covers both GitHub and non-GitHub repositories without polluting metadata on failure).
+    if let (Some(relay), Some(hub_url)) = (broker.relay.as_ref(), broker.hub_url.as_deref()) {
+        let reported_repo = github_repository_of_pool_identity(canonical.as_str())
+            .unwrap_or_else(|| repository.to_string());
+        let _ = tokio::time::timeout(
+            Duration::from_secs(10),
+            confirm_run_checkout(
+                hub_url,
+                relay,
+                &context.channel_id,
+                run_id,
+                execution_key,
+                &reported_repo,
+            ),
+        )
+        .await;
+    }
     let mut handoff_restored: Option<serde_json::Value> = None;
     let mut handoff_restore_error: Option<String> = None;
     if matches!(
@@ -272,7 +290,8 @@ async fn restore_inherited_handoff_into_worktree(
     )
     .await?;
     state.workspaces[idx].applied = true;
-    let _ = runtime_handoff_p2p::save_inherited_handoff_state(session_key, &state);
+    runtime_handoff_p2p::save_inherited_handoff_state(session_key, &state)
+        .map_err(|error| format!("failed to persist applied handoff state: {error}"))?;
     let _ = std::fs::remove_file(&bundle_path);
     Ok(Some(serde_json::json!({
         "branch": restored.branch,
@@ -317,7 +336,7 @@ async fn settle_run_checkouts(
     })
     .await;
     let mut first_error = None;
-    let count = held.len();
+    let mut count = held.len();
     for (layout, authority) in held {
         // Its Run has stopped by now, so a Leased checkout is retained first:
         // a return consumes only a retained binding (the stop evidence).
@@ -342,6 +361,15 @@ async fn settle_run_checkouts(
             ));
             first_error.get_or_insert(error);
         }
+    }
+    if settle == RunCheckoutsSettle::Abandon {
+        let pruned = repo_pool::prune_rehydrate_records_where_at(&pools_root, |record| {
+            Some(record.slot_id.as_str()) != launch_slot
+                && (Some(record.session_key.as_str()) == session_key
+                    || Some(record.run_id.as_str()) == run_id)
+        })
+        .await;
+        count += pruned;
     }
     match first_error {
         Some(error) => Err(CliError::Launch(format!("repo checkout could not be settled ({error})"))),

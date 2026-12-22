@@ -31,7 +31,11 @@ export interface PageBlock {
 
 // Keep the whole marker run out of the tail, even when a malformed line fails.
 const FENCE = /^ {0,3}(`{3,}(?!`)|~{3,}(?!~))(.*)$/u;
-const HEADING = /^\s{0,3}(#{1,6})\s(.*)$/u;
+// CommonMark ATX heading: up to 3 leading spaces (never tabs, which open indented code blocks),
+// 1-6 `#`, then optional space/tab + text (empty headings like `##` are valid CommonMark headings).
+const HEADING = /^ {0,3}(#{1,6})(?:[ \t]+(.*)|[ \t]*)$/u;
+const SETEXT_UNDERLINE = /^ {0,3}(=+|-+)[ \t]*$/u;
+const NON_SETEXT_LINE = /^(?: {4}|\t| {0,3}(?:>|#{1,6}(?:[ \t]|$)|[-+*][ \t]|\d{1,9}[.)][ \t]|(?:[*_-][ \t]*){3,}$))/u;
 
 /** A heading line's text: no surrounding blanks or closing `#` run. */
 function headingText(raw: string): string {
@@ -158,23 +162,45 @@ export function resolvePageBlockIdForHash(markdown: string, rawFragment: string)
 export function pageBlocks(markdown: string): PageBlock[] {
   const blocks: PageBlock[] = [];
   const seen = new Map<string, number>();
+  const lineEntries = [...markdownLines(markdown)];
   let current: PageBlock | null = null;
-  for (const { line, offset, end: lineEnd, prose } of markdownLines(markdown)) {
+  for (let i = 0; i < lineEntries.length; i += 1) {
+    const { line, offset, end: lineEnd, prose } = lineEntries[i]!;
     const heading = prose ? HEADING.exec(line) : null;
+    let matchedTitle: string | null = null;
+    let matchedDepth = 0;
+    let matchedEnd = lineEnd;
     if (heading) {
+      matchedTitle = headingText(heading[2] ?? "");
+      matchedDepth = heading[1]!.length;
+    } else if (
+      prose
+      && line.trim().length > 0
+      && !NON_SETEXT_LINE.test(line)
+      && i + 1 < lineEntries.length
+      && lineEntries[i + 1]!.prose
+    ) {
+      const underline = SETEXT_UNDERLINE.exec(lineEntries[i + 1]!.line);
+      if (underline) {
+        matchedTitle = line.trim();
+        matchedDepth = underline[1]![0] === "=" ? 1 : 2;
+        matchedEnd = lineEntries[i + 1]!.end;
+        i += 1;
+      }
+    }
+    if (matchedTitle !== null) {
       if (current) current.end = offset;
-      const title = headingText(heading[2]!);
-      const base = pageHeadingSlug(title) || "section";
+      const base = pageHeadingSlug(matchedTitle) || "section";
       const count = seen.get(base) ?? 0;
       seen.set(base, count + 1);
-      current = { id: count ? `${base}-${count}` : base, title, depth: heading[1]!.length,
-        start: offset, end: lineEnd };
+      current = { id: count ? `${base}-${count}` : base, title: matchedTitle, depth: matchedDepth,
+        start: offset, end: matchedEnd };
       blocks.push(current);
     } else if (!current && line.trim()) {
       current = { id: "", title: "", depth: 0, start: 0, end: lineEnd };
       blocks.push(current);
     }
-    if (current) current.end = lineEnd;
+    if (current) current.end = matchedEnd;
   }
   return blocks;
 }

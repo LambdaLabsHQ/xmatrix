@@ -112,9 +112,10 @@ import { isVisibleLoadFailure, loadFailurePage } from "./load-failure";
 import { planWindowOpen } from "./window-navigation";
 import { deepLinkAppPath } from "./deep-link";
 import { signInServiceId } from "./sign-in-services";
-import { signInWithWindow } from "./sign-in-window";
+import { clearAllSignInServiceSessions, signInWithWindow } from "./sign-in-window";
 import {
   authorizeInBrowser,
+  cancelBrowserAuthorization,
   hubSignInStartUrl,
   isRedirectParam,
   type BrowserAuthorizationRequest,
@@ -190,7 +191,11 @@ const appWindows: BrowserWindow[] = [];
 let lastFocusedWindowId: number | null = null;
 /** Each window's own unread report; the dock carries one badge for all of them. */
 const windowBadges = new Map<number, DesktopBadgeState>();
-let pendingDeepLink: string | null = null;
+type PendingLaunchRoute = { kind: "deep-link" | "app-url"; url: string };
+const pendingLaunchRoutes: PendingLaunchRoute[] = [];
+let desktopSessionEpoch = 0;
+let cliContextGeneration = 0;
+let cliSessionQueue: Promise<unknown> = Promise.resolve();
 const pendingNotificationReplies: DesktopNotificationReply[] = [];
 let updateCheckTimer: NodeJS.Timeout | null = null;
 let checkingForUpdates = false;
@@ -237,7 +242,7 @@ configureLinuxWaylandFlags(app.commandLine, { platform: process.platform, env: p
 if (singleInstanceLock && process.platform !== "darwin") {
   const initialDeepLink = findColdLaunchDeepLink(process.argv, APP_PROTOCOL);
   if (initialDeepLink) {
-    pendingDeepLink = initialDeepLink;
+    pendingLaunchRoutes.push({ kind: "deep-link", url: initialDeepLink });
   }
 }
 
@@ -450,6 +455,7 @@ function createWindow(targetUrl?: string): BrowserWindow {
     if (!window.isVisible()) window.show();
   });
   window.webContents.on("render-process-gone", (_event, details) => {
+    clearPendingAppLinksForWindow(window.id);
     if (details.reason !== "clean-exit" && !window.isDestroyed()) window.webContents.reload();
   });
 
@@ -501,6 +507,7 @@ function createWindow(targetUrl?: string): BrowserWindow {
   });
 
   window.on("closed", () => {
+    clearPendingAppLinksForWindow(window.id);
     const index = appWindows.indexOf(window);
     if (index >= 0) appWindows.splice(index, 1);
     if (lastFocusedWindowId === window.id) lastFocusedWindowId = null;
@@ -512,9 +519,14 @@ function createWindow(targetUrl?: string): BrowserWindow {
 
   loadDesktopWindow(window, startUrl, openedFrom);
   window.once("ready-to-show", () => {
-    if (pendingDeepLink) {
-      openDeepLink(pendingDeepLink);
-      pendingDeepLink = null;
+    while (pendingLaunchRoutes.length > 0) {
+      const next = pendingLaunchRoutes.shift();
+      if (!next) break;
+      if (next.kind === "deep-link") {
+        openDeepLink(next.url);
+      } else {
+        openAppPath(next.url, window);
+      }
     }
   });
   return window;
@@ -530,8 +542,22 @@ function createWindow(targetUrl?: string): BrowserWindow {
  * would yank an already-open window off the channel the user is reading.
  */
 // Links the page was asked to open itself, each with what to do if it cannot.
-const pendingAppLinks = new Map<number, () => void>();
+type PendingAppLinkEntry = {
+  windowId: number;
+  timer: NodeJS.Timeout;
+  fallback: () => void;
+};
+const pendingAppLinks = new Map<number, PendingAppLinkEntry>();
 let nextAppLinkId = 1;
+const OPEN_IN_PAGE_TIMEOUT_MS = 10_000;
+
+function clearPendingAppLinksForWindow(windowId: number): void {
+  for (const [id, entry] of Array.from(pendingAppLinks.entries())) {
+    if (entry.windowId !== windowId) continue;
+    clearTimeout(entry.timer);
+    pendingAppLinks.delete(id);
+  }
+}
 
 /**
  * Take an open window to an address inside the app. The page is asked to go
@@ -540,9 +566,16 @@ let nextAppLinkId = 1;
  */
 function openInPage(window: BrowserWindow, targetUrl: string) {
   const id = nextAppLinkId++;
-  pendingAppLinks.set(id, () => {
+  const fallback = () => {
     if (!window.isDestroyed()) void window.loadURL(targetUrl);
-  });
+  };
+  const timer = setTimeout(() => {
+    const entry = pendingAppLinks.get(id);
+    if (!entry) return;
+    pendingAppLinks.delete(id);
+    entry.fallback();
+  }, OPEN_IN_PAGE_TIMEOUT_MS);
+  pendingAppLinks.set(id, { windowId: window.id, timer, fallback });
   window.webContents.send("desktop:open-app-link", id, targetUrl);
 }
 
@@ -843,9 +876,10 @@ function openAppPath(pathname: string, inWindow?: BrowserWindow | null) {
   if (window) {
     openInPage(window, url.toString());
     revealWindow(window);
+  } else if (app.isReady()) {
+    createWindow(url.toString());
   } else {
-    pendingDeepLink = url.toString();
-    createWindow();
+    pendingLaunchRoutes.push({ kind: "app-url", url: url.toString() });
   }
 }
 
@@ -1434,6 +1468,11 @@ const configureAutoUpdates = createAutoUpdaterInitializer({
     autoUpdater.autoDownload = true;
     autoUpdater.autoInstallOnAppQuit = true;
     // The packaged app-update.yml names the stable feed; a beta build follows dev.
+    const isBetaVersion = (app.getVersion().split("+", 1)[0] ?? "").includes("-");
+    if (isBetaVersion && "updaterCacheDirName" in autoUpdater) {
+      (autoUpdater as unknown as { updaterCacheDirName: string }).updaterCacheDirName =
+        "@xmatrixdesktop-updater-dev";
+    }
     autoUpdater.setFeedURL({ provider: "generic", url: desktopUpdateFeedUrl(app.getVersion()) });
 
     autoUpdater.on("checking-for-update", () => {
@@ -1899,102 +1938,152 @@ function cliRunEnv(): NodeJS.ProcessEnv {
   return { ...process.env, PATH: augmentPath(process.env.PATH) };
 }
 
-/** Re-asks the CLI for the current installation context. */
+function enqueueCliMutation<T>(work: () => Promise<T>): Promise<T> {
+  const next = cliSessionQueue.then(work, work);
+  cliSessionQueue = next.then(() => undefined, () => undefined);
+  return next;
+}
+
+/** Re-asks the CLI for the current installation context, fencing out-of-order subprocess replies. */
 async function refreshCliContext(): Promise<void> {
+  const generation = ++cliContextGeneration;
+  const epoch = desktopSessionEpoch;
   const executable = sessionCliExecutable();
   if (!executable) {
-    selectedCliContext = null;
+    if (generation === cliContextGeneration && epoch === desktopSessionEpoch) {
+      selectedCliContext = null;
+    }
     return;
   }
-  selectedCliContext = await readCliContext({
+  const result = await readCliContext({
     executable,
     withToken: true,
     env: cliRunEnv(),
     run: defaultCliRunner,
   });
+  if (generation !== cliContextGeneration || epoch !== desktopSessionEpoch) {
+    return;
+  }
+  selectedCliContext = result;
 }
 
 // The CLI saves the session and hot-reloads it into the running daemon.
 // Periodic refresh must never restart the daemon because that would
 // invalidate the broker URL held by live agent wrappers.
-async function importCliSessionPayload(
+function importCliSessionPayload(
   value: unknown,
   requireDaemon: boolean,
 ): Promise<DesktopCliSessionSaveResult> {
-  const payload = normalizeCliSessionPayload(value);
-  const executable = sessionCliExecutable();
-  if (!executable) {
-    // No installed CLI and no seed (a dev build): the web session still
-    // works; this machine simply has no CLI sign-in to keep.
-    return { ok: false, updatedAt: String(unixNowSecs()) };
-  }
-  if (!requireDaemon && !isDaemonProcessAlive(daemonProcess) && daemonStatus.state !== "running") {
-    setDaemonStatus("starting", {
-      phase: "saving_session",
-      message: "Saving your sign-in on this computer...",
+  const capturedEpoch = desktopSessionEpoch;
+  return enqueueCliMutation(async () => {
+    if (capturedEpoch !== desktopSessionEpoch) {
+      return { ok: false, updatedAt: String(unixNowSecs()) };
+    }
+    const payload = normalizeCliSessionPayload(value);
+    const executable = sessionCliExecutable();
+    if (!executable) {
+      // No installed CLI and no seed (a dev build): the web session still
+      // works; this machine simply has no CLI sign-in to keep.
+      return { ok: false, updatedAt: String(unixNowSecs()) };
+    }
+    if (!requireDaemon && !isDaemonProcessAlive(daemonProcess) && daemonStatus.state !== "running") {
+      setDaemonStatus("starting", {
+        phase: "saving_session",
+        message: "Saving your sign-in on this computer...",
+      });
+    }
+    const seed = desktopCliSeedPath({ resourcesPath: process.resourcesPath, platform: process.platform });
+    const outcome = await importCliSession({
+      executable,
+      recoverySeed: app.isPackaged && fs.existsSync(seed) ? seed : undefined,
+      // Only the App's sign-in sets up a new owner's Machine. A periodic
+      // refresh must never interrupt a profile or choose a Machine name.
+      payload: {
+        ...payload,
+        setupMachine: !requireDaemon,
+        forceReplaceOwner: !requireDaemon && payload.forceReplaceOwner === true,
+      },
+      env: cliRunEnv(),
+      run: defaultCliRunner,
     });
-  }
-  const seed = desktopCliSeedPath({ resourcesPath: process.resourcesPath, platform: process.platform });
-  const outcome = await importCliSession({
-    executable,
-    recoverySeed: app.isPackaged && fs.existsSync(seed) ? seed : undefined,
-    // Only the App's sign-in sets up a new owner's Machine. A periodic
-    // refresh must never interrupt a profile or choose a Machine name.
-    payload: {
-      ...payload,
-      setupMachine: !requireDaemon,
-      forceReplaceOwner: !requireDaemon && payload.forceReplaceOwner === true,
-    },
-    env: cliRunEnv(),
-    run: defaultCliRunner,
-  });
-  if (outcome.daemon === "unsupported") {
-    throw new Error(
-      requireDaemon
-        ? "The running xMatrix daemon does not support live session reload yet."
-        : "Update the xMatrix daemon once to enable live session reload.",
-    );
-  }
-  // A Machine still without a name (an earlier install stopped at naming,
-  // before the CLI named new Machines after their hostname) is set up again
-  // from the seed, which names it, the next time the daemon is started.
-  machineNameRequired = outcome.daemon === "machine-name-required";
-  if (requireDaemon && outcome.daemon === "machine-name-required") {
-    throw new Error("Name this machine in setup before starting the daemon.");
-  }
-  if (requireDaemon && outcome.daemon === "unavailable") {
-    throw new Error("The local xMatrix daemon auth broker is unavailable.");
-  }
-  const updatedAt = outcome.updatedAt || String(unixNowSecs());
-  if (outcome.daemon === "owner-busy") {
-    lastSessionHandoff = {
-      userId: payload.user.id,
-      daemon: "owner-busy",
-      ...(typeof outcome.activeRuns === "number" ? { activeRuns: outcome.activeRuns } : {}),
-      updatedAt,
-    };
-    sendDaemonStatus();
+    if (capturedEpoch !== desktopSessionEpoch) {
+      return { ok: false, updatedAt: String(unixNowSecs()) };
+    }
+    if (outcome.daemon === "unsupported") {
+      throw new Error(
+        requireDaemon
+          ? "The running xMatrix daemon does not support live session reload yet."
+          : "Update the xMatrix daemon once to enable live session reload.",
+      );
+    }
+    // A Machine still without a name (an earlier install stopped at naming,
+    // before the CLI named new Machines after their hostname) is set up again
+    // from the seed, which names it, the next time the daemon is started.
+    machineNameRequired = outcome.daemon === "machine-name-required";
+    if (requireDaemon && outcome.daemon === "machine-name-required") {
+      throw new Error("Name this machine in setup before starting the daemon.");
+    }
+    if (requireDaemon && outcome.daemon === "unavailable") {
+      throw new Error("The local xMatrix daemon auth broker is unavailable.");
+    }
+    const updatedAt = outcome.updatedAt || String(unixNowSecs());
+    if (outcome.daemon === "owner-busy") {
+      lastSessionHandoff = {
+        userId: payload.user.id,
+        daemon: "owner-busy",
+        ...(typeof outcome.activeRuns === "number" ? { activeRuns: outcome.activeRuns } : {}),
+        updatedAt,
+      };
+      sendDaemonStatus();
+      return {
+        ok: false,
+        updatedAt,
+        daemon: "owner-busy",
+        ...(typeof outcome.activeRuns === "number" ? { activeRuns: outcome.activeRuns } : {}),
+      };
+    }
+    lastSessionHandoff =
+      outcome.daemon === "reloaded" || outcome.daemon === "already-current"
+        ? null
+        : { userId: payload.user.id, daemon: outcome.daemon, updatedAt };
+    await refreshCliContext();
+    if (!requireDaemon) {
+      sendDaemonStatus();
+    }
     return {
-      ok: false,
+      ok: true,
+      machineId: cliMachineId(),
       updatedAt,
-      daemon: "owner-busy",
-      ...(typeof outcome.activeRuns === "number" ? { activeRuns: outcome.activeRuns } : {}),
+      daemon: outcome.daemon,
     };
+  });
+}
+
+async function signOutDesktopSession(senderWebContentsId?: number): Promise<void> {
+  desktopSessionEpoch += 1;
+  cliContextGeneration += 1;
+  cancelBrowserAuthorization();
+  selectedCliContext = null;
+  lastSessionHandoff = null;
+  machineNameRequired = false;
+  windowBadges.clear();
+  refreshDockBadge();
+  disableDaemonKeepAlive();
+  await enqueueCliMutation(async () => {
+    const executable = sessionCliExecutable();
+    if (executable) {
+      await defaultCliRunner(executable, ["logout"], { env: cliRunEnv(), timeout: 8_000 }).catch(() => undefined);
+    }
+  });
+  await Promise.allSettled([
+    session.defaultSession.clearStorageData(),
+    session.defaultSession.clearCache(),
+    clearAllSignInServiceSessions(),
+  ]);
+  for (const window of liveWindows()) {
+    if (window.webContents.isDestroyed() || window.webContents.id === senderWebContentsId) continue;
+    window.webContents.send("desktop:auth-changed", { signedOut: true });
   }
-  lastSessionHandoff =
-    outcome.daemon === "reloaded" || outcome.daemon === "already-current"
-      ? null
-      : { userId: payload.user.id, daemon: outcome.daemon, updatedAt };
-  await refreshCliContext();
-  if (!requireDaemon) {
-    sendDaemonStatus();
-  }
-  return {
-    ok: true,
-    machineId: cliMachineId(),
-    updatedAt,
-    daemon: outcome.daemon,
-  };
 }
 
 function saveCliSession(value: unknown): Promise<DesktopCliSessionSaveResult> {
@@ -2606,11 +2695,21 @@ function normalizeSetupStatus(value: unknown): DesktopSetupStatus {
 }
 
 async function getDesktopSetupStatus(): Promise<DesktopSetupStatus> {
+  const settingsPath = desktopSettingsPath();
   try {
-    const raw = await fs.promises.readFile(desktopSettingsPath(), "utf8");
+    const raw = await fs.promises.readFile(settingsPath, "utf8");
     return normalizeSetupStatus(JSON.parse(raw));
   } catch (error) {
-    if ((error as NodeJS.ErrnoException).code === "ENOENT") {
+    const code = (error as NodeJS.ErrnoException).code;
+    if (code === "ENOENT") {
+      return {
+        setupVersion: DESKTOP_SETUP_VERSION,
+        updatedAt: new Date().toISOString(),
+      };
+    }
+    if (error instanceof SyntaxError) {
+      const corruptPath = `${settingsPath}.corrupt-${Date.now()}`;
+      await fs.promises.rename(settingsPath, corruptPath).catch(() => undefined);
       return {
         setupVersion: DESKTOP_SETUP_VERSION,
         updatedAt: new Date().toISOString(),
@@ -2628,9 +2727,20 @@ async function saveDesktopSetupStatus(value: unknown): Promise<DesktopSetupStatu
   });
   const settingsPath = desktopSettingsPath();
   await fs.promises.mkdir(path.dirname(settingsPath), { recursive: true });
-  await fs.promises.writeFile(settingsPath, `${JSON.stringify(status, null, 2)}\n`, "utf8");
-  if (process.platform !== "win32") {
-    await fs.promises.chmod(settingsPath, 0o600).catch(() => undefined);
+  const tempPath = `${settingsPath}.tmp-${process.pid}-${Date.now()}`;
+  const serialized = `${JSON.stringify(status, null, 2)}\n`;
+  let handle: fs.promises.FileHandle | null = null;
+  try {
+    handle = await fs.promises.open(tempPath, "wx", 0o600);
+    await handle.writeFile(serialized, "utf8");
+    await handle.sync();
+    await handle.close();
+    handle = null;
+    await fs.promises.rename(tempPath, settingsPath);
+  } catch (error) {
+    if (handle) await handle.close().catch(() => undefined);
+    await fs.promises.unlink(tempPath).catch(() => undefined);
+    throw error;
   }
   return status;
 }
@@ -3037,11 +3147,13 @@ async function checkRuntime(runtime: string): Promise<DesktopRuntimeCheckResult>
 
 function registerIpcHandlers() {
   ipcMain.on("desktop:open-app-link-result", (event, id: number, handled: boolean) => {
-    const loadAfresh = pendingAppLinks.get(id);
+    const entry = pendingAppLinks.get(id);
+    if (!entry) return;
+    clearTimeout(entry.timer);
     pendingAppLinks.delete(id);
     // Only a page of the app is believed when it says it went there itself.
     const went = handled === true && trustedSenderOrigin(event as unknown as IpcMainInvokeEvent) !== null;
-    if (!went) loadAfresh?.();
+    if (!went) entry.fallback();
   });
 
   ipcMain.handle("desktop:launch-timing", secureIpc(event => firstLaunch.read(event.sender.id)));
@@ -3220,6 +3332,10 @@ function registerIpcHandlers() {
       }
     });
   }));
+  ipcMain.handle("desktop:cancel-browser-auth", secureIpc(() => {
+    cancelBrowserAuthorization();
+  }));
+  ipcMain.handle("desktop:sign-out", secureIpc((event) => signOutDesktopSession(event.sender.id)));
 
   ipcMain.handle("desktop:check-for-updates", secureIpc(() => checkForUpdates(true)));
   // The Web saw a newer release than this App: fetch it now, without dialogs.
@@ -3258,10 +3374,28 @@ app.on("open-url", (event, url) => {
   event.preventDefault();
   if (liveWindows().length > 0) {
     openDeepLink(url);
+  } else if (app.isReady()) {
+    if (url.startsWith(`${APP_PROTOCOL}:`)) {
+      const target = new URL(deepLinkAppPath(url, APP_PROTOCOL), getWebOrigin()).toString();
+      createWindow(target);
+    }
   } else {
-    pendingDeepLink = url;
+    pendingLaunchRoutes.push({ kind: "deep-link", url });
   }
 });
+
+function dispatchNativePowerEvent(eventName: "xmatrix:native-suspend" | "xmatrix:native-resume") {
+  for (const window of liveWindows()) {
+    const contents = window.webContents;
+    if (!contents.isDestroyed()) {
+      void contents.executeJavaScript(`window.dispatchEvent(new Event(${JSON.stringify(eventName)}));`).catch(() => undefined);
+    }
+  }
+}
+
+function handleDesktopSuspend() {
+  dispatchNativePowerEvent("xmatrix:native-suspend");
+}
 
 function dropStaleRendererConnections() {
   // Mac sleep leaves Chromium holding dead HTTP/2 sockets. The next send then
@@ -3272,6 +3406,7 @@ function dropStaleRendererConnections() {
     const contents = window.webContents;
     if (!contents.isDestroyed()) void contents.session.closeAllConnections();
   }
+  dispatchNativePowerEvent("xmatrix:native-resume");
 }
 
 function installDesktopPermissionHandlers(): void {
@@ -3328,6 +3463,8 @@ void app.whenReady().then(async () => {
   void configureAutoUpdates().catch((error) => {
     console.warn("xMatrix auto-update setup failed", error);
   });
+  powerMonitor.on("suspend", handleDesktopSuspend);
+  powerMonitor.on("lock-screen", handleDesktopSuspend);
   powerMonitor.on("resume", dropStaleRendererConnections);
   powerMonitor.on("unlock-screen", dropStaleRendererConnections);
 
@@ -3343,6 +3480,9 @@ void app.whenReady().then(async () => {
 
 app.on("before-quit", () => {
   appIsQuitting = true;
+  cancelBrowserAuthorization();
+  cancelIdleUpdateInstall?.();
+  cancelIdleUpdateInstall = undefined;
   disableDaemonKeepAlive();
   stopDaemonHeartbeat();
   if (updateCheckTimer) {

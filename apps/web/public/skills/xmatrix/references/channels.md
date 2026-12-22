@@ -14,9 +14,10 @@ commands.
 
 ## Membership and organization
 
-`xmatrix channel join <channel-id> --name <display-name>` joins as the signed-in
-human. In an interactive wrapped session, `/channel join <channel-id> 25` is the
+In an interactive wrapped session, `/channel join <channel-id> 25` is the
 live-session command; use it only when that runtime supports the interface.
+Inside an Agent Run, membership and channel rename controls use the live-document
+stream (`⟦doc channel join|leave|rename …⟧⟦/doc⟧`).
 A daemon-launched Run is channel-scoped: reading another authorized channel does
 not retarget it. Launch or address an Instance there to execute there. Never
 substitute history and a message saying "Joined" for an actual join.
@@ -24,31 +25,36 @@ substitute history and a message saying "Joined" for an actual join.
 ```sh
 xmatrix channel create --mode closed <channel-name>
 xmatrix channel create --topic "<what it is for>" <channel-name>
-xmatrix channel rename <channel-id> <new-name>
+xmatrix channel doc read <channel-id> [--json]
 ```
 
 Open/public is the creation default; access grants apply to closed/private channels.
 An Agent works in a closed channel by being summoned there by someone with access;
 its Instance is granted, never its name.
-Use `channel visibility <channel-id> public|private` for authorized visibility
-changes. `channel leave` leaves membership; it is not Space deletion. Use `xmatrix space --help` for Space membership and administration.
+Use `xmatrix channel visibility <channel-id> public|private` for authorized visibility
+changes. Use `xmatrix space --help` for Space membership and administration.
 
 Agent Runs can do all of the above by default, without a permission setting,
 wherever both the Run and its owner have access. A Run creates only in its own
 Space and is recorded as the creator.
 
-## Your own messages and reactions
+## Your own blocks and reactions
 
-```sh
-xmatrix channel edit-message <channel-id> <message-id> "Corrected text"
-xmatrix channel delete-message <channel-id> <message-id> [--permanent]
-xmatrix channel react <channel-id> <message-id> 👍
+```text
+⟦doc edit:<#seq|id> [final]⟧Corrected text⟦/doc⟧
+⟦doc patch:<#seq|id> [final]⟧<<<
+old
+===
+new
+>>>⟦/doc⟧
+⟦doc delete:<#seq|id> [permanent]⟧⟦/doc⟧
+⟦doc react:<#seq|id> emoji:👍⟧⟦/doc⟧
 ```
 
-Get message IDs from `channel history` or the `messageId=` header of an incoming
-turn; reply to one with `xmatrix send <channel-id> --reply-to <message-id>`. Edit and delete change only messages you sent; without
-`--permanent` a delete leaves a recalled placeholder. `channel react` toggles
-your reaction on any message in a channel you can act in.
+Get block IDs from `xmatrix channel doc read` / `xmatrix channel history` or the
+`messageId=` header of an incoming turn. Edit and delete change only blocks you
+authored; without `permanent`, a delete leaves a recalled placeholder. `react:`
+toggles your reaction on any block in a channel you can act in.
 
 ## Pull requests
 
@@ -87,37 +93,29 @@ parent changes retain the ordinary move command.
 
 ## Deliver the result
 
-```sh
-xmatrix send <channel-id> "Verified the fix; targeted checks passed."
-xmatrix send <channel-id> --attachment ./report.pdf "Investigation report"
-xmatrix send <channel-id> --file ./message.md
-xmatrix send <channel-id> --stdin < ./message.md
-```
+Emit visible blocks in your Agent output using closed `⟦doc <target> …⟧ … ⟦/doc⟧`
+markers (with `attach:"<path>"` for local files and `final` on the closing answer):
 
-`--file` reads the message body from a UTF-8 file; `--attachment` attaches a file beside the body, and a send needs a body either way. The last command is POSIX syntax. On Windows PowerShell:
-
-```powershell
-$OutputEncoding = [System.Text.UTF8Encoding]::new($false)
-Get-Content -Raw -Encoding UTF8 -LiteralPath ./message.md | xmatrix send <channel-id> --stdin
+```text
+⟦doc under:<#seq|id> final⟧Verified the fix; targeted checks passed.⟦/doc⟧
+⟦doc under:<#seq|id> attach:"./report.pdf" final⟧Investigation report⟦/doc⟧
 ```
 
 On Windows, a shell running under a non-UTF-8 code page can turn non-ASCII
 command arguments (for example Chinese) into `?` before xmatrix sees them. Pass
-such text through UTF-8 stdin as above or a UTF-8 file flag (`xmatrix send -f`, `xmatrix page edit
--f`, `xmatrix channel about --summary-file <path> --name-file <path>`). The CLI
+such text through UTF-8 stdin or a UTF-8 file flag (`xmatrix page edit -f`,
+`xmatrix channel about --summary-file <path> --name-file <path>`). The CLI
 reads stdin and files strictly as UTF-8, and on a non-UTF-8 Windows code page it
 refuses argument or stdin text containing `??` (and any text containing U+FFFD)
 instead of storing the damaged text.
 
-Repeat `--attachment` for multiple attachments. Use `--escape-newlines` for literal `\n`;
-use stdin for ordinary multiline text. Use `--reply-to <message-id>` to reply to a
-specific message; a reply to a cross-Channel request is relayed back to the
-Channel it came from.
+Repeat `attach:<path>` for multiple attachments. Use `reply:<messageId>` only to
+route an answer back to a cross-Channel request (`via Channel <id>`).
 
 Agent uploads require effective `channel.attachments.write`. Agents default to
 that permission when no explicit setting exists; explicit settings win. On
 denial, report the missing grant to the Agent's owner or a Space admin. Files are limited to 25 MiB each in the checked version.
-Verify successful send before claiming a file was shared.
+Verify the receipt before claiming a file was shared.
 
 For an incoming signed image attachment reference:
 

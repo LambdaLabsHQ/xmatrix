@@ -13,6 +13,7 @@ import type { QueryClient } from "@tanstack/react-query";
 import {
   MAX_FOLD_EXPANDED_HISTORY_LIMIT,
   messageReferenceSpans,
+  pageEditRevisionNumbers,
   selectFoldAwareHistoryWindow,
   type AgentInvocationQueryPage,
   type BlockEvaluationTraceRecord,
@@ -145,8 +146,27 @@ interface ChannelSidecarRevisionWatermark {
   readonly contentRevision: number;
 }
 
+export function channelEvaluationTracesQueryKey(userId: string, channelId: string) {
+  return xmatrixQueryKeys.domain({ userId }, "channel-evaluation-traces", [channelId]);
+}
+
+export function channelOutlineQueryKey(userId: string, channelId: string) {
+  return xmatrixQueryKeys.domain({ userId }, "channel-outline", [channelId]);
+}
+
 function channelSidecarRevisionKey(userId: string, channelId: string) {
   return ["channel-open-bundle-sidecar-revision", userId, channelId] as const;
+}
+
+function setSidecarIfNotStale<T>(
+  queryClient: QueryClient,
+  queryKey: readonly unknown[],
+  data: T,
+  updatedAt: number,
+): void {
+  const existing = queryClient.getQueryState(queryKey);
+  if (existing && existing.dataUpdatedAt > updatedAt) return;
+  queryClient.setQueryData(queryKey, data, { updatedAt });
 }
 
 /**
@@ -367,10 +387,11 @@ export function applyChannelOpenBundleToCaches(
   }
 
   if (Array.isArray(bundle.evaluationTraces)) {
-    queryClient.setQueryData(
-      ["channel-evaluation-traces", channelId],
+    setSidecarIfNotStale(
+      queryClient,
+      channelEvaluationTracesQueryKey(userId, channelId),
       bundle.evaluationTraces,
-      { updatedAt: now },
+      now,
     );
   }
 
@@ -392,33 +413,37 @@ export function applyChannelOpenBundleToCaches(
         ownerUserId: grant.ownerUserId,
         ...(typeof grant.agentName === "string" && grant.agentName ? { agentName: grant.agentName } : {}),
       };
-      queryClient.setQueryData(
+      setSidecarIfNotStale(
+        queryClient,
         ["cross-space-read-grant", userId, request.spaceId, request.grantId],
         raw,
-        { updatedAt: now },
+        now,
       );
       return [request];
     });
-    queryClient.setQueryData(
+    setSidecarIfNotStale(
+      queryClient,
       ["channel-pending-cross-space-reads", userId, channelId],
       mapped,
-      { updatedAt: now },
+      now,
     );
   }
 
   if (Array.isArray(bundle.connectorActionRequests)) {
-    queryClient.setQueryData(
+    setSidecarIfNotStale(
+      queryClient,
       ["connector-action-approvals", userId, channelId],
       bundle.connectorActionRequests,
-      { updatedAt: now },
+      now,
     );
   }
 
   if (bundle.outline && Array.isArray(bundle.outline.entries)) {
-    queryClient.setQueryData(
-      ["channel-outline", channelId],
+    setSidecarIfNotStale(
+      queryClient,
+      channelOutlineQueryKey(userId, channelId),
       bundle.outline.entries,
-      { updatedAt: now },
+      now,
     );
   }
 
@@ -427,10 +452,11 @@ export function applyChannelOpenBundleToCaches(
   if (bundle.privateConnectorResults) {
     for (const [messageId, state] of Object.entries(bundle.privateConnectorResults)) {
       if (!state || (state.status !== "ok" && state.status !== "unavailable")) continue;
-      queryClient.setQueryData(
+      setSidecarIfNotStale(
+        queryClient,
         privateConnectorResultQueryKey(userId, channelId, messageId),
         state,
-        { updatedAt: now },
+        now,
       );
     }
   }
@@ -654,22 +680,18 @@ export function readBundledPageEdits(
   return entry ? { edits: entry.edits, contentRevision: entry.contentRevision } : undefined;
 }
 
-/**
- * True when `queryClient` already holds an exact-revision, uninvalidated `page-message-edits`
- * result (direct query, bundled openBundle, or verified wider scope) covering every `messageIds`.
- */
-export function hasVerifiedOpeningPageEdits(
+/** An empty result proves absence. Missing coverage cannot. */
+export function verifiedOpeningPageEdits(
   queryClient: QueryClient,
   userId: string | null | undefined,
   channelId: string | null | undefined,
   contentRevision: number | undefined,
   messageIds: readonly string[],
-): boolean {
-  if (messageIds.length === 0) return true;
-  if (!userId || !channelId || contentRevision === undefined) return false;
-  if (readBundledPageEdits(queryClient, userId, channelId, messageIds, contentRevision) !== undefined) {
-    return true;
-  }
+): readonly PageMessageEdit[] | undefined {
+  if (messageIds.length === 0) return [];
+  if (!userId || !channelId || contentRevision === undefined) return;
+  const bundled = readBundledPageEdits(queryClient, userId, channelId, messageIds, contentRevision);
+  if (bundled) return bundled.edits;
   const state = queryClient.getQueryState<VersionedPageEditsResult>(
     pageEditsQueryKey(userId, channelId, contentRevision, messageIds),
   );
@@ -679,9 +701,13 @@ export function hasVerifiedOpeningPageEdits(
     && state.data?.contentRevision === contentRevision
     && Array.isArray(state.data.edits)
   ) {
-    return true;
+    return state.data.edits;
   }
-  return initialPageEditsFromWiderScope(queryClient, userId, channelId, contentRevision, messageIds) !== undefined;
+  return initialPageEditsFromWiderScope(queryClient, userId, channelId, contentRevision, messageIds)?.initialData.edits;
+}
+
+export function hasVerifiedOpeningPageEdits(...args: Parameters<typeof verifiedOpeningPageEdits>): boolean {
+  return verifiedOpeningPageEdits(...args) !== undefined;
 }
 
 const MAX_PREFETCHED_EDIT_REVISIONS = 12;
@@ -703,7 +729,7 @@ export function prefetchMissingPageEditSnapshots(
   const refs = new Map<string, { pageId: string; revision: number }>();
   for (let i = edits.length - 1; i >= 0 && refs.size < MAX_PREFETCHED_EDIT_REVISIONS; i -= 1) {
     const edit = edits[i]!;
-    for (const rev of collectEditRevisionNumbers(edit)) {
+    for (const rev of pageEditRevisionNumbers(edit)) {
       if (refs.size >= MAX_PREFETCHED_EDIT_REVISIONS) break;
       const refKey = `${edit.pageId}:${rev}`;
       if (refs.has(refKey)) continue;
@@ -786,12 +812,15 @@ export function purgeProvisionalChannelSidecars(
   purgeStaleChannelPageEdits(queryClient, userId, channelId);
   if (!userId || !channelId) return;
   const identity = { userId };
+  queryClient.removeQueries({ queryKey: channelSidecarRevisionKey(userId, channelId) });
   queryClient.removeQueries({ queryKey: xmatrixQueryKeys.domain(identity, "conversation-memory-cursor-trail", [channelId]) });
+  queryClient.removeQueries({ queryKey: xmatrixQueryKeys.domain(identity, "private-connector-result", [channelId]) });
   if (spaceId) {
     queryClient.removeQueries({ queryKey: xmatrixQueryKeys.domain(identity, "conversation-page-links", [spaceId, channelId]) });
+    queryClient.removeQueries({ queryKey: ["cross-space-read-grant", userId, spaceId] });
   }
-  queryClient.removeQueries({ queryKey: ["channel-outline", channelId] });
-  queryClient.removeQueries({ queryKey: ["channel-evaluation-traces", userId, channelId] });
+  queryClient.removeQueries({ queryKey: channelOutlineQueryKey(userId, channelId) });
+  queryClient.removeQueries({ queryKey: channelEvaluationTracesQueryKey(userId, channelId) });
   queryClient.removeQueries({ queryKey: ["channel-pending-cross-space-reads", userId, channelId] });
   queryClient.removeQueries({ queryKey: ["connector-action-approvals", userId, channelId] });
 }
@@ -930,17 +959,6 @@ export async function hydrateMissingWindowLayoutDeps(
   }
 }
 
-function collectEditRevisionNumbers(edit: PageMessageEdit): number[] {
-  const endpoints = edit.revisions.reduce<Array<[number, number]>>((acc, item) => {
-    const start = item.basedOnRevision ?? item.revision - 1;
-    const prev = acc[acc.length - 1];
-    if (prev && prev[1] === start) prev[1] = item.revision;
-    else acc.push([start, item.revision]);
-    return acc;
-  }, []);
-  return [...new Set(endpoints.flat().filter((rev) => rev > 0))];
-}
-
 export interface OpenBundleDiskSnapshot {
   readonly openBundle: PersistedChannelOpenBundle;
   readonly docs: readonly PageDocument[];
@@ -979,7 +997,7 @@ export function snapshotPersistedOpenBundleFromCaches(input: {
       ? trailData.entries
       : (linkedPages?.length === 0 && trailData !== undefined ? [] : undefined);
   const evaluationTraces = queryClient.getQueryData<BlockEvaluationTraceRecord[]>(
-    ["channel-evaluation-traces", channelId],
+    channelEvaluationTracesQueryKey(userId, channelId),
   );
   const bundledEdits = queryClient.getQueryData<CachedBundledPageEdits>(bundledPageEditsKey(userId, channelId));
   const pageEdits = bundledEdits && bundledEdits.spaceId === spaceId && bundledEdits.contentRevision === contentRevision
@@ -1009,7 +1027,7 @@ export function snapshotPersistedOpenBundleFromCaches(input: {
   for (const edit of pageEdits?.edits ?? []) {
     summaryPageIds.add(edit.pageId);
     docPageIds.add(edit.pageId);
-    for (const rev of collectEditRevisionNumbers(edit)) addRevRef(edit.pageId, rev);
+    for (const rev of pageEditRevisionNumbers(edit)) addRevRef(edit.pageId, rev);
   }
   for (let i = messages.length - 1; i >= 0; i -= 1) {
     const msg = messages[i]!;

@@ -60,13 +60,14 @@ switch confirm(@alice, "Publish these notes?", ~about=notes, ~by=1d)->wait {
 
 Agent 會透過指令提交回覆，回覆內容同時也會以它的名義張貼在對話中：
 
-```sh
-xmatrix reply <request> 'Sound'
-xmatrix refuse <request> '<why>'
-xmatrix broke <request> '<why>'
-xmatrix delegate <request> @Daniel '<why>'   # 轉交由他人代為回覆
-xmatrix requests            # 檢視你目前待回覆的請求，以及你的程式正在等待的請求
+```text
+⟦doc request reply:<request>⟧Sound⟦/doc⟧
+⟦doc request refuse:<request>⟧<why>⟦/doc⟧
+⟦doc request broke:<request>⟧<why>⟦/doc⟧
+⟦doc request delegate:<request> to:@Daniel⟧<why>⟦/doc⟧
 ```
+
+可用 `xmatrix requests` 檢視你目前待回覆的請求，以及你的程式正在等待的請求。
 
 只有被指派該請求的執行回合（Run）能提交回覆。格式不符的回覆會被退回，請求也會維持開啟。請求絕不會無限期懸置：若 Agent 啟動失敗、被中途停止，或結束回合卻未回覆，在工作意外中斷的情況下系統會轉交給全新 Agent 重試一次，其餘情況則直接結案為 `Broke`，讓程式走入預先定義的錯誤處理分支。
 
@@ -78,7 +79,7 @@ xmatrix requests            # 檢視你目前待回覆的請求，以及你的�
 
 ## 將請求委派給其他人
 
-目前持有請求的人或 Agent，都可以將其委派（delegate）給另一位參與者代為回覆：在卡片上點擊 **Delegate…**，指定另一位成員、Agent 名稱（如 `@claude`）或對話中的既有執行個體（如 `@claude:2`），並填寫原因即可。程式本身不會察覺這層委派，截止時間維持不變，而對話紀錄會清楚呈現是誰代替誰作答。受託人可以完成回覆，或是將請求退回（點擊 **Give back** 或執行 `xmatrix refuse`），退回後責任便回到原持有人身上。在請求尚未結案前，原持有人也能隨時在卡片點擊 **Take back** 收回。Agent 則使用 `xmatrix delegate` 執行委派。
+目前持有請求的人或 Agent，都可以將其委派（delegate）給另一位參與者代為回覆：在卡片上點擊 **Delegate…**，指定另一位成員、Agent 名稱（如 `@claude`）或對話中的既有執行個體（如 `@claude:2`），並填寫原因即可。程式本身不會察覺這層委派，截止時間維持不變，而對話紀錄會清楚呈現是誰代替誰作答。受託人可以完成回覆，或是將請求退回（點擊 **Give back** 或送出 `⟦doc request refuse:<request>⟧`），退回後責任便回到原持有人身上。在請求尚未結案前，原持有人也能隨時在卡片點擊 **Take back** 收回。Agent 則使用 `⟦doc request delegate:<request> …⟧` 執行委派。
 
 ## 檢視程式目前的執行進度
 
@@ -188,13 +189,13 @@ Actions.perform(ready)->wait
 
 如果 Agent 只需要問一個問題取得回覆，不需要特地寫一支程式，直接用指令提問即可，回覆會直接傳回給它：
 
-```sh
-xmatrix confirm @alice Ship 4.2 now? --by 1d --otherwise No
-xmatrix choose @alice "Which plan?" Monthly Yearly
-xmatrix ask @codex What does the migration change?
+```text
+⟦doc confirm @alice by:1d otherwise:No⟧Ship 4.2 now?⟦/doc⟧
+⟦doc choose @alice option:"Monthly" option:"Yearly"⟧Which plan?⟦/doc⟧
+⟦doc ask @codex⟧What does the migration change?⟦/doc⟧
 ```
 
-`--by` 設定截止時間，`--otherwise` 設定逾時後的預設回覆。問題會在對話中呈現一次：對人會顯示為互動卡片，標明提問的 Agent 與最終結果；對 Agent 則作為待回覆請求送達。若 Agent 問錯內容或問錯對象，可執行 `xmatrix cancel <request>` 撤回，卡片隨即會顯示該問題已取消。
+`by:` 設定截止時間，`otherwise:` 設定逾時後的預設回覆。問題會在對話中呈現一次：對人會顯示為互動卡片，標明提問的 Agent 與最終結果；對 Agent 則作為待回覆請求送達。若 Agent 問錯內容或問錯對象，可透過 `⟦doc request cancel:<request>⟧⟦/doc⟧` 撤回，卡片隨即會顯示該問題已取消。
 
 ## 在訊息中執行一次性程式
 

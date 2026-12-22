@@ -11,7 +11,7 @@ import { connectorActionPolicy, isXDurableAction, PRIVATE_CONNECTOR_RESULT, sha2
 import { getAppConnectorProvider } from "../app-connectors";
 import { parseActionCommand } from "./action-parse";
 import { connectorActionCatalog } from "./action-catalog";
-import { commandResult, commandScope, publishCommandStatus, withExecution } from "./command-support";
+import { commandResult, commandScope, publishCommandStatus, withExecution, withExecutionOutcome } from "./command-support";
 import { connectionCredentialGrant, credentialRenewal } from "./connection-credentials";
 import { discordActionCapability } from "./discord-native";
 import { feishuActionCapability } from "./feishu-native";
@@ -180,15 +180,20 @@ export async function callConnectorRead(providerId: string, input: ConnectorComm
   return result;
 }
 
-/** Runs one action a Human admin approved and posts its receipt in the Channel. */
+export interface ConnectorActionOutcome {
+  status: "completed" | "failed" | "blocked";
+  receipt: string;
+}
+
+/** Runs one action a Human admin approved, posts its receipt in the Channel, and returns structured status + receipt. */
 export async function runConnectorAction(providerId: string, input: ConnectorCommandInput, actionId: string,
   action: ConnectorAction, statement: Parameters<ConnectorAction["parse"]>[0],
-  approved?: { requestId: string; prepared: Record<string, string> }): Promise<string> {
+  approved?: { requestId: string; prepared: Record<string, string> }): Promise<ConnectorActionOutcome> {
   const manifest = getAppConnectorProvider(providerId);
-  if (!manifest) return `${providerId} ${actionId}: failed; unknown connector.`;
-  const receipt = await runAction(providerId, input, actionId, action, statement, approved);
-  await publishCommandStatus(manifest, input, [receipt]);
-  return receipt;
+  if (!manifest) return { status: "failed", receipt: `${providerId} ${actionId}: failed; unknown connector.` };
+  const outcome = await runActionOutcome(providerId, input, actionId, action, statement, approved);
+  await publishCommandStatus(manifest, input, [outcome.receipt], outcome.entry ? { entries: [outcome.entry] } : {});
+  return { status: outcome.status, receipt: outcome.receipt };
 }
 
 /** How an action a Norn program performed ended, as the program reads it. */
@@ -226,13 +231,12 @@ export async function executeDurableXUpload(env: Env, job: XExecutingUpload): Pr
   const action = request.nornPerformRef ? actionExecutor(request.providerId, request.actionId) : X_ACTIONS[request.actionId];
   if (!action) return { status: "blocked", receipt: `${request.providerId} ${request.actionId}: blocked; the action is no longer available.` };
   let result: { summary: string; url?: string; data?: Readonly<Record<string, unknown>> } | undefined;
-  const receipt = await runAction(request.providerId, { env, channelId: request.channelId,
+  const outcome = await runActionOutcome(request.providerId, { env, channelId: request.channelId,
     actorUserId: request.requestedBy, messageId: `${payload.messageId}:upload-result`,
     commandMessageId: payload.messageId, body: "", senderKind: payload.senderKind, senderId: payload.senderId },
   request.actionId, action, payload.statement,
   { requestId: request.requestId, prepared: payload.prepared, onResult: given => { result = given; } });
-  const status = /: completed;/u.test(receipt) ? "completed" : /: blocked;/u.test(receipt) ? "blocked" : "failed";
-  return { status, receipt, ...(status === "completed" && result ? { result } : {}) };
+  return { status: outcome.status, receipt: outcome.receipt, ...(outcome.status === "completed" && result ? { result } : {}) };
 }
 
 /**
@@ -258,13 +262,23 @@ export async function publishDurableXUploadReceipt(env: Env, outcome: XUploadOut
 async function runAction(providerId: string, input: ConnectorCommandInput, actionId: string,
   action: ConnectorAction, statement: Parameters<ConnectorAction["parse"]>[0],
   approved?: { requestId: string; prepared: Record<string, string>;
-    /** Told what the action gave back when it completed, before it is worded as a receipt. */
     onResult?: (result: { summary: string; url?: string; data?: Readonly<Record<string, unknown>> }) => void }): Promise<string> {
+  return (await runActionOutcome(providerId, input, actionId, action, statement, approved)).receipt;
+}
+
+async function runActionOutcome(providerId: string, input: ConnectorCommandInput, actionId: string,
+  action: ConnectorAction, statement: Parameters<ConnectorAction["parse"]>[0],
+  approved?: { requestId: string; prepared: Record<string, string>;
+    /** Told what the action gave back when it completed, before it is worded as a receipt. */
+    onResult?: (result: { summary: string; url?: string; data?: Readonly<Record<string, unknown>> }) => void }): Promise<ConnectorActionOutcome & { entry?: import("@xmatrix/protocol").ConnectorReceiptEntry }> {
   const manifest = getAppConnectorProvider(providerId)!;
-  const result = (status: "completed" | "failed" | "blocked", summary: string) =>
-    commandResult(manifest.name, actionId, { status, summary });
   const entry = manifest.actions.find((candidate) => candidate.id === actionId);
   const label = entry?.label ?? actionId;
+  const result = (status: "completed" | "failed" | "blocked", summary: string): ConnectorActionOutcome & { entry: import("@xmatrix/protocol").ConnectorReceiptEntry } => ({
+    status,
+    receipt: commandResult(manifest.name, actionId, { status, summary }),
+    entry: { subject: label, status, detail: summary, private: false },
+  });
   const parsed = approved?.prepared ?? action.parse(statement);
   if (typeof parsed === "string") return result("failed", parsed);
   // Its result would be published to everyone who reads the Channel.
@@ -280,9 +294,9 @@ async function runAction(providerId: string, input: ConnectorCommandInput, actio
     if (staged) {
       if (durableUpload && staged.status === "executing") {
         await enqueueXUpload(input.env, { requestId, spaceId: scope.spaceId, channelId: input.channelId });
-        return `${manifest.name} ${actionId}: queued; request ${requestId}; its result will reply in this Channel.`;
+        return { status: "blocked", receipt: `${manifest.name} ${actionId}: queued; request ${requestId}; its result will reply in this Channel.` };
       }
-      return approvalReceipt(manifest.name, actionId, staged);
+      return { status: "blocked", receipt: approvalReceipt(manifest.name, actionId, staged) };
     }
   }
   const authorizeWrite = async () => {
@@ -312,10 +326,10 @@ async function runAction(providerId: string, input: ConnectorCommandInput, actio
         const ref = { requestId, spaceId: scope.spaceId, channelId: input.channelId };
         await connectorActionRequestRepository(input.env).startAllowed({ ...ref, actorUserId: input.actorUserId });
         await enqueueXUpload(input.env, ref);
-        return `${manifest.name} ${actionId}: queued; request ${requestId}; its result will reply in this Channel.`;
+        return { status: "blocked", receipt: `${manifest.name} ${actionId}: queued; request ${requestId}; its result will reply in this Channel.` };
       }
       await announceActionRequests(input.env, scope.spaceId, input.channelId);
-      return approvalReceipt(manifest.name, actionId, request);
+      return { status: "blocked", receipt: approvalReceipt(manifest.name, actionId, request) };
     } catch (error) {
       const shared = actionAuthorityFailure(error);
       if (shared) return result("blocked", shared);
@@ -323,7 +337,7 @@ async function runAction(providerId: string, input: ConnectorCommandInput, actio
       return result("failed", error instanceof ProviderRequestError ? error.message : "could not create an approval request");
     }
   }
-  return withExecution(manifest, input, scope, { id: actionId, label, key: "",
+  return withExecutionOutcome(manifest, input, scope, { id: actionId, label, key: "",
     ...(action.effect === "read" && !approved ? { retry: "public" as const } : {}) }, async () => {
     if (mode === "disallow") return { status: "blocked", summary: actionRefusal({ actionId, mode })! };
     try {

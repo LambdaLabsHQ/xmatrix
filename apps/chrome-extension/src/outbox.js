@@ -27,7 +27,9 @@ const MAX_STORED_ENTRIES = 50;
 const MAX_STORED_FAILURES = 5;
 const FAILURE_TTL_MS = 24 * 60 * 60 * 1000;
 const RECENT_TAB_TTL_MS = 10_000;
-const ACKED_ID_TTL_MS = 60_000;
+const ACKED_ID_TTL_MS = 5 * 60_000;
+const MAX_ACKED_IDS = 256;
+export const OUTBOX_ACKED_STORAGE_KEY = "outboxAckedIds";
 
 function nonEmptyString(value, maxLen = 1024) {
   if (typeof value !== "string") return null;
@@ -87,8 +89,10 @@ function sanitizeEntry(raw, now, fallbackDelayMs) {
     ? raw.notBeforeAt
     : createdAt + fallbackDelayMs;
   const attempts = Number.isInteger(raw.attempts) && raw.attempts >= 0 ? raw.attempts : 0;
+  const seq = Number.isInteger(raw.seq) && raw.seq >= 0 ? raw.seq : undefined;
   return {
     clientMessageId,
+    ...(seq !== undefined ? { seq } : {}),
     ...(userId ? { userId } : {}),
     ...(tabId !== null ? { tabId } : {}),
     source,
@@ -112,7 +116,7 @@ function sanitizeEntry(raw, now, fallbackDelayMs) {
 }
 
 function isSilentDropError(error) {
-  return error?.code === "signed_out" || error?.code === "account_mismatch";
+  return error?.code === "signed_out" || error?.code === "account_mismatch" || (error instanceof HubError && error.status === 426);
 }
 
 function isPermanentFailure(error) {
@@ -142,8 +146,10 @@ function failureRecordFrom(entry, reason, failedAt) {
  */
 export function createOutbox({
   storage,
+  sessionStorage = null,
   alarms,
   deliver,
+  onUpgradeRequired = null,
   now = () => Date.now(),
   setTimer = (fn, ms) => setTimeout(fn, ms),
   clearTimer = (id) => clearTimeout(id),
@@ -154,6 +160,8 @@ export function createOutbox({
   let queue = Promise.resolve();
   const inFlightIds = new Set();
   const ackedIds = new Map();
+  let ackedHydrated = false;
+  let nextSeq = 0;
   const recentlyClosedTabs = new Map();
   let wakeTimer = null;
 
@@ -161,6 +169,32 @@ export function createOutbox({
     const run = queue.then(work);
     queue = run.catch(() => undefined);
     return run;
+  }
+
+  async function ensureAckedHydrated() {
+    if (ackedHydrated || !sessionStorage) {
+      ackedHydrated = true;
+      return;
+    }
+    ackedHydrated = true;
+    const data = await sessionStorage.get(OUTBOX_ACKED_STORAGE_KEY).catch(() => ({}));
+    const raw = data?.[OUTBOX_ACKED_STORAGE_KEY];
+    if (!Array.isArray(raw)) return;
+    const current = now();
+    for (const pair of raw) {
+      if (!Array.isArray(pair) || typeof pair[0] !== "string" || typeof pair[1] !== "number") continue;
+      if (current - pair[1] <= ACKED_ID_TTL_MS) ackedIds.set(pair[0], pair[1]);
+    }
+  }
+
+  async function persistAckedIds() {
+    if (!sessionStorage) return;
+    const pairs = [...ackedIds.entries()].slice(-MAX_ACKED_IDS);
+    if (pairs.length === 0) {
+      await sessionStorage.remove(OUTBOX_ACKED_STORAGE_KEY).catch(() => undefined);
+    } else {
+      await sessionStorage.set({ [OUTBOX_ACKED_STORAGE_KEY]: pairs }).catch(() => undefined);
+    }
   }
 
   function pruneShortMaps() {
@@ -196,23 +230,29 @@ export function createOutbox({
   }
 
   async function readEntries() {
+    await ensureAckedHydrated();
     const data = await storage.get(OUTBOX_STORAGE_KEY).catch(() => ({}));
     const raw = data?.[OUTBOX_STORAGE_KEY];
     if (!Array.isArray(raw)) return [];
     const current = now();
     const valid = [];
     const expired = [];
+    let droppedSilently = false;
     for (const item of raw) {
       const clean = sanitizeEntry(item, current, fallbackDelayMs);
       if (!clean) continue;
+      if (clean.seq !== undefined && clean.seq >= nextSeq) nextSeq = clean.seq + 1;
       if (current - clean.createdAt <= maxEntryAgeMs) {
         valid.push(clean);
+      } else if (clean.draftMutable) {
+        // Unsealed inline drafts expire quietly without generating false send-timeout banners.
+        droppedSilently = true;
       } else {
         expired.push(failureRecordFrom(clean, "Timed out before reaching xMatrix.", current));
       }
     }
-    if (expired.length > 0) {
-      await recordFailures(expired);
+    if (expired.length > 0 || droppedSilently) {
+      if (expired.length > 0) await recordFailures(expired);
       await writeEntries(valid);
     }
     return valid.slice(-MAX_STORED_ENTRIES);
@@ -282,6 +322,9 @@ export function createOutbox({
       return true;
     } catch (error) {
       inFlightIds.delete(id);
+      if (error instanceof HubError && error.status === 426) {
+        onUpgradeRequired?.(error);
+      }
       const permanent = isPermanentFailure(error);
       const silent = isSilentDropError(error);
       const reason = error instanceof Error ? error.message : String(error ?? "Could not reach xMatrix.");
@@ -330,6 +373,7 @@ export function createOutbox({
   async function register(rawEntry) {
     let flushNowEntry = null;
     await serial(async () => {
+      await ensureAckedHydrated();
       pruneShortMaps();
       const current = now();
       const incoming = sanitizeEntry(rawEntry, current, fallbackDelayMs);
@@ -348,6 +392,7 @@ export function createOutbox({
         merged = {
           ...existing,
           ...(incoming.tabId !== undefined ? { tabId: incoming.tabId } : {}),
+          seq: existing.seq ?? nextSeq++,
           createdAt: existing.createdAt,
           notBeforeAt: stillDraftMutable
             ? incoming.notBeforeAt
@@ -373,6 +418,7 @@ export function createOutbox({
         if (!stillDraftMutable) delete merged.draftMutable;
         entries[index] = merged;
       } else {
+        merged = { ...incoming, seq: incoming.seq ?? nextSeq++ };
         entries.push(merged);
       }
       await writeEntries(entries);
@@ -390,8 +436,10 @@ export function createOutbox({
     const id = nonEmptyString(clientMessageId, 128);
     if (!id) return;
     await serial(async () => {
+      await ensureAckedHydrated();
       pruneShortMaps();
       ackedIds.set(id, now());
+      await persistAckedIds();
       const entries = await readEntries();
       const remaining = entries.filter((item) => item.clientMessageId !== id);
       if (remaining.length !== entries.length) {
@@ -401,9 +449,17 @@ export function createOutbox({
   }
 
   async function flushEntriesFifo(targets) {
+    const tabsWithCreate = new Set();
+    for (const entry of targets) {
+      if (entry.tabId !== undefined && entry.channelCreate && !entry.channelCreated) {
+        tabsWithCreate.add(entry.tabId);
+      }
+    }
     const byLane = new Map();
     for (const entry of targets) {
-      const lane = entry.channelId ?? (entry.tabId !== undefined ? `tab:${entry.tabId}` : entry.clientMessageId);
+      const lane = entry.tabId !== undefined && tabsWithCreate.has(entry.tabId)
+        ? `tab:${entry.tabId}`
+        : (entry.channelId ?? (entry.tabId !== undefined ? `tab:${entry.tabId}` : entry.clientMessageId));
       let list = byLane.get(lane);
       if (!list) {
         list = [];
@@ -413,9 +469,12 @@ export function createOutbox({
     }
     await Promise.all(
       [...byLane.values()].map(async (laneEntries) => {
-        laneEntries.sort((a, b) => a.createdAt - b.createdAt);
+        laneEntries.sort((a, b) => (a.seq ?? 0) - (b.seq ?? 0) || a.createdAt - b.createdAt);
         for (const entry of laneEntries) {
-          await flushEntry(entry);
+          const delivered = await flushEntry(entry);
+          // Preserve strict causal FIFO within a lane: if the head fails transiently,
+          // do not let later messages overtake it.
+          if (!delivered) break;
         }
       }),
     );
@@ -425,9 +484,17 @@ export function createOutbox({
   async function flushForTab(tabId, { source = null, tabRemoved = false } = {}) {
     if (!Number.isInteger(tabId)) return;
     const targets = await serial(async () => {
+      await ensureAckedHydrated();
       pruneShortMaps();
       if (tabRemoved) recentlyClosedTabs.set(tabId, now());
       const entries = await readEntries();
+      if (tabRemoved) {
+        const cleaned = entries.filter((entry) => !(entry.tabId === tabId && entry.draftMutable));
+        if (cleaned.length !== entries.length) {
+          await writeEntries(cleaned);
+        }
+        return cleaned.filter((entry) => entry.tabId === tabId && !entry.draftMutable && (!source || entry.source === source));
+      }
       return entries.filter((entry) => entry.tabId === tabId && !entry.draftMutable && (!source || entry.source === source));
     });
     if (targets.length === 0) return;
@@ -456,6 +523,7 @@ export function createOutbox({
     await serial(async () => {
       ackedIds.clear();
       recentlyClosedTabs.clear();
+      await sessionStorage?.remove?.(OUTBOX_ACKED_STORAGE_KEY)?.catch?.(() => undefined);
       await storage.remove(OUTBOX_FAILURES_STORAGE_KEY).catch(() => undefined);
       await writeEntries([]);
     });

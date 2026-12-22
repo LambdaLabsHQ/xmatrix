@@ -44,7 +44,17 @@ export function useChannelBlockYjsPool(input: UseChannelBlockYjsPoolInput): {
         },
         onFlushConfirmed: (channelId, blockId, opId) => flowSync?.settleFlush(channelId, blockId, opId),
         onSessionRejected: (event) => {
-          if (event.opId) flowSync?.settleFlush(event.channelId, event.blockId, event.opId, flowFailure(undefined, event.code));
+          const failure = flowFailure(undefined, event.code);
+          const opIds = new Set<string>();
+          if (event.opId) opIds.add(event.opId);
+          for (const recId of event.settledRecoveryOpIds ?? []) {
+            if (recId) opIds.add(recId);
+          }
+          if (opIds.size > 0) {
+            for (const id of opIds) flowSync?.settleFlush(event.channelId, event.blockId, id, failure);
+          } else {
+            flowSync?.settleFlush(event.channelId, event.blockId, null, failure);
+          }
           latestRef.current.onSessionRejected?.(event);
         },
       }),

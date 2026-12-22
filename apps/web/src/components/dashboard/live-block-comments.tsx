@@ -161,6 +161,7 @@ export function useLiveBlockComments(
   renderSlot: ((ids: readonly string[], alignments?: ReadonlyMap<string, InlineCommentAnchorAlignment>) => ReactNode) | undefined,
   previousBody?: string,
   sourceBody?: string,
+  stateVersion = 0,
 ) {
   const commentSource = useMemo(() => createCommentSource(sourceBody), [sourceBody]);
   const anchorTrackerRef = useRef<Map<string, TrackedCommentAnchorState>>(new Map());
@@ -169,6 +170,7 @@ export function useLiveBlockComments(
   const cache = useRef<CommentDecorationCache | null>(null);
 
   const items = useMemo(() => {
+    void stateVersion;
     if (!view || view.isDestroyed || !anchors?.length) return [];
     return anchors.map((anchor) => {
       const source = anchor.exactRange && anchor.range ? commentSource(view.state.doc) : undefined;
@@ -176,7 +178,7 @@ export function useLiveBlockComments(
         ? source.editorRange(anchor.range) : undefined;
       return { anchor, follow: range ? followPassage(view, range.from, range.to) : undefined };
     });
-  }, [view, anchors, commentSource]);
+  }, [view, anchors, commentSource, stateVersion]);
 
   const toMounts = (slotMounts: readonly InlineCommentSlotMount<{ anchor: ReductionAnchorReference; follow?: ReturnType<typeof followPassage> }>[]): CommentMount[] =>
     slotMounts.map(({ item, element }) => ({ anchor: item.anchor, follow: item.follow, element }));

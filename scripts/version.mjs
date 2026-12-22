@@ -24,7 +24,11 @@ function iosMarketingVersion(version) {
 const rootDir = path.resolve(path.dirname(fileURLToPath(import.meta.url)), "..");
 const canonicalVersionPath = "version.json";
 const packageJsonPaths = [
+  "packages/billing/package.json",
+  "packages/billing-official/package.json",
+  "packages/core-mbt/package.json",
   "packages/decision-model/package.json",
+  "apps/chrome-extension/package.json",
   "apps/web/package.json",
   "apps/desktop/package.json",
   "packages/hub/package.json",
@@ -127,8 +131,30 @@ function sync(version) {
   }
 }
 
+function workspacePackageJsonPaths() {
+  const discovered = [];
+  for (const parent of ["apps", "packages"]) {
+    const dir = path.join(rootDir, parent);
+    if (!fs.existsSync(dir)) continue;
+    for (const entry of fs.readdirSync(dir, { withFileTypes: true })) {
+      if (!entry.isDirectory()) continue;
+      const candidate = `${parent}/${entry.name}/package.json`;
+      if (fs.existsSync(path.join(rootDir, candidate))) {
+        discovered.push(candidate);
+      }
+    }
+  }
+  return discovered.sort();
+}
+
 function collectMismatches(expectedVersion) {
   const mismatches = [];
+  const trackedSet = new Set(packageJsonPaths);
+  for (const discovered of workspacePackageJsonPaths()) {
+    if (!trackedSet.has(discovered)) {
+      mismatches.push(`${discovered}: omitted from scripts/version.mjs packageJsonPaths`);
+    }
+  }
 
   for (const relativePath of ["package.json", ...packageJsonPaths]) {
     const actualVersion = readJson(relativePath).version;

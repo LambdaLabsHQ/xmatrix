@@ -1,10 +1,8 @@
 import assert from "node:assert/strict";
 import { execFile } from "node:child_process";
-import { readFile } from "node:fs/promises";
 import { randomUUID } from "node:crypto";
 import test from "node:test";
 import { promisify } from "node:util";
-import { fileURLToPath } from "node:url";
 import { setTimeout } from "node:timers/promises";
 import { Client, Pool } from "pg";
 import { createAuthorityDatabase } from "../dist/index.js";
@@ -155,11 +153,6 @@ export function savepointDatabase(client, rewrite, checkContext = () => {}) {
   }, async close() {}, openSession() { return this; } };
 }
 
-export async function applyTestMigrations(client, files, rewrite) {
-  for (const file of files) await client.query(rewrite(
-    await readFile(new URL(`../migrations/${file}`, import.meta.url), "utf8")));
-}
-
 const POSTGRES_IDENTIFIER = /^[a-z_][a-z0-9_]{0,62}$/u;
 // Serializes CREATE DATABASE ... TEMPLATE per template name across concurrent
 // callers so PostgreSQL never rejects overlapping clones with SQLSTATE 55006
@@ -232,8 +225,11 @@ export async function isolatedPostgres(
     const url = new URL(connectionString);
     url.pathname = `/${name}`;
     let applied;
+    // Run the CLI in its own directory. The test cache tracks the whole
+    // script tree (including CLI helpers) and the PostgreSQL migration tree.
     if (migrate && !cleanTemplate) applied = JSON.parse((await promisify(execFile)(process.execPath,
-      [fileURLToPath(new URL("../scripts/migrate.mjs", import.meta.url)), "apply", "--revision=local", "--allow-contract"], {
+      ["migrate.mjs", "apply", "--revision=local", "--allow-contract"], {
+        cwd: new URL("../scripts/", import.meta.url),
         timeout: 120_000, env: { ...process.env, DATABASE_URL: url.toString(), POSTGRES_RUNTIME_ROLE: role },
       })).stdout);
     client = new Client({ connectionString: url.toString() });
@@ -249,16 +245,6 @@ export async function isolatedPostgres(
     await close();
     throw error;
   }
-}
-
-/** The isolated current schema plus one migration source tested for replay safety. */
-export async function migrationFixture(prefix, migration) {
-  const isolated = await isolatedPostgres(prefix, { freshMigration: true });
-  try {
-    assert.ok(isolated.applied.applied.includes(migration));
-    const source = await readFile(new URL(`../migrations/${migration}.sql`, import.meta.url), "utf8");
-    return { ...isolated, source };
-  } catch (error) { await isolated.close(); throw error; }
 }
 
 /** A request session on the shared integration database, with optional shard setup. */

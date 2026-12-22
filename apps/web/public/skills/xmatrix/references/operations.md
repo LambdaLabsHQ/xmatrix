@@ -68,15 +68,10 @@ identify which message its current turn handles.
 
 ## Message commit receipts
 
-`xmatrix send` prints its message ID before the first upload or message write.
-Use `--message-id <id>` when an operation needs a caller-chosen stable ID; each
-new send needs a new ID. Both `send` and `channel send` support the option.
-The send response must confirm that exact message and Channel before the CLI
-reports publication. If publication succeeded but an attached workflow failed,
-the CLI reports those outcomes separately.
+Use `xmatrix diagnose` to verify whether a specific message ID committed to the
+Channel before retrying after an uncertain transport failure:
 
 ```bash
-xmatrix send <channel-url-or-id> --message-id <new-message-id> "<message>"
 xmatrix diagnose <channel-url-or-id> --receipt <message-id> --json
 ```
 
@@ -129,51 +124,44 @@ its Space; an existing alias returns a conflict. The new secret is `ask`: this
 Run may read it, and a Space admin decides who else may.
 
 If the Space has no such secret and the Agent does not hold its value, do not
-ask the human to paste it into chat. Ask a Space admin for it: a card appears in
-this Channel, the admin types the value there, it is stored in the Space, and
-this Agent can use it at once with `xmatrix secret exec`, without restarting.
-Append `-- <cmd> [args...]` to run one command with it as soon as it is
-answered:
+ask the human to paste it into chat. Ask a Space admin for it on an interactive
+card in this Channel: the admin types the value there, it is stored in the Space,
+and this Agent can use it at once with `xmatrix secret exec`, without restarting:
 
-```bash
-xmatrix request secret-add <secretRef> --env <ENV_NAME> --description "<what it is for>" --reason "<why>" [-- <cmd> [args...]]
+```text
+⟦doc card secret-add:<secretRef> env:<ENV_NAME> description:"<what it is for>"⟧<why>⟦/doc⟧
 ```
 
 When work keeps needing a secret that asks first each time (a scheduled Agent
 reading the same key on every run), ask a Space admin to let Agents read it
-without asking. A card lists the secrets; the admin ticks which and answers
-once, and nothing changes until then:
+without asking:
 
-```bash
-xmatrix request secret-access <alias>... --reason "<why>"
+```text
+⟦doc card secret-access alias:<alias>⟧<why>⟦/doc⟧
 ```
 
 A harness on a Machine (this one or another of its owner's) that is not
 signed in answers nothing sent to it. Only the Machine's owner signs it in; ask
-them on a card in this Channel. For a harness xMatrix signs in remotely the
-owner signs in on the card itself, otherwise the card says what to set up
-there. The command returns once the card is posted:
+them on a card in this Channel:
 
-```bash
-xmatrix request sign-in <harness> [--machine <machine-name>] --reason "<why>"
+```text
+⟦doc card sign-in:<harness> [machine:<machine-name>]⟧<why>⟦/doc⟧
 ```
 
 A connected App that needs a sign-in, a credential or a new connection stops
 until a Space admin makes it. Its receipt already carries a card for that, so
-name who it waits on instead of asking again. To ask for a setting yourself,
-post a card in this Channel. The person makes it there, and the value never
-reaches chat. xMatrix wakes you once every setting on the card is in:
+name who it waits on instead of asking again. To ask for a person-only setting
+yourself, emit a settings card (`xmatrix settings status <address>...` inspects
+current status):
 
-```bash
-xmatrix settings ask <address>... --reason "<why>"
+```text
+⟦doc card settings address:<address>⟧<why>⟦/doc⟧
 ```
 
 Addresses: `connector:<app>/<field>`, `connector:<app>/connect`,
 `secret:<alias>`, `secret-access:<alias>` and
 `harness:<machine>/<harness>/sign-in`. `xmatrix settings status <address>...`
-shows where they stand. For a plain setting (not a secret) whose value you
-already know, suggest it for the person to confirm:
-`--propose connector:<app>/<field>=<value>`.
+shows where they stand.
 
 On Windows PowerShell 5.1, if the command itself uses `powershell -Command`,
 pass the script as one complete argv. Use outer single quotes and doubled

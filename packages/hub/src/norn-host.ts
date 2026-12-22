@@ -759,7 +759,7 @@ export function nornDelivery(request: LedgerRequest, requestRef: string, to: {
     ...(request.context === null ? [] : ["", "Given:", fence(request.context)]),
     ...(to.handedOn ? ["", "An earlier attempt at this request broke off before it answered. First read this conversation (`xmatrix channel history`) and the pages the request names for what that attempt already did, and go on from there: do not redo completed external side effects or edits, and note that results of prior `--private` connector calls appear as `[hidden — private call]` to a new Instance — re-run those read-only queries yourself as needed."] : []),
     ...delegationLines(request, to.delegation ?? null, "agent"),
-    "", "The request is from a program. xMatrix posts your answer in this conversation under your name and gives it to the program.",
+    "", "The request is from a program. xMatrix records your answer on this request card under your name and gives it to the program.",
     // Agents that work for one another alone keep the conversation to their answers; where a person takes part, they follow the work here.
     to.withPerson ? "A person takes part in this program and reads this conversation: say here what you are doing, as you would on a task they gave you."
       : "Say nothing else in the conversation.",
@@ -884,14 +884,50 @@ export function nornPersonBody(request: LedgerRequest, asking: NornAsking = { as
       asking.asker ?? "A program"} asks.`,
   ].join("\n");
 }
+/**
+ * Canonical display text for a settled Norn value across every surface
+ * (cards, Page status, conversation views, program end notices, reopen):
+ * unwraps plain strings without Norn quotes AND unwraps `{ text }` host report records.
+ */
+export function formatNornReplyValue(value: Value): string {
+  if (value.type === "string") return value.value;
+  if (value.type === "record" && Object.keys(value.fields).length === 1 && value.fields.text?.type === "string") {
+    return value.fields.text.value;
+  }
+  return show(value);
+}
+
+/**
+ * Canonical display text for any settled Norn `Reply`, shared across cards,
+ * Page program request lists, `nornRequestView`, and reopen provenance.
+ */
+export function formatNornReplyText(
+  reply: Reply,
+  options: { otherwise?: string | null; omitPrivateRead?: boolean } = {},
+): string | null {
+  switch (reply.tag) {
+    case "Answered":
+      return options.omitPrivateRead ? null : formatNornReplyValue(reply.value);
+    case "Refused":
+    case "Broke":
+      return reply.reason;
+    case "NoReply":
+      return options.otherwise ? `It closed without an answer, so ${options.otherwise}.` : "It closed without an answer.";
+    case "Cancelled":
+      return "The program no longer asks this.";
+    case "Revoked":
+      return "The program lost the authority to ask this.";
+  }
+}
+
 /** How a person's request ended, in a line under its card. */
 export function nornOutcomeText(holder: string, reply: Reply, otherwise: string | null = null): string {
   switch (reply.tag) {
-    case "Answered": return `${holder} answered: ${reply.value.type === "string" ? reply.value.value : show(reply.value)}`;
+    case "Answered": return `${holder} answered: ${formatNornReplyValue(reply.value)}`;
     case "Refused": return `${holder} declined: ${reply.reason}`;
-    case "NoReply": return otherwise === null ? "It closed without an answer." : `It closed without an answer, so ${otherwise}.`;
-    case "Cancelled": return "The program no longer asks this.";
-    case "Revoked": return "The program lost the authority to ask this.";
+    case "NoReply": return formatNornReplyText(reply, { otherwise })!;
+    case "Cancelled": return formatNornReplyText(reply)!;
+    case "Revoked": return formatNornReplyText(reply)!;
     default: return reply.reason;
   }
 }
@@ -916,7 +952,7 @@ export function nornRequestResolution(input: {
   const baseActorLabel = input.holder;
   switch (input.reply.tag) {
     case "Answered": {
-      const answerTextValue = input.reply.value.type === "string" ? input.reply.value.value : show(input.reply.value);
+      const answerTextValue = formatNornReplyValue(input.reply.value);
       const selectedValues = inferSelectedValuesFromAnswer(answerTextValue, candidateOptions, selectionMode);
       const resolvedFormAnswers = presentation?.questions?.length
         ? parseNornFormAnswers(answerTextValue, presentation.questions, input.formAnswers)
@@ -1209,12 +1245,11 @@ export function nornEndDelivery(report: {
   return { quiet: true };
 }
 
-/** An answer as a reader takes it in: a report is its text, anything else is written as Norn writes it. */
-export const plainAnswer = (value: Value): string =>
-  value.type === "record" && Object.keys(value.fields).length === 1 && value.fields.text?.type === "string" ? value.fields.text.value : show(value);
+/** An answer as a reader takes it in: unwraps plain strings and `{ text }` reports uniformly. */
+export const plainAnswer = (value: Value): string => formatNornReplyValue(value);
 /** A program's result: what it answered with, without the `Answered(…)` around it. */
 export const plainResult = (value: Value): string =>
-  value.type === "variant" && value.name === "Answered" && value.args.length === 1 ? plainAnswer(value.args[0]!) : show(value);
+  value.type === "variant" && value.name === "Answered" && value.args.length === 1 ? formatNornReplyValue(value.args[0]!) : formatNornReplyValue(value);
 
 /** A program ended from outside, by whoever may stop it: nobody is to be told that it stopped by itself. */
 const ENDED_FROM_OUTSIDE = /^(?:Stopped in the conversation|Removed (?:from|with) its page)$/u;
@@ -1243,7 +1278,7 @@ export function nornPageEnd(program: { ended: Ledger["ended"]; requests: Record<
   if (ended?.status === "completed") {
     const result = ended.result ? plainResult(ended.result) : "";
     const told = requests.some(request => !personHolder(request.holder) && request.reply?.tag === "Answered" && plainAnswer(request.reply.value) === result);
-    return { body: told || !result ? "Finished." : `Finished: ${result}`, waitsOn: [] };
+    return { body: told || !result || result === "()" ? "Finished." : `Finished: ${result}`, waitsOn: [] };
   }
   if (!ended || (ended.error !== null && ENDED_FROM_OUTSIDE.test(ended.error))) return { body: nornEndBody(ended, true), waitsOn: [] };
   const last = requests.filter(request => request.reply !== null && !["Answered", "Cancelled"].includes(request.reply.tag)).at(-1);

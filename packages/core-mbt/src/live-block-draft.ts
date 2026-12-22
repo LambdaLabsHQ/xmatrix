@@ -11,6 +11,7 @@ import {
   history_resolve_has_older,
   history_should_retain_window,
   live_draft_effective_expiry,
+  live_draft_is_expired,
   live_draft_valid_anchors,
   live_draft_valid_offsets,
   live_draft_valid_timestamps,
@@ -165,6 +166,20 @@ export const liveDraftEffectiveExpiry = (updatedAt: number, expiresAt: number | 
     i64(Math.max(0, updatedAt)), expiresAt !== undefined && expiresAt >= updatedAt,
     expiresAt !== undefined ? i64(Math.max(0, expiresAt)) : bi64(0n), i64(Math.max(1, ttlMs)),
   ));
+
+export const liveDraftIsExpired = (
+  now: number,
+  updatedAt: number,
+  expiresAt: number | undefined,
+  ttlMs: number,
+): boolean =>
+  live_draft_is_expired(
+    i64(now),
+    i64(Math.max(0, updatedAt)),
+    expiresAt !== undefined && expiresAt >= updatedAt,
+    expiresAt !== undefined ? i64(Math.max(0, expiresAt)) : bi64(0n),
+    i64(Math.max(1, ttlMs)),
+  );
 
 // --- 7. Base-62 position & 1-level block placement ---
 

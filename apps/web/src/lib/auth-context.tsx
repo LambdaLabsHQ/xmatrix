@@ -32,7 +32,7 @@ import {
 } from "./auth-client";
 import { nativeSessionRead } from "./desktop/session-read";
 import { recordLoginEmail } from "./saved-login-emails";
-import { rememberAppSignOut } from "./app-sign-in";
+import { clearAppSignOut, rememberAppSignOut } from "./app-sign-in";
 import { sessionNotReadyMessage, type SessionNotReadyGap } from "./session-not-ready";
 import { sameValue } from "./same-value";
 import {
@@ -45,8 +45,10 @@ import { getDesktopBridge } from "./desktop/bridge";
 import { handDesktopSessionToCli } from "./desktop/session-exchange";
 import { disableBrowserPush, forgetPhonePush, registerPhonePush } from "./push-subscription";
 import { XMatrixQueryProvider } from "./query/query-provider";
-import { clearFlowChanges } from "@/components/dashboard/flow-edit-outbox";
 import { clearPersistedDraftBook } from "@/components/dashboard/composer-draft-algebra";
+import { browserTailCacheNamespace } from "@/components/dashboard/workspace-shell-helpers";
+import { purgeAllClientDeviceData } from "@/lib/client-persistence-registry";
+import { openSharedWorkspaceBroadcast } from "@/lib/relay-v2/shared-workspace-broadcast";
 import { faceDirectory } from "@/lib/faces/face-directory";
 import { xmatrixApiRequest, xmatrixRawResponse } from "@/lib/query/api-client";
 import { hubReadResponse } from "@/lib/query/hub-read";
@@ -191,6 +193,7 @@ export function AuthProvider({ children }: { children: ReactNode }) {
     setState((prev) => (sameValue(prev, candidate) ? prev : candidate));
   }, []);
 
+  const authGenerationRef = useRef(0);
   stateRef.current = state;
 
   // In a phone app, register push on sign-in and quietly check native store review eligibility after settling.
@@ -204,18 +207,53 @@ export function AuthProvider({ children }: { children: ReactNode }) {
       newAccount: new URLSearchParams(window.location.search).has("new_account"),
     });
     void registerPhonePush(accessToken).catch(() => undefined);
+    const onPushTokenChanged = () => {
+      const latestToken = stateRef.current.session?.access_token;
+      if (latestToken) void registerPhonePush(latestToken).catch(() => undefined);
+    };
+    window.addEventListener("xmatrix:push-token-changed", onPushTokenChanged);
     const reviewTimer = window.setTimeout(() => {
       void getDesktopBridge()?.requestStoreReview?.().catch(() => undefined);
     }, 5_000);
-    return () => window.clearTimeout(reviewTimer);
+    return () => {
+      window.removeEventListener("xmatrix:push-token-changed", onPushTokenChanged);
+      window.clearTimeout(reviewTimer);
+    };
   }, [mockAuthState, signedInUserId]);
+
+  // Mirror sign-out triggered in another desktop BrowserWindow immediately so no
+  // sibling window keeps running on stale in-memory JWTs.
+  useEffect(() => {
+    const bridge = getDesktopBridge();
+    if (mockAuthState || !bridge?.onAuthChanged) return;
+    return bridge.onAuthChanged((event) => {
+      if (!event?.signedOut) return;
+      authGenerationRef.current += 1;
+      rememberAppSignOut();
+      const leavingUserId = stateRef.current.user?.id ?? null;
+      configureDiagnosticsConsent(null);
+      clearPersistedDraftBook(leavingUserId);
+      faceDirectory.clear();
+      void purgeAllClientDeviceData(leavingUserId, { broadcast: false });
+      const signedOut = { session: null, user: null, loading: false };
+      stateRef.current = signedOut;
+      setState(signedOut);
+      router.push("/login");
+    });
+  }, [mockAuthState, router]);
 
   // In the extension's side panel, mirror explicit sign-out and accept in-place
   // sign-in sessions pushed by the host without unmounting the editor or draft.
   useEffect(() => {
     const parent = extensionEmbedParent();
     if (mockAuthState || !parent) return;
-    const stopSignOut = subscribeEmbedSignOut(parent, () => setState({ session: null, user: null, loading: false }));
+    const stopSignOut = subscribeEmbedSignOut(parent, () => {
+      const leavingUserId = stateRef.current.user?.id;
+      void purgeAllClientDeviceData(leavingUserId, { broadcast: false });
+      const signedOut = { session: null, user: null, loading: false };
+      stateRef.current = signedOut;
+      setState(signedOut);
+    });
     const stopSession = subscribeEmbedSession(parent, (embed) => {
       const { session, user } = stateRef.current;
       if (session && user && (!embed.user || embed.user.id === user.id)) {
@@ -234,6 +272,20 @@ export function AuthProvider({ children }: { children: ReactNode }) {
       stopSession();
     };
   }, [applySessionState, loadSessionStateOnce, mockAuthState]);
+
+  // Cross-tab sign-out & account-purge broadcast listener (Guardrail P0#1).
+  useEffect(() => {
+    if (mockAuthState || !signedInUserId) return;
+    const handle = openSharedWorkspaceBroadcast(browserTailCacheNamespace(signedInUserId), (event) => {
+      if (event.type !== "account-purge" || event.userId !== signedInUserId) return;
+      void purgeAllClientDeviceData(signedInUserId, { broadcast: false });
+      const signedOut = { session: null, user: null, loading: false };
+      stateRef.current = signedOut;
+      setState(signedOut);
+      router.push("/login");
+    });
+    return () => handle.close();
+  }, [mockAuthState, router, signedInUserId]);
 
   useEffect(() => {
     if (mockAuthState) {
@@ -427,9 +479,14 @@ export function AuthProvider({ children }: { children: ReactNode }) {
     if (!payload.refreshToken) {
       throw new Error("Login response did not include a refresh token");
     }
-
-    await handDesktopSessionToCli(getDesktopBridge(), payload.token);
+    const generation = ++authGenerationRef.current;
+    clearAppSignOut();
+    await handDesktopSessionToCli(getDesktopBridge(), payload.token, {
+      isCurrent: () => authGenerationRef.current === generation,
+    });
+    if (authGenerationRef.current !== generation) return;
     await persistNativeSession(payload);
+    if (authGenerationRef.current !== generation) return;
     setState({
       session: authResponseToWebSession(payload),
       user: payload.user,
@@ -439,9 +496,15 @@ export function AuthProvider({ children }: { children: ReactNode }) {
 
   /** The session a first or second factor just made, taken up here; a desktop app hands it to its CLI too. */
   const adoptSignedInSession = async (choice?: EmailChoice | null) => {
+    const generation = ++authGenerationRef.current;
     const next = await loadBetterAuthSessionAfterSignIn();
+    if (authGenerationRef.current !== generation) return;
     if (!next.session || !next.user) throw new Error("Couldn't confirm sign-in. Try again.");
-    await handDesktopSessionToCli(getDesktopBridge(), next.session.access_token);
+    clearAppSignOut();
+    await handDesktopSessionToCli(getDesktopBridge(), next.session.access_token, {
+      isCurrent: () => authGenerationRef.current === generation,
+    });
+    if (authGenerationRef.current !== generation) return;
     pendingEmail.current = null;
     if (choice) recordLoginEmail(next.user.email, choice.email, choice.remember);
     setState({ ...next, loading: false });
@@ -489,14 +552,18 @@ export function AuthProvider({ children }: { children: ReactNode }) {
   };
 
   const logout = async (options?: { redirectTo?: LogoutDestination }) => {
+    authGenerationRef.current += 1;
     pendingEmail.current = null;
     const destination = logoutDestination(options?.redirectTo);
+    const leavingUserId = stateRef.current.user?.id ?? state.user?.id ?? null;
+    const bridge = getDesktopBridge();
     // Recorded first: the person is leaving this account, whatever the sign-out below answers.
     rememberAppSignOut();
+    void bridge?.setBadge?.({ mentionCount: 0 }).catch(() => undefined);
     configureDiagnosticsConsent(null);
-    clearPersistedDraftBook(state.user?.id);
-    clearFlowChanges(state.user?.id);
+    clearPersistedDraftBook(leavingUserId);
     faceDirectory.clear();
+    await purgeAllClientDeviceData(leavingUserId);
     if (mockAuthState) {
       setState(mockAuthState || { session: null, user: null, loading: false });
       router.push(destination);
@@ -520,6 +587,7 @@ export function AuthProvider({ children }: { children: ReactNode }) {
     // The session ends at the Hub while this app still holds its token; only then is the token forgotten.
     await signOutBetterAuth().catch(() => undefined);
     await clearNativeSession();
+    await bridge?.clearSession?.().catch(() => undefined);
     const signedOut = { session: null, user: null, loading: false };
     stateRef.current = signedOut;
     setState(signedOut);
