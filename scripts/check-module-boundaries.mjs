@@ -173,6 +173,11 @@ export function extractImports(sourceText, fileName = "file.ts") {
   return refs;
 }
 
+function extractAllSpecifiersFast(sourceText) {
+  const { importedFiles } = ts.preProcessFile(sourceText, true, true);
+  return importedFiles.map((entry) => ({ specifier: entry.fileName, isTypeOnly: false }));
+}
+
 export function checkModuleBoundaries(rootDir = defaultRootDir) {
   const roots = ["packages", "apps"];
   const files = [];
@@ -190,7 +195,11 @@ export function checkModuleBoundaries(rootDir = defaultRootDir) {
 
   for (const { full, rel } of files) {
     const text = fs.readFileSync(full, "utf8");
-    const imports = extractImports(text, rel);
+    const checkCycles = rel.startsWith("packages/core-mbt/src/") || rel.startsWith("packages/protocol/src/");
+    // `isTypeOnly` is only needed for runtime cycle exclusion in core-mbt and
+    // protocol. All other layers check boundary rules and src/ reach-ins on
+    // every import/re-export/dynamic import/require via fast `ts.preProcessFile`.
+    const imports = checkCycles ? extractImports(text, rel) : extractAllSpecifiersFast(text);
     const owner = packageOwnerOf(rel);
     const runtimeEdges = [];
 
@@ -210,7 +219,7 @@ export function checkModuleBoundaries(rootDir = defaultRootDir) {
       if (specifier.startsWith(".")) {
         const resolved = resolveRelativeModule(full, specifier, rootDir);
         if (resolved) {
-          if (!isTypeOnly) runtimeEdges.push(resolved);
+          if (checkCycles && !isTypeOnly) runtimeEdges.push(resolved);
           const targetOwner = packageOwnerOf(resolved);
           if (owner && targetOwner && owner !== targetOwner && resolved.startsWith(`${targetOwner}/src/`)) {
             violations.push({
@@ -224,7 +233,7 @@ export function checkModuleBoundaries(rootDir = defaultRootDir) {
       }
     }
 
-    if (rel.startsWith("packages/core-mbt/src/") || rel.startsWith("packages/protocol/src/")) {
+    if (checkCycles) {
       graph.set(rel, runtimeEdges);
     }
   }

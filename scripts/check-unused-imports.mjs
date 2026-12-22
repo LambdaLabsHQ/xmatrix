@@ -12,10 +12,11 @@
  */
 import { execFileSync } from "node:child_process";
 import fs from "node:fs";
-import { pathToFileURL } from "node:url";
 import ts from "typescript";
+import { isCliMain } from "./cli-entrypoint.mjs";
 
 export function unusedImports(fileName, text) {
+  if (!/\bimport\b/u.test(text)) return [];
   const kind = fileName.endsWith(".tsx") ? ts.ScriptKind.TSX : ts.ScriptKind.TS;
   const source = ts.createSourceFile(fileName, text, ts.ScriptTarget.Latest, false, kind);
   const bindings = [];
@@ -28,19 +29,21 @@ export function unusedImports(fileName, text) {
     if (named && ts.isNamedImports(named)) for (const element of named.elements) bindings.push(element.name);
   }
   if (!bindings.length) return [];
-  const used = new Set();
+  const remaining = new Set(bindings.map((name) => name.text));
   const visit = (node) => {
-    if (ts.isImportDeclaration(node)) return;
-    if (ts.isIdentifier(node)) used.add(node.text);
+    if (remaining.size === 0 || ts.isImportDeclaration(node)) return;
+    if (ts.isIdentifier(node)) remaining.delete(node.text);
+    if (remaining.size === 0) return;
     ts.forEachChild(node, visit);
   };
   ts.forEachChild(source, visit);
+  if (remaining.size === 0) return [];
   return bindings
-    .filter((name) => !used.has(name.text))
+    .filter((name) => remaining.has(name.text))
     .map((name) => ({ name: name.text, line: source.getLineAndCharacterOfPosition(name.getStart(source)).line + 1 }));
 }
 
-if (import.meta.url === pathToFileURL(process.argv[1]).href) {
+if (isCliMain(import.meta.url)) {
   const files = execFileSync("git", ["ls-files", "-z", "--", "apps", "packages"], { encoding: "utf8" })
     .split("\0")
     .filter((file) => /\.(ts|tsx|mts|cts)$/u.test(file) && !file.endsWith(".d.ts") && fs.existsSync(file));
