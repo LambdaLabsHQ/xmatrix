@@ -146,7 +146,6 @@ fn is_plain_fast_astral_safe(cp : Int) -> Bool {
 }
 
 ///|
-#export_name("canBuildPlainParagraphFast")
 pub fn can_build_plain_paragraph_fast(markdown : String) -> Bool {
   let len = markdown.length()
   if len == 0 {
@@ -217,7 +216,6 @@ pub fn can_build_plain_paragraph_fast(markdown : String) -> Bool {
 }
 
 ///|
-#export_name("normalizeLineEndings")
 pub fn normalize_line_endings(markdown : String) -> String {
   normalize_crlf(markdown)
 }
@@ -886,7 +884,6 @@ fn blocks_from(
 }
 
 ///|
-#export_name("mdTreeToPageAst")
 pub fn md_tree_to_page_ast(
   markdown : String,
   root : RawMdNode,
@@ -924,7 +921,6 @@ pub fn md_tree_to_page_ast(
 let max_cursor_anchor_excerpt_chars : Int = 160
 
 ///|
-#export_name("normalizeCursorAnchorExcerpt")
 pub fn normalize_cursor_anchor_excerpt(text : String) -> String? {
   let normalized = collapse_ws_and_trim(text)
   if normalized.length() == 0 {
@@ -986,7 +982,6 @@ fn visit_paragraphs(
 }
 
 ///|
-#export_name("extractParagraphExcerptFromMd")
 pub fn extract_paragraph_excerpt_from_md(
   markdown : String,
   root : RawMdNode,

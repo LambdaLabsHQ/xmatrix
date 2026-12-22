@@ -269,3 +269,54 @@ test("MoonBit output budgets bound JS bytes and separately linked runtime copies
   fs.unlinkSync(path.join(generatedDir, "two.js.map"));
   assert.throws(() => check(), /two\.js\.map/u);
 });
+
+test("synthesizeRichMoonBitDts resolves @subpkg types and disambiguates colliding type names", () => {
+  const bundleMbti = `// Generated using \`moon info\`, DON'T EDIT IT
+package "xmatrix/demo_mbt/demo_bundle"
+
+import {
+  "xmatrix/demo_mbt/sub_a",
+  "xmatrix/demo_mbt/sub_b",
+}
+
+// Values
+pub fn sub_a__run(@sub_a.Gate, @sub_a.UniqueA) -> @sub_a.Gate
+pub fn sub_b__run(@sub_b.Gate) -> @sub_b.Gate
+`;
+  const subAMbti = `package "xmatrix/demo_mbt/sub_a"
+pub(all) struct Gate {
+  ok : Bool
+}
+pub(all) struct UniqueA {
+  label : String
+}
+`;
+  const subBMbti = `package "xmatrix/demo_mbt/sub_b"
+pub(all) struct Gate {
+  code : Int
+}
+`;
+  const rawDts = [
+    'import type * as MoonBit from "./moonbit.d.ts";',
+    "export function runA(g: any, u: any): any;",
+    "export function runB(g: any): any;",
+  ].join("\n");
+  const exportMappings = new Map([
+    ["runA", { mbtName: "sub_a__run", paramNames: ["gate", "uniq"] }],
+    ["runB", { mbtName: "sub_b__run", paramNames: ["gate"] }],
+  ]);
+  const rich = synthesizeRichMoonBitDts({
+    rawDts,
+    mbtiText: bundleMbti,
+    exportMappings,
+    importedMbtiByAlias: new Map([
+      ["sub_a", subAMbti],
+      ["sub_b", subBMbti],
+    ]),
+  });
+  assert.match(rich, /export interface sub_a__Gate \{\n  readonly ok: boolean;\n\}/u);
+  assert.match(rich, /export interface UniqueA \{\n  readonly label: string;\n\}/u);
+  assert.match(rich, /export interface sub_b__Gate \{\n  readonly code: number;\n\}/u);
+  assert.match(rich, /export function runA\(gate: sub_a__Gate, uniq: UniqueA\): sub_a__Gate;/u);
+  assert.match(rich, /export function runB\(gate: sub_b__Gate\): sub_b__Gate;/u);
+});

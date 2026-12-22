@@ -61,7 +61,6 @@ pub(all) struct ParseAttachmentAuthorityResult {
 }
 
 ///|
-#export_name("relayV2BlobPartBytes")
 pub fn relay_v2_blob_part_bytes(encoded_bytes : Double) -> Double {
   if !is_safe_int(encoded_bytes) ||
     encoded_bytes <= relay_v2_blob_max_parts_const * relay_v2_blob_fast_part_bytes_const {
@@ -82,14 +81,12 @@ pub fn relay_v2_blob_part_bytes(encoded_bytes : Double) -> Double {
 }
 
 ///|
-#export_name("relayV2BlobPartCount")
 pub fn relay_v2_blob_part_count(encoded_bytes : Double, part_bytes : Double) -> Double {
   let c = (encoded_bytes / part_bytes).ceil()
   if c < 1.0 { 1.0 } else { c }
 }
 
 ///|
-#export_name("relayV2BlobUploadPathsCore")
 pub fn relay_v2_blob_upload_paths_core(
   intent_id : String,
   visibility_scope_id : String,
@@ -164,7 +161,6 @@ fn validate_attachment_sha256(val : Json?) -> String? {
 }
 
 ///|
-#export_name("parseRelayV2MessageAttachmentAuthorityJson")
 pub fn parse_relay_v2_message_attachment_authority_json(
   raw : String,
 ) -> ParseAttachmentAuthorityResult {

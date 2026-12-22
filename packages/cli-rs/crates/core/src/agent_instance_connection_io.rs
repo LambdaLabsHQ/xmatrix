@@ -480,6 +480,113 @@ impl ReaderContext {
             message.sequence,
         );
     }
+    async fn handle_trace_history_request(&self, server_msg: &AgentInstanceServerMessage) -> bool {
+        let AgentInstanceServerMessage::TraceHistoryRequested {
+            received_order,
+            request_id,
+            instance_id,
+            max_events,
+            since,
+            before,
+            max_bytes,
+            wait_ms,
+        } = server_msg
+        else {
+            return false;
+        };
+        let read = TraceHistoryRead {
+            received_order: received_order.unwrap_or(false),
+            request_id: request_id.clone(),
+            instance_id: instance_id.clone(),
+            max_events: *max_events as usize,
+            max_bytes: max_bytes.map(|b| b as usize),
+            since: since.clone(),
+            before: before.clone(),
+        };
+        let wait = wait_ms
+            .filter(|_| since.is_some() && before.is_none())
+            .map(|ms| Duration::from_millis(u64::from(ms.min(TRACE_HISTORY_MAX_WAIT_MS))))
+            .filter(|w| !w.is_zero());
+        if let Some(wait) = wait
+            && try_start_trace_wait(&self.trace_waits)
+        {
+            let (io, write_tx, waits) = (
+                self.io.clone(),
+                self.write_tx.clone(),
+                self.trace_waits.clone(),
+            );
+            tokio::spawn(async move {
+                let history = wait_for_trace_history(&io.trace_store, &read, wait).await;
+                waits.fetch_sub(1, Ordering::AcqRel);
+                let _ = send_trace_history_response(&write_tx, &read.response(history)).await;
+            });
+        } else {
+            let history = read_trace_history(&self.io.trace_store, &read);
+            let _ = send_trace_history_response(&self.write_tx, &read.response(history)).await;
+        }
+        true
+    }
+
+    async fn should_drop_channel_delivery(
+        &self,
+        server_msg: &AgentInstanceServerMessage,
+        message: &ChannelMessage,
+    ) -> bool {
+        let own_author = self
+            .io
+            .registered_author
+            .lock()
+            .ok()
+            .and_then(|a| a.clone());
+        if let Some(retry) = channel_turn_retry(message)
+            && retry.expires_at > now_ms()
+            && own_author.as_ref().is_some_and(|a| a.is_instance(&retry.instance_id))
+            && self.io.unanswered_reports.lock().ok().is_some_and(|reports| {
+                reports.iter().any(|(id, report)| {
+                    id == &retry.request_id
+                        && matches!(report, AgentInstanceClientMessage::AgentTurnRetry { operation_id, action, .. }
+                            if operation_id == &retry.operation_id && action == "failed")
+                })
+            })
+            && let Some(waiting) = self.io.pending.lock().await.remove(&retry.request_id)
+            && waiting.send(server_msg.clone()).is_ok()
+        {
+            self.acknowledge_channel_delivery(message);
+            return true;
+        }
+        let own_continuation = channel_switch_continuation(message).is_some_and(|c| {
+            own_author
+                .as_ref()
+                .is_some_and(|a| a.is_instance(&c.instance_id))
+        });
+        if !own_continuation
+            && delivery_is_acknowledged_and_dropped(
+                server_msg,
+                own_author.as_ref(),
+                self.spawn_initial_message_id.as_deref(),
+            )
+        {
+            let waterline = self
+                .io
+                .channel_waterlines
+                .lock()
+                .ok()
+                .and_then(|w| w.get(&message.channel_id).copied());
+            keep_context_for_next_turn(
+                server_msg,
+                own_author.as_ref(),
+                self.spawn_initial_message_id.as_deref(),
+                waterline,
+            );
+            self.acknowledge_channel_delivery(message);
+            return true;
+        }
+        if !own_continuation && !accept_or_deduplicate_edit_wake(server_msg) {
+            self.acknowledge_channel_delivery(message);
+            return true;
+        }
+        false
+    }
 }
 
 #[derive(Default)]
@@ -519,9 +626,7 @@ fn spawn_reader(mut read: WsRead, ctx: ReaderContext) -> tokio::task::JoinHandle
             if io.generation.load(Ordering::Acquire) != ctx.generation_id {
                 return;
             }
-            let Ok(msg) = result else {
-                break;
-            };
+            let Ok(msg) = result else { break };
             let text = match msg {
                 Message::Text(text) => text.to_string(),
                 Message::Close(frame) => {
@@ -534,7 +639,7 @@ fn spawn_reader(mut read: WsRead, ctx: ReaderContext) -> tokio::task::JoinHandle
                     }
                     let reason = frame
                         .as_ref()
-                        .map(|frame| frame.reason.to_string())
+                        .map(|f| f.reason.to_string())
                         .unwrap_or_default();
                     if is_remote_shutdown_close_reason(&reason) {
                         io.terminate_on_shutdown(Some(reason));
@@ -552,22 +657,22 @@ fn spawn_reader(mut read: WsRead, ctx: ReaderContext) -> tokio::task::JoinHandle
             let Some(server_msg) = runtime_instruction(server_msg) else {
                 continue;
             };
-            if let Some((cont_channel_id, cont_cursor)) =
+            if let Some((ch, cursor)) =
                 remember_channel_edit_cursor(&io.channel_edit_cursors, &server_msg)
             {
                 send_edit_catchup_continuation(
                     &ctx.write_tx,
                     &io.channel_waterlines,
                     &io.channel_edit_cursors,
-                    cont_channel_id,
-                    cont_cursor,
+                    ch,
+                    cursor,
                 );
             }
-            let first_delivery = io
+            if !io
                 .channel_deliveries
                 .lock()
-                .map_or(true, |mut deliveries| deliveries.accept(&server_msg));
-            if !first_delivery {
+                .map_or(true, |mut d| d.accept(&server_msg))
+            {
                 if let AgentInstanceServerMessage::ChannelMessageReceived { message, .. } =
                     &server_msg
                     && is_inbox_instruction(&message.message_id)
@@ -594,164 +699,63 @@ fn spawn_reader(mut read: WsRead, ctx: ReaderContext) -> tokio::task::JoinHandle
                 }
                 break;
             }
-            if let AgentInstanceServerMessage::TraceHistoryRequested {
-                received_order,
-                request_id,
-                instance_id,
-                max_events,
-                since,
-                before,
-                max_bytes,
-                wait_ms,
-            } = &server_msg
-            {
-                let read = TraceHistoryRead {
-                    received_order: received_order.unwrap_or(false),
-                    request_id: request_id.clone(),
-                    instance_id: instance_id.clone(),
-                    max_events: *max_events as usize,
-                    max_bytes: max_bytes.map(|bytes| bytes as usize),
-                    since: since.clone(),
-                    before: before.clone(),
-                };
-                let wait = wait_ms
-                    .filter(|_| since.is_some() && before.is_none())
-                    .map(|ms| Duration::from_millis(u64::from(ms.min(TRACE_HISTORY_MAX_WAIT_MS))))
-                    .filter(|wait| !wait.is_zero());
-                match wait {
-                    Some(wait) if try_start_trace_wait(&ctx.trace_waits) => {
-                        let io = io.clone();
-                        let write_tx = ctx.write_tx.clone();
-                        let waits = ctx.trace_waits.clone();
-                        tokio::spawn(async move {
-                            let history =
-                                wait_for_trace_history(&io.trace_store, &read, wait).await;
-                            waits.fetch_sub(1, Ordering::AcqRel);
-                            let _ = send_trace_history_response(&write_tx, &read.response(history))
-                                .await;
-                        });
-                    }
-                    _ => {
-                        let history = read_trace_history(&io.trace_store, &read);
-                        let _ = send_trace_history_response(&ctx.write_tx, &read.response(history))
-                            .await;
-                    }
-                }
+            if ctx.handle_trace_history_request(&server_msg).await {
                 continue;
             }
-            if let AgentInstanceServerMessage::LiveOutputWanted { channel_id, for_ms } = server_msg
-            {
-                note_live_output_wanted(&io.live_output, ctx.generation_id, channel_id, for_ms);
-                io.live_output_notify.notify_waiters();
-                continue;
-            }
-            if let AgentInstanceServerMessage::ChannelMessageUpdated {
-                channel_id,
-                message,
-            } = &server_msg
-            {
-                let own_author = io
-                    .registered_author
-                    .lock()
-                    .ok()
-                    .and_then(|author| author.clone());
-                keep_updated_block_for_next_turn(channel_id, message, own_author.as_ref());
-                continue;
-            }
-            if matches!(
-                &server_msg,
-                AgentInstanceServerMessage::ShutdownRequested { .. }
-            ) {
-                io.shutdown(server_msg);
-                return;
-            }
-            if let AgentInstanceServerMessage::ChannelMessageReceived { message, .. }
-            | AgentInstanceServerMessage::ChannelHistoryReplay { message, .. } = &server_msg
-            {
-                let channel_id = &message.channel_id;
-                let own_author = io
-                    .registered_author
-                    .lock()
-                    .ok()
-                    .and_then(|author| author.clone());
-                if let Some(retry) = channel_turn_retry(message)
-                    && retry.expires_at > now_ms()
-                    && own_author
-                        .as_ref()
-                        .is_some_and(|author| author.is_instance(&retry.instance_id))
-                {
-                    let matches_report = io.unanswered_reports.lock().ok().is_some_and(|reports| {
-                        reports.iter().any(|(id, report)| {
-                            id == &retry.request_id
-                                && matches!(report,
-                                    AgentInstanceClientMessage::AgentTurnRetry { operation_id, action, .. }
-                                    if operation_id == &retry.operation_id && action == "failed")
-                        })
-                    });
-                    if matches_report
-                        && let Some(waiting) = io.pending.lock().await.remove(&retry.request_id)
-                        && waiting.send(server_msg.clone()).is_ok()
-                    {
-                        ctx.acknowledge_channel_delivery(message);
-                        continue;
-                    }
-                }
-                let own_continuation = channel_switch_continuation(message).is_some_and(|c| {
-                    own_author
-                        .as_ref()
-                        .is_some_and(|author| author.is_instance(&c.instance_id))
-                });
-                if !own_continuation
-                    && delivery_is_acknowledged_and_dropped(
-                        &server_msg,
-                        own_author.as_ref(),
-                        ctx.spawn_initial_message_id.as_deref(),
-                    )
-                {
-                    let waterline = io
-                        .channel_waterlines
-                        .lock()
-                        .ok()
-                        .and_then(|waterlines| waterlines.get(channel_id).copied());
-                    keep_context_for_next_turn(
-                        &server_msg,
-                        own_author.as_ref(),
-                        ctx.spawn_initial_message_id.as_deref(),
-                        waterline,
+            match &server_msg {
+                AgentInstanceServerMessage::LiveOutputWanted { channel_id, for_ms } => {
+                    note_live_output_wanted(
+                        &io.live_output,
+                        ctx.generation_id,
+                        channel_id.clone(),
+                        *for_ms,
                     );
-                    ctx.acknowledge_channel_delivery(message);
+                    io.live_output_notify.notify_waiters();
                     continue;
                 }
-                if !own_continuation && !accept_or_deduplicate_edit_wake(&server_msg) {
-                    ctx.acknowledge_channel_delivery(message);
+                AgentInstanceServerMessage::ChannelMessageUpdated {
+                    channel_id,
+                    message,
+                } => {
+                    let own = io.registered_author.lock().ok().and_then(|a| a.clone());
+                    keep_updated_block_for_next_turn(channel_id, message, own.as_ref());
                     continue;
                 }
+                AgentInstanceServerMessage::ShutdownRequested { .. } => {
+                    io.shutdown(server_msg);
+                    return;
+                }
+                AgentInstanceServerMessage::ChannelMessageReceived { message, .. }
+                | AgentInstanceServerMessage::ChannelHistoryReplay { message, .. }
+                    if ctx.should_drop_channel_delivery(&server_msg, message).await =>
+                {
+                    continue;
+                }
+                _ => {}
             }
             remember_channel_waterline(&io.channel_waterlines, &server_msg);
             settle_unanswered_report(&io.unanswered_reports, &server_msg);
-
             if let Some(rid) = server_message_request_id(&server_msg) {
                 if let Some(tx) = io.pending.lock().await.remove(&rid) {
                     let _ = tx.send(server_msg);
                 }
                 continue;
             }
-
             if let AgentInstanceServerMessage::BlockStreamResult {
-                ref channel_id,
-                ref block_id,
-                ref action,
+                channel_id,
+                block_id,
+                action,
                 ok: false,
-                ref code,
-                ref error,
+                code,
+                error,
                 ..
-            } = server_msg
+            } = &server_msg
                 && action == "open"
             {
                 let reason = error
                     .clone()
                     .or_else(|| code.clone())
-                    .unwrap_or_else(|| "block_stream_open_rejected".to_string());
+                    .unwrap_or_else(|| "block_stream_open_rejected".into());
                 note_block_stream_open_rejected(
                     &io.live_output,
                     ctx.generation_id,
@@ -762,7 +766,6 @@ fn spawn_reader(mut read: WsRead, ctx: ReaderContext) -> tokio::task::JoinHandle
                 io.live_output_notify.notify_one();
                 continue;
             }
-
             let _ = io
                 .event_tx
                 .send(AgentInstanceConnectionEvent::Server(server_msg));
@@ -882,19 +885,12 @@ fn advance_channel_edit_cursor(
     server_ts: Option<&str>,
     is_edit_catchup_frame: bool,
 ) -> Option<(String, EditCatchupCursor)> {
-    let parsed = server_ts
-        .map(str::trim)
-        .filter(|ts| !ts.is_empty())
-        .and_then(|raw| {
-            crate::instant::parse_rfc3339_nanos(raw).map(|nanos| (nanos, raw.to_string()))
-        });
-    let Ok(mut cursors) = channel_edit_cursors.lock() else {
-        return None;
-    };
+    let parsed = crate::hub_client::non_empty(server_ts)
+        .and_then(|raw| crate::instant::parse_rfc3339_nanos(raw).map(|n| (n, raw.to_string())));
+    let mut cursors = channel_edit_cursors.lock().ok()?;
     let state = cursors.entry(channel_id.to_string()).or_default();
-    if is_edit_catchup_frame && let Some((cursor, remaining)) = state.pending_continuation.clone() {
+    if is_edit_catchup_frame && let Some((cursor, remaining)) = state.pending_continuation.take() {
         if remaining <= 1 {
-            state.pending_continuation = None;
             return Some((channel_id.to_string(), cursor));
         }
         state.pending_continuation = Some((cursor, remaining - 1));
@@ -903,12 +899,12 @@ fn advance_channel_edit_cursor(
     if !state.joined || state.truncated {
         return None;
     }
-    if let Some((join_nanos, join_ts, remaining)) = state.pending_join.clone() {
+    if let Some((join_nanos, join_ts, remaining)) = state.pending_join.take() {
         if !is_edit_catchup_frame {
+            state.pending_join = Some((join_nanos, join_ts, remaining));
             return None;
         }
         if remaining <= 1 {
-            state.pending_join = None;
             commit_confirmed_edit_cursor(state, join_nanos, join_ts);
             if let Some((nanos, raw)) = parsed {
                 commit_confirmed_edit_cursor(state, nanos, raw);
@@ -929,9 +925,7 @@ pub(super) fn clear_pending_join_edit_cursors(
 ) {
     if let Ok(mut cursors) = channel_edit_cursors.lock() {
         for state in cursors.values_mut() {
-            state.joined = false;
-            state.pending_join = None;
-            state.pending_continuation = None;
+            (state.joined, state.pending_join, state.pending_continuation) = (false, None, None);
         }
     }
 }
@@ -946,7 +940,7 @@ pub(super) fn send_edit_catchup_continuation(
     let after_sequence = channel_waterlines
         .lock()
         .ok()
-        .and_then(|waterlines| waterlines.get(&channel_id).copied())
+        .and_then(|w| w.get(&channel_id).copied())
         .or_else(|| join_after_sequence(&channel_id, PROMPT_CARRIED_HISTORY.get()));
     let mut edit_watermark = confirmed_or_carried_edit_watermark(channel_edit_cursors, &channel_id);
     edit_watermark.edit_catchup_cursor = Some(cursor);
@@ -971,6 +965,9 @@ pub(super) fn remember_channel_edit_cursor(
     channel_edit_cursors: &Mutex<HashMap<String, ChannelEditCursorState>>,
     server_msg: &AgentInstanceServerMessage,
 ) -> Option<(String, EditCatchupCursor)> {
+    fn ts_of(m: &ChannelMessage) -> Option<&str> {
+        m.edited_at.as_deref().or(Some(m.sent_at.as_str()))
+    }
     match server_msg {
         AgentInstanceServerMessage::ChannelJoined {
             channel_id,
@@ -979,9 +976,7 @@ pub(super) fn remember_channel_edit_cursor(
             edit_catchup_cursor,
             ..
         } => {
-            let Ok(mut cursors) = channel_edit_cursors.lock() else {
-                return None;
-            };
+            let mut cursors = channel_edit_cursors.lock().ok()?;
             let state = cursors.entry(channel_id.clone()).or_default();
             state.joined = true;
             let pending = pending_edit_catchup_count.unwrap_or(0);
@@ -995,13 +990,8 @@ pub(super) fn remember_channel_edit_cursor(
                 state.pending_continuation = Some((cursor, pending));
                 return None;
             }
-            state.truncated = false;
-            state.pending_continuation = None;
-            let Some(raw) = server_time
-                .as_deref()
-                .map(str::trim)
-                .filter(|ts| !ts.is_empty())
-            else {
+            (state.truncated, state.pending_continuation) = (false, None);
+            let Some(raw) = crate::hub_client::non_empty(server_time.as_deref()) else {
                 state.pending_join = None;
                 return None;
             };
@@ -1017,17 +1007,12 @@ pub(super) fn remember_channel_edit_cursor(
         AgentInstanceServerMessage::ChannelMessageUpdated {
             channel_id,
             message,
-        } => advance_channel_edit_cursor(
-            channel_edit_cursors,
-            channel_id,
-            message_edit_ts(message),
-            true,
-        ),
+        } => advance_channel_edit_cursor(channel_edit_cursors, channel_id, ts_of(message), true),
         AgentInstanceServerMessage::ChannelMessageReceived { message, .. } => {
             advance_channel_edit_cursor(
                 channel_edit_cursors,
                 &message.channel_id,
-                message_edit_ts(message),
+                ts_of(message),
                 message.edited_at.is_some(),
             )
         }
@@ -1035,7 +1020,7 @@ pub(super) fn remember_channel_edit_cursor(
             advance_channel_edit_cursor(
                 channel_edit_cursors,
                 &message.channel_id,
-                message_edit_ts(message),
+                ts_of(message),
                 false,
             )
         }
@@ -1048,7 +1033,7 @@ pub(super) fn remember_channel_edit_cursor(
                 let _ = advance_channel_edit_cursor(
                     channel_edit_cursors,
                     channel_id,
-                    message_edit_ts(message),
+                    ts_of(message),
                     false,
                 );
             }
@@ -1056,13 +1041,6 @@ pub(super) fn remember_channel_edit_cursor(
         }
         _ => None,
     }
-}
-
-fn message_edit_ts(message: &ChannelMessage) -> Option<&str> {
-    message
-        .edited_at
-        .as_deref()
-        .or(Some(message.sent_at.as_str()))
 }
 
 pub(super) fn remember_last_channel_ack(

@@ -74,7 +74,6 @@ fn clone_map(src : Map[String, Json]) -> Map[String, Json] {
 }
 
 ///|
-#export_name("fitRoutingStateToInputBudgetJson")
 pub fn fit_routing_state_to_input_budget_json(
   state_json : String,
   questions_json : String,
@@ -509,7 +508,6 @@ fn compute_model_pairs_arr(
 }
 
 ///|
-#export_name("computeModelPairsJson")
 pub fn compute_model_pairs_json(
   candidate_json : String,
   tags_json : String,
@@ -520,7 +518,6 @@ pub fn compute_model_pairs_json(
 }
 
 ///|
-#export_name("usesRuntimeDefaultsJson")
 pub fn uses_runtime_defaults_json(
   candidate_json : String,
   tags_json : String,
@@ -531,7 +528,6 @@ pub fn uses_runtime_defaults_json(
 }
 
 ///|
-#export_name("selectQuotaRecoveryModelJson")
 pub fn select_quota_recovery_model_json(
   facts_json : String,
   used_up_json : String,
@@ -597,7 +593,6 @@ pub(all) struct HeadroomResult {
 }
 
 ///|
-#export_name("computeEnvironmentHeadroom")
 pub fn compute_environment_headroom(
   has_load : Bool,
   load0 : Double,
@@ -734,7 +729,6 @@ fn sort_four_doubles(a : Double, b : Double, c : Double, d : Double) -> Array[Do
 }
 
 ///|
-#export_name("weighJointRankingJson")
 pub fn weigh_joint_ranking_json(input_json : String) -> String {
   let obj = parse_json_obj_opt(input_json).unwrap_or(Map([]))
   let items = j_get_arr(obj, "items").unwrap_or([])
@@ -924,7 +918,6 @@ pub fn weigh_joint_ranking_json(input_json : String) -> String {
 }
 
 ///|
-#export_name("compareJointRankingTieBreak")
 pub fn compare_joint_ranking_tie_break(
   l_s0 : Double,
   l_s1 : Double,
@@ -978,7 +971,6 @@ pub fn compare_joint_ranking_tie_break(
 }
 
 ///|
-#export_name("planFirstResponderOptionsJson")
 pub fn plan_first_responder_options_json(
   candidate_json : String,
   allowed_pairs_json : String,
@@ -1080,7 +1072,6 @@ fn make_model_question_json(models : Array[Json]) -> Json {
 }
 
 ///|
-#export_name("planLaunchWorkspacesAndWavesJson")
 pub fn plan_launch_workspaces_and_waves_json(input_json : String) -> String {
   let obj = parse_json_obj_opt(input_json).unwrap_or(Map([]))
   let candidates = j_get_arr(obj, "candidates").unwrap_or([])
@@ -1424,7 +1415,6 @@ fn round3_js(v : Double) -> Double {
 }
 
 ///|
-#export_name("buildPlacementEvidenceRankingJson")
 pub fn build_placement_evidence_ranking_json(
   ranking_json : String,
   chosen_index : Int,
@@ -1492,7 +1482,6 @@ pub fn build_placement_evidence_ranking_json(
 }
 
 ///|
-#export_name("planLaunchCandidateNarrowingJson")
 pub fn plan_launch_candidate_narrowing_json(input_json : String) -> String {
   let obj = parse_json_obj_opt(input_json).unwrap_or(Map([]))
   let fail_err = fn(code : String, use_refusal : Bool) -> String {
@@ -1656,7 +1645,6 @@ pub fn plan_launch_candidate_narrowing_json(input_json : String) -> String {
 }
 
 ///|
-#export_name("partitionAutomaticTextTaskIndicesJson")
 pub fn partition_automatic_text_task_indices_json(input_json : String) -> String {
   let items = match parse_json_opt(input_json) {
     Some(Array(a)) => a

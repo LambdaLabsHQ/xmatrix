@@ -26,7 +26,6 @@ pub struct MbtHumanPacketState {
 }
 
 ///|
-#export_name("isDeferredHumanFrame")
 pub fn is_deferred_human_frame(
   frame_type : String,
   status : String,
@@ -57,7 +56,6 @@ pub fn is_deferred_human_frame(
 }
 
 ///|
-#export_name("resolveHumanPacketMs")
 pub fn resolve_human_packet_ms(
   has_explicit : Bool,
   explicit_ms : Double,
@@ -74,7 +72,6 @@ pub fn resolve_human_packet_ms(
 }
 
 ///|
-#export_name("createHumanPacketState")
 pub fn create_human_packet_state() -> MbtHumanPacketState {
   {
     frameCount: 0,
@@ -134,7 +131,6 @@ fn should_flush_block_state_immediately(
 
 ///|
 /// Evaluates a pushed frame and returns one of `"ignore"`, `"flush"`, `"start_timer"`, `"buffer"`.
-#export_name("humanPacketPush")
 pub fn human_packet_push(
   state : MbtHumanPacketState,
   is_json : Bool,
@@ -180,7 +176,6 @@ pub fn human_packet_push(
 
 ///|
 /// Resets packet counters and timer flag; returns whether a pending timer must be cleared.
-#export_name("humanPacketTake")
 pub fn human_packet_take(state : MbtHumanPacketState) -> Bool {
   let had_timer = state.timerActive
   state.timerActive = false
@@ -191,7 +186,6 @@ pub fn human_packet_take(state : MbtHumanPacketState) -> Bool {
 
 ///|
 /// Marks disposed, clears bounded visible block tracking, and returns whether timer must be cleared.
-#export_name("humanPacketDispose")
 pub fn human_packet_dispose(state : MbtHumanPacketState) -> Bool {
   state.disposed = true
   state.visibleSet.clear()

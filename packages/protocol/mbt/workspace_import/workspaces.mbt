@@ -461,7 +461,6 @@ fn append_t3_json_message_to_bucket(
 }
 
 ///|
-#export_name("parseT3ExportMbt")
 pub fn parse_t3_export_mbt(
   files : FixedArray[MbtWorkspaceImportRawFile],
   default_workspace_name : String,
@@ -858,7 +857,6 @@ fn render_orca_ordered_entries(
 }
 
 ///|
-#export_name("parseOrcaExportMbt")
 pub fn parse_orca_export_mbt(
   files : FixedArray[MbtWorkspaceImportRawFile],
   default_workspace_name : String,

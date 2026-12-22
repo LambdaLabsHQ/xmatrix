@@ -1,0 +1,1743 @@
+// Generated using `moon info`, DON'T EDIT IT
+package "xmatrix/web_mbt/web_bundle"
+
+import {
+  "xmatrix/web_mbt/cache_history_models",
+  "xmatrix/web_mbt/dashboard_models",
+  "xmatrix/web_mbt/editor_bridge_models",
+  "xmatrix/web_mbt/lib_core",
+  "xmatrix/web_mbt/memory_selection",
+  "xmatrix/web_mbt/shell_state",
+  "xmatrix/web_mbt/ui_models",
+  "xmatrix/web_mbt/voice_workspace_models",
+  "xmatrix/web_mbt/workspace_view_models",
+}
+
+// Values
+pub fn cache_history_models__atod_bounded_http_failure_code(Bool, String, Int32) -> String
+
+pub fn cache_history_models__atod_bounded_reason(Bool, Bool, String) -> @cache_history_models.MbtBoundedReasonResult
+
+pub fn cache_history_models__atod_hold_read_through_failure(Bool, String, Bool, Bool, Double, String, String, Double, Double) -> @cache_history_models.MbtHeldTraceFailure
+
+pub fn cache_history_models__atod_is_exact_instance_id(String) -> Bool
+
+pub fn cache_history_models__atod_live_sync_delay_ms(Bool, Bool, Int32, Int32) -> @cache_history_models.MbtLiveSyncDelayResult
+
+pub fn cache_history_models__atod_merge_history_responses_plan(FixedArray[String], FixedArray[String], FixedArray[String], FixedArray[Bool], FixedArray[FixedArray[String]]) -> @cache_history_models.MbtMergedTracePlan
+
+pub fn cache_history_models__atod_older_page_error_copy(String, String) -> String
+
+pub fn cache_history_models__atod_pick_newest_order_watermark(FixedArray[String], FixedArray[Double], Bool, String, Double) -> @cache_history_models.MbtOrderWatermarkResult
+
+pub fn cache_history_models__atod_plan_history_requests(FixedArray[String], Int32) -> @cache_history_models.MbtTraceRequestPlan
+
+pub fn cache_history_models__atod_status_copy(String, Bool, Bool, Bool, String) -> @cache_history_models.MbtTraceStatusCopy?
+
+pub fn cache_history_models__atod_validate_bootstrap_config(Double, Double, Double, Double, Double) -> String?
+
+pub fn cache_history_models__atod_validate_response_envelope(String, Double, Bool, String, Bool, Bool, Bool, Bool, Int32, Bool, Bool, Bool, String) -> @cache_history_models.MbtTraceEnvelopeResult
+
+pub fn cache_history_models__ccr_coalesce_catalog_changes(FixedArray[@cache_history_models.MbtCatalogChangeDetail]) -> FixedArray[@cache_history_models.MbtCatalogChangeDetail]
+
+pub fn cache_history_models__ccr_in_conversation_list(String, String, Bool, Bool, String, Bool, String) -> Bool
+
+pub fn cache_history_models__ccr_is_conversation_list(String, String, Bool, String) -> Bool
+
+pub fn cache_history_models__ccr_is_search_catalog_query(String, String) -> Bool
+
+pub fn cache_history_models__ccr_next_catalog_leases(String, String, FixedArray[String], FixedArray[Int32], String, FixedArray[String], Int32) -> @cache_history_models.MbtCatalogLeasesPlan
+
+pub fn cache_history_models__ccr_plan_commit_resolve(Bool, Int32, Int32, Bool, Int32, Int32) -> @cache_history_models.MbtCommitResolvePlan
+
+pub fn cache_history_models__ccr_plan_message_query_moves(FixedArray[@cache_history_models.MbtCatalogMessageEvent], FixedArray[String], FixedArray[String], String, Bool, Bool, Bool, FixedArray[String], FixedArray[String], FixedArray[Bool], FixedArray[String]) -> @cache_history_models.MbtCatalogMessageMovePlan
+
+pub fn cache_history_models__ccr_plan_observe_revision(Double, Double, Bool, Double, Bool) -> @cache_history_models.MbtObserveRevisionPlan
+
+pub fn cache_history_models__ccr_plan_resolve_chunks(FixedArray[String], Int32) -> FixedArray[FixedArray[String]]
+
+pub fn cache_history_models__ccr_query_catalog_revision(FixedArray[Double]) -> Double
+
+pub fn cache_history_models__ch_calendar_day_number(Int32, Int32, Int32) -> Int32
+
+pub fn cache_history_models__ch_classify_timestamp_bucket(Int32, Int32, Int32, Int32, Int32, Int32) -> String
+
+pub fn cache_history_models__ch_compare_position_cursors(String, String, String, String) -> Int32
+
+pub fn cache_history_models__ch_earliest_position_cursor_index(FixedArray[String], FixedArray[String]) -> Int32
+
+pub fn cache_history_models__ch_history_page_proves_sequence_head(Bool, Bool, Bool, Bool, Bool) -> Bool
+
+pub fn cache_history_models__ch_pick_position_cursor(Bool, String, String, Bool, String, String, Int32) -> Int32
+
+pub fn cache_history_models__ch_plan_edited_history_message(Bool, Bool, String, String, String, String, Bool, Bool, Double, Bool, Double, Bool, Bool, Bool, Bool, Bool, Bool, Bool, Bool, Bool) -> @cache_history_models.MbtEditedHistoryPlan
+
+pub fn cache_history_models__ch_plan_with_held_judgments(String, Bool, Bool, Bool, Bool, Bool, Bool, Bool, Bool, Bool, Bool, Bool, Bool, Bool, Bool, Bool, Bool, Bool, Bool, Bool, Bool, Bool, Bool, Bool, Bool) -> @cache_history_models.MbtHeldJudgmentsPlan
+
+pub fn cache_history_models__ch_resolve_applied_channel_has_older(Bool, Bool, Bool, Bool, Double, Bool, Double, Bool, String, String, Bool, String, String, Bool) -> Bool
+
+pub fn cache_history_models__ch_resolve_effective_presented_head(Double, Bool, Double) -> Double
+
+pub fn cache_history_models__ch_resolve_incremental_catch_up_watermark(Bool, Double, Bool, Double, Bool, Bool, Bool) -> @cache_history_models.MbtOptionalSafeInt
+
+pub fn cache_history_models__ch_same_position_cursor(Bool, String, Bool, String, Bool, String, Bool, String) -> Bool
+
+pub fn cache_history_models__chb_can_accept_delta(Bool, Bool, Double, Bool, Double, Bool, Double) -> Bool
+
+pub fn cache_history_models__chb_can_project_flush(Bool, Bool, Bool, Double, Double, Bool) -> Bool
+
+pub fn cache_history_models__chb_history_revision_floor(Bool, Double, Bool, Double) -> @cache_history_models.MbtOptionalSafeInt
+
+pub fn cache_history_models__chb_plan_apply_page(Bool, Bool, Bool, Double, Bool, Bool, Bool, Double, Bool, Double, Double, Bool, Double, Double) -> @cache_history_models.MbtApplyPagePlan
+
+pub fn cache_history_models__chb_plan_commit_meta(Bool, Bool, Double, Bool, Double, Bool, Bool, Double, Bool, Bool, Bool, Double, Bool, Bool, Bool, Int32, Double, Bool, Double, Bool, Double, Bool, Bool, Int32, Bool, Double, Bool, Bool) -> @cache_history_models.MbtHistoryBookCommitPlan
+
+pub fn cache_history_models__chb_plan_compact_order(FixedArray[String], String, FixedArray[Double], FixedArray[Int32], Int32, Int32) -> FixedArray[@cache_history_models.MbtCompactChannelAction]
+
+pub fn cache_history_models__chb_plan_invalidate(Bool, Bool, Double, Bool, Double, Int32, Bool) -> @cache_history_models.MbtInvalidatePlan
+
+pub fn cache_history_models__chb_plan_settle_flush(Bool, Bool, Bool, String, String, Bool, Bool, Bool, Bool, Bool) -> String
+
+pub fn cache_history_models__chb_plan_socket_update(Bool, Bool, Bool, Double, Bool, Double, Bool, Double, Bool, Bool, Bool) -> @cache_history_models.MbtSocketUpdatePlan
+
+pub fn cache_history_models__chb_plan_warm_page(Bool, Bool, Bool, Double, Double, Bool, Double, Double) -> String
+
+pub fn cache_history_models__cobc_advance_opening_frame_visit(String?, Int32, Bool, Bool, Double, Bool, Double, String?, Bool, Bool, Double, Bool, Double) -> @cache_history_models.MbtOpeningFrameVisitNext
+
+pub fn cache_history_models__cobc_bundled_page_edits_ttl_ms(Bool, Double, Double) -> Double
+
+pub fn cache_history_models__cobc_can_apply_sidecars(Bool, Double, Bool, Double) -> Bool
+
+pub fn cache_history_models__cobc_can_read_bundled_launches(Double, Double, Double, FixedArray[String], FixedArray[String]) -> Bool
+
+pub fn cache_history_models__cobc_merge_keyed_order(FixedArray[String], FixedArray[String]) -> FixedArray[@cache_history_models.MbtMergeKeyedItem]
+
+pub fn cache_history_models__cobc_merge_unique_strings(FixedArray[String], FixedArray[String]) -> FixedArray[String]
+
+pub fn cache_history_models__cobc_normalize_content_revision(Bool, Double) -> @cache_history_models.MbtOptionalSafeInt
+
+pub fn cache_history_models__cobc_parse_page_revision_key(String, String, Double) -> @cache_history_models.MbtParsedPageRevKey
+
+pub fn cache_history_models__cobc_plan_bundled_launches_update(Double, Double, Bool, Double, Bool, Double, FixedArray[String], Bool, Double, FixedArray[String]) -> @cache_history_models.MbtBundledLaunchesPlan
+
+pub fn cache_history_models__cobc_plan_bundled_page_edits_seed(Double, Double, Double, Bool, Double, Bool, Double, FixedArray[String], Bool, Double, FixedArray[String]) -> @cache_history_models.MbtBundledPageEditsSeedPlan
+
+pub fn cache_history_models__cobc_plan_disk_open_bundle_admission(Bool, Bool, Bool, Bool, Bool, Bool, Bool, Bool, Bool, Bool, Bool, Bool) -> @cache_history_models.MbtDiskBundleAdmissionPlan
+
+pub fn cache_history_models__cobc_plan_missing_embed_page_ids(FixedArray[String], FixedArray[String], Int32) -> FixedArray[String]
+
+pub fn cache_history_models__cobc_plan_page_edits_query_action(FixedArray[String], Bool, Double, FixedArray[String]) -> @cache_history_models.MbtPageEditsQueryAction
+
+pub fn cache_history_models__cobc_plan_persisted_bundle_refs(FixedArray[String], FixedArray[Bool], FixedArray[String], FixedArray[Bool], FixedArray[String], FixedArray[String], FixedArray[Int32], FixedArray[String], FixedArray[Bool], Int32) -> @cache_history_models.MbtPersistedBundleRefsPlan
+
+pub fn cache_history_models__cobc_plan_prefetch_edit_snapshots(FixedArray[String], FixedArray[Int32], FixedArray[String], Int32) -> FixedArray[@cache_history_models.MbtPageRevRef]
+
+pub fn cache_history_models__cobc_plan_read_bundled_page_edits(Double, Double, Double, Double, Bool, Double, FixedArray[String], FixedArray[String], FixedArray[String], Bool, Double) -> @cache_history_models.MbtReadBundledPageEditsPlan
+
+pub fn cache_history_models__cobc_should_record_sidecar_revision(Bool, Double, Double) -> Bool
+
+pub fn cache_history_models__fie_build_slot_key(FixedArray[String], FixedArray[String], FixedArray[String], FixedArray[String]) -> String
+
+pub fn cache_history_models__fie_collapse_plain_text(String) -> String
+
+pub fn cache_history_models__fie_extract_text_embed_refs(String, Bool) -> @cache_history_models.MbtExtractedTextEmbedRefs
+
+pub fn cache_history_models__fie_normalize_embed_url(String) -> String?
+
+pub fn cache_history_models__fie_parse_connector_embed_code(String) -> String?
+
+pub fn cache_history_models__fie_parse_connector_embed_href(String) -> String?
+
+pub fn cache_history_models__fie_parse_github_pr_url_key(String) -> String?
+
+pub fn cache_history_models__fie_parse_github_run_message_id(String) -> String?
+
+pub fn cache_history_models__fie_parse_github_run_url_key(String) -> String?
+
+pub fn cache_history_models__fie_plan_paragraph_embeds(FixedArray[@cache_history_models.MbtParagraphEmbedInput], FixedArray[String], FixedArray[String], FixedArray[String], FixedArray[Bool], FixedArray[String], FixedArray[String], FixedArray[Bool], FixedArray[Double], FixedArray[FixedArray[String]], FixedArray[FixedArray[String]], FixedArray[FixedArray[String]]) -> @cache_history_models.MbtParagraphEmbedPlan
+
+pub fn cache_history_models__pom_find_result_agent_index(FixedArray[String]) -> Int32
+
+pub fn cache_history_models__pom_find_suggested_actions_index(FixedArray[Bool], FixedArray[Int32]) -> Int32
+
+pub fn cache_history_models__pom_normalize_system_machine(Bool, Bool, Bool, Int32, Int32, Bool) -> @cache_history_models.MbtNormalizedSystemMachine
+
+pub fn cache_history_models__pom_plan_phone_summary(Bool, Bool, FixedArray[String], String) -> @cache_history_models.MbtPhoneSummaryPlan
+
+pub fn cache_history_models__pom_visible_harnesses_count(Int32, Int32) -> @cache_history_models.MbtVisibleCount
+
+pub fn cache_history_models__prd_clamp_diff_index(Int32, Int32) -> Int32
+
+pub fn cache_history_models__prd_compute_scroll_target_top(Double, Double, Double, Double, Double, Double, Double, Double) -> @cache_history_models.MbtDiffScrollTarget
+
+pub fn cache_history_models__prd_diff_class_for(String, Bool, Bool) -> String
+
+pub fn cache_history_models__prd_overlaps_active_range(FixedArray[Int32], FixedArray[Int32], Int32, Int32) -> Bool
+
+pub fn cache_history_models__prd_plan_show_recent_diff(Bool, Bool, Bool, Int32, Int32, Bool) -> @cache_history_models.MbtShowRecentDiffPlan
+
+pub fn cache_history_models__prd_plan_textblock_segments(Int32, Int32, FixedArray[Int32], FixedArray[Int32], FixedArray[Int32], FixedArray[Int32]) -> FixedArray[@cache_history_models.MbtTextblockDiffSegment]
+
+pub fn cache_history_models__prd_plan_view_update(Bool, Bool, Int32, Bool, Bool, Bool, Bool, Bool, Bool, Int32, String) -> @cache_history_models.MbtDiffViewUpdatePlan
+
+pub fn cache_history_models__tra_compute_header_shift(Double, Double, Double) -> @cache_history_models.MbtHeaderShiftResult
+
+pub fn cache_history_models__tra_compute_idle_recapture_delay(Double, Double, Bool, Bool, Double) -> Int32
+
+pub fn cache_history_models__tra_compute_scroll_delta_outcome(Double, Double, Double, Double, Double) -> @cache_history_models.MbtScrollDeltaOutcome
+
+pub fn cache_history_models__tra_credit_browser_bottom_clamp(Double, Double, Double, Double, Double, Double, Double, Bool, Bool) -> @cache_history_models.MbtBottomClampResult
+
+pub fn cache_history_models__tra_plan_hold_layout_delta(Double, Double, Double) -> @cache_history_models.MbtHoldLayoutResult
+
+pub fn cache_history_models__tra_plan_layout_correction_state(Double, Double, Bool, Bool, Bool, Bool, Double, Double) -> @cache_history_models.MbtLayoutCorrectionState
+
+pub fn cache_history_models__tra_plan_settle_tick(Double, Double, Double, Double, Double, Bool, Double, Bool, Bool) -> @cache_history_models.MbtSettleTickPlan
+
+pub fn cache_history_models__tra_plan_user_input(String, Int32, Double, Bool, Bool, Double, Bool, Bool, Double) -> @cache_history_models.MbtUserInputPlan
+
+pub fn cache_history_models__tra_select_anchor_candidate(Double, Double, Double, Bool, String, Double, Double, FixedArray[@cache_history_models.MbtAnchorRowCandidate]) -> @cache_history_models.MbtAnchorSelection?
+
+pub fn cache_history_models__tvm_assign_stable_timeline_row_keys(FixedArray[@cache_history_models.MbtRowKeyInput], FixedArray[String], FixedArray[String]) -> @cache_history_models.MbtStableRowKeysResult
+
+pub fn cache_history_models__tvm_attachment_copy_label(String, Bool, Bool) -> String
+
+pub fn cache_history_models__tvm_collect_visible_row_scopes(FixedArray[@cache_history_models.MbtVisibleRowItem], FixedArray[String], Int32) -> @cache_history_models.MbtVisibleRowScopes
+
+pub fn cache_history_models__tvm_compact_invocation_body_key(String) -> String
+
+pub fn cache_history_models__tvm_compute_exposed_high_water(FixedArray[@cache_history_models.MbtExposedSeqEntry], String) -> FixedArray[@cache_history_models.MbtChannelHighWater]
+
+pub fn cache_history_models__tvm_estimate_timeline_row_height(Bool, Bool, Bool, Int32, String, Int32) -> Int32
+
+pub fn cache_history_models__tvm_has_non_tail_row_structure_change(Bool, FixedArray[String], FixedArray[String]) -> Bool
+
+pub fn cache_history_models__tvm_held_scope_reuse(Bool, FixedArray[String], FixedArray[String]) -> Bool
+
+pub fn cache_history_models__tvm_message_anchor_id(String) -> String?
+
+pub fn cache_history_models__tvm_message_copy_text(String, Bool, String) -> String
+
+pub fn cache_history_models__tvm_reaction_reactors_summary(FixedArray[String], FixedArray[String], String) -> String
+
+pub fn cache_history_models__tvm_resolve_next_first_item_index(Bool, FixedArray[String], FixedArray[FixedArray[String]], FixedArray[String], FixedArray[FixedArray[String]], Int32, Int32) -> @cache_history_models.MbtFirstItemIndexResult
+
+pub fn cache_history_models__tvm_select_invocation_placeholder_ids(FixedArray[@cache_history_models.MbtPlaceholderRevEntry]) -> @cache_history_models.MbtPlaceholderSelection
+
+pub fn cache_history_models__tvm_select_prioritized_scope_ids(FixedArray[String], FixedArray[String], FixedArray[String], Int32, Int32) -> FixedArray[String]
+
+pub fn cache_history_models__wnh_create_initial(String, String, String, Bool, String, Bool, String) -> @cache_history_models.MbtNavHistoryState
+
+pub fn cache_history_models__wnh_infer_nav_entry_meta(String, String) -> @cache_history_models.MbtNavEntryMeta
+
+pub fn cache_history_models__wnh_nav_path_base(String) -> String
+
+pub fn cache_history_models__wnh_nav_shortcut_direction(String, String, Bool, Bool, Bool, Bool, Bool, Bool, Bool) -> String?
+
+pub fn cache_history_models__wnh_plan_jump_delta(Int32, Int32, Int32) -> Int32
+
+pub fn cache_history_models__wnh_plan_scroll_restore_tick(Bool, Double, Double, Int32, Int32, Int32) -> @cache_history_models.MbtNavScrollRestoreTick
+
+pub fn cache_history_models__wnh_push(@cache_history_models.MbtNavHistoryState, String, String, String, Bool, String, Bool, String, Int32) -> @cache_history_models.MbtNavPushResult
+
+pub fn cache_history_models__wnh_replace(@cache_history_models.MbtNavHistoryState, String, String, String, Bool, String, Bool, String, Bool) -> @cache_history_models.MbtNavReplaceResult
+
+pub fn cache_history_models__wnh_sync_on_pop_state(@cache_history_models.MbtNavHistoryState, Bool, Int32, String, String, String) -> @cache_history_models.MbtNavStateUpdate
+
+pub fn cache_history_models__wnh_update_current_meta(@cache_history_models.MbtNavHistoryState, String, String, Bool, String) -> @cache_history_models.MbtNavStateUpdate
+
+pub fn cache_history_models__wnh_update_current_scroll_top(@cache_history_models.MbtNavHistoryState, Double) -> @cache_history_models.MbtNavStateUpdate
+
+pub fn cache_history_models__wsn_app_route_info(FixedArray[String], String, String, String) -> @cache_history_models.MbtAppRouteInfo
+
+pub fn cache_history_models__wsn_app_view_path(String, Bool, String, String, Bool, String) -> String
+
+pub fn cache_history_models__wsn_conversation_view_open(String) -> Bool
+
+pub fn cache_history_models__wsn_dock_tab_of(String) -> String
+
+pub fn cache_history_models__wsn_is_app_view(String) -> Bool
+
+pub fn cache_history_models__wsn_is_fleet_view(String) -> Bool
+
+pub fn cache_history_models__wsn_mobile_back_state(String, Bool, Bool, Bool, Bool) -> @cache_history_models.MbtMobileBackState
+
+pub fn cache_history_models__wsn_pathname_only(String) -> String
+
+pub fn cache_history_models__wsn_plan_browser_path_push(String, String, String, Bool) -> String
+
+pub fn cache_history_models__wsn_plan_pending_nav_status(Double, Double, Double, Bool) -> String
+
+pub fn cache_history_models__wsn_view_for_route_segment(String) -> String?
+
+pub fn dashboard_models__build_agent_trace_result(FixedArray[@dashboard_models.MbtRawTraceEvent], Bool) -> @dashboard_models.MbtTraceBuildResult
+
+pub fn dashboard_models__build_channel_message_trace_stream(FixedArray[@dashboard_models.MbtChannelTraceMessage], @dashboard_models.MbtTraceTarget, Bool, Double) -> String
+
+pub fn dashboard_models__build_trace_status_fallback(String, String) -> String
+
+pub fn dashboard_models__cap_agent_verb_text(Bool, String, String, String, String, String, Bool) -> String
+
+pub fn dashboard_models__cap_aggregate_eval_traces(FixedArray[@dashboard_models.MbtEvalTraceInput], FixedArray[@dashboard_models.MbtPersistedWorkRef]) -> @dashboard_models.MbtEvalTraceAggregationResult
+
+pub fn dashboard_models__cap_filter_timeline_for_attention(FixedArray[@dashboard_models.MbtTimelineFilterItem], FixedArray[@dashboard_models.MbtHostedThreadInput], FixedArray[String]) -> @dashboard_models.MbtFilterTimelineResult
+
+pub fn dashboard_models__cap_index_timeline_hosts(FixedArray[@dashboard_models.MbtHostIndexRowInput]) -> @dashboard_models.MbtHostIndexResult
+
+pub fn dashboard_models__cap_plan_visible_rows(FixedArray[@dashboard_models.MbtVisibleRowInput]) -> FixedArray[@dashboard_models.MbtVisibleRowAction]
+
+pub fn dashboard_models__cap_resolve_agent_display_label(String, String, String, String, String) -> String
+
+pub fn dashboard_models__cap_resolve_block_cursor_assignment(FixedArray[@dashboard_models.MbtBlockCursorSlotInput], FixedArray[Bool], Bool, String) -> @dashboard_models.MbtBlockCursorAssignmentPlan
+
+pub fn dashboard_models__cap_select_projected_row_cursors(String, String, Bool) -> Bool
+
+pub fn dashboard_models__car_actor_key(String, String, String) -> String
+
+pub fn dashboard_models__car_coalesce_contiguous_app_facts(FixedArray[@dashboard_models.MbtAppFactRowInput]) -> FixedArray[@dashboard_models.MbtCoalescedRowGroup]
+
+pub fn dashboard_models__car_collect_absorbed_failure_alerts(FixedArray[@dashboard_models.MbtAlertScanItem], FixedArray[String], FixedArray[FixedArray[String]]) -> @dashboard_models.MbtFailureAlertPlan
+
+pub fn dashboard_models__car_collect_anchored_reply_targets(FixedArray[@dashboard_models.MbtAnchorScanItem], FixedArray[Int32]) -> FixedArray[String]
+
+pub fn dashboard_models__car_collect_connector_receipts(FixedArray[@dashboard_models.MbtReceiptPrepassItem]) -> @dashboard_models.MbtConnectorReceiptPlan
+
+pub fn dashboard_models__car_collect_owned_norn_cards(FixedArray[@dashboard_models.MbtNornCardScanItem], FixedArray[String]) -> @dashboard_models.MbtOwnedNornCardPlan
+
+pub fn dashboard_models__car_parse_legacy_github_ci_alert_body(String) -> @dashboard_models.MbtGitHubCiAlertFact?
+
+pub fn dashboard_models__car_plan_conversation_pass1(FixedArray[@dashboard_models.MbtPass1Item]) -> @dashboard_models.MbtPass1Plan
+
+pub fn dashboard_models__car_plan_pass2_assembly(Int32, FixedArray[@dashboard_models.MbtTraceDecisionInput]) -> FixedArray[@dashboard_models.MbtPass2OutputSlot]
+
+pub fn dashboard_models__car_plan_prose_absorption(FixedArray[@dashboard_models.MbtAbsorptionRowInput]) -> @dashboard_models.MbtAbsorptionPlan
+
+pub fn dashboard_models__car_same_turn(@dashboard_models.MbtTurnCompatItem, @dashboard_models.MbtTurnCompatItem) -> Bool
+
+pub fn dashboard_models__car_workflow_run_id_key_from_url(String) -> String
+
+pub fn dashboard_models__mc_advertised_instance_commands(FixedArray[@dashboard_models.MbtRawInstanceCommand], Bool, Int32, Bool) -> FixedArray[@dashboard_models.MbtAdvertisedCommand]
+
+pub fn dashboard_models__mc_agent_instance_mention_label(String, String, String) -> String
+
+pub fn dashboard_models__mc_agent_supports_goal_command(String, FixedArray[String]) -> Bool
+
+pub fn dashboard_models__mc_agent_supports_goal_control(FixedArray[String], String) -> Bool
+
+pub fn dashboard_models__mc_app_completion_cache_key(String, String, String, String, String) -> String
+
+pub fn dashboard_models__mc_build_active_mention(String, Int32, Int32) -> @dashboard_models.MbtActiveMention?
+
+pub fn dashboard_models__mc_complete_mention(String, Int32, Int32, String, String) -> @dashboard_models.MbtCompleteMentionResult
+
+pub fn dashboard_models__mc_connector_completion_error_message(String) -> String
+
+pub fn dashboard_models__mc_connector_completion_recovery(String) -> String?
+
+pub fn dashboard_models__mc_filter_mention_candidates(FixedArray[@dashboard_models.MbtFilterCandidateInput], String, Bool, Int32) -> FixedArray[Int32]
+
+pub fn dashboard_models__mc_grouped_mention_candidates(FixedArray[@dashboard_models.MbtGroupCandidateInput], Int32, FixedArray[String], Bool, FixedArray[String]) -> FixedArray[@dashboard_models.MbtMentionSectionPlan]
+
+pub fn dashboard_models__mc_instance_command_options(String, FixedArray[String], FixedArray[@dashboard_models.MbtAdvertisedCommand], FixedArray[@dashboard_models.MbtSchemaCommandNode], Bool, Bool) -> FixedArray[@dashboard_models.MbtInstanceCommandOption]
+
+pub fn dashboard_models__mc_instance_effort_options(FixedArray[@dashboard_models.MbtModelEffortSource]) -> FixedArray[@dashboard_models.MbtEffortOption]
+
+pub fn dashboard_models__mc_is_composable_agent_mention_name(String) -> Bool
+
+pub fn dashboard_models__mc_is_local_agent_candidate(FixedArray[String], Bool, String, Bool, String) -> Bool
+
+pub fn dashboard_models__mc_last_mention_at_index(String, Int32) -> Int32
+
+pub fn dashboard_models__mc_local_mention_context_from_daemon(FixedArray[@dashboard_models.MbtMentionDaemonInput], Bool, String, String, String) -> @dashboard_models.MbtMentionLocalContext?
+
+pub fn dashboard_models__mc_mention_token(String) -> String
+
+pub fn dashboard_models__mc_parse_app_mentions(String, FixedArray[@dashboard_models.MbtAppConnectorInput]) -> FixedArray[@dashboard_models.MbtParsedAppMention]
+
+pub fn dashboard_models__mc_parse_mention_query(String) -> @dashboard_models.MbtMentionQueryParse
+
+pub fn dashboard_models__mc_resolve_app_argument_step(String, FixedArray[@dashboard_models.MbtAppArgSchemaStep]) -> @dashboard_models.MbtAppArgResolveResult
+
+pub fn dashboard_models__mc_sort_channel_target_indices(FixedArray[@dashboard_models.MbtTargetSortItem]) -> FixedArray[Int32]
+
+pub fn dashboard_models__wc_assign_cursor_colors(FixedArray[@dashboard_models.MbtCursorColorInput]) -> FixedArray[@dashboard_models.MbtCursorColorEntry]
+
+pub fn dashboard_models__wc_clean_actor_name(String) -> String?
+
+pub fn dashboard_models__wc_format_action(String, String, String, String, String) -> String
+
+pub fn dashboard_models__wc_format_elapsed(Double, Double) -> String
+
+pub fn dashboard_models__wc_is_opaque_actor_id(String) -> Bool
+
+pub fn dashboard_models__wc_is_waiting_on_viewer(String, String, String, String) -> Bool
+
+pub fn dashboard_models__wc_layout_offscreen_cursor_offsets(FixedArray[@dashboard_models.MbtLayoutCursorEntry], Double, Double) -> @dashboard_models.MbtLayoutCursorResult
+
+pub fn dashboard_models__wc_map_raw_range_to_rendered(String, String, Int32, Int32) -> @dashboard_models.MbtInkRange
+
+pub fn dashboard_models__wc_reconcile_evictions(FixedArray[String], Bool, FixedArray[String], FixedArray[String]) -> @dashboard_models.MbtEvictionReconcileResult
+
+pub fn dashboard_models__wc_resolve_actor_display_name(String, String, String, Bool) -> String
+
+pub fn dashboard_models__wc_resolve_cursor_color(String, String) -> String
+
+pub fn dashboard_models__wc_resolve_recent_offscreen_actor(@dashboard_models.MbtOffscreenActorInput) -> @dashboard_models.MbtResolvedOffscreenActor?
+
+pub fn dashboard_models__wc_sort_offscreen_items(FixedArray[@dashboard_models.MbtOffscreenSortEntry]) -> FixedArray[Int32]
+
+pub fn editor_bridge_models__compute_whole_doc_diff_bounds(String, String) -> @editor_bridge_models.WholeDocDiffBounds
+
+pub fn editor_bridge_models__doc_compute_cursor_doc_coords(Double, Double, Double, Double, Bool, Double, Double, Double, Double, Double, Double) -> @editor_bridge_models.CursorMeasureResult
+
+pub fn editor_bridge_models__doc_has_remote_awareness_change(FixedArray[Int32], FixedArray[Int32], FixedArray[Int32], Int32) -> Bool
+
+pub fn editor_bridge_models__doc_is_live_cursor_activity(String, Bool) -> Bool
+
+pub fn editor_bridge_models__doc_normalize_task_preview(String) -> String
+
+pub fn editor_bridge_models__doc_plan_bullet_list_update(Bool, Bool, Bool, Bool, Bool, Bool, Bool, String, String, Bool) -> @editor_bridge_models.BulletListUpdatePlan
+
+pub fn editor_bridge_models__doc_plan_cursor_glide_prune(FixedArray[Int32], FixedArray[Int32], FixedArray[Int32], FixedArray[Int32], Int32) -> FixedArray[Int32]
+
+pub fn editor_bridge_models__doc_plan_delete_adjacent_inline_atom(Bool, Bool, Bool, Bool, Bool, Int32, Int32, Bool) -> @editor_bridge_models.DeleteInlineAtomPlan
+
+pub fn editor_bridge_models__doc_plan_local_cursor_publish_schedule(Bool, Int32, Int32, Bool) -> @editor_bridge_models.CursorPublishSchedulePlan
+
+pub fn editor_bridge_models__doc_plan_paste_link(String, Bool, Bool) -> @editor_bridge_models.PasteLinkPlan
+
+pub fn editor_bridge_models__doc_plan_remote_change_deco(Int32, Int32, String, Bool, Int32, Bool, Bool, Int32, Bool, Int32, Int32, Bool, Int32, Int32, Bool, Int32) -> @editor_bridge_models.RemoteChangeDecoPlan
+
+pub fn editor_bridge_models__doc_plan_remote_change_expiry(FixedArray[Int32], Int32) -> @editor_bridge_models.RemoteChangeExpiryPlan
+
+pub fn editor_bridge_models__doc_plan_set_block_kind(String, String) -> @editor_bridge_models.SetBlockKindPlan
+
+pub fn editor_bridge_models__doc_plan_set_link(String, Bool) -> @editor_bridge_models.SetLinkPlan
+
+pub fn editor_bridge_models__doc_plan_shared_yjs_cursor_apply(Bool, Bool, Bool) -> String
+
+pub fn editor_bridge_models__doc_plan_shared_yjs_cursor_deco(Bool, Bool, String, Bool, String, Int32, Bool, Int32, Bool, Int32, Int32) -> @editor_bridge_models.SharedYjsCursorDecoPlan
+
+pub fn editor_bridge_models__doc_plan_task_shortcut(Bool, Bool, String, Int32) -> @editor_bridge_models.TaskShortcutPlan
+
+pub fn editor_bridge_models__doc_resolve_block_kind(Bool, Bool, Bool, Bool, String, Int32) -> String
+
+pub fn editor_bridge_models__doc_resolve_task_preview_text(Bool, Int32, FixedArray[Int32], FixedArray[String]) -> String
+
+pub fn editor_bridge_models__map_caret_across_whole_doc_diff(String, String, Int32) -> Int32
+
+pub fn editor_bridge_models__map_span_across_whole_doc_diff(String, String, Int32, Int32, String) -> @editor_bridge_models.MappedSpanResult
+
+pub fn editor_bridge_models__match_bounded_dictation_replacement_start(String, Int32, Int32, Int32, String, String) -> @editor_bridge_models.BoundedDictationMatch
+
+pub fn editor_bridge_models__normalize_dom_spaces(String) -> String
+
+pub fn editor_bridge_models__session_build_attachment_place_map(FixedArray[String], FixedArray[Int32], FixedArray[String], FixedArray[String]) -> @editor_bridge_models.AttachmentPlaceMapResult
+
+pub fn editor_bridge_models__session_can_auto_commit_precheck(Bool, Bool, Bool, Bool, Bool, Bool, Int32, Bool, Bool, Bool) -> Bool
+
+pub fn editor_bridge_models__session_can_flush_unmount_snapshot(String, String, Int32, Bool) -> Bool
+
+pub fn editor_bridge_models__session_can_resume_confirmation(Bool, Bool, Bool, Bool, Bool, Bool, Bool, Bool, Bool, Bool, Bool) -> Bool
+
+pub fn editor_bridge_models__session_combine_staged_append(String, String, String) -> String
+
+pub fn editor_bridge_models__session_is_positive_decimal_ref(String) -> Bool
+
+pub fn editor_bridge_models__session_plan_auto_commit_trigger_check(String, Bool, Bool) -> @editor_bridge_models.AutoCommitTriggerCheck
+
+pub fn editor_bridge_models__session_plan_blur_commit(Bool, Bool, Bool, Bool, Bool, Bool, Int32, Bool, Bool, Bool, Bool) -> @editor_bridge_models.BlurCommitPlan
+
+pub fn editor_bridge_models__session_plan_commit_failure(String, Bool, Bool, Bool, Bool) -> @editor_bridge_models.CommitFailurePlan
+
+pub fn editor_bridge_models__session_plan_commit_precheck(Bool, Int32, Bool, Bool, String, Bool, Bool) -> @editor_bridge_models.CommitPrecheckPlan
+
+pub fn editor_bridge_models__session_plan_commit_receipt(String, Bool, Bool, String, String, String, Bool, Bool, String, Bool) -> @editor_bridge_models.CommitReceiptPlan
+
+pub fn editor_bridge_models__session_plan_commit_transport_route(Bool, Bool, String, Bool, Bool, Bool, Bool, Bool, Bool, Bool, Bool, Bool, Bool) -> @editor_bridge_models.CommitTransportRoutePlan
+
+pub fn editor_bridge_models__session_plan_confirmed_draft_report(Bool, Bool, String, Bool, Bool, Bool, Bool, String, String) -> @editor_bridge_models.ConfirmedDraftReportPlan
+
+pub fn editor_bridge_models__session_plan_defer_commit_ime(String, Bool, Bool) -> @editor_bridge_models.DeferCommitImePlan
+
+pub fn editor_bridge_models__session_plan_early_input_insert(Bool, Int32, Int32, Int32, Int32, Int32, Int32, Bool) -> @editor_bridge_models.EarlyInputInsertPlan
+
+pub fn editor_bridge_models__session_plan_emit_draft_throttle(Bool, Bool, Bool, Bool, Int32, Int32, Int32, Bool) -> @editor_bridge_models.EmitDraftThrottlePlan
+
+pub fn editor_bridge_models__session_plan_escape_editing(Bool, Bool, String, String, Bool) -> String
+
+pub fn editor_bridge_models__session_plan_staged_append_after_ime(String, Bool, String, String) -> @editor_bridge_models.StagedAppendImePlan
+
+pub fn editor_bridge_models__session_plan_unmount_dirty(Bool, String, String, Bool, Bool, Int32, Bool, Int32, Int32, Int32, Int32, Int32, Int32, Bool, Bool, Bool, Bool, Bool, String, Bool, Bool) -> @editor_bridge_models.UnmountDirtyPlan
+
+pub fn editor_bridge_models__session_plan_unmount_teardown(Bool, Bool, Int32, Bool, Bool, Bool, Bool, Bool, Bool, Bool, Bool, Bool, Bool, Bool, Bool) -> @editor_bridge_models.UnmountTeardownPlan
+
+pub fn editor_bridge_models__session_should_record_command_landing(Bool, Bool, Bool, Bool, String) -> Bool
+
+pub fn editor_bridge_models__tail_compute_max_sequence(FixedArray[Int32]) -> Int32
+
+pub fn editor_bridge_models__tail_filter_new_peer_outgoing_indices(FixedArray[String], FixedArray[String], String, FixedArray[String], FixedArray[String]) -> FixedArray[Int32]
+
+pub fn editor_bridge_models__tail_has_page_bundle_refs(Bool, Int32, Int32) -> Bool
+
+pub fn editor_bridge_models__tail_plan_candidate_admission_action(String, Bool, Bool) -> String
+
+pub fn editor_bridge_models__tail_plan_catalog_sync_action(Int32, Bool, Bool, Int32, Int32) -> String
+
+pub fn editor_bridge_models__tail_plan_commit_hydrated_guard(Bool, Bool, String, String, Bool, Bool, Int32, Int32, Bool, Int32, Int32) -> @editor_bridge_models.CommitHydratedGuardPlan
+
+pub fn editor_bridge_models__tail_plan_evict_cached_channel(String, String, FixedArray[String], FixedArray[String]) -> @editor_bridge_models.EvictCachedChannelPlan
+
+pub fn editor_bridge_models__tail_plan_outgoing_upsert_merge(FixedArray[String], FixedArray[String], FixedArray[String], FixedArray[Bool], String, String, String) -> @editor_bridge_models.OutgoingUpsertMergePlan
+
+pub fn editor_bridge_models__tail_plan_post_hydration_ui(Bool, String, String, Bool, Int32) -> @editor_bridge_models.PostHydrationUiPlan
+
+pub fn editor_bridge_models__tail_plan_pre_auth_reset(Bool, String, String, String) -> @editor_bridge_models.PreAuthResetPlan
+
+pub fn editor_bridge_models__tail_plan_render1_boot(Bool, Bool, String, String, String, String, String, Bool) -> @editor_bridge_models.Render1BootPlan
+
+pub fn editor_bridge_models__tail_plan_stale_stamp_invalidations(FixedArray[String], FixedArray[Int32], FixedArray[Bool], FixedArray[Bool], FixedArray[Int32]) -> FixedArray[String]
+
+pub fn editor_bridge_models__tail_plan_sync_startup_boot(Bool, Bool, String, String, String, FixedArray[String], String) -> @editor_bridge_models.SyncStartupBootPlan
+
+pub fn editor_bridge_models__tail_select_snapshot_preload_indices(FixedArray[String], FixedArray[Double], FixedArray[Bool], String, Int32) -> FixedArray[Int32]
+
+pub fn editor_bridge_models__tail_should_apply_peer_snapshot_messages(Bool, Int32, Bool, Int32, Int32) -> Bool
+
+pub fn editor_bridge_models__tcb_clamp_pinned_completion_range(Int32, Int32, Int32) -> @editor_bridge_models.PinnedCompletionClamp
+
+pub fn editor_bridge_models__tcb_has_line_break(String) -> Bool
+
+pub fn editor_bridge_models__tcb_matches_native_deletion_text(String, String, Int32) -> Bool
+
+pub fn editor_bridge_models__tcb_plan_before_input_envelope(String, Bool, Bool, String, String, String, String) -> @editor_bridge_models.BeforeInputEnvelopePlan
+
+pub fn editor_bridge_models__tcb_plan_before_input_guard(String, String, Bool) -> @editor_bridge_models.BeforeInputGuardPlan
+
+pub fn editor_bridge_models__tcb_plan_ime_insert_effect(Bool, Int32, Int32, Bool, Int32, Int32, Int32, Int32, Int32, Int32) -> @editor_bridge_models.ImeInsertEffectPlan
+
+pub fn editor_bridge_models__tcb_plan_ime_state_transition(Int32, String, String, Int32, String, Int32, Bool, Int32, Int32) -> @editor_bridge_models.ImeTransitionPlan
+
+pub fn editor_bridge_models__tcb_plan_input_settled_confirm(Bool, Bool, Bool, Bool, String, String, String) -> Bool
+
+pub fn editor_bridge_models__tcb_plan_keydown_envelope(Bool, Bool, String, Bool, String) -> @editor_bridge_models.KeyDownEnvelopePlan
+
+pub fn editor_bridge_models__tcb_plan_live_anchor_rebase_precheck(Bool, Bool, Int32, Int32, Int32, Int32, String, String, String, String, Int32, Int32) -> @editor_bridge_models.LiveAnchorRebasePrecheck
+
+pub fn editor_bridge_models__tcb_plan_native_commit_timer(String, Bool, Bool, Int32, Int32) -> Bool
+
+pub fn editor_bridge_models__tcb_plan_non_insert_dictation_span(String, Bool, String, String, String, Int32, Int32, Bool, Int32, Int32) -> @editor_bridge_models.DictationUpdatePlan
+
+pub fn editor_bridge_models__tcb_plan_pending_input_identity(String, Int32, Int32, Bool, Int32, Bool, Bool, Int32) -> @editor_bridge_models.PendingInputIdentityPlan
+
+pub fn editor_bridge_models__tcb_plan_text_input_ack(Bool, Bool, String, String, String) -> Bool
+
+pub fn editor_bridge_models__tcb_plan_token_pin_apply(Bool, Int32, Int32, Int32, String, Bool, Bool, String, Int32, Int32, String, Int32, Bool, Bool, Int32, Bool, Int32, Bool, Int32, String) -> @editor_bridge_models.TokenPinApplyResult
+
+pub fn editor_bridge_models__tcb_plan_trusted_event_guard(String, Bool, String, Bool, Bool) -> @editor_bridge_models.TrustedEventGuardPlan
+
+pub fn editor_bridge_models__tcb_plan_verify_dom_batch(String, String, Bool, Bool, Bool, Bool, String, Int32, Int32, String) -> @editor_bridge_models.VerifyDomBatchPlan
+
+pub fn editor_bridge_models__tcb_resolve_live_anchor_rebase(String, Bool, Int32, Int32, String, String, Int32) -> @editor_bridge_models.LiveAnchorRebaseResult
+
+pub fn editor_bridge_models__tcb_should_tag_composition_identity(Bool, String, Bool, Bool) -> Bool
+
+pub fn editor_bridge_models__tcb_verify_insert_text_guard(String, String, String, Int32, Int32, Int32, Int32, Int32, Bool, Bool, Bool, Bool, Int32, Int32) -> @editor_bridge_models.InsertTextTamperPlan
+
+pub fn editor_bridge_models__view_build_invocation_scope_key(Bool, Int32, Int32, Int32, Int32, Int32, Int32, Int32, Int32, Bool, Bool) -> String
+
+pub fn editor_bridge_models__view_can_mount_crdt_frame_zero(Bool, Bool, Int32, Int32, Int32, Bool, Bool) -> Bool
+
+pub fn editor_bridge_models__view_default_upload_name(String, String) -> String
+
+pub fn editor_bridge_models__view_plan_anchored_caret_scroll(Double, Double, Double) -> @editor_bridge_models.AnchoredCaretScrollPlan
+
+pub fn editor_bridge_models__view_plan_backspace_guard(String, Bool, Int32, Int32) -> Bool
+
+pub fn editor_bridge_models__view_plan_click_link(Bool, Bool, Bool, Bool, Int32, Bool, String) -> @editor_bridge_models.ClickLinkActionPlan
+
+pub fn editor_bridge_models__view_plan_crdt_closed_action(Bool, Bool) -> String
+
+pub fn editor_bridge_models__view_plan_crdt_committed_event(Bool, Bool, String, String, Bool, String, String, Bool, Bool, Int32, Int32) -> @editor_bridge_models.CrdtCommittedEventPlan
+
+pub fn editor_bridge_models__view_plan_crdt_error_event(Bool, String, String, Bool, Bool) -> @editor_bridge_models.CrdtErrorEventPlan
+
+pub fn editor_bridge_models__view_plan_crdt_external_sync_event(Bool, Bool, Bool, String, String, Bool) -> @editor_bridge_models.CrdtExternalSyncPlan
+
+pub fn editor_bridge_models__view_plan_crdt_fallback_event(Bool, String, Bool, Bool, String, Bool) -> @editor_bridge_models.CrdtFallbackEventPlan
+
+pub fn editor_bridge_models__view_plan_crdt_flush_confirmed(String, String, Bool, Bool) -> @editor_bridge_models.CrdtFlushConfirmedPlan
+
+pub fn editor_bridge_models__view_plan_crdt_schedule_guard(Int32, Int32, String, String, Bool, Bool, Bool, Int32) -> @editor_bridge_models.CrdtScheduleGuardPlan
+
+pub fn editor_bridge_models__view_plan_crdt_user_display_name(String, String) -> String
+
+pub fn editor_bridge_models__view_plan_detach_crdt_idle(Bool, Bool, Bool, Bool, Bool, Bool, Bool, Bool, Bool, Bool, Bool, Bool, Bool) -> @editor_bridge_models.DetachCrdtPlan
+
+pub fn editor_bridge_models__view_plan_dispatch_doc_change(Bool, Bool, Bool, Bool, Bool, Bool, Bool, Bool, Bool, Bool, Bool, Bool, Bool, Bool, Bool) -> @editor_bridge_models.DispatchDocChangePlan
+
+pub fn editor_bridge_models__view_plan_dispatch_selection(Bool, Bool, Bool, Bool, Bool, Bool) -> @editor_bridge_models.DispatchSelectionPlan
+
+pub fn editor_bridge_models__view_plan_escape_key(Bool, Bool, Bool, Bool, Bool, String, Bool, Bool, Bool) -> @editor_bridge_models.EscapeKeyPlan
+
+pub fn editor_bridge_models__view_plan_initial_draft_emit(Bool, Bool, Bool, String, Bool, String) -> Bool
+
+pub fn editor_bridge_models__view_plan_inline_attachment_sync(FixedArray[String], FixedArray[Bool], FixedArray[String], FixedArray[String], FixedArray[String]) -> @editor_bridge_models.InlineAttachmentSyncPlan
+
+pub fn editor_bridge_models__view_plan_key_down(Bool, String, Bool, Bool, Bool, Bool, Bool, Bool) -> @editor_bridge_models.ViewKeyDownPlan
+
+pub fn editor_bridge_models__view_plan_land_command_on_enter(Int32, Bool, Bool, Bool, String, String, String, Bool, Bool) -> @editor_bridge_models.LandCommandEnterPlan
+
+pub fn editor_bridge_models__view_plan_mention_menu_route(Bool, Bool, Bool, Bool, Bool, Bool, Bool) -> String
+
+pub fn editor_bridge_models__view_plan_mount_focus(Bool, String, Bool, Bool, Bool, Bool) -> @editor_bridge_models.MountFocusPlan
+
+pub fn editor_bridge_models__view_plan_upload_complete(Bool, Bool, Bool, Bool, String, Bool, String, String) -> @editor_bridge_models.UploadCompletePlan
+
+pub fn editor_bridge_models__view_plan_vertical_nav_index(Int32, Int32, Bool) -> Int32
+
+pub fn editor_bridge_models__view_should_paste_transfer_files(FixedArray[String], FixedArray[String], String) -> Bool
+
+pub fn lib_core__broadcast_channel_name(String, String, String) -> String
+
+pub fn lib_core__build_public_og_preview_path(String, String, String) -> String?
+
+pub fn lib_core__build_public_page_json_ld(String, String, String, String, String, String, String, FixedArray[@lib_core.MbtPublicPageAuthor], String, String) -> String
+
+pub fn lib_core__build_public_page_og_card_path(String, String, Double, Bool, Double) -> String
+
+pub fn lib_core__build_public_signup_path(String, String) -> String
+
+pub fn lib_core__build_traced_line_rows(String, String?, FixedArray[@lib_core.MbtTraceSpanInput]) -> FixedArray[@lib_core.MbtTracedLineRowPlan]
+
+pub fn lib_core__classify_api_error(Int32, String, String, Bool, Bool, String, String) -> @lib_core.MbtUserFacingError
+
+pub fn lib_core__classify_evaluated_meta(String, Bool, Bool, Bool, Int32) -> @lib_core.MbtEvaluatedMeta
+
+pub fn lib_core__classify_non_api_error(String, String, Bool, Bool, String, String, Bool) -> @lib_core.MbtNonApiErrorDecision
+
+pub fn lib_core__compute_attributed_share_params(String, String, String, String) -> @lib_core.MbtAttributedShareParams
+
+pub fn lib_core__compute_relative_time_parts(Bool, Double, Double) -> @lib_core.MbtRelativeTimeParts
+
+pub fn lib_core__compute_tabular_columns(FixedArray[@lib_core.MbtTabularRowShape]) -> FixedArray[String]?
+
+pub fn lib_core__compute_x_intent_plan(String, String, String) -> @lib_core.MbtXIntentPlan
+
+pub fn lib_core__create_human_packet_state() -> @lib_core.MbtHumanPacketState
+
+pub fn lib_core__create_persist_queue_state(Double) -> @lib_core.MbtPersistQueueState
+
+pub fn lib_core__decide_hub_hop_error(String, Bool) -> String
+
+pub fn lib_core__decide_hub_hop_response(String, Int32, Bool, Bool, Bool) -> @lib_core.MbtHubHopResponseDecision
+
+pub fn lib_core__decide_hub_renewal_outcome(String) -> String
+
+pub fn lib_core__evaluate_calc_formula(String, FixedArray[@lib_core.MbtCalcVar]) -> @lib_core.MbtCalcEvalResult
+
+pub fn lib_core__extract_guide_body_after_heading(String, Int32) -> String
+
+pub fn lib_core__extract_public_page_faqs(String) -> FixedArray[@lib_core.MbtFaqItemData]
+
+pub fn lib_core__extract_public_page_image_matches(String) -> FixedArray[@lib_core.MbtMarkdownImageMatch]
+
+pub fn lib_core__extract_public_page_summary_candidates(String) -> FixedArray[String]
+
+pub fn lib_core__extract_request_host(String, String) -> String
+
+pub fn lib_core__finalize_public_page_summary_paragraph(String) -> String
+
+pub fn lib_core__format_compact_flat_record_summary(FixedArray[String], FixedArray[String]) -> String
+
+pub fn lib_core__format_duration_ms(Bool, Double) -> String?
+
+pub fn lib_core__format_fallback_broadcast_sender_id(Double, String) -> String
+
+pub fn lib_core__format_inline_trace_summary(@lib_core.MbtInlineTraceEntryInput, @lib_core.MbtInlineTraceRequestInput?) -> @lib_core.MbtInlineTraceSummary?
+
+pub fn lib_core__format_problem_count(String, String, Int32) -> String
+
+pub fn lib_core__format_problem_template(String, String, String) -> String
+
+pub fn lib_core__format_scalar_preview_array(Int32) -> String
+
+pub fn lib_core__format_scalar_preview_object_keys(FixedArray[String]) -> String
+
+pub fn lib_core__format_scalar_preview_string(String) -> String
+
+pub fn lib_core__format_stalled_turn_settled_summary(String, Bool, String, Bool, Int32, Int32) -> String
+
+pub fn lib_core__format_stalled_turn_title(String, Bool, String, Bool, Int32, Bool, Int32) -> String
+
+pub fn lib_core__format_user_facing_problem(String, String, Bool, Bool) -> @lib_core.MbtUserFacingError
+
+pub fn lib_core__get_connector_agent_use_cases(String) -> FixedArray[String]
+
+pub fn lib_core__get_problem_copy_static(String) -> @lib_core.MbtProblemCopyStatic
+
+pub fn lib_core__get_xmatrix_proxy_route_meta(String) -> @lib_core.MbtProxyRouteMeta?
+
+pub fn lib_core__group_connector_indices(FixedArray[@lib_core.MbtConnectorListItem], FixedArray[@lib_core.MbtConnectionStatus]) -> FixedArray[@lib_core.MbtConnectorGroupIndices]
+
+pub fn lib_core__guide_base_path(String) -> String
+
+pub fn lib_core__human_packet_dispose(@lib_core.MbtHumanPacketState) -> Bool
+
+pub fn lib_core__human_packet_push(@lib_core.MbtHumanPacketState, Bool, String, String, String, Bool, Int32, Bool, Int32) -> String
+
+pub fn lib_core__human_packet_take(@lib_core.MbtHumanPacketState) -> Bool
+
+pub fn lib_core__is_abort_error_name(String) -> Bool
+
+pub fn lib_core__is_deferred_human_frame(String, String, Bool, Int32, Bool) -> Bool
+
+pub fn lib_core__is_eligible_external_og_image_url(String) -> Bool
+
+pub fn lib_core__is_session_ended_message(String) -> Bool
+
+pub fn lib_core__line_range_offsets(String, Int32, Int32) -> @lib_core.MbtLineRangeOffsets?
+
+pub fn lib_core__match_owned_card_index_for_request(String, String, String, FixedArray[@lib_core.MbtOwnedCardCandidateInput]) -> Int32
+
+pub fn lib_core__order_connector_indices(FixedArray[@lib_core.MbtConnectorListItem], FixedArray[@lib_core.MbtConnectionStatus]) -> FixedArray[Int32]
+
+pub fn lib_core__parse_calc_block(String) -> @lib_core.MbtCalcBlockData?
+
+pub fn lib_core__parse_checklist_block(String) -> @lib_core.MbtChecklistBlockData?
+
+pub fn lib_core__parse_compare_block(String) -> @lib_core.MbtCompareBlockData?
+
+pub fn lib_core__parse_connector_receipt_body(String) -> @lib_core.MbtReceiptBodyResult
+
+pub fn lib_core__parse_connector_repl_cell(String, String, String, Int32, Int32, Bool, Int32, Int32) -> @lib_core.MbtParsedConnectorReplCell?
+
+pub fn lib_core__parse_faq_block(String) -> @lib_core.MbtFaqBlockData?
+
+pub fn lib_core__parse_guide_front_matter(String) -> @lib_core.MbtGuideFrontMatter?
+
+pub fn lib_core__parse_poll_block(String) -> @lib_core.MbtPollBlockData?
+
+pub fn lib_core__persist_queue_cancel_timers(@lib_core.MbtPersistQueueState) -> @lib_core.MbtPersistCancelResult
+
+pub fn lib_core__persist_queue_flush_pending(@lib_core.MbtPersistQueueState, Bool) -> @lib_core.MbtPersistFlushResult
+
+pub fn lib_core__persist_queue_hold_timers(@lib_core.MbtPersistQueueState) -> @lib_core.MbtPersistHoldResult
+
+pub fn lib_core__persist_queue_on_batch_timer_fired(@lib_core.MbtPersistQueueState, Bool) -> FixedArray[String]
+
+pub fn lib_core__persist_queue_on_immediate_timer_fired(@lib_core.MbtPersistQueueState, String) -> Unit
+
+pub fn lib_core__persist_queue_purge_all(@lib_core.MbtPersistQueueState) -> @lib_core.MbtPersistCancelResult
+
+pub fn lib_core__persist_queue_purge_channel(@lib_core.MbtPersistQueueState, String) -> Bool
+
+pub fn lib_core__persist_queue_record_persisted(@lib_core.MbtPersistQueueState, String, Double) -> Unit
+
+pub fn lib_core__persist_queue_schedule(@lib_core.MbtPersistQueueState, String, Bool, Double, Bool) -> @lib_core.MbtPersistSchedulePlan
+
+pub fn lib_core__persist_queue_should_delete_missing(Int32) -> Bool
+
+pub fn lib_core__plan_hub_transport_attempt(@lib_core.MbtHubTransportAttemptInput) -> @lib_core.MbtHubTransportPlan
+
+pub fn lib_core__public_page_description(Bool, String, String) -> String
+
+pub fn lib_core__public_page_language(String, String) -> String
+
+pub fn lib_core__public_page_legacy_canonical_path(String, String, String) -> String
+
+pub fn lib_core__public_page_media_route(String, String, String, String) -> String
+
+pub fn lib_core__resolve_guide_slug_file(FixedArray[String]) -> String?
+
+pub fn lib_core__resolve_human_packet_ms(Bool, Double, Bool) -> Double
+
+pub fn lib_core__resolve_xmatrix_proxy_target(Int32, String, FixedArray[@lib_core.MbtKeyValue], FixedArray[@lib_core.MbtKeyValue], String, FixedArray[String]) -> @lib_core.MbtProxyTargetResolution
+
+pub fn lib_core__rewrite_guide_link_href(String) -> @lib_core.MbtGuideLinkRewrite?
+
+pub fn lib_core__should_deliver_broadcast_event(Bool, String, String, String, String) -> Bool
+
+pub fn lib_core__should_redirect_non_public_reader(String, String, String, String, String, Bool) -> Bool
+
+pub fn lib_core__split_highlighted_html_lines(String) -> FixedArray[String]
+
+pub fn lib_core__summarize_trace_header(String, Bool, Double, FixedArray[@lib_core.MbtHeaderTraceEntry], FixedArray[@lib_core.MbtHeaderRequestInfo]) -> @lib_core.MbtTraceHeaderStamp?
+
+pub fn memory_selection__alc_complete_launch_fragment(String, Int32, Int32, Bool, Int32, Bool, Bool, String) -> @memory_selection.MbtLaunchCompletionEdit
+
+pub fn memory_selection__alc_filter_launch_candidate_indices(FixedArray[@memory_selection.MbtLaunchCandidateFilterInput], String) -> FixedArray[Int32]
+
+pub fn memory_selection__alc_has_leading_horizontal_space(String) -> Bool
+
+pub fn memory_selection__alc_interleave_field_indices(FixedArray[String]) -> FixedArray[Int32]
+
+pub fn memory_selection__alc_is_summon_already_landed(Int32, Int32, FixedArray[@memory_selection.MbtPendingSummonSpan]) -> Bool
+
+pub fn memory_selection__alc_launch_field_candidate_indices(FixedArray[@memory_selection.MbtLaunchCandidateFilterInput], String) -> FixedArray[Int32]
+
+pub fn memory_selection__alc_launch_field_prefix(String) -> Bool
+
+pub fn memory_selection__alc_match_launch_field_candidate(String, Int32) -> @memory_selection.MbtActiveLaunchField?
+
+pub fn memory_selection__alc_select_summon_at_completion(String, Int32, FixedArray[@memory_selection.MbtSummonSpan]) -> Int32
+
+pub fn memory_selection__alc_summon_condition_indices(FixedArray[@memory_selection.MbtLaunchCandidateFilterInput], String) -> FixedArray[Int32]
+
+pub fn memory_selection__alc_summon_start_indices(FixedArray[@memory_selection.MbtLaunchCandidateFilterInput]) -> FixedArray[Int32]
+
+pub fn memory_selection__cs_collect_splittable_host_anchor_ends_json(String, String) -> String
+
+pub fn memory_selection__cs_collect_visible_hast_text_json(String) -> String
+
+pub fn memory_selection__cs_comment_anchor_style(String, Bool) -> String
+
+pub fn memory_selection__cs_emit_inline_comment_slots_json(String, String, String, String) -> String
+
+pub fn memory_selection__cs_extract_reading_focus_range(String, String) -> @memory_selection.MbtTextRange?
+
+pub fn memory_selection__cs_extract_runs_and_code_spans_json(String, String?) -> String
+
+pub fn memory_selection__cs_normalize_raw_offset_for_lf(String, Int32) -> Int32
+
+pub fn memory_selection__cs_selection_background(String, Double) -> String
+
+pub fn memory_selection__cs_slice_hast_text_node_json(String, String, Int32, Int32) -> String
+
+pub fn memory_selection__cs_wrap_selections_and_collect_hosts_json(String, String) -> @memory_selection.MbtWrapAndHostsResult
+
+pub fn memory_selection__dsp_derive_setup_progress(@memory_selection.MbtDesktopSetupInput, @memory_selection.MbtDesktopSetupStrings) -> @memory_selection.MbtDesktopSetupProgress
+
+pub fn memory_selection__dsp_infer_daemon_phase(Bool, String, String, String) -> String?
+
+pub fn memory_selection__dsp_poll_interval_ms(Double) -> Int32
+
+pub fn memory_selection__dsp_strip_version_prefix(String) -> String
+
+pub fn memory_selection__dss_apply_optimistic_switch(@memory_selection.MbtStandbyCollaborator, FixedArray[@memory_selection.MbtStandbyCollaborator]) -> @memory_selection.MbtOptimisticSwitchResult
+
+pub fn memory_selection__dss_build_standby_query_snapshot(@memory_selection.MbtStandbyCollaborator?, FixedArray[@memory_selection.MbtStandbyCollaborator], Bool, Bool, Bool) -> @memory_selection.MbtStandbyQuerySnapshot
+
+pub fn memory_selection__dss_collaborator_key_of(@memory_selection.MbtStandbyCollaborator) -> @memory_selection.MbtStandbyCollaboratorKey
+
+pub fn memory_selection__dss_create_empty_scoped_view(String, Bool) -> @memory_selection.MbtScopedStandbyView
+
+pub fn memory_selection__dss_decode_standby_commit_json(String, @memory_selection.MbtStandbyCollaboratorKey?, Double) -> @memory_selection.MbtDecodedStandbyCommit
+
+pub fn memory_selection__dss_downgrade_expired_ready(@memory_selection.MbtStandbyCollaborator?, FixedArray[@memory_selection.MbtStandbyCollaborator]) -> @memory_selection.MbtDowngradedStandbySnapshot
+
+pub fn memory_selection__dss_is_ready_expired(Bool, Double, Double, Double) -> Bool
+
+pub fn memory_selection__dss_parse_response_json(String) -> @memory_selection.MbtParsedStandbyResponse
+
+pub fn memory_selection__dss_project_collaborator_hint(@memory_selection.MbtStandbyCollaborator?) -> @memory_selection.MbtStandbyCollaboratorHint?
+
+pub fn memory_selection__dss_project_scoped_view(@memory_selection.MbtScopedStandbyView, String, Bool) -> @memory_selection.MbtScopedStandbyView
+
+pub fn memory_selection__dss_resolve_committed_rollback(@memory_selection.MbtCommittedStandbySnapshot, Double, Double) -> @memory_selection.MbtCommittedStandbySnapshot
+
+pub fn memory_selection__dss_resolve_panel_state(@memory_selection.MbtStandbyQuerySnapshot, @memory_selection.MbtSpaceAgentCatalogSnapshot, Bool) -> @memory_selection.MbtDraftStandbyPanelState
+
+pub fn memory_selection__dss_snapshot_has_ready_slot(@memory_selection.MbtStandbyCollaborator?, FixedArray[@memory_selection.MbtStandbyCollaborator]) -> Bool
+
+pub fn memory_selection__dss_summarize_registrations(Bool, Bool, FixedArray[@memory_selection.MbtStandbyRegistrationFact]) -> @memory_selection.MbtSpaceAgentCatalogSnapshot
+
+pub fn memory_selection__flm_assign_entries(FixedArray[@memory_selection.MbtFlowMemoryEntryInput], FixedArray[@memory_selection.MbtTimedFlowMemoryMessage], FixedArray[String], FixedArray[String], FixedArray[String], String?, Bool) -> @memory_selection.MbtFlowMemoryAssignResult
+
+pub fn memory_selection__flm_earliest_message_ms(FixedArray[@memory_selection.MbtTimedFlowMemoryMessage]) -> @memory_selection.MbtEarliestMsResult
+
+pub fn memory_selection__flm_resolve_owner_message_id(Bool, Double, FixedArray[@memory_selection.MbtTimedFlowMemoryMessage], String?, String, String, Bool, Bool, Bool, Double) -> String?
+
+pub fn memory_selection__mdm_clip_rich_diff_preview_doc_json(String, Int32) -> String
+
+pub fn memory_selection__mdm_compact_rich_diff_doc_json(String, Int32, Int32, Int32, Int32, Int32) -> @memory_selection.MbtCompactRichDiffResult
+
+pub fn memory_selection__mdm_format_folded_text_preview(String, Int32) -> String
+
+pub fn memory_selection__mdm_should_await_revision_summary(String, Bool, Bool, Int32, Int32, Bool, Double, Double) -> Bool
+
+pub fn memory_selection__mdm_should_fold_removed_rich_diff(String, String) -> Bool
+
+pub fn memory_selection__msm_advance_slice_after_save(String, @memory_selection.MbtMemorySectionSlice, String) -> @memory_selection.MbtAdvanceSliceResult
+
+pub fn memory_selection__msm_build_save_payload(String, @memory_selection.MbtMemorySectionSlice, String) -> @memory_selection.MbtSliceSavePayload
+
+pub fn memory_selection__msm_compact_preview_text(String) -> @memory_selection.MbtCompactPreviewResult
+
+pub fn memory_selection__msm_extract_edited_slices(FixedArray[@memory_selection.MbtEditedGlimpseInput]) -> FixedArray[@memory_selection.MbtEditedMemorySliceTarget]
+
+pub fn memory_selection__msm_finalize_section_slice(String, Bool, String, String, Int32, Int32, Int32, String?, FixedArray[@memory_selection.MbtSectionProseBlock], Int32, Int32, Int32, Int32) -> @memory_selection.MbtMemorySectionSlice
+
+pub fn memory_selection__msm_find_memory_prose_block_range(String, String) -> @memory_selection.MbtTextRange?
+
+pub fn memory_selection__msm_format_section_for_save(String?, String) -> String
+
+pub fn memory_selection__msm_normalize_memory_match_text(String) -> String
+
+pub fn memory_selection__msm_prepare_section_slice(String, Bool, String, String, Int32, Int32, Int32, Int32, Int32, FixedArray[String], Bool, Int32, Bool, Int32) -> @memory_selection.MbtSliceWindowPrep
+
+pub fn memory_selection__msm_reconcile_slice(String, String, @memory_selection.MbtMemorySectionSlice, Bool, Int32, Int32) -> @memory_selection.MbtMemorySectionSlice?
+
+pub fn memory_selection__msm_resolve_diff_focus_texts(FixedArray[@memory_selection.MbtDiffFocusEntry], Bool, String, Bool, Int32) -> FixedArray[String]
+
+pub fn memory_selection__msm_split_section_prose_blocks(String, Int32, Int32) -> FixedArray[@memory_selection.MbtSectionProseBlock]
+
+pub fn memory_selection__msm_strip_redundant_leading_heading(String, String, String?) -> String
+
+pub fn memory_selection__pdh_attachment_place_from_src(String, String?) -> @memory_selection.MbtAttachmentPlace
+
+pub fn memory_selection__pdh_is_attachment_picture_row_json(String, String) -> Bool
+
+pub fn memory_selection__pdh_message_url_transform(String, Bool, Bool) -> String
+
+pub fn memory_selection__pdh_page_json_to_hast_json(String, Bool, Int32, String, String, String, String) -> @memory_selection.MbtPageJsonToHastResult
+
+pub fn memory_selection__sc_build_slash_commands(FixedArray[@memory_selection.MbtSlashTargetSortKey], FixedArray[@memory_selection.MbtRawSlashOption]) -> FixedArray[@memory_selection.MbtBuiltSlashCommand]
+
+pub fn memory_selection__sc_complete_slash_command_target(String, Int32, String, String) -> @memory_selection.MbtSlashCompletionEdit
+
+pub fn memory_selection__sc_complete_slash_command_token(String, Int32, String) -> @memory_selection.MbtSlashCompletionEdit
+
+pub fn memory_selection__sc_filter_slash_command_indices(FixedArray[@memory_selection.MbtSlashFilterCommandInput], String) -> FixedArray[Int32]
+
+pub fn memory_selection__sc_filter_slash_target_indices(FixedArray[@memory_selection.MbtSlashFilterTargetInput], String) -> FixedArray[Int32]
+
+pub fn memory_selection__sc_find_active_slash_command(String, Int32) -> @memory_selection.MbtActiveSlashCommand?
+
+pub fn memory_selection__sc_normalize_slash_token(String) -> String
+
+pub fn memory_selection__stabilize_streaming_markdown_links(String) -> @memory_selection.MbtStabilizedStreamingLinks
+
+pub fn shell_state__ss_advance_channel_watermark(@shell_state.MbtOutgoingWatermarkInput) -> @shell_state.MbtOutgoingWatermarkResult
+
+pub fn shell_state__ss_audit_revoked_spaces(@shell_state.MbtRevokedSpacesAuditInput) -> @shell_state.MbtRevokedSpacesAuditResult
+
+pub fn shell_state__ss_build_agent_registration_command_json(@shell_state.MbtRegistrationCommandBuildInput) -> String
+
+pub fn shell_state__ss_build_collaborator_action_json(@shell_state.MbtCollaboratorActionPayloadInput) -> String
+
+pub fn shell_state__ss_build_embed_channel_path(String, String) -> String
+
+pub fn shell_state__ss_build_history_preload_key(String?, String, String) -> String
+
+pub fn shell_state__ss_build_space_channels_path(String) -> String
+
+pub fn shell_state__ss_build_space_pages_path(String) -> String
+
+pub fn shell_state__ss_build_space_preferred_language_metadata_json(Bool, Bool, String, String) -> @shell_state.MbtSpaceLanguagePatchResult
+
+pub fn shell_state__ss_build_string_tuple_key(FixedArray[String]) -> String
+
+pub fn shell_state__ss_can_change_message(@shell_state.MbtChangeMessageGuardInput) -> Bool
+
+pub fn shell_state__ss_can_prepare_fast_channel_switch(@shell_state.MbtPrepareFastSwitchInput) -> Bool
+
+pub fn shell_state__ss_can_prewarm_older_history(@shell_state.MbtOlderPrefetchEligibilityInput) -> Bool
+
+pub fn shell_state__ss_can_reconnect_desktop_machine(@shell_state.MbtReconnectPrecheckInput) -> Bool
+
+pub fn shell_state__ss_can_stage_fast_frame0_switch(@shell_state.MbtFastSwitchEligibilityInput) -> Bool
+
+pub fn shell_state__ss_can_update_channel_visibility(@shell_state.MbtChannelVisibilityGuardInput) -> Bool
+
+pub fn shell_state__ss_check_account_unchanged(String, String?, String?, String) -> Bool
+
+pub fn shell_state__ss_check_add_local_workspace(@shell_state.MbtAddLocalWorkspaceGuardInput) -> @shell_state.MbtLocalActionGuardResult
+
+pub fn shell_state__ss_check_desktop_daemon_start(@shell_state.MbtDaemonStartGuardInput) -> @shell_state.MbtDaemonStartGuardPlan
+
+pub fn shell_state__ss_check_open_agent_create(@shell_state.MbtOpenAgentCreateGuardInput) -> @shell_state.MbtOpenAgentCreateGuardResult
+
+pub fn shell_state__ss_collect_agent_sender_ids(FixedArray[String]) -> FixedArray[String]
+
+pub fn shell_state__ss_collect_event_view_channel_ids(FixedArray[String]) -> FixedArray[String]
+
+pub fn shell_state__ss_compute_desktop_frame_class(String?, Bool) -> String?
+
+pub fn shell_state__ss_compute_local_setup_ready(@shell_state.MbtLocalSetupReadyInput) -> Bool
+
+pub fn shell_state__ss_compute_switch_approx_count(@shell_state.MbtSwitchApproxCountInput) -> Double
+
+pub fn shell_state__ss_compute_window_title(String, Bool, String, String) -> String
+
+pub fn shell_state__ss_derive_embed_display_state(@shell_state.MbtEmbedDisplayStateInput) -> @shell_state.MbtEmbedDisplayState
+
+pub fn shell_state__ss_derive_opening_frame_state(@shell_state.MbtOpeningFrameStateInput) -> @shell_state.MbtOpeningFrameState
+
+pub fn shell_state__ss_diff_observed_channel_read_sequences(FixedArray[@shell_state.MbtChannelReadSeqEntry], FixedArray[@shell_state.MbtObservedReadSeqEntry]) -> FixedArray[@shell_state.MbtChannelReadSeqUpdate]
+
+pub fn shell_state__ss_evaluate_collaborator_reconcile(@shell_state.MbtReconcileEvalInput) -> @shell_state.MbtReconcileEvalResult
+
+pub fn shell_state__ss_fast_switch_target_matches_tail(@shell_state.MbtFastSwitchTargetMatchInput) -> Bool
+
+pub fn shell_state__ss_filter_new_edit_attachments(FixedArray[@shell_state.MbtAttachmentIdentity], FixedArray[@shell_state.MbtAttachmentIdentity]) -> FixedArray[Int32]
+
+pub fn shell_state__ss_find_stale_provisional_channels(String, FixedArray[@shell_state.MbtStaleProvisionalCatalogRow], FixedArray[String]) -> FixedArray[String]
+
+pub fn shell_state__ss_format_desktop_notification_body(String?, String) -> String
+
+pub fn shell_state__ss_is_dismiss_recall_tolerable_error(Bool, Int32) -> Bool
+
+pub fn shell_state__ss_is_history_cache_shown(@shell_state.MbtHistoryCacheShownInput) -> Bool
+
+pub fn shell_state__ss_is_lifecycle_control_blocked(@shell_state.MbtLifecycleGuardInput) -> Bool
+
+pub fn shell_state__ss_is_permanent_outbox_refusal(Bool, Int32) -> Bool
+
+pub fn shell_state__ss_merge_channel_high_water(@shell_state.MbtHighWaterMergeInput) -> @shell_state.MbtHighWaterMergeResult
+
+pub fn shell_state__ss_plan_agent_trace_channel_reconcile(@shell_state.MbtAgentTraceReconcileInput) -> @shell_state.MbtAgentTraceReconcilePlan
+
+pub fn shell_state__ss_plan_agent_trace_invalidate(@shell_state.MbtAgentTraceInvalidateInput) -> @shell_state.MbtAgentTraceInvalidatePlan
+
+pub fn shell_state__ss_plan_app_view_change(@shell_state.MbtAppViewChangeInput) -> @shell_state.MbtAppViewChangePlan
+
+pub fn shell_state__ss_plan_apply_channel_history(@shell_state.MbtApplyChannelHistoryInput) -> @shell_state.MbtApplyChannelHistoryPlan
+
+pub fn shell_state__ss_plan_apply_focus_history(@shell_state.MbtApplyFocusHistoryInput) -> @shell_state.MbtApplyFocusHistoryPlan
+
+pub fn shell_state__ss_plan_authoritative_head_update(@shell_state.MbtAuthoritativeHeadUpdateInput) -> @shell_state.MbtAuthoritativeHeadUpdateResult
+
+pub fn shell_state__ss_plan_begin_conversation_recovery(@shell_state.MbtBeginConversationRecoverInput) -> @shell_state.MbtBeginConversationRecoverPlan
+
+pub fn shell_state__ss_plan_canonical_path_sync(@shell_state.MbtCanonicalPathSyncInput) -> @shell_state.MbtCanonicalPathSyncPlan
+
+pub fn shell_state__ss_plan_channel_navigation(@shell_state.MbtChannelNavigationPlanInput) -> @shell_state.MbtChannelNavigationPlan
+
+pub fn shell_state__ss_plan_channel_summary_sync(@shell_state.MbtChannelSummarySyncInput) -> @shell_state.MbtChannelSummarySyncPlan
+
+pub fn shell_state__ss_plan_channel_switch_intent(@shell_state.MbtSwitchIntentInput) -> @shell_state.MbtSwitchIntentPlan
+
+pub fn shell_state__ss_plan_create_new_conversation(@shell_state.MbtCreateNewConversationInput) -> @shell_state.MbtCreateNewConversationPlan
+
+pub fn shell_state__ss_plan_create_space(@shell_state.MbtCreateSpacePlanInput) -> @shell_state.MbtCreateSpacePlan
+
+pub fn shell_state__ss_plan_delete_space(@shell_state.MbtSpaceDeletePlanInput) -> @shell_state.MbtSpaceDeletePlan
+
+pub fn shell_state__ss_plan_deliver_outgoing_message(@shell_state.MbtDeliverOutgoingInput) -> @shell_state.MbtDeliverOutgoingPlan
+
+pub fn shell_state__ss_plan_desktop_cli_session_saved_step(@shell_state.MbtCliSessionSavedStepInput) -> @shell_state.MbtCliSessionSavedStepPlan
+
+pub fn shell_state__ss_plan_desktop_notification_reply(Bool, String, String) -> Bool
+
+pub fn shell_state__ss_plan_dismiss_problem_message(@shell_state.MbtDismissProblemPlanInput) -> @shell_state.MbtDismissProblemPlan
+
+pub fn shell_state__ss_plan_edit_message(@shell_state.MbtEditMessagePlanInput) -> @shell_state.MbtEditMessagePlan
+
+pub fn shell_state__ss_plan_embed_open_path(String) -> @shell_state.MbtEmbedOpenPlan
+
+pub fn shell_state__ss_plan_embed_start_conversation(@shell_state.MbtEmbedStartPlanInput) -> @shell_state.MbtEmbedStartPlan
+
+pub fn shell_state__ss_plan_focus_dispatch(@shell_state.MbtFocusDispatchInput) -> @shell_state.MbtFocusDispatchPlan
+
+pub fn shell_state__ss_plan_forget_deleted_channel(@shell_state.MbtForgetDeletedChannelInput) -> @shell_state.MbtForgetDeletedChannelPlan
+
+pub fn shell_state__ss_plan_handoff_agent_instance(@shell_state.MbtHandoffAgentPlanInput) -> @shell_state.MbtHandoffAgentPlan
+
+pub fn shell_state__ss_plan_head_catch_up_step(@shell_state.MbtHeadCatchUpStepInput) -> @shell_state.MbtHeadCatchUpStepPlan
+
+pub fn shell_state__ss_plan_history_clear_or_invalidate(@shell_state.MbtHistoryClearOrInvalidateInput) -> @shell_state.MbtHistoryClearOrInvalidatePlan
+
+pub fn shell_state__ss_plan_history_page_post_process(@shell_state.MbtHistoryPagePostProcessInput) -> @shell_state.MbtHistoryPagePostProcessPlan
+
+pub fn shell_state__ss_plan_history_query_scope(@shell_state.MbtHistoryQueryScopeInput) -> @shell_state.MbtHistoryQueryScopePlan
+
+pub fn shell_state__ss_plan_install_desktop_cli_result(@shell_state.MbtInstallDesktopCliResultInput) -> @shell_state.MbtInstallDesktopCliResultPlan
+
+pub fn shell_state__ss_plan_internal_app_link(@shell_state.MbtInternalLinkRouteInput) -> @shell_state.MbtInternalLinkRoutePlan
+
+pub fn shell_state__ss_plan_internal_channel_link_resolution(@shell_state.MbtInternalChannelLinkPlanInput) -> @shell_state.MbtInternalChannelLinkPlan
+
+pub fn shell_state__ss_plan_interrupt_agent_instance(@shell_state.MbtInterruptAgentPlanInput) -> @shell_state.MbtInterruptAgentPlan
+
+pub fn shell_state__ss_plan_jump_seek(@shell_state.MbtJumpSeekGuardInput) -> @shell_state.MbtJumpSeekPlan
+
+pub fn shell_state__ss_plan_last_conversation_reopen(@shell_state.MbtLastConversationReopenInput) -> @shell_state.MbtLastConversationReopenPlan
+
+pub fn shell_state__ss_plan_older_history_load(@shell_state.MbtOlderHistoryLoadGuardInput) -> @shell_state.MbtOlderHistoryLoadPlan
+
+pub fn shell_state__ss_plan_older_page_commit(@shell_state.MbtOlderPageCommitInput) -> @shell_state.MbtOlderPageCommitPlan
+
+pub fn shell_state__ss_plan_open_human_profile(@shell_state.MbtOpenHumanProfileInput) -> @shell_state.MbtOpenHumanProfilePlan
+
+pub fn shell_state__ss_plan_outgoing_send_failure(@shell_state.MbtOutgoingSendFailureInput) -> @shell_state.MbtOutgoingSendFailurePlan
+
+pub fn shell_state__ss_plan_pointer_row_intent(@shell_state.MbtPointerRowIntentInput) -> @shell_state.MbtPointerRowIntentPlan
+
+pub fn shell_state__ss_plan_preload_channel_history(@shell_state.MbtPreloadPlanInput) -> @shell_state.MbtPreloadPlan
+
+pub fn shell_state__ss_plan_purge_revoked_space(@shell_state.MbtPurgeRevokedSpaceInput) -> @shell_state.MbtPurgeRevokedSpacePlan
+
+pub fn shell_state__ss_plan_reborn_agent_instance(@shell_state.MbtRebornAgentPlanInput) -> @shell_state.MbtRebornAgentPlan
+
+pub fn shell_state__ss_plan_reborn_message_sender(@shell_state.MbtRebornSenderPlanInput) -> @shell_state.MbtRebornSenderPlan
+
+pub fn shell_state__ss_plan_reconnect_post_save(@shell_state.MbtReconnectPostSaveInput) -> @shell_state.MbtReconnectPostSavePlan
+
+pub fn shell_state__ss_plan_remote_history_apply(@shell_state.MbtRemoteHistoryApplyInput) -> @shell_state.MbtRemoteHistoryApplyPlan
+
+pub fn shell_state__ss_plan_rename_entity(@shell_state.MbtRenameEntityInput) -> @shell_state.MbtRenameEntityPlan
+
+pub fn shell_state__ss_plan_reopened_conversation_fallback(@shell_state.MbtReopenedFallbackInput) -> @shell_state.MbtReopenedFallbackPlan
+
+pub fn shell_state__ss_plan_resolve_unsent_message(@shell_state.MbtResolveUnsentInput) -> @shell_state.MbtResolveUnsentPlan
+
+pub fn shell_state__ss_plan_route_selection_change(@shell_state.MbtRouteSelectionDiffInput) -> @shell_state.MbtRouteSelectionDiffPlan
+
+pub fn shell_state__ss_plan_send_channel_message(@shell_state.MbtSendChannelGuardInput) -> @shell_state.MbtSendChannelPlan
+
+pub fn shell_state__ss_plan_sidecar_application(@shell_state.MbtSidecarApplyInput) -> @shell_state.MbtSidecarApplyPlan
+
+pub fn shell_state__ss_plan_sidecar_invalidation_on_revision(@shell_state.MbtRevisionSidecarInvalidationInput) -> @shell_state.MbtRevisionSidecarInvalidationPlan
+
+pub fn shell_state__ss_plan_start_blank_space(Bool, Bool, String?) -> @shell_state.MbtStartBlankSpacePlan
+
+pub fn shell_state__ss_plan_startup_gate(@shell_state.MbtStartupGateInput) -> @shell_state.MbtStartupGatePlan
+
+pub fn shell_state__ss_plan_stop_agent_instance(@shell_state.MbtStopAgentPlanInput) -> @shell_state.MbtStopAgentPlan
+
+pub fn shell_state__ss_plan_switch_checkpoint_arm(@shell_state.MbtSwitchCheckpointInput) -> @shell_state.MbtSwitchCheckpointPlan
+
+pub fn shell_state__ss_plan_switch_stalled_stage(@shell_state.MbtSwitchStalledStageInput) -> @shell_state.MbtSwitchStalledStageResult
+
+pub fn shell_state__ss_plan_thread_root_context(@shell_state.MbtThreadRootContextGuardInput) -> @shell_state.MbtThreadRootContextGuardPlan
+
+pub fn shell_state__ss_plan_timeline_assembly_mode(@shell_state.MbtTimelineFastPathCheckInput) -> @shell_state.MbtTimelineFastPathPlan
+
+pub fn shell_state__ss_plan_timeline_jump_outcome(@shell_state.MbtTimelineJumpOutcomeInput) -> @shell_state.MbtTimelineJumpOutcomePlan
+
+pub fn shell_state__ss_plan_timeline_layout_pre_jump(@shell_state.MbtTimelineLayoutPreJumpInput) -> @shell_state.MbtTimelineLayoutPreJumpPlan
+
+pub fn shell_state__ss_plan_timeline_row_overlay(@shell_state.MbtLocalSaveOverlayInput) -> @shell_state.MbtLocalSaveOverlayResult
+
+pub fn shell_state__ss_plan_timeline_scroll_position_change(@shell_state.MbtTimelineScrollPosInput) -> @shell_state.MbtTimelineScrollPosPlan
+
+pub fn shell_state__ss_plan_timeline_tail_scroll(@shell_state.MbtTimelineTailScrollInput) -> @shell_state.MbtTimelineTailScrollPlan
+
+pub fn shell_state__ss_plan_timeline_unsent_action(@shell_state.MbtUnsentActionInput) -> @shell_state.MbtUnsentActionPlan
+
+pub fn shell_state__ss_plan_working_space_redirect(@shell_state.MbtWorkingSpaceRedirectInput) -> @shell_state.MbtWorkingSpaceRedirectPlan
+
+pub fn shell_state__ss_plan_workspace_load(@shell_state.MbtWorkspaceLoadPlanInput) -> @shell_state.MbtWorkspaceLoadPlan
+
+pub fn shell_state__ss_plan_workspace_refetch_interval(@shell_state.MbtWorkspaceRefetchIntervalInput) -> @shell_state.MbtWorkspaceRefetchIntervalResult
+
+pub fn shell_state__ss_project_renderable_outgoing(FixedArray[@shell_state.MbtOutgoingFilterItem], FixedArray[@shell_state.MbtAuthorizedHistoryItem]) -> FixedArray[@shell_state.MbtRenderableOutgoingMatch]
+
+pub fn shell_state__ss_reconcile_committed_attachments(FixedArray[@shell_state.MbtReconcileAttachmentItem], FixedArray[@shell_state.MbtCommittedAttachmentRef]) -> FixedArray[@shell_state.MbtReconciledAttachmentMeta]
+
+pub fn shell_state__ss_resolve_edit_attachment_ref(@shell_state.MbtAttachmentRefResolveInput) -> @shell_state.MbtAttachmentRefResolveResult
+
+pub fn shell_state__ss_resolve_live_trace_activity(@shell_state.MbtLiveTraceActivityInput) -> String?
+
+pub fn shell_state__ss_resolve_reconnect_hostname_fallback(@shell_state.MbtReconnectHostnameFallbackInput) -> @shell_state.MbtReconnectHostnameFallbackPlan
+
+pub fn shell_state__ss_resolve_referenced_channel_indices(String?, FixedArray[@shell_state.MbtMessageLinkSource], FixedArray[@shell_state.MbtChannelRefCandidate]) -> FixedArray[Int32]
+
+pub fn shell_state__ss_select_connector_result_channel_index(FixedArray[@shell_state.MbtConnectorResultChannelCandidate]) -> Int32
+
+pub fn shell_state__ss_select_desktop_notification_event_index(@shell_state.MbtDesktopNotifSelectInput) -> @shell_state.MbtDesktopNotifSelectResult
+
+pub fn shell_state__ss_should_auto_open_desktop_setup(@shell_state.MbtDesktopSetupAutoOpenInput) -> Bool
+
+pub fn shell_state__ss_should_check_local_runtime(Bool, Bool, Bool) -> Bool
+
+pub fn shell_state__ss_should_clear_selection_on_provisional_revoke(@shell_state.MbtRevokeProvisionalChannelInput) -> Bool
+
+pub fn shell_state__ss_should_fallback_recall_after_crdt_error(@shell_state.MbtRecallCrdtErrorInput) -> Bool
+
+pub fn shell_state__ss_should_force_replace_desktop_owner(@shell_state.MbtReconnectOwnerSwitchInput) -> Bool
+
+pub fn shell_state__ss_should_hold_timeline_bottom(@shell_state.MbtHoldBottomInput) -> Bool
+
+pub fn shell_state__ss_should_optimistically_patch_questionnaire(@shell_state.MbtQuestionnairePatchCheckInput) -> Bool
+
+pub fn shell_state__ss_should_request_live_channel_snapshot(@shell_state.MbtLiveRequestCompleteInput) -> Bool
+
+pub fn shell_state__ss_should_revalidate_on_merge_revision(@shell_state.MbtMergeHistoryRevisionCheckInput) -> Bool
+
+pub fn shell_state__ss_should_run_edit_picture_normalization(Int32, String) -> Bool
+
+pub fn shell_state__ss_should_seed_empty_created_channel(@shell_state.MbtCreateReceiptSeedInput) -> Bool
+
+pub fn shell_state__ss_should_stage_extension_pending_message(@shell_state.MbtExtensionPendingCheckInput) -> Bool
+
+pub fn shell_state__ss_should_start_desktop_cli_session_sync(@shell_state.MbtCliSessionSyncGuardInput) -> Bool
+
+pub fn shell_state__ss_sum_channel_mention_counts(FixedArray[Int32]) -> Int32
+
+pub fn shell_state__ss_validate_administered_member(@shell_state.MbtAdministeredMemberInput) -> @shell_state.MbtAdministeredMemberResult
+
+pub fn shell_state__ss_validate_invite_space_members(@shell_state.MbtInviteSpaceMembersInput) -> @shell_state.MbtAdministeredMemberResult
+
+pub fn shell_state__ss_validate_save_agent_config(@shell_state.MbtSaveAgentConfigValidateInput) -> @shell_state.MbtSaveAgentConfigValidation
+
+pub fn shell_state__ss_view_preserves_return_location(String) -> Bool
+
+pub fn ui_models__invocation_chip_status_json(String, String, Bool) -> String
+
+pub fn ui_models__invocation_continuation_view_json(String, Bool, String?, String?) -> String
+
+pub fn ui_models__invocation_control_next_step_json(String, String, String?, String?) -> String?
+
+pub fn ui_models__invocation_control_view_json(String, String?, String?, Bool) -> String
+
+pub fn ui_models__invocation_failure_description(String) -> String
+
+pub fn ui_models__invocation_failure_stage_label(String) -> String
+
+pub fn ui_models__invocation_handoff_successor_launch_index(FixedArray[String], FixedArray[String], String, String?) -> Int32
+
+pub fn ui_models__invocation_handoff_view_json(String?, Bool, Bool, Bool, String?, String?) -> String
+
+pub fn ui_models__invocation_instance_call_view_json(String) -> String
+
+pub fn ui_models__invocation_launch_instance_ordinal(String?) -> Int32
+
+pub fn ui_models__invocation_lifecycle_refusal_view_json(FixedArray[String], String?, String) -> String
+
+pub fn ui_models__invocation_match_message_launches_json(String) -> String
+
+pub fn ui_models__invocation_startup_duration(FixedArray[Double]) -> String?
+
+pub fn ui_models__invocation_stop_view_json(String, String, Int32, Bool, Bool, String?) -> String
+
+pub fn ui_models__invocation_summon_view_json(String, String, Bool, String?) -> String
+
+pub fn ui_models__invocation_turn_interrupt_view_json(String?, Bool) -> String
+
+pub fn ui_models__invocation_working_for(Double, Double) -> String
+
+pub fn ui_models__mention_agent_subject_id(String) -> String
+
+pub fn ui_models__mention_chip_label(String, String, String?) -> String
+
+pub fn ui_models__mention_directory_partition_json(FixedArray[String], FixedArray[String], FixedArray[String]) -> String
+
+pub fn ui_models__mention_extract_written_launch_token(String?, String) -> String?
+
+pub fn ui_models__mention_has_ordinal_suffix(String) -> Bool
+
+pub fn ui_models__mention_merge_invocation_targets_json(String) -> String
+
+pub fn ui_models__mention_plan_composer_spans_json(String) -> String
+
+pub fn ui_models__mention_split_segments_plan_json(Int32, String) -> String
+
+pub fn ui_models__mention_status_subject_id(String, String) -> String
+
+pub fn ui_models__overview_attention_key_json(String) -> String
+
+pub fn ui_models__overview_briefing_discussion_plan_json(String, String?, FixedArray[String], FixedArray[String]) -> String
+
+pub fn ui_models__overview_can_show_live_control(Bool, Bool, Bool, String?) -> Bool
+
+pub fn ui_models__overview_changes_indices_json(FixedArray[Double], Bool, Double, Double) -> String
+
+pub fn ui_models__overview_digest_signals_json(String, Int32) -> String
+
+pub fn ui_models__overview_is_virtual_page_id(String?) -> Bool
+
+pub fn ui_models__overview_kept_order_json(FixedArray[String], FixedArray[String], FixedArray[String?]) -> String
+
+pub fn ui_models__overview_lists_indices_json(String, String) -> String
+
+pub fn ui_models__overview_needs_by_age_indices_json(FixedArray[Double], Double) -> String
+
+pub fn ui_models__overview_needs_order_json(FixedArray[String], FixedArray[String], FixedArray[Double], FixedArray[String], FixedArray[String], FixedArray[Double]) -> String
+
+pub fn ui_models__overview_rank_live_flow_candidates_json(String, String, String?) -> String
+
+pub fn ui_models__overview_result_key(String, Int32) -> String
+
+pub fn ui_models__overview_seen_through_index(Bool, Double, FixedArray[Double]) -> Int32
+
+pub fn ui_models__overview_system_cell_attention(String) -> String
+
+pub fn ui_models__overview_system_harness_short_name(String) -> String
+
+pub fn ui_models__overview_system_status_json(String) -> String?
+
+pub fn ui_models__overview_system_visible_machines_indices_json(String, Int32) -> String
+
+pub fn ui_models__overview_tree_key(FixedArray[Int32], FixedArray[Int32]) -> String
+
+pub fn ui_models__overview_waits_indices_json(String, String) -> String
+
+pub fn ui_models__tcb_analyze_stale_safe_completion(String, String, String) -> @ui_models.TcbStaleCompletionAnalysis
+
+pub fn ui_models__tcb_ledger_context_matches(String, Int32, String, String) -> Bool
+
+pub fn ui_models__tcb_prepare_semantic_ledger(String, String?, String?, FixedArray[String], FixedArray[String]) -> @ui_models.TcbLedgerPrep
+
+pub fn ui_models__tcb_reduce_ime_envelope_plan(String, Bool, Bool, String, String, String, Bool, String, Int32, Int32, Int32, Int32, Bool) -> @ui_models.TcbImeEnvelopeDecision
+
+pub fn ui_models__timeline_extract_commit_sha(FixedArray[String], String) -> String?
+
+pub fn ui_models__timeline_fold_plan_json(String) -> String
+
+pub fn ui_models__timeline_format_pr_status_label(String, String?) -> String
+
+pub fn ui_models__timeline_parse_pr_ref_from_text_json(String) -> String?
+
+pub fn ui_models__timeline_parse_workflow_pr_event_json(String, String, String?, String?, Bool, String?, String, String) -> String?
+
+pub fn ui_models__timeline_pr_fact_key(String, Int32) -> String
+
+pub fn ui_models__timeline_pr_review_badge_copy_json(String, Int32) -> String?
+
+pub fn ui_models__voice_classify_dc_event_json(String) -> String?
+
+pub fn ui_models__voice_classify_sideband_event(String) -> String?
+
+pub fn ui_models__voice_collector_reduce_event_json(String, String, String?, Bool, Double, Double, Double, Int32, Int32) -> String
+
+pub fn ui_models__voice_collector_reduce_sample_json(String, String, Int32, Int32) -> String
+
+pub fn ui_models__voice_extract_track_settings_json(String, String?) -> String
+
+pub fn ui_models__voice_format_diagnostics_summary_json(String) -> String
+
+pub fn ui_models__voice_normalize_peer_state_tag(String?) -> String?
+
+pub fn ui_models__voice_sample_peer_stats_json(String, Int32, Double, Double, String?, String?) -> String
+
+pub fn voice_workspace_models__cl_channel_route_key(String, String) -> String
+
+pub fn voice_workspace_models__cl_channel_title(String, String) -> String
+
+pub fn voice_workspace_models__cl_effective_share_state(Bool, Bool, String, Bool, Bool, String, Bool, Bool, Bool, String, Bool, String, Bool, String, Bool, String) -> @voice_workspace_models.MbtEffectiveShareState
+
+pub fn voice_workspace_models__cl_entity_token(String, String) -> String
+
+pub fn voice_workspace_models__cl_exact_channel_id_from_decoded_key(String) -> String?
+
+pub fn voice_workspace_models__cl_parse_internal_path(FixedArray[String], String) -> @voice_workspace_models.MbtInternalPathTarget
+
+pub fn voice_workspace_models__cl_resolve_cached_space_id(FixedArray[String], FixedArray[String], String, String) -> String?
+
+pub fn voice_workspace_models__cl_resolve_channel_route_index(FixedArray[String], FixedArray[String], FixedArray[String], FixedArray[String], FixedArray[String], String, String, String, String) -> Int32
+
+pub fn voice_workspace_models__cl_resolve_space_route_key(FixedArray[String], FixedArray[String], FixedArray[String], FixedArray[String], String, String) -> String?
+
+pub fn voice_workspace_models__cl_route_channel_target(String, String) -> @voice_workspace_models.MbtRouteChannelTarget
+
+pub fn voice_workspace_models__cl_route_entity_token_from_key(String, String) -> String?
+
+pub fn voice_workspace_models__cl_sanitize_route_slug(String) -> String
+
+pub fn voice_workspace_models__cl_share_snapshot_tag(String, String, String, Bool, Bool, String) -> String
+
+pub fn voice_workspace_models__cl_space_route_key(Bool, String, String, String) -> String
+
+pub fn voice_workspace_models__fsd_build_multi_plan_json(String, Bool, Bool, Int32, Int32, Int32, String) -> String
+
+pub fn voice_workspace_models__fsd_build_single_plan_json(String, Bool, Int32, Int32, Int32, String) -> String
+
+pub fn voice_workspace_models__fsd_prepare_selection_json(String, Int32) -> String
+
+pub fn voice_workspace_models__il_apply_frame_json(String, String, Double, Int32) -> String
+
+pub fn voice_workspace_models__il_clear_live_work_json(String, String, Double) -> String
+
+pub fn voice_workspace_models__il_format_progress(Bool, String, String) -> String?
+
+pub fn voice_workspace_models__il_is_valid_frame_json(String, Int32) -> Bool
+
+pub fn voice_workspace_models__il_live_label(Bool, String, String) -> String?
+
+pub fn voice_workspace_models__il_resolve_phase_since(Bool, String, Double, Bool, Bool, Bool, String, Double) -> @voice_workspace_models.MbtPhaseSinceResult
+
+pub fn voice_workspace_models__ivm_advance_channel(Double, Double, String, Double, Double, Double, Double, Double, Double, Double) -> @voice_workspace_models.MbtChannelStepResult
+
+pub fn voice_workspace_models__ivm_clamp(Double, Double, Double) -> Double
+
+pub fn voice_workspace_models__ivm_elastic_scale(Double, Double) -> Double
+
+pub fn voice_workspace_models__ivm_elastic_view(Double, Double, Double, Double, Double, Double, Double) -> @voice_workspace_models.MbtViewTransform
+
+pub fn voice_workspace_models__ivm_evaluate_spring(Double, Double, Double, Double, Double, Double) -> @voice_workspace_models.MbtMotion
+
+pub fn voice_workspace_models__ivm_landing_velocity(Double, Double, Double, Double) -> Double
+
+pub fn voice_workspace_models__ivm_pan_limits(Double, Double, Double, Double, Double) -> @voice_workspace_models.MbtPoint
+
+pub fn voice_workspace_models__ivm_pinch_view(Double, Double, Double, Double, Double, Double, Double, Double) -> @voice_workspace_models.MbtViewTransform
+
+pub fn voice_workspace_models__ivm_project(Double, Double) -> Double
+
+pub fn voice_workspace_models__ivm_release_velocity_plan(FixedArray[@voice_workspace_models.MbtMotionSample], Double) -> @voice_workspace_models.MbtReleaseVelocityPlan
+
+pub fn voice_workspace_models__ivm_resist(Double, Double, Double, Double) -> Double
+
+pub fn voice_workspace_models__ivm_rubberband(Double, Double, Double) -> Double
+
+pub fn voice_workspace_models__ivm_sample_image_keyframes(@voice_workspace_models.MbtSpringTrackInput, @voice_workspace_models.MbtSpringTrackInput, @voice_workspace_models.MbtSpringTrackInput, Bool, @voice_workspace_models.MbtSpringTrackInput, Double, Int32) -> FixedArray[@voice_workspace_models.MbtImageKeyframe]
+
+pub fn voice_workspace_models__ivm_sample_opacity_keyframes(@voice_workspace_models.MbtSpringTrackInput, Double, Int32) -> FixedArray[Double]
+
+pub fn voice_workspace_models__ivm_settle_view(Double, Double, Double, Double, Double, Double, Double, Double, Double, Double) -> @voice_workspace_models.MbtViewTransform
+
+pub fn voice_workspace_models__ivm_spring_duration_ms(FixedArray[@voice_workspace_models.MbtSpringTrackInput], Double) -> Double
+
+pub fn voice_workspace_models__ivm_step_coast(Double, Double, Double, Double, Double, Double, Double) -> @voice_workspace_models.MbtMotion
+
+pub fn voice_workspace_models__ivm_step_spring(Double, Double, Double, Double, Double, Double) -> @voice_workspace_models.MbtMotion
+
+pub fn voice_workspace_models__ivm_thumbnail_view(Double, Double, Double, Double, Double, Double) -> @voice_workspace_models.MbtViewTransform
+
+pub fn voice_workspace_models__mct_project_json(String) -> String
+
+pub fn voice_workspace_models__pa_activation_funnel_json(String, Bool, Int32, Int32) -> String
+
+pub fn voice_workspace_models__pa_active_people_json(String, Int32, Int32) -> Int32
+
+pub fn voice_workspace_models__pa_bucket_groups_json(FixedArray[String], Int32) -> String
+
+pub fn voice_workspace_models__pa_change(Bool, Double, Bool, Double) -> @voice_workspace_models.MbtAdminChangeResult
+
+pub fn voice_workspace_models__pa_date_of(Int32) -> String
+
+pub fn voice_workspace_models__pa_day_number(String) -> Int32
+
+pub fn voice_workspace_models__pa_first_active_date_json(String) -> String?
+
+pub fn voice_workspace_models__pa_format_admin_day(String) -> String
+
+pub fn voice_workspace_models__pa_format_change(Bool, Double) -> String?
+
+pub fn voice_workspace_models__pa_format_percent(Bool, Double) -> String
+
+pub fn voice_workspace_models__pa_nice_ceiling(Double) -> Double
+
+pub fn voice_workspace_models__pa_period_bounds_json(String, String) -> @voice_workspace_models.MbtAdminPeriodBounds
+
+pub fn voice_workspace_models__pa_period_figures_json(String, String, Int32, Int32) -> String
+
+pub fn voice_workspace_models__pa_range_days(String) -> Int32
+
+pub fn voice_workspace_models__pa_recent_active_days(FixedArray[Int32], Int32, Int32) -> Int32
+
+pub fn voice_workspace_models__pa_registered_series_json(String, Double) -> String
+
+pub fn voice_workspace_models__pa_weekly_retention_json(String, Int32, Int32) -> String
+
+pub fn voice_workspace_models__ptm_actor_key(String, String, String, String) -> String
+
+pub fn voice_workspace_models__ptm_build_summary_labels(Int32, Double, Int32, Int32, FixedArray[String], FixedArray[String]) -> @voice_workspace_models.MbtProofSummaryLabels
+
+pub fn voice_workspace_models__ptm_format_actor_proof_line(Int32, Double, Int32, Int32, String) -> String
+
+pub fn voice_workspace_models__ptm_format_duration(Double) -> String
+
+pub fn voice_workspace_models__ptm_plan_actor_groups_json(String) -> String
+
+pub fn voice_workspace_models__ptm_plan_merge_trace(FixedArray[String], String) -> @voice_workspace_models.MbtMergeTracePlan
+
+pub fn voice_workspace_models__ptm_resolve_explicit_subject_block_id(String, String, String, String) -> String?
+
+pub fn voice_workspace_models__svc_diff_page_document(Bool, String, String, String) -> String?
+
+pub fn voice_workspace_models__svc_estimate_realtime_tokens(String) -> Int32
+
+pub fn voice_workspace_models__svc_format_channel_content_json(String) -> FixedArray[String]
+
+pub fn voice_workspace_models__svc_format_page_content(String, String, String, Int32, Int32) -> FixedArray[String]
+
+pub fn voice_workspace_models__svc_format_space_directory_json(String) -> String
+
+pub fn voice_workspace_models__svc_format_tool_read_result(String, FixedArray[String]) -> String
+
+pub fn voice_workspace_models__svc_is_open_voice_channel(String) -> Bool
+
+pub fn voice_workspace_models__svc_is_open_voice_page(String) -> Bool
+
+pub fn voice_workspace_models__svc_resolve_voice_target_index(String, FixedArray[String], FixedArray[String], Bool) -> Int32
+
+pub fn voice_workspace_models__svc_to_message_entry_json(String, Bool, Bool) -> String
+
+pub fn voice_workspace_models__svd_format_unwatch_reply(FixedArray[String], Int32) -> @voice_workspace_models.MbtUnwatchReply
+
+pub fn voice_workspace_models__svd_format_watch_started_reply(String, String, String) -> String
+
+pub fn voice_workspace_models__svd_is_current_channel_alias(String) -> Bool
+
+pub fn voice_workspace_models__svd_plan_send_stage_json(String, String, String, String, String, String, String) -> String
+
+pub fn voice_workspace_models__svd_plan_watch_directive_json(String, Bool, String, String, String) -> String
+
+pub fn voice_workspace_models__svw_build_announcement_json(String) -> String
+
+pub fn voice_workspace_models__svw_build_watch_label(String, FixedArray[String]) -> String
+
+pub fn voice_workspace_models__svw_check_resource_changed(String, String) -> @voice_workspace_models.MbtResourceChangedPlan
+
+pub fn voice_workspace_models__svw_clamp_interval_seconds(String, Bool, Double) -> Int32
+
+pub fn voice_workspace_models__svw_describe_watch_targets(String, FixedArray[String], FixedArray[String]) -> FixedArray[String]
+
+pub fn voice_workspace_models__svw_format_channel_update(String, String, String, Bool, Int32, String, String, Bool) -> @voice_workspace_models.MbtFormattedWatchUpdate
+
+pub fn voice_workspace_models__svw_format_overview_update(String, String, Int32, FixedArray[String], String) -> @voice_workspace_models.MbtFormattedWatchUpdate
+
+pub fn voice_workspace_models__svw_format_page_update(String, String, Bool, Int32, String) -> @voice_workspace_models.MbtFormattedWatchUpdate
+
+pub fn voice_workspace_models__svw_format_waiting_request_update(String, String, String, String) -> @voice_workspace_models.MbtFormattedWatchUpdate
+
+pub fn voice_workspace_models__svw_is_remove_all_target(String) -> Bool
+
+pub fn voice_workspace_models__svw_matches_remove_target(String, String, String, FixedArray[String], FixedArray[String], FixedArray[String], FixedArray[String]) -> Bool
+
+pub fn voice_workspace_models__svw_matches_watch_filters(FixedArray[String], FixedArray[String], String, String) -> Bool
+
+pub fn voice_workspace_models__svw_normalize_body(String) -> String
+
+pub fn voice_workspace_models__svw_normalize_token_list(FixedArray[String]) -> FixedArray[String]
+
+pub fn voice_workspace_models__svw_select_poll_batch(FixedArray[String], Int32, Int32) -> @voice_workspace_models.MbtPollBatchResult
+
+pub fn voice_workspace_models__vsc_build_handoff_surface(String, String, String, Bool, Bool, String) -> @voice_workspace_models.MbtHandoffSurface
+
+pub fn voice_workspace_models__vsc_classify_observed_message_json(String) -> String
+
+pub fn voice_workspace_models__vsc_clean_speech_text(String, Int32) -> String
+
+pub fn voice_workspace_models__vsc_evaluate_receipt_json(String, String, String, Bool, String, String, String) -> String
+
+pub fn voice_workspace_models__vsc_format_channel_task_body(String, String) -> String
+
+pub fn voice_workspace_models__vsc_format_transcript_block_json(String, Int32) -> String
+
+pub fn voice_workspace_models__vsc_has_explicit_mention(String) -> Bool
+
+pub fn voice_workspace_models__vsc_is_blocked_by_restricted(String, Bool, Bool, Bool) -> Bool
+
+pub fn voice_workspace_models__vsc_is_conflict_error(Int32, String) -> Bool
+
+pub fn voice_workspace_models__vsc_is_target_channel_write_allowed(String, Bool, Bool) -> Bool
+
+pub fn voice_workspace_models__vsc_parse_summon_labels(String) -> @voice_workspace_models.MbtSummonLabels
+
+pub fn voice_workspace_models__vsc_select_backing_agent_index_json(String, String, String) -> Int32
+
+pub fn voice_workspace_models__vsc_select_channel_active_agent_summon_json(String) -> String?
+
+pub fn voice_workspace_models__vsc_should_buffer_opening_greeting(String, Bool, Bool, String, Bool, Bool) -> Bool
+
+pub fn voice_workspace_models__vsc_strip_code_fences(String) -> String
+
+pub fn voice_workspace_models__vsc_supersede_handoff_indices(FixedArray[String], FixedArray[String], String) -> FixedArray[Int32]
+
+pub fn voice_workspace_models__wsp_agent_instance_display_status(Bool, String, String, String, Bool, Bool, Bool, String, Bool, String) -> String
+
+pub fn voice_workspace_models__wsp_agent_instance_presence_label(String, String, String, String, String) -> String
+
+pub fn voice_workspace_models__wsp_is_agent_trace_event(String, String, String, String, String, String, Bool, FixedArray[String], FixedArray[String], String, String, Bool) -> Bool
+
+pub fn voice_workspace_models__wsp_is_machine_offline(String, String) -> Bool
+
+pub fn voice_workspace_models__wsp_is_older_than(Double, Double, Double) -> Bool
+
+pub fn voice_workspace_models__wsp_is_trace_delta_phase(String) -> Bool
+
+pub fn voice_workspace_models__wsp_partition_channel_event_indices_json(FixedArray[String], FixedArray[String]) -> String
+
+pub fn voice_workspace_models__wsp_presence_display_status(String, String, String) -> String
+
+pub fn voice_workspace_models__wsp_presence_status_label(String, String, String, String) -> String
+
+pub fn voice_workspace_models__wsp_sort_work_event_indices(FixedArray[Bool], FixedArray[Double]) -> FixedArray[Int32]
+
+pub fn workspace_view_models__wvm_build_attachment_tile_model(String, String, String?, Bool, Bool, Bool) -> @workspace_view_models.WvmAttachmentTileModel
+
+pub fn workspace_view_models__wvm_build_channel_context_menu_model(String, Bool, String) -> @workspace_view_models.WvmChannelContextMenuModel
+
+pub fn workspace_view_models__wvm_build_channel_nav_item_model(@workspace_view_models.WvmChannelNavItemInput) -> @workspace_view_models.WvmChannelNavItemModel
+
+pub fn workspace_view_models__wvm_build_channel_second_line_model(Int32, Bool, Int32, Int32, Int32) -> @workspace_view_models.WvmChannelSecondLineModel
+
+pub fn workspace_view_models__wvm_build_create_button_title(String, String?) -> String
+
+pub fn workspace_view_models__wvm_build_inline_mention_candidates(FixedArray[@workspace_view_models.WvmMentionAgentInput], FixedArray[@workspace_view_models.WvmMentionMemberInput]) -> FixedArray[@workspace_view_models.WvmMentionCandidate]
+
+pub fn workspace_view_models__wvm_build_issue_report_client_label(Bool, String?, String?, String?, String?, String) -> String
+
+pub fn workspace_view_models__wvm_build_local_save_failure_model(String?, Bool, Bool) -> @workspace_view_models.WvmLocalSaveFailureModel
+
+pub fn workspace_view_models__wvm_build_mobile_inline_actions_model(String, Bool, Bool, String) -> @workspace_view_models.WvmMobileInlineActionsModel
+
+pub fn workspace_view_models__wvm_build_mobile_row_model(String, Bool) -> @workspace_view_models.WvmMobileRowModel
+
+pub fn workspace_view_models__wvm_build_reborn_button_model(String, Bool) -> @workspace_view_models.WvmRebornButtonModel
+
+pub fn workspace_view_models__wvm_build_space_switcher_view_model(FixedArray[@workspace_view_models.WvmSpaceSwitcherInputItem], String?, String?, Bool, Bool) -> @workspace_view_models.WvmSpaceSwitcherViewModel
+
+pub fn workspace_view_models__wvm_can_open_full_row_context_menu(Bool, Bool, Bool, Bool, Bool, Bool, Bool) -> Bool
+
+pub fn workspace_view_models__wvm_can_render_fast_github_slip_row(@workspace_view_models.WvmFastGitHubSlipInput) -> Bool
+
+pub fn workspace_view_models__wvm_can_render_fast_resting_prose_row(@workspace_view_models.WvmFastRestingProseInput) -> Bool
+
+pub fn workspace_view_models__wvm_can_start_prose_interaction(Bool, Bool, Bool, Bool, Int32) -> Bool
+
+pub fn workspace_view_models__wvm_can_swipe_comment_row(Bool, Bool, Bool, Bool, Bool, Bool, Bool, Bool) -> Bool
+
+pub fn workspace_view_models__wvm_channel_activity_at(@workspace_view_models.WvmChannelActivityInput) -> String?
+
+pub fn workspace_view_models__wvm_clamp_channel_context_menu_point(@workspace_view_models.WvmContextMenuPositionInput) -> @workspace_view_models.WvmContextMenuPoint
+
+pub fn workspace_view_models__wvm_classify_mobile_row_keydown(String, Bool, Bool) -> String
+
+pub fn workspace_view_models__wvm_collect_own_web_pages(FixedArray[@workspace_view_models.WvmOwnWebPageInput], Int32) -> FixedArray[@workspace_view_models.WvmOwnWebPageItem]
+
+pub fn workspace_view_models__wvm_derive_active_nav_meta(@workspace_view_models.WvmActiveNavMetaInput) -> @workspace_view_models.WvmActiveNavMeta
+
+pub fn workspace_view_models__wvm_derive_catalog_load_state(Bool, Bool, Bool, Bool, Bool) -> @workspace_view_models.WvmCatalogLoadState
+
+pub fn workspace_view_models__wvm_derive_harness_setup_flags(Bool, Bool, Bool, Bool, Bool, Bool, Int32) -> @workspace_view_models.WvmHarnessSetupFlags
+
+pub fn workspace_view_models__wvm_derive_mobile_channel_list_state(@workspace_view_models.WvmMobileChannelListStateInput) -> @workspace_view_models.WvmMobileChannelListState
+
+pub fn workspace_view_models__wvm_derive_overview_reg_row(@workspace_view_models.WvmOverviewRegInput) -> @workspace_view_models.WvmOverviewRegDerived
+
+pub fn workspace_view_models__wvm_derive_sidebar_view_state(@workspace_view_models.WvmSidebarViewStateInput) -> @workspace_view_models.WvmSidebarViewState
+
+pub fn workspace_view_models__wvm_derive_timeline_loading_state(Bool, Bool, Bool, Bool, Bool, Int32, Int32, Bool, Int32, Bool, Bool, Bool, Bool, Bool, Bool, String, Bool, Bool, Bool) -> @workspace_view_models.WvmTimelineLoadingState
+
+pub fn workspace_view_models__wvm_fast_context_menu_excluded_selector(Bool) -> String
+
+pub fn workspace_view_models__wvm_fast_row_class_variant(Bool, Bool) -> String
+
+pub fn workspace_view_models__wvm_full_row_highlight_variant(Bool, Bool, Bool, Bool) -> String
+
+pub fn workspace_view_models__wvm_has_page_section_focus(String?, Bool, Int32, Bool) -> Bool
+
+pub fn workspace_view_models__wvm_is_co_edit_trace_enabled(Bool, Bool, Bool, Bool, Bool, Bool, Bool) -> Bool
+
+pub fn workspace_view_models__wvm_is_fast_resting_edit_key(String) -> Bool
+
+pub fn workspace_view_models__wvm_is_nav_route_settled(@workspace_view_models.WvmNavRouteSettledInput) -> Bool
+
+pub fn workspace_view_models__wvm_is_new_flow_shortcut(Bool, Bool, Bool, Bool, Bool, Bool, String) -> Bool
+
+pub fn workspace_view_models__wvm_is_positive_attachment_index(String) -> Bool
+
+pub fn workspace_view_models__wvm_is_workspace_app_path(String) -> Bool
+
+pub fn workspace_view_models__wvm_mobile_pointer_exceeded_tolerance(Double, Double, Double) -> Bool
+
+pub fn workspace_view_models__wvm_partition_channel_list_sections(FixedArray[@workspace_view_models.WvmSidebarSectionChannelInput], String, String) -> FixedArray[@workspace_view_models.WvmSidebarSectionBucket]
+
+pub fn workspace_view_models__wvm_plan_change_dock_tab(@workspace_view_models.WvmChangeDockTabInput) -> @workspace_view_models.WvmChangeDockTabPlan
+
+pub fn workspace_view_models__wvm_plan_channel_media_intake_active(String, Bool, Bool, Bool, Bool, Bool, Bool, Bool, Bool, Bool) -> Bool
+
+pub fn workspace_view_models__wvm_plan_channel_permissions(@workspace_view_models.WvmChannelPermissionsInput) -> @workspace_view_models.WvmChannelPermissions
+
+pub fn workspace_view_models__wvm_plan_channel_tail_keydown(Bool, Bool, Bool, Bool, Bool, String, Bool) -> String
+
+pub fn workspace_view_models__wvm_plan_companion_state(@workspace_view_models.WvmCompanionStateInput) -> @workspace_view_models.WvmCompanionState
+
+pub fn workspace_view_models__wvm_plan_compose_mention_insert(String, String) -> @workspace_view_models.WvmComposeInsertResult
+
+pub fn workspace_view_models__wvm_plan_conversation_surface_layout(@workspace_view_models.WvmConversationSurfaceLayoutInput) -> @workspace_view_models.WvmConversationSurfaceLayout
+
+pub fn workspace_view_models__wvm_plan_cursor_baseline(@workspace_view_models.WvmCursorBaselineInput) -> @workspace_view_models.WvmCursorBaselinePlan
+
+pub fn workspace_view_models__wvm_plan_draft_first_save_failure(Bool, Bool, Bool, Bool, Bool, String?) -> @workspace_view_models.WvmFirstSaveFailurePlan
+
+pub fn workspace_view_models__wvm_plan_drop_files_route(Bool, Bool, Bool) -> String
+
+pub fn workspace_view_models__wvm_plan_editor_preload_schedule(Bool, Bool, Bool, Bool, Bool) -> @workspace_view_models.WvmEditorPreloadSchedule
+
+pub fn workspace_view_models__wvm_plan_inline_height_report(Int32, Int32, Bool, Bool, Double, Double, Double) -> @workspace_view_models.WvmInlineHeightReportPlan
+
+pub fn workspace_view_models__wvm_plan_inline_outbox_change(String, Bool, Bool) -> String
+
+pub fn workspace_view_models__wvm_plan_leave_page_action(String?, String?, Bool, String) -> String
+
+pub fn workspace_view_models__wvm_plan_live_edit_commit(@workspace_view_models.WvmLiveEditCommitInput) -> @workspace_view_models.WvmLiveEditCommitPlan
+
+pub fn workspace_view_models__wvm_plan_mobile_back_action(@workspace_view_models.WvmMobileBackActionInput) -> String
+
+pub fn workspace_view_models__wvm_plan_mobile_dock_state(@workspace_view_models.WvmMobileDockStateInput) -> @workspace_view_models.WvmMobileDockState
+
+pub fn workspace_view_models__wvm_plan_prefill_command_insert(String, String) -> @workspace_view_models.WvmComposeInsertResult
+
+pub fn workspace_view_models__wvm_plan_remove_declaration(String, String, Bool, Bool) -> @workspace_view_models.WvmRemoveDeclarationPlan
+
+pub fn workspace_view_models__wvm_plan_row_capabilities(@workspace_view_models.WvmRowCapabilitiesInput) -> @workspace_view_models.WvmRowCapabilities
+
+pub fn workspace_view_models__wvm_plan_space_onboarding_visibility(@workspace_view_models.WvmOnboardingVisibilityInput) -> @workspace_view_models.WvmOnboardingVisibility
+
+pub fn workspace_view_models__wvm_plan_space_row_click_action(Bool, Bool, Bool) -> String
+
+pub fn workspace_view_models__wvm_plan_stage_quote(@workspace_view_models.WvmStageQuoteInput) -> @workspace_view_models.WvmStageQuotePlan
+
+pub fn workspace_view_models__wvm_plan_startup_report_delay_ms(Bool, Bool, Bool, Bool, Int32) -> Int32
+
+pub fn workspace_view_models__wvm_plan_startup_shell_layout(@workspace_view_models.WvmStartupShellLayoutInput) -> @workspace_view_models.WvmStartupShellLayout
+
+pub fn workspace_view_models__wvm_plan_timeline_tail_state(@workspace_view_models.WvmTimelineTailStateInput) -> @workspace_view_models.WvmTimelineTailState
+
+pub fn workspace_view_models__wvm_plan_unstage_quote(@workspace_view_models.WvmUnstageQuoteInput) -> @workspace_view_models.WvmUnstageQuotePlan
+
+pub fn workspace_view_models__wvm_plan_voice_active_surface(@workspace_view_models.WvmVoiceActiveSurfaceInput) -> @workspace_view_models.WvmVoiceActiveSurface
+
+pub fn workspace_view_models__wvm_resolve_author_click_action(Bool, String, Bool, Bool) -> String
+
+pub fn workspace_view_models__wvm_resolve_bound_tail_target_channel(String?, String?, String?) -> String?
+
+pub fn workspace_view_models__wvm_resolve_card_body_route(@workspace_view_models.WvmCardBodyRouteInput) -> @workspace_view_models.WvmCardBodyRoutePlan
+
+pub fn workspace_view_models__wvm_resolve_collaborative_cursor_tree(@workspace_view_models.WvmResolveCursorTreeInput) -> @workspace_view_models.WvmResolvedCursorTree
+
+pub fn workspace_view_models__wvm_resolve_fast_context_menu_return_focus(Bool, Bool, Bool, Bool, Bool) -> String
+
+pub fn workspace_view_models__wvm_resolve_ios_native_active_view(String?, Bool, String, String?, String, Bool) -> String
+
+pub fn workspace_view_models__wvm_resolve_mobile_row_badge_count(Bool, Bool, Int32, Int32, Int32) -> Int32
+
+pub fn workspace_view_models__wvm_resolve_opened_page_bar(Bool, String?, String?, Bool, String?, String, String, String, String) -> @workspace_view_models.WvmOpenedPageBarModel?
+
+pub fn workspace_view_models__wvm_resolve_row_context_menu_point(Double, Double, Double, Double) -> @workspace_view_models.WvmRowContextMenuPoint
+
+pub fn workspace_view_models__wvm_resolve_tool_surface_views(String, String, Bool) -> FixedArray[String]
+
+pub fn workspace_view_models__wvm_select_rich_message_body(Bool, String?, String?, String) -> String
+
+pub fn workspace_view_models__wvm_should_bump_inline_popover_editing(String, Bool, Bool, Bool, Bool) -> Bool
+
+pub fn workspace_view_models__wvm_should_check_event_card(String, Bool, Bool, Bool, Bool, Bool) -> Bool
+
+pub fn workspace_view_models__wvm_should_minimize_inline_popover_on_escape(String, Bool, Bool, Bool, Bool, Bool, Bool, String) -> Bool
+
+pub fn workspace_view_models__wvm_should_offer_create_for_view(String, Bool) -> Bool
+
+pub fn workspace_view_models__wvm_should_show_browser_page_footer(Bool, Bool, Bool, Bool) -> Bool
+
+pub fn workspace_view_models__wvm_should_show_full_author_gutter(Bool, Bool, Bool, Bool, Bool, Bool, Bool) -> Bool
+
+pub fn workspace_view_models__wvm_should_show_mobile_channel_skeleton(Bool, Int32, Bool, Bool) -> Bool
+
+pub fn workspace_view_models__wvm_should_show_row_provenance_badge(Bool, Bool, Bool, Bool, Bool, Bool, Bool, Bool, Bool) -> Bool
+
+pub fn workspace_view_models__wvm_should_start_long_press(Bool, String, Int32) -> Bool
+
+pub fn workspace_view_models__wvm_should_suppress_inline_tail_presence(Bool, Bool, Bool, Bool) -> Bool
+
+pub fn workspace_view_models__wvm_slice_direct_section_counts(FixedArray[Int32], Int32) -> FixedArray[Int32]
+
+pub fn workspace_view_models__wvm_strip_user_prefix(String) -> String
+
+pub fn workspace_view_models__wvm_update_inline_quote_follow(Bool, Bool, Double, Double, Double) -> Bool
+
+pub fn workspace_view_models__wvm_validate_space_rename(Bool, String, String, Bool) -> @workspace_view_models.WvmSpaceRenameValidation
+
+// Errors
+
+// Types and methods
+
+// Type aliases
+
+// Traits

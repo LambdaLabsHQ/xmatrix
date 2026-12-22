@@ -1,35 +1,14 @@
-//! The Run a standby process serves.
-//!
-//! A standby wrapper and its harness are started before any Run exists, so
-//! the environment they inherit carries no Run identity: only
-//! [`STANDBY_SLOT_ENV`], and for the harness the address of the wrapper's own
-//! [`serve`] endpoint with a capability for it. When a launch claims the slot
-//! the wrapper receives the Run's environment and [`install`]s it; from then on
-//! its endpoint answers [`RUN_ENV_PATH`] with it. The endpoint lives as long
-//! as the wrapper, so it outlasts a daemon restart, and an unclaimed slot
-//! holds no broker capability at all.
-//!
-//! Two kinds of process read the Run:
-//! - every `xmatrix` command a slot's harness runs fetches it once at startup,
-//!   while the process is still single-threaded, and sets it into its own
-//!   environment ([`adopt_standby_run_env`]);
-//! - the wrapper keeps it in [`install`]'s overlay, which [`var`] and
-//!   [`var_os`] read before the process environment.
+//! Run environment overlay and loopback endpoint for standby slot processes.
 
 use std::collections::BTreeMap;
 use std::ffi::OsString;
 use std::sync::{OnceLock, RwLock};
 use std::time::Duration;
 
-/// Set on a standby slot's processes: their Run comes from the wrapper.
 pub const STANDBY_SLOT_ENV: &str = "XMATRIX_STANDBY_SLOT";
-/// The wrapper endpoint a slot's harness asks for its Run.
 pub const RUN_ENV_URL_ENV: &str = "XMATRIX_RUN_ENV_URL";
-/// The capability that endpoint requires.
 pub const RUN_ENV_CAPABILITY_ENV: &str = "XMATRIX_RUN_ENV_CAPABILITY";
-/// The path that answers with the Run's identity environment.
 pub const RUN_ENV_PATH: &str = "/run/env";
-/// The header carrying [`RUN_ENV_CAPABILITY_ENV`].
 pub const RUN_ENV_CAPABILITY_HEADER: &str = "x-xmatrix-run-env-capability";
 
 const RUN_ID_ENV: &str = "XMATRIX_RUN_ID";
@@ -37,114 +16,82 @@ const RESPONSE_LIMIT: u64 = 256 * 1024;
 
 static BOUND: OnceLock<RwLock<BTreeMap<String, String>>> = OnceLock::new();
 
-/// Keep the Run this process now serves. Only `XMATRIX_*` keys are kept, and
-/// only the first binding counts: a process serves one Run.
 pub fn install(env: BTreeMap<String, String>) -> bool {
     BOUND.set(RwLock::new(only_run_keys(env))).is_ok()
 }
 
-/// The Run this process was bound to after it started, if any, as it stands.
 pub fn bound() -> Option<BTreeMap<String, String>> {
-    BOUND.get().map(|bound| {
-        bound
-            .read()
-            .unwrap_or_else(|poison| poison.into_inner())
-            .clone()
-    })
+    BOUND
+        .get()
+        .map(|b| b.read().unwrap_or_else(|p| p.into_inner()).clone())
 }
 
-/// Change one key of the Run this process was bound to, as it changes the
-/// same key in its own environment for its children (a broker proxy taking
-/// over the broker address). Does nothing in a process that was not bound.
 pub fn rebind(key: &str, value: &str) {
     if let Some(bound) = BOUND.get()
         && key.starts_with("XMATRIX_")
     {
         bound
             .write()
-            .unwrap_or_else(|poison| poison.into_inner())
+            .unwrap_or_else(|p| p.into_inner())
             .insert(key.to_string(), value.to_string());
     }
 }
 
 fn bound_value(key: &str) -> Option<String> {
-    BOUND.get().and_then(|bound| {
-        bound
-            .read()
-            .unwrap_or_else(|poison| poison.into_inner())
+    BOUND.get().and_then(|b| {
+        b.read()
+            .unwrap_or_else(|p| p.into_inner())
             .get(key)
             .cloned()
     })
 }
 
-/// `std::env::var`, preferring the Run this process was bound to.
 pub fn var(key: &str) -> Result<String, std::env::VarError> {
-    match bound_value(key) {
-        Some(value) => Ok(value),
-        None => std::env::var(key),
-    }
+    bound_value(key).map_or_else(|| std::env::var(key), Ok)
 }
 
-/// `std::env::var_os`, preferring the Run this process was bound to.
 pub fn var_os(key: &str) -> Option<OsString> {
-    match bound_value(key) {
-        Some(value) => Some(OsString::from(value)),
-        None => std::env::var_os(key),
-    }
+    bound_value(key)
+        .map(OsString::from)
+        .or_else(|| std::env::var_os(key))
 }
 
 fn only_run_keys(env: BTreeMap<String, String>) -> BTreeMap<String, String> {
     env.into_iter()
-        .filter(|(key, _)| key.starts_with("XMATRIX_") && key != STANDBY_SLOT_ENV)
+        .filter(|(k, _)| k.starts_with("XMATRIX_") && k != STANDBY_SLOT_ENV)
         .collect()
 }
 
-/// Whether this process belongs to an unbound standby slot: it was started
-/// in a slot and no Run is in its environment.
 pub fn awaits_standby_run() -> bool {
-    std::env::var_os(STANDBY_SLOT_ENV).is_some_and(|value| !value.is_empty())
-        && std::env::var_os(RUN_ID_ENV).is_none_or(|value| value.is_empty())
+    std::env::var_os(STANDBY_SLOT_ENV).is_some_and(|v| !v.is_empty())
+        && std::env::var_os(RUN_ID_ENV).is_none_or(|v| v.is_empty())
 }
 
-/// Ask the endpoint at `url` for the Run its slot was claimed for. `None`
-/// while the slot is unclaimed, or when the endpoint cannot be reached.
 pub async fn fetch(url: &str, capability: &str) -> Option<BTreeMap<String, String>> {
-    if capability.is_empty()
-        || capability.len() > 256
-        || !capability
-            .bytes()
-            .all(|byte| byte.is_ascii_alphanumeric() || matches!(byte, b'-' | b'_'))
-    {
+    if !crate::daemon_control::valid_capability_token(capability, 1) {
         return None;
     }
-    let url = crate::daemon_control::normalize_loopback_control_url(url)?;
-    let address = url.strip_prefix("http://")?;
-    let request = format!(
-        "GET {RUN_ENV_PATH} HTTP/1.1\r\nhost: {address}\r\n{RUN_ENV_CAPABILITY_HEADER}: {capability}\r\nconnection: close\r\n\r\n"
-    );
-    let response = crate::daemon_control::send_loopback_http(
-        address,
-        request.as_bytes(),
+    let (200, body) = crate::daemon_control::send_loopback_json_request(
+        url,
+        RUN_ENV_CAPABILITY_HEADER,
+        capability,
+        "GET",
+        RUN_ENV_PATH,
         b"",
         Duration::from_secs(5),
         Some(RESPONSE_LIMIT),
+        "",
+        "",
     )
-    .await?;
-    let response = String::from_utf8_lossy(&response);
-    let status = crate::daemon_control::http_response_status(&response)?;
-    if status != 200 {
+    .await
+    .ok()??
+    else {
         return None;
-    }
-    let (_, body) = response.split_once("\r\n\r\n")?;
-    let env: BTreeMap<String, String> = serde_json::from_str(body).ok()?;
-    let env = only_run_keys(env);
+    };
+    let env = only_run_keys(serde_json::from_slice(&body).ok()?);
     env.contains_key(RUN_ID_ENV).then_some(env)
 }
 
-/// For an `xmatrix` command a standby harness runs: take on the Run the slot
-/// was claimed for. Call before any other thread starts, since it sets the
-/// process environment. Does nothing outside an unbound standby slot, and
-/// leaves the process without a Run when the slot is still unclaimed.
 pub fn adopt_standby_run_env() {
     if !awaits_standby_run() {
         return;
@@ -164,16 +111,11 @@ pub fn adopt_standby_run_env() {
     let env = runtime.block_on(fetch(url.trim(), capability.trim()));
     drop(runtime);
     for (key, value) in env.into_iter().flatten() {
-        // SAFETY: called by the entrypoint before it starts any other thread;
-        // the runtime used for the fetch is a current-thread one, already shut
-        // down.
+        // SAFETY: called at startup before spawning threads; the current-thread runtime has exited.
         unsafe { std::env::set_var(key, value) };
     }
 }
 
-/// Serve [`RUN_ENV_PATH`] on loopback for the processes of this standby slot:
-/// `run` once it is bound, 401 before that and for any other capability.
-/// Returns the endpoint's URL; it lives as long as this process.
 pub fn serve(
     capability: String,
     run: fn() -> Option<BTreeMap<String, String>>,
@@ -197,9 +139,8 @@ fn answer_run_env_request(
 ) {
     use std::io::{Read, Write};
     let _ = stream.set_read_timeout(Some(Duration::from_secs(5)));
-    let mut request = Vec::new();
-    let mut chunk = [0u8; 1024];
-    while !request.windows(4).any(|window| window == b"\r\n\r\n") && request.len() < 16 * 1024 {
+    let (mut request, mut chunk) = (Vec::new(), [0u8; 1024]);
+    while !request.windows(4).any(|w| w == b"\r\n\r\n") && request.len() < 16 * 1024 {
         match stream.read(&mut chunk) {
             Ok(0) | Err(_) => break,
             Ok(read) => request.extend_from_slice(&chunk[..read]),
@@ -212,10 +153,10 @@ fn answer_run_env_request(
         let (name, value) = line.split_once(':')?;
         name.trim()
             .eq_ignore_ascii_case(RUN_ENV_CAPABILITY_HEADER)
-            .then(|| value.trim().to_string())
+            .then(|| value.trim())
     });
     let body = (request_line.starts_with(&format!("GET {RUN_ENV_PATH} "))
-        && presented.as_deref() == Some(capability))
+        && presented == Some(capability))
     .then(run)
     .flatten()
     .and_then(|env| serde_json::to_string(&env).ok());

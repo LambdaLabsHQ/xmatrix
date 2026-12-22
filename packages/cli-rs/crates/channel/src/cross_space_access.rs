@@ -1,45 +1,35 @@
-//! Cross-Space read grants (docs/cross-space-read-grants.md): an Agent Run asks
-//! its owner to read a Channel or Space outside its own Space, and the owner
-//! approves, denies, or revokes that read-only grant.
-
 use std::time::{Duration, Instant};
 
 use colored::Colorize;
-use serde::Deserialize;
 use serde_json::json;
 use xmatrix_cli_args::AccessCommand;
 use xmatrix_cli_core::error::{self, CliError};
 use xmatrix_cli_core::protocol::{
     HubRoutes, cross_space_read_grant_decision_route, cross_space_read_grant_route,
 };
+use xmatrix_cli_core::wire_struct;
 
 use crate::hub::Hub;
 
 const POLL_INTERVAL: Duration = Duration::from_secs(3);
 
-#[derive(Debug, Deserialize)]
-#[serde(rename_all = "camelCase")]
-struct Grant {
-    #[serde(rename = "ref")]
-    reference: String,
-    channel_id: String,
-    scope: String,
-    status: String,
-    expires_at: String,
-    #[serde(default)]
-    agent_name: Option<String>,
-    #[serde(default)]
-    reason: Option<String>,
-    #[serde(default)]
-    read_count: u64,
-}
+wire_struct! {
+    struct Grant {
+        #[serde(rename = "ref")]
+        reference: String,
+        channel_id: String,
+        scope: String,
+        status: String,
+        expires_at: String,
+        agent_name?: String,
+        reason?: String,
+        read_count~: u64,
+    }
 
-#[derive(Deserialize)]
-#[serde(rename_all = "camelCase")]
-struct GrantEnvelope {
-    grant: Grant,
-    #[serde(default)]
-    notice_error: Option<String>,
+    struct GrantEnvelope {
+        grant: Grant,
+        notice_error?: String,
+    }
 }
 
 fn grant_reference(reference: &str) -> error::Result<(&str, &str)> {
@@ -53,34 +43,34 @@ fn grant_reference(reference: &str) -> error::Result<(&str, &str)> {
     }
 }
 
-fn print_grant(grant: &Grant) {
-    let covers = if grant.scope == "space" {
-        format!("the whole Space of Channel {}", grant.channel_id)
+fn print_grant(g: &Grant) {
+    let covers = if g.scope == "space" {
+        format!("the whole Space of Channel {}", g.channel_id)
     } else {
-        format!("Channel {} and its threads", grant.channel_id)
+        format!("Channel {} and its threads", g.channel_id)
     };
-    println!("Grant:    {}\nCovers:   {covers}", grant.reference);
-    if let Some(agent) = &grant.agent_name {
-        println!("Agent:    {agent}");
+    println!("Grant:    {}\nCovers:   {covers}", g.reference);
+    if let Some(a) = &g.agent_name {
+        println!("Agent:    {a}");
     }
-    if let Some(reason) = &grant.reason {
-        println!("Reason:   {reason}");
+    if let Some(r) = &g.reason {
+        println!("Reason:   {r}");
     }
-    println!("Status:   {}", grant.status);
-    if grant.status == "approved" {
+    println!("Status:   {}", g.status);
+    if g.status == "approved" {
         println!(
             "Expires:  {} (UTC)\nReads:    {}",
-            grant.expires_at, grant.read_count
+            g.expires_at, g.read_count
         );
     }
 }
 
 async fn read_grant(hub: Hub<'_>, reference: &str) -> error::Result<Grant> {
-    let (space_id, grant_id) = grant_reference(reference)?;
-    let envelope: GrantEnvelope = hub
-        .get(&cross_space_read_grant_route(space_id, grant_id))
-        .await?;
-    Ok(envelope.grant)
+    let (s, g) = grant_reference(reference)?;
+    Ok(hub
+        .get::<GrantEnvelope>(&cross_space_read_grant_route(s, g))
+        .await?
+        .grant)
 }
 
 async fn decide_grant(
@@ -89,15 +79,12 @@ async fn decide_grant(
     body: serde_json::Value,
     label: &str,
 ) -> error::Result<()> {
-    let (space_id, grant_id) = grant_reference(reference)?;
-    let envelope: GrantEnvelope = hub
-        .post(
-            &cross_space_read_grant_decision_route(space_id, grant_id),
-            Some(body),
-        )
+    let (s, g) = grant_reference(reference)?;
+    let env: GrantEnvelope = hub
+        .post(&cross_space_read_grant_decision_route(s, g), Some(body))
         .await?;
     println!("{} {label}", "✓".green().bold());
-    print_grant(&envelope.grant);
+    print_grant(&env.grant);
     Ok(())
 }
 
@@ -112,20 +99,16 @@ pub async fn cmd_access(hub_url: &str, token: &str, command: AccessCommand) -> e
             timeout,
         } => {
             let channel_id = hub.resolve_channel(&channel_id).await?;
-            let envelope: GrantEnvelope = hub
+            let env: GrantEnvelope = hub
                 .post(
                     HubRoutes::CROSS_SPACE_READ_REQUESTS,
-                    Some(json!({
-                        "channelId": channel_id,
-                        "scope": if whole_space { "space" } else { "channel" },
-                        "reason": reason,
-                    })),
+                    Some(json!({ "channelId": channel_id, "scope": if whole_space { "space" } else { "channel" }, "reason": reason })),
                 )
                 .await?;
-            let mut grant = envelope.grant;
-            if let Some(error) = envelope.notice_error {
+            let mut grant = env.grant;
+            if let Some(err) = env.notice_error {
                 eprintln!(
-                    "{} The approval card could not be posted ({error}). The owner can run: xmatrix access approve {}",
+                    "{} The approval card could not be posted ({err}). The owner can run: xmatrix access approve {}",
                     "!".yellow().bold(),
                     grant.reference
                 );

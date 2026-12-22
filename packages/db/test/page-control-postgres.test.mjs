@@ -738,7 +738,7 @@ integration("pages: in-place comments, cursor trail, and delegated agent / syste
     });
     assert.deepEqual(combinedContext.entries, ownerTrail.entries);
     assert.equal(combinedContext.memberRole, "owner");
-    assert.deepEqual(combinedContext.evaluationTraces, []);
+    assert.equal(combinedContext.hasEvaluationTraces, false);
     assert.deepEqual(combinedContext.crossSpaceReadNotices, []);
     assert.equal(combinedContext.hasPendingActionRequests, false);
     assert.deepEqual(ownerTrail.entries.map((e) => [e.pageId === openPage.pageId ? "open" : "secret", e.blockId, e.verb, e.scope]), [
@@ -749,6 +749,8 @@ integration("pages: in-place comments, cursor trail, and delegated agent / syste
     const viewerTrail = await call("conversationCursorTrail", { principal: viewer, conversationId: ids.open });
     assert.equal(viewerTrail.entries.length, 4);
     assert.equal(viewerTrail.entries.some((e) => e.pageId === secretPage.pageId), false);
+    const viewerLimited = await call("readConversationMemoryContext", { principal: viewer, conversationId: ids.open, trailLimit: 1 });
+    assert.deepEqual(viewerLimited.entries, viewerTrail.entries.slice(-1));
     await call("unlinkPage", { principal: owner, conversationId: ids.open, pageId: openPage.pageId });
     assert.deepEqual((await call("conversationCursorTrail", { principal: owner, conversationId: ids.open })).entries.map((e) => e.pageId), [secretPage.pageId]);
     await call("remove", { principal: owner, pageId: secretPage.pageId });

@@ -180,6 +180,28 @@ impl AcpSession {
             .saturating_add(self.running_background_commands)
     }
 
+    fn with_antigravity_brain<T>(&self, f: impl FnOnce(&Path, &str) -> T) -> Option<T> {
+        let session_id = self.session_id.as_deref()?;
+        let brain_dir = crate::runtime_waiting::antigravity_brain_dir()?;
+        Some(f(&brain_dir, session_id))
+    }
+
+    fn observe_message(&mut self, message: &Value) {
+        self.config
+            .presentation_adapter
+            .observe_acp(message, &mut self.presentation);
+        self.sync_shared_goal_profile();
+    }
+
+    fn session_id_or_err(&self) -> error::Result<String> {
+        self.session_id.clone().ok_or_else(|| {
+            CliError::Launch(format!(
+                "{} agent session not initialized",
+                self.config.log_name()
+            ))
+        })
+    }
+
     /// Re-read Antigravity's running background commands for this session.
     /// Returns `true` when the count changed.
     fn refresh_running_background_commands(&mut self) -> bool {
@@ -187,15 +209,7 @@ impl AcpSession {
             return false;
         }
         let next = self
-            .session_id
-            .as_deref()
-            .and_then(|session_id| {
-                crate::runtime_waiting::antigravity_brain_dir().map(|brain_dir| {
-                    crate::runtime_waiting::read_antigravity_running_task_count(
-                        &brain_dir, session_id,
-                    )
-                })
-            })
+            .with_antigravity_brain(crate::runtime_waiting::read_antigravity_running_task_count)
             .unwrap_or(0);
         let changed = self.running_background_commands != next;
         self.running_background_commands = next;
@@ -225,13 +239,7 @@ impl AcpSession {
             return AcpSubagentRefresh::default();
         }
         let next = self
-            .session_id
-            .as_deref()
-            .and_then(|session_id| {
-                crate::runtime_waiting::antigravity_brain_dir().map(|brain_dir| {
-                    crate::runtime_waiting::read_antigravity_subagent_state(&brain_dir, session_id)
-                })
-            })
+            .with_antigravity_brain(crate::runtime_waiting::read_antigravity_subagent_state)
             .unwrap_or_default();
         let prev_active = self.active_subagents;
         let prev_read_reports = self.subagent_read_reports;
@@ -247,9 +255,7 @@ impl AcpSession {
     }
 
     fn clear_background_tasks(&mut self) {
-        let had_any = !self.background_tasks.is_empty()
-            || self.active_subagents > 0
-            || self.running_background_commands > 0;
+        let had_any = self.has_tracked_background_work();
         self.background_tasks.clear();
         self.active_subagents = 0;
         self.subagent_read_reports = 0;
@@ -263,13 +269,7 @@ impl AcpSession {
         if !self.config.uses_antigravity_transcript {
             return crate::runtime_waiting::AntigravityDiskActivity::default();
         }
-        self.session_id
-            .as_deref()
-            .and_then(|session_id| {
-                crate::runtime_waiting::antigravity_brain_dir().map(|brain_dir| {
-                    crate::runtime_waiting::read_antigravity_disk_activity(&brain_dir, session_id)
-                })
-            })
+        self.with_antigravity_brain(crate::runtime_waiting::read_antigravity_disk_activity)
             .unwrap_or_default()
     }
 
@@ -295,10 +295,7 @@ impl AcpSession {
         loop {
             match tokio::time::timeout_at(deadline.into(), self.next_message()).await {
                 Ok(Some(message)) => {
-                    self.config
-                        .presentation_adapter
-                        .observe_acp(&message, &mut self.presentation);
-                    self.sync_shared_goal_profile();
+                    self.observe_message(&message);
                     *latest_usage =
                         merge_llm_usage(latest_usage.take(), self.presentation.usage.clone());
                     *latest_model = self.presentation.model.clone().or(latest_model.take());
@@ -375,12 +372,7 @@ impl AcpSession {
             injects_mid_turn_steer: self.config.injects_mid_turn_steer,
             shared_goal: self.shared_goal.clone(),
             goal_turn_input: self.config.goal_turn_input,
-            session_id: self.session_id.clone().ok_or_else(|| {
-                CliError::Launch(format!(
-                    "{} agent session not initialized",
-                    self.config.log_name()
-                ))
-            })?,
+            session_id: self.session_id_or_err()?,
         })
     }
 
@@ -398,27 +390,11 @@ impl AcpSession {
         }
         let id = self.next_id;
         self.next_id += 1;
-        let mut request = serde_json::json!({
-            "jsonrpc": "2.0",
-            "id": id,
-            "method": method,
-        });
-        if let Some(params) = params {
-            request["params"] = params;
-        }
+        let request = jsonrpc_request(id, method, params);
         self.write_message(&request)
             .await
-            .map_err(|err| AcpRequestError {
-                code: None,
-                timed_out: false,
-                detail: err.to_string(),
-            })?;
+            .map_err(AcpRequestError::from_err)?;
 
-        // Read from the live stream (not the backlog) so unmatched notifications
-        // can be queued without being re-popped by the same wait loop.
-        // Every control RPC has a bounded inactivity deadline so a wedged
-        // `session/load`, `session/new`, or `initialize` cannot freeze the Run
-        // forever; active `session/load` replay frames refresh the deadline.
         let timeout = acp_control_request_timeout(method, self.control_request_timeout);
         let mut deadline = Instant::now() + timeout;
         loop {
@@ -426,40 +402,26 @@ impl AcpSession {
                 Ok(Some(message)) => message,
                 Ok(None) => break,
                 Err(_) => {
-                    return Err(AcpRequestError {
-                        code: None,
-                        timed_out: true,
-                        detail: with_stderr_tail(
-                            format!(
-                                "{} agent {method} timed out after {}s",
-                                self.config.log_name(),
-                                timeout.as_secs()
-                            ),
-                            &self.stderr_tail,
+                    return Err(AcpRequestError::timeout(with_stderr_tail(
+                        format!(
+                            "{} agent {method} timed out after {}s",
+                            self.config.log_name(),
+                            timeout.as_secs()
                         ),
-                    });
+                        &self.stderr_tail,
+                    )));
                 }
             };
-            self.config
-                .presentation_adapter
-                .observe_acp(&message, &mut self.presentation);
-            self.sync_shared_goal_profile();
+            self.observe_message(&message);
             if acp_handle_server_request(self, &message)
                 .await
-                .map_err(|err| AcpRequestError {
-                    code: None,
-                    timed_out: false,
-                    detail: err.to_string(),
-                })?
+                .map_err(AcpRequestError::from_err)?
                 .is_some()
             {
                 deadline = Instant::now() + timeout;
                 continue;
             }
             if acp_is_session_load_replay(&request, &message) {
-                // Presentation was observed above and server requests were answered.
-                // History already lives in the provider session; do not retain it
-                // for the next prompt or publish it as that turn's output.
                 deadline = Instant::now() + timeout;
                 if let Some(goal) = message
                     .pointer("/params/update")
@@ -470,16 +432,14 @@ impl AcpSession {
                 continue;
             }
             if !acp_message_id_matches(message.get("id"), id) {
-                self.inbox.defer(message).map_err(|err| AcpRequestError {
-                    code: None,
-                    timed_out: false,
-                    detail: err.to_string(),
-                })?;
+                self.inbox
+                    .defer(message)
+                    .map_err(AcpRequestError::from_err)?;
                 continue;
             }
             if let Some(error) = message.get("error") {
                 return Err(AcpRequestError {
-                    code: error.get("code").and_then(Value::as_i64),
+                    code: error.i64_field("code"),
                     timed_out: false,
                     detail: format!(
                         "{} agent {method} failed: {}",
@@ -491,13 +451,10 @@ impl AcpSession {
             return Ok(message.get("result").cloned().unwrap_or(Value::Null));
         }
 
-        // The agent closed its stdout: whatever it printed on stderr last is
-        // the only account of why, so the failure notice carries it.
-        Err(AcpRequestError {
-            code: None,
-            timed_out: false,
-            detail: with_stderr_tail(self.inbox.error().to_string(), &self.stderr_tail),
-        })
+        Err(AcpRequestError::plain(with_stderr_tail(
+            self.inbox.error().to_string(),
+            &self.stderr_tail,
+        )))
     }
 
     async fn request(&mut self, method: &str, params: Option<Value>) -> error::Result<Value> {
@@ -506,12 +463,6 @@ impl AcpSession {
             .map_err(|err| CliError::Launch(err.detail))
     }
 
-    /// Generic vendors skip `authenticate` up front; when the agent answers
-    /// authRequired (-32000), most ACP servers treat `authenticate` as an
-    /// interactive browser login flow, so we fail fast as signed out unless the
-    /// vendor is allowlisted in `retries_auth_on_required` (Cursor CLI requires
-    /// `authenticate(cursor_login)` to activate cached credentials and honors
-    /// `NO_OPEN_BROWSER=1` when signed out).
     async fn request_inner_with_login_retry(
         &mut self,
         method: &str,
@@ -524,38 +475,22 @@ impl AcpSession {
                     && err.code == Some(ACP_AUTH_REQUIRED_CODE) =>
             {
                 let display_name = self.config.display_name.clone();
-                // It could not refresh its sign-in because the network failed:
-                // logging in again cannot help.
                 if crate::harness_network_failure(&err.detail) {
-                    return Err(AcpRequestError {
-                        code: err.code,
-                        timed_out: false,
-                        detail: acp_unreachable_service(&display_name, None, &err.detail),
-                    });
+                    return Err(AcpRequestError::with_code(
+                        err.code,
+                        acp_unreachable_service(&display_name, None, &err.detail),
+                    ));
                 }
                 if !self.config.retries_auth_on_required {
-                    // When a vendor cannot refresh its token offline, check its
-                    // sign-in service before blaming credentials.
-                    if let Some(url) = self.config.service_probe_url
-                        && !acp_service_reachable(url).await
-                    {
-                        return Err(AcpRequestError {
-                            code: err.code,
-                            timed_out: false,
-                            detail: acp_unreachable_service(&display_name, Some(url), &err.detail),
-                        });
-                    }
-                    return Err(AcpRequestError {
-                        code: err.code,
-                        timed_out: false,
-                        detail: acp_authenticate_refusal(&display_name, &err.detail),
-                    });
+                    let detail = match self.config.service_probe_url {
+                        Some(url) if !acp_service_reachable(url).await => {
+                            acp_unreachable_service(&display_name, Some(url), &err.detail)
+                        }
+                        _ => acp_authenticate_refusal(&display_name, &err.detail),
+                    };
+                    return Err(AcpRequestError::with_code(err.code, detail));
                 }
                 let method_id = acp_retry_auth_method(&self.auth_method_ids);
-                // The agent itself said it needs credentials and refused the
-                // ones it has: whatever its wording, that is a sign-in problem.
-                // A method that answers only after someone signs in somewhere
-                // (CodeBuddy's opens a browser login and waits) is one too.
                 match tokio::time::timeout(
                     ACP_AUTH_RETRY_TIMEOUT,
                     self.request(
@@ -565,35 +500,23 @@ impl AcpSession {
                 )
                 .await
                 {
-                    Ok(answer) => answer.map(|_| ()).map_err(|err| AcpRequestError {
-                        code: None,
-                        timed_out: false,
-                        detail: acp_authenticate_refusal(&display_name, &err.to_string()),
+                    Ok(answer) => answer.map(|_| ()).map_err(|err| {
+                        AcpRequestError::plain(acp_authenticate_refusal(
+                            &display_name,
+                            &err.to_string(),
+                        ))
                     })?,
                     Err(_) => {
-                        // A sign-in that cannot reach its vendor hangs the same
-                        // way as one waiting for a person: look before saying so.
-                        if let Some(url) = self.config.service_probe_url
-                            && !acp_service_reachable(url).await
-                        {
-                            return Err(AcpRequestError {
-                                code: None,
-                                timed_out: true,
-                                detail: acp_unreachable_service(
-                                    &display_name,
-                                    Some(url),
-                                    &err.detail,
-                                ),
-                            });
-                        }
-                        return Err(AcpRequestError {
-                            code: None,
-                            timed_out: true,
-                            detail: format!(
+                        let detail = match self.config.service_probe_url {
+                            Some(url) if !acp_service_reachable(url).await => {
+                                acp_unreachable_service(&display_name, Some(url), &err.detail)
+                            }
+                            _ => format!(
                                 "{display_name} authentication required: it waits for a sign-in \
                                  (authenticate {method_id} did not answer)"
                             ),
-                        });
+                        };
+                        return Err(AcpRequestError::timeout(detail));
                     }
                 }
                 self.request_inner(method, Some(params)).await
@@ -613,14 +536,8 @@ impl AcpSession {
     }
 
     async fn notify(&self, method: &str, params: Option<Value>) -> error::Result<()> {
-        let mut notification = serde_json::json!({
-            "jsonrpc": "2.0",
-            "method": method,
-        });
-        if let Some(params) = params {
-            notification["params"] = params;
-        }
-        self.write_message(&notification).await
+        self.write_message(&jsonrpc_notification(method, params))
+            .await
     }
 
     async fn next_message(&mut self) -> Option<Value> {
@@ -685,8 +602,7 @@ impl AcpSession {
 
     fn opened_session_id(&self, result: &Value, resumed: Option<String>) -> error::Result<String> {
         result
-            .get("sessionId")
-            .and_then(Value::as_str)
+            .str_field("sessionId")
             .map(str::to_string)
             .or(resumed)
             .filter(|id| !id.trim().is_empty())
@@ -709,11 +625,7 @@ impl AcpSession {
         self.notify("notifications/initialized", None).await?;
 
         if let Some(authenticate) = self.config.authenticate.clone() {
-            let method_id = authenticate
-                .get("methodId")
-                .and_then(Value::as_str)
-                .unwrap_or("login")
-                .to_string();
+            let method_id = authenticate.str_field("methodId").unwrap_or("login").to_string();
             if let Err(err) = self.request("authenticate", Some(authenticate)).await {
                 eprintln!(
                     "{} {} authenticate({method_id}) failed: {err}; continuing if the agent already has credentials",
@@ -843,11 +755,8 @@ impl AcpSession {
                     self.config
                         .presentation_adapter
                         .observe_acp(&message, &mut self.presentation);
-                    let is_commands_update = message.get("method").and_then(Value::as_str)
-                        == Some("session/update")
-                        && message
-                            .pointer("/params/update/sessionUpdate")
-                            .and_then(Value::as_str)
+                    let is_commands_update = message.str_field("method") == Some("session/update")
+                        && message.str_at("/params/update/sessionUpdate")
                             == Some("available_commands_update");
                     if !is_commands_update {
                         let _ = self.inbox.defer(message);
@@ -870,12 +779,7 @@ impl AcpSession {
                 self.config.display_name
             )));
         }
-        let session_id = self.session_id.clone().ok_or_else(|| {
-            CliError::Launch(format!(
-                "{} agent session not initialized",
-                self.config.log_name()
-            ))
-        })?;
+        let session_id = self.session_id_or_err()?;
         if self.presentation.model.as_deref() == Some(model_id) {
             return Ok(model_id.to_string());
         }
@@ -910,10 +814,7 @@ impl AcpSession {
             )
             .await?;
         let selected = result
-            .get("_meta")
-            .and_then(|meta| meta.get("model"))
-            .and_then(|model| model.get("Ok"))
-            .and_then(Value::as_str)
+            .str_at("/_meta/model/Ok")
             .and_then(clean_run_model)
             .unwrap_or_else(|| model_id.to_string());
         self.presentation.model = Some(selected.clone());
@@ -928,31 +829,22 @@ impl AcpSession {
             .unwrap()
             .to_string();
         let boolean = parameter.kind == Some(protocol::HarnessParameterKind::Boolean);
-        let mut params = serde_json::json!({ "configId": id, "value": value });
+        let session_id = self.session_id_or_err()?;
+        let mut params = serde_json::json!({ "sessionId": session_id, "configId": id, "value": value });
         if boolean {
             params["type"] = serde_json::json!("boolean");
             params["value"] = serde_json::json!(
                 value.eq_ignore_ascii_case("true") || value.eq_ignore_ascii_case("on")
             );
         }
-        let session_id = self
-            .session_id
-            .clone()
-            .ok_or_else(|| CliError::Launch("ACP session not initialized".into()))?;
         self.presentation.lock_starting_models();
         let result = self
-            .request(
-                "session/set_config_option",
-                Some({
-                    params["sessionId"] = serde_json::json!(session_id);
-                    params
-                }),
-            )
+            .request("session/set_config_option", Some(params))
             .await?;
-        if !result
-            .get("configOptions")
-            .or_else(|| result.get("config_options"))
-            .is_some_and(Value::is_array)
+        if result
+            .arr_field("configOptions")
+            .or_else(|| result.arr_field("config_options"))
+            .is_none()
         {
             self.presentation.parameters = Some(Vec::new());
             return Err(CliError::Launch(
@@ -1041,8 +933,7 @@ impl AcpSession {
         let params = message.get("params").cloned().unwrap_or(Value::Null);
         let questions = crate::runtime_harness_questions::acp_questions(&params);
         let key = params
-            .get("elicitationId")
-            .and_then(Value::as_str)
+            .str_field("elicitationId")
             .map(ToString::to_string)
             .unwrap_or_else(|| format!("acp-{}", uuid::Uuid::new_v4()));
         self.park_questionnaire_card(
@@ -1070,11 +961,7 @@ impl AcpSession {
         use crate::runtime_harness_questions as questions;
         let id = message.get("id").cloned().unwrap_or(Value::Null);
         let params = message.get("params").cloned().unwrap_or(Value::Null);
-        let options = params
-            .get("options")
-            .and_then(Value::as_array)
-            .map(Vec::as_slice)
-            .unwrap_or(&[]);
+        let options = params.arr_field("options").unwrap_or(&[]);
         if questions::acp_permission_command(&params)
             .is_some_and(|command| questions::is_plain_xmatrix_command(&command))
             && let Some(option_id) = acp_select_permission_option_id(options)
@@ -1107,31 +994,25 @@ impl AcpSession {
         relay: Option<&Arc<agent_instance_connection::AgentInstanceConnectionClient>>,
         channel_id: Option<&str>,
     ) -> error::Result<AcpTurnServerRequest> {
-        if message.get("method").and_then(Value::as_str) == Some("elicitation/create")
-            && message.get("id").is_some()
-        {
-            return Ok(
-                match self.park_acp_question(message, relay, channel_id).await? {
-                    Some((key, prompt)) => AcpTurnServerRequest::ParkedQuestion { key, prompt },
-                    None => AcpTurnServerRequest::Handled,
-                },
-            );
-        }
-        if message
-            .get("method")
-            .and_then(Value::as_str)
-            .is_some_and(|method| method.contains("permission"))
-            && message.get("id").is_some()
+        let method = message.str_field("method");
+        let is_request = message.get("id").is_some();
+        let parked = if method == Some("elicitation/create") && is_request {
+            Some(self.park_acp_question(message, relay, channel_id).await?)
+        } else if method.is_some_and(|m| m.contains("permission"))
+            && is_request
             && message.get("result").is_none()
             && message.get("error").is_none()
             && !launch_access().approves_requests
         {
-            return Ok(
-                match self.park_acp_permission(message, relay, channel_id).await? {
-                    Some((key, prompt)) => AcpTurnServerRequest::ParkedQuestion { key, prompt },
-                    None => AcpTurnServerRequest::Handled,
-                },
-            );
+            Some(self.park_acp_permission(message, relay, channel_id).await?)
+        } else {
+            None
+        };
+        if let Some(parked) = parked {
+            return Ok(match parked {
+                Some((key, prompt)) => AcpTurnServerRequest::ParkedQuestion { key, prompt },
+                None => AcpTurnServerRequest::Handled,
+            });
         }
         if acp_handle_server_request(self, message).await?.is_some() {
             return Ok(AcpTurnServerRequest::Handled);
@@ -1161,15 +1042,10 @@ impl AcpSession {
                 }
                 Ok(None) => return Ok(AcpCancelRetryWait::InboxClosed),
                 Ok(Some(msg)) => {
-                    self.config
-                        .presentation_adapter
-                        .observe_acp(&msg, &mut self.presentation);
-                    self.sync_shared_goal_profile();
+                    self.observe_message(&msg);
                     if acp_handle_server_request(self, &msg).await?.is_some() {
                         continue;
                     }
-                    // A JSON-RPC response for a prior prompt means the
-                    // cancelling prompt finished winding down; retry now.
                     if msg.get("id").is_some()
                         && (msg.get("result").is_some() || msg.get("error").is_some())
                     {
@@ -1192,12 +1068,7 @@ impl AcpSession {
         trace_channel_id: Option<&str>,
         runtime_state: Option<&AgentRuntimeStateTracker>,
     ) -> error::Result<CodexTurnResult> {
-        let session_id = self.session_id.clone().ok_or_else(|| {
-            CliError::Launch(format!(
-                "{} agent session not initialized",
-                self.config.log_name()
-            ))
-        })?;
+        let session_id = self.session_id_or_err()?;
         let trace_source = self.config.trace_source.clone();
         let trace = TurnTrace {
             relay: trace_relay,
@@ -1248,15 +1119,16 @@ impl AcpSession {
 
         let prompt_blocks = acp_prompt_blocks(content_blocks, self.prompt_images);
         let mut prompt_id = id;
-        let request = serde_json::json!({
-            "jsonrpc": "2.0",
-            "id": prompt_id,
-            "method": "session/prompt",
-            "params": {
-                "sessionId": session_id.clone(),
-                "prompt": prompt_blocks.clone(),
-            },
-        });
+        let prompt_request = |req_id: u64| {
+            jsonrpc_request(
+                req_id,
+                "session/prompt",
+                Some(serde_json::json!({
+                    "sessionId": session_id.clone(),
+                    "prompt": prompt_blocks.clone(),
+                })),
+            )
+        };
         self.steered_prompts.clear_open();
         let _steer_turn_guard = self.steered_prompts.turn_guard();
         let shared_goal = self.shared_goal.clone();
@@ -1267,10 +1139,8 @@ impl AcpSession {
         let stderr_revision_before = self.stderr_tail.revision();
         let require_non_empty =
             runtime_state.is_some_and(AgentRuntimeStateTracker::active_turn_is_norn_request);
-        self.write_message(&request).await?;
+        self.write_message(&prompt_request(prompt_id)).await?;
         crate::runtime_wake_metrics::record_acp_prompt_sent();
-        // Whether this turn's own prompt has answered; a prompt joined to the
-        // turn later makes the agent answer it early with `end_turn`.
         let mut prompt_answered = false;
         let mut last_ok_result: Option<Value> = None;
         let mut cancelling_retry_started: Option<Instant> = None;
@@ -1279,68 +1149,15 @@ impl AcpSession {
 
         let mut latest_usage = self.presentation.usage.clone();
         let mut latest_model = self.presentation.model.clone();
-        let mut active_goal_command: Option<GoalCommand> = goal_command.cloned();
-        let mut latest_goal: Option<protocol::AgentGoalStatus> = None;
-        let mut published_goal: Option<protocol::AgentGoalStatus> = self.current_goal.clone();
-        let absorb_steered_goals =
-            |active_goal_command: &mut Option<GoalCommand>,
-             latest_goal: &mut Option<protocol::AgentGoalStatus>,
-             published_goal: &mut Option<protocol::AgentGoalStatus>| {
-                for (command, optimistic) in shared_goal.drain_steered_updates() {
-                    *active_goal_command = Some(command);
-                    if let Some(next_goal) = optimistic {
-                        *latest_goal = Some(next_goal.clone());
-                        let wire_goal =
-                            (!goal_status_represents_absence(&next_goal)).then_some(next_goal);
-                        *published_goal = wire_goal;
-                    }
-                }
-            };
-        let publish_live_goal =
-            |next_goal: protocol::AgentGoalStatus,
-             latest_goal: &mut Option<protocol::AgentGoalStatus>,
-             published_goal: &mut Option<protocol::AgentGoalStatus>| {
-                let changed = published_goal.as_ref().is_none_or(|prev| {
-                    prev.active != next_goal.active
-                        || prev.status != next_goal.status
-                        || prev.objective != next_goal.objective
-                        || prev.reason != next_goal.reason
-                        || prev.iteration_count != next_goal.iteration_count
-                });
-                *latest_goal = Some(next_goal.clone());
-                let wire_goal = (!goal_status_represents_absence(&next_goal)).then_some(next_goal);
-                *published_goal = wire_goal.clone();
-                shared_goal.set_current_goal(wire_goal.clone());
-                if changed {
-                    publish_bound_goal_state(wire_goal.as_ref());
-                    if let Some(relay) = trace_relay {
-                        send_presence(relay, None, PresencePatch::default().goal(wire_goal));
-                    }
-                }
-            };
-        let rollback_steer =
-            |rollback: &AcpSteerRollback,
-             active_goal_command: &mut Option<GoalCommand>,
-             latest_goal: &mut Option<protocol::AgentGoalStatus>,
-             published_goal: &mut Option<protocol::AgentGoalStatus>| {
-                if let Some(msg_id) = rollback.joined_source_message_id.as_deref()
-                    && let Some(runtime_state) = runtime_state
-                {
-                    runtime_state.unjoin_message_turn_source(msg_id);
-                }
-                if let Some(previous_goal) = rollback.rollback_goal.clone() {
-                    *active_goal_command = goal_command.cloned();
-                    *latest_goal = previous_goal.clone();
-                    *published_goal = previous_goal.clone();
-                    shared_goal.clear_pending_steered();
-                    shared_goal.set_active_goal_command(goal_command.cloned());
-                    shared_goal.set_current_goal(previous_goal.clone());
-                    publish_bound_goal_state(previous_goal.as_ref());
-                    if let Some(relay) = trace_relay {
-                        send_presence(relay, None, PresencePatch::default().goal(previous_goal));
-                    }
-                }
-            };
+        let mut goals = AcpTurnGoalState {
+            active_command: goal_command.cloned(),
+            initial_command: goal_command.cloned(),
+            latest: None,
+            published: self.current_goal.clone(),
+            shared: shared_goal.clone(),
+            relay: trace_relay,
+            runtime_state,
+        };
         let mut watch = AcpTurnWatch::new(
             self.tool_wait_threshold,
             self.read_antigravity_disk_activity().latest_progress_nanos,
@@ -1351,6 +1168,30 @@ impl AcpSession {
         let mut saw_tool_call = false;
         let mut saw_thought = false;
         let mut saw_plan = false;
+        let fail_turn = |self_ref: &mut Self,
+                             goals: &mut AcpTurnGoalState<'_>,
+                             watch: &mut AcpTurnWatch,
+                             close_inbox: bool| {
+            goals.absorb_steered();
+            self_ref.current_goal = goals.published.clone();
+            if close_inbox {
+                self_ref.inbox_closed = true;
+                self_ref.clear_background_tasks();
+                self_ref.cursor_bg_commands.clear();
+            } else {
+                self_ref.cursor_bg_commands.clear_open_tools();
+            }
+            watch.tool_waits.clear();
+            report_runtime_waiting(
+                trace_relay,
+                runtime_state,
+                if close_inbox {
+                    None
+                } else {
+                    self_ref.background_tasks.waiting()
+                },
+            );
+        };
         loop {
             watch.prune_questions(&self.questions);
             let now = Instant::now();
@@ -1361,13 +1202,15 @@ impl AcpSession {
                 watch.waiting(self, now, quiet_long, true),
             );
             let turn_deadline = watch.last_event_at + turn_timeout;
-            let liveness_check = Some(watch.liveness_deadline(self));
-            let wake_at = [watch.tool_waits.deadline(now), liveness_check]
-                .into_iter()
-                .flatten()
-                .filter(|deadline| *deadline < turn_deadline)
-                .min()
-                .unwrap_or(turn_deadline);
+            let wake_at = [
+                watch.tool_waits.deadline(now),
+                Some(watch.liveness_deadline(self)),
+            ]
+            .into_iter()
+            .flatten()
+            .filter(|deadline| *deadline < turn_deadline)
+            .min()
+            .unwrap_or(turn_deadline);
             let questions = self.questions.clone();
             let next = tokio::select! {
                 result = tokio::time::timeout_at(wake_at.into(), self.next_message()) => Some(result),
@@ -1382,16 +1225,7 @@ impl AcpSession {
                     message
                 }
                 Ok(None) => {
-                    absorb_steered_goals(
-                        &mut active_goal_command,
-                        &mut latest_goal,
-                        &mut published_goal,
-                    );
-                    self.current_goal = published_goal.clone();
-                    self.inbox_closed = true;
-                    self.clear_background_tasks();
-                    self.cursor_bg_commands.clear();
-                    report_runtime_waiting(trace_relay, runtime_state, None);
+                    fail_turn(self, &mut goals, &mut watch, true);
                     let externally_terminated = self
                         .poll_child_exited()
                         .is_some_and(crate::runtime_claude_turn::exit_status_signal_terminated);
@@ -1406,7 +1240,7 @@ impl AcpSession {
                             detail.clone(),
                             detail,
                             latest_usage,
-                            latest_goal,
+                            goals.latest,
                             latest_model,
                             Some(AcpTurnRecoveryHint {
                                 kind: AcpRecoveryKind::StreamClosed,
@@ -1421,17 +1255,7 @@ impl AcpSession {
                 }
                 Err(_) => {
                     if let Some(status) = self.poll_child_exited() {
-                        absorb_steered_goals(
-                            &mut active_goal_command,
-                            &mut latest_goal,
-                            &mut published_goal,
-                        );
-                        self.current_goal = published_goal.clone();
-                        self.inbox_closed = true;
-                        self.clear_background_tasks();
-                        self.cursor_bg_commands.clear();
-                        watch.tool_waits.clear();
-                        report_runtime_waiting(trace_relay, runtime_state, None);
+                        fail_turn(self, &mut goals, &mut watch, true);
                         let externally_terminated =
                             crate::runtime_claude_turn::exit_status_signal_terminated(status);
                         let error = with_stderr_tail(
@@ -1448,7 +1272,7 @@ impl AcpSession {
                             error.clone(),
                             error,
                             latest_usage,
-                            latest_goal,
+                            goals.latest,
                             latest_model,
                             Some(AcpTurnRecoveryHint {
                                 kind: AcpRecoveryKind::ChildExitedWithOpenStdout,
@@ -1467,12 +1291,8 @@ impl AcpSession {
                     else {
                         continue;
                     };
-                    absorb_steered_goals(
-                        &mut active_goal_command,
-                        &mut latest_goal,
-                        &mut published_goal,
-                    );
-                    self.current_goal = published_goal.clone();
+                    goals.absorb_steered();
+                    self.current_goal = goals.published.clone();
                     let summary = format!(
                         "{display_name} ACP turn silent for {}s{}; sending session/cancel before recovery",
                         stall.elapsed_quiet_secs, stall.wait_context
@@ -1521,13 +1341,7 @@ impl AcpSession {
                         ),
                         &self.stderr_tail,
                     );
-                    watch.tool_waits.clear();
-                    self.cursor_bg_commands.clear_open_tools();
-                    report_runtime_waiting(
-                        trace_relay,
-                        runtime_state,
-                        self.background_tasks.waiting(),
-                    );
+                    fail_turn(self, &mut goals, &mut watch, false);
                     return Ok(acp_emit_failed_turn(
                         &trace,
                         &turn_ids,
@@ -1536,7 +1350,7 @@ impl AcpSession {
                         error.clone(),
                         error,
                         latest_usage,
-                        latest_goal,
+                        goals.latest,
                         latest_model,
                         Some(AcpTurnRecoveryHint {
                             kind: recovery_kind,
@@ -1549,16 +1363,9 @@ impl AcpSession {
                 }
             };
             let received = (Instant::now(), unix_millis_now());
-            absorb_steered_goals(
-                &mut active_goal_command,
-                &mut latest_goal,
-                &mut published_goal,
-            );
+            goals.absorb_steered();
 
-            self.config
-                .presentation_adapter
-                .observe_acp(&message, &mut self.presentation);
-            self.sync_shared_goal_profile();
+            self.observe_message(&message);
             if let Some(relay) = trace_relay
                 && relay.set_goal_capabilities(self.goal_capabilities())
             {
@@ -1594,13 +1401,6 @@ impl AcpSession {
             let other_prompt_open = !prompt_answered || self.steered_prompts.any_open();
             let mut synthetic_result: Option<Value> = None;
 
-            // If an ACP agent rejects a concurrent mid-turn `session/prompt`
-            // while another prompt of this turn is still open (either primary
-            // or a joined steer that took over the turn), preserve the active
-            // turn, undo optimistic join/goal state, and defer the rejected
-            // event to the next turn. A transient "running prompt is being
-            // cancelled" error backs off for this turn without permanently
-            // disabling session mid-turn steering.
             if let Some(error) = message.get("error")
                 && closed_steer.is_some()
             {
@@ -1608,12 +1408,7 @@ impl AcpSession {
                 let rejecting_while_cancelling = acp_prompt_rejected_while_cancelling(&detail);
                 if other_prompt_open || rejecting_while_cancelling {
                     let steer_entry = closed_steer.take().expect("checked is_some");
-                    rollback_steer(
-                        &steer_entry.rollback(),
-                        &mut active_goal_command,
-                        &mut latest_goal,
-                        &mut published_goal,
-                    );
+                    goals.rollback_steer(&steer_entry.rollback());
                     if rejecting_while_cancelling {
                         eprintln!(
                             "{} {display_name} ACP rejected mid-turn prompt while cancelling ({detail}); deferring for next turn",
@@ -1630,16 +1425,9 @@ impl AcpSession {
                     if other_prompt_open {
                         continue;
                     }
-                    // The earlier prompt already completed before this steer
-                    // was rejected during cancellation; close the turn cleanly
-                    // with the earlier result instead of failing it.
                     synthetic_result = Some(last_ok_result.take().unwrap_or(Value::Null));
                 }
             }
-            // The turn goes on under the prompts joined to it: it ends when
-            // its own prompt and every joined one have answered. If the active
-            // prompt was cancelled while queued steers remain open, defer those
-            // steers back to the run loop instead of waiting forever.
             if synthetic_result.is_none()
                 && (answers_prompt || answers_steer)
                 && message.get("error").is_none()
@@ -1652,29 +1440,14 @@ impl AcpSession {
                 if cancelled && prompt_answered {
                     if self.steered_prompts.is_interrupt_requested() {
                         for rollback in self.steered_prompts.defer_open_on_cancel() {
-                            rollback_steer(
-                                &rollback,
-                                &mut active_goal_command,
-                                &mut latest_goal,
-                                &mut published_goal,
-                            );
+                            goals.rollback_steer(&rollback);
                         }
                     } else {
-                        // Nobody sent `session/cancel`: the ACP server
-                        // cancelled the primary prompt because a concurrent
-                        // steered `session/prompt` preempted it and is now
-                        // running. Keep waiting for that open steer to finish
-                        // instead of abandoning it and re-sending it.
                         continue;
                     }
                 } else if cancelled {
                     if let Some(steer_entry) = closed_steer.take() {
-                        rollback_steer(
-                            &steer_entry.rollback(),
-                            &mut active_goal_command,
-                            &mut latest_goal,
-                            &mut published_goal,
-                        );
+                        goals.rollback_steer(&steer_entry.rollback());
                         self.steered_prompts.defer_while_cancelling(steer_entry);
                     }
                     continue;
@@ -1714,16 +1487,7 @@ impl AcpSession {
                                     prompt_id = self.next_id;
                                     self.next_id += 1;
                                     prompt_answered = false;
-                                    let retry_request = serde_json::json!({
-                                        "jsonrpc": "2.0",
-                                        "id": prompt_id,
-                                        "method": "session/prompt",
-                                        "params": {
-                                            "sessionId": session_id.clone(),
-                                            "prompt": prompt_blocks.clone(),
-                                        },
-                                    });
-                                    self.write_message(&retry_request).await?;
+                                    self.write_message(&prompt_request(prompt_id)).await?;
                                     watch.note_activity((Instant::now(), unix_millis_now()));
                                     continue;
                                 }
@@ -1736,13 +1500,7 @@ impl AcpSession {
                         }
                     }
                     if synthetic_result.is_none() {
-                        watch.tool_waits.clear();
-                        self.cursor_bg_commands.clear_open_tools();
-                        report_runtime_waiting(
-                            trace_relay,
-                            runtime_state,
-                            self.background_tasks.waiting(),
-                        );
+                        fail_turn(self, &mut goals, &mut watch, false);
                         return Ok(acp_emit_failed_turn(
                             &trace,
                             &turn_ids,
@@ -1751,7 +1509,7 @@ impl AcpSession {
                             detail.clone(),
                             format!("{display_name} ACP turn failed: {detail}"),
                             latest_usage,
-                            latest_goal,
+                            goals.latest,
                             latest_model,
                             None,
                         )
@@ -1764,11 +1522,7 @@ impl AcpSession {
                 latest_usage = merge_llm_usage(latest_usage, extract_llm_usage(&result));
                 if let Some(meta) = result.get("_meta") {
                     latest_usage = merge_llm_usage(latest_usage, extract_llm_usage(meta));
-                    if let Some(model) = meta
-                        .get("modelId")
-                        .and_then(Value::as_str)
-                        .and_then(clean_run_model)
-                    {
+                    if let Some(model) = meta.str_field("modelId").and_then(clean_run_model) {
                         latest_model = Some(model);
                     }
                 }
@@ -1778,10 +1532,6 @@ impl AcpSession {
                 let cancellation_detail = acp_turn_cancellation_detail(&display_name, &result);
                 let saw_any_activity = saw_output || saw_tool_call || saw_thought || saw_plan;
                 let stderr_changed = self.stderr_tail.revision() > stderr_revision_before;
-                // A turn the agent ended before finishing its work, answered with
-                // an account/quota refusal, or terminated empty after an error or
-                // on a required-reply Norn request is a failed turn rather than a
-                // silent `completed`.
                 let empty_turn_detail = cancellation_detail
                     .is_none()
                     .then(|| {
@@ -1805,58 +1555,24 @@ impl AcpSession {
                     })
                     .flatten();
                 if let Some(goal) = self.poll_goal_transcript() {
-                    publish_live_goal(goal, &mut latest_goal, &mut published_goal);
+                    goals.publish_live(goal);
                 }
-                let text_goal = self.observe_goal_from_text(
+                if let Some(goal) = self.observe_goal_from_text(
                     &watch.output,
-                    active_goal_command.as_ref(),
-                    published_goal.as_ref(),
-                );
-                if let Some(goal) = text_goal {
-                    let supersedes_active = latest_goal.is_none()
-                        || (latest_goal.as_ref().is_some_and(|g| g.active == Some(true))
-                            && goal.active == Some(false));
-                    if supersedes_active {
-                        publish_live_goal(goal, &mut latest_goal, &mut published_goal);
-                    }
-                }
-                // Optimistic local goal state when we issued a control slash and
-                // the harness didn't emit a structured goal update or marker.
-                let needs_control_fallback = latest_goal.is_none()
-                    || (matches!(
-                        active_goal_command,
-                        Some(GoalCommand::Clear | GoalCommand::Pause)
-                    ) && latest_goal.as_ref().is_some_and(|g| g.active == Some(true)));
-                if needs_control_fallback {
-                    let current_objective =
-                        published_goal.as_ref().and_then(|g| g.objective.clone());
-                    let optimistic =
-                        match active_goal_command.as_ref() {
-                            Some(GoalCommand::Set { objective })
-                            | Some(GoalCommand::Replace { objective }) => Some(
-                                acp_goal_status_record(true, Some(objective.clone()), "active"),
-                            ),
-                            Some(GoalCommand::Clear) => {
-                                Some(acp_goal_status_record(false, None, "cleared"))
-                            }
-                            Some(GoalCommand::Pause) => {
-                                Some(acp_goal_status_record(false, current_objective, "paused"))
-                            }
-                            Some(GoalCommand::Resume) => {
-                                Some(acp_goal_status_record(true, current_objective, "active"))
-                            }
-                            Some(GoalCommand::Get) | None => None,
-                        };
-                    if let Some(goal) = optimistic {
-                        publish_live_goal(goal, &mut latest_goal, &mut published_goal);
-                    }
-                }
-                self.current_goal = published_goal;
-                shared_goal.set_current_goal(self.current_goal.clone());
-                if cancellation_detail.is_none()
-                    && incomplete_detail.is_none()
-                    && self.config.supports_background_tasks
+                    goals.active_command.as_ref(),
+                    goals.published.as_ref(),
+                ) && (goals.latest.is_none()
+                    || (goals.latest.as_ref().is_some_and(|g| g.active == Some(true))
+                        && goal.active == Some(false)))
                 {
+                    goals.publish_live(goal);
+                }
+                goals.apply_control_fallback();
+                self.current_goal = goals.published;
+                shared_goal.set_current_goal(self.current_goal.clone());
+                let completed_cleanly =
+                    cancellation_detail.is_none() && incomplete_detail.is_none();
+                if completed_cleanly && self.config.supports_background_tasks {
                     promote_acp_background_tasks(
                         &mut watch.tool_waits,
                         &watch.daemon_tool_ids,
@@ -1868,10 +1584,7 @@ impl AcpSession {
                     watch.tool_waits.clear();
                 }
                 self.cursor_bg_commands.clear_open_tools();
-                let between_turns_waiting = if cancellation_detail.is_none()
-                    && incomplete_detail.is_none()
-                    && self.has_active_subagents()
-                {
+                let between_turns_waiting = if completed_cleanly && self.has_active_subagents() {
                     None
                 } else {
                     self.background_tasks.waiting()
@@ -1884,8 +1597,6 @@ impl AcpSession {
                     }
                     None => report_runtime_waiting(trace_relay, runtime_state, None),
                 }
-                let completed_cleanly =
-                    cancellation_detail.is_none() && incomplete_detail.is_none();
                 trace
                     .send(
                         if cancellation_detail.is_some() {
@@ -1904,7 +1615,7 @@ impl AcpSession {
                                 .or_else(|| result.get("_meta")
                                     .and_then(|meta| meta.get("cancellation_category")
                                         .or_else(|| meta.get("cancellationCategory")))),
-                            "goal": latest_goal,
+                            "goal": goals.latest,
                             "backgroundWork": self.has_tracked_background_work(),
                             "deferNonFinalContinuation": completed_cleanly,
                         })),
@@ -1914,28 +1625,23 @@ impl AcpSession {
                     failure_reported_by_hub: false,
                     local_output: watch.output,
                     restart_after_turn: empty_turn_detail.is_some(),
-                    failed: cancellation_detail.is_some() || incomplete_detail.is_some(),
+                    failed: !completed_cleanly,
                     failure_detail: cancellation_detail.or(incomplete_detail),
                     usage: latest_usage,
-                    goal: latest_goal,
+                    goal: goals.latest,
                     model: latest_model,
                     acp_recovery: None,
                 });
             }
 
-            if message.get("method").and_then(Value::as_str) != Some("session/update") {
+            let Some(update) = acp_session_update_for(&message, &session_id) else {
                 continue;
-            }
-            let params = message.get("params").unwrap_or(&Value::Null);
-            if params.get("sessionId").and_then(Value::as_str) != Some(session_id.as_str()) {
-                continue;
-            }
+            };
             if awaiting_retry_acceptance {
                 awaiting_retry_acceptance = false;
                 self.steered_prompts.set_cancelling_busy(false);
             }
-            let update = params.get("update").unwrap_or(&Value::Null);
-            let session_update = update.get("sessionUpdate").and_then(Value::as_str);
+            let session_update = update.str_field("sessionUpdate");
             match session_update {
                 Some("notice") => {
                     if let Some(err_notice) = acp_session_error_notice_detail(update) {
@@ -1967,17 +1673,12 @@ impl AcpSession {
                     }
                 }
                 Some("agent_message_chunk") => {
-                    if let Some(delta) = update
-                        .get("content")
-                        .and_then(|content| content.get("text"))
-                        .and_then(Value::as_str)
-                    {
-                        if !delta.is_empty() {
-                            saw_output = true;
-                        }
+                    if let Some(delta) = update.str_at("/content/text") {
+                        saw_output |= !delta.is_empty();
                         watch.output.push_str(delta);
-                        let goal_in_flight = active_goal_command.is_some()
-                            || published_goal
+                        let goal_in_flight = goals.active_command.is_some()
+                            || goals
+                                .published
                                 .as_ref()
                                 .is_some_and(|goal| goal.active == Some(true));
                         if goal_in_flight
@@ -1986,10 +1687,10 @@ impl AcpSession {
                                 .any(|sentinel| watch.output.contains(sentinel))
                             && let Some(goal) = acp_goal_status_from_sentinel_markers(
                                 &watch.output,
-                                published_goal.as_ref(),
+                                goals.published.as_ref(),
                             )
                         {
-                            publish_live_goal(goal, &mut latest_goal, &mut published_goal);
+                            goals.publish_live(goal);
                         }
                         trace
                             .send(
@@ -2004,15 +1705,15 @@ impl AcpSession {
                 }
                 Some("goal_update" | "goal_status" | "session_goal_update") => {
                     if let Some(goal) = self.observe_goal_from_update(update) {
-                        publish_live_goal(goal, &mut latest_goal, &mut published_goal);
+                        goals.publish_live(goal);
                     }
                 }
                 Some("usage_update") => {
                     if let Some(goal) = self.poll_goal_transcript() {
-                        publish_live_goal(goal, &mut latest_goal, &mut published_goal);
+                        goals.publish_live(goal);
                     }
                 }
-                Some("tool_call") | Some("tool_call_update") => {
+                Some("tool_call" | "tool_call_update") => {
                     saw_tool_call = true;
                     self.observe_activity(update, trace_relay, trace_channel_id);
                     self.cursor_bg_commands.observe_tool_update(
@@ -2031,16 +1732,11 @@ impl AcpSession {
                         self.publish_background_tasks();
                     }
                     if let Some(goal) = self.observe_goal_from_update(update) {
-                        publish_live_goal(goal, &mut latest_goal, &mut published_goal);
+                        goals.publish_live(goal);
                     }
-                    let event = if session_update == Some("tool_call") {
-                        "tool_call"
-                    } else {
-                        "tool_call_update"
-                    };
                     trace
                         .send(
-                            event,
+                            session_update.unwrap(),
                             None,
                             latest_model.clone(),
                             turn_ids.payload(
@@ -2050,14 +1746,8 @@ impl AcpSession {
                         .await;
                 }
                 Some("agent_thought_chunk") => {
-                    if let Some(delta) = update
-                        .get("content")
-                        .and_then(|content| content.get("text"))
-                        .and_then(Value::as_str)
-                    {
-                        if !delta.is_empty() {
-                            saw_thought = true;
-                        }
+                    if let Some(delta) = update.str_at("/content/text") {
+                        saw_thought |= !delta.is_empty();
                         trace
                             .send(
                                 "runtime_event",
@@ -2098,7 +1788,7 @@ impl AcpSession {
             detail.clone(),
             detail,
             latest_usage,
-            latest_goal,
+            goals.latest,
             latest_model,
             Some(AcpTurnRecoveryHint {
                 kind: AcpRecoveryKind::StreamClosed,
@@ -2114,6 +1804,106 @@ impl AcpSession {
         self.clear_background_tasks();
         self.cursor_bg_commands.clear();
         terminate_app_server(&mut self.process_tree, &mut self.child).await;
+    }
+}
+
+fn acp_session_update_for<'a>(message: &'a Value, session_id: &str) -> Option<&'a Value> {
+    if message.str_field("method") != Some("session/update") {
+        return None;
+    }
+    let params = message.get("params")?;
+    (params.str_field("sessionId") == Some(session_id)).then(|| params.get("update"))?
+}
+
+struct AcpTurnGoalState<'a> {
+    active_command: Option<GoalCommand>,
+    initial_command: Option<GoalCommand>,
+    latest: Option<protocol::AgentGoalStatus>,
+    published: Option<protocol::AgentGoalStatus>,
+    shared: AcpSharedGoalState,
+    relay: Option<&'a Arc<agent_instance_connection::AgentInstanceConnectionClient>>,
+    runtime_state: Option<&'a AgentRuntimeStateTracker>,
+}
+
+impl AcpTurnGoalState<'_> {
+    fn absorb_steered(&mut self) {
+        for (command, optimistic) in self.shared.drain_steered_updates() {
+            self.active_command = Some(command);
+            if let Some(next_goal) = optimistic {
+                self.latest = Some(next_goal.clone());
+                self.published = (!goal_status_represents_absence(&next_goal)).then_some(next_goal);
+            }
+        }
+    }
+
+    fn publish_live(&mut self, next_goal: protocol::AgentGoalStatus) {
+        let changed = self.published.as_ref().is_none_or(|prev| {
+            prev.active != next_goal.active
+                || prev.status != next_goal.status
+                || prev.objective != next_goal.objective
+                || prev.reason != next_goal.reason
+                || prev.iteration_count != next_goal.iteration_count
+        });
+        self.latest = Some(next_goal.clone());
+        let wire_goal = (!goal_status_represents_absence(&next_goal)).then_some(next_goal);
+        self.published = wire_goal.clone();
+        self.shared.set_current_goal(wire_goal.clone());
+        if changed {
+            publish_bound_goal_state(wire_goal.as_ref());
+            if let Some(relay) = self.relay {
+                send_presence(relay, None, PresencePatch::default().goal(wire_goal));
+            }
+        }
+    }
+
+    fn rollback_steer(&mut self, rollback: &AcpSteerRollback) {
+        if let (Some(msg_id), Some(runtime_state)) = (
+            rollback.joined_source_message_id.as_deref(),
+            self.runtime_state,
+        ) {
+            runtime_state.unjoin_message_turn_source(msg_id);
+        }
+        if let Some(previous_goal) = rollback.rollback_goal.clone() {
+            self.active_command = self.initial_command.clone();
+            self.latest = previous_goal.clone();
+            self.published = previous_goal.clone();
+            self.shared.clear_pending_steered();
+            self.shared
+                .set_active_goal_command(self.initial_command.clone());
+            self.shared.set_current_goal(previous_goal.clone());
+            publish_bound_goal_state(previous_goal.as_ref());
+            if let Some(relay) = self.relay {
+                send_presence(relay, None, PresencePatch::default().goal(previous_goal));
+            }
+        }
+    }
+
+    fn apply_control_fallback(&mut self) {
+        let needs_fallback = self.latest.is_none()
+            || (matches!(
+                self.active_command,
+                Some(GoalCommand::Clear | GoalCommand::Pause)
+            ) && self.latest.as_ref().is_some_and(|g| g.active == Some(true)));
+        if !needs_fallback {
+            return;
+        }
+        let current_objective = self.published.as_ref().and_then(|g| g.objective.clone());
+        let optimistic = match self.active_command.as_ref() {
+            Some(GoalCommand::Set { objective } | GoalCommand::Replace { objective }) => Some(
+                acp_goal_status_record(true, Some(objective.clone()), "active"),
+            ),
+            Some(GoalCommand::Clear) => Some(acp_goal_status_record(false, None, "cleared")),
+            Some(GoalCommand::Pause) => {
+                Some(acp_goal_status_record(false, current_objective, "paused"))
+            }
+            Some(GoalCommand::Resume) => {
+                Some(acp_goal_status_record(true, current_objective, "active"))
+            }
+            Some(GoalCommand::Get) | None => None,
+        };
+        if let Some(goal) = optimistic {
+            self.publish_live(goal);
+        }
     }
 }
 
@@ -2688,10 +2478,10 @@ fn observe_acp_tool_wait(
     background_tasks: &mut crate::runtime_waiting::AcpBackgroundTasks,
     received: (Instant, u64),
 ) -> bool {
-    let Some(id) = update.get("toolCallId").and_then(Value::as_str) else {
+    let Some(id) = update.str_field("toolCallId") else {
         return false;
     };
-    let status = update.get("status").and_then(Value::as_str);
+    let status = update.str_field("status");
     if crate::runtime_waiting::acp_tool_is_terminal(status) {
         tool_waits.close(id);
         daemon_tool_ids.remove(id);
@@ -2738,11 +2528,8 @@ struct AcpTurnIds<'a> {
 /// ACP Session Notices are advisory presentation events, never a turn result.
 /// Their supplied text is retained only in the authorized host trace.
 fn acp_session_notice_payload(update: &Value) -> Option<Value> {
-    let severity = update.get("severity")?.as_str()?.trim();
-    let title = update.get("title")?.as_str()?.trim();
-    if severity.is_empty() || title.is_empty() {
-        return None;
-    }
+    let severity = update.trimmed_str("severity")?;
+    let title = update.trimmed_str("title")?;
     let status = match severity {
         "info" | "warning" | "error" => severity,
         _ => "unknown",
@@ -2753,7 +2540,7 @@ fn acp_session_notice_payload(update: &Value) -> Option<Value> {
         "summary": truncate_chars(title, 240),
         "details": {
             "severity": truncate_chars(severity, 128),
-            "description": update.get("description").and_then(Value::as_str)
+            "description": update.str_field("description")
                 .map(|text| truncate_chars(&redact_data_urls(text), 2_000)),
         },
     }))
@@ -2855,7 +2642,7 @@ mod session_notice_tests {
 impl AcpTurnIds<'_> {
     fn chunk_payload(&self, update: &Value, fields: Value) -> Value {
         let mut payload = self.payload(fields);
-        if let Some(message_id) = update.get("messageId").and_then(Value::as_str) {
+        if let Some(message_id) = update.str_field("messageId") {
             payload["messageId"] = serde_json::json!(message_id);
         }
         payload
@@ -2875,15 +2662,12 @@ impl AcpTurnIds<'_> {
 }
 
 fn acp_is_session_load_replay(request: &Value, message: &Value) -> bool {
-    request.get("method").and_then(Value::as_str) == Some("session/load")
-        && message.get("method").and_then(Value::as_str) == Some("session/update")
+    request.str_field("method") == Some("session/load")
+        && message.str_field("method") == Some("session/update")
         && message.get("id").is_none()
         && request
-            .pointer("/params/sessionId")
-            .and_then(Value::as_str)
-            .is_some_and(|session_id| {
-                message.pointer("/params/sessionId").and_then(Value::as_str) == Some(session_id)
-            })
+            .str_at("/params/sessionId")
+            .is_some_and(|session_id| message.str_at("/params/sessionId") == Some(session_id))
 }
 
 fn grok_acp_spawn_args(
@@ -2976,11 +2760,8 @@ fn acp_turn_cancellation_detail(display_name: &str, result: &Value) -> Option<St
     let meta = result.get("_meta");
     let value = |key: &str| {
         result
-            .get(key)
-            .or_else(|| meta.and_then(|meta| meta.get(key)))
-            .and_then(Value::as_str)
-            .map(str::trim)
-            .filter(|value| !value.is_empty())
+            .trimmed_str(key)
+            .or_else(|| meta.and_then(|meta| meta.trimmed_str(key)))
     };
     let outcome = value("stopReason")
         .or_else(|| value("outcome"))
@@ -3018,27 +2799,14 @@ fn acp_turn_incomplete_detail(display_name: &str, result: &Value) -> Option<Stri
     if let Some(error) = result.get("error").filter(|value| !value.is_null()) {
         return Some(format_error(error));
     }
-    let flagged_error = result
-        .get("isError")
-        .and_then(Value::as_bool)
-        .unwrap_or(false)
-        || result
-            .get("status")
-            .and_then(Value::as_str)
-            .is_some_and(|status| {
-                matches!(
-                    status.trim().to_ascii_lowercase().as_str(),
-                    "error" | "failed"
-                )
-            });
+    let flagged_error = result.bool_field("isError").unwrap_or(false)
+        || result.trimmed_str("status").is_some_and(|status| {
+            status.eq_ignore_ascii_case("error") || status.eq_ignore_ascii_case("failed")
+        });
     if flagged_error {
         return Some(format_error(result));
     }
-    let reason = result
-        .get("stopReason")
-        .and_then(Value::as_str)
-        .map(|reason| reason.trim().to_ascii_lowercase())
-        .filter(|reason| !reason.is_empty())?;
+    let reason = result.trimmed_str("stopReason")?.to_ascii_lowercase();
     let why = match reason.as_str() {
         "end_turn" | "cancelled" | "canceled" | "interrupted" | "mid_turn_abort" => return None,
         "max_tokens" => "it reached its output token limit",
@@ -3139,21 +2907,10 @@ fn acp_account_refusal_detail(display_name: &str, output: &str) -> Option<String
 }
 
 fn acp_session_error_notice_detail(update: &Value) -> Option<String> {
-    let severity = update.get("severity")?.as_str()?.trim();
-    if !severity.eq_ignore_ascii_case("error") {
+    if !update.trimmed_str("severity")?.eq_ignore_ascii_case("error") {
         return None;
     }
-    let title = update
-        .get("title")
-        .and_then(Value::as_str)
-        .map(str::trim)
-        .filter(|s| !s.is_empty());
-    let description = update
-        .get("description")
-        .and_then(Value::as_str)
-        .map(str::trim)
-        .filter(|s| !s.is_empty());
-    match (title, description) {
+    match (update.trimmed_str("title"), update.trimmed_str("description")) {
         (Some(title), Some(desc)) => Some(format!("{title}: {desc}")),
         (Some(title), None) => Some(title.to_string()),
         (None, Some(desc)) => Some(desc.to_string()),
@@ -3179,38 +2936,18 @@ fn acp_empty_turn_failure_detail(
     if saw_any_activity {
         return None;
     }
-    if let Some(notice) = last_error_notice
-        .map(str::trim)
-        .filter(|notice| !notice.is_empty())
-    {
-        return Some(with_stderr_tail(
-            format!("{display_name} ACP turn ended without output after error: {notice}"),
-            stderr_tail,
-        ));
-    }
-    if stderr_changed {
-        return Some(with_stderr_tail(
-            format!("{display_name} ACP turn ended without output"),
-            stderr_tail,
-        ));
-    }
-    let missing_stop_reason = result
-        .get("stopReason")
-        .and_then(Value::as_str)
-        .is_none_or(|reason| reason.trim().is_empty());
-    if missing_stop_reason {
-        return Some(with_stderr_tail(
-            format!("{display_name} ACP turn ended without stopReason or output"),
-            stderr_tail,
-        ));
-    }
-    if require_non_empty {
-        return Some(with_stderr_tail(
-            format!("{display_name} ACP turn ended with no output or tool calls"),
-            stderr_tail,
-        ));
-    }
-    None
+    let msg = if let Some(notice) = last_error_notice.and_then(non_empty_trimmed) {
+        format!("{display_name} ACP turn ended without output after error: {notice}")
+    } else if stderr_changed {
+        format!("{display_name} ACP turn ended without output")
+    } else if result.trimmed_str("stopReason").is_none() {
+        format!("{display_name} ACP turn ended without stopReason or output")
+    } else if require_non_empty {
+        format!("{display_name} ACP turn ended with no output or tool calls")
+    } else {
+        return None;
+    };
+    Some(with_stderr_tail(msg, stderr_tail))
 }
 
 fn acp_turn_result_is_cancelled(turn: &CodexTurnResult) -> bool {
@@ -3224,62 +2961,42 @@ fn acp_turn_result_is_cancelled(turn: &CodexTurnResult) -> bool {
 /// with `kind: "allow_always"`), so selection is driven by the ACP `kind`
 /// semantics first and optionId heuristics second.
 fn acp_select_permission_option_id(options: &[Value]) -> Option<String> {
-    let option_id = |option: &Value| {
-        option
-            .get("optionId")
-            .or_else(|| option.get("id"))
-            .and_then(Value::as_str)
-            .map(str::to_string)
-    };
+    let option_id = |option: &Value| option.first_str(&["optionId", "id"]).map(str::to_string);
     let kind_matches = |option: &Value, expected: &str| {
         option
-            .get("kind")
-            .and_then(Value::as_str)
+            .str_field("kind")
             .is_some_and(|kind| kind.eq_ignore_ascii_case(expected))
     };
     let id_matches = |option: &Value, predicate: fn(&str) -> bool| {
         option_id(option).is_some_and(|id| predicate(&id.to_ascii_lowercase()))
     };
-    // 1. Explicit always-allow kind (Kimi: approve_always/allow_always).
-    if let Some(option) = options
+    options
         .iter()
-        .find(|option| kind_matches(option, "allow_always"))
-    {
-        return option_id(option);
-    }
-    // 2. optionId wording: always + allow/approve (covers Grok's allow-always,
-    //    whose options may not carry a `kind` field).
-    if let Some(option) = options.iter().find(|option| {
-        id_matches(option, |id| {
-            id.contains("always") && (id.contains("allow") || id.contains("approve"))
+        .find(|o| kind_matches(o, "allow_always"))
+        .or_else(|| {
+            options.iter().find(|o| {
+                id_matches(o, |id| {
+                    id.contains("always") && (id.contains("allow") || id.contains("approve"))
+                })
+            })
         })
-    }) {
-        return option_id(option);
-    }
-    // 3. Single-shot allow kind.
-    if let Some(option) = options
-        .iter()
-        .find(|option| kind_matches(option, "allow_once"))
-    {
-        return option_id(option);
-    }
-    // 4. optionId wording: any allow/approve/once.
-    if let Some(option) = options.iter().find(|option| {
-        id_matches(option, |id| {
-            id.contains("allow") || id.contains("approve") || id.contains("once")
+        .or_else(|| options.iter().find(|o| kind_matches(o, "allow_once")))
+        .or_else(|| {
+            options.iter().find(|o| {
+                id_matches(o, |id| {
+                    id.contains("allow") || id.contains("approve") || id.contains("once")
+                })
+            })
         })
-    }) {
-        return option_id(option);
-    }
-    // 5. First option that carries an id.
-    options.iter().find_map(option_id)
+        .and_then(option_id)
+        .or_else(|| options.iter().find_map(option_id))
 }
 
 async fn acp_handle_server_request(
     session: &AcpSession,
     message: &Value,
 ) -> error::Result<Option<()>> {
-    let Some(method) = message.get("method").and_then(Value::as_str) else {
+    let Some(method) = message.str_field("method") else {
         return Ok(None);
     };
     let Some(id) = message.get("id").cloned() else {
@@ -3305,8 +3022,7 @@ async fn acp_handle_server_request(
         serde_json::json!({ "outcome": { "outcome": "cancelled" } })
     } else if method.contains("permission") {
         let options = message
-            .get("params")
-            .and_then(|params| params.get("options"))
+            .pointer("/params/options")
             .and_then(Value::as_array)
             .map(Vec::as_slice)
             .unwrap_or(&[]);
@@ -3382,17 +3098,16 @@ fn acp_prompt_blocks(blocks: Vec<Value>, images: bool) -> Vec<Value> {
     }
     blocks
         .into_iter()
-        .filter(|block| block.get("type").and_then(Value::as_str) != Some("image"))
+        .filter(|block| block.str_field("type") != Some("image"))
         .collect()
 }
 
 fn acp_auth_method_ids(initialize_result: &Value) -> Vec<String> {
     initialize_result
-        .get("authMethods")
-        .and_then(Value::as_array)
+        .arr_field("authMethods")
         .into_iter()
         .flatten()
-        .filter_map(|method| method.get("id").and_then(Value::as_str))
+        .filter_map(|method| method.str_field("id"))
         .map(str::to_string)
         .collect()
 }

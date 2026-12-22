@@ -65,7 +65,6 @@ pub(all) struct RawClassifiedCrystallizeTarget {
 }
 
 ///|
-#export_name("sanitizeInlineCommentQuoteMbt")
 pub fn sanitize_inline_comment_quote_mbt(raw : String) -> String {
   // Collapse whitespace runs to single space, replace runs of backticks with single `'`, trim.
   let n = raw.length()
@@ -139,7 +138,6 @@ fn is_valid_comment_status(s : String) -> Bool {
 }
 
 ///|
-#export_name("parseInlineCommentBlockMbt")
 pub fn parse_inline_comment_block_mbt(body : String) -> RawParsedInlineComment? {
   if !starts_with_at(body, "```comment", 0) {
     return None
@@ -259,7 +257,6 @@ pub fn parse_inline_comment_block_mbt(body : String) -> RawParsedInlineComment? 
 }
 
 ///|
-#export_name("formatInlineCommentBlockMbt")
 pub fn format_inline_comment_block_mbt(
   target_message_id : String,
   quote : String,
@@ -303,7 +300,6 @@ pub fn format_inline_comment_block_mbt(
 }
 
 ///|
-#export_name("withInlineCommentStatusMbt")
 pub fn with_inline_comment_status_mbt(
   raw_body : String,
   status : String,
@@ -324,7 +320,6 @@ pub fn with_inline_comment_status_mbt(
 }
 
 ///|
-#export_name("withInlineCommentAnchorMbt")
 pub fn with_inline_comment_anchor_mbt(
   raw_body : String,
   has_quote : Bool,
@@ -359,7 +354,6 @@ pub fn with_inline_comment_anchor_mbt(
 }
 
 ///|
-#export_name("prepareCommentReplyOrderMbt")
 pub fn prepare_comment_reply_order_mbt(
   a_id : String,
   a_writing : Bool,
@@ -507,7 +501,6 @@ fn append_delivery_flags(
 }
 
 ///|
-#export_name("parseChannelInlineCommentCreateRequestJsonMbt")
 pub fn parse_channel_inline_comment_create_request_json_mbt(
   raw_json : String,
 ) -> String? {
@@ -579,7 +572,6 @@ pub fn parse_channel_inline_comment_create_request_json_mbt(
 }
 
 ///|
-#export_name("parseChannelInlineCommentReplyRequestJsonMbt")
 pub fn parse_channel_inline_comment_reply_request_json_mbt(
   raw_json : String,
 ) -> String? {
@@ -609,7 +601,6 @@ pub fn parse_channel_inline_comment_reply_request_json_mbt(
 }
 
 ///|
-#export_name("parseChannelInlineCommentUpdateRequestJsonMbt")
 pub fn parse_channel_inline_comment_update_request_json_mbt(
   raw_json : String,
 ) -> String? {
@@ -721,7 +712,6 @@ fn pick_best_addressable(addressable : Array[RawResolverCandidate]) -> String? {
 }
 
 ///|
-#export_name("selectCommentResolverAgentMbt")
 pub fn select_comment_resolver_agent_mbt(
   candidates : FixedArray[RawResolverCandidate],
   thread_messages : FixedArray[RawCommentAuthor],
@@ -764,7 +754,6 @@ pub fn select_comment_resolver_agent_mbt(
 }
 
 ///|
-#export_name("selectPageDiscussionResolverMbt")
 pub fn select_page_discussion_resolver_mbt(
   candidates : FixedArray[RawResolverCandidate],
   listed : FixedArray[RawListedAgent],
@@ -843,7 +832,6 @@ fn page_ref_token_internal(page_id : String, block_id : String) -> String {
 }
 
 ///|
-#export_name("formatChannelCommentResolveMessageMbt")
 pub fn format_channel_comment_resolve_message_mbt(
   comment_message_id : String,
   target_message_id : String,
@@ -872,7 +860,6 @@ pub fn format_channel_comment_resolve_message_mbt(
 }
 
 ///|
-#export_name("formatPageCommentResolveMessageMbt")
 pub fn format_page_comment_resolve_message_mbt(
   page_id : String,
   block_id : String,
@@ -914,7 +901,6 @@ pub fn format_page_comment_resolve_message_mbt(
 }
 
 ///|
-#export_name("formatPageDiscussionResolveMessageMbt")
 pub fn format_page_discussion_resolve_message_mbt(
   page_id : String,
   block_id : String,
@@ -959,7 +945,6 @@ fn is_valid_crystallize_target_str(s : String) -> Bool {
 }
 
 ///|
-#export_name("classifyCrystallizeTargetMbt")
 pub fn classify_crystallize_target_mbt(
   has_raw : Bool,
   raw_to : String,
@@ -1003,7 +988,6 @@ pub fn classify_crystallize_target_mbt(
 }
 
 ///|
-#export_name("parseCrystallizeRequestJsonMbt")
 pub fn parse_crystallize_request_json_mbt(
   raw_json : String,
   disallow_self : Bool,

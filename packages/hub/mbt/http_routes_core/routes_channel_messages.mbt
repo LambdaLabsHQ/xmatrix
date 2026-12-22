@@ -49,7 +49,6 @@ fn validate_placement_anchors_map(
 }
 
 ///|
-#export_name("parsePlacementAnchorsJson")
 pub fn parse_placement_anchors_json(
   body_json : String,
   require_one : Bool,
@@ -92,7 +91,6 @@ fn parse_expected_entity_version_val(val : Json?) -> RoutePlan {
 }
 
 ///|
-#export_name("normalizeAppendMessageBody")
 pub fn normalize_append_message_body(
   raw_body_json : String,
   is_document : Bool,
@@ -225,7 +223,6 @@ pub fn normalize_append_message_body(
 }
 
 ///|
-#export_name("validateAppendMessageGuards")
 pub fn validate_append_message_guards(
   body_json : String,
   has_principal : Bool,
@@ -284,7 +281,6 @@ pub fn validate_append_message_guards(
 }
 
 ///|
-#export_name("resolveAttributedAgentRun")
 pub fn resolve_attributed_agent_run(
   run_json : String,
   body_agent_name : String,
@@ -324,7 +320,6 @@ pub fn resolve_attributed_agent_run(
 }
 
 ///|
-#export_name("validateAgentAppendIdentity")
 pub fn validate_agent_append_identity(
   has_principal : Bool,
   principal_instance_id : String,
@@ -357,7 +352,6 @@ pub fn validate_agent_append_identity(
 }
 
 ///|
-#export_name("planSpaceFlowSubscription")
 pub fn plan_space_flow_subscription(
   channel_id : String,
   has_forced_enabled : Bool,
@@ -406,7 +400,6 @@ pub fn plan_space_flow_subscription(
 }
 
 ///|
-#export_name("validateMessageEditBody")
 pub fn validate_message_edit_body(
   body_json : String,
   principal_kind : String,
@@ -459,7 +452,6 @@ pub fn validate_message_edit_body(
 }
 
 ///|
-#export_name("shapeMessageEditContentJson")
 pub fn shape_message_edit_content_json(
   payload_json : String,
   fallback_body : String,
@@ -511,7 +503,6 @@ pub fn shape_message_edit_content_json(
 }
 
 ///|
-#export_name("expandSettledOpIds")
 pub fn expand_settled_op_ids(raw_params : FixedArray[String]) -> FixedArray[String] {
   let out : Array[String] = []
   for chunk in raw_params {
@@ -526,7 +517,6 @@ pub fn expand_settled_op_ids(raw_params : FixedArray[String]) -> FixedArray[Stri
 }
 
 ///|
-#export_name("validateBlockYjsRequest")
 pub fn validate_block_yjs_request(
   is_agent : Bool,
   body_json : String,
@@ -551,7 +541,6 @@ pub fn validate_block_yjs_request(
 }
 
 ///|
-#export_name("validateBlockYjsWsUpgrade")
 pub fn validate_block_yjs_ws_upgrade(
   upgrade_header : String,
   protocol_header : String,
@@ -566,7 +555,6 @@ pub fn validate_block_yjs_ws_upgrade(
 }
 
 ///|
-#export_name("validateMoveMessageRequest")
 pub fn validate_move_message_request(
   raw_body_json : String,
   query_expected_version : String,
@@ -622,7 +610,6 @@ pub fn validate_move_message_request(
 }
 
 ///|
-#export_name("validateDeleteMessageQuery")
 pub fn validate_delete_message_query(
   permanent_param : String,
   expected_version_param : String,
@@ -654,7 +641,6 @@ pub fn validate_delete_message_query(
 }
 
 ///|
-#export_name("parsePositiveIntQuery")
 pub fn parse_positive_int_query(raw : String) -> Int {
   match parse_int_prefix(raw) {
     Some(n) => if n >= 1 { n } else { 0 }
@@ -663,7 +649,6 @@ pub fn parse_positive_int_query(raw : String) -> Int {
 }
 
 ///|
-#export_name("buildAppendCommandJson")
 pub fn build_append_command_json(input_json : String) -> String {
   let obj = parse_json_obj(input_json).unwrap_or(Map([]))
   let body = j_get_obj(obj, "body").unwrap_or(Map([]))
@@ -834,7 +819,6 @@ pub fn build_append_command_json(input_json : String) -> String {
 }
 
 ///|
-#export_name("buildAppendCommitPlanJson")
 pub fn build_append_commit_plan_json(input_json : String) -> String {
   let obj = parse_json_obj(input_json).unwrap_or(Map([]))
   let committed = j_get_obj(obj, "committed").unwrap_or(Map([]))

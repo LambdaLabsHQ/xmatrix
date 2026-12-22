@@ -17,7 +17,6 @@ pub(all) struct MbtChannelRefCandidate {
 }
 
 ///|
-#export_name("ssResolveReferencedChannelIndices")
 pub fn ss_resolve_referenced_channel_indices(
   targetId : String?,
   messages : FixedArray[MbtMessageLinkSource],
@@ -83,7 +82,6 @@ pub(all) struct MbtTimelineScrollPosPlan {
 }
 
 ///|
-#export_name("ssPlanTimelineScrollPositionChange")
 pub fn ss_plan_timeline_scroll_position_change(
   input : MbtTimelineScrollPosInput,
 ) -> MbtTimelineScrollPosPlan {
@@ -147,7 +145,6 @@ pub(all) struct MbtHoldBottomInput {
 }
 
 ///|
-#export_name("ssShouldHoldTimelineBottom")
 pub fn ss_should_hold_timeline_bottom(input : MbtHoldBottomInput) -> Bool {
   input.hasRoot &&
   !input.hasEditorAboveReplies &&
@@ -199,7 +196,6 @@ pub(all) struct MbtTimelineLayoutPreJumpPlan {
 }
 
 ///|
-#export_name("ssPlanTimelineLayoutPreJump")
 pub fn ss_plan_timeline_layout_pre_jump(
   input : MbtTimelineLayoutPreJumpInput,
 ) -> MbtTimelineLayoutPreJumpPlan {
@@ -321,7 +317,6 @@ pub(all) struct MbtTimelineJumpOutcomePlan {
 }
 
 ///|
-#export_name("ssPlanTimelineJumpOutcome")
 pub fn ss_plan_timeline_jump_outcome(
   input : MbtTimelineJumpOutcomeInput,
 ) -> MbtTimelineJumpOutcomePlan {
@@ -463,7 +458,6 @@ pub(all) struct MbtTimelineTailScrollPlan {
 }
 
 ///|
-#export_name("ssPlanTimelineTailScroll")
 pub fn ss_plan_timeline_tail_scroll(
   input : MbtTimelineTailScrollInput,
 ) -> MbtTimelineTailScrollPlan {
@@ -535,7 +529,6 @@ pub(all) struct MbtUnsentActionPlan {
 }
 
 ///|
-#export_name("ssPlanTimelineUnsentAction")
 pub fn ss_plan_timeline_unsent_action(
   input : MbtUnsentActionInput,
 ) -> MbtUnsentActionPlan {
@@ -572,7 +565,6 @@ pub(all) struct MbtThreadRootContextGuardPlan {
 }
 
 ///|
-#export_name("ssPlanThreadRootContext")
 pub fn ss_plan_thread_root_context(
   input : MbtThreadRootContextGuardInput,
 ) -> MbtThreadRootContextGuardPlan {
@@ -614,7 +606,6 @@ pub(all) struct MbtLocalSaveOverlayResult {
 }
 
 ///|
-#export_name("ssPlanTimelineRowOverlay")
 pub fn ss_plan_timeline_row_overlay(
   input : MbtLocalSaveOverlayInput,
 ) -> MbtLocalSaveOverlayResult {
@@ -661,7 +652,6 @@ pub(all) struct MbtOlderHistoryLoadPlan {
 }
 
 ///|
-#export_name("ssPlanOlderHistoryLoad")
 pub fn ss_plan_older_history_load(
   input : MbtOlderHistoryLoadGuardInput,
 ) -> MbtOlderHistoryLoadPlan {
@@ -708,7 +698,6 @@ pub(all) struct MbtOlderPageCommitPlan {
 }
 
 ///|
-#export_name("ssPlanOlderPageCommit")
 pub fn ss_plan_older_page_commit(
   input : MbtOlderPageCommitInput,
 ) -> MbtOlderPageCommitPlan {
@@ -737,7 +726,6 @@ pub(all) struct MbtJumpSeekPlan {
 }
 
 ///|
-#export_name("ssPlanJumpSeek")
 pub fn ss_plan_jump_seek(input : MbtJumpSeekGuardInput) -> MbtJumpSeekPlan {
   let canSeek = input.hasToken &&
     input.selectedMatchesChannel &&

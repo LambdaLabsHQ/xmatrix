@@ -31,7 +31,6 @@ fn is_valid_share_id_str(s : String) -> Bool {
 }
 
 ///|
-#export_name("isValidPublicShareIdJson")
 pub fn is_valid_public_share_id_json(raw_json : String) -> Bool {
   match unwrap_sentinel_root(raw_json) {
     Some(String(s)) => is_valid_share_id_str(s)
@@ -74,7 +73,6 @@ fn has_non_latin_script(s : String) -> Bool {
 }
 
 ///|
-#export_name("collapsePublicSlugFromNfkd")
 pub fn collapse_public_slug_from_nfkd(nfkd : String) -> String {
   let buf = StringBuilder()
   let len = nfkd.length()
@@ -97,14 +95,12 @@ pub fn collapse_public_slug_from_nfkd(nfkd : String) -> String {
 }
 
 ///|
-#export_name("canDerivePublicSlugFromTitle")
 pub fn can_derive_public_slug_from_title(title : String) -> Bool {
   let trimmed = trim_js(title)
   trimmed.length() > 0 && !has_non_latin_script(trimmed)
 }
 
 ///|
-#export_name("slugHasAsciiLetter")
 pub fn slug_has_ascii_letter(slug : String) -> Bool {
   let len = slug.length()
   for i = 0; i < len; i = i + 1 {
@@ -116,7 +112,6 @@ pub fn slug_has_ascii_letter(slug : String) -> Bool {
 }
 
 ///|
-#export_name("formatPublicShareSegment")
 pub fn format_public_share_segment(
   public_id : String,
   normalized_slug : String?,
@@ -135,7 +130,6 @@ pub fn format_public_share_segment(
 }
 
 ///|
-#export_name("parsePublicShareSegment")
 pub fn parse_public_share_segment(raw_segment : String) -> ParsedPublicShareSegment? {
   let normalized = to_ascii_lower(trim_js(raw_segment))
   if normalized.length() == 0 || is_uuid_lower_str(normalized) {
@@ -223,7 +217,6 @@ fn is_rel_lead_char(c : Int) -> Bool {
 }
 
 ///|
-#export_name("scanShareShortLinkCandidates")
 pub fn scan_share_short_link_candidates(
   text : String,
   kind : String,

@@ -463,13 +463,8 @@ fn challenge_inner(
             "Run adoption proof identity mismatch".into(),
         ));
     }
-    let public_bytes = base64::engine::general_purpose::STANDARD
-        .decode(&proof.adoption_public_key)
-        .map_err(|_| CliError::Launch("Run adoption public key is invalid".into()))?;
-    let public_bytes: [u8; 32] = public_bytes
-        .try_into()
-        .map_err(|_| CliError::Launch("Run adoption public key length is invalid".into()))?;
-    if sha256_hex(&public_bytes) != evidence.adoption_key_hash {
+    let verifying_key = parse_verifying_key_b64(&proof.adoption_public_key)?;
+    if sha256_hex(&verifying_key.to_bytes()) != evidence.adoption_key_hash {
         return Err(CliError::Launch(
             "Run adoption public key hash mismatch".into(),
         ));
@@ -479,8 +474,7 @@ fn challenge_inner(
         .map_err(|_| CliError::Launch("Run adoption signature is invalid".into()))?;
     let signature = Signature::from_slice(&signature)
         .map_err(|_| CliError::Launch("Run adoption signature length is invalid".into()))?;
-    VerifyingKey::from_bytes(&public_bytes)
-        .map_err(|_| CliError::Launch("Run adoption public key is invalid".into()))?
+    verifying_key
         .verify(
             &challenge_bytes(&challenge, &evidence.wrapper_nonce),
             &signature,

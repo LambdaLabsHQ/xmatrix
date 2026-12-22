@@ -25,7 +25,7 @@ import { queryRestrictedSubtreePageIds, syncPagePublicationRoute } from "./page-
 import { deriveChangedBlocksForWrite, keepSectionChanges, readRevisionBodies, walkSectionChanges, type SectionRevisionRow } from "./page-section-changes.js";
 import { baseRevisionForChange, buildPageRecentChangeEntries, clampRecentChangesLimit } from "./page-recent-changes.js";
 import { keepBlames, walkBlame, type BlameRevisionRow } from "./page-blame.js";
-import type { BlockEvaluationTraceRecord, PageAuthor, PageBlame, PageBlockAwareness, PageCursorTrailEntry, PageCursorTrailScope, PageCursorTrailVerb, PageDocument, PageEditCursorAnchor, PageLatestResult, PageLink, PageMessageEdit, PageRecentChange, PageRecentChangesFeed, PageResultKind, PageRevision, PageRevisionMoment, PageSearchHit, PageSummary } from "@xmatrix/protocol";
+import type { PageAuthor, PageBlame, PageBlockAwareness, PageCursorTrailEntry, PageCursorTrailScope, PageCursorTrailVerb, PageDocument, PageEditCursorAnchor, PageLatestResult, PageLink, PageMessageEdit, PageRecentChange, PageRecentChangesFeed, PageResultKind, PageRevision, PageRevisionMoment, PageSearchHit, PageSummary } from "@xmatrix/protocol";
 import { insertPageCursorTrailInTx, listConversationCursorTrailCandidatePageIdsInTx, listConversationCursorTrailInTx, type InsertPageCursorTrailInput } from "./page-cursor-trail.js";
 import { activeSpaceContext } from "./active-space.js";
 import { reanchorPageCommentsInTx } from "./page-comments.js";
@@ -416,7 +416,7 @@ export class PostgresPageDocumentRepository extends PostgresPageRepositoryCore {
     entries: PageCursorTrailEntry[];
     links: PageLink[];
     memberRole?: string | null;
-    evaluationTraces?: BlockEvaluationTraceRecord[];
+    hasEvaluationTraces?: boolean;
     crossSpaceReadNotices?: CrossSpaceReadNoticeSeed[];
     hasPendingActionRequests?: boolean;
   }> {
@@ -425,14 +425,14 @@ export class PostgresPageDocumentRepository extends PostgresPageRepositoryCore {
       return this.readInSpace(bounded(input.requestId, "requestId"), "page.conversation.memory_context", spaceId, (tx) => {
         let actor!: Actor;
         return executeHumanMemoryContextInTx({
-          tx, spaceId, conversationId, userId: input.principal.id, maxLinks: MAX_LINKS, maxTrailCandidatePages: 500,
+          tx, spaceId, conversationId, userId: input.principal.id, maxLinks: MAX_LINKS, maxPages: MAX_PAGES + 1,
+          trailLimit: input.trailLimit,
           includeChannelSidecars: input.includeChannelSidecars,
           includePrimaryActionRequestProbe: input.includePrimaryActionRequestProbe,
           onRole: (role, ok) => { actor = this.humanReadActor(input.principal, role, ok); },
-          loadTree: (ids) => this.accessibleTree(tx, spaceId, actor, ids, ids),
+          resolveTree: (ids, treeRows) => resolveAccessibleTreeRows(tx, spaceId, actor, ids, treeRows),
           pageMetaOf: (row) => ({ title: resolvedPageTitle(row.title), headRevision: Number(row.head_revision) }),
-          loadTrail: (accessiblePages) => listConversationCursorTrailInTx(tx, {
-            spaceId, conversationId, accessiblePages, ...(input.trailLimit !== undefined ? { limit: input.trailLimit } : {}) }),
+          loadFullTrailFallback: async () => (await this.readConversationTrailInTx(tx, spaceId, conversationId, actor, input.trailLimit)).entries,
           mapLink: (row) => linkOf(row as LinkRow),
         });
       }, input.resolvedPlacement);

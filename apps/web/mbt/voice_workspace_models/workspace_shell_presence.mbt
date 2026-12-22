@@ -6,7 +6,6 @@
 let machine_offline_status : String = "machine offline"
 
 ///|
-#export_name("wspIsOlderThan")
 pub fn wsp_is_older_than(parsed_time_ms : Double, now_ms : Double, max_age_ms : Double) -> Bool {
   if !vw_is_finite(parsed_time_ms) {
     return false
@@ -15,13 +14,11 @@ pub fn wsp_is_older_than(parsed_time_ms : Double, now_ms : Double, max_age_ms : 
 }
 
 ///|
-#export_name("wspIsMachineOffline")
 pub fn wsp_is_machine_offline(status : String, offline_reason : String) -> Bool {
   status == "offline" && offline_reason == "machine_offline"
 }
 
 ///|
-#export_name("wspPresenceDisplayStatus")
 pub fn wsp_presence_display_status(
   status : String,
   rest : String,
@@ -37,7 +34,6 @@ pub fn wsp_presence_display_status(
 }
 
 ///|
-#export_name("wspPresenceStatusLabel")
 pub fn wsp_presence_status_label(
   status : String,
   rest : String,
@@ -73,7 +69,6 @@ pub fn wsp_presence_status_label(
 }
 
 ///|
-#export_name("wspAgentInstancePresenceLabel")
 pub fn wsp_agent_instance_presence_label(
   status : String,
   rest : String,
@@ -88,7 +83,6 @@ pub fn wsp_agent_instance_presence_label(
 }
 
 ///|
-#export_name("wspIsTraceDeltaPhase")
 pub fn wsp_is_trace_delta_phase(phase : String) -> Bool {
   phase == "assistant_delta" || phase == "output_delta"
 }
@@ -104,7 +98,6 @@ fn fixed_contains(arr : FixedArray[String], needle : String) -> Bool {
 }
 
 ///|
-#export_name("wspIsAgentTraceEvent")
 pub fn wsp_is_agent_trace_event(
   event_channel_id : String,
   event_instance_id : String,
@@ -146,7 +139,6 @@ pub fn wsp_is_agent_trace_event(
 }
 
 ///|
-#export_name("wspSortWorkEventIndices")
 pub fn wsp_sort_work_event_indices(
   is_work_flags : FixedArray[Bool],
   timestamps : FixedArray[Double],
@@ -173,7 +165,6 @@ pub fn wsp_sort_work_event_indices(
 }
 
 ///|
-#export_name("wspAgentInstanceDisplayStatus")
 pub fn wsp_agent_instance_display_status(
   has_instance : Bool,
   inst_status : String,
@@ -217,7 +208,6 @@ pub fn wsp_agent_instance_display_status(
 }
 
 ///|
-#export_name("wspPartitionChannelEventIndicesJson")
 pub fn wsp_partition_channel_event_indices_json(
   event_channel_ids : FixedArray[String],
   wanted_channel_ids : FixedArray[String],

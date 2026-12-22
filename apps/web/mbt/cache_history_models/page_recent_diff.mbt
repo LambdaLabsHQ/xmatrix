@@ -36,7 +36,6 @@ pub(all) struct MbtShowRecentDiffPlan {
 let diff_block_bar_base : String = "relative after:content-[''] after:pointer-events-none after:absolute after:top-[0.15em] after:bottom-[0.15em] after:-left-[14px] after:w-[3px] after:rounded-[3px]"
 
 ///|
-#export_name("prdDiffClassFor")
 pub fn prd_diff_class_for(
   kind : String,
   is_block : Bool,
@@ -74,7 +73,6 @@ pub fn prd_diff_class_for(
 }
 
 ///|
-#export_name("prdComputeScrollTargetTop")
 pub fn prd_compute_scroll_target_top(
   container_top : Double,
   container_height : Double,
@@ -109,7 +107,6 @@ pub fn prd_compute_scroll_target_top(
 }
 
 ///|
-#export_name("prdOverlapsActiveRange")
 pub fn prd_overlaps_active_range(
   starts : FixedArray[Int],
   ends : FixedArray[Int],
@@ -131,7 +128,6 @@ fn clamp_pos(v : Int, lo : Int, hi : Int) -> Int {
 }
 
 ///|
-#export_name("prdPlanTextblockSegments")
 pub fn prd_plan_textblock_segments(
   content_start : Int,
   content_end : Int,
@@ -190,7 +186,6 @@ pub fn prd_plan_textblock_segments(
 }
 
 ///|
-#export_name("prdClampDiffIndex")
 pub fn prd_clamp_diff_index(raw : Int, count : Int) -> Int {
   if count <= 0 || raw <= 0 {
     return 0
@@ -199,7 +194,6 @@ pub fn prd_clamp_diff_index(raw : Int, count : Int) -> Int {
 }
 
 ///|
-#export_name("prdPlanViewUpdate")
 pub fn prd_plan_view_update(
   has_baseline : Bool,
   ready : Bool,
@@ -237,7 +231,6 @@ pub fn prd_plan_view_update(
 }
 
 ///|
-#export_name("prdPlanShowRecentDiff")
 pub fn prd_plan_show_recent_diff(
   same_baseline : Bool,
   has_baseline : Bool,

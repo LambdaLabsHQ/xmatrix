@@ -113,7 +113,6 @@ fn span_priority(status : String) -> Int {
 }
 
 ///|
-#export_name("splitHighlightedHtmlLines")
 pub fn split_highlighted_html_lines(html : String) -> FixedArray[String] {
   let lines : Array[String] = []
   let open_tags : Array[String] = []
@@ -177,7 +176,6 @@ fn split_lf_only(s : String) -> Array[String] {
 }
 
 ///|
-#export_name("buildTracedLineRows")
 pub fn build_traced_line_rows(
   source : String,
   highlighted_html : String?,
@@ -230,7 +228,6 @@ pub fn build_traced_line_rows(
 }
 
 ///|
-#export_name("lineRangeOffsets")
 pub fn line_range_offsets(
   source : String,
   start_line : Int,
@@ -261,7 +258,6 @@ pub fn line_range_offsets(
 }
 
 ///|
-#export_name("formatInlineTraceSummary")
 pub fn format_inline_trace_summary(
   entry : MbtInlineTraceEntryInput,
   req : MbtInlineTraceRequestInput?,
@@ -486,7 +482,6 @@ pub fn format_inline_trace_summary(
 }
 
 ///|
-#export_name("summarizeTraceHeader")
 pub fn summarize_trace_header(
   state : String,
   has_duration_ms : Bool,
@@ -567,7 +562,6 @@ pub fn summarize_trace_header(
 }
 
 ///|
-#export_name("matchOwnedCardIndexForRequest")
 pub fn match_owned_card_index_for_request(
   want_text : String,
   want_holder : String,

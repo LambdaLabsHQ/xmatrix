@@ -274,7 +274,6 @@ fn sort_replacements_by_start(reps : Array[TextReplacement]) -> Unit {
 }
 
 ///|
-#export_name("hasNewUnresolvedAttachmentRef")
 pub fn has_new_unresolved_attachment_ref(
   committedBody : String,
   liveBody : String,
@@ -301,7 +300,6 @@ pub fn has_new_unresolved_attachment_ref(
 }
 
 ///|
-#export_name("reconcileUnresolvedAttachmentRefs")
 pub fn reconcile_unresolved_attachment_refs(
   baseBody : String,
   localBody : String,
@@ -445,7 +443,6 @@ pub fn reconcile_unresolved_attachment_refs(
 }
 
 ///|
-#export_name("canonicalizeAttachmentRefsByList")
 pub fn canonicalize_attachment_refs_by_list(
   body : String,
   attachmentIds : FixedArray[String],
@@ -486,7 +483,6 @@ pub fn canonicalize_attachment_refs_by_list(
 }
 
 ///|
-#export_name("remapAttachmentSlotRefs")
 pub fn remap_attachment_slot_refs(
   body : String,
   oldSlots : FixedArray[Int],

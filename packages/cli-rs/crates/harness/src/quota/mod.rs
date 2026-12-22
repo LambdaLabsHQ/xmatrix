@@ -1,14 +1,4 @@
 //! Account-quota probes: what each provider says this login has left.
-//!
-//! Every reader returns `Option<LlmUsage>` whose quota facts carry
-//! `quota_source = "provider_api"` and a `quota_observed_at` stamp, or `None`
-//! when the provider has no usable answer. A reader never invents a reading:
-//! a missing credential, transport failure, HTTP error, or unrecognised body is
-//! `None`, remembered briefly so a flapping provider is not hammered.
-//!
-//! [`read`] is the single entrypoint; the per-provider modules also expose
-//! their readers and pure `*_from_value` parsers for callers that already hold
-//! a provider payload.
 
 use std::path::PathBuf;
 
@@ -30,9 +20,7 @@ pub mod opencode;
 pub mod windows;
 pub mod zai;
 
-/// Global opt-out environment variable that disables all local provider quota
-/// probes (both daemon pre-launch probes and live session polling) so xMatrix
-/// does not read local provider credential stores or query provider usage APIs.
+/// Global opt-out env var that disables all local provider quota probes.
 pub const QUOTA_PROBES_DISABLE_ENV: &str = "XMATRIX_DISABLE_QUOTA_PROBES";
 
 /// Whether `value` turns on a boolean disable flag (`1`, `true`, `yes`, `on`).
@@ -45,13 +33,10 @@ pub fn is_flag_enabled_value(value: Option<&str>) -> bool {
     })
 }
 
-/// Whether all provider quota probes are disabled in the given environment view.
 pub fn quota_probes_disabled_in(env: impl Fn(&str) -> Option<String>) -> bool {
     is_flag_enabled_value(env(QUOTA_PROBES_DISABLE_ENV).as_deref())
 }
 
-/// Whether all provider quota probes are disabled in the current process
-/// environment (`XMATRIX_DISABLE_QUOTA_PROBES`).
 pub fn quota_probes_disabled() -> bool {
     quota_probes_disabled_in(|key| std::env::var(key).ok())
 }
@@ -96,44 +81,35 @@ pub(crate) fn rfc3339_from_unix_millis(millis: i64) -> Option<String> {
         .ok()
 }
 
+pub(crate) fn now_unix_ms() -> i64 {
+    (time::OffsetDateTime::now_utc().unix_timestamp_nanos() / 1_000_000) as i64
+}
+
+pub(crate) fn bearer_json_get(url: &str, token: &str) -> reqwest::RequestBuilder {
+    crate::host::provider_client()
+        .get(url)
+        .header(reqwest::header::AUTHORIZATION, format!("Bearer {token}"))
+        .header(reqwest::header::ACCEPT, "application/json")
+}
+
 /// A provider whose account quota this crate can read.
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
 pub enum Provider {
-    /// Google Antigravity (`agy`) Gemini and Claude/GPT model pools.
     Antigravity,
-    /// Claude Code / Claude.ai subscription 5h and 1w windows, asked of
-    /// Claude Code (`get_usage`).
     Claude,
-    /// Codex ChatGPT subscription windows (app-server `account/rateLimits/read`).
     Codex,
-    /// Cursor Agent billing-cycle and Auto/API buckets.
     Cursor,
-    /// DeepSeek prepaid API balance (an amount, not a window).
     DeepSeek,
-    /// Grok Build credits (weekly or monthly).
     Grok,
-    /// OpenCode Go 5h/1w/1mo windows, asked of `opencode serve`.
     OpenCode,
-    /// Z.ai / Zhipu coding-plan windows.
     Zai,
 }
 
 /// Which login a read is bound to.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub enum Account {
-    /// The login the current process environment resolves (explicit token
-    /// variables first, then the provider CLI's default files). Supported by
-    /// every provider.
     Process,
-    /// The login stored in one explicit provider config home (`CODEX_HOME`,
-    /// a Grok home). Never consults the process environment, so a pre-launch
-    /// probe reads exactly the account a spawn with that home would bill.
-    /// Supported by [`Provider::Codex`] and [`Provider::Grok`].
     Home(PathBuf),
-    /// The provider CLI's default login, ignoring token/config overrides in
-    /// the environment. Supported by [`Provider::Antigravity`],
-    /// [`Provider::Claude`] (a `claude` started without them), and
-    /// [`Provider::Cursor`].
     DefaultLogin,
 }
 
@@ -141,13 +117,9 @@ pub enum Account {
 #[derive(Clone, Debug)]
 pub struct ReadOptions {
     pub account: Account,
-    /// Bypass the success/error TTL cache and ask the provider now.
     pub force: bool,
 }
 
-/// Drop cached provider quota readings for `preset_id` after its sign-in
-/// changed (signing in again or signing out) so a new account never inherits
-/// the previous account's cached snapshot.
 pub async fn invalidate_quota_cache(preset_id: &str) {
     match preset_id {
         "antigravity" => antigravity::invalidate_antigravity_quota_cache(),
@@ -161,13 +133,6 @@ pub async fn invalidate_quota_cache(preset_id: &str) {
     }
 }
 
-/// Read one provider's account quota.
-///
-/// Returns `None` when the provider has no reading for that account, when
-/// the provider does not support the requested [`Account`] binding, or when
-/// the provider is read only under a grant (Cursor, read through
-/// [`read_granted`]). OpenCode is read here only through its official
-/// interface; [`read_granted`] also reads it on a release without one.
 pub async fn read(provider: Provider, options: ReadOptions) -> Option<LlmUsage> {
     if quota_probes_disabled() {
         return None;
@@ -188,7 +153,6 @@ pub async fn read(provider: Provider, options: ReadOptions) -> Option<LlmUsage> 
         (Provider::Codex, Account::Home(home)) => {
             codex::read_codex_account_usage(Some(&home), force).await
         }
-        // Read only under a grant: see [`read_granted`].
         (Provider::Cursor, _) => None,
         (Provider::DeepSeek, Account::Process) => deepseek::read_deepseek_balance(force).await,
         (Provider::Grok, Account::Process) => grok::read_grok_build_billing_usage(force).await,
@@ -201,10 +165,6 @@ pub async fn read(provider: Provider, options: ReadOptions) -> Option<LlmUsage> 
     }
 }
 
-/// Read one provider's account quota under the owner's grant to read its
-/// local sign-in, for the harness running `model` when known. A provider
-/// that needs no grant ignores it; one that does opens no credential source
-/// without it ([`GrantedRead::Closed`]).
 pub async fn read_granted(
     provider: Provider,
     options: ReadOptions,
@@ -224,16 +184,10 @@ pub async fn read_granted(
 }
 
 impl Provider {
-    /// Whether this provider's quota may be read from the harness's own local
-    /// sign-in, and then only under a grant: always for Cursor, which has no
-    /// official quota interface, and for OpenCode releases before its
-    /// usage-limits route ([`Provider::needs_sign_in_grant_at`]).
     pub fn takes_sign_in_read_grant(self) -> bool {
         matches!(self, Provider::Cursor | Provider::OpenCode)
     }
 
-    /// Whether, with the harness at `version` (when known), its quota is
-    /// read only under a grant.
     pub fn needs_sign_in_grant_at(self, version: Option<CliVersion>) -> bool {
         match self {
             Provider::Cursor => true,

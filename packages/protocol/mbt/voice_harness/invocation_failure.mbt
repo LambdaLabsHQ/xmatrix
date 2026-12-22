@@ -31,7 +31,6 @@ let launch_failed_prefix : String = "Agent launch failed:"
 let no_launch_suffix : String = " No launch was allocated."
 
 ///|
-#export_name("isMentionOnlyRejectionCore")
 pub fn is_mention_only_rejection_core(code : String) -> Bool {
   code == "launch_not_requested" ||
   code == "summon_intent_reference" ||
@@ -40,7 +39,6 @@ pub fn is_mention_only_rejection_core(code : String) -> Bool {
 }
 
 ///|
-#export_name("isLaunchHintRejectionCore")
 pub fn is_launch_hint_rejection_core(code : String) -> Bool {
   is_mention_only_rejection_core(code) ||
   code == "registration_machine_not_auto_assigned" ||
@@ -435,7 +433,6 @@ let static_rejection_message_map : Map[String, String] = {
 }
 
 ///|
-#export_name("preparationRejectionMessagesJson")
 pub fn preparation_rejection_messages_json() -> String {
   let entries = static_preparation_rejection_entries()
   let buf = StringBuilder()
@@ -522,7 +519,6 @@ fn parse_decision_answer_failure_from_json(j : Json) -> (String, String?)? {
 }
 
 ///|
-#export_name("parseDecisionAnswerFailureJson")
 pub fn parse_decision_answer_failure_json(raw : String) -> String? {
   let root = match parse_sentinel_root(raw) {
     Some(v) => v
@@ -635,7 +631,6 @@ fn write_too_old_json(buf : StringBuilder, t : ParsedTooOld) -> Unit {
 }
 
 ///|
-#export_name("parseHarnessTooOldJson")
 pub fn parse_harness_too_old_json(raw : String) -> String? {
   let root = match parse_sentinel_root(raw) {
     Some(v) => v
@@ -706,7 +701,6 @@ fn write_signed_out_json(buf : StringBuilder, s : ParsedSignedOut) -> Unit {
 }
 
 ///|
-#export_name("parseHarnessSignedOutJson")
 pub fn parse_harness_signed_out_json(raw : String) -> String? {
   let root = match parse_sentinel_root(raw) {
     Some(v) => v
@@ -778,7 +772,6 @@ fn write_offline_machines_json(
 }
 
 ///|
-#export_name("parseOfflineMachinesJson")
 pub fn parse_offline_machines_json(raw : String) -> String? {
   let root = match parse_sentinel_root(raw) {
     Some(v) => v
@@ -814,7 +807,6 @@ fn parse_quota_exhausted_from_json(j : Json) -> (String, String, Double)? {
 }
 
 ///|
-#export_name("parseQuotaExhaustedJson")
 pub fn parse_quota_exhausted_json(raw : String) -> String? {
   let root = match parse_sentinel_root(raw) {
     Some(v) => v
@@ -886,7 +878,6 @@ fn parse_machine_agents_from_json(j : Json) -> (String, Array[String])? {
 }
 
 ///|
-#export_name("parseMachineAgentsJson")
 pub fn parse_machine_agents_json(raw : String) -> String? {
   let root = match parse_sentinel_root(raw) {
     Some(v) => v
@@ -951,7 +942,6 @@ fn collect_offline_from_blocked(
 }
 
 ///|
-#export_name("daemonOfflineRefusalJson")
 pub fn daemon_offline_refusal_json(blocked_raw : String) -> String {
   let arr = match parse_sentinel_root(blocked_raw) {
     Some(Array(a)) => a
@@ -969,7 +959,6 @@ pub fn daemon_offline_refusal_json(blocked_raw : String) -> String {
 }
 
 ///|
-#export_name("launchRefusalJson")
 pub fn launch_refusal_json(
   code : String,
   machine_tag : String?,
@@ -1101,7 +1090,6 @@ fn write_summon_field(
 }
 
 ///|
-#export_name("machineOfflineNoticeOfJson")
 pub fn machine_offline_notice_of_json(raw : String) -> String? {
   let root = match parse_sentinel_root(raw) {
     Some(v) => v
@@ -1199,7 +1187,6 @@ fn parse_launch_failed_body_code(body : String) -> (String, String)? {
 }
 
 ///|
-#export_name("launchRejectionNoticeOfCore")
 pub fn launch_rejection_notice_of_core(
   kind : String?,
   is_exact_launch_kind : Bool,
@@ -1268,7 +1255,6 @@ pub fn launch_rejection_notice_of_core(
 }
 
 ///|
-#export_name("harnessSignedOutSentenceCore")
 pub fn harness_signed_out_sentence_core(
   program : String,
   machine_name : String?,
@@ -1281,7 +1267,6 @@ pub fn harness_signed_out_sentence_core(
 }
 
 ///|
-#export_name("harnessSignedOutNoticeOfJson")
 pub fn harness_signed_out_notice_of_json(raw : String) -> String? {
   let root = match parse_sentinel_root(raw) {
     Some(v) => v
@@ -1333,7 +1318,6 @@ pub fn harness_signed_out_notice_of_json(raw : String) -> String? {
 }
 
 ///|
-#export_name("harnessSignInRequestNoticeCore")
 pub fn harness_sign_in_request_notice_core(
   program : String,
   machine_name : String?,
@@ -1461,7 +1445,6 @@ fn harness_too_old_message(t : ParsedTooOld) -> String {
 }
 
 ///|
-#export_name("preparationRejectionMessageJson")
 pub fn preparation_rejection_message_json(
   code : String,
   has_detail : Bool,
@@ -1519,7 +1502,6 @@ pub fn preparation_rejection_message_json(
 }
 
 ///|
-#export_name("rejectionCause")
 pub fn rejection_cause(message : String) -> String {
   if str_ends_with(message, no_launch_suffix) {
     slice_str(message, 0, message.length() - no_launch_suffix.length())
@@ -1529,7 +1511,6 @@ pub fn rejection_cause(message : String) -> String {
 }
 
 ///|
-#export_name("preparationFailureSummaryJson")
 pub fn preparation_failure_summary_json(
   code : String,
   has_detail : Bool,
@@ -1542,7 +1523,6 @@ pub fn preparation_failure_summary_json(
 }
 
 ///|
-#export_name("parameterFailureCodeFromDecisionRecordJson")
 pub fn parameter_failure_code_from_decision_record_json(
   raw : String,
 ) -> String? {

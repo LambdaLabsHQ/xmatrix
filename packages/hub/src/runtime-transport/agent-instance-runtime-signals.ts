@@ -1,31 +1,17 @@
-import type {
-  AgentInstanceClientMessage,
-  AgentTurnInterruptOutcome,
-} from "@xmatrix/protocol/connections/agent-instance";
-
-import type { AgentInstanceRuntimeSession } from "./agent-instance-port";
+import type { AgentInstanceClientMessage, AgentTurnInterruptOutcome } from "@xmatrix/protocol/connections/agent-instance";
+import type { AgentInstanceControlSwitchBinding, AgentInstanceRuntimeSession } from "./agent-instance-port";
 import { agentRuntimePresentation } from "./agent-instance-presentation";
+import { omitUndefined } from "./relay-socket-port-shared";
 
-type Message<Type extends AgentInstanceClientMessage["type"]> = Extract<
-  AgentInstanceClientMessage,
-  { type: Type }
->;
+type Message<Type extends AgentInstanceClientMessage["type"]> = Extract<AgentInstanceClientMessage, { type: Type }>;
 
 export type AgentInstanceRuntimeSignal =
-  | Message<"client_network_sample">
-  | Message<"presence_update">
-  | Message<"agent_model_switch_result">
-  | Message<"agent_effort_switch_result">
-  | Message<"agent_turn_interrupt_result">
-  | Message<"agent_lifecycle">
-  | Message<"event_publish">;
+  | Message<"client_network_sample"> | Message<"presence_update">
+  | Message<"agent_model_switch_result"> | Message<"agent_effort_switch_result">
+  | Message<"agent_turn_interrupt_result"> | Message<"agent_lifecycle"> | Message<"event_publish">;
 
 export interface RuntimeAnalyticsSink {
-  writeDataPoint(event: {
-    blobs?: string[];
-    doubles?: number[];
-    indexes?: string[];
-  }): void;
+  writeDataPoint(event: { blobs?: string[]; doubles?: number[]; indexes?: string[] }): void;
 }
 
 export interface AgentInstanceRuntimeFanout {
@@ -35,23 +21,13 @@ export interface AgentInstanceRuntimeFanout {
   ): void | Promise<void>;
 }
 
-export interface AgentInstanceControlResultBinding {
-  kind: "model" | "effort" | "interrupt";
-  ownerUserId: string;
-  agentId: string;
-  runId: string;
-  instanceId: string;
-  requestId: string;
-}
+export type AgentInstanceControlResultBinding = AgentInstanceControlSwitchBinding;
 
 export interface AgentInstanceControlResult extends AgentInstanceControlResultBinding {
   value?: string;
   error?: string;
-  /** The switch cancelled a turn that was running. */
   interruptedTurn?: boolean;
-  /** The Instance was busy: switch was queued for the next turn boundary. */
   queued?: boolean;
-  /** Outcome reported for `kind: "interrupt"`. */
   interruptOutcome?: AgentTurnInterruptOutcome;
   executionId?: string;
 }
@@ -70,7 +46,7 @@ interface PendingControlWaiter {
   timer: ReturnType<typeof setTimeout>;
 }
 
-/** Process-memory rendezvous for a live switch request and its exact Instance result. */
+/** Process-memory rendezvous for a live switch/interrupt request and its exact Instance result. */
 export class AgentInstanceControlResultWaiterRegistry {
   private readonly pending = new Map<string, PendingControlWaiter>();
 
@@ -94,15 +70,12 @@ export class AgentInstanceControlResultWaiterRegistry {
     const waiter = this.pending.get(key);
     if (!waiter) {
       const sameRequest = [...this.pending.values()].some(({ binding }) =>
-        binding.kind === result.kind && binding.requestId === result.requestId
-      );
+        binding.kind === result.kind && binding.requestId === result.requestId);
       throw new AgentInstanceControlWaiterError(sameRequest ? "binding_mismatch" : "unknown_or_expired");
     }
     if (result.kind === "interrupt") {
-      if (!result.interruptOutcome) {
-        throw new Error("interrupt result requires an outcome");
-      }
-    } else if ((!result.value || !result.value.trim()) && (!result.error || !result.error.trim())) {
+      if (!result.interruptOutcome) throw new Error("interrupt result requires an outcome");
+    } else if (!result.value?.trim() && !result.error?.trim()) {
       throw new Error(`${result.kind} switch result requires a value or error`);
     }
     clearTimeout(waiter.timer);
@@ -110,19 +83,10 @@ export class AgentInstanceControlResultWaiterRegistry {
     waiter.resolve({ ...result });
   }
 
-  get size(): number {
-    return this.pending.size;
-  }
+  get size(): number { return this.pending.size; }
 }
 
-/**
- * Zero-Authority-storage router for live Agent Instance signals.
- *
- * Network samples go only to Analytics Engine; presence, lifecycle and event
- * messages are live fanout. Model/effort results complete an exact
- * process-memory waiter; this router never treats an observability ledger as
- * current-state authority.
- */
+/** Zero-Authority-storage router for live Agent Instance signals. */
 export class AgentInstanceRuntimeSignalRouter {
   constructor(
     private readonly analytics: RuntimeAnalyticsSink,
@@ -130,45 +94,48 @@ export class AgentInstanceRuntimeSignalRouter {
     private readonly controlWaiters: AgentInstanceControlResultWaiterRegistry,
   ) {}
 
-  async route(
-    session: Readonly<AgentInstanceRuntimeSession>,
-    message: AgentInstanceRuntimeSignal,
-  ): Promise<void> {
+  async route(session: Readonly<AgentInstanceRuntimeSession>, message: AgentInstanceRuntimeSignal): Promise<void> {
     switch (message.type) {
       case "client_network_sample":
         this.assertChannel(session, message.channelId);
         this.analytics.writeDataPoint({
           indexes: [session.principal.ownerUserId],
-          blobs: ["agent_instance_network", message.clientKind, message.mode, message.networkState,
-            message.result, session.principal.runId, session.run.instanceId, message.channelId],
+          blobs: [
+            "agent_instance_network", message.clientKind, message.mode, message.networkState,
+            message.result, session.principal.runId, session.run.instanceId, message.channelId,
+          ],
           doubles: [message.latencyMs ?? -1, message.entryCount ?? -1, message.reconnectAttempt ?? -1],
         });
-        // Human fan-out is done in AgentInstanceRuntimeTransport after execute
-        // (needs the shared Human transport owned by product composition).
         return;
       case "presence_update":
-        // Per-message execution sources require publication/Run validation on
-        // the dedicated read path; generic presence must not expose their hashes.
-        await this.fanout.publish(session, { ...message,
-          ...(message.runtimeState ? { runtimeState: agentRuntimePresentation(message.runtimeState) } : {}) });
+        await this.fanout.publish(session, {
+          ...message,
+          ...(message.runtimeState ? { runtimeState: agentRuntimePresentation(message.runtimeState) } : {}),
+        });
         return;
       case "agent_model_switch_result":
-        await this.completeControl(session, "model", message.requestId, message.model, message.error,
-          message.interruptedTurn === true, message.queued === true);
+      case "agent_effort_switch_result": {
+        const kind = message.type === "agent_model_switch_result" ? "model" : "effort";
+        const value = message.type === "agent_model_switch_result" ? message.model : message.effort;
+        if (!value?.trim() && !message.error?.trim()) throw new Error(`${kind} switch result requires a value or error`);
+        this.completeSessionWaiter(session, kind, message.requestId, omitUndefined({
+          value: value || undefined,
+          error: message.error || undefined,
+          interruptedTurn: message.interruptedTurn === true || undefined,
+          queued: message.queued === true || undefined,
+        }));
         return;
-      case "agent_effort_switch_result":
-        await this.completeControl(session, "effort", message.requestId, message.effort, message.error,
-          message.interruptedTurn === true, message.queued === true);
-        return;
+      }
       case "agent_turn_interrupt_result":
-        await this.completeInterrupt(session, message);
+        this.completeSessionWaiter(session, "interrupt", message.requestId, omitUndefined({
+          interruptOutcome: message.outcome,
+          executionId: message.executionId || undefined,
+          error: message.error || undefined,
+        }));
         return;
       case "agent_lifecycle":
-        if (message.channelId) this.assertChannel(session, message.channelId);
-        await this.fanout.publish(session, message);
-        return;
       case "event_publish":
-        this.assertChannel(session, message.channelId);
+        if (message.channelId) this.assertChannel(session, message.channelId);
         await this.fanout.publish(session, message);
         return;
     }
@@ -180,58 +147,25 @@ export class AgentInstanceRuntimeSignalRouter {
     }
   }
 
-  private async completeControl(
+  private completeSessionWaiter(
     session: Readonly<AgentInstanceRuntimeSession>,
-    kind: "model" | "effort",
+    kind: AgentInstanceControlResultBinding["kind"],
     requestId: string,
-    value: string | undefined,
-    error: string | undefined,
-    interruptedTurn: boolean,
-    queued: boolean,
-  ): Promise<void> {
-    if ((!value || !value.trim()) && (!error || !error.trim())) {
-      throw new Error(`${kind} switch result requires a value or error`);
-    }
-    this.completeWaiter({
-      kind,
-      ownerUserId: session.principal.ownerUserId,
-      agentId: session.principal.agentId,
-      runId: session.principal.runId,
-      instanceId: session.run.instanceId,
-      requestId,
-      ...(value ? { value } : {}),
-      ...(error ? { error } : {}),
-      ...(interruptedTurn ? { interruptedTurn } : {}),
-      ...(queued ? { queued } : {}),
-    });
-  }
-
-  private async completeInterrupt(
-    session: Readonly<AgentInstanceRuntimeSession>,
-    message: Message<"agent_turn_interrupt_result">,
-  ): Promise<void> {
-    this.completeWaiter({
-      kind: "interrupt",
-      ownerUserId: session.principal.ownerUserId,
-      agentId: session.principal.agentId,
-      runId: session.principal.runId,
-      instanceId: session.run.instanceId,
-      requestId: message.requestId,
-      interruptOutcome: message.outcome,
-      ...(message.executionId ? { executionId: message.executionId } : {}),
-      ...(message.error ? { error: message.error } : {}),
-    });
-  }
-
-  private completeWaiter(result: AgentInstanceControlResult): void {
+    fields: Omit<AgentInstanceControlResult, keyof AgentInstanceControlResultBinding>,
+  ): void {
     try {
-      this.controlWaiters.complete(result);
+      this.controlWaiters.complete({
+        kind,
+        ownerUserId: session.principal.ownerUserId,
+        agentId: session.principal.agentId,
+        runId: session.principal.runId,
+        instanceId: session.run.instanceId,
+        requestId,
+        ...fields,
+      });
     } catch (caught) {
       if (caught instanceof AgentInstanceControlWaiterError && caught.code === "unknown_or_expired") {
-        // The waiter already timed out or its Runtime cell restarted
-        // before the Instance answered (XMATRIX-HUB-7P). Only a live waiter
-        // belonging to another binding (`binding_mismatch`) fails closed.
-        console.warn("Ignoring late or expired Agent Instance control result", { kind: result.kind });
+        console.warn("Ignoring late or expired Agent Instance control result", { kind });
         return;
       }
       throw caught;
@@ -241,11 +175,6 @@ export class AgentInstanceRuntimeSignalRouter {
 
 function waiterKey(binding: AgentInstanceControlResultBinding): string {
   return JSON.stringify([
-    binding.kind,
-    binding.ownerUserId,
-    binding.agentId,
-    binding.runId,
-    binding.instanceId,
-    binding.requestId,
+    binding.kind, binding.ownerUserId, binding.agentId, binding.runId, binding.instanceId, binding.requestId,
   ]);
 }

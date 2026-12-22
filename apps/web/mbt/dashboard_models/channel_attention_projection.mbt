@@ -178,7 +178,6 @@ pub(all) struct MbtBlockCursorAssignmentPlan {
 }
 
 ///|
-#export_name("capFilterTimelineForAttention")
 pub fn cap_filter_timeline_for_attention(
   items : FixedArray[MbtTimelineFilterItem],
   hosted_threads : FixedArray[MbtHostedThreadInput],
@@ -328,7 +327,6 @@ pub fn cap_filter_timeline_for_attention(
 }
 
 ///|
-#export_name("capIndexTimelineHosts")
 pub fn cap_index_timeline_hosts(
   rows : FixedArray[MbtHostIndexRowInput],
 ) -> MbtHostIndexResult {
@@ -521,7 +519,6 @@ pub fn cap_index_timeline_hosts(
 }
 
 ///|
-#export_name("capAggregateEvalTraces")
 pub fn cap_aggregate_eval_traces(
   traces : FixedArray[MbtEvalTraceInput],
   legacy_work : FixedArray[MbtPersistedWorkRef],
@@ -629,7 +626,6 @@ pub fn cap_aggregate_eval_traces(
 }
 
 ///|
-#export_name("capResolveAgentDisplayLabel")
 pub fn cap_resolve_agent_display_label(
   directory_name : String,
   online_agent_name : String,
@@ -660,7 +656,6 @@ pub fn cap_resolve_agent_display_label(
 }
 
 ///|
-#export_name("capAgentVerbText")
 pub fn cap_agent_verb_text(
   active : Bool,
   verb : String,
@@ -688,7 +683,6 @@ pub fn cap_agent_verb_text(
 }
 
 ///|
-#export_name("capPlanVisibleRows")
 pub fn cap_plan_visible_rows(
   rows : FixedArray[MbtVisibleRowInput],
 ) -> FixedArray[MbtVisibleRowAction] {
@@ -761,7 +755,6 @@ pub fn cap_plan_visible_rows(
 }
 
 ///|
-#export_name("capSelectProjectedRowCursors")
 pub fn cap_select_projected_row_cursors(
   row_id : String,
   host_row_id : String,
@@ -771,7 +764,6 @@ pub fn cap_select_projected_row_cursors(
 }
 
 ///|
-#export_name("capResolveBlockCursorAssignment")
 pub fn cap_resolve_block_cursor_assignment(
   agent_slots : FixedArray[MbtBlockCursorSlotInput],
   human_reading_flags : FixedArray[Bool],

@@ -86,7 +86,6 @@ fn pad4(n : Int) -> String {
 }
 
 ///|
-#export_name("paDayNumber")
 pub fn pa_day_number(date : String) -> Int {
   let prefix = vw_slice(date, 0, 10)
   if prefix.length() < 10 {
@@ -99,14 +98,12 @@ pub fn pa_day_number(date : String) -> Int {
 }
 
 ///|
-#export_name("paDateOf")
 pub fn pa_date_of(day : Int) -> String {
   let (y, m, d) = civil_from_days(day)
   pad4(y) + "-" + pad2(m) + "-" + pad2(d)
 }
 
 ///|
-#export_name("paFormatAdminDay")
 pub fn pa_format_admin_day(date : String) -> String {
   match (parse_int_slice(date, 0, 4), parse_int_slice(date, 5, 7), parse_int_slice(date, 8, 10)) {
     (Some(y), Some(m), Some(d)) => {
@@ -168,7 +165,6 @@ fn parse_iso_utc_day(iso : String) -> Int? {
 }
 
 ///|
-#export_name("paRangeDays")
 pub fn pa_range_days(key : String) -> Int {
   match key {
     "7d" => 7
@@ -180,7 +176,6 @@ pub fn pa_range_days(key : String) -> Int {
 }
 
 ///|
-#export_name("paFirstActiveDateJson")
 pub fn pa_first_active_date_json(activity_json : String) -> String? {
   let root = match vw_parse_sentinel(activity_json) {
     Some(Array(arr)) => arr
@@ -213,7 +208,6 @@ pub fn pa_first_active_date_json(activity_json : String) -> String? {
 }
 
 ///|
-#export_name("paPeriodBoundsJson")
 pub fn pa_period_bounds_json(
   activity_json : String,
   range_key : String,
@@ -285,7 +279,6 @@ pub fn pa_period_bounds_json(
 }
 
 ///|
-#export_name("paRecentActiveDays")
 pub fn pa_recent_active_days(active_days : FixedArray[Int], today : Int, span : Int) -> Int {
   let lo = today - span
   let mut count = 0
@@ -320,7 +313,6 @@ fn user_has_day_in(m : Map[String, Json], start_day : Int, end_day : Int) -> Boo
 }
 
 ///|
-#export_name("paActivePeopleJson")
 pub fn pa_active_people_json(users_json : String, start_day : Int, end_day : Int) -> Int {
   let users = match vw_parse_sentinel(users_json) {
     Some(Array(arr)) => arr
@@ -337,7 +329,6 @@ pub fn pa_active_people_json(users_json : String, start_day : Int, end_day : Int
 }
 
 ///|
-#export_name("paPeriodFiguresJson")
 pub fn pa_period_figures_json(
   points_json : String,
   users_json : String,
@@ -409,7 +400,6 @@ pub fn pa_period_figures_json(
 }
 
 ///|
-#export_name("paChange")
 pub fn pa_change(
   has_current : Bool,
   current : Double,
@@ -423,7 +413,6 @@ pub fn pa_change(
 }
 
 ///|
-#export_name("paFormatChange")
 pub fn pa_format_change(has_change : Bool, change : Double) -> String? {
   if !has_change || !vw_is_finite(change) {
     return None
@@ -438,7 +427,6 @@ pub fn pa_format_change(has_change : Bool, change : Double) -> String? {
 }
 
 ///|
-#export_name("paFormatPercent")
 pub fn pa_format_percent(has_share : Bool, share : Double) -> String {
   if !has_share || !vw_is_finite(share) {
     return "—"
@@ -448,7 +436,6 @@ pub fn pa_format_percent(has_share : Bool, share : Double) -> String {
 }
 
 ///|
-#export_name("paRegisteredSeriesJson")
 pub fn pa_registered_series_json(points_json : String, registered : Double) -> String {
   let points = match vw_parse_sentinel(points_json) {
     Some(Array(arr)) => arr
@@ -480,7 +467,6 @@ pub fn pa_registered_series_json(points_json : String, registered : Double) -> S
 }
 
 ///|
-#export_name("paActivationFunnelJson")
 pub fn pa_activation_funnel_json(
   users_json : String,
   has_user_access : Bool,
@@ -557,7 +543,6 @@ fn week_of_day(day : Int) -> Int {
 }
 
 ///|
-#export_name("paWeeklyRetentionJson")
 pub fn pa_weekly_retention_json(
   users_json : String,
   today : Int,
@@ -637,7 +622,6 @@ pub fn pa_weekly_retention_json(
 }
 
 ///|
-#export_name("paBucketGroupsJson")
 pub fn pa_bucket_groups_json(dates : FixedArray[String], max_bars : Int) -> String {
   let n = dates.length()
   if n <= max_bars {
@@ -679,7 +663,6 @@ pub fn pa_bucket_groups_json(dates : FixedArray[String], max_bars : Int) -> Stri
 let nice_steps : FixedArray[Double] = [1.0, 1.5, 2.0, 2.5, 3.0, 4.0, 5.0, 6.0, 8.0, 10.0]
 
 ///|
-#export_name("paNiceCeiling")
 pub fn pa_nice_ceiling(value : Double) -> Double {
   if !(value > 0.0) {
     return 2.0

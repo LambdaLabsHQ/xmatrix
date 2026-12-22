@@ -26,7 +26,6 @@ pub(all) struct MbtHeldJudgmentsPlan {
 }
 
 ///|
-#export_name("chCalendarDayNumber")
 pub fn ch_calendar_day_number(year : Int, month : Int, day : Int) -> Int {
   // Exact Howard Hinnant days-from-civil algorithm matching Date.UTC(y, m-1, d) / 86_400_000.
   let y = if month <= 2 { year - 1 } else { year }
@@ -39,7 +38,6 @@ pub fn ch_calendar_day_number(year : Int, month : Int, day : Int) -> Int {
 }
 
 ///|
-#export_name("chClassifyTimestampBucket")
 pub fn ch_classify_timestamp_bucket(
   msg_year : Int,
   msg_month : Int,
@@ -66,7 +64,6 @@ pub fn ch_classify_timestamp_bucket(
 }
 
 ///|
-#export_name("chSamePositionCursor")
 pub fn ch_same_position_cursor(
   has_left : Bool,
   left_pos : String,
@@ -89,7 +86,6 @@ pub fn ch_same_position_cursor(
 }
 
 ///|
-#export_name("chComparePositionCursors")
 pub fn ch_compare_position_cursors(
   left_pos : String,
   left_id : String,
@@ -101,7 +97,6 @@ pub fn ch_compare_position_cursors(
 }
 
 ///|
-#export_name("chEarliestPositionCursorIndex")
 pub fn ch_earliest_position_cursor_index(
   positions : FixedArray[String],
   message_ids : FixedArray[String],
@@ -125,7 +120,6 @@ pub fn ch_earliest_position_cursor_index(
 }
 
 ///|
-#export_name("chPickPositionCursor")
 pub fn ch_pick_position_cursor(
   has_left : Bool,
   left_pos : String,
@@ -152,7 +146,6 @@ pub fn ch_pick_position_cursor(
 }
 
 ///|
-#export_name("chHistoryPageProvesSequenceHead")
 pub fn ch_history_page_proves_sequence_head(
   has_more : Bool,
   has_after_seq : Bool,
@@ -170,7 +163,6 @@ pub fn ch_history_page_proves_sequence_head(
 }
 
 ///|
-#export_name("chResolveEffectivePresentedHead")
 pub fn ch_resolve_effective_presented_head(
   presented_head : Double,
   has_confirmed : Bool,
@@ -186,7 +178,6 @@ pub fn ch_resolve_effective_presented_head(
 }
 
 ///|
-#export_name("chResolveIncrementalCatchUpWatermark")
 pub fn ch_resolve_incremental_catch_up_watermark(
   has_confirmed : Bool,
   confirmed_head : Double,
@@ -216,7 +207,6 @@ pub fn ch_resolve_incremental_catch_up_watermark(
 }
 
 ///|
-#export_name("chPlanEditedHistoryMessage")
 pub fn ch_plan_edited_history_message(
   held_recalled_or_deleted : Bool,
   edit_has_moved_at : Bool,
@@ -281,7 +271,6 @@ pub fn ch_plan_edited_history_message(
 }
 
 ///|
-#export_name("chPlanWithHeldJudgments")
 pub fn ch_plan_with_held_judgments(
   recall_winner : String,
   incoming_is_older_edit : Bool,
@@ -353,7 +342,6 @@ pub fn ch_plan_with_held_judgments(
 }
 
 ///|
-#export_name("chResolveAppliedChannelHasOlder")
 pub fn ch_resolve_applied_channel_has_older(
   has_held_older : Bool,
   held_has_older : Bool,

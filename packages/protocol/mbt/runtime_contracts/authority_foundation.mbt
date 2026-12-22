@@ -17,7 +17,6 @@ fn meta_trimmed_str(m : Map[String, Json], key : String) -> String? {
 }
 
 ///|
-#export_name("agentAvatarUrlFromMetadataJson")
 pub fn agent_avatar_url_from_metadata_json(
   metadata_json : String,
   agent_type : String?,
@@ -70,7 +69,6 @@ pub fn agent_avatar_url_from_metadata_json(
 }
 
 ///|
-#export_name("isLiveAgentStatusJson")
 pub fn is_live_agent_status_json(raw_json : String) -> Bool {
   match unwrap_sentinel_root(raw_json) {
     Some(String("online" | "busy" | "idle")) => true
@@ -79,7 +77,6 @@ pub fn is_live_agent_status_json(raw_json : String) -> Bool {
 }
 
 ///|
-#export_name("isAgentStatusJson")
 pub fn is_agent_status_json(raw_json : String) -> Bool {
   match unwrap_sentinel_root(raw_json) {
     Some(String("online" | "busy" | "idle" | "offline")) => true
@@ -88,7 +85,6 @@ pub fn is_agent_status_json(raw_json : String) -> Bool {
 }
 
 ///|
-#export_name("isAgentInstanceRestJson")
 pub fn is_agent_instance_rest_json(raw_json : String) -> Bool {
   match unwrap_sentinel_root(raw_json) {
     Some(String("sleeping" | "interrupted" | "waking" | "wake_failed")) => true
@@ -97,7 +93,6 @@ pub fn is_agent_instance_rest_json(raw_json : String) -> Bool {
 }
 
 ///|
-#export_name("isAddressableAgentInstanceJson")
 pub fn is_addressable_agent_instance_json(raw_json : String) -> Bool {
   match unwrap_sentinel_root(raw_json) {
     Some(j) =>
@@ -118,7 +113,6 @@ pub fn is_addressable_agent_instance_json(raw_json : String) -> Bool {
 }
 
 ///|
-#export_name("isAgentInstanceOfflineReasonJson")
 pub fn is_agent_instance_offline_reason_json(raw_json : String) -> Bool {
   match unwrap_sentinel_root(raw_json) {
     Some(String("machine_offline")) => true
@@ -127,7 +121,6 @@ pub fn is_agent_instance_offline_reason_json(raw_json : String) -> Bool {
 }
 
 ///|
-#export_name("isChannelResidentInstanceJson")
 pub fn is_channel_resident_instance_json(raw_json : String) -> Bool {
   match unwrap_sentinel_root(raw_json) {
     Some(j) =>
@@ -155,7 +148,6 @@ pub fn is_channel_resident_instance_json(raw_json : String) -> Bool {
 }
 
 ///|
-#export_name("isAgentTurnFailureLifecycle")
 pub fn is_agent_turn_failure_lifecycle(
   layer : String?,
   status : String?,
@@ -171,7 +163,6 @@ pub fn is_agent_turn_failure_lifecycle(
 }
 
 ///|
-#export_name("isAgentUsageLimitLifecycle")
 pub fn is_agent_usage_limit_lifecycle(
   layer : String?,
   status : String?,
@@ -227,7 +218,6 @@ fn has_api_key_is_invalid(lower : String) -> Bool {
 }
 
 ///|
-#export_name("isHarnessCredentialRefusalError")
 pub fn is_harness_credential_refusal_error(error : String?) -> Bool {
   let lower = match error {
     Some(s) => to_ascii_lower(s)
@@ -251,7 +241,6 @@ pub fn is_harness_credential_refusal_error(error : String?) -> Bool {
 }
 
 ///|
-#export_name("isAccountBillingRefusalError")
 pub fn is_account_billing_refusal_error(error : String?) -> Bool {
   match error {
     Some(s) => is_account_billing_refusal_lower(to_ascii_lower(s))
@@ -260,7 +249,6 @@ pub fn is_account_billing_refusal_error(error : String?) -> Bool {
 }
 
 ///|
-#export_name("isScopedBillingRefusalError")
 pub fn is_scoped_billing_refusal_error(error : String?) -> Bool {
   match error {
     Some(s) => is_scoped_billing_refusal_lower(to_ascii_lower(s))
@@ -269,7 +257,6 @@ pub fn is_scoped_billing_refusal_error(error : String?) -> Bool {
 }
 
 ///|
-#export_name("agentUsageLimitFromError")
 pub fn agent_usage_limit_from_error(error : String?) -> UsageLimitResult {
   let raw = match error {
     Some(s) => s
@@ -320,7 +307,6 @@ pub fn agent_usage_limit_from_error(error : String?) -> UsageLimitResult {
 }
 
 ///|
-#export_name("boundAgentTurnFailureDetail")
 pub fn bound_agent_turn_failure_detail(detail : String?) -> String {
   let raw = match detail {
     Some(s) => s
@@ -351,7 +337,6 @@ pub fn bound_agent_turn_failure_detail(detail : String?) -> String {
 }
 
 ///|
-#export_name("formatAgentTurnFailureNoticeBody")
 pub fn format_agent_turn_failure_notice_body(
   agent_name : String,
   safe_detail : String,
@@ -379,7 +364,6 @@ pub fn format_agent_turn_failure_notice_body(
 }
 
 ///|
-#export_name("isActiveRunStatusJson")
 pub fn is_active_run_status_json(raw_json : String) -> Bool {
   match unwrap_sentinel_root(raw_json) {
     Some(String("starting" | "running" | "stopping")) => true
@@ -388,7 +372,6 @@ pub fn is_active_run_status_json(raw_json : String) -> Bool {
 }
 
 ///|
-#export_name("isTerminalRunStatusJson")
 pub fn is_terminal_run_status_json(raw_json : String) -> Bool {
   match unwrap_sentinel_root(raw_json) {
     Some(String("stopped" | "failed" | "exited" | "completed")) => true
@@ -397,7 +380,6 @@ pub fn is_terminal_run_status_json(raw_json : String) -> Bool {
 }
 
 ///|
-#export_name("isRunStatusJson")
 pub fn is_run_status_json(raw_json : String) -> Bool {
   match unwrap_sentinel_root(raw_json) {
     Some(
@@ -410,7 +392,6 @@ pub fn is_run_status_json(raw_json : String) -> Bool {
 }
 
 ///|
-#export_name("isSpaceSecretAccessJson")
 pub fn is_space_secret_access_json(raw_json : String) -> Bool {
   match unwrap_sentinel_root(raw_json) {
     Some(String("auto" | "ask")) => true
@@ -451,7 +432,6 @@ fn bounded_card_text(j : Json?, max_len : Int) -> String? {
 }
 
 ///|
-#export_name("parseSecretRequestCardJson")
 pub fn parse_secret_request_card_json(raw_json : String) -> String? {
   let m = match unwrap_sentinel_root(raw_json) {
     Some(j) =>
@@ -505,7 +485,6 @@ pub fn parse_secret_request_card_json(raw_json : String) -> String? {
 }
 
 ///|
-#export_name("parseSecretAccessRequestCardJson")
 pub fn parse_secret_access_request_card_json(raw_json : String) -> String? {
   let m = match unwrap_sentinel_root(raw_json) {
     Some(j) =>
@@ -565,13 +544,11 @@ pub fn parse_secret_access_request_card_json(raw_json : String) -> String? {
 }
 
 ///|
-#export_name("mentionCommandCompletionSchemaJson")
 pub fn mention_command_completion_schema_json() -> String {
   "{\"id\":\"mention\",\"token\":\"@\",\"label\":\"Mention\",\"next\":{\"delimiter\":\"\",\"source\":\"mention-targets\"}}"
 }
 
 ///|
-#export_name("agentInstanceCommandCompletionSchemaJson")
 pub fn agent_instance_command_completion_schema_json() -> String {
   "[{\"id\":\"model\",\"token\":\"/model\",\"label\":\"Switch model\",\"description\":\"Switch this live instance to another reported model.\",\"action\":\"agent-model-switch\",\"next\":{\"delimiter\":\" \",\"source\":\"agent-models\"}},{\"id\":\"effort\",\"token\":\"/effort\",\"label\":\"Switch effort\",\"description\":\"Switch this live instance to another reported reasoning effort.\",\"action\":\"agent-effort-switch\",\"next\":{\"delimiter\":\" \",\"source\":\"agent-efforts\"}},{\"id\":\"goal\",\"token\":\"/goal\",\"label\":\"Goal\",\"description\":\"Type a new goal or choose a goal control command.\",\"action\":\"agent-goal-set\",\"next\":{\"delimiter\":\" \",\"freeform\":true,\"nodes\":[{\"id\":\"replace\",\"token\":\"replace\",\"label\":\"Replace goal\",\"description\":\"Replace the current goal with a new objective.\",\"action\":\"agent-goal-replace\",\"trailingDelimiter\":\" \"},{\"id\":\"resume\",\"token\":\"resume\",\"label\":\"Resume goal\",\"description\":\"Resume the current goal.\",\"action\":\"agent-goal-resume\",\"trailingDelimiter\":\" \"},{\"id\":\"pause\",\"token\":\"pause\",\"label\":\"Pause goal\",\"description\":\"Pause the current goal.\",\"action\":\"agent-goal-pause\",\"trailingDelimiter\":\" \"},{\"id\":\"status\",\"token\":\"status\",\"label\":\"Goal status\",\"description\":\"Show the current goal status.\",\"action\":\"agent-goal-status\",\"trailingDelimiter\":\" \"},{\"id\":\"clear\",\"token\":\"clear\",\"label\":\"Clear goal\",\"description\":\"Clear the current goal.\",\"action\":\"agent-goal-clear\",\"trailingDelimiter\":\" \"}]}}]"
 }

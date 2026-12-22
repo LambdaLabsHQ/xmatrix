@@ -1,5 +1,4 @@
 ///|
-#export_name("validateCommandText")
 pub fn validate_command_text(value : String, maximum : Int) -> String? {
   let trimmed = trim_js(value)
   if trimmed.length() == 0 || utf8_byte_length(trimmed) > maximum {
@@ -10,7 +9,6 @@ pub fn validate_command_text(value : String, maximum : Int) -> String? {
 }
 
 ///|
-#export_name("validateCommandInteger")
 pub fn validate_command_integer(
   value : Double,
   minimum : Double,
@@ -20,19 +18,16 @@ pub fn validate_command_integer(
 }
 
 ///|
-#export_name("validateCommandPositive")
 pub fn validate_command_positive(value : Double, maximum : Double) -> Bool {
   is_safe_int_double(value) && value >= 1.0 && value <= maximum
 }
 
 ///|
-#export_name("validateCommandNonnegative")
 pub fn validate_command_nonnegative(value : Double) -> Bool {
   is_safe_int_double(value) && value >= 0.0
 }
 
 ///|
-#export_name("validateCommandHexDigest")
 pub fn validate_command_hex_digest(value : String) -> String? {
   let trimmed = match validate_command_text(value, 64) {
     Some(t) => t
@@ -50,13 +45,11 @@ pub fn validate_command_hex_digest(value : String) -> String? {
 }
 
 ///|
-#export_name("isValidCommandPrincipalKind")
 pub fn is_valid_command_principal_kind(kind : String) -> Bool {
   kind == "user" || kind == "agent"
 }
 
 ///|
-#export_name("stripRepoPrefix")
 pub fn strip_repo_prefix(reference : String) -> String {
   if str_starts_with(reference, "repo:") {
     slice_str(reference, 5, reference.length())
@@ -77,7 +70,6 @@ pub(all) struct TrimmedRepositoryCatalog {
 }
 
 ///|
-#export_name("trimRepositoryCatalog")
 pub fn trim_repository_catalog(
   repositories : FixedArray[String],
   has_descriptions : Bool,
@@ -131,7 +123,6 @@ pub fn trim_repository_catalog(
 }
 
 ///|
-#export_name("normalizeRegistrationSpaceState")
 pub fn normalize_registration_space_state(stored : String?) -> String? {
   match stored {
     Some("enabled") => Some("enabled")
@@ -141,7 +132,6 @@ pub fn normalize_registration_space_state(stored : String?) -> String? {
 }
 
 ///|
-#export_name("effectiveExecutionRevision")
 pub fn effective_execution_revision(
   revision : Double,
   has_execution_revision : Bool,
@@ -155,7 +145,6 @@ pub fn effective_execution_revision(
 }
 
 ///|
-#export_name("registrationKeyValuesArray")
 pub fn registration_key_values_array(
   space_id : String,
   owner_user_id : String,
@@ -166,7 +155,6 @@ pub fn registration_key_values_array(
 }
 
 ///|
-#export_name("checkDirectoryPlacementMatch")
 pub fn check_directory_placement_match(
   row_shard_id : String,
   row_placement_epoch : Double,
@@ -183,7 +171,6 @@ pub fn check_directory_placement_match(
 }
 
 ///|
-#export_name("checkDirectoryCacheMode")
 pub fn check_directory_cache_mode(
   cache_mode : String,
   directory_name : String,
@@ -196,7 +183,6 @@ pub fn check_directory_cache_mode(
 }
 
 ///|
-#export_name("isBeforeOpenCodeSignIn")
 pub fn is_before_opencode_sign_in(
   harness : String,
   has_observed : Bool,
@@ -211,7 +197,6 @@ pub fn is_before_opencode_sign_in(
 }
 
 ///|
-#export_name("isInventoryModelCatalogEligible")
 pub fn is_inventory_model_catalog_eligible(
   harness : String,
   env_enabled : Bool,

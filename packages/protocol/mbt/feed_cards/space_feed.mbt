@@ -585,25 +585,21 @@ let space_feed_max_items : Int = 12
 let space_feed_default_cooldown_ms : Double = 180000.0
 
 ///|
-#export_name("spaceFlowFeedMessageId")
 pub fn space_flow_feed_message_id(channelId : String) -> String {
   space_flow_feed_message_prefix + trim_js(channelId)
 }
 
 ///|
-#export_name("spacePageFeedMessageId")
 pub fn space_page_feed_message_id(channelId : String) -> String {
   space_page_feed_message_prefix + trim_js(channelId)
 }
 
 ///|
-#export_name("legacySpaceFlowFeedMessageId")
 pub fn legacy_space_flow_feed_message_id(channelId : String) -> String {
   legacy_space_flow_feed_message_prefix + trim_js(channelId)
 }
 
 ///|
-#export_name("allowsSpaceFlowFanoutEdge")
 pub fn allows_space_flow_fanout_edge(
   sourceChannelId : String,
   sourceChannelMode : String,
@@ -656,7 +652,6 @@ fn wake_cooldown_elapsed(
 }
 
 ///|
-#export_name("decideSpaceFeedWake")
 pub fn decide_space_feed_wake(
   previousLastWokeAt : String?,
   previousPendingWakeSince : String?,
@@ -981,7 +976,6 @@ fn parse_page_feed_fact_from_json(root_val : Json?) -> MbtSpacePageFeedFact? {
 }
 
 ///|
-#export_name("spaceFlowFeedFactOfJson")
 pub fn space_flow_feed_fact_of_json(
   metadataJson : String,
 ) -> MbtSpaceFlowFeedFact? {
@@ -989,7 +983,6 @@ pub fn space_flow_feed_fact_of_json(
 }
 
 ///|
-#export_name("spacePageFeedFactOfJson")
 pub fn space_page_feed_fact_of_json(
   metadataJson : String,
 ) -> MbtSpacePageFeedFact? {
@@ -997,7 +990,6 @@ pub fn space_page_feed_fact_of_json(
 }
 
 ///|
-#export_name("isSpaceLiveSourceMetadataJson")
 pub fn is_space_live_source_metadata_json(metadataJson : String) -> Bool {
   let root = parse_wrapped_json(metadataJson)
   match parse_flow_feed_fact_from_json(root) {
@@ -1058,7 +1050,6 @@ fn format_space_page_feed_line(item : MbtSpacePageFeedItem) -> String {
 }
 
 ///|
-#export_name("spaceFlowFeedBlockFold")
 pub fn space_flow_feed_block_fold(fact : MbtSpaceFlowFeedFact) -> MbtBlockFold {
   let latest_opt = match fact.latest {
     Some(l) => Some(l)
@@ -1109,7 +1100,6 @@ pub fn space_flow_feed_block_fold(fact : MbtSpaceFlowFeedFact) -> MbtBlockFold {
 }
 
 ///|
-#export_name("spacePageFeedBlockFold")
 pub fn space_page_feed_block_fold(fact : MbtSpacePageFeedFact) -> MbtBlockFold {
   let latest_opt = match fact.latest {
     Some(l) => Some(l)
@@ -1174,7 +1164,6 @@ pub fn space_page_feed_block_fold(fact : MbtSpacePageFeedFact) -> MbtBlockFold {
 }
 
 ///|
-#export_name("formatSpaceFlowFeedBody")
 pub fn format_space_flow_feed_body(fact : MbtSpaceFlowFeedFact) -> String {
   if fact.items.length() == 0 {
     return "Space Flows 实时推送已开启（监听本 Space 所有公开 Flow 的新建与摘要更新）。"
@@ -1194,7 +1183,6 @@ pub fn format_space_flow_feed_body(fact : MbtSpaceFlowFeedFact) -> String {
 }
 
 ///|
-#export_name("formatSpacePageFeedBody")
 pub fn format_space_page_feed_body(fact : MbtSpacePageFeedFact) -> String {
   if fact.items.length() == 0 {
     return "Space Pages 实时推送已开启（监听本 Space 所有公开 Memory 页面的摘要与结果更新）。"
@@ -1308,7 +1296,6 @@ fn same_page_content(
 }
 
 ///|
-#export_name("mergeSpaceFlowFeedFactJson")
 pub fn merge_space_flow_feed_fact_json(
   existingMetadataJson : String,
   inputJson : String,
@@ -1513,7 +1500,6 @@ pub fn merge_space_flow_feed_fact_json(
 }
 
 ///|
-#export_name("mergeSpacePageFeedFactJson")
 pub fn merge_space_page_feed_fact_json(
   existingMetadataJson : String,
   inputJson : String,
@@ -1722,7 +1708,6 @@ pub fn merge_space_page_feed_fact_json(
 }
 
 ///|
-#export_name("flushSpaceFlowFeedPendingWakeJson")
 pub fn flush_space_flow_feed_pending_wake_json(
   existingMetadataJson : String,
   at : String,
@@ -1796,7 +1781,6 @@ pub fn flush_space_flow_feed_pending_wake_json(
 }
 
 ///|
-#export_name("flushSpacePageFeedPendingWakeJson")
 pub fn flush_space_page_feed_pending_wake_json(
   existingMetadataJson : String,
   at : String,

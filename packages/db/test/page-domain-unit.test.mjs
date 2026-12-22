@@ -33,6 +33,9 @@ import {
   buildPageRecentChangeEntries,
   clampRecentChangesLimit,
 } from "../dist/page-recent-changes.js";
+import { passageBasis } from "@xmatrix/protocol/page-document";
+import { openDocumentCrdt } from "../dist/document-crdt.js";
+import { bindPageComment } from "../dist/page-comments.js";
 import { assertControlError, makeRoutedDb } from "./pg-seed.fixture.mjs";
 import { activePlacementRow, recordingDatabase } from "./recording-database.fixture.mjs";
 
@@ -145,14 +148,19 @@ test("formatCursorTrailActorName and nested Memory cursor trail access inheritan
 
   const now = "2026-12-15T00:00:00.000Z";
   const input = { requestId: "req-trail", spaceId: "space-1", conversationId: "flow-1", principal: { kind: "user", id: "reader" } };
+  const sampleTrailRow = { event_id: "read", conversation_id: "flow-1", page_id: "child", actor_kind: "user", actor_id: "reader", actor_name: "Reader", verb: "read", revision: "3", base_revision: null, created_at: now };
   const nestedPages = ({ trail = true, restricted = false } = {}) => new PostgresPageRepository(makeRoutedDb({
     space_placement_resolve_v1: [activePlacementRow()],
     page_actor_member_v1: [{ role: "member" }],
     channel_capability_message_content_read_v3: [{ ok: true, allowed: true, channel_id: "flow-1", space_id: "space-1", mode: "open" }],
-    page_conversation_memory_context_seed_v1: [{
+    page_conversation_memory_context_seed_v6: [{
       role: "member", channel_authorized: true,
       links_json: [{ page_id: "child", conversation_id: "flow-1", link_id: "link", source: "explicit", created_at: now, last_seen_at: now, resolved_at: null }],
-      trail_page_ids: trail ? ["child"] : [],
+      trail_rows_json: trail ? [sampleTrailRow] : [],
+      tree_rows_json: [
+        { page_id: "parent", parent_page_id: null, access_mode: restricted ? "restricted" : "open", actor_access: null, is_governance: false, title: null, has_mirrored_body: false, updated_at: null, head_revision: "1" },
+        { page_id: "child", parent_page_id: "parent", access_mode: "open", actor_access: null, is_governance: false, title: "Child", has_mirrored_body: true, updated_at: now, published_at: null, head_revision: "4" },
+      ],
     }],
     page_cursor_trail_candidate_pages_v1: trail ? [{ page_id: "child" }] : [],
     page_chain_access_v6: ({ values }) => {
@@ -164,7 +172,7 @@ test("formatCursorTrailActorName and nested Memory cursor trail access inheritan
     },
     page_cursor_trail_list_by_conversation_v1: ({ values }) => {
       assert.deepEqual(values[2], ["child"]);
-      return [{ event_id: "read", conversation_id: "flow-1", page_id: "child", actor_kind: "user", actor_id: "reader", actor_name: "Reader", verb: "read", revision: "3", base_revision: null, created_at: now }];
+      return [sampleTrailRow];
     },
   }, (q) => { throw new Error(`Unexpected query ${q.name}`); }));
 
@@ -501,13 +509,13 @@ test("open bundle target planning, edits+pages execution, cursor trail candidate
   const memSeen = [];
   let memTree = 0, memTrail = 0;
   assert.deepEqual(await executeHumanMemoryContextInTx({
-    tx: { query: async (q) => { memSeen.push(q.name); return [{ role: "member", channel_authorized: true, links_json: [], trail_page_ids: [] }]; } },
-    spaceId: "sp-1", conversationId: "ch-plain", userId: "u1", maxLinks: 200, maxTrailCandidatePages: 500,
+    tx: { query: async (q) => { memSeen.push(q.name); return [{ role: "member", channel_authorized: true, links_json: [], trail_rows_json: [], tree_rows_json: [] }]; } },
+    spaceId: "sp-1", conversationId: "ch-plain", userId: "u1", maxLinks: 200, maxPages: 5001,
     onRole: (role, ok) => { assert.equal(role, "member"); assert.equal(ok, true); },
-    loadTree: async () => { memTree += 1; return []; }, pageMetaOf: () => ({ title: "", headRevision: 1 }),
-    loadTrail: async () => { memTrail += 1; return []; }, mapLink: (r) => r,
+    resolveTree: async () => { memTree += 1; return []; }, pageMetaOf: () => ({ title: "", headRevision: 1 }),
+    loadFullTrailFallback: async () => { memTrail += 1; return []; }, mapLink: (r) => r,
   }), { spaceId: "sp-1", entries: [], links: [] });
-  assert.deepEqual(memSeen, ["page_conversation_memory_context_seed_v1"]);
+  assert.deepEqual(memSeen, ["page_conversation_memory_context_seed_v6"]);
   assert.deepEqual([memTree, memTrail], [0, 0]);
 
   const gateSeen = [];
@@ -535,4 +543,50 @@ test("open bundle target planning, edits+pages execution, cursor trail candidate
   assert.deepEqual(combined.editedIds, ["pg-1"]);
   assert.equal(combined.editRows.length, 1);
   assert.equal(combined.editRows[0].message_id, "m-1");
+});
+
+test("bindPageComment allows submission when selected text changed or detached without teleporting", async () => {
+  const body = "# Spec\n\nalpha cat\n\nbeta dog\n";
+  const doc = openDocumentCrdt(body);
+  const basis = await passageBasis(doc.source.doc);
+
+  // Detached selection from editor is preserved directly.
+  const detachedIn = { quote: "deleted words", from: {}, to: {}, passage: { kind: "detached" } };
+  const boundDetached = await bindPageComment(body, { quote: "deleted words", from: {}, to: {} }, detachedIn, doc);
+  assert.equal(boundDetached.passage?.kind, "detached");
+  assert.equal(boundDetached.quote, "deleted words");
+
+  // Matching tree basis binds live even if quote text changed while composing.
+  const dogStart = body.indexOf("dog");
+  const dogPassage = doc.pin({ start: dogStart, end: dogStart + 3 });
+  assert.ok(dogPassage);
+  const boundLive = await bindPageComment(
+    body,
+    { quote: "cat", from: {}, to: {} },
+    { quote: "cat", from: {}, to: {}, basis, passage: { kind: "tree", from: dogPassage.from, to: dogPassage.to } },
+    doc,
+  );
+  assert.equal(boundLive.passage?.kind, "tree");
+  assert.deepEqual(boundLive.range, { start: dogStart, end: dogStart + 3 });
+
+  // Stale basis (e.g. concurrent edit deleted the second "cat") detaches cleanly without jumping to the first "cat".
+  const staleTree = await bindPageComment(
+    body,
+    { quote: "cat", from: {}, to: {}, range: { start: body.indexOf("dog"), end: body.indexOf("dog") + 3 } },
+    { quote: "cat", from: {}, to: {}, basis: "stale-basis", passage: { kind: "tree", from: 1, to: 4 } },
+    doc,
+  );
+  assert.equal(staleTree.passage?.kind, "detached");
+  assert.equal(staleTree.quote, "cat");
+  assert.equal(staleTree.range, undefined);
+
+  // Stale legacy range (out of bounds or changed excerpt) detaches cleanly instead of throwing 409.
+  const staleRange = await bindPageComment(
+    body,
+    { quote: "old text", from: {}, to: {}, range: { start: 0, end: body.length + 50 } },
+    { quote: "old text", from: {}, to: {}, range: { start: 0, end: body.length + 50 } },
+    doc,
+  );
+  assert.equal(staleRange.passage?.kind, "detached");
+  assert.equal(staleRange.quote, "old text");
 });

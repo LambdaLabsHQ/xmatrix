@@ -23,7 +23,6 @@ const PAGE_PROGRAMS_RETRY_CAP_MS : Int = 900000
 const PAGE_SUMMARY_EXECUTION_MS : Double = 360000.0
 
 ///|
-#export_name("pageSessionRouteRequest")
 pub fn page_session_route_request(method_str : String, pathname : String) -> String {
   if str_starts_with(pathname, "/internal/channel-block/") || pathname == "/ws-channel-block" {
     return "channel_block"
@@ -59,7 +58,6 @@ pub fn page_session_route_request(method_str : String, pathname : String) -> Str
 }
 
 ///|
-#export_name("pagePrincipalFromSessionJson")
 pub fn page_principal_from_session_json(principal_json : String) -> String {
   let obj = match parse_json_obj(principal_json) {
     Some(o) => o
@@ -122,7 +120,6 @@ pub fn page_principal_from_session_json(principal_json : String) -> String {
 }
 
 ///|
-#export_name("pageSessionPlanBlockViewDeliveryJson")
 pub fn page_session_plan_block_view_delivery_json(
   frame_valid : Bool,
   frame_type : String,
@@ -182,7 +179,6 @@ pub fn page_session_plan_block_view_delivery_json(
 }
 
 ///|
-#export_name("pageSessionPlanChunkCleanupJson")
 pub fn page_session_plan_chunk_cleanup_json(
   prev_doc_count : Int,
   has_prev_doc_gen : Bool,
@@ -230,7 +226,6 @@ pub fn page_session_plan_chunk_cleanup_json(
 }
 
 ///|
-#export_name("pageSessionPlanDirtyShardJson")
 pub fn page_session_plan_dirty_shard_json(
   block_id : String,
   body_bytes_len : Int,
@@ -259,7 +254,6 @@ pub fn page_session_plan_dirty_shard_json(
 }
 
 ///|
-#export_name("pageSessionBuildTicketPayloadJson")
 pub fn page_session_build_ticket_payload_json(body_json : String) -> String {
   let obj = match parse_json_obj(body_json) {
     Some(o) => o
@@ -306,7 +300,6 @@ pub fn page_session_build_ticket_payload_json(body_json : String) -> String {
 }
 
 ///|
-#export_name("pageSessionBuildAttachmentJson")
 pub fn page_session_build_attachment_json(connection_id : String, ticket_json : String) -> String {
   let obj = match parse_json_obj(ticket_json) {
     Some(o) => o
@@ -343,7 +336,6 @@ pub fn page_session_build_attachment_json(connection_id : String, ticket_json : 
 }
 
 ///|
-#export_name("pageSessionValidateBlockShardSyncJson")
 pub fn page_session_validate_block_shard_sync_json(body_json : String) -> String {
   let out : Map[String, Json] = Map([])
   let obj = match parse_json_obj(body_json) {
@@ -373,7 +365,6 @@ pub fn page_session_validate_block_shard_sync_json(body_json : String) -> String
 }
 
 ///|
-#export_name("pageSessionClassifyCommitError")
 pub fn page_session_classify_commit_error(
   is_page_control_error : Bool,
   status : Int,
@@ -401,7 +392,6 @@ pub fn page_session_classify_commit_error(
 }
 
 ///|
-#export_name("pageSessionPlanSettleJson")
 pub fn page_session_plan_settle_json(
   socket_count : Int,
   has_pending_edits : Bool,
@@ -426,14 +416,12 @@ pub fn page_session_plan_settle_json(
 }
 
 ///|
-#export_name("pageSessionProgramsRetryDelayMs")
 pub fn page_session_programs_retry_delay_ms(attempt : Int) -> Int {
   let exp = int_min(int_max(0, attempt), 6)
   int_min(PAGE_PROGRAMS_RETRY_MS * pow2_int(exp), PAGE_PROGRAMS_RETRY_CAP_MS)
 }
 
 ///|
-#export_name("pageSessionPlanSummaryDueJson")
 pub fn page_session_plan_summary_due_json(
   has_identity : Bool,
   has_people : Bool,
@@ -461,7 +449,6 @@ pub fn page_session_plan_summary_due_json(
 }
 
 ///|
-#export_name("pageSessionPlanWakeMissingJson")
 pub fn page_session_plan_wake_missing_json(
   connected_json : String,
   waking_json : String,
@@ -514,7 +501,6 @@ pub fn page_session_plan_wake_missing_json(
 }
 
 ///|
-#export_name("pageSessionPlanRevalidateKeysJson")
 pub fn page_session_plan_revalidate_keys_json(sockets_json : String) -> String {
   let seen : Map[String, Bool] = Map([])
   let checks : Array[Json] = []
@@ -557,7 +543,6 @@ pub fn page_session_plan_revalidate_keys_json(sockets_json : String) -> String {
 }
 
 ///|
-#export_name("pageSessionPlanRevalidateActionsJson")
 pub fn page_session_plan_revalidate_actions_json(
   sockets_json : String,
   socket_keys_json : String,
@@ -609,7 +594,6 @@ pub fn page_session_plan_revalidate_actions_json(
 }
 
 ///|
-#export_name("pageSessionPlanRehydrateLoaderJson")
 pub fn page_session_plan_rehydrate_loader_json(
   has_first_principal : Bool,
   has_arg_principal : Bool,
@@ -675,7 +659,6 @@ pub fn page_session_plan_rehydrate_loader_json(
 }
 
 ///|
-#export_name("pageSessionPlanEditScheduleNoteJson")
 pub fn page_session_plan_edit_schedule_note_json(
   has_programs_problem : Bool,
   programs_problem : String,
@@ -704,7 +687,6 @@ pub fn page_session_plan_edit_schedule_note_json(
 }
 
 ///|
-#export_name("pageSessionPlanCommitPostJson")
 pub fn page_session_plan_commit_post_json(
   revision_kind : String,
   facts_changed : Bool,

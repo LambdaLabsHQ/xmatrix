@@ -1,14 +1,4 @@
-//! Images pasted into a page, as an Agent reads and writes the page's text
-//! (docs/design/pages-live-document.md §6.6).
-//!
-//! On the page an image is `![name](xmatrix:page-media/<sha-256>.<extension>)`.
-//! Reading the page saves each image on this machine and names it there by its
-//! local path, `…/attachment-cache/page-media/<sha-256>.<extension>`, so the
-//! Agent's own file tool opens it where it stands in the text. Writing maps
-//! such a path back to the page's reference — by its name alone, so a path
-//! read on another machine maps too — and leaves out an image of any other
-//! local file. Upload new files with `xmatrix page upload <page> <file>` and
-//! insert the returned Markdown through any page writing path.
+//! Page image reference translation (`xmatrix:page-media/<sha256>.<ext>` <-> local cache path).
 
 use std::collections::{HashMap, HashSet};
 use std::path::PathBuf;
@@ -16,37 +6,27 @@ use std::path::PathBuf;
 use crate::attachment_cache::attachment_cache_dir;
 
 pub(crate) const PAGE_MEDIA_SCHEME: &str = "xmatrix:page-media/";
-
-/// Where a page's images are saved, below the attachment cache.
 const LOCAL_DIR: &str = "page-media";
-
-/// An image whose text is still arriving is held this long at most; past it, it is text.
 const MAX_HELD_IMAGE: usize = 4096;
 
 pub use crate::media_types::page_media_type;
 
-/// `<sha-256>.<extension>` when `file` names a file pages show.
 fn page_media_file_name(file: &str) -> Option<&str> {
-    let (hash, extension) = file.split_once('.')?;
+    let (hash, ext) = file.split_once('.')?;
     (hash.len() == 64
-        && hash
-            .bytes()
-            .all(|byte| matches!(byte, b'0'..=b'9' | b'a'..=b'f'))
-        && page_media_type(extension).is_some())
+        && hash.bytes().all(|b| matches!(b, b'0'..=b'9' | b'a'..=b'f'))
+        && page_media_type(ext).is_some())
     .then_some(file)
 }
 
-/// The file (`<sha-256>.<extension>`) a page's image reference names.
 pub(crate) fn page_media_file(reference: &str) -> Option<&str> {
     page_media_file_name(reference.strip_prefix(PAGE_MEDIA_SCHEME)?)
 }
 
-/// Where this machine saves a page's image.
 pub fn local_page_media_path(file: &str) -> PathBuf {
     attachment_cache_dir().join(LOCAL_DIR).join(file)
 }
 
-/// The page reference a saved image's path stands for, from any machine.
 fn reference_for_local(destination: &str) -> Option<String> {
     let path = destination.replace('\\', "/");
     let marker = format!("attachment-cache/{LOCAL_DIR}/");
@@ -54,59 +34,50 @@ fn reference_for_local(destination: &str) -> Option<String> {
     if at > 0 && !path[..at].ends_with('/') {
         return None;
     }
-    page_media_file_name(&path[at + marker.len()..])
-        .map(|file| format!("{PAGE_MEDIA_SCHEME}{file}"))
+    page_media_file_name(&path[at + marker.len()..]).map(|f| format!("{PAGE_MEDIA_SCHEME}{f}"))
 }
 
-/// Whether an image's destination is a file on some machine, not something a page can show:
-/// a path (absolute, home-relative, a drive, a share or relative) or a `file:` URL.
 fn local_file(destination: &str) -> bool {
-    let destination = destination.trim();
-    if destination.is_empty() || destination.starts_with('#') || destination.starts_with("//") {
+    let d = destination.trim();
+    if d.is_empty() || d.starts_with('#') || d.starts_with("//") {
         return false;
     }
-    if destination.starts_with(['/', '~', '\\']) {
+    if d.starts_with(['/', '~', '\\']) {
         return true;
     }
-    match destination.find(':') {
-        // A URL scheme; one letter before the colon is a drive.
-        Some(colon)
-            if colon > 1
-                && destination.as_bytes()[0].is_ascii_alphabetic()
-                && destination[..colon].bytes().all(|byte| {
-                    byte.is_ascii_alphanumeric() || matches!(byte, b'+' | b'.' | b'-')
-                }) =>
+    match d.find(':') {
+        Some(c)
+            if c > 1
+                && d.as_bytes()[0].is_ascii_alphabetic()
+                && d[..c]
+                    .bytes()
+                    .all(|b| b.is_ascii_alphanumeric() || matches!(b, b'+' | b'.' | b'-')) =>
         {
-            destination[..colon].eq_ignore_ascii_case("file")
+            d[..c].eq_ignore_ascii_case("file")
         }
         _ => true,
     }
 }
 
-/// What becomes of one image's destination.
 enum Destination {
     Keep,
     Replace(String),
     Drop,
 }
 
-/// A whole image, `![alt](destination title)`, at the start of a text: byte ranges into it.
 struct Image {
     len: usize,
     alt: std::ops::Range<usize>,
     destination: std::ops::Range<usize>,
-    /// Between the destination and the closing parenthesis: a title, if any.
     tail: std::ops::Range<usize>,
 }
 
 enum Scan {
     Image(Image),
     NotImage,
-    /// It may still become an image as more text arrives.
     Incomplete,
 }
 
-/// Reads the image `text` starts with (`![`), as far as one line holds it.
 fn scan_image(text: &str) -> Scan {
     let Some(close) = text[2..].find([']', '\n']).map(|at| at + 2) else {
         return Scan::Incomplete;
@@ -144,8 +115,6 @@ fn scan_image(text: &str) -> Scan {
     }
 }
 
-/// Text that may arrive in pieces, with each markdown image's destination
-/// decided on: an image is held until it is whole, the rest passes at once.
 #[derive(Default)]
 struct ImageScanner {
     held: String,
@@ -165,7 +134,6 @@ impl ImageScanner {
         while at < held.len() {
             let rest = &held[at..];
             let Some(start) = rest.find("![") else {
-                // A last `!` may open an image the next piece goes on with.
                 let keep = usize::from(!end && rest.ends_with('!'));
                 out.push_str(&rest[..rest.len() - keep]);
                 at = held.len() - keep;
@@ -179,14 +147,14 @@ impl ImageScanner {
                     match decide(&rest[image.destination.clone()]) {
                         Destination::Keep => out.push_str(&rest[..image.len]),
                         Destination::Drop => {}
-                        Destination::Replace(destination) => {
-                            let destination = if destination.contains(char::is_whitespace) {
-                                format!("<{destination}>")
+                        Destination::Replace(dest) => {
+                            let dest = if dest.contains(char::is_whitespace) {
+                                format!("<{dest}>")
                             } else {
-                                destination
+                                dest
                             };
                             out.push_str(&format!(
-                                "![{}]({destination}{})",
+                                "![{}]({dest}{})",
                                 &rest[image.alt.clone()],
                                 &rest[image.tail.clone()]
                             ));
@@ -206,22 +174,20 @@ impl ImageScanner {
     }
 }
 
-/// Each image destination in a text, in order.
 pub fn image_destinations(text: &str) -> Vec<String> {
     let mut found = Vec::new();
-    ImageScanner::default().push(text, true, &mut |destination| {
-        found.push(destination.to_string());
+    ImageScanner::default().push(text, true, &mut |dest| {
+        found.push(dest.to_string());
         Destination::Keep
     });
     found
 }
 
-/// Each image the page's text shows from its own files (`<sha-256>.<extension>`), once.
 pub fn page_media_images(text: &str) -> Vec<String> {
     let mut files: Vec<String> = Vec::new();
-    for destination in image_destinations(text) {
-        if let Some(file) = page_media_file(&destination)
-            && !files.iter().any(|seen| seen == file)
+    for dest in image_destinations(text) {
+        if let Some(file) = page_media_file(&dest)
+            && !files.iter().any(|s| s == file)
         {
             files.push(file.to_string());
         }
@@ -229,22 +195,16 @@ pub fn page_media_images(text: &str) -> Vec<String> {
     files
 }
 
-/// The page's text as the Agent reads it: each image saved on this machine is
-/// named by its local path where it stands.
 pub fn to_local(text: &str, saved: &HashMap<String, PathBuf>) -> String {
-    ImageScanner::default().push(text, true, &mut |destination| {
-        page_media_file(destination)
+    ImageScanner::default().push(text, true, &mut |dest| {
+        page_media_file(dest)
             .and_then(|file| saved.get(file))
-            .map_or(Destination::Keep, |path| {
-                Destination::Replace(path.display().to_string())
+            .map_or(Destination::Keep, |p| {
+                Destination::Replace(p.display().to_string())
             })
     })
 }
 
-/// Text an Agent writes into a page, as the page takes it, whole or in pieces:
-/// a saved image's local path is the page's reference again, and an image of
-/// any other local file is left out — unless the page already had it
-/// (`existing`), so a page written before keeps what it has.
 #[derive(Default)]
 pub struct ToPage {
     scanner: ImageScanner,
@@ -252,8 +212,6 @@ pub struct ToPage {
     refused: Vec<String>,
 }
 
-/// Resolve host-local attachment references without deciding what a product
-/// may display. The Hub applies image policy only inside actual page writes.
 #[derive(Default)]
 pub struct PageReferences {
     scanner: ImageScanner,
@@ -269,8 +227,8 @@ impl PageReferences {
     }
 
     fn step(&mut self, text: &str, end: bool) -> String {
-        self.scanner.push(text, end, &mut |destination| {
-            reference_for_local(destination).map_or(Destination::Keep, Destination::Replace)
+        self.scanner.push(text, end, &mut |dest| {
+            reference_for_local(dest).map_or(Destination::Keep, Destination::Replace)
         })
     }
 }
@@ -283,17 +241,14 @@ impl ToPage {
         }
     }
 
-    /// What of `text` can go to the page now.
     pub fn push(&mut self, text: &str) -> String {
         self.step(text, false)
     }
 
-    /// The rest, once the text has ended.
     pub fn finish(&mut self) -> String {
         self.step("", true)
     }
 
-    /// The local files left out so far.
     pub fn refused(&self) -> &[String] {
         &self.refused
     }
@@ -304,11 +259,11 @@ impl ToPage {
             existing,
             refused,
         } = self;
-        scanner.push(text, end, &mut |destination| {
-            if let Some(reference) = reference_for_local(destination) {
+        scanner.push(text, end, &mut |dest| {
+            if let Some(reference) = reference_for_local(dest) {
                 Destination::Replace(reference)
-            } else if local_file(destination) && !existing.contains(destination) {
-                refused.push(destination.to_string());
+            } else if local_file(dest) && !existing.contains(dest) {
+                refused.push(dest.to_string());
                 Destination::Drop
             } else {
                 Destination::Keep
@@ -317,7 +272,6 @@ impl ToPage {
     }
 }
 
-/// A whole text an Agent writes into a page, and the local files left out of it.
 pub fn to_page(text: &str, existing: HashSet<String>) -> (String, Vec<String>) {
     let mut writing = ToPage::new(existing);
     let mut out = writing.push(text);
@@ -325,7 +279,6 @@ pub fn to_page(text: &str, existing: HashSet<String>) -> (String, Vec<String>) {
     (out, writing.refused)
 }
 
-/// What the Agent is told about images of local files it tried to write into a page.
 pub fn refused_images_note(refused: &[String]) -> String {
     format!(
         "local images must be uploaded first with `xmatrix page upload <page> <file>`; insert the returned Markdown: {}",

@@ -111,7 +111,6 @@ fn plan_sample_value(
 }
 
 ///|
-#export_name("planSampleValueJson")
 pub fn plan_sample_value_json(
   form_json : String,
   definitions_json : String,
@@ -126,7 +125,6 @@ pub fn plan_sample_value_json(
 }
 
 ///|
-#export_name("planRequestAnswersJson")
 pub fn plan_request_answers_json(
   request_json : String,
   action_specs_json : String,
@@ -386,7 +384,6 @@ fn plan_stream_text_val(stream : Json) -> String {
 }
 
 ///|
-#export_name("planStreamTextJson")
 pub fn plan_stream_text_json(stream_json : String) -> String {
   match parse_json_opt(stream_json) {
     Some(v) => plan_stream_text_val(v)
@@ -395,7 +392,6 @@ pub fn plan_stream_text_json(stream_json : String) -> String {
 }
 
 ///|
-#export_name("planWaitsBegunJson")
 pub fn plan_waits_begun_json(ledger_json : String) -> String {
   let ledger = match parse_json_opt(ledger_json) {
     Some(Object(m)) => m
@@ -499,7 +495,6 @@ fn js_json_to_sort_key(val : Json) -> String {
 }
 
 ///|
-#export_name("planRoundsHandledJson")
 pub fn plan_rounds_handled_json(ledger_json : String) -> String {
   let ledger = match parse_json_opt(ledger_json) {
     Some(Object(m)) => m
@@ -603,7 +598,6 @@ fn plan_strip_flow_volatile(val : Json) -> Json {
 }
 
 ///|
-#export_name("planSameFlowJson")
 pub fn plan_same_flow_json(steps_json : String) -> String {
   match parse_json_opt(steps_json) {
     Some(v) => plan_strip_flow_volatile(v).stringify()
@@ -612,7 +606,6 @@ pub fn plan_same_flow_json(steps_json : String) -> String {
 }
 
 ///|
-#export_name("planPassBudget")
 pub fn plan_pass_budget(ledger_json_len : Int) -> Int {
   let denom = if ledger_json_len <= 0 { 1 } else { ledger_json_len }
   let raw = 20000000 / denom
@@ -626,7 +619,6 @@ pub fn plan_pass_budget(ledger_json_len : Int) -> Int {
 }
 
 ///|
-#export_name("planClassifyEndJson")
 pub fn plan_classify_end_json(
   status : String,
   has_error : Bool,
@@ -669,7 +661,6 @@ pub fn plan_classify_end_json(
 }
 
 ///|
-#export_name("planBuildWaitStepJson")
 pub fn plan_build_wait_step_json(
   has_at : Bool,
   at_ms : Double,
@@ -693,7 +684,6 @@ pub fn plan_build_wait_step_json(
 }
 
 ///|
-#export_name("planBuildAskStepJson")
 pub fn plan_build_ask_step_json(
   request_json : String,
   app_display_name : String,
@@ -736,7 +726,6 @@ pub fn plan_build_ask_step_json(
 }
 
 ///|
-#export_name("planFindLoopReturnJson")
 pub fn plan_find_loop_return_json(
   stood_json : String,
   waits_json : String,
@@ -803,7 +792,6 @@ pub fn plan_find_loop_return_json(
 }
 
 ///|
-#export_name("planGroupOutcomesJson")
 pub fn plan_group_outcomes_json(
   ways_json : String,
   outcomes_json : String,

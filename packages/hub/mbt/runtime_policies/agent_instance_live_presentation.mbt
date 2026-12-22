@@ -52,7 +52,6 @@ fn non_empty_str_opt(v : String?) -> String? {
 }
 
 ///|
-#export_name("earliestIsoTimestamp")
 pub fn earliest_iso_timestamp(
   values : FixedArray[String],
   fallbackNowIso : String,
@@ -87,7 +86,6 @@ pub fn earliest_iso_timestamp(
 }
 
 ///|
-#export_name("computeLiveOverlayFields")
 pub fn compute_live_overlay_fields(
   input : MbtLiveOverlayInput,
 ) -> MbtLiveOverlayFields {
@@ -169,7 +167,6 @@ pub fn compute_live_overlay_fields(
 }
 
 ///|
-#export_name("computeSerializeAgentFields")
 pub fn compute_serialize_agent_fields(
   input : MbtSerializeAgentFieldsInput,
 ) -> MbtSerializeAgentFields {

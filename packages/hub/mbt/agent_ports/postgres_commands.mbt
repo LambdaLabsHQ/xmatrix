@@ -4,7 +4,6 @@
 /// decision lives here; TS executes only the returned effect payloads against PG/DO.
 
 ///|
-#export_name("buildBlockStreamOpenPlanJson")
 pub fn build_block_stream_open_plan_json(
   reg : BlockStreamRegistry,
   session_json : String,
@@ -86,7 +85,6 @@ pub fn build_block_stream_open_plan_json(
 }
 
 ///|
-#export_name("buildBlockStreamReopenRequestJson")
 pub fn build_block_stream_reopen_request_json(
   owner_id : String,
   channel_id : String,
@@ -145,7 +143,6 @@ pub fn build_block_stream_reopen_request_json(
 }
 
 ///|
-#export_name("buildBlockStreamClosePayloadJson")
 pub fn build_block_stream_close_payload_json(
   session_json : String,
   parsed_json : String,
@@ -266,7 +263,6 @@ pub fn build_block_stream_close_payload_json(
 }
 
 ///|
-#export_name("buildAppendAsRunCommandJson")
 pub fn build_append_as_run_command_json(
   command_id : String,
   message_id : String,
@@ -318,7 +314,6 @@ pub fn build_append_as_run_command_json(
 }
 
 ///|
-#export_name("buildStallNoticePayloadsJson")
 pub fn build_stall_notice_payloads_json(
   channel_id : String,
   instance_id : String,
@@ -400,7 +395,6 @@ pub fn build_stall_notice_payloads_json(
 }
 
 ///|
-#export_name("buildStallRecoveryCommandJson")
 pub fn build_stall_recovery_command_json(
   state : PostgresPortState,
   instance_id : String,
@@ -447,7 +441,6 @@ pub fn build_stall_recovery_command_json(
 }
 
 ///|
-#export_name("buildActivityAppendPayloadsJson")
 pub fn build_activity_append_payloads_json(
   message_id : String,
   channel_id : String,
@@ -480,7 +473,6 @@ pub fn build_activity_append_payloads_json(
 }
 
 ///|
-#export_name("buildAuthRunBindingJson")
 pub fn build_auth_run_binding_json(
   run_json : String,
   metadata_json : String,
@@ -575,7 +567,6 @@ pub fn build_auth_run_binding_json(
 }
 
 ///|
-#export_name("buildHistoryObservableEventJson")
 pub fn build_history_observable_event_json(
   event_id : String,
   owner_user_id : String,
@@ -601,7 +592,6 @@ pub fn build_history_observable_event_json(
 }
 
 ///|
-#export_name("buildParameterControlResultEntryJson")
 pub fn build_parameter_control_result_entry_json(
   channel_id : String,
   space_id : String,
@@ -624,7 +614,6 @@ pub fn build_parameter_control_result_entry_json(
 }
 
 ///|
-#export_name("buildWithdrawQuestionCommandJson")
 pub fn build_withdraw_question_command_json(
   channel_id : String,
   card_message_id : String,
@@ -645,7 +634,6 @@ pub fn build_withdraw_question_command_json(
 }
 
 ///|
-#export_name("buildUnregisterTransitionJson")
 pub fn build_unregister_transition_json(
   command_id : String,
   actor_user_id : String,

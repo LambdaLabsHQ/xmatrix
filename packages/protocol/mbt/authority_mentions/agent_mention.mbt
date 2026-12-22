@@ -45,7 +45,6 @@ fn is_at_sign(c : Int) -> Bool {
 ///|
 /// Preserve complete lifecycle tails, including quoted paths and dotted names.
 /// Returns -1 when `tail` does not start with a valid invocation tail.
-#export_name("agentInvocationTailLength")
 pub fn agent_invocation_tail_length(tail : String) -> Int {
   let len = tail.length()
   if len == 0 || tail.code_unit_at(0).to_int() != 0x3A {
@@ -166,7 +165,6 @@ fn is_unc_path(s : String) -> Bool {
 }
 
 ///|
-#export_name("isAbsoluteLocalPath")
 pub fn is_absolute_local_path(value : String) -> Bool {
   let trimmed = trim_js(value)
   if trimmed.length() == 0 {
@@ -430,7 +428,6 @@ fn parse_url_repo_reference(trimmed : String, scheme_colon : Int) -> String? {
 }
 
 ///|
-#export_name("repoSummonReference")
 pub fn repo_summon_reference(value : String) -> String? {
   let trimmed = trim_js(value)
   let len = trimmed.length()
@@ -542,7 +539,6 @@ pub fn repo_summon_reference(value : String) -> String? {
 }
 
 ///|
-#export_name("githubRepositoryReference")
 pub fn github_repository_reference(value : String) -> GitHubRepoRefMbt? {
   let reference = match repo_summon_reference(value) {
     Some(r) => r
@@ -561,7 +557,6 @@ pub fn github_repository_reference(value : String) -> GitHubRepoRefMbt? {
 }
 
 ///|
-#export_name("isAgentName")
 pub fn is_agent_name(value : String) -> Bool {
   let len = value.length()
   if len < 1 || len > 128 {
@@ -598,7 +593,6 @@ fn ends_with_ordinal_suffix(s : String) -> Bool {
 }
 
 ///|
-#export_name("isHandoffSuccessorName")
 pub fn is_handoff_successor_name(value : String) -> Bool {
   let trimmed = trim_js(value)
   if trimmed.length() == 0 || !is_agent_name(trimmed) {
@@ -611,7 +605,6 @@ pub fn is_handoff_successor_name(value : String) -> Bool {
 }
 
 ///|
-#export_name("isAutoHandoffSuccessor")
 pub fn is_auto_handoff_successor(value : String) -> Bool {
   to_ascii_lower(trim_js(value)) == "auto"
 }
@@ -631,7 +624,6 @@ fn parse_safe_positive_int(s : String, start : Int, end : Int) -> Double? {
 }
 
 ///|
-#export_name("parseHandoffInstanceTarget")
 pub fn parse_handoff_instance_target(
   raw : String,
 ) -> ParsedHandoffInstanceMentionMbt? {

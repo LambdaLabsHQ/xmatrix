@@ -48,7 +48,6 @@ pub(all) struct WvmTimelineTailState {
 }
 
 ///|
-#export_name("wvmPlanTimelineTailState")
 pub fn wvm_plan_timeline_tail_state(
   input : WvmTimelineTailStateInput,
 ) -> WvmTimelineTailState {
@@ -127,7 +126,6 @@ pub(all) struct WvmComposeInsertResult {
 }
 
 ///|
-#export_name("wvmPlanComposeMentionInsert")
 pub fn wvm_plan_compose_mention_insert(
   existing_body : String,
   mention : String,
@@ -149,7 +147,6 @@ pub fn wvm_plan_compose_mention_insert(
 }
 
 ///|
-#export_name("wvmPlanPrefillCommandInsert")
 pub fn wvm_plan_prefill_command_insert(
   existing_body : String,
   command_prefix : String,
@@ -166,7 +163,6 @@ pub fn wvm_plan_prefill_command_insert(
 }
 
 ///|
-#export_name("wvmPlanChannelTailKeydown")
 pub fn wvm_plan_channel_tail_keydown(
   default_prevented : Bool,
   meta_key : Bool,
@@ -191,7 +187,6 @@ pub fn wvm_plan_channel_tail_keydown(
 }
 
 ///|
-#export_name("wvmShouldBumpInlinePopoverEditing")
 pub fn wvm_should_bump_inline_popover_editing(
   key : String,
   meta_key : Bool,
@@ -208,7 +203,6 @@ pub fn wvm_should_bump_inline_popover_editing(
 }
 
 ///|
-#export_name("wvmShouldMinimizeInlinePopoverOnEscape")
 pub fn wvm_should_minimize_inline_popover_on_escape(
   key : String,
   default_prevented : Bool,
@@ -250,7 +244,6 @@ pub(all) struct WvmStageQuotePlan {
 }
 
 ///|
-#export_name("wvmPlanStageQuote")
 pub fn wvm_plan_stage_quote(input : WvmStageQuoteInput) -> WvmStageQuotePlan {
   let has_active_same_session = if input.isDraft {
     input.hasTypedText || input.hasBoundBlockId
@@ -301,7 +294,6 @@ pub(all) struct WvmUnstageQuotePlan {
 }
 
 ///|
-#export_name("wvmPlanUnstageQuote")
 pub fn wvm_plan_unstage_quote(
   input : WvmUnstageQuoteInput,
 ) -> WvmUnstageQuotePlan {
@@ -342,7 +334,6 @@ pub fn wvm_plan_unstage_quote(
 }
 
 ///|
-#export_name("wvmUpdateInlineQuoteFollow")
 pub fn wvm_update_inline_quote_follow(
   prev_follow : Bool,
   is_near_bottom : Bool,
@@ -367,7 +358,6 @@ pub(all) struct WvmInlineHeightReportPlan {
 }
 
 ///|
-#export_name("wvmPlanInlineHeightReport")
 pub fn wvm_plan_inline_height_report(
   natural_height : Int,
   last_reported : Int,
@@ -393,7 +383,6 @@ pub(all) struct WvmFirstSaveFailurePlan {
 }
 
 ///|
-#export_name("wvmPlanDraftFirstSaveFailure")
 pub fn wvm_plan_draft_first_save_failure(
   has_committed_id : Bool,
   silent_pending : Bool,
@@ -416,7 +405,6 @@ pub fn wvm_plan_draft_first_save_failure(
 }
 
 ///|
-#export_name("wvmPlanChannelMediaIntakeActive")
 pub fn wvm_plan_channel_media_intake_active(
   view : String,
   has_selected_channel : Bool,
@@ -439,7 +427,6 @@ pub fn wvm_plan_channel_media_intake_active(
 }
 
 ///|
-#export_name("wvmResolveBoundTailTargetChannel")
 pub fn wvm_resolve_bound_tail_target_channel(
   mapped_channel_id : String?,
   created_channel_id : String?,
@@ -456,7 +443,6 @@ pub fn wvm_resolve_bound_tail_target_channel(
 }
 
 ///|
-#export_name("wvmPlanInlineOutboxChange")
 pub fn wvm_plan_inline_outbox_change(
   full_body : String,
   has_bound_channel : Bool,
@@ -474,7 +460,6 @@ pub fn wvm_plan_inline_outbox_change(
 }
 
 ///|
-#export_name("wvmShouldSuppressInlineTailPresence")
 pub fn wvm_should_suppress_inline_tail_presence(
   is_inline_popover : Bool,
   inline_engaged : Bool,
@@ -486,7 +471,6 @@ pub fn wvm_should_suppress_inline_tail_presence(
 }
 
 ///|
-#export_name("wvmPlanDropFilesRoute")
 pub fn wvm_plan_drop_files_route(
   is_main_draft_channel : Bool,
   has_selected_channel : Bool,
@@ -509,7 +493,6 @@ pub(all) struct WvmTimelineLoadingState {
 }
 
 ///|
-#export_name("wvmDeriveTimelineLoadingState")
 pub fn wvm_derive_timeline_loading_state(
   awaiting_opening_memory : Bool,
   resolving_conversation : Bool,
@@ -578,7 +561,6 @@ pub(all) struct WvmCompanionState {
 }
 
 ///|
-#export_name("wvmPlanCompanionState")
 pub fn wvm_plan_companion_state(
   input : WvmCompanionStateInput,
 ) -> WvmCompanionState {

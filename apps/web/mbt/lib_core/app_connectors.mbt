@@ -29,7 +29,6 @@ pub(all) struct MbtConnectorGroupIndices {
 }
 
 ///|
-#export_name("getConnectorAgentUseCases")
 pub fn get_connector_agent_use_cases(provider_id : String) -> FixedArray[String] {
   match provider_id {
     "space" => ["Follow open Flow activity in this Space."]
@@ -259,7 +258,6 @@ fn order_indices_internal(
 }
 
 ///|
-#export_name("orderConnectorIndices")
 pub fn order_connector_indices(
   connectors : FixedArray[MbtConnectorListItem],
   connections : FixedArray[MbtConnectionStatus],
@@ -295,7 +293,6 @@ fn category_title(category_idx : Int) -> String {
 }
 
 ///|
-#export_name("groupConnectorIndices")
 pub fn group_connector_indices(
   connectors : FixedArray[MbtConnectorListItem],
   connections : FixedArray[MbtConnectionStatus],

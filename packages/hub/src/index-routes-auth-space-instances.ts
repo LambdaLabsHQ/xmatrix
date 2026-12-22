@@ -1,26 +1,35 @@
 import { personalSpaceCreateDecision } from "@xmatrix/core-mbt";
-import { Hono, type Context } from "hono";
-import {
-  HUB_ROUTES, isAgentStatus, isTerminalRunStatus, sha256Hex, hasControlCharacter,
-  isPlaceholderHumanName,
-} from "@xmatrix/protocol";
-import type { Env } from "./types";
-import type { AuthUser } from "./auth";
-import { isBlockPlacementsEnabled } from "./block-placements-flag";
-import { awaitAuthorityProbeBackoff } from "./authority-probe-backoff";
-import { RELAY_RUNTIME_AGENT_TRACE_TERMINATE_PATH } from "./runtime-transport/relay-runtime-product-paths";
-import { INSTANCE_ABANDON_RESULT_TIMEOUT_MS, productCommandId, spaceResponse } from "./index-shared";
-import { hubRouter, NO_STORE, readJsonObject } from "./route-helpers";
-import { relayRuntimeCellsForOwners } from "./relay-authority-locator";
-import { listOwnerWorkspaces, workspaceRepository } from "./postgres-workspace-authority";
-import { isXmatrixOwnedDirectory } from "./workspace-path-policy";
-import { machineCommandStatus, machineDaemonCommand, machineRepository } from "./machines";
-import { runtimeRepository } from "./runtime-repository";
-import { interruptAgentInstanceDirect } from "./product-agent-turn-interrupt";
 import { ControlError } from "@xmatrix/db";
+import {
+  HUB_ROUTES,
+  hasControlCharacter,
+  isAgentStatus,
+  isPlaceholderHumanName,
+  isTerminalRunStatus,
+  sha256Hex,
+} from "@xmatrix/protocol";
+import type { Hono } from "hono";
+import type { AuthUser } from "./auth";
+import { awaitAuthorityProbeBackoff } from "./authority-probe-backoff";
+import { isBlockPlacementsEnabled } from "./block-placements-flag";
+import { INSTANCE_ABANDON_RESULT_TIMEOUT_MS, productCommandId, spaceResponse } from "./index-shared";
+import { machineCommandStatus, machineDaemonCommand, machineRepository } from "./machines";
+import { listOwnerWorkspaces, workspaceRepository } from "./postgres-workspace-authority";
+import { interruptAgentInstanceDirect } from "./product-agent-turn-interrupt";
+import { relayRuntimeCellsForOwners } from "./relay-authority-locator";
+import { hubRouter, NO_STORE, ownerUserIdOf, plainObject, readJsonObject, trimmedString, type HubContext } from "./route-helpers";
+import { runtimeRepository } from "./runtime-repository";
+import { RELAY_RUNTIME_AGENT_TRACE_TERMINATE_PATH } from "./runtime-transport/relay-runtime-product-paths";
 import { createSpace, getSpace, listSpaces, personalSpaceId, updateSpace, updateSpaceMemberCreationPolicy } from "./spaces";
+import type { Env } from "./types";
+import { isXmatrixOwnedDirectory } from "./workspace-path-policy";
 
-/** One status read of a daemon control; a status the authority leaves out counts as failed. */
+const INSTANCE_ROUTE = "/api/spaces/:spaceId/channels/:channelId/agent-instances/:instanceId";
+const WORKSPACE_METADATA_KEYS = [
+  "hostId", "hostName", "hostname", "displayName", "repoRoot", "gitRemote", "gitBranch",
+  "runtimesSeen", "boundChannelIds", "visibility", "lastSeenAt",
+] as const;
+
 async function readDaemonControlStatus(
   env: Env,
   kind: "spawn" | "stop",
@@ -30,38 +39,37 @@ async function readDaemonControlStatus(
   return typeof body.status === "string" ? body.status : "failed";
 }
 
-const INSTANCE_ROUTE = "/api/spaces/:spaceId/channels/:channelId/agent-instances/:instanceId";
+function exactMetadataString(value: unknown, maxLength: number): string | undefined {
+  const normalized = trimmedString(value, maxLength);
+  return normalized && !hasControlCharacter(normalized) ? normalized : undefined;
+}
 
-/** "Ada Lovelace's Space"; "My Space" while the account has no name its person chose. */
+async function pollUntil<T>(deadline: number, check: () => Promise<T>, isDone: (value: T) => boolean): Promise<T> {
+  let value = await check();
+  for (let attempt = 1; !isDone(value); attempt += 1) {
+    if (!await awaitAuthorityProbeBackoff(attempt, deadline)) break;
+    value = await check();
+  }
+  return value;
+}
+
 export function personalSpaceName(user: Pick<AuthUser, "id" | "name">): string {
   const name = user.name?.trim() ?? "";
   return isPlaceholderHumanName(name, user.id) ? "My Space" : `${name.slice(0, 60)}'s Space`;
 }
 
-/**
- * The caller's own membership row carries their current name and email, not the stored copy. Their picture is not
- * among them: a face is read from the account by id (protocol faces.ts), never from a session's copy of it.
- */
 function withCallerMemberProfile(space: Record<string, unknown>, authUser: AuthUser): Record<string, unknown> {
   return {
     ...space,
     members: Array.isArray(space.members)
       ? (space.members as Array<Record<string, unknown>>).map((member) =>
-          member.userId === authUser.id
-            ? { ...member, email: authUser.email, name: authUser.name }
-            : member
-        )
+          member.userId === authUser.id ? { ...member, email: authUser.email, name: authUser.name } : member)
       : [],
   };
 }
 
-/**
- * Commits a Space domain update, then answers the Space as the actor sees it.
- * The stable command id digests the change itself: keyed on the Space alone, a
- * second edit inside the idempotency window would replay the first.
- */
 async function commitSpaceUpdate(
-  c: Context<{ Bindings: Env }>,
+  c: HubContext,
   actorUserId: string,
   spaceId: string,
   update: { stableId: string; changes: unknown[] },
@@ -77,93 +85,55 @@ async function commitSpaceUpdate(
 
 export function registerIndexRoutesAuthSpaceInstances(app: Hono<{ Bindings: Env }>): void {
   const r = hubRouter(app);
+
   r.delete(INSTANCE_ROUTE, { auth: "human" }, async ({ c, user: authUser }) => {
     const { instanceId } = c.req.param();
     const runtime = runtimeRepository(c.env);
-    const readCurrentInstance = async () => (await runtime.getInstance({ requestId: crypto.randomUUID(),
-      instanceId, actorUserId: authUser.id })).instance as Record<string, unknown>;
+    const conflict = (error: string, code: string, extra?: Record<string, unknown>) =>
+      c.json({ error, code, ...extra }, 409, NO_STORE);
+    const readCurrentInstance = async () =>
+      (await runtime.getInstance({ requestId: crypto.randomUUID(), instanceId, actorUserId: authUser.id })).instance as Record<string, unknown>;
     let currentInstance = await readCurrentInstance();
-    let runMetadata = currentInstance.runMetadata &&
-        typeof currentInstance.runMetadata === "object" &&
-        !Array.isArray(currentInstance.runMetadata)
-      ? currentInstance.runMetadata as Record<string, unknown>
-      : {};
-    const exactMetadataString = (
-      value: unknown,
-      maxLength: number,
-    ): string | undefined => {
-      const normalized = typeof value === "string" ? value.trim() : "";
-      if (!normalized || normalized.length > maxLength || hasControlCharacter(normalized)) {
-        return undefined;
-      }
-      return normalized;
-    };
+    let runMetadata = plainObject(currentInstance.runMetadata) ?? {};
     const runId = exactMetadataString(currentInstance.runId, 200);
     const instanceStatus = exactMetadataString(currentInstance.status, 32);
     const instanceVersion = Number(currentInstance.version);
-    if (!runId || !instanceStatus || !isAgentStatus(instanceStatus) ||
-        !Number.isSafeInteger(instanceVersion) || instanceVersion < 1) {
-      return c.json({
-        error: "Agent Instance is missing exact Authority delete authority",
-        code: "missing_instance_delete_authority",
-      }, 409, { "cache-control": "no-store" });
+    if (!runId || !instanceStatus || !isAgentStatus(instanceStatus) || !Number.isSafeInteger(instanceVersion) || instanceVersion < 1) {
+      return conflict("Agent Instance is missing exact Authority delete authority", "missing_instance_delete_authority");
     }
     const rawDeletion = runMetadata.instanceDeletion;
-    const deletion = rawDeletion && typeof rawDeletion === "object" && !Array.isArray(rawDeletion)
-      ? rawDeletion as Record<string, unknown>
-      : undefined;
-    const deletionControlId = exactMetadataString(deletion?.controlId, 200);
-    const controlDigest = await sha256Hex(JSON.stringify([
-      authUser.id,
-      instanceId,
-      runId,
-      "instance-delete",
-    ]));
-    const controlId = deletionControlId || `instance-delete:${controlDigest}`;
-    const purgeTerminalTrace = async (controlId: string): Promise<Response> => {
+    const deletion = plainObject(rawDeletion);
+    const controlDigest = await sha256Hex(JSON.stringify([authUser.id, instanceId, runId, "instance-delete"]));
+    const controlId = exactMetadataString(deletion?.controlId, 200) || `instance-delete:${controlDigest}`;
+    const pendingResponse = (status: string) => c.json({ ok: true, pending: true, instanceId, controlId, status }, 202, NO_STORE);
+
+    const purgeTerminalTrace = async (): Promise<Response> => {
       const terminalUrl = new URL(RELAY_RUNTIME_AGENT_TRACE_TERMINATE_PATH, c.req.url);
       terminalUrl.searchParams.set("instanceId", instanceId);
-      // get-instance answers only the owner's Instances: the caller owns it.
-      const terminalResponses = await Promise.all(relayRuntimeCellsForOwners(c.env, [authUser.id])
+      const responses = await Promise.all(relayRuntimeCellsForOwners(c.env, [authUser.id])
         .map((cell) => cell.fetch(new Request(terminalUrl, { method: "POST" }))));
-      if (terminalResponses.some((response) => !response.ok)) {
-        return c.json({ error: "Agent Instance stopped, but host trace purge notification failed" },
-          503, { "cache-control": "no-store" });
+      if (responses.some((response) => !response.ok)) {
+        return c.json({ error: "Agent Instance stopped, but host trace purge notification failed" }, 503, NO_STORE);
       }
       return c.json({ ok: true, instanceId, status: "offline", controlId });
     };
-    const prepareDeletionFence = async (
-      controlId: string,
-    ): Promise<
-      { ok: true; version: number; deleted: boolean } |
-      { ok: false; response: Response }
-    > => {
+
+    let deletionFence: { version: number; deleted: boolean } | undefined;
+    const ensureDeletionFence = async (): Promise<{ ok: true; version: number; deleted: boolean } | { ok: false; response: Response }> => {
+      if (deletionFence) return { ok: true, ...deletionFence };
       if (rawDeletion !== undefined) {
-        if (!deletion || deletion.schemaVersion !== 1 ||
-            (deletion.state !== "pending" && deletion.state !== "deleted") ||
-            deletion.instanceId !== instanceId || deletion.runId !== runId ||
-            deletion.controlId !== controlId) {
-          return {
-            ok: false,
-            response: c.json({
-              error: "Agent Instance has a conflicting delete fence",
-              code: "instance_delete_fence_conflict",
-            }, 409, { "cache-control": "no-store" }),
-          };
+        if (!deletion || deletion.schemaVersion !== 1 || (deletion.state !== "pending" && deletion.state !== "deleted")
+            || deletion.instanceId !== instanceId || deletion.runId !== runId || deletion.controlId !== controlId) {
+          return { ok: false, response: conflict("Agent Instance has a conflicting delete fence", "instance_delete_fence_conflict") };
         }
-        return { ok: true, version: instanceVersion, deleted: deletion.state === "deleted" };
+        deletionFence = { version: instanceVersion, deleted: deletion.state === "deleted" };
+        return { ok: true, ...deletionFence };
       }
       const prepared = await runtime.mutate({
         commandId: productCommandId(c.req.raw, "domain", `instance-delete-prepare:${controlId}`),
-        actorUserId: authUser.id,
-        at: new Date().toISOString(),
-        kind: "instance_transition",
-        instanceId,
-        expectedVersion: instanceVersion,
-        status: instanceStatus,
-        deletePhase: "prepare",
-        expectedRunId: runId,
-        deleteControlId: controlId,
+        actorUserId: authUser.id, at: new Date().toISOString(), kind: "instance_transition",
+        instanceId, expectedVersion: instanceVersion, status: instanceStatus,
+        deletePhase: "prepare", expectedRunId: runId, deleteControlId: controlId,
       });
       const nextVersion = Number(prepared.entityVersion);
       if (!Number.isSafeInteger(nextVersion) || nextVersion !== instanceVersion + 1) {
@@ -172,306 +142,143 @@ export function registerIndexRoutesAuthSpaceInstances(app: Hono<{ Bindings: Env 
           response: c.json({
             error: "Authority returned invalid Agent Instance delete fence authority",
             code: "invalid_instance_delete_fence_result",
-          }, 502, { "cache-control": "no-store" }),
+          }, 502, NO_STORE),
         };
       }
-      return { ok: true, version: nextVersion, deleted: false };
+      deletionFence = { version: nextVersion, deleted: false };
+      return { ok: true, ...deletionFence };
     };
-    const terminalizeInstance = async (
-      controlId: string,
-      fencedVersion: number,
-    ): Promise<Response> => {
+
+    const terminalizeInstance = async (fencedVersion: number): Promise<Response> => {
       await runtime.mutate({
         commandId: productCommandId(c.req.raw, "domain", `instance-delete:${controlId}`),
-        actorUserId: authUser.id,
-        at: new Date().toISOString(),
-        kind: "instance_transition",
-        instanceId,
-        expectedVersion: fencedVersion,
-        status: "offline",
-        terminal: true,
-        deletePhase: "commit",
-        expectedRunId: runId,
-        deleteControlId: controlId,
+        actorUserId: authUser.id, at: new Date().toISOString(), kind: "instance_transition",
+        instanceId, expectedVersion: fencedVersion, status: "offline", terminal: true,
+        deletePhase: "commit", expectedRunId: runId, deleteControlId: controlId,
       });
-      return purgeTerminalTrace(controlId);
+      return purgeTerminalTrace();
     };
+
     const executionKey = exactMetadataString(runMetadata.executionKey, 200);
-    // A Run's actor is its Instance.
     const agentId = instanceId;
     const machineId = exactMetadataString(runMetadata.machineId, 160);
     const hostId = exactMetadataString(runMetadata.hostname ?? runMetadata.hostId, 160) || "";
-    const resumeSessionKey = exactMetadataString(
-      runMetadata.resumeSessionKey,
-      240,
-    );
-    if (!runId || !executionKey || !agentId || !machineId || !resumeSessionKey) {
-      return c.json({
-        error: "Agent Instance is missing exact daemon authority for abandon",
-        code: "missing_instance_abandon_authority",
-      }, 409, { "cache-control": "no-store" });
+    const resumeSessionKey = exactMetadataString(runMetadata.resumeSessionKey, 240);
+    if (!executionKey || !agentId || !machineId || !resumeSessionKey) {
+      return conflict("Agent Instance is missing exact daemon authority for abandon", "missing_instance_abandon_authority");
     }
-    let deletionFence: { version: number; deleted: boolean } | undefined;
-    const ensureDeletionFence = async (): Promise<
-      { ok: true; version: number; deleted: boolean } |
-      { ok: false; response: Response }
-    > => {
-      if (deletionFence) return { ok: true, ...deletionFence };
-      const prepared = await prepareDeletionFence(controlId);
-      if (prepared.ok) {
-        deletionFence = { version: prepared.version, deleted: prepared.deleted };
-      }
-      return prepared;
-    };
 
     let runStatus = exactMetadataString(currentInstance.runStatus, 32);
     if (runStatus === "starting" && runMetadata.repoPool === undefined) {
       const spawnControlId = exactMetadataString(runMetadata.spawnControlId, 200);
-      if (!spawnControlId) {
-        return c.json({
-          error: "Starting Agent Instance is missing exact spawn authority",
-          code: "missing_instance_spawn_authority",
-        }, 409, { "cache-control": "no-store" });
-      }
+      if (!spawnControlId) return conflict("Starting Agent Instance is missing exact spawn authority", "missing_instance_spawn_authority");
       const fence = await ensureDeletionFence();
       if (!fence.ok) return fence.response;
-      if (fence.deleted) return purgeTerminalTrace(controlId);
-      const spawnStatusQuery = {
-        controlId: spawnControlId,
-        runId,
-        executionKey,
-        instanceId,
-        ownerUserId: authUser.id,
-        machineId,
-        hostId,
-      };
-      const readSpawnStatus = () => readDaemonControlStatus(c.env, "spawn", spawnStatusQuery);
-      let spawnStatus = await readSpawnStatus();
+      if (fence.deleted) return purgeTerminalTrace();
       const deadline = Date.now() + INSTANCE_ABANDON_RESULT_TIMEOUT_MS;
-      for (let attempt = 1;
-        spawnStatus !== "completed" && spawnStatus !== "failed";
-        attempt += 1) {
-        if (!await awaitAuthorityProbeBackoff(attempt, deadline)) break;
-        spawnStatus = await readSpawnStatus();
-      }
-      if (spawnStatus !== "completed" && spawnStatus !== "failed") {
-        return c.json({
-          ok: true,
-          pending: true,
-          instanceId,
-          controlId,
-          status: `spawn_${spawnStatus}`,
-        }, 202, { "cache-control": "no-store" });
-      }
-      // A failed spawn acknowledgement does not prove the child tree was
-      // never admitted: daemon registry persistence and child termination
-      // can both fail after a pooled lease exists. Re-read any authority the
-      // result did persist, then require the same exact stop/abandon path as
-      // a successful spawn rather than terminalizing from `ok: false`.
-      // The command completes before the Run records that result (its
-      // pooled slot among it), so wait for the Run's own spawn marker.
-      const readInstance = async () => {
-        currentInstance = await readCurrentInstance();
-        runMetadata = currentInstance.runMetadata && typeof currentInstance.runMetadata === "object" &&
-            !Array.isArray(currentInstance.runMetadata)
-          ? currentInstance.runMetadata as Record<string, unknown>
-          : {};
-        const applied = runMetadata.spawnResult as Record<string, unknown> | undefined;
-        return applied?.controlId === spawnControlId;
-      };
-      let applied = await readInstance();
-      for (let attempt = 1; !applied; attempt += 1) {
-        if (!await awaitAuthorityProbeBackoff(attempt, deadline)) break;
-        applied = await readInstance();
-      }
-      if (!applied) {
-        return c.json({
-          ok: true,
-          pending: true,
-          instanceId,
-          controlId,
-          status: "spawn_result_pending",
-        }, 202, { "cache-control": "no-store" });
-      }
-      if (exactMetadataString(currentInstance.runId, 200) !== runId ||
-          exactMetadataString(runMetadata.executionKey, 200) !== executionKey ||
-          exactMetadataString(runMetadata.machineId, 160) !== machineId ||
-          exactMetadataString(runMetadata.resumeSessionKey, 240) !== resumeSessionKey) {
-        return c.json({
-          error: "Agent Instance daemon authority changed while delete waited for spawn",
-          code: "instance_spawn_delete_authority_changed",
-        }, 409, { "cache-control": "no-store" });
+      const spawnStatus = await pollUntil(
+        deadline,
+        () => readDaemonControlStatus(c.env, "spawn", {
+          controlId: spawnControlId, runId, executionKey, instanceId, ownerUserId: authUser.id, machineId, hostId,
+        }),
+        (s) => s === "completed" || s === "failed",
+      );
+      if (spawnStatus !== "completed" && spawnStatus !== "failed") return pendingResponse(`spawn_${spawnStatus}`);
+      const applied = await pollUntil(
+        deadline,
+        async () => {
+          currentInstance = await readCurrentInstance();
+          runMetadata = plainObject(currentInstance.runMetadata) ?? {};
+          return (runMetadata.spawnResult as Record<string, unknown> | undefined)?.controlId === spawnControlId;
+        },
+        Boolean,
+      );
+      if (!applied) return pendingResponse("spawn_result_pending");
+      if (exactMetadataString(currentInstance.runId, 200) !== runId
+          || exactMetadataString(runMetadata.executionKey, 200) !== executionKey
+          || exactMetadataString(runMetadata.machineId, 160) !== machineId
+          || exactMetadataString(runMetadata.resumeSessionKey, 240) !== resumeSessionKey) {
+        return conflict("Agent Instance daemon authority changed while delete waited for spawn", "instance_spawn_delete_authority_changed");
       }
       runStatus = exactMetadataString(currentInstance.runStatus, 32);
     }
 
-    const rawTerminalEvidence = runMetadata.daemonTerminalEvidence;
-    const terminalEvidence = rawTerminalEvidence && typeof rawTerminalEvidence === "object" &&
-        !Array.isArray(rawTerminalEvidence)
-      ? rawTerminalEvidence as Record<string, unknown>
-      : undefined;
-    const exactTerminalEvidence = terminalEvidence?.schemaVersion === 1 &&
-      terminalEvidence.runId === runId && terminalEvidence.executionKey === executionKey &&
-      terminalEvidence.machineId === machineId &&
-      ["run_exited", "stop_succeeded"].includes(String(terminalEvidence.kind));
-    if (runMetadata.repoPool === undefined && exactTerminalEvidence &&
-        isTerminalRunStatus(runStatus)) {
-      // Only authenticated daemon evidence may bypass a second stop for an
-      // already terminal historical non-pooled Run. A domain transition such
-      // as channel archive is not process-tree evidence.
+    const terminalEvidence = plainObject(runMetadata.daemonTerminalEvidence);
+    const exactTerminalEvidence = terminalEvidence?.schemaVersion === 1
+      && terminalEvidence.runId === runId && terminalEvidence.executionKey === executionKey
+      && terminalEvidence.machineId === machineId && ["run_exited", "stop_succeeded"].includes(String(terminalEvidence.kind));
+    if (runMetadata.repoPool === undefined && exactTerminalEvidence && isTerminalRunStatus(runStatus)) {
       const fence = await ensureDeletionFence();
       if (!fence.ok) return fence.response;
-      if (fence.deleted) return purgeTerminalTrace(controlId);
-      return terminalizeInstance(controlId, fence.version);
+      return fence.deleted ? purgeTerminalTrace() : terminalizeInstance(fence.version);
     }
 
-    const rawRepoPool = runMetadata.repoPool;
-    let repoPool: {
-      repoIdentity: string;
-      repoKeyId: string;
-      slotId: string;
-    } | undefined;
-    if (rawRepoPool !== undefined) {
-      if (!rawRepoPool || typeof rawRepoPool !== "object" || Array.isArray(rawRepoPool)) {
-        return c.json({
-          error: "Agent Instance repo pool authority is invalid",
-          code: "invalid_repo_pool_authority",
-        }, 409, { "cache-control": "no-store" });
-      }
-      const value = rawRepoPool as Record<string, unknown>;
-      const repoIdentity = exactMetadataString(value.repoIdentity, 1_000);
-      const repoKeyId = exactMetadataString(value.repoKeyId, 64);
-      const slotId = exactMetadataString(value.slotId, 32);
-      if (!repoIdentity || !repoKeyId || !slotId ||
-          !/^[0-9a-f]{64}$/u.test(repoKeyId) ||
-          !/^[0-9a-f]{32}$/u.test(slotId)) {
-        return c.json({
-          error: "Agent Instance repo pool authority is invalid",
-          code: "invalid_repo_pool_authority",
-        }, 409, { "cache-control": "no-store" });
+    let repoPool: { repoIdentity: string; repoKeyId: string; slotId: string } | undefined;
+    if (runMetadata.repoPool !== undefined) {
+      const value = plainObject(runMetadata.repoPool);
+      const repoIdentity = exactMetadataString(value?.repoIdentity, 1_000);
+      const repoKeyId = exactMetadataString(value?.repoKeyId, 64);
+      const slotId = exactMetadataString(value?.slotId, 32);
+      if (!repoIdentity || !repoKeyId || !slotId || !/^[0-9a-f]{64}$/u.test(repoKeyId) || !/^[0-9a-f]{32}$/u.test(slotId)) {
+        return conflict("Agent Instance repo pool authority is invalid", "invalid_repo_pool_authority");
       }
       repoPool = { repoIdentity, repoKeyId, slotId };
     }
-    // Establish the durable Authority fence before issuing typed abandon. A
-    // concurrent/stale reborn can therefore never rebind this Instance after
-    // its retained slot has been returned to the repo pool.
+
     const fence = await ensureDeletionFence();
     if (!fence.ok) return fence.response;
-    if (fence.deleted) return purgeTerminalTrace(controlId);
-    const statusQuery = {
-      controlId,
-      runId,
-      executionKey,
-      agentId,
-      instanceId,
-      ownerUserId: authUser.id,
-      machineId,
-      hostId,
-      ...(repoPool
-        ? { resumeSessionKey, worktreeDisposition: "abandon", ...repoPool }
-        : {}),
-    };
-    const readStopStatus = () => readDaemonControlStatus(c.env, "stop", statusQuery);
-
+    if (fence.deleted) return purgeTerminalTrace();
+    const abandonFields = repoPool ? { resumeSessionKey, worktreeDisposition: "abandon", ...repoPool } : {};
+    const readStopStatus = () => readDaemonControlStatus(c.env, "stop", {
+      controlId, runId, executionKey, agentId, instanceId, ownerUserId: authUser.id, machineId, hostId, ...abandonFields,
+    });
     let stopStatus = await readStopStatus();
     if (stopStatus === "missing") {
-      const stop = {
-        commandId: productCommandId(
-          c.req.raw,
-          "machine-daemon-control",
-          `instance-abandon:${controlId}`,
-        ),
-        action: "issue",
-        controlId,
-        commandType: "stop",
-        ownerUserId: authUser.id,
-        ownerEmail: authUser.email,
-        machineId,
-        hostId,
-        payload: {
-          type: "machine_stop_agent",
-          requestId: controlId,
-          runId,
-          executionKey,
-          agentId,
-          instanceId,
-          reason: "Owner deleted Agent Instance",
-          ...(repoPool
-            ? { resumeSessionKey, worktreeDisposition: "abandon", ...repoPool }
-            : {}),
-        },
-        metadata: {},
-        capabilities: [],
-        principal: { kind: "user", id: authUser.id },
-      };
       try {
-        await machineDaemonCommand(c.env, stop);
+        await machineDaemonCommand(c.env, {
+          commandId: productCommandId(c.req.raw, "machine-daemon-control", `instance-abandon:${controlId}`),
+          action: "issue", controlId, commandType: "stop", ownerUserId: authUser.id, ownerEmail: authUser.email, machineId, hostId,
+          payload: {
+            type: "machine_stop_agent", requestId: controlId, runId, executionKey, agentId, instanceId,
+            reason: "Owner deleted Agent Instance", ...abandonFields,
+          },
+          metadata: {}, capabilities: [], principal: { kind: "user", id: authUser.id },
+        });
         stopStatus = "queued";
       } catch (error) {
-        // A concurrent idempotent DELETE may have committed the same exact
-        // intent after our initial read. Only the exact status query may
-        // recover that race; a different command remains forbidden.
         if (!(error instanceof ControlError) || error.status !== 409) throw error;
         stopStatus = await readStopStatus();
         if (stopStatus === "missing") throw error;
       }
     }
-
     if (stopStatus !== "completed" && stopStatus !== "failed") {
-      const deadline = Date.now() + INSTANCE_ABANDON_RESULT_TIMEOUT_MS;
-      for (let attempt = 1; ; attempt += 1) {
-        if (!await awaitAuthorityProbeBackoff(attempt, deadline)) break;
-        stopStatus = await readStopStatus();
-        if (stopStatus === "completed" || stopStatus === "failed") break;
-      }
+      stopStatus = await pollUntil(
+        Date.now() + INSTANCE_ABANDON_RESULT_TIMEOUT_MS,
+        readStopStatus,
+        (s) => s === "completed" || s === "failed",
+      );
     }
-    if (stopStatus === "failed") {
-      return c.json({
-        error: "Machine Daemon could not abandon the Agent Instance worktree",
-        code: "instance_abandon_failed",
-        controlId,
-      }, 409, { "cache-control": "no-store" });
-    }
-    if (stopStatus !== "completed") {
-      return c.json({
-        ok: true,
-        pending: true,
-        instanceId,
-        controlId,
-        status: stopStatus,
-      }, 202, { "cache-control": "no-store" });
-    }
-
-    return terminalizeInstance(controlId, fence.version);
+    if (stopStatus === "failed") return conflict("Machine Daemon could not abandon the Agent Instance worktree", "instance_abandon_failed", { controlId });
+    if (stopStatus !== "completed") return pendingResponse(stopStatus);
+    return terminalizeInstance(fence.version);
   });
+
   r.post(`${INSTANCE_ROUTE}/interrupt`, { auth: "any" }, async ({ c, user: authUser }) => {
     const { channelId, instanceId } = c.req.param();
     const body = await readJsonObject(c);
-    const reason = typeof body.reason === "string" && body.reason.trim()
-      ? body.reason.trim().slice(0, 500)
-      : undefined;
-    const outcome = await interruptAgentInstanceDirect(c.env, {
-      channelId, instanceId, actorUserId: authUser.id, ...(reason ? { reason } : {}),
-    });
-    const status = outcome.status === "no_instance" ? 404
-      : outcome.status === "unsupported" ? 409
-      : outcome.status === "error" ? 504
-      : 200;
+    const reason = typeof body.reason === "string" && body.reason.trim() ? body.reason.trim().slice(0, 500) : undefined;
+    const outcome = await interruptAgentInstanceDirect(c.env, { channelId, instanceId, actorUserId: authUser.id, ...(reason ? { reason } : {}) });
+    const status = outcome.status === "no_instance" ? 404 : outcome.status === "unsupported" ? 409 : outcome.status === "error" ? 504 : 200;
     return c.json({ ok: outcome.status === "interrupted" || outcome.status === "idle", outcome }, status);
   });
+
   r.patch(INSTANCE_ROUTE, { auth: "any" }, async ({ c, user: authUser }) => {
     const { spaceId, channelId, instanceId } = c.req.param();
-    const body = await readJsonObject(c);
-    const currentInstance = (await runtimeRepository(c.env).getInstance({ requestId: crypto.randomUUID(),
-      instanceId, actorUserId: authUser.id })).instance as Record<string, unknown>;
-    const explicitStatus = typeof body.status === "string" && body.status.trim()
-      ? body.status.trim()
-      : undefined;
-    if (!explicitStatus) {
-      // Retired pause/resume payloads (`paused`, `action`) land here: an
-      // Instance is live or it is not, so there is nothing to toggle.
-      return c.json({ error: "instance status is invalid" }, 400);
-    }
+    const explicitStatus = trimmedString((await readJsonObject(c)).status);
+    const currentInstance = (await runtimeRepository(c.env).getInstance({
+      requestId: crypto.randomUUID(), instanceId, actorUserId: authUser.id,
+    })).instance as Record<string, unknown>;
+    if (!explicitStatus) return c.json({ error: "instance status is invalid" }, 400);
     const expectedVersion = Number(currentInstance.version);
     await runtimeRepository(c.env).mutate({
       commandId: productCommandId(c.req.raw, "domain", `instance-patch:${instanceId}:${explicitStatus}`),
@@ -479,48 +286,33 @@ export function registerIndexRoutesAuthSpaceInstances(app: Hono<{ Bindings: Env 
       spaceId, channelId, instanceId, status: explicitStatus,
       ...(Number.isSafeInteger(expectedVersion) ? { expectedVersion } : {}),
     });
-    const liveStatus = String(currentInstance.status || "online");
     const rawOrdinal = currentInstance.channelInstanceId ?? currentInstance.channel_instance_id;
-    const channelInstanceId = rawOrdinal !== undefined && rawOrdinal !== null && String(rawOrdinal).trim()
-      ? String(rawOrdinal).trim()
-      : "1";
-    const agentId = instanceId;
+    const channelInstanceId = rawOrdinal !== undefined && rawOrdinal !== null && String(rawOrdinal).trim() ? String(rawOrdinal).trim() : "1";
+    const status = explicitStatus || String(currentInstance.status || "online");
     return {
-      instance: { id: instanceId, status: explicitStatus || liveStatus },
-      agent: {
-        id: agentId,
-        instances: [{
-          id: instanceId, channelInstanceId,
-          label: `${agentId}:${channelInstanceId}`, status: explicitStatus || liveStatus,
-        }],
-      },
+      instance: { id: instanceId, status },
+      agent: { id: instanceId, instances: [{ id: instanceId, channelInstanceId, label: `${instanceId}:${channelInstanceId}`, status }] },
     };
   });
-  r.get(HUB_ROUTES.workspaces, { auth: "any" }, async ({ c, user: authUser }) => ({
-    workspaces: await listOwnerWorkspaces(workspaceRepository(c.env), authUser.agentRun?.ownerUserId || authUser.id),
+
+  r.get(HUB_ROUTES.workspaces, { auth: "any" }, async ({ c, user }) => ({
+    workspaces: await listOwnerWorkspaces(workspaceRepository(c.env), ownerUserIdOf(user)),
   }));
+
   r.post(HUB_ROUTES.workspaces, { auth: "any", status: 201 }, async ({ c, user: authUser }) => {
     const body = await readJsonObject(c);
-    const machineId = typeof body.machineId === "string" ? body.machineId.trim() : "";
-    const canonicalCwd = typeof (body.canonicalCwd ?? body.cwd) === "string"
-      ? String(body.canonicalCwd ?? body.cwd).trim()
-      : "";
+    const machineId = trimmedString(body.machineId) ?? "";
+    const canonicalCwd = trimmedString(body.canonicalCwd ?? body.cwd) ?? "";
     if (!machineId || !canonicalCwd) return c.json({ error: "machineId and canonicalCwd are required" }, 400);
     if (isXmatrixOwnedDirectory(canonicalCwd)) {
       return c.json({ error: "A directory xMatrix owns, such as a Run's worktree, cannot be a Workspace; register a project directory" }, 400);
     }
-    // An Agent Run registers its owner's directories on its own Machine.
-    const ownerUserId = authUser.agentRun?.ownerUserId || authUser.id;
+    const ownerUserId = ownerUserIdOf(authUser);
     if (authUser.agentRun && machineId !== authUser.agentRun.machineId) {
       return c.json({ error: "An Agent Run registers Workspaces only on its own Machine" }, 403);
     }
-    const metadata = body.metadata && typeof body.metadata === "object" && !Array.isArray(body.metadata)
-      ? { ...(body.metadata as Record<string, unknown>) }
-      : {};
-    for (const key of [
-      "hostId", "hostName", "hostname", "displayName", "repoRoot", "gitRemote", "gitBranch",
-      "runtimesSeen", "boundChannelIds", "visibility", "lastSeenAt",
-    ]) {
+    const metadata: Record<string, unknown> = { ...plainObject(body.metadata) };
+    for (const key of WORKSPACE_METADATA_KEYS) {
       if (body[key] !== undefined) metadata[key] = body[key];
     }
     const workspaces = workspaceRepository(c.env);
@@ -528,15 +320,14 @@ export function registerIndexRoutesAuthSpaceInstances(app: Hono<{ Bindings: Env 
       commandId: productCommandId(c.req.raw, "domain"), actorUserId: ownerUserId,
       at: new Date().toISOString(), kind: "workspace_put", machineId, canonicalCwd, metadata,
     });
-    const { workspace } = await workspaces.getExact({
-      requestId: crypto.randomUUID(), ownerUserId, machineId, canonicalCwd,
-    });
+    const { workspace } = await workspaces.getExact({ requestId: crypto.randomUUID(), ownerUserId, machineId, canonicalCwd });
     return { workspace };
   });
+
   r.delete(HUB_ROUTES.workspaces, { auth: "any" }, async ({ c, user: authUser }) => {
     const body = await readJsonObject(c);
-    const machineId = typeof body.machineId === "string" ? body.machineId.trim() : "";
-    const canonicalCwd = typeof body.canonicalCwd === "string" ? body.canonicalCwd.trim() : "";
+    const machineId = trimmedString(body.machineId) ?? "";
+    const canonicalCwd = trimmedString(body.canonicalCwd) ?? "";
     if (!machineId || !canonicalCwd) return c.json({ error: "machineId and canonicalCwd are required" }, 400);
     await workspaceRepository(c.env).mutate({
       commandId: productCommandId(c.req.raw, "domain"), actorUserId: authUser.id,
@@ -544,11 +335,11 @@ export function registerIndexRoutesAuthSpaceInstances(app: Hono<{ Bindings: Env 
     });
     return { ok: true, workspace: { machineId, canonicalCwd } };
   });
+
   app.get(HUB_ROUTES.status, (c) => c.json({ status: "ok" }, 200, NO_STORE));
+
   r.get(HUB_ROUTES.spaces, { auth: "any" }, async ({ c, user: authUser }) => {
     if (authUser.agentRun) {
-      // Match the Agent catalog's Profile Space scope. Never enumerate the
-      // owner's memberships.
       const { agentId, spaceId } = authUser.agentRun;
       if (!spaceId) return c.json({ error: "Agent Profile Space is unavailable" }, 403);
       return { spaces: [await getSpace(c.env, { spaceId, principal: { kind: "agent", id: agentId } })] };
@@ -556,60 +347,43 @@ export function registerIndexRoutesAuthSpaceInstances(app: Hono<{ Bindings: Env 
     const spaces = await listSpaces(c.env, { kind: "user", id: authUser.id });
     return { spaces: spaces.map((space) => withCallerMemberProfile(space, authUser)) };
   });
+
   r.post(HUB_ROUTES.spaces, { auth: "any" }, async ({ c, user: authUser }) => {
-    const bodyText = await c.req.text();
     let body: Record<string, unknown>;
-    try {
-      body = JSON.parse(bodyText || "{}") as Record<string, unknown>;
-    } catch {
-      return c.json({ error: "Invalid JSON body" }, 400);
-    }
-    const spaceName = typeof body.name === "string" ? body.name.trim() : "";
+    try { body = JSON.parse((await c.req.text()) || "{}") as Record<string, unknown>; }
+    catch { return c.json({ error: "Invalid JSON body" }, 400); }
+    const spaceName = trimmedString(body.name) ?? "";
     if (!spaceName) return c.json({ error: "Space name is required" }, 400);
-    const spaceId = crypto.randomUUID();
-    if (body.metadata !== undefined &&
-        (!body.metadata || typeof body.metadata !== "object" || Array.isArray(body.metadata))) {
+    if (body.metadata !== undefined && !plainObject(body.metadata)) {
       return c.json({ error: "request body must be an object", code: "invalid_command" }, 400);
     }
+    const spaceId = crypto.randomUUID();
     const space = await createSpace(c.env, {
-      commandId: productCommandId(c.req.raw, "create-space", spaceId),
-      spaceId, ownerUserId: authUser.id, name: spaceName,
+      commandId: productCommandId(c.req.raw, "create-space", spaceId), spaceId, ownerUserId: authUser.id, name: spaceName,
       ...(body.metadata === undefined ? {} : { metadata: body.metadata as Record<string, unknown> }),
     });
     return {
       space: {
-        id: space.id, name: space.name, blockPlacementsEnabled: isBlockPlacementsEnabled(c.env, spaceId),
-        ownerId: authUser.id,
+        id: space.id, name: space.name, blockPlacementsEnabled: isBlockPlacementsEnabled(c.env, spaceId), ownerId: authUser.id,
         memberPermissions: { agentCreation: "members", automationCreation: "members" },
-        members: [{
-          userId: authUser.id, email: authUser.email, name: authUser.name, role: "owner", joinedAt: space.createdAt,
-        }],
+        members: [{ userId: authUser.id, email: authUser.email, name: authUser.name, role: "owner", joinedAt: space.createdAt }],
         createdAt: space.createdAt, updatedAt: space.updatedAt,
         ...(body.metadata && typeof body.metadata === "object" ? { metadata: body.metadata } : {}),
       },
     };
   });
-  /* The Space a person lands in the first time they open xMatrix, so a new
-     account never starts on an empty app it cannot act in. It exists only
-     for someone with no Space at all: an invite or join link gives them one
-     first, so they are never handed a second, empty one. The id derives from
-     the account, so a retry or a second tab replays the same command, and a
-     personal Space that was later deleted is not created again. */
+
   r.post(HUB_ROUTES.personal_space, { auth: "any" }, async ({ c, user: authUser }) => {
     const principal = { kind: "user" as const, id: authUser.id };
     const existing = await listSpaces(c.env, principal);
     const decision = personalSpaceCreateDecision({
-      isAgentRun: Boolean((authUser as { agentRun?: unknown }).agentRun),
-      existingSpaceCount: existing.length,
+      isAgentRun: Boolean((authUser as { agentRun?: unknown }).agentRun), existingSpaceCount: existing.length,
     });
     if (decision === "deny_agent") return c.json({ error: "Agent runs cannot create a personal Space" }, 401);
     if (decision !== "create_personal") return { space: null };
     const spaceId = await personalSpaceId(authUser.id);
     try {
-      await createSpace(c.env, {
-        commandId: `personal-space:${authUser.id}`,
-        spaceId, ownerUserId: authUser.id, name: personalSpaceName(authUser),
-      });
+      await createSpace(c.env, { commandId: `personal-space:${authUser.id}`, spaceId, ownerUserId: authUser.id, name: personalSpaceName(authUser) });
     } catch (error) {
       if (error instanceof ControlError && error.status === 409) return { space: null };
       throw error;
@@ -617,48 +391,40 @@ export function registerIndexRoutesAuthSpaceInstances(app: Hono<{ Bindings: Env 
     const space = (await listSpaces(c.env, principal)).find((candidate) => candidate.id === spaceId);
     return { space: space ? withCallerMemberProfile(space, authUser) : null };
   });
-  r.get("/api/spaces/:spaceId", { auth: "any" }, async ({ c, user: authUser }) => {
-    const space = await getSpace(c.env, { spaceId: c.req.param("spaceId"), principal: { kind: "user", id: authUser.id } });
-    return { space: withCallerMemberProfile(space, authUser) };
-  });
+
+  r.get("/api/spaces/:spaceId", { auth: "any" }, async ({ c, user: authUser }) => ({
+    space: withCallerMemberProfile(await getSpace(c.env, { spaceId: c.req.param("spaceId"), principal: { kind: "user", id: authUser.id } }), authUser),
+  }));
+
   r.patch("/api/spaces/:spaceId", { auth: "any" }, async ({ c, user: authUser }) => {
     const body = await readJsonObject(c);
-    const spaceId = c.req.param("spaceId");
-    return commitSpaceUpdate(c, authUser.id, spaceId, {
+    return commitSpaceUpdate(c, authUser.id, c.req.param("spaceId"), {
       stableId: "space-update", changes: [body.name ?? null, body.metadata ?? null],
     }, (command) => updateSpace(c.env, {
       ...command,
       ...(typeof body.name === "string" ? { name: body.name } : {}),
-      ...(body.metadata && typeof body.metadata === "object"
-        ? { metadata: body.metadata as Record<string, unknown> } : {}),
+      ...(body.metadata && typeof body.metadata === "object" ? { metadata: body.metadata as Record<string, unknown> } : {}),
     }));
   });
+
   r.patch("/api/spaces/:spaceId/member-permissions", { auth: "human" }, async ({ c, user: authUser }) => {
     const body = await readJsonObject(c);
-    const allowedFields = new Set(["agentCreation", "automationCreation"]);
-    const unsupported = Object.keys(body).filter((field) => !allowedFields.has(field));
-    if (unsupported.length > 0) {
-      return c.json({ error: `unsupported fields are not accepted: ${unsupported.join(", ")}` }, 400);
-    }
+    const unsupported = Object.keys(body).filter((field) => field !== "agentCreation" && field !== "automationCreation");
+    if (unsupported.length > 0) return c.json({ error: `unsupported fields are not accepted: ${unsupported.join(", ")}` }, 400);
     if (body.agentCreation === undefined && body.automationCreation === undefined) {
       return c.json({ error: "at least one member permission is required" }, 400);
     }
-    for (const [field, value] of [
-      ["agentCreation", body.agentCreation],
-      ["automationCreation", body.automationCreation],
-    ] as const) {
+    for (const [field, value] of [["agentCreation", body.agentCreation], ["automationCreation", body.automationCreation]] as const) {
       if (value !== undefined && value !== "members" && value !== "admins") {
         return c.json({ error: `${field} must be members or admins` }, 400);
       }
     }
-    const spaceId = c.req.param("spaceId");
-    return commitSpaceUpdate(c, authUser.id, spaceId, {
+    return commitSpaceUpdate(c, authUser.id, c.req.param("spaceId"), {
       stableId: "space-member-permissions", changes: [body.agentCreation ?? null, body.automationCreation ?? null],
     }, (command) => updateSpaceMemberCreationPolicy(c.env, {
       ...command,
       ...(body.agentCreation !== undefined ? { agentCreation: body.agentCreation as "members" | "admins" } : {}),
-      ...(body.automationCreation !== undefined
-        ? { automationCreation: body.automationCreation as "members" | "admins" } : {}),
+      ...(body.automationCreation !== undefined ? { automationCreation: body.automationCreation as "members" | "admins" } : {}),
     }));
   });
 }

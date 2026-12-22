@@ -1,38 +1,18 @@
-//! Reading a harness's local sign-in only on its owner's word.
-//!
-//! Some harnesses (Cursor, and OpenCode before 2.2.0) offer no official way
-//! to ask for their quota: the only answer is to read the sign-in that harness stored for itself and call
-//! the provider's dashboard with it. That sign-in exists for the harness, not
-//! as permission for xMatrix to use it, so its reader takes a
-//! [`SignInReadGrant`] — a person's explicit, per-machine permission — and
-//! opens no credential source without one.
-//!
-//! A grant is bound to the sign-in it was first used with: a local-only
-//! fingerprint of that account, keyed by a random per-grant key so it cannot
-//! be compared across grants or machines. When the account or credential
-//! changes, the reader reports [`GrantedRead::SignInChanged`] instead of
-//! asking the provider, and the caller voids the grant.
+//! Per-machine owner sign-in read grants for harnesses without an official quota interface.
 
 use serde::{Deserialize, Serialize};
 use sha2::{Digest, Sha256};
 
 use crate::usage::LlmUsage;
 
-/// A person's permission to read one harness's local sign-in on this machine,
-/// only to ask that harness's provider for its own usage. It never leaves the
-/// machine: the fingerprint is compared here and nowhere else.
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
 pub struct SignInReadGrant {
-    /// Random per-grant key the fingerprint is keyed with.
     pub key: String,
-    /// Fingerprint of the sign-in the grant is bound to; `None` until the
-    /// first read under the grant binds it.
     #[serde(rename = "signIn", default, skip_serializing_if = "Option::is_none")]
     pub sign_in: Option<String>,
 }
 
 impl SignInReadGrant {
-    /// A new, unbound grant under `key` (the caller supplies the randomness).
     pub fn new(key: impl Into<String>) -> Self {
         Self {
             key: key.into(),
@@ -41,33 +21,20 @@ impl SignInReadGrant {
     }
 }
 
-/// What a read under a grant did.
 #[derive(Clone, Debug)]
 pub enum GrantedRead {
-    /// No grant, or every quota probe is switched off: nothing was opened or read.
     Closed,
-    /// The sign-in differs from the one the grant is bound to. The provider
-    /// was not asked; the grant is void and its last reading must be dropped.
     SignInChanged,
-    /// The sign-in's token has expired. The provider was not asked and the
-    /// token was not refreshed on the harness's behalf; its last reading is
-    /// dropped until the harness signs in again.
     SignInExpired,
-    /// Read under the grant. `bound` is the fingerprint this read bound an
-    /// unbound grant to, for the caller to keep with the grant.
     Read {
         usage: Option<LlmUsage>,
         bound: Option<String>,
     },
 }
 
-/// How a sign-in compares with the grant it is read under.
 #[derive(Debug, PartialEq, Eq)]
 pub(crate) enum GrantMatch {
-    /// The grant's own sign-in; `bound` is set when this read binds it.
-    Same {
-        bound: Option<String>,
-    },
+    Same { bound: Option<String> },
     Changed,
 }
 

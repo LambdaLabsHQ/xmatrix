@@ -175,14 +175,63 @@ export function useDocumentViewport(model: ReturnType<typeof useFlowDocument>) {
   }
   const arrivedAt = arrivalsRef.current.at;
 
+  const scrollRootSizeRef = useRef<{ root: HTMLElement | null; width: number; height: number }>({
+    root: null,
+    width: 0,
+    height: 0,
+  });
+  useEffect(() => {
+    if (!timelineScrollRoot || typeof ResizeObserver === "undefined") return;
+    const sync = () => {
+      scrollRootSizeRef.current = {
+        root: timelineScrollRoot,
+        width: timelineScrollRoot.clientWidth,
+        height: timelineScrollRoot.clientHeight,
+      };
+    };
+    sync();
+    const observer = new ResizeObserver((entries) => {
+      const box = entries[0]?.contentRect;
+      if (box && (box.width > 0 || box.height > 0)) {
+        scrollRootSizeRef.current = {
+          root: timelineScrollRoot,
+          width: Math.round(box.width),
+          height: Math.round(box.height),
+        };
+      } else {
+        sync();
+      }
+    });
+    observer.observe(timelineScrollRoot);
+    return () => observer.disconnect();
+  }, [timelineScrollRoot]);
+
+  let openingViewportHeightPx = 0;
+  let openingViewportWidthPx = 0;
+  if (timelineScrollRoot) {
+    const cached = scrollRootSizeRef.current;
+    if (cached.root === timelineScrollRoot && (cached.height > 0 || cached.width > 0)) {
+      openingViewportHeightPx = cached.height;
+      openingViewportWidthPx = cached.width;
+    } else {
+      openingViewportHeightPx = timelineScrollRoot.clientHeight;
+      openingViewportWidthPx = timelineScrollRoot.clientWidth;
+      scrollRootSizeRef.current = {
+        root: timelineScrollRoot,
+        width: openingViewportWidthPx,
+        height: openingViewportHeightPx,
+      };
+    }
+  }
+
   const openingInitialCountRef = useRef<{ listKey: string; count: number } | null>(null);
   const focusIndex = initialOpeningAnchor.useTailOpening ? null : initialOpeningAnchor.index;
   let openingStart = 0;
   let openingRows = rows;
   if (tailMounted) {
     const cachedCount = focusIndex === null ? openingScreenRows.current.get(timelineListKey) : undefined;
-    const viewportHeight = timelineScrollRoot?.clientHeight ?? 0;
-    const viewportWidth = timelineScrollRoot?.clientWidth ?? 0;
+    const viewportHeight = openingViewportHeightPx;
+    const viewportWidth = openingViewportWidthPx;
     const OPENING_ROW_LOWER_BOUND_PX = 31;
     const defaultCount = viewportHeight > 0 ? Math.ceil(viewportHeight / OPENING_ROW_LOWER_BOUND_PX) + 2 : TIMELINE_OPENING_TAIL_ROWS;
     let baseCount = defaultCount;
@@ -206,7 +255,6 @@ export function useDocumentViewport(model: ReturnType<typeof useFlowDocument>) {
   }
 
   const openingIncludesHeader = openingStart === 0;
-  const openingViewportHeightPx = timelineScrollRoot?.clientHeight ?? 0;
   const resolvedOpeningMeasure = openingMeasure?.listKey === timelineListKey
     ? openingMeasure
     : (openingMeasureRef.current?.listKey === timelineListKey ? openingMeasureRef.current : null);
@@ -821,7 +869,7 @@ export function useDocumentViewport(model: ReturnType<typeof useFlowDocument>) {
     if (timelineScrollRoot && openingJumpTarget?.messageId) callbacks.onJumpCanLand();
   }, [timelineScrollRoot, openingJumpTarget?.messageId, callbacks]);
 
-  const olderPrefetchThresholdPx = Math.max(2_400, Math.round((timelineScrollRoot?.clientHeight ?? 800) * 3));
+  const olderPrefetchThresholdPx = Math.max(2_400, Math.round((openingViewportHeightPx || 800) * 3));
   const armPrependSettle = useCallback(() => {
     cancelPrependSettle();
     prependSettlingRef.current = true;
@@ -904,11 +952,15 @@ export function useDocumentViewport(model: ReturnType<typeof useFlowDocument>) {
   }, [channel?.id, hasOlderMessages, olderLoading, opening, timelineScrollRoot]);
 
   const wasShowingOlderSkeleton = previousOlderSkeletonRef.current.channelId === channel?.id && previousOlderSkeletonRef.current.visible;
-  const canCompensateOlderSkeleton = Boolean(wasShowingOlderSkeleton || (timelineScrollRoot && timelineScrollRoot.scrollHeight > timelineScrollRoot.clientHeight));
-  const showOlderSkeleton = Boolean(
-    hasOlderMessages && olderLoading && !opening && canCompensateOlderSkeleton
+  const mayShowOlderSkeleton = Boolean(
+    hasOlderMessages && olderLoading && !opening
     && (!SCROLLING_MOVES_NO_ROWS || iosOlderSkeletonChannelId === channel?.id),
   );
+  const canCompensateOlderSkeleton = Boolean(
+    mayShowOlderSkeleton
+    && (wasShowingOlderSkeleton || (timelineScrollRoot && timelineScrollRoot.scrollHeight > openingViewportHeightPx)),
+  );
+  const showOlderSkeleton = mayShowOlderSkeleton && canCompensateOlderSkeleton;
   const olderSkeletonChanged = previousOlderSkeletonRef.current.channelId === channel?.id && previousOlderSkeletonRef.current.visible !== showOlderSkeleton;
   const willPrependAnchor = !opening && !holdingForViewportFill && !openingNeedsLocalExpansion && (prependedCount > 0 || nonTailStructureChanged);
   const unmountingOlderSkeletonHeightPx = olderSkeletonChanged && !showOlderSkeleton ? (olderSkeletonHostRef.current?.getBoundingClientRect().height ?? 0) : 0;
@@ -1061,7 +1113,7 @@ export function useDocumentViewport(model: ReturnType<typeof useFlowDocument>) {
 
   return {
     stableTimelineItemKey, opening, settling, tailHandedOver, tailMounted, newestRowId, arrivedAt,
-    focusIndex, openingStart, openingRows, openingIncludesHeader, openingViewportHeightPx,
+    focusIndex, openingStart, openingRows, openingIncludesHeader, openingViewportHeightPx, openingViewportWidthPx,
     resolvedOpeningMeasure, capTailSpacerActive, storedCapTailSpacerPx, canFillOlderDuringOpening,
     retryOpening, holdOpeningList, openingHoldActive, openingMeasureKey, openingHosts, releaseOpeningHost,
     handleOpeningMeasured, openingRef, tailHandedOverRef, handleOpeningListLanded, handleOpeningSettled,

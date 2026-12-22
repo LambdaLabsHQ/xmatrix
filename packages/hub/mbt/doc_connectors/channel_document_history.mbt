@@ -137,7 +137,6 @@ fn hist_author_to_json(a : HistAuthor) -> Json {
 }
 
 ///|
-#export_name("buildChannelDocumentHistoryJson")
 pub fn build_channel_document_history_json(
   visible_messages_json : String,
   block_revisions_json : String,

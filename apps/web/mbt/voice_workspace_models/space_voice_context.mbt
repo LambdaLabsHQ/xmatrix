@@ -18,19 +18,16 @@ let max_live_diff_chars : Int = 3600
 let max_tool_result_chars : Int = 6400
 
 ///|
-#export_name("svcIsOpenVoicePage")
 pub fn svc_is_open_voice_page(access_mode : String) -> Bool {
   access_mode == "open"
 }
 
 ///|
-#export_name("svcIsOpenVoiceChannel")
 pub fn svc_is_open_voice_channel(mode : String) -> Bool {
   mode == "open"
 }
 
 ///|
-#export_name("svcEstimateRealtimeTokens")
 pub fn svc_estimate_realtime_tokens(text : String) -> Int {
   let len = text.length()
   let mut tokens = 0.0
@@ -52,7 +49,6 @@ pub fn svc_estimate_realtime_tokens(text : String) -> Int {
 }
 
 ///|
-#export_name("svcToMessageEntryJson")
 pub fn svc_to_message_entry_json(
   msg_json : String,
   include_author_user_id : Bool,
@@ -209,7 +205,6 @@ fn repeat_indent(times : Int) -> String {
 }
 
 ///|
-#export_name("svcFormatSpaceDirectoryJson")
 pub fn svc_format_space_directory_json(input_json : String) -> String {
   let root = match vw_parse_sentinel(input_json) {
     Some(v) =>
@@ -349,7 +344,6 @@ pub fn svc_format_space_directory_json(input_json : String) -> String {
 }
 
 ///|
-#export_name("svcFormatChannelContentJson")
 pub fn svc_format_channel_content_json(input_json : String) -> FixedArray[String] {
   let root = match vw_parse_sentinel(input_json) {
     Some(v) =>
@@ -459,7 +453,6 @@ pub fn svc_format_channel_content_json(input_json : String) -> FixedArray[String
 }
 
 ///|
-#export_name("svcFormatPageContent")
 pub fn svc_format_page_content(
   page_id : String,
   page_title : String,
@@ -511,7 +504,6 @@ fn split_trimmed_nonempty_lines(s : String) -> Array[String] {
 }
 
 ///|
-#export_name("svcDiffPageDocument")
 pub fn svc_diff_page_document(
   has_previous : Bool,
   previous_text : String,
@@ -622,7 +614,6 @@ fn normalize_lookup(raw : String) -> String {
 }
 
 ///|
-#export_name("svcResolveVoiceTargetIndex")
 pub fn svc_resolve_voice_target_index(
   query : String,
   ids : FixedArray[String],
@@ -664,7 +655,6 @@ pub fn svc_resolve_voice_target_index(
 }
 
 ///|
-#export_name("svcFormatToolReadResult")
 pub fn svc_format_tool_read_result(label : String, blocks : FixedArray[String]) -> String {
   if blocks.length() == 0 {
     return label + ": (empty)"

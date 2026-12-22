@@ -124,8 +124,7 @@ struct CodexThreadWriter {
 }
 
 fn codex_thread_writer_path(key: Option<&str>) -> Option<PathBuf> {
-    let key = key.map(str::trim).filter(|key| !key.is_empty())?;
-    Some(resume_session_path("codex-writer", key))
+    Some(resume_session_path("codex-writer", key.and_then(non_empty_trimmed)?))
 }
 
 /// Best effort: the record only names a holder in a later failure.
@@ -214,14 +213,10 @@ fn save_acp_resume_session_id(
 
 /// The session id a run under `key` persisted in `namespace`, if any.
 fn load_resume_session_id(namespace: &str, key: Option<&str>) -> Option<String> {
-    let key = key?.trim();
-    if key.is_empty() {
-        return None;
-    }
+    let key = key.and_then(non_empty_trimmed)?;
     std::fs::read_to_string(resume_session_path(namespace, key))
         .ok()
-        .map(|value| value.trim().to_string())
-        .filter(|value| !value.is_empty())
+        .and_then(|value| non_empty_trimmed(&value).map(str::to_string))
 }
 
 /// Persist `session_id` for a later resume under `key`; a blank key or id
@@ -232,10 +227,10 @@ fn save_resume_session_id(
     key: Option<&str>,
     session_id: Option<&str>,
 ) -> error::Result<()> {
-    let Some(key) = key.map(str::trim).filter(|value| !value.is_empty()) else {
-        return Ok(());
-    };
-    let Some(session_id) = session_id.map(str::trim).filter(|value| !value.is_empty()) else {
+    let (Some(key), Some(session_id)) = (
+        key.and_then(non_empty_trimmed),
+        session_id.and_then(non_empty_trimmed),
+    ) else {
         return Ok(());
     };
     let path = resume_session_path(namespace, key);
@@ -422,7 +417,7 @@ impl CodexThreadActivity {
     }
 
     fn observe(&mut self, method: Option<&str>, params: &Value) -> CodexThreadActivityEvent {
-        if params.get("threadId").and_then(Value::as_str) != Some(self.thread_id.as_str()) {
+        if params.str_field("threadId") != Some(self.thread_id.as_str()) {
             return CodexThreadActivityEvent::None;
         }
         match method {
@@ -438,26 +433,19 @@ impl CodexThreadActivity {
                 CodexThreadActivityEvent::TurnStarted { turn_id, continued }
             }
             Some("turn/completed") if self.event_is_current_turn(params) => {
-                let Some(turn_id) = codex_app_event_turn_id(params)
+                codex_app_event_turn_id(params)
                     .map(str::to_string)
                     .or_else(|| self.active_turn_id.clone())
-                else {
-                    return CodexThreadActivityEvent::None;
-                };
-                CodexThreadActivityEvent::TurnCompleted { turn_id }
+                    .map_or(CodexThreadActivityEvent::None, |turn_id| {
+                        CodexThreadActivityEvent::TurnCompleted { turn_id }
+                    })
             }
-            Some("thread/status/changed") => {
-                match params
-                    .get("status")
-                    .and_then(|status| status.get("type"))
-                    .and_then(Value::as_str)
-                {
-                    Some("active") => CodexThreadActivityEvent::Active,
-                    Some("idle") => CodexThreadActivityEvent::Idle,
-                    Some("systemError") => CodexThreadActivityEvent::SystemError,
-                    _ => CodexThreadActivityEvent::None,
-                }
-            }
+            Some("thread/status/changed") => match params.str_at("/status/type") {
+                Some("active") => CodexThreadActivityEvent::Active,
+                Some("idle") => CodexThreadActivityEvent::Idle,
+                Some("systemError") => CodexThreadActivityEvent::SystemError,
+                _ => CodexThreadActivityEvent::None,
+            },
             _ => CodexThreadActivityEvent::None,
         }
     }
@@ -469,8 +457,7 @@ impl CodexThreadActivity {
 
 fn codex_model_catalog_from_response(value: &Value) -> Vec<protocol::AgentModelInfo> {
     value
-        .get("data")
-        .and_then(Value::as_array)
+        .arr_field("data")
         .into_iter()
         .flatten()
         .filter_map(codex_model_info_from_value)
@@ -478,80 +465,55 @@ fn codex_model_catalog_from_response(value: &Value) -> Vec<protocol::AgentModelI
 }
 
 fn codex_model_info_from_value(value: &Value) -> Option<protocol::AgentModelInfo> {
-    let id = value
-        .get("id")
-        .and_then(Value::as_str)
-        .and_then(clean_run_model)?;
+    let id = value.str_field("id").and_then(clean_run_model)?;
     let model = value
-        .get("model")
-        .and_then(Value::as_str)
+        .str_field("model")
         .and_then(clean_run_model)
         .unwrap_or_else(|| id.clone());
-    let clean = |key: &str, limit: usize| {
-        value
-            .get(key)
-            .and_then(Value::as_str)
-            .map(str::trim)
-            .filter(|item| !item.is_empty())
+    let clean = |v: &Value, key: &str, limit: usize| {
+        v.trimmed_str(key)
             .map(|item| item.chars().take(limit).collect::<String>())
     };
     let supported_reasoning_efforts = value
-        .get("supportedReasoningEfforts")
-        .and_then(Value::as_array)
+        .arr_field("supportedReasoningEfforts")
         .map(|items| {
             items
                 .iter()
                 .filter_map(|item| {
-                    let reasoning_effort = item
-                        .get("reasoningEffort")
-                        .and_then(Value::as_str)
-                        .map(str::trim)
-                        .filter(|value| !value.is_empty())?
-                        .chars()
-                        .take(64)
-                        .collect();
-                    let description = item
-                        .get("description")
-                        .and_then(Value::as_str)
-                        .map(str::trim)
-                        .filter(|value| !value.is_empty())
-                        .map(|value| value.chars().take(256).collect());
                     Some(protocol::AgentModelReasoningEffort {
-                        reasoning_effort,
-                        description,
+                        reasoning_effort: clean(item, "reasoningEffort", 64)?,
+                        description: clean(item, "description", 256),
                     })
                 })
                 .collect::<Vec<_>>()
         })
         .filter(|items| !items.is_empty());
     let input_modalities = value
-        .get("inputModalities")
-        .and_then(Value::as_array)
+        .arr_field("inputModalities")
         .map(|items| {
             items
                 .iter()
                 .filter_map(Value::as_str)
-                .map(str::trim)
-                .filter(|value| !value.is_empty())
-                .map(|value| value.chars().take(32).collect())
+                .filter_map(non_empty_trimmed)
+                .map(|v| v.chars().take(32).collect())
                 .take(8)
                 .collect::<Vec<_>>()
         })
         .filter(|items| !items.is_empty())
-        .or_else(|| Some(vec!["text".to_string(), "image".to_string()]));
+        .or_else(|| Some(vec!["text".into(), "image".into()]));
 
     Some(protocol::AgentModelInfo {
         id,
         model,
-        display_name: clean("displayName", 128),
-        description: clean("description", 512),
-        hidden: value.get("hidden").and_then(Value::as_bool),
-        is_default: value.get("isDefault").and_then(Value::as_bool),
-        default_reasoning_effort: clean("defaultReasoningEffort", 64),
+        display_name: clean(value, "displayName", 128),
+        description: clean(value, "description", 512),
+        hidden: value.bool_field("hidden"),
+        is_default: value.bool_field("isDefault"),
+        default_reasoning_effort: clean(value, "defaultReasoningEffort", 64),
         supported_reasoning_efforts,
         input_modalities,
-        supports_personality: value.get("supportsPersonality").and_then(Value::as_bool),
-        upgrade: clean("upgrade", 128),
+        supports_personality: value.bool_field("supportsPersonality"),
+        upgrade: clean(value, "upgrade", 128),
         quota_scopes: None,
     })
 }
@@ -1157,7 +1119,7 @@ impl CodexPendingSteers {
 
     /// True when `message` answered a steer; it is consumed then.
     fn answer(&self, message: &Value) -> bool {
-        let Some(request_id) = message.get("id").and_then(Value::as_str) else {
+        let Some(request_id) = message.str_field("id") else {
             return false;
         };
         let Some(accepted) = self
@@ -1458,23 +1420,14 @@ impl CodexAppSession {
         };
 
         let params = message.get("params").unwrap_or(&Value::Null);
-        let method = message.get("method").and_then(Value::as_str);
-        let same_thread =
-            params.get("threadId").and_then(Value::as_str) == Some(interrupt.thread_id.as_str());
-        let event_turn_id = codex_app_event_turn_id(params);
-        let same_turn = event_turn_id
-            .map(|turn_id| turn_id == interrupt.turn_id)
-            .unwrap_or(true);
+        let method = message.str_field("method");
+        let same_thread = params.str_field("threadId") == Some(interrupt.thread_id.as_str());
+        let same_turn = codex_app_event_turn_id(params).is_none_or(|turn_id| turn_id == interrupt.turn_id);
         let quiesced = same_thread
             && ((method == Some("thread/status/changed")
-                && params
-                    .get("status")
-                    .and_then(|status| status.get("type"))
-                    .and_then(Value::as_str)
-                    == Some("idle"))
+                && params.str_at("/status/type") == Some("idle"))
                 || (method == Some("turn/completed") && same_turn));
-        let rejected = message.get("id").and_then(Value::as_str)
-            == Some(interrupt.request_id.as_str())
+        let rejected = message.str_field("id") == Some(interrupt.request_id.as_str())
             && message.get("error").is_some();
 
         if !quiesced && !rejected {
@@ -1499,12 +1452,7 @@ fn codex_app_agent_env(agent: &protocol::SerializedAgent) -> Vec<(&'static str, 
         ("XMATRIX_AGENT_ID", agent.id.clone()),
         ("XMATRIX_AGENT_SESSION", "1".to_string()),
     ];
-    if let Some(instance_id) = agent
-        .instance_id
-        .as_deref()
-        .map(str::trim)
-        .filter(|value| !value.is_empty())
-    {
+    if let Some(instance_id) = agent.instance_id.as_deref().and_then(non_empty_trimmed) {
         env.push(("XMATRIX_AGENT_INSTANCE_ID", instance_id.to_string()));
     }
     env
@@ -1737,15 +1685,11 @@ async fn write_codex_turn_interrupt(
 ) -> error::Result<()> {
     write_codex_app_message(
         write,
-        &serde_json::json!({
-            "jsonrpc": "2.0",
-            "id": request_id,
-            "method": "turn/interrupt",
-            "params": {
-                "threadId": thread_id,
-                "turnId": turn_id,
-            },
-        }),
+        &jsonrpc_request(
+            request_id,
+            "turn/interrupt",
+            Some(serde_json::json!({ "threadId": thread_id, "turnId": turn_id })),
+        ),
     )
     .await
 }
@@ -1763,33 +1707,25 @@ fn codex_transport_kind() -> CodexTransportKind {
                 CodexTransportKind::WebSocket
             }
         },
-        // Codex app-server defaults to its local WebSocket transport.
         Err(_) => CodexTransportKind::WebSocket,
     }
 }
 
 fn codex_app_spawn_args(transport: CodexTransportKind, listen: Option<&str>) -> Vec<String> {
-    // Global `-c` overrides go before the subcommand. Outside Plan mode Codex
-    // withholds request_user_input unless this feature is on; with it, its
-    // questions reach the channel as cards.
-    let mut args = vec![
-        "-c".to_string(),
-        "features.default_mode_request_user_input=true".to_string(),
-    ];
-    args.push("app-server".to_string());
-    match transport {
-        CodexTransportKind::Stdio => {
-            // Default upstream transport is stdio://; keep explicit for clarity.
-            args.push("--listen".to_string());
-            args.push("stdio://".to_string());
-        }
-        CodexTransportKind::WebSocket => {
-            let listen = listen.unwrap_or("ws://127.0.0.1:0");
-            args.push("--listen".to_string());
-            args.push(listen.to_string());
-        }
-    }
-    args
+    let endpoint = match transport {
+        CodexTransportKind::Stdio => "stdio://",
+        CodexTransportKind::WebSocket => listen.unwrap_or("ws://127.0.0.1:0"),
+    };
+    [
+        "-c",
+        "features.default_mode_request_user_input=true",
+        "app-server",
+        "--listen",
+        endpoint,
+    ]
+    .into_iter()
+    .map(str::to_string)
+    .collect()
 }
 
 const CODEX_GOAL_TOOL_NAMESPACE: &str = "goal";
@@ -1898,54 +1834,39 @@ fn codex_goal_set_patch_from_tool_arguments(arguments: &Value) -> error::Result<
 
 impl CodexAppSession {
     async fn notify(&self, method: &str) -> error::Result<()> {
-        self.write_message(&serde_json::json!({
-            "jsonrpc": "2.0",
-            "method": method,
-        }))
-        .await
+        self.write_message(&jsonrpc_notification(method, None))
+            .await
     }
+
     async fn request(&mut self, method: &str, params: Value) -> error::Result<Value> {
         let id = self.next_id;
         self.next_id += 1;
-        let mut request = serde_json::json!({
-            "jsonrpc": "2.0",
-            "id": id,
-            "method": method,
-        });
-        if !params.is_null() {
-            request["params"] = params;
-        }
+        let request = jsonrpc_request(id, method, (!params.is_null()).then_some(params));
         self.write_message(&request).await?;
 
-        let response =
-            tokio::time::timeout(Duration::from_secs(CODEX_APP_REQUEST_TIMEOUT_SECS), async {
-                while let Some(message) = self.inbox.recv().await {
-                    self.observe_graceful_interrupt(&message);
-                    if self.pending_steers.answer(&message) {
-                        continue;
-                    }
-                    if self.observe_parameter_notification(&message) {
-                        continue;
-                    }
-                    if message.get("method").is_some()
-                        || message.get("id").and_then(Value::as_u64) != Some(id)
-                    {
-                        self.inbox.defer(message)?;
-                        continue;
-                    }
-                    if let Some(error) = message.get("error") {
-                        return Err(CliError::Launch(format!(
-                            "codex app-server {method} failed: {error}"
-                        )));
-                    }
-                    return Ok(message.get("result").cloned().unwrap_or(Value::Null));
+        tokio::time::timeout(Duration::from_secs(CODEX_APP_REQUEST_TIMEOUT_SECS), async {
+            while let Some(message) = self.inbox.recv().await {
+                self.observe_graceful_interrupt(&message);
+                if self.pending_steers.answer(&message)
+                    || self.observe_parameter_notification(&message)
+                {
+                    continue;
                 }
-
-                Err(self.inbox.error())
-            })
-            .await;
-
-        response.unwrap_or_else(|_| {
+                if message.get("method").is_some() || message.u64_field("id") != Some(id) {
+                    self.inbox.defer(message)?;
+                    continue;
+                }
+                if let Some(error) = message.get("error") {
+                    return Err(CliError::Launch(format!(
+                        "codex app-server {method} failed: {error}"
+                    )));
+                }
+                return Ok(message.get("result").cloned().unwrap_or(Value::Null));
+            }
+            Err(self.inbox.error())
+        })
+        .await
+        .unwrap_or_else(|_| {
             Err(CliError::Launch(format!(
                 "codex app-server {method} timed out after {CODEX_APP_REQUEST_TIMEOUT_SECS}s"
             )))
@@ -1958,6 +1879,12 @@ impl CodexAppSession {
             .ok_or_else(|| CliError::Launch("codex app-server thread not initialized".into()))
     }
 
+    async fn request_for_thread(&mut self, method: &str) -> error::Result<Value> {
+        let thread_id = self.require_thread_id()?;
+        self.request(method, serde_json::json!({ "threadId": thread_id }))
+            .await
+    }
+
     async fn update_goal(&mut self, patch: Value) -> error::Result<Value> {
         let thread_id = self.require_thread_id()?;
         let Value::Object(mut params) = patch else {
@@ -1965,34 +1892,21 @@ impl CodexAppSession {
                 "codex goal update must be a JSON object".into(),
             ));
         };
-        params.insert("threadId".to_string(), Value::String(thread_id));
+        params.insert("threadId".into(), Value::String(thread_id));
         self.request("thread/goal/set", Value::Object(params)).await
     }
 
     async fn set_goal(&mut self, objective: &str) -> error::Result<Value> {
-        self.update_goal(serde_json::json!({
-            "objective": objective,
-            "status": "active",
-        }))
-        .await
+        self.update_goal(serde_json::json!({ "objective": objective, "status": "active" }))
+            .await
     }
 
     async fn clear_goal(&mut self) -> error::Result<Value> {
-        let thread_id = self.require_thread_id()?;
-        self.request(
-            "thread/goal/clear",
-            serde_json::json!({ "threadId": thread_id }),
-        )
-        .await
+        self.request_for_thread("thread/goal/clear").await
     }
 
     async fn get_goal(&mut self) -> error::Result<Value> {
-        let thread_id = self.require_thread_id()?;
-        self.request(
-            "thread/goal/get",
-            serde_json::json!({ "threadId": thread_id }),
-        )
-        .await
+        self.request_for_thread("thread/goal/get").await
     }
 
     async fn resume_goal(&mut self) -> error::Result<Value> {
@@ -2037,8 +1951,7 @@ impl CodexAppSession {
         let params = message.get("params").unwrap_or(&Value::Null);
         let questions = crate::runtime_harness_questions::codex_questions(params);
         let key = params
-            .get("itemId")
-            .and_then(Value::as_str)
+            .str_field("itemId")
             .map(ToString::to_string)
             .unwrap_or_else(|| request_id.to_string());
         match (relay, channel_id) {
@@ -2068,7 +1981,7 @@ impl CodexAppSession {
         relay: Option<&Arc<agent_instance_connection::AgentInstanceConnectionClient>>,
         channel_id: Option<&str>,
     ) -> bool {
-        let Some(method) = message.get("method").and_then(Value::as_str) else {
+        let Some(method) = message.str_field("method") else {
             return false;
         };
         let Some(request_id) = message.get("id").cloned() else {
@@ -2128,25 +2041,22 @@ impl CodexAppSession {
         &mut self,
         message: &Value,
     ) -> Option<CodexGoalToolCallOutcome> {
-        if message.get("method").and_then(Value::as_str) != Some("item/tool/call") {
+        if message.str_field("method") != Some("item/tool/call") {
             return None;
         }
         let params = message.get("params").unwrap_or(&Value::Null);
-        if params.get("namespace").and_then(Value::as_str) != Some(CODEX_GOAL_TOOL_NAMESPACE) {
+        if params.str_field("namespace") != Some(CODEX_GOAL_TOOL_NAMESPACE) {
             return None;
         }
         let request_id = message.get("id").cloned().unwrap_or(Value::Null);
         let current_thread_id = self.thread_id.clone().unwrap_or_default();
-        let requested_thread_id = params
-            .get("threadId")
-            .and_then(Value::as_str)
-            .unwrap_or_default();
+        let requested_thread_id = params.str_field("threadId").unwrap_or_default();
         let operation = if requested_thread_id != current_thread_id {
             Err(CliError::Launch(
                 "goal tool call does not belong to the current Codex thread".into(),
             ))
         } else {
-            match params.get("tool").and_then(Value::as_str) {
+            match params.str_field("tool") {
                 Some("set") => match codex_goal_set_patch_from_tool_arguments(
                     params.get("arguments").unwrap_or(&Value::Null),
                 ) {
@@ -2217,20 +2127,15 @@ impl CodexAppSession {
                 params["cursor"] = Value::String(value.to_string());
             }
             let result = self.request("model/list", params).await?;
-            for entry in result
-                .get("data")
-                .and_then(Value::as_array)
-                .into_iter()
-                .flatten()
-            {
-                let Some(model) = entry.get("model").and_then(Value::as_str) else {
+            for entry in result.arr_field("data").into_iter().flatten() {
+                let Some(model) = entry.str_field("model") else {
                     continue;
                 };
-                let tiers = entry.get("serviceTiers").and_then(Value::as_array);
+                let tiers = entry.arr_field("serviceTiers");
                 let values: Vec<String> = tiers
                     .into_iter()
                     .flatten()
-                    .filter_map(|t| t.get("id")?.as_str().map(str::to_string))
+                    .filter_map(|t| t.str_field("id").map(str::to_string))
                     .collect();
                 let mut parameters = Vec::new();
                 if let Some(mut parameter) =
@@ -2246,13 +2151,10 @@ impl CodexAppSession {
                     parameters.push(parameter);
                 }
                 if let Some(tier) = tiers.into_iter().flatten().find(|t| {
-                    t.get("name")
-                        .and_then(Value::as_str)
+                    t.str_field("name")
                         .is_some_and(|name| name.eq_ignore_ascii_case("fast"))
-                        || t.get("id")
-                            .and_then(Value::as_str)
-                            .is_some_and(|id| id == "fast" || id == "priority")
-                }) && let Some(id) = tier.get("id").and_then(Value::as_str).filter(|id| {
+                        || matches!(t.str_field("id"), Some("fast" | "priority"))
+                }) && let Some(id) = tier.str_field("id").filter(|id| {
                     parameters
                         .iter()
                         .any(|p| p.id == "serviceTier" && p.options.iter().any(|v| v == id))
@@ -2272,12 +2174,7 @@ impl CodexAppSession {
                     .insert(model.to_string(), parameters);
             }
             models.extend(codex_model_catalog_from_response(&result));
-            cursor = result
-                .get("nextCursor")
-                .and_then(Value::as_str)
-                .map(str::trim)
-                .filter(|value| !value.is_empty())
-                .map(str::to_string);
+            cursor = result.trimmed_str("nextCursor").map(str::to_string);
             if cursor.is_none() {
                 break;
             }
@@ -2560,33 +2457,15 @@ impl CodexAppSession {
         } else {
             self.request("thread/start", params).await?
         };
-        self.thread_id = result
-            .get("thread")
-            .and_then(|thread| thread.get("id"))
-            .and_then(Value::as_str)
-            .map(ToString::to_string);
+        self.thread_id = result.str_at("/thread/id").map(ToString::to_string);
         self.current_model = result
-            .get("thread")
-            .and_then(|thread| thread.get("model"))
-            .and_then(Value::as_str)
+            .str_at("/thread/model")
             .and_then(clean_run_model)
-            .or_else(|| {
-                result
-                    .get("model")
-                    .and_then(Value::as_str)
-                    .and_then(clean_run_model)
-            });
+            .or_else(|| result.str_field("model").and_then(clean_run_model));
         self.current_effort = result
-            .get("reasoningEffort")
-            .and_then(Value::as_str)
+            .str_field("reasoningEffort")
             .and_then(clean_run_effort)
-            .or_else(|| {
-                result
-                    .get("thread")
-                    .and_then(|thread| thread.get("reasoningEffort"))
-                    .and_then(Value::as_str)
-                    .and_then(clean_run_effort)
-            });
+            .or_else(|| result.str_at("/thread/reasoningEffort").and_then(clean_run_effort));
         self.observe_parameter_snapshot(&result);
 
         if self.thread_id.is_none() {
@@ -2640,9 +2519,7 @@ impl CodexAppSession {
             Err(_) => return,
         };
         let Some(thread_id) = thread_result
-            .get("thread")
-            .and_then(|thread| thread.get("id"))
-            .and_then(Value::as_str)
+            .str_at("/thread/id")
             .filter(|id| !id.is_empty())
             .map(str::to_string)
         else {
@@ -2664,7 +2541,7 @@ impl CodexAppSession {
         }
         let _ = tokio::time::timeout(Duration::from_secs(25), async {
             while let Some(message) = self.inbox.recv().await {
-                if message.get("method").and_then(Value::as_str) == Some("turn/completed") {
+                if message.str_field("method") == Some("turn/completed") {
                     break;
                 }
             }
@@ -2739,11 +2616,7 @@ impl CodexAppSession {
             // Compaction answers `{}` and names its turn in `turn/started`.
             let (method, params) = native.request(&thread_id);
             let result = self.request(method, params).await?;
-            result
-                .get("turn")
-                .and_then(|turn| turn.get("id"))
-                .and_then(Value::as_str)
-                .map(ToString::to_string)
+            result.str_at("/turn/id").map(ToString::to_string)
         } else {
             let (local_image_files, image_download_failed) = match materialize_local_image_files(
                 attachments,
@@ -2796,19 +2669,15 @@ impl CodexAppSession {
                 }
                 object.extend(self.selected_parameters.clone());
             }
-            if let Some(model) = params.get("model").and_then(Value::as_str) {
+            if let Some(model) = params.str_field("model") {
                 self.current_model = Some(model.to_string());
             }
-            if let Some(effort) = params.get("effort").and_then(Value::as_str) {
+            if let Some(effort) = params.str_field("effort") {
                 self.current_effort = Some(effort.to_string());
             }
             let result = self.request("turn/start", params).await?;
             self.reset_service_tier = false;
-            result
-                .get("turn")
-                .and_then(|turn| turn.get("id"))
-                .and_then(Value::as_str)
-                .map(ToString::to_string)
+            result.str_at("/turn/id").map(ToString::to_string)
         };
         if let Some(turn_id) = turn_id.as_deref() {
             self.set_active_turn(Some(CodexActiveTurn {
@@ -2996,20 +2865,18 @@ impl CodexAppSession {
             if self.pending_steers.answer(&message) {
                 continue;
             }
-            let method = message.get("method").and_then(Value::as_str);
+            let method = message.str_field("method");
             if method != Some("error") {
                 // Any other app-server event means the stream recovered.
                 transport_recovery.observe_non_error_event();
             }
             let params = message.get("params").unwrap_or(&Value::Null);
-            let same_thread =
-                params.get("threadId").and_then(Value::as_str) == Some(thread_id.as_str());
+            let same_thread = params.str_field("threadId") == Some(thread_id.as_str());
             // Batch only consecutive chunks of one item. Flush before a later
             // event is recorded, including a tool, error, or new turn/item.
             if (same_thread || method == Some("error"))
                 && (method != Some("item/agentMessage/delta")
-                    || params.get("itemId").and_then(Value::as_str)
-                        != progress.delta_item_id.as_deref())
+                    || params.str_field("itemId") != progress.delta_item_id.as_deref())
             {
                 progress
                     .flush_trace_delta(trace, &thread_id, thread_activity.active_turn_id())
@@ -3171,7 +3038,7 @@ impl CodexAppSession {
                     if let Some(item) = params.get("item") {
                         record_codex_agent_message_phase(item, &mut message_phases);
                         if let (Some(id), Some(wait)) = (
-                            item.get("id").and_then(Value::as_str),
+                            item.str_field("id"),
                             crate::runtime_waiting::codex_item_wait(item),
                         ) {
                             tool_waits.open(
@@ -3184,8 +3051,8 @@ impl CodexAppSession {
                     }
                 }
                 Some("item/agentMessage/delta") if same_active_turn => {
-                    if let Some(delta) = params.get("delta").and_then(Value::as_str) {
-                        let item_id = params.get("itemId").and_then(Value::as_str);
+                    if let Some(delta) = params.str_field("delta") {
+                        let item_id = params.str_field("itemId");
                         // Feed live channel streaming immediately on every token (matching Claude)
                         // instead of waiting behind the 400ms / 160-byte trace coalesce buffer.
                         if let (Some(relay), Some(channel_id)) = (trace_relay, trace_channel_id) {
@@ -3250,19 +3117,14 @@ impl CodexAppSession {
                     }
                 }
                 Some("item/completed") if same_active_turn => {
-                    if let Some(id) = params
-                        .get("item")
-                        .and_then(|item| item.get("id"))
-                        .and_then(Value::as_str)
-                    {
+                    if let Some(id) = params.str_at("/item/id") {
                         tool_waits.close(id);
                     }
                     if let Some(item) = params.get("item")
                         && record_codex_agent_message_phase(item, &mut message_phases)
                         && let Some(text) = codex_thread_agent_message_text(item)
                     {
-                        if codex_is_primary_output_phase(item.get("phase").and_then(Value::as_str))
-                        {
+                        if codex_is_primary_output_phase(item.str_field("phase")) {
                             progress.primary_output = text;
                         } else if !text.trim().is_empty() {
                             progress.fallback_output = text;
@@ -3301,7 +3163,7 @@ impl CodexAppSession {
                 Some("turn/completed") if same_active_turn => {
                     tool_waits.clear();
                     let terminal_turn = params.get("turn").unwrap_or(&Value::Null);
-                    let status = terminal_turn.get("status").and_then(Value::as_str);
+                    let status = terminal_turn.str_field("status");
                     if matches!(status, Some("failed" | "interrupted")) || pending_error.is_some() {
                         let error = terminal_turn
                             .get("error")
@@ -3320,12 +3182,9 @@ impl CodexAppSession {
                                 turn_id: turn_id.to_string(),
                                 error_message: crate::truncate_chars(&error, 4_000),
                                 safe_to_continue: !execution_observed
-                                    && terminal_turn
-                                        .get("items")
-                                        .and_then(Value::as_array)
-                                        .is_some_and(|items| {
-                                            items.iter().all(|item| item["type"] == "userMessage")
-                                        }),
+                                    && terminal_turn.arr_field("items").is_some_and(|items| {
+                                        items.iter().all(|item| item["type"] == "userMessage")
+                                    }),
                             });
                         }
                         self.interrupter().cancel_questions().await;
@@ -3385,29 +3244,25 @@ impl CodexAppSession {
                     if transport_recovery.observe_transport_error(&error) {
                         continue;
                     }
-                    let error_thread = params.get("threadId").and_then(Value::as_str);
-                    let error_turn = params.get("turnId").and_then(Value::as_str);
+                    let error_thread = params.str_field("threadId");
+                    let error_turn = params.str_field("turnId");
                     let scoped_to_current_turn = error_thread
-                        .map(|id| id == thread_id.as_str())
-                        .unwrap_or(true)
+                        .is_none_or(|id| id == thread_id.as_str())
                         && error_turn
                             .zip(turn_id.as_deref())
-                            .map(|(left, right)| left == right)
-                            .unwrap_or(true);
+                            .is_none_or(|(left, right)| left == right);
                     if scoped_to_current_turn {
-                        if params.get("willRetry").and_then(Value::as_bool) == Some(true) {
+                        if params.bool_field("willRetry") == Some(true) {
                             continue;
                         }
-                        {
-                            pending_error.get_or_insert_with(|| {
-                                (
-                                    error,
-                                    tokio::time::Instant::now()
-                                        + Duration::from_secs(CODEX_FAILURE_TERMINAL_WAIT_SECS),
-                                )
-                            });
-                            continue;
-                        }
+                        pending_error.get_or_insert_with(|| {
+                            (
+                                error,
+                                tokio::time::Instant::now()
+                                    + Duration::from_secs(CODEX_FAILURE_TERMINAL_WAIT_SECS),
+                            )
+                        });
+                        continue;
                     }
                 }
                 _ => {}

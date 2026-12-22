@@ -60,7 +60,6 @@ fn is_repl_gateway_action(action : String) -> Bool {
 }
 
 ///|
-#export_name("parseConnectorReplCell")
 pub fn parse_connector_repl_cell(
   body : String,
   provider : String,
@@ -128,7 +127,6 @@ pub fn parse_connector_repl_cell(
 }
 
 ///|
-#export_name("formatDurationMs")
 pub fn format_duration_ms(has_ms : Bool, ms : Double) -> String? {
   if !has_ms || !is_finite_double(ms) || ms < 0.0 {
     return None
@@ -156,7 +154,6 @@ pub fn format_duration_ms(has_ms : Bool, ms : Double) -> String? {
 }
 
 ///|
-#export_name("classifyEvaluatedMeta")
 pub fn classify_evaluated_meta(
   js_type : String,
   is_null_or_undef : Bool,
@@ -197,7 +194,6 @@ pub fn classify_evaluated_meta(
 }
 
 ///|
-#export_name("computeTabularColumns")
 pub fn compute_tabular_columns(
   rows : FixedArray[MbtTabularRowShape],
 ) -> FixedArray[String]? {
@@ -243,7 +239,6 @@ pub fn compute_tabular_columns(
 }
 
 ///|
-#export_name("formatScalarPreviewString")
 pub fn format_scalar_preview_string(value : String) -> String {
   let clean = collapse_ws_trim(value)
   if clean.length() > max_scalar_preview {
@@ -254,7 +249,6 @@ pub fn format_scalar_preview_string(value : String) -> String {
 }
 
 ///|
-#export_name("formatScalarPreviewObjectKeys")
 pub fn format_scalar_preview_object_keys(keys : FixedArray[String]) -> String {
   let len = keys.length()
   if len == 0 {
@@ -270,13 +264,11 @@ pub fn format_scalar_preview_object_keys(keys : FixedArray[String]) -> String {
 }
 
 ///|
-#export_name("formatScalarPreviewArray")
 pub fn format_scalar_preview_array(length : Int) -> String {
   "[" + length.to_string() + " items]"
 }
 
 ///|
-#export_name("formatCompactFlatRecordSummary")
 pub fn format_compact_flat_record_summary(
   keys : FixedArray[String],
   previews : FixedArray[String],
@@ -553,7 +545,6 @@ fn is_valid_json_container(s : String) -> Bool {
 }
 
 ///|
-#export_name("parseConnectorReceiptBody")
 pub fn parse_connector_receipt_body(body : String) -> MbtReceiptBodyResult {
   let empty_headers : FixedArray[String] = []
   let empty_rows : FixedArray[FixedArray[String]] = []

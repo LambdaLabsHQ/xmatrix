@@ -349,7 +349,6 @@ fn repl_target_to_json(t : ReplTargetParsed) -> Json {
 }
 
 ///|
-#export_name("parseReplTargetJson")
 pub fn parse_repl_target_json(
   raw_target : String,
   allow_account_prefix : Bool,
@@ -455,7 +454,6 @@ fn parse_modifier_line_internal(line : String) -> ModifierLineResult {
 }
 
 ///|
-#export_name("parseModifierLineJson")
 pub fn parse_modifier_line_json(line : String) -> String {
   let out : Map[String, Json] = Map([])
   match parse_modifier_line_internal(line) {
@@ -520,7 +518,6 @@ fn find_graphql_divider(s : String) -> (Int, Int)? {
 }
 
 ///|
-#export_name("parseReplStatementJson")
 pub fn parse_repl_statement_json(
   target_raw : String,
   text : String,

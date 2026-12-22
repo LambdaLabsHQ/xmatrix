@@ -44,16 +44,13 @@ impl AnsiParser {
     /// Feed raw bytes from PTY stdout; returns cleaned plaintext.
     pub fn feed(&mut self, input: &[u8]) -> String {
         let mut out = String::with_capacity(input.len());
-
         for &byte in input {
             match self.state {
                 State::Utf8 { remaining } => {
                     if byte & 0xC0 == 0x80 {
-                        // Valid continuation byte
                         self.utf8_buf[self.utf8_len as usize] = byte;
                         self.utf8_len += 1;
                         if remaining == 1 {
-                            // Sequence complete — decode and emit
                             if let Ok(s) =
                                 std::str::from_utf8(&self.utf8_buf[..self.utf8_len as usize])
                             {
@@ -67,112 +64,57 @@ impl AnsiParser {
                             };
                         }
                     } else {
-                        // Broken UTF-8 — discard accumulated bytes, reprocess this byte
                         self.utf8_len = 0;
                         self.state = State::Ground;
-                        // Re-feed current byte through Ground state
                         self.feed_ground_byte(byte, &mut out);
                     }
                 }
-                State::Ground => {
-                    self.feed_ground_byte(byte, &mut out);
+                State::Ground => self.feed_ground_byte(byte, &mut out),
+                State::Escape => {
+                    self.state = match byte {
+                        b'[' => State::CsiEntry,
+                        b']' => State::OscString,
+                        b'P' => State::DcsPassthrough,
+                        _ => State::Ground,
+                    };
                 }
-                State::Escape => match byte {
-                    b'[' => self.state = State::CsiEntry,
-                    b']' => self.state = State::OscString,
-                    b'P' => self.state = State::DcsPassthrough,
-                    // Two-char sequences: ESC followed by one of these
-                    b'(' | b')' | b'*' | b'+' | b'#' => {
-                        // Next byte is the designator — skip it too
-                        self.state = State::Ground;
-                    }
-                    // Single-char ESC sequences (e.g., ESC M, ESC D, ESC E, ESC 7, ESC 8)
-                    _ => self.state = State::Ground,
+                State::CsiEntry => match byte {
+                    0x20..=0x3f => self.state = State::CsiParam,
+                    0x40..=0x7e => self.state = State::Ground,
+                    _ => {}
                 },
-                State::CsiEntry => {
-                    if (0x30..=0x3f).contains(&byte) {
-                        // Parameter byte (digits, semicolons, ?, >, etc.)
-                        self.state = State::CsiParam;
-                    } else if (0x40..=0x7e).contains(&byte) {
-                        // Final byte — sequence complete
-                        self.state = State::Ground;
-                    } else if (0x20..=0x2f).contains(&byte) {
-                        // Intermediate byte
-                        self.state = State::CsiParam;
-                    }
-                    // else stay in CsiEntry
-                }
-                State::CsiParam => {
-                    if (0x40..=0x7e).contains(&byte) {
-                        // Final byte — sequence complete
-                        self.state = State::Ground;
-                    }
-                    // else keep consuming parameter/intermediate bytes
-                }
-                State::OscString => {
-                    // OSC is terminated by BEL (0x07) or ST (ESC \)
-                    if byte == 0x07 {
-                        self.state = State::Ground;
-                    } else if byte == 0x1b {
-                        // Might be ESC \ (ST) — but we just go back to Escape
-                        // which will handle the \ as a single-char sequence
-                        self.state = State::Escape;
-                    }
-                    // else keep consuming OSC payload
-                }
-                State::DcsPassthrough => {
-                    // DCS is terminated by ST (ESC \) or BEL
-                    if byte == 0x1b {
-                        self.state = State::Escape;
-                    } else if byte == 0x07 {
-                        self.state = State::Ground;
-                    }
-                }
+                State::CsiParam if (0x40..=0x7e).contains(&byte) => self.state = State::Ground,
+                State::OscString | State::DcsPassthrough => match byte {
+                    0x07 => self.state = State::Ground,
+                    0x1b => self.state = State::Escape,
+                    _ => {}
+                },
+                State::CsiParam => {}
             }
         }
-
         out
     }
 
-    /// Process a single byte in Ground state.
     fn feed_ground_byte(&mut self, byte: u8, out: &mut String) {
-        if byte == 0x1b {
-            self.state = State::Escape;
-        } else if byte == b'\n' || byte == b'\r' || byte == b'\t' {
-            out.push(byte as char);
-        } else if (0x20..=0x7e).contains(&byte) {
-            // Printable ASCII
-            out.push(byte as char);
-        } else if byte & 0xE0 == 0xC0 {
-            // UTF-8 2-byte lead (110xxxxx)
-            self.utf8_buf[0] = byte;
-            self.utf8_len = 1;
-            self.state = State::Utf8 { remaining: 1 };
-        } else if byte & 0xF0 == 0xE0 {
-            // UTF-8 3-byte lead (1110xxxx) — covers ❯ U+276F
-            self.utf8_buf[0] = byte;
-            self.utf8_len = 1;
-            self.state = State::Utf8 { remaining: 2 };
-        } else if byte & 0xF8 == 0xF0 {
-            // UTF-8 4-byte lead (11110xxx) — emoji etc.
-            self.utf8_buf[0] = byte;
-            self.utf8_len = 1;
-            self.state = State::Utf8 { remaining: 3 };
+        match byte {
+            0x1b => self.state = State::Escape,
+            b'\n' | b'\r' | b'\t' | 0x20..=0x7e => out.push(byte as char),
+            b if b & 0xE0 == 0xC0 => self.start_utf8(b, 1),
+            b if b & 0xF0 == 0xE0 => self.start_utf8(b, 2),
+            b if b & 0xF8 == 0xF0 => self.start_utf8(b, 3),
+            _ => {}
         }
-        // All other bytes (C0 controls 0x00-0x1f, DEL 0x7f, bare
-        // continuation bytes 0x80-0xBF) are swallowed.
     }
 
-    /// Feed a UTF-8 string (convenience wrapper).
-    #[allow(dead_code)]
+    fn start_utf8(&mut self, byte: u8, remaining: u8) {
+        self.utf8_buf[0] = byte;
+        self.utf8_len = 1;
+        self.state = State::Utf8 { remaining };
+    }
+
+    #[cfg(test)]
     pub(crate) fn feed_str(&mut self, input: &str) -> String {
         self.feed(input.as_bytes())
-    }
-
-    /// Reset parser to initial state.
-    #[allow(dead_code)]
-    pub(crate) fn reset(&mut self) {
-        self.state = State::Ground;
     }
 }
 

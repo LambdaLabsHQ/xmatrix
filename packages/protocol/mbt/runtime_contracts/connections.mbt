@@ -114,7 +114,6 @@ fn starts_with_http_scheme(s : String, case_insensitive : Bool) -> Bool {
 }
 
 ///|
-#export_name("parseBrowserReadAnswerJson")
 pub fn parse_browser_read_answer_json(raw_json : String) -> String? {
   let m = match unwrap_sentinel_root(raw_json) {
     Some(j) =>
@@ -373,7 +372,6 @@ fn decode_trace_access_grant_obj(j : Json) -> (Json, String)? {
 }
 
 ///|
-#export_name("parseTraceAccessGrantJson")
 pub fn parse_trace_access_grant_json(raw_json : String) -> String? {
   match unwrap_sentinel_root(raw_json) {
     Some(j) =>
@@ -386,7 +384,6 @@ pub fn parse_trace_access_grant_json(raw_json : String) -> String? {
 }
 
 ///|
-#export_name("parseHumanTraceAccessServerMessageJson")
 pub fn parse_human_trace_access_server_message_json(raw_json : String) -> String? {
   let m = match unwrap_sentinel_root(raw_json) {
     Some(j) =>
@@ -426,7 +423,6 @@ pub fn parse_human_trace_access_server_message_json(raw_json : String) -> String
 }
 
 ///|
-#export_name("parseHumanChannelCatalogChangedMessageJson")
 pub fn parse_human_channel_catalog_changed_message_json(
   raw_json : String,
 ) -> String? {
@@ -461,7 +457,6 @@ pub fn parse_human_channel_catalog_changed_message_json(
 }
 
 ///|
-#export_name("parseHumanWorkspaceResourceChangedMessageJson")
 pub fn parse_human_workspace_resource_changed_message_json(
   raw_json : String,
 ) -> String? {
@@ -529,7 +524,6 @@ pub(all) struct MachineDaemonContractConstants {
 }
 
 ///|
-#export_name("machineDaemonContractConstants")
 pub fn machine_daemon_contract_constants() -> MachineDaemonContractConstants {
   {
     spawn_inline_auth_capability: "machine_spawn_inline_auth_v1",
@@ -552,7 +546,6 @@ pub(all) struct AgentInstanceContractConstants {
 }
 
 ///|
-#export_name("agentInstanceContractConstants")
 pub fn agent_instance_contract_constants() -> AgentInstanceContractConstants {
   {
     connect_join_channel_capability: "connect_join_channel_v1",

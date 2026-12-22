@@ -75,7 +75,6 @@ fn is_streaming_block_meta_map(meta : Map[String, Json]) -> Bool {
 }
 
 ///|
-#export_name("isStreamingBlockMetadataJson")
 pub fn is_streaming_block_metadata_json(app_metadata_json : String) -> Bool {
   match parse_json_obj(app_metadata_json) {
     Some(meta) => is_streaming_block_meta_map(meta)
@@ -117,7 +116,6 @@ fn is_collaboratively_editable_internal(
 }
 
 ///|
-#export_name("isCollaborativelyEditableBlock")
 pub fn is_collaboratively_editable_block(
   message_id : String,
   sender_kind : String,
@@ -133,7 +131,6 @@ pub fn is_collaboratively_editable_block(
 }
 
 ///|
-#export_name("validateBoundedText")
 pub fn validate_bounded_text(
   raw : String,
   has_string : Bool,
@@ -208,7 +205,6 @@ fn validate_principal_map(
 }
 
 ///|
-#export_name("validatePrincipalJson")
 pub fn validate_principal_json(input_json : String) -> MbtAuthorityDecision {
   let input = match parse_json_obj(input_json) {
     Some(m) => m
@@ -222,7 +218,6 @@ pub fn validate_principal_json(input_json : String) -> MbtAuthorityDecision {
 }
 
 ///|
-#export_name("buildImportedSenderSnapshotJson")
 pub fn build_imported_sender_snapshot_json(
   author_json : String,
   sender_id : String,
@@ -326,7 +321,6 @@ fn pick_agent_presentation(
 }
 
 ///|
-#export_name("buildAgentSenderPresentationJson")
 pub fn build_agent_sender_presentation_json(
   value_json : String,
   resolved_model_label : String?,
@@ -339,7 +333,6 @@ pub fn build_agent_sender_presentation_json(
 }
 
 ///|
-#export_name("buildPostgresSenderSnapshotJson")
 pub fn build_postgres_sender_snapshot_json(
   identity_json : String,
   run_identity_json : String,
@@ -515,7 +508,6 @@ pub fn build_postgres_sender_snapshot_json(
 }
 
 ///|
-#export_name("stripCallerOriginJson")
 pub fn strip_caller_origin_json(snapshot_json : String) -> MbtAuthorityDecision {
   let m = match parse_json_obj(snapshot_json) {
     Some(obj) => obj
@@ -543,7 +535,6 @@ pub(all) struct MbtFailureClassification {
 }
 
 ///|
-#export_name("classifyPostgresMessageFailure")
 pub fn classify_postgres_message_failure(
   is_authority_error : Bool,
   is_content_control_error : Bool,
@@ -626,7 +617,6 @@ pub fn classify_postgres_message_failure(
 }
 
 ///|
-#export_name("isStaleChannelRoute")
 pub fn is_stale_channel_route(
   is_placement_stale_error : Bool,
   has_status : Bool,
@@ -646,7 +636,6 @@ pub fn is_stale_channel_route(
 }
 
 ///|
-#export_name("buildBoundedRequestId")
 pub fn build_bounded_request_id(
   prefix : String,
   id : String,

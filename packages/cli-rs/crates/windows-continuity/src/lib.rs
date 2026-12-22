@@ -52,167 +52,146 @@ pub struct EmbeddedReleaseEnvelope {
     pub payload: ReleaseEnvelopePayload,
 }
 
+macro_rules! ensure_valid {
+    ($cond:expr, $msg:expr) => {
+        if !($cond) {
+            return Err(ContinuityError::Invalid($msg));
+        }
+    };
+}
+
 pub fn release_sequence_from_version(version: &str) -> Result<u64, ContinuityError> {
-    let stable = version.split_once('-').map_or(version, |(value, _)| value);
-    let mut parts = stable.split('.');
-    let major = parts.next().and_then(|value| value.parse::<u64>().ok());
-    let minor = parts.next().and_then(|value| value.parse::<u64>().ok());
-    let patch = parts.next().and_then(|value| value.parse::<u64>().ok());
-    if parts.next().is_some()
-        || major.is_none()
-        || minor.is_none()
-        || patch.is_none()
-        || minor.is_some_and(|value| value >= 1_000_000)
-        || patch.is_some_and(|value| value >= 1_000_000)
-    {
-        return Err(ContinuityError::Invalid(
-            "release version has no monotonic continuity sequence",
-        ));
+    let invalid =
+        || ContinuityError::Invalid("release version has no monotonic continuity sequence");
+    let stable = version.split_once('-').map_or(version, |(v, _)| v);
+    let parts: Vec<u64> = stable
+        .split('.')
+        .map(|v| v.parse::<u64>().ok())
+        .collect::<Option<Vec<_>>>()
+        .ok_or_else(invalid)?;
+    let [major, minor, patch] = parts.as_slice() else {
+        return Err(invalid());
+    };
+    if *minor >= 1_000_000 || *patch >= 1_000_000 {
+        return Err(invalid());
     }
     major
-        .expect("validated major")
         .checked_mul(1_000_000_000_000)
-        .and_then(|value| value.checked_add(minor.expect("validated minor") * 1_000_000))
-        .and_then(|value| value.checked_add(patch.expect("validated patch")))
-        .filter(|value| *value > 0)
-        .ok_or(ContinuityError::Invalid(
-            "release version has no monotonic continuity sequence",
-        ))
+        .and_then(|v| v.checked_add(*minor * 1_000_000))
+        .and_then(|v| v.checked_add(*patch))
+        .filter(|v| *v > 0)
+        .ok_or_else(invalid)
 }
 
 /// SemVer precedence of two release versions, ignoring build metadata; None
 /// when either is not one. A beta `X.Y.Z-beta.N` precedes the stable `X.Y.Z`,
-/// which precedes `X.Y.(Z+1)-beta.1`. A release sequence carries only
-/// `X.Y.Z`, so this is what orders the betas of one core.
+/// which precedes `X.Y.(Z+1)-beta.1`.
 pub fn release_version_precedence(left: &str, right: &str) -> Option<std::cmp::Ordering> {
     use std::cmp::Ordering;
-
+    fn parse_u64(s: &str) -> Option<u64> {
+        (!s.is_empty() && s.bytes().all(|b| b.is_ascii_digit()))
+            .then(|| s.parse::<u64>().ok())
+            .flatten()
+    }
     fn parse(version: &str) -> Option<(Vec<u64>, Vec<&str>)> {
-        let version = version.split_once('+').map_or(version, |(value, _)| value);
-        let (core, prerelease) = match version.split_once('-') {
-            Some((core, prerelease)) => (core, Some(prerelease)),
-            None => (version, None),
-        };
-        let core = core
-            .split('.')
-            .map(|part| {
-                (!part.is_empty() && part.bytes().all(|byte| byte.is_ascii_digit()))
-                    .then(|| part.parse::<u64>().ok())
-                    .flatten()
-            })
-            .collect::<Option<Vec<_>>>()?;
-        let prerelease = match prerelease {
+        let version = version.split_once('+').map_or(version, |(v, _)| v);
+        let (core_s, pre_s) = version
+            .split_once('-')
+            .map_or((version, None), |(c, p)| (c, Some(p)));
+        let core: Vec<u64> = core_s.split('.').map(parse_u64).collect::<Option<_>>()?;
+        let pre: Vec<&str> = match pre_s {
             None => Vec::new(),
             Some(text) => {
-                let identifiers = text.split('.').collect::<Vec<_>>();
-                if identifiers.iter().any(|identifier| {
-                    identifier.is_empty()
-                        || !identifier
-                            .bytes()
-                            .all(|byte| byte.is_ascii_alphanumeric() || byte == b'-')
+                let ids: Vec<&str> = text.split('.').collect();
+                if ids.iter().any(|id| {
+                    id.is_empty() || !id.bytes().all(|b| b.is_ascii_alphanumeric() || b == b'-')
                 }) {
                     return None;
                 }
-                identifiers
+                ids
             }
         };
-        (!core.is_empty()).then_some((core, prerelease))
+        (!core.is_empty()).then_some((core, pre))
     }
 
-    let (left_core, left_prerelease) = parse(left)?;
-    let (right_core, right_prerelease) = parse(right)?;
-    for index in 0..left_core.len().max(right_core.len()) {
-        let ordering = left_core
-            .get(index)
+    let ((lc, lp), (rc, rp)) = (parse(left)?, parse(right)?);
+    for i in 0..lc.len().max(rc.len()) {
+        match lc
+            .get(i)
             .copied()
             .unwrap_or(0)
-            .cmp(&right_core.get(index).copied().unwrap_or(0));
-        if ordering != Ordering::Equal {
-            return Some(ordering);
+            .cmp(&rc.get(i).copied().unwrap_or(0))
+        {
+            Ordering::Equal => {}
+            ord => return Some(ord),
         }
     }
-    let numeric = |value: &str| {
-        value
-            .bytes()
-            .all(|byte| byte.is_ascii_digit())
-            .then(|| value.parse::<u64>().ok())
-            .flatten()
-    };
-    let ordering = match (left_prerelease.is_empty(), right_prerelease.is_empty()) {
+    Some(match (lp.is_empty(), rp.is_empty()) {
         (true, true) => Ordering::Equal,
         (true, false) => Ordering::Greater,
         (false, true) => Ordering::Less,
-        (false, false) => left_prerelease
+        (false, false) => lp
             .iter()
-            .zip(&right_prerelease)
-            .map(|(left, right)| match (numeric(left), numeric(right)) {
-                (Some(left), Some(right)) => left.cmp(&right),
+            .zip(&rp)
+            .map(|(l, r)| match (parse_u64(l), parse_u64(r)) {
+                (Some(l), Some(r)) => l.cmp(&r),
                 (Some(_), None) => Ordering::Less,
                 (None, Some(_)) => Ordering::Greater,
-                (None, None) => left.cmp(right),
+                (None, None) => l.cmp(r),
             })
-            .find(|ordering| *ordering != Ordering::Equal)
-            .unwrap_or_else(|| left_prerelease.len().cmp(&right_prerelease.len())),
-    };
-    Some(ordering)
+            .find(|&ord| ord != Ordering::Equal)
+            .unwrap_or_else(|| lp.len().cmp(&rp.len())),
+    })
 }
 
-/// Whether a binary's `--version` output says it is exactly `version`. The
-/// release envelope signs a binary's bytes and release sequence, not its full
-/// version, so the version an artifact claims is proven by running it.
+/// Whether a binary's `--version` output says it is exactly `version`.
 pub fn verify_reported_version(output: &str, version: &str) -> Result<(), ContinuityError> {
-    if output.lines().next().map(str::trim_end) == Some(format!("xmatrix {version}").as_str()) {
-        Ok(())
-    } else {
-        Err(ContinuityError::Invalid(
-            "artifact does not run as the release version it claims",
-        ))
-    }
+    ensure_valid!(
+        output.lines().next().map(str::trim_end) == Some(format!("xmatrix {version}").as_str()),
+        "artifact does not run as the release version it claims"
+    );
+    Ok(())
 }
 
 pub fn read_embedded_release_envelope(
     path: &Path,
 ) -> Result<EmbeddedReleaseEnvelope, ContinuityError> {
     let bytes = read_bounded(path, MAX_RELEASE_ENVELOPE_BYTES)?;
-    let matches = bytes
+    let matches: Vec<usize> = bytes
         .windows(RELEASE_ENVELOPE_MAGIC.len())
         .enumerate()
-        .filter_map(|(index, value)| (value == RELEASE_ENVELOPE_MAGIC).then_some(index))
-        .collect::<Vec<_>>();
-    if matches.len() != 1 || matches[0] < 8 {
-        return Err(ContinuityError::Invalid(
-            "release envelope trailer is missing or ambiguous",
-        ));
-    }
+        .filter_map(|(i, v)| (v == RELEASE_ENVELOPE_MAGIC).then_some(i))
+        .collect();
+    ensure_valid!(
+        matches.len() == 1 && matches[0] >= 8,
+        "release envelope trailer is missing or ambiguous"
+    );
     let marker = matches[0];
     let size = u64::from_le_bytes(
         bytes[marker - 8..marker]
             .try_into()
             .map_err(|_| ContinuityError::Invalid("release envelope length is invalid"))?,
     ) as usize;
-    if size == 0 || size > MAX_CONTROL_FRAME_BYTES || marker < 8 + size {
-        return Err(ContinuityError::Invalid(
-            "release envelope payload is oversized or truncated",
-        ));
-    }
+    ensure_valid!(
+        size > 0 && size <= MAX_CONTROL_FRAME_BYTES && marker >= 8 + size,
+        "release envelope payload is oversized or truncated"
+    );
     let envelope: EmbeddedReleaseEnvelope =
         serde_json::from_slice(&bytes[marker - 8 - size..marker - 8])?;
-    if envelope.schema != 1 {
-        return Err(ContinuityError::Invalid(
-            "release envelope schema is unsupported",
-        ));
-    }
+    ensure_valid!(
+        envelope.schema == 1,
+        "release envelope schema is unsupported"
+    );
     Ok(envelope)
 }
 
 pub fn encode_release_envelope_trailer(
     envelope: &EmbeddedReleaseEnvelope,
 ) -> Result<Vec<u8>, ContinuityError> {
-    if envelope.schema != 1 {
-        return Err(ContinuityError::Invalid(
-            "release envelope schema is unsupported",
-        ));
-    }
+    ensure_valid!(
+        envelope.schema == 1,
+        "release envelope schema is unsupported"
+    );
     let payload = serde_json::to_vec(envelope)?;
     if payload.is_empty() || payload.len() > MAX_CONTROL_FRAME_BYTES {
         return Err(ContinuityError::FrameTooLarge(payload.len()));
@@ -282,58 +261,45 @@ impl ContinuityEventLog {
         phase: Option<&str>,
         detail_code: Option<&str>,
     ) -> Result<ContinuityEvent, ContinuityError> {
-        use fs2::FileExt as _;
-
         let parent = self
             .path
             .parent()
             .ok_or(ContinuityError::Invalid("event log has no parent"))?;
-        fs::create_dir_all(parent)?;
         let lock_path = parent.join(format!(
             ".{}.lock",
             self.path
                 .file_name()
-                .and_then(|value| value.to_str())
+                .and_then(|v| v.to_str())
                 .unwrap_or("continuity-events")
         ));
-        let lock = OpenOptions::new()
-            .create(true)
-            .truncate(false)
-            .read(true)
-            .write(true)
-            .open(lock_path)?;
-        lock.lock_exclusive()?;
-        for value in [component, kind]
-            .into_iter()
-            .chain(phase)
-            .chain(detail_code)
-        {
-            if value.is_empty()
-                || value.len() > 96
-                || !value
-                    .bytes()
-                    .all(|byte| byte.is_ascii_alphanumeric() || matches!(byte, b'.' | b'_' | b'-'))
-            {
-                return Err(ContinuityError::Invalid(
-                    "continuity event label is invalid",
-                ));
-            }
-        }
-        if transaction_id.is_some_and(|value| {
-            value.is_empty()
-                || value.len() > 180
-                || !value.bytes().all(|byte| {
-                    byte.is_ascii_alphanumeric() || matches!(byte, b':' | b'.' | b'_' | b'-')
-                })
-        }) || artifact_sha256.is_some_and(|value| !is_hex_sha256(value))
-        {
-            return Err(ContinuityError::Invalid(
-                "continuity event identity is invalid",
-            ));
-        }
+        let _lock = open_exclusive_lock(&lock_path)?;
+        let valid_label = |v: &str| {
+            !v.is_empty()
+                && v.len() <= 96
+                && v.bytes()
+                    .all(|b| b.is_ascii_alphanumeric() || matches!(b, b'.' | b'_' | b'-'))
+        };
+        ensure_valid!(
+            [component, kind]
+                .into_iter()
+                .chain(phase)
+                .chain(detail_code)
+                .all(valid_label),
+            "continuity event label is invalid"
+        );
+        ensure_valid!(
+            transaction_id.is_none_or(|v| {
+                !v.is_empty()
+                    && v.len() <= 180
+                    && v.bytes().all(|b| {
+                        b.is_ascii_alphanumeric() || matches!(b, b':' | b'.' | b'_' | b'-')
+                    })
+            }) && artifact_sha256.is_none_or(is_hex_sha256),
+            "continuity event identity is invalid"
+        );
         let (revision, mut events) = match self.read_envelope() {
             Ok(value) => (value.revision.saturating_add(1), value.events),
-            Err(ContinuityError::Io(error)) if error.kind() == std::io::ErrorKind::NotFound => {
+            Err(ContinuityError::Io(e)) if e.kind() == std::io::ErrorKind::NotFound => {
                 (1, Vec::new())
             }
             Err(error) => return Err(error),
@@ -396,9 +362,7 @@ fn event_checksum(
 
 impl ReplayGuard {
     pub fn new(nonce: String) -> Result<Self, ContinuityError> {
-        if nonce.len() < 32 {
-            return Err(ContinuityError::Invalid("control nonce is too short"));
-        }
+        ensure_valid!(nonce.len() >= 32, "control nonce is too short");
         Ok(Self {
             nonce,
             next_sequence: 1,
@@ -476,11 +440,10 @@ pub struct BootPayload {
 
 impl BootPayload {
     pub fn selected(&self) -> Result<&ArtifactIdentity, ContinuityError> {
-        if self.schema != JOURNAL_SCHEMA || self.revision == 0 {
-            return Err(ContinuityError::Invalid(
-                "boot journal schema or revision is invalid",
-            ));
-        }
+        ensure_valid!(
+            self.schema == JOURNAL_SCHEMA && self.revision != 0,
+            "boot journal schema or revision is invalid"
+        );
         self.committed.validate()?;
         match self.phase {
             BootPhase::Stable => Ok(&self.committed),
@@ -490,11 +453,10 @@ impl BootPayload {
                     .as_ref()
                     .ok_or(ContinuityError::Invalid("pending boot has no candidate"))?;
                 pending.validate()?;
-                if self.quarantined_sha256.contains(&pending.sha256) {
-                    return Err(ContinuityError::Invalid(
-                        "pending Supervisor is quarantined",
-                    ));
-                }
+                ensure_valid!(
+                    !self.quarantined_sha256.contains(&pending.sha256),
+                    "pending Supervisor is quarantined"
+                );
                 Ok(pending)
             }
             BootPhase::Quarantined => Err(ContinuityError::Invalid("boot state is quarantined")),
@@ -544,33 +506,27 @@ pub struct ArtifactIdentity {
 
 impl ArtifactIdentity {
     pub fn validate(&self) -> Result<(), ContinuityError> {
-        if !is_safe_generation_name(&self.generation) {
-            return Err(ContinuityError::Invalid(
-                "generation is not a safe component",
-            ));
-        }
-        if !is_hex_sha256(&self.sha256) {
-            return Err(ContinuityError::Invalid(
-                "artifact digest is not full SHA-256",
-            ));
-        }
-        if !is_hex_sha256(&self.release_envelope_sha256) || !is_hex_sha256(&self.publisher_sha256) {
-            return Err(ContinuityError::Invalid(
-                "artifact envelope or publisher identity is invalid",
-            ));
-        }
-        if self.version.trim().is_empty() || self.target.trim().is_empty() {
-            return Err(ContinuityError::Invalid(
-                "artifact version or target is empty",
-            ));
-        }
-        if self.protocol_min > SUPERVISOR_PROTOCOL_MAJOR
-            || self.protocol_max < SUPERVISOR_PROTOCOL_MAJOR
-        {
-            return Err(ContinuityError::Invalid(
-                "artifact protocol range is incompatible",
-            ));
-        }
+        ensure_valid!(
+            is_safe_generation_name(&self.generation),
+            "generation is not a safe component"
+        );
+        ensure_valid!(
+            is_hex_sha256(&self.sha256),
+            "artifact digest is not full SHA-256"
+        );
+        ensure_valid!(
+            is_hex_sha256(&self.release_envelope_sha256) && is_hex_sha256(&self.publisher_sha256),
+            "artifact envelope or publisher identity is invalid"
+        );
+        ensure_valid!(
+            !self.version.trim().is_empty() && !self.target.trim().is_empty(),
+            "artifact version or target is empty"
+        );
+        ensure_valid!(
+            self.protocol_min <= SUPERVISOR_PROTOCOL_MAJOR
+                && self.protocol_max >= SUPERVISOR_PROTOCOL_MAJOR,
+            "artifact protocol range is incompatible"
+        );
         Ok(())
     }
 }
@@ -604,6 +560,26 @@ pub enum ActivationPhase {
 }
 
 impl ActivationPhase {
+    pub fn as_str(self) -> &'static str {
+        match self {
+            Self::Stable => "stable",
+            Self::CandidateStaged => "candidate_staged",
+            Self::PreflightPassed => "preflight_passed",
+            Self::Draining => "draining",
+            Self::OldExited => "old_exited",
+            Self::Recovering => "recovering",
+            Self::ActivationPrepared => "activation_prepared",
+            Self::LocalCommitted => "local_committed",
+            Self::ActiveFenced => "active_fenced",
+            Self::Probation => "probation",
+            Self::HubActive => "hub_active",
+            Self::StablePersisted => "stable_persisted",
+            Self::StableGranted => "stable_granted",
+            Self::RolledBack => "rolled_back",
+            Self::Degraded => "degraded",
+        }
+    }
+
     fn is_post_commit(self) -> bool {
         matches!(
             self,
@@ -620,31 +596,19 @@ impl ActivationPhase {
         use ActivationPhase as P;
         matches!(
             (self, next),
-            (P::Stable, P::CandidateStaged)
-                | (P::Stable, P::Recovering)
-                | (P::CandidateStaged, P::PreflightPassed)
-                | (P::PreflightPassed, P::Draining)
-                | (P::Draining, P::OldExited)
-                | (P::OldExited, P::Recovering)
-                | (P::Recovering, P::ActivationPrepared)
-                | (P::ActivationPrepared, P::LocalCommitted)
-                | (P::LocalCommitted, P::ActiveFenced)
-                | (P::ActiveFenced, P::Probation)
-                | (P::Probation, P::HubActive)
-                | (P::HubActive, P::StablePersisted)
+            (P::Stable, P::CandidateStaged | P::Recovering)
+                | (P::CandidateStaged, P::PreflightPassed | P::RolledBack)
+                | (P::PreflightPassed, P::Draining | P::RolledBack)
+                | (P::Draining, P::OldExited | P::RolledBack)
+                | (P::OldExited | P::Degraded, P::Recovering)
+                | (P::Recovering, P::ActivationPrepared | P::Degraded)
+                | (P::ActivationPrepared, P::LocalCommitted | P::Degraded)
+                | (P::LocalCommitted, P::ActiveFenced | P::Recovering)
+                | (P::ActiveFenced, P::Probation | P::Recovering)
+                | (P::Probation, P::HubActive | P::Recovering)
+                | (P::HubActive, P::StablePersisted | P::Recovering)
                 | (P::StablePersisted, P::StableGranted)
-                | (P::StableGranted, P::Stable)
-                | (P::CandidateStaged, P::RolledBack)
-                | (P::PreflightPassed, P::RolledBack)
-                | (P::Draining, P::RolledBack)
-                | (P::Recovering, P::Degraded)
-                | (P::ActivationPrepared, P::Degraded)
-                | (P::LocalCommitted, P::Recovering)
-                | (P::ActiveFenced, P::Recovering)
-                | (P::Probation, P::Recovering)
-                | (P::HubActive, P::Recovering)
-                | (P::RolledBack, P::Stable)
-                | (P::Degraded, P::Recovering)
+                | (P::StableGranted | P::RolledBack, P::Stable)
         )
     }
 }
@@ -668,7 +632,7 @@ pub struct ActivationTransaction {
 }
 
 impl ActivationTransaction {
-    fn new(
+    pub fn new(
         id: String,
         nonce: String,
         kind: TransactionKind,
@@ -718,53 +682,55 @@ pub struct JournalPayload {
 
 impl JournalPayload {
     pub fn validate(&self) -> Result<(), ContinuityError> {
-        if self.schema != JOURNAL_SCHEMA || self.revision == 0 {
-            return Err(ContinuityError::Invalid(
-                "journal schema or revision is invalid",
-            ));
-        }
+        ensure_valid!(
+            self.schema == JOURNAL_SCHEMA && self.revision != 0,
+            "journal schema or revision is invalid"
+        );
         self.committed.validate()?;
         if let Some(previous) = &self.previous {
             previous.validate()?;
         }
         if let Some(candidate) = &self.candidate {
             candidate.validate()?;
-            if self.quarantined_sha256.contains(&candidate.sha256) {
-                return Err(ContinuityError::Invalid("candidate is quarantined"));
-            }
+            ensure_valid!(
+                !self.quarantined_sha256.contains(&candidate.sha256),
+                "candidate is quarantined"
+            );
         }
-        if let Some(transaction) = &self.transaction {
-            if transaction.id.trim().is_empty() || transaction.nonce.len() < 32 {
-                return Err(ContinuityError::Invalid("transaction identity is invalid"));
-            }
-            if transaction.source_hub_epoch == Some(0) {
-                return Err(ContinuityError::Invalid(
-                    "transaction source Hub epoch is invalid",
-                ));
-            }
-            let committed_digest = if transaction.phase.is_post_commit() {
-                &transaction.target_sha256
+        if let Some(tx) = &self.transaction {
+            ensure_valid!(
+                !tx.id.trim().is_empty() && tx.nonce.len() >= 32,
+                "transaction identity is invalid"
+            );
+            ensure_valid!(
+                tx.source_hub_epoch != Some(0),
+                "transaction source Hub epoch is invalid"
+            );
+            let committed_digest = if tx.phase.is_post_commit() {
+                &tx.target_sha256
             } else {
-                &transaction.source_sha256
+                &tx.source_sha256
             };
-            if committed_digest != &self.committed.sha256 {
-                return Err(ContinuityError::Invalid(
-                    "transaction phase does not match committed artifact",
-                ));
-            }
+            ensure_valid!(
+                committed_digest == &self.committed.sha256,
+                "transaction phase does not match committed artifact"
+            );
         }
         Ok(())
     }
 
     pub fn pinned_generations(&self) -> BTreeSet<String> {
         let mut pins = self.generation_pins.clone();
-        pins.insert(self.committed.generation.clone());
-        if let Some(previous) = &self.previous {
-            pins.insert(previous.generation.clone());
-        }
-        if let Some(candidate) = &self.candidate {
-            pins.insert(candidate.generation.clone());
-        }
+        pins.extend(
+            [
+                Some(&self.committed),
+                self.previous.as_ref(),
+                self.candidate.as_ref(),
+            ]
+            .into_iter()
+            .flatten()
+            .map(|a| a.generation.clone()),
+        );
         pins
     }
 }
@@ -885,10 +851,11 @@ impl ActivationKernel {
                         .payload
                         .previous
                         .as_ref()
-                        .is_some_and(|previous| previous.sha256 == artifact.sha256);
-                if !allowed || source_hub_epoch == 0 || nonce.len() < 32 {
-                    return Err(ContinuityError::Invalid("rollback target is not exact LKG"));
-                }
+                        .is_some_and(|p| p.sha256 == artifact.sha256);
+                ensure_valid!(
+                    allowed && source_hub_epoch != 0 && nonce.len() >= 32,
+                    "rollback target is not exact LKG"
+                );
                 insert_bounded_quarantine(&mut self.payload.quarantined_sha256, failed);
                 self.payload.candidate = Some(artifact.clone());
                 self.payload.transaction = Some(ActivationTransaction::new(
@@ -906,18 +873,18 @@ impl ActivationKernel {
                 nonce,
                 source_hub_epoch,
             } => {
-                if self.payload.transaction.is_some() || source_hub_epoch == 0 {
-                    return Err(ContinuityError::Invalid(
-                        "crash recovery identity or source Hub epoch is invalid",
-                    ));
-                }
+                ensure_valid!(
+                    self.payload.transaction.is_none() && source_hub_epoch != 0,
+                    "crash recovery identity or source Hub epoch is invalid"
+                );
+                let sha = self.payload.committed.sha256.clone();
                 self.payload.transaction = Some(ActivationTransaction::new(
                     transaction_id,
                     nonce,
                     TransactionKind::CrashRecovery,
                     ActivationPhase::Recovering,
-                    self.payload.committed.sha256.clone(),
-                    self.payload.committed.sha256.clone(),
+                    sha.clone(),
+                    sha,
                     Some(source_hub_epoch),
                 ));
             }
@@ -928,28 +895,26 @@ impl ActivationKernel {
                 source_hub_epoch,
                 artifact,
             } => {
-                if self.payload.transaction.is_some() || self.payload.candidate.is_some() {
-                    return Err(ContinuityError::Invalid(
-                        "activation writer is already busy",
-                    ));
-                }
+                ensure_valid!(
+                    self.payload.transaction.is_none() && self.payload.candidate.is_none(),
+                    "activation writer is already busy"
+                );
                 artifact.validate()?;
-                if artifact.release_sequence < self.payload.committed.release_sequence
-                    || self.payload.quarantined_sha256.contains(&artifact.sha256)
-                {
-                    return Err(ContinuityError::Invalid(
-                        "candidate violates release floor or quarantine",
-                    ));
-                }
-                // One core's betas share a release sequence: their versions order them.
-                if !matches!(
-                    release_version_precedence(&artifact.version, &self.payload.committed.version),
-                    Some(std::cmp::Ordering::Greater | std::cmp::Ordering::Equal)
-                ) {
-                    return Err(ContinuityError::Invalid(
-                        "candidate version precedes the committed release",
-                    ));
-                }
+                ensure_valid!(
+                    artifact.release_sequence >= self.payload.committed.release_sequence
+                        && !self.payload.quarantined_sha256.contains(&artifact.sha256),
+                    "candidate violates release floor or quarantine"
+                );
+                ensure_valid!(
+                    matches!(
+                        release_version_precedence(
+                            &artifact.version,
+                            &self.payload.committed.version
+                        ),
+                        Some(std::cmp::Ordering::Greater | std::cmp::Ordering::Equal)
+                    ),
+                    "candidate version precedes the committed release"
+                );
                 self.payload.candidate = Some(artifact.clone());
                 self.payload.transaction = Some(ActivationTransaction::new(
                     transaction_id,
@@ -984,42 +949,38 @@ impl ActivationKernel {
                 if let Some(candidate) = self.payload.candidate.take() {
                     self.payload.previous =
                         Some(std::mem::replace(&mut self.payload.committed, candidate));
-                } else if self
-                    .payload
-                    .transaction
-                    .as_ref()
-                    .is_none_or(|transaction| transaction.kind != TransactionKind::CrashRecovery)
-                {
-                    return Err(ContinuityError::Invalid("local commit has no candidate"));
+                } else {
+                    ensure_valid!(
+                        self.payload
+                            .transaction
+                            .as_ref()
+                            .is_some_and(|t| t.kind == TransactionKind::CrashRecovery),
+                        "local commit has no candidate"
+                    );
                 }
             }
             KernelEvent::AbortBeforeCommit => {
-                if self.transaction_mut()?.phase.is_post_commit() {
-                    return Err(ContinuityError::Invalid(
-                        "post-commit transaction cannot abort",
-                    ));
-                }
-                let candidate = self.payload.candidate.take();
-                if let Some(candidate) = candidate {
+                ensure_valid!(
+                    !self.transaction_mut()?.phase.is_post_commit(),
+                    "post-commit transaction cannot abort"
+                );
+                if let Some(candidate) = self.payload.candidate.take() {
                     self.payload.generation_pins.remove(&candidate.generation);
                 }
                 self.payload.transaction = None;
             }
             KernelEvent::StableGranted => self.advance(ActivationPhase::StableGranted)?,
             KernelEvent::CompleteStable { hub_epoch } => {
-                if hub_epoch == 0 {
-                    return Err(ContinuityError::Invalid("stable Hub epoch is invalid"));
-                }
+                ensure_valid!(hub_epoch != 0, "stable Hub epoch is invalid");
                 self.transaction_mut()?.advance(ActivationPhase::Stable)?;
                 self.payload.transaction = None;
                 self.payload.last_hub_epoch = Some(hub_epoch);
             }
             KernelEvent::RecordStableEpoch(epoch) => {
-                if epoch == 0 || self.payload.transaction.is_some() {
-                    return Err(ContinuityError::Invalid(
-                        "stable Hub epoch cannot be recorded during activation",
-                    ));
-                }
+                ensure_valid!(
+                    epoch != 0 && self.payload.transaction.is_none(),
+                    "stable Hub epoch cannot be recorded during activation"
+                );
                 self.payload.last_hub_epoch = Some(epoch);
             }
             KernelEvent::PreflightPassed => self.advance(ActivationPhase::PreflightPassed)?,
@@ -1028,20 +989,16 @@ impl ActivationKernel {
                 run_set_digest,
                 generation_pins,
             } => {
-                let transaction = self.transaction_mut()?;
-                if transaction.phase != ActivationPhase::Draining || !is_hex_sha256(&run_set_digest)
-                {
-                    return Err(ContinuityError::Invalid(
-                        "drain Run-set evidence is invalid",
-                    ));
-                }
-                if generation_pins
-                    .iter()
-                    .any(|value| !is_safe_generation_name(value))
-                {
-                    return Err(ContinuityError::Invalid("generation pin is invalid"));
-                }
-                transaction.run_set_digest = Some(run_set_digest);
+                let tx = self.transaction_mut()?;
+                ensure_valid!(
+                    tx.phase == ActivationPhase::Draining && is_hex_sha256(&run_set_digest),
+                    "drain Run-set evidence is invalid"
+                );
+                ensure_valid!(
+                    generation_pins.iter().all(|v| is_safe_generation_name(v)),
+                    "generation pin is invalid"
+                );
+                tx.run_set_digest = Some(run_set_digest);
                 self.payload.generation_pins = generation_pins;
             }
             KernelEvent::OldExited => {
@@ -1112,39 +1069,23 @@ impl ActivationJournal {
     }
 
     pub fn store(&self, payload: &JournalPayload) -> Result<(), ContinuityError> {
-        use fs2::FileExt as _;
-
-        if let Some(parent) = self.path.parent() {
-            fs::create_dir_all(parent)?;
+        let _lock = open_exclusive_lock(&self.path.with_extension("lock"))?;
+        if let Ok(existing) = load_checked_journal::<JournalPayload>(
+            &self.path,
+            MAX_CONTROL_FRAME_BYTES,
+            JournalPayload::validate,
+        ) && payload.revision < existing.revision
+        {
+            return Err(ContinuityError::Invalid(
+                "activation journal revision regression rejected",
+            ));
         }
-        let lock_path = self.path.with_extension("lock");
-        let lock_file = OpenOptions::new()
-            .create(true)
-            .read(true)
-            .write(true)
-            .truncate(false)
-            .open(&lock_path)?;
-        lock_file.lock_exclusive()?;
-        let result = (|| {
-            if let Ok(existing) = load_checked_journal::<JournalPayload>(
-                &self.path,
-                MAX_CONTROL_FRAME_BYTES,
-                JournalPayload::validate,
-            ) && payload.revision < existing.revision
-            {
-                return Err(ContinuityError::Invalid(
-                    "activation journal revision regression rejected",
-                ));
-            }
-            store_checked_journal(
-                &self.path,
-                payload,
-                MAX_CONTROL_FRAME_BYTES,
-                JournalPayload::validate,
-            )
-        })();
-        let _ = lock_file.unlock();
-        result
+        store_checked_journal(
+            &self.path,
+            payload,
+            MAX_CONTROL_FRAME_BYTES,
+            JournalPayload::validate,
+        )
     }
 
     /// Move a journal that cannot be read, and its previous image, aside as
@@ -1187,26 +1128,28 @@ pub struct RunEvidence {
 
 impl RunEvidence {
     pub fn validate(&self) -> Result<(), ContinuityError> {
-        if self.run_id.trim().is_empty()
-            || self.execution_key.trim().is_empty()
-            || self.instance_id.trim().is_empty()
-            || self.pid == 0
-            || self.process_birth_id == 0
-            || self.wrapper_nonce.len() < 32
-            || self.adoption_key_hash.len() != 64
-            || self
-                .executable_sha256
-                .as_ref()
-                .is_some_and(|digest| digest.len() != 64)
-            || self.protocol_major != SUPERVISOR_PROTOCOL_MAJOR
-            || self.job_name.trim().is_empty()
-            || self.adoption_public_key.trim().is_empty()
-            || self.control_locator.trim().is_empty()
-        {
-            return Err(ContinuityError::Invalid(
-                "Run adoption evidence is incomplete",
-            ));
-        }
+        ensure_valid!(
+            ![
+                &self.run_id,
+                &self.execution_key,
+                &self.instance_id,
+                &self.job_name,
+                &self.adoption_public_key,
+                &self.control_locator
+            ]
+            .iter()
+            .any(|v| v.trim().is_empty())
+                && self.pid != 0
+                && self.process_birth_id != 0
+                && self.wrapper_nonce.len() >= 32
+                && self.adoption_key_hash.len() == 64
+                && self
+                    .executable_sha256
+                    .as_ref()
+                    .is_none_or(|d| d.len() == 64)
+                && self.protocol_major == SUPERVISOR_PROTOCOL_MAJOR,
+            "Run adoption evidence is incomplete"
+        );
         Ok(())
     }
 }
@@ -1321,11 +1264,7 @@ pub fn sha256_file(path: &Path) -> Result<String, ContinuityError> {
         }
         digest.update(&buffer[..read]);
     }
-    Ok(digest
-        .finalize()
-        .iter()
-        .map(|value| format!("{value:02x}"))
-        .collect())
+    Ok(format_hex(digest.finalize().as_slice()))
 }
 
 pub fn current_unix_time() -> Result<u64, ContinuityError> {
@@ -1344,26 +1283,24 @@ pub fn validate_release_envelope_payload(
     allow_expired_lkg: bool,
 ) -> Result<(), ContinuityError> {
     artifact.validate()?;
-    if payload.workflow != "cli-release.yml"
-        || payload.run_id == 0
-        || payload.run_attempt == 0
-        || !is_hex_len(&payload.git_sha, 40)
-        || payload.provenance.trim().is_empty()
-        || payload.publisher != artifact.publisher_sha256
-        || payload.target != artifact.target
-        || payload.sha256 != artifact.sha256
-        || payload.size != actual_size
-        || payload.release_sequence != artifact.release_sequence
-        || payload.protocol_min != artifact.protocol_min
-        || payload.protocol_max != artifact.protocol_max
-        || (!allow_expired_lkg && payload.expires_at_unix < now_unix)
-        || payload.release_sequence < payload.rollback_floor
-        || payload.release_sequence < committed_sequence
-    {
-        return Err(ContinuityError::Invalid(
-            "signed release envelope does not authorize candidate",
-        ));
-    }
+    ensure_valid!(
+        payload.workflow == "cli-release.yml"
+            && payload.run_id != 0
+            && payload.run_attempt != 0
+            && is_hex_len(&payload.git_sha, 40)
+            && !payload.provenance.trim().is_empty()
+            && payload.publisher == artifact.publisher_sha256
+            && payload.target == artifact.target
+            && payload.sha256 == artifact.sha256
+            && payload.size == actual_size
+            && payload.release_sequence == artifact.release_sequence
+            && payload.protocol_min == artifact.protocol_min
+            && payload.protocol_max == artifact.protocol_max
+            && (allow_expired_lkg || payload.expires_at_unix >= now_unix)
+            && payload.release_sequence >= payload.rollback_floor
+            && payload.release_sequence >= committed_sequence,
+        "signed release envelope does not authorize candidate"
+    );
     Ok(())
 }
 
@@ -1376,18 +1313,16 @@ pub fn verify_signed_artifact(
     allow_expired_lkg: bool,
 ) -> Result<(), ContinuityError> {
     artifact.validate()?;
-    let executable_publisher = verify_authenticode_publisher(&artifact.executable_path)?;
-    let envelope_publisher = verify_authenticode_publisher(&artifact.release_envelope_path)?;
-    if executable_publisher != envelope_publisher
-        || executable_publisher != artifact.publisher_sha256
-        || expected_publisher.is_some_and(|value| value != executable_publisher)
-        || sha256_file(&artifact.executable_path)? != artifact.sha256
-        || sha256_file(&artifact.release_envelope_path)? != artifact.release_envelope_sha256
-    {
-        return Err(ContinuityError::Invalid(
-            "artifact publisher, digest, or signed envelope identity changed",
-        ));
-    }
+    let exec_pub = verify_authenticode_publisher(&artifact.executable_path)?;
+    let env_pub = verify_authenticode_publisher(&artifact.release_envelope_path)?;
+    ensure_valid!(
+        exec_pub == env_pub
+            && exec_pub == artifact.publisher_sha256
+            && expected_publisher.is_none_or(|v| v == exec_pub)
+            && sha256_file(&artifact.executable_path)? == artifact.sha256
+            && sha256_file(&artifact.release_envelope_path)? == artifact.release_envelope_sha256,
+        "artifact publisher, digest, or signed envelope identity changed"
+    );
     let envelope = read_embedded_release_envelope(&artifact.release_envelope_path)?;
     let actual_size = fs::metadata(&artifact.executable_path)?.len();
     validate_release_envelope_payload(
@@ -1445,60 +1380,38 @@ pub fn verify_authenticode_publisher(path: &Path) -> Result<String, ContinuityEr
         pSignatureSettings: std::ptr::null_mut(),
     };
     let mut policy = WINTRUST_ACTION_GENERIC_VERIFY_V2;
-    let status = unsafe {
+    let invoke = |data: &mut WINTRUST_DATA, policy: &mut _| unsafe {
         WinVerifyTrust(
             std::ptr::null_mut(),
-            &mut policy,
-            (&mut data as *mut WINTRUST_DATA).cast(),
+            policy,
+            (data as *mut WINTRUST_DATA).cast(),
         )
     };
+    let status = invoke(&mut data, &mut policy);
+    let identity = (status == 0)
+        .then(|| -> Option<String> {
+            unsafe {
+                let provider = WTHelperProvDataFromStateData(data.hWVTStateData);
+                let signer = (!provider.is_null())
+                    .then(|| WTHelperGetProvSignerFromChain(provider, 0, 0, 0))?;
+                let cert = (!signer.is_null()).then(|| WTHelperGetProvCertFromChain(signer, 0))?;
+                let ctx = (!cert.is_null() && !(*cert).pCert.is_null()).then(|| &*(*cert).pCert)?;
+                (!ctx.pbCertEncoded.is_null() && ctx.cbCertEncoded > 0).then(|| {
+                    hex_sha256(std::slice::from_raw_parts(
+                        ctx.pbCertEncoded,
+                        ctx.cbCertEncoded as usize,
+                    ))
+                })
+            }
+        })
+        .flatten();
+    data.dwStateAction = WTD_STATEACTION_CLOSE;
+    let _ = invoke(&mut data, &mut policy);
     if status != 0 {
-        data.dwStateAction = WTD_STATEACTION_CLOSE;
-        let _ = unsafe {
-            WinVerifyTrust(
-                std::ptr::null_mut(),
-                &mut policy,
-                (&mut data as *mut WINTRUST_DATA).cast(),
-            )
-        };
         return Err(ContinuityError::Invalid(
             "artifact Authenticode verification failed",
         ));
     }
-    let identity = unsafe {
-        let provider = WTHelperProvDataFromStateData(data.hWVTStateData);
-        if provider.is_null() {
-            None
-        } else {
-            let signer = WTHelperGetProvSignerFromChain(provider, 0, 0, 0);
-            if signer.is_null() {
-                None
-            } else {
-                let certificate = WTHelperGetProvCertFromChain(signer, 0);
-                if certificate.is_null() || (*certificate).pCert.is_null() {
-                    None
-                } else {
-                    let context = &*(*certificate).pCert;
-                    if context.pbCertEncoded.is_null() || context.cbCertEncoded == 0 {
-                        None
-                    } else {
-                        Some(hex_sha256(std::slice::from_raw_parts(
-                            context.pbCertEncoded,
-                            context.cbCertEncoded as usize,
-                        )))
-                    }
-                }
-            }
-        }
-    };
-    data.dwStateAction = WTD_STATEACTION_CLOSE;
-    let _ = unsafe {
-        WinVerifyTrust(
-            std::ptr::null_mut(),
-            &mut policy,
-            (&mut data as *mut WINTRUST_DATA).cast(),
-        )
-    };
     identity.ok_or(ContinuityError::Invalid(
         "artifact Authenticode publisher identity is missing",
     ))
@@ -1641,32 +1554,59 @@ fn store_bytes_with_previous_image(
     atomic_replace(path, bytes)
 }
 
-/// Read a required process argument used by continuity entrypoints.
-pub fn required_process_argument(flag: &str) -> Result<String, Box<dyn std::error::Error>> {
+/// Read an optional process argument (`--flag <value>`) used by continuity entrypoints.
+pub fn optional_process_argument(flag: &str) -> Option<String> {
     let mut args = std::env::args().skip(1);
     while let Some(value) = args.next() {
         if value == flag {
-            return args
-                .next()
-                .ok_or_else(|| format!("missing value for {flag}").into());
+            return args.next();
         }
     }
-    Err(format!("missing required {flag}").into())
+    None
+}
+
+/// Read a required process argument used by continuity entrypoints.
+pub fn required_process_argument(flag: &str) -> Result<String, Box<dyn std::error::Error>> {
+    optional_process_argument(flag).ok_or_else(|| format!("missing required {flag}").into())
+}
+
+/// Canonicalize `path` and ensure it stays inside `canonical_root`.
+pub fn canonicalize_under_root(
+    canonical_root: &Path,
+    path: &Path,
+    error_message: &'static str,
+) -> Result<PathBuf, Box<dyn std::error::Error>> {
+    let resolved = fs::canonicalize(path)?;
+    if !resolved.starts_with(canonical_root) {
+        return Err(error_message.into());
+    }
+    Ok(resolved)
+}
+
+fn open_exclusive_lock(lock_path: &Path) -> Result<File, ContinuityError> {
+    use fs2::FileExt as _;
+    if let Some(parent) = lock_path.parent() {
+        fs::create_dir_all(parent)?;
+    }
+    let file = OpenOptions::new()
+        .create(true)
+        .truncate(false)
+        .read(true)
+        .write(true)
+        .open(lock_path)?;
+    file.lock_exclusive()?;
+    Ok(file)
 }
 
 fn verify_payload_checksum(
     payload: &impl Serialize,
     checksum: &str,
 ) -> Result<(), ContinuityError> {
-    let expected = payload_checksum(payload)?;
+    let expected = hex_sha256(&serde_json::to_vec(payload)?);
     if !constant_time_eq(expected.as_bytes(), checksum.as_bytes()) {
         return Err(ContinuityError::ChecksumMismatch);
     }
     Ok(())
-}
-
-fn payload_checksum(payload: &impl Serialize) -> Result<String, ContinuityError> {
-    Ok(hex_sha256(&serde_json::to_vec(payload)?))
 }
 
 fn is_hex_len(value: &str, len: usize) -> bool {
@@ -1677,9 +1617,12 @@ fn is_hex_sha256(value: &str) -> bool {
     is_hex_len(value, 64)
 }
 
+fn format_hex(bytes: &[u8]) -> String {
+    bytes.iter().map(|value| format!("{value:02x}")).collect()
+}
+
 fn hex_sha256(bytes: &[u8]) -> String {
-    let digest = Sha256::digest(bytes);
-    digest.iter().map(|value| format!("{value:02x}")).collect()
+    format_hex(Sha256::digest(bytes).as_slice())
 }
 
 fn constant_time_eq(left: &[u8], right: &[u8]) -> bool {

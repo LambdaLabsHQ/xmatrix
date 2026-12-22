@@ -146,7 +146,6 @@ fn parse_dedup_id_list(j : Json?) -> Array[Json]? {
 }
 
 ///|
-#export_name("parseAgentChannelLiveDeliveryJson")
 pub fn parse_agent_channel_live_delivery_json(
   valueJson : String,
   updateJson : String,
@@ -350,7 +349,6 @@ fn parse_channel_attention_summary(j : Json?, channel_id : String) -> Json? {
 }
 
 ///|
-#export_name("parseHumanChannelLiveDeliveryJson")
 pub fn parse_human_channel_live_delivery_json(
   valueJson : String,
   updateJson : String,

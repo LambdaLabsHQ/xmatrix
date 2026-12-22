@@ -97,61 +97,51 @@ let hour_ms : Double = 3600000.0
 let norn_message_block_delimiter : String = "#norn:"
 
 ///|
-#export_name("pageBodySafetyMaxMib")
 pub fn page_body_safety_max_mib() -> Int32 {
   16
 }
 
 ///|
-#export_name("pageBodySafetyMaxBytes")
 pub fn page_body_safety_max_bytes() -> Int32 {
   16 * 1024 * 1024
 }
 
 ///|
-#export_name("isWithinPageBodySafetyCeiling")
 pub fn is_within_page_body_safety_ceiling(utf8_byte_length : Double) -> Bool {
   utf8_byte_length >= 0.0 && utf8_byte_length <= 16777216.0
 }
 
 ///|
-#export_name("pageBriefingMaxDays")
 pub fn page_briefing_max_days() -> Int32 {
   365
 }
 
 ///|
-#export_name("pageDocumentFragment")
 pub fn page_document_fragment() -> String {
   "prosemirror"
 }
 
 ///|
-#export_name("maxMessageNornPrograms")
 pub fn max_message_norn_programs() -> Int32 {
   20
 }
 
 ///|
-#export_name("spaceDreamChannelCreatedBy")
 pub fn space_dream_channel_created_by() -> String {
   "space-dream"
 }
 
 ///|
-#export_name("spaceDreamChannelTitle")
 pub fn space_dream_channel_title() -> String {
   "Memory Dream"
 }
 
 ///|
-#export_name("pageResultKinds")
 pub fn page_result_kinds() -> FixedArray[String] {
   ["shipped", "decided", "problem", "fixed", "number"]
 }
 
 ///|
-#export_name("isPageResultKind")
 pub fn is_page_result_kind(kind : String) -> Bool {
   kind == "shipped" ||
   kind == "decided" ||
@@ -161,19 +151,16 @@ pub fn is_page_result_kind(kind : String) -> Bool {
 }
 
 ///|
-#export_name("pageBriefingTones")
 pub fn page_briefing_tones() -> FixedArray[String] {
   ["risk", "shift", "win", "note"]
 }
 
 ///|
-#export_name("isPageBriefingTone")
 pub fn is_page_briefing_tone(tone : String) -> Bool {
   tone == "risk" || tone == "shift" || tone == "win" || tone == "note"
 }
 
 ///|
-#export_name("pageBriefingWindowSpecs")
 pub fn page_briefing_window_specs() -> FixedArray[PageBriefingWindowSpec] {
   [
     { key: "day", hours: 24, everyMs: hour_ms, },
@@ -184,25 +171,21 @@ pub fn page_briefing_window_specs() -> FixedArray[PageBriefingWindowSpec] {
 }
 
 ///|
-#export_name("pageCursorTrailVerbs")
 pub fn page_cursor_trail_verbs() -> FixedArray[String] {
   ["reading", "editing"]
 }
 
 ///|
-#export_name("isPageCursorTrailVerb")
 pub fn is_page_cursor_trail_verb(verb : String) -> Bool {
   verb == "reading" || verb == "editing"
 }
 
 ///|
-#export_name("pageCursorTrailScopes")
 pub fn page_cursor_trail_scopes() -> FixedArray[String] {
   ["section", "full", "outline", "changes", "search", "block", "injected"]
 }
 
 ///|
-#export_name("isPageCursorTrailScope")
 pub fn is_page_cursor_trail_scope(scope : String) -> Bool {
   scope == "section" ||
   scope == "full" ||
@@ -214,13 +197,11 @@ pub fn is_page_cursor_trail_scope(scope : String) -> Bool {
 }
 
 ///|
-#export_name("spaceDreamFindingKinds")
 pub fn space_dream_finding_kinds() -> FixedArray[String] {
   ["contradiction", "stale", "duplicate", "bloat", "orphan", "structure"]
 }
 
 ///|
-#export_name("isSpaceDreamFindingKind")
 pub fn is_space_dream_finding_kind(kind : String) -> Bool {
   kind == "contradiction" ||
   kind == "stale" ||
@@ -231,19 +212,16 @@ pub fn is_space_dream_finding_kind(kind : String) -> Bool {
 }
 
 ///|
-#export_name("spaceDreamSeverities")
 pub fn space_dream_severities() -> FixedArray[String] {
   ["high", "medium", "low"]
 }
 
 ///|
-#export_name("isSpaceDreamSeverity")
 pub fn is_space_dream_severity(severity : String) -> Bool {
   severity == "high" || severity == "medium" || severity == "low"
 }
 
 ///|
-#export_name("spaceDreamProposalKinds")
 pub fn space_dream_proposal_kinds() -> FixedArray[String] {
   [
     "delete_empty", "rename_page", "reparent_page", "merge_pages", "prune_page",
@@ -252,7 +230,6 @@ pub fn space_dream_proposal_kinds() -> FixedArray[String] {
 }
 
 ///|
-#export_name("isSpaceDreamProposalKind")
 pub fn is_space_dream_proposal_kind(kind : String) -> Bool {
   kind == "delete_empty" ||
   kind == "rename_page" ||
@@ -265,7 +242,6 @@ pub fn is_space_dream_proposal_kind(kind : String) -> Bool {
 }
 
 ///|
-#export_name("formatPageAuthorLabel")
 pub fn format_page_author_label(
   label : String,
   client_id : String?,
@@ -286,7 +262,6 @@ pub fn format_page_author_label(
 }
 
 ///|
-#export_name("computePageAuthorColor")
 pub fn compute_page_author_color(kind : String, id : String) -> String {
   let combined = kind + ":" + id
   let len = combined.length()
@@ -400,7 +375,6 @@ fn briefing_window_hours(key : String) -> Double {
 }
 
 ///|
-#export_name("computePageBriefingWindow")
 pub fn compute_page_briefing_window(
   now : Double,
   key : String,
@@ -412,7 +386,6 @@ pub fn compute_page_briefing_window(
 }
 
 ///|
-#export_name("isSupportedNornEdition")
 pub fn is_supported_norn_edition(edition : String) -> Bool {
   edition == "1"
 }
@@ -621,7 +594,6 @@ fn parse_norn_header_tokens(
 }
 
 ///|
-#export_name("parseNornLibBlock")
 pub fn parse_norn_lib_block(info : String) -> RawNornNamedBlock? {
   match parse_norn_header_tokens(info, "lib", "") {
     None => None
@@ -657,7 +629,6 @@ pub fn parse_norn_lib_block(info : String) -> RawNornNamedBlock? {
 }
 
 ///|
-#export_name("parseNornFactsBlock")
 pub fn parse_norn_facts_block(info : String) -> RawNornFactsBlock? {
   match parse_norn_header_tokens(info, "facts", "") {
     None => None
@@ -693,7 +664,6 @@ pub fn parse_norn_facts_block(info : String) -> RawNornFactsBlock? {
 }
 
 ///|
-#export_name("parseNornRunBlock")
 pub fn parse_norn_run_block(info : String) -> RawNornNamedBlock? {
   match parse_norn_header_tokens(info, "run", "main") {
     None => None
@@ -729,7 +699,6 @@ pub fn parse_norn_run_block(info : String) -> RawNornNamedBlock? {
 }
 
 ///|
-#export_name("nornMessageProgramId")
 pub fn norn_message_program_id(
   messageId : String,
   blockIndex : Double,
@@ -762,7 +731,6 @@ fn last_index_of_sub(s : String, needle : String) -> Int32 {
 }
 
 ///|
-#export_name("parseNornMessageProgramIdCore")
 pub fn parse_norn_message_program_id_core(
   programId : String,
 ) -> NornMessageProgramRef {

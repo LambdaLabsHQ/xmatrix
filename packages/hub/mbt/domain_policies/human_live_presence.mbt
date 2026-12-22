@@ -54,7 +54,6 @@ fn strip_user_prefix(raw : String) -> String {
 }
 
 ///|
-#export_name("visibleHumanUserIds")
 pub fn visible_human_user_ids(
   visibleHumanMemberIds : FixedArray[String],
 ) -> FixedArray[String] {
@@ -75,7 +74,6 @@ pub fn visible_human_user_ids(
 }
 
 ///|
-#export_name("filterOnlineHumanUserIds")
 pub fn filter_online_human_user_ids(
   memberIds : FixedArray[String],
   onlineUserIds : FixedArray[String],
@@ -206,7 +204,6 @@ fn group_sessions_by_user(
 }
 
 ///|
-#export_name("buildHumanMemberPresenceForChannel")
 pub fn build_human_member_presence_for_channel(
   visibleHumanMemberIds : FixedArray[String],
   sessions : FixedArray[MbtLiveHumanSession],
@@ -229,7 +226,6 @@ pub fn build_human_member_presence_for_channel(
 }
 
 ///|
-#export_name("buildEncodedHumanPresenceIndex")
 pub fn build_encoded_human_presence_index(
   sessions : FixedArray[MbtLiveHumanSession],
 ) -> FixedArray[MbtHumanMemberPresence] {

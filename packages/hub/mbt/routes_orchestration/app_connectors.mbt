@@ -776,7 +776,6 @@ fn make_terminal_plan(status : String, reason : String) -> String {
 }
 
 ///|
-#export_name("planGitHubConnectorActionJson")
 pub fn plan_github_connector_action_json(input_json : String) -> String {
   let obj = match parse_json_obj_opt(input_json) {
     Some(m) => m
@@ -999,7 +998,6 @@ pub fn plan_github_connector_action_json(input_json : String) -> String {
 }
 
 ///|
-#export_name("githubConnectionInstallationIds")
 pub fn github_connection_installation_ids(
   metadata_json : String,
 ) -> FixedArray[String] {
@@ -1039,7 +1037,6 @@ pub fn github_connection_installation_ids(
 }
 
 ///|
-#export_name("githubConnectionHasInstallation")
 pub fn github_connection_has_installation(
   metadata_json : String,
   installation_id : String,
@@ -1058,7 +1055,6 @@ pub fn github_connection_has_installation(
 }
 
 ///|
-#export_name("githubInstallationCapabilities")
 pub fn github_installation_capabilities(
   payload_json : String,
 ) -> FixedArray[String] {
@@ -1097,7 +1093,6 @@ pub fn github_installation_capabilities(
 }
 
 ///|
-#export_name("githubAuthHasCapability")
 pub fn github_auth_has_capability(
   auth_caps : FixedArray[String],
   conn_caps : FixedArray[String],
@@ -1147,7 +1142,6 @@ pub fn github_auth_has_capability(
 }
 
 ///|
-#export_name("githubConnectorTerminalFailureJson")
 pub fn github_connector_terminal_failure_json(
   error_message : String,
   has_error : Bool,
@@ -1196,7 +1190,6 @@ pub fn github_connector_terminal_failure_json(
 }
 
 ///|
-#export_name("isGitHubRateLimited")
 pub fn is_github_rate_limited(
   ratelimit_remaining : String,
   has_retry_after : Bool,
@@ -1221,7 +1214,6 @@ pub fn is_github_rate_limited(
 }
 
 ///|
-#export_name("classifyGitHubFileAuthError")
 pub fn classify_github_file_auth_error(error_message : String) -> String {
   if error_message == "github_installation_missing" ||
     error_message == "github_repository_not_installed" ||
@@ -1234,7 +1226,6 @@ pub fn classify_github_file_auth_error(error_message : String) -> String {
 }
 
 ///|
-#export_name("buildGitHubInstallUrlPlanJson")
 pub fn build_github_install_url_plan_json(
   app_slug : String,
   state : String,
@@ -1272,7 +1263,6 @@ pub fn build_github_install_url_plan_json(
 }
 
 ///|
-#export_name("buildSpaceLaunchRepoCacheKeyUrl")
 pub fn build_space_launch_repo_cache_key_url(
   hub_url : String,
   connection_id : String,
@@ -1339,7 +1329,6 @@ pub fn build_space_launch_repo_cache_key_url(
 }
 
 ///|
-#export_name("normalizeGitHubInstallationAccountJson")
 pub fn normalize_github_installation_account_json(
   payload_json : String,
 ) -> String? {
@@ -1413,7 +1402,6 @@ fn gh_issue_labels(val : Json?) -> Array[String] {
 }
 
 ///|
-#export_name("normalizeGitHubIssueSnapshotJson")
 pub fn normalize_github_issue_snapshot_json(
   ref_json : String,
   issue_json : String,
@@ -1518,7 +1506,6 @@ pub fn normalize_github_issue_snapshot_json(
 }
 
 ///|
-#export_name("normalizeGitHubCreatedIssueJson")
 pub fn normalize_github_created_issue_json(
   owner : String,
   repo : String,
@@ -1562,7 +1549,6 @@ pub fn normalize_github_created_issue_json(
 }
 
 ///|
-#export_name("normalizeGitHubUpdatedIssueJson")
 pub fn normalize_github_updated_issue_json(
   fetched_issue_json : String,
   target_state : String,
@@ -1594,7 +1580,6 @@ pub fn normalize_github_updated_issue_json(
 }
 
 ///|
-#export_name("normalizeGitHubCommentJson")
 pub fn normalize_github_comment_json(payload_json : String) -> String {
   let c = parse_json_obj_opt(payload_json).unwrap_or(Map([]))
   let out : Map[String, Json] = Map([])
@@ -1606,7 +1591,6 @@ pub fn normalize_github_comment_json(payload_json : String) -> String {
 }
 
 ///|
-#export_name("normalizeGitHubReviewJson")
 pub fn normalize_github_review_json(payload_json : String) -> String {
   let r = parse_json_obj_opt(payload_json).unwrap_or(Map([]))
   let out : Map[String, Json] = Map([])
@@ -1619,7 +1603,6 @@ pub fn normalize_github_review_json(payload_json : String) -> String {
 }
 
 ///|
-#export_name("normalizeGitHubMergeJson")
 pub fn normalize_github_merge_json(
   fetched_issue_json : String,
   merge_method : String,
@@ -1667,7 +1650,6 @@ pub fn normalize_github_merge_json(
 }
 
 ///|
-#export_name("normalizeGitHubPullRequestForReviewJson")
 pub fn normalize_github_pull_request_for_review_json(
   pr_number : Int,
   pull_json : String,
@@ -1796,14 +1778,12 @@ fn build_workflow_run_state_map(run : Map[String, Json]) -> Map[String, Json] {
 }
 
 ///|
-#export_name("normalizeGitHubWorkflowRunJson")
 pub fn normalize_github_workflow_run_json(payload_json : String) -> String {
   let run = parse_json_obj_opt(payload_json).unwrap_or(Map([]))
   Json::object(build_workflow_run_state_map(run)).stringify()
 }
 
 ///|
-#export_name("normalizeGitHubWorkflowRunsListJson")
 pub fn normalize_github_workflow_runs_list_json(payload_json : String) -> String {
   let listed = parse_json_obj_opt(payload_json).unwrap_or(Map([]))
   let out : Array[Json] = []
@@ -1840,7 +1820,6 @@ fn is_passed_check_conclusion(c : String) -> Bool {
 }
 
 ///|
-#export_name("evaluateGitHubCommitCheckSuitesJson")
 pub fn evaluate_github_commit_check_suites_json(
   head_sha : String,
   pull_json : String,
@@ -1912,7 +1891,6 @@ pub fn evaluate_github_commit_check_suites_json(
 }
 
 ///|
-#export_name("evaluateGitHubCommitCheckVerdictJson")
 pub fn evaluate_github_commit_check_verdict_json(
   suite_eval_json : String,
   suite_runs_by_id_json : String,
@@ -2033,7 +2011,6 @@ fn is_ignored_import_path(p : String) -> Bool {
 }
 
 ///|
-#export_name("selectGitHubImportMarkdownPaths")
 pub fn select_github_import_markdown_paths(
   tree_json : String,
   readme_path : String,
@@ -2067,7 +2044,6 @@ pub fn select_github_import_markdown_paths(
 }
 
 ///|
-#export_name("normalizeGitHubImportOpenIssuesJson")
 pub fn normalize_github_import_open_issues_json(issues_json : String) -> String {
   let out : Array[Json] = []
   match parse_json_opt(issues_json) {
@@ -2096,7 +2072,6 @@ pub fn normalize_github_import_open_issues_json(issues_json : String) -> String 
 }
 
 ///|
-#export_name("normalizeGitHubInstallationReposPageJson")
 pub fn normalize_github_installation_repos_page_json(
   payload_json : String,
 ) -> String {
@@ -2176,7 +2151,6 @@ fn cmp_repo_objects(a : Map[String, Json], b : Map[String, Json]) -> Int {
 }
 
 ///|
-#export_name("projectGitHubRepositoriesJson")
 pub fn project_github_repositories_json(
   repos_json : String,
   mode : String,
@@ -2263,7 +2237,6 @@ pub fn project_github_repositories_json(
 }
 
 ///|
-#export_name("extractPemKeySpecJson")
 pub fn extract_pem_key_spec_json(pem : String) -> String {
   let normalized = js_trim(replace_all_str(pem, "\\n", "\n"))
   let extract_body = fn(label : String) -> String? {
@@ -2330,7 +2303,6 @@ fn der_length_bytes(len : Int) -> Array[Byte] {
 }
 
 ///|
-#export_name("wrapPkcs1RsaPrivateKeyInPkcs8")
 pub fn wrap_pkcs1_rsa_private_key_in_pkcs8(pkcs1 : Bytes) -> Bytes {
   let prefix : Array[Byte] = [
     b'\x02', b'\x01', b'\x00', b'\x30', b'\x0d', b'\x06', b'\x09', b'\x2a', b'\x86',
@@ -2357,7 +2329,6 @@ pub fn wrap_pkcs1_rsa_private_key_in_pkcs8(pkcs1 : Bytes) -> Bytes {
 }
 
 ///|
-#export_name("buildGitHubCheckRunPayloadJson")
 pub fn build_github_check_run_payload_json(
   name : String,
   head_sha : String,
@@ -2382,7 +2353,6 @@ pub fn build_github_check_run_payload_json(
 }
 
 ///|
-#export_name("planGitHubAdministeredAccountsJson")
 pub fn plan_github_administered_accounts_json(
   user_json : String,
   accounts_json : String,
@@ -2423,7 +2393,6 @@ pub fn plan_github_administered_accounts_json(
 }
 
 ///|
-#export_name("mergeGitHubInstallationReposJson")
 pub fn merge_github_installation_repos_json(lists_json : String) -> String {
   let by_id : Map[String, Map[String, Json]] = Map([])
   let order : Array[String] = []
@@ -2466,7 +2435,6 @@ pub fn merge_github_installation_repos_json(lists_json : String) -> String {
 }
 
 ///|
-#export_name("normalizeGitHubFileResponseJson")
 pub fn normalize_github_file_response_json(
   owner : String,
   repo : String,

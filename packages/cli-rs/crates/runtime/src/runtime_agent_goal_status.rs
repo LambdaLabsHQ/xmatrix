@@ -10,7 +10,7 @@ use serde_json::Value;
 
 use crate::runtime_claude_turn::claude_transcript_cwd;
 use crate::runtime_claude_turn::normalize_cwd_for_compare;
-use crate::{GoalCommand, config, protocol, unix_millis_now};
+use crate::{GoalCommand, JsonExt, config, protocol, unix_millis_now};
 
 /// Goal control grammar derived from an ACP harness's live
 /// `available_commands_update` `/goal` entry (never from a hardcoded vendor table).
@@ -65,9 +65,7 @@ fn text_has_ascii_word(text: &str, word: &str) -> bool {
 pub(crate) fn acp_goal_profile_from_available_commands(commands: &Value) -> Option<AcpGoalProfile> {
     let goal_entry = commands.as_array()?.iter().find(|entry| {
         entry
-            .get("name")
-            .or_else(|| entry.get("token"))
-            .and_then(Value::as_str)
+            .first_str(&["name", "token"])
             .map(|raw| raw.trim().trim_start_matches('/'))
             .is_some_and(|name| name.eq_ignore_ascii_case("goal"))
     })?;
@@ -80,14 +78,8 @@ pub(crate) fn acp_goal_profile_from_available_commands(commands: &Value) -> Opti
         .get("input")
         .and_then(|input| input.get("hint").or(Some(input)))
         .and_then(Value::as_str)
-        .map(str::trim)
-        .filter(|value| !value.is_empty());
-    let source = hint.unwrap_or_else(|| {
-        goal_entry
-            .get("description")
-            .and_then(Value::as_str)
-            .unwrap_or("")
-    });
+        .and_then(crate::non_empty_trimmed);
+    let source = hint.unwrap_or_else(|| goal_entry.str_field("description").unwrap_or(""));
 
     Some(AcpGoalProfile {
         supports_status: text_has_ascii_word(source, "status")
@@ -168,29 +160,19 @@ fn is_goal_tool_name(name_lower: &str) -> bool {
         || trimmed.contains("update_goal")
 }
 
-fn trim_str(value: Option<&Value>) -> Option<String> {
-    value
-        .and_then(Value::as_str)
-        .map(str::trim)
-        .filter(|value| !value.is_empty())
-        .map(str::to_string)
-}
-
 fn goal_status_from_structured_payload(
     name_l: &str,
     raw: &Value,
 ) -> Option<protocol::AgentGoalStatus> {
     let raw_text = raw.as_str().unwrap_or("").to_string();
-    let objective = trim_str(
-        raw.get("objective")
-            .or_else(|| raw.get("goal"))
-            .or_else(|| raw.get("condition"))
-            .or_else(|| raw.get("message")),
-    )
-    .or_else(|| (!raw_text.is_empty()).then_some(raw_text));
+    let objective = raw
+        .first_trimmed_str(&["objective", "goal", "condition", "message"])
+        .map(str::to_string)
+        .or_else(|| (!raw_text.is_empty()).then_some(raw_text));
 
-    let status = trim_str(raw.get("status").or_else(|| raw.get("state")))
-        .map(|value| value.to_ascii_lowercase())
+    let status = raw
+        .first_trimmed_str(&["status", "state"])
+        .map(str::to_ascii_lowercase)
         .or_else(|| {
             if name_l.contains("complete") {
                 Some("completed".to_string())
@@ -204,8 +186,7 @@ fn goal_status_from_structured_payload(
         });
 
     let active = raw
-        .get("active")
-        .and_then(Value::as_bool)
+        .bool_field("active")
         .or_else(|| match status.as_deref() {
             Some(
                 "completed" | "complete" | "cleared" | "cancelled" | "canceled" | "failed"
@@ -225,12 +206,13 @@ fn goal_status_from_structured_payload(
         objective,
         status,
         updated_at: Some(unix_millis_now().to_string()),
-        reason: trim_str(raw.get("reason")),
-        next_action: trim_str(raw.get("nextAction").or_else(|| raw.get("next_action"))),
+        reason: raw.trimmed_str("reason").map(str::to_string),
+        next_action: raw
+            .first_trimmed_str(&["nextAction", "next_action"])
+            .map(str::to_string),
         iteration_count: raw
-            .get("iterationCount")
-            .or_else(|| raw.get("iteration_count"))
-            .and_then(Value::as_u64),
+            .u64_field("iterationCount")
+            .or_else(|| raw.u64_field("iteration_count")),
         ..Default::default()
     })
 }
@@ -241,41 +223,29 @@ fn goal_status_from_structured_payload(
 pub(crate) fn acp_goal_status_from_session_update(
     update: &Value,
 ) -> Option<protocol::AgentGoalStatus> {
-    let session_update = update
-        .get("sessionUpdate")
-        .or_else(|| update.get("session_update"))
-        .and_then(Value::as_str)?;
+    let session_update = update.first_str(&["sessionUpdate", "session_update"])?;
     if matches!(
         session_update,
         "goal_update" | "goal_status" | "session_goal_update"
     ) {
-        let payload = update.get("goal").unwrap_or(update);
-        return goal_status_from_structured_payload("goal", payload);
+        return goal_status_from_structured_payload("goal", update.get("goal").unwrap_or(update));
     }
     if !matches!(session_update, "tool_call" | "tool_call_update") {
         return None;
     }
-    let name = update
-        .get("name")
-        .or_else(|| update.get("toolName"))
-        .or_else(|| update.get("title"))
-        .or_else(|| update.get("kind"))
-        .and_then(Value::as_str)
-        .unwrap_or("");
-    let title = update.get("title").and_then(Value::as_str).unwrap_or("");
-    let name_l = name.to_ascii_lowercase();
-    let title_l = title.to_ascii_lowercase();
+    let name_l = update
+        .first_str(&["name", "toolName", "title", "kind"])
+        .unwrap_or("")
+        .to_ascii_lowercase();
+    let title_l = update.str_field("title").unwrap_or("").to_ascii_lowercase();
     let goal_tool = is_goal_tool_name(&name_l) || is_goal_tool_name(&title_l);
 
-    let raw = update
-        .get("rawInput")
-        .or_else(|| update.get("input"))
-        .or_else(|| update.get("rawOutput"))
-        .or_else(|| update.get("content"))
-        .cloned()
-        .unwrap_or(Value::Null);
+    let raw = ["rawInput", "input", "rawOutput", "content"]
+        .iter()
+        .find_map(|k| update.get(*k))
+        .unwrap_or(&Value::Null);
     let structured_goal = raw.is_object()
-        && raw.get("status").and_then(Value::as_str).is_some_and(|s| {
+        && raw.str_field("status").is_some_and(|s| {
             matches!(
                 s.to_ascii_lowercase().as_str(),
                 "active" | "completed" | "complete" | "paused" | "cleared" | "failed"
@@ -290,7 +260,7 @@ pub(crate) fn acp_goal_status_from_session_update(
     } else {
         &title_l
     };
-    goal_status_from_structured_payload(effective_name, &raw)
+    goal_status_from_structured_payload(effective_name, raw)
 }
 
 pub(crate) fn grok_goal_status_from_session_update(
@@ -541,8 +511,8 @@ impl AntigravityTranscriptGoalWatcher {
             let Ok(value) = serde_json::from_str::<Value>(line) else {
                 continue;
             };
-            let record_type = value.get("type").and_then(Value::as_str).unwrap_or("");
-            let content = value.get("content").and_then(Value::as_str).unwrap_or("");
+            let record_type = value.str_field("type").unwrap_or("");
+            let content = value.str_field("content").unwrap_or("");
             match record_type {
                 "USER_INPUT" if content.contains("/goal is a [Slash Command]") => {
                     self.latest = Some(acp_goal_status_record(
@@ -595,17 +565,17 @@ pub(crate) fn claude_goal_status_from_transcript_line(
     value: &Value,
 ) -> Option<protocol::AgentGoalStatus> {
     let attachment = value.get("attachment")?;
-    if attachment.get("type").and_then(Value::as_str) != Some("goal_status") {
+    if attachment.str_field("type") != Some("goal_status") {
         return None;
     }
-    let met = attachment.get("met").and_then(Value::as_bool)?;
+    let met = attachment.bool_field("met")?;
     let mut goal = acp_goal_status_record(
         !met,
-        trim_str(attachment.get("condition")),
+        attachment.trimmed_str("condition").map(str::to_string),
         if met { "complete" } else { "active" },
     );
-    goal.reason = trim_str(attachment.get("reason"));
-    goal.next_action = trim_str(attachment.get("nextAction"));
+    goal.reason = attachment.trimmed_str("reason").map(str::to_string);
+    goal.next_action = attachment.trimmed_str("nextAction").map(str::to_string);
     Some(goal)
 }
 
@@ -687,23 +657,20 @@ pub(crate) struct ClaudeTranscriptPoll {
 /// reasoning effort at all — a Haiku session records none, so a missing field
 /// leaves the last known level standing rather than clearing it.
 fn claude_effort_from_transcript_line(value: &Value) -> Option<String> {
-    if value.get("type").and_then(Value::as_str) != Some("assistant") {
+    if value.str_field("type") != Some("assistant") {
         return None;
     }
     value
-        .get("effort")
-        .and_then(Value::as_str)
-        .map(str::trim)
-        .filter(|effort| !effort.is_empty())
+        .trimmed_str("effort")
         .map(|effort| effort.chars().take(64).collect())
 }
 
 /// Whether an attachment record switches ultracode on or off.
 fn claude_ultracode_from_transcript_line(value: &Value) -> Option<bool> {
-    if value.get("type").and_then(Value::as_str) != Some("attachment") {
+    if value.str_field("type") != Some("attachment") {
         return None;
     }
-    match value.pointer("/attachment/type").and_then(Value::as_str)? {
+    match value.str_at("/attachment/type")? {
         "ultra_effort_enter" => Some(true),
         "ultra_effort_exit" => Some(false),
         _ => None,

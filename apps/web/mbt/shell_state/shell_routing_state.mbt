@@ -33,7 +33,6 @@ pub(all) struct MbtStartupGatePlan {
 }
 
 ///|
-#export_name("ssPlanStartupGate")
 pub fn ss_plan_startup_gate(input : MbtStartupGateInput) -> MbtStartupGatePlan {
   let hasChannelKey = match input.channelKey {
     Some(s) => s.length() > 0
@@ -157,7 +156,6 @@ pub(all) struct MbtFocusDispatchPlan {
 }
 
 ///|
-#export_name("ssPlanFocusDispatch")
 pub fn ss_plan_focus_dispatch(
   input : MbtFocusDispatchInput,
 ) -> MbtFocusDispatchPlan {
@@ -220,7 +218,6 @@ pub(all) struct MbtWorkspaceLoadPlan {
 }
 
 ///|
-#export_name("ssPlanWorkspaceLoad")
 pub fn ss_plan_workspace_load(
   input : MbtWorkspaceLoadPlanInput,
 ) -> MbtWorkspaceLoadPlan {
@@ -285,7 +282,6 @@ pub(all) struct MbtRouteSelectionDiffPlan {
 }
 
 ///|
-#export_name("ssPlanRouteSelectionChange")
 pub fn ss_plan_route_selection_change(
   input : MbtRouteSelectionDiffInput,
 ) -> MbtRouteSelectionDiffPlan {
@@ -336,7 +332,6 @@ pub(all) struct MbtLastConversationReopenPlan {
 }
 
 ///|
-#export_name("ssPlanLastConversationReopen")
 pub fn ss_plan_last_conversation_reopen(
   input : MbtLastConversationReopenInput,
 ) -> MbtLastConversationReopenPlan {
@@ -371,7 +366,6 @@ pub(all) struct MbtReopenedFallbackPlan {
 }
 
 ///|
-#export_name("ssPlanReopenedConversationFallback")
 pub fn ss_plan_reopened_conversation_fallback(
   input : MbtReopenedFallbackInput,
 ) -> MbtReopenedFallbackPlan {
@@ -412,7 +406,6 @@ pub(all) struct MbtWorkingSpaceRedirectPlan {
 }
 
 ///|
-#export_name("ssPlanWorkingSpaceRedirect")
 pub fn ss_plan_working_space_redirect(
   input : MbtWorkingSpaceRedirectInput,
 ) -> MbtWorkingSpaceRedirectPlan {
@@ -465,7 +458,6 @@ pub(all) struct MbtCanonicalPathSyncPlan {
 }
 
 ///|
-#export_name("ssPlanCanonicalPathSync")
 pub fn ss_plan_canonical_path_sync(
   input : MbtCanonicalPathSyncInput,
 ) -> MbtCanonicalPathSyncPlan {
@@ -485,7 +477,6 @@ pub fn ss_plan_canonical_path_sync(
 }
 
 ///|
-#export_name("ssViewPreservesReturnLocation")
 pub fn ss_view_preserves_return_location(view : String) -> Bool {
   view == "admin" ||
   view == "settings" ||
@@ -505,7 +496,6 @@ pub(all) struct MbtDesktopSetupAutoOpenInput {
 }
 
 ///|
-#export_name("ssShouldAutoOpenDesktopSetup")
 pub fn ss_should_auto_open_desktop_setup(
   input : MbtDesktopSetupAutoOpenInput,
 ) -> Bool {
@@ -533,7 +523,6 @@ pub(all) struct MbtRevokedSpacesAuditResult {
 }
 
 ///|
-#export_name("ssAuditRevokedSpaces")
 pub fn ss_audit_revoked_spaces(
   input : MbtRevokedSpacesAuditInput,
 ) -> MbtRevokedSpacesAuditResult {
@@ -583,7 +572,6 @@ pub(all) struct MbtHistoryCacheShownInput {
 }
 
 ///|
-#export_name("ssIsHistoryCacheShown")
 pub fn ss_is_history_cache_shown(input : MbtHistoryCacheShownInput) -> Bool {
   let selectedId = match input.selectedChannelId {
     Some(id) => if id.length() > 0 { id } else { return false }
@@ -628,7 +616,6 @@ pub(all) struct MbtAgentTraceReconcilePlan {
 }
 
 ///|
-#export_name("ssPlanAgentTraceChannelReconcile")
 pub fn ss_plan_agent_trace_channel_reconcile(
   input : MbtAgentTraceReconcileInput,
 ) -> MbtAgentTraceReconcilePlan {
@@ -687,7 +674,6 @@ pub(all) struct MbtAgentTraceInvalidatePlan {
 }
 
 ///|
-#export_name("ssPlanAgentTraceInvalidate")
 pub fn ss_plan_agent_trace_invalidate(
   input : MbtAgentTraceInvalidateInput,
 ) -> MbtAgentTraceInvalidatePlan {
@@ -754,7 +740,6 @@ pub(all) struct MbtOlderPrefetchEligibilityInput {
 }
 
 ///|
-#export_name("ssCanPrewarmOlderHistory")
 pub fn ss_can_prewarm_older_history(
   input : MbtOlderPrefetchEligibilityInput,
 ) -> Bool {
@@ -789,7 +774,6 @@ pub(all) struct MbtEmbedDisplayState {
 }
 
 ///|
-#export_name("ssDeriveEmbedDisplayState")
 pub fn ss_derive_embed_display_state(
   input : MbtEmbedDisplayStateInput,
 ) -> MbtEmbedDisplayState {
@@ -829,7 +813,6 @@ pub(all) struct MbtAppViewChangePlan {
 }
 
 ///|
-#export_name("ssPlanAppViewChange")
 pub fn ss_plan_app_view_change(
   input : MbtAppViewChangeInput,
 ) -> MbtAppViewChangePlan {
@@ -862,7 +845,6 @@ pub(all) struct MbtOpenHumanProfilePlan {
 }
 
 ///|
-#export_name("ssPlanOpenHumanProfile")
 pub fn ss_plan_open_human_profile(
   input : MbtOpenHumanProfileInput,
 ) -> MbtOpenHumanProfilePlan {
@@ -919,7 +901,6 @@ pub(all) struct MbtRemoteHistoryApplyPlan {
 }
 
 ///|
-#export_name("ssPlanRemoteHistoryApply")
 pub fn ss_plan_remote_history_apply(
   input : MbtRemoteHistoryApplyInput,
 ) -> MbtRemoteHistoryApplyPlan {

@@ -69,7 +69,6 @@ pub(all) struct MbtAttributedShareParams {
 }
 
 ///|
-#export_name("computeAttributedShareParams")
 pub fn compute_attributed_share_params(
   source : String,
   medium : String,
@@ -100,7 +99,6 @@ pub(all) struct MbtXIntentPlan {
 }
 
 ///|
-#export_name("computeXIntentPlan")
 pub fn compute_x_intent_plan(
   title : String,
   quote : String,
@@ -132,7 +130,6 @@ pub fn compute_x_intent_plan(
 }
 
 ///|
-#export_name("buildPublicOgPreviewPath")
 pub fn build_public_og_preview_path(
   origin : String,
   kind : String,
@@ -146,7 +143,6 @@ pub fn build_public_og_preview_path(
 }
 
 ///|
-#export_name("buildPublicSignupPath")
 pub fn build_public_signup_path(
   kind : String,
   public_id_or_target_id : String,

@@ -30,7 +30,6 @@ const OKF_VERSION_MBT : String = "0.2"
 const OKF_PAGE_TYPE_MBT : String = "xMatrix Page"
 
 ///|
-#export_name("okfIsReservedFile")
 pub fn okf_is_reserved_file(path : String) -> Bool {
   let slash = str_last_index_of_char(path, 0x2F)
   let base = if slash < 0 { path } else { slice_str(path, slash + 1, path.length()) }
@@ -69,7 +68,6 @@ fn next_cp_at(s : String, i : Int) -> (Int, Int) {
 }
 
 ///|
-#export_name("okfAgentNameSlugRaw")
 pub fn okf_agent_name_slug_raw(normalizedLabel : String) -> String {
   let len = normalizedLabel.length()
   let buf = StringBuilder()
@@ -94,7 +92,6 @@ pub fn okf_agent_name_slug_raw(normalizedLabel : String) -> String {
 }
 
 ///|
-#export_name("okfFormatActor")
 pub fn okf_format_actor(
   kind : String,
   id : String,
@@ -157,7 +154,6 @@ fn strip_list_marker(line : String) -> String {
 }
 
 ///|
-#export_name("okfPageDescription")
 pub fn okf_page_description(body : String) -> String? {
   let lines = split_char(body, 0x0A)
   let mut fenced = false
@@ -250,7 +246,6 @@ fn lookup_page_file(
 }
 
 ///|
-#export_name("okfLinkPages")
 pub fn okf_link_pages(
   body : String,
   fileKeys : FixedArray[String],
@@ -337,7 +332,6 @@ pub fn okf_link_pages(
 }
 
 ///|
-#export_name("okfResolveBundlePath")
 pub fn okf_resolve_bundle_path(fromFile : String, link : String) -> String? {
   let parts : Array[String] = []
   if !str_starts_with(link, "/") {
@@ -468,7 +462,6 @@ fn has_uri_scheme(s : String) -> Bool {
 }
 
 ///|
-#export_name("okfUnlinkPages")
 pub fn okf_unlink_pages(
   body : String,
   file : String,
@@ -566,7 +559,6 @@ pub fn okf_unlink_pages(
 }
 
 ///|
-#export_name("okfConceptDocument")
 pub fn okf_concept_document(
   page : MbtOkfPageConcept,
   fileKeys : FixedArray[String],
@@ -596,7 +588,6 @@ pub fn okf_concept_document(
 }
 
 ///|
-#export_name("okfSplitFrontmatter")
 pub fn okf_split_frontmatter(text : String) -> MbtOkfFrontmatterSplit {
   let normalized = if text.length() > 0 && cu_at(text, 0) == 0xFEFF {
     slice_str(text, 1, text.length())
@@ -647,7 +638,6 @@ pub fn okf_split_frontmatter(text : String) -> MbtOkfFrontmatterSplit {
 }
 
 ///|
-#export_name("okfFrontmatterTitle")
 pub fn okf_frontmatter_title(frontmatter : String?) -> String? {
   let fm = match frontmatter {
     Some(s) => s
@@ -754,7 +744,6 @@ fn replace_newlines_with_space(s : String) -> String {
 }
 
 ///|
-#export_name("okfIndexDocument")
 pub fn okf_index_document(
   heading : String,
   entries : FixedArray[MbtOkfIndexEntry],

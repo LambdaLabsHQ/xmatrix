@@ -33,7 +33,6 @@ pub(all) struct MbtSendChannelPlan {
 }
 
 ///|
-#export_name("ssPlanSendChannelMessage")
 pub fn ss_plan_send_channel_message(
   input : MbtSendChannelGuardInput,
 ) -> MbtSendChannelPlan {
@@ -104,7 +103,6 @@ pub(all) struct MbtDeliverOutgoingPlan {
 }
 
 ///|
-#export_name("ssPlanDeliverOutgoingMessage")
 pub fn ss_plan_deliver_outgoing_message(
   input : MbtDeliverOutgoingInput,
 ) -> MbtDeliverOutgoingPlan {
@@ -149,7 +147,6 @@ pub(all) struct MbtOutgoingWatermarkResult {
 }
 
 ///|
-#export_name("ssAdvanceChannelWatermark")
 pub fn ss_advance_channel_watermark(
   input : MbtOutgoingWatermarkInput,
 ) -> MbtOutgoingWatermarkResult {
@@ -169,7 +166,6 @@ pub(all) struct MbtConnectorResultChannelCandidate {
 }
 
 ///|
-#export_name("ssSelectConnectorResultChannelIndex")
 pub fn ss_select_connector_result_channel_index(
   candidates : FixedArray[MbtConnectorResultChannelCandidate],
 ) -> Int {
@@ -210,7 +206,6 @@ pub(all) struct MbtOutgoingSendFailurePlan {
 }
 
 ///|
-#export_name("ssPlanOutgoingSendFailure")
 pub fn ss_plan_outgoing_send_failure(
   input : MbtOutgoingSendFailureInput,
 ) -> MbtOutgoingSendFailurePlan {
@@ -274,7 +269,6 @@ pub(all) struct MbtResolveUnsentPlan {
 }
 
 ///|
-#export_name("ssPlanResolveUnsentMessage")
 pub fn ss_plan_resolve_unsent_message(
   input : MbtResolveUnsentInput,
 ) -> MbtResolveUnsentPlan {
@@ -303,7 +297,6 @@ pub(all) struct MbtExtensionPendingCheckInput {
 }
 
 ///|
-#export_name("ssShouldStageExtensionPendingMessage")
 pub fn ss_should_stage_extension_pending_message(
   input : MbtExtensionPendingCheckInput,
 ) -> Bool {
@@ -317,7 +310,6 @@ pub(all) struct MbtAttachmentIdentity {
 }
 
 ///|
-#export_name("ssFilterNewEditAttachments")
 pub fn ss_filter_new_edit_attachments(
   candidates : FixedArray[MbtAttachmentIdentity],
   existing : FixedArray[MbtAttachmentIdentity],
@@ -364,7 +356,6 @@ pub(all) struct MbtAttachmentRefResolveResult {
 }
 
 ///|
-#export_name("ssResolveEditAttachmentRef")
 pub fn ss_resolve_edit_attachment_ref(
   input : MbtAttachmentRefResolveInput,
 ) -> MbtAttachmentRefResolveResult {
@@ -419,7 +410,6 @@ pub(all) struct MbtEditMessagePlan {
 }
 
 ///|
-#export_name("ssPlanEditMessage")
 pub fn ss_plan_edit_message(input : MbtEditMessagePlanInput) -> MbtEditMessagePlan {
   let mut hasBaseBody = false
   let mut baseBody = ""
@@ -484,7 +474,6 @@ pub(all) struct MbtReconciledAttachmentMeta {
 }
 
 ///|
-#export_name("ssReconcileCommittedAttachments")
 pub fn ss_reconcile_committed_attachments(
   items : FixedArray[MbtReconcileAttachmentItem],
   committed : FixedArray[MbtCommittedAttachmentRef],
@@ -525,7 +514,6 @@ pub(all) struct MbtChangeMessageGuardInput {
 }
 
 ///|
-#export_name("ssCanChangeMessage")
 pub fn ss_can_change_message(input : MbtChangeMessageGuardInput) -> Bool {
   input.hasToken &&
   input.hasTargetChannelId &&
@@ -542,7 +530,6 @@ pub(all) struct MbtQuestionnairePatchCheckInput {
 }
 
 ///|
-#export_name("ssShouldOptimisticallyPatchQuestionnaire")
 pub fn ss_should_optimistically_patch_questionnaire(
   input : MbtQuestionnairePatchCheckInput,
 ) -> Bool {
@@ -550,13 +537,11 @@ pub fn ss_should_optimistically_patch_questionnaire(
 }
 
 ///|
-#export_name("ssIsPermanentOutboxRefusal")
 pub fn ss_is_permanent_outbox_refusal(isApiError : Bool, status : Int) -> Bool {
   is_permanent_http_outbox_refusal(isApiError, status)
 }
 
 ///|
-#export_name("ssShouldRunEditPictureNormalization")
 pub fn ss_should_run_edit_picture_normalization(
   newAttachmentCount : Int,
   body : String,

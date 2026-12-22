@@ -215,7 +215,6 @@ fn is_valid_uint32(n : Double) -> Bool {
 }
 
 ///|
-#export_name("validateFieldPresence")
 pub fn validate_field_presence(
   field_ids : FixedArray[Double],
   states : FixedArray[Int],
@@ -274,7 +273,6 @@ pub fn validate_field_presence(
 }
 
 ///|
-#export_name("validateLogicalRecord")
 pub fn validate_logical_record(
   field_ids : FixedArray[Double],
   is_presence : FixedArray[Bool],
@@ -1034,7 +1032,6 @@ fn decode_complete(bytes : Bytes) -> CborNode raise CborFail {
 }
 
 ///|
-#export_name("encodeCanonicalCloneCborV1Core")
 pub fn encode_canonical_clone_cbor_v1_core(node : CborNode) -> CborEncodeResult {
   let writer = CborWriter::new()
   try {
@@ -1047,7 +1044,6 @@ pub fn encode_canonical_clone_cbor_v1_core(node : CborNode) -> CborEncodeResult 
 }
 
 ///|
-#export_name("decodeCanonicalCloneCborV1Core")
 pub fn decode_canonical_clone_cbor_v1_core(bytes : Bytes) -> CborDecodeResult {
   try {
     let node = decode_complete(bytes)
@@ -1059,7 +1055,6 @@ pub fn decode_canonical_clone_cbor_v1_core(bytes : Bytes) -> CborDecodeResult {
 }
 
 ///|
-#export_name("digestCanonicalCloneCborV1Core")
 pub fn digest_canonical_clone_cbor_v1_core(node : CborNode) -> CborDigestResult {
   let writer = CborWriter::new()
   try {
@@ -1078,7 +1073,6 @@ pub fn digest_canonical_clone_cbor_v1_core(node : CborNode) -> CborDigestResult 
 }
 
 ///|
-#export_name("digestCanonicalCloneCborV1BytesCore")
 pub fn digest_canonical_clone_cbor_v1_bytes_core(bytes : Bytes) -> CborDigestResult {
   try {
     let _ = decode_complete(bytes)

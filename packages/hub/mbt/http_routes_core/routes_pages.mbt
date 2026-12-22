@@ -45,7 +45,6 @@ fn ascii_filename(raw : String) -> String {
 }
 
 ///|
-#export_name("parsePageErrorPayload")
 pub fn parse_page_error_payload(payload_json : String, status : Int) -> RoutePlan {
   let obj = parse_json_obj(payload_json).unwrap_or(Map([]))
   let code_raw = j_get_trimmed(obj, "code")
@@ -56,7 +55,6 @@ pub fn parse_page_error_payload(payload_json : String, status : Int) -> RoutePla
 }
 
 ///|
-#export_name("checkCrystallizeAudienceContainment")
 pub fn check_crystallize_audience_containment(
   has_effectively_restricted : Bool,
   effectively_restricted : Bool,
@@ -85,7 +83,6 @@ pub fn check_crystallize_audience_containment(
 }
 
 ///|
-#export_name("checkPageMediaHolding")
 pub fn check_page_media_holding(
   referenced : Bool,
   unsaved : Bool,
@@ -103,7 +100,6 @@ pub fn check_page_media_holding(
 }
 
 ///|
-#export_name("etagMatchesIfNoneMatch")
 pub fn etag_matches_if_none_match(
   has_range : Bool,
   if_none_match : String,
@@ -124,7 +120,6 @@ pub fn etag_matches_if_none_match(
 }
 
 ///|
-#export_name("buildPageFileHeadersJson")
 pub fn build_page_file_headers_json(
   entry_file : String,
   entry_mime : String,
@@ -174,7 +169,6 @@ pub fn build_page_file_headers_json(
 }
 
 ///|
-#export_name("validatePageOutputRequest")
 pub fn validate_page_output_request(
   has_bound : Bool,
   bound_instance_id : String,
@@ -195,7 +189,6 @@ pub fn validate_page_output_request(
 }
 
 ///|
-#export_name("validateOverviewBriefingBody")
 pub fn validate_overview_briefing_body(body_json : String) -> String {
   let body = parse_json_obj(body_json).unwrap_or(Map([]))
   let offset = match j_get_safe_int(body, "offsetMinutes") {
@@ -215,7 +208,6 @@ pub fn validate_overview_briefing_body(body_json : String) -> String {
 }
 
 ///|
-#export_name("validateDreamRulesBody")
 pub fn validate_dream_rules_body(body_json : String) -> RoutePlan {
   let body = parse_json_obj(body_json).unwrap_or(Map([]))
   match body.get("pageId") {
@@ -230,7 +222,6 @@ pub fn validate_dream_rules_body(body_json : String) -> RoutePlan {
 }
 
 ///|
-#export_name("validateDreamProposalStateBody")
 pub fn validate_dream_proposal_state_body(body_json : String) -> RoutePlan {
   let body = parse_json_obj(body_json).unwrap_or(Map([]))
   let status = match j_get_str(body, "status") {
@@ -257,7 +248,6 @@ pub fn validate_dream_proposal_state_body(body_json : String) -> RoutePlan {
 }
 
 ///|
-#export_name("validateLiveOverviewPutBody")
 pub fn validate_live_overview_put_body(body_json : String) -> RoutePlan {
   let body = parse_json_obj(body_json).unwrap_or(Map([]))
   let out : Map[String, Json] = Map([])
@@ -284,7 +274,6 @@ pub fn validate_live_overview_put_body(body_json : String) -> RoutePlan {
 }
 
 ///|
-#export_name("validateLiveOverviewInitBody")
 pub fn validate_live_overview_init_body(body_json : String) -> RoutePlan {
   let body = parse_json_obj(body_json).unwrap_or(Map([]))
   let out : Map[String, Json] = Map([])
@@ -305,7 +294,6 @@ pub fn validate_live_overview_init_body(body_json : String) -> RoutePlan {
 }
 
 ///|
-#export_name("planPageGetQuery")
 pub fn plan_page_get_query(
   query_json : String,
   run_channel_id : String,
@@ -350,7 +338,6 @@ pub fn plan_page_get_query(
 }
 
 ///|
-#export_name("planPageLiveTicketRequest")
 pub fn plan_page_live_ticket_request(
   request_json : String,
   is_agent : Bool,
@@ -429,7 +416,6 @@ pub fn plan_page_live_ticket_request(
 }
 
 ///|
-#export_name("validatePageWsUpgrade")
 pub fn validate_page_ws_upgrade(
   upgrade_header : String,
   protocol_header : String,
@@ -444,7 +430,6 @@ pub fn validate_page_ws_upgrade(
 }
 
 ///|
-#export_name("planPagePatchBody")
 pub fn plan_page_patch_body(body_json : String) -> String {
   let body = parse_json_obj(body_json).unwrap_or(Map([]))
   let update : Map[String, Json] = Map([])
@@ -500,7 +485,6 @@ pub fn plan_page_patch_body(body_json : String) -> String {
 }
 
 ///|
-#export_name("collectPageSubtreeIds")
 pub fn collect_page_subtree_ids(
   root_page_id : String,
   tree_pages_json : String,
@@ -551,7 +535,6 @@ pub fn collect_page_subtree_ids(
 }
 
 ///|
-#export_name("validatePageChangesQuery")
 pub fn validate_page_changes_query(since_raw : String) -> RoutePlan {
   if !is_positive_int_str(since_raw) {
     return plan_err(400, "since is a revision", code="invalid_request")
@@ -570,7 +553,6 @@ pub fn validate_page_changes_query(since_raw : String) -> RoutePlan {
 }
 
 ///|
-#export_name("filterSortPageChangesRevisions")
 pub fn filter_sort_page_changes_revisions(
   revisions_json : String,
   since : Int,
@@ -604,7 +586,6 @@ pub fn filter_sort_page_changes_revisions(
 }
 
 ///|
-#export_name("validateRevisionMomentQuery")
 pub fn validate_revision_moment_query(
   revision_raw : String,
   conversation_raw : String,
@@ -633,7 +614,6 @@ pub fn validate_revision_moment_query(
 }
 
 ///|
-#export_name("validatePreReviewRequest")
 pub fn validate_pre_review_request(
   is_matching_run : Bool,
   body_json : String,
@@ -662,7 +642,6 @@ pub fn validate_pre_review_request(
 }
 
 ///|
-#export_name("buildPageAwarenessJson")
 pub fn build_page_awareness_json(
   page_id : String,
   head_revision : Int,
@@ -808,7 +787,6 @@ pub fn build_page_awareness_json(
 }
 
 ///|
-#export_name("analyzePageCommentCreateAnchor")
 pub fn analyze_page_comment_create_anchor(body_json : String) -> String {
   let body = parse_json_obj(body_json).unwrap_or(Map([]))
   let has_block_id = j_get_str(body, "blockId") != None
@@ -851,7 +829,6 @@ pub fn analyze_page_comment_create_anchor(body_json : String) -> String {
 }
 
 ///|
-#export_name("validatePageCommentPatch")
 pub fn validate_page_comment_patch(body_json : String) -> RoutePlan {
   let body = parse_json_obj(body_json).unwrap_or(Map([]))
   let out : Map[String, Json] = Map([])
@@ -871,7 +848,6 @@ pub fn validate_page_comment_patch(body_json : String) -> RoutePlan {
 }
 
 ///|
-#export_name("validatePageEditsQuery")
 pub fn validate_page_edits_query(body_json : String) -> RoutePlan {
   let body = parse_json_obj(body_json).unwrap_or(Map([]))
   let ids = match j_get_arr(body, "messageIds") {
@@ -903,7 +879,6 @@ pub fn validate_page_edits_query(body_json : String) -> RoutePlan {
 }
 
 ///|
-#export_name("parseMemoryCursorTrailLimit")
 pub fn parse_memory_cursor_trail_limit(raw : String) -> Int {
   if !is_ascii_digits(raw) {
     return -1
@@ -915,7 +890,6 @@ pub fn parse_memory_cursor_trail_limit(raw : String) -> Int {
 }
 
 ///|
-#export_name("validateUnlinkPageQuery")
 pub fn validate_unlink_page_query(
   page_id : String,
   conversation_id : String,
@@ -931,7 +905,6 @@ pub fn validate_unlink_page_query(
 }
 
 ///|
-#export_name("mergePageCommentAnchorJson")
 pub fn merge_page_comment_anchor_json(
   existing_anchor_json : String,
   located_json : String,

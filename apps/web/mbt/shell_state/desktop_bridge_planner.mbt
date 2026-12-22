@@ -3,7 +3,6 @@
 ///| updater wall checks, and local workspace/daemon action guards.
 
 ///|
-#export_name("ssComputeWindowTitle")
 pub fn ss_compute_window_title(
   view : String,
   hasSelectedChannel : Bool,
@@ -18,7 +17,6 @@ pub fn ss_compute_window_title(
 }
 
 ///|
-#export_name("ssComputeDesktopFrameClass")
 pub fn ss_compute_desktop_frame_class(
   platform : String?,
   isFullScreen : Bool,
@@ -50,7 +48,6 @@ pub(all) struct MbtLocalSetupReadyInput {
 }
 
 ///|
-#export_name("ssComputeLocalSetupReady")
 pub fn ss_compute_local_setup_ready(input : MbtLocalSetupReadyInput) -> Bool {
   input.hasUser &&
   input.hasLocalMachineName &&
@@ -60,7 +57,6 @@ pub fn ss_compute_local_setup_ready(input : MbtLocalSetupReadyInput) -> Bool {
 }
 
 ///|
-#export_name("ssSumChannelMentionCounts")
 pub fn ss_sum_channel_mention_counts(counts : FixedArray[Int]) -> Int {
   let mut total = 0
   for i = 0; i < counts.length(); i = i + 1 {
@@ -97,7 +93,6 @@ pub(all) struct MbtDesktopNotifSelectResult {
 }
 
 ///|
-#export_name("ssSelectDesktopNotificationEventIndex")
 pub fn ss_select_desktop_notification_event_index(
   input : MbtDesktopNotifSelectInput,
 ) -> MbtDesktopNotifSelectResult {
@@ -128,7 +123,6 @@ pub fn ss_select_desktop_notification_event_index(
 }
 
 ///|
-#export_name("ssFormatDesktopNotificationBody")
 pub fn ss_format_desktop_notification_body(
   agentName : String?,
   eventLabel : String,
@@ -155,7 +149,6 @@ pub(all) struct MbtCliSessionSyncGuardInput {
 }
 
 ///|
-#export_name("ssShouldStartDesktopCliSessionSync")
 pub fn ss_should_start_desktop_cli_session_sync(
   input : MbtCliSessionSyncGuardInput,
 ) -> Bool {
@@ -179,7 +172,6 @@ pub(all) struct MbtCliSessionSavedStepPlan {
 }
 
 ///|
-#export_name("ssPlanDesktopCliSessionSavedStep")
 pub fn ss_plan_desktop_cli_session_saved_step(
   input : MbtCliSessionSavedStepInput,
 ) -> MbtCliSessionSavedStepPlan {
@@ -208,7 +200,6 @@ pub(all) struct MbtReconnectPrecheckInput {
 }
 
 ///|
-#export_name("ssCanReconnectDesktopMachine")
 pub fn ss_can_reconnect_desktop_machine(
   input : MbtReconnectPrecheckInput,
 ) -> Bool {
@@ -234,7 +225,6 @@ pub(all) struct MbtReconnectOwnerSwitchInput {
 }
 
 ///|
-#export_name("ssShouldForceReplaceDesktopOwner")
 pub fn ss_should_force_replace_desktop_owner(
   input : MbtReconnectOwnerSwitchInput,
 ) -> Bool {
@@ -268,7 +258,6 @@ pub(all) struct MbtReconnectPostSavePlan {
 }
 
 ///|
-#export_name("ssPlanReconnectPostSave")
 pub fn ss_plan_reconnect_post_save(
   input : MbtReconnectPostSaveInput,
 ) -> MbtReconnectPostSavePlan {
@@ -308,7 +297,6 @@ pub(all) struct MbtReconnectHostnameFallbackPlan {
 }
 
 ///|
-#export_name("ssResolveReconnectHostnameFallback")
 pub fn ss_resolve_reconnect_hostname_fallback(
   input : MbtReconnectHostnameFallbackInput,
 ) -> MbtReconnectHostnameFallbackPlan {
@@ -347,7 +335,6 @@ pub(all) struct MbtLocalActionGuardResult {
 }
 
 ///|
-#export_name("ssCheckAddLocalWorkspace")
 pub fn ss_check_add_local_workspace(
   input : MbtAddLocalWorkspaceGuardInput,
 ) -> MbtLocalActionGuardResult {
@@ -380,7 +367,6 @@ pub(all) struct MbtDaemonStartGuardPlan {
 }
 
 ///|
-#export_name("ssCheckDesktopDaemonStart")
 pub fn ss_check_desktop_daemon_start(
   input : MbtDaemonStartGuardInput,
 ) -> MbtDaemonStartGuardPlan {
@@ -397,7 +383,6 @@ pub fn ss_check_desktop_daemon_start(
 }
 
 ///|
-#export_name("ssCheckAccountUnchanged")
 pub fn ss_check_account_unchanged(
   sessionUserId : String,
   currentUserId : String?,
@@ -418,7 +403,6 @@ pub fn ss_check_account_unchanged(
 }
 
 ///|
-#export_name("ssShouldCheckLocalRuntime")
 pub fn ss_should_check_local_runtime(
   hasDesktopBridge : Bool,
   localActionBusy : Bool,
@@ -428,7 +412,6 @@ pub fn ss_should_check_local_runtime(
 }
 
 ///|
-#export_name("ssPlanDesktopNotificationReply")
 pub fn ss_plan_desktop_notification_reply(
   hasToken : Bool,
   channelId : String,

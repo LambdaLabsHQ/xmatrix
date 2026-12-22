@@ -30,21 +30,39 @@ function savedCommentSource({ doc, sources, ends, body }: ReturnType<typeof pars
       const { start, end } = range;
       const follow = view && followPassage(view, from, to);
       const original = blockCommentDraft(blockId, body, { quote: body.slice(start, end), range: { start, end } });
+      const detached = (): CommentDraftAnchor => ({
+        ...original,
+        detached: true,
+        range: { start: 0, end: 0 },
+        documentRange: {
+          anchor: { blockId, charOffset: 0 },
+          focus: { blockId, charOffset: 0 },
+          quote: original.quote,
+        },
+      });
       return {
         ...original,
         projectSelection(next) {
           const live = follow?.();
-          if (live === null) return null;
+          if (live === null) return detached();
           if (next === body && !live) return original;
           const parsed = parseSource(next);
           if (live) {
-            if (!live.doc.eq(parsed.doc) || live.doc.textBetween(live.from, live.to, " ", " ") !== text) return null;
-            return savedCommentSource(parsed).draft(blockId, live.from, live.to, false);
+            if (live.doc.eq(parsed.doc)) {
+              return savedCommentSource(parsed).draft(blockId, live.from, live.to, false) ?? detached();
+            }
+            if (next === body) {
+              return createCommentSource()(live.doc).draft(blockId, live.from, live.to, false) ?? detached();
+            }
+            const moved = documentPassageTransform(body, next)(range);
+            return moved
+              ? savedCommentSource(parsed).draft(blockId, moved.passage.from, moved.passage.to, false) ?? detached()
+              : detached();
           }
-          if (parsed.doc.eq(doc)) return savedCommentSource(parsed).draft(blockId, from, to, false);
+          if (parsed.doc.eq(doc)) return savedCommentSource(parsed).draft(blockId, from, to, false) ?? detached();
           const moved = documentPassageTransform(body, next)(range);
-          if (!moved?.preserved || moved.originalText !== moved.text) return null;
-          return savedCommentSource(parsed).draft(blockId, moved.passage.from, moved.passage.to, false);
+          if (!moved) return detached();
+          return savedCommentSource(parsed).draft(blockId, moved.passage.from, moved.passage.to, false) ?? detached();
         },
       };
     },

@@ -5,7 +5,7 @@ import {
   isEdgeHubRouteAllowed as mbtIsEdgeHubRouteAllowed,
   matchesHubTransportSegment as mbtMatchesHubTransportSegment,
   webProxyHubPath as mbtWebProxyHubPath,
-} from "../src/generated/authority_mentions.js";
+} from "../src/generated/protocol_bundle.js";
 
 /**
  * Browser bearer transport. The app, the same-origin Worker and Hub CORS use

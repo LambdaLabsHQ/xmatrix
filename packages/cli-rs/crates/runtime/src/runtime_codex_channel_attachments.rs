@@ -80,12 +80,7 @@ fn seed_attachment_download_bindings(
     // channelId can differ from the auto-join channel) must pass the client
     // gate before product-media HTTP. Hub still rechecks authority.
     for attachment in attachments {
-        if let Some(channel_id) = attachment
-            .channel_id
-            .as_deref()
-            .map(str::trim)
-            .filter(|value| !value.is_empty())
-        {
+        if let Some(channel_id) = attachment.channel_id.as_deref().and_then(non_empty_trimmed) {
             relay.allow_attachment_download_channel(channel_id);
         }
     }
@@ -105,15 +100,9 @@ async fn materialize_local_image_files(
 
     let mut files = LocalImageFiles::empty();
     for attachment in attachments {
-        match load_attachment_bytes(attachment, relay).await {
-            Ok(Some(bytes)) => {
-                let path = write_channel_image_attachment_bytes(attachment, &bytes)?;
-                files.push(attachment, path);
-            }
-            Ok(None) => {}
-            Err(err) => {
-                return Err(err);
-            }
+        if let Some(bytes) = load_attachment_bytes(attachment, relay).await? {
+            let path = write_channel_image_attachment_bytes(attachment, &bytes)?;
+            files.push(attachment, path);
         }
     }
 
@@ -176,18 +165,15 @@ async fn load_attachment_bytes(
         } else {
             let (Some(relay), Some(channel_id), Some(message_id)) = (
                 relay,
-                attachment.channel_id.as_deref(),
-                attachment.message_id.as_deref(),
+                attachment.channel_id.as_deref().and_then(non_empty_trimmed),
+                attachment.message_id.as_deref().and_then(non_empty_trimmed),
             ) else {
                 return Err(CliError::Launch(format!(
                     "Channel attachment {} omitted its body and owner coordinates",
                     attachment.name
                 )));
             };
-            if channel_id.trim().is_empty()
-                || message_id.trim().is_empty()
-                || attachment.id.trim().is_empty()
-            {
+            if attachment.id.trim().is_empty() {
                 return Err(CliError::Launch(format!(
                     "Channel attachment {} omitted its body and owner coordinates",
                     attachment.name
@@ -277,68 +263,51 @@ fn write_channel_image_attachment_bytes(
 }
 
 fn attachment_ephemeral_extension(attachment: &protocol::ChannelAttachment) -> &'static str {
-    match attachment.mime_type.to_ascii_lowercase().as_str() {
-        "image/png" => "png",
-        "image/jpeg" | "image/jpg" => "jpg",
-        "image/webp" => "webp",
-        "image/gif" => "gif",
-        "video/mp4" => "mp4",
-        "video/webm" => "webm",
-        "text/markdown" => "md",
-        "text/plain" => "txt",
-        "application/pdf" => "pdf",
-        "application/zip" => "zip",
-        "application/json" => "json",
-        _ => match Path::new(&attachment.name)
-            .extension()
-            .and_then(|value| value.to_str())
-            .map(str::to_ascii_lowercase)
-            .as_deref()
-        {
-            Some("png") => "png",
-            Some("jpg" | "jpeg") => "jpg",
-            Some("webp") => "webp",
-            Some("gif") => "gif",
-            Some("mp4") => "mp4",
-            Some("webm") => "webm",
-            Some("md" | "markdown") => "md",
-            Some("txt") => "txt",
-            Some("pdf") => "pdf",
-            Some("zip") => "zip",
-            Some("json") => "json",
-            _ => "bin",
-        },
+    const TABLE: &[(&[&str], &[&str], &str)] = &[
+        (&["image/png"], &["png"], "png"),
+        (&["image/jpeg", "image/jpg"], &["jpg", "jpeg"], "jpg"),
+        (&["image/webp"], &["webp"], "webp"),
+        (&["image/gif"], &["gif"], "gif"),
+        (&["video/mp4"], &["mp4"], "mp4"),
+        (&["video/webm"], &["webm"], "webm"),
+        (&["text/markdown"], &["md", "markdown"], "md"),
+        (&["text/plain"], &["txt"], "txt"),
+        (&["application/pdf"], &["pdf"], "pdf"),
+        (&["application/zip"], &["zip"], "zip"),
+        (&["application/json"], &["json"], "json"),
+    ];
+    let mime = attachment.mime_type.to_ascii_lowercase();
+    if let Some((_, _, ext)) = TABLE.iter().find(|(mimes, _, _)| mimes.contains(&mime.as_str())) {
+        return ext;
     }
+    let file_ext = Path::new(&attachment.name)
+        .extension()
+        .and_then(|v| v.to_str())
+        .map(str::to_ascii_lowercase);
+    file_ext
+        .as_deref()
+        .and_then(|ext| TABLE.iter().find(|(_, exts, _)| exts.contains(&ext)).map(|t| t.2))
+        .unwrap_or("bin")
 }
 
 fn decode_channel_image_attachment_data_url(
     attachment: &protocol::ChannelAttachment,
 ) -> error::Result<Vec<u8>> {
-    let (header, encoded) = attachment
-        .data_url
-        .trim()
-        .split_once(',')
-        .ok_or_else(|| CliError::Launch("Invalid channel image attachment data URL".into()))?;
-    let Some((scheme, metadata)) = header.split_once(':') else {
-        return Err(CliError::Launch(
-            "Invalid channel image attachment data URL".into(),
-        ));
-    };
+    let invalid = || CliError::Launch("Invalid channel image attachment data URL".into());
+    let (header, encoded) = attachment.data_url.trim().split_once(',').ok_or_else(invalid)?;
+    let (scheme, metadata) = header.split_once(':').ok_or_else(invalid)?;
     if !scheme.eq_ignore_ascii_case("data") {
-        return Err(CliError::Launch(
-            "Invalid channel image attachment data URL".into(),
-        ));
+        return Err(invalid());
     }
     let mut metadata_parts = metadata.split(';');
     let media_type = metadata_parts
         .next()
         .filter(|value| !value.is_empty())
-        .ok_or_else(|| CliError::Launch("Invalid channel image attachment data URL".into()))?;
-    let has_base64_marker = metadata_parts.any(|part| part.eq_ignore_ascii_case("base64"));
-    if !media_type.eq_ignore_ascii_case(&attachment.mime_type) || !has_base64_marker {
-        return Err(CliError::Launch(
-            "Invalid channel image attachment data URL".into(),
-        ));
+        .ok_or_else(invalid)?;
+    if !media_type.eq_ignore_ascii_case(&attachment.mime_type)
+        || !metadata_parts.any(|part| part.eq_ignore_ascii_case("base64"))
+    {
+        return Err(invalid());
     }
 
     base64::engine::general_purpose::STANDARD

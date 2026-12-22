@@ -1828,13 +1828,11 @@ fn run_json_validator(raw_json : String, f : (Json) -> Map[String, Json]?) -> St
 }
 
 ///|
-#export_name("validateDocumentWindowTokenJson")
 pub fn validate_document_window_token_json(raw_json : String) -> String? {
   run_json_validator(raw_json, parse_window_token_value)
 }
 
 ///|
-#export_name("validateUnifiedDocumentRefJson")
 pub fn validate_unified_document_ref_json(raw_json : String) -> String? {
   run_json_validator(raw_json, fn(v) {
     match parse_unified_ref_value(v) {
@@ -1845,31 +1843,26 @@ pub fn validate_unified_document_ref_json(raw_json : String) -> String? {
 }
 
 ///|
-#export_name("validateDocumentEndpointJson")
 pub fn validate_document_endpoint_json(raw_json : String) -> String? {
   run_json_validator(raw_json, parse_endpoint_value)
 }
 
 ///|
-#export_name("validateDirectedDocumentRangeJson")
 pub fn validate_directed_document_range_json(raw_json : String) -> String? {
   run_json_validator(raw_json, parse_directed_range_value)
 }
 
 ///|
-#export_name("validateChannelDocumentPatchRequestJson")
 pub fn validate_channel_document_patch_request_json(raw_json : String) -> String? {
   run_json_validator(raw_json, parse_patch_request_value)
 }
 
 ///|
-#export_name("validateChannelDocumentCursorRequestJson")
 pub fn validate_channel_document_cursor_request_json(raw_json : String) -> String? {
   run_json_validator(raw_json, parse_cursor_request_value)
 }
 
 ///|
-#export_name("validateCrossSourceCommentSpanJson")
 pub fn validate_cross_source_comment_span_json(raw_json : String) -> String? {
   run_json_validator(raw_json, fn(v) {
     match parse_cross_source_span_value(v) {
@@ -1880,31 +1873,26 @@ pub fn validate_cross_source_comment_span_json(raw_json : String) -> String? {
 }
 
 ///|
-#export_name("validateChannelDocumentCommentPayloadJson")
 pub fn validate_channel_document_comment_payload_json(raw_json : String) -> String? {
   run_json_validator(raw_json, parse_comment_payload_value)
 }
 
 ///|
-#export_name("validateChannelDocumentCommentCreateRequestJson")
 pub fn validate_channel_document_comment_create_request_json(raw_json : String) -> String? {
   run_json_validator(raw_json, parse_comment_create_request_value)
 }
 
 ///|
-#export_name("validateChannelDocumentCommentUpdateRequestJson")
 pub fn validate_channel_document_comment_update_request_json(raw_json : String) -> String? {
   run_json_validator(raw_json, parse_comment_update_request_value)
 }
 
 ///|
-#export_name("validateDocumentTransactionRequestJson")
 pub fn validate_document_transaction_request_json(raw_json : String) -> String? {
   run_json_validator(raw_json, parse_transaction_request_value)
 }
 
 ///|
-#export_name("validateDocumentTransactionUndoRequestJson")
 pub fn validate_document_transaction_undo_request_json(raw_json : String) -> String? {
   run_json_validator(raw_json, parse_transaction_undo_request_value)
 }
@@ -1971,7 +1959,6 @@ fn parse_atx_heading_line(line : String) -> (Int, String)? {
 }
 
 ///|
-#export_name("scanMarkdownHeadingStep")
 pub fn scan_markdown_heading_step(
   raw_line : String,
   active_fence_char : String?,
@@ -2053,7 +2040,6 @@ pub fn scan_markdown_heading_step(
 }
 
 ///|
-#export_name("extractChannelDocumentOutlineMbt")
 pub fn extract_channel_document_outline_mbt(text : String) -> FixedArray[ExtractedOutlineHeading] {
   if text.length() == 0 {
     return []
@@ -2243,7 +2229,6 @@ fn strip_single_star_emphasis(src : String) -> String {
 }
 
 ///|
-#export_name("plainOutlineHeadingText")
 pub fn plain_outline_heading_text(raw : String) -> String {
   let s1 = strip_markdown_links(raw, true)
   let s2 = strip_markdown_links(s1, false)
@@ -2283,7 +2268,6 @@ fn starts_with_comment_or_norn_fence(body : String) -> Bool {
 }
 
 ///|
-#export_name("isOutlineEligibleChannelBodyMbt")
 pub fn is_outline_eligible_channel_body_mbt(body : String, metadata_json : String) -> Bool {
   if body.length() == 0 || starts_with_comment_or_norn_fence(body) {
     return false

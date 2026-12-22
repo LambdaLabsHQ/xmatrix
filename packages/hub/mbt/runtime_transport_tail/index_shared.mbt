@@ -2,7 +2,6 @@
 /// Effect-as-Data pure helpers, route authorization, invite emails & mentions for `index-shared.ts`.
 
 ///|
-#export_name("mergeVaryHeaderMbt")
 pub fn merge_vary_header(existing : String, value : String) -> String {
   if existing.length() == 0 {
     return value
@@ -52,7 +51,6 @@ fn is_simple_email(s : String) -> Bool {
 }
 
 ///|
-#export_name("normalizeInviteEmailsJson")
 pub fn normalize_invite_emails_json(raw_json : String) -> String {
   let arr = match parse_json_arr(raw_json) {
     Some(a) => a
@@ -94,7 +92,6 @@ fn format_en_us_int(n : Int64) -> String {
 }
 
 ///|
-#export_name("formatCountMbt")
 pub fn format_count(has_value : Bool, value : Double, noun : String) -> String {
   if !has_value || value.is_nan() || value.is_inf() {
     return ""
@@ -125,7 +122,6 @@ fn escape_html_str(s : String) -> String {
 }
 
 ///|
-#export_name("buildSpaceInviteEmailJson")
 pub fn build_space_invite_email_json(payload_json : String) -> String {
   let obj = parse_json_obj(payload_json).unwrap_or(Map([]))
   let space_name = obj_str_or(obj, "spaceName", "")
@@ -201,7 +197,6 @@ pub fn build_space_invite_email_json(payload_json : String) -> String {
 }
 
 ///|
-#export_name("isLoopbackHostMbt")
 pub fn is_loopback_host(hostname : String) -> Bool {
   let h = to_ascii_lower(hostname)
   h == "127.0.0.1" || h == "localhost" || h == "::1" || h == "[::1]"
@@ -624,7 +619,6 @@ fn match_attachment_write_route(m : String, path : String, segs : Array[String])
 
 ///|
 /// Returns: "allow" | "deny" | "check_transfer:<encodedChannelId>"
-#export_name("evaluateAgentRunHttpRouteMbt")
 pub fn evaluate_agent_run_http_route(
   http_method : String,
   path : String,
@@ -684,7 +678,6 @@ pub fn evaluate_agent_run_http_route(
 }
 
 ///|
-#export_name("isValidBlobVisibilityScopeMbt")
 pub fn is_valid_blob_visibility_scope(scope : String) -> Bool {
   let sep = index_of_char(scope, 0x3A, 0)
   if sep <= 0 {
@@ -699,13 +692,11 @@ pub fn is_valid_blob_visibility_scope(scope : String) -> Bool {
 }
 
 ///|
-#export_name("isValidRelayChannelIdMbt")
 pub fn is_valid_relay_channel_id(value : String) -> Bool {
   value.length() > 0 && value.length() <= 200 && value == trim_str(value)
 }
 
 ///|
-#export_name("buildProductCommandIdMbt")
 pub fn build_product_command_id(
   family : String,
   stable_id : String,
@@ -743,7 +734,6 @@ fn is_mention_ident_char(c : Int) -> Bool {
 }
 
 ///|
-#export_name("shieldLeadingMentionTokenMbt")
 pub fn shield_leading_mention_token(token : String) -> String {
   if token.length() > 0 && cu_at(token, 0) == 0x40 {
     "@\u{200B}\{sub_str(token, 1, token.length())}"
@@ -753,7 +743,6 @@ pub fn shield_leading_mention_token(token : String) -> String {
 }
 
 ///|
-#export_name("legacyAppConnectorActionLabelMbt")
 pub fn legacy_app_connector_action_label(
   app_id : String,
   action_id : String,
@@ -780,7 +769,6 @@ pub(all) struct LeadingAppMentionParsed {
 }
 
 ///|
-#export_name("parseLeadingAppMentionTokenMbt")
 pub fn parse_leading_app_mention_token(body : String) -> LeadingAppMentionParsed {
   let empty : LeadingAppMentionParsed = {
     found: false,
@@ -858,7 +846,6 @@ pub fn parse_leading_app_mention_token(body : String) -> LeadingAppMentionParsed
 }
 
 ///|
-#export_name("resolveClientKeyMbt")
 pub fn resolve_client_key(
   cf_connecting_ip : String,
   x_forwarded_for : String,
@@ -881,7 +868,6 @@ pub fn resolve_client_key(
 }
 
 ///|
-#export_name("extractRouteReportIdsJson")
 pub fn extract_route_report_ids_json(params_json : String) -> String {
   let obj = parse_json_obj(params_json).unwrap_or(Map([]))
   let out : Map[String, Json] = Map([])
@@ -897,13 +883,11 @@ pub fn extract_route_report_ids_json(params_json : String) -> String {
 }
 
 ///|
-#export_name("trimHubOriginMbt")
 pub fn trim_hub_origin(configured : String) -> String {
   trim_end_char(trim_str(configured), 0x2F)
 }
 
 ///|
-#export_name("planAuthCorsHeadersJson")
 pub fn plan_auth_cors_headers_json(
   allowed_origin : String,
   request_headers : String,
@@ -929,7 +913,6 @@ pub fn plan_auth_cors_headers_json(
 }
 
 ///|
-#export_name("planRelayR2PrivateErrorJson")
 pub fn plan_relay_r2_private_error_json(
   status : Int,
   error_msg : String,
@@ -967,7 +950,6 @@ pub fn plan_relay_r2_private_error_json(
 }
 
 ///|
-#export_name("planPrivateUploadScopeCheckMbt")
 pub fn plan_private_upload_scope_check(
   requested_scope_id : String,
   expected_space_scope : String,
@@ -985,7 +967,6 @@ pub fn plan_private_upload_scope_check(
 }
 
 ///|
-#export_name("matchKnownAppMentionMbt")
 pub fn match_known_app_mention(
   app_id : String,
   action_id : String,
@@ -1008,7 +989,6 @@ pub fn match_known_app_mention(
 }
 
 ///|
-#export_name("planRequestFailureJson")
 pub fn plan_request_failure_json(
   kind : String,
   message : String,
@@ -1037,7 +1017,6 @@ pub fn plan_request_failure_json(
 }
 
 ///|
-#export_name("buildInferredAppMentionJson")
 pub fn build_inferred_app_mention_json(
   canonical_token : String,
   provider_id : String,

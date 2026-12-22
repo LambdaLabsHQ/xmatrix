@@ -221,7 +221,6 @@ fn sanitize_watermark_val(j : Json) -> Json? {
 }
 
 ///|
-#export_name("sanitizeRunLaunchContextWatermarkJson")
 pub fn sanitize_run_launch_context_watermark_json(valueJson : String) -> String? {
   match parse_json_opt(valueJson) {
     Some(j) =>
@@ -234,7 +233,6 @@ pub fn sanitize_run_launch_context_watermark_json(valueJson : String) -> String?
 }
 
 ///|
-#export_name("parseAgentInstanceHibernationAttachmentJson")
 pub fn parse_agent_instance_hibernation_attachment_json(
   valueJson : String,
   nowMs : Double,

@@ -15,7 +15,6 @@ pub(all) struct MbtProofSummaryLabels {
 }
 
 ///|
-#export_name("ptmFormatDuration")
 pub fn ptm_format_duration(total_ms : Double) -> String {
   let rounded = vw_round(total_ms / 1000.0).to_int()
   let seconds = if rounded < 0 { 0 } else { rounded }
@@ -41,7 +40,6 @@ pub fn ptm_format_duration(total_ms : Double) -> String {
 }
 
 ///|
-#export_name("ptmActorKey")
 pub fn ptm_actor_key(
   sender_instance_id : String,
   sender_kind : String,
@@ -60,7 +58,6 @@ pub fn ptm_actor_key(
 }
 
 ///|
-#export_name("ptmResolveExplicitSubjectBlockId")
 pub fn ptm_resolve_explicit_subject_block_id(
   activity_subject : String,
   meta_subject : String,
@@ -87,7 +84,6 @@ pub fn ptm_resolve_explicit_subject_block_id(
 }
 
 ///|
-#export_name("ptmPlanMergeTrace")
 pub fn ptm_plan_merge_trace(
   existing_ids : FixedArray[String],
   incoming_id : String,
@@ -139,7 +135,6 @@ fn ensure_actor_bucket(
 }
 
 ///|
-#export_name("ptmPlanActorGroupsJson")
 pub fn ptm_plan_actor_groups_json(input_json : String) -> String {
   let root = match vw_parse_sentinel(input_json) {
     Some(v) =>
@@ -253,7 +248,6 @@ pub fn ptm_plan_actor_groups_json(input_json : String) -> String {
 }
 
 ///|
-#export_name("ptmFormatActorProofLine")
 pub fn ptm_format_actor_proof_line(
   turn_count : Int,
   duration_ms : Double,
@@ -280,7 +274,6 @@ pub fn ptm_format_actor_proof_line(
 }
 
 ///|
-#export_name("ptmBuildSummaryLabels")
 pub fn ptm_build_summary_labels(
   total_turns : Int,
   total_duration_ms : Double,

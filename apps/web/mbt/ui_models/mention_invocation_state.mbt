@@ -20,7 +20,6 @@ fn can_chip_animate(label : String) -> Bool {
 }
 
 ///|
-#export_name("invocationChipStatusJson")
 pub fn invocation_chip_status_json(
   label : String,
   detail : String,
@@ -35,7 +34,6 @@ pub fn invocation_chip_status_json(
 }
 
 ///|
-#export_name("invocationWorkingFor")
 pub fn invocation_working_for(started_at_ms : Double, now_ms : Double) -> String {
   let raw = js_round((now_ms - started_at_ms) / 1000.0)
   let seconds = if raw > 0.0 { raw.to_int() } else { 0 }
@@ -92,7 +90,6 @@ fn make_view_json(
 }
 
 ///|
-#export_name("invocationInstanceCallViewJson")
 pub fn invocation_instance_call_view_json(input_json : String) -> String {
   let obj = match parse_sentinel_root(input_json) {
     Some(v) => as_plain_obj(v).unwrap_or(Map([]))
@@ -254,7 +251,6 @@ pub fn invocation_instance_call_view_json(input_json : String) -> String {
 }
 
 ///|
-#export_name("invocationFailureStageLabel")
 pub fn invocation_failure_stage_label(stage : String) -> String {
   match stage {
     "relay.await_confirmation" => "Waiting for connection confirmation"
@@ -272,7 +268,6 @@ pub fn invocation_failure_stage_label(stage : String) -> String {
 }
 
 ///|
-#export_name("invocationFailureDescription")
 pub fn invocation_failure_description(code : String) -> String {
   match code {
     "relay.registration_timeout" =>
@@ -591,7 +586,6 @@ fn compute_startup_view(
 }
 
 ///|
-#export_name("invocationSummonViewJson")
 pub fn invocation_summon_view_json(
   launch_json : String,
   records_json : String,
@@ -720,7 +714,6 @@ pub fn invocation_summon_view_json(
 }
 
 ///|
-#export_name("invocationContinuationViewJson")
 pub fn invocation_continuation_view_json(
   record_json : String,
   unavailable : Bool,
@@ -829,7 +822,6 @@ pub fn invocation_continuation_view_json(
 }
 
 ///|
-#export_name("invocationHandoffViewJson")
 pub fn invocation_handoff_view_json(
   record_json : String?,
   auto : Bool,
@@ -901,7 +893,6 @@ pub fn invocation_handoff_view_json(
 }
 
 ///|
-#export_name("invocationHandoffSuccessorLaunchIndex")
 pub fn invocation_handoff_successor_launch_index(
   source_mentions : FixedArray[String],
   created_ats : FixedArray[String],
@@ -934,7 +925,6 @@ pub fn invocation_handoff_successor_launch_index(
 }
 
 ///|
-#export_name("invocationStopViewJson")
 pub fn invocation_stop_view_json(
   receipts_json : String,
   summary_phase : String,
@@ -1092,7 +1082,6 @@ pub fn invocation_stop_view_json(
 }
 
 ///|
-#export_name("invocationTurnInterruptViewJson")
 pub fn invocation_turn_interrupt_view_json(
   notices_json : String?,
   fresh : Bool,
@@ -1230,7 +1219,6 @@ pub fn invocation_turn_interrupt_view_json(
 }
 
 ///|
-#export_name("invocationControlViewJson")
 pub fn invocation_control_view_json(
   invocation_json : String,
   outcome_json : String?,
@@ -1431,7 +1419,6 @@ pub fn invocation_control_view_json(
 }
 
 ///|
-#export_name("invocationControlNextStepJson")
 pub fn invocation_control_next_step_json(
   target : String,
   text : String,
@@ -1499,7 +1486,6 @@ pub fn invocation_control_next_step_json(
 }
 
 ///|
-#export_name("invocationLifecycleRefusalViewJson")
 pub fn invocation_lifecycle_refusal_view_json(
   bodies : FixedArray[String],
   first_sent_at : String?,
@@ -1525,7 +1511,6 @@ pub fn invocation_lifecycle_refusal_view_json(
 }
 
 ///|
-#export_name("invocationStartupDuration")
 pub fn invocation_startup_duration(times_ms : FixedArray[Double]) -> String? {
   let mut count = 0
   let mut min_ms = 0.0
@@ -1573,7 +1558,6 @@ pub fn invocation_startup_duration(times_ms : FixedArray[Double]) -> String? {
 }
 
 ///|
-#export_name("invocationLaunchInstanceOrdinal")
 pub fn invocation_launch_instance_ordinal(instance_id : String?) -> Int {
   let raw = match instance_id {
     Some(s) => trim_js(s)
@@ -1597,7 +1581,6 @@ pub fn invocation_launch_instance_ordinal(instance_id : String?) -> Int {
 }
 
 ///|
-#export_name("invocationMatchMessageLaunchesJson")
 pub fn invocation_match_message_launches_json(input_json : String) -> String {
   let root = match parse_sentinel_root(input_json) {
     Some(v) => as_plain_obj(v).unwrap_or(Map([]))

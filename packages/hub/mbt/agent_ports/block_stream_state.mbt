@@ -162,7 +162,6 @@ pub(all) struct MbtBlockStreamResultInput {
 }
 
 ///|
-#export_name("blockStreamRegistryCreate")
 pub fn block_stream_registry_create() -> BlockStreamRegistry {
   { active: Map([]), last_live_revs: Map([]), live_rev_order: [] }
 }
@@ -193,7 +192,6 @@ fn record_live_rev_internal(
 }
 
 ///|
-#export_name("blockStreamRecordLiveRev")
 pub fn block_stream_record_live_rev(
   reg : BlockStreamRegistry,
   block_id : String,
@@ -203,7 +201,6 @@ pub fn block_stream_record_live_rev(
 }
 
 ///|
-#export_name("blockStreamHasActive")
 pub fn block_stream_has_active(
   reg : BlockStreamRegistry,
   instance_id : String,
@@ -212,7 +209,6 @@ pub fn block_stream_has_active(
 }
 
 ///|
-#export_name("blockStreamPrepareOpen")
 pub fn block_stream_prepare_open(
   reg : BlockStreamRegistry,
   instance_id : String,
@@ -242,7 +238,6 @@ pub fn block_stream_prepare_open(
 }
 
 ///|
-#export_name("blockStreamCommitOpen")
 pub fn block_stream_commit_open(
   reg : BlockStreamRegistry,
   input : MbtBlockStreamOpenCommitInput,
@@ -306,7 +301,6 @@ fn empty_delta_effect(action : String) -> MbtBlockStreamDeltaEffect {
 }
 
 ///|
-#export_name("blockStreamHandleDeltaResult")
 pub fn block_stream_handle_delta_result(
   reg : BlockStreamRegistry,
   input : MbtBlockStreamDeltaInput,
@@ -379,7 +373,6 @@ pub fn block_stream_handle_delta_result(
 }
 
 ///|
-#export_name("blockStreamCommitDeltaReopen")
 pub fn block_stream_commit_delta_reopen(
   reg : BlockStreamRegistry,
   instance_id : String,
@@ -409,7 +402,6 @@ pub fn block_stream_commit_delta_reopen(
 }
 
 ///|
-#export_name("blockStreamCheckCloseGuards")
 pub fn block_stream_check_close_guards(
   has_final_body : Bool,
   has_raw_say_marker : Bool,
@@ -434,7 +426,6 @@ pub fn block_stream_check_close_guards(
 }
 
 ///|
-#export_name("blockStreamPrepareCloseRecovery")
 pub fn block_stream_prepare_close_recovery(
   reg : BlockStreamRegistry,
   instance_id : String,
@@ -515,7 +506,6 @@ pub fn block_stream_prepare_close_recovery(
 }
 
 ///|
-#export_name("blockStreamUntrack")
 pub fn block_stream_untrack(
   reg : BlockStreamRegistry,
   instance_id : String,
@@ -536,7 +526,6 @@ pub fn block_stream_untrack(
 }
 
 ///|
-#export_name("blockStreamFinishClose")
 pub fn block_stream_finish_close(
   reg : BlockStreamRegistry,
   instance_id : String,
@@ -564,7 +553,6 @@ pub fn block_stream_finish_close(
 }
 
 ///|
-#export_name("blockStreamTakeAllForInstance")
 pub fn block_stream_take_all_for_instance(
   reg : BlockStreamRegistry,
   instance_id : String,
@@ -582,7 +570,6 @@ pub fn block_stream_take_all_for_instance(
 }
 
 ///|
-#export_name("buildBlockStreamResultJson")
 pub fn build_block_stream_result_json(
   input : MbtBlockStreamResultInput,
 ) -> String {
@@ -607,7 +594,6 @@ pub fn build_block_stream_result_json(
 }
 
 ///|
-#export_name("agentStreamAuthorLabel")
 pub fn agent_stream_author_label(
   agent_name : String,
   channel_instance_id : String,
@@ -620,7 +606,6 @@ pub fn agent_stream_author_label(
 }
 
 ///|
-#export_name("buildAgentStreamSenderJson")
 pub fn build_agent_stream_sender_json(
   agent_id : String,
   agent_name : String,

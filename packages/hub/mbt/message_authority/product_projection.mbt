@@ -14,7 +14,6 @@ fn edited_by_from_meta_map(meta : Map[String, Json]?) -> Map[String, Json]? {
 ///|
 /// Projects a single stored PostgreSQL message row + decoded payload + pre-evaluated
 /// protocol helpers into the canonical product message JSON object.
-#export_name("projectProductMessageJson")
 pub fn project_product_message_json(input_json : String) -> String {
   let inp = match parse_json_obj(input_json) {
     Some(m) => m
@@ -232,7 +231,6 @@ pub fn project_product_message_json(input_json : String) -> String {
 ///|
 /// Validates a `threadSummary` shape (channelId, updatedAt, non-negative safe
 /// integer replyCount) and caps replies to 2.
-#export_name("validateProductThreadSummaryJson")
 pub fn validate_product_thread_summary_json(summary_json : String) -> String {
   let summary = match parse_json_obj(summary_json) {
     Some(m) => m
@@ -276,7 +274,6 @@ pub fn validate_product_thread_summary_json(summary_json : String) -> String {
 
 ///|
 /// Builds the canonical tombstone product message for recall/delete fanout.
-#export_name("buildTombstoneProductMessageJson")
 pub fn build_tombstone_product_message_json(
   candidate_json : String,
   from_json : String,
@@ -327,7 +324,6 @@ pub fn build_tombstone_product_message_json(
 ///|
 /// Builds the moved product update payload, stripping any stale `afterMessageId`
 /// and attaching `entityVersion`, new `afterMessageId`, and `movedBy`.
-#export_name("buildMovedProductUpdateJson")
 pub fn build_moved_product_update_json(
   product_json : String,
   entity_version_json : String,
@@ -361,7 +357,6 @@ pub fn build_moved_product_update_json(
 ///     body, isRetiredPlan, isOutlineEligible }]`
 /// Scans lines tracking fenced code blocks (backticks/tildes) across messages,
 /// extracting ATX h1–h3 headings and stripping inline Markdown formatting.
-#export_name("projectMessageOutlineEntriesJson")
 pub fn project_message_outline_entries_json(candidates_json : String) -> String {
   let candidates = match parse_json_arr(candidates_json) {
     Some(arr) => arr

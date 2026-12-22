@@ -37,7 +37,6 @@ fn check_opt_nonneg_int_field(m : Map[String, Json], key : String) -> Bool {
 }
 
 ///|
-#export_name("ilIsValidFrameJson")
 pub fn il_is_valid_frame_json(raw_json : String, append_max_chars : Int) -> Bool {
   let root = match vw_parse_sentinel(raw_json) {
     Some(v) => v
@@ -97,7 +96,6 @@ fn non_empty_opt_str(m : Map[String, Json], key : String) -> String? {
 }
 
 ///|
-#export_name("ilApplyFrameJson")
 pub fn il_apply_frame_json(
   held_json : String,
   frame_json : String,
@@ -366,7 +364,6 @@ pub fn il_apply_frame_json(
 }
 
 ///|
-#export_name("ilClearLiveWorkJson")
 pub fn il_clear_live_work_json(
   worker_json : String,
   message_id : String,
@@ -394,7 +391,6 @@ pub fn il_clear_live_work_json(
 }
 
 ///|
-#export_name("ilLiveLabel")
 pub fn il_live_label(has_entry : Bool, state : String, tool_name : String) -> String? {
   if !has_entry {
     return None
@@ -417,7 +413,6 @@ fn live_state_matches_verb(state : String, verb : String) -> Bool {
 }
 
 ///|
-#export_name("ilResolvePhaseSince")
 pub fn il_resolve_phase_since(
   has_progress : Bool,
   progress_state : String,
@@ -444,7 +439,6 @@ pub fn il_resolve_phase_since(
 }
 
 ///|
-#export_name("ilFormatProgress")
 pub fn il_format_progress(
   has_progress : Bool,
   label : String,

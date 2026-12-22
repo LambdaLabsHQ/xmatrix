@@ -257,7 +257,6 @@ fn select_projection_to_json(
 }
 
 ///|
-#export_name("parseSelectProjectionJson")
 pub fn parse_select_projection_json(expression : String) -> MbtSelectParseResult {
   let source = trim_js(expression)
   if source.length() == 0 {
@@ -515,7 +514,6 @@ fn project_select_object(
 }
 
 ///|
-#export_name("applySelectProjectionJson")
 pub fn apply_select_projection_json(
   valueJson : String,
   projectionJson : String,

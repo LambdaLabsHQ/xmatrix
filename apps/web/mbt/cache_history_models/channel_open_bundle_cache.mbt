@@ -83,7 +83,6 @@ pub(all) struct MbtDiskBundleAdmissionPlan {
 }
 
 ///|
-#export_name("cobcAdvanceOpeningFrameVisit")
 pub fn cobc_advance_opening_frame_visit(
   prev_channel_id : String?,
   prev_visit_id : Int,
@@ -140,7 +139,6 @@ pub fn cobc_advance_opening_frame_visit(
 }
 
 ///|
-#export_name("cobcBundledPageEditsTtlMs")
 pub fn cobc_bundled_page_edits_ttl_ms(
   has_revision : Bool,
   versioned_ttl_ms : Double,
@@ -150,7 +148,6 @@ pub fn cobc_bundled_page_edits_ttl_ms(
 }
 
 ///|
-#export_name("cobcCanApplySidecars")
 pub fn cobc_can_apply_sidecars(
   has_held : Bool,
   held_rev : Double,
@@ -167,7 +164,6 @@ pub fn cobc_can_apply_sidecars(
 }
 
 ///|
-#export_name("cobcShouldRecordSidecarRevision")
 pub fn cobc_should_record_sidecar_revision(
   has_held : Bool,
   held_rev : Double,
@@ -177,7 +173,6 @@ pub fn cobc_should_record_sidecar_revision(
 }
 
 ///|
-#export_name("cobcNormalizeContentRevision")
 pub fn cobc_normalize_content_revision(
   has_value : Bool,
   value : Double,
@@ -190,7 +185,6 @@ pub fn cobc_normalize_content_revision(
 }
 
 ///|
-#export_name("cobcParsePageRevisionKey")
 pub fn cobc_parse_page_revision_key(
   key : String,
   doc_page_id : String,
@@ -225,7 +219,6 @@ pub fn cobc_parse_page_revision_key(
 }
 
 ///|
-#export_name("cobcMergeKeyedOrder")
 pub fn cobc_merge_keyed_order(
   prev_keys : FixedArray[String],
   next_keys : FixedArray[String],
@@ -256,7 +249,6 @@ pub fn cobc_merge_keyed_order(
 }
 
 ///|
-#export_name("cobcMergeUniqueStrings")
 pub fn cobc_merge_unique_strings(
   prev : FixedArray[String],
   next : FixedArray[String],
@@ -281,7 +273,6 @@ pub fn cobc_merge_unique_strings(
 }
 
 ///|
-#export_name("cobcPlanBundledLaunchesUpdate")
 pub fn cobc_plan_bundled_launches_update(
   now : Double,
   ttl_ms : Double,
@@ -305,7 +296,6 @@ pub fn cobc_plan_bundled_launches_update(
 }
 
 ///|
-#export_name("cobcPlanBundledPageEditsSeed")
 pub fn cobc_plan_bundled_page_edits_seed(
   now : Double,
   unversioned_ttl_ms : Double,
@@ -345,7 +335,6 @@ pub fn cobc_plan_bundled_page_edits_seed(
 }
 
 ///|
-#export_name("cobcPlanPageEditsQueryAction")
 pub fn cobc_plan_page_edits_query_action(
   after_channel : FixedArray[String],
   has_normalized_rev : Bool,
@@ -387,7 +376,6 @@ pub fn cobc_plan_page_edits_query_action(
 }
 
 ///|
-#export_name("cobcCanReadBundledLaunches")
 pub fn cobc_can_read_bundled_launches(
   now : Double,
   ttl_ms : Double,
@@ -411,7 +399,6 @@ pub fn cobc_can_read_bundled_launches(
 }
 
 ///|
-#export_name("cobcPlanReadBundledPageEdits")
 pub fn cobc_plan_read_bundled_page_edits(
   now : Double,
   unversioned_ttl_ms : Double,
@@ -465,7 +452,6 @@ pub fn cobc_plan_read_bundled_page_edits(
 }
 
 ///|
-#export_name("cobcPlanPrefetchEditSnapshots")
 pub fn cobc_plan_prefetch_edit_snapshots(
   candidate_page_ids : FixedArray[String],
   candidate_revisions : FixedArray[Int],
@@ -497,7 +483,6 @@ pub fn cobc_plan_prefetch_edit_snapshots(
 }
 
 ///|
-#export_name("cobcPlanMissingEmbedPageIds")
 pub fn cobc_plan_missing_embed_page_ids(
   candidate_page_ids : FixedArray[String],
   cached_page_ids : FixedArray[String],
@@ -523,7 +508,6 @@ pub fn cobc_plan_missing_embed_page_ids(
 }
 
 ///|
-#export_name("cobcPlanPersistedBundleRefs")
 pub fn cobc_plan_persisted_bundle_refs(
   link_page_ids : FixedArray[String],
   link_needs_doc : FixedArray[Bool],
@@ -608,7 +592,6 @@ pub fn cobc_plan_persisted_bundle_refs(
 }
 
 ///|
-#export_name("cobcPlanDiskOpenBundleAdmission")
 pub fn cobc_plan_disk_open_bundle_admission(
   admit_channel_metadata : Bool,
   admit_window_sidecars : Bool,

@@ -122,7 +122,6 @@ fn bounded_opt_id(v : String?) -> String? {
 }
 
 ///|
-#export_name("workTargetMetadataValue")
 pub fn work_target_metadata_value(
   mode : String,
   targetInstanceId : String?,
@@ -137,13 +136,11 @@ pub fn work_target_metadata_value(
 }
 
 ///|
-#export_name("workTargetInstanceIdOf")
 pub fn work_target_instance_id_of(raw : String?) -> String? {
   bounded_opt_id(raw)
 }
 
 ///|
-#export_name("effectiveEditMentionScope")
 pub fn effective_edit_mention_scope(
   nextBody : String,
   hasPreviousBody : Bool,
@@ -209,7 +206,6 @@ pub fn effective_edit_mention_scope(
 }
 
 ///|
-#export_name("canonicalEditWakeMentionScope")
 pub fn canonical_edit_wake_mention_scope(
   hasBroadcast : Bool,
   hasExact : Bool,
@@ -234,7 +230,6 @@ pub fn canonical_edit_wake_mention_scope(
 }
 
 ///|
-#export_name("addedSummonTexts")
 pub fn added_summon_texts(
   previousSummons : FixedArray[String],
   nextSummons : FixedArray[String],
@@ -266,7 +261,6 @@ pub fn added_summon_texts(
 }
 
 ///|
-#export_name("shouldResolveDefaultWorkTarget")
 pub fn should_resolve_default_work_target(
   input : MbtDefaultWorkTargetInput,
 ) -> Bool {
@@ -296,7 +290,6 @@ pub fn should_resolve_default_work_target(
 }
 
 ///|
-#export_name("isStructuralContextMessage")
 pub fn is_structural_context_message(
   hasContainerKind : Bool,
   containerKind : String,
@@ -314,7 +307,6 @@ pub fn is_structural_context_message(
 }
 
 ///|
-#export_name("channelMessageDeliveryIntent")
 pub fn channel_message_delivery_intent(
   isStructuralContext : Bool,
   hasAutoLaunch : Bool,
@@ -328,7 +320,6 @@ pub fn channel_message_delivery_intent(
 }
 
 ///|
-#export_name("agentChannelMessageDeliveryIntent")
 pub fn agent_channel_message_delivery_intent(
   input : MbtAgentDeliveryIntentInput,
 ) -> String {
@@ -383,7 +374,6 @@ pub fn agent_channel_message_delivery_intent(
 }
 
 ///|
-#export_name("agentChannelMessageRequestsInterrupt")
 pub fn agent_channel_message_requests_interrupt(
   senderKind : String,
   deliveryIntent : String,
@@ -392,7 +382,6 @@ pub fn agent_channel_message_requests_interrupt(
 }
 
 ///|
-#export_name("agentChannelMessageMaySteer")
 pub fn agent_channel_message_may_steer(
   requestsInterrupt : Bool,
   addressesRecipient : Bool,
@@ -401,7 +390,6 @@ pub fn agent_channel_message_may_steer(
 }
 
 ///|
-#export_name("agentEditedMessageShouldWake")
 pub fn agent_edited_message_should_wake(
   input : MbtEditedWakeInput,
 ) -> Bool {
@@ -429,7 +417,6 @@ pub fn agent_edited_message_should_wake(
 }
 
 ///|
-#export_name("agentEditedMessageMaySteer")
 pub fn agent_edited_message_may_steer(
   senderKind : String,
   addressesRecipient : Bool,
@@ -438,7 +425,6 @@ pub fn agent_edited_message_may_steer(
 }
 
 ///|
-#export_name("normalizeChannelMessageFields")
 pub fn normalize_channel_message_fields(
   input : MbtChannelMessageFieldsInput,
 ) -> MbtChannelMessageFieldsResult? {

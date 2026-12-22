@@ -1,0 +1,26 @@
+import {
+  "xmatrix/protocol_mbt/authority_mentions",
+  "xmatrix/protocol_mbt/cbor_crypto",
+  "xmatrix/protocol_mbt/channel_doc",
+  "xmatrix/protocol_mbt/collab_routing",
+  "xmatrix/protocol_mbt/connector_manifests",
+  "xmatrix/protocol_mbt/feed_cards",
+  "xmatrix/protocol_mbt/markdown_ast",
+  "xmatrix/protocol_mbt/notion",
+  "xmatrix/protocol_mbt/page_diff_cards",
+  "xmatrix/protocol_mbt/page_presence_contracts",
+  "xmatrix/protocol_mbt/preview",
+  "xmatrix/protocol_mbt/runtime_contracts",
+  "xmatrix/protocol_mbt/voice_harness",
+  "xmatrix/protocol_mbt/workspace_import",
+}
+
+pkgtype(kind: "foreign_library")
+
+options(
+  link: {
+    "js": {
+      "format": "esm",
+    },
+  },
+)

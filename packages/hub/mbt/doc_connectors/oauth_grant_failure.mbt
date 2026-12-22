@@ -137,7 +137,6 @@ fn is_valid_grant_reason(s : String) -> Bool {
 }
 
 ///|
-#export_name("diagnoseGoogleGrantValidationJson")
 pub fn diagnose_google_grant_validation_json(
   provider_id : String,
   initial : Bool,
@@ -333,7 +332,6 @@ pub fn diagnose_google_grant_validation_json(
 }
 
 ///|
-#export_name("buildOAuthDiagnosticPayloadJson")
 pub fn build_oauth_diagnostic_payload_json(
   provider_id : String,
   has_diagnostic : Bool,
@@ -531,7 +529,6 @@ fn extract_oauth_failure_metadata_from_raw(raw : String) -> Array[String] {
 }
 
 ///|
-#export_name("connectorOAuthFailureMetadataJson")
 pub fn connector_oauth_failure_metadata_json(
   extra_sentinel_json : String,
 ) -> String {

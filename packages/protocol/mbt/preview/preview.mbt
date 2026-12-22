@@ -729,7 +729,6 @@ fn without_discussion_heads(body : String) -> String {
 }
 
 ///|
-#export_name("stripCommentHeaderForPreview")
 pub fn strip_comment_header_for_preview(body : String) -> String {
   if !starts_with_at(body, 0, "```comment") {
     return body
@@ -2055,7 +2054,6 @@ fn truncate_preview_balanced(normalized : String, max_length : Int32) -> String 
 }
 
 ///|
-#export_name("prepareBodyForPreviewLabel")
 pub fn prepare_body_for_preview_label(body : String) -> String {
   let without_head = without_discussion_heads(body)
   let base = if without_head.length() == 0 { body } else { without_head }
@@ -2063,7 +2061,6 @@ pub fn prepare_body_for_preview_label(body : String) -> String {
 }
 
 ///|
-#export_name("finalizeLabeledPreview")
 pub fn finalize_labeled_preview(labeled : String) -> String {
   let normalized = postgres_json_text(
     normalize_markdown_to_preview_line(labeled),
@@ -2072,7 +2069,6 @@ pub fn finalize_labeled_preview(labeled : String) -> String {
 }
 
 ///|
-#export_name("compactMessageBodyPreviewPlain")
 pub fn compact_message_body_preview_plain(body : String) -> String {
   finalize_labeled_preview(prepare_body_for_preview_label(body))
 }
@@ -2118,7 +2114,6 @@ fn inline_preview_segments_array(source : String) -> Array[RawPreviewSegment] {
 }
 
 ///|
-#export_name("inlinePreviewSegmentsCore")
 pub fn inline_preview_segments_core(
   source : String,
 ) -> FixedArray[RawPreviewSegment] {
@@ -2126,7 +2121,6 @@ pub fn inline_preview_segments_core(
 }
 
 ///|
-#export_name("plainPreviewText")
 pub fn plain_preview_text(source : String) -> String {
   let segs = inline_preview_segments_array(source)
   if segs.length() == 0 {

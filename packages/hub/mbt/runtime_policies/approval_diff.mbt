@@ -8,13 +8,11 @@ const APPROVAL_MAX_VALUE_CHARS : Int = 160
 const APPROVAL_MAX_SCRUB_DEPTH : Int = 24
 
 ///|
-#export_name("isForbiddenObjectKey")
 pub fn is_forbidden_object_key(key : String) -> Bool {
   key == "__proto__" || key == "constructor" || key == "prototype"
 }
 
 ///|
-#export_name("isConnectorSecretKey")
 pub fn is_connector_secret_key(key : String) -> Bool {
   let lower = ascii_to_lower(key)
   str_contains(lower, "password") ||
@@ -75,7 +73,6 @@ fn find_forbidden_in_json(j : Json, depth : Int) -> String? {
 }
 
 ///|
-#export_name("findForbiddenObjectKeyJson")
 pub fn find_forbidden_object_key_json(valueJson : String, depth : Int) -> String? {
   if depth > APPROVAL_MAX_SCRUB_DEPTH {
     return Some("__depth__")
@@ -115,7 +112,6 @@ fn has_secret_key_in_json(j : Json, depth : Int) -> Bool {
 }
 
 ///|
-#export_name("hasSecretKeyNameJson")
 pub fn has_secret_key_name_json(valueJson : String, depth : Int) -> Bool {
   if depth > APPROVAL_MAX_SCRUB_DEPTH {
     return false
@@ -154,7 +150,6 @@ fn scrub_secrets_json_val(j : Json, depth : Int) -> Json {
 }
 
 ///|
-#export_name("scrubConnectorSecretsJson")
 pub fn scrub_connector_secrets_json(valueJson : String, depth : Int) -> String {
   if depth > APPROVAL_MAX_SCRUB_DEPTH {
     return json_string_literal("[depth limit]")
@@ -322,7 +317,6 @@ fn is_delete_summary_key(k : String) -> Bool {
 }
 
 ///|
-#export_name("describeResourceDiffJson")
 pub fn describe_resource_diff_json(
   httpMethod : String,
   hasBefore : Bool,
@@ -392,7 +386,6 @@ pub fn describe_resource_diff_json(
 }
 
 ///|
-#export_name("buildApprovalPreviewJson")
 pub fn build_approval_preview_json(
   intent : String?,
   httpMethod : String,

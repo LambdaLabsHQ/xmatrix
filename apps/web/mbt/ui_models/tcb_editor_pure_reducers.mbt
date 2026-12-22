@@ -9,7 +9,6 @@ pub(all) struct TcbImeEnvelopeDecision {
 }
 
 ///|
-#export_name("tcbReduceImeEnvelopePlan")
 pub fn tcb_reduce_ime_envelope_plan(
   kind : String,
   is_trusted : Bool,
@@ -119,7 +118,6 @@ fn token_end_forward_iter(text : String, idx : Int) -> Int {
 }
 
 ///|
-#export_name("tcbAnalyzeStaleSafeCompletion")
 pub fn tcb_analyze_stale_safe_completion(
   current_doc : String,
   base_draft : String,
@@ -217,7 +215,6 @@ pub(all) struct TcbLedgerPrep {
 }
 
 ///|
-#export_name("tcbPrepareSemanticLedger")
 pub fn tcb_prepare_semantic_ledger(
   op_id : String,
   prev_op_id : String?,
@@ -259,7 +256,6 @@ pub fn tcb_prepare_semantic_ledger(
 }
 
 ///|
-#export_name("tcbLedgerContextMatches")
 pub fn tcb_ledger_context_matches(
   current_doc : String,
   transformed_pos : Int,

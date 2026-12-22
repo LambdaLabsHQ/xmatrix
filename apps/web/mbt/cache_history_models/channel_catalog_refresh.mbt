@@ -61,7 +61,6 @@ pub(all) struct MbtCommitResolvePlan {
 }
 
 ///|
-#export_name("ccrNextCatalogLeases")
 pub fn ccr_next_catalog_leases(
   held_key : String,
   held_session : String,
@@ -117,7 +116,6 @@ pub fn ccr_next_catalog_leases(
 }
 
 ///|
-#export_name("ccrCoalesceCatalogChanges")
 pub fn ccr_coalesce_catalog_changes(
   details : FixedArray[MbtCatalogChangeDetail],
 ) -> FixedArray[MbtCatalogChangeDetail] {
@@ -175,7 +173,6 @@ pub fn ccr_coalesce_catalog_changes(
 }
 
 ///|
-#export_name("ccrQueryCatalogRevision")
 pub fn ccr_query_catalog_revision(page_revisions : FixedArray[Double]) -> Double {
   let len = page_revisions.length()
   if len == 0 {
@@ -200,7 +197,6 @@ pub fn ccr_query_catalog_revision(page_revisions : FixedArray[Double]) -> Double
 }
 
 ///|
-#export_name("ccrPlanObserveRevision")
 pub fn ccr_plan_observe_revision(
   revision : Double,
   current_watermark : Double,
@@ -231,13 +227,11 @@ pub fn ccr_plan_observe_revision(
 }
 
 ///|
-#export_name("ccrIsSearchCatalogQuery")
 pub fn ccr_is_search_catalog_query(seg5 : String, seg6 : String) -> Bool {
   seg5 == "catalog" && seg6 == "search"
 }
 
 ///|
-#export_name("ccrIsConversationList")
 pub fn ccr_is_conversation_list(
   seg6 : String,
   seg7 : String,
@@ -248,7 +242,6 @@ pub fn ccr_is_conversation_list(
 }
 
 ///|
-#export_name("ccrInConversationList")
 pub fn ccr_in_conversation_list(
   channel_space_id : String,
   space_id : String,
@@ -268,7 +261,6 @@ pub fn ccr_in_conversation_list(
 }
 
 ///|
-#export_name("ccrPlanMessageQueryMoves")
 pub fn ccr_plan_message_query_moves(
   messages : FixedArray[MbtCatalogMessageEvent],
   listed_ids : FixedArray[String],
@@ -423,7 +415,6 @@ pub fn ccr_plan_message_query_moves(
 }
 
 ///|
-#export_name("ccrPlanResolveChunks")
 pub fn ccr_plan_resolve_chunks(
   unknown_ids : FixedArray[String],
   limit : Int,
@@ -457,7 +448,6 @@ pub fn ccr_plan_resolve_chunks(
 }
 
 ///|
-#export_name("ccrPlanCommitResolve")
 pub fn ccr_plan_commit_resolve(
   has_held : Bool,
   held_generation : Int,

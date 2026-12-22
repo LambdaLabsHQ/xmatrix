@@ -128,7 +128,6 @@ fn find_query_param(search : String, key : String) -> String? {
 }
 
 ///|
-#export_name("wnhNavPathBase")
 pub fn wnh_nav_path_base(normalized_path : String) -> String {
   let len = normalized_path.length()
   for i = 0; i < len; i = i + 1 {
@@ -140,7 +139,6 @@ pub fn wnh_nav_path_base(normalized_path : String) -> String {
 }
 
 ///|
-#export_name("wnhInferNavEntryMeta")
 pub fn wnh_infer_nav_entry_meta(
   pathname : String,
   search : String,
@@ -212,7 +210,6 @@ fn resolve_entry_title_kind(
 }
 
 ///|
-#export_name("wnhCreateInitial")
 pub fn wnh_create_initial(
   normalized_path : String,
   inferred_title : String,
@@ -241,7 +238,6 @@ pub fn wnh_create_initial(
 }
 
 ///|
-#export_name("wnhPush")
 pub fn wnh_push(
   state : MbtNavHistoryState,
   normalized_path : String,
@@ -308,7 +304,6 @@ pub fn wnh_push(
 }
 
 ///|
-#export_name("wnhReplace")
 pub fn wnh_replace(
   state : MbtNavHistoryState,
   normalized_path : String,
@@ -374,7 +369,6 @@ pub fn wnh_replace(
 }
 
 ///|
-#export_name("wnhUpdateCurrentMeta")
 pub fn wnh_update_current_meta(
   state : MbtNavHistoryState,
   title : String,
@@ -421,7 +415,6 @@ pub fn wnh_update_current_meta(
 }
 
 ///|
-#export_name("wnhUpdateCurrentScrollTop")
 pub fn wnh_update_current_scroll_top(
   state : MbtNavHistoryState,
   raw_scroll_top : Double,
@@ -465,7 +458,6 @@ pub fn wnh_update_current_scroll_top(
 }
 
 ///|
-#export_name("wnhNavShortcutDirection")
 pub fn wnh_nav_shortcut_direction(
   key : String,
   code : String,
@@ -512,7 +504,6 @@ pub fn wnh_nav_shortcut_direction(
 }
 
 ///|
-#export_name("wnhSyncOnPopState")
 pub fn wnh_sync_on_pop_state(
   state : MbtNavHistoryState,
   has_entry_id : Bool,
@@ -591,7 +582,6 @@ pub fn wnh_sync_on_pop_state(
 }
 
 ///|
-#export_name("wnhPlanScrollRestoreTick")
 pub fn wnh_plan_scroll_restore_tick(
   has_scroller : Bool,
   scroll_height : Double,
@@ -621,7 +611,6 @@ pub fn wnh_plan_scroll_restore_tick(
 }
 
 ///|
-#export_name("wnhPlanJumpDelta")
 pub fn wnh_plan_jump_delta(
   target_index : Int,
   current_index : Int,
