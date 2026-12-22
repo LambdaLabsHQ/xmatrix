@@ -37,7 +37,8 @@ async function webWorkerFixture(prefix, fallbackSource) {
     import fallbackHandler from "./pages.mjs";
     export default createNativeWebWorker({ fallbackHandler });`);
   await writeFile(`${root}/package.json`, '{"type":"module"}');
-  await writeFile(`${dir}/package.json`, '{"type":"module"}');
+  const webPkg = JSON.parse(await readFile(new URL("../apps/web/package.json", import.meta.url), "utf8"));
+  await writeFile(`${dir}/package.json`, JSON.stringify({ type: "module", ...(webPkg.imports ? { imports: webPkg.imports } : {}) }));
   await writeFile(`${root}/version.json`, await readFile(new URL("../version.json", import.meta.url)));
   // Static Node contract checks can run before `@xmatrix/protocol` has been built;
   // build it once on demand so every `@xmatrix/protocol/*` subpath resolves cleanly.
@@ -63,6 +64,11 @@ async function webWorkerFixture(prefix, fallbackSource) {
     "junction",
   );
   await mkdir(`${dir}/src/lib`, { recursive: true });
+  await symlink(
+    fileURLToPath(new URL("../apps/web/src/generated", import.meta.url)),
+    `${dir}/src/generated`,
+    "junction",
+  );
   for (const file of ["app-shell-route.ts", "xmatrix-proxy-routes.ts", "xmatrix-proxy-handlers.ts"]) {
     await cp(fileURLToPath(new URL(`../apps/web/src/lib/${file}`, import.meta.url)), `${dir}/src/lib/${file}`);
   }

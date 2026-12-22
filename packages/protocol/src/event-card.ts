@@ -1,3 +1,5 @@
+import { asRecord, decodeRecord, filterArr, oneOf } from "./codec.js";
+
 /*
  * An App event as a card in the message stream. The Hub writes it on the
  * message's metadata; the Web draws it in the reader's own language, so every
@@ -30,32 +32,32 @@ export interface EventCard {
 
 const PROVIDER_ID = /^[a-z0-9-]{1,64}$/u;
 const MAX_EXCERPT_CHARS = 1_200;
-
-function words(value: unknown): EventCardWords | undefined {
-  if (!value || typeof value !== "object") return undefined;
-  const { en, zh } = value as Record<string, unknown>;
-  return typeof en === "string" && en && typeof zh === "string" && zh ? { en, zh } : undefined;
-}
+const nonEmptyRaw = (v: unknown) => (typeof v === "string" && v ? v : undefined);
+const words = (value: unknown): EventCardWords | undefined =>
+  decodeRecord(value, { en: nonEmptyRaw, zh: nonEmptyRaw });
 
 /** The card on a message's metadata, or nothing when it is absent or not one this build draws. */
 export function eventCardOf(metadata: unknown): EventCard | undefined {
-  const card = metadata && typeof metadata === "object" ? (metadata as Record<string, unknown>)[EVENT_CARD_METADATA_KEY] : undefined;
-  if (!card || typeof card !== "object") return undefined;
-  const record = card as Record<string, unknown>;
-  const title = words(record.title);
-  if (!title || (record.tone !== "good" && record.tone !== "bad" && record.tone !== "plain")) return undefined;
-  const provider = typeof record.provider === "string" && PROVIDER_ID.test(record.provider) ? record.provider : undefined;
-  const excerpt = typeof record.excerpt === "string" && record.excerpt.trim()
-    ? record.excerpt.trim().slice(0, MAX_EXCERPT_CHARS) : undefined;
-  const link = record.link && typeof record.link === "object" ? record.link as Record<string, unknown> : undefined;
-  const label = words(link?.label);
-  const note = words(record.note);
-  return { tone: record.tone,
+  const card = asRecord(asRecord(metadata)?.[EVENT_CARD_METADATA_KEY]);
+  if (!card) return undefined;
+  const head = decodeRecord(card, { tone: oneOf(["good", "bad", "plain"] as const), title: words });
+  if (!head) return undefined;
+  const provider = typeof card.provider === "string" && PROVIDER_ID.test(card.provider) ? card.provider : undefined;
+  const excerpt = typeof card.excerpt === "string" && card.excerpt.trim()
+    ? card.excerpt.trim().slice(0, MAX_EXCERPT_CHARS) : undefined;
+  const link = decodeRecord(card.link, {
+    url: (v) => (typeof v === "string" && v.startsWith("https://") ? v : undefined),
+    label: words,
+  });
+  const note = words(card.note);
+  const value = nonEmptyRaw(card.value);
+  return {
+    ...head,
     ...(provider ? { provider } : {}),
-    title,
-    ...(typeof record.value === "string" && record.value ? { value: record.value } : {}),
+    ...(value ? { value } : {}),
     ...(note ? { note } : {}),
     ...(excerpt ? { excerpt } : {}),
-    meta: Array.isArray(record.meta) ? record.meta.map(words).filter((item): item is EventCardWords => Boolean(item)) : [],
-    ...(typeof link?.url === "string" && link.url.startsWith("https://") && label ? { link: { url: link.url, label } } : {}) };
+    meta: filterArr(words)(card.meta) ?? [],
+    ...(link ? { link } : {}),
+  };
 }

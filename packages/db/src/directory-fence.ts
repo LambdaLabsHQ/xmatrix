@@ -1,3 +1,7 @@
+import {
+  checkDirectoryCacheMode,
+  checkDirectoryPlacementMatch,
+} from "#mbt/db_core";
 import type { QueryResultRow } from "pg";
 import type { AuthorityDatabase } from "./contracts.js";
 import type { DatabaseRequestContext } from "./context.js";
@@ -10,10 +14,14 @@ export function requireDirectoryPlacement(
   mutation: { shardId: string; placementEpoch: number }, staleMessage: string,
 ): void {
   if (!row) throw new DatabaseContractError("Space placement is unavailable");
-  if (boundedDatabaseIdentifier(row.shard_id, "shardId") !== mutation.shardId ||
-      positiveDatabaseInteger(row.placement_epoch, "placementEpoch") !== mutation.placementEpoch) {
-    throw new DatabaseContractError(staleMessage);
-  }
+  const mismatch = checkDirectoryPlacementMatch(
+    boundedDatabaseIdentifier(row.shard_id, "shardId"),
+    positiveDatabaseInteger(row.placement_epoch, "placementEpoch"),
+    mutation.shardId,
+    mutation.placementEpoch,
+    staleMessage,
+  );
+  if (mismatch !== undefined) throw new DatabaseContractError(mismatch);
 }
 
 /** Global directory operations cannot acquire a Space placement context. */
@@ -22,9 +30,8 @@ export type DirectoryRequestContext = Omit<DatabaseRequestContext, "placement">;
 /** Directory publishers must use the uncached global authority. */
 export class DirectoryAuthority {
   constructor(protected readonly directoryDatabase: AuthorityDatabase, directoryName: string) {
-    if (directoryDatabase.cacheMode !== "disabled") {
-      throw new DatabaseContractError(`${directoryName} directory requires a cache-disabled database`);
-    }
+    const err = checkDirectoryCacheMode(directoryDatabase.cacheMode, directoryName);
+    if (err !== undefined) throw new DatabaseContractError(err);
   }
 }
 

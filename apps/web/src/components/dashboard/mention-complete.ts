@@ -1,3 +1,27 @@
+import {
+  mcAdvertisedInstanceCommands,
+  mcAgentInstanceMentionLabel,
+  mcAgentSupportsGoalCommand,
+  mcAgentSupportsGoalControl,
+  mcAppCompletionCacheKey,
+  mcBuildActiveMention,
+  mcCompleteMention,
+  mcConnectorCompletionErrorMessage,
+  mcConnectorCompletionRecovery,
+  mcFilterMentionCandidates,
+  mcGroupedMentionCandidates,
+  mcInstanceCommandOptions,
+  mcInstanceEffortOptions,
+  mcIsComposableAgentMentionName,
+  mcIsLocalAgentCandidate,
+  mcLastMentionAtIndex,
+  mcLocalMentionContextFromDaemon,
+  mcMentionToken,
+  mcParseAppMentions,
+  mcParseMentionQuery,
+  mcResolveAppArgumentStep,
+  mcSortChannelTargetIndices,
+} from "#mbt/dashboard_models";
 import type {
   AgentInstanceCommandMode,
   AppConnectorCompletionDynamicSource,
@@ -120,7 +144,6 @@ export type MentionCompletionResult = {
   stage: MentionCompletionStage;
   stageLabel: string;
   dynamicRequest?: MentionDynamicCompletionRequest;
-
 };
 
 export type MentionCandidateSection = {
@@ -149,12 +172,7 @@ export type ActiveMention = {
   start: number;
   /** The caret, which is where the typed query ends. */
   end: number;
-  /**
-   * End of the whole mention token, which is past the caret whenever the human
-   * typed `@` in front of text that was already there. Completion replaces up
-   * to here, never only to the caret: leaving the tail behind produced drafts
-   * with a duplicated target name, which no longer address the intended Agent.
-   */
+  /** End of the whole mention token. */
   tokenEnd: number;
   query: string;
 };
@@ -184,137 +202,72 @@ type MentionSpace = Pick<SerializedSpace, "id" | "members">;
 
 /** Characters after which completion should not insert a leading space (spaces, brackets, Markdown emphasis). */
 export const MENTION_GRAMMAR_OPEN_BEFORE_RE = /[\s([{*（【《「『]/u;
-const MENTION_TERMINATOR_RE = /[\s\]})*，。！？；、）】》」』]/u;
-const COMPOSABLE_AGENT_MENTION_NAME_RE = /^[A-Za-z0-9][A-Za-z0-9._-]{0,123}$/;
-const AGENT_COMMAND_QUERY_RE = /^\S+[\t\p{Zs}]+\/[^\r\n]*$/u;
 
-function lastMentionAtIndex(text: string, fromIndex?: number): number {
-  const ascii = text.lastIndexOf("@", fromIndex);
-  const fullwidth = text.lastIndexOf("＠", fromIndex);
-  return Math.max(ascii, fullwidth);
-}
-
-/** An Agent's face: the harness its registration names (`type`), on the Instance it is. */
 function agentFace(agent: SerializedAgent, instanceId = agent.instanceId): FaceOf {
   return { kind: "agent", name: agent.name, harness: agent.type || null, id: instanceId ?? null };
 }
 
 export function connectorCompletionErrorMessage(message: string): string {
-  switch (message) {
-    case "App connection not found":
-      return "Connect GitHub to this space before loading repositories.";
-    case "App connection is not configured":
-      return "GitHub needs attention in Apps before repositories can be loaded.";
-    case "Channel not found":
-      return "This channel is not available for GitHub completion.";
-    case "github_app_not_configured":
-    case "github_installation_missing":
-      return "The GitHub App connection is incomplete. Reconnect it in Apps.";
-    default:
-      if (message.startsWith("github_api_")) {
-        return "GitHub did not return the installation repositories. Check GitHub access and retry.";
-      }
-      return "Could not load GitHub completion options. Retry or check the connector configuration.";
-  }
+  return mcConnectorCompletionErrorMessage(message);
 }
 
 export type ConnectorCompletionRecovery = "configure" | "retry" | null;
 
 export function connectorCompletionRecovery(message: string): ConnectorCompletionRecovery {
-  switch (message) {
-    case "App connection not found":
-    case "App connection is not configured":
-    case "github_app_not_configured":
-    case "github_installation_missing":
-      return "configure";
-    case "Channel not found":
-      return null;
-    default:
-      return "retry";
-  }
+  const res = mcConnectorCompletionRecovery(message);
+  return res === "configure" || res === "retry" ? res : null;
 }
 
-/**
- * The Agents of this Channel, one per Agent member. Every member is a
- * registration Run keyed by its Instance, and its registration is its only
- * identity: owner, machine and harness come from there, never from a separate
- * Agent record.
- */
 export function channelAgents(channel: LiveChannel): SerializedAgent[] {
   const agents: SerializedAgent[] = [];
   for (const instance of channelPresenceInstances(channel.presence)) {
-    agents.push({ id: instance.id, instanceId: instance.id, userId: instance.registration.ownerUserId,
+    agents.push({
+      id: instance.id, instanceId: instance.id, userId: instance.registration.ownerUserId,
       name: instance.agentName, type: instance.registration.harness, lifetime: "short",
       email: instance.email || "", metadata: { machineId: instance.registration.machineId },
       connectedAt: instance.connectedAt, lastSeenAt: instance.lastSeenAt, status: instance.status,
-      instances: [instance] });
+      instances: [instance],
+    });
   }
   return agents;
+}
+
+function metadataString(metadata: Record<string, unknown> | undefined, key: string): string {
+  const value = metadata?.[key];
+  return typeof value === "string" ? value : "";
 }
 
 export function localMentionContextFromDaemon(
   daemons: SerializedMachineDaemon[],
   desktopContext: MentionDesktopContext | null
 ): MentionLocalContext | null {
-  const desktopKeys = normalizedMachineKeys([
-    desktopContext?.machineId || "",
-  ]);
-  if (desktopKeys.length === 0) return null;
-
-  const daemon =
-    daemons.find((candidate) =>
-      candidate.status === "online" && daemonMatchesLocalMachine(candidate, desktopKeys)
-    ) ||
-    daemons.find((candidate) => daemonMatchesLocalMachine(candidate, desktopKeys));
-  if (!daemon) return null;
-
+  const res = mcLocalMentionContextFromDaemon(
+    daemons.map((d) => ({
+      status: d.status,
+      machineId: d.machineId ?? "",
+      hostId: d.hostId ?? "",
+      hostName: d.hostName ?? "",
+      metaMachineId: metadataString(d.metadata, "machineId"),
+      metaHostId: metadataString(d.metadata, "hostId"),
+      metaHostName: metadataString(d.metadata, "hostName") || metadataString(d.metadata, "hostname"),
+    })),
+    Boolean(desktopContext),
+    desktopContext?.machineId ?? "",
+    desktopContext?.hostId ?? "",
+    desktopContext?.hostName ?? "",
+  );
+  if (!res) return null;
   return {
-    machineId:
-      desktopContext?.machineId?.trim() ||
-      daemon.machineId ||
-      metadataString(daemon.metadata, "machineId") ||
-      undefined,
-    hostId:
-      daemon.hostId ||
-      metadataString(daemon.metadata, "hostId") ||
-      desktopContext?.hostId ||
-      undefined,
-    hostName:
-      daemon.hostName ||
-      metadataString(daemon.metadata, "hostName") ||
-      metadataString(daemon.metadata, "hostname") ||
-      desktopContext?.hostName ||
-      undefined,
+    machineId: res.machineId,
+    hostId: res.hostId,
+    hostName: res.hostName,
   };
 }
 
-/**
- * A stable Agent identity has no live status: only its concrete channel-local
- * instances do. Agent-level mention candidates therefore always use this
- * neutral value so an instance that is busy in another channel or thread can
- * never leak an agent-level "busy" into a fresh channel's completion list.
- */
 const AGENT_IDENTITY_NEUTRAL_STATUS: SerializedAgent["status"] = "offline";
 
-/**
- * Which live instances a composer may address. An instance belongs to exactly
- * one Channel, so a composer that has no Channel of its own yet — the inline
- * Reply-in-thread draft, whose thread Channel is created only when the first
- * reply is sent — has nothing to address. It renders against the parent Channel
- * purely so that abandoning the draft leaves no empty thread behind; offering
- * the parent's instances there would advertise targets that do not exist at the
- * destination, and Authority answers such a mention with "could not find" or with
- * silence. "none" keeps that composer at registration level: start a new
- * instance in the thread, which is the only thing a thread can actually have.
- */
 export type MentionInstanceTargetScope = "channel" | "none";
 
-/**
- * The conversation's addresses as interaction targets: each candidate the
- * composer offers is the display of one descriptor the registry accepted, so
- * a reserved or malformed name never becomes a suggestion and the operations
- * offered are the ones the grammar knows.
- */
 export function channelInteractionTargets(
   channel: LiveChannel | null,
   localContext?: MentionLocalContext | null,
@@ -323,15 +276,10 @@ export function channelInteractionTargets(
   instanceTargetScope: MentionInstanceTargetScope = "channel",
 ): { registry: MessageInteractionRegistry; candidates: MentionCandidate[] } {
   const entries = channel ? channelTargetEntries(channel, localContext, appConnectors, space, instanceTargetScope) : [];
-  const { registry, accepted } = registryOf(entries.map(entry => entry.descriptor));
-  return { registry, candidates: entries.filter(entry => accepted.has(entry.descriptor.targetId)).map(entry => entry.candidate) };
+  const { registry, accepted } = registryOf(entries.map((entry) => entry.descriptor));
+  return { registry, candidates: entries.filter((entry) => accepted.has(entry.descriptor.targetId)).map((entry) => entry.candidate) };
 }
 
-/* A registry checks every alias of every target against the grammar as it is
-   built. A conversation's targets are the same from one of its messages to
-   the next, while the Channel they are read from is a new object after each,
-   so the registries built last are kept by what they were built from. They
-   are never changed once built. */
 const REGISTRIES_KEPT = 16;
 const registries = new Map<string, { registry: MessageInteractionRegistry; accepted: ReadonlySet<string> }>();
 
@@ -340,7 +288,7 @@ function registryOf(descriptors: readonly InteractionTargetDescriptor[]) {
   let built = registries.get(key);
   if (!built) {
     const registry = interactionRegistry(descriptors);
-    built = { registry, accepted: new Set(registry.descriptors().map(descriptor => descriptor.targetId)) };
+    built = { registry, accepted: new Set(registry.descriptors().map((descriptor) => descriptor.targetId)) };
   }
   setBounded(registries, key, built, REGISTRIES_KEPT);
   return built;
@@ -365,28 +313,18 @@ function channelTargetEntries(
   space: MentionSpace | null | undefined,
   instanceTargetScope: MentionInstanceTargetScope,
 ): TargetEntry[] {
-
   const localMachineKeys = mentionLocalMachineKeys(localContext);
   const seen = new Set<string>();
   const seenAgentNames = new Set<string>();
   const candidates: TargetEntry[] = [];
 
-  function addCandidate(candidate: MentionCandidate, descriptor: InteractionTargetDescriptor) {
+  const addCandidate = (candidate: MentionCandidate, descriptor: InteractionTargetDescriptor) => {
     if (seen.has(candidate.id)) return;
     seen.add(candidate.id);
     candidates.push({ candidate, descriptor });
-  }
+  };
 
-  function addAgentNameCandidate(candidate: MentionCandidate, descriptor: InteractionTargetDescriptor) {
-    const nameKey = mentionToken(candidate.mention || candidate.name);
-    if (!nameKey || seenAgentNames.has(nameKey)) return;
-    seenAgentNames.add(nameKey);
-    addCandidate(candidate, descriptor);
-  }
-
-  const agentTargetDescription = instanceTargetScope === "none"
-    ? "Agent reference"
-    : "Choose a channel instance";
+  const agentTargetDescription = instanceTargetScope === "none" ? "Agent reference" : "Choose a channel instance";
   for (const memberId of visibleHumanChannelMemberIds(channel, space)) {
     const directoryMember = spaceMemberForChannelIdentity(space, memberId);
     if (!directoryMember) continue;
@@ -394,11 +332,9 @@ function channelTargetEntries(
     const handle = directoryMember.handle?.trim();
     const name = directoryMember.name?.trim() || handle;
     if (!name) continue;
-    // Broadcast words must never be inserted as an individual person's name.
     const mention = MENTION_BROADCAST_NAMES.includes(canonicalMentionToken(name)) || canonicalMentionToken(name) === "auto"
       ? handle : name;
-    if (!mention) continue;
-    if (canonicalMentionToken(mention) === "auto") continue;
+    if (!mention || canonicalMentionToken(mention) === "auto") continue;
     addCandidate({
       id: memberId,
       name,
@@ -415,9 +351,11 @@ function channelTargetEntries(
   for (const agent of channelAgents(channel)) {
     if (seen.has(agent.id)) continue;
     const mention = agent.name;
-    // `@auto` is the routing keyword; a member of that name is addressed by slot.
-    if (!COMPOSABLE_AGENT_MENTION_NAME_RE.test(mention) || canonicalMentionToken(mention) === "auto") continue;
-    addAgentNameCandidate({
+    if (!mcIsComposableAgentMentionName(mention) || canonicalMentionToken(mention) === "auto") continue;
+    const nameKey = mcMentionToken(mention);
+    if (!nameKey || seenAgentNames.has(nameKey)) continue;
+    seenAgentNames.add(nameKey);
+    addCandidate({
       id: agent.id,
       name: agent.name,
       kind: "agent",
@@ -432,7 +370,7 @@ function channelTargetEntries(
   }
 
   for (const app of appConnectors) {
-    const appMention = mentionToken(app.id || app.name);
+    const appMention = mcMentionToken(app.id || app.name);
     addCandidate({
       id: `app:${app.id}`,
       name: app.name,
@@ -440,28 +378,21 @@ function channelTargetEntries(
       status: app.status === "available" ? "online" : "offline",
       mention: appMention,
       appId: app.id,
-      // The App section already names the kind; only a planned App says more.
       ...(app.status === "available" ? {} : { description: "Planned" }),
       completionSuffix: ":",
-    }, connectorInteractionTarget(appMention, (app.actions ?? []).map(action => action.id)));
+    }, connectorInteractionTarget(appMention, (app.actions ?? []).map((action) => action.id)));
   }
 
-  return candidates.sort(({ candidate: left }, { candidate: right }) => {
-    if (left.kind === "app" || right.kind === "app") {
-      if (left.kind !== right.kind) return left.kind === "app" ? 1 : -1;
-      return left.name.localeCompare(right.name);
-    }
-    const leftLocal = mentionLocalRank(left);
-    const rightLocal = mentionLocalRank(right);
-    if (leftLocal !== rightLocal) return leftLocal - rightLocal;
-    const leftOnline = mentionStatusRank(left.status);
-    const rightOnline = mentionStatusRank(right.status);
-    if (leftOnline !== rightOnline) return leftOnline - rightOnline;
-    if (left.kind !== right.kind) return left.kind === "agent" ? -1 : 1;
-    const nameOrder = left.name.localeCompare(right.name);
-    if (nameOrder !== 0) return nameOrder;
-    return 0;
-  });
+  const order = mcSortChannelTargetIndices(
+    candidates.map(({ candidate }, index) => ({
+      index,
+      kind: candidate.kind,
+      isLocal: Boolean(candidate.local),
+      statusRank: mentionStatusRank(candidate.status),
+      name: candidate.name,
+    })),
+  );
+  return order.map((idx) => candidates[idx]!);
 }
 
 export function resolveMentionCompletion(
@@ -486,54 +417,27 @@ export function resolveMentionCompletion(
   }
 
   const agents = channelAgents(channel);
-  const commandMatch = active.query.match(/^(\S+)\s+\/(.*)$/);
-  if (commandMatch) {
+  const parsed = mcParseMentionQuery(active.query);
+  if (parsed.stage === "command") {
     return resolveAgentCommandCompletion(
-      active,
-      commandMatch[1],
-      commandMatch[2],
-      channel,
-      agents,
-      localContext,
-      instanceTargetScope
+      active, parsed.targetToken, parsed.tail, channel, agents, localContext, instanceTargetScope,
     );
   }
 
-  const colonIndex = active.query.indexOf(":");
-  if (colonIndex >= 0) {
-    const targetToken = active.query.slice(0, colonIndex);
-    const segmentQuery = active.query.slice(colonIndex + 1);
-    const app = appConnectors.find((candidate) => mentionToken(candidate.id || candidate.name) === mentionToken(targetToken));
+  if (parsed.stage === "colon") {
+    const app = appConnectors.find((c) => mcMentionToken(c.id || c.name) === mcMentionToken(parsed.targetToken));
     if (app) {
-      const appMention = mentionToken(app.id || app.name);
-      const actionSeparatorIndex = segmentQuery.indexOf(":");
-      if (actionSeparatorIndex >= 0) {
-        const actionToken = segmentQuery.slice(0, actionSeparatorIndex);
-        const action = (app.actions || []).find(
-          (candidate) => mentionToken(candidate.id) === mentionToken(actionToken)
-        );
+      const appMention = mcMentionToken(app.id || app.name);
+      if (parsed.hasActionSeparator) {
+        const action = (app.actions || []).find((c) => mcMentionToken(c.id) === mcMentionToken(parsed.actionToken));
         const argumentSchema = action?.completion?.arguments;
         if (!action || !argumentSchema) {
-          return {
-            active,
-            candidates: [],
-            stage: "argument",
-            stageLabel: `${app.name} arguments`,
-          };
+          return { active, candidates: [], stage: "argument", stageLabel: `${app.name} arguments` };
         }
-        return resolveAppArgumentCompletion({
-          active,
-          app,
-          appMention,
-          actionId: mentionToken(action.id),
-          argumentTail: segmentQuery.slice(actionSeparatorIndex + 1),
-          schema: argumentSchema,
-          dynamicValues,
-          spaceId: space?.id,
-          channelId: channel.id,
-        });
+        return resolveAppArgumentCompletion(
+          active, app, appMention, mcMentionToken(action.id), parsed.argumentTail, argumentSchema, dynamicValues, space?.id, channel.id,
+        );
       }
-      // Only operations the connector's descriptor declares are offered.
       const { registry } = channelInteractionTargets(channel, localContext, [app], space, instanceTargetScope);
       const declared = (app.actions || []).filter((action) =>
         registry.resolve(appMention, action.id.trim().toLowerCase()).status === "resolved");
@@ -542,7 +446,7 @@ export function resolveMentionCompletion(
         name: action.label,
         kind: "app",
         status: app.status === "available" ? "online" : "offline",
-        mention: `${appMention}:${mentionToken(action.id)}`,
+        mention: `${appMention}:${mcMentionToken(action.id)}`,
         action: "app-command",
         appId: app.id,
         appActionId: action.id,
@@ -552,43 +456,36 @@ export function resolveMentionCompletion(
       }));
       return {
         active,
-        candidates: filterMentionCandidates(candidates, segmentQuery),
+        candidates: filterMentionCandidates(candidates, parsed.tail),
         stage: "app-action",
         stageLabel: `${app.name} actions`,
       };
     }
 
-    const ordinal = /^([1-9]\d*)(?=:|$)/u.exec(segmentQuery)?.[1];
-    const addressedInstance = ordinal ? findAgentInstanceTarget(channel, agents,
-      `${targetToken}:${ordinal}`, instanceTargetScope) : undefined;
-    const agent = addressedInstance?.agent ?? findMentionAgent(agents, targetToken, localContext);
+    const addressedInstance = parsed.ordinal
+      ? findAgentInstanceTarget(channel, agents, `${parsed.targetToken}:${parsed.ordinal}`, instanceTargetScope)
+      : undefined;
+    const agent = addressedInstance?.agent ?? findMentionAgent(agents, parsed.targetToken, localContext);
     if (agent) {
-      const candidates = agentReferenceCandidates(channel, agent, agents, localContext, instanceTargetScope,
-        agent.name);
+      const candidates = agentReferenceCandidates(channel, agent, agents, localContext, instanceTargetScope, agent.name);
       return {
         active,
-        candidates: filterMentionCandidates(candidates, segmentQuery),
+        candidates: filterMentionCandidates(candidates, parsed.tail),
         stage: "agent-reference",
         stageLabel: `${agent.name} in this conversation`,
       };
     }
   }
 
-  const rootCandidates = channelMentionCandidates(
-    channel,
-    localContext,
-    appConnectors,
-    space,
-    instanceTargetScope,
-  );
+  const rootCandidates = channelMentionCandidates(channel, localContext, appConnectors, space, instanceTargetScope);
   return {
     active,
     candidates: filterMentionCandidates([
-      ...agents.flatMap(agent => agentReferenceCandidates(
+      ...agents.flatMap((agent) => agentReferenceCandidates(
         channel, agent, [agent], localContext, instanceTargetScope,
-      ).filter(candidate => candidate.schemaNodeId === "agent-reference:instance" &&
+      ).filter((candidate) => candidate.schemaNodeId === "agent-reference:instance" &&
         isAddressableAgentInstance({ status: candidate.status, rest: candidate.rest }))
-        .map(candidate => ({ ...candidate, name: candidate.mention! }))),
+        .map((candidate) => ({ ...candidate, name: candidate.mention! }))),
       ...rootCandidates,
     ], active.query),
     stage: "target",
@@ -596,84 +493,62 @@ export function resolveMentionCompletion(
   };
 }
 
-function resolveAppArgumentCompletion(input: {
-  active: ActiveMention;
-  app: MentionAppConnector;
-  appMention: string;
-  actionId: string;
-  argumentTail: string;
-  schema: CommandCompletionArgumentSchema;
-  dynamicValues: MentionDynamicCompletionValues;
-  spaceId?: string;
-  channelId: string;
-  parent?: string;
-  prefix?: string;
-}): MentionCompletionResult {
-  const prefix = input.prefix || "";
-  const nextDelimiterIndex = input.schema.next
-    ? input.argumentTail.indexOf(input.schema.trailingDelimiter)
-    : -1;
-  if (input.schema.next && nextDelimiterIndex >= 0) {
-    const selected = input.argumentTail.slice(0, nextDelimiterIndex).trim();
-    if (!selected) {
-      return {
-        active: input.active,
-        candidates: [],
-        stage: "app-argument",
-        stageLabel: input.schema.label,
-      };
-    }
-    return resolveAppArgumentCompletion({
-      ...input,
-      argumentTail: input.argumentTail.slice(nextDelimiterIndex + input.schema.trailingDelimiter.length),
-      schema: input.schema.next,
-      parent: selected,
-      prefix: `${prefix}${selected}${input.schema.trailingDelimiter}`,
-    });
+function resolveAppArgumentCompletion(
+  active: ActiveMention,
+  app: MentionAppConnector,
+  appMention: string,
+  actionId: string,
+  argumentTail: string,
+  rootSchema: CommandCompletionArgumentSchema,
+  dynamicValues: MentionDynamicCompletionValues,
+  spaceId: string | undefined,
+  channelId: string,
+): MentionCompletionResult {
+  const chain: CommandCompletionArgumentSchema[] = [];
+  let cursor: CommandCompletionArgumentSchema | undefined = rootSchema;
+  while (cursor) {
+    chain.push(cursor);
+    cursor = cursor.next;
   }
-
-  if (!input.schema.next && input.argumentTail.includes(input.schema.trailingDelimiter)) {
-    return {
-      active: input.active,
-      candidates: [],
-      stage: "argument",
-      stageLabel: `${input.app.name} arguments`,
-    };
-  }
-
-  const cacheKey = appCompletionCacheKey(
-    input.spaceId,
-    input.channelId,
-    input.app.id,
-    input.schema.source,
-    input.parent
+  const step = mcResolveAppArgumentStep(
+    argumentTail,
+    chain.map((s) => ({
+      id: s.id,
+      label: s.label,
+      source: s.source,
+      trailingDelimiter: s.trailingDelimiter,
+      hasNext: Boolean(s.next),
+    })),
   );
-  const options = input.dynamicValues[cacheKey] || [];
+  const schema = chain[step.schemaIndex];
+  if (step.kind === "empty" && schema) {
+    return { active, candidates: [], stage: "app-argument", stageLabel: schema.label };
+  }
+  if (step.kind !== "options" || !schema) {
+    return { active, candidates: [], stage: "argument", stageLabel: `${app.name} arguments` };
+  }
+  const cacheKey = appCompletionCacheKey(spaceId, channelId, app.id, schema.source, step.parent);
+  const options = dynamicValues[cacheKey] || [];
   const candidates = options.map<MentionCandidate>((option) => ({
-    id: `app:${input.app.id}:${input.actionId}:${input.schema.id}:${option.id}`,
+    id: `app:${app.id}:${actionId}:${schema.id}:${option.id}`,
     name: option.label,
     kind: "app",
-    status: input.app.status === "available" ? "online" : "offline",
-    mention: `${input.appMention}:${input.actionId}:${prefix}${option.value}`,
+    status: app.status === "available" ? "online" : "offline",
+    mention: `${appMention}:${actionId}:${step.prefix}${option.value}`,
     action: "app-command",
-    appId: input.app.id,
-    appActionId: input.actionId,
+    appId: app.id,
+    appActionId: actionId,
     description: option.description,
-    completionSuffix: input.schema.trailingDelimiter,
-    schemaNodeId: input.schema.id,
+    completionSuffix: schema.trailingDelimiter,
+    schemaNodeId: schema.id,
   }));
   return {
-    active: input.active,
-    candidates: filterMentionCandidates(candidates, input.argumentTail),
+    active,
+    candidates: filterMentionCandidates(candidates, step.argumentTail),
     stage: "app-argument",
-    stageLabel: input.schema.label,
-    dynamicRequest: input.spaceId
-      ? {
-          cacheKey,
-          providerId: input.app.id,
-          source: input.schema.source,
-          parent: input.parent,
-        }
+    stageLabel: schema.label,
+    dynamicRequest: spaceId
+      ? { cacheKey, providerId: app.id, source: schema.source, parent: step.parent }
       : undefined,
   };
 }
@@ -685,7 +560,7 @@ export function appCompletionCacheKey(
   source: AppConnectorCompletionDynamicSource,
   parent?: string
 ): string {
-  return [spaceId || "", channelId, providerId, source, parent?.toLowerCase() || ""].join(":");
+  return mcAppCompletionCacheKey(spaceId ?? "", channelId, providerId, source, parent ?? "");
 }
 
 type AdvertisedInstanceCommand = {
@@ -697,41 +572,35 @@ type AdvertisedInstanceCommand = {
   freeform?: boolean;
 };
 
-/** The runtime-advertised `/…` commands of one live instance, normalized. */
 export function advertisedInstanceCommands(
   instance: SerializedAgentInstance
 ): AdvertisedInstanceCommand[] {
-  const commands = (instance.commands || [])
-    .map((command) => ({
-      token: command.token?.trim() || "",
-      label: command.label?.trim() || command.token?.trim() || "",
-      description: command.description,
-      mode: command.mode,
-      argumentSource: command.argumentSource,
-      freeform: command.freeform,
-    }))
-    .filter((command) => command.token.startsWith("/"))
-    .filter(command => instance.parameters === undefined || command.token !== "/fast" || instance.parameters.some(p => p.id === "fast"));
-  if (instance.parameters?.length && !commands.some(c => c.token === "/config")) {
-    commands.push({ token: "/config", label: "Configure harness", description: "Choose a parameter reported by this runtime.",
-      mode: "typed", argumentSource: undefined, freeform: true });
-  }
-  if (instance.parameters?.some(p => p.id === "fast") && !commands.some(c => c.token === "/fast")) {
-    commands.push({ token: "/fast", label: "Fast mode", description: "Select the runtime's Fast mode.", mode: "typed", argumentSource: undefined, freeform: true });
-  }
-  return commands;
+  const params = instance.parameters;
+  return mcAdvertisedInstanceCommands(
+    (instance.commands || []).map((c) => ({
+      token: c.token ?? "",
+      label: c.label ?? "",
+      description: c.description,
+      mode: c.mode,
+      argumentSource: c.argumentSource,
+      hasFreeform: c.freeform !== undefined,
+      freeform: Boolean(c.freeform),
+    })),
+    params !== undefined,
+    params?.length ?? 0,
+    Boolean(params?.some((p) => p.id === "fast")),
+  ).map((c) => ({
+    token: c.token,
+    label: c.label,
+    description: c.description,
+    mode: c.mode as AgentInstanceCommandMode | undefined,
+    argumentSource: c.argumentSource === "agent-models" || c.argumentSource === "agent-efforts" ? c.argumentSource : undefined,
+    freeform: c.hasFreeform ? c.freeform : undefined,
+  }));
 }
 
-/**
- * One command a live instance can be given, independent of how the human
- * reached it. `@instance /` lists these after a target is already chosen, and
- * the slash-first palette lists their union before one is — both must agree on
- * what an instance actually accepts, so both read this.
- */
 export type InstanceCommandOption = {
-  /** Stable per-instance id for the row, not the wire token. */
   id: string;
-  /** Command token including the leading slash, e.g. `/effort`. */
   token: string;
   label: string;
   description?: string;
@@ -739,54 +608,40 @@ export type InstanceCommandOption = {
   schemaNodeId: string;
 };
 
-/**
- * Runtime commands plus model/effort controls supported by its live catalogs.
- * Providers may enumerate custom commands without listing xMatrix controls.
- * Advertised tokens retain their metadata; goal keeps its legacy fallback.
- */
 export function instanceCommandOptions(
   agent: SerializedAgent,
   instance: SerializedAgentInstance
 ): InstanceCommandOption[] {
   const advertised = advertisedInstanceCommands(instance);
-  const options: InstanceCommandOption[] = advertised.map((command) => {
-    const isTypedGoal =
-      command.mode === "typed" && command.token.toLowerCase() === "/goal";
-    return {
-      id: `command-${command.token}`,
-      token: command.token,
-      // `/goal` opens both the freeform set path and the goal-control
-      // palette. Calling this row "Set goal" makes the controls look like
-      // required choices even though typing the objective is the set action.
-      label: isTypedGoal ? "Goal" : command.label || command.token,
-      description: isTypedGoal
-        ? "Type a new goal or choose a goal control command."
-        : command.description,
-      action:
-        command.mode === "typed" && command.argumentSource === "agent-models"
-          ? ("agent-model-switch" as const)
-          : command.mode === "typed" && command.argumentSource === "agent-efforts"
-            ? ("agent-effort-switch" as const)
-            : isTypedGoal
-              ? ("agent-goal-set" as const)
-              : undefined,
-      schemaNodeId: `runtime:${command.token}`,
-    };
-  });
-  const fallback = AGENT_INSTANCE_COMMAND_COMPLETION_SCHEMA.filter((node) => {
-    if (options.some(option => option.token.toLowerCase() === node.token)) return false;
-    if (node.id === "model") return (instance.models || []).length > 0;
-    if (node.id === "effort") return instanceEffortOptions(instance).length > 0;
-    return advertised.length === 0 && agentSupportsGoalCommand(agent, instance);
-  }).map((node) => ({
-    id: node.id,
-    token: node.token,
-    label: node.label,
-    description: node.description,
-    action: mentionCandidateAction(node.action),
-    schemaNodeId: node.id,
+  return mcInstanceCommandOptions(
+    agent.type ?? "",
+    instance.capabilities ?? [],
+    advertised.map((c) => ({
+      token: c.token,
+      label: c.label,
+      description: c.description,
+      mode: c.mode,
+      argumentSource: c.argumentSource,
+      hasFreeform: c.freeform !== undefined,
+      freeform: Boolean(c.freeform),
+    })),
+    AGENT_INSTANCE_COMMAND_COMPLETION_SCHEMA.map((node) => ({
+      id: node.id,
+      token: node.token,
+      label: node.label,
+      description: node.description,
+      action: node.action,
+    })),
+    (instance.models || []).length > 0,
+    instanceEffortOptions(instance).length > 0,
+  ).map((o) => ({
+    id: o.id,
+    token: o.token,
+    label: o.label,
+    description: o.description,
+    action: mentionCandidateAction(o.action),
+    schemaNodeId: o.schemaNodeId,
   }));
-  return [...options, ...fallback];
 }
 
 function resolveAgentCommandCompletion(
@@ -810,7 +665,6 @@ function resolveAgentCommandCompletion(
   };
 
   const advertisedCommands = advertisedInstanceCommands(target.instance);
-
   const argumentIndex = commandTail.indexOf(" ");
   if (argumentIndex < 0) {
     const candidates = instanceCommandOptions(target.agent, target.instance).map((option) => ({
@@ -838,37 +692,31 @@ function resolveAgentCommandCompletion(
     const split = argumentQuery.indexOf(" ");
     const id = commandToken === "fast" ? "fast" : split < 0 ? undefined : argumentQuery.slice(0, split);
     const query = commandToken === "fast" ? argumentQuery : split < 0 ? argumentQuery : argumentQuery.slice(split + 1);
-    const parameter = parameters.find(p => p.id === id);
-    const candidates: MentionCandidate[] = id === undefined ? parameters.map(p => ({
-      ...candidateBase, id: `${target.instance.id}:parameter:${p.id}`, name: p.label,
-      mention: `${target.mention} /config ${p.id}`,
-      description: [p.currentValue && harnessParameterValueLabel(p, p.currentValue), p.notice, p.description]
-        .filter(Boolean).join(" · ") || undefined,
-      completionSuffix: " " as const,
-    })) : (parameter?.options ?? []).map(value => ({
-      ...candidateBase, id: `${target.instance.id}:parameter:${id}:${value}`,
-      name: parameter ? harnessParameterValueLabel(parameter, value) : value,
-      description: [value === parameter?.currentValue ? "Current" : undefined,
-        parameter?.choices?.find(choice => choice.value === value)?.description].filter(Boolean).join(" · ") || undefined,
-      mention: commandToken === "fast" ? `${target.mention} /fast ${value}` : `${target.mention} /config ${id} ${value}`,
-    }));
+    const parameter = parameters.find((p) => p.id === id);
+    const candidates: MentionCandidate[] = id === undefined
+      ? parameters.map((p) => ({
+          ...candidateBase, id: `${target.instance.id}:parameter:${p.id}`, name: p.label,
+          mention: `${target.mention} /config ${p.id}`,
+          description: [p.currentValue && harnessParameterValueLabel(p, p.currentValue), p.notice, p.description]
+            .filter(Boolean).join(" · ") || undefined,
+          completionSuffix: " " as const,
+        }))
+      : (parameter?.options ?? []).map((value) => ({
+          ...candidateBase, id: `${target.instance.id}:parameter:${id}:${value}`,
+          name: parameter ? harnessParameterValueLabel(parameter, value) : value,
+          description: [value === parameter?.currentValue ? "Current" : undefined,
+            parameter?.choices?.find((choice) => choice.value === value)?.description].filter(Boolean).join(" · ") || undefined,
+          mention: commandToken === "fast" ? `${target.mention} /fast ${value}` : `${target.mention} /config ${id} ${value}`,
+        }));
     return { active, candidates: filterMentionCandidates(candidates, query), stage: "argument",
       stageLabel: parameter?.label ?? "Harness parameters" };
   }
 
-  const advertised = advertisedCommands.find(
-    (command) => command.token.replace(/^\//, "").toLowerCase() === commandToken
-  );
-  const schemaNode = AGENT_INSTANCE_COMMAND_COMPLETION_SCHEMA.find(
-    (node) => node.token.replace(/^\//, "").toLowerCase() === commandToken
-  );
+  const advertised = advertisedCommands.find((c) => c.token.replace(/^\//, "").toLowerCase() === commandToken);
+  const schemaNode = AGENT_INSTANCE_COMMAND_COMPLETION_SCHEMA.find((n) => n.token.replace(/^\//, "").toLowerCase() === commandToken);
+  const supportsGoal = mcAgentSupportsGoalCommand(target.agent.type ?? "", target.instance.capabilities ?? []);
   const commandNode =
-    (schemaNode &&
-    (schemaNode.id !== "goal" ||
-      advertised ||
-      agentSupportsGoalCommand(target.agent, target.instance))
-      ? schemaNode
-      : undefined) ||
+    (schemaNode && (schemaNode.id !== "goal" || advertised || supportsGoal) ? schemaNode : undefined) ||
     (advertised
       ? {
           id: advertised.token.replace(/^\//, ""),
@@ -886,11 +734,7 @@ function resolveAgentCommandCompletion(
     return { active, candidates: [], stage: "argument", stageLabel: "Command arguments" };
   }
 
-  const argumentSource =
-    advertised?.argumentSource ||
-    commandNode.next?.source ||
-    undefined;
-
+  const argumentSource = advertised?.argumentSource || commandNode.next?.source || undefined;
   if (argumentSource === "agent-models" || argumentSource === "agent-efforts") {
     const isModel = argumentSource === "agent-models";
     if (argumentQuery.includes(" ")) {
@@ -940,8 +784,9 @@ function resolveAgentCommandCompletion(
     if (argumentQuery.includes(" ")) {
       return { active, candidates: [], stage: "argument", stageLabel: "Goal text" };
     }
+    const caps = target.instance.capabilities ?? [];
     const candidates = (commandNode.next?.nodes || [])
-      .filter((node) => agentSupportsGoalControl(target.instance, node.id))
+      .filter((node) => mcAgentSupportsGoalControl(caps, node.id))
       .map((node) => schemaNodeCandidate(node, {
         ...candidateBase,
         id: `${target.agent.id}:${target.instance.id}:goal-${node.id}`,
@@ -994,32 +839,17 @@ export function instanceEffortOptions(
   instance: SerializedAgentInstance
 ): Array<{ effort: string; description?: string }> {
   const models = instance.models || [];
-  const scoped =
-    agentModelEntry(models, instance.model) ||
-    models.find((item) => item.isDefault) ||
-    models[0];
+  const scoped = agentModelEntry(models, instance.model) || models.find((item) => item.isDefault) || models[0];
   const sourceModels = scoped ? [scoped] : models;
-  const seen = new Set<string>();
-  const options: Array<{ effort: string; description?: string }> = [];
-  for (const model of sourceModels) {
-    for (const entry of model.supportedReasoningEfforts || []) {
-      const effort = entry.reasoningEffort?.trim();
-      if (!effort) continue;
-      const key = effort.toLowerCase();
-      if (seen.has(key)) continue;
-      seen.add(key);
-      options.push({ effort, description: entry.description });
-    }
-    const defaultEffort = model.defaultReasoningEffort?.trim();
-    if (defaultEffort) {
-      const key = defaultEffort.toLowerCase();
-      if (!seen.has(key)) {
-        seen.add(key);
-        options.push({ effort: defaultEffort, description: "Default effort" });
-      }
-    }
-  }
-  return options;
+  return mcInstanceEffortOptions(
+    sourceModels.map((model) => ({
+      supportedEfforts: (model.supportedReasoningEfforts || []).map((e) => ({
+        reasoningEffort: e.reasoningEffort ?? "",
+        description: e.description,
+      })),
+      defaultReasoningEffort: model.defaultReasoningEffort ?? "",
+    })),
+  ).map((o) => ({ effort: o.effort, description: o.description }));
 }
 
 function agentReferenceCandidates(
@@ -1032,51 +862,41 @@ function agentReferenceCandidates(
 ): MentionCandidate[] {
   const localMachineKeys = mentionLocalMachineKeys(localContext);
   const candidates: MentionCandidate[] = [];
-  const cohort = agentsNamed(agents, agent.name);
-
-  for (const member of cohort) {
+  const normalized = mcMentionToken(agent.name);
+  for (const member of agents) {
+    if (mcMentionToken(member.name) !== normalized) continue;
     for (const instance of channelAgentInstances(channel, member, instanceTargetScope)) {
-    const instanceIdentity = {
-      kind: "agent" as const,
-      status: instance.status,
-      ...(instance.rest ? { rest: instance.rest } : {}),
-      ...(instance.offlineReason ? { offlineReason: instance.offlineReason } : {}),
-      email: member.email,
-      face: agentFace(member, instance.id),
-    };
-    const mention = agentInstanceMentionLabel(instance.channelInstanceId ? member.name : reference, instance);
-    candidates.push({
-      id: `${member.id}:${instance.id}`,
-      name: instance.label?.trim() || `Instance ${instance.channelInstanceId || ""}`.trim(),
-      ...instanceIdentity,
-      mention,
-      local: isLocalAgentCandidate(localMachineKeys, member, instance),
-      ...(instance.status === "busy" ? { description: "Interrupts current turn" } : {}),
-      completionSuffix: " ",
-      schemaNodeId: "agent-reference:instance",
-    });
+      const mention = agentInstanceMentionLabel(instance.channelInstanceId ? member.name : reference, instance);
+      candidates.push({
+        id: `${member.id}:${instance.id}`,
+        name: instance.label?.trim() || `Instance ${instance.channelInstanceId || ""}`.trim(),
+        kind: "agent",
+        status: instance.status,
+        ...(instance.rest ? { rest: instance.rest } : {}),
+        ...(instance.offlineReason ? { offlineReason: instance.offlineReason } : {}),
+        email: member.email,
+        face: agentFace(member, instance.id),
+        mention,
+        local: isLocalAgentCandidate(localMachineKeys, member, instance),
+        ...(instance.status === "busy" ? { description: "Interrupts current turn" } : {}),
+        completionSuffix: " ",
+        schemaNodeId: "agent-reference:instance",
+      });
+    }
   }
-  }
-
   return candidates;
 }
-
-function agentsNamed(agents: SerializedAgent[], name: string): SerializedAgent[] {
-  const normalized = mentionToken(name);
-  return agents.filter(agent => mentionToken(agent.name) === normalized);
-}
-
 
 function findMentionAgent(
   agents: SerializedAgent[],
   token: string,
   localContext?: MentionLocalContext | null,
 ): SerializedAgent | undefined {
-  const normalized = mentionToken(token);
-  const matches = agents.filter(agent => mentionToken(agent.name) === normalized);
+  const normalized = mcMentionToken(token);
+  const matches = agents.filter((agent) => mcMentionToken(agent.name) === normalized);
   if (matches.length <= 1) return matches[0];
   const localMachineKeys = mentionLocalMachineKeys(localContext);
-  return matches.find(agent => isLocalAgentCandidate(localMachineKeys, agent)) ?? matches[0];
+  return matches.find((agent) => isLocalAgentCandidate(localMachineKeys, agent)) ?? matches[0];
 }
 
 export function channelAgentInstances(
@@ -1095,11 +915,13 @@ function findAgentInstanceTarget(
   targetToken: string,
   instanceTargetScope: MentionInstanceTargetScope = "channel"
 ): { agent: SerializedAgent; instance: SerializedAgentInstance; mention: string } | undefined {
+  const targetNorm = mcMentionToken(targetToken);
   const matches: Array<{ agent: SerializedAgent; instance: SerializedAgentInstance; mention: string }> = [];
   for (const agent of agents) {
     for (const instance of channelAgentInstances(channel, agent, instanceTargetScope)) {
-      if (mentionToken(agentInstanceMentionLabel(agent.name, instance)) === mentionToken(targetToken)) {
-        matches.push({ agent, instance, mention: agentInstanceMentionLabel(agent.name, instance) });
+      const mention = agentInstanceMentionLabel(agent.name, instance);
+      if (mcMentionToken(mention) === targetNorm) {
+        matches.push({ agent, instance, mention });
       }
     }
   }
@@ -1107,39 +929,11 @@ function findAgentInstanceTarget(
 }
 
 export function findActiveMention(draft: string, cursor: number): ActiveMention | null {
-  // A negative cursor is the composer's explicit dismissed-completion sentinel.
-  // Do not let String#slice reinterpret it as an offset from the end and
-  // immediately reopen the same panel after Escape.
-  if (cursor < 0) return null;
-  const beforeCursor = draft.slice(0, cursor);
-  const at = lastMentionAtIndex(beforeCursor);
+  const at = mcLastMentionAtIndex(draft, cursor);
   if (at < 0) return null;
-  if (!isMentionOpenBoundary(beforeCursor, at)) {
-    return null;
-  }
-
-  const query = beforeCursor.slice(at + 1);
-  if (/\*/u.test(query)) return null;
-  if (/\s/u.test(query) && !AGENT_COMMAND_QUERY_RE.test(query)) return null;
-
-  return {
-    start: at,
-    end: cursor,
-    tokenEnd: mentionTokenEnd(draft, cursor),
-    query,
-  };
-}
-
-/**
- * Where the mention token ends, using the same close set as the shared mention
- * grammar: whitespace, a closing bracket, or CJK sentence punctuation. Equal to
- * the caret when the human is typing at the end of the token, which is the
- * common case.
- */
-function mentionTokenEnd(draft: string, cursor: number): number {
-  let end = cursor;
-  while (end < draft.length && !MENTION_TERMINATOR_RE.test(draft.charAt(end))) end += 1;
-  return end;
+  if (!isMentionOpenBoundary(draft.slice(0, cursor), at)) return null;
+  const active = mcBuildActiveMention(draft, cursor, at);
+  return active ? { start: active.start, end: active.end, tokenEnd: active.tokenEnd, query: active.query } : null;
 }
 
 export function filterMentionCandidates(
@@ -1147,66 +941,25 @@ export function filterMentionCandidates(
   query: string,
   limit?: number
 ): MentionCandidate[] {
-  const normalized = query.trim().toLowerCase();
-  const commandQuery = normalized.includes(" /");
-  const matches = normalized
-    ? candidates.filter((candidate) => {
-        const name = candidate.name.toLowerCase();
-        const email = candidate.email?.toLowerCase() || "";
-        const mention = candidate.mention?.toLowerCase() || "";
-        const action =
-          candidate.action?.startsWith("agent-goal-")
-              ? candidate.name.toLowerCase()
-              : candidate.action === "agent-model-switch"
-                ? `switch model ${candidate.name.toLowerCase()}`
-                : candidate.action === "agent-effort-switch"
-                  ? `switch effort ${candidate.name.toLowerCase()}`
-              : "";
-        const app = candidate.kind === "app" ? "app connector integration" : "";
-        const description = candidate.description?.toLowerCase() || "";
-        const local = candidate.local ? "local this machine" : "";
-        if (commandQuery) {
-          return (
-            (candidate.action?.startsWith("agent-goal-") ||
-              candidate.action === "agent-model-switch" ||
-              candidate.action === "agent-effort-switch") &&
-            mention.startsWith(normalized)
-          );
-        }
-        // Kind words and descriptions are a second way in, from three letters:
-        // `@co` is the start of a name, not every App's "connector".
-        const described = normalized.length >= 3;
-        return (
-          name.startsWith(normalized) ||
-          name.includes(normalized) ||
-          mention.includes(normalized) ||
-          email.includes(normalized) ||
-          action.includes(normalized) ||
-          described && app.includes(normalized) ||
-          described && description.includes(normalized) ||
-          described && local.includes(normalized)
-        );
-      })
-    : candidates;
-
-  return typeof limit === "number" ? matches.slice(0, limit) : matches;
+  const indices = mcFilterMentionCandidates(
+    candidates.map((c) => ({
+      name: c.name,
+      email: c.email ?? "",
+      mention: c.mention ?? "",
+      action: c.action ?? "",
+      kind: c.kind,
+      description: c.description ?? "",
+      isLocal: Boolean(c.local),
+    })),
+    query,
+    typeof limit === "number",
+    typeof limit === "number" ? limit : 0,
+  );
+  return indices.map((idx) => candidates[idx]!);
 }
 
-/**
- * An `@` is nearly always aimed at an Agent or a Human, so those two sections
- * start open. The lower-traffic kinds fold to a single line until the human
- * asks for them, which is what keeps the panel short enough to read.
- */
 export const DEFAULT_OPEN_MENTION_KINDS: ReadonlyArray<MentionCandidateSection["kind"]> = ["instance", "agent", "user"];
-
-/**
- * Rows an open section shows before it too offers a fold row. A Space with two
- * dozen Agents would otherwise push Human off the bottom of the panel, which
- * defeats the point of opening Human at all.
- */
 export const DEFAULT_OPEN_MENTION_ROWS = 6;
-
-/** Rows a summon's condition listing shows when it is the only section. */
 export const CONDITION_LISTING_ROWS = 12;
 
 export function groupedMentionCandidates(
@@ -1214,50 +967,28 @@ export function groupedMentionCandidates(
   options: number | MentionCandidateSectionOptions = 2
 ): MentionCandidateSection[] {
   const limitPerKind = typeof options === "number" ? options : options.limitPerKind ?? 2;
-  const expandedKinds = new Set(
-    typeof options === "number" ? [] : Array.from(options.expandedKinds || [])
+  const expandedKinds = typeof options === "number" ? [] : Array.from(options.expandedKinds || []);
+  const hasOpenKinds = typeof options !== "number" && Boolean(options.openKinds);
+  const openKinds = hasOpenKinds ? Array.from((options as MentionCandidateSectionOptions).openKinds!) : [];
+  const plans = mcGroupedMentionCandidates(
+    candidates.map((c) => ({
+      kind: c.kind,
+      isInstance: c.kind === "agent" && c.schemaNodeId === "agent-reference:instance",
+    })),
+    limitPerKind,
+    expandedKinds,
+    hasOpenKinds,
+    openKinds,
   );
-  const openKinds =
-    typeof options === "number" || !options.openKinds ? null : new Set(options.openKinds);
-  let startIndex = 0;
-  return ([
-    // Only this conversation's live Agents are listed here, and early screens
-    // name no Run, Instance or Harness.
-    { kind: "instance", label: "In this conversation" },
-    { kind: "service", label: "AI service" },
-    { kind: "agent", label: "Agent" },
-    // After the Agents: a fresh `@` lists the conditions that may open a summon
-    // below who it may summon. After a summon, conditions are the whole list.
-    { kind: "launch", label: "Condition" },
-    { kind: "user", label: "Human" },
-    { kind: "app", label: "App" },
-  ] as const)
-    .map((section) => {
-      const sectionCandidates = candidates.filter((candidate) => {
-        const isInstance = candidate.kind === "agent" && candidate.schemaNodeId === "agent-reference:instance";
-        return section.kind === "instance" ? isInstance : !isInstance && candidate.kind === section.kind;
-      });
-      const expanded = expandedKinds.has(section.kind);
-      const open = expanded || !openKinds || openKinds.has(section.kind);
-      // A fold row is a row: folding a single candidate behind it would hide nothing worth its line.
-      const visibleCandidates = expanded || open && sectionCandidates.length <= limitPerKind + 1
-        ? sectionCandidates
-        : open
-          ? sectionCandidates.slice(0, limitPerKind)
-          : [];
-      const hiddenCount = Math.max(0, sectionCandidates.length - visibleCandidates.length);
-      const result = {
-        ...section,
-        candidates: visibleCandidates,
-        startIndex,
-        totalCount: sectionCandidates.length,
-        hiddenCount,
-        expanded,
-      };
-      startIndex += visibleCandidates.length + (hiddenCount > 0 ? 1 : 0);
-      return result;
-    })
-    .filter((section) => section.totalCount > 0);
+  return plans.map((plan) => ({
+    kind: plan.kind as MentionCandidateSection["kind"],
+    label: plan.label as MentionCandidateSection["label"],
+    candidates: plan.indices.map((idx) => candidates[idx]!),
+    startIndex: plan.startIndex,
+    totalCount: plan.totalCount,
+    hiddenCount: plan.hiddenCount,
+    expanded: plan.expanded,
+  }));
 }
 
 export function completeMention(
@@ -1267,31 +998,17 @@ export function completeMention(
 ): { value: string; cursor: number; mentionStart?: number } {
   const active = findActiveMention(draft, cursor);
   if (!active) return { value: draft, cursor };
-
-  // From the token end, not the caret: the picked candidate replaces the whole
-  // mention the human is pointing at.
-  const prefix = draft.slice(0, active.start);
-  const suffix = draft.slice(active.tokenEnd);
-  // If `@` was typed directly after CJK text or punctuation (outside the
-  // protocol's space/bracket opener set), insert a leading space so the
-  // completed mention/summon parses canonically on Hub and renders as a chip.
-  const leadingSpace = active.start > 0 && !MENTION_GRAMMAR_OPEN_BEFORE_RE.test(draft.charAt(active.start - 1))
-    ? " "
-    : "";
-  // The trailing space only separates the mention from text on the same line,
-  // so only existing horizontal whitespace avoids adding a second one (and the
-  // caret still advances past it so completion leaves the token instead of
-  // trapping Enter). A newline after the mention still gets a trailing space.
-  const separator = candidate.completionSuffix ?? " ";
-  const hasHorizontalSpace = separator === " " && /^[\t\p{Zs}]/u.test(suffix);
-  const insert = `${leadingSpace}@${candidate.mention || candidate.name}${
-    hasHorizontalSpace ? "" : separator
-  }`;
-  const value = `${prefix}${insert}${suffix}`;
+  const result = mcCompleteMention(
+    draft,
+    active.start,
+    active.tokenEnd,
+    candidate.mention || candidate.name,
+    candidate.completionSuffix ?? " ",
+  );
   return {
-    value,
-    cursor: active.start + insert.length + (hasHorizontalSpace ? 1 : 0),
-    ...(leadingSpace ? { mentionStart: active.start + leadingSpace.length } : {}),
+    value: result.value,
+    cursor: result.cursor,
+    ...(result.hasMentionStart ? { mentionStart: result.mentionStart } : {}),
   };
 }
 
@@ -1299,91 +1016,33 @@ export function parseAppMentions(
   draft: string,
   appConnectors: MentionAppConnector[]
 ): ParsedAppMention[] {
-  const appsByMention = new Map(
-    appConnectors.map((app) => [mentionToken(app.id || app.name), app])
-  );
-  const parsed: ParsedAppMention[] = [];
-  const seen = new Set<string>();
-  const mentionRe = /@([A-Za-z0-9._-]+)(?::([A-Za-z0-9._-]+))?/g;
-
-  for (const match of draft.matchAll(mentionRe)) {
-    const appToken = mentionToken(match[1]);
-    const app = appsByMention.get(appToken);
-    if (!app) continue;
-
-    const actionToken = match[2] ? mentionToken(match[2]) : "";
-    const action = actionToken
-      ? (app.actions || []).find((item) => mentionToken(item.id) === actionToken)
-      : undefined;
-    const key = `${app.id}:${action?.id || ""}`;
-    if (seen.has(key)) continue;
-    seen.add(key);
-
-    parsed.push({
-      token: match[0],
-      appId: app.id,
-      appName: app.name,
-      status: app.status || "planned",
-      actionId: action?.id,
-      actionLabel: action?.label,
-    });
-  }
-
-  return parsed;
+  return mcParseAppMentions(
+    draft,
+    appConnectors.map((app) => ({
+      id: app.id,
+      name: app.name,
+      status: app.status ?? "",
+      actions: (app.actions || []).map((a) => ({ id: a.id, label: a.label })),
+    })),
+  ).map((m) => ({
+    token: m.token,
+    appId: m.appId,
+    appName: m.appName,
+    status: m.status === "available" ? "available" : "planned",
+    actionId: m.actionId,
+    actionLabel: m.actionLabel,
+  }));
 }
 
 export function mentionStatusRank(status: SerializedAgent["status"]): number {
-  if (isLiveAgentStatus(status)) return 0;
-  return 1;
-}
-
-function mentionLocalRank(candidate: MentionCandidate): number {
-  return candidate.kind === "agent" && candidate.local ? 0 : 1;
-}
-
-function agentSupportsGoalCommand(
-  agent: SerializedAgent,
-  instance?: { capabilities?: string[] }
-): boolean {
-  if (instance?.capabilities?.includes("goal")) return true;
-  // Compatibility fallback for runtimes that predate capability advertising.
-  // Current Codex, Claude Code, and Grok Build instances report `goal`
-  // plus their exact `goal.*` operation set.
-  const type = agent.type?.toLowerCase() || "";
-  return (
-    type.includes("codex") ||
-    type.includes("claude") ||
-    type.includes("grok")
-  );
-}
-
-function agentSupportsGoalControl(
-  instance: { capabilities?: string[] },
-  control: string
-): boolean {
-  const operation = control === "status" ? "get" : control;
-  const detailed = (instance.capabilities || []).filter((capability) =>
-    capability.startsWith("goal.")
-  );
-  if (detailed.length === 0) {
-    // Older runtimes advertised only the coarse goal feature. Preserve their
-    // established controls without claiming newer pause/replace support.
-    return ["resume", "status", "clear"].includes(control);
-  }
-  return detailed.includes(`goal.${operation}`);
+  return isLiveAgentStatus(status) ? 0 : 1;
 }
 
 export function agentInstanceMentionLabel(
   agentName: string,
   instance: { id?: string; channelInstanceId?: string; label?: string }
 ): string {
-  const channelInstanceId = instance.channelInstanceId?.trim();
-  if (channelInstanceId) return `${agentName}:${channelInstanceId}`;
-  const label = instance.label?.trim().replace(/^@/, "");
-  if (label?.toLowerCase().startsWith(`${agentName.toLowerCase()}:`)) {
-    return label;
-  }
-  return agentName;
+  return mcAgentInstanceMentionLabel(agentName, instance.channelInstanceId ?? "", instance.label ?? "");
 }
 
 export function isLocalAgentCandidate(
@@ -1391,65 +1050,16 @@ export function isLocalAgentCandidate(
   agent?: SerializedAgent,
   instance?: { machineId?: string; hostId?: string; hostName?: string }
 ): boolean {
-  if (localMachineKeys.size === 0) return false;
-
-  const instanceKeys = instance ? mentionMachineKeys(instance) : [];
-  if (instanceKeys.length > 0) {
-    return instanceKeys.some((key) => localMachineKeys.has(key));
-  }
-
-  if (!agent) return false;
-  return agentMachineKeys(agent).some((key) => localMachineKeys.has(key));
-}
-
-export function mentionLocalMachineKeys(context?: MentionLocalContext | null): Set<string> {
-  return new Set(
-    [context?.machineId]
-      .map(normalizeMachineKey)
-      .filter(Boolean)
+  return mcIsLocalAgentCandidate(
+    [...localMachineKeys],
+    Boolean(instance),
+    instance?.machineId ?? "",
+    Boolean(agent),
+    metadataString(agent?.metadata, "machineId"),
   );
 }
 
-function agentMachineKeys(agent?: SerializedAgent): string[] {
-  if (!agent) return [];
-  return mentionMachineKeys({
-    machineId: metadataString(agent.metadata, "machineId"),
-    hostId: metadataString(agent.metadata, "hostId"),
-    hostName:
-      metadataString(agent.metadata, "hostName") ||
-      metadataString(agent.metadata, "hostname"),
-  });
-}
-
-function mentionMachineKeys(input: {
-  machineId?: string;
-  hostId?: string;
-  hostName?: string;
-}): string[] {
-  return [input.machineId]
-    .map(normalizeMachineKey)
-    .filter(Boolean);
-}
-
-function metadataString(metadata: Record<string, unknown> | undefined, key: string): string {
-  const value = metadata?.[key];
-  return typeof value === "string" ? value : "";
-}
-
-function normalizeMachineKey(value: string | null | undefined): string {
-  return typeof value === "string" ? value.trim() : "";
-}
-
-function normalizedMachineKeys(keys: string[]): string[] {
-  return Array.from(new Set(keys.map((key) => key.trim()).filter(Boolean)));
-}
-
-function daemonMatchesLocalMachine(daemon: SerializedMachineDaemon, localKeys: string[]): boolean {
-  return normalizedMachineKeys([
-    daemon.machineId || "",
-  ]).some((key) => localKeys.includes(key));
-}
-
-function mentionToken(value: string): string {
-  return value.trim().replace(/^@/, "").replace(/\s+/g, "-").toLowerCase();
+export function mentionLocalMachineKeys(context?: MentionLocalContext | null): Set<string> {
+  const key = typeof context?.machineId === "string" ? context.machineId.trim() : "";
+  return key ? new Set([key]) : new Set();
 }

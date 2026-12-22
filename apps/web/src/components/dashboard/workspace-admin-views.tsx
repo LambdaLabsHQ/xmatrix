@@ -14,7 +14,6 @@ import {
 
 import { AnimatedIcon } from "@/components/ui/animated-icon";
 import { ErrorSlip } from "@/components/ui/error-notice";
-import { LiquidGlassCard } from "@/components/ui/material-surfaces";
 import { statusChipClass } from "@/components/ui/status-tone";
 import type { DesktopWorkspaceCandidate } from "@/lib/desktop/bridge";
 import { recordOnboardingStep } from "@/lib/onboarding-funnel";
@@ -65,13 +64,13 @@ export function EmptyToolState({ icon: Icon, title, body }: {
   body: string;
 }) {
   return (
-    <LiquidGlassCard className="app-empty-state flex min-h-[360px] flex-col items-center justify-center border px-6 text-center">
-      <div className="flex size-14 items-center justify-center rounded-lg bg-muted">
+    <div className="app-empty-state flex min-h-[360px] flex-col items-center justify-center px-6 text-center">
+      <div className="flex size-14 items-center justify-center rounded-lg bg-foreground/[0.05]">
         <Icon className="size-7 text-muted-foreground" />
       </div>
       <h2 className="mt-4 text-xl font-black">{title}</h2>
       <p className="mt-1 max-w-sm text-sm text-muted-foreground">{body}</p>
-    </LiquidGlassCard>
+    </div>
   );
 }
 

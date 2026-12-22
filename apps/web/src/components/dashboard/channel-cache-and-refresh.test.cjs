@@ -1,0 +1,683 @@
+"use strict";
+
+const test = require("node:test");
+const assert = require("node:assert/strict");
+const { QueryClient } = require("@tanstack/react-query");
+const { installTypeScriptRequire } = require("./typescript-require.cjs");
+const { createTestClock, flushMicrotasks } = require("./test-fixtures.cjs");
+
+installTypeScriptRequire();
+
+const { decideChannelFrame } = require("@xmatrix/core-mbt");
+const { XMatrixApiError } = require("../../lib/query/api-client.ts");
+const { flowLayoutRetention } = require("../../lib/query/flow-layout-retention.ts");
+const { pageReferenceSummaryQueryKey } = require("../../lib/pages/page-document-query.ts");
+const { privateConnectorResultQueryKey } = require("../../lib/private-connector-result.ts");
+const { pageApi } = require("../../lib/pages/page-client.ts");
+const { createHistoryBook } = require("./channel-history-book.ts");
+const { rebuild } = require("./history-input-fixtures.cjs");
+const {
+  advanceOpeningFrameVisit,
+  applyChannelOpenBundleToCaches,
+  buildAdmittedOpenBundleFromDisk,
+  canApplyChannelOpenBundleSidecars,
+  channelEvaluationTracesQueryKey,
+  channelOutlineQueryKey,
+  hasBundledAgentLaunches,
+  hasMissingWindowLayoutDeps,
+  hasVerifiedOpeningPageEdits,
+  hydrateMissingWindowLayoutDeps,
+  invalidateChannelOpenBundleSidecars,
+  needsMoreOpeningRows,
+  prefetchMissingPageEditSnapshots,
+  purgeProvisionalChannelSidecars,
+  purgeStaleChannelPageEdits,
+  readBundledAgentLaunches,
+  readBundledPageEdits,
+  readBundledPageEditsEntry,
+  seedBundledPageEdits,
+  seedBundledPageSummaries,
+  seedEmptyConversationMemory,
+  snapshotPersistedOpenBundleFromCaches,
+  verifiedOpeningPageEdits,
+} = require("./channel-open-bundle-cache.ts");
+const { hasOpeningContext, hasOpeningMemory, openingEditIds } = require("./channel-opening-context.ts");
+const { pageReferenceSnapshot } = require("./page-reference-snapshot.ts");
+const {
+  createRecentFlowEditSyncPool,
+  prefetchVerifiedOpeningPageEdits,
+  watchDepartedFlowEdits,
+} = require("./departed-flow-edits.ts");
+const {
+  fetchVersionedMessagePageEdits,
+  heldPageMessageEdits,
+  initialPageEditsFromWiderScope,
+  pageEditsQueryKey,
+  pageEditsScopeKey,
+  resolveRenderedPageMessageEdits,
+  retryPageEdits,
+} = require("./page-message-edits-hold.ts");
+const {
+  markRecoverySlotFinished,
+  markRecoverySlotStarted,
+  openingFrameRepair,
+  openingRecoverySlot,
+  resetRecoveryTrackerForVisit,
+} = require("./use-opening-frame-recovery.ts");
+const { createFastChannelSwitchStore } = require("./fast-channel-switch-stage.tsx");
+const { createChannelSidecarRefresh } = require("./channel-sidecar-refresh.ts");
+const {
+  runIdempotentMutationFetchWithRetry,
+  runWorkspaceFetchWithRetry,
+  workspaceAttemptSignal,
+  workspaceFetchRetryDelayMs,
+  workspaceResponseDefersRetry,
+  workspaceResponseIsTransient,
+} = require("./workspace-refresh-policy.ts");
+const { listenForForegroundRefresh } = require("./foreground-refresh.ts");
+const { startAfterPaint, whenQuiet } = require("./start-after-paint.ts");
+
+function makeClient() {
+  return new QueryClient({ defaultOptions: { queries: { retry: false } } });
+}
+
+function makeDoc(pageId, headRevision, body = `Body r${headRevision}`, extra = {}) {
+  return {
+    pageId,
+    spaceId: "sp-1",
+    title: `Page ${pageId}`,
+    body,
+    headRevision,
+    updatedAt: "2026-12-05T00:00:00.000Z",
+    ...extra,
+  };
+}
+
+function makeSummary(pageId, headRevision, title = `Page ${pageId}`) {
+  return { pageId, title, headRevision };
+}
+
+function makeEdit(messageId, pageId, fromRevision, toRevision) {
+  return {
+    id: `ed:${messageId}:${pageId}`,
+    messageId,
+    pageId,
+    pageTitle: `Page ${pageId}`,
+    revisions: [{ revision: toRevision, basedOnRevision: fromRevision }],
+    summary: "Updated",
+    createdAt: "2026-12-05T00:00:00.000Z",
+  };
+}
+
+// ============================================================================
+// 1. Channel Open Bundle Cache, Opening Context & Disk Admission
+// ============================================================================
+
+test("channel-open-bundle-cache hydrates caches, enforces revision gates, snapshots to disk, and purges cleanly", async () => {
+  const qc = makeClient();
+  const userId = "u-1";
+  const spaceId = "sp-1";
+  const channelId = "ch-1";
+  const pageId = "11111111-1111-4111-8111-111111111111";
+
+  // advanceOpeningFrameVisit pins lower-bound watermark and tightens only on promotion or initial resolution.
+  const v0 = { channelId: null, visitId: 0, wasProvisional: false, pinned: { headSequence: null, contentRevision: null } };
+  const v1 = advanceOpeningFrameVisit(v0, channelId, true, { headSequence: 10, contentRevision: 2 });
+  assert.equal(v1.visitId, 1);
+  assert.equal(v1.wasProvisional, true);
+  // Live WS advance while same visit keeps pinned watermark so opening never livelocks.
+  const v1Same = advanceOpeningFrameVisit(v1, channelId, true, { headSequence: 12, contentRevision: 4 });
+  assert.equal(v1Same, v1);
+  // Provisional -> authoritative promotion tightens watermark.
+  const v1Promoted = advanceOpeningFrameVisit(v1, channelId, false, { headSequence: 12, contentRevision: 4 });
+  assert.deepEqual(v1Promoted.pinned, { headSequence: 12, contentRevision: 4 });
+
+  // pageReferenceSnapshot prevents older doc/summary from supplying stale preview or title.
+  assert.deepEqual(pageReferenceSnapshot(makeDoc(pageId, 1), makeSummary(pageId, 2)), {
+    document: undefined,
+    summary: makeSummary(pageId, 2),
+  });
+  assert.deepEqual(pageReferenceSnapshot(makeDoc(pageId, 3), makeSummary(pageId, 2)), {
+    document: makeDoc(pageId, 3),
+    summary: undefined,
+  });
+
+  // Hydrate full bundle at contentRevision=5.
+  const edit1 = makeEdit("m1", pageId, 2, 3);
+  const doc3 = makeDoc(pageId, 3, "Rev 3 body");
+  const doc2 = makeDoc(pageId, 2, "Rev 2 body");
+  applyChannelOpenBundleToCaches(
+    qc,
+    userId,
+    {
+      channelId,
+      spaceId,
+      pageSummaries: { [pageId]: makeSummary(pageId, 3) },
+      pageDocuments: { [pageId]: doc3 },
+      pageRevisions: { [`${pageId}:2`]: doc2 },
+      evaluationTraces: [{ evaluationId: "ev-1", status: "completed", turns: [] }],
+      pendingCrossSpaceReads: [{ id: "g-1", spaceId, ownerUserId: userId, agentName: "claude" }],
+      connectorActionRequests: [{ id: "req-1" }],
+      outline: { entries: [{ id: "o-1", heading: "Intro" }] },
+      linkedPages: [{ pageId, source: "edit" }],
+      memoryCursorTrail: [{ pageId, blockId: "sec-1", actorId: "a1", updatedAt: "2026-12-05T00:00:00Z" }],
+      privateConnectorResults: { m1: { status: "ok", summary: "Secret" } },
+      agentLaunches: { sourceMessageIds: ["m1"], page: { launches: [{ launchId: "l1", sourceMessageId: "m1" }] } },
+      pageEdits: { spaceId, messageIds: ["m1"], edits: [edit1] },
+    },
+    5,
+  );
+
+  // Monotonic revision gate rejects older (4) and unversioned bundles after rev 5.
+  assert.equal(canApplyChannelOpenBundleSidecars(qc, userId, channelId, 4), false);
+  assert.equal(canApplyChannelOpenBundleSidecars(qc, userId, channelId, undefined), false);
+  assert.equal(canApplyChannelOpenBundleSidecars(qc, userId, channelId, 5), true);
+
+  assert.equal(qc.getQueryData(channelEvaluationTracesQueryKey(userId, channelId))?.length, 1);
+  assert.equal(qc.getQueryData(channelOutlineQueryKey(userId, channelId))?.length, 1);
+  assert.equal(qc.getQueryData(privateConnectorResultQueryKey(userId, channelId, "m1"))?.status, "ok");
+  assert.equal(hasBundledAgentLaunches(qc, userId, channelId), true);
+  assert.equal(readBundledAgentLaunches(qc, userId, channelId, ["m1"])?.launches.length, 1);
+  assert.equal(readBundledPageEdits(qc, userId, channelId, ["m1"], 5)?.edits.length, 1);
+  assert.equal(readBundledPageEdits(qc, userId, channelId, ["m1"], 4), undefined);
+  assert.ok(readBundledPageEditsEntry(qc, userId, channelId, ["m1"], 5)?.receivedAt);
+  assert.equal(hasVerifiedOpeningPageEdits(qc, userId, channelId, 5, ["m1"]), true);
+  assert.equal(verifiedOpeningPageEdits(qc, userId, channelId, 5, [])?.length, 0);
+
+  // Opening context verifies memory + page edits + diff revisions in one synchronous check.
+  const messages = [{
+    messageId: "m1",
+    channelId,
+    sequence: 1,
+    body: `See page:${pageId}#sec-1`,
+    from: { kind: "agent", label: "claude:1" },
+    sentAt: "2026-12-05T00:00:00Z",
+  }];
+  const held = { messages, hasOlderMessages: false, cachedAt: 1, contentRevision: 5 };
+  assert.equal(hasOpeningMemory(qc, userId, spaceId, channelId, held), true);
+  assert.deepEqual(openingEditIds(held), ["m1"]);
+  assert.equal(hasOpeningContext(qc, userId, spaceId, channelId, held), true);
+  assert.equal(hasMissingWindowLayoutDeps({ queryClient: qc, userId, spaceId, channelId, messages }), false);
+  assert.equal(needsMoreOpeningRows(messages), true);
+
+  // Disk snapshot omits sensitive private connector results and passes Z3 admission gate.
+  const diskSnap = snapshotPersistedOpenBundleFromCaches({
+    queryClient: qc,
+    userId,
+    spaceId,
+    channelId,
+    contentRevision: 5,
+    tailSequence: 1,
+    messages,
+  });
+  assert.ok(diskSnap);
+  assert.equal(diskSnap.docs.length, 1);
+  assert.equal(diskSnap.revisions.length, 2);
+  assert.equal(diskSnap.openBundle.privateConnectorResults, undefined);
+
+  const admittedBundle = buildAdmittedOpenBundleFromDisk({
+    userId,
+    entryUserId: userId,
+    channelId,
+    entryChannelId: channelId,
+    spaceId,
+    entryRevision: 5,
+    catalogRevision: 5,
+    entryTailSeq: 1,
+    catalogHeadSeq: 1,
+    persisted: diskSnap.openBundle,
+    pageDocuments: { [pageId]: doc3 },
+    pageRevisions: { [`${pageId}:2`]: doc2 },
+  });
+  assert.ok(admittedBundle?.pageEdits);
+  assert.equal(
+    buildAdmittedOpenBundleFromDisk({
+      userId,
+      entryUserId: "other-user",
+      channelId,
+      entryChannelId: channelId,
+      spaceId,
+      entryRevision: 5,
+      catalogRevision: 5,
+      entryTailSeq: 1,
+      catalogHeadSeq: 1,
+      persisted: diskSnap.openBundle,
+    }),
+    null,
+  );
+
+  // Seed helpers, invalidation, stale purge, and provisional purge.
+  seedEmptyConversationMemory(qc, userId, spaceId, "ch-empty");
+  seedBundledPageSummaries(qc, userId, spaceId, { [pageId]: makeSummary(pageId, 4) });
+  assert.equal(qc.getQueryData(pageReferenceSummaryQueryKey(userId, spaceId, pageId))?.headRevision, 4);
+  assert.equal(seedBundledPageEdits(qc, userId, channelId, { spaceId, messageIds: ["m1"], edits: [] }, Date.now(), 4), undefined);
+  invalidateChannelOpenBundleSidecars(qc, userId, channelId);
+  assert.equal(hasBundledAgentLaunches(qc, userId, channelId), false);
+  purgeStaleChannelPageEdits(qc, null, channelId);
+  purgeProvisionalChannelSidecars(qc, userId, channelId, spaceId);
+  assert.equal(qc.getQueryData(channelOutlineQueryKey(userId, channelId)), undefined);
+
+  // Missing layout deps triggers fallback page read + snapshot prefetch.
+  const origRead = pageApi.read;
+  const fetchedRevs = [];
+  pageApi.read = async (_sp, pid, _tok, rev) => {
+    fetchedRevs.push([pid, rev ?? "head"]);
+    return { page: makeDoc(pid, rev ?? 2, `Body ${rev ?? 2}`, { revisionInfo: { conversationIds: [channelId] } }) };
+  };
+  try {
+    const qc2 = makeClient();
+    const missingPage = "22222222-2222-4222-8222-222222222222";
+    const missingMsgs = [{
+      messageId: "m2",
+      channelId,
+      sequence: 2,
+      body: `Check page:${missingPage}#s1`,
+      from: { kind: "agent" },
+      sentAt: "2026-12-05T00:00:00Z",
+    }];
+    assert.equal(hasMissingWindowLayoutDeps({ queryClient: qc2, userId, spaceId, channelId, messages: missingMsgs }), true);
+    await hydrateMissingWindowLayoutDeps({
+      queryClient: qc2,
+      userId,
+      spaceId,
+      channelId,
+      token: "tok",
+      messages: missingMsgs,
+      prepending: true,
+    });
+    assert.ok(fetchedRevs.some(([pid]) => pid === missingPage));
+    prefetchMissingPageEditSnapshots(qc2, userId, spaceId, "tok", [makeEdit("m2", missingPage, 1, 2)]);
+    await flushMicrotasks(15);
+    qc2.clear();
+  } finally {
+    pageApi.read = origRead;
+    qc.clear();
+  }
+});
+
+// ============================================================================
+// 2. Page Message Edits Hold & Departed Flow Edit Sync Pool
+// ============================================================================
+
+test("page-message-edits-hold preserves confirmed cards across revision bumps and retries version lag once", async () => {
+  const qc = makeClient();
+  const editA = makeEdit("m1", "p1", 1, 2);
+  const editB = makeEdit("m2", "p1", 2, 3);
+
+  // Wider-scope initial data serves subsets at identical revision without cross-revision bleed.
+  const widerIds = ["m1", "m2", "m3"];
+  const widerKey = pageEditsQueryKey("u1", "ch-1", 7, widerIds);
+  const updatedAt = Date.now();
+  qc.setQueryData(pageEditsScopeKey("u1", "ch-1"), { revision: 7, messageIds: widerIds }, { updatedAt });
+  qc.setQueryData(widerKey, { edits: [editA, editB], contentRevision: 7 }, { updatedAt });
+  const subset = initialPageEditsFromWiderScope(qc, "u1", "ch-1", 7, ["m1", "m2"], updatedAt + 1_000);
+  assert.deepEqual(subset?.initialData.edits.map((e) => e.messageId), ["m1", "m2"]);
+  assert.equal(initialPageEditsFromWiderScope(qc, "u1", "ch-1", 8, ["m1", "m2"], updatedAt + 1_000), undefined);
+  assert.equal(initialPageEditsFromWiderScope(qc, "u1", "ch-1", 7, ["m1", "m2"], updatedAt + flowLayoutRetention.gcTime + 1), undefined);
+
+  // heldPageMessageEdits filters previous edits to active window IDs.
+  assert.deepEqual(heldPageMessageEdits({ edits: [editA, editB] }, ["m2"])?.edits, [editB]);
+  assert.equal(heldPageMessageEdits({ edits: [editA] }, ["m9"]), undefined);
+
+  // resolveRenderedPageMessageEdits enforces strict Frame-0 match, then holds confirmed cards across live bumps.
+  const frame0Stale = resolveRenderedPageMessageEdits({
+    visitKey: "v1",
+    expectedRevision: 7,
+    messageIds: ["m1"],
+    queryData: { edits: [editA], contentRevision: 6 },
+    isPlaceholderData: false,
+    heldForVisit: undefined,
+  });
+  assert.deepEqual(frame0Stale.edits, []);
+  const frame0Ready = resolveRenderedPageMessageEdits({
+    visitKey: "v1",
+    expectedRevision: 7,
+    messageIds: ["m1"],
+    queryData: { edits: [editA], contentRevision: 7 },
+    isPlaceholderData: false,
+    heldForVisit: undefined,
+  });
+  assert.equal(frame0Ready.edits.length, 1);
+  const duringBump = resolveRenderedPageMessageEdits({
+    visitKey: "v1",
+    expectedRevision: 8,
+    messageIds: ["m1"],
+    queryData: undefined,
+    isPlaceholderData: true,
+    heldForVisit: frame0Ready.nextHeld,
+  });
+  assert.equal(duringBump.edits.length, 1);
+  const overtake = resolveRenderedPageMessageEdits({
+    visitKey: "v1",
+    expectedRevision: 8,
+    messageIds: ["m1", "m2"],
+    queryData: { edits: [editA, editB], contentRevision: 9 },
+    isPlaceholderData: false,
+    heldForVisit: frame0Ready.nextHeld,
+  });
+  assert.equal(overtake.edits.length, 2);
+
+  // retryPageEdits allows bounded retries on 409 page_edit_window_changed and delegates others.
+  assert.equal(retryPageEdits(0, new XMatrixApiError({ message: "changed", status: 409, code: "page_edit_window_changed" })), true);
+  assert.equal(retryPageEdits(2, new XMatrixApiError({ message: "changed", status: 409, code: "page_edit_window_changed" })), false);
+  assert.equal(retryPageEdits(0, new XMatrixApiError({ message: "denied", status: 403 })), false);
+
+  // fetchVersionedMessagePageEdits retries at most once on lagging server revision.
+  let calls = 0;
+  const fetched = await fetchVersionedMessagePageEdits({
+    expectedRevision: 5,
+    signal: new AbortController().signal,
+    readBundled: () => undefined,
+    fetchHttp: async () => {
+      calls += 1;
+      return { edits: [editA], contentAuthority: { protocolVersion: 1, contentRevision: calls === 1 ? 4 : 5 } };
+    },
+  });
+  assert.equal(calls, 2);
+  assert.equal(fetched.contentRevision, 5);
+  qc.clear();
+});
+
+test("departed-flow-edits maintains bounded LRU watcher pool and prefetches verified scopes", async () => {
+  const qc = makeClient();
+  const book = createHistoryBook({ maxMessages: 50, maxChannels: 10, maxAgeMs: 60_000 });
+  const seedFlow = (cid, rev) => {
+    rebuild(
+      book,
+      cid,
+      [{ messageId: `${cid}-1`, channelId: cid, sequence: 1, body: "hi", from: { kind: "agent", label: "a" }, sentAt: "2026-12-05T00:00:00Z" }],
+      false,
+      { contentRevision: rev, historyHeadSequence: 1 },
+    );
+    seedBundledPageEdits(qc, "u1", cid, { spaceId: "sp-1", messageIds: [`${cid}-1`], edits: [] }, Date.now(), rev);
+  };
+  seedFlow("c1", 1);
+  seedFlow("c2", 1);
+  seedFlow("c3", 1);
+
+  const pool = createRecentFlowEditSyncPool({ book, client: qc, userId: "u1", token: () => "tok", maxFlows: 2 });
+  pool.onChannelChange("c1", "c2");
+  pool.onChannelChange("c2", "c3");
+  assert.equal(pool.size(), 2);
+  assert.equal(pool.has("c1"), true);
+  assert.equal(pool.has("c2"), true);
+  // Adding a 3rd departed flow evicts oldest (c1).
+  pool.onChannelChange("c3", "c4");
+  assert.equal(pool.has("c1"), false);
+  assert.equal(pool.has("c2"), true);
+  assert.equal(pool.has("c3"), true);
+  // Returning to c2 stops its departed watcher.
+  pool.onChannelChange("c4", "c2");
+  assert.equal(pool.has("c2"), false);
+  pool.dispose();
+  assert.equal(pool.size(), 0);
+
+  // Standalone watchDepartedFlowEdits returns undefined for unverified flows and returns disposer for verified flows.
+  assert.equal(watchDepartedFlowEdits(book, qc, "u1", "missing", () => "tok"), undefined);
+  const stop = watchDepartedFlowEdits(book, qc, "u1", "c1", () => "tok");
+  assert.equal(typeof stop, "function");
+  stop();
+
+  // Empty ids no-op safely in prefetchVerifiedOpeningPageEdits.
+  prefetchVerifiedOpeningPageEdits({ client: qc, userId: "u1", channelId: "c1", revision: 1, ids: [], token: "tok" });
+  qc.clear();
+});
+
+// ============================================================================
+// 3. Frame Snapshot Gate, Recovery Tracker & Fast Channel Switch Stage
+// ============================================================================
+
+test("decideChannelFrame and openingFrameRepair enforce version watermarks and single-pass recovery per slot", () => {
+  const version = (headSequence, contentRevision) => ({ headSequence, contentRevision });
+  const covered = (requiredRevision, revision = requiredRevision) => ({ requiredRevision, revision, covered: true });
+  const pending = { requiredRevision: 2, revision: null, covered: false };
+  const ready = {
+    required: version(81, 2),
+    history: version(81, 2),
+    dependencies: [covered(2), covered(11)],
+    sameOpening: true,
+    viewportReady: true,
+    layoutPending: false,
+    alreadyRevealed: false,
+  };
+  const decide = (changes) => decideChannelFrame({ ...ready, ...changes });
+
+  // Watermark independence past 32-bit boundary and malformed-number rejection.
+  assert.equal(decide({ history: version(80, 2) }), "refresh");
+  assert.equal(decide({ history: version(81, 1) }), "refresh");
+  assert.equal(decide({ history: version(82, 2) }), "publish");
+  assert.equal(decide({ history: null }), "wait");
+  const big = version(2 ** 32 + 81, Number.MAX_SAFE_INTEGER);
+  assert.equal(decide({ required: big, history: big }), "publish");
+  assert.equal(decide({ required: version(-1, 2) }), "refresh");
+  assert.equal(decide({ dependencies: [covered(2, 1), covered(11)] }), "refresh");
+  assert.equal(decide({ dependencies: [pending, covered(11)] }), "wait");
+  assert.equal(decide({ sameOpening: false }), "wait");
+  assert.equal(decide({ alreadyRevealed: true, layoutPending: true }), "keep");
+
+  // openingFrameRepair targets only the lagging side; tracker isolates per-visit slots.
+  assert.equal(openingFrameRepair("publish", covered(2), false), null);
+  assert.equal(openingFrameRepair("wait", pending, true), "edits");
+  assert.equal(openingFrameRepair("refresh", covered(2, 1), false), "edits");
+  assert.equal(openingFrameRepair("refresh", covered(2, 2), false), "history");
+  const slot = openingRecoverySlot("v1", "edits");
+  let tracker = { visit: "", attempted: new Set(), finished: new Set() };
+  tracker = markRecoverySlotStarted(tracker, "v1", slot);
+  assert.equal(tracker.attempted.has(slot), true);
+  assert.equal(tracker.finished.has(slot), false);
+  tracker = markRecoverySlotFinished(tracker, "v1", slot);
+  assert.equal(tracker.finished.has(slot), true);
+  tracker = resetRecoveryTrackerForVisit(tracker, "v2");
+  assert.equal(tracker.attempted.size, 0);
+});
+
+test("createFastChannelSwitchStore stages snapshot, schedules post-paint commit, and cancels cleanly", () => {
+  const prevWin = global.window;
+  const prevMsgChannel = global.MessageChannel;
+  const rafs = [];
+  const timers = [];
+  global.MessageChannel = undefined;
+  global.window = {
+    requestAnimationFrame: (cb) => {
+      rafs.push(cb);
+      return rafs.length;
+    },
+    cancelAnimationFrame: () => {},
+    setTimeout: (cb) => {
+      timers.push(cb);
+      return timers.length;
+    },
+    clearTimeout: () => {},
+  };
+  try {
+    const store = createFastChannelSwitchStore();
+    const events = [];
+    const unsub = store.subscribe(() => events.push(store.getSnapshot()?.channel.id ?? null));
+    let committed = 0;
+    const snap = {
+      channel: { id: "ch-2", spaceId: "sp-1", name: "Two" },
+      timeline: [],
+      hasOlderMessages: false,
+      openingFrameVersion: { headSequence: 1, contentRevision: 1 },
+    };
+    store.stage(snap, () => { committed += 1; });
+    assert.equal(store.getSnapshot(), snap);
+    assert.equal(committed, 0);
+    // Cancel discards pending commit cleanly.
+    store.cancel();
+    assert.equal(store.getSnapshot(), null);
+    assert.equal(committed, 0);
+
+    // Stage again and advance rAF + post-paint timer -> commits shell and clears snapshot.
+    store.stage(snap, () => { committed += 1; });
+    rafs.pop()();
+    timers.pop()();
+    assert.equal(committed, 1);
+    assert.equal(store.getSnapshot(), null);
+    assert.ok(events.includes("ch-2"));
+    unsub();
+  } finally {
+    if (prevWin === undefined) delete global.window;
+    else global.window = prevWin;
+    global.MessageChannel = prevMsgChannel;
+  }
+});
+
+// ============================================================================
+// 4. Sidecar Coalescing, Workspace Refresh Policy, Foreground & Paint Timing
+// ============================================================================
+
+test("channel-sidecar-refresh coalesces bursts with immediate leading edge and bypasses while warming", () => {
+  const clock = createTestClock(0);
+  const calls = [];
+  let warming = false;
+  const sidecar = createChannelSidecarRefresh(
+    (kind, cid) => calls.push(`${kind}:${cid}`),
+    () => warming,
+    1_000,
+    clock,
+  );
+
+  // Leading edge fires immediately; multiple pushes within 1s fold into one trailing read.
+  sidecar.request("page-message-edits", "c1");
+  sidecar.request("page-message-edits", "c1");
+  sidecar.request("page-message-edits", "c1");
+  assert.deepEqual(calls, ["page-message-edits:c1"]);
+  clock.advanceBy(1_000);
+  assert.deepEqual(calls, ["page-message-edits:c1", "page-message-edits:c1"]);
+  clock.advanceBy(1_000);
+  assert.equal(calls.length, 2);
+
+  // Warming channel flushes immediately and cancels any pending trailing timer.
+  sidecar.request("conversation-memory-cursor-trail", "c2");
+  sidecar.request("conversation-memory-cursor-trail", "c2");
+  warming = true;
+  sidecar.request("conversation-memory-cursor-trail", "c2");
+  assert.equal(calls.filter((c) => c.endsWith(":c2")).length, 2);
+  sidecar.dispose();
+  assert.equal(clock.pending(), 0);
+});
+
+test("workspace-refresh-policy retries transient failures, honors Retry-After and AbortSignal", async () => {
+  assert.equal(workspaceFetchRetryDelayMs(1), 400);
+  assert.equal(workspaceFetchRetryDelayMs(2), 1200);
+  assert.ok(workspaceFetchRetryDelayMs(3) > 0);
+  assert.equal(workspaceAttemptSignal().aborted, false);
+  assert.equal(await workspaceResponseIsTransient({ ok: true, status: 200 }), false);
+  assert.equal(await workspaceResponseIsTransient({ ok: false, status: 503 }), true);
+  assert.equal(await workspaceResponseIsTransient({ ok: false, status: 404 }), false);
+  assert.equal(workspaceResponseDefersRetry({ ok: false, status: 429, headers: new Headers({ "Retry-After": "10" }) }), true);
+  assert.equal(workspaceResponseDefersRetry({ ok: false, status: 429, headers: new Headers({ "Retry-After": "0" }) }), false);
+
+  // Retries transient 503 up to success; respects Retry-After without sleeping.
+  let attempts = 0;
+  const sleeps = [];
+  const res = await runWorkspaceFetchWithRetry(
+    async () => {
+      attempts += 1;
+      return attempts < 3 ? { ok: false, status: 503 } : { ok: true, status: 200 };
+    },
+    { sleep: async (ms) => { sleeps.push(ms); } },
+  );
+  assert.equal(res.status, 200);
+  assert.deepEqual(sleeps, [400, 1200]);
+
+  const deferred = await runIdempotentMutationFetchWithRetry(
+    async () => ({ ok: false, status: 429, headers: new Headers({ "Retry-After": "30" }) }),
+    { sleep: async () => { throw new Error("must not sleep on Retry-After"); } },
+  );
+  assert.equal(deferred.status, 429);
+
+  // AbortSignal cancels pending backoff immediately.
+  const ac = new AbortController();
+  await assert.rejects(
+    runWorkspaceFetchWithRetry(
+      async () => ({ ok: false, status: 502 }),
+      {
+        signal: ac.signal,
+        sleep: () => new Promise(() => { ac.abort(new Error("cancelled")); }),
+      },
+    ),
+    /cancelled/,
+  );
+});
+
+test("foreground-refresh debounces resume bursts and start-after-paint releases animations on first quiet frame", () => {
+  const prevWin = global.window;
+  const prevDoc = global.document;
+  const prevRaf = global.requestAnimationFrame;
+  const prevPerf = global.performance;
+  const docListeners = new Map();
+  const winListeners = new Map();
+  let now = 5_000;
+  const rafQueue = [];
+
+  global.performance = { now: () => now };
+  global.requestAnimationFrame = (cb) => {
+    rafQueue.push(cb);
+    return rafQueue.length;
+  };
+  global.window = {
+    addEventListener: (ev, fn) => {
+      const s = winListeners.get(ev) ?? new Set();
+      s.add(fn);
+      winListeners.set(ev, s);
+    },
+    removeEventListener: (ev, fn) => winListeners.get(ev)?.delete(fn),
+  };
+  global.document = {
+    hidden: false,
+    visibilityState: "visible",
+    addEventListener: (ev, fn) => {
+      const s = docListeners.get(ev) ?? new Set();
+      s.add(fn);
+      docListeners.set(ev, s);
+    },
+    removeEventListener: (ev, fn) => docListeners.get(ev)?.delete(fn),
+  };
+
+  try {
+    let refreshes = 0;
+    const stop = listenForForegroundRefresh(() => { refreshes += 1; });
+    const triggerResume = () => {
+      for (const fn of winListeners.get("focus") ?? []) fn({});
+      for (const fn of docListeners.get("visibilitychange") ?? []) fn({});
+    };
+    triggerResume();
+    assert.equal(refreshes, 1);
+    now += 500;
+    triggerResume();
+    assert.equal(refreshes, 1, "debounced within 1s window");
+    now += 1_000;
+    triggerResume();
+    assert.equal(refreshes, 2);
+    stop();
+
+    // startAfterPaint pauses animations, waits for an on-time quiet frame, and respects cancellation.
+    let quietRan = 0;
+    let cancelledRan = 0;
+    const anim = { playState: "running", pause() { this.playState = "paused"; }, play() { this.playState = "running"; } };
+    const cancel = whenQuiet(() => { cancelledRan += 1; });
+    whenQuiet(() => { quietRan += 1; });
+    startAfterPaint([anim]);
+    assert.equal(anim.playState, "paused");
+    cancel();
+    // Frame 1 (first paint) -> Frame 2 (slow 50ms busy frame) -> Frame 3 (16ms quiet frame).
+    rafQueue.shift()();
+    now += 50;
+    rafQueue.shift()();
+    assert.equal(quietRan, 0);
+    now += 16;
+    rafQueue.shift()();
+    assert.equal(quietRan, 1);
+    assert.equal(cancelledRan, 0);
+    assert.equal(anim.playState, "running");
+  } finally {
+    if (prevWin === undefined) delete global.window;
+    else global.window = prevWin;
+    if (prevDoc === undefined) delete global.document;
+    else global.document = prevDoc;
+    global.requestAnimationFrame = prevRaf;
+    global.performance = prevPerf;
+  }
+});

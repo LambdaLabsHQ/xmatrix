@@ -50,21 +50,49 @@
     }
   },
   "imports": {
+    "#mbt/authority_mentions": {
+      "types": "./src/generated/authority_mentions.d.ts",
+      "default": "./src/generated/authority_mentions.js"
+    },
+    "#mbt/cbor_crypto": {
+      "types": "./src/generated/cbor_crypto.d.ts",
+      "default": "./src/generated/cbor_crypto.js"
+    },
     "#mbt/channel_doc": {
       "types": "./src/generated/channel_doc.d.ts",
       "default": "./src/generated/channel_doc.js"
+    },
+    "#mbt/collab_routing": {
+      "types": "./src/generated/collab_routing.d.ts",
+      "default": "./src/generated/collab_routing.js"
+    },
+    "#mbt/connector_manifests": {
+      "types": "./src/generated/connector_manifests.d.ts",
+      "default": "./src/generated/connector_manifests.js"
     },
     "#mbt/feed_cards": {
       "types": "./src/generated/feed_cards.d.ts",
       "default": "./src/generated/feed_cards.js"
     },
+    "#mbt/markdown_ast": {
+      "types": "./src/generated/markdown_ast.d.ts",
+      "default": "./src/generated/markdown_ast.js"
+    },
     "#mbt/notion": {
       "types": "./src/generated/notion.d.ts",
       "default": "./src/generated/notion.js"
     },
+    "#mbt/page_diff_cards": {
+      "types": "./src/generated/page_diff_cards.d.ts",
+      "default": "./src/generated/page_diff_cards.js"
+    },
     "#mbt/preview": {
       "types": "./src/generated/preview.d.ts",
       "default": "./src/generated/preview.js"
+    },
+    "#mbt/voice_harness": {
+      "types": "./src/generated/voice_harness.d.ts",
+      "default": "./src/generated/voice_harness.js"
     },
     "#mbt/workspace_import": {
       "types": "./src/generated/workspace_import.d.ts",

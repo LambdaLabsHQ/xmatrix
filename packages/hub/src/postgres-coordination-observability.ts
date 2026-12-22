@@ -1,14 +1,16 @@
-import { analyticsPointDuration as duration } from "./analytics-sampling";
-import { sampledAnalyticsPoint as sampled, analyticsWorkerVersion as version } from "./analytics-sampling";
+import {
+  buildAgentLaunchCoordinatorPoint,
+  buildChannelReservationCleanupPoint,
+  buildMessageCoordinationPoint,
+  buildSlowMessageCoordinationLog,
+  coordinationSampleRate,
+  coordinationSlowMs,
+} from "#mbt/runtime_policies";
+import { sampledAnalyticsPoint as sampled } from "./analytics-sampling";
 import type { Env } from "./types";
 
 export const POSTGRES_COORDINATION_OBSERVABILITY_SCHEMA =
   "postgres_coordination_observability_v1";
-
-const DEFAULT_SAMPLE_RATE = 10;
-const DEFAULT_SLOW_MS = 1_000;
-const MAX_SAMPLE_RATE = 10_000;
-const ERROR_CODE = /^[0-9A-Z_:-]{1,64}$/u;
 
 export interface MessageCoordinationDurations {
   routeMs: number;
@@ -19,20 +21,6 @@ export interface MessageCoordinationDurations {
   confirmMs: number;
   totalMs: number;
 }
-
-function boundedInteger(raw: string | undefined, fallback: number, maximum: number): number {
-  if (!raw || !/^\d+$/u.test(raw.trim())) return fallback;
-  const parsed = Number(raw);
-  return Number.isSafeInteger(parsed) && parsed >= 1 && parsed <= maximum ? parsed : fallback;
-}
-
-
-
-function safeErrorCode(value: string | undefined): string {
-  const normalized = value?.trim().toUpperCase();
-  return normalized && ERROR_CODE.test(normalized) ? normalized : "NONE";
-}
-
 
 function write(env: Env, point: AnalyticsEngineDataPoint): void {
   if (env.RELAY_AUTHORITY_OBSERVABILITY_ENABLED !== "true") return;
@@ -50,32 +38,33 @@ export function recordMessageCoordination(input: {
   errorCode?: string;
   durations: MessageCoordinationDurations;
 }): boolean {
-  const rate = boundedInteger(
-    input.env.POSTGRES_COORDINATION_OBSERVABILITY_SAMPLE_RATE,
-    DEFAULT_SAMPLE_RATE,
-    MAX_SAMPLE_RATE,
-  );
-  const slowMs = boundedInteger(
-    input.env.RELAY_AUTHORITY_OBSERVABILITY_SLOW_MS,
-    DEFAULT_SLOW_MS,
-    60_000,
-  );
+  const rate = coordinationSampleRate(input.env.POSTGRES_COORDINATION_OBSERVABILITY_SAMPLE_RATE);
+  const slowMs = coordinationSlowMs(input.env.RELAY_AUTHORITY_OBSERVABILITY_SLOW_MS);
   const slow = input.durations.totalMs >= slowMs;
-  if (input.outcome === "ok" && !slow && !sampled(rate)) return false;
-  write(input.env, {
-    indexes: [POSTGRES_COORDINATION_OBSERVABILITY_SCHEMA],
-    blobs: [
-      "message_append", input.outcome, safeErrorCode(input.errorCode), version(input.env),
-      slow ? "slow" : input.outcome === "error" ? "error" : "sampled",
-    ],
-    doubles: [
-      duration(input.durations.routeMs), duration(input.durations.prepareMs),
-      duration(input.durations.reserveMs), duration(input.durations.encodeMs),
-      duration(input.durations.appendMs), duration(input.durations.confirmMs),
-      duration(input.durations.totalMs), input.outcome === "ok" && !slow ? rate : 1,
-    ],
-  });
+  const takeSample = input.outcome === "ok" && !slow ? sampled(rate) : false;
+  const point = buildMessageCoordinationPoint(
+    input.outcome,
+    input.errorCode,
+    input.durations,
+    input.env.CF_VERSION_METADATA?.id,
+    input.env.POSTGRES_COORDINATION_OBSERVABILITY_SAMPLE_RATE,
+    input.env.RELAY_AUTHORITY_OBSERVABILITY_SLOW_MS,
+    takeSample,
+  );
+  if (!point) return false;
+  writeCoordPoint(input.env, point);
   return true;
+}
+
+function writeCoordPoint(
+  env: Env,
+  point: { readonly blobs: readonly string[]; readonly doubles: readonly number[] },
+): void {
+  write(env, {
+    indexes: [POSTGRES_COORDINATION_OBSERVABILITY_SCHEMA],
+    blobs: [...point.blobs],
+    doubles: [...point.doubles],
+  });
 }
 
 export function recordChannelReservationCleanup(input: {
@@ -86,14 +75,15 @@ export function recordChannelReservationCleanup(input: {
   oldestAgeMs: number;
   durationMs: number;
 }): void {
-  write(input.env, {
-    indexes: [POSTGRES_COORDINATION_OBSERVABILITY_SCHEMA],
-    blobs: ["channel_reservation_cleanup", input.outcome, "none", version(input.env), "all"],
-    doubles: [
-      duration(input.deleted), duration(input.remaining), duration(input.oldestAgeMs),
-      duration(input.durationMs), 1,
-    ],
-  });
+  const point = buildChannelReservationCleanupPoint(
+    input.outcome,
+    input.deleted,
+    input.remaining,
+    input.oldestAgeMs,
+    input.durationMs,
+    input.env.CF_VERSION_METADATA?.id,
+  );
+  writeCoordPoint(input.env, point);
 }
 
 export function recordAgentLaunchCoordinator(input: {
@@ -106,15 +96,17 @@ export function recordAgentLaunchCoordinator(input: {
   oldestEligibleAgeMs: number;
   maintainMs: number;
 }): void {
-  write(input.env, {
-    indexes: [POSTGRES_COORDINATION_OBSERVABILITY_SCHEMA],
-    blobs: ["agent_launch_maintain", input.outcome, "none", version(input.env), "all"],
-    doubles: [
-      duration(input.preparedToWakeMs), duration(input.wakeToClaimMs),
-      duration(input.claimBatchSize), duration(input.eligibleCount),
-      duration(input.oldestEligibleAgeMs), duration(input.maintainMs), 1,
-    ],
-  });
+  const point = buildAgentLaunchCoordinatorPoint(
+    input.outcome,
+    input.preparedToWakeMs,
+    input.wakeToClaimMs,
+    input.claimBatchSize,
+    input.eligibleCount,
+    input.oldestEligibleAgeMs,
+    input.maintainMs,
+    input.env.CF_VERSION_METADATA?.id,
+  );
+  writeCoordPoint(input.env, point);
 }
 
 export function logSlowMessageCoordination(input: {
@@ -125,17 +117,24 @@ export function logSlowMessageCoordination(input: {
   errorCode?: string;
   durations: MessageCoordinationDurations;
 }): void {
-  if (input.outcome === "ok" && input.durations.totalMs < DEFAULT_SLOW_MS) return;
+  const log = buildSlowMessageCoordinationLog(input.outcome, input.errorCode, input.durations);
+  if (!log.shouldLog) return;
   const fields = {
     outcome: input.outcome,
     commandId: input.commandId,
     ...(input.spaceId ? { spaceId: input.spaceId } : {}),
     channelId: input.channelId,
-    errorCode: safeErrorCode(input.errorCode),
-    durations: Object.fromEntries(Object.entries(input.durations).map(
-      ([key, value]) => [key, Math.round(duration(value))],
-    )),
+    errorCode: log.errorCode,
+    durations: {
+      routeMs: log.routeMs,
+      prepareMs: log.prepareMs,
+      reserveMs: log.reserveMs,
+      encodeMs: log.encodeMs,
+      appendMs: log.appendMs,
+      confirmMs: log.confirmMs,
+      totalMs: log.totalMs,
+    },
   };
-  if (input.outcome === "error") console.warn("PostgreSQL message append coordination failed", fields);
+  if (log.isWarn) console.warn("PostgreSQL message append coordination failed", fields);
   else console.log("PostgreSQL message append coordination was slow", fields);
 }

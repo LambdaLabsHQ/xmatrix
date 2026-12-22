@@ -12,6 +12,7 @@ import {
 import type { FlowSelectionDeletePlan } from "@/components/document/flow-selection-delete-plan";
 import { useFlowSelectionDelete, type RangeComment } from "@/components/document/use-flow-selection-delete";
 import { SelectionToolbarPopover } from "@/components/ui/selection-toolbar-popover";
+import { PaperPopover } from "@/components/ui/material-surfaces";
 import { LiveChannelVoiceBlock } from "@/components/voice/voice-transcript-block";
 import { getDesktopBridge } from "@/lib/desktop/bridge";
 import { isExtensionInlinePopover } from "@/lib/extension-embed";
@@ -1060,9 +1061,11 @@ export const MessageTimeline = memo(function MessageTimeline(props: Parameters<t
                 />
               )}
               {transactions.error && createPortal(
-                <div role="alert" className="xmatrix-app fixed bottom-6 left-1/2 z-[var(--z-toast)] -translate-x-1/2 rounded-lg border bg-popover p-3 text-sm text-popover-foreground shadow-md">
-                  {transactions.error}
-                  <button type="button" className="ml-3 underline" onClick={transactions.dismiss}>Dismiss</button>
+                <div className="xmatrix-app fixed bottom-6 left-1/2 z-[var(--z-toast)] -translate-x-1/2 bg-transparent! p-0!">
+                  <PaperPopover role="alert" className="p-3 text-sm">
+                    {transactions.error}
+                    <button type="button" className="ml-3 underline" onClick={transactions.dismiss}>Dismiss</button>
+                  </PaperPopover>
                 </div>, document.body,
               )}
               {canCommentOnRow && rangeComment && createPortal(

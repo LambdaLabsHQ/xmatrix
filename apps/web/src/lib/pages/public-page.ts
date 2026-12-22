@@ -1,3 +1,17 @@
+import {
+  buildPublicPageJsonLd as mbtBuildPublicPageJsonLd,
+  buildPublicPageOgCardPath,
+  extractPublicPageImageMatches,
+  extractPublicPageSummaryCandidates,
+  extractRequestHost,
+  finalizePublicPageSummaryParagraph,
+  isEligibleExternalOgImageUrl,
+  publicPageDescription as mbtPublicPageDescription,
+  publicPageLanguage as mbtPublicPageLanguage,
+  publicPageLegacyCanonicalPath,
+  publicPageMediaRoute,
+  shouldRedirectNonPublicReader,
+} from "#mbt/lib_core";
 import type { Metadata } from "@/web/metadata";
 import {
   pageMediaFile,
@@ -10,7 +24,6 @@ import {
 } from "@xmatrix/protocol";
 import { appUrl, isLegacyHost, shareImage, siteUrl } from "../site-url";
 import { getXMatrixHubUrl } from "../xmatrix";
-import { extractPublicPageFaqs } from "./interactive-blocks";
 
 export type PublicPagePresent = { name: string; color: string; kind: "user" | "agent"; activity: string | null };
 
@@ -43,12 +56,18 @@ export function publicReaderMetadata(
  * so redirect it to the paired app origin where `<SharedPageGate>` signs the
  * reader in.
  */
-export function nonPublicReaderAppRedirect(requestHost: string | null | undefined, path: `/${string}`): string | null {
-  if (!requestHost) return null;
-  const host = requestHost.split(",")[0]?.trim().toLowerCase();
-  if (!host || host === appUrl.host.toLowerCase()) return null;
-  const isSiteOnly = siteUrl.origin !== appUrl.origin && host === siteUrl.host.toLowerCase();
-  return isSiteOnly || isLegacyHost(host) ? new URL(path, appUrl).href : null;
+export function nonPublicReaderAppRedirect(requestHostHeader: string | null | undefined, path: `/${string}`): string | null {
+  if (!requestHostHeader) return null;
+  const host = extractRequestHost(requestHostHeader, "");
+  const shouldRedirect = shouldRedirectNonPublicReader(
+    requestHostHeader,
+    appUrl.host,
+    appUrl.origin,
+    siteUrl.host,
+    siteUrl.origin,
+    Boolean(host && isLegacyHost(host)),
+  );
+  return shouldRedirect ? new URL(path, appUrl).href : null;
 }
 
 export type PublicPageLoaded = {
@@ -57,64 +76,25 @@ export type PublicPageLoaded = {
   etag?: string | null;
 };
 
-const TRAILING_PUNCTUATION = new Set(["，", ",", "、", "；", ";", "：", ":", "-", "–", "—"]);
-
-function trimTrailingSummaryPunctuation(text: string): string {
-  let end = text.length;
-  while (end > 0 && TRAILING_PUNCTUATION.has(text[end - 1]!)) end -= 1;
-  return text.slice(0, end).trim();
-}
-
 /** The first paragraph of prose, cleaned and truncated on a clean boundary for link previews and SEO. */
 export function publicPageSummary(body: string): string {
-  const parts = body.split(/\n{2,}/u).map((part) => part.trim());
-  for (const part of parts) {
-    if (!part) continue;
-    if (
-      part.startsWith("#")
-      || part.startsWith("|")
-      || part.startsWith("```")
-      || part.startsWith("~~~")
-      || part.startsWith("<!--")
-      || /^[-*_]{3,}$/u.test(part)
-    ) {
-      continue;
-    }
-    const withoutImages = stripMarkdownImages(part);
-    const cleaned = withoutImages
-      .replace(/\[([^[\]\n]+)\]\([^)\s]+(?:\s+"[^"]*")?\)/gu, "$1")
-      .replace(/^>\s?/gmu, "")
-      .replace(/[*_`~]/gu, "")
-      .replace(/\s+/gu, " ")
-      .trim();
-    if (!cleaned) continue;
-    if (cleaned.length <= 180) return cleaned;
-    const sliced = cleaned.slice(0, 179);
-    const sentenceEnd = Math.max(
-      sliced.lastIndexOf("。"),
-      sliced.lastIndexOf("！"),
-      sliced.lastIndexOf("？"),
-      sliced.lastIndexOf(". "),
-    );
-    if (sentenceEnd >= 90) {
-      return sliced.slice(0, sentenceEnd + 1).trim();
-    }
-    const spaceBreak = sliced.lastIndexOf(" ");
-    const cut = spaceBreak >= 120 ? sliced.slice(0, spaceBreak) : sliced;
-    return `${trimTrailingSummaryPunctuation(cut)}…`;
+  for (const part of extractPublicPageSummaryCandidates(body)) {
+    const cleaned = finalizePublicPageSummaryParagraph(stripMarkdownImages(part));
+    if (cleaned) return cleaned;
   }
   return "";
 }
 
 /** Prefers an author-written summary when present, falling back to the first clean paragraph of prose. */
 export function publicPageDescription(page: Pick<PublicPage, "body" | "summary">): string {
-  const explicit = typeof page.summary === "string" ? page.summary.replace(/\s+/gu, " ").trim() : "";
-  return explicit ? explicit.slice(0, 200) : publicPageSummary(page.body);
+  const hasSummary = typeof page.summary === "string";
+  const explicit = mbtPublicPageDescription(hasSummary, hasSummary ? page.summary! : "", "");
+  return explicit || publicPageSummary(page.body);
 }
 
 /** Detects Chinese vs English content for `<main lang>`, `og:locale`, and JSON-LD `inLanguage`. */
 export function publicPageLanguage(page: Pick<PublicPage, "title" | "body">): "zh-CN" | "en" {
-  return /[\u3400-\u9fff]/u.test(page.title + page.body.slice(0, 400)) ? "zh-CN" : "en";
+  return mbtPublicPageLanguage(page.title, page.body) === "zh-CN" ? "zh-CN" : "en";
 }
 
 /** Canonical relative path for a public page or flow (short URL when `publicId` exists, legacy fallback otherwise). */
@@ -129,8 +109,7 @@ export function publicPageCanonicalPath(
       title: page.title,
     });
   }
-  const prefix = kind === "channel" ? "f" : "p";
-  return `/${prefix}/${encodeURIComponent(page.spaceId)}/${encodeURIComponent(page.pageId)}`;
+  return publicPageLegacyCanonicalPath(page.spaceId, page.pageId, kind);
 }
 
 /** Canonical absolute URL on the site origin (`https://xmatrix.page/p/...`). */
@@ -146,16 +125,8 @@ export function publicPageMediaUrl(
   page: Pick<PublicPage, "spaceId" | "pageId" | "publicId">,
   file: string,
 ): string {
-  const route = page.publicId
-    ? `/api/public/pages/${encodeURIComponent(page.publicId)}/media/${encodeURIComponent(file)}`
-    : `/api/public/spaces/${encodeURIComponent(page.spaceId)}/pages/${encodeURIComponent(page.pageId)}/media/${encodeURIComponent(file)}`;
+  const route = publicPageMediaRoute(page.spaceId, page.pageId, page.publicId ?? "", file);
   return withRoute(getXMatrixHubUrl(), route);
-}
-
-function ogVersionToken(page: Pick<PublicPage, "headRevision" | "updatedAt">): string {
-  const stamp = Date.parse(page.updatedAt);
-  const rev = Number.isFinite(page.headRevision) ? Math.max(0, Math.floor(page.headRevision)) : 0;
-  return Number.isFinite(stamp) ? `${rev}-${Math.floor(stamp / 1000).toString(36)}` : String(rev);
 }
 
 /**
@@ -167,24 +138,28 @@ export function publicPageOgImage(
   page: Pick<PublicPage, "spaceId" | "pageId" | "publicId" | "title" | "body" | "headRevision" | "updatedAt">,
   kind: PublicShareKind = "page",
 ): { url: string; width?: number; height?: number; alt: string; type?: string } {
-  const imageRe = /!\[([^[\]]*)\]\(([^)\s]+)(?:\s+"[^"]*")?\)/gu;
-  for (const match of page.body.matchAll(imageRe)) {
-    const alt = match[1]?.trim() || page.title;
-    const rawUrl = match[2]?.trim() ?? "";
-    const media = parsePageMedia(rawUrl);
+  for (const match of extractPublicPageImageMatches(page.body)) {
+    const alt = match.alt || page.title;
+    const media = parsePageMedia(match.rawUrl);
     if (media) {
       if (kind !== "page" || pageMediaFile(media.file)?.video) continue;
       return { url: publicPageMediaUrl(page, media.file), alt };
     }
-    if (/^https:\/\//iu.test(rawUrl) && !/\.(?:mp4|webm|mov|svg)(?:[?#]|$)/iu.test(rawUrl)) {
-      return { url: rawUrl, alt };
+    if (isEligibleExternalOgImageUrl(match.rawUrl)) {
+      return { url: match.rawUrl, alt };
     }
   }
   if (page.publicId) {
-    const prefix = kind === "channel" ? "f" : "p";
-    const version = ogVersionToken(page);
+    const stamp = Date.parse(page.updatedAt);
+    const ogPath = buildPublicPageOgCardPath(
+      kind,
+      page.publicId,
+      page.headRevision,
+      Number.isFinite(stamp),
+      Number.isFinite(stamp) ? stamp : 0,
+    );
     return {
-      url: new URL(`/og/${prefix}/${encodeURIComponent(page.publicId)}.png?v=${encodeURIComponent(version)}`, siteUrl).href,
+      url: new URL(ogPath, siteUrl).href,
       width: 1200,
       height: 630,
       type: "image/png",
@@ -246,54 +221,21 @@ export function buildPublicPageJsonLd(page: PublicPage, kind: PublicShareKind = 
   const description = publicPageDescription(page);
   const language = publicPageLanguage(page);
   const ogImage = publicPageOgImage(page, kind);
-  const article = {
-    "@type": "Article",
-    headline: page.title,
+  return mbtBuildPublicPageJsonLd(
+    page.title,
     description,
-    url: canonical,
-    datePublished: page.publishedAt ?? page.updatedAt,
-    dateModified: page.updatedAt,
-    inLanguage: language,
-    image: ogImage.url,
-    ...(page.authors.length > 0
-      ? {
-          author: page.authors.map((author) => ({
-            "@type": author.kind === "agent" ? "SoftwareApplication" : "Person",
-            name: author.label,
-          })),
-        }
-      : {}),
-    publisher: {
-      "@type": "Organization",
-      name: "xMatrix",
-      url: siteUrl.origin,
-    },
-  };
-  const faqs = extractPublicPageFaqs(page.body);
-  const payload = faqs.length > 0
-    ? {
-        "@context": "https://schema.org",
-        "@graph": [
-          article,
-          {
-            "@type": "FAQPage",
-            mainEntity: faqs.map((item) => ({
-              "@type": "Question",
-              name: item.question,
-              acceptedAnswer: {
-                "@type": "Answer",
-                text: item.answer,
-              },
-            })),
-          },
-        ],
-      }
-    : { "@context": "https://schema.org", ...article };
-  return JSON.stringify(payload).replace(/</gu, "\\u003c");
+    canonical,
+    page.publishedAt ?? "",
+    page.updatedAt,
+    language,
+    ogImage.url,
+    page.authors.map((a) => ({ kind: a.kind, label: a.label })),
+    siteUrl.origin,
+    page.body,
+  );
 }
 
 /** Reads the incoming host from HTTP request headers (`x-forwarded-host` preferred over `host`). */
 export function requestHost(headerList: Pick<Headers, "get">): string {
-  const raw = headerList.get("x-forwarded-host") || headerList.get("host") || "";
-  return raw.split(",")[0]?.trim().toLowerCase() ?? "";
+  return extractRequestHost(headerList.get("x-forwarded-host") ?? "", headerList.get("host") ?? "");
 }

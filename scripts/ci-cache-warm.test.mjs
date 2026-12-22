@@ -16,21 +16,24 @@ test("cacheWarmTargets selects only the fast-tier cache scopes affected by a mai
     node: on.includes("node"),
     web: on.includes("web"),
     rust: on.includes("rust"),
+    hubTypecheck: on.includes("hubTypecheck"),
     hubPackages: on.includes("hubPackages"),
     hubFiles: on.includes("hubFiles"),
   });
   const cases = [
-    [["packages/hub/src/index.ts"], ["hubFiles"]],
+    [["packages/hub/src/index.ts"], ["hubTypecheck", "hubFiles"]],
+    [["packages/hub/test/example.test.mjs"], ["hubFiles"]],
     [["apps/ios/xMatrix/App.swift", "apps/android/app/build.gradle.kts"], []],
     [["packages/cli-rs/crates/cli/src/main.rs"], ["rust"]],
-    [["packages/protocol/src/agent-inbox-instructions.json"], ["node", "web", "rust", "hubPackages", "hubFiles"]],
-    [["packages/protocol/src/wire-contracts.json"], ["node", "web", "rust", "hubPackages", "hubFiles"]],
+    [["packages/protocol/src/agent-inbox-instructions.json"], ["node", "web", "rust", "hubTypecheck", "hubPackages", "hubFiles"]],
+    [["packages/protocol/src/wire-contracts.json"], ["node", "web", "rust", "hubTypecheck", "hubPackages", "hubFiles"]],
     [["apps/web/public/install.ps1"], ["node", "web", "rust"]],
     [["apps/web/src/components/dashboard/page.tsx"], ["node", "web"]],
-    [["packages/protocol/src/channel-document.ts"], ["node", "web", "hubPackages", "hubFiles"]],
-    [["pnpm-lock.yaml"], ["node", "web", "hubPackages", "hubFiles"]],
+    [["packages/protocol/src/channel-document.ts"], ["node", "web", "hubTypecheck", "hubPackages", "hubFiles"]],
+    [["pnpm-lock.yaml"], ["node", "web", "hubTypecheck", "hubPackages", "hubFiles"]],
     [["scripts/ci-budget.mjs"], ["node"]],
-    [["packages/db/src/message-control.ts"], ["node", "hubPackages", "hubFiles"]],
+    [["scripts/check-hub-db-write-ports.mjs"], ["node", "hubTypecheck"]],
+    [["packages/db/src/message-control.ts"], ["node", "hubTypecheck", "hubPackages", "hubFiles"]],
     [["scripts/run-auto-routing-repro.mjs"], ["node", "hubPackages", "hubFiles"]],
     [["packages/hub/test/support/platform-preload.mjs"], ["hubPackages", "hubFiles"]],
     [["packages/hub/test/support/platform-preload-hooks.mjs"], ["hubPackages", "hubFiles"]],
@@ -43,13 +46,14 @@ test("cacheWarmTargets selects only the fast-tier cache scopes affected by a mai
   for (const [files, expected] of cases) {
     assert.deepEqual(cacheWarmTargets(files), scope(expected), files.join(", "));
   }
-  assert.deepEqual(hubWarmMatrix({ hubPackages: false, hubFiles: false }), []);
-  assert.deepEqual(hubWarmMatrix({ hubPackages: false, hubFiles: true }), [
-    { partition: "hub-files", save_turbo: "false", save_pg_seed: "true" },
+  assert.deepEqual(hubWarmMatrix({ hubTypecheck: false, hubPackages: false, hubFiles: false }), []);
+  assert.deepEqual(hubWarmMatrix({ hubTypecheck: false, hubPackages: false, hubFiles: true }), [
+    { partition: "hub-files", postgres: "true", save_turbo: "false", save_pg_seed: "true", save_hub_typecheck_cache: "false" },
   ]);
-  assert.deepEqual(hubWarmMatrix({ hubPackages: true, hubFiles: true }), [
-    { partition: "hub-packages", save_turbo: "true", save_pg_seed: "false" },
-    { partition: "hub-files", save_turbo: "false", save_pg_seed: "true" },
+  assert.deepEqual(hubWarmMatrix({ hubTypecheck: true, hubPackages: true, hubFiles: true }), [
+    { partition: "hub-typecheck", postgres: "false", save_turbo: "true", save_pg_seed: "false", save_hub_typecheck_cache: "true" },
+    { partition: "hub-packages", postgres: "true", save_turbo: "false", save_pg_seed: "false", save_hub_typecheck_cache: "false" },
+    { partition: "hub-files", postgres: "true", save_turbo: "false", save_pg_seed: "true", save_hub_typecheck_cache: "false" },
   ]);
 });
 
@@ -253,7 +257,16 @@ test("ci-cache-warm.yml shares cache actions and exact keys with ci.yml, stays r
   assert.equal(findStep(hubRestore, "id", "turbo-cache").uses, "./.github/actions/scoped-turbo-cache-restore");
   assert.equal(findStep(hubRestore, "id", "turbo-cache").with.scope, "hub");
   assert.equal(findStep(hubRestore, "id", "test-pass-cache").with["lookup-only"], "${{ inputs.test-pass-lookup-only == 'true' }}");
+  assert.equal(findStep(hubRestore, "id", "hub-typecheck-cache").with["lookup-only"], "${{ inputs.hub-typecheck-lookup-only == 'true' }}");
   assert.match(findStep(hubSave, "name", "Save Hub content-addressed test pass cache").if, /inputs\.test-pass-cache-hit != 'true'/u);
+  assert.match(findStep(hubSave, "name", "Save Hub typecheck incremental cache").if, /inputs\.hub-typecheck-cache-hit != 'true'/u);
+  assert.match(findStep(hubSave, "name", "Save Hub typecheck incremental cache").if, /steps\.hub-typecheck-dirty\.outputs\.dirty == 'true'/u);
+  const ciHubSteps = ci.jobs.hub.steps;
+  assert.match(findStep(ciHubSteps, "uses", "./.github/actions/hub-caches-restore").with["restore-hub-typecheck-cache"], /inputs\.ref == ''/u);
+  assert.equal(findStep(ciHubSteps, "uses", "./.github/actions/hub-caches-restore").with["hub-typecheck-lookup-only"], "${{ needs.changes.outputs.tier != 'fast' }}");
+  assert.match(findStep(ciHubSteps, "name", "Run shared Hub checks").env.XMATRIX_HUB_TYPECHECK_CACHE_DIR, /inputs\.ref == ''/u);
+  assert.match(findStep(ciHubSteps, "uses", "./.github/actions/hub-caches-save").with["save-hub-typecheck-cache"], /inputs\.ref == ''/u);
+  assert.equal(findStep(warm.jobs["warm-hub"].steps, "name", "Build isolated PostgreSQL 17 test tools").if, "matrix.postgres == 'true'");
   const restoreSeed = findStep(hubRestore, "id", "pg-seed-cache").with;
   const saveSeed = findStep(hubSave, "name", "Save pre-migrated PostgreSQL 17 template cluster").with;
   assert.equal(saveSeed.key, restoreSeed.key);

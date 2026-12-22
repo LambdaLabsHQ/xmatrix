@@ -1,0 +1,595 @@
+// Generated using `moon info`, DON'T EDIT IT
+package "xmatrix/web_mbt/lib_core"
+
+// Values
+pub fn broadcast_channel_name(String, String, String) -> String
+
+pub fn build_public_og_preview_path(String, String, String) -> String?
+
+pub fn build_public_page_json_ld(String, String, String, String, String, String, String, FixedArray[MbtPublicPageAuthor], String, String) -> String
+
+pub fn build_public_page_og_card_path(String, String, Double, Bool, Double) -> String
+
+pub fn build_public_signup_path(String, String) -> String
+
+pub fn build_traced_line_rows(String, String?, FixedArray[MbtTraceSpanInput]) -> FixedArray[MbtTracedLineRowPlan]
+
+pub fn classify_api_error(Int32, String, String, Bool, Bool, String, String) -> MbtUserFacingError
+
+pub fn classify_evaluated_meta(String, Bool, Bool, Bool, Int32) -> MbtEvaluatedMeta
+
+pub fn classify_non_api_error(String, String, Bool, Bool, String, String, Bool) -> MbtNonApiErrorDecision
+
+pub fn compute_attributed_share_params(String, String, String, String) -> MbtAttributedShareParams
+
+pub fn compute_relative_time_parts(Bool, Double, Double) -> MbtRelativeTimeParts
+
+pub fn compute_tabular_columns(FixedArray[MbtTabularRowShape]) -> FixedArray[String]?
+
+pub fn compute_x_intent_plan(String, String, String) -> MbtXIntentPlan
+
+pub fn create_human_packet_state() -> MbtHumanPacketState
+
+pub fn create_persist_queue_state(Double) -> MbtPersistQueueState
+
+pub fn decide_hub_hop_error(String, Bool) -> String
+
+pub fn decide_hub_hop_response(String, Int32, Bool, Bool, Bool) -> MbtHubHopResponseDecision
+
+pub fn decide_hub_renewal_outcome(String) -> String
+
+pub fn evaluate_calc_formula(String, FixedArray[MbtCalcVar]) -> MbtCalcEvalResult
+
+pub fn extract_guide_body_after_heading(String, Int32) -> String
+
+pub fn extract_public_page_faqs(String) -> FixedArray[MbtFaqItemData]
+
+pub fn extract_public_page_image_matches(String) -> FixedArray[MbtMarkdownImageMatch]
+
+pub fn extract_public_page_summary_candidates(String) -> FixedArray[String]
+
+pub fn extract_request_host(String, String) -> String
+
+pub fn finalize_public_page_summary_paragraph(String) -> String
+
+pub fn format_compact_flat_record_summary(FixedArray[String], FixedArray[String]) -> String
+
+pub fn format_duration_ms(Bool, Double) -> String?
+
+pub fn format_fallback_broadcast_sender_id(Double, String) -> String
+
+pub fn format_inline_trace_summary(MbtInlineTraceEntryInput, MbtInlineTraceRequestInput?) -> MbtInlineTraceSummary?
+
+pub fn format_problem_count(String, String, Int32) -> String
+
+pub fn format_problem_template(String, String, String) -> String
+
+pub fn format_scalar_preview_array(Int32) -> String
+
+pub fn format_scalar_preview_object_keys(FixedArray[String]) -> String
+
+pub fn format_scalar_preview_string(String) -> String
+
+pub fn format_stalled_turn_settled_summary(String, Bool, String, Bool, Int32, Int32) -> String
+
+pub fn format_stalled_turn_title(String, Bool, String, Bool, Int32, Bool, Int32) -> String
+
+pub fn format_user_facing_problem(String, String, Bool, Bool) -> MbtUserFacingError
+
+pub fn get_connector_agent_use_cases(String) -> FixedArray[String]
+
+pub fn get_problem_copy_static(String) -> MbtProblemCopyStatic
+
+pub fn get_xmatrix_proxy_route_meta(String) -> MbtProxyRouteMeta?
+
+pub fn group_connector_indices(FixedArray[MbtConnectorListItem], FixedArray[MbtConnectionStatus]) -> FixedArray[MbtConnectorGroupIndices]
+
+pub fn guide_base_path(String) -> String
+
+pub fn human_packet_dispose(MbtHumanPacketState) -> Bool
+
+pub fn human_packet_push(MbtHumanPacketState, Bool, String, String, String, Bool, Int32, Bool, Int32) -> String
+
+pub fn human_packet_take(MbtHumanPacketState) -> Bool
+
+pub fn is_abort_error_name(String) -> Bool
+
+pub fn is_deferred_human_frame(String, String, Bool, Int32, Bool) -> Bool
+
+pub fn is_eligible_external_og_image_url(String) -> Bool
+
+pub fn is_session_ended_message(String) -> Bool
+
+pub fn line_range_offsets(String, Int32, Int32) -> MbtLineRangeOffsets?
+
+pub fn match_owned_card_index_for_request(String, String, String, FixedArray[MbtOwnedCardCandidateInput]) -> Int32
+
+pub fn order_connector_indices(FixedArray[MbtConnectorListItem], FixedArray[MbtConnectionStatus]) -> FixedArray[Int32]
+
+pub fn parse_calc_block(String) -> MbtCalcBlockData?
+
+pub fn parse_checklist_block(String) -> MbtChecklistBlockData?
+
+pub fn parse_compare_block(String) -> MbtCompareBlockData?
+
+pub fn parse_connector_receipt_body(String) -> MbtReceiptBodyResult
+
+pub fn parse_connector_repl_cell(String, String, String, Int32, Int32, Bool, Int32, Int32) -> MbtParsedConnectorReplCell?
+
+pub fn parse_faq_block(String) -> MbtFaqBlockData?
+
+pub fn parse_guide_front_matter(String) -> MbtGuideFrontMatter?
+
+pub fn parse_poll_block(String) -> MbtPollBlockData?
+
+pub fn persist_queue_cancel_timers(MbtPersistQueueState) -> MbtPersistCancelResult
+
+pub fn persist_queue_flush_pending(MbtPersistQueueState, Bool) -> MbtPersistFlushResult
+
+pub fn persist_queue_hold_timers(MbtPersistQueueState) -> MbtPersistHoldResult
+
+pub fn persist_queue_on_batch_timer_fired(MbtPersistQueueState, Bool) -> FixedArray[String]
+
+pub fn persist_queue_on_immediate_timer_fired(MbtPersistQueueState, String) -> Unit
+
+pub fn persist_queue_purge_all(MbtPersistQueueState) -> MbtPersistCancelResult
+
+pub fn persist_queue_purge_channel(MbtPersistQueueState, String) -> Bool
+
+pub fn persist_queue_record_persisted(MbtPersistQueueState, String, Double) -> Unit
+
+pub fn persist_queue_schedule(MbtPersistQueueState, String, Bool, Double, Bool) -> MbtPersistSchedulePlan
+
+pub fn persist_queue_should_delete_missing(Int32) -> Bool
+
+pub fn plan_hub_transport_attempt(MbtHubTransportAttemptInput) -> MbtHubTransportPlan
+
+pub fn public_page_description(Bool, String, String) -> String
+
+pub fn public_page_language(String, String) -> String
+
+pub fn public_page_legacy_canonical_path(String, String, String) -> String
+
+pub fn public_page_media_route(String, String, String, String) -> String
+
+pub fn resolve_guide_slug_file(FixedArray[String]) -> String?
+
+pub fn resolve_human_packet_ms(Bool, Double, Bool) -> Double
+
+pub fn resolve_xmatrix_proxy_target(Int32, String, FixedArray[MbtKeyValue], FixedArray[MbtKeyValue], String, FixedArray[String]) -> MbtProxyTargetResolution
+
+pub fn rewrite_guide_link_href(String) -> MbtGuideLinkRewrite?
+
+pub fn should_deliver_broadcast_event(Bool, String, String, String, String) -> Bool
+
+pub fn should_redirect_non_public_reader(String, String, String, String, String, Bool) -> Bool
+
+pub fn split_highlighted_html_lines(String) -> FixedArray[String]
+
+pub fn summarize_trace_header(String, Bool, Double, FixedArray[MbtHeaderTraceEntry], FixedArray[MbtHeaderRequestInfo]) -> MbtTraceHeaderStamp?
+
+// Errors
+
+// Types and methods
+pub(all) struct MbtAttributedShareParams {
+  source : String
+  medium : String
+  content : String
+  cleanHash : String
+}
+
+pub(all) struct MbtCalcBlockData {
+  title : String?
+  inputs : FixedArray[MbtCalcInputDef]
+  outputs : FixedArray[MbtCalcOutputDef]
+}
+
+pub(all) struct MbtCalcEvalResult {
+  ok : Bool
+  value : Double
+}
+
+pub(all) struct MbtCalcInputDef {
+  name : String
+  label : String
+  defaultValue : Double
+  min : Double
+  max : Double
+  step : Double
+}
+
+pub(all) struct MbtCalcOutputDef {
+  name : String
+  label : String
+  expr : String
+  unit : String?
+}
+
+pub(all) struct MbtCalcVar {
+  name : String
+  value : Double
+}
+
+pub(all) struct MbtChecklistBlockData {
+  title : String?
+  items : FixedArray[MbtChecklistItemData]
+}
+
+pub(all) struct MbtChecklistItemData {
+  text : String
+  checked : Bool
+}
+
+pub(all) struct MbtCompareBlockData {
+  title : String?
+  headers : FixedArray[String]
+  rows : FixedArray[FixedArray[String]]
+}
+
+pub(all) struct MbtConnectionStatus {
+  providerId : String
+  status : String
+}
+
+pub(all) struct MbtConnectorCategoryIndices {
+  title : String
+  indices : FixedArray[Int32]
+}
+
+pub(all) struct MbtConnectorGroupIndices {
+  title : String
+  indices : FixedArray[Int32]
+  hasCategories : Bool
+  categories : FixedArray[MbtConnectorCategoryIndices]
+}
+
+pub(all) struct MbtConnectorListItem {
+  id : String
+  name : String
+  status : String
+  kind : String
+}
+
+pub(all) struct MbtEvaluatedMeta {
+  kind : String
+  typeLabel : String
+  hasTotalItems : Bool
+  totalItems : Int32
+}
+
+pub(all) struct MbtFaqBlockData {
+  title : String?
+  items : FixedArray[MbtFaqItemData]
+}
+
+pub(all) struct MbtFaqItemData {
+  question : String
+  answer : String
+}
+
+pub(all) struct MbtGuideFrontMatter {
+  title : String
+  description : String
+  markdown : String
+}
+
+pub(all) struct MbtGuideLinkRewrite {
+  basePath : String
+  hash : String
+}
+
+pub(all) struct MbtHeaderRequestInfo {
+  hasEffect : Bool
+  effectAppName : String
+  holder : String
+}
+
+pub(all) struct MbtHeaderTraceEntry {
+  anchorLine : Int32
+  status : String
+  hasRequestIndex : Bool
+  requestIndex : Int32
+}
+
+pub(all) struct MbtHubHopResponseDecision {
+  outcome : String
+  hasStatus : Bool
+  status : Int32
+}
+
+pub(all) struct MbtHubTransportAttemptInput {
+  hasWindow : Bool
+  isStringInput : Bool
+  hasNonStringBody : Bool
+  hasApiPath : Bool
+  methodName : String
+  transport : String
+  hasToken : Bool
+  admitted : Bool
+  isExtension : Bool
+  edgeAvailable : Bool
+  tokenExpired : Bool
+}
+
+pub(all) struct MbtHubTransportPlan {
+  mode : String
+  reason : String
+  transport : String
+  preRenew : Bool
+  hops : FixedArray[String]
+}
+
+pub struct MbtHumanPacketState {
+  mut frameCount : Int32
+  mut charCount : Int32
+  mut timerActive : Bool
+  mut disposed : Bool
+  visibleOrder : Array[String]
+  visibleSet : Map[String, Bool]
+}
+
+pub(all) struct MbtInlineTraceEntryInput {
+  kind : String
+  status : String
+  hasRequest : Bool
+  hasHits : Bool
+  hits : Int32
+  shape : String
+  note : String
+  isPrivate : Bool
+  hasInlineText : Bool
+  inlineText : String
+  hasPreview : Bool
+  previewKind : String
+}
+
+pub(all) struct MbtInlineTraceRequestInput {
+  holder : String
+  reply : String
+  outcome : String
+  hasDurationMs : Bool
+  durationMs : Double
+  hasEffect : Bool
+  effectMethod : String
+  effectTarget : String
+  effectAction : String
+  effectShape : String
+  effectPrivate : Bool
+  effectAppName : String
+}
+
+pub(all) struct MbtInlineTraceSummary {
+  primary : String
+  shape : String?
+  duration : String?
+  hasHits : Bool
+  hits : Int32
+  isPrivate : Bool
+  note : String?
+  attachRequest : Bool
+  inspectable : Bool
+}
+
+pub(all) struct MbtKeyValue {
+  key : String
+  value : String
+}
+
+pub(all) struct MbtLineRangeOffsets {
+  from : Int32
+  to : Int32
+  anchorEnd : Int32
+}
+
+pub(all) struct MbtMarkdownImageMatch {
+  alt : String
+  rawUrl : String
+}
+
+pub(all) struct MbtNonApiErrorDecision {
+  isDefect : Bool
+  error : MbtUserFacingError
+}
+
+pub(all) struct MbtOwnedCardCandidateInput {
+  text : String
+  holder : String
+  settled : Bool
+}
+
+pub(all) struct MbtParsedConnectorReplCell {
+  provider : String
+  action : String
+  target : String
+  modifiers : String
+  bodyText : String
+  bodyLanguage : String
+}
+
+pub(all) struct MbtPersistCancelResult {
+  cancelChannelIds : FixedArray[String]
+  cancelBatch : Bool
+}
+
+pub(all) struct MbtPersistFlushResult {
+  cancelChannelIds : FixedArray[String]
+  cancelBatch : Bool
+  flushChannelIds : FixedArray[String]
+}
+
+pub(all) struct MbtPersistHoldResult {
+  cancelChannelIds : FixedArray[String]
+  cancelBatch : Bool
+  hasDirty : Bool
+}
+
+pub struct MbtPersistQueueState {
+  debounceMs : Double
+  immediateTimers : Map[String, Bool]
+  immediateOrder : Array[String]
+  lastPersistAt : Map[String, Double]
+  backgroundDirty : Map[String, Bool]
+  backgroundOrder : Array[String]
+  mut batchTimerActive : Bool
+}
+
+pub(all) struct MbtPersistSchedulePlan {
+  action : String
+  delayMs : Double
+}
+
+pub(all) struct MbtPollBlockData {
+  id : String
+  question : String
+  options : FixedArray[String]
+}
+
+pub(all) struct MbtProblemCopyStatic {
+  stepsLabel : String
+  detailsLabel : String
+  noProviderDetail : String
+  copy : String
+  copied : String
+  sendAgain : String
+  sending : String
+  resent : String
+  resendFailed : String
+  openMachine : String
+  machineAutomaticTitle : String
+  machineAutomaticReason : String
+  machineAutomaticRetry : String
+  machineSomeoneElses : String
+  machineStepsLabel : String
+  machineOpenApp : String
+  machineOpenAppOrRun : String
+  machineSendAgain : String
+  machineWaiting : String
+  daemonTryAgain : String
+  daemonTryingAgain : String
+  daemonPermTitle : String
+  daemonPermExplanation : String
+  daemonPermSteps : FixedArray[String]
+  daemonFileInUseTitle : String
+  daemonFileInUseExplanation : String
+  daemonFileInUseSteps : FixedArray[String]
+  daemonStoppedTitle : String
+  daemonStoppedExplanation : String
+  daemonStoppedSteps : FixedArray[String]
+  turnUsageExplanation : String
+  turnUsageSteps : FixedArray[String]
+  turnRateExplanation : String
+  turnRateSteps : FixedArray[String]
+  turnRefusedExplanation : String
+  turnRefusedSteps : FixedArray[String]
+  turnStalledExplanation : String
+  turnStalledSteps : FixedArray[String]
+  turnUnreachableExplanation : String
+  turnUnreachableSteps : FixedArray[String]
+  turnExitedExplanation : String
+  turnExitedSteps : FixedArray[String]
+  turnNoStatusExplanation : String
+  turnNoStatusSteps : FixedArray[String]
+  turnUnknownExplanation : String
+  turnUnknownSteps : FixedArray[String]
+  turnContinueLabel : String
+  stalledExplanation : String
+  stalledStepsLabel : String
+  stalledSteps : FixedArray[String]
+  stalledStop : String
+  stalledStopping : String
+  stalledTrace : String
+  stalledEndedLabel : String
+  lifecycleStepsLabel : String
+  lifecycleRawLabel : String
+}
+
+pub(all) struct MbtProxyMethodMeta {
+  methodName : String
+  hasBodyFlag : Bool
+  bodyFlag : Bool
+  binaryBody : Bool
+  fixedBody : String?
+  requestHeaders : FixedArray[String]
+  streamResponse : Bool
+  responseHeaders : FixedArray[String]
+  skipAuthorization : Bool
+  hasMethodTarget : Bool
+}
+
+pub(all) struct MbtProxyRouteMeta {
+  routeId : Int32
+  pattern : String
+  methods : FixedArray[MbtProxyMethodMeta]
+  hasStaticTarget : Bool
+  staticTarget : String
+  webOnly : FixedArray[MbtKeyValue]
+}
+
+pub(all) struct MbtProxyTargetResolution {
+  ok : Bool
+  route : String
+  errorStatus : Int32
+  errorMessage : String
+}
+
+pub(all) struct MbtPublicPageAuthor {
+  kind : String
+  label : String
+}
+
+pub(all) struct MbtReceiptBodyResult {
+  header : String?
+  kind : String
+  strippedText : String
+  tsvHeaders : FixedArray[String]
+  tsvRows : FixedArray[FixedArray[String]]
+}
+
+pub(all) struct MbtRelativeTimeParts {
+  valid : Bool
+  value : Int32
+  unit : String
+}
+
+pub(all) struct MbtTabularRowShape {
+  keys : FixedArray[String]
+  scalarFlags : FixedArray[Bool]
+}
+
+pub(all) struct MbtTraceHeaderStamp {
+  tone : String
+  label : String
+}
+
+pub(all) struct MbtTraceSpanInput {
+  startLine : Int32
+  endLine : Int32
+  anchorLine : Int32
+  status : String
+}
+
+pub(all) struct MbtTracedLineRowPlan {
+  lineNumber : Int32
+  rawText : String
+  highlightedHtml : String?
+  hasEntry : Bool
+  entryIndex : Int32
+  spanStatus : String?
+}
+
+pub(all) struct MbtUserFacingError {
+  message : String
+  retryable : Bool
+  requiresSignIn : Bool
+  reference : String?
+  report : String?
+}
+
+pub(all) struct MbtXIntentPlan {
+  text : String
+  content : String
+}
+
+// Type aliases
+
+// Traits

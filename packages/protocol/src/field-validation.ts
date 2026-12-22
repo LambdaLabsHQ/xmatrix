@@ -1,4 +1,5 @@
 /** Validate boundary values while keeping each authority's error contract. */
+/** @testonly */
 export function requireSafeIntegerRange(value: unknown, minimum: number, maximum: number,
   invalid: () => Error): number {
   if (!Number.isSafeInteger(value) || (value as number) < minimum || (value as number) > maximum) {
@@ -7,6 +8,7 @@ export function requireSafeIntegerRange(value: unknown, minimum: number, maximum
   return value as number;
 }
 
+/** @testonly */
 export function requireLowercaseSha256(value: unknown, invalid: () => Error): string {
   if (typeof value !== "string" || !/^[0-9a-f]{64}$/u.test(value)) throw invalid();
   return value;

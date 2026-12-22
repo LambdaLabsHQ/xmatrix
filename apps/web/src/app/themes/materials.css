@@ -17,36 +17,30 @@ html[data-app-theme] .xmatrix-app .app-empty-state p {
   color: var(--m-plaque-ink-sub);
 }
 
-/* Panel controls, actions, insets, chips & popovers */
+/* Panel controls, actions, insets, chips & popovers (flat paper, never frosted glass) */
 html[data-app-theme] .xmatrix-app :is(.app-tool-surface, .app-details) :is(input:not(.hidden):not([hidden]):not([type="file"]), textarea, select) {
-  background: var(--m-trough-bg) !important;
+  background: transparent !important;
   border-color: transparent !important;
-  box-shadow: var(--m-trough-shadow) !important;
-  -webkit-backdrop-filter: blur(2px) saturate(1.08);
-  backdrop-filter: blur(2px) saturate(1.08);
+  box-shadow: 0 0 0 1px oklch(0.35 0.07 60 / 0.16) !important;
+  @apply app-no-backdrop;
 }
 
 html[data-app-theme] .xmatrix-app :is(.app-tool-surface, .app-details) :is(input, textarea):focus {
-  box-shadow: var(--m-trough-focus) !important;
+  box-shadow: 0 0 0 1px oklch(0.35 0.07 60 / 0.45), 0 0 0 4px oklch(0.35 0.07 60 / 0.08) !important;
 }
 
 html[data-app-theme] .xmatrix-app :is(.app-tool-surface, .app-details) button.bg-primary {
-  background: var(--app-action-fill-primary) !important;
-  color: var(--app-action-ink) !important;
+  background: var(--app-panel-ink, var(--foreground)) !important;
+  color: var(--app-panel-paper, var(--background)) !important;
   border-color: transparent !important;
-  box-shadow: var(--app-action-edge) !important;
-}
-
-html[data-app-theme] .xmatrix-app .app-tool-surface .rounded-lg.border.border-dashed {
-  background: var(--m-paper-bg) !important;
-  border: none !important;
-  box-shadow: var(--m-paper-edge) !important;
+  box-shadow: none !important;
+  @apply app-no-backdrop;
 }
 
 html[data-app-theme] .xmatrix-app :is(.app-tool-surface, .app-details, .app-dialog-panel, .app-form-page) code {
   background: var(--m-chip-bg) !important;
   color: var(--m-chip-ink) !important;
-  box-shadow: var(--m-chip-edge) !important;
+  box-shadow: none !important;
 }
 
 html[data-app-theme] .xmatrix-app :is(.app-dialog-panel, .app-form-page) code {
@@ -55,26 +49,25 @@ html[data-app-theme] .xmatrix-app :is(.app-dialog-panel, .app-form-page) code {
 
 html[data-app-theme] .xmatrix-app .bg-popover,
 html[data-app-theme] .xmatrix-app.bg-popover {
-  background: var(--m-pop-bg) !important;
+  background: color-mix(in oklch, var(--app-wood-panel-base, oklch(0.83 0.07 76)) 35%, var(--app-panel-paper, oklch(0.976 0.005 85))) !important;
   border-color: transparent !important;
-  border-radius: 14px !important;
+  border-radius: 10px !important;
   padding: 5px !important;
-  box-shadow: var(--m-pop-shadow) !important;
-  -webkit-backdrop-filter: var(--app-mobile-glass-off, blur(10px) saturate(1.1)) !important;
-  backdrop-filter: var(--app-mobile-glass-off, blur(10px) saturate(1.1)) !important;
+  box-shadow: none !important;
+  @apply app-no-backdrop;
 }
 
 html[data-app-theme] .xmatrix-app .bg-popover :is([role="option"], [role="menuitem"], [role="menuitemradio"]):is(:hover, [data-highlighted]),
 html[data-app-theme] .xmatrix-app.bg-popover :is([role="option"], [role="menuitem"], [role="menuitemradio"]):hover {
-  background: var(--m-pop-hover) !important;
-  border-radius: 10px !important;
+  background: color-mix(in oklch, var(--foreground) 7%, transparent) !important;
+  border-radius: 8px !important;
 }
 
 html[data-app-theme] .xmatrix-app .bg-popover :is([data-state="checked"], [aria-checked="true"], [aria-selected="true"]),
 html[data-app-theme] .xmatrix-app.bg-popover :is([data-state="checked"], [aria-checked="true"], [aria-selected="true"]) {
-  background: var(--m-pop-checked) !important;
-  border-radius: 10px !important;
-  box-shadow: inset 0 1px 0 oklch(1 0 0 / 0.5) !important;
+  background: color-mix(in oklch, var(--foreground) 10%, transparent) !important;
+  border-radius: 8px !important;
+  box-shadow: none !important;
 }
 
 /* Goal status chips */

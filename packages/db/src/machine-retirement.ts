@@ -1,7 +1,8 @@
-import type { QueryResultRow } from "pg";
-
+import { runControlCommand } from "./control-command.js";
 import type { AuthorityDatabase } from "./contracts.js";
 import { MachineControlError } from "./machine-control.js";
+import { queryOne, queryRequired } from "./space-members.js";
+import { storedIso } from "./stored-values.js";
 
 /**
  * Owner-only: removes one of the owner's Machines from their account, in any
@@ -13,12 +14,14 @@ import { MachineControlError } from "./machine-control.js";
 export async function retireMachine(database: AuthorityDatabase, input: {
   requestId: string; ownerUserId: string; machineId: string;
 }): Promise<{ machineId: string; retiredAt: string }> {
-  return database.transaction({ requestId: input.requestId, operation: "machine.retire" }, async (tx) => {
-    const rows = await tx.query<QueryResultRow>({ name: "machine_retire_v1", text: `UPDATE data.machines
+  return runControlCommand(database, {
+    context: { requestId: input.requestId, operation: "machine.retire" }, retry: false,
+  }, async (tx) => {
+    const row = await queryRequired(tx, "machine_retire_v1", `UPDATE data.machines
       SET retired_at=COALESCE(retired_at,clock_timestamp()) WHERE owner_user_id=$1 AND machine_id=$2
-      RETURNING retired_at`, values: [input.ownerUserId, input.machineId], maxRows: 1 });
-    if (!rows[0]) throw new MachineControlError("machine_not_found", 404, "Machine not found");
-    return { machineId: input.machineId, retiredAt: new Date(rows[0].retired_at as Date).toISOString() };
+      RETURNING retired_at`, [input.ownerUserId, input.machineId],
+      () => new MachineControlError("machine_not_found", 404, "Machine not found"));
+    return { machineId: input.machineId, retiredAt: storedIso(row.retired_at) };
   });
 }
 
@@ -31,10 +34,12 @@ export async function retireMachine(database: AuthorityDatabase, input: {
 export async function rejoinMachine(database: AuthorityDatabase, input: {
   requestId: string; ownerUserId: string; machineId: string;
 }): Promise<{ machineId: string; rejoined: boolean }> {
-  return database.transaction({ requestId: input.requestId, operation: "machine.rejoin" }, async (tx) => {
-    const rows = await tx.query<QueryResultRow>({ name: "machine_rejoin_v1", text: `UPDATE data.machines
+  return runControlCommand(database, {
+    context: { requestId: input.requestId, operation: "machine.rejoin" }, retry: false,
+  }, async (tx) => ({
+    machineId: input.machineId,
+    rejoined: Boolean(await queryOne(tx, "machine_rejoin_v1", `UPDATE data.machines
       SET retired_at=NULL WHERE owner_user_id=$1 AND machine_id=$2 AND retired_at IS NOT NULL
-      RETURNING machine_id`, values: [input.ownerUserId, input.machineId], maxRows: 1 });
-    return { machineId: input.machineId, rejoined: Boolean(rows[0]) };
-  });
+      RETURNING machine_id`, [input.ownerUserId, input.machineId])),
+  }));
 }

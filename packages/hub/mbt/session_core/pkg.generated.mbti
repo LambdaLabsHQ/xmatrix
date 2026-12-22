@@ -1,0 +1,175 @@
+// Generated using `moon info`, DON'T EDIT IT
+package "xmatrix/hub_mbt/session_core"
+
+// Values
+pub const AGENT_PRESENT_MS : Int32 = 30000
+
+pub const AGENT_RENEW_MS : Int32 = 15000
+
+pub const AGENT_REST_MS : Int32 = 86400000
+
+pub const AGENT_STREAM_INACTIVITY_TTL_MS : Int32 = 90000
+
+pub const BLOCK_STREAM_KEYFRAME_MS : Int32 = 1000
+
+pub const BLOCK_STREAM_KEYFRAME_REVS : Int32 = 24
+
+pub const MAX_SEEN_CO_WRITERS : Int32 = 64
+
+pub const SCHEDULE_LINE_PROBLEM : String = "Schedule lines no longer run. Write this as a program: a code block tagged `norn run <name>` (https://xmatrix.page/docs/programs)"
+
+pub fn block_stream_keyframe_due(Int32, Int32) -> Bool
+
+pub fn build_agent_awareness_payload_json(String) -> String
+
+pub fn build_bloat_hygiene_warnings_json(String) -> String
+
+pub fn build_channel_block_notice_json(String) -> String
+
+pub fn build_page_notice_json(String) -> String
+
+pub fn build_page_schedule_problems_json(String) -> String
+
+pub fn build_presync_text_ranges_json(String) -> String
+
+pub fn build_presync_xml_node_json(String) -> String
+
+pub fn build_revoked_restore_context_json(String) -> String
+
+pub fn build_streaming_state_frame_json(String) -> String
+
+pub fn classify_page_update_lineage(String) -> String
+
+pub fn classify_yjs_recovery_ops_json(String) -> String
+
+pub fn clear_settled_recovery_op_ids_json(String) -> String
+
+pub fn collect_live_recovery_op_ids_json(String) -> String
+
+pub fn combine_agent_stream_body(String, String, String) -> String
+
+pub fn compute_page_present_json(String) -> String
+
+pub fn decode_recovery_anchor_candidates_json(String) -> String
+
+pub fn evaluate_agent_stream_guard_json(String) -> String
+
+pub fn extract_unlockable_pending_indices_json(String) -> String
+
+pub fn filter_page_people_json(String) -> String
+
+pub fn filter_persisted_page_agents_json(String) -> String
+
+pub fn filter_revoked_deleted_ranges_json(String) -> String
+
+pub fn format_bloat_growth_error_message_json(String) -> String
+
+pub fn format_program_guard_message_json(String) -> String
+
+pub fn hydrate_persisted_recovery_state_json(String) -> String
+
+pub fn is_agent_stream_expired(Double, Double) -> Bool
+
+pub fn is_cowriter_unchanged_reconnect(Bool, Double, String, Double, String) -> Bool
+
+pub fn is_native_output_connection_json(String) -> Bool
+
+pub fn is_permanent_flush_error(Bool, Bool, Bool, Bool, Int32) -> Bool
+
+pub fn merge_agent_awareness_state_json(String) -> String
+
+pub fn merge_saved_with_recorded_xml_node_json(String) -> String
+
+pub fn next_agent_awareness_clock(Double, Double) -> Double
+
+pub fn page_agent_client_id(String) -> Int32
+
+pub fn page_co_writer_run_key(String, String, Bool, String, String, Bool, String) -> String
+
+pub fn page_markdown_fingerprint(String) -> String
+
+pub fn page_principal_key(String, String) -> String
+
+pub fn partition_integrated_candidates_json(String) -> String
+
+pub fn plan_agent_stream_close_pre_json(String) -> String
+
+pub fn plan_agent_stream_delta_json(String) -> String
+
+pub fn plan_agent_stream_open_json(String) -> String
+
+pub fn plan_agent_stream_rollback_json(String) -> String
+
+pub fn plan_cowriter_disconnect_awareness_json(String) -> String
+
+pub fn plan_cowriter_send_json(String) -> String
+
+pub fn plan_delete_yjs_range_json(String) -> String
+
+pub fn plan_drop_outdated_awareness_json(String) -> String
+
+pub fn plan_excise_yjs_items_json(String) -> String
+
+pub fn plan_external_metadata_json(String) -> String
+
+pub fn plan_flush_commit_error_json(String) -> String
+
+pub fn plan_flush_policy_json(String) -> String
+
+pub fn plan_ooo_queue_admission_json(String) -> String
+
+pub fn plan_page_commit_attribution_json(String) -> String
+
+pub fn plan_page_output_apply_pre_json(String) -> String
+
+pub fn plan_page_output_precheck_json(String) -> String
+
+pub fn plan_page_persist_chunking_json(String) -> String
+
+pub fn plan_page_pg_head_reconcile(Bool, String, Int32, Int32, Bool, Bool) -> String
+
+pub fn plan_page_reload_json(String) -> String
+
+pub fn plan_page_restore_migration(Bool, Bool, Bool, Int32, Bool) -> String
+
+pub fn plan_page_shard_restore_json(String) -> String
+
+pub fn plan_page_submit_edit_bloat_json(String) -> String
+
+pub fn plan_page_sync_receive_json(String) -> String
+
+pub fn plan_post_sync_write_transition_json(String) -> String
+
+pub fn plan_renew_agents_json(String) -> String
+
+pub fn plan_restore_dropped_children_json(String) -> String
+
+pub fn plan_restore_element_attrs_json(String) -> String
+
+pub fn plan_restore_text_formats_json(String) -> String
+
+pub fn plan_restore_text_insertions_json(String) -> String
+
+pub fn plan_sync_frame_flags_json(String) -> String
+
+pub fn principal_subject_to_write_budget(String, String) -> Bool
+
+pub fn read_yjs_range_text_json(String) -> String
+
+pub fn resolve_incoming_revoked_anchor_matches_json(String) -> String
+
+pub fn should_delete_legacy_fallback_anchor(Bool, Bool, Bool, Bool, Bool, String, String) -> Bool
+
+pub fn should_dispatch_cowriter_socket_reply(Bool, String) -> Bool
+
+pub fn should_hibernate_after_settle(Int32, Bool, String, Bool, Bool, Bool) -> Bool
+
+pub fn update_seen_co_writers_json(String) -> String
+
+// Errors
+
+// Types and methods
+
+// Type aliases
+
+// Traits

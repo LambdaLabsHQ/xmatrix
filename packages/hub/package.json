@@ -4,6 +4,28 @@
   "private": true,
   "license": "FSL-1.1-ALv2",
   "type": "module",
+  "imports": {
+    "#mbt/doc_connectors": {
+      "types": "./src/generated/doc_connectors.d.ts",
+      "default": "./src/generated/doc_connectors.js"
+    },
+    "#mbt/domain_policies": {
+      "types": "./src/generated/domain_policies.d.ts",
+      "default": "./src/generated/domain_policies.js"
+    },
+    "#mbt/norn_core": {
+      "types": "./src/generated/norn_core.d.ts",
+      "default": "./src/generated/norn_core.js"
+    },
+    "#mbt/runtime_policies": {
+      "types": "./src/generated/runtime_policies.d.ts",
+      "default": "./src/generated/runtime_policies.js"
+    },
+    "#mbt/session_core": {
+      "types": "./src/generated/session_core.d.ts",
+      "default": "./src/generated/session_core.js"
+    }
+  },
   "scripts": {
     "dev": "node ../../scripts/dev-stack.mjs --hub-only",
     "build": "echo 'Hub is deployed via wrangler'",
@@ -12,7 +34,7 @@
     "test:ci": "node ../../scripts/run-with-process-tree.mjs -- node ../../scripts/run-auto-routing-repro.mjs --hub-suite",
     "pretypecheck": "node ../../scripts/ensure-workspace-dep-build.mjs @xmatrix/protocol packages/protocol/dist/index.js",
     "typecheck": "pnpm run typecheck:ci",
-    "typecheck:ci": "tsc --noEmit",
+    "typecheck:ci": "node ../../scripts/check-hub-db-write-ports.mjs --typecheck",
     "message:inspect": "tsx scripts/postgres-message-inspect.ts",
     "apple:smoke": "tsx scripts/apple-notification-smoke.ts",
     "test:campaign": "node ../../scripts/run-with-process-tree.mjs -- node test/run-suite.mjs --campaign --test-concurrency=auto --test-timeout=300000",

@@ -1,18 +1,18 @@
 import {
+  baseRevisionForChange as mbtBaseRevisionForChange,
+  clampRecentChangesLimit as mbtClampRecentChangesLimit,
+  summarizePageChangeGlimpses,
+} from "#mbt/db_core";
+import {
   pageEditGlimpses,
   type PageRecentChangeEntry,
   type PageRevision,
 } from "@xmatrix/protocol";
 
-export const DEFAULT_PAGE_RECENT_CHANGES_LIMIT = 12;
-export const MAX_PAGE_RECENT_CHANGES_LIMIT = 25;
 export const MAX_GLIMPSES_PER_CHANGE_ENTRY = 80;
 
 export function clampRecentChangesLimit(raw?: number): number {
-  if (typeof raw !== "number" || !Number.isFinite(raw)) {
-    return DEFAULT_PAGE_RECENT_CHANGES_LIMIT;
-  }
-  return Math.min(Math.max(Math.trunc(raw), 1), MAX_PAGE_RECENT_CHANGES_LIMIT);
+  return mbtClampRecentChangesLimit(typeof raw === "number", typeof raw === "number" ? raw : 0);
 }
 
 /**
@@ -20,10 +20,12 @@ export function clampRecentChangesLimit(raw?: number): number {
  * Explicit `basedOnRevision` wins; otherwise sequential revisions diff against `revision - 1`.
  */
 export function baseRevisionForChange(revision: Pick<PageRevision, "revision" | "basedOnRevision">): number | null {
-  if (revision.basedOnRevision !== null && revision.basedOnRevision > 0) {
-    return revision.basedOnRevision;
-  }
-  return revision.revision > 1 ? revision.revision - 1 : null;
+  const res = mbtBaseRevisionForChange(
+    revision.revision,
+    revision.basedOnRevision !== null,
+    revision.basedOnRevision ?? 0,
+  );
+  return res.has_base ? res.base_revision : null;
 }
 
 /**
@@ -40,10 +42,13 @@ export function buildPageRecentChangeEntries(
     const afterBody = bodyByRevision.get(rev.revision) ?? "";
     const beforeBody = baseRev !== null ? (bodyByRevision.get(baseRev) ?? "") : "";
     const allGlimpses = pageEditGlimpses(beforeBody, afterBody);
-    const addedLines = allGlimpses.filter((g) => g.kind !== "removed").length;
-    const removedLines = allGlimpses.filter((g) => g.kind !== "added").length;
-    const glimpses = allGlimpses.length > maxGlimpses ? allGlimpses.slice(0, maxGlimpses) : allGlimpses;
-    const truncatedGlimpses = allGlimpses.length > maxGlimpses ? allGlimpses.length - maxGlimpses : 0;
+    const summary = summarizePageChangeGlimpses(
+      allGlimpses.map((g) => g.kind),
+      maxGlimpses,
+    );
+    const glimpses = summary.keep_count < allGlimpses.length
+      ? allGlimpses.slice(0, summary.keep_count)
+      : allGlimpses;
     return {
       revision: rev.revision,
       basedOnRevision: baseRev,
@@ -53,9 +58,9 @@ export function buildPageRecentChangeEntries(
       createdAt: rev.createdAt,
       ...(rev.result ? { result: rev.result } : {}),
       glimpses,
-      addedLines,
-      removedLines,
-      ...(truncatedGlimpses > 0 ? { truncatedGlimpses } : {}),
+      addedLines: summary.added_lines,
+      removedLines: summary.removed_lines,
+      ...(summary.truncated_glimpses > 0 ? { truncatedGlimpses: summary.truncated_glimpses } : {}),
     };
   });
 }

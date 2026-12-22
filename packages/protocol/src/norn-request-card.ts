@@ -2,16 +2,26 @@ import {
   nornSplitAnswerTokens,
   nornStripTrailingRecommended,
 } from "@xmatrix/core-mbt";
-import type { NornRequestResolution, NornRequestResolutionStatus } from "./norn-request-resolution.js";
+import {
+  nornFormAnswersPlanMbt,
+  nornInferSelectedSingleMbt,
+  nornMatchSelectedPartsMbt,
+  nornOptionFinalizeMbt,
+  nornOptionSplitPartsMbt,
+  nornOptionStripLeadingMbt,
+  normalizeNornCardPresentationJsonMbt,
+  parseNornCardPresentationMbt,
+  parseNornRequestCardMetadataJsonMbt,
+  parseNornRequestResolutionJsonMbt,
+  serializeNornCardPresentationJsonMbt,
+} from "#mbt/page_diff_cards";
+import type { NornRequestResolution } from "./norn-request-resolution.js";
+import { encodeMbtSentinelJson, shieldLoneSurrogatesInString, unshieldLoneSurrogatesInValue } from "./plain-record.js";
 
 /**
  * Canonical schema and pure parsers for Norn live-document Redex Cards
  * (`nornRequest` metadata + `nornResolution` settled attribution).
- *
- * Keeps Hub and Web aligned on a single source of truth for rich options
- * (natural-language labels, descriptions, previews, recommendations,
- * multi-select, freeform "Other"), symmetric Human/Agent holders, and
- * structured resolution attribution.
+ * Backed by `#mbt/page_diff_cards`.
  */
 
 export interface NornRequestOption {
@@ -100,301 +110,74 @@ export interface NornRequestCardMetadata {
   suggestions?: string[];
 }
 
-export const NORN_CARD_PRESENTATION_PREFIX = "// @xmatrix-card ";
-
-const MAX_OPTIONS = 24;
-const MAX_SUGGESTIONS = 12;
-const MAX_HEADER_LEN = 48;
-const MAX_LABEL_LEN = 200;
-const MAX_DESC_LEN = 600;
-const MAX_PREVIEW_LEN = 4000;
-const MAX_PRESENTATION_JSON_BYTES = 16 * 1024;
-
-const VALID_RESOLUTION_STATUSES: ReadonlySet<string> = new Set<NornRequestResolutionStatus>([
-  "answered", "refused", "broke", "no_reply", "cancelled", "revoked", "delegated", "given_back",
-]);
-
-function trimBounded(value: unknown, maxLen: number): string | undefined {
-  if (typeof value !== "string") return undefined;
-  const trimmed = value.trim();
-  if (!trimmed) return undefined;
-  return trimmed.length > maxLen ? trimmed.slice(0, maxLen) : trimmed;
-}
-
-function normalizeRichOption(raw: unknown): NornRequestOption | null {
-  if (!raw || typeof raw !== "object" || Array.isArray(raw)) return null;
-  const rec = raw as Record<string, unknown>;
-  const label = trimBounded(rec.label, MAX_LABEL_LEN) ?? trimBounded(rec.value, MAX_LABEL_LEN);
-  const value = trimBounded(rec.value, MAX_LABEL_LEN) ?? label;
-  if (!label || !value) return null;
-  const description = trimBounded(rec.description, MAX_DESC_LEN);
-  const preview = typeof rec.preview === "string" && rec.preview.trim()
-    ? rec.preview.trim().slice(0, MAX_PREVIEW_LEN)
-    : undefined;
-  const recommended = rec.recommended === true ? true : undefined;
-  const takesWords = rec.takesWords === true || value.includes("(") ? true : undefined;
-  return {
-    value,
-    label,
-    ...(description ? { description } : {}),
-    ...(preview ? { preview } : {}),
-    ...(recommended ? { recommended } : {}),
-    ...(takesWords ? { takesWords } : {}),
-  };
-}
-
 /**
  * Parses an option shorthand string written by an Agent in a marker attribute or
- * bullet list:
- * - `Approve` -> `{ value: "Approve", label: "Approve" }`
- * - `[推荐] 保留未选项淡化对比 :: 3项以内直接展开` -> recommended + label + description
- * - `KeepOpen=保留未选项 :: 3项以内直接展开` -> explicit value + label + description
- * - `Option A | Tradeoff summary` -> label + description
+ * bullet list.
  */
 export function parseNornRequestOptionShorthand(raw: string): NornRequestOption | null {
-  let rest = raw.trim();
-  if (!rest) return null;
-  let recommended = false;
-  const leadingRec = /^(?:\[(?:推荐|recommended)\]|(?:推荐|recommended)[:：])\s*/iu.exec(rest);
-  if (leadingRec) {
-    recommended = true;
-    rest = rest.slice(leadingRec[0].length).trim();
-  }
-  const trailingRec = nornStripTrailingRecommended(rest);
-  if (trailingRec.matched) {
-    recommended = true;
-    rest = trailingRec.text.trim();
-  }
-  let description: string | undefined;
-  const splitSep = rest.includes("::") ? "::" : rest.includes(" | ") ? " | " : null;
-  if (splitSep) {
-    const idx = rest.indexOf(splitSep);
-    description = trimBounded(rest.slice(idx + splitSep.length), MAX_DESC_LEN);
-    rest = rest.slice(0, idx).trim();
-  }
-  let value = rest;
-  let label = rest;
-  const eqMatch = /^([A-Z][A-Za-z0-9]{0,40})=(.+)$/u.exec(rest);
-  if (eqMatch) {
-    value = eqMatch[1]!.trim();
-    label = eqMatch[2]!.trim();
-  }
-  // Check trailing (Recommended) / (推荐) on the label part as well.
-  const labelRec = nornStripTrailingRecommended(label);
-  if (labelRec.matched) {
-    recommended = true;
-    label = labelRec.text.trim();
-    if (!eqMatch) value = label;
-  }
-  const boundedLabel = trimBounded(label, MAX_LABEL_LEN);
-  const boundedValue = trimBounded(value, MAX_LABEL_LEN);
-  if (!boundedLabel || !boundedValue) return null;
-  const takesWords = boundedValue.includes("(") ? true : undefined;
+  const leading = nornOptionStripLeadingMbt(raw);
+  if (!leading) return null;
+  const trailingRec = nornStripTrailingRecommended(leading.rest);
+  const split = nornOptionSplitPartsMbt(
+    trailingRec.matched ? trailingRec.text : leading.rest,
+    leading.recommended || trailingRec.matched,
+  );
+  const labelRec = nornStripTrailingRecommended(split.label);
+  const finalized = nornOptionFinalizeMbt(
+    split.value,
+    split.label,
+    split.has_eq,
+    split.description,
+    split.recommended,
+    labelRec.matched,
+    labelRec.text,
+  );
+  if (!finalized) return null;
   return {
-    value: boundedValue,
-    label: boundedLabel,
-    ...(description ? { description } : {}),
-    ...(recommended ? { recommended: true } : {}),
-    ...(takesWords ? { takesWords } : {}),
-  };
-}
-
-function normalizeFormQuestion(raw: unknown, index: number): NornRequestFormQuestion | null {
-  if (!raw || typeof raw !== "object" || Array.isArray(raw)) return null;
-  const rec = raw as Record<string, unknown>;
-  const label = trimBounded(rec.label, MAX_DESC_LEN);
-  if (!label) return null;
-  const id = trimBounded(rec.id, 80) ?? `q${index + 1}`;
-  const header = trimBounded(rec.header, MAX_HEADER_LEN);
-  const selectionMode: NornRequestSelectionMode = rec.selectionMode === "multiple" ? "multiple" : "single";
-  const options = Array.isArray(rec.options)
-    ? rec.options.slice(0, MAX_OPTIONS).map(normalizeRichOption).filter((item): item is NornRequestOption => item !== null)
-    : [];
-  const allowOther = rec.allowOther === true || options.length === 0;
-  return { id, label, ...(header ? { header } : {}), selectionMode, allowOther, options };
-}
-
-function normalizeHarnessBridge(raw: unknown): NornRequestHarnessBridge | undefined {
-  if (!raw || typeof raw !== "object" || Array.isArray(raw)) return undefined;
-  const rec = raw as Record<string, unknown>;
-  const requestKey = trimBounded(rec.requestKey, 200);
-  if (!requestKey) return undefined;
-  const harness = trimBounded(rec.harness, 80);
-  const source = trimBounded(rec.source, 80);
-  const cardMessageId = trimBounded(rec.cardMessageId, 240);
-  const instanceId = trimBounded(rec.instanceId, 300);
-  return {
-    requestKey,
-    ...(harness ? { harness } : {}),
-    ...(source ? { source } : {}),
-    ...(cardMessageId ? { cardMessageId } : {}),
-    ...(instanceId ? { instanceId } : {}),
+    value: finalized.value,
+    label: finalized.label,
+    ...(finalized.description !== undefined ? { description: finalized.description } : {}),
+    ...(finalized.recommended ? { recommended: true } : {}),
+    ...(finalized.takes_words ? { takesWords: true } : {}),
   };
 }
 
 export function normalizeNornCardPresentation(raw: unknown): NornRequestCardPresentation | undefined {
   if (!raw || typeof raw !== "object" || Array.isArray(raw)) return undefined;
-  const rec = raw as Record<string, unknown>;
-  const header = trimBounded(rec.header, MAX_HEADER_LEN);
-  const selectionMode: NornRequestSelectionMode | undefined =
-    rec.selectionMode === "multiple" ? "multiple" : rec.selectionMode === "single" ? "single" : undefined;
-  const allowOther = typeof rec.allowOther === "boolean" ? rec.allowOther : undefined;
-  const richOptions = Array.isArray(rec.richOptions)
-    ? rec.richOptions.slice(0, MAX_OPTIONS).map(normalizeRichOption).filter((item): item is NornRequestOption => item !== null)
-    : undefined;
-  const questions = Array.isArray(rec.questions)
-    ? rec.questions.slice(0, 8).map(normalizeFormQuestion).filter((item): item is NornRequestFormQuestion => item !== null)
-    : undefined;
-  const harnessBridge = normalizeHarnessBridge(rec.harnessBridge);
-  const suggestions = Array.isArray(rec.suggestions)
-    ? rec.suggestions.slice(0, MAX_SUGGESTIONS)
-        .map((item) => trimBounded(item, MAX_LABEL_LEN))
-        .filter((item): item is string => Boolean(item))
-    : undefined;
-  const hasAny = Boolean(
-    header || selectionMode || allowOther !== undefined || richOptions?.length || questions?.length || harnessBridge || suggestions?.length,
-  );
-  if (!hasAny) return undefined;
-  return {
-    ...(header ? { header } : {}),
-    ...(selectionMode ? { selectionMode } : {}),
-    ...(allowOther !== undefined ? { allowOther } : {}),
-    ...(richOptions?.length ? { richOptions } : {}),
-    ...(questions?.length ? { questions } : {}),
-    ...(harnessBridge ? { harnessBridge } : {}),
-    ...(suggestions?.length ? { suggestions } : {}),
-  };
+  const json = normalizeNornCardPresentationJsonMbt(encodeMbtSentinelJson(raw));
+  if (json === undefined) return undefined;
+  return unshieldLoneSurrogatesInValue(JSON.parse(json) as NornRequestCardPresentation);
 }
 
 /** Encodes presentation metadata as a single-line Norn comment header. */
 export function serializeNornCardPresentation(presentation: NornRequestCardPresentation | undefined): string | null {
-  const normalized = normalizeNornCardPresentation(presentation);
-  if (!normalized) return null;
-  const json = JSON.stringify(normalized);
-  if (json.length > MAX_PRESENTATION_JSON_BYTES) return null;
-  return `${NORN_CARD_PRESENTATION_PREFIX}${json}`;
+  if (!presentation || typeof presentation !== "object" || Array.isArray(presentation)) return null;
+  const res = serializeNornCardPresentationJsonMbt(encodeMbtSentinelJson(presentation));
+  if (res === undefined) return null;
+  return unshieldLoneSurrogatesInValue(res);
 }
 
 /** Extracts `// @xmatrix-card {...}` presentation metadata from Norn source. */
 export function parseNornCardPresentation(source: string): NornRequestCardPresentation | undefined {
-  for (const line of source.split("\n")) {
-    const trimmed = line.trim();
-    if (!trimmed) continue;
-    if (trimmed.startsWith(NORN_CARD_PRESENTATION_PREFIX)) {
-      const payload = trimmed.slice(NORN_CARD_PRESENTATION_PREFIX.length).trim();
-      if (!payload || payload.length > MAX_PRESENTATION_JSON_BYTES) return undefined;
-      try {
-        return normalizeNornCardPresentation(JSON.parse(payload));
-      } catch {
-        return undefined;
-      }
-    }
-    if (!trimmed.startsWith("//")) break;
-  }
-  return undefined;
+  const shielded = shieldLoneSurrogatesInString(source);
+  const json = parseNornCardPresentationMbt(shielded.text);
+  if (json === undefined) return undefined;
+  const parsed = JSON.parse(json) as NornRequestCardPresentation;
+  return shielded.shielded ? unshieldLoneSurrogatesInValue(parsed) : parsed;
 }
 
 export function parseNornRequestResolution(raw: unknown): NornRequestResolution | undefined {
   if (!raw || typeof raw !== "object" || Array.isArray(raw)) return undefined;
-  const rec = raw as Record<string, unknown>;
-  if (typeof rec.status !== "string" || !VALID_RESOLUTION_STATUSES.has(rec.status)) return undefined;
-  const actorKind = rec.actorKind === "person" || rec.actorKind === "agent" || rec.actorKind === "system"
-    ? rec.actorKind
-    : undefined;
-  const actorLabel = trimBounded(rec.actorLabel, 160);
-  if (!actorKind || !actorLabel) return undefined;
-  const actorId = trimBounded(rec.actorId, 200);
-  const selectedValues = Array.isArray(rec.selectedValues)
-    ? rec.selectedValues
-        .slice(0, MAX_OPTIONS)
-        .map((v) => trimBounded(v, MAX_LABEL_LEN))
-        .filter((v): v is string => Boolean(v))
-    : undefined;
-  const text = trimBounded(rec.text, 4000);
-  const delegatedBy = trimBounded(rec.delegatedBy, 160);
-  const delegatedTo = trimBounded(rec.delegatedTo, 160);
-  const answerMessageId = trimBounded(rec.answerMessageId, 240);
-  const otherwise = trimBounded(rec.otherwise, MAX_LABEL_LEN);
-  const revised = rec.revised === true ? true : undefined;
-  const previousText = trimBounded(rec.previousText, 4000);
-  const formAnswers = rec.formAnswers && typeof rec.formAnswers === "object" && !Array.isArray(rec.formAnswers)
-    ? Object.fromEntries(
-        Object.entries(rec.formAnswers as Record<string, unknown>)
-          .slice(0, 12)
-          .map(([k, v]) => [
-            k,
-            Array.isArray(v)
-              ? v.slice(0, MAX_OPTIONS).map((item) => trimBounded(item, MAX_LABEL_LEN)).filter((item): item is string => Boolean(item))
-              : [],
-          ])
-          .filter(([, values]) => values.length > 0),
-      )
-    : undefined;
-  const at = trimBounded(rec.at, 64);
-  return {
-    status: rec.status as NornRequestResolutionStatus,
-    actorKind,
-    actorLabel,
-    ...(actorId ? { actorId } : {}),
-    ...(selectedValues?.length ? { selectedValues } : {}),
-    ...(text ? { text } : {}),
-    ...(delegatedBy ? { delegatedBy } : {}),
-    ...(delegatedTo ? { delegatedTo } : {}),
-    ...(answerMessageId ? { answerMessageId } : {}),
-    ...(otherwise ? { otherwise } : {}),
-    ...(revised ? { revised: true } : {}),
-    ...(previousText ? { previousText } : {}),
-    ...(formAnswers && Object.keys(formAnswers).length > 0 ? { formAnswers } : {}),
-    ...(at ? { at } : {}),
-  };
+  const json = parseNornRequestResolutionJsonMbt(encodeMbtSentinelJson(raw));
+  if (json === undefined) return undefined;
+  return unshieldLoneSurrogatesInValue(JSON.parse(json) as NornRequestResolution);
 }
 
 export function parseNornRequestCardMetadata(metadata: Record<string, unknown> | undefined): NornRequestCardMetadata | null {
-  const value = metadata?.nornRequest;
-  if (!value || typeof value !== "object" || Array.isArray(value)) return null;
-  const record = value as Record<string, unknown>;
-  const text = (field: unknown) => (typeof field === "string" && field.trim() ? field : undefined);
-  const ref = text(record.ref);
-  const verb = text(record.verb);
-  const holder = text(record.holder);
-  const asked = text(record.text);
-  const holderUserId = text(record.holderUserId) ?? null;
-  const holderInstanceId = text(record.holderInstanceId) ?? null;
-  const holderKind: NornRequestHolderKind = record.holderKind === "agent"
-    ? "agent"
-    : record.holderKind === "person"
-      ? "person"
-      : holderUserId
-        ? "person"
-        : "agent";
-  if (!ref || !verb || !holder || !asked) return null;
-  if (holderKind === "person" && !holderUserId) return null;
-  const presentation = normalizeNornCardPresentation(record);
-  return {
-    ref,
-    verb,
-    holder,
-    holderKind,
-    holderUserId,
-    ...(holderInstanceId ? { holderInstanceId } : {}),
-    text: asked,
-    about: text(record.about) ?? null,
-    context: text(record.context) ?? null,
-    options: Array.isArray(record.options)
-      ? record.options.filter((option): option is string => typeof option === "string")
-      : [],
-    by: text(record.by) ?? null,
-    asker: text(record.asker) ?? null,
-    otherwise: text(record.otherwise) ?? null,
-    delegatedBy: text(record.delegatedBy) ?? null,
-    ...(presentation?.header ? { header: presentation.header } : {}),
-    ...(presentation?.selectionMode ? { selectionMode: presentation.selectionMode } : {}),
-    ...(presentation?.allowOther !== undefined ? { allowOther: presentation.allowOther } : {}),
-    ...(presentation?.richOptions?.length ? { richOptions: presentation.richOptions } : {}),
-    ...(presentation?.questions?.length ? { questions: presentation.questions } : {}),
-    ...(presentation?.harnessBridge ? { harnessBridge: presentation.harnessBridge } : {}),
-    ...(presentation?.suggestions?.length ? { suggestions: presentation.suggestions } : {}),
-  };
+  if (!metadata || typeof metadata !== "object") return null;
+  const json = parseNornRequestCardMetadataJsonMbt(encodeMbtSentinelJson(metadata));
+  if (json === undefined) return null;
+  return unshieldLoneSurrogatesInValue(JSON.parse(json) as NornRequestCardMetadata);
 }
 
 /**
@@ -406,40 +189,29 @@ export function parseNornFormAnswers(
   questions: readonly NornRequestFormQuestion[],
   explicitAnswers?: Record<string, string[]>,
 ): Record<string, string[]> {
-  if (explicitAnswers && Object.keys(explicitAnswers).length > 0) {
-    const normalized: Record<string, string[]> = {};
-    for (const q of questions) {
-      const vals = explicitAnswers[q.id]?.map((v) => v.trim()).filter(Boolean) ?? [];
-      if (vals.length > 0) normalized[q.id] = vals;
-    }
-    if (Object.keys(normalized).length > 0) return normalized;
-  }
-  const trimmed = answerText.trim();
-  if (!trimmed || questions.length === 0) return {};
-  if (questions.length === 1) {
-    const only = questions[0]!;
-    if (only.selectionMode === "multiple") {
-      const parts = nornSplitAnswerTokens(trimmed, { allowNewline: true, allowIdeographicComma: false });
-      return parts.length ? { [only.id]: parts } : {};
-    }
-    return { [only.id]: [trimmed] };
-  }
+  const qKeys = questions.map((q) => ({
+    id: q.id,
+    label: q.label,
+    header: q.header ?? "",
+    is_multiple: q.selectionMode === "multiple",
+  }));
+  const expEntries = explicitAnswers ? Object.entries(explicitAnswers) : [];
+  const expKeys = expEntries.map(([k]) => k);
+  const expVals = expEntries.map(([, v]) => (Array.isArray(v) ? v : []));
+  const plan = nornFormAnswersPlanMbt(answerText, qKeys, expKeys, expVals);
   const result: Record<string, string[]> = {};
-  const lines = trimmed.split("\n").map((l) => l.trim()).filter(Boolean);
-  for (const line of lines) {
-    const sep = line.indexOf(":");
-    if (sep <= 0) continue;
-    const key = line.slice(0, sep).trim();
-    const val = line.slice(sep + 1).trim();
-    if (!val) continue;
-    const q = questions.find((cand) => cand.id === key || cand.label === key || cand.header === key);
-    if (!q) continue;
-    result[q.id] = q.selectionMode === "multiple"
-      ? nornSplitAnswerTokens(val, { allowNewline: false, allowIdeographicComma: false })
-      : [val];
-  }
-  if (Object.keys(result).length === 0) {
-    result[questions[0]!.id] = [trimmed];
+  for (const entry of plan) {
+    if (entry.needs_multi_split) {
+      const parts = nornSplitAnswerTokens(entry.raw_value, {
+        allowNewline: entry.allow_newline,
+        allowIdeographicComma: false,
+      });
+      if (parts.length > 0 || questions.length > 1) {
+        result[entry.question_id] = parts;
+      }
+    } else {
+      result[entry.question_id] = entry.values;
+    }
   }
   return result;
 }
@@ -455,22 +227,13 @@ export function inferSelectedValuesFromAnswer(
 ): string[] {
   const trimmed = answerText.trim();
   if (!trimmed || options.length === 0) return [];
-  const exact = options.find((opt) => opt.value === trimmed || opt.label === trimmed);
-  if (exact) return [exact.value];
-  // Parameterized Norn constructor answer such as `High("reason")` -> matches `High(say why)`
-  const ctorMatch = /^([A-Z][A-Za-z0-9]*)\(/u.exec(trimmed);
-  if (ctorMatch) {
-    const byCtor = options.find((opt) => opt.value.startsWith(`${ctorMatch[1]}(`));
-    if (byCtor) return [byCtor.value];
-  }
+  const values = options.map((o) => o.value);
+  const labels = options.map((o) => o.label);
+  const single = nornInferSelectedSingleMbt(trimmed, values, labels);
+  if (single !== undefined) return [single];
   if (selectionMode === "multiple") {
     const parts = nornSplitAnswerTokens(trimmed, { allowNewline: true, allowIdeographicComma: true });
-    const matched: string[] = [];
-    for (const part of parts) {
-      const opt = options.find((candidate) => candidate.value === part || candidate.label === part);
-      if (opt && !matched.includes(opt.value)) matched.push(opt.value);
-    }
-    return matched;
+    return nornMatchSelectedPartsMbt(parts, values, labels);
   }
   return [];
 }

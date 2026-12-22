@@ -1,4 +1,4 @@
-import { plainRecord as record } from "./plain-record.js";
+import { arr, asRecord, bool, decodeRecord, nonNegInt, oneOf, opt, str } from "./codec.js";
 import { hasControlCharacter } from "./field-validation.js";
 
 /**
@@ -84,101 +84,88 @@ export interface WorktreeActionStatus {
   completedAt?: string;
 }
 
-function isWorktreeAction(value: unknown): value is WorktreeAction {
-  return typeof value === "string" && (WORKTREE_ACTIONS as readonly string[]).includes(value);
-}
-
-function validPath(value: unknown): value is string {
-  return typeof value === "string" && value.length > 0 && value.length <= PATH_MAX && !hasControlCharacter(value);
-}
-
-function validText(value: unknown, max = TEXT_MAX): value is string {
-  return typeof value === "string" && value.length > 0 && value.length <= max && !hasControlCharacter(value);
-}
-
-function validCount(value: unknown): value is number {
-  return typeof value === "number" && Number.isSafeInteger(value) && value >= 0;
-}
+const validText = (max = TEXT_MAX) => (value: unknown): string | undefined => {
+  const s = str(max)(value);
+  return s && !hasControlCharacter(s) ? s : undefined;
+};
+const validPath = validText(PATH_MAX);
+const validTimestamp = (value: unknown): string | undefined =>
+  typeof value === "string" && TIMESTAMP.test(value) && Number.isFinite(Date.parse(value)) ? value : undefined;
 
 export function parseWorktreeActionRequest(value: unknown): WorktreeActionRequest {
-  const input = record(value);
-  if (!input || typeof input.requestId !== "string" || !REQUEST_ID.test(input.requestId) ||
-      !isWorktreeAction(input.action)) throw new Error("Invalid worktree action request");
-  if (input.action !== "reclaim") {
-    if (input.paths !== undefined) throw new Error("Invalid worktree action request");
-    return { requestId: input.requestId, action: input.action };
+  const base = decodeRecord(value, {
+    requestId: (v) => (typeof v === "string" && REQUEST_ID.test(v) ? v : undefined),
+    action: oneOf(WORKTREE_ACTIONS),
+  });
+  if (!base) throw new Error("Invalid worktree action request");
+  const rawPaths = (value as Record<string, unknown>).paths;
+  if (base.action !== "reclaim") {
+    if (rawPaths !== undefined) throw new Error("Invalid worktree action request");
+    return base;
   }
-  const paths = input.paths;
-  if (!Array.isArray(paths) || paths.length === 0 || paths.length > WORKTREE_RECLAIM_PATHS_MAX ||
-      !paths.every(validPath) || new Set(paths).size !== paths.length) {
-    throw new Error("Invalid worktree action request");
-  }
-  return { requestId: input.requestId, action: input.action, paths: [...paths] as string[] };
+  const paths = arr(validPath, { min: 1, max: WORKTREE_RECLAIM_PATHS_MAX })(rawPaths);
+  if (!paths || new Set(paths).size !== paths.length) throw new Error("Invalid worktree action request");
+  return { ...base, paths };
 }
 
 function parseEntry(value: unknown): MachineWorktreeEntry {
-  const input = record(value);
-  if (!input || !validPath(input.path) || !(WORKTREE_ORIGINS as readonly unknown[]).includes(input.origin) ||
-      typeof input.locked !== "boolean" || typeof input.missing !== "boolean" || typeof input.inUse !== "boolean" ||
-      (input.branch !== undefined && !validText(input.branch)) ||
-      (input.idleSecs !== undefined && !validCount(input.idleSecs)) ||
-      (input.sizeBytes !== undefined && !validCount(input.sizeBytes)) ||
-      (input.unlanded !== undefined && typeof input.unlanded !== "boolean")) {
-    throw new Error("Worktree inventory entry is invalid");
-  }
-  return { path: input.path, origin: input.origin as WorktreeOrigin, locked: input.locked, missing: input.missing,
-    inUse: input.inUse,
-    ...(input.branch === undefined ? {} : { branch: input.branch as string }),
-    ...(input.idleSecs === undefined ? {} : { idleSecs: input.idleSecs as number }),
-    ...(input.sizeBytes === undefined ? {} : { sizeBytes: input.sizeBytes as number }),
-    ...(input.unlanded === undefined ? {} : { unlanded: input.unlanded as boolean }) };
+  const entry = decodeRecord(value, {
+    path: validPath,
+    origin: oneOf(WORKTREE_ORIGINS),
+    locked: bool,
+    missing: bool,
+    inUse: bool,
+    branch: opt(validText()),
+    idleSecs: opt(nonNegInt),
+    sizeBytes: opt(nonNegInt),
+    unlanded: opt(bool),
+  });
+  if (!entry) throw new Error("Worktree inventory entry is invalid");
+  return entry;
 }
 
 function parseInventory(value: unknown): WorktreeInventory {
-  const input = record(value);
-  if (!input || typeof input.capturedAt !== "string" || !TIMESTAMP.test(input.capturedAt) ||
-      !Number.isFinite(Date.parse(input.capturedAt)) || typeof input.foreignAutoReclaim !== "boolean" ||
-      !Array.isArray(input.trees) || input.trees.length > WORKTREE_INVENTORY_TREES_MAX ||
-      (input.truncated !== undefined && typeof input.truncated !== "boolean")) {
-    throw new Error("Worktree inventory is invalid");
-  }
-  return { capturedAt: input.capturedAt, foreignAutoReclaim: input.foreignAutoReclaim,
-    trees: input.trees.map(parseEntry), ...(input.truncated ? { truncated: true } : {}) };
+  const inv = decodeRecord(value, {
+    capturedAt: validTimestamp,
+    foreignAutoReclaim: bool,
+    trees: (v) => (Array.isArray(v) && v.length <= WORKTREE_INVENTORY_TREES_MAX ? v : undefined),
+    truncated: opt(bool),
+  });
+  if (!inv) throw new Error("Worktree inventory is invalid");
+  return {
+    capturedAt: inv.capturedAt,
+    foreignAutoReclaim: inv.foreignAutoReclaim,
+    trees: inv.trees.map(parseEntry),
+    ...(inv.truncated ? { truncated: true } : {}),
+  };
 }
 
 /** Fail closed: a result answers exactly the issued action, and reclaim reports only paths it was asked for. */
 export function parseWorktreeActionResult(value: unknown, issued: WorktreeActionRequest): WorktreeActionResult {
-  const input = record(value);
-  if (!input || input.action !== issued.action || (input.status !== "succeeded" && input.status !== "failed") ||
-      (input.error !== undefined && !validText(input.error, 1_024))) {
-    throw new Error("Worktree action result differs from the issued request");
-  }
+  const input = asRecord(value);
+  const head = decodeRecord(value, {
+    action: (v) => (v === issued.action ? issued.action : undefined),
+    status: oneOf(["succeeded", "failed"] as const),
+    error: opt(validText(1_024)),
+  });
+  if (!input || !head) throw new Error("Worktree action result differs from the issued request");
   const asked = new Set(issued.paths ?? []);
-  const result: WorktreeActionResult = { action: issued.action, status: input.status,
-    ...(input.error === undefined ? {} : { error: input.error as string }) };
+  const askedPath = (v: unknown) => {
+    const p = validPath(v);
+    return p && asked.has(p) ? p : undefined;
+  };
+  const result: WorktreeActionResult = { ...head };
   if (input.inventory !== undefined) {
     if (issued.action !== "list") throw new Error("Worktree action result inventory is unexpected");
     result.inventory = parseInventory(input.inventory);
   }
   if (input.reclaimed !== undefined || input.kept !== undefined) {
     if (issued.action !== "reclaim") throw new Error("Worktree reclaim outcome is unexpected");
-    const reclaimed = input.reclaimed ?? [];
-    const kept = input.kept ?? [];
-    if (!Array.isArray(reclaimed) || !Array.isArray(kept)) throw new Error("Worktree reclaim outcome is invalid");
-    result.reclaimed = reclaimed.map((value) => {
-      const entry = record(value);
-      if (!entry || !validPath(entry.path) || !asked.has(entry.path) || typeof entry.snapshotted !== "boolean" ||
-          (entry.sizeBytes !== undefined && !validCount(entry.sizeBytes))) throw new Error("Worktree reclaim outcome is invalid");
-      return { path: entry.path, snapshotted: entry.snapshotted,
-        ...(entry.sizeBytes === undefined ? {} : { sizeBytes: entry.sizeBytes as number }) };
-    });
-    result.kept = kept.map((value) => {
-      const entry = record(value);
-      if (!entry || !validPath(entry.path) || !asked.has(entry.path) || !validText(entry.reason, 1_024)) {
-        throw new Error("Worktree reclaim outcome is invalid");
-      }
-      return { path: entry.path, reason: entry.reason };
-    });
+    const reclaimed = arr((v) => decodeRecord(v, { path: askedPath, snapshotted: bool, sizeBytes: opt(nonNegInt) }))(input.reclaimed ?? []);
+    const kept = arr((v) => decodeRecord(v, { path: askedPath, reason: validText(1_024) }))(input.kept ?? []);
+    if (!reclaimed || !kept) throw new Error("Worktree reclaim outcome is invalid");
+    result.reclaimed = reclaimed;
+    result.kept = kept;
   }
   if (input.foreignAutoReclaim !== undefined) {
     if (typeof input.foreignAutoReclaim !== "boolean") throw new Error("Worktree setting is invalid");

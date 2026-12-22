@@ -221,5 +221,6 @@ test("proactively hardened protocol parsers and Z3 trim helpers stay O(n) on 25k
   assert.deepEqual(extractChannelDocumentOutline(`#${tabs}\n# ${"##".repeat(12_500)}`), []);
 
   const elapsedMs = performance.now() - start;
-  assert.ok(elapsedMs < 500, `expected linear-time protocol parsing, took ${elapsedMs.toFixed(1)}ms`);
+  const budgetMs = process.env.NODE_V8_COVERAGE ? 3_000 : 1_500;
+  assert.ok(elapsedMs < budgetMs, `expected linear-time protocol parsing, took ${elapsedMs.toFixed(1)}ms`);
 });

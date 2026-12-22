@@ -171,7 +171,7 @@ import {
   } from "lucide-react";
 
 
-import { LiquidGlassPill } from "@/components/ui/material-surfaces";
+import { PaperPopover } from "@/components/ui/material-surfaces";
 import { mobileChatTimeLabel } from "./time-display";
 
 import { channelTitle, spaceAppPath } from "@/components/dashboard/channel-links";
@@ -715,12 +715,15 @@ export const ChannelSidebar = memo(function ChannelSidebar({
       )}
       {channelContextMenu && createPortal(
         <div
-          className="fixed z-[var(--z-popover)] w-56 rounded-md border border-border bg-popover p-1 text-popover-foreground shadow-xl"
+          className="xmatrix-app fixed z-[var(--z-popover)] bg-transparent! p-0!"
           style={{ left: channelContextMenu.x, top: channelContextMenu.y }}
           onPointerDown={(event) => event.stopPropagation()}
-          role="menu"
-          aria-label={`Channel actions for ${channelTitle(channelContextMenu.channel)}`}
         >
+          <PaperPopover
+            className="w-56 p-1!"
+            role="menu"
+            aria-label={`Channel actions for ${channelTitle(channelContextMenu.channel)}`}
+          >
           {channelWaitsOnReader(channelContextMenu.channel) && (
             <button
               type="button"
@@ -766,6 +769,7 @@ export const ChannelSidebar = memo(function ChannelSidebar({
             <Bug className="size-4" />
             <span>Report to xMatrix…</span>
           </button>
+          </PaperPopover>
         </div>,
         document.body
       )}
@@ -993,18 +997,18 @@ export function SidebarSpaceHeader({
     );
   }
 
-  /* The panel's actions: round glass buttons, each labelled under it. */
+  /* The panel's actions: flat paper round buttons, each labelled under it. */
   function renderAction(label: string, icon: ReactNode, onClick: () => void, disabled = false) {
     return (
       <button
         type="button"
         disabled={disabled}
         onClick={onClick}
-        className="app-space-switcher-action flex min-w-0 flex-1 flex-col items-center gap-1 border-transparent! bg-transparent! text-[11.5px] font-semibold text-[var(--app-panel-ink-muted)]! shadow-none! backdrop-blur-none! hover:text-[var(--app-panel-ink)]! focus-visible:text-[var(--app-panel-ink)]! disabled:opacity-50"
+        className="app-space-switcher-action group/space-action flex min-w-0 flex-1 flex-col items-center gap-1 border-transparent! bg-transparent! text-[11.5px] font-semibold text-[var(--app-panel-ink-muted)]! shadow-none! backdrop-blur-none! hover:text-[var(--app-panel-ink)]! focus-visible:text-[var(--app-panel-ink)]! disabled:opacity-50"
       >
-        <LiquidGlassPill as="span" enabled={open || closing} fill={open || closing} className="app-space-switcher-action-disc flex size-10 items-center justify-center rounded-full text-[var(--app-panel-ink)]">
+        <span className="app-space-switcher-action-disc flex size-10 items-center justify-center rounded-full bg-foreground/[0.06] text-[var(--app-panel-ink)] transition-colors group-hover/space-action:bg-foreground/[0.11] group-focus-visible/space-action:bg-foreground/[0.11]">
           {icon}
-        </LiquidGlassPill>
+        </span>
         <span className="truncate">{label}</span>
       </button>
     );
@@ -1059,8 +1063,8 @@ export function SidebarSpaceHeader({
         <div className="app-space-switcher-anchor relative h-[58px] md:h-[38px] md:min-w-0 md:flex-auto">
         <div className="app-space-switcher-float absolute inset-x-0 top-0 z-[30]">
         <div className={cn(
-          "app-space-switcher-shell relative transition-[background-color,box-shadow,backdrop-filter] duration-160 ease motion-reduce:animate-none! motion-reduce:transition-none!",
-          (open || closing) && "app-space-switcher-shell-open [--app-glass-edge:var(--app-liquid-rim-layers),0_2px_6px_oklch(0_0_0/0.08),0_14px_36px_-8px_oklch(0_0_0/0.3)] relative! isolate! overflow-hidden! rounded-[26px] [&>*]:relative! [&>*]:z-[1]!",
+          "app-space-switcher-shell relative transition-[background-color] duration-160 ease motion-reduce:animate-none! motion-reduce:transition-none!",
+          (open || closing) && "app-space-switcher-shell-open relative! isolate! overflow-hidden! rounded-[16px] bg-[color-mix(in_oklch,var(--app-wood-panel-base,oklch(0.83_0.07_76))_35%,var(--app-panel-paper,oklch(0.976_0.005_85)))] [box-shadow:none] backdrop-blur-none [&>*]:relative! [&>*]:z-[1]!",
           open && "app-space-switcher-shell-opening animate-[app-space-switcher-shell-morph_360ms_cubic-bezier(0.16,1,0.3,1)]",
         )}>
           <button
@@ -2241,10 +2245,7 @@ export const ChannelNavItem = memo(function ChannelNavItem({
     : `Pin #${channelTitle(channel)}`;
 
   return (
-    <LiquidGlassPill
-      as="div"
-      enabled={active}
-      fill={active}
+    <div
       data-channel-row-id={channel.id}
       data-pinned={isPinnedRoot ? "true" : undefined}
       data-pinned-boundary={unifiedDesktop && pinnedSectionEnd ? "true" : undefined}
@@ -2410,6 +2411,6 @@ export const ChannelNavItem = memo(function ChannelNavItem({
           className="pointer-events-none absolute right-3 bottom-0 left-[var(--app-channel-row-start,38px)] h-px bg-[color-mix(in_oklch,var(--app-panel-ink,var(--foreground))_12%,transparent)]"
         />
       )}
-    </LiquidGlassPill>
+    </div>
   );
 });
