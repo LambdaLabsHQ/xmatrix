@@ -124,3 +124,71 @@ test "diagnostics consent decisions" {
   assert_false(opt_in_prompt.send)
   assert_eq(opt_in_prompt.prompt, "opt-in")
 }
+
+///|
+test "signup attribution normalization and host policy" {
+  assert_eq(normalize_signup_source_host(Some("  Example.COM ")), Some("example.com"))
+  assert_eq(normalize_signup_source_host(Some("www.Example.com")), Some("example.com"))
+  assert_eq(normalize_signup_source_host(Some("direct")), Some("direct"))
+  assert_eq(normalize_signup_source_host(Some("localhost")), None)
+  assert_eq(normalize_signup_source_host(Some("-bad.com")), None)
+  assert_eq(normalize_signup_source_ref(Some(" Launch_1 ")), Some("launch_1"))
+  assert_eq(normalize_signup_source_ref(Some("bad ref")), None)
+  assert_eq(normalize_signup_source_utm(Some("Email.News-1")), Some("email.news-1"))
+  assert_eq(normalize_signup_paid_click(Some(" GOOGLE ")), Some("google"))
+  assert_eq(normalize_signup_paid_click(Some("bing")), None)
+  assert_true(is_own_signup_source_host("xmatrix.page"))
+  assert_true(is_own_signup_source_host("app.xmatrix.sh"))
+  assert_false(is_own_signup_source_host("xmatrix.page.evil.com"))
+  assert_true(has_explicit_signup_source("direct", Some("x"), None, None, None, None, None))
+  assert_false(has_explicit_signup_source("direct", None, None, None, None, None, None))
+  assert_true(can_carry_signup_source_on_return("/app/x"))
+  assert_true(can_carry_signup_source_on_return("/spaces/abc"))
+  assert_false(can_carry_signup_source_on_return("/api/auth"))
+}
+
+///|
+test "support handoff request and log excerpt validation" {
+  assert_true(
+    support_handoff_request_problem_json(
+      "{\"line\":\"Help\",\"parts\":[\"messages\"],\"consent\":true}",
+    ) is None,
+  )
+  assert_true(
+    support_handoff_request_problem_json(
+      "{\"line\":\"x\",\"parts\":[\"logs\"],\"consent\":true}",
+    ) is Some("Daemon logs go with the logs part, and only with it"),
+  )
+  assert_true(
+    support_handoff_request_problem_json(
+      "{\"line\":\"x\",\"parts\":[\"messages\",\"messages\"],\"consent\":true}",
+    ) is Some("parts must name messages, diagnostics or logs at most once each"),
+  )
+  assert_true(
+    support_handoff_request_problem_json(
+      "{\"line\":\"x\",\"parts\":[\"messages\"],\"consent\":true,\"extra\":1}",
+    ) is Some("Unknown field extra"),
+  )
+  assert_true(
+    support_handoff_request_problem_json(
+      "{\"line\":\"x\",\"parts\":[\"logs\"],\"logExcerpt\":\"a\\nb\\t\",\"consent\":true}",
+    ) is None,
+  )
+  assert_true(log_excerpt_request_id_valid("logs:01234567-89ab-cdef-0123-456789abcdef"))
+  assert_false(log_excerpt_request_id_valid("logs:xyz"))
+  assert_true(
+    log_excerpt_result_problem_json(
+      "{\"status\":\"succeeded\",\"excerpt\":\"ok\\nline\"}",
+    ) is None,
+  )
+  assert_true(
+    log_excerpt_result_problem_json(
+      "{\"status\":\"failed\",\"error\":\"boom\"}",
+    ) is None,
+  )
+  assert_true(
+    log_excerpt_result_problem_json(
+      "{\"status\":\"failed\",\"excerpt\":\"nope\",\"error\":\"boom\"}",
+    ) is Some("Log excerpt result is invalid"),
+  )
+}

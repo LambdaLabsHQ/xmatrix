@@ -2,6 +2,8 @@
 package "xmatrix/protocol_mbt/protocol_models"
 
 // Values
+pub fn can_carry_signup_source_on_return(String) -> Bool
+
 pub fn canonical_human_handle(String) -> String
 
 pub fn compare_bytewise(String, String) -> Int32
@@ -11,6 +13,8 @@ pub fn compare_message_position(String, String, String, String) -> Int32
 pub fn diagnostics_decision(String, Bool, String, String, Bool, String, Double, Bool) -> DiagnosticsDecision
 
 pub fn diagnostics_regime_for_country(String?) -> String
+
+pub fn has_explicit_signup_source(String, String?, String?, String?, String?, String?, String?) -> Bool
 
 pub fn human_avatar_bytes_match_mime_type(Bytes, String) -> Bool
 
@@ -32,6 +36,8 @@ pub fn human_handle_short_code(String) -> String?
 
 pub fn is_human_avatar_object_path(String) -> Bool
 
+pub fn is_own_signup_source_host(String) -> Bool
+
 pub fn is_placeholder_human_name(String?, String) -> Bool
 
 pub fn is_reserved_human_handle(String) -> Bool
@@ -40,11 +46,25 @@ pub fn is_unusable_human_identity_source(String?) -> Bool
 
 pub fn is_valid_message_position(String) -> Bool
 
+pub fn log_excerpt_request_id_valid(String) -> Bool
+
+pub fn log_excerpt_result_problem_json(String) -> String?
+
 pub fn message_position_between(String, String, Int32) -> PositionBetweenResult
 
 pub fn neutral_human_identity(String) -> NeutralHumanIdentity?
 
+pub fn normalize_signup_paid_click(String?) -> String?
+
+pub fn normalize_signup_source_host(String?) -> String?
+
+pub fn normalize_signup_source_ref(String?) -> String?
+
+pub fn normalize_signup_source_utm(String?) -> String?
+
 pub fn suggest_human_handle(String?) -> String?
+
+pub fn support_handoff_request_problem_json(String) -> String?
 
 // Errors
 
