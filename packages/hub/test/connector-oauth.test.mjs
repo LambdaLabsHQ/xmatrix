@@ -8,6 +8,7 @@ import { APP_CONNECTOR_PROVIDER_MANIFESTS } from "../../protocol/src/app-connect
 import { parseActionCommand } from "../src/connectors/action-parse.ts";
 import { sentryEventMetadata } from "../src/connectors/actions/sentry-event-metadata.ts";
 import * as oauth from "../src/connectors/oauth.ts";
+import { ProviderRequestError } from "../src/connectors/http.ts";
 import * as oauthGrantFailure from "../src/connectors/oauth-grant-failure.ts";
 import { oauthStateProviderId, signOAuthState, verifyOAuthStateClaims } from "../src/connectors/oauth-state.ts";
 import { connectorProvider } from "../src/connectors/registry.ts";
@@ -241,24 +242,15 @@ test("OAuth state encoding, X 500-char bound, legacy format, tamper rejection, a
   });
 });
 
-test("OAuth callback grant failures: granular consent omission, structured Sentry diagnostics, and Discord redaction (XMATRIX-HUB-J1)", async t => {
+async function mountOAuthCompleteApp(repo) {
   const route = await compileCommonJsSourceModule(new URL("../src/index-routes-connector-oauth.ts", import.meta.url));
-  const googleEnv = {
-    CONNECTOR_GOOGLE_CLIENT_ID: "fixture-client.apps.googleusercontent.com", CONNECTOR_GOOGLE_CLIENT_SECRET: "fixture-secret",
-    HUB_URL: "https://hub.test", APP_URL: "https://xmatrix.test",
-  };
-  const DRIVE_SCOPE = "https://www.googleapis.com/auth/drive.file";
-  const IDENTITY_SCOPES = "openid https://www.googleapis.com/auth/userinfo.email";
-  const BASE_GRANT = { access_token: "fixture-access", refresh_token: "fixture-refresh", token_type: "Bearer", expires_in: 3600, scope: `${IDENTITY_SCOPES} ${DRIVE_SCOPE}` };
-
-  const puts = [];
   const imports = {
     "./github-connect-authorization": { isGitHubConnectState: () => false },
-    "./connectors/oauth": oauth, "./connectors/oauth-grant-failure": oauthGrantFailure, "./usage-cost-metering": metering,
+    "./connectors/oauth": oauth, "./connectors/http": { ProviderRequestError }, "./connectors/oauth-grant-failure": oauthGrantFailure, "./usage-cost-metering": metering,
     "./app-connectors": { getAppConnectorProvider: id => APP_CONNECTOR_PROVIDER_MANIFESTS.find(m => m.id === id) },
     "./app-connection-check": { checkAppConnection: async () => ({ ok: true }) },
     "./deployment-origins": { appOrigin: () => "https://xmatrix.test", appOrigins: () => ["https://xmatrix.test"] },
-    "./connectors/credentials": { connectorCredentialRepository: () => ({ authorizeAdmin: async () => {}, put: async inp => { puts.push(inp); return {}; } }), mintConnectorSecret: () => "unused", INGRESS_KEY_FIELD: "ingressKey" },
+    "./connectors/credentials": { connectorCredentialRepository: () => repo, mintConnectorSecret: () => "unused", INGRESS_KEY_FIELD: "ingressKey" },
     "@xmatrix/protocol": { HUB_ROUTES, appViewAddress }, "@xmatrix/db": { ControlError, SLACK_WORKSPACE_TAKEN: "slack_workspace_taken" },
     "./index-shared": {
       requireAuth: async () => ({ agentRun: false }), requireHumanAuth: () => ({ id: "admin-1" }), connectorHubOrigin: () => "https://hub.test",
@@ -268,6 +260,20 @@ test("OAuth callback grant failures: granular consent omission, structured Sentr
   };
   const app = new Hono();
   route(name => imports[name] ?? {}).registerConnectorOAuthRoutes(app);
+  return app;
+}
+
+test("OAuth callback grant failures: granular consent omission, structured Sentry diagnostics, and Discord redaction (XMATRIX-HUB-J1)", async t => {
+  const googleEnv = {
+    CONNECTOR_GOOGLE_CLIENT_ID: "fixture-client.apps.googleusercontent.com", CONNECTOR_GOOGLE_CLIENT_SECRET: "fixture-secret",
+    HUB_URL: "https://hub.test", APP_URL: "https://xmatrix.test",
+  };
+  const DRIVE_SCOPE = "https://www.googleapis.com/auth/drive.file";
+  const IDENTITY_SCOPES = "openid https://www.googleapis.com/auth/userinfo.email";
+  const BASE_GRANT = { access_token: "fixture-access", refresh_token: "fixture-refresh", token_type: "Bearer", expires_in: 3600, scope: `${IDENTITY_SCOPES} ${DRIVE_SCOPE}` };
+
+  const puts = [];
+  const app = await mountOAuthCompleteApp({ authorizeAdmin: async () => {}, put: async inp => { puts.push(inp); return {}; } });
 
   const completeGoogleGrant = async tokenBody => {
     const authUrl = new URL(await oauth.oauthAuthorizeUrl(oauth.oauthClient(googleEnv, "google"), {
@@ -335,4 +341,97 @@ test("OAuth callback grant failures: granular consent omission, structured Sentr
   const [discordEv] = exceptionEvents(envelopes.splice(0));
   assertNoSecretLeak(discordEv, [/private-discord-secret/]);
   assert.ok(JSON.stringify(discordEv).includes("installation rejected"));
+});
+
+test("OAuth completion replays completed state nonce without re-exchanging consumed code or alerting Sentry (XMATRIX-HUB-KD)", async (t) => {
+  const linearEnv = {
+    CONNECTOR_LINEAR_CLIENT_ID: "lin-id", CONNECTOR_LINEAR_CLIENT_SECRET: "lin-secret",
+    HUB_URL: "https://hub.test", APP_URL: "https://xmatrix.test",
+  };
+  const replays = new Map();
+  let puts = 0;
+  let tokenCalls = 0;
+  let raceFinishOnInvalidGrant = null;
+  const keyOf = ({ spaceId, providerId, actorUserId, nonce }) => `${spaceId}:${providerId}:${actorUserId}:${nonce}`;
+  const repo = {
+    authorizeAdmin: async () => {},
+    readOAuthCompletionReplay: async (inp) => replays.get(keyOf(inp)) ?? null,
+    recordOAuthCompletionReplay: async (inp) => {
+      const key = keyOf(inp);
+      if (!replays.has(key)) replays.set(key, { redirect: inp.redirect });
+    },
+    put: async () => { puts++; return {}; },
+  };
+  const app = await mountOAuthCompleteApp(repo);
+
+  const envelopes = captureErrorReports(t);
+  t.mock.method(console, "warn", () => {});
+  const complete = async (state, code = "one-use-code") => {
+    const res = await app.request(HUB_ROUTES.connector_oauth_complete, {
+      method: "POST", headers: { "content-type": "application/json" }, body: JSON.stringify({ state, code }),
+    }, linearEnv);
+    assert.equal(res.status, 200);
+    return (await res.json()).redirect;
+  };
+  const makeState = async () => new URL(await oauth.oauthAuthorizeUrl(oauth.oauthClient(linearEnv, "linear"), {
+    spaceId: "space-1", userId: "admin-1", redirectUri: "https://hub.test/api/connectors/oauth/callback",
+  })).searchParams.get("state");
+
+  const origFetch = globalThis.fetch;
+  globalThis.fetch = async (url, init) => {
+    const target = String(url);
+    if (target === "https://api.linear.app/oauth/token") {
+      tokenCalls++;
+      if (raceFinishOnInvalidGrant) {
+        const fn = raceFinishOnInvalidGrant;
+        raceFinishOnInvalidGrant = null;
+        await fn();
+        return Response.json({ error: "invalid_grant" }, { status: 400 });
+      }
+      if (tokenCalls === 1) return Response.json({ access_token: "lin-access", refresh_token: "lin-refresh", expires_in: 3600 }, { status: 200 });
+      return Response.json({ error: "invalid_grant" }, { status: 400 });
+    }
+    if (target === "https://api.linear.app/graphql") {
+      return Response.json({ data: { organization: { id: "org-1" } } }, { status: 200 });
+    }
+    return origFetch(url, init);
+  };
+  try {
+    // 1. First completion exchanges code once and records replay
+    const state1 = await makeState();
+    const verified1 = await oauth.verifyOAuthState(linearEnv, state1);
+    assert.ok(verified1?.nonce);
+    const redirect1 = await complete(state1);
+    assert.match(redirect1, /connector=linear&oauth=connected/u);
+    assert.deepEqual([tokenCalls, puts], [1, 1]);
+
+    // 2. Replaying the same completed state returns the recorded connected redirect without hitting Linear or Sentry
+    const replayRedirect = await complete(state1);
+    assert.equal(replayRedirect, redirect1);
+    await sendErrorReports();
+    assert.deepEqual([tokenCalls, puts, exceptionEvents(envelopes.splice(0)).length], [1, 1, 0]);
+
+    // 3. Concurrent loser receiving 400 invalid_grant after winner records replay recovers cleanly with zero Sentry alert
+    const state2 = await makeState();
+    const verified2 = await oauth.verifyOAuthState(linearEnv, state2);
+    const expectedRedirect2 = `https://xmatrix.test${appViewAddress("space-1", "apps", "linear", { oauth: "connected" })}`;
+    raceFinishOnInvalidGrant = async () => {
+      await repo.recordOAuthCompletionReplay({
+        spaceId: "space-1", providerId: "linear", actorUserId: "admin-1", nonce: verified2.nonce, redirect: expectedRedirect2,
+      });
+    };
+    assert.equal(await complete(state2), expectedRedirect2);
+    await sendErrorReports();
+    assert.deepEqual([tokenCalls, puts, exceptionEvents(envelopes.splice(0)).length], [2, 1, 0]);
+
+    // 4. Genuine first-attempt 400 invalid_grant with a fresh nonce and no replay still reports to Sentry
+    const state3 = await makeState();
+    assert.match(await complete(state3), /connector=linear&oauth=failed/u);
+    await sendErrorReports();
+    const genuineEvents = exceptionEvents(envelopes.splice(0));
+    assert.equal(genuineEvents.length, 1);
+    assert.equal(genuineEvents[0].tags.operation, "connector.oauth.callback");
+  } finally {
+    globalThis.fetch = origFetch;
+  }
 });

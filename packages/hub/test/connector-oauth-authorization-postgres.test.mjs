@@ -11,6 +11,7 @@ import { connectionCredentialGrant, credentialRenewal } from "../src/connectors/
 import { parseMailboxes } from "../src/connectors/gmail-mailboxes.ts";
 import { gmailPollCallback } from "../src/connectors/gmail-poll-oauth.ts";
 import * as oauth from "../src/connectors/oauth.ts";
+import { ProviderRequestError } from "../src/connectors/http.ts";
 import * as oauthGrantFailure from "../src/connectors/oauth-grant-failure.ts";
 import * as githubAuthorization from "../src/github-connect-authorization.ts";
 import * as runBinding from "../src/github-repository-token-run-binding.ts";
@@ -29,6 +30,7 @@ const loadLaunch = await compileCommonJsSourceModule(new URL("../src/launch-targ
 const loadAuthSpace = await compileCommonJsSourceModule(new URL("../src/index-routes-auth-space.ts", import.meta.url));
 
 const oauthEnv = {
+  CONNECTOR_LINEAR_CLIENT_ID: "linear-app", CONNECTOR_LINEAR_CLIENT_SECRET: "linear-secret",
   CONNECTOR_NOTION_CLIENT_ID: "notion-app", CONNECTOR_NOTION_CLIENT_SECRET: "notion-secret",
   CONNECTOR_GMAIL_CLIENT_ID: "ac_gmail", CONNECTOR_COMPOSIO_API_KEY: "composio-key",
   GITHUB_APP_CLIENT_ID: "github-app", GITHUB_APP_CLIENT_SECRET: "github-secret", GITHUB_APP_ID: "1",
@@ -49,9 +51,11 @@ async function withOAuthSpaces(run) {
       linkGitHubInstallation: () => assert.fail("refused GitHub Connect cannot link"),
       confirmGitHubInstallations: async (...args) => { confirmations.push(args.slice(1)); },
     },
-    "./connectors/oauth": oauth, "./connectors/oauth-grant-failure": oauthGrantFailure, "./usage-cost-metering": metering,
+    "./connectors/oauth": oauth, "./connectors/http": { ProviderRequestError }, "./connectors/oauth-grant-failure": oauthGrantFailure, "./usage-cost-metering": metering,
     "@xmatrix/protocol": { HUB_ROUTES, appViewAddress }, "@xmatrix/db": { ControlError },
-    "./connectors/credentials": { connectorCredentialRepository: () => repository },
+    "./connectors/credentials": { connectorCredentialRepository: () => repository, mintConnectorSecret: () => "fixture-secret", INGRESS_KEY_FIELD: "ingressKey" },
+    "./app-connectors": { getAppConnectorProvider },
+    "./app-connection-check": { checkAppConnection: async () => ({ ok: true }) },
     "./index-shared": {
       requireAuth: async () => principal, requireHumanAuth: u => u, connectorHubOrigin: () => "https://hub.test",
       jsonErrors: async (c, work) => { try { return await work(); } catch (err) { return c.json({ error: err.code }, err.status ?? 500); } },
@@ -69,8 +73,9 @@ async function withOAuthSpaces(run) {
   try {
     await sql(`INSERT INTO data.space_members(space_id,user_id,role,version,created_at,updated_at)
       VALUES ($1,$3,'admin',1,now(),now()),($2,$3,'member',1,now(),now())`, [...spaces, principal.id]);
-    await run({ spaces, sql, principal, start, complete, confirmations });
+    await run({ spaces, sql, repository, principal, start, complete, confirmations });
   } finally {
+    await sql("DELETE FROM control.scoped_control_command_replays WHERE scope_kind='space' AND scope_id=ANY($1::text[])", [spaces]);
     await sql("DELETE FROM data.space_deletions WHERE space_id=ANY($1::text[])", [spaces]);
     await sql("DELETE FROM data.space_members WHERE space_id=ANY($1::text[])", [spaces]);
     await database.close?.();
@@ -79,7 +84,7 @@ async function withOAuthSpaces(run) {
 }
 
 integration("OAuth start and completion enforce live Space admin authority and initiator binding", async () => {
-  await withOAuthSpaces(async ({ spaces, sql, principal, start, complete, confirmations }) => {
+  await withOAuthSpaces(async ({ spaces, sql, repository, principal, start, complete, confirmations }) => {
     const provider = stubFetchResponses([{ body: { redirect_url: "https://connect.composio.dev/link/fixture" } }]);
     try {
       const allowed = await start(spaces[0], "notion");
@@ -143,6 +148,37 @@ integration("OAuth start and completion enforce live Space admin authority and i
         }
       }
     } finally { noCalls.restore(); }
+
+    // Completion replay stored in PostgreSQL short-circuits duplicate state completion while still enforcing live admin authority
+    await sql("DELETE FROM data.space_deletions WHERE space_id=$1", [spaces[0]]);
+    await sql("DELETE FROM data.space_members WHERE space_id=$1 AND user_id=$2", [spaces[0], principal.id]);
+    await sql("INSERT INTO data.space_members(space_id,user_id,role,version,created_at,updated_at) VALUES ($1,$2,'admin',1,now(),now())", [spaces[0], principal.id]);
+    const linStart = await start(spaces[0], "linear");
+    assert.equal(linStart.status, 200);
+    const linState = new URL((await linStart.json()).url).searchParams.get("state");
+    const linVerified = await oauth.verifyOAuthState(oauthEnv, linState);
+    assert.ok(linVerified?.nonce);
+    const recordedRedirect = `https://xmatrix.test${appViewAddress(spaces[0], "apps", "linear", { oauth: "connected" })}`;
+    assert.equal(await repository.readOAuthCompletionReplay({
+      requestId: crypto.randomUUID(), spaceId: spaces[0], providerId: "linear", actorUserId: principal.id, nonce: linVerified.nonce,
+    }), null);
+    await repository.recordOAuthCompletionReplay({
+      requestId: crypto.randomUUID(), spaceId: spaces[0], providerId: "linear", actorUserId: principal.id,
+      nonce: linVerified.nonce, redirect: recordedRedirect, at: new Date().toISOString(),
+    });
+    const noReplayCalls = stubFetchResponses([]);
+    try {
+      const replayed = await complete(linState);
+      assert.equal(replayed.status, 200);
+      assert.equal((await replayed.json()).redirect, recordedRedirect);
+      assert.equal(noReplayCalls.calls.length, 0);
+      // Demoting the initiator still blocks replay at the DB authority boundary
+      await sql("UPDATE data.space_members SET role='member' WHERE space_id=$1 AND user_id=$2", [spaces[0], principal.id]);
+      const demoted = await complete(linState);
+      assert.equal(demoted.status, 200);
+      assert.match((await demoted.json()).redirect, /oauth=failed/u);
+      assert.equal(noReplayCalls.calls.length, 0);
+    } finally { noReplayCalls.restore(); }
   });
 });
 
