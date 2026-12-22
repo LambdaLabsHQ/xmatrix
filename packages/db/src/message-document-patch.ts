@@ -227,10 +227,11 @@ export async function runMessageTombstoneRowUpdate(
 
 export async function runMessageRestoreRowUpdate(
   transaction: DatabaseTransaction,
-  input: MessageInlineRowUpdateInput,
+  input: MessageInlineRowUpdateInput & { name?: string; requireChannelContainer?: boolean },
 ): Promise<boolean> {
+  const requireChannel = input.requireChannelContainer !== false;
   const updated = await transaction.query({
-    name: "message_document_restore_update_v1",
+    name: input.name ?? "message_document_restore_update_v1",
     text: `WITH updated AS (
       UPDATE data.messages SET entity_version = $4, invocation_input_version = $4,
           content_hash = $5, payload_kind = 'hot-inline', payload_ref = $19,
@@ -239,7 +240,7 @@ export async function runMessageRestoreRowUpdate(
           body_hash = $5, sender_snapshot_digest = $11, record_digest = $12,
           record_encoded_bytes = $13, preview_json = $15::jsonb
         WHERE space_id = $1 AND channel_id = $2 AND message_id = $3
-          AND COALESCE(container_kind, 'channel') = 'channel'
+          ${requireChannel ? "AND COALESCE(container_kind, 'channel') = 'channel'" : ""}
           AND entity_version = $14
         ${UPDATED_MESSAGE_RETURNING}
     )${DOC_BLOCK_EDIT_CTE_TAIL}`,

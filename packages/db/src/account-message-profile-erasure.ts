@@ -113,6 +113,21 @@ export async function eraseAccountMessageProfiles(directory: AuthorityDatabase, 
     await assertCommitted(tx, userId);
     const redacted = "Deleted account";
     let touched = 0;
+    const scrubLabel = (table: string, labelCol: string, userCol: string) =>
+      `WITH s AS (UPDATE ${table} SET ${labelCol}=$2, updated_at=GREATEST(updated_at, clock_timestamp())
+        WHERE ctid IN (SELECT ctid FROM ${table} WHERE ${userCol}=$1 AND ${labelCol} IS DISTINCT FROM $2 LIMIT 500)
+        RETURNING 1) SELECT count(*)::int AS count FROM s`;
+    const scrubAuthorsJson = (table: string, bumpUpdatedAt: boolean) =>
+      `WITH s AS (UPDATE ${table} SET authors_json=COALESCE((
+          SELECT jsonb_agg(CASE WHEN a->>'kind'='user' AND a->>'id'=$1 THEN jsonb_set(a, '{label}', to_jsonb($2::text), true) ELSE a END)
+          FROM jsonb_array_elements(authors_json) AS a
+        ), '[]'::jsonb)${bumpUpdatedAt ? ", updated_at=GREATEST(updated_at, clock_timestamp())" : ""}
+        WHERE ctid IN (SELECT ctid FROM ${table}
+          WHERE authors_json @> jsonb_build_array(jsonb_build_object('kind','user','id',$1::text))
+            AND EXISTS (SELECT 1 FROM jsonb_array_elements(authors_json) AS a
+              WHERE a->>'kind'='user' AND a->>'id'=$1 AND a->>'label' IS DISTINCT FROM $2)
+          LIMIT 200)
+        RETURNING 1) SELECT count(*)::int AS count FROM s`;
     const queries: ReadonlyArray<{ name: string; text: string; values: unknown[] }> = [
       {
         name: "account_scrub_document_comments_v2",
@@ -159,16 +174,12 @@ export async function eraseAccountMessageProfiles(directory: AuthorityDatabase, 
       },
       {
         name: "account_scrub_message_annotations_v1",
-        text: `WITH s AS (UPDATE data.message_annotations SET author_label=$2, updated_at=GREATEST(updated_at, clock_timestamp())
-          WHERE ctid IN (SELECT ctid FROM data.message_annotations WHERE author_user_id=$1 AND author_label IS DISTINCT FROM $2 LIMIT 500)
-          RETURNING 1) SELECT count(*)::int AS count FROM s`,
+        text: scrubLabel("data.message_annotations", "author_label", "author_user_id"),
         values: [userId, redacted],
       },
       {
         name: "account_scrub_message_reactions_v1",
-        text: `WITH s AS (UPDATE data.message_reactions SET reactor_label=$2, updated_at=GREATEST(updated_at, clock_timestamp())
-          WHERE ctid IN (SELECT ctid FROM data.message_reactions WHERE reactor_user_id=$1 AND reactor_label IS DISTINCT FROM $2 LIMIT 500)
-          RETURNING 1) SELECT count(*)::int AS count FROM s`,
+        text: scrubLabel("data.message_reactions", "reactor_label", "reactor_user_id"),
         values: [userId, redacted],
       },
       {
@@ -180,28 +191,12 @@ export async function eraseAccountMessageProfiles(directory: AuthorityDatabase, 
       },
       {
         name: "account_scrub_page_revisions_v1",
-        text: `WITH s AS (UPDATE data.page_revisions SET authors_json=COALESCE((
-            SELECT jsonb_agg(CASE WHEN a->>'kind'='user' AND a->>'id'=$1 THEN jsonb_set(a, '{label}', to_jsonb($2::text), true) ELSE a END)
-            FROM jsonb_array_elements(authors_json) AS a
-          ), '[]'::jsonb)
-          WHERE ctid IN (SELECT ctid FROM data.page_revisions
-            WHERE authors_json @> jsonb_build_array(jsonb_build_object('kind','user','id',$1::text))
-              AND EXISTS (SELECT 1 FROM jsonb_array_elements(authors_json) AS a WHERE a->>'kind'='user' AND a->>'id'=$1 AND a->>'label' IS DISTINCT FROM $2)
-            LIMIT 200)
-          RETURNING 1) SELECT count(*)::int AS count FROM s`,
+        text: scrubAuthorsJson("data.page_revisions", false),
         values: [userId, redacted],
       },
       {
         name: "account_scrub_block_revisions_v1",
-        text: `WITH s AS (UPDATE data.block_revisions SET authors_json=COALESCE((
-            SELECT jsonb_agg(CASE WHEN a->>'kind'='user' AND a->>'id'=$1 THEN jsonb_set(a, '{label}', to_jsonb($2::text), true) ELSE a END)
-            FROM jsonb_array_elements(authors_json) AS a
-          ), '[]'::jsonb), updated_at=GREATEST(updated_at, clock_timestamp())
-          WHERE ctid IN (SELECT ctid FROM data.block_revisions
-            WHERE authors_json @> jsonb_build_array(jsonb_build_object('kind','user','id',$1::text))
-              AND EXISTS (SELECT 1 FROM jsonb_array_elements(authors_json) AS a WHERE a->>'kind'='user' AND a->>'id'=$1 AND a->>'label' IS DISTINCT FROM $2)
-            LIMIT 200)
-          RETURNING 1) SELECT count(*)::int AS count FROM s`,
+        text: scrubAuthorsJson("data.block_revisions", true),
         values: [userId, redacted],
       },
     ];
