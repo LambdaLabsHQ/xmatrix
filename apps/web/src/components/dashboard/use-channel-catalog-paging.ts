@@ -1,6 +1,16 @@
 "use client";
 
 import {
+  ccpDedupResolveIds,
+  ccpIsRevokedStatus,
+  ccpPlanCatalogChangeTargets,
+  ccpPlanCatalogPageDiff,
+  ccpPlanLoadAction,
+  ccpPlanQueryCacheEvent,
+  ccpPlanRouteOutcome,
+  ccpPlanRouteResolve,
+} from "#mbt/component_engines";
+import {
   InfiniteQueryObserver,
   infiniteQueryOptions,
   useInfiniteQuery,
@@ -24,7 +34,6 @@ import {
   type ChannelSnapshotCatalogResolveResult,
   type ChannelSnapshot,
 } from "@xmatrix/protocol";
-
 import { useAuth } from "@/lib/auth-context";
 import { XMatrixApiError } from "@/lib/query/api-client";
 import { xmatrixQueryKeys } from "@/lib/query/query-keys";
@@ -88,11 +97,9 @@ export interface ChannelCatalogPagingModel {
 }
 
 const RESOLVE_LIMIT = 200;
-
 const EMPTY_PAGE: ChannelCatalogClientPage = Object.freeze({
   rows: [], nextCursor: null, counts: null, loading: false, loaded: false, error: null,
 });
-
 const INERT_SPACE_CATALOG: SpaceChannelCatalog = Object.freeze({
   spaceId: null,
   subscribe: () => () => {},
@@ -104,25 +111,17 @@ const INERT_SPACE_CATALOG: SpaceChannelCatalog = Object.freeze({
 type SettleViewerRead = (channel: ChannelSnapshot) => ChannelSnapshot;
 type OutdatedViewerRead = (channel: ChannelSnapshot) => boolean;
 
-/** Preserves monotonic socket progress (count, head, activity, read cursor) ahead of an older catalog read. */
 function aheadOfRead(live: ChannelSnapshot, read: ChannelSnapshot, outdated = false): ChannelSnapshot {
   const messageCount = (live.messageCount ?? 0) > (read.messageCount ?? 0) ? live.messageCount : read.messageCount;
-  const historyHeadSequence = (live.historyHeadSequence ?? 0) > (read.historyHeadSequence ?? 0)
-    ? live.historyHeadSequence : read.historyHeadSequence;
+  const historyHeadSequence = (live.historyHeadSequence ?? 0) > (read.historyHeadSequence ?? 0) ? live.historyHeadSequence : read.historyHeadSequence;
   const updatedAt = Date.parse(live.updatedAt) > Date.parse(read.updatedAt) ? live.updatedAt : read.updatedAt;
   const behind = outdated || (live.readSequence !== undefined && (read.readSequence ?? 0) < live.readSequence);
   const readSequence = behind && (live.readSequence ?? 0) > (read.readSequence ?? 0) ? live.readSequence : read.readSequence;
-  const attention = behind && (read.attention?.lastMessageSequence ?? 0) <= (live.readSequence ?? 0)
-    ? live.attention : read.attention;
+  const attention = behind && (read.attention?.lastMessageSequence ?? 0) <= (live.readSequence ?? 0) ? live.attention : read.attention;
   const freshInkReadState = mergeChannelFreshInkReadState(live.freshInkReadState, read.freshInkReadState);
-  if (
-    messageCount === read.messageCount
-    && historyHeadSequence === read.historyHeadSequence
-    && updatedAt === read.updatedAt
-    && readSequence === read.readSequence
-    && attention === read.attention
-    && sameChannelFreshInkReadState(freshInkReadState, read.freshInkReadState)
-  ) {
+  if (messageCount === read.messageCount && historyHeadSequence === read.historyHeadSequence &&
+      updatedAt === read.updatedAt && readSequence === read.readSequence && attention === read.attention &&
+      sameChannelFreshInkReadState(freshInkReadState, read.freshInkReadState)) {
     return read;
   }
   return {
@@ -131,8 +130,7 @@ function aheadOfRead(live: ChannelSnapshot, read: ChannelSnapshot, outdated = fa
     ...(historyHeadSequence !== undefined ? { historyHeadSequence } : {}),
     ...(readSequence !== undefined ? { readSequence } : {}),
     ...(freshInkReadState ? { freshInkReadState } : {}),
-    attention,
-    updatedAt,
+    attention, updatedAt,
   };
 }
 
@@ -175,14 +173,10 @@ function catalogOptions(input: {
   query: NormalizedChannelCatalogQuery;
 }) {
   return infiniteQueryOptions({
-    queryKey: xmatrixQueryKeys.channelCatalog({
-      userId: input.userId, spaceId: input.spaceId, ...input.query,
-    }) as QueryKey,
+    queryKey: xmatrixQueryKeys.channelCatalog({ userId: input.userId, spaceId: input.spaceId, ...input.query }) as QueryKey,
     queryFn: async ({ pageParam, signal }) => {
       const asked = readAskedNow();
-      const page = await fetchChannelCatalogPage({
-        token: input.getToken(), spaceId: input.spaceId, query: input.query, cursor: pageParam, signal,
-      });
+      const page = await fetchChannelCatalogPage({ token: input.getToken(), spaceId: input.spaceId, query: input.query, cursor: pageParam, signal });
       for (const row of page.rows) asked(row.channel);
       return page;
     },
@@ -200,10 +194,9 @@ function catalogOptions(input: {
 function pageFromCache(client: QueryClient, queryKey: QueryKey): ChannelCatalogClientPage {
   const state = client.getQueryState<InfiniteData<ChannelSnapshotCatalogPage, string | null>>(queryKey);
   const data = state?.data;
-  const last = data?.pages.at(-1);
   return {
     rows: rowsFromData(data),
-    nextCursor: last?.nextCursor ?? null,
+    nextCursor: data?.pages.at(-1)?.nextCursor ?? null,
     counts: data?.pages[0]?.counts ?? null,
     loading: state?.fetchStatus === "fetching",
     loaded: Boolean(data?.pages.length),
@@ -237,14 +230,11 @@ export function useConversationCatalogStatus(catalog: SpaceChannelCatalog) {
 }
 
 export function isChannelRevokedOrMissingError(error: unknown): boolean {
-  return error instanceof XMatrixApiError && (error.status === 401 || error.status === 403 || error.status === 404);
+  return error instanceof XMatrixApiError && ccpIsRevokedStatus(error.status);
 }
 
 function SpaceCatalogRoot({ token, userId, spaceId, onData, onAccessDenied, onCompleteCatalog, enabled }: {
-  enabled: boolean;
-  token: string;
-  userId: string;
-  spaceId: string;
+  enabled: boolean; token: string; userId: string; spaceId: string;
   onData: (data: InfiniteData<ChannelSnapshotCatalogPage, unknown>) => void;
   onAccessDenied?: (spaceId: string) => void;
   onCompleteCatalog?: (spaceId: string, channelIds: ReadonlySet<string>) => void;
@@ -252,17 +242,13 @@ function SpaceCatalogRoot({ token, userId, spaceId, onData, onAccessDenied, onCo
   const tokenRef = useRef(token);
   tokenRef.current = token;
   const rootQuery = useMemo(() => normalizeChannelCatalogQuery(CONVERSATION_QUERY), []);
-  const rootCatalog = useInfiniteQuery({
-    ...catalogOptions({ getToken: () => tokenRef.current, userId, spaceId, query: rootQuery }),
-    enabled,
-  });
+  const rootCatalog = useInfiniteQuery({ ...catalogOptions({ getToken: () => tokenRef.current, userId, spaceId, query: rootQuery }), enabled });
   useQuery({
     queryKey: xmatrixQueryKeys.channelCatalogCounts({ userId, spaceId }),
     queryFn: ({ signal }) => fetchChannelCatalogCounts({ token: tokenRef.current, spaceId, signal }),
     enabled: rootCatalog.isSuccess && enabled,
     staleTime: 60_000,
   });
-
   const data = rootCatalog.data;
   useEffect(() => {
     if (!data) return;
@@ -297,59 +283,28 @@ export function useChannelCatalogPaging(input: {
   onSpaceCatalogSettled?: (spaceId: string, channelIds: ReadonlySet<string>) => void;
 }): ChannelCatalogPagingModel {
   const {
-    token,
-    backgroundReady = true,
-    spaceIds,
-    routeSpaceId,
-    routeChannelId,
-    routeChannelKey,
-    channels,
-    setChannels,
-    liveChannel,
-    promoteCatalog,
-    viewerReads,
-    setSelectedChannelId,
-    onRouteChannelMissing,
-    onSpaceCatalogDenied,
-    onSpaceCatalogSettled,
+    token, backgroundReady = true, spaceIds, routeSpaceId, routeChannelId, routeChannelKey,
+    channels, setChannels, liveChannel, promoteCatalog, viewerReads, setSelectedChannelId,
+    onRouteChannelMissing, onSpaceCatalogDenied, onSpaceCatalogSettled,
   } = input;
-  const userId = useAuth().user?.id ?? "";
+  const auth = useAuth();
+  const userId = auth.user?.id ?? "";
   const client = useQueryClient();
   const tokenRef = useRef(token);
   tokenRef.current = token;
-
   const spaceIdKey = [...spaceIds].join("\u0000");
-  const loadedSpaceIds = useMemo(
-    () => (token && userId ? spaceIds.filter(Boolean) : []),
-    // eslint-disable-next-line react-hooks/exhaustive-deps
-    [spaceIdKey, token, userId],
-  );
+  // eslint-disable-next-line react-hooks/exhaustive-deps
+  const loadedSpaceIds = useMemo(() => (token && userId ? spaceIds.filter(Boolean) : []), [spaceIdKey, token, userId]);
   const session = xmatrixQueryKeys.all({ userId }).join("\u0000");
   const readers = useMemo(() => new Map(loadedSpaceIds.map((id) => {
     const listeners = new Set<() => void>();
-    return [id, {
-      subscribe(notify: () => void) {
-        listeners.add(notify);
-        return () => { listeners.delete(notify); };
-      },
-      publish() { for (const notify of listeners) notify(); },
-    }];
+    return [id, { subscribe(notify: () => void) { listeners.add(notify); return () => { listeners.delete(notify); }; }, publish() { for (const notify of listeners) notify(); } }];
   })), [loadedSpaceIds]);
-
   const leasesRef = useRef(NO_CATALOG_LEASES);
-  const leases = useMemo(
-    () => (leasesRef.current = nextCatalogLeases(leasesRef.current, session, loadedSpaceIds)),
-    [loadedSpaceIds, session],
-  );
+  const leases = useMemo(() => (leasesRef.current = nextCatalogLeases(leasesRef.current, session, loadedSpaceIds)), [loadedSpaceIds, session]);
   const leaseOf = useCallback((spaceId: string) => leasesRef.current.bySpace.get(spaceId), []);
-  const settleViewerRead = useCallback<SettleViewerRead>(
-    (channel) => (userId && viewerReads ? viewerReads(userId).settle(channel) : channel),
-    [userId, viewerReads],
-  );
-  const outdatedViewerRead = useCallback<OutdatedViewerRead>(
-    (channel) => Boolean(userId && viewerReads?.(userId).outdated(channel)),
-    [userId, viewerReads],
-  );
+  const settleViewerRead = useCallback<SettleViewerRead>((c) => (userId && viewerReads ? viewerReads(userId).settle(c) : c), [userId, viewerReads]);
+  const outdatedViewerRead = useCallback<OutdatedViewerRead>((c) => Boolean(userId && viewerReads?.(userId).outdated(c)), [userId, viewerReads]);
 
   const appliedChannelsRef = useRef(new WeakSet<ChannelSnapshot>());
   const committedCatalogDataRef = useRef(new WeakSet<InfiniteData<ChannelSnapshotCatalogPage, unknown>>());
@@ -361,7 +316,7 @@ export function useChannelCatalogPaging(input: {
     let hasMissingLive = false;
     for (const page of data.pages) {
       for (const row of page.rows) {
-        const live = liveChannel?.(row.channel.id);
+        const live = liveChannel ? liveChannel(row.channel.id) : undefined;
         if (liveChannel && live === undefined) hasMissingLive = true;
         if (live === row.channel) applied.add(row.channel);
         else if (!applied.has(row.channel)) hasUnapplied = true;
@@ -370,121 +325,68 @@ export function useChannelCatalogPaging(input: {
     if (!hasUnapplied && liveChannel && !hasMissingLive) return;
     const incoming = rowsFromData(data).map((row) => row.channel);
     const unapplied = new Set<ChannelSnapshot>();
-    for (const channel of incoming) {
-      if (!applied.has(channel)) {
-        unapplied.add(channel);
-        applied.add(channel);
-      }
-    }
+    for (const channel of incoming) if (!applied.has(channel)) { unapplied.add(channel); applied.add(channel); }
     setChannels((current) => commitCatalogChannels(current, incoming, unapplied, settleViewerRead, outdatedViewerRead));
   }, [liveChannel, outdatedViewerRead, setChannels, settleViewerRead]);
 
   const roots = useMemo(() => createElement(
-    Fragment,
-    null,
+    Fragment, null,
     ...loadedSpaceIds.map((id) => createElement(SpaceCatalogRoot, {
-      key: id,
-      token: token ?? "",
-      userId,
-      spaceId: id,
-      onData: commitCatalogData,
-      onAccessDenied: onSpaceCatalogDenied,
-      onCompleteCatalog: onSpaceCatalogSettled,
-      enabled: backgroundReady,
+      key: id, token: token ?? "", userId, spaceId: id, onData: commitCatalogData,
+      onAccessDenied: onSpaceCatalogDenied, onCompleteCatalog: onSpaceCatalogSettled, enabled: backgroundReady,
     })),
   ), [backgroundReady, commitCatalogData, loadedSpaceIds, onSpaceCatalogDenied, onSpaceCatalogSettled, token, userId]);
 
   useEffect(() => client.getQueryCache().subscribe((event) => {
-    if (event.type !== "added" && event.type !== "removed" && event.type !== "updated") return;
     const key = event.query.queryKey;
-    if (key[0] !== "xmatrix" || key[3] !== "channels" || typeof key[4] !== "string" || !readers.has(key[4])) return;
-    if (`${key[0]}\u0000${String(key[1])}\u0000${String(key[2])}` !== session) return;
-    if (key[5] !== "catalog" && key[5] !== "catalog-counts") return;
+    const plan = JSON.parse(ccpPlanQueryCacheEvent(JSON.stringify({
+      eventType: event.type, k0: String(key[0] ?? ""), k1: String(key[1] ?? ""), k2: String(key[2] ?? ""),
+      k3: String(key[3] ?? ""), k4: typeof key[4] === "string" ? key[4] : "", k5: String(key[5] ?? ""),
+      session, readerSpaceIds: [...readers.keys()],
+    }))) as { accept: boolean; spaceId: string; isCatalog: boolean };
+    if (!plan.accept) return;
     const data = event.query.state.data as InfiniteData<ChannelSnapshotCatalogPage, string | null> | undefined;
-    if (key[5] === "catalog" && data) {
+    if (plan.isCatalog && data) {
       commitCatalogData(data);
       for (const page of data.pages) {
         observeSpaceCatalogRevision({
-          client,
-          spaceId: key[4],
-          prefix: xmatrixQueryKeys.channels({ userId, spaceId: key[4] }),
-          countsKey: xmatrixQueryKeys.channelCatalogCounts({ userId, spaceId: key[4] }),
-          revision: page.catalogRevision,
-          sourceQueryKey: key,
-          sourceQueryHash: event.query.queryHash,
+          client, spaceId: plan.spaceId,
+          prefix: xmatrixQueryKeys.channels({ userId, spaceId: plan.spaceId }),
+          countsKey: xmatrixQueryKeys.channelCatalogCounts({ userId, spaceId: plan.spaceId }),
+          revision: page.catalogRevision, sourceQueryKey: key, sourceQueryHash: event.query.queryHash,
         });
       }
     }
-    readers.get(key[4])?.publish();
+    readers.get(plan.spaceId)?.publish();
   }), [client, commitCatalogData, readers, session, userId]);
 
   const queryKey = useCallback((spaceId: string, query: ChannelCatalogQuery) =>
-    spaceId && userId ? xmatrixQueryKeys.channelCatalog({
-      userId,
-      spaceId,
-      ...normalizeChannelCatalogQuery(query),
-    }) : null,
-  [userId]);
+    spaceId && userId ? xmatrixQueryKeys.channelCatalog({ userId, spaceId, ...normalizeChannelCatalogQuery(query) }) : null, [userId]);
 
-  const load = useCallback(async (
-    spaceId: string,
-    rawQuery: ChannelCatalogQuery,
-    request: { append?: boolean; force?: boolean } = {},
-  ) => {
-    if (!token || !spaceId || !userId) return;
-    const options = catalogOptions({
-      getToken: () => tokenRef.current ?? "",
-      userId,
-      spaceId,
-      query: normalizeChannelCatalogQuery(rawQuery),
-    });
+  const load = useCallback(async (spaceId: string, rawQuery: ChannelCatalogQuery, request: { append?: boolean; force?: boolean } = {}) => {
+    const query = normalizeChannelCatalogQuery(rawQuery);
+    const options = catalogOptions({ getToken: () => tokenRef.current ?? "", userId, spaceId, query });
     const current = client.getQueryData<InfiniteData<ChannelSnapshotCatalogPage, string | null>>(options.queryKey);
-    if (request.force) await client.cancelQueries({ queryKey: options.queryKey, exact: true });
-    if (!request.append) {
-      if (current && !request.force) return;
-      if (request.force && current) {
-        await client.invalidateQueries({
-          queryKey: options.queryKey,
-          exact: true,
-          refetchType: "all",
-        }).catch(() => undefined);
-        return;
-      }
-      await client.prefetchInfiniteQuery(options);
-      return;
-    }
-    if (current?.pages.at(-1)?.nextCursor) await new InfiniteQueryObserver(client, options).fetchNextPage();
+    const plan = JSON.parse(ccpPlanLoadAction(JSON.stringify({
+      hasToken: Boolean(token), spaceId, userId, append: Boolean(request.append), force: Boolean(request.force),
+      hasCurrent: Boolean(current), hasNextCursor: Boolean(current?.pages.at(-1)?.nextCursor),
+    }))) as { action: "noop" | "invalidate" | "prefetch" | "fetch_next"; cancelFirst: boolean };
+    if (plan.cancelFirst) await client.cancelQueries({ queryKey: options.queryKey, exact: true });
+    if (plan.action === "invalidate") await client.invalidateQueries({ queryKey: options.queryKey, exact: true, refetchType: "all" }).catch(() => undefined);
+    else if (plan.action === "prefetch") await client.prefetchInfiniteQuery(options);
+    else if (plan.action === "fetch_next") await new InfiniteQueryObserver(client, options).fetchNextPage();
   }, [client, token, userId]);
 
-  const resolve = useCallback(async (
-    spaceId: string,
-    channelIds: string[],
-    routeToken?: string,
-    fresh = false,
-    commitKind: "catalog" | "live" = "catalog",
-  ) => {
-    if (!token || !spaceId || !userId) {
-      return { protocolVersion: 1 as const, channels: [], pathsByChannelId: {} };
-    }
-    const ids = [...new Set(channelIds)].slice(0, RESOLVE_LIMIT);
+  const resolve = useCallback(async (spaceId: string, channelIds: string[], routeToken?: string, fresh = false, commitKind: "catalog" | "live" = "catalog") => {
+    if (!token || !spaceId || !userId) return { protocolVersion: 1 as const, channels: [], pathsByChannelId: {} };
+    const ids = ccpDedupResolveIds(channelIds, RESOLVE_LIMIT);
     const lease = leases.bySpace.get(spaceId);
     return readChannelsIntoStore({
       authorized: () => lease !== undefined && leaseOf(spaceId) === lease,
       read: () => client.fetchQuery(leasedResolveQuery({
-        queryKey: xmatrixQueryKeys.channelResolve({
-          userId,
-          spaceId,
-          channelIds: ids,
-          routeToken,
-          includeParticipants: true,
-        }),
-        lease,
-        channelIds: ids,
-        fresh,
-        asked: readAskedNow,
-        read: (signal) => fetchChannelCatalogResolve({
-          token, spaceId, channelIds: ids, routeToken, includeParticipants: true, signal,
-        }),
+        queryKey: xmatrixQueryKeys.channelResolve({ userId, spaceId, channelIds: ids, routeToken, includeParticipants: true }),
+        lease, channelIds: ids, fresh, asked: readAskedNow,
+        read: (signal) => fetchChannelCatalogResolve({ token, spaceId, channelIds: ids, routeToken, includeParticipants: true, signal }),
       })),
       commit: (resolved) => {
         for (const channel of resolved) appliedChannelsRef.current.add(channel);
@@ -495,73 +397,64 @@ export function useChannelCatalogPaging(input: {
 
   const resolvedRouteKeyRef = useRef<string | null>(null);
   const resolvedParticipantsRef = useRef<Set<string>>(new Set());
-  const routeHelpersRef = useRef({
-    hasKnownChannel: (spaceId: string, channelId: string) =>
-      Boolean((liveChannel?.(channelId) ?? channels.find((c) => c.id === channelId))?.spaceId === spaceId),
-    onRouteChannelMissing,
-  });
-  routeHelpersRef.current = {
-    hasKnownChannel: (spaceId: string, channelId: string) =>
-      Boolean((liveChannel?.(channelId) ?? channels.find((c) => c.id === channelId))?.spaceId === spaceId),
-    onRouteChannelMissing,
+  const catalogKnownRef = useRef<(spaceId: string, channelId: string) => boolean>(() => false);
+  catalogKnownRef.current = (spaceId, channelId) => {
+    const found = liveChannel ? liveChannel(channelId) : channels.find((c) => c.id === channelId);
+    return Boolean(found && found.spaceId === spaceId);
   };
+  const onRouteChannelMissingRef = useRef(onRouteChannelMissing);
+  onRouteChannelMissingRef.current = onRouteChannelMissing;
+
+  useEffect(() => (userId && token ? listenForForegroundRefresh(() => announceCatalogChange({ kind: "resume" })) : undefined), [userId, token]);
 
   useEffect(() => {
-    if (!userId || !token) return;
-    return listenForForegroundRefresh(() => announceCatalogChange({ kind: "resume" }));
-  }, [userId, token]);
-
-  useEffect(() => {
-    const routeKey = routeChannelKey?.trim() || "";
-    const target = routeChannelTarget(routeKey);
-    const routeToken = routeChannelId?.trim() ? null : target?.routeToken ?? null;
-    const requestedChannelId = routeChannelId?.trim() || target?.channelId || null;
-    if ((!requestedChannelId && !routeToken) || !token || !userId || !routeSpaceId) return;
-    const resolveKey = `${userId}\u0000${routeSpaceId}\u0000${routeKey}`;
-    if (resolvedRouteKeyRef.current === resolveKey) return;
-    resolvedRouteKeyRef.current = resolveKey;
-
-    const participantKey = requestedChannelId && !routeToken ? `${session}\u0000${routeSpaceId}\u0000${requestedChannelId}` : null;
-    const alreadyInCatalog = Boolean(
-      requestedChannelId && !routeToken && routeHelpersRef.current.hasKnownChannel(routeSpaceId, requestedChannelId),
-    );
-    if (alreadyInCatalog && participantKey && resolvedParticipantsRef.current.has(participantKey)) {
-      if (routeChannelId !== requestedChannelId) setSelectedChannelId(requestedChannelId!);
-      return;
-    }
-
+    const target = routeChannelTarget(routeChannelKey?.trim() || "");
+    const reqIdGuess = routeChannelId?.trim() || target?.channelId || "";
+    const pKeyGuess = reqIdGuess && !(routeChannelId?.trim() ? null : target?.routeToken) && routeSpaceId
+      ? `${session}\u0000${routeSpaceId}\u0000${reqIdGuess}` : "";
+    const plan = JSON.parse(ccpPlanRouteResolve(JSON.stringify({
+      routeChannelId: routeChannelId ?? "", routeChannelKey: routeChannelKey ?? "",
+      targetChannelId: target?.channelId ?? "", targetRouteToken: target?.routeToken ?? "",
+      hasToken: Boolean(token), userId, routeSpaceId: routeSpaceId ?? "", session,
+      lastResolveKey: resolvedRouteKeyRef.current ?? "",
+      alreadyInCatalog: Boolean(reqIdGuess && routeSpaceId && catalogKnownRef.current(routeSpaceId, reqIdGuess)),
+      hasResolvedParticipants: Boolean(pKeyGuess && resolvedParticipantsRef.current.has(pKeyGuess)),
+      hasWindow: typeof window !== "undefined",
+    }))) as { action: "noop" | "noop_record" | "select_only" | "defer_resolve" | "resolve_now"; resolveKey?: string; participantKey?: string; requestedChannelId?: string; routeToken?: string };
+    if (plan.action === "noop") return;
+    resolvedRouteKeyRef.current = plan.resolveKey!;
+    if (plan.action === "noop_record") return;
+    if (plan.action === "select_only") { setSelectedChannelId(plan.requestedChannelId!); return; }
     let active = true;
     let raf = 0;
     let timer = 0;
     const runResolve = () => {
-      void resolve(routeSpaceId, requestedChannelId ? [requestedChannelId] : [], routeToken ?? undefined).then((result) => {
-        if (!active) return;
-        const path = requestedChannelId ? result.pathsByChannelId[requestedChannelId] : result.pathsByRouteToken?.[routeToken!];
-        const resolvedChannelId = path?.at(-1);
-        if (resolvedChannelId) {
-          if (participantKey && resolvedChannelId === requestedChannelId) resolvedParticipantsRef.current.add(participantKey);
-          setSelectedChannelId(resolvedChannelId);
-        } else if (requestedChannelId && !result.channels.some((c) => c.id === requestedChannelId)) {
-          routeHelpersRef.current.onRouteChannelMissing?.(requestedChannelId, routeSpaceId);
+      void resolve(routeSpaceId!, plan.requestedChannelId ? [plan.requestedChannelId] : [], plan.routeToken || undefined).then((result) => {
+        const path = plan.requestedChannelId ? result.pathsByChannelId[plan.requestedChannelId] : result.pathsByRouteToken?.[plan.routeToken!];
+        const out = JSON.parse(ccpPlanRouteOutcome(JSON.stringify({
+          active, requestedChannelId: plan.requestedChannelId ?? "", resolvedChannelId: path?.at(-1) ?? "",
+          participantKey: plan.participantKey ?? "", inResultChannels: Boolean(plan.requestedChannelId && result.channels.some((c) => c.id === plan.requestedChannelId)),
+        }))) as { action: "noop" | "select" | "missing"; channelId?: string; recordParticipantKey?: boolean };
+        if (out.action === "select") {
+          if (out.recordParticipantKey && plan.participantKey) resolvedParticipantsRef.current.add(plan.participantKey);
+          setSelectedChannelId(out.channelId!);
+        } else if (out.action === "missing") {
+          onRouteChannelMissingRef.current?.(out.channelId!, routeSpaceId);
         }
       }).catch((error: unknown) => {
-        if (active && requestedChannelId && isChannelRevokedOrMissingError(error)) {
-          routeHelpersRef.current.onRouteChannelMissing?.(requestedChannelId, routeSpaceId);
+        if (active && plan.requestedChannelId && isChannelRevokedOrMissingError(error)) {
+          onRouteChannelMissingRef.current?.(plan.requestedChannelId, routeSpaceId);
         }
       });
     };
-    if (alreadyInCatalog && routeChannelId === requestedChannelId && typeof window !== "undefined") {
-      raf = window.requestAnimationFrame(() => {
-        timer = window.setTimeout(() => { if (active) runResolve(); }, 0);
-      });
-    } else {
-      runResolve();
-    }
+    if (plan.action === "defer_resolve") {
+      raf = window.requestAnimationFrame(() => { timer = window.setTimeout(() => { if (active) runResolve(); }, 0); });
+    } else runResolve();
     return () => {
       active = false;
       if (raf && typeof window !== "undefined") window.cancelAnimationFrame(raf);
       if (timer && typeof window !== "undefined") window.clearTimeout(timer);
-      if (resolvedRouteKeyRef.current === resolveKey) resolvedRouteKeyRef.current = null;
+      if (resolvedRouteKeyRef.current === plan.resolveKey) resolvedRouteKeyRef.current = null;
     };
   }, [resolve, routeChannelId, routeChannelKey, routeSpaceId, session, setSelectedChannelId, token, userId]);
 
@@ -571,66 +464,45 @@ export function useChannelCatalogPaging(input: {
       if (!userId) return;
       promoteCatalog?.();
       const lists = {
-        client,
-        spaceId,
+        client, spaceId,
         prefix: xmatrixQueryKeys.channels({ userId, spaceId }),
         countsKey: xmatrixQueryKeys.channelCatalogCounts({ userId, spaceId }),
-        hasChannel: (channelId: string) =>
-          (liveChannel ? liveChannel(channelId) !== undefined : channels.some((c) => c.id === channelId))
-          && (!viewerReads || viewerReads(userId).has(channelId)),
-        channel: liveChannel,
-        viewerId: userId,
-        resolveChannel: (targetSpaceId: string, channelId: string, fresh?: boolean) => {
-          void resolve(targetSpaceId, [channelId], undefined, fresh).catch(() => undefined);
-        },
+        hasChannel: (channelId: string) => (liveChannel ? liveChannel(channelId) !== undefined : channels.some((c) => c.id === channelId)) && (!viewerReads || viewerReads(userId).has(channelId)),
+        channel: liveChannel, viewerId: userId,
+        resolveChannel: (targetSpaceId: string, channelId: string, fresh?: boolean) => { void resolve(targetSpaceId, [channelId], undefined, fresh).catch(() => undefined); },
       };
       const lease = leases.bySpace.get(spaceId);
-      const resolveMessageChannels = (targetSpaceId: string, unknown: ChannelCatalogChangeDetail[]) => {
-        void resolveWindowChannels({
-          ...lists,
-          spaceId: targetSpaceId,
-          unknown,
-          limit: RESOLVE_LIMIT,
-          authorized: () => lease !== undefined && targetSpaceId === spaceId && leaseOf(targetSpaceId) === lease,
-          resolve: async (channelIds) => {
-            const kind = routeChannelId && channelIds.includes(routeChannelId) ? "catalog" : "live";
-            return (await resolve(targetSpaceId, channelIds, undefined, true, kind)).channels;
-          },
-        });
-      };
-      refreshSpaceCatalogForMessages({ ...lists, details, resolveMessageChannels });
-      for (const detail of details) {
-        if (detail.kind === "message" && detail.channelId) continue;
-        refreshSpaceCatalogForEvent({ ...lists, detail });
-      }
+      refreshSpaceCatalogForMessages({
+        ...lists, details,
+        resolveMessageChannels: (targetSpaceId, unknown) => {
+          void resolveWindowChannels({
+            ...lists, spaceId: targetSpaceId, unknown, limit: RESOLVE_LIMIT,
+            authorized: () => lease !== undefined && targetSpaceId === spaceId && leaseOf(targetSpaceId) === lease,
+            resolve: async (channelIds) => (await resolve(targetSpaceId, channelIds, undefined, true, routeChannelId && channelIds.includes(routeChannelId) ? "catalog" : "live")).channels,
+          });
+        },
+      });
+      for (const detail of details) if (!(detail.kind === "message" && detail.channelId)) refreshSpaceCatalogForEvent({ ...lists, detail });
     };
   }, [channels, client, leaseOf, leases, liveChannel, promoteCatalog, resolve, routeChannelId, userId, viewerReads]);
 
   useEffect(() => {
     const throttle = createCatalogRefreshThrottle((spaceId, details) => refreshCatalogRef.current(spaceId, details));
     const onChange = (raw: Event) => {
-      const detail = (raw as CustomEvent<ChannelCatalogChangeDetail>).detail;
       if (!userId) return;
-      const targets = detail?.spaceId ? (readers.has(detail.spaceId) ? [detail.spaceId] : []) : loadedSpaceIds;
-      for (const spaceId of targets) throttle.push(spaceId, detail);
+      const detail = (raw as CustomEvent<ChannelCatalogChangeDetail>).detail;
+      for (const spaceId of ccpPlanCatalogChangeTargets(detail?.spaceId ?? "", [...readers.keys()], loadedSpaceIds)) {
+        throttle.push(spaceId, detail);
+      }
     };
     window.addEventListener("xmatrix:channel-catalog-change", onChange);
-    return () => {
-      window.removeEventListener("xmatrix:channel-catalog-change", onChange);
-      throttle.dispose();
-    };
+    return () => { window.removeEventListener("xmatrix:channel-catalog-change", onChange); throttle.dispose(); };
   }, [readers, loadedSpaceIds, userId]);
 
   const channelsSnapshotRef = useRef(channels);
   const publishedChannelsRef = useRef(channels);
-  const channelsByIdCacheRef = useRef<{
-    channels: ChannelSnapshot[];
-    byId: ReadonlyMap<string, ChannelSnapshot>
-  } | null>(null);
-  if (channelsSnapshotRef.current !== channels) {
-    channelsSnapshotRef.current = channels;
-    channelsByIdCacheRef.current = null;
-  }
+  const channelsByIdCacheRef = useRef<{ channels: ChannelSnapshot[]; byId: ReadonlyMap<string, ChannelSnapshot> } | null>(null);
+  if (channelsSnapshotRef.current !== channels) { channelsSnapshotRef.current = channels; channelsByIdCacheRef.current = null; }
   useLayoutEffect(() => {
     if (publishedChannelsRef.current === channels) return;
     publishedChannelsRef.current = channels;
@@ -640,22 +512,14 @@ export function useChannelCatalogPaging(input: {
   return useMemo(() => {
     const getChannelsById = (): ReadonlyMap<string, ChannelSnapshot> => {
       const current = channelsSnapshotRef.current;
-      const held = channelsByIdCacheRef.current;
-      if (held && held.channels === current) return held.byId;
-      const byId = new Map(current.map((channel) => [channel.id, channel]));
+      if (channelsByIdCacheRef.current?.channels === current) return channelsByIdCacheRef.current.byId;
+      const byId = new Map(current.map((c) => [c.id, c]));
       channelsByIdCacheRef.current = { channels: current, byId };
       return byId;
     };
-
     const catalogFor = (spaceId: string): SpaceChannelCatalog => {
       const countsKey = xmatrixQueryKeys.channelCatalogCounts({ userId, spaceId });
-      const pageCache = new Map<string, {
-        state: ReturnType<QueryClient["getQueryState"]>;
-        counts: ChannelSnapshotCatalogPage["counts"] | undefined;
-        channels: ChannelSnapshot[];
-        rowsById: ReadonlyMap<string, ChannelSnapshotCatalogPageRow>;
-        page: ChannelCatalogClientPage;
-      }>();
+      const pageCache = new Map<string, { state: ReturnType<QueryClient["getQueryState"]>; counts: ChannelSnapshotCatalogPage["counts"] | undefined; channels: ChannelSnapshot[]; rowsById: ReadonlyMap<string, ChannelSnapshotCatalogPageRow>; page: ChannelCatalogClientPage }>();
       return {
         spaceId,
         subscribe: readers.get(spaceId)!.subscribe,
@@ -667,56 +531,40 @@ export function useChannelCatalogPaging(input: {
           const state = client.getQueryState(key);
           const counts = client.getQueryData<ChannelSnapshotCatalogPage["counts"]>(countsKey);
           const currentChannels = channelsSnapshotRef.current;
-          if (cached && cached.state === state && cached.counts === counts && cached.channels === currentChannels) {
-            return cached.page;
-          }
+          if (cached && cached.state === state && cached.counts === counts && cached.channels === currentChannels) return cached.page;
           const rawPage = pageFromCache(client, key);
           const byId = getChannelsById();
           const prevRowsById = cached?.rowsById;
+          const resolvedChannels = rawPage.rows.map((r) => byId.get(r.channel.id) ?? liveChannel?.(r.channel.id) ?? r.channel);
+          const resolvedCounts = counts ?? rawPage.counts;
+          const diff = JSON.parse(ccpPlanCatalogPageDiff(JSON.stringify({
+            hasCached: Boolean(cached), prevRowCount: cached?.page.rows.length ?? -1,
+            metaSame: Boolean(cached && cached.page.nextCursor === rawPage.nextCursor && cached.page.counts === resolvedCounts && cached.page.loading === rawPage.loading && cached.page.loaded === rawPage.loaded && cached.page.error === rawPage.error),
+            rows: rawPage.rows.map((rawRow, i) => {
+              const rc = resolvedChannels[i]!;
+              const prevRow = prevRowsById?.get(rawRow.channel.id);
+              const reusePrev = Boolean(prevRow && prevRow.channel === rc && prevRow.ownActivityAt === rawRow.ownActivityAt);
+              const sameAsRaw = rc === rawRow.channel;
+              const chosen = reusePrev ? prevRow : sameAsRaw ? rawRow : null;
+              return { reusePrev, sameAsRaw, sameAtIndex: Boolean(cached && chosen && cached.page.rows[i] === chosen) };
+            }),
+          }))) as { reusePage: boolean; actions: ("prev" | "raw" | "wrap")[] };
           const nextRowsById = new Map<string, ChannelSnapshotCatalogPageRow>();
-          let rowsChanged = !cached || cached.page.rows.length !== rawPage.rows.length;
           const nextRows = rawPage.rows.map((rawRow, i) => {
-            const resolvedChannel = byId.get(rawRow.channel.id) ?? liveChannel?.(rawRow.channel.id) ?? rawRow.channel;
-            const prevRow = prevRowsById?.get(rawRow.channel.id);
-            const row = prevRow && prevRow.channel === resolvedChannel && prevRow.ownActivityAt === rawRow.ownActivityAt
-              ? prevRow
-              : resolvedChannel === rawRow.channel
-                ? rawRow
-                : { ...rawRow, channel: resolvedChannel };
+            const act = diff.actions[i]!;
+            const row = act === "prev" ? prevRowsById!.get(rawRow.channel.id)! : act === "raw" ? rawRow : { ...rawRow, channel: resolvedChannels[i]! };
             nextRowsById.set(rawRow.channel.id, row);
-            if (!rowsChanged && cached!.page.rows[i] !== row) rowsChanged = true;
             return row;
           });
-          const resolvedCounts = counts ?? rawPage.counts;
-          const page =
-            cached
-            && !rowsChanged
-            && cached.page.nextCursor === rawPage.nextCursor
-            && cached.page.counts === resolvedCounts
-            && cached.page.loading === rawPage.loading
-            && cached.page.loaded === rawPage.loaded
-            && cached.page.error === rawPage.error
-              ? cached.page
-              : { ...rawPage, counts: resolvedCounts, rows: nextRows };
-          pageCache.set(cacheId, {
-            state,
-            counts,
-            channels: currentChannels,
-            rowsById: page === cached?.page ? (prevRowsById ?? nextRowsById) : nextRowsById,
-            page,
-          });
-          return page;
+          const result = diff.reusePage ? cached!.page : { ...rawPage, counts: resolvedCounts, rows: nextRows };
+          pageCache.set(cacheId, { state, counts, channels: currentChannels, rowsById: diff.reusePage ? (prevRowsById ?? nextRowsById) : nextRowsById, page: result });
+          return result;
         },
         load: (query, options) => load(spaceId, query, options),
         resolve: (channelIds, routeToken) => resolve(spaceId, channelIds, routeToken),
       };
     };
-
     const catalogs = new Map(loadedSpaceIds.map((id) => [id, catalogFor(id)]));
-    return {
-      spaceIds: loadedSpaceIds,
-      forSpace: (spaceId: string | null) => (spaceId ? catalogs.get(spaceId) : undefined) ?? INERT_SPACE_CATALOG,
-      roots,
-    };
+    return { spaceIds: loadedSpaceIds, forSpace: (spaceId: string | null) => (spaceId ? catalogs.get(spaceId) : undefined) ?? INERT_SPACE_CATALOG, roots };
   }, [client, liveChannel, load, loadedSpaceIds, queryKey, readers, resolve, roots, userId]);
 }

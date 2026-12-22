@@ -1,0 +1,171 @@
+// Generated using `moon info`, DON'T EDIT IT
+package "xmatrix/web_mbt/component_engines"
+
+// Values
+pub fn cap_plan_cursor_placements(String) -> String
+
+pub fn cby_can_transmit_sync(Bool, Bool, Bool, Bool, Bool) -> Bool
+
+pub fn cby_compute_recovery_deltas(String) -> String
+
+pub fn cby_fallback_reason(Bool, Int32, String) -> String
+
+pub fn cby_plan_close_decision(Bool, Bool, Int32, Int32, Bool) -> String
+
+pub fn cby_plan_notice_transition(String) -> String
+
+pub fn cby_plan_ticket_validation(String) -> String
+
+pub fn ccp_dedup_resolve_ids(FixedArray[String], Int32) -> FixedArray[String]
+
+pub fn ccp_is_revoked_status(Int32) -> Bool
+
+pub fn ccp_plan_catalog_change_targets(String, FixedArray[String], FixedArray[String]) -> FixedArray[String]
+
+pub fn ccp_plan_catalog_page_diff(String) -> String
+
+pub fn ccp_plan_load_action(String) -> String
+
+pub fn ccp_plan_query_cache_event(String) -> String
+
+pub fn ccp_plan_route_outcome(String) -> String
+
+pub fn ccp_plan_route_resolve(String) -> String
+
+pub fn cvc_build_machine_candidates(String) -> String
+
+pub fn cvc_build_patch_message_payload(String) -> String
+
+pub fn cvc_build_send_message_payload(String) -> String
+
+pub fn cvc_is_peer_connected(String, String, String) -> Bool
+
+pub fn cvc_is_peer_failed(String, String) -> Bool
+
+pub fn cvc_parse_entity_version(Bool, Double, Bool, Double) -> Int32
+
+pub fn cvc_plan_catalog_error(String, String) -> String
+
+pub fn cvc_plan_context_batch(String, String, Int32, Int32, Int32) -> String
+
+pub fn cvc_plan_disconnect_state(String, String) -> String
+
+pub fn cvc_plan_opening_reminder_tick(String) -> String
+
+pub fn cvc_plan_server_event(String, Bool) -> String
+
+pub fn cvc_plan_sideband_outcome(String) -> String
+
+pub fn cvc_should_fallback_speak_to_context(String, String, Bool, Bool) -> String
+
+pub fn cvc_starts_conversation(String) -> Bool
+
+pub fn fcf_compute_flag_limits(FixedArray[Double], FixedArray[Bool], FixedArray[Double], Double, Double) -> FixedArray[Double]
+
+pub fn fcf_decide_mobile_inline_row(String) -> String
+
+pub fn fcf_parse_pixel_limit(String) -> Double
+
+pub fn fcf_plan_layout(String) -> String
+
+pub fn fcf_resolve_desktop_margin_mode(Double, Double, Double) -> String
+
+pub fn fsd_is_backwards_selection(Int32, Int32, Int32, Int32) -> Bool
+
+pub fn fsd_is_transferable(Bool, Bool, Bool, Bool, Bool, Bool) -> Bool
+
+pub fn fsd_plan_cross_selection(String) -> String
+
+pub fn fsd_plan_key_down(String) -> String
+
+pub fn fsd_resolve_row_message_id(String, String) -> String
+
+pub fn fsd_restore_gesture_plan(String) -> String
+
+pub fn fsd_row_covers_under_words_grid(Int32, Int32, Int32, Int32, Int32, Bool, Bool, Bool) -> Bool
+
+pub fn fsd_should_delete_slice_attachments(Bool, Bool, Bool, Bool, Int32, Int32, Int32) -> Bool
+
+pub fn hr_classify_packet_frame(String, Bool, Bool) -> String
+
+pub fn hr_events_affect_shell(String, FixedArray[String]) -> Bool
+
+pub fn hr_extract_norn_request_ref(String, String) -> String
+
+pub fn hr_plan_channel_history_gate(String) -> String
+
+pub fn hr_plan_channel_updated_effects(String) -> String
+
+pub fn hr_plan_focus_channel_source(String, String, String, String, String, String) -> String
+
+pub fn hr_plan_history_commit_watermark(String) -> String
+
+pub fn hr_plan_message_updated(String) -> String
+
+pub fn hr_plan_registration_quota_refetch(Bool, String) -> String
+
+pub fn hr_plan_space_membership_effects(String) -> String
+
+pub fn ivc_plan_close_transition(String) -> String
+
+pub fn ivc_plan_dismiss_step(Double, Double, Double, Double, Double, Double) -> String
+
+pub fn ivc_plan_key_down_action(String) -> String
+
+pub fn ivc_plan_navigate(Bool, Int32, Int32, Int32, Bool, Double) -> String
+
+pub fn ivc_plan_open_transition(String) -> String
+
+pub fn ivc_plan_press_transition(Double, Double, String, Double, Double) -> String
+
+pub fn ivc_plan_render_diff(String) -> String
+
+pub fn ivc_plan_spring_already_there(Double, Double, Double, Double, Double, Double, Double, Double, Double, Double, Double) -> Bool
+
+pub fn ivc_plan_tap_action(String) -> String
+
+pub fn ivc_plan_wheel_action(String) -> String
+
+pub fn ivc_plan_will_change(String) -> String
+
+pub fn lbnv_attachment_id_from_src(String, Bool) -> String
+
+pub fn lbnv_is_attachment_picture_row(String, FixedArray[String]) -> Bool
+
+pub fn lbnv_normalize_code_language(String) -> String
+
+pub fn lbnv_plan_code_block_sync(String) -> String
+
+pub fn lbnv_plan_image_render(String) -> String
+
+pub fn mce_find_mention_agent_index(FixedArray[String], FixedArray[Bool], String) -> Int32
+
+pub fn mce_find_unique_instance_target_index(FixedArray[String], String) -> Int32
+
+pub fn mce_normalize_candidate_action(String) -> String
+
+pub fn mce_plan_agent_command_completion(String) -> String
+
+pub fn mce_plan_channel_target_entries(String) -> String
+
+pub fn mis_segment_message_interaction(String) -> String
+
+pub fn wce_diff_recent_offscreen_rows(String) -> String
+
+pub fn wce_measure_block_side(String) -> String
+
+pub fn wce_parse_transform_offset(String) -> String
+
+pub fn wce_partition_signature(String) -> String
+
+pub fn wce_reconcile_offscreen_pulses(String) -> String
+
+pub fn wce_should_report_presence(String, String, String, Bool, String, Double, Double) -> String
+
+// Errors
+
+// Types and methods
+
+// Type aliases
+
+// Traits

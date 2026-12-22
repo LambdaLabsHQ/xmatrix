@@ -2458,6 +2458,200 @@ export interface MbtWrapAndHostsResult {
   readonly hostsJson: string;
 }
 
+export interface MbtApiErrorPlan {
+  readonly message: string;
+  readonly status: number;
+  readonly has_code: boolean;
+  readonly code: string;
+  readonly retryable: boolean;
+}
+
+export interface MbtBoundTabItem {
+  readonly tab_id: number;
+  readonly title: string;
+  readonly href: string;
+  readonly current: boolean;
+  readonly active: boolean;
+}
+
+export interface MbtClientPrefix {
+  readonly valid: boolean;
+  readonly client_id: string;
+  readonly original_request_id: string;
+}
+
+export interface MbtDeliverSignInResult {
+  readonly ok: boolean;
+  readonly error: string;
+}
+
+export interface MbtDiscoveredChildrenPlan {
+  readonly enqueue_indices: number[];
+  readonly warnings: string[];
+}
+
+export interface MbtDocxPathsPlan {
+  readonly valid: boolean;
+  readonly doc_index: number;
+  readonly rels_index: number;
+  readonly page_dir: string;
+  readonly storage_media_prefix: string;
+  readonly media_indices: number[];
+  readonly media_target_paths: string[];
+}
+
+export interface MbtEarlyInputDecision {
+  readonly valid: boolean;
+  readonly focus: boolean;
+  readonly append_at_end: boolean;
+}
+
+export interface MbtEmbedUserResult {
+  readonly valid: boolean;
+  readonly id: string;
+  readonly email: string;
+  readonly name: string;
+  readonly avatar_url: string;
+}
+
+export interface MbtMediaCacheLimits {
+  readonly cache_max_bytes: number;
+  readonly cache_max_entries: number;
+  readonly parallel_max_bytes: number;
+}
+
+export interface MbtMigrationFinishSummary {
+  readonly phase: string;
+  readonly detail: string;
+}
+
+export interface MbtMultipartPlan {
+  readonly valid: boolean;
+  readonly can_parallel: boolean;
+  readonly initial_completed_bytes: number;
+  readonly pending_parts: number[];
+  readonly worker_count: number;
+}
+
+export interface MbtNotionSessionParsed {
+  readonly valid: boolean;
+  readonly import_session: string;
+  readonly has_workspace_id: boolean;
+  readonly workspace_id: string;
+  readonly has_workspace_name: boolean;
+  readonly workspace_name: string;
+  readonly saved_at: number;
+}
+
+export interface MbtParsedMediaHeaders {
+  readonly ok: boolean;
+  readonly error_message: string;
+  readonly id: string;
+  readonly name_encoded: string;
+  readonly mime_type: string;
+  readonly version: number;
+  readonly size: number;
+}
+
+export interface MbtPendingQueuePlan {
+  readonly remove_index: number;
+  readonly should_push: boolean;
+}
+
+export interface MbtProbeAssetDecision {
+  readonly status: string;
+  readonly http_status: number;
+}
+
+export interface MbtRangeDownloadPlan {
+  readonly valid: boolean;
+  readonly ranges: MbtRangeSlice[];
+  readonly concurrency: number;
+  readonly is_direct: boolean;
+}
+
+export interface MbtRangeSlice {
+  readonly index: number;
+  readonly start: number;
+  readonly end: number;
+  readonly expected: number;
+}
+
+export interface MbtRecentItem {
+  readonly path: string;
+  readonly title: string;
+  readonly href: string;
+}
+
+export interface MbtResourceFailureSpec {
+  readonly valid: boolean;
+  readonly tag: string;
+  readonly code: string;
+}
+
+export interface MbtServerFrameRoute {
+  readonly action: string;
+  readonly client_id: string;
+  readonly original_request_id: string;
+  readonly read_id: string;
+}
+
+export interface MbtSpaceCatalogPartition {
+  readonly changed: boolean;
+  readonly kept_indices: number[];
+  readonly removed_channel_ids: string[];
+}
+
+export interface MbtStageQuoteResult {
+  readonly valid: boolean;
+  readonly id: number;
+  readonly text: string;
+  readonly label: string;
+  readonly href: string;
+  readonly has_html: boolean;
+  readonly html: string;
+}
+
+export interface MbtStartConvValidation {
+  readonly valid: boolean;
+  readonly has_request_key: boolean;
+  readonly has_client_message_id: boolean;
+  readonly has_raw_question: boolean;
+  readonly has_title: boolean;
+  readonly title: string;
+  readonly has_space_id: boolean;
+  readonly has_label: boolean;
+  readonly label: string;
+}
+
+export interface MbtStreamTicketValidation {
+  readonly valid: boolean;
+  readonly ticket: string;
+}
+
+export interface MbtSwErrorNormalized {
+  readonly code: string;
+  readonly stripped_path: string;
+}
+
+export interface MbtTailAdmissionDecision {
+  readonly decision: string;
+  readonly reason: string;
+}
+
+export interface MbtTailWindowPlan {
+  readonly valid: boolean;
+  readonly selected_indices: number[];
+  readonly trimmed_for_budget: boolean;
+  readonly window_bytes: number;
+  readonly tail_sequence: number;
+}
+
+export interface MbtWarmPoolBudget {
+  readonly max_parked: number;
+  readonly idle_ttl_ms: number;
+}
+
 export interface MbtAddLocalWorkspaceGuardInput {
   readonly hasToken: boolean;
   readonly hasChooser: boolean;
@@ -5567,6 +5761,166 @@ export function atodIsExactInstanceId(value: string): boolean;
 
 export function atodLiveSyncDelayMs(held: boolean, failed: boolean, refresh_interval_ms: number, prev_failures: number): MbtLiveSyncDelayResult;
 
+export function wceReconcileOffscreenPulses(input_json: string): string;
+
+export function wceDiffRecentOffscreenRows(input_json: string): string;
+
+export function wcePartitionSignature(input_json: string): string;
+
+export function wceMeasureBlockSide(input_json: string): string;
+
+export function wceShouldReportPresence(verb: string, block_id: string, object_name: string, has_prev: boolean, prev_key: string, prev_at: number, now: number): string;
+
+export function wceParseTransformOffset(transform: string): string;
+
+export function misSegmentMessageInteraction(input_json: string): string;
+
+export function mcePlanAgentCommandCompletion(input_json: string): string;
+
+export function mceFindUniqueInstanceTargetIndex(mention_keys: readonly string[], target_key: string): number;
+
+export function mceFindMentionAgentIndex(agent_name_keys: readonly string[], agent_is_local: readonly boolean[], target_key: string): number;
+
+export function mcePlanChannelTargetEntries(input_json: string): string;
+
+export function mceNormalizeCandidateAction(action: string): string;
+
+export function lbnvPlanCodeBlockSync(input_json: string): string;
+
+export function lbnvPlanImageRender(input_json: string): string;
+
+export function lbnvIsAttachmentPictureRow(node_type: string, child_kinds: readonly string[]): boolean;
+
+export function lbnvNormalizeCodeLanguage(raw_info: string): string;
+
+export function lbnvAttachmentIdFromSrc(src: string, is_channel_hash: boolean): string;
+
+export function ivcPlanKeyDownAction(key: string): string;
+
+export function ivcPlanWheelAction(input_json: string): string;
+
+export function ivcPlanTapAction(input_json: string): string;
+
+export function ivcPlanDismissStep(from_x: number, from_y: number, from_scale: number, dx: number, dy: number, viewport_height: number): string;
+
+export function ivcPlanPressTransition(dx: number, dy: number, pointer_type: string, scale: number, zoomed_scale: number): string;
+
+export function ivcPlanNavigate(closing: boolean, count: number, active_index: number, direction: number, has_pending: boolean, pending_elapsed_ms: number): string;
+
+export function ivcPlanCloseTransition(input_json: string): string;
+
+export function ivcPlanOpenTransition(input_json: string): string;
+
+export function ivcPlanRenderDiff(input_json: string): string;
+
+export function ivcPlanSpringAlreadyThere(scale: number, x: number, y: number, t_scale: number, t_x: number, t_y: number, vs: number, vx: number, vy: number, eps_scale: number, eps_pos: number): boolean;
+
+export function ivcPlanWillChange(input_json: string): string;
+
+export function hrExtractNornRequestRef(message_id: string, annotation_id: string): string;
+
+export function hrPlanFocusChannelSource(selected_id: string, requested_live_id: string, route_view: string, route_channel_key: string, route_legacy_id: string, route_conversation_key: string): string;
+
+export function hrPlanMessageUpdated(input_json: string): string;
+
+export function hrPlanRegistrationQuotaRefetch(patched_any: boolean, view: string): string;
+
+export function hrPlanSpaceMembershipEffects(input_json: string): string;
+
+export function hrPlanHistoryCommitWatermark(input_json: string): string;
+
+export function hrPlanChannelHistoryGate(input_json: string): string;
+
+export function hrEventsAffectShell(view: string, event_types: readonly string[]): boolean;
+
+export function hrPlanChannelUpdatedEffects(input_json: string): string;
+
+export function hrClassifyPacketFrame(claimed_type: string, catalog_valid: boolean, workspace_valid: boolean): string;
+
+export function fsdIsTransferable(has_cut_markdown: boolean, single_row_attachment_grid: boolean, cut: boolean, is_range: boolean, includes_media: boolean, recalls_with_attachments: boolean): boolean;
+
+export function fsdShouldDeleteSliceAttachments(has_attachments: boolean, all_inline: boolean, grid_touched: boolean, body_empty_trimmed: boolean, start_offset: number, end_offset: number, body_len: number): boolean;
+
+export function fsdPlanKeyDown(input_json: string): string;
+
+export function fsdPlanCrossSelection(input_json: string): string;
+
+export function fsdRowCoversUnderWordsGrid(row_index: number, start_row: number, end_row: number, start_offset: number, start_body_len: number, start_in_grid: boolean, end_in_grid: boolean, single_row_grid: boolean): boolean;
+
+export function fsdIsBackwardsSelection(anchor_row: number, anchor_offset: number, focus_row: number, focus_offset: number): boolean;
+
+export function fsdRestoreGesturePlan(input_json: string): string;
+
+export function fsdResolveRowMessageId(body_attr: string, timeline_row_id: string): string;
+
+export function fcfPlanLayout(input_json: string): string;
+
+export function fcfDecideMobileInlineRow(input_json: string): string;
+
+export function fcfResolveDesktopMarginMode(row_right: number, outer_right: number, gap: number): string;
+
+export function fcfComputeFlagLimits(widths: readonly number[], has_prev: readonly boolean[], prev_limits: readonly number[], avail_width: number, gap: number): number[];
+
+export function fcfParsePixelLimit(raw: string): number;
+
+export function cvcShouldFallbackSpeakToContext(status: string, raw_error: string, is_opening: boolean, conversation_started: boolean): string;
+
+export function cvcPlanContextBatch(pending_role: string, next_role: string, pending_chars: number, added_chars: number, max_chars: number): string;
+
+export function cvcPlanOpeningReminderTick(input_json: string): string;
+
+export function cvcPlanSidebandOutcome(input_json: string): string;
+
+export function cvcPlanServerEvent(kind: string, peer_connected: boolean): string;
+
+export function cvcPlanDisconnectState(conn_state: string, ice_state: string): string;
+
+export function cvcIsPeerFailed(conn_state: string, ice_state: string): boolean;
+
+export function cvcIsPeerConnected(dc_state: string, conn_state: string, ice_state: string): boolean;
+
+export function cvcBuildMachineCandidates(input_json: string): string;
+
+export function cvcBuildPatchMessagePayload(input_json: string): string;
+
+export function cvcBuildSendMessagePayload(input_json: string): string;
+
+export function cvcPlanCatalogError(raw_error: string, machine_name: string): string;
+
+export function cvcParseEntityVersion(has_msg: boolean, msg_v: number, has_root: boolean, root_v: number): number;
+
+export function cvcStartsConversation(kind: string): boolean;
+
+export function ccpPlanCatalogPageDiff(input_json: string): string;
+
+export function ccpPlanCatalogChangeTargets(detail_space_id: string, reader_space_ids: readonly string[], loaded_space_ids: readonly string[]): string[];
+
+export function ccpPlanRouteOutcome(input_json: string): string;
+
+export function ccpPlanRouteResolve(input_json: string): string;
+
+export function ccpDedupResolveIds(ids: readonly string[], limit: number): string[];
+
+export function ccpPlanLoadAction(input_json: string): string;
+
+export function ccpPlanQueryCacheEvent(input_json: string): string;
+
+export function ccpIsRevokedStatus(status: number): boolean;
+
+export function cbyComputeRecoveryDeltas(input_json: string): string;
+
+export function cbyPlanNoticeTransition(input_json: string): string;
+
+export function cbyPlanTicketValidation(input_json: string): string;
+
+export function cbyPlanCloseDecision(destroyed: boolean, draining: boolean, code: number, lineage_reset_code: number, has_synced_once: boolean): string;
+
+export function cbyCanTransmitSync(destroyed: boolean, draining: boolean, fallback: boolean, awaiting_epoch: boolean, composing: boolean): boolean;
+
+export function cbyFallbackReason(has_status: boolean, status: number, error_message: string): string;
+
+export function capPlanCursorPlacements(input_json: string): string;
+
 export function wcReconcileEvictions(current_evicted: readonly string[], has_prev_ids: boolean, prev_ids: readonly string[], next_ids: readonly string[]): MbtEvictionReconcileResult;
 
 export function wcSortOffscreenItems(items: readonly MbtOffscreenSortEntry[]): number[];
@@ -6204,6 +6558,252 @@ export function alcMatchLaunchFieldCandidate(body: string, cursor: number): MbtA
 export function alcSelectSummonAtCompletion(body: string, token_start: number, summons: readonly MbtSummonSpan[]): number;
 
 export function alcHasLeadingHorizontalSpace(text: string): boolean;
+
+export function tcDedupeRevisionRefIndices(page_ids: readonly string[], revisions: readonly number[], max_items: number): number[];
+
+export function tcPartitionCatalogBySpace(channel_ids: readonly string[], space_ids: readonly string[], target_space_id: string): MbtSpaceCatalogPartition;
+
+export function tcFilterKeysByPrefix(keys: readonly string[], prefix: string): string[];
+
+export function tcExtractMirrorTimestamp(raw: string): number;
+
+export function tcDedupeNonEmptyStrings(items: readonly string[], max_items: number): string[];
+
+export function tcValidateSyncTailMirrorJson(raw: string, user_id: string, channel_id: string): string;
+
+export function tcCrossedEvictionBucket(prev_count: number, added: number, bucket_size: number): boolean;
+
+export function tcSyncStartupTailKey(user_id: string, channel_id: string): string;
+
+export function tcSyncStartupCatalogKey(user_id: string, space_id: string): string;
+
+export function tcPageRevisionKey(space_id: string, page_id: string, revision: number): string;
+
+export function tcPageDocKey(space_id: string, page_id: string): string;
+
+export function tcDbName(hub_origin: string, user_id: string, client_profile_id: string): string;
+
+export function tcPlanTrimKeysByTimestamp(keys: readonly string[], timestamps: readonly number[], max_entries: number): string[];
+
+export function tcPlanEviction(channel_ids: readonly string[], encoded_bytes: readonly number[], last_access_at: readonly number[], total_budget_bytes: number): string[];
+
+export function tcSelectOpenBundleTier(full_bytes: number, without_traces_bytes: number, without_launches_bytes: number, budget_bytes: number): string;
+
+export function tcPlanMessageWindow(content_revision: number, message_ids: readonly string[], sequences: readonly number[], encoded_item_bytes: readonly number[], message_limit: number, channel_budget_bytes: number): MbtTailWindowPlan;
+
+export function tcDecideAdmission(schema_version: number, entry_user_id: string, entry_channel_id: string, applied_content_revision: number, tail_sequence: number, message_ids: readonly string[], sequences: readonly number[], binding_channel_id: string, has_content_revision: boolean, binding_content_revision: number, has_head_sequence: boolean, binding_head_sequence: number, user_id: string): MbtTailAdmissionDecision;
+
+export function tcDecideProvisionalAdmission(schema_version: number, entry_user_id: string, entry_channel_id: string, applied_content_revision: number, tail_sequence: number, message_ids: readonly string[], sequences: readonly number[], channel_id: string, user_id: string): MbtTailAdmissionDecision;
+
+export function swPlanLivenessClients(closed_flags: readonly boolean[], missed_pings: readonly number[]): string[];
+
+export function swPlanPendingQueue(existing_types: readonly string[], existing_channels: readonly string[], new_type: string, new_channel: string, max_len: number): MbtPendingQueuePlan;
+
+export function wpPlanPrewarmAction(has_active: boolean, has_parked: boolean, parked_reusable: boolean): string;
+
+export function wpPlanAcquireAction(has_active: boolean, active_reusable: boolean, has_parked: boolean, parked_reusable: boolean): string;
+
+export function wpPlanLruEvictions(parked_keys: readonly string[], protected_key: string, max_parked: number): string[];
+
+export function wpNormalizePoolConfig(max_parked: number, idle_ttl_ms: number): MbtWarmPoolBudget;
+
+export function wpSessionPoolBudget(is_mobile: boolean): MbtWarmPoolBudget;
+
+export function rsCloseSocketAction(has_dispose: boolean, ready_state: number): string;
+
+export function rsPlanResumeAction(has_session: boolean, has_socket: boolean, suspended: boolean, ready_state: number, has_wake: boolean): string;
+
+export function rsReconnectDelayMs(attempt: number, base_ms: number, max_ms: number, random_val: number): number;
+
+export function swFindExpiredTimestamps(timestamps: readonly number[], now_ms: number, ttl_ms: number): number[];
+
+export function swSelectBrowserReadClient(entry_user_id: string, client_closed: readonly boolean[], client_user_ids: readonly string[], client_roles: readonly string[], client_on_entry: readonly boolean[], client_has_entry: readonly boolean[]): number;
+
+export function swClassifyPingSend(ready_state: number, ping_in_flight: boolean, last_pong_at: number, now_ms: number): string;
+
+export function swClassifyServerFrame(frame_type: string, has_req_id: boolean, req_id: string, has_auth_req_id: boolean, auth_req_id: string, has_auth_user_id: boolean, auth_user_id: string, entry_user_id: string, has_mapped_request: boolean): MbtServerFrameRoute;
+
+export function swPlanFocusSwitch(current_focus_key: string, next_focus_key: string, has_existing_target: boolean, current_client_count: number): string;
+
+export function swShouldForceDestroyOnDetach(code: number, remaining_clients: number, auth_state: string): boolean;
+
+export function swShouldImmediateIdleClose(focus_key: string, auth_state: string, ready_state: number): boolean;
+
+export function swParseClientPrefix(prefixed_id: string): MbtClientPrefix;
+
+export function swNormalizeFocusKey(has_focus: boolean, focus_key: string): string;
+
+export function swPoolKey(user_id: string, url: string, focus_key: string): string;
+
+export function mpCheckImportLimits(count: number, total_bytes: number, max_entries: number, max_bytes: number): string;
+
+export function mpPlanDiscoveredChildren(child_ids: readonly string[], child_titles: readonly string[], already_enqueued: readonly boolean[], current_queue_len: number, max_remaining: number, max_pages: number): MbtDiscoveredChildrenPlan;
+
+export function mpShouldRetryMake(has_page_id: boolean, now_ms: number, retry_at: number): boolean;
+
+export function mpSessionUserChanged(cur_id: string, cur_name: string, cur_color: string, next_id: string, next_name: string, next_color: string): boolean;
+
+export function mpSessionVerifiedEpochAction(has_current_epoch: boolean, current_epoch: string, has_notice_epoch: boolean, notice_epoch: string): string;
+
+export function mpSessionCloseAction(close_code: number, lineage_reset_code: number): string;
+
+export function mpSessionCanPark(destroyed: boolean, leaving: boolean, access_revoked: boolean, lineage_reset: boolean, has_page_id: boolean, is_making: boolean, made_handoff_pending: boolean): boolean;
+
+export function mpSessionCanTransmitSync(connected: boolean, awaiting_epoch_check: boolean, lineage_reset: boolean, access_revoked: boolean): boolean;
+
+export function mpOrderPageChildren(page_ids: readonly string[], parent_ids: readonly string[], positions: readonly string[]): number[];
+
+export function mpPlanDocxMedia(clean_path: string, entry_paths: readonly string[]): MbtDocxPathsPlan;
+
+export function mpPlanBucketEntryPaths(bucket_is_zip: readonly boolean[], bucket_stems: readonly string[], bucket_counts: readonly number[], flat_paths: readonly string[]): string[];
+
+export function mpIsImportTextPath(clean_path: string): boolean;
+
+export function mpShouldSkipImportPath(clean_path: string): boolean;
+
+export function mpDefaultWorkspaceName(webkit_rel_path: string, file_name: string, fallback: string): string;
+
+export function mpPlanExportBatchSizes(est_bytes: readonly number[], max_pages: number, max_bytes: number): number[];
+
+export function mpFormatMigrationFinish(verb: string, failed_count: number, created: number, updated: number, skipped: number, unchanged: number): MbtMigrationFinishSummary;
+
+export function mpBuildWrapSourceKey(parent_page_id: string, wrap_in_root_title: string): string;
+
+export function mpParsePendingNotionSession(raw: string, now_ms: number): MbtNotionSessionParsed;
+
+export function eeValidateEarlyInput(text_len: number, want_focus: boolean, shell_composing: boolean, append_at_end: boolean): MbtEarlyInputDecision;
+
+export function eeClassifyDeliverSignIn(has_last_error: boolean, last_error_msg: string, response_ok: boolean, has_resp_error: boolean, resp_error: string): MbtDeliverSignInResult;
+
+export function eeFilterBoundTabs(tab_ids: readonly number[], clean_hrefs: readonly string[], raw_titles: readonly string[], currents: readonly boolean[], actives: readonly boolean[]): MbtBoundTabItem[];
+
+export function eeFilterRecentItems(paths: readonly string[], clean_hrefs: readonly string[], raw_titles: readonly string[]): MbtRecentItem[];
+
+export function eeValidateStartConversation(id: string, body: string, has_request_key: boolean, request_key: string, has_client_message_id: boolean, client_message_id: string, has_raw_question: boolean, raw_question_len: number, has_title: boolean, raw_title: string, has_space_id: boolean, space_id: string, has_label: boolean, raw_label: string): MbtStartConvValidation;
+
+export function eeBuildStageQuote(raw_text: string, clean_href: string, fallback_host: string, raw_label: string, has_html: boolean, raw_html: string, has_id: boolean, raw_id: number, now_ms: number): MbtStageQuoteResult;
+
+export function eeIsPlainLeftClick(button: number, meta_key: boolean, ctrl_key: boolean, shift_key: boolean, alt_key: boolean): boolean;
+
+export function eeParsePositiveIntParam(raw: string): number;
+
+export function eeClampContentHeight(height: number): number;
+
+export function eeClampPendingSends(count: number): number;
+
+export function eeFilterPlayBuckets(raw_buckets: readonly string[]): string[];
+
+export function eeIsPlayConsoleUrl(protocol: string, hostname: string, pathname: string): boolean;
+
+export function eeValidateOpenedChannel(id: string, space_id: string, path: string, serialized_len: number): boolean;
+
+export function eeClassifySessionReply(msg_type: string, has_token: boolean, token_len: number): string;
+
+export function eeValidateUser(has_id: boolean, id: string, has_email: boolean, email: string, has_name: boolean, name: string, has_avatar: boolean, avatar: string): MbtEmbedUserResult;
+
+export function eeFormatEmbedTitle(raw: string): string;
+
+export function eeIsPlayBucket(s: string): boolean;
+
+export function eeIsValidClientMessageId(id: string): boolean;
+
+export function eeIsValidMessageId(id: string): boolean;
+
+export function eeIsAppConversationOpenPath(path: string): boolean;
+
+export function eeIsAppConversationPath(path: string): boolean;
+
+export function erDecideBoundaryDelivery(outcome: string): string;
+
+export function erIsRecentWindow(recorded_at: number, now_ms: number, window_ms: number): boolean;
+
+export function erClampStackFrames(count: number): number;
+
+export function erClassifyDeliveryStatus(has_status: boolean, status_code: number): string;
+
+export function erNormalizeServiceWorkerError(raw_kind: string, raw_path: string): MbtSwErrorNormalized;
+
+export function erShouldAcceptResourceError(unloading: boolean, is_signed_in: boolean, is_online: boolean, report_count: number, has_last_sent: boolean, last_sent_at: number, now_ms: number): boolean;
+
+export function erClassifyResourceProbeOutcome(probe_status: string): string;
+
+export function erShouldDropResourceByBuild(build_status: string, versioned_asset: boolean): boolean;
+
+export function erIsScreenBoundaryEvent(has_boundary_mechanism: boolean, operation_tag: string): boolean;
+
+export function erClassifyResourceTag(raw_tag: string): MbtResourceFailureSpec;
+
+export function erClassifyLiveBuildPayload(current_build_id: string, latest_build_id: string): string;
+
+export function erClassifyAssetProbeResponse(http_status: number, response_ok: boolean, current_build_id: string, response_build_id: string, pathname: string, content_type: string): MbtProbeAssetDecision;
+
+export function erHasExpectedStaticAssetMime(pathname: string, content_type: string): boolean;
+
+export function erIsVersionedStaticAssetPath(pathname: string): boolean;
+
+export function arAssembleAuthoredReleaseNotes(part_files: readonly string[], part_texts: readonly string[]): string;
+
+export function arOrderedReleaseNoteFiles(present_files: readonly string[]): string[];
+
+export function arHasCompleteDesktopMacAssets(tag_name: string, asset_names: readonly string[]): boolean;
+
+export function arSortStableWaveTags(version: string, refs: readonly string[]): string[];
+
+export function arParseStableWaveNumber(version: string, ref_str: string): number;
+
+export function arSelectLatestPublishedReleaseIndex(tags: readonly string[], drafts: readonly boolean[], prereleases: readonly boolean[], eligibles: readonly boolean[], tag_prefix: string): number;
+
+export function arCompareReleaseVersions(left: string, right: string): number;
+
+export function arSplitOAuthScopes(raw: string): string[];
+
+export function arFilterOAuthPrompt(raw_prompt: string): string;
+
+export function arClassifySessionCheck(has_user_id: boolean, has_user_email: boolean, has_jwt: boolean, through_app: boolean): string;
+
+export function arExpiresAtSeconds(epoch_ms: number): number;
+
+export function arEmailsMatch(a: string, b: string): boolean;
+
+export function arIsPasskeyCancelCode(code: string): boolean;
+
+export function arSignInStep(two_factor_redirect: boolean): string;
+
+export function arResolveAccountUrl(hub_url: string, auth_origin: string, through_app: boolean, has_window: boolean, window_origin: string, shares_site: boolean, native_auth_route: string, browser_auth_route: string): string;
+
+export function atIsClientHttpStatus(has_status: boolean, status: number): boolean;
+
+export function atValidateStreamTicket(raw_ticket: string, expires_at_ms: number, has_att_id: boolean, has_att_mime: boolean, att_size: number): MbtStreamTicketValidation;
+
+export function atCacheEvictionExcessCount(key_count: number, is_coarse_mobile: boolean): number;
+
+export function atParseProductMediaHeaders(hdr_id: string, hdr_name: string, hdr_content_type: string, hdr_version: number, hdr_attachment_size: number, hdr_content_length: number, request_attachment_id: string, body_type: string, body_size: number): MbtParsedMediaHeaders;
+
+export function atClassifyRangeStatus(status: number, total_ranges: number, attempt: number, max_attempts: number): string;
+
+export function atPlanParallelRanges(url: string, expected_size: number, chunk_bytes_in: number, concurrency_in: number): MbtRangeDownloadPlan;
+
+export function atResolveStreamUrl(has_direct_origin: boolean, direct_origin: string, is_ios: boolean, hub_stream_path: string, web_stream_path: string, ticket: string): string;
+
+export function atShouldUseParallelDownload(expected_size: number, is_coarse_mobile: boolean): boolean;
+
+export function atMediaCacheLimits(is_coarse_mobile: boolean): MbtMediaCacheLimits;
+
+export function atMediaCacheKey(channel_id: string, message_id: string, attachment_id: string): string;
+
+export function atDedupeAttachmentIndices(attachment_ids: readonly string[]): number[];
+
+export function atPlanMultipartUpload(file_size: number, expected_part_bytes: number, expected_part_count: number, status_part_bytes: number, status_part_count: number, status_uploaded_parts: number, has_uploaded_part_numbers: boolean, uploaded_part_numbers: readonly number[], parallel_parts_flag: boolean, hash_part_bytes: number, hash_part_states_len: number, max_concurrency: number): MbtMultipartPlan;
+
+export function atUploadProgressPercent(loaded_bytes: number, total_bytes: number): number;
+
+export function atHashProgressPercent(raw_percent: number): number;
+
+export function atShouldFallbackDirectPut(is_api_error: boolean, status: number, code: string, direct_confirmed: boolean): boolean;
+
+export function atClassifyErrorPayload(has_error_msg: boolean, error_msg: string, has_code: boolean, code: string, has_retryable: boolean, retryable_val: boolean, fallback: string, status: number): MbtApiErrorPlan;
+
+export function atWebProxyPath(hub_path: string): string;
 
 export function ssPlanJumpSeek(input: MbtJumpSeekGuardInput): MbtJumpSeekPlan;
 

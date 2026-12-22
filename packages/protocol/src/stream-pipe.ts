@@ -9,7 +9,7 @@
 export type StreamEmit<T> = (value: T) => void;
 export type PipeOperator<A, B> = (next: StreamEmit<B>) => StreamEmit<A>;
 
-/** Left-to-right value pipeline: `pipeValue(x, f, g) === g(f(x))`. */
+/** @testonly Left-to-right value pipeline: `pipeValue(x, f, g) === g(f(x))`. */
 export function pipeValue<A, B>(a: A, ab: (a: A) => B): B;
 export function pipeValue<A, B, C>(a: A, ab: (a: A) => B, bc: (b: B) => C): C;
 export function pipeValue<A, B, C, D>(a: A, ab: (a: A) => B, bc: (b: B) => C, cd: (c: C) => D): D;
