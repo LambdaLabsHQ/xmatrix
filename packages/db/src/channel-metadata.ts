@@ -1,13 +1,16 @@
-import type { QueryResultRow } from "pg";
+import { resolveChannelCreator, resolveChannelPublished } from "#mbt/db_core";
 import { channelSummarySource } from "@xmatrix/protocol";
+import type { QueryResultRow } from "pg";
 
 type ChannelMetadata = Record<string, unknown> | undefined;
 
 /** Who created a Channel: the creator its metadata records, else the row's fallback. */
 export function channelCreator(metadata: ChannelMetadata, fallback: string | undefined): string | undefined {
-  return typeof metadata?.xmatrixCreatedByUserId === "string"
-    ? metadata.xmatrixCreatedByUserId
-    : typeof metadata?.createdBy === "string" ? metadata.createdBy : fallback;
+  return resolveChannelCreator(
+    typeof metadata?.xmatrixCreatedByUserId === "string" ? metadata.xmatrixCreatedByUserId : undefined,
+    typeof metadata?.createdBy === "string" ? metadata.createdBy : undefined,
+    fallback,
+  );
 }
 
 /** A Channel's topic, its summary and where that summary came from, as a serialized Channel carries them. */
@@ -43,7 +46,7 @@ export function channelIdentity(row: ChannelPresentationRow): Record<string, unk
     name: row.name,
     ...(row.public_id ? { publicId: row.public_id } : {}),
     ...(row.public_slug !== undefined && row.public_slug !== null ? { publicSlug: row.public_slug } : {}),
-    ...(row.mode === "open" && row.published_at ? { published: true } : {}),
+    ...(resolveChannelPublished(row.mode, Boolean(row.published_at)) ? { published: true } : {}),
     ...channelDescription(row.metadata_json ?? undefined),
     mode: row.mode,
   };
