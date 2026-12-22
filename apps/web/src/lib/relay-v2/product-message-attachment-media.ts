@@ -9,7 +9,6 @@ import {
   type RelayV2MessageAttachmentStreamTicket,
 } from "@xmatrix/protocol/relay-v2/message-attachment";
 
-/** One attachment's bytes, read through the Hub or from this browser's media cache. */
 export interface ProductMessageAttachmentResult {
   kind: "message_attachment_ready";
   attachment: RelayV2MessageAttachmentDescriptor;
@@ -18,7 +17,6 @@ export interface ProductMessageAttachmentResult {
   retained: boolean;
 }
 
-/** One attachment's short-lived signed stream URL for native Range playback/download. */
 export interface ProductMessageAttachmentStreamResult {
   kind: "message_attachment_stream";
   attachment: RelayV2MessageAttachmentDescriptor;
@@ -26,41 +24,29 @@ export interface ProductMessageAttachmentStreamResult {
   expiresAt: number;
 }
 
-/** Browser-facing proxy paths (hub paths are /api/relay-v2/... without the /xmatrix segment). */
-const WEB_PRODUCT_MEDIA_PATH =
-  "/api/xmatrix/relay-v2/message-attachments/product-media";
-const WEB_PRODUCT_MEDIA_STREAM_TICKET_PATH =
-  "/api/xmatrix/relay-v2/message-attachments/product-media/stream-ticket";
-const WEB_PRODUCT_MEDIA_STREAM_PATH =
-  "/api/xmatrix/relay-v2/message-attachments/product-media/stream";
+const WEB_PRODUCT_MEDIA_PATH = "/api/xmatrix/relay-v2/message-attachments/product-media";
+const WEB_PRODUCT_MEDIA_STREAM_TICKET_PATH = `${WEB_PRODUCT_MEDIA_PATH}/stream-ticket`;
+const WEB_PRODUCT_MEDIA_STREAM_PATH = `${WEB_PRODUCT_MEDIA_PATH}/stream`;
 const PRODUCT_MEDIA_CACHE_NAME = "xmatrix-product-media-v1";
-/**
- * The largest body kept in Cache Storage. Attachments have no size ceiling;
- * a copy of a larger one would take the origin's storage quota for one file,
- * and writing it doubles the read, so it is read again from the Hub instead.
- */
 export const PRODUCT_MEDIA_CACHE_MAX_BYTES = 64 * 1024 * 1024;
 const MOBILE_PRODUCT_MEDIA_CACHE_MAX_BYTES = 16 * 1024 * 1024;
 const PRODUCT_MEDIA_CACHE_MAX_ENTRIES = 160;
 const MOBILE_PRODUCT_MEDIA_CACHE_MAX_ENTRIES = 60;
-/** Parallel ranged download settings: 4 MiB chunks across 4 concurrent HTTP Range streams. */
 const PRODUCT_MEDIA_PARALLEL_RANGE_BYTES = 4 * 1024 * 1024;
 const PRODUCT_MEDIA_PARALLEL_CONCURRENCY = 4;
 const PRODUCT_MEDIA_PARALLEL_ATTEMPTS = 3;
 const PRODUCT_MEDIA_PARALLEL_MAX_DESKTOP_BYTES = 128 * 1024 * 1024;
 const PRODUCT_MEDIA_PARALLEL_MAX_MOBILE_BYTES = 48 * 1024 * 1024;
 
-function isCoarseMobileCacheClient(): boolean {
-  return typeof window !== "undefined" && (window.matchMedia?.("(pointer: coarse)").matches ?? false);
-}
+const isCoarseMobileCacheClient = (): boolean =>
+  typeof window !== "undefined" && (window.matchMedia?.("(pointer: coarse)").matches ?? false);
 
-function parallelDownloadMaxBytes(): number {
-  return isCoarseMobileCacheClient()
-    ? PRODUCT_MEDIA_PARALLEL_MAX_MOBILE_BYTES
-    : PRODUCT_MEDIA_PARALLEL_MAX_DESKTOP_BYTES;
-}
+const canParallelDownloadSize = (size: number | undefined): size is number =>
+  typeof size === "number"
+  && Number.isSafeInteger(size)
+  && size > PRODUCT_MEDIA_PARALLEL_RANGE_BYTES
+  && size <= (isCoarseMobileCacheClient() ? PRODUCT_MEDIA_PARALLEL_MAX_MOBILE_BYTES : PRODUCT_MEDIA_PARALLEL_MAX_DESKTOP_BYTES);
 
-/** Bytes of one attachment received so far; `total` is null when the response does not say. */
 export type ProductMessageAttachmentProgress = (received: number, total: number | null) => void;
 
 export interface ProductMessageAttachmentCache {
@@ -72,32 +58,18 @@ export interface ProductMessageAttachmentCache {
 
 /**
  * Product UX media read-through companion to Authority channel-history.
- * Loads one attachment directly from the Hub (falling back to the Web proxy)
- * after the hub rechecks channel ACL and streams the content-addressed object —
- * no Local Replica lease required.
- *
- * Playable media (video/audio) and direct file downloads use `requestMediaStreamUrl`
- * to mint a short-lived signed stream URL that supports native HTTP `Range`
- * (`206 Partial Content`) seeking and progressive playback straight from the Hub.
- *
- * Successful blob reads up to `PRODUCT_MEDIA_CACHE_MAX_BYTES` are retained in
- * Cache Storage (or an injected cache) so later views of the same attachment
- * do not re-download through the Hub.
+ * Loads attachments directly from Hub (falling back to Web proxy), supports
+ * parallel 206 ranged downloads and Cache Storage retention.
  */
 export class ProductMessageAttachmentMediaClient {
-  private readonly fetchImpl: typeof fetch;
   private readonly cache: ProductMessageAttachmentCache | null;
-  private readonly directHub: typeof directHubRequest;
 
   constructor(
-    // The transport classifies a dropped connection like every other read.
-    fetchImpl: typeof fetch = xmatrixRawResponse,
+    private readonly fetchImpl: typeof fetch = xmatrixRawResponse,
     cache?: ProductMessageAttachmentCache | null,
-    directHub: typeof directHubRequest = directHubRequest,
+    private readonly directHub: typeof directHubRequest = directHubRequest,
   ) {
-    this.fetchImpl = fetchImpl;
     this.cache = cache === undefined ? browserProductMediaCache() : cache;
-    this.directHub = directHub;
   }
 
   private async postDirectOrProxy(input: {
@@ -107,35 +79,28 @@ export class ProductMessageAttachmentMediaClient {
     body: unknown;
   }): Promise<{ response: Response; directOrigin: string | null }> {
     const serialized = JSON.stringify(input.body);
+    const baseHeaders = {
+      authorization: `Bearer ${input.accessToken}`,
+      "content-type": "application/json",
+    };
     const direct = this.directHub(input.accessToken);
     if (direct) {
       try {
         const response = await this.fetchImpl(`${direct.origin}${input.hubPath}`, {
           method: "POST",
-          headers: {
-            authorization: `Bearer ${input.accessToken}`,
-            "content-type": "application/json",
-            ...direct.headers,
-          },
+          headers: { ...baseHeaders, ...direct.headers },
           body: serialized,
           credentials: "omit",
-          // Default cache mode lets Chrome reuse its CORS preflight cache;
-          // the Hub still marks every product-media response `private, no-store`.
           cache: "default",
         });
         if (response.status !== 401 && response.status !== 426) {
           return { response, directOrigin: direct.origin };
         }
-      } catch {
-        // Fall back through the Web proxy when direct Hub access is blocked.
-      }
+      } catch {}
     }
     const response = await this.fetchImpl(input.webPath, {
       method: "POST",
-      headers: {
-        authorization: `Bearer ${input.accessToken}`,
-        "content-type": "application/json",
-      },
+      headers: baseHeaders,
       body: serialized,
       cache: "no-store",
     });
@@ -152,27 +117,23 @@ export class ProductMessageAttachmentMediaClient {
       webPath: WEB_PRODUCT_MEDIA_STREAM_TICKET_PATH,
       body: messageAttachment,
     });
-    if (!response.ok) {
-      throw await errorFromProductMediaResponse(response);
-    }
+    if (!response.ok) throw await errorFromProductMediaResponse(response);
     const payload = await response.json() as Partial<RelayV2MessageAttachmentStreamTicket>;
     const ticket = typeof payload.ticket === "string" ? payload.ticket.trim() : "";
     const expiresAt = typeof payload.expiresAt === "string" ? Date.parse(payload.expiresAt) : NaN;
     const attachment = payload.attachment;
     if (
-      !ticket ||
-      !Number.isFinite(expiresAt) ||
-      !attachment ||
-      typeof attachment.id !== "string" ||
-      typeof attachment.mimeType !== "string" ||
-      !Number.isSafeInteger(attachment.size) ||
-      attachment.size < 1
+      !ticket
+      || !Number.isFinite(expiresAt)
+      || !attachment
+      || typeof attachment.id !== "string"
+      || typeof attachment.mimeType !== "string"
+      || !Number.isSafeInteger(attachment.size)
+      || attachment.size < 1
     ) {
       throw new Error("Message attachment stream ticket response is incomplete");
     }
-    // WKWebView can treat a cross-origin <a download> as external navigation.
-    // Keep signed media on the app origin so WKDownload receives the tap.
-    // The Web proxy forwards Range and Content-Disposition without buffering.
+    // Keep signed media on the app origin on iOS so WKDownload receives <a download>.
     const bridge = getDesktopBridge();
     const ios = bridge?.client === "ios" || bridge?.platform === "ios";
     const base = directOrigin && !ios
@@ -186,12 +147,6 @@ export class ProductMessageAttachmentMediaClient {
     };
   }
 
-  /**
-   * Downloads a signed stream URL across up to `PRODUCT_MEDIA_PARALLEL_CONCURRENCY`
-   * concurrent HTTP Range requests (4 MiB chunks) to saturate high-RTT and mobile
-   * downlinks. Returns the assembled Blob matching `expectedSize`, or throws if
-   * the endpoint does not support 206 partial content.
-   */
   async downloadStreamUrlInParallel(input: {
     url: string;
     expectedSize: number;
@@ -231,9 +186,7 @@ export class ProductMessageAttachmentMediaClient {
     let cursor = 0;
     const worker = async () => {
       while (cursor < ranges.length) {
-        if (batchController.signal.aborted) {
-          throw new DOMException("Download cancelled", "AbortError");
-        }
+        if (batchController.signal.aborted) throw new DOMException("Download cancelled", "AbortError");
         const slice = ranges[cursor++]!;
         let lastError: unknown;
         for (let attempt = 1; attempt <= PRODUCT_MEDIA_PARALLEL_ATTEMPTS; attempt += 1) {
@@ -246,13 +199,7 @@ export class ProductMessageAttachmentMediaClient {
               signal: batchController.signal,
             });
             if (response.status !== 206 && !(ranges.length === 1 && response.status === 200)) {
-              const err = await errorFromProductMediaResponse(response);
-              if (response.status >= 500 && attempt < PRODUCT_MEDIA_PARALLEL_ATTEMPTS) {
-                lastError = err;
-                await new Promise((resolve) => setTimeout(resolve, 150 * attempt));
-                continue;
-              }
-              throw err;
+              throw await errorFromProductMediaResponse(response);
             }
             const buffer = await readResponseRangeChunk(response, (loaded) => {
               inFlightLoaded.set(slice.index, loaded);
@@ -301,26 +248,22 @@ export class ProductMessageAttachmentMediaClient {
     onProgress?: ProductMessageAttachmentProgress,
     options?: { expectedSize?: number; signal?: AbortSignal },
   ): Promise<ProductMessageAttachmentResult> {
-    const cacheKey = productMediaCacheKey(messageAttachment);
+    const cacheKey = [
+      "/xmatrix-product-media",
+      encodeURIComponent(messageAttachment.channelId),
+      encodeURIComponent(messageAttachment.messageId),
+      encodeURIComponent(messageAttachment.attachmentId),
+    ].join("/");
     const cached = await this.cache?.match(cacheKey);
     if (cached?.ok) {
       const result = await resultFromProductMediaResponse(cached, messageAttachment);
       return { ...result, source: "cache", retained: true };
     }
 
-    const expectedSize = options?.expectedSize;
-    if (
-      typeof expectedSize === "number" &&
-      Number.isSafeInteger(expectedSize) &&
-      expectedSize > PRODUCT_MEDIA_PARALLEL_RANGE_BYTES &&
-      expectedSize <= parallelDownloadMaxBytes()
-    ) {
+    if (canParallelDownloadSize(options?.expectedSize)) {
       try {
         const stream = await this.requestMediaStreamUrl(accessToken, messageAttachment);
-        if (
-          stream.attachment.size > PRODUCT_MEDIA_PARALLEL_RANGE_BYTES &&
-          stream.attachment.size <= parallelDownloadMaxBytes()
-        ) {
+        if (canParallelDownloadSize(stream.attachment.size)) {
           const body = await this.downloadStreamUrlInParallel({
             url: stream.url,
             expectedSize: stream.attachment.size,
@@ -328,13 +271,7 @@ export class ProductMessageAttachmentMediaClient {
             onProgress,
             signal: options?.signal,
           });
-          const retained = await retainProductMediaBlob(
-            this.cache,
-            cacheKey,
-            stream.attachment,
-            body,
-            new Headers(),
-          );
+          const retained = await retainProductMediaBlob(this.cache, cacheKey, stream.attachment, body, new Headers());
           return {
             kind: "message_attachment_ready",
             attachment: stream.attachment,
@@ -345,7 +282,6 @@ export class ProductMessageAttachmentMediaClient {
         }
       } catch (error) {
         if (options?.signal?.aborted) throw error;
-        // Fall back to single-stream POST /product-media when stream tickets or 206 ranges are unavailable.
       }
     }
 
@@ -355,9 +291,7 @@ export class ProductMessageAttachmentMediaClient {
       webPath: WEB_PRODUCT_MEDIA_PATH,
       body: messageAttachment,
     });
-    if (!response.ok) {
-      throw await errorFromProductMediaResponse(response);
-    }
+    if (!response.ok) throw await errorFromProductMediaResponse(response);
     const result = await resultFromProductMediaResponse(response, messageAttachment, onProgress);
     const retained = await retainProductMediaBlob(this.cache, cacheKey, result.attachment, result.body, response.headers);
     return { ...result, source: "network", retained };
@@ -377,40 +311,27 @@ async function errorFromProductMediaResponse(
 }
 
 export async function clearProductMessageAttachmentMediaCache(): Promise<void> {
-  if (typeof caches === "undefined") return;
-  await caches.delete(PRODUCT_MEDIA_CACHE_NAME).catch(() => false);
-}
-
-function productMediaCacheKey(
-  messageAttachment: { channelId: string; messageId: string; attachmentId: string },
-): string {
-  return [
-    "/xmatrix-product-media",
-    encodeURIComponent(messageAttachment.channelId),
-    encodeURIComponent(messageAttachment.messageId),
-    encodeURIComponent(messageAttachment.attachmentId),
-  ].join("/");
+  if (typeof caches !== "undefined") await caches.delete(PRODUCT_MEDIA_CACHE_NAME).catch(() => false);
 }
 
 function browserProductMediaCache(): ProductMessageAttachmentCache | null {
   if (typeof caches === "undefined") return null;
   return {
     async match(request) {
-      const cache = await caches.open(PRODUCT_MEDIA_CACHE_NAME);
-      return await cache.match(request) ?? undefined;
+      return await (await caches.open(PRODUCT_MEDIA_CACHE_NAME)).match(request) ?? undefined;
     },
     async put(request, response) {
-      const cache = await caches.open(PRODUCT_MEDIA_CACHE_NAME);
-      await cache.put(request, response);
+      await (await caches.open(PRODUCT_MEDIA_CACHE_NAME)).put(request, response);
     },
   };
 }
 
-function declaredProductMediaSize(response: Response): number | null {
-  const declared = Number(
-    response.headers.get("x-xmatrix-attachment-size") || response.headers.get("content-length"),
-  );
-  return Number.isSafeInteger(declared) && declared >= 1 ? declared : null;
+function positiveSafeHeaderInt(headers: Headers, ...names: string[]): number | null {
+  for (const name of names) {
+    const parsed = Number(headers.get(name));
+    if (Number.isSafeInteger(parsed) && parsed >= 1) return parsed;
+  }
+  return null;
 }
 
 async function readStreamChunks(
@@ -449,10 +370,10 @@ async function readResponseRangeChunk(
     onLoaded,
   );
   if (
-    chunks.length === 1 &&
-    chunks[0]!.buffer instanceof ArrayBuffer &&
-    chunks[0]!.byteOffset === 0 &&
-    chunks[0]!.byteLength === chunks[0]!.buffer.byteLength
+    chunks.length === 1
+    && chunks[0]!.buffer instanceof ArrayBuffer
+    && chunks[0]!.byteOffset === 0
+    && chunks[0]!.byteLength === chunks[0]!.buffer.byteLength
   ) {
     return chunks[0]!;
   }
@@ -465,27 +386,6 @@ async function readResponseRangeChunk(
   return merged;
 }
 
-/**
- * Reads a response body once into a `Blob`, reporting bytes as chunks arrive
- * without teeing the stream or blocking network intake on Cache Storage I/O.
- */
-async function readProductMediaBlob(
-  response: Response,
-  onProgress?: ProductMessageAttachmentProgress,
-): Promise<Blob> {
-  if (!onProgress || !response.body) {
-    return response.blob();
-  }
-  const total = declaredProductMediaSize(response);
-  onProgress(0, total);
-  const { chunks } = await readStreamChunks(
-    response.body as ReadableStream<Uint8Array<ArrayBuffer>>,
-    (received) => onProgress(received, total),
-  );
-  const mimeType = response.headers.get("content-type")?.split(";")[0]?.trim() || "";
-  return new Blob(chunks, mimeType ? { type: mimeType } : undefined);
-}
-
 async function retainProductMediaBlob(
   cache: ProductMessageAttachmentCache | null,
   cacheKey: string,
@@ -494,8 +394,9 @@ async function retainProductMediaBlob(
   sourceHeaders: Headers,
 ): Promise<boolean> {
   const mobile = isCoarseMobileCacheClient();
-  const maxBytes = mobile ? MOBILE_PRODUCT_MEDIA_CACHE_MAX_BYTES : PRODUCT_MEDIA_CACHE_MAX_BYTES;
-  if (!cache || attachment.size > maxBytes) return false;
+  if (!cache || attachment.size > (mobile ? MOBILE_PRODUCT_MEDIA_CACHE_MAX_BYTES : PRODUCT_MEDIA_CACHE_MAX_BYTES)) {
+    return false;
+  }
   const headers = new Headers({
     "content-type": attachment.mimeType,
     "content-length": String(body.size),
@@ -511,12 +412,8 @@ async function retainProductMediaBlob(
     if (cache.keys && cache.delete) {
       const maxEntries = mobile ? MOBILE_PRODUCT_MEDIA_CACHE_MAX_ENTRIES : PRODUCT_MEDIA_CACHE_MAX_ENTRIES;
       const keys = await cache.keys();
-      if (keys.length > maxEntries) {
-        const excess = keys.length - maxEntries;
-        for (let index = 0; index < excess; index += 1) {
-          const oldest = keys[index];
-          if (oldest) await cache.delete(oldest);
-        }
+      for (let index = 0; index < keys.length - maxEntries; index += 1) {
+        if (keys[index]) await cache.delete(keys[index]!);
       }
     }
     return true;
@@ -530,50 +427,31 @@ async function resultFromProductMediaResponse(
   messageAttachment: { channelId: string; messageId: string; attachmentId: string },
   onProgress?: ProductMessageAttachmentProgress,
 ): Promise<ProductMessageAttachmentResult> {
-  const body = await readProductMediaBlob(response, onProgress);
-  if (body.size < 1) {
-    throw new Error("Message attachment product media body is empty");
+  let body: Blob;
+  if (!onProgress || !response.body) {
+    body = await response.blob();
+  } else {
+    const total = positiveSafeHeaderInt(response.headers, "x-xmatrix-attachment-size", "content-length");
+    onProgress(0, total);
+    const { chunks } = await readStreamChunks(
+      response.body as ReadableStream<Uint8Array<ArrayBuffer>>,
+      (received) => onProgress(received, total),
+    );
+    const contentType = response.headers.get("content-type")?.split(";")[0]?.trim() || "";
+    body = new Blob(chunks, contentType ? { type: contentType } : undefined);
   }
-  const attachment = attachmentFromProductMediaResponse(
-    response.headers,
-    messageAttachment,
-    body,
-  );
-  return {
-    kind: "message_attachment_ready",
-    attachment,
-    body: body.type === attachment.mimeType
-      ? body
-      : new Blob([body], { type: attachment.mimeType }),
-    source: "network",
-    retained: false,
-  };
-}
+  if (body.size < 1) throw new Error("Message attachment product media body is empty");
 
-function attachmentFromProductMediaResponse(
-  headers: Headers,
-  request: { attachmentId: string },
-  body: Blob,
-): RelayV2MessageAttachmentDescriptor {
-  const id = headers.get("x-xmatrix-attachment-id")?.trim() || request.attachmentId;
+  const { headers } = response;
+  const id = headers.get("x-xmatrix-attachment-id")?.trim() || messageAttachment.attachmentId;
+  const mimeType = headers.get("content-type")?.split(";")[0]?.trim() || body.type || "application/octet-stream";
+  const version = positiveSafeHeaderInt(headers, "x-xmatrix-attachment-version") ?? 1;
+  const size = positiveSafeHeaderInt(headers, "x-xmatrix-attachment-size", "content-length") ?? body.size;
+  if (!id || size < 1) throw new Error("Message attachment product media response is incomplete");
+  if (size !== body.size) throw new Error("Message attachment response length does not match authority");
+
   const nameEncoded = headers.get("x-xmatrix-attachment-name")?.trim() || "";
-  const mimeType =
-    headers.get("content-type")?.split(";")[0]?.trim() ||
-    body.type ||
-    "application/octet-stream";
-  const versionHeader = Number(headers.get("x-xmatrix-attachment-version"));
-  const version = Number.isSafeInteger(versionHeader) && versionHeader >= 1 ? versionHeader : 1;
-  const sizeHeader = Number(
-    headers.get("x-xmatrix-attachment-size") || headers.get("content-length"),
-  );
-  const size = Number.isSafeInteger(sizeHeader) && sizeHeader >= 1 ? sizeHeader : body.size;
-  if (!id || size < 1) {
-    throw new Error("Message attachment product media response is incomplete");
-  }
-  if (size !== body.size) {
-    throw new Error("Message attachment response length does not match authority");
-  }
-  let name = request.attachmentId;
+  let name = messageAttachment.attachmentId;
   if (nameEncoded) {
     try {
       name = decodeURIComponent(nameEncoded);
@@ -581,5 +459,12 @@ function attachmentFromProductMediaResponse(
       name = nameEncoded;
     }
   }
-  return { id, name, mimeType, size, version };
+  const attachment: RelayV2MessageAttachmentDescriptor = { id, name, mimeType, size, version };
+  return {
+    kind: "message_attachment_ready",
+    attachment,
+    body: body.type === mimeType ? body : new Blob([body], { type: mimeType }),
+    source: "network",
+    retained: false,
+  };
 }

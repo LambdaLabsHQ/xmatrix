@@ -129,48 +129,13 @@ export function InlineThreadCard({
   const [boundTabCount, setBoundTabCount] = useState(0);
   const [contentHeight, setContentHeight] = useState<number | null>(null);
 
-  const latestRef = useRef({
-    thread,
-    spaceId,
-    pendingStart,
-    pendingMessage,
-    stagedQuote,
-    passage,
-    token,
-    user,
-    tabId,
-    askExtension,
-    onDockToSidePanel,
-    onMinimize,
-    onEngaged,
-    onEditingStateChange,
-    onQuoteStateChange,
-    onThreadBound,
-    onThreadCleared,
-    onPendingSendsChange,
-    onUpgradeRequired,
-  });
-  latestRef.current = {
-    thread,
-    spaceId,
-    pendingStart,
-    pendingMessage,
-    stagedQuote,
-    passage,
-    token,
-    user,
-    tabId,
-    askExtension,
-    onDockToSidePanel,
-    onMinimize,
-    onEngaged,
-    onEditingStateChange,
-    onQuoteStateChange,
-    onThreadBound,
-    onThreadCleared,
-    onPendingSendsChange,
-    onUpgradeRequired,
+  const latest = {
+    thread, spaceId, pendingStart, pendingMessage, stagedQuote, passage, token, user, tabId,
+    askExtension, onDockToSidePanel, onMinimize, onEngaged, onEditingStateChange, onQuoteStateChange,
+    onThreadBound, onThreadCleared, onPendingSendsChange, onUpgradeRequired,
   };
+  const latestRef = useRef(latest);
+  latestRef.current = latest;
 
   const channelPath = thread?.spaceId && thread?.channelId
     ? `/app/${encodeURIComponent(thread.spaceId)}/channels/${encodeURIComponent(thread.channelId)}`
@@ -429,26 +394,26 @@ export function InlineThreadCard({
       const label = sq?.label || p?.label || "";
       const metadata = href ? browserPageMetadata({ title: label, href }) : undefined;
       const clientMessageId = crypto.randomUUID();
+      const baseEntry = {
+        clientMessageId,
+        userId: u.id,
+        ...(typeof tid === "number" ? { tabId: tid } : {}),
+        source: "inline",
+        body: fullBody,
+        ...(metadata ? { metadata } : {}),
+        ...(href ? { href } : {}),
+      };
       if (t?.channelId) {
         void rpc("outboxRegister", {
-          clientMessageId,
-          userId: u.id,
-          ...(typeof tid === "number" ? { tabId: tid } : {}),
-          source: "inline",
+          ...baseEntry,
           channelId: t.channelId,
           spaceId: t.spaceId,
-          body: fullBody,
-          ...(metadata ? { metadata } : {}),
           ...(t.title ? { title: t.title } : {}),
-          ...(href ? { href } : {}),
         }).catch(() => undefined);
       } else if (resolvedSpaceId) {
         const title = (sq?.text || label || delta).replace(/\s+/gu, " ").trim().slice(0, 80) || "New conversation";
         void rpc("outboxRegister", {
-          clientMessageId,
-          userId: u.id,
-          ...(typeof tid === "number" ? { tabId: tid } : {}),
-          source: "inline",
+          ...baseEntry,
           spaceId: resolvedSpaceId,
           channelCreate: {
             requestKey: `early-${clientMessageId}`,
@@ -458,10 +423,7 @@ export function InlineThreadCard({
             memberName: u.name || u.email || "Human",
             metadata: { autoName: true, createdBy: "chrome-extension" },
           },
-          body: fullBody,
-          ...(metadata ? { metadata } : {}),
           title,
-          ...(href ? { href } : {}),
         }).catch(() => undefined);
       }
       void rpc("outboxFlushTab", { source: "inline" }).catch(() => undefined);
@@ -482,98 +444,67 @@ export function InlineThreadCard({
     const key = `${channelPath ?? ""}\0${passage.href}\0${passage.label}`;
     if (lastSentPageRef.current === key) return;
     lastSentPageRef.current = key;
-    const appOrigin = window.location.origin;
-    iframeRef.current?.contentWindow?.postMessage({
-      protocol: EMBED_PROTOCOL,
+    postToComposer({
       type: "page",
       title: passage.label,
       href: passage.href,
       ...(channelPath ? { path: channelPath } : {}),
-    }, appOrigin);
-  }, [appReady, channelPath, passage?.href, passage?.label]);
+    });
+  }, [appReady, channelPath, passage?.href, passage?.label, postToComposer]);
 
   // Hand off a 0ms optimistic first-message start as soon as the pre-warmed App is ready (Item 1).
   useEffect(() => {
     if (!appReady || !pendingStart || startedIdRef.current === pendingStart.id) return;
     startedIdRef.current = pendingStart.id;
-    const appOrigin = window.location.origin;
     if (pendingStart.href) {
       lastSentPageRef.current = `\0${pendingStart.href}\0${pendingStart.label ?? ""}`;
-      iframeRef.current?.contentWindow?.postMessage({
-        protocol: EMBED_PROTOCOL,
-        type: "page",
-        title: pendingStart.label ?? "",
-        href: pendingStart.href,
-      }, appOrigin);
+      postToComposer({ type: "page", title: pendingStart.label ?? "", href: pendingStart.href });
     }
-    iframeRef.current?.contentWindow?.postMessage({
-      protocol: EMBED_PROTOCOL,
-      type: "start-conversation",
-      ...pendingStart,
-    }, appOrigin);
-  }, [appReady, pendingStart]);
+    postToComposer({ type: "start-conversation", ...pendingStart });
+  }, [appReady, pendingStart, postToComposer]);
 
   // Push existing channel / pending message when switching to an already-created tab thread,
   // or switch back to a fresh draft Flow when the user selects "New conversation" in the picker.
   useEffect(() => {
     if (!appReady) return;
-    const appOrigin = window.location.origin;
     if (!channelPath) {
       if (openedPathRef.current && openedPathRef.current !== "/app/new") {
         openedPathRef.current = "/app/new";
         setContentHeight(null);
-        iframeRef.current?.contentWindow?.postMessage({
-          protocol: EMBED_PROTOCOL,
-          type: "open",
-          path: "/app/new",
-        }, appOrigin);
+        postToComposer({ type: "open", path: "/app/new" });
       }
       return;
     }
     if (openedPathRef.current === channelPath && !pendingMessage) return;
     openedPathRef.current = channelPath;
     setContentHeight(null);
-    iframeRef.current?.contentWindow?.postMessage({
-      protocol: EMBED_PROTOCOL,
+    postToComposer({
       type: "open",
       path: channelPath,
       ...(thread?.snapshot ? { channel: thread.snapshot } : {}),
       ...(pendingMessage ? { pending: pendingMessage } : {}),
-    }, appOrigin);
-  }, [appReady, channelPath, thread?.snapshot, pendingMessage]);
+    });
+  }, [appReady, channelPath, thread?.snapshot, pendingMessage, postToComposer]);
 
   // Sync transient staged quote (and unstage) to the embedded live document without remounting.
   useEffect(() => {
     if (!appReady) return;
-    const appOrigin = window.location.origin;
     if (stagedQuote) {
       if (lastSentStageIdRef.current === stagedQuote.id) return;
       lastSentStageIdRef.current = stagedQuote.id;
-      iframeRef.current?.contentWindow?.postMessage({
-        protocol: EMBED_PROTOCOL,
-        type: "stage-quote",
-        ...stagedQuote,
-      }, appOrigin);
+      postToComposer({ type: "stage-quote", ...stagedQuote });
       return;
     }
     if (lastSentStageIdRef.current !== null) {
       lastSentStageIdRef.current = null;
-      iframeRef.current?.contentWindow?.postMessage({
-        protocol: EMBED_PROTOCOL,
-        type: "unstage-quote",
-        ...(softHideRef.current ? { soft: true } : {}),
-      }, appOrigin);
+      postToComposer({ type: "unstage-quote", ...(softHideRef.current ? { soft: true } : {}) });
     }
-  }, [appReady, stagedQuote]);
+  }, [appReady, stagedQuote, postToComposer]);
 
   useEffect(() => {
     if (!appReady || !hostSelectionClearedSeq) return;
-    const appOrigin = window.location.origin;
-    iframeRef.current?.contentWindow?.postMessage({
-      protocol: EMBED_PROTOCOL,
-      type: "host-selection-cleared",
-    }, appOrigin);
-  }, [appReady, hostSelectionClearedSeq]);
+    postToComposer({ type: "host-selection-cleared" });
+  }, [appReady, hostSelectionClearedSeq, postToComposer]);
 
   const showPicker = !tabHasThread && pickerThreads.length > 0 && Boolean(onSelectDestination);
   const isNewDraft = !thread?.channelId;

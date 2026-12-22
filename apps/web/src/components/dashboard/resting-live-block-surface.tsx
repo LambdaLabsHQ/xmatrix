@@ -1,7 +1,17 @@
 "use client";
 
 import { activatesDocumentLink, startLinkSelection } from "../document/document-link";
-import { useEffect, useLayoutEffect, useMemo, useRef, useState, type FocusEvent as ReactFocusEvent, type KeyboardEvent as ReactKeyboardEvent, type MouseEvent as ReactMouseEvent, type PointerEvent as ReactPointerEvent } from "react";
+import {
+  useEffect,
+  useLayoutEffect,
+  useMemo,
+  useRef,
+  useState,
+  type FocusEvent as ReactFocusEvent,
+  type KeyboardEvent as ReactKeyboardEvent,
+  type MouseEvent as ReactMouseEvent,
+  type PointerEvent as ReactPointerEvent,
+} from "react";
 import { tableScrollWrapperTabIndex } from "@xmatrix/core-mbt";
 import { pageSchema } from "@xmatrix/protocol/page-document";
 import { parseMathMarkdownSource } from "@xmatrix/protocol";
@@ -61,36 +71,42 @@ import {
   loadHighlighter,
   loadedHighlighter,
 } from "./code-highlight";
-import { armPointerDownEditIntent, clearPointerDownEditIntent, isAppleContextMenuCtrlClick, isCrossDocumentPointerIntent, resolveDomSelectionRangeInMarkdown } from "./live-block-dom-helpers";
+import {
+  armPointerDownEditIntent,
+  clearPointerDownEditIntent,
+  isAppleContextMenuCtrlClick,
+  isCrossDocumentPointerIntent,
+  resolveDomSelectionRangeInMarkdown,
+} from "./live-block-dom-helpers";
 import { editableMarkdownOf } from "./live-block-editor-helpers";
 import { buildInitialDoc } from "./live-block-editor-utils";
-import {
-  MESSAGE_TABLE_CLASS_NAME,
-  MESSAGE_TABLE_SCROLL_CLASS_NAME,
-} from "./live-block-node-views";
+import { MESSAGE_TABLE_CLASS_NAME, MESSAGE_TABLE_SCROLL_CLASS_NAME } from "./live-block-node-views";
 import { rememberTaskPress, serializedTaskEdit } from "./task-checkbox-edit";
 import type { LiveBlockCaretTarget, LiveBlockEditorProps } from "./live-block-editor";
 
 const CHANNEL_REF_HINT_RE = /(?:^|[\s(])#(?!#)(?=[a-zA-Z0-9_-])/u;
+const NON_RESTING_BODY_TOKENS = ["@", "＠", "[[", "page:", "attachment:", "![", "github.com/", "```norn"] as const;
+const RESTING_INTERACTIVE_TARGET =
+  "a, button, [data-task-checkbox], [data-resting-code-action], [data-resting-mermaid-canvas], [data-working-cursor-caret]";
+const RESTING_MATH_SPECS = [
+  {
+    selector: "pre[data-markdown]",
+    displayMode: true,
+    tag: "div",
+    className: MATH_BLOCK_CLASS,
+    kind: "block",
+  },
+  {
+    selector: "code[data-markdown]",
+    displayMode: false,
+    tag: "span",
+    className: MATH_INLINE_CLASS,
+    kind: "inline",
+  },
+] as const;
 
-/**
- * Pure predicate deciding whether an unfocused persistent Flow edit block can render
- * via the lightweight `pageSchema` DOMSerializer resting surface instead of mounting
- * a full ProseMirror `EditorView` + 22 plugins while scrolling or switching Flows.
- *
- * Any block with mentions, page/channel refs, attachments/images, GitHub embeds,
- * Norn programs, inline comments, active cursors, or explicit focus/dirty state mounts
- * `LiveBlockEditorActive` immediately with zero behavioral change.
- */
 export function canRenderBodyAsRestingSurface(body: string): boolean {
-  if (body.includes("@") || body.includes("＠")) return false;
-  if (body.includes("[[") || body.includes("page:") || body.includes("attachment:") || body.includes("![")) {
-    return false;
-  }
-  if (body.includes("github.com/")) return false;
-  if (body.includes("```norn")) return false;
-  if (CHANNEL_REF_HINT_RE.test(body)) return false;
-  return true;
+  return !NON_RESTING_BODY_TOKENS.some((tok) => body.includes(tok)) && !CHANNEL_REF_HINT_RE.test(body);
 }
 
 function isTrailingCursorEntry(
@@ -111,40 +127,25 @@ function isTrailingCursorEntry(
   return true;
 }
 
-/**
- * True when `cursor` (and any `extraCursors`) are non-streaming trailing cursors
- * with no mid-block offsets or selections, so `RestingLiveBlockSurface` can mount
- * `<PageCollaborativeCursor>` directly at the end of the last textblock without
- * instantiating a full ProseMirror `EditorView`.
- */
 export function canRenderTrailingCollaborativeCursor(
   cursor: RichMessageCollaborativeCursor | undefined,
   body: string,
 ): boolean {
   if (!cursor) return true;
-  if (cursor.extraSelections && cursor.extraSelections.length > 0) return false;
+  if (cursor.extraSelections?.length) return false;
   if (body.includes("```") || body.includes("- [") || body.includes("|")) return false;
-  if (!isTrailingCursorEntry(cursor, body.length)) return false;
-  if (cursor.extraCursors) {
-    for (const extra of cursor.extraCursors) {
-      if (!isTrailingCursorEntry(extra, body.length)) return false;
-    }
-  }
-  return true;
+  return isTrailingCursorEntry(cursor, body.length)
+    && (cursor.extraCursors?.every((extra) => isTrailingCursorEntry(extra, body.length)) ?? true);
 }
 
 export function canUseRestingLiveBlockSurface(props: LiveBlockEditorProps): boolean {
   if (!props.persistent || props.mode !== "edit" || props.autoFocus !== false) return false;
   if (props.initialDirty || props.focusRequest || props.initialFiles?.length) return false;
-  if (props.collaborativeSelections?.length || props.externalCursors?.length) {
+  if (props.collaborativeSelections?.length || props.externalCursors?.length) return false;
+  if (!canRenderTrailingCollaborativeCursor(props.collaborativeCursor, props.initialBody)) return false;
+  if (props.commentAnchors?.length || props.programs?.length || props.inlineEmbeds || props.existingAttachments?.length) {
     return false;
   }
-  if (!canRenderTrailingCollaborativeCursor(props.collaborativeCursor, props.initialBody)) {
-    return false;
-  }
-  if (props.commentAnchors?.length || props.programs?.length) return false;
-  if (props.inlineEmbeds) return false;
-  if (props.existingAttachments?.length) return false;
   return canRenderBodyAsRestingSurface(props.initialBody);
 }
 
@@ -153,9 +154,7 @@ const restingSerializer = new DOMSerializer(
     ...DOMSerializer.nodesFromSchema(pageSchema),
     list_item: (node: DocNode) => {
       const checked = node.attrs.checked as boolean | null;
-      if (checked === null) {
-        return ["li", { class: "", "data-checked": "" }, ["div", 0]];
-      }
+      if (checked === null) return ["li", { class: "", "data-checked": "" }, ["div", 0]];
       const stepState = checked ? "done" : "pending";
       const checkboxClass = taskCheckboxClass(stepState);
       return [
@@ -195,98 +194,72 @@ const restingHighlightedHtmlCache = new WeakMap<DocNode, string>();
 const restingHasCodeCache = new WeakMap<DocNode, boolean>();
 const restingHasMathCache = new WeakMap<DocNode, boolean>();
 
-function docHasMath(doc: DocNode): boolean {
-  const cached = restingHasMathCache.get(doc);
+function cachedDocHas(
+  cache: WeakMap<DocNode, boolean>,
+  doc: DocNode,
+  match: (node: DocNode) => boolean,
+  skipTextblocks = false,
+): boolean {
+  const cached = cache.get(doc);
   if (cached !== undefined) return cached;
   let found = false;
   doc.descendants((node) => {
     if (found) return false;
-    if (node.type === pageSchema.nodes.markdown && parseMathMarkdownSource(node.textContent, true)) {
+    if (match(node)) {
       found = true;
       return false;
     }
-    if (node.type === pageSchema.nodes.markdown_inline && parseMathMarkdownSource(String(node.attrs.source ?? ""), false)) {
-      found = true;
-      return false;
-    }
-    return true;
+    return skipTextblocks ? !node.isTextblock : true;
   });
-  restingHasMathCache.set(doc, found);
+  cache.set(doc, found);
   return found;
 }
+
+const docHasMath = (doc: DocNode) => cachedDocHas(restingHasMathCache, doc, (node) =>
+  (node.type === pageSchema.nodes.markdown && Boolean(parseMathMarkdownSource(node.textContent, true)))
+  || (node.type === pageSchema.nodes.markdown_inline && Boolean(parseMathMarkdownSource(String(node.attrs.source ?? ""), false))),
+);
+
+const docHasCodeBlock = (doc: DocNode) =>
+  cachedDocHas(restingHasCodeCache, doc, (node) => node.type === pageSchema.nodes.code_block, true);
 
 function decorateRestingMathElements(target: HTMLElement): void {
   const doc = target.ownerDocument;
-  for (const pre of Array.from(target.querySelectorAll<HTMLPreElement>("pre[data-markdown]"))) {
-    const raw = pre.textContent ?? "";
-    const parsed = parseMathMarkdownSource(raw, true);
-    if (!parsed) continue;
-    const host = doc.createElement("div");
-    host.className = MATH_BLOCK_CLASS;
-    host.dataset.mathFormula = "block";
-    host.dataset.mathTex = parsed.tex;
-    host.dataset.mathRaw = raw;
-    const cached = getCachedMathHtml(parsed.tex, true);
-    if (cached !== null) {
-      host.innerHTML = cached;
-      host.dataset.mathState = "ready";
-    } else {
-      host.textContent = raw;
-      host.dataset.mathState = "loading";
+  for (const spec of RESTING_MATH_SPECS) {
+    for (const el of Array.from(target.querySelectorAll<HTMLElement>(spec.selector))) {
+      const raw = el.textContent ?? "";
+      const parsed = parseMathMarkdownSource(raw, spec.displayMode);
+      if (!parsed) continue;
+      const host = doc.createElement(spec.tag);
+      host.className = spec.className;
+      host.dataset.mathFormula = spec.kind;
+      host.dataset.mathTex = parsed.tex;
+      host.dataset.mathRaw = raw;
+      const cached = getCachedMathHtml(parsed.tex, spec.displayMode);
+      if (cached !== null) {
+        host.innerHTML = cached;
+        host.dataset.mathState = "ready";
+      } else {
+        host.textContent = raw;
+        host.dataset.mathState = "loading";
+      }
+      el.replaceWith(host);
     }
-    pre.replaceWith(host);
   }
-  for (const code of Array.from(target.querySelectorAll<HTMLElement>("code[data-markdown]"))) {
-    const raw = code.textContent ?? "";
-    const parsed = parseMathMarkdownSource(raw, false);
-    if (!parsed) continue;
-    const host = doc.createElement("span");
-    host.className = MATH_INLINE_CLASS;
-    host.dataset.mathFormula = "inline";
-    host.dataset.mathTex = parsed.tex;
-    host.dataset.mathRaw = raw;
-    const cached = getCachedMathHtml(parsed.tex, false);
-    if (cached !== null) {
-      host.innerHTML = cached;
-      host.dataset.mathState = "ready";
-    } else {
-      host.textContent = raw;
-      host.dataset.mathState = "loading";
-    }
-    code.replaceWith(host);
-  }
-}
-
-function docHasCodeBlock(doc: DocNode): boolean {
-  const cached = restingHasCodeCache.get(doc);
-  if (cached !== undefined) return cached;
-  let found = false;
-  doc.descendants((node) => {
-    if (found) return false;
-    if (node.type === pageSchema.nodes.code_block) {
-      found = true;
-      return false;
-    }
-    return !node.isTextblock;
-  });
-  restingHasCodeCache.set(doc, found);
-  return found;
 }
 
 function normalizedFenceLanguage(raw: string): string {
-  const trimmed = raw.trim();
-  return /^([A-Za-z0-9_+-]+)/u.exec(trimmed)?.[1] ?? "";
+  return /^([A-Za-z0-9_+-]+)/u.exec(raw.trim())?.[1] ?? "";
 }
 
 function decorateRestingCodeBlocks(target: HTMLElement, hljs: ReturnType<typeof loadedHighlighter>): void {
   const doc = target.ownerDocument;
-  const pres = Array.from(target.querySelectorAll("pre"));
-  for (const pre of pres) {
+  for (const pre of Array.from(target.querySelectorAll("pre"))) {
     const code = pre.firstElementChild?.tagName === "CODE" ? (pre.firstElementChild as HTMLElement) : null;
     if (!code) continue;
-    const rawLang = pre.getAttribute("data-language") ?? code.getAttribute("data-language") ?? "";
-    const language = normalizedFenceLanguage(rawLang);
-    const rawText = (code.textContent ?? "").replace(/\n$/u, "");
+    const language = normalizedFenceLanguage(pre.getAttribute("data-language") ?? code.getAttribute("data-language") ?? "");
+    const rawCode = code.textContent ?? "";
+    const rawText = rawCode.replace(/\n$/u, "");
     const lineCount = countCodeLines(rawText);
     const label = codeLanguageLabel(language);
     const isMermaid = isMermaidLanguage(language) && Boolean(normalizeMermaidSource(rawText));
@@ -297,20 +270,12 @@ function decorateRestingCodeBlocks(target: HTMLElement, hljs: ReturnType<typeof 
       card.dataset.language = language;
       card.dataset.languageLabel = label.name;
     }
-    if (isMermaid) {
-      card.dataset.mermaid = "true";
-    }
+    if (isMermaid) card.dataset.mermaid = "true";
 
     const headerRefs = createCodeBlockHeaderDom(doc, { onToggleWrap: () => {}, onCopy: () => {} });
     syncCodeBlockHeaderDom(headerRefs, {
-      language,
-      displayName: label.name,
-      kind: label.kind,
-      lineCount,
-      wrapped: false,
-      copied: false,
-      isMermaid,
-      showMermaidSource: false,
+      language, displayName: label.name, kind: label.kind, lineCount,
+      wrapped: false, copied: false, isMermaid, showMermaidSource: false,
     });
     headerRefs.copyButton.dataset.restingCodeAction = "copy";
     headerRefs.wrapButton.dataset.restingCodeAction = "wrap";
@@ -324,24 +289,19 @@ function decorateRestingCodeBlocks(target: HTMLElement, hljs: ReturnType<typeof 
 
     const codeEl = doc.createElement("code");
     codeEl.className = `${CODE_BLOCK_CODE_BASE_CLASS} ${CODE_BLOCK_CODE_UNWRAPPED_CLASS}`;
-    if (hljs) {
-      const highlighted = highlightCode(hljs, code.textContent ?? "", language);
-      if (highlighted !== null) codeEl.innerHTML = highlighted;
-      else codeEl.textContent = code.textContent ?? "";
-    } else {
-      codeEl.textContent = code.textContent ?? "";
-    }
+    const highlighted = hljs ? highlightCode(hljs, rawCode, language) : null;
+    if (highlighted !== null) codeEl.innerHTML = highlighted;
+    else codeEl.textContent = rawCode;
     preEl.append(codeEl);
     bodyWrap.append(preEl);
 
     const isCollapsibleLong = !isMermaid && lineCount > LONG_CODE_LINE_THRESHOLD;
-    const isCollapsedLong = !isMermaid && shouldCollapseLongCode({
+    if (!isMermaid && shouldCollapseLongCode({
       lineCount,
       hasTrace: false,
       userExpanded: false,
       caretInside: false,
-    });
-    if (isCollapsedLong) {
+    })) {
       bodyWrap.className = CODE_BLOCK_COLLAPSED_WRAP_CLASS;
       const fade = doc.createElement("div");
       fade.setAttribute("aria-hidden", "true");
@@ -382,11 +342,9 @@ function decorateRestingCodeBlocks(target: HTMLElement, hljs: ReturnType<typeof 
 }
 
 function escapeRestingHtmlText(raw: string): string {
-  if (!raw.includes("&") && !raw.includes("<") && !raw.includes(">")) return raw;
-  return raw
-    .replace(/&/gu, "&amp;")
-    .replace(/</gu, "&lt;")
-    .replace(/>/gu, "&gt;");
+  return !raw.includes("&") && !raw.includes("<") && !raw.includes(">")
+    ? raw
+    : raw.replace(/&/gu, "&amp;").replace(/</gu, "&lt;").replace(/>/gu, "&gt;");
 }
 
 export function renderRestingBlockHtml(doc: DocNode): string {
@@ -396,26 +354,23 @@ export function renderRestingBlockHtml(doc: DocNode): string {
   const cached = cache.get(doc);
   if (cached !== undefined) return cached;
 
-  if (doc.childCount === 1) {
+  if (doc.childCount === 1 && doc.firstChild?.type === pageSchema.nodes.paragraph) {
     const first = doc.firstChild;
-    if (first && first.type === pageSchema.nodes.paragraph) {
-      if (first.childCount === 0) {
-        const emptyHtml = '<p><br class="ProseMirror-trailingBreak"></p>';
-        cache.set(doc, emptyHtml);
-        return emptyHtml;
-      }
-      const child = first.firstChild;
-      if (first.childCount === 1 && child?.isText && child.marks.length === 0) {
-        const plainHtml = `<p>${escapeRestingHtmlText(child.text ?? "")}</p>`;
-        cache.set(doc, plainHtml);
-        return plainHtml;
-      }
+    if (first.childCount === 0) {
+      const emptyHtml = '<p><br class="ProseMirror-trailingBreak"></p>';
+      cache.set(doc, emptyHtml);
+      return emptyHtml;
+    }
+    const child = first.firstChild;
+    if (first.childCount === 1 && child?.isText && child.marks.length === 0) {
+      const plainHtml = `<p>${escapeRestingHtmlText(child.text ?? "")}</p>`;
+      cache.set(doc, plainHtml);
+      return plainHtml;
     }
   }
 
   const container = document.createElement("div");
-  const fragment = restingSerializer.serializeFragment(doc.content, { document });
-  container.appendChild(fragment);
+  container.appendChild(restingSerializer.serializeFragment(doc.content, { document }));
   for (const block of container.querySelectorAll("p, h1, h2, h3, h4, h5, h6")) {
     if (!block.firstChild) {
       const br = document.createElement("br");
@@ -443,9 +398,8 @@ function findLastRestingTextblock(root: HTMLElement): HTMLElement {
   for (let depth = 0; depth < 8; depth += 1) {
     const last = current.lastElementChild;
     if (!(last instanceof HTMLElement)) break;
-    const tag = last.tagName;
-    if (tag === "P" || /^H[1-6]$/u.test(tag)) return last;
-    if (tag === "UL" || tag === "OL" || tag === "LI" || tag === "BLOCKQUOTE" || tag === "DIV") {
+    if (last.tagName === "P" || /^H[1-6]$/u.test(last.tagName)) return last;
+    if (["UL", "OL", "LI", "BLOCKQUOTE", "DIV"].includes(last.tagName)) {
       current = last;
       continue;
     }
@@ -466,21 +420,55 @@ function collectRestingTrailingCursorSpecs(
 ): readonly RestingTrailingCursorSpec[] {
   if (!cursor) return [];
   const resolvedBlockId = cursor.blockId ?? blockId;
-  const specs: RestingTrailingCursorSpec[] = [];
-  const primaryKey = cursor.actorKey ?? `${cursor.actorKind}:${cursor.label ?? "primary"}`;
-  specs.push({
-    key: primaryKey,
-    options: toPrimaryCollaborativeCursorOptions(cursor, textOffset, resolvedBlockId),
-  });
-  for (let i = 0; i < (cursor.extraCursors?.length ?? 0); i += 1) {
-    const extra = cursor.extraCursors![i]!;
-    const extraKey = extra.actorKey ?? `extra:${i}:${extra.label ?? ""}`;
-    specs.push({
-      key: extraKey,
+  return [
+    {
+      key: cursor.actorKey ?? `${cursor.actorKind}:${cursor.label ?? "primary"}`,
+      options: toPrimaryCollaborativeCursorOptions(cursor, textOffset, resolvedBlockId),
+    },
+    ...(cursor.extraCursors ?? []).map((extra, i) => ({
+      key: extra.actorKey ?? `extra:${i}:${extra.label ?? ""}`,
       options: { ...extra, blockId: extra.blockId ?? resolvedBlockId, textOffset },
-    });
+    })),
+  ];
+}
+
+function queryMermaidCardParts(card: HTMLElement) {
+  const rawText = (card.querySelector("pre > code")?.textContent ?? "").replace(/\n$/u, "");
+  return {
+    canvas: card.querySelector<HTMLElement>("[data-resting-mermaid-canvas]"),
+    errorBanner: card.querySelector<HTMLElement>("[data-resting-mermaid-error]"),
+    bodyWrap: card.querySelector<HTMLElement>("[data-resting-code-body]"),
+    modeBtn: card.querySelector<HTMLButtonElement>('[data-resting-code-action="mermaid-toggle"]'),
+    wrapBtn: card.querySelector<HTMLButtonElement>('[data-resting-code-action="wrap"]'),
+    rawText,
+    foldKey: codeBlockFoldKey(card.dataset.language ?? "mermaid", rawText),
+  };
+}
+
+function applyMermaidCardMode(
+  parts: ReturnType<typeof queryMermaidCardParts>,
+  sourceVisible: boolean,
+  errorMessage: string | null,
+): void {
+  const displaySource = sourceVisible || Boolean(errorMessage);
+  if (parts.canvas) parts.canvas.hidden = displaySource;
+  if (parts.bodyWrap) parts.bodyWrap.hidden = !displaySource;
+  if (parts.errorBanner) {
+    parts.errorBanner.hidden = !errorMessage || sourceVisible;
+    parts.errorBanner.textContent = errorMessage && !sourceVisible ? errorMessage : "";
   }
-  return specs;
+  if (parts.modeBtn) syncMermaidModeButtonDom(parts.modeBtn, displaySource);
+  if (parts.wrapBtn) parts.wrapBtn.hidden = !displaySource;
+}
+
+function getNonEmptyBlockSelection(root: HTMLElement): {
+  readonly inBlock: boolean;
+  readonly range: Range
+} | null {
+  const sel = root.ownerDocument.defaultView?.getSelection?.();
+  if (!sel || sel.rangeCount === 0 || sel.isCollapsed) return null;
+  const inBlock = Boolean(sel.anchorNode && root.contains(sel.anchorNode) && sel.focusNode && root.contains(sel.focusNode));
+  return { inBlock, range: sel.getRangeAt(0) };
 }
 
 export function RestingLiveBlockSurface({
@@ -523,9 +511,6 @@ export function RestingLiveBlockSurface({
     void hljsReadyTick;
     return renderRestingBlockHtml(doc);
   }, [doc, hljsReadyTick]);
-  // Keep a stable object identity for `dangerouslySetInnerHTML` so React 19
-  // does not re-assign `innerHTML` and wipe mounted cursor portal hosts on
-  // unrelated parent re-renders when `html` itself has not changed.
   const dangerousHtml = useMemo(() => ({ __html: html }), [html]);
 
   const trailingCursorSpecs = useMemo(
@@ -540,14 +525,14 @@ export function RestingLiveBlockSurface({
     const root = rootRef.current;
     if (!root || trailingCursorSpecs.length === 0) {
       const mountedHosts = mountedCursorHostsRef.current;
-      if (mountedHosts && mountedHosts.size > 0) {
+      if (mountedHosts?.size) {
         for (const host of mountedHosts.values()) host.remove();
         mountedHosts.clear();
         collabCursorRegistryRef.current?.commit(new Set());
       }
       return;
     }
-    const collabCursorRegistry = (collabCursorRegistryRef.current ??= new LiveBlockCollaborativeCursorRegistry());
+    const registry = (collabCursorRegistryRef.current ??= new LiveBlockCollaborativeCursorRegistry());
     const mountedHosts = (mountedCursorHostsRef.current ??= new Map<string, HTMLSpanElement>());
     const targetBlock = findLastRestingTextblock(root);
     const trailingBreak = targetBlock.lastElementChild?.classList.contains("ProseMirror-trailingBreak")
@@ -556,18 +541,15 @@ export function RestingLiveBlockSurface({
     const activeKeys = new Set<string>();
     for (const spec of trailingCursorSpecs) {
       activeKeys.add(spec.key);
-      const host = collabCursorRegistry.ensureHost(spec.key, spec.options);
+      const host = registry.ensureHost(spec.key, spec.options);
       if (spec.options.actorKey) {
         if (host.dataset.cursorActorKey !== spec.options.actorKey) host.dataset.cursorActorKey = spec.options.actorKey;
       } else if (host.dataset.cursorActorKey !== undefined) {
         delete host.dataset.cursorActorKey;
       }
       if (host.parentElement !== targetBlock) {
-        if (trailingBreak && trailingBreak.parentElement === targetBlock) {
-          targetBlock.insertBefore(host, trailingBreak);
-        } else {
-          targetBlock.appendChild(host);
-        }
+        if (trailingBreak?.parentElement === targetBlock) targetBlock.insertBefore(host, trailingBreak);
+        else targetBlock.appendChild(host);
       }
       mountedHosts.set(spec.key, host);
     }
@@ -577,12 +559,12 @@ export function RestingLiveBlockSurface({
         mountedHosts.delete(key);
       }
     }
-    collabCursorRegistry.commit(activeKeys);
+    registry.commit(activeKeys);
   }, [html, trailingCursorSpecs]);
 
   useEffect(() => () => {
     const mountedHosts = mountedCursorHostsRef.current;
-    if (!mountedHosts || mountedHosts.size === 0) return;
+    if (!mountedHosts?.size) return;
     for (const host of mountedHosts.values()) host.remove();
     mountedHosts.clear();
   }, []);
@@ -590,89 +572,47 @@ export function RestingLiveBlockSurface({
   useEffect(() => {
     if (!hasCode || loadedHighlighter()) return;
     let alive = true;
-    void loadHighlighter().then(() => {
-      if (alive) setHljsReadyTick((v) => v + 1);
-    });
-    return () => {
-      alive = false;
-    };
+    void loadHighlighter().then(() => { if (alive) setHljsReadyTick((v) => v + 1); });
+    return () => { alive = false; };
   }, [hasCode]);
 
   useEffect(() => {
     const root = rootRef.current;
     if (!root || !hasCode) return;
-    const cards = Array.from(root.querySelectorAll<HTMLElement>('.message-code-block[data-mermaid="true"]'));
-    if (cards.length === 0) return;
     const cancels: Array<() => void> = [];
-    for (const card of cards) {
-      const canvas = card.querySelector<HTMLElement>("[data-resting-mermaid-canvas]");
-      const errorBanner = card.querySelector<HTMLElement>("[data-resting-mermaid-error]");
-      const bodyWrap = card.querySelector<HTMLElement>("[data-resting-code-body]");
-      const modeBtn = card.querySelector<HTMLButtonElement>('[data-resting-code-action="mermaid-toggle"]');
-      const wrapBtn = card.querySelector<HTMLButtonElement>('[data-resting-code-action="wrap"]');
-      const rawText = (card.querySelector("pre > code")?.textContent ?? "").replace(/\n$/u, "");
-      const language = card.dataset.language ?? "mermaid";
-      const foldKey = codeBlockFoldKey(language, rawText);
-      const showSource = Boolean(foldStore?.sourceViewMermaidBlocks.has(foldKey));
-      if (!canvas || !bodyWrap) continue;
-
-      const applyMode = (sourceVisible: boolean, errorMessage: string | null) => {
-        const displaySource = sourceVisible || Boolean(errorMessage);
-        canvas.hidden = displaySource;
-        bodyWrap.hidden = !displaySource;
-        if (errorBanner) {
-          errorBanner.hidden = !errorMessage || sourceVisible;
-          errorBanner.textContent = errorMessage && !sourceVisible ? errorMessage : "";
-        }
-        if (modeBtn) {
-          syncMermaidModeButtonDom(modeBtn, displaySource);
-        }
-        if (wrapBtn) wrapBtn.hidden = !displaySource;
-      };
-
-      applyMode(showSource, null);
-      if (!showSource && canvas.dataset.mermaidState !== "ready") {
+    for (const card of Array.from(root.querySelectorAll<HTMLElement>('.message-code-block[data-mermaid="true"]'))) {
+      const parts = queryMermaidCardParts(card);
+      if (!parts.canvas || !parts.bodyWrap) continue;
+      const showSource = Boolean(foldStore?.sourceViewMermaidBlocks.has(parts.foldKey));
+      applyMermaidCardMode(parts, showSource, null);
+      if (!showSource && parts.canvas.dataset.mermaidState !== "ready") {
         cancels.push(
-          hydrateMermaidCanvasElement(canvas, rawText, {
-            onRendered: () => applyMode(Boolean(foldStore?.sourceViewMermaidBlocks.has(foldKey)), null),
-            onError: (message) =>
-              applyMode(Boolean(foldStore?.sourceViewMermaidBlocks.has(foldKey)), message || "Unable to render diagram"),
+          hydrateMermaidCanvasElement(parts.canvas, parts.rawText, {
+            onRendered: () => applyMermaidCardMode(parts, Boolean(foldStore?.sourceViewMermaidBlocks.has(parts.foldKey)), null),
+            onError: (msg) => applyMermaidCardMode(parts, Boolean(foldStore?.sourceViewMermaidBlocks.has(parts.foldKey)), msg || "Unable to render diagram"),
           }),
         );
       }
     }
-    return () => {
-      for (const cancel of cancels) cancel();
-    };
+    return () => { for (const cancel of cancels) cancel(); };
   }, [foldStore, hasCode, html]);
 
   useEffect(() => {
     const root = rootRef.current;
     if (!root || !hasMath) return;
-    const hosts = Array.from(root.querySelectorAll<HTMLElement>("[data-math-formula][data-math-tex]"));
-    if (hosts.length === 0) return;
     const cancels: Array<() => void> = [];
-    for (const host of hosts) {
+    for (const host of Array.from(root.querySelectorAll<HTMLElement>("[data-math-formula][data-math-tex]"))) {
       if (host.dataset.mathState === "ready") continue;
       const tex = host.dataset.mathTex ?? "";
-      const displayMode = host.dataset.mathFormula === "block";
-      cancels.push(hydrateMathElement(host, tex, displayMode, host.dataset.mathRaw ?? tex));
+      cancels.push(hydrateMathElement(host, tex, host.dataset.mathFormula === "block", host.dataset.mathRaw ?? tex));
     }
-    return () => {
-      for (const cancel of cancels) cancel();
-    };
+    return () => { for (const cancel of cancels) cancel(); };
   }, [hasMath, html]);
 
-  const clearNonPrimaryPointer = () => {
-    nonPrimaryPointerDownRef.current = false;
-  };
+  const clearNonPrimaryPointer = () => { nonPrimaryPointerDownRef.current = false; };
 
   const handlePointerDown = (event: ReactPointerEvent<HTMLDivElement>) => {
     if (event.button !== 0 || isAppleContextMenuCtrlClick(event)) {
-      // Right-click / middle-click / macOS Ctrl+click on a `tabIndex={0}` resting
-      // block focuses the root before `contextmenu`; suppress edit promotion for
-      // this pointer gesture only, clearing on `focus`/`contextmenu`/`pointerup`/
-      // `pointercancel`/`blur` so subsequent keyboard Tab navigation still promotes.
       nonPrimaryPointerDownRef.current = true;
       pointerDownRef.current = null;
       return;
@@ -692,38 +632,24 @@ export function RestingLiveBlockSurface({
     const down = pointerDownRef.current;
     pointerDownRef.current = null;
     if (!root) return;
-
     const target = event.target instanceof Element ? event.target : null;
-    if (target?.closest("a, button, [data-task-checkbox], [data-resting-code-action], [data-resting-mermaid-canvas], [data-working-cursor-caret]")) {
-      return;
-    }
+    if (target?.closest(RESTING_INTERACTIVE_TARGET)) return;
 
-    const sel = root.ownerDocument.defaultView?.getSelection?.();
-    if (sel && sel.rangeCount > 0 && !sel.isCollapsed) {
-      const anchorIn = Boolean(sel.anchorNode && root.contains(sel.anchorNode));
-      const focusIn = Boolean(sel.focusNode && root.contains(sel.focusNode));
-      // Cross-block selection spans another block: stay resting so `useFlowSelectionDelete`
-      // owns the multi-block selection & deletion natively.
-      if (!anchorIn || !focusIn) return;
-      const range = sel.getRangeAt(0);
-      const md = editableMarkdownOf(doc);
-      const offsets = resolveDomSelectionRangeInMarkdown(root, md, range);
+    const sel = getNonEmptyBlockSelection(root);
+    if (sel) {
+      if (!sel.inBlock) return;
+      const offsets = resolveDomSelectionRangeInMarkdown(root, editableMarkdownOf(doc), sel.range);
       if (offsets && offsets.end > offsets.start) {
         onPromote({ kind: "range", start: offsets.start, end: offsets.end });
         return;
       }
     }
-
-    if (down?.inBlock) {
-      onPromote({ kind: "coords", left: event.clientX, top: event.clientY });
-    }
+    if (down?.inBlock) onPromote({ kind: "coords", left: event.clientX, top: event.clientY });
   };
 
   const handleClick = (event: ReactMouseEvent<HTMLDivElement>) => {
     const root = rootRef.current;
     if (!root || event.button !== 0 || isAppleContextMenuCtrlClick(event)) return;
-    // A remote reflow can move a different document under a held finger.
-    // Match the persistent editor's cross-document click guard before promotion.
     if (isCrossDocumentPointerIntent(draftId, root.ownerDocument)) {
       event.preventDefault();
       event.stopPropagation();
@@ -731,10 +657,8 @@ export function RestingLiveBlockSurface({
       return;
     }
     const target = event.target instanceof Element ? event.target : null;
-    if (!target) return;
-    if (target.closest("[data-working-cursor-caret]")) return;
+    if (!target || target.closest("[data-working-cursor-caret]")) return;
 
-    // Cached resting HTML loses the button's native listeners.
     const quoteButton = target.closest<HTMLButtonElement>("button[data-quote-copy]");
     if (quoteButton && root.contains(quoteButton)) {
       event.stopPropagation();
@@ -747,37 +671,24 @@ export function RestingLiveBlockSurface({
       const action = codeBtn.dataset.restingCodeAction;
       event.preventDefault();
       event.stopPropagation();
+      const card = codeBtn.closest<HTMLElement>(".message-code-block");
       if (action === "copy") {
-        const card = codeBtn.closest(".message-code-block");
         const raw = (card?.querySelector("pre > code")?.textContent ?? "").replace(/\n$/u, "");
         if (typeof navigator !== "undefined" && navigator.clipboard?.writeText) {
           void navigator.clipboard.writeText(raw).catch(() => undefined);
         }
         return;
       }
-      if (action === "mermaid-toggle") {
-        const card = codeBtn.closest<HTMLElement>(".message-code-block");
-        if (card) {
-          const canvas = card.querySelector<HTMLElement>("[data-resting-mermaid-canvas]");
-          const errorBanner = card.querySelector<HTMLElement>("[data-resting-mermaid-error]");
-          const bodyWrap = card.querySelector<HTMLElement>("[data-resting-code-body]");
-          const wrapBtn = card.querySelector<HTMLButtonElement>('[data-resting-code-action="wrap"]');
-          const raw = (card.querySelector("pre > code")?.textContent ?? "").replace(/\n$/u, "");
-          const language = card.dataset.language ?? "mermaid";
-          const foldKey = codeBlockFoldKey(language, raw);
-          const nextShowSource = Boolean(bodyWrap?.hidden);
-          if (foldStore) {
-            if (nextShowSource) foldStore.sourceViewMermaidBlocks.add(foldKey);
-            else foldStore.sourceViewMermaidBlocks.delete(foldKey);
-          }
-          if (canvas) canvas.hidden = nextShowSource;
-          if (bodyWrap) bodyWrap.hidden = !nextShowSource;
-          if (errorBanner) errorBanner.hidden = true;
-          if (wrapBtn) wrapBtn.hidden = !nextShowSource;
-          syncMermaidModeButtonDom(codeBtn as HTMLButtonElement, nextShowSource);
-          if (!nextShowSource && canvas && canvas.dataset.mermaidState !== "ready") {
-            hydrateMermaidCanvasElement(canvas, raw);
-          }
+      if (action === "mermaid-toggle" && card) {
+        const parts = queryMermaidCardParts(card);
+        const nextShowSource = Boolean(parts.bodyWrap?.hidden);
+        if (foldStore) {
+          if (nextShowSource) foldStore.sourceViewMermaidBlocks.add(parts.foldKey);
+          else foldStore.sourceViewMermaidBlocks.delete(parts.foldKey);
+        }
+        applyMermaidCardMode(parts, nextShowSource, null);
+        if (!nextShowSource && parts.canvas && parts.canvas.dataset.mermaidState !== "ready") {
+          hydrateMermaidCanvasElement(parts.canvas, parts.rawText);
         }
         return;
       }
@@ -785,9 +696,7 @@ export function RestingLiveBlockSurface({
       return;
     }
 
-    if (target.closest("[data-resting-mermaid-canvas]")) {
-      return;
-    }
+    if (target.closest("[data-resting-mermaid-canvas]")) return;
 
     const taskBox = target.closest("[data-task-checkbox]");
     if (taskBox && root.contains(taskBox)) {
@@ -812,13 +721,8 @@ export function RestingLiveBlockSurface({
       return;
     }
 
-    // Touch / programmatic click fallback when `mouseup` did not already promote.
-    const sel = root.ownerDocument.defaultView?.getSelection?.();
-    if (sel && !sel.isCollapsed) {
-      const anchorIn = Boolean(sel.anchorNode && root.contains(sel.anchorNode));
-      const focusIn = Boolean(sel.focusNode && root.contains(sel.focusNode));
-      if (!anchorIn || !focusIn) return;
-    }
+    const sel = getNonEmptyBlockSelection(root);
+    if (sel && !sel.inBlock) return;
     onPromote({ kind: "coords", left: event.clientX, top: event.clientY });
   };
 
@@ -832,7 +736,6 @@ export function RestingLiveBlockSurface({
       nonPrimaryPointerDownRef.current = false;
       return;
     }
-    // Pointer click promotes in `mouseup`/`click` with exact coordinates; keyboard focus promotes immediately.
     if (pointerDownRef.current?.inBlock) return;
     onPromote({ kind: "end" });
   };
@@ -862,8 +765,6 @@ export function RestingLiveBlockSurface({
           onPointerCancel={clearNonPrimaryPointer}
           onContextMenu={clearNonPrimaryPointer}
           onMouseDown={(event) => {
-            // Touch browsers synthesize mousedown at the release coordinates,
-            // before click. Do not let its default focus promote a shifted embed.
             if (event.button === 0 && isCrossDocumentPointerIntent(draftId, event.currentTarget.ownerDocument)) {
               event.preventDefault();
               event.stopPropagation();

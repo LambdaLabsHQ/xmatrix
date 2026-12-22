@@ -238,6 +238,62 @@ export function CandidateInlineFooter({
   );
 }
 
+export function BulkAccessModeBar({
+  disabled,
+  copy,
+  onSetAll,
+  className,
+}: {
+  disabled: boolean;
+  copy: OnboardingCopy;
+  onSetAll: (mode: AgentAccessMode) => void;
+  className?: string;
+}) {
+  return (
+    <div className={cn("flex items-center gap-1.5", className)}>
+      <span>{copy.accessAll}</span>
+      {(["full", "ask"] as const).map((mode, index) => (
+        <span key={mode} className="contents">
+          {index > 0 && <span aria-hidden="true">·</span>}
+          <button
+            type="button"
+            disabled={disabled}
+            onClick={() => onSetAll(mode)}
+            className="font-medium text-foreground underline-offset-2 hover:underline disabled:opacity-50"
+          >
+            {mode === "full" ? copy.accessFull : copy.accessAsk}
+          </button>
+        </span>
+      ))}
+    </div>
+  );
+}
+
+export function useInlineAccessModes(
+  candidates: readonly InstalledCandidate[],
+  accessById: ReadonlyMap<string, InlineCandidateAccess>,
+) {
+  const [chosenModes, setChosenModes] = useState<ReadonlyMap<string, AgentAccessMode>>(() => new Map());
+  const askCapableUnconfirmed = useMemo(
+    () => candidates.filter((candidate) => {
+      const access = accessById.get(candidate.id);
+      return Boolean(access && !access.confirmedMode && access.modes.includes("ask"));
+    }),
+    [candidates, accessById],
+  );
+  const setModeFor = (id: string, mode: AgentAccessMode) => {
+    setChosenModes((current) => new Map(current).set(id, mode));
+  };
+  const setModeForAll = (mode: AgentAccessMode) => {
+    setChosenModes((current) => {
+      const next = new Map(current);
+      for (const candidate of askCapableUnconfirmed) next.set(candidate.id, mode);
+      return next;
+    });
+  };
+  return { chosenModes, askCapableUnconfirmed, setModeFor, setModeForAll };
+}
+
 /** Inline configurable list shown right after xMatrix finds installed agents.
  * Owners choose which agents to bring in and each agent's access mode directly
  * in the list so clicking Bring them in adds them immediately without a modal. */
@@ -249,7 +305,6 @@ export function FoundAgentsList({
   copy: OnboardingCopy;
 }) {
   const [selectionOverrides, setSelectionOverrides] = useState<ReadonlyMap<string, boolean>>(() => new Map());
-  const [chosenModes, setChosenModes] = useState<ReadonlyMap<string, AgentAccessMode>>(() => new Map());
   const [search, setSearch] = useState("");
   const [resolving, setResolving] = useState(false);
 
@@ -258,6 +313,10 @@ export function FoundAgentsList({
     [fleet.candidates],
   );
   const accessById = useCandidateAccessStates(fleet.token, orderedCandidates);
+  const { chosenModes, askCapableUnconfirmed, setModeFor, setModeForAll } = useInlineAccessModes(
+    orderedCandidates,
+    accessById,
+  );
   const query = search.trim().toLowerCase();
   const searchPreset = agentPresetForLauncher(query);
 
@@ -280,54 +339,21 @@ export function FoundAgentsList({
     [orderedCandidates],
   );
 
-  const askCapableUnconfirmed = useMemo(
-    () => orderedCandidates.filter((candidate) => {
-      const access = accessById.get(candidate.id);
-      return Boolean(access && !access.confirmedMode && access.modes.includes("ask"));
-    }),
-    [orderedCandidates, accessById],
-  );
-
   const busy = Boolean(fleet.pending) || fleet.enablingAll || resolving;
   const allSelected = selectedCandidates.length === orderedCandidates.length;
 
   function toggleCandidate(candidate: (typeof orderedCandidates)[number]) {
-    setSelectionOverrides((current) => {
-      const next = new Map(current);
-      const wasSelected = isCandidateSelected(candidate, current);
-      next.set(candidate.id, !wasSelected);
-      return next;
-    });
+    setSelectionOverrides((current) => new Map(current).set(candidate.id, !isCandidateSelected(candidate, current)));
   }
 
   function handleSignedIn(candidateId: string) {
-    setSelectionOverrides((current) => {
-      const next = new Map(current);
-      next.set(candidateId, true);
-      return next;
-    });
+    setSelectionOverrides((current) => new Map(current).set(candidateId, true));
   }
 
   function setAllSelected(selectAll: boolean) {
     setSelectionOverrides(
       new Map(orderedCandidates.map((candidate) => [candidate.id, selectAll] as const)),
     );
-  }
-
-  function setModeFor(id: string, mode: AgentAccessMode) {
-    setChosenModes((current) => {
-      const next = new Map(current);
-      next.set(id, mode);
-      return next;
-    });
-  }
-
-  function setModeForAll(mode: AgentAccessMode) {
-    setChosenModes((current) => {
-      const next = new Map(current);
-      for (const candidate of askCapableUnconfirmed) next.set(candidate.id, mode);
-      return next;
-    });
   }
 
   async function submit() {
@@ -383,26 +409,7 @@ export function FoundAgentsList({
             </button>
           </div>
           {askCapableUnconfirmed.length >= 2 && (
-            <div className="flex items-center gap-1.5">
-              <span>{copy.accessAll}</span>
-              <button
-                type="button"
-                disabled={busy}
-                onClick={() => setModeForAll("full")}
-                className="font-medium text-foreground underline-offset-2 hover:underline disabled:opacity-50"
-              >
-                {copy.accessFull}
-              </button>
-              <span aria-hidden="true">·</span>
-              <button
-                type="button"
-                disabled={busy}
-                onClick={() => setModeForAll("ask")}
-                className="font-medium text-foreground underline-offset-2 hover:underline disabled:opacity-50"
-              >
-                {copy.accessAsk}
-              </button>
-            </div>
+            <BulkAccessModeBar disabled={busy} copy={copy} onSetAll={setModeForAll} />
           )}
         </div>
       )}
