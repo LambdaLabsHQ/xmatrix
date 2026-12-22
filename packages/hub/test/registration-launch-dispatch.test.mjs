@@ -2,6 +2,7 @@ import assert from "node:assert/strict";
 import test from "node:test";
 import {
   ControlError,
+  createAuthorityDatabase,
   databaseRequestContext,
   PostgresFirstMessageLaunchChoiceRepository,
   PostgresRegistrationLaunchRepository,
@@ -379,6 +380,39 @@ test("authority wakes target affected channels/shards and returning machines wak
     ["queued", "shard-0", ["launch"]],
   ]);
   assert.equal(await wakeMachineChannels({ RELAY_POSTGRES_AGENT_LAUNCH_CHANNEL: channels(() => new Response(null, { status: 202 })) }, { ownerUserId: "owner", machineId: "idle" }, [shard("shard-0", [])]), 0);
+
+  // Real AuthorityDatabase single_read contract check: machine_waiting_channels_v4 must start with SELECT (not `(`).
+  const singleReadSql = [];
+  const realSingleReadDb = createAuthorityDatabase({
+    connectionString: "postgres://unused:unused@127.0.0.1:5432/xmatrix_test",
+    shardId: "shard-0",
+    applicationName: "xmatrix-hub-machine-reconnect",
+    poolFactory: () => ({
+      async connect() {
+        return {
+          async query(query) {
+            const text = typeof query === "string" ? query : query.text;
+            singleReadSql.push(text);
+            return { rows: [{ channel_id: "real-queued", work: "launch" }] };
+          },
+          release() {},
+        };
+      },
+      async end() {},
+    }),
+  });
+  bodies.length = 0;
+  assert.equal(
+    await wakeMachineChannels(
+      { RELAY_POSTGRES_AGENT_LAUNCH_CHANNEL: channels((_n, init) => { bodies.push(JSON.parse(init.body)); return new Response(null, { status: 202 }); }) },
+      { ownerUserId: "owner", machineId: "machine" },
+      [{ shardId: "shard-0", database: realSingleReadDb }],
+    ),
+    1,
+  );
+  assert.equal(singleReadSql.length, 1);
+  assert.match(singleReadSql[0], /CROSS JOIN LATERAL \(SELECT channel_id, work FROM/u);
+  assert.deepEqual(bodies.map((b) => [b.channelId, b.shardId, b.work]), [["real-queued", "shard-0", ["launch"]]]);
 
   // Returning machine wakes awaiting instances using the refused message or newest human message.
   const wokenInstances = [];

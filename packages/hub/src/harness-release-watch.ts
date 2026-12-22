@@ -1,6 +1,5 @@
 import { AGENT_PRESETS, readBoundedStream, type AgentPreset } from "@xmatrix/protocol";
-import { readHarnessReleaseTargets, type AuthorityDatabaseSession, type HarnessRelease,
-  type HarnessReleaseTarget } from "@xmatrix/db";
+import { readHarnessReleaseTargets, type HarnessRelease, type HarnessReleaseTarget } from "@xmatrix/db";
 import { postgresAuthorityDatabase } from "./postgres-authority-http";
 import { machineDaemonCommand } from "./machines";
 import { relayRuntimeSingleCell } from "./relay-authority-locator";
@@ -134,10 +133,10 @@ export interface HarnessReleaseWatchDependencies {
 export async function watchHarnessReleases(env: Env, dependencies: HarnessReleaseWatchDependencies = {}):
   Promise<{ issued: number }> {
   const started = Date.now();
-  const database: AuthorityDatabaseSession | undefined = dependencies.targets ? undefined
-    : postgresAuthorityDatabase(env, "Machine", "xmatrix-hub-harness-release").openSession();
-  const targets = dependencies.targets ?? (releases => readHarnessReleaseTargets(database!,
-    { requestId: `harness-release:${crypto.randomUUID()}`, releases }));
+  const targets = dependencies.targets ?? (releases => readHarnessReleaseTargets(
+    postgresAuthorityDatabase(env, "Machine", "xmatrix-hub-harness-release"),
+    { requestId: `harness-release:${crypto.randomUUID()}`, releases },
+  ));
   const latestOf = dependencies.latest ?? (latest => fetchLatestVersion(latest));
   let issued = 0;
   try {
@@ -175,7 +174,6 @@ export async function watchHarnessReleases(env: Env, dependencies: HarnessReleas
     }
   } finally {
     observeHarnessWatch(env, "runtime", "close", started, issued);
-    await database?.close();
   }
   return { issued };
 }
