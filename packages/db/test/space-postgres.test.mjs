@@ -6,7 +6,7 @@ import {
   SPACE_PURGE_EXCLUDED_TABLES,
   SPACE_PURGE_STEPS,
 } from "../dist/index.js";
-import { withTestSchema } from "./pg-seed.fixture.mjs";
+import { withPgClient as withClient, withTestSchema } from "./pg-seed.fixture.mjs";
 import { connectionString, integration } from "./postgres-database.fixture.mjs";
 import { applyTestMigrations } from "./postgres-migration.fixture.mjs";
 import { recoveringSpaceControl } from "./response-fault-postgres.fixture.mjs";

@@ -5,7 +5,7 @@ import { PageControlError, PostgresPageRepository } from "../dist/index.js";
 import { dueBriefingReaders, renamedPageBody } from "../dist/page-control.js";
 import { migratedPageId, PostgresPageMigrationRepository } from "../dist/page-migration.js";
 import { assertControlError, expectErrorCode as code, withPageFixture } from "./pg-seed.fixture.mjs";
-import { integration, postgresDatabase as database } from "./postgres-database.fixture.mjs";
+import { connectionString, integration, postgresDatabase as database } from "./postgres-database.fixture.mjs";
 
 const r = () => crypto.randomUUID();
 

@@ -67,7 +67,8 @@ integration("Apple & Google Play subscriptions bind immutably, respect expiry/de
     const seat = (id, extra = {}) => ({ environment: "Production", originalTransactionId: id, productId: "sh.xmatrix.app.pro.monthly", expiresAt, active: true, signedAt, ...extra });
     await assert.rejects(apple.claimAssignedSeat(randomUUID(), { ...seat("500"), userId: "org-member", spaceId: "org-space", groupKey: "org:9" }), { code: "apple_seat_space_owner_required" });
     const s1 = await apple.claimAssignedSeat(randomUUID(), { ...seat("500"), userId: "org-owner", spaceId: "org-space", groupKey: "org:9" });
-    assert.deepEqual({ ...s1, periodEnd: undefined }, { groupKey: "org:9", spaceId: "org-space", ownerUserId: "org-owner", holderRole: "owner", activeSeats: 1, productId: "sh.xmatrix.app.pro.monthly", periodEnd: undefined });
+    assert.equal(typeof s1.maxSignedAt, "string");
+    assert.deepEqual({ ...s1, periodEnd: undefined, maxSignedAt: undefined }, { groupKey: "org:9", spaceId: "org-space", ownerUserId: "org-owner", holderRole: "owner", activeSeats: 1, productId: "sh.xmatrix.app.pro.monthly", periodEnd: undefined, maxSignedAt: undefined });
     const s2 = await apple.claimAssignedSeat(randomUUID(), { ...seat("501"), userId: "org-member", spaceId: "member-space", groupKey: "org:9" });
     assert.deepEqual([s2.spaceId, s2.holderRole, s2.activeSeats], ["org-space", "viewer", 2]);
     await assert.rejects(apple.claimAssignedSeat(randomUUID(), { ...seat("501"), userId: "org-owner", spaceId: "org-space", groupKey: "org:9" }), { code: "apple_subscription_bound_elsewhere" });

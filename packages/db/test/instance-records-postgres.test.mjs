@@ -405,6 +405,7 @@ describe("instance records and first-message launch choice postgres", { concurre
       assert.ok(lateMs >= before + 2_900 && lateMs <= Date.now() + 3_100);
       assert.ok(Date.parse((await choices.show({ requestId: "sh2", channelId: channel + "stale", messageId: "stale", actorUserId: "author", body })).deadlineAt) <= Date.now() + 1_100);
       await assert.rejects(choices.show({ requestId: "x", channelId: channel + "late", messageId: "late", actorUserId: "other", body }), (e) => e.code === "launch_choice_forbidden");
+      await routableHarness("claude");
       await client.query("UPDATE data.first_message_launch_choices SET deadline_at=clock_timestamp()-interval '1 second' WHERE channel_id=$1", [channel + "stale"]);
       const [lateAuthor, jevWin] = await Promise.all([
         choices.claim({ requestId: "la", channelId: channel + "stale", messageId: "stale", by: "author", actorUserId: "author", harness: "claude", body }),
@@ -418,7 +419,6 @@ describe("instance records and first-message launch choice postgres", { concurre
       // Harness routability validation
       const hCh = `${channel}:harness`;
       await insertMsg("mh", 1, { channelId: hCh, bodyHash });
-      await routableHarness("claude");
       await routableHarness("gemini", { grant: "revoked" });
       await routableHarness("codex", { routing: false });
       const pick = (r, harness) => choices.claim({ requestId: r, channelId: hCh, messageId: "mh", by: "author", actorUserId: "author", body, harness });
