@@ -1,13 +1,13 @@
+import {
+  formatLiveRunAdmissionMismatch as mbtFormatLiveRunAdmissionMismatch,
+  isRecoverableLaunchFailure as mbtIsRecoverableLaunchFailure,
+  liveRunAdmissionMismatches as mbtLiveRunAdmissionMismatches,
+  type MbtLiveRunFieldEntry,
+} from "#mbt/runtime_policies";
 import { plainRecord } from "@xmatrix/protocol";
 /**
  * One admission gate for "is this proof still the live Authority Run?".
- *
- * Launch, token mint, Agent HTTP, and Runtime connect all asked the same
- * question with locally copied predicates. The public error string stays at
- * the call site; this module only names which field failed.
  */
-
-export const LIVE_RUN_STATUSES = ["starting", "running"] as const;
 
 export type LiveRunAdmissionField =
   | "agentId"
@@ -60,16 +60,36 @@ export type LiveRunProof = {
 export const AGENT_RUN_TOKEN_CONTEXT_MISMATCH =
   "Agent run token context does not match the live Authority run";
 
-function recordMetadata(value: unknown): Record<string, unknown> {
-  return plainRecord(value) ?? {};
+function toFieldEntries(
+  snapshot: LiveRunSnapshot,
+  proof: LiveRunProof,
+  fields: readonly LiveRunAdmissionField[],
+): MbtLiveRunFieldEntry[] {
+  return fields.map((field) => {
+    if (field === "status") {
+      return {
+        field,
+        snapshotPresent: snapshot.status !== undefined && snapshot.status !== null,
+        proofPresent: false,
+        equal: false,
+        statusValue: String(snapshot.status ?? ""),
+      };
+    }
+    return {
+      field,
+      snapshotPresent: snapshot[field] !== undefined,
+      proofPresent: proof[field] !== undefined,
+      equal: snapshot[field] === proof[field],
+      statusValue: "",
+    };
+  });
 }
 
 /** Snapshot a `get-run` / productGatewayRun payload. */
 export function snapshotLiveRunFromProductGateway(run: Record<string, unknown>): LiveRunSnapshot {
-  const metadata = recordMetadata(run.metadata);
+  const metadata = plainRecord(run.metadata) ?? {};
   const instanceId = run.instanceId;
   return {
-    // A Run acts as its Instance.
     agentId: instanceId,
     channelId: run.channelId,
     executionKey: metadata.executionKey,
@@ -80,27 +100,12 @@ export function snapshotLiveRunFromProductGateway(run: Record<string, unknown>):
   };
 }
 
-export function isLiveRunStatus(status: unknown): boolean {
-  return LIVE_RUN_STATUSES.includes(String(status) as (typeof LIVE_RUN_STATUSES)[number]);
-}
-
 export function liveRunAdmissionMismatches(
   snapshot: LiveRunSnapshot,
   proof: LiveRunProof,
   fields: readonly LiveRunAdmissionField[],
 ): string[] {
-  const mismatches: string[] = [];
-  for (const field of fields) {
-    if (field === "status") {
-      if (!isLiveRunStatus(snapshot.status)) {
-        mismatches.push(`status=${String(snapshot.status ?? "") || "missing"}`);
-      }
-      continue;
-    }
-    if (field === "instanceId" && proof.instanceId === undefined) continue;
-    if (snapshot[field] !== proof[field]) mismatches.push(field);
-  }
-  return mismatches;
+  return mbtLiveRunAdmissionMismatches(toFieldEntries(snapshot, proof, fields));
 }
 
 export function liveRunIsAdmitted(
@@ -117,37 +122,11 @@ export function formatLiveRunAdmissionMismatch(
   proof: LiveRunProof,
   fields: readonly LiveRunAdmissionField[],
 ): string | undefined {
-  const mismatches = liveRunAdmissionMismatches(snapshot, proof, fields);
-  if (mismatches.length === 0) return undefined;
-  return `${prefix} (${mismatches.join(", ")})`;
+  return mbtFormatLiveRunAdmissionMismatch(prefix, toFieldEntries(snapshot, proof, fields));
 }
 
-/** Token mint: launch identity only. Machine route is a later daemon-principal check. */
-/**
- * Delivery, lease, epoch, transient Hub/database availability and opaque
- * token-context failures are not proof the host cannot launch. Identity
- * mismatches and host startup errors are.
- */
 export function isRecoverableLaunchFailure(detail: unknown): boolean {
-  const text = String(detail ?? "").trim().toLowerCase();
-  if (!text) return false;
-  if (text.includes("does not match the live authority run")) {
-    const hasIdentity = /(?:^|[\s,(])(?:agentid|channelid|executionkey)(?:$|[\s,)])/u.test(text);
-    return !hasIdentity;
-  }
-  return text.includes("connection epoch") ||
-    text.includes("allocation_daemon_reconnected") ||
-    // The Hub or its database was briefly unavailable before anything started.
-    /\bstatus 50[234]\b/u.test(text) ||
-    text.includes("authority is unavailable") ||
-    text.includes("postgresql is unavailable") ||
-    text.includes("error reading a body from connection") ||
-    text.includes("lease renewal") ||
-    (text.includes("lease") && text.includes("stale")) ||
-    text.includes("command lease") ||
-    text.includes("control connection is offline") ||
-    text.includes("control connection is closed") ||
-    text.includes("relaytransient");
+  return mbtIsRecoverableLaunchFailure(String(detail ?? ""));
 }
 
 export function agentRunTokenContextMismatch(input: {

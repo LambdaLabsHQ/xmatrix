@@ -16,6 +16,14 @@
     "#mbt/norn_core": {
       "types": "./src/generated/norn_core.d.ts",
       "default": "./src/generated/norn_core.js"
+    },
+    "#mbt/runtime_policies": {
+      "types": "./src/generated/runtime_policies.d.ts",
+      "default": "./src/generated/runtime_policies.js"
+    },
+    "#mbt/session_core": {
+      "types": "./src/generated/session_core.d.ts",
+      "default": "./src/generated/session_core.js"
     }
   },
   "scripts": {

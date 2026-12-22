@@ -1,0 +1,370 @@
+// Generated using `moon info`, DON'T EDIT IT
+package "xmatrix/hub_mbt/runtime_policies"
+
+// Values
+pub fn admin_user_deletion_blocker_failure(String, String?, String?) -> MbtDeletionBlockerFailure
+
+pub fn admission_retry_delay_ms(Double, Int32, Double) -> Double
+
+pub fn admission_stripe(String, Int32) -> Int32
+
+pub fn apply_select_projection_json(String, String) -> MbtSelectApplyResult
+
+pub fn background_admission_acquire(FixedArray[MbtBackgroundPermitHolder], Int32, Int32, Double, String, String, Double) -> MbtBackgroundAcquireResult
+
+pub fn background_admission_budget(String?, String?) -> MbtBackgroundAdmissionBudget
+
+pub fn build_admin_user_deletion_preview(MbtDeletionPolicyInput) -> MbtDeletionPreview
+
+pub fn build_agent_launch_coordinator_point(String, Double, Double, Double, Double, Double, Double, String?) -> MbtAnalyticsPoint
+
+pub fn build_approval_preview_json(String?, String, String, String?, String?, Bool, String, Bool, String) -> String
+
+pub fn build_channel_open_observation_point(String, String?, Double, Double, MbtChannelOpenPhaseMetrics) -> MbtAnalyticsPoint
+
+pub fn build_channel_reservation_cleanup_point(String, Double, Double, Double, Double, String?) -> MbtAnalyticsPoint
+
+pub fn build_connector_ingress_url(String, String, String, String) -> String
+
+pub fn build_message_coordination_point(String, String?, MbtMessageCoordinationDurations, String?, String?, String?, Bool) -> MbtAnalyticsPoint?
+
+pub fn build_postgres_admin_overview_query(String) -> String
+
+pub fn build_slow_message_coordination_log(String, String?, MbtMessageCoordinationDurations) -> MbtSlowCoordinationLog
+
+pub fn compute_live_overlay_fields(MbtLiveOverlayInput) -> MbtLiveOverlayFields
+
+pub fn compute_serialize_agent_fields(MbtSerializeAgentFieldsInput) -> MbtSerializeAgentFields
+
+pub fn connector_app_policy_db_config(String?, String?, Bool) -> MbtConnectorAppPolicyDbConfig
+
+pub fn coordination_sample_rate(String?) -> Int32
+
+pub fn coordination_slow_ms(String?) -> Int32
+
+pub fn create_channel_open_phase_metrics(String) -> MbtChannelOpenPhaseMetrics
+
+pub fn describe_resource_diff_json(String, Bool, String, Bool, String) -> String
+
+pub fn earliest_iso_timestamp(FixedArray[String], String) -> String
+
+pub fn encode_connector_secret_base64url(Bytes) -> String
+
+pub fn find_forbidden_object_key_json(String, Int32) -> String?
+
+pub fn format_live_run_admission_mismatch(String, FixedArray[MbtLiveRunFieldEntry]) -> String?
+
+pub fn format_openapi_operation_list(String, FixedArray[String], String, Int32) -> String
+
+pub fn format_openapi_output_text(Bool, String, String) -> String
+
+pub fn has_secret_key_name_json(String, Int32) -> Bool
+
+pub fn inflate_at(Bytes, Int32) -> MbtInflateResult
+
+pub fn is_connector_secret_key(String) -> Bool
+
+pub fn is_forbidden_object_key(String) -> Bool
+
+pub fn is_live_run_status(String) -> Bool
+
+pub fn is_openapi_secret_key(String) -> Bool
+
+pub fn is_recoverable_launch_failure(String) -> Bool
+
+pub fn is_substantive_channel_edit(String, String, Bool, Int32) -> Bool
+
+pub fn live_run_admission_mismatches(FixedArray[MbtLiveRunFieldEntry]) -> FixedArray[String]
+
+pub fn okf_agent_name_slug_raw(String) -> String
+
+pub fn okf_concept_document(MbtOkfPageConcept, FixedArray[String], FixedArray[String]) -> String
+
+pub fn okf_format_actor(String, String, String) -> String
+
+pub fn okf_frontmatter_title(String?) -> String?
+
+pub fn okf_index_document(String, FixedArray[MbtOkfIndexEntry], Bool) -> String
+
+pub fn okf_is_reserved_file(String) -> Bool
+
+pub fn okf_link_pages(String, FixedArray[String], FixedArray[String]) -> String
+
+pub fn okf_page_description(String) -> String?
+
+pub fn okf_resolve_bundle_path(String, String) -> String?
+
+pub fn okf_split_frontmatter(String) -> MbtOkfFrontmatterSplit
+
+pub fn okf_unlink_pages(String, String, FixedArray[String], FixedArray[String]) -> String
+
+pub fn parse_agent_channel_live_delivery_json(String, String, Bool, String) -> String?
+
+pub fn parse_agent_instance_hibernation_attachment_json(String, Double, String?, Bool, String?, Bool, Bool, Bool, String?) -> String?
+
+pub fn parse_human_channel_live_delivery_json(String, String, Bool, String) -> String?
+
+pub fn parse_select_projection_json(String) -> MbtSelectParseResult
+
+pub fn postgres_admin_overview_rolled_facts_sql(String) -> String
+
+pub fn postgres_admin_overview_state_query() -> String
+
+pub fn postgres_admin_overview_unrolled_facts_sql(String) -> String
+
+pub fn sanitize_run_launch_context_watermark_json(String) -> String?
+
+pub fn scrub_connector_secrets_json(String, Int32) -> String
+
+pub fn select_lightweight_text_task_options(FixedArray[MbtTextTaskModelOption], FixedArray[MbtTextTaskHarnessParam], String?) -> MbtLightweightTextTaskSelection
+
+pub fn split_openapi_schema_selector(String?) -> FixedArray[String]
+
+pub fn strip_openapi_secrets_json(String, Bool, Int32) -> String
+
+pub fn validate_openapi_no_secrets_json(String, String, Int32) -> String?
+
+// Errors
+
+// Types and methods
+pub(all) struct MbtAnalyticsPoint {
+  blobs : FixedArray[String]
+  doubles : FixedArray[Double]
+}
+
+pub(all) struct MbtBackgroundAcquireResult {
+  granted : Bool
+  retryAfterMs : Double
+  holders : FixedArray[MbtBackgroundPermitHolder]
+}
+
+pub(all) struct MbtBackgroundAdmissionBudget {
+  stripes : Int32
+  stripeLimit : Int32
+  stripeMaintenanceLimit : Int32
+}
+
+pub(all) struct MbtBackgroundPermitHolder {
+  holder : String
+  lane : String
+  expiresAt : Double
+}
+
+pub(all) struct MbtChannelOpenPhaseMetrics {
+  mode : String
+  authParseWallMs : Double
+  historyWallMs : Double
+  bundleWallMs : Double
+  privateResultsWallMs : Double
+  privateRefsFirstWallMs : Double
+  privateObjectsWallMs : Double
+  privateRefsReauthWallMs : Double
+  editsAndPagesWallMs : Double
+  launchesWallMs : Double
+  memoryContextWallMs : Double
+  sidecarsWallMs : Double
+  revocationWallMs : Double
+  historyRowCount : Double
+  privateResultCount : Double
+}
+
+pub(all) struct MbtConnectorAppPolicyDbConfig {
+  ok : Bool
+  error : String
+  connectionString : String
+  shardId : String
+  applicationName : String
+  hasConnectTimeoutMs : Bool
+  connectTimeoutMs : Int32
+  statementTimeoutMs : Int32
+  transactionTimeoutMs : Int32
+  lockTimeoutMs : Int32
+}
+
+pub(all) struct MbtDeletionBlocker {
+  kind : String
+  spaceId : String?
+  name : String?
+  hasMembers : Bool
+  members : Int32
+}
+
+pub(all) struct MbtDeletionBlockerFailure {
+  code : String
+  status : Int32
+  message : String
+}
+
+pub(all) struct MbtDeletionOwnedSpace {
+  spaceId : String
+  name : String
+  members : Int32
+  hasPaidSubscription : Bool
+  hasPendingCheckout : Bool
+  isPinned : Bool
+}
+
+pub(all) struct MbtDeletionPolicyInput {
+  actorUserId : String
+  targetUserId : String
+  targetIsPlatformAdmin : Bool
+  hasAuthUser : Bool
+  authUserEmail : String?
+  requestState : String?
+  fencesCleared : Bool
+  ownedSpaces : FixedArray[MbtDeletionOwnedSpace]
+  memberships : FixedArray[MbtDeletionSpaceImpact]
+  activeExecutions : Int32
+  credentialCapacityExceeded : Bool
+  overflow : Bool
+}
+
+pub(all) struct MbtDeletionPreview {
+  userId : String
+  email : String?
+  eligible : Bool
+  blockers : FixedArray[MbtDeletionBlocker]
+  soloOwnedSpacesToClose : FixedArray[MbtDeletionSpaceImpact]
+  membershipsToRemove : FixedArray[MbtDeletionSpaceImpact]
+}
+
+pub(all) struct MbtDeletionSpaceImpact {
+  spaceId : String
+  name : String
+}
+
+pub(all) struct MbtInflateResult {
+  ok : Bool
+  error : String
+  data : Bytes
+  end : Int32
+}
+
+pub(all) struct MbtLightweightTextTaskSelection {
+  model : String?
+  effort : String?
+}
+
+pub(all) struct MbtLiveOverlayFields {
+  ok : Bool
+  channelInstanceId : String
+  agentName : String
+  label : String
+  connectedAt : String
+  lastSeenAt : String
+  status : String
+  offlineReason : String?
+}
+
+pub(all) struct MbtLiveOverlayInput {
+  sessionChannelInstanceId : String?
+  existingChannelInstanceId : String?
+  existingAgentName : String?
+  sessionAgentName : String?
+  existingLabel : String?
+  existingConnectedAt : String?
+  sessionConnectedAt : String
+  sessionLastSeenAt : String
+  nowIso : String
+  inputStatus : String?
+  runInstanceStatus : String?
+  inputOfflineReason : String?
+}
+
+pub(all) struct MbtLiveRunFieldEntry {
+  field : String
+  snapshotPresent : Bool
+  proofPresent : Bool
+  equal : Bool
+  statusValue : String
+}
+
+pub(all) struct MbtMessageCoordinationDurations {
+  routeMs : Double
+  prepareMs : Double
+  reserveMs : Double
+  encodeMs : Double
+  appendMs : Double
+  confirmMs : Double
+  totalMs : Double
+}
+
+pub(all) struct MbtOkfFrontmatterSplit {
+  frontmatter : String?
+  body : String
+}
+
+pub(all) struct MbtOkfIndexEntry {
+  name : String
+  title : String
+  description : String?
+  directory : Bool
+}
+
+pub(all) struct MbtOkfPageConcept {
+  pageId : String
+  title : String
+  revision : Int32
+  body : String
+  actor : String
+  createdAt : String
+  resource : String
+}
+
+pub(all) struct MbtSelectApplyResult {
+  isUndefined : Bool
+  valueJson : String
+}
+
+pub(all) struct MbtSelectParseResult {
+  ok : Bool
+  error : String
+  projectionJson : String
+}
+
+pub(all) struct MbtSerializeAgentFields {
+  channelInstanceId : String
+  label : String
+  status : String
+  offlineReason : String?
+}
+
+pub(all) struct MbtSerializeAgentFieldsInput {
+  agentName : String
+  sessionChannelInstanceId : String?
+  inputStatus : String?
+  runInstanceStatus : String
+  inputOfflineReason : String?
+}
+
+pub(all) struct MbtSlowCoordinationLog {
+  shouldLog : Bool
+  isWarn : Bool
+  errorCode : String
+  routeMs : Double
+  prepareMs : Double
+  reserveMs : Double
+  encodeMs : Double
+  appendMs : Double
+  confirmMs : Double
+  totalMs : Double
+}
+
+pub(all) struct MbtTextTaskHarnessParam {
+  id : String
+  category : String?
+  options : FixedArray[String]
+}
+
+pub(all) struct MbtTextTaskModelOption {
+  model : String
+  names : FixedArray[String]
+  description : String?
+  efforts : FixedArray[String]
+  isDefault : Bool
+  allowed : Bool
+}
+
+// Type aliases
+
+// Traits
