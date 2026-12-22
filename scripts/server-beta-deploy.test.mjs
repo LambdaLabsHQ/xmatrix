@@ -78,7 +78,7 @@ test("serverBetaTagMessage and buildServerBetaReceipt satisfy release-train and 
     version: "4.16.1-beta.422",
     scope: ["hub", "web"],
     deploySha: SHA,
-    runId: 999,
+    runId: 51175025886,
     runAttempt: 1,
     serverUrl: "https://github.com",
     repository: "LambdaLabsHQ/xmatrix",
@@ -89,9 +89,10 @@ test("serverBetaTagMessage and buildServerBetaReceipt satisfy release-train and 
     scope: "hub,web",
     sha: SHA,
     tag: "xmatrix-v4.16.1-beta.422",
-    runId: 999,
+    runId: 51175025886,
     runAttempt: 1,
   });
+  assert.equal(verified.runUrl, "https://github.com/LambdaLabsHQ/xmatrix/actions/runs/51175025886");
   assert.equal(verified.releaseTag, "xmatrix-v4.16.1-beta.422");
 });
 
