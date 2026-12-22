@@ -157,17 +157,12 @@ export function createImageViewer(host: ImageViewerHost) {
   let syncedZoomReadout: HTMLButtonElement | null = null;
   let promotedImage: HTMLImageElement | null = null;
   let promotedTrack: HTMLElement | null = null;
+  type StyleSlot = { element: HTMLElement | null; transform: string; opacity: string };
   const written = {
-    image: null as HTMLImageElement | null,
-    imageTransform: "",
-    imageOpacity: "",
-    track: null as HTMLElement | null,
-    trackTransform: "",
-    trackOpacity: "",
-    backdrop: null as HTMLElement | null,
-    backdropOpacity: "",
-    chrome: null as HTMLElement | null,
-    chromeOpacity: "",
+    image: { element: null, transform: "", opacity: "" } as StyleSlot,
+    track: { element: null, transform: "", opacity: "" } as StyleSlot,
+    backdrop: { element: null, transform: "", opacity: "" } as StyleSlot,
+    chrome: { element: null, transform: "", opacity: "" } as StyleSlot,
   };
   let cachedViewport: { left: number; top: number; right: number; bottom: number; width: number; height: number } | null = null;
   let cachedImage: { element: HTMLImageElement; width: number; height: number } | null = null;
@@ -181,6 +176,27 @@ export function createImageViewer(host: ImageViewerHost) {
     isOpen: boolean;
   };
   let compositor: CompositorJob | null = null;
+
+  function clearPromoted() {
+    if (promotedImage) promotedImage.style.willChange = "";
+    if (promotedTrack) promotedTrack.style.willChange = "";
+    promotedImage = null;
+    promotedTrack = null;
+  }
+
+  function writeStyle(slot: StyleSlot, element: HTMLElement | null, opacity: string, transform?: string) {
+    if (!element) return;
+    const same = slot.element === element;
+    slot.element = element;
+    if (transform !== undefined && (!same || transform !== slot.transform)) {
+      slot.transform = transform;
+      element.style.transform = transform;
+    }
+    if (!same || opacity !== slot.opacity) {
+      slot.opacity = opacity;
+      element.style.opacity = opacity;
+    }
+  }
 
   function activeImage() {
     return host.images.get(host.state().activeId) ?? null;
@@ -249,10 +265,16 @@ export function createImageViewer(host: ImageViewerHost) {
   }
 
   function resetWritten() {
-    written.image = null;
-    written.track = null;
-    written.backdrop = null;
-    written.chrome = null;
+    written.image.element = null;
+    written.track.element = null;
+    written.backdrop.element = null;
+    written.chrome.element = null;
+  }
+
+  function updatePromoted<T extends HTMLElement>(current: T | null, next: T | null): T | null {
+    if (current && current !== next) current.style.willChange = "";
+    if (next && current !== next && !next.style.willChange) next.style.willChange = "transform";
+    return next;
   }
 
   function syncWillChange() {
@@ -279,84 +301,23 @@ export function createImageViewer(host: ImageViewerHost) {
       ),
     );
 
-    const nextImage = imageActive ? image : null;
-    if (promotedImage && promotedImage !== nextImage) {
-      promotedImage.style.willChange = "";
-      promotedImage = null;
-    }
-    if (nextImage && promotedImage !== nextImage) {
-      if (!nextImage.style.willChange) nextImage.style.willChange = "transform";
-      promotedImage = nextImage;
-    }
-
-    const nextTrack = trackActive ? track : null;
-    if (promotedTrack && promotedTrack !== nextTrack) {
-      promotedTrack.style.willChange = "";
-      promotedTrack = null;
-    }
-    if (nextTrack && promotedTrack !== nextTrack) {
-      if (!nextTrack.style.willChange) nextTrack.style.willChange = "transform";
-      promotedTrack = nextTrack;
-    }
+    promotedImage = updatePromoted(promotedImage, imageActive ? image : null);
+    promotedTrack = updatePromoted(promotedTrack, trackActive ? track : null);
   }
 
   function render() {
     const image = activeImage();
-    if (image) {
-      const transform = `translate3d(${motion.x.value}px, ${motion.y.value}px, 0) scale(${motion.scale.value})`;
-      const opacity = motion.opacity.value >= 1 ? "" : String(clamp(motion.opacity.value, 0, 1));
-      if (written.image !== image) {
-        written.image = image;
-        written.imageTransform = transform;
-        written.imageOpacity = opacity;
-        image.style.transform = transform;
-        image.style.opacity = opacity;
-      } else {
-        if (transform !== written.imageTransform) {
-          written.imageTransform = transform;
-          image.style.transform = transform;
-        }
-        if (opacity !== written.imageOpacity) {
-          written.imageOpacity = opacity;
-          image.style.opacity = opacity;
-        }
-      }
-    }
+    writeStyle(
+      written.image,
+      image,
+      motion.opacity.value >= 1 ? "" : String(clamp(motion.opacity.value, 0, 1)),
+      `translate3d(${motion.x.value}px, ${motion.y.value}px, 0) scale(${motion.scale.value})`,
+    );
     // The controls dim with the backdrop, so a dismiss drag fades them with it.
     const backdrop = String(clamp(motion.backdrop.value, 0, 1));
-    const track = host.track();
-    if (track) {
-      const transform = `translate3d(${motion.track.value}px, 0, 0)`;
-      const opacity = fadeOut ? backdrop : "";
-      if (written.track !== track) {
-        written.track = track;
-        written.trackTransform = transform;
-        written.trackOpacity = opacity;
-        track.style.transform = transform;
-        track.style.opacity = opacity;
-      } else {
-        if (transform !== written.trackTransform) {
-          written.trackTransform = transform;
-          track.style.transform = transform;
-        }
-        if (opacity !== written.trackOpacity) {
-          written.trackOpacity = opacity;
-          track.style.opacity = opacity;
-        }
-      }
-    }
-    const backdropElement = host.backdrop();
-    if (backdropElement && (written.backdrop !== backdropElement || backdrop !== written.backdropOpacity)) {
-      written.backdrop = backdropElement;
-      written.backdropOpacity = backdrop;
-      backdropElement.style.opacity = backdrop;
-    }
-    const chrome = host.chrome();
-    if (chrome && (written.chrome !== chrome || backdrop !== written.chromeOpacity)) {
-      written.chrome = chrome;
-      written.chromeOpacity = backdrop;
-      chrome.style.opacity = backdrop;
-    }
+    writeStyle(written.track, host.track(), fadeOut ? backdrop : "", `translate3d(${motion.track.value}px, 0, 0)`);
+    writeStyle(written.backdrop, host.backdrop(), backdrop);
+    writeStyle(written.chrome, host.chrome(), backdrop);
     const heading = compositor?.isOpen ? FIT_VIEW.scale : headingFor(motion.scale);
     const zoomed = heading > ZOOMED_SCALE;
     const percent = Math.round((heading / naturalScale) * 100);
@@ -501,12 +462,10 @@ export function createImageViewer(host: ImageViewerHost) {
     cancelScheduledRender();
     stopLoop();
     const bound: Array<{ channel: Channel; track: SpringTrack }> = [];
-    if (options.x) bound.push({ channel: motion.x, track: options.x });
-    if (options.y) bound.push({ channel: motion.y, track: options.y });
-    if (options.scale) bound.push({ channel: motion.scale, track: options.scale });
-    if (options.opacity) bound.push({ channel: motion.opacity, track: options.opacity });
-    if (options.backdrop) bound.push({ channel: motion.backdrop, track: options.backdrop });
-    if (options.track) bound.push({ channel: motion.track, track: options.track });
+    for (const key of ["x", "y", "scale", "opacity", "backdrop", "track"] as const) {
+      const track = options[key];
+      if (track) bound.push({ channel: motion[key], track });
+    }
     if (bound.length === 0) {
       syncWillChange();
       options.onFinish?.();
@@ -534,6 +493,22 @@ export function createImageViewer(host: ImageViewerHost) {
     syncWillChange();
     render();
 
+    const finishJob = (cancelAnimations: boolean) => {
+      if (compositor !== job) return;
+      compositor = null;
+      for (const { channel, track } of job.channels) holdChannel(channel, track.target);
+      if (cancelAnimations) {
+        for (const animation of job.animations) animation.cancel();
+      }
+      clearWillChange(job.willChangeElements);
+      promotedImage = null;
+      promotedTrack = null;
+      resetWritten();
+      render();
+      syncWillChange();
+      options.onFinish?.();
+    };
+
     const play = () => {
       if (compositor !== job || closed) return;
       const timing: KeyframeAnimationOptions = { duration, easing: "linear", fill: "forwards" };
@@ -546,13 +521,8 @@ export function createImageViewer(host: ImageViewerHost) {
       }
       if (options.backdrop) {
         const frames = sampleOpacityKeyframes(options.backdrop, duration);
-        const backdropElement = host.backdrop();
-        const chrome = host.chrome();
-        if (backdropElement) animations.push(backdropElement.animate(frames, timing));
-        if (chrome) animations.push(chrome.animate(frames, timing));
-        if (fadeOut) {
-          const trackEl = host.track();
-          if (trackEl) animations.push(trackEl.animate(frames, timing));
+        for (const el of [host.backdrop(), host.chrome(), fadeOut ? host.track() : null]) {
+          if (el) animations.push(el.animate(frames, timing));
         }
       }
       if (options.track) {
@@ -567,30 +537,10 @@ export function createImageViewer(host: ImageViewerHost) {
       }
       job.animations = animations;
       if (animations.length === 0) {
-        compositor = null;
-        for (const { channel, track } of job.channels) holdChannel(channel, track.target);
-        clearWillChange(job.willChangeElements);
-        promotedImage = null;
-        promotedTrack = null;
-        resetWritten();
-        render();
-        syncWillChange();
-        options.onFinish?.();
+        finishJob(false);
         return;
       }
-      void Promise.allSettled(animations.map((animation) => animation.finished)).then(() => {
-        if (compositor !== job) return;
-        compositor = null;
-        for (const { channel, track } of job.channels) holdChannel(channel, track.target);
-        for (const animation of job.animations) animation.cancel();
-        clearWillChange(job.willChangeElements);
-        promotedImage = null;
-        promotedTrack = null;
-        resetWritten();
-        render();
-        syncWillChange();
-        options.onFinish?.();
-      });
+      void Promise.allSettled(animations.map((animation) => animation.finished)).then(() => finishJob(true));
     };
 
     if (options.waitQuiet) job.cancelWait = whenQuiet(play);
@@ -1317,14 +1267,7 @@ export function createImageViewer(host: ImageViewerHost) {
     stopLoop();
     cancelTapTimer();
     if (closeTimer !== null) clearTimeout(closeTimer);
-    if (promotedImage) {
-      promotedImage.style.willChange = "";
-      promotedImage = null;
-    }
-    if (promotedTrack) {
-      promotedTrack.style.willChange = "";
-      promotedTrack = null;
-    }
+    clearPromoted();
   }
 
   return {

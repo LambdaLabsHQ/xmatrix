@@ -14,76 +14,54 @@ import { cn } from "@/lib/utils";
 
 import { Face } from "./face";
 import {
-  MOBILE_SPACE_OPTION_CLASS,
-  MOBILE_SPACE_SHEET_CLASS,
-  MOBILE_SPACE_SHEET_GRABBER_CLASS,
-  MOBILE_SPACE_SHEET_HEADER_CLASS,
-} from "./workspace-shell-constants";
-import {
-  cellId,
-  tightest,
-  type FleetMatrixCell,
-  type FleetMatrixCellKey,
-  type FleetMatrixColumn,
-  type FleetMatrixEditor,
+  cellId, FleetCellUnsupported, tightest, type FleetMatrixCell, type FleetMatrixSharedProps,
 } from "./fleet-matrix";
 import {
-  MOBILE_MATRIX_CELL_CLASS,
-  MOBILE_MATRIX_HEADING_CLASS,
-  MOBILE_MATRIX_MACHINE_NAME_CLASS,
-  MOBILE_MATRIX_ROOT_CLASS,
-  MOBILE_MATRIX_SECTION_CLASS,
-  mobileMatrixGridStyle,
+  MOBILE_MATRIX_CELL_CLASS, MOBILE_MATRIX_HEADING_CLASS, MOBILE_MATRIX_MACHINE_NAME_CLASS,
+  MOBILE_MATRIX_ROOT_CLASS, MOBILE_MATRIX_SECTION_CLASS, mobileMatrixGridStyle,
 } from "./fleet-matrix-frames";
 import { MachineGlyph } from "./machine-glyph";
 import { meterTone, type MachineGlanceReading } from "./machine-load";
 import { MachineLoadGlanceBars } from "./machine-load-panel";
 import type { MachineOs } from "./machine-os";
 import { listenForOverlayDismissal } from "./use-overlay-dismiss";
+import {
+  MOBILE_SPACE_OPTION_CLASS, MOBILE_SPACE_SHEET_CLASS,
+  MOBILE_SPACE_SHEET_GRABBER_CLASS, MOBILE_SPACE_SHEET_HEADER_CLASS,
+} from "./workspace-shell-constants";
 
 export type MobileMatrixRow = {
   key: string;
   name: string;
   os: MachineOs;
-  /** Whether the reader owns this machine and can install agents on it. */
   own: boolean;
   online: boolean;
   stalled?: boolean;
   dimmed: boolean;
   group?: string;
-  /** Tag for the device currently running the app, when known. */
   localTag?: ReactNode;
-  /** Inline exception beside the machine name (sign-in, limit, unresponsive). */
   exception?: string | null;
-  /** Inline strained system readings (CPU / Mem / Disk >= 70%). */
   loadAlerts: readonly MachineGlanceReading[];
-  /** Quiet context beside offline or teammate machines (e.g. "Offline · 5h ago", "Alex"). */
   quietNote?: string | null;
   onOpenMachine?: () => void;
   cells: Record<string, FleetMatrixCell>;
 };
 
-/** Short human exception phrase placed directly beside the machine name on mobile. */
+const MOBILE_ATTENTION_SUFFIX: Record<string, string> = {
+  Install: "is not installed",
+  Unavailable: "is not available",
+  "Sign in": "needs sign-in",
+  Update: "needs update",
+  "No balance": "has no balance",
+  "Out of quota": "out of quota",
+  Refused: "refused by its provider",
+  "Set up": "needs setup",
+};
+
 export function mobileAttentionPhrase(harness: string, label: string): string {
-  if (label === "Install") return `${harness} is not installed`;
-  if (label === "Unavailable") return `${harness} is not available`;
-  if (label === "Sign in") return `${harness} needs sign-in`;
-  if (label === "Update") return `${harness} needs update`;
-  if (label === "No balance") return `${harness} has no balance`;
-  if (label === "Out of quota") return `${harness} out of quota`;
-  if (label === "Refused") return `${harness} refused by its provider`;
-  if (label === "Set up") return `${harness} needs setup`;
-  return `${harness} ${label}`;
+  return `${harness} ${MOBILE_ATTENTION_SUFFIX[label] ?? label}`;
 }
 
-/**
- * Two-layer avatar matrix for a phone:
- * 1. Base map (always calm): machine name above a full-width aligned strip of
- *    agent avatars (color = ready, dimmed = off, dashed ghost / dot = absent).
- * 2. Events (drawn only when active): subtle pulse ring when working, amber
- *    ring + semantic badge + inline machine note when waiting on a person,
- *    quota bar and load reading only under strain (>= 70%).
- */
 export function MobileAvatarMatrix({
   columns,
   rows,
@@ -95,43 +73,33 @@ export function MobileAvatarMatrix({
   editors,
   addColumn,
   addRow,
-}: {
-  columns: FleetMatrixColumn[];
-  rows: MobileMatrixRow[];
+}: FleetMatrixSharedProps<MobileMatrixRow> & {
   ownMachineCount: number;
   attentionCount: number;
   workingCount: number;
-  selected: FleetMatrixCellKey | null;
-  onSelect: (cell: FleetMatrixCellKey | null) => void;
-  editors: FleetMatrixEditor[];
-  addColumn?: { options: Array<{ harness: string; name: string }>; onAdd: (harness: string) => void };
-  addRow?: { open: boolean; onToggle: () => void; content: ReactNode };
 }) {
   const [choosingColumn, setChoosingColumn] = useState(false);
   const pulseVisibilityRef = useAnimationVisibility(workingCount > 0 && attentionCount === 0);
   const selectedId = selected ? cellId(selected) : null;
   const hasAddableColumn = Boolean(addColumn && addColumn.options.length > 0);
-  // Fewer than 3 agents: show a dashed + slot inline at the end of each online own row.
   const showInlineAdd = columns.length < 3 && hasAddableColumn;
   const slotCount = columns.length + (showInlineAdd ? 1 : 0);
-  const scrollable = slotCount > 8;
   const gridStyle = mobileMatrixGridStyle(slotCount);
-  // A missing agent is a quiet dot. It is drawn as the agent's outline only where most of the reader's own machines
-  // have it (two at least): there it reads as the one that is missing, and the grid is not filled with outlines.
-  const ownRows = rows.filter((row) => row.own);
-  const peerPresent = new Set(columns.map((column) => column.harness).filter((harness) => {
-    const have = ownRows.filter((row) => ["agent", "off"].includes(row.cells[harness]?.kind ?? "")).length;
+  const ownRows = rows.filter((r) => r.own);
+  const peerPresent = new Set(columns.map((c) => c.harness).filter((harness) => {
+    const have = ownRows.filter((r) => ["agent", "off"].includes(r.cells[harness]?.kind ?? "")).length;
     return have >= 2 && have * 2 > ownRows.length;
   }));
   let inlineAddAssigned = false;
 
   const firstAttentionCell = (() => {
     for (const row of rows) {
-      for (const column of columns) {
-        const cell = row.cells[column.harness];
-        if (cell?.kind === "agent" && cell.state === "attention") {
-          return { row: row.key, harness: column.harness };
-        }
+      for (const col of columns) {
+        const cell = row.cells[col.harness];
+        if (cell?.kind === "agent" && cell.state === "attention") return {
+          row: row.key,
+          harness: col.harness,
+        };
       }
     }
     return null;
@@ -147,11 +115,8 @@ export function MobileAvatarMatrix({
                 <button
                   type="button"
                   onClick={() => onSelect(firstAttentionCell)}
-                  className={cn(
-                    "inline-flex items-center gap-1 rounded-full bg-foreground/[0.05] px-2.5 py-0.5 text-xs font-bold transition-colors active:bg-foreground/[0.1]",
-                    statusInkClass("attention"),
-                  )}
                   data-testid="fleet-attention-count"
+                  className={cn("inline-flex items-center gap-1 rounded-full bg-foreground/[0.05] px-2.5 py-0.5 text-xs font-bold transition-colors active:bg-foreground/[0.1]", statusInkClass("attention"))}
                 >
                   <span>{attentionCount} {attentionCount === 1 ? "needs" : "need"} attention</span>
                   <ChevronRight className="size-3.5 shrink-0 opacity-75" aria-hidden="true" />
@@ -183,34 +148,31 @@ export function MobileAvatarMatrix({
         const canAddInline = showInlineAdd && row.own && row.online;
         const assignAddTestId = canAddInline && !inlineAddAssigned;
         if (assignAddTestId) inlineAddAssigned = true;
-
         const headingCopy = (
           <>
             <span className="app-tool-state-icon flex size-4 shrink-0 items-center justify-center"
               data-state={row.stalled ? "attention" : row.online ? "running" : "offline"} aria-hidden="true">
               <MachineGlyph os={row.os} className="size-4" />
             </span>
-            {/* Keep the machine name and strained load readings legible on line 1;
-                place exceptions on a full-width sub-line so they never collide or truncate mid-word. */}
             <span className={MOBILE_MATRIX_MACHINE_NAME_CLASS}>{row.name}</span>
             {row.localTag}
             {row.loadAlerts.length > 0 && <span className="shrink-0"><MachineLoadGlanceBars glance={row.loadAlerts} /></span>}
-            {!row.exception && row.quietNote && (
-              <span className="min-w-0 truncate text-xs text-muted-foreground">{row.quietNote}</span>
-            )}
+            {!row.exception && row.quietNote && <span className="min-w-0 truncate text-xs text-muted-foreground">{row.quietNote}</span>}
           </>
         );
 
         return (
           <div key={row.key}>
-            {groupLabel && (
-              <h2 className="pt-4 pb-1 text-xs font-bold text-muted-foreground">{groupLabel}</h2>
-            )}
+            {groupLabel && <h2 className="pt-4 pb-1 text-xs font-bold text-muted-foreground">{groupLabel}</h2>}
             <section aria-label={row.name} data-testid="fleet-machine"
               className={cn(MOBILE_MATRIX_SECTION_CLASS, index > 0 && !groupLabel && "border-t border-foreground/[0.08]", row.dimmed && "opacity-60")}>
               {row.onOpenMachine ? (
-                <button type="button" data-testid="machine-row" onClick={row.onOpenMachine}
-                  className={cn(MOBILE_MATRIX_HEADING_CLASS, row.exception && "pb-0.5")}>
+                <button
+                  type="button"
+                  data-testid="machine-row"
+                  onClick={row.onOpenMachine}
+                  className={cn(MOBILE_MATRIX_HEADING_CLASS, row.exception && "pb-0.5")}
+                >
                   {headingCopy}
                   <ChevronRight className="ml-auto size-3.5 shrink-0 text-muted-foreground/45" aria-hidden="true" />
                 </button>
@@ -222,28 +184,39 @@ export function MobileAvatarMatrix({
                   {row.exception}
                 </p>
               )}
-
-              <div
-                className={cn(
-                  scrollable && "-mx-[var(--mobile-content-inset,1rem)] overflow-x-auto pl-[var(--mobile-content-inset,1rem)] pr-8 scroll-px-[var(--mobile-content-inset,1rem)] snap-x [mask-image:linear-gradient(to_right,black_0,black_calc(100%-28px),transparent_100%)]",
-                )}
-              >
+              <div className={cn(
+                slotCount > 8 && "-mx-[var(--mobile-content-inset,1rem)] overflow-x-auto pl-[var(--mobile-content-inset,1rem)] pr-8 scroll-px-[var(--mobile-content-inset,1rem)] snap-x [mask-image:linear-gradient(to_right,black_0,black_calc(100%-28px),transparent_100%)]",
+              )}>
                 <div className="grid items-center" style={gridStyle}>
                   {columns.map((column) => {
                     const id = cellId({ row: row.key, harness: column.harness });
-                    const cell = row.cells[column.harness] ?? { kind: "unknown" };
                     return (
-                      <MobileAvatarCell key={column.harness} cell={cell} harness={column.harness} machine={row.name}
-                        id={id} selected={id === selectedId} offline={row.dimmed}
+                      <MobileAvatarCell
+                        key={column.harness}
+                        cell={row.cells[column.harness] ?? { kind: "unknown" }}
+                        harness={column.harness}
+                        machine={row.name}
+                        id={id}
+                        selected={id === selectedId}
+                        offline={row.dimmed}
                         ghostHint={row.own && row.online && peerPresent.has(column.harness) && rows.length > 1}
-                        onSelect={() => onSelect(id === selectedId ? null : { row: row.key, harness: column.harness })} />
+                        onSelect={() => onSelect(id === selectedId ? null : {
+                          row: row.key,
+                          harness: column.harness,
+                        })}
+                      />
                     );
                   })}
                   {canAddInline && (
-                    <button type="button" onClick={() => setChoosingColumn(true)} aria-expanded={choosingColumn}
-                      aria-haspopup="menu" data-testid={assignAddTestId ? "fleet-add-column" : undefined}
+                    <button
+                      type="button"
+                      onClick={() => setChoosingColumn(true)}
+                      aria-expanded={choosingColumn}
+                      aria-haspopup="menu"
+                      data-testid={assignAddTestId ? "fleet-add-column" : undefined}
                       aria-label="Add an agent"
-                      className="flex flex-col items-center justify-center gap-1 rounded-xl py-1 text-muted-foreground hover:text-foreground">
+                      className="flex flex-col items-center justify-center gap-1 rounded-xl py-1 text-muted-foreground hover:text-foreground"
+                    >
                       <span className="flex size-8 items-center justify-center rounded-full border border-dashed border-foreground/25">
                         <Plus className="size-3.5" aria-hidden="true" />
                       </span>
@@ -259,16 +232,19 @@ export function MobileAvatarMatrix({
 
       {addRow && (
         <div className="border-t border-dashed border-foreground/12 pt-3">
-          <button type="button" onClick={addRow.onToggle} aria-expanded={addRow.open} data-testid="fleet-add-row"
-            className="group block w-full text-left">
+          <button
+            type="button"
+            onClick={addRow.onToggle}
+            aria-expanded={addRow.open}
+            data-testid="fleet-add-row"
+            className="group block w-full text-left"
+          >
             <span className="flex items-center gap-1.5 text-[14px] font-semibold text-muted-foreground transition-colors group-hover:text-foreground">
               <Plus className={cn("size-4 shrink-0 transition-transform", addRow.open && "rotate-45")} aria-hidden="true" />
               <span>Add a machine</span>
             </span>
             {ownMachineCount <= 1 && (
-              <span className="mt-0.5 block text-xs text-muted-foreground/80">
-                Keep agents running when this computer sleeps
-              </span>
+              <span className="mt-0.5 block text-xs text-muted-foreground/80">Keep agents running when this computer sleeps</span>
             )}
             <span className="mt-2 grid items-center" style={gridStyle} aria-hidden="true">
               {Array.from({ length: Math.min(Math.max(columns.length, 2), 8) }).map((_, slot) => (
@@ -300,14 +276,8 @@ export function MobileAvatarMatrix({
 }
 
 function MobileAvatarCell({ cell, harness, machine, id, selected, offline, ghostHint, onSelect }: {
-  cell: FleetMatrixCell;
-  harness: string;
-  machine: string;
-  id: string;
-  selected: boolean;
-  offline: boolean;
-  ghostHint: boolean;
-  onSelect: () => void;
+  cell: FleetMatrixCell; harness: string; machine: string; id: string;
+  selected: boolean; offline: boolean; ghostHint: boolean; onSelect: () => void;
 }) {
   const working = cell.kind === "agent" && cell.working > 0;
   const attention = cell.kind === "agent" && cell.state === "attention";
@@ -315,20 +285,27 @@ function MobileAvatarCell({ cell, harness, machine, id, selected, offline, ghost
   if (cell.kind === "unknown") return <span className="flex flex-col items-center py-1" aria-hidden="true"><span className="size-8" /><span className="mt-1 h-1" /></span>;
   if (cell.kind === "unsupported") {
     return (
-      <span className="flex flex-col items-center justify-center py-1" data-testid="fleet-cell" data-state="unsupported"
-        title={`${harness} cannot run on ${machine}`}>
-        <span className="size-8" aria-hidden="true" />
-        <span className="mt-1 h-1" aria-hidden="true" />
-        <span className="sr-only">{harness} cannot run on {machine}</span>
-      </span>
+      <FleetCellUnsupported
+        harness={harness}
+        machine={machine}
+        className="flex flex-col items-center justify-center py-1"
+      >
+        <span className="size-8" aria-hidden="true" /><span className="mt-1 h-1" aria-hidden="true" />
+      </FleetCellUnsupported>
     );
   }
 
   const edits = { type: "button" as const, onClick: onSelect, "data-cell": id, "aria-expanded": selected, "aria-haspopup": "dialog" as const };
-  const buttonClass = cn(
-    MOBILE_MATRIX_CELL_CLASS,
-    "transition-colors snap-start",
-    selected && "bg-foreground/[0.05] ring-2 ring-foreground/65",
+  const buttonClass = cn(MOBILE_MATRIX_CELL_CLASS, "transition-colors snap-start", selected && "bg-foreground/[0.05] ring-2 ring-foreground/65");
+  const face = (size: "sm" | "xs", className?: string) => (
+    <Face
+      of={{ kind: "agent", name: harness, harness }}
+      size={size}
+      shape="circle"
+      showKindBadge={false}
+      glass={false}
+      className={className}
+    />
   );
 
   if (cell.busy) {
@@ -336,38 +313,30 @@ function MobileAvatarCell({ cell, harness, machine, id, selected, offline, ghost
       <button {...edits} data-testid={cell.kind === "agent" ? "agent-row" : "fleet-cell"} data-state="busy"
         aria-label={`${harness} on ${machine}: ${cell.busy}`} className={buttonClass}>
         <span className="relative flex size-8 items-center justify-center">
-          <Face of={{ kind: "agent", name: harness, harness }} size="sm" shape="circle" showKindBadge={false} glass={false} className="opacity-40" />
+          {face("sm", "opacity-40")}
           <AnimatedIcon icon={Loader2} className="absolute size-4 animate-spin text-foreground" />
         </span>
         <span className="h-1" aria-hidden="true" />
       </button>
     );
   }
-
-  if (cell.kind === "absent") {
+  if (cell.kind === "absent" || cell.kind === "off") {
+    const isAbsent = cell.kind === "absent";
     return (
-      <button {...edits} data-testid="fleet-cell" data-state="absent" data-outline={ghostHint ? "" : undefined}
-        aria-label={`${harness} is not installed on ${machine}`} className={buttonClass}>
+      <button
+        {...edits}
+        data-testid="fleet-cell"
+        data-state={cell.kind}
+        data-outline={isAbsent && ghostHint ? "" : undefined}
+        aria-label={isAbsent ? `${harness} is not installed on ${machine}` : `${harness} on ${machine}: off in this Space`}
+        className={buttonClass}
+      >
         <span className="flex size-8 items-center justify-center">
-          {ghostHint ? (
+          {!isAbsent ? face("sm", "opacity-35 grayscale") : ghostHint ? (
             <span className="flex size-8 items-center justify-center rounded-full border border-dashed border-foreground/25">
-              <Face of={{ kind: "agent", name: harness, harness }} size="xs" shape="circle" showKindBadge={false} glass={false} className="opacity-30 grayscale" />
+              {face("xs", "opacity-30 grayscale")}
             </span>
-          ) : (
-            <span className="size-1.5 rounded-full bg-foreground/20" aria-hidden="true" />
-          )}
-        </span>
-        <span className="h-1" aria-hidden="true" />
-      </button>
-    );
-  }
-
-  if (cell.kind === "off") {
-    return (
-      <button {...edits} data-testid="fleet-cell" data-state="off"
-        aria-label={`${harness} on ${machine}: off in this Space`} className={buttonClass}>
-        <span className="flex size-8 items-center justify-center">
-          <Face of={{ kind: "agent", name: harness, harness }} size="sm" shape="circle" showKindBadge={false} glass={false} className="opacity-35 grayscale" />
+          ) : <span className="size-1.5 rounded-full bg-foreground/20" aria-hidden="true" />}
         </span>
         <span className="h-1" aria-hidden="true" />
       </button>
@@ -376,15 +345,6 @@ function MobileAvatarCell({ cell, harness, machine, id, selected, offline, ghost
 
   const worst = tightest(cell.usage)[0];
   const strainedQuota = worst && meterTone(worst.percent) !== "green" ? worst : null;
-  const attentionBadge = attention && (
-    <span aria-hidden="true"
-      className="absolute -top-1 -right-1 flex size-4 items-center justify-center rounded-full bg-[var(--m-ink-attention,var(--accent))] text-[var(--app-panel-paper,white)] ring-[1.5px] ring-[var(--app-panel-paper,var(--background))]">
-      {cell.label === "Sign in" ? <KeyRound className="size-2.5" strokeWidth={2.5} />
-        : cell.label === "Update" ? <ArrowUp className="size-2.5" strokeWidth={2.75} />
-          : <span className="text-[10px] font-black leading-none">!</span>}
-    </span>
-  );
-
   return (
     <button {...edits} data-testid="agent-row" data-state={cell.state}
       aria-label={`${cell.name ?? harness} on ${machine}: ${cell.detail}`} className={buttonClass}>
@@ -394,15 +354,24 @@ function MobileAvatarCell({ cell, harness, machine, id, selected, offline, ghost
           <span ref={ringVisibilityRef} aria-hidden="true"
             className="pointer-events-none absolute -inset-1 rounded-full border-2 border-[var(--m-ink-running,var(--foreground))]/40 animate-pulse" />
         )}
-        <Face of={{ kind: "agent", name: harness, harness }} size="sm" shape="circle" showKindBadge={false} glass={false}
-          className={cn(offline && "grayscale-[45%]")} />
-        {attentionBadge}
+        {face("sm", cn(offline && "grayscale-[45%]"))}
+        {attention && (
+          <span aria-hidden="true"
+            className="absolute -top-1 -right-1 flex size-4 items-center justify-center rounded-full bg-[var(--m-ink-attention,var(--accent))] text-[var(--app-panel-paper,white)] ring-[1.5px] ring-[var(--app-panel-paper,var(--background))]">
+            {cell.label === "Sign in" ? <KeyRound className="size-2.5" strokeWidth={2.5} />
+              : cell.label === "Update" ? <ArrowUp className="size-2.5" strokeWidth={2.75} />
+                : <span className="text-[10px] font-black leading-none">!</span>}
+          </span>
+        )}
       </span>
       <span className="flex h-1 w-6 items-center justify-center">
         {strainedQuota && (
-          <span role="img" data-testid="agent-usage-glance"
-            aria-label={cell.usage.map((reading) => reading.detail).join(", ")}
-            className="block h-[3px] w-5 overflow-hidden rounded-full bg-foreground/12">
+          <span
+            role="img"
+            data-testid="agent-usage-glance"
+            aria-label={cell.usage.map((r) => r.detail).join(", ")}
+            className="block h-[3px] w-5 overflow-hidden rounded-full bg-foreground/12"
+          >
             <span className="app-usage-meter-fill block h-full rounded-full" data-tone={meterTone(strainedQuota.percent)}
               style={{ width: `${Math.max(strainedQuota.percent, 10)}%` }} />
           </span>
@@ -412,26 +381,17 @@ function MobileAvatarCell({ cell, harness, machine, id, selected, offline, ghost
   );
 }
 
-/**
- * Bottom sheet for editing one matrix cell on a phone. Uses a light scrim
- * without blur so the ringed avatar and machine row stay legible above it,
- * and stays mounted while hidden so installs continue in the background.
- */
 export function MobileEditorSheet({ visible, label, onClose, children }: {
   visible: boolean; label: string; onClose: () => void; children: ReactNode;
 }) {
   const sheet = useRef<HTMLDivElement | null>(null);
   const close = useRef(onClose);
   useEffect(() => { close.current = onClose; });
-
-  useEffect(() => {
-    if (!visible) return;
-    return listenForOverlayDismissal((event) => {
-      const target = event.target instanceof Element ? event.target : null;
-      if (!target || sheet.current?.contains(target) || target.closest('[role="dialog"]')) return;
-      close.current();
-    }, () => close.current());
-  }, [visible]);
+  useEffect(() => (visible ? listenForOverlayDismissal((event) => {
+    const target = event.target instanceof Element ? event.target : null;
+    if (!target || sheet.current?.contains(target) || target.closest('[role="dialog"]')) return;
+    close.current();
+  }, () => close.current()) : undefined), [visible]);
 
   if (typeof document === "undefined") return null;
   return createPortal(
@@ -447,7 +407,6 @@ export function MobileEditorSheet({ visible, label, onClose, children }: {
   );
 }
 
-/** Bottom sheet picker for adding an agent column on a phone. */
 export function MobileAddColumnSheet({ open, options, onAdd, onClose }: {
   open: boolean;
   options: Array<{ harness: string; name: string }>;
@@ -458,15 +417,15 @@ export function MobileAddColumnSheet({ open, options, onAdd, onClose }: {
     <Sheet open={open} onOpenChange={(next) => { if (!next) onClose(); }}>
       <SheetContent side="bottom" showCloseButton={false} className={cn(MOBILE_SPACE_SHEET_CLASS, "md:hidden")}>
         <div className={MOBILE_SPACE_SHEET_GRABBER_CLASS} aria-hidden="true" />
-        <div className={MOBILE_SPACE_SHEET_HEADER_CLASS}>
-          <h2>Add an agent</h2>
-        </div>
+        <div className={MOBILE_SPACE_SHEET_HEADER_CLASS}><h2>Add an agent</h2></div>
         <ul role="menu" aria-label="Agents no machine has yet" className="space-y-0.5 pt-1">
           {options.map((option) => (
             <li key={option.harness}>
               <button type="button" role="menuitem" data-testid="fleet-add-column-option"
-                onClick={() => { onClose(); onAdd(option.harness); }}
-                className={MOBILE_SPACE_OPTION_CLASS}>
+                onClick={() => {
+                  onClose();
+                  onAdd(option.harness);
+                }} className={MOBILE_SPACE_OPTION_CLASS}>
                 <Face of={{ kind: "agent", name: option.harness, harness: option.harness }} size="sm" showKindBadge={false} glass={false} className="shrink-0" />
                 <span className="min-w-0 flex-1 truncate font-semibold">{option.name}</span>
                 <ChevronRight className="size-4 shrink-0 text-muted-foreground" aria-hidden="true" />

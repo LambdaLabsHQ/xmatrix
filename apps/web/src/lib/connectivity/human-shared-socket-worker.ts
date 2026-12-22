@@ -76,7 +76,6 @@ interface PoolEntry {
   cachedConnected: Record<string, unknown> | null;
   cachedAgentList: Record<string, unknown> | null;
   awaitingAuth: Map<ClientSession, string | undefined>;
-  /** Already-authenticated clients that moved here on focus switch: flush queued sends without re-emitting human_connected. */
   silentAuthWaiters: Set<ClientSession>;
   pendingRequests: Map<string, PendingRequestEntry>;
   pingWaiters: Map<ClientSession, string | undefined>;
@@ -86,34 +85,26 @@ interface PoolEntry {
   disposed: boolean;
 }
 
-function poolKey(userId: string, url: string, focusKey: string): string {
-  return `${userId}\0${url}\0${focusKey}`;
-}
-
-function normalizeFocusKey(focusKey: string | null | undefined): string {
-  return typeof focusKey === "string" && focusKey.trim() ? focusKey.trim() : DEFAULT_KEY;
-}
+const poolKey = (userId: string, url: string, focusKey: string) => `${userId}\0${url}\0${focusKey}`;
+const normalizeFocusKey = (focusKey: string | null | undefined) =>
+  typeof focusKey === "string" && focusKey.trim() ? focusKey.trim() : DEFAULT_KEY;
 
 function parseJsonObject(data: string): Record<string, unknown> | null {
   try {
     const parsed: unknown = JSON.parse(data);
-    if (typeof parsed !== "object" || parsed === null || Array.isArray(parsed)) return null;
-    return parsed as Record<string, unknown>;
+    return typeof parsed === "object" && parsed !== null && !Array.isArray(parsed)
+      ? (parsed as Record<string, unknown>)
+      : null;
   } catch {
     return null;
   }
-}
-
-function withAuthRequestId(message: Record<string, unknown>, authRequestId: string): string {
-  return JSON.stringify({ ...message, requestId: authRequestId });
 }
 
 function parseClientPrefix(prefixedId: string): { clientId: string; originalRequestId: string } | null {
   const sep = prefixedId.indexOf(":");
   if (sep <= 1 || prefixedId[0] !== "c") return null;
   const clientId = prefixedId.slice(0, sep);
-  if (!/^c\d+$/u.test(clientId)) return null;
-  return { clientId, originalRequestId: prefixedId.slice(sep + 1) };
+  return /^c\d+$/u.test(clientId) ? { clientId, originalRequestId: prefixedId.slice(sep + 1) } : null;
 }
 
 function safePost(port: SharedWorkerPortLike, event: SharedHumanWorkerEvent): boolean {
@@ -125,34 +116,26 @@ function safePost(port: SharedWorkerPortLike, event: SharedHumanWorkerEvent): bo
   }
 }
 
+function pruneMapByAge<K, V>(
+  map: Map<K, V>,
+  cutoff: number,
+  getAt: (value: V) => number,
+): void {
+  for (const [key, value] of Array.from(map.entries())) {
+    if (getAt(value) <= cutoff) map.delete(key);
+  }
+}
+
 /**
  * SharedWorker hub connection pool for the Chrome extension:
- * - Strictly partitioned by `(userId, url, focusedChannelId)` and cleared
- *   immediately on sign-out (`clear-user`), preventing any cross-account reuse.
- * - Pools one physical `/ws/humans` WebSocket per `(userId, url, focusedChannelId)`
- *   so views showing the same conversation share one authenticated connection.
- * - Keeps idle focused channel connections hot for 30s (`idleKeepAliveMs`) while
- *   promoting or immediately closing empty unfocused default entries so startup
- *   never leaves duplicate sockets behind.
- * - Swallows duplicate `human_connect` frames and replays the cached handshake
- *   with each client's `requestId`, and silently authenticates focus-switched
- *   clients without emitting a second `human_connected`.
- * - Routes request-scoped replies (`requestId`) by client prefix across
- *   multi-frame responses with TTL expiration.
- * - Keeps `HUMAN_CLIENT_BROWSER_READ` on every extension connection (never lost
- *   when one connection closes) and deduplicates `browser_read_requested` by
- *   `requestId` to deliver to at most one client port.
- * - Sends real periodic `HUMAN_HEARTBEAT_PING` frames (coalescing only
- *   concurrent in-flight pings) and notifies evicted ports with a close event
- *   so frozen tabs reconnect cleanly on resume.
+ * partitioned by `(userId, url, focusedChannelId)`, clears immediately on sign-out,
+ * keeps idle focused sockets hot for 30s, replays cached handshakes, routes prefixed
+ * `requestId` replies, deduplicates `browser_read_requested`, and sweeps dead ports.
  */
 export function installHumanSharedSocketWorker(
   scope: SharedHumanWorkerScope,
   options: InstallHumanSharedSocketWorkerOptions = {},
-): {
-  poolSize(): number;
-  dispose(): void;
-} {
+): { poolSize(): number; dispose(): void } {
   const openNative = options.open ?? ((url: string) => new WebSocket(url));
   const idleKeepAliveMs = options.idleKeepAliveMs ?? DEFAULT_IDLE_KEEPALIVE_MS;
   const portLivenessIntervalMs = options.portLivenessIntervalMs ?? DEFAULT_PORT_LIVENESS_MS;
@@ -176,6 +159,12 @@ export function installHumanSharedSocketWorker(
     }
   }
 
+  function rekeyPoolEntry(entry: PoolEntry, nextFocusKey: string): void {
+    pool.delete(poolKey(entry.userId, entry.url, entry.focusKey));
+    entry.focusKey = nextFocusKey;
+    pool.set(poolKey(entry.userId, entry.url, nextFocusKey), entry);
+  }
+
   function destroyPoolEntry(entry: PoolEntry, closeCode?: number, closeReason?: string): void {
     if (entry.disposed) return;
     entry.disposed = true;
@@ -187,15 +176,11 @@ export function installHumanSharedSocketWorker(
       if (closeCode !== undefined && entry.socket.readyState <= 1) {
         entry.socket.close(closeCode, closeReason);
       }
-    } catch {
-      // Socket already closed.
-    }
+    } catch {}
   }
 
   function maybeScheduleIdleClose(entry: PoolEntry): void {
     if (entry.disposed || entry.clients.size > 0) return;
-    // Unfocused default entries and unauthenticated/non-open sockets are closed
-    // right away; only live focused channel connections stay hot for 30s.
     if (entry.focusKey === DEFAULT_KEY || entry.authState !== "authenticated" || entry.socket.readyState !== 1) {
       destroyPoolEntry(entry, 1000, "idle");
       return;
@@ -208,8 +193,7 @@ export function installHumanSharedSocketWorker(
   }
 
   function deliverPacket(client: ClientSession, frames: readonly ParsedSocketFrame[]): void {
-    if (client.closed) return;
-    if (!safePost(client.port, { type: "packet", frames: [...frames] })) {
+    if (!client.closed && !safePost(client.port, { type: "packet", frames: [...frames] })) {
       detachClient(client, false);
     }
   }
@@ -241,64 +225,23 @@ export function installHumanSharedSocketWorker(
   }
 
   function pickBrowserReadClient(entry: PoolEntry): ClientSession | null {
-    // Prefer a side panel port for this account on this entry, then any client
-    // on this entry, then any side panel port for this account across the pool.
-    for (const client of entry.clients) {
-      if (!client.closed && client.userId === entry.userId && client.role === "panel") return client;
-    }
-    for (const client of entry.clients) {
-      if (!client.closed && client.userId === entry.userId) return client;
-    }
-    for (const client of clientsById.values()) {
-      if (!client.closed && client.userId === entry.userId && client.entry && client.role === "panel") return client;
-    }
-    for (const client of clientsById.values()) {
-      if (!client.closed && client.userId === entry.userId && client.entry) return client;
+    const pools: ReadonlyArray<Iterable<ClientSession>> = [entry.clients, clientsById.values()];
+    for (const candidates of pools) {
+      for (const preferPanel of [true, false]) {
+        for (const client of candidates) {
+          if (client.closed || client.userId !== entry.userId || !client.entry) continue;
+          if (!preferPanel || client.role === "panel") return client;
+        }
+      }
     }
     return null;
-  }
-
-  function replayCachedHandshake(entry: PoolEntry, client: ClientSession, requestId: string | undefined): void {
-    if (!entry.cachedConnected) return;
-    client.hasReceivedHandshake = true;
-    const frames: ParsedSocketFrame[] = [
-      {
-        kind: "json",
-        value: {
-          ...entry.cachedConnected,
-          ...(requestId !== undefined ? { requestId } : {}),
-        },
-      },
-    ];
-    if (entry.cachedAgentList) {
-      frames.push({
-        kind: "json",
-        value: {
-          ...entry.cachedAgentList,
-          ...(requestId !== undefined ? { requestId } : {}),
-        },
-      });
-    }
-    deliverPacket(client, frames);
   }
 
   function flushPendingBeforeAuth(client: ClientSession): void {
     if (client.pendingBeforeAuth.length === 0) return;
     const queued = client.pendingBeforeAuth;
     client.pendingBeforeAuth = [];
-    for (const item of queued) {
-      handleClientSend(client, item.raw);
-    }
-  }
-
-  function startAuthIfNeeded(entry: PoolEntry, parsed: Record<string, unknown>): void {
-    if (entry.authState !== "none") return;
-    entry.authState = "pending";
-    const authRequestId = `shared-auth:${nextAuthSeq++}`;
-    entry.authRequestId = authRequestId;
-    if (entry.socket.readyState === 1) {
-      entry.socket.send(withAuthRequestId(parsed, authRequestId));
-    }
+    for (const item of queued) handleClientSend(client, item.raw);
   }
 
   function sendConnectOnEntry(
@@ -309,16 +252,40 @@ export function installHumanSharedSocketWorker(
   ): void {
     const clientRequestId = typeof parsed.requestId === "string" ? parsed.requestId : undefined;
     if (entry.authState === "authenticated" && entry.cachedConnected) {
-      if (!silent) replayCachedHandshake(entry, client, clientRequestId);
+      if (!silent) {
+        client.hasReceivedHandshake = true;
+        const frames: ParsedSocketFrame[] = [
+          {
+            kind: "json",
+            value: {
+              ...entry.cachedConnected,
+              ...(clientRequestId !== undefined ? { requestId: clientRequestId } : {}),
+            },
+          },
+        ];
+        if (entry.cachedAgentList) {
+          frames.push({
+            kind: "json",
+            value: {
+              ...entry.cachedAgentList,
+              ...(clientRequestId !== undefined ? { requestId: clientRequestId } : {}),
+            },
+          });
+        }
+        deliverPacket(client, frames);
+      }
       flushPendingBeforeAuth(client);
       return;
     }
-    if (silent) {
-      entry.silentAuthWaiters.add(client);
-    } else {
-      entry.awaitingAuth.set(client, clientRequestId);
+    if (silent) entry.silentAuthWaiters.add(client);
+    else entry.awaitingAuth.set(client, clientRequestId);
+    if (entry.authState === "none") {
+      entry.authState = "pending";
+      entry.authRequestId = `shared-auth:${nextAuthSeq++}`;
+      if (entry.socket.readyState === 1) {
+        entry.socket.send(JSON.stringify({ ...parsed, requestId: entry.authRequestId }));
+      }
     }
-    startAuthIfNeeded(entry, parsed);
   }
 
   function routeServerFrames(entry: PoolEntry, frames: readonly ParsedSocketFrame[]): void {
@@ -334,11 +301,9 @@ export function installHumanSharedSocketWorker(
       const type = typeof value.type === "string" ? value.type : "";
       const reqId = typeof value.requestId === "string" ? value.requestId : undefined;
 
-      // 1. Handshake frames (`human_connected`, `agent_list`, or auth `error`)
       if (entry.authRequestId && reqId === entry.authRequestId) {
         if (type === "human_connected") {
           const authUser = value.user as { id?: unknown } | undefined;
-          // Defensive check: never cache a handshake whose user differs from this pool partition.
           if (typeof authUser?.id === "string" && authUser.id && authUser.id !== entry.userId) {
             destroyPoolEntry(entry, 4000, "user-mismatch");
             continue;
@@ -371,59 +336,36 @@ export function installHumanSharedSocketWorker(
           entry.silentAuthWaiters.clear();
           entry.authState = "none";
           entry.authRequestId = null;
-          for (const [client, clientReqId] of awaiting) {
-            deliverJsonWithRequestId(client, value, clientReqId);
-          }
-          for (const client of silent) {
-            deliverPacket(client, [{ kind: "json", value }]);
-          }
+          for (const [client, clientReqId] of awaiting) deliverJsonWithRequestId(client, value, clientReqId);
+          for (const client of silent) deliverPacket(client, [{ kind: "json", value }]);
           continue;
         }
       }
 
-      // 2. Real Hub heartbeat pong
       if (type === "pong") {
         entry.pingInFlight = false;
         entry.lastPongAt = now();
         const waiters = Array.from(entry.pingWaiters.entries());
         entry.pingWaiters.clear();
-        for (const [client, clientReqId] of waiters) {
-          deliverJsonWithRequestId(client, value, clientReqId);
-        }
+        for (const [client, clientReqId] of waiters) deliverJsonWithRequestId(client, value, clientReqId);
         continue;
       }
 
-      // 3. Request-scoped replies: route by client prefix without deleting on
-      //    first frame so multi-frame responses for one requestId all reach
-      //    only the caller; mappings expire via TTL or on client detach.
       if (reqId) {
         const mapped = entry.pendingRequests.get(reqId);
-        if (mapped) {
-          if (!mapped.client.closed && mapped.client.entry === entry) {
-            deliverPacket(mapped.client, [{
-              kind: "json",
-              value: { ...value, requestId: mapped.originalRequestId },
-            }]);
+        const parsedPrefix = mapped ? null : parseClientPrefix(reqId);
+        const owner = mapped ? mapped.client : parsedPrefix ? clientsById.get(parsedPrefix.clientId) : undefined;
+        const originalRequestId = mapped ? mapped.originalRequestId : parsedPrefix?.originalRequestId;
+        if (mapped || parsedPrefix) {
+          if (owner && !owner.closed && owner.entry === entry && originalRequestId !== undefined) {
+            deliverJsonWithRequestId(owner, value, originalRequestId);
           }
-          continue;
-        }
-        const parsedPrefix = parseClientPrefix(reqId);
-        if (parsedPrefix) {
-          const owner = clientsById.get(parsedPrefix.clientId);
-          if (owner && !owner.closed && owner.entry === entry) {
-            deliverPacket(owner, [{
-              kind: "json",
-              value: { ...value, requestId: parsedPrefix.originalRequestId },
-            }]);
-          }
-          // Drop late replies for detached clients rather than broadcasting a prefixed id.
           continue;
         }
       }
 
-      // 4. Single-consumer browser read requests deduplicated across all connections by requestId.
       if (type === "browser_read_requested") {
-        const readId = typeof value.requestId === "string" ? value.requestId : "";
+        const readId = reqId ?? "";
         if (readId && seenBrowserReadIds.has(readId)) continue;
         if (readId) seenBrowserReadIds.set(readId, now());
         const target = pickBrowserReadClient(entry);
@@ -431,14 +373,11 @@ export function installHumanSharedSocketWorker(
         continue;
       }
 
-      // 5. Broadcast all other frames to attached clients on this entry.
       broadcastFrames.push(frame);
     }
 
     if (broadcastFrames.length > 0) {
-      for (const client of Array.from(entry.clients)) {
-        deliverPacket(client, broadcastFrames);
-      }
+      for (const client of Array.from(entry.clients)) deliverPacket(client, broadcastFrames);
     }
   }
 
@@ -474,25 +413,18 @@ export function installHumanSharedSocketWorker(
       if (entry.disposed) return;
       for (const client of Array.from(entry.clients)) {
         if (client.closed) continue;
-        if (!client.hasReceivedHandshake) {
-          if (!safePost(client.port, { type: "open" })) {
-            detachClient(client, false);
-            continue;
-          }
+        if (!client.hasReceivedHandshake && !safePost(client.port, { type: "open" })) {
+          detachClient(client, false);
+          continue;
         }
         if (client.lastConnectMessage) {
-          sendConnectOnEntry(entry, client, client.lastConnectMessage, {
-            silent: client.hasReceivedHandshake,
-          });
+          sendConnectOnEntry(entry, client, client.lastConnectMessage, { silent: client.hasReceivedHandshake });
         }
       }
     });
-
     socket.addEventListener("message", (event) => {
-      if (entry.disposed) return;
-      entry.packets.push(event.data);
+      if (!entry.disposed) entry.packets.push(event.data);
     });
-
     socket.addEventListener("close", (event) => {
       if (entry.disposed) return;
       entry.packets.flush();
@@ -501,7 +433,6 @@ export function installHumanSharedSocketWorker(
       destroyPoolEntry(entry);
       closeAffectedClients(affected, event.code, event.reason, event.wasClean);
     });
-
     socket.addEventListener("error", () => {
       if (entry.disposed) return;
       entry.packets.flush();
@@ -509,7 +440,6 @@ export function installHumanSharedSocketWorker(
         if (!client.closed) safePost(client.port, { type: "error" });
       }
     });
-
     return entry;
   }
 
@@ -519,20 +449,11 @@ export function installHumanSharedSocketWorker(
       clearIdleTimer(exact);
       return exact;
     }
-    // Reuse any idle default-key connection for the same user (even while
-    // still connecting/authenticating) by promoting it to `focusKey`.
     if (focusKey !== DEFAULT_KEY) {
       const idleDefault = pool.get(poolKey(userId, url, DEFAULT_KEY));
-      if (
-        idleDefault &&
-        !idleDefault.disposed &&
-        idleDefault.clients.size === 0 &&
-        idleDefault.socket.readyState <= 1
-      ) {
+      if (idleDefault && !idleDefault.disposed && idleDefault.clients.size === 0 && idleDefault.socket.readyState <= 1) {
         clearIdleTimer(idleDefault);
-        pool.delete(poolKey(userId, url, DEFAULT_KEY));
-        idleDefault.focusKey = focusKey;
-        pool.set(poolKey(userId, url, focusKey), idleDefault);
+        rekeyPoolEntry(idleDefault, focusKey);
         return idleDefault;
       }
     }
@@ -544,9 +465,7 @@ export function installHumanSharedSocketWorker(
     clearIdleTimer(entry);
     entry.clients.add(client);
     client.entry = entry;
-    if (emitOpen && entry.socket.readyState === 1) {
-      safePost(client.port, { type: "open" });
-    }
+    if (emitOpen && entry.socket.readyState === 1) safePost(client.port, { type: "open" });
     return entry;
   }
 
@@ -570,51 +489,25 @@ export function installHumanSharedSocketWorker(
     clientsById.delete(client.id);
     const entry = client.entry;
     detachClientFromEntry(client);
-    // An explicit forced replacement (code 4000, e.g. refused token or suspended laptop)
-    // drops an unshared or unauthenticated socket so the next dial starts fresh.
     if (entry && !entry.disposed && code === 4000 && (entry.clients.size === 0 || entry.authState !== "authenticated")) {
       destroyPoolEntry(entry, code, reason);
     }
-    if (notifyClose) {
-      safePost(client.port, { type: "close", code, reason, wasClean: code === 1000 });
-    }
-  }
-
-  function clearUserConnections(userId: string): void {
-    if (!userId) return;
-    for (const entry of Array.from(pool.values())) {
-      if (entry.userId !== userId) continue;
-      const affected = Array.from(entry.clients);
-      entry.clients.clear();
-      destroyPoolEntry(entry, 1000, "sign-out");
-      closeAffectedClients(affected, 1000, "sign-out", true);
-    }
+    if (notifyClose) safePost(client.port, { type: "close", code, reason, wasClean: code === 1000 });
   }
 
   function switchClientFocus(client: ClientSession, nextFocusKey: string): PoolEntry | null {
     const current = client.entry;
     if (!current || current.disposed) return null;
     if (current.focusKey === nextFocusKey) return current;
-
-    const existingTarget = pool.get(poolKey(current.userId, current.url, nextFocusKey));
-    if (!existingTarget && current.clients.size === 1) {
-      // Sole client on this connection: re-key in place without opening a second WebSocket.
-      pool.delete(poolKey(current.userId, current.url, current.focusKey));
-      current.focusKey = nextFocusKey;
-      pool.set(poolKey(current.userId, current.url, nextFocusKey), current);
+    if (!pool.has(poolKey(current.userId, current.url, nextFocusKey)) && current.clients.size === 1) {
+      rekeyPoolEntry(current, nextFocusKey);
       return current;
     }
-
-    // Move client onto the target channel's shared connection. Authenticate
-    // silently if this client already received its initial handshake so the App
-    // never sees a bogus second `human_connected`.
     const url = current.url;
     detachClientFromEntry(client);
     const nextEntry = attachClient(client, url, nextFocusKey, false);
     if (client.lastConnectMessage && nextEntry.socket.readyState === 1 && nextEntry.authState !== "authenticated") {
-      sendConnectOnEntry(nextEntry, client, client.lastConnectMessage, {
-        silent: client.hasReceivedHandshake,
-      });
+      sendConnectOnEntry(nextEntry, client, client.lastConnectMessage, { silent: client.hasReceivedHandshake });
     }
     return nextEntry;
   }
@@ -627,24 +520,16 @@ export function installHumanSharedSocketWorker(
       if (entry.socket.readyState === 1) entry.socket.send(raw);
       return;
     }
-
-    // 1. Authentication frame (`human_connect`)
     if (parsed.type === "human_connect") {
       client.lastConnectMessage = parsed;
       sendConnectOnEntry(entry, client, parsed, { silent: false });
       return;
     }
-
-    // 2. Heartbeat ping (`ping`): always send real periodic HUMAN_HEARTBEAT_PING
-    //    to Hub, coalescing only concurrent in-flight pings or a very recent pong.
     if (parsed.type === "ping") {
       const reqId = typeof parsed.requestId === "string" ? parsed.requestId : undefined;
       if (entry.socket.readyState !== 1) return;
       if (!entry.pingInFlight && entry.lastPongAt > 0 && now() - entry.lastPongAt < PONG_COALESCE_MS) {
-        deliverPacket(client, [{
-          kind: "json",
-          value: { type: "pong", ...(reqId !== undefined ? { requestId: reqId } : {}) },
-        }]);
+        deliverJsonWithRequestId(client, { type: "pong" }, reqId);
         return;
       }
       entry.pingWaiters.set(client, reqId);
@@ -655,18 +540,16 @@ export function installHumanSharedSocketWorker(
       return;
     }
 
-    // 3. Channel focus (`user_focus_channel`): pool/re-key by focused channelId.
     let targetEntry = entry;
     if (parsed.type === "user_focus_channel") {
-      const nextFocusKey = normalizeFocusKey(typeof parsed.channelId === "string" ? parsed.channelId : null);
-      const switched = switchClientFocus(client, nextFocusKey);
+      const switched = switchClientFocus(
+        client,
+        normalizeFocusKey(typeof parsed.channelId === "string" ? parsed.channelId : null),
+      );
       if (!switched) return;
       targetEntry = switched;
     }
 
-    // Queue any non-connect/non-ping client frame while the target pooled connection is
-    // still opening or authenticating (e.g. `user_focus_channel` + `user_watch_channel_live`
-    // sent back-to-back on focus) so watch/cursor frames are never silently dropped.
     if (targetEntry.authState !== "authenticated") {
       if (parsed.type === "user_watch_channel_live" && typeof parsed.channelId === "string") {
         const idx = client.pendingBeforeAuth.findIndex(
@@ -674,20 +557,16 @@ export function installHumanSharedSocketWorker(
         );
         if (idx >= 0) client.pendingBeforeAuth.splice(idx, 1);
       }
-      if (client.pendingBeforeAuth.length < 32) {
-        client.pendingBeforeAuth.push({ parsed, raw });
-      }
+      if (client.pendingBeforeAuth.length < 32) client.pendingBeforeAuth.push({ parsed, raw });
       return;
     }
 
-    // 4. Request-scoped frames: prefix requestId so all reply frames return only to this client.
     if (targetEntry.socket.readyState !== 1) return;
     if (typeof parsed.requestId === "string" && parsed.requestId.length > 0) {
-      const originalRequestId = parsed.requestId;
-      const prefixed = `${client.id}:${originalRequestId}`;
+      const prefixed = `${client.id}:${parsed.requestId}`;
       targetEntry.pendingRequests.set(prefixed, {
         client,
-        originalRequestId,
+        originalRequestId: parsed.requestId,
         createdAt: now(),
       });
       targetEntry.socket.send(JSON.stringify({ ...parsed, requestId: prefixed }));
@@ -696,8 +575,6 @@ export function installHumanSharedSocketWorker(
     targetEntry.socket.send(raw);
   }
 
-  // Periodic sweep: evict unresponsive ports (with a close notification so
-  // frozen tabs reconnect on resume) and prune expired requestId/browser-read caches.
   const livenessTimer = setIntervalFn(() => {
     const currentNow = now();
     for (const client of Array.from(clientsById.values())) {
@@ -707,29 +584,18 @@ export function installHumanSharedSocketWorker(
         continue;
       }
       client.missedPings += 1;
-      if (!safePost(client.port, { type: "port-ping" })) {
-        detachClient(client, false);
-      }
+      if (!safePost(client.port, { type: "port-ping" })) detachClient(client, false);
     }
     for (const entry of pool.values()) {
-      for (const [reqId, pending] of Array.from(entry.pendingRequests.entries())) {
-        if (currentNow - pending.createdAt >= requestTtlMs) {
-          entry.pendingRequests.delete(reqId);
-        }
-      }
+      pruneMapByAge(entry.pendingRequests, currentNow - requestTtlMs, (p) => p.createdAt);
     }
-    for (const [readId, seenAt] of Array.from(seenBrowserReadIds.entries())) {
-      if (currentNow - seenAt >= BROWSER_READ_DEDUP_TTL_MS) {
-        seenBrowserReadIds.delete(readId);
-      }
-    }
+    pruneMapByAge(seenBrowserReadIds, currentNow - BROWSER_READ_DEDUP_TTL_MS, (ts) => ts);
   }, portLivenessIntervalMs);
 
   scope.addEventListener("connect", (event) => {
     const port = event.ports?.[0];
     if (!port) return;
     port.start?.();
-
     let client: ClientSession | null = null;
 
     port.addEventListener("message", ({ data }) => {
@@ -740,7 +606,15 @@ export function installHumanSharedSocketWorker(
             if (client) client.missedPings = 0;
             return;
           case "clear-user":
-            if (typeof data.userId === "string" && data.userId) clearUserConnections(data.userId);
+            if (typeof data.userId === "string" && data.userId) {
+              for (const entry of Array.from(pool.values())) {
+                if (entry.userId !== data.userId) continue;
+                const affected = Array.from(entry.clients);
+                entry.clients.clear();
+                destroyPoolEntry(entry, 1000, "sign-out");
+                closeAffectedClients(affected, 1000, "sign-out", true);
+              }
+            }
             return;
           case "connect": {
             if (client) return;
@@ -780,7 +654,6 @@ export function installHumanSharedSocketWorker(
         safePost(port, { type: "failed" });
       }
     });
-
     safePost(port, { type: "ready" });
   });
 

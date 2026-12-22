@@ -71,12 +71,21 @@ export { addColumnAfter, addRowAfter, deleteColumn, deleteRow, deleteTable, isIn
 const { nodes, marks } = pageSchema;
 
 export type BlockKind = "paragraph" | "h1" | "h2" | "h3" | "bullet" | "ordered" | "task" | "quote" | "code";
-
-/** How someone else's caret shows, from their awareness: hidden, active, or idle. */
 export type CursorPresence = (state: object) => "active" | "idle" | null;
-
-/** Resolves collaborator avatar options for an awareness state when drawing its unified cursor. */
 export type CursorAppearanceResolver = (state: object) => PageCursorRenderOptions | undefined;
+
+type YSyncPluginState = {
+  doc?: Y.Doc;
+  type?: Y.XmlFragment;
+  snapshot?: unknown;
+  prevSnapshot?: unknown;
+  isChangeOrigin?: boolean;
+  binding?: { mapping: Map<unknown, unknown> };
+};
+
+function getYSyncState(state: EditorState): YSyncPluginState | undefined {
+  return ySyncPluginKey.getState(state) as YSyncPluginState | undefined;
+}
 
 function listItemDepth(state: EditorState): number | null {
   const { $from } = state.selection;
@@ -84,14 +93,12 @@ function listItemDepth(state: EditorState): number | null {
   return null;
 }
 
-/** What the block the selection starts in is. */
 export function blockKind(state: EditorState): BlockKind {
   const { $from } = state.selection;
   const item = listItemDepth(state);
   if (item !== null) {
-    const list = $from.node(item - 1);
     if ($from.node(item).attrs.checked !== null) return "task";
-    return list.type === nodes.ordered_list ? "ordered" : "bullet";
+    return $from.node(item - 1).type === nodes.ordered_list ? "ordered" : "bullet";
   }
   for (let depth = $from.depth; depth > 0; depth--) if ($from.node(depth).type === nodes.blockquote) return "quote";
   const parent = $from.parent;
@@ -135,9 +142,7 @@ export function setBlockKind(kind: BlockKind): Command {
     }
     switch (kind) {
       case "paragraph":
-        return inList
-          ? liftListItem(nodes.list_item)(state, dispatch, view)
-          : setBlockType(nodes.paragraph)(state, dispatch, view);
+        return (inList ? liftListItem(nodes.list_item) : setBlockType(nodes.paragraph))(state, dispatch, view);
       case "h1":
       case "h2":
       case "h3":
@@ -147,30 +152,27 @@ export function setBlockKind(kind: BlockKind): Command {
       case "quote":
         return wrapIn(nodes.blockquote)(state, dispatch, view);
       case "task":
-        if (inList) return setTask(false)(state, dispatch, view);
-        return wrapInList(nodes.bullet_list)(state, dispatch && ((tr) => dispatch(markTasks(tr))), view);
+        return inList
+          ? setTask(false)(state, dispatch, view)
+          : wrapInList(nodes.bullet_list)(state, dispatch && ((tr) => dispatch(markTasks(tr))), view);
       case "bullet":
       case "ordered": {
         const type = kind === "bullet" ? nodes.bullet_list : nodes.ordered_list;
-        if (inList) {
-          const depth = listItemDepth(state)! - 1;
-          const { $from } = state.selection;
-          const tr = state.tr.setNodeMarkup(
-            $from.before(depth),
-            type,
-            type === nodes.ordered_list
-              ? { order: 1, tight: $from.node(depth).attrs.tight }
-              : { tight: $from.node(depth).attrs.tight },
-          );
-          $from.node(depth).forEach((item, offset) => {
-            if (item.attrs.checked !== null) {
-              tr.setNodeMarkup($from.start(depth) + offset, undefined, { ...item.attrs, checked: null });
-            }
-          });
-          dispatch?.(tr);
-          return true;
-        }
-        return wrapInList(type)(state, dispatch, view);
+        if (!inList) return wrapInList(type)(state, dispatch, view);
+        const depth = listItemDepth(state)! - 1;
+        const { $from } = state.selection;
+        const tight = $from.node(depth).attrs.tight;
+        const tr = state.tr.setNodeMarkup($from.before(depth), type, type === nodes.ordered_list ? {
+          order: 1,
+          tight,
+        } : { tight });
+        $from.node(depth).forEach((item, offset) => {
+          if (item.attrs.checked !== null) {
+            tr.setNodeMarkup($from.start(depth) + offset, undefined, { ...item.attrs, checked: null });
+          }
+        });
+        dispatch?.(tr);
+        return true;
       }
     }
   };
@@ -182,17 +184,17 @@ export const insertRule: Command = (state, dispatch) => {
 };
 
 export const insertTable: Command = (state, dispatch) => {
-  const cell = (header: boolean) => (header ? nodes.table_header : nodes.table_cell).create();
-  const row = (header: boolean) => nodes.table_row.create(null, [cell(header), cell(header), cell(header)]);
-  const table = nodes.table.create(null, [row(true), row(false), row(false)]);
+  const row = (header: boolean) => {
+    const cell = header ? nodes.table_header : nodes.table_cell;
+    return nodes.table_row.create(null, [cell.create(), cell.create(), cell.create()]);
+  };
   if (!dispatch) return true;
-  const tr = state.tr.replaceSelectionWith(table);
+  const tr = state.tr.replaceSelectionWith(nodes.table.create(null, [row(true), row(false), row(false)]));
   const inserted = tr.mapping.map(state.selection.from, -1);
   dispatch(tr.setSelection(TextSelection.near(tr.doc.resolve(inserted + 3))).scrollIntoView());
   return true;
 };
 
-/** Sets or clears the link on the selection; an empty href removes it. */
 export function setLink(href: string): Command {
   return (state, dispatch) => {
     const { from, to, empty } = state.selection;
@@ -200,8 +202,7 @@ export function setLink(href: string): Command {
     const trimmed = href.trim();
     if (empty) {
       if (!trimmed) return false;
-      const text = state.schema.text(trimmed, [marks.link.create({ href: trimmed })]);
-      dispatch(state.tr.replaceSelectionWith(text, false));
+      dispatch(state.tr.replaceSelectionWith(state.schema.text(trimmed, [marks.link.create({ href: trimmed })]), false));
       return true;
     }
     const tr = state.tr.removeMark(from, to, marks.link);
@@ -256,71 +257,44 @@ export interface TaskPlanLiveState {
   readonly focusedAgentPmPos: number | null;
 }
 
-export const EMPTY_TASK_PLAN_LIVE_STATE: TaskPlanLiveState = {
-  liveWorking: false,
-  focusedAgentPmPos: null,
-};
-
+export const EMPTY_TASK_PLAN_LIVE_STATE: TaskPlanLiveState = { liveWorking: false, focusedAgentPmPos: null };
 export const taskPlanLiveKey = new PluginKey<TaskPlanLiveState>("task-plan-live");
 
 const bulletListViewsByEditor = new WeakMap<EditorView, Set<BulletListView>>();
+const taskPlanLiveStatesEqual = (a: TaskPlanLiveState, b: TaskPlanLiveState) =>
+  a.liveWorking === b.liveWorking && a.focusedAgentPmPos === b.focusedAgentPmPos;
 
-function registerBulletListView(view: EditorView, instance: BulletListView): void {
-  let set = bulletListViewsByEditor.get(view);
-  if (!set) {
-    set = new Set();
-    bulletListViewsByEditor.set(view, set);
-  }
-  set.add(instance);
-}
-
-function unregisterBulletListView(view: EditorView, instance: BulletListView): void {
-  const set = bulletListViewsByEditor.get(view);
-  if (!set) return;
-  set.delete(instance);
-  if (set.size === 0) bulletListViewsByEditor.delete(view);
-}
-
-function taskPlanLiveStatesEqual(a: TaskPlanLiveState, b: TaskPlanLiveState): boolean {
-  return a.liveWorking === b.liveWorking && a.focusedAgentPmPos === b.focusedAgentPmPos;
-}
-
-/**
- * Tracks whether a live Agent is working on the current editor block (and any
- * explicit mid-block ProseMirror position it is editing) so `BulletListView`
- * and `ListItemView` render the exact same `In progress` header and pulsing
- * active step indicator as Read-mode `TaskPlanCard`.
- */
-export function taskPlanLivePlugin(
-  getLiveState?: (doc: DocNode) => TaskPlanLiveState,
-): Plugin<TaskPlanLiveState> {
+export function taskPlanLivePlugin(getLiveState?: (doc: DocNode) => TaskPlanLiveState): Plugin<TaskPlanLiveState> {
   return new Plugin<TaskPlanLiveState>({
     key: taskPlanLiveKey,
     state: {
-      init(_config, state) {
-        return getLiveState ? getLiveState(state.doc) : EMPTY_TASK_PLAN_LIVE_STATE;
-      },
+      init: (_config, state) => (getLiveState ? getLiveState(state.doc) : EMPTY_TASK_PLAN_LIVE_STATE),
       apply(tr, prev, _oldState, newState) {
         const meta = tr.getMeta(taskPlanLiveKey) as TaskPlanLiveState | undefined;
         const next = meta ?? (tr.docChanged && getLiveState ? getLiveState(newState.doc) : prev);
         return taskPlanLiveStatesEqual(prev, next) ? prev : next;
       },
     },
-    view() {
-      return {
-        update(view, prevState) {
-          const prevLive = taskPlanLiveKey.getState(prevState) ?? EMPTY_TASK_PLAN_LIVE_STATE;
-          const nextLive = taskPlanLiveKey.getState(view.state) ?? EMPTY_TASK_PLAN_LIVE_STATE;
-          if (taskPlanLiveStatesEqual(prevLive, nextLive) && view.state.doc.eq(prevState.doc)) {
-            return;
-          }
-          const views = bulletListViewsByEditor.get(view);
-          if (!views) return;
-          for (const listView of views) listView.syncLiveState();
-        },
-      };
-    },
+    view: () => ({
+      update(view, prevState) {
+        const prevLive = taskPlanLiveKey.getState(prevState) ?? EMPTY_TASK_PLAN_LIVE_STATE;
+        const nextLive = taskPlanLiveKey.getState(view.state) ?? EMPTY_TASK_PLAN_LIVE_STATE;
+        if (taskPlanLiveStatesEqual(prevLive, nextLive) && view.state.doc.eq(prevState.doc)) return;
+        const views = bulletListViewsByEditor.get(view);
+        if (views) for (const listView of views) listView.syncLiveState();
+      },
+    }),
   });
+}
+
+function checkedStatesOfBulletList(node: DocNode): (boolean | null)[] {
+  const states: (boolean | null)[] = [];
+  node.forEach((child) => {
+    states.push(child.type === nodes.list_item
+      ? (child.attrs.checked === true ? true : child.attrs.checked === false ? false : null)
+      : null);
+  });
+  return states;
 }
 
 function resolveBulletListTaskSummary(
@@ -341,11 +315,15 @@ function resolveBulletListTaskSummary(
     });
     preferredActiveIndex = findFocusedTaskItemIndex(itemRanges, live.focusedAgentPmPos);
   }
-  return summarizeTaskItems(states, {
-    liveWorking: live.liveWorking,
-    preferredActiveIndex,
-    nested,
-  });
+  return summarizeTaskItems(states, { liveWorking: live.liveWorking, preferredActiveIndex, nested });
+}
+
+function hasAncestorListItem(doc: DocNode, pos: number, startDepthOffset = 0): boolean {
+  const $pos = doc.resolve(pos);
+  for (let depth = $pos.depth - startDepthOffset; depth > 0; depth -= 1) {
+    if ($pos.node(depth).type === nodes.list_item) return true;
+  }
+  return false;
 }
 
 function resolveListItemTaskStepState(
@@ -359,15 +337,16 @@ function resolveListItemTaskStepState(
   if (typeof pos !== "number" || pos < 0 || pos > view.state.doc.content.size) return "pending";
   const $pos = view.state.doc.resolve(pos);
   if ($pos.depth < 1 || $pos.parent.type !== nodes.bullet_list) return "pending";
-  let nested = false;
-  for (let depth = $pos.depth - 1; depth > 0; depth -= 1) {
-    if ($pos.node(depth).type === nodes.list_item) {
-      nested = true;
-      break;
-    }
-  }
-  const summary = resolveBulletListTaskSummary(view, $pos.parent, $pos.before(), nested);
+  const summary = resolveBulletListTaskSummary(view, $pos.parent, $pos.before(), hasAncestorListItem(view.state.doc, pos, 1));
   return resolveTaskStepState(false, $pos.index(), summary.activeIndex);
+}
+
+function syncTaskCheckboxDom(box: HTMLInputElement, checked: boolean, stepState: TaskStepState): void {
+  box.checked = checked;
+  box.dataset.taskCheckbox = checked ? "checked" : "unchecked";
+  if (box.dataset.stepState !== stepState) box.dataset.stepState = stepState;
+  const nextClass = taskCheckboxClass(stepState) ?? "";
+  if (box.className !== nextClass) box.className = nextClass;
 }
 
 /** A task item draws a checkbox that anyone who can edit may tick. */
@@ -394,10 +373,7 @@ export class ListItemView implements NodeView {
       const box = document.createElement("input");
       box.type = "checkbox";
       box.contentEditable = "false";
-      box.dataset.taskCheckbox = this.node.attrs.checked === true ? "checked" : "unchecked";
-      box.checked = this.node.attrs.checked === true;
-      box.dataset.stepState = stepState;
-      box.className = taskCheckboxClass(stepState) ?? "";
+      syncTaskCheckboxDom(box, this.node.attrs.checked === true, stepState);
       box.addEventListener("pointerdown", () => rememberTaskPress(box, this.view.state.doc));
       box.addEventListener("mousedown", (event) => event.preventDefault());
       box.addEventListener("click", (event) => {
@@ -423,12 +399,7 @@ export class ListItemView implements NodeView {
     const task = node.attrs.checked !== null;
     const stepState = task ? resolveListItemTaskStepState(this.view, this.getPos, node) : null;
     if (wasTask !== task) this.render();
-    else if (this.box && stepState) {
-      this.box.checked = node.attrs.checked === true;
-      this.box.dataset.taskCheckbox = node.attrs.checked === true ? "checked" : "unchecked";
-      this.box.dataset.stepState = stepState;
-      this.box.className = taskCheckboxClass(stepState) ?? "";
-    }
+    else if (this.box && stepState) syncTaskCheckboxDom(this.box, node.attrs.checked === true, stepState);
     this.dom.dataset.checked = task ? String(node.attrs.checked) : "";
     this.dom.dataset.stepState = stepState ?? "";
     return true;
@@ -439,44 +410,20 @@ export class ListItemView implements NodeView {
   }
 }
 
-function checkedStatesOfBulletList(node: DocNode): (boolean | null)[] {
-  const states: (boolean | null)[] = [];
-  node.forEach((child) => {
-    if (child.type === nodes.list_item) {
-      states.push(child.attrs.checked === true ? true : child.attrs.checked === false ? false : null);
-    } else {
-      states.push(null);
-    }
-  });
-  return states;
-}
-
 function isBulletListNested(view: EditorView, getPos: () => number | undefined): boolean {
   const pos = getPos();
-  if (typeof pos !== "number" || pos < 0 || pos > view.state.doc.content.size) return false;
-  const $pos = view.state.doc.resolve(pos);
-  for (let depth = $pos.depth; depth > 0; depth -= 1) {
-    if ($pos.node(depth).type === nodes.list_item) return true;
-  }
-  return false;
+  return typeof pos === "number" && pos >= 0 && pos <= view.state.doc.content.size && hasAncestorListItem(view.state.doc, pos);
 }
 
 function previewsOfBulletList(node: DocNode): string[] {
   const previews: string[] = [];
   node.forEach((child) => {
-    if (child.type === nodes.list_item) {
-      previews.push(child.textContent.replace(/\s+/gu, " ").trim().slice(0, 140));
-    }
+    if (child.type === nodes.list_item) previews.push(child.textContent.replace(/\s+/gu, " ").trim().slice(0, 140));
   });
   return previews;
 }
 
-/**
- * Shared NodeView for `bullet_list`: plain bullet lists stay bare `<ul>`, while
- * pure GFM task lists render as the exact same editorial `.page-task-card` +
- * `.page-task-header` progress strip used in Read mode (`TaskPlanCard`) for 0px
- * Read <-> Edit parity, preserving per-block collapse state across Read <-> Edit.
- */
+/** Shared NodeView for `bullet_list`: plain `<ul>` or editorial `.page-task-card` for GFM task lists. */
 export class BulletListView implements NodeView {
   dom: HTMLElement;
   contentDOM: HTMLUListElement;
@@ -508,7 +455,12 @@ export class BulletListView implements NodeView {
       this.dom = ul;
       return;
     }
-    registerBulletListView(view, this);
+    let set = bulletListViewsByEditor.get(view);
+    if (!set) {
+      set = new Set();
+      bulletListViewsByEditor.set(view, set);
+    }
+    set.add(this);
     if (this.nested) {
       ul.className = TASK_SUBLIST_CLASS;
       this.dom = ul;
@@ -517,7 +469,6 @@ export class BulletListView implements NodeView {
 
     const foldStore = this.getFoldStore?.();
     this.collapsed = Boolean(this.showHeader && foldStore?.collapsedTaskLists.has(this.foldKey));
-
     const card = document.createElement("div");
     card.className = TASK_CARD_CLASS;
     card.dataset.taskCard = "true";
@@ -536,10 +487,7 @@ export class BulletListView implements NodeView {
                   if (this.collapsed) store.collapsedTaskLists.add(this.foldKey);
                   else store.collapsedTaskLists.delete(this.foldKey);
                 }
-                this.syncVisualState(
-                  resolveBulletListTaskSummary(this.view, this.node, this.getPos(), this.nested),
-                  previewsOfBulletList(this.node),
-                );
+                this.syncLiveState();
               },
             }
           : undefined,
@@ -551,8 +499,7 @@ export class BulletListView implements NodeView {
     this.syncVisualState(summary, previews);
   }
 
-  private syncChildStepStates(summary: TaskListSummary) {
-    const states = checkedStatesOfBulletList(this.node);
+  private syncChildStepStates(summary: TaskListSummary, states: readonly (boolean | null)[]) {
     const children = this.contentDOM.children;
     if (children.length !== states.length) return;
     for (let i = 0; i < states.length; i += 1) {
@@ -562,15 +509,14 @@ export class BulletListView implements NodeView {
       if (li.dataset.stepState !== stepState) li.dataset.stepState = stepState;
       const input = li.firstElementChild;
       if (input instanceof HTMLInputElement && input.type === "checkbox") {
-        if (input.dataset.stepState !== stepState) input.dataset.stepState = stepState;
-        const nextClass = taskCheckboxClass(stepState) ?? "";
-        if (input.className !== nextClass) input.className = nextClass;
+        syncTaskCheckboxDom(input, states[i] === true, stepState);
       }
     }
   }
 
   private syncVisualState(summary: TaskListSummary, previews: readonly string[]) {
-    this.syncChildStepStates(summary);
+    const states = checkedStatesOfBulletList(this.node);
+    this.syncChildStepStates(summary, states);
     if (this.nested) return;
     const hasActive = summary.activeIndex !== null;
     this.dom.dataset.taskTone = resolveTaskHeaderTone(summary);
@@ -578,43 +524,31 @@ export class BulletListView implements NodeView {
     else delete this.dom.dataset.hasActive;
     const nextListClass = hasActive ? `${TASK_LIST_CLASS} ${TASK_LIST_HAS_ACTIVE_CLASS}` : TASK_LIST_CLASS;
     if (this.contentDOM.className !== nextListClass) this.contentDOM.className = nextListClass;
-    if (this.collapsed) {
-      this.dom.dataset.collapsed = "true";
-      this.contentDOM.hidden = true;
-    } else {
-      delete this.dom.dataset.collapsed;
-      this.contentDOM.hidden = false;
-    }
+    if (this.collapsed) this.dom.dataset.collapsed = "true";
+    else delete this.dom.dataset.collapsed;
+    this.contentDOM.hidden = this.collapsed;
     if (this.headerRefs) {
-      const states = checkedStatesOfBulletList(this.node);
       const firstOpenIndex = states.findIndex((s) => s === false);
-      const previewText = hasActive
-        ? previews[summary.activeIndex!]
-        : firstOpenIndex >= 0
-          ? previews[firstOpenIndex]
-          : previews[0];
       syncTaskCardHeaderDom(this.headerRefs, summary, {
         collapsed: this.collapsed,
-        previewText,
+        previewText: hasActive ? previews[summary.activeIndex!] : firstOpenIndex >= 0 ? previews[firstOpenIndex] : previews[0],
       });
     }
   }
 
   syncLiveState() {
     if (!this.isTaskList) return;
-    const summary = resolveBulletListTaskSummary(this.view, this.node, this.getPos(), this.nested);
-    this.syncVisualState(summary, previewsOfBulletList(this.node));
+    this.syncVisualState(
+      resolveBulletListTaskSummary(this.view, this.node, this.getPos(), this.nested),
+      previewsOfBulletList(this.node),
+    );
   }
 
   update(node: DocNode) {
     if (node.type !== this.node.type) return false;
     const nextNested = isBulletListNested(this.view, this.getPos);
     const summary = resolveBulletListTaskSummary(this.view, node, this.getPos(), nextNested);
-    if (
-      summary.isTaskList !== this.isTaskList
-      || nextNested !== this.nested
-      || summary.showHeader !== this.showHeader
-    ) {
+    if (summary.isTaskList !== this.isTaskList || nextNested !== this.nested || summary.showHeader !== this.showHeader) {
       return false;
     }
     this.node = node;
@@ -637,34 +571,30 @@ export class BulletListView implements NodeView {
   }
 
   destroy() {
-    unregisterBulletListView(this.view, this);
+    const set = bulletListViewsByEditor.get(this.view);
+    if (!set) return;
+    set.delete(this);
+    if (set.size === 0) bulletListViewsByEditor.delete(this.view);
   }
 
   stopEvent(event: Event): boolean {
     const header = this.headerRefs?.header;
-    const target = event.target;
-    return Boolean(header && target instanceof Node && (target === header || header.contains(target)));
+    return Boolean(header && event.target instanceof Node && (event.target === header || header.contains(event.target)));
   }
 
   ignoreMutation(mutation: { type: string; target: Node }) {
     const header = this.headerRefs?.header;
-    if (header && (mutation.target === header || header.contains(mutation.target))) {
-      return true;
-    }
+    if (header && (mutation.target === header || header.contains(mutation.target))) return true;
     return mutation.type === "attributes" && (mutation.target === this.dom || mutation.target === this.contentDOM);
   }
 }
 
-/** Shared hard-break command used by Shift+Enter (and Mod+Enter in whole-document mode). */
 export const hardBreakCommand: Command = chainCommands(exitCode, (state, dispatch) => {
   dispatch?.(state.tr.replaceSelectionWith(nodes.hard_break.create()).scrollIntoView());
   return true;
 });
 
-/** Shared formatting & structure keymap bindings consumed by both Memory and Flow editors. */
-export function buildSharedFormattingBindings(
-  overrides: Record<string, Command> = {},
-): Record<string, Command> {
+export function buildSharedFormattingBindings(overrides: Record<string, Command> = {}): Record<string, Command> {
   return {
     "Mod-b": toggleMark(marks.strong),
     "Mod-i": toggleMark(marks.em),
@@ -685,7 +615,6 @@ export function buildSharedFormattingBindings(
   };
 }
 
-/** Deletes an immediately adjacent inline leaf/atom node (such as an image or inline video) on Backspace/Delete. */
 export function deleteAdjacentInlineAtom(backward: boolean): Command {
   return (state, dispatch) => {
     const { empty, $from } = state.selection;
@@ -697,18 +626,12 @@ export function deleteAdjacentInlineAtom(backward: boolean): Command {
   };
 }
 
-/** Shared markdown, table, reference-chip, and base editing plugin core for both Memory and Flow. */
 export function buildSharedMarkdownPlugins(options: {
   readonly references: () => PageReferenceTargets | undefined;
   readonly preMarkdownPlugins?: readonly Plugin[];
   readonly postMarkdownPlugins?: readonly Plugin[];
   readonly preBaseKeymapPlugins?: readonly Plugin[];
 }): Plugin[] {
-  const sharedBaseKeymap: Record<string, Command> = {
-    ...baseKeymap,
-    Backspace: chainCommands(baseKeymap.Backspace!, deleteAdjacentInlineAtom(true)),
-    Delete: chainCommands(baseKeymap.Delete!, deleteAdjacentInlineAtom(false)),
-  };
   return [
     typoraKeymap(),
     ...(options.preMarkdownPlugins ?? []),
@@ -726,13 +649,16 @@ export function buildSharedMarkdownPlugins(options: {
     referenceChips(options.references),
     ...(options.postMarkdownPlugins ?? []),
     ...(options.preBaseKeymapPlugins ?? []),
-    keymap(sealKeymapCommands(sharedBaseKeymap)),
+    keymap(sealKeymapCommands({
+      ...baseKeymap,
+      Backspace: chainCommands(baseKeymap.Backspace!, deleteAdjacentInlineAtom(true)),
+      Delete: chainCommands(baseKeymap.Delete!, deleteAdjacentInlineAtom(false)),
+    })),
     dropCursor(),
     gapCursor(),
   ];
 }
 
-/** Shared NodeView map (`blockquote` callout + `bullet_list` plan card + `list_item` task checkboxes + horizontal-scrolling `table`) with host overrides. */
 export function createSharedDocumentNodeViews<
   TExtra extends Record<string, (node: DocNode, view: EditorView, getPos: () => number | undefined) => NodeView>,
 >(
@@ -752,27 +678,38 @@ export function createSharedDocumentNodeViews<
 }
 
 export function yMapping(state: EditorState): Map<unknown, unknown> | null {
-  const sync = ySyncPluginKey.getState(state) as { binding?: { mapping: Map<unknown, unknown> } } | undefined;
-  return sync?.binding?.mapping ?? null;
+  return getYSyncState(state)?.binding?.mapping ?? null;
 }
 
-function everyCaret(update: (cursor: HTMLElement, clientId: number) => void): Plugin {
+function isOwnedYjsCursor(root: HTMLElement, el: Element | null | undefined): el is HTMLElement {
+  return el instanceof HTMLElement
+    && el.dataset.client !== undefined
+    && !el.hasAttribute("data-external-working-cursor")
+    && isElementOwnedByEditorRoot(root, el);
+}
+
+/** Combined idle + status sync for owned `.ProseMirror-yjs-cursor` widgets in a single DOM pass. */
+function cursorPresenceSync(
+  awareness: Awareness,
+  presenceOf: (clientId: number) => "active" | "idle" | null,
+  defaultActivity?: string,
+): Plugin {
   return new Plugin({
     view: (initialView) => {
       const liveCursors = initialView.dom.getElementsByClassName("ProseMirror-yjs-cursor");
       return {
         update: () => {
           if (liveCursors.length === 0) return;
-          for (let index = 0; index < liveCursors.length; index += 1) {
-            const cursor = liveCursors[index];
-            if (
-              cursor instanceof HTMLElement
-              && cursor.dataset.client !== undefined
-              && !cursor.hasAttribute("data-external-working-cursor")
-              && isElementOwnedByEditorRoot(initialView.dom, cursor)
-            ) {
-              update(cursor, Number(cursor.dataset.client));
-            }
+          for (let i = 0; i < liveCursors.length; i += 1) {
+            const cursor = liveCursors[i];
+            if (!isOwnedYjsCursor(initialView.dom, cursor)) continue;
+            const clientId = Number(cursor.dataset.client);
+            const isIdle = presenceOf(clientId) === "idle";
+            cursor.classList.toggle("is-idle", isIdle);
+            const state = awareness.getStates().get(clientId) as { activity?: unknown } | undefined;
+            const activity = typeof state?.activity === "string" ? state.activity : defaultActivity;
+            cursor.toggleAttribute("data-live", !isIdle && (activity === "editing" || activity === "writing" || activity === "thinking"));
+            syncPageCursorStatusNode(cursor, formatPageAwarenessActivity(activity, isIdle));
           }
         },
       };
@@ -780,24 +717,7 @@ function everyCaret(update: (cursor: HTMLElement, clientId: number) => void): Pl
   });
 }
 
-function cursorIdle(presenceOf: (clientId: number) => "active" | "idle" | null): Plugin {
-  return everyCaret((cursor, clientId) => cursor.classList.toggle("is-idle", presenceOf(clientId) === "idle"));
-}
-
-function cursorStatus(awareness: Awareness, defaultActivity?: string): Plugin {
-  return everyCaret((cursor, clientId) => {
-    const state = awareness.getStates().get(clientId) as { activity?: unknown } | undefined;
-    const activity = typeof state?.activity === "string" ? state.activity : defaultActivity;
-    const isIdle = cursor.classList.contains("is-idle");
-    cursor.toggleAttribute(
-      "data-live",
-      !isIdle && (activity === "editing" || activity === "writing" || activity === "thinking"),
-    );
-    syncPageCursorStatusNode(cursor, formatPageAwarenessActivity(activity, isIdle));
-  });
-}
-
-function hasRemoteAwarenessChange(
+export function hasRemoteAwarenessChange(
   changes: { readonly added: readonly number[]; readonly updated: readonly number[]; readonly removed: readonly number[] },
   ownClientId: number,
 ): boolean {
@@ -817,25 +737,11 @@ function buildSharedYjsCursorDecorations(
   cursorBuilder: (user: Record<string, unknown>, clientId: number) => HTMLElement,
   selectionBuilder: (user: Record<string, unknown>, clientId: number) => Record<string, string>,
 ): DecorationSet {
-  const ystate = ySyncPluginKey.getState(state) as {
-    doc?: Y.Doc;
-    type?: Y.XmlFragment;
-    snapshot?: unknown;
-    prevSnapshot?: unknown;
-    binding?: { mapping: Map<unknown, unknown> };
-  } | undefined;
-  if (
-    !ystate?.doc
-    || !ystate.type
-    || !ystate.binding
-    || ystate.snapshot != null
-    || ystate.prevSnapshot != null
-    || ystate.binding.mapping.size === 0
-  ) {
+  const ystate = getYSyncState(state);
+  if (!ystate?.doc || !ystate.type || !ystate.binding || ystate.snapshot != null || ystate.prevSnapshot != null || ystate.binding.mapping.size === 0) {
     return DecorationSet.empty;
   }
-  const y = ystate.doc;
-  const mapping = ystate.binding.mapping;
+  const { doc: y, type, binding: { mapping } } = ystate;
   const maxsize = Math.max(state.doc.content.size - 1, 0);
   const decorations: Decoration[] = [];
   awareness.getStates().forEach((rawAw, clientId) => {
@@ -853,51 +759,32 @@ function buildSharedYjsCursorDecorations(
           name: rawUser.name ?? `User: ${clientId}`,
         }
       : rawUser;
-    let anchor = relativePositionToAbsolutePosition(
-      y,
-      ystate.type!,
-      Y.createRelativePositionFromJSON(cursor.anchor),
-      mapping as never,
-    );
-    let head = relativePositionToAbsolutePosition(
-      y,
-      ystate.type!,
-      Y.createRelativePositionFromJSON(cursor.head),
-      mapping as never,
-    );
-    if (anchor === null || head === null) return;
-    anchor = Math.min(anchor, maxsize);
-    head = Math.min(head, maxsize);
-    decorations.push(
-      Decoration.widget(head, () => cursorBuilder(user, clientId), {
-        key: String(clientId),
-        side: 10,
-        ignoreSelection: true,
-      }),
-    );
+    const rawAnchor = relativePositionToAbsolutePosition(y, type, Y.createRelativePositionFromJSON(cursor.anchor), mapping as never);
+    const rawHead = relativePositionToAbsolutePosition(y, type, Y.createRelativePositionFromJSON(cursor.head), mapping as never);
+    if (rawAnchor === null || rawHead === null) return;
+    const anchor = Math.min(rawAnchor, maxsize);
+    const head = Math.min(rawHead, maxsize);
+    decorations.push(Decoration.widget(head, () => cursorBuilder(user, clientId), {
+      key: String(clientId),
+      side: 10,
+      ignoreSelection: true,
+    }));
     const from = Math.min(anchor, head);
     const to = Math.max(anchor, head);
     if (to > from) {
-      decorations.push(
-        Decoration.inline(from, to, selectionBuilder(user, clientId), {
-          inclusiveEnd: true,
-          inclusiveStart: false,
-        }),
-      );
+      decorations.push(Decoration.inline(from, to, selectionBuilder(user, clientId), {
+        inclusiveEnd: true,
+        inclusiveStart: false,
+      }));
     }
   });
   return decorations.length > 0 ? DecorationSet.create(state.doc, decorations) : DecorationSet.empty;
 }
 
 /**
- * High-throughput drop-in replacement for `y-prosemirror`'s `yCursorPlugin` keyed by the exact
- * same `yCursorPluginKey`:
- * - Ignores local-only awareness mutations in `awarenessListener` (eliminating the redundant
- *   synchronous 2nd ProseMirror transaction that stock `yCursorPlugin` dispatches on every
- *   local arrow keystroke).
- * - Coalesces rapid local cursor awareness broadcasts during continuous key-repeat while keeping
- *   edits, focus/blur, and initial moves immediate.
- * - Skips `DecorationSet.map()` on selection-only transactions (`!tr.docChanged`).
+ * High-throughput drop-in replacement for `y-prosemirror`'s `yCursorPlugin`:
+ * ignores local-only awareness mutations, coalesces rapid local cursor broadcasts,
+ * and skips `DecorationSet.map()` on selection-only transactions.
  */
 function sharedYjsCursorPlugin(
   awareness: Awareness,
@@ -907,35 +794,20 @@ function sharedYjsCursorPlugin(
     readonly selectionBuilder: (user: Record<string, unknown>, clientId: number) => Record<string, string>;
   },
 ): Plugin<DecorationSet> {
+  const build = (state: EditorState) =>
+    buildSharedYjsCursorDecorations(state, awareness, options.awarenessStateFilter, options.cursorBuilder, options.selectionBuilder);
   return new Plugin<DecorationSet>({
     key: yCursorPluginKey,
     state: {
-      init: (_config, state) =>
-        buildSharedYjsCursorDecorations(
-          state,
-          awareness,
-          options.awarenessStateFilter,
-          options.cursorBuilder,
-          options.selectionBuilder,
-        ),
+      init: (_config, state) => build(state),
       apply: (tr, prevState, _oldState, newState) => {
-        const ystate = ySyncPluginKey.getState(newState) as { isChangeOrigin?: boolean } | undefined;
+        const ystate = getYSyncState(newState);
         const yCursorMeta = tr.getMeta(yCursorPluginKey) as { awarenessUpdated?: boolean } | undefined;
-        if ((ystate && ystate.isChangeOrigin) || (yCursorMeta && yCursorMeta.awarenessUpdated)) {
-          return buildSharedYjsCursorDecorations(
-            newState,
-            awareness,
-            options.awarenessStateFilter,
-            options.cursorBuilder,
-            options.selectionBuilder,
-          );
-        }
+        if (ystate?.isChangeOrigin || yCursorMeta?.awarenessUpdated) return build(newState);
         return tr.docChanged ? prevState.map(tr.mapping, tr.doc) : prevState;
       },
     },
-    props: {
-      decorations: (state) => yCursorPluginKey.getState(state) as DecorationSet | undefined,
-    },
+    props: { decorations: (state) => yCursorPluginKey.getState(state) as DecorationSet | undefined },
     view: (view) => {
       let coalesceTimer: ReturnType<typeof setTimeout> | null = null;
       let lastPublishedAt = 0;
@@ -957,27 +829,15 @@ function sharedYjsCursorPlugin(
       const publishCursorNow = () => {
         clearCoalesceTimer();
         if (view.isDestroyed) return;
-        const ystate = ySyncPluginKey.getState(view.state) as {
-          doc?: Y.Doc;
-          type?: Y.XmlFragment;
-          binding?: { mapping: Map<unknown, unknown> };
-        } | undefined;
+        const ystate = getYSyncState(view.state);
         if (!ystate?.doc || !ystate.type || !ystate.binding) return;
         const current = (awareness.getLocalState() ?? {}) as { cursor?: { anchor?: unknown; head?: unknown } | null };
         if (view.hasFocus()) {
-          const selection = view.state.selection;
-          const head = absolutePositionToRelativePosition(
-            selection.head,
-            ystate.type,
-            ystate.binding.mapping as never,
-          );
-          const anchor = selection.anchor === selection.head
+          const { anchor: selAnchor, head: selHead } = view.state.selection;
+          const head = absolutePositionToRelativePosition(selHead, ystate.type, ystate.binding.mapping as never);
+          const anchor = selAnchor === selHead
             ? head
-            : absolutePositionToRelativePosition(
-                selection.anchor,
-                ystate.type,
-                ystate.binding.mapping as never,
-              );
+            : absolutePositionToRelativePosition(selAnchor, ystate.type, ystate.binding.mapping as never);
           if (
             current.cursor == null
             || !Y.compareRelativePositions(Y.createRelativePositionFromJSON(current.cursor.anchor), anchor)
@@ -1000,33 +860,19 @@ function sharedYjsCursorPlugin(
         }
       };
 
-      const scheduleCursorPublish = (immediate: boolean) => {
-        if (immediate) {
-          publishCursorNow();
-          return;
-        }
-        const elapsed = Date.now() - lastPublishedAt;
-        if (elapsed >= LOCAL_CURSOR_AWARENESS_COALESCE_MS) {
-          publishCursorNow();
-          return;
-        }
-        if (coalesceTimer === null) {
-          coalesceTimer = setTimeout(publishCursorNow, LOCAL_CURSOR_AWARENESS_COALESCE_MS - elapsed);
-        }
-      };
-
       const onFocusChange = (event: FocusEvent) => {
-        if (!isTargetOwnedByEditorDom(view.dom, event.target)) return;
-        publishCursorNow();
+        if (isTargetOwnedByEditorDom(view.dom, event.target)) publishCursorNow();
       };
       awareness.on("change", awarenessListener);
       view.dom.addEventListener("focusin", onFocusChange);
       view.dom.addEventListener("focusout", onFocusChange);
       return {
-        update: (_currentView, prevState) => {
-          const docChanged = _currentView.state.doc !== prevState.doc;
-          if (!docChanged && _currentView.state.selection.eq(prevState.selection)) return;
-          scheduleCursorPublish(docChanged);
+        update: (currentView, prevState) => {
+          const docChanged = currentView.state.doc !== prevState.doc;
+          if (!docChanged && currentView.state.selection.eq(prevState.selection)) return;
+          const elapsed = Date.now() - lastPublishedAt;
+          if (docChanged || elapsed >= LOCAL_CURSOR_AWARENESS_COALESCE_MS) publishCursorNow();
+          else if (coalesceTimer === null) coalesceTimer = setTimeout(publishCursorNow, LOCAL_CURSOR_AWARENESS_COALESCE_MS - elapsed);
         },
         destroy: () => {
           clearCoalesceTimer();
@@ -1045,18 +891,16 @@ function cursorActivity(awareness: Awareness): Plugin {
     view: (view) => {
       const liveCursors = view.dom.getElementsByClassName("ProseMirror-yjs-cursor");
       const changed = ({ updated, added }: { updated: number[]; added: number[] }) => {
-        if (view.isDestroyed || view.composing || view.dom.dataset.composing !== undefined) return;
-        if (liveCursors.length === 0) return;
+        if (view.isDestroyed || view.composing || view.dom.dataset.composing !== undefined || liveCursors.length === 0) return;
         for (const clientId of [...added, ...updated]) {
           if (clientId === awareness.clientID) continue;
           for (const cursor of view.dom.querySelectorAll<HTMLElement>(`.ProseMirror-yjs-cursor[data-client="${clientId}"]`)) {
-            if (cursor.hasAttribute("data-external-working-cursor") || !isElementOwnedByEditorRoot(view.dom, cursor)) {
-              continue;
-            }
+            if (!isOwnedYjsCursor(view.dom, cursor)) continue;
             cursor.classList.remove("is-active");
             requestAnimationFrame(() => {
-              if (view.isDestroyed || view.composing || view.dom.dataset.composing !== undefined) return;
-              cursor.classList.add("is-active");
+              if (!view.isDestroyed && !view.composing && view.dom.dataset.composing === undefined) {
+                cursor.classList.add("is-active");
+              }
             });
           }
         }
@@ -1067,30 +911,22 @@ function cursorActivity(awareness: Awareness): Plugin {
   });
 }
 
-function findVerticalScrollParent(el: HTMLElement): HTMLElement | null {
-  return findVerticalScrollContainer(el);
-}
-
 const REMOTE_CURSOR_TYPING_SETTLE_MS = 450;
 
-/**
- * Unified remote Human/Agent cursor motion & pill placement across Memory and Flow:
- * floats flags half a line up without measuring text siblings, and glides
- * `.ProseMirror-yjs-cursor` smoothly via Web Animations API FLIP whenever a
- * collaborator moves across characters, lines, or sections.
- */
+/** Unified remote Human/Agent cursor motion & pill placement across Memory and Flow. */
 function cursorGlide(awareness: Awareness, observeFloatingFlags = true): Plugin {
   return new Plugin({
     view: (initialView) => {
       const releaseFlags = !observeFloatingFlags || initialView.dom.closest(".app-message-timeline")
-        ? undefined : observeFloatingCursorFlags(initialView.dom);
+        ? undefined
+        : observeFloatingCursorFlags(initialView.dom);
       const liveCursors = initialView.dom.getElementsByClassName("ProseMirror-yjs-cursor");
       const anchors = new Map<number, {
         docX: number;
         docY: number;
         scrollEl: HTMLElement | null;
         node: HTMLElement;
-        at: number;
+        at: number
       }>();
       const activeAnims = new Map<number, Animation>();
       const typingTimers = new Map<number, number>();
@@ -1100,8 +936,7 @@ function cursorGlide(awareness: Awareness, observeFloatingFlags = true): Plugin 
       let awarenessDirty = true;
 
       const onAwarenessChange = (changes: { added: number[]; updated: number[]; removed: number[] }) => {
-        if (!hasRemoteAwarenessChange(changes, awareness.clientID)) return;
-        awarenessDirty = true;
+        if (hasRemoteAwarenessChange(changes, awareness.clientID)) awarenessDirty = true;
       };
       awareness.on("change", onAwarenessChange);
 
@@ -1128,13 +963,17 @@ function cursorGlide(awareness: Awareness, observeFloatingFlags = true): Plugin 
         }
       };
 
-      const markMoving = (clientId: number, cursor: HTMLElement) => {
-        cursor.dataset.typing = "true";
-        clearTyping(clientId);
-        typingTimers.set(clientId, window.setTimeout(() => {
-          typingTimers.delete(clientId);
-          if (cursor.isConnected) delete cursor.dataset.typing;
-        }, REMOTE_CURSOR_TYPING_SETTLE_MS));
+      const pruneStaleAnchors = (now: number, seenClients?: ReadonlySet<number>) => {
+        const awarenessStates = awareness.getStates();
+        for (const [clientId, anchor] of anchors) {
+          if (seenClients?.has(clientId)) continue;
+          if (!awarenessStates.has(clientId) || now - anchor.at > CURSOR_GLIDE_MAX_AGE_MS) {
+            anchors.delete(clientId);
+            activeAnims.get(clientId)?.cancel();
+            activeAnims.delete(clientId);
+            clearTyping(clientId);
+          }
+        }
       };
 
       const cancelAllAnims = () => {
@@ -1142,17 +981,13 @@ function cursorGlide(awareness: Awareness, observeFloatingFlags = true): Plugin 
         activeAnims.clear();
       };
 
-      const handleScroll = () => {
-        cancelAllAnims();
-      };
-
       const attachScroll = (nextScrollEl: HTMLElement | null) => {
         const nextTarget: EventTarget = nextScrollEl ?? window;
         if (scrollTarget === nextTarget) return;
-        scrollTarget?.removeEventListener("scroll", handleScroll);
+        scrollTarget?.removeEventListener("scroll", cancelAllAnims);
         scrollTarget = nextTarget;
         scrollElRef = nextScrollEl;
-        scrollTarget.addEventListener("scroll", handleScroll, { passive: true });
+        scrollTarget.addEventListener("scroll", cancelAllAnims, { passive: true });
       };
 
       const measure = (cursor: HTMLElement, scrollEl: HTMLElement | null, now: number) => {
@@ -1161,7 +996,6 @@ function cursorGlide(awareness: Awareness, observeFloatingFlags = true): Plugin 
         if (scrollEl) {
           const hostRect = scrollEl.getBoundingClientRect();
           return {
-            rect,
             docX: rect.left - hostRect.left + scrollEl.scrollLeft,
             docY: rect.top - hostRect.top + scrollEl.scrollTop,
             scrollEl,
@@ -1170,7 +1004,6 @@ function cursorGlide(awareness: Awareness, observeFloatingFlags = true): Plugin 
           };
         }
         return {
-          rect,
           docX: rect.left + window.scrollX,
           docY: rect.top + window.scrollY,
           scrollEl: null,
@@ -1179,47 +1012,28 @@ function cursorGlide(awareness: Awareness, observeFloatingFlags = true): Plugin 
         };
       };
 
-      const reducedMotion = () =>
-        typeof window !== "undefined"
-        && typeof window.matchMedia === "function"
-        && window.matchMedia("(prefers-reduced-motion: reduce)").matches;
-
       const sync = (view: EditorView, prevState: EditorState) => {
         const docChanged = !prevState.doc.eq(view.state.doc);
         if (liveCursors.length === 0) {
           awarenessDirty = false;
           if (visibilityCleanups.size > 0) syncCursorVisibility(new Set());
-          if (anchors.size === 0) return;
-          const awarenessStates = awareness.getStates();
-          const now = Date.now();
-          for (const [clientId, anchor] of anchors) {
-            if (!awarenessStates.has(clientId) || now - anchor.at > CURSOR_GLIDE_MAX_AGE_MS) {
-              anchors.delete(clientId);
-              activeAnims.get(clientId)?.cancel();
-              activeAnims.delete(clientId);
-              clearTyping(clientId);
-            }
-          }
+          if (anchors.size > 0) pruneStaleAnchors(Date.now());
           return;
         }
         if (!docChanged && !awarenessDirty) return;
         awarenessDirty = false;
         const now = Date.now();
-        const scrollEl = scrollElRef?.isConnected ? scrollElRef : findVerticalScrollParent(initialView.dom);
-        if (liveCursors.length > 0) attachScroll(scrollEl);
+        const scrollEl = scrollElRef?.isConnected ? scrollElRef : findVerticalScrollContainer(initialView.dom);
+        attachScroll(scrollEl);
         const seenClients = new Set<number>();
         const seenNodes = new Set<HTMLElement>();
+        const reducedMotion = typeof window !== "undefined"
+          && typeof window.matchMedia === "function"
+          && window.matchMedia("(prefers-reduced-motion: reduce)").matches;
 
         for (let i = 0; i < liveCursors.length; i += 1) {
           const cursor = liveCursors[i];
-          if (
-            !(cursor instanceof HTMLElement)
-            || cursor.dataset.client === undefined
-            || cursor.hasAttribute("data-external-working-cursor")
-            || !isElementOwnedByEditorRoot(initialView.dom, cursor)
-          ) {
-            continue;
-          }
+          if (!isOwnedYjsCursor(initialView.dom, cursor)) continue;
           seenNodes.add(cursor);
           const clientId = Number(cursor.dataset.client);
           seenClients.add(clientId);
@@ -1228,8 +1042,7 @@ function cursorGlide(awareness: Awareness, observeFloatingFlags = true): Plugin 
           const prev = anchors.get(clientId);
           let origin = prev;
           if (existingAnim && existingAnim.playState === "running" && prev?.node.isConnected) {
-            const visual = measure(prev.node, scrollEl, now);
-            if (visual) origin = visual;
+            origin = measure(prev.node, scrollEl, now) ?? origin;
           }
           if (existingAnim && prev?.node === cursor) {
             existingAnim.cancel();
@@ -1238,38 +1051,35 @@ function cursorGlide(awareness: Awareness, observeFloatingFlags = true): Plugin 
 
           const current = measure(cursor, scrollEl, now);
           if (!current) continue;
-
           anchors.set(clientId, current);
+
           if (origin && origin.scrollEl === current.scrollEl && typeof cursor.animate === "function") {
             const plan = computeCursorGlide({
               dx: origin.docX - current.docX,
               dy: origin.docY - current.docY,
               ageMs: now - origin.at,
-              reducedMotion: reducedMotion(),
+              reducedMotion,
             });
             if (plan) {
-              if (existingAnim) {
-                existingAnim.cancel();
-                activeAnims.delete(clientId);
-              }
-              markMoving(clientId, cursor);
+              existingAnim?.cancel();
+              cursor.dataset.typing = "true";
+              clearTyping(clientId);
+              typingTimers.set(clientId, window.setTimeout(() => {
+                typingTimers.delete(clientId);
+                if (cursor.isConnected) delete cursor.dataset.typing;
+              }, REMOTE_CURSOR_TYPING_SETTLE_MS));
               const anim = cursor.animate(
                 [
                   {
                     transform: `translate3d(${plan.dx}px, ${plan.dy}px, 0)`,
                     ...(plan.fromOpacity < 1 ? { opacity: plan.fromOpacity } : {}),
                   },
-                  {
-                    transform: "translate3d(0, 0, 0)",
-                    ...(plan.fromOpacity < 1 ? { opacity: 1 } : {}),
-                  },
+                  { transform: "translate3d(0, 0, 0)", ...(plan.fromOpacity < 1 ? { opacity: 1 } : {}) },
                 ],
                 { duration: plan.durationMs, easing: plan.easing, fill: "none" },
               );
               activeAnims.set(clientId, anim);
-              const finish = () => {
-                if (activeAnims.get(clientId) === anim) activeAnims.delete(clientId);
-              };
+              const finish = () => { if (activeAnims.get(clientId) === anim) activeAnims.delete(clientId); };
               anim.addEventListener("finish", finish, { once: true });
               anim.addEventListener("cancel", finish, { once: true });
             }
@@ -1277,16 +1087,7 @@ function cursorGlide(awareness: Awareness, observeFloatingFlags = true): Plugin 
         }
 
         syncCursorVisibility(seenNodes);
-        const awarenessStates = awareness.getStates();
-        for (const [clientId, anchor] of anchors) {
-          if (seenClients.has(clientId)) continue;
-          if (!awarenessStates.has(clientId) || now - anchor.at > CURSOR_GLIDE_MAX_AGE_MS) {
-            anchors.delete(clientId);
-            activeAnims.get(clientId)?.cancel();
-            activeAnims.delete(clientId);
-            clearTyping(clientId);
-          }
-        }
+        pruneStaleAnchors(now, seenClients);
       };
 
       return {
@@ -1300,7 +1101,7 @@ function cursorGlide(awareness: Awareness, observeFloatingFlags = true): Plugin 
           for (const timer of typingTimers.values()) window.clearTimeout(timer);
           typingTimers.clear();
           anchors.clear();
-          scrollTarget?.removeEventListener("scroll", handleScroll);
+          scrollTarget?.removeEventListener("scroll", cancelAllAnims);
           scrollTarget = null;
         },
       };
@@ -1308,11 +1109,7 @@ function cursorGlide(awareness: Awareness, observeFloatingFlags = true): Plugin 
   });
 }
 
-/**
- * Shared Yjs collaborative cursor stack used by both Memory and Flow CRDT sessions:
- * `ySyncPlugin` + `yCursorPlugin` (Single-Attention Axiom + unified 24px solid pill) +
- * live activity/idle/status sync (`· 在看` / `· 正在改` / `· 正在写` / `· 思考中`).
- */
+/** Shared Yjs collaborative cursor stack used by both Memory and Flow CRDT sessions. */
 export function buildSharedYjsCursorPlugins(
   fragment: Y.XmlFragment,
   awareness: Awareness,
@@ -1321,36 +1118,28 @@ export function buildSharedYjsCursorPlugins(
     readonly cursorAppearance?: () => CursorAppearanceResolver | undefined;
     readonly defaultActivity?: string;
     readonly openCommentIds?: () => ReadonlySet<string>;
-    /** Set false when an enclosing surface (such as Flow's `.app-message-timeline`) already owns floating cursor flags. */
     readonly observeFloatingFlags?: boolean;
   } = {},
 ): Plugin[] {
   const presenceOf = (clientId: number): "active" | "idle" | null => {
     const state = awareness.getStates().get(clientId);
     if (!state) return null;
-    if (options.cursorPresence) return options.cursorPresence()(state);
-    return (state as { idle?: unknown }).idle ? "idle" : "active";
+    return options.cursorPresence ? options.cursorPresence()(state) : ((state as { idle?: unknown }).idle ? "idle" : "active");
   };
 
   return [
     ySyncPlugin(fragment),
     sharedYjsCursorPlugin(awareness, {
       awarenessStateFilter: (own: number, clientId: number) => {
-        if (
-          !isPrimaryAgentAwarenessClient(awareness.getStates(), clientId, {
-            ownClientId: own,
-            presenceOf,
-            meta: awareness.meta,
-          })
-        ) {
+        if (!isPrimaryAgentAwarenessClient(awareness.getStates(), clientId, {
+          ownClientId: own,
+          presenceOf,
+          meta: awareness.meta,
+        })) {
           return false;
         }
-        const state = awareness.getStates().get(clientId) as { commentId?: unknown } | undefined;
-        if (typeof state?.commentId === "string" && state.commentId.trim()) {
-          const openIds = options.openCommentIds?.();
-          if (openIds?.has(state.commentId.trim())) return false;
-        }
-        return true;
+        const commentId = (awareness.getStates().get(clientId) as { commentId?: unknown } | undefined)?.commentId;
+        return !(typeof commentId === "string" && commentId.trim() && options.openCommentIds?.().has(commentId.trim()));
       },
       cursorBuilder: (user, clientId) => {
         const state = awareness.getStates().get(clientId) as { activity?: unknown } | undefined;
@@ -1366,13 +1155,11 @@ export function buildSharedYjsCursorPlugins(
       selectionBuilder: (user) => buildUnifiedPageSelectionAttrs(user),
     }),
     cursorActivity(awareness),
-    cursorIdle(presenceOf),
-    cursorStatus(awareness, options.defaultActivity),
+    cursorPresenceSync(awareness, presenceOf, options.defaultActivity),
     cursorGlide(awareness, options.observeFloatingFlags ?? true),
   ];
 }
 
-/** Duration (ms) a newly arriving remote edit stays softly tinted before returning to clean paper. */
 export const REMOTE_CHANGE_MS = 4000;
 
 interface RemoteChange {
@@ -1384,12 +1171,6 @@ interface RemoteChange {
 }
 
 export const remoteChangesKey = new PluginKey<DecorationSet>("document-remote-changes");
-
-type RemoteUser = { color?: string; kind?: string };
-
-function remoteUser(awareness: Awareness, client: number): RemoteUser | undefined {
-  return (awareness.getStates().get(client) as { user?: RemoteUser } | undefined)?.user;
-}
 
 function textblockAt(state: EditorState, pos: number): { from: number; to: number } | null {
   const $pos = state.doc.resolve(Math.min(Math.max(pos, 0), state.doc.content.size));
@@ -1410,18 +1191,21 @@ function buildRemoteChangeDecorations(
 ): DecorationSet {
   const mapping = yMapping(state);
   if (!mapping || !fragment.doc || changes.length === 0) return DecorationSet.empty;
+  const resolve = (position: Y.RelativePosition) => {
+    try {
+      return relativePositionToAbsolutePosition(fragment.doc!, fragment, position, mapping as never);
+    } catch {
+      return null;
+    }
+  };
   const decorations: Decoration[] = [];
   for (const change of changes) {
     if (now - change.at >= REMOTE_CHANGE_MS) continue;
-    const user = remoteUser(awareness, change.client);
+    const user = (awareness.getStates().get(change.client) as { user?: {
+      color?: string;
+      kind?: string
+    } } | undefined)?.user;
     if (!user?.color) continue;
-    const resolve = (position: Y.RelativePosition) => {
-      try {
-        return relativePositionToAbsolutePosition(fragment.doc!, fragment, position, mapping as never);
-      } catch {
-        return null;
-      }
-    };
     const from = resolve(change.from);
     if (from === null || from >= state.doc.content.size) continue;
     const attrs: Record<string, string> = {
@@ -1433,27 +1217,17 @@ function buildRemoteChangeDecorations(
     if (change.node) {
       const nodeAtFrom = state.doc.nodeAt(from);
       const words = nodeAtFrom?.isTextblock ? textblockAt(state, from + 1) : null;
-      if (words) {
-        decorations.push(Decoration.inline(words.from, words.to, attrs));
-      } else if (nodeAtFrom && !nodeAtFrom.isText && !nodeAtFrom.isTextblock) {
-        decorations.push(Decoration.node(from, from + nodeAtFrom.nodeSize, attrs));
-      }
+      if (words) decorations.push(Decoration.inline(words.from, words.to, attrs));
+      else if (nodeAtFrom && !nodeAtFrom.isText && !nodeAtFrom.isTextblock) decorations.push(Decoration.node(from, from + nodeAtFrom.nodeSize, attrs));
       continue;
     }
     const to = resolve(change.to);
-    if (to !== null && to > from && to <= state.doc.content.size) {
-      decorations.push(Decoration.inline(from, to, attrs));
-    }
+    if (to !== null && to > from && to <= state.doc.content.size) decorations.push(Decoration.inline(from, to, attrs));
   }
   return DecorationSet.create(state.doc, decorations);
 }
 
-/**
- * Unified transient remote-edit tint shared by Memory and Flow CRDT sessions.
- * Softly tints only the exact incoming words (for both Humans and Agents) for
- * `REMOTE_CHANGE_MS` (4s) and then returns the surface to clean warm paper,
- * eliminating the legacy 5-minute full-paragraph/table `page-agent-ink` wash.
- */
+/** Unified transient remote-edit tint shared by Memory and Flow CRDT sessions. */
 export function documentRemoteChanges(fragment: Y.XmlFragment, awareness: Awareness): Plugin {
   let changes: RemoteChange[] = [];
   return new Plugin({
@@ -1482,20 +1256,16 @@ export function documentRemoteChanges(fragment: Y.XmlFragment, awareness: Awaren
           if (Number.isFinite(next)) expiry = window.setTimeout(refresh, next - now + 20);
         });
       };
-      const observe = (
-        events: Array<Y.YEvent<Y.XmlElement | Y.XmlText | Y.XmlFragment>>,
-        transaction: Y.Transaction,
-      ) => {
+      const observe = (events: Array<Y.YEvent<Y.XmlElement | Y.XmlText | Y.XmlFragment>>, transaction: Y.Transaction) => {
         if (transaction.local || transaction.beforeState.size === 0) return;
         const at = Date.now();
         for (const event of events) {
           for (let item = event.target._start; item; item = item.right) {
             if (item.deleted || !item.countable || !event.adds(item)) continue;
             const { client, clock } = item.id;
-            const node = item.content instanceof Y.ContentType;
             changes.push({
               client,
-              node,
+              node: item.content instanceof Y.ContentType,
               at,
               from: Y.createRelativePositionFromJSON({ item: { client, clock } }),
               to: Y.createRelativePositionFromJSON({ item: { client, clock: clock + item.length - 1 }, assoc: -1 }),

@@ -440,26 +440,23 @@ export function serializeRecentDiffDocument(
   };
 
   const fragment = domDocument.createDocumentFragment();
-  let topPos = 0;
-  for (let i = 0; i < doc.childCount; i += 1) {
-    const topRemoved = plan.topRemovedBlocks.get(topPos);
+  const emitTopAt = (pos: number) => {
+    const topRemoved = plan.topRemovedBlocks.get(pos);
     if (topRemoved) {
       for (const item of topRemoved) {
         fragment.append(removedBlocksWidget(item.hunk, item.index === current, item.index, domDocument));
       }
     }
-    emitBlockRemovedAt(fragment, topPos);
+    emitBlockRemovedAt(fragment, pos);
+  };
+  let topPos = 0;
+  for (let i = 0; i < doc.childCount; i += 1) {
+    emitTopAt(topPos);
     const child = doc.child(i);
     fragment.append(renderNode(child, topPos));
     topPos += child.nodeSize;
   }
-  const trailingTopRemoved = plan.topRemovedBlocks.get(topPos);
-  if (trailingTopRemoved) {
-    for (const item of trailingTopRemoved) {
-      fragment.append(removedBlocksWidget(item.hunk, item.index === current, item.index, domDocument));
-    }
-  }
-  emitBlockRemovedAt(fragment, topPos);
+  emitTopAt(topPos);
   return fragment;
 }
 

@@ -299,14 +299,23 @@ function buildSlotKey(slot: {
   return parts.join("|");
 }
 
-function collectParagraphInlineRefs(
-  node: PageDocumentJsonNode,
-  paraIndex: number,
-  textCursor: { value: number },
-): ExtractedParagraphRefs | null {
-  const offset = node.sourceSpan?.start;
-  if (typeof offset !== "number") return null;
-  const sourceEnd = typeof node.sourceSpan?.end === "number" ? node.sourceSpan.end : undefined;
+interface ParagraphInlineChild {
+  readonly kind: "text" | "hard_break" | "other";
+  readonly text?: string;
+  readonly hrefs: readonly string[];
+  readonly isCode: boolean;
+}
+
+function buildExtractedParagraphRefs(
+  children: Iterable<ParagraphInlineChild>,
+  meta: {
+    readonly offset: number;
+    readonly sourceEnd?: number;
+    readonly paraIndex: number;
+    readonly paraEndPos?: number;
+    readonly textCursor: { value: number };
+  },
+): ExtractedParagraphRefs {
   const memoryKeys = new Set<string>();
   const pageIds = new Set<string>();
   const githubKeys = new Set<string>();
@@ -314,35 +323,32 @@ function collectParagraphInlineRefs(
   const urls = new Set<string>();
   const plainParts: string[] = [];
 
-  for (const child of node.content ?? []) {
-    const marks = child.marks ?? [];
-    for (const mark of marks) {
-      if (mark.type !== "link") continue;
-      const href = typeof mark.attrs?.href === "string" ? mark.attrs.href : "";
+  for (const child of children) {
+    for (const href of child.hrefs) {
       inspectLinkHrefRefs(href, { memoryKeys, pageIds, githubKeys, connectorProviders, urls });
     }
-    if (child.type === "text" && child.text) {
+    if (child.kind === "text" && child.text) {
       plainParts.push(child.text);
-      const hasCode = marks.some((mark) => mark.type === "code");
-      if (hasCode) {
+      if (child.isCode) {
         const provider = parseConnectorEmbedCode(child.text);
         if (provider) connectorProviders.add(provider);
       }
       inspectInlineTextRefs(child.text, { memoryKeys, pageIds, githubKeys, urls });
-    } else if (child.type === "hard_break") {
+    } else if (child.kind === "hard_break") {
       plainParts.push(" ");
     }
   }
 
   const plainText = plainParts.join("").replace(/\s+/gu, " ").trim();
-  const textStart = textCursor.value;
+  const textStart = meta.textCursor.value;
   const textEnd = textStart + plainText.length;
-  textCursor.value = textEnd + 2;
+  meta.textCursor.value = textEnd + 2;
 
   return {
-    offset,
-    ...(sourceEnd !== undefined ? { sourceEnd } : {}),
-    paraIndex,
+    offset: meta.offset,
+    ...(meta.sourceEnd !== undefined ? { sourceEnd: meta.sourceEnd } : {}),
+    paraIndex: meta.paraIndex,
+    ...(meta.paraEndPos !== undefined ? { paraEndPos: meta.paraEndPos } : {}),
     plainText,
     textStart,
     textEnd,
@@ -360,13 +366,27 @@ function collectDocumentParagraphs(doc: PageDocumentJsonNode): ExtractedParagrap
   const textCursor = { value: 0 };
   const visit = (node: PageDocumentJsonNode) => {
     if (node.type === "paragraph") {
-      const extracted = collectParagraphInlineRefs(node, paraIndex++, textCursor);
-      if (extracted) out.push(extracted);
+      const offset = node.sourceSpan?.start;
+      if (typeof offset !== "number") return;
+      const sourceEnd = typeof node.sourceSpan?.end === "number" ? node.sourceSpan.end : undefined;
+      const children: ParagraphInlineChild[] = (node.content ?? []).map((child) => {
+        const marks = child.marks ?? [];
+        return {
+          kind: child.type === "text" ? "text" : child.type === "hard_break" ? "hard_break" : "other",
+          text: child.text,
+          hrefs: marks.filter((m) => m.type === "link").map((m) => (typeof m.attrs?.href === "string" ? m.attrs.href : "")),
+          isCode: marks.some((m) => m.type === "code"),
+        };
+      });
+      out.push(buildExtractedParagraphRefs(children, {
+        offset,
+        sourceEnd,
+        paraIndex: paraIndex++,
+        textCursor,
+      }));
       return;
     }
-    for (const child of node.content ?? []) {
-      visit(child);
-    }
+    for (const child of node.content ?? []) visit(child);
   };
   visit(doc);
   return out;
@@ -375,50 +395,24 @@ function collectDocumentParagraphs(doc: PageDocumentJsonNode): ExtractedParagrap
 function collectProseMirrorParagraphs(doc: PmNode): ExtractedParagraphRefs[] {
   const out: ExtractedParagraphRefs[] = [];
   let paraIndex = 0;
-  let textCursor = 0;
+  const textCursor = { value: 0 };
   doc.descendants((node, pos) => {
     if (node.type.name !== "paragraph") return true;
-    const memoryKeys = new Set<string>();
-    const pageIds = new Set<string>();
-    const githubKeys = new Set<string>();
-    const connectorProviders = new Set<string>();
-    const urls = new Set<string>();
-    const plainParts: string[] = [];
+    const children: ParagraphInlineChild[] = [];
     node.forEach((child) => {
-      for (const mark of child.marks) {
-        if (mark.type.name !== "link") continue;
-        const href = typeof mark.attrs?.href === "string" ? mark.attrs.href : "";
-        inspectLinkHrefRefs(href, { memoryKeys, pageIds, githubKeys, connectorProviders, urls });
-      }
-      if (child.isText && child.text) {
-        plainParts.push(child.text);
-        const hasCode = child.marks.some((mark) => mark.type.name === "code");
-        if (hasCode) {
-          const provider = parseConnectorEmbedCode(child.text);
-          if (provider) connectorProviders.add(provider);
-        }
-        inspectInlineTextRefs(child.text, { memoryKeys, pageIds, githubKeys, urls });
-      } else if (child.type.name === "hard_break") {
-        plainParts.push(" ");
-      }
+      children.push({
+        kind: child.isText ? "text" : child.type.name === "hard_break" ? "hard_break" : "other",
+        text: child.text ?? undefined,
+        hrefs: child.marks.filter((m) => m.type.name === "link").map((m) => (typeof m.attrs?.href === "string" ? m.attrs.href : "")),
+        isCode: child.marks.some((m) => m.type.name === "code"),
+      });
     });
-    const plainText = plainParts.join("").replace(/\s+/gu, " ").trim();
-    const textStart = textCursor;
-    const textEnd = textStart + plainText.length;
-    textCursor = textEnd + 2;
-    out.push({
+    out.push(buildExtractedParagraphRefs(children, {
       offset: pos,
       paraIndex: paraIndex++,
       paraEndPos: pos + node.nodeSize,
-      plainText,
-      textStart,
-      textEnd,
-      memoryKeys,
-      pageIds,
-      githubKeys,
-      connectorProviders,
-      urls,
-    });
+      textCursor,
+    }));
     return false;
   });
   return out;
@@ -433,63 +427,34 @@ function resolveCursorAnchorParagraphIndex(
   const charOffset = typeof anchor.charOffset === "number" && Number.isFinite(anchor.charOffset)
     ? Math.max(0, anchor.charOffset)
     : undefined;
-  const measurePos = (para: ExtractedParagraphRefs) =>
-    para.sourceEnd !== undefined ? para.offset : para.textStart;
+  const hasMarkdownSpans = paragraphs[0]!.sourceEnd !== undefined;
+  const startOf = (para: ExtractedParagraphRefs) => (hasMarkdownSpans ? para.offset : para.textStart);
+  const endOf = (para: ExtractedParagraphRefs) => (hasMarkdownSpans ? (para.sourceEnd ?? para.offset) : para.textEnd);
 
   if (excerpt) {
     const matches: number[] = [];
     for (let i = 0; i < paragraphs.length; i += 1) {
       const text = paragraphs[i]!.plainText;
-      if (!text) continue;
-      if (text.includes(excerpt) || (text.length >= 16 && excerpt.includes(text))) {
+      if (text && (text.includes(excerpt) || (text.length >= 16 && excerpt.includes(text)))) {
         matches.push(i);
       }
     }
     if (matches.length === 1) return matches[0]!;
     if (matches.length > 1) {
       if (charOffset === undefined) return matches[0]!;
-      let best = matches[0]!;
-      let bestDist = Math.abs(measurePos(paragraphs[best]!) - charOffset);
-      for (let i = 1; i < matches.length; i += 1) {
-        const idx = matches[i]!;
-        const dist = Math.abs(measurePos(paragraphs[idx]!) - charOffset);
-        if (dist < bestDist) {
-          best = idx;
-          bestDist = dist;
-        }
-      }
-      return best;
+      return matches.reduce((best, idx) =>
+        Math.abs(startOf(paragraphs[idx]!) - charOffset) < Math.abs(startOf(paragraphs[best]!) - charOffset) ? idx : best,
+      );
     }
   }
 
   if (charOffset === undefined) return null;
-
-  const hasMarkdownSpans = paragraphs[0]!.sourceEnd !== undefined;
-  if (hasMarkdownSpans) {
-    for (let i = 0; i < paragraphs.length; i += 1) {
-      const para = paragraphs[i]!;
-      if (charOffset >= para.offset && charOffset <= (para.sourceEnd ?? para.offset)) {
-        return i;
-      }
-    }
-    let preceding = 0;
-    for (let i = 0; i < paragraphs.length; i += 1) {
-      if (paragraphs[i]!.offset <= charOffset) preceding = i;
-      else break;
-    }
-    return preceding;
-  }
-
-  for (let i = 0; i < paragraphs.length; i += 1) {
-    const para = paragraphs[i]!;
-    if (charOffset >= para.textStart && charOffset <= para.textEnd) {
-      return i;
-    }
-  }
   let preceding = 0;
   for (let i = 0; i < paragraphs.length; i += 1) {
-    if (paragraphs[i]!.textStart <= charOffset) preceding = i;
-    else break;
+    const para = paragraphs[i]!;
+    const start = startOf(para);
+    if (charOffset >= start && charOffset <= endOf(para)) return i;
+    if (start <= charOffset) preceding = i;
   }
   return preceding;
 }

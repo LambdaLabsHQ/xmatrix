@@ -630,50 +630,48 @@ export function WorkspaceImportPanel({
           <div className="space-y-2">
             <p className="text-xs font-medium text-muted-foreground">Choose where to import</p>
             <div className="grid gap-2.5 sm:grid-cols-2">
-              <button
-                type="button"
-                aria-pressed={destination === "new_space"}
-                onClick={() => setDestination("new_space")}
-                data-testid="notion-dest-new-space"
-                className={`flex flex-col items-start gap-1 rounded-lg border p-3 text-left transition-colors ${
-                  destination === "new_space"
-                    ? "border-foreground bg-muted/40"
-                    : "border-border/80 hover:border-foreground/40"
-                }`}
-              >
-                <span className="inline-flex items-center gap-1.5 text-sm font-medium text-foreground">
-                  <FolderPlus className="size-4" />
-                  Create a new Space
-                </span>
-                <span className="text-xs text-muted-foreground">
-                  Import into a brand-new xMatrix Space.
-                </span>
-              </button>
-
-              <button
-                type="button"
-                disabled={writableSpaces.length === 0}
-                aria-pressed={destination === "existing_space"}
-                onClick={() => setDestination("existing_space")}
-                data-testid="notion-dest-existing-space"
-                className={`flex flex-col items-start gap-1 rounded-lg border p-3 text-left transition-colors disabled:cursor-not-allowed disabled:opacity-50 ${
-                  destination === "existing_space"
-                    ? "border-foreground bg-muted/40"
-                    : "border-border/80 hover:border-foreground/40"
-                }`}
-              >
-                <span className="inline-flex items-center gap-1.5 text-sm font-medium text-foreground">
-                  <Layers className="size-4" />
-                  Merge into an existing Space
-                </span>
-                <span className="text-xs text-muted-foreground">
-                  {writableSpaces.length > 0
+              {([
+                {
+                  id: "new_space" as const,
+                  testId: "notion-dest-new-space",
+                  icon: FolderPlus,
+                  title: "Create a new Space",
+                  description: "Import into a brand-new xMatrix Space.",
+                  disabled: false,
+                },
+                {
+                  id: "existing_space" as const,
+                  testId: "notion-dest-existing-space",
+                  icon: Layers,
+                  title: "Merge into an existing Space",
+                  description: writableSpaces.length > 0
                     ? "Add pages into a Space without altering existing content."
                     : spaces.length > 0
                       ? "Requires an existing Space where you are an owner or admin."
-                      : "No existing Spaces yet."}
-                </span>
-              </button>
+                      : "No existing Spaces yet.",
+                  disabled: writableSpaces.length === 0,
+                },
+              ]).map(({ id, testId, icon: Icon, title, description, disabled }) => (
+                <button
+                  key={id}
+                  type="button"
+                  disabled={disabled}
+                  aria-pressed={destination === id}
+                  onClick={() => setDestination(id)}
+                  data-testid={testId}
+                  className={`flex flex-col items-start gap-1 rounded-lg border p-3 text-left transition-colors disabled:cursor-not-allowed disabled:opacity-50 ${
+                    destination === id
+                      ? "border-foreground bg-muted/40"
+                      : "border-border/80 hover:border-foreground/40"
+                  }`}
+                >
+                  <span className="inline-flex items-center gap-1.5 text-sm font-medium text-foreground">
+                    <Icon className="size-4" />
+                    {title}
+                  </span>
+                  <span className="text-xs text-muted-foreground">{description}</span>
+                </button>
+              ))}
             </div>
           </div>
 

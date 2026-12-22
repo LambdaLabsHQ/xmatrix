@@ -20,6 +20,22 @@ const SPACE_CATALOGS_STORE = "space_catalogs";
 const PAGE_TREES_STORE = "page_trees";
 const PAGE_DOCS_STORE = "page_docs";
 const PAGE_REVISIONS_STORE = "page_revisions";
+const ALL_STORES = [
+  CHANNELS_STORE,
+  CATALOG_STORE,
+  SPACE_CATALOGS_STORE,
+  PAGE_TREES_STORE,
+  PAGE_DOCS_STORE,
+  PAGE_REVISIONS_STORE,
+] as const;
+const STORE_KEY_PATHS: ReadonlyArray<readonly [string, string]> = [
+  [CHANNELS_STORE, "channelId"],
+  [CATALOG_STORE, "key"],
+  [SPACE_CATALOGS_STORE, "spaceId"],
+  [PAGE_TREES_STORE, "spaceId"],
+  [PAGE_DOCS_STORE, "key"],
+  [PAGE_REVISIONS_STORE, "key"],
+];
 const CATALOG_KEY = "current";
 const CATALOG_CHANNEL_LIMIT = 2_000;
 const SPACE_CATALOG_LIMIT = 16;
@@ -81,12 +97,16 @@ interface ProductPageRevisionSnapshot {
   page?: PageDocument;
 }
 
-function pageDocKey(spaceId: string, pageId: string): string {
-  return `${spaceId}\u0000${pageId}`;
-}
+const pageDocKey = (spaceId: string, pageId: string) => `${spaceId}\u0000${pageId}`;
+const pageRevisionKey = (spaceId: string, pageId: string, revision: number) =>
+  `${spaceId}\u0000${pageId}\u0000${revision}`;
+const syncStartupCatalogKey = (userId: string, spaceId: string | null) =>
+  `${SYNC_STARTUP_CATALOG_STORAGE_PREFIX}${userId}:${spaceId || "__all__"}`;
+const syncStartupTailKey = (userId: string, channelId: string) =>
+  `${SYNC_STARTUP_TAIL_STORAGE_PREFIX}${userId}:${channelId}`;
 
-function pageRevisionKey(spaceId: string, pageId: string, revision: number): string {
-  return `${spaceId}\u0000${pageId}\u0000${revision}`;
+function removeStoragePrefix(prefix: string): void {
+  for (const key of listScopedStorageKeys(prefix)) removeScopedStorage(key);
 }
 
 function catalogChannelForDisk(channel: ChannelSnapshot): ChannelSnapshot {
@@ -106,10 +126,6 @@ function catalogChannelForDisk(channel: ChannelSnapshot): ChannelSnapshot {
   return display;
 }
 
-function syncStartupCatalogKey(userId: string, spaceId: string | null): string {
-  return `${SYNC_STARTUP_CATALOG_STORAGE_PREFIX}${userId}:${spaceId || "__all__"}`;
-}
-
 function writeSyncStartupCatalogMirror(
   userId: string,
   spaceId: string | null,
@@ -121,24 +137,15 @@ function writeSyncStartupCatalogMirror(
     removeScopedStorage(key);
     return;
   }
-  const bounded = channels.slice(0, SYNC_STARTUP_CATALOG_MAX_CHANNELS).map(catalogChannelForDisk);
   writeScopedStorage(
     key,
-    JSON.stringify({ userId, spaceId: spaceId || null, cachedAt: Date.now(), channels: bounded }),
+    JSON.stringify({
+      userId,
+      spaceId: spaceId || null,
+      cachedAt: Date.now(),
+      channels: channels.slice(0, SYNC_STARTUP_CATALOG_MAX_CHANNELS).map(catalogChannelForDisk),
+    }),
   );
-}
-
-function clearSyncStartupCatalogMirrors(userId: string): void {
-  if (!userId) return;
-  const prefix = `${SYNC_STARTUP_CATALOG_STORAGE_PREFIX}${userId}:`;
-  for (const key of listScopedStorageKeys(prefix)) {
-    removeScopedStorage(key);
-  }
-  clearSyncStartupTailMirrors(userId);
-}
-
-function syncStartupTailKey(userId: string, channelId: string): string {
-  return `${SYNC_STARTUP_TAIL_STORAGE_PREFIX}${userId}:${channelId}`;
 }
 
 function writeSyncStartupTailMirror(userId: string, entry: ProductTailCacheEntry): void {
@@ -149,41 +156,29 @@ function writeSyncStartupTailMirror(userId: string, entry: ProductTailCacheEntry
     if (serialized.length > SYNC_STARTUP_TAIL_MAX_BYTES) return;
     const key = syncStartupTailKey(userId, entry.channelId);
     writeScopedStorage(key, serialized);
-    const prefix = `${SYNC_STARTUP_TAIL_STORAGE_PREFIX}${userId}:`;
-    const keys = listScopedStorageKeys(prefix);
-    if (keys.length > SYNC_STARTUP_TAIL_MAX_CHANNELS) {
-      const candidates = keys
-        .filter((k) => k !== key)
-        .map((k) => {
-          try {
-            const parsed = JSON.parse(readScopedStorage(k) ?? "") as { lastAccessAt?: unknown; cachedAt?: unknown };
-            const ts = Number(parsed?.lastAccessAt ?? parsed?.cachedAt ?? 0);
-            return { k, ts: Number.isFinite(ts) ? ts : 0 };
-          } catch {
-            return { k, ts: 0 };
-          }
-        })
-        .sort((a, b) => a.ts - b.ts);
-      const excess = keys.length - SYNC_STARTUP_TAIL_MAX_CHANNELS;
-      for (let i = 0; i < excess && i < candidates.length; i += 1) {
-        removeScopedStorage(candidates[i]!.k);
-      }
+    const keys = listScopedStorageKeys(`${SYNC_STARTUP_TAIL_STORAGE_PREFIX}${userId}:`);
+    if (keys.length <= SYNC_STARTUP_TAIL_MAX_CHANNELS) return;
+    const candidates = keys
+      .filter((k) => k !== key)
+      .map((k) => {
+        try {
+          const parsed = JSON.parse(readScopedStorage(k) ?? "") as {
+            lastAccessAt?: unknown;
+            cachedAt?: unknown
+          };
+          const ts = Number(parsed?.lastAccessAt ?? parsed?.cachedAt ?? 0);
+          return { k, ts: Number.isFinite(ts) ? ts : 0 };
+        } catch {
+          return { k, ts: 0 };
+        }
+      })
+      .sort((a, b) => a.ts - b.ts);
+    const excess = keys.length - SYNC_STARTUP_TAIL_MAX_CHANNELS;
+    for (let i = 0; i < excess && i < candidates.length; i += 1) {
+      removeScopedStorage(candidates[i]!.k);
     }
   } catch {
     // Best-effort presentation mirror.
-  }
-}
-
-function deleteSyncStartupTailMirror(userId: string, channelId: string): void {
-  if (!userId || !channelId) return;
-  removeScopedStorage(syncStartupTailKey(userId, channelId));
-}
-
-function clearSyncStartupTailMirrors(userId: string): void {
-  if (!userId) return;
-  const prefix = `${SYNC_STARTUP_TAIL_STORAGE_PREFIX}${userId}:`;
-  for (const key of listScopedStorageKeys(prefix)) {
-    removeScopedStorage(key);
   }
 }
 
@@ -199,6 +194,13 @@ function awaitTransaction(tx: IDBTransaction): Promise<void> {
     tx.oncomplete = () => resolve();
     tx.onabort = tx.onerror = () => reject(tx.error ?? new Error("IndexedDB transaction failed"));
   });
+}
+
+async function deleteKeysWithPrefix(store: IDBObjectStore, prefix: string): Promise<void> {
+  const keys = await request(store.getAllKeys()) as string[];
+  for (const key of keys) {
+    if (typeof key === "string" && key.startsWith(prefix)) store.delete(key);
+  }
 }
 
 /**
@@ -228,6 +230,55 @@ export class ProductTailCacheStore {
     private readonly userId: string,
   ) {}
 
+  private async readOne<T>(storeName: string, key: IDBValidKey): Promise<T | undefined> {
+    const tx = this.db.transaction(storeName, "readonly");
+    return await request(tx.objectStore(storeName).get(key)) as T | undefined;
+  }
+
+  private async putAndTrim(
+    storeName: string,
+    keyField: string,
+    maxEntries: number,
+    value: unknown,
+  ): Promise<void> {
+    const tx = this.db.transaction(storeName, "readwrite");
+    tx.objectStore(storeName).put(value);
+    await awaitTransaction(tx);
+    await this.trimStoreByCachedAt(storeName, keyField, maxEntries);
+  }
+
+  private isPageDocAdmitted(
+    row: ProductPageDocumentSnapshot | undefined,
+    spaceId: string,
+    pageId: string,
+    knownServerRevision?: number,
+  ): row is ProductPageDocumentSnapshot {
+    if (!row?.page) return false;
+    return pageCacheAdmitted({
+      ownerMatch: row.userId === this.userId,
+      spaceMatch: row.spaceId === spaceId,
+      pageMatch: row.pageId === pageId && row.page.pageId === pageId,
+      knownServerRevision,
+      cachedRevision: row.page.headRevision ?? 0,
+    });
+  }
+
+  private isPageRevAdmitted(
+    row: ProductPageRevisionSnapshot | undefined,
+    spaceId: string,
+    pageId: string,
+    revision: number,
+  ): row is ProductPageRevisionSnapshot {
+    if (!row) return false;
+    return pageCacheAdmitted({
+      ownerMatch: row.userId === this.userId,
+      spaceMatch: row.spaceId === spaceId,
+      pageMatch: row.pageId === pageId && row.revision === revision,
+      knownServerRevision: revision,
+      cachedRevision: row.revision,
+    });
+  }
+
   static async open(
     namespace: ProductTailCacheStoreNamespace,
   ): Promise<ProductTailCacheStore | null> {
@@ -238,23 +289,10 @@ export class ProductTailCacheStore {
       const openRequest = indexedDB.open(name, DB_VERSION);
       openRequest.onupgradeneeded = () => {
         const db = openRequest.result;
-        if (!db.objectStoreNames.contains(CHANNELS_STORE)) {
-          db.createObjectStore(CHANNELS_STORE, { keyPath: "channelId" });
-        }
-        if (!db.objectStoreNames.contains(CATALOG_STORE)) {
-          db.createObjectStore(CATALOG_STORE, { keyPath: "key" });
-        }
-        if (!db.objectStoreNames.contains(SPACE_CATALOGS_STORE)) {
-          db.createObjectStore(SPACE_CATALOGS_STORE, { keyPath: "spaceId" });
-        }
-        if (!db.objectStoreNames.contains(PAGE_TREES_STORE)) {
-          db.createObjectStore(PAGE_TREES_STORE, { keyPath: "spaceId" });
-        }
-        if (!db.objectStoreNames.contains(PAGE_DOCS_STORE)) {
-          db.createObjectStore(PAGE_DOCS_STORE, { keyPath: "key" });
-        }
-        if (!db.objectStoreNames.contains(PAGE_REVISIONS_STORE)) {
-          db.createObjectStore(PAGE_REVISIONS_STORE, { keyPath: "key" });
+        for (const [storeName, keyPath] of STORE_KEY_PATHS) {
+          if (!db.objectStoreNames.contains(storeName)) {
+            db.createObjectStore(storeName, { keyPath });
+          }
         }
       };
       const db = await request(openRequest);
@@ -270,8 +308,7 @@ export class ProductTailCacheStore {
 
   static lastCatalogUserId(): string | null {
     try {
-      const userId = window.localStorage.getItem(LAST_CATALOG_USER_STORAGE_KEY)?.trim();
-      return userId || null;
+      return window.localStorage.getItem(LAST_CATALOG_USER_STORAGE_KEY)?.trim() || null;
     } catch {
       return null;
     }
@@ -283,24 +320,16 @@ export class ProductTailCacheStore {
    */
   static readSyncStartupCatalog(userId: string, spaceId?: string | null): ChannelSnapshot[] {
     if (!userId) return [];
-    const candidates = spaceId ? [spaceId, null] : [null];
-    for (const keySpace of candidates) {
+    for (const keySpace of spaceId ? [spaceId, null] : [null]) {
       const raw = readScopedStorage(syncStartupCatalogKey(userId, keySpace));
       if (!raw) continue;
       try {
-        const parsed = JSON.parse(raw) as {
-          userId?: unknown;
-          spaceId?: unknown;
-          channels?: unknown;
-        };
+        const parsed = JSON.parse(raw) as { userId?: unknown; channels?: unknown };
         if (parsed?.userId !== userId || !Array.isArray(parsed.channels) || parsed.channels.length === 0) continue;
         const rows = (parsed.channels as ChannelSnapshot[]).slice(0, SYNC_STARTUP_CATALOG_MAX_CHANNELS);
-        if (spaceId) {
-          const scoped = rows.filter((ch) => ch && ch.spaceId === spaceId);
-          if (scoped.length > 0) return scoped;
-          continue;
-        }
-        return rows;
+        if (!spaceId) return rows;
+        const scoped = rows.filter((ch) => ch && ch.spaceId === spaceId);
+        if (scoped.length > 0) return scoped;
       } catch {
         continue;
       }
@@ -316,7 +345,8 @@ export class ProductTailCacheStore {
    */
   static readSyncStartupTail(userId: string, channelId: string): ProductTailCacheEntry | null {
     if (!userId || !channelId) return null;
-    const raw = readScopedStorage(syncStartupTailKey(userId, channelId));
+    const key = syncStartupTailKey(userId, channelId);
+    const raw = readScopedStorage(key);
     if (!raw) return null;
     try {
       const parsed = JSON.parse(raw) as ProductTailCacheEntry;
@@ -327,7 +357,7 @@ export class ProductTailCacheStore {
         || parsed.channelId !== channelId
         || !Array.isArray(parsed.messages)
       ) {
-        removeScopedStorage(syncStartupTailKey(userId, channelId));
+        removeScopedStorage(key);
         return null;
       }
       // Page bodies and immutable revisions live only in IndexedDB. Admitting
@@ -335,21 +365,20 @@ export class ProductTailCacheStore {
       if (parsed.openBundle?.pageDocIds?.length || parsed.openBundle?.pageRevisionRefs?.length) return null;
       return parsed;
     } catch {
-      removeScopedStorage(syncStartupTailKey(userId, channelId));
+      removeScopedStorage(key);
       return null;
     }
   }
 
   static deleteSyncStartupTail(userId: string, channelId: string): void {
-    deleteSyncStartupTailMirror(userId, channelId);
+    if (userId && channelId) removeScopedStorage(syncStartupTailKey(userId, channelId));
   }
 
   /** Fast single-key read for the active route channel so cold open never waits on an 8 MB getAll(). */
   async read(channelId: string): Promise<ProductTailCacheEntry | null> {
     if (!channelId) return null;
     try {
-      const tx = this.db.transaction(CHANNELS_STORE, "readonly");
-      const row = await request(tx.objectStore(CHANNELS_STORE).get(channelId)) as ProductTailCacheEntry | undefined;
+      const row = await this.readOne<ProductTailCacheEntry>(CHANNELS_STORE, channelId);
       if (!row) return null;
       if (row.schemaVersion === PRODUCT_TAIL_CACHE_SCHEMA_VERSION && row.userId === this.userId) {
         return row;
@@ -364,9 +393,9 @@ export class ProductTailCacheStore {
   async readAll(): Promise<ProductTailCacheEntry[]> {
     try {
       const tx = this.db.transaction(CHANNELS_STORE, "readonly");
-      const rows = await request(tx.objectStore(CHANNELS_STORE).getAll());
+      const rows = await request(tx.objectStore(CHANNELS_STORE).getAll()) as ProductTailCacheEntry[];
       const valid: ProductTailCacheEntry[] = [];
-      for (const row of rows as ProductTailCacheEntry[]) {
+      for (const row of rows) {
         if (!row) continue;
         if (row.schemaVersion === PRODUCT_TAIL_CACHE_SCHEMA_VERSION && row.userId === this.userId) {
           valid.push(row);
@@ -415,7 +444,7 @@ export class ProductTailCacheStore {
       }
       await awaitTransaction(tx);
       for (const entry of entries) writeSyncStartupTailMirror(this.userId, entry);
-      for (const channelId of deleteIds) deleteSyncStartupTailMirror(this.userId, channelId);
+      for (const channelId of deleteIds) ProductTailCacheStore.deleteSyncStartupTail(this.userId, channelId);
       if (entries.length > 0) {
         const beforeBuckets = Math.floor(this.putCount / EVICTION_CHECK_EVERY_PUTS);
         this.putCount += entries.length;
@@ -425,15 +454,12 @@ export class ProductTailCacheStore {
       }
     } catch {
       this.metadataByChannel = null;
-      // Storage pressure or a closed database: the in-memory path continues.
     }
   }
 
   async readCatalog(): Promise<ChannelSnapshot[]> {
     try {
-      const tx = this.db.transaction(CATALOG_STORE, "readonly");
-      const row = await request(tx.objectStore(CATALOG_STORE).get(CATALOG_KEY)) as
-        ProductChannelCatalogSnapshot | undefined;
+      const row = await this.readOne<ProductChannelCatalogSnapshot>(CATALOG_STORE, CATALOG_KEY);
       if (!row || row.userId !== this.userId || !Array.isArray(row.channels)) return [];
       return row.channels.slice(0, CATALOG_CHANNEL_LIMIT);
     } catch {
@@ -461,9 +487,7 @@ export class ProductTailCacheStore {
 
   async readSpaceCatalog(spaceId: string): Promise<ChannelSnapshot[]> {
     try {
-      const tx = this.db.transaction(SPACE_CATALOGS_STORE, "readonly");
-      const row = await request(tx.objectStore(SPACE_CATALOGS_STORE).get(spaceId)) as
-        ProductSpaceCatalogSnapshot | undefined;
+      const row = await this.readOne<ProductSpaceCatalogSnapshot>(SPACE_CATALOGS_STORE, spaceId);
       if (!row || !Array.isArray(row.channels)) return [];
       const admitted = spaceCatalogCacheAdmitted({
         ownerMatch: row.userId === this.userId,
@@ -485,11 +509,8 @@ export class ProductTailCacheStore {
         cachedAt: Date.now(),
         channels: channels.slice(0, CATALOG_CHANNEL_LIMIT).map(this.projectCatalogChannel),
       };
-      const tx = this.db.transaction(SPACE_CATALOGS_STORE, "readwrite");
-      tx.objectStore(SPACE_CATALOGS_STORE).put(snapshot);
-      await awaitTransaction(tx);
+      await this.putAndTrim(SPACE_CATALOGS_STORE, "spaceId", SPACE_CATALOG_LIMIT, snapshot);
       writeSyncStartupCatalogMirror(this.userId, spaceId, snapshot.channels);
-      await this.trimStoreByCachedAt(SPACE_CATALOGS_STORE, "spaceId", SPACE_CATALOG_LIMIT);
     } catch {
       // Presentation-only cache; network remains authoritative.
     }
@@ -497,9 +518,7 @@ export class ProductTailCacheStore {
 
   async readPageTree(spaceId: string): Promise<PageSummary[] | null> {
     try {
-      const tx = this.db.transaction(PAGE_TREES_STORE, "readonly");
-      const row = await request(tx.objectStore(PAGE_TREES_STORE).get(spaceId)) as
-        ProductPageTreeSnapshot | undefined;
+      const row = await this.readOne<ProductPageTreeSnapshot>(PAGE_TREES_STORE, spaceId);
       if (!row || row.userId !== this.userId || row.spaceId !== spaceId || !Array.isArray(row.pages)) return null;
       return row.pages;
     } catch {
@@ -510,35 +529,19 @@ export class ProductTailCacheStore {
   async putPageTree(spaceId: string, pages: PageSummary[]): Promise<void> {
     if (!spaceId) return;
     try {
-      const snapshot: ProductPageTreeSnapshot = {
+      await this.putAndTrim(PAGE_TREES_STORE, "spaceId", SPACE_CATALOG_LIMIT, {
         spaceId,
         userId: this.userId,
         cachedAt: Date.now(),
         pages,
-      };
-      const tx = this.db.transaction(PAGE_TREES_STORE, "readwrite");
-      tx.objectStore(PAGE_TREES_STORE).put(snapshot);
-      await awaitTransaction(tx);
-      await this.trimStoreByCachedAt(PAGE_TREES_STORE, "spaceId", SPACE_CATALOG_LIMIT);
-    } catch {
-      // Presentation-only cache.
-    }
+      } satisfies ProductPageTreeSnapshot);
+    } catch {}
   }
 
   async readPageDoc(spaceId: string, pageId: string, knownServerRevision?: number): Promise<PageDocument | null> {
     try {
-      const tx = this.db.transaction(PAGE_DOCS_STORE, "readonly");
-      const row = await request(tx.objectStore(PAGE_DOCS_STORE).get(pageDocKey(spaceId, pageId))) as
-        ProductPageDocumentSnapshot | undefined;
-      if (!row?.page) return null;
-      const admitted = pageCacheAdmitted({
-        ownerMatch: row.userId === this.userId,
-        spaceMatch: row.spaceId === spaceId,
-        pageMatch: row.pageId === pageId && row.page.pageId === pageId,
-        knownServerRevision,
-        cachedRevision: row.page.headRevision ?? 0,
-      });
-      return admitted ? row.page : null;
+      const row = await this.readOne<ProductPageDocumentSnapshot>(PAGE_DOCS_STORE, pageDocKey(spaceId, pageId));
+      return this.isPageDocAdmitted(row, spaceId, pageId, knownServerRevision) ? row.page : null;
     } catch {
       return null;
     }
@@ -547,57 +550,38 @@ export class ProductTailCacheStore {
   async putPageDoc(spaceId: string, page: PageDocument): Promise<void> {
     if (!spaceId || !page?.pageId) return;
     try {
-      const snapshot: ProductPageDocumentSnapshot = {
+      await this.putAndTrim(PAGE_DOCS_STORE, "key", PAGE_DOC_LIMIT, {
         key: pageDocKey(spaceId, page.pageId),
         spaceId,
         pageId: page.pageId,
         userId: this.userId,
         cachedAt: Date.now(),
         page,
-      };
-      const tx = this.db.transaction(PAGE_DOCS_STORE, "readwrite");
-      tx.objectStore(PAGE_DOCS_STORE).put(snapshot);
-      await awaitTransaction(tx);
-      await this.trimStoreByCachedAt(PAGE_DOCS_STORE, "key", PAGE_DOC_LIMIT);
-    } catch {
-      // Presentation-only cache.
-    }
+      } satisfies ProductPageDocumentSnapshot);
+    } catch {}
   }
 
-  private async readAdmittedPageRevisionSnapshot(
-    spaceId: string,
-    pageId: string,
-    revision: number,
-  ): Promise<ProductPageRevisionSnapshot | null> {
+  /** Presentation-only lookup for an immutable page revision body (0 RTT across reloads). */
+  async readPageRevision(spaceId: string, pageId: string, revision: number): Promise<string | null> {
     if (!spaceId || !pageId || !Number.isSafeInteger(revision) || revision < 1) return null;
     try {
-      const tx = this.db.transaction(PAGE_REVISIONS_STORE, "readonly");
-      const row = await request(tx.objectStore(PAGE_REVISIONS_STORE).get(pageRevisionKey(spaceId, pageId, revision))) as
-        ProductPageRevisionSnapshot | undefined;
-      if (!row || typeof row.body !== "string") return null;
-      const admitted = pageCacheAdmitted({
-        ownerMatch: row.userId === this.userId,
-        spaceMatch: row.spaceId === spaceId,
-        pageMatch: row.pageId === pageId && row.revision === revision,
-        knownServerRevision: revision,
-        cachedRevision: row.revision,
-      });
-      return admitted ? row : null;
+      const row = await this.readOne<ProductPageRevisionSnapshot>(
+        PAGE_REVISIONS_STORE,
+        pageRevisionKey(spaceId, pageId, revision),
+      );
+      return row && typeof row.body === "string" && this.isPageRevAdmitted(row, spaceId, pageId, revision)
+        ? row.body
+        : null;
     } catch {
       return null;
     }
   }
 
-  private async writePageRevisionSnapshot(
-    spaceId: string,
-    pageId: string,
-    revision: number,
-    body: string,
-    page?: PageDocument,
-  ): Promise<void> {
+  /** Write-through persistence for an immutable page revision body. */
+  async putPageRevision(spaceId: string, pageId: string, revision: number, body: string): Promise<void> {
     if (!spaceId || !pageId || !Number.isSafeInteger(revision) || revision < 1) return;
     try {
-      const snapshot: ProductPageRevisionSnapshot = {
+      await this.putAndTrim(PAGE_REVISIONS_STORE, "key", PAGE_REVISION_LIMIT, {
         key: pageRevisionKey(spaceId, pageId, revision),
         spaceId,
         pageId,
@@ -605,26 +589,8 @@ export class ProductTailCacheStore {
         userId: this.userId,
         cachedAt: Date.now(),
         body,
-        ...(page ? { page } : {}),
-      };
-      const tx = this.db.transaction(PAGE_REVISIONS_STORE, "readwrite");
-      tx.objectStore(PAGE_REVISIONS_STORE).put(snapshot);
-      await awaitTransaction(tx);
-      await this.trimStoreByCachedAt(PAGE_REVISIONS_STORE, "key", PAGE_REVISION_LIMIT);
-    } catch {
-      // Presentation-only cache.
-    }
-  }
-
-  /** Presentation-only lookup for an immutable page revision body (0 RTT across reloads). */
-  async readPageRevision(spaceId: string, pageId: string, revision: number): Promise<string | null> {
-    const row = await this.readAdmittedPageRevisionSnapshot(spaceId, pageId, revision);
-    return row ? row.body : null;
-  }
-
-  /** Write-through persistence for an immutable page revision body. */
-  async putPageRevision(spaceId: string, pageId: string, revision: number, body: string): Promise<void> {
-    await this.writePageRevisionSnapshot(spaceId, pageId, revision, body);
+      } satisfies ProductPageRevisionSnapshot);
+    } catch {}
   }
 
   /** Single-transaction batch read of PageDocuments and immutable PageRevisions for a Flow open bundle. */
@@ -662,31 +628,16 @@ export class ProductTailCacheStore {
         )),
       ]);
       for (const [pageId, row] of docRows) {
-        if (!row?.page) continue;
-        const knownRev = knownHeadRevisions?.[pageId];
-        const admitted = pageCacheAdmitted({
-          ownerMatch: row.userId === this.userId,
-          spaceMatch: row.spaceId === spaceId,
-          pageMatch: row.pageId === pageId && row.page.pageId === pageId,
-          knownServerRevision: knownRev,
-          cachedRevision: row.page.headRevision ?? 0,
-        });
-        if (admitted) pageDocuments[pageId] = row.page;
+        if (this.isPageDocAdmitted(row, spaceId, pageId, knownHeadRevisions?.[pageId])) {
+          pageDocuments[pageId] = row.page;
+        }
       }
       for (const [bundleKey, ref, row] of revRows) {
-        if (!row?.page || row.page.pageId !== ref.pageId) continue;
-        const admitted = pageCacheAdmitted({
-          ownerMatch: row.userId === this.userId,
-          spaceMatch: row.spaceId === spaceId,
-          pageMatch: row.pageId === ref.pageId && row.revision === ref.revision,
-          knownServerRevision: ref.revision,
-          cachedRevision: row.revision,
-        });
-        if (admitted) pageRevisions[bundleKey] = row.page;
+        if (row?.page && row.page.pageId === ref.pageId && this.isPageRevAdmitted(row, spaceId, ref.pageId, ref.revision)) {
+          pageRevisions[bundleKey] = row.page;
+        }
       }
-    } catch {
-      // Presentation-only cache.
-    }
+    } catch {}
     return { pageDocuments, pageRevisions };
   }
 
@@ -717,7 +668,13 @@ export class ProductTailCacheStore {
         wroteDocs = true;
       }
       for (const item of revisions) {
-        if (!item?.pageId || !item.page?.pageId || item.page.pageId !== item.pageId || !Number.isSafeInteger(item.revision) || item.revision < 1) {
+        if (
+          !item?.pageId
+          || !item.page?.pageId
+          || item.page.pageId !== item.pageId
+          || !Number.isSafeInteger(item.revision)
+          || item.revision < 1
+        ) {
           continue;
         }
         revStore.put({
@@ -735,16 +692,13 @@ export class ProductTailCacheStore {
       await awaitTransaction(tx);
       if (wroteDocs) await this.trimStoreByCachedAt(PAGE_DOCS_STORE, "key", PAGE_DOC_LIMIT);
       if (wroteRevs) await this.trimStoreByCachedAt(PAGE_REVISIONS_STORE, "key", PAGE_REVISION_LIMIT);
-    } catch {
-      // Presentation-only cache.
-    }
+    } catch {}
   }
 
   private async trimStoreByCachedAt(storeName: string, keyField: string, maxEntries: number): Promise<void> {
     const tx = this.db.transaction(storeName, "readwrite");
     const store = tx.objectStore(storeName);
-    const total = await request(store.count());
-    if (total <= maxEntries) return;
+    if (await request(store.count()) <= maxEntries) return;
     const rows = await request(store.getAll()) as Array<Record<string, unknown>>;
     if (rows.length <= maxEntries) return;
     rows.sort((left, right) => Number(left.cachedAt ?? 0) - Number(right.cachedAt ?? 0));
@@ -757,7 +711,7 @@ export class ProductTailCacheStore {
   }
 
   async delete(channelId: string): Promise<void> {
-    deleteSyncStartupTailMirror(this.userId, channelId);
+    ProductTailCacheStore.deleteSyncStartupTail(this.userId, channelId);
     try {
       const tx = this.db.transaction(CHANNELS_STORE, "readwrite");
       tx.objectStore(CHANNELS_STORE).delete(channelId);
@@ -765,14 +719,13 @@ export class ProductTailCacheStore {
       await awaitTransaction(tx);
     } catch {
       this.metadataByChannel = null;
-      // A failed durable purge keeps the gate closed; admission re-purges.
     }
   }
 
   /** Durably purges one channel's cached tail and removes it from persisted catalog snapshots and mirrors. */
   async deleteCatalogChannel(channelId: string, spaceId?: string | null): Promise<void> {
     if (!channelId) return;
-    deleteSyncStartupTailMirror(this.userId, channelId);
+    ProductTailCacheStore.deleteSyncStartupTail(this.userId, channelId);
     try {
       const tx = this.db.transaction([CHANNELS_STORE, CATALOG_STORE, SPACE_CATALOGS_STORE], "readwrite");
       tx.objectStore(CHANNELS_STORE).delete(channelId);
@@ -807,12 +760,11 @@ export class ProductTailCacheStore {
       }
     } catch {
       this.metadataByChannel = null;
-      // In-memory withdrawal has already cleared the provisional presentation.
     }
   }
 
   async clear(): Promise<void> {
-    clearSyncStartupTailMirrors(this.userId);
+    if (this.userId) removeStoragePrefix(`${SYNC_STARTUP_TAIL_STORAGE_PREFIX}${this.userId}:`);
     try {
       const tx = this.db.transaction(CHANNELS_STORE, "readwrite");
       tx.objectStore(CHANNELS_STORE).clear();
@@ -820,7 +772,6 @@ export class ProductTailCacheStore {
       await awaitTransaction(tx);
     } catch {
       this.metadataByChannel = null;
-      // Same as delete: the render gate never opens from a failed purge.
     }
   }
 
@@ -831,16 +782,13 @@ export class ProductTailCacheStore {
       if (readScopedStorage(LAST_CATALOG_USER_STORAGE_KEY)?.trim() === target) {
         removeScopedStorage(LAST_CATALOG_USER_STORAGE_KEY);
       }
-      clearSyncStartupCatalogMirrors(target);
+      removeStoragePrefix(`${SYNC_STARTUP_CATALOG_STORAGE_PREFIX}${target}:`);
+      removeStoragePrefix(`${SYNC_STARTUP_TAIL_STORAGE_PREFIX}${target}:`);
       return;
     }
     removeScopedStorage(LAST_CATALOG_USER_STORAGE_KEY);
-    for (const key of listScopedStorageKeys(SYNC_STARTUP_CATALOG_STORAGE_PREFIX)) {
-      removeScopedStorage(key);
-    }
-    for (const key of listScopedStorageKeys(SYNC_STARTUP_TAIL_STORAGE_PREFIX)) {
-      removeScopedStorage(key);
-    }
+    removeStoragePrefix(SYNC_STARTUP_CATALOG_STORAGE_PREFIX);
+    removeStoragePrefix(SYNC_STARTUP_TAIL_STORAGE_PREFIX);
   }
 
   /** Durably purges one page's cached document and historical revisions. */
@@ -849,18 +797,9 @@ export class ProductTailCacheStore {
     try {
       const tx = this.db.transaction([PAGE_DOCS_STORE, PAGE_REVISIONS_STORE], "readwrite");
       tx.objectStore(PAGE_DOCS_STORE).delete(pageDocKey(spaceId, pageId));
-      const revStore = tx.objectStore(PAGE_REVISIONS_STORE);
-      const revPrefix = `${spaceId}:${pageId}:`;
-      const revKeys = await request(revStore.getAllKeys()) as string[];
-      for (const key of revKeys) {
-        if (typeof key === "string" && key.startsWith(revPrefix)) {
-          revStore.delete(key);
-        }
-      }
+      await deleteKeysWithPrefix(tx.objectStore(PAGE_REVISIONS_STORE), `${spaceId}:${pageId}:`);
       await awaitTransaction(tx);
-    } catch {
-      // Presentation-only cache.
-    }
+    } catch {}
   }
 
   /** Durably purges one Space's cached page tree. */
@@ -870,9 +809,7 @@ export class ProductTailCacheStore {
       const tx = this.db.transaction(PAGE_TREES_STORE, "readwrite");
       tx.objectStore(PAGE_TREES_STORE).delete(spaceId);
       await awaitTransaction(tx);
-    } catch {
-      // Presentation-only cache.
-    }
+    } catch {}
   }
 
   /** Durably purges all cached channels, catalogs, startup mirrors, and Memory pages for a revoked/deleted Space. */
@@ -880,16 +817,11 @@ export class ProductTailCacheStore {
     if (!spaceId) return;
     removeScopedStorage(syncStartupCatalogKey(this.userId, spaceId));
     try {
-      const tx = this.db.transaction(
-        [CHANNELS_STORE, CATALOG_STORE, SPACE_CATALOGS_STORE, PAGE_TREES_STORE, PAGE_DOCS_STORE, PAGE_REVISIONS_STORE],
-        "readwrite",
-      );
+      const tx = this.db.transaction([...ALL_STORES], "readwrite");
       const removedChannelIds = new Set<string>();
       const spaceStore = tx.objectStore(SPACE_CATALOGS_STORE);
       const spaceRow = await request(spaceStore.get(spaceId)) as ProductSpaceCatalogSnapshot | undefined;
-      if (spaceRow && Array.isArray(spaceRow.channels)) {
-        for (const ch of spaceRow.channels) removedChannelIds.add(ch.id);
-      }
+      for (const ch of spaceRow?.channels ?? []) removedChannelIds.add(ch.id);
       spaceStore.delete(spaceId);
 
       const catalogStore = tx.objectStore(CATALOG_STORE);
@@ -908,8 +840,7 @@ export class ProductTailCacheStore {
       }
 
       const channelsStore = tx.objectStore(CHANNELS_STORE);
-      const channelRows = await request(channelsStore.getAll()) as ProductTailCacheEntry[];
-      for (const row of channelRows) {
+      for (const row of await request(channelsStore.getAll()) as ProductTailCacheEntry[]) {
         if (row.openBundle?.spaceId === spaceId || removedChannelIds.has(row.channelId)) {
           removedChannelIds.add(row.channelId);
           channelsStore.delete(row.channelId);
@@ -918,22 +849,14 @@ export class ProductTailCacheStore {
       }
 
       tx.objectStore(PAGE_TREES_STORE).delete(spaceId);
-      const pagePrefix = `${spaceId}:`;
-      for (const storeName of [PAGE_DOCS_STORE, PAGE_REVISIONS_STORE] as const) {
-        const store = tx.objectStore(storeName);
-        const keys = await request(store.getAllKeys()) as string[];
-        for (const key of keys) {
-          if (typeof key === "string" && key.startsWith(pagePrefix)) store.delete(key);
-        }
-      }
+      await deleteKeysWithPrefix(tx.objectStore(PAGE_DOCS_STORE), `${spaceId}:`);
+      await deleteKeysWithPrefix(tx.objectStore(PAGE_REVISIONS_STORE), `${spaceId}:`);
 
       await awaitTransaction(tx);
       for (const channelId of removedChannelIds) {
-        deleteSyncStartupTailMirror(this.userId, channelId);
+        ProductTailCacheStore.deleteSyncStartupTail(this.userId, channelId);
       }
-      if (nextCatalog !== null) {
-        writeSyncStartupCatalogMirror(this.userId, null, nextCatalog);
-      }
+      if (nextCatalog !== null) writeSyncStartupCatalogMirror(this.userId, null, nextCatalog);
     } catch {
       this.metadataByChannel = null;
     }
@@ -941,21 +864,12 @@ export class ProductTailCacheStore {
 
   async clearAll(): Promise<void> {
     try {
-      const tx = this.db.transaction(
-        [CHANNELS_STORE, CATALOG_STORE, SPACE_CATALOGS_STORE, PAGE_TREES_STORE, PAGE_DOCS_STORE, PAGE_REVISIONS_STORE],
-        "readwrite",
-      );
-      tx.objectStore(CHANNELS_STORE).clear();
-      tx.objectStore(CATALOG_STORE).clear();
-      tx.objectStore(SPACE_CATALOGS_STORE).clear();
-      tx.objectStore(PAGE_TREES_STORE).clear();
-      tx.objectStore(PAGE_DOCS_STORE).clear();
-      tx.objectStore(PAGE_REVISIONS_STORE).clear();
+      const tx = this.db.transaction([...ALL_STORES], "readwrite");
+      for (const storeName of ALL_STORES) tx.objectStore(storeName).clear();
       this.metadataByChannel?.clear();
       await awaitTransaction(tx);
     } catch {
       this.metadataByChannel = null;
-      // Logout/user-switch presentation is already closed in memory.
     } finally {
       ProductTailCacheStore.clearStartupMirrors(this.userId);
     }
@@ -976,8 +890,7 @@ export class ProductTailCacheStore {
       : await this.readAll();
     if (this.closed) return;
     const evictions = planProductTailCacheEviction(summaries);
-    if (evictions.length === 0 || this.closed) return;
-    await this.putMany([], evictions);
+    if (evictions.length > 0 && !this.closed) await this.putMany([], evictions);
   }
 
   close(): void {
@@ -988,8 +901,6 @@ export class ProductTailCacheStore {
     }
     try {
       this.db.close();
-    } catch {
-      // Already closed.
-    }
+    } catch {}
   }
 }
