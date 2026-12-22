@@ -16,11 +16,17 @@
  *   or a long silence gap elapses.
  */
 
-import { sanitizeSingleLine } from "./block-fold.js";
-import { plainRecord } from "./plain-record.js";
+import {
+  decideVoiceBlockPlacementCore,
+  deriveVoiceBlockSummaryCore,
+  formatVoiceDuration as mbtFormatVoiceDuration,
+  isVoiceTranscriptBlockJson,
+  normalizeVoiceBlockMetadataJson,
+  parseVoiceTranscriptBlockJson,
+} from "#mbt/voice_harness";
+import { encodeMbtSentinelJson, plainRecord } from "./plain-record.js";
 
 export const VOICE_BLOCK_METADATA_KEY = "voiceBlock" as const;
-export const VOICE_TRANSCRIPT_HEADER = "**Voice transcript**" as const;
 export const DEFAULT_VOICE_SILENCE_SPLIT_MS = 180_000;
 
 export type VoiceSessionMode = "global" | "channel";
@@ -72,44 +78,19 @@ export type VoiceBlockPlacementDecision =
       readonly reason: "external_write" | "anchor_changed" | "silence_gap";
     };
 
-const MAX_CALL_ID_CHARS = 128;
-const MAX_ANCHOR_ID_CHARS = 160;
-const MAX_PARTICIPANT_CHARS = 80;
 const MAX_SUMMARY_EXCERPT_CHARS = 96;
 
-function validIsoTimestamp(value: unknown): string | undefined {
-  if (typeof value !== "string") return undefined;
-  const trimmed = value.trim();
-  if (!trimmed || !Number.isFinite(Date.parse(trimmed))) return undefined;
-  return trimmed;
+function encodeVoiceBlockField(metadata: unknown): string {
+  const root = plainRecord(metadata);
+  if (!root || !(VOICE_BLOCK_METADATA_KEY in root)) return "";
+  return encodeMbtSentinelJson(root[VOICE_BLOCK_METADATA_KEY]);
 }
 
 /** Validates and normalizes `voiceBlock` metadata attached to a transcript message. */
 export function normalizeVoiceBlockMetadata(value: unknown): VoiceBlockMetadata | undefined {
-  const raw = plainRecord(value);
-  if (!raw) return undefined;
-  const callId = sanitizeSingleLine(raw.callId, MAX_CALL_ID_CHARS);
-  if (!callId) return undefined;
-  const mode: VoiceSessionMode = raw.mode === "channel" ? "channel" : "global";
-  const rawSegment = raw.segmentIndex;
-  const segmentIndex =
-    typeof rawSegment === "number" && Number.isInteger(rawSegment) && rawSegment >= 1
-      ? rawSegment
-      : 1;
-  const startedAt = validIsoTimestamp(raw.startedAt);
-  if (!startedAt) return undefined;
-  const sealedAt = validIsoTimestamp(raw.sealedAt);
-  const anchorMessageId = sanitizeSingleLine(raw.anchorMessageId, MAX_ANCHOR_ID_CHARS);
-  const participantName = sanitizeSingleLine(raw.participantName, MAX_PARTICIPANT_CHARS);
-  return {
-    callId,
-    mode,
-    segmentIndex,
-    startedAt,
-    ...(sealedAt ? { sealedAt } : {}),
-    ...(anchorMessageId ? { anchorMessageId } : {}),
-    ...(participantName ? { participantName } : {}),
-  };
+  if (!plainRecord(value)) return undefined;
+  const out = normalizeVoiceBlockMetadataJson(encodeMbtSentinelJson(value));
+  return out === undefined ? undefined : (JSON.parse(out) as VoiceBlockMetadata);
 }
 
 /** Extracts validated `VoiceBlockMetadata` from a Channel message's metadata record. */
@@ -124,18 +105,13 @@ export function isVoiceTranscriptBlock(input: {
   readonly body?: string;
   readonly metadata?: unknown;
 }): boolean {
-  if (voiceBlockOf(input.metadata)) return true;
-  if (typeof input.body !== "string") return false;
-  const trimmed = input.body.trimStart();
-  return (
-    trimmed === VOICE_TRANSCRIPT_HEADER
-    || trimmed.startsWith(`${VOICE_TRANSCRIPT_HEADER}\n`)
-    || trimmed.startsWith(`${VOICE_TRANSCRIPT_HEADER}\r\n`)
+  const hasBody = typeof input.body === "string";
+  return isVoiceTranscriptBlockJson(
+    hasBody,
+    hasBody ? input.body : "",
+    encodeVoiceBlockField(input.metadata),
   );
 }
-
-const TURN_LINE_RE = /^-\s+\*\*([^*]+)\*\*:\s*(.+)$/u;
-const OMITTED_LINE_RE = /^-\s+_…\s*earlier turns omitted_$/iu;
 
 /**
  * Parses a Voice Transcript Block's Markdown body + optional `voiceBlock`
@@ -145,60 +121,19 @@ export function parseVoiceTranscriptBlock(input: {
   readonly body?: string;
   readonly metadata?: unknown;
 }): ParsedVoiceTranscriptBlock | null {
-  if (!isVoiceTranscriptBlock(input)) return null;
-  const metadata = voiceBlockOf(input.metadata);
-  const body = typeof input.body === "string" ? input.body : "";
-  const lines = body.replace(/\r\n/gu, "\n").split("\n");
-  const turns: ParsedVoiceTranscriptTurn[] = [];
-  let omittedEarlier = false;
-
-  for (const rawLine of lines) {
-    const line = rawLine.trim();
-    if (!line || line === VOICE_TRANSCRIPT_HEADER) continue;
-    if (OMITTED_LINE_RE.test(line)) {
-      omittedEarlier = true;
-      continue;
-    }
-    const match = TURN_LINE_RE.exec(line);
-    if (match) {
-      const speaker = match[1]!.trim();
-      const text = match[2]!.trim();
-      if (!text) continue;
-      const role: "user" | "assistant" =
-        speaker.toLowerCase() === "voice" || speaker.toLowerCase() === "assistant"
-          ? "assistant"
-          : "user";
-      turns.push({ role, speaker, text });
-    } else if (turns.length > 0) {
-      const prev = turns[turns.length - 1]!;
-      turns[turns.length - 1] = {
-        ...prev,
-        text: `${prev.text}\n${line}`,
-      };
-    }
-  }
-
-  return {
-    turns,
-    omittedEarlier,
-    ...(metadata ? { metadata } : {}),
-  };
+  const hasBody = typeof input.body === "string";
+  const out = parseVoiceTranscriptBlockJson(
+    hasBody,
+    hasBody ? input.body : "",
+    encodeVoiceBlockField(input.metadata),
+  );
+  return out === undefined ? null : (JSON.parse(out) as ParsedVoiceTranscriptBlock);
 }
 
 /** Formats a compact elapsed duration label (e.g. `42s`, `3m 15s`, `1h 05m`). */
+/** @testonly */
 export function formatVoiceDuration(durationMs: number): string {
-  const totalSeconds = Math.max(0, Math.floor(durationMs / 1_000));
-  if (totalSeconds < 60) return `${totalSeconds}s`;
-  const minutes = Math.floor(totalSeconds / 60);
-  const seconds = totalSeconds % 60;
-  if (minutes < 60) {
-    return seconds > 0 ? `${minutes}m ${seconds}s` : `${minutes}m`;
-  }
-  const hours = Math.floor(minutes / 60);
-  const remMinutes = minutes % 60;
-  return remMinutes > 0
-    ? `${hours}h ${String(remMinutes).padStart(2, "0")}m`
-    : `${hours}h`;
+  return mbtFormatVoiceDuration(durationMs);
 }
 
 /**
@@ -213,24 +148,19 @@ export function deriveVoiceBlockSummary(
     readonly maxExcerptChars?: number;
   },
 ): string {
-  const maxExcerptChars = options?.maxExcerptChars ?? MAX_SUMMARY_EXCERPT_CHARS;
-  const firstUser = turns.find((turn) => turn.role === "user" && turn.text.trim().length > 0);
-  const firstAny = firstUser ?? turns.find((turn) => turn.text.trim().length > 0);
-  const excerpt = firstAny
-    ? sanitizeSingleLine(firstAny.text, maxExcerptChars) ?? "Voice transcript"
-    : "Voice transcript";
-
-  const parts: string[] = [];
-  if (options?.segmentIndex && options.segmentIndex > 1) {
-    parts.push(`Part ${options.segmentIndex}`);
-  }
-  parts.push(excerpt);
-  if (typeof options?.durationMs === "number" && options.durationMs >= 5_000) {
-    parts.push(formatVoiceDuration(options.durationMs));
-  } else if (turns.length > 0) {
-    parts.push(turns.length === 1 ? "1 turn" : `${turns.length} turns`);
-  }
-  return parts.join(" · ");
+  const roles = turns.map((turn) => turn.role);
+  const texts = turns.map((turn) => turn.text);
+  const hasSegmentIndex = typeof options?.segmentIndex === "number" && Number.isFinite(options.segmentIndex);
+  const hasDurationMs = typeof options?.durationMs === "number" && Number.isFinite(options.durationMs);
+  return deriveVoiceBlockSummaryCore(
+    roles,
+    texts,
+    hasSegmentIndex,
+    hasSegmentIndex ? Math.trunc(options!.segmentIndex!) : 0,
+    hasDurationMs,
+    hasDurationMs ? options!.durationMs! : 0,
+    options?.maxExcerptChars ?? MAX_SUMMARY_EXCERPT_CHARS,
+  );
 }
 
 /**
@@ -250,51 +180,36 @@ export function decideVoiceBlockPlacement(input: {
   readonly nowMs: number;
   readonly silenceSplitMs?: number;
 }): VoiceBlockPlacementDecision {
-  const explicitAnchor = input.explicitAnchorMessageId?.trim() || undefined;
   const active = input.activeBlock;
-
-  if (!active) {
+  const res = decideVoiceBlockPlacementCore(
+    active !== null,
+    active?.messageId ?? "",
+    active?.segmentIndex ?? 0,
+    active?.lastTurnAt ?? 0,
+    active?.anchorMessageId ?? undefined,
+    input.externalWriteSinceActiveBlock,
+    input.explicitAnchorMessageId ?? undefined,
+    input.nowMs,
+    input.silenceSplitMs ?? DEFAULT_VOICE_SILENCE_SPLIT_MS,
+  );
+  if (res.action === "create_new") {
     return {
       action: "create_new",
-      segmentIndex: 1,
-      ...(explicitAnchor ? { underMessageId: explicitAnchor } : {}),
+      segmentIndex: res.segmentIndex ?? 1,
+      ...(res.underMessageId !== undefined ? { underMessageId: res.underMessageId } : {}),
     };
   }
-
-  const activeAnchor = active.anchorMessageId?.trim() || undefined;
-  if (explicitAnchor && explicitAnchor !== activeAnchor) {
+  if (res.action === "seal_and_create") {
     return {
       action: "seal_and_create",
-      sealMessageId: active.messageId,
-      nextSegmentIndex: active.segmentIndex + 1,
-      underMessageId: explicitAnchor,
-      reason: "anchor_changed",
+      sealMessageId: res.sealMessageId ?? "",
+      nextSegmentIndex: res.nextSegmentIndex ?? 2,
+      ...(res.underMessageId !== undefined ? { underMessageId: res.underMessageId } : {}),
+      reason: res.reason as "external_write" | "anchor_changed" | "silence_gap",
     };
   }
-
-  if (input.externalWriteSinceActiveBlock) {
-    return {
-      action: "seal_and_create",
-      sealMessageId: active.messageId,
-      nextSegmentIndex: active.segmentIndex + 1,
-      ...(explicitAnchor ? { underMessageId: explicitAnchor } : {}),
-      reason: "external_write",
-    };
-  }
-
-  const silenceSplitMs = input.silenceSplitMs ?? DEFAULT_VOICE_SILENCE_SPLIT_MS;
-  if (silenceSplitMs > 0 && input.nowMs - active.lastTurnAt >= silenceSplitMs) {
-    return {
-      action: "seal_and_create",
-      sealMessageId: active.messageId,
-      nextSegmentIndex: active.segmentIndex + 1,
-      ...(explicitAnchor ? { underMessageId: explicitAnchor } : {}),
-      reason: "silence_gap",
-    };
-  }
-
   return {
     action: "update_in_place",
-    messageId: active.messageId,
+    messageId: res.messageId ?? "",
   };
 }

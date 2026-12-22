@@ -344,7 +344,7 @@ export {
   type PageConvergingMergeResult,
   PAGE_MEDIA_OWNER_KIND, PAGE_MEDIA_SCHEME, pageMediaFile, pageMediaReference, pageMediaReferences,
   pageMediaRefId, parsePageMedia,
-  PAGE_FILE_SCHEME, PAGE_FILE_TYPES, pageFileEntry, pageFileReference, pageFileReferences, parsePageFile,
+  PAGE_FILE_SCHEME, pageFileEntry, pageFileReference, pageFileReferences, parsePageFile,
   CHANNEL_MEDIA_OWNER_KIND, CHANNEL_MEDIA_SCHEME, channelMediaReference, channelMediaReferences,
   channelMediaRefId, parseChannelMedia,
   CHANNEL_FILE_SCHEME, channelFileReference, channelFileReferences, parseChannelFile,
@@ -449,7 +449,6 @@ export type {
   PageDocumentSourceSpan,
 } from "./page-document-ast.js";
 export {
-  pageDiffNodePlainText,
   pageJsonDiff,
   pageRichDiffBlocks,
 } from "./page-json-diff.js";

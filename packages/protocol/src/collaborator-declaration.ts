@@ -8,18 +8,33 @@ import {
   scanTrailingFieldPrefixWord,
   trimJsWhitespaceEnd,
 } from "@xmatrix/core-mbt";
-
-type RetiredChatControlKind =
-  | "none"
-  | "stop"
-  | "kill"
-  | "reborn"
-  | "handoff"
-  | "interrupt"
-  | "model"
-  | "effort"
-  | "reasoning"
-  | "goal";
+import {
+  collabBirthplaceDeltaFields,
+  collabCommandsSignatureEqual,
+  collabComputeTypedCommandEnd,
+  collabDiffBlockCommandsCore,
+  collabExtractFenceBlocks,
+  collabFormatDeclaration,
+  collabIsCollaboratorFenceInfo,
+  collabIsConditionSummonPrefixField,
+  collabIsLaunchFieldPrefixWord,
+  collabIsNornFenceInfo,
+  collabLineStartOffsets,
+  collabLocateUnboundBirthplaceSpan,
+  collabNormalizeAgentName,
+  collabParseDeclaration,
+  collabParsePositiveOrdinal,
+  collabParseSelfReconcile,
+  collabPendingBlockCommands,
+  collabResolveBlockFlushDecision,
+  collabScanImmediateIncompleteFieldLength,
+  collabScanIncompleteConditionCandidates,
+  collabScanTrailingErrorFields,
+  collabSlotDeltaFields,
+  collabSortCommandsByStart,
+  collabSpawnSignature,
+  collabStripFenceSpans,
+} from "#mbt/collab_routing";
 import {
   isChannelResidentInstance,
   type SerializedAgentInstance,
@@ -39,7 +54,6 @@ import {
 import { CHANNEL_CONTROL_CONTRACT } from "./channel-control-contract.js";
 import { parseHandoffInstanceMentions } from "./agent-lifecycle-command.js";
 import { hasIncompleteConnectorCommand, incompleteConnectorHead, parseConnectorInvocation } from "./connector-command.js";
-import { isHarnessParameterId } from "./harness-parameters.js";
 import { selectionLaunchConditions, summonMentions } from "./agent-invocation-selection.js";
 import { BOUND_DECLARATION_HEAD_RE } from "./launch-condition-syntax.js";
 import { isMentionCloseBoundary, isMentionOpenBoundary } from "./mention-boundary.js";
@@ -49,23 +63,6 @@ import {
   nonOperationalMentionRanges,
   type NonOperationalMentionRange,
 } from "./operational-mention-context.js";
-
-/**
- * Pure functional collaborator declaration algebra (`Runtime = f(Doc)`).
- *
- * A Channel's single Collaborator Declaration Block is a plain-text sequence
- * of instance slot declarations — one line per resident Agent Instance:
- *
- * ```text
- * @antigravity:5  machine:Mac         model:opus
- * @antigravity:6  machine:linux-box  model:opus  goal:"修 IME flush"
- * ```
- *
- * - Adding a line (`@antigravity ...`) spawns a new instance slot (`:N` backfilled once live).
- * - Editing attributes (`model:`, `effort:`, `goal:`) reconfigures that slot in place (omitting clears).
- * - Editing `machine:`, `@harness`, `repo:`, or `pwd:` hands that slot off with context.
- * - Deleting a line stops that instance slot.
- */
 
 export const COLLABORATOR_DECLARATION_FIELDS = [
   "machine",
@@ -78,31 +75,17 @@ export const COLLABORATOR_DECLARATION_FIELDS = [
 
 export type CollaboratorDeclarationField = (typeof COLLABORATOR_DECLARATION_FIELDS)[number];
 
-const ALLOWED_FIELD_SET: ReadonlySet<string> = new Set(COLLABORATOR_DECLARATION_FIELDS);
-const AGENT_NAME_PATTERN = /^[A-Za-z0-9][A-Za-z0-9._-]{0,63}$/u;
-
 export interface CollaboratorFact {
-  /** Harness or Agent display name without leading `@`, e.g. `antigravity`, `codex`, `auto`. */
   readonly agent: string;
-  /** Assigned Channel-local ordinal (`:N`); omitted for newly declared slots awaiting spawn. */
   readonly ordinal?: number;
-  /** Authoritative runtime instanceId when projected from live Runtime. */
   readonly instanceId?: string;
-  /** Machine name or machineId (`machine:...`). */
   readonly machine?: string;
-  /** Model selector (`model:...`). */
   readonly model?: string;
-  /** Reasoning effort (`effort:...`). */
   readonly effort?: string;
-  /** Repository (`repo:owner/repo`). */
   readonly repo?: string;
-  /** Working directory (`pwd:/path/to/dir`). */
   readonly pwd?: string;
-  /** Persistent goal objective (`goal:"..."`). */
   readonly goal?: string;
-  /** Harness parameters (`fast:on`, `param.<id>:...`). */
   readonly parameters?: Readonly<Record<string, string>>;
-  /** Live projection metadata (ignored by parser/formatter/diff). */
   readonly status?: string;
   readonly rest?: string;
   readonly working?: boolean;
@@ -120,33 +103,22 @@ export interface CollaboratorDeclarationParseResult {
   readonly errors: readonly CollaboratorDeclarationParseError[];
 }
 
+interface CollaboratorSlotTarget {
+  readonly target: string;
+  readonly ordinal: number;
+  readonly instanceId?: string;
+}
+
 export type CollaboratorReconcileAction =
   | { readonly kind: "spawn"; readonly spec: CollaboratorFact }
-  | {
+  | (CollaboratorSlotTarget & {
       readonly kind: "reconfigure";
-      readonly target: string;
-      readonly ordinal: number;
-      readonly instanceId?: string;
-      /** String sets model; `null` clears override back to runtime default. */
       readonly model?: string | null;
-      /** String sets effort; `null` clears override back to model default. */
       readonly effort?: string | null;
-      /** String sets/replaces goal; `null` clears an active goal. */
       readonly goal?: string | null;
-    }
-  | {
-      readonly kind: "handoff";
-      readonly target: string;
-      readonly ordinal: number;
-      readonly instanceId?: string;
-      readonly to: CollaboratorFact;
-    }
-  | {
-      readonly kind: "stop";
-      readonly target: string;
-      readonly ordinal: number;
-      readonly instanceId?: string;
-    };
+    })
+  | (CollaboratorSlotTarget & { readonly kind: "handoff"; readonly to: CollaboratorFact })
+  | (CollaboratorSlotTarget & { readonly kind: "stop" });
 
 export interface CollaboratorDeclarationDiffResult {
   readonly actions: readonly CollaboratorReconcileAction[];
@@ -168,357 +140,89 @@ export interface CollaboratorReconcileResponse {
   readonly errors?: readonly CollaboratorDeclarationParseError[];
 }
 
-function tokenizeAttributes(
-  rest: string,
-  lineNumber: number,
-  rawLine: string,
-): {
-  attrs: Partial<Record<CollaboratorDeclarationField, string>>;
-  parameters?: Record<string, string>;
-  error?: CollaboratorDeclarationParseError;
-} {
-  const attrs: Partial<Record<CollaboratorDeclarationField, string>> = {};
-  const parameters: Record<string, string> = {};
-  let index = 0;
-  const len = rest.length;
-  const isSep = (ch: string) => /\s/u.test(ch);
-
-  while (index < len) {
-    while (index < len && isSep(rest[index]!)) index += 1;
-    if (index >= len) break;
-
-    const keyStart = index;
-    while (index < len && /[A-Za-z0-9_.-]/u.test(rest[index]!)) index += 1;
-    const sep = rest[index];
-    if (index === keyStart || sep !== ":") {
-      return {
-        attrs,
-        error: {
-          line: lineNumber,
-          text: rawLine,
-          message: `Expected key:value attribute near "${rest.slice(keyStart, Math.min(len, keyStart + 24))}"`,
-        },
-      };
-    }
-    const rawKey = rest.slice(keyStart, index);
-    const key = rawKey.toLowerCase();
-    const paramId = key === "fast" ? "fast" : key.startsWith("param.") ? rawKey.slice(6) : undefined;
-    if (paramId !== undefined) {
-      if (!isHarnessParameterId(paramId)) {
-        return {
-          attrs,
-          error: {
-            line: lineNumber,
-            text: rawLine,
-            message: `Invalid collaborator parameter "${rawKey}"`,
-          },
-        };
-      }
-      if (Object.hasOwn(parameters, paramId)) {
-        return {
-          attrs,
-          error: {
-            line: lineNumber,
-            text: rawLine,
-            message: `Duplicate attribute "${rawKey}" on line ${lineNumber}`,
-          },
-        };
-      }
-    } else if (!ALLOWED_FIELD_SET.has(key)) {
-      return {
-        attrs,
-        error: {
-          line: lineNumber,
-          text: rawLine,
-          message: `Unknown collaborator attribute "${key}" (allowed: ${COLLABORATOR_DECLARATION_FIELDS.join(", ")}, fast, param.<id>)`,
-        },
-      };
-    } else if (attrs[key as CollaboratorDeclarationField] !== undefined) {
-      return {
-        attrs,
-        error: {
-          line: lineNumber,
-          text: rawLine,
-          message: `Duplicate attribute "${key}" on line ${lineNumber}`,
-        },
-      };
-    }
-    index += 1; // skip ':' or '='
-
-    if (index >= len || isSep(rest[index]!)) {
-      return {
-        attrs,
-        error: {
-          line: lineNumber,
-          text: rawLine,
-          message: `Missing value for "${rawKey}:"`,
-        },
-      };
-    }
-
-    let value = "";
-    const quote = rest[index];
-    if (quote === "\"" || quote === "'") {
-      index += 1;
-      let closed = false;
-      while (index < len) {
-        const ch = rest[index]!;
-        if (ch === "\\" && index + 1 < len && (rest[index + 1] === quote || rest[index + 1] === "\\")) {
-          value += rest[index + 1]!;
-          index += 2;
-          continue;
-        }
-        if (quote === "\"" && ch === "\"" && rest[index + 1] === "\"") {
-          value += "\"";
-          index += 2;
-          continue;
-        }
-        if (ch === quote) {
-          index += 1;
-          closed = true;
-          break;
-        }
-        value += ch;
-        index += 1;
-      }
-      if (!closed) {
-        return {
-          attrs,
-          error: {
-            line: lineNumber,
-            text: rawLine,
-            message: `Unclosed quote in "${rawKey}:"`,
-          },
-        };
-      }
-      if (index < len && !isSep(rest[index]!)) {
-        return {
-          attrs,
-          error: {
-            line: lineNumber,
-            text: rawLine,
-            message: `Expected whitespace after closing quote for "${rawKey}:"`,
-          },
-        };
-      }
-    } else {
-      const valStart = index;
-      while (index < len && !isSep(rest[index]!)) index += 1;
-      value = rest.slice(valStart, index);
-    }
-
-    const trimmedValue = value.trim();
-    if (!trimmedValue) {
-      return {
-        attrs,
-        error: {
-          line: lineNumber,
-          text: rawLine,
-          message: `Empty value for "${rawKey}:"`,
-        },
-      };
-    }
-    if (paramId !== undefined) {
-      parameters[paramId] = trimmedValue;
-    } else {
-      attrs[key as CollaboratorDeclarationField] = trimmedValue;
-    }
-  }
-
+function toMbtFact(fact: CollaboratorFact) {
   return {
-    attrs,
-    ...(Object.keys(parameters).length > 0 ? { parameters } : {}),
+    agent: fact.agent,
+    hasOrdinal: fact.ordinal !== undefined,
+    ordinal: fact.ordinal ?? 0,
+    instanceId: fact.instanceId,
+    machine: fact.machine,
+    model: fact.model,
+    effort: fact.effort,
+    repo: fact.repo,
+    pwd: fact.pwd,
+    goal: fact.goal,
+    parameters: fact.parameters
+      ? Object.entries(fact.parameters).map(([key, value]) => ({ key, value }))
+      : [],
+    hasSourceLine: fact.sourceLine !== undefined,
+    sourceLine: fact.sourceLine ?? 0,
   };
 }
 
-function detectRetiredChatControlKind(line: string): RetiredChatControlKind {
-  const trimmed = line.trim();
-  if (/^\/stop\b/iu.test(trimmed) || /(?:^|\s)[@＠][^\s:]+:[1-9]\d*:stop\b/iu.test(trimmed)) return "stop";
-  if (/^\/kill\b/iu.test(trimmed)) return "kill";
-  if (/(?:^|\s)[@＠][^\s:]+:[1-9]\d*:reborn\b/iu.test(trimmed)) return "reborn";
-  if (/(?:^|\s)[@＠][^\s:]+:[1-9]\d*:handoff:/iu.test(trimmed)) return "handoff";
-  if (/^\/interrupt\b/iu.test(trimmed) || /(?:^|\s)[@＠][^\s:]+:[1-9]\d*:interrupt\b/iu.test(trimmed)) return "interrupt";
-  if (/(?:^|\s)\/model\b/iu.test(trimmed)) return "model";
-  if (/(?:^|\s)\/effort\b/iu.test(trimmed)) return "effort";
-  if (/(?:^|\s)\/reasoning\b/iu.test(trimmed)) return "reasoning";
-  if (/(?:^|\s)\/goal\b/iu.test(trimmed)) return "goal";
-  return "none";
+function fromMbtFact(raw: ReturnType<typeof collabParseDeclaration>["facts"][number]): CollaboratorFact {
+  const params = raw.parameters.length > 0
+    ? Object.fromEntries(raw.parameters.map((p) => [p.key, p.value]))
+    : undefined;
+  return {
+    agent: raw.agent,
+    ...(raw.hasOrdinal ? { ordinal: raw.ordinal } : {}),
+    ...(raw.machine !== undefined ? { machine: raw.machine } : {}),
+    ...(raw.model !== undefined ? { model: raw.model } : {}),
+    ...(raw.effort !== undefined ? { effort: raw.effort } : {}),
+    ...(raw.repo !== undefined ? { repo: raw.repo } : {}),
+    ...(raw.pwd !== undefined ? { pwd: raw.pwd } : {}),
+    ...(raw.goal !== undefined ? { goal: raw.goal } : {}),
+    ...(params ? { parameters: params } : {}),
+    ...(raw.hasSourceLine ? { sourceLine: raw.sourceLine } : {}),
+  };
 }
 
-/**
- * Parses a Collaborator Declaration Block into normalized `CollaboratorFact`
- * entries. Blank lines and `#` comment lines are ignored. Any malformed line
- * or duplicate `:N` slot produces a structured error so callers fail closed.
- */
 export function parseCollaboratorDeclaration(text: string): CollaboratorDeclarationParseResult {
-  const facts: CollaboratorFact[] = [];
-  const errors: CollaboratorDeclarationParseError[] = [];
-  const seenOrdinals = new Set<number>();
-
-  const lines = text.split(/\r?\n/u);
-  for (let i = 0; i < lines.length; i += 1) {
-    const lineNumber = i + 1;
-    const rawLine = lines[i]!;
-    const trimmed = rawLine.trim();
-    if (!trimmed || trimmed.startsWith("#")) continue;
-
-    const retiredKind = detectRetiredChatControlKind(trimmed);
-    if (retiredKind !== "none") {
-      errors.push({
-        line: lineNumber,
-        text: rawLine,
-        message: `Imperative control "${retiredKind}" is retired in declarative collaborator blocks; edit slot attributes directly`,
-      });
-      continue;
-    }
-
-    if (!trimmed.startsWith("@") && !trimmed.startsWith("＠")) {
-      errors.push({
-        line: lineNumber,
-        text: rawLine,
-        message: "Each collaborator slot must start with @agent or @agent:N",
-      });
-      continue;
-    }
-
-    const spaceIdx = trimmed.search(/\s/u);
-    const headToken = spaceIdx === -1 ? trimmed : trimmed.slice(0, spaceIdx);
-    const attrSegment = spaceIdx === -1 ? "" : trimmed.slice(spaceIdx + 1);
-    const withoutAt = headToken.slice(1);
-    const colonIdx = withoutAt.indexOf(":");
-    const agentRaw = colonIdx === -1 ? withoutAt : withoutAt.slice(0, colonIdx);
-    const ordinalRaw = colonIdx === -1 ? undefined : withoutAt.slice(colonIdx + 1);
-
-    if (!AGENT_NAME_PATTERN.test(agentRaw)) {
-      errors.push({
-        line: lineNumber,
-        text: rawLine,
-        message: `Invalid collaborator name "${headToken}"`,
-      });
-      continue;
-    }
-
-    let ordinal: number | undefined;
-    if (ordinalRaw !== undefined) {
-      if (!/^[1-9]\d{0,8}$/u.test(ordinalRaw)) {
-        errors.push({
-          line: lineNumber,
-          text: rawLine,
-          message: `Invalid instance ordinal ":${ordinalRaw}" (expected positive integer)`,
-        });
-        continue;
-      }
-      ordinal = Number(ordinalRaw);
-      if (seenOrdinals.has(ordinal)) {
-        errors.push({
-          line: lineNumber,
-          text: rawLine,
-          message: `Duplicate instance slot :${ordinal} in declaration`,
-        });
-        continue;
-      }
-      seenOrdinals.add(ordinal);
-    }
-
-    const { attrs, parameters, error } = tokenizeAttributes(attrSegment, lineNumber, rawLine);
-    if (error) {
-      errors.push(error);
-      continue;
-    }
-
-    facts.push({
-      agent: agentRaw,
-      ...(ordinal !== undefined ? { ordinal } : {}),
-      ...(attrs.machine !== undefined ? { machine: attrs.machine } : {}),
-      ...(attrs.model !== undefined ? { model: attrs.model } : {}),
-      ...(attrs.effort !== undefined ? { effort: attrs.effort } : {}),
-      ...(attrs.repo !== undefined ? { repo: attrs.repo } : {}),
-      ...(attrs.pwd !== undefined ? { pwd: attrs.pwd } : {}),
-      ...(attrs.goal !== undefined ? { goal: attrs.goal } : {}),
-      ...(parameters ? { parameters } : {}),
-      sourceLine: lineNumber,
-    });
-  }
-
-  return { facts, errors };
+  const parsed = collabParseDeclaration(text);
+  return {
+    facts: parsed.facts.map(fromMbtFact),
+    errors: parsed.errors.map((e) => ({ line: e.line, text: e.text, message: e.message })),
+  };
 }
 
-/** A self declaration is a patch to one active Run, never a roster.
- * Keep this form out of inline document blocks and the full roster parser. */
-export function parseCollaboratorReconcileDeclaration(text: string) {
+export function parseCollaboratorReconcileDeclaration(text: string):
+  | ({ readonly scope: "channel" } & CollaboratorDeclarationParseResult)
+  | {
+      readonly scope: "self";
+      readonly settings: Partial<Record<CollaboratorDeclarationField, string>>;
+      readonly errors: readonly CollaboratorDeclarationParseError[];
+    } {
   const { scope, fields } = CHANNEL_CONTROL_CONTRACT.collaboratorReconcile.selfSettings;
-  const line = text.trim();
-  if (line.split(/\s/u, 1)[0] !== scope) {
+  const selfRes = collabParseSelfReconcile(text, scope, fields);
+  if (!selfRes.isSelf) {
     return { scope: "channel" as const, ...parseCollaboratorDeclaration(text) };
   }
-  const { attrs, parameters, error } = tokenizeAttributes(line.slice(scope.length), 1, line);
-  const keys = Object.keys(attrs);
-  const invalid = /[\r\n]/u.test(line) || parameters || !keys.length || keys.some(key => !fields.includes(key));
-  const errors = error ? [error] : invalid
-    ? [{ line: 1, text: line, message: `Use one ${scope} line with only ${fields.join(" or ")} settings` }]
-    : [];
-  return { scope: "self" as const, settings: attrs, errors };
+  const settings: Partial<Record<CollaboratorDeclarationField, string>> = {
+    ...(selfRes.machine !== undefined ? { machine: selfRes.machine } : {}),
+    ...(selfRes.model !== undefined ? { model: selfRes.model } : {}),
+    ...(selfRes.effort !== undefined ? { effort: selfRes.effort } : {}),
+    ...(selfRes.repo !== undefined ? { repo: selfRes.repo } : {}),
+    ...(selfRes.pwd !== undefined ? { pwd: selfRes.pwd } : {}),
+    ...(selfRes.goal !== undefined ? { goal: selfRes.goal } : {}),
+  };
+  return {
+    scope: "self" as const,
+    settings,
+    errors: selfRes.errors.map((e) => ({ line: e.line, text: e.text, message: e.message })),
+  };
 }
 
-function formatAttrValue(value: string): string {
-  if (/[\s"']/u.test(value)) {
-    return `"${value.replace(/\\/gu, "\\\\").replace(/"/gu, "\\\"")}"`;
-  }
-  return value;
-}
-
-/**
- * Formats collaborator facts into the canonical plain-text declaration block
- * (`Runtime -> Doc` projection). Guarantees parse-after-format round-trip.
- */
 export function formatCollaboratorDeclaration(facts: readonly CollaboratorFact[]): string {
-  const ordered = [...facts].sort((left, right) => {
-    const leftOrd = left.ordinal ?? Number.MAX_SAFE_INTEGER;
-    const rightOrd = right.ordinal ?? Number.MAX_SAFE_INTEGER;
-    if (leftOrd !== rightOrd) return leftOrd - rightOrd;
-    return left.agent.localeCompare(right.agent);
-  });
-
-  return ordered
-    .map((fact) => {
-      const head = fact.ordinal !== undefined ? `@${fact.agent}:${fact.ordinal}` : `@${fact.agent}`;
-      const parts: string[] = [head];
-      for (const field of COLLABORATOR_DECLARATION_FIELDS) {
-        const value = fact[field];
-        if (typeof value === "string" && value.trim()) {
-          parts.push(`${field}:${formatAttrValue(value.trim())}`);
-        }
-      }
-      if (fact.parameters) {
-        for (const [paramId, paramVal] of Object.entries(fact.parameters)) {
-          if (typeof paramVal === "string" && paramVal.trim()) {
-            const key = paramId === "fast" ? "fast" : `param.${paramId}`;
-            parts.push(`${key}:${formatAttrValue(paramVal.trim())}`);
-          }
-        }
-      }
-      return parts.join("  ");
-    })
-    .join("\n");
+  return collabFormatDeclaration(facts.map(toMbtFact));
 }
-
-function sameCaseInsensitive(a?: string, b?: string): boolean {
-  return (a?.trim().toLowerCase() ?? "") === (b?.trim().toLowerCase() ?? "");
-}
-
-function sameExact(a?: string, b?: string): boolean {
-  return (a?.trim() ?? "") === (b?.trim() ?? "");
-}
-
-const COLLABORATOR_FENCE_INFO_RE = /^(?:collaborators|norn(?:\s+1)?\s+facts\s+collaborators)$/iu;
-const NORN_FENCE_INFO_RE = /^norn(?:\s|$)/iu;
 
 interface CollaboratorFenceSpan {
   readonly startLine: number;
   readonly endLine: number;
 }
 
-function scanFencesWithState(lines: readonly string[], infoPattern: RegExp): {
+function scanFencesWithState(lines: readonly string[], isTargetInfo: (info: string) => boolean): {
   readonly spans: readonly CollaboratorFenceSpan[];
   readonly hasUnclosed: boolean;
 } {
@@ -537,7 +241,7 @@ function scanFencesWithState(lines: readonly string[], infoPattern: RegExp): {
       lineKindCode: parsed.kindCode,
       lineMarkerLen: parsed.markerLen,
       lineIsCloseOnly: parsed.isCloseOnly,
-      lineIsCollabInfo: openKindCode === 0 && parsed.kindCode > 0 && infoPattern.test(parsed.info),
+      lineIsCollabInfo: openKindCode === 0 && parsed.kindCode > 0 && isTargetInfo(parsed.info),
     });
     if (step.emittedSpan) {
       spans.push({ startLine: step.spanStart, endLine: step.spanEnd });
@@ -550,83 +254,34 @@ function scanFencesWithState(lines: readonly string[], infoPattern: RegExp): {
   return { spans, hasUnclosed: activeStart !== -1 };
 }
 
-function scanCollaboratorFencesWithState(lines: readonly string[]): {
-  readonly spans: readonly CollaboratorFenceSpan[];
-  readonly hasUnclosed: boolean;
-} {
-  return scanFencesWithState(lines, COLLABORATOR_FENCE_INFO_RE);
+function scanCollaboratorFencesWithState(lines: readonly string[]) {
+  return scanFencesWithState(lines, collabIsCollaboratorFenceInfo);
 }
 
 function scanCollaboratorFences(lines: readonly string[]): readonly CollaboratorFenceSpan[] {
   return scanCollaboratorFencesWithState(lines).spans;
 }
 
-/**
- * Extracts all inline Collaborator Declaration fenced blocks (` ```collaborators `
- * or ` ```norn [1] facts Collaborators `) from a Markdown document body.
- */
 export function extractCollaboratorDeclarationBlocks(markdown: string): string[] {
   if (!markdown || (!markdown.includes("```") && !markdown.includes("~~~"))) return [];
   const lines = markdown.split(/\r?\n/u);
-  return scanCollaboratorFences(lines).map((span) => lines.slice(span.startLine + 1, span.endLine).join("\n"));
+  return collabExtractFenceBlocks(lines, scanCollaboratorFences(lines));
 }
 
-/**
- * Removes all inline Collaborator Declaration fenced blocks from `markdown`,
- * returning the remaining prose. Used to tell whether a message is purely a
- * collaborator declaration block (`wholeMessage`) without waking peers as prose.
- */
 export function stripCollaboratorDeclarationBlocks(markdown: string): string {
   if (!markdown || (!markdown.includes("```") && !markdown.includes("~~~"))) return markdown;
   const lines = markdown.split(/\r?\n/u);
   const spans = scanCollaboratorFences(lines);
   if (spans.length === 0) return markdown;
-  const kept: string[] = [];
-  for (let i = 0; i < lines.length; i += 1) {
-    if (spans.some((span) => i >= span.startLine && i <= span.endLine)) continue;
-    kept.push(lines[i]!);
-  }
-  return kept.join("\n");
-}
-
-function slotDeltaFields(
-  prevFact: CollaboratorFact,
-  nextFact: CollaboratorFact,
-  prevDeclared?: CollaboratorFact,
-) {
-  const identityChanged =
-    !sameCaseInsensitive(prevFact.agent, nextFact.agent) ||
-    (Boolean(nextFact.machine) && !sameCaseInsensitive(prevFact.machine, nextFact.machine)) ||
-    (Boolean(nextFact.repo) && !sameExact(prevFact.repo, nextFact.repo)) ||
-    (Boolean(nextFact.pwd) && !sameExact(prevFact.pwd, nextFact.pwd));
-  const modelCleared = Boolean(prevDeclared?.model && !nextFact.model);
-  const effortCleared = Boolean(prevDeclared?.effort && !nextFact.effort);
-  const modelChanged = modelCleared || (Boolean(nextFact.model) && !sameCaseInsensitive(prevFact.model, nextFact.model));
-  const effortChanged = effortCleared || (Boolean(nextFact.effort) && !sameCaseInsensitive(prevFact.effort, nextFact.effort));
-  const goalChanged = !sameExact(prevFact.goal, nextFact.goal);
-  return {
-    identityChanged,
-    configChanged: modelChanged || effortChanged || goalChanged,
-    modelChanged,
-    modelCleared,
-    effortChanged,
-    effortCleared,
-    goalChanged,
-  };
+  return collabStripFenceSpans(lines, spans);
 }
 
 function indexFactsByOrdinal(facts: readonly CollaboratorFact[]): Map<number, CollaboratorFact> {
   const byOrdinal = new Map<number, CollaboratorFact>();
   for (const fact of facts) {
-    if (fact.ordinal !== undefined) {
-      byOrdinal.set(fact.ordinal, fact);
-    }
+    if (fact.ordinal !== undefined) byOrdinal.set(fact.ordinal, fact);
   }
   return byOrdinal;
-}
-
-function spawnSignature(fact: CollaboratorFact): string {
-  return formatCollaboratorDeclaration([{ ...fact, ordinal: undefined }]).toLowerCase();
 }
 
 function reconcileScopedFacts(input: {
@@ -647,7 +302,13 @@ function reconcileScopedFacts(input: {
     const hasOrdinal = nextFact.ordinal !== undefined;
     const baseFact = hasOrdinal ? input.baselineByOrdinal.get(nextFact.ordinal!) : undefined;
     const prevDeclared = hasOrdinal ? input.prevDeclaredByOrdinal?.get(nextFact.ordinal!) : undefined;
-    const delta = baseFact ? slotDeltaFields(baseFact, nextFact, prevDeclared) : null;
+    const delta = baseFact
+      ? collabSlotDeltaFields(
+          baseFact.agent, baseFact.machine, baseFact.model, baseFact.effort, baseFact.repo, baseFact.pwd, baseFact.goal,
+          nextFact.agent, nextFact.machine, nextFact.model, nextFact.effort, nextFact.repo, nextFact.pwd, nextFact.goal,
+          prevDeclared?.model, prevDeclared?.effort,
+        )
+      : null;
     const transition = collaboratorSlotTransition({
       inPrevScope: Boolean(baseFact),
       inNextScope: true,
@@ -658,7 +319,7 @@ function reconcileScopedFacts(input: {
 
     if (transition === "spawn") {
       if (input.prevSpawnCounts) {
-        const sig = spawnSignature(nextFact);
+        const sig = collabSpawnSignature(toMbtFact(nextFact));
         const alreadyDeclared = input.prevSpawnCounts.get(sig) ?? 0;
         if (alreadyDeclared > 0) {
           input.prevSpawnCounts.set(sig, alreadyDeclared - 1);
@@ -722,26 +383,10 @@ function reconcileScopedFacts(input: {
     });
   }
 
-  if (errors.length > 0) {
-    return { actions: [], errors };
-  }
-
-  return {
-    actions: [...stops, ...handoffs, ...reconfigures, ...spawns],
-    errors: [],
-  };
+  if (errors.length > 0) return { actions: [], errors };
+  return { actions: [...stops, ...handoffs, ...reconfigures, ...spawns], errors: [] };
 }
 
-/**
- * Pure functional diff `diff(prevFacts, nextFacts) -> CollaboratorReconcileAction[]`.
- *
- * Matches existing slots strictly by `:N` ordinal:
- * - Missing ordinal in `next` -> `stop`
- * - Changed `@agent` / `machine` / `repo` / `pwd` on existing `:N` -> `handoff`
- * - Changed `model` / `effort` / `goal` (including cleared `goal`) on existing `:N` -> `reconfigure`
- * - Row without `:N` in `next` -> `spawn`
- * - Row with an unknown `:N` not in `prev` -> fail-closed error
- */
 export function diffCollaboratorDeclarations(
   prev: readonly CollaboratorFact[],
   next: readonly CollaboratorFact[],
@@ -754,17 +399,6 @@ export function diffCollaboratorDeclarations(
   });
 }
 
-/**
- * Option B pure functional scoped diff for inline ` ```collaborators ` blocks
- * anywhere inside a document block.
- *
- * - Editing prose outside collaborator fences is always a zero-side-effect no-op.
- * - Deleting a slot (or whole fence) stops ONLY slots declared in `previousMarkdown`
- *   that are still live — never touches instances declared in other document blocks.
- * - Adding a line without `:N` spawns once (deduplicated against `previousMarkdown`
- *   so editing another line in the same block never double-spawns).
- * - Syntax errors or unknown `:N` fail closed with zero actions.
- */
 export function diffInlineCollaboratorBlocks(
   previousMarkdown: string,
   nextMarkdown: string,
@@ -772,14 +406,10 @@ export function diffInlineCollaboratorBlocks(
 ): CollaboratorDeclarationDiffResult {
   const prevJoined = extractCollaboratorDeclarationBlocks(previousMarkdown).join("\n").trim();
   const nextJoined = extractCollaboratorDeclarationBlocks(nextMarkdown).join("\n").trim();
-  if (prevJoined === nextJoined) {
-    return { actions: [], errors: [] };
-  }
+  if (prevJoined === nextJoined) return { actions: [], errors: [] };
 
   const nextParsed = parseCollaboratorDeclaration(nextJoined);
-  if (nextParsed.errors.length > 0) {
-    return { actions: [], errors: nextParsed.errors };
-  }
+  if (nextParsed.errors.length > 0) return { actions: [], errors: nextParsed.errors };
 
   const prevParsed = parseCollaboratorDeclaration(prevJoined);
   const prevSpawnCounts = new Map<string, number>();
@@ -788,7 +418,7 @@ export function diffInlineCollaboratorBlocks(
     if (prevFact.ordinal !== undefined) {
       prevOrdinals.add(prevFact.ordinal);
     } else {
-      const sig = spawnSignature(prevFact);
+      const sig = collabSpawnSignature(toMbtFact(prevFact));
       prevSpawnCounts.set(sig, (prevSpawnCounts.get(sig) ?? 0) + 1);
     }
   }
@@ -819,7 +449,6 @@ function buildMachineNameMap(machines?: readonly CollaboratorMachineInfo[]): Map
   return map;
 }
 
-/** Projects live/resting Channel Agent Instances from wire `memberPresence` map (Hub). */
 export function collaboratorFactsFromPresence(
   memberPresence: Readonly<Record<string, ChannelMemberPresence>> | undefined,
   machines?: readonly CollaboratorMachineInfo[],
@@ -831,15 +460,14 @@ export function collaboratorFactsFromPresence(
     if (member.kind !== "agent") continue;
     for (const instance of member.instances ?? []) {
       if (!isChannelResidentInstance(instance)) continue;
-      const ordinal = parsePositiveOrdinal(instance.channelInstanceId);
-      if (ordinal === undefined) continue;
+      const ordinal = collabParsePositiveOrdinal(instance.channelInstanceId);
+      if (ordinal <= 0) continue;
       facts.push(factFromInstance(member.label || instance.label || "agent", instance, ordinal, machineNames));
     }
   }
   return facts.sort((left, right) => (left.ordinal ?? 0) - (right.ordinal ?? 0));
 }
 
-/** Projects live/resting Channel Agent Instances from Web `AgentInstancePresence[]`. */
 export function collaboratorFactsFromInstances(
   instances: readonly AgentInstancePresence[] | undefined,
   machines?: readonly CollaboratorMachineInfo[],
@@ -849,53 +477,33 @@ export function collaboratorFactsFromInstances(
   const facts: CollaboratorFact[] = [];
   for (const instance of instances) {
     if (!isChannelResidentInstance(instance)) continue;
-    const ordinal = parsePositiveOrdinal(instance.channelInstanceId);
-    if (ordinal === undefined) continue;
+    const ordinal = collabParsePositiveOrdinal(instance.channelInstanceId);
+    if (ordinal <= 0) continue;
     facts.push(factFromInstance(instance.agentName || instance.label || "agent", instance, ordinal, machineNames));
   }
   return facts.sort((left, right) => (left.ordinal ?? 0) - (right.ordinal ?? 0));
-}
-
-function parsePositiveOrdinal(raw: string | undefined): number | undefined {
-  if (!raw || !/^[1-9]\d{0,8}$/u.test(raw.trim())) return undefined;
-  return Number(raw.trim());
 }
 
 function factFromInstance(
   rawAgentName: string,
   instance: Pick<
     SerializedAgentInstance,
-    | "id"
-    | "machineId"
-    | "hostname"
-    | "model"
-    | "pendingModel"
-    | "effort"
-    | "pendingEffort"
-    | "goal"
-    | "repository"
-    | "cwd"
-    | "managedWorkspace"
-    | "status"
-    | "rest"
-    | "runtimeState"
+    | "id" | "machineId" | "hostname" | "model" | "pendingModel" | "effort" | "pendingEffort"
+    | "goal" | "repository" | "cwd" | "managedWorkspace" | "status" | "rest" | "runtimeState"
   >,
   ordinal: number,
   machineNames: ReadonlyMap<string, string>,
 ): CollaboratorFact {
-  const agentName = rawAgentName.trim().replace(/:[1-9]\d*$/u, "") || "agent";
+  const agentName = collabNormalizeAgentName(rawAgentName);
   const machineRaw = instance.machineId
     ? machineMentionValue(instance.machineId, machineNames.get(instance.machineId) ?? instance.hostname ?? "")
     : instance.hostname?.trim() || undefined;
   const effectiveModel = instance.pendingModel?.trim() || instance.model?.trim() || undefined;
   const effectiveEffort = instance.pendingEffort?.trim() || instance.effort?.trim() || undefined;
   const effectiveGoal = instance.goal?.active && instance.goal.objective?.trim()
-    ? instance.goal.objective.trim()
-    : undefined;
+    ? instance.goal.objective.trim() : undefined;
   const effectiveRepo = instance.repository?.trim() || undefined;
-  const effectivePwd = !instance.managedWorkspace && instance.cwd?.trim()
-    ? instance.cwd.trim()
-    : undefined;
+  const effectivePwd = !instance.managedWorkspace && instance.cwd?.trim() ? instance.cwd.trim() : undefined;
   const working = instance.status === "busy" || instance.runtimeState?.status === "running";
 
   return {
@@ -928,7 +536,6 @@ export type BirthplaceRewriteMode =
   | {
       readonly kind: "update";
       readonly agent?: string;
-      /** Strips `:N` when handing off to a successor that has not connected yet. */
       readonly clearOrdinal?: boolean;
       readonly model?: string | null;
       readonly effort?: string | null;
@@ -955,11 +562,6 @@ export interface BirthplaceLiveInstance {
 
 export interface BirthplaceSummonDeltaResult {
   readonly actions: readonly CollaboratorReconcileAction[];
-  /**
-   * Updated summon texts in `nextBody` that correspond to an existing born
-   * instance edited in place, so edit-launch dispatch never spawns a duplicate
-   * Run for a summon whose attributes were mutated in place.
-   */
   readonly modifiedSummonTexts: readonly string[];
 }
 
@@ -976,10 +578,6 @@ interface ParsedSummonSpan {
   readonly parsed: ReturnType<typeof selectionLaunchConditions>;
 }
 
-/**
- * A bound collaborator declaration (`@agent:N [key:value ...]`) inside a document block.
- * Outside the instance's birthplace block, `@agent:N` is only an ordinary mention.
- */
 export interface BoundCollaboratorDeclaration {
   readonly start: number;
   readonly end: number;
@@ -991,11 +589,6 @@ export interface BoundCollaboratorDeclaration {
   readonly parsed: ReturnType<typeof parseLaunchConditions>;
 }
 
-/**
- * Parses operational bound collaborator declarations (`@agent:N [k:v ...]`)
- * in `body`, skipping code fences, inline code, links, and retired lifecycle
- * suffixes (`:stop`, `:reborn`, `:handoff:`, `:interrupt`).
- */
 export function parseBoundCollaboratorDeclarations(
   body: string,
   excludedRanges?: readonly NonOperationalMentionRange[],
@@ -1004,7 +597,7 @@ export function parseBoundCollaboratorDeclarations(
   const found: BoundCollaboratorDeclaration[] = [];
   for (let i = 0; i < body.length; i += 1) {
     const ch = body.charCodeAt(i);
-    if (ch !== 0x40 && ch !== 0xff20) continue; // '@' or '＠'
+    if (ch !== 0x40 && ch !== 0xff20) continue;
     if (!isMentionOpenBoundary(body, i)) continue;
     const match = BOUND_DECLARATION_HEAD_RE.exec(body.slice(i));
     if (!match) continue;
@@ -1030,7 +623,6 @@ export function parseBoundCollaboratorDeclarations(
   return filterOperationalMentions(body, found, excludedRanges);
 }
 
-/** True when `body` holds any unbound summon or bound `:N` collaborator declaration. */
 export function hasBirthplaceDeclarationCandidates(body: string): boolean {
   return summonMentions(body).length > 0 || parseBoundCollaboratorDeclarations(body).length > 0;
 }
@@ -1077,52 +669,15 @@ function parseSummonSpan(
   };
 }
 
-function summonMatchesAgent(span: ParsedSummonSpan, agentName?: string): boolean {
-  if (!agentName) return true;
-  if (span.harness) return sameCaseInsensitive(span.harness, agentName);
-  if (span.parsed.tags.harness) return sameCaseInsensitive(span.parsed.tags.harness, agentName);
-  return span.isAuto || span.isCondition;
+function toUnboundCandidate(span: ParsedSummonSpan) {
+  return {
+    harness: span.harness,
+    tagHarness: span.parsed.tags.harness,
+    isAuto: span.isAuto,
+    isCondition: span.isCondition,
+  };
 }
 
-function findUniqueUnboundAgentSpan(
-  spans: readonly ParsedSummonSpan[],
-  agentName?: string,
-): ParsedSummonSpan | undefined {
-  if (!agentName) return spans.length === 1 ? spans[0] : undefined;
-  const exactHarnessMatches = spans.filter(
-    (span) =>
-      (span.harness && sameCaseInsensitive(span.harness, agentName)) ||
-      (span.parsed.tags.harness && sameCaseInsensitive(span.parsed.tags.harness, agentName)),
-  );
-  if (exactHarnessMatches.length === 1) return exactHarnessMatches[0];
-  if (spans.length === 1 && summonMatchesAgent(spans[0]!, agentName)) return spans[0];
-  return undefined;
-}
-
-function locateUnboundBirthplaceSummon(
-  spans: readonly ParsedSummonSpan[],
-  query: { readonly selectionIndex?: number; readonly agentName?: string },
-): ParsedSummonSpan | undefined {
-  if (
-    query.selectionIndex !== undefined &&
-    Number.isInteger(query.selectionIndex) &&
-    query.selectionIndex >= 0 &&
-    query.selectionIndex < spans.length
-  ) {
-    const atIndex = spans[query.selectionIndex]!;
-    if (summonMatchesAgent(atIndex, query.agentName)) return atIndex;
-  }
-  return findUniqueUnboundAgentSpan(spans, query.agentName);
-}
-
-/**
- * Computes declarative runtime reconcile actions when a Human directly edits
- * an instance's birthplace block in the document (`Doc -> Runtime` direction).
- *
- * Matches bound declarations strictly by `:N` ordinal (immune to sibling
- * insertion/deletion/reordering), falling back to unbound summons only for
- * pre-bind/legacy blocks.
- */
 export function diffBirthplaceSummonDelta(
   previousBody: string,
   nextBody: string,
@@ -1148,6 +703,8 @@ export function diffBirthplaceSummonDelta(
     return { actions: [], modifiedSummonTexts: [] };
   }
 
+  const prevCandidates = prevUnboundSpans.map(toUnboundCandidate);
+  const nextCandidates = nextUnboundSpans.map(toUnboundCandidate);
   const stops: CollaboratorReconcileAction[] = [];
   const handoffs: CollaboratorReconcileAction[] = [];
   const reconfigures: CollaboratorReconcileAction[] = [];
@@ -1164,27 +721,31 @@ export function diffBirthplaceSummonDelta(
       nextSpan = nextBoundByOrdinal.get(inst.ordinal);
       isBoundMatch = true;
     } else {
-      prevSpan = locateUnboundBirthplaceSummon(prevUnboundSpans, {
-        selectionIndex: inst.selectionIndex,
-        agentName: inst.agent,
-      });
-      if (!prevSpan) continue;
-      // If user manually added `:N` or instance bound concurrently, honor exact `:N` first.
+      const prevIdx = collabLocateUnboundBirthplaceSpan(
+        prevCandidates,
+        inst.selectionIndex !== undefined && Number.isInteger(inst.selectionIndex),
+        inst.selectionIndex ?? -1,
+        inst.agent,
+      );
+      if (prevIdx < 0) continue;
+      prevSpan = prevUnboundSpans[prevIdx];
       nextSpan = nextBoundByOrdinal.get(inst.ordinal);
       if (!nextSpan) {
-        // Legacy positional fallback: only trust `selectionIndex` when span count
-        // did not shrink or the agent still matches at that index, preventing
-        // deleting summon #0 from mis-attributing summon #1 as a handoff.
         if (
           inst.selectionIndex !== undefined &&
           inst.selectionIndex >= 0 &&
           inst.selectionIndex < nextUnboundSpans.length &&
-          (nextUnboundSpans.length === prevUnboundSpans.length ||
-            summonMatchesAgent(nextUnboundSpans[inst.selectionIndex]!, inst.agent))
+          nextUnboundSpans.length === prevUnboundSpans.length
         ) {
           nextSpan = nextUnboundSpans[inst.selectionIndex];
         } else {
-          nextSpan = locateUnboundBirthplaceSummon(nextUnboundSpans, { agentName: inst.agent });
+          const nextIdx = collabLocateUnboundBirthplaceSpan(
+            nextCandidates,
+            inst.selectionIndex !== undefined && Number.isInteger(inst.selectionIndex),
+            inst.selectionIndex ?? -1,
+            inst.agent,
+          );
+          nextSpan = nextIdx >= 0 ? nextUnboundSpans[nextIdx] : undefined;
         }
       }
     }
@@ -1196,76 +757,35 @@ export function diffBirthplaceSummonDelta(
       continue;
     }
 
-    const prevTags: AutoLaunchTags = prevSpan.parsed.tags;
+    const prevTags: AutoLaunchTags = prevSpan!.parsed.tags;
     const nextTags: AutoLaunchTags = nextSpan?.parsed.tags ?? {};
-    const prevHarness = prevSpan.harness ?? prevTags.harness;
+    const prevHarness = prevSpan!.harness ?? prevTags.harness;
     const nextHarness = nextSpan ? (nextSpan.harness ?? nextTags.harness) : undefined;
 
-    const harnessChanged =
-      !summonRemoved &&
-      Boolean(nextHarness) &&
-      !sameCaseInsensitive(prevHarness, nextHarness) &&
-      !sameCaseInsensitive(inst.agent, nextHarness);
-    const machineChanged =
-      !summonRemoved &&
-      Boolean(nextTags.machine) &&
-      !sameCaseInsensitive(prevTags.machine, nextTags.machine) &&
-      !sameCaseInsensitive(inst.machine, nextTags.machine);
-    const repoChanged =
-      !summonRemoved &&
-      Boolean(nextTags.repo) &&
-      !sameExact(prevTags.repo, nextTags.repo) &&
-      !sameExact(inst.repo, nextTags.repo);
-    const pwdChanged =
-      !summonRemoved &&
-      Boolean(nextTags.pwd) &&
-      !sameExact(prevTags.pwd, nextTags.pwd) &&
-      !sameExact(inst.pwd, nextTags.pwd);
-
-    const modelCleared = !summonRemoved && Boolean(prevTags.model && !nextTags.model);
-    const effortCleared = !summonRemoved && Boolean(prevTags.effort && !nextTags.effort);
-    const goalCleared = !summonRemoved && Boolean(prevTags.goal && !nextTags.goal);
-    const modelChanged =
-      modelCleared ||
-      (!summonRemoved &&
-        Boolean(nextTags.model) &&
-        !sameCaseInsensitive(prevTags.model, nextTags.model) &&
-        !sameCaseInsensitive(inst.model, nextTags.model));
-    const effortChanged =
-      effortCleared ||
-      (!summonRemoved &&
-        Boolean(nextTags.effort) &&
-        !sameCaseInsensitive(prevTags.effort, nextTags.effort) &&
-        !sameCaseInsensitive(inst.effort, nextTags.effort));
-    const goalChanged =
-      goalCleared ||
-      (!summonRemoved &&
-        Boolean(nextTags.goal) &&
-        !sameExact(prevTags.goal, nextTags.goal) &&
-        !sameExact(inst.goal, nextTags.goal));
+    const delta = collabBirthplaceDeltaFields(
+      summonRemoved,
+      inst.agent, inst.machine, inst.model, inst.effort, inst.repo, inst.pwd, inst.goal,
+      prevHarness, prevTags.machine, prevTags.model, prevTags.effort, prevTags.repo, prevTags.pwd, prevTags.goal,
+      nextHarness, nextTags.machine, nextTags.model, nextTags.effort, nextTags.repo, nextTags.pwd, nextTags.goal,
+    );
 
     const decision = collaboratorBirthplaceEditDispatch({
       isHumanAuthor: true,
       isLiveBornInstance: true,
       summonRemoved,
-      identityChanged: harnessChanged || machineChanged || repoChanged || pwdChanged,
-      configChanged: modelChanged || effortChanged || goalChanged,
+      identityChanged: delta.identityChanged,
+      configChanged: delta.configChanged,
       isNewlyAddedSummon: false,
     });
 
     if (decision.reconcileAction === "stop") {
-      stops.push({
-        kind: "stop",
-        target,
-        ordinal: inst.ordinal,
-        instanceId: inst.instanceId,
-      });
+      stops.push({ kind: "stop", target, ordinal: inst.ordinal, instanceId: inst.instanceId });
       continue;
     }
 
     if (!nextSpan) continue;
 
-    if (!isBoundMatch && !decision.allowNewLaunch && prevSpan.text.trim().toLowerCase() !== nextSpan.text.trim().toLowerCase()) {
+    if (!isBoundMatch && !decision.allowNewLaunch && prevSpan!.text.trim().toLowerCase() !== nextSpan.text.trim().toLowerCase()) {
       modifiedSummonTexts.push(nextSpan.text.trim());
     }
 
@@ -1294,100 +814,14 @@ export function diffBirthplaceSummonDelta(
         target,
         ordinal: inst.ordinal,
         instanceId: inst.instanceId,
-        ...(modelChanged ? { model: modelCleared ? null : nextTags.model } : {}),
-        ...(effortChanged ? { effort: effortCleared ? null : nextTags.effort } : {}),
-        ...(goalChanged ? { goal: goalCleared ? null : nextTags.goal } : {}),
+        ...(delta.modelChanged ? { model: delta.modelCleared ? null : nextTags.model } : {}),
+        ...(delta.effortChanged ? { effort: delta.effortCleared ? null : nextTags.effort } : {}),
+        ...(delta.goalChanged ? { goal: delta.goalCleared ? null : nextTags.goal } : {}),
       });
     }
   }
 
-  return {
-    actions: [...stops, ...handoffs, ...reconfigures],
-    modifiedSummonTexts,
-  };
-}
-
-const CONDITION_SUMMON_PREFIX_FIELDS: ReadonlySet<string> = new Set([
-  "repo",
-  "pwd",
-  "machine",
-  "model",
-  "effort",
-  "harness",
-  "fast",
-  "param",
-  "goal",
-  "reuse",
-]);
-
-function isAsciiLetter(code: number): boolean {
-  return (code >= 0x41 && code <= 0x5a) || (code >= 0x61 && code <= 0x7a);
-}
-
-function isFieldNameChar(code: number): boolean {
-  return isAsciiLetter(code)
-    || (code >= 0x30 && code <= 0x39)
-    || code === 0x5f
-    || code === 0x2d
-    || code === 0x2e;
-}
-
-function isHorizontalAsciiSpace(code: number): boolean {
-  return code === 0x20 || code === 0x09;
-}
-
-function isWhitespaceOrLineEnd(code: number): boolean {
-  return code === 0x20 || code === 0x09 || code === 0x0a || code === 0x0d || code === 0x3000;
-}
-
-/**
- * Scans an incomplete launch field (`field:` with no value, or `field:"...`
- * with an unclosed quote on the same line) starting immediately at `fieldStart`.
- * Returns the end offset of the incomplete field token, or `-1` if none.
- */
-function scanIncompleteFieldTokenEnd(markdown: string, fieldStart: number): number {
-  const len = markdown.length;
-  if (fieldStart >= len || !isAsciiLetter(markdown.charCodeAt(fieldStart))) return -1;
-  let i = fieldStart + 1;
-  while (i < len && isFieldNameChar(markdown.charCodeAt(i))) i += 1;
-  if (i >= len || markdown.charCodeAt(i) !== 0x3a) return -1; // ':'
-  const field = markdown.slice(fieldStart, i).toLowerCase();
-  if (!isConditionSummonPrefixField(field)) return -1;
-  const afterColon = i + 1;
-  if (afterColon >= len || isWhitespaceOrLineEnd(markdown.charCodeAt(afterColon))) {
-    return afterColon;
-  }
-  if (markdown.charCodeAt(afterColon) === 0x22) { // '"'
-    let q = afterColon + 1;
-    while (q < len) {
-      const ch = markdown.charCodeAt(q);
-      if (ch === 0x0a || ch === 0x0d) return q;
-      if (ch === 0x22) {
-        if (q + 1 < len && markdown.charCodeAt(q + 1) === 0x22) {
-          q += 2;
-          continue;
-        }
-        return -1; // Closed quote — complete value, not incomplete.
-      }
-      q += 1;
-    }
-    return len; // Unclosed quote reaching EOF.
-  }
-  return -1;
-}
-
-/**
- * Length (from `afterOffset`) of an immediate incomplete launch field on the
- * same line (e.g. `@antigravity model: 帮我看` or `@antigravity pwd:"/work`),
- * or `0` when none follows. Strictly O(n), works anywhere in a block (not just EOF).
- */
-function scanImmediateIncompleteFieldLength(markdown: string, afterOffset: number): number {
-  const len = markdown.length;
-  let i = afterOffset;
-  while (i < len && isHorizontalAsciiSpace(markdown.charCodeAt(i))) i += 1;
-  if (i === afterOffset || i >= len) return 0;
-  const end = scanIncompleteFieldTokenEnd(markdown, i);
-  return end > i ? end - afterOffset : 0;
+  return { actions: [...stops, ...handoffs, ...reconfigures], modifiedSummonTexts };
 }
 
 function scanIncompleteConditionSummons(
@@ -1396,49 +830,15 @@ function scanIncompleteConditionSummons(
 ): Array<{ readonly start: number; readonly end: number }> {
   if (!markdown.includes("@") && !markdown.includes("＠")) return [];
   const excluded = excludedRanges ?? nonOperationalMentionRanges(markdown);
-  const found: Array<{ readonly start: number; readonly end: number }> = [];
-  for (let i = 0; i < markdown.length; i += 1) {
-    const ch = markdown.charCodeAt(i);
-    if (ch !== 0x40 && ch !== 0xff20) continue; // '@' or '＠'
-    if (!isMentionOpenBoundary(markdown, i)) continue;
-    if (!isOperationalMentionStart(i, excluded)) continue;
-    const end = scanIncompleteFieldTokenEnd(markdown, i + 1);
-    if (end > i + 1) {
-      found.push({ start: i, end });
-      i = end - 1;
-    }
-  }
-  return found;
-}
-
-function isConditionSummonPrefixField(field: string): boolean {
-  if (CONDITION_SUMMON_PREFIX_FIELDS.has(field)) return true;
-  if (!field.startsWith("param.")) return false;
-  for (let i = 6; i < field.length; i += 1) {
-    const c = field.charCodeAt(i);
-    const ok =
-      (c >= 0x41 && c <= 0x5a) ||
-      (c >= 0x61 && c <= 0x7a) ||
-      (c >= 0x30 && c <= 0x39) ||
-      c === 0x5f ||
-      c === 0x2d;
-    if (!ok) return false;
-  }
-  return true;
-}
-
-function isLaunchFieldPrefixWord(word: string): boolean {
-  const lower = word.toLowerCase();
-  if (lower.startsWith("param.") || "param".startsWith(lower) || "fast".startsWith(lower)) {
-    return true;
-  }
-  return AUTO_LAUNCH_FIELDS.some((key) => key !== "parameters" && key.startsWith(lower));
+  return collabScanIncompleteConditionCandidates(markdown)
+    .filter((span) => isMentionOpenBoundary(markdown, span.start) && isOperationalMentionStart(span.start, excluded))
+    .map((span) => ({ start: span.start, end: span.end }));
 }
 
 function hasTrailingIncompleteFieldWord(markdown: string, mentionEnd: number): boolean {
   if (mentionEnd >= markdown.length) return false;
   const word = scanTrailingFieldPrefixWord(markdown.slice(mentionEnd));
-  return word !== null && isLaunchFieldPrefixWord(word);
+  return word !== null && collabIsLaunchFieldPrefixWord(word, AUTO_LAUNCH_FIELDS);
 }
 
 function hasUnclosedOrMalformedCollaboratorFence(markdown: string): boolean {
@@ -1446,19 +846,12 @@ function hasUnclosedOrMalformedCollaboratorFence(markdown: string): boolean {
   const lines = markdown.split(/\r?\n/u);
   const { spans, hasUnclosed } = scanCollaboratorFencesWithState(lines);
   if (hasUnclosed) return true;
-  if (spans.some(
-    (span) => parseCollaboratorDeclaration(lines.slice(span.startLine + 1, span.endLine).join("\n")).errors.length > 0,
-  )) return true;
-  return scanFencesWithState(lines, NORN_FENCE_INFO_RE).hasUnclosed;
+  if (spans.some((span) => collabParseDeclaration(lines.slice(span.startLine + 1, span.endLine).join("\n")).errors.length > 0)) {
+    return true;
+  }
+  return scanFencesWithState(lines, collabIsNornFenceInfo).hasUnclosed;
 }
 
-/**
- * Pure predicate identifying half-typed or malformed agent collaboration
- * declarations (`@antigravity machine:srv model:`, `@antigravity machine:srv m`,
- * `@model:`, `@codex:1:handoff:@`, unclosed/invalid ` ```collaborators ` or
- * unclosed ` ```norn ` blocks) that must never be auto-committed on pause or
- * idle timers.
- */
 export function hasIncompleteAgentDeclaration(
   markdown: string,
   excludedRanges?: readonly NonOperationalMentionRange[],
@@ -1468,7 +861,7 @@ export function hasIncompleteAgentDeclaration(
 
   const trimmedEnd = markdown.trimEnd();
   const conditionField = findTrailingConditionSummonField(trimmedEnd);
-  if (conditionField !== null && isConditionSummonPrefixField(conditionField)) return true;
+  if (conditionField !== null && collabIsConditionSummonPrefixField(conditionField)) return true;
   const hasAt = markdown.includes("@") || markdown.includes("＠");
   const excluded = hasAt ? (excludedRanges ?? nonOperationalMentionRanges(markdown)) : undefined;
   if (scanIncompleteConditionSummons(markdown, excluded).length > 0) return true;
@@ -1485,7 +878,7 @@ export function hasIncompleteAgentDeclaration(
   for (const mention of autoMentions) {
     if (
       mention.error
-      || scanImmediateIncompleteFieldLength(markdown, mention.end) > 0
+      || collabScanImmediateIncompleteFieldLength(markdown, mention.end) > 0
       || hasTrailingIncompleteFieldWord(markdown, mention.end)
     ) return true;
   }
@@ -1494,7 +887,7 @@ export function hasIncompleteAgentDeclaration(
   for (const decl of boundDeclarations) {
     if (
       decl.parsed.error
-      || scanImmediateIncompleteFieldLength(markdown, decl.end) > 0
+      || collabScanImmediateIncompleteFieldLength(markdown, decl.end) > 0
       || hasTrailingIncompleteFieldWord(markdown, decl.end)
     ) return true;
   }
@@ -1503,7 +896,7 @@ export function hasIncompleteAgentDeclaration(
   for (const handoff of handoffMentions) {
     if (
       handoff.error
-      || scanImmediateIncompleteFieldLength(markdown, handoff.end) > 0
+      || collabScanImmediateIncompleteFieldLength(markdown, handoff.end) > 0
       || hasTrailingIncompleteFieldWord(markdown, handoff.end)
     ) return true;
   }
@@ -1511,13 +904,6 @@ export function hasIncompleteAgentDeclaration(
   return hasIncompleteConnectorCommand(markdown);
 }
 
-/**
- * One command written in a block: an `@agent k:v` summon, a handoff, the
- * `@provider:action[:target]` head of a connector command, or a whole
- * ` ```norn ` / ` ```collaborators ` fence. `start`/`end` are offsets into the
- * markdown; `key` is the normalized text the buffering rule compares. Prose
- * written after a command is never part of it, so it stays live.
- */
 export interface WrittenBlockCommand {
   readonly kind: "summon" | "handoff" | "connector" | "collaborators" | "norn";
   readonly start: number;
@@ -1525,19 +911,6 @@ export interface WrittenBlockCommand {
   readonly key: string;
 }
 
-function lineStartOffsets(markdown: string, lines: readonly string[]): number[] {
-  const offsets: number[] = [];
-  let offset = 0;
-  for (const line of lines) {
-    offsets.push(offset);
-    offset += line.length;
-    if (markdown.charCodeAt(offset) === 0x0d) offset += 1;
-    if (markdown.charCodeAt(offset) === 0x0a) offset += 1;
-  }
-  return offsets;
-}
-
-/** Every command written in `markdown`, in document order. */
 export function writtenBlockCommands(
   markdown: string,
   excludedRanges?: readonly NonOperationalMentionRange[],
@@ -1547,61 +920,15 @@ export function writtenBlockCommands(
   const excluded = hasAt ? (excludedRanges ?? nonOperationalMentionRanges(markdown)) : undefined;
   const commands: WrittenBlockCommand[] = [];
   const handoffs = parseHandoffInstanceMentions(markdown, excluded);
-  // A field still being typed right after the command (`model:`, `pwd:"/wo`
-  // anywhere on the line, or a trailing field prefix word like `m` at block end)
-  // belongs to its command, never to the prose. When a command already carries
-  // a parse error (e.g. a duplicate condition like `@auto effort:high effort:low`),
-  // also consume any immediately following `field:value` launch tokens on the
-  // same line so pause auto-commit never leaks the rejected condition as prose.
-  const scanTrailingErrorFields = (afterOffset: number): number => {
-    let cursor = afterOffset;
-    const len = markdown.length;
-    while (cursor < len) {
-      let i = cursor;
-      while (i < len && isHorizontalAsciiSpace(markdown.charCodeAt(i))) i += 1;
-      if (i === cursor || i >= len) break;
-      let keyEnd = i;
-      while (keyEnd < len && isFieldNameChar(markdown.charCodeAt(keyEnd))) keyEnd += 1;
-      if (keyEnd === i || keyEnd >= len || markdown.charCodeAt(keyEnd) !== 0x3a) break;
-      const key = markdown.slice(i, keyEnd).toLowerCase();
-      if (!isLaunchFieldPrefixWord(key)) break;
-      let valEnd = keyEnd + 1;
-      if (valEnd < len && markdown.charCodeAt(valEnd) === 0x22) {
-        valEnd += 1;
-        while (valEnd < len && markdown.charCodeAt(valEnd) !== 0x0a && markdown.charCodeAt(valEnd) !== 0x0d) {
-          if (markdown.charCodeAt(valEnd) === 0x22) {
-            if (valEnd + 1 < len && markdown.charCodeAt(valEnd + 1) === 0x22) {
-              valEnd += 2;
-              continue;
-            }
-            valEnd += 1;
-            break;
-          }
-          valEnd += 1;
-        }
-      } else {
-        while (
-          valEnd < len
-          && !isHorizontalAsciiSpace(markdown.charCodeAt(valEnd))
-          && markdown.charCodeAt(valEnd) !== 0x0a
-          && markdown.charCodeAt(valEnd) !== 0x0d
-        ) {
-          valEnd += 1;
-        }
-      }
-      cursor = valEnd;
-    }
-    return cursor;
-  };
   const typedEnd = (end: number, hasError = false) => {
-    const baseEnd = hasError ? scanTrailingErrorFields(end) : end;
-    const immediateLen = scanImmediateIncompleteFieldLength(markdown, baseEnd);
-    if (immediateLen > 0) return baseEnd + immediateLen;
-    const tail = markdown.slice(baseEnd).trimEnd();
-    if (!tail) return baseEnd;
-    if (hasTrailingIncompleteFieldWord(markdown, baseEnd)) return baseEnd + tail.length;
-    const field = /^[ \t]+([A-Za-z][A-Za-z0-9_.-]*):(?:"[^"]*)?$/u.exec(tail);
-    return field && isLaunchFieldPrefixWord(field[1]!) ? baseEnd + tail.length : baseEnd;
+    const baseEnd = hasError ? collabScanTrailingErrorFields(markdown, end, AUTO_LAUNCH_FIELDS) : end;
+    return collabComputeTypedCommandEnd(
+      markdown,
+      baseEnd,
+      false,
+      hasTrailingIncompleteFieldWord(markdown, baseEnd),
+      AUTO_LAUNCH_FIELDS,
+    );
   };
   for (const item of handoffs) {
     const end = typedEnd(item.end, Boolean(item.error));
@@ -1612,8 +939,7 @@ export function writtenBlockCommands(
       key: `handoff:${markdown.slice(item.start, end).trim().toLowerCase()}`,
     });
   }
-  const autoMentions = parseAutoLaunchMentions(markdown, excluded);
-  for (const item of autoMentions) {
+  for (const item of parseAutoLaunchMentions(markdown, excluded)) {
     if (handoffs.some((handoff) => item.start >= handoff.start && item.start < handoff.end)) continue;
     const end = typedEnd(item.end, Boolean(item.error));
     commands.push({ kind: "summon", start: item.start, end, key: `summon:${markdown.slice(item.start, end).trim().toLowerCase()}` });
@@ -1621,8 +947,7 @@ export function writtenBlockCommands(
   for (const decl of parseBoundCollaboratorDeclarations(markdown, excluded)) {
     if (commands.some((existing) => decl.start >= existing.start && decl.start < existing.end)) continue;
     const end = typedEnd(decl.end, Boolean(decl.parsed.error));
-    const hasConditionsOrTyping = decl.parsed.conditions.length > 0 || Boolean(decl.parsed.error) || end > decl.end;
-    if (!hasConditionsOrTyping) continue;
+    if (decl.parsed.conditions.length === 0 && !decl.parsed.error && end <= decl.end) continue;
     commands.push({
       kind: "summon",
       start: decl.start,
@@ -1660,7 +985,7 @@ export function writtenBlockCommands(
   }
   if (markdown.includes("```") || markdown.includes("~~~")) {
     const lines = markdown.split(/\r?\n/u);
-    const offsets = lineStartOffsets(markdown, lines);
+    const offsets = collabLineStartOffsets(markdown, lines);
     const fence = (kind: "collaborators" | "norn", span: CollaboratorFenceSpan, key: string) => {
       const start = offsets[span.startLine] ?? 0;
       const end = (offsets[span.endLine] ?? 0) + (lines[span.endLine]?.length ?? 0);
@@ -1669,42 +994,34 @@ export function writtenBlockCommands(
     for (const span of scanCollaboratorFences(lines)) {
       fence("collaborators", span, lines.slice(span.startLine + 1, span.endLine).join("\n").trim());
     }
-    for (const span of scanFencesWithState(lines, NORN_FENCE_INFO_RE).spans) {
+    for (const span of scanFencesWithState(lines, collabIsNornFenceInfo).spans) {
       fence("norn", span, lines.slice(span.startLine, span.endLine + 1).join("\n").trim());
     }
   }
-  return commands.sort((left, right) => left.start - right.start);
+  return collabSortCommandsByStart(commands).map(toWrittenBlockCommand);
 }
 
-/**
- * The commands of `currentMarkdown` that have not landed yet: those whose
- * normalized text the landed `baselineMarkdown` does not hold (counted, so a
- * second copy of a landed summon is still pending). The editor draws these in
- * their editing state; every other command keeps its landed look.
- */
+const toWrittenBlockCommand = (c: {
+  readonly kind: string;
+  readonly start: number;
+  readonly end: number;
+  readonly key: string;
+}): WrittenBlockCommand => ({
+  kind: c.kind as WrittenBlockCommand["kind"],
+  start: c.start,
+  end: c.end,
+  key: c.key,
+});
+
 export function pendingBlockCommands(
   baselineMarkdown: string,
   currentMarkdown: string,
 ): WrittenBlockCommand[] {
   const current = writtenBlockCommands(currentMarkdown);
   if (current.length === 0) return current;
-  const landed = new Map<string, number>();
-  for (const command of writtenBlockCommands(baselineMarkdown)) {
-    landed.set(command.key, (landed.get(command.key) ?? 0) + 1);
-  }
-  return current.filter((command) => {
-    const remaining = landed.get(command.key) ?? 0;
-    if (remaining === 0) return true;
-    landed.set(command.key, remaining - 1);
-    return false;
-  });
+  return collabPendingBlockCommands(writtenBlockCommands(baselineMarkdown), current).map(toWrittenBlockCommand);
 }
 
-/**
- * Why a live block is being persisted. ONLY explicit `"shortcut"` (`↵` on a
- * command's line or `⌘↵`) may land declarative command edits; every other
- * reason persists prose live while holding unlanded commands in draft.
- */
 export type BlockFlushReason =
   | "pause"
   | "keepup"
@@ -1715,18 +1032,11 @@ export type BlockFlushReason =
   | "disconnect"
   | "idle";
 
-/**
- * Single authoritative command diff between `landedMarkdown` and
- * `currentMarkdown`. Shared by Web (`LiveBlockEditor` draft highlights, `↵`/`⌘↵`
- * hints, Enter landing) and Hub (`ChannelBlockSession` CRDT flush) so draft UI
- * and persistence gating can never drift apart.
- */
 export interface BlockCommandDiff {
   readonly pending: readonly WrittenBlockCommand[];
   readonly deleted: readonly WrittenBlockCommand[];
   readonly hasIncomplete: boolean;
   readonly hasDraftCommandChanges: boolean;
-  /** Safe body for any non-shortcut flush (prose live, commands held), or `null` when blocked. */
   readonly nonShortcutBody: string | null;
 }
 
@@ -1741,10 +1051,6 @@ export type BlockFlushPlan =
       readonly diff: BlockCommandDiff;
     };
 
-/**
- * Computes the single authoritative command diff and non-shortcut prose
- * projection between `landedMarkdown` and `currentMarkdown`.
- */
 export function diffBlockCommands(
   landedMarkdown: string,
   currentMarkdown: string,
@@ -1754,162 +1060,78 @@ export function diffBlockCommands(
   const current = writtenBlockCommands(currentMarkdown, currentExcluded);
   const landed = writtenBlockCommands(landedMarkdown);
   const hasIncomplete = hasIncompleteAgentDeclaration(currentMarkdown, currentExcluded);
+  const core = collabDiffBlockCommandsCore(landedMarkdown, currentMarkdown, landed, current);
 
-  const unmatchedCurrent = new Map<string, number>();
-  for (const command of current) {
-    unmatchedCurrent.set(command.key, (unmatchedCurrent.get(command.key) ?? 0) + 1);
-  }
-  const replaced: WrittenBlockCommand[] = [];
-  for (const command of landed) {
-    const remaining = unmatchedCurrent.get(command.key) ?? 0;
-    if (remaining > 0) unmatchedCurrent.set(command.key, remaining - 1);
-    else replaced.push(command);
-  }
-
-  const landedCounts = new Map<string, number>();
-  for (const command of landed) {
-    landedCounts.set(command.key, (landedCounts.get(command.key) ?? 0) + 1);
-  }
-  const pending: WrittenBlockCommand[] = [];
-  for (const command of current) {
-    const remaining = landedCounts.get(command.key) ?? 0;
-    if (remaining === 0) pending.push(command);
-    else landedCounts.set(command.key, remaining - 1);
-  }
-
-  const remainingReplaced = [...replaced];
-  let out = "";
-  let cursor = 0;
-  for (const command of pending) {
-    if (command.start < cursor) continue;
-    const pairIndex = remainingReplaced.findIndex((item) => item.kind === command.kind);
-    const pair = pairIndex >= 0 ? remainingReplaced.splice(pairIndex, 1)[0]! : null;
-    out += currentMarkdown.slice(cursor, command.start);
-    cursor = command.end;
-    if (pair) {
-      out += landedMarkdown.slice(pair.start, pair.end);
-      continue;
-    }
-    // A left-out command takes the one space that separated it from what follows,
-    // and a left-out line takes its line break, so no blank paragraph is left.
-    const before = command.start === 0 ? "\n" : currentMarkdown[command.start - 1]!;
-    if (/\s/u.test(before) && /[ \t]/u.test(currentMarkdown[cursor] ?? "")) cursor += 1;
-    if (out === "" || out.endsWith("\n\n")) {
-      while (currentMarkdown[cursor] === "\n") cursor += 1;
-    } else if (out.endsWith("\n") && currentMarkdown[cursor] === "\n") {
-      cursor += 1;
-    }
-  }
-
-  const deleted = remainingReplaced;
   let nonShortcutBody: string | null;
-  if (deleted.length > 0) {
+  if (core.hasDeleted) {
     nonShortcutBody = null;
-  } else if (pending.length === 0) {
+  } else if (!core.hasPending) {
     nonShortcutBody = hasIncomplete ? null : currentMarkdown;
   } else {
-    out += currentMarkdown.slice(cursor);
-    const projected = /\s$/u.test(currentMarkdown) ? out : trimJsWhitespaceEnd(out);
+    const projected = core.needsTrimEnd ? trimJsWhitespaceEnd(core.projectedRaw) : core.projectedRaw;
     nonShortcutBody = hasIncompleteAgentDeclaration(projected) ? null : projected;
   }
 
   return {
-    pending,
-    deleted,
+    pending: core.pending.map((c) => ({
+      kind: c.kind as WrittenBlockCommand["kind"],
+      start: c.start,
+      end: c.end,
+      key: c.key,
+    })),
+    deleted: core.deleted.map((c) => ({
+      kind: c.kind as WrittenBlockCommand["kind"],
+      start: c.start,
+      end: c.end,
+      key: c.key,
+    })),
     hasIncomplete,
-    hasDraftCommandChanges: pending.length > 0 || deleted.length > 0 || hasIncomplete,
+    hasDraftCommandChanges: core.hasPending || core.hasDeleted || hasIncomplete,
     nonShortcutBody,
   };
 }
 
-/**
- * Single unbypassable persistence decision for both Web (`LiveBlockEditor`) and
- * Hub (`ChannelBlockSession`). Only `reason === "shortcut"` may land draft
- * declarative commands; every other reason (`pause`, `keepup`, `blur`,
- * `navigate`, `disconnect`, `idle`) holds commands in draft via
- * `diffBlockCommands` and suppresses zero-agent auto-summon whenever draft
- * commands are held.
- */
 export function resolveBlockFlushPlan(
   reason: BlockFlushReason,
   landedMarkdown: string,
   currentMarkdown: string,
 ): BlockFlushPlan {
   const diff = diffBlockCommands(landedMarkdown, currentMarkdown);
-  if (reason === "shortcut") {
-    if (diff.hasIncomplete) {
-      return { action: "reject_incomplete", diff };
-    }
-    return {
-      action: "commit",
-      body: currentMarkdown,
-      holdsCommands: false,
-      // Explicit `Enter` / `⌘↵` lands commands intentionally — never suppress launch or notify.
-      allowAutoSummon: true,
-      diff,
-    };
+  const decision = collabResolveBlockFlushDecision(
+    reason,
+    currentMarkdown,
+    diff.hasIncomplete,
+    diff.hasDraftCommandChanges,
+    diff.nonShortcutBody !== null,
+    diff.nonShortcutBody ?? "",
+  );
+  if (decision.action === "reject_incomplete") {
+    return { action: "reject_incomplete", diff };
   }
-  if (diff.nonShortcutBody === null) {
-    return { action: "hold", diff };
-  }
-  const holdsCommands = diff.nonShortcutBody !== currentMarkdown;
-  if (holdsCommands && diff.nonShortcutBody.trim().length === 0) {
+  if (decision.action === "hold") {
     return { action: "hold", diff };
   }
   return {
     action: "commit",
-    body: diff.nonShortcutBody,
-    holdsCommands,
-    allowAutoSummon: !holdsCommands && !diff.hasDraftCommandChanges,
+    body: decision.useCurrentBody ? currentMarkdown : diff.nonShortcutBody!,
+    holdsCommands: decision.holdsCommands,
+    allowAutoSummon: decision.allowAutoSummon,
     diff,
   };
 }
 
-/**
- * What of `currentMarkdown` may land on a pause: the block as written, except
- * that every command that has not landed is held back. An edited command
- * keeps its landed text (paired with the landed command of its kind it
- * replaced, in order); a newly written one is left out. Prose around and
- * after commands is never held, so it lands live while a command is edited in
- * place. Returns `null` when a landed command was deleted outright: the
- * deletion is itself a command edit (it stops an Agent) and has no place to
- * hold it, so the block waits for an explicit landing as a whole.
- */
 export function landedCommandProjection(landedMarkdown: string, currentMarkdown: string): string | null {
   return diffBlockCommands(landedMarkdown, currentMarkdown).nonShortcutBody;
 }
 
-function collaborationDeclarationSignature(markdown: string): {
-  readonly hasAny: boolean;
-  readonly key: string;
-} {
-  const keys = writtenBlockCommands(markdown).map((command) => command.key).sort();
-  return {
-    hasAny: keys.length > 0,
-    key: JSON.stringify(keys),
-  };
-}
-
-/**
- * Pure single-source-of-truth buffering rule shared by Web (`LiveBlockEditor`)
- * and Hub (`ChannelBlockDoHost` / `ChannelBlockSession`):
- *
- * Returns `true` when an in-place edit writes or modifies a command (birthplace
- * summon, handoff, connector `@provider:action`, inline ` ```collaborators ` or
- * ` ```norn ` block) or holds an incomplete/malformed one, so pause/idle
- * auto-commit holds the draft until the command lands (`↵` on its line
- * or `⌘↵`).
- *
- * Editing ordinary prose around an unchanged declaration stays live (returns `false`).
- */
 export function shouldBufferCollaborationDeclarationEdit(
   baselineMarkdown: string,
   currentMarkdown: string,
 ): boolean {
   if (hasIncompleteAgentDeclaration(currentMarkdown)) return true;
   if (baselineMarkdown === currentMarkdown) return false;
-  const prev = collaborationDeclarationSignature(baselineMarkdown);
-  const next = collaborationDeclarationSignature(currentMarkdown);
-  if (!prev.hasAny && !next.hasAny) return false;
-  return prev.key !== next.key;
+  const prevKeys = writtenBlockCommands(baselineMarkdown).map((command) => command.key);
+  const nextKeys = writtenBlockCommands(currentMarkdown).map((command) => command.key);
+  if (prevKeys.length === 0 && nextKeys.length === 0) return false;
+  return !collabCommandsSignatureEqual(prevKeys, nextKeys);
 }

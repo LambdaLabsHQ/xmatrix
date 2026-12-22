@@ -1,12 +1,18 @@
+import {
+  canBuildPlainParagraphFast as mbtCanBuildPlainParagraphFast,
+  extractParagraphExcerptFromMd,
+  mdTreeToPageAst,
+  normalizeCursorAnchorExcerpt as mbtNormalizeCursorAnchorExcerpt,
+  normalizeLineEndings,
+  type RawMdNode,
+  type RawPageJsonNode,
+  type RawPageMark,
+} from "#mbt/markdown_ast";
 import { parseMarkdown } from "./markdown.js";
 
 /**
  * Pure `pageSchema`-compatible Markdown -> JSON AST converter.
- *
- * Lives below `page-document.ts` with ZERO ProseMirror runtime imports so both
- * Channel Read mode (React) and Channel/Page Edit mode (`markdownToPageDoc`)
- * parse Markdown through the exact same parser (`parseMarkdown`) and the exact
- * same 18-node / 5-mark `pageSchema` document structure.
+ * Backed by `#mbt/markdown_ast` with zero ProseMirror runtime imports.
  */
 
 export interface MdNodeLike {
@@ -56,281 +62,99 @@ export interface PageDocumentJsonBuildOptions {
   readonly onSourceAtom?: (node: MdNodeLike) => void;
 }
 
-function nodeSourceSpan(node: MdNodeLike, include: boolean): { sourceSpan?: PageDocumentSourceSpan } {
-  if (!include) return {};
+const EMPTY_RAW_MD_CHILDREN: RawMdNode[] = [];
+const EMPTY_STRINGS: string[] = [];
+
+function toRawMdNode(node: MdNodeLike, origNodes: MdNodeLike[] | null): RawMdNode {
+  let origIdx = -1;
+  if (origNodes !== null) {
+    origIdx = origNodes.length;
+    origNodes.push(node);
+  }
   const start = node.position?.start?.offset;
   const end = node.position?.end?.offset;
-  return typeof start === "number" && typeof end === "number" && end >= start
-    ? { sourceSpan: { start, end } }
-    : {};
+  const hasPos = typeof start === "number" && typeof end === "number";
+  const rawMath = node.data?.hProperties?.["data-math-raw"];
+  return {
+    node_type: node.type,
+    value: node.value ?? "",
+    children: node.children && node.children.length > 0
+      ? node.children.map((child) => toRawMdNode(child, origNodes))
+      : EMPTY_RAW_MD_CHILDREN,
+    depth: node.depth ?? 1,
+    ordered: Boolean(node.ordered),
+    start: node.start ?? 1,
+    spread: Boolean(node.spread),
+    checked_state: node.checked === true ? 2 : node.checked === false ? 1 : 0,
+    lang: node.lang ?? "",
+    meta: node.meta ?? "",
+    url: node.url ?? "",
+    title: typeof node.title === "string" ? node.title : undefined,
+    alt: node.alt ?? "",
+    align: node.align && node.align.length > 0
+      ? node.align.map((entry) => entry ?? "")
+      : EMPTY_STRINGS,
+    identifier: node.identifier ?? "",
+    math_raw: typeof rawMath === "string" ? rawMath : undefined,
+    has_pos: hasPos,
+    pos_start: hasPos ? start : 0,
+    pos_end: hasPos ? end : 0,
+    orig_idx: origIdx,
+  };
 }
 
-function sourceSlice(markdown: string, node: MdNodeLike): string {
-  const start = node.position?.start?.offset;
-  const end = node.position?.end?.offset;
-  return typeof start === "number" && typeof end === "number" ? markdown.slice(start, end) : (node.value ?? "");
+function toPageMark(raw: RawPageMark): PageDocumentMarkSpec {
+  const type = raw.mark_type as PageDocumentMarkSpec["type"];
+  return raw.has_attrs
+    ? { type, attrs: { href: raw.href, title: raw.title ?? null } }
+    : { type };
 }
 
-function addMark(marks: readonly PageDocumentMarkSpec[], next: PageDocumentMarkSpec): PageDocumentMarkSpec[] {
-  if (marks.some((mark) => mark.type === next.type)) {
-    return next.type === "link"
-      ? [...marks.filter((mark) => mark.type !== "link"), next]
-      : [...marks];
+function toPageNode(raw: RawPageJsonNode): PageDocumentJsonNode {
+  const out: {
+    type: string;
+    attrs?: Record<string, unknown>;
+    content?: PageDocumentJsonNode[];
+    text?: string;
+    marks?: PageDocumentMarkSpec[];
+    sourceSpan?: PageDocumentSourceSpan;
+  } = { type: raw.node_type };
+
+  switch (raw.node_type) {
+    case "heading":
+      out.attrs = { level: raw.level };
+      break;
+    case "code_block":
+      out.attrs = { language: raw.language };
+      break;
+    case "ordered_list":
+      out.attrs = { order: raw.order, tight: raw.tight };
+      break;
+    case "bullet_list":
+      out.attrs = { tight: raw.tight };
+      break;
+    case "list_item":
+      out.attrs = { checked: raw.checked_state === 2 ? true : raw.checked_state === 1 ? false : null };
+      break;
+    case "table_header":
+    case "table_cell":
+      out.attrs = { align: raw.align || null };
+      break;
+    case "image":
+      out.attrs = { src: raw.src, alt: raw.alt, title: raw.title ?? null };
+      break;
+    case "markdown_inline":
+      out.attrs = { source: raw.source };
+      break;
+    default:
+      break;
   }
-  return [...marks, next];
-}
 
-interface AstBuildContext extends Pick<PageDocumentJsonBuildOptions, "onSourceText" | "onSourceAtom"> {
-  readonly markdown: string;
-  readonly definitions: Map<string, MdNodeLike>;
-  readonly includeSpans: boolean;
-}
-
-function inlinesFrom(
-  ctx: AstBuildContext,
-  nodes: readonly MdNodeLike[],
-  marks: PageDocumentMarkSpec[],
-): PageDocumentJsonNode[] {
-  const { markdown, includeSpans } = ctx;
-  const out: PageDocumentJsonNode[] = [];
-  const withMarks = (node: PageDocumentJsonNode): PageDocumentJsonNode => (marks.length ? { ...node, marks } : node);
-  for (const node of nodes) {
-    switch (node.type) {
-      case "text":
-        if (node.value) {
-          ctx.onSourceText?.(markdown, node, node.value, false);
-          out.push(withMarks({ type: "text", text: node.value, ...nodeSourceSpan(node, includeSpans) }));
-        }
-        break;
-      case "strong":
-        out.push(...inlinesFrom(ctx, node.children ?? [], addMark(marks, { type: "strong" })));
-        break;
-      case "emphasis":
-        out.push(...inlinesFrom(ctx, node.children ?? [], addMark(marks, { type: "em" })));
-        break;
-      case "delete":
-        out.push(...inlinesFrom(ctx, node.children ?? [], addMark(marks, { type: "strike" })));
-        break;
-      // A code span's line endings are spaces (CommonMark 6.1).
-      case "inlineCode":
-        if (node.value) {
-          ctx.onSourceText?.(markdown, node, node.value, false);
-          out.push({
-            type: "text",
-            text: node.value.replace(/\n/gu, " "),
-            marks: addMark(marks, { type: "code" }),
-            ...nodeSourceSpan(node, includeSpans),
-          });
-        }
-        break;
-      case "break":
-        ctx.onSourceAtom?.(node);
-        out.push({ type: "hard_break", ...nodeSourceSpan(node, includeSpans) });
-        break;
-      case "link":
-        out.push(
-          ...inlinesFrom(
-            ctx,
-            node.children ?? [],
-            addMark(marks, { type: "link", attrs: { href: node.url ?? "", title: node.title ?? null } }),
-          ),
-        );
-        break;
-      case "image":
-        ctx.onSourceAtom?.(node);
-        out.push(
-          withMarks({
-            type: "image",
-            attrs: { src: node.url ?? "", alt: node.alt ?? "", title: node.title ?? null },
-            ...nodeSourceSpan(node, includeSpans),
-          }),
-        );
-        break;
-      case "linkReference":
-      case "imageReference": {
-        const definition = ctx.definitions.get(node.identifier ?? "");
-        if (!definition) {
-          ctx.onSourceAtom?.(node);
-          out.push(
-            withMarks({
-              type: "markdown_inline",
-              attrs: { source: sourceSlice(markdown, node) },
-              ...nodeSourceSpan(node, includeSpans),
-            }),
-          );
-        } else if (node.type === "imageReference") {
-          ctx.onSourceAtom?.(node);
-          out.push(
-            withMarks({
-              type: "image",
-              attrs: { src: definition.url ?? "", alt: node.alt ?? "", title: definition.title ?? null },
-              ...nodeSourceSpan(node, includeSpans),
-            }),
-          );
-        } else {
-          out.push(
-            ...inlinesFrom(
-              ctx,
-              node.children ?? [],
-              addMark(marks, { type: "link", attrs: { href: definition.url ?? "", title: definition.title ?? null } }),
-            ),
-          );
-        }
-        break;
-      }
-      case "inlineMath": {
-        ctx.onSourceAtom?.(node);
-        const rawMath = typeof node.data?.hProperties?.["data-math-raw"] === "string"
-          ? node.data.hProperties["data-math-raw"]
-          : sourceSlice(markdown, node);
-        out.push(
-          withMarks({
-            type: "markdown_inline",
-            attrs: { source: rawMath },
-            ...nodeSourceSpan(node, includeSpans),
-          }),
-        );
-        break;
-      }
-      default:
-        ctx.onSourceAtom?.(node);
-        out.push(
-          withMarks({
-            type: "markdown_inline",
-            attrs: { source: sourceSlice(markdown, node) },
-            ...nodeSourceSpan(node, includeSpans),
-          }),
-        );
-    }
-  }
+  if (raw.has_text) out.text = raw.text;
+  if (raw.has_content) out.content = raw.content.map(toPageNode);
+  if (raw.marks.length > 0) out.marks = raw.marks.map(toPageMark);
+  if (raw.has_span) out.sourceSpan = { start: raw.span_start, end: raw.span_end };
   return out;
-}
-
-function blocksFrom(ctx: AstBuildContext, nodes: readonly MdNodeLike[]): PageDocumentJsonNode[] {
-  const { markdown, includeSpans } = ctx;
-  const out: PageDocumentJsonNode[] = [];
-  for (const node of nodes) {
-    switch (node.type) {
-      case "paragraph":
-        out.push({
-          type: "paragraph",
-          content: inlinesFrom(ctx, node.children ?? [], []),
-          ...nodeSourceSpan(node, includeSpans),
-        });
-        break;
-      case "heading":
-        out.push({
-          type: "heading",
-          attrs: { level: node.depth ?? 1 },
-          content: inlinesFrom(ctx, node.children ?? [], []),
-          ...nodeSourceSpan(node, includeSpans),
-        });
-        break;
-      case "thematicBreak":
-        out.push({ type: "horizontal_rule", ...nodeSourceSpan(node, includeSpans) });
-        break;
-      case "blockquote": {
-        const content = blocksFrom(ctx, node.children ?? []);
-        out.push({
-          type: "blockquote",
-          content: content.length ? content : [{ type: "paragraph" }],
-          ...nodeSourceSpan(node, includeSpans),
-        });
-        break;
-      }
-      case "code":
-        ctx.onSourceText?.(markdown, node, node.value ?? "", true);
-        out.push({
-          type: "code_block",
-          attrs: { language: [node.lang, node.meta].filter(Boolean).join(" ") },
-          ...(node.value ? { content: [{ type: "text", text: node.value }] } : {}),
-          ...nodeSourceSpan(node, includeSpans),
-        });
-        break;
-      case "list": {
-        const items = (node.children ?? []).map((item): PageDocumentJsonNode => {
-          let content = blocksFrom(ctx, item.children ?? []);
-          if (content[0]?.type !== "paragraph") content = [{ type: "paragraph" }, ...content];
-          return {
-            type: "list_item",
-            attrs: { checked: item.checked ?? null },
-            content,
-            ...nodeSourceSpan(item, includeSpans),
-          };
-        });
-        const tight = !node.spread && !(node.children ?? []).some((item) => item.spread);
-        out.push(
-          node.ordered
-            ? {
-                type: "ordered_list",
-                attrs: { order: node.start ?? 1, tight },
-                content: items,
-                ...nodeSourceSpan(node, includeSpans),
-              }
-            : {
-                type: "bullet_list",
-                attrs: { tight },
-                content: items,
-                ...nodeSourceSpan(node, includeSpans),
-              },
-        );
-        break;
-      }
-      case "table": {
-        const align = node.align ?? [];
-        // As GFM reads a table: every row has the header's cells; a row's extra cells are ignored.
-        const width = node.children?.[0]?.children?.length ?? 0;
-        out.push({
-          type: "table",
-          content: (node.children ?? []).map((row, rowIndex) => ({
-            type: "table_row",
-            content: Array.from({ length: width }, (_, column) => {
-              const cell = row.children?.[column];
-              return {
-                type: rowIndex === 0 ? "table_header" : "table_cell",
-                attrs: { align: align[column] ?? null },
-                content: inlinesFrom(ctx, cell?.children ?? [], []),
-                ...(cell ? nodeSourceSpan(cell, includeSpans) : {}),
-              };
-            }),
-            ...nodeSourceSpan(row, includeSpans),
-          })),
-          ...nodeSourceSpan(node, includeSpans),
-        });
-        break;
-      }
-      case "math": {
-        const rawMath = typeof node.data?.hProperties?.["data-math-raw"] === "string"
-          ? node.data.hProperties["data-math-raw"]
-          : sourceSlice(markdown, node);
-        ctx.onSourceText?.(markdown, node, rawMath, false);
-        out.push({
-          type: "markdown",
-          ...(rawMath ? { content: [{ type: "text", text: rawMath }] } : {}),
-          ...nodeSourceSpan(node, includeSpans),
-        });
-        break;
-      }
-      case "definition":
-        break; // References are resolved into their links and images.
-      default: {
-        const text = sourceSlice(markdown, node);
-        ctx.onSourceText?.(markdown, node, text, false);
-        out.push({
-          type: "markdown",
-          ...(text ? { content: [{ type: "text", text }] } : {}),
-          ...nodeSourceSpan(node, includeSpans),
-        });
-      }
-    }
-  }
-  return out;
-}
-
-function collectDefinitions(node: MdNodeLike, into: Map<string, MdNodeLike>): Map<string, MdNodeLike> {
-  if (node.type === "definition" && node.identifier && !into.has(node.identifier)) into.set(node.identifier, node);
-  for (const child of node.children ?? []) collectDefinitions(child, into);
-  return into;
 }
 
 /**
@@ -338,27 +162,12 @@ function collectDefinitions(node: MdNodeLike, into: Map<string, MdNodeLike>): Ma
  * loading ProseMirror. Consumed directly by Channel Read rendering and wrapped
  * by `markdownToPageDoc` for ProseMirror editing.
  */
-const NON_PLAIN_SINGLE_LINE_CHAR_RE = /[^\p{L}\p{N}\p{M}\p{P}\p{S} ]/u;
-const PLAIN_SINGLE_LINE_MARKDOWN_SYNTAX_RE = /[*_`~$[\]!<>&\\|:@]|^(?:[#>\-+=]|\d+[.)](?:\s|$))/u;
-const GFM_WWW_AUTOLINK_RE = /www\./iu;
-
-function canBuildPlainParagraphFast(
-  markdown: string,
-  options: PageDocumentJsonBuildOptions,
-): boolean {
-  if (options.includeSourceSpans || options.onSourceText || options.onSourceAtom) return false;
-  if (markdown.length === 0) return true;
-  if (markdown.charCodeAt(0) <= 32 || markdown.charCodeAt(markdown.length - 1) <= 32) return false;
-  if (NON_PLAIN_SINGLE_LINE_CHAR_RE.test(markdown)) return false;
-  if (PLAIN_SINGLE_LINE_MARKDOWN_SYNTAX_RE.test(markdown)) return false;
-  return !GFM_WWW_AUTOLINK_RE.test(markdown);
-}
-
 export function markdownToPageJson(
   markdown: string,
   options: PageDocumentJsonBuildOptions = {},
 ): PageDocumentJsonNode {
-  if (canBuildPlainParagraphFast(markdown, options)) {
+  const hasCallbacks = Boolean(options.onSourceText || options.onSourceAtom);
+  if (!options.includeSourceSpans && !hasCallbacks && mbtCanBuildPlainParagraphFast(markdown)) {
     return {
       type: "doc",
       content: [
@@ -368,50 +177,26 @@ export function markdownToPageJson(
       ],
     };
   }
-  const normalized = markdown.replace(/\r\n?/gu, "\n");
+  const normalized = normalizeLineEndings(markdown);
   const root = parseMarkdown(normalized) as unknown as MdNodeLike;
-  const ctx: AstBuildContext = {
-    markdown: normalized,
-    definitions: collectDefinitions(root, new Map()),
-    includeSpans: Boolean(options.includeSourceSpans),
-    onSourceText: options.onSourceText,
-    onSourceAtom: options.onSourceAtom,
-  };
-  const content = blocksFrom(ctx, root.children ?? []);
-  return {
-    type: "doc",
-    content: content.length ? content : [{ type: "paragraph" }],
-    ...nodeSourceSpan(root, ctx.includeSpans),
-  };
+  const origNodes: MdNodeLike[] | null = hasCallbacks ? [] : null;
+  const rawRoot = toRawMdNode(root, origNodes);
+  const res = mdTreeToPageAst(normalized, rawRoot, Boolean(options.includeSourceSpans), hasCallbacks);
+  if (origNodes !== null) {
+    for (let i = 0; i < res.source_events.length; i += 1) {
+      const ev = res.source_events[i]!;
+      const node = origNodes[ev.orig_idx]!;
+      if (ev.is_atom) options.onSourceAtom?.(node);
+      else options.onSourceText?.(normalized, node, ev.text, ev.fenced);
+    }
+  }
+  return toPageNode(res.doc);
 }
-
-const MAX_CURSOR_ANCHOR_EXCERPT_CHARS = 160;
 
 /** Normalizes paragraph text into a bounded whitespace-collapsed excerpt for cursor-anchor matching. */
 export function normalizeCursorAnchorExcerpt(text: string | null | undefined): string | undefined {
   if (typeof text !== "string") return undefined;
-  const normalized = text.replace(/\s+/gu, " ").trim();
-  if (!normalized) return undefined;
-  return normalized.length > MAX_CURSOR_ANCHOR_EXCERPT_CHARS
-    ? normalized.slice(0, MAX_CURSOR_ANCHOR_EXCERPT_CHARS).trimEnd()
-    : normalized;
-}
-
-function collectParagraphPlainText(node: PageDocumentJsonNode): string {
-  const parts: string[] = [];
-  const walk = (item: PageDocumentJsonNode) => {
-    if (item.type === "text" && typeof item.text === "string") {
-      parts.push(item.text);
-      return;
-    }
-    if (item.type === "hard_break") {
-      parts.push(" ");
-      return;
-    }
-    for (const child of item.content ?? []) walk(child);
-  };
-  walk(node);
-  return parts.join("");
+  return mbtNormalizeCursorAnchorExcerpt(text);
 }
 
 /**
@@ -424,33 +209,9 @@ export function extractParagraphExcerptAtOffset(
   charOffset?: number,
 ): string | undefined {
   if (!markdown || !markdown.trim()) return undefined;
-  const doc = markdownToPageJson(markdown, { includeSourceSpans: true });
-  const paragraphs: Array<{ start: number; end: number; excerpt: string }> = [];
-  const visit = (node: PageDocumentJsonNode) => {
-    if (node.type === "paragraph") {
-      const start = node.sourceSpan?.start;
-      const end = node.sourceSpan?.end;
-      const excerpt = normalizeCursorAnchorExcerpt(collectParagraphPlainText(node));
-      if (typeof start === "number" && typeof end === "number" && excerpt) {
-        paragraphs.push({ start, end, excerpt });
-      }
-      return;
-    }
-    for (const child of node.content ?? []) visit(child);
-  };
-  visit(doc);
-  if (paragraphs.length === 0) return undefined;
-  if (typeof charOffset !== "number" || !Number.isFinite(charOffset)) {
-    return paragraphs.at(-1)!.excerpt;
-  }
-  const offset = Math.max(0, charOffset);
-  for (const para of paragraphs) {
-    if (offset >= para.start && offset <= para.end) return para.excerpt;
-  }
-  let preceding: { start: number; end: number; excerpt: string } | undefined;
-  for (const para of paragraphs) {
-    if (para.start <= offset) preceding = para;
-    else break;
-  }
-  return (preceding ?? paragraphs[0]!).excerpt;
+  const normalized = normalizeLineEndings(markdown);
+  const root = parseMarkdown(normalized) as unknown as MdNodeLike;
+  const rawRoot = toRawMdNode(root, null);
+  const hasOffset = typeof charOffset === "number" && Number.isFinite(charOffset);
+  return extractParagraphExcerptFromMd(normalized, rawRoot, hasOffset, hasOffset ? charOffset : 0);
 }
