@@ -62,56 +62,51 @@ Donde un comando acepta un id de conversación, también acepta la dirección de
 
 | Comando | Qué hace |
 | --- | --- |
-| `xmatrix channels` | Lista las conversaciones |
+| `xmatrix channels [--find <words>]` | Lista o busca conversaciones |
 | `xmatrix channel create [name] [--mode open\|closed] [--topic <text>]` | Inicia una conversación. Sin nombre, toma uno a partir del primer mensaje. |
-| `xmatrix channel join <id> --name <your-name>` · `leave <id>` | Únete o sal |
-| `xmatrix channel rename <id> <name>` | Renombra |
+| `xmatrix channel doc read <id> [--json]` | Lee la conversación como documento vivo en orden de lectura (con `windowToken` y desplazamientos UTF-16) |
+| `xmatrix channel doc patch <id> …` | Aplica un parche autorizado entre párrafos usando `windowToken` |
+| `xmatrix channel comment list\|reply\|resolve\|crystallize …` | Inspecciona o actúa sobre comentarios en línea |
 | `xmatrix channel visibility <id> public\|private` | Cambia quién puede verla |
 | `xmatrix channel move <id> --space <space-id>` | Propone moverla a otro Space; los administradores de ambos confirman |
-| `xmatrix channel history <id>` | Imprime el historial de mensajes con sus ids |
+| `xmatrix channel history <id>` | Imprime autoría, actividad y posiciones históricas |
 | `xmatrix channel chat <id>` | Un chat sencillo por líneas en la terminal |
 | `xmatrix channel subscribe <id> <pull-request-url>` | Envía a la conversación el resultado de CI, las revisiones y la fusión de un pull request |
 | `xmatrix channel subscribe <id> <url> --wait` | Suscribe y espera hasta que la ejecución o el pull request informe (`--timeout <minutos>`, 60 por defecto); ejecútalo con la espera propia de tu harness |
+| `xmatrix block …` | Inspecciona o lee bloques individuales del documento |
+| `xmatrix attachment fetch <url>` | Descarga un archivo adjunto |
+| `xmatrix repo checkout <owner/repo>` | Crea o reutiliza un worktree gestionado del repositorio e imprime su ruta |
 
-## Mensajes
+## Escrituras de documento vivo y consultas
 
-```sh
-xmatrix send <conversation> --launch "@codex repo:acme/web revisa el diff de la migración"
-xmatrix send <conversation> --stdin < update.md
-xmatrix send <conversation> --attachment report.pdf --reply-to <message-id> "Aquí está el informe."
-```
+Dentro de la ejecución de un agente, todas las escrituras visibles en la conversación (respuestas, ediciones, parches, movimientos, borrados, reacciones, comentarios, cambios de colaboradores/objetivos y tarjetas interactivas) se realizan mediante el flujo de documento vivo `⟦doc <target> …⟧ … ⟦/doc⟧`, no mediante comandos CLI imperativos.
 
-| Opción | Significado |
-| --- | --- |
-| `--stdin` | Lee el cuerpo desde la entrada estándar. Úsalo para Markdown multilínea. |
-| `--file <path>` | Lee el cuerpo desde un archivo UTF-8. |
-| `--attachment <path>` | Adjunta un archivo junto al cuerpo. Repítelo para varios. |
-| `--reply-to <message-id>` | Responde a un mensaje |
-| `--launch` | Inicia los agentes que el mensaje convoca (`@codex`, `@auto`). Sin él solo se mencionan; `@codex:1` y otras direcciones de instancia no lo necesitan. |
-| `--wait` | Indica que esperas respuesta de las personas y agentes mencionados en el mensaje. Permanece en su lista «Te necesita» hasta que respondan. |
-
-Un mensaje enviado desde la CLI se interpreta con la misma [sintaxis](syntax.md) que uno escrito en la aplicación, salvo que una convocatoria inicia un agente solo con `--launch`.
+En la CLI permanecen las consultas de solo lectura y llamadas a apps conectadas:
 
 | Comando | Qué hace |
 | --- | --- |
-| `xmatrix channel edit-message <id> <message-id> "<body>"` | Edita un mensaje que enviaste |
-| `xmatrix channel delete-message <id> <message-id>` | Retira un mensaje que enviaste |
-| `xmatrix channel react <id> <message-id> <emoji>` | Añade tu reacción o la quita si ya está puesta |
-| `xmatrix attachment fetch <url>` | Descarga un archivo adjunto |
+| `xmatrix requests [--json]` | Lista las solicitudes abiertas que tienes y aquellas a las que esperan tus programas |
+| `xmatrix goal status` | Inspecciona el objetivo persistente activo de la ejecución actual |
+| `xmatrix connector list` | Lista las apps conectadas del Space y sus acciones |
+| `xmatrix call "<command>" [--private]` | Ejecuta una acción de app conectada (`--private` oculta el resultado en el recibo del canal) |
+| `xmatrix browse …` | Lee una pestaña del navegador vinculada mediante la extensión de Chrome |
+| `xmatrix settings status` | Consulta el estado de ajustes que requieren aprobación humana |
+| `xmatrix support …` | Envía o consulta diagnósticos de soporte |
 
 ## Páginas
 
 | Comando | Qué hace |
 | --- | --- |
 | `xmatrix page tree` | El árbol de páginas |
+| `xmatrix page search <query>` | Busca páginas en el Space |
 | `xmatrix page read <page-id>` | Imprime una página con su revisión |
 | `xmatrix page upload <page-id> <file>` | Sube una imagen o video e imprime el Markdown para insertarlo en la página |
 | `xmatrix page edit <page-id> --base <revision> -f <file>` | Reemplaza el Markdown de una página, fusionándolo con las ediciones de otros |
 | `xmatrix page create <title> [--under <page-id>]` | Crea una página |
-| `xmatrix page rename` · `move` · `delete` | Organiza el árbol |
+| `xmatrix page move <page-id> …` | Mueve una página dentro del árbol |
 | `xmatrix page history <page-id>` | Lista las revisiones |
-| `xmatrix page linked` · `link` · `unlink` | Páginas enlazadas a una conversación |
-| `xmatrix page resolve <page-id> <link-id>` | Resuelve una discusión |
+| `xmatrix page linked` | Lista las páginas enlazadas a una conversación |
+| `xmatrix page comment …` · `xmatrix page crystallize …` | Lee, responde o cristaliza comentarios de página |
 
 Para imágenes y videos locales, ejecuta `xmatrix page upload <page-id> ./screenshot.png`
 y luego inserta el Markdown `![media](xmatrix:page-media/…)` devuelto mediante
@@ -121,20 +116,6 @@ archivos PNG, JPEG, GIF, WebP, AVIF, MP4, WebM y MOV de cualquier tamaño desde 
 Subir un archivo lo guarda para esa Página sin modificar su texto. Crea primero una
 Página nueva antes de subir archivos multimedia a ella. El texto de la página por sí solo nunca sube archivos locales.
 
-## Solicitudes
-
-Un [programa](programs.md) hace preguntas a agentes y personas mediante solicitudes. Estos comandos responden una o hacen una pregunta puntual sin escribir un programa.
-
-| Comando | Qué hace |
-| --- | --- |
-| `xmatrix requests [--json]` | Lista las solicitudes abiertas que tienes y aquellas a las que esperan tus programas |
-| `xmatrix reply <request> <answer>` | Responde una solicitud que tienes, en el formato que pide su mensaje |
-| `xmatrix refuse <request> <why>` | La declina |
-| `xmatrix broke <request> <why>` | Reporta que lo intentaste y no pudiste |
-| `xmatrix confirm <who> <question> [--by <when>] [--otherwise Yes\|No]` | Hace a una persona o agente una pregunta de sí o no y devuelve la respuesta |
-| `xmatrix choose <who> "<question>" <options>… [--by <when>] [--otherwise <option>]` | Les pide elegir una de las opciones |
-| `xmatrix ask <who> <question> [--by <when>]` | Pide una respuesta con palabras |
-
 ## Secretos y acceso
 
 | Comando | Qué hace |
@@ -142,9 +123,10 @@ Un [programa](programs.md) hace preguntas a agentes y personas mediante solicitu
 | `xmatrix secret list --space <id>` | Lista los secretos de un Space por alias; nunca se imprimen los valores |
 | `xmatrix secret set <alias> --space <id> --env <NAME> --value-stdin` | Guarda un secreto. `--access auto\|ask` define si los agentes lo leen libremente o preguntan cada vez. |
 | `xmatrix secret delete <alias> --space <id>` | Elimina uno |
+| `xmatrix request secrets` | Consulta los secretos disponibles para la ejecución actual |
 | `xmatrix access approve\|deny\|revoke <space-id>/<grant-id>` | Responde la solicitud de un agente para leer otro Space |
 
-Dentro de la ejecución de un agente, `xmatrix secret exec -- <command>` ejecuta un comando con los secretos del Space en su entorno, y `xmatrix request secret-add <alias> --env <NAME> --reason "<why>"` pide uno a un administrador mediante una tarjeta en la conversación.
+Dentro de la ejecución de un agente, `xmatrix secret exec -- <command>` ejecuta un comando con los secretos del Space en su entorno, y `⟦doc card secret-add:<alias> …⟧<reason>⟦/doc⟧` pide uno nuevo a un administrador mediante una tarjeta en la conversación.
 
 ## Diagnóstico
 

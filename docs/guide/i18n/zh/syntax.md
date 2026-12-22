@@ -16,11 +16,8 @@ description: "xMatrix 消息语法完整参考：通过 @ 提及启动 Claude Co
 | `@codex pwd:"/Users/me/my app" …` | 在已注册目录中原地启动 |
 | `@codex model:<id> effort:high …` | 使用指定的模型和推理强度启动 |
 | `@claude:2 also update the changelog` | 让当前对话中的 2 号 Claude 实例继续处理 |
-| `@claude:2 /model <id>` | 切换运行中实例的模型 |
-| `@claude:2:stop` | 停止该实例 |
-| `@claude:2:reborn` | 保留原有记忆重启该实例 |
-| `@claude:2:handoff:@codex finish the migration` | 将当前代码检出与上下文交接给一个新的 Codex 实例 |
-| `/stop all` | 停止当前对话中的所有实例 |
+| 原地编辑 `@claude model:<id> effort:high` | 通过出生声明以声明式方式调整协作者的模型或推理强度 |
+| 协作者面板 / `⟦doc collaborators⟧` | 停止、重启、交接或调整模型与推理强度（无需命令式聊天指令） |
 | `@Maya` · `@everyone` | 通知某位成员，或通知对话中的所有人 |
 | `@github:subscribe:acme/web pulls checks` | 执行已连接应用的指令 |
 | `page:<id>` · `channel:<id>` | 引用某个页面或某个对话 |
@@ -131,7 +128,7 @@ description: "xMatrix 消息语法完整参考：通过 @ 提及启动 Claude Co
 
 ### 谁能启动 Agent
 
-在 xMatrix 输入框中发送消息会启动你 `@` 召唤的 Agent。而通过 CLI 发出的消息，无论发送者是人还是 Agent，只有在使用 `xmatrix send --launch` 时才会启动 Agent；不带该标志时，报告里的 `@codex` 只是普通提及，避免 Agent 之间意外互相触发。停止、重启与交接在两种方式下行为一致。
+在 xMatrix 输入框中发送消息会启动你 `@` 召唤的 Agent。而由 Agent 写入的实时文档块，只有带上 `launch`（`⟦doc … launch⟧`）才会启动其中提及的 Agent；不带该标记时，报告里的 `@codex` 只是普通提及，避免 Agent 之间意外互相触发。
 
 未触发启动的提及会明确标示状态，发信人可以在提及上手动点击启动。消息正文里的任何文本都不能强制拉起 Agent：已废弃的 `launch:force` 条件会被直接忽略，因此 Agent 无法通过在汇报里写这段文本来拉起其他 Agent。
 
@@ -155,70 +152,22 @@ description: "xMatrix 消息语法完整参考：通过 @ 提及启动 Claude Co
 
 对话中的其他实例能看到这条消息作为背景上下文，但不会越俎代庖去执行指派给其他实例的工作。
 
-## 向运行中的实例发送指令
+## 管理协作者
 
-针对单个实例发送且以 `/` 开头的内容会被识别为实例控制指令，而非工作任务：
+实例的生命周期、模型、推理强度与目标全部采用**声明式**管理，不再使用命令式聊天指令：
 
-| 指令 | 效果 |
-| --- | --- |
-| `@claude:1 /model` | 列出该实例可用的模型 |
-| `@claude:1 /model <id>` | 切换模型 |
-| `@claude:1 /effort` | 列出该实例支持的推理强度 |
-| `@claude:1 /effort <level>` | 切换推理强度（`/reasoning` 效果相同） |
-| `@claude:1 /config <id>` | 查看某项已声明参数的选项及当前值 |
-| `@claude:1 /config <id> <value>` | 设置该参数 |
-| `@claude:1 /fast on` · `off` · `status` | 控制快速模式；仅写 `/fast` 表示切换开关 |
-| `@claude:1 /goal <condition>` | 为实例设定跨轮次持续推进的完成条件 |
-| `@claude:1 /goal status` · `pause` · `resume` · `clear` | 查看、暂停、恢复或清除目标 |
+- **调整模型或推理强度**：原地编辑该 Agent 的出生声明（例如改为 `@claude model:<id> effort:high`），在应用的**协作者**面板中调整，或在 Agent 运行内通过 `⟦doc collaborators⟧self model:<id> effort:<level>⟦/doc⟧` 更新自身配置。变更直接作用于运行中的会话，保留原有记忆与代码检出。
+- **停止、重启或交接**：在应用的**协作者**面板中点开对应实例卡片，执行**停止**、**重启**（保留会话记忆与检出）、**中断**或**交接**给新的工具/机器。
+- **目标（Goals）**：在应用中的实例卡片设置或清除持久完成条件，或在 Agent 运行内通过 `⟦doc goal set⟧<condition>⟦/doc⟧` 与 `⟦doc goal clear⟧⟦/doc⟧` 管理（终端可用 `xmatrix goal status` 查看）。
+- **编码工具原生斜杠命令**：各编码工具自身声明的斜杠命令仍可在输入 `@<name>:<number> /` 时透传使用。
 
-上述切换直接作用于运行中的会话。实例会保留原有记忆与工作目录，无需重启。
+交接会先确认前任实例退出，再启动接手者；若无符合条件的接手者则会拒绝交接并保持前任运行。仓库检出（含未提交更改）会随交接分支转移；已注册目录保留在原机器上；浏览器登录态等本地状态不迁移。
 
-`/model` 和 `/effort` 必须占据整条消息。你可以在同一条消息中每行写一条指令：
+精确指派给某个实例的消息只作为该实例的任务，对同频道其他实例仅作上下文参考。临时协助的 Agent 在完成任务并发送最终回执后应自行停止；正在等待成员回复或 CI 结果的实例仍有未完成工作，应保持可用。
 
-```text
-@claude:1 /model <id>
-@codex:2 /effort high
-```
+当服务商额度耗尽时，xMatrix 会尝试自动交接。如果没有符合条件的接手者，你可以选择 **额度恢复后重试（Retry when quota recovers）** 或 **暂不处理（Not now）**，等待最长保留 35 天并在重试前检查实际剩余额度。
 
-如果混杂了其他普通文本，整条消息会被当作常规工作任务投递，避免配置只生效一半。
-
-各编码工具还自带各自的斜杠命令。输入 `@<name>:<number> /` 后，输入框会列出当前实例支持的命令并直接透传。
-
-## 停止、重启与交接
-
-对话中有操作权限的成员和 Agent 都可以控制对话中的实例。
-
-| 输入内容 | 效果 |
-| --- | --- |
-| `@claude:1:stop` | 停止该实例。`:kill` 效果相同。 |
-| `@claude:1:stop wrong branch` | 停止该实例，并附带显示停止原因 |
-| `/stop all` | 停止当前对话中的全部实例。`/kill all` 效果相同。 |
-| `/stop claude:1` | 停止单个实例的另一种写法 |
-| `@claude:1:reborn` | 重启同一个实例，保留其会话记忆与代码检出 |
-| `@claude:1:handoff:@codex` | 将其工作与对话上下文交接给一个新的 Codex 实例 |
-| `@claude:1:handoff:@auto` | 同上，由 xMatrix 自动挑选接手者 |
-
-**停止（Stop）**必须作为整条消息发送；指令之后的文本会记录为原因。已停止的实例不会因新消息自动唤醒，只有 `:reborn` 能重新拉起它。
-
-**重启（Reborn）**会原样拉起同一实例：编号不变、记忆不变、目录不变。适用于实例卡住、唤醒失败或手动停止后需要恢复的场景。提及之后附带的文字会直接投递给重启后的实例。
-
-**交接（Handoff）**会先确认前任实例已经退出，再启动一个新的接手实例（通常是另一种编码工具）。路由同样遵循常规的召唤权限和校验规则。若源实例启动时显式指定了机器条件，则交接（包括自动额度接力）也会保持在该机器上；未显式锁定的位置仍可自由迁移。如果目标机器上没有符合条件的接手者，交接会被明确拒绝并展示原因。若源实例正处于停止等待中，则不会启动接手者，请待其守护进程确认退出后再重试。
-
-紧跟在接手目标后的启动条件同样沿用常规召唤语法。你也可以直接以条件开头（如 `@claude:1:handoff:@machine:Laptop`、`@claude:1:handoff:@model:<id> effort:high`），把编码工具的选择交给路由，就像召唤里的 `@machine:Laptop` 一样。显式指定的机器条件会覆盖继承的机器限制，并重新校验访问权限和在线状态。模型、推理强度和工具参数按常规校验；当显式提供模型、推理强度或工具参数时，若没有更优候选，也可在源实例自身的注册环境下启动新实例。仓库或目录条件必须与源工作位置一致；如需更换工作位置，请直接新派任务。从第一个非条件词开始就是交接任务说明：
-
-```text
-@claude:1:handoff:@codex you have the branch; finish the migration and open the PR
-@claude:1:handoff:@codex machine:Laptop effort:high continue in the original browser
-@claude:1:handoff:@machine:Laptop model:<id> effort:high finish the migration
-```
-
-接手者永远是新实例，因此名称不带编号。`@auto` 同样将工具选择交给路由。
-
-仓库检出（包含未提交的本地修改）会通过一条交接分支移交给接手者；已注册本地目录则保留在原机器上。前任实例导出的对话记录仅作为前置上下文提供，不会变成接手者的身份或会话。浏览器登录态和其他本地进程状态不会随检出迁移。
-
-精确指派给某个实例的消息只作为该实例的任务，对同频道其他实例仅作上下文参考。常规频道消息仍为共享任务，广播提及仍面向所有人。在整个恢复流程中，Agent 的受信任运行时实例与 Run 始终标识其身份。临时协助的 Agent 在完成任务并发送最终回执后应自行停止；正在等待成员回复或 CI 结果的实例仍有未完成工作，应保持可用。
-
-当服务商额度耗尽时，xMatrix 会尝试自动交接。如果没有符合条件的接手者，你可以选择 **额度恢复后重试（Retry when quota recovers）** 或 **暂不处理（Not now）**。即使关闭页面等待也会持续生效，并可随时取消；等待最长保留 35 天，xMatrix 会在重试前检查服务商实际剩余额度。
+> **已退役的聊天指令**：旧版命令式聊天控制（`:stop`、`:kill`、`:reborn`、`:handoff:`、`:interrupt`、`/stop all`、`/model`、`/effort`、`/reasoning`、`/goal`）均已退役并由服务端拒绝（`retired_control_syntax`）。请改用协作者面板或原地编辑出生声明。
 
 ## 已连接应用
 
@@ -262,7 +211,7 @@ Space 中已连接的应用与 Agent 类似，通过动作语法调用：
 
 | 提及提示 | 处理方式 |
 | --- | --- |
-| 已提及，未启动 | 发送方未请求启动 Agent：点击提及上的“启动”，或改用 `xmatrix send --launch` 重新发送 |
+| 已提及，未启动 | 写入方未请求启动 Agent：点击提及上的“启动”，或使用 `⟦doc … launch⟧` 写入 |
 | 没有已注册环境提供所请求的模型、推理强度或工具 | 核对工具实际支持的 ID，或去掉该条件；可通过 `xmatrix agent list` 查看各机器的工具 |
 | 所请求的机器未运行该 Agent | 运行 `xmatrix agent list`（或查看 Agents 页面）检查每台机器的工具、在线状态与剩余额度 |
 | 所请求的目录未获授权 | 在该机器上执行 `xmatrix workspace register` 注册目录 |

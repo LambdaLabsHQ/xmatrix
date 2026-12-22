@@ -10,6 +10,7 @@ import { parseHarnessParameterValues } from "./harness-parameters.js";
 import { machineNetworkObservation } from "./machine-network.js";
 import { configurationFields } from "./configuration-fields.js";
 import { parseLaunchParameterEvidence, type LaunchParameterEvidence } from "./launch-parameter-evidence.js";
+import { AGENT_PRESETS } from "./agent-presets.js";
 import { canonicalRegistrationHarness } from "./agent-registration.js";
 import { cleanAgentModelCatalog } from "./agent-instance-catalogs.js";
 import {
@@ -336,16 +337,35 @@ const EXCLUSION_LABEL: Record<AgentRoutingExclusion, string> = {
   execution_unsupported: "harness cannot be started",
 };
 
-const HARNESS_LABEL: Record<string, string> = {
-  codex: "Codex", claude: "Claude Code", claude_code: "Claude Code", grok: "Grok",
-  opencode: "OpenCode", cursor: "Cursor", "cursor-agent": "Cursor", kimi: "Kimi",
-  copilot: "Copilot", gemini: "Gemini", qwen: "Qwen Code", goose: "goose", junie: "Junie",
-  vibe: "Mistral Vibe", kiro: "Kiro", hermes: "Hermes", openclaw: "OpenClaw",
-  qoder: "Qoder", codebuddy: "CodeBuddy", omp: "Oh My Pi", auggie: "Auggie", cline: "Cline", kilo: "Kilo",
-  droid: "Droid", devin: "Devin", commandcode: "Command Code", jcode: "jcode", prime: "Prime Agent",
-  trae: "TraeCode", antigravity: "Antigravity", autohand: "Autohand", amp: "Amp", reasonix: "Reasonix",
-  dimcode: "DimCode", deepseek: "DeepSeek",
+/** Compact routing labels where the routing trace prefers a shorter name than `preset.displayName`. */
+const SHORT_ROUTING_LABEL: Partial<Record<string, string>> = {
+  grok: "Grok",
+  kimi: "Kimi",
+  copilot: "Copilot",
+  gemini: "Gemini",
+  kiro: "Kiro",
+  hermes: "Hermes",
+  qoder: "Qoder",
+  codebuddy: "CodeBuddy",
+  droid: "Droid",
+  trae: "TraeCode",
+  antigravity: "Antigravity",
+  autohand: "Autohand",
+  deepseek: "DeepSeek",
 };
+
+const HARNESS_LABEL: Record<string, string> = (() => {
+  const labels: Record<string, string> = {};
+  for (const preset of AGENT_PRESETS) {
+    const label = SHORT_ROUTING_LABEL[preset.id] ?? preset.displayName;
+    labels[preset.id] = label;
+    if (preset.agentType) labels[preset.agentType] = label;
+    for (const launcher of preset.launcherNames) {
+      if (!(launcher in labels)) labels[launcher] = label;
+    }
+  }
+  return labels;
+})();
 
 export function boundedRoutingLabel(value: unknown): string | undefined {
   if (typeof value !== "string") return undefined;

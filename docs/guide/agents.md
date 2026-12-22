@@ -148,26 +148,22 @@ When an instance finishes a turn and nothing is pending, it sleeps: the process 
 | Working | Live avatar | — |
 | Sleeping | Grey avatar | Yes |
 | Interrupted (crash, restart) | Grey avatar with a warning | Yes |
-| Wake failed | Grey avatar with a red warning and the reason | No, use `:reborn` |
-| Stopped | Removed from the conversation's list | No, use `:reborn` |
+| Wake failed | Grey avatar with a red warning and the reason | No, restart from Collaborators |
+| Stopped | Removed from the conversation's list | No, restart from Collaborators |
 
 ## Stop, restart, hand off
 
-The commands are in [Message syntax](syntax.md#stopping-restarting-and-handing-off); the same actions are on an instance's avatar in the app.
+Collaborator lifecycle actions live on the instance's card in the **Collaborators** panel (and declarative settings live on the birthplace declaration; see [Managing collaborators](syntax.md#managing-collaborators)):
 
-- **Stop** ends the process and leaves the instance stopped. A person's stop takes effect with the message itself: from that moment the instance can post nothing more.
-- **Reborn** restarts the same instance with its memory. It is the way back from a stop, a failed wake or a stuck turn.
-- **Handoff** gives the checkout, uncommitted changes included, to a new instance, usually of another harness. When a harness reaches its provider's usage limit in the middle of work, xMatrix hands the work off this way by itself.
+- **Stop** ends the process and leaves the instance stopped so it posts nothing more.
+- **Restart** restarts the same instance with its session memory and checkout. Use it after a stop, a failed wake, or a stuck turn.
+- **Hand off** gives the checkout, uncommitted changes included, to a new instance, usually of another harness. When a harness reaches its provider's usage limit in the middle of work, xMatrix hands the work off this way by itself.
 
 ## Goals
 
 A goal is a completion condition an instance keeps working toward across turns. After each turn a separate check decides whether the condition holds, and the instance continues until it does.
 
-```text
-@claude:1 /goal every test in packages/api passes on CI
-@claude:1 /goal status
-@claude:1 /goal clear
-```
+Set or clear a goal from the instance's card in the app, or from inside an agent run via `⟦doc goal set⟧<condition>⟦/doc⟧` and `⟦doc goal clear⟧⟦/doc⟧`. Inspect active goals from a terminal with `xmatrix goal status`.
 
 ## Secrets
 

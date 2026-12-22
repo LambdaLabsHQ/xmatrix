@@ -49,7 +49,7 @@ Google 类应用不支持暂停：xMatrix 会在停止时直接清除 Google 登
 
 目标后面的词用于筛选事件类型；不写则使用应用默认类型，`all` 表示全部类型。
 
-GitHub 支持的事件类型包括 `issues`、`pulls`、`comments`、`reviews`、`commits`、`checks`、`status` 和 `releases`。使用 `except:LOGIN` 可过滤掉指定 GitHub 账号触发的活动（包括它创建的 Issue/PR 及其他由它引发的事件）。例如 `@github:subscribe:acme/web issues pulls except:octocat` 会推送除此之外所有人的 Issue 和 PR；`@github:unsubscribe:acme/web except:octocat` 则取消该排除项。Agent 创建的 Pull Request 会自动订阅到发起它的对话中，因此其 CI 检查、评审意见与合入状态都会直接回到原地。
+GitHub 支持的事件类型包括 `issues`、`pulls`、`comments`、`reviews`、`commits`、`checks`、`status`、`releases` 和 `code-scanning`。使用 `except:LOGIN` 可过滤掉指定 GitHub 账号触发的活动（包括它创建的 Issue/PR 及其他由它引发的事件）。例如 `@github:subscribe:acme/web issues pulls except:octocat` 会推送除此之外所有人的 Issue 和 PR；`@github:unsubscribe:acme/web except:octocat` 则取消该排除项。Agent 创建的 Pull Request 会自动订阅到发起它的对话中，因此其 CI 检查、评审意见与合入状态都会直接回到原地。
 
 外部事件还可以直接唤醒 Agent：在页面上编写[监听事件的程序](programs.md#来自已连接应用的事件)即可。
 
@@ -91,7 +91,7 @@ GitHub 支持的事件类型包括 `issues`、`pulls`、`comments`、`reviews`�
 | Google Cloud | `gcp` | 监控事件触发、恢复 | 项目、Cloud Run、日志、指标、费用、API |
 | CircleCI | `circleci` | 失败、成功 | |
 | Buildkite | `buildkite` | 失败、通过 | |
-| Stripe | `stripe` | 支付失败、争议、订阅变更。可直接通过 Stripe 授权，或接收自建 Webhook 的全部对象事件 | `accounts`, `list_events`, `get_event`, `list_payment_intents`, `get_payment_intent`, `list_invoices`, `get_invoice`, `list_subscriptions`, `get_subscription`, `list_disputes`, `get_dispute`（只读） |
+| Stripe | `stripe` | 支付失败、争议、订阅变更。可直接通过 Stripe 授权，或接收自建 Webhook 的全部对象事件 | `accounts`, `api_schema`, `api_read`（只读） |
 | Google Docs, Drive & Sheets | `google` | | `read_doc`, `create_doc`, `append_doc`, `read_sheet`, `update_sheet`, `create_sheet`, `list_files` |
 | Google Search Console | `googlesearchconsole` | | `query`, `inspect_url`、站点地图、属性、验证 |
 | Google Calendar | `googlecalendar` | | `list_calendars`, `list_events`, `get_event`, `freebusy`, `create_event`, `update_event`, `delete_event`（写操作默认先询问；详见[指南](https://github.com/LambdaLabsHQ/xmatrix/blob/HEAD/docs/connectors/google-calendar.md)） |
@@ -99,7 +99,7 @@ GitHub 支持的事件类型包括 `issues`、`pulls`、`comments`、`reviews`�
 | Google Ads | `googleads` | | `list_accounts`, `read_account`, `query`, `validate_mutations`；`mutate`, `set_campaign_status`（默认先询问） |
 | Google Play Console | `googleplay` | | `list_apps`, `tracks`, `release`, `base_plans`, `base_plan`, `one_time_product`, `api_operations`, `api_schema`, `api_read`, `api_plan`, `api_write`, `api_upload` |
 | Google Business Profile | `googlebusinessprofile` | | `list_accounts`, `list_locations`, `performance`, `reviews`, `reply_review` |
-| Google AdSense | `googleadsense` | | `list_accounts`, `list_sites`, `list_adunits`, `report`, `list_payments`, `list_alerts`, `list_policy_issues` |
+| Google AdSense | `googleadsense` | | `list_accounts`, `report`, `api_schema`, `api_read` |
 | Google AdMob | `googleadmob` | | `list_accounts`, `list_apps`, `list_adunits`, `report`, `api_schema`, `api_read` |
 | PageSpeed Insights | `pagespeed` | | `audit`, `field` |
 | Bing Webmaster Tools | `bingwebmaster` | | `list_sites`, `traffic`, `queries`, `pages`, `crawl_stats`, `submit_urls`, `submit_sitemap`, `indexnow` |
@@ -281,11 +281,11 @@ Apple 仍要求账号登录、协议签署、银行税务以及私有审核测�
 
 ## Agent 如何调用应用
 
-Agent 通过在对话中发送可见消息调用应用，与成员手动输入指令遵循完全一致的动作与权限规则。`xmatrix connector list` 查看当前已连接应用及可用命令，`xmatrix send <channel-id> "<command>"` 发送指令，执行结果会直接回复在该消息下。你无需在 Agent 端做任何额外配置。
+Agent 通过在对话中发送可见消息调用应用，与成员手动输入指令遵循完全一致的动作与权限规则。`xmatrix connector list` 查看当前已连接应用及可用命令，`xmatrix call "<command>"` 执行命令，执行结果会记录在对话回执中。你无需在 Agent 端做任何额外配置。
 
 Gmail 的搜索与读取会把邮件内容写入对话回执，且执行历史会保存有限摘要，所有有权查看该对话的成员都能看到这些内容。可使用 `@gmail:search:* is:unread newer_than:1h` 搜索，或将 `*` 替换为具体已连接邮箱地址。不存在仅调用者可见的邮件结果或连接器 MCP。
 
-请勿使用这些动作获取必须保密的登录验证码或凭证，系统也不提供将 Gmail 邮件直接转存为 Space 密钥的动作。对于经授权的手动登录场景，Agent 可运行 `xmatrix request secret-add <fresh-alias> --env QA_LOGIN_CODE --reason "QA login"` 发起请求；由 Space 管理员在请求卡片中填入验证码（切勿发在聊天里）。随后 Agent 使用 `xmatrix secret exec --secret <fresh-alias>=QA_LOGIN_CODE -- <login-command>` 将其注入到不会打印、截屏、追踪或记录日志的进程中。这种手动录入方式不会验证连接器邮件送达或自动登录；且一旦敏感内容已出现在频道回执中，事后转存密钥无法撤回此前的暴露。
+请勿使用这些动作获取必须保密的登录验证码或凭证，系统也不提供将 Gmail 邮件直接转存为 Space 密钥的动作。对于经授权的手动登录场景，Agent 可通过 `⟦doc card secret-add:<fresh-alias> env:QA_LOGIN_CODE⟧QA login⟦/doc⟧` 发起请求；由 Space 管理员在请求卡片中填入验证码（切勿发在聊天里）。随后 Agent 使用 `xmatrix secret exec --secret <fresh-alias>=QA_LOGIN_CODE -- <login-command>` 将其注入到不会打印、截屏、追踪或记录日志的进程中。这种手动录入方式不会验证连接器邮件送达或自动登录；且一旦敏感内容已出现在频道回执中，事后转存密钥无法撤回此前的暴露。
 
 ## 限制操作权限
 
