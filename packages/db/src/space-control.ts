@@ -1,6 +1,7 @@
 import { openChannelHumanMemberIdsBySpace } from "./channel-catalog.js";
 import { appendMetadataRevision, metadataRevision, type AboutTaskAuthor } from "./channel-metadata-revisions.js";
-import { DetailedControlError } from "./control-error.js";
+import { runControlCommand, runControlCommitCheck } from "./control-command.js";
+import { defineControlError, DetailedControlError } from "./control-error.js";
 import { retireChannel } from "./channel-deletion.js";
 import type { DatabaseRequestContext } from "./context.js";
 import { readsOnly } from "./space-roles.js";
@@ -22,20 +23,20 @@ import {
   assertAccountSpaceActionAdmitted,
   assertAccountSpaceClosureAuthorization,
   type AccountSpaceClosureAuthorization,
-  type AccountSpaceClosureMode,
 } from "./account-space-closure-authorization.js";
 import { commandDigest as digest } from "./command-digest.js";
 import { commandFields } from "./command-fields.js";
 import { readSpaceCommandReplay, storeSpaceCommandReplay } from "./command-replay.js";
+import { compact, optNum, optStr, optTrimmed, parseBoundedLimit } from "./row-codec.js";
 import { checkedStoredIso } from "./stored-values.js";
 
 import type { AuthorityDatabase, DatabaseTransaction } from "./contracts.js";
 import { linkDatabaseFailures } from "./database-failure-evidence.js";
-import { singleReadStatements, withSingleReadStatements } from "./single-read-statements.js";
-import { retryBeforeCommit, retryTransactionBeforeCommit, writeWithCommitCheck } from "./transaction-recovery.js";
+import { withSingleReadStatements } from "./single-read-statements.js";
+import { retryBeforeCommit } from "./transaction-recovery.js";
 import { DatabaseContractError } from "./errors.js";
 import { loadVisibleLiveAgentPresence, readChannelInstances, withChannelInstanceRecords } from "./channel-agent-presence.js";
-import { insertSpaceMember, spaceMemberRole } from "./space-members.js";
+import { execQuery, insertSpaceMember, queryOne, queryRequired, queryRows, spaceMemberRole } from "./space-members.js";
 import { writeOutbox } from "./outbox.js";
 import { advanceSpaceControlHead } from "./space-control-head.js";
 import { channelCapabilityPredicate } from "./channel-capability-policy.js";
@@ -76,6 +77,23 @@ const ARCHIVE_STOP_TARGET_MAX = 200;
 const SERIALIZATION_RETRIES = 5;
 const CHANNEL_MOVE_FACT_SQL = `SET space_id = $2
           WHERE space_id = $1 AND channel_id = ANY($3::text[])`;
+const SPACE_MEMBER_JSONB_SQL = `jsonb_agg(jsonb_build_object(
+  'space_id', m.space_id, 'user_id', m.user_id, 'role', m.role,
+  'email', m.email, 'display_name', m.display_name, 'created_at', m.created_at,
+  'profile_name', u.name, 'profile_handle', u.handle,
+  'profile_avatar_url', u.image, 'profile_bio', u.bio,
+  'profile_time_zone', u.time_zone, 'profile_version', u.profile_version
+) ORDER BY m.user_id)`;
+
+const SPACE_COLUMNS_SQL = "space_id,owner_user_id,name,metadata_json,created_at,updated_at";
+const CHANNEL_CORE_COLUMNS_SQL = "channel_id,space_id,name,mode,public_id,public_slug,published_at,metadata_json,version,created_at,updated_at";
+const CLOSED_CHANNEL_VISIBLE_HUMANS_SQL = (spaceExpr: string, channelExpr: string) =>
+  `SELECT m.user_id FROM data.space_members m
+    LEFT JOIN data.channel_access a ON a.space_id = m.space_id
+      AND a.channel_id = ${channelExpr} AND a.subject_kind = 'user' AND a.subject_id = m.user_id
+    WHERE m.space_id = ${spaceExpr} AND (a.subject_id IS NOT NULL OR m.role IN ('owner', 'admin'))
+    ORDER BY m.user_id LIMIT 10000`;
+
 export type SpaceControlPrincipal = { kind: "user" | "agent"; id: string };
 
 export interface ChannelCatalogChangeAudience {
@@ -84,29 +102,29 @@ export interface ChannelCatalogChangeAudience {
   recipientUserIds: string[];
 }
 
-interface SpaceChannelSummaryRow extends QueryResultRow {
-  channel_id: string;
-  name: string;
-  metadata_json: Record<string, unknown> | null;
-  activity_at: Date | string | null;
-  updated_at: Date | string;
+export const SpaceControlError = defineControlError("SpaceControlError", DetailedControlError);
+export type SpaceControlError = InstanceType<typeof SpaceControlError>;
+
+const errNotFound = (code: string, message: string) => () => new SpaceControlError(code, 404, message);
+const errConflict = (message: string, code = "conflict") => () => new SpaceControlError(code, 409, message);
+
+function assertVersionMatch(currentVersion: string | number | undefined, expectedVersion: number, message: string): void {
+  if ((currentVersion === undefined && expectedVersion !== 0) ||
+      (currentVersion !== undefined && Number(currentVersion) !== expectedVersion)) {
+    throw new SpaceControlError("conflict", 409, message);
+  }
 }
 
-export class SpaceControlError extends DetailedControlError {
-  override name = "SpaceControlError";
+function spaceProjection(spaceId: string, entityVersion: number, operation: "upsert" | "tombstone", searchRankSeq?: string) {
+  return compact({ entityKind: "space", entityId: spaceId, entityVersion, visibilityScopeId: `space:${spaceId}`, operation, searchRankSeq });
 }
 
 async function requiredControlHead(transaction: DatabaseTransaction,
-  input: { name: string; spaceId: string; at: string }): Promise<number> {
+  input: { name: string; spaceId: string; at: string },
+  message = "Space control head is unavailable"): Promise<number> {
   const sequence = await advanceSpaceControlHead(transaction, input);
-  if (sequence === undefined) throw new SpaceControlError(
-    "space_control_head_missing", 500, "Space control head is unavailable");
+  if (sequence === undefined) throw new SpaceControlError("space_control_head_missing", 500, message);
   return sequence;
-}
-
-function requireSpaceRow<T extends QueryResultRow>(rows: readonly T[]): T {
-  if (!rows[0]) throw new SpaceControlError("not_found", 404, "Space not found");
-  return rows[0];
 }
 
 function rejectBilling(rejection: BillingRejection | null): void {
@@ -140,19 +158,19 @@ export interface CreatePostgresChannel {
   creatorAgentInstanceId?: string;
 }
 
-interface PostgresChannelMutationBase {
+interface PostgresActorMutationBase {
   requestId: string;
   commandId: string;
   actorUserId: string;
   at: string;
-  channelId: string;
   expectedVersion?: number;
-  expectedRevision?: number;
-  actorRunId?: string;
 }
 
-export type PostgresChannelMutation = PostgresChannelMutationBase & {
+export type PostgresChannelMutation = PostgresActorMutationBase & {
   kind: "channel_configure";
+  channelId: string;
+  expectedRevision?: number;
+  actorRunId?: string;
   mode?: "open" | "closed";
   name?: string;
   /**
@@ -174,44 +192,18 @@ export type PostgresChannelMutation = PostgresChannelMutationBase & {
   moveTree?: Array<{ channelId: string; expectedVersion: number }>;
 };
 
-interface PostgresMembershipMutationBase {
-  requestId: string;
-  commandId: string;
-  actorUserId: string;
-  at: string;
-  expectedVersion?: number;
-}
-
-interface PostgresSpaceMutationBase {
-  requestId: string;
-  commandId: string;
-  actorUserId: string;
-  at: string;
-  spaceId: string;
-  expectedVersion?: number;
-}
-
-export type PostgresSpaceMutation = PostgresSpaceMutationBase & (
-  | {
-      kind: "space_update";
-      name?: string;
-      metadata?: Record<string, unknown>;
-    }
+export type PostgresSpaceMutation = PostgresActorMutationBase & { spaceId: string } & (
+  | { kind: "space_update"; name?: string; metadata?: Record<string, unknown> }
   | { kind: "space_delete"; accountClosure?: AccountSpaceClosureAuthorization }
 );
 
-export interface UpdatePostgresSpaceMemberCreationPolicy {
-  requestId: string;
-  commandId: string;
-  actorUserId: string;
-  at: string;
+export interface UpdatePostgresSpaceMemberCreationPolicy extends PostgresActorMutationBase {
   spaceId: string;
-  expectedVersion?: number;
   agentCreation?: "members" | "admins";
   automationCreation?: "members" | "admins";
 }
 
-export type PostgresMembershipMutation = PostgresMembershipMutationBase & (
+export type PostgresMembershipMutation = PostgresActorMutationBase & (
   | {
       kind: "space_member_put";
       spaceId: string;
@@ -299,13 +291,8 @@ function missingPlacement(error: unknown): boolean {
 const { text: bounded } = commandFields((field) =>
   new SpaceControlError("invalid_command", 400, `${field} is invalid`));
 
-function pageLimit(value: number | undefined): number {
-  const limit = value ?? 100;
-  if (!Number.isSafeInteger(limit) || limit < 1) {
-    throw new SpaceControlError("invalid_request", 400, "limit is invalid");
-  }
-  return Math.min(limit, MAX_PAGE);
-}
+const pageLimit = (value: number | undefined): number =>
+  parseBoundedLimit(value, 100, MAX_PAGE, () => new SpaceControlError("invalid_request", 400, "limit is invalid"));
 
 /** The request, Space and principal fields of a read made in one Space. */
 function principalScope(
@@ -372,14 +359,74 @@ async function idempotentReplay(
 
 /** Requires the actor to own or administer the Space. */
 async function requireSpaceAdmin(transaction: DatabaseTransaction, name: string, spaceId: string,
-  actorUserId: string): Promise<void> {
-  const admins = await transaction.query({
-    name,
-    text: `SELECT user_id FROM data.space_members WHERE space_id = $1 AND user_id = $2
-      AND role IN ('owner','admin') LIMIT 1`,
-    values: [spaceId, actorUserId], maxRows: 1,
+  actorUserId: string, code = "forbidden", message = "Space admin required"): Promise<void> {
+  await queryRequired(transaction, name,
+    "SELECT user_id FROM data.space_members WHERE space_id = $1 AND user_id = $2 AND role IN ('owner','admin') LIMIT 1",
+    [spaceId, actorUserId], () => new SpaceControlError(code, 403, message));
+}
+
+async function upsertMembershipDirectory(transaction: DatabaseTransaction, name: string,
+  userId: string, spaceId: string, role: string, version: number, at: string, upsert = true): Promise<void> {
+  await execQuery(transaction, name, `INSERT INTO control.user_space_memberships
+      (user_id,space_id,role,membership_version,updated_at) VALUES ($1,$2,$3,$4,$5)${upsert
+        ? ` ON CONFLICT (user_id,space_id) DO UPDATE SET role = EXCLUDED.role,
+            membership_version = EXCLUDED.membership_version, updated_at = EXCLUDED.updated_at` : ""}`,
+    [userId, spaceId, role, version, at]);
+}
+
+async function advanceSpaceVersion(transaction: DatabaseTransaction, name: string, spaceId: string, at: string): Promise<number> {
+  const row = await queryRequired<QueryResultRow & { version: string | number }>(transaction, name,
+    "UPDATE data.spaces SET version = version + 1, updated_at = $2 WHERE space_id = $1 RETURNING version",
+    [spaceId, at], errNotFound("not_found", "Space not found"));
+  return Number(row.version);
+}
+
+/** Inserts a Space member and updates the user-Space membership directory (and optionally bumps Space version). */
+async function addSpaceMember(transaction: DatabaseTransaction, input: {
+  memberName: string; directoryName: string; spaceAdvanceName?: string;
+  spaceId: string; userId: string; role: string; version?: number;
+  email?: string | null; displayName?: string | null; avatarUrl?: string | null;
+  at: string; upsertDirectory?: boolean;
+}): Promise<void> {
+  const version = input.version ?? 1;
+  await insertSpaceMember(transaction, {
+    name: input.memberName, spaceId: input.spaceId, userId: input.userId, role: input.role, version,
+    email: input.email ?? null, displayName: input.displayName ?? null, avatarUrl: input.avatarUrl ?? null,
+    createdAt: input.at, updatedAt: input.at,
   });
-  if (!admins[0]) throw new SpaceControlError("forbidden", 403, "Space admin required");
+  await upsertMembershipDirectory(transaction, input.directoryName, input.userId, input.spaceId,
+    input.role, version, input.at, Boolean(input.upsertDirectory));
+  if (input.spaceAdvanceName) {
+    await execQuery(transaction, input.spaceAdvanceName,
+      "UPDATE data.spaces SET version = version + 1, updated_at = $2 WHERE space_id = $1", [input.spaceId, input.at]);
+  }
+}
+
+async function upsertJoinRequest(transaction: DatabaseTransaction, input: {
+  name: string; spaceId: string; inviteId: string; userId: string; role: string;
+  email?: string; nameText?: string; avatarUrl?: string; now: string; updateInviteAndRole: boolean;
+}): Promise<{ joinRequestId: string; result: Record<string, unknown> }> {
+  const joinRequestId = `join:${input.spaceId}:${input.userId}`.slice(0, 300);
+  await execQuery(transaction, input.name, `INSERT INTO data.space_join_requests
+      (join_request_id,space_id,invite_id,user_id,role,status,email,display_name,
+       avatar_url,decided_by_user_id,version,created_at,decided_at)
+      VALUES ($1,$2,$3,$4,$5,'pending',$6,$7,$8,NULL,1,$9,NULL)
+      ON CONFLICT (join_request_id) DO UPDATE SET ${input.updateInviteAndRole
+        ? "invite_id = EXCLUDED.invite_id, role = EXCLUDED.role, " : ""}status = 'pending',
+        email = EXCLUDED.email, display_name = EXCLUDED.display_name, avatar_url = EXCLUDED.avatar_url,
+        decided_by_user_id = NULL, decided_at = NULL,
+        version = data.space_join_requests.version + 1, created_at = EXCLUDED.created_at`,
+    [joinRequestId, input.spaceId, input.inviteId, input.userId, input.role,
+      input.email ?? null, input.nameText ?? null, input.avatarUrl ?? null, input.now]);
+  return { joinRequestId, result: { joinRequest: { id: joinRequestId, spaceId: input.spaceId, status: "pending" } } };
+}
+
+async function assertTargetPlacementFence(transaction: DatabaseTransaction, name: string,
+  targetSpaceId: string, shardId: string | undefined, placementEpoch: number | undefined): Promise<void> {
+  await queryRequired(transaction, name, `SELECT space_id FROM control.space_placement
+      WHERE space_id=$1 AND shard_id=$2 AND placement_epoch=$3 AND state='active' AND target_shard_id IS NULL FOR SHARE`,
+    [targetSpaceId, shardId, placementEpoch],
+    errConflict("Target Space placement changed; retry after its migration finishes", "transfer_target_moving"));
 }
 
 /**
@@ -394,12 +441,9 @@ async function requireSpacePrincipal(transaction: DatabaseTransaction, statement
     if (!role) throw new SpaceControlError("space_not_found", 404, "Space not found");
     return role;
   }
-  const profiles = await transaction.query({
-    name: `${statement}_agent_v3`,
-    text: `SELECT 1 AS present WHERE ${agentInSpacePredicate("$2", "$1")}`,
-    values: [principalId, spaceId], maxRows: 1,
-  });
-  if (!profiles[0]) throw new SpaceControlError("channel_not_found", 404, "Channel not found");
+  await queryRequired(transaction, `${statement}_agent_v3`,
+    `SELECT 1 AS present WHERE ${agentInSpacePredicate("$2", "$1")}`, [principalId, spaceId],
+    errNotFound("channel_not_found", "Channel not found"));
   return null;
 }
 
@@ -452,30 +496,45 @@ function serializeSpace(
   policy: QueryResultRow | undefined,
   pendingJoinRequestCount?: number,
 ): Record<string, unknown> {
-  return {
+  return compact({
     id: row.space_id,
     ownerId: row.owner_user_id,
     name: row.name,
-    members: members.map((member) => ({
+    members: members.map((member) => compact({
       userId: member.user_id,
       role: member.role,
       joinedAt: iso(member.created_at),
-      ...(member.email ? { email: member.email } : {}),
-      ...(member.profile_name || member.display_name
-        ? { name: member.profile_name || member.display_name! } : {}),
+      email: optStr(member.email),
+      name: optStr(member.profile_name || member.display_name),
       // A person's face is their account's picture alone (protocol faces.ts); the member row's copy is not read.
-      ...(member.profile_avatar_url ? { avatarUrl: member.profile_avatar_url } : {}),
-      ...(member.profile_handle ? { handle: member.profile_handle } : {}),
-      ...(member.profile_bio ? { bio: member.profile_bio } : {}),
-      ...(member.profile_time_zone ? { timeZone: member.profile_time_zone } : {}),
-      ...(member.profile_version === null ? {} : { profileVersion: Number(member.profile_version) }),
+      avatarUrl: optStr(member.profile_avatar_url),
+      handle: optStr(member.profile_handle),
+      bio: optStr(member.profile_bio),
+      timeZone: optStr(member.profile_time_zone),
+      profileVersion: optNum(member.profile_version),
     })),
-    ...(pendingJoinRequestCount === undefined ? {} : { pendingJoinRequestCount }),
+    pendingJoinRequestCount,
     memberPermissions: memberPermissions(policy),
-    ...(row.metadata_json ? { metadata: row.metadata_json } : {}),
+    metadata: row.metadata_json ?? undefined,
     createdAt: iso(row.created_at),
     updatedAt: iso(row.updated_at),
-  };
+  });
+}
+
+function serializeHydratedSpaceRow(row: SpaceRow & {
+  members_json: readonly MemberRow[] | null;
+  agent_creation_policy: string | null;
+  automation_creation_policy: string | null;
+  pending_join_request_count: string | number | null;
+}): Record<string, unknown> {
+  return serializeSpace(
+    row,
+    Array.isArray(row.members_json) ? row.members_json : [],
+    row.agent_creation_policy != null || row.automation_creation_policy != null
+      ? { agent_creation_policy: row.agent_creation_policy, automation_creation_policy: row.automation_creation_policy }
+      : undefined,
+    optNum(row.pending_join_request_count),
+  );
 }
 
 function serializeChannel(
@@ -495,21 +554,21 @@ function serializeChannel(
       new Date(row.last_message_at).getTime() > new Date(row.updated_at).getTime()
     ? iso(row.last_message_at)
     : iso(row.updated_at);
-  return {
+  return compact({
     ...channelIdentity(row),
     messageCount: historyHeadSequence,
     historyHeadSequence,
     contentAuthority: { protocolVersion: 1, contentRevision },
     projectionCacheScopeId: channelVisibilityScope({ mode: row.mode, channelId: row.channel_id, spaceId: row.space_id }),
-    ...(metadata ? { metadata } : {}),
-    ...(row.mode === "closed"
-      ? { visibleHumanMemberIds: visibleHumanIds.map((id) => `user:${id}`).sort() } : {}),
+    metadata: metadata ?? undefined,
+    visibleHumanMemberIds: row.mode === "closed"
+      ? visibleHumanIds.map((id) => `user:${id}`).sort() : undefined,
     memberPresence,
     memberReadSequences: {},
-    ...(createdBy ? { createdBy } : {}),
+    createdBy,
     createdAt: iso(row.created_at),
     updatedAt,
-  };
+  });
 }
 
 function channelScope(row: Pick<ChannelRow, "channel_id" | "space_id" | "mode">): string {
@@ -521,14 +580,14 @@ function projectionMutation(
   entityVersion: number,
   operation: "upsert" | "tombstone",
 ): Record<string, unknown> {
-  return {
+  return compact({
     entityKind: "channel",
     entityId: row.channel_id,
     entityVersion,
     visibilityScopeId: channelScope(row),
     operation,
-    ...(row.search_rank_sequence ? { searchRankSeq: row.search_rank_sequence } : {}),
-  };
+    searchRankSeq: optStr(row.search_rank_sequence),
+  });
 }
 
 function runMetadataRecord(value: unknown): Record<string, unknown> {
@@ -542,32 +601,21 @@ async function terminalizeArchivedChannelTree(
   at: string,
 ): Promise<{ archiveStopTargets: Record<string, unknown>[]; instancesKilled: number }> {
   if (channelIds.length === 0) return { archiveStopTargets: [], instancesKilled: 0 };
-  const liveRows = await transaction.query<QueryResultRow & {
-    instance_id: string;
-    instance_status: string;
-    instance_version: string | number;
-    run_id: string;
-    run_status: string;
-    run_version: string | number;
-    owner_user_id: string;
-    machine_owner_user_id: string;
-    metadata_json: Record<string, unknown> | null;
-  }>({
-    name: "channel_archive_live_targets_v2",
-    text: `SELECT i.instance_id, i.status AS instance_status, i.version AS instance_version,
+  const liveRows = await queryRows<QueryResultRow & {
+    instance_id: string; instance_status: string; instance_version: string | number;
+    run_id: string; run_status: string; run_version: string | number;
+    owner_user_id: string; machine_owner_user_id: string; metadata_json: Record<string, unknown> | null;
+  }>(transaction, "channel_archive_live_targets_v2", `SELECT
+        i.instance_id, i.status AS instance_status, i.version AS instance_version,
         r.run_id, r.status AS run_status, r.version AS run_version,
         r.owner_user_id, b.owner_user_id AS machine_owner_user_id, r.metadata_json
       FROM data.instances i
       JOIN data.runs r ON r.run_id = i.run_id
       JOIN data.run_agent_registrations b ON b.run_id = r.run_id
-      WHERE i.channel_id = ANY($1::text[])
-        AND r.channel_id = ANY($1::text[])
+      WHERE i.channel_id = ANY($1::text[]) AND r.channel_id = ANY($1::text[])
         AND (i.status <> 'offline' OR r.status IN (${ACTIVE_RUN_STATUS_SQL}))
-      ORDER BY i.instance_id
-      LIMIT ${ARCHIVE_STOP_TARGET_MAX + 1}`,
-    values: [channelIds],
-    maxRows: ARCHIVE_STOP_TARGET_MAX + 1,
-  });
+      ORDER BY i.instance_id LIMIT ${ARCHIVE_STOP_TARGET_MAX + 1}`,
+    [channelIds], ARCHIVE_STOP_TARGET_MAX + 1);
   if (liveRows.length > ARCHIVE_STOP_TARGET_MAX) {
     throw new SpaceControlError("conflict", 409, "archive stop target set exceeds its bound");
   }
@@ -575,34 +623,25 @@ async function terminalizeArchivedChannelTree(
   const stoppedRuns = new Set<string>();
   for (const live of liveRows) {
     if (live.instance_status !== "offline") {
-      const updated = await transaction.query({
-        name: "channel_archive_instance_stop_v1",
-        text: `UPDATE data.instances SET status = 'offline', version = version + 1, updated_at = $2
+      await queryRequired(transaction, "channel_archive_instance_stop_v1",
+        `UPDATE data.instances SET status = 'offline', version = version + 1, updated_at = $2
           WHERE instance_id = $1 AND version = $3 AND status = $4 RETURNING instance_id`,
-        values: [live.instance_id, at, live.instance_version, live.instance_status],
-        maxRows: 1,
-      });
-      if (!updated[0]) throw new SpaceControlError("conflict", 409, "instance archive stop conflict");
+        [live.instance_id, at, live.instance_version, live.instance_status],
+        errConflict("instance archive stop conflict"));
     }
-    if (isActiveRunStatus(live.run_status) &&
-        !stoppedRuns.has(live.run_id)) {
+    if (isActiveRunStatus(live.run_status) && !stoppedRuns.has(live.run_id)) {
       stoppedRuns.add(live.run_id);
-      const updated = await transaction.query({
-        name: "channel_archive_run_stop_v1",
-        text: `UPDATE data.runs SET status = 'stopped', version = version + 1,
-            updated_at = $2, finished_at = $2
-          WHERE run_id = $1 AND owner_user_id = $3 AND version = $4 AND status = $5
-          RETURNING run_id`,
-        values: [live.run_id, at, live.owner_user_id, live.run_version, live.run_status],
-        maxRows: 1,
-      });
-      if (!updated[0]) throw new SpaceControlError("conflict", 409, "run archive stop conflict");
+      await queryRequired(transaction, "channel_archive_run_stop_v1",
+        `UPDATE data.runs SET status = 'stopped', version = version + 1, updated_at = $2, finished_at = $2
+          WHERE run_id = $1 AND owner_user_id = $3 AND version = $4 AND status = $5 RETURNING run_id`,
+        [live.run_id, at, live.owner_user_id, live.run_version, live.run_status],
+        errConflict("run archive stop conflict"));
     }
     const metadata = runMetadataRecord(live.metadata_json);
     const machineId = typeof metadata.machineId === "string" ? metadata.machineId : "";
     const hostId = typeof metadata.hostId === "string" ? metadata.hostId : "";
     if (!machineId) continue;
-    archiveStopTargets.push({
+    archiveStopTargets.push(compact({
       instanceId: live.instance_id,
       runId: live.run_id,
       agentId: live.instance_id,
@@ -610,8 +649,8 @@ async function terminalizeArchivedChannelTree(
       machineOwnerUserId: live.machine_owner_user_id,
       machineId,
       hostId,
-      ...(typeof metadata.executionKey === "string" ? { executionKey: metadata.executionKey } : {}),
-    });
+      executionKey: typeof metadata.executionKey === "string" ? metadata.executionKey : undefined,
+    }));
   }
   return { archiveStopTargets, instancesKilled: liveRows.length };
 }
@@ -628,10 +667,14 @@ function recordSummarySource(
   delete metadata.summarySource;
   const author = input.summaryAuthor;
   if (input.summary === null || input.summary === undefined || !author) return;
-  metadata.summarySource = { author: { kind: "task", agentName: author.agentName }, generatedAt: at,
-    ...(author.throughSequence > 0 ? { throughSequence: author.throughSequence } : {}),
-    ...(author.throughContentRevision !== undefined && Number.isSafeInteger(author.throughContentRevision)
-      && author.throughContentRevision >= 0 ? { throughContentRevision: author.throughContentRevision } : {}) };
+  metadata.summarySource = compact({
+    author: { kind: "task", agentName: author.agentName },
+    generatedAt: at,
+    throughSequence: author.throughSequence > 0 ? author.throughSequence : undefined,
+    throughContentRevision: author.throughContentRevision !== undefined
+      && Number.isSafeInteger(author.throughContentRevision) && author.throughContentRevision >= 0
+      ? author.throughContentRevision : undefined,
+  });
 }
 
 function applyChannelTopicSummaryPatch(
@@ -661,32 +704,19 @@ async function releaseChannelTreeForMove(
   channelIds: readonly string[],
   at: string,
 ): Promise<void> {
-  await transaction.query({
-    name: "channel_move_expire_trace_access_v1",
-    text: `UPDATE data.trace_access_grants SET status='expired', version=version+1,
+  await execQuery(transaction, "channel_move_expire_trace_access_v1",
+    `UPDATE data.trace_access_grants SET status='expired', version=version+1,
         decided_at=COALESCE(decided_at,$2),
         expires_at=CASE WHEN expires_at IS NULL OR expires_at>$2 THEN $2 ELSE expires_at END
-      WHERE channel_id=ANY($1::text[]) AND duration='channel' AND status IN ('pending','approved')`,
-    values: [channelIds, at], maxRows: 0,
-  });
-  await transaction.query({
-    name: "channel_move_remove_app_relations_v1",
-    text: "DELETE FROM data.app_source_relations WHERE channel_id=ANY($1::text[])",
-    values: [channelIds], maxRows: 0,
-  });
-  await transaction.query({
-    name: "channel_move_remove_app_action_requests_v1",
-    text: "DELETE FROM data.app_connector_action_requests WHERE channel_id=ANY($1::text[])",
-    values: [channelIds], maxRows: 0,
-  });
-
-  await transaction.query({
-    name: "channel_move_fail_reborn_v1",
-    text: `UPDATE data.agent_reborn_intents SET state='failed', error_code='channel_moved',
+      WHERE channel_id=ANY($1::text[]) AND duration='channel' AND status IN ('pending','approved')`, [channelIds, at]);
+  await execQuery(transaction, "channel_move_remove_app_relations_v1",
+    "DELETE FROM data.app_source_relations WHERE channel_id=ANY($1::text[])", [channelIds]);
+  await execQuery(transaction, "channel_move_remove_app_action_requests_v1",
+    "DELETE FROM data.app_connector_action_requests WHERE channel_id=ANY($1::text[])", [channelIds]);
+  await execQuery(transaction, "channel_move_fail_reborn_v1",
+    `UPDATE data.agent_reborn_intents SET state='failed', error_code='channel_moved',
         lease_owner=NULL, lease_until=NULL, updated_at=$2
-      WHERE channel_id=ANY($1::text[]) AND state IN ('waiting','prepared')`,
-    values: [channelIds, at], maxRows: 0,
-  });
+      WHERE channel_id=ANY($1::text[]) AND state IN ('waiting','prepared')`, [channelIds, at]);
 }
 
 function uniqueViolation(error: unknown): boolean {
@@ -730,30 +760,25 @@ async function moveChannelSpaceFacts(
   channelIds: readonly string[],
 ): Promise<void> {
   const values = [sourceSpaceId, targetSpaceId, channelIds];
-  await transaction.query({ name: "channel_move_channel_metadata_revisions_v1",
-    text: `UPDATE data.channel_metadata_revisions ${CHANNEL_MOVE_FACT_SQL}`, values, maxRows: 0 });
+  await execQuery(transaction, "channel_move_channel_metadata_revisions_v1",
+    `UPDATE data.channel_metadata_revisions ${CHANNEL_MOVE_FACT_SQL}`, values);
   // Reborn history follows its Channel; releaseChannelTreeForMove has already
   // ended any of it that was still in progress.
-  await transaction.query({
-    name: "channel_move_reborn_intents_v1",
-    text: `UPDATE data.agent_reborn_intents ${CHANNEL_MOVE_FACT_SQL}`,
-    values, maxRows: 0,
-  });
+  await execQuery(transaction, "channel_move_reborn_intents_v1",
+    `UPDATE data.agent_reborn_intents ${CHANNEL_MOVE_FACT_SQL}`, values);
   try {
     for (const [name, table, kind] of CHANNEL_MOVE_FACT_STEPS) {
       const updateScope = table === "messages"
         ? `${CHANNEL_MOVE_FACT_SQL} AND container_kind = 'channel' AND (home_container_id IS NULL OR home_container_id = channel_id)`
         : CHANNEL_MOVE_FACT_SQL;
-      await transaction.query(kind === "update"
-        ? { name, text: `UPDATE data.${table} ${updateScope}`, values, maxRows: 0 }
-        : { name, text: `DELETE FROM data.${table} WHERE space_id=$1 AND channel_id=ANY($2::text[])`,
-          values: [sourceSpaceId, channelIds], maxRows: 0 });
+      await execQuery(transaction, name, kind === "update"
+        ? `UPDATE data.${table} ${updateScope}`
+        : `DELETE FROM data.${table} WHERE space_id=$1 AND channel_id=ANY($2::text[])`,
+        kind === "update" ? values : [sourceSpaceId, channelIds]);
     }
   } catch (error) {
     if (uniqueViolation(error)) {
-      throw new SpaceControlError(
-        "conflict", 409, "Channel message facts collide in the target Space",
-      );
+      throw new SpaceControlError("conflict", 409, "Channel message facts collide in the target Space");
     }
     throw error;
   }
@@ -811,12 +836,61 @@ export class PostgresSpaceControlRepository {
       placement: { spaceId, shardId, placementEpoch } }, work);
   }
 
+  /**
+   * Runs an idempotent Space-scoped command in a serializable transaction:
+   * checks `idempotentReplay`, executes `work` (providing a memoized
+   * `advanceHead`), and commits outbox + replay when not skipped.
+   */
+  private async inSpaceCommand(input: {
+    requestId: string; operation: string; space: string | SpacePlacement;
+    commandId: string; commandKind: string; requestDigest: string;
+    headName: string; outboxName: string;
+    aggregateKind: "space" | "channel" | "membership" | "space-invite" | "space-join";
+    beforeReplay?: (transaction: DatabaseTransaction) => Promise<void>;
+  }, work: (
+    transaction: DatabaseTransaction,
+    advanceHead: (at: string) => Promise<number>,
+  ) => Promise<{
+    result: Record<string, unknown>;
+    aggregateId?: string;
+    payload?: unknown;
+    at?: string;
+    skipStore?: boolean;
+  }>): Promise<Record<string, unknown>> {
+    const spaceId = typeof input.space === "string" ? input.space : input.space.spaceId;
+    return this.inSpace(input.requestId, input.operation, input.space, async (transaction) => {
+      if (input.beforeReplay) await input.beforeReplay(transaction);
+      const replay = await idempotentReplay(
+        transaction, spaceId, input.commandId, input.commandKind, input.requestDigest,
+      );
+      if (replay) return replay;
+      let commitSequence: number | undefined;
+      const advanceHead = async (at: string) => {
+        commitSequence ??= await requiredControlHead(transaction, { name: input.headName, spaceId, at });
+        return commitSequence;
+      };
+      const outcome = await work(transaction, advanceHead);
+      if (!outcome.skipStore) {
+        const at = outcome.at!;
+        await commitSpaceCommand(transaction, {
+          name: input.outboxName, spaceId, commitSequence: await advanceHead(at),
+          aggregateKind: input.aggregateKind, aggregateId: outcome.aggregateId!,
+          payload: outcome.payload, commandId: input.commandId, commandKind: input.commandKind,
+          requestDigest: input.requestDigest, result: outcome.result, at,
+        });
+      }
+      return outcome.result;
+    });
+  }
+
   private async inSpaceSingleRead<T>(requestId: string, operation: string, space: string | SpacePlacement,
     work: (transaction: DatabaseTransaction) => Promise<T>): Promise<T> {
     const { spaceId, shardId, placementEpoch } = typeof space === "string"
       ? await this.placement(requestId, operation, space) : space;
-    return this.database.transaction({ requestId, operation, statement: "single_read",
-      placement: { spaceId, shardId, placementEpoch } }, work);
+    return runControlCommand(this.database, {
+      context: { requestId, operation, placement: { spaceId, shardId, placementEpoch } },
+      singleRead: true,
+    }, work);
   }
 
   private async inSpaceSingleReadStatements<T>(requestId: string, operation: string, space: string | SpacePlacement,
@@ -857,64 +931,37 @@ export class PostgresSpaceControlRepository {
   }
 
   private async publishCurrentChannelRoutes(
-    requestId: string,
-    sourcePlacement: SpacePlacement,
-    channelIds: readonly string[],
+    requestId: string, sourcePlacement: SpacePlacement, channelIds: readonly string[],
   ): Promise<void> {
     if (channelIds.length === 0) return;
-    const rows = await this.inSpaceSingleRead(
-      requestId,
-      "channel.directory-source",
-      sourcePlacement,
-      (transaction) => transaction.query<QueryResultRow & {
-        channel_id: string;
-        space_id: string;
-        public_id: string | null;
-        version: string | number;
-        updated_at: string;
-      }>({
-        name: "channel_space_directory_source_v2",
-        text: `SELECT channel_id, space_id, public_id, version, updated_at FROM data.channels
-          WHERE channel_id = ANY($1::text[]) ORDER BY channel_id LIMIT 10000`,
-        values: [channelIds],
-        maxRows: 10_000,
-      }),
-    );
+    const rows = await this.inSpaceSingleRead(requestId, "channel.directory-source", sourcePlacement, (tx) =>
+      queryRows<QueryResultRow & { channel_id: string; space_id: string; public_id: string | null; version: string | number; updated_at: string }>(
+        tx, "channel_space_directory_source_v2",
+        `SELECT channel_id, space_id, public_id, version, updated_at FROM data.channels
+          WHERE channel_id = ANY($1::text[]) ORDER BY channel_id LIMIT 10000`, [channelIds], 10_000));
     if (rows.length !== new Set(channelIds).size) {
-      throw new SpaceControlError(
-        "channel_directory_source_incomplete", 503,
-        "Channel directory source is incomplete", true,
-      );
+      throw new SpaceControlError("channel_directory_source_incomplete", 503, "Channel directory source is incomplete", true);
     }
-    const placementBySpace = new Map<string, SpacePlacement>();
-    placementBySpace.set(sourcePlacement.spaceId, sourcePlacement);
+    const placementBySpace = new Map<string, SpacePlacement>([[sourcePlacement.spaceId, sourcePlacement]]);
     for (const spaceId of new Set(rows.map((row) => row.space_id))) {
       if (!placementBySpace.has(spaceId)) {
-        placementBySpace.set(spaceId,
-          await this.placement(requestId, "channel.directory-target", spaceId));
+        placementBySpace.set(spaceId, await this.placement(requestId, "channel.directory-target", spaceId));
       }
     }
-    await this.channelDirectory.publishMany({
-      requestId,
-      operation: "channel.directory-publish",
-    }, rows.map((row): ChannelSpaceDirectoryMutation => {
-      const current = placementBySpace.get(row.space_id)!;
-      return {
-        channelId: row.channel_id,
-        spaceId: row.space_id,
-        shardId: current.shardId,
-        placementEpoch: current.placementEpoch,
-        entityVersion: Number(row.version),
-        state: "active",
-        updatedAt: row.updated_at,
-      };
-    }));
+    await this.channelDirectory.publishMany({ requestId, operation: "channel.directory-publish" },
+      rows.map((row): ChannelSpaceDirectoryMutation => {
+        const current = placementBySpace.get(row.space_id)!;
+        return {
+          channelId: row.channel_id, spaceId: row.space_id, shardId: current.shardId,
+          placementEpoch: current.placementEpoch, entityVersion: Number(row.version),
+          state: "active", updatedAt: row.updated_at,
+        };
+      }));
     if (typeof this.database?.transaction === "function") {
       const targetsBySpace = new Map<string, { targetId: string; publicId: string | null }[]>();
       for (const row of rows) {
-        const list = targetsBySpace.get(row.space_id) ?? [];
-        list.push({ targetId: row.channel_id, publicId: row.public_id });
-        targetsBySpace.set(row.space_id, list);
+        (targetsBySpace.get(row.space_id) ?? targetsBySpace.set(row.space_id, []).get(row.space_id)!)
+          .push({ targetId: row.channel_id, publicId: row.public_id });
       }
       for (const [targetSpaceId, targets] of targetsBySpace) {
         await this.publicShareRoutes.syncTargetSpace(
@@ -926,128 +973,58 @@ export class PostgresSpaceControlRepository {
   }
 
   private async publishCurrentMembershipRoute(
-    requestId: string,
-    currentPlacement: SpacePlacement,
-    userId: string,
+    requestId: string, currentPlacement: SpacePlacement, userId: string,
   ): Promise<void> {
-    const rows = await this.inSpaceSingleRead(
-      requestId,
-      "membership.directory-source",
-      currentPlacement,
-      (transaction) => transaction.query<QueryResultRow & {
-        commit_sequence: string | number;
-        head_updated_at: string;
+    const source = await this.inSpaceSingleRead(requestId, "membership.directory-source", currentPlacement, (tx) =>
+      queryRequired<QueryResultRow & {
+        commit_sequence: string | number; head_updated_at: string;
         role: "owner" | "admin" | "member" | "viewer" | null;
-        membership_version: string | number | null;
-        membership_updated_at: string | null;
-      }>({
-        name: "user_space_membership_route_source_v1",
-        text: `SELECT head.commit_sequence, head.updated_at AS head_updated_at,
-            member.role, member.version AS membership_version,
-            member.updated_at AS membership_updated_at
-          FROM data.space_control_heads head
-          LEFT JOIN data.space_members member ON member.space_id = head.space_id
-            AND member.user_id = $2
-          WHERE head.space_id = $1 LIMIT 1`,
-        values: [currentPlacement.spaceId, userId],
-        maxRows: 1,
-      }),
-    );
-    const source = rows[0];
-    if (!source) throw new SpaceControlError(
-      "membership_directory_source_incomplete", 503,
-      "Membership directory source is incomplete", true,
-    );
+        membership_version: string | number | null; membership_updated_at: string | null;
+      }>(tx, "user_space_membership_route_source_v1", `SELECT head.commit_sequence, head.updated_at AS head_updated_at,
+          member.role, member.version AS membership_version, member.updated_at AS membership_updated_at
+        FROM data.space_control_heads head
+        LEFT JOIN data.space_members member ON member.space_id = head.space_id AND member.user_id = $2
+        WHERE head.space_id = $1 LIMIT 1`, [currentPlacement.spaceId, userId],
+        () => new SpaceControlError("membership_directory_source_incomplete", 503,
+          "Membership directory source is incomplete", true)));
     const active = source.role !== null && source.membership_version !== null;
     const routeVersion = Number(source.commit_sequence);
-    await this.membershipDirectory.publish({
-      requestId,
-      operation: "membership.directory-publish",
-    }, {
-      userId,
-      spaceId: currentPlacement.spaceId,
-      role: active ? source.role! : "viewer",
-      shardId: currentPlacement.shardId,
-      placementEpoch: currentPlacement.placementEpoch,
+    await this.membershipDirectory.publish({ requestId, operation: "membership.directory-publish" }, {
+      userId, spaceId: currentPlacement.spaceId, role: active ? source.role! : "viewer",
+      shardId: currentPlacement.shardId, placementEpoch: currentPlacement.placementEpoch,
       membershipVersion: active ? Number(source.membership_version) : routeVersion,
-      routeVersion,
-      state: active ? "active" : "deleted",
+      routeVersion, state: active ? "active" : "deleted",
       updatedAt: active ? source.membership_updated_at! : source.head_updated_at,
     });
   }
 
   private async publishEntityRoute(
-    requestId: string,
-    currentPlacement: SpacePlacement,
-    entityKind: EntitySpaceRouteKind,
-    entityId: string,
-    sourceQuery: { name: string; text: string },
+    requestId: string, currentPlacement: SpacePlacement, entityKind: EntitySpaceRouteKind,
+    entityId: string, sourceQuery: { name: string; table: string; keyColumn: string },
   ): Promise<void> {
-    const rows = await this.inSpaceSingleRead(
-      requestId,
-      `${entityKind}.directory-source`,
-      currentPlacement,
-      (transaction) => transaction.query<QueryResultRow & {
-        entity_version: string | number;
-        route_version: string | number;
-        updated_at: string;
-      }>({
-        name: sourceQuery.name,
-        text: sourceQuery.text,
-        values: [currentPlacement.spaceId, entityId],
-        maxRows: 1,
-      }),
-    );
-    const source = rows[0];
-    if (!source) throw new SpaceControlError(
-      "entity_directory_source_incomplete", 503,
-      "Entity directory source is incomplete", true,
-    );
-    await this.entityDirectory.publish({
-      requestId,
-      operation: `${entityKind}.directory-publish`,
-    }, {
-      kind: entityKind,
-      entityId,
-      spaceId: currentPlacement.spaceId,
-      shardId: currentPlacement.shardId,
-      placementEpoch: currentPlacement.placementEpoch,
-      entityVersion: Number(source.entity_version),
-      routeVersion: Number(source.route_version),
-      state: "active",
-      updatedAt: source.updated_at,
+    const source = await this.inSpaceSingleRead(requestId, `${entityKind}.directory-source`, currentPlacement, (tx) =>
+      queryRequired<QueryResultRow & { entity_version: string | number; route_version: string | number; updated_at: string }>(
+        tx, sourceQuery.name, `SELECT entity.version AS entity_version, head.commit_sequence AS route_version, head.updated_at
+          FROM ${sourceQuery.table} entity JOIN data.space_control_heads head ON head.space_id = entity.space_id
+          WHERE entity.space_id = $1 AND entity.${sourceQuery.keyColumn} = $2 LIMIT 1`,
+        [currentPlacement.spaceId, entityId],
+        () => new SpaceControlError("entity_directory_source_incomplete", 503,
+          "Entity directory source is incomplete", true)));
+    await this.entityDirectory.publish({ requestId, operation: `${entityKind}.directory-publish` }, {
+      kind: entityKind, entityId, spaceId: currentPlacement.spaceId, shardId: currentPlacement.shardId,
+      placementEpoch: currentPlacement.placementEpoch, entityVersion: Number(source.entity_version),
+      routeVersion: Number(source.route_version), state: "active", updatedAt: source.updated_at,
     });
   }
 
-  private async publishInviteRoute(
-    requestId: string,
-    currentPlacement: SpacePlacement,
-    tokenHash: string,
-  ): Promise<void> {
-    return this.publishEntityRoute(requestId, currentPlacement, "space-invite", tokenHash, {
-      name: "space_invite_route_source_v1",
-      text: `SELECT invite.version AS entity_version, head.commit_sequence AS route_version,
-          head.updated_at FROM data.space_invites invite
-        JOIN data.space_control_heads head ON head.space_id = invite.space_id
-        WHERE invite.space_id = $1 AND invite.token_hash = $2 LIMIT 1`,
-    });
+  private publishInviteRoute(requestId: string, placement: SpacePlacement, tokenHash: string): Promise<void> {
+    return this.publishEntityRoute(requestId, placement, "space-invite", tokenHash,
+      { name: "space_invite_route_source_v1", table: "data.space_invites", keyColumn: "token_hash" });
   }
 
-  private async publishJoinRequestRoute(
-    requestId: string,
-    currentPlacement: SpacePlacement,
-    joinRequestId: string,
-  ): Promise<void> {
-    return this.publishEntityRoute(
-      requestId, currentPlacement, "space-join-request", joinRequestId, {
-        name: "space_join_request_route_source_v1",
-        text: `SELECT request.version AS entity_version,
-            head.commit_sequence AS route_version, head.updated_at
-          FROM data.space_join_requests request
-          JOIN data.space_control_heads head ON head.space_id = request.space_id
-          WHERE request.space_id = $1 AND request.join_request_id = $2 LIMIT 1`,
-      },
-    );
+  private publishJoinRequestRoute(requestId: string, placement: SpacePlacement, joinRequestId: string): Promise<void> {
+    return this.publishEntityRoute(requestId, placement, "space-join-request", joinRequestId,
+      { name: "space_join_request_route_source_v1", table: "data.space_join_requests", keyColumn: "join_request_id" });
   }
 
   async createSpace(input: CreatePostgresSpace): Promise<Record<string, unknown>> {
@@ -1060,89 +1037,46 @@ export class PostgresSpaceControlRepository {
       commandId, spaceId, ownerUserId, name, metadata: input.metadata ?? null,
     });
     return this.transaction({ requestId, operation: "space.create" }, async (transaction) => {
-      const replay = await idempotentReplay(
-        transaction, spaceId, commandId, "create-space", requestDigest,
-      );
+      const replay = await idempotentReplay(transaction, spaceId, commandId, "create-space", requestDigest);
       if (replay) return replay;
-      const existing = await transaction.query({
-        name: "space_create_conflict_v1",
-        text: "SELECT space_id FROM data.spaces WHERE space_id = $1 LIMIT 1",
-        values: [spaceId], maxRows: 1,
-      });
-      if (existing[0]) throw new SpaceControlError("space_exists", 409, "space id already exists");
+      if (await queryOne(transaction, "space_create_conflict_v1",
+        "SELECT space_id FROM data.spaces WHERE space_id = $1 LIMIT 1", [spaceId])) {
+        throw new SpaceControlError("space_exists", 409, "space id already exists");
+      }
       const now = new Date().toISOString();
       rejectBilling(await this.billing.spaceCreation(transaction, {
         ownerUserId, now, personalSpaceIds: input.personalSpaceIds ?? [],
       }));
-      const admission = await transaction.query<QueryResultRow & { state: string }>({
-        name: "space_shard_admission_v1",
-        text: `SELECT state FROM control.postgres_shards
-          WHERE shard_id = $1 FOR SHARE`,
-        values: [this.shardId], maxRows: 1,
-      });
-      if (admission[0]?.state !== "active") {
-        throw new SpaceControlError(
-          "postgres_shard_admission_closed",
-          503,
-          "PostgreSQL shard is not accepting new Spaces",
-          true,
-          { shardId: this.shardId, state: admission[0]?.state ?? "missing" },
-        );
+      const admission = await queryOne<QueryResultRow & { state: string }>(transaction, "space_shard_admission_v1",
+        "SELECT state FROM control.postgres_shards WHERE shard_id = $1 FOR SHARE", [this.shardId]);
+      if (admission?.state !== "active") {
+        throw new SpaceControlError("postgres_shard_admission_closed", 503,
+          "PostgreSQL shard is not accepting new Spaces", true,
+          { shardId: this.shardId, state: admission?.state ?? "missing" });
       }
-      const ranks = await transaction.query<QueryResultRow & { value: string }>({
-        name: "space_search_rank_allocate_v1",
-        text: `SELECT 'pg:' || lpad(nextval('data.search_rank_sequence_v1')::text, 20, '0') AS value`,
-        maxRows: 1,
-      });
-      const searchRankSeq = ranks[0]!.value;
-      await transaction.query({
-        name: "space_placement_create_v1",
-        text: `INSERT INTO control.space_placement
+      const searchRankSeq = (await queryOne<QueryResultRow & { value: string }>(transaction, "space_search_rank_allocate_v1",
+        "SELECT 'pg:' || lpad(nextval('data.search_rank_sequence_v1')::text, 20, '0') AS value"))!.value;
+      await execQuery(transaction, "space_placement_create_v1", `INSERT INTO control.space_placement
           (space_id, shard_id, placement_epoch, state, target_shard_id, plan_class, created_at, updated_at)
-          VALUES ($1, $2, 1, 'active', NULL, 'migration-default', $3, $3)`,
-        values: [spaceId, this.shardId, now], maxRows: 0,
-      });
-      await transaction.query({
-        name: "space_create_v2",
-        text: `INSERT INTO data.spaces
-          (space_id, owner_user_id, name, search_rank_sequence, version,
-           metadata_json, created_at, updated_at)
+          VALUES ($1, $2, 1, 'active', NULL, 'migration-default', $3, $3)`, [spaceId, this.shardId, now]);
+      await execQuery(transaction, "space_create_v2", `INSERT INTO data.spaces
+          (space_id, owner_user_id, name, search_rank_sequence, version, metadata_json, created_at, updated_at)
           VALUES ($1, $2, $3, $4, 1, $5::jsonb, $6, $6)`,
-        values: [spaceId, ownerUserId, name, searchRankSeq,
-          input.metadata ? JSON.stringify(input.metadata) : null, now], maxRows: 0,
+        [spaceId, ownerUserId, name, searchRankSeq, input.metadata ? JSON.stringify(input.metadata) : null, now]);
+      await addSpaceMember(transaction, {
+        memberName: "space_owner_create_v1", directoryName: "user_space_directory_create_v1",
+        spaceId, userId: ownerUserId, role: "owner", at: now,
       });
-      await insertSpaceMember(transaction, {
-        name: "space_owner_create_v1", spaceId, userId: ownerUserId, role: "owner",
-        version: 1, email: null, displayName: null, avatarUrl: null,
-        createdAt: now, updatedAt: now,
-      });
-      await transaction.query({
-        name: "user_space_directory_create_v1",
-        text: `INSERT INTO control.user_space_memberships
-          (user_id, space_id, role, membership_version, updated_at)
-          VALUES ($1, $2, 'owner', 1, $3)`,
-        values: [ownerUserId, spaceId, now], maxRows: 0,
-      });
-      await transaction.query({
-        name: "user_space_membership_route_create_v1",
-        text: `INSERT INTO control.user_space_membership_routes
-          (user_id,space_id,role,shard_id,placement_epoch,membership_version,
-           route_version,state,updated_at)
-          VALUES ($1,$2,'owner',$3,1,1,1,'active',$4)`,
-        values: [ownerUserId, spaceId, this.shardId, now], maxRows: 0,
-      });
+      await execQuery(transaction, "user_space_membership_route_create_v1", `INSERT INTO control.user_space_membership_routes
+          (user_id,space_id,role,shard_id,placement_epoch,membership_version,route_version,state,updated_at)
+          VALUES ($1,$2,'owner',$3,1,1,1,'active',$4)`, [ownerUserId, spaceId, this.shardId, now]);
       await this.billing.spaceCreated(transaction, { spaceId, now });
-      await transaction.query({
-        name: "space_control_head_create_v1",
-        text: `INSERT INTO data.space_control_heads (space_id, commit_sequence, updated_at)
-          VALUES ($1, 1, $2)`,
-        values: [spaceId, now], maxRows: 0,
-      });
-      const result: Record<string, unknown> = {
-        id: spaceId, ownerUserId, name,
-        ...(input.metadata ? { metadata: input.metadata } : {}),
+      await execQuery(transaction, "space_control_head_create_v1",
+        "INSERT INTO data.space_control_heads (space_id, commit_sequence, updated_at) VALUES ($1, 1, $2)", [spaceId, now]);
+      const result: Record<string, unknown> = compact({
+        id: spaceId, ownerUserId, name, metadata: input.metadata,
         version: 1, searchRankSeq, changeSeq: 1, createdAt: now, updatedAt: now,
-      };
+      });
       await commitSpaceCommand(transaction, {
         name: "space_create_outbox_v1", spaceId, commitSequence: 1, aggregateKind: "space",
         aggregateId: spaceId, commandId, commandKind: "create-space", requestDigest, result, at: now,
@@ -1154,44 +1088,27 @@ export class PostgresSpaceControlRepository {
   async mutateSpace(input: PostgresSpaceMutation): Promise<Record<string, unknown>> {
     const { requestId, commandId, actorUserId, spaceId } = actorCommand(input);
     const closure = input.kind === "space_delete" ? input.accountClosure : undefined;
-    let closureMode: AccountSpaceClosureMode | undefined;
-    if (closure) closureMode = assertAccountSpaceClosureAuthorization(closure, actorUserId, spaceId);
+    let closureMode = closure ? assertAccountSpaceClosureAuthorization(closure, actorUserId, spaceId) : undefined;
     const at = iso(input.at);
     requireExpectedVersion(input.expectedVersion, 1);
     const requestDigest = await digest(input);
-    return this.inSpace(requestId, `space.${input.kind}`, spaceId, async (transaction) => {
-      if (closure) await assertAccountSpaceActionAdmitted(transaction,actorUserId);
-      const replay = await idempotentReplay(
-        transaction, spaceId, commandId, input.kind, requestDigest,
-      );
-      if (replay) return replay;
-      const spaces = await transaction.query<SpaceRow & {
-        version: string | number; search_rank_sequence: string;
-      }>({
-        name: "space_mutation_lock_v2",
-        text: `SELECT space_id,owner_user_id,name,metadata_json,version,
-            search_rank_sequence,created_at,updated_at
-          FROM data.spaces WHERE space_id = $1 FOR UPDATE`,
-        values: [spaceId], maxRows: 1,
-      });
-      const current = requireSpaceRow(spaces);
+    return this.inSpaceCommand({
+      requestId, operation: `space.${input.kind}`, space: spaceId,
+      commandId, commandKind: input.kind, requestDigest,
+      headName: "space_mutation_head_v1", outboxName: "space_mutation_outbox_v1", aggregateKind: "space",
+      beforeReplay: closure ? (tx) => assertAccountSpaceActionAdmitted(tx, actorUserId) : undefined,
+    }, async (transaction, advanceHead) => {
+      const current = await queryRequired<SpaceRow & { version: string | number; search_rank_sequence: string }>(
+        transaction, "space_mutation_lock_v2",
+        `SELECT ${SPACE_COLUMNS_SQL},version,search_rank_sequence FROM data.spaces WHERE space_id = $1 FOR UPDATE`,
+        [spaceId], errNotFound("not_found", "Space not found"));
       if (closure) {
         closureMode = assertAccountSpaceClosureAuthorization(closure, actorUserId, spaceId, current.name);
         if (current.owner_user_id !== actorUserId) throw new SpaceControlError("forbidden", 403, "Space owner required");
-        if (closureMode === "admin_solo") {
-          const others = await transaction.query({
-            name: "space_delete_admin_solo_check_v1",
-            text: "SELECT user_id FROM data.space_members WHERE space_id = $1 AND user_id <> $2 LIMIT 1",
-            values: [spaceId, actorUserId],
-            maxRows: 1,
-          });
-          if (others.length > 0) {
-            throw new SpaceControlError(
-              "admin_delete_shared_owned_space",
-              409,
-              "Cannot close a Space that has other members during admin account deletion",
-            );
-          }
+        if (closureMode === "admin_solo" && await queryOne(transaction, "space_delete_admin_solo_check_v1",
+          "SELECT user_id FROM data.space_members WHERE space_id = $1 AND user_id <> $2 LIMIT 1", [spaceId, actorUserId])) {
+          throw new SpaceControlError("admin_delete_shared_owned_space", 409,
+            "Cannot close a Space that has other members during admin account deletion");
         }
       }
       if (input.kind === "space_delete") {
@@ -1200,65 +1117,41 @@ export class PostgresSpaceControlRepository {
         const scheduled = await lockSpaceDeletion(transaction, spaceId);
         if (scheduled?.state === "scheduled" && scheduled.owner_user_id === actorUserId) {
           return {
-            commandId, kind: input.kind, entityId: spaceId, entityVersion: Number(current.version),
-            reused: true, projectionMutations: [], recipientChanges: [], stopTargets: [], instancesKilled: 0,
-            deletion: serializeSpaceDeletion(scheduled),
+            skipStore: true,
+            result: {
+              commandId, kind: input.kind, entityId: spaceId, entityVersion: Number(current.version),
+              reused: true, projectionMutations: [], recipientChanges: [], stopTargets: [], instancesKilled: 0,
+              deletion: serializeSpaceDeletion(scheduled),
+            },
           };
         }
       }
       const expectedVersion = input.expectedVersion ?? Number(current.version);
-      if (Number(current.version) !== expectedVersion) {
-        throw new SpaceControlError("conflict", 409, "Space version conflict");
-      }
-      const actors = await transaction.query<QueryResultRow & { role: string }>({
-        name: "space_mutation_actor_v1",
-        text: "SELECT role FROM data.space_members WHERE space_id = $1 AND user_id = $2 LIMIT 1",
-        values: [spaceId, actorUserId], maxRows: 1,
-      });
-      const role = actors[0]?.role;
+      assertVersionMatch(current.version, expectedVersion, "Space version conflict");
+      const role = await spaceMemberRole(transaction, "space_mutation_actor_v1", spaceId, actorUserId);
       if (input.kind === "space_delete" ? role !== "owner" : role !== "owner" && role !== "admin") {
-        throw new SpaceControlError(
-          "forbidden", 403, input.kind === "space_delete" ? "Space owner required" : "Space admin required",
-        );
+        throw new SpaceControlError("forbidden", 403, input.kind === "space_delete" ? "Space owner required" : "Space admin required");
       }
       const nextVersion = expectedVersion + 1;
-      const projectionMutations = [{
-        entityKind: "space", entityId: spaceId, entityVersion: nextVersion,
-        visibilityScopeId: `space:${spaceId}`,
-        operation: input.kind === "space_delete" ? "tombstone" : "upsert",
-        searchRankSeq: current.search_rank_sequence,
-      }];
+      const projectionMutations = [spaceProjection(
+        spaceId, nextVersion, input.kind === "space_delete" ? "tombstone" : "upsert", current.search_rank_sequence,
+      )];
       if (input.kind === "space_update") {
         const name = input.name === undefined ? current.name : bounded(input.name, "name", 200);
-        const updated = await transaction.query({
-          name: "space_update_v2",
-          text: `UPDATE data.spaces SET name=$2,metadata_json=$3::jsonb,
-              version=$4,updated_at=$5 WHERE space_id=$1 AND version=$6 RETURNING space_id`,
-          values: [spaceId, name,
-            input.metadata === undefined
-              ? current.metadata_json === null ? null : JSON.stringify(current.metadata_json)
-              : JSON.stringify(input.metadata),
-            nextVersion, at, expectedVersion],
-          maxRows: 1,
-        });
-        if (!updated[0]) throw new SpaceControlError("conflict", 409, "Space changed");
+        await queryRequired(transaction, "space_update_v2", `UPDATE data.spaces SET name=$2,metadata_json=$3::jsonb,
+            version=$4,updated_at=$5 WHERE space_id=$1 AND version=$6 RETURNING space_id`,
+          [spaceId, name, input.metadata === undefined
+            ? current.metadata_json === null ? null : JSON.stringify(current.metadata_json)
+            : JSON.stringify(input.metadata), nextVersion, at, expectedVersion], errConflict("Space changed"));
       } else {
         rejectBilling(await this.billing.spaceDeletion(transaction, {
-          spaceId,
-          now: at,
-          ...(closureMode === "self" ? { intent: "account-deletion" as const } : {}),
+          spaceId, now: at, ...(closureMode === "self" ? { intent: "account-deletion" as const } : {}),
         }));
-        const advanced = await transaction.query({
-          name: "space_delete_advance_v1",
-          text: `UPDATE data.spaces SET version=$2, updated_at=$3
-            WHERE space_id=$1 AND version=$4 RETURNING space_id`,
-          values: [spaceId, nextVersion, at, expectedVersion], maxRows: 1,
-        });
-        if (!advanced[0]) throw new SpaceControlError("conflict", 409, "Space changed");
+        await queryRequired(transaction, "space_delete_advance_v1",
+          "UPDATE data.spaces SET version=$2, updated_at=$3 WHERE space_id=$1 AND version=$4 RETURNING space_id",
+          [spaceId, nextVersion, at, expectedVersion], errConflict("Space changed"));
       }
-      const commitSequence = await requiredControlHead(transaction, {
-        name: "space_mutation_head_v1", spaceId, at,
-      });
+      const commitSequence = await advanceHead(at);
       const result: Record<string, unknown> = {
         commandId, kind: input.kind, entityId: spaceId, entityVersion: nextVersion,
         reused: false, projectionMutations, recipientChanges: [],
@@ -1267,30 +1160,21 @@ export class PostgresSpaceControlRepository {
         const { deletion, members } = await scheduleSpaceDeletion(transaction, {
           spaceId, spaceName: current.name, ownerUserId: actorUserId, at, commitSequence,
         });
-        const channels = await transaction.query<QueryResultRow & { channel_id: string }>({
-          name: "space_delete_channels_v1",
-          text: `SELECT channel_id FROM data.channels WHERE space_id=$1
-            ORDER BY channel_id LIMIT ${CHANNEL_TREE_MAX}`,
-          values: [spaceId], maxRows: CHANNEL_TREE_MAX,
-        });
+        const channels = await queryRows<QueryResultRow & { channel_id: string }>(transaction, "space_delete_channels_v1",
+          `SELECT channel_id FROM data.channels WHERE space_id=$1 ORDER BY channel_id LIMIT ${CHANNEL_TREE_MAX}`,
+          [spaceId], CHANNEL_TREE_MAX);
         if (channels.length >= CHANNEL_TREE_MAX) {
           throw new SpaceControlError("conflict", 409, "Space has too many Channels to delete at once");
         }
-        const stopped = await terminalizeArchivedChannelTree(
-          transaction, channels.map((row) => row.channel_id), at,
-        );
-        result.deletion = deletion;
-        result.stopTargets = stopped.archiveStopTargets;
-        result.instancesKilled = stopped.instancesKilled;
-        result.recipientChanges = members.map((member) => ({
-          userId: member.userId, visibilityScopeId: `space:${spaceId}`, change: "revoked",
-        }));
+        const stopped = await terminalizeArchivedChannelTree(transaction, channels.map((row) => row.channel_id), at);
+        Object.assign(result, {
+          deletion, stopTargets: stopped.archiveStopTargets, instancesKilled: stopped.instancesKilled,
+          recipientChanges: members.map((member) => ({
+            userId: member.userId, visibilityScopeId: `space:${spaceId}`, change: "revoked",
+          })),
+        });
       }
-      await commitSpaceCommand(transaction, {
-        name: "space_mutation_outbox_v1", spaceId, commitSequence, aggregateKind: "space",
-        aggregateId: spaceId, commandId, commandKind: input.kind, requestDigest, result, at,
-      });
-      return result;
+      return { result, aggregateId: spaceId, at };
     });
   }
 
@@ -1308,17 +1192,12 @@ export class PostgresSpaceControlRepository {
       throw error;
     });
     const requestDigest = await digest(input);
-    return this.transaction({
-      isolation: "serializable",
-      requestId,
-      operation: "space.space_restore",
-      placement: { spaceId, shardId: placement.shardId, placementEpoch: placement.placementEpoch },
-    }, async (transaction) => {
-      await assertAccountSpaceActionAdmitted(transaction,actorUserId);
-      const replay = await idempotentReplay(
-        transaction, spaceId, commandId, "space_restore", requestDigest,
-      );
-      if (replay) return replay;
+    return this.inSpaceCommand({
+      requestId, operation: "space.space_restore", space: placement,
+      commandId, commandKind: "space_restore", requestDigest,
+      headName: "space_restore_head_v1", outboxName: "space_mutation_outbox_v1", aggregateKind: "space",
+      beforeReplay: (tx) => assertAccountSpaceActionAdmitted(tx, actorUserId),
+    }, async (transaction, advanceHead) => {
       const deletion = await lockSpaceDeletion(transaction, spaceId);
       // Only the owner learns that a deleted Space exists.
       if (!deletion || deletion.owner_user_id !== actorUserId) {
@@ -1327,50 +1206,35 @@ export class PostgresSpaceControlRepository {
       if (deletion.state !== "scheduled") {
         throw new SpaceControlError("space_purge_started", 409, "Space deletion has already started");
       }
-      const spaces = await transaction.query<QueryResultRow & {
-        version: string | number; search_rank_sequence: string;
-      }>({
-        name: "space_restore_lock_v1",
-        text: "SELECT version,search_rank_sequence FROM data.spaces WHERE space_id=$1 FOR UPDATE",
-        values: [spaceId], maxRows: 1,
-      });
-      const current = requireSpaceRow(spaces);
+      const current = await queryRequired<QueryResultRow & { version: string | number; search_rank_sequence: string }>(
+        transaction, "space_restore_lock_v1",
+        "SELECT version,search_rank_sequence FROM data.spaces WHERE space_id=$1 FOR UPDATE",
+        [spaceId], errNotFound("not_found", "Space not found"));
       const nextVersion = Number(current.version) + 1;
-      await transaction.query({
-        name: "space_restore_advance_v1",
-        text: "UPDATE data.spaces SET version=$2, updated_at=$3 WHERE space_id=$1",
-        values: [spaceId, nextVersion, at], maxRows: 0,
-      });
-      const commitSequence = await requiredControlHead(transaction, {
-        name: "space_restore_head_v1", spaceId, at,
-      });
-      const deletedAccounts = await this.database.transaction({requestId,operation:"space.restore-account-status"}, tx => tx.query<{user_id:string}>({
-        name:"space_restore_deleted_accounts_v2",text:`SELECT member.user_id FROM unnest($1::text[]) AS member(user_id)
-          WHERE ${accountRevokedSql("member.user_id")}`,
-        values:[[...new Set([deletion.owner_user_id,...(deletion.members_json ?? []).map(member=>member.userId)])]],maxRows:10_000}));
-      if(deletedAccounts.some(row=>row.user_id===actorUserId)) throw new SpaceControlError("forbidden",403,"Deleted accounts cannot restore Spaces");
+      await execQuery(transaction, "space_restore_advance_v1",
+        "UPDATE data.spaces SET version=$2, updated_at=$3 WHERE space_id=$1", [spaceId, nextVersion, at]);
+      const commitSequence = await advanceHead(at);
+      const deletedAccounts = await this.database.transaction({ requestId, operation: "space.restore-account-status" },
+        (tx) => queryRows<{ user_id: string }>(tx, "space_restore_deleted_accounts_v2",
+          `SELECT member.user_id FROM unnest($1::text[]) AS member(user_id) WHERE ${accountRevokedSql("member.user_id")}`,
+          [[...new Set([deletion.owner_user_id, ...(deletion.members_json ?? []).map((member) => member.userId)])]], 10_000));
+      if (deletedAccounts.some((row) => row.user_id === actorUserId)) {
+        throw new SpaceControlError("forbidden", 403, "Deleted accounts cannot restore Spaces");
+      }
       const members = await restoreSpaceDeletion(transaction, {
-        deletedUserIds: deletedAccounts.map(row=>row.user_id),
-        deletion, at, commitSequence,
+        deletedUserIds: deletedAccounts.map((row) => row.user_id), deletion, at, commitSequence,
         placement: { shardId: placement.shardId, placementEpoch: placement.placementEpoch },
       });
-      const result: Record<string, unknown> = {
-        commandId, kind: "space_restore", entityId: spaceId, entityVersion: nextVersion,
-        reused: false,
-        projectionMutations: [{
-          entityKind: "space", entityId: spaceId, entityVersion: nextVersion,
-          visibilityScopeId: `space:${spaceId}`, operation: "upsert",
-          searchRankSeq: current.search_rank_sequence,
-        }],
-        recipientChanges: members.map((member) => ({
-          userId: member.userId, visibilityScopeId: `space:${spaceId}`, change: "granted",
-        })),
+      return {
+        aggregateId: spaceId, at,
+        result: {
+          commandId, kind: "space_restore", entityId: spaceId, entityVersion: nextVersion, reused: false,
+          projectionMutations: [spaceProjection(spaceId, nextVersion, "upsert", current.search_rank_sequence)],
+          recipientChanges: members.map((member) => ({
+            userId: member.userId, visibilityScopeId: `space:${spaceId}`, change: "granted",
+          })),
+        },
       };
-      await commitSpaceCommand(transaction, {
-        name: "space_mutation_outbox_v1", spaceId, commitSequence, aggregateKind: "space",
-        aggregateId: spaceId, commandId, commandKind: "space_restore", requestDigest, result, at,
-      });
-      return result;
     });
   }
 
@@ -1380,8 +1244,9 @@ export class PostgresSpaceControlRepository {
   }): Promise<Record<string, unknown>[]> {
     const requestId = bounded(input.requestId, "requestId", 200);
     const ownerUserId = bounded(input.ownerUserId, "ownerUserId");
-    return this.database.transaction({ requestId, operation: "space.deletions.list", statement: "single_read" },
-      (transaction) => listScheduledSpaceDeletions(transaction, ownerUserId));
+    return runControlCommand(this.database, {
+      context: { requestId, operation: "space.deletions.list" }, singleRead: true,
+    }, (transaction) => listScheduledSpaceDeletions(transaction, ownerUserId));
   }
 
   /**
@@ -1445,74 +1310,45 @@ export class PostgresSpaceControlRepository {
       throw new SpaceControlError("invalid_command", 400, "A member creation policy change is required");
     }
     const requestDigest = await digest(input);
-    return this.inSpace(requestId, "membership.creation-policy", spaceId, async (transaction) => {
-      const replay = await idempotentReplay(
-        transaction, spaceId, commandId, "space_member_creation_policy_update", requestDigest,
-      );
-      if (replay) return replay;
+    return this.inSpaceCommand({
+      requestId, operation: "membership.creation-policy", space: spaceId,
+      commandId, commandKind: "space_member_creation_policy_update", requestDigest,
+      headName: "space_member_policy_head_v1", outboxName: "space_member_policy_outbox_v1", aggregateKind: "space",
+    }, async (transaction) => {
       await requireSpaceAdmin(transaction, "space_member_policy_admin_v1", spaceId, actorUserId);
-      const policies = await transaction.query<QueryResultRow & {
+      const current = await queryOne<QueryResultRow & {
         agent_creation_policy: "members" | "admins";
         automation_creation_policy: "members" | "admins";
         version: string | number;
-      }>({
-        name: "space_member_policy_lock_v2",
-        text: `SELECT agent_creation_policy,automation_creation_policy,version
-          FROM data.space_member_creation_policies WHERE space_id=$1 FOR UPDATE`,
-        values: [spaceId], maxRows: 1,
-      });
-      const current = policies[0];
+      }>(transaction, "space_member_policy_lock_v2", `SELECT agent_creation_policy,automation_creation_policy,version
+        FROM data.space_member_creation_policies WHERE space_id=$1 FOR UPDATE`, [spaceId]);
       const expectedVersion = input.expectedVersion ?? Number(current?.version ?? 0);
-      if ((!current && expectedVersion !== 0) ||
-          (current && Number(current.version) !== expectedVersion)) {
-        throw new SpaceControlError("conflict", 409, "Member creation policy version conflict");
-      }
-      const agentCreation = input.agentCreation ??
-        current?.agent_creation_policy ?? "members";
-      const automationCreation = input.automationCreation ??
-        current?.automation_creation_policy ?? "members";
+      assertVersionMatch(current?.version, expectedVersion, "Member creation policy version conflict");
+      const agentCreation = input.agentCreation ?? current?.agent_creation_policy ?? "members";
+      const automationCreation = input.automationCreation ?? current?.automation_creation_policy ?? "members";
       if (current && agentCreation === current.agent_creation_policy &&
           automationCreation === current.automation_creation_policy) {
         throw new SpaceControlError("conflict", 409, "Member creation policy does not change");
       }
       const nextVersion = expectedVersion + 1;
-      const written = await transaction.query({
-        name: "space_member_policy_upsert_v2",
-        text: `INSERT INTO data.space_member_creation_policies
-          (space_id,agent_creation_policy,automation_creation_policy,version,
-           updated_by_user_id,created_at,updated_at)
+      await queryRequired(transaction, "space_member_policy_upsert_v2", `INSERT INTO data.space_member_creation_policies
+          (space_id,agent_creation_policy,automation_creation_policy,version,updated_by_user_id,created_at,updated_at)
           VALUES ($1,$2,$3,$4,$5,$6,$6) ON CONFLICT (space_id) DO UPDATE SET
             agent_creation_policy=EXCLUDED.agent_creation_policy,
             automation_creation_policy=EXCLUDED.automation_creation_policy,
-            version=EXCLUDED.version,updated_by_user_id=EXCLUDED.updated_by_user_id,
-            updated_at=EXCLUDED.updated_at
+            version=EXCLUDED.version,updated_by_user_id=EXCLUDED.updated_by_user_id,updated_at=EXCLUDED.updated_at
           WHERE data.space_member_creation_policies.version=$7 RETURNING space_id`,
-        values: [spaceId, agentCreation, automationCreation, nextVersion,
-          actorUserId, at, expectedVersion], maxRows: 1,
-      });
-      if (!written[0]) throw new SpaceControlError("conflict", 409, "Member creation policy changed");
-      const spaces = await transaction.query<QueryResultRow & { version: string | number }>({
-        name: "space_member_policy_space_advance_v1",
-        text: "UPDATE data.spaces SET version=version+1,updated_at=$2 WHERE space_id=$1 RETURNING version",
-        values: [spaceId, at], maxRows: 1,
-      });
-      if (!spaces[0]) throw new SpaceControlError("not_found", 404, "Space not found");
-      const commitSequence = await requiredControlHead(transaction, {
-        name: "space_member_policy_head_v1", spaceId, at,
-      });
-      const result: Record<string, unknown> = {
-        commandId, kind: "space_member_creation_policy_update", entityId: spaceId,
-        entityVersion: nextVersion, reused: false,
-        projectionMutations: [{ entityKind: "space", entityId: spaceId,
-          entityVersion: Number(spaces[0].version), visibilityScopeId: `space:${spaceId}`,
-          operation: "upsert" }], recipientChanges: [],
+        [spaceId, agentCreation, automationCreation, nextVersion, actorUserId, at, expectedVersion],
+        errConflict("Member creation policy changed"));
+      const spaceVersion = await advanceSpaceVersion(transaction, "space_member_policy_space_advance_v1", spaceId, at);
+      return {
+        aggregateId: spaceId, at,
+        result: {
+          commandId, kind: "space_member_creation_policy_update", entityId: spaceId,
+          entityVersion: nextVersion, reused: false,
+          projectionMutations: [spaceProjection(spaceId, spaceVersion, "upsert")], recipientChanges: [],
+        },
       };
-      await commitSpaceCommand(transaction, {
-        name: "space_member_policy_outbox_v1", spaceId, commitSequence, aggregateKind: "space",
-        aggregateId: spaceId, commandId, commandKind: "space_member_creation_policy_update", requestDigest,
-        result, at,
-      });
-      return result;
     });
   }
 
@@ -1522,68 +1358,42 @@ export class PostgresSpaceControlRepository {
     principal: SpaceControlPrincipal;
   }): Promise<Record<string, unknown>> {
     const { requestId, spaceId, principalId } = principalScope(input);
-    const placement = await this.placement(requestId, "space.get", spaceId);
-    return this.database.transaction({
-      requestId,
-      operation: "space.get",
-      statement: "single_read",
-      placement: { spaceId, shardId: placement.shardId, placementEpoch: placement.placementEpoch },
-    }, async (transaction) => {
+    return this.inSpaceSingleRead(requestId, "space.get", spaceId, async (transaction) => {
       // Keep authorization, members, policies and admin pending-request count in
       // one snapshot, including on the single read's fresh-connection recovery.
-      const rows = await transaction.query<SpaceRow & {
+      const row = await queryRequired<SpaceRow & {
         members_json: readonly MemberRow[] | null;
         agent_creation_policy: string | null;
         automation_creation_policy: string | null;
         pending_join_request_count: string | number | null;
-      }>({
-        name: "space_get_v5",
-        text: `SELECT s.space_id, s.owner_user_id, s.name, s.metadata_json,
-            s.created_at, s.updated_at,
-            COALESCE((
-              SELECT jsonb_agg(jsonb_build_object(
-                'space_id', m.space_id, 'user_id', m.user_id, 'role', m.role,
-                'email', m.email, 'display_name', m.display_name, 'created_at', m.created_at,
-                'profile_name', u.name, 'profile_handle', u.handle,
-                'profile_avatar_url', u.image, 'profile_bio', u.bio,
-                'profile_time_zone', u.time_zone, 'profile_version', u.profile_version
-              ) ORDER BY m.user_id)
-              FROM (
-                SELECT space_id, user_id, role, email, display_name, created_at
-                FROM data.space_members WHERE space_id = s.space_id
-                ORDER BY user_id LIMIT 10000
-              ) m
-              LEFT JOIN control.auth_users u ON u.id = m.user_id
-            ), '[]'::jsonb) AS members_json,
-            policy.agent_creation_policy, policy.automation_creation_policy,
-            CASE WHEN $3 = 'user' AND EXISTS (
-              SELECT 1 FROM data.space_members admin
-              WHERE admin.space_id = s.space_id AND admin.user_id = $2
-                AND admin.role IN ('owner','admin')
-            ) THEN (
-              SELECT COUNT(*)::bigint FROM data.space_join_requests req
-              WHERE req.space_id = s.space_id AND req.status = 'pending'
-            ) END AS pending_join_request_count
-          FROM data.spaces s
-          LEFT JOIN data.space_member_creation_policies policy ON policy.space_id = s.space_id
-          WHERE s.space_id = $1 AND (
-            ($3 = 'user' AND EXISTS (SELECT 1 FROM data.space_members m
-              WHERE m.space_id = s.space_id AND m.user_id = $2))
-            OR ($3 = 'agent' AND ${agentInSpacePredicate("s.space_id", "$2")})
-          ) LIMIT 1`,
-        values: [spaceId, principalId, input.principal.kind], maxRows: 1,
-      });
-      const row = rows[0];
-      if (!row) throw new SpaceControlError("space_not_found", 404, "Space not found");
-      return serializeSpace(
-        row,
-        Array.isArray(row.members_json) ? row.members_json : [],
-        row.agent_creation_policy != null || row.automation_creation_policy != null
-          ? { agent_creation_policy: row.agent_creation_policy,
-            automation_creation_policy: row.automation_creation_policy }
-          : undefined,
-        row.pending_join_request_count == null ? undefined : Number(row.pending_join_request_count),
-      );
+      }>(transaction, "space_get_v5", `SELECT s.space_id, s.owner_user_id, s.name, s.metadata_json,
+          s.created_at, s.updated_at,
+          COALESCE((
+            SELECT ${SPACE_MEMBER_JSONB_SQL}
+            FROM (
+              SELECT space_id, user_id, role, email, display_name, created_at
+              FROM data.space_members WHERE space_id = s.space_id
+              ORDER BY user_id LIMIT 10000
+            ) m
+            LEFT JOIN control.auth_users u ON u.id = m.user_id
+          ), '[]'::jsonb) AS members_json,
+          policy.agent_creation_policy, policy.automation_creation_policy,
+          CASE WHEN $3 = 'user' AND EXISTS (
+            SELECT 1 FROM data.space_members admin
+            WHERE admin.space_id = s.space_id AND admin.user_id = $2
+              AND admin.role IN ('owner','admin')
+          ) THEN (
+            SELECT COUNT(*)::bigint FROM data.space_join_requests req
+            WHERE req.space_id = s.space_id AND req.status = 'pending'
+          ) END AS pending_join_request_count
+        FROM data.spaces s
+        LEFT JOIN data.space_member_creation_policies policy ON policy.space_id = s.space_id
+        WHERE s.space_id = $1 AND (
+          ($3 = 'user' AND EXISTS (SELECT 1 FROM data.space_members m
+            WHERE m.space_id = s.space_id AND m.user_id = $2))
+          OR ($3 = 'agent' AND ${agentInSpacePredicate("s.space_id", "$2")})
+        ) LIMIT 1`, [spaceId, principalId, input.principal.kind], errNotFound("space_not_found", "Space not found"));
+      return serializeHydratedSpaceRow(row);
     });
   }
 
@@ -1607,28 +1417,21 @@ export class PostgresSpaceControlRepository {
     const byShard = new Map<string, typeof page>();
     for (const route of page) {
       const current = byShard.get(route.shardId) ?? [];
-      byShard.set(route.shardId, [...current, route]);
+      current.push(route);
+      byShard.set(route.shardId, current);
     }
     const hydrated = (await Promise.all([...byShard.values()].map(async (group) => {
       const anchor = group[0]!;
       return this.transaction({
-        statement: "single_read",
-        requestId,
-        operation: "space.list-shard",
-        placement: {
-          spaceId: anchor.spaceId,
-          shardId: anchor.shardId,
-          placementEpoch: anchor.placementEpoch,
-        },
+        statement: "single_read", requestId, operation: "space.list-shard",
+        placement: { spaceId: anchor.spaceId, shardId: anchor.shardId, placementEpoch: anchor.placementEpoch },
       }, async (transaction) => {
-        const rows = await transaction.query<SpaceRow & {
+        const rows = await queryRows<SpaceRow & {
           members_json: MemberRow[];
           agent_creation_policy: string | null;
           automation_creation_policy: string | null;
           pending_join_request_count: number | null;
-        }>({
-          name: "space_list_shard_hydrated_v1",
-          text: `WITH target_spaces AS (
+        }>(transaction, "space_list_shard_hydrated_v1", `WITH target_spaces AS (
               SELECT space.space_id, space.owner_user_id, space.name,
                 space.metadata_json, space.created_at, space.updated_at
               FROM data.spaces space
@@ -1637,21 +1440,7 @@ export class PostgresSpaceControlRepository {
               ORDER BY space.space_id LIMIT $3
             ),
             members_by_space AS (
-              SELECT m.space_id,
-                jsonb_agg(jsonb_build_object(
-                  'space_id', m.space_id,
-                  'user_id', m.user_id,
-                  'role', m.role,
-                  'email', m.email,
-                  'display_name', m.display_name,
-                  'created_at', m.created_at,
-                  'profile_name', u.name,
-                  'profile_handle', u.handle,
-                  'profile_avatar_url', u.image,
-                  'profile_bio', u.bio,
-                  'profile_time_zone', u.time_zone,
-                  'profile_version', u.profile_version
-                ) ORDER BY m.user_id) AS members_json
+              SELECT m.space_id, ${SPACE_MEMBER_JSONB_SQL} AS members_json
               FROM data.space_members m
               LEFT JOIN control.auth_users u ON u.id = m.user_id
               WHERE m.space_id IN (SELECT space_id FROM target_spaces)
@@ -1676,24 +1465,8 @@ export class PostgresSpaceControlRepository {
             LEFT JOIN members_by_space mb ON mb.space_id = s.space_id
             LEFT JOIN data.space_member_creation_policies p ON p.space_id = s.space_id
             LEFT JOIN pending_by_space pb ON pb.space_id = s.space_id
-            ORDER BY s.space_id`,
-          values: [principalId, group.map((route) => route.spaceId), group.length],
-          maxRows: group.length,
-        });
-        return rows.map((row) => serializeSpace(
-          row,
-          Array.isArray(row.members_json) ? row.members_json : [],
-          row.agent_creation_policy !== null || row.automation_creation_policy !== null
-            ? {
-              space_id: row.space_id,
-              agent_creation_policy: row.agent_creation_policy,
-              automation_creation_policy: row.automation_creation_policy,
-            }
-            : undefined,
-          row.pending_join_request_count === null || row.pending_join_request_count === undefined
-            ? undefined
-            : Number(row.pending_join_request_count),
-        ));
+            ORDER BY s.space_id`, [principalId, group.map((route) => route.spaceId), group.length], group.length);
+        return rows.map(serializeHydratedSpaceRow);
       });
     }))).flat();
     const bySpace = new Map(hydrated.map((space) => [String(space.id), space]));
@@ -1713,38 +1486,23 @@ export class PostgresSpaceControlRepository {
   ): Promise<Record<string, unknown>[]> {
     if (spaces.length === 0) return [];
     const ids = spaces.map((space) => space.space_id);
-    const members = await transaction.query<MemberRow>({
-      name: "space_members_hydrate_v2",
-      text: `SELECT m.space_id, m.user_id, m.role, m.email, m.display_name,
-          m.created_at, u.name AS profile_name, u.handle AS profile_handle,
-          u.image AS profile_avatar_url, u.bio AS profile_bio,
-          u.time_zone AS profile_time_zone, u.profile_version
-        FROM data.space_members m
-        LEFT JOIN control.auth_users u ON u.id = m.user_id
-        WHERE m.space_id = ANY($1::text[])
-        ORDER BY m.space_id, m.user_id LIMIT 10000`,
-      values: [ids], maxRows: 10_000,
-    });
-    const policies = await transaction.query({
-      name: "space_member_policies_hydrate_v2",
-      text: `SELECT space_id, agent_creation_policy, automation_creation_policy
-        FROM data.space_member_creation_policies WHERE space_id = ANY($1::text[]) LIMIT 200`,
-      values: [ids], maxRows: 200,
-    });
-    const pendingCounts = viewerUserId ? await transaction.query<QueryResultRow & {
+    const members = await queryRows<MemberRow>(transaction, "space_members_hydrate_v2", `SELECT
+        m.space_id, m.user_id, m.role, m.email, m.display_name, m.created_at,
+        u.name AS profile_name, u.handle AS profile_handle, u.image AS profile_avatar_url,
+        u.bio AS profile_bio, u.time_zone AS profile_time_zone, u.profile_version
+      FROM data.space_members m LEFT JOIN control.auth_users u ON u.id = m.user_id
+      WHERE m.space_id = ANY($1::text[]) ORDER BY m.space_id, m.user_id LIMIT 10000`, [ids], 10_000);
+    const policies = await queryRows(transaction, "space_member_policies_hydrate_v2", `SELECT
+        space_id, agent_creation_policy, automation_creation_policy
+      FROM data.space_member_creation_policies WHERE space_id = ANY($1::text[]) LIMIT 200`, [ids], 200);
+    const pendingCounts = viewerUserId ? await queryRows<QueryResultRow & {
       space_id: string; pending_join_request_count: string | number;
-    }>({
-      name: "space_join_request_counts_hydrate_v1",
-      text: `SELECT member.space_id,
-          COUNT(request.join_request_id) AS pending_join_request_count
-        FROM data.space_members member
-        LEFT JOIN data.space_join_requests request ON request.space_id = member.space_id
-          AND request.status = 'pending'
-        WHERE member.user_id = $1 AND member.role IN ('owner','admin')
-          AND member.space_id = ANY($2::text[])
-        GROUP BY member.space_id ORDER BY member.space_id LIMIT $3`,
-      values: [viewerUserId, ids, ids.length], maxRows: ids.length,
-    }) : [];
+    }>(transaction, "space_join_request_counts_hydrate_v1", `SELECT member.space_id,
+        COUNT(request.join_request_id) AS pending_join_request_count
+      FROM data.space_members member
+      LEFT JOIN data.space_join_requests request ON request.space_id = member.space_id AND request.status = 'pending'
+      WHERE member.user_id = $1 AND member.role IN ('owner','admin') AND member.space_id = ANY($2::text[])
+      GROUP BY member.space_id ORDER BY member.space_id LIMIT $3`, [viewerUserId, ids, ids.length], ids.length) : [];
     const pendingCountBySpace = new Map(pendingCounts.map((row) => [
       row.space_id, Number(row.pending_join_request_count),
     ]));
@@ -1780,28 +1538,17 @@ export class PostgresSpaceControlRepository {
       ...(creatorAgentInstanceId ? { creatorAgentInstanceId } : {}),
     });
     const placement = await this.placement(requestId, "channel.create", spaceId);
-    const result = await this.inSpace(requestId, "channel.create", placement, async (transaction) => {
-      const replay = await idempotentReplay(
-        transaction, spaceId, commandId, "create-channel", requestDigest,
-      );
-      if (replay) return replay;
-      // These checks share the transaction snapshot and need no intermediate
-      // result. Read them together to avoid three sequential database trips.
-      const checks = await transaction.query<QueryResultRow & {
-        role: string; space_id: string | null; channel_exists: boolean;
-      }>({
-        name: "channel_create_checks_v2",
-        text: `SELECT m.role, s.space_id,
+    const result = await this.inSpaceCommand({
+      requestId, operation: "channel.create", space: placement,
+      commandId, commandKind: "create-channel", requestDigest,
+      headName: "space_control_head_advance_v1", outboxName: "channel_create_outbox_v1", aggregateKind: "channel",
+    }, async (transaction, advanceHead) => {
+      const check = await queryRequired<QueryResultRow & { role: string; space_id: string | null; channel_exists: boolean }>(
+        transaction, "channel_create_checks_v2", `SELECT m.role, s.space_id,
             EXISTS (SELECT 1 FROM data.channels WHERE channel_id = $3) AS channel_exists
-          FROM data.space_members m
-          LEFT JOIN data.spaces s ON s.space_id = m.space_id
-          WHERE m.space_id = $1 AND m.user_id = $2 LIMIT 1`,
-        values: [spaceId, principalId, channelId], maxRows: 1,
-      });
-      const check = checks[0];
-      if (!check) {
-        throw new SpaceControlError("forbidden", 403, "only a Space member may create a channel");
-      }
+          FROM data.space_members m LEFT JOIN data.spaces s ON s.space_id = m.space_id
+          WHERE m.space_id = $1 AND m.user_id = $2 LIMIT 1`, [spaceId, principalId, channelId],
+        () => new SpaceControlError("forbidden", 403, "only a Space member may create a channel"));
       if (!check.space_id) throw new SpaceControlError("space_not_found", 404, "Space not found");
       if (check.channel_exists) throw new SpaceControlError("channel_exists", 409, "channel id already exists");
       // A participant's conversation is their intake: the project's triage
@@ -1814,11 +1561,10 @@ export class PostgresSpaceControlRepository {
       const nameKey = channelNameStorageKey(name, channelId);
       const initialPublicId = generatePublicShareId();
       const now = new Date().toISOString();
-      const inserted = await transaction.query<QueryResultRow & { channel_id: string; search_rank_sequence: string; public_id: string | null }>({
-        name: "channel_create_v6",
-        // Only a freshly allocated channel has no legacy content to verify.
-        // Seed its document from RETURNING so a losing insert cannot cut over a live channel.
-        text: `WITH created AS (
+      // Only a freshly allocated channel has no legacy content to verify.
+      // Seed its document from RETURNING so a losing insert cannot cut over a live channel.
+      const inserted = await queryRequired<QueryResultRow & { channel_id: string; search_rank_sequence: string; public_id: string | null }>(
+        transaction, "channel_create_v6", `WITH created AS (
             INSERT INTO data.channels
               (channel_id, space_id, name, name_key, mode, public_id,
                search_rank_sequence, version, metadata_json, created_at, updated_at, activity_at)
@@ -1833,79 +1579,51 @@ export class PostgresSpaceControlRepository {
             SELECT space_id, channel_id, 'document', 0, 0, created_at, created_at FROM created
           )
           SELECT channel_id, search_rank_sequence, public_id FROM created`,
-        values: [channelId, spaceId, name, nameKey, input.mode, initialPublicId,
-          JSON.stringify(metadata), now], maxRows: 1,
-      });
-      if (!inserted[0]) {
-        throw new SpaceControlError("channel_exists", 409, "channel id already exists");
-      }
-      const searchRankSeq = inserted[0].search_rank_sequence;
-      await transaction.query({
-        name: "channel_space_directory_create_v1",
-        text: `INSERT INTO control.channel_space_directory (channel_id, space_id, updated_at)
-          VALUES ($1, $2, $3)`,
-        values: [channelId, spaceId, now], maxRows: 0,
-      });
+        [channelId, spaceId, name, nameKey, input.mode, initialPublicId, JSON.stringify(metadata), now],
+        errConflict("channel id already exists", "channel_exists"));
+      const searchRankSeq = inserted.search_rank_sequence;
+      await execQuery(transaction, "channel_space_directory_create_v1",
+        "INSERT INTO control.channel_space_directory (channel_id, space_id, updated_at) VALUES ($1, $2, $3)",
+        [channelId, spaceId, now]);
       if (input.mode === "closed") {
-        await transaction.query({
-          name: "channel_access_create_v1",
-          text: `INSERT INTO data.channel_access
+        await execQuery(transaction, "channel_access_create_v1", `INSERT INTO data.channel_access
             (space_id, channel_id, subject_kind, subject_id, grant_version, created_at, updated_at)
-            VALUES ($1, $2, $3, $4, 1, $5, $5)`,
-          values: [spaceId, channelId, "user", principalId, now], maxRows: 0,
-        });
+            VALUES ($1, $2, $3, $4, 1, $5, $5)`, [spaceId, channelId, "user", principalId, now]);
         // An Agent that creates a closed Channel can use it: its Instance is
         // granted with its owner, only while that Instance runs a registered
         // Run of this owner in this Space.
         if (creatorAgentInstanceId) {
-          const granted = await transaction.query({
-            name: "channel_access_create_agent_v1",
-            text: `INSERT INTO data.channel_access
+          await queryRequired(transaction, "channel_access_create_agent_v1", `INSERT INTO data.channel_access
               (space_id, channel_id, subject_kind, subject_id, grant_version, created_at, updated_at)
               SELECT $1, $2, 'agent', i.instance_id, 1, $5, $5 FROM data.instances i
               JOIN data.runs r ON r.run_id=i.run_id
               JOIN data.run_agent_registrations b ON b.run_id=r.run_id AND b.space_id=$1
               WHERE i.instance_id=$3 AND r.owner_user_id=$4 AND r.status IN ('starting','running')
-              RETURNING subject_id`,
-            values: [spaceId, channelId, creatorAgentInstanceId, principalId, now], maxRows: 1,
-          });
-          if (!granted[0]) throw new SpaceControlError(
-            "forbidden", 403, "the creating Agent Instance is not a live Run of this owner in this Space");
+              RETURNING subject_id`, [spaceId, channelId, creatorAgentInstanceId, principalId, now],
+            () => new SpaceControlError("forbidden", 403,
+              "the creating Agent Instance is not a live Run of this owner in this Space"));
         }
       }
-      const commitSequence = await requiredControlHead(transaction, {
-        name: "space_control_head_advance_v1", spaceId, at: now,
-      });
+      const commitSequence = await advanceHead(now);
       const channelRow: ChannelRow = {
         channel_id: channelId, space_id: spaceId,
-        name, mode: input.mode, public_id: inserted[0].public_id ?? initialPublicId, public_slug: null,
-        metadata_json: metadata, version: 1,
-        created_at: now, updated_at: now,
+        name, mode: input.mode, public_id: inserted.public_id ?? initialPublicId, public_slug: null,
+        metadata_json: metadata, version: 1, created_at: now, updated_at: now,
       };
       const visibleHumanIds = input.mode === "closed"
         ? await this.visibleHumanIds(transaction, channelRow) : [];
-      const result: Record<string, unknown> = {
-        id: channelId, spaceId, parentChannelId: null, name, mode: input.mode,
-        ...(requestedMetadata ? { metadata: requestedMetadata } : {}),
-        version: 1, searchRankSeq, changeSeq: commitSequence, createdAt: now, updatedAt: now,
-        channel: serializeChannel(channelRow, visibleHumanIds),
+      return {
+        aggregateId: channelId, at: now,
+        result: compact({
+          id: channelId, spaceId, parentChannelId: null, name, mode: input.mode,
+          metadata: requestedMetadata, version: 1, searchRankSeq, changeSeq: commitSequence,
+          createdAt: now, updatedAt: now, channel: serializeChannel(channelRow, visibleHumanIds),
+        }),
       };
-      await commitSpaceCommand(transaction, {
-        name: "channel_create_outbox_v1", spaceId, commitSequence, aggregateKind: "channel",
-        aggregateId: channelId, commandId, commandKind: "create-channel", requestDigest, result, at: now,
-      });
-      return result;
     });
-    await this.channelDirectory.publish({
-      requestId,
-      operation: "channel.directory-publish",
-    }, {
-      channelId,
-      spaceId,
-      shardId: placement.shardId,
-      placementEpoch: placement.placementEpoch,
-      entityVersion: 1,
-      state: "active",
+    await this.channelDirectory.publish({ requestId, operation: "channel.directory-publish" }, {
+      channelId, spaceId, shardId: placement.shardId, placementEpoch: placement.placementEpoch,
+      entityVersion: 1, state: "active",
       updatedAt: typeof result.updatedAt === "string" ? result.updatedAt : new Date().toISOString(),
     });
     if (typeof this.database?.transaction === "function") {
@@ -1916,20 +1634,14 @@ export class PostgresSpaceControlRepository {
         { kind: "channel", spaceId, targetId: channelId, preferredPublicId },
       );
       if (ensuredPublicId !== preferredPublicId) {
-        await writeWithCommitCheck(this.database, {
-          requestId,
-          operation: "channel.public_id.sync",
-          placement: {
-            spaceId: placement.spaceId,
-            shardId: placement.shardId,
-            placementEpoch: placement.placementEpoch,
-          },
+        await runControlCommitCheck(this.database, {
+          requestId, operation: "channel.public_id.sync",
+          placement: { spaceId: placement.spaceId, shardId: placement.shardId, placementEpoch: placement.placementEpoch },
         }, async (transaction, confirmWith) => {
           await transaction.query({
             name: "channel_create_public_id_sync_v1",
             text: "UPDATE data.channels SET public_id = $3 WHERE space_id = $1 AND channel_id = $2",
-            values: [spaceId, channelId, ensuredPublicId],
-            maxRows: 0,
+            values: [spaceId, channelId, ensuredPublicId], maxRows: 0,
           });
           confirmWith({
             name: "channel_create_public_id_sync_confirm_v1",
@@ -1937,8 +1649,7 @@ export class PostgresSpaceControlRepository {
                 SELECT 1 FROM data.channels
                 WHERE space_id = $1 AND channel_id = $2 AND public_id = $3
               ) AS confirmed`,
-            values: [spaceId, channelId, ensuredPublicId],
-            maxRows: 1,
+            values: [spaceId, channelId, ensuredPublicId], maxRows: 1,
           });
         });
         if (createdChannel) createdChannel.publicId = ensuredPublicId;
@@ -1975,22 +1686,13 @@ export class PostgresSpaceControlRepository {
     const channelId = bounded(input.channelId, "channelId");
     const operation = input.operation ?? "channel.get";
     const placement = await this.placement(requestId, operation, spaceId);
-    let result: {
-      channel: Record<string, unknown>;
-      canWrite: boolean;
-      canRead: boolean;
-      openChannelHumanMemberIdsBySpace: Record<string, string[]>;
-    };
-    const session = this.database.openSession();
-    try {
-      // Like the catalog, this is a sequence of lock-free reads. Each statement
-      // retains its placement fence and can recover a lost response once.
-      const transaction = singleReadStatements(session, { requestId, operation, placement });
+    // Like the catalog, this is a sequence of lock-free reads. Each statement
+    // retains its placement fence and can recover a lost response once.
+    const result = await this.inSpaceSingleReadStatements(requestId, operation, placement, async (transaction) => {
       // The shared predicate checks current Space membership and Channel grants
       // in the same statement as the row, without a list cursor or catalog head.
-      const rows = await transaction.query<ChannelRow>({
-        name: "channel_get_v8",
-        text: `SELECT c.channel_id,c.space_id,c.name,c.mode,c.public_id,c.public_slug,c.published_at,
+      const row = await queryRequired<ChannelRow>(transaction, "channel_get_v8",
+        `SELECT c.channel_id,c.space_id,c.name,c.mode,c.public_id,c.public_slug,c.published_at,
             c.metadata_json,c.version,c.created_at,c.updated_at,
             s.owner_user_id AS created_by_fallback,
             COALESCE((SELECT counter.content_revision FROM data.channel_content_counters counter
@@ -2003,11 +1705,8 @@ export class PostgresSpaceControlRepository {
           WHERE c.space_id=$1 AND c.channel_id=$2
             AND ${channelCapabilityPredicate({ capability: "catalog_read", channelAlias: "c",
               principalKindSql: "$3", principalIdSql: "$4" })}
-          LIMIT 1`,
-        values: [spaceId, channelId, input.principal.kind, principalId], maxRows: 1,
-      });
-      const row = rows[0];
-      if (!row) throw new SpaceControlError("channel_not_found", 404, "Channel not found");
+          LIMIT 1`, [spaceId, channelId, input.principal.kind, principalId],
+        errNotFound("channel_not_found", "Channel not found"));
       const instances = await readChannelInstances(transaction, spaceId, [channelId], input.knownInstanceIds);
       const channel = withChannelInstanceRecords(serializeChannel(row,
         row.mode === "closed" ? await this.visibleHumanIds(transaction, row) : [],
@@ -2015,45 +1714,31 @@ export class PostgresSpaceControlRepository {
       const openChannelHumanMemberIdsBySpaceResult = await openChannelHumanMemberIdsBySpace(
         transaction, spaceId, [row], "open_channel_space_members_v1",
       );
-      result = {
+      return {
         channel,
         canRead: row.can_read === true,
         canWrite: row.can_write === true,
         openChannelHumanMemberIdsBySpace: openChannelHumanMemberIdsBySpaceResult,
       };
-    } finally {
-      await session.close();
-    }
+    });
     if (!result.channel.publicId && typeof this.database?.transaction === "function") {
       try {
         const minted = await this.publicShareRoutes.ensureRoute(
           { requestId, operation: "channel.public_id.ensure" },
           { kind: "channel", spaceId, targetId: channelId },
         );
-        const persisted = await retryTransactionBeforeCommit(this.database, {
-          requestId,
-          operation: "channel.public_id.persist",
-          placement: {
-            spaceId: placement.spaceId,
-            shardId: placement.shardId,
-            placementEpoch: placement.placementEpoch,
+        const persisted = await runControlCommand(this.database, {
+          context: {
+            requestId, operation: "channel.public_id.persist",
+            placement: { spaceId: placement.spaceId, shardId: placement.shardId, placementEpoch: placement.placementEpoch },
           },
-        }, async (tx) => {
-          const updated = await tx.query<QueryResultRow & { public_id: string | null }>({
-            name: "channel_public_id_persist_v1",
-            text: `UPDATE data.channels SET public_id = COALESCE(public_id, $3)
-              WHERE space_id = $1 AND channel_id = $2
-              RETURNING public_id`,
-            values: [spaceId, channelId, minted],
-            maxRows: 1,
-          });
-          return updated[0]?.public_id ?? null;
-        });
+        }, async (tx) => (await queryOne<QueryResultRow & { public_id: string | null }>(tx, "channel_public_id_persist_v1",
+          "UPDATE data.channels SET public_id = COALESCE(public_id, $3) WHERE space_id = $1 AND channel_id = $2 RETURNING public_id",
+          [spaceId, channelId, minted]))?.public_id ?? null);
         await this.publicShareRoutes.reconcilePersistedRoutes(
           { requestId, operation: "channel.public_route" },
           {
-            kind: "channel",
-            spaceId,
+            kind: "channel", spaceId,
             minted: new Map([[channelId, minted]]),
             persisted: persisted ? new Map([[channelId, persisted]]) : new Map(),
           },
@@ -2076,14 +1761,11 @@ export class PostgresSpaceControlRepository {
       throw new SpaceControlError("invalid_command", 400, "Invalid metadata history bounds");
     }
     return this.inSpaceSingleRead(requestId, "channel.metadata-history", spaceId, async (tx) => {
-      const rows = await tx.query<QueryResultRow & {
+      const rows = await queryRows<QueryResultRow & {
         __channel_metadata_json: Record<string, unknown> | null;
         revision: string | number | null;
-      }>({
-        name: "channel_metadata_history_read_v2",
-        text: `WITH visible_channel AS (
-            SELECT c.channel_id, c.metadata_json
-            FROM data.channels c
+      }>(tx, "channel_metadata_history_read_v2", `WITH visible_channel AS (
+            SELECT c.channel_id, c.metadata_json FROM data.channels c
             WHERE c.space_id=$1 AND c.channel_id=$2
               AND ${channelCapabilityPredicate({ capability: "message_content_read", channelAlias: "c",
                 principalKindSql: "$3", principalIdSql: "$4" })}
@@ -2098,10 +1780,8 @@ export class PostgresSpaceControlRepository {
             ORDER BY revision DESC LIMIT $7
           ) r ON TRUE
           ORDER BY r.revision DESC NULLS LAST`,
-        values: [spaceId, input.channelId, input.principal.kind, principalId,
-          input.beforeRevision ?? null, input.revision ?? null, limit + 1],
-        maxRows: limit + 1,
-      });
+        [spaceId, input.channelId, input.principal.kind, principalId,
+          input.beforeRevision ?? null, input.revision ?? null, limit + 1], limit + 1);
       if (!rows[0]) throw new SpaceControlError("channel_not_found", 404, "Channel not found");
       const revisions = rows.flatMap(({ __channel_metadata_json: _meta, ...row }) =>
         row.revision === null ? [] : [row]);
@@ -2160,12 +1840,11 @@ export class PostgresSpaceControlRepository {
       : await this.resolveChannelSpaceId({ requestId, channelId: channelId! });
     const requestDigest = await digest(input);
     const placement = await this.placement(requestId, `membership.${input.kind}`, spaceId);
-    const result = await this.inSpace(requestId, `membership.${input.kind}`, placement, async (transaction) => {
-      const replay = await idempotentReplay(
-        transaction, spaceId, commandId, input.kind, requestDigest,
-      );
-      if (replay) return replay;
-
+    const result = await this.inSpaceCommand({
+      requestId, operation: `membership.${input.kind}`, space: placement,
+      commandId, commandKind: input.kind, requestDigest,
+      headName: "membership_head_advance_v1", outboxName: "membership_outbox_v1", aggregateKind: "membership",
+    }, async (transaction) => {
       let entityId: string;
       let entityVersion: number;
       let projectionMutations: Record<string, unknown>[];
@@ -2177,211 +1856,121 @@ export class PostgresSpaceControlRepository {
         if (input.kind !== "space_member_remove" || actorUserId !== userId) {
           await requireSpaceAdmin(transaction, "space_membership_admin_v1", spaceId, actorUserId);
         }
-        const members = await transaction.query<QueryResultRow & {
-          role: string; version: string | number;
-        }>({
-          name: "space_membership_lock_v1",
-          text: `SELECT role, version FROM data.space_members
-            WHERE space_id = $1 AND user_id = $2 FOR UPDATE`,
-          values: [spaceId, userId], maxRows: 1,
-        });
-        const current = members[0];
+        const current = await queryOne<QueryResultRow & { role: string; version: string | number }>(
+          transaction, "space_membership_lock_v1",
+          "SELECT role, version FROM data.space_members WHERE space_id = $1 AND user_id = $2 FOR UPDATE",
+          [spaceId, userId]);
         const expectedVersion = input.expectedVersion ?? Number(current?.version ?? 0);
-        if (current?.role === "owner") throw new SpaceControlError(
-          "forbidden", 403, "owner membership cannot be changed",
-        );
+        if (current?.role === "owner") throw new SpaceControlError("forbidden", 403, "owner membership cannot be changed");
         if (input.kind === "space_member_put") {
-          if ((!current && expectedVersion !== 0) ||
-              (current && Number(current.version) !== expectedVersion)) {
-            throw new SpaceControlError("conflict", 409, "membership version conflict");
-          }
-          const wasBillable = current && !readsOnly(current.role);
-          const willBeBillable = !readsOnly(input.role);
-          if (!wasBillable && willBeBillable) {
+          assertVersionMatch(current?.version, expectedVersion, "membership version conflict");
+          if (!(current && !readsOnly(current.role)) && !readsOnly(input.role)) {
             rejectBilling(await this.billing.seatAdmission(transaction, { spaceId, now: at }));
           }
           entityVersion = expectedVersion + 1;
+          const email = input.email === undefined ? null : bounded(input.email, "email", 320);
+          const displayName = input.name === undefined ? null : bounded(input.name, "name", 200);
+          const avatarUrl = input.avatarUrl === undefined ? null : bounded(input.avatarUrl, "avatarUrl", 2048);
           if (current) {
-            const updated = await transaction.query({
-              name: "space_membership_update_v1",
-              text: `UPDATE data.space_members SET role = $3,
-                  email = COALESCE($4, email), display_name = COALESCE($5, display_name),
-                  avatar_url = COALESCE($6, avatar_url), version = $7, updated_at = $8
-                WHERE space_id = $1 AND user_id = $2 AND version = $9 RETURNING user_id`,
-              values: [spaceId, userId, input.role,
-                input.email === undefined ? null : bounded(input.email, "email", 320),
-                input.name === undefined ? null : bounded(input.name, "name", 200),
-                input.avatarUrl === undefined ? null : bounded(input.avatarUrl, "avatarUrl", 2048),
-                entityVersion, at, expectedVersion], maxRows: 1,
-            });
-            if (!updated[0]) throw new SpaceControlError("conflict", 409, "membership changed");
+            await queryRequired(transaction, "space_membership_update_v1", `UPDATE data.space_members SET role = $3,
+                email = COALESCE($4, email), display_name = COALESCE($5, display_name),
+                avatar_url = COALESCE($6, avatar_url), version = $7, updated_at = $8
+              WHERE space_id = $1 AND user_id = $2 AND version = $9 RETURNING user_id`,
+              [spaceId, userId, input.role, email, displayName, avatarUrl, entityVersion, at, expectedVersion],
+              errConflict("membership changed"));
+            await upsertMembershipDirectory(transaction, "user_space_membership_upsert_v1",
+              userId, spaceId, input.role, entityVersion, at);
           } else {
-            await insertSpaceMember(transaction, {
-              name: "space_membership_insert_v1", spaceId, userId, role: input.role,
-              version: 1,
-              email: input.email === undefined ? null : bounded(input.email, "email", 320),
-              displayName: input.name === undefined ? null : bounded(input.name, "name", 200),
-              avatarUrl: input.avatarUrl === undefined ? null
-                : bounded(input.avatarUrl, "avatarUrl", 2048),
-              createdAt: at, updatedAt: at,
+            await addSpaceMember(transaction, {
+              memberName: "space_membership_insert_v1", directoryName: "user_space_membership_upsert_v1",
+              spaceId, userId, role: input.role, email, displayName, avatarUrl, at, upsertDirectory: true,
             });
           }
-          await transaction.query({
-            name: "user_space_membership_upsert_v1",
-            text: `INSERT INTO control.user_space_memberships
-                (user_id,space_id,role,membership_version,updated_at) VALUES ($1,$2,$3,$4,$5)
-              ON CONFLICT (user_id,space_id) DO UPDATE SET role = EXCLUDED.role,
-                membership_version = EXCLUDED.membership_version, updated_at = EXCLUDED.updated_at`,
-            values: [userId, spaceId, input.role, entityVersion, at], maxRows: 0,
-          });
           recipientChanges = [{ userId, visibilityScopeId: `space:${spaceId}`,
             change: current ? "entitlement_changed" : "granted" }];
         } else {
           if (!current) throw new SpaceControlError("not_found", 404, "membership not found");
-          if (Number(current.version) !== expectedVersion) {
-            throw new SpaceControlError("conflict", 409, "membership version conflict");
-          }
-          await transaction.query({
-            name: "space_membership_locale_remove_v1",
-            text: "DELETE FROM data.user_space_locale_preferences WHERE space_id = $1 AND user_id = $2",
-            values: [spaceId, userId], maxRows: 0,
-          });
-          const removed = await transaction.query({
-            name: "space_membership_remove_v1",
-            text: `DELETE FROM data.space_members WHERE space_id = $1 AND user_id = $2
-              AND version = $3 RETURNING user_id`,
-            values: [spaceId, userId, expectedVersion], maxRows: 1,
-          });
-          if (!removed[0]) throw new SpaceControlError("conflict", 409, "membership changed");
-          await transaction.query({
-            name: "user_space_membership_remove_v1",
-            text: "DELETE FROM control.user_space_memberships WHERE user_id = $1 AND space_id = $2",
-            values: [userId, spaceId], maxRows: 0,
-          });
+          assertVersionMatch(current.version, expectedVersion, "membership version conflict");
+          await execQuery(transaction, "space_membership_locale_remove_v1",
+            "DELETE FROM data.user_space_locale_preferences WHERE space_id = $1 AND user_id = $2", [spaceId, userId]);
+          await queryRequired(transaction, "space_membership_remove_v1",
+            "DELETE FROM data.space_members WHERE space_id = $1 AND user_id = $2 AND version = $3 RETURNING user_id",
+            [spaceId, userId, expectedVersion], errConflict("membership changed"));
+          await execQuery(transaction, "user_space_membership_remove_v1",
+            "DELETE FROM control.user_space_memberships WHERE user_id = $1 AND space_id = $2", [userId, spaceId]);
           // When a program's author leaves the Space, their running (or draining) programs stop immediately and cancel open requests.
-          const stoppedPrograms = await transaction.query<QueryResultRow & { channel_id: string }>({
-            name: "space_membership_stop_norn_programs_v2",
-            text: `UPDATE data.norn_programs SET stop_reason = $3, updated_at = clock_timestamp()
+          const stoppedPrograms = await queryRows<QueryResultRow & { channel_id: string }>(transaction,
+            "space_membership_stop_norn_programs_v2", `UPDATE data.norn_programs SET stop_reason = $3, updated_at = clock_timestamp()
               WHERE space_id = $1 AND authority_user_id = $2 AND state = 'running'
-                AND (stop_reason IS NULL OR stop_reason = $4)
-              RETURNING channel_id`,
-            values: [spaceId, userId, NORN_AUTHORITY_LEFT_SPACE, NORN_REMOVED_FROM_PAGE], maxRows: 1_000,
-          });
+                AND (stop_reason IS NULL OR stop_reason = $4) RETURNING channel_id`,
+            [spaceId, userId, NORN_AUTHORITY_LEFT_SPACE, NORN_REMOVED_FROM_PAGE], 1_000);
           stoppedProgramChannels = [...new Set(stoppedPrograms.map((row) => String(row.channel_id)))];
           entityVersion = expectedVersion + 1;
           recipientChanges = [{ userId, visibilityScopeId: `space:${spaceId}`, change: "revoked" }];
         }
-        const spaces = await transaction.query<QueryResultRow & { version: string | number }>({
-          name: "space_membership_space_advance_v1",
-          text: `UPDATE data.spaces SET version = version + 1, updated_at = $2
-            WHERE space_id = $1 RETURNING version`,
-          values: [spaceId, at], maxRows: 1,
-        });
-        if (!spaces[0]) throw new SpaceControlError("not_found", 404, "Space not found");
-        projectionMutations = [{ entityKind: "space", entityId: spaceId,
-          entityVersion: Number(spaces[0].version), visibilityScopeId: `space:${spaceId}`,
-          operation: "upsert" }];
+        const spaceVersion = await advanceSpaceVersion(transaction, "space_membership_space_advance_v1", spaceId, at);
+        projectionMutations = [spaceProjection(spaceId, spaceVersion, "upsert")];
         entityId = `${spaceId}:${userId}`;
       } else {
         const subjectId = bounded(input.subjectId, "subjectId");
-        const channels = await transaction.query<ChannelRow>({
-          name: "channel_access_channel_lock_v2",
-          text: `SELECT channel_id,space_id,name,mode,
-              metadata_json,version,search_rank_sequence,created_at,updated_at
-            FROM data.channels WHERE channel_id = $1 FOR UPDATE`,
-          values: [channelId], maxRows: 1,
-        });
-        const channel = channels[0];
-        if (!channel) throw new SpaceControlError("not_found", 404, "channel not found");
+        const channel = await queryRequired<ChannelRow>(transaction, "channel_access_channel_lock_v2",
+          `SELECT channel_id,space_id,name,mode,metadata_json,version,search_rank_sequence,created_at,updated_at
+            FROM data.channels WHERE channel_id = $1 FOR UPDATE`, [channelId],
+          errNotFound("not_found", "channel not found"));
         const selfRemove = input.kind === "channel_access_remove" &&
           input.subjectKind === "user" && subjectId === actorUserId;
-        const actors = await transaction.query<QueryResultRow & { role: string }>({
-          name: "channel_access_actor_v1",
-          text: "SELECT role FROM data.space_members WHERE space_id = $1 AND user_id = $2 LIMIT 1",
-          values: [spaceId, actorUserId], maxRows: 1,
-        });
-        if (!actors[0] || (!selfRemove && !["owner", "admin"].includes(actors[0].role))) {
-          throw new SpaceControlError("forbidden", 403, selfRemove
-            ? "space membership required" : "Space admin required");
+        const actorRole = await spaceMemberRole(transaction, "channel_access_actor_v1", spaceId, actorUserId);
+        if (!actorRole || (!selfRemove && !["owner", "admin"].includes(actorRole))) {
+          throw new SpaceControlError("forbidden", 403, selfRemove ? "space membership required" : "Space admin required");
         }
-        if (channel.mode !== "closed") throw new SpaceControlError(
-          "conflict", 409, "ACL mutations require a closed channel",
-        );
-        const subjects = await transaction.query({
-          name: "channel_access_subject_v2",
-          text: input.subjectKind === "user"
+        if (channel.mode !== "closed") throw new SpaceControlError("conflict", 409, "ACL mutations require a closed channel");
+        await queryRequired(transaction, "channel_access_subject_v2",
+          input.subjectKind === "user"
             ? "SELECT user_id FROM data.space_members WHERE space_id = $1 AND user_id = $2 LIMIT 1"
             : `SELECT 1 AS present WHERE ${agentInSpacePredicate("$1", "$2")}`,
-          values: [spaceId, subjectId], maxRows: 1,
-        });
-        if (!subjects[0]) throw new SpaceControlError("not_found", 404,
-          input.subjectKind === "user" ? "subject is not a Space member" : "Agent not found in Space");
-        const grants = await transaction.query<QueryResultRow & { grant_version: string | number }>({
-          name: "channel_access_lock_v1",
-          text: `SELECT grant_version FROM data.channel_access WHERE space_id = $1
+          [spaceId, subjectId],
+          errNotFound("not_found", input.subjectKind === "user" ? "subject is not a Space member" : "Agent not found in Space"));
+        const grant = await queryOne<QueryResultRow & { grant_version: string | number }>(transaction, "channel_access_lock_v1",
+          `SELECT grant_version FROM data.channel_access WHERE space_id = $1
             AND channel_id = $2 AND subject_kind = $3 AND subject_id = $4 FOR UPDATE`,
-          values: [spaceId, channelId, input.subjectKind, subjectId], maxRows: 1,
-        });
-        const grant = grants[0];
+          [spaceId, channelId, input.subjectKind, subjectId]);
         const expectedVersion = input.expectedVersion ?? Number(grant?.grant_version ?? 0);
         entityVersion = expectedVersion + 1;
         if (input.kind === "channel_access_put") {
-          if ((!grant && expectedVersion !== 0) ||
-              (grant && Number(grant.grant_version) !== expectedVersion)) {
-            throw new SpaceControlError("conflict", 409, "grant version conflict");
-          }
-          if (grant) await transaction.query({
-            name: "channel_access_update_v1",
-            text: `UPDATE data.channel_access SET grant_version = $5, updated_at = $6
+          assertVersionMatch(grant?.grant_version, expectedVersion, "grant version conflict");
+          if (grant) await execQuery(transaction, "channel_access_update_v1",
+            `UPDATE data.channel_access SET grant_version = $5, updated_at = $6
               WHERE space_id = $1 AND channel_id = $2 AND subject_kind = $3 AND subject_id = $4`,
-            values: [spaceId, channelId, input.subjectKind, subjectId, entityVersion, at], maxRows: 0,
-          });
-          else await transaction.query({
-            name: "channel_access_insert_v1",
-            text: `INSERT INTO data.channel_access
-              (space_id,channel_id,subject_kind,subject_id,grant_version,created_at,updated_at)
-              VALUES ($1,$2,$3,$4,1,$5,$5)`,
-            values: [spaceId, channelId, input.subjectKind, subjectId, at], maxRows: 0,
-          });
+            [spaceId, channelId, input.subjectKind, subjectId, entityVersion, at]);
+          else await execQuery(transaction, "channel_access_insert_v1",
+            `INSERT INTO data.channel_access (space_id,channel_id,subject_kind,subject_id,grant_version,created_at,updated_at)
+              VALUES ($1,$2,$3,$4,1,$5,$5)`, [spaceId, channelId, input.subjectKind, subjectId, at]);
         } else {
           if (!grant) throw new SpaceControlError("not_found", 404, "grant not found");
-          if (Number(grant.grant_version) !== expectedVersion) {
-            throw new SpaceControlError("conflict", 409, "grant version conflict");
-          }
-          await transaction.query({
-            name: "channel_access_remove_v1",
-            text: `DELETE FROM data.channel_access WHERE space_id = $1 AND channel_id = $2
+          assertVersionMatch(grant.grant_version, expectedVersion, "grant version conflict");
+          await execQuery(transaction, "channel_access_remove_v1",
+            `DELETE FROM data.channel_access WHERE space_id = $1 AND channel_id = $2
               AND subject_kind = $3 AND subject_id = $4 AND grant_version = $5`,
-            values: [spaceId, channelId, input.subjectKind, subjectId, expectedVersion], maxRows: 0,
-          });
+            [spaceId, channelId, input.subjectKind, subjectId, expectedVersion]);
         }
-        const updated = await transaction.query<QueryResultRow & { version: string | number }>({
-          name: "channel_access_channel_advance_v1",
-          text: `UPDATE data.channels SET version = version + 1, updated_at = $2,
-            activity_at=GREATEST(COALESCE(activity_at,updated_at),$2::timestamptz)
-            WHERE channel_id = $1 RETURNING version`,
-          values: [channelId, at], maxRows: 1,
-        });
-        projectionMutations = [projectionMutation(channel, Number(updated[0]!.version), "upsert")];
+        const updated = await queryOne<QueryResultRow & { version: string | number }>(transaction, "channel_access_channel_advance_v1",
+          `UPDATE data.channels SET version = version + 1, updated_at = $2,
+            activity_at=GREATEST(COALESCE(activity_at,updated_at),$2::timestamptz) WHERE channel_id = $1 RETURNING version`,
+          [channelId, at]);
+        projectionMutations = [projectionMutation(channel, Number(updated!.version), "upsert")];
         recipientChanges = input.subjectKind === "user" ? [{ userId: subjectId,
           visibilityScopeId: `channel:${channelId}`,
           change: input.kind === "channel_access_put" ? "granted" : "revoked" }] : [];
         entityId = `${channelId}:${input.subjectKind}:${subjectId}`;
       }
-
-      const commitSequence = await requiredControlHead(transaction, {
-        name: "membership_head_advance_v1", spaceId, at,
-      });
-      const result: Record<string, unknown> = {
-        commandId, kind: input.kind, entityId, entityVersion, reused: false,
-        projectionMutations, recipientChanges,
-        ...(stoppedProgramChannels.length ? { stoppedProgramChannels } : {}),
+      return {
+        aggregateId: entityId, at,
+        result: compact({
+          commandId, kind: input.kind, entityId, entityVersion, reused: false,
+          projectionMutations, recipientChanges,
+          stoppedProgramChannels: stoppedProgramChannels.length ? stoppedProgramChannels : undefined,
+        }),
       };
-      await commitSpaceCommand(transaction, {
-        name: "membership_outbox_v1", spaceId, commitSequence, aggregateKind: "membership",
-        aggregateId: entityId, commandId, commandKind: input.kind, requestDigest, result, at,
-      });
-      return result;
     });
     if (input.kind === "space_member_put" || input.kind === "space_member_remove") {
       await this.publishCurrentMembershipRoute(requestId, placement, bounded(input.userId, "userId"));
@@ -2400,53 +1989,38 @@ export class PostgresSpaceControlRepository {
     const requestDigest = await digest(input);
     const now = new Date().toISOString();
     const placement = await this.placement(requestId, "space-invite.create", spaceId);
-    const result = await this.inSpace(requestId, "space-invite.create", placement, async (transaction) => {
-      const replay = await idempotentReplay(
-        transaction, spaceId, commandId, "create-space-invite", requestDigest,
-      );
-      if (replay) return replay;
-      const spaces = await transaction.query<QueryResultRow & {
-        name: string; owner_user_id: string;
-      }>({
-        name: "space_invite_space_v2",
-        text: "SELECT name, owner_user_id FROM data.spaces WHERE space_id = $1 LIMIT 1",
-        values: [spaceId], maxRows: 1,
-      });
-      const space = spaces[0];
-      if (!space) throw new SpaceControlError("space_not_found", 404, "Space not found");
-      if (!input.admin) {
-        await requireSpaceAdmin(transaction, "space_invite_admin_v1", spaceId, actorUserId);
-      }
+    const result = await this.inSpaceCommand({
+      requestId, operation: "space-invite.create", space: placement,
+      commandId, commandKind: "create-space-invite", requestDigest,
+      headName: "space_invite_head_advance_v1", outboxName: "space_invite_outbox_v1", aggregateKind: "space-invite",
+    }, async (transaction) => {
+      const space = await queryRequired<QueryResultRow & { name: string; owner_user_id: string }>(
+        transaction, "space_invite_space_v2",
+        "SELECT name, owner_user_id FROM data.spaces WHERE space_id = $1 LIMIT 1", [spaceId],
+        errNotFound("space_not_found", "Space not found"));
+      if (!input.admin) await requireSpaceAdmin(transaction, "space_invite_admin_v1", spaceId, actorUserId);
       const token = `${crypto.randomUUID().replaceAll("-", "")}${crypto.randomUUID().replaceAll("-", "")}`;
       const tokenHash = await sha256Hex(token);
       const inviteId = crypto.randomUUID();
       const createdBy = input.admin ? space.owner_user_id : actorUserId;
       const expiresAt = input.expiresInHours
         ? new Date(Date.parse(now) + input.expiresInHours * 60 * 60_000).toISOString() : null;
-      await transaction.query({
-        name: "space_invite_insert_v1",
-        text: `INSERT INTO data.space_invites
+      await execQuery(transaction, "space_invite_insert_v1", `INSERT INTO data.space_invites
           (invite_id,token_hash,space_id,role,created_by_user_id,status,accepted_by_user_id,
            version,max_uses,use_count,requires_approval,created_at,expires_at,accepted_at)
           VALUES ($1,$2,$3,$4,$5,'active',NULL,1,$6,0,$7,$8,$9,NULL)`,
-        values: [inviteId, tokenHash, spaceId, input.role, createdBy, input.maxUses,
-          input.requiresApproval, now, expiresAt], maxRows: 0,
-      });
-      const commitSequence = await requiredControlHead(transaction, {
-        name: "space_invite_head_advance_v1", spaceId, at: now,
-      });
-      const result: Record<string, unknown> = { invite: {
-        token, spaceId, spaceName: space.name, role: input.role, createdBy, createdAt: now,
-        maxUses: input.maxUses, useCount: 0, requiresApproval: input.requiresApproval,
-        ...(expiresAt ? { expiresAt } : {}),
-      } };
-      await commitSpaceCommand(transaction, {
-        name: "space_invite_outbox_v1", spaceId, commitSequence, aggregateKind: "space-invite",
-        aggregateId: inviteId,
+        [inviteId, tokenHash, spaceId, input.role, createdBy, input.maxUses, input.requiresApproval, now, expiresAt]);
+      return {
+        aggregateId: inviteId, at: now,
         payload: { inviteId, spaceId, role: input.role, createdBy, expiresAt, maxUses: input.maxUses, requiresApproval: input.requiresApproval },
-        commandId, commandKind: "create-space-invite", requestDigest, result, at: now,
-      });
-      return result;
+        result: {
+          invite: compact({
+            token, spaceId, spaceName: space.name, role: input.role, createdBy, createdAt: now,
+            maxUses: input.maxUses, useCount: 0, requiresApproval: input.requiresApproval,
+            expiresAt: expiresAt ?? undefined,
+          }),
+        },
+      };
     });
     const invite = result.invite && typeof result.invite === "object"
       ? result.invite as Record<string, unknown> : null;
@@ -2458,15 +2032,17 @@ export class PostgresSpaceControlRepository {
     return result;
   }
 
-  private async inviteSpace(requestId: string, tokenHash: string, operation: string, name: string) {
-    const route = await this.entityDirectory.resolve({ requestId, operation }, "space-invite", tokenHash);
+  private async locateEntitySpace(
+    requestId: string, kind: EntitySpaceRouteKind, entityId: string,
+    operation: string, legacyName: string, legacyText: string, singleReadLegacy = true,
+  ): Promise<string | undefined> {
+    const route = await this.entityDirectory.resolve({ requestId, operation }, kind, entityId);
     if (route) return route.spaceId;
-    const legacy = await this.database.transaction({ requestId, operation: `${operation}-legacy`, statement: "single_read" },
-      transaction => transaction.query<QueryResultRow & { space_id: string }>({ name,
-        text: "SELECT space_id FROM data.space_invites WHERE token_hash = $1 LIMIT 1",
-        values: [tokenHash], maxRows: 1,
-      }));
-    return legacy[0]?.space_id;
+    const read = (tx: DatabaseTransaction) => queryOne<QueryResultRow & { space_id: string }>(tx, legacyName, legacyText, [entityId]);
+    const legacy = await (singleReadLegacy
+      ? runControlCommand(this.database, { context: { requestId, operation: `${operation}-legacy` }, singleRead: true }, read)
+      : this.transaction({ requestId, operation: `${operation}-legacy` }, read));
+    return legacy?.space_id;
   }
 
   async getSpaceInvite(input: { requestId: string; tokenHash: string }): Promise<Record<string, unknown>> {
@@ -2475,26 +2051,24 @@ export class PostgresSpaceControlRepository {
     if (!/^[0-9a-f]{64}$/u.test(tokenHash)) {
       throw new SpaceControlError("invalid_request", 400, "tokenHash is invalid");
     }
-    const spaceId = await this.inviteSpace(requestId, tokenHash, "space-invite.locate", "space_invite_locate_legacy_v1");
+    const spaceId = await this.locateEntitySpace(requestId, "space-invite", tokenHash, "space-invite.locate",
+      "space_invite_locate_legacy_v1", "SELECT space_id FROM data.space_invites WHERE token_hash = $1 LIMIT 1");
     if (!spaceId) throw new SpaceControlError("invite_not_found", 404, "Invite not found or expired");
     return this.inSpaceSingleRead(requestId, "space-invite.get", spaceId, async (transaction) => {
-      const rows = await transaction.query<QueryResultRow>({
-        name: "space_invite_get_v1",
-        text: `SELECT i.*, s.name AS space_name FROM data.space_invites i
-          JOIN data.spaces s ON s.space_id = i.space_id
+      const row = await queryRequired(transaction, "space_invite_get_v1", `SELECT i.*, s.name AS space_name
+          FROM data.space_invites i JOIN data.spaces s ON s.space_id = i.space_id
           WHERE i.token_hash = $1 AND i.status = 'active'
-            AND (i.expires_at IS NULL OR i.expires_at > clock_timestamp()) LIMIT 1`,
-        values: [tokenHash], maxRows: 1,
-      });
-      const row = rows[0];
-      if (!row) throw new SpaceControlError("invite_not_found", 404, "Invite not found or expired");
-      return { invite: {
-        spaceId: row.space_id, spaceName: row.space_name, role: row.role,
-        createdBy: row.created_by_user_id, createdAt: iso(row.created_at as Date | string),
-        maxUses: row.max_uses === null ? null : Number(row.max_uses),
-        useCount: Number(row.use_count), requiresApproval: row.requires_approval === true,
-        ...(row.expires_at ? { expiresAt: iso(row.expires_at as Date | string) } : {}),
-      } };
+            AND (i.expires_at IS NULL OR i.expires_at > clock_timestamp()) LIMIT 1`, [tokenHash],
+        errNotFound("invite_not_found", "Invite not found or expired"));
+      return {
+        invite: compact({
+          spaceId: row.space_id, spaceName: row.space_name, role: row.role,
+          createdBy: row.created_by_user_id, createdAt: iso(row.created_at as Date | string),
+          maxUses: row.max_uses === null ? null : Number(row.max_uses),
+          useCount: Number(row.use_count), requiresApproval: row.requires_approval === true,
+          expiresAt: row.expires_at ? iso(row.expires_at as Date | string) : undefined,
+        }),
+      };
     });
   }
 
@@ -2506,130 +2080,76 @@ export class PostgresSpaceControlRepository {
     const commandId = bounded(input.commandId, "commandId");
     const tokenHash = bounded(input.tokenHash, "tokenHash", 64);
     const actorUserId = bounded(input.actorUserId, "actorUserId");
-    if (!/^[0-9a-f]{64}$/u.test(tokenHash)) throw new SpaceControlError(
-      "invalid_request", 400, "tokenHash is invalid",
-    );
-    const spaceId = await this.inviteSpace(requestId, tokenHash, "space-invite.locate-for-accept", "space_invite_accept_locate_legacy_v1");
+    if (!/^[0-9a-f]{64}$/u.test(tokenHash)) throw new SpaceControlError("invalid_request", 400, "tokenHash is invalid");
+    const spaceId = await this.locateEntitySpace(requestId, "space-invite", tokenHash, "space-invite.locate-for-accept",
+      "space_invite_accept_locate_legacy_v1", "SELECT space_id FROM data.space_invites WHERE token_hash = $1 LIMIT 1");
     if (!spaceId) throw new SpaceControlError("invite_not_found", 404, "Invite not found");
     const requestDigest = await digest(input);
     const now = new Date().toISOString();
     const placement = await this.placement(requestId, "space-invite.accept", spaceId);
-    const result = await this.inSpace(requestId, "space-invite.accept", placement, async (transaction) => {
-      const replay = await idempotentReplay(
-        transaction, spaceId, commandId, "accept-space-invite", requestDigest,
-      );
-      if (replay) return replay;
-      const invites = await transaction.query<QueryResultRow>({
-        name: "space_invite_accept_lock_v1",
-        text: "SELECT * FROM data.space_invites WHERE token_hash = $1 FOR UPDATE",
-        values: [tokenHash], maxRows: 1,
-      });
-      const invite = invites[0];
-      if (!invite) throw new SpaceControlError("invite_not_found", 404, "Invite not found");
-      const expiresAt = invite.expires_at
-        ? new Date(invite.expires_at as Date | string).getTime() : null;
+    const result = await this.inSpaceCommand({
+      requestId, operation: "space-invite.accept", space: placement,
+      commandId, commandKind: "accept-space-invite", requestDigest,
+      headName: "space_invite_accept_head_v1", outboxName: "space_invite_accept_outbox_v1", aggregateKind: "space-invite",
+    }, async (transaction) => {
+      const invite = await queryRequired(transaction, "space_invite_accept_lock_v1",
+        "SELECT * FROM data.space_invites WHERE token_hash = $1 FOR UPDATE", [tokenHash],
+        errNotFound("invite_not_found", "Invite not found"));
+      const expiresAt = invite.expires_at ? new Date(invite.expires_at as Date | string).getTime() : null;
       const maxUses = invite.max_uses === null ? null : Number(invite.max_uses);
       const useCount = Number(invite.use_count ?? 0);
-      if (expiresAt !== null && expiresAt <= Date.parse(now)) throw new SpaceControlError(
-        "invite_expired", 410, "This invite link has expired",
-      );
-      if (invite.status === "expired") throw new SpaceControlError(
-        "invite_expired", 410, "This invite link is no longer active",
-      );
+      if (expiresAt !== null && expiresAt <= Date.parse(now)) {
+        throw new SpaceControlError("invite_expired", 410, "This invite link has expired");
+      }
+      if (invite.status === "expired") {
+        throw new SpaceControlError("invite_expired", 410, "This invite link is no longer active");
+      }
       if ((maxUses !== null && useCount >= maxUses) ||
-          (maxUses === null && invite.status !== "active" &&
-            invite.accepted_by_user_id !== actorUserId)) {
+          (maxUses === null && invite.status !== "active" && invite.accepted_by_user_id !== actorUserId)) {
         throw new SpaceControlError("invite_exhausted", 410, "This invite link has been used up");
       }
-      const members = await transaction.query<QueryResultRow & {
-        role: string; version: string | number;
-      }>({
-        name: "space_invite_accept_member_lock_v1",
-        text: `SELECT role, version FROM data.space_members
-          WHERE space_id = $1 AND user_id = $2 FOR UPDATE`,
-        values: [spaceId, actorUserId], maxRows: 1,
-      });
-      const member = members[0];
+      const member = await queryOne<QueryResultRow & { role: string; version: string | number }>(
+        transaction, "space_invite_accept_member_lock_v1",
+        "SELECT role, version FROM data.space_members WHERE space_id = $1 AND user_id = $2 FOR UPDATE",
+        [spaceId, actorUserId]);
       let result: Record<string, unknown>;
       if (invite.requires_approval === true && !member) {
-        const joinRequestId = `join:${spaceId}:${actorUserId}`.slice(0, 300);
-        await transaction.query({
-          name: "space_join_request_upsert_v1",
-          text: `INSERT INTO data.space_join_requests
-            (join_request_id,space_id,invite_id,user_id,role,status,email,display_name,
-             avatar_url,decided_by_user_id,version,created_at,decided_at)
-            VALUES ($1,$2,$3,$4,$5,'pending',$6,$7,$8,NULL,1,$9,NULL)
-            ON CONFLICT (join_request_id) DO UPDATE SET invite_id = EXCLUDED.invite_id,
-              role = EXCLUDED.role, status = 'pending', email = EXCLUDED.email,
-              display_name = EXCLUDED.display_name, avatar_url = EXCLUDED.avatar_url,
-              decided_by_user_id = NULL, decided_at = NULL,
-              version = data.space_join_requests.version + 1, created_at = EXCLUDED.created_at`,
-          values: [joinRequestId, spaceId, invite.invite_id, actorUserId, invite.role,
-            input.email ?? null, input.name ?? null, input.avatarUrl ?? null, now], maxRows: 0,
-        });
-        result = { joinRequest: { id: joinRequestId, spaceId, status: "pending" } };
+        ({ result } = await upsertJoinRequest(transaction, {
+          name: "space_join_request_upsert_v1", spaceId, inviteId: String(invite.invite_id),
+          userId: actorUserId, role: String(invite.role), email: input.email, nameText: input.name,
+          avatarUrl: input.avatarUrl, now, updateInviteAndRole: true,
+        }));
       } else {
-        let spaceChanged = false;
         if (!member) {
           await this.assertPostgresSeatAdmission(transaction, spaceId, String(invite.role), now);
-          await insertSpaceMember(transaction, {
-            name: "space_invite_accept_member_insert_v1", spaceId, userId: actorUserId,
-            role: invite.role, version: 1, email: input.email ?? null,
-            displayName: input.name ?? null, avatarUrl: input.avatarUrl ?? null,
-            createdAt: now, updatedAt: now,
+          await addSpaceMember(transaction, {
+            memberName: "space_invite_accept_member_insert_v1",
+            directoryName: "space_invite_accept_directory_insert_v1",
+            spaceAdvanceName: "space_invite_accept_space_advance_v1",
+            spaceId, userId: actorUserId, role: String(invite.role),
+            email: input.email ?? null, displayName: input.name ?? null, avatarUrl: input.avatarUrl ?? null,
+            at: now, upsertDirectory: true,
           });
-          await transaction.query({
-            name: "space_invite_accept_directory_insert_v1",
-            text: `INSERT INTO control.user_space_memberships
-              (user_id,space_id,role,membership_version,updated_at) VALUES ($1,$2,$3,1,$4)
-              ON CONFLICT (user_id,space_id) DO UPDATE SET role = EXCLUDED.role,
-                membership_version = EXCLUDED.membership_version, updated_at = EXCLUDED.updated_at`,
-            values: [actorUserId, spaceId, invite.role, now], maxRows: 0,
-          });
-          spaceChanged = true;
         } else if (input.email !== undefined || input.name !== undefined || input.avatarUrl !== undefined) {
-          await transaction.query({
-            name: "space_invite_accept_member_profile_v1",
-            text: `UPDATE data.space_members SET email = COALESCE($3,email),
-                display_name = COALESCE($4,display_name), avatar_url = COALESCE($5,avatar_url),
-                version = version + 1, updated_at = $6 WHERE space_id = $1 AND user_id = $2`,
-            values: [spaceId, actorUserId, input.email ?? null, input.name ?? null,
-              input.avatarUrl ?? null, now], maxRows: 0,
-          });
-          spaceChanged = true;
+          await execQuery(transaction, "space_invite_accept_member_profile_v1", `UPDATE data.space_members SET
+              email = COALESCE($3,email), display_name = COALESCE($4,display_name),
+              avatar_url = COALESCE($5,avatar_url), version = version + 1, updated_at = $6
+            WHERE space_id = $1 AND user_id = $2`,
+            [spaceId, actorUserId, input.email ?? null, input.name ?? null, input.avatarUrl ?? null, now]);
+          await execQuery(transaction, "space_invite_accept_space_advance_v1",
+            "UPDATE data.spaces SET version = version + 1, updated_at = $2 WHERE space_id = $1", [spaceId, now]);
         }
-        if (spaceChanged) await transaction.query({
-          name: "space_invite_accept_space_advance_v1",
-          text: "UPDATE data.spaces SET version = version + 1, updated_at = $2 WHERE space_id = $1",
-          values: [spaceId, now], maxRows: 0,
-        });
         const nextUseCount = useCount + 1;
-        const exhausted = maxUses !== null && nextUseCount >= maxUses;
-        await transaction.query({
-          name: "space_invite_accept_advance_v1",
-          text: `UPDATE data.space_invites SET status = $2, use_count = $3,
-              accepted_by_user_id = $4, accepted_at = $5, version = version + 1
-            WHERE invite_id = $1 AND version = $6`,
-          values: [invite.invite_id, exhausted ? "accepted" : "active", nextUseCount,
-            actorUserId, now, invite.version], maxRows: 0,
-        });
-        const spaces = await transaction.query<SpaceRow>({
-          name: "space_invite_accept_space_read_v2",
-          text: `SELECT space_id,owner_user_id,name,metadata_json,created_at,updated_at
-            FROM data.spaces WHERE space_id = $1 LIMIT 1`,
-          values: [spaceId], maxRows: 1,
-        });
+        await execQuery(transaction, "space_invite_accept_advance_v1", `UPDATE data.space_invites SET
+            status = $2, use_count = $3, accepted_by_user_id = $4, accepted_at = $5, version = version + 1
+          WHERE invite_id = $1 AND version = $6`,
+          [invite.invite_id, maxUses !== null && nextUseCount >= maxUses ? "accepted" : "active",
+            nextUseCount, actorUserId, now, invite.version]);
+        const spaces = await queryRows<SpaceRow>(transaction, "space_invite_accept_space_read_v2",
+          `SELECT ${SPACE_COLUMNS_SQL} FROM data.spaces WHERE space_id = $1 LIMIT 1`, [spaceId], 1);
         result = { space: (await this.hydrateSpaces(transaction, spaces, actorUserId))[0]! };
       }
-      const commitSequence = await requiredControlHead(transaction, {
-        name: "space_invite_accept_head_v1", spaceId, at: now,
-      });
-      await commitSpaceCommand(transaction, {
-        name: "space_invite_accept_outbox_v1", spaceId, commitSequence, aggregateKind: "space-invite",
-        aggregateId: invite.invite_id, commandId, commandKind: "accept-space-invite", requestDigest, result,
-        at: now,
-      });
-      return result;
+      return { aggregateId: String(invite.invite_id), at: now, result };
     });
     await this.publishInviteRoute(requestId, placement, tokenHash);
     await this.publishJoinRoutes(requestId, placement, result, actorUserId);
@@ -2662,84 +2182,43 @@ export class PostgresSpaceControlRepository {
     const requestDigest = await digest(input);
     const now = new Date().toISOString();
     const placement = await this.placement(requestId, "space-join.open", spaceId);
-    const result = await this.inSpace(requestId, "space-join.open", placement, async (transaction) => {
-      const replay = await idempotentReplay(
-        transaction, spaceId, commandId, "join-open-space", requestDigest,
-      );
-      if (replay) return replay;
-      const spaces = await transaction.query<SpaceRow>({
-        name: "space_join_open_space_lock_v2",
-        text: `SELECT space_id,owner_user_id,name,metadata_json,created_at,updated_at
-          FROM data.spaces WHERE space_id = $1 FOR UPDATE`,
-        values: [spaceId], maxRows: 1,
-      });
-      const space = spaces[0];
+    const result = await this.inSpaceCommand({
+      requestId, operation: "space-join.open", space: placement,
+      commandId, commandKind: "join-open-space", requestDigest,
+      headName: "space_join_open_head_v1", outboxName: "space_join_open_outbox_v1", aggregateKind: "space-join",
+    }, async (transaction) => {
+      const space = await queryOne<SpaceRow>(transaction, "space_join_open_space_lock_v2",
+        `SELECT ${SPACE_COLUMNS_SQL} FROM data.spaces WHERE space_id = $1 FOR UPDATE`, [spaceId]);
       if (!space || await isSpaceDeletionPending(transaction, spaceId)) {
         throw new SpaceControlError("space_not_found", 404, "Space not found");
       }
       const policy = space.metadata_json?.joinPolicy;
-      if (policy !== "open" && policy !== "approval") throw new SpaceControlError(
-        "space_not_joinable", 403, "This Space is invite-only",
-      );
-      const existing = await transaction.query({
-        name: "space_join_open_member_v1",
-        text: "SELECT user_id FROM data.space_members WHERE space_id = $1 AND user_id = $2 LIMIT 1",
-        values: [spaceId, actorUserId], maxRows: 1,
-      });
-      if (existing[0]) {
-        return { space: (await this.hydrateSpaces(transaction, spaces, actorUserId))[0]! };
+      if (policy !== "open" && policy !== "approval") {
+        throw new SpaceControlError("space_not_joinable", 403, "This Space is invite-only");
       }
-      let result: Record<string, unknown>;
-      let aggregateId: string;
+      if (await queryOne(transaction, "space_join_open_member_v1",
+        "SELECT user_id FROM data.space_members WHERE space_id = $1 AND user_id = $2 LIMIT 1", [spaceId, actorUserId])) {
+        return { skipStore: true, result: { space: (await this.hydrateSpaces(transaction, [space], actorUserId))[0]! } };
+      }
       if (policy === "approval") {
-        const joinRequestId = `join:${spaceId}:${actorUserId}`.slice(0, 300);
-        await transaction.query({
-          name: "space_join_open_request_upsert_v1",
-          text: `INSERT INTO data.space_join_requests
-            (join_request_id,space_id,invite_id,user_id,role,status,email,display_name,
-             avatar_url,decided_by_user_id,version,created_at,decided_at)
-            VALUES ($1,$2,$3,$4,'member','pending',$5,$6,$7,NULL,1,$8,NULL)
-            ON CONFLICT (join_request_id) DO UPDATE SET status = 'pending',
-              email = EXCLUDED.email, display_name = EXCLUDED.display_name,
-              avatar_url = EXCLUDED.avatar_url, decided_by_user_id = NULL, decided_at = NULL,
-              version = data.space_join_requests.version + 1, created_at = EXCLUDED.created_at`,
-            values: [joinRequestId, spaceId, `space-policy:${spaceId}`.slice(0, 300), actorUserId,
-            input.email ?? null, input.name ?? null, input.avatarUrl ?? null, now], maxRows: 0,
+        const { joinRequestId, result } = await upsertJoinRequest(transaction, {
+          name: "space_join_open_request_upsert_v1", spaceId, inviteId: `space-policy:${spaceId}`.slice(0, 300),
+          userId: actorUserId, role: "member", email: input.email, nameText: input.name,
+          avatarUrl: input.avatarUrl, now, updateInviteAndRole: false,
         });
-        aggregateId = joinRequestId;
-        result = { joinRequest: { id: joinRequestId, spaceId, status: "pending" } };
-      } else {
-        await this.assertPostgresSeatAdmission(transaction, spaceId, "member", now);
-        await insertSpaceMember(transaction, {
-          name: "space_join_open_member_insert_v1", spaceId, userId: actorUserId,
-          role: "member", version: 1, email: input.email ?? null,
-          displayName: input.name ?? null, avatarUrl: input.avatarUrl ?? null,
-          createdAt: now, updatedAt: now,
-        });
-        await transaction.query({
-          name: "space_join_open_directory_insert_v1",
-          text: `INSERT INTO control.user_space_memberships
-            (user_id,space_id,role,membership_version,updated_at)
-            VALUES ($1,$2,'member',1,$3)`,
-          values: [actorUserId, spaceId, now], maxRows: 0,
-        });
-        await transaction.query({
-          name: "space_join_open_space_advance_v1",
-          text: "UPDATE data.spaces SET version = version + 1, updated_at = $2 WHERE space_id = $1",
-          values: [spaceId, now], maxRows: 0,
-        });
-        space.updated_at = now;
-        aggregateId = `${spaceId}:${actorUserId}`;
-        result = { space: (await this.hydrateSpaces(transaction, [space], actorUserId))[0]! };
+        return { aggregateId: joinRequestId, at: now, result };
       }
-      const commitSequence = await requiredControlHead(transaction, {
-        name: "space_join_open_head_v1", spaceId, at: now,
+      await this.assertPostgresSeatAdmission(transaction, spaceId, "member", now);
+      await addSpaceMember(transaction, {
+        memberName: "space_join_open_member_insert_v1", directoryName: "space_join_open_directory_insert_v1",
+        spaceAdvanceName: "space_join_open_space_advance_v1", spaceId, userId: actorUserId, role: "member",
+        email: input.email ?? null, displayName: input.name ?? null, avatarUrl: input.avatarUrl ?? null, at: now,
       });
-      await commitSpaceCommand(transaction, {
-        name: "space_join_open_outbox_v1", spaceId, commitSequence, aggregateKind: "space-join", aggregateId,
-        commandId, commandKind: "join-open-space", requestDigest, result, at: now,
-      });
-      return result;
+      space.updated_at = now;
+      return {
+        aggregateId: `${spaceId}:${actorUserId}`, at: now,
+        result: { space: (await this.hydrateSpaces(transaction, [space], actorUserId))[0]! },
+      };
     });
     await this.publishJoinRoutes(requestId, placement, result, actorUserId);
     return result;
@@ -2753,89 +2232,41 @@ export class PostgresSpaceControlRepository {
     const commandId = bounded(input.commandId, "commandId");
     const joinRequestId = bounded(input.joinRequestId, "joinRequestId");
     const actorUserId = bounded(input.actorUserId, "actorUserId");
-    const route = await this.entityDirectory.resolve(
-      { requestId, operation: "space-join-request.locate" },
-      "space-join-request", joinRequestId,
-    );
-    const legacy = route ? null : await this.transaction(
-      { requestId, operation: "space-join-request.locate-legacy" },
-      (transaction) => transaction.query<QueryResultRow & { space_id: string }>({
-        name: "space_join_request_locate_legacy_v1",
-        text: "SELECT space_id FROM data.space_join_requests WHERE join_request_id = $1 LIMIT 1",
-        values: [joinRequestId], maxRows: 1,
-      }),
-    );
-    const spaceId = route?.spaceId ?? legacy?.[0]?.space_id;
-    if (!spaceId) throw new SpaceControlError(
-      "join_request_not_found", 404, "No pending join request",
-    );
+    const spaceId = await this.locateEntitySpace(requestId, "space-join-request", joinRequestId,
+      "space-join-request.locate", "space_join_request_locate_legacy_v1",
+      "SELECT space_id FROM data.space_join_requests WHERE join_request_id = $1 LIMIT 1", false);
+    if (!spaceId) throw new SpaceControlError("join_request_not_found", 404, "No pending join request");
     const requestDigest = await digest(input);
     const now = new Date().toISOString();
     const placement = await this.placement(requestId, "space-join-request.decide", spaceId);
-    const result = await this.inSpace(requestId, "space-join-request.decide", placement, async (transaction) => {
-      const replay = await idempotentReplay(
-        transaction, spaceId, commandId, "decide-space-join-request", requestDigest,
-      );
-      if (replay) return replay;
+    const result = await this.inSpaceCommand({
+      requestId, operation: "space-join-request.decide", space: placement,
+      commandId, commandKind: "decide-space-join-request", requestDigest,
+      headName: "space_join_request_decide_head_v1", outboxName: "space_join_request_decide_outbox_v1",
+      aggregateKind: "space-join",
+    }, async (transaction) => {
       await requireSpaceAdmin(transaction, "space_join_request_decide_admin_v1", spaceId, actorUserId);
-      const requests = await transaction.query<QueryResultRow>({
-        name: "space_join_request_decide_lock_v1",
-        text: `SELECT * FROM data.space_join_requests
-          WHERE join_request_id = $1 AND status = 'pending' FOR UPDATE`,
-        values: [joinRequestId], maxRows: 1,
-      });
-      const join = requests[0];
-      if (!join) throw new SpaceControlError(
-        "join_request_not_found", 404, "No pending join request",
-      );
+      const join = await queryRequired(transaction, "space_join_request_decide_lock_v1",
+        "SELECT * FROM data.space_join_requests WHERE join_request_id = $1 AND status = 'pending' FOR UPDATE",
+        [joinRequestId], errNotFound("join_request_not_found", "No pending join request"));
       const subjectUserId = String(join.user_id);
-      if (input.approve) {
-        const members = await transaction.query({
-          name: "space_join_request_member_v1",
-          text: "SELECT user_id FROM data.space_members WHERE space_id = $1 AND user_id = $2 LIMIT 1",
-          values: [spaceId, subjectUserId], maxRows: 1,
+      if (input.approve && !await queryOne(transaction, "space_join_request_member_v1",
+        "SELECT user_id FROM data.space_members WHERE space_id = $1 AND user_id = $2 LIMIT 1", [spaceId, subjectUserId])) {
+        await this.assertPostgresSeatAdmission(transaction, spaceId, String(join.role), now);
+        await addSpaceMember(transaction, {
+          memberName: "space_join_request_member_insert_v1", directoryName: "space_join_request_directory_insert_v1",
+          spaceAdvanceName: "space_join_request_space_advance_v1", spaceId, userId: subjectUserId, role: String(join.role),
+          email: join.email ?? null, displayName: join.display_name ?? null, avatarUrl: join.avatar_url ?? null, at: now,
         });
-        if (!members[0]) {
-          await this.assertPostgresSeatAdmission(transaction, spaceId, String(join.role), now);
-          await insertSpaceMember(transaction, {
-            name: "space_join_request_member_insert_v1", spaceId, userId: subjectUserId,
-            role: join.role, version: 1, email: join.email ?? null,
-            displayName: join.display_name ?? null, avatarUrl: join.avatar_url ?? null,
-            createdAt: now, updatedAt: now,
-          });
-          await transaction.query({
-            name: "space_join_request_directory_insert_v1",
-            text: `INSERT INTO control.user_space_memberships
-              (user_id,space_id,role,membership_version,updated_at) VALUES ($1,$2,$3,1,$4)`,
-            values: [subjectUserId, spaceId, join.role, now], maxRows: 0,
-          });
-          await transaction.query({
-            name: "space_join_request_space_advance_v1",
-            text: "UPDATE data.spaces SET version = version + 1, updated_at = $2 WHERE space_id = $1",
-            values: [spaceId, now], maxRows: 0,
-          });
-        }
       }
-      const changed = await transaction.query({
-        name: "space_join_request_decide_v1",
-        text: `UPDATE data.space_join_requests SET status = $2, decided_by_user_id = $3,
-          decided_at = $4, version = version + 1
-          WHERE join_request_id = $1 AND status = 'pending' RETURNING join_request_id`,
-        values: [joinRequestId, input.approve ? "approved" : "denied", actorUserId, now],
-        maxRows: 1,
-      });
-      if (!changed[0]) throw new SpaceControlError("conflict", 409, "join request changed");
-      const commitSequence = await requiredControlHead(transaction, {
-        name: "space_join_request_decide_head_v1", spaceId, at: now,
-      });
-      const result = { requestId: joinRequestId, spaceId, userId: subjectUserId,
-        status: input.approve ? "approved" : "denied" };
-      await commitSpaceCommand(transaction, {
-        name: "space_join_request_decide_outbox_v1", spaceId, commitSequence, aggregateKind: "space-join",
-        aggregateId: joinRequestId, commandId, commandKind: "decide-space-join-request", requestDigest, result,
-        at: now,
-      });
-      return result;
+      await queryRequired(transaction, "space_join_request_decide_v1", `UPDATE data.space_join_requests SET
+          status = $2, decided_by_user_id = $3, decided_at = $4, version = version + 1
+        WHERE join_request_id = $1 AND status = 'pending' RETURNING join_request_id`,
+        [joinRequestId, input.approve ? "approved" : "denied", actorUserId, now], errConflict("join request changed"));
+      return {
+        aggregateId: joinRequestId, at: now,
+        result: { requestId: joinRequestId, spaceId, userId: subjectUserId, status: input.approve ? "approved" : "denied" },
+      };
     });
     if (typeof result.userId !== "string") throw new SpaceControlError(
       "membership_directory_source_incomplete", 503,
@@ -2855,9 +2286,8 @@ export class PostgresSpaceControlRepository {
     const cursor = input.cursor ? bounded(input.cursor, "cursor", 300) : "";
     const limit = pageLimit(input.limit);
     return this.inSpaceSingleRead(requestId, "space-join-request.list", spaceId, async (transaction) => {
-      const rows = await transaction.query<QueryResultRow & { is_admin: boolean }>({
-        name: "space_join_request_list_v2",
-        text: `WITH admin_check AS (
+      const rows = await queryRows<QueryResultRow & { is_admin: boolean }>(transaction, "space_join_request_list_v2",
+        `WITH admin_check AS (
             SELECT EXISTS (
               SELECT 1 FROM data.space_members
               WHERE space_id = $1 AND user_id = $2 AND role IN ('owner','admin')
@@ -2869,13 +2299,11 @@ export class PostgresSpaceControlRepository {
           LEFT JOIN LATERAL (
             SELECT join_request_id, user_id, role, email, display_name, avatar_url, created_at
             FROM data.space_join_requests
-            WHERE a.is_admin AND space_id = $1 AND status = 'pending'
-              AND join_request_id > $3
+            WHERE a.is_admin AND space_id = $1 AND status = 'pending' AND join_request_id > $3
             ORDER BY join_request_id LIMIT $4
           ) r ON TRUE
           ORDER BY r.join_request_id NULLS FIRST`,
-        values: [spaceId, actorUserId, cursor, limit + 1], maxRows: limit + 1,
-      });
+        [spaceId, actorUserId, cursor, limit + 1], limit + 1);
       if (!rows[0]?.is_admin) {
         throw new SpaceControlError("forbidden", 403, "Space admin required");
       }
@@ -2883,11 +2311,9 @@ export class PostgresSpaceControlRepository {
       const page = pending.slice(0, limit);
       return {
         cursor: pending.length > limit ? String(page.at(-1)!.join_request_id) : null,
-        joinRequests: page.map((row) => ({
+        joinRequests: page.map((row) => compact({
           id: row.join_request_id, spaceId, userId: row.user_id, role: row.role,
-          ...(row.email ? { email: row.email } : {}),
-          ...(row.display_name ? { name: row.display_name } : {}),
-          ...(row.avatar_url ? { avatarUrl: row.avatar_url } : {}),
+          email: optStr(row.email), name: optStr(row.display_name), avatarUrl: optStr(row.avatar_url),
           requestedAt: iso(row.created_at as Date | string),
         })),
       };
@@ -2935,9 +2361,8 @@ export class PostgresSpaceControlRepository {
       activePlacement = placement;
       const role = await requireSpacePrincipal(transaction, "channel_list", spaceId, input.principal.kind,
         principalId);
-      const rows = await transaction.query<ChannelRow>({
-        name: "channel_list_v13",
-        text: `SELECT c.channel_id, c.space_id, c.name, c.mode, c.public_id, c.public_slug, c.published_at,
+      const rows = await queryRows<ChannelRow>(transaction, "channel_list_v13",
+        `SELECT c.channel_id, c.space_id, c.name, c.mode, c.public_id, c.public_slug, c.published_at,
             c.metadata_json, c.version, c.created_at, c.updated_at,
             $3::text AS creator_role, s.owner_user_id AS created_by_fallback,
             EXISTS (SELECT 1 FROM data.channel_access a
@@ -2947,21 +2372,13 @@ export class PostgresSpaceControlRepository {
               WHERE counter.space_id=c.space_id AND counter.channel_id=c.channel_id),0) AS content_revision,
             head.timeline_sequence AS history_head_sequence,
             head.sent_at AS last_message_at,
-            CASE WHEN c.mode = 'closed' THEN ARRAY(
-              SELECT m.user_id FROM data.space_members m
-              LEFT JOIN data.channel_access a ON a.space_id = m.space_id
-                AND a.channel_id = c.channel_id AND a.subject_kind = 'user'
-                AND a.subject_id = m.user_id
-              WHERE m.space_id = c.space_id AND (a.subject_id IS NOT NULL OR
-                m.role IN ('owner', 'admin'))
-              ORDER BY m.user_id LIMIT 10000
-            ) ELSE ARRAY[]::text[] END AS visible_human_ids
+            CASE WHEN c.mode = 'closed' THEN ARRAY(${CLOSED_CHANNEL_VISIBLE_HUMANS_SQL("c.space_id", "c.channel_id")})
+              ELSE ARRAY[]::text[] END AS visible_human_ids
           FROM data.channels c JOIN data.spaces s ON s.space_id = c.space_id
           LEFT JOIN LATERAL (
             SELECT message.timeline_sequence, message.sent_at FROM data.messages message
             WHERE message.space_id = c.space_id AND message.channel_id = c.channel_id
-              AND message.container_kind = 'channel'
-              AND message.deleted_at IS NULL
+              AND message.container_kind = 'channel' AND message.deleted_at IS NULL
             ORDER BY message.timeline_sequence DESC LIMIT 1
           ) head ON TRUE
           WHERE c.space_id = $1 AND c.channel_id > $4
@@ -2974,12 +2391,8 @@ export class PostgresSpaceControlRepository {
             AND ${channelCapabilityPredicate({ capability: "catalog_read", channelAlias: "c",
               principalKindSql: "$7", principalIdSql: "$2" })}
           ORDER BY c.channel_id LIMIT $6`,
-        values: [
-          spaceId, principalId, role, cursor, channelId, limit + 1, input.principal.kind,
-          familyOfChannelId, words,
-        ],
-        maxRows: limit + 1,
-      });
+        [spaceId, principalId, role, cursor, channelId, limit + 1, input.principal.kind, familyOfChannelId, words],
+        limit + 1);
       const page = rows.slice(0, limit);
       const singleChannelRead = Boolean(channelId || familyOfChannelId);
       // Space-wide catalog lists span thousands of Channels inside a 128 MB
@@ -3008,16 +2421,12 @@ export class PostgresSpaceControlRepository {
       const openChannelHumanMembers = await openChannelHumanMemberIdsBySpace(
         transaction, spaceId, page, "open_channel_space_members_v1",
       );
-      const heads = await transaction.query<QueryResultRow & { commit_sequence: string | number }>({
-        name: "space_control_head_read_v1",
-        text: "SELECT commit_sequence FROM data.space_control_heads WHERE space_id = $1 LIMIT 1",
-        values: [spaceId], maxRows: 1,
-      });
-      if (!heads[0]) throw new SpaceControlError(
-        "space_control_head_missing", 500, "Space control head is unavailable",
-      );
+      const head = await queryRequired<QueryResultRow & { commit_sequence: string | number }>(
+        transaction, "space_control_head_read_v1",
+        "SELECT commit_sequence FROM data.space_control_heads WHERE space_id = $1 LIMIT 1", [spaceId],
+        () => new SpaceControlError("space_control_head_missing", 500, "Space control head is unavailable"));
       return {
-        catalogRevision: Number(heads[0].commit_sequence),
+        catalogRevision: Number(head.commit_sequence),
         channels: serialized,
         openChannelHumanMemberIdsBySpace: openChannelHumanMembers,
         cursor: rows.length > limit ? page.at(-1)?.channel_id ?? null : null,
@@ -3026,33 +2435,25 @@ export class PostgresSpaceControlRepository {
     if (listed.channels.some((ch) => !ch.publicId) && typeof this.database?.transaction === "function") {
       const placement = activePlacement ?? await this.placement(requestId, "channel.public_id.placement", spaceId);
       await hydrateMissingChannelPublicIds(this.database, this.publicShareRoutes, {
-        requestId,
-        spaceId,
-        channels: listed.channels,
-        placement,
+        requestId, spaceId, channels: listed.channels, placement,
       });
     }
     return listed;
   }
 
   async getChannelCatalogRevision(input: {
-    requestId: string;
-    spaceId: string;
-    principal: SpaceControlPrincipal;
+    requestId: string; spaceId: string; principal: SpaceControlPrincipal;
   }): Promise<{ revision: number }> {
     const { requestId, spaceId, principalId } = userScope(
       input, "only users may incrementally sync Channel catalogs",
     );
     return this.inSpaceSingleRead(requestId, "channel.catalog-revision", spaceId, async (transaction) => {
-      const rows = await transaction.query<QueryResultRow & { commit_sequence: string | number }>({
-        name: "channel_catalog_revision_v1",
-        text: `SELECT h.commit_sequence FROM data.space_control_heads h
+      const row = await queryRequired<QueryResultRow & { commit_sequence: string | number }>(
+        transaction, "channel_catalog_revision_v1", `SELECT h.commit_sequence FROM data.space_control_heads h
           JOIN data.space_members m ON m.space_id = h.space_id
-          WHERE h.space_id = $1 AND m.user_id = $2 LIMIT 1`,
-        values: [spaceId, principalId], maxRows: 1,
-      });
-      if (!rows[0]) throw new SpaceControlError("space_not_found", 404, "Space not found");
-      return { revision: Number(rows[0].commit_sequence) };
+          WHERE h.space_id = $1 AND m.user_id = $2 LIMIT 1`, [spaceId, principalId],
+        errNotFound("space_not_found", "Space not found"));
+      return { revision: Number(row.commit_sequence) };
     });
   }
 
@@ -3074,75 +2475,39 @@ export class PostgresSpaceControlRepository {
     }
     const audiences: ChannelCatalogChangeAudience[] = [];
     for (const spaceId of spaceIds) {
-      const placement = await this.placement(requestId, "channel.catalog-change-audience", spaceId);
-      const session = typeof this.database.openSession === "function" ? this.database.openSession() : undefined;
-      const rows: Array<QueryResultRow & { commit_sequence: string | number; user_id: string }> = [];
-      try {
-        const tx = singleReadStatements(session ?? this.database, {
-          requestId,
-          operation: "channel.catalog-change-audience",
-          placement: { spaceId: placement.spaceId, shardId: placement.shardId, placementEpoch: placement.placementEpoch },
-        });
-        let after: string | null = null;
-        // Keep the existing 100k fanout bound without violating the database
-        // client's 10k per-query limit; each keyset page runs as a lock-free
-        // placed single_read so a transient origin drop retries cleanly.
-        while (rows.length <= 100_000) {
-          const page: ReadonlyArray<QueryResultRow & { commit_sequence: string | number; user_id: string }> = await tx.query({
-            name: "channel_catalog_change_audience_v2",
-            text: `SELECT h.commit_sequence, m.user_id FROM data.space_control_heads h
-              JOIN data.space_members m ON m.space_id=h.space_id
-              WHERE h.space_id=$1 AND ($2::text IS NULL OR m.user_id>$2)
-              ORDER BY m.user_id LIMIT 10000`,
-            values: [spaceId, after], maxRows: 10_000,
-          });
-          rows.push(...page);
-          if (page.length < 10_000) break;
-          after = page[page.length - 1]!.user_id;
-        }
-      } finally {
-        await session?.close();
-      }
-      if (rows.length === 0) {
-        throw new SpaceControlError("space_not_found", 404, "Space not found");
-      }
-      if (rows.length > 100_000) {
-        throw new SpaceControlError(
-          "catalog_change_audience_too_large", 503,
-          "Catalog change audience exceeds the realtime fanout bound", true,
-        );
-      }
+      const rows = await this.inSpaceSingleReadStatements(
+        requestId, "channel.catalog-change-audience", spaceId,
+        async (tx) => {
+          const collected: Array<QueryResultRow & { commit_sequence: string | number; user_id: string }> = [];
+          let after: string | null = null;
+          // Keep the existing 100k fanout bound without violating the database
+          // client's 10k per-query limit; each keyset page runs as a lock-free
+          // placed single_read so a transient origin drop retries cleanly.
+          while (collected.length <= 100_000) {
+            const page: ReadonlyArray<QueryResultRow & { commit_sequence: string | number; user_id: string }> =
+              await queryRows(tx, "channel_catalog_change_audience_v2", `SELECT h.commit_sequence, m.user_id
+                FROM data.space_control_heads h JOIN data.space_members m ON m.space_id=h.space_id
+                WHERE h.space_id=$1 AND ($2::text IS NULL OR m.user_id>$2)
+                ORDER BY m.user_id LIMIT 10000`, [spaceId, after], 10_000);
+            collected.push(...page);
+            if (page.length < 10_000) break;
+            after = page[page.length - 1]!.user_id;
+          }
+          return collected;
+        },
+      );
+      if (rows.length === 0) throw new SpaceControlError("space_not_found", 404, "Space not found");
+      if (rows.length > 100_000) throw new SpaceControlError(
+        "catalog_change_audience_too_large", 503,
+        "Catalog change audience exceeds the realtime fanout bound", true,
+      );
       const revision = Number(rows[0]!.commit_sequence);
       if (!Number.isSafeInteger(revision) || revision < 1) {
-        throw new SpaceControlError(
-          "space_control_head_invalid", 500, "Space control head is invalid",
-        );
+        throw new SpaceControlError("space_control_head_invalid", 500, "Space control head is invalid");
       }
-      audiences.push({
-        spaceId,
-        revision,
-        recipientUserIds: rows.map((row) => row.user_id),
-      });
+      audiences.push({ spaceId, revision, recipientUserIds: rows.map((row) => row.user_id) });
     }
     return audiences;
-  }
-
-  private normalizeSpaceFlowQuery(input: {
-    requestId: string;
-    spaceId: string;
-    excludeChannelId: string;
-    limit: number;
-  }): { requestId: string; spaceId: string; excludeChannelId: string; limit: number } {
-    return {
-      requestId: bounded(input.requestId, "requestId", 200),
-      spaceId: bounded(input.spaceId, "spaceId"),
-      excludeChannelId: bounded(input.excludeChannelId, "excludeChannelId"),
-      limit: Math.max(1, Math.min(20, Math.floor(input.limit))),
-    };
-  }
-
-  private trimmedChannelSummary(metadata: Record<string, unknown> | null): string | null {
-    return typeof metadata?.summary === "string" && metadata.summary.trim() ? metadata.summary.trim() : null;
   }
 
   /**
@@ -3155,32 +2520,24 @@ export class PostgresSpaceControlRepository {
     excludeChannelId: string;
     limit: number;
   }): Promise<Array<{ channelId: string; name: string; summary?: string; updatedAt: string }>> {
-    const { requestId, spaceId, excludeChannelId, limit } = this.normalizeSpaceFlowQuery(input);
+    const requestId = bounded(input.requestId, "requestId", 200);
+    const spaceId = bounded(input.spaceId, "spaceId");
+    const excludeChannelId = bounded(input.excludeChannelId, "excludeChannelId");
+    const limit = Math.max(1, Math.min(20, Math.floor(input.limit)));
     return this.inSpaceSingleRead(requestId, "channel.recent-open-space-flows", spaceId, async (transaction) => {
-      const rows = await transaction.query<SpaceChannelSummaryRow>({
-        name: "channel_list_recent_open_space_flows_v4",
-        text: `SELECT channel_id, name, metadata_json, activity_at, updated_at
-          FROM data.channels
-          WHERE space_id = $1
-            AND mode = 'open'
-            AND channel_id <> $2
-            AND NOT EXISTS (SELECT 1 FROM data.app_source_relations r
-              WHERE r.connection_id=$4 AND r.space_id=$1 AND r.channel_id=channels.channel_id
-                AND r.source_kind='repository' AND r.source_ref=$5)
-          ORDER BY GREATEST(COALESCE(activity_at, updated_at), updated_at) DESC
-          LIMIT $3`,
-        values: [spaceId, excludeChannelId, limit, `${spaceId}:${SPACE_CONNECTOR.id}`, SPACE_FLOW_SOURCE],
-        maxRows: limit,
-      });
-      return rows.map((row) => {
-        const summary = this.trimmedChannelSummary(row.metadata_json);
-        return {
-          channelId: row.channel_id,
-          name: row.name,
-          ...(summary ? { summary } : {}),
-          updatedAt: iso(row.activity_at ?? row.updated_at),
-        };
-      });
+      const rows = await queryRows(transaction, "channel_list_recent_open_space_flows_v4", `SELECT
+          channel_id, name, metadata_json, activity_at, updated_at FROM data.channels
+        WHERE space_id = $1 AND mode = 'open' AND channel_id <> $2
+          AND NOT EXISTS (SELECT 1 FROM data.app_source_relations r
+            WHERE r.connection_id=$4 AND r.space_id=$1 AND r.channel_id=channels.channel_id
+              AND r.source_kind='repository' AND r.source_ref=$5)
+        ORDER BY GREATEST(COALESCE(activity_at, updated_at), updated_at) DESC LIMIT $3`,
+        [spaceId, excludeChannelId, limit, `${spaceId}:${SPACE_CONNECTOR.id}`, SPACE_FLOW_SOURCE], limit);
+      return rows.map((row) => compact({
+        channelId: String(row.channel_id), name: String(row.name),
+        summary: optTrimmed((row.metadata_json as Record<string, unknown> | null)?.summary),
+        updatedAt: iso((row.activity_at ?? row.updated_at) as Date | string),
+      }));
     });
   }
 
@@ -3202,25 +2559,18 @@ export class PostgresSpaceControlRepository {
     const limit = Math.max(1, Math.min(20, Math.trunc(input.limit ?? 8) || 8));
     const sinceIso = Number.isFinite(Date.parse(input.sinceIso)) ? input.sinceIso : new Date(0).toISOString();
     return this.inSpaceSingleRead(requestId, "channel.personal-closed-overview", spaceId, async (transaction) => {
-      const rows = await transaction.query<SpaceChannelSummaryRow>({
-        name: "channel_list_personal_closed_overview_v1",
-        text: `SELECT c.channel_id, c.name, c.metadata_json, c.activity_at, c.updated_at
-          FROM data.channels c
-          WHERE c.space_id = $1
-            AND c.mode = 'closed'
-            AND GREATEST(COALESCE(c.activity_at, c.updated_at), c.updated_at) >= $3::timestamptz
-            AND ${channelCapabilityPredicate({ capability: "catalog_read", channelAlias: "c",
-              principalKindSql: "'user'", principalIdSql: "$2" })}
-          ORDER BY GREATEST(COALESCE(c.activity_at, c.updated_at), c.updated_at) DESC
-          LIMIT $4`,
-        values: [spaceId, userId, sinceIso, limit],
-        maxRows: limit,
-      });
+      const rows = await queryRows(transaction, "channel_list_personal_closed_overview_v1", `SELECT
+          c.channel_id, c.name, c.metadata_json, c.activity_at, c.updated_at FROM data.channels c
+        WHERE c.space_id = $1 AND c.mode = 'closed'
+          AND GREATEST(COALESCE(c.activity_at, c.updated_at), c.updated_at) >= $3::timestamptz
+          AND ${channelCapabilityPredicate({ capability: "catalog_read", channelAlias: "c",
+            principalKindSql: "'user'", principalIdSql: "$2" })}
+        ORDER BY GREATEST(COALESCE(c.activity_at, c.updated_at), c.updated_at) DESC LIMIT $4`,
+        [spaceId, userId, sinceIso, limit], limit);
       return rows.map((row) => ({
-        channelId: row.channel_id,
-        name: row.name,
-        summary: this.trimmedChannelSummary(row.metadata_json),
-        updatedAt: iso(row.activity_at ?? row.updated_at),
+        channelId: String(row.channel_id), name: String(row.name),
+        summary: optTrimmed((row.metadata_json as Record<string, unknown> | null)?.summary) ?? null,
+        updatedAt: iso((row.activity_at ?? row.updated_at) as Date | string),
       }));
     });
   }
@@ -3241,54 +2591,41 @@ export class PostgresSpaceControlRepository {
     const target = await this.placement(requestId, "transfer.target", targetSpaceId);
     if (source.shardId !== target.shardId) throw new SpaceControlError(
       "cross_shard_move_requires_copy", 409, "cross-shard Channel moves require copy-and-fence migration");
-    return this.transaction({ requestId, operation: "transfer.propose", isolation: "serializable",
-      placement: { spaceId: sourceSpaceId, shardId: source.shardId, placementEpoch: source.placementEpoch },
-    }, async (tx) => {
-      const targetFence = await tx.query({ name: "transfer_draft_target_fence_v1",
-        text: `SELECT space_id FROM control.space_placement WHERE space_id=$1 AND shard_id=$2
-          AND placement_epoch=$3 AND state='active' AND target_shard_id IS NULL FOR SHARE`,
-        values: [targetSpaceId, target.shardId, target.placementEpoch], maxRows: 1 });
-      if (!targetFence[0]) throw new SpaceControlError("transfer_target_moving", 409,
-        "Target Space placement changed; retry after its migration finishes");
+    return this.inSpace(requestId, "transfer.propose", source, async (tx) => {
+      await assertTargetPlacementFence(tx, "transfer_draft_target_fence_v1", targetSpaceId, target.shardId, target.placementEpoch);
       const snapshot = await transferSnapshot(tx, sourceSpaceId, targetSpaceId, channelId);
       if (input.principal.kind === "user") requireTransferAdmin(snapshot, sourceSpaceId, input.principal.id);
-      else {
-        const agents = await tx.query({ name: "transfer_draft_agent_access_v4",
-          text: `SELECT c.channel_id FROM data.channels c
-            WHERE c.space_id = $2 AND c.channel_id = $3
-              AND ${channelCapabilityPredicate({ capability: "space_transfer_propose", channelAlias: "c",
-                principalKindSql: "'agent'", principalIdSql: "$1" })} LIMIT 1`,
-          values: [input.principal.id, sourceSpaceId, channelId], maxRows: 1 });
-        if (!agents[0]) throw new SpaceControlError("channel_not_found", 404, "Channel not found");
-      }
-      const existing = await tx.query<TransferRow>({ name: "transfer_replay_v1",
-        text: `SELECT * FROM data.channel_transfer_proposals WHERE space_id = $1 AND proposal_id = $2`,
-        values: [sourceSpaceId, proposalId], maxRows: 1 });
-      if (existing[0] && (existing[0].channel_id !== channelId || existing[0].target_space_id !== targetSpaceId ||
-          existing[0].target_parent_id !== null || existing[0].created_by_id !== input.principal.id ||
-          existing[0].created_by_kind !== input.principal.kind)) throw new SpaceControlError(
+      else await queryRequired(tx, "transfer_draft_agent_access_v4", `SELECT c.channel_id FROM data.channels c
+        WHERE c.space_id = $2 AND c.channel_id = $3
+          AND ${channelCapabilityPredicate({ capability: "space_transfer_propose", channelAlias: "c",
+            principalKindSql: "'agent'", principalIdSql: "$1" })} LIMIT 1`,
+        [input.principal.id, sourceSpaceId, channelId], errNotFound("channel_not_found", "Channel not found"));
+      const existing = await queryOne<TransferRow>(tx, "transfer_replay_v1",
+        "SELECT * FROM data.channel_transfer_proposals WHERE space_id = $1 AND proposal_id = $2", [sourceSpaceId, proposalId]);
+      if (existing && (existing.channel_id !== channelId || existing.target_space_id !== targetSpaceId ||
+          existing.target_parent_id !== null || existing.created_by_id !== input.principal.id ||
+          existing.created_by_kind !== input.principal.kind)) throw new SpaceControlError(
         "transfer_id_conflict", 409, "Proposal id belongs to a different request");
-      const row: TransferRow = existing[0] ?? {
+      const row: TransferRow = existing ?? {
         space_id: sourceSpaceId, proposal_id: proposalId, target_space_id: targetSpaceId,
         channel_id: channelId, target_parent_id: null, created_by_kind: input.principal.kind,
         created_by_id: input.principal.id, snapshot_json: snapshot, outbound_user_id: null,
         outbound_at: null, inbound_user_id: null, inbound_at: null, status: "pending",
         created_at: new Date().toISOString(), expires_at: new Date(Date.now() + 86_400_000).toISOString(),
       };
-      if (!existing[0]) {
-        const pending = await tx.query({ name: "transfer_capacity_v1", text: `SELECT proposal_id
+      if (!existing) {
+        const pending = await queryRows(tx, "transfer_capacity_v1", `SELECT proposal_id
           FROM data.channel_transfer_proposals WHERE (space_id = ANY($1::text[]) OR target_space_id = ANY($1::text[]))
-            AND status='pending' AND expires_at>clock_timestamp() LIMIT 100`,
-          values: [[sourceSpaceId, targetSpaceId]], maxRows: 100 });
+            AND status='pending' AND expires_at>clock_timestamp() LIMIT 100`, [[sourceSpaceId, targetSpaceId]], 100);
         if (pending.length >= 100) throw new SpaceControlError("transfer_capacity", 409,
           "Too many pending transfers for these Spaces; resolve existing proposals first");
+        await execQuery(tx, "transfer_create_v1", `INSERT INTO data.channel_transfer_proposals
+          (space_id, proposal_id, target_space_id, channel_id, target_parent_id, created_by_kind, created_by_id,
+           snapshot_json, status, created_at, expires_at)
+          VALUES ($1,$2,$3,$4,$5,$6,$7,$8::jsonb,'pending',$9,$10)`,
+          [sourceSpaceId, proposalId, targetSpaceId, channelId, null, input.principal.kind,
+            input.principal.id, JSON.stringify(snapshot), row.created_at, row.expires_at]);
       }
-      if (!existing[0]) await tx.query({ name: "transfer_create_v1", text: `INSERT INTO data.channel_transfer_proposals
-        (space_id, proposal_id, target_space_id, channel_id, target_parent_id, created_by_kind, created_by_id,
-         snapshot_json, status, created_at, expires_at)
-        VALUES ($1,$2,$3,$4,$5,$6,$7,$8::jsonb,'pending',$9,$10)`,
-        values: [sourceSpaceId, proposalId, targetSpaceId, channelId, null, input.principal.kind,
-          input.principal.id, JSON.stringify(snapshot), row.created_at, row.expires_at], maxRows: 0 });
       // Agent drafts do not disclose target membership, other Spaces' metadata, or acknowledgement capabilities.
       return { proposal: input.principal.kind === "agent"
         ? { id: proposalId, sourceSpaceId, targetSpaceId, channelId, status: row.status,
@@ -3303,13 +2640,10 @@ export class PostgresSpaceControlRepository {
     const spaceId = bounded(input.spaceId, "spaceId");
     if (input.principal.kind !== "user") throw new SpaceControlError(
       "human_required", 403, "Only human admins may review transfer proposals");
-    const placement = await this.placement(requestId, "transfer.list", spaceId);
-    return this.database.transaction({ requestId, operation: "transfer.list", statement: "single_read",
-      placement: { spaceId, shardId: placement.shardId, placementEpoch: placement.placementEpoch },
-    }, async (tx) => {
+    return this.inSpaceSingleRead(requestId, "transfer.list", spaceId, async (tx) => {
       // Keep current admin authority in the same snapshot as the proposals,
       // including on the single read's fresh-connection recovery.
-      const rows = await tx.query<TransferRow>({ name: "transfer_list_v2", text: `SELECT p.*
+      const rows = await queryRows<TransferRow>(tx, "transfer_list_v2", `SELECT p.*
         FROM (SELECT user_id FROM data.space_members
           WHERE space_id=$1 AND user_id=$3 AND role IN ('owner','admin') LIMIT 1) admin
         LEFT JOIN LATERAL (SELECT * FROM data.channel_transfer_proposals
@@ -3319,7 +2653,7 @@ export class PostgresSpaceControlRepository {
           ORDER BY (status='pending') DESC, created_at DESC, proposal_id DESC LIMIT 100
         ) p ON true
         ORDER BY (p.status='pending') DESC, p.created_at DESC, p.proposal_id DESC`,
-        values: [spaceId, input.channelId ?? null, input.principal.id], maxRows: 100 });
+        [spaceId, input.channelId ?? null, input.principal.id], 100);
       if (!rows[0]) throw new SpaceControlError("transfer_admin_required", 403, "Space admin required");
       // The outer join keeps an authorized empty queue distinct from no access.
       return { proposals: rows.filter((row) => row.proposal_id !== null)
@@ -3336,16 +2670,11 @@ export class PostgresSpaceControlRepository {
     const requestId = bounded(input.requestId, "requestId", 200);
     const sourceSpaceId = bounded(input.sourceSpaceId, "sourceSpaceId");
     const proposalId = bounded(input.proposalId, "proposalId");
-    const placement = await this.placement(requestId, "transfer.acknowledge", sourceSpaceId);
-    const row = await this.transaction({ requestId, operation: "transfer.acknowledge", isolation: "serializable",
-      placement: { spaceId: sourceSpaceId, shardId: placement.shardId, placementEpoch: placement.placementEpoch },
-    }, async (tx) => {
+    const row = await this.inSpace(requestId, "transfer.acknowledge", sourceSpaceId, async (tx) => {
       const row = await lockTransfer(tx, sourceSpaceId, proposalId);
       const roleSpace = input.role === "outbound" ? row.space_id : row.target_space_id;
-      const admins = await tx.query({ name: "transfer_ack_admin_v1", text: `SELECT user_id
-        FROM data.space_members WHERE space_id = $1 AND user_id = $2 AND role IN ('owner','admin') LIMIT 1`,
-        values: [roleSpace, input.principal.id], maxRows: 1 });
-      if (!admins[0]) throw new SpaceControlError("transfer_admin_required", 403, "This role requires its Space admin");
+      await requireSpaceAdmin(tx, "transfer_ack_admin_v1", roleSpace, input.principal.id,
+        "transfer_admin_required", "This role requires its Space admin");
       if (row.status === "completed") return row;
       await validateTransfer(tx, row);
       const userField = input.role === "outbound" ? "outbound_user_id" : "inbound_user_id";
@@ -3353,9 +2682,9 @@ export class PostgresSpaceControlRepository {
       if (!row[userField]) {
         row[userField] = input.principal.id;
         row[timeField] = new Date().toISOString();
-        await tx.query({ name: `transfer_ack_${input.role}_v1`, text: `UPDATE data.channel_transfer_proposals
-          SET ${userField} = $3, ${timeField} = $4 WHERE space_id = $1 AND proposal_id = $2`,
-          values: [sourceSpaceId, proposalId, input.principal.id, row[timeField]], maxRows: 0 });
+        await execQuery(tx, `transfer_ack_${input.role}_v1`,
+          `UPDATE data.channel_transfer_proposals SET ${userField} = $3, ${timeField} = $4 WHERE space_id = $1 AND proposal_id = $2`,
+          [sourceSpaceId, proposalId, input.principal.id, row[timeField]]);
       }
       return row;
     });
@@ -3370,8 +2699,8 @@ export class PostgresSpaceControlRepository {
       if (Array.isArray(moved.archiveStopTargets)) stopTargets = moved.archiveStopTargets;
       row.status = "completed";
     }
-    return { proposal: transferView(row, input.principal.id),
-      ...(stopTargets.length > 0 ? { stopTargets } : {}) };
+    return compact({ proposal: transferView(row, input.principal.id),
+      stopTargets: stopTargets.length > 0 ? stopTargets : undefined });
   }
 
   /** Human confirmation is checked at the HTTP boundary; PostgreSQL owns admission and retirement. */
@@ -3440,38 +2769,23 @@ export class PostgresSpaceControlRepository {
       // READ COMMITTED configures serialize concurrent retries of the same commandId
       // behind the in-flight writer and advance space_control_heads via row lock
       // instead of aborting with 40001 under Space-wide head bursts (XMATRIX-HUB-7N).
-      const roots = await transaction.query<ChannelRow>({
-        name: "channel_mutation_root_lock_v2",
-        text: `SELECT channel_id, space_id, name, mode,
-            metadata_json, version, search_rank_sequence, created_at, updated_at
-          FROM data.channels WHERE channel_id = $1 FOR UPDATE`,
-        values: [channelId], maxRows: 1,
-      });
-      const replay = await idempotentReplay(
-        transaction, sourceSpaceId, commandId, input.kind, requestDigest,
-      );
+      const root = await queryOne<ChannelRow>(transaction, "channel_mutation_root_lock_v2",
+        `SELECT channel_id, space_id, name, mode, metadata_json, version, search_rank_sequence, created_at, updated_at
+          FROM data.channels WHERE channel_id = $1 FOR UPDATE`, [channelId]);
+      const replay = await idempotentReplay(transaction, sourceSpaceId, commandId, input.kind, requestDigest);
       if (replay) return replay;
-      const root = roots[0];
       if (!root || root.mode === "deleted") throw new SpaceControlError("not_found", 404, "channel not found");
       const expectedVersion = input.expectedVersion ?? Number(root.version);
-      if (Number(root.version) !== expectedVersion) {
-        throw new SpaceControlError("conflict", 409, "channel version conflict");
-      }
-      const actors = await transaction.query<QueryResultRow & { role: string }>({
-        name: "channel_mutation_actor_role_v1",
-        text: `SELECT role FROM data.space_members WHERE space_id = $1 AND user_id = $2 LIMIT 1`,
-        values: [root.space_id, actorUserId], maxRows: 1,
-      });
+      assertVersionMatch(root.version, expectedVersion, "channel version conflict");
+      const actorRole = await spaceMemberRole(transaction, "channel_mutation_actor_role_v1", root.space_id, actorUserId);
       // xMatrix writes a task's About itself; the task ran on a member's Machine, as that member.
-      const admitted = actors[0] && (["owner", "admin"].includes(actors[0].role) || input.summaryAuthor !== undefined);
+      const admitted = actorRole && (["owner", "admin"].includes(actorRole) || input.summaryAuthor !== undefined);
       if (!admitted && !transfer) throw new SpaceControlError("forbidden", 403, "Space admin required");
 
       if (input.actorRunId) {
-        const actor = await transaction.query({
-          name: "channel_metadata_actor_run_v2", text: `SELECT 1 FROM data.runs
-            WHERE run_id=$1 AND owner_user_id=$2 AND status IN (${ACTIVE_RUN_STATUS_SQL}) FOR SHARE`,
-          values: [input.actorRunId,actorUserId], maxRows: 1 });
-        if (!actor[0]) throw new SpaceControlError("agent_run_forbidden", 403, "The acting Agent Run is not live");
+        await queryRequired(transaction, "channel_metadata_actor_run_v2",
+          `SELECT 1 FROM data.runs WHERE run_id=$1 AND owner_user_id=$2 AND status IN (${ACTIVE_RUN_STATUS_SQL}) FOR SHARE`,
+          [input.actorRunId, actorUserId], () => new SpaceControlError("agent_run_forbidden", 403, "The acting Agent Run is not live"));
       }
       if (input.summaryAuthor && (input.mode !== undefined || input.topic !== undefined ||
           input.spaceId !== undefined ||
@@ -3497,12 +2811,8 @@ export class PostgresSpaceControlRepository {
         if (input.spaceId !== undefined && input.spaceId !== root.space_id) {
           if (!transfer) throw new SpaceControlError("transfer_proposal_required", 409,
             "Cross-Space moves require a proposal and separate human outbound and inbound confirmations");
-          const targetFence = await transaction.query({ name: "transfer_target_placement_fence_v1",
-            text: `SELECT space_id FROM control.space_placement WHERE space_id=$1 AND shard_id=$2
-              AND placement_epoch=$3 AND state='active' AND target_shard_id IS NULL FOR SHARE`,
-            values: [input.spaceId, targetPlacement?.shardId, targetPlacement?.placementEpoch], maxRows: 1 });
-          if (!targetFence[0]) throw new SpaceControlError("transfer_target_moving", 409,
-            "Target Space placement changed; retry after its migration finishes");
+          await assertTargetPlacementFence(transaction, "transfer_target_placement_fence_v1",
+            input.spaceId, targetPlacement?.shardId, targetPlacement?.placementEpoch);
           const proposal = await lockTransfer(transaction, transfer.sourceSpaceId, transfer.proposalId);
           if (proposal.status !== "pending" || proposal.channel_id !== channelId ||
               proposal.space_id !== root.space_id || proposal.target_space_id !== input.spaceId ||
@@ -3521,15 +2831,8 @@ export class PostgresSpaceControlRepository {
               "invalid_command", 400, "cross-Space Channel move requires a bounded exact tree snapshot",
             );
           }
-          const targetAdmins = await transaction.query({
-            name: "channel_move_target_admin_v1",
-            text: `SELECT user_id FROM data.space_members
-              WHERE space_id = $1 AND user_id = $2 AND role IN ('owner', 'admin') LIMIT 1`,
-            values: [targetSpaceId, proposal.inbound_user_id], maxRows: 1,
-          });
-          if (!targetAdmins[0]) throw new SpaceControlError(
-            "forbidden", 403, "target Space admin required",
-          );
+          await requireSpaceAdmin(transaction, "channel_move_target_admin_v1", targetSpaceId,
+            proposal.inbound_user_id, "forbidden", "target Space admin required");
           // A conversation moves alone: whatever once sat under it stays where it is.
           const moveRows = [root];
           if (moveRows.some((row) => row.space_id !== root.space_id)) {
@@ -3555,34 +2858,25 @@ export class PostgresSpaceControlRepository {
           archiveStopTargets = stopped.archiveStopTargets;
           instancesKilled = stopped.instancesKilled;
           await releaseChannelTreeForMove(transaction, ids, at);
-          const blockers = await transaction.query<QueryResultRow & { blocker_kind: string }>({
-            name: "channel_move_blockers_v3",
-            text: `SELECT 'live run' AS blocker_kind FROM data.runs
+          const blocker = await queryOne<QueryResultRow & { blocker_kind: string }>(transaction, "channel_move_blockers_v3",
+            `SELECT 'live run' AS blocker_kind FROM data.runs
                 WHERE channel_id = ANY($1::text[]) AND status IN (${ACTIVE_RUN_STATUS_SQL})
               UNION ALL SELECT 'live instance' AS blocker_kind FROM data.instances i
                 WHERE i.channel_id = ANY($1::text[]) AND i.status <> 'offline'
                   AND NOT EXISTS (SELECT 1 FROM data.runs r
                     WHERE r.run_id = i.run_id AND r.channel_id = i.channel_id
                       AND r.status IN (${TERMINAL_RUN_STATUS_SQL}))
-              LIMIT 1`,
-            values: [ids], maxRows: 1,
-          });
-          if (blockers[0]) throw new SpaceControlError(
-            "conflict", 409, `resolve ${blockers[0].blocker_kind} before moving`,
-          );
+              LIMIT 1`, [ids]);
+          if (blocker) throw new SpaceControlError("conflict", 409, `resolve ${blocker.blocker_kind} before moving`);
           const nextName = input.name === undefined ? root.name : bounded(input.name, "name");
           const nextMode = input.mode ?? root.mode;
-          await transaction.query({
-            name: "channel_move_prune_acl_v2",
-            text: `DELETE FROM data.channel_access a WHERE a.channel_id = ANY($1::text[]) AND (
-                (a.subject_kind = 'user' AND NOT EXISTS (SELECT 1 FROM data.space_members m
-                  WHERE m.space_id = $2 AND m.user_id = a.subject_id)) OR
-                (a.subject_kind = 'agent' AND NOT ${agentInSpacePredicate("$2", "a.subject_id")}))`,
-            values: [ids, targetSpaceId], maxRows: 0,
-          });
-        const rootMetadata = { ...root.metadata_json };
-        applyChannelTopicSummaryPatch(rootMetadata, input, at);
-        delete rootMetadata.spaceFlowSubscription;
+          await execQuery(transaction, "channel_move_prune_acl_v2", `DELETE FROM data.channel_access a WHERE a.channel_id = ANY($1::text[]) AND (
+              (a.subject_kind = 'user' AND NOT EXISTS (SELECT 1 FROM data.space_members m
+                WHERE m.space_id = $2 AND m.user_id = a.subject_id)) OR
+              (a.subject_kind = 'agent' AND NOT ${agentInSpacePredicate("$2", "a.subject_id")}))`, [ids, targetSpaceId]);
+          const rootMetadata = { ...root.metadata_json };
+          applyChannelTopicSummaryPatch(rootMetadata, input, at);
+          delete rootMetadata.spaceFlowSubscription;
           explicitProjectionMutations = [];
           for (const row of moveRows) {
             const isRoot = row.channel_id === channelId;
@@ -3590,43 +2884,27 @@ export class PostgresSpaceControlRepository {
             const childMetadata = row.metadata_json ? { ...row.metadata_json } : null;
             if (childMetadata) delete childMetadata.spaceFlowSubscription;
             const nextRow: ChannelRow = {
-              ...row,
-              space_id: targetSpaceId,
-              name: isRoot ? nextName : row.name,
-              mode: isRoot ? nextMode : row.mode,
-              metadata_json: isRoot ? rootMetadata : childMetadata,
-              version,
-              updated_at: at,
+              ...row, space_id: targetSpaceId, name: isRoot ? nextName : row.name,
+              mode: isRoot ? nextMode : row.mode, metadata_json: isRoot ? rootMetadata : childMetadata,
+              version, updated_at: at,
             };
             if (isRoot && (input.name !== undefined || input.summary !== undefined)) {
               await appendMetadataRevision(transaction, root, nextRow, input);
             }
-            const changed = await transaction.query({
-              name: "channel_move_row_v2",
-              text: `UPDATE data.channels SET space_id = $2,
-                  name = $3, name_key = $4, mode = $5,
-                  metadata_json = $6::jsonb, version = $7, updated_at = $8,
-                  activity_at=GREATEST(COALESCE(activity_at,updated_at),$8::timestamptz)
-                WHERE channel_id = $1 AND version = $9 RETURNING channel_id`,
-              values: [row.channel_id, targetSpaceId, nextRow.name,
-                channelNameStorageKey(nextRow.name, row.channel_id), nextRow.mode,
-                JSON.stringify(nextRow.metadata_json), version, at, row.version], maxRows: 1,
-            });
-            if (!changed[0]) throw new SpaceControlError("conflict", 409, "Channel tree changed");
-            await transaction.query({
-              name: "channel_move_acl_scope_v1",
-              text: "UPDATE data.channel_access SET space_id = $2, updated_at = $3 WHERE channel_id = $1",
-              values: [row.channel_id, targetSpaceId, at], maxRows: 0,
-            });
-            await transaction.query({
-              name: "channel_move_directory_v1",
-              text: `UPDATE control.channel_space_directory SET space_id = $2, updated_at = $3
-                WHERE channel_id = $1`,
-              values: [row.channel_id, targetSpaceId, at], maxRows: 0,
-            });
-            const oldScope = channelScope(row);
-            const newScope = channelScope(nextRow);
-            if (oldScope !== newScope) {
+            await queryRequired(transaction, "channel_move_row_v2", `UPDATE data.channels SET space_id = $2,
+                name = $3, name_key = $4, mode = $5, metadata_json = $6::jsonb, version = $7, updated_at = $8,
+                activity_at=GREATEST(COALESCE(activity_at,updated_at),$8::timestamptz)
+              WHERE channel_id = $1 AND version = $9 RETURNING channel_id`,
+              [row.channel_id, targetSpaceId, nextRow.name, channelNameStorageKey(nextRow.name, row.channel_id),
+                nextRow.mode, JSON.stringify(nextRow.metadata_json), version, at, row.version],
+              errConflict("Channel tree changed"));
+            await execQuery(transaction, "channel_move_acl_scope_v1",
+              "UPDATE data.channel_access SET space_id = $2, updated_at = $3 WHERE channel_id = $1",
+              [row.channel_id, targetSpaceId, at]);
+            await execQuery(transaction, "channel_move_directory_v1",
+              "UPDATE control.channel_space_directory SET space_id = $2, updated_at = $3 WHERE channel_id = $1",
+              [row.channel_id, targetSpaceId, at]);
+            if (channelScope(row) !== channelScope(nextRow)) {
               explicitProjectionMutations.push(projectionMutation(row, version, "tombstone"));
             }
             explicitProjectionMutations.push(projectionMutation(nextRow, version, "upsert"));
@@ -3634,71 +2912,61 @@ export class PostgresSpaceControlRepository {
             if (isRoot) entityVersion = version;
           }
           await moveChannelSpaceFacts(transaction, root.space_id, targetSpaceId, ids);
-          await transaction.query({ name: "transfer_complete_v1", text: `UPDATE data.channel_transfer_proposals
+          await execQuery(transaction, "transfer_complete_v1", `UPDATE data.channel_transfer_proposals
             SET status = 'completed', completed_at = $3 WHERE space_id = $1 AND proposal_id = $2`,
-            values: [proposal.space_id, proposal.proposal_id, at], maxRows: 0 });
+            [proposal.space_id, proposal.proposal_id, at]);
           movedToSpaceId = targetSpaceId;
-        } else if (input.moveTree) {
-          throw new SpaceControlError(
-            "invalid_command", 400, "moveTree is only valid for a cross-Space move",
-          );
-        }
-        if (movedToSpaceId) {
-          // The exact tree was already updated above.
         } else {
-        let nextName = input.name === undefined ? root.name : bounded(input.name, "name");
-        const nextMode = input.mode ?? root.mode;
-        const nextMetadata = { ...root.metadata_json };
-        if (input.restoreRevision !== undefined) {
-          const restored = await transaction.query<QueryResultRow & { name: string; summary: string | null;
-            auto_name: boolean; summary_source_json: unknown }>({ name: "channel_metadata_restore_read_v1",
-            text: `SELECT name,summary,auto_name,summary_source_json FROM data.channel_metadata_revisions
-              WHERE channel_id=$1 AND revision=$2`, values: [channelId,input.restoreRevision], maxRows: 1 });
-          if (!restored[0]) throw new SpaceControlError("not_found", 404, "Metadata revision not found");
-          nextName = restored[0].name;
-          if (restored[0].summary === null) delete nextMetadata.summary;
-          else nextMetadata.summary = restored[0].summary;
-          if (restored[0].auto_name) nextMetadata.autoName = true;
-          else delete nextMetadata.autoName;
-          delete nextMetadata.autoNameSettled;
-          if (restored[0].summary_source_json === null) delete nextMetadata.summarySource;
-          else nextMetadata.summarySource = restored[0].summary_source_json;
-        }
-        if (input.name !== undefined) {
-          if (input.automaticName && nextMetadata.autoName !== true) {
-            throw new SpaceControlError("channel_named_by_person", 409, "Someone named this conversation");
+          if (input.moveTree) {
+            throw new SpaceControlError("invalid_command", 400, "moveTree is only valid for a cross-Space move");
           }
-          if (!input.automaticName) {
-            delete nextMetadata.autoName;
+          let nextName = input.name === undefined ? root.name : bounded(input.name, "name");
+          const nextMode = input.mode ?? root.mode;
+          const nextMetadata = { ...root.metadata_json };
+          if (input.restoreRevision !== undefined) {
+            const restored = await queryRequired<QueryResultRow & { name: string; summary: string | null; auto_name: boolean; summary_source_json: unknown }>(
+              transaction, "channel_metadata_restore_read_v1",
+              "SELECT name,summary,auto_name,summary_source_json FROM data.channel_metadata_revisions WHERE channel_id=$1 AND revision=$2",
+              [channelId, input.restoreRevision], errNotFound("not_found", "Metadata revision not found"));
+            nextName = restored.name;
+            if (restored.summary === null) delete nextMetadata.summary;
+            else nextMetadata.summary = restored.summary;
+            if (restored.auto_name) nextMetadata.autoName = true;
+            else delete nextMetadata.autoName;
             delete nextMetadata.autoNameSettled;
+            if (restored.summary_source_json === null) delete nextMetadata.summarySource;
+            else nextMetadata.summarySource = restored.summary_source_json;
           }
-        }
-        if (input.settleAutomaticName === true && nextMetadata.autoName === true) {
-          nextMetadata.autoNameSettled = true;
-        }
-        applyChannelTopicSummaryPatch(nextMetadata, input, at);
-        if (input.name !== undefined || input.summary !== undefined || input.restoreRevision !== undefined) {
-          await appendMetadataRevision(transaction, root,
-            { ...root, name: nextName, metadata_json: nextMetadata }, input);
-        }
-        entityVersion += 1;
-        const legacyLockedSlug = derivePublicSlugFromTitle(root.name) ?? "";
-        const updated = await transaction.query<ChannelRow>({
-          name: "channel_configure_v7",
-          text: `UPDATE data.channels SET name = $2, name_key = $3, mode = $4, metadata_json = $5::jsonb,
-              public_slug = CASE WHEN $9::text IS NOT NULL AND published_at IS NOT NULL AND public_slug IS NULL AND name <> $2 THEN $9 ELSE public_slug END,
-              public_history_enabled = CASE WHEN $4 <> 'open' THEN FALSE ELSE public_history_enabled END,
-              version = $6, updated_at = $7,
-              activity_at=GREATEST(COALESCE(activity_at,updated_at),$7::timestamptz)
-            WHERE channel_id = $1 AND version = $8
-            RETURNING channel_id, space_id, name, mode, public_id, public_slug, published_at,
-              metadata_json, version, search_rank_sequence, created_at, updated_at`,
-          values: [channelId, nextName, channelNameStorageKey(nextName, channelId), nextMode,
-            JSON.stringify(nextMetadata), entityVersion, at, expectedVersion, legacyLockedSlug],
-          maxRows: 1,
-        });
-        if (!updated[0]) throw new SpaceControlError("conflict", 409, "channel changed");
-        affected = [updated[0]];
+          if (input.name !== undefined) {
+            if (input.automaticName && nextMetadata.autoName !== true) {
+              throw new SpaceControlError("channel_named_by_person", 409, "Someone named this conversation");
+            }
+            if (!input.automaticName) {
+              delete nextMetadata.autoName;
+              delete nextMetadata.autoNameSettled;
+            }
+          }
+          if (input.settleAutomaticName === true && nextMetadata.autoName === true) {
+            nextMetadata.autoNameSettled = true;
+          }
+          applyChannelTopicSummaryPatch(nextMetadata, input, at);
+          if (input.name !== undefined || input.summary !== undefined || input.restoreRevision !== undefined) {
+            await appendMetadataRevision(transaction, root, { ...root, name: nextName, metadata_json: nextMetadata }, input);
+          }
+          entityVersion += 1;
+          const legacyLockedSlug = derivePublicSlugFromTitle(root.name) ?? "";
+          const updated = await queryRequired<ChannelRow>(transaction, "channel_configure_v7",
+            `UPDATE data.channels SET name = $2, name_key = $3, mode = $4, metadata_json = $5::jsonb,
+                public_slug = CASE WHEN $9::text IS NOT NULL AND published_at IS NOT NULL AND public_slug IS NULL AND name <> $2 THEN $9 ELSE public_slug END,
+                public_history_enabled = CASE WHEN $4 <> 'open' THEN FALSE ELSE public_history_enabled END,
+                version = $6, updated_at = $7,
+                activity_at=GREATEST(COALESCE(activity_at,updated_at),$7::timestamptz)
+              WHERE channel_id = $1 AND version = $8
+              RETURNING ${CHANNEL_CORE_COLUMNS_SQL}, search_rank_sequence`,
+            [channelId, nextName, channelNameStorageKey(nextName, channelId), nextMode,
+              JSON.stringify(nextMetadata), entityVersion, at, expectedVersion, legacyLockedSlug],
+            errConflict("channel changed"));
+          affected = [updated];
         }
       }
 
@@ -3706,21 +2974,16 @@ export class PostgresSpaceControlRepository {
         name: "channel_mutation_head_advance_v1", spaceId: root.space_id, at,
       });
       if (movedToSpaceId) {
-        const targetSequence = await advanceSpaceControlHead(transaction, {
+        await requiredControlHead(transaction, {
           name: "channel_move_target_head_advance_v1", spaceId: movedToSpaceId, at,
-        });
-        if (targetSequence === undefined) throw new SpaceControlError(
-          "space_control_head_missing", 500, "target Space control head is unavailable",
-        );
+        }, "target Space control head is unavailable");
       }
       const projectionMutations = explicitProjectionMutations ??
         affected.map((row) => projectionMutation(row, Number(row.version), "upsert"));
-      const members = await transaction.query<QueryResultRow & { user_id: string }>({
-        name: "channel_mutation_recipients_v1",
-        text: `SELECT DISTINCT user_id FROM data.space_members
+      const members = await queryRows<QueryResultRow & { user_id: string }>(transaction,
+        "channel_mutation_recipients_v1", `SELECT DISTINCT user_id FROM data.space_members
           WHERE space_id = ANY($1::text[]) ORDER BY user_id LIMIT 10000`,
-        values: [[root.space_id, ...(movedToSpaceId ? [movedToSpaceId] : [])]], maxRows: 10_000,
-      });
+        [[root.space_id, ...(movedToSpaceId ? [movedToSpaceId] : [])]], 10_000);
       const result: Record<string, unknown> = {
         entityId: channelId,
         entityVersion,
@@ -3777,20 +3040,10 @@ export class PostgresSpaceControlRepository {
     return result;
   }
 
-  private async visibleHumanIds(
-    transaction: DatabaseTransaction,
-    channel: ChannelRow,
-  ): Promise<string[]> {
-    const rows = await transaction.query<QueryResultRow & { user_id: string }>({
-      name: "closed_channel_visible_members_v1",
-      text: `SELECT m.user_id FROM data.space_members m
-        LEFT JOIN data.channel_access a ON a.space_id = m.space_id
-          AND a.channel_id = $2 AND a.subject_kind = 'user' AND a.subject_id = m.user_id
-        WHERE m.space_id = $1 AND (a.subject_id IS NOT NULL OR m.role IN ('owner', 'admin'))
-        ORDER BY m.user_id LIMIT 10000`,
-      values: [channel.space_id, channel.channel_id],
-      maxRows: 10_000,
-    });
+  private async visibleHumanIds(transaction: DatabaseTransaction, channel: ChannelRow): Promise<string[]> {
+    const rows = await queryRows<QueryResultRow & { user_id: string }>(transaction,
+      "closed_channel_visible_members_v1", CLOSED_CHANNEL_VISIBLE_HUMANS_SQL("$1", "$2"),
+      [channel.space_id, channel.channel_id], 10_000);
     return rows.map((row) => row.user_id);
   }
 }

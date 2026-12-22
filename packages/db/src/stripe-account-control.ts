@@ -4,29 +4,21 @@ import type { AuthorityDatabase, DatabaseTransaction } from "./contracts.js";
 import { AppControlError } from "./app-control-shared.js";
 import { appRequestText as text } from "./app-request-text.js";
 import { requireCredentialAdmin } from "./app-credential-admin.js";
-import { encryptSecretValue, decryptSecretValue } from "./secret-value-control.js";
+import { CONNECTOR_UUID_RE, decryptJsonSecret, encryptJsonSecret } from "./connector-control-shared.js";
 import { STRIPE_NATIVE_GRANT_SQL } from "./stripe-account-routing.js";
 
 const ACCOUNT = /^acct_[A-Za-z0-9]{1,64}$/u;
 const CLIENT = /^ca_[A-Za-z0-9]+$/u;
-const UUID = /^[a-f0-9]{8}(?:-[a-f0-9]{4}){3}-[a-f0-9]{12}$/u;
 const PAGE = 50;
 const fail = (message: string) => new AppControlError("credential_changed", 409, message, true);
+const RESET_GRANT_SQL = "status='reconnect',encrypted_value_json=NULL,credential_version=credential_version+1,refresh_lease=NULL,refresh_started_at=NULL";
 
 export interface StripeAccountGrant {
-  accountId: string;
-  appClientId: string;
-  generation: string;
-  name: string;
-  authorizedAt: string;
-  accessToken: string;
-  refreshToken: string;
-  expiresAt: number;
+  accountId: string; appClientId: string; generation: string; name: string;
+  authorizedAt: string; accessToken: string; refreshToken: string; expiresAt: number;
 }
 export interface StripeAccountSnapshot { connectionVersion: number; connectionGeneration: string }
-export interface StripeRefreshClaim {
-  grant: StripeAccountGrant; version: number; lease: string | null;
-}
+export interface StripeRefreshClaim { grant: StripeAccountGrant; version: number; lease: string | null }
 
 function accountId(value: string): string {
   if (!ACCOUNT.test(value)) throw new AppControlError("invalid_app_request", 400, "Invalid Stripe account");
@@ -38,16 +30,18 @@ function clientId(value: string): string {
 }
 function checkedGrant(grant: StripeAccountGrant): StripeAccountGrant {
   accountId(grant.accountId); clientId(grant.appClientId);
-  if (!UUID.test(grant.generation) || !grant.name || grant.name.length > 200 ||
+  if (!CONNECTOR_UUID_RE.test(grant.generation) || !grant.name || grant.name.length > 200 ||
       !Number.isFinite(Date.parse(grant.authorizedAt)) || !Number.isSafeInteger(grant.expiresAt) || grant.expiresAt <= 0 ||
       ![grant.accessToken, grant.refreshToken].every(token => typeof token === "string" && token.length > 0 && token.length <= 4096) ||
       grant.accessToken === grant.refreshToken) throw new AppControlError("invalid_app_request", 400, "Incomplete Stripe grant");
   return grant;
 }
 const owner = (connectionId: string, id: string) => `stripe-account:${connectionId}:${id}`;
-const view = (row: QueryResultRow): StripeAccountView => ({ id: String(row.account_id), name: String(row.display_name),
-  generation: String(row.grant_generation), status: row.status === "active" ? "active" : "reconnect",
-  connectedBy: String(row.connected_by), connectedAt: new Date(row.authorized_at).toISOString() });
+const view = (row: QueryResultRow): StripeAccountView => ({
+  id: String(row.account_id), name: String(row.display_name), generation: String(row.grant_generation),
+  status: row.status === "active" ? "active" : "reconnect",
+  connectedBy: String(row.connected_by), connectedAt: new Date(row.authorized_at).toISOString(),
+});
 
 /** Parent locks precede account locks in every mutation, including revocation. */
 async function lockConnection(tx: DatabaseTransaction, spaceId: string) {
@@ -56,6 +50,11 @@ async function lockConnection(tx: DatabaseTransaction, spaceId: string) {
       AND NOT EXISTS (SELECT 1 FROM data.space_deletions d WHERE d.space_id=$2) FOR UPDATE`,
   values: [`${spaceId}:stripe`, spaceId], maxRows: 1 });
   if (!rows[0]) throw new AppControlError("app_connection_not_found", 404, "Stripe connection not found");
+  return rows[0];
+}
+async function lockGrant(tx: DatabaseTransaction, name: string, connectionId: string, id: string) {
+  const rows = await tx.query<QueryResultRow>({ name, text: `SELECT * FROM data.app_stripe_account_grants
+    WHERE connection_id=$1 AND account_id=$2 FOR UPDATE`, values: [connectionId, id], maxRows: 1 });
   return rows[0];
 }
 async function projectStatus(tx: DatabaseTransaction, connectionId: string, at: string,
@@ -72,6 +71,14 @@ async function projectStatus(tx: DatabaseTransaction, connectionId: string, at: 
 export class PostgresStripeAccountRepository {
   constructor(private readonly database: AuthorityDatabase, private readonly material: string) {}
 
+  private run<T>(operation: string, fn: (tx: DatabaseTransaction) => Promise<T>) {
+    return this.database.transaction({ requestId: crypto.randomUUID(), operation: `stripe.accounts.${operation}` }, fn);
+  }
+  private encryptTokens(connectionId: string, id: string, version: number, grant: StripeAccountGrant) {
+    return encryptJsonSecret(this.material, owner(connectionId, id), "credentials", version,
+      { oauthToken: grant.accessToken, oauthRefreshToken: grant.refreshToken, oauthExpiresAt: String(grant.expiresAt) });
+  }
+
   /** Explicit one-way cutover from a provider-authenticated legacy row, never a routing fallback. */
   private async adoptLegacy(tx: DatabaseTransaction, spaceId: string, parent: QueryResultRow) {
     const connectionId = `${spaceId}:stripe`;
@@ -81,11 +88,9 @@ export class PostgresStripeAccountRepository {
       FROM data.app_connector_oauth_installations i JOIN data.app_connector_credentials k
         ON k.connection_id=i.connection_id AND k.space_id=i.space_id AND k.version=i.credential_version
       JOIN data.app_connector_connections c ON c.connection_id=i.connection_id AND c.space_id=i.space_id
-      WHERE i.connection_id=$1 AND i.provider_id='stripe' FOR UPDATE OF i,k`,
-    values: [connectionId], maxRows: 1 }))[0];
+      WHERE i.connection_id=$1 AND i.provider_id='stripe' FOR UPDATE OF i,k`, values: [connectionId], maxRows: 1 }))[0];
     if (legacy) {
-      const migrated = { ...legacy, credential_version: legacy.version, envelope_kind: "connection", display_name: legacy.account_id };
-      await this.decrypt(migrated);
+      await this.decrypt({ ...legacy, credential_version: legacy.version, envelope_kind: "connection", display_name: legacy.account_id });
       await tx.query({ name: "stripe_legacy_adopt_v1", text: `INSERT INTO data.app_stripe_account_grants
         (connection_id,space_id,account_id,app_client_id,display_name,grant_generation,authorized_at,connected_by,
           status,credential_version,envelope_kind,encrypted_value_json,updated_at,legacy_pending)
@@ -97,42 +102,40 @@ export class PostgresStripeAccountRepository {
         WHERE app_stripe_account_grants.legacy_pending`, values: [connectionId, spaceId, legacy.account_id,
         legacy.app_client_id, legacy.grant_generation, legacy.authorized_at, legacy.connected_by,
         parent.status === "disconnected" ? "reconnect" : "active", Number(legacy.version), JSON.stringify(legacy.encrypted_value_json)], maxRows: 0 });
-      await tx.query({ name: "stripe_legacy_credentials_retire_v1", text: `DELETE FROM data.app_connector_credentials
-        WHERE connection_id=$1 AND version=$2`, values: [connectionId, Number(legacy.version)], maxRows: 0 });
-      await tx.query({ name: "stripe_legacy_binding_retire_v1", text: `DELETE FROM data.app_connector_oauth_installations
-        WHERE connection_id=$1 AND provider_id='stripe'`, values: [connectionId], maxRows: 0 });
+      await tx.query({ name: "stripe_legacy_credentials_retire_v1", text: "DELETE FROM data.app_connector_credentials WHERE connection_id=$1 AND version=$2",
+        values: [connectionId, Number(legacy.version)], maxRows: 0 });
+      await tx.query({ name: "stripe_legacy_binding_retire_v1", text: "DELETE FROM data.app_connector_oauth_installations WHERE connection_id=$1 AND provider_id='stripe'",
+        values: [connectionId], maxRows: 0 });
     }
-    // A manual edit during the old Hub's drain can retire a copied binding;
-    // only pending copies are removed, never an account accepted by the new Hub.
-    await tx.query({ name: "stripe_legacy_obsolete_copy_v1", text: `DELETE FROM data.app_stripe_account_grants
-      WHERE connection_id=$1 AND legacy_pending`, values: [connectionId], maxRows: 0 });
+    await tx.query({ name: "stripe_legacy_obsolete_copy_v1", text: "DELETE FROM data.app_stripe_account_grants WHERE connection_id=$1 AND legacy_pending",
+      values: [connectionId], maxRows: 0 });
   }
 
   private async adoptSpace(spaceId: string) {
-    await this.database.transaction({ requestId: crypto.randomUUID(), operation: "stripe.accounts.adopt" }, async tx => {
-      const parent = await lockConnection(tx, spaceId);
-      await this.adoptLegacy(tx, spaceId, parent);
-    });
+    await this.run("adopt", async tx => { await this.adoptLegacy(tx, spaceId, await lockConnection(tx, spaceId)); });
   }
 
   private async decrypt(row: QueryResultRow): Promise<StripeAccountGrant> {
     const connectionId = String(row.connection_id), id = String(row.account_id);
-    const value: unknown = JSON.parse(await decryptSecretValue(this.material, { encrypted_value_json: row.encrypted_value_json,
-      owner_user_id: row.envelope_kind === "connection" ? `app-connection:${connectionId}` : owner(connectionId, id),
-      secret_ref: "credentials", authority_version: row.credential_version }));
+    const value = await decryptJsonSecret(
+      this.material, row.envelope_kind === "connection" ? `app-connection:${connectionId}` : owner(connectionId, id),
+      "credentials", Number(row.credential_version), row.encrypted_value_json,
+    );
     if (!value || typeof value !== "object" || Array.isArray(value)) throw fail("Stripe credential envelope is invalid");
     const fields = value as Record<string, unknown>;
     if (typeof fields.oauthToken !== "string" || typeof fields.oauthRefreshToken !== "string" ||
         (row.envelope_kind === "connection" && fields.stripeUserId !== id)) throw fail("Stripe grant identity does not match its account");
-    return checkedGrant({ accountId: id, appClientId: String(row.app_client_id), generation: String(row.grant_generation),
+    return checkedGrant({
+      accountId: id, appClientId: String(row.app_client_id), generation: String(row.grant_generation),
       name: String(row.display_name), authorizedAt: new Date(row.authorized_at).toISOString(),
-      accessToken: fields.oauthToken, refreshToken: fields.oauthRefreshToken, expiresAt: Number(fields.oauthExpiresAt) });
+      accessToken: fields.oauthToken, refreshToken: fields.oauthRefreshToken, expiresAt: Number(fields.oauthExpiresAt),
+    });
   }
 
   /** Current admin authority is checked before exposing even merchant metadata. */
   async list(input: { spaceId: string; actorUserId: string; after?: string }): Promise<StripeAccountPage> {
     const spaceId = text(input.spaceId, "spaceId"), actor = text(input.actorUserId, "actorUserId");
-    return this.database.transaction({ requestId: crypto.randomUUID(), operation: "stripe.accounts.list" }, async tx => {
+    return this.run("list", async tx => {
       await requireCredentialAdmin(tx, spaceId, actor);
       const parents = await tx.query<QueryResultRow>({ name: "stripe_list_parent_v1", text: `SELECT version,status,search_rank_sequence
         FROM data.app_connector_connections WHERE connection_id=$1 FOR UPDATE`, values: [`${spaceId}:stripe`], maxRows: 1 });
@@ -148,7 +151,7 @@ export class PostgresStripeAccountRepository {
 
   /** Account ids only; the Hub checks individual grants without exposing tokens. */
   async activeAccounts(spaceId: string, after?: string): Promise<string[]> {
-    return this.database.transaction({ requestId: crypto.randomUUID(), operation: "stripe.accounts.active" }, tx =>
+    return this.run("active", tx =>
       tx.query<QueryResultRow>({ name: "stripe_account_active_v1", text: `SELECT a.account_id FROM data.app_stripe_account_grants a
         JOIN data.app_connector_connections c ON ${STRIPE_NATIVE_GRANT_SQL}
         WHERE a.connection_id=$1 AND c.status<>'disconnected' AND ($2::text IS NULL OR a.account_id>$2)
@@ -159,15 +162,13 @@ export class PostgresStripeAccountRepository {
 
   async hasAccounts(spaceId: string): Promise<boolean> {
     await this.adoptSpace(spaceId);
-    return this.database.transaction({ requestId: crypto.randomUUID(), operation: "stripe.accounts.present" }, async tx => {
-      const rows = await tx.query({ name: "stripe_accounts_present_v1", text: `SELECT 1 FROM data.app_stripe_account_grants
-        WHERE connection_id=$1 LIMIT 1`, values: [`${text(spaceId, "spaceId")}:stripe`], maxRows: 1 });
-      return rows.length > 0;
-    });
+    return this.run("present", async tx =>
+      (await tx.query({ name: "stripe_accounts_present_v1", text: "SELECT 1 FROM data.app_stripe_account_grants WHERE connection_id=$1 LIMIT 1",
+        values: [`${text(spaceId, "spaceId")}:stripe`], maxRows: 1 })).length > 0);
   }
 
   private async adoptAccount(client: string, id: string, limit: number) {
-    const pending = await this.database.transaction({ requestId: crypto.randomUUID(), operation: "stripe.accounts.adopt-candidates" }, tx =>
+    const pending = await this.run("adopt-candidates", tx =>
       tx.query<QueryResultRow>({ name: "stripe_legacy_event_candidates_v1", text: `SELECT DISTINCT space_id FROM (
         SELECT space_id FROM data.app_connector_oauth_installations WHERE provider_id='stripe' AND app_client_id=$1 AND installation_id=$2
         UNION SELECT space_id FROM data.app_stripe_account_grants WHERE legacy_pending AND app_client_id=$1 AND account_id=$2) candidate
@@ -182,7 +183,7 @@ export class PostgresStripeAccountRepository {
     const id = accountId(input.accountId), client = clientId(input.appClientId);
     if (!Number.isSafeInteger(input.limit) || input.limit < 1 || input.limit > 100) throw fail("Invalid Stripe routing bound");
     await this.adoptAccount(client, id, input.limit);
-    return this.database.transaction({ requestId: crypto.randomUUID(), operation: "stripe.accounts.event-connections" }, async tx => {
+    return this.run("event-connections", async tx => {
       const rows = await tx.query<QueryResultRow>({ name: "stripe_account_event_connections_v1", text: `SELECT a.connection_id,
         a.space_id,a.credential_version,a.grant_generation FROM data.app_stripe_account_grants a
         JOIN data.app_connector_connections c ON ${STRIPE_NATIVE_GRANT_SQL}
@@ -202,7 +203,7 @@ export class PostgresStripeAccountRepository {
       throw fail("Invalid Stripe revocation");
     }
     await this.adoptAccount(client, id, input.limit);
-    return this.database.transaction({ requestId: crypto.randomUUID(), operation: "stripe.accounts.retire" }, async tx => {
+    return this.run("retire", async tx => {
       const rows = await tx.query<QueryResultRow>({ name: "stripe_account_retire_lock_v1", text: `SELECT a.connection_id,a.space_id
         FROM data.app_stripe_account_grants a JOIN data.app_connector_connections c ON c.connection_id=a.connection_id
         WHERE a.app_client_id=$1 AND a.account_id=$2 AND a.status='active'
@@ -213,9 +214,8 @@ export class PostgresStripeAccountRepository {
       const at = new Date().toISOString();
       for (const row of rows) {
         await tx.query({ name: "stripe_account_retire_v1", text: `UPDATE data.app_stripe_account_grants
-          SET status='reconnect',encrypted_value_json=NULL,credential_version=credential_version+1,
-            refresh_lease=NULL,refresh_started_at=NULL,expires_at=NULL,updated_at=$3
-          WHERE connection_id=$1 AND account_id=$2`, values: [String(row.connection_id), id, at], maxRows: 0 });
+          SET ${RESET_GRANT_SQL},expires_at=NULL,updated_at=$3 WHERE connection_id=$1 AND account_id=$2`,
+        values: [String(row.connection_id), id, at], maxRows: 0 });
         await projectStatus(tx, String(row.connection_id), at);
       }
       return rows.length;
@@ -226,13 +226,11 @@ export class PostgresStripeAccountRepository {
   async connect(input: { spaceId: string; actorUserId: string; grant: StripeAccountGrant; snapshot: StripeAccountSnapshot }) {
     const spaceId = text(input.spaceId, "spaceId"), actor = text(input.actorUserId, "actorUserId");
     const grant = checkedGrant(input.grant), connectionId = `${spaceId}:stripe`, at = new Date().toISOString();
-    return this.database.transaction({ requestId: crypto.randomUUID(), operation: "stripe.accounts.connect" }, async tx => {
+    return this.run("connect", async tx => {
       await requireCredentialAdmin(tx, spaceId, actor);
       const parent = await lockConnection(tx, spaceId);
       await this.adoptLegacy(tx, spaceId, parent);
-      const current = (await tx.query<QueryResultRow>({ name: "stripe_account_connect_lock_v1", text: `SELECT *
-        FROM data.app_stripe_account_grants WHERE connection_id=$1 AND account_id=$2 FOR UPDATE`,
-      values: [connectionId, grant.accountId], maxRows: 1 }))[0];
+      const current = await lockGrant(tx, "stripe_account_connect_lock_v1", connectionId, grant.accountId);
       if (parent.status === "configured" && current?.status === "active" && current.grant_generation === grant.generation && current.app_client_id === grant.appClientId) {
         const kept = await this.decrypt(current);
         if (kept.accessToken === grant.accessToken && kept.refreshToken === grant.refreshToken) return;
@@ -240,16 +238,12 @@ export class PostgresStripeAccountRepository {
       if (String(parent.search_rank_sequence) !== input.snapshot.connectionGeneration ||
           Number(parent.version) !== input.snapshot.connectionVersion) throw fail("Stripe connection changed during authorization; restart Connect");
       if (parent.status === "disconnected") {
-        // Also fence an old in-flight Hub's global Disconnect, which knew only the parent row.
         await tx.query({ name: "stripe_disconnected_parent_retire_v1", text: `UPDATE data.app_stripe_account_grants
-          SET status='reconnect',encrypted_value_json=NULL,credential_version=credential_version+1,
-            refresh_lease=NULL,refresh_started_at=NULL WHERE connection_id=$1 AND status='active'`, values: [connectionId], maxRows: 0 });
+          SET ${RESET_GRANT_SQL} WHERE connection_id=$1 AND status='active'`, values: [connectionId], maxRows: 0 });
       }
       const version = Number(current?.credential_version ?? 0) + 1;
-      const envelope = await encryptSecretValue(this.material, owner(connectionId, grant.accountId), "credentials", version,
-        JSON.stringify({ oauthToken: grant.accessToken, oauthRefreshToken: grant.refreshToken, oauthExpiresAt: String(grant.expiresAt) }));
-      // A deliberate native Connect replaces manual webhook mode, never merges its credentials.
-      await tx.query({ name: "stripe_native_clear_manual_v1", text: `DELETE FROM data.app_connector_credentials WHERE connection_id=$1`,
+      const envelope = await this.encryptTokens(connectionId, grant.accountId, version, grant);
+      await tx.query({ name: "stripe_native_clear_manual_v1", text: "DELETE FROM data.app_connector_credentials WHERE connection_id=$1",
         values: [connectionId], maxRows: 0 });
       await tx.query({ name: "stripe_account_connect_v1", text: `INSERT INTO data.app_stripe_account_grants
         (connection_id,space_id,account_id,app_client_id,display_name,grant_generation,authorized_at,connected_by,
@@ -268,8 +262,8 @@ export class PostgresStripeAccountRepository {
 
   async remove(input: { spaceId: string; actorUserId: string; accountId: string; generation: string }) {
     const spaceId = text(input.spaceId, "spaceId"), id = accountId(input.accountId);
-    if (!UUID.test(input.generation)) throw fail("Reload the Stripe account list");
-    return this.database.transaction({ requestId: crypto.randomUUID(), operation: "stripe.accounts.remove" }, async tx => {
+    if (!CONNECTOR_UUID_RE.test(input.generation)) throw fail("Reload the Stripe account list");
+    return this.run("remove", async tx => {
       await requireCredentialAdmin(tx, spaceId, text(input.actorUserId, "actorUserId"));
       await lockConnection(tx, spaceId);
       const removed = await tx.query({ name: "stripe_account_remove_v1", text: `DELETE FROM data.app_stripe_account_grants
@@ -283,12 +277,11 @@ export class PostgresStripeAccountRepository {
   /** An authenticated provider refusal retires only the grant that made that request. */
   async rejectGrant(input: { spaceId: string; accountId: string; generation: string }) {
     const spaceId = text(input.spaceId, "spaceId"), id = accountId(input.accountId);
-    if (!UUID.test(input.generation)) throw fail("Invalid Stripe grant generation");
-    await this.database.transaction({ requestId: crypto.randomUUID(), operation: "stripe.accounts.refused" }, async tx => {
+    if (!CONNECTOR_UUID_RE.test(input.generation)) throw fail("Invalid Stripe grant generation");
+    await this.run("refused", async tx => {
       await lockConnection(tx, spaceId);
       const changed = await tx.query({ name: "stripe_account_refused_v1", text: `UPDATE data.app_stripe_account_grants
-        SET status='reconnect',encrypted_value_json=NULL,credential_version=credential_version+1,
-          refresh_lease=NULL,refresh_started_at=NULL,expires_at=NULL,updated_at=clock_timestamp()
+        SET ${RESET_GRANT_SQL},expires_at=NULL,updated_at=clock_timestamp()
         WHERE connection_id=$1 AND account_id=$2 AND grant_generation=$3 AND status='active' RETURNING account_id`,
       values: [`${spaceId}:stripe`, id, input.generation], maxRows: 1 });
       if (changed.length) await projectStatus(tx, `${spaceId}:stripe`, new Date().toISOString(), { advance: false });
@@ -297,14 +290,11 @@ export class PostgresStripeAccountRepository {
 
   /** A durable lease is acquired before a rotating refresh token leaves the store. */
   async claimRefresh(input: { spaceId: string; accountId: string; appClientId: string }): Promise<StripeRefreshClaim> {
-    const spaceId = text(input.spaceId, "spaceId"), id = accountId(input.accountId), appClientId = clientId(input.appClientId);
-    const now = Date.now();
-    return this.database.transaction({ requestId: crypto.randomUUID(), operation: "stripe.accounts.refresh-claim" }, async tx => {
+    const spaceId = text(input.spaceId, "spaceId"), id = accountId(input.accountId), appClientId = clientId(input.appClientId), now = Date.now();
+    return this.run("refresh-claim", async tx => {
       const parent = await lockConnection(tx, spaceId);
       await this.adoptLegacy(tx, spaceId, parent);
-      const row = (await tx.query<QueryResultRow>({ name: "stripe_account_refresh_lock_v1", text: `SELECT *
-        FROM data.app_stripe_account_grants WHERE connection_id=$1 AND account_id=$2 FOR UPDATE`,
-      values: [`${spaceId}:stripe`, id], maxRows: 1 }))[0];
+      const row = await lockGrant(tx, "stripe_account_refresh_lock_v1", `${spaceId}:stripe`, id);
       if (parent.status === "disconnected" || !row || row.status !== "active" || row.app_client_id !== appClientId) {
         throw fail("Reconnect this Stripe account");
       }
@@ -324,19 +314,16 @@ export class PostgresStripeAccountRepository {
   /** Commit only to the leased generation; removal or reconnection wins over a late response. */
   async finishRefresh(input: { spaceId: string; claim: StripeRefreshClaim; grant?: StripeAccountGrant }) {
     const spaceId = text(input.spaceId, "spaceId"), { claim } = input;
-    if (!claim.lease || !UUID.test(claim.lease)) throw fail("Stripe refresh lease is missing");
+    if (!claim.lease || !CONNECTOR_UUID_RE.test(claim.lease)) throw fail("Stripe refresh lease is missing");
     const old = checkedGrant(claim.grant), next = input.grant ? checkedGrant(input.grant) : undefined;
     if (next && (next.accountId !== old.accountId || next.appClientId !== old.appClientId || next.generation !== old.generation)) {
       throw fail("Stripe refreshed a different account");
     }
-    return this.database.transaction({ requestId: crypto.randomUUID(), operation: "stripe.accounts.refresh-finish" }, async tx => {
+    return this.run("refresh-finish", async tx => {
       const parent = await lockConnection(tx, spaceId);
       if (parent.status === "disconnected") throw fail("Stripe connection was disconnected during refresh");
       const version = claim.version + 1, connectionId = `${spaceId}:stripe`;
-      const current = (await tx.query<QueryResultRow>({ name: "stripe_account_refresh_finish_lock_v1", text: `SELECT *
-        FROM data.app_stripe_account_grants WHERE connection_id=$1 AND account_id=$2 FOR UPDATE`,
-      values: [connectionId, old.accountId], maxRows: 1 }))[0];
-      // The exact new token proves a COMMIT whose acknowledgement was lost.
+      const current = await lockGrant(tx, "stripe_account_refresh_finish_lock_v1", connectionId, old.accountId);
       if (current?.grant_generation === old.generation && Number(current.credential_version) === version && !current.refresh_lease) {
         if (!next && current.status === "reconnect") return;
         if (next && current.status === "active") {
@@ -344,8 +331,7 @@ export class PostgresStripeAccountRepository {
           if (kept.accessToken === next.accessToken && kept.refreshToken === next.refreshToken && kept.expiresAt === next.expiresAt) return;
         }
       }
-      const envelope = next ? await encryptSecretValue(this.material, owner(connectionId, old.accountId), "credentials", version,
-        JSON.stringify({ oauthToken: next.accessToken, oauthRefreshToken: next.refreshToken, oauthExpiresAt: String(next.expiresAt) })) : null;
+      const envelope = next ? await this.encryptTokens(connectionId, old.accountId, version, next) : null;
       const rows = await tx.query({ name: "stripe_account_refresh_finish_v1", text: `UPDATE data.app_stripe_account_grants
         SET encrypted_value_json=$6::jsonb,envelope_kind='account',credential_version=$7,
           expires_at=$8,status=$9,refresh_lease=NULL,refresh_started_at=NULL,updated_at=clock_timestamp()

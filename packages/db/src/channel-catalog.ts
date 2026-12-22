@@ -25,6 +25,8 @@ import { ControlError } from "./control-error.js";
 import { messagePreviewColumnsSql, readMessagePreview, type MessagePreview } from "./message-preview.js";
 import { declaredWaitStandsSql } from "./message-attention-wait.js";
 import { PostgresSpacePlacementDirectory } from "./placement.js";
+import { compact, optStr } from "./row-codec.js";
+import { queryOne, queryRows } from "./space-members.js";
 import { channelPresentation, channelIdentity, type ChannelPresentationRow } from "./channel-metadata.js";
 import { hydrateMissingChannelPublicIds, PostgresPublicShareRouteDirectory } from "./public-share-routes.js";
 
@@ -110,7 +112,16 @@ export interface ChannelCatalogResolveInput {
   knownInstanceIds?: readonly string[];
 }
 
-interface CatalogRow extends ChannelPresentationRow, CatalogAttentionRow {
+type CatalogAttentionRow = QueryResultRow & {
+  channel_id: string;
+  attention_count: string | number | null;
+  last_attention_at: string | Date | null;
+  last_attention_message_id: string | null;
+  last_attention_sequence: string | number | null;
+  last_attention_kind: string | null;
+};
+
+type CatalogRow = ChannelPresentationRow & CatalogAttentionRow & {
   activity_at: string | Date;
   created_by_fallback: string;
   history_head_sequence: string | number;
@@ -120,68 +131,11 @@ interface CatalogRow extends ChannelPresentationRow, CatalogAttentionRow {
   fresh_ink_seen_at?: string | Date | null;
   fresh_ink_seen_blocks?: unknown;
   visible_human_ids: string[] | null;
-  head_message_id: string | null;
-  head_timeline_sequence: string | number | null;
-  head_edited_at: string | Date | null;
-  head_sent_at: string | Date | null;
-  head_author_kind: string | null;
-  head_author_id: string | null;
-  head_recalled_at: string | Date | null;
-  head_preview_json: unknown;
-  head_payload_bundle_base64: string | null;
-  head_legacy_body: string | null;
   sort_group: string | number;
   pin_rank: string | number;
-}
-
-interface StatsRow extends QueryResultRow {
-  principal_authorized: boolean;
-  commit_sequence: string | number;
-  active_count: string | number;
-  unread_count: string | number;
-  mentions_count: string | number;
-}
-
-interface CatalogPageEnvelope extends QueryResultRow {
-  principal_authorized: boolean;
-  commit_sequence: string | number;
-  page_rows: CatalogRow[];
-  open_space_member_ids: string[] | null;
-}
-
-interface CatalogResolveRow extends CatalogRow {
-  requested_channel_id: string;
-  requested_route_token: string | null;
-}
-
-/** What waits on the principal in one Channel: the aggregate of its attention rows and the newest of their messages. */
-interface CatalogAttentionRow {
-  channel_id: string;
-  attention_count: string | number | null;
-  last_attention_at: string | Date | null;
-  last_attention_message_id: string | null;
-  last_attention_sequence: string | number | null;
-  last_attention_kind: string | null;
-  waiting_message_id: string | null;
-  waiting_sent_at: string | Date | null;
-  waiting_author_kind: string | null;
-  waiting_author_id: string | null;
-  waiting_recalled_at: string | Date | null;
-  waiting_preview_json: unknown;
-  waiting_payload_bundle_base64: string | null;
-  waiting_legacy_body: string | null;
-}
-
-interface CatalogAttentionEnvelope extends QueryResultRow {
-  principal_authorized: boolean;
-  attention_rows: CatalogAttentionRow[] | null;
-}
-
-interface CatalogResolveEnvelope extends QueryResultRow {
-  principal_authorized: boolean;
-  resolved_rows: CatalogResolveRow[];
-  open_space_member_ids: string[] | null;
-}
+  requested_channel_id?: string;
+  requested_route_token?: string | null;
+};
 
 const { text: bounded } = commandFields((field) => new DatabaseContractError(`${field} is invalid`));
 
@@ -250,20 +204,27 @@ function safeCount(value: string | number | null | undefined): number {
   return result;
 }
 
+function catalogMessage(row: QueryResultRow, prefix: "head" | "waiting", sequence: unknown): ChannelHeadMessage | undefined {
+  const messageId = row[`${prefix}_message_id`] as string | null | undefined;
+  const sentAt = row[`${prefix}_sent_at`] as string | Date | null | undefined;
+  if (!messageId || !sentAt || sequence === null) return undefined;
+  const editedAt = prefix === "head" && row.head_edited_at ? iso(row.head_edited_at as string | Date) : undefined;
+  const recalledAt = row[`${prefix}_recalled_at`] as string | Date | null | undefined;
+  return compact({
+    messageId, sequence: safeCount(sequence as string | number | null | undefined), editedAt,
+    authorKind: (row[`${prefix}_author_kind`] as string | null | undefined) ?? "user",
+    authorId: (row[`${prefix}_author_id`] as string | null | undefined) ?? "",
+    sentAt: iso(sentAt), recalledAt: recalledAt ? iso(recalledAt) : null,
+    preview: readMessagePreview(row[`${prefix}_preview_json`]),
+    payloadBundleBase64: (row[`${prefix}_payload_bundle_base64`] as string | null) ?? null,
+    legacyBody: (row[`${prefix}_legacy_body`] as string | null) ?? null,
+  });
+}
+
 /** The stored message that holds the principal's attention, when the row read one. */
 function waitingMessage(row: CatalogAttentionRow): { waitingMessage?: ChannelHeadMessage } {
-  if (!row.waiting_message_id || !row.waiting_sent_at || row.last_attention_sequence === null) return {};
-  return { waitingMessage: {
-    messageId: row.waiting_message_id,
-    sequence: safeCount(row.last_attention_sequence),
-    authorKind: row.waiting_author_kind ?? "user",
-    authorId: row.waiting_author_id ?? "",
-    sentAt: iso(row.waiting_sent_at),
-    recalledAt: row.waiting_recalled_at ? iso(row.waiting_recalled_at) : null,
-    preview: readMessagePreview(row.waiting_preview_json),
-    payloadBundleBase64: row.waiting_payload_bundle_base64,
-    legacyBody: row.waiting_legacy_body,
-  } };
+  const message = catalogMessage(row, "waiting", row.last_attention_sequence);
+  return message ? { waitingMessage: message } : {};
 }
 
 /** What waits on the principal in one Channel, from its aggregated attention rows. */
@@ -271,16 +232,15 @@ function attentionSummary(row: CatalogAttentionRow, activityAt?: string): Channe
   const lastAttentionAt = row.last_attention_at ? iso(row.last_attention_at) : undefined;
   const updatedAt = lastAttentionAt ?? activityAt;
   if (!updatedAt) throw new DatabaseContractError("catalog attention time is invalid");
-  return {
+  return compact({
     channelId: row.channel_id,
     unreadAttentionCount: safeCount(row.attention_count),
-    ...(lastAttentionAt ? { lastAttentionAt } : {}),
-    ...(row.last_attention_message_id ? { lastMessageId: row.last_attention_message_id } : {}),
-    ...(row.last_attention_sequence === null ? {}
-      : { lastMessageSequence: safeCount(row.last_attention_sequence) }),
-    ...(row.last_attention_kind ? { primaryTriggerKind: row.last_attention_kind } : {}),
+    lastAttentionAt,
+    lastMessageId: optStr(row.last_attention_message_id),
+    lastMessageSequence: row.last_attention_sequence === null ? undefined : safeCount(row.last_attention_sequence),
+    primaryTriggerKind: optStr(row.last_attention_kind),
     updatedAt,
-  };
+  });
 }
 
 /**
@@ -297,12 +257,9 @@ export async function openChannelHumanMemberIdsBySpace(
   statementName = "channel_catalog_open_space_members_v2",
 ): Promise<Record<string, string[]>> {
   if (!rows.some((row) => row.mode === "open")) return {};
-  const members = await transaction.query<QueryResultRow & { user_id: string }>({
-    name: statementName,
-    text: `SELECT user_id FROM data.space_members
-      WHERE space_id = $1 ORDER BY user_id LIMIT 10000`,
-    values: [spaceId], maxRows: 10_000,
-  });
+  const members = await queryRows<QueryResultRow & { user_id: string }>(transaction, statementName,
+    `SELECT user_id FROM data.space_members WHERE space_id = $1 ORDER BY user_id LIMIT 10000`,
+    [spaceId], 10_000);
   return members.length > 0
     ? { [spaceId]: members.map((row) => `user:${row.user_id}`) }
     : {};
@@ -329,39 +286,27 @@ function serialize(
   const updatedAt = Date.parse(activityAt) > Date.parse(rowUpdatedAt)
     ? activityAt
     : rowUpdatedAt;
-  return {
+  return compact({
     ...channelIdentity(row),
     messageCount: historyHeadSequence,
     historyHeadSequence,
     readSequence,
-    ...(freshInkReadState ? { freshInkReadState } : {}),
+    freshInkReadState: freshInkReadState ?? undefined,
     contentAuthority: { protocolVersion: 1, contentRevision: safeCount(row.content_revision) },
     projectionCacheScopeId: channelVisibilityScope({ mode: row.mode, channelId: row.channel_id, spaceId: row.space_id }),
-    ...(metadata ? { metadata } : {}),
-    ...(row.mode === "closed"
-      ? { visibleHumanMemberIds: (row.visible_human_ids ?? []).map((id) => `user:${id}`).sort() }
-      : {}),
+    metadata: metadata ?? undefined,
+    visibleHumanMemberIds: row.mode === "closed"
+      ? (row.visible_human_ids ?? []).map((id) => `user:${id}`).sort() : undefined,
     memberPresence,
     memberReadSequences: {},
-    ...(attentionCount > 0 ? { attention: attentionSummary(row, activityAt) } : {}),
-    ...(createdBy ? { createdBy } : {}),
+    attention: attentionCount > 0 ? attentionSummary(row, activityAt) : undefined,
+    createdBy,
     createdAt: iso(row.created_at),
     updatedAt,
-    ...(row.head_message_id && row.head_sent_at ? { headMessage: {
-      messageId: row.head_message_id,
-      sequence: safeCount(row.head_timeline_sequence),
-      ...(row.head_edited_at ? { editedAt: iso(row.head_edited_at) } : {}),
-      authorKind: row.head_author_kind ?? "user",
-      authorId: row.head_author_id ?? "",
-      sentAt: iso(row.head_sent_at),
-      recalledAt: row.head_recalled_at ? iso(row.head_recalled_at) : null,
-      preview: readMessagePreview(row.head_preview_json),
-      payloadBundleBase64: row.head_payload_bundle_base64,
-      legacyBody: row.head_legacy_body,
-    } satisfies ChannelHeadMessage } : {}),
+    headMessage: catalogMessage(row, "head", row.head_timeline_sequence),
     // The newest message that waits on the reader, so a list can say who waits and on what.
     ...(attentionCount > 0 ? waitingMessage(row) : {}),
-  };
+  });
 }
 
 const PRINCIPAL_CONTEXT_CTE = catalogPrincipalContextCte("catalog_input");
@@ -527,6 +472,54 @@ const WAITING_MESSAGE_JOIN = `LEFT JOIN LATERAL (
     AND message.timeline_sequence=attention.last_attention_sequence
   LIMIT 1
 ) waiting ON waiting.deleted_at IS NULL`;
+
+/** Shared projected columns & LATERAL joins for bounded catalog row hydration (`page` and `resolve`). */
+function hydratedChannelRowColumnsSql(activityExpr: string, closedGuard = ""): string {
+  return `GREATEST(${activityExpr},COALESCE(head.sent_at,${activityExpr})) AS activity_at,
+    COALESCE(head.timeline_sequence,0) AS history_head_sequence,${HEAD_MESSAGE_FIELDS}
+    ${effectiveReadSequenceSql("COALESCE(head.timeline_sequence,0)")} AS read_sequence,
+    cursor_row.cursor_updated_at,cursor_row.fresh_ink_seen_at,cursor_row.fresh_ink_seen_blocks,
+    COALESCE(attention.attention_count,0) AS attention_count,
+    attention.last_attention_at,attention.last_attention_message_id,
+    attention.last_attention_sequence,attention.last_attention_kind,${WAITING_MESSAGE_FIELDS}
+    CASE WHEN ${closedGuard}channel.mode='closed' THEN ARRAY(
+      SELECT member.user_id FROM data.space_members member
+      WHERE member.space_id=channel.space_id AND (
+        EXISTS (SELECT 1 FROM data.channel_access member_access
+          WHERE member_access.space_id=channel.space_id
+            AND member_access.channel_id=channel.channel_id
+            AND member_access.subject_kind='user'
+            AND member_access.subject_id=member.user_id)
+        OR member.role IN ('owner','admin')
+      ) ORDER BY member.user_id
+    ) ELSE NULL END AS visible_human_ids`;
+}
+
+const HYDRATED_CHANNEL_ROW_JOINS_SQL = `LEFT JOIN LATERAL (
+    SELECT ${HEAD_MESSAGE_COLUMNS} FROM data.messages message
+    WHERE message.space_id=channel.space_id AND message.channel_id=channel.channel_id
+      AND message.deleted_at IS NULL
+    ORDER BY message.timeline_sequence DESC LIMIT 1
+  ) head ON TRUE
+  ${PREVIEW_FALLBACK_JOIN}
+  LEFT JOIN target_cursors cursor_row ON cursor_row.channel_id=channel.channel_id
+  LEFT JOIN target_attention attention ON attention.channel_id=channel.channel_id
+  ${WAITING_MESSAGE_JOIN}`;
+
+function openSpaceMembersSubquerySql(sourceCte: string, guard = ""): string {
+  return `CASE WHEN ${guard}EXISTS (SELECT 1 FROM ${sourceCte} WHERE mode='open') THEN ARRAY(
+    SELECT user_id FROM data.space_members
+    WHERE space_id=(SELECT space_id FROM catalog_input)
+    ORDER BY user_id LIMIT 10000
+  ) ELSE NULL END AS open_space_member_ids`;
+}
+
+function formatOpenMemberIds(
+  spaceId: string, rows: readonly { mode: string }[], openIds: readonly string[] | null | undefined,
+): Record<string, string[]> {
+  return rows.some((row) => row.mode === "open") && Array.isArray(openIds) && openIds.length > 0
+    ? { [spaceId]: openIds.map((id) => `user:${id}`) } : {};
+}
 
 const CATALOG_SUBJECT_ID_PARAM_SQL = "$3::text||':'||$2::text";
 
@@ -765,18 +758,37 @@ export class PostgresChannelCatalogRepository {
     });
   }
 
+  private assertPrincipalAuthorized(row: QueryResultRow | undefined, unavailableMessage?: string): void {
+    if (!row && unavailableMessage) throw new DatabaseContractError(unavailableMessage);
+    if (row && !row.principal_authorized) throw new ControlError("space_not_found", 404, "Space not found");
+  }
+
+  private async runPlaced<T>(
+    input: { requestId: string; spaceId: string; principal: { id: string } },
+    operation: string,
+    work: (
+      transaction: DatabaseTransaction,
+      ctx: { requestId: string; spaceId: string; principalId: string; placement: { spaceId: string; shardId: string; placementEpoch: number } },
+    ) => Promise<T>,
+  ): Promise<{ value: T; requestId: string; spaceId: string; placement: { spaceId: string; shardId: string; placementEpoch: number } | null }> {
+    const { requestId, spaceId, principalId } = catalogRequest(input);
+    let activePlacement: { spaceId: string; shardId: string; placementEpoch: number } | null = null;
+    const value = await this.withPlacedReads(requestId, operation, spaceId, (transaction, placement) => {
+      activePlacement = placement;
+      return work(transaction, { requestId, spaceId, principalId, placement });
+    });
+    return { value, requestId, spaceId, placement: activePlacement };
+  }
+
   async page(input: ChannelCatalogPageInput): Promise<Record<string, unknown>> {
     if (!this.ownsRequestSession) {
       return this.withRequestSession((repository) => repository.page(input));
     }
-    const { requestId, spaceId, principalId } = catalogRequest(input);
     const query = (input.query ?? "").trim().toLocaleLowerCase().slice(0, 200);
     const limit = Math.min(Math.max(Number(input.limit ?? 50), 1), 50);
     if (!Number.isSafeInteger(limit)) throw new DatabaseContractError("limit is invalid");
-    let activePlacement: { spaceId: string; shardId: string; placementEpoch: number } | null = null;
-    const result = await this.withPlacedReads(
-      requestId, "channel-catalog.page", spaceId, async (transaction, placement) => {
-      activePlacement = placement;
+    const { value: result, requestId, spaceId, placement } = await this.runPlaced(
+      input, "channel-catalog.page", async (transaction, { spaceId, principalId }) => {
       const selected = viewSql(input.view, input.filter);
       const cursor = input.cursor;
       const cursorSql = cursor ? `AND (
@@ -791,9 +803,9 @@ export class PostgresChannelCatalogRepository {
           AND activity_at=(SELECT cursor_activity_at FROM catalog_input)
           AND channel_id>(SELECT cursor_channel_id FROM catalog_input))
       )` : "";
-      const envelopes = input.countsOnly ? [] : await transaction.query<CatalogPageEnvelope>({
-        name: `channel_catalog_page_${input.view}_${input.filter}_v27`,
-        text: `WITH catalog_input AS (
+      const envelope = input.countsOnly ? undefined : await queryOne(transaction,
+        `channel_catalog_page_${input.view}_${input.filter}_v27`,
+        `WITH catalog_input AS (
           SELECT $1::text AS space_id,$2::text AS principal_id,$3::text AS principal_kind,
             $4::text AS search_query,
             $5::integer AS cursor_sort_group,$6::integer AS cursor_pin_rank,
@@ -814,72 +826,34 @@ export class PostgresChannelCatalogRepository {
             channel.name,channel.mode,channel.public_id,channel.public_slug,channel.published_at,channel.metadata_json,
             channel.version,channel.created_at,channel.updated_at,
             LOWER(channel.name) AS name_key_search,s.owner_user_id AS created_by_fallback,
-            GREATEST(selected.activity_at,COALESCE(head.sent_at,selected.activity_at)) AS activity_at,
-            COALESCE(head.timeline_sequence,0) AS history_head_sequence,${HEAD_MESSAGE_FIELDS}
-            ${effectiveReadSequenceSql("COALESCE(head.timeline_sequence,0)")} AS read_sequence,
-            cursor_row.cursor_updated_at,
-            cursor_row.fresh_ink_seen_at,
-            cursor_row.fresh_ink_seen_blocks,
-            COALESCE(attention.attention_count,0) AS attention_count,
-            attention.last_attention_at,attention.last_attention_message_id,
-            attention.last_attention_sequence,attention.last_attention_kind,${WAITING_MESSAGE_FIELDS}
-            CASE WHEN channel.mode='closed' THEN ARRAY(
-              SELECT member.user_id FROM data.space_members member
-              WHERE member.space_id=channel.space_id AND (
-                EXISTS (SELECT 1 FROM data.channel_access member_access
-                  WHERE member_access.space_id=channel.space_id
-                    AND member_access.channel_id=channel.channel_id
-                    AND member_access.subject_kind='user'
-                    AND member_access.subject_id=member.user_id)
-                OR member.role IN ('owner','admin')
-              ) ORDER BY member.user_id
-            ) ELSE NULL END AS visible_human_ids,
+            ${hydratedChannelRowColumnsSql("selected.activity_at")},
             selected.sort_group,selected.pin_rank,selected.pin_sort
           FROM selected_ids selected
           JOIN data.channels channel ON channel.channel_id=selected.channel_id
           JOIN data.spaces s ON s.space_id=channel.space_id
           CROSS JOIN catalog_input input
-          LEFT JOIN LATERAL (
-            SELECT ${HEAD_MESSAGE_COLUMNS} FROM data.messages message
-            WHERE message.space_id=channel.space_id AND message.channel_id=channel.channel_id
-              AND message.deleted_at IS NULL
-            ORDER BY message.timeline_sequence DESC LIMIT 1
-          ) head ON TRUE
-          ${PREVIEW_FALLBACK_JOIN}
-          LEFT JOIN target_cursors cursor_row ON cursor_row.channel_id=channel.channel_id
-          LEFT JOIN target_attention attention ON attention.channel_id=channel.channel_id
-          ${WAITING_MESSAGE_JOIN}
+          ${HYDRATED_CHANNEL_ROW_JOINS_SQL}
         )
         SELECT context.authorized AS principal_authorized,
           COALESCE((SELECT commit_sequence FROM data.space_control_heads
             WHERE space_id=(SELECT space_id FROM catalog_input) LIMIT 1),0) AS commit_sequence,
           COALESCE((SELECT jsonb_agg(to_jsonb(page_rows)
             ORDER BY sort_group,pin_sort,activity_at DESC,channel_id) FROM page_rows),'[]') AS page_rows,
-          CASE WHEN EXISTS (SELECT 1 FROM page_rows WHERE mode='open') THEN ARRAY(
-            SELECT user_id FROM data.space_members
-            WHERE space_id=(SELECT space_id FROM catalog_input)
-            ORDER BY user_id LIMIT 10000
-          ) ELSE NULL END AS open_space_member_ids
+          ${openSpaceMembersSubquerySql("page_rows")}
         FROM principal_context context`,
-        values: [spaceId, principalId, input.principal.kind, query,
+        [spaceId, principalId, input.principal.kind, query,
           cursor?.sortGroup ?? 0, cursor?.pinRank ?? 0, cursor?.ownActivityAt ?? null,
-          cursor?.channelId ?? "", limit + 1],
-        maxRows: 1,
-      });
-      const envelope = envelopes[0];
-      if (envelope && !envelope.principal_authorized) {
-        throw new ControlError("space_not_found", 404, "Space not found");
-      }
-      const statsRows = input.countsOnly || input.includeCounts !== false
-        ? await transaction.query<StatsRow>({
-        name: "channel_catalog_counts_v15",
+          cursor?.channelId ?? "", limit + 1]);
+      this.assertPrincipalAuthorized(envelope);
+      const stats = input.countsOnly || input.includeCounts !== false
+        ? await queryOne(transaction, "channel_catalog_counts_v15",
         // Pre-resolve the principal's attended Channel IDs into one scalar array
         // (never a join against an attention aggregate that PostgreSQL could
         // nested-loop across thousands of Channels), bind delivery_cursors via
         // direct `$1`/`$2`/`$3` parameters so Hash Left Join never Seq-Scans
         // other Spaces' cursors, and short-circuit unread message probes when a
         // Channel is already attended.
-        text: `WITH catalog_input AS (
+        `WITH catalog_input AS (
             SELECT $1::text AS space_id,$2::text AS principal_id,$3::text AS principal_kind
           ), ${PRINCIPAL_CONTEXT_CTE}, ${AUTHORIZED_CHANNELS_FOR_COUNTS_CTE},
           ${attendedChannelsCte()},
@@ -900,28 +874,20 @@ export class PostgresChannelCatalogRepository {
             COALESCE((SELECT commit_sequence FROM data.space_control_heads
               WHERE space_id=$1::text LIMIT 1),0) AS commit_sequence,
             counts.* FROM principal_context context CROSS JOIN counts`,
-        values: [spaceId, principalId, input.principal.kind], maxRows: 1,
-      }) : [];
-      const stats = statsRows[0];
-      if (stats && !stats.principal_authorized) {
-        throw new ControlError("space_not_found", 404, "Space not found");
-      }
+        [spaceId, principalId, input.principal.kind]) : undefined;
+      this.assertPrincipalAuthorized(stats);
       if (!envelope && !stats) throw new DatabaseContractError("Catalog page is unavailable");
-      const rows = envelope?.page_rows ?? [];
+      const rows = (envelope?.page_rows ?? []) as CatalogRow[];
       const page = rows.slice(0, limit);
       const instances = await readChannelInstances(
         transaction, spaceId, page.map((row) => row.channel_id),
         undefined, { includeCatalogs: "live-only" },
       );
       const last = page.at(-1);
-      const openMemberIds = page.some((row) => row.mode === "open") && Array.isArray(envelope?.open_space_member_ids) &&
-        envelope.open_space_member_ids.length > 0
-        ? { [spaceId]: envelope.open_space_member_ids.map((id) => `user:${id}`) }
-        : {};
       return {
         protocolVersion: 1,
         catalogRevision: safeCount(envelope?.commit_sequence ?? stats?.commit_sequence ?? 0),
-        openChannelHumanMemberIdsBySpace: openMemberIds,
+        openChannelHumanMemberIdsBySpace: formatOpenMemberIds(spaceId, page, envelope?.open_space_member_ids as string[] | null | undefined),
         rows: page.map((row) => ({
           channel: withChannelInstanceRecords(serialize(row, instances.memberPresence.get(row.channel_id)),
             instances, row.channel_id),
@@ -938,7 +904,7 @@ export class PostgresChannelCatalogRepository {
       };
     });
     const channels = (result.rows as Array<{ channel: Record<string, unknown> }>).map((row) => row.channel);
-    await this.hydrateCatalogPublicIds(requestId, spaceId, activePlacement, channels);
+    await this.hydrateCatalogPublicIds(requestId, spaceId, placement, channels);
     return result;
   }
 
@@ -952,12 +918,10 @@ export class PostgresChannelCatalogRepository {
     if (!this.ownsRequestSession) {
       return this.withRequestSession((repository) => repository.attention(input));
     }
-    const { requestId, spaceId, principalId } = catalogRequest(input);
-    return this.withPlacedReads(
-      requestId, "channel-catalog.attention", spaceId, async (transaction) => {
-      const envelopes = await transaction.query<CatalogAttentionEnvelope>({
-        name: "channel_catalog_attention_v3",
-        text: `WITH catalog_input AS (
+    const { value } = await this.runPlaced(
+      input, "channel-catalog.attention", async (transaction, { spaceId, principalId }) => {
+      const envelope = await queryOne(transaction, "channel_catalog_attention_v3",
+        `WITH catalog_input AS (
             SELECT $1::text AS space_id,$2::text AS principal_id,$3::text AS principal_kind
           ), ${PRINCIPAL_CONTEXT_CTE}, ${RESOLVE_AUTHORIZED_CHANNELS_CTE},
           -- Attention is aggregated first: a long-lived member holds thousands
@@ -993,23 +957,18 @@ export class PostgresChannelCatalogRepository {
             COALESCE((SELECT jsonb_agg(to_jsonb(waiting_channels) ORDER BY waiting_channels.channel_id)
               FROM waiting_channels),'[]') AS attention_rows
           FROM principal_context context`,
-        values: [spaceId, principalId, input.principal.kind], maxRows: 1,
-      });
-      const envelope = envelopes[0];
-      if (!envelope) throw new DatabaseContractError("Catalog attention is unavailable");
-      if (!envelope.principal_authorized) {
-        throw new ControlError("space_not_found", 404, "Space not found");
-      }
-      return (envelope.attention_rows ?? []).map((row) =>
+        [spaceId, principalId, input.principal.kind]);
+      this.assertPrincipalAuthorized(envelope, "Catalog attention is unavailable");
+      return ((envelope!.attention_rows ?? []) as CatalogAttentionRow[]).map((row) =>
         ({ attention: attentionSummary(row), ...waitingMessage(row) }));
     });
+    return value;
   }
 
   async resolve(input: ChannelCatalogResolveInput): Promise<Record<string, unknown>> {
     if (!this.ownsRequestSession) {
       return this.withRequestSession((repository) => repository.resolve(input));
     }
-    const { requestId, spaceId, principalId } = catalogRequest(input);
     const channelIds = [...new Set(input.channelIds.map((id) => bounded(id, "channelId")))];
     const routeToken = input.routeToken === undefined
       ? null : bounded(input.routeToken, "routeToken", 13).toLowerCase();
@@ -1021,13 +980,10 @@ export class PostgresChannelCatalogRepository {
         channelIds.length + (routeToken ? 1 : 0) > 200) {
       throw new DatabaseContractError("Catalog resolve must contain between 1 and 200 selectors");
     }
-    let activePlacement: { spaceId: string; shardId: string; placementEpoch: number } | null = null;
-    const result = await this.withPlacedReads(
-      requestId, "channel-catalog.resolve", spaceId, async (transaction, placement) => {
-      activePlacement = placement;
-      const envelopes = await transaction.query<CatalogResolveEnvelope>({
-        name: "channel_catalog_resolve_v26",
-        text: `WITH catalog_input AS (
+    const { value: result, requestId, spaceId, placement } = await this.runPlaced(
+      input, "channel-catalog.resolve", async (transaction, { spaceId, principalId }) => {
+      const envelope = await queryOne(transaction, "channel_catalog_resolve_v26",
+        `WITH catalog_input AS (
             SELECT $1::text AS space_id,$2::text AS principal_id,$3::text AS principal_kind,
               $4::text[] AS requested_channel_ids,$5::text[] AS route_range_lowers,
               $6::text[] AS route_range_uppers,$7::text AS requested_route_token
@@ -1064,61 +1020,24 @@ export class PostgresChannelCatalogRepository {
               channel.name,channel.mode,channel.public_id,channel.public_slug,channel.published_at,channel.metadata_json,
               channel.version,channel.created_at,channel.updated_at,
               channel.name_key_search,channel.created_by_fallback,
-              GREATEST(channel.activity_at,COALESCE(head.sent_at,channel.activity_at)) AS activity_at,
-              COALESCE(head.timeline_sequence,0) AS history_head_sequence,${HEAD_MESSAGE_FIELDS}
-              ${effectiveReadSequenceSql("COALESCE(head.timeline_sequence,0)")} AS read_sequence,
-              cursor_row.cursor_updated_at,
-              cursor_row.fresh_ink_seen_at,
-              cursor_row.fresh_ink_seen_blocks,
-              COALESCE(attention.attention_count,0) AS attention_count,
-              attention.last_attention_at,attention.last_attention_message_id,
-              attention.last_attention_sequence,attention.last_attention_kind,${WAITING_MESSAGE_FIELDS}
-              CASE WHEN $8::boolean AND channel.mode='closed' THEN ARRAY(
-                SELECT member.user_id FROM data.space_members member
-                WHERE member.space_id=channel.space_id AND (
-                  EXISTS (SELECT 1 FROM data.channel_access member_access
-                    WHERE member_access.space_id=channel.space_id
-                      AND member_access.channel_id=channel.channel_id
-                      AND member_access.subject_kind='user'
-                      AND member_access.subject_id=member.user_id)
-                  OR member.role IN ('owner','admin')
-                ) ORDER BY member.user_id
-              ) ELSE NULL END AS visible_human_ids,
+              ${hydratedChannelRowColumnsSql("channel.activity_at", "$8::boolean AND ")},
               0 AS sort_group,2147483647 AS pin_rank,
               channel.requested_channel_id,channel.requested_route_token
             FROM requested_targets channel
-            LEFT JOIN LATERAL (
-              SELECT ${HEAD_MESSAGE_COLUMNS} FROM data.messages message
-              WHERE message.space_id=channel.space_id AND message.channel_id=channel.channel_id
-                AND message.deleted_at IS NULL
-              ORDER BY message.timeline_sequence DESC LIMIT 1
-            ) head ON TRUE
-            ${PREVIEW_FALLBACK_JOIN}
-            LEFT JOIN target_cursors cursor_row ON cursor_row.channel_id=channel.channel_id
-            LEFT JOIN target_attention attention ON attention.channel_id=channel.channel_id
-            ${WAITING_MESSAGE_JOIN}
+            ${HYDRATED_CHANNEL_ROW_JOINS_SQL}
           )
           SELECT context.authorized AS principal_authorized,
             COALESCE((SELECT jsonb_agg(to_jsonb(resolved)
               ORDER BY requested_channel_id,requested_route_token NULLS FIRST)
               FROM resolved),'[]') AS resolved_rows,
-            CASE WHEN $8::boolean AND EXISTS (SELECT 1 FROM resolved WHERE mode='open') THEN ARRAY(
-              SELECT user_id FROM data.space_members
-              WHERE space_id=(SELECT space_id FROM catalog_input)
-              ORDER BY user_id LIMIT 10000
-            ) ELSE NULL END AS open_space_member_ids
+            ${openSpaceMembersSubquerySql("resolved", "$8::boolean AND ")}
           FROM principal_context context`,
-        values: [spaceId, principalId, input.principal.kind,
+        [spaceId, principalId, input.principal.kind,
           channelIds, routeRanges.map((range) => range.lowerChannelId),
           routeRanges.map((range) => range.upperChannelId), routeToken,
-          input.includeParticipants !== false], maxRows: 1,
-      });
-      const envelope = envelopes[0];
-      if (!envelope) throw new DatabaseContractError("Catalog resolve is unavailable");
-      if (!envelope.principal_authorized) {
-        throw new ControlError("space_not_found", 404, "Space not found");
-      }
-      const rows = envelope.resolved_rows ?? [];
+          input.includeParticipants !== false]);
+      this.assertPrincipalAuthorized(envelope, "Catalog resolve is unavailable");
+      const rows = (envelope!.resolved_rows ?? []) as CatalogRow[];
       const byId = new Map<string, CatalogRow>();
       const pathsByChannelId: Record<string, string[]> = Object.create(null);
       const pathsByRouteToken: Record<string, string[]> = Object.create(null);
@@ -1126,7 +1045,7 @@ export class PostgresChannelCatalogRepository {
         byId.set(row.channel_id, row);
         const paths = row.requested_route_token
           ? pathsByRouteToken : pathsByChannelId;
-        const key = row.requested_route_token ?? row.requested_channel_id;
+        const key = row.requested_route_token ?? row.requested_channel_id!;
         (paths[key] ??= []).push(row.channel_id);
       }
       const instances = input.includeParticipants === false ? undefined
@@ -1144,17 +1063,12 @@ export class PostgresChannelCatalogRepository {
           return channel;
         }),
         openChannelHumanMemberIdsBySpace: input.includeParticipants === false
-          ? {}
-          : [...byId.values()].some((row) => row.mode === "open") &&
-            Array.isArray(envelope.open_space_member_ids) &&
-            envelope.open_space_member_ids.length > 0
-            ? { [spaceId]: envelope.open_space_member_ids.map((id) => `user:${id}`) }
-            : {},
+          ? {} : formatOpenMemberIds(spaceId, [...byId.values()], envelope!.open_space_member_ids as string[] | null | undefined),
         pathsByChannelId,
         pathsByRouteToken,
       };
     });
-    await this.hydrateCatalogPublicIds(requestId, spaceId, activePlacement, result.channels as Record<string, unknown>[]);
+    await this.hydrateCatalogPublicIds(requestId, spaceId, placement, result.channels as Record<string, unknown>[]);
     return result;
   }
 }

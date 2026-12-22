@@ -2,8 +2,11 @@ import { detectHarnessInventoryAccountChanges, HARNESS_ACTION_SETTLE_MS, MACHINE
   parseHarnessActionRequest, parseHarnessActionResult, parseHarnessInventory,
   type HarnessActionResult, type HarnessActionStatus, type HarnessInventory } from "@xmatrix/protocol";
 import type { QueryResultRow } from "pg";
+import { runControlCommand } from "./control-command.js";
 import type { AuthorityDatabase, DatabaseTransaction } from "./contracts.js";
 import { clearRegistrationQuotaForAccountChange, clearUngrantedRegistrationQuota, ungrantedHarnesses } from "./agent-registration-quota-probe.js";
+import { compact, optIso } from "./row-codec.js";
+import { execQuery, queryOne, queryRows } from "./space-members.js";
 
 const ERROR_MAX = 256;
 
@@ -32,10 +35,9 @@ export async function recordHarnessActionInventory(tx: DatabaseTransaction, inpu
   if (signedIn && result.presetId === "opencode") {
     // The same Hub timestamp dates the new inventory item and invalidates
     // session reports made by the previous account, across Spaces.
-    await tx.query({ name: "machine_opencode_login_v1", text: `UPDATE data.machine_daemons
+    await execQuery(tx, "machine_opencode_login_v1", `UPDATE data.machine_daemons
       SET metadata_json=jsonb_set(metadata_json,'{opencodeSignedInAt}',to_jsonb($3::text))
-      WHERE owner_user_id=$1 AND machine_id=$2`,
-    values: [ownerUserId, machineId, new Date(input.at).toISOString()], maxRows: 0 });
+      WHERE owner_user_id=$1 AND machine_id=$2`, [ownerUserId, machineId, new Date(input.at).toISOString()]);
   }
   const folded = await foldHarnessActionInventory(tx, input);
   const detected = folded?.next
@@ -56,11 +58,11 @@ export async function recordHarnessActionInventory(tx: DatabaseTransaction, inpu
   // sign-in keeps no reading taken under one.
   quotaCleared += await clearUngrantedRegistrationQuota(tx, { ownerUserId, machineId,
     harnesses: ungrantedHarnesses(result.inventory?.items ?? (result.item ? [result.item] : [])) });
-  return {
+  return compact({
     quotaCleared,
-    ...(probeHarnesses[0] ? { quotaProbeHarness: probeHarnesses[0] } : {}),
-    ...(probeHarnesses.length > 1 ? { quotaProbeHarnesses: probeHarnesses } : {}),
-  };
+    quotaProbeHarness: probeHarnesses[0],
+    quotaProbeHarnesses: probeHarnesses.length > 1 ? probeHarnesses : undefined,
+  });
 }
 
 async function foldHarnessActionInventory(tx: DatabaseTransaction, input: {
@@ -68,20 +70,17 @@ async function foldHarnessActionInventory(tx: DatabaseTransaction, input: {
 }): Promise<{ previous?: HarnessInventory; next?: HarnessInventory } | undefined> {
   const { ownerUserId, machineId, result } = input;
   if (result.inventory) {
-    const rows = await tx.query<QueryResultRow>({ name: "machine_harness_action_inventory_lock_v1", text: `SELECT
-      metadata_json->'harnesses' AS harnesses FROM data.machine_daemons
-      WHERE owner_user_id=$1 AND machine_id=$2 FOR UPDATE`,
-    values: [ownerUserId, machineId], maxRows: 1 });
-    const previous = parseHarnessInventory(rows[0]?.harnesses);
-    if (previous && Date.parse(previous.capturedAt) >= Date.parse(result.inventory.capturedAt)) {
-      return undefined;
-    }
-    await tx.query({ name: "machine_harness_action_inventory_v2", text: `UPDATE data.machine_daemons
+    const locked = await queryOne(tx, "machine_harness_action_inventory_lock_v1",
+      "SELECT metadata_json->'harnesses' AS harnesses FROM data.machine_daemons WHERE owner_user_id=$1 AND machine_id=$2 FOR UPDATE",
+      [ownerUserId, machineId]);
+    const previous = parseHarnessInventory(locked?.harnesses);
+    if (previous && Date.parse(previous.capturedAt) >= Date.parse(result.inventory.capturedAt)) return undefined;
+    await execQuery(tx, "machine_harness_action_inventory_v2", `UPDATE data.machine_daemons
       SET metadata_json=jsonb_set(metadata_json,'{harnesses}',$3::jsonb)
       WHERE owner_user_id=$1 AND machine_id=$2
         AND (metadata_json->'harnesses'->>'capturedAt' IS NULL
           OR (metadata_json->'harnesses'->>'capturedAt')::timestamptz<$4::timestamptz)`,
-    values: [ownerUserId, machineId, JSON.stringify(result.inventory), result.inventory.capturedAt], maxRows: 0 });
+      [ownerUserId, machineId, JSON.stringify(result.inventory), result.inventory.capturedAt]);
     return { previous, next: result.inventory };
   }
   // The item was probed when its action finished: that, not the inventory's
@@ -89,11 +88,10 @@ async function foldHarnessActionInventory(tx: DatabaseTransaction, input: {
   const observedAt = new Date(input.at).toISOString();
   const item = result.item && { ...result.item, observedAt };
   if (!item) return undefined;
-  const rows = await tx.query<QueryResultRow>({ name: "machine_harness_action_item_lock_v2", text: `SELECT
-    metadata_json->'harnesses' AS harnesses FROM data.machine_daemons
-    WHERE owner_user_id=$1 AND machine_id=$2 FOR UPDATE`,
-  values: [ownerUserId, machineId], maxRows: 1 });
-  const current = parseHarnessInventory(rows[0]?.harnesses);
+  const locked = await queryOne(tx, "machine_harness_action_item_lock_v2",
+    "SELECT metadata_json->'harnesses' AS harnesses FROM data.machine_daemons WHERE owner_user_id=$1 AND machine_id=$2 FOR UPDATE",
+    [ownerUserId, machineId]);
+  const current = parseHarnessInventory(locked?.harnesses);
   // Without a full observation there is nothing an item can stand beside yet.
   if (!current) return undefined;
   const items = current.items.some(entry => entry.id === item.id)
@@ -101,10 +99,9 @@ async function foldHarnessActionInventory(tx: DatabaseTransaction, input: {
     : [...current.items, item];
   const next = parseHarnessInventory({ ...current, items });
   if (!next) return undefined;
-  await tx.query({ name: "machine_harness_action_item_v2", text: `UPDATE data.machine_daemons
-    SET metadata_json=jsonb_set(metadata_json,'{harnesses}',$3::jsonb)
-    WHERE owner_user_id=$1 AND machine_id=$2`,
-  values: [ownerUserId, machineId, JSON.stringify(next)], maxRows: 0 });
+  await execQuery(tx, "machine_harness_action_item_v2", `UPDATE data.machine_daemons
+    SET metadata_json=jsonb_set(metadata_json,'{harnesses}',$3::jsonb) WHERE owner_user_id=$1 AND machine_id=$2`,
+    [ownerUserId, machineId, JSON.stringify(next)]);
   return { previous: current, next };
 }
 
@@ -122,20 +119,48 @@ export function statusColumns(settleParameter: number): string {
 
 /** When a Machine action was requested and, if it was, completed. */
 export function actionTimes(row: QueryResultRow): { requestedAt?: string; completedAt?: string } {
-  const at = (value: unknown) => value ? new Date(value as Date | string).toISOString() : undefined;
-  const requestedAt = at(row.created_at), completedAt = at(row.completed_at);
-  return { ...(requestedAt ? { requestedAt } : {}), ...(completedAt ? { completedAt } : {}) };
+  return compact({ requestedAt: optIso(row.created_at), completedAt: optIso(row.completed_at) });
+}
+
+/** Shared owner-scoped reader for a single `machine_daemon_commands` action row. */
+export function readMachineCommandRow(database: AuthorityDatabase, input: {
+  requestId: string; ownerUserId: string; controlId: string;
+  operation: string; queryName: string; commandType: string; settleMs: number; singleRead?: boolean;
+}): Promise<QueryResultRow | undefined> {
+  return runControlCommand(database, {
+    context: { requestId: input.requestId, operation: input.operation }, retry: false, singleRead: input.singleRead,
+  }, (tx) => queryOne(tx, input.queryName, `SELECT command_id,${statusColumns(3)}
+      FROM data.machine_daemon_commands WHERE command_id=$1 AND owner_user_id=$2
+        AND command_type='${input.commandType}' LIMIT 1`,
+    [input.controlId, input.ownerUserId, input.settleMs]));
+}
+
+/** Reads an owner-scoped Machine command, handling missing/unsettled states uniformly. */
+export async function readSettledMachineCommand<T>(database: AuthorityDatabase, input: {
+  requestId: string; ownerUserId: string; controlId: string;
+  operation: string; queryName: string; commandType: string; settleMs: number;
+  singleRead?: boolean; recheck: string;
+  onCompleted: (row: QueryResultRow, times: { requestedAt?: string; completedAt?: string }) => T;
+}): Promise<T | { controlId: string; status: "missing" }> {
+  const row = await readMachineCommandRow(database, input);
+  if (!row) return { controlId: input.controlId, status: "missing" };
+  const times = actionTimes(row);
+  if (row.status !== "completed") {
+    return compact({ controlId: input.controlId, requestedAt: times.requestedAt, ...unsettledActionStatus(row, input.recheck) }) as T;
+  }
+  return input.onCompleted(row, times);
 }
 
 function harnessActionStatus(row: QueryResultRow): HarnessActionStatus {
   const issued = parseHarnessActionRequest(row.payload_json);
   const { requestedAt, completedAt } = actionTimes(row);
-  const base = { controlId: String(row.command_id), presetId: issued.presetId, action: issued.action,
-    ...(requestedAt ? { requestedAt } : {}) };
+  const base = compact({ controlId: String(row.command_id), presetId: issued.presetId, action: issued.action, requestedAt });
   if (row.status === "completed") {
     const result = parseHarnessActionResult((row.result_json as Record<string, unknown>)?.result, issued);
-    return { ...base, status: result.status, result, ...(completedAt ? { completedAt } : {}),
-      ...(result.status === "succeeded" ? {} : { error: boundedError(result) }) };
+    return compact({
+      ...base, status: result.status, result, completedAt,
+      error: result.status === "succeeded" ? undefined : boundedError(result),
+    });
   }
   return { ...base, ...unsettledActionStatus(row, "check the inventory to see what changed") };
 }
@@ -150,8 +175,7 @@ export function unsettledActionStatus(row: QueryResultRow, recheck: string): {
   status: "failed" | "expired" | "running" | "queued"; error?: string; completedAt?: string;
 } {
   const { completedAt } = actionTimes(row);
-  if (row.status === "failed") return { status: "failed", error: "The daemon could not run the action",
-    ...(completedAt ? { completedAt } : {}) };
+  if (row.status === "failed") return compact({ status: "failed" as const, error: "The daemon could not run the action", completedAt });
   if (row.status === "pending" && row.expired === true) return { status: "expired",
     error: "The machine did not pick up the action within 10 minutes, so it was not run" };
   if (row.abandoned === true) return { status: "expired",
@@ -163,16 +187,11 @@ export function unsettledActionStatus(row: QueryResultRow, recheck: string): {
 export async function readHarnessActionStatus(database: AuthorityDatabase, input: {
   requestId: string; ownerUserId: string; controlId: string;
 }): Promise<HarnessActionStatus | { controlId: string; status: "missing" }> {
-  return database.transaction({ requestId: input.requestId, operation: "machine-control.harness-action-status" },
-    async (tx) => {
-      const rows = await tx.query<QueryResultRow>({ name: "machine_harness_action_status_v2", text: `SELECT
-        command_id,${statusColumns(3)}
-        FROM data.machine_daemon_commands WHERE command_id=$1 AND owner_user_id=$2
-          AND command_type='harness_action' LIMIT 1`,
-      values: [input.controlId, input.ownerUserId, HARNESS_ACTION_SETTLE_MS], maxRows: 1 });
-      const row = rows[0];
-      return row ? harnessActionStatus(row) : { controlId: input.controlId, status: "missing" };
-    });
+  const row = await readMachineCommandRow(database, {
+    ...input, operation: "machine-control.harness-action-status",
+    queryName: "machine_harness_action_status_v2", commandType: "harness_action", settleMs: HARNESS_ACTION_SETTLE_MS,
+  });
+  return row ? harnessActionStatus(row) : { controlId: input.controlId, status: "missing" };
 }
 
 /** Actions the owner asks for from Machines; Hub's own `release` notices and sign-ins are not listed. */
@@ -188,21 +207,17 @@ const RECENT_LIMIT = 64;
 export async function readRecentHarnessActions(database: AuthorityDatabase, input: {
   requestId: string; ownerUserId: string; machineId: string;
 }): Promise<HarnessActionStatus[]> {
-  return database.transaction({
-    requestId: input.requestId,
-    operation: "machine-control.harness-action-recent",
-    statement: "single_read",
-  }, async (tx) => {
-    const rows = await tx.query<QueryResultRow>({ name: "machine_harness_action_recent_v2", text: `SELECT
+  return runControlCommand(database, {
+    context: { requestId: input.requestId, operation: "machine-control.harness-action-recent" },
+    retry: false, singleRead: true,
+  }, async (tx) => (await queryRows(tx, "machine_harness_action_recent_v2", `SELECT
       DISTINCT ON (payload_json->>'presetId') command_id,${statusColumns(6)}
       FROM data.machine_daemon_commands WHERE owner_user_id=$1 AND machine_id=$2
         AND command_type='harness_action' AND payload_json->>'action'=ANY($3::text[])
         AND created_at>now()-($4::integer*interval '1 millisecond')
       ORDER BY payload_json->>'presetId',created_at DESC,command_id DESC LIMIT $5`,
-    values: [input.ownerUserId, input.machineId, LISTED_ACTIONS, RECENT_WINDOW_MS, RECENT_LIMIT,
-      HARNESS_ACTION_SETTLE_MS], maxRows: RECENT_LIMIT });
-    return rows.map(harnessActionStatus);
-  });
+    [input.ownerUserId, input.machineId, LISTED_ACTIONS, RECENT_WINDOW_MS, RECENT_LIMIT,
+      HARNESS_ACTION_SETTLE_MS], RECENT_LIMIT)).map(harnessActionStatus));
 }
 
 /** A preset's registry version, or none for a preset without a registry. */
@@ -273,17 +288,16 @@ export async function readHarnessReleaseTargets(database: AuthorityDatabase, inp
   // equal share, and a daemon past it is told on a later pass.
   const limit = Math.max(1, Math.min(input.limit ?? 500, 500,
     Math.floor(RELEASE_TARGET_ROWS / input.releases.length)));
-  return database.transaction({ requestId: input.requestId, operation: "machine-control.harness-release-targets", statement: "single_read" },
-    async (tx) => {
-      const rows = await tx.query<QueryResultRow>({ name: "machine_harness_release_targets_v5", text: HARNESS_RELEASE_TARGETS_SQL,
-      values: [MACHINE_HARNESS_RELEASE_CAPABILITY, input.releases.map(release => release.presetId),
-        input.releases.map(release => release.version ?? ""), RELEASE_REPEAT_INTERVAL, limit,
-        UNVERSIONED_REPEAT_INTERVAL],
-      maxRows: limit * input.releases.length });
-      return rows.map(row => ({ presetId: String(row.preset_id), ownerUserId: String(row.owner_user_id),
-        ownerEmail: String(row.owner_email), machineId: String(row.machine_id), hostId: String(row.hostname ?? ""),
-        daemonId: String(row.daemon_id) }));
-    });
+  return runControlCommand(database, {
+    context: { requestId: input.requestId, operation: "machine-control.harness-release-targets" },
+    retry: false, singleRead: true,
+  }, async (tx) => (await queryRows(tx, "machine_harness_release_targets_v5", HARNESS_RELEASE_TARGETS_SQL,
+    [MACHINE_HARNESS_RELEASE_CAPABILITY, input.releases.map(release => release.presetId),
+      input.releases.map(release => release.version ?? ""), RELEASE_REPEAT_INTERVAL, limit,
+      UNVERSIONED_REPEAT_INTERVAL], limit * input.releases.length))
+    .map(row => ({ presetId: String(row.preset_id), ownerUserId: String(row.owner_user_id),
+      ownerEmail: String(row.owner_email), machineId: String(row.machine_id), hostId: String(row.hostname ?? ""),
+      daemonId: String(row.daemon_id) })));
 }
 
 const NODE_VERSION_FOOTER = /^Node\.js v\d+(?:\.\d+)*(?:-[^\s]+)?$/u;

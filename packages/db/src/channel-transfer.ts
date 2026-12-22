@@ -1,6 +1,7 @@
 import type { QueryResultRow } from "pg";
 import type { DatabaseTransaction } from "./contracts.js";
 import { SpaceControlError } from "./space-control.js";
+import { queryRequired, queryRows } from "./space-members.js";
 
 export type TransferRole = "outbound" | "inbound";
 export interface TransferRow extends QueryResultRow {
@@ -49,32 +50,23 @@ export function sameTransferSnapshot(left: unknown, right: unknown): boolean {
 
 export async function transferSnapshot(tx: DatabaseTransaction, source: string, target: string,
   channelId: string): Promise<TransferSnapshot> {
-  const spaces = await tx.query<TransferSnapshot["spaces"][number]>({
-    name: "transfer_spaces_v1", text: `SELECT space_id, name, version FROM data.spaces
-      WHERE space_id = ANY($1::text[]) ORDER BY space_id LIMIT 2`,
-    values: [[source, target]], maxRows: 2,
-  });
+  const spaces = await queryRows<QueryResultRow & TransferSnapshot["spaces"][number]>(tx, "transfer_spaces_v1",
+    "SELECT space_id, name, version FROM data.spaces WHERE space_id = ANY($1::text[]) ORDER BY space_id LIMIT 2",
+    [[source, target]], 2);
   if (spaces.length !== 2) throw new SpaceControlError("space_not_found", 404, "Space unavailable");
   // A conversation moves alone; whatever once sat under it stays in its Space.
-  const tree = await tx.query<TreeRow>({
-    name: "transfer_tree_snapshot_v3", text: `SELECT channel_id, space_id, name,
-      mode, version, metadata_json FROM data.channels WHERE channel_id = $1 LIMIT 1`,
-    values: [channelId], maxRows: 1,
-  });
+  const tree = await queryRows<TreeRow>(tx, "transfer_tree_snapshot_v3",
+    "SELECT channel_id, space_id, name, mode, version, metadata_json FROM data.channels WHERE channel_id = $1 LIMIT 1",
+    [channelId], 1);
   const root = tree.find((row) => row.channel_id === channelId);
   if (!root || root.mode === "deleted" || root.space_id !== source) throw new SpaceControlError("channel_not_found", 404, "Channel not found");
-  const members = await tx.query<MemberRow>({
-    name: "transfer_members_snapshot_v1", text: `SELECT space_id, user_id, role, version, display_name
-      FROM data.space_members WHERE space_id = ANY($1::text[])
-      ORDER BY space_id, user_id LIMIT ${LIMIT}`,
-    values: [[source, target]], maxRows: LIMIT,
-  });
-  const access = await tx.query<AccessRow>({
-    name: "transfer_access_snapshot_v1", text: `SELECT channel_id, subject_kind, subject_id, grant_version
-      FROM data.channel_access WHERE space_id = $1 AND channel_id = ANY($2::text[])
-      ORDER BY channel_id, subject_kind, subject_id LIMIT ${LIMIT}`,
-    values: [source, tree.map((row) => row.channel_id)], maxRows: LIMIT,
-  });
+  const members = await queryRows<MemberRow>(tx, "transfer_members_snapshot_v1",
+    `SELECT space_id, user_id, role, version, display_name FROM data.space_members
+      WHERE space_id = ANY($1::text[]) ORDER BY space_id, user_id LIMIT ${LIMIT}`, [[source, target]], LIMIT);
+  const access = await queryRows<AccessRow>(tx, "transfer_access_snapshot_v1",
+    `SELECT channel_id, subject_kind, subject_id, grant_version FROM data.channel_access
+      WHERE space_id = $1 AND channel_id = ANY($2::text[]) ORDER BY channel_id, subject_kind, subject_id LIMIT ${LIMIT}`,
+    [source, tree.map((row) => row.channel_id)], LIMIT);
   if (members.length >= LIMIT || access.length >= LIMIT) throw new SpaceControlError(
     "transfer_snapshot_too_large", 409, "Transfer access review exceeds the supported bound");
   return { tree: [...tree], spaces: [...spaces], members: [...members], access: [...access],
@@ -116,14 +108,12 @@ export function transferView(row: TransferRow, viewerUserId: string): Record<str
   };
 }
 
-export async function lockTransfer(tx: DatabaseTransaction, sourceSpaceId: string,
+export function lockTransfer(tx: DatabaseTransaction, sourceSpaceId: string,
   proposalId: string): Promise<TransferRow> {
-  const rows = await tx.query<TransferRow>({ name: "transfer_lock_v1",
-    text: `SELECT * FROM data.channel_transfer_proposals
-      WHERE space_id = $1 AND proposal_id = $2 FOR UPDATE`,
-    values: [sourceSpaceId, proposalId], maxRows: 1 });
-  if (!rows[0]) throw new SpaceControlError("transfer_not_found", 404, "Transfer proposal unavailable");
-  return rows[0];
+  return queryRequired<TransferRow>(tx, "transfer_lock_v1",
+    "SELECT * FROM data.channel_transfer_proposals WHERE space_id = $1 AND proposal_id = $2 FOR UPDATE",
+    [sourceSpaceId, proposalId],
+    () => new SpaceControlError("transfer_not_found", 404, "Transfer proposal unavailable"));
 }
 
 export async function validateTransfer(tx: DatabaseTransaction, row: TransferRow): Promise<TransferSnapshot> {

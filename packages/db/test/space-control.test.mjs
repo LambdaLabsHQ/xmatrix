@@ -1,104 +1,119 @@
 import assert from "node:assert/strict";
 import test from "node:test";
 
+import { spaceBilling } from "@xmatrix/billing";
 import {
   createAuthorityDatabase,
   DatabaseContractError,
   databaseFailureEvidence,
 } from "../dist/index.js";
+import { spaceState } from "../dist/agent-registration-rows.js";
 import { recordDatabaseFailure } from "../dist/database-failure-evidence.js";
+import { encryptSecretValue, encryptSpaceSecretValue } from "../dist/secret-value-control.js";
 import {
   isReplayedSpaceControlResult,
   PostgresSpaceControlRepository,
   SpaceControlError,
 } from "../dist/space-control.js";
+import { PostgresSpaceSecretRepository, SpaceSecretError } from "../dist/space-secret-control.js";
+import { checkedInMigrationRelations } from "../scripts/migration-relations.mjs";
+import {
+  BLOCKING_SPACE_TABLES,
+  GLOBAL_DATA_TABLES,
+  INDIRECT_MOVABLE_SPACE_TABLES,
+  MOVABLE_SPACE_TABLES,
+  blockingSpaceTables,
+  canonicalRow,
+  digestTableRows,
+  nextSyncPhase,
+  nextVerifyPhase,
+  preflightMovement,
+} from "../scripts/space-shard-move.mjs";
+import { assertControlError, makeRoutedDb } from "./pg-seed.fixture.mjs";
 import { activePlacementRow, recordingDatabase as database } from "./recording-database.fixture.mjs";
-import { spaceBilling } from "@xmatrix/billing";
+import { registeredRunRows } from "./registered-run.fixture.mjs";
+import {
+  EMPTY_PLACED_SINGLE_READ_ROW as EMPTY_PLACED_ROW,
+  assertLockFreeSingleReads,
+  failFirstCall,
+  placedReadWireDatabase as spaceReadDb,
+  placedSingleReadRow,
+} from "./wire-recovery.fixture.mjs";
 
-function spaceMutationRow(version) {
-  return { space_id: "space-1", owner_user_id: "owner-1", name: "One", metadata_json: {},
-    version, search_rank_sequence: "pg:1", created_at: "2026-08-30T00:00:00.000Z",
-    updated_at: "2026-08-30T00:00:00.000Z" };
-}
+const AT = "2026-09-11T00:00:00.000Z";
+const NOW = "2026-12-21T10:26:30.000Z";
+const spaceRepo = (db, billing) => new PostgresSpaceControlRepository(db, "shard-0", billing);
+const spaceMutationRow = (version) => ({
+  space_id: "space-1", owner_user_id: "owner-1", name: "One", metadata_json: {},
+  version, search_rank_sequence: "pg:1",
+  created_at: "2026-08-30T00:00:00.000Z", updated_at: "2026-08-30T00:00:00.000Z",
+});
+const hasQuery = (db, name) => db.calls.some((call) => call.name === name);
+const findQuery = (db, name) => db.calls.find((call) => call.name === name);
 
-test("Space authority creates placement, owner, billing, outbox, and idempotency atomically", async () => {
-  const db = database((query) => query.name === "space_shard_admission_v1"
-    ? [{ state: "active" }]
-    : query.name === "space_search_rank_allocate_v1"
-      ? [{ value: "pg:00000000000000000001" }]
-      : []);
-  const repository = new PostgresSpaceControlRepository(db, "shard-0");
-  const result = await repository.createSpace({
-    requestId: "request-1",
-    commandId: "command-1",
-    spaceId: "space-1",
-    ownerUserId: "user-1",
-    name: "One",
-    metadata: { purpose: "test" },
+test("Space creation commits placement, owner, billing, outbox, and idempotency; guards shard drain, billing, replay, and cache", async () => {
+  const createInput = {
+    requestId: "request-1", commandId: "command-1", spaceId: "space-1",
+    ownerUserId: "user-1", name: "One", metadata: { purpose: "test" },
+  };
+  const db = makeRoutedDb({
+    space_shard_admission_v1: [{ state: "active" }],
+    space_search_rank_allocate_v1: [{ value: "pg:00000000000000000001" }],
   });
-
+  const result = await spaceRepo(db).createSpace(createInput);
   assert.equal(result.id, "space-1");
   assert.equal(result.ownerUserId, "user-1");
-  for (const queryName of [
-    "space_placement_create_v1",
-    "space_create_v2",
-    "space_owner_create_v1",
-    "user_space_directory_create_v1",
-    "space_control_head_create_v1",
-    "space_create_outbox_v1",
-    "space_control_idempotency_write_v1",
-  ]) assert.equal(db.calls.some((call) => call.name === queryName), true, queryName);
+  for (const name of [
+    "space_placement_create_v1", "space_create_v2", "space_owner_create_v1",
+    "user_space_directory_create_v1", "space_control_head_create_v1",
+    "space_create_outbox_v1", "space_control_idempotency_write_v1",
+  ]) assert.equal(hasQuery(db, name), true, name);
   assert.equal(db.calls.filter((call) => call.context).length, 1);
-});
 
-test("Space authority closes only new-Space admission while the shard drains", async () => {
-  const db = database((query) => query.name === "space_shard_admission_v1"
-    ? [{ state: "draining" }]
-    : []);
-  const repository = new PostgresSpaceControlRepository(db, "shard-0");
-  await assert.rejects(repository.createSpace({
+  const drainingDb = makeRoutedDb({ space_shard_admission_v1: [{ state: "draining" }] });
+  await assert.rejects(spaceRepo(drainingDb).createSpace({
     requestId: "request-draining", commandId: "command-draining", spaceId: "space-new",
     ownerUserId: "user-1", name: "New",
-  }), (error) => error instanceof SpaceControlError &&
-    error.code === "postgres_shard_admission_closed" && error.status === 503 &&
-    error.retryable === true && error.details?.state === "draining");
-  assert.equal(db.calls.some((call) => call.name === "space_placement_create_v1"), false);
-  assert.equal(db.calls.some((call) => call.name === "space_search_rank_allocate_v1"), false);
-});
+  }), (error) => error instanceof SpaceControlError && error.code === "postgres_shard_admission_closed" &&
+    error.status === 503 && error.retryable === true && error.details?.state === "draining");
+  assert.equal(hasQuery(drainingDb, "space_placement_create_v1"), false);
+  assert.equal(hasQuery(drainingDb, "space_search_rank_allocate_v1"), false);
 
-test("a Space the billing policy refuses is not created, and the policy is told whose it would be", async () => {
-  const db = database((query) => query.name === "space_shard_admission_v1" ? [{ state: "active" }] : []);
+  const refusedDb = makeRoutedDb({ space_shard_admission_v1: [{ state: "active" }] });
   const asked = [];
-  const repository = new PostgresSpaceControlRepository(db, "shard-0", { ...spaceBilling,
-    async spaceCreation(_transaction, input) {
+  await assertControlError(spaceRepo(refusedDb, {
+    ...spaceBilling,
+    async spaceCreation(_tx, input) {
       asked.push(input);
-      return { code: "free_space_limit", status: 402, message: "Upgrade an existing Space to Pro or delete one to create another Free Space" };
-    } });
-  await assert.rejects(repository.createSpace({
+      return {
+        code: "free_space_limit", status: 402,
+        message: "Upgrade an existing Space to Pro or delete one to create another Free Space",
+      };
+    },
+  }).createSpace({
     requestId: "request-refused", commandId: "command-refused", spaceId: "space-new",
     ownerUserId: "user-1", name: "New", personalSpaceIds: ["personal-1"],
-  }), (error) => error instanceof SpaceControlError && error.code === "free_space_limit" && error.status === 402 &&
-    error.message === "Upgrade an existing Space to Pro or delete one to create another Free Space");
+  }), {
+    ErrorClass: SpaceControlError, code: "free_space_limit", status: 402,
+    message: "Upgrade an existing Space to Pro or delete one to create another Free Space",
+  });
   assert.deepEqual(asked.map(({ ownerUserId, personalSpaceIds }) => ({ ownerUserId, personalSpaceIds })),
     [{ ownerUserId: "user-1", personalSpaceIds: ["personal-1"] }]);
   for (const name of ["space_search_rank_allocate_v1", "space_placement_create_v1", "space_create_v2"]) {
-    assert.equal(db.calls.some((call) => call.name === name), false, name);
+    assert.equal(hasQuery(refusedDb, name), false, name);
   }
-});
 
-test("Space authority rejects a reused command id with another digest", async () => {
-  const db = database((query) => query.name === "space_control_idempotency_read_v1"
-    ? [{ command_kind: "create-space", request_digest: "0".repeat(64), result_json: { id: "space-1" } }]
-    : []);
-  const repository = new PostgresSpaceControlRepository(db, "shard-0");
-  await assert.rejects(repository.createSpace({
+  const conflictDb = makeRoutedDb({
+    space_control_idempotency_read_v1: [{
+      command_kind: "create-space", request_digest: "0".repeat(64), result_json: { id: "space-1" },
+    }],
+  });
+  await assertControlError(spaceRepo(conflictDb).createSpace({
     requestId: "request-1", commandId: "command-1", spaceId: "space-1",
     ownerUserId: "user-1", name: "One",
-  }), (error) => error instanceof SpaceControlError && error.code === "idempotency_conflict");
-  assert.equal(db.calls.some((call) => call.name === "space_create_v2"), false);
-});
+  }), { ErrorClass: SpaceControlError, code: "idempotency_conflict" });
+  assert.equal(hasQuery(conflictDb, "space_create_v2"), false);
 
-test("Space authority rejects cached databases", () => {
   assert.throws(
     () => new PostgresSpaceControlRepository({ cacheMode: "cached" }, "shard-0"),
     (error) => error instanceof SpaceControlError && error.code === "cached_authority_forbidden",
@@ -116,8 +131,7 @@ test("Channel listing preserves placement corruption, database failures and migr
       else row.state = scenario;
       return [row];
     });
-    const repository = new PostgresSpaceControlRepository(db, "shard-0");
-    await assert.rejects(repository.listChannels({
+    await assert.rejects(spaceRepo(db).listChannels({
       requestId: "unavailable-space", spaceId: "space-1", principal: { kind: "user", id: "reader" },
     }), (error) => scenario === "database" ? error === driverError
       : scenario === "malformed" ? error instanceof DatabaseContractError
@@ -127,659 +141,783 @@ test("Channel listing preserves placement corruption, database failures and migr
   }
 });
 
-test("Channel catalog change audiences bind one revision to exact current Space members", async () => {
-  const db = database((query) => {
-    if (query.name === "space_placement_resolve_v1") return [activePlacementRow("space-1", { placementEpoch: 3 })];
-    if (query.name === "channel_catalog_change_audience_v2") return [
+test("Channel catalog change audiences bind revision, page past 10k rows, and enforce total fanout bound", async () => {
+  const placement = [activePlacementRow("space-1", { placementEpoch: 3 })];
+  const basicDb = makeRoutedDb({
+    space_placement_resolve_v1: placement,
+    channel_catalog_change_audience_v2: [
       { commit_sequence: "12", user_id: "user-1" },
       { commit_sequence: "12", user_id: "user-2" },
-    ];
-    return [];
+    ],
   });
-  const result = await new PostgresSpaceControlRepository(db, "shard-0")
-    .channelCatalogChangeAudiences({
-      requestId: "request-catalog-change", spaceIds: ["space-1", "space-1"],
-    });
-  assert.deepEqual(result, [{
-    spaceId: "space-1", revision: 12, recipientUserIds: ["user-1", "user-2"],
-  }]);
-  const audienceQuery = db.calls.find(
-    (call) => call.name === "channel_catalog_change_audience_v2",
-  );
+  const basic = await spaceRepo(basicDb).channelCatalogChangeAudiences({
+    requestId: "request-catalog-change", spaceIds: ["space-1", "space-1"],
+  });
+  assert.deepEqual(basic, [{ spaceId: "space-1", revision: 12, recipientUserIds: ["user-1", "user-2"] }]);
+  const audienceQuery = findQuery(basicDb, "channel_catalog_change_audience_v2");
   assert.equal(audienceQuery.maxRows, 10_000);
   assert.deepEqual(audienceQuery.values, ["space-1", null]);
-});
 
-test("catalog audience pages within the database row limit without dropping members", async () => {
-  const members = Array.from({ length: 10_001 }, (_, index) => ({ commit_sequence: "12",
-    user_id: `user-${String(index).padStart(6, "0")}` }));
-  const db = database(query => {
-    if (query.name === "space_placement_resolve_v1") return [activePlacementRow("space-1", { placementEpoch: 3 })];
-    if (query.name === "channel_catalog_change_audience_v2") {
+  const members = Array.from({ length: 10_001 }, (_, i) => ({
+    commit_sequence: "12", user_id: `user-${String(i).padStart(6, "0")}`,
+  }));
+  const pagedDb = makeRoutedDb({
+    space_placement_resolve_v1: placement,
+    channel_catalog_change_audience_v2: (query) => {
       assert.equal(query.maxRows, 10_000);
-      return members.filter(row => query.values[1] === null || row.user_id > query.values[1]).slice(0, 10_000);
-    }
-    return [];
+      return members.filter((r) => query.values[1] === null || r.user_id > query.values[1]).slice(0, 10_000);
+    },
   });
-  const [result] = await new PostgresSpaceControlRepository(db, "shard-0")
-    .channelCatalogChangeAudiences({ requestId: "paged-catalog", spaceIds: ["space-1"] });
-  assert.deepEqual(result.recipientUserIds, members.map(row => row.user_id));
-  assert.equal(db.calls.filter(query => query.name === "channel_catalog_change_audience_v2").length, 2);
-});
+  const [paged] = await spaceRepo(pagedDb).channelCatalogChangeAudiences({
+    requestId: "paged-catalog", spaceIds: ["space-1"],
+  });
+  assert.deepEqual(paged.recipientUserIds, members.map((r) => r.user_id));
+  assert.equal(pagedDb.calls.filter((q) => q.name === "channel_catalog_change_audience_v2").length, 2);
 
-test("catalog pagination preserves the existing total fanout bound", async () => {
   let pages = 0;
-  const db = database(query => {
-    if (query.name === "space_placement_resolve_v1") return [activePlacementRow("space-1", { placementEpoch: 3 })];
-    if (query.name !== "channel_catalog_change_audience_v2") return [];
-    const start = pages++ * 10_000;
-    return Array.from({ length: pages === 11 ? 1 : 10_000 }, (_, index) => ({
-      commit_sequence: "12", user_id: `user-${String(start + index).padStart(6, "0")}`,
-    }));
+  const oversizeDb = makeRoutedDb({
+    space_placement_resolve_v1: placement,
+    channel_catalog_change_audience_v2: () => {
+      const start = pages++ * 10_000;
+      return Array.from({ length: pages === 11 ? 1 : 10_000 }, (_, i) => ({
+        commit_sequence: "12", user_id: `user-${String(start + i).padStart(6, "0")}`,
+      }));
+    },
   });
-  await assert.rejects(new PostgresSpaceControlRepository(db, "shard-0")
-    .channelCatalogChangeAudiences({ requestId: "oversize-catalog", spaceIds: ["space-1"] }),
-    error => error.code === "catalog_change_audience_too_large");
+  await assertControlError(spaceRepo(oversizeDb).channelCatalogChangeAudiences({
+    requestId: "oversize-catalog", spaceIds: ["space-1"],
+  }), { code: "catalog_change_audience_too_large" });
   assert.equal(pages, 11);
 });
 
-test("Space update resolves the current PostgreSQL version when the product route omits it", async () => {
-  const db = database((query) => query.name === "space_placement_resolve_v1"
-    ? [activePlacementRow()]
-    : query.name === "space_mutation_lock_v2"
-      ? [spaceMutationRow(4)]
-      : query.name === "space_mutation_actor_v1"
-        ? [{ role: "admin" }]
-        : query.name === "space_update_v2"
-          ? [{ space_id: "space-1" }]
-          : query.name === "space_mutation_head_v1"
-            ? [{ commit_sequence: 8 }]
-            : []);
-  const result = await new PostgresSpaceControlRepository(db, "shard-0").mutateSpace({
+test("Space mutations resolve current version, schedule restorable deletion, update policy/membership, and digest invites", async () => {
+  const updateDb = makeRoutedDb({
+    space_placement_resolve_v1: [activePlacementRow()],
+    space_mutation_lock_v2: [spaceMutationRow(4)],
+    space_mutation_actor_v1: [{ role: "admin" }],
+    space_update_v2: [{ space_id: "space-1" }],
+    space_mutation_head_v1: [{ commit_sequence: 8 }],
+  });
+  const updated = await spaceRepo(updateDb).mutateSpace({
     requestId: "request-space-update", commandId: "command-space-update",
     actorUserId: "admin-1", at: "2026-08-31T00:00:00.000Z",
     kind: "space_update", spaceId: "space-1", name: "Renamed",
   });
+  assert.equal(updated.entityVersion, 5);
+  assert.deepEqual(findQuery(updateDb, "space_update_v2").values.slice(-2), ["2026-08-31T00:00:00.000Z", 4]);
 
-  assert.equal(result.entityVersion, 5);
-  assert.deepEqual(db.calls.find((call) => call.name === "space_update_v2").values.slice(-2), [
-    "2026-08-31T00:00:00.000Z", 4,
-  ]);
-});
-
-test("Space deletion revokes every membership and schedules a restorable purge atomically", async () => {
-  const db = database((query) => query.name === "space_placement_resolve_v1"
-    ? [activePlacementRow()]
-    : query.name === "space_mutation_lock_v2"
-      ? [spaceMutationRow(3)]
-      : query.name === "space_mutation_actor_v1"
-        ? [{ role: "owner" }]
-        : query.name === "space_delete_advance_v1"
-          ? [{ space_id: "space-1" }]
-          : query.name === "space_mutation_head_v1"
-            ? [{ commit_sequence: 4 }]
-            : query.name === "space_deletion_member_snapshot_v1"
-              ? [{ user_id: "owner-1", role: "owner", version: 1, email: null, display_name: null,
-                  avatar_url: null, created_at: "2026-08-30T00:00:00.000Z" }]
-              : query.name === "space_deletion_schedule_v1"
-                ? [{
-                    space_id: "space-1", space_name: "One", owner_user_id: "owner-1",
-                    requested_at: "2026-08-31T00:00:00.000Z", purge_after: "2026-09-07T00:00:00.000Z",
-                    state: "scheduled", purged_rows: 0, purged_objects: 0, purge_started_at: null,
-                    completed_at: null, version: 1,
-                  }]
-                : []);
-  const result = await new PostgresSpaceControlRepository(db, "shard-0").mutateSpace({
+  const deleteDb = makeRoutedDb({
+    space_placement_resolve_v1: [activePlacementRow()],
+    space_mutation_lock_v2: [spaceMutationRow(3)],
+    space_mutation_actor_v1: [{ role: "owner" }],
+    space_delete_advance_v1: [{ space_id: "space-1" }],
+    space_mutation_head_v1: [{ commit_sequence: 4 }],
+    space_deletion_member_snapshot_v1: [{
+      user_id: "owner-1", role: "owner", version: 1, email: null, display_name: null,
+      avatar_url: null, created_at: "2026-08-30T00:00:00.000Z",
+    }],
+    space_deletion_schedule_v1: [{
+      space_id: "space-1", space_name: "One", owner_user_id: "owner-1",
+      requested_at: "2026-08-31T00:00:00.000Z", purge_after: "2026-09-07T00:00:00.000Z",
+      state: "scheduled", purged_rows: 0, purged_objects: 0, purge_started_at: null,
+      completed_at: null, version: 1,
+    }],
+  });
+  const deleted = await spaceRepo(deleteDb).mutateSpace({
     requestId: "request-space-delete", commandId: "command-space-delete",
     actorUserId: "owner-1", at: "2026-08-31T00:00:00.000Z",
     kind: "space_delete", spaceId: "space-1",
   });
-
-  assert.equal(result.entityVersion, 4);
-  assert.equal(result.projectionMutations[0].operation, "tombstone");
-  assert.equal(result.deletion.purgeAfter, "2026-09-07T00:00:00.000Z");
-  assert.deepEqual(result.recipientChanges, [
+  assert.equal(deleted.entityVersion, 4);
+  assert.equal(deleted.projectionMutations[0].operation, "tombstone");
+  assert.equal(deleted.deletion.purgeAfter, "2026-09-07T00:00:00.000Z");
+  assert.deepEqual(deleted.recipientChanges, [
     { userId: "owner-1", visibilityScopeId: "space:space-1", change: "revoked" },
   ]);
-  for (const queryName of [
+  for (const name of [
     "space_deletion_members_v1", "space_deletion_membership_routes_v1",
-    "space_deletion_schedule_v1",
-    "space_mutation_outbox_v1", "space_control_idempotency_write_v1",
-  ]) assert.equal(db.calls.some((call) => call.name === queryName), true, queryName);
-  assert.equal(db.calls.some((call) => /DELETE FROM data\.spaces/u.test(call.text ?? "")), false,
-    "the Space row stays until the purge");
-  assert.equal(db.calls.find((call) => call.name === "space_delete_advance_v1").values[3], 3);
-  const outbox = db.calls.findIndex((call) => call.name === "space_mutation_outbox_v1");
-  assert.ok(outbox > db.calls.findIndex((call) => call.name === "space_deletion_schedule_v1"),
-    "the outbox carries the deletion result");
-});
+    "space_deletion_schedule_v1", "space_mutation_outbox_v1", "space_control_idempotency_write_v1",
+  ]) assert.equal(hasQuery(deleteDb, name), true, name);
+  assert.equal(deleteDb.calls.some((call) => /DELETE FROM data\.spaces/u.test(call.text ?? "")), false);
+  assert.equal(findQuery(deleteDb, "space_delete_advance_v1").values[3], 3);
+  assert.ok(
+    deleteDb.calls.findIndex((c) => c.name === "space_mutation_outbox_v1") >
+    deleteDb.calls.findIndex((c) => c.name === "space_deletion_schedule_v1"),
+  );
 
-test("member creation policy resolves its current version inside PostgreSQL", async () => {
-  const db = database((query) => query.name === "space_placement_resolve_v1"
-    ? [activePlacementRow()]
-    : query.name === "space_member_policy_admin_v1"
-      ? [{ user_id: "admin-1" }]
-      : query.name === "space_member_policy_lock_v2"
-        ? [{
-            agent_creation_policy: "members",
-            automation_creation_policy: "members", version: 2,
-          }]
-        : query.name === "space_member_policy_upsert_v2"
-          ? [{ space_id: "space-1" }]
-          : query.name === "space_member_policy_space_advance_v1"
-            ? [{ version: 7 }]
-            : query.name === "space_member_policy_head_v1"
-              ? [{ commit_sequence: 9 }]
-              : []);
-  const result = await new PostgresSpaceControlRepository(db, "shard-0")
-    .updateSpaceMemberCreationPolicy({
-      requestId: "request-policy", commandId: "command-policy", actorUserId: "admin-1",
-      at: "2026-08-31T00:00:00.000Z", spaceId: "space-1", automationCreation: "admins",
-    });
+  const policyDb = makeRoutedDb({
+    space_placement_resolve_v1: [activePlacementRow()],
+    space_member_policy_admin_v1: [{ user_id: "admin-1" }],
+    space_member_policy_lock_v2: [{ agent_creation_policy: "members", automation_creation_policy: "members", version: 2 }],
+    space_member_policy_upsert_v2: [{ space_id: "space-1" }],
+    space_member_policy_space_advance_v1: [{ version: 7 }],
+    space_member_policy_head_v1: [{ commit_sequence: 9 }],
+  });
+  const policyResult = await spaceRepo(policyDb).updateSpaceMemberCreationPolicy({
+    requestId: "request-policy", commandId: "command-policy", actorUserId: "admin-1",
+    at: "2026-08-31T00:00:00.000Z", spaceId: "space-1", automationCreation: "admins",
+  });
+  assert.equal(policyResult.entityVersion, 3);
+  assert.equal(findQuery(policyDb, "space_member_policy_upsert_v2").values[6], 2);
 
-  assert.equal(result.entityVersion, 3);
-  assert.equal(db.calls.find((call) => call.name === "space_member_policy_upsert_v2").values[6], 2);
-});
-
-test("membership mutation updates the member directory and commits one auditable revision", async () => {
-  const db = database((query) => query.name === "space_placement_resolve_v1" ||
-      query.name === "user_space_membership_route_placement_fence_v1"
-    ? [activePlacementRow()]
-    : query.name === "space_membership_admin_v1"
-      ? [{ user_id: "admin-1" }]
-      : query.name === "space_membership_space_advance_v1"
-        ? [{ version: 4 }]
-      : query.name === "membership_head_advance_v1"
-          ? [{ commit_sequence: 9 }]
-          : query.name === "user_space_membership_route_source_v1"
-            ? [{
-                commit_sequence: 9,
-                head_updated_at: "2026-08-30T00:00:00.000Z",
-                role: "viewer",
-                membership_version: 1,
-                membership_updated_at: "2026-08-30T00:00:00.000Z",
-              }]
-          : []);
-  const result = await new PostgresSpaceControlRepository(db, "shard-0")
-    .mutateMembership({
-      requestId: "request-1", commandId: "command-1", actorUserId: "admin-1",
-      at: "2026-08-30T00:00:00.000Z", expectedVersion: 0,
-      kind: "space_member_put", spaceId: "space-1", userId: "user-2", role: "viewer",
-    });
-
-  assert.equal(result.entityId, "space-1:user-2");
-  assert.equal(result.entityVersion, 1);
-  for (const queryName of [
-    "space_membership_insert_v1",
-    "user_space_membership_upsert_v1",
-    "space_membership_space_advance_v1",
-    "membership_head_advance_v1",
-    "membership_outbox_v1",
-    "space_control_idempotency_write_v1",
+  const memberDb = makeRoutedDb({
+    space_placement_resolve_v1: [activePlacementRow()],
+    user_space_membership_route_placement_fence_v1: [activePlacementRow()],
+    space_membership_admin_v1: [{ user_id: "admin-1" }],
+    space_membership_space_advance_v1: [{ version: 4 }],
+    membership_head_advance_v1: [{ commit_sequence: 9 }],
+    user_space_membership_route_source_v1: [{
+      commit_sequence: 9, head_updated_at: "2026-08-30T00:00:00.000Z",
+      role: "viewer", membership_version: 1, membership_updated_at: "2026-08-30T00:00:00.000Z",
+    }],
+  });
+  const memberResult = await spaceRepo(memberDb).mutateMembership({
+    requestId: "request-1", commandId: "command-1", actorUserId: "admin-1",
+    at: "2026-08-30T00:00:00.000Z", expectedVersion: 0,
+    kind: "space_member_put", spaceId: "space-1", userId: "user-2", role: "viewer",
+  });
+  assert.equal(memberResult.entityId, "space-1:user-2");
+  assert.equal(memberResult.entityVersion, 1);
+  for (const name of [
+    "space_membership_insert_v1", "user_space_membership_upsert_v1", "space_membership_space_advance_v1",
+    "membership_head_advance_v1", "membership_outbox_v1", "space_control_idempotency_write_v1",
     "user_space_membership_route_publish_v1",
-  ]) assert.equal(db.calls.some((call) => call.name === queryName), true, queryName);
-});
+  ]) assert.equal(hasQuery(memberDb, name), true, name);
 
-test("Space invite commits its digest without publishing the bearer token to outbox", async () => {
-  const db = database((query) => query.name === "space_placement_resolve_v1" ||
-      query.name === "entity_space_route_placement_fence_v1"
-    ? [activePlacementRow()]
-    : query.name === "space_invite_space_v2"
-      ? [{ name: "One", owner_user_id: "owner-1" }]
-      : query.name === "space_invite_admin_v1"
-        ? [{ user_id: "admin-1" }]
-      : query.name === "space_invite_head_advance_v1"
-          ? [{ commit_sequence: 10 }]
-          : query.name === "space_invite_route_source_v1"
-            ? [{
-                entity_version: 1, route_version: 10,
-                updated_at: "2026-08-30T00:00:00.000Z",
-              }]
-          : []);
-  const result = await new PostgresSpaceControlRepository(db, "shard-0")
-    .createSpaceInvite({
-      requestId: "request-1", commandId: "command-1", spaceId: "space-1",
-      actorUserId: "admin-1", role: "member", admin: false,
-      maxUses: 1, requiresApproval: false,
-    });
-
-  assert.match(result.invite.token, /^[0-9a-f]{64}$/u);
-  const outbox = db.calls.find((call) => call.name === "space_invite_outbox_v1");
-  assert.equal(outbox.values.some((value) => String(value).includes(result.invite.token)), false);
-  assert.equal(db.calls.some((call) => call.name === "space_control_idempotency_write_v1"), true);
-  const route = db.calls.find((call) => call.name === "entity_space_route_publish_v1");
+  const inviteDb = makeRoutedDb({
+    space_placement_resolve_v1: [activePlacementRow()],
+    entity_space_route_placement_fence_v1: [activePlacementRow()],
+    space_invite_space_v2: [{ name: "One", owner_user_id: "owner-1" }],
+    space_invite_admin_v1: [{ user_id: "admin-1" }],
+    space_invite_head_advance_v1: [{ commit_sequence: 10 }],
+    space_invite_route_source_v1: [{ entity_version: 1, route_version: 10, updated_at: "2026-08-30T00:00:00.000Z" }],
+  });
+  const inviteResult = await spaceRepo(inviteDb).createSpaceInvite({
+    requestId: "request-1", commandId: "command-1", spaceId: "space-1",
+    actorUserId: "admin-1", role: "member", admin: false, maxUses: 1, requiresApproval: false,
+  });
+  assert.match(inviteResult.invite.token, /^[0-9a-f]{64}$/u);
+  const outbox = findQuery(inviteDb, "space_invite_outbox_v1");
+  assert.equal(outbox.values.some((v) => String(v).includes(inviteResult.invite.token)), false);
+  assert.equal(hasQuery(inviteDb, "space_control_idempotency_write_v1"), true);
+  const route = findQuery(inviteDb, "entity_space_route_publish_v1");
   assert.equal(route.values[0], "space-invite");
   assert.match(route.values[1], /^[0-9a-f]{64}$/u);
 });
 
-test("Channel creation publishes its shard-local fact into the fenced global directory", async () => {
+test("Channel creation publishes shard-local fact to global directory, gates Agent closed grants, and marks replays non-enumerably", async () => {
   const placement = activePlacementRow("space-1", { shardId: "shard-1", placementEpoch: 4, planClass: "paid" });
-  const db = database((query) => query.name === "space_placement_resolve_v1" ||
-      query.name === "channel_space_directory_placement_fence_v1"
-    ? [placement]
-    : query.name === "channel_create_checks_v2"
-      ? [{ role: "owner", space_id: "space-1", metadata_json: {}, channel_exists: false }]
-      : query.name === "channel_create_v6"
-        ? [{ channel_id: "channel-1", search_rank_sequence: "pg:00000000000000000002", public_id: query.values[5] }]
-      : query.name === "public_share_route_ensure_v1"
-        ? [{ public_id: query.values[0] }]
-      : query.name === "space_control_head_advance_v1"
-            ? [{ commit_sequence: 2 }]
-            : []);
-
-  const result = await new PostgresSpaceControlRepository(db, "shard-0").createChannel({
-    requestId: "request-channel-1",
-    commandId: "command-channel-1",
-    channelId: "channel-1",
-    spaceId: "space-1",
-    name: "General",
-    mode: "open",
-    principal: { kind: "user", id: "user-1" },
+  const db = makeRoutedDb({
+    space_placement_resolve_v1: [placement],
+    channel_space_directory_placement_fence_v1: [placement],
+    channel_create_checks_v2: [{ role: "owner", space_id: "space-1", metadata_json: {}, channel_exists: false }],
+    channel_create_v6: (q) => [{ channel_id: "channel-1", search_rank_sequence: "pg:00000000000000000002", public_id: q.values[5] }],
+    public_share_route_ensure_v1: (q) => [{ public_id: q.values[0] }],
+    space_control_head_advance_v1: [{ commit_sequence: 2 }],
   });
-
-  assert.equal(result.id, "channel-1");
-  assert.equal(result.searchRankSeq, "pg:00000000000000000002");
-  const createQueries = db.calls.filter((call) => call.name?.startsWith("channel_create"));
-  assert.deepEqual(createQueries.map((call) => call.name), [
-    "channel_create_checks_v2", "channel_create_v6", "channel_create_outbox_v1",
-  ]);
-  assert.equal(db.calls.some((call) => call.name === "channel_search_rank_allocate_v1"), false);
-  assert.equal(db.calls.some((call) => call.name === "channel_create_name_conflict_v1"), false);
-  const inserted = db.calls.find((call) => call.name === "channel_create_v6");
-  assert.match(inserted.values[3], /channel-1$/u);
-  const local = db.calls.find((call) => call.name === "channel_space_directory_create_v1");
-  assert.deepEqual(local.values.slice(0, 2), ["channel-1", "space-1"]);
-  const global = db.calls.find((call) => call.name === "channel_space_directory_publish_v2");
-  assert.ok(global);
-  assert.deepEqual(JSON.parse(global.values[0]).map((value) => ({
-    channelId: value.channel_id,
-    shardId: value.shard_id,
-    epoch: value.placement_epoch,
-    version: value.entity_version,
+  const created = await spaceRepo(db).createChannel({
+    requestId: "request-channel-1", commandId: "command-channel-1", channelId: "channel-1",
+    spaceId: "space-1", name: "General", mode: "open", principal: { kind: "user", id: "user-1" },
+  });
+  assert.equal(created.id, "channel-1");
+  assert.equal(created.searchRankSeq, "pg:00000000000000000002");
+  assert.deepEqual(
+    db.calls.filter((c) => c.name?.startsWith("channel_create")).map((c) => c.name),
+    ["channel_create_checks_v2", "channel_create_v6", "channel_create_outbox_v1"],
+  );
+  assert.equal(hasQuery(db, "channel_search_rank_allocate_v1"), false);
+  assert.equal(hasQuery(db, "channel_create_name_conflict_v1"), false);
+  assert.match(findQuery(db, "channel_create_v6").values[3], /channel-1$/u);
+  assert.deepEqual(findQuery(db, "channel_space_directory_create_v1").values.slice(0, 2), ["channel-1", "space-1"]);
+  const global = findQuery(db, "channel_space_directory_publish_v2");
+  assert.deepEqual(JSON.parse(global.values[0]).map((v) => ({
+    channelId: v.channel_id, shardId: v.shard_id, epoch: v.placement_epoch, version: v.entity_version,
   })), [{ channelId: "channel-1", shardId: "shard-1", epoch: 4, version: 1 }]);
-});
 
-for (const [label, granted] of [["a live Run of the owner", true], ["no live Run of the owner", false]]) {
-  test(`An Agent's closed Channel grants its Instance when it is ${label}`, async () => {
-    const db = database((query) => query.name === "space_placement_resolve_v1" ||
-        query.name === "channel_space_directory_placement_fence_v1"
-      ? [activePlacementRow("space-1", { planClass: "paid" })]
-      : query.name === "channel_create_checks_v2"
-        ? [{ role: "owner", space_id: "space-1", metadata_json: {}, channel_exists: false }]
-      : query.name === "channel_create_v6"
-        ? [{ channel_id: "channel-2", search_rank_sequence: "pg:00000000000000000003", public_id: query.values[5] }]
-      : query.name === "public_share_route_ensure_v1"
-        ? [{ public_id: query.values[0] }]
-      : query.name === "channel_access_create_agent_v1" ? (granted ? [{ subject_id: "instance-1" }] : [])
-      : query.name === "space_control_head_advance_v1" ? [{ commit_sequence: 3 }]
-      : []);
-    const create = new PostgresSpaceControlRepository(db, "shard-0").createChannel({
+  for (const granted of [true, false]) {
+    const paid = [activePlacementRow("space-1", { planClass: "paid" })];
+    const agentDb = makeRoutedDb({
+      space_placement_resolve_v1: paid,
+      channel_space_directory_placement_fence_v1: paid,
+      channel_create_checks_v2: [{ role: "owner", space_id: "space-1", metadata_json: {}, channel_exists: false }],
+      channel_create_v6: (q) => [{ channel_id: "channel-2", search_rank_sequence: "pg:00000000000000000003", public_id: q.values[5] }],
+      public_share_route_ensure_v1: (q) => [{ public_id: q.values[0] }],
+      channel_access_create_agent_v1: granted ? [{ subject_id: "instance-1" }] : [],
+      space_control_head_advance_v1: [{ commit_sequence: 3 }],
+    });
+    const op = spaceRepo(agentDb).createChannel({
       requestId: "request-agent-closed", commandId: "command-agent-closed", channelId: "channel-2",
       spaceId: "space-1", name: "private work", mode: "closed",
       principal: { kind: "user", id: "owner-1" }, creatorAgentInstanceId: "instance-1",
     });
     if (!granted) {
-      await assert.rejects(create, (error) => error.code === "forbidden");
-      return;
+      await assertControlError(op, { code: "forbidden" });
+    } else {
+      await op;
+      const grants = agentDb.calls.filter((c) => c.name?.startsWith("channel_access_create"));
+      assert.deepEqual(grants.map((c) => c.name), ["channel_access_create_v1", "channel_access_create_agent_v1"]);
+      assert.deepEqual(grants[0].values.slice(2, 4), ["user", "owner-1"]);
+      assert.deepEqual(grants[1].values.slice(0, 4), ["space-1", "channel-2", "instance-1", "owner-1"]);
+      assert.match(grants[1].text, /r\.status IN \('starting','running'\)/u);
     }
-    await create;
-    const grants = db.calls.filter((call) => call.name?.startsWith("channel_access_create"));
-    assert.deepEqual(grants.map((call) => call.name), ["channel_access_create_v1", "channel_access_create_agent_v1"]);
-    assert.deepEqual(grants[0].values.slice(2, 4), ["user", "owner-1"]);
-    assert.deepEqual(grants[1].values.slice(0, 4), ["space-1", "channel-2", "instance-1", "owner-1"]);
-    assert.match(grants[1].text, /r\.status IN \('starting','running'\)/u);
-  });
-}
+  }
 
-test("Agent Space metadata rechecks the registered Instance and does not inherit owner administration", async () => {
-  let present = true;
-  const db = database((query) => {
-    if (query.name === "space_placement_resolve_v1") return [activePlacementRow(query.values[0], { shardId: "shard-1", placementEpoch: 4 })];
-    if (query.name === "space_get_v5") {
-      assert.doesNotMatch(query.text, /agent_profile/u);
-      // A registered Run is authorized as its Instance.
-      assert.match(query.text, /binding\.space_id = s\.space_id AND instance\.instance_id = \$2/u);
-      assert.deepEqual(query.values.slice(1), ["agent-1", "agent"]);
-      return present && query.values[0] === "space-1" ? [{
-        space_id: "space-1", owner_user_id: "owner", name: "One",
-        metadata_json: {}, created_at: "2026-08-30T00:00:00.000Z",
-        updated_at: "2026-08-30T00:00:00.000Z", members_json: [],
-        agent_creation_policy: null, automation_creation_policy: null,
-        pending_join_request_count: null,
-      }] : [];
-    }
-    return [];
+  const stored = {
+    id: "ch-1", spaceId: "space-1", createdAt: "2026-12-16T09:19:44.000Z",
+    channel: { id: "ch-1", publicId: "abcdefghijkl" },
+  };
+  let storedDigest = null;
+  const replayDb = makeRoutedDb({
+    space_placement_resolve_v1: [activePlacementRow("space-1")],
+    channel_space_directory_placement_fence_v1: [activePlacementRow("space-1")],
+    space_control_idempotency_read_v1: () => storedDigest
+      ? [{ command_kind: "create-channel", request_digest: storedDigest, result_json: structuredClone(stored) }]
+      : [],
+    channel_create_checks_v2: [{ role: "owner", space_id: "space-1", channel_exists: false }],
+    channel_create_v6: (q) => [{ channel_id: "ch-1", search_rank_sequence: "pg:1", public_id: q.values[5] }],
+    public_share_route_ensure_v1: (q) => [{ public_id: q.values[0] }],
+    space_control_head_advance_v1: [{ commit_sequence: 1 }],
+    space_control_idempotency_write_v1: (q) => { storedDigest = q.values[3]; return []; },
   });
-  const repository = new PostgresSpaceControlRepository(db, "shard-0");
-  const input = { requestId: "agent-space-read", spaceId: "space-1",
-    principal: { kind: "agent", id: "agent-1" } };
-  const space = await repository.getSpace(input);
-  assert.equal(space.id, "space-1");
-  assert.equal("pendingJoinRequestCount" in space, false);
-  assert.equal(db.calls.find((call) => call.context?.operation === "space.get")?.context.statement, "single_read");
-  await assert.rejects(repository.getSpace({ ...input, spaceId: "private:owner" }),
-    (error) => error.code === "space_not_found");
-  present = false;
-  await assert.rejects(repository.getSpace(input), (error) => error.code === "space_not_found");
-  await assert.rejects(repository.listSpaces({ requestId: input.requestId, principal: input.principal }),
-    (error) => error.code === "forbidden");
+  const repo = spaceRepo(replayDb);
+  const input = {
+    requestId: "conversation:ch-1", commandId: "conversation:ch-1", channelId: "ch-1",
+    spaceId: "space-1", name: "Flow", mode: "open", principal: { kind: "user", id: "user-1" },
+  };
+  const fresh = await repo.createChannel(input);
+  assert.equal(isReplayedSpaceControlResult(fresh), false);
+  assert.ok(storedDigest);
+  const replayed = await repo.createChannel(input);
+  assert.equal(isReplayedSpaceControlResult(replayed), true);
+  assert.deepEqual(replayed, stored);
+  assert.equal(JSON.stringify(replayed), JSON.stringify(stored));
 });
 
-test("Space listing fans the global membership page into the routed physical shard", async () => {
-  const db = database((query) => query.name === "user_space_membership_routes_list_v1"
-    ? [{
-        user_id: "user-1", space_id: "space-1", role: "owner", shard_id: "shard-1",
-        placement_epoch: 4, membership_version: 1, route_version: 8,
-      }]
-    : query.name === "space_list_shard_hydrated_v1"
-      ? [{
-          space_id: "space-1", owner_user_id: "user-1", name: "One",
-          metadata_json: {}, created_at: "2026-08-30T00:00:00.000Z",
-          updated_at: "2026-08-30T00:00:00.000Z",
-          members_json: [{
-            space_id: "space-1", user_id: "user-1", role: "owner", version: 1,
-            email: null, display_name: null, profile_name: null, profile_handle: null,
-            profile_avatar_url: null, profile_bio: null, profile_time_zone: null, profile_version: null,
-            created_at: "2026-08-30T00:00:00.000Z",
-          }],
-          agent_creation_policy: null,
-          automation_creation_policy: null,
-          pending_join_request_count: 2,
-        }]
-      : []);
-  const result = await new PostgresSpaceControlRepository(db, "shard-0").listSpaces({
+test("Agent Space reads recheck registered Instance; Space listing fans global membership into routed shard", async () => {
+  let present = true;
+  const agentDb = makeRoutedDb({
+    space_placement_resolve_v1: (q) => [activePlacementRow(q.values[0], { shardId: "shard-1", placementEpoch: 4 })],
+    space_get_v5: (q) => {
+      assert.doesNotMatch(q.text, /agent_profile/u);
+      assert.match(q.text, /binding\.space_id = s\.space_id AND instance\.instance_id = \$2/u);
+      assert.deepEqual(q.values.slice(1), ["agent-1", "agent"]);
+      return present && q.values[0] === "space-1" ? [{
+        space_id: "space-1", owner_user_id: "owner", name: "One", metadata_json: {},
+        created_at: "2026-08-30T00:00:00.000Z", updated_at: "2026-08-30T00:00:00.000Z",
+        members_json: [], agent_creation_policy: null, automation_creation_policy: null,
+        pending_join_request_count: null,
+      }] : [];
+    },
+  });
+  const repo = spaceRepo(agentDb);
+  const input = { requestId: "agent-space-read", spaceId: "space-1", principal: { kind: "agent", id: "agent-1" } };
+  const space = await repo.getSpace(input);
+  assert.equal(space.id, "space-1");
+  assert.equal("pendingJoinRequestCount" in space, false);
+  assert.equal(agentDb.calls.find((c) => c.context?.operation === "space.get")?.context.statement, "single_read");
+  await assertControlError(repo.getSpace({ ...input, spaceId: "private:owner" }), { code: "space_not_found" });
+  present = false;
+  await assertControlError(repo.getSpace(input), { code: "space_not_found" });
+  await assertControlError(repo.listSpaces({ requestId: input.requestId, principal: input.principal }), { code: "forbidden" });
+
+  const listDb = makeRoutedDb({
+    user_space_membership_routes_list_v1: [{
+      user_id: "user-1", space_id: "space-1", role: "owner", shard_id: "shard-1",
+      placement_epoch: 4, membership_version: 1, route_version: 8,
+    }],
+    space_list_shard_hydrated_v1: [{
+      space_id: "space-1", owner_user_id: "user-1", name: "One", metadata_json: {},
+      created_at: "2026-08-30T00:00:00.000Z", updated_at: "2026-08-30T00:00:00.000Z",
+      members_json: [{
+        space_id: "space-1", user_id: "user-1", role: "owner", version: 1,
+        email: null, display_name: null, profile_name: null, profile_handle: null,
+        profile_avatar_url: null, profile_bio: null, profile_time_zone: null, profile_version: null,
+        created_at: "2026-08-30T00:00:00.000Z",
+      }],
+      agent_creation_policy: null, automation_creation_policy: null, pending_join_request_count: 2,
+    }],
+  });
+  const listed = await spaceRepo(listDb).listSpaces({
     requestId: "space-list", principal: { kind: "user", id: "user-1" }, limit: 20,
   });
-
-  assert.deepEqual(result.spaces.map((space) => space.id), ["space-1"]);
-  assert.equal(result.spaces[0].pendingJoinRequestCount, 2);
-  // The retired management agent left no Space configuration behind.
-  assert.equal("managementAgent" in result.spaces[0], false);
-  assert.equal(db.calls.some((call) => /space_management_configs/u.test(call.text ?? "")), false);
-  const shardContext = db.calls.find((call) => call.context?.operation === "space.list-shard");
-  assert.equal(shardContext.context.statement, "single_read");
-  assert.deepEqual(shardContext.context.placement, {
-    spaceId: "space-1", shardId: "shard-1", placementEpoch: 4,
-  });
-  const hydrated = db.calls.find((call) => call.name === "space_list_shard_hydrated_v1");
+  assert.deepEqual(listed.spaces.map((s) => s.id), ["space-1"]);
+  assert.equal(listed.spaces[0].pendingJoinRequestCount, 2);
+  assert.equal("managementAgent" in listed.spaces[0], false);
+  assert.equal(listDb.calls.some((c) => /space_management_configs/u.test(c.text ?? "")), false);
+  const shardCtx = listDb.calls.find((c) => c.context?.operation === "space.list-shard");
+  assert.equal(shardCtx.context.statement, "single_read");
+  assert.deepEqual(shardCtx.context.placement, { spaceId: "space-1", shardId: "shard-1", placementEpoch: 4 });
+  const hydrated = findQuery(listDb, "space_list_shard_hydrated_v1");
   assert.match(hydrated.text, /member\.role IN \('owner', 'admin'\)/u);
   assert.match(hydrated.text, /request\.status = 'pending'/u);
   assert.deepEqual(hydrated.values, ["user-1", ["space-1"], 1]);
 });
 
-const at = "2026-09-11T00:00:00.000Z";
 const channelRoot = {
   channel_id: "c", space_id: "s", parent_channel_id: null, name: "channel",
   mode: "open", archived_at: null, metadata_json: {}, version: 1,
-  search_rank_sequence: "1", created_at: at, updated_at: at,
+  search_rank_sequence: "1", created_at: AT, updated_at: AT,
 };
 const placementRow = activePlacementRow("s", { planClass: "standard" });
-
 const transferTestSnapshot = {
   tree: [{ ...channelRoot }],
   spaces: [{ space_id: "s", name: "Source", version: 1 }, { space_id: "target", name: "Target", version: 1 }],
-  members: [{ space_id: "s", user_id: "u", role: "owner", version: 1 },
-    { space_id: "target", user_id: "u", role: "owner", version: 1 }],
+  members: [
+    { space_id: "s", user_id: "u", role: "owner", version: 1 },
+    { space_id: "target", user_id: "u", role: "owner", version: 1 },
+  ],
   access: [], targetParent: [],
 };
 const transferTestRef = { sourceSpaceId: "s", proposalId: "transfer-test" };
-function channelMutationDatabase(respond) {
-  const db = database((query) => {
-    const override = respond?.(query);
-    if (override !== undefined) return override;
-    if (query.name === "channel_space_directory_resolve_v2") {
-      return [{
-        channel_id: "c", space_id: "s", shard_id: "shard-0",
-        placement_epoch: 1, entity_version: 1,
-      }];
-    }
-    if (query.name === "space_placement_resolve_v1") {
-      return [{ ...placementRow, space_id: query.values[0] }];
-    }
-    if (query.name === "channel_mutation_root_lock_v2") return [{ ...channelRoot }];
-    if (query.name === "transfer_lock_v1") return [{ space_id: "s", target_space_id: "target",
-      proposal_id: "transfer-test", channel_id: "c", target_parent_id: null, status: "pending",
-      outbound_user_id: "u", inbound_user_id: "u", expires_at: "2099-01-01T00:00:00Z",
-      snapshot_json: transferTestSnapshot }];
-    if (query.name === "transfer_spaces_v1") return transferTestSnapshot.spaces;
-    if (query.name === "transfer_tree_snapshot_v3") return transferTestSnapshot.tree;
-    if (query.name === "transfer_members_snapshot_v1") return transferTestSnapshot.members;
-    if (query.name === "transfer_access_snapshot_v1") return [];
-    if (query.name === "transfer_target_placement_fence_v1") return [{ space_id: "target" }];
-    if (query.name === "channel_mutation_actor_role_v1") return [{ role: "admin" }];
-    if (query.name === "channel_move_target_admin_v1") return [{ user_id: "u" }];
-    if (query.name === "channel_mutation_tree_v1") {
-      return [{ ...channelRoot }];
-    }
-    if (query.name === "channel_archive_tree_row_v2") {
-      return [{ ...channelRoot, archived_at: at, version: 2, updated_at: at }];
-    }
-    if (query.name === "channel_move_row_v2") return [{ channel_id: "c" }];
-    if (query.name === "channel_mutation_head_advance_v1" ||
-        query.name === "channel_move_target_head_advance_v1") {
-      return [{ commit_sequence: 2 }];
-    }
-    if (query.name === "channel_mutation_recipients_v1") return [{ user_id: "u" }];
-    if (query.name === "channel_space_directory_source_v2") {
-      return [{ channel_id: "c", space_id: query.values?.[0]?.includes?.("target") ? "target" : "s",
-        version: 2, updated_at: at }];
-    }
-    if (query.name === "channel_space_directory_placement_fence_v1") {
-      return (query.values[0] ?? ["s"]).map((spaceId) => ({ ...placementRow, space_id: spaceId }));
-    }
-    return [];
+
+function channelMutationDatabase(overrides = {}) {
+  return makeRoutedDb({
+    channel_space_directory_resolve_v2: [{ channel_id: "c", space_id: "s", shard_id: "shard-0", placement_epoch: 1, entity_version: 1 }],
+    space_placement_resolve_v1: (q) => [{ ...placementRow, space_id: q.values[0] }],
+    channel_mutation_root_lock_v2: [{ ...channelRoot }],
+    transfer_lock_v1: [{
+      space_id: "s", target_space_id: "target", proposal_id: "transfer-test", channel_id: "c",
+      target_parent_id: null, status: "pending", outbound_user_id: "u", inbound_user_id: "u",
+      expires_at: "2099-01-01T00:00:00Z", snapshot_json: transferTestSnapshot,
+    }],
+    transfer_spaces_v1: transferTestSnapshot.spaces,
+    transfer_tree_snapshot_v3: transferTestSnapshot.tree,
+    transfer_members_snapshot_v1: transferTestSnapshot.members,
+    transfer_access_snapshot_v1: [],
+    transfer_target_placement_fence_v1: [{ space_id: "target" }],
+    channel_mutation_actor_role_v1: [{ role: "admin" }],
+    channel_move_target_admin_v1: [{ user_id: "u" }],
+    channel_mutation_tree_v1: [{ ...channelRoot }],
+    channel_archive_tree_row_v2: [{ ...channelRoot, archived_at: AT, version: 2, updated_at: AT }],
+    channel_move_row_v2: [{ channel_id: "c" }],
+    channel_mutation_head_advance_v1: [{ commit_sequence: 2 }],
+    channel_move_target_head_advance_v1: [{ commit_sequence: 2 }],
+    channel_mutation_recipients_v1: [{ user_id: "u" }],
+    channel_space_directory_source_v2: (q) => [{
+      channel_id: "c", space_id: q.values?.[0]?.includes?.("target") ? "target" : "s", version: 2, updated_at: AT,
+    }],
+    channel_space_directory_placement_fence_v1: (q) => (q.values[0] ?? ["s"]).map((spaceId) => ({ ...placementRow, space_id: spaceId })),
+    ...overrides,
   });
-  return db;
 }
 
-function mutation(kind, extra = {}) {
-  return {
-    requestId: "request-1", commandId: `command-${kind}`, kind, channelId: "c",
-    actorUserId: "u", expectedVersion: 1, at, ...extra,
-  };
-}
+const mutation = (kind, extra = {}) => ({
+  requestId: "request-1", commandId: `command-${kind}`, kind, channelId: "c",
+  actorUserId: "u", expectedVersion: 1, at: AT, ...extra,
+});
 
-test("Cross-Space Channel moves reassign Space-scoped message facts", async () => {
-  const db = channelMutationDatabase((query) => {
-    if (query.name === "channel_space_directory_source_v2") {
-      return [{ channel_id: "c", space_id: "target", version: 2, updated_at: at }];
-    }
+test("Cross-Space Channel moves reassign Space-scoped facts, report blockers, reject stale trees, and enforce isolation/retries", async (t) => {
+  const moveDb = channelMutationDatabase({
+    channel_space_directory_source_v2: [{ channel_id: "c", space_id: "target", version: 2, updated_at: AT }],
   });
-  await new PostgresSpaceControlRepository(db, "shard-0").mutateChannel(mutation("channel_configure", {
-    spaceId: "target",
-  }), transferTestRef);
+  await spaceRepo(moveDb).mutateChannel(mutation("channel_configure", { spaceId: "target" }), transferTestRef);
   for (const name of [
-    "channel_move_messages_v2", "channel_move_agent_inbox_v1", "channel_move_block_evaluation_traces_v1", "channel_move_message_reactions_v1",
-    "channel_move_message_annotations_v1", "channel_move_message_mutations_v1",
-    "channel_move_message_moves_v1",
-    "channel_move_message_attachments_v1", "channel_move_message_attachment_refs_v1",
-    "channel_move_delivery_cursors_v1", "channel_move_message_attention_v1",
-    "channel_move_message_attention_revisions_v1", "channel_move_channel_content_counters_v1",
-    "channel_move_channel_message_sequences_v1",
-    "channel_move_agent_message_executions_v1", "channel_move_norn_programs_v1", "channel_move_norn_requests_v1", "channel_move_norn_notices_v1",
-    "channel_move_norn_event_deliveries_v1",
-    "channel_move_message_sequence_reservations_v1",
-    "channel_move_reborn_intents_v1",
+    "channel_move_messages_v2", "channel_move_agent_inbox_v1", "channel_move_block_evaluation_traces_v1",
+    "channel_move_message_reactions_v1", "channel_move_message_annotations_v1", "channel_move_message_mutations_v1",
+    "channel_move_message_moves_v1", "channel_move_message_attachments_v1", "channel_move_message_attachment_refs_v1",
+    "channel_move_delivery_cursors_v1", "channel_move_message_attention_v1", "channel_move_message_attention_revisions_v1",
+    "channel_move_channel_content_counters_v1", "channel_move_channel_message_sequences_v1",
+    "channel_move_agent_message_executions_v1", "channel_move_norn_programs_v1", "channel_move_norn_requests_v1",
+    "channel_move_norn_notices_v1", "channel_move_norn_event_deliveries_v1",
+    "channel_move_message_sequence_reservations_v1", "channel_move_reborn_intents_v1",
   ]) {
-    const query = db.calls.find((call) => call.name === name);
-    assert.equal(Boolean(query), true, name);
+    const query = findQuery(moveDb, name);
+    assert.ok(query, name);
     assert.deepEqual(query.values.slice(0, 2), ["s", "target"]);
   }
   for (const name of [
-    "channel_move_expire_trace_access_v1",
-    "channel_move_remove_app_relations_v1", "channel_move_fail_reborn_v1",
+    "channel_move_expire_trace_access_v1", "channel_move_remove_app_relations_v1", "channel_move_fail_reborn_v1",
   ]) {
-    const query = db.calls.find((call) => call.name === name);
-    assert.equal(Boolean(query), true, name);
+    const query = findQuery(moveDb, name);
+    assert.ok(query, name);
     assert.deepEqual(query.values[0], ["c"], name);
   }
-  assert.equal(db.calls.some((call) => call.name === "channel_move_tree_v1"), false,
-    "a conversation moves alone; no tree is loaded");
-  const blockers = db.calls.find((call) => call.name === "channel_move_blockers_v3");
-  assert.doesNotMatch(blockers.text, /data\.message_attachment/u);
-});
+  assert.equal(hasQuery(moveDb, "channel_move_tree_v1"), false);
+  assert.doesNotMatch(findQuery(moveDb, "channel_move_blockers_v3").text, /data\.message_attachment/u);
 
-test("Cross-Space Channel moves identify the remaining blocker", async () => {
-  const db = channelMutationDatabase((query) => {
-    if (query.name === "channel_move_blockers_v3") {
-      return [{ blocker_kind: "live instance" }];
-    }
-  });
-  await assert.rejects(
-    new PostgresSpaceControlRepository(db, "shard-0").mutateChannel(mutation("channel_configure", {
-      spaceId: "target",
-    }), transferTestRef),
-    (error) => error instanceof SpaceControlError && error.status === 409 &&
-      error.message === "resolve live instance before moving",
+  const blockedDb = channelMutationDatabase({ channel_move_blockers_v3: [{ blocker_kind: "live instance" }] });
+  await assertControlError(
+    spaceRepo(blockedDb).mutateChannel(mutation("channel_configure", { spaceId: "target" }), transferTestRef),
+    { ErrorClass: SpaceControlError, status: 409, message: "resolve live instance before moving" },
   );
-});
 
-test("Cross-Space Channel moves reject a stale explicit tree snapshot", async () => {
-  const db = channelMutationDatabase();
-  await assert.rejects(
-    new PostgresSpaceControlRepository(db, "shard-0").mutateChannel(mutation("channel_configure", {
-      spaceId: "target",
-      moveTree: [{ channelId: "c", expectedVersion: 2 }],
-    }), transferTestRef),
-    (error) => error instanceof SpaceControlError && error.code === "conflict" &&
-      /tree changed while move was prepared/u.test(error.message),
+  await assertControlError(
+    spaceRepo(channelMutationDatabase()).mutateChannel(
+      mutation("channel_configure", { spaceId: "target", moveTree: [{ channelId: "c", expectedVersion: 2 }] }),
+      transferTestRef,
+    ),
+    { ErrorClass: SpaceControlError, code: "conflict", message: /tree changed while move was prepared/u },
   );
-});
 
-test("real adapter rejects a Channel tree query that still declares 10001 rows", async () => {
-  await assert.rejects(
+  await assertControlError(
     createAuthorityDatabase({
-      connectionString: "postgres://unused/audit",
-      shardId: "shard-0",
-      clientFactory: () => ({
-        async connect() {},
-        async end() {},
-        async query() { return { rows: [], rowCount: 0 }; },
-      }),
-    }).transaction({
-      requestId: "r", operation: "channel.audit",
-    }, (transaction) => transaction.query({
-      name: "channel_mutation_tree_legacy_v1",
-      text: "SELECT 1",
-      maxRows: 10_001,
+      connectionString: "postgres://unused/audit", shardId: "shard-0",
+      clientFactory: () => ({ async connect() {}, async end() {}, async query() { return { rows: [], rowCount: 0 }; } }),
+    }).transaction({ requestId: "r", operation: "channel.audit" }, (tx) => tx.query({
+      name: "channel_mutation_tree_legacy_v1", text: "SELECT 1", maxRows: 10_001,
     })),
-    (error) => error instanceof DatabaseContractError &&
-      /query.maxRows must be between 0 and 10000/u.test(error.message),
+    { ErrorClass: DatabaseContractError, message: /query\.maxRows must be between 0 and 10000/u },
   );
-});
 
-test("same-Space channel_configure uses READ COMMITTED while cross-Space moves keep serializable isolation (XMATRIX-HUB-7N)", async () => {
-  const contexts = [];
-  const wrap = (db) => ({
-    ...db,
-    transaction(ctx, work) {
-      contexts.push(ctx);
-      return db.transaction(ctx, work);
-    },
+  const sameSpaceDb = channelMutationDatabase({
+    channel_configure_v7: [{ ...channelRoot, name: "Renamed", version: 2, updated_at: AT }],
   });
-
-  const sameSpaceDb = channelMutationDatabase((query) => {
-    if (query.name === "channel_configure_v7") {
-      return [{ ...channelRoot, name: "Renamed", version: 2, updated_at: at }];
-    }
-  });
-  await new PostgresSpaceControlRepository(wrap(sameSpaceDb), "shard-0").mutateChannel(
-    mutation("channel_configure", { name: "Renamed" }),
-    undefined,
-    "s",
-  );
-  const sameCtx = contexts.find((c) => c.operation === "channel.channel_configure");
+  await spaceRepo(sameSpaceDb).mutateChannel(mutation("channel_configure", { name: "Renamed" }), undefined, "s");
+  const sameCtx = sameSpaceDb.calls.find((c) => c.context?.operation === "channel.channel_configure")?.context;
   assert.ok(sameCtx);
   assert.equal(sameCtx.isolation, undefined, "same-Space configure must run READ COMMITTED");
-  const lockIndex = sameSpaceDb.calls.findIndex((c) => c.name === "channel_mutation_root_lock_v2");
-  const replayIndex = sameSpaceDb.calls.findIndex((c) => c.name === "space_control_idempotency_read_v1");
-  assert.ok(lockIndex >= 0 && replayIndex > lockIndex, "root row lock must precede idempotency read");
+  const lockIdx = sameSpaceDb.calls.findIndex((c) => c.name === "channel_mutation_root_lock_v2");
+  const replayIdx = sameSpaceDb.calls.findIndex((c) => c.name === "space_control_idempotency_read_v1");
+  assert.ok(lockIdx >= 0 && replayIdx > lockIdx);
 
-  contexts.length = 0;
-  const moveDb = channelMutationDatabase((query) =>
-    query.name === "channel_space_directory_source_v2"
-      ? [{ channel_id: "c", space_id: "target", version: 2, updated_at: at }]
-      : undefined);
-  await new PostgresSpaceControlRepository(wrap(moveDb), "shard-0").mutateChannel(
-    mutation("channel_configure", { spaceId: "target" }), transferTestRef);
-  const moveCtx = contexts.find((c) => c.operation === "channel.channel_configure");
+  const moveCtx = moveDb.calls.find((c) => c.context?.operation === "channel.channel_configure")?.context;
   assert.equal(moveCtx?.isolation, "serializable", "cross-Space moves must stay serializable");
-});
 
-test("exhausted 40001 retries in PostgresSpaceControlRepository preserve prior failure evidence (XMATRIX-HUB-7N)", async (t) => {
-  // The command digest runs on a worker before the first retry. Skip each
-  // backoff as it is scheduled, however long that digest takes to finish.
-  t.mock.method(globalThis, "setTimeout", (callback, _delay, ...args) => setImmediate(callback, ...args));
+  t.mock.method(globalThis, "setTimeout", (cb, _delay, ...args) => setImmediate(cb, ...args));
   let attempts = 0;
-  const db = channelMutationDatabase((query) => {
-    if (query.name === "channel_mutation_head_advance_v1") {
+  const retryDb = channelMutationDatabase({
+    channel_mutation_head_advance_v1: () => {
       attempts += 1;
       const err = Object.assign(new Error("could not serialize access due to concurrent update"), { code: "40001" });
       recordDatabaseFailure(err, {
-        operation: "channel.channel_configure",
-        shardId: "shard-0",
-        statement: "transaction",
-        phase: "sql",
-        queryName: "channel_mutation_head_advance_v1",
-        code: "40001",
-        durationMs: 10 + attempts,
+        operation: "channel.channel_configure", shardId: "shard-0", statement: "transaction",
+        phase: "sql", queryName: "channel_mutation_head_advance_v1", code: "40001", durationMs: 10 + attempts,
       });
       throw err;
-    }
+    },
   });
-  await assert.rejects(new PostgresSpaceControlRepository(db, "shard-0").mutateChannel(
-    mutation("channel_configure", { spaceId: "target" }),
-    transferTestRef,
-  ), (error) => {
-    assert.equal(error.code, "40001");
-    const evidence = databaseFailureEvidence(error);
-    assert.equal(evidence.length, 4, "must retain bounded multi-attempt evidence across 40001 retries");
-    assert.equal(evidence[3].durationMs, 16);
-    return true;
-  });
+  await assert.rejects(
+    spaceRepo(retryDb).mutateChannel(mutation("channel_configure", { spaceId: "target" }), transferTestRef),
+    (error) => {
+      assert.equal(error.code, "40001");
+      const evidence = databaseFailureEvidence(error);
+      assert.equal(evidence.length, 4);
+      assert.equal(evidence[3].durationMs, 16);
+      return true;
+    },
+  );
   assert.equal(attempts, 6);
 });
 
-test("PostgresSpaceControlRepository marks idempotent createChannel replays non-enumerably", async () => {
-  const stored = { id: "ch-1", spaceId: "space-1", createdAt: "2026-12-16T09:19:44.000Z", channel: { id: "ch-1", publicId: "abcdefghijkl" } };
-  let storedDigest = null;
-  let calls = 0;
-  const db = database((query) => {
-    if (query.name === "space_placement_resolve_v1" ||
-        query.name === "channel_space_directory_placement_fence_v1") {
-      return [activePlacementRow("space-1")];
+test("Space read methods run lock-free single_read statements and replay 08006 (XMATRIX-HUB-J7 / HN)", async () => {
+  const counts = { presence: { n: 0 }, openMembers: { n: 0 }, rev: { n: 0 }, join: { n: 0 }, meta: { n: 0 }, legacy: { n: 0 }, invite: { n: 0 }, del: { n: 0 } };
+  const { database: wireDb, pools } = spaceReadDb((text) => {
+    if (text.includes("FROM data.channel_metadata_revisions")) {
+      return failFirstCall(counts.meta, () => placedSingleReadRow({
+        __channel_metadata_json: { metadataRevision: 2 }, space_id: "space-1", origin_space_id: "space-1",
+        channel_id: "channel-1", revision: 2, parent_revision: 1, name: "Renamed", summary: null,
+        auto_name: false, summary_source_json: null, source_json: { actorUserId: "user-1" }, created_at: NOW,
+      }));
     }
-    if (query.name === "space_control_idempotency_read_v1") {
-      return storedDigest ? [{ command_kind: "create-channel", request_digest: storedDigest, result_json: structuredClone(stored) }] : [];
+    if (text.includes("WITH admin_check AS")) {
+      return failFirstCall(counts.join, () => placedSingleReadRow({
+        is_admin: true, join_request_id: "jr-1", user_id: "user-2", role: "member",
+        email: "u2@example.com", display_name: "User Two", avatar_url: null, created_at: NOW,
+      }));
     }
-    if (query.name === "channel_create_checks_v2") return [{ role: "owner", space_id: "space-1", channel_exists: false }];
-    if (query.name === "channel_create_v6") return [{ channel_id: "ch-1", search_rank_sequence: "pg:1", public_id: query.values[5] }];
-    if (query.name === "public_share_route_ensure_v1") return [{ public_id: query.values[0] }];
-    if (query.name === "space_control_head_advance_v1") return [{ commit_sequence: 1 }];
-    if (query.name === "space_control_idempotency_write_v1") {
-      storedDigest = query.values[3];
-      return [];
+    if (text.includes("SELECT role") && text.includes("FROM data.space_members")) return placedSingleReadRow({ role: "owner" });
+    if (text.includes("FROM data.channels c JOIN data.spaces s")) {
+      return placedSingleReadRow({
+        channel_id: "channel-1", space_id: "space-1", name: "General", mode: "open",
+        public_id: "pub-1", public_slug: null, published_at: null, metadata_json: {}, version: 1,
+        created_at: NOW, updated_at: NOW, creator_role: "owner", created_by_fallback: "user-1",
+        explicit_access: false, content_revision: 3, history_head_sequence: 5, last_message_at: NOW,
+        visible_human_ids: [],
+      });
     }
-    calls += 1;
-    return [];
+    if (text.includes("FROM data.instances")) return failFirstCall(counts.presence, () => EMPTY_PLACED_ROW);
+    if (text.includes("SELECT user_id FROM data.space_members")) return failFirstCall(counts.openMembers, () => placedSingleReadRow({ user_id: "user-1" }));
+    if (text.includes("FROM data.space_control_heads h")) return failFirstCall(counts.rev, () => placedSingleReadRow({ commit_sequence: 19 }));
+    if (text.includes("FROM data.space_control_heads")) return placedSingleReadRow({ commit_sequence: 42 });
+    if (text.includes("entity_kind")) return [];
+    if (text.includes("SELECT space_id FROM data.space_invites")) return failFirstCall(counts.legacy, () => [{ space_id: "space-1" }]);
+    if (text.includes("FROM data.space_invites i")) {
+      return failFirstCall(counts.invite, () => placedSingleReadRow({
+        space_id: "space-1", space_name: "Alpha", role: "member", created_by_user_id: "owner-1",
+        created_at: NOW, max_uses: 5, use_count: 1, requires_approval: false, expires_at: null,
+      }));
+    }
+    if (text.includes("FROM data.space_deletions")) {
+      return failFirstCall(counts.del, () => [{
+        space_id: "space-old", space_name: "Old", owner_user_id: "owner-1", requested_at: NOW,
+        purge_after: NOW, state: "scheduled", members_json: [], purge_step: null, purge_cursor: null,
+        purged_rows: 0, purged_objects: 0, purge_started_at: null, completed_at: null, version: 1,
+      }]);
+    }
+    return undefined;
   });
-  const repository = new PostgresSpaceControlRepository(db, "shard-0");
-  const input = {
-    requestId: "conversation:ch-1",
-    commandId: "conversation:ch-1",
-    channelId: "ch-1",
-    spaceId: "space-1",
-    name: "Flow",
-    mode: "open",
-    principal: { kind: "user", id: "user-1" },
-  };
-  const fresh = await repository.createChannel(input);
-  assert.equal(isReplayedSpaceControlResult(fresh), false);
-  assert.ok(storedDigest);
 
-  const replayed = await repository.createChannel(input);
-  assert.equal(isReplayedSpaceControlResult(replayed), true);
-  assert.deepEqual(replayed, stored, "non-enumerable replay marker must not alter serialized JSON fields");
-  assert.equal(JSON.stringify(replayed), JSON.stringify(stored));
-  assert.ok(calls >= 0);
+  const repo = spaceRepo(wireDb);
+  const listed = await repo.listChannels({ requestId: "req-list", spaceId: "space-1", principal: { kind: "user", id: "user-1" } });
+  assert.equal(listed.catalogRevision, 42);
+  assert.equal(listed.channels[0].id, "channel-1");
+  assert.deepEqual(listed.openChannelHumanMemberIdsBySpace, { "space-1": ["user:user-1"] });
+
+  assert.deepEqual(await repo.getChannelCatalogRevision({
+    requestId: "req-rev", spaceId: "space-1", principal: { kind: "user", id: "user-1" },
+  }), { revision: 19 });
+
+  const joinReqs = await repo.listSpaceJoinRequests({ requestId: "req-join", spaceId: "space-1", actorUserId: "owner-1" });
+  assert.equal(joinReqs.cursor, null);
+  assert.equal(joinReqs.joinRequests[0].id, "jr-1");
+
+  const meta = await repo.metadataHistory({
+    requestId: "req-meta", spaceId: "space-1", channelId: "channel-1", principal: { kind: "user", id: "user-1" },
+  });
+  assert.equal(meta.currentRevision, 2);
+  assert.equal(meta.revisions[0].name, "Renamed");
+  assert.equal("__channel_metadata_json" in meta.revisions[0], false);
+
+  const invite = await repo.getSpaceInvite({ requestId: "req-invite", tokenHash: "a".repeat(64) });
+  assert.equal(invite.invite.spaceId, "space-1");
+
+  const deletions = await repo.listSpaceDeletions({ requestId: "req-del", ownerUserId: "owner-1" });
+  assert.equal(deletions[0].spaceId, "space-old");
+
+  for (const [label, counter] of Object.entries(counts)) {
+    assert.equal(counter.n, 2, `${label} should replay once after 08006`);
+  }
+  assertLockFreeSingleReads(pools);
+
+  const deniedDb = spaceReadDb((text) => text.includes("WITH admin_check AS") ? placedSingleReadRow({
+    is_admin: false, join_request_id: null, user_id: null, role: null,
+    email: null, display_name: null, avatar_url: null, created_at: null,
+  }) : undefined).database;
+  await assertControlError(spaceRepo(deniedDb).listSpaceJoinRequests({
+    requestId: "req-join-denied", spaceId: "space-1", actorUserId: "member-1",
+  }), { ErrorClass: SpaceControlError, code: "forbidden", status: 403 });
+});
+
+const SECRET_MATERIAL = "test-space-secret-material";
+const SECRET_AT = "2026-10-02T08:00:00.000Z";
+const SECRET_RUN = {
+  runId: "run-1", ownerUserId: "owner-1", spaceId: "space-1",
+  channelId: "channel-1", instanceId: "instance-1", executionKey: "execution-1",
+};
+
+async function secretRow(ref, access, value, overrides = {}) {
+  return {
+    space_id: "space-1", secret_ref: ref, env_name: ref.toUpperCase().replace(/-/gu, "_"),
+    description: null, access, value_version: 1, value_digest: "digest",
+    created_by_user_id: "owner-1", updated_by_user_id: "owner-1", version: 1,
+    created_at: SECRET_AT, updated_at: SECRET_AT,
+    encrypted_value_json: await encryptSpaceSecretValue(SECRET_MATERIAL, "space-1", ref, 1, value),
+    ...overrides,
+  };
+}
+
+function secretDb({ secrets = [], approvals = [], roles = { "owner-1": "member", "admin-1": "admin" }, live = {}, overrides = {} } = {}) {
+  const contexts = [];
+  const db = database((query) => {
+    if (Object.hasOwn(overrides, query.name)) return overrides[query.name];
+    const registered = registeredRunRows(query);
+    if (registered) return registered;
+    switch (query.name) {
+      case "channel_capability_secret_new_work_v3":
+      case "channel_capability_secret_run_read_v3":
+        return [{ channel_id: "channel-1", space_id: "space-1", mode: "open", role: "owner", archived_at: null, metadata_json: {}, explicit_access: false }];
+      case "space_secret_live_run_read_v2":
+      case "space_secret_live_run_write_v2":
+        return [{ owner_user_id: "owner-1", channel_id: "channel-1", run_status: "running", execution_key: "execution-1", instance_channel_id: "channel-1", instance_status: "online", ...live }];
+      case "space_secret_member_role_v1":
+        return roles[query.values[1]] ? [{ role: roles[query.values[1]] }] : [];
+      case "space_secret_run_views_v2":
+      case "space_secret_run_values_v2":
+        return secrets
+          .filter((r) => !query.values[2] || query.values[2].includes(r.secret_ref))
+          .filter((r) => !query.values[3] || r.secret_ref > query.values[3])
+          .toSorted((a, b) => a.secret_ref.localeCompare(b.secret_ref))
+          .slice(0, query.values[4])
+          .map((r) => ({ ...r, readable: r.access === "auto" || approvals.includes(r.secret_ref) }));
+      case "space_secret_write_read_v1":
+      case "space_secret_approve_read_v1":
+        return secrets.filter((r) => r.secret_ref === query.values[1]);
+      case "space_secret_list_v2":
+        return secrets
+          .filter((r) => !query.values[1] || r.secret_ref > query.values[1])
+          .toSorted((a, b) => a.secret_ref.localeCompare(b.secret_ref)).slice(0, query.values[2]);
+      case "space_secret_write_count_v1": return [{ count: secrets.length }];
+      case "space_secret_insert_v1":
+        return [{ space_id: query.values[0], secret_ref: query.values[1], env_name: query.values[2], description: query.values[3], access: query.values[4], created_by_user_id: query.values[8], created_at: SECRET_AT, updated_at: SECRET_AT }];
+      case "space_placement_resolve_v1": return [activePlacementRow(query.values[0], { planClass: "default" })];
+      case "channel_space_directory_resolve_placed_v1":
+        return [{
+          channel_id: query.values[0], space_id: "space-1", placement_space_id: "space-1",
+          placement_shard_id: "shard-0", placement_placement_epoch: 1, placement_state: "active",
+          placement_target_shard_id: null, placement_plan_class: "default",
+          shard_id: "shard-0", placement_epoch: 1, entity_version: 1,
+        }];
+      case "space_secret_run_channel_v1": return [{}];
+      case "space_secret_card_status_v1":
+        return secrets.filter((r) => query.values[5].includes(r.secret_ref))
+          .map((r) => ({ ...r, role: roles[query.values[3]], readable: true }));
+      default: return [];
+    }
+  }, { checkContext: (ctx) => contexts.push(ctx) });
+  return Object.assign(db, { contexts });
+}
+
+const secretRepo = (db) => new PostgresSpaceSecretRepository(db, SECRET_MATERIAL);
+
+test("Space secrets enforce Run read/list, approval, liveness, shard placement, legacy owner binding, and cache refusal", async () => {
+  const autoRow = await secretRow("github", "auto", "gh-value");
+  const askRow = await secretRow("db-url", "ask", "postgres://secret");
+
+  const db = secretDb({ secrets: [autoRow] });
+  const readAuto = await secretRepo(db).runRead(SECRET_RUN, ["github"]);
+  assert.deepEqual(readAuto.secrets, [{ secretRef: "github", envName: "GITHUB", value: "gh-value" }]);
+  const audit = findQuery(db, "space_secret_run_read_audit_v2");
+  assert.ok(audit);
+  assert.equal(audit.text.includes("host_id"), false);
+  assert.match(audit.text, /space_id/);
+  assert.equal(audit.values.includes("gh-value"), false);
+  assert.deepEqual(db.contexts.filter((c) => c.placement).map((c) => c.placement),
+    [{ spaceId: "space-1", shardId: "shard-0", placementEpoch: 1 }]);
+
+  await assertControlError(secretRepo(secretDb({ secrets: [askRow] })).runRead(SECRET_RUN, ["db-url"]),
+    { ErrorClass: SpaceSecretError, code: "secret_approval_required", status: 403 });
+  assert.equal((await secretRepo(secretDb({ secrets: [askRow], approvals: ["db-url"] })).runRead(SECRET_RUN, ["db-url"])).secrets[0].value, "postgres://secret");
+  await assertControlError(secretRepo(secretDb({ secrets: [askRow] })).runRead(SECRET_RUN, ["absent"]),
+    { code: "secret_not_found", status: 404 });
+
+  const mixed = [await secretRow("open-key", "auto", "open"), await secretRow("closed-key", "ask", "closed")];
+  assert.deepEqual((await secretRepo(secretDb({ secrets: mixed })).runRead(SECRET_RUN)).secrets.map((s) => s.secretRef), ["open-key"]);
+  const runListed = await secretRepo(secretDb({ secrets: mixed })).runList(SECRET_RUN);
+  assert.deepEqual(runListed.secrets.map(({ secretRef, readable }) => [secretRef, readable]), [["closed-key", false], ["open-key", true]]);
+  assert.equal(JSON.stringify(runListed).includes('"value"'), false);
+
+  for (const scenario of [
+    { live: { run_status: "stopped" } }, { live: { instance_status: "offline" } },
+    { live: { execution_key: "stale" } }, { live: { owner_user_id: "someone-else" } },
+    { overrides: { run_registration_access_binding_check_v1: [] } },
+    { roles: { "owner-1": "participant" } }, { roles: {} },
+  ]) {
+    const failDb = secretDb({ secrets: [autoRow], ...scenario });
+    await assert.rejects(secretRepo(failDb).runRead(SECRET_RUN, ["github"]));
+    assert.equal(failDb.calls.some((c) => /^space_secret_run_(views|values)_v2$/u.test(c.name)), false);
+  }
+
+  const elsewhere = secretDb({ secrets: [autoRow] });
+  await assertControlError(secretRepo(elsewhere).runRead({ ...SECRET_RUN, spaceId: "space-2" }, ["github"]),
+    { code: "request_context_mismatch" });
+  assert.equal(elsewhere.calls.some((c) => /^space_secret_run_(views|values)_v2$/u.test(c.name)), false);
+
+  const legacy = await secretRow("legacy", "auto", "unused", {
+    encrypted_value_json: await encryptSecretValue(SECRET_MATERIAL, "owner-1", "legacy", 3, "legacy-value"), value_version: 3,
+  });
+  assert.equal((await secretRepo(secretDb({ secrets: [legacy] })).runRead(SECRET_RUN, ["legacy"])).secrets[0].value, "legacy-value");
+  await assertControlError(
+    secretRepo(secretDb({ secrets: [{ ...legacy, created_by_user_id: "another-owner" }] })).runRead(SECRET_RUN, ["legacy"]),
+    { code: "secret_authority_corrupt" },
+  );
+
+  assert.throws(() => new PostgresSpaceSecretRepository({ cacheMode: "cached" }, SECRET_MATERIAL),
+    (error) => error instanceof SpaceSecretError && error.code === "cached_authority_forbidden");
+});
+
+test("Space secrets enforce Agent runCreate, admin put/remove/approve, and member alias listing", async () => {
+  const createDb = secretDb();
+  const { secret: agentSecret } = await secretRepo(createDb).runCreate(SECRET_RUN, { secretRef: "agent-key", value: "agent-known-value" });
+  assert.equal(agentSecret.access, "ask");
+  assert.equal(createDb.calls.some((c) => c.values?.includes("agent-known-value")), false);
+  assert.deepEqual(findQuery(createDb, "space_secret_approve_run_v1").values.slice(0, 3), ["run-1", "agent-key", "space-1"]);
+
+  const existingDb = secretDb({ secrets: [await secretRow("agent-key", "auto", "kept")] });
+  await assertControlError(secretRepo(existingDb).runCreate(SECRET_RUN, { secretRef: "agent-key", value: "other" }),
+    { code: "secret_already_exists" });
+  assert.equal(existingDb.calls.some((c) => /space_secret_(insert|update)_v1/u.test(c.name)), false);
+
+  const rows = [await secretRow("github", "ask", "gh-value")];
+  for (const action of [
+    (r) => r.put({ spaceId: "space-1", userId: "owner-1", secretRef: "new", value: "v" }),
+    (r) => r.remove({ spaceId: "space-1", userId: "owner-1", secretRef: "github" }),
+    (r) => r.approve({ userId: "owner-1", runId: "run-1", channelId: "channel-1", secretRef: "github" }),
+  ]) await assertControlError(action(secretRepo(secretDb({ secrets: rows }))), { code: "forbidden" });
+
+  const listed = await secretRepo(secretDb({ secrets: rows })).list({ spaceId: "space-1", userId: "owner-1" });
+  assert.equal(listed.canManage, false);
+  assert.deepEqual(Object.keys(listed.secrets[0]).sort(), ["access", "createdAt", "createdByUserId", "envName", "secretRef", "updatedAt"]);
+  await assertControlError(secretRepo(secretDb({ secrets: rows, roles: {} })).list({ spaceId: "space-1", userId: "stranger" }),
+    { code: "forbidden" });
+
+  const approveDb = secretDb({ secrets: rows });
+  await secretRepo(approveDb).approve({ userId: "admin-1", runId: "run-1", channelId: "channel-1", secretRef: "github", envName: "OTHER_NAME" });
+  assert.equal(hasQuery(approveDb, "space_secret_approve_run_v1"), true);
+  assert.equal(approveDb.calls.some((c) => /space_secret_(insert|update)_v1/u.test(c.name)), false);
+  assert.equal(approveDb.contexts.find((c) => c.placement).placement.spaceId, "space-1");
+  await assertControlError(secretRepo(secretDb()).approve({ userId: "admin-1", runId: "run-1", channelId: "channel-1", secretRef: "absent" }),
+    { code: "secret_value_required" });
+
+  await assertControlError(secretRepo(secretDb()).put({ spaceId: "space-1", userId: "admin-1", secretRef: "new" }),
+    { code: "secret_value_required" });
+  const { secret: added } = await secretRepo(secretDb()).put({ spaceId: "space-1", userId: "admin-1", secretRef: "new-key", value: "v" });
+  assert.equal(added.access, "ask");
+  assert.equal(added.envName, "NEW_KEY");
+  await assertControlError(secretRepo(secretDb()).put({ spaceId: "space-1", userId: "admin-1", secretRef: "x", value: "v", access: "always" }),
+    { code: "invalid_request" });
+});
+
+test("Space shard movement classifies every data table, guards preflight, stabilizes digests, and orders phases", async () => {
+  const queried = [];
+  const present = new Set(["runs", "workspaces", "app_teams_link_attempts", "app_teams_room_bindings"]);
+  const blocking = await blockingSpaceTables({
+    async query(text, values) {
+      assert.deepEqual(values, ["space-1"]);
+      const table = /FROM data\."([a-z0-9_]+)"/u.exec(text)?.[1];
+      queried.push(table);
+      return { rows: [{ present: present.has(table) }] };
+    },
+  }, "space-1");
+  assert.deepEqual(blocking, ["app_teams_link_attempts", "app_teams_room_bindings", "runs", "workspaces"]);
+  assert.equal(queried.includes("app_teams_room_lifecycle"), false);
+  assert.deepEqual(queried, BLOCKING_SPACE_TABLES);
+
+  const directoryCalls = [];
+  const directory = {
+    async query(text) {
+      directoryCalls.push(text);
+      if (text.includes("FROM control.space_placement")) {
+        return { rowCount: 1, rows: [{ space_id: "space-1", shard_id: "shard-0", placement_epoch: "4", state: "active", target_shard_id: null }] };
+      }
+      if (text.includes("FROM control.space_shard_movements")) {
+        return { rowCount: 1, rows: [{ movement_id: "move-active", phase: "copying" }] };
+      }
+      throw new Error(`unexpected directory query: ${text}`);
+    },
+  };
+  const untouched = { async query() { throw new Error("physical shard was touched"); } };
+  await assert.rejects(
+    preflightMovement(directory, untouched, untouched, { space: "space-1", target: "shard-1" }, { limits: { rows: 100, bytes: 1_000 } }),
+    /already has active movement move-active/u,
+  );
+  assert.equal(directoryCalls.some((text) => /\b(?:INSERT|UPDATE|DELETE)\b/iu.test(text)), false);
+
+  const schemaTables = new Set([...(await checkedInMigrationRelations()).tables]
+    .filter((t) => t.startsWith("data.")).map((t) => t.slice("data.".length)));
+  const classifications = [
+    ...MOVABLE_SPACE_TABLES, ...INDIRECT_MOVABLE_SPACE_TABLES, ...BLOCKING_SPACE_TABLES, ...GLOBAL_DATA_TABLES,
+  ];
+  assert.equal(new Set(classifications).size, classifications.length);
+  assert.deepEqual([...new Set(classifications)].sort(), [...schemaTables].sort());
+
+  const first = { payload_json: { z: 2, a: [1, { y: true, x: null }] }, encoded: Buffer.from("hello"), at: new Date("2026-08-30T00:00:00.000Z"), count: 42n };
+  const second = { count: 42n, at: new Date("2026-08-30T00:00:00.000Z"), encoded: new Uint8Array(Buffer.from("hello")), payload_json: { a: [1, { x: null, y: true }], z: 2 } };
+  assert.equal(canonicalRow(first), canonicalRow(second));
+  assert.deepEqual(digestTableRows([{ name: "facts", rows: [first] }]), digestTableRows([{ name: "facts", rows: [second] }]));
+
+  assert.equal(nextSyncPhase("copying"), "catching_up");
+  assert.equal(nextSyncPhase("catching_up"), "caught_up");
+  assert.equal(nextSyncPhase("caught_up"), "caught_up");
+  assert.equal(nextSyncPhase("frozen"), "final_copied");
+  assert.equal(nextVerifyPhase("caught_up"), "verified");
+  assert.equal(nextVerifyPhase("final_copied"), "final_verified");
+  assert.throws(() => nextSyncPhase("verified"), /cannot be synchronized/u);
+  assert.throws(() => nextVerifyPhase("frozen"), /cannot be verified/u);
+});
+
+test("spaceState maps enabled, legacy paused, and disabled values and rejects unknown states", () => {
+  assert.equal(spaceState("enabled"), "enabled");
+  assert.equal(spaceState("paused"), "disabled");
+  assert.equal(spaceState("disabled"), "disabled");
+  assert.throws(() => spaceState("other"), (error) => error.code === "invalid_space_state");
 });

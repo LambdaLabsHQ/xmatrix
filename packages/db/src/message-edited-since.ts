@@ -1,37 +1,31 @@
 import { createHash } from "node:crypto";
 import type { QueryResultRow } from "pg";
 import type { AuthorityDatabase, DatabaseTransaction } from "./contracts.js";
-import { channelCapabilityCte, requireAuthorizedChannel } from "./channel-capability-policy.js";
+import { requireAuthorizedChannel } from "./channel-capability-policy.js";
 import { DatabaseContractError } from "./errors.js";
 import { MessageAuthorityError } from "./message-authority-error.js";
+import { channelCapabilityInputCte, isPlainRecord, isoWith, runInSpaceTransaction } from "./message-control-shared.js";
 import { hydrateHistoryAttachmentVersions } from "./message-history-attachments.js";
-import {
-  MESSAGE_ROW_SELECT_COLUMNS_ALIASED,
-  serializeMessageRow,
-  type MessageRow,
-} from "./message-row.js";
-import { PostgresSpacePlacementDirectory } from "./placement.js";
-import { checkedStoredIso } from "./stored-values.js";
+import { MESSAGE_ROW_SELECT_COLUMNS_ALIASED, serializeMessageRow, type MessageRow } from "./message-row.js";
+import { compact, parseBoundedLimit } from "./row-codec.js";
 
 const DEFAULT_EDITED_SINCE_LIMIT = 20;
 const MAX_EDITED_SINCE_LIMIT = 50;
+const formatIso = isoWith("corrupt_message_timestamp", "PostgreSQL timestamp is invalid");
 
 /** Serialize the replay evidence consumed below for single and multi-block edits. */
 export function editMutationPayload(
   recordDigest: string, bodyHash: string,
   input: { wakeMentionScope?: string | null; nextBody?: string | null; editedBy?: Record<string, unknown> | null },
 ) {
-  return {
+  const hasWake = typeof input.wakeMentionScope === "string" && typeof input.nextBody === "string";
+  return compact({
     recordDigest,
     wakeMentionScope: input.wakeMentionScope ?? null,
-    ...(typeof input.wakeMentionScope === "string" && typeof input.nextBody === "string"
-      ? {
-          wakeBody: input.nextBody,
-          wakeBodyHash: bodyHash,
-          ...(input.editedBy ? { wakeEditedBy: input.editedBy } : {}),
-        }
-      : {}),
-  };
+    wakeBody: hasWake ? input.nextBody! : undefined,
+    wakeBodyHash: hasWake ? bodyHash : undefined,
+    wakeEditedBy: hasWake && input.editedBy ? input.editedBy : undefined,
+  });
 }
 
 export interface ChannelEditedMessagesSinceInput {
@@ -100,31 +94,34 @@ function parseNotifyingEdits(raw: unknown): ChannelEditedMessageNotifyVersion[] 
   if (!Array.isArray(raw)) return [];
   const parsed: ChannelEditedMessageNotifyVersion[] = [];
   for (const item of raw) {
-    if (!item || typeof item !== "object" || Array.isArray(item)) continue;
-    const record = item as Record<string, unknown>;
-    const version = Number(record.version);
-    const occurredAt = typeof record.occurredAt === "string" ? record.occurredAt : "";
+    if (!isPlainRecord(item)) continue;
+    const version = Number(item.version);
+    const occurredAt = typeof item.occurredAt === "string" ? item.occurredAt : "";
     if (!Number.isSafeInteger(version) || version < 2 || !Number.isFinite(Date.parse(occurredAt))) continue;
     parsed.push({
       version,
-      mentionScope: typeof record.mentionScope === "string" ? record.mentionScope : null,
+      mentionScope: typeof item.mentionScope === "string" ? item.mentionScope : null,
       occurredAt: new Date(Date.parse(occurredAt)).toISOString(),
-      body: typeof record.body === "string" ? record.body : null,
-      bodyHash: typeof record.bodyHash === "string" ? record.bodyHash : null,
-      editedBy: record.editedBy && typeof record.editedBy === "object" && !Array.isArray(record.editedBy)
-        ? (record.editedBy as Record<string, unknown>)
-        : null,
+      body: typeof item.body === "string" ? item.body : null,
+      bodyHash: typeof item.bodyHash === "string" ? item.bodyHash : null,
+      editedBy: isPlainRecord(item.editedBy) ? item.editedBy : null,
     });
   }
   return parsed;
 }
 
+const badReq = (msg: string) => new MessageAuthorityError("invalid_request", 400, msg);
+
 function requireId(value: unknown, field: string): string {
   const trimmed = typeof value === "string" ? value.trim() : "";
-  if (!trimmed || trimmed.length > 300) {
-    throw new MessageAuthorityError("invalid_request", 400, `${field} is invalid`);
-  }
+  if (!trimmed || trimmed.length > 300) throw badReq(`${field} is invalid`);
   return trimmed;
+}
+
+function requireNonNegInt(value: unknown, field: string): number {
+  const parsed = Number(value);
+  if (!Number.isSafeInteger(parsed) || parsed < 0) throw badReq(`${field} is invalid`);
+  return parsed;
 }
 
 /**
@@ -142,21 +139,13 @@ export async function readChannelEditedMessagesSince(
   const spaceId = requireId(input.spaceId, "spaceId");
   const channelId = requireId(input.channelId, "channelId");
   const principalKind = input.principal.kind;
-  const principalId = principalKind === "user" || principalKind === "agent"
-    ? requireId(input.principal.id, "principal.id")
-    : (() => { throw new MessageAuthorityError("invalid_request", 400, "principal.kind is invalid"); })();
+  if (principalKind !== "user" && principalKind !== "agent") throw badReq("principal.kind is invalid");
+  const principalId = requireId(input.principal.id, "principal.id");
   const editedAfterMs = Date.parse(input.editedAfter);
-  if (!Number.isFinite(editedAfterMs)) {
-    throw new MessageAuthorityError("invalid_request", 400, "editedAfter is invalid");
-  }
-  const maxSequence = Number(input.maxSequence);
-  if (!Number.isSafeInteger(maxSequence) || maxSequence < 0) {
-    throw new MessageAuthorityError("invalid_request", 400, "maxSequence is invalid");
-  }
-  const limit = input.limit === undefined ? DEFAULT_EDITED_SINCE_LIMIT : Number(input.limit);
-  if (!Number.isSafeInteger(limit) || limit < 1 || limit > MAX_EDITED_SINCE_LIMIT) {
-    throw new MessageAuthorityError("invalid_request", 400, `limit must be between 1 and ${MAX_EDITED_SINCE_LIMIT}`);
-  }
+  if (!Number.isFinite(editedAfterMs)) throw badReq("editedAfter is invalid");
+  const maxSequence = requireNonNegInt(input.maxSequence, "maxSequence");
+  const limit = parseBoundedLimit(input.limit, DEFAULT_EDITED_SINCE_LIMIT, MAX_EDITED_SINCE_LIMIT,
+    () => badReq(`limit must be between 1 and ${MAX_EDITED_SINCE_LIMIT}`));
   if (maxSequence === 0) return { entries: [], hasMore: false };
 
   let afterEditedAtIso: string | null = null;
@@ -165,60 +154,35 @@ export async function readChannelEditedMessagesSince(
     const cursorMs = typeof input.afterEditedAt === "string" ? Date.parse(input.afterEditedAt) : Number.NaN;
     const cursorSeq = Number(input.afterSequence);
     if (!Number.isFinite(cursorMs) || !Number.isSafeInteger(cursorSeq) || cursorSeq < 0) {
-      throw new MessageAuthorityError("invalid_request", 400, "afterEditedAt/afterSequence cursor is invalid");
+      throw badReq("afterEditedAt/afterSequence cursor is invalid");
     }
     afterEditedAtIso = new Date(cursorMs).toISOString();
     afterSequenceVal = cursorSeq;
   }
-
-  let snapshotFromSequence: number | null = null;
-  if (input.snapshotFromSequence !== undefined) {
-    const parsed = Number(input.snapshotFromSequence);
-    if (!Number.isSafeInteger(parsed) || parsed < 0) {
-      throw new MessageAuthorityError("invalid_request", 400, "snapshotFromSequence is invalid");
-    }
-    snapshotFromSequence = parsed;
-  }
-  let sanitizedEditedVersions: Record<string, number> | null = null;
+  const snapshotFromSequence = input.snapshotFromSequence === undefined
+    ? null : requireNonNegInt(input.snapshotFromSequence, "snapshotFromSequence");
+  let seenVersionsJson: string | null = null;
   if (input.editedVersions !== undefined) {
-    if (!input.editedVersions || typeof input.editedVersions !== "object" || Array.isArray(input.editedVersions)) {
-      throw new MessageAuthorityError("invalid_request", 400, "editedVersions is invalid");
-    }
+    if (!isPlainRecord(input.editedVersions)) throw badReq("editedVersions is invalid");
     const entries = Object.entries(input.editedVersions);
-    if (entries.length > 256) {
-      throw new MessageAuthorityError("invalid_request", 400, "editedVersions exceeds limit");
-    }
+    if (entries.length > 256) throw badReq("editedVersions exceeds limit");
     const clean: Record<string, number> = {};
     for (const [messageId, version] of entries) {
-      const id = messageId.trim();
-      const parsedVersion = Number(version);
-      if (id && id.length <= 300 && Number.isSafeInteger(parsedVersion) && parsedVersion >= 1) {
-        clean[id] = parsedVersion;
-      }
+      const id = messageId.trim(), parsedVersion = Number(version);
+      if (id && id.length <= 300 && Number.isSafeInteger(parsedVersion) && parsedVersion >= 1) clean[id] = parsedVersion;
     }
-    sanitizedEditedVersions = clean;
+    seenVersionsJson = JSON.stringify(clean);
   }
-  const seenVersionsJson = sanitizedEditedVersions !== null ? JSON.stringify(sanitizedEditedVersions) : null;
-
-  const placement = input.resolvedPlacement ?? await new PostgresSpacePlacementDirectory(database).resolve(
-    { requestId, operation: "message.edited_since.placement" },
-    spaceId,
-  );
 
   const read = <T>(callback: (transaction: DatabaseTransaction) => Promise<T>) =>
-    database.transaction({
-      requestId,
-      operation: "message.edited_since",
-      statement: "single_read",
-      placement: { spaceId, shardId: placement.shardId, placementEpoch: placement.placementEpoch },
+    runInSpaceTransaction(database, {
+      requestId, operation: "message.edited_since", spaceId,
+      resolvedPlacement: input.resolvedPlacement, singleRead: true,
     }, callback);
 
   const rows = await read((transaction) => transaction.query<EditedSinceRow>({
     name: "message_edited_since_v4",
-    text: `WITH edited_input AS (
-        SELECT $1::text AS space_id, $2::text AS channel_id,
-          $3::text AS principal_kind, $4::text AS principal_id
-      ), ${channelCapabilityCte({ capability: "message_content_read", inputCte: "edited_input" })},
+    text: `WITH ${channelCapabilityInputCte("edited_input", "$1", "$2", "$3", "$4")},
       classified_edits AS (
         SELECT mm.message_id,
           mm.entity_version,
@@ -349,15 +313,8 @@ export async function readChannelEditedMessagesSince(
   if (matched.length > 0) {
     await read((transaction) => hydrateHistoryAttachmentVersions(transaction, spaceId, channelId, matched));
   }
-  const formatIso = (value: Date | string | null): string | null =>
-    value === null
-      ? null
-      : checkedStoredIso(value, () => new MessageAuthorityError("corrupt_message_timestamp", 500, "PostgreSQL timestamp is invalid"));
-
   const entries = matched.map((row) => {
-    const notifyMax = row.notify_agents_max_version === null || row.notify_agents_max_version === undefined
-      ? null
-      : Number(row.notify_agents_max_version);
+    const notifyMax = row.notify_agents_max_version == null ? null : Number(row.notify_agents_max_version);
     return {
       message: serializeMessageRow(row, formatIso),
       notifyAgentsMaxVersion: notifyMax !== null && Number.isSafeInteger(notifyMax) && notifyMax > 0 ? notifyMax : null,
@@ -368,70 +325,17 @@ export async function readChannelEditedMessagesSince(
   const lastRow = matched.at(-1);
   const lastEditedAt = lastRow ? formatIso(lastRow.edited_at) : null;
   const lastSequence = lastRow ? Number(lastRow.timeline_sequence) : Number.NaN;
-  return {
-    entries,
-    hasMore,
-    ...(hasMore && lastEditedAt && Number.isSafeInteger(lastSequence)
-      ? { nextCursor: { editedAt: lastEditedAt, sequence: lastSequence } }
-      : {}),
-  };
+  return compact({
+    entries, hasMore,
+    nextCursor: hasMore && lastEditedAt && Number.isSafeInteger(lastSequence)
+      ? { editedAt: lastEditedAt, sequence: lastSequence } : undefined,
+  });
 }
 
 const RUN_LAUNCH_WATERMARK_TOPIC = "runtime.run_launch_watermark";
 
-function hashedOutboxId(prefix: string, parts: readonly (string | number)[]): string {
-  const digest = createHash("sha256").update(parts.join("\x1f"), "utf8").digest("hex");
-  return `${prefix}:${digest}`;
-}
-
 function runLaunchWatermarkOutboxId(spaceId: string, runId: string): string {
-  return hashedOutboxId("run-launch-wm", [spaceId, runId]);
-}
-
-async function writeDeliveredOutboxRecord(
-  database: AuthorityDatabase,
-  input: {
-    requestId: string;
-    operation: string;
-    spaceId: string;
-    outboxId: string;
-    topic: string;
-    aggregateKind: string;
-    aggregateId: string;
-    aggregateSequence: number;
-    payload: Record<string, unknown>;
-    placement: { shardId: string; placementEpoch: number };
-  },
-): Promise<void> {
-  const now = new Date().toISOString();
-  await database.transaction({
-    requestId: input.requestId,
-    operation: input.operation,
-    placement: {
-      spaceId: input.spaceId,
-      shardId: input.placement.shardId,
-      placementEpoch: input.placement.placementEpoch,
-    },
-  }, (transaction) => transaction.query({
-    name: "delivered_outbox_record_upsert_v1",
-    text: `INSERT INTO data.outbox
-        (outbox_id, space_id, topic, aggregate_kind, aggregate_id, aggregate_sequence,
-         payload_json, status, attempts, available_at, created_at, updated_at)
-      VALUES ($1, $2, $3, $4, $5, $6, $7::jsonb, 'delivered', 0, $8::timestamptz, $8::timestamptz, $8::timestamptz)
-      ON CONFLICT (outbox_id) DO UPDATE
-      SET payload_json = EXCLUDED.payload_json, updated_at = EXCLUDED.updated_at`,
-    values: [
-      input.outboxId,
-      input.spaceId,
-      input.topic,
-      input.aggregateKind,
-      input.aggregateId,
-      input.aggregateSequence,
-      JSON.stringify(input.payload),
-      now,
-    ],
-    maxRows: 0,
-  }));
+  return `run-launch-wm:${createHash("sha256").update(`${spaceId}\x1f${runId}`, "utf8").digest("hex")}`;
 }
 
 /**
@@ -441,83 +345,59 @@ async function writeDeliveredOutboxRecord(
  */
 export async function recordRunLaunchContextWatermark(
   database: AuthorityDatabase,
-  input: {
-    requestId: string;
-    spaceId: string;
-    runId: string;
-    watermark: RunLaunchContextWatermark;
-  },
+  input: { requestId: string; spaceId: string; runId: string; watermark: RunLaunchContextWatermark },
 ): Promise<void> {
-  const requestId = requireId(input.requestId, "requestId");
-  const spaceId = requireId(input.spaceId, "spaceId");
+  const requestId = requireId(input.requestId, "requestId"), spaceId = requireId(input.spaceId, "spaceId");
   const runId = requireId(input.runId, "runId");
   const snapshotMs = Date.parse(input.watermark.snapshotAt);
   if (!Number.isFinite(snapshotMs)) return;
-  const payload: RunLaunchContextWatermark = {
+  const validNonNeg = (value: unknown) =>
+    typeof value === "number" && Number.isSafeInteger(value) && value >= 0 ? value : undefined;
+  const payload = compact({
     snapshotAt: new Date(snapshotMs).toISOString(),
-    ...(typeof input.watermark.contentRevision === "number" && Number.isSafeInteger(input.watermark.contentRevision) && input.watermark.contentRevision >= 0
-      ? { contentRevision: input.watermark.contentRevision } : {}),
-    ...(typeof input.watermark.snapshotFromSequence === "number" && Number.isSafeInteger(input.watermark.snapshotFromSequence) && input.watermark.snapshotFromSequence >= 0
-      ? { snapshotFromSequence: input.watermark.snapshotFromSequence } : {}),
-    ...(input.watermark.editedVersions && Object.keys(input.watermark.editedVersions).length > 0
-      ? { editedVersions: input.watermark.editedVersions } : {}),
-  };
-  const placement = await new PostgresSpacePlacementDirectory(database).resolve(
-    { requestId, operation: "runtime.run_launch_watermark.placement" },
-    spaceId,
-  );
-  await writeDeliveredOutboxRecord(database, {
-    requestId,
-    operation: "runtime.run_launch_watermark",
-    spaceId,
-    outboxId: runLaunchWatermarkOutboxId(spaceId, runId),
-    topic: RUN_LAUNCH_WATERMARK_TOPIC,
-    aggregateKind: "run_launch_watermark",
-    aggregateId: runId,
-    aggregateSequence: 1,
-    payload: payload as unknown as Record<string, unknown>,
-    placement,
+    contentRevision: validNonNeg(input.watermark.contentRevision),
+    snapshotFromSequence: validNonNeg(input.watermark.snapshotFromSequence),
+    editedVersions: input.watermark.editedVersions && Object.keys(input.watermark.editedVersions).length > 0
+      ? input.watermark.editedVersions : undefined,
   });
+  const now = new Date().toISOString();
+  await runInSpaceTransaction(database, {
+    requestId, operation: "runtime.run_launch_watermark", spaceId, retry: false,
+  }, (transaction) => transaction.query({
+    name: "delivered_outbox_record_upsert_v1",
+    text: `INSERT INTO data.outbox
+        (outbox_id, space_id, topic, aggregate_kind, aggregate_id, aggregate_sequence,
+         payload_json, status, attempts, available_at, created_at, updated_at)
+      VALUES ($1, $2, $3, $4, $5, $6, $7::jsonb, 'delivered', 0, $8::timestamptz, $8::timestamptz, $8::timestamptz)
+      ON CONFLICT (outbox_id) DO UPDATE
+      SET payload_json = EXCLUDED.payload_json, updated_at = EXCLUDED.updated_at`,
+    values: [
+      runLaunchWatermarkOutboxId(spaceId, runId), spaceId, RUN_LAUNCH_WATERMARK_TOPIC,
+      "run_launch_watermark", runId, 1, JSON.stringify(payload), now,
+    ],
+    maxRows: 0,
+  }));
 }
 
-/**
- * Reads the launch-context snapshot watermark previously recorded for `runId`
- * via PK lookup on `data.outbox`.
- */
+/** Reads the launch-context snapshot watermark previously recorded for `runId` via PK lookup on `data.outbox`. */
 export async function readRunLaunchContextWatermark(
   database: AuthorityDatabase,
-  input: {
-    requestId: string;
-    spaceId: string;
-    runId: string;
-  },
+  input: { requestId: string; spaceId: string; runId: string },
 ): Promise<RunLaunchContextWatermark | undefined> {
-  const requestId = requireId(input.requestId, "requestId");
-  const spaceId = requireId(input.spaceId, "spaceId");
+  const requestId = requireId(input.requestId, "requestId"), spaceId = requireId(input.spaceId, "spaceId");
   const runId = requireId(input.runId, "runId");
-  const placement = await new PostgresSpacePlacementDirectory(database).resolve(
-    { requestId, operation: "runtime.run_launch_watermark_read.placement" },
-    spaceId,
-  );
-  const rows = await database.transaction({
-    requestId,
-    operation: "runtime.run_launch_watermark_read",
-    statement: "single_read",
-    placement: { spaceId, shardId: placement.shardId, placementEpoch: placement.placementEpoch },
+  const [row] = await runInSpaceTransaction(database, {
+    requestId, operation: "runtime.run_launch_watermark_read", spaceId, singleRead: true,
   }, (transaction) => transaction.query<QueryResultRow & { payload_json: unknown }>({
     name: "runtime_run_launch_context_watermark_read_v1",
-    text: `SELECT payload_json
-      FROM data.outbox
-      WHERE outbox_id = $1 AND space_id = $2 AND topic = $3
-      LIMIT 1`,
+    text: `SELECT payload_json FROM data.outbox
+      WHERE outbox_id = $1 AND space_id = $2 AND topic = $3 LIMIT 1`,
     values: [runLaunchWatermarkOutboxId(spaceId, runId), spaceId, RUN_LAUNCH_WATERMARK_TOPIC],
     maxRows: 1,
   }));
-  const raw = rows[0]?.payload_json;
-  if (!raw || typeof raw !== "object" || Array.isArray(raw)) return undefined;
-  const candidate = raw as Record<string, unknown>;
-  if (typeof candidate.snapshotAt !== "string" || !Number.isFinite(Date.parse(candidate.snapshotAt))) {
+  const raw = row?.payload_json;
+  if (!isPlainRecord(raw) || typeof raw.snapshotAt !== "string" || !Number.isFinite(Date.parse(raw.snapshotAt))) {
     return undefined;
   }
-  return candidate as unknown as RunLaunchContextWatermark;
+  return raw as unknown as RunLaunchContextWatermark;
 }

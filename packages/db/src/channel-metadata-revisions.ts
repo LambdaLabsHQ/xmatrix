@@ -1,5 +1,7 @@
 import type { DatabaseTransaction } from "./contracts.js";
 import { DetailedControlError } from "./control-error.js";
+import { compact } from "./row-codec.js";
+import { execQuery, queryOne } from "./space-members.js";
 
 const fail = (code: string, status: 400 | 403 | 409, message: string): never => {
   throw new DetailedControlError(code, status, message);
@@ -40,8 +42,8 @@ export async function appendMetadataRevision(tx: DatabaseTransaction, root: Meta
   next: MetadataContent, input: MetadataWrite): Promise<void> {
   const current = metadataRevision(root.metadata_json);
   const expected = input.expectedRevision;
-  let source: Record<string, unknown> = { kind: "edit", actorUserId: input.actorUserId,
-    commandId: input.commandId, ...(input.actorRunId ? { runId: input.actorRunId } : {}) };
+  let source: Record<string, unknown> = compact({ kind: "edit", actorUserId: input.actorUserId,
+    commandId: input.commandId, runId: input.actorRunId });
   if (input.summaryAuthor) {
     const task = input.summaryAuthor;
     const taskContentRevision = task.throughContentRevision ?? 0;
@@ -49,31 +51,32 @@ export async function appendMetadataRevision(tx: DatabaseTransaction, root: Meta
     // About that read at least as far in both message sequence and content revision. An older
     // reading never replaces a newer one, while a fresher edit at the same sequence supersedes an
     // earlier reading of that sequence.
-    const later = await tx.query({ name: "channel_about_task_superseded_v2", text: `SELECT 1
+    if (await queryOne(tx, "channel_about_task_superseded_v2", `SELECT 1
       FROM data.channel_metadata_revisions WHERE channel_id=$1 AND revision>$2
         AND (source_json->>'kind' IS DISTINCT FROM 'about_task'
           OR ((source_json->>'throughSequence')::bigint>=$3
             AND COALESCE((source_json->>'throughContentRevision')::bigint,0)>=$4))
-      LIMIT 1`, values: [root.channel_id, task.readRevision, task.throughSequence, taskContentRevision], maxRows: 1 });
-    if (later[0]) return fail("metadata_revision_conflict", 409, "The About changed after this task read the conversation");
-    source = { kind: "about_task", actorUserId: input.actorUserId, commandId: input.commandId, taskId: task.taskId,
+      LIMIT 1`, [root.channel_id, task.readRevision, task.throughSequence, taskContentRevision])) {
+      return fail("metadata_revision_conflict", 409, "The About changed after this task read the conversation");
+    }
+    source = compact({ kind: "about_task", actorUserId: input.actorUserId, commandId: input.commandId, taskId: task.taskId,
       agentName: task.agentName, readRevision: task.readRevision, throughSequence: task.throughSequence,
-      ...(task.throughContentRevision !== undefined ? { throughContentRevision: task.throughContentRevision } : {}) };
+      throughContentRevision: task.throughContentRevision });
   }
   if (expected !== undefined && (!Number.isSafeInteger(expected) || expected < 0)) return fail(
     "invalid_command", 400, "expectedRevision must be a non-negative safe integer");
   if (expected !== undefined && expected !== current) return fail(
     "metadata_revision_conflict", 409, "Channel metadata changed; read its current revision and retry");
   if (input.restoreRevision !== undefined) source = { ...source, kind: "restore", restoredFromRevision: input.restoreRevision };
-  const insert = async (channel: MetadataContent, revision: number, provenance: Record<string, unknown>,
-    parent: number | null, at: string | Date, baseline = false) => tx.query({
-    name: baseline ? "channel_metadata_baseline_v1" : "channel_metadata_append_v1",
-    text: `INSERT INTO data.channel_metadata_revisions
+  const insert = (channel: MetadataContent, revision: number, provenance: Record<string, unknown>,
+    parent: number | null, at: string | Date, baseline = false) => execQuery(tx,
+    baseline ? "channel_metadata_baseline_v1" : "channel_metadata_append_v1",
+    `INSERT INTO data.channel_metadata_revisions
       (space_id,origin_space_id,channel_id,revision,parent_revision,name,summary,auto_name,summary_source_json,source_json,created_at)
       VALUES ($1,$1,$2,$3,$4,$5,$6,$7,$8::jsonb,$9::jsonb,$10) ${baseline ? "ON CONFLICT DO NOTHING" : ""}`,
-    values: [channel.space_id,channel.channel_id,revision,parent,channel.name,
-      channel.metadata_json?.summary ?? null,channel.metadata_json?.autoName === true,
-      JSON.stringify(channel.metadata_json?.summarySource ?? null),JSON.stringify(provenance),at], maxRows: 0 });
+    [channel.space_id, channel.channel_id, revision, parent, channel.name,
+      channel.metadata_json?.summary ?? null, channel.metadata_json?.autoName === true,
+      JSON.stringify(channel.metadata_json?.summarySource ?? null), JSON.stringify(provenance), at]);
   if (current === 0) await insert(root, 0, { kind: "baseline", provenanceKnown: false }, null, root.updated_at, true);
   next.metadata_json ??= {};
   next.metadata_json.metadataRevision = current + 1;

@@ -80,10 +80,26 @@ async function collectTerminal(tx: DatabaseTransaction, key: SpaceAgentRegistrat
   values: [key.ownerUserId, key.machineId], maxRows: 0 });
 }
 
-/** Internal resource authority. Its caller must obtain current Space/Channel
- * admission and bind the returned allocation to the durable Run before dispatch.
- * An allocation is not a task, credential or Space permission grant. No public
- * endpoint accepts caller-authored reservation evidence. */
+function assertAllocationBinding(row: QueryResultRow | undefined, key: SpaceAgentRegistrationKey,
+  sourceCommandId: string, actorUserId: string): void {
+  if (row && (row.space_id !== key.spaceId || row.owner_user_id !== key.ownerUserId || row.machine_id !== key.machineId ||
+      row.harness !== key.harness || row.source_command_id !== sourceCommandId || row.actor_user_id !== actorUserId)) {
+    throw new RegistrationAccessError("allocation_binding_conflict", 409);
+  }
+}
+
+async function lockRunAndReadPrior(tx: DatabaseTransaction, lockName: string, priorName: string, runId: string) {
+  await tx.query({ name: lockName, text: "SELECT pg_advisory_xact_lock(hashtextextended('registration-capacity-run:'||$1,0))",
+    values: [runId], maxRows: 1 });
+  return (await tx.query({ name: priorName, text: `SELECT * FROM control.registration_execution_allocations WHERE run_id=$1
+    ORDER BY generation DESC LIMIT 1 FOR UPDATE`, values: [runId], maxRows: 1 }))[0];
+}
+
+function releaseAllocation(tx: DatabaseTransaction, name: string, allocationId: string, reason: string) {
+  return tx.query({ name, text: `UPDATE control.registration_execution_allocations
+    SET state='released',release_reason=$2,released_at=clock_timestamp() WHERE allocation_id=$1`,
+    values: [allocationId, reason], maxRows: 0 });
+}
 export class PostgresRegistrationExecutionRepository {
   constructor(
     private readonly database: AuthorityDatabase,
@@ -131,13 +147,10 @@ export class PostgresRegistrationExecutionRepository {
       if (cancelled[0]) throw new RegistrationAccessError("registration_preparation_aborted", 409);
       const machine = await machineLock(tx, key);
       await collectTerminal(tx, key);
-      const previous = await tx.query({ name: "registration_allocation_replay_v1", text: `SELECT *
+      const prior = (await tx.query({ name: "registration_allocation_replay_v1", text: `SELECT *
         FROM control.registration_execution_allocations WHERE run_id=$1 ORDER BY generation DESC LIMIT 1 FOR UPDATE`,
-      values: [input.runId], maxRows: 1 });
-      const prior = previous[0];
-      if (prior && (prior.space_id !== key.spaceId || prior.owner_user_id !== key.ownerUserId ||
-          prior.machine_id !== key.machineId || prior.harness !== key.harness || prior.source_command_id !== input.sourceCommandId ||
-          prior.actor_user_id !== input.actorUserId)) throw new RegistrationAccessError("allocation_binding_conflict", 409);
+      values: [input.runId], maxRows: 1 }))[0];
+      assertAllocationBinding(prior, key, input.sourceCommandId, input.actorUserId);
       if (prior && JSON.stringify(parseAgentRoutingRequirements(prior.requirements_json)) !== JSON.stringify(requirements)) {
         throw new RegistrationAccessError("idempotency_mismatch", 409);
       }
@@ -169,16 +182,8 @@ export class PostgresRegistrationExecutionRepository {
     sourceCommandId: string; actorUserId: string }): Promise<void> {
     const key = parseSpaceAgentRegistrationKey(input.key);
     await this.inTransaction({ requestId: input.requestId, operation: "registration.execution.abort-preparation" }, async tx => {
-      await tx.query({ name: "registration_allocation_abort_lock_v1", text: `SELECT pg_advisory_xact_lock(
-        hashtextextended('registration-capacity-run:'||$1,0))`, values: [id(input.runId)], maxRows: 1 });
-      const prior = await tx.query({ name: "registration_allocation_abort_prior_v1", text: `SELECT *
-        FROM control.registration_execution_allocations WHERE run_id=$1 ORDER BY generation DESC LIMIT 1 FOR UPDATE`,
-      values: [input.runId], maxRows: 1 });
-      const row = prior[0];
-      if (row && (row.space_id !== key.spaceId || row.owner_user_id !== key.ownerUserId || row.machine_id !== key.machineId ||
-        row.harness !== key.harness || row.source_command_id !== input.sourceCommandId || row.actor_user_id !== input.actorUserId)) {
-        throw new RegistrationAccessError("allocation_binding_conflict", 409);
-      }
+      const row = await lockRunAndReadPrior(tx, "registration_allocation_abort_lock_v1", "registration_allocation_abort_prior_v1", id(input.runId));
+      assertAllocationBinding(row, key, input.sourceCommandId, input.actorUserId);
       if (row && !["reserved", "released"].includes(String(row.state))) throw new RegistrationAccessError("allocation_already_admitted", 409);
       const fence = await tx.query({ name: "registration_allocation_abort_fence_v1", text: `INSERT INTO control.registration_preparation_cancellations
         (run_id,space_id,owner_user_id,machine_id,harness,source_command_id,actor_user_id) VALUES ($1,$2,$3,$4,$5,$6,$7)
@@ -191,9 +196,7 @@ export class PostgresRegistrationExecutionRepository {
             AND registration_preparation_cancellations.actor_user_id=EXCLUDED.actor_user_id RETURNING run_id`,
       values: [input.runId,key.spaceId,key.ownerUserId,key.machineId,key.harness,id(input.sourceCommandId),id(input.actorUserId)], maxRows: 1 });
       if (!fence[0]) throw new RegistrationAccessError("allocation_binding_conflict", 409);
-      if (row?.state === "reserved") await tx.query({ name: "registration_allocation_abort_release_v1", text: `UPDATE control.registration_execution_allocations
-        SET state='released',release_reason='preparation_aborted',released_at=clock_timestamp() WHERE allocation_id=$1`,
-      values: [row.allocation_id], maxRows: 0 });
+      if (row?.state === "reserved") await releaseAllocation(tx, "registration_allocation_abort_release_v1", String(row.allocation_id), "preparation_aborted");
     });
   }
 
@@ -295,9 +298,7 @@ export class PostgresRegistrationExecutionRepository {
       const row = await allocation(tx, key, input.allocationId, input.runId);
       if (row.state === "released") return { state: "released", reused: true };
       if (row.process_terminal === true) {
-        await tx.query({ name: "registration_allocation_cancel_terminal_v1", text: `UPDATE control.registration_execution_allocations
-          SET state='released',release_reason='process_terminal',released_at=clock_timestamp() WHERE allocation_id=$1`,
-        values: [input.allocationId], maxRows: 0 });
+        await releaseAllocation(tx, "registration_allocation_cancel_terminal_v1", input.allocationId, "process_terminal");
         return { state: "released", reused: false };
       }
       if (row.state !== "reserved") {
@@ -306,9 +307,7 @@ export class PostgresRegistrationExecutionRepository {
           SET state='stopping' WHERE allocation_id=$1`, values: [input.allocationId], maxRows: 0 });
         return { state: "stopping", reused: row.state === "stopping" };
       }
-      await tx.query({ name: "registration_allocation_cancel_unstarted_v1", text: `UPDATE control.registration_execution_allocations
-        SET state='released',release_reason=$2,released_at=clock_timestamp() WHERE allocation_id=$1`,
-      values: [input.allocationId, input.reason], maxRows: 0 });
+      await releaseAllocation(tx, "registration_allocation_cancel_unstarted_v1", input.allocationId, input.reason);
       return { state: "released", reused: false };
     });
   }

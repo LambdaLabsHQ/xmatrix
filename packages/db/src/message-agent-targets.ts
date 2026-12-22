@@ -1,8 +1,11 @@
 import type { QueryResultRow } from "pg";
 import { addressesInstance, existingInstanceMentionScanner, filterOperationalMentions, sha256Hex,
-  type SerializedAgentMessageTarget , utf8ByteLength } from "@xmatrix/protocol";
+  type SerializedAgentMessageTarget, utf8ByteLength } from "@xmatrix/protocol";
 import type { DatabaseTransaction } from "./contracts.js";
 import { channelCapabilityPredicate } from "./channel-capability-policy.js";
+import { agentInstanceRegistrationJoinSql } from "./message-control-shared.js";
+import { compact } from "./row-codec.js";
+import type { InvocationSubqueryParams } from "./runtime-message-executions.js";
 
 type Target = Omit<SerializedAgentMessageTarget, "channelId" | "sourceMessageId" | "sourceEntityVersion" | "sourceBodyHash" | "createdAt" | "runStatus" | "sourceInputVersion">;
 
@@ -28,10 +31,7 @@ export async function resolveMessageAgentTargets(tx: DatabaseTransaction, input:
     JOIN data.instances instance ON instance.channel_id=channel.channel_id
       AND instance.channel_instance_id::text=ANY($3::text[])
     JOIN data.runs run ON run.run_id=instance.run_id AND run.channel_id=channel.channel_id
-    JOIN data.run_agent_registrations binding ON binding.run_id=run.run_id AND binding.space_id=channel.space_id
-    JOIN data.space_agent_registrations registration ON registration.space_id=binding.space_id
-      AND registration.owner_user_id=binding.owner_user_id AND registration.machine_id=binding.machine_id
-      AND registration.harness=binding.harness
+    ${agentInstanceRegistrationJoinSql("run", "binding", "registration", "channel.space_id")}
     WHERE channel.space_id=$1 AND channel.channel_id=$2 AND ${channelCapabilityPredicate({ capability: "message_content_read", channelAlias: "channel",
         principalKindSql: "'agent'", principalIdSql: "instance.instance_id" })}
     LIMIT 2001`, values: [input.spaceId, input.channelId, [...new Set(unique.map(mention => mention.ordinal))]], maxRows: 2001 });
@@ -42,16 +42,15 @@ export async function resolveMessageAgentTargets(tx: DatabaseTransaction, input:
       names: [row.display_name, row.harness, row.instance_id], ordinal: row.ordinal }));
     const row = candidates.length === 1 && rows.length < 2001 ? candidates[0] : undefined;
     const id = await sha256Hex(JSON.stringify([input.spaceId, input.messageId, mention.address]));
-    return { id,
-      sourceMention: mention.address, targetName: mention.name, channelInstanceId: mention.ordinal,
+    return compact({
+      id, sourceMention: mention.address, targetName: mention.name, channelInstanceId: mention.ordinal,
       resolution: row ? "resolved" : "unavailable",
-      ...(row ? { instanceId: String(row.instance_id), runId: String(row.run_id) } : {}),
-    } as Target;
+      instanceId: row ? String(row.instance_id) : undefined,
+      runId: row ? String(row.run_id) : undefined,
+    }) as Target;
   }));
   return utf8ByteLength(JSON.stringify(targets)) <= 900_000 ? targets : undefined;
 }
-
-import type { InvocationSubqueryParams } from "./runtime-message-executions.js";
 
 export function messageAgentTargetsSelectSql(p: InvocationSubqueryParams): string {
   return `SELECT
@@ -79,12 +78,17 @@ export function serializeMessageAgentTargetRows(
   limit: number,
 ): { records: SerializedAgentMessageTarget[]; next: [string, string] | null } {
   const page = rows.slice(0, limit), last = page.at(-1);
-  return { records: page.map(row => ({ id: row.id, channelId, sourceMessageId: row.message_id,
-    sourceEntityVersion: Number(row.entity_version), sourceInputVersion: Number(row.source_input_version), sourceBodyHash: row.body_hash, sourceMention: row.sourceMention,
-    targetName: row.targetName, channelInstanceId: row.channelInstanceId, resolution: row.resolution,
-    ...(row.instanceId ? { instanceId: row.instanceId, runId: row.runId } : {}),
-    ...(row.run_status ? { runStatus: row.run_status } : {}), createdAt: new Date(row.sent_at).toISOString(),
-  })), next: rows.length > limit && last ? [last.cursor_at, last.id] : null };
+  return {
+    records: page.map(row => compact({
+      id: row.id, channelId, sourceMessageId: row.message_id,
+      sourceEntityVersion: Number(row.entity_version), sourceInputVersion: Number(row.source_input_version),
+      sourceBodyHash: row.body_hash, sourceMention: row.sourceMention,
+      targetName: row.targetName, channelInstanceId: row.channelInstanceId, resolution: row.resolution,
+      instanceId: row.instanceId || undefined, runId: row.instanceId ? row.runId : undefined,
+      runStatus: row.run_status || undefined, createdAt: new Date(row.sent_at).toISOString(),
+    })) as SerializedAgentMessageTarget[],
+    next: rows.length > limit && last ? [last.cursor_at, last.id] : null,
+  };
 }
 
 /**

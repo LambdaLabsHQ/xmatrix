@@ -211,6 +211,15 @@ export async function flowDocumentsInTx(tx: Transaction, input: {
   return out;
 }
 
+const CRDT_SEED_COLS = `(space_id,channel_id,block_id,position,legacy_sequence,block_kind,body,entity_version,
+         author_kind,author_id,attachments_json,created_at,updated_at,crdt_state)`;
+
+function crdtSeedSelectSql(bodyExpr: string, stateExpr: string): string {
+  return `SELECT m.space_id,m.channel_id,m.message_id,COALESCE(m.position,lpad(m.timeline_sequence::text,19,'0')),
+        m.timeline_sequence,CASE WHEN m.message_kind='xmatrix.message.text' THEN 'prose' ELSE m.message_kind END,
+        ${bodyExpr},m.entity_version,m.author_kind,m.author_id,m.attachments_json,m.created_at,m.updated_at,${stateExpr}`;
+}
+
 export async function saveFlowDocumentInTx(tx: Transaction, key: FlowKey, document: DocumentCrdt) {
   const rows = await tx.query({
     name: "document_crdt_save_v2",
@@ -219,12 +228,8 @@ export async function saveFlowDocumentInTx(tx: Transaction, key: FlowKey, docume
       WHERE space_id=$1 AND channel_id=$2 AND block_id=$3 AND archived_at IS NULL
       RETURNING block_id
     ), seeded AS (
-      INSERT INTO data.channel_document_blocks
-        (space_id,channel_id,block_id,position,legacy_sequence,block_kind,body,entity_version,
-         author_kind,author_id,attachments_json,created_at,updated_at,crdt_state)
-      SELECT m.space_id,m.channel_id,m.message_id,COALESCE(m.position,lpad(m.timeline_sequence::text,19,'0')),
-        m.timeline_sequence,CASE WHEN m.message_kind='xmatrix.message.text' THEN 'prose' ELSE m.message_kind END,
-        $5,m.entity_version,m.author_kind,m.author_id,m.attachments_json,m.created_at,m.updated_at,$4
+      INSERT INTO data.channel_document_blocks ${CRDT_SEED_COLS}
+      ${crdtSeedSelectSql("$5", "$4")}
       FROM data.messages m WHERE m.space_id=$1 AND m.channel_id=$2 AND m.message_id=$3
         AND m.container_kind='channel' AND m.recalled_at IS NULL AND m.deleted_at IS NULL
         AND NOT EXISTS (SELECT 1 FROM saved)
@@ -245,9 +250,6 @@ export async function saveFlowDocumentsInTx(tx: Transaction, input: {
     await saveFlowDocumentInTx(tx, { spaceId: input.spaceId, channelId: input.channelId, blockId: entry.blockId }, entry.document);
     return;
   }
-  const blockIds = input.entries.map(entry => entry.blockId);
-  const states = input.entries.map(entry => Buffer.from(entry.document.encode()));
-  const bodies = input.entries.map(entry => entry.document.markdown);
   const rows = await tx.query<{ block_id: string }>({
     name: "document_crdt_save_batch_v1",
     text: `WITH input_rows AS (
@@ -260,12 +262,8 @@ export async function saveFlowDocumentsInTx(tx: Transaction, input: {
         AND b.archived_at IS NULL
       RETURNING b.block_id
     ), seeded AS (
-      INSERT INTO data.channel_document_blocks
-        (space_id,channel_id,block_id,position,legacy_sequence,block_kind,body,entity_version,
-         author_kind,author_id,attachments_json,created_at,updated_at,crdt_state)
-      SELECT m.space_id,m.channel_id,m.message_id,COALESCE(m.position,lpad(m.timeline_sequence::text,19,'0')),
-        m.timeline_sequence,CASE WHEN m.message_kind='xmatrix.message.text' THEN 'prose' ELSE m.message_kind END,
-        i.body,m.entity_version,m.author_kind,m.author_id,m.attachments_json,m.created_at,m.updated_at,i.crdt_state
+      INSERT INTO data.channel_document_blocks ${CRDT_SEED_COLS}
+      ${crdtSeedSelectSql("i.body", "i.crdt_state")}
       FROM input_rows i
       JOIN data.messages m
         ON m.space_id = $1 AND m.channel_id = $2 AND m.message_id = i.block_id
@@ -273,7 +271,13 @@ export async function saveFlowDocumentsInTx(tx: Transaction, input: {
       WHERE NOT EXISTS (SELECT 1 FROM saved s WHERE s.block_id = i.block_id)
       ON CONFLICT DO NOTHING RETURNING block_id
     ) SELECT block_id FROM saved UNION ALL SELECT block_id FROM seeded`,
-    values: [input.spaceId, input.channelId, blockIds, states, bodies],
+    values: [
+      input.spaceId,
+      input.channelId,
+      input.entries.map(entry => entry.blockId),
+      input.entries.map(entry => Buffer.from(entry.document.encode())),
+      input.entries.map(entry => entry.document.markdown),
+    ],
     maxRows: input.entries.length,
   });
   if (rows.length !== input.entries.length) {
