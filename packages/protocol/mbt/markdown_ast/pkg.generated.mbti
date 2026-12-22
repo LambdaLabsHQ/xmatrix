@@ -1,0 +1,217 @@
+// Generated using `moon info`, DON'T EDIT IT
+package "xmatrix/protocol_mbt/markdown_ast"
+
+// Values
+pub fn can_build_plain_paragraph_fast(String) -> Bool
+
+pub fn co_write_parser_finish(CoWriteParserState) -> CoWriteStepResult
+
+pub fn co_write_parser_init() -> CoWriteParserState
+
+pub fn co_write_parser_push(CoWriteParserState, String) -> CoWriteStepResult
+
+pub fn extract_live_overview_digest(FixedArray[RawLiveOverviewSourceBlock], String) -> RawLiveOverviewDigest?
+
+pub fn extract_live_overview_document_blocks(FixedArray[RawLiveOverviewSourceBlock], String) -> FixedArray[RawLiveOverviewDocumentBlock]
+
+pub fn extract_paragraph_excerpt_from_md(String, RawMdNode, Bool, Double) -> String?
+
+pub fn finalize_math_flow(FixedArray[String], Bool) -> MathFlowFinalized
+
+pub fn is_live_overview_channel(Bool, String, String, String) -> Bool
+
+pub fn math_close_fence_init() -> MathTokenState
+
+pub fn math_close_fence_step(MathTokenState, Int32) -> Int32
+
+pub fn math_flow_init(Bool) -> MathTokenState
+
+pub fn math_flow_step(MathTokenState, Int32) -> Int32
+
+pub fn math_text_init() -> MathTokenState
+
+pub fn math_text_previous(Int32) -> Bool
+
+pub fn math_text_step(MathTokenState, Int32) -> Int32
+
+pub fn md_tree_to_page_ast(String, RawMdNode, Bool, Bool) -> PageAstBuildResult
+
+pub fn normalize_cursor_anchor_excerpt(String) -> String?
+
+pub fn normalize_line_endings(String) -> String
+
+pub fn parse_math_markdown_source(String, Bool) -> RawParsedMath?
+
+pub fn parse_page_co_write_reply_json(String) -> RawCoWriteReply?
+
+pub fn standalone_display_math_tex(String, String) -> String?
+
+// Errors
+
+// Types and methods
+pub(all) struct CoWriteParserState {
+  buffer : String
+  open : Bool
+  fresh : Bool
+}
+
+pub(all) struct CoWriteStepResult {
+  state : CoWriteParserState
+  events : FixedArray[RawCoWriteEvent]
+}
+
+pub(all) struct MathFlowFinalized {
+  tex : String
+  raw : String
+}
+
+pub(all) struct MathTokenState {
+  mut phase : Int32
+  mut alt_phase : Int32
+  mut is_interrupt : Bool
+  mut count : Int32
+  mut has_non_space : Bool
+  mut prev_code : Int32
+  mut backslash_run : Int32
+  mut pending_blank_line : Bool
+  mut indent : Int32
+  mut next_after_space : Int32
+  ops : FixedArray[Int32]
+  mut op_count : Int32
+}
+
+pub(all) struct PageAstBuildResult {
+  doc : RawPageJsonNode
+  source_events : FixedArray[RawSourceEvent]
+}
+
+pub(all) struct RawCoWriteEvent {
+  event_type : String
+  action : String
+  quote : String
+  text : String
+}
+
+pub(all) struct RawCoWriteReply {
+  reply_type : String
+  turn : Double
+  has_at_once : Bool
+  at_once : Bool
+  has_paced_at : Bool
+  paced_at : Double
+  text : String
+  has_reason : Bool
+  reason : String
+}
+
+pub(all) struct RawLiveOverviewDigest {
+  lead : String?
+  items : FixedArray[RawLiveOverviewDigestItem]
+  top_call : RawLiveOverviewDigestCall?
+  updated_at : String
+}
+
+pub(all) struct RawLiveOverviewDigestCall {
+  title : String
+  text : String
+  channel_id : String?
+}
+
+pub(all) struct RawLiveOverviewDigestItem {
+  topic : String
+  tone : String
+  figures : FixedArray[String]
+  body : String
+  channel_ids : FixedArray[String]
+  page_ids : FixedArray[String]
+}
+
+pub(all) struct RawLiveOverviewDocumentBlock {
+  message_id : String
+  body : String
+  updated_at : String
+}
+
+pub(all) struct RawLiveOverviewSourceBlock {
+  message_id : String
+  body : String
+  is_quiet : Bool
+  has_sent_at : Bool
+  sent_at : String
+  has_edited_at : Bool
+  edited_at : String
+  has_recalled_at : Bool
+  has_parent_message_id : Bool
+  sender_kind : String
+  has_timestamp_ms : Bool
+  timestamp_ms : Double
+}
+
+pub(all) struct RawMdNode {
+  node_type : String
+  value : String
+  children : FixedArray[RawMdNode]
+  depth : Int32
+  ordered : Bool
+  start : Int32
+  spread : Bool
+  checked_state : Int32
+  lang : String
+  meta : String
+  url : String
+  title : String?
+  alt : String
+  align : FixedArray[String]
+  identifier : String
+  math_raw : String?
+  has_pos : Bool
+  pos_start : Int32
+  pos_end : Int32
+  orig_idx : Int32
+}
+
+pub(all) struct RawPageJsonNode {
+  node_type : String
+  has_text : Bool
+  text : String
+  has_content : Bool
+  content : FixedArray[RawPageJsonNode]
+  marks : FixedArray[RawPageMark]
+  has_span : Bool
+  span_start : Int32
+  span_end : Int32
+  level : Int32
+  language : String
+  order : Int32
+  tight : Bool
+  checked_state : Int32
+  align : String
+  src : String
+  alt : String
+  title : String?
+  source : String
+}
+
+pub(all) struct RawPageMark {
+  mark_type : String
+  has_attrs : Bool
+  href : String
+  title : String?
+}
+
+pub(all) struct RawParsedMath {
+  tex : String
+  display_mode : Bool
+  raw : String
+}
+
+pub(all) struct RawSourceEvent {
+  is_atom : Bool
+  orig_idx : Int32
+  text : String
+  fenced : Bool
+}
+
+// Type aliases
+
+// Traits

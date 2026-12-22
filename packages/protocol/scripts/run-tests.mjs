@@ -22,7 +22,10 @@ const ISOLATED_TEST_FILES = new Set(["error-reporting.test.mjs"]);
 // Wall-clock budget guardrails (`performance.now() < 500ms`) run outside the
 // 6-worker CPU batch so scheduler contention under `NODE_V8_COVERAGE` does not
 // masquerade as polynomial backtracking.
-const SERIAL_TIMING_TEST_FILES = new Set(["redos-guardrail.test.mjs"]);
+const SERIAL_TIMING_TEST_FILES = new Set([
+  "redos-guardrail.test.mjs",
+  "workspace-import-knowledge.test.mjs",
+]);
 
 function discoverTestFiles(cliArgs) {
   if (cliArgs.length > 0) {
