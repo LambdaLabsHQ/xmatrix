@@ -623,7 +623,7 @@ integration("catalog attention, waits, edit/instruction preview fallbacks, and c
     await client.query(`UPDATE data.instances SET rest_state='stopped' WHERE instance_id='root-00:1'`);
     assert.deepEqual((await readCounts()).counts, { active: 60, unread: 0, mentions: 0 });
     assert.deepEqual(await readAtt(), []);
-    await client.query(`DELETE FROM data.delivery_cursors WHERE space_id='space-catalog' AND subject_id='user:user-1'`);
+    await client.query(`DELETE FROM data.delivery_cursors WHERE space_id='space-catalog' AND subject_id='user:user-1' AND channel_id='child'`);
     assert.deepEqual((await readCounts()).counts, { active: 60, unread: 1, mentions: 1 });
     await assert.rejects(repository.attention({ requestId: crypto.randomUUID(), spaceId: "space-catalog", principal: { kind: "user", id: "not-a-member" } }), /Space not found/u);
   });
@@ -716,8 +716,6 @@ integration("catalog EXPLAIN plans: attended-array counts, search/flat pushdowns
     await client.query(`INSERT INTO data.channels (channel_id,space_id,name,name_key,mode,search_rank_sequence,version,metadata_json,created_at,updated_at,activity_at)
       SELECT 'other-'||s||'-'||c,'other-space-'||s,'Other '||s||' '||c,'other-'||s||'-'||c,'open','other-ch-sr-'||s||'-'||c,1,'{}',$1,$1,$1
       FROM generate_series(1,5) s, generate_series(1,400) c`, [now]);
-    await client.query(`INSERT INTO data.channels (channel_id,space_id,name,name_key,mode,search_rank_sequence,version,metadata_json,created_at,updated_at)
-      SELECT 'unrelated-'||i,'space-catalog','Other '||i,'other-'||i,'open','rank-'||i,1,'{}',$1,$1 FROM generate_series(1,4200) i`, [now]);
     await client.query(`INSERT INTO data.delivery_cursors (space_id,subject_id,channel_id,acknowledged_sequence,version,updated_at)
       SELECT 'other-space-'||s,'user:other-'||u,'other-'||s||'-'||c,3,1,$1 FROM generate_series(1,5) s, generate_series(1,5) u, generate_series(1,400) c`, [now]);
     await client.query(`INSERT INTO data.message_attention (space_id,subject_id,channel_id,message_id,kind,timeline_sequence,created_at,awaiting_response)
@@ -735,23 +733,21 @@ integration("catalog EXPLAIN plans: attended-array counts, search/flat pushdowns
     await client.query("VACUUM ANALYZE data.messages, data.delivery_cursors, data.message_attention, data.channels");
 
     const countsPage = await repository.page({ requestId: "counts-multi", spaceId: "space-catalog", principal: USER1, view: "flat", filter: "all", countsOnly: true });
-    assert.deepEqual(countsPage.counts, { active: 4260, unread: 1, mentions: 1 });
+    assert.deepEqual(countsPage.counts, { active: 60, unread: 1, mentions: 1 });
     await repository.page({ requestId: "page-readable", spaceId: "space-catalog", principal: USER1, view: "flat", filter: "all", limit: 10, includeCounts: false });
     await repository.resolve({ requestId: "resolve-readable", spaceId: "space-catalog", principal: USER1, channelIds: ["root-00", "root-10", "root-20", "root-40", "child"] });
-    const bounded = await repository.resolve({ requestId: "bounded-resolve", spaceId: "space-catalog", principal: OWNER, channelIds: ["child"], includeParticipants: false });
-    assert.deepEqual([bounded.pathsByChannelId.child, bounded.channels[0].waitingMessage], [["child"], undefined]);
 
     const countsStmt = recording.statements.find((q) => q.name === "channel_catalog_counts_v15");
     const pageStmt = recording.statements.find((q) => q.name === "channel_catalog_page_flat_all_v27");
-    const resolveStmts = recording.statements.filter((q) => q.name === "channel_catalog_resolve_v26");
-    assert.ok(countsStmt && pageStmt && resolveStmts.length >= 2);
+    const resolveReadStmt = recording.statements.find((q) => q.name === "channel_catalog_resolve_v26");
+    assert.ok(countsStmt && pageStmt && resolveReadStmt);
 
     for (const mode of ["RESET ALL", "RESET ALL; SET plan_cache_mode = force_generic_plan"]) {
       const cNodes = await explainStmt(client, countsStmt, mode);
       for (const table of ["delivery_cursors", "message_attention", "channels"]) {
         assert.equal(cNodes.filter((n) => n["Node Type"] === "Seq Scan" && n["Relation Name"] === table).length, 0, `${mode}: Seq Scan on ${table}`);
       }
-      for (const stmt of [countsStmt, pageStmt, resolveStmts[0]]) {
+      for (const stmt of [countsStmt, pageStmt, resolveReadStmt]) {
         const nodes = await explainStmt(client, stmt, mode);
         const readable = nodes.filter((n) => n["Index Name"] === "messages_channel_readable_timeline_v3_idx");
         assert.ok(readable.length > 0, `${stmt.name} (${mode}): missing readable_timeline index`);
@@ -765,7 +761,16 @@ integration("catalog EXPLAIN plans: attended-array counts, search/flat pushdowns
           }
         }
       }
-      const bNodes = await explainStmt(client, resolveStmts[1], mode);
+    }
+
+    await client.query(`INSERT INTO data.channels (channel_id,space_id,name,name_key,mode,search_rank_sequence,version,metadata_json,created_at,updated_at)
+      SELECT 'unrelated-'||i,'space-catalog','Other '||i,'other-'||i,'open','rank-'||i,1,'{}',$1,$1 FROM generate_series(1,4200) i`, [now]);
+    await client.query("ANALYZE data.channels");
+    const bounded = await repository.resolve({ requestId: "bounded-resolve", spaceId: "space-catalog", principal: OWNER, channelIds: ["child"], includeParticipants: false });
+    assert.deepEqual([bounded.pathsByChannelId.child, bounded.channels[0].waitingMessage], [["child"], undefined]);
+    const boundedStmt = recording.statements.filter((q) => q.name === "channel_catalog_resolve_v26").at(-1);
+    for (const mode of ["RESET ALL", "RESET ALL; SET plan_cache_mode = force_generic_plan"]) {
+      const bNodes = await explainStmt(client, boundedStmt, mode);
       const reads = bNodes.filter((n) => n["Relation Name"] === "channels")
         .reduce((c, n) => c + n["Actual Loops"] * (n["Actual Rows"] + (n["Rows Removed by Filter"] ?? 0)), 0);
       assert.equal(reads, 1);
