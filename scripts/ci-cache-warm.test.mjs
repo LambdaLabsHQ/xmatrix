@@ -431,6 +431,13 @@ test("ci-cache-warm.yml shares cache actions and exact keys with ci.yml, stays r
   assert.equal(stepById(hubRestore, "turbo-cache").with.scope, "hub");
   assert.equal(stepById(hubRestore, "test-pass-cache").with["lookup-only"], "${{ inputs.test-pass-lookup-only == 'true' }}");
   assert.match(stepByName(hubSave, "Save Hub content-addressed test pass cache").if, /inputs\.test-pass-cache-hit != 'true'/u);
+  const restoreSeed = stepById(hubRestore, "pg-seed-cache").with;
+  const saveSeed = stepByName(hubSave, "Save pre-migrated PostgreSQL 17 template cluster").with;
+  assert.equal(saveSeed.key, restoreSeed.key);
+  assert.equal(restoreSeed["restore-keys"], undefined, "a previous schema must never seed a different migration tree");
+  for (const input of ["packages/db/scripts/**", "packages/db/migrations/**", "scripts/run-auto-routing-repro.mjs", "pnpm-lock.yaml"]) {
+    assert.ok(restoreSeed.key.includes(`'${input}'`), `PostgreSQL seed must invalidate on ${input}`);
+  }
   assert.match(stepByName(hubSave, "Save pre-migrated PostgreSQL 17 template cluster").if, /inputs\.pg-seed-cache-hit != 'true'/u);
   const hubSaveTurbo = stepByName(hubSave, "Save the Turbo cache");
   assert.equal(hubSaveTurbo.uses, "./.github/actions/scoped-turbo-cache-save");
