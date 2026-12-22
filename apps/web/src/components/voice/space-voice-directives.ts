@@ -1,3 +1,11 @@
+import {
+  svdFormatUnwatchReply,
+  svdFormatWatchStartedReply,
+  svdIsCurrentChannelAlias,
+  svdPlanSendStageJson,
+  svdPlanWatchDirectiveJson,
+} from "#mbt/voice_workspace_models";
+import { encodeMbtSentinelJson, unshieldLoneSurrogatesInValue } from "@xmatrix/protocol";
 import { pageApi } from "@/lib/pages/page-client";
 import { fetchVoiceChannelHistory } from "./codex-voice-client";
 import {
@@ -133,53 +141,46 @@ export async function readChannelForVoice(
   }
 }
 
+type WatchDirectivePlan =
+  | { readonly kind: "rejected"; readonly reply: string }
+  | { readonly kind: "add_watch"; readonly scope: "space" | "all_channels" }
+  | { readonly kind: "add_watch"; readonly scope: "channels"; readonly channelId: string; readonly channelName: string }
+  | { readonly kind: "add_watch"; readonly scope: "pages"; readonly pageId: string; readonly pageTitle: string };
+
 async function handleWatchDirective(
   targetText: string,
   env: SpaceVoiceDirectiveEnv,
 ): Promise<{ executed: boolean; reply: string }> {
-  if (!env.watcher) {
-    return { executed: false, reply: "Background watching is unavailable in this voice session." };
-  }
   const raw = targetText.trim();
   const lower = raw.toLowerCase();
-  const globalScope =
-    lower === "space"
-      ? "space"
-      : lower === "all" || lower === "all_channels"
-        ? "all_channels"
-        : null;
-  const target = lower.replace(/^#/u, "");
-  const channels = env.channels.filter((ch) => ch.id === raw || ch.name.toLowerCase() === target);
-  const pages =
-    globalScope || raw.startsWith("#")
-      ? []
-      : (await ensureSpaceVoicePages(env)).filter(
-          (p) => p.pageId === raw || p.title.toLowerCase() === lower,
-        );
-  const channel = channels[0];
-  const page = pages[0];
-  if (
-    !globalScope &&
-    (channels.length + pages.length !== 1 ||
-      (channel && (!isOpenVoiceChannel(channel) || channel.id === env.voiceChannelId)) ||
-      (page && !isOpenVoicePage(page)))
-  ) {
-    return {
-      executed: false,
-      reply: "Watch not started. Ask for one exact open Channel or Page name outside this call.",
-    };
+  const needPages = Boolean(env.watcher) && lower !== "space" && lower !== "all" && lower !== "all_channels" && !raw.startsWith("#");
+  const pages = needPages ? await ensureSpaceVoicePages(env) : [];
+  const plan = unshieldLoneSurrogatesInValue(
+    JSON.parse(
+      svdPlanWatchDirectiveJson(
+        targetText,
+        Boolean(env.watcher),
+        env.voiceChannelId ?? "",
+        encodeMbtSentinelJson(env.channels),
+        encodeMbtSentinelJson(pages),
+      ),
+    ),
+  ) as WatchDirectivePlan;
+
+  if (plan.kind === "rejected") {
+    return { executed: false, reply: plan.reply };
   }
-  const watch = await env.watcher.addWatch(
-    globalScope
-      ? { scope: globalScope, mode: "hybrid" }
-      : channel
-        ? { scope: "channels", channels: [{ id: channel.id, name: channel.name }], mode: "hybrid" }
-        : { scope: "pages", pages: [{ pageId: page!.pageId, title: page!.title }], mode: "hybrid" },
+  const watch = await env.watcher!.addWatch(
+    plan.scope === "channels"
+      ? { scope: "channels", channels: [{ id: plan.channelId, name: plan.channelName }], mode: "hybrid" }
+      : plan.scope === "pages"
+        ? { scope: "pages", pages: [{ pageId: plan.pageId, title: plan.pageTitle }], mode: "hybrid" }
+        : { scope: plan.scope, mode: "hybrid" },
   );
   env.onStatusLabel(`Watching ${watch.label}`);
   return {
     executed: true,
-    reply: `Started live watch "${watch.label}" (${watch.id}, mode: ${watch.mode}). Will stay completely silent until genuine updates arrive.`,
+    reply: svdFormatWatchStartedReply(watch.label, watch.id, watch.mode),
   };
 }
 
@@ -250,9 +251,8 @@ export async function executeSpaceVoiceDirectives(
 
       case "read_channel":
       case "open_channel": {
-        const isCurrent = /^(?:current|this|当前|当前频道)$/iu.test(directive.target.trim());
         const matched =
-          isCurrent && env.activeChannelId
+          svdIsCurrentChannelAlias(directive.target) && env.activeChannelId
             ? env.channels.find((c) => c.id === env.activeChannelId) ?? {
                 id: env.activeChannelId,
                 name: env.activeSurface.title,
@@ -280,26 +280,28 @@ export async function executeSpaceVoiceDirectives(
       }
 
       case "send": {
-        const channelId =
-          env.activeSurface.kind === "channel" ? env.activeSurface.id : env.activeChannelId;
-        if (!channelId) {
-          fail("No active Channel is open to send that message.");
+        const staged = unshieldLoneSurrogatesInValue(
+          JSON.parse(
+            svdPlanSendStageJson(
+              env.activeSurface.kind,
+              env.activeSurface.id,
+              env.activeSurface.title,
+              env.activeChannelId ?? "",
+              env.focusedBlockId ?? "",
+              directive.text,
+              encodeMbtSentinelJson(env.channels),
+            ),
+          ),
+        ) as
+          | { ok: false; message: string }
+          | { ok: true; draft: PendingVoiceSend; statusLabel: string; reply: string };
+        if (!staged.ok) {
+          fail(staged.message);
           break;
         }
-        const channelTitle =
-          env.activeSurface.kind === "channel"
-            ? env.activeSurface.title
-            : env.channels.find((c) => c.id === channelId)?.name ?? channelId;
-        env.onStageSend({
-          channelId,
-          channelTitle,
-          body: directive.text,
-          ...(env.focusedBlockId ? { underMessageId: env.focusedBlockId } : {}),
-        });
-        env.onStatusLabel(`Confirm send to #${channelTitle}`);
-        replyParts.push(
-          `Staged message draft for #${channelTitle} awaiting explicit user confirmation in the Voice dock (not sent yet): ${directive.text}`,
-        );
+        env.onStageSend(staged.draft);
+        env.onStatusLabel(staged.statusLabel);
+        replyParts.push(staged.reply);
         executed = true;
         break;
       }
@@ -343,12 +345,9 @@ export async function executeSpaceVoiceDirectives(
           break;
         }
         const res = env.watcher.removeWatch(directive.target || "all");
-        env.onStatusLabel(res.remaining > 0 ? `Watching (${res.remaining})` : "Stopped watching");
-        replyParts.push(
-          res.removed.length > 0
-            ? `Stopped ${res.removed.length} watch(es): ${res.removed.map((w) => w.label).join(", ")}.`
-            : "No matching active watches were found.",
-        );
+        const formatted = svdFormatUnwatchReply(res.removed.map((w) => w.label), res.remaining);
+        env.onStatusLabel(formatted.statusLabel);
+        replyParts.push(formatted.reply);
         executed = true;
         break;
       }

@@ -12,9 +12,21 @@
       "types": "./src/generated/lib_core.d.ts",
       "default": "./src/generated/lib_core.js"
     },
+    "#mbt/memory_selection": {
+      "types": "./src/generated/memory_selection.d.ts",
+      "default": "./src/generated/memory_selection.js"
+    },
+    "#mbt/shell_state": {
+      "types": "./src/generated/shell_state.d.ts",
+      "default": "./src/generated/shell_state.js"
+    },
     "#mbt/ui_models": {
       "types": "./src/generated/ui_models.d.ts",
       "default": "./src/generated/ui_models.js"
+    },
+    "#mbt/voice_workspace_models": {
+      "types": "./src/generated/voice_workspace_models.d.ts",
+      "default": "./src/generated/voice_workspace_models.js"
     }
   },
   "scripts": {

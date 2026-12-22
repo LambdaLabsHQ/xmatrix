@@ -1,4 +1,15 @@
-import { trimOuterChar } from "@xmatrix/core-mbt";
+import {
+  clChannelRouteKey,
+  clEffectiveShareState,
+  clExactChannelIdFromDecodedKey,
+  clParseInternalPath,
+  clResolveCachedSpaceId,
+  clResolveChannelRouteIndex,
+  clResolveSpaceRouteKey,
+  clRouteChannelTarget,
+  clShareSnapshotTag,
+  clSpaceRouteKey,
+} from "#mbt/voice_workspace_models";
 import {
   formatChannelDocumentHash,
   parseChannelDocumentHash,
@@ -45,8 +56,14 @@ const channelShareOverlay = new WeakMap<ChannelSnapshot, ChannelShareOverlay>();
  */
 export function channelShareSnapshotTag(channel: ChannelSnapshot): string {
   const version = Reflect.get(channel, "version");
-  const slug = channel.publicSlug === null || channel.publicSlug === undefined ? "null" : `s:${channel.publicSlug}`;
-  return `${version ?? ""}|${channel.updatedAt ?? ""}|${channel.mode}|${channel.published ? "1" : "0"}|${slug}`;
+  return clShareSnapshotTag(
+    version === undefined || version === null ? "" : String(version),
+    channel.updatedAt ?? "",
+    channel.mode,
+    Boolean(channel.published),
+    channel.publicSlug !== null && channel.publicSlug !== undefined,
+    channel.publicSlug ?? "",
+  );
 }
 
 /**
@@ -85,14 +102,30 @@ export function effectiveChannelShareState(channel: ChannelSnapshot): {
   readonly mode: ChannelSnapshot["mode"];
 } {
   const overlay = channelShareOverlay.get(channel);
-  const publicId = overlay?.publicId ?? channel.publicId ?? null;
-  const publicSlug = overlay && overlay.publicSlug !== undefined
-    ? overlay.publicSlug
-    : (channel.publicSlug ?? null);
-  const mode = overlay?.mode ?? channel.mode;
-  const published = Boolean(overlay && overlay.published !== undefined ? overlay.published : channel.published)
-    && mode === "open";
-  return { publicId, publicSlug, published, mode };
+  const res = clEffectiveShareState(
+    overlay !== undefined,
+    overlay?.publicId !== undefined && overlay.publicId !== null,
+    overlay?.publicId ?? "",
+    overlay !== undefined && overlay.publicSlug !== undefined,
+    overlay?.publicSlug === null,
+    overlay?.publicSlug ?? "",
+    overlay !== undefined && overlay.published !== undefined,
+    Boolean(overlay?.published),
+    overlay?.mode !== undefined,
+    overlay?.mode ?? "",
+    channel.publicId !== undefined && channel.publicId !== null,
+    channel.publicId ?? "",
+    channel.publicSlug !== undefined && channel.publicSlug !== null,
+    channel.publicSlug ?? "",
+    Boolean(channel.published),
+    channel.mode,
+  );
+  return {
+    publicId: res.publicId ?? null,
+    publicSlug: res.publicSlug ?? null,
+    published: res.published,
+    mode: res.mode as ChannelSnapshot["mode"],
+  };
 }
 
 export function absoluteChannelDocumentUrl(
@@ -139,7 +172,7 @@ export function absoluteChannelUrl(
 
 export function channelAppPath(channel: ChannelSnapshot, spaces: SerializedSpace[]): string {
   return `${spaceAppPath(channel.spaceId, spaces)}/channels/${encodeURIComponent(
-    channelRouteKey(channel)
+    channelRouteKey(channel),
   )}`;
 }
 
@@ -149,25 +182,17 @@ export function spaceAppPath(spaceId: string, spaces: SerializedSpace[]): string
 }
 
 export function spaceRouteKey(space: SerializedSpace | undefined, fallbackId: string): string {
-  const label = slugForRoute(space?.name || "space");
-  return `${label}-${entityToken(space?.id || fallbackId, "s")}`;
+  return clSpaceRouteKey(space !== undefined, space?.name ?? "", space?.id ?? "", fallbackId);
 }
 
 export function channelRouteKey(channel: ChannelSnapshot): string {
-  const label = slugForRoute(channelTitle(channel) || "channel");
-  return `${label}--${channel.id}`;
+  return clChannelRouteKey(channel.name ?? "", channel.id);
 }
 
 /** Extract the immutable Channel id embedded by current canonical links. */
 export function exactChannelIdFromRouteKey(key: string): string | null {
-  const decoded = decodePathSegment(key).trim();
-  const separator = decoded.indexOf("--");
-  if (separator < 0) return null;
-  return decoded.slice(separator + 2).trim() || null;
+  return clExactChannelIdFromDecodedKey(decodePathSegment(key)) ?? null;
 }
-
-// A Channel's own id, as a page names its conversation (`?conversation=<id>`).
-const CHANNEL_ID_SHAPE = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/iu;
 
 /**
  * What a route's channel key asks for: a Channel by its id, or a legacy route token to resolve. A bare id
@@ -175,44 +200,10 @@ const CHANNEL_ID_SHAPE = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a
  */
 export function routeChannelTarget(key: string): { channelId: string; routeToken: null }
   | { channelId: null; routeToken: string } | null {
-  const trimmed = key.trim();
-  if (!trimmed) return null;
-  const exact = exactChannelIdFromRouteKey(trimmed);
-  if (exact) return { channelId: exact, routeToken: null };
-  if (CHANNEL_ID_SHAPE.test(trimmed)) return { channelId: trimmed, routeToken: null };
-  const routeToken = routeEntityTokenFromKey(trimmed, "c");
-  return routeToken ? { channelId: null, routeToken } : { channelId: trimmed, routeToken: null };
-}
-
-export function routeEntityTokenFromKey(key: string, prefix: "s" | "c"): string | null {
-  const match = key.match(new RegExp(`(?:^|-)${prefix}([a-z0-9]{8,12})$`));
-  return match ? `${prefix}${match[1]}` : null;
-}
-
-const HEX_ONLY_RE = /^[0-9a-f]+$/u;
-
-export function entityToken(id: string, prefix: "s" | "c"): string {
-  const compact = id.replace(/[^a-zA-Z0-9]/g, "").toLowerCase();
-  if (!compact) return `${prefix}unknown`;
-  if (!HEX_ONLY_RE.test(compact)) return `${prefix}${compact.slice(0, 10)}`;
-
-  try {
-    return `${prefix}${BigInt(`0x${compact}`).toString(36).slice(0, 10)}`;
-  } catch {
-    return `${prefix}${compact.slice(0, 10)}`;
-  }
-}
-
-export function slugForRoute(value: string): string {
-  const slug = trimOuterChar(
-    value
-      .trim()
-      .toLowerCase()
-      .replace(/^#+/, "")
-      .replace(/[^a-z0-9]+/g, "-"),
-    "-",
-  );
-  return slug || "untitled";
+  const res = clRouteChannelTarget(key, decodePathSegment(key.trim()));
+  if (!res.found) return null;
+  if (res.channelId !== undefined) return { channelId: res.channelId, routeToken: null };
+  return res.routeToken !== undefined ? { channelId: null, routeToken: res.routeToken } : null;
 }
 
 export function normalizeRouteKey(value: string): string {
@@ -221,6 +212,18 @@ export function normalizeRouteKey(value: string): string {
 
 export function channelTitle(channel: ChannelSnapshot): string {
   return (channel.name || channel.id.slice(0, 10)).replace(/^#/, "");
+}
+
+function withDocumentHash(
+  base: { spaceKey: string | null; channelKey: string; publicId?: string },
+  hash: string,
+): InternalChannelLink {
+  const documentAddress = appLinkDocumentAddressFromHash(hash);
+  return {
+    ...base,
+    ...(documentAddress ? { documentAddress } : {}),
+    messageId: documentAddress && documentAddress.kind !== "section" ? documentAddress.blockId : undefined,
+  };
 }
 
 export function parseInternalChannelLink(
@@ -240,61 +243,26 @@ export function parseInternalChannelLink(
   const shareOrigins = allowedOrigins ?? allowedInternalShareOrigins(currentUrl.origin);
   const shortChannel = parseShareShortLink(href, { base: currentHref, allowedOrigins: shareOrigins });
   if (shortChannel?.kind === "channel") {
-    const documentAddress = appLinkDocumentAddressFromHash(shortChannel.hash);
-    return {
-      spaceKey: null,
-      channelKey: "",
-      publicId: shortChannel.publicId,
-      ...(documentAddress ? { documentAddress } : {}),
-      messageId: documentAddress && documentAddress.kind !== "section" ? documentAddress.blockId : undefined,
-    };
+    return withDocumentHash({ spaceKey: null, channelKey: "", publicId: shortChannel.publicId }, shortChannel.hash);
   }
 
   if (!allowedInternalAppOrigins(currentUrl.origin).includes(url.origin)) return null;
   const segments = url.pathname.split("/").filter(Boolean).map(decodePathSegment);
-  // The short address an Agent or the CLI writes: `/channels/<channel id>`, no Space.
-  if ((segments[0] === "channels" || segments[0] === "c") && segments.length === 2) {
-    const channelKey = segments[1]?.trim();
-    if (!channelKey) return null;
-    const documentAddress = appLinkDocumentAddressFromHash(url.hash);
-    return {
-      spaceKey: null,
-      channelKey,
-      ...(documentAddress ? { documentAddress } : {}),
-      messageId: documentAddress && documentAddress.kind !== "section" ? documentAddress.blockId : undefined,
-    };
-  }
-  if (segments[0] !== "app") return null;
-
-  const spaceKey = segments[1] || null;
-  const channelSegment = segments[2];
-  const channelKey =
-    channelSegment === "channels" || channelSegment === "c"
-      ? segments[3]?.trim()
-      : url.searchParams.get("channel")?.trim();
-  if (!channelKey) return null;
-
-  const documentAddress = appLinkDocumentAddressFromHash(url.hash);
-  return {
-    spaceKey,
-    channelKey,
-    ...(documentAddress ? { documentAddress } : {}),
-    messageId: documentAddress && documentAddress.kind !== "section" ? documentAddress.blockId : undefined,
-  };
+  const parsed = clParseInternalPath(segments, url.searchParams.get("channel") ?? "");
+  if (!parsed.matched) return null;
+  return withDocumentHash({ spaceKey: parsed.spaceKey ?? null, channelKey: parsed.channelKey }, url.hash);
 }
 
 export function resolveSpaceRouteKey(spaces: SerializedSpace[], key: string | null): string | null {
   if (!key) return null;
-  const normalizedKey = normalizeRouteKey(key);
-  const direct = spaces.find((space) => space.id === key || normalizeRouteKey(space.id) === normalizedKey);
-  if (direct) return direct.id;
-
-  const exact = spaces.find((space) => normalizeRouteKey(spaceRouteKey(space, space.id)) === normalizedKey);
-  if (exact) return exact.id;
-
-  const token = routeEntityTokenFromKey(normalizedKey, "s");
-  if (!token) return null;
-  return spaces.find((space) => entityToken(space.id, "s") === token)?.id || null;
+  return clResolveSpaceRouteKey(
+    spaces.map((s) => s.id),
+    spaces.map((s) => s.name),
+    spaces.map((s) => normalizeRouteKey(s.id)),
+    spaces.map((s) => normalizeRouteKey(spaceRouteKey(s, s.id))),
+    key,
+    normalizeRouteKey(key),
+  ) ?? null;
 }
 
 /** Resolves a route space key against cached channel rows before the Spaces query settles. */
@@ -303,46 +271,32 @@ export function resolveCachedSpaceIdForRouteKey(
   key: string | null,
 ): string | null {
   if (!key || channels.length === 0) return null;
-  const normalizedKey = normalizeRouteKey(key);
-  const direct = channels.find((channel) => channel.spaceId === key || normalizeRouteKey(channel.spaceId) === normalizedKey);
-  if (direct) return direct.spaceId;
-  const token = routeEntityTokenFromKey(normalizedKey, "s");
-  if (!token) return null;
-  return channels.find((channel) => entityToken(channel.spaceId, "s") === token)?.spaceId || null;
+  return clResolveCachedSpaceId(
+    channels.map((c) => c.spaceId),
+    channels.map((c) => normalizeRouteKey(c.spaceId)),
+    key,
+    normalizeRouteKey(key),
+  ) ?? null;
 }
 
 export function resolveChannelRouteKey(
   channels: ChannelSnapshot[],
   key: string | null,
-  spaceId: string | null
+  spaceId: string | null,
 ): ChannelSnapshot | null {
   if (!key) return null;
-  const scopedChannels = spaceId
-    ? channels.filter((channel) => channel.spaceId === spaceId)
-    : channels;
-  const normalizedKey = normalizeRouteKey(key);
-  const direct = scopedChannels.find(
-    (channel) =>
-      channel.id === key
-      || normalizeRouteKey(channel.id) === normalizedKey
-      || (channel.publicId && normalizeRouteKey(channel.publicId) === normalizedKey)
+  const idx = clResolveChannelRouteIndex(
+    channels.map((c) => c.id),
+    channels.map((c) => c.spaceId),
+    channels.map((c) => normalizeRouteKey(c.id)),
+    channels.map((c) => (c.publicId ? normalizeRouteKey(c.publicId) : "")),
+    channels.map((c) => normalizeRouteKey(channelRouteKey(c))),
+    key,
+    decodePathSegment(key),
+    normalizeRouteKey(key),
+    spaceId ?? "",
   );
-  if (direct) return direct;
-
-  const exactChannelId = exactChannelIdFromRouteKey(key);
-  if (exactChannelId) {
-    const exactIdMatch = scopedChannels.find((channel) => channel.id === exactChannelId);
-    if (exactIdMatch) return exactIdMatch;
-  }
-
-  const exact = scopedChannels.find(
-    (channel) => normalizeRouteKey(channelRouteKey(channel)) === normalizedKey
-  );
-  if (exact) return exact;
-
-  const token = routeEntityTokenFromKey(normalizedKey, "c");
-  if (!token) return null;
-  return scopedChannels.find((channel) => entityToken(channel.id, "c") === token) || null;
+  return idx >= 0 ? channels[idx] ?? null : null;
 }
 
 export function appLinkDocumentAddressFromHash(hash: string): ChannelDocumentFragment | undefined {
