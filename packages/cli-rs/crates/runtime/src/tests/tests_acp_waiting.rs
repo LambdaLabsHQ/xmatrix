@@ -1331,24 +1331,40 @@ async fn cursor_empty_end_turn_with_stderr_resource_exhausted_surfaces_failure()
     );
 }
 
+async fn run_antigravity_reactive_failure_fixture(
+    mode: &str,
+    timeout_secs: Option<u64>,
+) -> (TraceFixtureLog, TraceFixtureLog) {
+    let _env_guard = crate::tests::test_process_env_lock();
+    let _app_data = ScopedAppDataDir::new(mode);
+    let _timeout = timeout_secs.map(ScopedAcpTurnTimeout::secs);
+    let config = AcpVendorConfig::generic("antigravity");
+    let (agent, relay, frames, traces, app) =
+        spawn_acp_waiting_fixture_with_traces(mode, "antigravity", mode, config.clone()).await;
+    let runtime_state = AgentRuntimeStateTracker::new("antigravity_acp");
+    let mut run = start_settled_acp_run(app, &config, &relay, &agent, &runtime_state).await;
+
+    drain_acp_background(&mut run).await;
+
+    let wakeup_busy = wait_for_frame(&frames, 0, |frame| {
+        acp_waiting_report(frame)
+            && frame["status"] == "busy"
+            && frame["runtimeState"]["waiting"].is_null()
+    })
+    .await;
+    wait_for_frame(&frames, wakeup_busy + 1, |frame| {
+        frame["type"] == "presence_update" && frame["status"] == "idle"
+    })
+    .await;
+    run.app.shutdown().await;
+    (frames, traces)
+}
+
 #[tokio::test]
 async fn antigravity_reactive_wakeup_quota_refusal_without_usage_update_fails_and_goes_idle() {
     tokio::time::timeout(Duration::from_secs(15), async {
-        let _env_guard = crate::tests::test_process_env_lock();
-        let _app_data = ScopedAppDataDir::new("xmatrix-acp-reactive-quota");
-        let config = AcpVendorConfig::generic("antigravity");
-        let (agent, relay, frames, traces, app) = spawn_acp_waiting_fixture_with_traces(
-            "antigravity-reactive-quota",
-            "antigravity",
-            "antigravity-reactive-quota",
-            config.clone(),
-        )
-        .await;
-        let runtime_state = AgentRuntimeStateTracker::new("antigravity_acp");
-        let mut run = start_settled_acp_run(app, &config, &relay, &agent, &runtime_state).await;
-
-        drain_acp_background(&mut run).await;
-
+        let (frames, traces) =
+            run_antigravity_reactive_failure_fixture("antigravity-reactive-quota", None).await;
         wait_for_frame(&frames, 0, |frame| {
             frame["type"] == "agent_lifecycle"
                 && frame["reason"] == "turn_failed"
@@ -1363,15 +1379,6 @@ async fn antigravity_reactive_wakeup_quota_refusal_without_usage_update_fails_an
                 && frame["metadata"]["payload"]["payload"]["reactiveWakeup"] == true
         })
         .await;
-        let recorded = frames.lock().unwrap();
-        let last_status = recorded
-            .iter()
-            .rev()
-            .find(|frame| frame["type"] == "presence_update" && frame["status"].is_string())
-            .and_then(|frame| frame["status"].as_str());
-        assert_eq!(last_status, Some("idle"));
-        drop(recorded);
-        run.app.shutdown().await;
     })
     .await
     .expect("reactive wakeup quota fixture must not hang");
@@ -1380,22 +1387,8 @@ async fn antigravity_reactive_wakeup_quota_refusal_without_usage_update_fails_an
 #[tokio::test]
 async fn antigravity_reactive_wakeup_silence_without_usage_update_times_out_to_idle() {
     tokio::time::timeout(Duration::from_secs(15), async {
-        let _env_guard = crate::tests::test_process_env_lock();
-        let _app_data = ScopedAppDataDir::new("xmatrix-acp-reactive-stall");
-        let _timeout = ScopedAcpTurnTimeout::one_second();
-        let config = AcpVendorConfig::generic("antigravity");
-        let (agent, relay, frames, traces, app) = spawn_acp_waiting_fixture_with_traces(
-            "antigravity-reactive-stall",
-            "antigravity",
-            "antigravity-reactive-stall",
-            config.clone(),
-        )
-        .await;
-        let runtime_state = AgentRuntimeStateTracker::new("antigravity_acp");
-        let mut run = start_settled_acp_run(app, &config, &relay, &agent, &runtime_state).await;
-
-        drain_acp_background(&mut run).await;
-
+        let (frames, traces) =
+            run_antigravity_reactive_failure_fixture("antigravity-reactive-stall", Some(1)).await;
         wait_for_frame(&traces, 0, |frame| {
             frame["metadata"]["payload"]["payload"]["category"] == "stall"
                 && frame["metadata"]["payload"]["payload"]["details"]["stallCode"]
@@ -1410,15 +1403,6 @@ async fn antigravity_reactive_wakeup_silence_without_usage_update_times_out_to_i
                     .is_some_and(|detail| detail.contains("acp_reactive_wakeup_stalled"))
         })
         .await;
-        let recorded = frames.lock().unwrap();
-        let last_status = recorded
-            .iter()
-            .rev()
-            .find(|frame| frame["type"] == "presence_update" && frame["status"].is_string())
-            .and_then(|frame| frame["status"].as_str());
-        assert_eq!(last_status, Some("idle"));
-        drop(recorded);
-        run.app.shutdown().await;
     })
     .await
     .expect("reactive wakeup stall fixture must not hang");
