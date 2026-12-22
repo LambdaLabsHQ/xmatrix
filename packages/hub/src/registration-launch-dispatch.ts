@@ -10,7 +10,9 @@ import { START_INTENT_DECLINED, registrationLaunchChooser } from "./registration
 import { AGENT_INBOX_INSTRUCTIONS, asOpaqueErrorCode, REGISTRATION_PREPARATION_REJECTION_CODES, addressesInstance, digestCanonicalCloneCborV1, existingInstanceMentionScanner, filterOperationalMentions, formatAutoLaunchMention, isAutoSummonCandidateBody, utf8ByteLength } from "@xmatrix/protocol";
 import type { RoutingEvaluator } from "./agent-routing-evaluation";
 import type { AutoLaunchTags, ChannelStandbyCollaboratorHint, HarnessTooOld, LaunchReusePolicy, MachineAgents, OfflineMachine, QuotaExhausted, QuotaRetryRegistration, SpaceAgentRegistrationKey, SpaceLaunchPreviewResponse, SpaceLaunchPreviewSelection } from "@xmatrix/protocol";
+import { connectorMessageWakeTarget } from "./connector-message-delivery";
 import {
+  clearMachineOfflineRestReason,
   PostgresChannelSpaceDirectory, PostgresRegistrationLaunchRepository, PostgresRegistrationRebornRepository,
   PostgresQuotaRetryRepository,
   PostgresSpacePlacementDirectory, PostgresRuntimeRepository, RegistrationAccessError, type AuthorityDatabase,
@@ -545,8 +547,9 @@ export async function wakeRestingInstances(env: Env, input: {
   return value;
 }
 
-/** At most this many waiting Instances wake per reconnect; the rest wake on their next message. */
+/** Page size per shard scan; paginated up to `MACHINE_WAKE_MAX_PAGES` so 101+ Instances never strand. */
 const MACHINE_WAKE_LIMIT = 100;
+const MACHINE_WAKE_MAX_PAGES = 20;
 
 /**
  * A machine's daemon is back: each resting Instance a message could not wake
@@ -556,31 +559,67 @@ const MACHINE_WAKE_LIMIT = 100;
  */
 export async function wakeInstancesAwaitingMachine(env: Env, scope: { ownerUserId: string; machineId: string },
   ports: { shards?: readonly { database: AuthorityDatabase }[]; wake?: typeof wakeRestingInstances;
-    newest?: typeof newestMessageFor } = {}): Promise<number> {
+    newest?: typeof newestMessageFor;
+    clearOffline?: (database: AuthorityDatabase, item: { channelId: string; instanceId: string }) => Promise<unknown> } = {}): Promise<number> {
   const shards = ports.shards ?? createPostgresAuthorityFleet(env, { applicationName: "xmatrix-hub-machine-reconnect",
     statementTimeoutMs: 5_000, transactionTimeoutMs: 10_000, lockTimeoutMs: 2_000 }).physicalShards;
   const wake = ports.wake ?? wakeRestingInstances, newest = ports.newest ?? newestMessageFor;
-  const waiting: Array<{ channelId: string; instanceId: string; ownerUserId: string; awaitingMessageId?: string }> = [];
+  const clearOffline = ports.clearOffline ?? (ports.shards
+    ? undefined
+    : (database: AuthorityDatabase, item: { channelId: string; instanceId: string }) =>
+        clearMachineOfflineRestReason(database, {
+          requestId: `machine-reconnect-clear:${item.instanceId}:${crypto.randomUUID()}`.slice(0, 200),
+          channelId: item.channelId,
+          instanceId: item.instanceId,
+        }));
+  const waiting: Array<{ database: AuthorityDatabase; channelId: string; instanceId: string; ownerUserId: string; awaitingMessageId?: string }> = [];
   for (const { database } of shards) {
-    const rows = await database.transaction({ requestId: `machine-reconnect-instances:${crypto.randomUUID()}`,
-      operation: "registration.machine.waiting-instances", statement: "single_read" }, tx => tx.query<{ channel_id: string; instance_id: string;
-        awaiting_message_id?: string | null }>({
-      name: "machine_waiting_instances_v2",
-      text: `SELECT i.channel_id,i.instance_id,NULLIF(r.metadata_json->>'wakeAwaitingMessageId','') AS awaiting_message_id
-        FROM data.instances i
-        JOIN data.run_agent_registrations b ON b.run_id=i.run_id
-        LEFT JOIN data.runs r ON r.run_id=i.run_id
-        WHERE i.rest_state IN ('sleeping','interrupted') AND i.rest_reason=$3
-          AND b.owner_user_id=$1 AND b.machine_id=$2 LIMIT ${MACHINE_WAKE_LIMIT}`,
-      values: [scope.ownerUserId, scope.machineId, MACHINE_OFFLINE_REST_REASON], maxRows: MACHINE_WAKE_LIMIT }));
-    for (const row of rows) waiting.push({ channelId: String(row.channel_id), instanceId: String(row.instance_id),
-      ownerUserId: scope.ownerUserId,
-      ...(typeof row.awaiting_message_id === "string" && row.awaiting_message_id
-        ? { awaitingMessageId: row.awaiting_message_id } : {}) });
+    let cursor: { channelId: string; instanceId: string } | undefined;
+    for (let pageIndex = 0; pageIndex < MACHINE_WAKE_MAX_PAGES; pageIndex += 1) {
+      const currentCursor = cursor;
+      const rows = await database.transaction({ requestId: `machine-reconnect-instances:${crypto.randomUUID()}`,
+        operation: "registration.machine.waiting-instances", statement: "single_read" }, tx => tx.query<{ channel_id: string; instance_id: string;
+          awaiting_message_id?: string | null }>({
+        name: currentCursor ? "machine_waiting_instances_v3_paged" : "machine_waiting_instances_v2",
+        text: currentCursor
+          ? `SELECT i.channel_id,i.instance_id,NULLIF(r.metadata_json->>'wakeAwaitingMessageId','') AS awaiting_message_id
+              FROM data.instances i
+              JOIN data.run_agent_registrations b ON b.run_id=i.run_id
+              LEFT JOIN data.runs r ON r.run_id=i.run_id
+              WHERE i.rest_state IN ('sleeping','interrupted') AND i.rest_reason=$3
+                AND b.owner_user_id=$1 AND b.machine_id=$2
+                AND (i.channel_id, i.instance_id) > ($4, $5)
+              ORDER BY i.channel_id ASC, i.instance_id ASC
+              LIMIT ${MACHINE_WAKE_LIMIT}`
+          : `SELECT i.channel_id,i.instance_id,NULLIF(r.metadata_json->>'wakeAwaitingMessageId','') AS awaiting_message_id
+              FROM data.instances i
+              JOIN data.run_agent_registrations b ON b.run_id=i.run_id
+              LEFT JOIN data.runs r ON r.run_id=i.run_id
+              WHERE i.rest_state IN ('sleeping','interrupted') AND i.rest_reason=$3
+                AND b.owner_user_id=$1 AND b.machine_id=$2
+              ORDER BY i.channel_id ASC, i.instance_id ASC
+              LIMIT ${MACHINE_WAKE_LIMIT}`,
+        values: currentCursor
+          ? [scope.ownerUserId, scope.machineId, MACHINE_OFFLINE_REST_REASON, currentCursor.channelId, currentCursor.instanceId]
+          : [scope.ownerUserId, scope.machineId, MACHINE_OFFLINE_REST_REASON],
+        maxRows: MACHINE_WAKE_LIMIT }));
+      for (const row of rows) waiting.push({ database, channelId: String(row.channel_id), instanceId: String(row.instance_id),
+        ownerUserId: scope.ownerUserId,
+        ...(typeof row.awaiting_message_id === "string" && row.awaiting_message_id
+          ? { awaitingMessageId: row.awaiting_message_id } : {}) });
+      if (rows.length < MACHINE_WAKE_LIMIT) break;
+      const last = rows[rows.length - 1]!;
+      cursor = { channelId: String(last.channel_id), instanceId: String(last.instance_id) };
+    }
   }
-  const woken = await Promise.allSettled(waiting.map(async item => {
+  const woken = await Promise.allSettled(waiting.map(async ({ database, ...item }) => {
     const prompt = await newest(env, item);
-    if (!prompt) return;
+    if (!prompt) {
+      if (clearOffline) {
+        await clearOffline(database, { channelId: item.channelId, instanceId: item.instanceId }).catch(() => {});
+      }
+      return;
+    }
     await wake(env, { commandId: `machine-wake:${prompt.messageId}:${item.instanceId}`.slice(0, 200),
       channelId: item.channelId, sourceMessageId: prompt.messageId, targetInstanceId: item.instanceId,
       ...(prompt.entityVersion ? { sourceEntityVersion: prompt.entityVersion } : {}), prompt: prompt.body });
@@ -629,17 +668,37 @@ async function newestMessageFor(env: Env, input: { channelId: string; instanceId
 export function machineWakePrompt(rows: readonly Record<string, unknown>[],
   input: { instanceId: string; awaitingMessageId?: string }): { messageId: string; body: string; entityVersion?: number } | undefined {
   const prompt = (candidates: readonly Record<string, unknown>[]) => candidates
-    .map(row => ({ messageId: row.messageId, sequence: row.sequence, entityVersion: row.entityVersion,
-      body: postgresProductMessage(row).body }))
-    .filter(message => typeof message.messageId === "string" && typeof message.body === "string" && message.body)
+    .map(row => {
+      const product = postgresProductMessage(row);
+      const body = typeof product.body === "string" && product.body
+        ? product.body
+        : Array.isArray(product.attachments) && product.attachments.length > 0
+          ? `[${product.attachments.length} attachment${product.attachments.length === 1 ? "" : "s"}]`
+          : "";
+      return { messageId: row.messageId, sequence: row.sequence, entityVersion: row.entityVersion, body };
+    })
+    .filter(message => typeof message.messageId === "string" && message.body.length > 0)
     .sort((a, b) => Number(b.sequence) - Number(a.sequence))
-    .map(message => ({ messageId: message.messageId as string, body: message.body as string,
+    .map(message => ({ messageId: message.messageId as string, body: message.body,
       ...(Number(message.entityVersion) > 1 ? { entityVersion: Number(message.entityVersion) } : {}) }))[0];
   const live = rows.filter(row => !row.recalledAt && !row.deletedAt);
   const awaited = input.awaitingMessageId
     ? prompt(live.filter(row => row.messageId === input.awaitingMessageId)) : undefined;
-  return awaited ?? prompt(live.filter(row => (row.senderKind === "user" || row.senderKind === "agent") &&
-    row.senderId !== input.instanceId && row.messageKind === "xmatrix.message.text"));
+  return awaited ?? prompt(live.filter(row => {
+    if (row.messageKind !== "xmatrix.message.text") return false;
+    if ((row.senderKind === "user" || row.senderKind === "agent") && row.senderId !== input.instanceId) {
+      return true;
+    }
+    if (row.senderKind === "app") {
+      const product = postgresProductMessage(row);
+      const wakeTarget = connectorMessageWakeTarget({
+        from: { kind: "app" },
+        metadata: product.metadata,
+      });
+      return wakeTarget !== false && (!wakeTarget.instanceId || wakeTarget.instanceId === input.instanceId);
+    }
+    return false;
+  }));
 }
 
 /** Records what a source Instance's refused turn used up of its provider quota. */

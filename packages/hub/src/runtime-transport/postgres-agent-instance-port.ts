@@ -188,6 +188,7 @@ interface TrackedAgentBlockStream {
   readonly from?: MessageSender;
   readonly since?: number;
   readonly baseBody?: string;
+  readonly expectedEntityVersion?: number;
   readonly principal: {
     readonly kind: "agent";
     readonly id: string;
@@ -1904,6 +1905,7 @@ export class PostgresAgentInstancePort implements AgentInstanceSocketBackend {
       mode: parsed.mode,
       ...(parsed.initialText !== undefined ? { initialText: parsed.initialText } : {}),
       ...(parsed.baseBody !== undefined ? { baseBody: parsed.baseBody } : {}),
+      ...(parsed.expectedEntityVersion !== undefined ? { expectedEntityVersion: parsed.expectedEntityVersion } : {}),
       ...(parsed.placement ? { placement: parsed.placement } : {}),
       ...(parsed.mode === "create" ? { from: sender, since } : {}),
       ...(minLiveRev > 0 ? { minLiveRev } : {}),
@@ -1919,6 +1921,7 @@ export class PostgresAgentInstancePort implements AgentInstanceSocketBackend {
         ...(parsed.placement ? { placement: parsed.placement } : {}),
         ...(parsed.mode === "create" ? { from: sender, since } : {}),
         ...(parsed.baseBody !== undefined ? { baseBody: parsed.baseBody } : {}),
+        ...(parsed.expectedEntityVersion !== undefined ? { expectedEntityVersion: parsed.expectedEntityVersion } : {}),
         principal,
         streamedText: initialText,
         lastSeq: 0,
@@ -1997,6 +2000,7 @@ export class PostgresAgentInstancePort implements AgentInstanceSocketBackend {
           initialText: nextText,
           initialSeq: parsed.seq,
           ...(tracked.baseBody !== undefined ? { baseBody: tracked.baseBody } : {}),
+          ...(tracked.expectedEntityVersion !== undefined ? { expectedEntityVersion: tracked.expectedEntityVersion } : {}),
           ...(tracked.placement ? { placement: tracked.placement } : {}),
           ...(tracked.from ? { from: tracked.from } : {}),
           ...(tracked.since !== undefined ? { since: tracked.since } : {}),
@@ -2132,6 +2136,9 @@ export class PostgresAgentInstancePort implements AgentInstanceSocketBackend {
           mode: trackedBeforeClose.mode,
           initialText: recoveryBody,
           ...(trackedBeforeClose.baseBody !== undefined ? { baseBody: trackedBeforeClose.baseBody } : {}),
+          ...(trackedBeforeClose.expectedEntityVersion !== undefined
+            ? { expectedEntityVersion: trackedBeforeClose.expectedEntityVersion }
+            : {}),
           ...(trackedBeforeClose.placement ? { placement: trackedBeforeClose.placement } : {}),
           ...(trackedBeforeClose.from ? { from: trackedBeforeClose.from } : {}),
           ...(trackedBeforeClose.since !== undefined ? { since: trackedBeforeClose.since } : {}),

@@ -836,6 +836,7 @@ export class ChannelBlockDoHost {
         mode?: BlockStreamMode;
         initialText?: string;
         baseBody?: string;
+        expectedEntityVersion?: number;
         placement?: BlockStreamPlacement;
         from?: MessageSender;
         since?: number;
@@ -879,6 +880,11 @@ export class ChannelBlockDoHost {
         mode: payload.mode,
         ...(typeof payload.initialText === "string" ? { initialText: payload.initialText } : {}),
         ...(typeof payload.baseBody === "string" ? { baseBody: payload.baseBody } : {}),
+        ...(typeof payload.expectedEntityVersion === "number" &&
+          Number.isSafeInteger(payload.expectedEntityVersion) &&
+          payload.expectedEntityVersion >= 1
+          ? { expectedEntityVersion: payload.expectedEntityVersion }
+          : {}),
         ...(payload.placement ? { placement: payload.placement } : {}),
         ...(payload.from ? { from: payload.from } : {}),
         ...(typeof payload.since === "number" ? { since: payload.since } : {}),

@@ -1053,11 +1053,25 @@ export function registerChannelMessageRoutes(app: Hono<{ Bindings: Env }>): void
     headers.set("x-xmatrix-channel-block-ticket", protocol.slice(CHANNEL_BLOCK_YJS_SUBPROTOCOL_PREFIX.length));
     return stub.fetch(new Request("https://page-session/ws-channel-block", { headers }));
   });
+  const parseExpectedEntityVersion = (value: unknown): { ok: true; value?: number } | { ok: false; error: string } => {
+    if (value === undefined || value === null || value === "") return { ok: true };
+    if (typeof value === "number") {
+      if (!Number.isSafeInteger(value) || value < 1) {
+        return { ok: false, error: "expectedEntityVersion must be a positive integer" };
+      }
+      return { ok: true, value };
+    }
+    if (typeof value === "string" && /^[1-9][0-9]*$/u.test(value)) {
+      const parsed = Number(value);
+      if (Number.isSafeInteger(parsed) && parsed >= 1) return { ok: true, value: parsed };
+    }
+    return { ok: false, error: "expectedEntityVersion must be a positive integer" };
+  };
   const executeMove = async (
     c: MessageRouteContext,
     mutation: Exclude<Awaited<ReturnType<typeof messageMutationContext>>, Response>,
     kind: "move-message" | "revert-message-move",
-    extra?: { afterMessageId?: string; underMessageId?: string },
+    extra?: { afterMessageId?: string; underMessageId?: string; expectedEntityVersion?: number },
   ) => {
     const { channelId, messageId, principal } = mutation;
     const result = await channelMessageResult(() =>
@@ -1083,15 +1097,33 @@ export function registerChannelMessageRoutes(app: Hono<{ Bindings: Env }>): void
     }
     const placement = parsePlacementAnchors(rawBody as { afterMessageId?: unknown; underMessageId?: unknown }, true);
     if (!placement.ok) return c.json({ error: placement.error }, 400);
+    const expectedVersion = parseExpectedEntityVersion(
+      (rawBody as { expectedEntityVersion?: unknown }).expectedEntityVersion ?? c.req.query("expectedEntityVersion"),
+    );
+    if (!expectedVersion.ok) return c.json({ error: expectedVersion.error }, 400);
     return executeMove(c, mutation, "move-message", {
       ...(placement.afterMessageId !== undefined ? { afterMessageId: placement.afterMessageId } : {}),
       ...(placement.underMessageId !== undefined ? { underMessageId: placement.underMessageId } : {}),
+      ...(expectedVersion.value !== undefined ? { expectedEntityVersion: expectedVersion.value } : {}),
     });
   }));
   app.post("/api/channels/:channelId/messages/:messageId/move/revert", (c) => jsonErrors(c, async () => {
     const mutation = await messageMutationContext(c);
     if (mutation instanceof Response) return mutation;
-    return executeMove(c, mutation, "revert-message-move");
+    const rawBody = await c.req.json().catch(() => ({}));
+    const bodyObj = rawBody && typeof rawBody === "object" && !Array.isArray(rawBody)
+      ? rawBody as { expectedEntityVersion?: unknown }
+      : {};
+    const expectedVersion = parseExpectedEntityVersion(
+      bodyObj.expectedEntityVersion ?? c.req.query("expectedEntityVersion"),
+    );
+    if (!expectedVersion.ok) return c.json({ error: expectedVersion.error }, 400);
+    return executeMove(
+      c,
+      mutation,
+      "revert-message-move",
+      expectedVersion.value !== undefined ? { expectedEntityVersion: expectedVersion.value } : undefined,
+    );
   }));
   app.get("/api/channels/:channelId/messages/:messageId/moves", (c) => jsonErrors(c, async () => {
     const mutation = await messageMutationContext(c);

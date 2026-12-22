@@ -9,7 +9,7 @@
 //! watchers are told a local reply was given up, and the Agent hears why as
 //! its conversation's next turn, the way it hears what did not reach a page.
 
-use std::collections::{HashMap, VecDeque};
+use std::collections::{HashMap, HashSet, VecDeque};
 use std::path::PathBuf;
 use std::sync::{Arc, LazyLock, Mutex};
 use std::time::Duration;
@@ -17,8 +17,9 @@ use std::time::Duration;
 use tokio::sync::{mpsc, oneshot};
 use xmatrix_cli_channel::{
     EditMessageOptions, MarkedControl, MarkedQuestionReceipt, MarkedReply, MoveTarget,
-    ReplyAuthor, edit_marked_reply_with_options, execute_marked_control,
-    fetch_document_section, resolve_channel_sequence, send_marked_question, send_marked_reply,
+    ReplyAuthor, edit_marked_reply_with_options, execute_marked_control_with_version,
+    fetch_document_section_snapshot, resolve_channel_sequence, send_marked_question,
+    send_marked_reply,
 };
 use xmatrix_cli_core::agent_instance_connection::{
     AgentInstanceConnectionClient, BlockStreamCloseError, BlockStreamCloseRequest,
@@ -192,8 +193,11 @@ pub(crate) const SELF_BLOCK_REF: &str = "self";
 struct ChannelBlockIndex {
     seq_to_id: HashMap<u64, String>,
     bodies: HashMap<String, String>,
+    versions: HashMap<String, u64>,
+    tombstoned: HashSet<String>,
     // FIFO eviction only. Placement and authorship come from the Hub.
     order: VecDeque<String>,
+    tombstone_order: VecDeque<String>,
 }
 
 static BLOCK_INDEX: LazyLock<Mutex<HashMap<String, ChannelBlockIndex>>> =
@@ -217,17 +221,46 @@ pub(crate) fn remember_channel_block(
     sequence: Option<u64>,
     body: Option<&str>,
 ) {
+    remember_channel_block_versioned(channel_id, message_id, sequence, body, None);
+}
+
+/// Version-monotonic & tombstone-safe block index update (`D5-05`).
+pub(crate) fn remember_channel_block_versioned(
+    channel_id: &str,
+    message_id: &str,
+    sequence: Option<u64>,
+    body: Option<&str>,
+    entity_version: Option<u64>,
+) {
+    let incoming_version = entity_version.filter(|&v| v >= 1);
     with_channel_block(channel_id, message_id, |entry| {
+        if entry.tombstoned.contains(message_id) {
+            return;
+        }
+        if let (Some(incoming), Some(&held)) = (incoming_version, entry.versions.get(message_id))
+            && incoming < held
+        {
+            return;
+        }
+        if let Some(version) = incoming_version {
+            entry
+                .versions
+                .entry(message_id.to_string())
+                .and_modify(|held| *held = (*held).max(version))
+                .or_insert(version);
+        }
         if let Some(seq) = sequence {
             entry.seq_to_id.insert(seq, message_id.to_string());
         }
-        if let Some(body) = body
-            && entry.bodies.insert(message_id.into(), body.into()).is_none()
-        {
-            entry.order.push_back(message_id.to_string());
-            while entry.order.len() > MAX_INDEXED_BLOCKS_PER_CHANNEL {
-                if let Some(evicted) = entry.order.pop_front() {
-                    entry.bodies.remove(&evicted);
+        if let Some(body) = body {
+            let is_new = entry.bodies.insert(message_id.into(), body.into()).is_none();
+            if is_new {
+                entry.order.push_back(message_id.to_string());
+                while entry.order.len() > MAX_INDEXED_BLOCKS_PER_CHANNEL {
+                    if let Some(evicted) = entry.order.pop_front() {
+                        entry.bodies.remove(&evicted);
+                        entry.versions.remove(&evicted);
+                    }
                 }
             }
         }
@@ -244,25 +277,57 @@ pub(crate) fn remember_history_block(
         &message.channel_id
     };
     if message.recalled_at.is_some() || message.deleted_at.is_some() {
-        forget_channel_block(key, &message.message_id);
+        tombstone_channel_block(key, &message.message_id, message.entity_version);
     } else {
-        remember_channel_block(key, &message.message_id, message.sequence, Some(&message.body));
+        remember_channel_block_versioned(
+            key,
+            &message.message_id,
+            message.sequence,
+            Some(&message.body),
+            message.entity_version,
+        );
     }
 }
 
-fn forget_channel_block(channel_id: &str, id: &str) {
+fn tombstone_channel_block(channel_id: &str, id: &str, entity_version: Option<u64>) {
     if let Some(turn) = active_turn(channel_id) {
         turn.forget(id);
     }
-    forget_cached_block(channel_id, id);
+    with_channel_block(channel_id, id, |entry| {
+        entry.bodies.remove(id);
+        entry.order.retain(|key| key != id);
+        entry.seq_to_id.retain(|_, value| value != id);
+        if let Some(version) = entity_version.filter(|&v| v >= 1) {
+            entry
+                .versions
+                .entry(id.to_string())
+                .and_modify(|held| *held = (*held).max(version))
+                .or_insert(version);
+        }
+        if entry.tombstoned.insert(id.to_string()) {
+            entry.tombstone_order.push_back(id.to_string());
+            while entry.tombstone_order.len() > MAX_INDEXED_BLOCKS_PER_CHANNEL {
+                if let Some(evicted) = entry.tombstone_order.pop_front() {
+                    entry.tombstoned.remove(&evicted);
+                    entry.versions.remove(&evicted);
+                }
+            }
+        }
+    });
+}
+
+#[cfg(test)]
+fn forget_channel_block(channel_id: &str, id: &str) {
+    tombstone_channel_block(channel_id, id, None);
 }
 
 fn forget_cached_block(channel_id: &str, id: &str) {
     let mut index = locked(&BLOCK_INDEX);
-    if let Some(entry) = index.get_mut(channel_id)
-        && entry.bodies.remove(id).is_some()
-    {
-        entry.order.retain(|key| key != id);
+    if let Some(entry) = index.get_mut(channel_id) {
+        if entry.bodies.remove(id).is_some() {
+            entry.order.retain(|key| key != id);
+        }
+        entry.seq_to_id.retain(|_, value| value != id);
     }
 }
 
@@ -292,10 +357,25 @@ fn resolve_block_ref(channel_id: &str, raw_ref: &str) -> Result<String, String> 
     })
 }
 
+#[cfg(test)]
 pub(crate) fn known_block_body(channel_id: &str, message_id: &str) -> Option<String> {
     locked(&BLOCK_INDEX)
         .get(channel_id)
         .and_then(|entry| entry.bodies.get(message_id).cloned())
+}
+
+pub(crate) fn known_block_version(channel_id: &str, message_id: &str) -> Option<u64> {
+    locked(&BLOCK_INDEX)
+        .get(channel_id)
+        .and_then(|entry| entry.versions.get(message_id).copied())
+}
+
+pub(crate) fn known_block_snapshot(channel_id: &str, message_id: &str) -> Option<(String, Option<u64>)> {
+    let index = locked(&BLOCK_INDEX);
+    let entry = index.get(channel_id)?;
+    let body = entry.bodies.get(message_id)?.clone();
+    let version = entry.versions.get(message_id).copied();
+    Some((body, version))
 }
 
 pub(crate) fn known_block_sequence(channel_id: &str, message_id: &str) -> Option<u64> {
@@ -636,42 +716,11 @@ pub(crate) fn progress_size(attrs: &SayAttrs, prior: Option<usize>, body: &str) 
     Some(if size <= MAX_COALESCED_BODY_BYTES { size } else { body.len() })
 }
 
-fn is_mention_open_boundary(ch: char) -> bool {
-    ch.is_whitespace()
-        || matches!(
-            ch,
-            '(' | '['
-                | '{'
-                | '"'
-                | '\''
-                | '“'
-                | '”'
-                | '‘'
-                | '’'
-                | '（'
-                | '）'
-                | '【'
-                | '】'
-                | '《'
-                | '》'
-                | '「'
-                | '」'
-                | '『'
-                | '』'
-                | '、'
-                | '，'
-                | '。'
-                | '；'
-                | '：'
-                | '！'
-                | '？'
-        )
-}
-
 /// Whether `body` contains an operational `@mention` outside code spans,
 /// fenced code blocks, and blockquotes that may notify or wake someone.
-/// Replies that address someone stay standalone messages rather than coalescing
-/// into the execution's progress block.
+/// Backed by `xmatrix_cli_core::message_interaction::mention_boundaries_ok`
+/// so CJK scripts, markdown emphasis wrappers, and close boundaries match
+/// `message-interaction-grammar.json`.
 pub(crate) fn contains_wake_mention(body: &str) -> bool {
     if !body.contains('@') && !body.contains('＠') {
         return false;
@@ -703,13 +752,13 @@ pub(crate) fn contains_wake_mention(body: &str) -> bool {
         if indent <= 3 && trimmed_indent.starts_with('>') {
             continue;
         }
-        let chars: Vec<char> = raw_line.chars().collect();
+        let chars: Vec<(usize, char)> = raw_line.char_indices().collect();
         let mut i = 0;
         let mut inline_ticks: Option<usize> = None;
         while i < chars.len() {
-            if chars[i] == '`' {
+            if chars[i].1 == '`' {
                 let start = i;
-                while i < chars.len() && chars[i] == '`' {
+                while i < chars.len() && chars[i].1 == '`' {
                     i += 1;
                 }
                 let run = i - start;
@@ -720,13 +769,35 @@ pub(crate) fn contains_wake_mention(body: &str) -> bool {
                 }
                 continue;
             }
-            if inline_ticks.is_none() && (chars[i] == '@' || chars[i] == '＠') {
-                let boundary_ok = i == 0 || is_mention_open_boundary(chars[i - 1]);
+            if inline_ticks.is_none() && (chars[i].1 == '@' || chars[i].1 == '＠') {
+                let at_byte = chars[i].0;
+                let mut end = i + 1;
                 let target_ok = chars
-                    .get(i + 1)
-                    .is_some_and(|next| next.is_alphanumeric() || *next == '_');
-                if boundary_ok && target_ok {
-                    return true;
+                    .get(end)
+                    .is_some_and(|(_, next)| next.is_alphanumeric() || *next == '_');
+                if target_ok {
+                    while let Some(&(_, ch)) = chars.get(end) {
+                        if ch.is_alphanumeric()
+                            || matches!(ch, '_' | '-')
+                            || (ch == ':'
+                                && chars.get(end + 1).is_some_and(|(_, next)| {
+                                    next.is_alphanumeric() || *next == '_'
+                                }))
+                        {
+                            end += 1;
+                        } else {
+                            break;
+                        }
+                    }
+                    let tail_byte = chars
+                        .get(end)
+                        .map_or(raw_line.len(), |&(byte_idx, _)| byte_idx);
+                    if xmatrix_cli_core::message_interaction::mention_boundaries_ok(
+                        &raw_line[..at_byte],
+                        &raw_line[tail_byte..],
+                    ) {
+                        return true;
+                    }
                 }
             }
             i += 1;
@@ -1379,6 +1450,20 @@ async fn send_reply(send: Outgoing) {
                         }
                     }
                 };
+                let expected_control_version = match &resolved_control {
+                    MarkedControl::MoveMessage { message_id, .. } => {
+                        known_block_version(&channel_id, message_id)
+                    }
+                    MarkedControl::DeleteMessage {
+                        message_id,
+                        channel,
+                        ..
+                    } => {
+                        let target = channel.as_deref().unwrap_or(&channel_id);
+                        known_block_version(target, message_id)
+                    }
+                    _ => None,
+                };
                 let result = with_auth_refresh_retry(&relay, AUTH_REFRESH_WAIT, |hub_url, token| {
                     let author = ReplyAuthor {
                         agent_name: &agent.name,
@@ -1390,7 +1475,7 @@ async fn send_reply(send: Outgoing) {
                     let resolved_control = &resolved_control;
                     let final_for = final_for.as_deref();
                     async move {
-                        execute_marked_control(
+                        execute_marked_control_with_version(
                             &hub_url,
                             &token,
                             channel_id,
@@ -1398,6 +1483,7 @@ async fn send_reply(send: Outgoing) {
                             resolved_control,
                             body,
                             final_for,
+                            expected_control_version,
                         )
                         .await
                     }
@@ -1412,6 +1498,7 @@ async fn send_reply(send: Outgoing) {
                         } = &resolved_control
                         {
                             let target = channel.as_deref().unwrap_or(&channel_id);
+                            tombstone_channel_block(target, message_id, expected_control_version);
                             forget_target(target, message_id);
                         }
                         if let Some(block_id) = outcome.block_id.as_deref() {
@@ -1472,11 +1559,12 @@ async fn send_reply(send: Outgoing) {
         match relay.close_block_stream(close_req).await {
             Ok(outcome) => {
                 let committed_body = outcome.body.as_deref().unwrap_or(&rendered_body);
-                remember_channel_block(
+                remember_channel_block_versioned(
                     &channel_id,
                     &bs.block_id,
                     outcome.sequence,
                     Some(committed_body),
+                    outcome.entity_version,
                 );
                 reply.turn.confirm(&reply.reply.message_id, &bs.block_id, committed_body.len());
                 self::sent(&channel_id, &bs.block_id, outcome.sequence, &rendered_body);
@@ -1520,11 +1608,11 @@ async fn send_reply(send: Outgoing) {
     let append = reply.edit.is_none() && !patch && resolved_target.is_some();
     // Pin the hunk and its eventual quote to the same authorized snapshot.
     // A failed refresh must not reuse a body from an earlier execution.
-    let base = if patch && let Some(id) = resolved_target.as_deref() {
+    let (base, expected_entity_version) = if patch && let Some(id) = resolved_target.as_deref() {
         match with_auth_refresh_retry(&relay, AUTH_REFRESH_WAIT, |hub_url, token| async move {
-            fetch_document_section(&hub_url, &token, target_channel, id).await
+            fetch_document_section_snapshot(&hub_url, &token, target_channel, id).await
         }).await {
-            Ok(body) => Some(body),
+            Ok(snapshot) => (Some(snapshot.body), snapshot.entity_version),
             Err(reason) => {
                 if is_missing_or_uneditable(&reason) {
                     forget_target(target_channel, id);
@@ -1533,8 +1621,21 @@ async fn send_reply(send: Outgoing) {
                 return;
             }
         }
+    } else if append {
+        match resolved_target
+            .as_deref()
+            .and_then(|id| known_block_snapshot(target_channel, id))
+        {
+            Some((body, version)) => (Some(body), version),
+            None => (None, None),
+        }
     } else {
-        resolved_target.as_deref().and_then(|id| known_block_body(target_channel, id))
+        (
+            None,
+            resolved_target
+                .as_deref()
+                .and_then(|id| known_block_version(target_channel, id)),
+        )
     };
     let prepared = if patch {
         let Some(id) = resolved_target.as_deref() else {
@@ -1582,7 +1683,8 @@ async fn send_reply(send: Outgoing) {
     let edit = if let Some(id) = resolved_target.as_deref().filter(|_| !append || prepared.is_some()) {
         let body = prepared.as_deref().unwrap_or(&rendered_body);
         let options = EditMessageOptions {
-            base_body: prepared.as_ref().and(base.as_deref()),
+            base_body: base.as_deref(),
+            expected_entity_version,
         };
         let result = with_auth_refresh_retry(&relay, AUTH_REFRESH_WAIT, |hub_url, token| async move {
             edit_marked_reply_with_options(&hub_url, &token, target_channel, id, body, options)
@@ -2586,5 +2688,42 @@ Summary: new
         set_final_reference(Some((channel.into(), "exec-3".into())));
         assert_eq!(resolve_known_block_id(channel, SELF_BLOCK_REF), None);
         set_final_reference(None);
+    }
+
+    #[test]
+    fn block_index_versioned_updates_are_monotonic_and_tombstones_never_resurrect() {
+        let channel = "chan-monotonic-version-test";
+        let block_id = "blk-mono-1";
+        remember_channel_block_versioned(channel, block_id, Some(10), Some("v2"), Some(2));
+        assert_eq!(
+            known_block_snapshot(channel, block_id),
+            Some(("v2".to_string(), Some(2)))
+        );
+        // Stale v1 must not regress cached body or version.
+        remember_channel_block_versioned(channel, block_id, Some(10), Some("v1-stale"), Some(1));
+        assert_eq!(
+            known_block_snapshot(channel, block_id),
+            Some(("v2".to_string(), Some(2)))
+        );
+        // Newer v3 advances monotonically.
+        remember_channel_block_versioned(channel, block_id, Some(10), Some("v3"), Some(3));
+        assert_eq!(
+            known_block_snapshot(channel, block_id),
+            Some(("v3".to_string(), Some(3)))
+        );
+        // Tombstone permanently prevents stale resurrection.
+        tombstone_channel_block(channel, block_id, Some(4));
+        assert_eq!(known_block_snapshot(channel, block_id), None);
+        remember_channel_block_versioned(channel, block_id, Some(10), Some("v4-zombie"), Some(4));
+        assert_eq!(known_block_snapshot(channel, block_id), None);
+    }
+
+    #[test]
+    fn wake_mention_detection_matches_cjk_and_markdown_boundaries() {
+        assert!(contains_wake_mention("请@claude:1看一下"));
+        assert!(contains_wake_mention("**@claude:1** 请确认"));
+        assert!(contains_wake_mention("（@codex:2）继续"));
+        assert!(!contains_wake_mention("user@example.com"));
+        assert!(!contains_wake_mention("`@claude:1`"));
     }
 }

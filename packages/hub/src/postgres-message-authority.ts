@@ -2908,11 +2908,18 @@ export async function postgresMessageMove(
       !Array.isArray(input.actorSnapshot)
     ? input.actorSnapshot as Record<string, unknown>
     : undefined;
+  const expectedEntityVersion =
+    typeof input.expectedEntityVersion === "number" &&
+    Number.isSafeInteger(input.expectedEntityVersion) &&
+    input.expectedEntityVersion >= 1
+      ? input.expectedEntityVersion
+      : undefined;
   const requestDigest = await sha256Hex(canonicalJson(JSON.parse(JSON.stringify({
     kind,
     channelId: ctx.channelId,
     messageId,
     principal: ctx.actor,
+    ...(expectedEntityVersion !== undefined ? { expectedEntityVersion } : {}),
     ...(typeof input.afterMessageId === "string" ? { afterMessageId: input.afterMessageId } : {}),
     ...(typeof input.underMessageId === "string" ? { underMessageId: input.underMessageId } : {}),
   }))));
@@ -2920,6 +2927,7 @@ export async function postgresMessageMove(
     requestId: ctx.requestId, commandId: ctx.commandId, requestDigest,
     spaceId: ctx.spaceId, channelId: ctx.channelId, messageId,
     principal: ctx.actor, actorSnapshot,
+    ...(expectedEntityVersion !== undefined ? { expectedEntityVersion } : {}),
   };
   const committed = kind === "move-message"
     ? await ctx.messages.moveMessage({

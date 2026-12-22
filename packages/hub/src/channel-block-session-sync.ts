@@ -300,6 +300,7 @@ export function openLiveChannelBlockStream(
     mode: BlockStreamMode;
     initialText?: string;
     baseBody?: string;
+    expectedEntityVersion?: number;
     placement?: BlockStreamPlacement;
     from?: MessageSender;
     since?: number;
