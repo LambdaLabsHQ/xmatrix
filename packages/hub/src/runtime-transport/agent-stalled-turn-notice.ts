@@ -1,10 +1,5 @@
 import type { AgentRuntimeState } from "@xmatrix/protocol";
 
-/**
- * Active unrecovered stall episode for an Instance in its Channel, so
- * consecutive stalled turns update one living notice in place instead of
- * stacking duplicate warning blocks.
- */
 export interface ActiveStalledTurnNotice {
   readonly noticeId: string;
   readonly channelId: string;
@@ -27,13 +22,6 @@ export interface StalledTurnNoticePlan {
   readonly updateNoticeId?: string;
 }
 
-/**
- * What the Channel is told when an Agent's turn stops making progress. The
- * host reports the fact (a turn it is running made no progress since a time:
- * `issue.kind === "stalled"`); the Hub decides it is worth saying, once per
- * stall episode (updating in place if consecutive turns keep stalling without
- * recovery), so nobody waits on a blank reply or sees stacked duplicates.
- */
 export function stalledTurnNotice(input: {
   previous?: AgentRuntimeState;
   next?: AgentRuntimeState;
@@ -48,14 +36,9 @@ export function stalledTurnNotice(input: {
   const previous = input.previous?.issue;
   if (previous?.kind === "stalled" && previous.sinceMillis === issue.sinceMillis) return undefined;
   const replyToMessageId = input.next.activeMessageId;
-  if (!replyToMessageId) return undefined;
-  if (input.next.activeChannelId && input.next.activeChannelId !== input.channelId) return undefined;
-  const active = input.activeNotice && input.activeNotice.channelId === input.channelId
-    ? input.activeNotice
-    : undefined;
-  if (active && active.lastSinceMillis === issue.sinceMillis && active.lastReplyToMessageId === replyToMessageId) {
-    return undefined;
-  }
+  if (!replyToMessageId || (input.next.activeChannelId && input.next.activeChannelId !== input.channelId)) return undefined;
+  const active = input.activeNotice?.channelId === input.channelId ? input.activeNotice : undefined;
+  if (active && active.lastSinceMillis === issue.sinceMillis && active.lastReplyToMessageId === replyToMessageId) return undefined;
   const sinceMillis = active ? Math.min(active.firstSinceMillis, issue.sinceMillis) : issue.sinceMillis;
   const stalledTurns = active ? active.stalledTurns + 1 : 1;
   const minutes = Math.max(1, Math.round((input.now - sinceMillis) / 60_000));
@@ -75,11 +58,6 @@ export function stalledTurnNotice(input: {
   };
 }
 
-/**
- * A best-effort system notice: when the authority refuses only the reply
- * target (the turn's message was recalled or deleted first), say the notice at
- * the top level instead of failing it — the host's fact still matters.
- */
 export async function appendNoticeWithReplyFallback(
   append: (replyToMessageId: string | undefined) => Promise<unknown>,
   replyToMessageId: string,

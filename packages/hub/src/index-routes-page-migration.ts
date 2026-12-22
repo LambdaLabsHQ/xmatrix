@@ -1,19 +1,12 @@
 import { PostgresPageMigrationRepository } from "@xmatrix/db";
 import type { Hono } from "hono";
-import { createPostgresAuthorityDatabase } from "./postgres-authority-fleet";
-import { runPrincipalOf } from "./run-principal";
 import { launchTargetRepos } from "./launch-target-repositories";
 import { startPageImport } from "./page-import";
-import { hubRouter, NO_STORE, readJsonObject, stringList, trimmedString } from "./route-helpers";
+import { createPostgresAuthorityDatabase } from "./postgres-authority-fleet";
+import { hubRouter, NO_STORE, plainObject, readJsonObject, stringList, trimmedString, type HubContext } from "./route-helpers";
+import { runPrincipalOf, type RunPrincipal } from "./run-principal";
 import type { Env } from "./types";
 
-/**
- * A Space's move to pages (docs/design/pages-and-conversations-migration.md §3):
- * an Agent Run of a Space owner or admin reads and submits a drafted page tree;
- * an owner or admin reviews it and drops or renames pages; they apply it, or a
- * Run of theirs does on an owner's or admin's message. Routes
- * only name the principal; authorization lives in the repository.
- */
 function repository(env: Env): PostgresPageMigrationRepository {
   return new PostgresPageMigrationRepository(createPostgresAuthorityDatabase(env, {
     applicationName: "xmatrix-page-migration", statementTimeoutMs: 20_000,
@@ -22,74 +15,46 @@ function repository(env: Env): PostgresPageMigrationRepository {
 }
 
 function titles(value: unknown): Record<string, string> {
-  if (!value || typeof value !== "object" || Array.isArray(value)) return {};
-  return Object.fromEntries(Object.entries(value).filter((entry): entry is [string, string] =>
-    typeof entry[1] === "string"));
+  const obj = plainObject(value);
+  return obj ? Object.fromEntries(Object.entries(obj).filter((e): e is [string, string] => typeof e[1] === "string")) : {};
 }
 
 export function registerPageMigrationRoutes(app: Hono<{ Bindings: Env }>): void {
   const path = "/api/spaces/:spaceId/page-migration";
-  const routes = hubRouter(app, { errors: "authority", headers: NO_STORE });
-
-  routes.get(path, { auth: "principal" }, ({ c, principal }) =>
-    repository(c.env).get({ requestId: crypto.randomUUID(), spaceId: c.req.param("spaceId"), principal }));
-
-  // Import onboarding: the Space's repositories to start from, and starting.
-  // Both are an owner's or admin's, which reading the migration checks.
-  routes.get(`${path}/import/repositories`, { auth: "human" }, async ({ c, user }) => {
-    const spaceId = c.req.param("spaceId");
-    await repository(c.env).get({ requestId: crypto.randomUUID(), spaceId, principal: runPrincipalOf(user) });
-    return launchTargetRepos(c.env, spaceId, user.id);
+  const r = hubRouter(app, { errors: "authority", headers: NO_STORE });
+  const req = (c: HubContext, principal: RunPrincipal) => ({
+    requestId: crypto.randomUUID(), spaceId: c.req.param("spaceId")!, principal,
   });
 
-  routes.post(`${path}/import`, { auth: "human" }, async ({ c, user }) => {
-    const spaceId = c.req.param("spaceId");
-    const migration = await repository(c.env).get({
-      requestId: crypto.randomUUID(),
-      spaceId,
-      principal: runPrincipalOf(user),
-    });
+  r.get(path, { auth: "principal" }, ({ c, principal }) => repository(c.env).get(req(c, principal)));
+
+  r.get(`${path}/import/repositories`, { auth: "human" }, async ({ c, user }) => {
+    await repository(c.env).get(req(c, runPrincipalOf(user)));
+    return launchTargetRepos(c.env, c.req.param("spaceId"), user.id);
+  });
+
+  r.post(`${path}/import`, { auth: "human" }, async ({ c, user }) => {
+    const migration = await repository(c.env).get(req(c, runPrincipalOf(user)));
     if (migration.state === "applied") {
       return c.json({ error: "This Space already runs on pages", code: "page_migration_applied" }, 409);
     }
     const input = await readJsonObject(c);
-    return startPageImport(c.env, {
-      spaceId,
-      userId: user.id,
-      repository: trimmedString(input.repository) ?? "",
-    });
+    return startPageImport(c.env, { spaceId: c.req.param("spaceId"), userId: user.id, repository: trimmedString(input.repository) ?? "" });
   });
 
-  routes.put(`${path}/draft`, { auth: "principal" }, async ({ c, principal }) => {
+  r.put(`${path}/draft`, { auth: "principal" }, async ({ c, principal }) => {
     const input = await readJsonObject(c);
-    return repository(c.env).submit({
-      requestId: crypto.randomUUID(),
-      spaceId: c.req.param("spaceId"),
-      principal,
-      version: Number(input.version),
-      draft: input.draft,
-    });
+    return repository(c.env).submit({ ...req(c, principal), version: Number(input.version), draft: input.draft });
   });
 
-  routes.patch(`${path}/draft`, { auth: "human" }, async ({ c, user }) => {
+  r.patch(`${path}/draft`, { auth: "human" }, async ({ c, user }) => {
     const input = await readJsonObject(c);
     return repository(c.env).revise({
-      requestId: crypto.randomUUID(),
-      spaceId: c.req.param("spaceId"),
-      principal: { kind: "user", id: user.id },
-      version: Number(input.version),
-      drop: stringList(input.drop),
-      titles: titles(input.titles),
+      ...req(c, { kind: "user", id: user.id }), version: Number(input.version),
+      drop: stringList(input.drop), titles: titles(input.titles),
     });
   });
 
-  routes.post(`${path}/apply`, { auth: "principal" }, async ({ c, principal }) => {
-    const input = await readJsonObject(c);
-    return repository(c.env).apply({
-      requestId: crypto.randomUUID(),
-      spaceId: c.req.param("spaceId"),
-      principal,
-      version: Number(input.version),
-    });
-  });
+  r.post(`${path}/apply`, { auth: "principal" }, async ({ c, principal }) =>
+    repository(c.env).apply({ ...req(c, principal), version: Number((await readJsonObject(c)).version) }));
 }

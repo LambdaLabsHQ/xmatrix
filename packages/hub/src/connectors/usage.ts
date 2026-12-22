@@ -7,70 +7,45 @@ import { record } from "./record";
 import { connectorActionCatalog } from "./action-catalog";
 import { connectorProvider } from "./registry";
 
-/*
- * What an Agent Run may act on in its Channel's connected apps
- * (docs/design/connector-platform.md §3.5): each configured provider and the
- * Channel commands its manifest declares. The Run acts by sending one of them with
- * `xmatrix send`, where the message is parsed like anyone's; this listing
- * grants nothing, and execution checks access and live policy again.
- */
-
 export interface ConnectorUsage {
   provider: string;
   name: string;
-  actions: Array<{
-    command: string;
-    /** The approval class the connection's permission decides on. */
-    effect: "read" | "write";
-    /** How an Agent runs it: `xmatrix call` for a read the Hub can answer its caller, `xmatrix send` for every other command. */
-    via: "call" | "send";
-    description: string;
-  }>;
-  /** Norn `Events` capability kinds and typed fields emitted by this connector (for `Events.kind(provider, kind)`). */
-  events?: Array<{
-    kind: string;
-    fields: Array<{ name: string; type: string; required: boolean }>;
-  }>;
+  actions: Array<{ command: string; effect: "read" | "write"; via: "call" | "send"; description: string }>;
+  events?: Array<{ kind: string; fields: Array<{ name: string; type: string; required: boolean }> }>;
 }
 
-export async function connectorUsage(env: Env, caller: { ownerUserId: string; channelId: string }):
-  Promise<ConnectorUsage[]> {
-  const principal = { kind: "user" as const, id: caller.ownerUserId };
-  const { channel } = await getChannel(env, { channelId: caller.channelId, principal });
+export async function connectorUsage(env: Env, caller: { ownerUserId: string; channelId: string }): Promise<ConnectorUsage[]> {
+  const { channel } = await getChannel(env, { channelId: caller.channelId, principal: { kind: "user", id: caller.ownerUserId } });
   const spaceId = record(channel).spaceId;
   if (typeof spaceId !== "string" || !spaceId) throw new Error("The Run's Channel has no Space");
   const listed = await listAppConnections(env, { spaceId, channelId: caller.channelId, actorUserId: caller.ownerUserId });
-  return usageOf(new Set(listed.map(record).flatMap((connection) =>
-    connection.status === "configured" && typeof connection.providerId === "string" ? [connection.providerId] : [])));
+  return usageOf(new Set(listed.map(record).flatMap(c => (c.status === "configured" && typeof c.providerId === "string" ? [c.providerId] : []))));
 }
 
-/** The connected providers' declared actions, in catalog order; one with none is left out. */
 export function usageOf(connected: ReadonlySet<string>): ConnectorUsage[] {
-  return APP_CONNECTOR_PROVIDER_MANIFESTS.filter((manifest) => connected.has(manifest.id)).flatMap((manifest) => {
+  return APP_CONNECTOR_PROVIDER_MANIFESTS.filter(m => connected.has(m.id)).flatMap(manifest => {
     const executable = connectorActionCatalog(manifest.id, connectorProvider(manifest.id)?.actions);
-    const retention = appResultRetentionNotice(manifest.id);
-    const privateDays = Math.min(30, appResultRetentionDays(manifest.id) ?? 30);
-    const actions = manifest.actions.flatMap((action) => {
+    const retention = appResultRetentionNotice(manifest.id), privateDays = Math.min(30, appResultRetentionDays(manifest.id) ?? 30);
+    const actions = manifest.actions.flatMap(action => {
       if (!action.effect) return [];
-      const command = `@${manifest.id}:${action.id}:${action.usage ?? "<target> <text>"}`;
-      // Only a read with a call executor returns a result to its caller. A read
-      // without one (a GitHub subscription) acts on the Channel it is sent in.
       const executor = executable.get(action.id)?.executor;
       const callable = Boolean(executor) && (action.effect === "read" || executor!.callerOnly === true);
-      return [{
-        command, effect: action.effect, via: callable ? "call" as const : "send" as const,
-        description: action.description + (executor?.callerOnly
-          ? ` Run xmatrix call (caller-only; masked in Channel).`
-          : callable
+      const suffix = executor?.callerOnly
+        ? " Run xmatrix call (caller-only; masked in Channel)."
+        : callable
           ? ` Run xmatrix call (--private masks Channel output; Human owner in the Web for ${privateDays} days).`
-          : action.effect === "read" ? " It runs only as a Channel message (write it inside `⟦say⟧ … ⟦/say⟧`); xmatrix call cannot run it." : "") +
-          (retention ? ` ${retention}` : ""),
+          : action.effect === "read" ? " It runs only as a Channel message (write it inside `⟦say⟧ … ⟦/say⟧`); xmatrix call cannot run it." : "";
+      return [{
+        command: `@${manifest.id}:${action.id}:${action.usage ?? "<target> <text>"}`,
+        effect: action.effect,
+        via: callable ? "call" as const : "send" as const,
+        description: `${action.description}${suffix}${retention ? ` ${retention}` : ""}`,
       }];
     });
-    const events = nornConnectorEventSpecs(manifest.id).map((spec) => ({
+    const events = nornConnectorEventSpecs(manifest.id).map(spec => ({
       kind: spec.kind,
-      fields: spec.fields.map((field) => ({ name: field.name, type: field.type, required: field.required ?? true })),
+      fields: spec.fields.map(f => ({ name: f.name, type: f.type, required: f.required ?? true })),
     }));
-    return actions.length > 0 ? [{ provider: manifest.id, name: manifest.name, actions, ...(events.length ? { events } : {}) }] : [];
+    return actions.length ? [{ provider: manifest.id, name: manifest.name, actions, ...(events.length ? { events } : {}) }] : [];
   });
 }

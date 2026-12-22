@@ -12,8 +12,8 @@ import {
   CHANNEL_DOC_YJS_SECTION_EDITABLE_ATTR,
   CHANNEL_DOC_YJS_SECTION_NODE,
   CHANNEL_DOC_YJS_TAIL_BLOCK_ID,
-  mergePageConverging,
   documentFlushId,
+  mergePageConverging,
   parseChannelDocumentYjsFlushPayload,
   resolveBlockFlushPlan,
   sha256Hex,
@@ -26,26 +26,16 @@ import {
 import * as awarenessProtocol from "y-protocols/awareness";
 import * as syncProtocol from "y-protocols/sync";
 import * as decoding from "lib0/decoding";
-import * as encoding from "lib0/encoding";
 import * as Y from "yjs";
 import { canonicalBlockBody, normalizeBlockBody, readShardFragment, writeShardFragment } from "./page-block-shards";
-
-/**
- * Pure window-scoped Channel Document Y.Doc CRDT engine (`ChannelDocumentSession`).
- *
- * Structure inside `yDoc.getXmlFragment("prosemirror")`:
- *   - One `Y.XmlElement("section")` per authorized readable block in strict
- *     document order (`blockId = "<id>"`, `editable = "true" | "false"`), whose
- *     children are that block's ProseMirror nodes (`pageSchema`).
- *   - One trailing `Y.XmlElement("section")` with `blockId = ""` (empty string)
- *     for appending new trailing content without touching the previous tail
- *     block (even when that tail block belongs to another author or is read-only).
- *
- * Isolation invariant:
- *   - Session identity includes `windowScopeHash = sha256(orderedBlockIds.join("\0"))`
- *     covering EVERY readable block in order (including intermediate read-only blocks),
- *     so callers with different windows or visibility sets never share a Y.Doc.
- */
+import {
+  applySyncMessageAndReply,
+  createHibernatableYjsDoc,
+  encodeYjsAwarenessBytes,
+  encodeYjsJsonFrame,
+  encodeYjsSyncUpdate,
+  sendInitialYjsSyncAndAwareness,
+} from "./yjs-session-helpers";
 
 const ORIGIN_HYDRATE = "channel-doc-hydrate";
 const ORIGIN_EXTERNAL = "channel-doc-external";
@@ -134,31 +124,19 @@ export interface ChannelDocumentSessionPorts {
   readonly close: (connectionId: string, code: number, reason: string) => void;
 }
 
-/** Computes deterministic window isolation hash over ALL readable block IDs in document order. */
 export async function computeChannelDocumentWindowScopeHash(blockIds: readonly string[]): Promise<string> {
-  if (blockIds.length === 0) return "empty";
-  return sha256Hex(blockIds.join("\u0000"));
+  return blockIds.length === 0 ? "empty" : sha256Hex(blockIds.join("\u0000"));
 }
 
-function encodeNoticeFrame(notice: ChannelDocumentYjsNotice): Uint8Array {
-  const enc = encoding.createEncoder();
-  encoding.writeVarUint(enc, CHANNEL_DOC_YJS_MSG_NOTICE);
-  encoding.writeVarString(enc, JSON.stringify(notice));
-  return encoding.toUint8Array(enc);
-}
+const encodeNoticeFrame = (notice: ChannelDocumentYjsNotice): Uint8Array =>
+  encodeYjsJsonFrame(CHANNEL_DOC_YJS_MSG_NOTICE, JSON.stringify(notice));
 
-function encodeSyncFrame(writer: (enc: encoding.Encoder) => void): Uint8Array {
-  const enc = encoding.createEncoder();
-  encoding.writeVarUint(enc, CHANNEL_DOC_YJS_MSG_SYNC);
-  writer(enc);
-  return encoding.toUint8Array(enc);
-}
-
-function encodeAwarenessFrame(bytes: Uint8Array): Uint8Array {
-  const enc = encoding.createEncoder();
-  encoding.writeVarUint(enc, CHANNEL_DOC_YJS_MSG_AWARENESS);
-  encoding.writeVarUint8Array(enc, bytes);
-  return encoding.toUint8Array(enc);
+function createSectionElement(blockId: string, editable: boolean): Y.XmlElement {
+  const el = new Y.XmlElement(CHANNEL_DOC_YJS_SECTION_NODE);
+  el.setAttribute(CHANNEL_DOC_YJS_SECTION_BLOCK_ID_ATTR, blockId);
+  el.setAttribute(CHANNEL_DOC_YJS_SECTION_EDITABLE_ATTR, editable ? "true" : "false");
+  el.insert(0, [new Y.XmlElement(CHANNEL_DOC_YJS_SECTION_DOC_NODE)]);
+  return el;
 }
 
 export class ChannelDocumentSession {
@@ -168,8 +146,6 @@ export class ChannelDocumentSession {
   private readonly clients = new Map<string, ChannelDocumentSessionClient>();
   private readonly clientAwarenessIds = new Map<string, Set<number>>();
   private head: ChannelDocumentLoadedHead | null = null;
-  // Only the committed head owns text. Its editor projection is a disposable
-  // cache keyed by immutable section identity, never an independent baseline.
   private readonly identities = new Map<string, ReturnType<typeof liveIdentity>>();
   private readonly projections = new WeakMap<ChannelDocumentSectionSnapshot, string>();
   private editableByBlockId = new Map<string, boolean>();
@@ -177,12 +153,7 @@ export class ChannelDocumentSession {
   private crdtEpoch: string = crypto.randomUUID();
   private flushing: Promise<void> | null = null;
   private preview: Y.Doc | null = null;
-  // Only a connection that contributed a real Yjs change to the shared
-  // draft may acknowledge its save after another editor flushed it.
   private readonly editBases = new Map<string, number>();
-  // A promotion can advance the sequence without changing contentRevision.
-  // Capture this identity with the text so a queued append cannot consume
-  // the same section twice, even at an unchanged revision.
   private tail: Readonly<{ since: number }> = { since: 0 };
   private draft = Symbol();
   private coveredDraft?: { readonly draft: symbol; readonly blockId?: string };
@@ -192,36 +163,18 @@ export class ChannelDocumentSession {
     this.currentWindowScopeHash = ports.windowScopeHash;
   }
 
-  hasClient(id: string): boolean {
-    return this.clients.has(id);
-  }
-
-  get clientCount(): number {
-    return this.clients.size;
-  }
-
-  get currentHead(): ChannelDocumentLoadedHead | null {
-    return this.head;
-  }
-
-  get yDoc(): Y.Doc | null {
-    return this.doc;
-  }
-
-  get windowScopeHash(): string {
-    return this.currentWindowScopeHash;
-  }
+  hasClient(id: string): boolean { return this.clients.has(id); }
+  get clientCount(): number { return this.clients.size; }
+  get currentHead(): ChannelDocumentLoadedHead | null { return this.head; }
+  get yDoc(): Y.Doc | null { return this.doc; }
+  get windowScopeHash(): string { return this.currentWindowScopeHash; }
 
   snapshotPersistedState(): ChannelDocumentPersistedState | null {
     if (!this.doc || !this.head) return null;
     return {
-      channelId: this.ports.channelId,
-      windowScopeHash: this.currentWindowScopeHash,
-      crdtEpoch: this.crdtEpoch,
-      head: this.head,
-      update: Y.encodeStateAsUpdate(this.doc),
-      tail: this.tail,
-      editBases: [...this.editBases.entries()],
+      channelId: this.ports.channelId, windowScopeHash: this.currentWindowScopeHash,
+      crdtEpoch: this.crdtEpoch, head: this.head, update: Y.encodeStateAsUpdate(this.doc),
+      tail: this.tail, editBases: [...this.editBases.entries()],
     };
   }
 
@@ -236,18 +189,12 @@ export class ChannelDocumentSession {
     this.tail = state.tail;
     this.editableByBlockId = new Map(state.head.sections.map((s) => [s.blockId, s.editable]));
     this.editBases.clear();
-    for (const [id, base] of state.editBases ?? []) {
-      this.editBases.set(id, base);
-    }
-    if (state.update.byteLength > 0) {
-      Y.applyUpdate(doc, state.update, ORIGIN_HYDRATE);
-    }
+    for (const [id, base] of state.editBases ?? []) this.editBases.set(id, base);
+    if (state.update.byteLength > 0) Y.applyUpdate(doc, state.update, ORIGIN_HYDRATE);
     this.identities.clear();
     for (const sec of state.head.sections) {
       const docEl = this.findSectionDocElement(sec.blockId);
-      if (docEl) {
-        this.identities.set(sec.blockId, liveIdentity(docEl));
-      }
+      if (docEl) this.identities.set(sec.blockId, liveIdentity(docEl));
     }
     this.clients.clear();
     this.clientAwarenessIds.clear();
@@ -258,14 +205,8 @@ export class ChannelDocumentSession {
   }
 
   private ensureDoc(): { doc: Y.Doc; awareness: awarenessProtocol.Awareness } {
-    if (this.doc && this.awareness) {
-      return { doc: this.doc, awareness: this.awareness };
-    }
-    const doc = new Y.Doc();
-    const awareness = new awarenessProtocol.Awareness(doc);
-    // Clear Awareness's 3s interval timer so the Durable Object can hibernate cleanly.
-    clearInterval(awareness._checkInterval);
-    awareness.setLocalState(null);
+    if (this.doc && this.awareness) return { doc: this.doc, awareness: this.awareness };
+    const { doc, awareness } = createHibernatableYjsDoc();
     doc.on("update", (update: Uint8Array, origin: unknown) => {
       if (this.preview && !this.clients.has(String(origin))) Y.applyUpdate(this.preview, update);
       if (origin === ORIGIN_HYDRATE) return;
@@ -274,22 +215,18 @@ export class ChannelDocumentSession {
         this.editBases.set(except, this.head.contentRevision);
         this.draft = Symbol();
       }
-      this.ports.broadcast(
-        encodeSyncFrame((enc) => syncProtocol.writeUpdate(enc, update)),
-        except,
-      );
+      this.ports.broadcast(encodeYjsSyncUpdate(CHANNEL_DOC_YJS_MSG_SYNC, update), except);
     });
     awareness.on(
       "update",
-      (
-        { added, updated, removed }: { added: number[]; updated: number[]; removed: number[] },
-        origin: unknown,
-      ) => {
+      ({ added, updated, removed }: { added: number[]; updated: number[]; removed: number[] }, origin: unknown) => {
         const changed = [...added, ...updated, ...removed];
         if (changed.length === 0) return;
         const except = typeof origin === "string" && this.clients.has(origin) ? origin : undefined;
-        const bytes = awarenessProtocol.encodeAwarenessUpdate(awareness, changed);
-        this.ports.broadcast(encodeAwarenessFrame(bytes), except);
+        this.ports.broadcast(
+          encodeYjsAwarenessBytes(CHANNEL_DOC_YJS_MSG_AWARENESS, awarenessProtocol.encodeAwarenessUpdate(awareness, changed)),
+          except,
+        );
       },
     );
     this.doc = doc;
@@ -306,20 +243,9 @@ export class ChannelDocumentSession {
     const root = doc.getXmlFragment(CHANNEL_DOC_YJS_FRAGMENT);
     doc.transact(() => {
       if (root.length > 0) root.delete(0, root.length);
-      for (const sec of head.sections) {
-        const el = new Y.XmlElement(CHANNEL_DOC_YJS_SECTION_NODE);
-        el.setAttribute(CHANNEL_DOC_YJS_SECTION_BLOCK_ID_ATTR, sec.blockId);
-        el.setAttribute(CHANNEL_DOC_YJS_SECTION_EDITABLE_ATTR, sec.editable ? "true" : "false");
-        el.insert(0, [new Y.XmlElement(CHANNEL_DOC_YJS_SECTION_DOC_NODE)]);
-        root.insert(root.length, [el]);
-      }
-      const tailEl = new Y.XmlElement(CHANNEL_DOC_YJS_SECTION_NODE);
-      tailEl.setAttribute(CHANNEL_DOC_YJS_SECTION_BLOCK_ID_ATTR, CHANNEL_DOC_YJS_TAIL_BLOCK_ID);
-      tailEl.setAttribute(CHANNEL_DOC_YJS_SECTION_EDITABLE_ATTR, "true");
-      tailEl.insert(0, [new Y.XmlElement(CHANNEL_DOC_YJS_SECTION_DOC_NODE)]);
-      root.insert(root.length, [tailEl]);
+      for (const sec of head.sections) root.insert(root.length, [createSectionElement(sec.blockId, sec.editable)]);
+      root.insert(root.length, [createSectionElement(CHANNEL_DOC_YJS_TAIL_BLOCK_ID, true)]);
     }, ORIGIN_HYDRATE);
-
     for (const sec of head.sections) {
       const docEl = this.findSectionDocElement(sec.blockId);
       if (!docEl) throw new Error("Missing document section during hydration");
@@ -331,11 +257,12 @@ export class ChannelDocumentSession {
     if (tailDocEl) writeShardFragment(tailDocEl, "", ORIGIN_HYDRATE);
   }
 
-  private projectionOf(section: ChannelDocumentSectionSnapshot) {
-    const cached = this.projections.get(section);
-    if (cached !== undefined) return cached;
-    const text = canonicalBlockBody(section.body);
-    this.projections.set(section, text);
+  private projectionOf(section: ChannelDocumentSectionSnapshot): string {
+    let text = this.projections.get(section);
+    if (text === undefined) {
+      text = canonicalBlockBody(section.body);
+      this.projections.set(section, text);
+    }
     return text;
   }
 
@@ -348,19 +275,14 @@ export class ChannelDocumentSession {
         child instanceof Y.XmlElement
         && child.nodeName === CHANNEL_DOC_YJS_SECTION_NODE
         && child.getAttribute(CHANNEL_DOC_YJS_SECTION_BLOCK_ID_ATTR) === blockId
-      ) {
-        return child;
-      }
+      ) return child;
     }
     return null;
   }
 
   private sectionDocElement(sectionEl: Y.XmlElement): Y.XmlElement | null {
     const first = sectionEl.length > 0 ? sectionEl.get(0) : null;
-    if (first instanceof Y.XmlElement && first.nodeName === CHANNEL_DOC_YJS_SECTION_DOC_NODE) {
-      return first;
-    }
-    return null;
+    return first instanceof Y.XmlElement && first.nodeName === CHANNEL_DOC_YJS_SECTION_DOC_NODE ? first : null;
   }
 
   private findSectionDocElement(blockId: string): Y.XmlElement | null {
@@ -368,11 +290,7 @@ export class ChannelDocumentSession {
     return el ? this.sectionDocElement(el) : null;
   }
 
-  private readAllSections(): {
-    readonly sections: Array<{ readonly blockId: string; readonly body: string; readonly identity?: ReturnType<typeof liveIdentity> }>;
-    readonly tailBody: string;
-    readonly tail: Readonly<{ since: number }>;
-  } {
+  private readAllSections() {
     const sections: Array<{ readonly blockId: string; readonly body: string; readonly identity?: ReturnType<typeof liveIdentity> }> = [];
     let tailBody = "";
     if (!this.doc) return { sections, tailBody, tail: this.tail };
@@ -383,27 +301,18 @@ export class ChannelDocumentSession {
       const blockId = String(child.getAttribute(CHANNEL_DOC_YJS_SECTION_BLOCK_ID_ATTR) ?? "");
       const docEl = this.sectionDocElement(child);
       const body = docEl ? normalizeBlockBody(readShardFragment(docEl)) : "";
-      if (blockId === CHANNEL_DOC_YJS_TAIL_BLOCK_ID) {
-        tailBody = body;
-      } else {
-        sections.push({ blockId, body, ...(docEl ? { identity: liveIdentity(docEl) } : {}) });
-      }
+      if (blockId === CHANNEL_DOC_YJS_TAIL_BLOCK_ID) tailBody = body;
+      else sections.push({ blockId, body, ...(docEl ? { identity: liveIdentity(docEl) } : {}) });
     }
     return { sections, tailBody, tail: this.tail };
   }
 
-  async connect(
-    client: ChannelDocumentSessionClient,
-    prefetchedHead?: ChannelDocumentLoadedHead,
-  ): Promise<void> {
+  async connect(client: ChannelDocumentSessionClient, prefetchedHead?: ChannelDocumentLoadedHead): Promise<void> {
     if (this.head && prefetchedHead) {
-      const ids = this.head.sections.map(s => s.blockId);
+      const ids = this.head.sections.map((s) => s.blockId);
       const structureMatches = ids.length === prefetchedHead.sections.length
         && !prefetchedHead.sections.some((s, i) => ids[i] !== s.blockId);
       if (!structureMatches) {
-        // If this live session is already strictly ahead of a lagging ticket prefetch
-        // (e.g. a sibling appended a tail block while this client's ticket was in flight),
-        // admit the client directly onto the live session's newer head instead of 4009.
         if (prefetchedHead.contentRevision >= this.head.contentRevision) {
           this.clients.set(client.id, client);
           this.ports.close(client.id, 4009, "lineage_reset");
@@ -417,42 +326,20 @@ export class ChannelDocumentSession {
     if (!this.head) {
       const loaded = prefetchedHead ?? (await this.ports.loadHead(client.principal));
       this.hydrateFromHead(loaded);
-      this.currentWindowScopeHash = await computeChannelDocumentWindowScopeHash(
-        loaded.sections.map((s) => s.blockId),
-      );
+      this.currentWindowScopeHash = await computeChannelDocumentWindowScopeHash(loaded.sections.map((s) => s.blockId));
     }
     const { doc, awareness } = this.ensureDoc();
     this.clients.set(client.id, client);
     this.clientAwarenessIds.set(client.id, new Set());
-
     const head = this.head!;
-    this.ports.send(
-      client.id,
-      encodeNoticeFrame({
-        type: "session",
-        channelId: this.ports.channelId,
-        windowScopeHash: this.currentWindowScopeHash,
-        canEdit: client.canEdit,
-        canAppend: client.canAppend,
-        contentRevision: head.contentRevision,
-        hasOlder: head.hasOlder,
-        windowToken: head.windowToken,
-        blocks: head.blocks,
-        crdtEpoch: this.crdtEpoch,
-      }),
+    this.ports.send(client.id, encodeNoticeFrame({
+      type: "session", channelId: this.ports.channelId, windowScopeHash: this.currentWindowScopeHash,
+      canEdit: client.canEdit, canAppend: client.canAppend, contentRevision: head.contentRevision,
+      hasOlder: head.hasOlder, windowToken: head.windowToken, blocks: head.blocks, crdtEpoch: this.crdtEpoch,
+    }));
+    sendInitialYjsSyncAndAwareness(
+      this.ports.send, client.id, CHANNEL_DOC_YJS_MSG_SYNC, CHANNEL_DOC_YJS_MSG_AWARENESS, doc, awareness,
     );
-
-    this.ports.send(
-      client.id,
-      encodeSyncFrame((enc) => syncProtocol.writeSyncStep1(enc, doc)),
-    );
-    const states = awareness.getStates();
-    if (states.size > 0) {
-      this.ports.send(
-        client.id,
-        encodeAwarenessFrame(awarenessProtocol.encodeAwarenessUpdate(awareness, [...states.keys()])),
-      );
-    }
   }
 
   async disconnect(connectionId: string): Promise<void> {
@@ -460,20 +347,13 @@ export class ChannelDocumentSession {
     const ownedIds = this.clientAwarenessIds.get(connectionId);
     this.clientAwarenessIds.delete(connectionId);
     this.editBases.delete(connectionId);
-    if (ownedIds && ownedIds.size > 0 && this.awareness) {
+    if (ownedIds?.size && this.awareness) {
       awarenessProtocol.removeAwarenessStates(this.awareness, [...ownedIds], connectionId);
     }
-    // A disconnect is not a new intent. In particular, never retry a rejected
-    // edit or an uncertain append with a fresh server-generated id.
     while (this.clients.size === 0 && this.flushing) await this.flushing;
-    if (this.clients.size === 0) {
-      this.destroy();
-    }
+    if (this.clients.size === 0) this.destroy();
   }
 
-  // Keep a validation replica so a rejected update never reaches the live
-  // document or its other readers, even briefly. A new replica is needed
-  // only on the first write or after a rejected frame.
   private allowsUpdate(client: ChannelDocumentSessionClient, update: Uint8Array): boolean {
     if (!this.doc || !this.head) return false;
     if (!this.preview) {
@@ -498,7 +378,7 @@ export class ChannelDocumentSession {
           allowed = false;
           break;
         }
-        if (Object.is(parent.get(0), target) && [...keys].some(k => k !== null)) allowed = false;
+        if (Object.is(parent.get(0), target) && [...keys].some((k) => k !== null)) allowed = false;
       }
     };
     preview.on("afterTransaction", check);
@@ -532,19 +412,12 @@ export class ChannelDocumentSession {
           Y.applyUpdate(this.doc, update, connectionId);
           return;
         }
-        // A rejected SYNC has no operation id. The replica diverged, so a
-        // subsequent no-op FLUSH must not confirm the rejected bytes.
         this.ports.send(connectionId, encodeNoticeFrame({ type: "closed", reason: "forbidden" }));
         this.ports.close(connectionId, 4003, "document_readonly");
         await this.disconnect(connectionId);
         return;
       }
-      const responseEnc = encoding.createEncoder();
-      encoding.writeVarUint(responseEnc, CHANNEL_DOC_YJS_MSG_SYNC);
-      syncProtocol.readSyncMessage(dec, responseEnc, this.doc, connectionId);
-      if (encoding.length(responseEnc) > 1) {
-        this.ports.send(connectionId, encoding.toUint8Array(responseEnc));
-      }
+      applySyncMessageAndReply(dec, CHANNEL_DOC_YJS_MSG_SYNC, this.doc, connectionId, this.ports.send);
       return;
     }
 
@@ -554,9 +427,7 @@ export class ChannelDocumentSession {
       awarenessProtocol.applyAwarenessUpdate(this.awareness, raw, connectionId);
       const owned = this.clientAwarenessIds.get(connectionId);
       if (owned) {
-        for (const id of this.awareness.getStates().keys()) {
-          if (!before.has(id)) owned.add(id);
-        }
+        for (const id of this.awareness.getStates().keys()) if (!before.has(id)) owned.add(id);
       }
       return;
     }
@@ -582,12 +453,7 @@ export class ChannelDocumentSession {
       : { type: "error", code, message }));
   }
 
-  async flush(
-    client: ChannelDocumentSessionClient,
-    options: ChannelDocumentYjsFlushPayload = {},
-  ): Promise<void> {
-    // Freeze the input before waiting. Later typing must never become part of
-    // an earlier flush, even when the preceding transaction was rejected.
+  async flush(client: ChannelDocumentSessionClient, options: ChannelDocumentYjsFlushPayload = {}): Promise<void> {
     const snapshot = this.readAllSections();
     const expectedContentRevision = options.expectedContentRevision ?? this.head?.contentRevision;
     const draft = this.draft;
@@ -607,8 +473,6 @@ export class ChannelDocumentSession {
   ): Promise<void> {
     if (!this.head || !this.doc || this.clients.get(client.id) !== client) return;
     const expected = options.expectedContentRevision;
-    // The Y.Doc retains unconfirmed commands. Apply the same projection as
-    // the editor before persisting an automatic save, including peer drafts.
     const reason = options.reason;
     const automatic = reason === "pause" || reason === "blur" || reason === "navigate";
     const tailPlan = automatic && options.mode !== "edit" && rawTail.trim()
@@ -620,7 +484,7 @@ export class ChannelDocumentSession {
       this.sendFailure(client, options.opId, "rejected", "document_readonly", "This document section is read-only.");
       return;
     }
-    const committedById = new Map(this.head.sections.map(section => [section.blockId, section]));
+    const committedById = new Map(this.head.sections.map((section) => [section.blockId, section]));
     const edits: ChannelDocumentSectionChange[] = [];
     for (const sec of sections) {
       if (options.blockId && sec.blockId !== options.blockId) continue;
@@ -633,16 +497,16 @@ export class ChannelDocumentSession {
         const nextBody = projection?.body ?? sec.body;
         if (nextBody !== editor) {
           const changes = sec.identity && new LiveDocumentEdits(this.identities.get(sec.blockId), sec.identity);
-          edits.push({ blockId: sec.blockId, previousBody: prev.body, nextBody,
-            ...(nextBody === sec.body && changes?.edits.length ? { liveEdits: changes } : {}) });
+          edits.push({
+            blockId: sec.blockId, previousBody: prev.body, nextBody,
+            ...(nextBody === sec.body && changes?.edits.length ? { liveEdits: changes } : {}),
+          });
         }
       }
     }
     const planAt = (revision: number) => documentFlushPlan({
-      stale: staleAt(revision),
-      mode: options.mode, edits: edits.length > 0, tail: Boolean(tailBody.trim()),
-      sameTail: Boolean(options.opId) && tail === this.tail && expected !== undefined
-        && expected >= tail.since && expected < revision,
+      stale: staleAt(revision), mode: options.mode, edits: edits.length > 0, tail: Boolean(tailBody.trim()),
+      sameTail: Boolean(options.opId) && tail === this.tail && expected !== undefined && expected >= tail.since && expected < revision,
       coveredEdit: this.coveredDraft?.draft === draft && this.editBases.get(client.id) === expected
         && (!this.coveredDraft.blockId || this.coveredDraft.blockId === options.blockId)
         && !options.launch && !options.wait && !Object.keys(options.invocationSelections ?? {}).length,
@@ -657,42 +521,37 @@ export class ChannelDocumentSession {
     const wantTailAppend = plan === "append" || plan === "both";
     const writeEdits = plan === "edit" || plan === "both";
     if ((wantTailAppend && !client.canAppend)
-      || (writeEdits && edits.some(edit => !client.canEdit || !this.editableByBlockId.get(edit.blockId)))) {
+      || (writeEdits && edits.some((edit) => !client.canEdit || !this.editableByBlockId.get(edit.blockId)))) {
       this.sendFailure(client, options.opId, "rejected", "document_readonly", "This document section is read-only.");
       return;
     }
     if (plan === "covered") {
-      if (options.opId) this.ports.send(client.id, encodeNoticeFrame({
-        type: "committed", channelId: this.ports.channelId, opId: options.opId,
-        contentRevision: this.head.contentRevision, windowToken: this.head.windowToken, blocks: this.head.blocks,
-        updatedBlocks: [], removedBlockIds: [], evictBlockIds: [], editedAt: new Date().toISOString(),
-      }));
+      if (options.opId) {
+        this.ports.send(client.id, encodeNoticeFrame({
+          type: "committed", channelId: this.ports.channelId, opId: options.opId,
+          contentRevision: this.head.contentRevision, windowToken: this.head.windowToken, blocks: this.head.blocks,
+          updatedBlocks: [], removedBlockIds: [], evictBlockIds: [], editedAt: new Date().toISOString(),
+        }));
+      }
       return;
     }
 
     const opId = options.opId ?? `doc-yjs:${this.ports.channelId}:${crypto.randomUUID()}`;
     try {
       const input: ChannelDocumentCommitInput = {
-        principal: client.principal,
-        opId,
-        expectedContentRevision: this.head.contentRevision,
-        windowToken: this.head.windowToken,
-        edits: writeEdits ? edits : [],
+        principal: client.principal, opId, expectedContentRevision: this.head.contentRevision,
+        windowToken: this.head.windowToken, edits: writeEdits ? edits : [],
         ...(wantTailAppend ? { tailAppendText: tailBody } : {}),
         ...(wantTailAppend && tailPlan?.action === "commit" && !tailPlan.allowAutoSummon
           ? { launch: false }
           : options.launch !== undefined ? { launch: options.launch } : {}),
         ...(options.wait !== undefined ? { wait: options.wait } : {}),
-        ...(options.invocationSelections !== undefined
-          ? { invocationSelections: options.invocationSelections }
-          : {}),
+        ...(options.invocationSelections !== undefined ? { invocationSelections: options.invocationSelections } : {}),
       };
       const committed = await this.ports.commitChanges(input).catch(async (error: unknown) => {
-        // A writer outside this session may advance PG before external_sync
-        // arrives. Re-anchor only a definitely rejected, identified append,
-        // once, using the frozen text and the original operation id.
-        if (options.mode !== "append" || !options.opId || !(error instanceof DocumentFlushRejected)
-          || !error.staleWindow || !this.head) throw error;
+        if (options.mode !== "append" || !options.opId || !(error instanceof DocumentFlushRejected) || !error.staleWindow || !this.head) {
+          throw error;
+        }
         const fresh = await this.ports.loadHead(client.principal).catch(() => null);
         if (!fresh || fresh.contentRevision <= input.expectedContentRevision
           || fresh.sections.length !== this.head.sections.length
@@ -706,68 +565,47 @@ export class ChannelDocumentSession {
       if (!this.head || !this.doc) return;
       if (wantTailAppend || committed.removedBlockIds.length) this.tail = { since: committed.contentRevision };
       this.coveredDraft = writeEdits ? { draft, blockId: options.blockId } : undefined;
-      for (const [id, base] of this.editBases) {
-        if (base !== this.head.contentRevision) this.editBases.delete(id);
-      }
+      for (const [id, base] of this.editBases) if (base !== this.head.contentRevision) this.editBases.delete(id);
       this.head = {
-        contentRevision: committed.contentRevision,
-        hasOlder: this.head.hasOlder,
-        windowToken: committed.windowToken,
-        blocks: committed.blocks,
-        sections: committed.sections,
+        contentRevision: committed.contentRevision, hasOlder: this.head.hasOlder,
+        windowToken: committed.windowToken, blocks: committed.blocks, sections: committed.sections,
       };
       if (wantTailAppend || committed.removedBlockIds.length > 0) {
-        this.currentWindowScopeHash = await computeChannelDocumentWindowScopeHash(
-          committed.sections.map((s) => s.blockId),
-        );
+        this.currentWindowScopeHash = await computeChannelDocumentWindowScopeHash(committed.sections.map((s) => s.blockId));
       }
-      for (const sec of sections) if (sec.identity && edits.some(e => e.blockId === sec.blockId)) this.identities.set(sec.blockId, sec.identity);
+      for (const sec of sections) if (sec.identity && edits.some((e) => e.blockId === sec.blockId)) this.identities.set(sec.blockId, sec.identity);
       this.editableByBlockId = new Map(committed.sections.map((s) => [s.blockId, s.editable]));
 
-      // Keep the Y.Doc section count aligned with `head.sections` after deletions
-      // so `allowsUpdate` continues accepting edits on remaining sections.
+      const root = this.doc.getXmlFragment(CHANNEL_DOC_YJS_FRAGMENT);
       if (committed.removedBlockIds.length > 0) {
         const removedSet = new Set(committed.removedBlockIds);
-        const root = this.doc.getXmlFragment(CHANNEL_DOC_YJS_FRAGMENT);
         this.doc.transact(() => {
           for (let i = root.length - 1; i >= 0; i -= 1) {
             const child = root.get(i);
-            if (
-              child instanceof Y.XmlElement
-              && child.nodeName === CHANNEL_DOC_YJS_SECTION_NODE
-              && removedSet.has(String(child.getAttribute(CHANNEL_DOC_YJS_SECTION_BLOCK_ID_ATTR) ?? ""))
-            ) {
+            if (child instanceof Y.XmlElement && child.nodeName === CHANNEL_DOC_YJS_SECTION_NODE
+              && removedSet.has(String(child.getAttribute(CHANNEL_DOC_YJS_SECTION_BLOCK_ID_ATTR) ?? ""))) {
               root.delete(i, 1);
             }
           }
         }, ORIGIN_EXTERNAL);
       }
 
-      // Promote appended tail section into an addressed section and clear the empty tail section.
       if (wantTailAppend && committed.appendedBlockId) {
-        const root = this.doc.getXmlFragment(CHANNEL_DOC_YJS_FRAGMENT);
         const tailEl = this.findSectionElement(CHANNEL_DOC_YJS_TAIL_BLOCK_ID);
         if (tailEl) {
           this.doc.transact(() => {
             tailEl.setAttribute(CHANNEL_DOC_YJS_SECTION_BLOCK_ID_ATTR, committed.appendedBlockId!);
             tailEl.setAttribute(CHANNEL_DOC_YJS_SECTION_EDITABLE_ATTR, "true");
-            const freshTail = new Y.XmlElement(CHANNEL_DOC_YJS_SECTION_NODE);
-            freshTail.setAttribute(CHANNEL_DOC_YJS_SECTION_BLOCK_ID_ATTR, CHANNEL_DOC_YJS_TAIL_BLOCK_ID);
-            freshTail.setAttribute(CHANNEL_DOC_YJS_SECTION_EDITABLE_ATTR, "true");
-            freshTail.insert(0, [new Y.XmlElement(CHANNEL_DOC_YJS_SECTION_DOC_NODE)]);
-            root.insert(root.length, [freshTail]);
+            root.insert(root.length, [createSectionElement(CHANNEL_DOC_YJS_TAIL_BLOCK_ID, true)]);
           }, ORIGIN_EXTERNAL);
           const freshTailDoc = this.findSectionDocElement(CHANNEL_DOC_YJS_TAIL_BLOCK_ID);
           if (freshTailDoc) writeShardFragment(freshTailDoc, "", ORIGIN_EXTERNAL);
         }
       }
 
-      // The shared projection cannot settle a peer's operation, even if
-      // two sockets choose identical client ids for their commands.
       const projection = {
-        type: "committed", channelId: this.ports.channelId,
-        contentRevision: committed.contentRevision, windowToken: committed.windowToken,
-        blocks: committed.blocks, updatedBlocks: committed.updatedBlocks,
+        type: "committed", channelId: this.ports.channelId, contentRevision: committed.contentRevision,
+        windowToken: committed.windowToken, blocks: committed.blocks, updatedBlocks: committed.updatedBlocks,
         removedBlockIds: committed.removedBlockIds, evictBlockIds: committed.evictBlockIds,
         editedAt: committed.editedAt, editedBy: committed.editedBy,
         wokenInstanceIds: committed.wokenInstanceIds, appendedBlockId: committed.appendedBlockId,
@@ -781,9 +619,7 @@ export class ChannelDocumentSession {
         return;
       }
       this.sendFailure(client, options.opId, "rejected", error.code, error.message);
-      if (error.staleWindow) {
-        await this.reconcileAfterStaleCommit(client.principal);
-      }
+      if (error.staleWindow) await this.reconcileAfterStaleCommit(client.principal);
     }
   }
 
@@ -801,7 +637,6 @@ export class ChannelDocumentSession {
     try {
       const freshHead = await this.ports.loadHead(principal);
       const outcome = await this.applyExternalSync({ head: freshHead, authorLabel: "external" });
-      // A bounded retry may have already installed this exact head.
       if (!outcome.applied && freshHead.contentRevision !== this.head?.contentRevision) {
         this.resetLineage("window_scope_changed");
       }
@@ -810,26 +645,18 @@ export class ChannelDocumentSession {
     }
   }
 
-  /**
-   * Reconciles an external commit (Agent, CLI, or HTTP document transaction) into
-   * the live session. Resets the session cleanly when block membership/order changed.
-   */
   async applyExternalSync(input: {
     readonly head: ChannelDocumentLoadedHead;
     readonly authorLabel: string;
   }): Promise<{ readonly applied: boolean; readonly reset?: boolean; readonly hadConflict?: boolean }> {
     if (!this.head || !this.doc) return { applied: false };
-
-    const incomingHash = await computeChannelDocumentWindowScopeHash(
-      input.head.sections.map((s) => s.blockId),
-    );
+    const incomingHash = await computeChannelDocumentWindowScopeHash(input.head.sections.map((s) => s.blockId));
     if (incomingHash !== this.currentWindowScopeHash) {
       this.resetLineage("window_scope_changed");
       return { applied: true, reset: true };
     }
-
     if (input.head.contentRevision <= this.head.contentRevision) return { applied: false };
-    const previous = new Map(this.head.sections.map(section => [section.blockId, section]));
+    const previous = new Map(this.head.sections.map((section) => [section.blockId, section]));
     let hadConflict = false;
     for (const incomingSec of input.head.sections) {
       const prior = previous.get(incomingSec.blockId);
@@ -848,22 +675,13 @@ export class ChannelDocumentSession {
       writeShardFragment(docEl, merged.text, ORIGIN_EXTERNAL);
       this.identities.set(incomingSec.blockId, liveIdentity(docEl));
     }
-
     this.editBases.clear();
     this.head = input.head;
     this.editableByBlockId = new Map(input.head.sections.map((s) => [s.blockId, s.editable]));
-
-    this.ports.broadcast(
-      encodeNoticeFrame({
-        type: "external_sync",
-        channelId: this.ports.channelId,
-        contentRevision: input.head.contentRevision,
-        windowToken: input.head.windowToken,
-        blocks: input.head.blocks,
-        authorLabel: input.authorLabel,
-        hadConflict,
-      }),
-    );
+    this.ports.broadcast(encodeNoticeFrame({
+      type: "external_sync", channelId: this.ports.channelId, contentRevision: input.head.contentRevision,
+      windowToken: input.head.windowToken, blocks: input.head.blocks, authorLabel: input.authorLabel, hadConflict,
+    }));
     return { applied: true, hadConflict };
   }
 

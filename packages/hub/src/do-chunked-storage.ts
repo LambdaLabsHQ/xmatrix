@@ -1,13 +1,53 @@
 /**
- * Shared Durable Object storage chunking, length-prefixed binary framing,
- * bounded TTL ticket Map helpers, and hibernated WebSocket attachment helpers
- * shared by `RelayPageSession`, `ChannelBlockDoHost`, and `ChannelDocumentDoHost`.
+ * Shared Durable Object storage chunking, batched KV operations, length-prefixed
+ * binary framing, bounded TTL ticket Map helpers, WebSocket upgrade/dispatch,
+ * and alarm scheduling shared by `RelayPageSession`, `ChannelBlockDoHost`, and
+ * `ChannelDocumentDoHost`.
  */
 
 export const DO_STORAGE_BATCH_LIMIT = 128;
 
+export interface ChunkedSlotRef {
+  count: number;
+  gen?: string;
+}
+
 function chunkKeyPrefix(prefix: string, gen?: string): string {
   return gen ? `${prefix}${gen}:` : prefix;
+}
+
+export async function putStorageBatch<T>(
+  storage: DurableObjectStorage,
+  entries: readonly (readonly [string, T])[],
+): Promise<void> {
+  for (let i = 0; i < entries.length; i += DO_STORAGE_BATCH_LIMIT) {
+    const batch: Record<string, T> = {};
+    for (const [key, value] of entries.slice(i, i + DO_STORAGE_BATCH_LIMIT)) {
+      batch[key] = value;
+    }
+    await storage.put(batch);
+  }
+}
+
+export async function getStorageBatch<T>(
+  storage: DurableObjectStorage,
+  keys: readonly string[],
+): Promise<Map<string, T>> {
+  const out = new Map<string, T>();
+  for (let i = 0; i < keys.length; i += DO_STORAGE_BATCH_LIMIT) {
+    const loaded = await storage.get<T>(keys.slice(i, i + DO_STORAGE_BATCH_LIMIT));
+    for (const [key, value] of loaded) out.set(key, value);
+  }
+  return out;
+}
+
+export async function deleteStorageBatch(
+  storage: DurableObjectStorage,
+  keys: readonly string[],
+): Promise<void> {
+  for (let i = 0; i < keys.length; i += DO_STORAGE_BATCH_LIMIT) {
+    await storage.delete(keys.slice(i, i + DO_STORAGE_BATCH_LIMIT));
+  }
 }
 
 export async function writeByteChunks(
@@ -17,13 +57,10 @@ export async function writeByteChunks(
   gen?: string,
 ): Promise<void> {
   const keyPrefix = chunkKeyPrefix(prefix, gen);
-  for (let i = 0; i < chunks.length; i += DO_STORAGE_BATCH_LIMIT) {
-    const batch: Record<string, Uint8Array> = {};
-    for (let j = i; j < Math.min(i + DO_STORAGE_BATCH_LIMIT, chunks.length); j++) {
-      batch[`${keyPrefix}${j}`] = chunks[j]!;
-    }
-    await storage.put(batch);
-  }
+  await putStorageBatch(
+    storage,
+    chunks.map((chunk, idx) => [`${keyPrefix}${idx}`, chunk] as const),
+  );
 }
 
 export async function deleteByteChunks(
@@ -37,9 +74,19 @@ export async function deleteByteChunks(
   const keyPrefix = chunkKeyPrefix(prefix, previousGen);
   const keys: string[] = [];
   for (let i = fromIndex; i < previousCount; i++) keys.push(`${keyPrefix}${i}`);
-  for (let i = 0; i < keys.length; i += DO_STORAGE_BATCH_LIMIT) {
-    await storage.delete(keys.slice(i, i + DO_STORAGE_BATCH_LIMIT));
-  }
+  await deleteStorageBatch(storage, keys);
+}
+
+export async function cleanupSupersededByteChunks(
+  storage: DurableObjectStorage,
+  prefix: string,
+  prev: ChunkedSlotRef,
+  nextCount: number,
+  nextGen?: string,
+): Promise<ChunkedSlotRef> {
+  const fromIndex = nextGen && nextGen !== prev.gen ? 0 : nextCount;
+  await deleteByteChunks(storage, prefix, prev.count, prev.gen, fromIndex);
+  return { count: nextCount, gen: nextGen };
 }
 
 export async function loadByteChunks(
@@ -50,17 +97,13 @@ export async function loadByteChunks(
 ): Promise<Uint8Array[] | null> {
   if (!Number.isInteger(count) || count <= 0) return null;
   const keyPrefix = chunkKeyPrefix(prefix, gen);
+  const keys = Array.from({ length: count }, (_, idx) => `${keyPrefix}${idx}`);
+  const loaded = await getStorageBatch<Uint8Array>(storage, keys);
   const out: Uint8Array[] = [];
-  for (let i = 0; i < count; i += DO_STORAGE_BATCH_LIMIT) {
-    const end = Math.min(i + DO_STORAGE_BATCH_LIMIT, count);
-    const keys: string[] = [];
-    for (let j = i; j < end; j++) keys.push(`${keyPrefix}${j}`);
-    const loaded = await storage.get<Uint8Array>(keys);
-    for (let j = i; j < end; j++) {
-      const chunk = loaded.get(`${keyPrefix}${j}`);
-      if (!(chunk instanceof Uint8Array)) return null;
-      out.push(chunk);
-    }
+  for (const key of keys) {
+    const chunk = loaded.get(key);
+    if (!(chunk instanceof Uint8Array)) return null;
+    out.push(chunk);
   }
   return out;
 }
@@ -110,6 +153,30 @@ export function consumeDoTicket<T extends { readonly expiresAt: number }>(
   return ticket && ticket.expiresAt >= now ? ticket : null;
 }
 
+export function validateDoTicketUpgrade<T extends { readonly expiresAt: number }>(
+  request: Request,
+  ctx: DurableObjectState,
+  tickets: Map<string, T>,
+  options: {
+    readonly header: string;
+    readonly invalidMessage: string;
+    readonly maxConnections?: number;
+    readonly fullMessage?: string;
+  },
+): { readonly ok: true; readonly ticket: T } | { readonly ok: false; readonly response: Response } {
+  if (request.headers.get("upgrade")?.toLowerCase() !== "websocket") {
+    return { ok: false, response: new Response("Expected WebSocket", { status: 426 }) };
+  }
+  const ticket = consumeDoTicket(tickets, request.headers.get(options.header) ?? "");
+  if (!ticket) {
+    return { ok: false, response: new Response(options.invalidMessage, { status: 401 }) };
+  }
+  if (options.maxConnections !== undefined && ctx.getWebSockets().length >= options.maxConnections) {
+    return { ok: false, response: new Response(options.fullMessage ?? "Session is full", { status: 503 }) };
+  }
+  return { ok: true, ticket };
+}
+
 export function forEachAttachedSocket<T>(
   ctx: DurableObjectState,
   guard: (att: unknown) => att is T,
@@ -124,4 +191,89 @@ export function forEachAttachedSocket<T>(
       /* socket already closed */
     }
   }
+}
+
+export function createDoSocketPorts<T extends { readonly connectionId: string }>(
+  ctx: DurableObjectState,
+  guard: (att: unknown) => att is T,
+  options?: {
+    readonly isEligible?: (att: T) => boolean;
+    readonly canBroadcastTo?: (att: T) => boolean;
+  },
+) {
+  const dispatch = (match: (att: T) => boolean, action: (socket: WebSocket) => void) => {
+    forEachAttachedSocket(ctx, guard, (socket, att) => {
+      if ((!options?.isEligible || options.isEligible(att)) && match(att)) action(socket);
+    });
+  };
+  return {
+    send: (connectionId: string, data: Uint8Array) =>
+      dispatch((att) => att.connectionId === connectionId, (ws) => ws.send(data)),
+    broadcast: (data: Uint8Array, exceptConnectionId?: string) =>
+      dispatch(
+        (att) => att.connectionId !== exceptConnectionId && (!options?.canBroadcastTo || options.canBroadcastTo(att)),
+        (ws) => ws.send(data),
+      ),
+    close: (connectionId: string, code: number, reason: string) =>
+      dispatch((att) => att.connectionId === connectionId, (ws) => ws.close(code, reason)),
+  };
+}
+
+export async function upgradeDoWebSocket(
+  request: Request,
+  ctx: DurableObjectState,
+  attachment: unknown,
+  onAccepted?: (server: WebSocket) => Promise<void> | void,
+): Promise<Response> {
+  const pair = new WebSocketPair();
+  const [client, server] = [pair[0], pair[1]];
+  server.serializeAttachment(attachment);
+  ctx.acceptWebSocket(server);
+  if (onAccepted) await onAccepted(server);
+  const protocol = request.headers.get("sec-websocket-protocol")?.split(",")[0]?.trim();
+  return new Response(null, {
+    status: 101,
+    webSocket: client,
+    ...(protocol ? { headers: { "sec-websocket-protocol": protocol } } : {}),
+  });
+}
+
+export async function scheduleDoAlarm(
+  storage: DurableObjectStorage,
+  delayMs: number,
+  mode: "earliest" | "reset" | "if_absent" = "earliest",
+): Promise<void> {
+  const at = Date.now() + delayMs;
+  if (mode === "reset") {
+    await storage.setAlarm(at);
+    return;
+  }
+  const current = await storage.getAlarm();
+  if (current === null || (mode === "earliest" && current > at)) {
+    await storage.setAlarm(at);
+  }
+}
+
+export function scheduleDoBackground(ctx: DurableObjectState, task: Promise<unknown>): void {
+  if (typeof ctx.waitUntil === "function") {
+    try {
+      ctx.waitUntil(task);
+      return;
+    } catch {
+      /* test context may throw */
+    }
+  }
+  void task;
+}
+
+export async function waitUntilOrAwait(ctx: DurableObjectState, task: Promise<unknown>): Promise<void> {
+  if (typeof ctx.waitUntil === "function") {
+    try {
+      ctx.waitUntil(task);
+      return;
+    } catch {
+      /* test context may throw */
+    }
+  }
+  await task;
 }

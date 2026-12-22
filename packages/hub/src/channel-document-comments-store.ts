@@ -1,45 +1,44 @@
-import { flowDocumentInTx, saveFlowDocumentInTx } from "@xmatrix/db";
 import {
   canReadAllPagesInTx,
-  listChannelDocumentCommentsInTx, readSpaceCommandReplay, storeSpaceCommandReplay,
-  requireDocumentMutationInTx,
   deleteSourceCommentInTx,
-  PostgresPageRepository, PostgresMessageRepository, requireDocumentReadCapability,
-  singleReadStatements,
-  type DatabaseTransaction,
+  flowDocumentInTx,
+  listChannelDocumentCommentsInTx,
+  PostgresMessageRepository,
+  PostgresPageRepository,
   readAuthorizedChannelDocumentCommentInTx,
   readChannelDocumentCommentInTx,
+  readSpaceCommandReplay,
+  requireDocumentMutationInTx,
+  requireDocumentReadCapability,
+  saveFlowDocumentInTx,
+  singleReadStatements,
+  storeSpaceCommandReplay,
   upsertDocumentCommentInTx,
   type AuthorityDatabase,
+  type DatabaseTransaction,
   type PagePrincipal,
   type StoredDocumentCommentRow,
 } from "@xmatrix/db";
-import type {
-  ChannelDocumentCommentCreateRequest,
-  ChannelDocumentCommentPayload,
-  ChannelDocumentCommentUpdateRequest,
-  ChannelDocumentCommentView,
-  CrossSourceCommentSpan,
+import {
+  immutableContentObjectKey,
+  sha256Hex,
+  type ChannelDocumentCommentCreateRequest,
+  type ChannelDocumentCommentPayload,
+  type ChannelDocumentCommentUpdateRequest,
+  type ChannelDocumentCommentView,
+  type CrossSourceCommentSpan,
 } from "@xmatrix/protocol";
 import { prepareDocumentCommentUploads, relayContentRepository } from "./relay-r2-upload-private-api";
 import type { AuthUser } from "./auth";
-import {
-  alignDocumentWindowToToken,
-  locateDocumentAnchor,
-  type ChannelDocumentWindow,
-} from "./channel-document-adapter";
+import { alignDocumentWindowToToken, locateDocumentAnchor, type ChannelDocumentWindow } from "./channel-document-adapter";
 import { DocumentTransactionHttpError, type DocumentWriteActor } from "./document-transactions";
 import { pageRepositoryOptions } from "./page-blocks-flag";
 import { postgresCachedMessageRoute, withPostgresMessageRequestScope } from "./postgres-message-authority";
 import { runPrincipalOf } from "./run-principal";
 import { readR2Object, r2ObjectResponse } from "./r2-range-response";
-import { immutableContentObjectKey, sha256Hex } from "@xmatrix/protocol";
 import type { Env } from "./types";
 
-function projectStoredCommentToView(
-  row: StoredDocumentCommentRow,
-  window: ChannelDocumentWindow,
-): ChannelDocumentCommentView {
+function projectStoredCommentToView(row: StoredDocumentCommentRow, window: ChannelDocumentWindow): ChannelDocumentCommentView {
   const flowSpan = row.sourceSpans.find((s) => s.source.kind === "flow");
   const startBlockId = row.anchorBlockId ?? flowSpan?.startBlockId;
   const endBlockId = row.endBlockId ?? flowSpan?.endBlockId ?? startBlockId;
@@ -48,26 +47,17 @@ function projectStoredCommentToView(
   const start = flowSpan?.startCharOffset ?? row.sourceSpans[0]?.placement?.tokenStart ?? row.payload.charStart;
   const end = flowSpan?.endCharOffset ?? row.sourceSpans[0]?.placement?.tokenStart ?? row.payload.endCharOffset ?? row.payload.charEnd;
   const docStart = startChunk ? startChunk.start + Math.min(start, startChunk.body.length) : 0;
-  const docEnd = endChunk
-    ? endChunk.start + Math.min(end, endChunk.body.length)
-    : docStart;
+  const docEnd = endChunk ? endChunk.start + Math.min(end, endChunk.body.length) : docStart;
   return {
-    id: row.commentId,
-    version: row.version,
+    id: row.commentId, version: row.version,
     ...(!startChunk || !endChunk ? { outsideWindow: true } : {}),
-    docStart,
-    docEnd: Math.max(docStart, docEnd),
+    docStart, docEnd: Math.max(docStart, docEnd),
     ...(startBlockId ? { startBlockId, startCharOffset: start } : {}),
-    ...(endBlockId
-      ? { endBlockId, endCharOffset: end }
-      : {}),
+    ...(endBlockId ? { endBlockId, endCharOffset: end } : {}),
     ...(row.payload.passage ? { passage: row.payload.passage } : {}),
-    quote: row.payload.quote,
-    body: row.payload.body,
+    quote: row.payload.quote, body: row.payload.body,
     ...(row.payload.attachments ? { attachments: row.payload.attachments } : {}),
-    status: row.payload.status,
-    authorLabel: row.payload.authorLabel,
-    authorKind: row.payload.authorKind,
+    status: row.payload.status, authorLabel: row.payload.authorLabel, authorKind: row.payload.authorKind,
     ...(row.payload.authorKind === "user" ? { authorUserId: row.authorUserId }
       : row.payload.authorInstanceId ? { authorInstanceId: row.payload.authorInstanceId } : {}),
     createdAt: row.payload.createdAt,
@@ -80,22 +70,14 @@ function projectStoredCommentToView(
 }
 
 async function canReadAllRestrictedPages(
-  pageRepo: PostgresPageRepository,
-  spaceId: string,
-  principal: PagePrincipal,
-  pageIds: readonly string[],
-  cache: Map<string, boolean>,
+  pageRepo: PostgresPageRepository, spaceId: string, principal: PagePrincipal,
+  pageIds: readonly string[], cache: Map<string, boolean>,
 ): Promise<boolean> {
   for (const pageId of pageIds) {
     let allowed = cache.get(pageId);
     if (allowed === undefined) {
       try {
-        await pageRepo.access({
-          requestId: crypto.randomUUID(),
-          spaceId,
-          pageId,
-          principal,
-        });
+        await pageRepo.access({ requestId: crypto.randomUUID(), spaceId, pageId, principal });
         allowed = true;
       } catch {
         allowed = false;
@@ -107,53 +89,36 @@ async function canReadAllRestrictedPages(
   return true;
 }
 
-function commentInstance(actor: DocumentWriteActor) {
-  return actor.run?.instanceId ? { authorInstanceId: actor.run.instanceId } : {};
-}
+const commentInstance = (actor: DocumentWriteActor) =>
+  actor.run?.instanceId ? { authorInstanceId: actor.run.instanceId } : {};
 
 export function applyDocumentCommentUpdatePayload(
-  existing: ChannelDocumentCommentPayload,
-  update: ChannelDocumentCommentUpdateRequest,
-  authorLabel: string,
-  actor: DocumentWriteActor,
-  now: string,
+  existing: ChannelDocumentCommentPayload, update: ChannelDocumentCommentUpdateRequest,
+  authorLabel: string, actor: DocumentWriteActor, now: string,
   attachments?: ChannelDocumentCommentPayload["attachments"],
 ): ChannelDocumentCommentPayload {
   if (update.action === "reply") {
     return {
       ...existing,
-      replies: [
-        ...existing.replies,
-        {
-          id: crypto.randomUUID(),
-          body: update.body,
-          ...(attachments?.length ? { attachments } : {}),
-          authorLabel,
-          authorKind: actor.principal.kind,
-          ...(actor.principal.kind === "user" ? { authorUserId: actor.principal.id } : commentInstance(actor)),
-          createdAt: now,
-        },
-      ],
+      replies: [...existing.replies, {
+        id: crypto.randomUUID(), body: update.body,
+        ...(attachments?.length ? { attachments } : {}),
+        authorLabel, authorKind: actor.principal.kind,
+        ...(actor.principal.kind === "user" ? { authorUserId: actor.principal.id } : commentInstance(actor)),
+        createdAt: now,
+      }],
     };
   }
-  if (update.action === "resolve") {
-    return { ...existing, status: "resolved", resolvedAt: now, resolvedBy: authorLabel };
-  }
+  if (update.action === "resolve") return { ...existing, status: "resolved", resolvedAt: now, resolvedBy: authorLabel };
   const { resolvedAt: _ra, resolvedBy: _rb, ...rest } = existing;
   return { ...rest, status: update.action === "resolving" || update.action === "crystallize" ? "resolving" : "open" };
 }
 
 async function withChannelCommentDb<T>(
   env: Env,
-  input: {
-    readonly channelId: string;
-    readonly requestId: string;
-    readonly authorityDatabase?: AuthorityDatabase;
-  },
+  input: { readonly channelId: string; readonly requestId: string; readonly authorityDatabase?: AuthorityDatabase },
   fn: (ctx: {
-    readonly db: AuthorityDatabase;
-    readonly readDb: AuthorityDatabase;
-    readonly spaceId: string;
+    readonly db: AuthorityDatabase; readonly readDb: AuthorityDatabase; readonly spaceId: string;
     readonly placement: { readonly spaceId: string; readonly shardId: string; readonly placementEpoch: number };
   }) => Promise<T>,
 ): Promise<T> {
@@ -162,16 +127,11 @@ async function withChannelCommentDb<T>(
     const ownedSession = input.authorityDatabase
       && typeof (input.authorityDatabase as { close?: unknown }).close !== "function"
       && typeof input.authorityDatabase.openSession === "function"
-      ? input.authorityDatabase.openSession()
-      : undefined;
+      ? input.authorityDatabase.openSession() : undefined;
     const readDb = ownedSession ?? input.authorityDatabase ?? scope.database;
     try {
       const route = await postgresCachedMessageRoute(env, input.channelId, input.requestId, { database: readDb });
-      const placement = {
-        spaceId: route.placement.spaceId,
-        shardId: route.placement.shardId,
-        placementEpoch: route.placement.placementEpoch,
-      };
+      const placement = { spaceId: route.placement.spaceId, shardId: route.placement.shardId, placementEpoch: route.placement.placementEpoch };
       return await fn({ db, readDb, spaceId: route.placement.spaceId, placement });
     } finally {
       await ownedSession?.close();
@@ -179,21 +139,34 @@ async function withChannelCommentDb<T>(
   });
 }
 
-async function prepareAttachments(env: Env, spaceId: string, channelId: string,
-  actor: DocumentWriteActor, uploads: ChannelDocumentCommentCreateRequest["attachments"]) {
+async function lockAuthorizedCommentInTx(
+  tx: DatabaseTransaction,
+  input: { spaceId: string; channelId: string; commentId: string; authUser: AuthUser },
+): Promise<StoredDocumentCommentRow> {
+  const locked = await readChannelDocumentCommentInTx(tx, {
+    spaceId: input.spaceId, channelId: input.channelId, commentId: input.commentId, forUpdate: true,
+  });
+  if (!locked?.native || (locked.restrictedPageIds.length > 0
+    && !await canReadAllPagesInTx(tx, input.spaceId, runPrincipalOf(input.authUser), locked.restrictedPageIds))) {
+    throw new DocumentTransactionHttpError("comment_not_found", 404, "Document comment not found");
+  }
+  return locked;
+}
+
+async function prepareAttachments(
+  env: Env, spaceId: string, channelId: string, actor: DocumentWriteActor,
+  uploads: ChannelDocumentCommentCreateRequest["attachments"],
+) {
   const files = await prepareDocumentCommentUploads(env, { spaceId, channelId, principal: actor.principal, uploads });
-  const attachments = files.map(file => file.attachment);
   return {
-    attachments,
+    attachments: files.map((file) => file.attachment),
     async bind(tx: DatabaseTransaction, payload: ChannelDocumentCommentPayload) {
       if (payload.replies.length > 200 || new TextEncoder().encode(JSON.stringify(payload)).length > 250_000) {
         throw new DocumentTransactionHttpError("document_comment_limit", 400, "Discussion size limit reached");
       }
       const publications: Array<{ publish(): Promise<void> }> = [];
       for (const file of files) publications.push(await file.commit(tx));
-      return async () => {
-        await Promise.allSettled(publications.map(receipt => receipt.publish()));
-      };
+      return async () => { await Promise.allSettled(publications.map((receipt) => receipt.publish())); };
     },
   };
 }
@@ -205,8 +178,9 @@ export interface CommentCommand {
   wait?: boolean;
 }
 
-async function commentCommand(tx: DatabaseTransaction, spaceId: string, channelId: string,
-  actor: DocumentWriteActor, command?: CommentCommand) {
+async function commentCommand(
+  tx: DatabaseTransaction, spaceId: string, channelId: string, actor: DocumentWriteActor, command?: CommentCommand,
+) {
   if (!command) return undefined;
   const key = {
     spaceId, commandKind: "document-comment",
@@ -220,14 +194,19 @@ async function commentCommand(tx: DatabaseTransaction, spaceId: string, channelI
     if (!stored) throw new DocumentTransactionHttpError("comment_not_found", 404, "Comment was deleted");
     return { stored, replyId: typeof prior.replyId === "string" ? prior.replyId : undefined };
   }
-  return { save: async (stored: StoredDocumentCommentRow, replyId?: string) => {
-    await storeSpaceCommandReplay(tx, "document_comment_replay_write_v1", {
-      ...key, result: { commentId: stored.commentId, replyId, version: stored.version,
-        ...(command.finalForExecutionId ? { executionId: command.finalForExecutionId, instanceId: actor.run?.instanceId, runId: actor.run?.runId } : {}),
-        ...(command.wait ? { awaitsResponse: true } : {}) },
-      commitSequence: null, at: new Date().toISOString(), ttlMs: 30 * 24 * 60 * 60_000,
-    });
-  } };
+  return {
+    save: async (stored: StoredDocumentCommentRow, replyId?: string) => {
+      await storeSpaceCommandReplay(tx, "document_comment_replay_write_v1", {
+        ...key,
+        result: {
+          commentId: stored.commentId, replyId, version: stored.version,
+          ...(command.finalForExecutionId ? { executionId: command.finalForExecutionId, instanceId: actor.run?.instanceId, runId: actor.run?.runId } : {}),
+          ...(command.wait ? { awaitsResponse: true } : {}),
+        },
+        commitSequence: null, at: new Date().toISOString(), ttlMs: 30 * 24 * 60 * 60_000,
+      });
+    },
+  };
 }
 
 export type CommentResult = ChannelDocumentCommentView & { reused?: true; replyId?: string };
@@ -241,8 +220,8 @@ export async function createFlowDocumentComment(env: Env, input: {
   const requestId = `doc-comment-create:${crypto.randomUUID()}`;
   return withChannelCommentDb(env, { channelId, requestId }, async ({ db, spaceId, placement }) => {
     const files = await prepareAttachments(env, spaceId, channelId, actor, input.uploads);
-    const chunk = window.chunks.find(item => item.chunkId === anchorBlockId);
-    const { stored, publish, reused } = await db.transaction({ requestId, operation: "document.comment.create", placement }, async tx => {
+    const chunk = window.chunks.find((item) => item.chunkId === anchorBlockId);
+    const { stored, publish, reused } = await db.transaction({ requestId, operation: "document.comment.create", placement }, async (tx) => {
       await new PostgresMessageRepository(db).lockDocumentRevisionInTx(tx, spaceId, channelId, window.view.contentRevision ?? 0);
       await requireDocumentMutationInTx(tx, spaceId, channelId, actor.principal);
       const command = await commentCommand(tx, spaceId, channelId, actor, input.command);
@@ -282,29 +261,18 @@ export async function readAuthorizedDocumentComment(env: Env, input: {
     );
     if (!row?.native) return null;
     if (row.restrictedPageIds.length && !await canReadAllRestrictedPages(
-      new PostgresPageRepository(readDb, pageRepositoryOptions(env)), spaceId,
-      runPrincipalOf(authUser), row.restrictedPageIds, new Map(),
+      new PostgresPageRepository(readDb, pageRepositoryOptions(env)), spaceId, runPrincipalOf(authUser), row.restrictedPageIds, new Map(),
     )) throw new DocumentTransactionHttpError("comment_not_found", 404, "Document comment not found");
     return row;
   });
 }
 
-/**
- * Creates a cross-source (Flow <-> embedded Memory Page) document comment in
- * `data.document_comments`, verifying BOTH Flow and Page access, same-Space
- * containment, embedded placement validity, and exact revision/quote parity.
- */
 export async function createCrossSourceDocumentComment(
   env: Env,
   input: {
-    readonly channelId: string;
-    readonly authUser: AuthUser;
-    readonly actor: DocumentWriteActor;
-    readonly authorLabel: string;
-    readonly window: ChannelDocumentWindow;
-    readonly request: ChannelDocumentCommentCreateRequest & {
-      readonly sourceSpans: readonly CrossSourceCommentSpan[];
-    };
+    readonly channelId: string; readonly authUser: AuthUser; readonly actor: DocumentWriteActor;
+    readonly authorLabel: string; readonly window: ChannelDocumentWindow;
+    readonly request: ChannelDocumentCommentCreateRequest & { readonly sourceSpans: readonly CrossSourceCommentSpan[] };
     readonly authorityDatabase?: AuthorityDatabase;
   },
 ): Promise<ChannelDocumentCommentView> {
@@ -314,12 +282,9 @@ export async function createCrossSourceDocumentComment(
 
   return withChannelCommentDb(env, { channelId, requestId, authorityDatabase: input.authorityDatabase }, async ({ db, spaceId, placement }) => {
     const pageRepo = new PostgresPageRepository(db, pageRepositoryOptions(env));
-
     if (request.windowToken) {
       const aligned = alignDocumentWindowToToken(window, request.windowToken);
-      if (!aligned.ok) {
-        throw new DocumentTransactionHttpError(aligned.code, 409, aligned.error);
-      }
+      if (!aligned.ok) throw new DocumentTransactionHttpError(aligned.code, 409, aligned.error);
     }
 
     const restrictedPageIds: string[] = [];
@@ -331,35 +296,19 @@ export async function createCrossSourceDocumentComment(
     for (const span of request.sourceSpans) {
       if (span.source.kind === "flow") {
         if (span.source.channelId !== channelId) {
-          throw new DocumentTransactionHttpError(
-            "invalid_request",
-            400,
-            "Flow span in cross-source comment must target the host Channel.",
-          );
+          throw new DocumentTransactionHttpError("invalid_request", 400, "Flow span in cross-source comment must target the host Channel.");
         }
         const actualRev = window.view.contentRevision ?? 0;
         if (span.expectedRevision !== actualRev) {
-          throw new DocumentTransactionHttpError(
-            "revision_conflict",
-            409,
-            `Flow revision changed (expected ${span.expectedRevision}, current ${actualRev}).`,
-          );
+          throw new DocumentTransactionHttpError("revision_conflict", 409, `Flow revision changed (expected ${span.expectedRevision}, current ${actualRev}).`);
         }
         const located = locateDocumentAnchor(window, {
-          startBlockId: span.startBlockId!,
-          startCharOffset: span.startCharOffset,
-          endBlockId: span.endBlockId ?? span.startBlockId!,
-          endCharOffset: span.endCharOffset,
+          startBlockId: span.startBlockId!, startCharOffset: span.startCharOffset,
+          endBlockId: span.endBlockId ?? span.startBlockId!, endCharOffset: span.endCharOffset,
         });
-        if (!located.ok) {
-          throw new DocumentTransactionHttpError(located.code, 409, located.error);
-        }
+        if (!located.ok) throw new DocumentTransactionHttpError(located.code, 409, located.error);
         if (located.anchor.text !== span.quote) {
-          throw new DocumentTransactionHttpError(
-            "revision_conflict",
-            409,
-            "Flow excerpt changed since the comment selection was captured.",
-          );
+          throw new DocumentTransactionHttpError("revision_conflict", 409, "Flow excerpt changed since the comment selection was captured.");
         }
         if (!anchorBlockId) {
           anchorBlockId = located.anchor.startChunkId;
@@ -370,201 +319,121 @@ export async function createCrossSourceDocumentComment(
       } else {
         const pageSource = span.source;
         if (pageSource.spaceId !== spaceId) {
-          throw new DocumentTransactionHttpError(
-            "document_readonly",
-            403,
-            "Cross-Space document comments are not supported.",
-          );
+          throw new DocumentTransactionHttpError("document_readonly", 403, "Cross-Space document comments are not supported.");
         }
-        if (!span.placement) {
-          throw new DocumentTransactionHttpError("window_mismatch", 409, "An embedded Page placement is required.");
+        if (!span.placement) throw new DocumentTransactionHttpError("window_mismatch", 409, "An embedded Page placement is required.");
+        const hostChunk = window.chunks.find((ch) => ch.chunkId === span.placement!.blockId);
+        if (!hostChunk?.transclusions?.some((ref) => ref.pageId === pageSource.pageId && ref.tokenStart === span.placement!.tokenStart)) {
+          throw new DocumentTransactionHttpError("window_mismatch", 409, "Embedded Memory Page reference moved or was removed.");
         }
-        {
-          const hostChunk = window.chunks.find((ch) => ch.chunkId === span.placement!.blockId);
-          const hasPlacement = hostChunk?.transclusions?.some(
-            (ref) => ref.pageId === pageSource.pageId && ref.tokenStart === span.placement!.tokenStart,
-          );
-          if (!hasPlacement) {
-            throw new DocumentTransactionHttpError(
-              "window_mismatch",
-              409,
-              "Embedded Memory Page reference moved or was removed.",
-            );
-          }
-          if (!anchorBlockId) {
-            anchorBlockId = hostChunk!.chunkId;
-            startCharOffset = span.placement.tokenStart;
-            endBlockId = hostChunk!.chunkId;
-            endCharOffset = span.placement.tokenStart;
-          }
+        if (!anchorBlockId) {
+          anchorBlockId = endBlockId = hostChunk.chunkId;
+          startCharOffset = endCharOffset = span.placement.tokenStart;
         }
-        restrictedPageIds.push(span.source.pageId);
+        restrictedPageIds.push(pageSource.pageId);
       }
     }
 
-    const now = new Date().toISOString();
-    const commentId = crypto.randomUUID();
     if (!restrictedPageIds.length) {
       throw new DocumentTransactionHttpError("invalid_request", 400, "Source comments require an embedded Page.");
     }
+    const now = new Date().toISOString();
     const files = await prepareAttachments(env, spaceId, channelId, actor, request.attachments);
-    const combinedQuote = request.quote ?? request.sourceSpans.map((s) => s.quote).filter(Boolean).join("\n\n");
     const payload: ChannelDocumentCommentPayload = {
-      charStart: startCharOffset,
-      charEnd: endCharOffset,
-      ...(endBlockId && endBlockId !== anchorBlockId
-        ? { endChunkId: endBlockId, endCharOffset }
-        : {}),
-      quote: combinedQuote,
-      body: request.body,
-      ...(files.attachments.length ? { attachments: files.attachments } : {}),
-      status: "open",
-      authorLabel,
-      authorKind: actor.principal.kind,
-      ...commentInstance(actor),
-      createdAt: now,
-      sourceSpans: request.sourceSpans,
-      crossSource: restrictedPageIds.length > 0,
-      replies: [],
+      charStart: startCharOffset, charEnd: endCharOffset,
+      ...(endBlockId && endBlockId !== anchorBlockId ? { endChunkId: endBlockId, endCharOffset } : {}),
+      quote: request.quote ?? request.sourceSpans.map((s) => s.quote).filter(Boolean).join("\n\n"),
+      body: request.body, ...(files.attachments.length ? { attachments: files.attachments } : {}),
+      status: "open", authorLabel, authorKind: actor.principal.kind, ...commentInstance(actor),
+      createdAt: now, sourceSpans: request.sourceSpans, crossSource: true, replies: [],
     };
 
-    const { stored, publish } = await db.transaction(
-      { requestId, operation: "document.comment.create", placement },
-      async (tx) => {
-        await new PostgresMessageRepository(db).lockDocumentRevisionInTx(tx, spaceId, channelId, window.view.contentRevision ?? 0);
-        await requireDocumentMutationInTx(tx, spaceId, channelId, actor.principal);
-        // Pin under the same revision locks as the insert. A preflight read
-        // could otherwise race an edit or a restriction change on the Page.
-        const pages = new Map<string, Awaited<ReturnType<typeof pageRepo.pageCommentDocumentInTx>>>();
-        for (const pageId of [...new Set(restrictedPageIds)].sort()) {
-          pages.set(pageId, await pageRepo.pageCommentDocumentInTx(tx, { spaceId, pageId, principal: pagePrincipal }));
+    const { stored, publish } = await db.transaction({ requestId, operation: "document.comment.create", placement }, async (tx) => {
+      await new PostgresMessageRepository(db).lockDocumentRevisionInTx(tx, spaceId, channelId, window.view.contentRevision ?? 0);
+      await requireDocumentMutationInTx(tx, spaceId, channelId, actor.principal);
+      const pages = new Map<string, Awaited<ReturnType<typeof pageRepo.pageCommentDocumentInTx>>>();
+      for (const pageId of [...new Set(restrictedPageIds)].sort()) {
+        pages.set(pageId, await pageRepo.pageCommentDocumentInTx(tx, { spaceId, pageId, principal: pagePrincipal }));
+      }
+      const blocks = new Map<string, Awaited<ReturnType<typeof flowDocumentInTx>>>();
+      const sourceSpans: CrossSourceCommentSpan[] = [];
+      for (const span of request.sourceSpans) {
+        const { startCharOffset: start, endCharOffset: end, passage: _untrusted, ...clean } = span;
+        if (span.source.kind === "page") {
+          const page = pages.get(span.source.pageId)!;
+          if (page.revision !== span.expectedRevision || page.body.slice(start, end) !== span.quote) {
+            throw new DocumentTransactionHttpError("revision_conflict", 409, "Embedded Memory Page selection changed.");
+          }
+          sourceSpans.push({ ...clean, startCharOffset: start, endCharOffset: end, passage: page.document.pin({ start, end }) });
+        } else if (span.startBlockId && (!span.endBlockId || span.endBlockId === span.startBlockId)) {
+          const blockId = span.startBlockId;
+          let document = blocks.get(blockId);
+          if (!document) {
+            const key = { spaceId, channelId, blockId };
+            document = await flowDocumentInTx(tx, key, window.chunks.find((chunk) => chunk.chunkId === blockId)!.body);
+            await saveFlowDocumentInTx(tx, key, document);
+            blocks.set(blockId, document);
+          }
+          sourceSpans.push({ ...clean, startCharOffset: start, endCharOffset: end, passage: document.pin({ start, end }) });
+        } else {
+          sourceSpans.push({ ...clean, startCharOffset: start, endCharOffset: end });
         }
-        const blocks = new Map<string, Awaited<ReturnType<typeof flowDocumentInTx>>>();
-        const sourceSpans: CrossSourceCommentSpan[] = [];
-        for (const span of request.sourceSpans) {
-          const start = span.startCharOffset;
-          const end = span.endCharOffset;
-          const { passage: _untrusted, ...clean } = span;
-          if (span.source.kind === "page") {
-            const page = pages.get(span.source.pageId)!;
-            if (page.revision !== span.expectedRevision || page.body.slice(start, end) !== span.quote) {
-              throw new DocumentTransactionHttpError("revision_conflict", 409, "Embedded Memory Page selection changed.");
-            }
-            sourceSpans.push({ ...clean, passage: page.document.pin({ start, end }) });
-          } else if (span.startBlockId && (!span.endBlockId || span.endBlockId === span.startBlockId)) {
-            const blockId = span.startBlockId;
-            let document = blocks.get(blockId);
-            if (!document) {
-              const body = window.chunks.find(chunk => chunk.chunkId === blockId)!.body;
-              const key = { spaceId, channelId, blockId };
-              document = await flowDocumentInTx(tx, key, body);
-              await saveFlowDocumentInTx(tx, key, document);
-              blocks.set(blockId, document);
-            }
-            sourceSpans.push({ ...clean, passage: document.pin({ start, end }) });
-          } else sourceSpans.push(clean);
-        }
-        const publish = await files.bind(tx, payload);
-        const stored = await upsertDocumentCommentInTx(tx, {
-          spaceId,
-          channelId,
-          commentId,
-          anchorBlockId,
-          endBlockId,
-          crossSource: restrictedPageIds.length > 0,
-          sourceSpans,
-          restrictedPageIds,
-          payload: { ...payload, sourceSpans },
-          authorUserId: actor.principal.id,
-          authorLabel,
-          expectedVersion: 0,
-          now,
-        });
-        return { stored, publish };
-      },
-    );
+      }
+      const publish = await files.bind(tx, payload);
+      const stored = await upsertDocumentCommentInTx(tx, {
+        spaceId, channelId, commentId: crypto.randomUUID(), anchorBlockId, endBlockId, crossSource: true,
+        sourceSpans, restrictedPageIds, payload: { ...payload, sourceSpans },
+        authorUserId: actor.principal.id, authorLabel, expectedVersion: 0, now,
+      });
+      return { stored, publish };
+    });
     await publish();
-
     return projectStoredCommentToView(stored, window);
   });
 }
 
-/**
- * Lists unified document comments from `data.document_comments`, enforcing
- * dual-reader Page permissions fail-closed so no restricted Page excerpt or
- * thread ever leaks to a Channel reader who lacks access to that Page.
- */
 export async function listAuthorizedCrossSourceDocumentComments(
   env: Env,
   input: {
-    readonly channelId: string;
-    readonly authUser: AuthUser;
-    readonly window: ChannelDocumentWindow;
-    readonly includeResolved?: boolean;
-    readonly authorityDatabase?: AuthorityDatabase;
+    readonly channelId: string; readonly authUser: AuthUser; readonly window: ChannelDocumentWindow;
+    readonly includeResolved?: boolean; readonly authorityDatabase?: AuthorityDatabase;
   },
 ): Promise<ChannelDocumentCommentView[]> {
   const { channelId, authUser, window, includeResolved } = input;
   const pagePrincipal = runPrincipalOf(authUser);
   const requestId = `doc-comment-list:${crypto.randomUUID()}`;
-
   return withChannelCommentDb(env, { channelId, requestId, authorityDatabase: input.authorityDatabase }, async ({ readDb, spaceId, placement }) => {
-    const tx = singleReadStatements(readDb, {
-      requestId,
-      operation: "document.comment.list",
-      placement,
-    });
+    const tx = singleReadStatements(readDb, { requestId, operation: "document.comment.list", placement });
     await requireDocumentReadCapability(tx, spaceId, channelId, authUser.agentRun
       ? { kind: "agent", id: authUser.agentRun.agentId } : { kind: "user", id: authUser.id });
     const rows = await listChannelDocumentCommentsInTx(tx, { spaceId, channelId, includeResolved, nativeOnly: true });
     if (rows.length === 0) return [];
-
     const pageRepo = new PostgresPageRepository(readDb, pageRepositoryOptions(env));
     const accessCache = new Map<string, boolean>();
     const visible: ChannelDocumentCommentView[] = [];
     for (const row of rows) {
-      if (row.restrictedPageIds.length > 0) {
-        const ok = await canReadAllRestrictedPages(
-          pageRepo,
-          spaceId,
-          pagePrincipal,
-          row.restrictedPageIds,
-          accessCache,
-        );
-        if (!ok) continue;
-      }
+      if (row.restrictedPageIds.length > 0
+        && !await canReadAllRestrictedPages(pageRepo, spaceId, pagePrincipal, row.restrictedPageIds, accessCache)) continue;
       visible.push(projectStoredCommentToView(row, window));
     }
     return visible;
   });
 }
 
-/**
- * Updates (reply / resolving / resolve / reopen) a comment stored in
- * `data.document_comments`, re-checking dual-reader Page access fail-closed.
- * Returns `null` when `commentId` is not in `data.document_comments` (caller
- * falls back to legacy `data.message_annotations`).
- */
 export async function updateCrossSourceDocumentComment(
   env: Env,
   input: {
-    readonly channelId: string;
-    readonly commentId: string;
-    readonly authUser: AuthUser;
-    readonly actor: DocumentWriteActor;
-    readonly authorLabel: string;
-    readonly window: ChannelDocumentWindow;
-    readonly update: ChannelDocumentCommentUpdateRequest;
-    readonly expectedVersion?: number;
-    readonly note?: string;
-    readonly command?: CommentCommand;
+    readonly channelId: string; readonly commentId: string; readonly authUser: AuthUser; readonly actor: DocumentWriteActor;
+    readonly authorLabel: string; readonly window: ChannelDocumentWindow; readonly update: ChannelDocumentCommentUpdateRequest;
+    readonly expectedVersion?: number; readonly note?: string; readonly command?: CommentCommand;
     readonly authorityDatabase?: AuthorityDatabase;
   },
 ): Promise<CommentResult | null> {
   const { channelId, commentId, authUser, actor, authorLabel, window, update } = input;
   const requestId = `doc-comment-update:${crypto.randomUUID()}`;
-  const existing = await readAuthorizedDocumentComment(env, { channelId, commentId, authUser,
-    principal: actor.principal, authorityDatabase: input.authorityDatabase });
+  const existing = await readAuthorizedDocumentComment(env, {
+    channelId, commentId, authUser, principal: actor.principal, authorityDatabase: input.authorityDatabase,
+  });
   if (!existing) return null;
   if (input.expectedVersion !== undefined && input.expectedVersion !== existing.version) {
     throw new DocumentTransactionHttpError("annotation_version_conflict", 409, "Discussion changed");
@@ -573,112 +442,64 @@ export async function updateCrossSourceDocumentComment(
   return withChannelCommentDb(env, { channelId, requestId, authorityDatabase: input.authorityDatabase }, async ({ db, spaceId, placement }) => {
     const now = new Date().toISOString();
     if (update.action === "delete") {
-      if (update.source !== "annotation" || actor.principal.kind !== "user" ||
-          existing.payload.authorKind !== "user" || existing.authorUserId !== actor.principal.id) {
+      if (update.source !== "annotation" || actor.principal.kind !== "user"
+        || existing.payload.authorKind !== "user" || existing.authorUserId !== actor.principal.id) {
         throw new DocumentTransactionHttpError("forbidden", 403, "Only the author can delete this discussion.");
       }
-      const refIds = [existing.payload, ...existing.payload.replies].flatMap(entry =>
-        entry.attachments?.map(file => file.id) ?? []);
-      const publish = await db.transaction(
-        { requestId, operation: "document.comment.delete", placement },
-        async tx => {
-          const locked = await readChannelDocumentCommentInTx(tx, {
-            spaceId, channelId, commentId, forUpdate: true,
-          });
-          if (!locked?.native) {
-            throw new DocumentTransactionHttpError("comment_not_found", 404, "Document comment not found");
-          }
-          if (locked.restrictedPageIds.length > 0 && !await canReadAllPagesInTx(
-            tx, spaceId, runPrincipalOf(authUser), locked.restrictedPageIds,
-          )) {
-            throw new DocumentTransactionHttpError("comment_not_found", 404, "Document comment not found");
-          }
-          const removed = await deleteSourceCommentInTx(tx, {
-            spaceId, channelId, principal: actor.principal, commentId, version: update.version,
-          });
-          if (!removed) throw new DocumentTransactionHttpError("annotation_version_conflict", 409, "The discussion changed. Refresh and try again.");
-          if (refIds.length) return relayContentRepository(env).releaseCommentFilesInTx(tx, {
-            requestId, spaceId, channelId, refIds, now,
-          });
-        },
-      );
+      const refIds = [existing.payload, ...existing.payload.replies].flatMap((e) => e.attachments?.map((f) => f.id) ?? []);
+      const publish = await db.transaction({ requestId, operation: "document.comment.delete", placement }, async (tx) => {
+        await lockAuthorizedCommentInTx(tx, { spaceId, channelId, commentId, authUser });
+        const removed = await deleteSourceCommentInTx(tx, { spaceId, channelId, principal: actor.principal, commentId, version: update.version });
+        if (!removed) throw new DocumentTransactionHttpError("annotation_version_conflict", 409, "The discussion changed. Refresh and try again.");
+        if (refIds.length) return relayContentRepository(env).releaseCommentFilesInTx(tx, { requestId, spaceId, channelId, refIds, now });
+      });
       await publish?.().catch(() => console.warn("Comment media directory update failed", { channelId }));
       return projectStoredCommentToView(existing, window);
     }
 
     const files = await prepareAttachments(env, spaceId, channelId, actor, update.action === "reply" ? update.attachments : undefined);
-    const priorPayload = input.note ? applyDocumentCommentUpdatePayload(existing.payload,
-      { action: "reply", body: input.note }, authorLabel, actor, now) : existing.payload;
-    const nextPayload = applyDocumentCommentUpdatePayload(
-      priorPayload,
-      update,
-      authorLabel,
-      actor,
-      now,
-      files.attachments,
-    );
+    const priorPayload = input.note
+      ? applyDocumentCommentUpdatePayload(existing.payload, { action: "reply", body: input.note }, authorLabel, actor, now)
+      : existing.payload;
+    const nextPayload = applyDocumentCommentUpdatePayload(priorPayload, update, authorLabel, actor, now, files.attachments);
 
-    const { updated, publish, reused, replyId } = await db.transaction(
-      { requestId, operation: "document.comment.update", placement },
-      async (tx) => {
-        await requireDocumentMutationInTx(tx, spaceId, channelId, actor.principal);
-        const command = await commentCommand(tx, spaceId, channelId, actor, input.command);
-        if (command?.stored) return { updated: command.stored, reused: true as const, replyId: command.replyId, publish: undefined };
-        const locked = await readChannelDocumentCommentInTx(tx, {
-          spaceId, channelId, commentId: existing.commentId, forUpdate: true,
-        });
-        if (!locked?.native) {
-          throw new DocumentTransactionHttpError("comment_not_found", 404, "Document comment not found");
-        }
-        if (locked.restrictedPageIds.length > 0 && !await canReadAllPagesInTx(
-          tx, spaceId, runPrincipalOf(authUser), locked.restrictedPageIds,
-        )) {
-          throw new DocumentTransactionHttpError("comment_not_found", 404, "Document comment not found");
-        }
-        if (locked.version !== existing.version) {
-          throw new DocumentTransactionHttpError("annotation_version_conflict", 409, "Discussion changed");
-        }
-        if (update.action === "crystallize" && locked.status !== "open") {
-          throw new DocumentTransactionHttpError("annotation_version_conflict", 409, "Discussion is no longer open");
-        }
-        const publish = await files.bind(tx, nextPayload);
-        const updated = await upsertDocumentCommentInTx(tx, {
-          native: true,
-          spaceId,
-          channelId,
-          commentId: locked.commentId,
-          anchorBlockId: locked.anchorBlockId,
-          endBlockId: locked.endBlockId,
-          crossSource: locked.crossSource,
-          sourceSpans: locked.sourceSpans,
-          restrictedPageIds: locked.restrictedPageIds,
-          payload: nextPayload,
-          authorUserId: locked.authorUserId,
-          authorLabel: locked.authorLabel,
-          expectedVersion: locked.version,
-          now,
-        });
-        const replyId = input.note || update.action === "reply" ? nextPayload.replies.at(-1)?.id : undefined;
-        await command?.save(updated, replyId);
-        return { updated, publish, replyId, reused: undefined };
-      },
-    );
+    const { updated, publish, reused, replyId } = await db.transaction({ requestId, operation: "document.comment.update", placement }, async (tx) => {
+      await requireDocumentMutationInTx(tx, spaceId, channelId, actor.principal);
+      const command = await commentCommand(tx, spaceId, channelId, actor, input.command);
+      if (command?.stored) return { updated: command.stored, reused: true as const, replyId: command.replyId, publish: undefined };
+      const locked = await lockAuthorizedCommentInTx(tx, { spaceId, channelId, commentId: existing.commentId, authUser });
+      if (locked.version !== existing.version) {
+        throw new DocumentTransactionHttpError("annotation_version_conflict", 409, "Discussion changed");
+      }
+      if (update.action === "crystallize" && locked.status !== "open") {
+        throw new DocumentTransactionHttpError("annotation_version_conflict", 409, "Discussion is no longer open");
+      }
+      const publish = await files.bind(tx, nextPayload);
+      const updated = await upsertDocumentCommentInTx(tx, {
+        native: true, spaceId, channelId, commentId: locked.commentId, anchorBlockId: locked.anchorBlockId,
+        endBlockId: locked.endBlockId, crossSource: locked.crossSource, sourceSpans: locked.sourceSpans,
+        restrictedPageIds: locked.restrictedPageIds, payload: nextPayload, authorUserId: locked.authorUserId,
+        authorLabel: locked.authorLabel, expectedVersion: locked.version, now,
+      });
+      const replyId = input.note || update.action === "reply" ? nextPayload.replies.at(-1)?.id : undefined;
+      await command?.save(updated, replyId);
+      return { updated, publish, replyId, reused: undefined };
+    });
     await publish?.();
     return { ...projectStoredCommentToView(updated, window), ...(reused ? { reused } : {}), ...(replyId ? { replyId } : {}) };
   });
 }
-
 
 export async function documentCommentAttachmentResponse(
   c: import("hono").Context<{ Bindings: Env }>, row: StoredDocumentCommentRow | null, attachmentId: string,
 ) {
   const notFound = () => c.json({ error: "Attachment not found", code: "attachment_not_found" }, 404);
   if (!row) return notFound();
-  const file = [row.payload, ...row.payload.replies].flatMap(entry => entry.attachments ?? [])
-    .find(item => item.id === attachmentId);
+  const file = [row.payload, ...row.payload.replies].flatMap((entry) => entry.attachments ?? []).find((item) => item.id === attachmentId);
   if (!file?.contentHash || !c.env.RELAY_PAYLOAD_BUCKET) return notFound();
-  const key = immutableContentObjectKey(`channel:${row.channelId}`, file.contentHash);
-  const { object, ranged } = await readR2Object(c.env.RELAY_PAYLOAD_BUCKET, key, c.req.raw.headers);
+  const { object, ranged } = await readR2Object(
+    c.env.RELAY_PAYLOAD_BUCKET, immutableContentObjectKey(`channel:${row.channelId}`, file.contentHash), c.req.raw.headers,
+  );
   if (!object) return notFound();
   return r2ObjectResponse(object, ranged, new Headers({
     "content-type": file.mimeType, "cache-control": "private, no-store",

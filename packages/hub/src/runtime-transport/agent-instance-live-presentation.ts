@@ -1,13 +1,18 @@
+import { computeLiveOverlayFields, computeSerializeAgentFields } from "#mbt/runtime_policies";
 import {
-  computeLiveOverlayFields,
-  computeSerializeAgentFields,
-} from "#mbt/runtime_policies";
-import { ChannelPresenceConflict, decodeChannelSnapshot, encodeChannelSnapshot, emptyChannelPresence, presenceInstanceId, reduceChannelPresence, withRegistrationQuota, type AgentInstancePresence, type LiveChannel } from "@xmatrix/protocol";
-import type {
-  LlmUsage,
-  SerializedAgent,
-  SerializedAgentInstance,
-  SerializedChannel,
+  ChannelPresenceConflict,
+  decodeChannelSnapshot,
+  emptyChannelPresence,
+  encodeChannelSnapshot,
+  presenceInstanceId,
+  reduceChannelPresence,
+  withRegistrationQuota,
+  type AgentInstancePresence,
+  type LiveChannel,
+  type LlmUsage,
+  type SerializedAgent,
+  type SerializedAgentInstance,
+  type SerializedChannel,
 } from "@xmatrix/protocol";
 import type { HumanServerMessage } from "@xmatrix/protocol/connections/human";
 import type { AgentInstanceRuntimeSession } from "./agent-instance-port";
@@ -16,63 +21,68 @@ import {
   sanitizeAgentInstancePresentation,
   type AgentInstancePresentation,
 } from "./agent-instance-presentation";
+import { omitUndefined } from "./relay-socket-port-shared";
 
 export interface AgentInstanceLivePresenceSession {
-  principal: Pick<
-    AgentInstanceRuntimeSession["principal"],
-    "ownerUserId" | "agentId" | "agentName" | "runId" | "channelId"
-  >;
+  principal: Pick<AgentInstanceRuntimeSession["principal"], "ownerUserId" | "agentId" | "agentName" | "runId" | "channelId">;
   run: Pick<
     AgentInstanceRuntimeSession["run"],
-    | "runId"
-    | "agentId"
-    | "instanceId"
-    | "channelId"
-    | "channelInstanceId"
-    | "machineId"
-    | "hostId"
-    | "cwd"
-    | "repository"
-    | "status"
-    | "instanceStatus"
+    "runId" | "agentId" | "instanceId" | "channelId" | "channelInstanceId" | "machineId" | "hostId" | "cwd" | "repository" | "status" | "instanceStatus"
   >;
   connectedAt: string;
   lastSeenAt: string;
   presentation?: AgentInstancePresentation;
 }
 
-export function overlayAgentPresenceOnChannel(
-  channel: SerializedChannel,
-  input: {
-    reason: "connect" | "update" | "disconnect";
-    session: Readonly<AgentInstanceLivePresenceSession>;
-    status?: SerializedAgentInstance["status"];
-    offlineReason?: SerializedAgentInstance["offlineReason"];
-  },
-): SerializedChannel {
+type OverlayInput = {
+  reason: "connect" | "update" | "disconnect";
+  session: Readonly<AgentInstanceLivePresenceSession>;
+  status?: SerializedAgentInstance["status"];
+  offlineReason?: SerializedAgentInstance["offlineReason"];
+};
+
+function runLocationFields(run: AgentInstanceLivePresenceSession["run"]) {
+  return omitUndefined({
+    machineId: run.machineId || undefined,
+    hostId: run.hostId || undefined,
+    cwd: run.cwd || undefined,
+    repository: run.repository || undefined,
+  });
+}
+
+function agentSessionMetadata(
+  runId: string,
+  presentation?: Readonly<AgentInstancePresentation>,
+  executionKey?: string,
+): Record<string, unknown> {
+  return omitUndefined({
+    runId,
+    executionKey: executionKey || undefined,
+    workspace: presentation?.workspace || undefined,
+    workspaceName: presentation?.workspaceName || undefined,
+  });
+}
+
+export function overlayAgentPresenceOnChannel(channel: SerializedChannel, input: OverlayInput): SerializedChannel {
   return encodeChannelSnapshot(overlayAgentPresenceSnapshot(decodeChannelSnapshot(channel), input));
 }
 
-export function overlayAgentPresenceSnapshot(channel: LiveChannel,
-  input: { reason: "connect" | "update" | "disconnect"; session: Readonly<AgentInstanceLivePresenceSession>;
-    status?: SerializedAgentInstance["status"]; offlineReason?: SerializedAgentInstance["offlineReason"] }): LiveChannel {
-  try { return overlayBoundInstance(channel, input); }
-  catch (error) {
+export function overlayAgentPresenceSnapshot(channel: LiveChannel, input: OverlayInput): LiveChannel {
+  try {
+    return overlayBoundInstance(channel, input);
+  } catch (error) {
     if (!(error instanceof ChannelPresenceConflict) && !(error instanceof TypeError)) throw error;
     console.error("[presence] rejected_live_session", channel.id, input.session.run.instanceId);
     return channel;
   }
 }
 
-function overlayBoundInstance(channel: LiveChannel,
-  input: { reason: "connect" | "update" | "disconnect"; session: Readonly<AgentInstanceLivePresenceSession>;
-    status?: SerializedAgentInstance["status"]; offlineReason?: SerializedAgentInstance["offlineReason"] }): LiveChannel {
+function overlayBoundInstance(channel: LiveChannel, input: OverlayInput): LiveChannel {
   const { reason, session } = input;
   const id = presenceInstanceId(session.run.instanceId);
-  let presence = channel.presence ?? emptyChannelPresence(channel.id);
+  const presence = channel.presence ?? emptyChannelPresence(channel.id);
   if (reason === "disconnect") {
-    presence = reduceChannelPresence(presence, { type: "remove", instanceId: id });
-    return { ...channel, presence };
+    return { ...channel, presence: reduceChannelPresence(presence, { type: "remove", instanceId: id }) };
   }
   const existing = presence.instances.get(id);
   if (!existing) {
@@ -108,14 +118,10 @@ function overlayBoundInstance(channel: LiveChannel,
     status: fields.status as SerializedAgentInstance["status"],
     rest: undefined,
     offlineReason: fields.offlineReason as SerializedAgentInstance["offlineReason"],
-    usage: withRegistrationQuota(reported.usage, existing?.usage),
-    ...(session.run.machineId ? { machineId: session.run.machineId } : {}),
-    ...(session.run.hostId ? { hostId: session.run.hostId } : {}),
-    ...(session.run.cwd ? { cwd: session.run.cwd } : {}),
-    ...(session.run.repository ? { repository: session.run.repository } : {}),
+    usage: withRegistrationQuota(reported.usage, existing.usage),
+    ...runLocationFields(session.run),
   };
-  presence = reduceChannelPresence(presence, { type: "upsert", source: "live", authoritative: true, instance: next });
-  return { ...channel, presence };
+  return { ...channel, presence: reduceChannelPresence(presence, { type: "upsert", source: "live", authoritative: true, instance: next }) };
 }
 
 export function serializeAgentFromSession(
@@ -124,23 +130,14 @@ export function serializeAgentFromSession(
   status: SerializedAgentInstance["status"] = session.run.instanceStatus,
   offlineReason?: SerializedAgentInstance["offlineReason"],
 ): SerializedAgent {
-  return serializeAgentFromLivePresence(session, {
+  return serializeAgentFromLivePresence(session, omitUndefined({
     presentation,
     status,
-    ...(offlineReason ? { offlineReason } : {}),
-    metadata: {
-      runId: session.principal.runId,
-      executionKey: session.principal.executionKey,
-      ...(presentation?.workspace ? { workspace: presentation.workspace } : {}),
-      ...(presentation?.workspaceName ? { workspaceName: presentation.workspaceName } : {}),
-    },
-  });
+    offlineReason,
+    metadata: agentSessionMetadata(session.principal.runId, presentation, session.principal.executionKey),
+  }));
 }
 
-/**
- * The card people are shown for one live Instance: as it reports itself, with
- * the status it is shown in and its registration's quota reading.
- */
 export function agentPresenceCard(
   session: Readonly<AgentInstanceLivePresenceSession>,
   input: {
@@ -156,17 +153,12 @@ export function agentPresenceCard(
   return {
     type: "enhanced_presence",
     agent: {
-      ...serializeAgentFromLivePresence(session, {
-        presentation: { ...presentation, ...(usage ? { usage } : {}) },
+      ...serializeAgentFromLivePresence(session, omitUndefined({
+        presentation: omitUndefined({ ...presentation, usage }),
         status,
-        ...(input.offlineReason ? { offlineReason: input.offlineReason } : {}),
-        metadata: {
-          runId: session.principal.runId,
-          ...(input.executionKey ? { executionKey: input.executionKey } : {}),
-          ...(presentation.workspace ? { workspace: presentation.workspace } : {}),
-          ...(presentation.workspaceName ? { workspaceName: presentation.workspaceName } : {}),
-        },
-      }),
+        offlineReason: input.offlineReason,
+        metadata: agentSessionMetadata(session.principal.runId, presentation, input.executionKey),
+      })),
       status,
     },
   };
@@ -190,9 +182,7 @@ export function serializeAgentFromLivePresence(
     inputOfflineReason: input.offlineReason,
   });
   const status = fields.status as SerializedAgentInstance["status"];
-  const offline = fields.offlineReason
-    ? { offlineReason: fields.offlineReason as SerializedAgentInstance["offlineReason"] }
-    : {};
+  const offline = fields.offlineReason ? { offlineReason: fields.offlineReason as SerializedAgentInstance["offlineReason"] } : {};
   return {
     id: session.principal.agentId,
     instanceId: session.run.instanceId,
@@ -218,10 +208,7 @@ export function serializeAgentFromLivePresence(
       ...offline,
       connectedAt: session.connectedAt,
       lastSeenAt: session.lastSeenAt,
-      ...(session.run.machineId ? { machineId: session.run.machineId } : {}),
-      ...(session.run.hostId ? { hostId: session.run.hostId } : {}),
-      ...(session.run.cwd ? { cwd: session.run.cwd } : {}),
-      ...(session.run.repository ? { repository: session.run.repository } : {}),
+      ...runLocationFields(session.run),
     }],
   };
 }

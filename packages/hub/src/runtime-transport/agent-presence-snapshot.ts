@@ -1,7 +1,14 @@
-import { plainRecord, repoSummonReference } from "@xmatrix/protocol";
-import type { AgentInstanceOfflineReason, AgentStatus, InstanceActivity, InstanceRevision, LiveAgentStatus,
-  LlmUsage } from "@xmatrix/protocol";
-import { isLiveAgentStatus } from "@xmatrix/protocol";
+import {
+  isLiveAgentStatus,
+  plainRecord,
+  repoSummonReference,
+  type AgentInstanceOfflineReason,
+  type AgentStatus,
+  type InstanceActivity,
+  type InstanceRevision,
+  type LiveAgentStatus,
+  type LlmUsage,
+} from "@xmatrix/protocol";
 import type { AgentInstanceRuntimeSession } from "./agent-instance-port";
 import {
   agentMessagePresentation,
@@ -10,9 +17,16 @@ import {
 } from "./agent-instance-presentation";
 import { agentPresenceCard } from "./agent-instance-live-presentation";
 import { tryLoadRuntimePresenceSnapshotEntries } from "./runtime-presence-snapshot";
+import {
+  agentOptionalLabel,
+  isNonNegativeSafeInt,
+  isPositiveSafeInt,
+  isValidIsoDate,
+  omitUndefined,
+  trimNonEmpty,
+} from "./relay-socket-port-shared";
 
 export const RELAY_RUNTIME_AGENT_PRESENCE_PATH = "/internal/agent-presence";
-
 const MAX_LIVE_AGENT_SESSIONS = 512;
 
 export interface LiveAgentSessionSnapshot {
@@ -27,27 +41,28 @@ export interface LiveAgentSessionSnapshot {
   hostId: string;
   cwd?: string;
   repository?: string;
-  /** What the Instance last reported over its own socket. */
   status: LiveAgentStatus;
-  /**
-   * Present when the Machine Daemon hosting this Run is unreachable. The
-   * Instance socket is still open, but nothing it is sent will be acted on, so
-   * every presentation projects it `offline` ({@link projectedLiveAgentStatus}).
-   */
   machineOffline?: true;
   connectedAt: string;
   lastSeenAt: string;
   presentation?: AgentInstancePresentation;
-  /** The connection's revision: the version it claimed and how many reports it has made. */
   revision?: InstanceRevision;
 }
 
-/** The route of the Machine Daemon that hosts one live Instance's Run. */
 export interface LiveAgentMachineRoute {
   ownerUserId: string;
   machineId: string;
   hostId: string;
 }
+
+export interface LiveAgentPresentationBinding {
+  agentId: string;
+  runId: string;
+  instanceId: string;
+  channelId: string;
+}
+
+export type LiveAgentSessionSelection = LiveAgentPresentationBinding | { channelId: string };
 
 export function liveAgentMachineRoute(
   session: Readonly<Pick<AgentInstanceRuntimeSession, "principal" | "run">>,
@@ -59,96 +74,72 @@ export function liveAgentMachineRoute(
   };
 }
 
-/** The status every reader is shown: offline while the hosting machine is. */
 export function projectedLiveAgentStatus(
   snapshot: Pick<LiveAgentSessionSnapshot, "status" | "machineOffline">,
 ): { status: AgentStatus; offlineReason?: AgentInstanceOfflineReason } {
-  return snapshot.machineOffline
-    ? { status: "offline", offlineReason: "machine_offline" }
-    : { status: snapshot.status };
+  return snapshot.machineOffline ? { status: "offline", offlineReason: "machine_offline" } : { status: snapshot.status };
 }
-
-export interface LiveAgentPresentationBinding {
-  agentId: string;
-  runId: string;
-  instanceId: string;
-  channelId: string;
-}
-
-/** What one read asks for: one Agent message's exact Instance, or every Instance of one Channel. */
-export type LiveAgentSessionSelection = LiveAgentPresentationBinding | { channelId: string };
 
 export function liveAgentSessionSnapshots(
   sessions: Iterable<Readonly<AgentInstanceRuntimeSession>>,
-  /* Every Agent message send reads exactly one binding. Rejecting the other
-     sessions here — before each is sanitized into a snapshot — is what keeps
-     that read proportional to the answer instead of to everything live. */
   selection?: LiveAgentSessionSelection,
-  /* Absent where no Machine Daemon transport is composed: every Instance then
-     keeps the status it reports. */
   machineReachable?: (route: LiveAgentMachineRoute) => boolean,
 ): LiveAgentSessionSnapshot[] {
   const snapshots: LiveAgentSessionSnapshot[] = [];
   for (const session of sessions) {
     if (snapshots.length >= MAX_LIVE_AGENT_SESSIONS) break;
     if (selection && !sessionSelected(session, selection)) continue;
-    const machineOffline = machineReachable !== undefined &&
-      !machineReachable(liveAgentMachineRoute(session));
-    snapshots.push({
+    const machineOffline = machineReachable !== undefined && !machineReachable(liveAgentMachineRoute(session));
+    snapshots.push(omitUndefined({
       ownerUserId: session.principal.ownerUserId,
       agentId: session.principal.agentId,
       agentName: session.principal.agentName,
       runId: session.principal.runId,
       instanceId: session.run.instanceId,
       channelId: session.run.channelId,
-      ...(session.run.channelInstanceId
-        ? { channelInstanceId: session.run.channelInstanceId }
-        : {}),
+      channelInstanceId: session.run.channelInstanceId || undefined,
       machineId: session.run.machineId,
       hostId: session.run.hostId,
-      ...(session.run.cwd ? { cwd: session.run.cwd } : {}),
-      ...(session.run.repository ? { repository: session.run.repository } : {}),
+      cwd: session.run.cwd || undefined,
+      repository: session.run.repository || undefined,
       status: session.run.instanceStatus,
-      ...(machineOffline ? { machineOffline: true as const } : {}),
+      machineOffline: machineOffline ? (true as const) : undefined,
       connectedAt: session.connectedAt,
       lastSeenAt: session.lastSeenAt,
-      ...(session.presentation
-        ? { presentation: sanitizeAgentInstancePresentation(session.presentation) }
-        : {}),
-      ...(session.run.connectionVersion !== undefined
-        ? { revision: { version: session.run.connectionVersion, sequence: session.run.presenceSequence ?? 0 } }
-        : {}),
-    });
+      presentation: session.presentation ? sanitizeAgentInstancePresentation(session.presentation) : undefined,
+      revision: session.run.connectionVersion !== undefined
+        ? { version: session.run.connectionVersion, sequence: session.run.presenceSequence ?? 0 }
+        : undefined,
+    }));
   }
   return snapshots;
 }
 
-/** What a live Instance another cell holds is doing now, at its connection's revision. */
-export function liveAgentSnapshotActivity(snapshot: Readonly<Pick<LiveAgentSessionSnapshot, "instanceId" | "channelId" | "revision" | "presentation">>): InstanceActivity | undefined {
+export function liveAgentSnapshotActivity(
+  snapshot: Readonly<Pick<LiveAgentSessionSnapshot, "instanceId" | "channelId" | "revision" | "presentation">>,
+): InstanceActivity | undefined {
   if (!snapshot.revision) return undefined;
-  const presentation = snapshot.presentation;
-  return {
+  const p = snapshot.presentation;
+  return omitUndefined({
     instanceId: snapshot.instanceId,
     channelId: snapshot.channelId,
     revision: snapshot.revision,
-    ...(presentation?.activity ? { activity: presentation.activity } : {}),
-    ...(presentation?.intent ? { intent: presentation.intent } : {}),
-    ...(presentation?.files ? { files: presentation.files } : {}),
-    ...(presentation?.runtimeState ? { runtimeState: presentation.runtimeState } : {}),
-  };
+    activity: p?.activity || undefined,
+    intent: p?.intent || undefined,
+    files: p?.files,
+    runtimeState: p?.runtimeState,
+  });
 }
 
-function sessionSelected(
-  session: Readonly<AgentInstanceRuntimeSession>,
-  selection: LiveAgentSessionSelection,
-): boolean {
+function sessionSelected(session: Readonly<AgentInstanceRuntimeSession>, selection: LiveAgentSessionSelection): boolean {
   if (session.run.channelId !== selection.channelId) return false;
-  return !("agentId" in selection) || (session.principal.agentId === selection.agentId &&
+  return !("agentId" in selection) || (
+    session.principal.agentId === selection.agentId &&
     session.principal.runId === selection.runId &&
-    session.run.instanceId === selection.instanceId);
+    session.run.instanceId === selection.instanceId
+  );
 }
 
-/** A cell's live sessions; none when it does not answer, or not within `timeoutMs`, body included. */
 export async function loadLiveAgentPresenceFromRuntime(
   runtime: { fetch(request: Request): Promise<Response> },
   requestUrl: string,
@@ -167,161 +158,102 @@ export async function loadLiveAgentPresenceFromRuntime(
     .flatMap(parseLiveAgentSessionSnapshot);
 }
 
-/**
- * The card a person is shown for a live Instance another cell holds, as a
- * status report from it shows it: offline while its machine is, with its
- * registration's quota reading.
- */
 export function liveAgentSnapshotCard(
   snapshot: Readonly<LiveAgentSessionSnapshot>,
   registrationQuota: LlmUsage | undefined,
 ): ReturnType<typeof agentPresenceCard> {
   const { status, offlineReason } = projectedLiveAgentStatus(snapshot);
-  return agentPresenceCard({
-    principal: { ownerUserId: snapshot.ownerUserId, agentId: snapshot.agentId, agentName: snapshot.agentName,
-      runId: snapshot.runId, channelId: snapshot.channelId },
-    run: {
-      runId: snapshot.runId, agentId: snapshot.agentId, instanceId: snapshot.instanceId, channelId: snapshot.channelId,
-      ...(snapshot.channelInstanceId ? { channelInstanceId: snapshot.channelInstanceId } : {}),
-      machineId: snapshot.machineId, hostId: snapshot.hostId,
-      ...(snapshot.cwd ? { cwd: snapshot.cwd } : {}),
-      ...(snapshot.repository ? { repository: snapshot.repository } : {}),
-      status: "running", instanceStatus: snapshot.status,
+  return agentPresenceCard(omitUndefined({
+    principal: {
+      ownerUserId: snapshot.ownerUserId, agentId: snapshot.agentId, agentName: snapshot.agentName,
+      runId: snapshot.runId, channelId: snapshot.channelId,
     },
+    run: omitUndefined({
+      runId: snapshot.runId, agentId: snapshot.agentId, instanceId: snapshot.instanceId, channelId: snapshot.channelId,
+      channelInstanceId: snapshot.channelInstanceId || undefined,
+      machineId: snapshot.machineId, hostId: snapshot.hostId,
+      cwd: snapshot.cwd || undefined, repository: snapshot.repository || undefined,
+      status: "running" as const, instanceStatus: snapshot.status,
+    }),
     connectedAt: snapshot.connectedAt,
     lastSeenAt: snapshot.lastSeenAt,
-    ...(snapshot.presentation ? { presentation: snapshot.presentation } : {}),
-  }, { status, ...(offlineReason ? { offlineReason } : {}), ...(registrationQuota ? { registrationQuota } : {}) });
+    presentation: snapshot.presentation,
+  }), omitUndefined({ status, offlineReason, registrationQuota }));
 }
 
 export function agentMessagePresentationForLiveBinding(
   sessions: readonly LiveAgentSessionSnapshot[],
   binding: LiveAgentPresentationBinding,
 ): Record<string, unknown> | undefined {
-  const session = liveAgentSessionForBinding(sessions, binding);
-  if (!session) return undefined;
-  return agentMessagePresentationForLiveSnapshot(session);
-}
-
-export function agentMessagePresentationForLiveSnapshot(
-  session: Readonly<LiveAgentSessionSnapshot>,
-): Record<string, unknown> {
-  const instanceLabel = session.channelInstanceId
-    ? `${session.agentName}:${session.channelInstanceId}`
-    : session.agentName;
-  return {
-    identityId: session.agentId,
-    kind: "agent",
-    agentId: session.agentId,
-    label: instanceLabel,
-    name: session.agentName,
-    agentName: session.agentName,
-    userId: session.ownerUserId,
-    instanceId: session.instanceId,
-    ...(session.channelInstanceId
-      ? {
-          channelInstanceId: session.channelInstanceId,
-          instanceLabel,
-        }
-      : {}),
-    ...(session.presentation?.workspace
-      ? { workspace: session.presentation.workspace }
-      : {}),
-    ...(session.presentation?.workspaceName
-      ? { workspaceName: session.presentation.workspaceName }
-      : {}),
-    ...agentMessagePresentation(session.presentation),
-  };
-}
-
-function liveAgentSessionForBinding(
-  sessions: readonly LiveAgentSessionSnapshot[],
-  binding: LiveAgentPresentationBinding,
-): LiveAgentSessionSnapshot | undefined {
   const matches = sessions.filter((session) =>
     session.agentId === binding.agentId &&
     session.runId === binding.runId &&
     session.instanceId === binding.instanceId &&
-    session.channelId === binding.channelId
-  );
-  if (matches.length !== 1) return undefined;
-  return matches[0];
+    session.channelId === binding.channelId);
+  return matches.length === 1 ? agentMessagePresentationForLiveSnapshot(matches[0]!) : undefined;
+}
+
+export function agentMessagePresentationForLiveSnapshot(session: Readonly<LiveAgentSessionSnapshot>): Record<string, unknown> {
+  const instanceLabel = agentOptionalLabel(session.agentName, session.channelInstanceId);
+  return {
+    ...omitUndefined({
+      identityId: session.agentId,
+      kind: "agent",
+      agentId: session.agentId,
+      label: instanceLabel,
+      name: session.agentName,
+      agentName: session.agentName,
+      userId: session.ownerUserId,
+      instanceId: session.instanceId,
+      channelInstanceId: session.channelInstanceId || undefined,
+      instanceLabel: session.channelInstanceId ? instanceLabel : undefined,
+      workspace: session.presentation?.workspace || undefined,
+      workspaceName: session.presentation?.workspaceName || undefined,
+    }),
+    ...agentMessagePresentation(session.presentation),
+  };
 }
 
 function parseLiveAgentSessionSnapshot(value: unknown): LiveAgentSessionSnapshot[] {
-  if (!record(value)) return [];
-  const ownerUserId = boundedText(value.ownerUserId, 200);
-  const agentId = boundedText(value.agentId, 200);
-  const agentName = boundedText(value.agentName, 128);
-  const runId = boundedText(value.runId, 200);
-  const instanceId = boundedText(value.instanceId, 200);
-  const channelId = boundedText(value.channelId, 180);
-  const machineId = boundedText(value.machineId, 200);
-  const hostId = boundedText(value.hostname ?? value.hostId, 160) || "";
-  const connectedAt = boundedDate(value.connectedAt);
-  const lastSeenAt = boundedDate(value.lastSeenAt);
-  const status = isLiveAgentStatus(value.status)
-    ? value.status
-    : undefined;
-  if (
-    !ownerUserId ||
-    !agentId ||
-    !agentName ||
-    !runId ||
-    !instanceId ||
-    !channelId ||
-    !machineId ||
-    !connectedAt ||
-    !lastSeenAt ||
-    !status
-  ) {
+  const rec = plainRecord(value);
+  if (!rec) return [];
+  const ownerUserId = trimNonEmpty(rec.ownerUserId, 200);
+  const agentId = trimNonEmpty(rec.agentId, 200);
+  const agentName = trimNonEmpty(rec.agentName, 128);
+  const runId = trimNonEmpty(rec.runId, 200);
+  const instanceId = trimNonEmpty(rec.instanceId, 200);
+  const channelId = trimNonEmpty(rec.channelId, 180);
+  const machineId = trimNonEmpty(rec.machineId, 200);
+  const connectedAt = trimNonEmpty(rec.connectedAt, 64);
+  const lastSeenAt = trimNonEmpty(rec.lastSeenAt, 64);
+  const status = isLiveAgentStatus(rec.status) ? rec.status : undefined;
+  if (!ownerUserId || !agentId || !agentName || !runId || !instanceId || !channelId || !machineId ||
+      !connectedAt || !isValidIsoDate(connectedAt) || !lastSeenAt || !isValidIsoDate(lastSeenAt) || !status) {
     return [];
   }
-  const channelInstanceId = boundedText(value.channelInstanceId, 32);
-  const cwd = boundedText(value.cwd, 2_048);
-  const repositoryText = boundedText(value.repository, 2_048);
-  const repository = repositoryText ? repoSummonReference(repositoryText) : undefined;
-  const machineOffline = value.machineOffline === true;
-  const revision = record(value.revision) && Number.isSafeInteger(value.revision.version) &&
-      Number(value.revision.version) >= 1 && Number.isSafeInteger(value.revision.sequence) &&
-      Number(value.revision.sequence) >= 0
-    ? { version: Number(value.revision.version), sequence: Number(value.revision.sequence) } : undefined;
-  const presentation = value.presentation === undefined
-    ? undefined
-    : sanitizeAgentInstancePresentation(value.presentation);
-  if (value.presentation !== undefined && !presentation) return [];
-  return [{
+  const presentation = rec.presentation === undefined ? undefined : sanitizeAgentInstancePresentation(rec.presentation);
+  if (rec.presentation !== undefined && !presentation) return [];
+  const repositoryText = trimNonEmpty(rec.repository, 2_048);
+  const revRecord = plainRecord(rec.revision);
+  return [omitUndefined({
     ownerUserId,
     agentId,
     agentName,
     runId,
     instanceId,
     channelId,
-    ...(channelInstanceId ? { channelInstanceId } : {}),
+    channelInstanceId: trimNonEmpty(rec.channelInstanceId, 32),
     machineId,
-    hostId,
-    ...(cwd ? { cwd } : {}),
-    ...(repository ? { repository } : {}),
+    hostId: trimNonEmpty(rec.hostname ?? rec.hostId, 160) || "",
+    cwd: trimNonEmpty(rec.cwd, 2_048),
+    repository: repositoryText ? repoSummonReference(repositoryText) : undefined,
     status,
-    ...(machineOffline ? { machineOffline: true as const } : {}),
+    machineOffline: rec.machineOffline === true ? (true as const) : undefined,
     connectedAt,
     lastSeenAt,
-    ...(presentation ? { presentation } : {}),
-    ...(revision ? { revision } : {}),
-  }];
-}
-
-function boundedText(value: unknown, maxLength: number): string | undefined {
-  if (typeof value !== "string") return undefined;
-  const clean = value.trim();
-  return clean && clean.length <= maxLength ? clean : undefined;
-}
-
-function boundedDate(value: unknown): string | undefined {
-  const text = boundedText(value, 64);
-  return text && Number.isFinite(Date.parse(text)) ? text : undefined;
-}
-
-function record(value: unknown): value is Record<string, unknown> {
-  return plainRecord(value) !== undefined;
+    presentation,
+    revision: revRecord && isPositiveSafeInt(revRecord.version) && isNonNegativeSafeInt(revRecord.sequence)
+      ? { version: revRecord.version, sequence: revRecord.sequence }
+      : undefined,
+  })];
 }

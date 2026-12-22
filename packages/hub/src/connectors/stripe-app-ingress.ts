@@ -1,10 +1,9 @@
 import type { Env } from "../types";
-import { dispatchProductMessageAppend } from "../product-message-append";
-import { connectorEventArrived } from "../outside-events";
 import { connectorAppRepository, connectorCredentialRepository, connectorStripeAccountRepository } from "./credentials";
 import type { PostgresStripeAccountRepository } from "@xmatrix/db";
 import { trimmedConnectorEnv } from "./connector-env";
-import { currentConnectorAppend, deliverEvent, readSignedProviderDelivery, type ConnectorIngressDependencies } from "./event-ingress";
+import { CONNECTOR_DELIVERY_EFFECTS, currentConnectorAppend, deliverEvent, readSignedProviderDelivery,
+  type ConnectorIngressDependencies } from "./event-ingress";
 import { parseJsonObject } from "./event-format";
 import { oauthClient } from "./oauth";
 import { connectorProvider } from "./registry";
@@ -16,72 +15,52 @@ export type StripeIngressDependencies = ConnectorIngressDependencies & {
 };
 const DEPENDENCIES: StripeIngressDependencies = {
   apps: connectorAppRepository, credentials: connectorCredentialRepository,
-  append: dispatchProductMessageAppend, events: connectorEventArrived,
-  accounts: connectorStripeAccountRepository,
+  accounts: connectorStripeAccountRepository, ...CONNECTOR_DELIVERY_EFFECTS,
 };
 const MAX_CONNECTIONS = 50;
-const NOT_FOUND = () => Response.json({ error: "Connector ingress not found" }, { status: 404 });
 
-/**
- * The company Stripe App webhook. One endpoint receives every installed
- * account; the signed `account` field selects the Space. A per-Space ingress
- * remains for a webhook the Space created itself.
- */
 export async function handleStripeAppDelivery(input: { env: Env; request: Request },
   dependencies: StripeIngressDependencies = DEPENDENCIES): Promise<Response> {
-  const { env, request } = input;
-  const client = oauthClient(env, "stripe");
-  const provider = connectorProvider("stripe");
+  const { env, request } = input, client = oauthClient(env, "stripe"), provider = connectorProvider("stripe");
   const secret = trimmedConnectorEnv(env, "CONNECTOR_STRIPE_SIGNING_SECRET");
-  if (!client || !provider?.events || !secret) return NOT_FOUND();
-  const events = provider.events;
-  const signed = await readSignedProviderDelivery(request, (delivery) => events.receive(delivery), { signingSecret: secret });
+  if (!client || !provider?.events || !secret) return Response.json({ error: "Connector ingress not found" }, { status: 404 });
+  const signed = await readSignedProviderDelivery(request, d => provider.events!.receive(d), { signingSecret: secret });
   if ("response" in signed) return signed.response;
-  const { rawBody, received } = signed;
-  const payload = parseJsonObject(rawBody)!;
-  const account = payload.account;
-  if (account === undefined || account === null || account === "") {
-    return Response.json({ ok: true, events: 0, delivered: 0 });
-  }
-  if (typeof account !== "string" || !STRIPE_ACCOUNT_ID.test(account)) {
-    return Response.json({ error: "Missing Stripe account" }, { status: 400 });
-  }
-  const accounts = dependencies.accounts(env);
+  const payload = parseJsonObject(signed.rawBody)!, account = payload.account;
+  if (account === undefined || account === null || account === "") return Response.json({ ok: true, events: 0, delivered: 0 });
+  if (typeof account !== "string" || !STRIPE_ACCOUNT_ID.test(account)) return Response.json({ error: "Missing Stripe account" }, { status: 400 });
   if (payload.type === "account.application.deauthorized") {
     const created = payload.created;
-    if (typeof created !== "number" || !Number.isSafeInteger(created) || created <= 0) {
-      return Response.json({ error: "Missing Stripe event time" }, { status: 400 });
-    }
-    const retired = await accounts.retireAccount({ appClientId: client.clientId,
-      accountId: account, eventAt: new Date(created * 1_000).toISOString(),
-      limit: MAX_CONNECTIONS });
+    if (typeof created !== "number" || !Number.isSafeInteger(created) || created <= 0) return Response.json({ error: "Missing Stripe event time" },
+      { status: 400 });
+    const retired = await dependencies.accounts(env).retireAccount({
+      appClientId: client.clientId, accountId: account, eventAt: new Date(created * 1_000).toISOString(), limit: MAX_CONNECTIONS,
+    });
     return Response.json({ ok: true, events: 0, delivered: 0, retired });
   }
-  if (received.events.length === 0) return Response.json({ ok: true, events: 0, delivered: 0 });
-  const delivered = await deliverStripeAccountEvents(env, dependencies, client.clientId, account, received.events);
-  return Response.json({ ok: true, events: received.events.length, delivered });
+  if (!signed.received.events.length) return Response.json({ ok: true, events: 0, delivered: 0 });
+  const delivered = await deliverStripeAccountEvents(env, dependencies, client.clientId, account, signed.received.events);
+  return Response.json({ ok: true, events: signed.received.events.length, delivered });
 }
 
 type StripeEventConnection = Awaited<ReturnType<PostgresStripeAccountRepository["eventConnections"]>>[number];
 
-/** Both Stripe endpoints fence lookup, append and programs to the same retained grant. */
-export async function deliverStripeAccountEvents(env: Env, dependencies: StripeIngressDependencies,
-  appClientId: string, accountId: string, events: ConnectorEvent[],
-  confirm?: (connection: StripeEventConnection) => Promise<ConnectorEvent[]>): Promise<number> {
-  const apps = dependencies.apps(env);
-  const accounts = dependencies.accounts(env);
-  const binding = { providerId: "stripe", appClientId, installationId: accountId };
-  const query = () => accounts.eventConnections({ appClientId, accountId, limit: MAX_CONNECTIONS });
-  const connections = await query();
+export async function deliverStripeAccountEvents(
+  env: Env, dependencies: StripeIngressDependencies, appClientId: string, accountId: string,
+  events: ConnectorEvent[], confirm?: (connection: StripeEventConnection) => Promise<ConnectorEvent[]>,
+): Promise<number> {
+  const apps = dependencies.apps(env), binding = { providerId: "stripe", appClientId, installationId: accountId };
+  const query = () => dependencies.accounts(env).eventConnections({ appClientId, accountId, limit: MAX_CONNECTIONS });
   let delivered = 0;
-  for (const connection of connections) {
+  for (const connection of await query()) {
     const confirmed = confirm ? await confirm(connection) : events;
-    const current = async () => (await query()).some(candidate => candidate.connectionId === connection.connectionId &&
-      candidate.grantGeneration === connection.grantGeneration);
+    const current = async () => (await query()).some(c => c.connectionId === connection.connectionId && c.grantGeneration === connection.grantGeneration);
     for (const event of confirmed) {
       if (!await current()) continue;
-      delivered += await deliverEvent(env, apps, currentConnectorAppend(dependencies.append, current), "stripe", connection.connectionId, event,
-        { ...binding, grantGeneration: connection.grantGeneration });
+      delivered += await deliverEvent(
+        env, apps, currentConnectorAppend(dependencies.append, current), "stripe", connection.connectionId, event,
+        { ...binding, grantGeneration: connection.grantGeneration },
+      );
       if (dependencies.events && await current()) {
         await dependencies.events(env, { spaceId: connection.spaceId, provider: "stripe", event })
           .catch(() => console.error("Connector event did not reach its programs", "stripe"));

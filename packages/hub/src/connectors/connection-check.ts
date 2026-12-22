@@ -16,35 +16,26 @@ import { verifyGoogleChatNativeConnection } from "./googlechat-native";
 import { verifyXConnection } from "./x-api";
 import { verifyStripeAccounts } from "./stripe-accounts";
 
-/* What a connection's credentials are and whether they work. A connection is
-   Connected only after this passes: the fields its manifest requires are
-   stored, and the provider accepted them on one real call. */
+const NATIVE_VERIFIERS: Readonly<Record<string, (env: Env, spaceId: string) => Promise<boolean>>> = {
+  stripe: verifyStripeAccounts, teams: verifyTeamsNativeConnection, dingtalk: verifyDingTalkNativeConnection,
+  wecom: verifyWeComNativeConnection, discord: verifyDiscordNativeConnection, telegram: verifyTelegramNativeConnection,
+  feishu: verifyFeishuNativeConnection, googlechat: verifyGoogleChatNativeConnection,
+};
 
-/** Throws, with what to fix, unless the stored credentials are complete and the provider accepts them. */
-export async function verifyConnectorConnection(env: Env, spaceId: string, providerId: string,
-  _commandId?: string): Promise<string | void> {
+export async function verifyConnectorConnection(env: Env, spaceId: string, providerId: string, _commandId?: string): Promise<string | void> {
   const manifest = getAppConnectorProvider(providerId);
   if (!manifest) throw new Error("Unknown app");
   if (providerId === "x") return verifyXConnection(env, spaceId);
-  if (providerId === "stripe" && await verifyStripeAccounts(env, spaceId)) return;
-  if (providerId === "teams" && await verifyTeamsNativeConnection(env, spaceId)) return;
-  if (providerId === "dingtalk" && await verifyDingTalkNativeConnection(env, spaceId)) return;
-  if (providerId === "wecom" && await verifyWeComNativeConnection(env, spaceId)) return;
-  if (providerId === "discord" && await verifyDiscordNativeConnection(env, spaceId)) return;
-  if (providerId === "telegram" && await verifyTelegramNativeConnection(env, spaceId)) return;
-  if (providerId === "feishu" && await verifyFeishuNativeConnection(env, spaceId)) return;
-  if (providerId === "googlechat" && await verifyGoogleChatNativeConnection(env, spaceId)) return;
+  if (await NATIVE_VERIFIERS[providerId]?.(env, spaceId)) return;
   const credentials = await connectionCredentials(env, spaceId, providerId);
   const stripeSignIn = providerId === "stripe" && Boolean(credentials.stripeUserId);
-  const missing = (manifest.credentials ?? [])
-    .filter((field) => field.required && !field.generated && !field.managed && !credentials[field.id]
-      && !(stripeSignIn && field.id === "signingSecret"));
-  if (missing.length > 0) {
-    throw new Error(`Save ${missing.map((field) => field.label).join(", ")} under Credentials`);
-  }
+  const missing = (manifest.credentials ?? []).filter(f =>
+    f.required && !f.generated && !f.managed && !credentials[f.id] && !(stripeSignIn && f.id === "signingSecret"));
+  if (missing.length) throw new Error(`Save ${missing.map(f => f.label).join(", ")} under Credentials`);
   try {
-    await connectorProvider(providerId)?.verify?.(credentials,
-      upstreamMeter(env, { spaceId, connector: providerId, action: "verify" }), providerEgress(env, providerId));
+    await connectorProvider(providerId)?.verify?.(
+      credentials, upstreamMeter(env, { spaceId, connector: providerId, action: "verify" }), providerEgress(env, providerId),
+    );
   } catch (error) {
     if (error instanceof ProviderRequestError) throw new Error(`${manifest.name} refused the credentials: ${error.message}`);
     throw new Error(error instanceof DOMException && error.name === "TimeoutError"
@@ -52,8 +43,7 @@ export async function verifyConnectorConnection(env: Env, spaceId: string, provi
   }
 }
 
-/** After a passed check, the name of the account the connection reached, when its provider names one. */
 export async function checkedConnectedAccount(env: Env, spaceId: string, providerId: string): Promise<string | undefined> {
-  if (!hasConnectedAccount(providerId)) return undefined;
-  return connectedAccount(providerId, await connectionCredentials(env, spaceId, providerId), providerEgress(env, providerId));
+  return hasConnectedAccount(providerId)
+    ? connectedAccount(providerId, await connectionCredentials(env, spaceId, providerId), providerEgress(env, providerId)) : undefined;
 }

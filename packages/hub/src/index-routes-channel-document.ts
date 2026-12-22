@@ -1,5 +1,5 @@
 import { MessageAuthorityError } from "@xmatrix/db";
-import type { Context, Hono } from "hono";
+import type { Hono } from "hono";
 import {
   CHANNEL_DOC_YJS_FRAGMENT,
   CHANNEL_DOC_YJS_HEARTBEAT_PING,
@@ -31,26 +31,25 @@ import {
   applyDocumentCommentUpdatePayload,
   createCrossSourceDocumentComment,
   createFlowDocumentComment,
-  readAuthorizedDocumentComment,
   documentCommentAttachmentResponse,
   listAuthorizedCrossSourceDocumentComments,
+  readAuthorizedDocumentComment,
 } from "./channel-document-comments-store";
-import { publishDocumentCommentsChanged } from "./channel-live-judgment";
-import { notifyDocumentCommentAgents, updateDocumentThread } from "./document-comment-delivery";
 import { CHANNEL_DOC_LIVE_SCOPE, channelDocumentSessionStub } from "./channel-document-do-host";
-import {
-  channelDocumentFileResponse,
-  channelDocumentMediaResponse,
-} from "./channel-document-media";
+import { buildChannelDocumentHistory, type ChannelBlockRevisionInput } from "./channel-document-history";
+import { channelDocumentFileResponse, channelDocumentMediaResponse } from "./channel-document-media";
 import { computeChannelDocumentWindowScopeHash } from "./channel-document-session";
+import { cutoverChannelToDocumentStorage, resolveChannelDocumentLegacyLink } from "./channel-document-storage-cutover";
 import {
-  cutoverChannelToDocumentStorage,
-  resolveChannelDocumentLegacyLink,
-} from "./channel-document-storage-cutover";
-import {
-  buildChannelDocumentHistory,
-  type ChannelBlockRevisionInput,
-} from "./channel-document-history";
+  documentEnds,
+  MAX_DOCUMENT_WINDOW_CHUNKS,
+  projectHistoryPayloadWindow,
+  readDocumentCommentEnds,
+  readSelectionHistory,
+  type DocumentEnds,
+  type HistoryPayload,
+} from "./channel-document-window";
+import { publishDocumentCommentsChanged } from "./channel-live-judgment";
 import {
   appendChannelMessage,
   channelBlockHistory,
@@ -61,18 +60,12 @@ import {
   channelMessageResult,
   scheduleChannelLiveDelivery,
 } from "./channel-messages";
-import {
-  documentEnds,
-  MAX_DOCUMENT_WINDOW_CHUNKS,
-  projectHistoryPayloadWindow,
-  readDocumentCommentEnds,
-  readSelectionHistory,
-  type DocumentEnds,
-  type HistoryPayload,
-} from "./channel-document-window";
-import { deleteInlineComment } from "./delete-inline-comment";
 import { scheduleChannelAbout } from "./channel-about-schedule";
+import { findAppConnection } from "./apps";
+import type { AuthUser } from "./auth";
 import { retryDeniedAgentReadAcrossSpaces } from "./cross-space-read";
+import { deleteInlineComment } from "./delete-inline-comment";
+import { notifyDocumentCommentAgents, updateDocumentThread } from "./document-comment-delivery";
 import {
   documentActorSnapshot,
   executeUnifiedDocumentPatch,
@@ -81,21 +74,32 @@ import {
   undoUnifiedDocumentTransaction,
   type DocumentWriteActor,
 } from "./document-transactions";
-import { findAppConnection } from "./apps";
 import { readEmbeddedGitHubFile } from "./embedded-github-file";
-import { jsonErrors, productCommandId, requireAuth } from "./index-shared";
-import { channelDocumentSessionAccess, postgresCachedMessageRoute, postgresMessageErrorResponse, postgresReadChannelBlockText } from "./postgres-message-authority";
+import { productCommandId } from "./index-shared";
+import {
+  channelDocumentSessionAccess,
+  postgresCachedMessageRoute,
+  postgresMessageErrorResponse,
+  postgresReadChannelBlockText,
+} from "./postgres-message-authority";
 import { channelAboutEventForMessage } from "./product-message-post-commit";
+import {
+  hubRouter,
+  optionalPositiveInt,
+  ownerUserIdOf,
+  plainObject,
+  PRIVATE_NO_STORE,
+  readPrincipalOf,
+  trimmedString,
+  waitUntilSafe,
+  wsTicketHeaders,
+  type HubContext,
+  type ReadPrincipal,
+} from "./route-helpers";
 import { scheduleAgentRunAttention } from "./runtime-transport/agent-attention";
 import type { Env } from "./types";
 
-const NO_STORE = { "cache-control": "private, no-store" };
 const DEFAULT_DOCUMENT_WINDOW_CHUNKS = 80;
-interface DocumentReadPrincipal {
-  readonly kind: "user" | "agent";
-  readonly id: string;
-  readonly agentSpaceId?: string;
-}
 
 interface DocumentWindowOptions {
   readonly documentEndpoints?: DocumentEnds;
@@ -105,26 +109,27 @@ interface DocumentWindowOptions {
   readonly beforeCursor?: number;
 }
 
-async function readOrderedWindow(
+type DocumentReadPrincipal = ReadPrincipal | DocumentWriteActor["principal"];
+
+function readOrderedWindow(
   env: Env,
   channelId: string,
   principal: DocumentReadPrincipal,
   options: DocumentWindowOptions = {},
 ) {
   const limit = Math.max(1, Math.min(MAX_DOCUMENT_WINDOW_CHUNKS, Math.trunc(options.limit ?? DEFAULT_DOCUMENT_WINDOW_CHUNKS)));
-  const useLegacySequenceCursor = options.beforePosition === undefined && options.beforeCursor !== undefined;
+  const useLegacy = options.beforePosition === undefined && options.beforeCursor !== undefined;
   return channelMessageResponse(() =>
     readSelectionHistory(env, {
       channelId,
       documentEndpoints: options.documentEndpoints,
       principal,
-      order: useLegacySequenceCursor ? "sequence" : "position",
+      order: useLegacy ? "sequence" : "position",
       limit,
       ...(options.beforePosition !== undefined ? { beforePosition: options.beforePosition } : {}),
       ...(options.beforePosition !== undefined && options.beforeMessageId !== undefined
-        ? { beforeMessageId: options.beforeMessageId }
-        : {}),
-      ...(useLegacySequenceCursor ? { beforeSequence: options.beforeCursor } : {}),
+        ? { beforeMessageId: options.beforeMessageId } : {}),
+      ...(useLegacy ? { beforeSequence: options.beforeCursor } : {}),
     }),
   );
 }
@@ -147,80 +152,106 @@ async function readDocumentWindow(
   };
 }
 
-function documentReadPrincipal(authUser: Awaited<ReturnType<typeof requireAuth>>): DocumentReadPrincipal {
-  return authUser.agentRun
-    ? { kind: "agent" as const, id: authUser.agentRun.agentId, agentSpaceId: authUser.agentRun.spaceId }
-    : { kind: "user" as const, id: authUser.id };
-}
-
 function readMaxDocumentWindow(env: Env, channelId: string, principal: DocumentReadPrincipal, documentEndpoints?: DocumentEnds) {
   return readDocumentWindow(env, channelId, principal, { limit: MAX_DOCUMENT_WINDOW_CHUNKS, documentEndpoints });
 }
 
 function documentActorLabel(actor: DocumentWriteActor): string {
-  return typeof actor.from.label === "string" && actor.from.label.trim()
-    ? actor.from.label.trim()
-    : actor.principal.id;
+  return trimmedString(actor.from.label) ?? actor.principal.id;
 }
 
-function scheduleDocumentBackground(c: DocumentRouteContext, task: Promise<unknown>): void {
-  try {
-    if (typeof c.executionCtx?.waitUntil === "function") {
-      c.executionCtx.waitUntil(task);
-      return;
-    }
-  } catch {
-    /* Hono throws when executionCtx is unavailable in unit tests */
-  }
-  void task;
+function errJson(c: HubContext, error: string, code: string, status: 400 | 404 | 409 | 413 | 503 = 400) {
+  return c.json({ error, code }, status);
 }
 
-type DocumentRouteContext = Context<{ Bindings: Env }>;
+function invalidRequest(c: HubContext, error: string) {
+  return errJson(c, error, "invalid_request", 400);
+}
+
+function recordDocAttention(
+  c: HubContext,
+  run: AuthUser["agentRun"],
+  channelId: string,
+  blockId: string,
+  charOffset: number | undefined,
+  charEnd: number | undefined,
+  verb: "reading" | "writing" | "editing",
+  object?: string,
+) {
+  if (!run) return;
+  scheduleAgentRunAttention(c, run, {
+    channelId, blockId, charOffset, charEnd, verb,
+    source: verb === "reading" ? "explicit_read" : "explicit_write",
+    ...(object ? { object } : {}),
+  });
+}
+
+type AnchorQuery = Parameters<typeof locateDocumentAnchor>[1];
+
+function anchorQueryFrom(input: {
+  quote?: string;
+  docOffset?: number;
+  docStart?: number;
+  docEnd?: number;
+  windowToken?: AnchorQuery["windowToken"];
+  range?: AnchorQuery["range"];
+  startBlockId?: string;
+  startCharOffset?: number;
+  endBlockId?: string;
+  endCharOffset?: number;
+  contextBefore?: string;
+  contextAfter?: string;
+}): AnchorQuery {
+  const docOffset = input.docOffset ?? input.docStart;
+  return {
+    ...(input.quote !== undefined ? { quote: input.quote } : {}),
+    ...(docOffset !== undefined ? { docOffset } : {}),
+    ...(input.docEnd !== undefined ? { docEnd: input.docEnd } : {}),
+    ...(input.windowToken ? { windowToken: input.windowToken } : {}),
+    ...(input.range ? { range: input.range } : {}),
+    ...(input.startBlockId ? { startBlockId: input.startBlockId, startCharOffset: input.startCharOffset } : {}),
+    ...(input.endBlockId ? { endBlockId: input.endBlockId, endCharOffset: input.endCharOffset } : {}),
+    ...(input.contextBefore !== undefined ? { contextBefore: input.contextBefore } : {}),
+    ...(input.contextAfter !== undefined ? { contextAfter: input.contextAfter } : {}),
+  };
+}
+
+async function parseJsonInput<T>(
+  c: HubContext,
+  parse: (raw: unknown) => T | undefined,
+  invalidMessage: string,
+): Promise<{ readonly ok: true; readonly value: T } | { readonly ok: false; readonly response: Response }> {
+  const value = parse(await c.req.json().catch(() => undefined));
+  return value ? { ok: true, value } : { ok: false, response: invalidRequest(c, invalidMessage) };
+}
 
 async function loadDocumentWriteContext<T>(
-  c: DocumentRouteContext,
+  c: HubContext,
+  authUser: AuthUser,
+  channelId: string,
+  actor: DocumentWriteActor,
   parseBody: (raw: unknown) => T | undefined,
   invalidMessage: string,
-  ends?: (request: T, actor: DocumentWriteActor, channelId: string, authUser: Awaited<ReturnType<typeof requireAuth>>) => DocumentEnds | undefined | Promise<DocumentEnds | undefined>,
-): Promise<
-  | {
-      readonly ok: true;
-      readonly authUser: Awaited<ReturnType<typeof requireAuth>>;
-      readonly channelId: string;
-      readonly actor: DocumentWriteActor;
-      readonly input: T;
-      readonly rawMessages: readonly StorageChunkInput[];
-      readonly hasOlder: boolean;
-      readonly window: Exclude<Awaited<ReturnType<typeof readMaxDocumentWindow>>, { readonly ok: false }>["window"];
-    }
-  | { readonly ok: false; readonly response: Response }
-> {
-  const authUser = await requireAuth(c.req.raw, c.env);
-  const channelId = c.req.param("channelId") ?? "";
-  if (!channelId) return { ok: false, response: c.json({ error: "channelId is required", code: "invalid_request" }, 400) };
-  const actor = await messageMutationActor(c.env, authUser, channelId);
-  if (actor instanceof Response) return { ok: false, response: actor };
-  const input = parseBody(await c.req.json().catch(() => undefined));
-  if (!input) {
-    return {
-      ok: false,
-      response: c.json({ error: invalidMessage, code: "invalid_request" }, 400),
-    };
-  }
+  ends?: (
+    request: T,
+    actor: DocumentWriteActor,
+    channelId: string,
+    authUser: AuthUser,
+  ) => DocumentEnds | undefined | Promise<DocumentEnds | undefined>,
+) {
+  const parsed = await parseJsonInput(c, parseBody, invalidMessage);
+  if (!parsed.ok) return parsed;
   let endpoints: DocumentEnds | undefined;
   try {
-    endpoints = await ends?.(input, actor, channelId, authUser);
+    endpoints = await ends?.(parsed.value, actor, channelId, authUser);
   } catch (error) {
-    return { ok: false, response: postgresMessageErrorResponse(error) };
+    return { ok: false as const, response: postgresMessageErrorResponse(error) };
   }
   const loaded = await readMaxDocumentWindow(c.env, channelId, actor.principal, endpoints);
-  if (!loaded.ok) return { ok: false, response: loaded.response };
+  if (!loaded.ok) return loaded;
   return {
-    ok: true,
-    authUser,
-    channelId,
-    actor,
-    input,
+    ok: true as const,
+    input: parsed.value,
     rawMessages: loaded.rawMessages,
     hasOlder: loaded.hasOlder,
     window: loaded.window,
@@ -228,7 +259,7 @@ async function loadDocumentWriteContext<T>(
 }
 
 function resolveAnchorOrResponse(
-  c: DocumentRouteContext,
+  c: HubContext,
   window: Parameters<typeof locateDocumentAnchor>[0],
   query: Parameters<typeof locateDocumentAnchor>[1],
 ) {
@@ -242,415 +273,285 @@ function resolveAnchorOrResponse(
   return located;
 }
 
-async function persistDocumentComment(
-  c: DocumentRouteContext,
+async function publishAndNotifyComment(
+  c: HubContext,
   input: {
     readonly channelId: string;
+    readonly authUser: AuthUser;
     readonly actor: DocumentWriteActor;
-    readonly chunkId: string;
-    readonly chunkStart: number;
-    readonly chunkLength: number;
-    readonly commentId: string;
-    readonly commandPrefix: string;
-    readonly expectedAnnotationVersion: number;
-    readonly payload: ChannelDocumentCommentPayload;
-    readonly window: NonNullable<Parameters<typeof buildDocumentCommentView>[4]>;
-    readonly authUser: Awaited<ReturnType<typeof requireAuth>>;
-    readonly replyBody?: string;
-    readonly status: 200 | 201;
+    readonly comment: Parameters<typeof notifyDocumentCommentAgents>[1]["comment"];
+    readonly window: Parameters<typeof notifyDocumentCommentAgents>[1]["window"];
+    readonly body: string;
   },
 ) {
-  // Reject content the read codec would discard, including a reply past the thread limit.
-  const parsed = parseChannelDocumentCommentPayload(input.payload);
-  if (!parsed || parsed.replies.length !== input.payload.replies.length) {
-    return c.json({ error: "The comment or thread exceeds the document limits.", code: "document_comment_limit" }, 413);
-  }
-  const authorLabel = documentActorLabel(input.actor);
-  const res = await channelMessageResult(() =>
-    channelMessageCommand(c.env, input.channelId, "document-comment-annotation", {
-      // A thread can receive many replies and pass through the same status
-      // repeatedly. Only a request identifies a single operation.
-      commandId: productCommandId(c.req.raw, input.commandPrefix),
-      channelId: input.channelId,
-      messageId: input.chunkId,
-      annotationId: input.commentId,
-      expectedAnnotationVersion: input.expectedAnnotationVersion,
-      expectedEntityVersion: input.window?.chunks.find(chunk => chunk.chunkId === input.chunkId)?.entityVersion,
-      payload: input.payload,
-      authorLabel,
-      principal: input.actor.principal,
-    }),
-  );
-  if (!res.ok) return res.response;
-  const comment = buildDocumentCommentView(
-    input.commentId,
-    input.chunkStart,
-    input.chunkLength,
-    input.payload,
-    input.window,
-    input.chunkId,
-  );
-  if (res.payload.reused === true) return c.json({ ok: true, comment }, input.status, NO_STORE);
   await publishDocumentCommentsChanged(c.env, input.channelId);
-  const delivery = input.replyBody === undefined ? {} : await notifyDocumentCommentAgents(c.env, {
-    channelId: input.channelId, actor: input.actor, authUser: input.authUser, window: input.window,
-    comment: { ...comment, version: input.expectedAnnotationVersion + 1 }, body: input.replyBody,
-    isReply: true,
-    waitUntil: (task) => scheduleDocumentBackground(c, task),
+  const delivery = await notifyDocumentCommentAgents(c.env, {
+    ...input,
+    waitUntil: (task) => waitUntilSafe(c, task),
   });
-  return c.json({ ok: true, comment, ...delivery }, input.status, NO_STORE);
+  return c.json({ ok: true, comment: input.comment, ...delivery }, 201, PRIVATE_NO_STORE);
 }
 
 async function fetchChannelReadWithCrossSpaceRetry(
-  c: DocumentRouteContext,
+  c: HubContext,
+  authUser: AuthUser,
   channelId: string,
-  readWithPrincipal: (reader: DocumentReadPrincipal) => Promise<Response>,
-): Promise<{ readonly authUser: Awaited<ReturnType<typeof requireAuth>>; readonly response: Response }> {
-  const authUser = await requireAuth(c.req.raw, c.env);
-  let response = await readWithPrincipal(documentReadPrincipal(authUser));
-  if (authUser.agentRun) {
-    response = await retryDeniedAgentReadAcrossSpaces(
-      c.env,
-      authUser.agentRun,
-      { channelId },
-      response,
-      readWithPrincipal,
-    );
-  }
-  return { authUser, response };
+  readWithPrincipal: (reader: ReadPrincipal) => Promise<Response>,
+): Promise<Response> {
+  const response = await readWithPrincipal(readPrincipalOf(authUser));
+  return authUser.agentRun
+    ? retryDeniedAgentReadAcrossSpaces(c.env, authUser.agentRun, { channelId }, response, readWithPrincipal)
+    : response;
 }
 
-async function serveChannelReadWithCrossSpaceRetry(
-  c: DocumentRouteContext,
-  channelId: string,
-  readWithPrincipal: (reader: DocumentReadPrincipal) => Promise<Response>,
-): Promise<Response> {
-  const { response } = await fetchChannelReadWithCrossSpaceRetry(c, channelId, readWithPrincipal);
-  if (!response.ok) return response;
-  return c.json(await response.json(), 200, NO_STORE);
-}
-
-async function handleDocumentTransactionPost<T>(
-  c: DocumentRouteContext,
-  parseBody: (raw: unknown) => T | undefined,
-  invalidMessage: string,
-  run: (ctx: {
-    readonly hostChannelId: string;
-    readonly authUser: Awaited<ReturnType<typeof requireAuth>>;
-    readonly actor: DocumentWriteActor;
-    readonly request: T;
-  }) => Promise<unknown>,
-): Promise<Response> {
-  const authUser = await requireAuth(c.req.raw, c.env);
-  const hostChannelId = c.req.param("channelId") ?? "";
-  if (!hostChannelId) {
-    return c.json({ error: "channelId is required", code: "invalid_request" }, 400);
-  }
-  const actor = await messageMutationActor(c.env, authUser, hostChannelId);
-  if (actor instanceof Response) return actor;
-  const request = parseBody(await c.req.json().catch(() => undefined));
-  if (!request) {
-    return c.json({ error: invalidMessage, code: "invalid_request" }, 400);
-  }
-  const result = await run({ hostChannelId, authUser, actor, request });
-  return c.json(result, 200, NO_STORE);
+async function loadChannelDocumentHistory(c: HubContext, channelId: string, principal: ReadPrincipal) {
+  const response = await readOrderedWindow(c.env, channelId, principal, { limit: MAX_DOCUMENT_WINDOW_CHUNKS });
+  if (!response.ok) return { ok: false as const, response };
+  const payload = (await response.json()) as HistoryPayload;
+  const messages = Array.isArray(payload.messages) ? payload.messages : [];
+  const editedBlocks = messages
+    .filter((msg) => !msg.recalledAt && !msg.deletedAt && (Number(msg.entityVersion ?? 1) > 1 || Boolean(msg.editedAt)))
+    .slice(-20);
+  const blockRevisions = new Map<string, readonly ChannelBlockRevisionInput[]>();
+  await Promise.all(
+    editedBlocks.map(async (msg) => {
+      try {
+        const history = await channelBlockHistory(c.env, { channelId, blockId: msg.messageId, principal, limit: 20 });
+        if (history.revisions.length > 0 && history.recalledAt === null) {
+          blockRevisions.set(msg.messageId, history.revisions);
+        }
+      } catch {
+        // Block revisions may be disabled for this Space; fall back to message timeline.
+      }
+    }),
+  );
+  return { ok: true as const, history: buildChannelDocumentHistory(messages, blockRevisions) };
 }
 
 export function registerChannelDocumentRoutes(app: Hono<{ Bindings: Env }>): void {
-  app.get("/api/channels/:channelId/outline", (c) => jsonErrors(c, () => {
-    const channelId = c.req.param("channelId");
-    return serveChannelReadWithCrossSpaceRetry(c, channelId, (reader) =>
-      channelMessageResponse(async () => ({
-        ...(await channelMessageOutline(c.env, { channelId, principal: reader })),
-      })));
-  }));
+  const r = hubRouter(app, { headers: PRIVATE_NO_STORE });
+  const channelIdOf = (c: HubContext) => c.req.param("channelId")!;
 
-  app.get("/api/channels/:channelId/evaluation-traces", (c) => jsonErrors(c, () => {
-    const channelId = c.req.param("channelId");
+  const serveCrossSpaceRead = (
+    path: string,
+    read: (c: HubContext, channelId: string, reader: ReadPrincipal) => Promise<Record<string, unknown>>,
+  ) =>
+    r.get(path, { auth: "any" }, async ({ c, user }) => {
+      const channelId = channelIdOf(c);
+      const response = await fetchChannelReadWithCrossSpaceRetry(c, user, channelId, (reader) =>
+        channelMessageResponse(() => read(c, channelId, reader)),
+      );
+      return response.ok ? await response.json() : response;
+    });
+
+  serveCrossSpaceRead("/api/channels/:channelId/outline", (c, channelId, reader) =>
+    channelMessageOutline(c.env, { channelId, principal: reader }).then((res) => ({ ...res })),
+  );
+
+  serveCrossSpaceRead("/api/channels/:channelId/evaluation-traces", async (c, channelId, reader) => {
     const limitParam = c.req.query("limit");
     const parsedLimit = limitParam ? Number.parseInt(limitParam, 10) : undefined;
     const limit = parsedLimit !== undefined && Number.isFinite(parsedLimit) ? parsedLimit : undefined;
-    return serveChannelReadWithCrossSpaceRetry(c, channelId, (reader) =>
-      channelMessageResponse(async () => ({
-        traces: await channelEvaluationTraces(c.env, { channelId, principal: reader, ...(limit !== undefined ? { limit } : {}) }),
-      })));
-  }));
+    return {
+      traces: await channelEvaluationTraces(c.env, { channelId, principal: reader, ...(limit !== undefined ? { limit } : {}) }),
+    };
+  });
 
-  app.get("/api/channels/:channelId/document", (c) => jsonErrors(c, async () => {
+  r.get("/api/channels/:channelId/document", { auth: "any" }, async ({ c, user }) => {
     const channelId = c.req.param("channelId");
     const limitParam = c.req.query("limit");
-    const beforePositionParam = c.req.query("beforePosition")?.trim() || undefined;
-    const beforeMessageIdParam = c.req.query("beforeMessageId")?.trim() || undefined;
+    const beforePosition = trimmedString(c.req.query("beforePosition"));
+    const beforeMessageId = trimmedString(c.req.query("beforeMessageId"));
     const beforeCursorParam = c.req.query("beforeCursor");
-    if (beforeMessageIdParam && !beforePositionParam) {
-      return c.json({ error: "beforeMessageId requires beforePosition", code: "invalid_request" }, 400);
-    }
+    if (beforeMessageId && !beforePosition) return invalidRequest(c, "beforeMessageId requires beforePosition");
     const limit = limitParam ? Number.parseInt(limitParam, 10) : undefined;
     const beforeCursor = beforeCursorParam ? Number.parseInt(beforeCursorParam, 10) : undefined;
     const anchor = c.req.query("anchorBlockId")?.trim();
     const focus = c.req.query("focusBlockId")?.trim();
-    if ((anchor !== undefined || focus !== undefined) &&
-        (!anchor || !focus || beforePositionParam || beforeCursorParam)) {
-      return c.json({ error: "Supply both document endpoints without a paging cursor.", code: "invalid_request" }, 400);
+    if ((anchor !== undefined || focus !== undefined) && (!anchor || !focus || beforePosition || beforeCursorParam)) {
+      return invalidRequest(c, "Supply both document endpoints without a paging cursor.");
     }
     const opts: DocumentWindowOptions = {
       ...(anchor && focus ? { documentEndpoints: [anchor, focus] as const } : {}),
       ...(limit !== undefined && Number.isFinite(limit) ? { limit } : {}),
-      ...(beforePositionParam ? { beforePosition: beforePositionParam } : {}),
-      ...(beforePositionParam && beforeMessageIdParam ? { beforeMessageId: beforeMessageIdParam } : {}),
-      ...(!beforePositionParam && beforeCursor !== undefined && Number.isFinite(beforeCursor) && beforeCursor > 0
-        ? { beforeCursor }
-        : {}),
+      ...(beforePosition ? { beforePosition } : {}),
+      ...(beforePosition && beforeMessageId ? { beforeMessageId } : {}),
+      ...(!beforePosition && beforeCursor !== undefined && Number.isFinite(beforeCursor) && beforeCursor > 0
+        ? { beforeCursor } : {}),
     };
-    const { authUser, response } = await fetchChannelReadWithCrossSpaceRetry(c, channelId, (reader) =>
+    const response = await fetchChannelReadWithCrossSpaceRetry(c, user, channelId, (reader) =>
       readOrderedWindow(c.env, channelId, reader, opts),
     );
     if (!response.ok) return response;
-    const payload = (await response.json()) as HistoryPayload;
-    const window = projectHistoryPayloadWindow(channelId, payload);
-    if (authUser.agentRun && window.chunks.length > 0) {
+    const window = projectHistoryPayloadWindow(channelId, (await response.json()) as HistoryPayload);
+    if (user.agentRun && window.chunks.length > 0) {
       const tail = window.chunks[window.chunks.length - 1]!;
-      scheduleAgentRunAttention(c, authUser.agentRun, {
-        channelId,
-        blockId: tail.chunkId,
-        charOffset: tail.body.length,
-        charEnd: tail.body.length,
-        verb: "reading",
-        source: "explicit_read",
-      });
+      recordDocAttention(c, user.agentRun, channelId, tail.chunkId, tail.body.length, tail.body.length, "reading");
     }
-    return c.json({ ok: true, document: window.view }, 200, NO_STORE);
-  }));
+    return { ok: true, document: window.view };
+  });
 
-  app.post("/api/channels/:channelId/document/session", (c) => jsonErrors(c, async () => {
-    const authUser = await requireAuth(c.req.raw, c.env);
-    if (authUser.agentRun) {
-      return c.json(
-        { error: "Agents edit channel documents through /document/transactions or /document/patch", code: "agent_yjs_forbidden" },
-        403,
-      );
-    }
+  r.post("/api/channels/:channelId/document/session", {
+    auth: {
+      kind: "human",
+      forbidden: {
+        error: "Agents edit channel documents through /document/transactions or /document/patch",
+        code: "agent_yjs_forbidden",
+      },
+    },
+  }, async ({ c, user }) => {
     const channelId = c.req.param("channelId");
     const rawBody = await c.req.json().catch(() => ({}));
-    if (
-      rawBody && typeof rawBody === "object" && !Array.isArray(rawBody)
-      && (rawBody as { document?: unknown }).document !== undefined
-      && (rawBody as { document?: unknown }).document !== CHANNEL_DOC_YJS_FRAGMENT
-    ) {
-      return c.json(
-        { error: "This document editor is out of date; reload to keep editing", code: "channel_document_client_outdated" },
-        409,
-      );
+    const rawObj = plainObject(rawBody);
+    if (rawObj && rawObj.document !== undefined && rawObj.document !== CHANNEL_DOC_YJS_FRAGMENT) {
+      return errJson(c, "This document editor is out of date; reload to keep editing", "channel_document_client_outdated", 409);
     }
     const req = parseChannelDocumentYjsTicketRequest(rawBody);
-    if (!req) {
-      return c.json({ error: "Invalid document session request", code: "invalid_request" }, 400);
-    }
-    const reader = documentReadPrincipal(authUser);
-    const windowOpts: DocumentWindowOptions = {
-      ...(req.anchorBlockId && req.focusBlockId
-        ? { documentEndpoints: [req.anchorBlockId, req.focusBlockId] as const }
-        : {}),
+    if (!req) return invalidRequest(c, "Invalid document session request");
+    const reader = readPrincipalOf(user);
+    const loaded = await readDocumentWindow(c.env, channelId, reader, {
+      ...(req.anchorBlockId && req.focusBlockId ? { documentEndpoints: [req.anchorBlockId, req.focusBlockId] as const } : {}),
       ...(req.limit !== undefined ? { limit: req.limit } : {}),
       ...(req.beforePosition ? { beforePosition: req.beforePosition } : {}),
       ...(req.beforePosition && req.beforeMessageId ? { beforeMessageId: req.beforeMessageId } : {}),
-    };
-    const loaded = await readDocumentWindow(c.env, channelId, reader, windowOpts);
+    });
     if (!loaded.ok) return loaded.response;
 
-    const actor = await messageMutationActor(c.env, authUser, channelId);
+    const actor = await messageMutationActor(c.env, user, channelId);
     const canWrite = !(actor instanceof Response)
-      && (await channelDocumentSessionAccess(c.env, channelId, authUser.id)).canWrite === true;
-    const canAppend = canWrite && !req.anchorBlockId && req.beforePosition === undefined;
-    // A writable document session is the migration boundary. Do not migrate
-    // from GET, from a read-only ticket or from an unverified partial page.
+      && (await channelDocumentSessionAccess(c.env, channelId, user.id)).canWrite === true;
+    const isLiveTailWindow = !req.anchorBlockId && req.beforePosition === undefined;
+    const canAppend = canWrite && isLiveTailWindow;
     if (canWrite && !loaded.documentStorage) {
       const migrated = await cutoverChannelToDocumentStorage(c.env, { channelId, principal: reader });
       if (migrated.cutoverRevision !== loaded.window.view.contentRevision) {
-        return c.json({ code: "revision_conflict", error: "The document changed while opening. Reconnect." }, 409, NO_STORE);
+        return c.json({ code: "revision_conflict", error: "The document changed while opening. Reconnect." }, 409, PRIVATE_NO_STORE);
       }
     }
-    const window = loaded.window;
-    const windowScopeHash = await computeChannelDocumentWindowScopeHash(
-      window.chunks.map((ch) => ch.chunkId),
-    );
-    const isLiveTailWindow = !req.anchorBlockId && req.beforePosition === undefined;
+    const { window } = loaded;
+    const windowScopeHash = await computeChannelDocumentWindowScopeHash(window.chunks.map((ch) => ch.chunkId));
     const routingScope = isLiveTailWindow ? CHANNEL_DOC_LIVE_SCOPE : windowScopeHash;
     const stub = channelDocumentSessionStub(c.env, channelId, routingScope);
-    if (!stub) {
-      return c.json(
-        { error: "Live document co-editing sessions are unavailable", code: "channel_document_session_unavailable" },
-        503,
-      );
-    }
+    if (!stub) return errJson(c, "Live document co-editing sessions are unavailable", "channel_document_session_unavailable", 503);
 
     const ticket = `${crypto.randomUUID()}${crypto.randomUUID()}`.replaceAll("-", "");
-    const label = authUser.name || authUser.email;
+    const sections = window.chunks.map(({ chunkId, body, editable, entityVersion }) => ({
+      blockId: chunkId,
+      body,
+      editable,
+      ...(entityVersion !== undefined ? { entityVersion } : {}),
+    }));
     const head = {
       contentRevision: window.view.contentRevision ?? 0,
       hasOlder: window.view.hasOlder,
       windowToken: window.view.windowToken!,
       blocks: window.view.blocks ?? [],
-      sections: window.chunks.map((ch) => ({
-        blockId: ch.chunkId,
-        body: ch.body,
-        editable: ch.editable,
-        ...(ch.entityVersion !== undefined ? { entityVersion: ch.entityVersion } : {}),
-      })),
+      sections,
     };
     const registered = await stub.fetch(
       new Request("https://page-session/internal/channel-doc/ticket", {
         method: "POST",
         headers: { "content-type": "application/json" },
         body: JSON.stringify({
-          ticket,
-          channelId,
-          windowScopeHash,
-          canEdit: canWrite,
-          canAppend,
-          head,
-          principal: {
-            id: authUser.id,
-            label,
-            ...(canWrite ? { actorSnapshot: actor.from } : {}),
-          },
+          ticket, channelId, windowScopeHash, canEdit: canWrite, canAppend, head,
+          principal: { id: user.id, label: user.name || user.email, ...(canWrite ? { actorSnapshot: actor.from } : {}) },
         }),
       }),
     );
-    if (!registered.ok) {
-      return c.json(
-        { error: "Document co-editing session is unavailable", code: "channel_document_session_unavailable" },
-        503,
-      );
-    }
+    if (!registered.ok) return errJson(c, "Document co-editing session is unavailable", "channel_document_session_unavailable", 503);
 
     const response: ChannelDocumentYjsTicketResponse = {
       protocol: `${CHANNEL_DOC_YJS_SUBPROTOCOL_PREFIX}${ticket}`,
       socketPath: channelDocumentSessionSocketPath(channelId, routingScope),
-      windowScopeHash,
-      canEdit: canWrite,
-      canAppend,
-      contentRevision: head.contentRevision,
-      hasOlder: head.hasOlder,
-      windowToken: head.windowToken,
-      blocks: head.blocks,
-      fragment: CHANNEL_DOC_YJS_FRAGMENT,
-      heartbeat: CHANNEL_DOC_YJS_HEARTBEAT_PING,
+      windowScopeHash, canEdit: canWrite, canAppend,
+      contentRevision: head.contentRevision, hasOlder: head.hasOlder, windowToken: head.windowToken,
+      blocks: head.blocks, fragment: CHANNEL_DOC_YJS_FRAGMENT, heartbeat: CHANNEL_DOC_YJS_HEARTBEAT_PING,
     };
-    return c.json(response, 200, NO_STORE);
-  }));
+    return response;
+  });
 
   app.get("/ws/channels/:channelId/document/session", async (c) => {
-    const protocol = c.req.header("sec-websocket-protocol")?.split(",")[0]?.trim() ?? "";
-    if (c.req.header("Upgrade") !== "websocket" || !protocol.startsWith(CHANNEL_DOC_YJS_SUBPROTOCOL_PREFIX)) {
-      return c.json({ error: "Expected a channel document Yjs WebSocket" }, 426);
-    }
-    const scope = (c.req.query("scope") ?? "").trim();
-    if (!scope || scope.length > 128) {
-      return c.json({ error: "Window scope is required", code: "invalid_request" }, 400);
-    }
+    const headers = wsTicketHeaders(c, CHANNEL_DOC_YJS_SUBPROTOCOL_PREFIX, "Expected a channel document Yjs WebSocket", "x-xmatrix-channel-doc-ticket");
+    if (headers instanceof Response) return headers;
+    const scope = trimmedString(c.req.query("scope"), 128);
+    if (!scope) return invalidRequest(c, "Window scope is required");
     const stub = channelDocumentSessionStub(c.env, c.req.param("channelId"), scope);
-    if (!stub) {
-      return c.json({ error: "Live document co-editing sessions are unavailable" }, 503);
-    }
-    const headers = new Headers(c.req.raw.headers);
-    headers.set("x-xmatrix-channel-doc-ticket", protocol.slice(CHANNEL_DOC_YJS_SUBPROTOCOL_PREFIX.length));
+    if (!stub) return c.json({ error: "Live document co-editing sessions are unavailable" }, 503);
     return stub.fetch(new Request("https://page-session/ws-channel-doc", { headers }));
   });
 
-  const serveDocumentMedia = async (c: DocumentRouteContext, kind: "media" | "file") => {
-    const channelId = c.req.param("channelId") ?? "";
-    if (!channelId) {
-      return c.json({ error: "channelId is required", code: "invalid_request" }, 400);
-    }
-    const authUser = await requireAuth(c.req.raw, c.env);
-    const route = await postgresCachedMessageRoute(c.env, channelId, `channel-doc-${kind}:${crypto.randomUUID()}`);
-    const input = { spaceId: route.placement.spaceId, channelId, principal: documentReadPrincipal(authUser) };
-    return kind === "media"
-      ? channelDocumentMediaResponse(c, input)
-      : channelDocumentFileResponse(c, input);
-  };
-
-  app.get("/api/channels/:channelId/document/media/:file", (c) =>
-    jsonErrors(c, () => serveDocumentMedia(c, "media")),
-  );
-
-  app.get("/api/channels/:channelId/document/files/:file", (c) =>
-    jsonErrors(c, () => serveDocumentMedia(c, "file")),
-  );
-
-  app.post("/api/channels/:channelId/document/cutover", (c) => jsonErrors(c, async () => {
-    const authUser = await requireAuth(c.req.raw, c.env);
-    const channelId = c.req.param("channelId");
-    const actor = await messageMutationActor(c.env, authUser, channelId);
-    if (actor instanceof Response) return actor;
-    const outcome = await cutoverChannelToDocumentStorage(c.env, {
-      channelId,
-      principal: actor.principal,
+  for (const kind of ["media", "file"] as const) {
+    r.get(`/api/channels/:channelId/document/${kind === "media" ? "media" : "files"}/:file`, { auth: "any" }, async ({ c, user }) => {
+      const channelId = c.req.param("channelId");
+      if (!channelId) return invalidRequest(c, "channelId is required");
+      const route = await postgresCachedMessageRoute(c.env, channelId, `channel-doc-${kind}:${crypto.randomUUID()}`);
+      const input = { spaceId: route.placement.spaceId, channelId, principal: readPrincipalOf(user) };
+      return kind === "media" ? channelDocumentMediaResponse(c, input) : channelDocumentFileResponse(c, input);
     });
-    return c.json({ ok: true, ...outcome }, 200, NO_STORE);
+  }
+
+  r.post("/api/channels/:channelId/document/cutover", { auth: "channel-actor" }, async ({ c, channelId, actor }) => ({
+    ok: true,
+    ...(await cutoverChannelToDocumentStorage(c.env, { channelId, principal: actor.principal })),
   }));
 
-  app.get("/api/channels/:channelId/document/legacy-link", (c) => jsonErrors(c, async () => {
-    const authUser = await requireAuth(c.req.raw, c.env);
-    const channelId = c.req.param("channelId");
-    const blockId = c.req.query("blockId")?.trim() || undefined;
-    const seqParam = c.req.query("sequence")?.trim();
-    const legacySequence = seqParam ? Number.parseInt(seqParam, 10) : undefined;
-    if (!blockId && (!legacySequence || !Number.isSafeInteger(legacySequence) || legacySequence < 1)) {
-      return c.json({ error: "Provide blockId or a positive integer sequence", code: "invalid_request" }, 400);
+  r.get("/api/channels/:channelId/document/legacy-link", { auth: "any" }, async ({ c, user }) => {
+    const blockId = trimmedString(c.req.query("blockId"));
+    const legacySequence = optionalPositiveInt(c.req.query("sequence"));
+    if (!blockId && legacySequence === undefined) {
+      return invalidRequest(c, "Provide blockId or a positive integer sequence");
     }
     const resolved = await resolveChannelDocumentLegacyLink(c.env, {
-      channelId,
-      principal: documentReadPrincipal(authUser),
+      channelId: c.req.param("channelId"),
+      principal: readPrincipalOf(user),
       ...(blockId ? { blockId } : { legacySequence }),
     });
-    if (!resolved) {
-      return c.json({ error: "Legacy document link target not found", code: "target_not_found" }, 404, NO_STORE);
-    }
-    return c.json({ ok: true, block: resolved }, 200, NO_STORE);
-  }));
+    if (!resolved) return c.json({ error: "Legacy document link target not found", code: "target_not_found" }, 404, PRIVATE_NO_STORE);
+    return { ok: true, block: resolved };
+  });
 
-  app.post("/api/channels/:channelId/document/transactions", (c) =>
-    jsonErrors(c, () =>
-      handleDocumentTransactionPost(
-        c,
-        parseDocumentTransactionRequest,
-        "Invalid document transaction request",
-        (ctx) => executeUnifiedDocumentTransaction(c.env, ctx),
-      ),
-    ),
+  const registerTransactionPost = <T>(
+    path: string,
+    parse: (raw: unknown) => T | undefined,
+    invalidMessage: string,
+    run: (env: Env, ctx: { hostChannelId: string; authUser: AuthUser; actor: DocumentWriteActor; request: T }) => Promise<unknown>,
+  ) =>
+    r.post(path, { auth: "channel-actor" }, async ({ c, user, channelId, actor }) => {
+      const parsed = await parseJsonInput(c, parse, invalidMessage);
+      if (!parsed.ok) return parsed.response;
+      return run(c.env, { hostChannelId: channelId, authUser: user, actor, request: parsed.value });
+    });
+
+  registerTransactionPost(
+    "/api/channels/:channelId/document/transactions",
+    parseDocumentTransactionRequest,
+    "Invalid document transaction request",
+    executeUnifiedDocumentTransaction,
+  );
+  registerTransactionPost(
+    "/api/channels/:channelId/document/transactions/undo",
+    parseDocumentTransactionUndoRequest,
+    "Invalid document transaction undo request",
+    undoUnifiedDocumentTransaction,
   );
 
-  app.post("/api/channels/:channelId/document/transactions/undo", (c) =>
-    jsonErrors(c, () =>
-      handleDocumentTransactionPost(
-        c,
-        parseDocumentTransactionUndoRequest,
-        "Invalid document transaction undo request",
-        (ctx) => undoUnifiedDocumentTransaction(c.env, ctx),
-      ),
-    ),
-  );
-
-  app.post("/api/channels/:channelId/document/patch", (c) => jsonErrors(c, async () => {
-    const ctx = await loadDocumentWriteContext(c, parseChannelDocumentPatchRequest, "Invalid document patch request",
-      request => request.mode === "append" ? undefined : documentEnds(request));
+  r.post("/api/channels/:channelId/document/patch", { auth: "channel-actor" }, async ({ c, user, channelId, actor }) => {
+    const ctx = await loadDocumentWriteContext(
+      c, user, channelId, actor, parseChannelDocumentPatchRequest, "Invalid document patch request",
+      (request) => (request.mode === "append" ? undefined : documentEnds(request)),
+    );
     if (!ctx.ok) return ctx.response;
-    const { channelId, actor, input: patchRequest, rawMessages, hasOlder, window } = ctx;
+    const { input: patchRequest, rawMessages, hasOlder, window } = ctx;
     if (patchRequest.mode !== "append") {
       const receipt = await executeUnifiedDocumentPatch(c.env, {
-        hostChannelId: channelId, actor, authUser: ctx.authUser,
+        hostChannelId: channelId, actor, authUser: user,
         opId: patchRequest.opId ?? productCommandId(c.req.raw, "doc-patch"),
         patch: { request: patchRequest, snapshot: { rawMessages, hasOlder, window } },
       });
-      if (actor.run && receipt.focusBlockId) {
-        scheduleAgentRunAttention(c, actor.run, {
-          channelId, blockId: receipt.focusBlockId, charOffset: receipt.focusCharOffset,
-          charEnd: receipt.focusCharOffset, verb: "editing", source: "explicit_write",
-        });
+      if (receipt.focusBlockId) {
+        recordDocAttention(c, actor.run, channelId, receipt.focusBlockId, receipt.focusCharOffset, receipt.focusCharOffset, "editing");
       }
-      return c.json(receipt, 200, NO_STORE);
+      return receipt;
     }
 
     const plan = planChannelDocumentPatch(window, patchRequest);
@@ -658,399 +559,237 @@ export function registerChannelDocumentRoutes(app: Hono<{ Bindings: Env }>): voi
       return c.json({ error: plan.error, code: plan.code, matchCount: plan.matchCount }, statusForAnchorError(plan.code));
     }
 
-    const snapshot = documentActorSnapshot(actor);
     const messageId = crypto.randomUUID();
-    const appendCommand = {
-      commandId: patchRequest.opId
-        ? `doc-patch:${patchRequest.opId}`
-        : productCommandId(c.req.raw, "doc-patch-append", messageId),
-      messageId,
-      channelId,
-      body: patchRequest.text,
-      sender: snapshot,
-      principal: actor.principal,
-    };
     const res = await channelMessageResult(() =>
-      appendChannelMessage(c.env, channelId, appendCommand),
+      appendChannelMessage(c.env, channelId, {
+        commandId: patchRequest.opId
+          ? `doc-patch:${patchRequest.opId}`
+          : productCommandId(c.req.raw, "doc-patch-append", messageId),
+        messageId, channelId, body: patchRequest.text, sender: documentActorSnapshot(actor), principal: actor.principal,
+      }),
     );
     if (!res.ok) return res.response;
-    const scheduleTask = (task: Promise<unknown>) => {
-      try {
-        if (typeof c.executionCtx?.waitUntil === "function") {
-          c.executionCtx.waitUntil(task);
-          return;
-        }
-      } catch {
-        /* Hono throws when executionCtx is unavailable in unit tests */
-      }
-      void task;
-    };
     const confirmedId = typeof res.payload.messageId === "string" ? res.payload.messageId : messageId;
     if (res.payload.reused !== true) {
-      scheduleChannelLiveDelivery(c.env, scheduleTask, channelId, {
-        messageId: confirmedId,
-        channelId,
-        sequence: res.payload.sequence,
-        body: patchRequest.text,
-        sentAt: res.payload.committedAt,
-        from: actor.from,
+      scheduleChannelLiveDelivery(c.env, (task) => waitUntilSafe(c, task), channelId, {
+        messageId: confirmedId, channelId, sequence: res.payload.sequence,
+        body: patchRequest.text, sentAt: res.payload.committedAt, from: actor.from,
       });
       const aboutEvent = channelAboutEventForMessage(Number(res.payload.sequence));
-      if (aboutEvent) {
-        scheduleTask(
-          scheduleChannelAbout(c.env, { channelId, event: aboutEvent }).catch(() => undefined),
-        );
-      }
+      if (aboutEvent) waitUntilSafe(c, scheduleChannelAbout(c.env, { channelId, event: aboutEvent }));
     }
     const nextRevision = typeof res.payload.contentRevision === "number" ? res.payload.contentRevision : undefined;
-    // An append may race a later insert. Avoid synthesizing a token across a
-    // gap in the revision sequence, or attaching a pre-append window to a write.
     const nextWindow = !res.payload.reused && nextRevision === (window.view.contentRevision ?? 0) + 1
       ? projectChannelDocumentWindow(channelId, [...rawMessages, {
           messageId: confirmedId, sequence: Number(res.payload.sequence), body: patchRequest.text,
           authorKind: actor.principal.kind, entityVersion: 1,
         }], hasOlder, { contentRevision: nextRevision })
       : null;
-    if (actor.run) {
-      scheduleAgentRunAttention(c, actor.run, {
-        channelId, blockId: confirmedId, charOffset: patchRequest.text.length, charEnd: patchRequest.text.length,
-        verb: "writing", source: "explicit_write",
-      });
-    }
+    recordDocAttention(c, actor.run, channelId, confirmedId, patchRequest.text.length, patchRequest.text.length, "writing");
     const responseBody: ChannelDocumentPatchResponse = {
       ok: true, mode: "append", appliedStart: plan.appliedStart, appliedEnd: plan.appliedEnd,
       totalChars: plan.totalChars, mutatedChunks: 1,
       ...(nextRevision !== undefined ? { contentRevision: nextRevision } : {}),
-      ...(nextWindow ? {
-        windowToken: nextWindow.view.windowToken, blocks: nextWindow.view.blocks,
-      } : {}),
+      ...(nextWindow ? { windowToken: nextWindow.view.windowToken, blocks: nextWindow.view.blocks } : {}),
     };
-    return c.json(responseBody, 200, NO_STORE);
-  }));
+    return responseBody;
+  });
 
-  app.post("/api/channels/:channelId/document/cursor", (c) => jsonErrors(c, async () => {
-    const authUser = await requireAuth(c.req.raw, c.env);
+  r.post("/api/channels/:channelId/document/cursor", { auth: "any" }, async ({ c, user }) => {
     const channelId = c.req.param("channelId");
-    const cursorReq = parseChannelDocumentCursorRequest(await c.req.json().catch(() => undefined));
-    if (!cursorReq) {
-      return c.json({ error: "Invalid document cursor request", code: "invalid_request" }, 400);
-    }
-
-    const loaded = await readMaxDocumentWindow(c.env, channelId, documentReadPrincipal(authUser), documentEnds(cursorReq));
+    const parsed = await parseJsonInput(c, parseChannelDocumentCursorRequest, "Invalid document cursor request");
+    if (!parsed.ok) return parsed.response;
+    const cursorReq = parsed.value;
+    const loaded = await readMaxDocumentWindow(c.env, channelId, readPrincipalOf(user), documentEnds(cursorReq));
     if (!loaded.ok) return loaded.response;
-    const located = resolveAnchorOrResponse(c, loaded.window, {
-      ...(cursorReq.quote !== undefined ? { quote: cursorReq.quote } : {}),
-      ...(cursorReq.docOffset !== undefined ? { docOffset: cursorReq.docOffset } : {}),
-      ...(cursorReq.docEnd !== undefined ? { docEnd: cursorReq.docEnd } : {}),
-      ...(cursorReq.windowToken ? { windowToken: cursorReq.windowToken } : {}),
-      ...(cursorReq.range ? { range: cursorReq.range } : {}),
-    });
+    const located = resolveAnchorOrResponse(c, loaded.window, anchorQueryFrom(cursorReq));
     if (!located.ok) return located.response;
 
-    if (authUser.agentRun) {
-      scheduleAgentRunAttention(c, authUser.agentRun, {
-        channelId,
-        blockId: located.anchor.startChunkId,
-        charOffset: located.anchor.startCharOffset,
-        charEnd: located.anchor.singleChunk ? located.anchor.endCharOffset : located.anchor.charEnd,
-        verb: cursorReq.verb ?? "reading",
-        source: cursorReq.verb === "reading" || !cursorReq.verb ? "explicit_read" : "explicit_write",
-        ...(cursorReq.object ? { object: cursorReq.object } : {}),
-      });
-    }
-    return c.json(
-      {
-        ok: true,
-        docOffset: located.anchor.docStart,
-        docEnd: located.anchor.docEnd,
-        startBlockId: located.anchor.startChunkId,
-        startCharOffset: located.anchor.startCharOffset,
-        endBlockId: located.anchor.endChunkId,
-        endCharOffset: located.anchor.endCharOffset,
-      },
-      200,
-      NO_STORE,
+    recordDocAttention(
+      c, user.agentRun, channelId, located.anchor.startChunkId, located.anchor.startCharOffset,
+      located.anchor.singleChunk ? located.anchor.endCharOffset : located.anchor.charEnd,
+      cursorReq.verb ?? "reading", cursorReq.object,
     );
-  }));
+    return {
+      ok: true,
+      docOffset: located.anchor.docStart,
+      docEnd: located.anchor.docEnd,
+      startBlockId: located.anchor.startChunkId,
+      startCharOffset: located.anchor.startCharOffset,
+      endBlockId: located.anchor.endChunkId,
+      endCharOffset: located.anchor.endCharOffset,
+    };
+  });
 
-  app.get("/api/channels/:channelId/document/comments/:commentId/attachments/:attachmentId", (c) => jsonErrors(c, async () => {
-    const authUser = await requireAuth(c.req.raw, c.env);
+  r.get("/api/channels/:channelId/document/comments/:commentId/attachments/:attachmentId", { auth: "any" }, async ({ c, user }) => {
     const row = await readAuthorizedDocumentComment(c.env, {
       channelId: c.req.param("channelId"), commentId: c.req.param("commentId"),
-      authUser, principal: documentReadPrincipal(authUser),
+      authUser: user, principal: readPrincipalOf(user),
     });
     return documentCommentAttachmentResponse(c, row, c.req.param("attachmentId"));
-  }));
+  });
 
-  app.get("/api/channels/:channelId/document/comments", (c) => jsonErrors(c, async () => {
-    const authUser = await requireAuth(c.req.raw, c.env);
+  r.get("/api/channels/:channelId/document/comments", { auth: "any" }, async ({ c, user }) => {
     const channelId = c.req.param("channelId");
     const includeResolved = c.req.query("includeResolved") === "true";
-    const loaded = await readMaxDocumentWindow(c.env, channelId, documentReadPrincipal(authUser));
+    const loaded = await readMaxDocumentWindow(c.env, channelId, readPrincipalOf(user));
     if (!loaded.ok) return loaded.response;
-    const legacyComments = projectChannelDocumentComments(loaded.window, { includeResolved });
-    const crossSourceComments = await listAuthorizedCrossSourceDocumentComments(c.env, {
-      channelId,
-      authUser,
-      window: loaded.window,
-      includeResolved,
-    });
-    const byId = new Map(legacyComments.map((item) => [item.id, item]));
-    for (const item of crossSourceComments) byId.set(item.id, item);
+    const byId = new Map(projectChannelDocumentComments(loaded.window, { includeResolved }).map((item) => [item.id, item]));
+    for (const item of await listAuthorizedCrossSourceDocumentComments(c.env, {
+      channelId, authUser: user, window: loaded.window, includeResolved,
+    })) {
+      byId.set(item.id, item);
+    }
     const comments = [...byId.values()].sort(
       (a, b) => a.docStart - b.docStart || a.createdAt.localeCompare(b.createdAt) || a.id.localeCompare(b.id),
     );
-    return c.json({ ok: true, comments, windowToken: loaded.window.view.windowToken }, 200, NO_STORE);
-  }));
+    return { ok: true, comments, windowToken: loaded.window.view.windowToken };
+  });
 
-  app.post("/api/channels/:channelId/document/comments", (c) => jsonErrors(c, async () => {
-    const ctx = await loadDocumentWriteContext(c, parseChannelDocumentCommentCreateRequest, "Invalid document comment request", request => documentEnds(request));
+  r.post("/api/channels/:channelId/document/comments", { auth: "channel-actor" }, async ({ c, user, channelId, actor }) => {
+    const ctx = await loadDocumentWriteContext(
+      c, user, channelId, actor, parseChannelDocumentCommentCreateRequest, "Invalid document comment request",
+      (request) => documentEnds(request),
+    );
     if (!ctx.ok) return ctx.response;
-    const { authUser, channelId, actor, input: createReq, window } = ctx;
-    if (createReq.sourceSpans && createReq.sourceSpans.length > 0) {
+    const { input: createReq, window } = ctx;
+    if (createReq.sourceSpans?.length) {
       const comment = await createCrossSourceDocumentComment(c.env, {
-        channelId,
-        authUser,
-        actor,
-        authorLabel: documentActorLabel(actor),
-        window,
+        channelId, authUser: user, actor, authorLabel: documentActorLabel(actor), window,
         request: { ...createReq, sourceSpans: createReq.sourceSpans },
       });
-      await publishDocumentCommentsChanged(c.env, channelId);
-      const delivery = await notifyDocumentCommentAgents(c.env, {
-        channelId, authUser, actor, comment, window, body: createReq.body,
-        waitUntil: (task) => scheduleDocumentBackground(c, task),
-      });
-      return c.json({ ok: true, comment, ...delivery }, 201, NO_STORE);
+      return publishAndNotifyComment(c, { channelId, authUser: user, actor, comment, window, body: createReq.body });
     }
-    const located = resolveAnchorOrResponse(c, window, {
-      ...(createReq.quote !== undefined ? { quote: createReq.quote } : {}),
-      ...(createReq.docStart !== undefined ? { docOffset: createReq.docStart } : {}),
-      ...(createReq.docEnd !== undefined ? { docEnd: createReq.docEnd } : {}),
-      ...(createReq.windowToken ? { windowToken: createReq.windowToken } : {}),
-      ...(createReq.range ? { range: createReq.range } : {}),
-      ...(createReq.startBlockId ? { startBlockId: createReq.startBlockId, startCharOffset: createReq.startCharOffset } : {}),
-      ...(createReq.endBlockId ? { endBlockId: createReq.endBlockId, endCharOffset: createReq.endCharOffset } : {}),
-      ...(createReq.contextBefore !== undefined ? { contextBefore: createReq.contextBefore } : {}),
-      ...(createReq.contextAfter !== undefined ? { contextAfter: createReq.contextAfter } : {}),
-    });
+    const located = resolveAnchorOrResponse(c, window, anchorQueryFrom(createReq));
     if (!located.ok) return located.response;
 
     const startChunk = window.chunks.find((item) => item.chunkId === located.anchor.startChunkId);
-    if (!startChunk) {
-      return c.json({ error: "Anchor passage is no longer available", code: "target_not_found" }, 404);
-    }
-
-    const authorLabel = documentActorLabel(actor);
+    if (!startChunk) return errJson(c, "Anchor passage is no longer available", "target_not_found", 404);
     const quote = createReq.quote ?? located.anchor.text;
-    if (quote.length > 4000) return c.json({ error: "Quote too long", code: "document_comment_limit" }, 413);
+    if (quote.length > 4000) return errJson(c, "Quote too long", "document_comment_limit", 413);
     const payload: ChannelDocumentCommentPayload = {
       charStart: located.anchor.startCharOffset,
       charEnd: located.anchor.singleChunk ? located.anchor.endCharOffset : startChunk.body.length,
       ...(!located.anchor.singleChunk
-        ? {
-            endChunkId: located.anchor.endChunkId,
-            endCharOffset: located.anchor.endCharOffset,
-          }
-        : {}),
-      quote,
-      body: createReq.body,
-      status: "open",
-      authorLabel,
-      authorKind: actor.principal.kind,
-      createdAt: new Date().toISOString(),
-      replies: [],
+        ? { endChunkId: located.anchor.endChunkId, endCharOffset: located.anchor.endCharOffset } : {}),
+      quote, body: createReq.body, status: "open", authorLabel: documentActorLabel(actor),
+      authorKind: actor.principal.kind, createdAt: new Date().toISOString(), replies: [],
     };
     const comment = await createFlowDocumentComment(c.env, {
       channelId, actor, window, anchorBlockId: startChunk.chunkId, payload, uploads: createReq.attachments,
     });
-    await publishDocumentCommentsChanged(c.env, channelId);
-    const delivery = await notifyDocumentCommentAgents(c.env, {
-      channelId, authUser, actor, comment, window, body: createReq.body,
-      waitUntil: (task) => scheduleDocumentBackground(c, task),
-    });
-    return c.json({ ok: true, comment, ...delivery }, 201, NO_STORE);
-  }));
+    return publishAndNotifyComment(c, { channelId, authUser: user, actor, comment, window, body: createReq.body });
+  });
 
-  app.post("/api/channels/:channelId/document/comments/:commentId", (c) => jsonErrors(c, async () => {
+  r.post("/api/channels/:channelId/document/comments/:commentId", { auth: "channel-actor" }, async ({ c, user, channelId, actor }) => {
     const commentId = c.req.param("commentId");
-    const ctx = await loadDocumentWriteContext(c, parseChannelDocumentCommentUpdateRequest, "Invalid document comment update",
-      async (request, actor, channelId, authUser) => {
+    const ctx = await loadDocumentWriteContext(
+      c, user, channelId, actor, parseChannelDocumentCommentUpdateRequest, "Invalid document comment update",
+      async (request, writeActor, chId, authUser) => {
         if (request.action === "delete" && request.source === "message") return [commentId, commentId] as const;
-        const row = await readAuthorizedDocumentComment(c.env, { channelId, commentId, authUser, principal: actor.principal });
+        const row = await readAuthorizedDocumentComment(c.env, { channelId: chId, commentId, authUser, principal: writeActor.principal });
         if (row?.anchorBlockId) return [row.anchorBlockId, row.endBlockId ?? row.anchorBlockId] as const;
-        return readDocumentCommentEnds(c.env, channelId, actor.principal, commentId).catch(error => {
+        return readDocumentCommentEnds(c.env, chId, writeActor.principal, commentId).catch((error) => {
           if (error instanceof MessageAuthorityError && error.code === "comment_not_found") return undefined;
           throw error;
         });
-      });
+      },
+    );
     if (!ctx.ok) return ctx.response;
-    const { authUser, channelId, actor, input: updateReq, window } = ctx;
+    const { input: updateReq, window } = ctx;
     if (updateReq.action === "delete") {
       if (actor.principal.kind !== "user") return c.json({ error: "A person must delete the comment" }, 403);
       if (updateReq.source === "message") {
         return channelMessageResponse(() => deleteInlineComment(c.env, {
-          channelId, commentId, commandId: productCommandId(c.req.raw, "doc-comment-delete"), actor, entries: updateReq.entries,
-          before: ctx.rawMessages, revision: window.view.contentRevision,
+          channelId, commentId, commandId: productCommandId(c.req.raw, "doc-comment-delete"), actor,
+          entries: updateReq.entries, before: ctx.rawMessages, revision: window.view.contentRevision,
         }));
       }
     }
     const updated = await updateDocumentThread(c.env, {
-      channelId, commentId, authUser, actor, authorLabel: documentActorLabel(actor), window, update: updateReq,
-      waitUntil: (task) => scheduleDocumentBackground(c, task),
+      channelId, commentId, authUser: user, actor, authorLabel: documentActorLabel(actor), window, update: updateReq,
+      waitUntil: (task) => waitUntilSafe(c, task),
     });
-    if (updated) {
-      if (updateReq.action === "delete") return c.json({ ok: true }, 200, NO_STORE);
-      return c.json({ ok: true, ...updated }, 200, NO_STORE);
-    }
+    if (updated) return updateReq.action === "delete" ? { ok: true } : { ok: true, ...updated };
     if (updateReq.action === "crystallize" || (updateReq.action === "reply" && updateReq.attachments?.length)) {
-      return c.json({ error: "This operation requires a native document comment", code: "comment_not_found" }, 404);
+      return errJson(c, "This operation requires a native document comment", "comment_not_found", 404);
     }
     const existing = findDocumentCommentById(window, commentId);
-    if (!existing) {
-      return c.json({ error: "Document comment not found", code: "comment_not_found" }, 404);
-    }
+    if (!existing) return errJson(c, "Document comment not found", "comment_not_found", 404);
 
     if (updateReq.action === "delete") {
       const removed = await channelMessageResponse(() => channelMessageCommand(c.env, channelId, "document-comment-annotation", {
         commandId: productCommandId(c.req.raw, "doc-comment-delete"), channelId, messageId: existing.chunkId,
         annotationId: commentId, expectedAnnotationVersion: updateReq.version, action: "remove",
-        expectedEntityVersion: window.chunks.find(chunk => chunk.chunkId === existing.chunkId)?.entityVersion,
+        expectedEntityVersion: window.chunks.find((chunk) => chunk.chunkId === existing.chunkId)?.entityVersion,
         principal: actor.principal,
       }));
       if (removed.ok) await publishDocumentCommentsChanged(c.env, channelId);
       return removed;
     }
 
-    const now = new Date().toISOString();
-    const authorLabel = documentActorLabel(actor);
     const nextPayload = applyDocumentCommentUpdatePayload(
-      existing.payload,
-      updateReq,
-      authorLabel,
-      actor,
-      now,
+      existing.payload, updateReq, documentActorLabel(actor), actor, new Date().toISOString(),
     );
-
-    return persistDocumentComment(c, {
-      channelId,
-      actor,
-      authUser,
-      ...(updateReq.action === "reply" ? { replyBody: updateReq.body } : {}),
-      chunkId: existing.chunkId,
-      chunkStart: existing.chunkStart,
-      chunkLength: existing.chunkLength,
-      commentId: existing.id,
-      expectedAnnotationVersion: existing.version ?? -1,
-      commandPrefix: `doc-comment-${updateReq.action}`,
-      payload: nextPayload,
-      window,
-      status: 200,
-    });
-  }));
-
-  app.get("/api/channels/:channelId/github-file", (c) => jsonErrors(c, async () => {
-    const authUser = await requireAuth(c.req.raw, c.env);
-    const channelId = c.req.param("channelId");
-    const messageId = (c.req.query("messageId") ?? "").trim();
-    if (!messageId) {
-      return c.json({ error: "messageId is required", code: "invalid_request" }, 400);
+    const parsedPayload = parseChannelDocumentCommentPayload(nextPayload);
+    if (!parsedPayload || parsedPayload.replies.length !== nextPayload.replies.length) {
+      return errJson(c, "The comment or thread exceeds the document limits.", "document_comment_limit", 413);
     }
+    const res = await channelMessageResult(() => channelMessageCommand(c.env, channelId, "document-comment-annotation", {
+      commandId: productCommandId(c.req.raw, `doc-comment-${updateReq.action}`),
+      channelId, messageId: existing.chunkId, annotationId: existing.id,
+      expectedAnnotationVersion: existing.version ?? -1,
+      expectedEntityVersion: window.chunks.find((chunk) => chunk.chunkId === existing.chunkId)?.entityVersion,
+      payload: nextPayload, authorLabel: documentActorLabel(actor), principal: actor.principal,
+    }));
+    if (!res.ok) return res.response;
+    const comment = buildDocumentCommentView(
+      existing.id, existing.chunkStart, existing.chunkLength, nextPayload, window, existing.chunkId,
+    );
+    if (res.payload.reused === true) return { ok: true, comment };
+    await publishDocumentCommentsChanged(c.env, channelId);
+    const delivery = updateReq.action !== "reply" ? {} : await notifyDocumentCommentAgents(c.env, {
+      channelId, actor, authUser: user, window,
+      comment: { ...comment, version: (existing.version ?? -1) + 1 },
+      body: updateReq.body, isReply: true, waitUntil: (task) => waitUntilSafe(c, task),
+    });
+    return { ok: true, comment, ...delivery };
+  });
+
+  r.get("/api/channels/:channelId/github-file", { auth: "any" }, async ({ c, user }) => {
+    const messageId = trimmedString(c.req.query("messageId"));
+    if (!messageId) return invalidRequest(c, "messageId is required");
     const blockResult = await channelMessageResult(() =>
       postgresReadChannelBlockText(c.env, {
-        channelId,
-        blockId: messageId,
-        principal: documentReadPrincipal(authUser),
+        channelId: c.req.param("channelId"), blockId: messageId, principal: readPrincipalOf(user),
       }),
     );
     if (!blockResult.ok) return blockResult.response;
     const outcome = await readEmbeddedGitHubFile(c.env, {
       spaceId: String(blockResult.payload.spaceId),
-      actorUserId: authUser.agentRun?.ownerUserId ?? authUser.id,
+      actorUserId: ownerUserIdOf(user),
       documentBody: String(blockResult.payload.body),
       rawHref: c.req.query("href") ?? "",
       containerLabel: "message",
     }, { findAppConnection });
-    if (!outcome.ok) {
-      return c.json({ error: outcome.error, code: outcome.code }, outcome.status);
-    }
-    return c.json(outcome.file as unknown as Record<string, unknown>, 200, NO_STORE);
-  }));
+    return outcome.ok
+      ? (outcome.file as unknown as Record<string, unknown>)
+      : errJson(c, outcome.error, outcome.code, outcome.status as 400 | 404 | 409 | 413 | 503);
+  });
 
-  const loadChannelDocumentHistory = async (
-    c: DocumentRouteContext,
-    channelId: string,
-    principal: DocumentReadPrincipal,
-  ) => {
-    const response = await readOrderedWindow(c.env, channelId, principal, { limit: MAX_DOCUMENT_WINDOW_CHUNKS });
-    if (!response.ok) return { ok: false as const, response };
-    const payload = (await response.json()) as HistoryPayload;
-    const messages = Array.isArray(payload.messages) ? payload.messages : [];
-    const editedBlocks = messages
-      .filter((msg) => !msg.recalledAt && !msg.deletedAt && (Number(msg.entityVersion ?? 1) > 1 || Boolean(msg.editedAt)))
-      .slice(-20);
-    const blockRevisions = new Map<string, readonly ChannelBlockRevisionInput[]>();
-    if (editedBlocks.length > 0) {
-      await Promise.all(
-        editedBlocks.map(async (msg) => {
-          try {
-            const history = await channelBlockHistory(c.env, {
-              channelId,
-              blockId: msg.messageId,
-              principal,
-              limit: 20,
-            });
-            if (history.revisions.length > 0 && history.recalledAt === null) {
-              blockRevisions.set(msg.messageId, history.revisions);
-            }
-          } catch {
-            // Block revisions may be disabled for this Space; fall back to message timeline.
-          }
-        }),
-      );
-    }
-    return {
-      ok: true as const,
-      history: buildChannelDocumentHistory(messages, blockRevisions),
-    };
-  };
-
-  app.get("/api/channels/:channelId/document/history", (c) => jsonErrors(c, async () => {
-    const authUser = await requireAuth(c.req.raw, c.env);
-    const channelId = c.req.param("channelId");
-    const loaded = await loadChannelDocumentHistory(c, channelId, documentReadPrincipal(authUser));
+  r.get("/api/channels/:channelId/document/history", { auth: "any" }, async ({ c, user }) => {
+    const loaded = await loadChannelDocumentHistory(c, c.req.param("channelId"), readPrincipalOf(user));
     if (!loaded.ok) return loaded.response;
-    return c.json(
-      {
-        headRevision: loaded.history.headRevision,
-        revisions: loaded.history.revisions,
-      },
-      200,
-      NO_STORE,
-    );
-  }));
+    return { headRevision: loaded.history.headRevision, revisions: loaded.history.revisions };
+  });
 
-  app.get("/api/channels/:channelId/document/revisions/:revision", (c) => jsonErrors(c, async () => {
-    const authUser = await requireAuth(c.req.raw, c.env);
-    const channelId = c.req.param("channelId");
-    const revision = Number.parseInt(c.req.param("revision"), 10);
-    if (!Number.isSafeInteger(revision) || revision < 1) {
-      return c.json({ error: "revision must be a positive integer", code: "invalid_request" }, 400);
-    }
-    const loaded = await loadChannelDocumentHistory(c, channelId, documentReadPrincipal(authUser));
+  r.get("/api/channels/:channelId/document/revisions/:revision", { auth: "any" }, async ({ c, user }) => {
+    const revision = optionalPositiveInt(c.req.param("revision"));
+    if (revision === undefined) return invalidRequest(c, "revision must be a positive integer");
+    const loaded = await loadChannelDocumentHistory(c, c.req.param("channelId"), readPrincipalOf(user));
     if (!loaded.ok) return loaded.response;
     const snapshot = loaded.history.snapshotBody(revision);
-    if (!snapshot) {
-      return c.json({ error: "Revision not found", code: "revision_not_found" }, 404);
-    }
-    return c.json(
-      {
-        revision,
-        body: snapshot.body,
-        createdAt: snapshot.createdAt,
-      },
-      200,
-      NO_STORE,
-    );
-  }));
+    if (!snapshot) return errJson(c, "Revision not found", "revision_not_found", 404);
+    return { revision, body: snapshot.body, createdAt: snapshot.createdAt };
+  });
 }
