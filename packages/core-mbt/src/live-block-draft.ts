@@ -183,9 +183,12 @@ export const liveDraftIsExpired = (
 
 // --- 7. Base-62 position & 1-level block placement ---
 
+/** @dormant Formal-kernel Base-62 export retained in the core-mbt bridge; protocol position math now lives in MoonBit. */
 export const positionClampMaxLen = (requested: number, hardMax: number): number =>
   position_clamp_max_len(int(requested), Math.max(1, int(hardMax)));
+/** @dormant Formal-kernel Base-62 export retained in the core-mbt bridge. */
 export const positionBase62Rank = (code: number): number => position_base62_rank(int(code));
+/** @dormant Formal-kernel Base-62 export retained in the core-mbt bridge. */
 export const positionMidDigit = (a: number, b: number): number => position_mid_digit(int(a), int(b));
 
 
