@@ -57,15 +57,6 @@ const RESTING_ELIGIBLE_SQL = `i.status = 'offline'
     WHERE intent.source_instance_id = i.instance_id AND intent.state IN ('waiting','prepared')
   )`;
 
-interface MentionNameRow extends QueryResultRow {
-  name: string | null;
-  handle: string | null;
-}
-
-interface CandidateRow extends QueryResultRow {
-  instance_id: string;
-}
-
 /**
  * Pure scanner that extracts at most {@link MAX_BARE_MENTION_CANDIDATE_TOKENS}
  * canonical bare `@name` candidate tokens from operational (non-quoted,
@@ -96,7 +87,6 @@ function extractBareMentionCandidateTokens(
     });
   }
   if (rawSpans.length === 0) return [];
-  const operational = filterOperationalMentions(body, rawSpans);
   const tokens: string[] = [];
   const seen = new Set<string>();
   const add = (raw: string): boolean => {
@@ -106,7 +96,7 @@ function extractBareMentionCandidateTokens(
     tokens.push(token);
     return tokens.length < maxTokens;
   };
-  for (const span of operational) {
+  for (const span of filterOperationalMentions(body, rawSpans)) {
     if (!add(span.first)) break;
     const asciiPrefix = ASCII_PREFIX_TOKEN.exec(span.first)?.[1];
     if (asciiPrefix && asciiPrefix.length < span.first.length && !add(asciiPrefix)) break;
@@ -115,11 +105,11 @@ function extractBareMentionCandidateTokens(
   return tokens;
 }
 
-function hasOperationalBareMatch(body: string, rows: readonly MentionNameRow[]): boolean {
+function hasOperationalBareMatch(body: string, rows: readonly QueryResultRow[]): boolean {
   const names: string[] = [];
   for (const row of rows) {
-    if (row.name) names.push(row.name);
-    if (row.handle) names.push(row.handle);
+    if (typeof row.name === "string" && row.name) names.push(row.name);
+    if (typeof row.handle === "string" && row.handle) names.push(row.handle);
   }
   const tokens = mentionAddressTokens(names);
   if (tokens.length === 0) return false;
@@ -142,39 +132,32 @@ async function classifyBareMentions(
   const candidates = extractBareMentionCandidateTokens(input.body);
   if (candidates.length === 0) return "none";
 
-  const agentRows = await transaction.query<MentionNameRow>({
+  const agentRows = await transaction.query<QueryResultRow>({
     name: "message_work_target_agent_mentions_v2",
     text: `SELECT COALESCE(NULLIF(registration.display_name,''), registration.harness) AS name,
         registration.harness AS handle
       FROM data.space_agent_registrations registration
      WHERE registration.space_id = $1
-       AND (
-         lower(btrim(registration.display_name)) = ANY($2::text[])
-         OR lower(btrim(registration.harness)) = ANY($2::text[])
-       )
+       AND (lower(btrim(registration.display_name)) = ANY($2::text[])
+         OR lower(btrim(registration.harness)) = ANY($2::text[]))
      LIMIT 64`,
     values: [input.spaceId, candidates],
     maxRows: 64,
   });
   if (hasOperationalBareMatch(input.body, agentRows)) return "agent";
 
-  const humanRows = await transaction.query<MentionNameRow>({
+  const humanRows = await transaction.query<QueryResultRow>({
     name: "message_work_target_human_mentions_v2",
-    text: `SELECT COALESCE(NULLIF(h.name,''), m.display_name, '') AS name,
-        h.handle
+    text: `SELECT COALESCE(NULLIF(h.name,''), m.display_name, '') AS name, h.handle
       FROM data.channels c
       JOIN data.space_members m ON m.space_id = c.space_id
       LEFT JOIN control.auth_users h ON h.id = m.user_id
      WHERE c.space_id = $1 AND c.channel_id = $2
-       AND (
-         lower(btrim(COALESCE(NULLIF(h.name,''), m.display_name, ''))) = ANY($3::text[])
-         OR lower(btrim(COALESCE(h.handle, ''))) = ANY($3::text[])
-       )
+       AND (lower(btrim(COALESCE(NULLIF(h.name,''), m.display_name, ''))) = ANY($3::text[])
+         OR lower(btrim(COALESCE(h.handle, ''))) = ANY($3::text[]))
        AND ${channelCapabilityPredicate({
-         capability: "message_content_read",
-         channelAlias: "c",
-         principalKindSql: "'user'",
-         principalIdSql: "m.user_id",
+         capability: "message_content_read", channelAlias: "c",
+         principalKindSql: "'user'", principalIdSql: "m.user_id",
        })}
      LIMIT 64`,
     values: [input.spaceId, input.channelId, candidates],
@@ -194,7 +177,7 @@ export async function resolveMessageWorkTarget(
   if (bareMention === "agent") return { mode: "bypass" };
   if (bareMention === "human") return { mode: "none", targetInstanceId: null };
 
-  const peers = await transaction.query<CandidateRow>({
+  const peers = await transaction.query<QueryResultRow>({
     name: "message_work_target_peer_v1",
     text: `SELECT i.instance_id FROM data.instances i
       JOIN data.runs r ON r.run_id=i.run_id AND r.channel_id=i.channel_id

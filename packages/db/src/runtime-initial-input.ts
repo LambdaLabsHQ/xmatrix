@@ -1,8 +1,8 @@
-import type { QueryResultRow } from "pg";
 import { messagePublicationEvidence, type AgentRuntimeMessageSource } from "@xmatrix/protocol";
 import type { DatabaseTransaction } from "./contracts.js";
 import { CURRENT_SUMMON_SQL } from "./message-choice-source.js";
 import { NORN_DELIVERY_SOURCE_SQL } from "./norn-program-constants.js";
+import { queryOne } from "./space-members.js";
 
 export interface InitialMessageSourceInput {
   spaceId: string;
@@ -24,7 +24,7 @@ export interface InitialMessageSourceRecord {
  * expected input version or body hash no longer matches. */
 export async function readInitialMessageSource(tx: DatabaseTransaction, input: InitialMessageSourceInput):
   Promise<InitialMessageSourceRecord | undefined> {
-  const row = (await tx.query<QueryResultRow>({ name: "runtime_initial_message_source_v7", text: `SELECT
+  const row = await queryOne(tx, "runtime_initial_message_source_v7", `SELECT
       message.entity_version,
       COALESCE(message.invocation_input_version,message.entity_version) AS input_version,
       message.body_hash,message.timeline_sequence
@@ -45,8 +45,8 @@ export async function readInitialMessageSource(tx: DatabaseTransaction, input: I
             WHERE author_instance.instance_id=message.author_id
               AND author_run.space_id=$1 AND author_run.owner_user_id=$4))
         OR (message.author_kind='system' AND message.author_id='xmatrix' AND (${CURRENT_SUMMON_SQL} OR ${NORN_DELIVERY_SOURCE_SQL}))) LIMIT 1`,
-    values: [input.spaceId, input.channelId, input.messageId, input.actorUserId,
-      input.expectedInputVersion ?? null, input.expectedBodyHash ?? null], maxRows: 1 }))[0];
+    [input.spaceId, input.channelId, input.messageId, input.actorUserId,
+      input.expectedInputVersion ?? null, input.expectedBodyHash ?? null]);
   if (!row) return undefined;
   const publication = messagePublicationEvidence({ entityVersion: Number(row.entity_version), bodyHash: row.body_hash });
   const sequence = Number(row.timeline_sequence);
