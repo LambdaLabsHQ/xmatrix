@@ -44,7 +44,7 @@ export function trimEnd(value: string, characters: string): string {
   return value.slice(0, end);
 }
 
-/** `value` without the leading or trailing run of any of `characters`. */
+/** @testonly `value` without the leading or trailing run of any of `characters`. */
 export function trimEdges(value: string, characters: string): string {
   let start = 0;
   while (start < value.length && characters.includes(value[start]!)) start += 1;

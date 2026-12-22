@@ -11,6 +11,7 @@ import {
   "xmatrix/protocol_mbt/page_diff_cards",
   "xmatrix/protocol_mbt/page_presence_contracts",
   "xmatrix/protocol_mbt/preview",
+  "xmatrix/protocol_mbt/protocol_models",
   "xmatrix/protocol_mbt/runtime_contracts",
   "xmatrix/protocol_mbt/voice_harness",
   "xmatrix/protocol_mbt/workspace_import",

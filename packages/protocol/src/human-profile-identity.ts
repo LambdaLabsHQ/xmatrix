@@ -1,4 +1,15 @@
-import { hasControlCharacter, trimEdges, trimEnd } from "./field-validation.js";
+import {
+  pmCanonicalHumanHandle,
+  pmHumanDisplayNameRefusal,
+  pmHumanHandleMintCandidates,
+  pmHumanHandleRefusal,
+  pmHumanHandleShortCode,
+  pmIsPlaceholderHumanName,
+  pmIsReservedHumanHandle,
+  pmIsUnusableHumanIdentitySource,
+  pmNeutralHumanIdentity,
+  pmSuggestHumanHandle,
+} from "#mbt/protocol_models";
 /**
  * The two names a Human carries, and the one place their rules live.
  *
@@ -34,7 +45,6 @@ import { hasControlCharacter, trimEdges, trimEnd } from "./field-validation.js";
  * Uniqueness is not shared either: Agent names are unique per Space, a Human
  * handle is unique globally.
  */
-export const HUMAN_HANDLE_MIN_LENGTH = 3;
 export const HUMAN_HANDLE_MAX_LENGTH = 32;
 
 /**
@@ -44,19 +54,6 @@ export const HUMAN_HANDLE_MAX_LENGTH = 32;
  * reject names the database is perfectly happy to hold.
  */
 export const HUMAN_DISPLAY_NAME_MAX_LENGTH = 200;
-
-/**
- * Names the product answers to itself. `xmatrix` is the name system notices
- * and connector room links speak under, so no person may hold it. The rest
- * are reserved on the same principle before anyone can claim them.
- */
-export const RESERVED_HUMAN_HANDLES: readonly string[] = [
-  "auto",
-  "admin",
-  "support",
-  "system",
-  "xmatrix",
-];
 
 export type HumanHandleRefusal =
   | "handle_required"
@@ -91,11 +88,12 @@ export type HumanDisplayNameRefusal =
  * character set it is.
  */
 export function canonicalHumanHandle(handle: string): string {
-  return handle.trim().replace(/[A-Z]/gu, (letter) => String.fromCharCode(letter.charCodeAt(0) + 32));
+  return pmCanonicalHumanHandle(handle);
 }
 
+/** @testonly */
 export function isReservedHumanHandle(handle: string): boolean {
-  return RESERVED_HUMAN_HANDLES.includes(canonicalHumanHandle(handle));
+  return pmIsReservedHumanHandle(handle);
 }
 
 /**
@@ -110,28 +108,12 @@ export function isReservedHumanHandle(handle: string): boolean {
  * client can branch on the reason without matching on prose.
  */
 export function humanHandleRefusal(value: unknown): HumanHandleRefusal | undefined {
-  if (typeof value !== "string") return "handle_required";
-  const handle = canonicalHumanHandle(value);
-  if (!handle) return "handle_required";
-  // Shape is checked before size on purpose. A two-character Chinese name
-  // fails both, and being told it is "too short" would send the person off to
-  // add a third character that is just as unusable; being told the character
-  // set is wrong is the one message that leads somewhere.
-  if (!/^[a-z0-9-]+$/u.test(handle)) return "handle_charset";
-  // A hyphen at either end, or two in a row, reads as a typo and makes
-  // `@legend-` ambiguous against sentence punctuation. Alphanumeric edges also
-  // keep a handle clear of the `:new` / `:once` summon suffixes, whose colon
-  // cannot appear here at all.
-  if (!/^[a-z0-9]/u.test(handle) || !/[a-z0-9]$/u.test(handle)) return "handle_boundary";
-  if (/--/u.test(handle)) return "handle_boundary";
-  if (handle.length < HUMAN_HANDLE_MIN_LENGTH) return "handle_too_short";
-  if (handle.length > HUMAN_HANDLE_MAX_LENGTH) return "handle_too_long";
-  if (isReservedHumanHandle(handle)) return "handle_reserved";
-  return undefined;
+  return pmHumanHandleRefusal(typeof value === "string" ? value : undefined) as HumanHandleRefusal | undefined;
 }
 
+/** @testonly */
 export function isValidHumanHandle(value: unknown): value is string {
-  return humanHandleRefusal(value) === undefined;
+  return typeof value === "string" && pmHumanHandleRefusal(value) === undefined;
 }
 
 /**
@@ -140,23 +122,12 @@ export function isValidHumanHandle(value: unknown): value is string {
  * bound, and control characters.
  */
 export function humanDisplayNameRefusal(value: unknown): HumanDisplayNameRefusal | undefined {
-  if (typeof value !== "string") return "display_name_required";
-  const displayName = value.trim();
-  if (!displayName) return "display_name_required";
-  if (displayName.length > HUMAN_DISPLAY_NAME_MAX_LENGTH) return "display_name_too_long";
-  if (hasControlCharacter(displayName)) return "display_name_control_characters";
-  return undefined;
+  return pmHumanDisplayNameRefusal(typeof value === "string" ? value : undefined) as HumanDisplayNameRefusal | undefined;
 }
 
 /** A display name that is really an address, or really an account number. */
 export function isUnusableHumanIdentitySource(displayName: unknown): boolean {
-  if (typeof displayName !== "string") return true;
-  const source = displayName.trim();
-  if (!source) return true;
-  if (source.includes("@")) return true;
-  // An all-digit name is the QQ-address case wearing a different hat. Deriving
-  // from it reproduces exactly the identifier this module refuses to mint.
-  return /^\d+$/u.test(source.replace(/[\s._-]/gu, ""));
+  return pmIsUnusableHumanIdentitySource(typeof displayName === "string" ? displayName : undefined);
 }
 
 /**
@@ -171,21 +142,7 @@ export function isUnusableHumanIdentitySource(displayName: unknown): boolean {
  * to be wrong about on someone's behalf.
  */
 export function suggestHumanHandle(displayName: unknown): string | undefined {
-  if (typeof displayName !== "string") return undefined;
-  const source = displayName.trim();
-  if (isUnusableHumanIdentitySource(source)) return undefined;
-
-  const slug = source.toLowerCase().replace(/[^a-z0-9]+/gu, "-");
-  const candidate = trimEnd(trimEdges(slug, "-").slice(0, HUMAN_HANDLE_MAX_LENGTH), "-");
-
-  // Dropping the non-ASCII part of a mixed name can leave nothing but digits —
-  // `王力2024` reduces to `2024`, which slips past the all-digit check on the
-  // source and hands back exactly the meaningless number this module exists to
-  // stop minting. A candidate has to carry at least one letter to be a name at
-  // all; anything else goes to the neutral fallback like any other miss.
-  if (!/[a-z]/u.test(candidate)) return undefined;
-
-  return isValidHumanHandle(candidate) ? candidate : undefined;
+  return pmSuggestHumanHandle(typeof displayName === "string" ? displayName : undefined);
 }
 
 /**
@@ -198,12 +155,11 @@ export function suggestHumanHandle(displayName: unknown): string | undefined {
  * exactly what they are being invited to replace.
  */
 export function neutralHumanIdentity(shortCode: string): { displayName: string; handle: string } {
-  const code = shortCode.trim().toLowerCase().replace(/[^a-z0-9]/gu, "");
-  if (code.length < HUMAN_HANDLE_MIN_LENGTH) {
-    throw new Error("neutral identity needs a short code of at least 3 alphanumeric characters");
-  }
-  return { displayName: `User ${code}`, handle: `user-${code}`.slice(0, HUMAN_HANDLE_MAX_LENGTH) };
+  const identity = pmNeutralHumanIdentity(shortCode);
+  if (!identity) throw new Error("neutral identity needs a short code of at least 3 alphanumeric characters");
+  return { displayName: identity.displayName, handle: identity.handle };
 }
+
 
 /**
  * Whether an account still has no name its person chose: nothing usable (an
@@ -212,15 +168,12 @@ export function neutralHumanIdentity(shortCode: string): { displayName: string; 
  * such a person, so a client asks for a name before anything is named after it.
  */
 export function isPlaceholderHumanName(displayName: unknown, userId: string): boolean {
-  if (isUnusableHumanIdentitySource(displayName)) return true;
-  const shortCode = humanHandleShortCode(userId);
-  return shortCode !== undefined && (displayName as string).trim() === neutralHumanIdentity(shortCode).displayName;
+  return pmIsPlaceholderHumanName(typeof displayName === "string" ? displayName : undefined, userId);
 }
 
 /** The short code a generated handle is disambiguated with, taken from an id. */
 export function humanHandleShortCode(userId: string): string | undefined {
-  const code = userId.trim().toLowerCase().replace(/[^a-z0-9]/gu, "").slice(-6);
-  return code.length >= HUMAN_HANDLE_MIN_LENGTH ? code : undefined;
+  return pmHumanHandleShortCode(userId);
 }
 
 /**
@@ -241,19 +194,7 @@ export function humanHandleShortCode(userId: string): string | undefined {
  * happened to be unrepresentable.
  */
 export function humanHandleMintCandidates(displayName: unknown, userId: string): string[] {
-  const shortCode = humanHandleShortCode(userId);
-  if (!shortCode) return [];
-  const suggestion = suggestHumanHandle(displayName);
-  const candidates: string[] = [];
-  if (suggestion) {
-    candidates.push(suggestion);
-    // Trimming the suggestion, rather than the code, keeps the disambiguated
-    // form recognisable as the same person's name at the length ceiling.
-    const suffix = `-${shortCode}`;
-    candidates.push(`${suggestion.slice(0, HUMAN_HANDLE_MAX_LENGTH - suffix.length)}${suffix}`);
-  }
-  candidates.push(neutralHumanIdentity(shortCode).handle);
-  return [...new Set(candidates)].filter(isValidHumanHandle);
+  return [...pmHumanHandleMintCandidates(typeof displayName === "string" ? displayName : undefined, userId)];
 }
 
 /** The storage bound on an IANA zone name; the longest real one is well under this. */
