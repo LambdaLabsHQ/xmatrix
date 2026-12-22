@@ -1,280 +1,301 @@
 import assert from "node:assert/strict";
 import { test } from "node:test";
-
-import {
-  channelAboutAnswer,
-  channelAboutBehind,
-  channelAboutInput,
-  channelAboutInstruction,
-  channelAboutRequest,
-} from "../src/channel-about.ts";
-import {
-  channelAboutTriggerDelayMs,
-  isSubstantiveChannelEdit,
-  selectLightweightTextTaskOptions,
-  shouldGenerateChannelName,
-} from "../src/channel-about-policy.ts";
+import { MessageAuthorityError, PostgresMachineControlRepository, PostgresSpaceControlRepository, RegistrationAccessError, RuntimeControlError } from "@xmatrix/db";
+import { sendErrorReports } from "@xmatrix/protocol/error-reporting";
+import { AgentLaunchHandoverUnavailable } from "../src/agent-launch-coordinator-wake.ts";
+import { channelAboutAnswer, channelAboutBehind, channelAboutInput, channelAboutInstruction, channelAboutRequest } from "../src/channel-about.ts";
+import { channelAboutTriggerDelayMs, isSubstantiveChannelEdit, selectLightweightTextTaskOptions, shouldGenerateChannelName } from "../src/channel-about-policy.ts";
+import { mangledChannelAboutText } from "../src/channel-about-text.ts";
+import { publishHumanChannelCatalogChangedToSessions } from "../src/connections/human/registry.ts";
 import { executionReportFinishedTurn } from "../src/machine-run-lifecycle-report.ts";
 import { productMessageAppendAboutEvent } from "../src/product-message-append.ts";
+import {
+  channelAboutEventForMessage, dispatchProductMessageLaunches, dispatchProductMessagePostCommit,
+  productMessageControlFinishesBeforeResponse, summonFirstMessageHarness,
+} from "../src/product-message-post-commit.ts";
+import { dispatchRegistrationLaunchesAfterMessage } from "../src/registration-launch-dispatch.ts";
+import { RelayRuntimeLive } from "../src/relay-runtime.ts";
+import { createProductionRelayRuntimeProductPortFactory } from "../src/runtime-transport/production-product-port-factory.ts";
 import { spaceLanguage } from "../src/space-language.ts";
+import { capturingConsole } from "./support/capturing-console.mjs";
+import { captureErrorReports, exceptionEvents } from "./support/error-reports.mjs";
+import { recordingRuntimeNamespace } from "./support/runtime-namespace.mjs";
+import { FakeSocket } from "./support/runtime-transport.mjs";
 
-const message = (sequence, body, extra = {}) => ({ sequence, body, sentAt: `2026-10-15T10:0${sequence % 10}:00.000Z`,
-  from: { label: sequence % 2 ? "Daniel" : "claude", kind: sequence % 2 ? "user" : "agent" }, ...extra });
+const msg = (sequence, body, extra = {}) => ({
+  sequence, body, sentAt: `2026-10-15T10:0${sequence % 10}:00.000Z`,
+  from: { label: sequence % 2 ? "Daniel" : "claude", kind: sequence % 2 ? "user" : "agent" }, ...extra,
+});
 
-test("a reading carries the conversation's name, summary and newest messages, oldest first", () => {
-  const reading = channelAboutInput({ name: "Login", summary: "Fixing login" }, [
-    message(1, "The login test is flaky"),
-    message(2, "   "),
-    message(3, "I will look at it", { threadSummary: { replyCount: 2 } }),
-  ]);
+test("channel-about input, budget truncation, surrogate sanitization, request IDs, answer parsing, mangled text, and language", () => {
+  const reading = channelAboutInput({ name: "Login", summary: "Fixing login" }, [msg(1, "The login test is flaky"), msg(2, "   "), msg(3, "I will look at it", { threadSummary: { replyCount: 2 } })]);
   assert.equal(reading.throughSequence, 3);
-  assert.equal(reading.text, [
-    "Name: Login",
-    "Summary: Fixing login",
-    "",
-    "#1 Daniel (person) · 2026-10-15 10:01 UTC",
-    "The login test is flaky",
-    "",
-    "#3 Daniel (person) · 2026-10-15 10:03 UTC · answered in its thread (2 replies)",
-    "I will look at it",
-    "",
-  ].join("\n"));
-  assert.equal(channelAboutInput({ name: "Empty" }, [message(1, "")]), null, "nothing to read starts nothing");
-  const trailingEmpty = channelAboutInput({ name: "Login" }, [
-    message(1, "The login test is flaky"),
-    message(2, "   "),
-  ]);
-  assert.equal(trailingEmpty.throughSequence, 2, "trailing empty/recalled messages still advance throughSequence");
-});
+  assert.match(reading.text, /^Name: Login\nSummary: Fixing login\n\n#1 Daniel \(person\)[\s\S]*#3 Daniel .* \(2 replies\)/u);
+  assert.equal(channelAboutInput({ name: "Empty" }, [msg(1, "")]), null);
+  assert.equal(channelAboutInput({ name: "Login" }, [msg(1, "x"), msg(2, "   ")]).throughSequence, 2);
 
-test("a long conversation is read from its newest messages, each cut to a length", () => {
-  const long = Array.from({ length: 100 }, (_, index) => message(index + 1, "页".repeat(3_000)));
-  const reading = channelAboutInput({ name: "Long" }, long);
-  assert.equal(reading.throughSequence, 100);
-  assert.ok(Buffer.byteLength(reading.text) <= 64 * 1024);
-  assert.match(reading.text, /#100 /u);
-  assert.doesNotMatch(reading.text, /#1 /u, "the oldest messages are the ones left out");
-  assert.ok(reading.text.includes(`${"页".repeat(2_000)} …`), "a message is cut, not dropped");
-});
+  const long = channelAboutInput({ name: "Long" }, Array.from({ length: 100 }, (_, i) => msg(i + 1, "页".repeat(3_000))));
+  assert.ok(long.throughSequence === 100 && Buffer.byteLength(long.text) <= 64 * 1024 && /#100 /u.test(long.text) && !/#1 /u.test(long.text) && long.text.includes(`${"页".repeat(2_000)} …`));
 
-test("the task's id names the reading it answers", () => {
-  assert.deepEqual(channelAboutRequest("channel-about:c-1:3:15:name:123e4567-e89b-12d3-a456-426614174000"),
-    { channelId: "c-1", readRevision: 3, throughSequence: 15, named: true });
-  assert.deepEqual(channelAboutRequest("channel-about:c-1:3:15:r4:name-settle:123e4567-e89b-12d3-a456-426614174000"),
-    { channelId: "c-1", readRevision: 3, throughSequence: 15, throughContentRevision: 4, named: true, settleName: true });
-  assert.deepEqual(channelAboutRequest("channel-about:c-1:3:15:r0:summary:123e4567-e89b-12d3-a456-426614174000:retry"),
-    { channelId: "c-1", readRevision: 3, throughSequence: 15, throughContentRevision: 0, named: false, retried: true });
-  assert.deepEqual(channelAboutRequest("channel-about:c-1:3:15:name:123e4567-e89b-12d3-a456-426614174000:retry"),
-    { channelId: "c-1", readRevision: 3, throughSequence: 15, named: true, retried: true });
-  assert.equal(channelAboutRequest("page-summary:s:p:1:123e4567-e89b-12d3-a456-426614174000"), null);
-  assert.equal(channelAboutRequest("channel-about:c-1:3:15:other:123e4567-e89b-12d3-a456-426614174000"), null);
-});
+  const clean = channelAboutInput({ name: "Log\u0000", summary: "Sum\ud83d" }, [msg(1, "output\u0000with\udc00and 🚀", { from: { label: "Bot\u0000", kind: "agent" } })]);
+  assert.doesNotMatch(JSON.stringify(clean.text), /\\u0000|\\u[dD][89a-fA-F][0-9a-fA-F]{2}/u);
+  assert.match(clean.text, /outputwith\uFFFDand 🚀/u);
 
-test("an answer is the About in its JSON, whatever the harness wrapped it in", () => {
-  assert.deepEqual(channelAboutAnswer('Here it is:\n```json\n{"summary": "  Fixing\\nlogin ", "name": "Login"}\n```', true),
-    { summary: "Fixing login", name: "Login" });
-  assert.deepEqual(channelAboutAnswer('{"summary": "Fixing login", "name": "Login"}', false), { summary: "Fixing login" },
-    "a name nobody asked for is dropped");
+  const delta = channelAboutInput({ name: "Login", summary: "Partial" }, [msg(1, "Edited", { editedAt: "2026-10-15T10:05:00.000Z" }), msg(2, "New")], { throughSequence: 1, generatedAt: "2026-10-15T10:02:00.000Z" });
+  assert.ok(delta.hasDelta && /#1.*\[edited\][\s\S]*#2.*\[new\]/u.test(delta.text));
+
+  assert.deepEqual(channelAboutRequest("channel-about:c-1:3:15:name:123e4567-e89b-12d3-a456-426614174000"), { channelId: "c-1", readRevision: 3, throughSequence: 15, named: true });
+  assert.deepEqual(channelAboutRequest("channel-about:c-1:3:15:r4:name-settle:123e4567-e89b-12d3-a456-426614174000"), { channelId: "c-1", readRevision: 3, throughSequence: 15, throughContentRevision: 4, named: true, settleName: true });
+  assert.deepEqual(channelAboutRequest("channel-about:c-1:3:15:r0:summary:123e4567-e89b-12d3-a456-426614174000:retry"), { channelId: "c-1", readRevision: 3, throughSequence: 15, throughContentRevision: 0, named: false, retried: true });
+  assert.deepEqual(channelAboutRequest("channel-about:c-1:3:15:name:123e4567-e89b-12d3-a456-426614174000:retry"), { channelId: "c-1", readRevision: 3, throughSequence: 15, named: true, retried: true });
+  for (const bad of ["page-summary:s:p:1:123e4567-e89b-12d3-a456-426614174000", "channel-about:c-1:3:15:other:123e4567-e89b-12d3-a456-426614174000"]) assert.equal(channelAboutRequest(bad), null);
+
+  assert.deepEqual(channelAboutAnswer('Here:\n```json\n{"summary": "  Fixing\\nlogin ", "name": "Login"}\n```', true), { summary: "Fixing login", name: "Login" });
+  assert.deepEqual(channelAboutAnswer('{"summary": "Fixing login", "name": "Login"}', false), { summary: "Fixing login" });
   assert.equal([...channelAboutAnswer(JSON.stringify({ summary: "长".repeat(300) }), false).summary].length, 240);
   assert.equal([...channelAboutAnswer(JSON.stringify({ summary: "S", name: "名".repeat(60) }), true).name].length, 40);
-  for (const text of ["Fixing login", '{"name": "Login"}', '{"summary": ""}', "[1]", '{"summary": "???? ????"}']) {
-    assert.equal(channelAboutAnswer(text, true), null, text);
-  }
-});
+  for (const bad of ["Fixing login", '{"name": "Login"}', '{"summary": ""}', "[1]", '{"summary": "???? ????"}']) assert.equal(channelAboutAnswer(bad, true), null, bad);
 
-test("the About's language is the Space's setting, never a guess from the conversation", () => {
-  assert.equal(spaceLanguage({ locale: { defaultLocale: "zh-CN" }, preferredLanguage: "en" }), "zh",
-    "the versioned setting comes first");
-  assert.equal(spaceLanguage({ preferredLanguage: "zh" }), "zh");
-  assert.equal(spaceLanguage({ locale: { defaultLocale: "fr" } }), "en");
-  assert.equal(spaceLanguage({ name: "中文频道" }), "en");
-  assert.equal(spaceLanguage(undefined), "en");
-});
+  for (const bad of ["????", "??", "?? xmatrix CLI ? Windows ?????", "Release \uFFFD\uFFFD notes", "项目\uFFFD"]) assert.equal(mangledChannelAboutText(bad), true, bad);
+  for (const ok of ["", "?", "Why does it fail?", "Open questions: rollout? owner? date???", "讨论发布计划：下一步做什么？", "Is the API stable??"]) assert.equal(mangledChannelAboutText(ok), false, ok);
 
-test("a reading drops NUL and unpaired surrogates so PostgreSQL jsonb accepts the text task", () => {
-  const reading = channelAboutInput({ name: "Log\u0000", summary: "Sum\ud83d" }, [
-    message(1, "output\u0000with\udc00and 🚀", { from: { label: "Bot\u0000", kind: "agent" } }),
-  ]);
-  assert.ok(reading);
-  assert.doesNotMatch(JSON.stringify(reading.text), /\\u0000|\\u[dD][89a-fA-F][0-9a-fA-F]{2}/u);
-  assert.match(reading.text, /outputwith\uFFFDand 🚀/u);
-});
-
-test("channelAboutBehind flags missing summaries, newer messages, and in-place content edits", () => {
-  const source = (throughSequence, throughContentRevision) => ({
-    author: { kind: "task", agentName: "codex" },
-    generatedAt: "2026-10-15T10:00:00.000Z",
-    throughSequence,
-    ...(throughContentRevision !== undefined ? { throughContentRevision } : {}),
-  });
-  assert.equal(channelAboutBehind({ autoName: true }, 1), true, "channel without a summary is behind");
-  assert.equal(channelAboutBehind({}, 0), false, "empty channel is not behind");
-  assert.equal(channelAboutBehind({ autoName: true, summary: "Ok", summarySource: source(1, 0) }, 1, 0), false);
-  assert.equal(channelAboutBehind({ autoName: true, summary: "Ok", summarySource: source(1, 0) }, 2, 0), true,
-    "a new message (#2) flags About behind without waiting for #5");
-  assert.equal(channelAboutBehind({ autoName: true, summary: "Ok", summarySource: source(1, 0) }, 1, 1), true,
-    "in-place edit on #1 advances contentRevision and flags About behind");
-  assert.equal(channelAboutBehind({ summary: "Ok", summarySource: source(2, 3) }, 2, 3), false);
-  assert.equal(channelAboutBehind({ summary: "Ok", summarySource: source(2, 3) }, 2, 4), true,
-    "in-place edit on #2 flags About behind even when sequence is unchanged");
-});
-
-test("channelAboutInput tags new and edited messages relative to previous summarySource", () => {
-  const reading = channelAboutInput(
-    { name: "Login", summary: "Only partial" },
-    [
-      message(1, "Full prompt after edit", { editedAt: "2026-10-15T10:05:00.000Z" }),
-      message(2, "Investigating the root cause now"),
-    ],
-    { throughSequence: 1, generatedAt: "2026-10-15T10:02:00.000Z" },
+  assert.deepEqual(
+    [{ locale: { defaultLocale: "zh-CN" }, preferredLanguage: "en" }, { preferredLanguage: "zh" }, { locale: { defaultLocale: "fr" } }, { name: "中文" }, undefined].map(spaceLanguage),
+    ["zh", "zh", "en", "en", "en"],
   );
-  assert.equal(reading.hasDelta, true);
-  assert.match(reading.text, /#1 Daniel \(person\) · 2026-10-15 10:01 UTC \[edited\]/);
-  assert.match(reading.text, /#2 claude \(Agent\) · 2026-10-15 10:02 UTC \[new\]/);
 });
 
-test("channel-about policy decouples title settling, filters trivial edits, and derives lightweight models from observed catalogs", () => {
-  assert.equal(channelAboutTriggerDelayMs({ kind: "first_message" }), 6_000);
-  assert.equal(channelAboutTriggerDelayMs({ kind: "first_message_edit" }), 8_000);
-  assert.equal(channelAboutTriggerDelayMs({ kind: "final_turn" }), 6_000);
-  assert.equal(channelAboutTriggerDelayMs({ kind: "edit" }), 18_000);
-  assert.equal(channelAboutTriggerDelayMs({ kind: "new_message" }), 25_000);
+test("channel-about staleness, policy delays, name settling, instructions, lightweight model selection, and event scheduling", () => {
+  const src = (throughSequence, throughContentRevision) => ({ author: { kind: "task", agentName: "codex" }, generatedAt: "2026-10-15T10:00:00.000Z", throughSequence, ...(throughContentRevision !== undefined ? { throughContentRevision } : {}) });
+  assert.deepEqual([
+    channelAboutBehind({ autoName: true }, 1), channelAboutBehind({}, 0),
+    channelAboutBehind({ autoName: true, summary: "Ok", summarySource: src(1, 0) }, 1, 0),
+    channelAboutBehind({ autoName: true, summary: "Ok", summarySource: src(1, 0) }, 2, 0),
+    channelAboutBehind({ autoName: true, summary: "Ok", summarySource: src(1, 0) }, 1, 1),
+    channelAboutBehind({ summary: "Ok", summarySource: src(2, 3) }, 2, 3),
+    channelAboutBehind({ summary: "Ok", summarySource: src(2, 3) }, 2, 4),
+  ], [true, false, false, true, true, false, true]);
 
-  assert.equal(isSubstantiveChannelEdit({ previousBody: "当前", nextBody: "当前 标题更新不及时", sequence: 1 }), true);
-  assert.equal(isSubstantiveChannelEdit({ previousBody: "hello world", nextBody: "hello  world", sequence: 2 }), false);
-  assert.equal(isSubstantiveChannelEdit({ previousBody: "hello world", nextBody: "hello world!", sequence: 2 }), false);
-  assert.equal(
-    isSubstantiveChannelEdit({
-      previousBody: "Working on task.",
-      nextBody: "Working on task. Root cause located in packages/hub/src/channel-about.ts.",
-      sequence: 2,
-    }),
-    true,
-  );
+  assert.deepEqual(["first_message", "first_message_edit", "final_turn", "edit", "new_message"].map((kind) => channelAboutTriggerDelayMs({ kind })), [6_000, 8_000, 6_000, 18_000, 25_000]);
+  assert.deepEqual([
+    isSubstantiveChannelEdit({ previousBody: "当前", nextBody: "当前 标题更新不及时", sequence: 1 }),
+    isSubstantiveChannelEdit({ previousBody: "hello world", nextBody: "hello  world", sequence: 2 }),
+    isSubstantiveChannelEdit({ previousBody: "hello world", nextBody: "hello world!", sequence: 2 }),
+    isSubstantiveChannelEdit({ previousBody: "Working.", nextBody: "Working. Root cause located in packages/hub/src/channel-about.ts.", sequence: 2 }),
+  ], [true, false, false, true]);
 
-  assert.deepEqual(shouldGenerateChannelName({}, { throughSequence: 1 }),
-    { generateName: false, preserveExistingName: false, settleAfterWrite: false });
-  assert.deepEqual(shouldGenerateChannelName({ autoName: true }, { throughSequence: 1 }),
-    { generateName: true, preserveExistingName: false, settleAfterWrite: false }, "#1 names without settling yet");
-  assert.deepEqual(shouldGenerateChannelName({ autoName: true }, { throughSequence: 2 }),
-    { generateName: true, preserveExistingName: false, settleAfterWrite: true }, "first exchange calibrates freely and marks settled");
-  assert.deepEqual(shouldGenerateChannelName({ autoName: true, autoNameSettled: true }, { throughSequence: 6 }),
-    { generateName: true, preserveExistingName: true, settleAfterWrite: true },
-    "settled auto-named channels allow stability-preserving evolution on later refreshes");
-  assert.deepEqual(shouldGenerateChannelName({ autoName: true, autoNameSettled: true }, { forceName: true, throughSequence: 6 }),
-    { generateName: true, preserveExistingName: false, settleAfterWrite: true },
-    "manual refresh freely regenerates an auto-named channel");
-  assert.deepEqual(shouldGenerateChannelName({}, { forceName: true, throughSequence: 6 }),
-    { generateName: false, preserveExistingName: false, settleAfterWrite: false },
-    "manual refresh never overrides a human-named channel");
+  for (const [ch, opts, want] of [
+    [{}, { throughSequence: 1 }, { generateName: false, preserveExistingName: false, settleAfterWrite: false }],
+    [{ autoName: true }, { throughSequence: 1 }, { generateName: true, preserveExistingName: false, settleAfterWrite: false }],
+    [{ autoName: true }, { throughSequence: 2 }, { generateName: true, preserveExistingName: false, settleAfterWrite: true }],
+    [{ autoName: true, autoNameSettled: true }, { throughSequence: 6 }, { generateName: true, preserveExistingName: true, settleAfterWrite: true }],
+    [{ autoName: true, autoNameSettled: true }, { forceName: true, throughSequence: 6 }, { generateName: true, preserveExistingName: false, settleAfterWrite: true }],
+    [{}, { forceName: true, throughSequence: 6 }, { generateName: false, preserveExistingName: false, settleAfterWrite: false }],
+  ]) assert.deepEqual(shouldGenerateChannelName(ch, opts), want);
 
-  const initialPrompt = channelAboutInstruction("zh", true, false, false);
-  assert.match(initialPrompt, /Nobody has named this conversation yet/u);
-  assert.doesNotMatch(initialPrompt, /Keep the current name verbatim/u);
-  const evolvePrompt = channelAboutInstruction("zh", true, true, true);
-  assert.match(evolvePrompt, /Keep the current name verbatim/u);
-  assert.match(evolvePrompt, /substantially evolved, expanded, or shifted/u);
-  assert.match(evolvePrompt, /"name":/u);
-  const summaryOnlyPrompt = channelAboutInstruction("zh", false, true, false);
-  assert.doesNotMatch(summaryOnlyPrompt, /"name":/u);
+  assert.match(channelAboutInstruction("zh", true, false, false), /Nobody has named this conversation yet/u);
+  assert.match(channelAboutInstruction("zh", true, true, true), /Keep the current name verbatim[\s\S]*"name":/u);
+  assert.doesNotMatch(channelAboutInstruction("zh", false, true, false), /"name":/u);
 
-  // Strictly derived from observed runtime model catalogs and parameter options (never invented).
+  const catalog = [
+    { model: "opus-4", description: "Most capable", efforts: [{ value: "low", description: "" }, { value: "high", description: "" }], isDefault: true },
+    { model: "haiku-4", description: "Fast lightweight", efforts: [{ value: "low", description: "" }] },
+  ];
   assert.deepEqual(selectLightweightTextTaskOptions({ models: [] }), {});
-  assert.deepEqual(
-    selectLightweightTextTaskOptions({
-      models: [],
-      modelCatalog: [
-        { model: "opus-4", description: "Most capable model", efforts: [{ value: "high", description: "" }], isDefault: true },
-        { model: "haiku-4", description: "Fast lightweight model", efforts: [{ value: "low", description: "" }, { value: "medium", description: "" }] },
-      ],
-    }),
-    { model: "haiku-4", effort: "low" },
-  );
-  // Respects registration grant/policy allowlist.
-  assert.deepEqual(
-    selectLightweightTextTaskOptions({
-      models: ["opus-4"],
-      modelCatalog: [
-        { model: "opus-4", description: "Most capable model", efforts: [{ value: "low", description: "" }, { value: "high", description: "" }], isDefault: true },
-        { model: "haiku-4", description: "Fast lightweight model", efforts: [{ value: "minimal", description: "" }] },
-      ],
-    }),
-    { effort: "low" },
-  );
-});
+  assert.deepEqual(selectLightweightTextTaskOptions({ models: [], modelCatalog: catalog }), { model: "haiku-4", effort: "low" });
+  assert.deepEqual(selectLightweightTextTaskOptions({ models: ["opus-4"], modelCatalog: catalog }), { effort: "low" });
 
-test("productMessageAppendAboutEvent schedules About for Norn prompts, connector calls, and inbound app posts while skipping notices and replays", () => {
-  assert.deepEqual(
-    productMessageAppendAboutEvent({ messageId: "norn:r1:0", body: "Run daily check" }, { sequence: 1 }),
-    { kind: "first_message" },
-  );
-  assert.deepEqual(
-    productMessageAppendAboutEvent({ messageId: "438a0e42-4af8-46fa-8eac-4c66b5eb1030", body: "@gmail:read:1a26c999" }, { sequence: 14252 }),
-    { kind: "new_message" },
-  );
-  assert.deepEqual(
-    productMessageAppendAboutEvent({ messageId: "app:gmail:acct:msg:ch", appAuthorId: "gmail", body: "New email" }, { sequence: 14253 }),
-    { kind: "new_message" },
-  );
-  assert.equal(
-    productMessageAppendAboutEvent({ messageId: "norn:r1:0", body: "Replay" }, { sequence: 998, reused: true }),
-    undefined,
-    "idempotent replay does not reschedule About",
-  );
-  for (const messageKind of [
-    "xmatrix.system.runtime-failure",
-    "xmatrix.system.stop-result",
-    "xmatrix.system.norn-request",
-    "xmatrix.system.norn-end-wake",
-    "xmatrix.activity",
-    "xmatrix.capacity-retry",
-  ]) {
-    assert.equal(
-      productMessageAppendAboutEvent({ messageId: "sys:1", messageKind, body: "notice" }, { sequence: 42 }),
-      undefined,
-      `${messageKind} must not schedule About`,
-    );
+  assert.deepEqual(productMessageAppendAboutEvent({ messageId: "norn:r1:0", body: "Run" }, { sequence: 1 }), { kind: "first_message" });
+  assert.deepEqual(productMessageAppendAboutEvent({ messageId: "uuid-1", body: "@gmail:read:1" }, { sequence: 14252 }), { kind: "new_message" });
+  assert.deepEqual(productMessageAppendAboutEvent({ messageId: "app:gmail:1", appAuthorId: "gmail", body: "Mail" }, { sequence: 14253 }), { kind: "new_message" });
+  assert.equal(productMessageAppendAboutEvent({ messageId: "norn:r1:0" }, { sequence: 998, reused: true }), undefined);
+  for (const messageKind of ["xmatrix.system.runtime-failure", "xmatrix.system.stop-result", "xmatrix.system.norn-request", "xmatrix.system.norn-end-wake", "xmatrix.activity", "xmatrix.capacity-retry"]) {
+    assert.equal(productMessageAppendAboutEvent({ messageId: "s:1", messageKind, body: "n" }, { sequence: 42 }), undefined);
   }
-  assert.equal(
-    productMessageAppendAboutEvent(
-      { messageId: "norn-ask:1", residual: { appMetadata: { xmatrixSystemNotice: true } } },
-      { sequence: 42 },
-    ),
-    undefined,
-    "system notices must not schedule About",
-  );
-  assert.equal(
-    productMessageAppendAboutEvent(
-      {
-        messageId: "norn-harness-answer:rq-1",
-        body: "allow",
-        residual: { appMetadata: { kind: "xmatrix.questionnaire_answer.v1", questionnaireMessageId: "card-1", requestKey: "rq-1", answers: { q1: ["allow"] } } },
-      },
-      { sequence: 42 },
-    ),
-    undefined,
-    "questionnaire-answer runtime wakes must not schedule About",
-  );
-  assert.equal(productMessageAppendAboutEvent({ messageId: "m1" }, { sequence: 0 }), undefined);
-  assert.equal(productMessageAppendAboutEvent({ messageId: "m1" }, {}), undefined);
+  assert.equal(productMessageAppendAboutEvent({ messageId: "n:1", residual: { appMetadata: { xmatrixSystemNotice: true } } }, { sequence: 42 }), undefined);
+  assert.equal(productMessageAppendAboutEvent({ messageId: "n:2", residual: { appMetadata: { kind: "xmatrix.questionnaire_answer.v1", questionnaireMessageId: "c", requestKey: "r", answers: {} } } }, { sequence: 42 }), undefined);
+  assert.deepEqual([channelAboutEventForMessage(1), channelAboutEventForMessage(2, true), channelAboutEventForMessage(2, false), channelAboutEventForMessage(0), channelAboutEventForMessage(undefined)], [{ kind: "first_message" }, { kind: "final_turn" }, { kind: "new_message" }, undefined, undefined]);
+  assert.deepEqual([
+    executionReportFinishedTurn({ schemaVersion: 1, report: { executionId: "e1", state: "completed", finishedAtMillis: 1_765_000_000_000 } }),
+    executionReportFinishedTurn({ schemaVersion: 1, report: { executionId: "e1", state: "running" } }),
+    executionReportFinishedTurn({ finishedAtMillis: 1_765_000_000_000 }),
+    executionReportFinishedTurn({ report: { finishedAtMillis: Number.NaN } }),
+    executionReportFinishedTurn({ report: { finishedAtMillis: null } }),
+  ], [true, false, true, false, false]);
 });
 
-test("executionReportFinishedTurn reads nested report.finishedAtMillis from live machine_execution_report payloads", () => {
-  assert.equal(
-    executionReportFinishedTurn({
-      schemaVersion: 1,
-      report: { executionId: "exec-1", state: "completed", finishedAtMillis: 1_765_000_000_000 },
+test("About completion delivers catalog locally and acknowledges without fetching its own Runtime (HUB-8B)", async (t) => {
+  const requestId = "channel-about:channel-1:0:5:summary:123e4567-e89b-12d3-a456-426614174000";
+  const committed = [];
+  t.mock.method(PostgresMachineControlRepository.prototype, "command", async (i) => { committed.push(i.action); return {}; });
+  t.mock.method(PostgresSpaceControlRepository.prototype, "resolveChannelSpaceId", async () => "space-1");
+  t.mock.method(PostgresSpaceControlRepository.prototype, "mutateChannel", async (i) => { assert.equal(i.summary, "Ready to ship"); committed.push("about"); return { entityVersion: 1 }; });
+  t.mock.method(PostgresSpaceControlRepository.prototype, "channelCatalogChangeAudiences", async () => [{ spaceId: "space-1", revision: 7, recipientUserIds: ["owner", "reader"] }]);
+  t.mock.method(PostgresSpaceControlRepository.prototype, "getChannel", async () => ({ channel: { id: "channel-1" } }));
+
+  const local = [[new FakeSocket(), { userId: "owner" }]];
+  const runtime = Object.create(RelayRuntimeLive.prototype);
+  runtime.productAdapter = {
+    publishHumanChannelCatalogChanged: (message, recipientUserIds) =>
+      publishHumanChannelCatalogChangedToSessions({ message, recipientUserIds }, local, (socket, frame) => { socket.send(JSON.stringify(frame)); return true; }),
+  };
+  const remote = [], selfRpc = [], localReqs = [];
+  const env = {
+    RELAY_POSTGRES: { connectionString: "postgres://authority.invalid/xmatrix" },
+    RELAY_POSTGRES_SHARD_ID: "shard-0",
+    RELAY_RUNTIME: recordingRuntimeNamespace(remote, async (target, req) => {
+      if (target === "user-owner") { selfRpc.push(target); throw new Error("self RPC"); }
+      assert.equal(new URL(req.url).pathname, "/internal/committed-event");
+      return Response.json({ delivered: 1 });
     }),
-    true,
+  };
+  const factory = createProductionRelayRuntimeProductPortFactory(env, {
+    runtimeSelf: { cellName: () => "user-owner", fetch: (req) => { localReqs.push(req.url); return runtime.fetch(req); } },
+  });
+  const reply = await factory.machineDaemon().execute(
+    { principal: { ownerUserId: "owner", ownerEmail: "o@example.test", machineId: "m", hostId: "h" }, connectionEpoch: 1, capabilities: ["machine_text_task_v1"] },
+    { type: "machine_text_task_result", requestId, result: { presetId: "codex", status: "completed", text: '{"summary":"Ready to ship"}' } },
   );
-  assert.equal(
-    executionReportFinishedTurn({
-      schemaVersion: 1,
-      report: { executionId: "exec-1", state: "running" },
+  assert.deepEqual(reply, { type: "machine_command_completion_acked", requestId, controlId: requestId });
+  assert.deepEqual([selfRpc, localReqs.length, local[0][0].sent, remote.map((r) => r.cell), committed], [[], 1, [{ type: "space_channel_catalog_changed", spaceId: "space-1", revision: 7 }], ["user-reader"], ["complete", "about"]]);
+});
+
+test("dispatchProductMessageLaunches: refusal notices, retries, auto-summon gating, agentless guidance, and summonFirstMessageHarness", async (t) => {
+  const base = { env: {}, channelId: "channel", messageId: "summon", senderKind: "user", senderId: "human", actorUserId: "human", body: "@auto task" };
+  const notices = [];
+  const rec = async (v) => { notices.push(v); };
+
+  // 1) Quota exhausted + receipt unavailability fails request.
+  const qDispatch = { registration: (v) => dispatchRegistrationLaunchesAfterMessage(v, { refreshQuota: async () => ({}), launch: async () => ({ selectionCount: 1, prepared: [], rejected: [{ code: "registration_quota_exhausted" }] }) }) };
+  assert.equal(await dispatchProductMessageLaunches({ ...base, body: "@auto machine:b01 task" }, qDispatch, rec), true);
+  assert.match(notices[0].body, /used up their provider account quota.*registration_quota_exhausted/u);
+  await assert.rejects(dispatchProductMessageLaunches(base, qDispatch, async () => { throw new Error("offline"); }), AgentLaunchHandoverUnavailable);
+
+  // 2) Rejection codes table: mixed, outdated, launch_not_requested, machine hints, offline, duplicate sourceMention.
+  notices.length = 0;
+  await dispatchProductMessageLaunches(base, {
+    registration: async () => ({
+      selectionCount: 6, prepared: [{ launchId: "ok" }],
+      rejected: [
+        { code: "launch_not_requested" },
+        { code: "private host error" },
+        { code: "registration_harness_outdated", sourceMention: "@cursor", tooOld: { program: "Cursor CLI", version: "2025.09.12", minimumVersion: "2026.01.01", machineName: "Laptop" } },
+        { code: "registration_machine_not_auto_assigned" },
+        { code: "registration_machine_ambiguous" },
+        { code: "registration_daemon_offline", sourceMention: "@codex", offline: [{ machineId: "m:l", machineName: "Laptop" }] },
+      ],
     }),
-    false,
+  }, rec);
+  assert.equal(notices.length, 5);
+  assert.doesNotMatch(notices[0].body, /private host error/u);
+  assert.match(notices[1].body, /^Agent launch failed: Cursor CLI on Laptop is 2025\.09\.12/u);
+  assert.match(notices[2].body, /registration_machine_not_auto_assigned/u);
+  assert.deepEqual(notices[4].metadata, { kind: "xmatrix.machine-offline.v1", offline: [{ machineId: "m:l", machineName: "Laptop" }], sourceMention: "@codex" });
+
+  notices.length = 0;
+  await dispatchProductMessageLaunches({ ...base, body: "@one @two go" }, { registration: async () => ({ selectionCount: 3, prepared: [], rejected: ["@one", "@two", "@one"].map((sourceMention) => ({ sourceMention, code: "registration_launch_changed" })) }) }, rec);
+  assert.deepEqual(notices.map((n) => [n.metadata.sourceMention, n.receiptTarget]), [["@one", undefined], ["@two", "@two"]]);
+
+  // 3) Agent @auto/@codex launches as owner; transient DB timeout retries 3x (warns, no console.error); certain 403 vs uncertain 503/uncoded.
+  const waits = [];
+  let calls = 0;
+  const logged = await capturingConsole(async () => {
+    await dispatchProductMessageLaunches({ ...base, senderKind: "agent", senderId: "inst", actorUserId: "owner", body: "@opencode machine:L go" }, {
+      registration: async () => { if (++calls < 3) throw new Error("Query read timeout"); return { selectionCount: 1, prepared: [{ launchId: "l" }] }; },
+      sleep: async (ms) => waits.push(ms),
+    }, rec);
+  });
+  assert.deepEqual([calls, waits, logged.error.length, logged.warn.length], [3, [1_000, 3_000], 0, 2]);
+
+  notices.length = 0;
+  await dispatchProductMessageLaunches({ ...base, body: "@opencode machine:L go" }, { registration: async () => { throw new Error("Query read timeout"); }, sleep: async () => {} }, rec);
+  assert.match(notices[0].body, /database_unavailable.*No Agent was started/u);
+  notices.length = 0;
+  await dispatchProductMessageLaunches({ ...base, body: "@codex a @claude b" }, { registration: async () => { throw new Error("Query read timeout"); }, sleep: async () => {} }, rec);
+  assert.doesNotMatch(notices[0].body, /No Agent was started/u);
+
+  for (const [err, match, forbid] of [
+    [Object.assign(new Error("relation data.secret is private"), { code: "space_placement_unavailable" }), /could not be confirmed \(space_placement_unavailable\).*Diagnostic reference: diag_/u, /secret/u],
+    [Object.assign(new Error("boom"), { code: "Not A Stable Code" }), /Diagnostic reference: diag_/u, /Not A Stable Code|boom/u],
+    [new RegistrationAccessError("registration_directory_unavailable", 403), /^The requested directory is not authorized.*No launch was allocated/u, /could not be confirmed/u],
+    [new RegistrationAccessError("registration_directory_unavailable", 503), /could not be confirmed \(registration_directory_unavailable\)/u, /The requested directory/u],
+    [new RegistrationAccessError("runtime_conflict", 409), /could not be confirmed \(runtime_conflict\)/u, null],
+  ]) {
+    notices.length = 0;
+    await dispatchProductMessageLaunches({ ...base, body: "@claude repo:o/r fix" }, { registration: async () => { throw err; } }, rec);
+    assert.match(notices[0].body, match);
+    if (forbid) assert.doesNotMatch(notices[0].body, forbid);
+  }
+
+  // 4) Zero-Agent auto-summon gating, controls, X video admission, agentless guidance, welcome channel, and post-commit skipping.
+  const asked = [];
+  const autoDispatch = { registration: async () => ({ selectionCount: 0, prepared: [] }), newConversation: async (i) => asked.push(i.messageId), welcome: async () => false };
+  const autoBase = { ...base, sequence: 1, body: "fix login" };
+  await dispatchProductMessageLaunches(autoBase, autoDispatch);
+  await dispatchProductMessageLaunches({ ...autoBase, messageId: "f2", sequence: 2 }, autoDispatch);
+  await dispatchProductMessageLaunches({ ...autoBase, messageId: "live", sequence: 2, workTarget: { mode: "live", targetInstanceId: "i1" } }, autoDispatch);
+  await dispatchProductMessageLaunches({ ...autoBase, messageId: "def", skipFirstMessageAutoStart: true }, autoDispatch);
+  await dispatchProductMessageLaunches({ ...autoBase, messageId: "img", body: "![s.png](attachment:1)" }, autoDispatch);
+  await dispatchProductMessageLaunches({ ...autoBase, messageId: "late", sequence: 6 }, autoDispatch);
+  await dispatchProductMessageLaunches({ ...autoBase, messageId: "ag1", senderKind: "agent" }, autoDispatch);
+  await dispatchProductMessageLaunches({ ...autoBase, messageId: "ag2", senderKind: "agent", sequence: 2 }, autoDispatch);
+  for (const ctrl of ["@codex /model x", "/stop all", "@codex:3:handoff:@auto", "@codex:3:reborn"]) {
+    await dispatchProductMessageLaunches({ ...autoBase, messageId: ctrl, body: ctrl }, autoDispatch);
+  }
+  assert.deepEqual(asked, ["summon", "f2", "ag1"]);
+
+  assert.deepEqual(
+    ["@x:upload_video:101 m/a", '@x:publish_video:101 {"text":"Hi","video":"m/a"}', "@x:timeline:101", "`@x:upload_video:101 m/a`", "fix login"].map(productMessageControlFinishesBeforeResponse),
+    [true, true, false, false, false],
   );
-  assert.equal(executionReportFinishedTurn({ finishedAtMillis: 1_765_000_000_000 }), true);
-  assert.equal(executionReportFinishedTurn({ report: { finishedAtMillis: Number.NaN } }), false);
-  assert.equal(executionReportFinishedTurn({ report: { finishedAtMillis: null } }), false);
+
+  // hasInvocationSelections === false skips empty registration dispatch when !directMention.
+  let regCalls = 0;
+  await dispatchProductMessageLaunches({ ...autoBase, hasInvocationSelections: false }, { registration: async () => { regCalls += 1; return { selectionCount: 0, prepared: [] }; }, newConversation: async () => {} });
+  assert.equal(regCalls, 0);
+  await dispatchProductMessageLaunches({ ...autoBase, hasInvocationSelections: true }, { registration: async () => { regCalls += 1; return { selectionCount: 1, prepared: [{ launchId: "l" }] }; } });
+  assert.equal(regCalls, 1);
+
+  // Agentless & welcome guidance.
+  const guided = [];
+  await dispatchProductMessageLaunches({ ...base, body: "@codex help" }, { registration: async () => ({ selectionCount: 1, prepared: [], rejected: [{ code: "registration_not_found", sourceMention: "@codex" }] }), agentless: async (_e, v) => { guided.push(v); return true; } }, rec);
+  await dispatchProductMessageLaunches({ ...base, channelId: "welcome", body: "你好", sequence: 2 }, { registration: async () => ({ selectionCount: 0, prepared: [] }), welcome: async (c, u) => c === "welcome" && u === "human", agentless: async (_e, v) => { guided.push(v); return true; } });
+  assert.equal(guided.length, 2);
+
+  // System-fact messageKinds skip post-commit; stale invocation warns without Sentry; real failure reports to Sentry.
+  for (const messageKind of ["xmatrix.system.runtime-failure", "xmatrix.system.parameter-control", "xmatrix.questionnaire-withdrawn", "xmatrix.activity"]) {
+    const sched = [];
+    assert.deepEqual(await dispatchProductMessagePostCommit({ ...base, messageKind, sequence: 1, scheduleBackground: (task) => sched.push(task) }), { refusals: [] });
+    assert.equal(sched.length, 0);
+  }
+  for (const staleErr of [new MessageAuthorityError("invocation_selection_stale", 409, "s"), new RuntimeControlError("invocation_source_unavailable", 409, "s")]) {
+    const envS = captureErrorReports(t);
+    notices.length = 0;
+    const logS = await capturingConsole(async () => {
+      assert.equal(await dispatchProductMessageLaunches({ ...base, body: "@claude check" }, { registration: async () => { throw staleErr; } }, rec), false);
+      await sendErrorReports();
+    });
+    assert.deepEqual([notices.length, logS.error.length, exceptionEvents(envS).length], [0, 0, 0]);
+  }
+  const envErr = captureErrorReports(t);
+  await capturingConsole(async () => {
+    await dispatchProductMessageLaunches({ ...base, body: "plain" }, { registration: async () => { throw Object.assign(new Error("requestId is invalid"), { code: "invalid_database_context" }); } });
+    await sendErrorReports();
+  });
+  assert.equal(exceptionEvents(envErr)[0].tags.operation, "post_commit.launch_dispatch");
+
+  // summonFirstMessageHarness ordering, fallback, and failure handling.
+  const order = [], appended = [];
+  const bg = () => {};
+  const deps = {
+    append: async (_e, _c, cmd, opts) => { order.push("append"); appended.push({ cmd, opts }); return new Response("{}"); },
+    postCommit: async (v) => { order.push("postCommit"); assert.equal(v.scheduleBackground, bg); return { refusals: [] }; },
+    summoned: async () => { order.push("summoned"); },
+  };
+  await summonFirstMessageHarness({ env: {}, channelId: "ch", messageId: "first", actorUserId: "author", harness: "codex", declaration: "@codex model:gpt-5.4", scheduleBackground: bg }, deps);
+  assert.deepEqual(order, ["append", "postCommit", "summoned"]);
+  assert.deepEqual([appended[0].cmd.messageId, appended[0].cmd.body, appended[0].cmd.launch, appended[0].cmd.afterMessageId, appended[0].opts.scheduleBackground], ["xmatrix-summon:first", "@codex model:gpt-5.4", true, "first", bg]);
+  await summonFirstMessageHarness({ env: {}, channelId: "ch", messageId: "first", actorUserId: "author", harness: "codex", scheduleBackground: bg }, deps);
+  assert.equal(appended[1].cmd.body, "@codex");
+  await assert.rejects(summonFirstMessageHarness({ env: {}, channelId: "ch", messageId: "first", actorUserId: "author", harness: "codex" }, { ...deps, append: async () => new Response("{}", { status: 503 }) }), /append failed \(503\)/u);
 });

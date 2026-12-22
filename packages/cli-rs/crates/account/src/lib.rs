@@ -976,26 +976,31 @@ fn format_percent(value: f64) -> String {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use serde_json::json;
+    use serde_json::{Value, json};
 
-    fn agent_fixture(extra: serde_json::Value) -> protocol::SerializedAgent {
+    fn agent_fixture(extra: Value) -> protocol::SerializedAgent {
         let mut base = json!({
-            "id": "agent:owner:codex",
-            "instanceId": "instance:1",
-            "userId": "owner",
-            "name": "codex",
-            "type": "agent",
-            "email": "secret@example.com",
-            "metadata": { "runId": "run:1" },
-            "connectedAt": "2026-09-21T18:00:00Z",
-            "lastSeenAt": "2026-09-21T18:01:00Z",
-            "status": "idle"
+            "id": "agent:owner:codex", "instanceId": "instance:1", "userId": "owner",
+            "name": "codex", "type": "agent", "email": "secret@example.com",
+            "metadata": {"runId": "run:1"}, "connectedAt": "2026-09-21T18:00:00Z",
+            "lastSeenAt": "2026-09-21T18:01:00Z", "status": "idle"
         });
-        let object = base.as_object_mut().expect("fixture object");
-        for (key, value) in extra.as_object().expect("extra object").clone() {
-            object.insert(key, value);
-        }
-        serde_json::from_value(base).expect("agent fixture")
+        base.as_object_mut()
+            .unwrap()
+            .extend(extra.as_object().unwrap().clone());
+        serde_json::from_value(base).unwrap()
+    }
+
+    fn usage_fixture(
+        src: &str,
+        observed: Option<&str>,
+        windows: Value,
+    ) -> Option<protocol::LlmUsage> {
+        agent_fixture(json!({"usage": {"quotaSource": src, "quotaObservedAt": observed, "quotaUsages": windows}})).usage
+    }
+
+    fn views_json(agents: &[protocol::SerializedAgent], ch: Option<&str>) -> Value {
+        serde_json::to_value(agent_usage_views_in_channel(agents, now(), ch)).unwrap()
     }
 
     fn now() -> time::OffsetDateTime {
@@ -1003,281 +1008,163 @@ mod tests {
             "2026-09-21T18:30:00Z",
             &time::format_description::well_known::Rfc3339,
         )
-        .expect("now")
+        .unwrap()
     }
 
     #[test]
-    fn machine_offline_instance_lists_as_offline() {
-        // `offlineReason` is new; this CLI ignores it and shows the status the
-        // Hub projected, never the idle the Instance last reported.
-        let agents = [agent_fixture(json!({
-            "status": "offline",
-            "offlineReason": "machine_offline"
-        }))];
-        let value = serde_json::to_value(agent_usage_views(&agents, now())).expect("json");
-        assert_eq!(value[0]["status"], "offline");
-    }
+    fn agent_usage_views_project_status_wait_and_redacted_identity() {
+        assert_eq!(
+            serde_json::to_value(agent_usage_views(&[], now())).unwrap(),
+            json!([])
+        );
 
-    #[test]
-    fn narrow_json_keeps_quota_and_drops_identity() {
-        let agents = [agent_fixture(json!({
+        let offline =
+            agent_fixture(json!({"status": "offline", "offlineReason": "machine_offline"}));
+        assert_eq!(views_json(&[offline], None)[0]["status"], "offline");
+
+        let quoted = agent_fixture(json!({
             "model": "gpt-6-astra",
             "usage": {
-                "quotaSource": "provider_api",
-                "quotaObservedAt": "2026-09-21T18:29:00Z",
-                "quotaUsages": [
-                    { "label": "1w", "window": "Codex", "percent": 100.0, "resetAt": "1790423712" }
-                ]
+                "quotaSource": "provider_api", "quotaObservedAt": "2026-09-21T18:29:00Z",
+                "quotaUsages": [{"label": "1w", "window": "Codex", "percent": 100.0, "resetAt": "1790423712"}]
             }
-        }))];
-        let value = serde_json::to_value(agent_usage_views(&agents, now())).expect("json");
-        let entry = value.as_array().expect("array")[0]
-            .as_object()
-            .expect("entry");
-        assert_eq!(entry["id"], "agent:owner:codex");
-        assert_eq!(entry["type"], "agent");
-        assert_eq!(entry["model"], "gpt-6-astra");
-        assert!(entry.get("email").is_none());
-        assert!(entry.get("metadata").is_none());
-        assert!(entry.get("userId").is_none());
-        let quota = entry["quota"].as_object().expect("quota");
-        assert_eq!(quota["quotaSource"], "provider_api");
-        assert_eq!(quota["stale"], false);
-        assert_eq!(quota["windows"][0]["usedPercent"], 100.0);
-        assert_eq!(quota["windows"][0]["expired"], false);
-    }
+        }));
+        let e = &views_json(&[quoted], None)[0];
+        assert!(
+            e["id"] == "agent:owner:codex" && e["type"] == "agent" && e["model"] == "gpt-6-astra"
+        );
+        for hidden in ["email", "metadata", "userId"] {
+            assert!(e.get(hidden).is_none(), "{hidden} must be redacted");
+        }
+        let q = &e["quota"];
+        assert!(q["quotaSource"] == "provider_api" && q["stale"] == false);
+        assert!(q["windows"][0]["usedPercent"] == 100.0 && q["windows"][0]["expired"] == false);
 
-    #[test]
-    fn a_reported_wait_lists_as_waiting_only_while_live() {
-        let waiting = json!({
-            "status": "running",
-            "waiting": { "kind": "tool", "label": "CI", "sinceMillis": 1_790_000_000_000u64 }
-        });
-        let busy = agent_fixture(json!({ "status": "busy", "runtimeState": waiting.clone() }));
+        let wait = json!({"status": "running", "waiting": {"kind": "tool", "label": "CI", "sinceMillis": 1_790_000_000_000u64}});
+        let busy = agent_fixture(json!({"status": "busy", "runtimeState": wait.clone()}));
         assert_eq!(display_status(&busy), "waiting");
-        let value = serde_json::to_value(agent_usage_views(&[busy], now())).expect("json");
-        assert_eq!(value[0]["status"], "busy");
-        assert_eq!(value[0]["waiting"]["label"], "CI");
-        assert_eq!(value[0]["waiting"]["sinceMillis"], 1_790_000_000_000u64);
+        let b = &views_json(&[busy], None)[0];
+        assert!(b["status"] == "busy" && b["waiting"]["label"] == "CI");
+        assert_eq!(b["waiting"]["sinceMillis"], 1_790_000_000_000u64);
 
-        let offline = agent_fixture(json!({ "status": "offline", "runtimeState": waiting }));
-        assert_eq!(display_status(&offline), "offline");
-        let value = serde_json::to_value(agent_usage_views(&[offline], now())).expect("json");
-        assert!(value[0].get("waiting").is_none());
-
+        let offline_wait = agent_fixture(json!({"status": "offline", "runtimeState": wait}));
+        assert_eq!(display_status(&offline_wait), "offline");
+        assert!(
+            views_json(&[offline_wait], None)[0]
+                .get("waiting")
+                .is_none()
+        );
         assert_eq!(display_status(&agent_fixture(json!({}))), "idle");
     }
 
     #[test]
-    fn empty_list_serializes_to_empty_array() {
-        let value = serde_json::to_value(agent_usage_views(&[], now())).expect("json");
-        assert_eq!(value, json!([]));
-    }
-
-    #[test]
-    fn missing_quota_is_omitted() {
-        let value = serde_json::to_value(agent_usage_views(&[agent_fixture(json!({}))], now()))
-            .expect("json");
-        assert!(value[0].get("quota").is_none());
+    fn provider_quota_freshness_expiry_and_filtering_contracts() {
+        assert!(
+            views_json(&[agent_fixture(json!({}))], None)[0]
+                .get("quota")
+                .is_none()
+        );
         assert_eq!(quota_summary(None, now()), "-");
-    }
 
-    #[test]
-    fn non_provider_or_malformed_quota_is_omitted() {
-        let session = agent_fixture(json!({
-            "usage": { "quotaSource": "session", "quotaUsages": [ { "percent": 40.0 } ] }
-        }));
-        assert!(provider_quota_view(session.usage.as_ref(), now()).is_none());
+        for usage in [
+            usage_fixture("session", None, json!([{"percent": 40.0}])),
+            usage_fixture(
+                "provider_api",
+                Some("2026-09-21T18:29:00Z"),
+                json!([{"label": "1w", "percent": 140.0}]),
+            ),
+        ] {
+            assert!(provider_quota_view(usage.as_ref(), now()).is_none());
+        }
 
-        let malformed = agent_fixture(json!({
-            "usage": {
-                "quotaSource": "provider_api",
-                "quotaObservedAt": "2026-09-21T18:29:00Z",
-                "quotaUsages": [ { "label": "1w", "percent": 140.0 } ]
+        for (observed, raw_windows, count, stale, expected) in [
+            (
+                "2026-09-21T15:49:41Z",
+                r#"[{"label":"1w","percent":12.0,"resetAt":"1790579768"}]"#,
+                1,
+                true,
+                "1w used 12% (stale)",
+            ),
+            (
+                "2026-09-21T15:49:41Z",
+                r#"[{"label":"1w","percent":100.0,"resetAt":"1790423712"}]"#,
+                1,
+                false,
+                "1w used 100%",
+            ),
+            (
+                "2026-09-21T15:49:41Z",
+                r#"[{"label":"1w","percent":12.0,"resetAt":"1790579768"},{"label":"5h","percent":140.0,"resetAt":"1790579768"}]"#,
+                1,
+                true,
+                "1w used 12% (stale)",
+            ),
+            (
+                "2026-09-21T18:29:00Z",
+                r#"[{"label":"5h","percent":40.0,"resetAt":"1790000000"},{"label":"1w","percent":12.0,"resetAt":"1790579768"}]"#,
+                2,
+                false,
+                "5h used 40% (reset passed), 1w used 12%",
+            ),
+        ] {
+            let usage = usage_fixture(
+                "provider_api",
+                Some(observed),
+                serde_json::from_str(raw_windows).unwrap(),
+            );
+            let view = provider_quota_view(usage.as_ref(), now()).unwrap();
+            assert_eq!((view.windows.len(), view.stale), (count, stale));
+            if count == 2 {
+                assert!(view.windows[0].expired && !view.windows[1].expired);
             }
-        }));
-        assert!(provider_quota_view(malformed.usage.as_ref(), now()).is_none());
-    }
-
-    #[test]
-    fn stale_positive_balance_is_marked() {
-        let usage = agent_fixture(json!({
-            "usage": {
-                "quotaSource": "provider_api",
-                "quotaObservedAt": "2026-09-21T15:49:41Z",
-                "quotaUsages": [ { "label": "1w", "percent": 12.0, "resetAt": "1790579768" } ]
-            }
-        }))
-        .usage;
-        let summary = quota_summary(usage.as_ref(), now());
-        assert!(summary.starts_with("1w used 12%"), "{summary}");
-        assert!(summary.ends_with("(stale)"), "{summary}");
-    }
-
-    #[test]
-    fn exhausted_window_stays_fresh_until_reset() {
-        let usage = agent_fixture(json!({
-            "usage": {
-                "quotaSource": "provider_api",
-                "quotaObservedAt": "2026-09-21T15:49:41Z",
-                "quotaUsages": [ { "label": "1w", "percent": 100.0, "resetAt": "1790423712" } ]
-            }
-        }))
-        .usage;
-        assert_eq!(quota_summary(usage.as_ref(), now()), "1w used 100%");
-    }
-
-    #[test]
-    fn malformed_window_cannot_mask_a_stale_valid_window() {
-        // Old valid 12% plus an out-of-range 140% window with a future reset.
-        // The invalid window is not a quota fact, so the summary stays stale.
-        let usage = agent_fixture(json!({
-            "usage": {
-                "quotaSource": "provider_api",
-                "quotaObservedAt": "2026-09-21T15:49:41Z",
-                "quotaUsages": [
-                    { "label": "1w", "percent": 12.0, "resetAt": "1790579768" },
-                    { "label": "5h", "percent": 140.0, "resetAt": "1790579768" }
-                ]
-            }
-        }))
-        .usage;
-        let view = provider_quota_view(usage.as_ref(), now()).expect("view");
-        assert_eq!(view.windows.len(), 1);
-        assert!(view.stale);
-        assert!(quota_summary(usage.as_ref(), now()).ends_with("(stale)"));
-    }
-
-    #[test]
-    fn past_reset_window_is_marked_expired() {
-        let usage = agent_fixture(json!({
-            "usage": {
-                "quotaSource": "provider_api",
-                "quotaObservedAt": "2026-09-21T18:29:00Z",
-                "quotaUsages": [
-                    { "label": "5h", "percent": 40.0, "resetAt": "1790000000" },
-                    { "label": "1w", "percent": 12.0, "resetAt": "1790579768" }
-                ]
-            }
-        }))
-        .usage;
-        let view = provider_quota_view(usage.as_ref(), now()).expect("view");
-        assert!(view.windows[0].expired);
-        assert!(!view.windows[1].expired);
-        // The 1w window is a fresh 12% (observed 18:29), so the account is not
-        // globally stale even though the 5h window's reset already passed.
-        assert!(!view.stale);
-        let summary = quota_summary(usage.as_ref(), now());
-        assert!(summary.contains("5h used 40% (reset passed)"), "{summary}");
-        assert!(!summary.contains("(stale)"), "{summary}");
+            assert_eq!(quota_summary(usage.as_ref(), now()), expected);
+        }
     }
 
     #[test]
     fn list_shows_channel_addresses_and_merges_only_addressable_current_channel_peers() {
         let mut agents = vec![
-            agent_fixture(json!({
-                "id": "ch-other:1",
-                "instanceId": "ch-other:1",
-                "name": "codex",
-                "status": "idle",
-                "metadata": { "channelId": "ch-other" }
-            })),
-            agent_fixture(json!({
-                "id": "ch-here:1",
-                "instanceId": "ch-here:1",
-                "name": "codex",
-                "status": "busy",
-                "metadata": { "channelId": "ch-here" }
-            })),
+            agent_fixture(
+                json!({"id": "ch-other:1", "instanceId": "ch-other:1", "name": "codex", "status": "idle", "metadata": {"channelId": "ch-other"}}),
+            ),
+            agent_fixture(
+                json!({"id": "ch-here:1", "instanceId": "ch-here:1", "name": "codex", "status": "busy", "metadata": {"channelId": "ch-here"}}),
+            ),
         ];
-        let channel: protocol::SerializedChannel = serde_json::from_value(json!({
-            "id": "ch-here",
-            "mode": "open",
-            "createdBy": "user-1",
-            "createdAt": "2026-09-21T18:00:00Z",
-            "memberPresence": {
-                "ch-here:1": {
-                    "kind": "agent",
-                    "label": "codex",
-                    "instances": [{
-                        "id": "ch-here:1",
-                        "channelInstanceId": "1",
-                        "label": "codex:1",
-                        "status": "busy",
-                        "connectedAt": "2026-09-21T18:00:00Z",
-                        "lastSeenAt": "2026-09-21T18:01:00Z"
-                    }]
-                },
-                "ch-here:2": {
-                    "kind": "agent",
-                    "label": "cursor",
-                    "instances": [{
-                        "id": "ch-here:2",
-                        "channelInstanceId": "2",
-                        "label": "cursor:2",
-                        "status": "offline",
-                        "rest": "sleeping",
-                        "connectedAt": "2026-09-21T18:00:00Z",
-                        "lastSeenAt": "2026-09-21T18:01:00Z"
-                    }]
-                },
-                "ch-here:3": {
-                    "kind": "agent",
-                    "label": "claude",
-                    "instances": [{
-                        "id": "ch-here:3",
-                        "channelInstanceId": "3",
-                        "label": "claude:3",
-                        "status": "offline",
-                        "rest": "wake_failed",
-                        "connectedAt": "2026-09-21T18:00:00Z",
-                        "lastSeenAt": "2026-09-21T18:01:00Z"
-                    }]
-                },
-                "ch-here:4": {
-                    "kind": "agent",
-                    "label": "gemini",
-                    "instances": [{
-                        "id": "ch-here:4",
-                        "channelInstanceId": "4",
-                        "label": "gemini:4",
-                        "status": "offline",
-                        "connectedAt": "2026-09-21T18:00:00Z",
-                        "lastSeenAt": "2026-09-21T18:01:00Z"
-                    }]
-                }
-            }
-        }))
-        .expect("channel fixture");
+        let channel: protocol::SerializedChannel = serde_json::from_str(
+            r#"{"id":"ch-here","mode":"open","createdBy":"user-1","createdAt":"2026-09-21T18:00:00Z","memberPresence":{"ch-here:1":{"kind":"agent","label":"codex","instances":[{"id":"ch-here:1","channelInstanceId":"1","label":"codex:1","status":"busy","connectedAt":"2026-09-21T18:00:00Z","lastSeenAt":"2026-09-21T18:01:00Z"}]},"ch-here:2":{"kind":"agent","label":"cursor","instances":[{"id":"ch-here:2","channelInstanceId":"2","label":"cursor:2","status":"offline","rest":"sleeping","connectedAt":"2026-09-21T18:00:00Z","lastSeenAt":"2026-09-21T18:01:00Z"}]},"ch-here:3":{"kind":"agent","label":"claude","instances":[{"id":"ch-here:3","channelInstanceId":"3","label":"claude:3","status":"offline","rest":"wake_failed","connectedAt":"2026-09-21T18:00:00Z","lastSeenAt":"2026-09-21T18:01:00Z"}]},"ch-here:4":{"kind":"agent","label":"gemini","instances":[{"id":"ch-here:4","channelInstanceId":"4","label":"gemini:4","status":"offline","connectedAt":"2026-09-21T18:00:00Z","lastSeenAt":"2026-09-21T18:01:00Z"}]}}}"#,
+        )
+        .unwrap();
 
         merge_addressable_channel_peers(&mut agents, &channel);
 
-        let views = serde_json::to_value(agent_usage_views_in_channel(
-            &agents,
-            now(),
-            Some("ch-here"),
-        ))
-        .expect("json");
-        let entries = views.as_array().expect("array");
+        let views = views_json(&agents, Some("ch-here"));
+        let entries = views.as_array().unwrap();
         assert_eq!(entries.len(), 3);
-        assert_eq!(entries[0]["address"], "@codex:1");
-        assert_eq!(entries[0]["channelId"], "ch-here");
-        assert_eq!(entries[0]["inCurrentChannel"], true);
-        assert_eq!(entries[1]["address"], "@cursor:2");
+        let check = |e: &Value, addr, ch, here: bool| {
+            assert_eq!(e["address"], addr);
+            assert_eq!(e["channelId"], ch);
+            assert_eq!(e["inCurrentChannel"], here);
+        };
+        check(&entries[0], "@codex:1", "ch-here", true);
+        check(&entries[1], "@cursor:2", "ch-here", true);
         assert_eq!(entries[1]["status"], "sleeping");
         assert_eq!(entries[1]["rest"], "sleeping");
-        assert_eq!(entries[1]["inCurrentChannel"], true);
-        assert_eq!(entries[2]["address"], "@codex:1");
-        assert_eq!(entries[2]["channelId"], "ch-other");
-        assert_eq!(entries[2]["inCurrentChannel"], false);
+        check(&entries[2], "@codex:1", "ch-other", false);
 
         let rendered = format_agent_list_lines(&agents, now(), Some("ch-here")).join("\n");
-        assert!(rendered.contains("In this channel (ch-here):"), "{rendered}");
-        assert!(rendered.contains("@codex:1"), "{rendered}");
-        assert!(rendered.contains("@cursor:2"), "{rendered}");
-        assert!(rendered.contains("sleeping"), "{rendered}");
-        assert!(rendered.contains("Other channels:"), "{rendered}");
-        assert!(!rendered.contains("@claude:3"), "{rendered}");
-        assert!(!rendered.contains("@gemini:4"), "{rendered}");
+        for expected in [
+            "In this channel (ch-here):",
+            "@codex:1",
+            "@cursor:2",
+            "sleeping",
+            "Other channels:",
+        ] {
+            assert!(
+                rendered.contains(expected),
+                "{expected} missing from {rendered}"
+            );
+        }
+        assert!(!rendered.contains("@claude:3") && !rendered.contains("@gemini:4"));
     }
 }

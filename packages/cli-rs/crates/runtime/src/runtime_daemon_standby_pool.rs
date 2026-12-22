@@ -933,99 +933,128 @@ fn warm_standby_from_hub(
 mod standby_pool_tests {
     use super::*;
 
-    /// Serializes tests that mutate the process-global `STANDBY_POOL` while
-    /// preserving multi-threaded concurrency inside each test case.
     static STANDBY_POOL_TEST_LOCK: std::sync::Mutex<()> = std::sync::Mutex::new(());
 
-    #[test]
-    fn consumed_slot_refills_without_competing_with_a_cold_boot() {
-        assert_eq!(standby_refill_delay(true), Duration::ZERO);
-        assert_eq!(standby_refill_delay(false), STANDBY_REFILL_DELAY);
-    }
-
     fn acp_command(run_id: &str, channel: &str) -> std::process::Command {
-        let mut command = std::process::Command::new("/bin/sh");
-        command
-            .args(["-c", "true"])
+        let mut cmd = std::process::Command::new("/bin/sh");
+        cmd.args(["-c", "true"])
             .env("XMATRIX_ACP", "1")
             .env("XMATRIX_AGENT_NAME", "antigravity")
             .env("XMATRIX_RUN_ID", run_id)
             .env("XMATRIX_AGENT_ID", format!("{channel}:{run_id}"))
-            .env("XMATRIX_AGENT_IDENTITY_ID_OVERRIDE", format!("{channel}:{run_id}"))
+            .env(
+                "XMATRIX_AGENT_IDENTITY_ID_OVERRIDE",
+                format!("{channel}:{run_id}"),
+            )
             .env("XMATRIX_AUTO_JOIN_CHANNEL_ID", channel)
             .env("XMATRIX_RESUME_SESSION_KEY", format!("resume:{run_id}"))
             .env("XMATRIX_SPAWN_CWD", format!("/managed/{run_id}"))
-            .env(runtime_wake_metrics::RUN_SPAWNED_AT_ENV, run_id.len().to_string())
+            .env(
+                runtime_wake_metrics::RUN_SPAWNED_AT_ENV,
+                run_id.len().to_string(),
+            )
             .env(DAEMON_AUTH_CAPABILITY_ENV, format!("cap-{run_id}"))
             .env_remove("XMATRIX_TOKEN")
             .current_dir(std::env::temp_dir().join(run_id.replace(':', "-")));
-        command
+        cmd
     }
 
     #[test]
-    fn launches_differing_only_in_their_run_share_a_shape() {
-        // Each fresh launch has its own identity, resume key and directory.
-        let first = StandbyShape::of(&acp_command("run:1", "channel-a")).expect("acp");
-        let second = StandbyShape::of(&acp_command("run:22", "channel-b")).expect("acp");
-        assert_eq!(first, second);
-        assert!(!first.env.contains_key(std::ffi::OsStr::new("XMATRIX_RUN_ID")));
-        assert!(!first.env.contains_key(std::ffi::OsStr::new(DAEMON_AUTH_CAPABILITY_ENV)));
-        // A removal is part of the shape too.
-        assert_eq!(first.env.get(std::ffi::OsStr::new("XMATRIX_TOKEN")), Some(&None));
-
+    fn standby_shape_gating_env_filtering_and_preset_matching() {
+        assert_eq!(
+            (standby_refill_delay(true), standby_refill_delay(false)),
+            (Duration::ZERO, STANDBY_REFILL_DELAY)
+        );
+        let first = StandbyShape::of(&acp_command("run:1", "channel-a")).unwrap();
+        assert_eq!(
+            first,
+            StandbyShape::of(&acp_command("run:22", "channel-b")).unwrap()
+        );
+        assert!(
+            !first
+                .env
+                .contains_key(std::ffi::OsStr::new("XMATRIX_RUN_ID"))
+                && !first
+                    .env
+                    .contains_key(std::ffi::OsStr::new(DAEMON_AUTH_CAPABILITY_ENV))
+        );
+        assert_eq!(
+            first.env.get(std::ffi::OsStr::new("XMATRIX_TOKEN")),
+            Some(&None)
+        );
         let mut other = acp_command("run:3", "channel-a");
         other.env("XMATRIX_AGENT_ACCESS", "ask");
         assert_ne!(StandbyShape::of(&other), Some(first));
-    }
 
-    #[test]
-    fn continuing_work_and_non_acp_harnesses_never_use_a_slot() {
-        assert!(StandbyShape::of(&acp_command("run:1", "channel-a")).is_some());
-        let mut resumed = acp_command("run:1", "channel-a");
-        resumed.env("XMATRIX_RESUME_REQUESTED", "1");
-        assert!(StandbyShape::of(&resumed).is_none());
-        let mut handoff = acp_command("run:1", "channel-a");
-        handoff.env("XMATRIX_HANDOFF_SESSION_DIR", "/tmp/handoff");
-        assert!(StandbyShape::of(&handoff).is_none());
-        let mut codex = std::process::Command::new("/bin/sh");
-        codex.env("XMATRIX_CODEX_APP", "1").env("XMATRIX_RUN_ID", "run:1");
-        assert!(StandbyShape::of(&codex).is_some());
+        // Continuing/handoff/plain-pty never use standby; codex & claude do.
+        for (env_k, env_v, expected) in [
+            ("XMATRIX_RESUME_REQUESTED", "1", false),
+            ("XMATRIX_HANDOFF_SESSION_DIR", "/tmp/h", false),
+        ] {
+            let mut c = acp_command("run:1", "channel-a");
+            c.env(env_k, env_v);
+            assert_eq!(StandbyShape::of(&c).is_some(), expected);
+        }
         let mut pty = std::process::Command::new("/bin/sh");
         pty.env("XMATRIX_RUN_ID", "run:1");
         assert!(StandbyShape::of(&pty).is_none());
-        let mut claude = std::process::Command::new("/bin/sh");
-        claude.env("XMATRIX_CLAUDE_PRINT", "1").env("XMATRIX_RUN_ID", "run:1");
-        assert!(StandbyShape::of(&claude).is_some());
-    }
 
-    #[test]
-    fn a_slot_is_handed_only_its_runs_xmatrix_environment() {
-        let mut command = acp_command("run:1", "channel-a");
-        command.env("PATH", "/usr/bin");
-        let env = standby_run_env(&command);
-        assert_eq!(env.get("XMATRIX_RUN_ID").map(String::as_str), Some("run:1"));
-        assert!(!env.contains_key("PATH"));
-        assert!(!env.contains_key("XMATRIX_TOKEN"));
+        let mut env_cmd = acp_command("run:1", "channel-a");
+        env_cmd.env("PATH", "/usr/bin");
+        let env = standby_run_env(&env_cmd);
+        assert!(
+            env.get("XMATRIX_RUN_ID").map(String::as_str) == Some("run:1")
+                && !env.contains_key("PATH")
+                && !env.contains_key("XMATRIX_TOKEN")
+        );
+
+        let (agy, claude, codex) = (
+            xmatrix_cli_agent::agent_preset_by_id("antigravity").unwrap(),
+            xmatrix_cli_agent::agent_preset_by_id("claude").unwrap(),
+            xmatrix_cli_agent::agent_preset_by_id("codex").unwrap(),
+        );
+        let mut agy_c = acp_command("run:1", "c");
+        agy_c.env("XMATRIX_AGENT_PRESET_ID", "antigravity");
+        let agy_s = StandbyShape::of(&agy_c).unwrap();
+        assert!(agy_s.matches_preset(agy) && !agy_s.matches_preset(claude));
+        let mut claude_c = std::process::Command::new("/bin/sh");
+        claude_c.args(["claude"]).env("XMATRIX_CLAUDE_PRINT", "1");
+        let claude_s = StandbyShape::of(&claude_c).unwrap();
+        assert!(claude_s.matches_preset(claude) && !claude_s.matches_preset(codex));
+        let mut codex_c = std::process::Command::new("/bin/sh");
+        codex_c.args(["codex"]).env("XMATRIX_CODEX_APP", "1");
+        let codex_s = StandbyShape::of(&codex_c).unwrap();
+        assert!(codex_s.matches_preset(codex) && !codex_s.matches_preset(claude));
     }
 
     #[cfg(unix)]
-    fn push_unix_test_slot(
-        dir: &Path,
-        shell_cmd: &str,
-    ) -> (StandbyShape, DaemonRunFiles) {
-        let mut template = std::process::Command::new("/bin/sh");
-        template.args(["-c", shell_cmd]).env("XMATRIX_ACP", "1");
-        let shape = StandbyShape::of(&template).unwrap();
+    #[test]
+    fn standby_slot_receives_its_run_on_stdin_only_after_ready() {
+        let _guard = STANDBY_POOL_TEST_LOCK
+            .lock()
+            .unwrap_or_else(|e| e.into_inner());
+        let dir = xmatrix_test_support::TempDir::new("standby");
+        let received = dir.join("received");
+        let mut tmpl = std::process::Command::new("/bin/sh");
+        tmpl.args([
+            "-c",
+            &format!(
+                "read line; printf '%s' \"$line\" > '{}'",
+                received.display()
+            ),
+        ])
+        .env("XMATRIX_ACP", "1");
+        let shape = StandbyShape::of(&tmpl).unwrap();
         let files = DaemonRunFiles {
             status_file_path: dir.join("slot.status.json"),
             stdout_log_path: dir.join("slot.out.log"),
             stderr_log_path: dir.join("slot.err.log"),
         };
-        let mut slot_command = std::process::Command::new(&shape.program);
-        slot_command
+        let mut child = std::process::Command::new(&shape.program)
             .args(&shape.args)
-            .stdin(std::process::Stdio::piped());
-        let mut child = slot_command.spawn().unwrap();
+            .stdin(std::process::Stdio::piped())
+            .spawn()
+            .unwrap();
         let stdin = child.stdin.take().unwrap();
         STANDBY_POOL.lock().unwrap().slots.push(StandbySlot {
             shape: shape.clone(),
@@ -1036,21 +1065,6 @@ mod standby_pool_tests {
             files: files.clone(),
             started: Instant::now(),
         });
-        (shape, files)
-    }
-
-    #[cfg(unix)]
-    #[test]
-    fn standby_slot_receives_its_run_on_stdin_only_after_ready() {
-        let _guard = STANDBY_POOL_TEST_LOCK.lock().unwrap_or_else(|e| e.into_inner());
-        let dir = std::env::temp_dir().join(format!("xm-standby-{}", uuid::Uuid::new_v4()));
-        std::fs::create_dir_all(&dir).unwrap();
-        let received = dir.join("received");
-        let (shape, files) = push_unix_test_slot(
-            &dir,
-            &format!("read line; printf '%s' \"$line\" > '{}'", received.display()),
-        );
-
         let mut launch = std::process::Command::new("/bin/sh");
         launch
             .args(shape.args.clone())
@@ -1062,82 +1076,66 @@ mod standby_pool_tests {
             serde_json::json!({ "phase": STANDBY_READY_PHASE }).to_string(),
         )
         .unwrap();
-        let mut child = claim_standby_slot(&shape, &launch, None).expect("claimed").child;
-        assert!(child.wait().unwrap().success());
-        let line = std::fs::read_to_string(&received).unwrap();
-        let env: BTreeMap<String, String> = serde_json::from_str(&line).unwrap();
-        assert_eq!(env.get("XMATRIX_RUN_ID").map(String::as_str), Some("run:claimed"));
-        // The Run works where the slot's harness already is.
-        let slot_cwd = dir.join("slot-cwd").display().to_string();
-        assert_eq!(env.get("XMATRIX_SPAWN_CWD"), Some(&slot_cwd));
-        assert!(
-            !STANDBY_POOL.lock().unwrap().slots.iter().any(|slot| slot.shape == shape),
-            "a claimed slot leaves the pool"
+        let mut claimed = claim_standby_slot(&shape, &launch, None).unwrap().child;
+        assert!(claimed.wait().unwrap().success());
+        let env: BTreeMap<String, String> =
+            serde_json::from_str(&std::fs::read_to_string(&received).unwrap()).unwrap();
+        assert_eq!(
+            env.get("XMATRIX_RUN_ID").map(String::as_str),
+            Some("run:claimed")
         );
-        let _ = std::fs::remove_dir_all(dir);
+        assert_eq!(
+            env.get("XMATRIX_SPAWN_CWD"),
+            Some(&dir.join("slot-cwd").display().to_string())
+        );
+        assert!(
+            !STANDBY_POOL
+                .lock()
+                .unwrap()
+                .slots
+                .iter()
+                .any(|s| s.shape == shape)
+        );
     }
 
     #[test]
-    fn standby_shape_matches_its_preset_by_preset_id_backend_or_launcher() {
-        let antigravity = xmatrix_cli_agent::agent_preset_by_id("antigravity").unwrap();
-        let claude = xmatrix_cli_agent::agent_preset_by_id("claude").unwrap();
-        let codex = xmatrix_cli_agent::agent_preset_by_id("codex").unwrap();
-
-        let mut agy_cmd = acp_command("run:1", "channel-a");
-        agy_cmd.env("XMATRIX_AGENT_PRESET_ID", "antigravity");
-        let agy_shape = StandbyShape::of(&agy_cmd).unwrap();
-        assert!(agy_shape.matches_preset(antigravity));
-        assert!(!agy_shape.matches_preset(claude));
-
-        let mut claude_cmd = std::process::Command::new("/bin/sh");
-        claude_cmd
-            .args(["claude"])
-            .env("XMATRIX_CLAUDE_PRINT", "1");
-        let claude_shape = StandbyShape::of(&claude_cmd).unwrap();
-        assert!(claude_shape.matches_preset(claude));
-        assert!(!claude_shape.matches_preset(codex));
-
-        let mut codex_cmd = std::process::Command::new("/bin/sh");
-        codex_cmd.args(["codex"]).env("XMATRIX_CODEX_APP", "1");
-        let codex_shape = StandbyShape::of(&codex_cmd).unwrap();
-        assert!(codex_shape.matches_preset(codex));
-        assert!(!codex_shape.matches_preset(claude));
-    }
-
-    #[test]
-    fn warm_standby_applies_harness_defaults_and_access_args() {
-        let _guard = STANDBY_POOL_TEST_LOCK.lock().unwrap_or_else(|e| e.into_inner());
-        let harness = xmatrix_cli_core::machine_daemon_connection::AgentHarnessSpec {
-            id: "claude".into(),
-            agent_type: "claude".into(),
-            backend: "claude-print".into(),
-            runtime: "claude".into(),
-            default_args: vec!["--verbose".into()],
-            acp_args: None,
-            launcher_names: vec!["claude".into()],
-            classic_config_dirs: vec![],
-            install_hint: None,
-        };
-        let access = xmatrix_cli_core::machine_daemon_connection::AgentAccessGrant {
-            mode: "full".into(),
-            args: vec!["--dangerously-skip-permissions".into()],
-            env: BTreeMap::new(),
-            session: BTreeMap::new(),
-            approves_requests: true,
-        };
-        let cmd = xmatrix_cli_core::machine_daemon_connection::MachineDaemonWarmStandby {
+    fn warm_standby_shapes_deduplication_and_pool_limit() {
+        let _guard = STANDBY_POOL_TEST_LOCK
+            .lock()
+            .unwrap_or_else(|e| e.into_inner());
+        let mut cmd = xmatrix_cli_core::machine_daemon_connection::MachineDaemonWarmStandby {
             request_id: "warm-1".into(),
             space_id: "space-1".into(),
-            owner_user_id: "user-1".into(),
-            machine_id: "machine-1".into(),
+            owner_user_id: "u1".into(),
+            machine_id: "m1".into(),
             agent_name: "claude".into(),
             runtime: "claude".into(),
             runtime_args: None,
             agent_backend: None,
             agent_preset_id: Some("claude".into()),
-            harness: Some(harness),
+            harness: Some(
+                xmatrix_cli_core::machine_daemon_connection::AgentHarnessSpec {
+                    id: "claude".into(),
+                    agent_type: "claude".into(),
+                    backend: "claude-print".into(),
+                    runtime: "claude".into(),
+                    default_args: vec!["--verbose".into()],
+                    acp_args: None,
+                    launcher_names: vec!["claude".into()],
+                    classic_config_dirs: vec![],
+                    install_hint: None,
+                },
+            ),
             agent_acp_args: None,
-            access: Some(access),
+            access: Some(
+                xmatrix_cli_core::machine_daemon_connection::AgentAccessGrant {
+                    mode: "full".into(),
+                    args: vec!["--dangerously-skip-permissions".into()],
+                    env: BTreeMap::new(),
+                    session: BTreeMap::new(),
+                    approves_requests: true,
+                },
+            ),
             role_initial_prompt: None,
             bootstrap_prompts: None,
             working_mode: None,
@@ -1148,15 +1146,17 @@ mod standby_pool_tests {
             prewarm_inference: true,
         };
         let exe = std::path::PathBuf::from("/usr/local/bin/xmatrix");
-        let (built, harness_key) =
+        let (built, key) =
             build_warm_standby_command("https://hub.example", &cmd, None, None, &exe).unwrap();
-        assert_eq!(harness_key, "claude");
-        let shape = StandbyShape::of(&built).expect("claude shape");
-        assert!(shape
-            .args
-            .iter()
-            .any(|arg| arg == "--dangerously-skip-permissions"));
-        assert!(shape.args.iter().any(|arg| arg == "--verbose"));
+        assert_eq!(key, "claude");
+        let shape = StandbyShape::of(&built).unwrap();
+        assert!(
+            shape
+                .args
+                .iter()
+                .any(|a| a == "--dangerously-skip-permissions")
+                && shape.args.iter().any(|a| a == "--verbose")
+        );
         assert_eq!(
             shape
                 .env
@@ -1165,87 +1165,81 @@ mod standby_pool_tests {
             Some(std::ffi::OsStr::new("1"))
         );
         let meta = StandbySlotMeta::from_shape(&shape);
-        assert_eq!(meta.space_id.as_deref(), Some("space-1"));
-        assert_eq!(meta.model.as_deref(), Some("claude-sonnet-4-6"));
-        assert_eq!(meta.effort.as_deref(), Some("medium"));
-
-        // Different Claude model/effort must produce distinct shapes so a
-        // passive default refill never blocks warming another model/effort.
-        let mut passive_cmd = cmd.clone();
-        passive_cmd.requested_model = None;
-        passive_cmd.requested_effort = None;
-        let (passive_built, _) =
-            build_warm_standby_command("https://hub.example", &passive_cmd, None, None, &exe)
-                .unwrap();
-        let passive_shape = StandbyShape::of(&passive_built).expect("passive claude shape");
-
-        let mut switched_cmd = cmd;
-        switched_cmd.requested_model = Some("claude-opus-4-6".into());
-        switched_cmd.requested_effort = Some("high".into());
-        let (switched_built, _) =
-            build_warm_standby_command("https://hub.example", &switched_cmd, None, None, &exe)
-                .unwrap();
-        let switched_shape = StandbyShape::of(&switched_built).expect("switched claude shape");
-
-        assert_ne!(shape, switched_shape);
-        assert_ne!(passive_shape, switched_shape);
-        let passive_guard = match reserve_standby_slot(&passive_shape, false) {
-            StandbyReservation::Reserved { guard, .. } => guard,
-            _ => panic!("passive slot should reserve cleanly"),
-        };
-        let switched_guard = match reserve_standby_slot(&switched_shape, true) {
-            StandbyReservation::Reserved { guard, .. } => guard,
-            _ => panic!("switched model/effort slot must not be blocked by passive slot"),
-        };
-        drop(switched_guard);
-        drop(passive_guard);
-    }
-
-    #[test]
-    fn concurrent_reservations_deduplicate_same_shape_and_enforce_pool_limit() {
-        let _guard = STANDBY_POOL_TEST_LOCK.lock().unwrap_or_else(|e| e.into_inner());
-        let mut cmd = acp_command("run:1", "channel-a");
-        cmd.env("XMATRIX_AGENT_NAME", "concurrent-dedupe-test");
-        let shape = StandbyShape::of(&cmd).expect("acp shape");
-        let barrier = std::sync::Arc::new(std::sync::Barrier::new(8));
-        let reserved = std::sync::Arc::new(std::sync::atomic::AtomicUsize::new(0));
-        let mut handles = Vec::new();
-        for _ in 0..8 {
-            let b = barrier.clone();
-            let s = shape.clone();
-            let count = reserved.clone();
-            handles.push(std::thread::spawn(move || {
-                b.wait();
-                let res = reserve_standby_slot(&s, true);
-                if let StandbyReservation::Reserved { guard, .. } = res {
-                    count.fetch_add(1, std::sync::atomic::Ordering::SeqCst);
-                    std::thread::sleep(Duration::from_millis(30));
-                    drop(guard);
-                }
-            }));
-        }
-        for handle in handles {
-            handle.join().unwrap();
-        }
         assert_eq!(
-            reserved.load(std::sync::atomic::Ordering::SeqCst),
-            1,
-            "8 concurrent warm-ups of the same shape must reserve exactly 1 slot"
+            (
+                meta.space_id.as_deref(),
+                meta.model.as_deref(),
+                meta.effort.as_deref()
+            ),
+            (Some("space-1"), Some("claude-sonnet-4-6"), Some("medium"))
         );
 
-        // Distinct shapes also respect STANDBY_POOL_LIMIT (3) while inflight.
+        let mut passive = cmd.clone();
+        passive.requested_model = None;
+        passive.requested_effort = None;
+        let passive_shape = StandbyShape::of(
+            &build_warm_standby_command("https://hub.example", &passive, None, None, &exe)
+                .unwrap()
+                .0,
+        )
+        .unwrap();
+        cmd.requested_model = Some("claude-opus-4-6".into());
+        cmd.requested_effort = Some("high".into());
+        let switched_shape = StandbyShape::of(
+            &build_warm_standby_command("https://hub.example", &cmd, None, None, &exe)
+                .unwrap()
+                .0,
+        )
+        .unwrap();
+        assert!(shape != switched_shape && passive_shape != switched_shape);
+        let StandbyReservation::Reserved { guard: g1, .. } =
+            reserve_standby_slot(&passive_shape, false)
+        else {
+            panic!("passive reserve")
+        };
+        let StandbyReservation::Reserved { guard: g2, .. } =
+            reserve_standby_slot(&switched_shape, true)
+        else {
+            panic!("switched reserve")
+        };
+        drop((g2, g1));
+
+        // 8 concurrent reservations of the same shape yield exactly 1; distinct shapes cap at STANDBY_POOL_LIMIT.
+        let mut c = acp_command("run:1", "channel-a");
+        c.env("XMATRIX_AGENT_NAME", "concurrent-dedupe-test");
+        let s = StandbyShape::of(&c).unwrap();
+        let barrier = std::sync::Arc::new(std::sync::Barrier::new(8));
+        let reserved = std::sync::Arc::new(std::sync::atomic::AtomicUsize::new(0));
+        let handles: Vec<_> = (0..8)
+            .map(|_| {
+                let (b, s, cnt) = (barrier.clone(), s.clone(), reserved.clone());
+                std::thread::spawn(move || {
+                    b.wait();
+                    if let StandbyReservation::Reserved { guard, .. } =
+                        reserve_standby_slot(&s, true)
+                    {
+                        cnt.fetch_add(1, std::sync::atomic::Ordering::SeqCst);
+                        std::thread::sleep(Duration::from_millis(30));
+                        drop(guard);
+                    }
+                })
+            })
+            .collect();
+        for h in handles {
+            h.join().unwrap();
+        }
+        assert_eq!(reserved.load(std::sync::atomic::Ordering::SeqCst), 1);
+
         let mut guards = Vec::new();
-        let mut distinct_reserved = 0;
-        for idx in 0..5 {
+        for i in 0..5 {
             let mut c = acp_command("run:1", "channel-a");
-            c.env("XMATRIX_AGENT_NAME", format!("limit-test-{idx}"));
-            let s = StandbyShape::of(&c).expect("shape");
-            if let StandbyReservation::Reserved { guard, .. } = reserve_standby_slot(&s, true) {
-                distinct_reserved += 1;
+            c.env("XMATRIX_AGENT_NAME", format!("limit-test-{i}"));
+            if let StandbyReservation::Reserved { guard, .. } =
+                reserve_standby_slot(&StandbyShape::of(&c).unwrap(), true)
+            {
                 guards.push(guard);
             }
         }
-        assert_eq!(distinct_reserved, STANDBY_POOL_LIMIT);
-        drop(guards);
+        assert_eq!(guards.len(), STANDBY_POOL_LIMIT);
     }
 }

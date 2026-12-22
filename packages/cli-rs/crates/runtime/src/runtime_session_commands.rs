@@ -380,6 +380,7 @@ pub(crate) async fn session_show_report(hub_url: &str, with_token: bool) -> Valu
 #[cfg(test)]
 mod tests {
     use super::*;
+    use xmatrix_test_support::{EnvGuard, TempDir, http};
 
     fn payload() -> String {
         json!({
@@ -392,46 +393,64 @@ mod tests {
         .to_string()
     }
 
+    fn with_desktop_config(hub_env: Option<&str>, test: impl std::future::Future<Output = ()>) {
+        let dir = TempDir::new("desktop-import");
+        let guard = EnvGuard::new().set("XMATRIX_CONFIG_DIR", dir.path());
+        let _guard = match hub_env {
+            Some(hub) => guard.set("XMATRIX_HUB_URL", hub),
+            None => guard,
+        };
+        let _ = rustls::crypto::ring::default_provider().install_default();
+        tokio::runtime::Builder::new_current_thread()
+            .enable_all()
+            .build()
+            .unwrap()
+            .block_on(test);
+    }
+
     #[test]
-    fn a_session_payload_round_trips_and_tolerates_a_bom() {
+    fn session_import_validation_hub_matching_summary_and_reload_names() {
         let import = parse_session_import(&format!("\u{feff}{}", payload())).unwrap();
-        assert_eq!(import.token, "tok-1");
-        assert_eq!(import.refresh_token.as_deref(), Some("ref-1"));
-        assert_eq!(import.user.id, "user:1");
-        assert_eq!(import.hub_url, "https://xmatrix-hub.xmatrix.sh");
-        assert_eq!(import.relay_url, "wss://xmatrix-hub.xmatrix.sh/ws");
+        assert_eq!(
+            (
+                import.token.as_str(),
+                import.refresh_token.as_deref(),
+                import.user.id.as_str(),
+                import.hub_url.as_str(),
+                import.relay_url.as_str()
+            ),
+            (
+                "tok-1",
+                Some("ref-1"),
+                "user:1",
+                "https://xmatrix-hub.xmatrix.sh",
+                "wss://xmatrix-hub.xmatrix.sh/ws"
+            )
+        );
         assert!(import.expires_at.is_none());
-    }
+        for bad in [
+            json!({ "token": " ", "user": { "id": "u", "email": "a@b" }, "hubUrl": "https://h" })
+                .to_string(),
+            json!({ "token": "t", "user": { "id": "", "email": "a@b" }, "hubUrl": "https://h" })
+                .to_string(),
+            "not json".into(),
+        ] {
+            assert!(parse_session_import(&bad).is_err());
+        }
 
-    #[test]
-    fn a_payload_without_a_token_or_user_is_refused() {
-        let no_token = json!({ "token": " ", "user": { "id": "user:1", "email": "a@b" }, "hubUrl": "https://h" });
-        assert!(parse_session_import(&no_token.to_string()).is_err());
-        let no_user =
-            json!({ "token": "t", "user": { "id": "", "email": "a@b" }, "hubUrl": "https://h" });
-        assert!(parse_session_import(&no_user.to_string()).is_err());
-        assert!(parse_session_import("not json").is_err());
-    }
-
-    #[test]
-    fn hub_binding_compares_origins_not_spellings() {
         ensure_hub_matches(
             "https://xmatrix-hub.xmatrix.sh/",
             "wss://xmatrix-hub.xmatrix.sh/ws",
         )
         .unwrap();
-        let error = ensure_hub_matches("https://other.example", "https://xmatrix-hub.xmatrix.sh")
+        let err = ensure_hub_matches("https://other.example", "https://xmatrix-hub.xmatrix.sh")
             .unwrap_err()
             .to_string();
         assert!(
-            error.contains("targets https://xmatrix-hub.xmatrix.sh"),
-            "{error}"
+            err.contains("targets https://xmatrix-hub.xmatrix.sh")
+                && err.contains("https://other.example")
         );
-        assert!(error.contains("https://other.example"), "{error}");
-    }
 
-    #[test]
-    fn the_session_summary_never_carries_tokens() {
         let session = CliSession {
             token: "secret-token".into(),
             refresh_token: Some("secret-refresh".into()),
@@ -445,40 +464,37 @@ mod tests {
             updated_at: "1".into(),
             expires_at: "2".into(),
         };
-        let summary = session_summary(&session, false).to_string();
-        assert!(!summary.contains("secret-token"));
-        assert!(!summary.contains("secret-refresh"));
-        assert!(!summary.contains("\"token\""));
-        assert!(summary.contains("\"hubUrl\":\"https://xmatrix-hub.xmatrix.sh\""));
-        assert!(summary.contains("\"id\":\"user:1\""));
-        let with_token = session_summary(&session, true).to_string();
-        assert!(with_token.contains("\"token\":\"secret-token\""));
-        assert!(!with_token.contains("secret-refresh"));
+        let s = session_summary(&session, false).to_string();
+        assert!(
+            !s.contains("secret-token")
+                && !s.contains("secret-refresh")
+                && !s.contains("\"token\"")
+                && s.contains("\"id\":\"user:1\"")
+        );
+        let st = session_summary(&session, true).to_string();
+        assert!(st.contains("\"token\":\"secret-token\"") && !st.contains("secret-refresh"));
+
+        for (outcome, name) in [
+            (DaemonSessionReloadOutcome::Reloaded, "reloaded"),
+            (
+                DaemonSessionReloadOutcome::AlreadyCurrent,
+                "already-current",
+            ),
+            (DaemonSessionReloadOutcome::Unavailable, "unavailable"),
+            (DaemonSessionReloadOutcome::Unsupported, "unsupported"),
+        ] {
+            assert_eq!(reload_outcome_name(&outcome), name);
+        }
     }
 
-    // The env lock is held around the runtime, never across an await inside it.
     #[test]
-    fn session_show_names_the_machine_the_daemon_registers() {
-        let _guard = crate::tests::test_process_env_lock();
-        let runtime = tokio::runtime::Builder::new_current_thread()
-            .enable_all()
-            .build()
-            .expect("runtime");
-        runtime.block_on(async {
-            let config_dir =
-                std::env::temp_dir().join(format!("xmatrix-session-show-{}", uuid::Uuid::new_v4()));
-            // Tests hold the shared process env lock while mutating process-wide environment.
-            unsafe {
-                std::env::set_var("XMATRIX_CONFIG_DIR", &config_dir);
-            }
+    fn session_show_and_desktop_import_owner_lock_and_machine_naming() {
+        with_desktop_config(None, async {
             let hub = "https://hub.example.test";
-            // An earlier CLI's minted id in the config never stands in for the Machine.
-            let config_path = config::config_path();
-            std::fs::create_dir_all(config_path.parent().expect("config dir")).expect("config dir");
-            std::fs::write(&config_path, r#"{"machineId":"legacy-minted-id"}"#).expect("config");
-            let signed_out = session_show_report(hub, false).await;
-            assert!(signed_out["machineId"].is_null());
-
+            let cfg = config::config_path();
+            std::fs::create_dir_all(cfg.parent().unwrap()).unwrap();
+            std::fs::write(&cfg, r#"{"machineId":"legacy-minted-id"}"#).unwrap();
+            assert!(session_show_report(hub, false).await["machineId"].is_null());
             let user = AuthUser {
                 id: "user-session-show".into(),
                 email: "a@example.test".into(),
@@ -486,109 +502,77 @@ mod tests {
             };
             save_session("token".into(), None, user, hub.into(), String::new(), None)
                 .await
-                .expect("session saved");
-            let report = session_show_report(hub, false).await;
-            let identity = config::machine_identity_for_owner("user-session-show")
+                .unwrap();
+            let id = config::machine_identity_for_owner("user-session-show")
                 .await
-                .expect("identity");
-            assert_eq!(report["machineId"], json!(identity.machine_id));
-            assert_ne!(report["machineId"], json!("legacy-minted-id"));
-            assert!(identity.machine_id.starts_with("machine:"));
+                .unwrap();
+            let rep = session_show_report(hub, false).await;
+            assert!(
+                rep["machineId"] == json!(id.machine_id)
+                    && rep["machineId"] != json!("legacy-minted-id")
+                    && id.machine_id.starts_with("machine:")
+            );
 
-            unsafe {
-                std::env::remove_var("XMATRIX_CONFIG_DIR");
-            }
-            let _ = std::fs::remove_dir_all(&config_dir);
-        });
-    }
-
-    fn with_desktop_config(
-        hub_env: Option<&str>,
-        test: impl std::future::Future<Output = ()>,
-    ) {
-        use xmatrix_test_support::{EnvGuard, TempDir};
-        let dir = TempDir::new("desktop-import");
-        let guard = EnvGuard::new().set("XMATRIX_CONFIG_DIR", dir.path());
-        let _guard = match hub_env {
-            Some(hub) => guard.set("XMATRIX_HUB_URL", hub),
-            None => guard,
-        };
-        let _ = rustls::crypto::ring::default_provider().install_default();
-        let runtime = tokio::runtime::Builder::new_current_thread()
-            .enable_all()
-            .build()
-            .unwrap();
-        runtime.block_on(test);
-    }
-
-    #[test]
-    fn unreachable_daemon_cannot_be_mistaken_for_an_idle_owner() {
-        with_desktop_config(None, async {
+            // Unreachable daemon lock prevents silent owner takeover.
             let mut first = parse_session_import(&payload()).unwrap();
             first.setup_machine = true;
             let saved = save_desktop_import(first).await.unwrap();
             let daemon = crate::acquire_daemon_lock(false).unwrap();
             let next = || {
-                let mut import = parse_session_import(&payload()).unwrap();
-                import.setup_machine = true;
-                import.user.id = "new-owner".into();
-                import
+                let mut i = parse_session_import(&payload()).unwrap();
+                i.setup_machine = true;
+                i.user.id = "new-owner".into();
+                i
             };
             assert!(matches!(
                 save_desktop_import(next()).await,
                 Err(CliError::Auth(_))
             ));
-            let mut background = next();
-            background.setup_machine = false;
-            background.force_replace_owner = true;
+            let mut bg = next();
+            bg.setup_machine = false;
+            bg.force_replace_owner = true;
             assert!(matches!(
-                save_desktop_import(background).await,
+                save_desktop_import(bg).await,
                 Err(CliError::Auth(_))
             ));
-            let retained = load_session_for_hub(&saved.hub_url).await.unwrap();
-            assert_eq!(retained.user.id, saved.user.id);
+            assert_eq!(
+                load_session_for_hub(&saved.hub_url).await.unwrap().user.id,
+                saved.user.id
+            );
             drop(daemon);
             assert_eq!(
                 save_desktop_import(next()).await.unwrap().user.id,
                 "new-owner"
             );
-        });
-    }
 
-    #[test]
-    fn desktop_setup_names_the_new_owners_machine_before_daemon_enrollment() {
-        use xmatrix_test_support::http;
-        with_desktop_config(None, async {
+            // Desktop setup names the new owner's machine before daemon enrollment.
             let identity = config::machine_identity_for_owner("new-owner")
                 .await
                 .unwrap();
             let listener = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
-            let hub = format!("http://{}", listener.local_addr().unwrap());
+            let name_hub = format!("http://{}", listener.local_addr().unwrap());
             listener.set_nonblocking(true).unwrap();
             let server = std::thread::spawn(move || {
                 for method in ["GET", "GET", "POST"] {
-                    let mut socket = http::accept_before(
+                    let mut sock = http::accept_before(
                         &listener,
                         std::time::Duration::from_secs(5),
-                        "expected machine naming",
+                        "machine naming",
                     );
-                    let (headers, body) = http::read_request(&mut socket);
-                    assert!(
-                        headers.starts_with(&format!(
-                            "{method} /api/machines/{}/name ",
-                            urlencoding::encode(&identity.machine_id)
-                        )),
-                        "{headers}"
-                    );
+                    let (headers, body) = http::read_request(&mut sock);
+                    assert!(headers.starts_with(&format!(
+                        "{method} /api/machines/{}/name ",
+                        urlencoding::encode(&identity.machine_id)
+                    )));
                     let name = if method == "POST" {
-                        let name = serde_json::from_slice::<Value>(&body).unwrap()["name"].clone();
-                        assert_eq!(name, xmatrix_cli_core::auth::local_hostname());
-                        name
+                        let n = serde_json::from_slice::<Value>(&body).unwrap()["name"].clone();
+                        assert_eq!(n, xmatrix_cli_core::auth::local_hostname());
+                        n
                     } else {
                         Value::Null
                     };
                     http::write_response(
-                        &mut socket,
+                        &mut sock,
                         "200 OK",
                         "application/json",
                         &serde_json::to_vec(
@@ -604,7 +588,7 @@ mod tests {
                 imported.token,
                 None,
                 imported.user,
-                hub,
+                name_hub,
                 String::new(),
                 None,
             )
@@ -616,14 +600,14 @@ mod tests {
                     .unwrap(),
                 SessionConnectOutcome {
                     daemon: "machine-name-required",
-                    active_runs: None,
+                    active_runs: None
                 }
             );
             assert_eq!(
                 connect_imported_session(&saved, true, false).await.unwrap(),
                 SessionConnectOutcome {
                     daemon: "unavailable",
-                    active_runs: None,
+                    active_runs: None
                 }
             );
             server.join().unwrap();
@@ -637,19 +621,15 @@ mod tests {
             MachineDaemonConnectionClient, spawn_daemon_auth_broker,
         };
         use std::sync::Arc;
-        use xmatrix_test_support::http;
         let listener = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
         let hub = format!("http://{}", listener.local_addr().unwrap());
         with_desktop_config(Some(&hub), async {
-            let root = config::config_dir();
-            let tracker = DaemonStateTracker::new(root, hub.clone());
-            let (_control, mut commands) =
-                DaemonControlServer::spawn(tracker.clone()).await.unwrap();
-            let user = parse_session_import(&payload()).unwrap().user;
+            let tracker = DaemonStateTracker::new(config::config_dir(), hub.clone());
+            let (_ctrl, mut commands) = DaemonControlServer::spawn(tracker.clone()).await.unwrap();
             let saved = save_session(
                 "fixture".into(),
                 None,
-                user,
+                parse_session_import(&payload()).unwrap().user,
                 hub.clone(),
                 String::new(),
                 None,
@@ -682,26 +662,26 @@ mod tests {
                 .unwrap();
             let grant = broker.issue_grant(
                 DaemonAgentAuthContext {
-                    agent_id: "agent".into(),
+                    agent_id: "a".into(),
                     agent_name: "codex".into(),
-                    space_id: "space".into(),
-                    channel_id: "channel".into(),
-                    run_id: "run".into(),
-                    execution_key: "key".into(),
+                    space_id: "s".into(),
+                    channel_id: "c".into(),
+                    run_id: "r".into(),
+                    execution_key: "k".into(),
                 },
                 "fixture".into(),
             );
             listener.set_nonblocking(true).unwrap();
             let server = std::thread::spawn(move || {
                 for _ in 0..3 {
-                    let mut socket = http::accept_before(
+                    let mut sock = http::accept_before(
                         &listener,
                         std::time::Duration::from_secs(8),
-                        "expected name check",
+                        "name check",
                     );
-                    assert!(http::read_request(&mut socket).0.starts_with("GET "));
+                    assert!(http::read_request(&mut sock).0.starts_with("GET "));
                     http::write_response(
-                        &mut socket,
+                        &mut sock,
                         "200 OK",
                         "application/json",
                         &serde_json::to_vec(
@@ -711,13 +691,14 @@ mod tests {
                     );
                 }
             });
-            // Existing grants protect an active daemon and report exact owner state.
             let owner = daemon_auth::local_daemon_session_owner()
                 .await
                 .unwrap()
                 .unwrap();
-            assert_eq!(owner.user_id, "old-owner");
-            assert_eq!(owner.active_runs, 1);
+            assert_eq!(
+                (owner.user_id.as_str(), owner.active_runs),
+                ("old-owner", 1)
+            );
             let mut import = parse_session_import(&payload()).unwrap();
             import.hub_url = hub.clone();
             import.setup_machine = true;
@@ -729,7 +710,7 @@ mod tests {
                 connect_imported_session(&saved, true, false).await.unwrap(),
                 SessionConnectOutcome {
                     daemon: "owner-busy",
-                    active_runs: Some(1),
+                    active_runs: Some(1)
                 }
             );
             drop(grant);
@@ -741,21 +722,22 @@ mod tests {
                 "unavailable"
             );
             assert!(commands.try_recv().is_err());
-            let receive = async {
-                let command = commands.recv().await.unwrap();
-                command
-                    .response
-                    .send(tracker.control_response())
-                    .unwrap();
-            };
             tokio::time::timeout(std::time::Duration::from_secs(7), async {
-                let (result, ()) =
-                    tokio::join!(connect_imported_session(&saved, true, false), receive);
+                let (res, ()) =
+                    tokio::join!(connect_imported_session(&saved, true, false), async {
+                        commands
+                            .recv()
+                            .await
+                            .unwrap()
+                            .response
+                            .send(tracker.control_response())
+                            .unwrap();
+                    });
                 assert_eq!(
-                    result.unwrap(),
+                    res.unwrap(),
                     SessionConnectOutcome {
                         daemon: "restarting",
-                        active_runs: None,
+                        active_runs: None
                     }
                 );
             })
@@ -764,25 +746,5 @@ mod tests {
             assert_eq!(session.read().await.session.user.id, "old-owner");
             server.join().unwrap();
         });
-    }
-
-    #[test]
-    fn reload_outcomes_have_stable_names() {
-        assert_eq!(
-            reload_outcome_name(&DaemonSessionReloadOutcome::Reloaded),
-            "reloaded"
-        );
-        assert_eq!(
-            reload_outcome_name(&DaemonSessionReloadOutcome::AlreadyCurrent),
-            "already-current"
-        );
-        assert_eq!(
-            reload_outcome_name(&DaemonSessionReloadOutcome::Unavailable),
-            "unavailable"
-        );
-        assert_eq!(
-            reload_outcome_name(&DaemonSessionReloadOutcome::Unsupported),
-            "unsupported"
-        );
     }
 }

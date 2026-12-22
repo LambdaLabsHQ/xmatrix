@@ -1,39 +1,47 @@
 import assert from "node:assert/strict";
 import { readdir, readFile } from "node:fs/promises";
+import path from "node:path";
 import test from "node:test";
+import { fileURLToPath } from "node:url";
 import ts from "typescript";
+import { HUB_ENVIRONMENT_DOC, renderHubEnvironmentDoc } from "../scripts/hub-environment-doc.ts";
 
 /**
- * Work belongs to the entity it concerns (docs/architecture/entity-coordinators.md).
- * A Durable Object addressed by a constant name is one object for the whole
- * system; three such coordinators appeared during the PostgreSQL cutover
- * without anything objecting. Every constant-named address is listed here
- * with its reason, and a new one fails until it is reviewed.
+ * Static Hub architecture & Worker-bundle invariants:
+ * 1. Work belongs to the entity it concerns (docs/architecture/entity-coordinators.md):
+ *    no new constant-named Durable Object coordinators.
+ * 2. No internal dynamic `await import("./...")` in Hub sources.
+ * 3. No module-level isolate-shared Promise variables across Worker packages.
+ * 4. docs/operations/hub-environment.md stays in sync with the environment catalog.
  */
-const REVIEWED = new Map([
+const REPOSITORY = path.resolve(path.dirname(fileURLToPath(import.meta.url)), "../../..");
+const HUB_SRC = path.join(REPOSITORY, "packages/hub/src");
+const WORKER_ROOTS = ["packages/hub/src", "packages/db/src", "packages/protocol/src"];
+
+const REVIEWED_COORDINATORS = new Map([
   ['"default"', "Device authorization broker: one OAuth device flow table by nature."],
   ["RELAY_CONTROL_PLANE_RETIREMENT_MANIFEST_OBJECT_NAME", "Immutable retirement manifest; read-only, holds no work."],
   ["RELAY_RANK_AUTHORITY_DIRECTORY_OBJECT_NAME", "Rank authority directory: a lookup table, holds no work."],
   ["RELAY_RUNTIME_SINGLE_CELL_NAME", "Runtime single cell: known global, tracked separately; not a work coordinator."],
 ]);
 
-async function sources(dir) {
-  const entries = await readdir(dir, { withFileTypes: true });
-  const files = await Promise.all(entries.map(entry => entry.isDirectory()
-    ? sources(`${dir}/${entry.name}`) : entry.name.endsWith(".ts") ? [`${dir}/${entry.name}`] : []));
-  return files.flat();
+const PROMISE_NAMES = new Set(["Promise", "PromiseLike"]);
+
+async function listTsSources(dir) {
+  return (await readdir(dir, { recursive: true }))
+    .filter((file) => /\.tsx?$/u.test(file) && !file.endsWith(".d.ts"))
+    .map((file) => path.join(dir, file));
 }
 
-/** Inspect the complete argument: JSON.stringify(entity) is a call, not the constant JSON. */
-function constantNames(text) {
+function constantCoordinatorNames(text) {
   const source = ts.createSourceFile("coordinator.ts", text, ts.ScriptTarget.Latest, true);
   const names = [];
-  const visit = node => {
+  const visit = (node) => {
     if (ts.isCallExpression(node) && ts.isPropertyAccessExpression(node.expression) && node.expression.name.text === "idFromName") {
-      let argument = node.arguments[0];
-      while (argument && ts.isParenthesizedExpression(argument)) argument = argument.expression;
-      if (argument && (ts.isStringLiteral(argument) || ts.isNoSubstitutionTemplateLiteral(argument))) names.push(JSON.stringify(argument.text));
-      else if (argument && ts.isIdentifier(argument) && /^[A-Z][A-Z0-9_]{2,}$/u.test(argument.text)) names.push(argument.text);
+      let arg = node.arguments[0];
+      while (arg && ts.isParenthesizedExpression(arg)) arg = arg.expression;
+      if (arg && (ts.isStringLiteral(arg) || ts.isNoSubstitutionTemplateLiteral(arg))) names.push(JSON.stringify(arg.text));
+      else if (arg && ts.isIdentifier(arg) && /^[A-Z][A-Z0-9_]{2,}$/u.test(arg.text)) names.push(arg.text);
     }
     ts.forEachChild(node, visit);
   };
@@ -41,22 +49,97 @@ function constantNames(text) {
   return names;
 }
 
-test("constant coordinator detection distinguishes an entity expression from an uppercase namespace", () => {
-  assert.deepEqual(constantNames('namespace.idFromName(JSON.stringify([ref.spaceId, ref.requestId]))'), []);
-  assert.deepEqual(constantNames('namespace.idFromName("upload:" + requestId)'), []);
-  assert.deepEqual(constantNames('namespace.idFromName("global"); namespace.idFromName((GLOBAL_OBJECT_NAME))'),
-    ['"global"', "GLOBAL_OBJECT_NAME"]);
-});
+function isolateSharedPromises(text) {
+  const source = ts.createSourceFile("module.ts", text, ts.ScriptTarget.Latest, true);
+  const localTypes = new Map();
+  for (const stmt of source.statements) {
+    if (ts.isTypeAliasDeclaration(stmt) || ts.isInterfaceDeclaration(stmt)) localTypes.set(stmt.name.text, stmt);
+  }
+  const holdsPromise = (node, seen) => {
+    if (ts.isFunctionTypeNode(node) || ts.isConstructorTypeNode(node) || ts.isMethodSignature(node)
+      || ts.isCallSignatureDeclaration(node) || ts.isConstructSignatureDeclaration(node)) return false;
+    if (ts.isTypeReferenceNode(node) && ts.isIdentifier(node.typeName)) {
+      const name = node.typeName.text;
+      if (PROMISE_NAMES.has(name)) return true;
+      const local = localTypes.get(name);
+      if (local && !seen.has(name) && holdsPromise(local, seen.add(name))) return true;
+    }
+    return ts.forEachChild(node, (child) => holdsPromise(child, seen) || undefined) ?? false;
+  };
+  const found = [];
+  for (const stmt of source.statements) {
+    if (!ts.isVariableStatement(stmt)) continue;
+    for (const decl of stmt.declarationList.declarations) {
+      let init = decl.initializer;
+      while (init && (ts.isAsExpression(init) || ts.isParenthesizedExpression(init) || ts.isSatisfiesExpression(init))) {
+        init = init.expression;
+      }
+      const types = [decl.type, ...(init && ts.isNewExpression(init) ? init.typeArguments ?? [] : [])].filter(Boolean);
+      if (types.some((t) => holdsPromise(t, new Set()))) {
+        found.push(`${decl.name.getText(source)}: ${types.map((t) => t.getText(source)).join(", ")}`);
+      }
+    }
+  }
+  return found;
+}
 
 test("no Durable Object is addressed by a new constant name", async () => {
-  const root = new URL("../src", import.meta.url).pathname;
+  assert.deepEqual(constantCoordinatorNames('namespace.idFromName(JSON.stringify([ref.spaceId, ref.requestId]))'), []);
+  assert.deepEqual(constantCoordinatorNames('namespace.idFromName("upload:" + requestId)'), []);
+  assert.deepEqual(constantCoordinatorNames('namespace.idFromName("global"); namespace.idFromName((GLOBAL_OBJECT_NAME))'), ['"global"', "GLOBAL_OBJECT_NAME"]);
+
   const found = [];
-  for (const file of await sources(root)) {
+  for (const file of await listTsSources(HUB_SRC)) {
     const text = await readFile(file, "utf8");
     if (!text.includes("idFromName")) continue;
-    for (const name of constantNames(text)) {
-      if (!REVIEWED.has(name)) found.push(`${file.slice(root.length + 1)}: ${name}`);
+    for (const name of constantCoordinatorNames(text)) {
+      if (!REVIEWED_COORDINATORS.has(name)) found.push(`${path.relative(HUB_SRC, file)}: ${name}`);
     }
   }
   assert.deepEqual(found, [], "A constant-named Durable Object is a global coordinator; own the work per entity instead");
+});
+
+test("Hub source loads internal modules statically and docs/operations/hub-environment.md matches the catalog", async () => {
+  const offenders = [];
+  for (const file of await listTsSources(HUB_SRC)) {
+    const text = await readFile(file, "utf8");
+    if (/\bawait\s+import\(\s*["']\.{1,2}\//u.test(text)) offenders.push(path.relative(HUB_SRC, file));
+  }
+  assert.deepEqual(offenders, []);
+  assert.equal(
+    await readFile(HUB_ENVIRONMENT_DOC, "utf8"),
+    renderHubEnvironmentDoc(),
+    "run `pnpm --filter @xmatrix/hub env:doc` and commit the result",
+  );
+});
+
+test("no Worker module keeps a module-level Promise where another request can await it", async () => {
+  assert.deepEqual(isolateSharedPromises(`
+    const files = new Map<string, { at: number; file: Promise<string> }>();
+    type TokenState = { token?: string; pending?: Promise<string> };
+    const tokens = new Map<string, TokenState>();
+    let key: Promise<CryptoKey> | undefined;
+    const kept = new SettledCache<string, CryptoKey>(8);
+    const names = new Set(["a"]);
+    function local() { const inFlight = new Map<string, Promise<string>>(); return inFlight; }
+    class Repository { private readonly names = new Map<string, Promise<string>>(); }
+    interface Port { read(id: string): Promise<string>; write: (id: string) => Promise<void> }
+    const PORT: Port = { read: async id => id, write: async () => {} };
+  `), [
+    "files: string, { at: number; file: Promise<string> }",
+    "tokens: string, TokenState",
+    "key: Promise<CryptoKey> | undefined",
+  ]);
+
+  const found = [];
+  for (const root of WORKER_ROOTS) {
+    for (const file of await listTsSources(path.join(REPOSITORY, root))) {
+      const text = await readFile(file, "utf8");
+      if (!text.includes("Promise")) continue;
+      for (const variable of isolateSharedPromises(text)) {
+        found.push(`${path.relative(REPOSITORY, file)}: ${variable}`);
+      }
+    }
+  }
+  assert.deepEqual(found, [], "keep settled values in a SettledCache (@xmatrix/protocol); share an in-flight promise only inside the request that created it");
 });

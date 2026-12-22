@@ -1,29 +1,13 @@
-// Machine-level history cache: stub-Hub integration tests. The stub counts
-// requests, so each assertion is about how much Hub traffic a read costs.
-// Wrapped in its own module: this file is include!'d and must not leak
-// imports into the shared tests scope.
+// Machine-level history cache: stub-Hub integration tests. Wrapped in its own
+// module because this file is include!'d into the shared tests scope.
 mod channel_history_cache_tests {
-
     use crate::runtime_channel_history_cache::{
-        DaemonChannelHistoryPayload, serve_daemon_channel_history,
+        DaemonChannelHistoryPayload, HistoryCacheLock, serve_daemon_channel_history,
     };
     use std::sync::Arc;
     use std::sync::atomic::{AtomicBool, AtomicU64, AtomicUsize, Ordering};
     use tokio::io::{AsyncReadExt, AsyncWriteExt};
-
-    fn run_history_cache_test(operation: impl std::future::Future<Output = ()>) {
-        let _guard = super::test_process_env_lock();
-        let runtime = tokio::runtime::Builder::new_current_thread()
-            .enable_all()
-            .build()
-            .expect("history cache test runtime");
-        runtime.block_on(operation);
-    }
-
-    fn history_cache_test_environment() -> std::path::PathBuf {
-        let _ = rustls::crypto::ring::default_provider().install_default();
-        std::env::temp_dir().join(format!("xmatrix-history-cache-{}", uuid::Uuid::new_v4()))
-    }
+    use xmatrix_test_support::{EnvGuard, TempDir};
 
     struct StubHub {
         url: String,
@@ -35,106 +19,133 @@ mod channel_history_cache_tests {
         release_tail: Arc<tokio::sync::Notify>,
     }
 
-    async fn spawn_stub_hub() -> StubHub {
-        let listener = tokio::net::TcpListener::bind("127.0.0.1:0")
-            .await
-            .expect("bind stub hub");
-        let address = listener.local_addr().expect("stub hub address");
-        let fetches = Arc::new(AtomicUsize::new(0));
-        let total_messages = Arc::new(AtomicU64::new(0));
-        let content_revision = Arc::new(AtomicU64::new(1));
-        let pause_tail = Arc::new(AtomicBool::new(false));
-        let tail_started = Arc::new(tokio::sync::Notify::new());
-        let release_tail = Arc::new(tokio::sync::Notify::new());
-        let hub = StubHub {
-            url: format!("http://{address}"),
-            fetches: fetches.clone(),
-            total_messages: total_messages.clone(),
-            content_revision: content_revision.clone(),
-            pause_tail: pause_tail.clone(),
-            tail_started: tail_started.clone(),
-            release_tail: release_tail.clone(),
+    fn run_with_config_dir<F, Fut>(label: &str, multi_thread: bool, f: F)
+    where
+        F: FnOnce(std::path::PathBuf) -> Fut,
+        Fut: std::future::Future<Output = ()>,
+    {
+        let _ = rustls::crypto::ring::default_provider().install_default();
+        let dir = TempDir::new(label);
+        let _env = EnvGuard::new().set("XMATRIX_CONFIG_DIR", dir.path());
+        let mut builder = if multi_thread {
+            let mut b = tokio::runtime::Builder::new_multi_thread();
+            b.worker_threads(2);
+            b
+        } else {
+            tokio::runtime::Builder::new_current_thread()
         };
+        builder
+            .enable_all()
+            .build()
+            .unwrap()
+            .block_on(f(dir.path().to_path_buf()));
+    }
+
+    async fn spawn_stub_hub(total: u64, rev: u64) -> StubHub {
+        let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let hub = StubHub {
+            url: format!("http://{}", listener.local_addr().unwrap()),
+            fetches: Arc::new(AtomicUsize::new(0)),
+            total_messages: Arc::new(AtomicU64::new(total)),
+            content_revision: Arc::new(AtomicU64::new(rev)),
+            pause_tail: Arc::new(AtomicBool::new(false)),
+            tail_started: Arc::new(tokio::sync::Notify::new()),
+            release_tail: Arc::new(tokio::sync::Notify::new()),
+        };
+        let (fetches, total_messages, content_revision, pause_tail, tail_started, release_tail) = (
+            hub.fetches.clone(),
+            hub.total_messages.clone(),
+            hub.content_revision.clone(),
+            hub.pause_tail.clone(),
+            hub.tail_started.clone(),
+            hub.release_tail.clone(),
+        );
         tokio::spawn(async move {
-            loop {
-                let Ok((mut stream, _)) = listener.accept().await else {
-                    return;
-                };
-                let fetches = fetches.clone();
-                let total_messages = total_messages.clone();
-                let content_revision = content_revision.clone();
-                let pause_tail = pause_tail.clone();
-                let tail_started = tail_started.clone();
-                let release_tail = release_tail.clone();
+            while let Ok((mut stream, _)) = listener.accept().await {
+                let (
+                    fetches,
+                    total_messages,
+                    content_revision,
+                    pause_tail,
+                    tail_started,
+                    release_tail,
+                ) = (
+                    fetches.clone(),
+                    total_messages.clone(),
+                    content_revision.clone(),
+                    pause_tail.clone(),
+                    tail_started.clone(),
+                    release_tail.clone(),
+                );
                 tokio::spawn(async move {
-                    let mut buffer = vec![0_u8; 16 * 1024];
-                    // A TCP read is not a complete HTTP request. Closing while
-                    // unread headers remain can reset the response on Windows.
+                    let mut buf = vec![0_u8; 16 * 1024];
                     let mut read = 0;
-                    while !buffer[..read].windows(4).any(|bytes| bytes == b"\r\n\r\n") {
-                        if read == buffer.len() {
-                            return;
-                        }
-                        match stream.read(&mut buffer[read..]).await {
+                    while !buf[..read].windows(4).any(|b| b == b"\r\n\r\n") {
+                        match stream.read(&mut buf[read..]).await {
                             Ok(0) | Err(_) => return,
-                            Ok(count) => read += count,
+                            Ok(n) => {
+                                read += n;
+                                if read == buf.len() {
+                                    return;
+                                }
+                            }
                         }
                     }
-                    let request = String::from_utf8_lossy(&buffer[..read]).to_string();
-                    let first_line = request.lines().next().unwrap_or_default().to_string();
-                    let (status, body) = if request.to_ascii_lowercase().contains("bearer denied") {
+                    let req = String::from_utf8_lossy(&buf[..read]);
+                    let first_line = req.lines().next().unwrap_or_default().to_string();
+                    let (status, body) = if req.to_ascii_lowercase().contains("bearer denied") {
                         ("403 Forbidden", r#"{"error":"forbidden"}"#.to_string())
                     } else {
                         let before = first_line
                             .split("beforeSequence=")
                             .nth(1)
-                            .and_then(|rest| {
-                                rest.split(|c: char| !c.is_ascii_digit())
+                            .and_then(|r| {
+                                r.split(|c: char| !c.is_ascii_digit())
                                     .next()
-                                    .and_then(|digits| digits.parse::<u64>().ok())
+                                    .and_then(|d| d.parse::<u64>().ok())
                             })
                             .unwrap_or(u64::MAX);
-                        let total = total_messages.load(Ordering::SeqCst);
-                        let newest = total.min(before.saturating_sub(1));
+                        let newest = total_messages
+                            .load(Ordering::SeqCst)
+                            .min(before.saturating_sub(1));
                         let oldest = newest.saturating_sub(199).max(1);
-                        let page: Vec<serde_json::Value> = if newest == 0 {
+                        let page: Vec<_> = if newest == 0 {
                             Vec::new()
                         } else {
                             (oldest..=newest)
-                                .map(|sequence| {
+                                .map(|seq| {
                                     serde_json::json!({
-                                        "messageId": format!("m{sequence}"),
-                                        "sequence": sequence,
-                                        "sentAt": format!("2026-08-19T00:00:{:02}.{:03}Z",
-                                            sequence / 1000, sequence % 1000),
-                                        "body": format!("b{sequence}"),
+                                        "messageId": format!("m{seq}"),
+                                        "sequence": seq,
+                                        "sentAt": format!("2026-08-19T00:00:{:02}.{:03}Z", seq / 1000, seq % 1000),
+                                        "body": format!("b{seq}"),
                                     })
                                 })
                                 .collect()
                         };
-                        let has_more = oldest > 1;
-                        let body = serde_json::json!({
-                            "messages": page,
-                            "hasMore": has_more,
-                            "contentAuthority": {
-                                "protocolVersion": 1,
-                                "contentRevision": content_revision.load(Ordering::SeqCst),
-                            },
-                        })
-                        .to_string();
                         fetches.fetch_add(1, Ordering::SeqCst);
-                        ("200 OK", body)
+                        (
+                            "200 OK",
+                            serde_json::json!({
+                                "messages": page,
+                                "hasMore": oldest > 1,
+                                "contentAuthority": {
+                                    "protocolVersion": 1,
+                                    "contentRevision": content_revision.load(Ordering::SeqCst),
+                                },
+                            })
+                            .to_string(),
+                        )
                     };
-                    let response = format!(
-                        "HTTP/1.1 {status}\r\ncontent-type: application/json\r\ncontent-length: {}\r\nconnection: close\r\n\r\n{}",
-                        body.len(),
-                        body
+                    let resp = format!(
+                        "HTTP/1.1 {status}\r\ncontent-type: application/json\r\ncontent-length: {}\r\nconnection: close\r\n\r\n{body}",
+                        body.len()
                     );
                     if first_line.contains("beforeSequence=") && pause_tail.load(Ordering::SeqCst) {
                         tail_started.notify_one();
                         release_tail.notified().await;
                     }
-                    let _ = stream.write_all(response.as_bytes()).await;
+                    let _ = stream.write_all(resp.as_bytes()).await;
                     let _ = stream.shutdown().await;
                 });
             }
@@ -142,255 +153,138 @@ mod channel_history_cache_tests {
         hub
     }
 
-    fn history_payload(channel_id: &str, token: &str) -> DaemonChannelHistoryPayload {
-        serde_json::from_value(serde_json::json!({
-            "channelId": channel_id,
-            "runToken": token,
-        }))
-        .expect("payload")
+    fn history_payload(channel_id: &str) -> DaemonChannelHistoryPayload {
+        serde_json::from_value(serde_json::json!({ "channelId": channel_id, "runToken": "token" }))
+            .unwrap()
     }
 
-    fn served_message_count(body: &str) -> usize {
-        serde_json::from_str::<serde_json::Value>(body)
-            .expect("served body")
-            .get("messages")
-            .and_then(serde_json::Value::as_array)
-            .map(Vec::len)
-            .unwrap_or(0)
+    fn served_count(body: &str) -> usize {
+        serde_json::from_str::<serde_json::Value>(body).unwrap()["messages"]
+            .as_array()
+            .map_or(0, Vec::len)
     }
 
     #[test]
-    fn cached_reads_cost_one_fetch_and_revision_drift_forces_a_full_walk() {
-        run_history_cache_test(async {
-            let config_dir = history_cache_test_environment();
-            // Tests hold the shared process env lock while mutating process-wide environment.
-            unsafe {
-                std::env::set_var("XMATRIX_CONFIG_DIR", &config_dir);
+    fn cached_reads_revision_drift_and_rev0_authority() {
+        run_with_config_dir("history-cache", false, |_| async {
+            let hub = spawn_stub_hub(250, 3).await;
+            let channel = uuid::Uuid::new_v4().to_string();
+            for (total, rev, expected_count, expected_fetches) in [
+                (250, 3, 250, 2),
+                (250, 3, 250, 3),
+                (260, 3, 260, 4),
+                (260, 4, 260, 6),
+            ] {
+                hub.total_messages.store(total, Ordering::SeqCst);
+                hub.content_revision.store(rev, Ordering::SeqCst);
+                let body = serve_daemon_channel_history(&hub.url, history_payload(&channel))
+                    .await
+                    .unwrap();
+                assert_eq!(served_count(&body), expected_count);
+                assert_eq!(hub.fetches.load(Ordering::SeqCst), expected_fetches);
             }
-            let hub = spawn_stub_hub().await;
-            hub.total_messages.store(250, Ordering::SeqCst);
-            hub.content_revision.store(3, Ordering::SeqCst);
-            let channel = format!("{}", uuid::Uuid::new_v4());
 
-            // Cold read: two pages (250 messages / 200 per page).
-            let body = serve_daemon_channel_history(&hub.url, history_payload(&channel, "token"))
-                .await
-                .expect("cold read");
-            assert_eq!(served_message_count(&body), 250);
-            assert_eq!(hub.fetches.load(Ordering::SeqCst), 2);
-
-            // Warm read at the same revision: exactly one fetch.
-            let body = serve_daemon_channel_history(&hub.url, history_payload(&channel, "token"))
-                .await
-                .expect("warm read");
-            assert_eq!(served_message_count(&body), 250);
-            assert_eq!(hub.fetches.load(Ordering::SeqCst), 3);
-
-            // Appends do not invalidate: one fetch serves the merged 260.
-            hub.total_messages.store(260, Ordering::SeqCst);
-            let body = serve_daemon_channel_history(&hub.url, history_payload(&channel, "token"))
-                .await
-                .expect("appended read");
-            assert_eq!(served_message_count(&body), 260);
-            assert_eq!(hub.fetches.load(Ordering::SeqCst), 4);
-
-            // A revision bump (edit/recall/redaction) discards the cache: full walk.
-            hub.content_revision.store(4, Ordering::SeqCst);
-            let body = serve_daemon_channel_history(&hub.url, history_payload(&channel, "token"))
-                .await
-                .expect("post-bump read");
-            assert_eq!(served_message_count(&body), 260);
-            assert_eq!(hub.fetches.load(Ordering::SeqCst), 6);
-
-            unsafe {
-                std::env::remove_var("XMATRIX_CONFIG_DIR");
+            let hub0 = spawn_stub_hub(10, 0).await;
+            let ch0 = uuid::Uuid::new_v4().to_string();
+            for expected in [1, 2] {
+                let body = serve_daemon_channel_history(&hub0.url, history_payload(&ch0))
+                    .await
+                    .unwrap();
+                assert_eq!(served_count(&body), 10);
+                assert_eq!(hub0.fetches.load(Ordering::SeqCst), expected);
             }
-            let _ = std::fs::remove_dir_all(&config_dir);
         });
     }
 
-    #[tokio::test]
-    async fn waiting_for_a_cache_lock_keeps_the_runtime_responsive() {
-        let _guard = super::test_process_env_lock();
-        let _ = rustls::crypto::ring::default_provider().install_default();
-        let config_dir = std::env::temp_dir().join(format!(
-            "xmatrix-history-lock-responsive-{}",
-            uuid::Uuid::new_v4()
-        ));
-        unsafe {
-            std::env::set_var("XMATRIX_CONFIG_DIR", &config_dir);
-        }
-        let lock = crate::runtime_channel_history_cache::HistoryCacheLock::acquire_in(
-            &config_dir.join("history-cache"),
-        )
-        .expect("hold cache lock");
-        let (release, wait) = std::sync::mpsc::channel();
-        // An OS thread bounds the old blocking wait, so this regression fails
-        // rather than wedging the test runner.
-        let holder = std::thread::spawn(move || {
-            let _ = wait.recv_timeout(std::time::Duration::from_secs(2));
-            drop(lock);
+    #[test]
+    fn waiting_for_a_cache_lock_keeps_the_runtime_responsive() {
+        run_with_config_dir("history-lock-responsive", false, |dir| async move {
+            let lock = HistoryCacheLock::acquire_in(&dir.join("history-cache")).unwrap();
+            let (release, wait) = std::sync::mpsc::channel();
+            let holder = std::thread::spawn(move || {
+                let _ = wait.recv_timeout(std::time::Duration::from_secs(2));
+                drop(lock);
+            });
+            let hub = spawn_stub_hub(10, 1).await;
+            let channel = uuid::Uuid::new_v4().to_string();
+            let started = std::time::Instant::now();
+            let read = tokio::spawn(async move {
+                serve_daemon_channel_history(&hub.url, history_payload(&channel)).await
+            });
+            tokio::time::sleep(std::time::Duration::from_millis(100)).await;
+            let elapsed = started.elapsed();
+            let _ = release.send(());
+            let result = read.await.unwrap().unwrap();
+            holder.join().unwrap();
+            assert_eq!(served_count(&result), 10);
+            assert!(
+                elapsed < std::time::Duration::from_secs(1),
+                "blocked for {elapsed:?}"
+            );
         });
-        let hub = spawn_stub_hub().await;
-        hub.total_messages.store(10, Ordering::SeqCst);
-        let channel = uuid::Uuid::new_v4().to_string();
-        let started = std::time::Instant::now();
-        let read = tokio::spawn(async move {
-            serve_daemon_channel_history(&hub.url, history_payload(&channel, "token")).await
-        });
-        tokio::time::sleep(std::time::Duration::from_millis(100)).await;
-        let heartbeat_elapsed = started.elapsed();
-        let _ = release.send(());
-        let result = read.await.expect("history task").expect("history read");
-        holder.join().expect("lock holder");
-        unsafe {
-            std::env::remove_var("XMATRIX_CONFIG_DIR");
-        }
-        let _ = std::fs::remove_dir_all(&config_dir);
-        assert_eq!(served_message_count(&result), 10);
-        assert!(
-            heartbeat_elapsed < std::time::Duration::from_secs(1),
-            "cache lock blocked the runtime for {heartbeat_elapsed:?}"
-        );
     }
 
-    #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
-    async fn a_slow_history_page_does_not_lock_out_another_channel() {
-        let _guard = super::test_process_env_lock();
-        let _ = rustls::crypto::ring::default_provider().install_default();
-        let config_dir = std::env::temp_dir().join(format!(
-            "xmatrix-history-lock-network-{}",
-            uuid::Uuid::new_v4()
-        ));
-        unsafe {
-            std::env::set_var("XMATRIX_CONFIG_DIR", &config_dir);
-        }
-        let hub = spawn_stub_hub().await;
-        hub.total_messages.store(250, Ordering::SeqCst);
-        hub.pause_tail.store(true, Ordering::SeqCst);
-        let url = hub.url.clone();
-        let channel = uuid::Uuid::new_v4().to_string();
-        let slow = tokio::spawn(async move {
-            serve_daemon_channel_history(&url, history_payload(&channel, "token")).await
-        });
-        tokio::time::timeout(
-            std::time::Duration::from_secs(2),
-            hub.tail_started.notified(),
-        )
-        .await
-        .expect("slow read reached its second Hub page");
-        // Probe the same cross-channel file lock from a real OS thread. The
-        // original implementation holds it until the delayed Hub page arrives;
-        // a bounded receive lets the regression fail without wedging Tokio.
-        let dir = config_dir.join("history-cache");
-        let (signal, acquired) = std::sync::mpsc::channel();
-        let probe = std::thread::spawn(move || {
-            let lock = crate::runtime_channel_history_cache::HistoryCacheLock::acquire_in(&dir)?;
-            let _ = signal.send(());
-            drop(lock);
-            Ok::<_, std::io::Error>(())
-        });
-        let free_during_network = tokio::task::spawn_blocking(move || {
-            acquired
-                .recv_timeout(std::time::Duration::from_millis(500))
-                .is_ok()
-        })
-        .await
-        .expect("lock probe receive");
-        hub.release_tail.notify_one();
-        let slow_result = slow.await.expect("slow task").expect("slow history");
-        probe
-            .join()
-            .expect("lock probe thread")
-            .expect("lock probe");
-        unsafe {
-            std::env::remove_var("XMATRIX_CONFIG_DIR");
-        }
-        let _ = std::fs::remove_dir_all(&config_dir);
-        assert_eq!(served_message_count(&slow_result), 250);
-        assert!(
-            free_during_network,
-            "a Hub request held the shared cache lock"
-        );
-    }
-
-    #[tokio::test]
-    async fn blocking_cache_operations_keep_the_configured_state_root() {
-        let _guard = super::test_process_env_lock();
-        let _ = rustls::crypto::ring::default_provider().install_default();
-        let config_dir = std::env::temp_dir().join(format!(
-            "xmatrix-history-state-root-{}",
-            uuid::Uuid::new_v4()
-        ));
-        let scoped_root = config_dir.join("scoped");
-        unsafe {
-            std::env::set_var("XMATRIX_CONFIG_DIR", &config_dir);
-        }
-        let hub = spawn_stub_hub().await;
-        hub.total_messages.store(10, Ordering::SeqCst);
-        let channel = uuid::Uuid::new_v4().to_string();
-        let results =
-            xmatrix_cli_core::config::scope_config_dir_for_test(scoped_root.clone(), async {
-                let cold =
-                    serve_daemon_channel_history(&hub.url, history_payload(&channel, "token"))
-                        .await
-                        .expect("cold cache read");
-                let warm =
-                    serve_daemon_channel_history(&hub.url, history_payload(&channel, "token"))
-                        .await
-                        .expect("warm cache read");
-                (served_message_count(&cold), served_message_count(&warm))
+    #[test]
+    fn a_slow_history_page_does_not_lock_out_another_channel() {
+        run_with_config_dir("history-lock-network", true, |dir| async move {
+            let hub = spawn_stub_hub(250, 1).await;
+            hub.pause_tail.store(true, Ordering::SeqCst);
+            let url = hub.url.clone();
+            let channel = uuid::Uuid::new_v4().to_string();
+            let slow = tokio::spawn(async move {
+                serve_daemon_channel_history(&url, history_payload(&channel)).await
+            });
+            tokio::time::timeout(
+                std::time::Duration::from_secs(2),
+                hub.tail_started.notified(),
+            )
+            .await
+            .expect("slow read reached its second Hub page");
+            let cache_dir = dir.join("history-cache");
+            let (signal, acquired) = std::sync::mpsc::channel();
+            let probe = std::thread::spawn(move || {
+                let lock = HistoryCacheLock::acquire_in(&cache_dir)?;
+                let _ = signal.send(());
+                drop(lock);
+                Ok::<_, std::io::Error>(())
+            });
+            let free = tokio::task::spawn_blocking(move || {
+                acquired
+                    .recv_timeout(std::time::Duration::from_millis(500))
+                    .is_ok()
             })
-            .await;
-        let relative = std::path::Path::new("history-cache").join(format!("{channel}.json"));
-        let isolated_cache_exists = scoped_root.join(&relative).is_file();
-        let fallback_cache_exists = config_dir.join(&relative).exists();
-        unsafe {
-            std::env::remove_var("XMATRIX_CONFIG_DIR");
-        }
-        let _ = std::fs::remove_dir_all(&config_dir);
-        assert_eq!(results, (10, 10));
-        assert_eq!(hub.fetches.load(Ordering::SeqCst), 2);
-        assert!(
-            isolated_cache_exists,
-            "cache escaped its admitted Profile root"
-        );
-        assert!(
-            !fallback_cache_exists,
-            "blocking task used the default Profile cache"
-        );
+            .await
+            .unwrap();
+            hub.release_tail.notify_one();
+            let slow_result = slow.await.unwrap().unwrap();
+            probe.join().unwrap().unwrap();
+            assert_eq!(served_count(&slow_result), 250);
+            assert!(free, "a Hub request held the shared cache lock");
+        });
     }
 
     #[test]
-    fn absent_authority_serves_correctly_but_never_caches() {
-        run_history_cache_test(async {
-            let config_dir = history_cache_test_environment();
-            unsafe {
-                std::env::set_var("XMATRIX_CONFIG_DIR", &config_dir);
-            }
-            let hub = spawn_stub_hub().await;
-            hub.total_messages.store(10, Ordering::SeqCst);
-            // Revision 0 is a fresh channel's valid authority, not the uncacheable
-            // case (that is protocolVersion != 1, covered by the module unit tests).
-            hub.content_revision.store(0, Ordering::SeqCst);
-            let channel = format!("{}", uuid::Uuid::new_v4());
-
-            let body = serve_daemon_channel_history(&hub.url, history_payload(&channel, "token"))
-                .await
-                .expect("read");
-            assert_eq!(served_message_count(&body), 10);
-            // Revision 0 is still a valid authority; the cache file may exist. The
-            // uncacheable case is protocolVersion != 1, covered by unit tests; here
-            // we assert a second read costs one fetch even at revision 0.
-            let _ = serve_daemon_channel_history(&hub.url, history_payload(&channel, "token"))
-                .await
-                .expect("second read");
+    fn blocking_cache_operations_keep_the_configured_state_root() {
+        run_with_config_dir("history-state-root", false, |dir| async move {
+            let scoped_root = dir.join("scoped");
+            let hub = spawn_stub_hub(10, 1).await;
+            let channel = uuid::Uuid::new_v4().to_string();
+            let results =
+                xmatrix_cli_core::config::scope_config_dir_for_test(scoped_root.clone(), async {
+                    let cold = serve_daemon_channel_history(&hub.url, history_payload(&channel))
+                        .await
+                        .unwrap();
+                    let warm = serve_daemon_channel_history(&hub.url, history_payload(&channel))
+                        .await
+                        .unwrap();
+                    (served_count(&cold), served_count(&warm))
+                })
+                .await;
+            let rel = std::path::Path::new("history-cache").join(format!("{channel}.json"));
+            assert_eq!(results, (10, 10));
             assert_eq!(hub.fetches.load(Ordering::SeqCst), 2);
-
-            unsafe {
-                std::env::remove_var("XMATRIX_CONFIG_DIR");
-            }
-            let _ = std::fs::remove_dir_all(&config_dir);
+            assert!(scoped_root.join(&rel).is_file());
+            assert!(!dir.join(&rel).exists());
         });
     }
 }
