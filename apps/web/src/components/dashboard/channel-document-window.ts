@@ -89,6 +89,7 @@ type Flush = ChannelDocumentYjsFlushPayload & { readonly opId: string };
 type Pending = Readonly<{
   section: Section;
   payload: Flush;
+  retries?: number;
   accept?: (notice: Receipt) => void;
   reject?: (error: Error) => void;
 }>;
@@ -119,8 +120,18 @@ class DocumentWindow {
     this.wire.bindInboundDeferGate(() => [...this.views].some(view => view.deferring?.()));
     this.wire.onPersistent(event => {
       if (event.type === "synced") {
-        // A FLUSH references mutable Yjs state. Resending it on a fresh
-        // socket could submit later typing under the old operation id.
+        // After a slow-network reconnect, Yjs state-vector sync already merged local edits into the server Y.Doc.
+        // Re-submit any pending idempotent section edits on the fresh socket instead of timing out with document_unconfirmed.
+        for (const [opId, item] of this.pending.entries()) {
+          if (item.accept || item.payload.mode !== "edit") continue;
+          const refreshedPayload: Flush = { ...item.payload, expectedContentRevision: this.revision };
+          if (this.wire.flushDocument(refreshedPayload)) {
+            clearTimeout(item.deadline);
+            const deadline = setTimeout(() => this.unconfirmed(opId), 30000);
+            deadline.unref?.();
+            this.pending.set(opId, { ...item, payload: refreshedPayload, deadline });
+          }
+        }
         for (const view of this.views) view.ready();
       } else if (event.type === "fallback" || event.type === "closed") this.end(event);
       else if (event.type === "status") for (const view of this.views) view.emit(event);
@@ -152,8 +163,10 @@ class DocumentWindow {
     const path = channelDocumentSessionSocketPath(channelId);
     if (ticket.fragment !== CHANNEL_DOC_YJS_FRAGMENT || !Array.isArray(ticket.blocks)
       || (ticket.socketPath !== path && !ticket.socketPath.startsWith(path + "?"))) throw new Error("invalid_document_ticket");
-    const key = JSON.stringify([ticket.socketPath, ticket.blocks.map(block => block.blockId)]);
-    if (this.scope && this.scope !== key) {
+    const key = ticket.socketPath;
+    const blockIds = new Set(ticket.blocks.map(block => block.blockId));
+    const activeMissing = [...this.views].some(view => view.id && !blockIds.has(view.id));
+    if (this.scope && (this.scope !== key || activeMissing)) {
       this.end({ type: "fallback", reason: "lineage_reset" });
       throw new Error("lineage_reset");
     }
@@ -228,6 +241,14 @@ class DocumentWindow {
       if (notice.outcome !== "rejected") return this.unconfirmed(notice.opId);
       const item = this.take(notice.opId);
       if (!item) return;
+      if (!item.accept && item.payload.mode === "edit" && notice.code === "revision_conflict" && (item.retries ?? 0) < 2) {
+        const noticeRev = "contentRevision" in notice && typeof (notice as { contentRevision?: unknown }).contentRevision === "number"
+          ? (notice as { contentRevision: number }).contentRevision : undefined;
+        const nextRev = noticeRev !== undefined && noticeRev > this.revision ? noticeRev : this.revision;
+        this.revision = nextRev;
+        const retried: Flush = { ...item.payload, expectedContentRevision: nextRev };
+        if (this.submit({ ...item, payload: retried, retries: (item.retries ?? 0) + 1 })) return;
+      }
       item.reject?.(errorFromDocumentNotice(notice));
       item.section.emit({ type: "error", opId: notice.opId, code: notice.code, message: notice.message });
       return;
