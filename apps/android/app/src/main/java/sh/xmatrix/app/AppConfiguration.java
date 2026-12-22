@@ -28,7 +28,7 @@ final class AppConfiguration {
   private static final Pattern SIGN_IN_CALLBACK_VALUE = Pattern.compile("[A-Za-z0-9._~%+-]{1,2048}");
   /** What a connect's return carries, in this order (the Web's `/connect/oauth` reads the same). */
   private static final List<String> CONNECT_RETURN_PARAMS =
-    List.of("state", "code", "configurationId", "teamId", "next");
+    List.of("state", "code", "configurationId", "teamId", "next", "flow", "error");
   private static final Pattern CONNECT_RETURN_VALUE = Pattern.compile("[A-Za-z0-9._~%+-]{1,4096}");
 
   private AppConfiguration() {}
