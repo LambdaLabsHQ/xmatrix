@@ -32,11 +32,8 @@ import { operatorTokenAuthorizes } from "./admin-operator-token";
 import { RelayPostgresAgentLaunchCoordinatorService } from "./postgres-agent-launch-coordinator";
 import { wakeAgentLaunchChannel } from "./agent-launch-coordinator-wake";
 import { backfillHumanHandles } from "./human-handle-mint";
-import {
-  PermissionFailure,
-  requireAuth,
-  jsonErrors,
-} from "./index-shared";
+import { PermissionFailure, requireAuth } from "./index-shared";
+import { hubRouter, PRIVATE_NO_STORE, readJsonObject } from "./route-helpers";
 import type { Env } from "./types";
 import { type AuthDirectoryAdminUsers, authDirectoryAdminUser, authDirectoryAdminUsers, authDirectoryEmails } from "./auth-authority";
 import { listAdminAudit, recordAdminAudit } from "./admin-audit";
@@ -150,12 +147,13 @@ async function requirePartitionOperator(request: Request, env: Env): Promise<voi
 }
 
 export function registerIndexRoutesAdmin(app: Hono<{ Bindings: Env }>): void {
+  const r = hubRouter(app, { headers: PRIVATE_NO_STORE });
   /* The one-time handover to per-Channel coordination: wake every Channel
      with open launch work, due now or later, so each keeps its own alarm.
      Idempotent. Pass the returned `next` back until it is null. */
-  app.post("/api/admin/agent-launch/handover", (c) => jsonErrors(c, async () => {
+  r.post("/api/admin/agent-launch/handover", {}, async ({ c }) => {
     await requirePartitionOperator(c.req.raw, c.env);
-    const input = await c.req.json().catch(() => ({})) as { next?: { shard?: unknown; after?: unknown } | null };
+    const input = await readJsonObject(c) as { next?: { shard?: unknown; after?: unknown } | null };
     const cursor = input.next && Number.isSafeInteger(input.next.shard) && typeof input.next.after === "string"
       ? { shard: Number(input.next.shard), after: input.next.after } : undefined;
     const page = await new RelayPostgresAgentLaunchCoordinatorService(c.env).channelsWithWorkPage(cursor);
@@ -165,21 +163,19 @@ export function registerIndexRoutesAdmin(app: Hono<{ Bindings: Env }>): void {
     // A failed page is retried with the same cursor.
     return c.json({ channels: page.channels.length, failed, next: failed ? cursor ?? { shard: 0, after: "" } : page.next },
       failed ? 503 : 200);
-  }));
+  });
 
-  app.post("/api/admin/channel-family-partitions/:channelId/repair-agent-senders", (c) => jsonErrors(c, async () => {
+  r.post("/api/admin/channel-family-partitions/:channelId/repair-agent-senders", {}, async ({ c }) => {
     const channelId = c.req.param("channelId");
     const authUser = await auditedPlatformAdmin(c.req.raw, c.env, "agent-senders.repair",
       { kind: "channel", id: channelId });
     const body = await c.req.json<Record<string, unknown>>();
     return channelMessageResponse(() => repairAgentSenderSnapshots(c.env, {
-      ...body,
-      channelId,
-      principal: { kind: "user", id: authUser.id },
+      ...body, channelId, principal: { kind: "user", id: authUser.id },
     }));
-  }));
+  });
 
-  app.get(ADMIN_OVERVIEW_HUB_ROUTE, (c) => jsonErrors(c, async () => {
+  r.get(ADMIN_OVERVIEW_HUB_ROUTE, {}, async ({ c }) => {
     const input = {
       now: new Date().toISOString(),
       spaceLimit: adminOverviewRowLimit(c.req.query("spaceLimit")),
@@ -191,18 +187,11 @@ export function registerIndexRoutesAdmin(app: Hono<{ Bindings: Env }>): void {
         readPostgresAdminOverview(c.env, input),
         authDirectoryAdminUsers(c.env, input.now, input.userLimit).catch(() => null),
       ]));
-    if (!overview) {
-      return c.json({ error: "Platform overview is unavailable" }, 502);
-    }
+    if (!overview) return c.json({ error: "Platform overview is unavailable" }, 502);
+    return { overview: withSignups(await withDirectoryUsers(overview, c.env, directory)) };
+  });
 
-    return c.json(
-      { overview: withSignups(await withDirectoryUsers(overview, c.env, directory)) },
-      200,
-      { "cache-control": "private, no-store" },
-    );
-  }));
-
-  app.get(ADMIN_USER_DETAIL_HUB_ROUTE, (c) => jsonErrors(c, async () => {
+  r.get(ADMIN_USER_DETAIL_HUB_ROUTE, {}, async ({ c }) => {
     const userId = c.req.param("userId");
     const now = new Date().toISOString();
     const [identity, shards] = await auditedPlatformAdminRead(c.req.raw, c.env, "user.read",
@@ -227,10 +216,10 @@ export function registerIndexRoutesAdmin(app: Hono<{ Bindings: Env }>): void {
       sessions: identity?.sessions ?? [],
       ...shards,
     };
-    return c.json({ detail }, 200, { "cache-control": "private, no-store" });
-  }));
+    return { detail };
+  });
 
-  app.get(ADMIN_USER_DELETION_HUB_ROUTE, (c) => jsonErrors(c, async () => {
+  r.get(ADMIN_USER_DELETION_HUB_ROUTE, {}, async ({ c }) => {
     const userId = c.req.param("userId");
     const preview = await auditedPlatformAdminRead(c.req.raw, c.env, "user.read",
       { kind: "user", id: userId }, (authUser) => previewAdminUserDeletion(c.env, {
@@ -239,13 +228,12 @@ export function registerIndexRoutesAdmin(app: Hono<{ Bindings: Env }>): void {
         isTargetPlatformAdmin: (target) => platformAdminForRequest({ id: target.id, email: target.email ?? "" }, c.env),
       }));
     if (!preview) return c.json({ error: "User not found" }, 404);
-    return c.json({ preview }, 200, { "cache-control": "private, no-store" });
-  }));
+    return { preview };
+  });
 
-  app.post(ADMIN_USER_DELETE_HUB_ROUTE, (c) => jsonErrors(c, async () => {
+  r.post(ADMIN_USER_DELETE_HUB_ROUTE, {}, async ({ c }) => {
     const userId = c.req.param("userId");
-    const authUser = await auditedPlatformAdmin(c.req.raw, c.env, "user.delete",
-      { kind: "user", id: userId });
+    const authUser = await auditedPlatformAdmin(c.req.raw, c.env, "user.delete", { kind: "user", id: userId });
     const body = await readAccountDeletionInput(c.req.raw);
     const result = await executeAdminUserDeletion(c.env, {
       actorUserId: authUser.id,
@@ -256,10 +244,10 @@ export function registerIndexRoutesAdmin(app: Hono<{ Bindings: Env }>): void {
       isTargetPlatformAdmin: (target) => platformAdminForRequest({ id: target.id, email: target.email ?? "" }, c.env),
       waitUntil: (work) => c.executionCtx.waitUntil(work),
     });
-    return c.json({ result }, result.deleted ? 200 : 202, { "cache-control": "private, no-store" });
-  }));
+    return c.json({ result }, result.deleted ? 200 : 202, PRIVATE_NO_STORE);
+  });
 
-  app.get(ADMIN_SPACE_DETAIL_HUB_ROUTE, (c) => jsonErrors(c, async () => {
+  r.get(ADMIN_SPACE_DETAIL_HUB_ROUTE, {}, async ({ c }) => {
     const spaceId = c.req.param("spaceId");
     const detail = await auditedPlatformAdminRead(c.req.raw, c.env, "space.read", { kind: "space", id: spaceId },
       () => readPostgresAdminSpaceDetail(c.env, spaceId, new Date().toISOString()));
@@ -268,30 +256,24 @@ export function registerIndexRoutesAdmin(app: Hono<{ Bindings: Env }>): void {
       const ownerEmail = (await directoryEmails([detail.space.ownerUserId], c.env)).get(detail.space.ownerUserId);
       if (ownerEmail) detail.space.ownerEmail = ownerEmail;
     }
-    return c.json({ detail }, 200, { "cache-control": "private, no-store" });
+    return { detail };
+  });
+
+  r.get(ADMIN_OPERATIONS_HUB_ROUTE, {}, async ({ c }) => ({
+    operations: await auditedPlatformAdminRead(c.req.raw, c.env, "operations.read", undefined,
+      () => readPostgresAdminOperations(c.env, new Date().toISOString())),
   }));
 
-  app.get(ADMIN_OPERATIONS_HUB_ROUTE, (c) => jsonErrors(c, async () => {
-    const operations = await auditedPlatformAdminRead(c.req.raw, c.env, "operations.read", undefined,
-      () => readPostgresAdminOperations(c.env, new Date().toISOString()));
-    return c.json({ operations }, 200, { "cache-control": "private, no-store" });
-  }));
-
-  app.get(ADMIN_AUDIT_HUB_ROUTE, (c) => jsonErrors(c, async () => {
+  r.get(ADMIN_AUDIT_HUB_ROUTE, {}, async ({ c }) => {
     // The trail shows its own read, so its row is written before it is listed.
     await auditedPlatformAdmin(c.req.raw, c.env, "audit.read");
-    const events = await listAdminAudit(c.env, adminAuditLimit(c.req.query("limit")));
-    return c.json({ events }, 200, { "cache-control": "private, no-store" });
-  }));
+    return { events: await listAdminAudit(c.env, adminAuditLimit(c.req.query("limit"))) };
+  });
 
-  app.post(ADMIN_HUMAN_HANDLE_BACKFILL_HUB_ROUTE, (c) => jsonErrors(c, async () => {
+  r.post(ADMIN_HUMAN_HANDLE_BACKFILL_HUB_ROUTE, {}, async ({ c }) => {
     await auditedPlatformAdmin(c.req.raw, c.env, "handles.backfill");
-    const report = await backfillHumanHandles(
-      c.env,
-      adminHandleBackfillLimit(c.req.query("limit")),
-    );
-    return c.json({ report }, 200, { "cache-control": "private, no-store" });
-  }));
+    return { report: await backfillHumanHandles(c.env, adminHandleBackfillLimit(c.req.query("limit"))) };
+  });
 }
 
 async function withDirectoryLabels(

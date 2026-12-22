@@ -1,17 +1,17 @@
 import { hasControlCharacter, type SerializedMachineDaemon } from "@xmatrix/protocol";
 import type { Env } from "./types";
-import { readBoundedRequestBody, requireHumanAuth, type requireAuth } from "./index-shared";
 import { listOwnerMachineDaemons, machineDaemonCommand, machineRepository } from "./machines";
+import { PRIVATE_NO_STORE, readBoundedJsonObject } from "./route-helpers";
 
 /** Owner-requested Machine actions (harnesses, worktrees) share their request and delivery handling. */
-export const NO_STORE = { "cache-control": "private, no-store" };
+export const NO_STORE = PRIVATE_NO_STORE;
 
 export function isMachineField(value: unknown): value is string {
   return typeof value === "string" && value.length > 0 && [...value].length <= 160 && !hasControlCharacter(value);
 }
 
 export function refuse(error: string, status: number): Response {
-  return Response.json({ error }, { status, headers: NO_STORE });
+  return Response.json({ error }, { status, headers: PRIVATE_NO_STORE });
 }
 
 export interface MachineActionDelivery {
@@ -25,20 +25,16 @@ export const MACHINE_ACTION_DELIVERY: MachineActionDelivery = {
   issue: machineDaemonCommand,
 };
 
-/** The signed-in Human making the request, or nothing for an Agent Run: Machine actions are the owner's own. */
-export async function signedInHuman(authenticate: typeof requireAuth, request: Request, env: Env) {
-  const authenticated = await authenticate(request, env);
-  return authenticated.agentRun ? undefined : requireHumanAuth(authenticated);
-}
-
 /** The request's JSON object, or the refusal for a body that is too large or not JSON. */
 export async function readActionBody(request: Request, maxBytes: number, noun: string):
   Promise<Record<string, unknown> | Response> {
-  const bytes = await readBoundedRequestBody(request, maxBytes);
-  if (!bytes) return refuse(`${noun} request too large`, 413);
-  try { return JSON.parse(new TextDecoder().decode(bytes)) as Record<string, unknown>; } catch {
-    return refuse(`Invalid ${noun.toLowerCase()} request`, 400);
+  const parsed = await readBoundedJsonObject(request, maxBytes);
+  if (!parsed.ok) {
+    return parsed.reason === "too_large"
+      ? refuse(`${noun} request too large`, 413)
+      : refuse(`Invalid ${noun.toLowerCase()} request`, 400);
   }
+  return parsed.body;
 }
 
 /**

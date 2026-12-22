@@ -7,15 +7,13 @@ import type { Env } from "./types";
 import { listAgentRegistrations } from "./agent-registrations";
 import { listOwnerMachineDaemons, machineRepository } from "./machines";
 import { deterministicConversationId } from "./deterministic-id";
-import { jsonErrors, requireAuth, requireHumanAuth } from "./index-shared";
 import { postgresMessageExists, withPostgresMessageRequestScope } from "./postgres-message-authority";
 import { dispatchProductMessageAppend } from "./product-message-append";
 import { productAgentSystemNoticeSenderSnapshot } from "./product-agent-mention-authority-adapter";
+import { hubRouter, PRIVATE_NO_STORE as NO_STORE, readJsonObjectOrNull } from "./route-helpers";
 import { channelSpaceId, createChannel, getSpace, personalSpaceId } from "./spaces";
 import { readLocalePreference } from "./user-preference-postgres-authority";
 import { XMATRIX_SYSTEM_AVATAR_URL, XMATRIX_SYSTEM_LABEL } from "./xmatrix-system-identity";
-
-const NO_STORE = { "cache-control": "private, no-store" };
 
 /* What a client that cannot draw the step reads, and what an Agent in the
    conversation sees. The Web draws each step from the facts instead. Written
@@ -49,13 +47,13 @@ const WELCOME = {
  * repeating it. Only the person's own personal Space gets one.
  */
 export function registerWelcomeRoutes(app: Hono<{ Bindings: Env }>): void {
-  app.post("/api/spaces/:spaceId/welcome", (c) => jsonErrors(c, async () => {
-    const owner = requireHumanAuth(await requireAuth(c.req.raw, c.env));
+  const r = hubRouter(app, { headers: NO_STORE });
+  r.post("/api/spaces/:spaceId/welcome", { auth: "human" }, async ({ c, user: owner }) => {
     const spaceId = c.req.param("spaceId");
     // Older clients post no body: English.
-    const request = await c.req.json().catch(() => null) as { locale?: unknown } | null;
+    const request = await readJsonObjectOrNull(c);
     const words = WELCOME[onboardingLocale(typeof request?.locale === "string" ? request.locale : null)];
-    if (spaceId !== await personalSpaceId(owner.id)) return c.json({ channelId: null }, 200, NO_STORE);
+    if (spaceId !== await personalSpaceId(owner.id)) return { channelId: null };
     const principal = { kind: "user" as const, id: owner.id };
     // Membership, read as the caller: a deleted personal Space is not reopened.
     await getSpace(c.env, { spaceId, principal });
@@ -72,8 +70,8 @@ export function registerWelcomeRoutes(app: Hono<{ Bindings: Env }>): void {
     await appendWelcomeStep(c.env, owner, channelId, "bring-agents", words.bringAgents);
     const handles = await enabledAgentHandles(c.env, owner.id, spaceId);
     if (handles.length > 0) await appendWelcomeStep(c.env, owner, channelId, "agents-in", words.agentsIn(handles));
-    return c.json({ channelId }, 200, NO_STORE);
-  }));
+    return { channelId };
+  });
 }
 
 async function appendWelcomeStep(env: Env, owner: { id: string; email: string }, channelId: string,

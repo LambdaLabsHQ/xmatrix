@@ -1,9 +1,10 @@
 import { PageControlError, PostgresPageRepository } from "@xmatrix/db";
 import type { Hono } from "hono";
-import { requireAuth, requestErrorStatus } from "./index-shared";
+import { requestErrorStatus } from "./index-shared";
 import { adoptPageProgramLibraries, pageProgramPreview, pageProgramStatus } from "./norn-page-programs";
 import { createPostgresAuthorityDatabase } from "./postgres-authority-fleet";
-import { runPrincipalOf } from "./run-principal";
+import { hubRouter, NO_STORE, readJsonObject, type HubContext } from "./route-helpers";
+import type { RunPrincipal } from "./run-principal";
 import type { Env } from "./types";
 
 /**
@@ -20,45 +21,42 @@ export function pageRequestFailure(error: unknown): Response {
   return Response.json({ error: (error as Error).message }, { status: requestErrorStatus(error) });
 }
 
-async function readAuthorizedPage(c: { req: { raw: Request; param: (k: string) => string | undefined }; env: Env }) {
-  const authUser = await requireAuth(c.req.raw, c.env);
+async function readAuthorizedPage(c: HubContext, principal: RunPrincipal) {
   const spaceId = c.req.param("spaceId")!, pageId = c.req.param("pageId")!;
-  const principal = runPrincipalOf(authUser);
   const pages = new PostgresPageRepository(createPostgresAuthorityDatabase(c.env, {
     applicationName: "xmatrix-page-automations", statementTimeoutMs: 5_000,
     transactionTimeoutMs: 10_000, lockTimeoutMs: 2_000,
   }));
   const { page } = await pages.read({ requestId: crypto.randomUUID(), spaceId, pageId, principal });
-  return { authUser, principal, spaceId, pageId, page };
+  return { spaceId, pageId, page };
 }
 
 export function registerPageProgramRoutes(app: Hono<{ Bindings: Env }>): void {
+  const routes = hubRouter(app, { headers: NO_STORE, errors: (_c, error) => pageRequestFailure(error) });
+
   // How each `norn run` block of the page stands. Reading the page as the caller is the access check.
-  app.get("/api/spaces/:spaceId/pages/:pageId/programs", (c) => (async () => {
-    const { principal, spaceId, pageId, page } = await readAuthorizedPage(c);
-    return c.json({ programs: await pageProgramStatus(c.env, { spaceId, pageId, body: page.body, principal }) }, 200,
-      { "cache-control": "no-store" });
-  })().catch(pageRequestFailure));
+  routes.get("/api/spaces/:spaceId/pages/:pageId/programs", { auth: "principal" }, async ({ c, principal }) => {
+    const { spaceId, pageId, page } = await readAuthorizedPage(c, principal);
+    return { programs: await pageProgramStatus(c.env, { spaceId, pageId, body: page.body, principal }) };
+  });
 
   // Read-only preview of a proposed Page edit and v1-to-v2 ledger migration readiness.
-  app.post("/api/spaces/:spaceId/pages/:pageId/programs/preview", (c) => (async () => {
-    const { principal, spaceId, pageId, page } = await readAuthorizedPage(c);
-    const payload = await c.req.json().catch(() => ({})) as { body?: unknown };
-    const proposedBody = typeof payload?.body === "string" ? payload.body : undefined;
-    const previews = await pageProgramPreview(c.env, { spaceId, pageId, currentBody: page.body, proposedBody, principal });
-    return c.json({ previews }, 200, { "cache-control": "no-store" });
-  })().catch(pageRequestFailure));
+  routes.post("/api/spaces/:spaceId/pages/:pageId/programs/preview", { auth: "principal" }, async ({ c, principal }) => {
+    const { spaceId, pageId, page } = await readAuthorizedPage(c, principal);
+    const payload = await readJsonObject(c);
+    const proposedBody = typeof payload.body === "string" ? payload.body : undefined;
+    return { previews: await pageProgramPreview(c.env, { spaceId, pageId, currentBody: page.body, proposedBody, principal }) };
+  });
 
   // Explicitly adopts updated Space libraries (`norn 1 lib`) into running programs on this Page.
-  app.post("/api/spaces/:spaceId/pages/:pageId/programs/adopt", (c) => (async () => {
-    const { authUser, spaceId, pageId, page } = await readAuthorizedPage(c);
+  routes.post("/api/spaces/:spaceId/pages/:pageId/programs/adopt", { auth: "principal" }, async ({ c, user, principal }) => {
+    const { spaceId, pageId, page } = await readAuthorizedPage(c, principal);
     if (!page.canEdit) throw new PageControlError("page_edit_forbidden", 403);
-    const payload = await c.req.json().catch(() => ({})) as { names?: unknown };
-    const names = Array.isArray(payload?.names)
+    const payload = await readJsonObject(c);
+    const names = Array.isArray(payload.names)
       ? payload.names.filter((name): name is string => typeof name === "string" && name.trim().length > 0)
       : undefined;
-    const userId = authUser.agentRun?.ownerUserId ?? authUser.id;
-    const result = await adoptPageProgramLibraries(c.env, { spaceId, pageId, userId, ...(names?.length ? { names } : {}) });
-    return c.json(result, 200, { "cache-control": "no-store" });
-  })().catch(pageRequestFailure));
+    const userId = user.agentRun?.ownerUserId ?? user.id;
+    return adoptPageProgramLibraries(c.env, { spaceId, pageId, userId, ...(names?.length ? { names } : {}) });
+  });
 }

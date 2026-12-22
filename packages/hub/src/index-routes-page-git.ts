@@ -11,6 +11,7 @@ import { appOrigin } from "./deployment-origins";
 import { pageRepositoryOptions } from "./page-blocks-flag";
 import { frontmatterTitle, isReservedFile, splitFrontmatter, unlinkPages } from "./page-okf";
 import { createPostgresAuthorityDatabase } from "./postgres-authority-fleet";
+import { hubRouter } from "./route-helpers";
 import { authorityFailure, runPrincipalOf } from "./run-principal";
 import type { Env } from "./types";
 
@@ -208,68 +209,58 @@ async function applyPush(env: Env, spaceId: string, authUser: AuthUser, current:
 }
 
 export function registerPageGitRoutes(app: Hono<{ Bindings: Env }>): void {
-  app.get("/git/:space/info/refs", async (c) => {
+  const routes = hubRouter(app, { errors: failure });
+
+  routes.get("/git/:space/info/refs", {}, async ({ c }) => {
     const service = c.req.query("service");
     if (service !== "git-upload-pack" && service !== "git-receive-pack") {
       return new Response("Use a git client\n", { status: 403 });
     }
-    try {
-      const { head } = await history(c.env, spaceOf(c), await reader(c));
-      const capabilities = service === "git-upload-pack"
-        ? "no-progress symref=HEAD:refs/heads/main agent=xmatrix"
-        : "report-status agent=xmatrix";
-      return new Response(advertise(service, head, capabilities), {
-        headers: { "content-type": `application/x-${service}-advertisement`, "cache-control": "no-store" },
-      });
-    } catch (error) {
-      return failure(c, error);
-    }
+    const { head } = await history(c.env, spaceOf(c), await reader(c));
+    const capabilities = service === "git-upload-pack"
+      ? "no-progress symref=HEAD:refs/heads/main agent=xmatrix"
+      : "report-status agent=xmatrix";
+    return new Response(advertise(service, head, capabilities), {
+      headers: { "content-type": `application/x-${service}-advertisement`, "cache-control": "no-store" },
+    });
   });
 
   // Every fetch receives the whole history: it is small, derived and deterministic,
   // so the client keeps what it already has and git needs no negotiation.
-  app.post("/git/:space/git-upload-pack", async (c) => {
-    try {
-      const authUser = await reader(c);
-      await c.req.arrayBuffer();
-      const { objects } = await history(c.env, spaceOf(c), authUser);
-      return new Response(concatBytes([pktLine("NAK\n"), await writePack(objects)]), {
-        headers: { "content-type": "application/x-git-upload-pack-result", "cache-control": "no-store" },
-      });
-    } catch (error) {
-      return failure(c, error);
-    }
+  routes.post("/git/:space/git-upload-pack", {}, async ({ c }) => {
+    const authUser = await reader(c);
+    await c.req.arrayBuffer();
+    const { objects } = await history(c.env, spaceOf(c), authUser);
+    return new Response(concatBytes([pktLine("NAK\n"), await writePack(objects)]), {
+      headers: { "content-type": "application/x-git-upload-pack-result", "cache-control": "no-store" },
+    });
   });
 
-  app.post("/git/:space/git-receive-pack", async (c) => {
-    try {
-      const spaceId = spaceOf(c);
-      const authUser = await reader(c);
-      // Drain the pushed packfile before Postgres/history I/O so workerd never
-      // drops an unread HTTP POST stream mid-request.
-      const { commands, pack } = readCommands(new Uint8Array(await c.req.arrayBuffer()));
-      const current = await history(c.env, spaceId, authUser);
-      const report = async (): Promise<string> => {
-        const command = commands[0];
-        if (commands.length !== 1 || command?.ref !== MAIN) return "only refs/heads/main can be pushed";
-        if (command.to === ZERO) return "the pages cannot be deleted";
-        if (command.from !== (current.head ?? ZERO)) return "fetch first: the pages changed";
-        try {
-          await applyPush(c.env, spaceId, authUser, current, command.to, await readPack(pack, current.objects));
-          return "";
-        } catch (error) {
-          if (error instanceof Refused) return error.message;
-          if (error instanceof PageControlError) return error.message;
-          throw error;
-        }
-      };
-      const refusal = await report();
-      const ref = commands[0]?.ref ?? MAIN;
-      return new Response(concatBytes([
-        pktLine("unpack ok\n"), pktLine(refusal ? `ng ${ref} ${refusal}\n` : `ok ${ref}\n`), pktLine(null),
-      ]), { headers: { "content-type": "application/x-git-receive-pack-result", "cache-control": "no-store" } });
-    } catch (error) {
-      return failure(c, error);
-    }
+  routes.post("/git/:space/git-receive-pack", {}, async ({ c }) => {
+    const spaceId = spaceOf(c);
+    const authUser = await reader(c);
+    // Drain the pushed packfile before Postgres/history I/O so workerd never
+    // drops an unread HTTP POST stream mid-request.
+    const { commands, pack } = readCommands(new Uint8Array(await c.req.arrayBuffer()));
+    const current = await history(c.env, spaceId, authUser);
+    const report = async (): Promise<string> => {
+      const command = commands[0];
+      if (commands.length !== 1 || command?.ref !== MAIN) return "only refs/heads/main can be pushed";
+      if (command.to === ZERO) return "the pages cannot be deleted";
+      if (command.from !== (current.head ?? ZERO)) return "fetch first: the pages changed";
+      try {
+        await applyPush(c.env, spaceId, authUser, current, command.to, await readPack(pack, current.objects));
+        return "";
+      } catch (error) {
+        if (error instanceof Refused) return error.message;
+        if (error instanceof PageControlError) return error.message;
+        throw error;
+      }
+    };
+    const refusal = await report();
+    const ref = commands[0]?.ref ?? MAIN;
+    return new Response(concatBytes([
+      pktLine("unpack ok\n"), pktLine(refusal ? `ng ${ref} ${refusal}\n` : `ok ${ref}\n`), pktLine(null),
+    ]), { headers: { "content-type": "application/x-git-receive-pack-result", "cache-control": "no-store" } });
   });
 }
