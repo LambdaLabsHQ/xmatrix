@@ -23,13 +23,12 @@ import {
   type DocumentTransactionFlowBlockUpdate,
   type DocumentWindowToken,
 } from "@xmatrix/protocol";
-import { canonicalPageMarkdown } from "@xmatrix/protocol/page-document";
 import * as awarenessProtocol from "y-protocols/awareness";
 import * as syncProtocol from "y-protocols/sync";
 import * as decoding from "lib0/decoding";
 import * as encoding from "lib0/encoding";
 import * as Y from "yjs";
-import { normalizeBlockBody, readShardFragment, writeShardFragment } from "./page-block-shards";
+import { canonicalBlockBody, normalizeBlockBody, readShardFragment, writeShardFragment } from "./page-block-shards";
 
 /**
  * Pure window-scoped Channel Document Y.Doc CRDT engine (`ChannelDocumentSession`).
@@ -335,7 +334,7 @@ export class ChannelDocumentSession {
   private projectionOf(section: ChannelDocumentSectionSnapshot) {
     const cached = this.projections.get(section);
     if (cached !== undefined) return cached;
-    const text = normalizeBlockBody(canonicalPageMarkdown(section.body));
+    const text = canonicalBlockBody(section.body);
     this.projections.set(section, text);
     return text;
   }

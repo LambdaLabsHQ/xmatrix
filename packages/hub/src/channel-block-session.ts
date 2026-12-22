@@ -37,6 +37,7 @@ import * as awarenessProtocol from "y-protocols/awareness";
 import * as encoding from "lib0/encoding";
 import * as decoding from "lib0/decoding";
 import {
+  canonicalBlockBody,
   normalizeBlockBody,
   readShardFragment,
   writeShardFragment,
@@ -2789,6 +2790,8 @@ export class ChannelBlockSession {
   private readonly clients = new Map<string, ChannelBlockSessionClient>();
   private readonly awarenessClientsByConn = new Map<string, Set<number>>();
   private committedBody = "";
+  private committedCanonicalSource: string | null = null;
+  private committedCanonicalCache = "";
   private lastNotifiedBody = "";
   private entityVersion = 0;
   private liveRev = 0;
@@ -2867,6 +2870,38 @@ export class ChannelBlockSession {
     return this.fragment ? readShardFragment(this.fragment) : "";
   }
 
+  private canonicalCommittedBody(): string {
+    if (this.committedCanonicalSource !== this.committedBody) {
+      this.committedCanonicalSource = this.committedBody;
+      this.committedCanonicalCache = canonicalBlockBody(this.committedBody);
+    }
+    return this.committedCanonicalCache;
+  }
+
+  private matchesCommittedBody(markdown: string): boolean {
+    return markdown === this.committedBody || markdown === this.canonicalCommittedBody();
+  }
+
+  private readReconciledLatestLocal(persistedBody: string): {
+    readonly rawLatestLocal: string;
+    readonly latestLocal: string;
+  } {
+    const rawLatestLocal = readShardFragment(this.fragment!);
+    const reconciledLatest = reconcileUnresolvedAttachmentRefs(
+      this.committedBody,
+      rawLatestLocal,
+      persistedBody,
+    );
+    return {
+      rawLatestLocal,
+      latestLocal: this.matchesCommittedBody(reconciledLatest) ? this.committedBody : reconciledLatest,
+    };
+  }
+
+  private isDivergedFromPersisted(markdown: string, persistedBody: string): boolean {
+    return markdown !== persistedBody && markdown !== canonicalBlockBody(persistedBody);
+  }
+
   /**
    * True when an idle-alarm flush has nothing to land: the only uncommitted
    * edits are commands being edited in place (a summon, handoff, connector
@@ -2883,7 +2918,7 @@ export class ChannelBlockSession {
     const plan = resolveBlockFlushPlan("idle", this.committedBody, live);
     if (plan.action !== "commit") return true;
     const body = plan.holdsCommands ? normalizeBlockBody(plan.body) : plan.body;
-    return body === this.committedBody;
+    return this.matchesCommittedBody(body);
   }
 
   /** True when the live Y.Doc currently holds a half-typed or malformed agent declaration. */
@@ -3037,6 +3072,24 @@ export class ChannelBlockSession {
     await this.loading;
   }
 
+  private resetTransientState(options: { readonly unpersisted: boolean; readonly crdtEpoch: string }): void {
+    this.crdtEpoch = options.crdtEpoch;
+    this.committedBody = "";
+    this.committedCanonicalSource = null;
+    this.committedCanonicalCache = "";
+    this.lastNotifiedBody = "";
+    this.entityVersion = 0;
+    this.liveRev = 0;
+    this.unpersisted = options.unpersisted;
+    this.dirty = false;
+    this.unnotifiedCommit = false;
+    this.lastEditor = undefined;
+    this.revokedYjsRecoveryOpIds.clear();
+    this.pendingRevokedAnchorCandidates.clear();
+    this.pendingOutOfOrderUpdates.length = 0;
+    this.pendingOutOfOrderResyncClients.clear();
+  }
+
   /**
    * Initializes an unpersisted in-memory `Y.Doc` for a brand-new block
    * (`entityVersion = 0`, 0 PostgreSQL reads/writes) so Agent streaming lands
@@ -3049,19 +3102,7 @@ export class ChannelBlockSession {
     const awareness = new awarenessProtocol.Awareness(doc);
     clearInterval(awareness._checkInterval);
     awareness.setLocalState(null);
-    this.crdtEpoch = crypto.randomUUID();
-    this.committedBody = "";
-    this.lastNotifiedBody = "";
-    this.entityVersion = 0;
-    this.liveRev = 0;
-    this.unpersisted = true;
-    this.dirty = false;
-    this.unnotifiedCommit = false;
-    this.lastEditor = undefined;
-    this.revokedYjsRecoveryOpIds.clear();
-    this.pendingRevokedAnchorCandidates.clear();
-    this.pendingOutOfOrderUpdates.length = 0;
-    this.pendingOutOfOrderResyncClients.clear();
+    this.resetTransientState({ unpersisted: true, crdtEpoch: crypto.randomUUID() });
     this.attachDocListeners(doc);
     this.doc = doc;
     this.fragment = fragment;
@@ -3206,12 +3247,16 @@ export class ChannelBlockSession {
       rawLocalBody,
       incomingBody,
     );
+    if (this.matchesCommittedBody(reconciledLocal)) {
+      return this.committedBody;
+    }
     if (hasNewUnresolvedAttachmentRef(this.committedBody, reconciledLocal)) {
       return this.committedBody;
     }
     const landed = landedCommandProjection(this.committedBody, reconciledLocal);
     if (landed === null) return this.committedBody;
-    return landed !== reconciledLocal ? normalizeBlockBody(landed) : reconciledLocal;
+    const projected = landed !== reconciledLocal ? normalizeBlockBody(landed) : reconciledLocal;
+    return this.matchesCommittedBody(projected) ? this.committedBody : projected;
   }
 
   private emitExternalSyncNotice(entityVersion: number, authorLabel: string): void {
@@ -3383,17 +3428,30 @@ export class ChannelBlockSession {
         // edits the Human already flushed to PG (`this.dirty === false`) while the
         // Agent stream was open. Never gate on `this.dirty`!
         safeLocalForCommit = this.computeSafeLocalBody(targetAgentBody);
-        humanMovedPastBase = safeLocalForCommit !== stream.baseBody;
+        const canonicalStreamBase = safeLocalForCommit === stream.baseBody
+          ? stream.baseBody
+          : canonicalBlockBody(stream.baseBody);
+        humanMovedPastBase =
+          safeLocalForCommit !== stream.baseBody
+          && safeLocalForCommit !== canonicalStreamBase;
         if (humanMovedPastBase) {
           if (stream.mode === "append") {
             convergedBody = this.computeAgentStreamBody("append", safeLocalForCommit, finalStreamedText);
           } else {
-            const merged = mergePageConverging(
+            let merged = mergePageConverging(
               `${stream.baseBody}\n`,
               `${safeLocalForCommit}\n`,
               `${targetAgentBody}\n`,
               "ours",
             );
+            if (merged.overlaps > 0 && canonicalStreamBase !== stream.baseBody) {
+              merged = mergePageConverging(
+                `${canonicalStreamBase}\n`,
+                `${canonicalBlockBody(safeLocalForCommit)}\n`,
+                `${canonicalBlockBody(targetAgentBody)}\n`,
+                "ours",
+              );
+            }
             if (merged.overlaps > 0) {
               const rollbackFrame = this.rollbackActiveAgentStream();
               return {
@@ -3445,12 +3503,7 @@ export class ChannelBlockSession {
         const persistedBody = typeof receipt.body === "string"
           ? normalizeBlockBody(receipt.body)
           : convergedBody;
-        const rawLatestLocal = readShardFragment(this.fragment);
-        const latestLocal = reconcileUnresolvedAttachmentRefs(
-          this.committedBody,
-          rawLatestLocal,
-          persistedBody,
-        );
+        const { rawLatestLocal, latestLocal } = this.readReconciledLatestLocal(persistedBody);
         const reconcileAction = isCreate
           ? "adopt_persisted"
           : blockSessionPostCommitReconcileAction({
@@ -3475,6 +3528,7 @@ export class ChannelBlockSession {
         if (reconciled !== rawLatestLocal) {
           writeShardFragment(this.fragment, reconciled, ORIGIN_EXTERNAL);
         }
+        this.committedIdentity = liveIdentity(this.fragment);
         const nextVersion = blockStreamCommitVersion(
           this.entityVersion,
           typeof receipt.entityVersion === "number" ? receipt.entityVersion : this.entityVersion + 1,
@@ -3485,7 +3539,7 @@ export class ChannelBlockSession {
         this.liveRev = 0;
         this.unpersisted = false;
         this.unnotifiedCommit = false;
-        this.dirty = reconciled !== persistedBody;
+        this.dirty = this.isDivergedFromPersisted(reconciled, persistedBody);
         this.activeAgentStream = null;
         if (this.clients.size > 0) {
           await this.persistSnapshot();
@@ -3559,7 +3613,7 @@ export class ChannelBlockSession {
     // Human `Y.XmlFragment` was never written with unclosed AI preview text: keep it
     // untouched and emit a dominating persisted frame carrying `this.committedBody`.
     const finalBody = readShardFragment(this.fragment);
-    this.dirty = finalBody !== this.committedBody;
+    this.dirty = !this.matchesCommittedBody(finalBody);
     const rollbackLiveRev = this.entityVersion > stream.entityVersion ? 0 : this.liveRev;
     if (rollbackLiveRev === 0) this.liveRev = 0;
     return {
@@ -4146,7 +4200,7 @@ export class ChannelBlockSession {
         if (this.pendingFlushRecoveryOps && this.pendingFlushRecoveryOps.body !== currentMd) {
           this.pendingFlushRecoveryOps = null;
         }
-        if (currentMd !== this.committedBody) {
+        if (!this.matchesCommittedBody(currentMd)) {
           this.dirty = true;
           this.editEpoch += 1;
           this.lastEditor = client.principal;
@@ -4267,7 +4321,7 @@ export class ChannelBlockSession {
           : "pause";
 
     const action = blockSessionFlushAction({
-      bodyEqCommitted: body === this.committedBody,
+      bodyEqCommitted: this.matchesCommittedBody(body),
       unnotifiedCommit: this.unnotifiedCommit,
       hasSelections: options.invocationSelections !== undefined,
       hasEditor: Boolean(editor),
@@ -4424,14 +4478,16 @@ export class ChannelBlockSession {
       // was in flight, `latestPostCommit` ("abc") now diverges from `persistedBody` ("a字bc")
       // and MUST stay dirty so the undo is committed on disconnect/idle!
       const latestPostCommit = readShardFragment(this.fragment);
-      const liveDivergedFromPersisted = latestPostCommit !== persistedBody;
+      const liveDivergedFromPersisted = this.isDivergedFromPersisted(latestPostCommit, persistedBody);
       this.dirty = blockSessionPostCommitDirty(
         persistedEqBody,
-        reconciled === persistedBody,
+        !this.isDivergedFromPersisted(reconciled, persistedBody),
         this.editEpoch === epochBefore && !liveDivergedFromPersisted,
         liveDivergedFromPersisted,
       ) || liveDivergedFromPersisted || body !== live;
-      this.committedIdentity = persistedBody === live ? identity : liveIdentity(this.fragment!);
+      this.committedIdentity = !this.isDivergedFromPersisted(live, persistedBody)
+        ? identity
+        : liveIdentity(this.fragment!);
       this.committedBody = persistedBody;
       this.lastNotifiedBody = persistedBody;
       this.advanceEntityVersion(committed.entityVersion);
@@ -4546,8 +4602,8 @@ export class ChannelBlockSession {
       incomingVersion: input.entityVersion,
       currentVersion: this.entityVersion,
       dirty: this.dirty,
-      localEqCommitted: localBody === this.committedBody,
-      localEqIncoming: localBody === incomingBody,
+      localEqCommitted: this.matchesCommittedBody(localBody),
+      localEqIncoming: !this.isDivergedFromPersisted(localBody, incomingBody),
     });
     if (plan === "ignore_inactive") return { applied: false, reason: "session_inactive" };
     if (plan === "ignore_stale") return { applied: false, reason: "stale_version" };
@@ -4655,12 +4711,7 @@ export class ChannelBlockSession {
       const persistedBody = typeof receipt.body === "string"
         ? normalizeBlockBody(receipt.body)
         : convergedBody;
-      const rawLatestLocal = readShardFragment(this.fragment);
-      const latestLocal = reconcileUnresolvedAttachmentRefs(
-        this.committedBody,
-        rawLatestLocal,
-        persistedBody,
-      );
+      const { rawLatestLocal, latestLocal } = this.readReconciledLatestLocal(persistedBody);
       const reconcileAction = blockSessionPostCommitReconcileAction({
         persistedEqBody: persistedBody === safeLocalForCommit,
         epochUnchanged: this.editEpoch === epochBefore && latestLocal === safeLocalForCommit,
@@ -4683,6 +4734,7 @@ export class ChannelBlockSession {
       if (reconciled !== rawLatestLocal) {
         writeShardFragment(this.fragment, reconciled, ORIGIN_EXTERNAL);
       }
+      this.committedIdentity = liveIdentity(this.fragment);
       const nextVersion = typeof receipt.entityVersion === "number" && receipt.entityVersion > this.entityVersion
         ? receipt.entityVersion
         : this.entityVersion;
@@ -4691,7 +4743,7 @@ export class ChannelBlockSession {
         this.lastNotifiedBody = persistedBody;
       }
       this.advanceEntityVersion(nextVersion);
-      this.dirty = reconciled !== persistedBody;
+      this.dirty = this.isDivergedFromPersisted(reconciled, persistedBody);
       await this.persistSnapshot();
       this.emitExternalSyncNotice(nextVersion, input.authorLabel);
       return receipt;
@@ -4798,25 +4850,13 @@ export class ChannelBlockSession {
     this.committedIdentity = undefined;
     this.clients.clear();
     this.awarenessClientsByConn.clear();
-    this.committedBody = "";
-    this.lastNotifiedBody = "";
-    this.entityVersion = 0;
-    this.liveRev = 0;
-    this.unpersisted = false;
+    this.resetTransientState({ unpersisted: false, crdtEpoch: "" });
     this.hasAttachments = false;
     this.activeAgentStream = null;
-    this.crdtEpoch = "";
-    this.dirty = false;
-    this.unnotifiedCommit = false;
     this.lastFlushOutcomeState = "none";
     this.editEpoch = 0;
-    this.lastEditor = undefined;
     this.lastEditorConnectionId = undefined;
     this.pendingFlushRecoveryOps = null;
-    this.revokedYjsRecoveryOpIds.clear();
-    this.pendingRevokedAnchorCandidates.clear();
-    this.pendingOutOfOrderUpdates.length = 0;
-    this.pendingOutOfOrderResyncClients.clear();
     this.bufferedBroadcastUpdates = null;
     this.loading = null;
   }
