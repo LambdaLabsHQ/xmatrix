@@ -1,0 +1,575 @@
+// Generated using `moon info`, DON'T EDIT IT
+package "xmatrix/hub_mbt/domain_policies"
+
+// Values
+pub fn added_summon_texts(FixedArray[String], FixedArray[String]) -> FixedArray[String]
+
+pub fn agent_channel_message_delivery_intent(MbtAgentDeliveryIntentInput) -> String
+
+pub fn agent_channel_message_may_steer(Bool, Bool) -> Bool
+
+pub fn agent_channel_message_requests_interrupt(String, String) -> Bool
+
+pub fn agent_edited_message_may_steer(String, Bool) -> Bool
+
+pub fn agent_edited_message_should_wake(MbtEditedWakeInput) -> Bool
+
+pub fn agent_host_trace_budget_can_join(Bool, Int32, Int32) -> Bool
+
+pub fn agent_host_trace_budget_can_start(Bool, Int32, Int32, Int32) -> Bool
+
+pub fn agent_host_trace_wait_ms(Bool, Bool, Bool, Double) -> Int32
+
+pub fn append_h2_memory_section(String, String) -> String?
+
+pub fn build_agent_launch_stage_point(String, String, Double, String?, String?, String, FixedArray[String]) -> MbtPostgresObservabilityPoint?
+
+pub fn build_encoded_human_presence_index(FixedArray[MbtLiveHumanSession]) -> FixedArray[MbtHumanMemberPresence]
+
+pub fn build_human_member_presence_for_channel(FixedArray[String], FixedArray[MbtLiveHumanSession], String) -> FixedArray[MbtHumanMemberPresence]
+
+pub fn build_memory_organizer_request_id(String, String, Double, Double, String?, String?, String, Bool) -> String
+
+pub fn build_postgres_query_point(MbtPostgresQueryPointInput) -> MbtPostgresObservabilityPoint?
+
+pub fn build_postgres_readiness_point(String, String, Double, String?, String, FixedArray[String]) -> MbtPostgresObservabilityPoint
+
+pub fn build_postgres_session_point(MbtPostgresSessionPointInput) -> MbtPostgresObservabilityPoint?
+
+pub fn canonical_edit_wake_mention_scope(Bool, Bool, FixedArray[String]) -> String
+
+pub fn canonicalize_attachment_refs_by_list(String, FixedArray[String]) -> String
+
+pub fn channel_message_delivery_intent(Bool, Bool, Bool) -> String
+
+pub fn commit_group_sha_for_workflow_run(String?, String?, String?, String?, String?, Bool) -> String?
+
+pub fn compile_x_article_markdown(MbtCompileXArticleInput) -> MbtCompileXArticleResult
+
+pub fn effective_edit_mention_scope(String, Bool, Bool, Bool, FixedArray[String], FixedArray[String], String?) -> MbtEditMentionScope
+
+pub fn extract_json_object_string(String) -> String?
+
+pub fn filter_online_human_user_ids(FixedArray[String], FixedArray[String]) -> FixedArray[String]
+
+pub fn finalize_pr_status_transition(String, String, Bool, Int32, String?, Bool, String) -> String
+
+pub fn finalize_workflow_run_group_transition(String, String, Bool, String) -> String
+
+pub fn find_matching_memory_section_block(FixedArray[String], FixedArray[Int32], FixedArray[String], String, String?) -> MbtMatchedSectionBlock?
+
+pub fn flow_activity_window(FixedArray[String], FixedArray[String]) -> MbtFlowActivityWindow
+
+pub fn format_memory_organizer_tree(FixedArray[MbtMemoryTreePage], Int32, Int32) -> String
+
+pub fn format_page_for_reconcile(String, String, String, String, FixedArray[MbtReconcileOutlineItem], FixedArray[MbtReconcileBlockItem], Int32) -> String
+
+pub fn github_delivery_excepted(String, FixedArray[String]) -> Bool
+
+pub fn github_feature_for_webhook_event(String, String) -> String?
+
+pub fn github_issue_source_ref(String, Int32) -> String
+
+pub fn github_issue_unsubscribe_features_from_command(String) -> FixedArray[String]
+
+pub fn github_repository_is_public(Bool, Bool, String) -> Bool
+
+pub fn github_repository_webhook_event_spec(String, String, String, String, String) -> MbtGitHubWebhookEventSpec?
+
+pub fn github_subscription_anchor(FixedArray[String]) -> MbtGitHubSubscriptionAnchor?
+
+pub fn github_subscription_anchor_token(String?, String?) -> String?
+
+pub fn github_subscription_block_message_id(FixedArray[String]) -> String?
+
+pub fn github_subscription_block_token(String?) -> String?
+
+pub fn github_subscription_exceptions(FixedArray[String]) -> FixedArray[String]
+
+pub fn github_subscription_selection_from_command(String) -> MbtGitHubSubscriptionSelection
+
+pub fn github_subscription_subscriber_token(String?) -> String?
+
+pub fn github_subscription_subscribers(FixedArray[String]) -> FixedArray[String]
+
+pub fn github_webhook_message_body(String, String, String, String, String) -> String
+
+pub fn github_webhook_repository_identity(String, String, String, String) -> MbtGitHubRepoIdentity?
+
+pub fn has_new_unresolved_attachment_ref(String, String) -> Bool
+
+pub fn is_h1_markdown_body(String) -> Bool
+
+pub fn is_memory_organizer_excluded_channel(String?, String?) -> Bool
+
+pub fn is_structural_context_message(Bool, String, String, Bool, Bool) -> Bool
+
+pub fn memory_organizer_request(String) -> MbtParsedMemoryOrganizerRequest?
+
+pub fn next_github_repository_features(FixedArray[String], FixedArray[String], String, FixedArray[String]) -> FixedArray[String]
+
+pub fn normalize_channel_message_fields(MbtChannelMessageFieldsInput) -> MbtChannelMessageFieldsResult?
+
+pub fn normalize_memory_organizer_title(String) -> String
+
+pub fn parse_agent_host_trace_legacy_cursor(String) -> MbtParsedLegacyTraceCursor?
+
+pub fn postgres_sample_rate(String?, Int32) -> Int32
+
+pub fn prepare_memory_organizer_answer(String) -> MbtPreparedTriageAnswer?
+
+pub fn prepare_memory_organizer_create(String?, String?, String, FixedArray[MbtMemoryTreePage], FixedArray[MbtMemoryLinkedPage], Bool, Double) -> MbtPreparedCreateCheck
+
+pub fn prepare_memory_organizer_reconcile_answer(String) -> MbtPreparedReconcileAnswer?
+
+pub fn prepare_pr_status_transition(String?, String) -> MbtPrTransitionPrep
+
+pub fn prepare_workflow_run_group_transition(String?, String) -> MbtWorkflowGroupPrep
+
+pub fn reconcile_unresolved_attachment_refs(String, String, String) -> String
+
+pub fn remap_attachment_slot_refs(String, FixedArray[Int32], FixedArray[Int32], Int32, Int32) -> String
+
+pub fn remove_page_section_slice(String, Int32, Int32, Int32) -> String?
+
+pub fn sanitize_agent_host_trace_history(MbtTraceSanitizeInput) -> MbtTraceSanitizeResult
+
+pub fn should_resolve_default_work_target(MbtDefaultWorkTargetInput) -> Bool
+
+pub fn visible_human_user_ids(FixedArray[String]) -> FixedArray[String]
+
+pub fn with_github_subscription_anchor(FixedArray[String], String?, String?) -> FixedArray[String]
+
+pub fn with_github_subscription_subscribers(FixedArray[String], FixedArray[String]) -> FixedArray[String]
+
+pub fn work_target_instance_id_of(String?) -> String?
+
+pub fn work_target_metadata_value(String, String?) -> String
+
+pub fn workflow_run_conclusion_status(String) -> String
+
+// Errors
+
+// Types and methods
+pub(all) struct MbtAgentDeliveryIntentInput {
+  senderKind : String
+  hasConnectorWakeTarget : Bool
+  connectorWakeTargetInstanceId : String?
+  recipientInstanceId : String?
+  isStructuralContext : Bool
+  isControlPlaneCommand : Bool
+  hasBroadcast : Bool
+  hasExact : Bool
+  isScheduledAutomation : Bool
+  addressesRecipient : Bool
+  channelIntentIsContext : Bool
+  workTarget : String?
+}
+
+pub(all) struct MbtChannelMessageFieldsInput {
+  channelId : String?
+  messageId : String?
+  sentAt : String?
+  hasBody : Bool
+  bodyLength : Int32
+  hasSequence : Bool
+  sequence : Double
+  hasFrom : Bool
+  position : String?
+  parentMessageId : String?
+  afterMessageId : String?
+  replyToMessageId : String?
+  hasEntityVersion : Bool
+  entityVersion : Double
+  editedAt : String?
+  hasPreviousBody : Bool
+  previousBodySameAsBody : Bool
+  previousBodyLength : Int32
+  hasEditStart : Bool
+  editStart : Double
+  movedAt : String?
+  recalledAt : String?
+  deletedAt : String?
+}
+
+pub(all) struct MbtChannelMessageFieldsResult {
+  channelId : String
+  messageId : String
+  sentAt : String
+  sequence : Int32
+  position : String?
+  parentMessageId : String?
+  afterMessageId : String?
+  replyToMessageId : String?
+  hasEntityVersion : Bool
+  entityVersion : Int32
+  editedAt : String?
+  keepPreviousBody : Bool
+  hasValidEditStart : Bool
+  editStart : Int32
+  movedAt : String?
+  recalledAt : String?
+  deletedAt : String?
+}
+
+pub(all) struct MbtCompileXArticleInput {
+  title : String
+  markdown : String
+  hasCover : Bool
+  coverMediaId : String
+  coverMediaCategory : String
+  imageMediaKeys : FixedArray[String]
+  imageMediaIds : FixedArray[String]
+  mediaItems : FixedArray[MbtXArticleMediaEntry]
+  hasDeclaredImageKeys : Bool
+  declaredImageKeys : FixedArray[String]
+  declaredMediaKeys : FixedArray[String]
+}
+
+pub(all) struct MbtCompileXArticleResult {
+  payloadJson : String?
+  referencedMediaKeys : FixedArray[String]
+  referencedMediaSchemes : FixedArray[String]
+  error : String?
+}
+
+pub(all) struct MbtDefaultWorkTargetInput {
+  hasContainerKind : Bool
+  containerKind : String
+  senderKind : String
+  messageKind : String
+  isQuietWithVoiceHandoff : Bool
+  messageId : String
+  isAgentContext : Bool
+  hasConnectorResultVisibility : Bool
+  isScheduledAutomation : Bool
+  hasCrossChannelReplyRelay : Bool
+  hasConnectorWakeTarget : Bool
+  hasAutoLaunch : Bool
+  hasStopCommand : Bool
+  hasInterruptCommand : Bool
+  hasControlCommands : Bool
+  hasGoalCommands : Bool
+  isOnlyCollaboratorDecl : Bool
+  hasBlockRevisionCommand : Bool
+  hasHandoffOrReborn : Bool
+  hasBroadcast : Bool
+  hasExact : Bool
+  hasHarnessCapability : Bool
+}
+
+pub(all) struct MbtEditMentionScope {
+  body : String
+  hasBroadcast : Bool
+  hasExact : Bool
+}
+
+pub(all) struct MbtEditedWakeInput {
+  senderKind : String
+  hasConnectorWakeTarget : Bool
+  editedByKind : String?
+  editedByInstanceId : String?
+  recipientInstanceId : String?
+  isStructuralContext : Bool
+  isControlPlaneCommand : Bool
+  isScheduledAutomation : Bool
+  scopeHasBroadcast : Bool
+  scopeHasExact : Bool
+  scopeAddressesRecipient : Bool
+}
+
+pub(all) struct MbtFlowActivityWindow {
+  firstActivityAtMs : Double
+  lastActivityAtMs : Double
+}
+
+pub(all) struct MbtGitHubRepoIdentity {
+  owner : String
+  repo : String
+  sourceRef : String
+  url : String
+}
+
+pub(all) struct MbtGitHubSubscriptionAnchor {
+  underMessageId : String?
+  afterMessageId : String?
+}
+
+pub(all) struct MbtGitHubSubscriptionSelection {
+  features : FixedArray[String]
+  exceptions : FixedArray[String]
+}
+
+pub(all) struct MbtGitHubWebhookEventSpec {
+  body : String
+  providerLabel : String
+  feature : String?
+  title : String
+  url : String
+  details : FixedArray[String]
+  excerpt : String?
+  factKey : String?
+  hasFactRank : Bool
+  factRank : Int32
+}
+
+pub(all) struct MbtHumanDevicePresence {
+  id : String
+  status : String
+  label : String
+  hostName : String
+  connectedAt : String
+  lastSeenAt : String
+  platform : String?
+}
+
+pub(all) struct MbtHumanMemberPresence {
+  memberId : String
+  userId : String
+  status : String
+  focused : Bool
+  label : String?
+  email : String?
+  avatarUrl : String?
+  lastSeenAt : String?
+  devices : FixedArray[MbtHumanDevicePresence]
+  focusedChannelIds : FixedArray[String]
+}
+
+pub(all) struct MbtLiveHumanSession {
+  userId : String
+  email : String?
+  name : String?
+  avatarUrl : String?
+  lastSeenAt : String
+  focusedChannelId : String?
+  deviceClient : String?
+  deviceLabel : String?
+  platform : String?
+}
+
+pub(all) struct MbtMatchedSectionBlock {
+  id : String
+  depth : Int32
+}
+
+pub(all) struct MbtMemoryLinkedPage {
+  pageId : String
+  title : String
+  hasHeadRevision : Bool
+  headRevision : Int32
+  updatedAt : String?
+  readOnly : Bool
+}
+
+pub(all) struct MbtMemorySectionUpdate {
+  sectionId : String
+  remove : Bool
+  body : String
+}
+
+pub(all) struct MbtMemoryTreePage {
+  pageId : String
+  parentPageId : String?
+  title : String
+  accessMode : String
+  canEdit : Bool
+  summary : String?
+}
+
+pub(all) struct MbtParsedLegacyTraceCursor {
+  timestamp : String
+  id : String
+}
+
+pub(all) struct MbtParsedMemoryOrganizerRequest {
+  channelId : String
+  spaceId : String
+  throughSequence : Double
+  throughContentRevision : Double
+  phase : String
+  targetPageId : String?
+  nonce : String
+  retried : Bool
+}
+
+pub(all) struct MbtPostgresObservabilityPoint {
+  blobs : FixedArray[String]
+  doubles : FixedArray[Double]
+}
+
+pub(all) struct MbtPostgresQueryPointInput {
+  operation : String
+  queryName : String
+  shardId : String?
+  outcome : String
+  errorCode : String?
+  durationMs : Double
+  rowCount : Double
+  resultBytes : Double
+  slow : Bool
+  version : String
+  sampleRateRaw : String?
+  sampled : Bool
+  hasConnectivity : Bool
+  connState : String
+  connFailureCode : String?
+  connFailureOperation : String
+  connFailureQuery : String
+  connRetryAfterMs : Double
+  connFailureAgeMs : Double
+  connFailureCount : Double
+  evidenceCodes : FixedArray[String]
+}
+
+pub(all) struct MbtPostgresSessionPointInput {
+  operation : String
+  shardId : String?
+  outcome : String
+  errorCode : String?
+  wallMs : Double
+  rows : Double
+  nestedIn : String?
+  version : String
+  sampleRateRaw : String?
+  sampled : Bool
+  segments : FixedArray[Double]
+  evidenceCodes : FixedArray[String]
+}
+
+pub(all) struct MbtPrTransitionPrep {
+  kind : String
+  priorState : String
+  priorReviewState : String?
+  isFailure : Bool
+  sameSha : Bool
+  merged : Bool
+  pendingCount : Int32
+  explicitReviewState : String?
+  hasPendingReviewsUpdate : Bool
+  sha : String
+  draftFactJson : String
+}
+
+pub(all) struct MbtPreparedCreateCheck {
+  hasParentId : Bool
+  parentValidAndCompatible : Bool
+  spaceHasHierarchy : Bool
+  hasDuplicatePage : Bool
+  duplicatePageId : String?
+}
+
+pub(all) struct MbtPreparedReconcileAnswer {
+  action : String
+  updates : FixedArray[MbtMemorySectionUpdate]
+  hasSectionUpdates : Bool
+  hasNonEmptyBody : Bool
+  reason : String?
+  summary : String?
+}
+
+pub(all) struct MbtPreparedTriageAnswer {
+  action : String
+  pageId : String?
+  title : String?
+  body : String?
+  summary : String?
+  reason : String?
+  parentPageId : String?
+  hasTargetPage : Bool
+  hasTitle : Bool
+  hasNonEmptyBody : Bool
+}
+
+pub(all) struct MbtReconcileBlockItem {
+  id : String
+  depth : Int32
+  title : String
+  start : Int32
+  end : Int32
+  childIds : FixedArray[String]
+}
+
+pub(all) struct MbtReconcileOutlineItem {
+  id : String
+  depth : Int32
+  title : String
+  chars : Int32
+}
+
+pub(all) struct MbtTraceCandidateInput {
+  index : Int32
+  id : String
+  timestamp : String
+  epochNsStr : String
+  channelId : String
+  eventType : String
+  isLlmTraceWithPayload : Bool
+  hasTraceOrderField : Bool
+  hasValidTraceOrder : Bool
+  traceOrderStreamId : String
+  traceOrderSequence : Int32
+  encodedBytes : Int32
+}
+
+pub(all) struct MbtTraceSanitizeInput {
+  instanceIdMatches : Bool
+  maxEventsValid : Bool
+  maxEvents : Int32
+  availability : String
+  complete : Bool
+  rawEventCount : Int32
+  pagingHost : Bool
+  hasHostNextCursor : Bool
+  hostNextCursorValid : Bool
+  hostNextCursor : String
+  receivedOrder : Bool
+  hasSince : Bool
+  hasSinceOrder : Bool
+  sinceOrderStreamId : String
+  sinceOrderSequence : Int32
+  sinceEpochNsStr : String
+  hasBefore : Bool
+  hasBeforeOrder : Bool
+  beforeOrderStreamId : String
+  beforeOrderSequence : Int32
+  beforeEpochNsStr : String
+  beforeId : String
+  allowedChannelIds : FixedArray[String]
+  deferChannelAuthorization : Bool
+  candidates : FixedArray[MbtTraceCandidateInput]
+}
+
+pub(all) struct MbtTraceSanitizeResult {
+  valid : Bool
+  availability : String
+  complete : Bool
+  selectedIndices : FixedArray[Int32]
+  hasNextCursor : Bool
+  nextCursor : String
+  useOldestEventCursor : Bool
+  oldestSelectedIndex : Int32
+  reason : String?
+}
+
+pub(all) struct MbtWorkflowGroupPrep {
+  accepted : Bool
+  activeCount : Int32
+  runningCount : Int32
+  failedCount : Int32
+  passedCount : Int32
+  effectiveStatus : String
+  failureKey : String
+  sameKey : Bool
+  draftFactJson : String
+}
+
+pub(all) struct MbtXArticleMediaEntry {
+  key : String
+  mediaId : String
+  mediaCategory : String
+}
+
+// Type aliases
+
+// Traits
