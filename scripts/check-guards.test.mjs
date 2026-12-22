@@ -154,6 +154,10 @@ test("check-db-sql-schema detects dropped tables, misspelled tables, and unknown
         'export const q2 = "SELECT id FROM data.mesages WHERE id = $1";',
         'export const q3 = "INSERT INTO data.messages (id, body, nonexistent_col) VALUES ($1, $2, $3)";',
         'export const q4 = "INSERT INTO data.messages (id, body, edited_at) VALUES ($1, $2, $3)";',
+        'export const u1 = "UPDATE data.messages SET body = $2, bad_col = $3 WHERE id = $1";',
+        'export const u2 = "UPDATE data.messages AS m SET (body, edited_at) = ($2, $3) WHERE m.id = $1";',
+        'export const i1 = "INSERT INTO data.messages (id, body) VALUES ($1, $2) ON CONFLICT (missing_key) DO UPDATE SET bad_upsert = EXCLUDED.body";',
+        'export const i2 = "INSERT INTO data.messages (id, body) VALUES ($1, $2) ON CONFLICT (id) DO UPDATE SET body = EXCLUDED.body";',
       ].join("\n"),
     });
     const res = checkDbSqlSchema({
@@ -162,11 +166,14 @@ test("check-db-sql-schema detects dropped tables, misspelled tables, and unknown
       sourceDirs: [path.join(dir, "packages/db/src")],
     });
     assert.equal(res.liveTables, 1);
-    assert.equal(res.violations.length, 3);
+    assert.equal(res.violations.length, 6);
     for (const [rule, needle] of [
       ["unknown-sql-table", "data.legacy_old"],
       ["unknown-sql-table", "data.mesages"],
       ["unknown-sql-insert-column", "nonexistent_col"],
+      ["unknown-sql-update-column", "bad_col"],
+      ["unknown-sql-conflict-column", "missing_key"],
+      ["unknown-sql-update-column", "bad_upsert"],
     ]) {
       assert.ok(res.violations.some((v) => v.rule === rule && v.message.includes(needle)));
     }

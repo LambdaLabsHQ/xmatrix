@@ -1,4 +1,5 @@
-import { connectionString as url, integration, applyTestMigrations, postgresConnections } from "./postgres-database.fixture.mjs";
+import { connectionString as url, integration, postgresConnections } from "./postgres-database.fixture.mjs";
+import { applyTestMigrations } from "./postgres-migration.fixture.mjs";
 import assert from "node:assert/strict";
 import { Client } from "pg";
 import { PostgresAgentRegistrationRepository, PostgresRegistrationAccessRepository } from "../dist/index.js";

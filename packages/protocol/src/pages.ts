@@ -21,6 +21,8 @@ export interface PageSummary {
   title: string;
   position: string;
   accessMode: "open" | "restricted";
+  /** True when this page itself or any ancestor in its tree is restricted (`!openToAll`). */
+  effectivelyRestricted?: boolean;
   headRevision: number;
   agentSuggestOnly: boolean;
   canEdit: boolean;
@@ -453,6 +455,23 @@ export interface PageMessageEdit {
   result?: PageRevisionResult | null;
   /** Latest commit-time Agent Channel cursor anchor targeting `messageId`, when captured. */
   cursorAnchor?: PageEditCursorAnchor | null;
+}
+
+/** One diff per continuous run. Skip intermediate snapshots shared by adjacent edits. */
+export function pageEditRuns(edit: PageMessageEdit): Array<{ from: number; to: number }> {
+  const runs: Array<{ from: number; to: number }> = [];
+  for (const { revision, basedOnRevision } of edit.revisions) {
+    const base = basedOnRevision ?? revision - 1;
+    const last = runs.at(-1);
+    if (last && last.to === base) last.to = revision;
+    else runs.push({ from: base, to: revision });
+  }
+  return runs;
+}
+
+/** The bundle, cache and diff card use the same endpoints. Revision zero is an empty page. */
+export function pageEditRevisionNumbers(edit: PageMessageEdit): number[] {
+  return [...new Set(pageEditRuns(edit).flatMap(({ from, to }) => [from, to]).filter(rev => rev > 0))];
 }
 
 export interface PageDocument extends PageSummary {

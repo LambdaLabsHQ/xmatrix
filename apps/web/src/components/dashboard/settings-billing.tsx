@@ -136,6 +136,18 @@ function StripeSpaceBillingSection({ userId, space }: {
   const periodEnd = subscription?.currentPeriodEnd ? formatPlanDate(subscription.currentPeriodEnd) : null;
   const complimentary = subscription?.billingProvider === "grant";
   const price = PRO_SEAT_PRICE_USD[interval];
+  const upgradeCard = billing ? (
+    <StripeUpgradePlanCard
+      billing={billing}
+      busy={busy}
+      interval={interval}
+      price={price}
+      seats={seats}
+      onIntervalChange={setInterval}
+      onSeatsChange={setSeats}
+      onCheckout={() => void run("checkout", { interval, seatQuantity: seats })}
+    />
+  ) : null;
   return (
     <div className="app-settings-section min-w-0 space-y-4" data-testid="space-billing">
       {packConfirmed && <p role="status" className={noticeClass("settled")}>Credit pack payment confirmed. Its credits were added to the Space.</p>}
@@ -166,13 +178,16 @@ function StripeSpaceBillingSection({ userId, space }: {
           {!billing.canManage ? (
             <p className="text-sm text-muted-foreground">Only the Space owner can change its plan.</p>
           ) : complimentary ? (
-            billing.credits ? <div className="grid grid-cols-1 gap-2 sm:grid-cols-2">
-              <button type="button" className={actionClass({ variant: "secondary", size: "md" })}
-                disabled={busy !== null} onClick={() => void run("credits/checkout")}>
-                {busy === "credits/checkout" && <AnimatedIcon icon={Loader2} className="size-4 animate-spin" />}
-                Buy {billing.credits.packCredits.toLocaleString("en-US")} credits · $10
-              </button>
-            </div> : null
+            <div className="space-y-4">
+              {billing.credits && <div className="grid grid-cols-1 gap-2 sm:grid-cols-2">
+                <button type="button" className={actionClass({ variant: "secondary", size: "md" })}
+                  disabled={busy !== null} onClick={() => void run("credits/checkout")}>
+                  {busy === "credits/checkout" && <AnimatedIcon icon={Loader2} className="size-4 animate-spin" />}
+                  Buy {billing.credits.packCredits.toLocaleString("en-US")} credits · $10
+                </button>
+              </div>}
+              {upgradeCard}
+            </div>
           ) : (
             <div className="grid grid-cols-1 gap-2 sm:grid-cols-2">
               {subscription?.billingProvider === "apple" ? <a className={actionClass({ variant: "secondary", size: "md" })} href="https://apps.apple.com/account/subscriptions">Manage in App Store</a>
@@ -202,46 +217,7 @@ function StripeSpaceBillingSection({ userId, space }: {
           <BillingWarnings billing={billing} spaceName={space.name} />
           {billing.canManage && <RedeemProCode key={JSON.stringify([userId, space.id])}
             userId={userId} space={space} disabled={busy !== null} />}
-          <PlanCard
-            plan="pro"
-            name="Pro"
-            aside={interval === "year" ? `$${price} a seat, yearly` : `$${price} a seat, monthly`}
-            title="Room for your whole team, with Agent credits for every seat."
-            stub={billing.canManage ? (
-              <div className="space-y-3">
-                <div className="flex flex-wrap items-center justify-between gap-3">
-                  <SegmentedTabs
-                    label="Billing interval"
-                    value={interval}
-                    onChange={setInterval}
-                    items={[{ key: "month", label: "Monthly" }, { key: "year", label: "Yearly, save 20%" }]}
-                  />
-                  <label className="flex w-full items-center justify-between gap-3 text-sm font-medium sm:w-auto">
-                    People
-                    <input
-                      className="w-16 rounded-md border border-border bg-background px-2 py-1.5 text-right tabular-nums"
-                      type="number"
-                      min={Math.max(1, billing.seats.used)}
-                      max={99}
-                      value={seats}
-                      onChange={(event) => setSeats(Math.min(99, Math.max(Math.max(1, billing.seats.used), Number(event.target.value) || 1)))}
-                    />
-                  </label>
-                </div>
-                <button type="button" className={actionClass({ variant: "primary", size: "lg" }, "w-full")} disabled={busy !== null}
-                  onClick={() => void run("checkout", { interval, seatQuantity: seats })}>
-                  {busy === "checkout" && <AnimatedIcon icon={Loader2} className="size-4 animate-spin" />}
-                  Upgrade to Pro for ${price * seats} a {interval === "year" ? "year" : "month"}
-                </button>
-                <p className="text-xs text-muted-foreground">
-                  Renews until you cancel in the billing portal; cancelling takes effect at the end of the paid period.
-                  Tax is added at checkout. See <Link className="underline underline-offset-4" href="/terms#billing">Terms §11</Link>.
-                </p>
-              </div>
-            ) : <p className="text-sm">Ask the Space owner to upgrade.</p>}
-          >
-            <PlanFeatures features={PRO_PLAN_FEATURES} />
-          </PlanCard>
+          {upgradeCard}
         </>
       )}
       <SectionError error={error} />
@@ -402,6 +378,69 @@ function PlanCardSkeleton() {
         </div>
       </div>
     </section>
+  );
+}
+
+function StripeUpgradePlanCard({
+  billing,
+  busy,
+  interval,
+  price,
+  seats,
+  onIntervalChange,
+  onSeatsChange,
+  onCheckout,
+}: {
+  billing: SpaceBilling;
+  busy: string | null;
+  interval: "month" | "year";
+  price: number;
+  seats: number;
+  onIntervalChange: (next: "month" | "year") => void;
+  onSeatsChange: (next: number) => void;
+  onCheckout: () => void;
+}) {
+  return (
+    <PlanCard
+      plan="pro"
+      name="Pro"
+      aside={interval === "year" ? `$${price} a seat, yearly` : `$${price} a seat, monthly`}
+      title="Room for your whole team, with Agent credits for every seat."
+      stub={billing.canManage ? (
+        <div className="space-y-3">
+          <div className="flex flex-wrap items-center justify-between gap-3">
+            <SegmentedTabs
+              label="Billing interval"
+              value={interval}
+              onChange={onIntervalChange}
+              items={[{ key: "month", label: "Monthly" }, { key: "year", label: "Yearly, save 20%" }]}
+            />
+            <label className="flex w-full items-center justify-between gap-3 text-sm font-medium sm:w-auto">
+              People
+              <input
+                className="w-16 rounded-md border border-border bg-background px-2 py-1.5 text-right tabular-nums"
+                type="number"
+                min={Math.max(1, billing.seats.used)}
+                max={99}
+                value={seats}
+                onChange={(event) => onSeatsChange(Math.min(99, Math.max(Math.max(1, billing.seats.used), Number(event.target.value) || 1)))}
+              />
+            </label>
+          </div>
+          <button type="button" className={actionClass({ variant: "primary", size: "lg" }, "w-full")} disabled={busy !== null}
+            onClick={onCheckout}>
+            {busy === "checkout" && <AnimatedIcon icon={Loader2} className="size-4 animate-spin" />}
+            Upgrade to Pro for ${price * seats} a {interval === "year" ? "year" : "month"}
+          </button>
+          <p className="text-xs text-muted-foreground">
+            Renews until you cancel in the billing portal; cancelling takes effect at the end of the paid period.
+            Tax is added at checkout. See <Link className="underline underline-offset-4" href="/terms#billing">Terms §11</Link>.
+          </p>
+        </div>
+      ) : <p className="text-sm">Ask the Space owner to upgrade.</p>}
+    >
+      <PlanFeatures features={PRO_PLAN_FEATURES} />
+    </PlanCard>
   );
 }
 

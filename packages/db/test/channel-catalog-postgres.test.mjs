@@ -851,11 +851,17 @@ integration("Channel About content revision watermarking, autoNameSettled, and d
     // Stale reading at (seq=1, rev=0) is rejected after (seq=1, rev=1).
     await assert.rejects(write(revTask(0, 1, 0, "Stale #1")), conflict);
 
-    // Calibrating at seq=2 settles autoName; a human rename clears both autoName and autoNameSettled.
+    // Calibrating at seq=2 settles autoName; a concurrent stale reading at lower seq with higher rev
+    // (seq=1, rev=5) cannot overwrite (seq=2, rev=1), while a fresh manual refresh at the current
+    // revision still writes.
     await write(revTask(2, 2, 1, "Calibrated summary", "Calibrated title", true));
     row = await current();
     assert.equal(row.metadata_json.autoName, true);
     assert.equal(row.metadata_json.autoNameSettled, true);
+    await assert.rejects(write(revTask(0, 1, 5, "Lower seq higher rev stale")), conflict);
+    await write(revTask(Number(row.metadata_json.metadataRevision), 2, 1, "Manual refresh summary", "Manual refresh title", true));
+    row = await current();
+    assert.equal(row.metadata_json.summary, "Manual refresh summary");
     await write({ name: "Human title" }, "admin");
     row = await current();
     assert.equal(row.metadata_json.autoName, undefined);

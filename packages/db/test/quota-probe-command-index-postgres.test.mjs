@@ -65,7 +65,7 @@ integration("quota probe recent-command throttle stays bounded by its partial in
     await client.query("ANALYZE control.agent_registration_environments");
 
     const rawDb = createAuthorityDatabase({ connectionString: isolated.url.toString(), shardId: "shard-0" });
-    const spy = captureQuery(rawDb, "registration_quota_probe_daemons_v10");
+    const spy = captureQuery(rawDb, "registration_quota_probe_daemons_v11");
 
     // No recent quota_probe -> all 20 registrations remain eligible.
     const unthrottled = await registrationQuotaProbeTargets(spy.database, {
@@ -74,7 +74,7 @@ integration("quota probe recent-command throttle stays bounded by its partial in
       probedWithinMs: 60_000,
     });
     assert.equal(unthrottled.length, 20);
-    assert.ok(spy.captured, "must execute registration_quota_probe_daemons_v10");
+    assert.ok(spy.captured, "must execute registration_quota_probe_daemons_v11");
 
     for (const generic of [false, true]) {
       const { nodes } = await explainPlanNodes(client, spy.captured.text, spy.captured.values, {

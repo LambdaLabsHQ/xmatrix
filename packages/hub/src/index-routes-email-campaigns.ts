@@ -41,22 +41,41 @@ function page(title: string, body: string): string {
 }
 
 export function registerIndexRoutesEmailCampaigns(app: Hono<{ Bindings: Env }>): void {
-  // GET is the link in the email; POST is RFC 8058 one-click from the mail client.
-  const unsubscribe = async (env: Env, userId: string, token: string): Promise<boolean> => {
+  // GET renders a safe non-mutating confirmation page (RFC 9110 / link-scanner safe);
+  // POST mutates subscription state for both RFC 8058 one-click clients and browser confirmation form submits.
+  const validUnsubscribeToken = async (env: Env, userId: string, token: string): Promise<boolean> => {
     if (!userId || userId.length > 300 || !/^[0-9a-f]{64}$/u.test(token)) return false;
-    if (!timingSafeEqual(await unsubscribeToken(env, userId), token)) return false;
-    await repository(env).unsubscribe(crypto.randomUUID(), userId);
-    return true;
+    return timingSafeEqual(await unsubscribeToken(env, userId), token);
   };
   app.get(EMAIL_UNSUBSCRIBE_ROUTE, async (c) => {
-    const ok = await unsubscribe(c.env, c.req.query("u") ?? "", c.req.query("t") ?? "");
-    return c.html(ok
-      ? page("已退订 / Unsubscribed", "你不会再收到 xMatrix 的活动邮件；登录、账单和安全邮件不受影响。<br>You won't get xMatrix campaign emails again. Sign-in, billing and security emails are unaffected.")
-      : page("链接无效 / Invalid link", "这个退订链接无效。请回复任意一封邮件告诉我们。<br>This unsubscribe link is not valid. Reply to any of our emails and we will remove you."),
-    ok ? 200 : 400, PRIVATE);
+    const userId = c.req.query("u") ?? "";
+    const token = c.req.query("t") ?? "";
+    const ok = await validUnsubscribeToken(c.env, userId, token);
+    if (!ok) {
+      return c.html(page("链接无效 / Invalid link", "这个退订链接无效。请回复任意一封邮件告诉我们。<br>This unsubscribe link is not valid. Reply to any of our emails and we will remove you."), 400, PRIVATE);
+    }
+    const actionUrl = `${EMAIL_UNSUBSCRIBE_ROUTE}?u=${encodeURIComponent(userId)}&t=${encodeURIComponent(token)}`;
+    return c.html(
+      page(
+        "确认退订 / Confirm unsubscribe",
+        `点击下方按钮以退订 xMatrix 活动邮件（登录、账单和安全邮件不受影响）。<br>Click below to unsubscribe from xMatrix campaign emails. Sign-in, billing and security emails are unaffected.<form method="POST" action="${actionUrl}" style="margin-top:20px"><button type="submit" style="padding:10px 18px;border-radius:6px;border:0;background:#111;color:#fff;font-size:15px;cursor:pointer">确认退订 / Unsubscribe</button></form>`,
+      ),
+      200,
+      PRIVATE,
+    );
   });
   app.post(EMAIL_UNSUBSCRIBE_ROUTE, async (c) => {
-    const ok = await unsubscribe(c.env, c.req.query("u") ?? "", c.req.query("t") ?? "");
+    const userId = c.req.query("u") ?? "";
+    const token = c.req.query("t") ?? "";
+    const ok = await validUnsubscribeToken(c.env, userId, token);
+    if (ok) await repository(c.env).unsubscribe(crypto.randomUUID(), userId);
+    const wantsHtml = (c.req.header("accept") ?? "").includes("text/html");
+    if (wantsHtml) {
+      return c.html(ok
+        ? page("已退订 / Unsubscribed", "你不会再收到 xMatrix 的活动邮件；登录、账单和安全邮件不受影响。<br>You won't get xMatrix campaign emails again. Sign-in, billing and security emails are unaffected.")
+        : page("链接无效 / Invalid link", "这个退订链接无效。请回复任意一封邮件告诉我们。<br>This unsubscribe link is not valid. Reply to any of our emails and we will remove you."),
+      ok ? 200 : 400, PRIVATE);
+    }
     return c.json({ unsubscribed: ok }, ok ? 200 : 400, PRIVATE);
   });
 

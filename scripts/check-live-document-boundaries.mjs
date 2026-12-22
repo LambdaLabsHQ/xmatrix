@@ -130,19 +130,34 @@ export function scanLiveDocumentBoundaries(repoRoot) {
       reason: "Blockless `/doc` projection must filter storage rows via `isDocumentBlockRecord`",
     },
     {
-      file: "packages/db/src/channel-deletion.ts",
+      file: "packages/db/src/table-lifecycle-registry.ts",
       mustContain: "\"data.agent_inbox\"",
-      reason: "`data.agent_inbox` must stay registered in channel deletion manifests",
+      reason: "`data.agent_inbox` must stay registered in the declarative PG lifecycle table registry",
     },
     {
-      file: "packages/db/src/space-control.ts",
+      file: "packages/db/src/table-lifecycle-registry.ts",
       mustContain: "channel_move_agent_inbox_v1",
       reason: "`data.agent_inbox` must stay registered in cross-Space channel move steps",
     },
     {
+      file: "packages/db/src/channel-deletion.ts",
+      mustContain: "./table-lifecycle-registry.js",
+      reason: "channel deletion must read purge manifests from the single declarative table lifecycle registry",
+    },
+    {
+      file: "packages/db/src/space-control.ts",
+      mustContain: "./table-lifecycle-registry.js",
+      reason: "cross-Space channel move must read move steps from the single declarative table lifecycle registry",
+    },
+    {
       file: "packages/db/src/space-deletion.ts",
-      mustContain: "\"data.agent_inbox\"",
-      reason: "`data.agent_inbox` must stay registered in Space deletion manifests",
+      mustContain: "./table-lifecycle-registry.js",
+      reason: "Space deletion must read purge manifests from the single declarative table lifecycle registry",
+    },
+    {
+      file: "packages/db/src/page-control.ts",
+      mustContain: "./table-lifecycle-registry.js",
+      reason: "Page removal must read dependent tables from the single declarative table lifecycle registry",
     },
     {
       file: "packages/db/scripts/space-shard-move.mjs",

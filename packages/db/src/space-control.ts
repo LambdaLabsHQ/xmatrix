@@ -11,6 +11,7 @@ import {
   SPACE_FLOW_SOURCE,
   channelVisibilityScope,
   ACTIVE_RUN_STATUS_SQL,
+  canonicalPublicShareSegment,
   derivePublicSlugFromTitle,
   isActiveRunStatus,
   portableNameKey,
@@ -68,6 +69,7 @@ import {
 } from "./space-deletion.js";
 import { channelPresentation, channelIdentity, type ChannelPresentationRow } from "./channel-metadata.js";
 import { generatePublicShareId, hydrateMissingChannelPublicIds, PostgresPublicShareRouteDirectory } from "./public-share-routes.js";
+import { CHANNEL_MOVE_FACT_STEPS, CONVERSATION_LINKED_PAGE_TABLES } from "./table-lifecycle-registry.js";
 
 const MAX_PAGE = 200;
 const IDEMPOTENCY_TTL_MS = 30 * 24 * 60 * 60 * 1_000;
@@ -694,35 +696,6 @@ function uniqueViolation(error: unknown): boolean {
     (error as { code?: unknown }).code === "23505");
 }
 
-const CHANNEL_MOVE_FACT_STEPS: ReadonlyArray<readonly [name: string, table: string, kind: "update" | "delete"]> = [
-  ["channel_move_messages_v2", "messages", "update"],
-  ["channel_move_agent_inbox_v1", "agent_inbox", "update"],
-  ["channel_move_block_evaluation_traces_v1", "block_evaluation_traces", "update"],
-  ["channel_move_message_reactions_v1", "message_reactions", "update"],
-  ["channel_move_message_annotations_v1", "message_annotations", "update"],
-  ["channel_move_message_mutations_v1", "message_mutations", "update"],
-  ["channel_move_message_moves_v1", "message_moves", "update"],
-  ["channel_move_message_attachments_v1", "message_attachments", "update"],
-  ["channel_move_message_attachment_refs_v1", "message_attachment_refs", "update"],
-  ["channel_move_delivery_cursors_v1", "delivery_cursors", "update"],
-  ["channel_move_message_attention_v1", "message_attention", "update"],
-  ["channel_move_message_attention_revisions_v1", "message_attention_revisions", "update"],
-  ["channel_move_channel_content_counters_v1", "channel_content_counters", "update"],
-  ["channel_move_channel_documents_v1", "channel_documents", "update"],
-  ["channel_move_channel_document_blocks_v1", "channel_document_blocks", "update"],
-  ["channel_move_document_comments_v1", "document_comments", "update"],
-  ["channel_move_message_asks_v1", "message_asks", "delete"],
-  ["channel_move_quota_retries_v1", "agent_quota_retries", "delete"],
-  ["channel_move_agent_message_executions_v1", "agent_message_executions", "update"],
-  // A program and its requests move together: their foreign key is checked at commit.
-  ["channel_move_norn_programs_v1", "norn_programs", "update"],
-  ["channel_move_norn_requests_v1", "norn_requests", "update"],
-  ["channel_move_norn_notices_v1", "norn_notices", "update"],
-  ["channel_move_norn_event_deliveries_v1", "norn_event_deliveries", "update"],
-  ["channel_move_channel_message_sequences_v1", "channel_message_sequences", "update"],
-  ["channel_move_message_sequence_reservations_v1", "message_sequence_reservations", "update"],
-];
-
 async function moveChannelSpaceFacts(
   transaction: DatabaseTransaction,
   sourceSpaceId: string,
@@ -740,15 +713,80 @@ async function moveChannelSpaceFacts(
     values, maxRows: 0,
   });
   try {
+    // Move block-keyed tables BEFORE updating data.messages.space_id so the message_id subquery matches.
+    await transaction.query({
+      name: "channel_move_block_revisions_v1",
+      text: `UPDATE data.block_revisions SET space_id = $2
+        WHERE space_id = $1 AND block_id IN (
+          SELECT message_id FROM data.messages
+          WHERE space_id = $1 AND channel_id = ANY($3::text[])
+            AND COALESCE(container_kind, 'channel') = 'channel'
+            AND (home_container_id IS NULL OR home_container_id = channel_id)
+        )`,
+      values, maxRows: 0,
+    });
+    await transaction.query({
+      name: "channel_move_document_settled_ops_v1",
+      text: `UPDATE data.document_settled_ops SET space_id = $2
+        WHERE space_id = $1 AND (doc_id = ANY($3::text[]) OR doc_id IN (
+          SELECT message_id FROM data.messages
+          WHERE space_id = $1 AND channel_id = ANY($3::text[])
+            AND COALESCE(container_kind, 'channel') = 'channel'
+        ))`,
+      values, maxRows: 0,
+    });
+    await transaction.query({
+      name: "channel_move_container_blocks_v1",
+      text: `UPDATE data.container_blocks SET space_id = $2
+        WHERE space_id = $1 AND (container_id = ANY($3::text[]) OR home_container_id = ANY($3::text[]))`,
+      values, maxRows: 0,
+    });
+    await transaction.query({
+      name: "channel_move_container_revisions_v1",
+      text: `UPDATE data.container_revisions SET space_id = $2
+        WHERE space_id = $1 AND container_id = ANY($3::text[]) AND container_kind = 'channel'`,
+      values, maxRows: 0,
+    });
+    await transaction.query({
+      name: "channel_move_container_block_events_v1",
+      text: `UPDATE data.container_block_events SET space_id = $2
+        WHERE space_id = $1 AND container_id = ANY($3::text[])`,
+      values, maxRows: 0,
+    });
     for (const [name, table, kind] of CHANNEL_MOVE_FACT_STEPS) {
       const updateScope = table === "messages"
-        ? `${CHANNEL_MOVE_FACT_SQL} AND container_kind = 'channel' AND (home_container_id IS NULL OR home_container_id = channel_id)`
+        ? `${CHANNEL_MOVE_FACT_SQL} AND COALESCE(container_kind, 'channel') = 'channel' AND (home_container_id IS NULL OR home_container_id = channel_id)`
         : CHANNEL_MOVE_FACT_SQL;
       await transaction.query(kind === "update"
         ? { name, text: `UPDATE data.${table} ${updateScope}`, values, maxRows: 0 }
         : { name, text: `DELETE FROM data.${table} WHERE space_id=$1 AND channel_id=ANY($2::text[])`,
           values: [sourceSpaceId, channelIds], maxRows: 0 });
     }
+    // Detach source-Space Page provenance & cross-source Page spans so moved Channels
+    // never leave dangling links, result marks, or cross-Space restricted_page_ids.
+    for (const table of CONVERSATION_LINKED_PAGE_TABLES) {
+      await transaction.query({
+        name: `channel_move_detach_${table.slice(5)}_v1`,
+        text: `DELETE FROM ${table} WHERE space_id = $1 AND conversation_id = ANY($2::text[])`,
+        values: [sourceSpaceId, channelIds], maxRows: 0,
+      });
+    }
+    await transaction.query({
+      name: "channel_move_detach_cross_source_comments_v1",
+      text: `UPDATE data.document_comments
+        SET restricted_page_ids = ARRAY[]::text[],
+            cross_source = FALSE,
+            source_spans_json = COALESCE(
+              (SELECT jsonb_agg(span) FROM jsonb_array_elements(source_spans_json) AS span
+               WHERE span->'source'->>'kind' IS DISTINCT FROM 'page'),
+              '[]'::jsonb
+            ),
+            version = version + 1,
+            updated_at = clock_timestamp()
+        WHERE space_id = $1 AND channel_id = ANY($2::text[])
+          AND (cross_source OR cardinality(restricted_page_ids) > 0)`,
+      values: [targetSpaceId, channelIds], maxRows: 0,
+    });
   } catch (error) {
     if (uniqueViolation(error)) {
       throw new SpaceControlError(
@@ -869,12 +907,16 @@ export class PostgresSpaceControlRepository {
       (transaction) => transaction.query<QueryResultRow & {
         channel_id: string;
         space_id: string;
+        mode: string;
+        name: string;
         public_id: string | null;
+        public_slug: string | null;
+        published_at: Date | string | null;
         version: string | number;
         updated_at: string;
       }>({
-        name: "channel_space_directory_source_v2",
-        text: `SELECT channel_id, space_id, public_id, version, updated_at FROM data.channels
+        name: "channel_space_directory_source_v3",
+        text: `SELECT channel_id, space_id, mode, name, public_id, public_slug, published_at, version, updated_at FROM data.channels
           WHERE channel_id = ANY($1::text[]) ORDER BY channel_id LIMIT 10000`,
         values: [channelIds],
         maxRows: 10_000,
@@ -911,15 +953,58 @@ export class PostgresSpaceControlRepository {
     }));
     if (typeof this.database?.transaction === "function") {
       const targetsBySpace = new Map<string, { targetId: string; publicId: string | null }[]>();
+      const unpublishedBySpace = new Map<string, string[]>();
+      const publishedBySpace = new Map<string, {
+        kind: "channel";
+        targetId: string;
+        publicId: string;
+        canonicalSegment: string | null;
+        publishedAt: string;
+        contentUpdatedAt: string | null;
+      }[]>();
       for (const row of rows) {
         const list = targetsBySpace.get(row.space_id) ?? [];
         list.push({ targetId: row.channel_id, publicId: row.public_id });
         targetsBySpace.set(row.space_id, list);
+        if (row.mode !== "open" || row.published_at === null) {
+          const cleared = unpublishedBySpace.get(row.space_id) ?? [];
+          cleared.push(row.channel_id);
+          unpublishedBySpace.set(row.space_id, cleared);
+        } else if (row.public_id) {
+          const published = publishedBySpace.get(row.space_id) ?? [];
+          const publishedAt = iso(row.published_at);
+          const contentUpdatedAt = row.updated_at ? iso(row.updated_at) : publishedAt;
+          published.push({
+            kind: "channel",
+            targetId: row.channel_id,
+            publicId: row.public_id,
+            canonicalSegment: canonicalPublicShareSegment({
+              publicId: row.public_id,
+              publicSlug: row.public_slug,
+              title: row.name,
+            }),
+            publishedAt,
+            contentUpdatedAt,
+          });
+          publishedBySpace.set(row.space_id, published);
+        }
       }
       for (const [targetSpaceId, targets] of targetsBySpace) {
         await this.publicShareRoutes.syncTargetSpace(
           { requestId, operation: "channel.public_route.sync_space" },
           { kind: "channel", targetSpaceId, targets },
+        );
+      }
+      for (const [targetSpaceId, targetIds] of unpublishedBySpace) {
+        await this.publicShareRoutes.clearPublications(
+          { requestId, operation: "channel.public_route.clear_unpublished" },
+          { kind: "channel", spaceId: targetSpaceId, targetIds },
+        );
+      }
+      for (const [targetSpaceId, targets] of publishedBySpace) {
+        await this.publicShareRoutes.restoreSpacePublications(
+          { requestId, operation: "channel.public_route.sync_published" },
+          { spaceId: targetSpaceId, targets },
         );
       }
     }
@@ -1159,7 +1244,7 @@ export class PostgresSpaceControlRepository {
     const at = iso(input.at);
     requireExpectedVersion(input.expectedVersion, 1);
     const requestDigest = await digest(input);
-    return this.inSpace(requestId, `space.${input.kind}`, spaceId, async (transaction) => {
+    const committed = await this.inSpace(requestId, `space.${input.kind}`, spaceId, async (transaction) => {
       if (closure) await assertAccountSpaceActionAdmitted(transaction,actorUserId);
       const replay = await idempotentReplay(
         transaction, spaceId, commandId, input.kind, requestDigest,
@@ -1292,6 +1377,13 @@ export class PostgresSpaceControlRepository {
       });
       return result;
     });
+    if (input.kind === "space_delete" && typeof this.database?.transaction === "function") {
+      await this.publicShareRoutes.clearSpacePublications(
+        { requestId, operation: "space.delete.sitemap_clear" },
+        spaceId,
+      );
+    }
+    return committed;
   }
 
   /** The owner's restore of a Space whose deletion has not started purging. */
@@ -1411,7 +1503,58 @@ export class PostgresSpaceControlRepository {
         });
         return { status: "committed", result };
       });
-      if (outcome.status === "committed") return outcome.result;
+      if (outcome.status === "committed") {
+        if (typeof this.database?.transaction === "function") {
+          const publishedTargets = await this.transaction(
+            { requestId, operation: "space.restore.published_targets", statement: "single_read", placement: placementContext },
+            (tx) => tx.query<QueryResultRow & {
+              kind: "page" | "channel";
+              target_id: string;
+              public_id: string;
+              public_slug: string | null;
+              title: string | null;
+              published_at: Date | string;
+              updated_at: Date | string;
+            }>({
+              name: "space_restore_published_targets_v1",
+              text: `SELECT 'page'::text AS kind, p.page_id AS target_id, p.public_id, p.public_slug,
+                  data.page_title(r.body) AS title, p.published_at, p.updated_at
+                FROM data.pages p
+                LEFT JOIN data.page_revisions r ON r.space_id=p.space_id AND r.page_id=p.page_id AND r.revision=p.head_revision
+                WHERE p.space_id=$1 AND p.access_mode='open' AND p.published_at IS NOT NULL AND p.public_id IS NOT NULL
+                UNION ALL
+                SELECT 'channel'::text AS kind, c.channel_id AS target_id, c.public_id, c.public_slug,
+                  c.name AS title, c.published_at, c.updated_at
+                FROM data.channels c
+                WHERE c.space_id=$1 AND c.mode='open' AND c.published_at IS NOT NULL AND c.public_id IS NOT NULL
+                LIMIT 2000`,
+              values: [spaceId],
+              maxRows: 2_000,
+            }),
+          );
+          if (publishedTargets.length > 0) {
+            await this.publicShareRoutes.restoreSpacePublications(
+              { requestId, operation: "space.restore.sitemap_restore" },
+              {
+                spaceId,
+                targets: publishedTargets.map((row) => ({
+                  kind: row.kind,
+                  targetId: row.target_id,
+                  publicId: row.public_id,
+                  canonicalSegment: canonicalPublicShareSegment({
+                    publicId: row.public_id,
+                    publicSlug: row.public_slug,
+                    title: row.title ?? "",
+                  }),
+                  publishedAt: iso(row.published_at),
+                  contentUpdatedAt: iso(row.updated_at),
+                })),
+              },
+            );
+          }
+        }
+        return outcome.result;
+      }
       prefetchedUserIds = [...outcome.nextUserIds];
       deletedAccountIds = await loadDeletedAccounts(prefetchedUserIds);
     }
@@ -1420,12 +1563,28 @@ export class PostgresSpaceControlRepository {
 
   /** Spaces this user deleted that they can still restore. */
   async listSpaceDeletions(input: {
-    requestId: string; ownerUserId: string;
+    requestId: string; ownerUserId: string; shards?: readonly AuthorityDatabase[];
   }): Promise<Record<string, unknown>[]> {
     const requestId = bounded(input.requestId, "requestId", 200);
     const ownerUserId = bounded(input.ownerUserId, "ownerUserId");
-    return this.database.transaction({ requestId, operation: "space.deletions.list", statement: "single_read" },
-      (transaction) => listScheduledSpaceDeletions(transaction, ownerUserId));
+    const databases = input.shards && input.shards.length > 0
+      ? [...new Set(input.shards)]
+      : [this.database];
+    const perShard = await Promise.all(databases.map((db) =>
+      db.transaction({ requestId, operation: "space.deletions.list", statement: "single_read" },
+        (transaction) => listScheduledSpaceDeletions(transaction, ownerUserId))));
+    if (perShard.length <= 1) return perShard[0] ?? [];
+    const seen = new Set<string>();
+    const combined: Record<string, unknown>[] = [];
+    for (const list of perShard) {
+      for (const item of list) {
+        const id = typeof item.spaceId === "string" ? item.spaceId : "";
+        if (id && seen.has(id)) continue;
+        if (id) seen.add(id);
+        combined.push(item);
+      }
+    }
+    return combined.sort((a, b) => String(a.purgeAfter ?? "").localeCompare(String(b.purgeAfter ?? "")));
   }
 
   /**
@@ -1477,6 +1636,44 @@ export class PostgresSpaceControlRepository {
       exhausted: input.exhausted,
       deleted: input.deleted, now: iso(input.now),
     }));
+  }
+
+  /**
+   * Lists bounded Page, Channel, and live-edited Block IDs owned by a Space
+   * being purged so Hub can evict persisted Durable Object SQLite storage
+   * before PG rows are erased.
+   */
+  async listSpaceLiveSessionTargets(input: {
+    requestId: string; spaceId: string; limit?: number;
+  }): Promise<{ pageIds: string[]; channelIds: string[]; liveBlocks: Array<{ channelId: string; blockId: string }> }> {
+    const requestId = bounded(input.requestId, "requestId", 200);
+    const spaceId = bounded(input.spaceId, "spaceId");
+    const limit = Math.max(1, Math.min(500, Math.trunc(input.limit ?? 500)));
+    return this.inSpace(requestId, "space.purge.live-sessions", spaceId, async (transaction) => {
+      const [pages, channels, blocks] = await Promise.all([
+        transaction.query<{ page_id: string }>({
+          name: "space_purge_live_pages_v1",
+          text: "SELECT page_id FROM data.pages WHERE space_id=$1 ORDER BY page_id LIMIT $2",
+          values: [spaceId, limit], maxRows: limit,
+        }),
+        transaction.query<{ channel_id: string }>({
+          name: "space_purge_live_channels_v1",
+          text: "SELECT channel_id FROM data.channels WHERE space_id=$1 ORDER BY channel_id LIMIT $2",
+          values: [spaceId, limit], maxRows: limit,
+        }),
+        transaction.query<{ channel_id: string; block_id: string }>({
+          name: "space_purge_live_blocks_v1",
+          text: `SELECT channel_id, block_id FROM data.channel_document_blocks
+            WHERE space_id=$1 AND crdt_state IS NOT NULL ORDER BY channel_id, block_id LIMIT $2`,
+          values: [spaceId, limit], maxRows: limit,
+        }),
+      ]);
+      return {
+        pageIds: pages.map((row) => String(row.page_id)),
+        channelIds: channels.map((row) => String(row.channel_id)),
+        liveBlocks: blocks.map((row) => ({ channelId: String(row.channel_id), blockId: String(row.block_id) })),
+      };
+    });
   }
 
   async updateSpaceMemberCreationPolicy(
@@ -2155,19 +2352,19 @@ export class PostgresSpaceControlRepository {
   }
 
   async resolveChannelSpaceRoute(
-    input: { requestId: string; channelId: string; operation?: `channel.resolve-space${string}` },
+    input: { requestId: string; channelId: string; operation?: `channel.resolve-space${string}`; fresh?: boolean },
   ): Promise<ChannelSpaceRoute> {
     const requestId = bounded(input.requestId, "requestId", 200);
     const channelId = bounded(input.channelId, "channelId");
     const route = await this.channelDirectory.resolve({
       requestId, operation: input.operation ?? "channel.resolve-space",
-    }, channelId);
+    }, channelId, input.fresh ? { fresh: true } : undefined);
     if (!route) throw new SpaceControlError("channel_not_found", 404, "Channel not found");
     return route;
   }
 
   async resolveChannelSpaceId(input: {
-    requestId: string; channelId: string; operation?: `channel.resolve-space${string}`;
+    requestId: string; channelId: string; operation?: `channel.resolve-space${string}`; fresh?: boolean;
   }): Promise<string> {
     return (await this.resolveChannelSpaceRoute(input)).spaceId;
   }
@@ -2180,13 +2377,13 @@ export class PostgresSpaceControlRepository {
    * still takes that shard's placement fence.
    */
   async resolveChannelSpacePlacement(
-    input: { requestId: string; channelId: string },
+    input: { requestId: string; channelId: string; fresh?: boolean },
   ): Promise<{ spaceId: string; placement: SpacePlacement }> {
     const requestId = bounded(input.requestId, "requestId", 200);
     const channelId = bounded(input.channelId, "channelId");
     const resolved = await this.channelDirectory.resolveWithPlacement({
       requestId, operation: "channel.resolve-space",
-    }, channelId);
+    }, channelId, input.fresh ? { fresh: true } : undefined);
     if (!resolved) throw new SpaceControlError("channel_not_found", 404, "Channel not found");
     if (!resolved.placement) throw new DatabaseContractError("Space placement is unavailable");
     return { spaceId: resolved.route.spaceId, placement: resolved.placement };
@@ -3426,13 +3623,35 @@ export class PostgresSpaceControlRepository {
     const channelId = bounded(input.channelId, "channelId");
     const actorUserId = bounded(input.actorUserId, "actorUserId");
     const at = iso(input.at);
-    return this.inSpace(requestId, "channel.delete", spaceId, async tx => {
+    const placement = await this.placement(requestId, "channel.delete", spaceId);
+    const retired = await this.inSpace(requestId, "channel.delete", placement, async tx => {
       await requireSpaceAdmin(tx, "channel_deletion_admin_v1", spaceId, actorUserId);
       const result = await retireChannel(tx, { ...input, spaceId, channelId, actorUserId, at });
       // An idempotent repeat still advances the catalog, recovering a lost invalidation.
       await requiredControlHead(tx, { name: "channel_deletion_head_v1", spaceId, at });
       return { ...result, channelId, spaceId };
     });
+    if (typeof this.database?.transaction === "function") {
+      await this.publicShareRoutes.deleteRoutesAndEngagement(
+        { requestId, operation: "channel.delete.public_routes_purge" },
+        { kind: "channel", spaceId, targetIds: [channelId] },
+      );
+      if (typeof retired.entityVersion === "number" && retired.entityVersion >= 1) {
+        await this.channelDirectory.publishMany({
+          requestId,
+          operation: "channel.directory-publish",
+        }, [{
+          channelId,
+          spaceId,
+          shardId: placement.shardId,
+          placementEpoch: placement.placementEpoch,
+          entityVersion: retired.entityVersion,
+          state: "deleted",
+          updatedAt: at,
+        }]);
+      }
+    }
+    return { state: retired.state, channelId, spaceId };
   }
 
   async mutateChannel(
@@ -3783,9 +4002,26 @@ export class PostgresSpaceControlRepository {
       });
       return result;
     });
-    const result = needsSerializable
-      ? await runMutation()
-      : await retryBeforeCommit(runMutation, { lockTimeout: true });
+    let result: Record<string, unknown>;
+    try {
+      result = needsSerializable
+        ? await runMutation()
+        : await retryBeforeCommit(runMutation, { lockTimeout: true });
+    } catch (error) {
+      // Stale cross-Space channel route hint on same shard: evict and re-resolve once.
+      if (
+        !transfer && !resolvedSourceSpaceId
+        && error instanceof SpaceControlError && error.code === "not_found"
+        && this.database.placementHints?.getChannelRoute(channelId)
+      ) {
+        this.database.placementHints.forgetChannelRoute(channelId);
+        const freshSpaceId = await this.resolveChannelSpaceId({ requestId, channelId });
+        if (freshSpaceId !== sourceSpaceId) {
+          return this.mutateChannel(input, undefined, freshSpaceId);
+        }
+      }
+      throw error;
+    }
     const deletedChannelIds = Array.isArray(result.deletedChannelIds)
       ? result.deletedChannelIds.filter((value): value is string => typeof value === "string") : [];
     if (deletedChannelIds.length > 0) {

@@ -27,7 +27,12 @@ import { pageCoWriteDataPoint } from "./page-co-write-diagnostics";
 import { tellPageCoWriter } from "./page-co-write-instruction";
 import { runAsDeliveryInvocation } from "./runtime-transport/runtime-principal-delivery";
 import { parsePageOutputWrite } from "./page-output-receipts";
-import { parseUnifiedBlockDiffFrame, type PageEditCursorAnchor, type PageScheduleProblem } from "@xmatrix/protocol";
+import {
+  PAGE_SESSION_SUBPROTOCOL_PREFIX,
+  parseUnifiedBlockDiffFrame,
+  type PageEditCursorAnchor,
+  type PageScheduleProblem,
+} from "@xmatrix/protocol";
 import { fanoutEditedPageBlocks } from "./block-placement-fanout";
 import { deliverPageEditToLinkedAgents } from "./page-change-delivery";
 import { syncPageFacts } from "./norn-facts";
@@ -45,7 +50,7 @@ import { notifyWorkspaceResource } from "./workspace-resource-notification";
  * committed.
  */
 
-export const PAGE_SESSION_SUBPROTOCOL_PREFIX = "xmatrix-page-v2.";
+export { PAGE_SESSION_SUBPROTOCOL_PREFIX };
 /**
  * The editor's heartbeat: answered by the runtime itself (a WebSocket
  * auto-response) without waking this object. The ticket names it, so an
@@ -495,7 +500,7 @@ export class RelayPageSession extends DurableObject<Env> {
                 spaceId: this.need("space"),
                 pageId: this.need("page"),
                 pageTitle: result.page.title,
-                restricted: result.page.accessMode === "restricted",
+                restricted: result.page.effectivelyRestricted ?? result.page.accessMode === "restricted",
                 revision: result.revision.revision,
                 previousBody,
                 nextBody: input.body,
@@ -921,10 +926,32 @@ export class RelayPageSession extends DurableObject<Env> {
         await this.ready();
         return Response.json({ present: this.session.loaded ? this.session.present() : [] });
       }
+      if (request.method === "POST" && url.pathname === "/internal/revalidate") {
+        await this.revalidateOpenSockets();
+        return Response.json({ ok: true });
+      }
       if (request.method === "POST" && url.pathname === "/internal/remove") {
         const body = await request.json() as { spaceId: string; pageId: string; principal: PageSessionPrincipal };
         this.bind(body.spaceId, body.pageId);
         return Response.json(await this.remove(body.principal));
+      }
+      if (request.method === "POST" && url.pathname === "/internal/purge") {
+        this.tickets.clear();
+        this.channelBlockHost = null;
+        this.channelDocumentHost = null;
+        this.rehydrated = null;
+        this.persistedDocChunkCount = 0;
+        this.persistedDocChunkGen = undefined;
+        this.persistedBaseBodyChunkCount = 0;
+        this.persistedBaseBodyChunkGen = undefined;
+        this.persistedManifestChunkCount = 0;
+        this.persistedManifestChunkGen = undefined;
+        for (const socket of this.ctx.getWebSockets()) {
+          try { socket.close(4004, "Removed"); } catch { /* already closed */ }
+        }
+        await this.ctx.storage.deleteAlarm();
+        await this.ctx.storage.deleteAll();
+        return Response.json({ purged: true });
       }
       return Response.json({ error: "Not found" }, { status: 404 });
     } catch (error) {
@@ -1316,43 +1343,46 @@ export class RelayPageSession extends DurableObject<Env> {
     const commitRetryTransient = await this.commitPending();
     await this.programsOwed();
     await this.ctx.storage.delete("peopleLeft");
-    // Access changes reach open connections: re-authorize each distinct principal.
-    // Access is the read check without the page's text, which a verdict never needs.
-    const sockets = this.ctx.getWebSockets();
-    if (sockets.length > 0) {
-      const repository = pages(this.env);
-      const verdicts = new Map<string, { canRead: boolean; canEdit: boolean }>();
-      for (const socket of sockets) {
-        const attachment = socket.deserializeAttachment() as Attachment | null;
-        if (!attachment) continue;
-        const key = `${attachment.principal.kind}:${attachment.principal.id}:${attachment.principal.runProof?.runId ?? ""}`;
-        if (!verdicts.has(key)) {
-          try {
-            const { canEdit } = await repository.access({ requestId: crypto.randomUUID(), spaceId: attachment.spaceId,
-              pageId: attachment.pageId, principal: pagePrincipalFromSession(attachment.principal) });
-            verdicts.set(key, { canRead: true, canEdit });
-          } catch (error) {
-            if (!(error instanceof PageControlError) || error.status >= 500) continue;
-            verdicts.set(key, { canRead: false, canEdit: false });
-          }
-        }
-        const verdict = verdicts.get(key);
-        if (!verdict) continue;
-        if (!verdict.canRead) {
-          try { socket.send(encodeNotice({ type: "access", canRead: false })); } catch { /* closed */ }
-          socket.close(4003, "Page access revoked");
-          this.session.disconnect(attachment.connectionId);
-          continue;
-        }
-        if (verdict.canEdit !== attachment.canEdit) {
-          socket.serializeAttachment({ ...attachment, canEdit: verdict.canEdit });
-          this.session.setCanEdit(attachment.connectionId, verdict.canEdit);
-        }
-      }
-    }
+    await this.revalidateOpenSockets();
     // The fired alarm is spent; one set above for co-writing that waits to end may come sooner.
     if (this.ctx.getWebSockets().length) await this.scheduleAlarm(REVALIDATE_MS);
     else await this.settle({ skipCommit: true, retryTransient: commitRetryTransient });
+  }
+
+  // Access changes reach open connections: re-authorize each distinct principal.
+  // Access is the read check without the page's text, which a verdict never needs.
+  private async revalidateOpenSockets(): Promise<void> {
+    const sockets = this.ctx.getWebSockets();
+    if (sockets.length === 0) return;
+    const repository = pages(this.env);
+    const verdicts = new Map<string, { canRead: boolean; canEdit: boolean }>();
+    for (const socket of sockets) {
+      const attachment = socket.deserializeAttachment() as Attachment | null;
+      if (!attachment) continue;
+      const key = `${attachment.principal.kind}:${attachment.principal.id}:${attachment.principal.runProof?.runId ?? ""}`;
+      if (!verdicts.has(key)) {
+        try {
+          const { canEdit } = await repository.access({ requestId: crypto.randomUUID(), spaceId: attachment.spaceId,
+            pageId: attachment.pageId, principal: pagePrincipalFromSession(attachment.principal) });
+          verdicts.set(key, { canRead: true, canEdit });
+        } catch (error) {
+          if (!(error instanceof PageControlError) || error.status >= 500) continue;
+          verdicts.set(key, { canRead: false, canEdit: false });
+        }
+      }
+      const verdict = verdicts.get(key);
+      if (!verdict) continue;
+      if (!verdict.canRead) {
+        try { socket.send(encodeNotice({ type: "access", canRead: false })); } catch { /* closed */ }
+        socket.close(4003, "Page access revoked");
+        this.session.disconnect(attachment.connectionId);
+        continue;
+      }
+      if (verdict.canEdit !== attachment.canEdit) {
+        socket.serializeAttachment({ ...attachment, canEdit: verdict.canEdit });
+        this.session.setCanEdit(attachment.connectionId, verdict.canEdit);
+      }
+    }
   }
 }
 

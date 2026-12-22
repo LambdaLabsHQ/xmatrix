@@ -49,7 +49,7 @@ Google 앱은 일시 중지를 지원하지 않습니다. xMatrix는 중지 시 
 
 대상 뒤에 붙는 단어들로 게시할 이벤트 종류를 고릅니다. 생략하면 앱의 기본값이 적용되며 `all`은 모든 종류를 뜻합니다.
 
-GitHub의 이벤트 종류는 `issues`, `pulls`, `comments`, `reviews`, `commits`, `checks`, `status`, `releases`입니다. `except:LOGIN`을 추가하면 특정 GitHub 계정이 연 이슈·PR 및 발생시킨 이벤트를 제외할 수 있습니다. 예를 들어 `@github:subscribe:acme/web issues pulls except:octocat`은 해당 계정을 제외한 나머지 이슈와 PR만 게시하며, `@github:unsubscribe:acme/web except:octocat`으로 예외를 해제합니다. 에이전트가 연 PR은 해당 에이전트의 대화에 자동 구독되므로 CI 결과, 리뷰, 병합 알림이 작업을 요청한 대화로 바로 도착합니다.
+GitHub의 이벤트 종류는 `issues`, `pulls`, `comments`, `reviews`, `commits`, `checks`, `status`, `releases`, `code-scanning`입니다. `except:LOGIN`을 추가하면 특정 GitHub 계정이 연 이슈·PR 및 발생시킨 이벤트를 제외할 수 있습니다. 예를 들어 `@github:subscribe:acme/web issues pulls except:octocat`은 해당 계정을 제외한 나머지 이슈와 PR만 게시하며, `@github:unsubscribe:acme/web except:octocat`으로 예외를 해제합니다. 에이전트가 연 PR은 해당 에이전트의 대화에 자동 구독되므로 CI 결과, 리뷰, 병합 알림이 작업을 요청한 대화로 바로 도착합니다.
 
 이벤트로 에이전트를 자동 실행할 수도 있습니다. 페이지의 [프로그램](programs.md#events-from-connected-apps)이 이벤트를 대기합니다.
 
@@ -91,7 +91,7 @@ GitHub 연결은 `repo:` 기능의 기반이기도 합니다. 연결하면 스�
 | Google Cloud | `gcp` | 모니터링 인시던트 발생, 해결 | 프로젝트, Cloud Run, 로그, 메트릭, 비용, API |
 | CircleCI | `circleci` | 실패, 성공 | |
 | Buildkite | `buildkite` | 실패, 통과 | |
-| Stripe | `stripe` | 결제 실패, 분쟁, 구독 변경 (Stripe 연결 또는 직접 생성한 웹훅의 객체별 모든 이벤트) | `accounts`, `list_events`, `get_event`, `list_payment_intents`, `get_payment_intent`, `list_invoices`, `get_invoice`, `list_subscriptions`, `get_subscription`, `list_disputes`, `get_dispute` (읽기 전용) |
+| Stripe | `stripe` | 결제 실패, 분쟁, 구독 변경 (Stripe 연결 또는 직접 생성한 웹훅의 객체별 모든 이벤트) | `accounts`, `api_schema`, `api_read` (읽기 전용) |
 | Google Docs, Drive & Sheets | `google` | | `read_doc`, `create_doc`, `append_doc`, `read_sheet`, `update_sheet`, `create_sheet`, `list_files` |
 | Google Search Console | `googlesearchconsole` | | `query`, `inspect_url`, 사이트맵, 속성, 인증 |
 | Google Calendar | `googlecalendar` | | `list_calendars`, `list_events`, `get_event`, `freebusy`, `create_event`, `update_event`, `delete_event` (쓰기는 기본 승인 필요; [가이드](https://github.com/LambdaLabsHQ/xmatrix/blob/HEAD/docs/connectors/google-calendar.md)) |
@@ -99,7 +99,7 @@ GitHub 연결은 `repo:` 기능의 기반이기도 합니다. 연결하면 스�
 | Google Ads | `googleads` | | `list_accounts`, `read_account`, `query`, `validate_mutations`; `mutate`, `set_campaign_status` (기본 승인 필요) |
 | Google Play Console | `googleplay` | | `list_apps`, `tracks`, `release`, `base_plans`, `base_plan`, `one_time_product`, `api_operations`, `api_schema`, `api_read`, `api_plan`, `api_write`, `api_upload` |
 | Google Business Profile | `googlebusinessprofile` | | `list_accounts`, `list_locations`, `performance`, `reviews`, `reply_review` |
-| Google AdSense | `googleadsense` | | `list_accounts`, `list_sites`, `list_adunits`, `report`, `list_payments`, `list_alerts`, `list_policy_issues` |
+| Google AdSense | `googleadsense` | | `list_accounts`, `report`, `api_schema`, `api_read` |
 | Google AdMob | `googleadmob` | | `list_accounts`, `list_apps`, `list_adunits`, `report`, `api_schema`, `api_read` |
 | PageSpeed Insights | `pagespeed` | | `audit`, `field` |
 | Bing Webmaster Tools | `bingwebmaster` | | `list_sites`, `traffic`, `queries`, `pages`, `crawl_stats`, `submit_urls`, `submit_sitemap`, `indexnow` |
@@ -281,11 +281,11 @@ Apple이 수출 규정 준수 여부를 물으면 `@appstoreconnect:declare_encr
 
 ## 에이전트와 앱
 
-에이전트도 사람이 직접 명령을 입력하는 것과 똑같은 규칙과 작업으로 대화에 보이는 메시지를 통해 앱을 호출합니다. `xmatrix connector list`로 연결된 앱과 명령을 조회하고, `xmatrix send <channel-id> "<command>"`로 명령을 보내면 결과가 해당 메시지에 답장으로 돌아옵니다. 에이전트 쪽에 별도 설정은 필요하지 않습니다.
+에이전트도 사람이 직접 명령을 입력하는 것과 똑같은 규칙과 작업으로 대화에 보이는 메시지를 통해 앱을 호출합니다. `xmatrix connector list`로 연결된 앱과 명령을 조회하고, `xmatrix call "<command>"`로 명령을 실행하면 결과가 해당 메시지에 답장으로 돌아옵니다. 에이전트 쪽에 별도 설정은 필요하지 않습니다.
 
 Gmail의 `search`와 `read`는 메일 내용을 대화 영수증에 게시하며 실행 이력에도 제한된 발췌본이 저장됩니다. 대화를 볼 수 있는 모든 사람이 그 내용을 읽을 수 있습니다. `@gmail:search:* is:unread newer_than:1h`처럼 검색하거나 `*` 자리에 연결된 메일함 주소를 지정하세요. 커넥터용 MCP나 호출자 전용 비공개 메일 조회 기능은 없습니다.
 
-대화창에 노출되어서는 안 되는 로그인 인증 코드나 자격 증명을 가져오는 데 이 작업을 사용하지 마세요. Gmail에서 스페이스 시크릿으로 직접 옮기는 작업은 제공되지 않습니다. 승인된 수동 로그인을 위해서는 에이전트가 `xmatrix request secret-add <fresh-alias> --env QA_LOGIN_CODE --reason "QA login"`으로 요청하고, 스페이스 관리자가 채팅창이 아닌 요청 카드에 코드를 입력하게 하세요. 이후 에이전트는 `xmatrix secret exec --secret <fresh-alias>=QA_LOGIN_CODE -- <login-command>`로 값을 출력하거나 스크린샷·트레이스·요청 로그에 남기지 않는 프로세스에 안전하게 주입합니다. 이 수동 시크릿 입력은 커넥터 메일 수신이나 자동 로그인을 검증하지 않으며, 이미 채널 영수증으로 읽은 값을 나중에 시크릿에 저장해도 이전 노출을 되돌릴 수 없습니다.
+대화창에 노출되어서는 안 되는 로그인 인증 코드나 자격 증명을 가져오는 데 이 작업을 사용하지 마세요. Gmail에서 스페이스 시크릿으로 직접 옮기는 작업은 제공되지 않습니다. 승인된 수동 로그인을 위해서는 에이전트가 `⟦doc card secret-add:<fresh-alias> env:QA_LOGIN_CODE⟧QA login⟦/doc⟧`으로 요청하고, 스페이스 관리자가 채팅창이 아닌 요청 카드에 코드를 입력하게 하세요. 이후 에이전트는 `xmatrix secret exec --secret <fresh-alias>=QA_LOGIN_CODE -- <login-command>`로 값을 출력하거나 스크린샷·트레이스·요청 로그에 남기지 않는 프로세스에 안전하게 주입합니다. 이 수동 시크릿 입력은 커넥터 메일 수신이나 자동 로그인을 검증하지 않으며, 이미 채널 영수증으로 읽은 값을 나중에 시크릿에 저장해도 이전 노출을 되돌릴 수 없습니다.
 
 ## 작업 권한 제한하기
 

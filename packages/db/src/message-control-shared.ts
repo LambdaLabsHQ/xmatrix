@@ -372,6 +372,7 @@ export interface MessageMoveCommandBase {
   principal: MessagePrincipal;
   actorSnapshot?: Record<string, unknown>;
   movedAt?: string;
+  expectedEntityVersion?: number;
 }
 
 export function parsePlacementTargetIds(

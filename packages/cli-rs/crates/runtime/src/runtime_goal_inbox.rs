@@ -175,11 +175,7 @@ pub(crate) fn write_goal_state(path: &Path, state: &GoalInboxState) -> std::io::
     }
     let bytes = serde_json::to_vec_pretty(state)
         .map_err(|err| std::io::Error::new(std::io::ErrorKind::InvalidData, err))?;
-    // The reader is a short-lived nested command that tolerates a missing file,
-    // so a plain truncating write is enough; no reader keeps an open handle.
-    let mut file = private_truncating_file(path)?;
-    file.write_all(&bytes)?;
-    file.flush()
+    xmatrix_cli_core::config::write_private_file_atomically(path, &bytes)
 }
 
 pub(crate) fn read_goal_state(path: &Path) -> Option<GoalInboxState> {
@@ -187,42 +183,8 @@ pub(crate) fn read_goal_state(path: &Path) -> Option<GoalInboxState> {
     serde_json::from_str(&raw).ok()
 }
 
-#[cfg(unix)]
 fn private_append_file(path: &Path) -> std::io::Result<std::fs::File> {
-    use std::os::unix::fs::OpenOptionsExt;
-    std::fs::OpenOptions::new()
-        .create(true)
-        .append(true)
-        .mode(0o600)
-        .open(path)
-}
-
-#[cfg(not(unix))]
-fn private_append_file(path: &Path) -> std::io::Result<std::fs::File> {
-    std::fs::OpenOptions::new()
-        .create(true)
-        .append(true)
-        .open(path)
-}
-
-#[cfg(unix)]
-fn private_truncating_file(path: &Path) -> std::io::Result<std::fs::File> {
-    use std::os::unix::fs::OpenOptionsExt;
-    std::fs::OpenOptions::new()
-        .create(true)
-        .write(true)
-        .truncate(true)
-        .mode(0o600)
-        .open(path)
-}
-
-#[cfg(not(unix))]
-fn private_truncating_file(path: &Path) -> std::io::Result<std::fs::File> {
-    std::fs::OpenOptions::new()
-        .create(true)
-        .write(true)
-        .truncate(true)
-        .open(path)
+    xmatrix_cli_core::config::open_private_append_file(path)
 }
 
 /// How often the wrapper looks for a goal the model queued for itself. Steering

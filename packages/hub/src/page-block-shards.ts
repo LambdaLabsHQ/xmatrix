@@ -136,6 +136,10 @@ export function normalizeBlockBody(body: string): string {
   return trimOuterChar(body.replace(/\r\n?/gu, "\n"), "\n");
 }
 
+export function canonicalBlockBody(body: string): string {
+  return normalizeBlockBody(canonicalPageMarkdown(body));
+}
+
 function fastBodyFingerprint(body: string): string {
   let h1 = 0x811c9dc5;
   let h2 = 0x01000193;
@@ -533,7 +537,10 @@ export class PageBlockShardStore {
     }
     const incomingBody = normalizeBlockBody(input.body);
     let mergedBody = incomingBody;
-    if (shard.currentBody !== shard.baseBody) {
+    const hasLiveDivergence =
+      shard.currentBody !== shard.baseBody
+      && shard.currentBody !== canonicalBlockBody(shard.baseBody);
+    if (hasLiveDivergence) {
       const merged = mergePageConverging(
         `${shard.baseBody}\n`,
         `${shard.currentBody}\n`,

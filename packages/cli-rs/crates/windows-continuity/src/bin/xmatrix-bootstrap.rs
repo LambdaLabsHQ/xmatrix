@@ -451,6 +451,7 @@ fn initialize(root: &std::path::Path) -> Result<(), Box<dyn std::error::Error>> 
                     hub_receipt_ids: std::collections::BTreeMap::new(),
                     attempt: 1,
                     source_hub_epoch: migration_source_epoch,
+                    observed_hub_epoch: migration_source_epoch,
                 }
             });
             activation.store(&JournalPayload {

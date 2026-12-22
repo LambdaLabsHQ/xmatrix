@@ -31,9 +31,9 @@ function agentInboxRepository(env: Env, dependencies: { database?: AuthorityData
   PostgresAgentInboxRepository {
   const database = dependencies.database ?? createPostgresAuthorityDatabase(env, {
     applicationName: "xmatrix-agent-inbox",
-    statementTimeoutMs: 2_000,
-    transactionTimeoutMs: 4_000,
-    lockTimeoutMs: 1_000,
+    statementTimeoutMs: 5_000,
+    transactionTimeoutMs: 10_000,
+    lockTimeoutMs: 2_000,
   });
   return new PostgresAgentInboxRepository(database);
 }

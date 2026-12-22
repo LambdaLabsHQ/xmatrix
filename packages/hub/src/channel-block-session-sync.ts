@@ -9,7 +9,7 @@ import type {
   ChannelBlockSessionPrincipal,
 } from "./channel-block-session";
 import { channelBlockSessionId, channelDocumentSessionId } from "./page-session-id";
-import { relayRuntimeLocationHint } from "./relay-authority-locator";
+import { getLocatedDurableObjectStub } from "./relay-authority-locator";
 import { captureServerErrorDiagnostic } from "./server-error-diagnostic";
 import type { Env } from "./types";
 
@@ -29,11 +29,12 @@ export function channelDocumentSessionStub(
   if (!env.RELAY_PAGE_SESSION) return null;
   // XMATRIX-HUB-J9/K6/G0: Pin ChannelDocumentDoHost beside PostgreSQL via
   // locationHint and include the hint in the DO name to migrate existing remote sessions.
-  const locationHint = relayRuntimeLocationHint(env.XMATRIX_RUNTIME_LOCATION_HINT);
-  const baseName = channelDocumentSessionId(channelId, windowScopeHash);
-  const objectName = locationHint ? `${baseName}@${locationHint}` : baseName;
-  const id = env.RELAY_PAGE_SESSION.idFromName(objectName);
-  return locationHint ? env.RELAY_PAGE_SESSION.get(id, { locationHint }) : env.RELAY_PAGE_SESSION.get(id);
+  return getLocatedDurableObjectStub(
+    env.RELAY_PAGE_SESSION,
+    channelDocumentSessionId(channelId, windowScopeHash),
+    env,
+    { includeHintInName: true },
+  );
 }
 
 /**
@@ -55,6 +56,35 @@ export async function notifyLiveChannelDocumentSessionExternalSync(
   })).catch(() => undefined);
 }
 
+const PURGE_DO_BATCH_SIZE = 16;
+
+async function purgeSessionStubs(stubs: readonly DurableObjectStub[]): Promise<void> {
+  for (let i = 0; i < stubs.length; i += PURGE_DO_BATCH_SIZE) {
+    const slice = stubs.slice(i, i + PURGE_DO_BATCH_SIZE);
+    await Promise.allSettled(slice.map((stub) =>
+      stub.fetch(new Request("https://page-session/internal/purge", { method: "POST" }))));
+  }
+}
+
+/**
+ * Purges persisted Durable Object storage for a deleted Channel's live document
+ * session and any live-edited block sessions (best-effort).
+ */
+export async function purgeLiveChannelDocumentSessions(
+  env: Pick<Env, "RELAY_PAGE_SESSION" | "XMATRIX_RUNTIME_LOCATION_HINT">,
+  channelId: string,
+  blockIds: readonly string[],
+): Promise<void> {
+  const stubs: DurableObjectStub[] = [];
+  const docStub = channelDocumentSessionStub(env as Env, channelId, CHANNEL_DOC_LIVE_SCOPE);
+  if (docStub) stubs.push(docStub);
+  for (const blockId of blockIds) {
+    const blockStub = channelBlockSessionStub(env as Env, channelId, blockId);
+    if (blockStub) stubs.push(blockStub);
+  }
+  await purgeSessionStubs(stubs);
+}
+
 /**
  * Helpers for addressing a Channel block's on-demand per-block Y.Doc DO
  * (hosted inside the existing `RELAY_PAGE_SESSION` namespace under a disjoint
@@ -68,9 +98,7 @@ export function channelBlockSessionStub(
 ): DurableObjectStub | null {
   const namespace = env.RELAY_PAGE_SESSION;
   if (!namespace) return null;
-  const locationHint = relayRuntimeLocationHint(env.XMATRIX_RUNTIME_LOCATION_HINT);
-  const id = namespace.idFromName(channelBlockSessionId(channelId, blockId));
-  return locationHint ? namespace.get(id, { locationHint }) : namespace.get(id);
+  return getLocatedDurableObjectStub(namespace, channelBlockSessionId(channelId, blockId), env);
 }
 
 function channelBlockJsonRequest(path: string, payload: Record<string, unknown>): Request {
@@ -271,6 +299,7 @@ export function openLiveChannelBlockStream(
     mode: BlockStreamMode;
     initialText?: string;
     baseBody?: string;
+    expectedEntityVersion?: number;
     placement?: BlockStreamPlacement;
     from?: MessageSender;
     since?: number;

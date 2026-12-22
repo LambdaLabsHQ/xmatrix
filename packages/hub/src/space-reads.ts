@@ -78,7 +78,14 @@ export function personalSpaceId(userId: string): Promise<string> {
 /** The Spaces a Human deleted that can still be restored. */
 export function listSpaceDeletions(env: SpacesEnv, ownerUserId: string) {
   const { repository, requestId } = openSpaceControl(env);
-  return repository.listSpaceDeletions({ requestId, ownerUserId });
+  const fleet = createPostgresAuthorityFleet(env, {
+    applicationName: "xmatrix-hub-space-deletions", ...POSTGRES_AUTHORITY_TIMEOUTS,
+  });
+  return repository.listSpaceDeletions({
+    requestId,
+    ownerUserId,
+    shards: fleet.physicalShards.map((shard) => shard.database),
+  });
 }
 
 /** Project the live flag on reads, never into stored or caller-editable metadata.

@@ -1,4 +1,5 @@
-import { connectionString as url, integration, beginTestSchema, registrationChannelTables, savepointDatabase, applyTestMigrations } from "./postgres-database.fixture.mjs";
+import { connectionString as url, integration, beginTestSchema, registrationChannelTables, savepointDatabase } from "./postgres-database.fixture.mjs";
+import { applyTestMigrations } from "./postgres-migration.fixture.mjs";
 import assert from "node:assert/strict";
 import { Client } from "pg";
 import { PostgresRegistrationAccessRepository, changeSpaceState, requireRegistrationAdmission } from "../dist/agent-registration-access.js";

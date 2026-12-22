@@ -2,6 +2,7 @@ import type { QueryResultRow } from "pg";
 import {
   isPlainRecord,
   normalizeCursorAnchorExcerpt,
+  pageEditRevisionNumbers,
   reassemblePageMarkdownFromBlocks,
   type PageAuthor,
   type PageDocument,
@@ -153,10 +154,10 @@ const HUMAN_OPEN_BUNDLE_GATE_HEAD_CTES_SQL = `member AS (
 
 const HUMAN_OPEN_BUNDLE_GATE_TAIL_CTES_SQL = `edited AS MATERIALIZED (
         SELECT DISTINCT page_id FROM (
-          SELECT page_id, source FROM data.page_links
+          SELECT page_id, source, last_edited_at FROM data.page_links
           WHERE (SELECT ok FROM auth_channel) AND space_id = $1 AND conversation_id = $2
           ORDER BY last_seen_at DESC, link_id LIMIT $4
-        ) links WHERE source = 'edit' ORDER BY page_id
+        ) links WHERE (source = 'edit' OR last_edited_at IS NOT NULL) ORDER BY page_id
       ),
       target_ids AS MATERIALIZED (
         SELECT page_id FROM edited
@@ -599,22 +600,6 @@ export interface PlannedOpenBundlePageTargets {
   readonly alwaysPrevRevisionPageIds: string[];
 }
 
-function collectEditRunRevisions(edit: PageMessageEdit): number[] {
-  const runs: Array<{ from: number; to: number }> = [];
-  for (const { revision, basedOnRevision } of edit.revisions) {
-    const base = basedOnRevision ?? revision - 1;
-    const last = runs.at(-1);
-    if (last && last.to === base) last.to = revision;
-    else runs.push({ from: base, to: revision });
-  }
-  const revs = new Set<number>();
-  for (const { from, to } of runs) {
-    if (from > 0) revs.add(from);
-    if (to > 0) revs.add(to);
-  }
-  return [...revs];
-}
-
 /**
  * Selects the bounded set of head PageDocuments, historical diff revisions,
  * and chip-only summaries for a Channel open bundle, prioritizing newest-tail
@@ -656,7 +641,7 @@ export function planOpenBundlePageBatchTargets(
   const seenRevs = new Set<string>();
   const maxRevisionCandidates = input.maxRevisions + fullDocIds.size;
   for (const edit of prioritizedEdits) {
-    for (const rev of collectEditRunRevisions(edit)) {
+    for (const rev of pageEditRevisionNumbers(edit)) {
       if (rev <= 0 || revisions.length >= maxRevisionCandidates) break;
       const key = `${edit.pageId}:${rev}`;
       if (seenRevs.has(key)) continue;
@@ -786,10 +771,10 @@ export async function queryMessageEditsWithWindowInTx(
           COALESCE((SELECT content_revision FROM data.channel_content_counters
             WHERE space_id=$1 AND channel_id=$2), 0) AS content_revision,
           ARRAY(SELECT DISTINCT page_id FROM (
-            SELECT page_id, source FROM data.page_links
+            SELECT page_id, source, last_edited_at FROM data.page_links
             WHERE space_id=$1 AND conversation_id=$2
             ORDER BY last_seen_at DESC, link_id LIMIT $6
-          ) links WHERE source='edit' ORDER BY page_id) AS edited_ids,
+          ) links WHERE (source='edit' OR last_edited_at IS NOT NULL) ORDER BY page_id) AS edited_ids,
           COALESCE((SELECT json_agg(row_to_json(matched)) FROM matched), '[]'::json) AS rows_json`,
     values: [input.spaceId, input.conversationId, [...input.messageIds], [...input.pageIds], input.maxEditRevisions, input.maxLinks],
     maxRows: 1,

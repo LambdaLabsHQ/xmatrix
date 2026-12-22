@@ -688,8 +688,11 @@ html[data-app-theme="wood"] .xmatrix-app :is(.app-sidebar, .app-mobile-chat-pane
 
 .xmatrix-app::before,
 .xmatrix-app .app-ambient::before,
-.xmatrix-app .app-ambient::after {
+.xmatrix-app .app-ambient::after,
+.xmatrix-app :is(.app-rail, .app-topbar, .app-panel-header, .app-message-timeline, .app-details)::before,
+.xmatrix-app :is(.app-rail, .app-topbar, .app-panel-header, .app-message-timeline, .app-details)::after {
   content: none !important;
+  display: none !important;
 }
 
 /* The `:not()` list is the whitelist for "may carry a texture". Wood is a

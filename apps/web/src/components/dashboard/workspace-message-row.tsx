@@ -2498,7 +2498,7 @@ function FullMessageRow({
     ) {
       return;
     }
-    const anchor = captureReadCaretAnchor(event.currentTarget, displayBody, event.clientX, event.clientY);
+    const anchor = captureReadCaretAnchor(event.currentTarget, committedDisplayBody, event.clientX, event.clientY);
     armPointerDownEditIntent({
       targetKey: flowEditIntentKey,
       anchor,
@@ -2541,7 +2541,7 @@ function FullMessageRow({
     const resolution = resolveClickEditCaretTarget(
       flowEditIntentKey,
       event.currentTarget,
-      displayBody,
+      committedDisplayBody,
       event.clientX,
       event.clientY,
     );
@@ -2732,6 +2732,24 @@ function FullMessageRow({
   });
   const requestEditRef = useRef<() => void>(() => {});
   requestEditRef.current = requestEdit;
+  const removeDeclarationRef = useRef<(declarationText: string) => void>(() => {});
+  removeDeclarationRef.current = (declarationText: string) => {
+    const seed = resolveEditSeed();
+    if (!seed || seed.seedPlan === "seed_from_remote_draft") return;
+    if (message.messageId && blockStreamStore?.entry(message.messageId) !== blockStreamEntry) return;
+    const current = committedDisplayBody;
+    const nextBody = removeDeclarationFromMarkdown(current, declarationText);
+    if (nextBody === current) return;
+    const trimmed = nextBody.trim();
+    const hasAttachments = Boolean(message.attachments?.length);
+    if (!trimmed && !hasAttachments) {
+      if (canRecallMessage) {
+        onRecall(message);
+      }
+      return;
+    }
+    void submitHttpEdit(trimmed || nextBody, { baseBody: seed.baseBody })?.catch(() => undefined);
+  };
   const readScopeWithDeclarationActions = useMemo<MentionReadMessageScope>(() => {
     if (!canCoEditBlock || editing || recalled || contextOnly || !message.messageId) {
       return mentionReadMessageScope;
@@ -2742,30 +2760,15 @@ function FullMessageRow({
         requestEditRef.current();
       },
       onRemoveDeclaration: (declarationText: string) => {
-        const current = displayBody;
-        const nextBody = removeDeclarationFromMarkdown(current, declarationText);
-        if (nextBody === current) return;
-        const trimmed = nextBody.trim();
-        const hasAttachments = Boolean(message.attachments?.length);
-        if (!trimmed && !hasAttachments) {
-          if (canRecallMessage) {
-            onRecall(message);
-          }
-          return;
-        }
-        void onEdit(message, trimmed || nextBody);
+        removeDeclarationRef.current(declarationText);
       },
     };
   }, [
     canCoEditBlock,
-    canRecallMessage,
     contextOnly,
-    displayBody,
     editing,
     mentionReadMessageScope,
-    message,
-    onEdit,
-    onRecall,
+    message.messageId,
     recalled,
   ]);
   const blockFoldStoreRef = useRef<DocumentBlockFoldStore | null>(null);
@@ -3223,7 +3226,7 @@ function FullMessageRow({
                   !isAlwaysLiveSurface && meta.reason !== "pause" && meta.reason !== "keepup" && meta.reason !== "navigate" && !meta.keepOpen;
                 if (meta.flushId) {
                   if (targetChannelId && message.messageId && (trimmed || clearsCaption)) {
-                    flowSync?.recordFlush(targetChannelId, message.messageId, trimmed, meta.baseBody ?? message.body, meta.flushId);
+                    flowSync?.recordFlush(targetChannelId, message.messageId, trimmed, meta.baseBody ?? committedDisplayBody, meta.flushId);
                   }
                 } else if (
                   (trimmed || hasEditAttachments || clearsCaption) && (

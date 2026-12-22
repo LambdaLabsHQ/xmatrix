@@ -1,4 +1,6 @@
 export { reanchorChannelSourceSpansInTx, reanchorSourceSpansInTx } from "./document-source-spans.js";
+export { bumpChannelContentRevision } from "./message-move.js";
+export { canReadAllPagesInTx } from "./page-control-shared.js";
 export { openDocumentCrdt, flowDocumentInTx, flowDocumentsInTx, saveFlowDocumentInTx, saveFlowDocumentsInTx, sourceEdits, type DocumentCrdt, type TreeEdit } from "./document-crdt.js";
 export {
   capacityRejectedAtStart,
@@ -426,7 +428,7 @@ export type {
   AgentChannelRunProof,
 } from "./agent-channel-access.js";
 
-export { MACHINE_OFFLINE_REST_REASON, PostgresRegistrationRebornRepository, WAKE_FAILED_SQL } from "./registration-reborn.js";
+export { clearMachineOfflineRestReason, MACHINE_OFFLINE_REST_REASON, PostgresRegistrationRebornRepository, WAKE_FAILED_SQL } from "./registration-reborn.js";
 export type { SwitchTargetFacts } from "./registration-reborn.js";
 
 export type { RegistrationRepositoryCatalog, RegistrationRepositoryReader } from "./registration-repository-authority.js";
@@ -529,7 +531,7 @@ export {
 
 export { PostgresAccountDeletionRepository, AccountDeletionError } from "./account-deletion.js";
 export { accountIdentityRevoked } from "./account-revoked.js";
-export { CHANNEL_PURGE_STEPS, channelPurgeObjects, purgeChannelRows, recordChannelPurgeObjects } from "./channel-deletion.js";
+export { CHANNEL_PURGE_STEPS, channelPurgeLiveBlockIds, channelPurgeObjects, purgeChannelRows, recordChannelPurgeObjects } from "./channel-deletion.js";
 export { retryBeforeCommit, retryTransactionBeforeCommit, writeWithCommitCheck } from "./transaction-recovery.js";
 export { singleReadStatements } from "./single-read-statements.js";
 export type { AccountMessageProfileRow, PrepareErasedMessageProfile } from "./account-message-profile-erasure.js";

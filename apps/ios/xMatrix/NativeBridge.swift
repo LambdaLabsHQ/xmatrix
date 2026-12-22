@@ -21,10 +21,14 @@ final class NativeBridge: NSObject, WKScriptMessageHandler {
     private let subscriptions = AppleSubscriptions()
     private var signInFlow: AppSignIn?
     private var lastBadgeCount: Int?
+    private var desiredBadgeCount: Int?
+    private var badgeDrainTask: Task<Void, Never>?
     var onMobileTabStateChanged: ((MobileTabState) -> Void)?
     var onVoiceCallCue: ((VoiceCallCue) -> Void)?
     var onVoiceSessionStateChanged: ((VoiceSessionState) -> Void)?
     var onOpenURL: ((URL) -> Void)?
+    var onClearSession: (() -> Void)?
+    nonisolated private static let signedOutExplicitlyKey = "xmatrix.signedOutExplicitly"
     nonisolated private static let notificationURLKey = "xmatrix.url"
     nonisolated private static let notificationChannelIDKey = "xmatrix.channelId"
     nonisolated private static let pushedChannelIDKey = "channelId"
@@ -121,6 +125,7 @@ final class NativeBridge: NSObject, WKScriptMessageHandler {
         notify: (payload) => invoke("notify", payload),
         openExternal: (url) => invoke("openExternal", { url }),
         authorizeInBrowser: (request) => invoke("authorizeInBrowser", request),
+        clearSession: () => invoke("clearSession"),
         // A connect started here opens the provider's app when it has one, and comes back here.
         connectReturn: true,
         openConnect: (url) => invoke("openConnect", { url }),
@@ -173,7 +178,7 @@ final class NativeBridge: NSObject, WKScriptMessageHandler {
         let id = body["id"] as? String
         let payloadBox = MainActorPayloadBox(value: body["payload"] as? [String: Any])
         if id == nil {
-            // Keep one-way session and cue messages ordered on the main actor.
+            // Keep one-way session, cue, and dock state messages ordered synchronously on MainActor.
             if method == "setVoiceSessionState" {
                 updateVoiceSessionState(from: payloadBox.value)
                 return
@@ -182,11 +187,16 @@ final class NativeBridge: NSObject, WKScriptMessageHandler {
                 updateVoiceCallCue(from: payloadBox.value)
                 return
             }
-            guard method == "setMobileTabState" || method == "setBadge" || method == "setTitle" else {
+            if method == "setMobileTabState" {
+                updateMobileTabState(from: payloadBox.value)
                 return
             }
-            Task { @MainActor in
-                _ = try? await handle(method: method, payload: payloadBox.value)
+            if method == "setBadge" {
+                enqueueBadgeUpdate(max(0, intValue(payloadBox.value?["count"])))
+                return
+            }
+            guard method == "setTitle" else {
+                return
             }
             return
         }
@@ -241,7 +251,11 @@ final class NativeBridge: NSObject, WKScriptMessageHandler {
 
         case "setBadge":
             let count = max(0, intValue(payload?["count"]))
-            try await setBadge(count)
+            enqueueBadgeUpdate(count)
+            return NSNull()
+
+        case "clearSession":
+            await clearNativeSessionData()
             return NSNull()
 
         case "setTitle":
@@ -263,9 +277,13 @@ final class NativeBridge: NSObject, WKScriptMessageHandler {
 
         case "pushDevice":
             // What the Hub pushes to: asked for only once the person allows notifications.
-            guard try await ensureNotificationAuthorization(options: [.alert, .badge, .sound]),
-                  let token = await PushRegistration.shared.deviceToken() else {
-                return NSNull()
+            // Distinguish denied permission from transient APNs token unavailability so Web
+            // never unsubscribes a device on temporary offline launch.
+            guard try await ensureNotificationAuthorization(options: [.alert, .badge, .sound]) else {
+                return ["status": "denied"]
+            }
+            guard let token = await PushRegistration.shared.deviceToken() else {
+                return ["status": "unavailable"]
             }
             return ["platform": "apns", "token": token]
 
@@ -284,11 +302,15 @@ final class NativeBridge: NSObject, WKScriptMessageHandler {
             return NSNull()
 
         case "authorizeInBrowser":
-            return try await appSignIn().authorize(
+            let ephemeral = boolValue(payload?["ephemeral"])
+                || UserDefaults.standard.bool(forKey: Self.signedOutExplicitlyKey)
+            let callback = try await appSignIn().authorize(
                 url: payload?["url"] as? String ?? "",
                 redirectParam: payload?["redirectParam"] as? String ?? "",
-                ephemeral: boolValue(payload?["ephemeral"])
+                ephemeral: ephemeral
             )
+            UserDefaults.standard.set(false, forKey: Self.signedOutExplicitlyKey)
+            return callback
 
         case "openConnect":
             // The sheet's return loads the page that finishes the connect; the provider's app returns through the app's link.
@@ -355,6 +377,41 @@ final class NativeBridge: NSObject, WKScriptMessageHandler {
         let active = boolValue(payload?["active"])
         let muted = active && boolValue(payload?["muted"])
         onVoiceSessionStateChanged?(VoiceSessionState(active: active, muted: muted))
+    }
+
+    @MainActor
+    func startTransactionUpdatesObserver(onUpdate: @escaping @MainActor () -> Void) {
+        subscriptions.startTransactionUpdatesObserver(onUpdate: onUpdate)
+    }
+
+    @MainActor
+    func resetBadgeCache() {
+        lastBadgeCount = nil
+    }
+
+    @MainActor
+    private func enqueueBadgeUpdate(_ count: Int) {
+        desiredBadgeCount = count
+        guard badgeDrainTask == nil else { return }
+        badgeDrainTask = Task { @MainActor [weak self] in
+            defer { self?.badgeDrainTask = nil }
+            while let self, let target = self.desiredBadgeCount {
+                self.desiredBadgeCount = nil
+                try? await self.setBadge(target)
+            }
+        }
+    }
+
+    @MainActor
+    private func clearNativeSessionData() async {
+        UserDefaults.standard.set(true, forKey: Self.signedOutExplicitlyKey)
+        onClearSession?()
+        resetBadgeCache()
+        try? await setBadge(0)
+        await WKWebsiteDataStore.default().removeData(
+            ofTypes: WKWebsiteDataStore.allWebsiteDataTypes(),
+            modifiedSince: .distantPast
+        )
     }
 
     @MainActor

@@ -2,6 +2,7 @@ import {
   attention_classify_locus_diff,
   attention_decide_focus,
   attention_decide_rest,
+  attention_is_active_verb,
   attention_is_presence_alive,
   attention_leave_keeps_prev,
   attention_live_frame_target_mode,
@@ -21,6 +22,9 @@ const REST_ACTIONS = ["clear", "keep_prev", "emit_resting"] as const;
 const DIFF_ACTIONS = ["noop", "evict_prev", "evict_and_focus", "focus_next"] as const;
 
 export const attentionVerbCode = (verb: string): number => VERB_CODES[verb] ?? 7;
+
+export const attentionIsActiveVerb = (verb: string): boolean =>
+  attention_is_active_verb(attentionVerbCode(verb));
 
 export function attentionResolvePhaseSince(i: {
   readonly hasPrev: boolean;

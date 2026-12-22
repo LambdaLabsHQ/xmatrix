@@ -3,6 +3,7 @@ import {
   channel_about_name_decision,
   channel_about_trigger_delay_ms,
   channel_about_watermark_staleness,
+  channel_about_write_supersedes,
 } from "#mbt";
 import { clampInt, i64, num } from "./primitives.js";
 
@@ -91,4 +92,24 @@ export function channelAboutWatermarkStaleness(i: {
     hasThroughRev ? clampAboutNat(i.throughContentRevision) : 0,
   ) as { behind: boolean; newer_messages: number; edited_since: boolean };
   return { behind: raw.behind, newerMessages: raw.newer_messages, editedSince: raw.edited_since };
+}
+
+export function channelAboutWriteSupersedes(i: {
+  readonly incomingSequence: number;
+  readonly incomingContentRevision?: number;
+  readonly existingSequence?: number;
+  readonly existingContentRevision?: number;
+}): boolean {
+  const hasIncomingRev = i.incomingContentRevision !== undefined && Number.isSafeInteger(i.incomingContentRevision);
+  const hasExistingSeq = i.existingSequence !== undefined && Number.isSafeInteger(i.existingSequence);
+  const hasExistingRev = i.existingContentRevision !== undefined && Number.isSafeInteger(i.existingContentRevision);
+  return channel_about_write_supersedes(
+    clampAboutNat(i.incomingSequence),
+    hasIncomingRev,
+    hasIncomingRev ? clampAboutNat(i.incomingContentRevision) : 0,
+    hasExistingSeq,
+    hasExistingSeq ? clampAboutNat(i.existingSequence) : 0,
+    hasExistingRev,
+    hasExistingRev ? clampAboutNat(i.existingContentRevision) : 0,
+  );
 }

@@ -11,6 +11,8 @@
  *      references to dropped/retired tables).
  *   2. Every `INSERT INTO <schema>.<table> (col1, col2, ...)` column exists
  *      on that live table.
+ *   3. Every `UPDATE <schema>.<table> SET col = ...` and `ON CONFLICT (...)` /
+ *      `DO UPDATE SET col = ...` target column exists on that live table.
  *
  * Runs offline in <500ms with zero live PostgreSQL instance required.
  */
@@ -57,11 +59,12 @@ function splitTopLevelCommas(body) {
   return parts;
 }
 
-function extractCreateBody(sql, openParenIdx) {
+const SET_TERMINATOR_RE = /^(?:FROM|WHERE|RETURNING|ORDER|LIMIT|GROUP|HAVING|UNION|INTERSECT|EXCEPT)\b/iu;
+
+function scanSqlUntil(sql, startIdx, stopOnSetTerminator, stopOnSemicolon = true) {
   let depth = 0;
   let inStr = false;
-  let begin = -1;
-  for (let i = openParenIdx; i < sql.length; i += 1) {
+  for (let i = startIdx; i < sql.length; i += 1) {
     const ch = sql[i];
     if (ch === "'") {
       inStr = !inStr;
@@ -69,14 +72,42 @@ function extractCreateBody(sql, openParenIdx) {
     }
     if (inStr) continue;
     if (ch === "(") {
-      if (depth === 0) begin = i + 1;
       depth += 1;
     } else if (ch === ")") {
+      if (depth === 0) return sql.slice(startIdx, i);
       depth -= 1;
-      if (depth === 0 && begin !== -1) return sql.slice(begin, i);
+    } else if (depth === 0) {
+      if (stopOnSemicolon && ch === ";") return sql.slice(startIdx, i);
+      if (stopOnSetTerminator && /\s/u.test(ch) && SET_TERMINATOR_RE.test(sql.slice(i + 1))) {
+        return sql.slice(startIdx, i);
+      }
     }
   }
-  return "";
+  return stopOnSemicolon ? sql.slice(startIdx) : "";
+}
+
+const extractCreateBody = (sql, openParenIdx) =>
+  sql[openParenIdx] === "(" ? scanSqlUntil(sql, openParenIdx + 1, false, false) : "";
+const extractSetClause = (sql, startIdx) => scanSqlUntil(sql, startIdx, true);
+const extractStatementTail = (sql, startIdx) => scanSqlUntil(sql, startIdx, false);
+
+function extractSetColumns(setClause) {
+  const cols = [];
+  for (const rawAssign of splitTopLevelCommas(setClause)) {
+    const item = rawAssign.trim();
+    if (!item || !item.includes("=")) continue;
+    const tuple = /^\(([^()]+)\)\s*=/u.exec(item);
+    if (tuple) {
+      for (const rawCol of tuple[1].split(",")) {
+        const col = rawCol.trim().replace(/^"|"$/gu, "").toLowerCase();
+        if (/^[a-z_][a-z0-9_]*$/u.test(col)) cols.push(col);
+      }
+      continue;
+    }
+    const single = /^"?([a-z_][a-z0-9_]*)"?\s*=/iu.exec(item);
+    if (single) cols.push(single[1].toLowerCase());
+  }
+  return cols;
 }
 
 export function buildSchemaFromMigrations(migrationsDir) {
@@ -167,6 +198,22 @@ export function checkDbSqlSchema({
   const violations = [];
   let tableRefsChecked = 0;
   let insertColumnsChecked = 0;
+  let updateColumnsChecked = 0;
+  let conflictColumnsChecked = 0;
+
+  const checkSetCols = (table, cols, setClause, rel, line, rule) => {
+    for (const col of extractSetColumns(setClause)) {
+      updateColumnsChecked += 1;
+      if (!cols.has(col)) {
+        violations.push({
+          file: rel,
+          line,
+          rule,
+          message: `UPDATE '${table}' SET references unknown column '${col}'.`,
+        });
+      }
+    }
+  };
 
   for (const full of files) {
     const rel = relative(rootDir, full).replaceAll("\\", "/");
@@ -224,6 +271,38 @@ export function checkDbSqlSchema({
                 });
               }
             }
+            const stmtTail = extractStatementTail(text, m.index + m[0].length);
+            const conflictMatch = /\bON\s+CONFLICT\s*\(([^()]+)\)/iu.exec(stmtTail);
+            if (conflictMatch) {
+              for (const rawTarget of conflictMatch[1].split(",")) {
+                const token = rawTarget.trim().split(/\s+/u)[0]?.replace(/^"|"$/gu, "").toLowerCase() ?? "";
+                if (!token || !/^[a-z_][a-z0-9_]*$/u.test(token)) continue;
+                conflictColumnsChecked += 1;
+                if (!cols.has(token)) {
+                  violations.push({
+                    file: rel,
+                    line,
+                    rule: "unknown-sql-conflict-column",
+                    message: `ON CONFLICT on '${table}' references unknown column '${token}'.`,
+                  });
+                }
+              }
+            }
+            const doUpdateMatch = /\bDO\s+UPDATE\s+SET\s+/iu.exec(stmtTail);
+            if (doUpdateMatch) {
+              const setClause = extractSetClause(stmtTail, doUpdateMatch.index + doUpdateMatch[0].length);
+              checkSetCols(table, cols, setClause, rel, line, "unknown-sql-update-column");
+            }
+          }
+
+          for (const m of text.matchAll(
+            /\bUPDATE\s+(?:ONLY\s+)?((?:control|data)\.[a-z_][a-z0-9_]*)\b(?:\s+(?:AS\s+)?(?!SET\b)[a-z_][a-z0-9_]*)?\s+SET\s+/giu,
+          )) {
+            const table = m[1].toLowerCase();
+            const cols = schema.get(table);
+            if (!cols) continue;
+            const setClause = extractSetClause(text, m.index + m[0].length);
+            checkSetCols(table, cols, setClause, rel, line, "unknown-sql-update-column");
           }
         }
       }
@@ -238,6 +317,8 @@ export function checkDbSqlSchema({
     liveTables: schema.size,
     tableRefsChecked,
     insertColumnsChecked,
+    updateColumnsChecked,
+    conflictColumnsChecked,
     violations,
   };
 }
@@ -251,6 +332,6 @@ if (invokedDirectly) {
     exit(1);
   }
   console.log(
-    `OK: SQL schema verified (${report.liveTables} tables/views, ${report.tableRefsChecked} table refs, ${report.insertColumnsChecked} INSERT cols) in ${Date.now() - startMs}ms`,
+    `OK: SQL schema verified (${report.liveTables} tables/views, ${report.tableRefsChecked} table refs, ${report.insertColumnsChecked} INSERT cols, ${report.updateColumnsChecked} UPDATE cols, ${report.conflictColumnsChecked} ON CONFLICT cols) in ${Date.now() - startMs}ms`,
   );
 }

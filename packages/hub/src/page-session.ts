@@ -61,13 +61,19 @@ const SCHEDULE_LINE_PROBLEM = "Schedule lines no longer run. Write this as a pro
 /** Where sessions before the document kept plain markdown; read once to convert them. */
 const LEGACY_MARKDOWN_TEXT = "markdown";
 
-export const PAGE_MESSAGE_SYNC = 0;
-export const PAGE_MESSAGE_AWARENESS = 1;
-/** Server → client JSON notices: committed revisions, errors. */
-export const PAGE_MESSAGE_NOTICE = 2;
-/** WebSocket close code when the server rebuilt a fresh Y.Doc lineage and clients must remount a fresh Y.Doc. */
-export const PAGE_SESSION_LINEAGE_RESET_CLOSE_CODE = 4009;
-const PAGE_SESSION_META_MAP = "__xmatrix_meta";
+import {
+  PAGE_MESSAGE_AWARENESS,
+  PAGE_MESSAGE_NOTICE,
+  PAGE_MESSAGE_SYNC,
+  PAGE_SESSION_LINEAGE_RESET_CLOSE_CODE,
+  PAGE_SESSION_META_MAP,
+} from "@xmatrix/protocol";
+export {
+  PAGE_MESSAGE_AWARENESS,
+  PAGE_MESSAGE_NOTICE,
+  PAGE_MESSAGE_SYNC,
+  PAGE_SESSION_LINEAGE_RESET_CLOSE_CODE,
+};
 
 export interface PageSessionPrincipal {
   kind: "user" | "agent";

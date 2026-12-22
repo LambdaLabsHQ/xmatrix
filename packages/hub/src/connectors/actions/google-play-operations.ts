@@ -8,7 +8,19 @@ import { buildApprovalPreview } from "../approval-diff";
 import { ProviderRequestError } from "../http";
 import { record, text } from "../event-format";
 import type { MailAttachment } from "../gmail-attachments";
-import { applySelectProjection, parseSelectProjection, type SelectProjection } from "../select-projection";
+import { parseSelectProjection, type SelectProjection } from "../select-projection";
+import {
+  cleanOpenApiValue,
+  formatOpenApiOperationList,
+  formatOpenApiOutput,
+  hasOwn,
+  isSafeOpenApiObject,
+  OPENAPI_MAX_INPUT,
+  openApiProblem,
+  rejectOpenApiSecrets,
+  stripOpenApiSecrets,
+  walkOpenApiSchemaSelector,
+} from "./openapi-catalog";
 
 /*
  * The whole pinned androidpublisher v3 surface (docs/connectors/google-play.md):
@@ -17,39 +29,24 @@ import { applySelectProjection, parseSelectProjection, type SelectProjection } f
  * sends the bytes to; the token never leaves the Hub.
  */
 
-const SECRET = /password|privatekey|authorization|cookie|secret|apikey|accesstoken|refreshtoken/iu;
 const OPERATION = /^[a-z][A-Za-z0-9]*(?:\.[A-Za-z][A-Za-z0-9]*){1,6}$/u;
-const LIMIT = { output: 12_000, input: 16_000 } as const;
 const MAX_FILE_BODY = 1024 * 1024;
-const reject = (message: string): never => { throw new ProviderRequestError(400, message); };
-const isObject = (value: unknown) => value !== null && typeof value === "object" && !Array.isArray(value);
-
-function withoutSecrets(value: unknown, depth = 0): unknown {
-  if (depth > 24) return "[depth limit]";
-  if (Array.isArray(value)) return value.map(item => withoutSecrets(item, depth + 1));
-  if (!isObject(value)) return value;
-  return Object.fromEntries(Object.entries(value as object).filter(([key]) => !SECRET.test(key)).map(([key, child]) => [key, withoutSecrets(child, depth + 1)]));
-}
-
-function namesSecret(value: unknown, depth = 0): boolean {
-  if (depth > 24 || !value || typeof value !== "object") return false;
-  return Object.entries(value).some(([key, child]) => SECRET.test(key) || namesSecret(child, depth + 1));
-}
+const reject = openApiProblem;
+const isObject = isSafeOpenApiObject;
+const withoutSecrets = (value: unknown) => stripOpenApiSecrets(value);
 
 export function playCleanValue(value: unknown, select?: SelectProjection): unknown {
-  const cleaned = withoutSecrets(value);
-  return select ? applySelectProjection(cleaned, select) : cleaned;
+  return cleanOpenApiValue(value, select);
 }
 
 export function playOutput(value: unknown, select?: SelectProjection): string {
-  const json = JSON.stringify(playCleanValue(value, select), null, 2) ?? "{}";
-  return quoteRetrievedText(json.length <= LIMIT.output ? json : `${json.slice(0, LIMIT.output)}\n[output truncated; narrow with select or a smaller page]`);
+  return formatOpenApiOutput(value, select, { emptyFallback: "{}" });
 }
 
 /** `<operation> {"path":…,"query":…,"body":…}` plus, for a write, the plan's `digest`; an upload names its `size` and `contentType`. */
 function parse(keys: readonly string[]) {
   return (statement: ConnectorActionStatement): Record<string, string> | string => {
-    if (!OPERATION.test(statement.target) || !Object.hasOwn(PLAY_OPERATIONS, statement.target) || statement.text.length > LIMIT.input) {
+    if (!OPERATION.test(statement.target) || !hasOwn(PLAY_OPERATIONS, statement.target) || statement.text.length > OPENAPI_MAX_INPUT) {
       return "name an operation from api_operations, then its JSON request (at most 16000 characters)";
     }
     const fields = jsonFields(statement.text.trim() || "{}");
@@ -59,8 +56,8 @@ function parse(keys: readonly string[]) {
     if (fields.digest !== undefined && (typeof fields.digest !== "string" || !/^[a-f0-9]{64}$/u.test(fields.digest))) return "digest must be the SHA-256 from api_plan";
     if (fields.select !== undefined && (typeof fields.select !== "string" || !fields.select.trim())) return "select must be a projection string";
     if (fields.intent !== undefined && (typeof fields.intent !== "string" || !fields.intent.trim() || fields.intent.length > 240)) return "intent must be 1-240 characters";
-    if (namesSecret(fields)) return "credentials cannot be supplied through API commands";
     try {
+      rejectOpenApiSecrets(fields, "credentials cannot be supplied through API commands");
       if (typeof fields.select === "string") parseSelectProjection(fields.select);
       playRequest(statement.target, fields as PlayInput);
     } catch (error) { return error instanceof Error ? error.message : "invalid API request"; }
@@ -92,7 +89,8 @@ async function attachedBody(context: ConnectorActionContext, input: Record<strin
     if (error instanceof ProviderRequestError) throw error;
     reject(`${file.name} is not a UTF-8 JSON file holding the request body`);
   }
-  if (!isObject(body) || namesSecret(body)) reject(`${file.name} must hold the request body as one JSON object, without credentials`);
+  if (!isObject(body)) reject(`${file.name} must hold the request body as one JSON object, without credentials`);
+  rejectOpenApiSecrets(body, `${file.name} must hold the request body as one JSON object, without credentials`);
   return { file, body };
 }
 
@@ -181,8 +179,13 @@ export const GOOGLE_PLAY_OPERATION_ACTIONS: Record<string, ConnectorAction> = {
       const rows = Object.entries(PLAY_OPERATIONS).filter(([id, operation]) => words.every(word => `${id} ${operation.path}`.toLowerCase().includes(word)));
       const line = ([id, operation]: [string, (typeof PLAY_OPERATIONS)[string]]) =>
         [id, operation.method, operation.path.replace("/androidpublisher/v3/", ""), operation.upload ? "upload" : "", operation.deprecated ? "deprecated" : ""].filter(Boolean).join("\t");
-      return { summary: `Google Play discovery ${PLAY_REVISION}: ${rows.length} matching operations. Use api_schema for exact parameters and bodies.\n` +
-        quoteRetrievedText(rows.slice(0, 80).map(line).join("\n") + (rows.length > 80 ? "\n[showing 80; narrow the search]" : "")) };
+      return {
+        summary: formatOpenApiOperationList(
+          `Google Play discovery ${PLAY_REVISION}: ${rows.length} matching operations. Use api_schema for exact parameters and bodies.`,
+          rows.map(line),
+          "narrow the search",
+        ),
+      };
     },
   },
   api_schema: {
@@ -190,12 +193,8 @@ export const GOOGLE_PLAY_OPERATION_ACTIONS: Record<string, ConnectorAction> = {
     parse: statement => /^[A-Za-z][A-Za-z0-9_.]{0,199}$/u.test(statement.target) && /^[A-Za-z0-9_.]{0,200}$/u.test(statement.text.trim())
       ? { name: statement.target, selector: statement.text.trim() } : "name an operation or a schema, optionally followed by a dotted field path",
     async execute(_context, input) {
-      let schema: unknown = Object.hasOwn(PLAY_OPERATIONS, input.name!) ? PLAY_OPERATIONS[input.name!] : resolvePlaySchema({ $ref: input.name! });
-      for (const part of input.selector?.split(".").filter(Boolean) ?? []) {
-        if (text(record(schema).$ref)) schema = resolvePlaySchema({ $ref: text(record(schema).$ref) });
-        if (!isObject(schema) || !Object.hasOwn(schema as object, part)) reject("That schema field does not exist");
-        schema = (schema as Record<string, unknown>)[part];
-      }
+      const root: unknown = hasOwn(PLAY_OPERATIONS, input.name!) ? PLAY_OPERATIONS[input.name!] : resolvePlaySchema({ $ref: input.name! });
+      const schema = walkOpenApiSchemaSelector(root, input.selector, (ref) => resolvePlaySchema({ $ref: ref }));
       return { summary: `Google Play discovery ${PLAY_REVISION}; a $ref names a schema to read with api_schema:<name>.\n${playOutput(schema)}` };
     },
   },

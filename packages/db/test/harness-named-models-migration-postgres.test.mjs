@@ -1,4 +1,5 @@
-import { integration, migrationFixture } from "./postgres-database.fixture.mjs";
+import { integration } from "./postgres-database.fixture.mjs";
+import { migrationFixture } from "./postgres-migration.fixture.mjs";
 import assert from "node:assert/strict";
 
 // 0082 removes persisted model entries equal to their own row's harness name,

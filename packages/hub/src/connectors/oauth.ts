@@ -239,7 +239,15 @@ async function tokenRequest(client: OAuthClient, grant: Record<string, string>, 
     const payload = await providerJson(oauth.tokenUrl, { method: "POST",
       headers: { authorization: `Basic ${btoa(`${client.clientSecret}:`)}`, "content-type": "application/x-www-form-urlencoded" },
       body: new URLSearchParams(stripeGrant), describeError: () => "Stripe OAuth token request failed" }).catch(error => {
-        if (error instanceof ProviderRequestError) throw new ProviderRequestError(error.status, "Stripe token exchange failed");
+        if (error instanceof ProviderRequestError) {
+          throw new ProviderRequestError(
+            error.status,
+            "Stripe token exchange failed",
+            error.failureKind,
+            error.retryAfterMs,
+            error.providerErrorCode,
+          );
+        }
         throw error;
       });
     if (typeof payload.access_token !== "string" || !payload.access_token) {

@@ -1,5 +1,5 @@
 import { ServiceUnavailable } from "./error-contract";
-import { relayRuntimeLocationHint } from "./relay-authority-locator";
+import { getLocatedDurableObjectStub, relayRuntimeLocationHint } from "./relay-authority-locator";
 import type { Env } from "./types";
 import type { ScheduledStep } from "./postgres-agent-launch-schedule";
 
@@ -47,8 +47,7 @@ export async function wakeAgentLaunchChannel(channels: DurableObjectNamespace | 
   target: { channelId: string; launchIds?: readonly string[]; shardId?: string;
     work?: readonly ScheduledStep[]; locationHint?: DurableObjectLocationHint }): Promise<Response> {
   if (!channels) throw new AgentLaunchHandoverUnavailable();
-  const id = channels.idFromName(target.channelId);
-  const stub = target.locationHint ? channels.get(id, { locationHint: target.locationHint }) : channels.get(id);
+  const stub = getLocatedDurableObjectStub(channels, target.channelId, target.locationHint);
   return stub.fetch("https://agent-launch.internal/wake", {
     method: "POST", headers: { "content-type": "application/json" },
     body: JSON.stringify({ channelId: target.channelId, launchIds: target.launchIds ?? [],

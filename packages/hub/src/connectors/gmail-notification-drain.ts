@@ -191,7 +191,15 @@ export async function drainGmailNotifications(env: Env) {
         (!!error && typeof error==="object" && "code" in error && (error as {code:unknown}).code==="gmail_routing_unavailable");
       const unavailable = isDatabaseUnavailableError(error);
       if (unavailable) dbUnavailable = true;
-      if(!revoked && !fenced)reportGmailNotificationFailure(error);
+      // XMATRIX-HUB-DP: a single transient upstream TimeoutError on the first durable
+      // attempt is already scheduled for automatic retry; warn locally and escalate to
+      // Sentry if a subsequent retry attempt still times out so persistent stalls surface.
+      const firstAttemptTimeout = !unavailable && error instanceof Error && error.name === "TimeoutError" && job.attempts === 1;
+      if (firstAttemptTimeout) {
+        console.warn("Gmail notification pass timed out on first attempt; retry scheduled", { attempt: job.attempts });
+      } else if (!revoked && !fenced) {
+        reportGmailNotificationFailure(error, { attempt: job.attempts });
+      }
       if(revoked && await repository.current(job)) {
         try {await post(env,job,notice(job,`stopped:${job.id}`,`${job.selection.address}: Gmail notifications need attention. Turn notifications on again in Apps → Gmail; existing search, read and reply remain available.`));}
         catch {await repository.finish(job,"retry");return;}

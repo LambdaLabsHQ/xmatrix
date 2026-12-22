@@ -73,3 +73,28 @@ export function attachmentKind(mimeType: string, name = ""): AttachmentKind {
 export const PAGE_MEDIA_TYPES: Readonly<Record<string, string>> = Object.freeze(Object.fromEntries(
   ENTRIES.filter((entry) => entry.page).flatMap((entry) => entry.extensions.map((extension) => [extension, entry.type])),
 ));
+
+const INLINE_MEDIA_PREFIXES = ["image/", "video/", "audio/"] as const;
+
+function isSafeInlineEntry(entry: MediaTypeEntry): boolean {
+  return INLINE_MEDIA_PREFIXES.some((prefix) => entry.type.startsWith(prefix)) && !entry.type.includes("svg");
+}
+
+/**
+ * Non-markup raster images and playable audio/video derived directly from
+ * `media-types.json` that browsers can safely render inline as subresources
+ * (deliberately excludes SVG, HTML, XML, and every active document type).
+ */
+export const SAFE_INLINE_PRODUCT_MEDIA_TYPES: ReadonlySet<string> = new Set(
+  ENTRIES.filter(isSafeInlineEntry).flatMap((entry) => [entry.type, ...(entry.aliases ?? [])]),
+);
+
+/**
+ * Non-active document/data MIME types derived directly from `media-types.json`
+ * (plus `application/octet-stream`), preserved only when paired with forced
+ * `Content-Disposition: attachment`, `nosniff`, and sandboxed CSP.
+ */
+export const SAFE_ATTACHMENT_ONLY_MEDIA_TYPES: ReadonlySet<string> = new Set([
+  ...ENTRIES.filter((entry) => !isSafeInlineEntry(entry)).flatMap((entry) => [entry.type, ...(entry.aliases ?? [])]),
+  "application/octet-stream",
+]);
