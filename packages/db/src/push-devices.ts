@@ -1,27 +1,17 @@
 import { sha256Hex } from "@xmatrix/protocol";
-
 import type { AuthorityDatabase } from "./contracts.js";
-import { ControlError } from "./control-error.js";
+import { ControlError, defineControlError } from "./control-error.js";
 import { RESOURCE_PAGE_SIZE, resourcePages } from "./resource-pages.js";
+import { compact } from "./row-codec.js";
 
 export type PushPlatform = "apns" | "fcm" | "webpush";
-
-/** One place a person can be reached by push: a phone's token or a browser's subscription. */
 export interface PushDevice {
-  deviceId: string;
-  userId: string;
-  platform: PushPlatform;
-  /** The APNs or FCM token, or a Web Push subscription's endpoint. */
-  token: string;
-  /** A Web Push subscription's keys; absent for a phone. */
-  keys?: { p256dh: string; auth: string };
-  /** Set on an APNs device that is the Mac app, which Apple addresses under its own topic. */
-  app?: "mac";
+  deviceId: string; userId: string; platform: PushPlatform; token: string;
+  keys?: { p256dh: string; auth: string }; app?: "mac";
 }
 
-export class PushDeviceError extends ControlError {
-  override name = "PushDeviceError";
-}
+export const PushDeviceError = defineControlError("PushDeviceError", ControlError);
+export type PushDeviceError = InstanceType<typeof PushDeviceError>;
 
 // These bound individual database operations, never registered devices.
 const PUSH_DEVICE_BATCH = { users: 500, retirement: 1000 };
@@ -111,10 +101,10 @@ export class PostgresPushDeviceRepository {
         values: [users, after?.[0] ?? null, after?.[1] ?? null, RESOURCE_PAGE_SIZE], maxRows: RESOURCE_PAGE_SIZE }),
         (row): [string, string] => [row.cursor_at, row.device_id])) rows.push(...page);
       }
-      return rows.map((row) => ({
+      return rows.map((row) => compact({
         deviceId: row.device_id, userId: row.user_id, platform: row.platform, token: row.token,
-        ...(row.platform === "webpush" ? { keys: pushKeys(row.keys_json) } : {}),
-        ...(row.platform === "apns" && (row.keys_json as { app?: unknown } | null)?.app === "mac" ? { app: "mac" as const } : {}),
+        keys: row.platform === "webpush" ? pushKeys(row.keys_json) : undefined,
+        app: row.platform === "apns" && (row.keys_json as { app?: unknown } | null)?.app === "mac" ? ("mac" as const) : undefined,
       }));
     });
   }

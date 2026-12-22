@@ -1,8 +1,8 @@
-import type { QueryResultRow } from "pg";
 import type { DatabaseTransaction } from "./contracts.js";
 import { channelCapabilityPredicate } from "./channel-capability-policy.js";
 import { NORN_REMOVED_FROM_PAGE } from "./norn-program-constants.js";
 import { commitRuntime, expireInstanceTraceAccess } from "./runtime-control-shared.js";
+import { execQuery, queryRows } from "./space-members.js";
 import { parseAgentStopCommand } from "@xmatrix/protocol";
 import { resolveMessageAgentTargets } from "./message-agent-targets.js";
 import { messageSpeechSql } from "./message-attention-wait.js";
@@ -24,51 +24,49 @@ export type ChannelStopScope = { kind: "channel" } | { kind: "run"; runId: strin
  * A Human without `runtime_terminalize` fences nothing; the message still
  * commits and the Hub reports the refusal as before.
  */
+const TERMINALIZE_USER_PREDICATE = channelCapabilityPredicate({
+  capability: "runtime_terminalize", channelAlias: "c", principalKindSql: "'user'", principalIdSql: "$3::text",
+});
+
 export async function fenceChannelRunsForStop(tx: DatabaseTransaction, input: {
   spaceId: string; channelId: string; actorUserId: string; sourceMessageId: string; at: string;
   scope: ChannelStopScope;
 }): Promise<number> {
   const stopRequest = { sourceMessageId: input.sourceMessageId, actorUserId: input.actorUserId,
     requestedAt: input.at };
-  await tx.query({ name: "channel_stop_quota_wait_v1", text: `UPDATE data.agent_quota_retries q
+  const targetRunId = input.scope.kind === "run" ? input.scope.runId : null;
+  await execQuery(tx, "channel_stop_quota_wait_v1", `UPDATE data.agent_quota_retries q
     SET state='cancelled',next_check_at=NULL,updated_at=clock_timestamp() FROM data.channels c
     WHERE q.space_id=$1 AND q.channel_id=$2 AND c.space_id=q.space_id AND c.channel_id=q.channel_id
       AND (q.state IN ('offered','waiting','dispatching') OR (q.state='dispatched' AND EXISTS (
         SELECT 1 FROM data.agent_reborn_intents pending WHERE pending.channel_id=q.channel_id
           AND pending.state IN ('waiting','prepared') AND pending.run_input_json->'quotaRetry'->>'id'=q.retry_id)))
-      AND ($4::text IS NULL OR q.source_run_id=$4)
-      AND ${channelCapabilityPredicate({ capability: "runtime_terminalize", channelAlias: "c",
-        principalKindSql: "'user'", principalIdSql: "$3::text" })}`,
-    values: [input.spaceId,input.channelId,input.actorUserId,input.scope.kind==="run"?input.scope.runId:null],maxRows:0 });
+      AND ($4::text IS NULL OR q.source_run_id=$4) AND ${TERMINALIZE_USER_PREDICATE}`,
+    [input.spaceId, input.channelId, input.actorUserId, targetRunId]);
   // Automatic and explicit choices may commit before their declaration reaches
   // admission. A stop of the Channel cancels those intents even with no Run.
   // The append and choice hold the Channel lock, so a later deliberate pick
   // is new intent, while a delayed dispatch cannot pass this source recheck.
-  if (input.scope.kind === "channel") await tx.query({ name: "channel_stop_pending_asks_v1", text: `UPDATE data.first_message_launch_choices choice
-    SET failure_code='message_ask_stopped',updated_at=clock_timestamp()
-    FROM data.channels c WHERE choice.space_id=$1 AND choice.channel_id=$2
-      AND c.space_id=choice.space_id AND c.channel_id=choice.channel_id
-      AND choice.source_input_version IS NOT NULL AND choice.summoned_at IS NULL AND choice.failure_code IS NULL
-      AND ${channelCapabilityPredicate({ capability: "runtime_terminalize", channelAlias: "c",
-        principalKindSql: "'user'", principalIdSql: "$3::text" })}`,
-  values: [input.spaceId, input.channelId, input.actorUserId], maxRows: 0 });
-  // A stop of the Channel also ends its Norn programs (including any draining after block removal): their next pass cancels what they left open.
-  if (input.scope.kind === "channel") await tx.query({ name: "channel_stop_norn_programs_v2", text: `UPDATE data.norn_programs program
-    SET stop_reason='Stopped in the conversation',updated_at=clock_timestamp()
-    FROM data.channels c WHERE program.space_id=$1 AND program.channel_id=$2
-      AND c.space_id=program.space_id AND c.channel_id=program.channel_id
-      AND program.state='running' AND (program.stop_reason IS NULL OR program.stop_reason=$4)
-      AND ${channelCapabilityPredicate({ capability: "runtime_terminalize", channelAlias: "c",
-        principalKindSql: "'user'", principalIdSql: "$3::text" })}`,
-  values: [input.spaceId, input.channelId, input.actorUserId, NORN_REMOVED_FROM_PAGE], maxRows: 0 });
-  const fenced = await tx.query<QueryResultRow>({ name: "channel_stop_fence_v4", text: `WITH authorized AS (
-      SELECT c.channel_id FROM data.channels c WHERE c.space_id=$1 AND c.channel_id=$2
-        AND ${channelCapabilityPredicate({ capability: "runtime_terminalize", channelAlias: "c",
-          principalKindSql: "'user'", principalIdSql: "$3::text" })}
+  if (input.scope.kind === "channel") {
+    await execQuery(tx, "channel_stop_pending_asks_v1", `UPDATE data.first_message_launch_choices choice
+      SET failure_code='message_ask_stopped',updated_at=clock_timestamp()
+      FROM data.channels c WHERE choice.space_id=$1 AND choice.channel_id=$2
+        AND c.space_id=choice.space_id AND c.channel_id=choice.channel_id
+        AND choice.source_input_version IS NOT NULL AND choice.summoned_at IS NULL AND choice.failure_code IS NULL
+        AND ${TERMINALIZE_USER_PREDICATE}`, [input.spaceId, input.channelId, input.actorUserId]);
+    // A stop of the Channel also ends its Norn programs (including any draining after block removal): their next pass cancels what they left open.
+    await execQuery(tx, "channel_stop_norn_programs_v2", `UPDATE data.norn_programs program
+      SET stop_reason='Stopped in the conversation',updated_at=clock_timestamp()
+      FROM data.channels c WHERE program.space_id=$1 AND program.channel_id=$2
+        AND c.space_id=program.space_id AND c.channel_id=program.channel_id
+        AND program.state='running' AND (program.stop_reason IS NULL OR program.stop_reason=$4)
+        AND ${TERMINALIZE_USER_PREDICATE}`, [input.spaceId, input.channelId, input.actorUserId, NORN_REMOVED_FROM_PAGE]);
+  }
+  const fenced = await queryRows(tx, "channel_stop_fence_v4", `WITH authorized AS (
+      SELECT c.channel_id FROM data.channels c WHERE c.space_id=$1 AND c.channel_id=$2 AND ${TERMINALIZE_USER_PREDICATE}
     ), target AS (
       SELECT r.run_id FROM data.runs r JOIN authorized a ON a.channel_id=r.channel_id
-      WHERE r.status IN ('starting','running')
-        AND ($5::text IS NULL OR r.run_id=$5)
+      WHERE r.status IN ('starting','running') AND ($5::text IS NULL OR r.run_id=$5)
       ORDER BY r.run_id LIMIT ${CHANNEL_STOP_FENCE_LIMIT} FOR UPDATE OF r
     ), cancelled AS (
       UPDATE data.agent_launches l SET state='cancelled',retryable=FALSE,lease_owner=NULL,lease_until=NULL,
@@ -79,9 +77,7 @@ export async function fenceChannelRunsForStop(tx: DatabaseTransaction, input: {
       metadata_json=COALESCE(r.metadata_json,'{}'::jsonb) || jsonb_build_object('stopRequest',$4::jsonb)
     FROM target WHERE r.run_id=target.run_id
     RETURNING r.run_id,r.version,(SELECT i.instance_id FROM data.instances i WHERE i.run_id=r.run_id) AS instance_id`,
-  values: [input.spaceId, input.channelId, input.actorUserId, JSON.stringify(stopRequest),
-    input.scope.kind === "run" ? input.scope.runId : null],
-  maxRows: CHANNEL_STOP_FENCE_LIMIT });
+    [input.spaceId, input.channelId, input.actorUserId, JSON.stringify(stopRequest), targetRunId], CHANNEL_STOP_FENCE_LIMIT);
   for (const row of fenced) {
     await commitRuntime(tx, input.spaceId, { commandId: `channel-stop:${input.sourceMessageId}:${row.run_id}`
       .slice(0, 200), kind: "run_transition", entityId: row.run_id, entityVersion: Number(row.version),
