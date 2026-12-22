@@ -425,14 +425,14 @@ export class PostgresPageDocumentRepository extends PostgresPageRepositoryCore {
       return this.readInSpace(bounded(input.requestId, "requestId"), "page.conversation.memory_context", spaceId, (tx) => {
         let actor!: Actor;
         return executeHumanMemoryContextInTx({
-          tx, spaceId, conversationId, userId: input.principal.id, maxLinks: MAX_LINKS, maxTrailCandidatePages: 500,
+          tx, spaceId, conversationId, userId: input.principal.id, maxLinks: MAX_LINKS, maxPages: MAX_PAGES + 1,
+          trailLimit: input.trailLimit,
           includeChannelSidecars: input.includeChannelSidecars,
           includePrimaryActionRequestProbe: input.includePrimaryActionRequestProbe,
           onRole: (role, ok) => { actor = this.humanReadActor(input.principal, role, ok); },
-          loadTree: (ids) => this.accessibleTree(tx, spaceId, actor, ids, ids),
+          resolveTree: (ids, treeRows) => resolveAccessibleTreeRows(tx, spaceId, actor, ids, treeRows),
           pageMetaOf: (row) => ({ title: resolvedPageTitle(row.title), headRevision: Number(row.head_revision) }),
-          loadTrail: (accessiblePages) => listConversationCursorTrailInTx(tx, {
-            spaceId, conversationId, accessiblePages, ...(input.trailLimit !== undefined ? { limit: input.trailLimit } : {}) }),
+          loadFullTrailFallback: async () => (await this.readConversationTrailInTx(tx, spaceId, conversationId, actor, input.trailLimit)).entries,
           mapLink: (row) => linkOf(row as LinkRow),
         });
       }, input.resolvedPlacement);
