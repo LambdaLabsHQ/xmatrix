@@ -79,16 +79,13 @@ fn proxy_override_from_env(env: &BTreeMap<String, String>) -> Option<ProxyOverri
     let non_empty = |keys: &[&str]| {
         keys.iter().find_map(|key| {
             env.get(*key)
-                .map(|value| value.trim())
-                .filter(|value| !value.is_empty())
+                .and_then(|value| crate::non_empty_trimmed(value))
                 .map(str::to_string)
         })
     };
-    let proxy_url = non_empty(&["HTTPS_PROXY", "https_proxy", "ALL_PROXY", "all_proxy"])?;
-    let no_proxy = non_empty(&["NO_PROXY", "no_proxy"]);
     Some(ProxyOverride {
-        proxy_url,
-        no_proxy,
+        proxy_url: non_empty(&["HTTPS_PROXY", "https_proxy", "ALL_PROXY", "all_proxy"])?,
+        no_proxy: non_empty(&["NO_PROXY", "no_proxy"]),
     })
 }
 
@@ -310,13 +307,18 @@ async fn probe_harnesses(
     }
     let mut results = Map::new();
     let mut in_flight: tokio::task::JoinSet<(Vec<String>, Value)> = tokio::task::JoinSet::new();
-    for ((url, proxy), harnesses) in groups {
-        if in_flight.len() >= MAX_CONCURRENT_ENDPOINT_PROBES
-            && let Some(Ok((group_harnesses, reading))) = in_flight.join_next().await
-        {
+    let mut record = |joined: Result<(Vec<String>, Value), tokio::task::JoinError>| {
+        if let Ok((group_harnesses, reading)) = joined {
             for harness in group_harnesses {
                 results.insert(harness, reading.clone());
             }
+        }
+    };
+    for ((url, proxy), harnesses) in groups {
+        if in_flight.len() >= MAX_CONCURRENT_ENDPOINT_PROBES
+            && let Some(joined) = in_flight.join_next().await
+        {
+            record(joined);
         }
         let client = match proxy.as_ref() {
             Some(override_proxy) => build_probe_client(Some(override_proxy)),
@@ -331,11 +333,7 @@ async fn probe_harnesses(
         });
     }
     while let Some(joined) = in_flight.join_next().await {
-        if let Ok((group_harnesses, reading)) = joined {
-            for harness in group_harnesses {
-                results.insert(harness, reading.clone());
-            }
-        }
+        record(joined);
     }
     results
 }
@@ -497,13 +495,8 @@ async fn measure(
         hub_probe,
         probe_harnesses(client, harness_targets),
     );
-    let mut value = json!({"observedAt":timestamp(), "target":"cloudflare-speed",
-        "protocol":"https", "attempts":10, "failures":10 - samples.len()});
-    if let Some((median, p95, jitter)) = summary(&samples) {
-        value["latencyMedianMs"] = json!(median);
-        value["latencyP95Ms"] = json!(p95);
-        value["jitterMs"] = json!(jitter);
-    }
+    let mut value = endpoint_value(10, &samples);
+    value["target"] = json!("cloudflare-speed");
     if let Some(loss) = loss {
         value["packetLoss"] = loss;
     }
@@ -514,15 +507,16 @@ async fn measure(
         value["harnesses"] = Value::Object(harnesses);
     }
     if bandwidth && !samples.is_empty() {
-        let (mut down, loaded_down) = direction(client, false).await;
-        let (mut up, loaded_up) = direction(client, true).await;
-        if let (Some(sample), Some(ms)) = (&mut down, loaded_down) {
-            sample["loadedLatencyMs"] = json!(ms);
-        }
-        if let (Some(sample), Some(ms)) = (&mut up, loaded_up) {
-            sample["loadedLatencyMs"] = json!(ms);
-        }
-        *transfers = (down, up);
+        let with_loaded = |(mut sample, loaded): (Option<Value>, Option<f64>)| {
+            if let (Some(sample), Some(ms)) = (&mut sample, loaded) {
+                sample["loadedLatencyMs"] = json!(ms);
+            }
+            sample
+        };
+        *transfers = (
+            with_loaded(direction(client, false).await),
+            with_loaded(direction(client, true).await),
+        );
     }
     if let Some(down) = &transfers.0 {
         value["download"] = down.clone();

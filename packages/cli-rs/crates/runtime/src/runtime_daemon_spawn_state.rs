@@ -537,13 +537,8 @@ fn seal_daemon_update_recovery(tracker: &DaemonStateTracker) -> error::Result<()
     let snapshot = tracker.snapshot()?;
     let config_dir = tracker.config_dir();
     let config_path = config_dir.join("config.json");
-    let machine_id =
-        read_bounded_recovery_json(&config_path, MAX_RECOVERY_FILE_BYTES)?.and_then(|value| {
-            value
-                .get("machineId")
-                .and_then(serde_json::Value::as_str)
-                .map(str::to_string)
-        });
+    let machine_id = read_bounded_recovery_json(&config_path, MAX_RECOVERY_FILE_BYTES)?
+        .and_then(|v| v.str_field("machineId").map(str::to_string));
     let run_registry_path = config_dir.join("daemon-run-registry.json");
     let run_registry = digest_bounded_recovery_file(&run_registry_path, MAX_RECOVERY_FILE_BYTES)?;
     let runs_root = config_dir.join("runs");

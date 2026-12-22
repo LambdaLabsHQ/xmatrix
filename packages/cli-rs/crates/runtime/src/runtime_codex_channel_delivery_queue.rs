@@ -10,36 +10,18 @@ fn claude_stream_boundaries_from_line(line: &str) -> Vec<HeadlessRuntimeBoundary
     let Ok(value) = serde_json::from_str::<Value>(line.trim()) else {
         return Vec::new();
     };
-
-    match value.get("type").and_then(Value::as_str) {
-        Some("assistant") => {
-            let has_tool_use = value
-                .get("message")
-                .and_then(|message| message.get("content"))
-                .and_then(Value::as_array)
-                .map(|content| content.iter().any(claude_is_tool_use_block))
-                .unwrap_or(false);
-            if has_tool_use {
-                vec![HeadlessRuntimeBoundary::ClaudeToolUse]
-            } else {
-                Vec::new()
-            }
+    let content = || value.get("message").and_then(|m| m.arr_field("content"));
+    match value.str_field("type") {
+        Some("assistant") if content().is_some_and(|c| c.iter().any(claude_is_tool_use_block)) => {
+            vec![HeadlessRuntimeBoundary::ClaudeToolUse]
         }
         Some("user") => {
-            let tool_results = value
-                .get("message")
-                .and_then(|message| message.get("content"))
-                .and_then(Value::as_array)
-                .map(|content| {
-                    content
-                        .iter()
-                        .filter(|block| {
-                            block.get("type").and_then(Value::as_str) == Some("tool_result")
-                        })
-                        .count()
-                })
-                .unwrap_or(0);
-            vec![HeadlessRuntimeBoundary::ClaudeToolResult; tool_results]
+            let n = content().map_or(0, |c| {
+                c.iter()
+                    .filter(|b| b.str_field("type") == Some("tool_result"))
+                    .count()
+            });
+            vec![HeadlessRuntimeBoundary::ClaudeToolResult; n]
         }
         Some("result") => vec![HeadlessRuntimeBoundary::ClaudeResult],
         _ => Vec::new(),
@@ -54,14 +36,9 @@ async fn flush_headless_delivery_queue(
     if pending.is_empty() {
         return false;
     }
-
-    let mut payloads = Vec::with_capacity(pending.len());
-    while let Some(payload) = pending.pop_front() {
-        payloads.push(payload);
-    }
-
+    let payloads: Vec<String> = pending.drain(..).collect();
     let payload = if payloads.len() == 1 {
-        payloads.remove(0)
+        payloads.into_iter().next().unwrap_or_default()
     } else {
         format!(
             "Buffered xMatrix messages delivered at a safe boundary:\n\n{}",
@@ -337,14 +314,6 @@ fn inbound_channel_message_from_event(
     }
 }
 
-enum ChannelDeliveryPrep {
-    Continue,
-    Ready {
-        primary_channel_id: String,
-        inbound_messages: Vec<InboundChannelMessage>,
-    },
-}
-
 /// One channel-delivery ceremony for every vendor run loop: `None` when the
 /// event carried nothing for this run, else the batch to deliver.
 async fn next_channel_delivery(
@@ -354,21 +323,30 @@ async fn next_channel_delivery(
     event_rx: &mut mpsc::UnboundedReceiver<agent_instance_connection::AgentInstanceConnectionEvent>,
     pending_events: &mut VecDeque<agent_instance_connection::AgentInstanceConnectionEvent>,
 ) -> Option<(String, Vec<InboundChannelMessage>)> {
-    match prepare_channel_delivery_from_event(
-        event,
-        auto_join_channel_id,
-        agent,
+    let seed = inbound_channel_message_from_event(event).expect("channel delivery event");
+    if !runtime_accepts_channel_delivery(auto_join_channel_id, &seed.channel_id) {
+        return None;
+    }
+    let primary_channel_id = seed.channel_id.clone();
+    let mut inbound_messages = vec![seed];
+    drain_ready_inbound_channel_messages(
         event_rx,
         pending_events,
-    )
-    .await
-    {
-        ChannelDeliveryPrep::Continue => None,
-        ChannelDeliveryPrep::Ready {
-            primary_channel_id,
-            inbound_messages,
-        } => Some((primary_channel_id, inbound_messages)),
-    }
+        &primary_channel_id,
+        &mut inbound_messages,
+        Some(agent),
+    );
+    crate::runtime_live_output::set_default_reply_anchor(
+        Some(&primary_channel_id),
+        inbound_messages
+            .first()
+            .and_then(InboundChannelMessage::reply_anchor),
+    );
+    crate::runtime_live_output::set_human_turn(
+        Some(&primary_channel_id),
+        is_human_prompt_batch(&inbound_messages),
+    );
+    Some((primary_channel_id, inbound_messages))
 }
 
 fn is_channel_delivery_connection_event(
@@ -402,42 +380,6 @@ fn is_interactive_channel_delivery_connection_event(
     }
 }
 
-/// Shared accept / batch-drain prefix for vendor run loops.
-async fn prepare_channel_delivery_batch(
-    auto_join_channel_id: Option<&str>,
-    agent: &protocol::SerializedAgent,
-    event_rx: &mut mpsc::UnboundedReceiver<agent_instance_connection::AgentInstanceConnectionEvent>,
-    pending_events: &mut VecDeque<agent_instance_connection::AgentInstanceConnectionEvent>,
-    seed: InboundChannelMessage,
-) -> ChannelDeliveryPrep {
-    if !runtime_accepts_channel_delivery(auto_join_channel_id, &seed.channel_id) {
-        return ChannelDeliveryPrep::Continue;
-    }
-    let primary_channel_id = seed.channel_id.clone();
-    let mut inbound_messages = vec![seed];
-    drain_ready_inbound_channel_messages(
-        event_rx,
-        pending_events,
-        &primary_channel_id,
-        &mut inbound_messages,
-        Some(agent),
-    );
-    crate::runtime_live_output::set_default_reply_anchor(
-        Some(&primary_channel_id),
-        inbound_messages
-            .first()
-            .and_then(InboundChannelMessage::reply_anchor),
-    );
-    crate::runtime_live_output::set_human_turn(
-        Some(&primary_channel_id),
-        is_human_prompt_batch(&inbound_messages),
-    );
-    ChannelDeliveryPrep::Ready {
-        primary_channel_id,
-        inbound_messages,
-    }
-}
-
 fn is_human_prompt_batch(inbound_messages: &[InboundChannelMessage]) -> bool {
     inbound_messages.iter().any(|message| {
         message.from.kind.trim().eq_ignore_ascii_case("user")
@@ -445,18 +387,6 @@ fn is_human_prompt_batch(inbound_messages: &[InboundChannelMessage]) -> bool {
             && !message.message_id.starts_with("norn:")
             && !message.message_id.starts_with("scheduled-message:")
     })
-}
-
-async fn prepare_channel_delivery_from_event(
-    event: agent_instance_connection::AgentInstanceConnectionEvent,
-    auto_join_channel_id: Option<&str>,
-    agent: &protocol::SerializedAgent,
-    event_rx: &mut mpsc::UnboundedReceiver<agent_instance_connection::AgentInstanceConnectionEvent>,
-    pending_events: &mut VecDeque<agent_instance_connection::AgentInstanceConnectionEvent>,
-) -> ChannelDeliveryPrep {
-    let seed = inbound_channel_message_from_event(event).expect("channel delivery event");
-    prepare_channel_delivery_batch(auto_join_channel_id, agent, event_rx, pending_events, seed)
-        .await
 }
 
 /// Inputs in one turn must share a reply location. An instance-directed slash

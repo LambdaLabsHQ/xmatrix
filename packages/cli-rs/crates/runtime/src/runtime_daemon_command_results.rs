@@ -8,6 +8,7 @@
 //! written or read only means the command runs again under Hub's admission.
 use super::runtime_private_journal::{private, write_bytes};
 use super::runtime_send_journal::fingerprint;
+use crate::JsonExt;
 use serde_json::Value;
 use std::fs;
 use std::path::PathBuf;
@@ -125,14 +126,14 @@ impl DaemonCommandResults {
 }
 
 pub(super) fn is_quota_probe_result(result: &Value) -> bool {
-    result.get("type").and_then(Value::as_str) == Some("machine_quota_probe_result")
+    result.str_field("type") == Some("machine_quota_probe_result")
 }
 
 /// How long Hub may deliver a command again: a quota probe within a minute, a
 /// harness, text or worktree action within 10 minutes, anything else within
 /// 30 days. The margin past that covers an action still renewing its lease.
 fn redelivery_window(result: &Value) -> Duration {
-    match result.get("type").and_then(Value::as_str) {
+    match result.str_field("type") {
         Some("machine_quota_probe_result") => 5 * MINUTE,
         Some(
             "machine_harness_action_result"

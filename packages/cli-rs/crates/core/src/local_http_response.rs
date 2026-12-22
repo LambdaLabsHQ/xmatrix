@@ -1,5 +1,4 @@
-//! The local daemons exchange bounded HTTP/1.1 JSON requests and responses with
-//! explicit byte lengths so completion never depends on a later TCP FIN.
+//! Bounded HTTP/1.1 JSON framing for local daemon sockets.
 use crate::error::{CliError, Result};
 use std::collections::HashMap;
 use std::time::Duration;
@@ -25,6 +24,60 @@ impl LocalHttpRequest {
     }
 }
 
+async fn read_http_head<S: AsyncRead + Unpin, E>(
+    stream: &mut S,
+    max_header_bytes: usize,
+    on_io: impl Fn(std::io::Error) -> E,
+    on_eof: impl Fn() -> E,
+    on_too_large: impl Fn() -> E,
+) -> std::result::Result<(Vec<u8>, usize), E> {
+    let mut bytes = Vec::new();
+    let mut chunk = [0_u8; 4096];
+    loop {
+        let read = stream.read(&mut chunk).await.map_err(&on_io)?;
+        if read == 0 {
+            return Err(on_eof());
+        }
+        bytes.extend_from_slice(&chunk[..read]);
+        if let Some(end) = bytes.windows(4).position(|w| w == b"\r\n\r\n") {
+            return if end > max_header_bytes {
+                Err(on_too_large())
+            } else {
+                Ok((bytes, end))
+            };
+        }
+        if bytes.len() > max_header_bytes {
+            return Err(on_too_large());
+        }
+    }
+}
+
+async fn read_http_body<S: AsyncRead + Unpin, E>(
+    stream: &mut S,
+    mut bytes: Vec<u8>,
+    body_start: usize,
+    content_length: usize,
+    max_total: usize,
+    on_io: impl Fn(std::io::Error) -> E,
+    on_eof: impl Fn() -> E,
+    on_too_large: impl Fn() -> E,
+) -> std::result::Result<Vec<u8>, E> {
+    let mut chunk = [0_u8; 4096];
+    let target = body_start + content_length;
+    while bytes.len() < target {
+        let cap = (target - bytes.len()).min(chunk.len());
+        let read = stream.read(&mut chunk[..cap]).await.map_err(&on_io)?;
+        if read == 0 {
+            return Err(on_eof());
+        }
+        bytes.extend_from_slice(&chunk[..read]);
+        if bytes.len() > max_total {
+            return Err(on_too_large());
+        }
+    }
+    Ok(bytes[body_start..target].to_vec())
+}
+
 pub async fn read_local_http_request<S: AsyncRead + Unpin>(
     stream: &mut S,
     max_header_bytes: usize,
@@ -33,58 +86,15 @@ pub async fn read_local_http_request<S: AsyncRead + Unpin>(
     require_http_1_1: bool,
 ) -> std::result::Result<LocalHttpRequest, &'static str> {
     tokio::time::timeout(timeout, async {
-        let mut bytes = Vec::new();
-        let mut chunk = [0_u8; 4096];
         let max_total = max_header_bytes.saturating_add(max_body_bytes);
-        let (header_end, content_length) = loop {
-            let read = stream
-                .read(&mut chunk)
-                .await
-                .map_err(|_| "Failed to read local HTTP request")?;
-            if read == 0 {
-                return Err("Incomplete local HTTP request");
-            }
-            bytes.extend_from_slice(&chunk[..read]);
-            if let Some(end) = bytes.windows(4).position(|window| window == b"\r\n\r\n") {
-                if end > max_header_bytes {
-                    return Err("Local HTTP request is too large");
-                }
-                let header_str = std::str::from_utf8(&bytes[..end])
-                    .map_err(|_| "Local HTTP request headers are not UTF-8")?;
-                let content_length = header_str
-                    .lines()
-                    .skip(1)
-                    .find_map(|line| {
-                        let (key, value) = line.split_once(':')?;
-                        key.trim()
-                            .eq_ignore_ascii_case("content-length")
-                            .then(|| value.trim().parse::<usize>())
-                    })
-                    .transpose()
-                    .map_err(|_| "Invalid content-length")?
-                    .unwrap_or(0);
-                if content_length > max_body_bytes || end + 4 + content_length > max_total {
-                    return Err("Local HTTP request is too large");
-                }
-                break (end, content_length);
-            }
-            if bytes.len() > max_header_bytes {
-                return Err("Local HTTP request is too large");
-            }
-        };
-        while bytes.len() < header_end + 4 + content_length {
-            let read = stream
-                .read(&mut chunk)
-                .await
-                .map_err(|_| "Failed to read local HTTP request body")?;
-            if read == 0 {
-                return Err("Incomplete local HTTP request body");
-            }
-            bytes.extend_from_slice(&chunk[..read]);
-            if bytes.len() > max_total {
-                return Err("Local HTTP request is too large");
-            }
-        }
+        let (bytes, header_end) = read_http_head(
+            stream,
+            max_header_bytes,
+            |_| "Failed to read local HTTP request",
+            || "Incomplete local HTTP request",
+            || "Local HTTP request is too large",
+        )
+        .await?;
         let header_text = std::str::from_utf8(&bytes[..header_end])
             .map_err(|_| "Local HTTP request headers are not UTF-8")?;
         let mut lines = header_text.lines();
@@ -102,19 +112,38 @@ pub async fn read_local_http_request<S: AsyncRead + Unpin>(
         }
         let path = raw_path
             .split_once('?')
-            .map_or(raw_path, |(path, _)| path)
+            .map_or(raw_path, |(p, _)| p)
             .to_string();
         let mut headers = HashMap::new();
+        let mut content_length = 0usize;
         for line in lines {
             if let Some((key, value)) = line.split_once(':') {
-                headers.insert(key.trim().to_ascii_lowercase(), value.trim().to_string());
+                let (k, v) = (key.trim().to_ascii_lowercase(), value.trim());
+                if k == "content-length" {
+                    content_length = v.parse().map_err(|_| "Invalid content-length")?;
+                }
+                headers.insert(k, v.to_string());
             }
         }
+        if content_length > max_body_bytes || header_end + 4 + content_length > max_total {
+            return Err("Local HTTP request is too large");
+        }
+        let body = read_http_body(
+            stream,
+            bytes,
+            header_end + 4,
+            content_length,
+            max_total,
+            |_| "Failed to read local HTTP request body",
+            || "Incomplete local HTTP request body",
+            || "Local HTTP request is too large",
+        )
+        .await?;
         Ok(LocalHttpRequest {
             method,
             path,
             headers,
-            body: bytes[header_end + 4..header_end + 4 + content_length].to_vec(),
+            body,
         })
     })
     .await
@@ -148,69 +177,49 @@ pub async fn write_local_http_json_response<S: AsyncWrite + Unpin>(
 pub async fn read_local_http_response(
     reader: &mut (impl AsyncRead + Unpin),
 ) -> Result<(u16, Vec<u8>)> {
-    let mut bytes = Vec::new();
-    let (status, body_start, content_length) = loop {
-        if let Some(end) = bytes.windows(4).position(|window| window == b"\r\n\r\n") {
-            if end > 16 * 1024 {
-                return Err(invalid());
-            }
-            let headers = std::str::from_utf8(&bytes[..end]).map_err(|_| invalid())?;
-            let mut lines = headers.split("\r\n");
-            let mut status = lines.next().ok_or_else(invalid)?.split_whitespace();
-            if !matches!(status.next(), Some("HTTP/1.1" | "HTTP/1.0")) {
-                return Err(invalid());
-            }
-            let code = status.next().ok_or_else(invalid)?;
-            if code.len() != 3 || !code.bytes().all(|byte| byte.is_ascii_digit()) {
-                return Err(invalid());
-            }
-            let code: u16 = code.parse().map_err(|_| invalid())?;
-            let mut length = None;
-            for line in lines {
-                let (key, value) = line.split_once(':').ok_or_else(invalid)?;
-                if key.eq_ignore_ascii_case("transfer-encoding") {
-                    return Err(invalid());
-                }
-                if key.eq_ignore_ascii_case("content-length") {
-                    let value = value.trim();
-                    if length.is_some()
-                        || value.is_empty()
-                        || !value.bytes().all(|byte| byte.is_ascii_digit())
-                    {
-                        return Err(invalid());
-                    }
-                    let parsed: usize = value.parse().map_err(|_| invalid())?;
-                    if parsed > 64 * 1024 {
-                        return Err(invalid());
-                    }
-                    length = Some(parsed);
-                }
-            }
-            break (code, end + 4, length.ok_or_else(invalid)?);
-        }
-        if bytes.len() > 16 * 1024 {
-            return Err(invalid());
-        }
-        let mut chunk = [0_u8; 1024];
-        let count = reader.read(&mut chunk).await?;
-        if count == 0 {
-            return Err(invalid());
-        }
-        bytes.extend_from_slice(&chunk[..count]);
-    };
-    while bytes.len() < body_start + content_length {
-        let remaining = body_start + content_length - bytes.len();
-        let mut chunk = [0_u8; 4096];
-        let count = reader.read(&mut chunk[..remaining.min(4096)]).await?;
-        if count == 0 {
-            return Err(invalid());
-        }
-        bytes.extend_from_slice(&chunk[..count]);
+    let (bytes, end) = read_http_head(reader, 16 * 1024, CliError::Io, invalid, invalid).await?;
+    let headers = std::str::from_utf8(&bytes[..end]).map_err(|_| invalid())?;
+    let mut lines = headers.split("\r\n");
+    let mut status = lines.next().ok_or_else(invalid)?.split_whitespace();
+    if !matches!(status.next(), Some("HTTP/1.1" | "HTTP/1.0")) {
+        return Err(invalid());
     }
-    Ok((
-        status,
-        bytes[body_start..body_start + content_length].to_vec(),
-    ))
+    let code = status.next().ok_or_else(invalid)?;
+    if code.len() != 3 || !code.bytes().all(|b| b.is_ascii_digit()) {
+        return Err(invalid());
+    }
+    let status: u16 = code.parse().map_err(|_| invalid())?;
+    let mut length = None;
+    for line in lines {
+        let (key, value) = line.split_once(':').ok_or_else(invalid)?;
+        if key.eq_ignore_ascii_case("transfer-encoding") {
+            return Err(invalid());
+        }
+        if key.eq_ignore_ascii_case("content-length") {
+            let v = value.trim();
+            if length.is_some() || v.is_empty() || !v.bytes().all(|b| b.is_ascii_digit()) {
+                return Err(invalid());
+            }
+            let parsed: usize = v.parse().map_err(|_| invalid())?;
+            if parsed > 64 * 1024 {
+                return Err(invalid());
+            }
+            length = Some(parsed);
+        }
+    }
+    let content_length = length.ok_or_else(invalid)?;
+    let body = read_http_body(
+        reader,
+        bytes,
+        end + 4,
+        content_length,
+        end + 4 + content_length,
+        CliError::Io,
+        invalid,
+        invalid,
+    )
+    .await?;
+    Ok((status, body))
 }
 
 fn invalid() -> CliError {

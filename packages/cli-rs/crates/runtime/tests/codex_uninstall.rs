@@ -92,7 +92,10 @@ fn removes_standalone_user_local_codex_and_sibling_binary() {
             (
                 local_bin,
                 Box::new(move || {
-                    assert!(!codex.exists(), "standalone ~/.local/bin/codex should be removed");
+                    assert!(
+                        !codex.exists(),
+                        "standalone ~/.local/bin/codex should be removed"
+                    );
                     assert!(
                         !sibling.exists(),
                         "sibling ~/.local/bin/codex-code-mode-host should be removed"

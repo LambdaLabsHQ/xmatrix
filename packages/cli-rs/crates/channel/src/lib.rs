@@ -58,6 +58,7 @@ use xmatrix_cli_core::route_key;
 use xmatrix_cli_core::stdout::write_line;
 use xmatrix_cli_core::text_input::{self, TextRoutes, TextSource};
 use xmatrix_cli_core::wire_compat;
+use xmatrix_cli_core::wire_struct;
 use xmatrix_cli_core::{config, http};
 
 use crate::hub::{
@@ -70,13 +71,11 @@ const CHANNEL_FILE_ATTACHMENT_MAX_BYTES: u64 = xmatrix_cli_core::private_upload:
 const CHANNEL_HISTORY_PAGE_SIZE: usize = 200;
 const HISTORY_EAGER_ATTACHMENT_LIMIT: usize = 8;
 
-#[derive(Deserialize)]
-#[serde(rename_all = "camelCase")]
-struct ChannelHistoryResponse {
-    #[serde(default)]
-    messages: Vec<Value>,
-    #[serde(default)]
-    has_more: bool,
+wire_struct! {
+    struct ChannelHistoryResponse {
+        messages~: Vec<Value>,
+        has_more~: bool,
+    }
 }
 
 pub async fn cmd_channels(
@@ -514,28 +513,21 @@ async fn write_message_into_pages(
     sent
 }
 
-#[derive(Deserialize)]
-#[serde(rename_all = "camelCase")]
-struct PublishedMessage {
-    message_id: String,
-    channel_id: String,
-    #[serde(default)]
-    sequence: Option<u64>,
-}
-#[derive(Deserialize)]
-struct SendOperation {
-    #[serde(default, rename = "recoveredFromReceipt")]
-    recovered_from_receipt: bool,
-}
-#[derive(Deserialize)]
-struct SendResponse {
-    message: PublishedMessage,
-    #[serde(default, rename = "sendOperation")]
-    send_operation: Option<SendOperation>,
-    #[serde(default, rename = "mentionsNotLaunched")]
-    mentions_not_launched: Vec<String>,
-    #[serde(default, rename = "commandRefusals")]
-    command_refusals: Vec<String>,
+wire_struct! {
+    struct PublishedMessage {
+        message_id: String,
+        channel_id: String,
+        sequence?: u64,
+    }
+    struct SendOperation {
+        recovered_from_receipt~: bool,
+    }
+    struct SendResponse {
+        message: PublishedMessage,
+        send_operation?: SendOperation,
+        mentions_not_launched~: Vec<String>,
+        command_refusals~: Vec<String>,
+    }
 }
 
 struct OutgoingMessage<'a> {
@@ -1004,23 +996,17 @@ fn is_agent_execution_context(in_session: bool, has_identity: bool, in_lineage: 
     in_session || has_identity || in_lineage
 }
 
-#[derive(Debug, Deserialize)]
-#[serde(rename_all = "camelCase")]
-struct PersistedDaemonRunForSendGuard {
-    pid: u32,
-    #[serde(default)]
-    run_id: Option<String>,
-    #[serde(default)]
-    execution_key: Option<String>,
-    #[serde(default)]
-    status_file_path: Option<PathBuf>,
-}
-
-#[derive(Debug, Deserialize)]
-#[serde(rename_all = "camelCase")]
-struct DaemonRunStatusForSendGuard {
-    pid: u32,
-    updated_at_millis: u64,
+wire_struct! {
+    struct PersistedDaemonRunForSendGuard {
+        pid: u32,
+        run_id?: String,
+        execution_key?: String,
+        status_file_path?: PathBuf,
+    }
+    struct DaemonRunStatusForSendGuard {
+        pid: u32,
+        updated_at_millis: u64,
+    }
 }
 
 fn process_descends_from_persisted_daemon_agent_run() -> bool {
@@ -1068,17 +1054,9 @@ fn run_job_owner_pid(tracked: &HashSet<u32>, in_job: impl Fn(u32) -> bool) -> Op
 fn persisted_daemon_agent_run_pids() -> HashSet<u32> {
     const MAX_AGE_MS: u64 = 7 * 24 * 60 * 60 * 1000;
     let now_ms = config::unix_now_secs().saturating_mul(1000);
-    let mut runs: Vec<PersistedDaemonRunForSendGuard> =
-        std::fs::read_to_string(config::config_dir().join("daemon-run-registry.json"))
-            .ok()
-            .and_then(|raw| serde_json::from_str(&raw).ok())
-            .unwrap_or_default();
-    let dir = config::daemon_run_log_dir();
-    runs.extend(
-        config::daemon_run_sidecar_paths(&dir)
-            .filter_map(|p| serde_json::from_str(&std::fs::read_to_string(p).ok()?).ok()),
-    );
-    runs.into_iter()
+    config::read_persisted_daemon_runs::<PersistedDaemonRunForSendGuard>()
+        .unwrap_or_default()
+        .into_iter()
         .filter(|r| {
             (r.run_id.is_some() || r.execution_key.is_some())
                 && r.status_file_path

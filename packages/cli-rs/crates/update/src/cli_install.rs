@@ -30,16 +30,20 @@ pub struct InstalledCliSeed {
     pub version: String,
 }
 
-/// Copies `from` (default: this executable) into `into` (default:
-/// `~/.local/bin`) as `xmatrix`, validates the copy, and publishes it in
-/// place of any previous install. A failed validation leaves the previous
-/// install untouched.
+fn resolve_path(path: &Path) -> error::Result<PathBuf> {
+    Ok(if path.is_absolute() {
+        path.to_path_buf()
+    } else {
+        std::env::current_dir()?.join(path)
+    })
+}
+
 pub fn install_cli_from_seed(
     from: Option<&Path>,
     into: Option<&Path>,
 ) -> error::Result<InstalledCliSeed> {
     let seed = match from {
-        Some(path) => absolute(path)?,
+        Some(path) => resolve_path(path)?,
         None => std::env::current_exe()?,
     };
     if !seed.is_file() {
@@ -49,7 +53,7 @@ pub fn install_cli_from_seed(
         )));
     }
     let install_dir = match into {
-        Some(path) => absolute(path)?,
+        Some(path) => resolve_path(path)?,
         None => default_install_dir()?,
     };
     std::fs::create_dir_all(&install_dir)?;
@@ -69,14 +73,6 @@ pub fn install_cli_from_seed(
             let _ = std::fs::remove_file(&temporary);
             Err(error)
         }
-    }
-}
-
-fn absolute(path: &Path) -> error::Result<PathBuf> {
-    if path.is_absolute() {
-        Ok(path.to_path_buf())
-    } else {
-        Ok(std::env::current_dir()?.join(path))
     }
 }
 

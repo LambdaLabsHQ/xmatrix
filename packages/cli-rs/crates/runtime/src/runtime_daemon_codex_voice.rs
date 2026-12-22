@@ -7,7 +7,7 @@
 //! No credentials ever leave this machine; audio flows directly between the
 //! browser and OpenAI over WebRTC.
 
-use crate::MutexExt;
+use crate::{JsonExt, MutexExt, jsonrpc_notification, jsonrpc_request, non_empty_trimmed};
 use std::collections::{HashMap, VecDeque};
 use std::path::PathBuf;
 use std::process::Stdio;
@@ -289,8 +289,7 @@ fn is_valid_voice_name(value: &str) -> bool {
 /// `codex app-server` validates for `version: "v3"`).
 fn parse_list_voices_result(value: &Value) -> Result<(Vec<String>, Option<String>), String> {
     let voices_obj = value
-        .get("voices")
-        .and_then(Value::as_object)
+        .obj_field("voices")
         .ok_or_else(|| "codex app-server returned an unexpected listVoices payload".to_string())?;
     let (list_key, default_key) = if voices_obj.contains_key("v3") {
         ("v3", "defaultV3")
@@ -302,37 +301,26 @@ fn parse_list_voices_result(value: &Value) -> Result<(Vec<String>, Option<String
         .and_then(Value::as_array)
         .ok_or_else(|| "codex app-server did not return a realtime voice list".to_string())?;
     let mut voices = Vec::new();
-    for entry in raw_list {
-        if let Some(name) = entry.as_str()
-            && is_valid_voice_name(name)
-            && !voices.iter().any(|seen| seen == name)
-        {
+    for name in raw_list.iter().filter_map(Value::as_str) {
+        if is_valid_voice_name(name) && !voices.iter().any(|seen| seen == name) {
             voices.push(name.to_string());
             if voices.len() >= MAX_VOICE_CATALOG_ENTRIES {
                 break;
             }
         }
     }
-    let default_voice = voices_obj
-        .get(default_key)
-        .and_then(Value::as_str)
-        .filter(|name| is_valid_voice_name(name) && voices.iter().any(|seen| seen == name))
-        .or_else(|| {
-            (list_key == "v3")
-                .then(|| {
-                    ["defaultV1", "defaultV2"]
-                        .into_iter()
-                        .find_map(|fallback_key| {
-                            voices_obj
-                                .get(fallback_key)
-                                .and_then(Value::as_str)
-                                .filter(|name| {
-                                    is_valid_voice_name(name)
-                                        && voices.iter().any(|seen| seen == name)
-                                })
-                        })
-                })
-                .flatten()
+    let fallback_keys: &[&str] = if list_key == "v3" {
+        &[default_key, "defaultV1", "defaultV2"]
+    } else {
+        &[default_key]
+    };
+    let default_voice = fallback_keys
+        .iter()
+        .find_map(|key| {
+            voices_obj
+                .get(*key)
+                .and_then(Value::as_str)
+                .filter(|name| is_valid_voice_name(name) && voices.iter().any(|seen| seen == name))
         })
         .map(str::to_string);
     Ok((voices, default_voice))
@@ -361,22 +349,22 @@ fn parse_failed_rpc_id(raw: &str) -> Option<(u64, bool)> {
     if value.get("method").is_some() {
         return None;
     }
-    let id = value.get("id")?.as_u64()?;
+    let id = value.u64_field("id")?;
     let is_error = value.get("error").is_some_and(|err| !err.is_null());
     Some((id, is_error))
 }
 
 fn parse_app_server_inbound(raw: &str, dual_brain: bool) -> Option<AppServerInbound> {
     let value: Value = serde_json::from_str(raw).ok()?;
-    let method = value.get("method").and_then(Value::as_str)?;
+    let method = value.str_field("method")?;
 
     if let Some(rpc_id) = value.get("id")
         && !rpc_id.is_null()
     {
         if method == "item/tool/call" {
             let params = value.get("params")?;
-            let call_id = params.get("callId").and_then(Value::as_str)?.trim();
-            let tool = params.get("tool").and_then(Value::as_str)?.trim();
+            let call_id = params.str_field("callId")?.trim();
+            let tool = params.str_field("tool")?.trim();
             if call_id.is_empty() || tool.is_empty() {
                 return Some(AppServerInbound::UnsupportedServerRequest {
                     rpc_id: rpc_id.clone(),
@@ -384,7 +372,7 @@ fn parse_app_server_inbound(raw: &str, dual_brain: bool) -> Option<AppServerInbo
             }
             let arguments_json = params
                 .get("arguments")
-                .map(|v| serde_json::to_string(v).unwrap_or_else(|_| "{}".to_string()))
+                .and_then(|v| serde_json::to_string(v).ok())
                 .unwrap_or_else(|| "{}".to_string());
             return Some(AppServerInbound::ToolCall {
                 rpc_id: rpc_id.clone(),
@@ -412,8 +400,7 @@ fn parse_app_server_inbound(raw: &str, dual_brain: bool) -> Option<AppServerInbo
 #[cfg(test)]
 fn parse_app_server_notification(raw: &str) -> Option<(&'static str, String, Option<String>)> {
     let value: Value = serde_json::from_str(raw).ok()?;
-    let method = value.get("method").and_then(Value::as_str)?;
-    parse_app_server_notification_value(method, value.get("params")?, false)
+    parse_app_server_notification_value(value.str_field("method")?, value.get("params")?, false)
 }
 
 fn parse_app_server_notification_value(
@@ -423,37 +410,23 @@ fn parse_app_server_notification_value(
 ) -> Option<(&'static str, String, Option<String>)> {
     match method {
         "thread/realtime/itemAdded" => {
-            let item = params.get("item")?.as_object()?;
-            if item.get("type").and_then(Value::as_str) != Some("handoff_request") {
+            let item = params.get("item")?;
+            if item.str_field("type") != Some("handoff_request") {
                 return None;
             }
             let item_id = item
-                .get("item_id")
-                .or_else(|| item.get("handoff_id"))
-                .and_then(Value::as_str)
-                .map(str::trim)
-                .filter(|s| !s.is_empty())
+                .trimmed_str("item_id")
+                .or_else(|| item.trimmed_str("handoff_id"))
                 .map(str::to_string);
-            let direct = item
-                .get("input_transcript")
-                .and_then(Value::as_str)
-                .map(str::trim)
-                .filter(|s| !s.is_empty())
-                .map(str::to_string);
-            let text = direct.or_else(|| {
-                item.get("active_transcript")
-                    .and_then(Value::as_array)
-                    .and_then(|entries| {
-                        entries.iter().rev().find_map(|entry| {
-                            entry
-                                .get("text")
-                                .and_then(Value::as_str)
-                                .map(str::trim)
-                                .filter(|s| !s.is_empty())
-                                .map(str::to_string)
-                        })
-                    })
-            })?;
+            let text = item
+                .trimmed_str("input_transcript")
+                .or_else(|| {
+                    item.arr_field("active_transcript")?
+                        .iter()
+                        .rev()
+                        .find_map(|entry| entry.trimmed_str("text"))
+                })?
+                .to_string();
             // In dual-brain mode Codex itself handles the handoff natively; emit
             // a quiet status event so the UI can show background thinking progress
             // without double-running legacy browser delegation handlers.
@@ -465,38 +438,23 @@ fn parse_app_server_notification_value(
             Some((kind, text, item_id))
         }
         "thread/realtime/transcript/done" => {
-            let role = params.get("role").and_then(Value::as_str)?;
-            let text = params
-                .get("text")
-                .and_then(Value::as_str)
-                .map(str::trim)
-                .filter(|s| !s.is_empty())?
-                .to_string();
-            match role {
-                "user" => Some(("user_done", text, None)),
-                "assistant" => Some(("assistant_done", text, None)),
-                _ => None,
-            }
+            let kind = match params.str_field("role")? {
+                "user" => "user_done",
+                "assistant" => "assistant_done",
+                _ => return None,
+            };
+            Some((kind, params.trimmed_str("text")?.to_string(), None))
         }
         "thread/realtime/error" => {
             let msg = params
-                .get("message")
-                .or_else(|| params.get("error"))
-                .and_then(Value::as_str)
-                .map(str::trim)
-                .filter(|s| !s.is_empty())
+                .trimmed_str("message")
+                .or_else(|| params.trimmed_str("error"))
                 .unwrap_or("Codex realtime error")
                 .to_string();
             Some(("error", msg, None))
         }
         "thread/realtime/closed" => {
-            let reason = params
-                .get("reason")
-                .and_then(Value::as_str)
-                .map(str::trim)
-                .filter(|s| !s.is_empty())
-                .unwrap_or("closed")
-                .to_string();
+            let reason = params.trimmed_str("reason").unwrap_or("closed").to_string();
             Some(("closed", reason, None))
         }
         _ => None,
@@ -554,17 +512,9 @@ async fn spawn_app_server(
         }
     };
     let tree = crate::process_tree::ProcessTreeGuard::bind_tokio_child(&child).ok();
-    let Some(stdin) = child.stdin.take() else {
-        let _ = child.kill().await;
-        drop(tree);
-        let _ = tokio::fs::remove_dir_all(&directory).await;
-        return Err("Codex app-server stdin unavailable".to_string());
-    };
-    let Some(stdout) = child.stdout.take() else {
-        let _ = child.kill().await;
-        drop(tree);
-        let _ = tokio::fs::remove_dir_all(&directory).await;
-        return Err("Codex app-server stdout unavailable".to_string());
+    let (Some(stdin), Some(stdout)) = (child.stdin.take(), child.stdout.take()) else {
+        cleanup_app_server_process(&mut child, tree, &directory).await;
+        return Err("Codex app-server stdio unavailable".to_string());
     };
     Ok(AppServerProcess {
         directory,
@@ -581,11 +531,7 @@ async fn write_rpc(
     method: &str,
     params: Value,
 ) -> Result<(), String> {
-    write_json_line(
-        stdin,
-        &json!({ "jsonrpc": "2.0", "id": id, "method": method, "params": params }),
-    )
-    .await
+    write_json_line(stdin, &jsonrpc_request(id, method, Some(params))).await
 }
 
 async fn call_rpc(
@@ -617,11 +563,7 @@ async fn initialize_app_server(
         }),
     )
     .await?;
-    write_json_line(
-        stdin,
-        &json!({ "jsonrpc": "2.0", "method": "initialized", "params": {} }),
-    )
-    .await
+    write_json_line(stdin, &jsonrpc_notification("initialized", Some(json!({})))).await
 }
 
 fn voices_outcome(
@@ -667,13 +609,12 @@ async fn read_rpc_response(
         let Ok(value) = serde_json::from_str::<Value>(&raw) else {
             continue;
         };
-        if value.get("id").and_then(Value::as_u64) == Some(expected_id) {
+        if value.u64_field("id") == Some(expected_id) {
             if let Some(error) = value.get("error") {
-                let msg = error
-                    .get("message")
-                    .and_then(Value::as_str)
-                    .unwrap_or("codex app-server returned an error");
-                return Err(msg.to_string());
+                return Err(error
+                    .str_field("message")
+                    .unwrap_or("codex app-server returned an error")
+                    .to_string());
             }
             return Ok(value.get("result").cloned().unwrap_or(Value::Null));
         }
@@ -697,55 +638,51 @@ async fn wait_for_realtime_sdp(
         let Ok(value) = serde_json::from_str::<Value>(&raw) else {
             continue;
         };
-        if value.get("id").and_then(Value::as_u64) == Some(start_request_id) {
+        if value.u64_field("id") == Some(start_request_id) {
             if let Some(error) = value.get("error") {
-                let msg = error
-                    .get("message")
-                    .and_then(Value::as_str)
-                    .unwrap_or("codex refused realtime start");
-                return Err(msg.to_string());
+                return Err(error
+                    .str_field("message")
+                    .unwrap_or("codex refused realtime start")
+                    .to_string());
             }
             continue;
         }
-        let Some(method) = value.get("method").and_then(Value::as_str) else {
+        let Some(method) = value.str_field("method") else {
             continue;
         };
         let params = value.get("params");
-        if let Some(tid) = params
-            .and_then(|p| p.get("threadId"))
-            .and_then(Value::as_str)
-            && tid != thread_id
+        if params
+            .and_then(|p| p.str_field("threadId"))
+            .is_some_and(|tid| tid != thread_id)
         {
             continue;
         }
         match method {
             "thread/realtime/started" => {
                 realtime_session_id = params
-                    .and_then(|p| p.get("realtimeSessionId"))
-                    .and_then(Value::as_str)
+                    .and_then(|p| p.str_field("realtimeSessionId"))
                     .map(str::to_string);
             }
             "thread/realtime/sdp" => {
-                if let Some(sdp) = params.and_then(|p| p.get("sdp")).and_then(Value::as_str)
-                    && !sdp.trim().is_empty()
+                if let Some(sdp) = params
+                    .and_then(|p| p.str_field("sdp"))
+                    .filter(|s| !s.trim().is_empty())
                 {
                     return Ok((sdp.to_string(), realtime_session_id));
                 }
                 return Err("codex returned an empty WebRTC SDP answer".to_string());
             }
             "thread/realtime/error" => {
-                let msg = params
-                    .and_then(|p| p.get("message"))
-                    .and_then(Value::as_str)
-                    .unwrap_or("codex realtime session error");
-                return Err(msg.to_string());
+                return Err(params
+                    .and_then(|p| p.str_field("message"))
+                    .unwrap_or("codex realtime session error")
+                    .to_string());
             }
             "thread/realtime/closed" => {
-                let reason = params
-                    .and_then(|p| p.get("reason"))
-                    .and_then(Value::as_str)
-                    .unwrap_or("codex realtime session closed during setup");
-                return Err(reason.to_string());
+                return Err(params
+                    .and_then(|p| p.str_field("reason"))
+                    .unwrap_or("codex realtime session closed during setup")
+                    .to_string());
             }
             _ => {}
         }
@@ -936,65 +873,49 @@ async fn start_session(
         )
         .await?;
         let thread_id = thread_res
-            .get("thread")
-            .and_then(|t| t.get("id"))
-            .and_then(Value::as_str)
-            .or_else(|| thread_res.get("threadId").and_then(Value::as_str))
+            .str_at("/thread/id")
+            .or_else(|| thread_res.str_field("threadId"))
             .map(str::to_string)
             .ok_or_else(|| "codex app-server did not return a threadId".to_string())?;
 
         // 4. Start WebRTC realtime session (v3 Frameless Bidi / GPT-Live)
-        let mut start_params = serde_json::Map::new();
-        start_params.insert("threadId".to_string(), Value::String(thread_id.clone()));
-        start_params.insert(
-            "outputModality".to_string(),
-            Value::String("audio".to_string()),
-        );
-        start_params.insert("version".to_string(), Value::String("v3".to_string()));
-        start_params.insert(
-            "transport".to_string(),
-            json!({ "type": "webrtc", "sdp": sdp_offer }),
-        );
-        start_params.insert(
-            "clientManagedHandoffs".to_string(),
-            Value::Bool(!has_dynamic_tools),
-        );
-        if has_dynamic_tools {
-            start_params.insert("backendReasoningStatus".to_string(), Value::Bool(true));
-            if let Some(start_note) = brain_instructions {
-                start_params.insert(
-                    "realtimeStartInstructions".to_string(),
-                    Value::String(start_note),
+        let mut start_params = serde_json::json!({
+            "threadId": thread_id,
+            "outputModality": "audio",
+            "version": "v3",
+            "transport": { "type": "webrtc", "sdp": sdp_offer },
+            "clientManagedHandoffs": !has_dynamic_tools,
+        });
+        if let Some(map) = start_params.as_object_mut() {
+            if has_dynamic_tools {
+                map.insert("backendReasoningStatus".into(), Value::Bool(true));
+                if let Some(start_note) = brain_instructions {
+                    map.insert(
+                        "realtimeStartInstructions".into(),
+                        Value::String(start_note),
+                    );
+                }
+            }
+            if let Some(voice_name) = voice {
+                map.insert("voice".into(), Value::String(voice_name));
+            }
+            if let Some(prompt_text) = instructions {
+                map.insert("prompt".into(), Value::String(prompt_text));
+            }
+            if let Some(items) = initial_items.filter(|items| !items.is_empty()) {
+                map.insert(
+                    "initialItems".into(),
+                    Value::Array(
+                        items
+                            .into_iter()
+                            .map(|item| json!({ "role": item.role, "text": item.text }))
+                            .collect(),
+                    ),
                 );
             }
         }
-        if let Some(voice_name) = voice {
-            start_params.insert("voice".to_string(), Value::String(voice_name));
-        }
-        if let Some(prompt_text) = instructions {
-            start_params.insert("prompt".to_string(), Value::String(prompt_text));
-        }
-        if let Some(items) = initial_items
-            && !items.is_empty()
-        {
-            start_params.insert(
-                "initialItems".to_string(),
-                Value::Array(
-                    items
-                        .into_iter()
-                        .map(|item| json!({ "role": item.role, "text": item.text }))
-                        .collect(),
-                ),
-            );
-        }
 
-        write_rpc(
-            &mut stdin,
-            4,
-            "thread/realtime/start",
-            Value::Object(start_params),
-        )
-        .await?;
+        write_rpc(&mut stdin, 4, "thread/realtime/start", start_params).await?;
 
         let (sdp_answer, realtime_session_id) =
             wait_for_realtime_sdp(&mut lines, 4, &thread_id).await?;
@@ -1409,24 +1330,39 @@ async fn send_session_control(
     }
 }
 
+fn require_non_empty(
+    value: Option<String>,
+    session_id: &str,
+    action: &str,
+    msg: &str,
+) -> Result<String, Box<MachineCodexVoiceOutcome>> {
+    value
+        .filter(|v| non_empty_trimmed(v).is_some())
+        .ok_or_else(|| Box::new(failed(session_id, action, msg)))
+}
+
 async fn append_context(
     session_id: String,
     role: Option<String>,
     text: Option<String>,
 ) -> MachineCodexVoiceOutcome {
-    let Some(role) = role.filter(|r| !r.trim().is_empty()) else {
-        return failed(
-            &session_id,
-            "append_context",
-            "Missing role for context append",
-        );
+    let role = match require_non_empty(
+        role,
+        &session_id,
+        "append_context",
+        "Missing role for context append",
+    ) {
+        Ok(v) => v,
+        Err(out) => return *out,
     };
-    let Some(text) = text.filter(|t| !t.trim().is_empty()) else {
-        return failed(
-            &session_id,
-            "append_context",
-            "Missing text for context append",
-        );
+    let text = match require_non_empty(
+        text,
+        &session_id,
+        "append_context",
+        "Missing text for context append",
+    ) {
+        Ok(v) => v,
+        Err(out) => return *out,
     };
     send_session_control(
         session_id,
@@ -1438,12 +1374,14 @@ async fn append_context(
 }
 
 async fn append_speech(session_id: String, text: Option<String>) -> MachineCodexVoiceOutcome {
-    let Some(text) = text.filter(|t| !t.trim().is_empty()) else {
-        return failed(
-            &session_id,
-            "append_speech",
-            "Missing text for proactive speech",
-        );
+    let text = match require_non_empty(
+        text,
+        &session_id,
+        "append_speech",
+        "Missing text for proactive speech",
+    ) {
+        Ok(v) => v,
+        Err(out) => return *out,
     };
     send_session_control(
         session_id,
@@ -1460,8 +1398,14 @@ async fn submit_tool_result(
     success: Option<bool>,
     text: Option<String>,
 ) -> MachineCodexVoiceOutcome {
-    let Some(call_id) = call_id.filter(|id| !id.trim().is_empty()) else {
-        return failed(&session_id, "tool_result", "Missing callId for tool_result");
+    let call_id = match require_non_empty(
+        call_id,
+        &session_id,
+        "tool_result",
+        "Missing callId for tool_result",
+    ) {
+        Ok(v) => v,
+        Err(out) => return *out,
     };
     let Some(success) = success else {
         return failed(
@@ -1470,8 +1414,14 @@ async fn submit_tool_result(
             "Missing success flag for tool_result",
         );
     };
-    let Some(text) = text.filter(|t| !t.trim().is_empty()) else {
-        return failed(&session_id, "tool_result", "Missing text for tool_result");
+    let text = match require_non_empty(
+        text,
+        &session_id,
+        "tool_result",
+        "Missing text for tool_result",
+    ) {
+        Ok(v) => v,
+        Err(out) => return *out,
     };
     send_session_control(
         session_id,

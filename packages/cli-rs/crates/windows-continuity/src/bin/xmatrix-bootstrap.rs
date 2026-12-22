@@ -17,7 +17,7 @@ fn main() {
 
 #[cfg(windows)]
 mod win {
-    use std::collections::{BTreeMap, BTreeSet};
+    use std::collections::BTreeSet;
     use std::os::windows::process::CommandExt as _;
     use std::path::{Path, PathBuf};
     use std::process::{Child, Command, Stdio};
@@ -26,14 +26,18 @@ mod win {
         ActivationJournal, ActivationPhase, ActivationTransaction, ArtifactIdentity, BootJournal,
         BootPayload, BootPhase, ContinuityError, ContinuityEventLog, ControlMessage,
         InheritedControlPipe, JOURNAL_SCHEMA, JournalPayload, SUPERVISOR_PROTOCOL_MAJOR,
-        TransactionKind, current_unix_time, insert_bounded_quarantine,
-        required_process_argument as required_value, sha256_file, verify_authenticode_publisher,
-        verify_signed_artifact,
+        TransactionKind, canonicalize_under_root, current_unix_time, insert_bounded_quarantine,
+        optional_process_argument as optional_value, required_process_argument as required_value,
+        sha256_file, verify_authenticode_publisher, verify_signed_artifact,
     };
 
     type DynResult<T = ()> = Result<T, Box<dyn std::error::Error>>;
 
     const CREATE_NO_WINDOW: u32 = 0x0800_0000;
+
+    fn required_path(flag: &str) -> DynResult<PathBuf> {
+        Ok(required_value(flag)?.into())
+    }
 
     pub(super) fn run() -> DynResult {
         if std::env::args().any(|v| v == "--verify-release-artifact") {
@@ -54,11 +58,10 @@ mod win {
         loop {
             let pending_boot = payload.phase == BootPhase::Pending;
             let selected = payload.selected()?.clone();
-            let executable = std::fs::canonicalize(&selected.executable_path)?;
-            let envelope = std::fs::canonicalize(&selected.release_envelope_path)?;
-            if !executable.starts_with(&canonical_root) || !envelope.starts_with(&canonical_root) {
-                return Err("selected Supervisor escaped its managed root".into());
-            }
+            let err = "selected Supervisor escaped its managed root";
+            let executable =
+                canonicalize_under_root(&canonical_root, &selected.executable_path, err)?;
+            canonicalize_under_root(&canonical_root, &selected.release_envelope_path, err)?;
             verify_signed_artifact(
                 &selected,
                 current_unix_time()?,
@@ -96,11 +99,12 @@ mod win {
             command.creation_flags(CREATE_NO_WINDOW);
             let mut child = command.spawn()?;
             control.release_child_handles();
-            if !matches!(
+            let hello_ok = matches!(
                 control.receive(),
-                Ok(ControlMessage::Hello { protocol_major, nonce: received })
-                    if protocol_major == SUPERVISOR_PROTOCOL_MAJOR && received == nonce
-            ) {
+                Ok(ControlMessage::Hello { protocol_major, nonce: rx })
+                    if protocol_major == SUPERVISOR_PROTOCOL_MAJOR && rx == nonce
+            );
+            if !hello_ok {
                 if pending_boot {
                     fail_pending_boot(
                         &mut child,
@@ -114,58 +118,60 @@ mod win {
                 return Err("Supervisor inherited-pipe handshake failed".into());
             }
             if pending_boot {
-                if !matches!(
-                    control.receive(),
-                    Ok(ControlMessage::BootPreflightReady { nonce: received }) if received == nonce
-                ) {
-                    fail_pending_boot(
-                        &mut child,
-                        &journal,
-                        &events,
-                        &mut payload,
-                        "preflight_failed",
+                let Some(reason) = complete_pending_boot(&mut control, &nonce)? else {
+                    let promoted = payload
+                        .pending
+                        .take()
+                        .ok_or("pending boot lost its Supervisor artifact")?;
+                    payload.previous = Some(std::mem::replace(&mut payload.committed, promoted));
+                    payload.phase = BootPhase::Stable;
+                    payload.revision = payload.revision.saturating_add(1);
+                    journal.store(&payload)?;
+                    events.append(
+                        "bootstrap",
+                        "supervisor_committed",
+                        None,
+                        Some(&payload.committed.sha256),
+                        Some("stable"),
+                        None,
                     )?;
-                    continue;
-                }
-                control.send(&ControlMessage::BootCommitGranted {
-                    nonce: nonce.clone(),
-                })?;
-                if !matches!(
-                    control.receive(),
-                    Ok(ControlMessage::BootStable { nonce: received }) if received == nonce
-                ) {
-                    fail_pending_boot(
-                        &mut child,
-                        &journal,
-                        &events,
-                        &mut payload,
-                        "boot_stable_missing",
-                    )?;
-                    continue;
-                }
-                let promoted = payload
-                    .pending
-                    .take()
-                    .ok_or("pending boot lost its Supervisor artifact")?;
-                payload.previous = Some(std::mem::replace(&mut payload.committed, promoted));
-                payload.phase = BootPhase::Stable;
-                payload.revision = payload.revision.saturating_add(1);
-                journal.store(&payload)?;
-                events.append(
-                    "bootstrap",
-                    "supervisor_committed",
-                    None,
-                    Some(&payload.committed.sha256),
-                    Some("stable"),
-                    None,
-                )?;
+                    return wait_supervisor(child);
+                };
+                fail_pending_boot(&mut child, &journal, &events, &mut payload, reason)?;
+                continue;
             }
-            let status = child.wait()?;
-            return if status.success() {
-                Ok(())
-            } else {
-                Err(format!("Supervisor exited with {status}").into())
-            };
+            return wait_supervisor(child);
+        }
+    }
+
+    fn complete_pending_boot(
+        control: &mut InheritedControlPipe,
+        nonce: &str,
+    ) -> DynResult<Option<&'static str>> {
+        if !matches!(
+            control.receive(),
+            Ok(ControlMessage::BootPreflightReady { nonce: rx }) if rx == nonce
+        ) {
+            return Ok(Some("preflight_failed"));
+        }
+        control.send(&ControlMessage::BootCommitGranted {
+            nonce: nonce.to_string(),
+        })?;
+        if !matches!(
+            control.receive(),
+            Ok(ControlMessage::BootStable { nonce: rx }) if rx == nonce
+        ) {
+            return Ok(Some("boot_stable_missing"));
+        }
+        Ok(None)
+    }
+
+    fn wait_supervisor(mut child: Child) -> DynResult {
+        let status = child.wait()?;
+        if status.success() {
+            Ok(())
+        } else {
+            Err(format!("Supervisor exited with {status}").into())
         }
     }
 
@@ -223,15 +229,12 @@ mod win {
 
     fn stage_supervisor(root: &Path) -> DynResult {
         let root = std::fs::canonicalize(root)?;
-        let supervisor = std::fs::canonicalize(required_path("--supervisor")?)?;
-        let release_envelope = std::fs::canonicalize(required_path("--release-envelope")?)?;
-        if !supervisor.starts_with(&root) || !release_envelope.starts_with(&root) {
-            return Err("pending Supervisor escapes the managed root".into());
-        }
-        let generation =
-            generation_from_parent(&supervisor, "pending Supervisor generation is invalid")?;
+        let err = "pending Supervisor escapes the managed root";
+        let supervisor = canonicalize_under_root(&root, &required_path("--supervisor")?, err)?;
+        let release_envelope =
+            canonicalize_under_root(&root, &required_path("--release-envelope")?, err)?;
         let artifact = build_artifact_identity(
-            generation,
+            generation_from_parent(&supervisor, "pending Supervisor generation is invalid")?,
             supervisor,
             release_envelope,
             required_value("--version")?,
@@ -256,6 +259,7 @@ mod win {
         {
             return Err("pending Supervisor violates rollback floor or quarantine".into());
         }
+        let sha = artifact.sha256.clone();
         payload.pending = Some(artifact);
         payload.phase = BootPhase::Pending;
         payload.revision = payload.revision.saturating_add(1);
@@ -264,7 +268,7 @@ mod win {
             "bootstrap",
             "supervisor_staged",
             None,
-            payload.pending.as_ref().map(|v| v.sha256.as_str()),
+            Some(&sha),
             Some("pending"),
             None,
         )?;
@@ -280,12 +284,12 @@ mod win {
     ) -> DynResult {
         let _ = child.kill();
         let _ = child.wait();
-        let pending = payload
+        let quarantined = payload
             .pending
             .take()
-            .ok_or("pending boot lost its Supervisor artifact")?;
-        let quarantined_sha256 = pending.sha256.clone();
-        insert_bounded_quarantine(&mut payload.quarantined_sha256, quarantined_sha256.clone());
+            .ok_or("pending boot lost its Supervisor artifact")?
+            .sha256;
+        insert_bounded_quarantine(&mut payload.quarantined_sha256, quarantined.clone());
         payload.phase = BootPhase::Stable;
         payload.revision = payload.revision.saturating_add(1);
         journal.store(payload)?;
@@ -293,44 +297,47 @@ mod win {
             "bootstrap",
             "supervisor_quarantined",
             None,
-            Some(&quarantined_sha256),
+            Some(&quarantined),
             Some("quarantined"),
             Some(detail_code),
         )?;
         Ok(())
     }
 
+    fn init_journal_if_absent<T>(
+        loaded: Result<T, ContinuityError>,
+        matches: impl FnOnce(&T) -> bool,
+        conflict_err: &'static str,
+        store: impl FnOnce() -> Result<(), ContinuityError>,
+    ) -> DynResult {
+        match loaded {
+            Ok(existing) if matches(&existing) => Ok(()),
+            Ok(_) => Err(conflict_err.into()),
+            Err(ContinuityError::Io(e)) if e.kind() == std::io::ErrorKind::NotFound => Ok(store()?),
+            Err(error) => Err(error.into()),
+        }
+    }
+
     fn initialize(root: &Path) -> DynResult {
         std::fs::create_dir_all(root)?;
         let root = std::fs::canonicalize(root)?;
-        let in_root = |path: PathBuf| -> DynResult<PathBuf> {
-            let path = std::fs::canonicalize(path)?;
-            if !path.starts_with(&root) {
-                return Err("initial continuity artifacts escape the managed root".into());
-            }
-            Ok(path)
+        let in_root = |path: PathBuf| {
+            canonicalize_under_root(
+                &root,
+                &path,
+                "initial continuity artifacts escape the managed root",
+            )
         };
-        let supervisor = in_root(required_path("--supervisor")?)?;
-        let daemon = in_root(required_path("--daemon")?)?;
-        let supervisor_envelope = in_root(required_path("--supervisor-envelope")?)?;
-        let daemon_envelope = in_root(required_path("--daemon-envelope")?)?;
-        let recovery_supervisor = optional_value("--recovery-supervisor")
-            .map(|p| in_root(p.into()))
-            .transpose()?;
-        let recovery_envelope = optional_value("--recovery-envelope")
-            .map(|p| in_root(p.into()))
-            .transpose()?;
-
-        let version = required_value("--version")?;
-        let target = required_value("--target")?;
+        let (version, target) = (required_value("--version")?, required_value("--target")?);
         let release_sequence = required_value("--release-sequence")?.parse::<u64>()?;
         if release_sequence == 0 {
             return Err("release sequence must be positive".into());
         }
         let make_identity = |path: PathBuf, envelope: PathBuf| -> DynResult<ArtifactIdentity> {
-            let generation = generation_from_parent(&path, "artifact generation is invalid")?;
+            let path = in_root(path)?;
+            let envelope = in_root(envelope)?;
             build_artifact_identity(
-                generation,
+                generation_from_parent(&path, "artifact generation is invalid")?,
                 path,
                 envelope,
                 version.clone(),
@@ -338,11 +345,17 @@ mod win {
                 release_sequence,
             )
         };
-        let supervisor = make_identity(supervisor, supervisor_envelope)?;
-        let daemon = make_identity(daemon, daemon_envelope)?;
-        let recovery = recovery_supervisor
-            .zip(recovery_envelope)
-            .map(|(path, envelope)| make_identity(path, envelope))
+        let supervisor = make_identity(
+            required_path("--supervisor")?,
+            required_path("--supervisor-envelope")?,
+        )?;
+        let daemon = make_identity(
+            required_path("--daemon")?,
+            required_path("--daemon-envelope")?,
+        )?;
+        let recovery = optional_value("--recovery-supervisor")
+            .zip(optional_value("--recovery-envelope"))
+            .map(|(p, e)| make_identity(p.into(), e.into()))
             .transpose()?;
         if supervisor.publisher_sha256 != daemon.publisher_sha256
             || recovery
@@ -362,40 +375,35 @@ mod win {
             verify_signed_artifact(artifact, now, release_sequence, Some(expected_pub), false)?;
         }
 
-        let migration_transaction = optional_value("--migration-transaction");
+        let migration_tx = optional_value("--migration-transaction");
         let migration_nonce = optional_value("--migration-nonce");
-        let migration_source_epoch = optional_value("--migration-source-epoch")
+        let migration_epoch = optional_value("--migration-source-epoch")
             .map(|v| v.parse::<u64>())
             .transpose()?;
-        if [
-            migration_transaction.is_some(),
-            migration_nonce.is_some(),
-            migration_source_epoch.is_some(),
-        ]
-        .into_iter()
-        .any(|present| present)
-            && !(migration_transaction.is_some()
+        if (migration_tx.is_some() || migration_nonce.is_some() || migration_epoch.is_some())
+            && !(migration_tx.is_some()
                 && migration_nonce.as_ref().is_some_and(|v| v.len() >= 32)
-                && migration_source_epoch.is_some_and(|v| v > 0))
+                && migration_epoch.is_some_and(|v| v > 0))
         {
             return Err("Bridge migration transaction is incomplete".into());
         }
-        if migration_transaction.is_some() != recovery.is_some() {
+        if migration_tx.is_some() != recovery.is_some() {
             return Err("Bridge migration recovery adapter is incomplete".into());
         }
 
-        let event_transaction_id = migration_transaction.clone();
-        let event_daemon_sha256 = daemon.sha256.clone();
         let boot = BootJournal::new(root.join("boot-journal.json"));
         let desired_committed = recovery.as_ref().unwrap_or(&supervisor);
         let desired_pending = recovery.as_ref().map(|_| supervisor.clone());
-        match boot.load() {
-            Ok(existing)
-                if existing.committed.sha256 == desired_committed.sha256
+        let desired_pending_sha = desired_pending.as_ref().map(|v| v.sha256.clone());
+        init_journal_if_absent(
+            boot.load(),
+            |existing| {
+                existing.committed.sha256 == desired_committed.sha256
                     && existing.pending.as_ref().map(|v| v.sha256.as_str())
-                        == desired_pending.as_ref().map(|v| v.sha256.as_str()) => {}
-            Ok(_) => return Err("Boot journal already commits a different Supervisor".into()),
-            Err(ContinuityError::Io(error)) if error.kind() == std::io::ErrorKind::NotFound => {
+                        == desired_pending_sha.as_deref()
+            },
+            "Boot journal already commits a different Supervisor",
+            || {
                 boot.store(&BootPayload {
                     schema: JOURNAL_SCHEMA,
                     revision: 1,
@@ -408,28 +416,28 @@ mod win {
                     previous: None,
                     pending: desired_pending,
                     quarantined_sha256: BTreeSet::new(),
-                })?;
-            }
-            Err(error) => return Err(error.into()),
-        }
+                })
+            },
+        )?;
 
+        let event_tx = migration_tx.clone();
+        let event_daemon_sha = daemon.sha256.clone();
         let activation = ActivationJournal::new(root.join("activation-journal.json"));
-        match activation.load() {
-            Ok(existing) if existing.committed.sha256 == daemon.sha256 => {}
-            Ok(_) => return Err("Activation journal already commits a different daemon".into()),
-            Err(ContinuityError::Io(error)) if error.kind() == std::io::ErrorKind::NotFound => {
-                let transaction = migration_transaction.map(|id| ActivationTransaction {
-                    id,
-                    nonce: migration_nonce.expect("validated migration nonce"),
-                    kind: TransactionKind::CrashRecovery,
-                    phase: ActivationPhase::Recovering,
-                    source_sha256: daemon.sha256.clone(),
-                    target_sha256: daemon.sha256.clone(),
-                    run_set_digest: None,
-                    hub_receipt_ids: BTreeMap::new(),
-                    attempt: 1,
-                    source_hub_epoch: migration_source_epoch,
-                    observed_hub_epoch: migration_source_epoch,
+        init_journal_if_absent(
+            activation.load(),
+            |existing| existing.committed.sha256 == event_daemon_sha,
+            "Activation journal already commits a different daemon",
+            || {
+                let transaction = migration_tx.map(|id| {
+                    ActivationTransaction::new(
+                        id,
+                        migration_nonce.expect("validated migration nonce"),
+                        TransactionKind::CrashRecovery,
+                        ActivationPhase::Recovering,
+                        daemon.sha256.clone(),
+                        daemon.sha256.clone(),
+                        migration_epoch,
+                    )
                 });
                 activation.store(&JournalPayload {
                     schema: JOURNAL_SCHEMA,
@@ -440,17 +448,16 @@ mod win {
                     candidate: None,
                     transaction,
                     quarantined_sha256: BTreeSet::new(),
-                    last_hub_epoch: migration_source_epoch,
-                })?;
-            }
-            Err(error) => return Err(error.into()),
-        }
+                    last_hub_epoch: migration_epoch,
+                })
+            },
+        )?;
         ContinuityEventLog::new(root.join("continuity-events.json")).append(
             "bootstrap",
             "continuity_initialized",
-            event_transaction_id.as_deref(),
-            Some(&event_daemon_sha256),
-            Some(if event_transaction_id.is_some() {
+            event_tx.as_deref(),
+            Some(&event_daemon_sha),
+            Some(if event_tx.is_some() {
                 "recovering"
             } else {
                 "stable"
@@ -458,19 +465,5 @@ mod win {
             None,
         )?;
         Ok(())
-    }
-
-    fn optional_value(flag: &str) -> Option<String> {
-        let mut args = std::env::args().skip(1);
-        while let Some(value) = args.next() {
-            if value == flag {
-                return args.next();
-            }
-        }
-        None
-    }
-
-    fn required_path(flag: &str) -> DynResult<PathBuf> {
-        Ok(required_value(flag)?.into())
     }
 }

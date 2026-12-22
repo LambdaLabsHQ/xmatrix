@@ -185,45 +185,36 @@ impl AgentPresenceSnapshot {
                 .iter()
                 .find(|item| item.id == model)
                 .and_then(|item| item.display_name.as_deref())
-                .map(str::trim)
-                .filter(|value| !value.is_empty())
+                .and_then(trimmed_non_empty)
                 .unwrap_or(model)
                 .to_string();
         }
-        if keep_existing
-            && let Some(label) = existing_label
-                .map(str::trim)
-                .filter(|value| !value.is_empty())
-        {
-            return label.to_string();
-        }
-        model.to_string()
+        keep_existing
+            .then(|| existing_label.and_then(trimmed_non_empty))
+            .flatten()
+            .unwrap_or(model)
+            .to_string()
     }
 
     fn reconcile_model_chip(&mut self, model_changed: bool, previous_model_label: Option<&str>) {
-        let Some(model) = self
-            .model
-            .as_deref()
-            .map(str::trim)
-            .filter(|value| !value.is_empty())
-        else {
+        let Some(model) = self.model.as_deref().and_then(trimmed_non_empty) else {
             return;
         };
-        let incoming_label = self.model_chip_value();
-        let fallback_label = if !model_changed
+        let incoming = self.model_chip_value();
+        let fallback = if !model_changed
             && let Some(prev) = previous_model_label
-            && incoming_label.is_none_or(|label| label == model)
+            && incoming.is_none_or(|label| label == model)
         {
             Some(prev)
         } else {
-            incoming_label
+            incoming
         };
-        let resolved = self.resolved_model_label(model, true, fallback_label);
-        if let Some(chips) = self.status_chips.as_mut()
-            && let Some(chip) = chips
+        let resolved = self.resolved_model_label(model, true, fallback);
+        if let Some(chip) = self.status_chips.as_mut().and_then(|chips| {
+            chips
                 .iter_mut()
-                .find(|chip| chip.id.eq_ignore_ascii_case("model"))
-        {
+                .find(|c| c.id.eq_ignore_ascii_case("model"))
+        }) {
             chip.value = Some(resolved);
         }
     }
@@ -239,33 +230,23 @@ impl AgentPresenceSnapshot {
             .take()
             .unwrap_or_default()
             .into_iter()
-            .filter(|chip| chip.id != "model" && chip.id != "effort")
+            .filter(|c| c.id != "model" && c.id != "effort")
             .collect();
-        if let Some(model) = self
-            .model
-            .as_deref()
-            .map(str::trim)
-            .filter(|value| !value.is_empty())
-        {
-            let value = self.resolved_model_label(model, !model_changed, previous_model_label);
-            chips.push(AgentStatusChip {
-                id: "model".into(),
-                label: "Model".into(),
-                value: Some(value),
-                ..Default::default()
-            });
+        let chip = |id: &str, label: &str, value: String| AgentStatusChip {
+            id: id.into(),
+            label: label.into(),
+            value: Some(value),
+            ..Default::default()
+        };
+        if let Some(model) = self.model.as_deref().and_then(trimmed_non_empty) {
+            chips.push(chip(
+                "model",
+                "Model",
+                self.resolved_model_label(model, !model_changed, previous_model_label),
+            ));
         }
-        if let Some(effort) = self
-            .effort
-            .as_deref()
-            .filter(|value| !value.trim().is_empty())
-        {
-            chips.push(AgentStatusChip {
-                id: "effort".into(),
-                label: "Effort".into(),
-                value: Some(effort.into()),
-                ..Default::default()
-            });
+        if let Some(effort) = self.effort.as_deref().filter(|v| !v.trim().is_empty()) {
+            chips.push(chip("effort", "Effort", effort.into()));
         }
         self.status_chips = (explicitly_managed || !chips.is_empty()).then_some(chips);
     }
@@ -339,6 +320,11 @@ impl AgentPresenceSnapshot {
     }
 }
 
+fn trimmed_non_empty(value: &str) -> Option<&str> {
+    let trimmed = value.trim();
+    (!trimmed.is_empty()).then_some(trimmed)
+}
+
 fn merge_present<T: Clone>(current: &mut Option<T>, incoming: &Option<T>) {
     if let Some(incoming) = incoming {
         *current = Some(incoming.clone());
@@ -346,13 +332,13 @@ fn merge_present<T: Clone>(current: &mut Option<T>, incoming: &Option<T>) {
 }
 
 fn quota_observation_regresses(current: &LlmUsage, incoming: &LlmUsage) -> bool {
-    let observed = |usage: &LlmUsage| {
-        usage.quota_observed_at.as_deref().and_then(|value| {
-            time::OffsetDateTime::parse(value, &time::format_description::well_known::Rfc3339).ok()
-        })
+    let observed = |u: &LlmUsage| {
+        u.quota_observed_at
+            .as_deref()
+            .and_then(crate::instant::parse_rfc3339)
     };
     match (observed(current), observed(incoming)) {
-        (Some(current), Some(incoming)) => incoming < current,
+        (Some(cur), Some(inc)) => inc < cur,
         (Some(_), None) => true,
         _ => false,
     }
@@ -1190,12 +1176,11 @@ impl AgentInstanceConnectionClient {
                 "Channel image attachment is outside the Agent media limit".into(),
             ));
         }
-        let channel_is_bound = self
+        if !self
             .history_channels
             .lock()
-            .map(|channels| channels.contains(channel_id))
-            .unwrap_or(false);
-        if !channel_is_bound {
+            .is_ok_and(|c| c.contains(channel_id))
+        {
             return Err(CliError::Relay(
                 "Channel image attachment is outside the Agent run binding".into(),
             ));
@@ -1217,30 +1202,29 @@ impl AgentInstanceConnectionClient {
             HubRoutes::MESSAGE_ATTACHMENT_PRODUCT_MEDIA,
         );
         let client = http::client_for(http::ClientComponent::Daemon)?;
-        let mut not_found_attempt = 0usize;
+        let body = serde_json::json!({
+            "channelId": channel_id, "messageId": message_id, "attachmentId": attachment_id,
+        });
+        let mut attempt = 0usize;
         let response = loop {
             let response = client
                 .post(&url)
                 .bearer_auth(&token)
                 .header(reqwest::header::CONTENT_TYPE, "application/json")
                 .header(reqwest::header::CACHE_CONTROL, "no-store")
-                .json(&serde_json::json!({
-                    "channelId": channel_id,
-                    "messageId": message_id,
-                    "attachmentId": attachment_id,
-                }))
+                .json(&body)
                 .send()
                 .await?;
             if response.status() != reqwest::StatusCode::NOT_FOUND
-                || not_found_attempt >= CHANNEL_ATTACHMENT_PRODUCT_MEDIA_NOT_FOUND_RETRY_MS.len()
+                || attempt >= CHANNEL_ATTACHMENT_PRODUCT_MEDIA_NOT_FOUND_RETRY_MS.len()
             {
                 break response;
             }
             tokio::time::sleep(Duration::from_millis(
-                CHANNEL_ATTACHMENT_PRODUCT_MEDIA_NOT_FOUND_RETRY_MS[not_found_attempt],
+                CHANNEL_ATTACHMENT_PRODUCT_MEDIA_NOT_FOUND_RETRY_MS[attempt],
             ))
             .await;
-            not_found_attempt += 1;
+            attempt += 1;
         };
         if matches!(
             response.status(),

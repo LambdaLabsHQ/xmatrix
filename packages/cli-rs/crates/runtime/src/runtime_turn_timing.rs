@@ -12,7 +12,7 @@
 //! never message text, tool input, model output or session ids. Sending is
 //! best effort and follows the telemetry consent the other client metrics do.
 
-use crate::MutexExt;
+use crate::{JsonExt, MutexExt};
 use std::collections::HashSet;
 use std::sync::{Mutex, OnceLock};
 
@@ -145,13 +145,13 @@ impl TurnTimingObserver {
                 .and_then(Value::as_array)
                 .into_iter()
                 .flatten()
-                .filter(move |block| block.get("type").and_then(Value::as_str) == Some(kind))
-                .filter_map(move |block| block.get(id).and_then(Value::as_str))
+                .filter(move |b| b.str_field("type") == Some(kind))
+                .filter_map(move |b| b.str_field(id))
         };
-        match frame.get("type").and_then(Value::as_str) {
+        match frame.str_field("type") {
             Some("stream_event") => {
                 turn.first_output(now);
-                if frame.pointer("/event/type").and_then(Value::as_str) == Some("message_start") {
+                if frame.str_at("/event/type") == Some("message_start") {
                     turn.model_requests = turn.model_requests.saturating_add(1);
                 }
                 None
@@ -177,7 +177,7 @@ impl TurnTimingObserver {
                 turn.output_tokens = frame
                     .pointer("/usage/output_tokens")
                     .and_then(Value::as_u64);
-                turn.api_ms = frame.get("duration_api_ms").and_then(Value::as_u64);
+                turn.api_ms = frame.u64_field("duration_api_ms");
                 self.finish(now)
             }
             _ => None,
@@ -187,7 +187,7 @@ impl TurnTimingObserver {
     /// One message from a Codex app-server or ACP provider.
     pub(crate) fn observe_provider(&mut self, message: &Value, now: u64) -> Option<TurnTiming> {
         let params = message.get("params").unwrap_or(&Value::Null);
-        match message.get("method").and_then(Value::as_str) {
+        match message.str_field("method") {
             Some("session/update") => {
                 self.observe_acp_update(params, now);
                 None
@@ -226,7 +226,7 @@ impl TurnTimingObserver {
             return self.finish(now);
         }
         let turn = self.turn.as_mut()?;
-        let item_type = params.pointer("/item/type").and_then(Value::as_str);
+        let item_type = params.str_at("/item/type");
         if !(method.starts_with("item/") || method.starts_with("rawResponseItem/"))
             || matches!(item_type, Some("userMessage" | "contextCompaction"))
         {
@@ -237,7 +237,7 @@ impl TurnTimingObserver {
         let tool = item_type.is_some_and(|kind| {
             !matches!(kind, "agentMessage" | "reasoning" | "plan" | "todoList")
         });
-        if let (true, Some(id)) = (tool, params.pointer("/item/id").and_then(Value::as_str)) {
+        if let (true, Some(id)) = (tool, params.str_at("/item/id")) {
             match method {
                 "item/started" => turn.tool_started(id, now),
                 "item/completed" => turn.tool_ended(id, now),
@@ -252,7 +252,7 @@ impl TurnTimingObserver {
             return;
         };
         let update = params.get("update").unwrap_or(&Value::Null);
-        let kind = update.get("sessionUpdate").and_then(Value::as_str);
+        let kind = update.str_field("sessionUpdate");
         if !matches!(
             kind,
             Some(
@@ -269,10 +269,10 @@ impl TurnTimingObserver {
         if !matches!(kind, Some("tool_call" | "tool_call_update")) {
             return;
         }
-        let Some(id) = update.get("toolCallId").and_then(Value::as_str) else {
+        let Some(id) = update.str_field("toolCallId") else {
             return;
         };
-        match update.get("status").and_then(Value::as_str) {
+        match update.str_field("status") {
             Some("completed" | "failed" | "cancelled") => turn.tool_ended(id, now),
             // An update without a status (a title, more output) says nothing new about a call.
             None if kind == Some("tool_call_update") => {}

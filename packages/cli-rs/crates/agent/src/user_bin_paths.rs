@@ -60,32 +60,28 @@ fn collect_unix_toolchain_paths(
     extra_system_bins: &[&Path],
     push_dir: &mut impl FnMut(PathBuf),
 ) {
-    // Shim-based version managers expose stable bin/shims directories.
     for (env_key, default_rel, sub) in [
         ("VOLTA_HOME", ".volta", "bin"),
         ("MISE_DATA_DIR", ".local/share/mise", "shims"),
         ("ASDF_DATA_DIR", ".asdf", "shims"),
         ("NODENV_ROOT", ".nodenv", "shims"),
     ] {
-        let base = env_dir(env_lookup, env_key).unwrap_or_else(|| home.join(default_rel));
-        push_dir(base.join(sub));
+        push_dir(
+            env_dir(env_lookup, env_key)
+                .unwrap_or_else(|| home.join(default_rel))
+                .join(sub),
+        );
     }
-
-    // fnm: macOS Application Support, XDG data dir, and legacy ~/.fnm.
-    let fnm_roots = env_dir(env_lookup, "FNM_DIR").into_iter().chain([
+    for root in env_dir(env_lookup, "FNM_DIR").into_iter().chain([
         home.join("Library/Application Support/fnm"),
         home.join(".local/share/fnm"),
         home.join(".fnm"),
-    ]);
-    for root in fnm_roots {
+    ]) {
         fnm_bin_dirs(&root).into_iter().for_each(&mut *push_dir);
     }
-
-    // nvm: current symlink, resolved default alias, then newest installed versions.
     let nvm_dir = env_dir(env_lookup, "NVM_DIR").unwrap_or_else(|| home.join(".nvm"));
     nvm_bin_dirs(&nvm_dir).into_iter().for_each(&mut *push_dir);
 
-    // n, npm global prefixes, pnpm, bun, uv, yarn.
     push_dir(
         env_dir(env_lookup, "N_PREFIX")
             .unwrap_or_else(|| home.join("n"))
@@ -94,13 +90,15 @@ fn collect_unix_toolchain_paths(
     if let Some(prefix) = env_dir(env_lookup, "NPM_CONFIG_PREFIX") {
         push_dir(prefix.join("bin"));
     }
-    push_dir(home.join(".npm-global/bin"));
-    push_dir(home.join(".npm-packages/bin"));
+    for rel in [".npm-global/bin", ".npm-packages/bin"] {
+        push_dir(home.join(rel));
+    }
     if let Some(pnpm_home) = env_dir(env_lookup, "PNPM_HOME") {
         push_dir(pnpm_home);
     }
-    push_dir(home.join("Library/pnpm"));
-    push_dir(home.join(".local/share/pnpm"));
+    for rel in ["Library/pnpm", ".local/share/pnpm"] {
+        push_dir(home.join(rel));
+    }
     push_dir(
         env_dir(env_lookup, "BUN_INSTALL")
             .unwrap_or_else(|| home.join(".bun"))
@@ -111,7 +109,6 @@ fn collect_unix_toolchain_paths(
     }
     push_dir(home.join(".yarn/bin"));
 
-    // Keg-only Homebrew Node formulas (e.g. `brew install node@22`), sbin, MacPorts, and Nix.
     for opt_root in homebrew_opt_roots {
         homebrew_node_opt_bins(opt_root)
             .into_iter()
@@ -286,60 +283,61 @@ fn push_versioned_bins(root: &Path, tail: &str, out: &mut Vec<PathBuf>) {
 
 #[cfg(unix)]
 fn nvm_bin_dirs(nvm_dir: &Path) -> Vec<PathBuf> {
-    let mut out = Vec::new();
-    let current = nvm_dir.join("current/bin");
-    if current.is_dir() {
-        out.push(current);
-    }
-    let versions_root = nvm_dir.join("versions/node");
-    let installed = sorted_version_subdirs(&versions_root);
-    if let Some(default_bin) = resolve_nvm_default_bin(nvm_dir, &installed) {
-        out.push(default_bin);
-    }
-    for (_, path) in installed.into_iter().take(MAX_VERSIONED_BIN_DIRS) {
-        let bin = path.join("bin");
-        if bin.is_dir() {
-            out.push(bin);
-        }
-    }
+    let mut out: Vec<PathBuf> = [nvm_dir.join("current/bin")]
+        .into_iter()
+        .filter(|p| p.is_dir())
+        .collect();
+    let installed = sorted_version_subdirs(&nvm_dir.join("versions/node"));
+    out.extend(resolve_nvm_default_bin(nvm_dir, &installed));
+    out.extend(
+        installed
+            .into_iter()
+            .take(MAX_VERSIONED_BIN_DIRS)
+            .map(|(_, p)| p.join("bin"))
+            .filter(|b| b.is_dir()),
+    );
     out
 }
 
 #[cfg(unix)]
 fn fnm_bin_dirs(root: &Path) -> Vec<PathBuf> {
-    let mut out = Vec::new();
-    let default_bin = root.join("aliases/default/bin");
-    if default_bin.is_dir() {
-        out.push(default_bin);
-    }
+    let mut out: Vec<PathBuf> = [root.join("aliases/default/bin")]
+        .into_iter()
+        .filter(|p| p.is_dir())
+        .collect();
     push_versioned_bins(&root.join("node-versions"), "installation/bin", &mut out);
     out
 }
 
 #[cfg(unix)]
 fn homebrew_node_opt_bins(opt_root: &Path) -> Vec<PathBuf> {
-    let mut out = Vec::new();
-    let unversioned = opt_root.join("node").join("bin");
-    if unversioned.is_dir() {
-        out.push(unversioned);
-    }
+    let mut out: Vec<PathBuf> = [opt_root.join("node/bin")]
+        .into_iter()
+        .filter(|p| p.is_dir())
+        .collect();
     let Ok(entries) = std::fs::read_dir(opt_root) else {
         return out;
     };
     let mut versioned: Vec<(u64, PathBuf)> = entries
         .flatten()
-        .filter_map(|entry| {
-            let name = entry.file_name();
-            let name = name.to_str()?;
-            let major = name.strip_prefix("node@")?.parse::<u64>().ok()?;
-            let bin = entry.path().join("bin");
+        .filter_map(|e| {
+            let major = e
+                .file_name()
+                .to_str()?
+                .strip_prefix("node@")?
+                .parse()
+                .ok()?;
+            let bin = e.path().join("bin");
             bin.is_dir().then_some((major, bin))
         })
         .collect();
-    versioned.sort_by_key(|left| std::cmp::Reverse(left.0));
-    for (_, bin) in versioned.into_iter().take(MAX_VERSIONED_BIN_DIRS) {
-        out.push(bin);
-    }
+    versioned.sort_by_key(|v| std::cmp::Reverse(v.0));
+    out.extend(
+        versioned
+            .into_iter()
+            .take(MAX_VERSIONED_BIN_DIRS)
+            .map(|(_, b)| b),
+    );
     out
 }
 

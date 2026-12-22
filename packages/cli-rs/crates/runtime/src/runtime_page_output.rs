@@ -1,6 +1,6 @@
 //! A bounded, acknowledged assistant stream. The Hub owns its product meaning.
-use crate::MutexExt;
 use crate::runtime_page_stream_write::tell as report;
+use crate::{JsonExt, MutexExt};
 use std::collections::{BTreeSet, HashMap};
 use std::sync::{
     Arc, LazyLock, Mutex,
@@ -146,11 +146,7 @@ pub(crate) fn observe(
         return false;
     }
     if phase == "assistant_delta" {
-        if let Some(text) = payload
-            .get("delta")
-            .and_then(|v| v.as_str())
-            .filter(|text| !text.is_empty())
-        {
+        if let Some(text) = payload.str_field("delta").filter(|text| !text.is_empty()) {
             let stream = forwarder
                 .active
                 .get_or_insert_with(|| Stream::new(target.clone()))
@@ -170,9 +166,7 @@ pub(crate) fn observe(
                 }
             }
         }
-    } else if phase == "turn_started"
-        && payload.get("continued").and_then(|v| v.as_bool()) != Some(true)
-    {
+    } else if phase == "turn_started" && payload.bool_field("continued") != Some(true) {
         forwarder.finish(&relay.local_event_sender(), channel, false);
         // Even an answer with no text must acknowledge the Page's turn end.
         if target.is_some() {

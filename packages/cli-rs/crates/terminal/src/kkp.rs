@@ -13,103 +13,63 @@ pub enum KkpControl {
     Set(u32),
 }
 
-/// Streaming scanner that detects `\x1b[>Nu`, `\x1b[=N[;M]u`, `\x1b[<[N]u`
-/// inside a byte stream, buffering partial CSI sequences across calls.
+#[derive(Default)]
 pub struct KkpScanner {
     pending: Vec<u8>,
 }
 
 impl KkpScanner {
     pub fn new() -> Self {
-        Self {
-            pending: Vec::new(),
-        }
+        Self::default()
     }
 
     pub fn scan(&mut self, bytes: &[u8]) -> Vec<KkpControl> {
-        let mut out = Vec::new();
-        let mut i = 0;
-
+        let (mut out, mut i) = (Vec::new(), 0);
         while i < bytes.len() {
             let b = bytes[i];
-
             if self.pending.is_empty() {
                 if b == 0x1b {
                     self.pending.push(b);
                 }
                 i += 1;
-                continue;
-            }
-
-            if self.pending.len() == 1 {
+            } else if self.pending.len() == 1 {
                 if b == b'[' {
                     self.pending.push(b);
                     i += 1;
-                    continue;
+                } else {
+                    self.pending.clear();
                 }
-                self.pending.clear();
-                continue;
-            }
-
-            self.pending.push(b);
-            i += 1;
-
-            if matches!(b, 0x40..=0x7e) {
-                if b == b'u'
-                    && let Some(ctrl) = parse_kkp_control(&self.pending)
-                {
-                    out.push(ctrl);
+            } else {
+                self.pending.push(b);
+                i += 1;
+                if matches!(b, 0x40..=0x7e) {
+                    if b == b'u' {
+                        out.extend(parse_kkp_control(&self.pending));
+                    }
+                    self.pending.clear();
+                } else if self.pending.len() > 256 {
+                    self.pending.clear();
                 }
-                self.pending.clear();
-            }
-
-            if self.pending.len() > 256 {
-                self.pending.clear();
             }
         }
-
         out
     }
 }
 
-impl Default for KkpScanner {
-    fn default() -> Self {
-        Self::new()
-    }
-}
-
 fn parse_kkp_control(csi: &[u8]) -> Option<KkpControl> {
-    if csi.len() < 3 || csi[0] != 0x1b || csi[1] != b'[' || csi[csi.len() - 1] != b'u' {
-        return None;
+    fn parse_str(b: &[u8]) -> Option<&str> {
+        std::str::from_utf8(b).ok().map(str::trim)
     }
-    let params = &csi[2..csi.len() - 1];
-    if params.is_empty() {
-        return None;
-    }
-
-    match params[0] {
-        b'>' => {
-            let text = std::str::from_utf8(&params[1..]).ok()?;
-            let num: u32 = text.trim().parse().ok()?;
-            Some(KkpControl::Push(num))
-        }
+    let params = csi.strip_prefix(b"\x1b[")?.strip_suffix(b"u")?;
+    let (&op, rest) = params.split_first()?;
+    match op {
+        b'>' => Some(KkpControl::Push(parse_str(rest)?.parse().ok()?)),
         b'=' => {
-            let rest = &params[1..];
-            let first_end = rest.iter().position(|&b| b == b';').unwrap_or(rest.len());
-            let text = std::str::from_utf8(&rest[..first_end]).ok()?;
-            let num: u32 = text.trim().parse().ok()?;
-            Some(KkpControl::Set(num))
+            let first = rest.split(|&b| b == b';').next().unwrap_or(rest);
+            Some(KkpControl::Set(parse_str(first)?.parse().ok()?))
         }
-        b'<' => {
-            let rest = &params[1..];
-            if rest.is_empty() {
-                Some(KkpControl::Pop(1))
-            } else {
-                let text = std::str::from_utf8(rest).ok()?;
-                let n: u16 = text.trim().parse().ok()?;
-                Some(KkpControl::Pop(n))
-            }
-        }
+        b'<' if rest.is_empty() => Some(KkpControl::Pop(1)),
+        b'<' => Some(KkpControl::Pop(parse_str(rest)?.parse().ok()?)),
         _ => None,
     }
 }

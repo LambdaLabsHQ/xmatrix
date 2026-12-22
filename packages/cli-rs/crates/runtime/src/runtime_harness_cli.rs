@@ -5,7 +5,7 @@ async fn cmd_harness_cli(
 ) -> error::Result<()> {
     use xmatrix_cli_args::{HarnessAutoUpdateState, HarnessCommand};
     let agent = xmatrix_cli_channel::running_inside_agent_execution_context();
-    match command {
+    let (preset_id, action, target) = match command {
         HarnessCommand::List {
             local,
             machine,
@@ -31,30 +31,25 @@ async fn cmd_harness_cli(
                     .pointer("/metadata/harnesses")
                     .cloned()
                     .unwrap_or(serde_json::Value::Null);
-                let name = daemon
-                    .get("machineName")
-                    .and_then(|v| v.as_str())
-                    .unwrap_or("Machine");
+                let name = daemon.str_field("machineName").unwrap_or("Machine");
                 if !json {
-                    println!(
-                        "{name} ({})",
-                        daemon
-                            .get("machineId")
-                            .and_then(|v| v.as_str())
-                            .unwrap_or("unknown")
-                    );
+                    println!("{name} ({})", daemon.str_field("machineId").unwrap_or("unknown"));
                     print_harness_inventory(&inventory, false)?;
                 }
-                summaries.push(serde_json::json!({ "machineId": daemon.get("machineId"),
-                    "machineName": name, "status": daemon.get("status"), "inventory": inventory }));
+                summaries.push(serde_json::json!({
+                    "machineId": daemon.get("machineId"),
+                    "machineName": name,
+                    "status": daemon.get("status"),
+                    "inventory": inventory,
+                }));
             }
             if json {
                 println!("{}", serde_json::json!({"machines": summaries}));
             }
-            Ok(())
+            return Ok(());
         }
         HarnessCommand::Apply { preset_id, action } => {
-            apply_harness_locally(&preset_id, action.as_str()).await
+            return apply_harness_locally(&preset_id, action.as_str()).await;
         }
         HarnessCommand::Status { control_id, json } => {
             if agent {
@@ -74,10 +69,7 @@ async fn cmd_harness_cli(
             let token = resolve_auth_token(token_override, hub_url).await?;
             let encoded = control_id.replace(':', "%3A");
             let result: serde_json::Value = xmatrix_cli_core::http::request_json(
-                &format!(
-                    "{}/api/machine-daemons/harness-actions/{encoded}",
-                    hub_url.trim_end_matches('/')
-                ),
+                &with_route(hub_url, &format!("/api/machine-daemons/harness-actions/{encoded}")),
                 "GET",
                 Some(&token),
                 None,
@@ -88,58 +80,27 @@ async fn cmd_harness_cli(
             } else {
                 println!("{}", serde_json::to_string_pretty(&result)?);
             }
-            Ok(())
+            return Ok(());
         }
-        HarnessCommand::Install { preset_id, target } => {
-            request_harness_cli_action(
-                hub_url,
-                token_override,
-                &preset_id,
-                "install",
-                target,
-                agent,
-            )
-            .await
-        }
-        HarnessCommand::Update { preset_id, target } => {
-            request_harness_cli_action(hub_url, token_override, &preset_id, "update", target, agent)
-                .await
-        }
-        HarnessCommand::Uninstall { preset_id, target } => {
-            request_harness_cli_action(
-                hub_url,
-                token_override,
-                &preset_id,
-                "uninstall",
-                target,
-                agent,
-            )
-            .await
-        }
+        HarnessCommand::Install { preset_id, target } => (preset_id, "install", target),
+        HarnessCommand::Update { preset_id, target } => (preset_id, "update", target),
+        HarnessCommand::Uninstall { preset_id, target } => (preset_id, "uninstall", target),
         HarnessCommand::AutoUpdate {
             preset_id,
             state,
             target,
-        } => {
-            request_harness_cli_action(
-                hub_url,
-                token_override,
-                &preset_id,
-                if state == HarnessAutoUpdateState::On {
-                    "auto_update_on"
-                } else {
-                    "auto_update_off"
-                },
-                target,
-                agent,
-            )
-            .await
-        }
-        HarnessCommand::Refresh { target } => {
-            request_harness_cli_action(hub_url, token_override, "custom", "refresh", target, agent)
-                .await
-        }
-    }
+        } => (
+            preset_id,
+            if state == HarnessAutoUpdateState::On {
+                "auto_update_on"
+            } else {
+                "auto_update_off"
+            },
+            target,
+        ),
+        HarnessCommand::Refresh { target } => ("custom".into(), "refresh", target),
+    };
+    request_harness_cli_action(hub_url, token_override, &preset_id, action, target, agent).await
 }
 
 async fn apply_harness_locally(preset_id: &str, action: &str) -> error::Result<()> {
@@ -148,7 +109,7 @@ async fn apply_harness_locally(preset_id: &str, action: &str) -> error::Result<(
     }
     let result = crate::apply_local(preset_id, action).await?;
     println!("{result}");
-    if result.get("status").and_then(|v| v.as_str()) != Some("succeeded") {
+    if result.str_field("status") != Some("succeeded") {
         return Err(CliError::Launch(
             "Harness action did not succeed; see the result above".into(),
         ));
@@ -161,16 +122,15 @@ async fn owned_harness_daemons(
     token: &str,
 ) -> error::Result<Vec<serde_json::Value>> {
     let response: serde_json::Value = xmatrix_cli_core::http::request_json(
-        &format!("{}/api/machine-daemons", hub_url.trim_end_matches('/')),
+        &with_route(hub_url, "/api/machine-daemons"),
         "GET",
         Some(token),
         None,
     )
     .await?;
     response
-        .get("daemons")
-        .and_then(|v| v.as_array())
-        .cloned()
+        .arr_field("daemons")
+        .map(<[serde_json::Value]>::to_vec)
         .ok_or_else(|| CliError::Launch("Machine inventory response is malformed".into()))
 }
 
@@ -178,31 +138,16 @@ fn select_harness_daemon<'a>(
     daemons: &'a [serde_json::Value],
     target: &str,
 ) -> error::Result<&'a serde_json::Value> {
-    let matches = daemons
+    daemons
         .iter()
-        .filter(|daemon| daemon.get("machineId").and_then(|value| value.as_str()) == Some(target))
-        .collect::<Vec<_>>();
-    let identities = matches
-        .iter()
-        .filter_map(|daemon| daemon.get("machineId").and_then(|v| v.as_str()))
-        .collect::<std::collections::BTreeSet<_>>();
-    if identities.len() != 1 {
-        return Err(CliError::Launch(
-            "Machine not found; use its stable Machine ID".into(),
-        ));
-    }
-    matches
-        .into_iter()
+        .filter(|daemon| daemon.str_field("machineId") == Some(target))
         .max_by_key(|daemon| {
             (
-                daemon.get("status").and_then(|v| v.as_str()) == Some("online"),
-                daemon
-                    .get("lastSeenAt")
-                    .and_then(|v| v.as_str())
-                    .unwrap_or(""),
+                daemon.str_field("status") == Some("online"),
+                daemon.str_field("lastSeenAt").unwrap_or(""),
             )
         })
-        .ok_or_else(|| CliError::Launch("Machine not found".into()))
+        .ok_or_else(|| CliError::Launch("Machine not found; use its stable Machine ID".into()))
 }
 
 /// Asks this Machine's daemon, through the Hub, to probe its harnesses again
@@ -213,7 +158,7 @@ async fn refresh_own_machine_inventory(
     token: &str,
     machine_id: &str,
 ) -> error::Result<serde_json::Value> {
-    let actions = format!("{}/api/machine-daemons/harness-actions", hub_url.trim_end_matches('/'));
+    let actions = with_route(hub_url, "/api/machine-daemons/harness-actions");
     let queued: serde_json::Value = xmatrix_cli_core::http::request_json(
         &actions,
         "POST",
@@ -222,8 +167,7 @@ async fn refresh_own_machine_inventory(
     )
     .await?;
     let control = queued
-        .get("controlId")
-        .and_then(|value| value.as_str())
+        .str_field("controlId")
         .filter(|id| id.starts_with("harness:"))
         .ok_or_else(|| CliError::Launch("The Hub did not queue the refresh".into()))?
         .replace(':', "%3A");
@@ -237,13 +181,13 @@ async fn refresh_own_machine_inventory(
             None,
         )
         .await?;
-        match status.get("status").and_then(|value| value.as_str()) {
+        match status.str_field("status") {
             Some("queued" | "running") => continue,
             Some("succeeded") => return Ok(status),
             _ => {
                 return Err(CliError::Launch(format!(
                     "the refresh ended {}",
-                    status.get("error").and_then(|value| value.as_str()).unwrap_or("without a result")
+                    status.str_field("error").unwrap_or("without a result")
                 )));
             }
         }
@@ -309,16 +253,20 @@ async fn request_harness_cli_action(
     let daemons = owned_harness_daemons(hub_url, &token).await?;
     let daemon = select_harness_daemon(&daemons, target.machine.as_deref().unwrap_or(&local_id))?;
     let response: serde_json::Value = xmatrix_cli_core::http::request_json(
-        &format!("{}/api/machine-daemons/harness-actions", hub_url.trim_end_matches('/')), "POST", Some(&token),
-        Some(serde_json::json!({ "machineId": daemon.get("machineId"),
-            "presetId": preset_id, "action": action }))).await?;
+        &with_route(hub_url, "/api/machine-daemons/harness-actions"),
+        "POST",
+        Some(&token),
+        Some(serde_json::json!({
+            "machineId": daemon.get("machineId"),
+            "presetId": preset_id,
+            "action": action,
+        })),
+    )
+    .await?;
     if target.json {
         println!("{response}");
     } else {
-        let control = response
-            .get("controlId")
-            .and_then(|v| v.as_str())
-            .unwrap_or("unknown");
+        let control = response.str_field("controlId").unwrap_or("unknown");
         println!("Harness action queued: {control}\nCheck with: xmatrix harness status {control}");
     }
     Ok(())
@@ -329,32 +277,25 @@ fn print_harness_inventory(inventory: &serde_json::Value, json: bool) -> error::
         println!("{inventory}");
         return Ok(());
     }
-    let Some(items) = inventory.get("items").and_then(|v| v.as_array()) else {
+    let Some(items) = inventory.arr_field("items") else {
         println!("No harness inventory reported yet. Run xmatrix harness refresh.");
         return Ok(());
     };
     println!(
         "Last checked: {}",
-        inventory
-            .get("capturedAt")
-            .and_then(|v| v.as_str())
-            .unwrap_or("unknown")
+        inventory.str_field("capturedAt").unwrap_or("unknown")
     );
     println!(
         "{:<12} {:<18} {:<18} {:<10} {:<10} ACCOUNT",
         "HARNESS", "INSTALLED VERSION", "LATEST", "AUTO", "PROBE"
     );
     for item in items {
-        let text = |key| item.get(key).and_then(|v| v.as_str()).unwrap_or("unknown");
-        let version = if item.get("installed").and_then(|v| v.as_bool()) == Some(false) {
+        let text = |key| item.str_field(key).unwrap_or("unknown");
+        let version = if item.bool_field("installed") == Some(false) {
             "not installed"
         } else {
             text("version")
         };
-        let account = item
-            .get("loginAccount")
-            .and_then(|v| v.as_str())
-            .unwrap_or("-");
         println!(
             "{:<12} {:<18} {:<18} {:<10} {:<10} {}",
             text("id"),
@@ -362,7 +303,7 @@ fn print_harness_inventory(inventory: &serde_json::Value, json: bool) -> error::
             text("latestVersion"),
             text("autoUpdate"),
             text("probeStatus"),
-            account
+            item.str_field("loginAccount").unwrap_or("-")
         );
     }
     Ok(())

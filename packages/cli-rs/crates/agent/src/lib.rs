@@ -342,23 +342,12 @@ fn runtime_install_hint(runtime: &str) -> Option<&'static str> {
     agent_preset_for_launcher(runtime)?.install_hint.as_deref()
 }
 
-fn decode_claude_project_dir_name(name: &str) -> Option<PathBuf> {
-    let trimmed = name.trim_matches('-');
-    if trimmed.is_empty() {
-        return None;
-    }
-    let decoded = format!("/{}", trimmed.replace('-', "/"));
-    let path = PathBuf::from(decoded);
-    path.is_dir().then_some(path)
-}
-
 fn collect_workspace_paths_from_json(value: &Value, output: &mut HashSet<PathBuf>) {
     match value {
         Value::Object(map) => {
             for (key, item) in map {
-                let lower = key.to_ascii_lowercase();
                 if matches!(
-                    lower.as_str(),
+                    key.to_ascii_lowercase().as_str(),
                     "cwd"
                         | "currentdir"
                         | "current_dir"
@@ -367,55 +356,26 @@ fn collect_workspace_paths_from_json(value: &Value, output: &mut HashSet<PathBuf
                         | "workspaceroot"
                         | "workspace_root"
                         | "workspace"
-                ) && let Some(path) =
-                    item.as_str().map(str::trim).filter(|path| !path.is_empty())
+                ) && let Some(path) = item.as_str().map(str::trim).filter(|p| !p.is_empty())
                 {
-                    let path = PathBuf::from(path);
-                    if path.is_absolute() && path.is_dir() {
-                        output.insert(path);
+                    let p = PathBuf::from(path);
+                    if p.is_absolute() && p.is_dir() {
+                        output.insert(p);
                     }
                 }
                 collect_workspace_paths_from_json(item, output);
             }
         }
-        Value::Array(items) => {
-            for item in items {
-                collect_workspace_paths_from_json(item, output);
-            }
-        }
+        Value::Array(items) => items
+            .iter()
+            .for_each(|i| collect_workspace_paths_from_json(i, output)),
         _ => {}
     }
 }
 
-fn scan_json_workspace_file(path: &Path, output: &mut HashSet<PathBuf>) {
-    if std::fs::metadata(path)
-        .ok()
-        .is_some_and(|metadata| metadata.len() > 2_000_000)
-    {
-        return;
-    }
-    let Ok(raw) = std::fs::read_to_string(path) else {
-        return;
-    };
-    let is_jsonl = path.extension().and_then(|extension| extension.to_str()) == Some("jsonl");
-    for line in raw.lines().take(2_000) {
-        let trimmed = line.trim();
-        if trimmed.is_empty() {
-            continue;
-        }
-        if let Ok(value) = serde_json::from_str::<Value>(trimmed) {
-            collect_workspace_paths_from_json(&value, output);
-        }
-    }
-    if !is_jsonl && let Ok(value) = serde_json::from_str::<Value>(&raw) {
-        collect_workspace_paths_from_json(&value, output);
-    }
-}
-
 fn scan_workspace_paths(root: &Path) -> Vec<PathBuf> {
-    let mut output = HashSet::new();
-    let mut stack = vec![(root.to_path_buf(), 0usize)];
-    let mut visited = 0usize;
+    let (mut output, mut stack, mut visited) =
+        (HashSet::new(), vec![(root.to_path_buf(), 0usize)], 0usize);
     while let Some((dir, depth)) = stack.pop() {
         if depth > 5 || visited > 1_500 {
             continue;
@@ -426,30 +386,50 @@ fn scan_workspace_paths(root: &Path) -> Vec<PathBuf> {
         };
         for entry in entries.flatten() {
             let path = entry.path();
-            let Ok(file_type) = entry.file_type() else {
-                continue;
-            };
-            if file_type.is_dir() {
+            let Ok(ft) = entry.file_type() else { continue };
+            if ft.is_dir() {
                 if path
                     .parent()
-                    .and_then(|parent| parent.file_name())
-                    .and_then(|name| name.to_str())
+                    .and_then(Path::file_name)
+                    .and_then(|n| n.to_str())
                     == Some("projects")
-                    && let Some(name) = path.file_name().and_then(|name| name.to_str())
-                    && let Some(decoded) = decode_claude_project_dir_name(name)
+                    && let Some(name) = path.file_name().and_then(|n| n.to_str())
                 {
-                    output.insert(decoded);
+                    let trimmed = name.trim_matches('-');
+                    if !trimmed.is_empty() {
+                        let decoded = PathBuf::from(format!("/{}", trimmed.replace('-', "/")));
+                        if decoded.is_dir() {
+                            output.insert(decoded);
+                        }
+                    }
                 }
                 stack.push((path, depth + 1));
             } else if matches!(
-                path.extension().and_then(|extension| extension.to_str()),
-                Some("json") | Some("jsonl")
-            ) {
-                scan_json_workspace_file(&path, &mut output);
+                path.extension().and_then(|e| e.to_str()),
+                Some("json" | "jsonl")
+            ) && std::fs::metadata(&path)
+                .ok()
+                .is_none_or(|m| m.len() <= 2_000_000)
+                && let Ok(raw) = std::fs::read_to_string(&path)
+            {
+                let is_jsonl = path.extension().and_then(|e| e.to_str()) == Some("jsonl");
+                for line in raw
+                    .lines()
+                    .take(2_000)
+                    .map(str::trim)
+                    .filter(|l| !l.is_empty())
+                {
+                    if let Ok(value) = serde_json::from_str::<Value>(line) {
+                        collect_workspace_paths_from_json(&value, &mut output);
+                    }
+                }
+                if !is_jsonl && let Ok(value) = serde_json::from_str::<Value>(&raw) {
+                    collect_workspace_paths_from_json(&value, &mut output);
+                }
             }
         }
     }
-    let mut workspaces = output.into_iter().collect::<Vec<_>>();
+    let mut workspaces: Vec<_> = output.into_iter().collect();
     workspaces.sort();
     workspaces
 }
@@ -526,62 +506,53 @@ pub fn user_local_data_dir() -> Option<PathBuf> {
 
 /// Root directory for xMatrix's managed native (Node-free) Codex installation.
 pub fn codex_native_install_root() -> Option<PathBuf> {
-    user_local_data_dir().map(|local| local.join("xmatrix").join("codex"))
+    user_local_data_dir().map(|d| d.join("xmatrix/codex"))
 }
 
-/// Root directory for xMatrix's managed portable Node.js LTS installation,
-/// bootstrapped on demand when an npm-based harness installs on a machine
-/// without Node.js.
+/// Root directory for xMatrix's managed portable Node.js LTS installation.
 pub fn managed_node_install_root() -> Option<PathBuf> {
-    user_local_data_dir().map(|local| local.join("xmatrix").join("node"))
+    user_local_data_dir().map(|d| d.join("xmatrix/node"))
 }
 
 /// Executable bin directory of xMatrix's managed portable Node.js LTS runtime.
 pub fn managed_node_bin_dir() -> Option<PathBuf> {
     managed_node_install_root().map(|root| {
-        let current = root.join("current");
         if cfg!(windows) {
-            current
+            root.join("current")
         } else {
-            current.join("bin")
+            root.join("current/bin")
         }
     })
 }
 
-/// Where a harness's official installer puts its launcher outside the common
-/// user bin directories. The installer adds it to the user's shell profile,
-/// which a service-started daemon never reads, so inventory, recipes and
-/// launches look here too.
+/// Where a harness's official installer puts its launcher outside common user bin directories.
 pub fn native_launcher_dirs(preset_id: &str) -> Vec<PathBuf> {
-    let home = user_home_dir();
-    let local = user_local_data_dir();
-    let join_rel = |base: &Option<PathBuf>, parts: &[&str]| -> Vec<PathBuf> {
-        base.as_ref()
-            .map(|dir| vec![parts.iter().fold(dir.clone(), |p, part| p.join(part))])
-            .unwrap_or_default()
+    let (home, local) = (user_home_dir(), user_local_data_dir());
+    let rel = |base: &Option<PathBuf>, sub: &str| -> Vec<PathBuf> {
+        base.as_ref().map(|d| vec![d.join(sub)]).unwrap_or_default()
     };
     match preset_id {
-        "codex" => join_rel(&codex_native_install_root(), &["current", "bin"]),
-        "cursor" => join_rel(&local, &["cursor-agent"]),
-        "antigravity" if cfg!(windows) => join_rel(&local, &["agy", "bin"]),
-        "devin" if cfg!(windows) => join_rel(&local, &["devin", "cli", "bin"]),
-        "grok" if cfg!(windows) => join_rel(&home, &[".grok", "bin"]),
-        "jcode" if cfg!(windows) => join_rel(&local, &["jcode", "bin"]),
-        "hermes" if cfg!(windows) => join_rel(&local, &["hermes", "bin"]),
-        "trae" if cfg!(windows) => join_rel(&local, &["Programs", "TraeCLI", "bin"]),
+        "codex" => rel(&codex_native_install_root(), "current/bin"),
+        "cursor" => rel(&local, "cursor-agent"),
+        "antigravity" if cfg!(windows) => rel(&local, "agy/bin"),
+        "devin" if cfg!(windows) => rel(&local, "devin/cli/bin"),
+        "grok" if cfg!(windows) => rel(&home, ".grok/bin"),
+        "jcode" if cfg!(windows) => rel(&local, "jcode/bin"),
+        "hermes" if cfg!(windows) => rel(&local, "hermes/bin"),
+        "trae" if cfg!(windows) => rel(&local, "Programs/TraeCLI/bin"),
         "kiro" if cfg!(windows) => {
             let root = xmatrix_cli_core::run_env::var("ProgramFiles")
                 .ok()
-                .filter(|value| !value.trim().is_empty())
+                .filter(|v| !v.trim().is_empty())
                 .map(|pf| PathBuf::from(pf).join("Kiro-Cli"))
                 .unwrap_or_else(|| PathBuf::from(r"C:\Program Files\Kiro-Cli"));
             vec![root.join("bin"), root]
         }
-        "opencode" => join_rel(&home, &[".opencode", "bin"]),
-        "kimi" => join_rel(&home, &[".kimi-code", "bin"]),
+        "opencode" => rel(&home, ".opencode/bin"),
+        "kimi" => rel(&home, ".kimi-code/bin"),
         "qoder" => home
-            .map(|home| {
-                let bin = home.join(".qoder").join("bin");
+            .map(|h| {
+                let bin = h.join(".qoder/bin");
                 vec![bin.clone(), bin.join("qodercli")]
             })
             .unwrap_or_default(),
@@ -593,8 +564,8 @@ fn common_user_bin_paths() -> Vec<PathBuf> {
     let mut paths = Vec::new();
     if let Some(home) = user_home_dir() {
         paths.extend([
-            home.join(".cargo").join("bin"),
-            home.join(".local").join("bin"),
+            home.join(".cargo/bin"),
+            home.join(".local/bin"),
             home.join("bin"),
         ]);
         paths.extend(user_bin_paths::discovered_toolchain_bin_paths(
@@ -602,11 +573,9 @@ fn common_user_bin_paths() -> Vec<PathBuf> {
             &|key| xmatrix_cli_core::run_env::var(key).ok(),
         ));
     }
-
     for preset in agent_presets() {
         paths.extend(native_launcher_dirs(&preset.id));
     }
-
     #[cfg(unix)]
     paths.extend(
         [
@@ -619,13 +588,9 @@ fn common_user_bin_paths() -> Vec<PathBuf> {
         ]
         .map(PathBuf::from),
     );
-
-    // Fallback managed Node.js runtime sits after user/system toolchains so it
-    // never shadows an existing Node installation.
-    if let Some(dir) = managed_node_bin_dir().filter(|dir| dir.is_dir()) {
+    if let Some(dir) = managed_node_bin_dir().filter(|d| d.is_dir()) {
         paths.push(dir);
     }
-
     paths
 }
 
@@ -762,55 +727,50 @@ pub async fn ensure_local_daemon_started(hub_url: &str, token: &str) -> error::R
 }
 
 pub async fn cmd_agent(hub_url: &str, token: &str, command: AgentCommand) -> error::Result<()> {
-    match command {
-        AgentCommand::Discover { preset } => {
-            let discoveries = discover_agent_presets(preset.as_deref())?;
-            if discoveries.is_empty() {
-                println!("No known agent presets discovered.");
-                return Ok(());
+    let AgentCommand::Discover { preset } = command else {
+        return registration::run(hub_url, token, command).await;
+    };
+    let discoveries = discover_agent_presets(preset.as_deref())?;
+    if discoveries.is_empty() {
+        println!("No known agent presets discovered.");
+        return Ok(());
+    }
+    for d in discoveries {
+        let runtime = if d.runtime_available {
+            "available".green().to_string()
+        } else {
+            "missing".yellow().to_string()
+        };
+        println!(
+            "{} {} ({}) backend={} runtime={runtime}\n  {}",
+            "•".bold(),
+            d.preset.display_name.bold(),
+            d.preset.id.dimmed(),
+            d.preset.backend,
+            d.preset.description
+        );
+        if d.config_dirs.is_empty() {
+            println!("  config dirs: none found");
+        } else {
+            let dirs = d
+                .config_dirs
+                .iter()
+                .map(|p| p.display().to_string())
+                .collect::<Vec<_>>()
+                .join(", ");
+            println!("  config dirs: {dirs}");
+        }
+        if d.workspaces.is_empty() {
+            println!("  workspaces: none found");
+        } else {
+            println!("  workspaces (not imported by default):");
+            for ws in d.workspaces.iter().take(20) {
+                println!("    {}", ws.display());
             }
-            for discovery in discoveries {
-                let runtime = if discovery.runtime_available {
-                    "available".green().to_string()
-                } else {
-                    "missing".yellow().to_string()
-                };
-                println!(
-                    "{} {} ({}) backend={} runtime={}",
-                    "•".bold(),
-                    discovery.preset.display_name.bold(),
-                    discovery.preset.id.dimmed(),
-                    discovery.preset.backend,
-                    runtime
-                );
-                println!("  {}", discovery.preset.description);
-                if discovery.config_dirs.is_empty() {
-                    println!("  config dirs: none found");
-                } else {
-                    println!(
-                        "  config dirs: {}",
-                        discovery
-                            .config_dirs
-                            .iter()
-                            .map(|path| path.display().to_string())
-                            .collect::<Vec<_>>()
-                            .join(", ")
-                    );
-                }
-                if discovery.workspaces.is_empty() {
-                    println!("  workspaces: none found");
-                } else {
-                    println!("  workspaces (not imported by default):");
-                    for workspace in discovery.workspaces.iter().take(20) {
-                        println!("    {}", workspace.display());
-                    }
-                    if discovery.workspaces.len() > 20 {
-                        println!("    +{} more", discovery.workspaces.len() - 20);
-                    }
-                }
+            if d.workspaces.len() > 20 {
+                println!("    +{} more", d.workspaces.len() - 20);
             }
         }
-        command => registration::run(hub_url, token, command).await?,
     }
     Ok(())
 }

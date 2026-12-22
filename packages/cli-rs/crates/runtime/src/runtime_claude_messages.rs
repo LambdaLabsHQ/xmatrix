@@ -8,6 +8,7 @@
 /// started.
 use serde_json::Value;
 
+use crate::JsonExt;
 use crate::runtime_claude_stream_io::ClaudeStreamTraceState;
 
 pub(crate) fn claude_init_details(value: &Value) -> Value {
@@ -25,11 +26,10 @@ pub(crate) fn claude_init_details(value: &Value) -> Value {
             details.insert(key.to_string(), field.clone());
         }
     }
-    if let Some(tools) = value.get("tools").and_then(Value::as_array) {
-        details.insert("toolCount".to_string(), Value::from(tools.len()));
-    }
-    if let Some(servers) = value.get("mcp_servers").and_then(Value::as_array) {
-        details.insert("mcpServerCount".to_string(), Value::from(servers.len()));
+    for (src, dst) in [("tools", "toolCount"), ("mcp_servers", "mcpServerCount")] {
+        if let Some(items) = value.arr_field(src) {
+            details.insert(dst.to_string(), Value::from(items.len()));
+        }
     }
     Value::Object(details)
 }
@@ -41,16 +41,12 @@ pub(crate) fn claude_init_details(value: &Value) -> Value {
 /// subagent). A subagent's narration is internal to that subagent: it is never
 /// the channel turn's answer, output, or failure.
 pub(crate) fn claude_frame_is_subagent(value: &Value) -> bool {
-    value
-        .get("parent_tool_use_id")
-        .and_then(Value::as_str)
-        .is_some_and(|id| !id.trim().is_empty())
+    value.trimmed_str("parent_tool_use_id").is_some()
 }
 
 pub(crate) fn claude_message_content_blocks(value: &Value) -> Vec<&Value> {
     value
-        .get("message")
-        .and_then(|message| message.get("content"))
+        .pointer("/message/content")
         .and_then(Value::as_array)
         .map(|content| content.iter().collect())
         .unwrap_or_default()
@@ -58,20 +54,17 @@ pub(crate) fn claude_message_content_blocks(value: &Value) -> Vec<&Value> {
 
 pub(crate) fn claude_message_id(value: &Value) -> Option<String> {
     value
-        .get("message")
-        .and_then(|message| message.get("id"))
-        .or_else(|| value.get("message_id"))
-        .or_else(|| value.get("id"))
-        .and_then(Value::as_str)
-        .filter(|id| !id.trim().is_empty())
+        .str_at("/message/id")
+        .and_then(crate::non_empty_trimmed)
+        .or_else(|| value.first_trimmed_str(&["message_id", "id"]))
         .map(ToString::to_string)
 }
 
 fn claude_text_blocks(value: &Value) -> Vec<&str> {
     claude_message_content_blocks(value)
         .into_iter()
-        .filter(|block| block.get("type").and_then(Value::as_str) == Some("text"))
-        .filter_map(|block| block.get("text").and_then(Value::as_str))
+        .filter(|block| block.str_field("type") == Some("text"))
+        .filter_map(|block| block.str_field("text"))
         .collect()
 }
 
@@ -82,10 +75,7 @@ pub(crate) fn claude_assistant_text(value: &Value) -> String {
 /// Every text a user message carries, string content or text blocks alike,
 /// one per line: a replay of merged inputs holds one block per input.
 pub(crate) fn claude_replay_text(value: &Value) -> String {
-    let content = value
-        .get("message")
-        .and_then(|message| message.get("content"));
-    if let Some(text) = content.and_then(Value::as_str) {
+    if let Some(text) = value.str_at("/message/content") {
         return text.to_owned();
     }
     claude_text_blocks(value).join("\n")
@@ -100,60 +90,38 @@ pub(crate) fn claude_tool_use_blocks(value: &Value) -> Vec<Value> {
 }
 
 pub(crate) fn claude_tool_name(tool: &Value) -> Option<String> {
-    tool.get("name")
-        .or_else(|| tool.get("toolName"))
-        .or_else(|| tool.get("tool_name"))
-        .or_else(|| tool.get("tool"))
-        .and_then(Value::as_str)
-        .filter(|value| !value.trim().is_empty())
-        .map(|value| value.trim().to_string())
+    tool.first_trimmed_str(&["name", "toolName", "tool_name", "tool"])
+        .map(str::to_string)
 }
 
 pub(crate) fn claude_is_tool_use_block(block: &Value) -> bool {
-    match block.get("type").and_then(Value::as_str) {
-        Some("tool_use") | Some("tool_call") | Some("server_tool_use") => return true,
-        Some("text") | Some("tool_result") => return false,
+    match block.str_field("type") {
+        Some("tool_use" | "tool_call" | "server_tool_use") => return true,
+        Some("text" | "tool_result") => return false,
         _ => {}
     }
-
-    let name = block
-        .get("name")
-        .or_else(|| block.get("toolName"))
-        .or_else(|| block.get("tool_name"))
-        .or_else(|| block.get("tool"))
-        .and_then(Value::as_str)
-        .filter(|value| !value.trim().is_empty());
+    let has_name = block
+        .first_trimmed_str(&["name", "toolName", "tool_name", "tool"])
+        .is_some();
     let has_call_id = block
-        .get("id")
-        .or_else(|| block.get("call_id"))
-        .or_else(|| block.get("callId"))
-        .and_then(Value::as_str)
-        .is_some_and(|value| !value.trim().is_empty());
-    let has_input = block
-        .get("input")
-        .or_else(|| block.get("arguments"))
-        .or_else(|| block.get("args"))
-        .is_some_and(|value| !value.is_null());
-
-    name.is_some() && (has_call_id || has_input)
+        .first_trimmed_str(&["id", "call_id", "callId"])
+        .is_some();
+    let has_input = ["input", "arguments", "args"]
+        .iter()
+        .any(|k| block.get(*k).is_some_and(|v| !v.is_null()));
+    has_name && (has_call_id || has_input)
 }
 
 pub(crate) fn claude_tool_result_blocks(value: &Value) -> Vec<Value> {
     claude_message_content_blocks(value)
         .into_iter()
-        .filter(|block| block.get("type").and_then(Value::as_str) == Some("tool_result"))
+        .filter(|block| block.str_field("type") == Some("tool_result"))
         .cloned()
         .collect()
 }
 
 pub(crate) fn claude_tool_item_key(item: &Value) -> String {
-    item.get("id")
-        .or_else(|| item.get("call_id"))
-        .or_else(|| item.get("callId"))
-        .or_else(|| item.get("tool_use_id"))
-        .or_else(|| item.get("name"))
-        .and_then(Value::as_str)
-        .filter(|value| !value.trim().is_empty())
+    item.first_trimmed_str(&["id", "call_id", "callId", "tool_use_id", "name"])
         .map(ToString::to_string)
         .unwrap_or_else(|| item.to_string())
 }
@@ -210,21 +178,16 @@ pub(crate) fn claude_partial_assistant_delta(
     let Some(event) = value.get("event") else {
         return String::new();
     };
-    match event.get("type").and_then(Value::as_str) {
+    match event.str_field("type") {
         Some("message_start") => {
-            state.partial_message_id = event
-                .get("message")
-                .and_then(|message| message.get("id"))
-                .and_then(Value::as_str)
-                .map(str::to_string);
+            state.partial_message_id = event.str_at("/message/id").map(str::to_string);
             String::new()
         }
         Some("content_block_delta") => {
             let Some(text) = event
                 .get("delta")
-                .filter(|delta| delta.get("type").and_then(Value::as_str) == Some("text_delta"))
-                .and_then(|delta| delta.get("text"))
-                .and_then(Value::as_str)
+                .filter(|d| d.str_field("type") == Some("text_delta"))
+                .and_then(|d| d.str_field("text"))
             else {
                 return String::new();
             };
@@ -251,34 +214,22 @@ pub(crate) fn claude_partial_assistant_delta(
 /// - `rate_limit_event` arrives on every turn with `status: "allowed"`; only a
 ///   warning or a rejection is worth showing.
 pub(crate) fn claude_runtime_notice_payload(value: &Value) -> Option<Value> {
-    let event_type = value.get("type").and_then(Value::as_str);
-    let subtype = value.get("subtype").and_then(Value::as_str);
-    if event_type == Some("system") && subtype == Some("api_retry") {
-        let attempt = value.get("attempt").and_then(Value::as_u64).unwrap_or(0);
-        let max_retries = value
-            .get("max_retries")
-            .and_then(Value::as_u64)
-            .unwrap_or(0);
+    let event_type = value.str_field("type");
+    if event_type == Some("system") && value.str_field("subtype") == Some("api_retry") {
+        let attempt = value.u64_field("attempt").unwrap_or(0);
+        let max_retries = value.u64_field("max_retries").unwrap_or(0);
         let delay_secs = value
-            .get("retry_delay_ms")
-            .and_then(Value::as_u64)
+            .u64_field("retry_delay_ms")
             .unwrap_or(0)
             .div_ceil(1000);
         let cause = match value.get("no_response") {
             Some(no_response) => format!(
                 "no response from the Claude API after {}s",
-                no_response
-                    .get("waited_ms")
-                    .and_then(Value::as_u64)
-                    .unwrap_or(0)
-                    / 1000
+                no_response.u64_field("waited_ms").unwrap_or(0) / 1000
             ),
             None => {
-                let error = value
-                    .get("error")
-                    .and_then(Value::as_str)
-                    .unwrap_or("unknown");
-                match value.get("error_status").and_then(Value::as_u64) {
+                let error = value.str_field("error").unwrap_or("unknown");
+                match value.u64_field("error_status") {
                     Some(status) => format!("Claude API error {status} ({error})"),
                     None => format!("Claude API error ({error})"),
                 }
@@ -297,16 +248,12 @@ pub(crate) fn claude_runtime_notice_payload(value: &Value) -> Option<Value> {
         return None;
     }
     let info = value.get("rate_limit_info")?;
-    let status = info.get("status").and_then(Value::as_str)?;
-    let (category, trace_status, verb) = match status {
+    let (category, trace_status, verb) = match info.str_field("status")? {
         "allowed_warning" => ("quota", "warning", "is nearly used up"),
         "rejected" => ("error", "failed", "is used up"),
         _ => return None,
     };
-    let window = info
-        .get("rateLimitType")
-        .and_then(Value::as_str)
-        .unwrap_or("usage");
+    let window = info.str_field("rateLimitType").unwrap_or("usage");
     let mut message = format!("Claude {window} limit {verb}");
     if let Some(percent) = info.get("utilization").and_then(Value::as_f64) {
         // `utilization` is a 0..1 fraction.

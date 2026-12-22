@@ -150,56 +150,38 @@ pub(crate) async fn run_headless_external(run: ExternalRun<'_>) -> error::Result
     let pty_writer_for_events = pty_writer.clone();
     let flags_for_events = downstream_kkp_flags.clone();
     let relay_handle = tokio::spawn(async move {
-        let mut pending_delivery = VecDeque::new();
-        if let Some(prompt) = first_prompt {
-            pending_delivery.push_back(prompt);
-        }
+        let mut pending_delivery = VecDeque::from_iter(first_prompt);
         let mut runtime_idle = !gated_delivery || pending_delivery.is_empty();
         let mut outstanding_tool_uses = 0usize;
         let mut runtime_boundary_open = true;
         let mut gated_delivery_fallback = tokio::time::interval(Duration::from_secs(3));
         gated_delivery_fallback.set_missed_tick_behavior(tokio::time::MissedTickBehavior::Skip);
-        let mut materialized_inbound_images: Vec<LocalImageFiles> =
-            vec![initial_message_attachment_files];
+        let mut materialized_inbound_images = vec![initial_message_attachment_files];
 
         loop {
+            let mut flush_now = false;
             tokio::select! {
                 event = event_rx.recv() => {
-                    let Some(event) = event else {
-                        break;
-                    };
+                    let Some(event) = event else { break; };
                     match event {
                         agent_instance_connection::AgentInstanceConnectionEvent::Server(
                             protocol::AgentInstanceServerMessage::ChannelMessageReceived { message, .. }
                             | protocol::AgentInstanceServerMessage::ChannelHistoryReplay { message, .. },
                         ) => {
-                            // The frame carries the message nested; unpack it once here so
-                            // the delivery this runtime acts on is the message itself.
                             let protocol::ChannelMessage {
-                                message_id,
-                                channel_id,
-                                sequence,
-                                from,
-                                body,
-                                reply_to_message_id,
-                                reply_to,
-                                attachments,
-                                metadata,
-                                ..
+                                message_id, channel_id, sequence, from, body,
+                                reply_to_message_id, reply_to, attachments, metadata, ..
                             } = message;
-                            if !runtime_accepts_channel_delivery(
-                                auto_join_channel_id.as_deref(),
-                                &channel_id,
-                            ) {
+                            if !runtime_accepts_channel_delivery(auto_join_channel_id.as_deref(), &channel_id) {
                                 continue;
                             }
                             let inbound_images =
-                                materialize_inbound_image_files(attachments.as_deref(), &relay_for_events)
-                                    .await;
-                            let attachment_free = attachments
-                                .as_deref()
-                                .is_none_or(|items| items.is_empty());
-                            if attachment_free && let Some(requested) = slash_command_passthrough(&body, &agent).and_then(crate::harness_parameters::command) {
+                                materialize_inbound_image_files(attachments.as_deref(), &relay_for_events).await;
+                            let attachment_free = attachments.as_deref().is_none_or(<[_]>::is_empty);
+                            let passthrough = attachment_free
+                                .then(|| slash_command_passthrough(&body, &agent))
+                                .flatten();
+                            if let Some(requested) = passthrough.and_then(crate::harness_parameters::command) {
                                 let _ = relay_for_events.ack_channel_message(message_id.clone(), channel_id.clone(), sequence);
                                 crate::harness_parameters::report_parameter_control(
                                     &relay_for_events, &channel_id, &message_id, &requested, &[], None,
@@ -207,77 +189,52 @@ pub(crate) async fn run_headless_external(run: ExternalRun<'_>) -> error::Result
                                 ).await;
                                 continue;
                             }
-                            let payload = match slash_command_passthrough(&body, &agent) {
-                                Some(command) if attachment_free => command.to_string(),
-                                _ => format_incoming_channel_message_with_context(
-                                    &channel_id,
-                                    Some(&message_id),
-                                    reply_to_message_id.as_deref(),
-                                    reply_to.as_ref(),
-                                    reply_to_current_agent(reply_to.as_ref(), &agent),
-                                    &from,
-                                    metadata.as_ref(),
-                                    &body,
-                                    attachments.as_deref(),
-                                    Some(&inbound_images),
-                                ),
-                            };
+                            let payload = passthrough.map(str::to_string).unwrap_or_else(|| {
+                                format_incoming_channel_message_with_context(
+                                    &channel_id, Some(&message_id), reply_to_message_id.as_deref(),
+                                    reply_to.as_ref(), reply_to_current_agent(reply_to.as_ref(), &agent),
+                                    &from, metadata.as_ref(), &body, attachments.as_deref(), Some(&inbound_images),
+                                )
+                            });
                             if !inbound_images.paths().is_empty() {
                                 materialized_inbound_images.push(inbound_images);
                             }
                             if !gated_delivery || runtime_idle {
-                                inject_remote_submission(&pty_writer_for_events, &flags_for_events, &payload)
-                                    .await;
+                                inject_remote_submission(&pty_writer_for_events, &flags_for_events, &payload).await;
                                 if gated_delivery {
                                     runtime_idle = false;
                                 }
                             } else {
                                 pending_delivery.push_back(payload);
                             }
-                                    let relay = relay_for_events.clone();
-                            let _ = relay.ack_channel_message(message_id, channel_id, sequence);
+                            let _ = relay_for_events.ack_channel_message(message_id, channel_id, sequence);
                         }
                         agent_instance_connection::AgentInstanceConnectionEvent::Server(
-                            protocol::AgentInstanceServerMessage::AgentTurnInterruptRequested {
-                                request_id,
-                                ..
-                            },
+                            protocol::AgentInstanceServerMessage::AgentTurnInterruptRequested { request_id, .. },
                         ) => {
                             let _ = relay_for_events.send_message(
                                 protocol::AgentInstanceClientMessage::AgentTurnInterruptResult {
                                     request_id,
-                                    outcome: "unsupported".to_string(),
+                                    outcome: "unsupported".into(),
                                     execution_id: None,
                                     error: Some(
                                         "Custom PTY backend does not support interrupting a turn; stop the instance from the Collaborators panel instead."
-                                            .to_string(),
+                                            .into(),
                                     ),
                                 },
                             );
                         }
-                        agent_instance_connection::AgentInstanceConnectionEvent::Server(protocol::AgentInstanceServerMessage::ShutdownRequested {
-                            reason,
-                        }) => {
-                            let _ = shutdown_tx
-                                .send(reason.unwrap_or_else(|| "stopped from xMatrix".to_string()));
+                        agent_instance_connection::AgentInstanceConnectionEvent::Server(
+                            protocol::AgentInstanceServerMessage::ShutdownRequested { reason },
+                        ) => {
+                            let _ = shutdown_tx.send(reason.unwrap_or_else(|| "stopped from xMatrix".into()));
                             break;
                         }
                         _ => {}
                     }
                 }
                 _ = gated_delivery_fallback.tick(), if gated_delivery && !pending_delivery.is_empty() && !runtime_idle && outstanding_tool_uses == 0 => {
-                    // Claude Code prompt/result detection can miss after CLI output changes.
-                    // Keep delivery gated when tools are active, but do not let ordinary
-                    // channel messages sit forever behind a lost idle boundary.
-                    if flush_headless_delivery_queue(
-                        &mut pending_delivery,
-                        &pty_writer_for_events,
-                        &flags_for_events,
-                    )
-                    .await
-                    {
-                        runtime_idle = false;
-                    }
+                    flush_now = true;
                 }
                 boundary = runtime_boundary_rx.recv(), if gated_delivery && runtime_boundary_open => {
                     let Some(boundary) = boundary else {
@@ -293,32 +250,26 @@ pub(crate) async fn run_headless_external(run: ExternalRun<'_>) -> error::Result
                             outstanding_tool_uses = outstanding_tool_uses.saturating_sub(1);
                             if outstanding_tool_uses == 0 {
                                 runtime_idle = true;
-                                if flush_headless_delivery_queue(
-                                    &mut pending_delivery,
-                                    &pty_writer_for_events,
-                                    &flags_for_events,
-                                )
-                                .await
-                                {
-                                    runtime_idle = false;
-                                }
+                                flush_now = true;
                             }
                         }
                         HeadlessRuntimeBoundary::ClaudeResult | HeadlessRuntimeBoundary::PromptIdle => {
                             outstanding_tool_uses = 0;
                             runtime_idle = true;
-                            if flush_headless_delivery_queue(
-                                &mut pending_delivery,
-                                &pty_writer_for_events,
-                                &flags_for_events,
-                            )
-                            .await
-                            {
-                                runtime_idle = false;
-                            }
+                            flush_now = true;
                         }
                     }
                 }
+            }
+            if flush_now
+                && flush_headless_delivery_queue(
+                    &mut pending_delivery,
+                    &pty_writer_for_events,
+                    &flags_for_events,
+                )
+                .await
+            {
+                runtime_idle = false;
             }
         }
     });
@@ -394,27 +345,23 @@ pub(crate) async fn run_claude_print_external(run: ExternalRun<'_>) -> error::Re
     let resume_session_key = crate::non_empty_env("XMATRIX_RESUME_SESSION_KEY");
     let resume_requested = env_flag("XMATRIX_RESUME_REQUESTED");
 
-    let requested_parameters = read_initial_spawn_context_from_env()
-        .and_then(|context| context.requested_parameters)
+    let spawn_ctx = read_initial_spawn_context_from_env();
+    let requested_parameters = spawn_ctx
+        .as_ref()
+        .and_then(|context| context.requested_parameters.clone())
         .unwrap_or_default();
-    // One persistent stream-json process serves every turn. It spawns lazily on
-    // the first submitted turn, so an idle agent with no work never launches
-    // Claude. `--resume` is applied only on (re)spawn (reborn / crash recovery).
     let mut routed_args = cmd_args.to_vec();
-    if let Some(model) =
-        read_initial_spawn_context_from_env().and_then(|context| context.requested_model)
+    if let Some(model) = spawn_ctx
+        .as_ref()
+        .and_then(|context| context.requested_model.clone())
     {
         let mut skip_value = false;
         routed_args.retain(|arg| {
-            if skip_value {
-                skip_value = false;
+            if std::mem::take(&mut skip_value) {
                 return false;
             }
-            if arg == "--model" {
-                skip_value = true;
-                return false;
-            }
-            !arg.starts_with("--model=")
+            skip_value = arg == "--model";
+            !skip_value && !arg.starts_with("--model=")
         });
         routed_args.extend(["--model".to_string(), model]);
     }
@@ -426,11 +373,10 @@ pub(crate) async fn run_claude_print_external(run: ExternalRun<'_>) -> error::Re
         resume_requested,
         relay.clone(),
         agent.clone(),
-        read_initial_spawn_context_from_env().and_then(|context| context.goal),
+        spawn_ctx.as_ref().and_then(|context| context.goal.clone()),
     );
     session.runtime_state = crate::AgentRuntimeStateTracker::for_current_run("claude_code");
-    let requested_effort =
-        read_initial_spawn_context_from_env().and_then(|context| context.requested_effort);
+    let requested_effort = spawn_ctx.and_then(|context| context.requested_effort);
     // Install termination signal handlers before spawning Claude so a SIGTERM
     // from `update-self` or a host stop always routes through `session.shutdown()`
     // instead of killing the wrapper and orphaning the child process group.
@@ -501,30 +447,62 @@ pub(crate) async fn run_claude_print_external(run: ExternalRun<'_>) -> error::Re
         }
     });
 
+    #[allow(clippy::too_many_arguments)]
+    async fn run_and_end_turn(
+        session: &mut ClaudeStreamSession,
+        events: &mut RunLoopEvents<'_>,
+        relay: &Arc<agent_instance_connection::AgentInstanceConnectionClient>,
+        agent: &protocol::SerializedAgent,
+        channel_id: String,
+        prompt: String,
+        attachments: Option<Vec<protocol::ChannelAttachment>>,
+        image_paths: Option<Vec<PathBuf>>,
+        sources: Option<&[InboundChannelMessage]>,
+        initial_source: Option<&protocol::AgentRuntimeMessageSource>,
+        allow_empty_and_replay: bool,
+        goal_command: Option<crate::GoalCommand>,
+    ) {
+        run_claude_stream_turn(
+            session,
+            prompt,
+            attachments,
+            image_paths,
+            channel_id.clone(),
+            sources,
+            initial_source,
+            relay,
+            agent,
+            allow_empty_and_replay,
+            allow_empty_and_replay,
+            goal_command,
+            &mut events.rx,
+            &mut events.pending,
+        )
+        .await;
+        events.turn_ended(&channel_id, session.last_turn_interrupted);
+    }
+
     if let (Some(channel_id), Some(prompt)) = (auto_join_channel_id.clone(), first_prompt) {
         let initial_source = has_initial_message
             .then(|| crate::env_initial_message_source(Some(&channel_id)))
             .flatten();
         let initial_image_paths = (!initial_message_attachment_files.image_paths().is_empty())
             .then(|| initial_message_attachment_files.image_paths().to_vec());
-        run_claude_stream_turn(
+        run_and_end_turn(
             &mut session,
+            &mut events,
+            &relay,
+            &agent,
+            channel_id,
             prompt,
             initial_message_attachments,
             initial_image_paths,
-            channel_id.clone(),
             None,
             initial_source.as_ref(),
-            &relay,
-            &agent,
-            false,
             false,
             None,
-            &mut events.rx,
-            &mut events.pending,
         )
         .await;
-        events.turn_ended(&channel_id, session.last_turn_interrupted);
     }
 
     let mut materialized_inbound_images: Vec<LocalImageFiles> =
@@ -537,8 +515,6 @@ pub(crate) async fn run_claude_print_external(run: ExternalRun<'_>) -> error::Re
                 messages: inbound_messages,
                 passthrough,
             } => {
-                // A turn Claude started by itself can ask too; its card's
-                // answer arrives here, between this loop's turns.
                 let questions = session.interrupter();
                 let mut unanswered = Vec::with_capacity(inbound_messages.len());
                 for message in inbound_messages {
@@ -553,18 +529,10 @@ pub(crate) async fn run_claude_print_external(run: ExternalRun<'_>) -> error::Re
                 if inbound_messages.is_empty() {
                     continue;
                 }
-                // `/goal` needs rewriting onto Claude's native grammar (its
-                // `status`/`resume` spellings would otherwise *set* a goal
-                // with that literal objective); other slash commands pass
-                // through verbatim.
                 let goal_command = passthrough
                     .as_deref()
                     .and_then(parse_goal_command)
                     .filter(|_| session.goal_mapping_enabled());
-                // Only this turn's images back its image blocks, which pair
-                // with `combined_attachments` by position. Earlier turns' files
-                // stay alive in `materialized_inbound_images` (their prompts
-                // cite them) but are not this turn's images.
                 let mut turn_image_paths: Vec<PathBuf> = Vec::new();
                 let prompt = match (&goal_command, passthrough) {
                     (Some(command), _) => {
@@ -593,47 +561,40 @@ pub(crate) async fn run_claude_print_external(run: ExternalRun<'_>) -> error::Re
                     (!turn_image_paths.is_empty()).then_some(turn_image_paths);
                 ack_inbound_channel_messages(&relay, &inbound_messages);
                 last_turn_goal_command = goal_command.clone();
-                run_claude_stream_turn(
+                run_and_end_turn(
                     &mut session,
+                    &mut events,
+                    &relay,
+                    &agent,
+                    primary_channel_id,
                     prompt,
                     combined_attachments,
                     combined_image_paths,
-                    primary_channel_id.clone(),
                     Some(&inbound_messages),
                     None,
-                    &relay,
-                    &agent,
-                    true,
                     true,
                     goal_command,
-                    &mut events.rx,
-                    &mut events.pending,
                 )
                 .await;
-                events.turn_ended(&primary_channel_id, session.last_turn_interrupted);
             }
             RunLoopInput::Resume { channel_id, prompt } => {
-                // The resume input already says why the turn was cut short.
                 session.previous_turn_interrupted = false;
                 last_turn_goal_command = None;
-                run_claude_stream_turn(
+                run_and_end_turn(
                     &mut session,
+                    &mut events,
+                    &relay,
+                    &agent,
+                    channel_id,
                     prompt,
                     None,
                     None,
-                    channel_id.clone(),
                     None,
                     None,
-                    &relay,
-                    &agent,
-                    true,
                     true,
                     None,
-                    &mut events.rx,
-                    &mut events.pending,
                 )
                 .await;
-                events.turn_ended(&channel_id, session.last_turn_interrupted);
             }
             RunLoopInput::Event(event) => {
                 let event = *event;
@@ -654,8 +615,6 @@ pub(crate) async fn run_claude_print_external(run: ExternalRun<'_>) -> error::Re
                         let (Some(command), Some(channel_id)) =
                             (parse_goal_command(&body), auto_join_channel_id.clone())
                         else {
-                            // A run with no bound channel has nowhere to report the
-                            // goal turn, so say why instead of dropping it in silence.
                             eprintln!(
                                 "{} Ignoring queued self-command `{body}`; this run has no bound channel",
                                 "⚠".yellow().bold()
@@ -673,24 +632,21 @@ pub(crate) async fn run_claude_print_external(run: ExternalRun<'_>) -> error::Re
                         }
                         let prompt = claude_goal_turn_input(&command, session.goals().current());
                         last_turn_goal_command = Some(command.clone());
-                        run_claude_stream_turn(
+                        run_and_end_turn(
                             &mut session,
+                            &mut events,
+                            &relay,
+                            &agent,
+                            channel_id,
                             prompt,
                             None,
                             None,
-                            channel_id.clone(),
                             None,
                             None,
-                            &relay,
-                            &agent,
-                            false,
                             false,
                             Some(command),
-                            &mut events.rx,
-                            &mut events.pending,
                         )
                         .await;
-                        events.turn_ended(&channel_id, session.last_turn_interrupted);
                     }
                     agent_instance_connection::AgentInstanceConnectionEvent::Reconnected {
                         agent: reconnected_agent,

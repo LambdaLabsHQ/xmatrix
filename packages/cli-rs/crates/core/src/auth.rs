@@ -1,4 +1,3 @@
-use std::net::TcpListener;
 use std::path::PathBuf;
 use std::time::{Duration, SystemTime};
 
@@ -18,13 +17,10 @@ struct MeResponse {
 }
 
 const SESSION_REFRESH_LOCK_TIMEOUT: Duration = Duration::from_secs(15);
-/// One session exchange or refresh round trip. The Hub client has no request
-/// deadline, and a daemon runtime exchanges its session before it has a
-/// connection actor or an offline deadline: a reply that never arrives there
-/// would leave the runtime starting forever.
 const SESSION_ROUND_TRIP_TIMEOUT: Duration = Duration::from_secs(30);
+const SESSION_REFRESH_LOCK_RETRY_DELAY: Duration = Duration::from_millis(100);
+const SESSION_REFRESH_LOCK_STALE_SECS: u64 = 120;
 
-/// A session request under its deadline; a late Hub is an outage, not a refusal.
 async fn session_round_trip<T>(request: impl std::future::Future<Output = Result<T>>) -> Result<T> {
     tokio::time::timeout(SESSION_ROUND_TRIP_TIMEOUT, request)
         .await
@@ -35,12 +31,16 @@ async fn session_round_trip<T>(request: impl std::future::Future<Output = Result
             )))
         })
 }
-const SESSION_REFRESH_LOCK_RETRY_DELAY: Duration = Duration::from_millis(100);
-const SESSION_REFRESH_LOCK_STALE_SECS: u64 = 120;
 
 pub async fn login_with_browser(hub_url: &str) -> Result<AuthResponse> {
     match start_device_login(hub_url).await {
-        Ok(device_login) => login_with_browser_device_flow(hub_url, &device_login).await,
+        Ok(device_login) => {
+            println!(
+                "Open this URL in any browser:\n  {}\nVerification code: {}\nOnly approve the browser prompt if it shows the same code.\n\nWaiting for approval on xmatrix.page...",
+                device_login.verification_uri_complete, device_login.user_code
+            );
+            poll_device_login(hub_url, &device_login).await
+        }
         Err(error) => {
             eprintln!(
                 "Hosted browser login unavailable ({error}). Falling back to localhost callback."
@@ -72,52 +72,42 @@ wire_struct! {
 }
 
 pub async fn start_device_login(hub_url: &str) -> Result<DeviceLoginStartResponse> {
-    let url = with_route(hub_url, HubRoutes::DEVICE_START);
-    crate::http::request_json(&url, "POST", None, None)
-        .await
-        .map_err(|e| CliError::Auth(format!("Failed to start browser login: {e}")))
+    crate::http::request_json(
+        &with_route(hub_url, HubRoutes::DEVICE_START),
+        "POST",
+        None,
+        None,
+    )
+    .await
+    .map_err(|e| CliError::Auth(format!("Failed to start browser login: {e}")))
 }
 
-/// Signs in with the setup command copied from xMatrix. The terminal names the
-/// setup intent; the owner approves it on the page that showed the command, so
-/// no browser is opened here and there is no localhost fallback.
 pub async fn login_for_setup_intent(hub_url: &str, setup_intent: &str) -> Result<AuthResponse> {
-    let url = with_route(hub_url, HubRoutes::DEVICE_START);
     let body = serde_json::json!({
         "setupIntentId": setup_intent.trim(),
         "hostname": local_hostname(),
         "platform": format!("{}-{}", std::env::consts::OS, std::env::consts::ARCH),
     });
-    let device_login: DeviceLoginStartResponse =
-        crate::http::request_json(&url, "POST", None, Some(body))
-            .await
-            .map_err(|e| CliError::Auth(format!("Could not connect this machine: {e}")))?;
-    println!("Approve this terminal in xMatrix, on the page that showed this command.");
-    println!("Verification code: {}", device_login.user_code);
-    println!("Only approve it if the page shows the same code.\n");
-    println!("Waiting for approval...");
+    let device_login: DeviceLoginStartResponse = crate::http::request_json(
+        &with_route(hub_url, HubRoutes::DEVICE_START),
+        "POST",
+        None,
+        Some(body),
+    )
+    .await
+    .map_err(|e| CliError::Auth(format!("Could not connect this machine: {e}")))?;
+    println!(
+        "Approve this terminal in xMatrix, on the page that showed this command.\nVerification code: {}\nOnly approve it if the page shows the same code.\n\nWaiting for approval...",
+        device_login.user_code
+    );
     poll_device_login(hub_url, &device_login).await
 }
 
-/// This machine's name as its operating system reports it.
 pub fn local_hostname() -> String {
     gethostname::gethostname()
         .to_string_lossy()
         .trim()
         .to_string()
-}
-
-async fn login_with_browser_device_flow(
-    hub_url: &str,
-    device_login: &DeviceLoginStartResponse,
-) -> Result<AuthResponse> {
-    println!("Open this URL in any browser:");
-    println!("  {}", device_login.verification_uri_complete);
-    println!("Verification code: {}", device_login.user_code);
-    println!("Only approve the browser prompt if it shows the same code.\n");
-    println!("Waiting for approval on xmatrix.page...");
-
-    poll_device_login(hub_url, device_login).await
 }
 
 pub async fn poll_device_login(
@@ -133,21 +123,17 @@ pub async fn poll_device_login(
             &url,
             "POST",
             None,
-            Some(serde_json::json!({
-                "deviceCode": device_login.device_code,
-            })),
+            Some(serde_json::json!({ "deviceCode": device_login.device_code })),
         )
         .await
         {
             Ok(response) => response,
-            Err(err) => {
-                if tokio::time::Instant::now() >= deadline {
-                    return Err(CliError::Auth(format!("Browser login failed: {err}")));
-                }
+            Err(err) if tokio::time::Instant::now() < deadline => {
                 eprintln!("Browser login poll failed: {err}. Retrying...");
                 tokio::time::sleep(Duration::from_secs(poll_interval)).await;
                 continue;
             }
+            Err(err) => return Err(CliError::Auth(format!("Browser login failed: {err}"))),
         };
 
         match response.status.as_str() {
@@ -158,7 +144,6 @@ pub async fn poll_device_login(
                 let user = response.user.ok_or_else(|| {
                     CliError::Auth("Missing user in device login response".into())
                 })?;
-
                 return Ok(AuthResponse {
                     token,
                     refresh_token: response.refresh_token,
@@ -185,51 +170,39 @@ pub async fn poll_device_login(
         if let Some(next_interval) = response.interval {
             poll_interval = next_interval.max(1);
         }
-
         if tokio::time::Instant::now() >= deadline {
             return Err(CliError::Auth(
                 "Browser login timed out. Run `xmatrix login` again.".into(),
             ));
         }
-
         tokio::time::sleep(Duration::from_secs(poll_interval)).await;
     }
 }
 
 async fn login_with_browser_loopback(hub_url: &str) -> Result<AuthResponse> {
-    // Find an available port
-    let listener = TcpListener::bind("127.0.0.1:0")
-        .map_err(|e| CliError::Auth(format!("Failed to bind: {e}")))?;
+    let listener = tokio::net::TcpListener::bind("127.0.0.1:0")
+        .await
+        .map_err(|e| CliError::Auth(format!("Failed to listen: {e}")))?;
     let port = listener
         .local_addr()
         .map_err(|e| CliError::Auth(format!("Failed to get addr: {e}")))?
         .port();
-    drop(listener);
 
     let redirect_uri = format!("http://localhost:{port}/callback");
     let state = Uuid::new_v4().to_string();
     let login_url = resolve_browser_login_url(hub_url, &redirect_uri, &state).await;
-
-    println!("Open this URL in any browser:");
-    println!("  {login_url}\n");
-
-    // Start HTTP server to receive callback
-    let listener = tokio::net::TcpListener::bind(format!("127.0.0.1:{port}"))
-        .await
-        .map_err(|e| CliError::Auth(format!("Failed to listen: {e}")))?;
+    println!("Open this URL in any browser:\n  {login_url}\n");
 
     let callback = loop {
         let (stream, _) = listener
             .accept()
             .await
             .map_err(|e| CliError::Auth(format!("Accept failed: {e}")))?;
-
         if let Some(payload) = handle_cli_callback(stream, &state).await? {
             break payload;
         }
     };
 
-    // Verify token with hub
     let me: MeResponse = crate::http::request_json(
         &with_route(hub_url, HubRoutes::ME),
         "GET",
@@ -239,20 +212,16 @@ async fn login_with_browser_loopback(hub_url: &str) -> Result<AuthResponse> {
     .await
     .map_err(|e| CliError::Auth(format!("Token verification failed: {e}")))?;
 
-    let relay_url = crate::human_connection::derive_connection_url(hub_url);
-
     let auth = AuthResponse {
         token: callback.token,
         refresh_token: callback.refresh_token,
         user: me.user,
         hub_url: hub_url.to_string(),
-        relay_url,
+        relay_url: crate::human_connection::derive_connection_url(hub_url),
     };
-
-    // The browser shared its own refresh token with us. Exchange it for an
-    // independent session so the browser's later auto-refresh won't invalidate
-    // our copy.  Best-effort: fall back to the original tokens on failure.
-    exchange_for_own_session(hub_url, auth).await
+    Ok(exchange_instance_session(hub_url, &auth.token)
+        .await
+        .unwrap_or(auth))
 }
 
 async fn resolve_browser_login_url(hub_url: &str, redirect_uri: &str, state: &str) -> String {
@@ -262,42 +231,32 @@ async fn resolve_browser_login_url(hub_url: &str, redirect_uri: &str, state: &st
         urlencoding::encode(redirect_uri),
         urlencoding::encode(state)
     );
-
-    if hub_browser_login_available(&hub_login_url).await {
-        return hub_login_url;
-    }
-
-    if let Some(web_login_url) = web_login_url(hub_url, redirect_uri, state) {
-        return web_login_url;
-    }
-
-    hub_login_url
-}
-
-async fn hub_browser_login_available(login_url: &str) -> bool {
-    let client = match reqwest::Client::builder()
+    let available = reqwest::Client::builder()
         .redirect(reqwest::redirect::Policy::none())
         .timeout(Duration::from_secs(3))
         .build()
-    {
-        Ok(client) => client,
-        Err(_) => return true,
+        .ok();
+    let hub_ok = match available {
+        Some(client) => client
+            .get(&hub_login_url)
+            .send()
+            .await
+            .is_ok_and(|r| r.status() != reqwest::StatusCode::NOT_FOUND),
+        None => true,
     };
-
-    match client.get(login_url).send().await {
-        Ok(response) => response.status() != reqwest::StatusCode::NOT_FOUND,
-        Err(_) => true,
+    if hub_ok {
+        return hub_login_url;
     }
+    web_login_url(hub_url, redirect_uri, state).unwrap_or(hub_login_url)
 }
 
 fn web_login_url(hub_url: &str, redirect_uri: &str, state: &str) -> Option<String> {
     let base_url = crate::config::non_empty_env("XMATRIX_WEB_URL")
-        .map(|value| value.trim_end_matches('/').to_string())
-        .filter(|value| !value.is_empty())
+        .map(|v| v.trim_end_matches('/').to_string())
+        .filter(|v| !v.is_empty())
         .or_else(|| {
-            (hub_url.trim_end_matches('/') == DEFAULT_HUB_URL).then(|| DEFAULT_WEB_URL.to_string())
+            (hub_url.trim_end_matches('/') == DEFAULT_HUB_URL).then(|| DEFAULT_WEB_URL.into())
         })?;
-
     Some(format!(
         "{base_url}/login?cli_callback={}&cli_state={}&cli_hub={}",
         urlencoding::encode(redirect_uri),
@@ -331,10 +290,10 @@ async fn handle_cli_callback(
         .and_then(|line| line.split_whitespace().next())
         .unwrap_or_default();
 
-    match method {
+    let payload = match method {
         "OPTIONS" => {
             write_http_response(&stream, "204 No Content", "text/plain", "").await?;
-            Ok(None)
+            return Ok(None);
         }
         "POST" => {
             let body = request
@@ -343,30 +302,23 @@ async fn handle_cli_callback(
                 .ok_or_else(|| CliError::Auth("Missing callback payload".into()))?;
             let payload: CliCallbackPayload = serde_json::from_str(body)
                 .map_err(|e| CliError::Auth(format!("Invalid callback payload: {e}")))?;
-
             if payload.state != expected_state {
                 return Err(reject_state_mismatch(&stream).await);
             }
-
-            write_http_response(&stream, "200 OK", "text/html", success_html()).await?;
-            Ok(Some(payload))
+            payload
         }
         "GET" => {
             let token = extract_param(&request, "token")
                 .ok_or_else(|| CliError::Auth("No token in callback".into()))?;
             let state = extract_param(&request, "state");
-            if let Some(state) = state.as_deref()
-                && state != expected_state
-            {
+            if state.as_deref().is_some_and(|s| s != expected_state) {
                 return Err(reject_state_mismatch(&stream).await);
             }
-
-            write_http_response(&stream, "200 OK", "text/html", success_html()).await?;
-            Ok(Some(CliCallbackPayload {
+            CliCallbackPayload {
                 token,
                 state: state.unwrap_or_default(),
                 refresh_token: extract_param(&request, "refresh_token"),
-            }))
+            }
         }
         _ => {
             write_json_error(
@@ -375,13 +327,14 @@ async fn handle_cli_callback(
                 "Unsupported callback method",
             )
             .await?;
-            Err(CliError::Auth("Unsupported callback method".into()))
+            return Err(CliError::Auth("Unsupported callback method".into()));
         }
-    }
+    };
+    write_http_response(&stream, "200 OK", "text/html", SUCCESS_HTML).await?;
+    Ok(Some(payload))
 }
 
-fn success_html() -> &'static str {
-    r#"<!doctype html>
+const SUCCESS_HTML: &str = r#"<!doctype html>
 <html lang="en">
   <head>
     <meta charset="utf-8" />
@@ -394,16 +347,14 @@ fn success_html() -> &'static str {
     <p>You can close this tab and return to your terminal.</p>
     <script>window.close()</script>
   </body>
-</html>"#
-}
+</html>"#;
 
-/// Answer a callback whose state does not match this login, and fail the login.
 async fn reject_state_mismatch(stream: &tokio::net::TcpStream) -> CliError {
     const MISMATCH: &str = "CLI login state mismatch";
-    if let Err(error) = write_json_error(stream, "401 Unauthorized", MISMATCH).await {
-        return error;
-    }
-    CliError::Auth(MISMATCH.into())
+    write_json_error(stream, "401 Unauthorized", MISMATCH)
+        .await
+        .err()
+        .unwrap_or_else(|| CliError::Auth(MISMATCH.into()))
 }
 
 async fn write_json_error(
@@ -411,8 +362,13 @@ async fn write_json_error(
     status: &str,
     message: &str,
 ) -> Result<()> {
-    let body = serde_json::json!({ "error": message }).to_string();
-    write_http_response(stream, status, "application/json", &body).await
+    write_http_response(
+        stream,
+        status,
+        "application/json",
+        &serde_json::json!({ "error": message }).to_string(),
+    )
+    .await
 }
 
 async fn write_http_response(
@@ -444,29 +400,34 @@ pub async fn exchange_instance_session(hub_url: &str, token: &str) -> Result<Aut
     .map_err(|e| CliError::Auth(format!("Session exchange failed: {e}")))
 }
 
-/// Ends a saved session at the Hub before it is forgotten locally, so the
-/// token it held stops working. Best effort: an unreachable Hub never keeps
-/// anyone signed in on this machine.
 pub async fn end_hub_session(session: &CliSession) {
-    let Some(refresh_token) = session
-        .refresh_token
-        .as_deref()
-        .filter(|token| !token.is_empty())
-    else {
+    let Some(refresh_token) = session.refresh_token.as_deref().filter(|t| !t.is_empty()) else {
         return;
     };
     let url = with_route(&session.hub_url, HubRoutes::SIGN_OUT);
-    let request = crate::http::request_json::<serde_json::Value>(
+    let req = crate::http::request_json::<serde_json::Value>(
         &url,
         "POST",
         None,
         Some(serde_json::json!({ "refreshToken": refresh_token })),
     );
-    match tokio::time::timeout(Duration::from_secs(10), request).await {
+    match tokio::time::timeout(Duration::from_secs(10), req).await {
         Ok(Ok(_)) => {}
         Ok(Err(err)) => eprintln!("Could not end the session at the Hub: {err}"),
         Err(_) => eprintln!("Could not end the session at the Hub: timed out"),
     }
+}
+
+async fn save_auth_response(r: AuthResponse) -> Result<CliSession> {
+    save_session(
+        r.token,
+        r.refresh_token,
+        r.user,
+        r.hub_url,
+        r.relay_url,
+        None,
+    )
+    .await
 }
 
 pub async fn refresh_cli_session(session: &CliSession) -> Result<CliSession> {
@@ -475,64 +436,36 @@ pub async fn refresh_cli_session(session: &CliSession) -> Result<CliSession> {
     let response = match refresh_auth_response(&session).await {
         Ok(response) => response,
         Err(err) if is_stale_refresh_token_error(&err) => {
-            if let Some(saved) = crate::config::load_session_for_hub(&session.hub_url).await
-                && saved_session_is_newer_for_same_account(&session, &saved)
-                && saved.refresh_token != session.refresh_token
-            {
+            if let Some(saved) = newer_saved_session(&session).await {
                 return Ok(saved);
             }
-            if let Ok(recovered) = recover_cli_session_from_access_token(&session).await {
-                return Ok(recovered);
+            if let Ok(resp) = exchange_instance_session(&session.hub_url, &session.token).await
+                && let Ok(saved) = save_auth_response(resp).await
+            {
+                return Ok(saved);
             }
             return Err(CliError::Auth(format!("Session refresh failed: {err}")));
         }
         Err(err) => return Err(refresh_failure(err)),
     };
-
-    save_session(
-        response.token,
-        response.refresh_token,
-        response.user,
-        response.hub_url,
-        response.relay_url,
-        None,
-    )
-    .await
-}
-
-async fn recover_cli_session_from_access_token(session: &CliSession) -> Result<CliSession> {
-    let response = exchange_instance_session(&session.hub_url, &session.token).await?;
-    save_session(
-        response.token,
-        response.refresh_token,
-        response.user,
-        response.hub_url,
-        response.relay_url,
-        None,
-    )
-    .await
+    save_auth_response(response).await
 }
 
 pub async fn refresh_session_in_memory(session: &CliSession) -> Result<CliSession> {
-    let response = refresh_auth_response(session)
+    let r = refresh_auth_response(session)
         .await
         .map_err(refresh_failure)?;
-
     Ok(CliSession {
-        token: response.token,
-        refresh_token: response.refresh_token,
-        user: response.user,
-        hub_url: response.hub_url,
-        relay_url: response.relay_url,
+        token: r.token,
+        refresh_token: r.refresh_token,
+        user: r.user,
+        hub_url: r.hub_url,
+        relay_url: r.relay_url,
         updated_at: unix_now_secs().to_string(),
         expires_at: crate::config::renewed_session_expires_at(),
     })
 }
 
-/// A refresh that could not reach the Hub, or that the Hub answered with a
-/// retryable outage, says nothing about the session: it stays a transient
-/// error so callers keep the session and try again. Only a refusal reads as a
-/// failed refresh.
 fn refresh_failure(err: CliError) -> CliError {
     if err.is_transient() {
         CliError::RelayTransient(format!(
@@ -543,13 +476,11 @@ fn refresh_failure(err: CliError) -> CliError {
     }
 }
 
-struct SessionRefreshLock {
-    path: PathBuf,
-}
+struct SessionRefreshLock(PathBuf);
 
 impl Drop for SessionRefreshLock {
     fn drop(&mut self) {
-        let _ = std::fs::remove_file(&self.path);
+        let _ = std::fs::remove_file(&self.0);
     }
 }
 
@@ -566,9 +497,15 @@ async fn acquire_session_refresh_lock() -> Result<SessionRefreshLock> {
             .open(&path)
             .await
         {
-            Ok(_) => return Ok(SessionRefreshLock { path }),
+            Ok(_) => return Ok(SessionRefreshLock(path)),
             Err(err) if err.kind() == std::io::ErrorKind::AlreadyExists => {
-                if session_refresh_lock_is_stale(&path).await {
+                let stale = tokio::fs::metadata(&path)
+                    .await
+                    .ok()
+                    .and_then(|m| m.modified().ok())
+                    .and_then(|t| SystemTime::now().duration_since(t).ok())
+                    .is_some_and(|age| age.as_secs() >= SESSION_REFRESH_LOCK_STALE_SECS);
+                if stale {
                     let _ = tokio::fs::remove_file(&path).await;
                     continue;
                 }
@@ -585,21 +522,10 @@ async fn acquire_session_refresh_lock() -> Result<SessionRefreshLock> {
     }
 }
 
-async fn session_refresh_lock_is_stale(path: &PathBuf) -> bool {
-    tokio::fs::metadata(path)
-        .await
-        .ok()
-        .and_then(|metadata| metadata.modified().ok())
-        .and_then(|modified| SystemTime::now().duration_since(modified).ok())
-        .map(|age| age.as_secs() >= SESSION_REFRESH_LOCK_STALE_SECS)
-        .unwrap_or(false)
-}
-
 async fn refresh_auth_response(session: &CliSession) -> Result<AuthResponse> {
     let refresh_token = session.refresh_token.as_deref().ok_or_else(|| {
         CliError::Auth("Saved session cannot be refreshed. Run: xmatrix login".into())
     })?;
-
     session_round_trip(crate::http::request_json(
         &with_route(&session.hub_url, HubRoutes::REFRESH),
         "POST",
@@ -609,55 +535,41 @@ async fn refresh_auth_response(session: &CliSession) -> Result<AuthResponse> {
     .await
 }
 
-async fn newest_saved_session_for_refresh(session: &CliSession) -> CliSession {
-    let Some(saved) = crate::config::load_session_for_hub(&session.hub_url).await else {
-        return session.clone();
-    };
-    if saved_session_is_newer_for_same_account(session, &saved)
-        && saved.refresh_token != session.refresh_token
-    {
-        return saved;
-    }
-    session.clone()
+async fn newer_saved_session(session: &CliSession) -> Option<CliSession> {
+    let saved = crate::config::load_session_for_hub(&session.hub_url).await?;
+    let newer = session.hub_url == saved.hub_url
+        && session.user.id == saved.user.id
+        && saved.updated_at.parse::<u64>().unwrap_or(0)
+            >= session.updated_at.parse::<u64>().unwrap_or(0)
+        && saved.refresh_token != session.refresh_token;
+    newer.then_some(saved)
 }
 
-fn saved_session_is_newer_for_same_account(previous: &CliSession, saved: &CliSession) -> bool {
-    previous.hub_url == saved.hub_url
-        && previous.user.id == saved.user.id
-        && saved.updated_at.parse::<u64>().unwrap_or(0)
-            >= previous.updated_at.parse::<u64>().unwrap_or(0)
+async fn newest_saved_session_for_refresh(session: &CliSession) -> CliSession {
+    newer_saved_session(session)
+        .await
+        .unwrap_or_else(|| session.clone())
 }
 
 fn is_stale_refresh_token_error(err: &CliError) -> bool {
-    let message = err.to_string().to_ascii_lowercase();
-    message.contains("invalid refresh token")
-        || message.contains("already used")
-        || message.contains("refresh token")
+    let msg = err.to_string().to_ascii_lowercase();
+    msg.contains("invalid refresh token")
+        || msg.contains("already used")
+        || msg.contains("refresh token")
 }
 
 fn extract_param(request: &str, param: &str) -> Option<String> {
-    let first_line = request.lines().next()?;
-    let path = first_line.split_whitespace().nth(1)?;
-    let query = path.split('?').nth(1)?;
-    for pair in query.split('&') {
-        let mut kv = pair.splitn(2, '=');
-        if let (Some(k), Some(v)) = (kv.next(), kv.next())
-            && k == param
-        {
-            return Some(urlencoding::decode(v).unwrap_or_default().into_owned());
-        }
-    }
-    None
-}
-
-/// Exchange a browser-provided access token for an independent CLI session.
-/// This must not consume the browser refresh token, or another client can be
-/// logged out by approving a CLI login.
-async fn exchange_for_own_session(hub_url: &str, auth: AuthResponse) -> Result<AuthResponse> {
-    match exchange_instance_session(hub_url, &auth.token).await {
-        Ok(session) => Ok(session),
-        Err(_) => Ok(auth),
-    }
+    let query = request
+        .lines()
+        .next()?
+        .split_whitespace()
+        .nth(1)?
+        .split('?')
+        .nth(1)?;
+    query.split('&').find_map(|pair| {
+        let (k, v) = pair.split_once('=')?;
+        (k == param).then(|| urlencoding::decode(v).unwrap_or_default().into_owned())
+    })
 }
 
 #[cfg(test)]

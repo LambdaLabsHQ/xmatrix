@@ -1,7 +1,5 @@
-//! Which Hub deliveries this connection acknowledges and drops before any
-//! runtime sees them: its own echoes, the summon that spawned it, orientation,
-//! and catch-up its first prompt already carried. Orientation is not lost with
-//! the turn it must not start: it is kept here for the run's next one.
+//! Hub delivery filtering (own echoes, summon echoes, orientation, prompt-carried history)
+//! and bounded next-turn orientation queues.
 
 use std::collections::{BTreeMap, HashMap, VecDeque};
 use std::sync::{Mutex, OnceLock};
@@ -21,13 +19,6 @@ fn delivery_message(server_msg: &AgentInstanceServerMessage) -> Option<(&Channel
     }
 }
 
-/// Who this connection is as a channel author.
-///
-/// Both halves are needed to recognise this connection's own echo. The identity
-/// is the Agent profile, which every live Instance of one Agent shares, so
-/// matching on it alone makes two Instances of the same Agent deaf to each
-/// other — each reads the other's message as its own echo and drops it. The
-/// Instance is what makes an echo *mine*.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub(crate) struct RegisteredAuthor {
     identity_id: String,
@@ -40,26 +31,18 @@ impl RegisteredAuthor {
     }
 }
 
-/// The author registration assigned, when it assigned one.
-///
-/// `None` when registration named no Instance. That connection has nothing in
-/// the channel that could echo back: the hub refuses an Agent append that
-/// cannot name its exact live Instance, so it cannot have authored the message
-/// being delivered.
 pub(crate) fn registered_author_from(agent: &SerializedAgent) -> Option<RegisteredAuthor> {
     let instance_id = agent
         .instance_id
         .as_deref()
         .map(str::trim)
-        .filter(|value| !value.is_empty())?;
+        .filter(|v| !v.is_empty())?;
     Some(RegisteredAuthor {
         identity_id: agent.id.clone(),
         instance_id: instance_id.to_string(),
     })
 }
 
-/// Who caused a channel delivery: the latest collaborative editor when the
-/// message was edited in place, otherwise its original author.
 fn effective_delivery_actor(message: &ChannelMessage) -> &crate::protocol::MessageSender {
     message.edited_by.as_ref().unwrap_or(&message.from)
 }
@@ -74,10 +57,10 @@ fn live_channel_delivery_is_own_echo(
     };
     let actor = effective_delivery_actor(message);
     actor.kind == "agent"
-        && actor
-            .identity_id
-            .as_deref()
-            .is_some_and(|identity| sender_identity_is(identity, &author.identity_id))
+        && actor.identity_id.as_deref().is_some_and(|id| {
+            id == author.identity_id
+                || id.strip_prefix("agent:") == Some(author.identity_id.as_str())
+        })
         && actor.instance_id.as_deref() == Some(author.instance_id.as_str())
 }
 
@@ -93,13 +76,6 @@ fn delivery_is_own_cross_channel_reply(
         .and_then(|relay| relay.replier_instance_id)
         .as_deref()
         == Some(author.instance_id.as_str())
-}
-
-fn sender_identity_is(sender_identity: &str, agent_id: &str) -> bool {
-    sender_identity == agent_id
-        || sender_identity
-            .strip_prefix("agent:")
-            .is_some_and(|bare| bare == agent_id)
 }
 
 pub(crate) fn spawn_initial_message_id() -> Option<String> {
@@ -121,11 +97,9 @@ fn delivery_is_spawn_summon_echo(
 fn delivery_is_context_only(server_msg: &AgentInstanceServerMessage) -> bool {
     matches!(
         server_msg,
-        AgentInstanceServerMessage::ChannelMessageReceived {
-            delivery_intent, ..
-        } | AgentInstanceServerMessage::ChannelHistoryReplay {
-            delivery_intent, ..
-        } if delivery_intent.as_deref() == Some("context")
+        AgentInstanceServerMessage::ChannelMessageReceived { delivery_intent, .. }
+            | AgentInstanceServerMessage::ChannelHistoryReplay { delivery_intent, .. }
+            if delivery_intent.as_deref() == Some("context")
     )
 }
 
@@ -134,8 +108,6 @@ pub(crate) fn delivery_is_acknowledged_and_dropped(
     registered_author: Option<&RegisteredAuthor>,
     spawn_initial_message_id: Option<&str>,
 ) -> bool {
-    // Hub-authored co-write controls start no harness turn, but the run loop must
-    // consume them to join/leave the page. This includes context replay at startup.
     if delivery_message(server_msg).is_some_and(|(m, _)| channel_page_co_write(m).is_some()) {
         return false;
     }
@@ -146,15 +118,12 @@ pub(crate) fn delivery_is_acknowledged_and_dropped(
         || delivery_was_carried_by_prompt(server_msg, PROMPT_CARRIED_HISTORY.get())
 }
 
-/// How much orientation one channel holds for the next turn. A run that stays
-/// idle through more than this reads the channel itself; the newest is what
-/// tells it how things stand.
 const CONTEXT_FOR_NEXT_TURN_MAX: usize = 20;
 const CONTEXT_HIGH_WATER_MAX_PER_CHANNEL: usize = 512;
+const DELIVERED_EDIT_WAKE_MAX: usize = 256;
 
 #[derive(Default)]
 struct ContextHighWater {
-    /// Per `message_id`: `(highest_observed_entity_version, tombstoned)`.
     entries: HashMap<String, (Option<u64>, bool)>,
     order: VecDeque<String>,
 }
@@ -182,9 +151,7 @@ impl ContextHighWater {
             if let Some(new) = version {
                 *old_ver = Some(old_ver.map_or(new, |old| old.max(new)));
             }
-            if tombstoned {
-                *old_tomb = true;
-            }
+            *old_tomb |= tombstoned;
             return true;
         }
         self.entries
@@ -229,13 +196,6 @@ static CONTEXT_HIGH_WATER: OnceLock<Mutex<HashMap<String, ContextHighWater>>> = 
 static CONTEXT_EVICTED_COUNT: OnceLock<Mutex<HashMap<String, usize>>> = OnceLock::new();
 static DELIVERED_EDIT_WAKE_VERSIONS: OnceLock<Mutex<DeliveredEditWakeLru>> = OnceLock::new();
 
-const DELIVERED_EDIT_WAKE_MAX: usize = 256;
-
-/// Returns `true` when `server_msg` is a duplicate edited `ChannelMessageReceived`
-/// whose `(channel_id, message_id, wake_version)` was already accepted for
-/// execution (for example across a live/join-catchup overlap, a silent save
-/// following an already-handled wake, or a WebSocket reconnect).
-/// Records newer versions so subsequent duplicates are suppressed.
 pub(crate) fn accept_or_deduplicate_edit_wake(server_msg: &AgentInstanceServerMessage) -> bool {
     let AgentInstanceServerMessage::ChannelMessageReceived {
         message,
@@ -260,8 +220,10 @@ pub(crate) fn accept_or_deduplicate_edit_wake(server_msg: &AgentInstanceServerMe
     else {
         return true;
     };
-    let key = (message.channel_id.clone(), message.message_id.clone());
-    seen.accept(key, version)
+    seen.accept(
+        (message.channel_id.clone(), message.message_id.clone()),
+        version,
+    )
 }
 
 fn context_is_new_to_this_run<'a>(
@@ -274,9 +236,9 @@ fn context_is_new_to_this_run<'a>(
     let (message, live) = delivery_message(server_msg)?;
     let actor = effective_delivery_actor(message);
     let own = registered_author
-        .is_some_and(|author| actor.instance_id.as_deref() == Some(author.instance_id.as_str()));
+        .is_some_and(|a| actor.instance_id.as_deref() == Some(a.instance_id.as_str()));
     let new = match (message.sequence, waterline) {
-        (Some(sequence), Some(waterline)) => sequence > waterline,
+        (Some(seq), Some(wl)) => seq > wl,
         _ => live,
     };
     (delivery_is_context_only(server_msg)
@@ -289,39 +251,28 @@ fn context_is_new_to_this_run<'a>(
         && message
             .metadata
             .as_ref()
-            .and_then(|metadata| metadata.get("xmatrixProvenance")?.as_str())
+            .and_then(|m| m.get("xmatrixProvenance")?.as_str())
             != Some(CHANNEL_ACTIVITY_PROVENANCE))
     .then_some(message)
 }
 
-/// Keep a dropped context delivery for the run's next turn.
-///
-/// The Hub marks a delivery context so that it starts no turn: a stop, reborn
-/// or handoff it carries out itself, a model switch, a summon addressed to
-/// another Agent, its own notices. Dropping it outright left every live peer
-/// unaware that an Instance beside it had been stopped or replaced. The next
-/// turn's input carries what is kept here ([`take_context_for_next_turn`]).
 pub(crate) fn keep_context_for_next_turn(
     server_msg: &AgentInstanceServerMessage,
     registered_author: Option<&RegisteredAuthor>,
     spawn_initial_message_id: Option<&str>,
     waterline: Option<u64>,
 ) {
-    let Some(message) = context_is_new_to_this_run(
+    if let Some(message) = context_is_new_to_this_run(
         server_msg,
         registered_author,
         spawn_initial_message_id,
         PROMPT_CARRIED_HISTORY.get(),
         waterline,
-    ) else {
-        return;
-    };
-    push_context_entry(&message.channel_id, message, false);
+    ) {
+        push_context_entry(&message.channel_id, message, false);
+    }
 }
 
-/// Keep a live block mutation (`channel_message_updated`: edit, move, recall, or
-/// delete) for the run's next turn so the Agent's input diff stream reflects
-/// in-place changes by stable `message_id` without starting a spurious turn.
 pub(crate) fn keep_updated_block_for_next_turn(
     channel_id: &str,
     message: &ChannelMessage,
@@ -335,7 +286,6 @@ pub(crate) fn keep_updated_block_for_next_turn(
     if !is_tombstone && message.edited_at.is_none() && message.moved_at.is_none() {
         return;
     }
-    // Own in-place edits and block moves are already confirmed via receipts.
     if !is_tombstone
         && registered_author.is_some_and(|author| {
             let actor = if crate::protocol::latest_mutation_is_move(message) {
@@ -343,8 +293,7 @@ pub(crate) fn keep_updated_block_for_next_turn(
             } else {
                 message.edited_by.as_ref().or(Some(&message.from))
             };
-            actor.and_then(|sender| sender.instance_id.as_deref())
-                == Some(author.instance_id.as_str())
+            actor.and_then(|s| s.instance_id.as_deref()) == Some(author.instance_id.as_str())
         })
     {
         return;
@@ -353,16 +302,14 @@ pub(crate) fn keep_updated_block_for_next_turn(
 }
 
 fn push_context_entry(channel_id: &str, message: &ChannelMessage, replace_existing: bool) {
-    let incoming_tombstone = message.recalled_at.is_some() || message.deleted_at.is_some();
-    if let Ok(mut high_water) = CONTEXT_HIGH_WATER.get_or_init(Default::default).lock() {
-        let tracker = high_water.entry(channel_id.to_string()).or_default();
-        if !tracker.accepts_and_record(
-            &message.message_id,
-            message.entity_version,
-            incoming_tombstone,
-        ) {
-            return;
-        }
+    let tombstone = message.recalled_at.is_some() || message.deleted_at.is_some();
+    if let Ok(mut hw) = CONTEXT_HIGH_WATER.get_or_init(Default::default).lock()
+        && !hw
+            .entry(channel_id.to_string())
+            .or_default()
+            .accepts_and_record(&message.message_id, message.entity_version, tombstone)
+    {
+        return;
     }
     let Ok(mut kept) = CONTEXT_FOR_NEXT_TURN.get_or_init(Default::default).lock() else {
         return;
@@ -370,7 +317,7 @@ fn push_context_entry(channel_id: &str, message: &ChannelMessage, replace_existi
     let channel = kept.entry(channel_id.to_string()).or_default();
     if let Some(existing) = channel
         .iter_mut()
-        .find(|held| held.message_id == message.message_id)
+        .find(|h| h.message_id == message.message_id)
     {
         if replace_existing {
             *existing = message.clone();
@@ -386,8 +333,6 @@ fn push_context_entry(channel_id: &str, message: &ChannelMessage, replace_existi
     channel.push_back(message.clone());
 }
 
-/// The context `channel_id` saw since this run's last turn there, oldest first.
-/// Taking it empties it: each message is shown to the run once.
 pub fn take_context_for_next_turn(channel_id: &str) -> Vec<ChannelMessage> {
     CONTEXT_FOR_NEXT_TURN
         .get()
@@ -396,8 +341,6 @@ pub fn take_context_for_next_turn(channel_id: &str) -> Vec<ChannelMessage> {
         .unwrap_or_default()
 }
 
-/// How many context/block-diff entries for `channel_id` were evicted due to
-/// queue overflow since the last turn, resetting the counter.
 pub fn take_context_evicted_count(channel_id: &str) -> usize {
     CONTEXT_EVICTED_COUNT
         .get()
@@ -405,9 +348,6 @@ pub fn take_context_evicted_count(channel_id: &str) -> usize {
         .unwrap_or(0)
 }
 
-/// The newest channel message this run's first prompt already carried,
-/// together with optional launch-snapshot edit watermarks so `join_channel`
-/// catches up any block edited in place between the snapshot and join.
 #[derive(Debug, Clone, Default, PartialEq, Eq)]
 pub struct PromptCarriedHistory {
     pub channel_id: String,
@@ -418,37 +358,24 @@ pub struct PromptCarriedHistory {
     pub edited_versions: Option<BTreeMap<String, u64>>,
 }
 
-/// The edit-catchup watermark for `channel_id` from the launch snapshot, when
-/// the Hub supplied one. Omitted for older Hubs so `inlineJoinChannel` stays
-/// strictly backward-compatible.
 pub(crate) fn join_edit_watermark(
     channel_id: &str,
     carried: Option<&PromptCarriedHistory>,
 ) -> AgentInstanceJoinEditWatermark {
-    let Some(carried) = carried.filter(|carried| carried.channel_id == channel_id) else {
+    let Some(c) = carried.filter(|c| c.channel_id == channel_id) else {
         return AgentInstanceJoinEditWatermark::default();
     };
     AgentInstanceJoinEditWatermark {
-        after_content_revision: carried.content_revision,
-        edited_after: carried.snapshot_at.clone(),
-        snapshot_from_sequence: carried.snapshot_from_sequence,
-        edited_versions: carried
-            .edited_versions
-            .clone()
-            .filter(|versions| !versions.is_empty()),
+        after_content_revision: c.content_revision,
+        edited_after: c.snapshot_at.clone(),
+        snapshot_from_sequence: c.snapshot_from_sequence,
+        edited_versions: c.edited_versions.clone().filter(|v| !v.is_empty()),
         edit_catchup_cursor: None,
     }
 }
 
 pub(crate) static PROMPT_CARRIED_HISTORY: OnceLock<PromptCarriedHistory> = OnceLock::new();
 
-/// Record the channel history read into the first prompt, before joining.
-///
-/// A run woken with join limit 0 reads the channel itself, then joins; the hub
-/// still serves connect-time catch-up from the agent's durable cursor, which a
-/// previous instance of the same agent may have left far behind. Without this,
-/// that backlog arrives a second time as fresh tasks — a stopped instance's
-/// `/kill all` or summon, hours old, re-executed by its successor.
 pub fn record_prompt_carried_history(channel_id: &str, through_sequence: u64) {
     record_prompt_carried_history_snapshot(PromptCarriedHistory {
         channel_id: channel_id.to_string(),
@@ -457,71 +384,53 @@ pub fn record_prompt_carried_history(channel_id: &str, through_sequence: u64) {
     });
 }
 
-/// Record the channel history read into the first prompt together with the
-/// Hub's edit-catchup snapshot watermark (`contentRevision`, `snapshotAt`,
-/// `snapshotFromSequence`, `editedVersions`).
 pub fn record_prompt_carried_history_snapshot(carried: PromptCarriedHistory) {
     if let Some(versions) = carried.edited_versions.as_ref()
         && let Ok(mut seen) = DELIVERED_EDIT_WAKE_VERSIONS
             .get_or_init(Default::default)
             .lock()
     {
-        for (message_id, &version) in versions {
-            if version < 1 {
-                continue;
-            }
-            let key = (carried.channel_id.clone(), message_id.clone());
-            seen.accept(key, version);
+        for (message_id, &version) in versions.iter().filter(|(_, v)| **v >= 1) {
+            seen.accept((carried.channel_id.clone(), message_id.clone()), version);
         }
     }
     let _ = PROMPT_CARRIED_HISTORY.set(carried);
 }
 
-/// The join floor this run can vouch for in `channel_id`: the newest message
-/// its first prompt carried. Another channel's read says nothing here.
 pub(crate) fn join_after_sequence(
     channel_id: &str,
     carried: Option<&PromptCarriedHistory>,
 ) -> Option<u64> {
     carried
-        .filter(|carried| carried.channel_id == channel_id)
-        .map(|carried| carried.through_sequence)
+        .filter(|c| c.channel_id == channel_id)
+        .map(|c| c.through_sequence)
 }
 
-/// Catch-up the first prompt already showed this run as read-only history.
-///
-/// Only replay frames qualify: a live delivery is new by construction, even
-/// when its sequence is not. A replay frame carrying a newer `entity_version`
-/// than the prompt snapshot saw for that block is also new work.
 fn delivery_was_carried_by_prompt(
     server_msg: &AgentInstanceServerMessage,
     carried: Option<&PromptCarriedHistory>,
 ) -> bool {
-    let (Some(carried), AgentInstanceServerMessage::ChannelHistoryReplay { message, .. }) =
+    let (Some(c), AgentInstanceServerMessage::ChannelHistoryReplay { message, .. }) =
         (carried, server_msg)
     else {
         return false;
     };
-    if message.channel_id != carried.channel_id {
-        return false;
-    }
-    let Some(sequence) = message.sequence else {
+    let Some(seq) = message
+        .sequence
+        .filter(|&s| message.channel_id == c.channel_id && s <= c.through_sequence)
+    else {
         return false;
     };
-    if sequence > carried.through_sequence {
-        return false;
-    }
     if message.edited_at.is_some()
-        && let Some(current_version) = message.entity_version
-        && let Some(from_seq) = carried.snapshot_from_sequence
-        && sequence >= from_seq
+        && let (Some(cur), Some(from)) = (message.entity_version, c.snapshot_from_sequence)
+        && seq >= from
     {
-        let seen_version = carried
+        let seen = c
             .edited_versions
             .as_ref()
-            .and_then(|versions| versions.get(&message.message_id).copied())
+            .and_then(|v| v.get(&message.message_id).copied())
             .unwrap_or(1);
-        if current_version > seen_version {
+        if cur > seen {
             return false;
         }
     }

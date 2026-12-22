@@ -25,42 +25,34 @@ pub fn observed_hostname() -> String {
     gethostname::gethostname().to_string_lossy().to_string()
 }
 
-fn path_display_name(path: &Path) -> String {
-    path.file_name()
-        .map(|name| name.to_string_lossy().to_string())
-        .filter(|name| !name.trim().is_empty())
-        .unwrap_or_else(|| path.to_string_lossy().to_string())
-}
-
 fn normalize_workspace_path_for_storage(path: &Path) -> String {
-    let value = path.to_string_lossy().to_string();
-    normalize_workspace_path_string_for_storage(&value)
+    normalize_workspace_path_string_for_storage(&path.to_string_lossy())
 }
 
 fn canonical_or_absolute(path: &Path) -> error::Result<PathBuf> {
     if let Ok(canonical) = path.canonicalize() {
         return Ok(canonical);
     }
-    if path.is_absolute() {
-        return Ok(path.to_path_buf());
-    }
-    Ok(std::env::current_dir()?.join(path))
+    Ok(if path.is_absolute() {
+        path.to_path_buf()
+    } else {
+        std::env::current_dir()?.join(path)
+    })
 }
 
 fn paths_overlap(left: &Path, right: &Path) -> bool {
     #[cfg(windows)]
     {
-        let left = normalize_workspace_path_for_storage(left)
-            .trim_end_matches(['\\', '/'])
-            .to_ascii_lowercase();
-        let right = normalize_workspace_path_for_storage(right)
-            .trim_end_matches(['\\', '/'])
-            .to_ascii_lowercase();
-        let under = |candidate: &str, root: &str| {
-            candidate == root
-                || candidate
-                    .strip_prefix(root)
-                    .is_some_and(|rest| rest.starts_with(['\\', '/']))
+        let norm = |p: &Path| {
+            normalize_workspace_path_for_storage(p)
+                .trim_end_matches(['\\', '/'])
+                .to_ascii_lowercase()
+        };
+        let (left, right) = (norm(left), norm(right));
+        let under = |a: &str, b: &str| {
+            a == b
+                || a.strip_prefix(b)
+                    .is_some_and(|r| r.starts_with(['\\', '/']))
         };
         under(&left, &right) || under(&right, &left)
     }
@@ -70,30 +62,26 @@ fn paths_overlap(left: &Path, right: &Path) -> bool {
     }
 }
 
-/// Directories xMatrix owns. A Workspace is a directory the owner works in, so
-/// none of these can be one: `~/.xmatrix` holds each Run's execution worktree
-/// and the managed repository mirrors, which come and go with Runs.
-fn app_owned_storage_roots() -> Vec<PathBuf> {
+pub fn workspace_path_overlaps_app_owned_storage(path: &Path) -> error::Result<bool> {
+    let workspace = canonical_or_absolute(path)?;
     let mut roots = vec![config::config_dir()];
     if let Some(home) = dirs::home_dir() {
-        roots.push(home.join(".xmatrix"));
-        roots.push(home.join(".xmatrix-management"));
-        roots.push(home.join(".xmatrix-management-quarantine"));
+        roots.extend(
+            [
+                ".xmatrix",
+                ".xmatrix-management",
+                ".xmatrix-management-quarantine",
+            ]
+            .map(|sub| home.join(sub)),
+        );
     }
-    // The daemon's run-worktree root may be moved off `~/.xmatrix`.
     if let Ok(dir) = xmatrix_cli_core::run_env::var("XMATRIX_RUN_WORKTREES_DIR")
         && !dir.trim().is_empty()
     {
         roots.push(PathBuf::from(dir.trim()));
     }
-    roots
-}
-
-pub fn workspace_path_overlaps_app_owned_storage(path: &Path) -> error::Result<bool> {
-    let workspace = canonical_or_absolute(path)?;
-    for root in app_owned_storage_roots() {
-        let root = canonical_or_absolute(&root)?;
-        if paths_overlap(&workspace, &root) {
+    for root in roots {
+        if paths_overlap(&workspace, &canonical_or_absolute(&root)?) {
             return Ok(true);
         }
     }
@@ -120,11 +108,13 @@ pub fn normalize_workspace_path_string_for_storage(path: &str) -> String {
     path.to_string()
 }
 
-/// A quiet background Git metadata probe, with fsmonitor disabled and, on
-/// Windows, paths past MAX_PATH allowed.
 pub fn git_probe_command(cwd: &Path, args: &[&str]) -> std::process::Command {
     let mut command = std::process::Command::new("git");
-    configure_background_command(&mut command);
+    #[cfg(windows)]
+    {
+        use std::os::windows::process::CommandExt;
+        command.creation_flags(0x0800_0000);
+    }
     command.args(["-c", "core.fsmonitor=false"]);
     #[cfg(windows)]
     command.args(["-c", "core.longpaths=true"]);
@@ -135,6 +125,15 @@ pub fn git_probe_command(cwd: &Path, args: &[&str]) -> std::process::Command {
         .stdout(Stdio::piped())
         .stderr(Stdio::piped());
     command
+}
+
+fn canonicalize_workspace(path: &Path) -> error::Result<PathBuf> {
+    path.canonicalize().map_err(|err| {
+        CliError::Launch(format!(
+            "Failed to resolve workspace path '{}': {err}",
+            path.display()
+        ))
+    })
 }
 
 /// Wait for a probe; its owner retains the exact child/tree cleanup policy.
@@ -168,60 +167,13 @@ fn git_output(cwd: &Path, args: &[&str]) -> Option<String> {
         return None;
     }
     let output = child.wait_with_output().ok()?;
-
-    if !output.status.success() {
-        return None;
-    }
-
-    let value = String::from_utf8(output.stdout).ok()?.trim().to_string();
-    if value.is_empty() { None } else { Some(value) }
-}
-
-#[cfg(windows)]
-fn configure_background_command(command: &mut std::process::Command) {
-    use std::os::windows::process::CommandExt;
-
-    const CREATE_NO_WINDOW: u32 = 0x0800_0000;
-    command.creation_flags(CREATE_NO_WINDOW);
-}
-
-#[cfg(not(windows))]
-fn configure_background_command(_command: &mut std::process::Command) {}
-
-fn workspace_payload(
-    path: &Path,
-    display_name: Option<&str>,
-    machine_id: &str,
-    runtime: Option<&str>,
-) -> error::Result<serde_json::Value> {
-    let canonical = path.canonicalize().map_err(|err| {
-        CliError::Launch(format!(
-            "Failed to resolve workspace path '{}': {err}",
-            path.display()
-        ))
-    })?;
-    validate_workspace_path_isolated(&canonical)?;
-    let hostname = observed_hostname();
-    let repo_root = git_output(&canonical, &["rev-parse", "--show-toplevel"]);
-    let git_branch = git_output(&canonical, &["branch", "--show-current"]);
-    let git_remote = git_output(&canonical, &["remote", "get-url", "origin"]);
-    let name = display_name
-        .map(str::trim)
-        .filter(|value| !value.is_empty())
-        .map(str::to_string)
-        .unwrap_or_else(|| path_display_name(&canonical));
-    let canonical_cwd = normalize_workspace_path_for_storage(&canonical);
-
-    Ok(serde_json::json!({
-        "machineId": machine_id,
-        "hostname": hostname,
-        "canonicalCwd": canonical_cwd,
-        "displayName": name,
-        "repoRoot": repo_root,
-        "gitRemote": git_remote,
-        "gitBranch": git_branch,
-        "runtime": runtime,
-    }))
+    let value = output
+        .status
+        .success()
+        .then(|| String::from_utf8(output.stdout).ok())
+        .flatten()?;
+    let trimmed = value.trim();
+    (!trimmed.is_empty()).then(|| trimmed.to_string())
 }
 
 pub async fn upsert_workspace(
@@ -232,7 +184,29 @@ pub async fn upsert_workspace(
     runtime: Option<&str>,
 ) -> error::Result<protocol::SerializedWorkspace> {
     let machine_id = config::get_or_create_machine_id(hub_url).await?;
-    let payload = workspace_payload(path, display_name, &machine_id, runtime)?;
+    let canonical = canonicalize_workspace(path)?;
+    validate_workspace_path_isolated(&canonical)?;
+    let name = display_name
+        .map(str::trim)
+        .filter(|v| !v.is_empty())
+        .map(str::to_string)
+        .unwrap_or_else(|| {
+            canonical
+                .file_name()
+                .map(|n| n.to_string_lossy().into_owned())
+                .filter(|n| !n.trim().is_empty())
+                .unwrap_or_else(|| canonical.to_string_lossy().into_owned())
+        });
+    let payload = serde_json::json!({
+        "machineId": machine_id,
+        "hostname": observed_hostname(),
+        "canonicalCwd": normalize_workspace_path_for_storage(&canonical),
+        "displayName": name,
+        "repoRoot": git_output(&canonical, &["rev-parse", "--show-toplevel"]),
+        "gitRemote": git_output(&canonical, &["remote", "get-url", "origin"]),
+        "gitBranch": git_output(&canonical, &["branch", "--show-current"]),
+        "runtime": runtime,
+    });
     let response: WorkspaceResponse = http::request_json(
         &with_route(hub_url, HubRoutes::WORKSPACES),
         "POST",
@@ -243,25 +217,19 @@ pub async fn upsert_workspace(
     Ok(response.workspace)
 }
 
-/// The caller's Workspace at `path` on this machine, registering it first when
-/// it is not registered yet. An existing registration is returned unchanged.
+/// The caller's Workspace at `path` on this machine, registering it first if absent.
 pub async fn ensure_workspace(
     hub_url: &str,
     token: &str,
     path: &Path,
 ) -> error::Result<protocol::SerializedWorkspace> {
-    let canonical = path.canonicalize().map_err(|err| {
-        CliError::Launch(format!(
-            "Failed to resolve workspace path '{}': {err}",
-            path.display()
-        ))
-    })?;
+    let canonical = canonicalize_workspace(path)?;
     let machine_id = config::get_or_create_machine_id(hub_url).await?;
     let cwd = normalize_workspace_path_for_storage(&canonical);
     if let Some(workspace) = list_workspaces(hub_url, token)
         .await?
         .into_iter()
-        .find(|workspace| workspace.machine_id == machine_id && workspace.canonical_cwd == cwd)
+        .find(|w| w.machine_id == machine_id && w.canonical_cwd == cwd)
     {
         return Ok(workspace);
     }
@@ -331,13 +299,7 @@ fn is_retryable_workspace_list_error(error: &CliError) -> bool {
 }
 
 fn canonical_path_key(path: &str) -> error::Result<String> {
-    let canonical = Path::new(path).canonicalize().map_err(|err| {
-        CliError::Launch(format!(
-            "Failed to resolve workspace path '{}': {err}",
-            path
-        ))
-    })?;
-    let key = normalize_workspace_path_for_storage(&canonical);
+    let key = normalize_workspace_path_for_storage(&canonicalize_workspace(Path::new(path))?);
     #[cfg(windows)]
     {
         Ok(key.to_ascii_lowercase())
@@ -424,16 +386,13 @@ pub async fn cmd_workspace(
             let path = path.unwrap_or(std::env::current_dir()?);
             let workspace = upsert_workspace(hub_url, token, &path, name.as_deref(), None).await?;
             println!(
-                "{} Registered workspace {}",
+                "{} Registered workspace {}\n  machine: {}\n  hostname: {}\n  cwd: {}",
                 "✓".green().bold(),
-                workspace.display_name
+                workspace.display_name,
+                workspace.machine_id,
+                workspace.hostname.as_deref().unwrap_or("unknown"),
+                workspace.canonical_cwd
             );
-            println!("  machine: {}", workspace.machine_id);
-            println!(
-                "  hostname: {}",
-                workspace.hostname.as_deref().unwrap_or("unknown")
-            );
-            println!("  cwd: {}", workspace.canonical_cwd);
         }
         WorkspaceCommand::List => {
             let workspaces = list_workspaces(hub_url, token).await?;
