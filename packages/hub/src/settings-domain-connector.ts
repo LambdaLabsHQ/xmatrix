@@ -21,7 +21,7 @@ export interface ConnectorSettingsPort {
   /** Asks the provider, which is what makes a saved field `verified` or `invalid`. */
   check(reader: SettingsReader, providerId: string): Promise<void>;
   /** The Space's most recent connector calls, newest first: what calls needing a field last did. */
-  executions(reader: SettingsReader): Promise<SerializedAppConnectorExecution[]>;
+  executions(reader: SettingsReader, providerIds?: readonly string[]): Promise<SerializedAppConnectorExecution[]>;
   /** Runs a field's verify read as the writer, recorded in the card's Channel like any read. */
   verify(reader: SettingsReader, providerId: string, actionId: string): Promise<void>;
 }
@@ -60,10 +60,14 @@ const PORT: ConnectorSettingsPort = {
     await checkAppConnection(reader.env, { spaceId: reader.spaceId, providerId, userId: reader.userId,
       commandId: `settings-check:${crypto.randomUUID()}` });
   },
-  async executions(reader) {
+  async executions(reader, providerIds) {
     try {
-      return await recentAppExecutions(reader.env, { spaceId: reader.spaceId, actorUserId: reader.userId, limit: RECENT_CALLS }) as
-        unknown as SerializedAppConnectorExecution[];
+      return await recentAppExecutions(reader.env, {
+        spaceId: reader.spaceId,
+        actorUserId: reader.userId,
+        limit: RECENT_CALLS,
+        ...(providerIds?.length ? { providerIds } : {}),
+      }) as unknown as SerializedAppConnectorExecution[];
     } catch (error) { if (connectionUseRefused(error)) return []; throw error; }
   },
   async verify(reader, providerId, actionId) {
@@ -81,12 +85,23 @@ const EPOCH = new Date(0).toISOString();
  * The latest call that says whether one field works: a call that needed it
  * and ran, or one that stopped on it. Executions come newest first.
  */
-function fieldEvidence(executions: readonly SerializedAppConnectorExecution[], providerId: string, field: string):
-  SerializedAppConnectorExecution | undefined {
+function fieldEvidence(
+  executions: readonly SerializedAppConnectorExecution[],
+  providerId: string,
+  field: string,
+  credentialUpdatedAt?: string,
+): SerializedAppConnectorExecution | undefined {
   const actions = connectorProvider(providerId)?.actions ?? {};
-  return executions.find((execution) => execution.providerId === providerId && (
-    (execution.status === "completed" && Boolean(execution.actionId && actions[execution.actionId]?.requires.includes(field))) ||
-    (execution.status !== "completed" && execution.remedy?.kind === "credential" && execution.remedy.field === field)));
+  const minUpdatedAt = credentialUpdatedAt ? Date.parse(credentialUpdatedAt) : Number.NaN;
+  return executions.find((execution) => {
+    if (execution.providerId !== providerId) return false;
+    if (Number.isFinite(minUpdatedAt)) {
+      const evAt = Date.parse(execution.updatedAt);
+      if (!Number.isFinite(evAt) || evAt < minUpdatedAt) return false;
+    }
+    return (execution.status === "completed" && Boolean(execution.actionId && actions[execution.actionId]?.requires.includes(field))) ||
+      (execution.status !== "completed" && execution.remedy?.kind === "credential" && execution.remedy.field === field);
+  });
 }
 
 /**
@@ -114,11 +129,12 @@ export function connectorSettingsDomain(port: ConnectorSettingsPort = PORT): Set
           ? manifest.credentials?.find((candidate) => candidate.id === (fix!.remedy as { field: string }).field) : undefined;
         return { manifest, field };
       });
-      const executions = fields.some(({ field }) => field?.verify) ? await port.executions(reader) : [];
+      const verifiedProviderIds = [...new Set(fields.filter(({ field }) => field?.verify).map(({ manifest }) => manifest.id))];
+      const executions = verifiedProviderIds.length > 0 ? await port.executions(reader, verifiedProviderIds) : [];
       return fixes.map(({ address, fix }, index): SettingDescriptor => {
         const { manifest, field } = fields[index]!;
         const connection = connections.find((candidate) => candidate.providerId === fix!.providerId) as
-          (SettingsConnectionState & { error?: string }) | undefined;
+          (SettingsConnectionState & { error?: string; credentialUpdatedAt?: string }) | undefined;
         const readback = readbacks.get(fix!.providerId);
         const stored = !field || Boolean(connection?.credentialFields?.includes(field.id));
         let state: SettingState = !connection || !stored ? "missing" : connection.status === "error" ? "invalid"
@@ -126,11 +142,15 @@ export function connectorSettingsDomain(port: ConnectorSettingsPort = PORT): Set
         let satisfied = connectorFixSettled(fix!, connection, reader.since ?? EPOCH);
         let problem = state === "invalid" ? connection?.error : undefined;
         if (field?.verify && stored) {
-          // The connection check never exercised this field: only its calls say whether it works.
-          const evidence = fieldEvidence(executions, manifest.id, field.id);
+          // The connection check never exercised this field: only calls after the latest credential save say whether it works.
+          const evidence = fieldEvidence(executions, manifest.id, field.id, connection?.credentialUpdatedAt);
           state = evidence?.status === "completed" ? "verified" : evidence ? "invalid" : "set";
           satisfied = evidence?.status === "completed" && Date.parse(evidence.updatedAt) > Date.parse(reader.since ?? EPOCH);
-          problem = evidence && evidence.status !== "completed" ? evidence.reason : undefined;
+          // Never echo raw failure reasons from another (potentially closed) Channel onto a different Channel's settings card.
+          const sameChannel = !reader.channelId || !evidence?.channelId || evidence.channelId === reader.channelId;
+          problem = evidence && evidence.status !== "completed"
+            ? (sameChannel ? evidence.reason : "Verification failed; re-verify this credential")
+            : undefined;
         }
         return {
           address: address.address, domain: "connector", scope: manifest.name,

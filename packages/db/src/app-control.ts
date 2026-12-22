@@ -154,12 +154,15 @@ async function relationsByConnection(tx: DatabaseTransaction, connectionIds: str
   return byConnection;
 }
 
-async function credentialFieldsByConnection(tx: DatabaseTransaction, connectionIds: string[]) {
-  const rows = await tx.query<QueryResultRow>({ name: "app_connection_credential_fields_v2", text: `SELECT
-    connection_id,field_names_json FROM data.app_connector_credentials WHERE connection_id=ANY($1::text[])`,
+async function credentialMetaByConnection(tx: DatabaseTransaction, connectionIds: string[]) {
+  const rows = await tx.query<QueryResultRow>({ name: "app_connection_credential_fields_v3", text: `SELECT
+    connection_id,field_names_json,updated_at,version FROM data.app_connector_credentials WHERE connection_id=ANY($1::text[])`,
   values: [connectionIds], maxRows: connectionIds.length });
-  return new Map(rows.map((row) => [String(row.connection_id),
-    Array.isArray(row.field_names_json) ? (row.field_names_json as unknown[]).map(String) : []]));
+  return new Map(rows.map((row) => [String(row.connection_id), {
+    fields: Array.isArray(row.field_names_json) ? (row.field_names_json as unknown[]).map(String) : [],
+    updatedAt: row.updated_at ? iso(row.updated_at as string | Date) : undefined,
+    version: row.version === undefined || row.version === null ? undefined : Number(row.version),
+  }]));
 }
 
 /** Who handed each linked GitHub installation to its Space, as GitHub Connect recorded it. */
@@ -187,7 +190,8 @@ async function connectionViews(tx: DatabaseTransaction, rows: QueryResultRow[], 
   if (rows.length === 0) return [];
   const ids = rows.map((row) => String(row.connection_id));
   const subscriptions = channelId ? await relationsByConnection(tx, ids, channelId) : new Map<string, Subscription[]>();
-  const credentials = await credentialFieldsByConnection(tx, ids);
+  const credentialMeta = await credentialMetaByConnection(tx, ids);
+  const credentials = new Map([...credentialMeta.entries()].map(([id, meta]) => [id, meta.fields]));
   const nativeStripe = await tx.query<QueryResultRow>({ name: "stripe_connection_fields_v1", text: `SELECT DISTINCT connection_id
     FROM data.app_stripe_account_grants WHERE connection_id=ANY($1::text[])`, values: [ids], maxRows: ids.length });
   for (const row of nativeStripe) credentials.set(String(row.connection_id), ["stripeAccounts"]);
@@ -196,10 +200,13 @@ async function connectionViews(tx: DatabaseTransaction, rows: QueryResultRow[], 
   return rows.map((row) => {
     const id = String(row.connection_id);
     const subscribed = subscriptions.get(id) ?? [];
+    const credMeta = credentialMeta.get(id);
     return { id, spaceId: String(row.space_id), providerId: String(row.provider_id),
       providerName: String(row.provider_name), status: String(row.status), authMode: String(row.auth_mode),
       scopes: row.scopes_json, secretRefs: row.secret_refs_json, capabilities: row.capabilities_json,
       channelIds: [], credentialFields: credentials.get(id) ?? [],
+      ...(credMeta?.updatedAt ? { credentialUpdatedAt: credMeta.updatedAt } : {}),
+      ...(credMeta?.version !== undefined ? { credentialVersion: credMeta.version } : {}),
       createdBy: String(row.created_by), createdAt: iso(row.created_at as string | Date),
       updatedAt: iso(row.updated_at as string | Date),
       ...(row.last_checked_at ? { lastCheckedAt: iso(row.last_checked_at as string | Date) } : {}),
@@ -486,9 +493,12 @@ export class PostgresAppRepository {
   }
 
   async listExecutions(input: { requestId: string; spaceId: string; actorUserId: string;
-    cursor?: string | null; limit: number }) {
+    cursor?: string | null; limit: number; providerIds?: readonly string[] }) {
     const after = pageCursor(input.cursor, 2);
     const limit = Number(input.limit);
+    const providerIds = input.providerIds?.length
+      ? [...new Set(input.providerIds.map((id) => text(id, "providerId", 120)))]
+      : null;
     return this.read({ requestId: text(input.requestId, "requestId", 200),
       operation: "app.executions.list" }, async (tx) => {
       const spaceId = text(input.spaceId, "spaceId", 300);
@@ -502,14 +512,15 @@ export class PostgresAppRepository {
         principalKindSql: "'user'",
         principalIdSql: "$5::text",
       });
-      const rows = await tx.query<QueryResultRow>({ name: "app_executions_list_v2", text: `SELECT e.*
+      const rows = await tx.query<QueryResultRow>({ name: "app_executions_list_v3", text: `SELECT e.*
         FROM data.app_connector_executions e
         JOIN data.channels c ON c.space_id=e.space_id AND c.channel_id=e.channel_id
         WHERE e.space_id=$1
           AND (${channelPredicate})
+          AND ($6::text[] IS NULL OR e.provider_id = ANY($6::text[]))
           AND ($2::timestamptz IS NULL OR (e.created_at,e.execution_id)<($2,$3))
         ORDER BY e.created_at DESC,e.execution_id DESC LIMIT $4`, values: [spaceId,
-        after?.[0] ?? null, after?.[1] ?? null, limit + 1, actorUserId], maxRows: limit + 1 });
+        after?.[0] ?? null, after?.[1] ?? null, limit + 1, actorUserId, providerIds], maxRows: limit + 1 });
       const page = rows.slice(0, limit);
       return { executions: page.map(execution), cursor: rows.length > limit && page.at(-1)
         ? JSON.stringify([iso(page.at(-1)!.created_at as string | Date),

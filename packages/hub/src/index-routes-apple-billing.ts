@@ -64,7 +64,8 @@ async function assignedSeat(c: BillingContext, config: AppleSubscriptionConfig, 
     // A group starts in the Space it is first restored from; that Space must not already be paid for.
     if (!await apple.seatGroupSpace(requestId, subscription.environment, groupKey)) {
       const current = await billing.readSpaceBilling({ requestId, spaceId: actor.spaceId, actorUserId: actor.userId });
-      if (current.billing.plan === "pro" && current.billing.subscription?.billingProvider !== "grant") {
+      const existingProvider = (current.billing.subscription as { billingProvider?: unknown } | null)?.billingProvider;
+      if (current.billing.plan === "pro" && existingProvider !== "grant") {
         throw new AppleBillingError("apple_seat_space_has_plan",
           "This Space already has a paid plan. Open a Space you own without one to start your organization's App Store seats there");
       }

@@ -9,8 +9,8 @@ const count=async f=>Number((await f.sql('SELECT count(*) n FROM data.messages W
 async function waiting(f,needle) {
   const deadline=Date.now()+1500;
   while(Date.now()<deadline) {
-    const rows=(await f.sql(`SELECT query FROM pg_stat_activity WHERE application_name LIKE $1
-      AND wait_event_type='Lock'`,[`${f.applicationName} %`])).rows;
+    const rows=(await f.sql(`SELECT query FROM pg_stat_activity WHERE (application_name=$1 OR application_name LIKE $2)
+      AND wait_event_type='Lock'`,[f.applicationName, `${f.applicationName} %`])).rows;
     if(rows.some(r=>r.query.includes(needle))) return;
     await new Promise(r=>setTimeout(r,10));
   }

@@ -1,4 +1,4 @@
-import { lowercaseHex, sha256Hex } from "@xmatrix/protocol";
+import { canonicalJsonStringify, lowercaseHex, sha256Hex } from "@xmatrix/protocol";
 import type { QueryResultRow } from "pg";
 import { appRequestText as text } from "./app-request-text.js";
 import { dingtalkCompanyLock, dingtalkDenied, dingtalkPrimary, type DingTalkInstallation } from "./dingtalk-company-values.js";
@@ -90,7 +90,7 @@ export class PostgresDingTalkInboundConsentRepository {
     try { scope = dingtalkInboundScope(await Promise.race([verifyConversation({ ...taken,signal: controller.signal }),expired])); }
     finally { clearTimeout(timer); controller.abort(); }
     const { verifierDigest: _verifier, ...selected } = scope;
-    if (JSON.stringify(selected)!==JSON.stringify(taken.selection)) dingtalkDenied();
+    if (canonicalJsonStringify(selected)!==canonicalJsonStringify(taken.selection)) dingtalkDenied();
     return this.database.transaction({ requestId: text(input.requestId,"requestId",200), operation: "app.dingtalk.inbound-confirm" }, async tx => {
       await dingtalkInboundLock(tx,dingtalkAppIdentity(input.app));
       const { row } = await this.attempt(tx,input,"taken");
@@ -118,10 +118,17 @@ export class PostgresDingTalkInboundConsentRepository {
   }
   async revoke(input: Request & { scopeDigest: string }) {
     if (!DINGTALK_INBOUND_DIGEST.test(input.scopeDigest)) dingtalkDenied();
+    const spaceId = text(input.spaceId,"spaceId"), actorUserId = text(input.actorUserId,"actorUserId");
     return this.database.transaction({ requestId: text(input.requestId,"requestId",200),operation: "app.dingtalk.inbound-revoke" }, async tx => {
-      const parent = await dingtalkInboundParentForSpace(tx,this.key,input.app,text(input.spaceId,"spaceId"));
+      const parent = await dingtalkInboundParentForSpace(tx,this.key,input.app,spaceId);
       if (!parent) dingtalkDenied();
-      dingtalkInboundOriginal(parent.row,text(input.actorUserId,"actorUserId"));
+      const admins = await tx.query<QueryResultRow>({
+        name: "dingtalk_inbound_revoke_admin_v1",
+        text: `SELECT role FROM data.space_members WHERE space_id=$1 AND user_id=$2 AND role IN ('owner','admin') LIMIT 1`,
+        values: [spaceId, actorUserId],
+        maxRows: 1,
+      });
+      if (!admins.length) dingtalkInboundOriginal(parent.row, actorUserId);
       await tx.query({ name: "dingtalk_inbound_scope_revoke_v1",text: `UPDATE data.app_dingtalk_inbound_scopes
         SET active=false,encrypted_value_json='{}'::jsonb WHERE connection_id=$1 AND scope_digest=$2 AND app_identity=$3`,
         values: [parent.installation.connectionId,input.scopeDigest,dingtalkAppIdentity(input.app)],maxRows: 0 });

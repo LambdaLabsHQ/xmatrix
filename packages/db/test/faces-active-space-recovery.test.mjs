@@ -191,6 +191,11 @@ test("PostgresSpaceSecretRepository lock-free reads use single_read and inChanne
   let policyAttempts = 0;
   let admissionAttempts = 0;
   const readHarness = createHarness(({ text }) => {
+    if (text.includes("LEFT JOIN data.run_secret_approvals a")) {
+      runListAttempts += 1;
+      if (runListAttempts === 1) throw originLostError();
+      return { rows: placedRows([]), rowCount: 0 };
+    }
     const access = answerLockFreeRegisteredRun(text, run);
     if (access) return access;
     if (text.includes("SELECT role FROM data.space_members")) {
@@ -213,11 +218,6 @@ test("PostgresSpaceSecretRepository lock-free reads use single_read and inChanne
         }]),
         rowCount: 1,
       };
-    }
-    if (text.includes("LEFT JOIN data.run_secret_approvals a")) {
-      runListAttempts += 1;
-      if (runListAttempts === 1) throw originLostError();
-      return { rows: placedRows([]), rowCount: 0 };
     }
     if (text.includes("FROM data.space_admission_policies sap")) {
       policyAttempts += 1;
@@ -275,6 +275,7 @@ test("PostgresSpaceSecretRepository lock-free reads use single_read and inChanne
       return {
         rows: [{
           role: "owner",
+          channel_readable: true,
           space_id: "space-home",
           secret_ref: "api-token",
           env_name: "API_TOKEN",

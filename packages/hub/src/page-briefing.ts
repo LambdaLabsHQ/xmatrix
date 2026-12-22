@@ -277,8 +277,9 @@ async function briefingOf(env: Env, input: PageBriefingAsked, asking: "reader" |
   if (spans.length === 0) return { read: { state: "none" }, again: null };
   const listed: PageBriefingPage[] = spans.map(({ pageId, title, at }) => ({ pageId, title, at }));
   const readablePageIds = readerTree.pages.map((page) => page.pageId);
+  const restrictedReadablePageIds = readerTree.pages.filter((page) => page.effectivelyRestricted).map((page) => page.pageId);
   const readable = new Set([...readablePageIds, ...spans.map((span) => span.pageId)]);
-  const readerHash = await briefingSourceHash(stretch, spans, readablePageIds);
+  const readerHash = await briefingSourceHash(stretch, spans, restrictedReadablePageIds);
   const kept = await pages.readBriefing({ requestId: crypto.randomUUID(), ...stretch, sourceHash: readerHash,
     readerUserId: input.userId });
   const current = kept.briefing?.state === "done" ? briefingFor(kept.briefing, listed, readable, true) : null;
@@ -313,7 +314,7 @@ async function briefingOf(env: Env, input: PageBriefingAsked, asking: "reader" |
   const { changes, standing } = await pages.briefingChanges({ requestId: crypto.randomUUID(), ...stretch,
     principal: { kind: "user", id: machine.ownerUserId }, allowedPageIds: readablePageIds });
   if (changes.length === 0) return { read: { state: "none" }, again: null };
-  const sourceHash = await briefingSourceHash(stretch, changes, readablePageIds);
+  const sourceHash = await briefingSourceHash(stretch, changes, restrictedReadablePageIds);
   const { started } = await pages.startBriefing({ requestId: crypto.randomUUID(), ...stretch, sourceHash,
     source: changes.map((change) => ({ pageId: change.pageId, title: change.path.at(-1) ?? "", at: change.at })),
     staleAfterMs: BRIEFING_STALE_MS, retryAfterMs: BRIEFING_RETRY_AFTER_MS, readerUserId: input.userId });

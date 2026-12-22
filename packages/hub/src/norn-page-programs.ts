@@ -13,8 +13,8 @@ import { ensureAndWakeNornBranches, type NornBranchChannel } from "./norn-branch
 import { extractActionBindings, extractAppRequestEffect, nornValueToEvaluatedValue } from "./norn-evaluated-value";
 import { revalidatePageFactHolds, seedPageFactsForProgram } from "./norn-facts";
 import {
-  checkNornProgram, collectSpaceLibraries, diffNornProgramUpgrade, nornAsking, nornBlocks, nornBlockSource, nornRequestCard, nornRequestWords,
-  nornStartLedger, nornStep, personHolder, pinNornProgram, plainAnswer as answerText, plainResult as resultText, previewNornEdit, selectReferencedLibraries,
+  checkNornProgram, collectSpaceLibraries, diffNornProgramUpgrade, formatNornReplyText, nornAsking, nornBlocks, nornBlockSource, nornRequestCard, nornRequestWords,
+  nornStartLedger, nornStep, personHolder, pinNornProgram, plainResult as resultText, previewNornEdit, selectReferencedLibraries,
   verifyNornLedgerMigration, type SpaceLibraryCatalog,
 } from "./norn-host";
 import { nornFlow } from "./norn-plan";
@@ -158,7 +158,7 @@ export async function syncPagePrograms(env: Env, input: { spaceId: string; pageI
     // A block that left the Page and came back unchanged (a bad edit, then its undo) is not done with:
     // a removal its program has not ended on yet (including while draining) is called off, and one it ended on runs it again.
     const removed = current !== undefined && (current.state === "running" ? current.stopReason === NORN_REMOVED_FROM_PAGE
-      : (current.ledger as Ledger | null | undefined)?.ended?.error === NORN_REMOVED_FROM_PAGE);
+      : current.retiredFromPageAt != null || (current.ledger as Ledger | null | undefined)?.ended?.error === NORN_REMOVED_FROM_PAGE);
     if (block.problem || (current?.source === block.source && !removed) || deleted.has(block.name)
       || "refusal" in checkNornProgram(block.source, checkOpts)) return;
     const pinnedLibs = selectReferencedLibraries(block.source, libraries);
@@ -309,8 +309,7 @@ export async function nornRequestView(env: Env, input: { spaceId: string; reques
   const omitPrivateReadReply = Boolean(request.action && request.verb === "read" && request.reply?.tag === "Answered");
   return { ref: input.requestRef, channelId: found.channelId, deliveryMessageId: found.deliveryMessageId, ...nornRequestWords(request),
     state: request.reply === null ? "open" : OUTCOMES[request.reply.tag],
-    reply: request.reply === null || omitPrivateReadReply ? null : request.reply.tag === "Answered" ? answerText(request.reply.value)
-      : "reason" in request.reply ? request.reply.reason : null,
+    reply: request.reply === null ? null : formatNornReplyText(request.reply, { omitPrivateRead: omitPrivateReadReply }),
     ...(found.delegatedByReader ? { yoursToTakeBack: true } : {}) };
 }
 
@@ -350,8 +349,7 @@ function formatProgramRequest(request: LedgerRequest, binding?: string): PagePro
     askedAt: new Date(request.openedAt).toISOString(),
     by: request.by === null ? null : new Date(request.by).toISOString(),
     outcome: request.reply === null ? null : OUTCOMES[request.reply.tag],
-    reply: request.reply === null || omitPrivateReadReply ? null : request.reply.tag === "Answered" ? answerText(request.reply.value)
-      : "reason" in request.reply ? request.reply.reason : null,
+    reply: request.reply === null ? null : formatNornReplyText(request.reply, { omitPrivateRead: omitPrivateReadReply }),
     settledAt: request.settledAt === null ? null : new Date(request.settledAt).toISOString(),
     ...(durationMs !== undefined ? { durationMs } : {}),
     ...(effect ? { effect } : {}),

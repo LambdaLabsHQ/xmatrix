@@ -136,6 +136,18 @@ function StripeSpaceBillingSection({ userId, space }: {
   const periodEnd = subscription?.currentPeriodEnd ? formatPlanDate(subscription.currentPeriodEnd) : null;
   const complimentary = subscription?.billingProvider === "grant";
   const price = PRO_SEAT_PRICE_USD[interval];
+  const upgradeCard = billing ? (
+    <StripeUpgradePlanCard
+      billing={billing}
+      busy={busy}
+      interval={interval}
+      price={price}
+      seats={seats}
+      onIntervalChange={setInterval}
+      onSeatsChange={setSeats}
+      onCheckout={() => void run("checkout", { interval, seatQuantity: seats })}
+    />
+  ) : null;
   return (
     <div className="app-settings-section min-w-0 space-y-4" data-testid="space-billing">
       {packConfirmed && <p role="status" className={noticeClass("settled")}>Credit pack payment confirmed. Its credits were added to the Space.</p>}
@@ -174,16 +186,7 @@ function StripeSpaceBillingSection({ userId, space }: {
                   Buy {billing.credits.packCredits.toLocaleString("en-US")} credits · $10
                 </button>
               </div>}
-              <StripeUpgradePlanCard
-                billing={billing}
-                busy={busy}
-                interval={interval}
-                price={price}
-                seats={seats}
-                onIntervalChange={setInterval}
-                onSeatsChange={setSeats}
-                onCheckout={() => void run("checkout", { interval, seatQuantity: seats })}
-              />
+              {upgradeCard}
             </div>
           ) : (
             <div className="grid grid-cols-1 gap-2 sm:grid-cols-2">
@@ -214,16 +217,7 @@ function StripeSpaceBillingSection({ userId, space }: {
           <BillingWarnings billing={billing} spaceName={space.name} />
           {billing.canManage && <RedeemProCode key={JSON.stringify([userId, space.id])}
             userId={userId} space={space} disabled={busy !== null} />}
-          <StripeUpgradePlanCard
-            billing={billing}
-            busy={busy}
-            interval={interval}
-            price={price}
-            seats={seats}
-            onIntervalChange={setInterval}
-            onSeatsChange={setSeats}
-            onCheckout={() => void run("checkout", { interval, seatQuantity: seats })}
-          />
+          {upgradeCard}
         </>
       )}
       <SectionError error={error} />
@@ -397,7 +391,7 @@ function StripeUpgradePlanCard({
   onSeatsChange,
   onCheckout,
 }: {
-  billing: SpaceBillingSummary;
+  billing: SpaceBilling;
   busy: string | null;
   interval: "month" | "year";
   price: number;

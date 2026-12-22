@@ -373,7 +373,7 @@ export async function deliverPageEditToLinkedAgents(
   if (input.restricted && activeConversationIds.length > 0) {
     const channelActorPrincipal = actorPrincipal.kind === "user"
       ? { kind: "user" as const, id: actorPrincipal.id }
-      : { kind: "user" as const, id: input.principal.ownerUserId ?? input.principal.id };
+      : { kind: "user" as const, id: (input.principal.kind === "agent" ? input.principal.ownerUserId : undefined) ?? input.principal.id };
     const checked = await Promise.all(activeConversationIds.map(async (conversationId) => {
       const resp = await getChannel(env, {
         channelId: conversationId,

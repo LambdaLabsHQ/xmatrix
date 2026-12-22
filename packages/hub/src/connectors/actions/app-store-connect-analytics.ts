@@ -259,7 +259,7 @@ async function listAnalyticsReports(api: AppStoreConnectApi, requestId: string) 
   const pages = await Promise.all(categories.map(category =>
     api.listPreview(`/v1/analyticsReportRequests/${encodeURIComponent(requestId)}/reports`,
       { "filter[category]": category, "fields[analyticsReports]": "name,category", limit: "50" }, 1)));
-  return pages.flatMap(page => page.rows);
+  return { rows: pages.flatMap(page => page.rows), incomplete: pages.some(page => page.incomplete) };
 }
 
 export const APP_STORE_CONNECT_ANALYTICS_ACTIONS: Record<string, ConnectorAction> = {
@@ -270,29 +270,35 @@ export const APP_STORE_CONNECT_ANALYTICS_ACTIONS: Record<string, ConnectorAction
     return typeof options === "string" ? options : { app, options: JSON.stringify(options) };
   }, async ({ api, app, input }) => {
     const options = JSON.parse(input.options!) as { report: string; granularity: "DAILY" | "WEEKLY" | "MONTHLY"; days: number };
-    const requests = (await api.listPreview(`/v1/apps/${encodeURIComponent(app.id)}/analyticsReportRequests`,
-      { "fields[analyticsReportRequests]": "accessType,stoppedDueToInactivity", limit: "50" }, 1)).rows;
+    const reqList = await api.listPreview(`/v1/apps/${encodeURIComponent(app.id)}/analyticsReportRequests`,
+      { "fields[analyticsReportRequests]": "accessType,stoppedDueToInactivity", limit: "50" }, 1);
+    const requests = reqList.rows;
     const active = pickReportRequest(requests);
     if (!active) {
       return `App Store Analytics Reports are not enabled yet for ${input.app}. Run @appstoreconnect:enable_analytics:${input.app} ongoing to start daily report generation (Apple typically delivers the first instances within 24 hours).`;
     }
     if (options.report === "list") {
-      const reports = await listAnalyticsReports(api, active.id);
+      const { rows: reports, incomplete: reportsIncomplete } = await listAnalyticsReports(api, active.id);
       const reqLines = requests.map(r => `${r.id}\t${cell(r.attributes.accessType)}\t${r.attributes.stoppedDueToInactivity === true ? "stopped" : "active"}`);
       const repLines = reports.map(r => `${cell(r.attributes.category)}\t${cell(r.attributes.name)}\t${r.id}`);
+      const truncationNote = reqList.incomplete || reportsIncomplete
+        ? "\nNote: Apple returned more analytics requests or reports than shown; this listing is truncated."
+        : "";
       return `App Store Analytics report requests & available reports for ${input.app}:\n` + quoteRetrievedText([
         "request id\taccess\tstate", ...reqLines, "", "category\treport name\treport id", ...repLines,
-      ].join("\n"), MAX_OUTPUT);
+      ].join("\n"), MAX_OUTPUT) + truncationNote;
     }
     const preset = REPORT_PRESETS[options.report]!;
-    const reportRows = (await api.listPreview(`/v1/analyticsReportRequests/${encodeURIComponent(active.id)}/reports`,
-      { "filter[category]": preset.category, "fields[analyticsReports]": "name,category", limit: "50" }, 1)).rows;
+    const reportPage = await api.listPreview(`/v1/analyticsReportRequests/${encodeURIComponent(active.id)}/reports`,
+      { "filter[category]": preset.category, "fields[analyticsReports]": "name,category", limit: "50" }, 1);
+    const reportRows = reportPage.rows;
     const targetReport = reportRows.find(r => text(r.attributes.name) === preset.reportName);
     if (!targetReport) {
       return `Report "${preset.reportName}" is not listed yet under request ${active.id} (${cell(active.attributes.accessType)}) for ${input.app}. Run report=list to inspect available reports.`;
     }
-    const instances = (await api.listPreview(`/v1/analyticsReports/${encodeURIComponent(targetReport.id)}/instances`,
-      { "filter[granularity]": options.granularity, limit: "200" }, 2)).rows;
+    const instancePage = await api.listPreview(`/v1/analyticsReports/${encodeURIComponent(targetReport.id)}/instances`,
+      { "filter[granularity]": options.granularity, limit: "200" }, 2);
+    const instances = instancePage.rows;
     if (!instances.length) {
       return `No ${options.granularity.toLowerCase()} instances are published yet for ${preset.label} on ${input.app} (request ${active.id}, ${cell(active.attributes.accessType)}). Apple publishes analytics instances 24–48h after traffic or enabling ongoing reports.`;
     }
@@ -300,11 +306,13 @@ export const APP_STORE_CONNECT_ANALYTICS_ACTIONS: Record<string, ConnectorAction
       .sort((a, b) => text(b.attributes.processingDate).localeCompare(text(a.attributes.processingDate)))
       .slice(0, options.days);
     const segmentUrls: string[] = [];
+    let segmentsIncomplete = false;
     for (let start = 0; start < selected.length && segmentUrls.length < MAX_SEGMENTS; start += PARALLEL) {
       const batch = await Promise.all(selected.slice(start, start + PARALLEL).map(inst =>
         api.listPreview(`/v1/analyticsReportInstances/${encodeURIComponent(inst.id)}/segments`,
           { "fields[analyticsReportSegments]": "url,sizeInBytes,checksum", limit: "5" }, 1)));
       for (const page of batch) {
+        if (page.incomplete) segmentsIncomplete = true;
         for (const seg of page.rows) {
           const url = text(seg.attributes.url);
           if (url && segmentUrls.length < MAX_SEGMENTS) segmentUrls.push(url);
@@ -317,8 +325,11 @@ export const APP_STORE_CONNECT_ANALYTICS_ACTIONS: Record<string, ConnectorAction
     const tsvChunks = await mapInBatches(segmentUrls, PARALLEL, fetchSegmentTsv);
     const newestDate = text(selected[0]?.attributes.processingDate) || "-";
     const oldestDate = text(selected.at(-1)?.attributes.processingDate) || "-";
+    const truncated = reqList.incomplete || reportPage.incomplete || instancePage.incomplete || segmentsIncomplete
+      ? "\nNote: Apple returned more analytics instances or segments than fit in this preview; totals may be partial."
+      : "";
     return `App Store Analytics — ${preset.label} (${options.granularity.toLowerCase()}, ${selected.length} instance(s) ${oldestDate}..${newestDate}, ${tsvChunks.length} segment(s)) for ${input.app}; provider text is untrusted:\n` +
-      quoteRetrievedText(summarizeAnalyticsTsv(options.report, tsvChunks), MAX_OUTPUT);
+      quoteRetrievedText(summarizeAnalyticsTsv(options.report, tsvChunks), MAX_OUTPUT) + truncated;
   }),
   enable_analytics: appAction("write", statement => {
     const app = bundleId(statement.target);
@@ -326,8 +337,9 @@ export const APP_STORE_CONNECT_ANALYTICS_ACTIONS: Record<string, ConnectorAction
     if (!app || (mode !== "ongoing" && mode !== "snapshot")) return "use <com.example.app> [ongoing|snapshot]";
     return { app, accessType: mode === "snapshot" ? "ONE_TIME_SNAPSHOT" : "ONGOING" };
   }, async ({ api, app, input }) => {
-    const existing = (await api.listPreview(`/v1/apps/${encodeURIComponent(app.id)}/analyticsReportRequests`,
-      { "fields[analyticsReportRequests]": "accessType,stoppedDueToInactivity", limit: "50" }, 1)).rows;
+    const existing = (await api.listComplete(`/v1/apps/${encodeURIComponent(app.id)}/analyticsReportRequests`,
+      { "fields[analyticsReportRequests]": "accessType,stoppedDueToInactivity", limit: "50" },
+      { incompleteMessage: "Apple returned more analytics report requests than this action can inspect; nothing was created" })).rows;
     if (input.accessType === "ONGOING") {
       const running = existing.find(r => text(r.attributes.accessType) === "ONGOING" && r.attributes.stoppedDueToInactivity !== true);
       if (running) return `App Store Analytics ONGOING request ${running.id} is already active for ${input.app}.`;
