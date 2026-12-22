@@ -421,6 +421,40 @@ function checkClosedOwnerPorts(program, spec, depsCollector, importRootsCollecto
       if (ts.isImportDeclaration(node) || ts.isExportDeclaration(node) || ts.isExternalModuleReference(node)
         || (ts.isCallExpression(node) && (node.expression.kind === ts.SyntaxKind.ImportKeyword
           || (ts.isIdentifier(node.expression) && node.expression.text === "require")))) checkImport(node);
+      // Block type-erasure escapes (`book as any`, `book as unknown`, `const b: any = book`)
+      // and `Reflect.get(book, ...)` that would otherwise bypass closed write-port checks.
+      if (ts.isAsExpression(node) || ts.isTypeAssertionExpression(node)) {
+        const targetType = checker.getTypeAtLocation(node);
+        if (targetType.flags & (ts.TypeFlags.Any | ts.TypeFlags.Unknown)) {
+          const exprType = checker.getNonNullableType(checker.getTypeAtLocation(node.expression));
+          if (typeHasAnyPort(exprType)) {
+            reject(sf, node, "Cannot cast " + spec.label + " to any/unknown");
+          }
+        }
+      } else if (ts.isVariableDeclaration(node) && node.type && node.initializer) {
+        const declaredType = checker.getTypeAtLocation(node.type);
+        if (declaredType.flags & (ts.TypeFlags.Any | ts.TypeFlags.Unknown)) {
+          const initType = checker.getNonNullableType(checker.getTypeAtLocation(node.initializer));
+          if (typeHasAnyPort(initType)) {
+            reject(sf, node, "Cannot widen " + spec.label + " into an any/unknown binding");
+          }
+        }
+      } else if (
+        ts.isCallExpression(node)
+        && ts.isPropertyAccessExpression(node.expression)
+        && ts.isIdentifier(node.expression.expression)
+        && node.expression.expression.text === "Reflect"
+        && (node.expression.name.text === "get" || node.expression.name.text === "apply")
+        && node.arguments.length >= 1
+      ) {
+        const targetArg = node.expression.name.text === "apply" ? node.arguments[1] : node.arguments[0];
+        if (targetArg) {
+          const targetType = checker.getNonNullableType(checker.getTypeAtLocation(targetArg));
+          if (typeHasAnyPort(targetType)) {
+            reject(sf, node, "Cannot reflectively access " + spec.label + " write ports");
+          }
+        }
+      }
       let receiver, key;
       if (ts.isPropertyAccessExpression(node)) {
         if (spec.writers.has(node.name.text)) {

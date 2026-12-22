@@ -18,6 +18,10 @@ import type {
 import { databaseRequestContext, type DatabaseRequestContext } from "./context.js";
 import { DatabaseCircuitOpenError, SessionConnectivity, shardConnectivityBreaker, type ConnectivityBreaker } from "./connectivity-breaker.js";
 import {
+  classifyDatabaseErrorCode,
+  isDatabaseTransportCode,
+} from "./database-failure-classification.js";
+import {
   DatabaseCommitUnknownError,
   DatabaseContractError,
   DatabasePlacementStaleError,
@@ -203,42 +207,14 @@ function validatedQuery(query: DatabaseQuery): DatabaseQuery {
 }
 
 function errorCode(error: unknown): string {
-  const supplied = error && typeof error === "object" && "code" in error &&
-    typeof error.code === "string" && error.code.length <= 80 ? error.code : undefined;
-  // Hyperdrive can attach PostgreSQL's generic 58000 to a transport failure.
-  // Its exact driver message is more specific than that SQLSTATE, but never
-  // overrides an explicit rejection such as authentication or a SQL defect.
-  if (error instanceof Error && (supplied === undefined || supplied === "58000")) {
-    const code = DRIVER_ERROR_CODES.get(error.message);
-    if (code) return code;
-  }
-  if (supplied !== undefined) return supplied;
+  const code = classifyDatabaseErrorCode(error, "");
+  if (code) return code;
   if (error instanceof DatabaseContractError) return "DATABASE_CONTRACT_ERROR";
   return "database_error";
 }
 
-/** Known node-postgres and Hyperdrive transport failures, keyed by exact message. */
-const DRIVER_ERROR_CODES = new Map([
-  ["Query read timeout", "QUERY_READ_TIMEOUT"],
-  ["Connection terminated", "CONNECTION_TERMINATED"],
-  ["Connection terminated unexpectedly", "CONNECTION_TERMINATED"],
-  ["Egress connection severed outside of Hyperdrive", "CONNECTION_TERMINATED"],
-  ["Client has encountered a connection error and is not queryable", "CONNECTION_UNUSABLE"],
-  ["Client was closed and is not queryable", "CONNECTION_UNUSABLE"],
-  ["Connection terminated due to connection timeout", "CONNECT_TIMEOUT"],
-  ["timeout exceeded when trying to connect", "CONNECT_TIMEOUT"],
-  // Hyperdrive found no free origin connection for this transaction's first
-  // statement (it answers with generic 58000): nothing reached PostgreSQL
-  // (XMATRIX-HUB-DC).
-  ["Timed out while waiting for an open slot in the pool.", "CONNECT_TIMEOUT"],
-]);
-
 function commitResultMayBeUnknown(error: unknown): boolean {
-  const code = errorCode(error).toUpperCase();
-  return /^08[0-9A-Z]{3}$/u.test(code) || new Set([
-    "ECONNRESET", "EHOSTUNREACH", "ENETDOWN", "ENETUNREACH", "EPIPE", "ETIMEDOUT",
-    "QUERY_READ_TIMEOUT", "CONNECTION_TERMINATED", "CONNECTION_UNUSABLE", "CONNECT_TIMEOUT",
-  ]).has(code);
+  return isDatabaseTransportCode(errorCode(error));
 }
 
 /**

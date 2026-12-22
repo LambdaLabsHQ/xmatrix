@@ -5,7 +5,7 @@
  * (one model's own quota) is named with its scope first: "Fable · Weekly".
  */
 
-import { currentRoutingQuotaWindows, formatQuotaBalance, type AgentRegistrationLiveState, type LlmQuotaResetCredits } from "@xmatrix/protocol";
+import { currentRoutingQuotaWindows, formatQuotaBalance, isQuotaBalanceExhausted, type AgentRegistrationLiveState, type LlmQuotaResetCredits } from "@xmatrix/protocol";
 
 import type { MeterReading } from "./machine-load-panel";
 
@@ -67,7 +67,7 @@ export function agentUsageReadings(quota: AgentRegistrationLiveState["quota"], n
 /** A prepaid account reads as the money left; it has no window to meter. */
 export function agentBalanceReadings(balance: AgentRegistrationLiveState["balance"]): MeterReading[] {
   if (!balance) return [];
-  const spent = balance.allowed === false || balance.amount <= 0;
+  const spent = isQuotaBalanceExhausted(balance);
   return [...(balance.allowed === false
     ? [{ key: "account", label: "Provider", value: "Refusing requests", high: true }] : []),
     { key: "balance", label: "Balance", value: `${formatQuotaBalance(balance)} left`, high: spent }];

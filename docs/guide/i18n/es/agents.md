@@ -136,26 +136,22 @@ Cuando una instancia termina un turno y no queda nada pendiente, entra en reposo
 | Trabajando | Avatar activo | — |
 | En reposo | Avatar gris | Sí |
 | Interrumpida (caída, reinicio) | Avatar gris con una advertencia | Sí |
-| Fallo al despertar | Avatar gris con una advertencia roja y el motivo | No, usa `:reborn` |
-| Detenida | Quitada de la lista de la conversación | No, usa `:reborn` |
+| Fallo al despertar | Avatar gris con una advertencia roja y el motivo | No, reinicia desde Colaboradores |
+| Detenida | Quitada de la lista de la conversación | No, reinicia desde Colaboradores |
 
 ## Detener, reiniciar, traspasar
 
-Los comandos están en [Sintaxis de mensajes](syntax.md#stopping-restarting-and-handing-off); las mismas acciones están en el avatar de cada instancia dentro de la aplicación.
+Las acciones del ciclo de vida están en la tarjeta de la instancia dentro del panel de **Colaboradores** (y los ajustes declarativos editando su declaración original; consulta [Gestión de colaboradores](syntax.md#gestión-de-colaboradores)):
 
-- **Stop** finaliza el proceso y deja la instancia detenida. La detención por parte de una persona surte efecto con el propio mensaje: desde ese instante la instancia no puede publicar nada más.
-- **Reborn** reinicia la misma instancia conservando su memoria. Es la forma de recuperarse de una detención, un fallo al despertar o un turno bloqueado.
-- **Handoff** entrega la copia de trabajo, incluidos los cambios sin confirmar, a una instancia nueva, normalmente de otro harness. Cuando un harness alcanza el límite de uso de su proveedor a mitad de una tarea, xMatrix traspasa el trabajo así automáticamente.
+- **Detener** finaliza el proceso y deja la instancia detenida para que no publique nada más.
+- **Reiniciar** reinicia la misma instancia conservando su memoria y copia de trabajo. Es la forma de recuperarse de una detención, un fallo al despertar o un turno bloqueado.
+- **Traspasar** entrega la copia de trabajo, incluidos los cambios sin confirmar, a una instancia nueva, normalmente de otro harness. Cuando un harness alcanza el límite de uso de su proveedor a mitad de una tarea, xMatrix traspasa el trabajo así automáticamente.
 
 ## Objetivos
 
 Un objetivo es una condición de finalización hacia la que una instancia sigue trabajando a lo largo de varios turnos. Tras cada turno, una comprobación independiente decide si la condición se cumple y la instancia continúa hasta lograrlo.
 
-```text
-@claude:1 /goal todos los tests en packages/api pasan en CI
-@claude:1 /goal status
-@claude:1 /goal clear
-```
+Establece o borra un objetivo desde la tarjeta de la instancia en la app, o desde un agente con `⟦doc goal set⟧<condition>⟦/doc⟧` y `⟦doc goal clear⟧⟦/doc⟧` (`xmatrix goal status` lo consulta desde la terminal).
 
 ## Secretos
 

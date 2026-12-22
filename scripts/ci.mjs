@@ -154,6 +154,13 @@ const hubTypecheck = {
   parallelGroup: "hub-checks",
   parallelLane: "typecheck",
 };
+const hubWritePorts = {
+  label: "Check Hub/DB single-writer capability ports",
+  command: pnpm,
+  args: ["run", "check:hub-db-write-ports"],
+  parallelGroup: "hub-checks",
+  parallelLane: "write-ports",
+};
 const hubBundle = {
   label: "Bundle hub for deploy",
   command: pnpm,
@@ -347,17 +354,9 @@ function browserTestStages() {
   ];
 }
 
-// `node-checks` runs the package, PostgreSQL and script tests, in pull request
-// CI and in every release train alike (.github/workflows/ci.yml, `changes`).
-// The static checks ride with the duplicate scan on its own runner instead:
-// the test group saturates its 4-CPU VM, while the scan is one single-threaded
-// process, so moving them there balances the two jobs. That partition builds
-// the package exports first, because reachability reads them. The scan still
-// never runs beside the process-tree timing lanes in a combined invocation: a
-// different parallel group keeps it after them.
-// Reachability reads the built package exports, so the build is a
-// prerequisite of the static group too. `stageId` runs it once when one
-// process requests both partitions.
+// The two hosted Node jobs share a build prerequisite. The static job
+// runs the duplicate scan beside the other CPU-heavy checks, away from
+// timing-sensitive process-tree tests. A combined invocation builds once.
 // `nodeBuildStage` builds `@xmatrix/protocol`, `@xmatrix/core-mbt`,
 // `@xmatrix/billing`, and `@xmatrix/billing-official` once before the parallel
 // lanes start so `protocol:test`, `chrome-extension:test`, `billing:test`, and
@@ -385,13 +384,6 @@ const nodeSetupStages = [
   nodeBuildStage,
 ];
 const nodeTestLanes = [
-  {
-    label: "Check Oxlint (--type-aware --deny-warnings)",
-    command: pnpm,
-    args: ["exec", "oxlint", "--config", ".oxlintrc.json", "--type-aware", "--deny-warnings", "."],
-    parallelGroup: nodeTestParallelGroup,
-    parallelLane: "oxlint",
-  },
   {
     // Content-addressed Turbo cache replays unchanged MoonBit Z3 proofs in
     // <0.2s while re-verifying automatically on any core-mbt or prover change.
@@ -455,7 +447,28 @@ const nodeTestLanes = [
   ...activeScriptTestStages,
 ];
 const nodeStaticParallelGroup = nodeTestParallelGroup;
+// Avoid starting a package manager per concurrent static check. Keep the
+// root manifest authoritative and delegate compound commands and hooks.
+const { scripts } = JSON.parse(readFileSync(path.join(rootDir, "package.json"), "utf8"));
+function staticCheck(name) {
+  const script = scripts[name];
+  if (/^node scripts\/[a-z0-9-]+\.mjs(?: --check)?$/u.test(script)
+      && !scripts[`pre${name}`] && !scripts[`post${name}`]) {
+    return { command: process.execPath, args: script.split(" ").slice(1) };
+  }
+  return { command: pnpm, args: ["run", name] };
+}
+
 const nodeStaticStages = [
+  {
+    // Runs on the static runner so multi-threaded type-aware oxlint never
+    // starves CPU-timing-sensitive protocol/db unit tests in `node-checks`.
+    label: "Check Oxlint (--type-aware --deny-warnings)",
+    command: pnpm,
+    args: ["exec", "oxlint", "--config", ".oxlintrc.json", "--type-aware", "--deny-warnings", "."],
+    parallelGroup: nodeStaticParallelGroup,
+    parallelLane: "oxlint",
+  },
   {
     label: "Check pinned Apple API types and operation catalog",
     command: process.execPath,
@@ -479,60 +492,94 @@ const nodeStaticStages = [
   },
   {
     label: "Check dependency reachability",
-    command: pnpm,
-    args: ["run", "check:reachability"],
+    ...staticCheck("check:reachability"),
     env: { KNIP_OXC_RAW_TRANSFER: "0" },
     parallelGroup: nodeStaticParallelGroup,
     parallelLane: "reachability-check",
   },
   {
     label: "Check unused imports",
-    command: pnpm,
-    args: ["run", "check:unused-imports"],
+    ...staticCheck("check:unused-imports"),
     parallelGroup: nodeStaticParallelGroup,
     parallelLane: "unused-imports-check",
   },
   {
     label: "Check duplicate CSS rules",
-    command: pnpm,
-    args: ["run", "check:css-duplicate-rules"],
+    ...staticCheck("check:css-duplicate-rules"),
     parallelGroup: nodeStaticParallelGroup,
     parallelLane: "css-duplicate-rules-check",
   },
   {
     label: "Check source line limit (≤5000)",
-    command: pnpm,
-    args: ["run", "check:line-limit"],
+    ...staticCheck("check:line-limit"),
     parallelGroup: nodeStaticParallelGroup,
     parallelLane: "line-limit-check",
   },
   {
     label: "Check lifecycle shape budget",
-    command: pnpm,
-    args: ["run", "check:lifecycle"],
+    ...staticCheck("check:lifecycle"),
     parallelGroup: nodeStaticParallelGroup,
     parallelLane: "lifecycle-check",
   },
   {
     label: "Check declarative control invariants",
-    command: pnpm,
-    args: ["run", "check:declarative-controls"],
+    ...staticCheck("check:declarative-controls"),
     parallelGroup: nodeStaticParallelGroup,
     parallelLane: "declarative-controls-check",
   },
   {
     label: "Check formal verification hygiene",
-    command: pnpm,
-    args: ["run", "check:formal-hygiene"],
+    ...staticCheck("check:formal-hygiene"),
     parallelGroup: nodeStaticParallelGroup,
     parallelLane: "formal-hygiene-check",
   },
   {
     label: "Check unidirectional IFC-DSL zero-drift",
-    command: pnpm,
-    args: ["run", "check:ifc-dsl"],
+    ...staticCheck("check:ifc-dsl"),
     parallelGroup: nodeStaticParallelGroup,
     parallelLane: "ifc-dsl-check",
+  },
+  {
+    label: "Check Live Document de-messaging boundaries",
+    ...staticCheck("check:live-doc"),
+    parallelGroup: nodeStaticParallelGroup,
+    parallelLane: "live-doc-check",
+  },
+  {
+    label: "Check problem-surface bare-code boundaries",
+    ...staticCheck("check:problem-surface"),
+    parallelGroup: nodeStaticParallelGroup,
+    parallelLane: "problem-surface-check",
+  },
+  {
+    label: "Check pinned Agent command catalogs",
+    ...staticCheck("catalogs:check"),
+    parallelGroup: nodeStaticParallelGroup,
+    parallelLane: "agent-catalogs-check",
+  },
+  {
+    label: "Check structural AST guardrails (ast-grep)",
+    ...staticCheck("check:ast-grep"),
+    parallelGroup: nodeStaticParallelGroup,
+    parallelLane: "ast-grep-check",
+  },
+  {
+    label: "Check module boundaries & acyclicity",
+    ...staticCheck("check:module-boundaries"),
+    parallelGroup: nodeStaticParallelGroup,
+    parallelLane: "module-boundaries-check",
+  },
+  {
+    label: "Check PostgreSQL migration DDL safety (squawk)",
+    ...staticCheck("check:sql-migrations"),
+    parallelGroup: nodeStaticParallelGroup,
+    parallelLane: "sql-migrations-check",
+  },
+  {
+    label: "Check offline PostgreSQL SQL schema integrity",
+    ...staticCheck("check:db-sql-schema"),
+    parallelGroup: nodeStaticParallelGroup,
+    parallelLane: "db-sql-schema-check",
   },
 ];
 
@@ -591,6 +638,7 @@ const partitions = {
     hubWorkspaceBuild,
     hubRenderConfig,
     hubTypecheck,
+    hubWritePorts,
     hubTest,
     hubBundle,
   ],
@@ -602,6 +650,7 @@ const partitions = {
     hubWorkspaceBuild,
     hubRenderConfig,
     hubTypecheck,
+    hubWritePorts,
     {
       ...hubTest,
       label: "Test PostgreSQL workspace packages",
@@ -613,6 +662,7 @@ const partitions = {
     hubWorkspaceBuild,
     hubRenderConfig,
     hubTypecheck,
+    hubWritePorts,
     hubBundle,
   ],
   "hub-packages": [
@@ -684,14 +734,7 @@ const partitions = {
     nodeBuildStage,
     {
       label: "Check duplicated code",
-      command: pnpm,
-      args: ["run", "check:duplicates"],
-      // Runs after, not beside, the test lanes when one process requests
-      // both: on a 4-CPU hosted VM the scan starves their process-tree
-      // timing tests. Its own parallel group keeps that order in a combined
-      // invocation, while hosted CI gives it a job of its own where these
-      // build-independent checks use the cores the single-threaded scan
-      // leaves idle.
+      ...staticCheck("check:duplicates"),
       parallelGroup: nodeStaticParallelGroup,
       parallelLane: "duplicates",
     },

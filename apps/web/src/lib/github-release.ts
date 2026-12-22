@@ -1,4 +1,4 @@
-import { publishedReleaseNotes, releaseNotesPath } from "@xmatrix/protocol";
+import { publishedReleaseNotes, releaseNotesPath, type ReleaseChannel } from "@xmatrix/protocol";
 import { getWorkerEnv } from "./worker-request-context";
 import {
   isPrereleaseVersion,
@@ -33,7 +33,6 @@ type GitHubRelease = {
 type ReleaseResolver = () => Promise<GitHubRelease>;
 type ReleasePredicate = (release: GitHubRelease) => boolean;
 type ReleaseComponent = "cli" | "desktop" | "android";
-type ReleaseChannel = "stable" | "dev";
 type ReleaseBucket = {
   get(key: string, options?: { range?: { offset: number; length: number } }): Promise<{
     body: ReadableStream;

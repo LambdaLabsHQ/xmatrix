@@ -8,7 +8,7 @@ import {
   type PublicShareKind,
   type PublicSitemapEntry,
 } from "@xmatrix/protocol";
-import type { AuthorityDatabase } from "./contracts.js";
+import type { AuthorityDatabase, DatabaseTransaction } from "./contracts.js";
 import { DatabaseContractError } from "./errors.js";
 import { boundedDatabaseIdentifier } from "./identifiers.js";
 import type { SpacePlacement } from "./placement.js";
@@ -620,34 +620,146 @@ export class PostgresPublicShareRouteDirectory {
     }));
   }
 
+  private async withScopedTargets<T>(
+    context: { requestId: string; operation: string },
+    input: { kind: PublicShareKind; spaceId: string; targetIds: readonly string[] },
+    run: (tx: DatabaseTransaction, scope: { kind: PublicShareKind; spaceId: string; targetIds: string[] }) => Promise<T>,
+  ): Promise<T | undefined> {
+    const targetIds = [...new Set(input.targetIds.map((id) => boundedDatabaseIdentifier(id, "targetId")))];
+    if (targetIds.length === 0) return undefined;
+    const requestId = boundedDatabaseIdentifier(context.requestId, "requestId");
+    const spaceId = boundedDatabaseIdentifier(input.spaceId, "spaceId");
+    return this.directoryDatabase.transaction(
+      { requestId, operation: context.operation },
+      (tx) => run(tx, { kind: input.kind, spaceId, targetIds }),
+    );
+  }
+
+  private clearPublicationsSql(whereClause: string, returning = ""): string {
+    return `UPDATE control.public_share_routes
+      SET published_at = NULL,
+          canonical_segment = NULL,
+          content_updated_at = NULL,
+          updated_at = clock_timestamp()
+      WHERE ${whereClause} AND published_at IS NOT NULL${returning}`;
+  }
+
   /** Clears sitemap publication entries for targets that were unpublished, restricted, or deleted. */
   async clearPublications(
     context: { requestId: string; operation: string },
+    input: { kind: PublicShareKind; spaceId: string; targetIds: readonly string[] },
+  ): Promise<void> {
+    await this.withScopedTargets(context, input, (tx, scope) => tx.query({
+      name: "public_share_route_clear_publications_v1",
+      text: this.clearPublicationsSql("kind = $1 AND space_id = $2 AND target_id = ANY($3::text[])"),
+      values: [scope.kind, scope.spaceId, scope.targetIds],
+      maxRows: 0,
+    }));
+  }
+
+  /** Clears all sitemap publications for a Space scheduled for deletion so public shares vanish immediately. */
+  async clearSpacePublications(
+    context: { requestId: string; operation: string },
+    spaceIdValue: string,
+  ): Promise<void> {
+    const requestId = boundedDatabaseIdentifier(context.requestId, "requestId");
+    const spaceId = boundedDatabaseIdentifier(spaceIdValue, "spaceId");
+    const cleared = await this.directoryDatabase.transaction({
+      requestId,
+      operation: context.operation,
+    }, (tx) => tx.query<QueryResultRow & { kind: PublicShareKind; public_id: string }>({
+      name: "public_share_route_clear_space_publications_v1",
+      text: this.clearPublicationsSql("space_id = $1", " RETURNING kind, public_id"),
+      values: [spaceId],
+      maxRows: 10_000,
+    }));
+    for (const row of cleared) {
+      this.directoryDatabase.placementHints?.forgetPublicShareRoute(row.kind, row.public_id);
+    }
+  }
+
+  /** Restores sitemap publications for published targets when a scheduled Space deletion is cancelled. */
+  async restoreSpacePublications(
+    context: { requestId: string; operation: string },
     input: {
-      kind: PublicShareKind;
       spaceId: string;
-      targetIds: readonly string[];
+      targets: readonly {
+        kind: PublicShareKind;
+        targetId: string;
+        publicId: string;
+        canonicalSegment: string | null;
+        publishedAt: string;
+        contentUpdatedAt: string | null;
+      }[];
     },
   ): Promise<void> {
-    const targetIds = [...new Set(input.targetIds.map((id) => boundedDatabaseIdentifier(id, "targetId")))];
-    if (targetIds.length === 0) return;
+    const valid = input.targets.filter((entry) => isValidPublicShareId(entry.publicId) && Boolean(entry.canonicalSegment));
+    if (valid.length === 0) return;
     const requestId = boundedDatabaseIdentifier(context.requestId, "requestId");
     const spaceId = boundedDatabaseIdentifier(input.spaceId, "spaceId");
     await this.directoryDatabase.transaction({
       requestId,
       operation: context.operation,
     }, (tx) => tx.query({
-      name: "public_share_route_clear_publications_v1",
-      text: `UPDATE control.public_share_routes
-        SET published_at = NULL,
-            canonical_segment = NULL,
-            content_updated_at = NULL,
+      name: "public_share_route_restore_space_publications_v1",
+      text: `UPDATE control.public_share_routes AS r
+        SET published_at = v.published_at::timestamptz,
+            canonical_segment = v.canonical_segment,
+            content_updated_at = COALESCE(v.content_updated_at::timestamptz, v.published_at::timestamptz),
             updated_at = clock_timestamp()
-        WHERE kind = $1 AND space_id = $2 AND target_id = ANY($3::text[])
-          AND published_at IS NOT NULL`,
-      values: [input.kind, spaceId, targetIds],
+        FROM unnest($2::text[], $3::text[], $4::text[], $5::text[], $6::text[], $7::text[])
+          AS v(kind, target_id, public_id, canonical_segment, published_at, content_updated_at)
+        WHERE r.space_id = $1 AND r.kind = v.kind AND r.target_id = v.target_id AND r.public_id = v.public_id`,
+      values: [
+        spaceId,
+        valid.map((entry) => entry.kind),
+        valid.map((entry) => entry.targetId),
+        valid.map((entry) => entry.publicId),
+        valid.map((entry) => entry.canonicalSegment),
+        valid.map((entry) => entry.publishedAt),
+        valid.map((entry) => entry.contentUpdatedAt ?? entry.publishedAt),
+      ],
       maxRows: 0,
     }));
+  }
+
+  /** Atomically removes public share routes and all public engagement rows for deleted Pages or Channels. */
+  async deleteRoutesAndEngagement(
+    context: { requestId: string; operation: string },
+    input: { kind: PublicShareKind; spaceId: string; targetIds: readonly string[] },
+  ): Promise<void> {
+    const removed = await this.withScopedTargets(context, input, async (tx, scope) => {
+      const routes = await tx.query<QueryResultRow & { public_id: string }>({
+        name: "public_share_route_delete_lookup_v1",
+        text: `SELECT public_id FROM control.public_share_routes
+          WHERE kind = $1 AND space_id = $2 AND target_id = ANY($3::text[])
+          FOR UPDATE`,
+        values: [scope.kind, scope.spaceId, scope.targetIds],
+        maxRows: scope.targetIds.length,
+      });
+      const publicIds = routes.map((row) => row.public_id);
+      if (publicIds.length > 0) {
+        for (const table of ["control.public_page_reactions", "control.public_page_poll_votes", "control.public_page_comments"]) {
+          await tx.query({
+            name: `public_share_delete_${table.slice(8)}_v1`,
+            text: `DELETE FROM ${table} WHERE kind = $1 AND public_id = ANY($2::text[])`,
+            values: [scope.kind, publicIds],
+            maxRows: 0,
+          });
+        }
+        await tx.query({
+          name: "public_share_route_delete_rows_v1",
+          text: `DELETE FROM control.public_share_routes
+            WHERE kind = $1 AND space_id = $2 AND target_id = ANY($3::text[])`,
+          values: [scope.kind, scope.spaceId, scope.targetIds],
+          maxRows: 0,
+        });
+      }
+      return publicIds;
+    });
+    for (const publicId of removed ?? []) {
+      this.directoryDatabase.placementHints?.forgetPublicShareRoute(input.kind, publicId);
+    }
   }
 
   /** Returns bounded currently-published routes across all Spaces for `/api/public/sitemap`. */

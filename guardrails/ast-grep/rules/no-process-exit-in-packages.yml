@@ -1,0 +1,16 @@
+id: no-process-exit-in-packages
+language: TypeScript
+severity: error
+message: "Library and Cloudflare Worker packages must return errors or throw instead of calling `process.exit(...)`."
+files:
+  - packages/protocol/src/**/*.ts
+  - packages/core-mbt/src/**/*.ts
+  - packages/db/src/**/*.ts
+  - packages/hub/src/**/*.ts
+  - packages/billing/src/**/*.ts
+  - packages/billing-official/src/**/*.ts
+ignores:
+  - "**/*.test.*"
+  - "**/*.spec.*"
+rule:
+  pattern: process.exit($$$)

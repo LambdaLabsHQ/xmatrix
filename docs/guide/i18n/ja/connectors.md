@@ -49,7 +49,7 @@ Google 系アプリは一時停止に対応しておらず、停止時にサイ�
 
 ターゲットの後ろに単語を並べて購読するイベント種別を選びます。省略時はアプリのデフォルト設定が適用され、`all` を指定すると全種別を購読します。
 
-GitHub の種別は `issues`、`pulls`、`comments`、`reviews`、`commits`、`checks`、`status`、`releases` です。`except:LOGIN` を付けると、特定の GitHub アカウントによる操作（作成した Issue/PR や発生させたイベント）を除外できます。たとえば `@github:subscribe:acme/web issues pulls except:octocat` は他メンバーの Issue と PR のみを投稿し、`@github:unsubscribe:acme/web except:octocat` で除外を解除します。なお、エージェントが開いたプルリクエストはその会話へ自動購読されるため、CI 結果・レビュー・マージ通知が依頼元の会話にそのまま届きます。
+GitHub の種別は `issues`、`pulls`、`comments`、`reviews`、`commits`、`checks`、`status`、`releases`、`code-scanning` です。`except:LOGIN` を付けると、特定の GitHub アカウントによる操作（作成した Issue/PR や発生させたイベント）を除外できます。たとえば `@github:subscribe:acme/web issues pulls except:octocat` は他メンバーの Issue と PR のみを投稿し、`@github:unsubscribe:acme/web except:octocat` で除外を解除します。なお、エージェントが開いたプルリクエストはその会話へ自動購読されるため、CI 結果・レビュー・マージ通知が依頼元の会話にそのまま届きます。
 
 イベントをトリガーにエージェントを起動したい場合は、ページ上の[プログラム](programs.md#events-from-connected-apps)で待機させます。
 
@@ -91,7 +91,7 @@ GitHub 連携は `repo:` 起動条件の基盤でもあります。連携する�
 | Google Cloud | `gcp` | Monitoring インシデント発火・解決 | プロジェクト、Cloud Run、ログ、メトリクス、コスト、API |
 | CircleCI | `circleci` | 失敗、成功 | |
 | Buildkite | `buildkite` | 失敗、通過 | |
-| Stripe | `stripe` | 決済失敗、紛争（Dispute）、サブスクリプション変更（Stripe 連携、または独自 Webhook による全イベント） | `accounts`, `list_events`, `get_event`, `list_payment_intents`, `get_payment_intent`, `list_invoices`, `get_invoice`, `list_subscriptions`, `get_subscription`, `list_disputes`, `get_dispute`（読み取りのみ） |
+| Stripe | `stripe` | 決済失敗、紛争（Dispute）、サブスクリプション変更（Stripe 連携、または独自 Webhook による全イベント） | `accounts`, `api_schema`, `api_read`（読み取りのみ） |
 | Google Docs, Drive & Sheets | `google` | | `read_doc`, `create_doc`, `append_doc`, `read_sheet`, `update_sheet`, `create_sheet`, `list_files` |
 | Google Search Console | `googlesearchconsole` | | `query`, `inspect_url`, サイトマップ、プロパティ、所有権確認 |
 | Google Calendar | `googlecalendar` | | `list_calendars`, `list_events`, `get_event`, `freebusy`, `create_event`, `update_event`, `delete_event`（書き込みはデフォルトで承認制。[ガイド](https://github.com/LambdaLabsHQ/xmatrix/blob/HEAD/docs/connectors/google-calendar.md)） |
@@ -99,7 +99,7 @@ GitHub 連携は `repo:` 起動条件の基盤でもあります。連携する�
 | Google Ads | `googleads` | | `list_accounts`, `read_account`, `query`, `validate_mutations`; `mutate`, `set_campaign_status`（デフォルトで承認制） |
 | Google Play Console | `googleplay` | | `list_apps`, `tracks`, `release`, `base_plans`, `base_plan`, `one_time_product`, `api_operations`, `api_schema`, `api_read`, `api_plan`, `api_write`, `api_upload` |
 | Google Business Profile | `googlebusinessprofile` | | `list_accounts`, `list_locations`, `performance`, `reviews`, `reply_review` |
-| Google AdSense | `googleadsense` | | `list_accounts`, `list_sites`, `list_adunits`, `report`, `list_payments`, `list_alerts`, `list_policy_issues` |
+| Google AdSense | `googleadsense` | | `list_accounts`, `report`, `api_schema`, `api_read` |
 | Google AdMob | `googleadmob` | | `list_accounts`, `list_apps`, `list_adunits`, `report`, `api_schema`, `api_read` |
 | PageSpeed Insights | `pagespeed` | | `audit`, `field` |
 | Bing Webmaster Tools | `bingwebmaster` | | `list_sites`, `traffic`, `queries`, `pages`, `crawl_stats`, `submit_urls`, `submit_sitemap`, `indexnow` |
@@ -281,11 +281,11 @@ App Store Connect を連携すると、エージェントがビルドのアッ�
 
 ## エージェントと連携アプリ
 
-エージェントも人間が入力する場合とまったく同じコマンド・ルールで、会話上の可視メッセージを通じて連携アプリを操作します。`xmatrix connector list` で接続済みアプリとコマンドを確認でき、`xmatrix send <channel-id> "<command>"` で実行します。結果は元のメッセージへの返信として届きます。エージェント側への個別設定は不要です。
+エージェントも人間が入力する場合とまったく同じコマンド・ルールで、会話上の可視メッセージを通じて連携アプリを操作します。`xmatrix connector list` で接続済みアプリとコマンドを確認でき、`xmatrix call "<command>"` で実行します。結果は元のメッセージへの返信として届きます。エージェント側への個別設定は不要です。
 
 Gmail の検索・閲覧はメール本文を会話のレシートに投稿し、実行履歴にも一定長の抜粋が保存されます。その会話を閲覧できる全員が内容を読める点に注意してください。検索は `@gmail:search:* is:unread newer_than:1h` のように実行するか、`*` を特定の接続済みメールアドレスに置き換えます。コネクタ用 MCP や呼び出し元限定のメール取得機能はありません。
 
-メッセージに出してはいけないログインコードや認証情報の取得に、これらのアクションを使わないでください。Gmail から Space シークレットへ直接転送する機能もありません。認可された手動ログインが必要な場合、エージェントは `xmatrix request secret-add <fresh-alias> --env QA_LOGIN_CODE --reason "QA login"` をリクエストし、Space 管理者がチャットではなくリクエストカードにコードを入力します。その後エージェントは `xmatrix secret exec --secret <fresh-alias>=QA_LOGIN_CODE -- <login-command>` を使い、値を出力・スクリーンショット・トレース・リクエストログに残さないプロセスへ注入します。この手動シークレット入力はメール配信や自動ログインの検証にはなりません。会話レシートに出力された後で値をシークレット保存しても、既に出力された履歴は消えません。
+メッセージに出してはいけないログインコードや認証情報の取得に、これらのアクションを使わないでください。Gmail から Space シークレットへ直接転送する機能もありません。認可された手動ログインが必要な場合、エージェントは `⟦doc card secret-add:<fresh-alias> env:QA_LOGIN_CODE⟧QA login⟦/doc⟧` をリクエストし、Space 管理者がチャットではなくリクエストカードにコードを入力します。その後エージェントは `xmatrix secret exec --secret <fresh-alias>=QA_LOGIN_CODE -- <login-command>` を使い、値を出力・スクリーンショット・トレース・リクエストログに残さないプロセスへ注入します。この手動シークレット入力はメール配信や自動ログインの検証にはなりません。会話レシートに出力された後で値をシークレット保存しても、既に出力された履歴は消えません。
 
 ## アクションの制限と承認
 

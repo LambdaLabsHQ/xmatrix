@@ -4,8 +4,8 @@ import type { Context, Hono } from "hono";
 import type { AgentRunPrincipal, AuthUser } from "./auth";
 import { admit } from "./admission-policy";
 import { markCardAnswered } from "./channel-messages";
-import { readBoundedRequestBody, requireAuth, requestErrorResponse } from "./index-shared";
 import { createPostgresAuthorityDatabase } from "./postgres-authority-fleet";
+import { hubRouter, PRIVATE_NO_STORE, readBoundedJsonObject, waitUntilOrAwait } from "./route-helpers";
 import { secretAccessRequestAppend, secretRequestAppend } from "./secret-request-card";
 import { appendHubCard } from "./settings-card";
 import { admissionSettingsDomain } from "./settings-domain-admission";
@@ -21,12 +21,6 @@ import type { Env } from "./types";
  * whose owner is a Space admin makes a secret `ask` itself.
  */
 
-const NO_STORE = { "cache-control": "private, no-store" };
-
-/**
- * A waiting CLI keeps polling while a refusal says either of these
- * (`secret_request_still_open`). A policy's own words must not hold one there.
- */
 const CLI_WAITS_ON = ["is not saved", "not configured for this Agent"];
 
 /** Why the Space's policy refuses a secret, in words no waiting CLI takes for "still open". */
@@ -77,31 +71,20 @@ function caller(run: AgentRunPrincipal): RunSecretCaller {
 }
 
 async function body(c: Context<{ Bindings: Env }>): Promise<Record<string, unknown>> {
-  const bytes = await readBoundedRequestBody(c.req.raw, 512 * 1024);
-  if (!bytes) throw new SpaceSecretError("invalid_request", 413, "Secret request is too large");
-  try {
-    const parsed = JSON.parse(new TextDecoder().decode(bytes)) as unknown;
-    if (parsed && typeof parsed === "object" && !Array.isArray(parsed)) return parsed as Record<string, unknown>;
-  } catch { /* answered below */ }
+  const parsed = await readBoundedJsonObject(c.req.raw, 512 * 1024);
+  if (parsed.ok) return parsed.body;
+  if (parsed.reason === "too_large") throw new SpaceSecretError("invalid_request", 413, "Secret request is too large");
   throw new SpaceSecretError("invalid_request", 400, "Invalid secret request");
 }
 
-/** Answers a route as the signed-in person (`human`) or the live Agent Run (`agent`). */
-function route(kind: "human" | "agent", handler: (c: Context<{ Bindings: Env }>, user: AuthUser,
-  run: AgentRunPrincipal) => Promise<unknown>) {
-  return async (c: Context<{ Bindings: Env }>) => {
-    try {
-      const user = await requireAuth(c.req.raw, c.env);
-      if (kind === "agent" && !user.agentRun) return c.json({ error: "An Agent Run reads its Space's secrets",
-        code: "agent_run_required" }, 403);
-      if (kind === "human" && user.agentRun) return c.json({ error: "A person manages a Space's secrets",
-        code: "human_required" }, 403);
-      return c.json(await handler(c, user, user.agentRun!), 200, NO_STORE);
-    } catch (error) {
-      return requestErrorResponse(c, error);
-    }
-  };
-}
+const HUMAN_SECRET_AUTH = {
+  kind: "human" as const,
+  forbidden: { error: "A person manages a Space's secrets", code: "human_required" },
+};
+const AGENT_SECRET_AUTH = {
+  kind: "agent" as const,
+  forbidden: { error: "An Agent Run reads its Space's secrets", code: "agent_run_required" },
+};
 
 /**
  * Whether the Space's policy spared this request its card. The policy can
@@ -124,33 +107,28 @@ export async function secretAdmission(secrets: PostgresSpaceSecretRepository, ru
 }
 
 /** The grant has committed. Clearing the card's wait and notifying devices are best effort. */
-async function finishSecretCard(c: Context<{ Bindings: Env }>, channelId: string, messageId: string, userId: string) {
-  const answered = markCardAnswered(c.env, channelId, messageId, userId);
-  try {
-    c.executionCtx.waitUntil(answered);
-  } catch {
-    // Outside Workers there may be no execution context to keep this work alive.
-    await answered;
-  }
+function finishSecretCard(c: Context<{ Bindings: Env }>, channelId: string, messageId: string, userId: string) {
+  return waitUntilOrAwait(c, markCardAnswered(c.env, channelId, messageId, userId));
 }
 
 export function registerSecretRoutes(app: Hono<{ Bindings: Env }>): void {
+  const r = hubRouter(app, { headers: PRIVATE_NO_STORE });
   const spaceSecrets = "/api/spaces/:spaceId/secrets";
-  app.get(spaceSecrets, route("human", (c, user) =>
-    spaceSecretRepository(c.env).list({ spaceId: c.req.param("spaceId")!, userId: user.id })));
-  app.put(spaceSecrets, route("human", async (c, user) => {
+  r.get(spaceSecrets, { auth: HUMAN_SECRET_AUTH }, ({ c, user }) =>
+    spaceSecretRepository(c.env).list({ spaceId: c.req.param("spaceId"), userId: user.id }));
+  r.put(spaceSecrets, { auth: HUMAN_SECRET_AUTH }, async ({ c, user }) => {
     const input = await body(c);
-    return spaceSecretRepository(c.env).put({ spaceId: c.req.param("spaceId")!, userId: user.id,
+    return spaceSecretRepository(c.env).put({ spaceId: c.req.param("spaceId"), userId: user.id,
       secretRef: String(input.secretRef ?? ""), ...change(input) });
-  }));
-  app.delete(`${spaceSecrets}/:secretRef`, route("human", (c, user) =>
-    spaceSecretRepository(c.env).remove({ spaceId: c.req.param("spaceId")!, userId: user.id, secretRef: c.req.param("secretRef")! })));
+  });
+  r.delete(`${spaceSecrets}/:secretRef`, { auth: HUMAN_SECRET_AUTH }, ({ c, user }) =>
+    spaceSecretRepository(c.env).remove({ spaceId: c.req.param("spaceId"), userId: user.id, secretRef: c.req.param("secretRef") }));
 
   // The Space's admission policy, where a person reads, adopts and withdraws it without a card. Adopting goes
   // through the same domain a settings card writes through, so one rule says what can be adopted and by whom.
   const admissionPolicy = "/api/spaces/:spaceId/admission-policy";
   const admissionReader = (c: Context<{ Bindings: Env }>, user: AuthUser) => ({ env: c.env, spaceId: c.req.param("spaceId")!, userId: user.id });
-  app.get(admissionPolicy, route("human", async (c, user) => {
+  r.get(admissionPolicy, { auth: HUMAN_SECRET_AUTH }, async ({ c, user }) => {
     const reader = admissionReader(c, user);
     const adopted = await spaceSecretRepository(c.env).admissionPolicy({ spaceId: reader.spaceId, userId: user.id });
     const address = parseSettingAddress(c.req.query("address") ??
@@ -158,8 +136,8 @@ export function registerSecretRoutes(app: Hono<{ Bindings: Env }>): void {
     if (!address || address.domain !== "admission") return adopted;
     const described = await admissionSettingsDomain().describe(reader, [address]);
     return { ...adopted, ...(typeof described === "string" ? {} : { setting: described[0] }) };
-  }));
-  app.put(admissionPolicy, route("human", async (c, user) => {
+  });
+  r.put(admissionPolicy, { auth: HUMAN_SECRET_AUTH }, async ({ c, user }) => {
     const input = await body(c);
     const address = parseSettingAddress(input.address);
     if (!address || address.domain !== "admission" || typeof input.value !== "string") {
@@ -168,29 +146,29 @@ export function registerSecretRoutes(app: Hono<{ Bindings: Env }>): void {
     const reader = admissionReader(c, user);
     await admissionSettingsDomain().write!(reader, address, input.value);
     return spaceSecretRepository(c.env).admissionPolicy({ spaceId: reader.spaceId, userId: user.id });
-  }));
-  app.delete(admissionPolicy, route("human", (c, user) =>
-    spaceSecretRepository(c.env).withdrawAdmissionPolicy({ spaceId: c.req.param("spaceId")!, userId: user.id })));
+  });
+  r.delete(admissionPolicy, { auth: HUMAN_SECRET_AUTH }, ({ c, user }) =>
+    spaceSecretRepository(c.env).withdrawAdmissionPolicy({ spaceId: c.req.param("spaceId"), userId: user.id }));
 
   // An Agent saves a credential it already holds into its Space, or, naming
   // only `access: ask`, makes a held secret ask first.
-  app.post(HUB_ROUTES.secrets, route("agent", async (c, _user, run) => {
+  r.post(HUB_ROUTES.secrets, { auth: AGENT_SECRET_AUTH }, async ({ c, run }) => {
     const input = await body(c);
     if (input.access === "ask" && input.value === undefined && input.envName === undefined && input.description === undefined) {
       return spaceSecretRepository(c.env).runAsk(caller(run), String(input.secretRef ?? ""));
     }
     return spaceSecretRepository(c.env).runCreate(caller(run), { secretRef: String(input.secretRef ?? ""), ...change(input) });
-  }));
+  });
 
   // The secrets a Run may read now, or their values.
-  app.post(HUB_ROUTES.run_secrets, route("agent", async (c, _user, run) => {
+  r.post(HUB_ROUTES.run_secrets, { auth: AGENT_SECRET_AUTH }, async ({ c, run }) => {
     const input = await body(c);
     return input.valuesOmitted === true ? spaceSecretRepository(c.env).runList(caller(run))
       : spaceSecretRepository(c.env).runRead(caller(run), input.secretRefs);
-  }));
+  });
 
   // A Run posts a card in its own Channel for a secret it may not read yet.
-  app.post(HUB_ROUTES.secret_requests, route("agent", async (c, user, run) => {
+  r.post(HUB_ROUTES.secret_requests, { auth: AGENT_SECRET_AUTH }, async ({ c, user, run }) => {
     const input = await body(c);
     const secrets = spaceSecretRepository(c.env);
     const post = async <T extends { messageId: string }>(append: T) => {
@@ -229,10 +207,10 @@ export function registerSecretRoutes(app: Hono<{ Bindings: Env }>): void {
     const posted = await post(await secretRequestAppend(card, !!current,
       { id: run.ownerUserId, email: user.email }));
     return { readable: false, ...posted, request: card };
-  }));
+  });
 
   // A Space admin answers the card: saves the value if needed and lets that Run read it.
-  app.post(HUB_ROUTES.secret_request_fulfill, route("human", async (c, user) => {
+  r.post(HUB_ROUTES.secret_request_fulfill, { auth: HUMAN_SECRET_AUTH }, async ({ c, user }) => {
     const input = await body(c);
     // The secrets the admin chose on a secret access card become `auto`.
     const access = parseSecretAccessRequestCard(input);
@@ -252,9 +230,9 @@ export function registerSecretRoutes(app: Hono<{ Bindings: Env }>): void {
       await finishSecretCard(c, card.channelId, input.messageId, user.id);
     }
     return approved;
-  }));
+  });
 
-  app.post(HUB_ROUTES.secret_request_status, route("human", async (c, user) => {
+  r.post(HUB_ROUTES.secret_request_status, { auth: HUMAN_SECRET_AUTH }, async ({ c, user }) => {
     const input = await body(c);
     const access = parseSecretAccessRequestCard(input);
     if (access) return spaceSecretRepository(c.env).accessStatus({ userId: user.id, ...access });
@@ -262,7 +240,7 @@ export function registerSecretRoutes(app: Hono<{ Bindings: Env }>): void {
     if (!card) throw new SpaceSecretError("invalid_request", 400, "Invalid secret request");
     return spaceSecretRepository(c.env).requestStatus({ userId: user.id, runId: card.runId, channelId: card.channelId,
       secretRef: card.secretRef });
-  }));
+  });
 }
 
 /** The fields of a secret a request may set; absent ones stay as they are. */

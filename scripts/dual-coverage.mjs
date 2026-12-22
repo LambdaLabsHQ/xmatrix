@@ -72,6 +72,7 @@ const SUITE_DEFINITIONS = {
   protocol: {
     pkgName: "@xmatrix/protocol",
     srcDir: "packages/protocol/src",
+    mbtDir: "packages/protocol/mbt",
     distDir: "packages/protocol/dist",
     extRe: /\.(?:ts|tsx)$/u,
     buildCmd: ["pnpm", ["--filter", "@xmatrix/protocol", "build"]],
@@ -81,6 +82,7 @@ const SUITE_DEFINITIONS = {
   billing: {
     pkgName: "@xmatrix/billing",
     srcDir: "packages/billing/src",
+    mbtDir: "packages/billing/mbt",
     distDir: "packages/billing/dist",
     extRe: /\.(?:ts|tsx)$/u,
     buildCmd: ["pnpm", ["--filter", "@xmatrix/billing", "build"]],
@@ -90,6 +92,7 @@ const SUITE_DEFINITIONS = {
   "billing-official": {
     pkgName: "@xmatrix/billing-official",
     srcDir: "packages/billing-official/src",
+    mbtDir: "packages/billing-official/mbt",
     distDir: "packages/billing-official/dist",
     extRe: /\.(?:ts|tsx)$/u,
     buildCmd: ["pnpm", ["--filter", "@xmatrix/billing-official", "build"]],
@@ -99,6 +102,7 @@ const SUITE_DEFINITIONS = {
   db: {
     pkgName: "@xmatrix/db",
     srcDir: "packages/db/src",
+    mbtDir: "packages/db/mbt",
     distDir: "packages/db/dist",
     extRe: /\.(?:ts|tsx)$/u,
     buildCmd: ["pnpm", ["--filter", "@xmatrix/db", "build"]],
@@ -108,6 +112,7 @@ const SUITE_DEFINITIONS = {
   "decision-model": {
     pkgName: "@xmatrix/decision-model",
     srcDir: "packages/decision-model/src",
+    mbtDir: "packages/decision-model/mbt",
     distDir: "packages/decision-model/src",
     extRe: /\.(?:ts|tsx|mjs)$/u,
     buildCmd: null,
@@ -117,6 +122,7 @@ const SUITE_DEFINITIONS = {
   "chrome-extension": {
     pkgName: "@xmatrix/chrome-extension",
     srcDir: "apps/chrome-extension",
+    mbtDir: "apps/chrome-extension/mbt",
     distDir: "apps/chrome-extension",
     extRe: /\.(?:ts|tsx|js|mjs)$/u,
     buildCmd: null,
@@ -126,6 +132,7 @@ const SUITE_DEFINITIONS = {
   desktop: {
     pkgName: "@xmatrix/desktop",
     srcDir: "apps/desktop/src",
+    mbtDir: "apps/desktop/mbt",
     distDir: "apps/desktop/src",
     extRe: /\.(?:ts|tsx|cjs|mjs)$/u,
     buildCmd: null,
@@ -135,6 +142,7 @@ const SUITE_DEFINITIONS = {
   web: {
     pkgName: "@xmatrix/web",
     srcDir: "apps/web/src",
+    mbtDir: "apps/web/mbt",
     distDir: "apps/web/src",
     extRe: /\.(?:ts|tsx)$/u,
     buildCmd: null,
@@ -144,6 +152,7 @@ const SUITE_DEFINITIONS = {
   hub: {
     pkgName: "@xmatrix/hub",
     srcDir: "packages/hub/src",
+    mbtDir: "packages/hub/mbt",
     distDir: "packages/hub/src",
     extRe: /\.(?:ts|tsx)$/u,
     buildCmd: ["pnpm", ["--filter", "@xmatrix/protocol", "build"]],
@@ -315,8 +324,141 @@ function scriptKindForFile(filePath, isTypeScript) {
  * test suites ran (`--fast` vs `--full`). Excludes comments, blank lines, lone punctuation,
  * `import` declarations, and compile-time-only TypeScript `interface`/`type`/`declare` nodes.
  */
+function countBraceDeltaOutsideStrings(line) {
+  let delta = 0;
+  let inStr = false;
+  let quote = "";
+  for (let i = 0; i < line.length; i += 1) {
+    const ch = line[i];
+    if (inStr) {
+      if (ch === "\\") {
+        i += 1;
+      } else if (ch === quote) {
+        inStr = false;
+      }
+      continue;
+    }
+    if (ch === "/" && line[i + 1] === "/") break;
+    if (ch === '"' || ch === "'") {
+      inStr = true;
+      quote = ch;
+    } else if (ch === "{") {
+      delta += 1;
+    } else if (ch === "}") {
+      delta -= 1;
+    }
+  }
+  return delta;
+}
+
+const DEFAULT_REPO_ROOT = path.resolve(path.dirname(fileURLToPath(import.meta.url)), "..");
+const moonBitGeneratedMapLinesCache = new Map();
+
+function getGeneratedSourceMapLineSetForMbt(filePath) {
+  if (!filePath || typeof filePath !== "string" || !filePath.endsWith(".mbt")) return null;
+  const absMbt = path.isAbsolute(filePath) ? path.normalize(filePath) : path.resolve(DEFAULT_REPO_ROOT, filePath);
+  const normPosix = absMbt.replace(/\\/gu, "/");
+  const mbtMarkerIdx = normPosix.indexOf("/mbt/");
+  if (mbtMarkerIdx === -1) return null;
+  const pkgDir = absMbt.slice(0, mbtMarkerIdx);
+  const genDir = path.join(pkgDir, "src", "generated");
+
+  let byMbtAbs = moonBitGeneratedMapLinesCache.get(genDir);
+  if (!byMbtAbs) {
+    byMbtAbs = new Map();
+    if (fs.existsSync(genDir)) {
+      for (const name of fs.readdirSync(genDir)) {
+        if (!name.endsWith(".js.map")) continue;
+        const jsPath = path.join(genDir, name.slice(0, -4));
+        const mapPath = path.join(genDir, name);
+        if (!fs.existsSync(jsPath)) continue;
+        try {
+          const map = JSON.parse(fs.readFileSync(mapPath, "utf8"));
+          if (!Array.isArray(map.sources) || typeof map.mappings !== "string") continue;
+          const lineLengths = fs.readFileSync(jsPath, "utf8").split("\n").map((l) => l.length);
+          const segs = decodeSourceMapSegments(map.mappings, lineLengths, null);
+          const resolvedSources = map.sources.map((raw) => resolveSourceMapTargetPath(jsPath, raw));
+          for (const seg of segs) {
+            const origAbs = resolvedSources[seg.srcIdx];
+            if (!origAbs || !origAbs.endsWith(".mbt")) continue;
+            let set = byMbtAbs.get(origAbs);
+            if (!set) {
+              set = new Set();
+              byMbtAbs.set(origAbs, set);
+            }
+            set.add(seg.origLine);
+          }
+        } catch {
+          // Ignore unreadable map files and fall back fail-closed.
+        }
+      }
+    }
+    moonBitGeneratedMapLinesCache.set(genDir, byMbtAbs);
+  }
+  return byMbtAbs.get(absMbt) ?? null;
+}
+
+function computeMoonBitExecutableLineMask(sourceText, filePath = "") {
+  const lines = sourceText.split("\n");
+  const mask = new Uint8Array(lines.length);
+  let inFnSig = false;
+  let fnBodyDepth = 0;
+
+  for (let i = 0; i < lines.length; i += 1) {
+    const trimmed = lines[i].trim();
+    if (!trimmed || trimmed.startsWith("//") || trimmed.startsWith("#")) continue;
+
+    if (fnBodyDepth === 0 && !inFnSig) {
+      if (/^(?:pub(?:\([^)]*\))?\s+)?fn\b/u.test(trimmed)) {
+        const delta = countBraceDeltaOutsideStrings(trimmed);
+        if (delta > 0) {
+          fnBodyDepth = delta;
+        } else {
+          inFnSig = true;
+        }
+      }
+      continue;
+    }
+
+    if (inFnSig) {
+      const delta = countBraceDeltaOutsideStrings(trimmed);
+      if (delta > 0) {
+        fnBodyDepth = delta;
+        inFnSig = false;
+      }
+      continue;
+    }
+
+    const delta = countBraceDeltaOutsideStrings(trimmed);
+    const isStructuralOnly =
+      /^[}\]),;]+$/u.test(trimmed) ||
+      /^\}\s*else(?:\s+if\b.*)?\s*\{$/u.test(trimmed) ||
+      /^else\s*\{$/u.test(trimmed);
+    if (!isStructuralOnly) {
+      mask[i] = 1;
+    }
+    fnBodyDepth = Math.max(0, fnBodyDepth + delta);
+  }
+
+  const mappedLines = getGeneratedSourceMapLineSetForMbt(filePath);
+  if (mappedLines && mappedLines.size > 0) {
+    for (let i = 0; i < lines.length; i += 1) {
+      if (mask[i] === 1 && !mappedLines.has(i)) {
+        mask[i] = 0;
+      }
+    }
+  }
+
+  let total = 0;
+  for (let i = 0; i < lines.length; i += 1) total += mask[i];
+  return { mask, total };
+}
+
 /** @testonly */
 export function computeRuntimeExecutableLineMask(sourceText, isTypeScript = true, filePath = "") {
+  if (typeof filePath === "string" && filePath.endsWith(".mbt")) {
+    return computeMoonBitExecutableLineMask(sourceText, filePath);
+  }
   const lineCount = sourceText.split("\n").length;
   const mask = new Uint8Array(lineCount);
   const sf = ts.createSourceFile(
@@ -457,7 +599,7 @@ function projectV8DumpsOntoSegments(segments, dumps, onSegmentHit, onFnMap = nul
 export function computeSourceMappedLineCoverage(
   origSourceText,
   functionDumps,
-  { mappings, lineLengths, sourceIdx = 0 },
+  { mappings, lineLengths, sourceIdx = 0, filePath = "" },
 ) {
   const segments = decodeSourceMapSegments(mappings, lineLengths, sourceIdx);
   const lineCount = origSourceText.split("\n").length;
@@ -477,7 +619,7 @@ export function computeSourceMappedLineCoverage(
       }
     },
   );
-  return summarizeLineCounts(origSourceText, mergedLineCounts, fnCoveredByKey);
+  return summarizeLineCounts(origSourceText, mergedLineCounts, fnCoveredByKey, !filePath.endsWith(".mbt"), filePath);
 }
 
 /**
@@ -685,14 +827,36 @@ export function aggregateV8CoverageDir(repoRoot, covDir) {
 }
 
 function collectPackageProductionFiles(repoRoot, suite) {
+  const results = [];
   const absDir = path.join(repoRoot, suite.srcDir);
-  if (!fs.existsSync(absDir)) return [];
-  return walkFiles(
-    absDir,
-    (name, full) =>
-      !isVendoredThirdPartyPath(full) && isProductionSourceCandidate(name, full, suite.extRe),
-    COVERAGE_SKIP_DIRS,
-  ).map((full) => path.relative(repoRoot, full).replace(/\\/gu, "/"));
+  if (fs.existsSync(absDir)) {
+    results.push(
+      ...walkFiles(
+        absDir,
+        (name, full) =>
+          !isVendoredThirdPartyPath(full) && isProductionSourceCandidate(name, full, suite.extRe),
+        COVERAGE_SKIP_DIRS,
+      ).map((full) => path.relative(repoRoot, full).replace(/\\/gu, "/")),
+    );
+  }
+  if (suite.mbtDir) {
+    const absMbt = path.join(repoRoot, suite.mbtDir);
+    if (fs.existsSync(absMbt)) {
+      results.push(
+        ...walkFiles(
+          absMbt,
+          (name, full) =>
+            name.endsWith(".mbt") &&
+            !name.endsWith("_test.mbt") &&
+            !name.endsWith("_wbtest.mbt") &&
+            name !== "core_test.mbt" &&
+            !isVendoredThirdPartyPath(full),
+          COVERAGE_SKIP_DIRS,
+        ).map((full) => path.relative(repoRoot, full).replace(/\\/gu, "/")),
+      );
+    }
+  }
+  return results;
 }
 
 function resolveTestPostgresBin() {
@@ -782,7 +946,25 @@ function runUnitCoverageSuites(repoRoot, suiteNames) {
         stdio: "pipe",
         timeout: key === "hub" ? 600_000 : 180_000,
       });
-      const exitCode = res.status ?? 1;
+      let exitCode = res.status ?? 1;
+      if (exitCode === 0 && suite.mbtDir) {
+        const absMbtMod = path.join(repoRoot, suite.mbtDir, "moon.mod");
+        if (fs.existsSync(absMbtMod)) {
+          const homeMoon = path.join(os.homedir(), ".moon", "bin", "moon");
+          const moonBin = fs.existsSync(homeMoon) ? homeMoon : "moon";
+          const moonRes = spawnSync(moonBin, ["test", "--target", "js"], {
+            cwd: path.join(repoRoot, suite.mbtDir),
+            env,
+            stdio: "pipe",
+            timeout: 120_000,
+          });
+          if (moonRes.error && moonRes.error.code === "ENOENT") {
+            // Hosted jobs without Moon toolchain keep TS/JS V8 coverage only.
+          } else if ((moonRes.status ?? 1) !== 0) {
+            exitCode = moonRes.status ?? 1;
+          }
+        }
+      }
       const durationMs = Date.now() - startedAt;
       if (process.stderr.isTTY || process.env.XMATRIX_COVERAGE_PROGRESS === "1") {
         process.stderr.write(

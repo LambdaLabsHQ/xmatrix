@@ -2,7 +2,13 @@ import { SignJWT, jwtVerify } from "jose";
 import { ControlError } from "@xmatrix/db";
 import { readBoundedStream } from "./read-bounded-stream";
 import { r2ObjectResponse, readR2Object } from "./r2-range-response";
-import { plainRecord } from "@xmatrix/protocol";
+import {
+  lowercaseHex,
+  plainRecord,
+  SAFE_ATTACHMENT_ONLY_MEDIA_TYPES,
+  SAFE_INLINE_PRODUCT_MEDIA_TYPES,
+  utf8ByteLength,
+} from "@xmatrix/protocol";
 import {
   RELAY_V2_MESSAGE_ATTACHMENT_PRODUCT_MEDIA_PATH as PROTOCOL_PRODUCT_MEDIA_PATH,
   RELAY_V2_MESSAGE_ATTACHMENT_PRODUCT_MEDIA_STREAM_PATH as PROTOCOL_PRODUCT_MEDIA_STREAM_PATH,
@@ -12,7 +18,6 @@ import {
   type RelayV2MessageAttachmentDescriptor,
 } from "@xmatrix/protocol/relay-v2/message-attachment";
 import type { RelayPrivateR2ObjectMetadata } from "./relay-r2-download-gateway.ts";
-import { lowercaseHex, utf8ByteLength } from "@xmatrix/protocol";
 const decoder = new TextDecoder("utf-8", { fatal: true });
 const encoder = new TextEncoder();
 const SHA256 = /^[0-9a-f]{64}$/u;
@@ -350,46 +355,6 @@ function attachmentContentDisposition(name: string): string {
 }
 
 const PRODUCT_MEDIA_SANDBOX_CSP = "default-src 'none'; sandbox";
-
-// Non-markup raster images and playable audio/video that browsers can safely
-// render inline as subresources (aligned with packages/protocol/src/media-types.json;
-// deliberately excludes SVG, HTML, XML, and every active document type).
-const SAFE_INLINE_PRODUCT_MEDIA_TYPES = new Set([
-  "image/png",
-  "image/jpeg",
-  "image/gif",
-  "image/webp",
-  "image/avif",
-  "video/mp4",
-  "video/webm",
-  "video/quicktime",
-  "video/x-m4v",
-  "video/ogg",
-  "video/x-matroska",
-  "video/x-msvideo",
-  "video/mpeg",
-  "audio/mpeg",
-  "audio/mp4",
-  "audio/aac",
-  "audio/wav",
-  "audio/flac",
-  "audio/ogg",
-  "audio/webm",
-]);
-
-// Non-active document/data MIME types preserved only when paired with forced
-// `Content-Disposition: attachment`, `nosniff`, and sandboxed CSP.
-const SAFE_ATTACHMENT_ONLY_MEDIA_TYPES = new Set([
-  "text/plain",
-  "text/markdown",
-  "text/x-markdown",
-  "text/csv",
-  "application/json",
-  "application/pdf",
-  "application/zip",
-  "application/gzip",
-  "application/octet-stream",
-]);
 
 function bareMimeType(raw: string): string {
   return raw.split(";", 1)[0]?.trim().toLowerCase() ?? "";

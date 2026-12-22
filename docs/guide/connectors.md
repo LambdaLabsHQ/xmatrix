@@ -50,7 +50,7 @@ Subscribing a conversation to a source posts that source's events there:
 
 The words after the target select which kinds of event to post. Without them the app's defaults apply, and `all` means every kind.
 
-GitHub's kinds are `issues`, `pulls`, `comments`, `reviews`, `commits`, `checks`, `status` and `releases`. `except:LOGIN` leaves out one GitHub account's activity: issues and pull requests it opened, and other events it caused. `@github:subscribe:acme/web issues pulls except:octocat` posts everyone else's issues and pull requests; `@github:unsubscribe:acme/web except:octocat` takes the exception back. A pull request an agent opens is subscribed to the agent's conversation automatically, so its CI result, reviews and merge arrive where the work was asked for.
+GitHub's kinds are `issues`, `pulls`, `comments`, `reviews`, `commits`, `checks`, `status`, `releases` and `code-scanning`. `except:LOGIN` leaves out one GitHub account's activity: issues and pull requests it opened, and other events it caused. `@github:subscribe:acme/web issues pulls except:octocat` posts everyone else's issues and pull requests; `@github:unsubscribe:acme/web except:octocat` takes the exception back. A pull request an agent opens is subscribed to the agent's conversation automatically, so its CI result, reviews and merge arrive where the work was asked for.
 
 An event can also start an agent: a [program](programs.md#events-from-connected-apps) on a page waits on it.
 
@@ -78,29 +78,29 @@ Each app's actions are listed in its panel under **Apps** and in the composer. T
 
 | App | Id | Events | Actions |
 | --- | --- | --- | --- |
-| GitLab | `gitlab` | Merge requests, pushes, pipelines, issues, comments, releases | `read_issue`, `read_merge_request`, `comment`, `merge`, `retry_pipeline` |
-| Bitbucket | `bitbucket` | Pull requests, comments, pushes, builds | `read_pull_request`, `comment` |
-| Sentry | `sentry` | New issues, regressions, resolved, assigned, ignored, alerts, comments | `read_issue`, `list_issues`, `list_projects`, `get_dsn`, `create_project`, `resolve`, `unresolve`, `ignore` |
-| Linear | `linear` | Issues, comments, projects | `read_issue`, `comment`, `create_issue` |
-| Jira | `jira` | Issues, comments | `read_issue`, `comment`, `transition` |
-| PagerDuty | `pagerduty` | Triggered, acknowledged, resolved, updates | `read_incident`, `acknowledge`, `resolve`, `note` |
+| GitLab | `gitlab` | Merge requests, pushes, pipelines, issues, comments, releases | `read_issue`, `read_merge_request`, `comment`, `merge`, `retry_pipeline`, `api_schema`, `api_read`, `api_plan`, `api_write` |
+| Bitbucket | `bitbucket` | Pull requests, comments, pushes, builds | `read_pull_request`, `comment`, `api_schema`, `api_read`, `api_plan`, `api_write` |
+| Sentry | `sentry` | New issues, regressions, resolved, assigned, ignored, alerts, comments | `read_issue`, `list_issues`, `list_projects`, `get_dsn`, `create_project`, `resolve`, `unresolve`, `ignore`, `api_schema`, `api_read`, `api_plan`, `api_write` |
+| Linear | `linear` | Issues, comments, projects | `workspace`, `search_issues`, `read_issue`, `create_issue`, `update_issue`, `comment`, `graphql_schema`, `graphql_read`, `graphql_plan`, `graphql_write` |
+| Jira | `jira` | Issues, comments | `read_issue`, `comment`, `transition`, `api_schema`, `api_read`, `api_plan`, `api_write` |
+| PagerDuty | `pagerduty` | Triggered, acknowledged, resolved, updates | `read_incident`, `acknowledge`, `resolve`, `note`, `api_schema`, `api_read`, `api_plan`, `api_write` |
 | Opsgenie | `opsgenie` | Created, acknowledged, closed, updates | |
 | Grafana | `grafana` | Firing, resolved | |
-| Vercel | `vercel` | Deployment started, succeeded, failed | `redeploy` |
-| Netlify | `netlify` | Deploy started, succeeded, failed | |
-| Cloudflare | `cloudflare` | Alert fired, resolved | `query_logs`, `list_deployments`, `list_worker_secrets`, `put_worker_secret`, `rollback`, `send_email` |
-| Google Cloud | `gcp` | Monitoring incident fired, resolved | Projects, Cloud Run, logs, metrics, costs, APIs |
+| Vercel | `vercel` | Deployment started, succeeded, failed | `redeploy`, `api_schema`, `api_read`, `api_plan`, `api_write` |
+| Netlify | `netlify` | Deploy started, succeeded, failed | `api_schema`, `api_read`, `api_plan`, `api_write` |
+| Cloudflare | `cloudflare` | Alert fired, resolved | `list_accounts`, `query_logs`, `list_deployments`, `rollback`, `list_databases`, `query_database`, `list_zones`, `create_zone`, `list_dns`, `update_dns`, `upsert_dns`, `delete_dns`, `read_zone_setting`, `update_zone_setting`, `put_dns`, `list_domains`, `check_domain`, `register_domain`, `list_workers`, `list_worker_secrets`, `put_worker_secret`, `attach_domain`, `send_email` |
+| Google Cloud | `gcp` | Monitoring incident fired, resolved | Projects, Cloud Run, logs, metrics, costs, APIs, DNS, Compute, uptime & alerts (`list_projects`, `list_resources`, `list_services`, `read_service`, `query_logs`, `query_metrics`, `query_costs`, etc.; run `xmatrix connector list` for all actions) |
 | CircleCI | `circleci` | Failed, succeeded | |
 | Buildkite | `buildkite` | Failed, passed | |
-| Stripe | `stripe` | Failed payments, disputes, and subscription changes. Connect with Stripe, or every event of an object from a webhook you create | `accounts`, `list_events`, `get_event`, `list_payment_intents`, `get_payment_intent`, `list_invoices`, `get_invoice`, `list_subscriptions`, `get_subscription`, `list_disputes`, `get_dispute` (read only) |
-| Google Docs, Drive & Sheets | `google` | | `read_doc`, `create_doc`, `append_doc`, `read_sheet`, `update_sheet`, `create_sheet`, `list_files` |
-| Google Search Console | `googlesearchconsole` | | `api_schema`, `query`, `inspect_url`, sitemaps, properties, verification |
-| Google Calendar | `googlecalendar` | | `list_calendars`, `list_events`, `get_event`, `freebusy`, `create_event`, `update_event`, `delete_event` (writes ask by default; [guide](https://github.com/LambdaLabsHQ/xmatrix/blob/HEAD/docs/connectors/google-calendar.md)) |
+| Stripe | `stripe` | Failed payments, disputes, and subscription changes. Connect with Stripe, or every event of an object from a webhook you create | `accounts`, `api_schema`, `api_read` (read only) |
+| Google Docs, Drive & Sheets | `google` | | `read_doc`, `create_doc`, `append_doc`, `read_sheet`, `update_sheet`, `create_sheet`, `list_files`, `mcp_tools`, `mcp_read`, `mcp_write` |
+| Google Search Console | `googlesearchconsole` | | `api_schema`, `list_sites`, `query`, `inspect_url`, `submit_sitemap`, `api_read`, `api_plan`, `api_write` |
+| Google Calendar | `googlecalendar` | | `list_calendars`, `list_events`, `get_event`, `freebusy`, `create_event`, `update_event`, `delete_event`, `mcp_tools`, `mcp_read`, `mcp_write` (writes ask by default; [guide](https://github.com/LambdaLabsHQ/xmatrix/blob/HEAD/docs/connectors/google-calendar.md)) |
 | Google Analytics | `googleanalytics` | | `list_properties`, `report`, `api_schema`, `api_read` |
 | Google Ads | `googleads` | | `list_accounts`, `read_account`, `query`, `validate_mutations`; `mutate`, `set_campaign_status` (ask by default) |
-| Google Play Console | `googleplay` | | `list_apps`, `tracks`, `release`, `base_plans`, `base_plan`, `one_time_product`, `api_operations`, `api_schema`, `api_read`, `api_plan`, `api_write`, `api_upload` |
-| Google Business Profile | `googlebusinessprofile` | | `list_accounts`, `list_locations`, `performance`, `reviews`, `reply_review` |
-| Google AdSense | `googleadsense` | | `list_accounts`, `list_sites`, `list_adunits`, `report`, `list_payments`, `list_alerts`, `list_policy_issues` |
+| Google Play Console | `googleplay` | | `list_apps`, `tracks`, `release`, `base_plans`, `base_plan`, `one_time_product`, `vitals`, `error_issues`, `anomalies`, `reviews`, `voided_purchases`, `store_reports`, `api_operations`, `api_schema`, `api_read`, `api_plan`, `api_write`, `api_upload` |
+| Google Business Profile | `googlebusinessprofile` | | `list_accounts`, `list_locations`, `performance`, `reviews`, `reply_review`, `api_schema`, `api_read`, `api_plan`, `api_write` |
+| Google AdSense | `googleadsense` | | `list_accounts`, `report`, `api_schema`, `api_read` |
 | Google AdMob | `googleadmob` | | `list_accounts`, `list_apps`, `list_adunits`, `report`, `api_schema`, `api_read` |
 | PageSpeed Insights | `pagespeed` | | `audit`, `field` |
 | Bing Webmaster Tools | `bingwebmaster` | | `list_sites`, `traffic`, `queries`, `pages`, `crawl_stats`, `submit_urls`, `submit_sitemap`, `indexnow` |
@@ -108,9 +108,9 @@ Each app's actions are listed in its panel under **Apps** and in the composer. T
 | Gmail | `gmail` | | `search`, `read`, `drafts`; `send`, `send_draft`, `reply` (ask for a Space admin’s approval each time by default). Several mailboxes, each used only by the member or Agent it belongs to |
 | Mail | `mail` | | `list_folders`, `status`, `search`, `read`; `send`, `reply` (ask by default). IMAP/SMTP app-password mailboxes via the Cloud Run mail relay; use Gmail for Google accounts |
 | X | `x` | | `accounts`, `read_post`, `timeline`, `ads_accounts`, `ads_campaigns`, `ads_stats`, `ads_funding`, `media_status`; `post`, `edit_post`, `delete_post`, `upload_media`, `publish_media`, `thread`, `draft_article`, `publish_article`, `upload_video`, `publish_video`, `quote` (ask by default). Explicit account selection; long posts, editing, and Articles require X Premium; Ads reads require X Ads API access; quote posting requires X Enterprise API access |
-| Notion | `notion` | | `read_page`, `append`, `create_page` |
+| Notion | `notion` | | `read_page`, `append`, `create_page`, `api_schema`, `api_read`, `api_plan`, `api_write` |
 | Slack | `slack` | Messages, reactions | `post` |
-| App Store Connect | `appstoreconnect` | Version state, build upload, TestFlight review and feedback | `list_apps`, `status`, `builds`, `read_version`, `reviews`, `sales`, `review_messages`, `review_attachments`, `review_attachment`, `review_draft`, `edit_review_draft`, `send_review_draft`, `api_operations`, `api_schema`, `api_read`, `api_plan`, `api_write`, `web_session`, `create_app`, `privacy`, `set_privacy`, `read_app`, `create_version`, `set_metadata`, `set_build`, `submit`, `cancel_submission`, `subscriptions`, `submit_subscriptions`, `in_app_purchases`, `submit_in_app_purchases`, `release`, `pause_phased_release`, `resume_phased_release`, `complete_phased_release`, `reply_review`, `set_app_info`, `set_age_rating`, `set_price`, `set_availability`, `set_review_contact`, `upload_build`, `upload_screenshot`, `commit_upload`, `read_upload`, `delete_upload`, `build_uploads`, `screenshot_specs`, `screenshots`, `set_screenshots`, `declare_encryption`, `signing`, `register_bundle_id`, `enable_capability`, `create_certificate`, `read_certificate`, `create_profile`, `read_profile`, `testflight`, `feedback`, `crash_log`, `add_to_group`, `submit_beta_review`, `set_test_notes` |
+| App Store Connect | `appstoreconnect` | Version state, build upload, TestFlight review and feedback | `list_apps`, `set_review_setup`, `commerce_status`, `status`, `builds`, `read_version`, `reviews`, `sales`, `subscription_reports`, `finance`, `analytics`, `enable_analytics`, `metrics`, `review_messages`, `review_attachments`, `review_attachment`, `review_draft`, `rating_reset`, `set_rating_reset`, `create_sandbox_tester`, `edit_review_draft`, `send_review_draft`, `api_operations`, `api_schema`, `api_read`, `api_plan`, `api_write`, `web_session`, `create_app`, `privacy`, `set_privacy`, `read_app`, `create_version`, `set_metadata`, `set_build`, `submit`, `cancel_submission`, `subscriptions`, `submit_subscriptions`, `in_app_purchases`, `submit_in_app_purchases`, `release`, `pause_phased_release`, `resume_phased_release`, `complete_phased_release`, `reply_review`, `set_app_info`, `set_age_rating`, `set_price`, `set_availability`, `set_review_contact`, `upload_build`, `upload_screenshot`, `commit_upload`, `read_upload`, `delete_upload`, `build_uploads`, `screenshot_specs`, `screenshots`, `set_screenshots`, `declare_encryption`, `signing`, `register_bundle_id`, `enable_capability`, `create_certificate`, `read_certificate`, `create_profile`, `read_profile`, `testflight`, `feedback`, `crash_log`, `add_to_group`, `submit_beta_review`, `set_test_notes` |
 | Discord | `discord` | | `post` |
 | Telegram | `telegram` | Messages | `send` |
 | Feishu / Lark | `feishu` | Messages | `send` |
@@ -301,11 +301,11 @@ must be inspected before retrying, particularly when creating a new resource.
 
 ## Agents and apps
 
-An agent acts through a visible conversation message, with the same actions
-and rules as a person typing the command. `xmatrix connector list` shows the
-connected apps and their commands; `xmatrix send <channel-id> "<command>"`
-posts one. Its result replies to that message. You do not configure anything
-on the agent.
+An agent acts through the same connected app commands and rules as a person.
+`xmatrix connector list` shows the connected apps and their commands;
+`xmatrix call "<command>"` runs one (add `--private` only when the result must
+be masked) and records the receipt on the conversation. You do not configure
+anything on the agent.
 
 Gmail search and read post mail content to the conversation receipt, and
 execution history stores a bounded excerpt. Everyone who can read the
@@ -315,8 +315,8 @@ in place of `*`. There is no connector MCP or caller-only mail result.
 
 Do not use these actions to retrieve login codes or credentials that must
 stay out of messages. There is no Gmail-to-Space-secret transfer action.
-For an authorized manual login, an agent can request
-`xmatrix request secret-add <fresh-alias> --env QA_LOGIN_CODE --reason "QA login"`;
+For an authorized manual login, an agent can request a secret card via
+`⟦doc card secret-add:<fresh-alias> env:QA_LOGIN_CODE⟧QA login⟦/doc⟧`;
 a Space admin supplies the code in the request card, never in chat. The agent
 then uses `xmatrix secret exec --secret <fresh-alias>=QA_LOGIN_CODE -- <login-command>`
 to inject it into a process that does not print it or include it in screenshots,

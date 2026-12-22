@@ -28,7 +28,9 @@ const STORE_PROVIDERS: readonly string[] = ["apple", "google"];
 /** An operator's complimentary Pro: it ends at its period end and never renews or charges. */
 export const GRANT_PROVIDER = "grant";
 /** Providers whose entitlement ends at current_period_end whatever the status says. */
-const PERIOD_BOUNDED_PROVIDERS: readonly string[] = [...STORE_PROVIDERS, GRANT_PROVIDER];
+export const PERIOD_BOUNDED_PROVIDERS: readonly string[] = [...STORE_PROVIDERS, GRANT_PROVIDER];
+/** SQL IN-list matching `PERIOD_BOUNDED_PROVIDERS` (`'apple','google','grant'`). */
+export const PERIOD_BOUNDED_PROVIDERS_SQL = PERIOD_BOUNDED_PROVIDERS.map((p) => `'${p}'`).join(",");
 /** Days of Pro one grant gives. */
 export const BILLING_GRANT_DAYS = 30;
 /** The most seats one grant covers. */
@@ -640,15 +642,30 @@ export class PostgresBillingRepository {
     const now = new Date().toISOString();
     return this.spaces.transaction(requestId, "billing.provider-event.apply", spaceId, async (tx) => {
       await lockBillingSpace(tx, spaceId);
-      const owners = await tx.query<QueryResultRow & { role: string }>({
-        name: "billing_provider_event_owner_v1",
-        text: "SELECT role FROM data.space_members WHERE space_id = $1 AND user_id = $2 LIMIT 1",
-        values: [spaceId, ownerUserId], maxRows: 1,
+      const owners = await tx.query<QueryResultRow & { user_id: string; role: string }>({
+        name: "billing_provider_event_owner_v2",
+        text: `SELECT user_id, role FROM data.space_members
+          WHERE space_id = $1 AND (user_id = $2 OR role = 'owner') LIMIT 2`,
+        values: [spaceId, ownerUserId], maxRows: 2,
       });
-      if (owners[0]?.role !== "owner") throw new BillingControlError(
-        "invalid_billing_event", 400,
-        "Billing subscription metadata is not bound to the current Space owner",
-      );
+      const currentOwner = owners.find((row) => row.role === "owner");
+      const matchesCurrentOwner = owners.some((row) => row.user_id === ownerUserId && row.role === "owner");
+      let effectiveOwnerUserId = ownerUserId;
+      if (!matchesCurrentOwner) {
+        const bound = await tx.query<{ provider_subscription_id: string }>({
+          name: "billing_provider_event_existing_sub_v1",
+          text: `SELECT provider_subscription_id FROM data.space_billing_subscriptions
+            WHERE space_id = $1 AND provider_subscription_id = $2 LIMIT 1`,
+          values: [spaceId, subscriptionId], maxRows: 1,
+        });
+        if (!bound[0]) throw new BillingControlError(
+          "invalid_billing_event", 400,
+          "Billing subscription metadata is not bound to the current Space owner",
+        );
+        // Existing subscription lifecycle events (renewals, cancellations, past_due)
+        // must continue settling even after Space ownership transfers.
+        effectiveOwnerUserId = currentOwner?.user_id ?? ownerUserId;
+      }
       const priorCommand = await replay(
         tx, spaceId, commandId, "billing-apply-provider-event", requestDigest,
       );
@@ -664,7 +681,7 @@ export class PostgresBillingRepository {
           "billing_event_replay_mismatch", 409,
           "Billing event id was replayed with different contents",
         );
-        const result = { replayed: true, ...(await summary(tx, spaceId, ownerUserId)) };
+        const result = { replayed: true, ...(await summary(tx, spaceId, effectiveOwnerUserId)) };
         await commitBillingMutation(tx, { spaceId, commandId, kind: "billing-apply-provider-event",
           requestDigest, result, aggregateId: providerEventId, now });
         return result;
@@ -693,8 +710,8 @@ export class PostgresBillingRepository {
       }
       const unrelatedTerminal = existing &&
         (existing.provider_subscription_id !== subscriptionId || (existing.billing_provider ?? "stripe") !== provider) && !incomingCanEntitle;
-      const stale = unrelatedTerminal || existing &&
-        new Date(existing.provider_event_created_at as Date | string).getTime() > Date.parse(eventCreatedAt);
+      const stale = unrelatedTerminal || (existing && existing.billing_provider !== GRANT_PROVIDER &&
+        new Date(existing.provider_event_created_at as Date | string).getTime() > Date.parse(eventCreatedAt));
       const expiresAt = new Date(Date.parse(now) + WEBHOOK_TTL_MS).toISOString();
       await tx.query({
         name: "billing_provider_event_receipt_insert_v1",
@@ -706,7 +723,7 @@ export class PostgresBillingRepository {
       });
       let result: Record<string, unknown>;
       if (stale) {
-        result = { ignoredStale: true, ...(await summary(tx, spaceId, ownerUserId)) };
+        result = { ignoredStale: true, ...(await summary(tx, spaceId, effectiveOwnerUserId)) };
       } else {
         // Grace is anchored to the first past_due event; later past_due snapshots keep the same end.
         const priorGrace = existing && existing.provider_subscription_id === subscriptionId &&
@@ -733,7 +750,7 @@ export class PostgresBillingRepository {
               provider_event_created_at = EXCLUDED.provider_event_created_at,
               version = data.space_billing_subscriptions.version + 1,
               updated_at = EXCLUDED.updated_at`,
-          values: [spaceId, ownerUserId, customerId, subscriptionId, priceId,
+          values: [spaceId, effectiveOwnerUserId, customerId, subscriptionId, priceId,
             subscription.status, subscription.quantity, subscription.currentPeriodEnd,
             subscription.cancelAtPeriodEnd, graceUntil, eventCreatedAt, now, provider], maxRows: 0,
         });
@@ -744,7 +761,7 @@ export class PostgresBillingRepository {
           values: [text(subscription.checkoutIntentId, "subscription.checkoutIntentId"),
             spaceId, now], maxRows: 0,
         });
-        result = { applied: true, ...(await summary(tx, spaceId, ownerUserId)) };
+        result = { applied: true, ...(await summary(tx, spaceId, effectiveOwnerUserId)) };
       }
       await commitBillingMutation(tx, { spaceId, commandId, kind: "billing-apply-provider-event",
         requestDigest, result, aggregateId: providerEventId, now });

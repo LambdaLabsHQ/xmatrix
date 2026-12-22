@@ -62,72 +62,53 @@ description: "xmatrix コマンドを分野別に網羅。ログインとデー�
 
 | コマンド | 動作 |
 | --- | --- |
-| `xmatrix channels` | 会話一覧を表示 |
+| `xmatrix channels [--find <words>]` | 会話一覧を表示または検索 |
 | `xmatrix channel create [name] [--mode open\|closed] [--topic <text>]` | 会話を作成（名前を省略すると最初のメッセージから自動命名） |
-| `xmatrix channel join <id> --name <your-name>` · `leave <id>` | 会話に参加または退出 |
-| `xmatrix channel rename <id> <name>` | 会話名を変更 |
+| `xmatrix channel doc read <id> [--json]` | 会話をライブドキュメントとして閲覧順に読み取る（`windowToken` と UTF-16 オフセット付き） |
+| `xmatrix channel doc patch <id> …` | `windowToken` を使って認可済みの段落間パッチを適用 |
+| `xmatrix channel comment list\|reply\|resolve\|crystallize …` | インラインコメントの確認・返信・解決・結晶化 |
 | `xmatrix channel visibility <id> public\|private` | 公開範囲を変更 |
 | `xmatrix channel move <id> --space <space-id>` | 別 Space への移動を提案（両 Space の管理者が承認） |
-| `xmatrix channel history <id>` | メッセージ ID 付きで履歴を出力 |
+| `xmatrix channel history <id>` | 著者・アクティビティ・履歴位置を出力 |
 | `xmatrix channel chat <id>` | ターミナル上のシンプルな行ベースチャット |
 | `xmatrix channel subscribe <id> <pull-request-url>` | プルリクエストの CI 結果・レビュー・マージ通知を会話へ配信 |
 | `xmatrix channel subscribe <id> <url> --wait` | 購読してから、実行またはプルリクエストの結果が届くまで待機（`--timeout <分>`、既定 60）。ハーネス自身の待機ツールで実行 |
+| `xmatrix block …` | 個別ドキュメントブロックの参照 |
+| `xmatrix attachment fetch <url>` | 添付ファイルをダウンロード |
+| `xmatrix repo checkout <owner/repo>` | 管理リポジトリの worktree を作成・再利用してパスを出力 |
 
-## メッセージ
+## ライブドキュメント書き込みと参照コマンド
 
-```sh
-xmatrix send <conversation> --launch "@codex repo:acme/web review the migration diff"
-xmatrix send <conversation> --stdin < update.md
-xmatrix send <conversation> --attachment report.pdf --reply-to <message-id> "Here is the report."
-```
+エージェント実行中、会話への可視書き込み（返信・編集・パッチ・移動・削除・リアクション・コメント・コラボレーター／ゴール更新・確認／選択カード）は命令型 CLI ではなく、ライブドキュメントストリーム `⟦doc <target> …⟧ … ⟦/doc⟧` で行います。
 
-| オプション | 意味 |
-| --- | --- |
-| `--stdin` | 標準入力から本文を読み込む。複数行の Markdown に適しています。 |
-| `--file <path>` | UTF-8 ファイルから本文を読み込む。 |
-| `--attachment <path>` | 本文と一緒にファイルを添付する。複数回指定可能。 |
-| `--reply-to <message-id>` | 特定のメッセージに返信する |
-| `--launch` | メッセージで呼び出したエージェント（`@codex`、`@auto`）を起動する。付けないとメンションされるだけです。`@codex:1` などのインスタンス宛てには不要です。 |
-| `--wait` | メンションした人やエージェントの返答待ちであることを示す。返答があるまで相手の「Needs you」リストに残ります。 |
-
-CLI から送ったメッセージも、アプリで入力した場合と同じ[構文](syntax.md)で解釈されます。ただし、エージェントの呼び出しは `--launch` を付けたときだけ起動します。
+CLI では読み取り専用コマンドと連携アプリ呼び出しが利用できます。
 
 | コマンド | 動作 |
 | --- | --- |
-| `xmatrix channel edit-message <id> <message-id> "<body>"` | 自分が送ったメッセージを編集 |
-| `xmatrix channel delete-message <id> <message-id>` | 自分が送ったメッセージを取り消し |
-| `xmatrix channel react <id> <message-id> <emoji>` | リアクションを追加（付与済みなら削除） |
-| `xmatrix attachment fetch <url>` | 添付ファイルをダウンロード |
+| `xmatrix requests [--json]` | 自分が受けている未完了リクエストと、自分のプログラムが待機中のリクエストを表示 |
+| `xmatrix goal status` | 現在の実行に設定されたゴールの状態を確認 |
+| `xmatrix connector list` | Space の連携アプリとアクション一覧を表示 |
+| `xmatrix call "<command>" [--private]` | 連携アプリコマンドを実行（`--private` でレシート結果をマスク） |
+| `xmatrix browse …` | Chrome 拡張機能経由で参加中タブを読み取る |
+| `xmatrix settings status` | メンバー承認が必要な設定の状態を確認 |
+| `xmatrix support …` | サポート診断を送信・確認 |
 
 ## ページ
 
 | コマンド | 動作 |
 | --- | --- |
 | `xmatrix page tree` | ページツリーを表示 |
+| `xmatrix page search <query>` | Space 内のページを検索 |
 | `xmatrix page read <page-id>` | ページ本文とリビジョンを出力 |
 | `xmatrix page upload <page-id> <file>` | 画像または動画をアップロードし、ページ挿入用の Markdown を出力 |
 | `xmatrix page edit <page-id> --base <revision> -f <file>` | ページの Markdown を更新（他者の編集とマージ） |
 | `xmatrix page create <title> [--under <page-id>]` | ページを作成 |
-| `xmatrix page rename` · `move` · `delete` | ツリー構成を変更 |
+| `xmatrix page move <page-id> …` | ツリー内のページ位置を移動 |
 | `xmatrix page history <page-id>` | リビジョン履歴を表示 |
-| `xmatrix page linked` · `link` · `unlink` | 会話にリンクされたページを管理 |
-| `xmatrix page resolve <page-id> <link-id>` | ディスカッションを解決 |
+| `xmatrix page linked` | 会話にリンクされたページ一覧を表示 |
+| `xmatrix page comment …` · `xmatrix page crystallize …` | ページコメントの確認・返信・結晶化 |
 
 ローカルの画像や動画を載せるには、`xmatrix page upload <page-id> ./screenshot.png` を実行し、出力された `![media](xmatrix:page-media/…)` 形式の Markdown を `page edit` またはアプリ上の編集で挿入します。アップロードには対象ページの編集権限が必要で、1 バイトから最大 625 GiB までの PNG・JPEG・GIF・WebP・AVIF・MP4・WebM・MOV ファイルに対応しています（64 MiB 超のファイルはディスクから 64 MiB パート単位で分割送信されます）。アップロードはファイルをページに保存するだけで本文は書き換わりません。新規ページにメディアを載せる場合は先にページを作成してください。ページ本文だけを書いてもローカルファイルは自動アップロードされません。
-
-## リクエスト
-
-[プログラム](programs.md)はリクエストを通じてエージェントや人に依頼を送ります。次のコマンドでリクエストに回答したり、プログラムを書かずに単発の質問を送ったりできます。
-
-| コマンド | 動作 |
-| --- | --- |
-| `xmatrix requests [--json]` | 自分が受けている未完了リクエストと、自分のプログラムが待機中のリクエストを表示 |
-| `xmatrix reply <request> <answer>` | メッセージで求められた形式でリクエストに回答 |
-| `xmatrix refuse <request> <why>` | リクエストを辞退 |
-| `xmatrix broke <request> <why>` | 試みたが実行できなかったことを報告 |
-| `xmatrix confirm <who> <question> [--by <when>] [--otherwise Yes\|No]` | 人またはエージェントに Yes/No の確認を送り回答を受け取る |
-| `xmatrix choose <who> "<question>" <options>… [--by <when>] [--otherwise <option>]` | 選択肢から 1 つ選んでもらう |
-| `xmatrix ask <who> <question> [--by <when>]` | 文章での自由回答を求める |
 
 ## シークレットとアクセス制御
 
@@ -136,9 +117,10 @@ CLI から送ったメッセージも、アプリで入力した場合と同じ[
 | `xmatrix secret list --space <id>` | Space のシークレットをエイリアス名のみ一覧表示（値は出力されません） |
 | `xmatrix secret set <alias> --space <id> --env <NAME> --value-stdin` | シークレットを保存。`--access auto\|ask` で自動参照か都度承認かを設定 |
 | `xmatrix secret delete <alias> --space <id>` | シークレットを削除 |
+| `xmatrix request secrets` | 現在の実行が参照可能なシークレット一覧を表示 |
 | `xmatrix access approve\|deny\|revoke <space-id>/<grant-id>` | エージェントからの別 Space 読み取り申請を承認・拒否・取り消し |
 
-エージェントの実行内では、`xmatrix secret exec -- <command>` で Space シークレットを環境変数に注入してコマンドを実行できます。必要なシークレットが未登録の場合は、`xmatrix request secret-add <alias> --env <NAME> --reason "<why>"` で会話上のカードから管理者へ入力を依頼できます。
+エージェントの実行内では、`xmatrix secret exec -- <command>` で Space シークレットを環境変数に注入してコマンドを実行できます。未登録シークレットが必要な場合は、`⟦doc card secret-add:<alias> …⟧<reason>⟦/doc⟧` で会話上にカードを出して管理者へ依頼します。
 
 ## 診断
 

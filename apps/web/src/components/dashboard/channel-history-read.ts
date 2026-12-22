@@ -24,6 +24,7 @@ import { resolveIosThermalPolicy } from "./mobile-dock-policy";
 import { HISTORY_REFRESH_INTERVAL_MS, conversationViewOpen, HUMAN_SOCKET_HISTORY_PAINTED_GRACE_MS, latestSequence, OLDER_HISTORY_LIMIT } from "./workspace-shell-modules";
 import { INITIAL_HISTORY_LIMIT } from "./workspace-shell-constants";
 import { userErrorMessage } from "../../lib/user-facing-error";
+import { isChannelRevokedOrMissingError } from "./use-channel-catalog-paging";
 import { whilePageActive } from "@/lib/connectivity/connectivity";
 import { listenForForegroundRefresh } from "./foreground-refresh";
 
@@ -80,6 +81,7 @@ export interface ChannelHistoryReadContext {
   userId: string | null | undefined;
   viewRef: React.RefObject<AppView>;
   onChannelSwitchMessages?: (channelId: string) => void;
+  onChannelAccessDenied?: (channelId: string) => void;
 }
 
 /**
@@ -423,6 +425,14 @@ export function startChannelHistoryRead(ctx: ChannelHistoryReadContext): (() => 
       try {
         const bridged = await bridgeLatestHistoryOnline(forceRefresh, authoritativeRebuild);
         if (!readStillCurrent(read)) return;
+        // Guardrail P0#1: an authoritative 401/403/404 from Hub must fail closed immediately
+        // even if `HistoryBook` still holds older messages from cache.
+        if (!bridged && isChannelRevokedOrMissingError(historyFailure)) {
+          ctx.onChannelAccessDenied?.(channelId);
+          setHistoryError(null);
+          setLoadingHistory(false);
+          return;
+        }
         // A read that failed says so where the messages would be, instead of
         // a skeleton that never ends; the periodic read keeps retrying.
         const failure = bridged || held().length > 0 ? null : historyFailure;

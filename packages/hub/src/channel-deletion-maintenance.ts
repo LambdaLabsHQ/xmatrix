@@ -1,7 +1,8 @@
 import {
-  channelPurgeObjects, purgeChannelRows, recordChannelPurgeObjects, retryBeforeCommit,
+  channelPurgeLiveBlockIds, channelPurgeObjects, purgeChannelRows, recordChannelPurgeObjects, retryBeforeCommit,
   type AuthorityDatabase, type DatabaseRequestContext, type DatabaseTransaction,
 } from "@xmatrix/db";
+import { purgeLiveChannelDocumentSessions } from "./channel-block-session-sync";
 import { createPostgresAuthorityFleet, type PostgresAuthorityFleetDependencies } from "./postgres-authority-fleet";
 import { POSTGRES_AUTHORITY_TIMEOUTS } from "./postgres-authority-http";
 import type { Env } from "./types";
@@ -50,7 +51,7 @@ export async function maintainChannelDeletions(env: Env, dependencies?: Postgres
     for (const job of jobs) {
       const placement = { spaceId: job.space_id, shardId: shard.shardId, placementEpoch: Number(job.placement_epoch) };
       try { await advanceChannelPurge(shard.database, env.RELAY_PAYLOAD_BUCKET,
-        { ...placement, channelId: job.channel_id }); }
+        { ...placement, channelId: job.channel_id }, env); }
       catch (error) {
         errors.push(error);
         try {
@@ -72,7 +73,7 @@ export async function maintainChannelDeletions(env: Env, dependencies?: Postgres
 
 export async function advanceChannelPurge(database: AuthorityDatabase, bucket: Pick<R2Bucket, "delete">, input: {
   spaceId: string; channelId: string; shardId: string; placementEpoch: number;
-}): Promise<void> {
+}, liveEnv?: Pick<Env, "RELAY_PAGE_SESSION" | "XMATRIX_RUNTIME_LOCATION_HINT">): Promise<void> {
   const context = { requestId: crypto.randomUUID(), operation: "channel-purge.advance", placement: {
     spaceId: input.spaceId, shardId: input.shardId, placementEpoch: input.placementEpoch } };
   const objects = await transactionBeforeCommit(database, context,
@@ -90,6 +91,11 @@ export async function advanceChannelPurge(database: AuthorityDatabase, bucket: P
     }
     await transactionBeforeCommit(database, context,
       tx => recordChannelPurgeObjects(tx, { ...input, ...objects, at: new Date().toISOString() }));
+  }
+  if (liveEnv?.RELAY_PAGE_SESSION) {
+    const liveBlockIds = await transactionBeforeCommit(database, context,
+      tx => channelPurgeLiveBlockIds(tx, input.spaceId, input.channelId)).catch(() => []);
+    await purgeLiveChannelDocumentSessions(liveEnv, input.channelId, liveBlockIds);
   }
   await transactionBeforeCommit(database, context,
     tx => purgeChannelRows(tx, { ...input, at: new Date().toISOString() }));

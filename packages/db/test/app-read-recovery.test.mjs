@@ -64,42 +64,6 @@ function answerAppReads(overrides = {}) {
         rowCount: 1,
       };
     }
-    if (text.includes("FROM data.channels c")) {
-      return {
-        rows: [{ channel_id: "chan-1", space_id: "space-1", mode: "open", metadata_json: {}, version: 1 }],
-        rowCount: 1,
-      };
-    }
-    if (text.includes("FROM data.space_members")) {
-      return { rows: [{ role: "owner" }], rowCount: 1 };
-    }
-    if (text.includes("FROM data.app_connector_connections")) {
-      return { rows: [connectionRow()], rowCount: 1 };
-    }
-    if (text.includes("FROM data.app_source_relations") && text.includes("row_number()")) {
-      return {
-        rows: [{
-          connection_id: "space-1:github",
-          source_kind: "repository",
-          source_ref: "LambdaLabsHQ/xmatrix",
-          features_json: ["pull_request"],
-          updated_at: NOW,
-        }],
-        rowCount: 1,
-      };
-    }
-    if (text.includes("FROM data.app_connector_credentials")) {
-      return { rows: [{ connection_id: "space-1:github", field_names_json: ["token"] }], rowCount: 1 };
-    }
-    if (text.includes("FROM data.app_stripe_account_grants")) {
-      return { rows: [], rowCount: 0 };
-    }
-    if (text.includes("FROM data.app_github_installation_links")) {
-      return {
-        rows: [{ connection_id: "space-1:github", installation_id: "42", github_user_id: 99 }],
-        rowCount: 1,
-      };
-    }
     if (text.includes("FROM data.app_connector_executions")) {
       return {
         rows: [{
@@ -127,6 +91,42 @@ function answerAppReads(overrides = {}) {
           created_at: NOW,
           updated_at: NOW,
         }],
+        rowCount: 1,
+      };
+    }
+    if (text.includes("FROM data.channels c")) {
+      return {
+        rows: [{ channel_id: "chan-1", space_id: "space-1", mode: "open", metadata_json: {}, version: 1 }],
+        rowCount: 1,
+      };
+    }
+    if (text.includes("FROM data.space_members")) {
+      return { rows: [{ role: "owner" }], rowCount: 1 };
+    }
+    if (text.includes("FROM data.app_connector_connections")) {
+      return { rows: [connectionRow()], rowCount: 1 };
+    }
+    if (text.includes("FROM data.app_source_relations") && text.includes("row_number()")) {
+      return {
+        rows: [{
+          connection_id: "space-1:github",
+          source_kind: "repository",
+          source_ref: "LambdaLabsHQ/xmatrix",
+          features_json: ["pull_request"],
+          updated_at: NOW,
+        }],
+        rowCount: 1,
+      };
+    }
+    if (text.includes("FROM data.app_connector_credentials")) {
+      return { rows: [{ connection_id: "space-1:github", field_names_json: ["token"], updated_at: NOW, version: 1 }], rowCount: 1 };
+    }
+    if (text.includes("FROM data.app_stripe_account_grants")) {
+      return { rows: [], rowCount: 0 };
+    }
+    if (text.includes("FROM data.app_github_installation_links")) {
+      return {
+        rows: [{ connection_id: "space-1:github", installation_id: "42", github_user_id: 99 }],
         rowCount: 1,
       };
     }

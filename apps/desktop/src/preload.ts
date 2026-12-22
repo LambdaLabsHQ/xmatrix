@@ -30,6 +30,20 @@ function subscribe<T>(channel: string, listener: (payload: T) => void): () => vo
   };
 }
 
+// Buffer macOS inline notification replies arriving before React hydrates
+// WorkspaceShellView and attaches `onNotificationReply`, preventing cold-launch drops.
+let notificationReplyListener: ((reply: DesktopNotificationReply) => void) | null = null;
+const bufferedNotificationReplies: DesktopNotificationReply[] = [];
+ipcRenderer.on("desktop:notification-reply", (_event, payload: DesktopNotificationReply) => {
+  if (notificationReplyListener) {
+    notificationReplyListener(payload);
+    return;
+  }
+  if (bufferedNotificationReplies.length < 32) {
+    bufferedNotificationReplies.push(payload);
+  }
+});
+
 const APP_VERSION_ARG_PREFIX = "--xmatrix-app-version=";
 const appVersion = process.argv
   .find((arg) => arg.startsWith(APP_VERSION_ARG_PREFIX))
@@ -87,6 +101,10 @@ contextBridge.exposeInMainWorld("xmatrixDesktop", {
     ipcRenderer.invoke("desktop:service-sign-in", service, options),
   authorizeInBrowser: (request: { url: string; redirectParam: string }) =>
     ipcRenderer.invoke("desktop:authorize-in-browser", request),
+  cancelBrowserAuth: () => ipcRenderer.invoke("desktop:cancel-browser-auth"),
+  clearSession: () => ipcRenderer.invoke("desktop:sign-out"),
+  onAuthChanged: (listener: (event: { signedOut: boolean }) => void) =>
+    subscribe("desktop:auth-changed", listener),
   checkForUpdates: () => ipcRenderer.invoke("desktop:check-for-updates"),
   checkForUpdatesQuietly: () => ipcRenderer.invoke("desktop:check-for-updates-quietly"),
   getUpdateStatus: () => ipcRenderer.invoke("desktop:get-update-status"),
@@ -106,6 +124,20 @@ contextBridge.exposeInMainWorld("xmatrixDesktop", {
       if (openAppLink === listener) openAppLink = null;
     };
   },
-  onNotificationReply: (listener: (reply: DesktopNotificationReply) => void) =>
-    subscribe("desktop:notification-reply", listener),
+  onNotificationReply: (listener: (reply: DesktopNotificationReply) => void) => {
+    notificationReplyListener = listener;
+    if (bufferedNotificationReplies.length > 0) {
+      const queued = bufferedNotificationReplies.splice(0, bufferedNotificationReplies.length);
+      for (const item of queued) {
+        try {
+          listener(item);
+        } catch {
+          // Listener failure on one queued reply must not drop siblings.
+        }
+      }
+    }
+    return () => {
+      if (notificationReplyListener === listener) notificationReplyListener = null;
+    };
+  },
 });

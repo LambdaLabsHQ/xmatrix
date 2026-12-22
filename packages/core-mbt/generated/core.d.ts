@@ -845,11 +845,6 @@ export function plan_document_work_delivery(surface: MoonBit.Int,
                                             is_source_flow: MoonBit.Bool,
                                             cross_source_restricted: MoonBit.Bool): any;
 
-export function draft_plan_mention_insert(draft_len: MoonBit.Int,
-                                          cursor: MoonBit.Int,
-                                          target_len: MoonBit.Int,
-                                          needs_leading_space: MoonBit.Bool): any;
-
 export function draft_normalize_write_target_mode(has_reply_target: MoonBit.Bool,
                                                   mode_code: MoonBit.Int): MoonBit.Int;
 

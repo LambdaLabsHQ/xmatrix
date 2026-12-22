@@ -12,7 +12,7 @@
     "minFunctionalContractPct": 100,
     "minPublicWitnessPct": 100,
     "minWitnessBranchCoveragePct": 79,
-    "maxOrphanExports": 32,
+    "maxOrphanExports": 29,
     "baselineMutationKillRatePct": 33.3
   },
   "dual": {

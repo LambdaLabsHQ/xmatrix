@@ -3,6 +3,8 @@ import { createRequire } from "node:module";
 import path from "node:path";
 import process from "node:process";
 
+import { PRODUCTION_HUB_SPACE_ALLOWLIST_SECRETS } from "./wrangler-secret-policy.mjs";
+
 const nodeRequire = createRequire(import.meta.url);
 
 function loadProtocol(root, name) {
@@ -279,7 +281,7 @@ export function buildProductionHubSecrets(env = process.env, root = env.GITHUB_W
       throw new Error("Invalid production Google Picker configuration");
     }
   }
-  for (const allowlistKey of ["BLOCK_REVISIONS_SPACE_IDS", "PAGE_BLOCKS_SPACE_IDS", "PAGE_SESSION_BLOCK_SHARDS_SPACE_IDS", "BLOCK_PLACEMENTS_SPACE_IDS"]) {
+  for (const allowlistKey of PRODUCTION_HUB_SPACE_ALLOWLIST_SECRETS) {
     if (env[allowlistKey]?.trim()) {
       const spaceIds = env[allowlistKey]
         .split(/[\s,]+/u)

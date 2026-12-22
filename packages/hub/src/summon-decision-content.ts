@@ -1,3 +1,4 @@
+import { getLocatedDurableObjectStub } from "./relay-authority-locator";
 import { createPostgresAuthorityDatabase, type PostgresAuthorityFleetEnv } from "./postgres-authority-fleet";
 import { PostgresChannelSpaceDirectory, PostgresContentRepository } from "@xmatrix/db";
 import { digestCanonicalCloneCborV1 } from "@xmatrix/protocol";
@@ -65,7 +66,7 @@ export function withDecisionClock(record: (event: RoutingDecisionEvent) => Promi
 }
 
 /** Production composition uses the same content authority and bucket as private uploads. */
-export function summonDecisionEvaluator(env: PostgresAuthorityFleetEnv & { RELAY_PAYLOAD_BUCKET?: R2Bucket; RELAY_SUMMON_DECISION_CLOCK?: DurableObjectNamespace }, context: {
+export function summonDecisionEvaluator(env: PostgresAuthorityFleetEnv & { RELAY_PAYLOAD_BUCKET?: R2Bucket; RELAY_SUMMON_DECISION_CLOCK?: DurableObjectNamespace; XMATRIX_RUNTIME_LOCATION_HINT?: string }, context: {
   evaluate: RoutingEvaluator; actorUserId: string; channelId: string; sourceMessageId: string; invocationId: string;
   /** The Space the caller already resolved the Channel's placement to; without it the clock reads the directory. */
   spaceId?: string;
@@ -94,7 +95,9 @@ export function summonDecisionEvaluator(env: PostgresAuthorityFleetEnv & { RELAY
   };
   const namespace = env.RELAY_SUMMON_DECISION_CLOCK;
   const clockOf = (spaceId: string) => {
-    const stub = namespace.get(namespace.idFromName(spaceId)) as unknown as { arm(spaceId: string): Promise<void> };
+    const stub = getLocatedDurableObjectStub(namespace, spaceId, env) as unknown as {
+      arm(spaceId: string): Promise<void>;
+    };
     return { arm: () => stub.arm(spaceId) };
   };
   // A summon already knows its Space from the placement that owns its launch,

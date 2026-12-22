@@ -13,7 +13,6 @@ import {
   type SpaceStandbyCollaborator,
   type SpaceStandbyCollaboratorResponse,
 } from "@xmatrix/protocol";
-import { jsonErrors, requireAuth, requireHumanAuth } from "./index-shared";
 import { rankStandbyCollaborators } from "./registration-launch-choice";
 import { relayRuntimeCellsForOwners } from "./relay-authority-locator";
 import { runtimePlacement } from "./runtime-repository";
@@ -21,10 +20,9 @@ import {
   RELAY_RUNTIME_STANDBY_STATUS_PATH,
   RELAY_RUNTIME_WARM_STANDBY_PATH,
 } from "./runtime-transport/relay-runtime-product-paths";
+import { hubRouter, PRIVATE_NO_STORE as NO_STORE, readJsonObjectOrNull } from "./route-helpers";
 import { getSpace } from "./space-reads";
 import type { Env } from "./types";
-
-const NO_STORE = { "cache-control": "private, no-store" };
 
 interface OwnerMachineStandbySnapshot {
   warmCapable: boolean;
@@ -88,26 +86,22 @@ async function pushWarmStandby(
 /** A separate endpoint keeps Space entry process-only even against an older
  * Hub, where a draft request defaults to authorizing a static model turn. */
 export function registerStandbyCollaboratorRoutes(app: Hono<{ Bindings: Env }>): void {
+  const r = hubRouter(app, { headers: NO_STORE });
   const path = "/api/spaces/:spaceId/standby-collaborator";
-  app.post(`${path}/prepare`, (c) => standby(c, "prepare"));
-  app.post(path, (c) => standby(c, "draft"));
+  r.post(`${path}/prepare`, { auth: "human" }, ({ c, user }) => standby(c, user.id, "prepare"));
+  r.post(path, { auth: "human" }, ({ c, user }) => standby(c, user.id, "draft"));
 }
 
-function standby(c: Context<{ Bindings: Env }>, mode: "prepare" | "draft") {
-  return jsonErrors(c, async () => {
-    const owner = requireHumanAuth(await requireAuth(c.req.raw, c.env));
-    const spaceId = c.req.param("spaceId") ?? "";
-    if (!spaceId) {
-      return c.json({ collaborator: null, candidates: [] } satisfies SpaceStandbyCollaboratorResponse, 400, NO_STORE);
-    }
-    const principal = { kind: "user" as const, id: owner.id };
-    await getSpace(c.env, { spaceId, principal });
+async function standby(c: Context<{ Bindings: Env }>, ownerId: string, mode: "prepare" | "draft") {
+  const spaceId = c.req.param("spaceId") ?? "";
+  if (!spaceId) {
+    return c.json({ collaborator: null, candidates: [] } satisfies SpaceStandbyCollaboratorResponse, 400, NO_STORE);
+  }
+  await getSpace(c.env, { spaceId, principal: { kind: "user", id: ownerId } });
 
-    const respond = (result: SpaceStandbyCollaboratorResponse = { collaborator: null, candidates: [] }) =>
-      mode === "prepare" ? c.body(null, 204, NO_STORE) : c.json(result, 200, NO_STORE);
-    const rawBody = mode === "draft"
-      ? await c.req.json<{ preferred?: unknown; warm?: unknown }>().catch(() => null)
-      : null;
+  const respond = (result: SpaceStandbyCollaboratorResponse = { collaborator: null, candidates: [] }) =>
+    mode === "prepare" ? c.body(null, 204, NO_STORE) : c.json(result, 200, NO_STORE);
+  const rawBody = mode === "draft" ? await readJsonObjectOrNull(c) : null;
     const preferred = parseStandbyCollaboratorKey(rawBody?.preferred);
     const shouldWarm = rawBody?.warm !== false;
 
@@ -205,5 +199,4 @@ function standby(c: Context<{ Bindings: Env }>, mode: "prepare" | "draft") {
     }
 
     return respond({ collaborator, candidates, ...(warmRequested ? { warmRequested: true } : {}) });
-  });
 }

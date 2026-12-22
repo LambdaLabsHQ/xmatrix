@@ -26,9 +26,9 @@ function respond(query) {
   }];
   if (query.name === "norn_request_view_v3") return [{ channel_id: "channel-1", holder: "grok", delivery_message_id: "norn:rabcdefgh23:0", delegated_by_reader: false, request_json: {} }];
   if (query.name === "norn_deleted_conversations_v1") return [{ channel_id: "gone" }];
-  if (query.name === "norn_page_programs_v2") return [{
+  if (query.name === "norn_page_programs_v3") return [{
     page_name: "stability", program_id: "program-1", channel_id: "channel-1", source: "source",
-    state: "running", runs: 1, ledger_json: {},
+    state: "running", stop_reason: null, retired_from_page_at: null, runs: 1, ledger_json: {},
   }];
   if (query.name === "norn_waiting_programs_v1") return [];
   if (query.name === "channel_space_directory_resolve_v2") return [{

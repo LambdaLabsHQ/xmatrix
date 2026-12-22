@@ -31,6 +31,7 @@ overrides:
   "ws@>=8.0.0 <8.21.0": "^8.21.0"
 
 allowBuilds:
+  '@ast-grep/cli': false
   '@embedded-postgres/darwin-arm64': true
   '@embedded-postgres/darwin-x64': true
   '@embedded-postgres/linux-arm64': true
@@ -59,3 +60,4 @@ patchedDependencies:
   # held that as a blank top margin. List measurement also walked parentElement
   # to data-virtuoso-scroller and threw once that marker was no longer an ancestor.
   "react-virtuoso@4.18.11": "patches/react-virtuoso+4.18.11.patch"
+  y-prosemirror@1.3.7: patches/y-prosemirror@1.3.7.patch

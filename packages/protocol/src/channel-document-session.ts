@@ -120,7 +120,7 @@ export type ChannelDocumentYjsNotice =
     }
   | {
       readonly type: "closed";
-      readonly reason: "forbidden" | "lineage_reset";
+      readonly reason: "forbidden" | "deleted" | "not_found" | "lineage_reset";
     }
   | {
       // A distinct tag keeps pre-upgrade readers from failing *all* saves.

@@ -492,3 +492,102 @@ test("unsealed draftMutable entries never auto-flush on idle timer or tab close,
     { id: "cm-fifo-2", body: "second" },
   ]);
 });
+
+test("Wave 7 F-15/F-18: ackedIds survive SW restart, draftMutable expires silently, FIFO breaks on head failure, and 426 triggers upgradeRequired", async () => {
+  const storage = memoryStorage();
+  const sessionStorage = memoryStorage();
+  const alarms = fakeAlarms();
+  const clock = fakeClock();
+  const delivered = [];
+  let upgradeCalls = 0;
+
+  // 1. Ack persists in sessionStorage across simulated MV3 SW hibernation (fresh createOutbox instance).
+  const firstOutbox = createOutbox({
+    storage,
+    sessionStorage,
+    alarms,
+    now: clock.now,
+    setTimer: clock.setTimer,
+    clearTimer: clock.clearTimer,
+    deliver: async (entry) => { delivered.push(entry.clientMessageId); },
+  });
+  await firstOutbox.register({
+    clientMessageId: "cm-ack-persist",
+    userId: "u1",
+    tabId: 60,
+    channelId: "ch-60",
+    body: "once",
+  });
+  await firstOutbox.ack("cm-ack-persist");
+
+  const restartedOutbox = createOutbox({
+    storage,
+    sessionStorage,
+    alarms,
+    now: clock.now,
+    setTimer: clock.setTimer,
+    clearTimer: clock.clearTimer,
+    onUpgradeRequired: () => { upgradeCalls += 1; },
+    deliver: async (entry) => {
+      if (entry.clientMessageId === "cm-head-fail") {
+        throw new Error("transient network error");
+      }
+      if (entry.clientMessageId === "cm-426") {
+        throw new HubError(426, "Upgrade required", "upgrade_required");
+      }
+      delivered.push(entry.clientMessageId);
+    },
+  });
+  // Late re-register after SW restart must be ignored by persisted tombstone.
+  await restartedOutbox.register({
+    clientMessageId: "cm-ack-persist",
+    userId: "u1",
+    tabId: 60,
+    channelId: "ch-60",
+    body: "once",
+  });
+  assert.equal((await restartedOutbox.list()).length, 0);
+
+  // 2. Expired draftMutable drops silently without polluting outboxFailures.
+  await restartedOutbox.register({
+    clientMessageId: "cm-draft-expire",
+    userId: "u1",
+    tabId: 61,
+    channelId: "ch-61",
+    body: "abandoned draft",
+    draftMutable: true,
+  });
+  await clock.advance(11 * 60_000);
+  assert.equal((await restartedOutbox.list()).length, 0);
+  assert.equal((await restartedOutbox.listFailures()).length, 0);
+
+  // 3. Head-of-line transient failure stops FIFO lane so second message never overtakes first.
+  await restartedOutbox.register({
+    clientMessageId: "cm-head-fail",
+    userId: "u1",
+    tabId: 62,
+    channelId: "ch-62",
+    body: "first",
+  });
+  await restartedOutbox.register({
+    clientMessageId: "cm-second-wait",
+    userId: "u1",
+    tabId: 62,
+    channelId: "ch-62",
+    body: "second",
+  });
+  await restartedOutbox.flushForTab(62);
+  assert.deepEqual(delivered, [], "second message must not overtake failed head message");
+
+  // 4. HTTP 426 calls onUpgradeRequired and does not record a generic outbox failure.
+  await restartedOutbox.register({
+    clientMessageId: "cm-426",
+    userId: "u1",
+    tabId: 63,
+    channelId: "ch-63",
+    body: "old build",
+  });
+  await restartedOutbox.flushForTab(63);
+  assert.equal(upgradeCalls, 1);
+  assert.equal((await restartedOutbox.listFailures()).length, 0);
+});

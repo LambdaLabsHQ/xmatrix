@@ -180,7 +180,7 @@ function mergeChannels(
     // a sparse or older catalog row (and losing tags and busy status).
     // They race live messages too: the ones that got ahead of this read are
     // applied to what it says, in the order they came.
-    const read = settle(mergeChannelListHydratedFields(prior, channel));
+    const read = settle(mergeChannelListHydratedFields(prior, channel, "partial", { monotonicProgress: false }));
     const merged = prior ? aheadOfRead(prior, read, outdated(channel)) : read;
     if (prior && (merged === prior || sameValue(prior, merged))) continue;
     changed = true;
@@ -296,12 +296,14 @@ export function isChannelRevokedOrMissingError(error: unknown): boolean {
  * query cache rather than in state so the model can read them for any Space
  * without this component having to report upward.
  */
-function SpaceCatalogRoot({ token, userId, spaceId, onData, enabled }: {
+function SpaceCatalogRoot({ token, userId, spaceId, onData, onAccessDenied, onCompleteCatalog, enabled }: {
   enabled: boolean;
   token: string;
   userId: string;
   spaceId: string;
   onData: (data: InfiniteData<ChannelSnapshotCatalogPage, unknown>) => void;
+  onAccessDenied?: (spaceId: string) => void;
+  onCompleteCatalog?: (spaceId: string, channelIds: ReadonlySet<string>) => void;
 }): null {
   const tokenRef = useRef(token);
   tokenRef.current = token;
@@ -322,8 +324,21 @@ function SpaceCatalogRoot({ token, userId, spaceId, onData, enabled }: {
   // observed result too so the entity table cannot miss that first success.
   const data = rootCatalog.data;
   useEffect(() => {
-    if (data) onData(data);
-  }, [data, onData]);
+    if (!data) return;
+    onData(data);
+    if (data.pages.length > 0 && data.pages.at(-1)?.nextCursor === null && onCompleteCatalog) {
+      const ids = new Set<string>();
+      for (const page of data.pages) {
+        for (const row of page.rows) ids.add(row.channel.id);
+      }
+      onCompleteCatalog(spaceId, ids);
+    }
+  }, [data, onCompleteCatalog, onData, spaceId]);
+  useEffect(() => {
+    if (rootCatalog.isError && isChannelRevokedOrMissingError(rootCatalog.error)) {
+      onAccessDenied?.(spaceId);
+    }
+  }, [onAccessDenied, rootCatalog.error, rootCatalog.isError, spaceId]);
   return null;
 }
 
@@ -347,6 +362,10 @@ export function useChannelCatalogPaging(input: {
   setSelectedChannelId: Dispatch<SetStateAction<string | null>>;
   /** Called when an explicit route-channel resolve confirms the channel is missing or unauthorized (401/403/404). */
   onRouteChannelMissing?: (channelId: string, spaceId?: string | null) => void;
+  /** Called when a Space's root catalog request fails with 401/403/404. */
+  onSpaceCatalogDenied?: (spaceId: string) => void;
+  /** Called when a Space's complete root catalog (`nextCursor === null`) settles. */
+  onSpaceCatalogSettled?: (spaceId: string, channelIds: ReadonlySet<string>) => void;
 }): ChannelCatalogPagingModel {
   const {
     token,
@@ -362,6 +381,8 @@ export function useChannelCatalogPaging(input: {
     viewerReads,
     setSelectedChannelId,
     onRouteChannelMissing,
+    onSpaceCatalogDenied,
+    onSpaceCatalogSettled,
   } = input;
   const auth = useAuth();
   const userId = auth.user?.id ?? "";
@@ -450,9 +471,16 @@ export function useChannelCatalogPaging(input: {
     Fragment,
     null,
     ...loadedSpaceIds.map((id) => createElement(SpaceCatalogRoot, {
-      key: id, token: token ?? "", userId, spaceId: id, onData: commitCatalogData, enabled: backgroundReady,
+      key: id,
+      token: token ?? "",
+      userId,
+      spaceId: id,
+      onData: commitCatalogData,
+      onAccessDenied: onSpaceCatalogDenied,
+      onCompleteCatalog: onSpaceCatalogSettled,
+      enabled: backgroundReady,
     })),
-  ), [backgroundReady, commitCatalogData, loadedSpaceIds, token, userId]);
+  ), [backgroundReady, commitCatalogData, loadedSpaceIds, onSpaceCatalogDenied, onSpaceCatalogSettled, token, userId]);
 
   useEffect(() => client.getQueryCache().subscribe((event) => {
     if (event.type !== "added" && event.type !== "removed" && event.type !== "updated") return;

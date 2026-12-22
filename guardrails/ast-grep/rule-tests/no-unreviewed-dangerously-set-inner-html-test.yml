@@ -1,0 +1,5 @@
+id: no-unreviewed-dangerously-set-inner-html
+valid:
+  - 'const el = <div className="safe">{text}</div>;'
+invalid:
+  - 'const el = <div dangerouslySetInnerHTML={{ __html: raw }} />;'

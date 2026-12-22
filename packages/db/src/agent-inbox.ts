@@ -4,6 +4,7 @@ import type { QueryResultRow } from "pg";
 import type { DatabasePlacementContext } from "./context.js";
 import type { AuthorityDatabase, DatabaseTransaction } from "./contracts.js";
 import { MessageAuthorityError } from "./message-authority-error.js";
+import { retryTransactionBeforeCommit } from "./transaction-recovery.js";
 
 const DEFAULT_PENDING_LIMIT = 100;
 const MAX_PENDING_LIMIT = 500;
@@ -147,15 +148,14 @@ export class PostgresAgentInboxRepository {
     statement: "single_read" | undefined,
     fn: (tx: DatabaseTransaction) => Promise<T>,
   ): Promise<T> {
-    return this.#database.transaction(
-      {
-        requestId,
-        operation,
-        ...(statement ? { statement } : {}),
-        ...(placement ? { placement } : {}),
-      },
-      fn,
-    );
+    const context = {
+      requestId,
+      operation,
+      ...(statement ? { statement } : {}),
+      ...(placement ? { placement } : {}),
+    };
+    if (statement === "single_read") return this.#database.transaction(context, fn);
+    return retryTransactionBeforeCommit(this.#database, context, fn);
   }
 
   async enqueue(input: EnqueueAgentInboxInput): Promise<{ inserted: boolean }> {

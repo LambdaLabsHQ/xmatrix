@@ -26,11 +26,11 @@ test('DingTalk dormant drain resolves current source, verifies native authority 
   assert.doesNotMatch(JSON.stringify(event),/MemberCase|owner|native-token|original/);
   f.state.active=false;await f.run();assert.deepEqual(f.states,['done','obsolete']);assert.equal(f.calls.length,2);
 });
-test('DingTalk dormant drain retries a failed effect with identical IDs and is obsolete when the source retires after it',async () => {
+test('DingTalk dormant drain retries a failed effect with identical IDs and stays done when the source retires after append',async () => {
   const f = fixture();f.state.failAppend=true;await f.run();assert.deepEqual(f.states,['retry']);assert.equal(f.stored.size,0);
   f.state.failAppend=false;await f.run();assert.equal(f.stored.size,1);assert.deepEqual(f.states,['retry','done']);
   const ids = f.calls.filter(v => typeof v==='object').map(v => v.eventId);assert.equal(ids.length,2);assert.equal(new Set(ids).size,1);
-  const g = fixture();g.state.revokedAfterAppend=true;await g.run();assert.deepEqual(g.states,['obsolete']);assert.equal(g.stored.size,1);
+  const g = fixture();g.state.revokedAfterAppend=true;await g.run();assert.deepEqual(g.states,['done']);assert.equal(g.stored.size,1);
 });
 test('DingTalk dormant drain times out ignored native verification and suppresses every later effect',async () => {
   const f = fixture();let release,signal;

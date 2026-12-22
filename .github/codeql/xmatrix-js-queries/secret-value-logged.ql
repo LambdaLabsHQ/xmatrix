@@ -13,6 +13,7 @@
 
 import javascript
 
+bindingset[name]
 private predicate looksLikeSecretName(string name) {
   name.regexpMatch("(?i).*(secret|private_?key|api_?key|access_?token|refresh_?token|bearer_?token|password|passwd|credential_?value).*") and
   not name.regexpMatch("(?i).*(sha256|hash|digest|id|alias|name|count|len|length|present|exists|configured|required|missing|expired|invalid|status|kind|type|header|env|key_name|secret_name|token_kind|redacted|masked).*")

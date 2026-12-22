@@ -7,6 +7,7 @@ import {
   messagePositionBetween,
   PAGE_BODY_SAFETY_MAX_BYTES,
   PAGE_BODY_SAFETY_MAX_MIB,
+  reassemblePageMarkdownFromBlocks,
   sha256Hex,
   utf8ByteLength,
   type ContainerBlockEventKind,
@@ -31,6 +32,12 @@ import {
 import { inActiveSpace, readInActiveSpace } from "./active-space.js";
 import { recordBlockRevisionMutation } from "./block-revision-control.js";
 import type { BlockActorRef, ContainerBlockEventRecord, ContainerBlockPlacement } from "./block-store.js";
+import { syncChannelDocumentBlockInTx } from "./document-comment-control.js";
+import { openDocumentCrdt } from "./document-crdt.js";
+import { reanchorSourceSpansInTx } from "./document-source-spans.js";
+import { bumpChannelContentRevision } from "./message-move.js";
+import { readActivePageBlocks } from "./page-block-storage.js";
+import { reanchorPageCommentsInTx } from "./page-comments.js";
 
 /**
  * Phase 4 Cross-Container Block Placement authority (design page `bdc4bf6c`
@@ -1517,6 +1524,103 @@ export class PostgresBlockPlacementRepository {
         maxRows: 0,
       });
 
+      const transferredBody = extractBodyText(block);
+      const transferAuthorKind: "user" | "agent" | "app" | "system" =
+        block.author_kind === "agent" || block.author_kind === "app" || block.author_kind === "system"
+          ? block.author_kind
+          : "user";
+      const transferActorRef: BlockActorRef = {
+        kind: actor.actorKind,
+        id: actor.actorId,
+        ...((input.principal.kind === "user" || input.principal.kind === "agent") && input.principal.label
+          ? { label: input.principal.label.slice(0, 200) }
+          : {}),
+      };
+
+      // Keep unified `channel_document_blocks` and `channel_content_counters`/`channel_documents`
+      // synchronized across home transfers.
+      if (oldHomeKind === "channel") {
+        await tx.query({
+          name: "block_placement_transfer_delete_old_doc_block_v1",
+          text: `DELETE FROM data.channel_document_blocks
+            WHERE space_id = $1 AND channel_id = $2 AND block_id = $3`,
+          values: [spaceId, oldHomeId, blockId],
+          maxRows: 0,
+        });
+        await bumpChannelContentRevision(tx, {
+          name: "block_placement_transfer_old_channel_rev_v1",
+          spaceId,
+          channelId: oldHomeId,
+          delta: 1,
+          now,
+        });
+      }
+      if (newHomeAccess.containerKind === "channel") {
+        await syncChannelDocumentBlockInTx(tx, {
+          spaceId,
+          channelId: targetContainerId,
+          blockId,
+          position: newPos.position,
+          legacySequence: nextSequence,
+          blockKind: normalizeBlockKind(block.block_kind, "channel"),
+          body: transferredBody,
+          entityVersion: Number(block.entity_version),
+          authorKind: transferAuthorKind,
+          authorId: block.author_id,
+          archivedAt: null,
+          now,
+        });
+        await bumpChannelContentRevision(tx, {
+          name: "block_placement_transfer_new_channel_rev_v1",
+          spaceId,
+          channelId: targetContainerId,
+          delta: 1,
+          now,
+        });
+      }
+      // Keep `data.pages` / `data.page_revisions` / `crdt_state` aligned when transferring
+      // into or out of a Page home.
+      if (newHomeAccess.containerKind === "page") {
+        // Ensure a matching `block_revisions` row exists at `entity_version` so
+        // `readActivePageBlocks` includes the newly homed block immediately.
+        await tx.query({
+          name: "block_placement_transfer_seed_block_revision_v1",
+          text: `INSERT INTO data.block_revisions (
+              space_id, block_id, revision, kind, body, payload_bundle_base64,
+              content_hash, based_on_revision, authors_json, source_container_id,
+              source_execution_id, created_at, updated_at
+            )
+            VALUES ($1,$2,$3,'create',$4,$5,$6,NULL,$7::jsonb,$8,NULL,$9::timestamptz,$9::timestamptz)
+            ON CONFLICT (space_id, block_id, revision) DO NOTHING`,
+          values: [
+            spaceId,
+            blockId,
+            Number(block.entity_version),
+            transferredBody,
+            block.payload_bundle_base64,
+            block.content_hash,
+            JSON.stringify([{ kind: transferAuthorKind, id: block.author_id }]),
+            targetContainerId,
+            now,
+          ],
+          maxRows: 0,
+        });
+        await this.syncHomePageRevisionInTx(tx, {
+          spaceId,
+          pageId: targetContainerId,
+          actor: transferActorRef,
+          now,
+        });
+      }
+      if (oldHomeKind === "page" && !keepInOldHome) {
+        await this.syncHomePageRevisionInTx(tx, {
+          spaceId,
+          pageId: oldHomeId,
+          actor: transferActorRef,
+          now,
+        });
+      }
+
       const event = await insertPlacementEvent(tx, {
         spaceId,
         containerId: targetContainerId,
@@ -1752,6 +1856,43 @@ export class PostgresBlockPlacementRepository {
         blockKind,
         occurredAt: now,
       });
+
+      // Keep `data.pages.head_revision`, `data.page_revisions`, `crdt_state`, and
+      // anchored page comments consistent with `data.messages` in the same tx.
+      if (homeContainerKind === "page") {
+        await this.syncHomePageRevisionInTx(tx, {
+          spaceId,
+          pageId: homeContainerId,
+          actor: actorRef,
+          now,
+        });
+      } else {
+        await syncChannelDocumentBlockInTx(tx, {
+          spaceId,
+          channelId: homeContainerId,
+          blockId,
+          position: block.position && block.position.length > 0
+            ? block.position
+            : defaultMessagePosition(Number(block.timeline_sequence)),
+          legacySequence: Number(block.timeline_sequence),
+          blockKind,
+          body: input.body,
+          entityVersion: nextVersion,
+          authorKind: (block.author_kind === "agent" || block.author_kind === "app" || block.author_kind === "system")
+            ? block.author_kind
+            : "user",
+          authorId: block.author_id,
+          archivedAt: null,
+          now,
+        });
+        await bumpChannelContentRevision(tx, {
+          name: "block_placement_edit_channel_rev_v1",
+          spaceId,
+          channelId: homeContainerId,
+          delta: 1,
+          now,
+        });
+      }
 
       const nonHomeRows = await tx.query<QueryResultRow & { container_id: string; container_kind: string }>({
         name: "block_placement_list_non_home_v1",
@@ -2022,6 +2163,154 @@ export class PostgresBlockPlacementRepository {
 
       return { homeContainerId, homeContainerKind, targets };
     });
+  }
+
+  /**
+   * Resolves the joint-authorized Human audience for a container placement
+   * structural change (`place`, `move`, `unplace`, `transfer_home`).
+   * Never returns Agent instances and never writes `data.delivery_cursors`.
+   */
+  async resolveContainerFanoutAudience(input: {
+    requestId: string;
+    spaceId: string;
+    containerId: string;
+    containerKind: ContainerKind;
+    homeContainerId?: string;
+    homeContainerKind?: ContainerKind;
+  }): Promise<string[]> {
+    const requestId = bounded(input.requestId, "requestId");
+    const spaceId = bounded(input.spaceId, "spaceId");
+    const containerId = bounded(input.containerId, "containerId");
+    const homeContainerId = input.homeContainerId ? bounded(input.homeContainerId, "homeContainerId") : undefined;
+
+    return this.readInSpace(requestId, "block.placement.container_audience", spaceId, async (tx) => {
+      const containerUsers = await loadReadableHumanUserIds(
+        tx, spaceId, containerId, input.containerKind,
+      );
+      if (!homeContainerId || homeContainerId === containerId || !input.homeContainerKind) {
+        return [...containerUsers];
+      }
+      const homeUsers = await loadReadableHumanUserIds(
+        tx, spaceId, homeContainerId, input.homeContainerKind,
+      );
+      const joint: string[] = [];
+      for (const userId of containerUsers) {
+        if (homeUsers.has(userId)) joint.push(userId);
+      }
+      return joint;
+    });
+  }
+
+  /**
+   * Advances `data.pages.head_revision`, mirrors `data.page_revisions`, refreshes
+   * `crdt_state`, and reanchors page comments / source spans inside the caller's
+   * transaction whenever a Page-homed block mutates via `block-placement-control`.
+   */
+  private async syncHomePageRevisionInTx(
+    tx: DatabaseTransaction,
+    input: {
+      spaceId: string;
+      pageId: string;
+      actor: BlockActorRef;
+      now: string;
+    },
+  ): Promise<number | null> {
+    const pageRows = await tx.query<QueryResultRow & {
+      head_revision: string | number;
+      storage_mode: string | null;
+      crdt_state: Buffer | null;
+    }>({
+      name: "block_placement_sync_page_lock_v1",
+      text: `SELECT head_revision, storage_mode, crdt_state
+        FROM data.pages
+        WHERE space_id = $1 AND page_id = $2
+        FOR UPDATE`,
+      values: [input.spaceId, input.pageId],
+      maxRows: 1,
+    });
+    const pageRow = pageRows[0];
+    if (!pageRow) return null;
+
+    const headRevision = Number(pageRow.head_revision);
+    const prevRevRows = await tx.query<QueryResultRow & { body: string } | (QueryResultRow & { body: string })>({
+      name: "block_placement_sync_page_prev_rev_v1",
+      text: `SELECT body FROM data.page_revisions
+        WHERE space_id = $1 AND page_id = $2 AND revision = $3
+        LIMIT 1`,
+      values: [input.spaceId, input.pageId, headRevision],
+      maxRows: 1,
+    });
+    const previousBody = typeof prevRevRows[0]?.body === "string" ? prevRevRows[0].body : null;
+
+    const activeBlocks = await readActivePageBlocks(tx, input.spaceId, input.pageId);
+    const nextBody = reassemblePageMarkdownFromBlocks(activeBlocks);
+
+    const nextRevRow = (
+      await tx.query<QueryResultRow & { next: string }>({
+        name: "block_placement_sync_page_next_rev_v1",
+        text: `SELECT (COALESCE(MAX(revision), 0) + 1)::text AS next
+          FROM data.page_revisions
+          WHERE space_id = $1 AND page_id = $2`,
+        values: [input.spaceId, input.pageId],
+        maxRows: 1,
+      })
+    )[0]!;
+    const nextRevision = Math.max(headRevision + 1, Number(nextRevRow.next));
+    const authorEntry = {
+      kind: input.actor.kind === "agent" ? "agent" : "user",
+      id: input.actor.id,
+      label: input.actor.label ?? input.actor.id,
+      ...(input.actor.ownerUserId ? { ownerUserId: input.actor.ownerUserId } : {}),
+    };
+    await tx.query({
+      name: "block_placement_sync_page_insert_rev_v1",
+      text: `INSERT INTO data.page_revisions (
+          space_id, page_id, revision, body, authors_json,
+          conversation_ids, kind, based_on_revision, created_at, changed_blocks, cursor_anchor_json
+        )
+        VALUES ($1,$2,$3,$4,$5::jsonb,'{}'::text[],'edit',$6,$7,NULL,NULL)`,
+      values: [
+        input.spaceId,
+        input.pageId,
+        nextRevision,
+        nextBody,
+        JSON.stringify([authorEntry]),
+        headRevision,
+        input.now,
+      ],
+      maxRows: 0,
+    });
+
+    const previousDoc = previousBody !== null ? openDocumentCrdt(previousBody, pageRow.crdt_state) : undefined;
+    const document = previousDoc?.advance(nextBody) ?? openDocumentCrdt(nextBody);
+    await tx.query({
+      name: "block_placement_sync_page_head_v1",
+      text: `UPDATE data.pages
+        SET head_revision = $3,
+            crdt_state = $4,
+            version = version + 1,
+            updated_at = $5
+        WHERE space_id = $1 AND page_id = $2`,
+      values: [input.spaceId, input.pageId, nextRevision, document.encode(), input.now],
+      maxRows: 0,
+    });
+
+    if (previousBody !== null && previousBody !== nextBody) {
+      const change = {
+        spaceId: input.spaceId,
+        pageId: input.pageId,
+        previousBody,
+        nextBody,
+        document,
+        previousRevision: headRevision,
+        revision: nextRevision,
+        now: input.now,
+      };
+      await reanchorPageCommentsInTx(tx, change);
+      await reanchorSourceSpansInTx(tx, change);
+    }
+
+    return nextRevision;
   }
 
   private projectAuthorizedBlocks(

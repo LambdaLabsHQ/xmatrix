@@ -42,7 +42,7 @@ import {
   type DesktopBridge,
 } from "@/lib/desktop/bridge";
 import { requestCliSessionExchange } from "@/lib/desktop/session-exchange";
-import { AppSignInRefused, authorizeAppWithApple, signInAppWithExistingSession, signInAppWithProvider } from "@/lib/app-sign-in";
+import { AppSignInRefused, authorizeAppWithApple, hasSignedOutInApp, signInAppWithExistingSession, signInAppWithProvider } from "@/lib/app-sign-in";
 import { withCurrentSignupSourcePath } from "@/lib/signup-source";
 import { LoginEmailField, useLoginEmail } from "@/components/auth/login-email";
 import { NEW_ACCOUNT_FLAG } from "@/components/auth/new-account-step";
@@ -339,13 +339,14 @@ function LoginContent() {
     if (existingAppSignInRef.current || authLoading || user || cliMode || !desktopBridge?.authorizeInBrowser) return;
     existingAppSignInRef.current = true;
     const bridge = desktopBridge;
+    const attempt = ++appSignInAttemptRef.current;
     let cancelled = false;
     void signInAppWithExistingSession(bridge).then(async (signedIn) => {
-      if (cancelled || !signedIn) return;
+      if (cancelled || attempt !== appSignInAttemptRef.current || !signedIn) return;
       setSignedInPath(signedIn.newAccount && !nextPath ? `/app?${NEW_ACCOUNT_FLAG}=1` : nextPath || "/app");
       await setSessionFromAuthResponseRef.current(signedIn.session);
     }).catch((signInError: unknown) => {
-      if (cancelled || isAbort(signInError)) return;
+      if (cancelled || attempt !== appSignInAttemptRef.current || isAbort(signInError)) return;
     });
     return () => {
       cancelled = true;
@@ -830,7 +831,7 @@ function LoginContent() {
     setError("");
     await runProvider(provider, async () => {
       try {
-        const signedIn = await signInAppWithProvider(bridge, provider);
+        const signedIn = await signInAppWithProvider(bridge, provider, { ephemeral: hasSignedOutInApp() });
         if (attempt !== appSignInAttemptRef.current) return "done";
         setSignedInPath(signedIn.newAccount && !nextPath ? `/app?${NEW_ACCOUNT_FLAG}=1` : nextPath || "/app");
         await setSessionFromAuthResponse(signedIn.session);
@@ -850,6 +851,7 @@ function LoginContent() {
   /* The browser tab may simply be closed; the app stops waiting for it here. */
   function stopWaitingForBrowser() {
     appSignInAttemptRef.current += 1;
+    void desktopBridge?.cancelBrowserAuth?.().catch(() => undefined);
     providerStep.reset();
   }
 

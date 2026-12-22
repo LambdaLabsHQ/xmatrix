@@ -8,7 +8,7 @@ import { ACTIVE_RUN_STATUS_SQL, canonicalRegistrationHarness, currentRoutingQuot
   type SpaceAgentRegistrationKey, type AgentInstanceOfflineReason, type OfflineMachine, type QuotaExhausted, hasControlCharacter,
 } from "@xmatrix/protocol";
 import type { QueryResultRow } from "pg";
-import type { DatabaseTransaction } from "./contracts.js";
+import type { AuthorityDatabase, DatabaseTransaction } from "./contracts.js";
 import { retryTransactionBeforeCommit } from "./transaction-recovery.js";
 import { RegistrationAccessError, registrationRouteRefusal } from "./agent-registration-errors.js";
 import { registrationInstructionsSpawnFields } from "./registration-instructions-spawn.js";
@@ -117,6 +117,44 @@ const PERMANENT_WAKE_REFUSALS: ReadonlySet<string> = new Set(PERMANENT_WAKE_REFU
  * for now: the Instance keeps resting with `rest_reason='machine_offline'`,
  * which its Channel shows, and the machine's reconnect wakes it then. */
 export const MACHINE_OFFLINE_REST_REASON: AgentInstanceOfflineReason = "machine_offline";
+
+/**
+ * Clears a stranded `rest_reason = 'machine_offline'` (and its `wakeAwaitingMessageId`
+ * hint) when the machine reconnects and no wakeable message remains in the Channel (`D5-14`).
+ */
+export async function clearMachineOfflineRestReason(
+  database: AuthorityDatabase,
+  input: { requestId: string; instanceId: string; channelId: string },
+): Promise<boolean> {
+  const rows = await database.transaction(
+    { requestId: input.requestId, operation: "registration.machine.clear-offline-rest" },
+    async (tx) => {
+      const cleared = await tx.query<{ instance_id: string; run_id: string }>({
+        name: "registration_clear_machine_offline_rest_v1",
+        text: `UPDATE data.instances
+          SET rest_reason = NULL, version = version + 1, updated_at = clock_timestamp()
+          WHERE instance_id = $1 AND channel_id = $2
+            AND rest_state IN ('sleeping', 'interrupted') AND rest_reason = $3
+          RETURNING instance_id, run_id`,
+        values: [input.instanceId, input.channelId, MACHINE_OFFLINE_REST_REASON],
+        maxRows: 1,
+      });
+      if (cleared[0]?.run_id) {
+        await tx.query({
+          name: "registration_clear_wake_awaiting_message_v1",
+          text: `UPDATE data.runs
+            SET metadata_json = metadata_json - 'wakeAwaitingMessageId',
+                version = version + 1, updated_at = clock_timestamp()
+            WHERE run_id = $1 AND metadata_json ? 'wakeAwaitingMessageId'`,
+          values: [cleared[0].run_id],
+          maxRows: 0,
+        });
+      }
+      return cleared;
+    },
+  );
+  return rows.length > 0;
+}
 
 /** A resting Instance whose wake failed stays in its Channel as `wake_failed`
  * with the reason (`$2`); nothing but an explicit `:reborn` resumes it. */
@@ -356,24 +394,41 @@ export class PostgresRegistrationRebornRepository extends RegistrationPreparatio
     const needsDeclaredModels = Boolean(key && ownReg?.own_configuration && metadata.useRuntimeDefaultModel !== true);
     const { facts, ownDeclaration } = key ? await this.directory.transaction({ requestId: commandId,
       operation: "registration.switch.quota", statement: "single_read" }, async tx => {
-      const facts = await tx.query({
-        name: "registration_switch_quota_v3", text: `SELECT m.owner_user_id,m.machine_id,m.name,e.harness IS NOT NULL AS declared,
-            EXISTS (SELECT 1 FROM data.machine_daemons d WHERE d.owner_user_id=m.owner_user_id
-              AND d.machine_id=m.machine_id AND d.status='online') AS online,
-            EXISTS (SELECT 1 FROM data.machine_daemons d WHERE d.owner_user_id=m.owner_user_id
-              AND d.machine_id=m.machine_id AND d.status='online' AND d.capabilities_json ? 'machine_routing_effort_v1') AS carries_effort,
-            ${registrationQuotaColumns("q")}
-          FROM data.machines m
-          LEFT JOIN control.agent_registration_environments e ON e.owner_user_id=m.owner_user_id
-            AND e.machine_id=m.machine_id AND e.harness=$3
-          ${currentRegistrationQuotaJoin("q")}
-          WHERE (m.owner_user_id,m.machine_id) IN (SELECT * FROM unnest($1::text[],$2::text[])) AND m.retired_at IS NULL`,
-        values: [machines.map(item => item.ownerUserId), machines.map(item => item.machineId), key.harness],
-        maxRows: 100 });
-      const ownDeclaration = needsDeclaredModels ? (await tx.query({
-        name: "registration_switch_own_environment_v1",
-        text: `SELECT declaration_json FROM control.agent_registration_environments WHERE owner_user_id=$1 AND machine_id=$2 AND harness=$3`,
-        values: [key.ownerUserId, key.machineId, key.harness], maxRows: 1 }))[0]?.declaration_json : undefined;
+      const payloadRows = await tx.query<{ facts_json: QueryResultRow[] | null; own_declaration: unknown }>({
+        name: "registration_switch_quota_v4", text: `WITH machine_facts AS (
+            SELECT m.owner_user_id,m.machine_id,m.name,e.harness IS NOT NULL AS declared,
+              EXISTS (SELECT 1 FROM data.machine_daemons d WHERE d.owner_user_id=m.owner_user_id
+                AND d.machine_id=m.machine_id AND d.status='online') AS online,
+              EXISTS (SELECT 1 FROM data.machine_daemons d WHERE d.owner_user_id=m.owner_user_id
+                AND d.machine_id=m.machine_id AND d.status='online' AND d.capabilities_json ? 'machine_routing_effort_v1') AS carries_effort,
+              ${registrationQuotaColumns("q")}
+            FROM data.machines m
+            LEFT JOIN control.agent_registration_environments e ON e.owner_user_id=m.owner_user_id
+              AND e.machine_id=m.machine_id AND e.harness=$3
+            ${currentRegistrationQuotaJoin("q")}
+            WHERE (m.owner_user_id,m.machine_id) IN (SELECT * FROM unnest($1::text[],$2::text[])) AND m.retired_at IS NULL
+            LIMIT 100
+          ), own_env AS (
+            SELECT declaration_json
+            FROM control.agent_registration_environments
+            WHERE $4::boolean AND owner_user_id=$5 AND machine_id=$6 AND harness=$3
+            LIMIT 1
+          )
+          SELECT
+            COALESCE((SELECT jsonb_agg(to_jsonb(mf)) FROM machine_facts mf), '[]'::jsonb) AS facts_json,
+            (SELECT declaration_json FROM own_env) AS own_declaration`,
+        values: [
+          machines.map(item => item.ownerUserId),
+          machines.map(item => item.machineId),
+          key.harness,
+          needsDeclaredModels,
+          key.ownerUserId,
+          key.machineId,
+        ],
+        maxRows: 1 });
+      const row0 = payloadRows[0];
+      const facts = Array.isArray(row0?.facts_json) ? row0.facts_json : [];
+      const ownDeclaration = needsDeclaredModels ? row0?.own_declaration : undefined;
       return { facts, ownDeclaration };
     }) : { facts: [], ownDeclaration: undefined };
     const nameCount = new Map<string, number>();
@@ -745,6 +800,9 @@ export class PostgresRegistrationRebornRepository extends RegistrationPreparatio
       ...(originalRuntimeModel !== undefined ? { originalRuntimeModel } : {}),
       ...(source.handedOff ? { resumeAfterHandoff: true } : {}),
       ...(source.managedWorkspaceKey ? { managedWorkspaceKey: source.managedWorkspaceKey } : {}),
+      ...(source.managedWorkspaceKey && !source.remoteRepo && source.checkedOutRepos.length > 0
+        ? { checkedOutRepos: source.checkedOutRepos }
+        : {}),
       ...(source.remoteRepo ? { remoteRepo: source.remoteRepo, runWorktree: true } : {}) };
     // The successor records the predecessor's Workspace columns verbatim. A
     // registered repo launch records its managed key as its cwd; only a Run
@@ -1433,6 +1491,11 @@ export class PostgresRegistrationRebornRepository extends RegistrationPreparatio
       hostname: typeof metadata.hostname === "string" ? metadata.hostname : undefined,
       hostId: typeof metadata.hostId === "string" ? metadata.hostId : undefined,
       managedWorkspaceKey: typeof metadata.managedWorkspaceKey === "string" ? metadata.managedWorkspaceKey : undefined,
+      checkedOutRepos: Array.isArray(metadata.checkedOutRepos)
+        ? metadata.checkedOutRepos
+            .filter((entry): entry is string => typeof entry === "string" && entry.trim().length > 0 && entry.length <= 300)
+            .slice(0, 32)
+        : [],
       remoteRepo: typeof metadata.remoteRepo === "string" ? metadata.remoteRepo : undefined,
       routedAs: typeof metadata.routedAs === "string" ? metadata.routedAs : undefined,
       agentName: typeof metadata.agentName === "string" ? metadata.agentName : undefined,

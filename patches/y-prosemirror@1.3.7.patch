@@ -1,0 +1,262 @@
+diff --git a/dist/y-prosemirror.cjs b/dist/y-prosemirror.cjs
+index de4d1e6609bba2ffbc2a57048023cdf5bad44b18..f86996f7a84ec665ca1896c5b7c94965325346a9 100644
+--- a/dist/y-prosemirror.cjs
++++ b/dist/y-prosemirror.cjs
+@@ -760,6 +760,51 @@ class ProsemirrorBinding {
+  * @param {function('removed' | 'added', Y.ID):any} [computeYChange]
+  * @return {PModel.Node | null}
+  */
++const Y_MARKS_ATTRIBUTE = 'ymarks';
++
++const elementMarkJSON = (marks) =>
++  marks
++    .filter(mark => mark.type.name !== 'ychange')
++    .map(mark => mark.toJSON());
++
++const jsonValueEqual = (a, b) => {
++  if (a === b) return true;
++  if (a === null || b === null || typeof a !== typeof b) return false;
++  if (Array.isArray(a) || Array.isArray(b)) {
++    return Array.isArray(a) && Array.isArray(b) && a.length === b.length &&
++      a.every((value, index) => jsonValueEqual(value, b[index]))
++  }
++  if (typeof a === 'object') {
++    const aKeys = Object.keys(a).filter(key => a[key] !== undefined);
++    const bKeys = Object.keys(b).filter(key => b[key] !== undefined);
++    return aKeys.length === bKeys.length && aKeys.every(key =>
++      Object.prototype.hasOwnProperty.call(b, key) && jsonValueEqual(a[key], b[key]))
++  }
++  return false
++};
++
++const yMarksMatchNode = (yMarks, pnode) =>
++  jsonValueEqual(Array.isArray(yMarks) ? yMarks : [], elementMarkJSON(pnode.marks));
++
++const yMarksFromYAttribute = (yMarks, schema) => {
++  if (!Array.isArray(yMarks)) return []
++  const marks = [];
++  for (const json of yMarks) {
++    if (!json || typeof json !== 'object' || Array.isArray(json) || typeof json.type !== 'string') continue
++    try {
++      marks.push(schema.markFromJSON({
++        type: json.type,
++        ...(json.attrs && typeof json.attrs === 'object' && !Array.isArray(json.attrs)
++          ? { attrs: json.attrs }
++          : {})
++      }));
++    } catch (e) {
++      // Ignore marks this schema does not know (an older/newer writer).
++    }
++  }
++  return PModel.Mark.setFrom(marks)
++};
++
+ const createNodeIfNotExists = (
+   el,
+   schema,
+@@ -861,6 +906,8 @@ const createNodeFromYElement = (
+   }
+   try {
+     const attrs = el.getAttributes(snapshot);
++    const yMarks = attrs[Y_MARKS_ATTRIBUTE];
++    delete attrs[Y_MARKS_ATTRIBUTE];
+     if (snapshot !== undefined) {
+       if (!isVisible(/** @type {Y.Item} */ (el._item), snapshot)) {
+         attrs.ychange = computeYChange
+@@ -872,7 +919,11 @@ const createNodeFromYElement = (
+           : { type: 'added' };
+       }
+     }
+-    const node = schema.node(el.nodeName, attrs, children);
++    let node = schema.node(el.nodeName, attrs, children);
++    const marks = yMarksFromYAttribute(yMarks, schema);
++    if (marks.length) {
++      node = node.mark(marks);
++    }
+     meta.mapping.set(el, node);
+     return node
+   } catch (e) {
+@@ -953,6 +1004,10 @@ const createTypeFromElementNode = (node, meta) => {
+       type.setAttribute(key, val);
+     }
+   }
++  const marks = elementMarkJSON(node.marks);
++  if (marks.length) {
++    type.setAttribute(Y_MARKS_ATTRIBUTE, marks);
++  }
+   type.insert(
+     0,
+     normalizePNodeContent(node).map((n) =>
+@@ -985,9 +1040,10 @@ const isObject = (val) => typeof val === 'object' && val !== null;
+  */
+ const equalAttrs = (pattrs, yattrs) => {
+   const keys = Object.keys(pattrs).filter((key) => pattrs[key] !== null);
+-  let eq =
+-    keys.length ===
+-      (yattrs == null ? 0 : Object.keys(yattrs).filter((key) => yattrs[key] !== null).length);
++  const ykeys = yattrs == null
++    ? []
++    : Object.keys(yattrs).filter((key) => key !== Y_MARKS_ATTRIBUTE && yattrs[key] !== null);
++  let eq = keys.length === ykeys.length;
+   for (let i = 0; i < keys.length && eq; i++) {
+     const key = keys[i];
+     const l = pattrs[key];
+@@ -1055,6 +1111,7 @@ const equalYTypePNode = (ytype, pnode) => {
+     const normalizedContent = normalizePNodeContent(pnode);
+     return ytype._length === normalizedContent.length &&
+       equalAttrs(ytype.getAttributes(), pnode.attrs) &&
++      yMarksMatchNode(ytype.getAttributes()[Y_MARKS_ATTRIBUTE], pnode) &&
+       ytype.toArray().every((ychild, i) =>
+         equalYTypePNode(ychild, normalizedContent[i])
+       )
+@@ -1239,10 +1296,18 @@ const updateYFragment = (y, yDomFragment, pNode, meta) => {
+     }
+     // remove all keys that are no longer in pAttrs
+     for (const key in yDomAttrs) {
+-      if (pAttrs[key] === undefined) {
++      if (key !== Y_MARKS_ATTRIBUTE && pAttrs[key] === undefined) {
+         yDomFragment.removeAttribute(key);
+       }
+     }
++    const marks = elementMarkJSON(pNode.marks);
++    if (marks.length) {
++      if (!yMarksMatchNode(yDomAttrs[Y_MARKS_ATTRIBUTE], pNode)) {
++        yDomFragment.setAttribute(Y_MARKS_ATTRIBUTE, marks);
++      }
++    } else if (yDomAttrs[Y_MARKS_ATTRIBUTE] !== undefined) {
++      yDomFragment.removeAttribute(Y_MARKS_ATTRIBUTE);
++    }
+   }
+   // update children
+   const pChildren = normalizePNodeContent(pNode);
+diff --git a/src/plugins/sync-plugin.js b/src/plugins/sync-plugin.js
+index dccfb76918c8c70fe5a5b12372cdabcc9d8c58dd..80e8c24147cbddf3a0be98a28fc18ba5189651c0 100644
+--- a/src/plugins/sync-plugin.js
++++ b/src/plugins/sync-plugin.js
+@@ -686,6 +686,51 @@ export class ProsemirrorBinding {
+  * @param {function('removed' | 'added', Y.ID):any} [computeYChange]
+  * @return {PModel.Node | null}
+  */
++const Y_MARKS_ATTRIBUTE = 'ymarks'
++
++const elementMarkJSON = (marks) =>
++  marks
++    .filter(mark => mark.type.name !== 'ychange')
++    .map(mark => mark.toJSON())
++
++const jsonValueEqual = (a, b) => {
++  if (a === b) return true
++  if (a === null || b === null || typeof a !== typeof b) return false
++  if (Array.isArray(a) || Array.isArray(b)) {
++    return Array.isArray(a) && Array.isArray(b) && a.length === b.length &&
++      a.every((value, index) => jsonValueEqual(value, b[index]))
++  }
++  if (typeof a === 'object') {
++    const aKeys = Object.keys(a).filter(key => a[key] !== undefined)
++    const bKeys = Object.keys(b).filter(key => b[key] !== undefined)
++    return aKeys.length === bKeys.length && aKeys.every(key =>
++      Object.prototype.hasOwnProperty.call(b, key) && jsonValueEqual(a[key], b[key]))
++  }
++  return false
++}
++
++const yMarksMatchNode = (yMarks, pnode) =>
++  jsonValueEqual(Array.isArray(yMarks) ? yMarks : [], elementMarkJSON(pnode.marks))
++
++const yMarksFromYAttribute = (yMarks, schema) => {
++  if (!Array.isArray(yMarks)) return []
++  const marks = []
++  for (const json of yMarks) {
++    if (!json || typeof json !== 'object' || Array.isArray(json) || typeof json.type !== 'string') continue
++    try {
++      marks.push(schema.markFromJSON({
++        type: json.type,
++        ...(json.attrs && typeof json.attrs === 'object' && !Array.isArray(json.attrs)
++          ? { attrs: json.attrs }
++          : {})
++      }))
++    } catch (e) {
++      // Ignore marks this schema does not know (an older/newer writer).
++    }
++  }
++  return PModel.Mark.setFrom(marks)
++}
++
+ const createNodeIfNotExists = (
+   el,
+   schema,
+@@ -787,6 +832,8 @@ export const createNodeFromYElement = (
+   }
+   try {
+     const attrs = el.getAttributes(snapshot)
++    const yMarks = attrs[Y_MARKS_ATTRIBUTE]
++    delete attrs[Y_MARKS_ATTRIBUTE]
+     if (snapshot !== undefined) {
+       if (!isVisible(/** @type {Y.Item} */ (el._item), snapshot)) {
+         attrs.ychange = computeYChange
+@@ -798,7 +845,11 @@ export const createNodeFromYElement = (
+           : { type: 'added' }
+       }
+     }
+-    const node = schema.node(el.nodeName, attrs, children)
++    let node = schema.node(el.nodeName, attrs, children)
++    const marks = yMarksFromYAttribute(yMarks, schema)
++    if (marks.length) {
++      node = node.mark(marks)
++    }
+     meta.mapping.set(el, node)
+     return node
+   } catch (e) {
+@@ -879,6 +930,10 @@ const createTypeFromElementNode = (node, meta) => {
+       type.setAttribute(key, val)
+     }
+   }
++  const marks = elementMarkJSON(node.marks)
++  if (marks.length) {
++    type.setAttribute(Y_MARKS_ATTRIBUTE, marks)
++  }
+   type.insert(
+     0,
+     normalizePNodeContent(node).map((n) =>
+@@ -911,9 +966,10 @@ const isObject = (val) => typeof val === 'object' && val !== null
+  */
+ const equalAttrs = (pattrs, yattrs) => {
+   const keys = Object.keys(pattrs).filter((key) => pattrs[key] !== null)
+-  let eq =
+-    keys.length ===
+-      (yattrs == null ? 0 : Object.keys(yattrs).filter((key) => yattrs[key] !== null).length)
++  const ykeys = yattrs == null
++    ? []
++    : Object.keys(yattrs).filter((key) => key !== Y_MARKS_ATTRIBUTE && yattrs[key] !== null)
++  let eq = keys.length === ykeys.length
+   for (let i = 0; i < keys.length && eq; i++) {
+     const key = keys[i]
+     const l = pattrs[key]
+@@ -981,6 +1037,7 @@ const equalYTypePNode = (ytype, pnode) => {
+     const normalizedContent = normalizePNodeContent(pnode)
+     return ytype._length === normalizedContent.length &&
+       equalAttrs(ytype.getAttributes(), pnode.attrs) &&
++      yMarksMatchNode(ytype.getAttributes()[Y_MARKS_ATTRIBUTE], pnode) &&
+       ytype.toArray().every((ychild, i) =>
+         equalYTypePNode(ychild, normalizedContent[i])
+       )
+@@ -1165,10 +1222,18 @@ export const updateYFragment = (y, yDomFragment, pNode, meta) => {
+     }
+     // remove all keys that are no longer in pAttrs
+     for (const key in yDomAttrs) {
+-      if (pAttrs[key] === undefined) {
++      if (key !== Y_MARKS_ATTRIBUTE && pAttrs[key] === undefined) {
+         yDomFragment.removeAttribute(key)
+       }
+     }
++    const marks = elementMarkJSON(pNode.marks)
++    if (marks.length) {
++      if (!yMarksMatchNode(yDomAttrs[Y_MARKS_ATTRIBUTE], pNode)) {
++        yDomFragment.setAttribute(Y_MARKS_ATTRIBUTE, marks)
++      }
++    } else if (yDomAttrs[Y_MARKS_ATTRIBUTE] !== undefined) {
++      yDomFragment.removeAttribute(Y_MARKS_ATTRIBUTE)
++    }
+   }
+   // update children
+   const pChildren = normalizePNodeContent(pNode)

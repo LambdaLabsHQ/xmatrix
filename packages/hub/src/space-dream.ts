@@ -694,7 +694,7 @@ export async function setSpaceDreamRulesPage(
       pageId: normalizedPageId,
       principal,
     });
-    if (page.accessMode !== "open") {
+    if (page.accessMode !== "open" || page.effectivelyRestricted === true) {
       throw new PageControlError(
         "dream_rules_must_be_open",
         403,

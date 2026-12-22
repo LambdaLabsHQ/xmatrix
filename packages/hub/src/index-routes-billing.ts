@@ -9,11 +9,10 @@ import { creditPackRepository, settleCreditPack } from "./billing-credit-packs";
 import {
   productCommandId,
   readBoundedRequestBody,
-  requireAuth,
-  requireHumanAuth,
   requireLiveAgentRun,
-  jsonErrors, requestErrorResponse,
+  requestErrorResponse,
 } from "./index-shared";
+import { hubRouter, PRIVATE_NO_STORE } from "./route-helpers";
 import {
   createStripeBillingPortalSession,
   createStripeCheckoutSession,
@@ -135,44 +134,36 @@ async function applyStripeSubscription(
 export function registerIndexRoutesBilling(app: Hono<{ Bindings: Env }>): void {
   // A deployment without plans has nothing to read, buy or reconcile.
   if (!spaceBilling.metered) return;
-  app.get("/api/spaces/:spaceId/billing", (c) => jsonErrors(c, async () => {
-    const authUser = await requireAuth(c.req.raw, c.env);
+  const r = hubRouter(app, { errors: billingRouteError });
+
+  r.get("/api/spaces/:spaceId/billing", { auth: "any", errors: "json" }, async ({ c, user: authUser }) => {
     const spaceId = c.req.param("spaceId");
     const subject = await billingReadSubject(authUser, () => requireLiveAgentRun(c.env, authUser), spaceId);
     const billing = await billingRepository(c.env).readSpaceBilling({ requestId: crypto.randomUUID(),
       spaceId, actorUserId: subject.userId,
       ...(subject.agentRun ? {} : { itemize: { creditsWaived: spaceId === platformAdminSpaceId(c.env) } }) });
-    if (subject.agentRun) {
-      return c.json(agentSpaceStatus(billing), 200, { "cache-control": "private, no-store" });
-    }
-    return c.json(billing);
-  }));
+    return subject.agentRun ? c.json(agentSpaceStatus(billing), 200, PRIVATE_NO_STORE) : billing;
+  });
 
-  app.post("/api/spaces/:spaceId/billing/redeem", (c) => jsonErrors(c, async () => {
-    try {
-      const user = requireHumanAuth(await requireAuth(c.req.raw, c.env));
-      const digest = await grantCodeDigest((await readBillingJson(c.req.raw)).code);
-      await grantRecipient(c.env, user.id);
-      const spaceId = c.req.param("spaceId");
-      const requestId = crypto.randomUUID();
-      const { grants, billing } = grantRepositories(c.env);
-      await grants.redeem({ requestId, userId: user.id, spaceId, digest });
-      // Always read current billing, including on a retry after a lost response.
-      const current = await billing.readSpaceBilling({ requestId, spaceId, actorUserId: user.id,
-        itemize: { creditsWaived: spaceId === platformAdminSpaceId(c.env) } });
-      return c.json(current, 200, { "cache-control": "private, no-store" });
-    } catch (error) {
-      if (error instanceof ControlError) return postgresControlErrorResponse(error);
-      return billingRouteError(c, error);
-    }
-  }));
+  r.post("/api/spaces/:spaceId/billing/redeem", {
+    auth: "human",
+    headers: PRIVATE_NO_STORE,
+    errors: (c, error) => error instanceof ControlError ? postgresControlErrorResponse(error) : billingRouteError(c, error),
+  }, async ({ c, user }) => {
+    const digest = await grantCodeDigest((await readBillingJson(c.req.raw)).code);
+    await grantRecipient(c.env, user.id);
+    const spaceId = c.req.param("spaceId");
+    const requestId = crypto.randomUUID();
+    const { grants, billing } = grantRepositories(c.env);
+    await grants.redeem({ requestId, userId: user.id, spaceId, digest });
+    // Always read current billing, including on a retry after a lost response.
+    return billing.readSpaceBilling({ requestId, spaceId, actorUserId: user.id,
+      itemize: { creditsWaived: spaceId === platformAdminSpaceId(c.env) } });
+  });
 
-  app.post("/api/spaces/:spaceId/billing/checkout", async (c) => {
+  r.post("/api/spaces/:spaceId/billing/checkout", { auth: "human" }, async ({ c, user: authUser }) => {
     let checkoutIntentId: string | undefined;
-    let actorUserId: string | undefined;
     try {
-      const authUser = requireHumanAuth(await requireAuth(c.req.raw, c.env));
-      actorUserId = authUser.id;
       const body = await readBillingJson(c.req.raw);
       const interval = body.interval;
       const seatQuantity = body.seatQuantity;
@@ -194,138 +185,113 @@ export function registerIndexRoutesBilling(app: Hono<{ Bindings: Env }>): void {
       checkoutIntentId = checkoutIntent.id;
       const { successUrl, cancelUrl } = stripeCheckoutReturnUrls(publicAppOrigin, spaceId);
       const session = await createStripeCheckoutSession({
-        secretKey: c.env.STRIPE_SECRET_KEY,
-        priceId,
-        seatQuantity: checkoutIntent.seatQuantity,
-        successUrl,
-        cancelUrl,
-        spaceId,
-        billingOwnerUserId: authUser.id,
-        checkoutIntentId: checkoutIntent.id,
-        expiresAt: checkoutIntent.expiresAt,
+        secretKey: c.env.STRIPE_SECRET_KEY, priceId, seatQuantity: checkoutIntent.seatQuantity,
+        successUrl, cancelUrl, spaceId, billingOwnerUserId: authUser.id,
+        checkoutIntentId: checkoutIntent.id, expiresAt: checkoutIntent.expiresAt,
         allowPromotionCodes: interval === "month",
       });
       await billingRepository(c.env).recordCheckoutSession({ requestId: crypto.randomUUID(),
         commandId: `stripe-checkout-session:${session.id}`, intentId: checkoutIntent.id, sessionId: session.id });
       return billingUrlResponse(c, "checkoutUrl", session.url);
     } catch (error) {
-      if (checkoutIntentId && actorUserId && error instanceof StripeBillingError) {
+      if (checkoutIntentId && error instanceof StripeBillingError) {
         const spaceId = c.req.param("spaceId");
-        try {
-          await billingRepository(c.env).abandonCheckoutIntent({ requestId: crypto.randomUUID(),
-            commandId: `stripe-checkout-abandon:${checkoutIntentId}`, spaceId, actorUserId, intentId: checkoutIntentId });
-        } catch {
-          // The Stripe error is the user-facing failure. Abandon is recovery.
-        }
+        await billingRepository(c.env).abandonCheckoutIntent({ requestId: crypto.randomUUID(),
+          commandId: `stripe-checkout-abandon:${checkoutIntentId}`, spaceId, actorUserId: authUser.id, intentId: checkoutIntentId })
+          .catch(() => undefined);
       }
-      return billingRouteError(c, error);
+      throw error;
     }
   });
 
-  app.post("/api/spaces/:spaceId/billing/portal", async (c) => {
-    try {
-      const authUser = requireHumanAuth(await requireAuth(c.req.raw, c.env));
-      const publicAppOrigin = billingAppOrigin(c.env);
-      if (!c.env.STRIPE_SECRET_KEY || !c.env.STRIPE_WEBHOOK_SECRET || !publicAppOrigin) return c.json(billingConfigurationError(), 503);
-      const spaceId = c.req.param("spaceId");
-      const reference = await billingRepository(c.env).portalReference({ requestId: crypto.randomUUID(),
-        spaceId, actorUserId: authUser.id });
-      const customerId = reference.customerId;
-      if (typeof customerId !== "string") return c.json({ error: "Billing subscription is unavailable" }, 503);
-      const returnUrl = new URL("/billing", publicAppOrigin);
-      returnUrl.searchParams.set("space", spaceId);
-      const session = await createStripeBillingPortalSession({ secretKey: c.env.STRIPE_SECRET_KEY, customerId, returnUrl: returnUrl.toString() });
-      return billingUrlResponse(c, "portalUrl", session.url);
-    } catch (error) {
-      return billingRouteError(c, error);
-    }
+  r.post("/api/spaces/:spaceId/billing/portal", { auth: "human" }, async ({ c, user: authUser }) => {
+    const publicAppOrigin = billingAppOrigin(c.env);
+    if (!c.env.STRIPE_SECRET_KEY || !c.env.STRIPE_WEBHOOK_SECRET || !publicAppOrigin) return c.json(billingConfigurationError(), 503);
+    const spaceId = c.req.param("spaceId");
+    const reference = await billingRepository(c.env).portalReference({ requestId: crypto.randomUUID(),
+      spaceId, actorUserId: authUser.id });
+    const customerId = reference.customerId;
+    if (typeof customerId !== "string") return c.json({ error: "Billing subscription is unavailable" }, 503);
+    const returnUrl = new URL("/billing", publicAppOrigin);
+    returnUrl.searchParams.set("space", spaceId);
+    const session = await createStripeBillingPortalSession({ secretKey: c.env.STRIPE_SECRET_KEY, customerId, returnUrl: returnUrl.toString() });
+    return billingUrlResponse(c, "portalUrl", session.url);
   });
 
-  app.post("/api/spaces/:spaceId/billing/credits/checkout", async (c) => {
-    try {
-      const user = requireHumanAuth(await requireAuth(c.req.raw, c.env));
-      const origin = billingAppOrigin(c.env);
-      if (!c.env.STRIPE_SECRET_KEY || !c.env.STRIPE_WEBHOOK_SECRET || !c.env.STRIPE_PRO_MONTHLY_PRICE_ID || !origin) return c.json(billingConfigurationError(), 503);
-      const spaceId = c.req.param("spaceId");
-      const repository = creditPackRepository(c.env);
-      const purchase = await repository.create({ requestId: crypto.randomUUID(),
-        commandId: productCommandId(c.req.raw, "credit-pack-checkout"), spaceId, actorUserId: user.id });
-      const urls = stripeCheckoutReturnUrls(origin, spaceId);
-      const session = await createStripeCheckoutSession({ secretKey: c.env.STRIPE_SECRET_KEY,
-        priceId: "credit-pack", seatQuantity: 1, spaceId, billingOwnerUserId: user.id,
-        checkoutIntentId: String(purchase.purchase_id), expiresAt: new Date(purchase.expires_at as string | Date).toISOString(),
-        successUrl: urls.successUrl.replace("checkout=success", "credit_pack_checkout=success")
-          .replace("checkout_session_id=", "credit_pack_session_id="),
-        cancelUrl: urls.cancelUrl.replace("checkout=cancelled", "credit_pack_checkout=cancelled"),
-        allowPromotionCodes: false, creditPack: { credits: Number(purchase.credits), amountCents: Number(purchase.amount_cents),
-          productId: await stripeCreditPackProduct(c.env.STRIPE_SECRET_KEY, c.env.STRIPE_PRO_MONTHLY_PRICE_ID) } });
-      await repository.record({ requestId: crypto.randomUUID(), spaceId,
-        purchaseId: String(purchase.purchase_id), sessionId: session.id });
-      return billingUrlResponse(c, "checkoutUrl", session.url);
-    } catch (error) { return billingRouteError(c, error); }
+  r.post("/api/spaces/:spaceId/billing/credits/checkout", { auth: "human" }, async ({ c, user }) => {
+    const origin = billingAppOrigin(c.env);
+    if (!c.env.STRIPE_SECRET_KEY || !c.env.STRIPE_WEBHOOK_SECRET || !c.env.STRIPE_PRO_MONTHLY_PRICE_ID || !origin) return c.json(billingConfigurationError(), 503);
+    const spaceId = c.req.param("spaceId");
+    const repository = creditPackRepository(c.env);
+    const purchase = await repository.create({ requestId: crypto.randomUUID(),
+      commandId: productCommandId(c.req.raw, "credit-pack-checkout"), spaceId, actorUserId: user.id });
+    const urls = stripeCheckoutReturnUrls(origin, spaceId);
+    const session = await createStripeCheckoutSession({ secretKey: c.env.STRIPE_SECRET_KEY,
+      priceId: "credit-pack", seatQuantity: 1, spaceId, billingOwnerUserId: user.id,
+      checkoutIntentId: String(purchase.purchase_id), expiresAt: new Date(purchase.expires_at as string | Date).toISOString(),
+      successUrl: urls.successUrl.replace("checkout=success", "credit_pack_checkout=success")
+        .replace("checkout_session_id=", "credit_pack_session_id="),
+      cancelUrl: urls.cancelUrl.replace("checkout=cancelled", "credit_pack_checkout=cancelled"),
+      allowPromotionCodes: false, creditPack: { credits: Number(purchase.credits), amountCents: Number(purchase.amount_cents),
+        productId: await stripeCreditPackProduct(c.env.STRIPE_SECRET_KEY, c.env.STRIPE_PRO_MONTHLY_PRICE_ID) } });
+    await repository.record({ requestId: crypto.randomUUID(), spaceId,
+      purchaseId: String(purchase.purchase_id), sessionId: session.id });
+    return billingUrlResponse(c, "checkoutUrl", session.url);
   });
 
-  app.post("/api/spaces/:spaceId/billing/credits/reconcile", async (c) => {
-    try {
-      const user = requireHumanAuth(await requireAuth(c.req.raw, c.env));
-      if (!c.env.STRIPE_SECRET_KEY || !c.env.STRIPE_WEBHOOK_SECRET) return c.json(billingConfigurationError(), 503);
-      const spaceId = c.req.param("spaceId");
-      // Current membership/ownership is checked before contacting Stripe.
-      const status = await billingRepository(c.env).readSpaceBilling({ requestId: crypto.randomUUID(), spaceId, actorUserId: user.id });
-      if (!status.billing.canManage) return c.json({ error: "Space owner permission is required for billing" }, 403);
-      const body = await readBillingJson(c.req.raw);
-      if (typeof body.sessionId !== "string" || !/^cs_[A-Za-z0-9_]{1,240}$/.test(body.sessionId)) return c.json({ error: "Checkout session is invalid" }, 400);
-      await settleCreditPack(c.env, body.sessionId, { spaceId, userId: user.id });
-      return c.json(await billingRepository(c.env).readSpaceBilling({ requestId: crypto.randomUUID(), spaceId, actorUserId: user.id }));
-    } catch (error) { return billingRouteError(c, error); }
+  r.post("/api/spaces/:spaceId/billing/credits/reconcile", { auth: "human" }, async ({ c, user }) => {
+    if (!c.env.STRIPE_SECRET_KEY || !c.env.STRIPE_WEBHOOK_SECRET) return c.json(billingConfigurationError(), 503);
+    const spaceId = c.req.param("spaceId");
+    // Current membership/ownership is checked before contacting Stripe.
+    const status = await billingRepository(c.env).readSpaceBilling({ requestId: crypto.randomUUID(), spaceId, actorUserId: user.id });
+    if (!status.billing.canManage) return c.json({ error: "Space owner permission is required for billing" }, 403);
+    const body = await readBillingJson(c.req.raw);
+    if (typeof body.sessionId !== "string" || !/^cs_[A-Za-z0-9_]{1,240}$/.test(body.sessionId)) return c.json({ error: "Checkout session is invalid" }, 400);
+    await settleCreditPack(c.env, body.sessionId, { spaceId, userId: user.id });
+    return billingRepository(c.env).readSpaceBilling({ requestId: crypto.randomUUID(), spaceId, actorUserId: user.id });
   });
 
-  app.post("/api/spaces/:spaceId/billing/reconcile", async (c) => {
-    try {
-      const authUser = requireHumanAuth(await requireAuth(c.req.raw, c.env));
-      const body = await readBillingJson(c.req.raw);
-      if (!c.env.STRIPE_SECRET_KEY || !c.env.STRIPE_WEBHOOK_SECRET) return c.json(billingConfigurationError(), 503);
-      const spaceId = c.req.param("spaceId");
-      const checkoutSessionId = typeof body.checkoutSessionId === "string" && body.checkoutSessionId.trim()
-        ? body.checkoutSessionId.trim()
-        : null;
-      if (checkoutSessionId) {
-        const reference = await billingRepository(c.env).checkoutReference({ requestId: crypto.randomUUID(),
-          spaceId, actorUserId: authUser.id, sessionId: checkoutSessionId });
-        const intent = reference.intent as Record<string, unknown> | undefined;
-        if (!intent || intent.id === undefined || intent.providerCheckoutSessionId !== checkoutSessionId) {
-          return c.json({ error: "Billing checkout session is unavailable" }, 409);
-        }
-        const checkout = stripeCheckoutSessionFact(await retrieveStripeCheckoutSession(c.env.STRIPE_SECRET_KEY, checkoutSessionId));
-        if (checkout.status !== "complete" || checkout.id !== checkoutSessionId || checkout.spaceId !== spaceId ||
-            checkout.billingOwnerUserId !== authUser.id || checkout.checkoutIntentId !== intent.id) {
-          return c.json({ error: "Billing checkout session could not be verified" }, 409);
-        }
-        const subscription = await retrieveStripeSubscription(c.env.STRIPE_SECRET_KEY, checkout.subscriptionId);
-        const payloadDigest = await sha256Hex(JSON.stringify(subscription));
-        const result = await applyStripeSubscription(c.env, {
-          id: `checkout-reconcile:${checkoutSessionId}:${payloadDigest}`,
-          type: "checkout.session.reconciled",
-          createdAt: new Date().toISOString(),
-        }, subscription, payloadDigest);
-        return c.json({ billing: result });
+  r.post("/api/spaces/:spaceId/billing/reconcile", { auth: "human" }, async ({ c, user: authUser }) => {
+    const body = await readBillingJson(c.req.raw);
+    if (!c.env.STRIPE_SECRET_KEY || !c.env.STRIPE_WEBHOOK_SECRET) return c.json(billingConfigurationError(), 503);
+    const spaceId = c.req.param("spaceId");
+    const checkoutSessionId = typeof body.checkoutSessionId === "string" && body.checkoutSessionId.trim()
+      ? body.checkoutSessionId.trim()
+      : null;
+    if (checkoutSessionId) {
+      const reference = await billingRepository(c.env).checkoutReference({ requestId: crypto.randomUUID(),
+        spaceId, actorUserId: authUser.id, sessionId: checkoutSessionId });
+      const intent = reference.intent as Record<string, unknown> | undefined;
+      if (!intent || intent.id === undefined || intent.providerCheckoutSessionId !== checkoutSessionId) {
+        return c.json({ error: "Billing checkout session is unavailable" }, 409);
       }
-      const reference = await billingRepository(c.env).portalReference({ requestId: crypto.randomUUID(),
-        spaceId, actorUserId: authUser.id });
-      const subscriptionId = reference.subscriptionId;
-      if (typeof subscriptionId !== "string") return c.json({ error: "Billing subscription is unavailable" }, 503);
-      const subscription = await retrieveStripeSubscription(c.env.STRIPE_SECRET_KEY, subscriptionId);
-      const facts = stripeSubscriptionFact(subscription);
+      const checkout = stripeCheckoutSessionFact(await retrieveStripeCheckoutSession(c.env.STRIPE_SECRET_KEY, checkoutSessionId));
+      if (checkout.status !== "complete" || checkout.id !== checkoutSessionId || checkout.spaceId !== spaceId ||
+          checkout.billingOwnerUserId !== authUser.id || checkout.checkoutIntentId !== intent.id) {
+        return c.json({ error: "Billing checkout session could not be verified" }, 409);
+      }
+      const subscription = await retrieveStripeSubscription(c.env.STRIPE_SECRET_KEY, checkout.subscriptionId);
       const payloadDigest = await sha256Hex(JSON.stringify(subscription));
-      const event = {
-        id: `reconcile:${facts.id}:${payloadDigest}`,
-        type: "subscription.reconciled",
+      const result = await applyStripeSubscription(c.env, {
+        id: `checkout-reconcile:${checkoutSessionId}:${payloadDigest}`,
+        type: "checkout.session.reconciled",
         createdAt: new Date().toISOString(),
-      };
-      return c.json({ billing: await applyStripeSubscription(c.env, event, subscription, payloadDigest) });
-    } catch (error) {
-      return billingRouteError(c, error);
+      }, subscription, payloadDigest);
+      return { billing: result };
     }
+    const reference = await billingRepository(c.env).portalReference({ requestId: crypto.randomUUID(),
+      spaceId, actorUserId: authUser.id });
+    const subscriptionId = reference.subscriptionId;
+    if (typeof subscriptionId !== "string") return c.json({ error: "Billing subscription is unavailable" }, 503);
+    const subscription = await retrieveStripeSubscription(c.env.STRIPE_SECRET_KEY, subscriptionId);
+    const facts = stripeSubscriptionFact(subscription);
+    const payloadDigest = await sha256Hex(JSON.stringify(subscription));
+    const event = {
+      id: `reconcile:${facts.id}:${payloadDigest}`,
+      type: "subscription.reconciled",
+      createdAt: new Date().toISOString(),
+    };
+    return { billing: await applyStripeSubscription(c.env, event, subscription, payloadDigest) };
   });
 
   app.post("/api/billing/stripe/webhook", async (c) => {
