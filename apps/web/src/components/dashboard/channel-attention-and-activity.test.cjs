@@ -25,7 +25,6 @@ const {
 } = require("./channel-attention-projection.ts");
 const {
   buildConversationRows,
-  continuesPrevious,
   foldSummary,
   formatGitHubRunningElapsed,
   isFoldOnlyTimelineRow,
@@ -488,8 +487,11 @@ test("buildConversationRows folds GitHub slips, connector calls, Norn cards, sta
   const u1 = row("u1", { body: "First" });
   const u2 = row("u2", { body: "Second" });
   const u3 = row("u3", { body: "From slack", metadata: { xmatrixMcpApplication: { clientId: "slack", name: "Slack" } } });
-  assert.equal(continuesPrevious(u1, u2), true);
-  assert.equal(continuesPrevious(u2, u3), false);
+  const continuationRows = buildConversationRows([u1, u2, u3]);
+  assert.deepEqual(
+    continuationRows.map((entry) => Boolean(entry.continuation)),
+    [false, true, false],
+  );
 
   // Connector calls fold with receipts absorbed; summarizeConnectorCalls reports outcomes cleanly.
   const c1 = row("c1", { ...ag, sequence: 10, body: "@sentry:list_issues:*" });
