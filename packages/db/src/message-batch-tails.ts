@@ -187,7 +187,7 @@ export async function readBatchChannelHistoryTails(
     statement: "single_read",
     placement: { spaceId, shardId: placement.shardId, placementEpoch: placement.placementEpoch },
   }, (transaction) => transaction.query<BatchTailsEnvelope>({
-    name: "message_history_batch_tails_v5",
+    name: "message_history_batch_tails_v6",
     text: `WITH batch_input AS (
         SELECT $1::text AS space_id, $2::text AS principal_id, $3::text AS principal_kind,
           $4::text[] AS requested_channel_ids, $5::integer AS per_channel_limit,
@@ -266,29 +266,58 @@ export async function readBatchChannelHistoryTails(
           0
         )::bigint AS effective_total_max_bytes
       ),
+      channel_fetched_counts AS MATERIALIZED (
+        SELECT r.channel_id,
+          COUNT(*)::integer AS fetched_count,
+          CASE WHEN s.should_expand
+            THEN (SELECT expand_limit FROM batch_input)
+            ELSE (SELECT per_channel_limit FROM batch_input)
+          END AS effective_limit
+        FROM all_rows r
+        JOIN channel_base_stats s ON s.channel_id = r.channel_id
+        GROUP BY r.channel_id, s.should_expand
+      ),
+      pre_budgeted_rows AS (
+        SELECT r.*, c.effective_limit, c.fetched_count,
+          SUM(r.est_bytes) OVER (PARTITION BY r.channel_id ORDER BY r.row_rank ASC) AS per_ch_est_cum_bytes
+        FROM all_rows r
+        JOIN channel_fetched_counts c ON c.channel_id = r.channel_id
+        WHERE r.row_rank <= c.effective_limit
+      ),
+      pre_tiered_rows AS (
+        SELECT p.*,
+          CASE WHEN p.row_rank = 1 OR p.per_ch_est_cum_bytes <= ((SELECT fair_tier_bytes FROM batch_input) * 2)
+            THEN 0 ELSE 1 END AS est_tier
+        FROM pre_budgeted_rows p
+        WHERE p.row_rank = 1
+          OR p.per_ch_est_cum_bytes <= ((SELECT per_channel_max_bytes FROM batch_input) * 2)
+      ),
+      pre_total_rows AS (
+        SELECT p.*,
+          SUM(p.est_bytes) OVER (ORDER BY p.est_tier ASC, p.channel_ordinal ASC, p.row_rank ASC) AS total_est_cum_bytes
+        FROM pre_tiered_rows p
+      ),
       serialized_rows AS (
         SELECT r.channel_id, r.channel_ordinal, r.message_id, r.eff_pos, r.row_rank,
+          r.effective_limit, r.fetched_count,
           serialized.row_json,
           (
             octet_length(serialized.row_json::text) + 2
             + CASE WHEN r.row_rank = 1 THEN octet_length(r.channel_id) + 384 ELSE 0 END
           )::bigint AS exact_wire_bytes
-        FROM all_rows r
+        FROM pre_total_rows r
         CROSS JOIN LATERAL (
           SELECT to_jsonb(out_row) AS row_json
           FROM (SELECT ${SELECT_SERIALIZED_TAIL_COLUMNS}, r.eff_pos) out_row
         ) serialized
+        WHERE r.row_rank = 1
+          OR r.est_tier = 0
+          OR r.total_est_cum_bytes <= ((SELECT total_max_bytes FROM batch_input) * 2)
       ),
       per_channel_budgeted AS (
         SELECT r.*,
-          CASE WHEN s.should_expand
-            THEN (SELECT expand_limit FROM batch_input)
-            ELSE (SELECT per_channel_limit FROM batch_input)
-          END AS effective_limit,
-          SUM(r.exact_wire_bytes) OVER (PARTITION BY r.channel_id ORDER BY r.row_rank ASC) AS per_ch_cum_bytes,
-          (COUNT(*) OVER (PARTITION BY r.channel_id))::integer AS fetched_count
+          SUM(r.exact_wire_bytes) OVER (PARTITION BY r.channel_id ORDER BY r.row_rank ASC) AS per_ch_cum_bytes
         FROM serialized_rows r
-        JOIN channel_base_stats s ON s.channel_id = r.channel_id
       ),
       per_channel_eligible AS (
         SELECT p.*,

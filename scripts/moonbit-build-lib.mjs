@@ -102,11 +102,11 @@ export function discoverCoLocatedMoonBitPackages(repoRoot) {
 // Keep these inputs in the build library so Turbo and per-root caches see them.
 const OUTPUT_LIMITS = {
   "packages/core-mbt": { rawKiB: 256, gzipKiB: 48 },
-  "packages/db": { rawKiB: 1792, gzipKiB: 256, jsonParsers: 3, numberTables: 3 },
-  "packages/hub": { rawKiB: 8128, gzipKiB: 1120, jsonParsers: 11, numberTables: 11 },
-  "packages/protocol": { rawKiB: 8256, gzipKiB: 1184, jsonParsers: 13, numberTables: 13 },
-  "apps/web": { rawKiB: 4928, gzipKiB: 704, jsonParsers: 6, numberTables: 6 },
-  scripts: { rawKiB: 3072, gzipKiB: 512, jsonParsers: 2, numberTables: 2 },
+  "packages/db": { rawKiB: 1792, gzipKiB: 256, jsonParsers: 1, numberTables: 1 },
+  "packages/hub": { rawKiB: 7296, gzipKiB: 928, jsonParsers: 1, numberTables: 1 },
+  "packages/protocol": { rawKiB: 5632, gzipKiB: 720, jsonParsers: 1, numberTables: 1 },
+  "apps/web": { rawKiB: 4800, gzipKiB: 720, jsonParsers: 1, numberTables: 1 },
+  scripts: { rawKiB: 1600, gzipKiB: 208, jsonParsers: 1, numberTables: 1 },
 };
 
 /** Count mapped standard-library sources once per independently linked JS file. */

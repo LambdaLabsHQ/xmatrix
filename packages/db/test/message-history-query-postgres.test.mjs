@@ -227,7 +227,7 @@ integration("readBatchChannelHistoryTails reads multiple channel tails in 1 quer
     const captureTails = async (input) => {
       const names = [];
       let capturedQuery = null;
-      const wrapped = { ...db, transaction: (ctx, cb) => db.transaction(ctx, (tx) => cb({ query: (q) => { names.push(q.name); if (q.name === "message_history_batch_tails_v5") capturedQuery = q; return tx.query(q); } })) };
+      const wrapped = { ...db, transaction: (ctx, cb) => db.transaction(ctx, (tx) => cb({ query: (q) => { names.push(q.name); if (q.name === "message_history_batch_tails_v6") capturedQuery = q; return tx.query(q); } })) };
       const res = await readBatchChannelHistoryTails(wrapped, input);
       assert.ok(capturedQuery);
       const rawBytes = Number((await client.query(`SELECT octet_length(tails::text) AS b FROM (${capturedQuery.text}) sub`, capturedQuery.values)).rows[0].b);
@@ -235,7 +235,7 @@ integration("readBatchChannelHistoryTails reads multiple channel tails in 1 quer
     };
 
     const basic = await captureTails({ requestId: `bt-${id}`, spaceId: space, channelIds: [openA, openB, closed, `missing-${id}`], limit: 2, principal: { kind: "user", id: reader } });
-    assert.equal(basic.names.filter((n) => n === "message_history_batch_tails_v5").length, 1);
+    assert.equal(basic.names.filter((n) => n === "message_history_batch_tails_v6").length, 1);
     const byCh = new Map(basic.res.tails.map((t) => [t.channelId, t]));
     assert.deepEqual([byCh.has(closed), byCh.has(`missing-${id}`)], [false, false]);
     const tA = byCh.get(openA);

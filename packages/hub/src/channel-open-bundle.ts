@@ -30,7 +30,6 @@ import { createPostgresAuthorityDatabase } from "./postgres-authority-fleet";
 import {
   evictCachedMessageRoute,
   postgresCachedMessageRoute,
-  postgresListChannelEvaluationTraces,
 } from "./postgres-message-authority";
 import { relayContentRepository } from "./relay-r2-upload-private-api";
 import { runtimeRepository } from "./runtime-repository";
@@ -68,6 +67,8 @@ export interface ChannelOpenParallelReads {
   readonly memoryContext: Promise<{
     readonly entries: readonly PageCursorTrailEntry[];
     readonly links: readonly PageLink[];
+    readonly contentRevision?: number | null;
+    readonly hasPageEdits?: boolean;
   } | undefined>;
   readonly memoryContextStartedAt?: number;
   readonly getMemoryContextWallMs?: () => number;
@@ -169,15 +170,23 @@ export function startChannelOpenParallelReads(
       );
   });
   const memoryContext = memoryContextWithSidecars.then((res) => (
-    res ? { entries: res.entries, links: res.links } : undefined
+    res
+      ? {
+        entries: res.entries,
+        links: res.links,
+        ...(res.contentRevision !== undefined ? { contentRevision: res.contentRevision } : {}),
+        ...(res.hasPageEdits !== undefined ? { hasPageEdits: res.hasPageEdits } : {}),
+      }
+      : undefined
   ));
+  // Evaluation traces are post-paint secondary data (`useChannelEvaluationTraces`
+  // gates on `usePostPaintScopeReady`), so never hold `/open` or background
+  // sidebar warmups on a 3rd Wave-2 PG session (`block_evaluation_trace.list`).
+  // When Wave-1 already proves zero traces exist, emit `[]` so the client skips
+  // the post-paint fetch altogether; otherwise omit so only the opened channel
+  // fetches lazily after first paint.
   const evaluationTraces = trackSidecar(
-    memoryContextWithSidecars.then((res) => {
-      if (res?.hasEvaluationTraces === false) return [];
-      return Promise.resolve()
-        .then(() => postgresListChannelEvaluationTraces(env, { channelId, principal }))
-        .catch(() => undefined);
-    }),
+    memoryContextWithSidecars.then((res) => (res?.hasEvaluationTraces === false ? [] : undefined)),
   );
   const pendingCrossSpaceReads = trackSidecar(
     memoryContextWithSidecars.then((res) => {
@@ -487,23 +496,36 @@ export async function finishChannelOpenBundle(
         });
       }
     }
+    const provenNoPageEdits =
+      !input.parallelReads.regionOnly
+      && memoryContext?.hasPageEdits === false
+      && input.historyContentRevision !== null
+      && memoryContext.contentRevision === input.historyContentRevision;
+    const provenEmptyPageEdits = provenNoPageEdits && agentMessageIds.length > 0
+      ? {
+        spaceId: placement.spaceId,
+        edits: [],
+        contentAuthority: { protocolVersion: 1 as const, contentRevision: input.historyContentRevision! },
+      }
+      : undefined;
+    const queryAgentMessageIds = provenNoPageEdits ? [] : agentMessageIds;
     const hasAnyTarget =
-      agentMessageIds.length > 0
+      queryAgentMessageIds.length > 0
       || inlineEmbedPageIds.length > 0
       || inlineChipOnlyPageIds.length > 0
       || trailBlockPageIds.length > 0
       || linkedCandidates.length > 0;
     if (!hasAnyTarget) {
-      return { pageDocuments: {}, pageRevisions: {}, summaries: [], pageEdits: undefined };
+      return { pageDocuments: {}, pageRevisions: {}, summaries: [], pageEdits: provenEmptyPageEdits };
     }
-      const editsStartedAt = now();
+    const editsStartedAt = now();
     return pageRepo.readOpenBundleEditsAndPages({
       requestId: crypto.randomUUID(),
       spaceId: placement.spaceId,
       conversationId: input.channelId,
       principal,
       resolvedPlacement: placement,
-      agentMessageIds,
+      agentMessageIds: queryAgentMessageIds,
       expectedContentRevision: input.historyContentRevision,
       messageOrderIds,
       inlineEmbedPageIds,
@@ -516,7 +538,8 @@ export async function finishChannelOpenBundle(
       maxSummaries: MAX_BUNDLE_PAGE_SUMMARIES,
       maxLinkedPages: MAX_BUNDLE_LINKED_PAGES,
     })
-      .catch(() => ({ pageDocuments: {}, pageRevisions: {}, summaries: [], pageEdits: undefined }))
+      .then((res) => (provenEmptyPageEdits ? { ...res, pageEdits: provenEmptyPageEdits } : res))
+      .catch(() => ({ pageDocuments: {}, pageRevisions: {}, summaries: [], pageEdits: provenEmptyPageEdits }))
       .finally(() => {
         if (metrics) metrics.editsAndPagesWallMs = Math.max(0, now() - editsStartedAt);
       });
