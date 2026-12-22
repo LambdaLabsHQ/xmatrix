@@ -1,11 +1,17 @@
 "use client";
 
-import { Fragment, type ReactNode } from "react";
+import { Fragment, useState, type ReactNode } from "react";
 import Link from "@/web/link";
 import { ArrowRight, Download } from "lucide-react";
 import { LiquidGlassPill, WoodPanel } from "@/components/ui/material-surfaces";
-import { useDeviceDownload, type Platform } from "@/components/landing/download-recommendation";
+import {
+  PostDownloadSignInLink,
+  isDesktopInstallerHref,
+  useDeviceDownload,
+  type Platform,
+} from "@/components/landing/download-recommendation";
 import { APP_STORE_URL, CHROME_WEB_STORE_URL, GOOGLE_PLAY_URL } from "@/lib/app-stores";
+import { useOptionalAuthUserId } from "@/lib/auth-context";
 import { landingCopy, type Locale } from "@/lib/landing-copy";
 import { localizedPath } from "@/lib/site-locales";
 import { sitePagesCopy } from "@/lib/site-pages-copy";
@@ -62,19 +68,33 @@ export function HeroDownload({ locale, surface = "paper" }: { locale: Locale; su
   const hero = landingCopy[locale].hero;
   const copy = sitePagesCopy[locale].download;
   const { platform, download: native } = useDeviceDownload(copy);
+  const [downloadStarted, setDownloadStarted] = useState(false);
+  const signedInUserId = useOptionalAuthUserId();
   const pill = "inline-flex h-12 w-full items-center justify-center gap-2 px-7 text-sm sm:w-auto";
   // One anchor whatever the device turns out to be: finding it out changes the link's address and words, not the element.
-  const action = (href: string, children: ReactNode) => surface === "wood"
-    ? <LiquidGlassPill as="a" href={href} className={pill}>{children}</LiquidGlassPill>
-    : <WoodPanel as="a" href={href} className={`site-wood-pill ${pill}`}>{children}</WoodPanel>;
+  const action = (href: string, children: ReactNode, onClick?: () => void) => surface === "wood"
+    ? <LiquidGlassPill as="a" href={href} onClick={onClick} className={pill}>{children}</LiquidGlassPill>
+    : <WoodPanel as="a" href={href} onClick={onClick} className={`site-wood-pill ${pill}`}>{children}</WoodPanel>;
+
+  const nativeHref = native?.href ?? localizedPath(locale, "/download");
 
   return (
     <div className={`flex flex-col items-stretch gap-[1.125rem] sm:items-start ${surface === "wood" ? "" : "mt-10"}`}
       data-testid={surface === "wood" ? "closing-download" : "hero-download"}>
       {platform === "Linux"
         ? action(appHref("/login"), <>{hero.startFree}<ArrowRight className="size-5" /></>)
-        : action(native?.href ?? localizedPath(locale, "/download"),
-          <><Download className="size-4" />{native?.label ?? landingCopy[locale].nav.download}</>)}
+        : action(
+            nativeHref,
+            <><Download className="size-4" />{native?.label ?? landingCopy[locale].nav.download}</>,
+            isDesktopInstallerHref(native?.href) ? () => setDownloadStarted(true) : undefined,
+          )}
+      {downloadStarted && !signedInUserId && (
+        <PostDownloadSignInLink
+          prompt={copy.signInToConnectComputer}
+          buttonLabel={copy.signInToXMatrix}
+          surface={surface}
+        />
+      )}
       <OtherPlatforms locale={locale} platform={platform} surface={surface} />
     </div>
   );

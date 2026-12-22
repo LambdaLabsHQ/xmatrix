@@ -9,7 +9,13 @@ const { createMemoryStorage, patchGlobals } = require("./test-fixtures.cjs");
 
 require("../components/dashboard/typescript-require.cjs").installTypeScriptRequire();
 
-const { createNativeWebWorker } = require("../../worker/api-router.mjs");
+const { createNativeWebWorker, handleWorkerApiRequest } = require("../../worker/api-router.mjs");
+const { parseLoopbackAppCallback } = require("../../worker/api/app-sign-in-handoff.mjs");
+const {
+  DownloadRecommendation,
+  PostDownloadSignInLink,
+  isDesktopInstallerHref,
+} = require("../components/landing/download-recommendation.tsx");
 const {
   proxyXMatrixRequest,
   requestAuthorizationNeedsRefresh,
@@ -40,7 +46,19 @@ const {
 const { xmatrixApiRequest, xmatrixRawResponse } = require("./query/api-client.ts");
 const { forgetLoginEmail, readLoginEmails, recordLoginEmail } = require("./saved-login-emails.ts");
 const { sessionNotReadyMessage } = require("./session-not-ready.ts");
-const { shouldCarrySignupSourceToLink } = require("./signup-source.ts");
+const {
+  SIGNUP_SOURCE_BROADCAST_CHANNEL,
+  __resetSignupSourceForTests,
+  carrySignupSourceAcrossOwnLinks,
+  currentSignupSource,
+  shouldCarrySignupSourceToLink,
+  waitForOpenTabSignupSource,
+} = require("./signup-source.ts");
+const {
+  __resetSignupSourceSendForTests,
+  sendSignupSource,
+} = require("./signup-source-send.ts");
+const { sitePagesCopy } = require("./site-pages-copy.ts");
 const { ProxySessionRefreshError, classifyProxyFailure } = require("./xmatrix-proxy-failure.ts");
 
 const makeJwt = (claims, sig = "s") =>
@@ -444,4 +462,141 @@ test("routing, checkout, login helpers, signup attribution, split/cutover origin
     status: "found",
     buckets: ["pubsite_prod_rev_01234567890123456789"],
   });
+});
+
+function createFakeBroadcastChannelClass() {
+  const peers = new Map();
+  return class FakeBroadcastChannel {
+    constructor(name) {
+      this.name = name;
+      this.closed = false;
+      this.onmessage = null;
+      if (!peers.has(name)) peers.set(name, new Set());
+      peers.get(name).add(this);
+    }
+    postMessage(data) {
+      if (this.closed) return;
+      const group = peers.get(this.name);
+      if (!group) return;
+      for (const peer of group) {
+        if (peer === this || peer.closed) continue;
+        queueMicrotask(() => {
+          if (!peer.closed && typeof peer.onmessage === "function") peer.onmessage({ data });
+        });
+      }
+    }
+    close() {
+      this.closed = true;
+      peers.get(this.name)?.delete(this);
+    }
+  };
+}
+
+test("signup-source BroadcastChannel relay, post-download sign-in prompt, and loopback handoff route", async (t) => {
+  const FakeBC = createFakeBroadcastChannelClass();
+  const expected = {
+    host: "t.co",
+    ref: "x",
+    utmSource: "x",
+    utmMedium: "paid_social",
+    utmCampaign: "attention_30s",
+    utmContent: "hq_video",
+    paidClick: "x",
+  };
+  const landingPeer = new FakeBC(SIGNUP_SOURCE_BROADCAST_CHANNEL);
+  landingPeer.onmessage = (event) => {
+    if (event.data?.type === "request") landingPeer.postMessage({ type: "source", source: expected });
+  };
+  const posted = [];
+  const restoreRelay = patchGlobals({
+    BroadcastChannel: FakeBC,
+    window: { location: new URL("https://xmatrix.page/login") },
+    document: { referrer: "", addEventListener() {} },
+    fetch: async (input, init) => {
+      posted.push({ url: typeof input === "string" ? input : input.url, body: JSON.parse(String(init?.body ?? "null")) });
+      return Response.json({ recorded: true }, { status: 200 });
+    },
+  });
+  t.after(() => {
+    landingPeer.close();
+    __resetSignupSourceForTests();
+    __resetSignupSourceSendForTests();
+    restoreRelay();
+  });
+  __resetSignupSourceForTests();
+  __resetSignupSourceSendForTests();
+
+  assert.deepEqual(await waitForOpenTabSignupSource(100), expected);
+  assert.deepEqual(currentSignupSource(), expected);
+
+  // Explicit tab source is never overwritten by an invalid or relayed payload.
+  __resetSignupSourceForTests();
+  globalThis.window = { location: new URL("https://xmatrix.page/?ref=hn&utm_campaign=launch") };
+  globalThis.document = { referrer: "https://news.ycombinator.com/item?id=1", addEventListener() {} };
+  carrySignupSourceAcrossOwnLinks();
+  const kept = await waitForOpenTabSignupSource(30);
+  assert.equal(kept?.host, "news.ycombinator.com");
+  assert.equal(kept?.ref, "hn");
+
+  // sendSignupSource adopts open landing tab's explicit source over BroadcastChannel before posting direct.
+  __resetSignupSourceForTests();
+  __resetSignupSourceSendForTests();
+  globalThis.window = { location: new URL("https://xmatrix.page/app") };
+  globalThis.document = { referrer: "", addEventListener() {} };
+  sendSignupSource("token-123", { newAccount: true });
+  await new Promise((resolve) => setTimeout(resolve, 30));
+  assert.equal(posted.length, 1);
+  assert.equal(posted[0].url, "/api/xmatrix/me/signup-source");
+  assert.deepEqual(posted[0].body, expected);
+
+  // Post-download prompt copy, installer detection, and signup-source link handoff.
+  assert.equal(isDesktopInstallerHref("/api/desktop/releases/stable/latest-arm64.dmg"), true);
+  assert.equal(isDesktopInstallerHref("/api/desktop/releases/stable/latest-x64.exe"), true);
+  assert.equal(isDesktopInstallerHref("https://apps.apple.com/app/id1"), false);
+  assert.equal(isDesktopInstallerHref("/download"), false);
+  assert.equal(sitePagesCopy.zh.download.signInToConnectComputer, "登录 xMatrix，以准备好连接电脑");
+  assert.equal(sitePagesCopy.zh.download.signInToXMatrix, "登录 xMatrix");
+
+  __resetSignupSourceForTests();
+  globalThis.window = { location: new URL("https://xmatrix.page/zh?ref=x&utm_campaign=attention_30s&twclid=click1") };
+  globalThis.document = { referrer: "https://t.co/abc", addEventListener() {} };
+  const promptHtml = renderToStaticMarkup(createElement(PostDownloadSignInLink, {
+    prompt: sitePagesCopy.zh.download.signInToConnectComputer,
+    buttonLabel: sitePagesCopy.zh.download.signInToXMatrix,
+  }));
+  assert.match(promptHtml, /登录 xMatrix，以准备好连接电脑/u);
+  assert.match(promptHtml, /登录 xMatrix<\/span>/u);
+  assert.match(promptHtml, /href="(?:https:\/\/xmatrix\.page)?\/login\?[^"]*ref=x[^"]*utm_campaign=attention_30s[^"]*xm_paid=x"/u);
+
+  const hidden = renderToStaticMarkup(createElement(DownloadRecommendation, { locale: "zh", downloadStarted: false }));
+  assert.doesNotMatch(hidden, /data-testid="post-download-sign-in"/u);
+  const visible = renderToStaticMarkup(createElement(DownloadRecommendation, { locale: "zh", downloadStarted: true }));
+  assert.match(visible, /data-testid="post-download-sign-in"/u);
+  assert.match(visible, /登录 xMatrix，以准备好连接电脑/u);
+
+  // Loopback handoff route validation and response contract.
+  const validCallback = "http://127.0.0.1:53682/callback?code=abc123&state=xyz&new_account=1";
+  assert.equal(parseLoopbackAppCallback(validCallback), validCallback);
+  for (const bad of [
+    "",
+    "https://evil.example/callback?code=1",
+    "http://localhost:53682/callback?code=1",
+    "https://127.0.0.1:53682/callback?code=1",
+    "http://127.0.0.1:53682/other?code=1",
+    "http://user:pass@127.0.0.1:53682/callback?code=1",
+    "http://127.0.0.1/callback?code=1",
+  ]) {
+    assert.equal(parseLoopbackAppCallback(bad), null, `should reject ${bad}`);
+  }
+  const okUrl = new URL(`https://xmatrix.page/api/xmatrix/app-sign-in-handoff?next=${encodeURIComponent(validCallback)}`);
+  const okRes = await handleWorkerApiRequest(new Request(okUrl, { method: "GET" }), okUrl);
+  assert.equal(okRes.status, 200);
+  assert.equal(okRes.headers.get("cache-control"), "no-store");
+  assert.equal(okRes.headers.get("x-robots-tag"), "noindex, nofollow");
+  const body = await okRes.text();
+  assert.match(body, /BroadcastChannel\("xmatrix:signup-source"\)/u);
+  assert.match(body, /\/api\/xmatrix\/browser-auth\/get-session/u);
+  assert.match(body, /\/api\/xmatrix\/me\/signup-source/u);
+  assert.equal((await handleWorkerApiRequest(new Request(new URL("https://xmatrix.page/api/xmatrix/app-sign-in-handoff?next=https%3A%2F%2Fevil.example%2Fcallback")), new URL("https://xmatrix.page/api/xmatrix/app-sign-in-handoff?next=https%3A%2F%2Fevil.example%2Fcallback"))).status, 400);
+  assert.equal((await handleWorkerApiRequest(new Request(okUrl, { method: "POST" }), okUrl)).status, 405);
 });
