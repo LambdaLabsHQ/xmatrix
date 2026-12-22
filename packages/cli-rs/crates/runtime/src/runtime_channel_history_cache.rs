@@ -17,7 +17,7 @@ use std::path::{Path, PathBuf};
 
 use serde::Deserialize;
 use xmatrix_cli_core::error::{self, CliError};
-use xmatrix_cli_core::protocol::with_route;
+use xmatrix_cli_core::protocol::{HISTORY_CONTENT_PROTOCOL_VERSION, with_route};
 use xmatrix_cli_core::{config, http};
 use xmatrix_history_cache::{
     CachedChannelHistory, CachedMessage, ContentAuthority, ReadPlan, assemble, build_cache,
@@ -29,7 +29,6 @@ const HISTORY_CACHE_MAX_ENTRY_BYTES: u64 = 32 * 1024 * 1024;
 /// Directory ceiling; oldest-mtime entries are evicted past it.
 const HISTORY_CACHE_MAX_TOTAL_BYTES: u64 = 256 * 1024 * 1024;
 const HISTORY_PAGE_LIMIT: usize = 200;
-const HISTORY_CONTENT_PROTOCOL_VERSION: u64 = 1;
 
 pub(crate) fn history_cache_dir_at(profile_state_root: &Path) -> PathBuf {
     profile_state_root.join("history-cache")

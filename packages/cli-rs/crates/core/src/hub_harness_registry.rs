@@ -54,18 +54,11 @@ fn record_at(path: &std::path::Path, text: &str) {
     if text.trim().is_empty() || read_at(path).as_deref() == Some(text) {
         return;
     }
-    let temporary = path.with_extension(format!("json.{}.tmp", std::process::id()));
-    let written = path
-        .parent()
-        .map_or(Ok(()), std::fs::create_dir_all)
-        .and_then(|()| std::fs::write(&temporary, text))
-        .and_then(|()| std::fs::rename(&temporary, path));
-    match written {
+    match crate::config::write_private_file_atomically(path, text.as_bytes()) {
         Ok(()) => {
             GENERATION.fetch_add(1, Ordering::AcqRel);
         }
         Err(error) => {
-            let _ = std::fs::remove_file(&temporary);
             eprintln!("⚠ Could not keep the Hub's harness registry: {error}");
         }
     }

@@ -1444,6 +1444,8 @@ pub const AGENT_RUNTIME_TURN_INTERRUPT: &str = "turn_interrupt_v1";
 pub const AGENT_RUNTIME_QUEUED_CONTROL_SWITCH: &str = "queued_control_switch_v1";
 /// Unified single-writer DO block streaming capability (`BLOCK_STREAM_V1_CAPABILITY` in protocol/block-stream.ts).
 pub const BLOCK_STREAM_V1_CAPABILITY: &str = "block_stream_v1";
+/// Wire schema version for daemon channel-history content authority caching (`wire-contracts.json`).
+pub const HISTORY_CONTENT_PROTOCOL_VERSION: u64 = 1;
 /// Runtime capability: consumes durable Agent Inbox wakes as typed frames
 /// (`AGENT_INBOX_FRAME_CAPABILITY` in protocol/connections/agent-instance.ts).
 pub const AGENT_INBOX_FRAME_CAPABILITY: &str = "agent_inbox_frame";
@@ -3366,5 +3368,32 @@ mod tests {
                 ..
             } if rid == "req-close"
         ));
+    }
+
+    #[test]
+    fn wire_contracts_json_matches_rust_constants() {
+        let contracts: serde_json::Value =
+            serde_json::from_str(include_str!("../../../../protocol/src/wire-contracts.json"))
+                .expect("checked-in wire-contracts.json");
+        assert_eq!(
+            contracts["blockStream"]["capability"].as_str(),
+            Some(BLOCK_STREAM_V1_CAPABILITY)
+        );
+        assert_eq!(
+            contracts["liveOutput"]["capability"].as_str(),
+            Some(AGENT_RUNTIME_LIVE_OUTPUT)
+        );
+        assert_eq!(
+            contracts["liveOutput"]["turnInterruptCapability"].as_str(),
+            Some(AGENT_RUNTIME_TURN_INTERRUPT)
+        );
+        assert_eq!(
+            contracts["liveOutput"]["queuedControlSwitchCapability"].as_str(),
+            Some(AGENT_RUNTIME_QUEUED_CONTROL_SWITCH)
+        );
+        assert_eq!(
+            contracts["historyContentProtocolVersion"].as_u64(),
+            Some(HISTORY_CONTENT_PROTOCOL_VERSION)
+        );
     }
 }
