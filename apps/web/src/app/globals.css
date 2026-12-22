@@ -2529,3 +2529,31 @@ html[data-overlay-scrollbars] ::-webkit-scrollbar {
   from { opacity: 0; transform: translate3d(0, 6px, 0); }
   to { opacity: 1; transform: translate3d(0, 0, 0); }
 }
+
+@keyframes app-channel-pin-in {
+  0% {
+    opacity: 0;
+    transform: translate3d(-7px, -7px, 0) rotate(-62deg) scale(1.35);
+  }
+  58% {
+    opacity: 1;
+    transform: translate3d(1px, 1px, 0) rotate(-41deg) scale(0.9);
+  }
+  82% {
+    opacity: 1;
+    transform: translate3d(-0.5px, -0.5px, 0) rotate(-46.5deg) scale(1.04);
+  }
+  100% {
+    opacity: 1;
+    transform: translate3d(0, 0, 0) rotate(-45deg) scale(1);
+  }
+}
+
+@keyframes app-channel-pin-row-settle {
+  0% {
+    background-color: color-mix(in oklch, var(--app-wood-panel-base, oklch(0.83 0.07 76)) 24%, transparent);
+  }
+  100% {
+    background-color: color-mix(in oklch, var(--app-wood-panel-base, oklch(0.83 0.07 76)) 7%, transparent);
+  }
+}
