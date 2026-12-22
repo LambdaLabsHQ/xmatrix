@@ -99,7 +99,7 @@ pub fn sbd_build_receipt_json(input_json : String) -> String {
   let tag = obj_get_str(m, "tag", "")
   let version = obj_get_str(m, "version", "")
   let deploy_sha = obj_get_str(m, "deploySha", "")
-  let run_id = obj_get_int(m, "runId", 0)
+  let run_id = obj_get_int64(m, "runId", 0L)
   let run_attempt = obj_get_int(m, "runAttempt", 1)
   let server_url = obj_get_str(m, "serverUrl", "")
   let repository = obj_get_str(m, "repository", "")
