@@ -511,9 +511,10 @@ export class PostgresRegistrationLaunchRepository extends RegistrationPreparatio
         values: [input.key.ownerUserId, input.key.machineId, repo !== undefined, input.useRuntimeDefaultModel === true,
           capabilities, Object.keys(input.requirements.parameters ?? {}).length > 0, defaultModelEffort, input.preferredModel !== undefined, askCapability], maxRows: 2 });
       const routes = await repoRoutes(required);
-      if (!routes[0]) throw await refuse(repo ? "registration_repo_route_unavailable" : "registration_managed_route_unavailable", () => repoRoutes([]), input.key);
-      const managedKey = (await digestCanonicalCloneCborV1({ kind: "registration-managed-workspace", spaceId: input.key.spaceId, ownerUserId: input.key.ownerUserId,
-        machineId: input.key.machineId, harness: input.key.harness, channelId: input.channelId })).slice(0, 32);
+      const unrouted = repo ? "registration_repo_route_unavailable" : "registration_managed_route_unavailable";
+      if (!routes.length) throw await refuse(unrouted, () => repoRoutes([]), input.key);
+      if (routes.length !== 1) throw new RegistrationAccessError(unrouted, 409);
+      const managedKey = `registration-${(await digestCanonicalCloneCborV1([input.key, input.commandId])).slice(0, 48)}`;
       const checkoutRepo = repo && routes[0].managed_repo === true ? repo : undefined;
       return { hostname: routes[0].hostname, reconnect_wait_until: routes[0].reconnect_wait_until,
         canonical_cwd: `.xmatrix-management/${managedKey}`, managed_key: managedKey,
