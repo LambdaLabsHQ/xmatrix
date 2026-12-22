@@ -131,10 +131,16 @@ export function scanWholeRepoDeclarativeInvariants(repoRoot) {
     const contract = JSON.parse(contractRaw);
     const grammar = JSON.parse(read("packages/protocol/src/message-interaction-grammar.json") || "{\"rules\":[]}");
     const grammarById = new Map((grammar.rules || []).map((r) => [r.id, r]));
-    for (const ruleId of contract.retiredChatControlRuleIds || []) {
+    const contractRetired = new Set(contract.retiredChatControlRuleIds || []);
+    for (const ruleId of contractRetired) {
       const rule = grammarById.get(ruleId);
       if (!rule || rule.retired !== true) {
         violations.push(`packages/protocol/src/message-interaction-grammar.json: rule \`${ruleId}\` listed in channel-control-contract.json must have \`"retired": true\``);
+      }
+    }
+    for (const rule of grammar.rules || []) {
+      if (rule.retired === true && !contractRetired.has(rule.id)) {
+        violations.push(`packages/protocol/src/channel-control-contract.json: missing retired grammar rule \`${rule.id}\` from retiredChatControlRuleIds`);
       }
     }
     const boundaryFile = contract.singleMessageWriteBoundary?.file || "packages/hub/src/postgres-message-authority.ts";
@@ -242,20 +248,21 @@ export function scanWholeRepoDeclarativeInvariants(repoRoot) {
     }
   }
 
-  // 4. Prompts, Skills, and CLI send help: zero active imperative agent control instructions.
+  // 4. Prompts, Skills, and published Guides: zero active imperative agent control instructions.
   const guidanceFiles = [
     ...walkFiles(path.join(repoRoot, "packages/cli-rs/crates/core/prompts"), (n) => n.endsWith(".md")),
-    ...walkFiles(path.join(repoRoot, "packages/hub/prompts"), (n) => n.endsWith(".md")),
-    ...walkFiles(path.join(repoRoot, "packages/cli-rs/crates/args/help"), (n) => n.endsWith(".txt")),
-    ...walkFiles(path.join(repoRoot, "apps/web/public/prompts"), (n) => n.endsWith(".md")),
     ...walkFiles(path.join(repoRoot, "apps/web/public/skills"), (n) => n.endsWith(".md")),
+    ...walkFiles(path.join(repoRoot, "docs/guide"), (n) => n.endsWith(".md")),
   ];
   const guidanceForbidden = [
     { re: /⟦doc agent\b/u, label: "imperative ⟦doc agent ...⟧ marked control" },
     { re: /@<[^>]+>:<[^>]+>:stop\b/u, label: "imperative @<agent>:<N>:stop instruction" },
     { re: /@<[^>]+>:<[^>]+>:reborn\b/u, label: "imperative @<agent>:<N>:reborn instruction" },
     { re: /@<[^>]+>:<[^>]+>:handoff:@/u, label: "imperative :handoff:@ instruction" },
+    { re: /@[a-z][a-z0-9_-]*:\d+:(?:stop|kill|reborn|handoff|interrupt)\b/u, label: "concrete retired imperative instance control" },
+    { re: /@[a-z][a-z0-9_-]*:\d+\s+\/(?:model|effort|reasoning|goal)\b/u, label: "concrete retired slash control" },
     { re: /^\s*\/stop all\b/mu, label: "imperative /stop all command listing" },
+    { re: /^\|\s*`\/stop all`/mu, label: "imperative /stop all table entry" },
   ];
   for (const full of guidanceFiles.sort()) {
     const rel = path.relative(repoRoot, full).replace(/\\/gu, "/");

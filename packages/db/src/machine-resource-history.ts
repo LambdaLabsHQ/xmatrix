@@ -4,6 +4,7 @@ import { MACHINE_RESOURCE_HISTORY_RANGES, type MachineResourceHistory, type Mach
 
 import type { AuthorityDatabase } from "./contracts.js";
 import { ControlError } from "./control-error.js";
+import { retryTransactionBeforeCommit } from "./transaction-recovery.js";
 
 const RANGE_HOURS: Record<MachineResourceHistoryRange, number> = {
   "1h": 1, "24h": 24, "7d": 7 * 24, "30d": 30 * 24, "90d": 90 * 24,
@@ -50,30 +51,47 @@ export async function readMachineResourceHistory(database: AuthorityDatabase, in
   const to = new Date(input.now ?? Date.now());
   const from = new Date(to.getTime() - RANGE_HOURS[input.range] * 3_600_000);
   const minute = MINUTE_RANGES.has(input.range);
-  return database.transaction({ requestId: input.requestId, operation: "machine.resource-history" }, async (tx) => {
-    const machine = await tx.query<QueryResultRow>({ name: "machine_resource_history_owner_v1", text: `SELECT 1
-      FROM data.machines WHERE owner_user_id=$1 AND machine_id=$2`,
-    values: [input.ownerUserId, input.machineId], maxRows: 1 });
-    if (!machine[0]) throw new MachineResourceHistoryError("machine_not_found", 404, "Machine not found");
+  return database.transaction({
+    requestId: input.requestId,
+    operation: "machine.resource-history",
+    statement: "single_read",
+  }, async (tx) => {
     const rows = minute
-      ? await tx.query<QueryResultRow>({ name: "machine_resource_history_minutes_v1", text: `SELECT
-          observed_at AS at, cpu_usage_percent AS cpu, load_average_1m AS load,
-          100 - memory_available_bytes::float8 * 100 / NULLIF(memory_total_bytes,0) AS memory,
-          100 - disk_available_bytes::float8 * 100 / NULLIF(disk_total_bytes,0) AS disk
-        FROM data.machine_resource_samples
-        WHERE owner_user_id=$1 AND machine_id=$2 AND observed_at>$3 AND observed_at<=$4
-        ORDER BY observed_at`,
+      ? await tx.query<QueryResultRow>({ name: "machine_resource_history_minutes_v2", text: `
+        WITH owner_machine AS (
+          SELECT 1 AS found
+          FROM data.machines
+          WHERE owner_user_id=$1 AND machine_id=$2
+          LIMIT 1
+        )
+        SELECT TRUE AS machine_found, points.at, points.cpu, points.load, points.memory, points.disk
+        FROM owner_machine
+        LEFT JOIN LATERAL (
+          SELECT observed_at AS at, cpu_usage_percent AS cpu, load_average_1m AS load,
+            100 - memory_available_bytes::float8 * 100 / NULLIF(memory_total_bytes,0) AS memory,
+            100 - disk_available_bytes::float8 * 100 / NULLIF(disk_total_bytes,0) AS disk
+          FROM data.machine_resource_samples
+          WHERE owner_user_id=$1 AND machine_id=$2 AND observed_at>$3 AND observed_at<=$4
+          ORDER BY observed_at
+        ) points ON true
+        ORDER BY points.at`,
       values: [input.ownerUserId, input.machineId, from.toISOString(), to.toISOString()],
       maxRows: RANGE_HOURS[input.range] * 60 + 1 })
       // Rolled-up hours, plus hours maintenance has not rolled up yet, aggregated
       // from the minute rows that are still there.
-      : await tx.query<QueryResultRow>({ name: "machine_resource_history_hours_v1", text: `
-        WITH rolled AS (
+      : await tx.query<QueryResultRow>({ name: "machine_resource_history_hours_v2", text: `
+        WITH owner_machine AS (
+          SELECT 1 AS found
+          FROM data.machines
+          WHERE owner_user_id=$1 AND machine_id=$2
+          LIMIT 1
+        ), rolled AS (
           SELECT hour_start AS at, cpu_usage_percent_avg AS cpu, cpu_usage_percent_max AS cpu_max,
             load_average_1m_avg AS load, memory_used_percent_avg AS memory,
             memory_used_percent_max AS memory_max, disk_used_percent_max AS disk
           FROM data.machine_resource_hourly
-          WHERE owner_user_id=$1 AND machine_id=$2 AND hour_start>=date_trunc('hour',$3::timestamptz)
+          WHERE EXISTS (SELECT 1 FROM owner_machine)
+            AND owner_user_id=$1 AND machine_id=$2 AND hour_start>=date_trunc('hour',$3::timestamptz)
             AND hour_start<=$4
         ), pending AS (
           SELECT date_trunc('hour',observed_at) AS at, avg(cpu_usage_percent) AS cpu,
@@ -82,19 +100,27 @@ export async function readMachineResourceHistory(database: AuthorityDatabase, in
             max(100 - memory_available_bytes::float8 * 100 / NULLIF(memory_total_bytes,0)) AS memory_max,
             max(100 - disk_available_bytes::float8 * 100 / NULLIF(disk_total_bytes,0)) AS disk
           FROM data.machine_resource_samples
-          WHERE owner_user_id=$1 AND machine_id=$2
+          WHERE EXISTS (SELECT 1 FROM owner_machine)
+            AND owner_user_id=$1 AND machine_id=$2
             AND observed_at>=GREATEST(date_trunc('hour',$3::timestamptz),
               COALESCE((SELECT max(at) + interval '1 hour' FROM rolled), '-infinity'))
             AND observed_at<=$4
           GROUP BY 1
         )
-        SELECT * FROM rolled UNION ALL SELECT * FROM pending ORDER BY at`,
+        SELECT TRUE AS machine_found, points.at, points.cpu, points.cpu_max, points.load,
+          points.memory, points.memory_max, points.disk
+        FROM owner_machine
+        LEFT JOIN LATERAL (
+          SELECT * FROM rolled UNION ALL SELECT * FROM pending
+        ) points ON true
+        ORDER BY points.at`,
       values: [input.ownerUserId, input.machineId, from.toISOString(), to.toISOString()],
       maxRows: RANGE_HOURS[input.range] + 2 });
+    if (!rows[0]) throw new MachineResourceHistoryError("machine_not_found", 404, "Machine not found");
     return {
       machineId: input.machineId, range: input.range, resolution: minute ? "minute" : "hour",
       from: from.toISOString(), to: to.toISOString(),
-      points: rows.map((row) => ({
+      points: rows.filter((row) => row.at !== null && row.at !== undefined).map((row) => ({
         at: new Date(row.at as string | Date).toISOString(),
         cpuPercent: numberOrNull(row.cpu),
         ...(minute ? {} : { cpuPercentMax: numberOrNull(row.cpu_max), memoryPercentMax: numberOrNull(row.memory_max) }),
@@ -113,7 +139,10 @@ export async function maintainMachineResourceHistory(database: AuthorityDatabase
   requestId: string; now?: number;
 }): Promise<{ rolledUp: number; prunedSamples: number; prunedHours: number }> {
   const now = new Date(input.now ?? Date.now());
-  return database.transaction({ requestId: input.requestId, operation: "machine.resource-history-maintain" }, async (tx) => {
+  return retryTransactionBeforeCommit(database, {
+    requestId: input.requestId,
+    operation: "machine.resource-history-maintain",
+  }, async (tx) => {
     // Each statement answers one count row: query results are capped at 10000 rows.
     const rolled = await tx.query<QueryResultRow>({ name: "machine_resource_history_rollup_v2", text: `
       WITH written AS (INSERT INTO data.machine_resource_hourly (owner_user_id,machine_id,hour_start,sample_count,

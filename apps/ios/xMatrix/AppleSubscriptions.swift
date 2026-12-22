@@ -4,6 +4,24 @@ import UIKit
 @MainActor
 final class AppleSubscriptions {
     private var purchaseInProgress = false
+    nonisolated(unsafe) private var updatesTask: Task<Void, Never>?
+
+    deinit {
+        updatesTask?.cancel()
+    }
+
+    /// Observes background StoreKit 2 `Transaction.updates` (Ask-to-Buy approvals,
+    /// renewals, promoted purchases) from app launch and notifies the Web view to reconcile.
+    func startTransactionUpdatesObserver(onUpdate: @escaping @MainActor () -> Void) {
+        guard updatesTask == nil else { return }
+        updatesTask = Task { @MainActor in
+            for await result in Transaction.updates {
+                guard case .verified = result else { continue }
+                onUpdate()
+            }
+        }
+    }
+
     private func eligible(_ ids: [String]) throws -> Set<String> {
         guard !ids.isEmpty, ids.count <= 8, ids.allSatisfy({ !$0.isEmpty && $0.count <= 200 }) else {
             throw failure("Subscription products are unavailable.")
@@ -26,18 +44,16 @@ final class AppleSubscriptions {
         guard allowed.contains(productId), let token = UUID(uuidString: appAccountToken) else {
             throw failure("The subscription purchase could not be prepared.")
         }
-        // This UI guard prevents an accidental cross-Space purchase. The server
-        // independently enforces the immutable transaction/Space binding.
+        // This UI guard prevents an accidental cross-Space purchase while an active
+        // purchased entitlement already belongs to another Space. Expired history and
+        // non-purchased (family/assigned) entitlements never block a fresh purchase.
         for await result in Transaction.currentEntitlements {
-            guard case .verified(let transaction) = result, allowed.contains(transaction.productID) else { continue }
-            if transaction.appAccountToken != token {
+            guard case .verified(let transaction) = result,
+                  allowed.contains(transaction.productID),
+                  transaction.revocationDate == nil,
+                  transaction.ownershipType == .purchased else { continue }
+            if let boundToken = transaction.appAccountToken, boundToken != token {
                 throw failure("Your App Store subscription is bound to another Space. Rebinding is not supported.")
-            }
-        }
-        for id in allowed {
-            if let result = await Transaction.latest(for: id), case .verified(let previous) = result,
-               let previousToken = previous.appAccountToken, previousToken != token {
-                throw failure("This App Store purchase history belongs to another Space. Restore it there; rebinding is not supported.")
             }
         }
         guard let product = try await Product.products(for: [productId]).first, product.type == .autoRenewable else {
@@ -63,13 +79,11 @@ final class AppleSubscriptions {
         for await result in Transaction.currentEntitlements {
             if case .verified(let transaction) = result, allowed.contains(transaction.productID) {
                 transactions[transaction.id] = try payload(transaction)
-                if transactions.count >= 20 { break }
             }
         }
         for await result in Transaction.unfinished {
             if case .verified(let transaction) = result, allowed.contains(transaction.productID) {
                 transactions[transaction.id] = try payload(transaction)
-                if transactions.count >= 20 { break }
             }
         }
         return Array(transactions.values)
@@ -77,14 +91,11 @@ final class AppleSubscriptions {
 
     func finish(transactionId: String) async throws {
         guard let id = UInt64(transactionId) else { throw failure("Invalid transaction.") }
-        var count = 0
         for await result in Transaction.unfinished {
-            count += 1
             if case .verified(let transaction) = result, transaction.id == id {
                 await transaction.finish()
                 return
             }
-            if count >= 100 { break }
         }
     }
 

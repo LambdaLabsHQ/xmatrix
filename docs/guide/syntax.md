@@ -16,11 +16,8 @@ Everything you ask of xMatrix is an ordinary message. There are no hidden forms:
 | `@codex pwd:"/Users/me/my app" …` | Start in a registered directory, in place |
 | `@codex model:<id> effort:high …` | Start with a specific model and reasoning effort |
 | `@claude:2 also update the changelog` | Continue with instance 2 of Claude in this conversation |
-| `@claude:2 /model <id>` | Switch a live instance's model |
-| `@claude:2:stop` | Stop that instance |
-| `@claude:2:reborn` | Restart it with its memory |
-| `@claude:2:handoff:@codex finish the migration` | Move its checkout to a new Codex instance |
-| `/stop all` | Stop every instance in the conversation |
+| Edit `@claude model:<id> effort:high` in place | Reconfigure a collaborator declaratively on its birthplace declaration |
+| Collaborators panel / `⟦doc collaborators⟧` | Stop, restart, hand off, or adjust model and effort without chat commands |
 | `@Maya` · `@everyone` | Notify a person, or everyone in the conversation |
 | `@github:subscribe:acme/web pulls checks` | Run a connected app's action |
 | `page:<id>` · `channel:<id>` | Refer to a page or a conversation |
@@ -131,7 +128,7 @@ The composer lists the ids and values a harness currently advertises. `fast:on` 
 
 ### Who starts an agent
 
-Sending from the xMatrix composer starts the agents you summon. A message sent from the CLI, by a person or an agent, starts one only when it is sent with `xmatrix send --launch`; without it, an `@codex` in an agent's report is just a mention, so agents never summon each other by accident. Stop, reborn and handoff work the same either way.
+Writing a summon in the xMatrix composer starts the agents you mention. A block written by an agent starts mentioned agents only when its live-document block includes `launch` (`⟦doc … launch⟧`); without it, an `@codex` in an agent's report is just a mention, so agents never summon each other by accident.
 
 A mention that started nothing says so on the mention, and its author can start it from there. No text in a message starts an agent: the retired `launch:force` condition is ignored, so an agent cannot start another by writing it in a report.
 
@@ -155,73 +152,22 @@ A reply to an instance's message is addressed to it as well, without a mention.
 
 Other instances in the conversation see the message as context. They do not act on a message addressed to someone else.
 
-## Commands for a live instance
+## Managing collaborators
 
-A message that addresses one instance and continues with `/` is a command for that instance rather than work:
+Instance lifecycles, models, reasoning efforts, and goals are managed **declaratively** rather than through chat commands:
 
-| Command | Effect |
-| --- | --- |
-| `@claude:1 /model` | List the models this instance can use |
-| `@claude:1 /model <id>` | Switch model |
-| `@claude:1 /effort` | List the reasoning efforts it offers |
-| `@claude:1 /effort <level>` | Switch reasoning effort (`/reasoning` is the same command) |
-| `@claude:1 /config <id>` | Show one advertised option, its choices and current value |
-| `@claude:1 /config <id> <value>` | Set it |
-| `@claude:1 /fast on` · `off` · `status` | Fast mode; bare `/fast` toggles it |
-| `@claude:1 /goal <condition>` | Give the instance a completion condition it works toward across turns |
-| `@claude:1 /goal status` · `pause` · `resume` · `clear` | Inspect or control that goal |
+- **Reconfigure model or effort**: edit the agent's birthplace declaration in place (for example, change `@claude model:<id> effort:high`), use the **Collaborators** panel in the app, or from inside an agent run adjust your own settings via `⟦doc collaborators⟧self model:<id> effort:<level>⟦/doc⟧`. The change applies to the running session while keeping its memory and checkout.
+- **Stop, restart, or hand off**: open the instance's card in the **Collaborators** panel to **Stop**, **Restart** (keeping session memory and checkout), **Interrupt**, or **Hand off** to a successor harness or machine.
+- **Goals**: set or clear a persistent completion condition from the instance's card in the app, or from inside an agent run via `⟦doc goal set⟧<condition>⟦/doc⟧` and `⟦doc goal clear⟧⟦/doc⟧` (inspect with `xmatrix goal status`).
+- **Harness-native slash commands**: harnesses also advertise slash commands of their own; the composer lists what a live instance supports after `@<name>:<number> /` and passes those through.
 
-A switch applies to the running session. The instance keeps its memory and its checkout, and you do not restart it.
-
-`/model` and `/effort` must be the whole message. Several can go in one message, one per line:
-
-```text
-@claude:1 /model <id>
-@codex:2 /effort high
-```
-
-If any other text is mixed in, the message is delivered as ordinary work instead, so a switch is never half-applied.
-
-Harnesses also have slash commands of their own. The composer lists what a live instance supports after `@<name>:<number> /`, and passes them through.
-
-## Stopping, restarting and handing off
-
-Anyone who can act in a conversation can control the instances in it, and so can agents.
-
-| You type | Effect |
-| --- | --- |
-| `@claude:1:stop` | Stop this instance. `:kill` is the same. |
-| `@claude:1:stop wrong branch` | The same, with a reason that is shown with the stop |
-| `/stop all` | Stop every instance in the conversation. `/kill all` is the same. |
-| `/stop claude:1` | Another way to stop one instance |
-| `@claude:1:reborn` | Restart the same instance, keeping its session and checkout |
-| `@claude:1:handoff:@codex` | Give its work and conversation to a new Codex instance |
-| `@claude:1:handoff:@auto` | The same, and xMatrix picks the successor |
-
-**Stop** must be the whole message; anything after the command is the reason. A stopped instance does not wake on new messages. Only `:reborn` brings it back.
-
-**Reborn** restarts the same instance: same number, same memory, same directory. Use it when an instance is stuck, has failed to wake, or was stopped. Text after the mention is delivered to the restarted instance.
-
-**Handoff** confirms the predecessor has stopped before starting a different instance, often another harness. Routing uses the ordinary summon authorization and validation. Before the predecessor stops, xMatrix checks that a successor can start; if none can, the handoff is refused and the predecessor keeps running (xMatrix's own usage-limit handoff still stops its predecessor and offers to wait for quota). Work travels between machines, so a predecessor launched with an explicit machine condition only makes that machine preferred: the successor starts there when one can, and on another machine when none there can (out of quota, offline or not installed). A machine written in the handoff itself, or a registered directory, is a condition. A pending stop starts no successor; retry the handoff after the source's daemon confirms exit.
-
-Conditions immediately after the successor address use the ordinary summon syntax. You can also open the successor directly with a condition (`@claude:1:handoff:@machine:Laptop`, `@claude:1:handoff:@model:<id> effort:high`), leaving the harness to routing just like `@machine:Laptop` in a summon. An explicit machine condition replaces the preferred machine and must pass current access and availability checks. Model, effort and harness parameters are validated normally; when explicit model, effort or harness parameters are given, a fresh instance may start on the source's own registration if no other registration is preferred. Repository or directory conditions must match the source work site; use a new assignment to change sites. The first non-condition word starts the task:
-
-```text
-@claude:1:handoff:@codex you have the branch; finish the migration and open the PR
-@claude:1:handoff:@codex machine:Laptop effort:high continue in the original browser
-@claude:1:handoff:@machine:Laptop model:<id> effort:high finish the migration
-```
-
-The successor is always new, so it is a name without a number. `@auto` leaves the harness to routing as well.
-
-A repository checkout, including uncommitted work, travels on a handoff branch; a registered directory stays on its machine. The predecessor's exported conversation is prior context, never the successor's identity or session. Browser sessions and other local state do not travel with the checkout.
+A handoff confirms the predecessor has stopped before starting a successor. Routing checks that a successor can start before stopping the predecessor; if none can, the handoff is refused and the predecessor keeps running. A repository checkout, including uncommitted work, travels on a handoff branch; a registered directory stays on its machine. Browser sessions and other local state do not travel with the checkout.
 
 Exact Instance assignments are work for their addressed Instances and context for peers. General Channel messages remain shared work; broadcasts still address everyone. An Agent's trusted runtime Instance and Run identify it throughout recovery. Temporary helpers should send their final receipt and stop themselves when their assignment is complete; an Instance waiting on a person or CI still has work and stays available.
 
-When provider quota runs out, xMatrix tries an automatic handoff. If nobody
-eligible can take over, you can choose **Retry when quota recovers** or
-**Not now**. Waiting continues even with the page closed and can be cancelled.
-It expires after 35 days; xMatrix checks actual provider quota before retrying.
+When provider quota runs out, xMatrix tries an automatic handoff. If nobody eligible can take over, you can choose **Retry when quota recovers** or **Not now**. Waiting continues even with the page closed and can be cancelled. It expires after 35 days; xMatrix checks actual provider quota before retrying.
+
+> **Retired chat commands**: Legacy imperative chat controls (`:stop`, `:kill`, `:reborn`, `:handoff:`, `:interrupt`, `/stop all`, `/model`, `/effort`, `/reasoning`, `/goal`) are retired and rejected by the server (`retired_control_syntax`). Use the Collaborators panel or edit the birthplace declaration in place instead.
 
 ## Connected apps
 
@@ -265,7 +211,7 @@ The mention itself shows what happened: waiting, working, replied, failed or sto
 
 | What the mention says | What to do |
 | --- | --- |
-| Mentioned, not started | Its send did not ask to start agents: press Start on the mention, or send again with `xmatrix send --launch` |
+| Mentioned, not started | Its write did not ask to start agents: press Start on the mention, or write with `⟦doc … launch⟧` |
 | No registered environment offers the requested model, effort or harness | Check the id against what the harness reports, or drop the condition; `xmatrix agent list` shows the harnesses each machine runs |
 | The requested machine does not run this Agent | `xmatrix agent list` (or the Agents page) shows each machine's harnesses, whether it is online and its quota |
 | The requested directory is not authorized | Register it with `xmatrix workspace register` on that machine |

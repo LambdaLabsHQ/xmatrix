@@ -8,6 +8,7 @@ import type { Hono } from "hono";
 import { isBlockPlacementsEnabled } from "./block-placements-flag";
 import {
   createBlockPlacementRepository,
+  fanoutBlockPlacementChanged,
   fanoutBlockUpdatedToNonHomeContainers,
   syncHomePageSessionBlockShard,
 } from "./block-placement-fanout";
@@ -76,6 +77,18 @@ function parseAnchorOptions(body: Record<string, unknown>): {
     ...(underBlockId ? { underBlockId } : {}),
     ...(body.role !== undefined ? { role: optionalRole(body.role) ?? (body.role as ContainerBlockRole) } : {}),
   };
+}
+
+async function dispatchPlacementChangedFanout(
+  c: HubContext,
+  input: Parameters<typeof fanoutBlockPlacementChanged>[1],
+): Promise<void> {
+  const fanout = fanoutBlockPlacementChanged(c.env, input).catch(() => undefined);
+  try {
+    c.executionCtx.waitUntil(fanout);
+  } catch {
+    await fanout;
+  }
 }
 
 async function runPlacementRoute<T>(
@@ -240,6 +253,19 @@ export function registerBlockPlacementRoutes(app: Hono<{ Bindings: Env }>): void
             source: "explicit_write",
           });
         }
+        await dispatchPlacementChangedFanout(c, {
+          spaceId,
+          containerId,
+          containerKind: result.placement.containerKind,
+          blockId: result.placement.blockId,
+          homeContainerId: result.placement.homeContainerId,
+          action: "placed",
+          position: result.placement.position,
+          parentBlockId: result.placement.parentBlockId,
+          role: result.placement.role,
+          localSequence: result.placement.localSequence,
+          updatedAt: result.placement.updatedAt,
+        });
         return result;
       },
       201,
@@ -270,20 +296,43 @@ export function registerBlockPlacementRoutes(app: Hono<{ Bindings: Env }>): void
           source: "explicit_write",
         });
       }
+      await dispatchPlacementChangedFanout(c, {
+        spaceId,
+        containerId,
+        containerKind: result.placement.containerKind,
+        blockId: result.placement.blockId,
+        homeContainerId: result.placement.homeContainerId,
+        action: "moved",
+        position: result.placement.position,
+        parentBlockId: result.placement.parentBlockId,
+        role: result.placement.role,
+        localSequence: result.placement.localSequence,
+        updatedAt: result.placement.updatedAt,
+      });
       return result;
     }),
   );
 
   app.delete(`${containersBase}/blocks/:blockId`, (c) =>
-    runPlacementRoute(c, async ({ spaceId, containerId, blockId, repo }) =>
-      repo.unplaceBlock({
+    runPlacementRoute(c, async ({ spaceId, containerId, blockId, repo }) => {
+      const result = await repo.unplaceBlock({
         requestId: crypto.randomUUID(),
         spaceId,
         principal: await resolvePlacementPrincipal(c),
         containerId,
         blockId,
-      }),
-    ),
+      });
+      await dispatchPlacementChangedFanout(c, {
+        spaceId,
+        containerId,
+        containerKind: result.placement.containerKind,
+        blockId: result.placement.blockId,
+        homeContainerId: result.placement.homeContainerId,
+        action: "removed",
+        updatedAt: result.placement.updatedAt,
+      });
+      return result;
+    }),
   );
 
   app.patch(`${containersBase}/blocks/:blockId`, (c) =>
@@ -291,7 +340,7 @@ export function registerBlockPlacementRoutes(app: Hono<{ Bindings: Env }>): void
       const body = await readJsonObject(c);
       const expectedVersion = optionalPositiveInt(body.expectedVersion);
       const sourceExecutionId = trimmedString(body.sourceExecutionId);
-      const { principal, agentRun } = await resolvePlacementAuth(c);
+      const { authUser, principal, agentRun } = await resolvePlacementAuth(c);
       const nextBody = typeof body.body === "string" ? body.body : "";
       const { block: existing } = await repo.readContainerBlock({
         requestId: crypto.randomUUID(),
@@ -375,8 +424,12 @@ export function registerBlockPlacementRoutes(app: Hono<{ Bindings: Env }>): void
       if (result.kind === "edit") {
         const tasks: Promise<unknown>[] = [];
         if (result.homeContainerKind === "page") {
-          tasks.push(
-            syncHomePageSessionBlockShard(c.env, {
+          tasks.push((async () => {
+            // Always synchronize the home PageSession: try incremental shard sync
+            // when enabled, and fall back to `/internal/reload` whenever sharding
+            // is off (default) or the shard sync returns `applied: false` (except
+            // `session_inactive`, where no DO state exists).
+            const shardOutcome = await syncHomePageSessionBlockShard(c.env, {
               spaceId,
               pageId: result.homeContainerId,
               blockId: result.blockId,
@@ -387,8 +440,17 @@ export function registerBlockPlacementRoutes(app: Hono<{ Bindings: Env }>): void
                 principal.kind === "user" || principal.kind === "agent"
                   ? (principal.label ?? principal.id)
                   : "external",
-            }),
-          );
+            });
+            if (
+              !shardOutcome.applied
+              && shardOutcome.reason !== "session_inactive"
+              && c.env.RELAY_PAGE_SESSION
+            ) {
+              await sessionCall(c.env, spaceId, result.homeContainerId, "/internal/reload", {
+                principal: sessionPrincipal(authUser),
+              }).catch(() => undefined);
+            }
+          })());
           if (principal.kind === "user" || principal.kind === "agent") {
             tasks.push((async () => {
               const pagesRepo = new PostgresPageRepository(
@@ -459,16 +521,64 @@ export function registerBlockPlacementRoutes(app: Hono<{ Bindings: Env }>): void
   app.post("/api/spaces/:spaceId/blocks/:blockId/transfer-home", (c) =>
     runPlacementRoute(c, async ({ spaceId, blockId, repo }) => {
       const body = await readJsonObject(c);
-      return repo.transferHome({
+      const { authUser, principal } = await resolvePlacementAuth(c);
+      const result = await repo.transferHome({
         requestId: crypto.randomUUID(),
         spaceId,
-        principal: await resolvePlacementPrincipal(c),
+        principal,
         blockId,
         targetContainerId: trimmedString(body.targetContainerId) ?? "",
         confirmExposureWidening: body.confirmExposureWidening === true,
         ...(typeof body.keepInOldHome === "boolean" ? { keepInOldHome: body.keepInOldHome } : {}),
         ...parseAnchorOptions(body),
       });
+      if (result.transferred && result.placement) {
+        const tasks: Promise<unknown>[] = [
+          fanoutBlockPlacementChanged(c.env, {
+            spaceId,
+            containerId: result.newHomeContainerId,
+            containerKind: result.newHomeContainerKind,
+            blockId,
+            homeContainerId: result.newHomeContainerId,
+            homeContainerKind: result.newHomeContainerKind,
+            action: "home_transferred",
+            position: result.placement.position,
+            parentBlockId: result.placement.parentBlockId,
+            role: result.placement.role,
+            localSequence: result.placement.localSequence,
+            updatedAt: result.placement.updatedAt,
+          }).catch(() => undefined),
+          fanoutBlockPlacementChanged(c.env, {
+            spaceId,
+            containerId: result.oldHomeContainerId,
+            containerKind: result.oldHomeContainerKind,
+            blockId,
+            homeContainerId: result.newHomeContainerId,
+            homeContainerKind: result.newHomeContainerKind,
+            action: "home_transferred",
+            updatedAt: result.placement.updatedAt,
+          }).catch(() => undefined),
+        ];
+        if (c.env.RELAY_PAGE_SESSION) {
+          const reloadPrincipal = sessionPrincipal(authUser);
+          if (result.newHomeContainerKind === "page") {
+            tasks.push(
+              sessionCall(c.env, spaceId, result.newHomeContainerId, "/internal/reload", {
+                principal: reloadPrincipal,
+              }).catch(() => undefined),
+            );
+          }
+          if (result.oldHomeContainerKind === "page") {
+            tasks.push(
+              sessionCall(c.env, spaceId, result.oldHomeContainerId, "/internal/reload", {
+                principal: reloadPrincipal,
+              }).catch(() => undefined),
+            );
+          }
+        }
+        await Promise.allSettled(tasks);
+      }
+      return result;
     }),
   );
 

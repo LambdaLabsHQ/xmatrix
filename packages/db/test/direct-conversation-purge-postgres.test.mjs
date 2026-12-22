@@ -1,4 +1,5 @@
-import { integration, migrationFixture } from "./postgres-database.fixture.mjs";
+import { integration } from "./postgres-database.fixture.mjs";
+import { migrationFixture } from "./postgres-migration.fixture.mjs";
 import assert from "node:assert/strict";
 
 // 0138 removes every direct conversation and every fact keyed

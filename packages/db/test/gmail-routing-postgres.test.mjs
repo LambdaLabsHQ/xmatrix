@@ -104,7 +104,7 @@ integration("mailbox removal, reconnection and ownership changes retire only aff
 integration("signals survive coalescing during leases; renewal and outbox replay never skip the consumed cursor",async()=>{
   await fixture(async({repository,activate,sql,spaceId,connectionId})=>{
     const id=await activate();await repository.signal("signal-digest");
-    const [job]=await repository.claim();assert.equal(await repository.current(job),true);
+    const [job]=await repository.claim();assert.equal(job.attempts,1);assert.equal(await repository.current(job),true);
     assert.equal((await repository.claim()).length,0);
     await repository.stage(job,["abcdef1234567890"],"100","page-two");
     await repository.stage(job,["abcdef1234567890"],"100","page-two");

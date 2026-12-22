@@ -116,6 +116,7 @@ import {
   loadChannelResolverInstances,
 } from "./index-routes-channel-inline-comments";
 import { notifyWorkspaceResource } from "./workspace-resource-notification";
+import { getChannel } from "./space-reads";
 
 /**
  * Pages (docs/design/pages-and-conversations.md): the Space's markdown page
@@ -146,6 +147,41 @@ async function pageErrorFromResponse(response: Response): Promise<PageControlErr
   return new PageControlError(code, response.status || 400, detail);
 }
 
+async function requireCrystallizeAudienceContainment(
+  env: Env,
+  input: {
+    spaceId: string;
+    pageId: string;
+    channelId: string;
+    pagePrincipal: PagePrincipal;
+    channelPrincipal: Parameters<typeof getChannel>[1]["principal"];
+  },
+): Promise<void> {
+  const access = await repository(env).access({
+    requestId: crypto.randomUUID(),
+    spaceId: input.spaceId,
+    pageId: input.pageId,
+    principal: input.pagePrincipal,
+  });
+  const restricted = access.effectivelyRestricted ?? access.accessMode === "restricted";
+  if (!restricted) return;
+  const { channel } = await getChannel(env, {
+    channelId: input.channelId,
+    spaceId: input.spaceId,
+    principal: input.channelPrincipal,
+    includeQuota: false,
+  });
+  const mode = typeof (channel as Record<string, unknown>).mode === "string"
+    ? String((channel as Record<string, unknown>).mode)
+    : "open";
+  if (mode !== "closed") {
+    throw new PageControlError(
+      "restricted_page_channel_mismatch",
+      403,
+      "A restricted page cannot be crystallized into an open channel.",
+    );
+  }
+}
 /**
  * Files read for page embeds in the last minute, per Space connection, so a
  * busy page does not spend GitHub's rate limit. A failed read is not kept.
@@ -192,7 +228,7 @@ async function pageMediaResponse(c: Context<{ Bindings: Env }>, input: { spaceId
   if (!referenced && !input.unsaved) return notShown();
   const holding = await relayContentRepository(c.env).pageMediaHolding({ requestId: crypto.randomUUID(),
     spaceId: input.spaceId, pageId: input.pageId, contentHash: media.contentHash });
-  if (!(referenced ? holding.held : holding.heldForPage)) return notShown();
+  if (!(referenced ? (holding.heldForPage || holding.heldByOpenPage) : holding.heldForPage)) return notShown();
   const bucket = c.env.RELAY_PAYLOAD_BUCKET;
   if (!bucket) throw new ServiceUnavailable("private_storage_unavailable", "Page media is unavailable");
   const etag = `"${media.contentHash}"`;
@@ -234,7 +270,7 @@ async function pageFileResponse(c: Context<{ Bindings: Env }>, input: { spaceId:
   if (!pageFileReferences(input.body).includes(entry.file)) return notFound();
   const holding = await relayContentRepository(c.env).pageMediaHolding({ requestId: crypto.randomUUID(),
     spaceId: input.spaceId, pageId: input.pageId, contentHash: entry.contentHash });
-  if (!holding.held) return notFound();
+  if (!(holding.heldForPage || holding.heldByOpenPage)) return notFound();
   const bucket = c.env.RELAY_PAYLOAD_BUCKET;
   if (!bucket) throw new ServiceUnavailable("private_storage_unavailable", "Page attachments are unavailable");
   const key = immutableContentObjectKey(spaceVisibilityScope(input.spaceId), entry.contentHash);
@@ -309,7 +345,7 @@ async function renamePage(env: Env, spaceId: string, pageId: string, authUser: A
 
 /** Tells a live session that the head or its settings changed outside it. */
 async function refreshSession(env: Env, spaceId: string, pageId: string, authUser: AuthUser,
-  settings: { agentSuggestOnly?: boolean; redact?: { needle: string; replacement: string } } = {}): Promise<void> {
+  settings: { agentSuggestOnly?: boolean; redact?: { needle: string; replacement: string }; replace?: boolean } = {}): Promise<void> {
   if (!env.RELAY_PAGE_SESSION) return;
   await sessionCall(env, spaceId, pageId, "/internal/reload", { principal: sessionPrincipal(authUser), ...settings });
 }
@@ -1182,8 +1218,41 @@ export function registerPageRoutes(app: Hono<{ Bindings: Env }>): void {
       ...(typeof body.agentSuggestOnly === "boolean" ? { agentSuggestOnly: body.agentSuggestOnly } : {}),
       ...(Array.isArray(body.access) ? { access: body.access as Array<{ userId: string; access: "read" | "edit" }> } : {}),
     });
+    const spaceId = c.req.param("spaceId");
+    const pageId = c.req.param("pageId");
     if (typeof body.agentSuggestOnly === "boolean") {
       await refreshSession(c.env, spaceId, pageId, authUser, { agentSuggestOnly: body.agentSuggestOnly });
+    }
+    if (body.accessMode !== undefined || Array.isArray(body.access) || body.parentPageId !== undefined) {
+      const targetPageIds = new Set<string>([pageId]);
+      if (body.accessMode !== undefined || body.parentPageId !== undefined) {
+        const tree = await repository(c.env).tree({
+          requestId: crypto.randomUUID(),
+          spaceId,
+          principal: runPrincipalOf(authUser),
+        }).catch(() => null);
+        if (tree) {
+          const childrenByParent = new Map<string, string[]>();
+          for (const page of tree.pages) {
+            if (!page.parentPageId) continue;
+            const list = childrenByParent.get(page.parentPageId) ?? [];
+            list.push(page.pageId);
+            childrenByParent.set(page.parentPageId, list);
+          }
+          const queue = [pageId];
+          while (queue.length > 0 && targetPageIds.size < 256) {
+            const current = queue.shift()!;
+            for (const childId of childrenByParent.get(current) ?? []) {
+              if (!targetPageIds.has(childId)) {
+                targetPageIds.add(childId);
+                queue.push(childId);
+              }
+            }
+          }
+        }
+      }
+      await Promise.all([...targetPageIds].map((id) =>
+        sessionCall(c.env, spaceId, id, "/internal/revalidate", {}).catch(() => undefined)));
     }
     return result;
   });
@@ -1289,7 +1358,7 @@ export function registerPageRoutes(app: Hono<{ Bindings: Env }>): void {
       revision: Number(c.req.param("revision")), baseRevision: integer(body.baseRevision),
     });
     await syncPagePrograms(c.env, { spaceId, pageId, userId: authUser.agentRun?.ownerUserId ?? authUser.id });
-    await refreshSession(c.env, spaceId, pageId, authUser);
+    await refreshSession(c.env, spaceId, pageId, authUser, { replace: true });
     if (result.reanchoredCommentCount && result.reanchoredCommentCount > 0) {
       waitUntilSafe(c, notifyWorkspaceResource(c.env, { spaceId, resource: "page_comments" }));
     }
@@ -1523,6 +1592,13 @@ export function registerPageRoutes(app: Hono<{ Bindings: Env }>): void {
     if (targetSpec.mode !== "self_crystallize" && targetChannelId) {
       const resolvedActor = await messageMutationActor(c.env, authUser, targetChannelId);
       if (resolvedActor instanceof Response) throw await pageErrorFromResponse(resolvedActor);
+      await requireCrystallizeAudienceContainment(c.env, {
+        spaceId,
+        pageId,
+        channelId: targetChannelId,
+        pagePrincipal: principal,
+        channelPrincipal: resolvedActor.principal,
+      });
       channelActor = resolvedActor;
       if (targetSpec.mode === "auto_delegate") {
         const instances = await loadChannelResolverInstances(c.env, targetChannelId, resolvedActor.principal);
@@ -1638,6 +1714,13 @@ export function registerPageRoutes(app: Hono<{ Bindings: Env }>): void {
 
     const channelActor = await messageMutationActor(c.env, authUser, link.conversationId);
     if (channelActor instanceof Response) throw await pageErrorFromResponse(channelActor);
+    await requireCrystallizeAudienceContainment(c.env, {
+      spaceId,
+      pageId: link.pageId,
+      channelId: link.conversationId,
+      pagePrincipal: who,
+      channelPrincipal: channelActor.principal,
+    });
 
     let peerResolver: string | null = null;
     if (targetSpec.mode === "auto_delegate") {

@@ -12,7 +12,7 @@ import { userSpaceLocalState } from "@/lib/user-space-local-state";
 import { useAuth } from "@/lib/auth-context";
 import { useScopedEffect, useScopedLayoutEffect } from "@/lib/lifecycle/use-scope";
 import { xmatrixQueryKeys } from "@/lib/query/query-keys";
-import { pageApi, pageChildren, type PageSummary, type PageTreeActivity, type PageTreeAgent } from "@/lib/pages/page-client";
+import { pageApi, pageChildren, type PageDocument, type PageSummary, type PageTreeActivity, type PageTreeAgent } from "@/lib/pages/page-client";
 import { pagePath, pathLabel } from "@/lib/pages/page-path";
 import { cn } from "@/lib/utils";
 import { PageListSkeleton } from "@/components/dashboard/view-skeletons";
@@ -49,7 +49,7 @@ import { usePageRowDrag } from "./page-tree-drag";
 import { useMovePage } from "./use-move-page";
 import { userErrorMessage } from "@/lib/user-facing-error";
 import { refetchUnlessHumanPush } from "@/components/dashboard/workspace-resource-push";
-import { canPrefetchInBackground, isUnderThermalPressure } from "@/components/dashboard/mobile-dock-policy";
+import { canPrefetchInBackground, isUnderThermalPressure, subscribeNativeThermalState } from "@/components/dashboard/mobile-dock-policy";
 import {
   readCachedPageDocument,
   readCachedPageTree,
@@ -80,6 +80,13 @@ export function usePageTree(spaceId: string | null, token: string, options: { li
     ...(options.live !== false ? { refetchInterval: () => refetchUnlessHumanPush(30_000) } : {}),
     queryFn: ({ signal }) => pageApi.tree(spaceId!, token, signal).then((r) => {
       void writeCachedPageTree(userId, spaceId!, r.pages);
+      for (const entry of r.pages) {
+        const docKey = xmatrixQueryKeys.domain({ userId: userId ?? "anonymous" }, "page-document", [spaceId, entry.pageId]);
+        const cachedDoc = queryClient.getQueryData<PageDocument>(docKey);
+        if (cachedDoc && entry.headRevision > cachedDoc.headRevision) {
+          void queryClient.invalidateQueries({ queryKey: docKey, exact: true });
+        }
+      }
       return r.pages;
     }),
   });
@@ -116,10 +123,13 @@ export function pageDocumentQuery(
     ...current,
     staleTime: 60_000,
     queryFn: async (context: Parameters<typeof current.queryFn>[0]) => {
-      // Zero-RTT IDB short-circuit: when the authoritative Page tree already proves
-      // `knownHeadRevision` and IndexedDB holds that exact revision (or newer), return
-      // immediately in <2ms with 0 Hub HTTP requests.
-      if (typeof knownHeadRevision === "number" && Number.isSafeInteger(knownHeadRevision) && knownHeadRevision > 0) {
+      // Zero-RTT IDB short-circuit ONLY when the Space's Page tree has already settled
+      // from an authoritative HTTP read (dataUpdatedAt > 0), never from provisional IDB hydration.
+      const treeState = context.client.getQueryState(
+        xmatrixQueryKeys.domain({ userId: userId ?? "anonymous" }, "page-tree", [spaceId]),
+      );
+      const treeAuthoritative = Boolean(treeState && treeState.dataUpdatedAt > 0);
+      if (treeAuthoritative && typeof knownHeadRevision === "number" && Number.isSafeInteger(knownHeadRevision) && knownHeadRevision > 0) {
         const cached = await readCachedPageDocument(userId, spaceId, pageId, knownHeadRevision);
         const summary = context.client.getQueryData(pageReferenceSummaryQueryKey(userId, spaceId, pageId));
         if (cached && cached.headRevision >= knownHeadRevision && !olderPageHead(summary, cached)) {
@@ -793,6 +803,12 @@ export function PageTreePanel({
       }
     }
   }, [documentSessionPool, queryClient, spaceId, token, tree.data, userId, viewMode]);
+
+  useEffect(() => subscribeNativeThermalState((state) => {
+    if (state.lowPowerMode || state.thermalState !== "nominal") {
+      clearHoverPrefetchTimer();
+    }
+  }), [clearHoverPrefetchTimer]);
 
   const prefetch = useCallback((pageId: string) => {
     clearHoverPrefetchTimer();

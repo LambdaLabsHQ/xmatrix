@@ -1,4 +1,4 @@
-import type { ConnectorReceiptFix } from "./connector-receipt.js";
+import type { ConnectorReceiptEntry, ConnectorReceiptFix } from "./connector-receipt.js";
 import type { NornRequestResolution } from "./norn-request-resolution.js";
 
 export type TurnInterruptReceiptStatus = "interrupted" | "idle" | "unsupported" | "error" | "no_instance";
@@ -40,6 +40,8 @@ export interface CommandResultConnectorReceipt {
   appName: string;
   /** Structured receipt body (`App connector command status:\n- ...`) parsed by `parseConnectorReceipt`. */
   body: string;
+  /** Structured statement outcomes persisted at source; readers prefer this over regex-parsing `body`. */
+  entries?: ConnectorReceiptEntry[];
   /** ISO timestamp when recorded. */
   at: string;
   /** Present when private visibility masked `body`; authorizes the Human owner to reveal via `/connector-results/query`. */

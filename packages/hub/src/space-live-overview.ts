@@ -232,7 +232,7 @@ async function resolveOpenRulesPage(
     principal: { kind: "user", id: userId },
   }).catch(() => ({ pages: [] }));
   const found = result.pages.find((page) => page.pageId === rulesPageId);
-  if (!found || found.accessMode !== "open") return null;
+  if (!found || found.accessMode !== "open" || found.effectivelyRestricted === true) return null;
   return { pageId: found.pageId, title: found.title };
 }
 
@@ -498,6 +498,9 @@ export async function rotateSpaceLiveOverview(
   const config = spaceLiveOverviewConfigOf(spaceObj?.metadata);
   if (!config.channelId) {
     throw new PageControlError("live_overview_not_configured", 409, "Live Overview is not configured for this Space.");
+  }
+  if (!(await isOpenSpaceChannel(env, input.spaceId, config.channelId, input.userId))) {
+    throw new PageControlError("live_overview_channel_not_open", 409, "Live Overview Flow must be an open Flow.");
   }
   const rulesPage = await resolveOpenRulesPage(env, input.spaceId, input.userId, config.rulesPageId);
   const prompt = buildSpaceLiveOverviewPrompt({

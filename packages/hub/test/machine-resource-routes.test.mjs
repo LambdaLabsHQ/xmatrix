@@ -11,22 +11,21 @@ const ENV = { RELAY_POSTGRES: { connectionString: "postgres://unused" }, RELAY_P
 const NOW = Date.parse("2026-10-07T12:30:00Z");
 
 /** Answers each named query from `rows` and records it. */
-function database(rows = {}, queries = []) {
+function database(rows = {}, queries = [], contexts = []) {
   const transaction = { query: async (query) => (queries.push(query), rows[query.name] ?? []) };
-  return { cacheMode: "disabled", transaction: (_context, callback) => callback(transaction) };
+  return { cacheMode: "disabled", transaction: (context, callback) => (contexts.push(context), callback(transaction)) };
 }
 
 function route(user, rows) {
-  const app = new Hono(), queries = [];
-  registerMachineResourceRoutes(app, { now: () => NOW, database: database(rows, queries), authenticate: async () => user });
+  const app = new Hono(), queries = [], contexts = [];
+  registerMachineResourceRoutes(app, { now: () => NOW, database: database(rows, queries, contexts), authenticate: async () => user });
   const request = (query = "") => app.request(`/api/machines/machine%3Aa/resource-history${query}`, {}, ENV);
-  return { queries, request };
+  return { queries, contexts, request };
 }
 
 test("load history is read for the authenticated owner's Machine at the range's resolution", async () => {
   const owner = route({ id: "owner" }, {
-    machine_resource_history_owner_v1: [{ "?column?": 1 }],
-    machine_resource_history_minutes_v1: [{ at: "2026-10-07T12:20:00Z", cpu: 42.04, load: null, memory: 61.25, disk: 40 }],
+    machine_resource_history_minutes_v2: [{ machine_found: true, at: "2026-10-07T12:20:00Z", cpu: 42.04, load: null, memory: 61.25, disk: 40 }],
   });
   const response = await owner.request("?range=1h");
   assert.equal(response.status, 200);
@@ -34,12 +33,17 @@ test("load history is read for the authenticated owner's Machine at the range's 
   assert.deepEqual(await response.json(), { machineId: "machine:a", range: "1h", resolution: "minute",
     from: "2026-10-07T11:30:00.000Z", to: "2026-10-07T12:30:00.000Z",
     points: [{ at: "2026-10-07T12:20:00.000Z", cpuPercent: 42, memoryPercent: 61.3, diskPercent: 40, loadAverage1m: null }] });
-  assert.deepEqual(owner.queries[0].values, ["owner", "machine:a"]);
-  assert.deepEqual(owner.queries[1].values.slice(0, 2), ["owner", "machine:a"]);
+  assert.equal(owner.contexts[0].statement, "single_read");
+  assert.equal(owner.queries.length, 1);
+  assert.deepEqual(owner.queries[0].values.slice(0, 2), ["owner", "machine:a"]);
 
-  const long = route({ id: "owner" }, { machine_resource_history_owner_v1: [{}] });
-  assert.equal((await (await long.request("?range=30d")).json()).resolution, "hour");
-  assert.equal(long.queries[1].name, "machine_resource_history_hours_v1");
+  const long = route({ id: "owner" }, { machine_resource_history_hours_v2: [{ machine_found: true, at: null }] });
+  const longBody = await (await long.request("?range=30d")).json();
+  assert.equal(longBody.resolution, "hour");
+  assert.deepEqual(longBody.points, []);
+  assert.equal(long.contexts[0].statement, "single_read");
+  assert.equal(long.queries.length, 1);
+  assert.equal(long.queries[0].name, "machine_resource_history_hours_v2");
 });
 
 test("load history refuses Agent Runs, other owners' Machines and unknown ranges", async () => {
@@ -50,9 +54,9 @@ test("load history refuses Agent Runs, other owners' Machines and unknown ranges
   const stranger = route({ id: "stranger" }, {});
   const missing = await stranger.request("?range=24h");
   assert.equal(missing.status, 404);
-  assert.equal(stranger.queries.length, 1, "nothing is read past the ownership check");
+  assert.equal(stranger.queries.length, 1, "single_read checks ownership and stops with 404");
 
-  const owner = route({ id: "owner" }, { machine_resource_history_owner_v1: [{}] });
+  const owner = route({ id: "owner" }, { machine_resource_history_minutes_v2: [{ machine_found: true, at: null }] });
   const invalid = await owner.request("?range=1y");
   assert.equal(invalid.status, 400);
   assert.equal(owner.queries.length, 0);

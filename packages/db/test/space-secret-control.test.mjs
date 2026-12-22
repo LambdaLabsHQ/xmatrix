@@ -56,9 +56,9 @@ function database({ secrets = [], approvals = [], roles = { "owner-1": "member",
         placement_space_id: "space-1", placement_shard_id: "shard-0", placement_placement_epoch: 1,
         placement_state: "active", placement_target_shard_id: null, placement_plan_class: "default",
         shard_id: "shard-0", placement_epoch: 1, entity_version: 1 }];
-      case "space_secret_run_channel_v1": return [{}];
-      case "space_secret_card_status_v1": return secrets.filter(row => query.values[5].includes(row.secret_ref))
-        .map(row => ({ ...row, role: roles[query.values[3]], readable: true }));
+      case "space_secret_run_channel_v2": return [{}];
+      case "space_secret_card_status_v2": return secrets.filter(row => query.values[5].includes(row.secret_ref))
+        .map(row => ({ ...row, role: roles[query.values[3]], channel_readable: true, readable: true }));
       default: return [];
     }
   };
@@ -148,7 +148,7 @@ test("an Agent saves a credential it holds as ask, approved for itself, and cann
   const { secret } = await repository(db).runCreate(run, { secretRef: "agent-key", value: "agent-known-value" });
   assert.equal(secret.access, "ask");
   assert.equal(db.calls.some((call) => call.values?.includes("agent-known-value")), false, "the value is stored encrypted");
-  const approval = db.calls.find((call) => call.name === "space_secret_approve_run_v1");
+  const approval = db.calls.find((call) => call.name === "space_secret_approve_run_v2");
   assert.deepEqual(approval.values.slice(0, 3), ["run-1", "agent-key", "space-1"]);
   const existing = database({ secrets: [await secretRow("agent-key", "auto", "kept")] });
   await assert.rejects(repository(existing).runCreate(run, { secretRef: "agent-key", value: "other" }),
@@ -175,7 +175,7 @@ test("an admin approving a held secret lets that Run read it without rewriting t
   const db = database({ secrets: [await secretRow("github", "ask", "gh-value")] });
   await repository(db).approve({ userId: "admin-1", runId: "run-1", channelId: "channel-1", secretRef: "github",
     envName: "OTHER_NAME" });
-  assert.equal(db.calls.some((call) => call.name === "space_secret_approve_run_v1"), true);
+  assert.equal(db.calls.some((call) => call.name === "space_secret_approve_run_v2"), true);
   assert.equal(db.calls.some((call) => /space_secret_(insert|update)_v1/u.test(call.name)), false,
     "approving alone keeps the secret's settings");
   await assert.rejects(repository(database()).approve({ userId: "admin-1", runId: "run-1", channelId: "channel-1",

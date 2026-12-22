@@ -7,7 +7,7 @@ import { relayRuntimeOwnerCellName } from "./runtime-transport/runtime-cell-loca
  */
 export const RELAY_RUNTIME_SINGLE_CELL_NAME = "cell-0";
 
-interface DurableNamespaceLike<Id, Stub> {
+export interface DurableNamespaceLike<Id = unknown, Stub = unknown> {
   idFromName(name: string): Id;
   get(id: Id, options?: { locationHint?: DurableObjectLocationHint }): Stub;
 }
@@ -38,19 +38,27 @@ export function relayRuntimeLocationHint(value: unknown): DurableObjectLocationH
   return value as DurableObjectLocationHint;
 }
 
-/** The Durable Object name of a logical Runtime cell at the configured location. */
-export function relayRuntimeCellObjectName(
-  env: { XMATRIX_RUNTIME_LOCATION_HINT?: string },
-  cellName: string,
-): string {
-  const locationHint = relayRuntimeLocationHint(env.XMATRIX_RUNTIME_LOCATION_HINT);
-  return locationHint ? `${cellName}@${locationHint}` : cellName;
+/**
+ * Single authoritative helper for obtaining a named Durable Object stub with
+ * `XMATRIX_RUNTIME_LOCATION_HINT` applied consistently. Enforced across all of
+ * `packages/hub/src` by `no-unlocated-durable-object-get` (ast-grep).
+ */
+export function getLocatedDurableObjectStub<Id, Stub>(
+  namespace: DurableNamespaceLike<Id, Stub>,
+  name: string,
+  envOrHint: { XMATRIX_RUNTIME_LOCATION_HINT?: string } | DurableObjectLocationHint | undefined,
+  options?: { includeHintInName?: boolean },
+): Stub {
+  const locationHint = typeof envOrHint === "string"
+    ? relayRuntimeLocationHint(envOrHint)
+    : relayRuntimeLocationHint(envOrHint?.XMATRIX_RUNTIME_LOCATION_HINT);
+  const objectName = options?.includeHintInName && locationHint ? `${name}@${locationHint}` : name;
+  const id = namespace.idFromName(objectName);
+  return locationHint ? namespace.get(id, { locationHint }) : namespace.get(id);
 }
 
 function runtimeCell<Id, Stub>(env: RelayRuntimeCellEnv<Id, Stub>, cellName: string): Stub {
-  const locationHint = relayRuntimeLocationHint(env.XMATRIX_RUNTIME_LOCATION_HINT);
-  const id = env.RELAY_RUNTIME.idFromName(relayRuntimeCellObjectName(env, cellName));
-  return locationHint ? env.RELAY_RUNTIME.get(id, { locationHint }) : env.RELAY_RUNTIME.get(id);
+  return getLocatedDurableObjectStub(env.RELAY_RUNTIME, cellName, env, { includeHintInName: true });
 }
 
 export function relayRuntimeSingleCell<Id, Stub>(env: RelayRuntimeCellEnv<Id, Stub>): Stub {

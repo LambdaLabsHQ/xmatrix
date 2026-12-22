@@ -674,7 +674,7 @@ export class PostgresPageDocumentRepository extends PostgresPageRepositoryCore {
 
   /** Whether a principal may read a page and edit it, and its head, without its text: what a live ticket needs. */
   async access(input: { requestId: string; spaceId: string; pageId: string; principal: PagePrincipal; write?: boolean }):
-    Promise<{ canEdit: boolean; agentSuggestOnly: boolean; headRevision: number }> {
+    Promise<{ canEdit: boolean; agentSuggestOnly: boolean; headRevision: number; accessMode: "open" | "restricted"; effectivelyRestricted: boolean }> {
     const spaceId = bounded(input.spaceId, "spaceId");
     const pageId = bounded(input.pageId, "pageId");
     const run = input.write && input.principal.kind === "agent" && input.principal.runProof
@@ -683,7 +683,13 @@ export class PostgresPageDocumentRepository extends PostgresPageRepositoryCore {
     return run(bounded(input.requestId, "requestId"), "page.access", spaceId, async (tx) => {
       const actor = await pageActor(tx, spaceId, input.principal, input.write ?? false);
       const row = await this.page(tx, spaceId, actor, pageId, input.write ? "edit" : "read");
-      return { canEdit: row.canEdit, agentSuggestOnly: row.agent_suggest_only, headRevision: Number(row.head_revision) };
+      return {
+        canEdit: row.canEdit,
+        agentSuggestOnly: row.agent_suggest_only,
+        headRevision: Number(row.head_revision),
+        accessMode: row.access_mode === "restricted" ? "restricted" : "open",
+        effectivelyRestricted: !row.openToAll,
+      };
     });
   }
 
@@ -932,7 +938,8 @@ export class PostgresPageDocumentRepository extends PostgresPageRepositoryCore {
 
   async create(input: { requestId: string; spaceId: string; principal: PagePrincipal;
     parentPageId?: string | null; title?: string; body?: string; afterPageId?: string | null;
-    accessMode?: "open" | "restricted" }): Promise<{ page: PageSummary }> {
+    accessMode?: "open" | "restricted";
+    initialAccess?: ReadonlyArray<{ userId: string; access: "read" | "edit" }> }): Promise<{ page: PageSummary }> {
     const spaceId = bounded(input.spaceId, "spaceId");
     // The name is written into the document, unless the document already has a name of its own.
     // Without a name the document is as written: a page someone started writing names itself in its text.
@@ -982,6 +989,10 @@ export class PostgresPageDocumentRepository extends PostgresPageRepositoryCore {
             VALUES ($1,$2,'user',$3,'edit',$4)`,
           values: [spaceId, pageId, actor.userId, now], maxRows: 0,
         });
+        if (input.initialAccess?.length) {
+          const extras = input.initialAccess.filter((entry) => entry.userId !== actor.userId);
+          await this.insertPageAccessSubjects(tx, spaceId, pageId, extras, now);
+        }
       }
       await this.chargeRevision(tx, spaceId, actor, now);
       if (storageMode === "blocks" && verifiedBlocks?.ok) {
@@ -1903,6 +1914,31 @@ export class PostgresPageDocumentRepository extends PostgresPageRepositoryCore {
     return { changes: changes.slice(0, limit) };
   }
 
+  private async insertPageAccessSubjects(
+    tx: DatabaseTransaction,
+    spaceId: string,
+    pageId: string,
+    subjects: ReadonlyArray<{ userId: string; access: "read" | "edit" }>,
+    now: string,
+  ): Promise<void> {
+    if (subjects.length > 500) throw new PageControlError("invalid_request", 400, "too many subjects");
+    const seen = new Set<string>();
+    for (const subject of subjects) {
+      if (subject.access !== "read" && subject.access !== "edit") {
+        throw new PageControlError("invalid_request", 400, "access is read or edit");
+      }
+      const userId = bounded(subject.userId, "userId");
+      if (seen.has(userId)) continue;
+      seen.add(userId);
+      await tx.query({ name: "page_access_set_v1",
+        text: `INSERT INTO data.page_access (space_id,page_id,subject_kind,subject_id,access,created_at)
+          SELECT $1,$2,'user',$3,$4,$5 WHERE EXISTS (
+            SELECT 1 FROM data.space_members WHERE space_id=$1 AND user_id=$3)
+          ON CONFLICT (space_id, page_id, subject_kind, subject_id) DO NOTHING`,
+        values: [spaceId, pageId, userId, subject.access, now], maxRows: 0 });
+    }
+  }
+
   async update(input: { requestId: string; spaceId: string; pageId: string; principal: PagePrincipal;
     parentPageId?: string | null; afterPageId?: string | null; beforePageId?: string;
     accessMode?: "open" | "restricted"; agentSuggestOnly?: boolean;
@@ -1954,16 +1990,7 @@ export class PostgresPageDocumentRepository extends PostgresPageRepositoryCore {
         await tx.query({ name: "page_access_clear_v1",
           text: "DELETE FROM data.page_access WHERE space_id=$1 AND page_id=$2",
           values: [spaceId, pageId], maxRows: 0 });
-        for (const subject of input.access) {
-          if (subject.access !== "read" && subject.access !== "edit") {
-            throw new PageControlError("invalid_request", 400, "access is read or edit");
-          }
-          await tx.query({ name: "page_access_set_v1",
-            text: `INSERT INTO data.page_access (space_id,page_id,subject_kind,subject_id,access,created_at)
-              SELECT $1,$2,'user',$3,$4,$5 WHERE EXISTS (
-                SELECT 1 FROM data.space_members WHERE space_id=$1 AND user_id=$3)`,
-            values: [spaceId, pageId, bounded(subject.userId, "userId"), subject.access, now], maxRows: 0 });
-        }
+        await this.insertPageAccessSubjects(tx, spaceId, pageId, input.access, now);
       }
       let updated = await this.page(tx, spaceId, actor, pageId, "read");
       let restrictedSubtreeIds: string[] = [];

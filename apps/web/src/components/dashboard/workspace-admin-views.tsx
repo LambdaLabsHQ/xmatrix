@@ -52,8 +52,6 @@ import {
   parseChannelContentRevision,
 } from "@/lib/relay-v2/channel-content-revision";
 import {
-} from "@/components/dashboard/human-profile-editor";
-import {
   isValidChannelMessage,
 } from "./workspace-shell-recovered";
 
@@ -1032,15 +1030,36 @@ export function mergeChannelListHydratedFields(
   prior: ChannelSnapshot | undefined,
   incoming: LiveChannel | SerializedChannel,
   viewerStateAuthority: ChannelViewerStateAuthority = "partial",
+  options?: { monotonicProgress?: boolean },
 ): LiveChannel {
   const channel = decodeChannelSnapshot(incoming);
   if (!prior) return channel;
   /* partial and realtime payloads omit list-hydrated fields — keep what we knew */
+  const priorRev = parseChannelContentRevision(prior.contentAuthority);
+  const incomingRev = parseChannelContentRevision(channel.contentAuthority);
+  const incomingHasOlderContentRev =
+    priorRev !== undefined && incomingRev !== undefined && incomingRev < priorRev;
+  const enforceMonotonicProgress = incomingHasOlderContentRev || options?.monotonicProgress !== false;
   const mergedAuthority = mergeMonotonicChannelAuthority(prior.contentAuthority, channel.contentAuthority);
   const mergedHistoryHead = mergeMonotonicSequence(prior.historyHeadSequence, channel.historyHeadSequence);
+  const mergedMessageCount = enforceMonotonicProgress
+    ? mergeMonotonicSequence(prior.messageCount, channel.messageCount)
+    : channel.messageCount;
+  const priorUpdatedMs = Date.parse(prior.updatedAt);
+  const incomingUpdatedMs = Date.parse(channel.updatedAt);
+  const mergedUpdatedAt =
+    enforceMonotonicProgress &&
+    Number.isFinite(priorUpdatedMs) &&
+    (!Number.isFinite(incomingUpdatedMs) || priorUpdatedMs > incomingUpdatedMs)
+      ? prior.updatedAt
+      : channel.updatedAt;
+  const baseFields = incomingHasOlderContentRev
+    ? { ...channel, ...prior }
+    : channel;
   return {
-    ...channel,
-    messageCount: channel.messageCount ?? prior.messageCount,
+    ...baseFields,
+    updatedAt: mergedUpdatedAt,
+    messageCount: mergedMessageCount ?? channel.messageCount ?? prior.messageCount,
     historyHeadSequence: mergedHistoryHead,
     ...(mergedAuthority !== undefined ? { contentAuthority: mergedAuthority } : {}),
     ...mergeChannelViewerState(prior, channel, viewerStateAuthority),

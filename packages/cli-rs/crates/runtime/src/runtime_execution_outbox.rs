@@ -180,6 +180,15 @@ fn measure_capacity(
         let metadata = match fs::symlink_metadata(entry.path()) {
             Ok(metadata) => metadata,
             Err(error) if error.kind() == std::io::ErrorKind::NotFound => continue,
+            #[cfg(windows)]
+            Err(error)
+                if error.kind() == std::io::ErrorKind::PermissionDenied
+                    || matches!(error.raw_os_error(), Some(5) | Some(303)) =>
+            {
+                // On Windows, `symlink_metadata` on a concurrently unlinked delete-pending
+                // outbox/lock file returns ERROR_ACCESS_DENIED (5) or ERROR_DELETE_PENDING (303).
+                continue;
+            }
             Err(_) => return Err("Execution outbox is unavailable".into()),
         };
         if !metadata.is_file() || metadata.file_type().is_symlink() {

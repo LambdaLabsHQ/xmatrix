@@ -854,7 +854,7 @@ export class RelayRuntimeLive extends DurableObject<Env> {
    */
   private settleSilentMachineDaemons(except?: WebSocket): void {
     try {
-      this.productAdapter?.evictSilentMachineDaemons(except);
+      this.productAdapter?.evictSilentMachineDaemons?.(except);
     } catch (error) {
       // A liveness sweep must never fail the event that woke the cell.
       this.reportCellDiagnostic("relay_runtime.machine_daemon_silence_sweep", error);
@@ -868,7 +868,7 @@ export class RelayRuntimeLive extends DurableObject<Env> {
    */
   private async watchMachineDaemonRuns(): Promise<void> {
     try {
-      if (!this.productAdapter?.machineDaemonRunNeedsWatch()) return;
+      if (!this.productAdapter?.machineDaemonRunNeedsWatch?.()) return;
       if (await this.ctx.storage.getAlarm() !== null) return;
       await this.ctx.storage.setAlarm(Date.now() + MACHINE_DAEMON_RUN_WATCH_MS);
     } catch (error) {
@@ -888,6 +888,7 @@ export class RelayRuntimeLive extends DurableObject<Env> {
   async alarm(): Promise<void> {
     return this.asCell("alarm", async () => {
       this.settleSilentMachineDaemons();
+      await this.productAdapter?.drainSilentMachineDaemonEvictions?.();
     });
   }
 

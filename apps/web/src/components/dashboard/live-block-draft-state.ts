@@ -1,4 +1,4 @@
-import { liveDraftEffectiveExpiry } from "@xmatrix/core-mbt";
+import { liveDraftEffectiveExpiry, liveDraftIsExpired } from "@xmatrix/core-mbt";
 import {
   LIVE_BLOCK_DRAFT_TTL_MS,
   liveBlockDraftKey,
@@ -95,7 +95,7 @@ export function createLiveBlockDraftStore(options: LiveBlockDraftStoreOptions = 
     parse: parseLiveBlockDraftFrame,
     keyOf: (draft) => liveBlockDraftKey(draft.actor.id, draft.draftId),
     shouldKeep: (draft) => draft.active,
-    isAlive: (draft, at) => at < draftExpiry(draft),
+    isAlive: (draft, at) => !liveDraftIsExpired(at, draft.updatedAt, draft.expiresAt, LIVE_BLOCK_DRAFT_TTL_MS),
     nextExpiry: (records) => records.reduce((min, draft) => Math.min(min, draftExpiry(draft)), Number.POSITIVE_INFINITY),
     now: options.now,
   });

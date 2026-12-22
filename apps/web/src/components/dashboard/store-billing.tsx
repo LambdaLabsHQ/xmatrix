@@ -88,19 +88,47 @@ export function useStorePurchaseRecovery(enabled: boolean, recover: (disposed: (
     void run();
     const onResume = () => { void run(); };
     window.addEventListener("focus", onResume);
+    window.addEventListener("xmatrix:store-transaction-updated", onResume);
     document.addEventListener("visibilitychange", onResume);
     return () => {
       disposed = true;
       window.removeEventListener("focus", onResume);
+      window.removeEventListener("xmatrix:store-transaction-updated", onResume);
       document.removeEventListener("visibilitychange", onResume);
     };
   }, [enabled, recover]);
 }
 
+/**
+ * Reconciles every returned store transaction/purchase during an explicit Restore
+ * instead of aborting on the first cross-Space mismatch. Surfaces an error only
+ * when none of the candidate items reconciled for the current Space.
+ */
+export async function reconcileStoreRestoreItems<T>(
+  items: readonly T[],
+  reconcile: (item: T) => Promise<void>,
+  emptyMessage: string,
+): Promise<string> {
+  if (!items.length) return emptyMessage;
+  let reconciled = 0;
+  let lastError: unknown = null;
+  for (const item of items) {
+    try {
+      await reconcile(item);
+      reconciled += 1;
+    } catch (error) {
+      lastError = error;
+    }
+  }
+  if (reconciled === 0 && lastError) throw lastError;
+  return "Purchases checked. The original Space binding is unchanged.";
+}
+
 /** Whether this person may buy a one-seat store subscription for this Space now. */
 export function canPurchaseFromStore(billing: Billing | undefined): boolean {
-  return Boolean(billing?.canManage && billing.seats.used === 1 && billing.plan !== "pro" &&
-    (!billing.subscription || ["canceled", "incomplete_expired"].includes(billing.subscription.status)));
+  const isGrant = billing?.subscription?.billingProvider === "grant";
+  return Boolean(billing?.canManage && billing.seats.used === 1 && (billing.plan !== "pro" || isGrant) &&
+    (!billing.subscription || isGrant || ["canceled", "incomplete_expired"].includes(billing.subscription.status)));
 }
 
 /**

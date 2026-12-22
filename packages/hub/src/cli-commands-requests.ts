@@ -5,8 +5,8 @@ interface OpenRequest { requestRef: string; holder: string; text: string; by: st
 
 /**
  * Read-only request listing. Write actions (ask, confirm, choose, reply,
- * refuse, broke, delegate, cancel) live exclusively in the token stream
- * (`⟦say ...⟧ … ⟦/say⟧`).
+ * refuse, broke, delegate, cancel) live exclusively in the live-document stream
+ * (`⟦doc ...⟧ … ⟦/doc⟧`).
  */
 export const NORN_REQUEST_COMMANDS: CliCommand[] = [
   {
@@ -17,7 +17,7 @@ export const NORN_REQUEST_COMMANDS: CliCommand[] = [
       if (options.json) return { stdout: `${JSON.stringify(requests)}\n` };
       const lines = (title: string, rows: OpenRequest[], who: (row: OpenRequest) => string) => rows.length
         ? [title, ...rows.map(row => `  ${row.requestRef}\t${who(row)}\t${row.by ? `by ${row.by}\t` : ""}${row.text.split("\n")[0]}`)] : [];
-      const text = [...lines("You hold:", requests.filter(row => row.held), () => "answer with ⟦doc request reply:<ref>⟧"),
+      const text = [...lines("You hold:", requests.filter(row => row.held), () => "answer with ⟦doc request reply:<ref>⟧<answer>⟦/doc⟧"),
         ...lines("Your programs wait on:", requests.filter(row => row.asked), row => row.holder)];
       return { stdout: `${text.length ? text.join("\n") : "No open requests."}\n` };
     },

@@ -74,9 +74,7 @@ shows them. If someone edits what you are writing, you stop there, and when
 part of it did not reach the page you hear why. While people have the page
 open, your words reach it at their reading pace, so a long write keeps
 appearing for a while after you wrote it; carry on, and do not write it again.
-Write it in your reply, where it
-goes in as you write it; a `⟦write⟧` in a message you send with `xmatrix send`
-is written into the page at once, and the message keeps a note instead. Use `xmatrix page edit` to
+Write it in your reply, where it goes in as you write it. Use `xmatrix page edit` to
 restructure a page (move, delete or rewrite sections), and on pages that take
 Agent edits as suggestions.
 
@@ -86,10 +84,11 @@ finish.
 Nothing on a page is locked or claimed. `xmatrix page read` shows, for each
 section, who is on it and which Agents work in its conversations; when your
 work overlaps theirs, talk to them there, pick other work, or carry on side by
-side. Link a page, or one of its sections, to a conversation:
+side. Link a page, or one of its sections, to a conversation via the live-document
+control:
 
-```sh
-xmatrix page link <page-id> [--block <section-slug>] [--conversation <id>]
+```text
+⟦doc page link:<page-id> [block:<section-slug>]⟧⟦/doc⟧
 ```
 
 A pull request names the section it works on by its link. Naming it gates

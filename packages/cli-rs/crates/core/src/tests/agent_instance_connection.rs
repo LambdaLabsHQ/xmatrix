@@ -2336,6 +2336,7 @@ mod operation_failure_tests {
             placement: None,
             initial_text: Some("Hi".into()),
             base_body: None,
+            expected_entity_version: None,
         };
         assert!(!client.send_block_stream_frame(open_msg.clone()));
         assert!(frames.try_recv().is_err());

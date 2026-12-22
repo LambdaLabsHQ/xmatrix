@@ -3,7 +3,6 @@ import {
   block_resolve_reply_intent,
   draft_clamp_cursor,
   draft_normalize_write_target_mode,
-  draft_plan_mention_insert,
   draft_plan_send_split,
   draft_should_clear_reply_on_recall,
   history_can_apply_edit,
@@ -12,6 +11,7 @@ import {
   history_resolve_has_older,
   history_should_retain_window,
   live_draft_effective_expiry,
+  live_draft_is_expired,
   live_draft_valid_anchors,
   live_draft_valid_offsets,
   live_draft_valid_timestamps,
@@ -74,18 +74,6 @@ export const draftNormalizeWriteTargetMode = (
   const code = draft_normalize_write_target_mode(hasReplyTarget, mode === "reply" ? 1 : mode === "under" ? 2 : 0);
   return code === 1 ? "reply" : code === 2 ? "under" : null;
 };
-
-export function draftPlanMentionInsert(i: {
-  readonly draftLen: number;
-  readonly cursor: number;
-  readonly targetLen: number;
-  readonly needsLeadingSpace: boolean;
-}): { readonly splitAt: number; readonly nextCursor: number } {
-  const raw = draft_plan_mention_insert(
-    nat(i.draftLen), Number.isFinite(i.cursor) ? int(i.cursor) : 0, Math.max(1, int(i.targetLen)), i.needsLeadingSpace,
-  ) as { split_at: number; next_cursor: number };
-  return { splitAt: raw.split_at, nextCursor: raw.next_cursor };
-}
 
 // --- 5. Channel history compaction & edit guard ---
 
@@ -178,6 +166,20 @@ export const liveDraftEffectiveExpiry = (updatedAt: number, expiresAt: number | 
     i64(Math.max(0, updatedAt)), expiresAt !== undefined && expiresAt >= updatedAt,
     expiresAt !== undefined ? i64(Math.max(0, expiresAt)) : bi64(0n), i64(Math.max(1, ttlMs)),
   ));
+
+export const liveDraftIsExpired = (
+  now: number,
+  updatedAt: number,
+  expiresAt: number | undefined,
+  ttlMs: number,
+): boolean =>
+  live_draft_is_expired(
+    i64(now),
+    i64(Math.max(0, updatedAt)),
+    expiresAt !== undefined && expiresAt >= updatedAt,
+    expiresAt !== undefined ? i64(Math.max(0, expiresAt)) : bi64(0n),
+    i64(Math.max(1, ttlMs)),
+  );
 
 // --- 7. Base-62 position & 1-level block placement ---
 

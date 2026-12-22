@@ -98,13 +98,17 @@ export class DingTalkEffectParticipant {
       await tx.query({ name: "dingtalk_participant_close_v1",text: "UPDATE control.dingtalk_effect_gates SET closed=true WHERE gid=$1",
         values: [this.plan.gid],maxRows: 0 });
     }).then(()=>{settled=true;},error=>{failure=error;settled=true;});
-    const until=Date.now()+2500;
+    const until=Date.now()+15000;
     while (!settled && Date.now()<until) {
       if (await this.inventory()) {
         try { await withDingTalkPreparedPort(this.database,port=>port.resolve(context("app.dingtalk.participant-abort"),decision)); }
         catch(error) { if (!(error instanceof DatabasePreparedUnknownError)) { await close;throw error; } }
       }
-      await new Promise(resolve=>setTimeout(resolve,10));
+      if (!settled) await new Promise(resolve=>setTimeout(resolve,10));
+    }
+    if (!settled && await this.inventory()) {
+      try { await withDingTalkPreparedPort(this.database,port=>port.resolve(context("app.dingtalk.participant-abort"),decision)); }
+      catch(error) { if (!(error instanceof DatabasePreparedUnknownError)) { await close;throw error; } }
     }
     await close;if (failure) throw failure;
     if (await this.inventory() || await this.receipt()) throw denied();

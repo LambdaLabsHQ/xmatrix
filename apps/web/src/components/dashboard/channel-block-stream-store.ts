@@ -32,6 +32,8 @@ export interface BlockStreamEntry {
   readonly wasUnpersistedNew: boolean;
   /** True while this DO state `(entityVersion, liveRev)` is ahead of `historyBook` (waiting on `channel_message_{received,updated}`). */
   readonly awaitingHistorySync: boolean;
+  /** Sticky tombstone flag: once recalled/deleted at `entityVersion`, older or same-version state frames can never resurrect it. */
+  readonly tombstoned?: boolean;
 }
 
 /**
@@ -193,6 +195,9 @@ export function createChannelBlockStreamStore(options: ChannelBlockStreamStoreOp
   function applyStateFrame(frame: HumanChannelBlockStateMessage, at: number): boolean {
     if (frame.channelId !== focusedChannelId) return false;
     const local = entries.get(frame.blockId);
+    // Sticky tombstone barrier: a recalled/deleted block cannot be resurrected by
+    // reordered or equal-version streaming frames.
+    if (local?.tombstoned && frame.entityVersion <= local.entityVersion) return false;
     // A rebuilt writer can lose its prefix. Keep the version with the text:
     // accepting only the new revision would let its next delta splice onto the wrong base.
     if (frame.status === "streaming" && frame.body !== undefined) {
@@ -273,6 +278,25 @@ export function createChannelBlockStreamStore(options: ChannelBlockStreamStoreOp
         return true;
       }
       return false;
+    }
+    if (isTombstone && persistedGate === "apply_persisted") {
+      // A recall/delete tombstone at equal or higher entityVersion always supersedes
+      // any active live stream (`liveRev > 0`) and installs a sticky tombstone barrier.
+      const parsedSentAt = Date.parse(message.sentAt);
+      entries.set(message.messageId, {
+        channelId: message.channelId,
+        blockId: message.messageId,
+        entityVersion: Math.max(incomingEntity, local?.entityVersion ?? 0),
+        liveRev: 0,
+        status: "abandoned",
+        body: "",
+        from: message.from,
+        since: local?.since ?? (Number.isFinite(parsedSentAt) ? parsedSentAt : at),
+        wasUnpersistedNew: false,
+        awaitingHistorySync: false,
+        tombstoned: true,
+      });
+      return true;
     }
     const action = blockStreamMergeAction({
       hasLocal: local !== undefined,
