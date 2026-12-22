@@ -6,6 +6,7 @@ import {
   "xmatrix/web_mbt/editor_bridge_models",
   "xmatrix/web_mbt/lib_core",
   "xmatrix/web_mbt/memory_selection",
+  "xmatrix/web_mbt/page_editor_models",
   "xmatrix/web_mbt/shell_state",
   "xmatrix/web_mbt/ui_models",
   "xmatrix/web_mbt/voice_workspace_models",

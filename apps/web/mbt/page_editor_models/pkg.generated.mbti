@@ -1,0 +1,143 @@
+// Generated using `moon info`, DON'T EDIT IT
+package "xmatrix/web_mbt/page_editor_models"
+
+// Values
+pub fn adjacent_invocation_span_index(FixedArray[Int32], FixedArray[Int32], Int32, Bool) -> Int32?
+
+pub fn compute_cursor_glide(Double, Double, Double, Bool) -> CursorGlidePlan?
+
+pub fn compute_media_drag_selection_span(Int32?, Int32?, FixedArray[MediaDragNode], DragSweep) -> SpanRange?
+
+pub fn decide_crdt_attach(Bool, Bool, Double, Double, Double, Bool, String, String, Bool) -> CrdtAttachDecision
+
+pub fn is_live_block_ime_input_event(String?, Bool) -> Bool
+
+pub fn is_live_block_ime_key_event(Bool, String?, Int32) -> Bool
+
+pub fn message_provenance(String?) -> String?
+
+pub fn minimal_text_patch(String, String) -> TextPatch
+
+pub fn older_history_query_scope_key(Bool, Double) -> Int32
+
+pub fn older_page_advanced_cursor(Bool, String, String, Bool, String, String) -> Bool
+
+pub fn pem_abs_double(Double) -> Double
+
+pub fn pem_compare_utf16(String, String) -> Int32
+
+pub fn pem_contains(String, String) -> Bool
+
+pub fn pem_contains_ci(String, String) -> Bool
+
+pub fn pem_ends_with(String, String) -> Bool
+
+pub fn pem_index_of(String, String, Int32) -> Int32
+
+pub fn pem_last_index_of(String, String, Int32) -> Int32
+
+pub fn pem_lower(String) -> String
+
+pub fn pem_max_double(Double, Double) -> Double
+
+pub fn pem_max_int(Int32, Int32) -> Int32
+
+pub fn pem_min_double(Double, Double) -> Double
+
+pub fn pem_min_int(Int32, Int32) -> Int32
+
+pub fn pem_starts_with(String, String) -> Bool
+
+pub fn pem_starts_with_ci(String, String) -> Bool
+
+pub fn pem_trim(String) -> String
+
+pub fn pem_trim_end(String) -> String
+
+pub fn pem_trim_start(String) -> String
+
+pub fn plan_next_older_prefetch_cursor(Bool, String, String?, FixedArray[OlderPageEntry], Int32, Double, Int32, Double) -> OlderCursor?
+
+pub fn rect_intersects_drag_sweep(Double, Double, Double, Double, Double, Double, Double, Double) -> Bool
+
+pub fn remap_markdown_offset_across_diff(String, String, Int32) -> Int32
+
+pub fn remove_declaration_from_markdown(String, String) -> String
+
+pub fn selection_enters_invocation_span(Int32, Int32, Int32, Int32) -> Bool
+
+pub fn short_id(String) -> String
+
+pub fn should_defer_live_block_commit(Bool, Bool, Bool) -> Bool
+
+pub fn should_keep_live_block_open_on_blur(Bool, Bool, Bool, Bool) -> Bool
+
+pub fn step_into_invocation_span(FixedArray[Int32], FixedArray[Int32], Int32, Bool) -> Int32?
+
+pub fn system_notice_tone(String) -> String
+
+pub fn timeline_item_id(String?, String?) -> String
+
+// Errors
+
+// Types and methods
+pub(all) struct CrdtAttachDecision {
+  action : String
+  reason : String
+  waitMs : Int32
+}
+
+pub(all) struct CursorGlidePlan {
+  dx : Double
+  dy : Double
+  durationMs : Int32
+  easing : String
+  fromOpacity : Double
+}
+
+pub(all) struct DragSweep {
+  startX : Double
+  startY : Double
+  endX : Double
+  endY : Double
+}
+
+pub(all) struct MediaDragNode {
+  pos : Int32
+  endPos : Int32
+  left : Double
+  top : Double
+  right : Double
+  bottom : Double
+}
+
+pub(all) struct OlderCursor {
+  beforePosition : String
+  beforeMessageId : String?
+}
+
+pub(all) struct OlderPageEntry {
+  beforePosition : String
+  beforeMessageId : String?
+  contentRevision : Int32
+  fetchedAt : Double
+  hasMore : Bool
+  hasNextCursor : Bool
+  nextBeforePosition : String
+  nextBeforeMessageId : String?
+}
+
+pub(all) struct SpanRange {
+  from : Int32
+  to : Int32
+}
+
+pub(all) struct TextPatch {
+  start : Int32
+  oldEnd : Int32
+  insert : String
+}
+
+// Type aliases
+
+// Traits

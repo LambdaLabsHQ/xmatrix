@@ -1,4 +1,5 @@
 import { isHumanReadOnlyBlockKind } from "@xmatrix/protocol";
+import { pemMessageProvenance, pemShortId, pemSystemNoticeTone, pemTimelineItemId } from "#mbt/page_editor_models";
 import type { AgentTraceTargetLike } from "./agent-trace-target";
 import type { ThreadReplyPreview } from "./thread-reply-preview";
 import type { MessageLinkOrigin } from "./message-link-origin";
@@ -110,33 +111,14 @@ export type SystemNoticeTone = "fact" | "warning" | "error";
  * like a successful system fact.
  */
 export function systemNoticeTone(body: string | undefined): SystemNoticeTone {
-  const text = body?.trim() || "";
-  if (/^xMatrix could not start/i.test(text) || /^Couldn't start @/i.test(text)) {
-    return /queued|live control session|no live daemon/i.test(text)
-      ? "warning"
-      : "error";
-  }
-  // Launch refusals (machine offline, harness too old or signed out) start
-  // nothing and queue nothing.
-  if (/^Agent launch failed:/i.test(text)) return "error";
-  // A turn that did not finish draws its own problem card; its Agent did
-  // start, so it is never "couldn't start", whatever its detail says.
-  if (/^xMatrix could not complete this /iu.test(text)) return "fact";
-  if (/management overlay unavailable/i.test(text) || /usage limit/i.test(text)) {
-    return "error";
-  }
-  return "fact";
+  return pemSystemNoticeTone(body ?? "") as SystemNoticeTone;
 }
 
 export function messageProvenance(
   metadata: Record<string, unknown> | undefined
 ): TimelineItem["provenance"] {
   const value = metadata?.xmatrixProvenance;
-  return value === "system_fact" ||
-    value === "management_judgment" ||
-    value === "approved_action_result"
-    ? value
-    : undefined;
+  return pemMessageProvenance(typeof value === "string" ? value : undefined) as TimelineItem["provenance"];
 }
 
 /**
@@ -172,13 +154,11 @@ export function timelineItemId(
   clientMessageId: string | undefined,
   messageId: string | undefined
 ): string {
-  if (clientMessageId) return `client:${clientMessageId}`;
-  if (messageId) return `message:${messageId}`;
-  return `message:unknown`;
+  return pemTimelineItemId(clientMessageId, messageId);
 }
 
 export function shortId(id: string): string {
-  return id.slice(0, 8);
+  return pemShortId(id);
 }
 
 export function agentInstanceDisplayName(instance: SerializedAgentInstance): string {
