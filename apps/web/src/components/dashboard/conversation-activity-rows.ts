@@ -8,6 +8,7 @@ import {
   carPlanConversationPass1,
   carPlanPass2Assembly,
   carPlanProseAbsorption,
+  carSameTurn,
   carWorkflowRunIdKeyFromUrl,
 } from "#mbt/dashboard_models";
 import {
@@ -127,6 +128,12 @@ function turnCompatOf(item: TimelineItem) {
     hasChromeBreaker: Boolean(item.provenance || item.linkOrigin || item.reservedSystemAgent),
     actorKey: carActorKey(item.senderId ?? "", item.senderKind ?? "", item.senderInstanceId ?? ""),
   };
+}
+
+/** @testonly */
+export function continuesPrevious(previous: TimelineItem | undefined, item: TimelineItem): boolean {
+  if (!previous) return false;
+  return carSameTurn(turnCompatOf(previous), turnCompatOf(item));
 }
 
 function maxFoldSequence(items: readonly TimelineItem[]): number | undefined {
