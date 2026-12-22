@@ -1,6 +1,12 @@
 import { openDocumentCrdt } from "./document-crdt.js";
 import type { QueryResultRow } from "pg";
-import type { ChannelDocumentCommentPayload, CrossSourceCommentSpan } from "@xmatrix/protocol";
+import { encodeMbtSentinelJson, unshieldLoneSurrogatesInValue, type ChannelDocumentCommentPayload, type CrossSourceCommentSpan } from "@xmatrix/protocol";
+import {
+  buildFlowCommentMoveBatchJson, computeCutoverChunkRanges, computeCutoverCursorPos,
+  decideCutoverConfirm, extractAttachmentPresentationResidualJson, mapDocumentBlockRowJson,
+  mapDocumentCommentRowJson, prepareDocumentCommentPayloadJson, selectDocumentBlocksReadPlan,
+  validateCutoverHeadAndParity,
+} from "#mbt/content_and_mutations";
 import {
   channelCapabilityCte,
   requireAuthorizedChannel,
@@ -13,7 +19,7 @@ import { hydrateHistoryAttachmentVersions } from "./message-history-attachments.
 import { qualifiedMessageHistoryColumns } from "./message-history-query.js";
 import { lockChannelMoves } from "./message-move.js";
 import { serializeMessageRow, type MessageRow } from "./message-row.js";
-import { compact, nullIso } from "./row-codec.js";
+import { nullIso } from "./row-codec.js";
 import { execQuery, queryOne, queryRows } from "./space-members.js";
 import { storedIso } from "./stored-values.js";
 
@@ -43,27 +49,9 @@ export interface StoredDocumentCommentRow {
 }
 
 function mapDocumentCommentRow(row: QueryResultRow): StoredDocumentCommentRow {
-  return {
-    commentId: String(row.comment_id),
-    channelId: String(row.channel_id),
-    anchorBlockId: row.anchor_block_id ? String(row.anchor_block_id) : null,
-    endBlockId: row.end_block_id ? String(row.end_block_id) : null,
-    native: row.cross_source === true || row.payload_json?.anchorKind === "document",
-    crossSource: row.cross_source === true,
-    sourceSpans: Array.isArray(row.source_spans_json)
-      ? (row.source_spans_json as CrossSourceCommentSpan[])
-      : [],
-    restrictedPageIds: Array.isArray(row.restricted_page_ids)
-      ? row.restricted_page_ids.map((id) => String(id))
-      : [],
-    payload: row.payload_json as ChannelDocumentCommentPayload,
-    status: row.status === "resolved" ? "resolved" : row.status === "resolving" ? "resolving" : "open",
-    authorUserId: String(row.author_user_id),
-    authorLabel: String(row.author_label),
-    version: Number(row.version),
-    createdAt: storedIso(row.created_at),
-    updatedAt: storedIso(row.updated_at),
-  };
+  return unshieldLoneSurrogatesInValue(JSON.parse(mapDocumentCommentRowJson(
+    encodeMbtSentinelJson(row), storedIso(row.created_at), storedIso(row.updated_at),
+  )) as StoredDocumentCommentRow);
 }
 
 export interface ChannelDocumentBlockSyncInput {
@@ -102,24 +90,12 @@ export interface StoredChannelDocumentBlockRow {
 }
 
 function mapDocumentBlockRow(row: QueryResultRow): StoredChannelDocumentBlockRow {
-  return compact({
-    blockId: String(row.block_id),
-    position: String(row.position),
-    legacySequence: row.legacy_sequence !== null && row.legacy_sequence !== undefined
-      ? Number(row.legacy_sequence) : null,
-    blockKind: String(row.block_kind),
-    annotations: Array.isArray(row.annotations) ? row.annotations : undefined,
-    body: String(row.body),
-    entityVersion: Number(row.entity_version),
-    authorKind: String(row.author_kind) as "user" | "agent" | "app" | "system",
-    authorId: String(row.author_id),
-    attachments: Array.isArray(row.attachments_json) ? (row.attachments_json as Record<string, unknown>[]) : [],
-    metadata: row.metadata_json && typeof row.metadata_json === "object" && !Array.isArray(row.metadata_json)
-      ? (row.metadata_json as Record<string, unknown>) : {},
-    archivedAt: nullIso(row.archived_at),
-    createdAt: storedIso(row.created_at),
-    updatedAt: storedIso(row.updated_at),
-  });
+  return unshieldLoneSurrogatesInValue(JSON.parse(mapDocumentBlockRowJson(
+    encodeMbtSentinelJson(row),
+    row.archived_at ? storedIso(row.archived_at) : undefined,
+    storedIso(row.created_at),
+    storedIso(row.updated_at),
+  )) as StoredChannelDocumentBlockRow);
 }
 
 /**
@@ -199,24 +175,9 @@ export interface CutoverBlockBackfillInput extends Omit<ChannelDocumentBlockSync
 }
 
 export function chunkCutoverBackfillBlocks<T>(blocks: readonly T[]): T[][] {
-  const chunks: T[][] = [];
-  let current: T[] = [];
-  let currentBytes = 2;
-  for (const block of blocks) {
-    const itemBytes = UTF8_ENCODER.encode(JSON.stringify(block)).byteLength + 1;
-    if (
-      current.length > 0
-      && (current.length >= CUTOVER_BACKFILL_MAX_ROWS || currentBytes + itemBytes > CUTOVER_BACKFILL_MAX_BYTES)
-    ) {
-      chunks.push(current);
-      current = [];
-      currentBytes = 2;
-    }
-    current.push(block);
-    currentBytes += itemBytes;
-  }
-  if (current.length > 0) chunks.push(current);
-  return chunks;
+  const byteLengths = blocks.map((block) => UTF8_ENCODER.encode(JSON.stringify(block)).byteLength);
+  return computeCutoverChunkRanges(byteLengths, CUTOVER_BACKFILL_MAX_ROWS, CUTOVER_BACKFILL_MAX_BYTES)
+    .map(({ start, end }) => blocks.slice(start, end) as T[]);
 }
 
 async function serializeCutoverMessageRows(
@@ -229,7 +190,7 @@ async function serializeCutoverMessageRows(
 
 function cutoverCursorOf(row: MessageRow): { readonly pos: string; readonly id: string } {
   return {
-    pos: row.position ? String(row.position) : String(row.timeline_sequence).padStart(19, "0"),
+    pos: computeCutoverCursorPos(row.position ? String(row.position) : undefined, String(row.timeline_sequence)),
     id: String(row.message_id),
   };
 }
@@ -502,13 +463,11 @@ export async function finalizeChannelDocumentCutoverInTx(
     maxRows: 1,
   });
   const head = headRows[0];
-  if (!head || head.storage_mode !== "document" || Number(head.content_revision) !== input.contentRevision) {
-    throw new MessageAuthorityError(
-      "revision_conflict",
-      409,
-      "Channel document head revision did not match locked cutover revision.",
-    );
-  }
+  const headCheck = validateCutoverHeadAndParity(
+    Boolean(head), String(head?.storage_mode ?? ""), Number(head?.content_revision ?? -1),
+    input.contentRevision, 0, 0,
+  );
+  if (!headCheck.ok) throw new MessageAuthorityError(headCheck.code, headCheck.status, headCheck.message);
   const parityRows = await tx.query<QueryResultRow>({
     name: "channel_document_cutover_parity_v1",
     text: `WITH legacy_live AS (
@@ -555,13 +514,11 @@ export async function finalizeChannelDocumentCutoverInTx(
     maxRows: 1,
   });
   const parity = parityRows[0];
-  const driftedCount = Number(parity?.drifted_count ?? 1);
-  const orphanCount = Number(parity?.orphan_count ?? 1);
-  if (driftedCount !== 0 || orphanCount !== 0) {
-    throw new Error(
-      `Channel cutover parity mismatch: drifted=${driftedCount}, orphans=${orphanCount}`,
-    );
-  }
+  const parityCheck = validateCutoverHeadAndParity(
+    true, "document", input.contentRevision, input.contentRevision,
+    Number(parity?.drifted_count ?? 1), Number(parity?.orphan_count ?? 1),
+  );
+  if (!parityCheck.ok) throw new Error(parityCheck.message);
   const totalBlocks = Number(parity?.total_blocks ?? 0);
   const activeBlocks = Number(parity?.active_blocks ?? 0);
   const sqlVisibleChars = Number(parity?.visible_chars ?? 0);
@@ -615,17 +572,20 @@ export async function confirmChannelDocumentCutoverInTx(
     maxRows: 1,
   });
   const row = rows[0];
-  if (row?.storage_mode === "document") {
-    const currentRevision = Number(row.content_revision ?? input.expectedRevision);
-    if (
-      (input.expectedXmin && String(row.current_xmin ?? "") === input.expectedXmin)
-      || Number(row.cutover_revision ?? -1) === input.expectedRevision
-      || currentRevision >= input.expectedRevision
-    ) {
-      return { state: "confirmed", contentRevision: currentRevision };
-    }
-  }
-  return { state: "rolled_back" };
+  const decision = decideCutoverConfirm(
+    Boolean(row),
+    String(row?.storage_mode ?? ""),
+    row?.content_revision !== null && row?.content_revision !== undefined,
+    Number(row?.content_revision ?? 0),
+    row?.cutover_revision !== null && row?.cutover_revision !== undefined,
+    Number(row?.cutover_revision ?? 0),
+    String(row?.current_xmin ?? ""),
+    input.expectedXmin,
+    input.expectedRevision,
+  );
+  return decision.confirmed
+    ? { state: "confirmed", contentRevision: decision.content_revision }
+    : { state: "rolled_back" };
 }
 
 async function queryAuthorizedDocumentRead(
@@ -702,7 +662,16 @@ export async function readChannelDocumentFromBlocksInTx(
       readonly blocks: readonly StoredChannelDocumentBlockRow[];
     }
 > {
-  const fetchLimit = Math.max(1, Math.min(200, Math.trunc(input.limit))) + 1;
+  const plan = selectDocumentBlocksReadPlan(
+    input.limit,
+    Boolean(input.documentEndpoints),
+    input.beforeSequence !== undefined,
+    input.beforePosition !== undefined,
+    input.beforeBlockId !== undefined,
+    input.afterPosition !== undefined,
+    input.afterBlockId !== undefined,
+  );
+  const { query_name: queryName, forward, fetch_limit: fetchLimit } = plan;
   const baseValues: unknown[] = [input.spaceId, input.channelId, input.principal.kind, input.principal.id, fetchLimit];
   const activeBlockSelect = (extraWhere: string, orderBy: string) =>
     `SELECT * FROM data.channel_document_blocks
@@ -711,43 +680,32 @@ export async function readChannelDocumentFromBlocksInTx(
       ORDER BY ${orderBy} LIMIT $5`;
   const posDesc = '(position COLLATE "C") DESC, (block_id COLLATE "C") DESC';
   const posAsc = '(position COLLATE "C") ASC, (block_id COLLATE "C") ASC';
-  let queryName: string;
   let blockSql: string;
   let values = baseValues;
-  let forward = false;
 
-  if (input.documentEndpoints) {
-    queryName = "channel_document_blocks_read_endpoints_v2";
+  if (plan.mode === "endpoints" && input.documentEndpoints) {
     blockSql = activeBlockSelect(` AND (position COLLATE "C", block_id COLLATE "C") <= (
       SELECT position COLLATE "C", block_id COLLATE "C" FROM data.channel_document_blocks
       WHERE space_id = $1 AND channel_id = $2 AND archived_at IS NULL AND block_id IN ($6::text, $7::text)
       ORDER BY ${posDesc} LIMIT 1)`, posDesc);
     values = [...baseValues, input.documentEndpoints[0], input.documentEndpoints[1]];
-  } else if (input.beforeSequence !== undefined) {
-    queryName = "channel_document_blocks_read_before_seq_v2";
+  } else if (plan.mode === "before_seq") {
     blockSql = activeBlockSelect(" AND legacy_sequence IS NOT NULL AND legacy_sequence < $6",
       'legacy_sequence DESC, (block_id COLLATE "C") DESC');
     values = [...baseValues, input.beforeSequence];
-  } else if (input.beforePosition !== undefined && input.beforeBlockId !== undefined) {
-    queryName = "channel_document_blocks_read_before_pair_v3";
+  } else if (plan.mode === "before_pair") {
     blockSql = activeBlockSelect(' AND (position COLLATE "C", block_id COLLATE "C") < ($6::text COLLATE "C", $7::text COLLATE "C")', posDesc);
     values = [...baseValues, input.beforePosition, input.beforeBlockId];
-  } else if (input.beforePosition !== undefined) {
-    queryName = "channel_document_blocks_read_before_pos_v3";
+  } else if (plan.mode === "before_pos") {
     blockSql = activeBlockSelect(' AND (position COLLATE "C") < ($6::text COLLATE "C")', posDesc);
     values = [...baseValues, input.beforePosition];
-  } else if (input.afterPosition !== undefined && input.afterBlockId !== undefined) {
-    forward = true;
-    queryName = "channel_document_blocks_read_after_pair_v2";
+  } else if (plan.mode === "after_pair") {
     blockSql = activeBlockSelect(' AND (position COLLATE "C", block_id COLLATE "C") > ($6::text COLLATE "C", $7::text COLLATE "C")', posAsc);
     values = [...baseValues, input.afterPosition, input.afterBlockId];
-  } else if (input.afterPosition !== undefined) {
-    forward = true;
-    queryName = "channel_document_blocks_read_after_pos_v2";
+  } else if (plan.mode === "after_pos") {
     blockSql = activeBlockSelect(' AND (position COLLATE "C") > ($6::text COLLATE "C")', posAsc);
     values = [...baseValues, input.afterPosition];
   } else {
-    queryName = "channel_document_blocks_read_tail_v3";
     blockSql = activeBlockSelect("", posDesc);
   }
 
@@ -898,10 +856,25 @@ export async function upsertDocumentCommentInTx(
     const inserted = await queryOne(tx, ignoreExisting ? "document_comment_insert_idempotent_v1" : "document_comment_insert_v1",
       `INSERT INTO data.document_comments ${DOCUMENT_COMMENT_COLUMNS}
         VALUES ($1, $2, $3, $4, $5, $6, $7::jsonb, $8::text[], $9::jsonb, $10, $11, $12, 1, $13, $13)
-        ${ignoreExisting ? "ON CONFLICT (space_id, comment_id) DO NOTHING" : ""} RETURNING *`,
-      [input.spaceId, input.commentId, input.channelId, input.anchorBlockId, input.endBlockId, input.crossSource,
-        JSON.stringify(input.sourceSpans), uniquePages, payloadJson, input.payload.status,
-        input.authorUserId, input.authorLabel, input.now]);
+        ${ignoreExisting ? "ON CONFLICT (space_id, comment_id) DO NOTHING" : ""}
+        RETURNING *`,
+      [
+        input.spaceId,
+        input.commentId,
+        input.channelId,
+        input.anchorBlockId,
+        input.endBlockId,
+        input.crossSource,
+        JSON.stringify(input.sourceSpans),
+        uniquePages,
+        JSON.stringify(unshieldLoneSurrogatesInValue(JSON.parse(
+          prepareDocumentCommentPayloadJson(encodeMbtSentinelJson(input.payload), Boolean(input.native)),
+        ))),
+        input.payload.status,
+        input.authorUserId,
+        input.authorLabel,
+        input.now,
+      ]);
     if (inserted) return mapDocumentCommentRow(inserted);
     const existing = await readChannelDocumentCommentInTx(tx, {
       spaceId: input.spaceId, channelId: input.channelId, commentId: input.commentId,
@@ -1032,20 +1005,32 @@ export async function syncBlockAttachmentsInTx(
     "DELETE FROM data.message_attachment_refs WHERE space_id = $1 AND message_id = $2",
     [input.spaceId, input.messageId]);
   for (const att of input.attachments) {
-    const residual = Object.fromEntries(
-      ["durationMs", "width", "height", "transcodingStatus"]
-        .filter((key) => att[key] !== undefined)
-        .map((key) => [key, att[key]]),
-    );
-    await execQuery(tx, "document_block_attachments_insert_ref_v1",
-      `INSERT INTO data.message_attachment_refs
+    const presentationResidualJson = extractAttachmentPresentationResidualJson(encodeMbtSentinelJson(att));
+    await tx.query({
+      name: "document_block_attachments_insert_ref_v1",
+      text: `INSERT INTO data.message_attachment_refs
         (space_id, attachment_id, message_id, channel_id, owner_user_id, object_key,
          content_hash, encoded_bytes, mime_type, name, presentation_residual_json,
          version, created_at, updated_at)
         VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10, $11::jsonb, 1, $12, $12)`,
-      [input.spaceId, att.id, input.messageId, input.channelId, input.ownerUserId, att.objectKey,
-        att.contentHash, att.size, att.mimeType, att.name,
-        Object.keys(residual).length > 0 ? JSON.stringify(residual) : null, input.now]);
+      values: [
+        input.spaceId,
+        att.id,
+        input.messageId,
+        input.channelId,
+        input.ownerUserId,
+        att.objectKey,
+        att.contentHash,
+        att.size,
+        att.mimeType,
+        att.name,
+        presentationResidualJson !== undefined
+          ? JSON.stringify(unshieldLoneSurrogatesInValue(JSON.parse(presentationResidualJson)))
+          : null,
+        input.now,
+      ],
+      maxRows: 0,
+    });
   }
   await execQuery(tx, "document_block_attachments_update_json_v2",
     `WITH updated_msg AS (
@@ -1109,6 +1094,10 @@ export async function moveFlowCommentAnchorsInTx(tx: DatabaseTransaction, input:
     });
     return;
   }
+  const { commentIds, blockIds, endBlockIds, anchorJsons, expectedVersions } =
+    unshieldLoneSurrogatesInValue(JSON.parse(buildFlowCommentMoveBatchJson(encodeMbtSentinelJson(input.changes))) as {
+      commentIds: string[]; blockIds: string[]; endBlockIds: string[]; anchorJsons: string[]; expectedVersions: number[];
+    });
   const updated = await queryRows(tx, "document_flow_comment_move_batch_v1",
     `WITH input_rows AS (
       SELECT comment_id, block_id, end_block_id, anchor_json, expected_version
@@ -1123,11 +1112,7 @@ export async function moveFlowCommentAnchorsInTx(tx: DatabaseTransaction, input:
     WHERE c.space_id = $1 AND c.channel_id = $2 AND c.comment_id = i.comment_id
       AND c.version = i.expected_version AND NOT c.cross_source AND c.payload_json->>'anchorKind' = 'document'
     RETURNING c.comment_id`,
-    [input.spaceId, input.channelId,
-      input.changes.map(c => c.id), input.changes.map(c => c.blockId),
-      input.changes.map(c => c.anchor.endChunkId ?? c.blockId),
-      input.changes.map(c => JSON.stringify(c.anchor)),
-      input.changes.map(c => c.expectedVersion), input.now],
+    [input.spaceId, input.channelId, commentIds, blockIds, endBlockIds, anchorJsons, expectedVersions, input.now],
     input.changes.length);
   if (updated.length !== input.changes.length) {
     throw new MessageAuthorityError("revision_conflict", 409, "Document comment changed during edit.");

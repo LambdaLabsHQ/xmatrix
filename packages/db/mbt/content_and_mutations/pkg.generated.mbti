@@ -1,0 +1,360 @@
+// Generated using `moon info`, DON'T EDIT IT
+package "xmatrix/db_mbt/content_and_mutations"
+
+// Values
+pub fn append_app_metadata_lists_json(String, String, Bool) -> JsonGateResult
+
+pub fn auto_handoff_successor_order_json(String) -> FixedArray[String]
+
+pub fn bound_page_heading_slug(String?) -> String?
+
+pub fn build_active_blocks_after_diff_json(String, String, Double) -> String
+
+pub fn build_active_pending_choice_json(String, String, String?, Bool, String?, String?, String?, String?) -> String?
+
+pub fn build_continuation_spawn_workspace_json(String, String, String, String, Bool, String?, String?, String) -> String
+
+pub fn build_expire_restricted_refs_targets_json(String, String, Double, Double, Bool) -> String
+
+pub fn build_flow_comment_move_batch_json(String) -> String
+
+pub fn build_message_live_routing_json(String, String, String, String, String, Bool) -> String
+
+pub fn build_page_block_preview_json(String) -> String
+
+pub fn build_page_container_manifest_json(String, FixedArray[String], Int32) -> String
+
+pub fn build_page_created_columns_json(String, Double, Double) -> String
+
+pub fn build_put_message_annotation_json(Bool, Double, String?, String, String, String, String, String, String, String) -> String
+
+pub fn build_replier_presentation_json(String, Bool, String) -> String
+
+pub fn build_resume_successor_metadata_json(String) -> String
+
+pub fn build_wake_refused_identity_json(Double, String?, String?, String?, String) -> String
+
+pub fn can_certify_message_ask(Bool, String, String, String, String, String, Bool, String, Bool, Bool, Bool) -> Bool
+
+pub fn check_app_space_role(String?, Bool, Bool) -> Bool
+
+pub fn check_existing_content_intent_match(String, String, String, String, String, String, String, String, String?, String?, Double, Double, String, String, String) -> GateError
+
+pub fn check_held_owner_ref_json(Int32, String, String, String, String, String, Double) -> JsonGateResult
+
+pub fn check_page_blocks_limits(Int32, Int32, FixedArray[String], Int32) -> String?
+
+pub fn check_private_record_access(String, Bool) -> GateError
+
+pub fn check_recall_undo_author(Bool, String, String, String, String) -> GateError
+
+pub fn check_sequence_reservation(String, String?, Double, Double, String?, String?, String) -> GateError
+
+pub fn clamp_message_move_list_limit(Double, Bool) -> Int32
+
+pub fn clamp_norn_reschedule_delay_ms(Double) -> Int32
+
+pub fn clamp_norn_waiting_limit(Double) -> Int32
+
+pub fn classify_attachment_kind(String) -> String
+
+pub fn classify_switch_target_state(String, String?) -> String
+
+pub fn collect_github_installations_touched(String, FixedArray[String]) -> FixedArray[String]
+
+pub fn compute_billed_author_json(String, String, String, String?) -> BilledAuthor
+
+pub fn compute_cutover_chunk_ranges(FixedArray[Int32], Int32, Int32) -> FixedArray[CutoverChunkRange]
+
+pub fn compute_cutover_cursor_pos(String?, String) -> String
+
+pub fn compute_gc_not_before_ms(Double, Double, Double, Double) -> Double
+
+pub fn compute_next_app_results_expiry_ms(Double, Double, Double) -> Double
+
+pub fn decide_cutover_confirm(Bool, String, Bool, Double, Bool, Double, String, String, Double) -> CutoverConfirmDecision
+
+pub fn decide_move_message_prechecks(String, String, String, FixedArray[String], Bool) -> GateError
+
+pub fn decide_multipart_part_parallel(String?, String, Double, Double, Double, String, String, String, String) -> MultipartPartDecision
+
+pub fn decide_multipart_part_sequential(String?, String, FixedArray[String], Double, String) -> MultipartPartDecision
+
+pub fn decide_mutable_message_authorization(String, String, String, String, String, String, Bool, Bool) -> MutableMessageAuthDecision
+
+pub fn decide_placement_target_ids(Bool, Bool, Bool) -> GateError
+
+pub fn evaluate_agent_append_membership_json(String, String, String) -> AgentAppendMembership
+
+pub fn extract_attachment_names_json(String) -> FixedArray[String]
+
+pub fn extract_attachment_presentation_residual_json(String) -> String?
+
+pub fn extract_github_installation_ids_json(String) -> FixedArray[String]
+
+pub fn extract_page_manifest_pairs_json(String, String) -> String
+
+pub fn finalize_page_block_diff_json(String, String, String, FixedArray[String], FixedArray[String]) -> String
+
+pub fn group_norn_open_question_cards_json(String) -> String
+
+pub fn is_billable_message_kind(String, String, String) -> Bool
+
+pub fn is_candidate_signed_out(String?, Bool, Bool, Double, Bool, Double) -> Bool
+
+pub fn map_document_block_row_json(String, String?, String, String) -> String
+
+pub fn map_document_comment_row_json(String, String, String) -> String
+
+pub fn map_page_block_kind(String, Bool) -> String
+
+pub fn map_stored_page_block_rows_json(String) -> String
+
+pub fn merge_successor_spawn_payload_json(String, String, String?) -> String
+
+pub fn normalize_app_space_feed_refs(FixedArray[String], Double) -> SpaceFeedRefsPlan
+
+pub fn normalize_app_string_array_json(String, Bool, String, String) -> JsonGateResult
+
+pub fn normalize_github_source_kind(String?) -> String
+
+pub fn normalize_norn_person_mention(String?) -> String?
+
+pub fn norn_delivery_message_id(String, Double) -> String
+
+pub fn parse_app_page_cursor(String?, Int32) -> FixedArray[String]?
+
+pub fn parse_claim_decision_object_key(String) -> ClaimDecisionKeyParts
+
+pub fn parse_content_basic_scope(String) -> ContentBasicScope
+
+pub fn parse_live_audience_row_json(Double, String, String) -> JsonGateResult
+
+pub fn parse_pending_switch_receipt_json(String, String) -> String?
+
+pub fn plan_app_put_relation_json(String, String, String, String, String, Bool, String?, String, Double) -> JsonGateResult
+
+pub fn plan_app_upsert_json(String, String, String, Bool) -> JsonGateResult
+
+pub fn plan_page_block_matching_json(String, String) -> String
+
+pub fn plan_resume_model_selection_json(Bool, String?, String?, String?, String?, String?, Bool, String, Bool, String?, String?, String?, Bool) -> JsonGateResult
+
+pub fn prepare_document_comment_payload_json(String, Bool) -> String
+
+pub fn prepare_norn_event_deliveries_enqueue_json(String) -> String
+
+pub fn prepare_norn_pass_write_json(String, FixedArray[String]) -> String
+
+pub fn project_app_connection_views_json(String) -> String
+
+pub fn project_app_connector_event_routes_json(String) -> String
+
+pub fn project_app_execution_view_json(String, String, String, String) -> String
+
+pub fn project_app_github_subscription_routes_json(String, String) -> String
+
+pub fn project_app_oauth_event_connections_json(String) -> String
+
+pub fn project_app_relation_json(String, String, String) -> String
+
+pub fn project_norn_channel_work_json(String) -> String
+
+pub fn project_norn_held_request_json(String, Bool) -> JsonGateResult
+
+pub fn project_norn_holding_programs_json(String, String) -> String
+
+pub fn project_norn_open_requests_json(String) -> String
+
+pub fn project_norn_page_programs_json(String) -> String
+
+pub fn project_norn_person_requests_json(String) -> String
+
+pub fn project_norn_request_rows_json(String) -> String
+
+pub fn project_norn_retirable_page_programs_json(String) -> String
+
+pub fn project_norn_waiting_programs_json(String) -> String
+
+pub fn project_predecessor_row_json(String, String, String, String) -> JsonGateResult
+
+pub fn project_remaining_attention_json(String, Double, String?, String?, Double, String?, FixedArray[String]) -> String?
+
+pub fn project_sender_identity_row_json(String, String, Bool) -> JsonGateResult
+
+pub fn project_thread_root_row_json(String, Bool, String?, String?) -> JsonGateResult
+
+pub fn resolve_primary_page_author_json(String) -> PagePrimaryAuthor
+
+pub fn select_document_blocks_read_plan(Double, Bool, Bool, Bool, Bool, Bool, Bool) -> DocumentBlocksReadPlan
+
+pub fn serialize_content_intent_json(String, String, String, String?) -> String
+
+pub fn serialize_content_ref_json(String, String) -> String
+
+pub fn validate_active_message_placement(String, String, String, String?) -> GateError
+
+pub fn validate_app_connector_event_route_json(String, String) -> ConnectorEventRoutePlan
+
+pub fn validate_app_execution_visibility(String?) -> GateError
+
+pub fn validate_app_finalize_execution(Double, Double, String, String, String?) -> GateError
+
+pub fn validate_app_github_catalog_invalidation(String, Double) -> GateError
+
+pub fn validate_app_github_links_record(Double, String) -> JsonGateResult
+
+pub fn validate_app_limit(Double, Int32) -> GateError
+
+pub fn validate_app_oauth_event_route(String, Double) -> GateError
+
+pub fn validate_app_retirement(String, String, Double, String?) -> GateError
+
+pub fn validate_app_vercel_event_route(String, Double) -> GateError
+
+pub fn validate_append_attention_targets_json(String, Int32) -> JsonGateResult
+
+pub fn validate_append_sender_and_final_reply(String, String, String, String, Bool, String?) -> GateError
+
+pub fn validate_commit_ref_intent_and_object(Bool, String, Double, Double, Double, Double, Bool, String, String, String, String, Double, Double) -> GateError
+
+pub fn validate_commit_ref_preflight(Double, Double, String, String) -> GateError
+
+pub fn validate_content_object_immutability(Bool, String, String, String, String, String, Double, Double, Double) -> GateError
+
+pub fn validate_continuation_input_json(String) -> JsonGateResult
+
+pub fn validate_create_content_intent_window(Double, Double, Double, String?, Bool) -> GateError
+
+pub fn validate_cross_channel_agent_append(String, String, Bool, Bool, Bool, Bool, Bool) -> CrossChannelAgentDecision
+
+pub fn validate_cutover_head_and_parity(Bool, String, Double, Double, Double, Double) -> GateError
+
+pub fn validate_dingtalk_effect_append(String, String, String, Bool, Bool, Bool, Bool, Bool, Bool, String, String, String) -> GateError
+
+pub fn validate_existing_ref_for_commit(Int32, String, String, String, String, String, String, String, String, String, String, Double, Double) -> GateError
+
+pub fn validate_handoff_preconditions(Bool, String?) -> GateError
+
+pub fn validate_http_append_receipt_json(String, String, String, String, String, Bool, String?, String?, String) -> JsonGateResult
+
+pub fn validate_managed_workspace_route(String, String?) -> GateError
+
+pub fn validate_multipart_begin(Double, Double, Double, Double) -> GateError
+
+pub fn validate_reborn_bounded_text(String?, String) -> GateError
+
+pub fn validate_retained_repo_pool_json(String) -> JsonGateResult
+
+pub fn validate_sealed_attachment_descriptor_json(String, String, String, String, String, String, String) -> GateError
+
+pub fn validate_supplied_message_placement(String, String, Double) -> GateError
+
+pub fn validate_wake_effort_value(String) -> GateError
+
+// Errors
+
+// Types and methods
+pub(all) struct AgentAppendMembership {
+  owner_is_member : Bool
+  caller_may_launch : Bool
+}
+
+pub(all) struct BilledAuthor {
+  owner_user_id : String
+  name : String
+}
+
+pub(all) struct ClaimDecisionKeyParts {
+  ok : Bool
+  encoded_scope : String
+  checksum : String
+}
+
+pub(all) struct ConnectorEventRoutePlan {
+  ok : Bool
+  code : String
+  status : Int32
+  message : String
+  room_provider : String
+  bounded : Bool
+  has_chat : Bool
+}
+
+pub(all) struct ContentBasicScope {
+  ok : Bool
+  kind : String
+  target_id : String
+}
+
+pub(all) struct CrossChannelAgentDecision {
+  ok : Bool
+  code : String
+  status : Int32
+  message : String
+  detail : String
+}
+
+pub(all) struct CutoverChunkRange {
+  start : Int32
+  end : Int32
+}
+
+pub(all) struct CutoverConfirmDecision {
+  confirmed : Bool
+  content_revision : Double
+}
+
+pub(all) struct DocumentBlocksReadPlan {
+  mode : String
+  query_name : String
+  forward : Bool
+  fetch_limit : Int32
+}
+
+pub(all) struct GateError {
+  ok : Bool
+  code : String
+  status : Int32
+  message : String
+  retryable : Bool
+}
+
+pub(all) struct JsonGateResult {
+  ok : Bool
+  json : String
+  code : String
+  status : Int32
+  message : String
+  retryable : Bool
+}
+
+pub(all) struct MultipartPartDecision {
+  ok : Bool
+  noop : Bool
+  code : String
+  status : Int32
+  message : String
+  retryable : Bool
+}
+
+pub(all) struct MutableMessageAuthDecision {
+  decision : String
+  code : String
+  status : Int32
+  message : String
+}
+
+pub(all) struct PagePrimaryAuthor {
+  kind : String
+  id : String
+}
+
+pub(all) struct SpaceFeedRefsPlan {
+  refs : FixedArray[String]
+  limit : Int32
+}
+
+// Type aliases
+
+// Traits

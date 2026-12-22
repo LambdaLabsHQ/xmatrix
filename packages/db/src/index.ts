@@ -301,7 +301,6 @@ export {
   SLACK_WORKSPACE_TAKEN,
 } from "./app-control-shared.js";
 export {
-  appendMetadataLists,
   appExecutionView,
   appPrincipal,
   PostgresAppRepository,

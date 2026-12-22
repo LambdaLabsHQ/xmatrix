@@ -1,5 +1,13 @@
 import { authorizeInstruction } from "./agent-inbox.js";
-import { MAX_MESSAGE_NORN_PROGRAMS, NORN_ASK_MESSAGE_PREFIX, NORN_HARNESS_PREFIX, nornMessageProgramId, parseNornMessageProgramId } from "@xmatrix/protocol";
+import { MAX_MESSAGE_NORN_PROGRAMS, NORN_ASK_MESSAGE_PREFIX, NORN_HARNESS_PREFIX, encodeMbtSentinelJson, nornMessageProgramId, parseNornMessageProgramId, unshieldLoneSurrogatesInValue } from "@xmatrix/protocol";
+import {
+  clampNornRescheduleDelayMs, clampNornWaitingLimit, groupNornOpenQuestionCardsJson,
+  normalizeNornPersonMention,
+  prepareNornEventDeliveriesEnqueueJson, prepareNornPassWriteJson, projectNornChannelWorkJson,
+  projectNornHeldRequestJson, projectNornHoldingProgramsJson, projectNornOpenRequestsJson,
+  projectNornPageProgramsJson, projectNornPersonRequestsJson, projectNornRequestRowsJson,
+  projectNornRetirablePageProgramsJson, projectNornWaitingProgramsJson,
+} from "#mbt/content_and_mutations";
 import type { QueryResultRow } from "pg";
 import type { AuthorityDatabase, DatabaseTransaction } from "./contracts.js";
 import type { DatabasePlacementContext } from "./context.js";
@@ -325,20 +333,14 @@ export const NORN_CHANNEL_DUE_SQL = `LEAST(
 /** The Channels with any program still running or unreported: `p` is the program. */
 export const NORN_PROGRAM_OPEN_SQL = "(p.state='running' OR p.reported_at IS NULL)";
 
-const requestRow = (row: QueryResultRow): NornRequestRow => ({ requestId: String(row.request_id), requestRef: String(row.request_ref),
-  epoch: Number(row.epoch), holder: String(row.holder), deliveryMessageId: String(row.delivery_message_id),
-  delivered: row.delivered_at !== null, settled: row.settled_at !== null, abandoned: row.abandoned === true,
-  brokeOff: row.broke_off === true });
 const programBranchMeta = (row: QueryResultRow) => ({
   programChannelId: String(row.program_channel_id),
   ...pageMetaFields(row),
   authorityUserId: String(row.authority_user_id),
 });
-const unavailable = () => new ControlError("norn_request_unavailable", 404, "No such request");
 
 /** The message that delivers one holding of a request. A handover is a new holding, so a new message. */
 export const NORN_DELIVERY_PREFIX = "norn:";
-export const nornDeliveryMessageId = (requestRef: string, epoch: number) => `${NORN_DELIVERY_PREFIX}${requestRef}:${epoch}`;
 
 /** The Agent Instance that wrote program `p`, by its address in the conversation (`@claude:2`); null for a person's. */
 const AUTHOR_MENTION_SQL = `(SELECT ${INSTANCE_MENTION_EXPR}
@@ -395,14 +397,18 @@ export class PostgresNornProgramRepository {
         EXISTS (SELECT 1 FROM data.space_members m WHERE m.space_id=$1 AND m.user_id=$3) AS authority_present
       FROM (SELECT 1) one LEFT JOIN data.norn_requests r ON r.space_id=$1 AND r.program_id=$2
       ORDER BY r.created_at,r.request_id LIMIT 10000`, [...scope, String(program.authority_user_id)], 10_000);
-    const existingRows = rows.filter(row => row.request_id !== null);
+    const existingRequestRows = unshieldLoneSurrogatesInValue(
+      JSON.parse(projectNornRequestRowsJson(encodeMbtSentinelJson(rows))) as NornRequestRow[],
+    );
     const stopReason = rows[0]?.authority_present === false
       ? NORN_AUTHORITY_LEFT_SPACE
       : nullStr(program.stop_reason);
     const { write, result } = step({ spaceId: this.placement.spaceId, channelId: String(program.channel_id),
       programId: String(program.program_id), source: String(program.source), ledger: program.ledger_json,
-      nowMs: Number(rows[0]!.now_millis), stopReason, ...pageMetaFields(program),
-      requests: existingRows.map(requestRow) });
+      nowMs: Number(rows[0]!.now_millis), stopReason,
+      pageId: program.page_id === null || program.page_id === undefined ? null : String(program.page_id),
+      pageName: program.page_name === null || program.page_name === undefined ? null : String(program.page_name),
+      requests: existingRequestRows });
     if (!write) return result;
     if ("retryAtMs" in write) {
       await execQuery(tx, "norn_program_retry_v2", `UPDATE data.norn_programs
@@ -412,13 +418,12 @@ export class PostgresNornProgramRepository {
         write.ledger === undefined ? null : JSON.stringify(write.ledger)]);
       return result;
     }
-    const delegatedIds = write.requests.filter(request => request.delegated).map(request => request.requestId);
-    const requestEntries = JSON.stringify(write.requests.map(request => ({
-      request_id: request.requestId, request_ref: request.requestRef, epoch: request.epoch, holder: request.holder,
-      delivery_message_id: nornDeliveryMessageId(request.requestRef, request.epoch), settled: request.settled,
-      channel_id: request.channelId ?? null })));
-    const noticeEntries = JSON.stringify(write.notices.map(notice => ({
-      notice_id: notice.noticeId, recipient: notice.recipient, body: notice.body })));
+    const writePlan = unshieldLoneSurrogatesInValue(JSON.parse(prepareNornPassWriteJson(
+      encodeMbtSentinelJson(write), existingRequestRows.map((row) => row.requestId),
+    )) as {
+      delegatedIds: string[]; requestEntries: unknown[]; noticeEntries: unknown[];
+      needsDelegatorCleanup: boolean; waitsJson: string | null; stopReason: string | null;
+    });
     // Single-round-trip CTE write: updates the program ledger, upserts every indexed request (including clearing
     // stale delegator_user_id on rows no longer delegated), and inserts any new notices in one PostgreSQL hop.
     await queryOne(tx, "norn_program_pass_write_v2", `WITH upd_program AS (
@@ -456,15 +461,13 @@ export class PostgresNornProgramRepository {
       ) SELECT 1`,
     [...scope, JSON.stringify(write.ledger), write.state,
       write.nextDueMs === null || write.state !== "running" ? null : new Date(write.nextDueMs).toISOString(),
-      write.state === "running" && write.waits.length ? JSON.stringify(write.waits) : null,
-      String(program.channel_id), requestEntries, delegatedIds, noticeEntries,
-      write.state === "running" ? (write.stopReason ?? null) : null]);
+      writePlan.waitsJson, String(program.channel_id), JSON.stringify(writePlan.requestEntries),
+      writePlan.delegatedIds, JSON.stringify(writePlan.noticeEntries), writePlan.stopReason]);
     // Safety net only if an existing index row was omitted from write.requests (never happens in normal evaluation).
-    const writtenIds = new Set(write.requests.map(request => request.requestId));
-    if (existingRows.some(row => !writtenIds.has(String(row.request_id)))) {
+    if (writePlan.needsDelegatorCleanup) {
       await execQuery(tx, "norn_request_delegator_clear_v1", `UPDATE data.norn_requests SET delegator_user_id=NULL
         WHERE space_id=$1 AND program_id=$2 AND delegator_user_id IS NOT NULL AND NOT (request_id=ANY($3::text[]))`,
-      [...scope, delegatedIds]);
+      [...scope, writePlan.delegatedIds]);
     }
     return result;
   }
@@ -573,10 +576,9 @@ export class PostgresNornProgramRepository {
       const row = await queryOne<QueryResultRow>(tx, "norn_person_mention_v1", `SELECT
           COALESCE(NULLIF(h.handle,''),NULLIF(h.name,''),NULLIF(m.display_name,'')) AS label
         FROM data.space_members m LEFT JOIN control.auth_users h ON h.id=m.user_id
-        WHERE m.space_id=$1 AND m.user_id=$2 LIMIT 1`, [this.placement.spaceId, input.userId]);
-      const label = typeof row?.label === "string" ? row.label.trim().replace(/^@+/u, "") : "";
-      if (!label || /\s|[:()]/u.test(label)) return undefined;
-      return `@${label}`;
+        WHERE m.space_id=$1 AND m.user_id=$2 LIMIT 1`,
+        [this.placement.spaceId, input.userId]);
+      return normalizeNornPersonMention(typeof row?.label === "string" ? row.label : undefined);
     });
   }
 
@@ -798,7 +800,7 @@ export class PostgresNornProgramRepository {
 
   /** Defer one failed outside-event delivery with bounded backoff so later programs are not starved. */
   async rescheduleEventDelivery(input: Scope & { eventId: string; delayMs: number }): Promise<void> {
-    const delayMs = Math.max(100, Math.min(300_000, Math.trunc(input.delayMs)));
+    const delayMs = clampNornRescheduleDelayMs(input.delayMs);
     await this.transaction(input.requestId, "reschedule-event-delivery", tx =>
       execQuery(tx, "norn_event_delivery_reschedule_v1", `UPDATE data.norn_event_deliveries
         SET attempts=attempts+1,next_attempt_at=clock_timestamp()+make_interval(secs=>$4::integer/1000.0)
@@ -832,15 +834,33 @@ export class PostgresNornProgramRepository {
   }
 
   /** What this Channel's programs need now: passes, deliveries and reports. */
-  async channelWork(input: { requestId: string; channelId: string }) {
-    const release = (row: QueryResultRow) => ({ programId: String(row.program_id), requestId: String(row.request_id),
-      authorityUserId: String(row.authority_user_id), runId: strOrNull(row.run_id),
-      mention: strOrNull(row.mention),
-      /** For a request a connected app held: its holder and its reference, so the host lets go of what it kept for it. */
-      holder: strOrNull(row.holder), requestRef: strOrNull(row.request_ref),
-      deliveryMessageId: strOrNull(row.delivery_message_id),
-      source: strOrNull(row.source),
-      reply: row.reply_json as unknown });
+  async channelWork(input: { requestId: string; channelId: string }): Promise<{
+    eventDeliveries: Array<{ spaceId: string; programId: string; eventId: string; payload: unknown; attempts: number;
+      running: boolean; authorityUserId: string; pageId: string | null; pageName: string | null; authorityAllowed: boolean }>;
+    closings: Array<{ programId: string; requestId: string; holder: string; holderUserId: string;
+      deliveryMessageId: string; source: string; reply: unknown }>;
+    notices: Array<{ programId: string; noticeId: string; recipient: string; body: string;
+      authorityUserId: string; onPage: boolean }>;
+    releases: Array<{ programId: string; requestId: string; authorityUserId: string; runId: string | null;
+      mention: string | null; holder: string | null; requestRef: string | null;
+      deliveryMessageId: string | null; source: string | null; reply: unknown }>;
+    delegatedAway: Array<{ programId: string; requestId: string; authorityUserId: string; runId: string | null;
+      mention: string | null; holder: string | null; requestRef: string | null;
+      deliveryMessageId: string | null; source: string | null; reply: unknown }>;
+    passes: string[];
+    passMeta: Array<{ programId: string; programChannelId: string; pageId: string | null;
+      pageName: string | null; authorityUserId: string }>;
+    deliveries: Array<{ programId: string; requestId: string; requestRef: string; epoch: number; holder: string;
+      deliveryMessageId: string; authorityUserId: string; programChannelId: string; pageId: string | null;
+      pageName: string | null; source: string; authorMention: string | null; onPage: boolean; handedOn: boolean;
+      withPerson: boolean; there: { instanceId: string; mention: string } | null;
+      addressed: { instanceId: string; mention: string } | null; delegation: unknown; request: unknown }>;
+    reports: Array<{ programId: string; state: string; harnessSource?: string;
+      harnessAnswers?: Record<string, string[]>; authorMention: string | null; onPage: boolean;
+      authorInstanceId: string | null; name: string | null; authorityUserId: string; ended: unknown;
+      requests: unknown; appRefs: string[]; authorityName: string | null;
+      people: Array<{ userId: string; name: string }> }>;
+  }> {
     return this.read(input.requestId, "channel-work", async tx => {
       const values = [input.channelId];
       const passes = await queryRows<QueryResultRow>(tx, "norn_channel_passes_v4", `SELECT p.program_id,p.channel_id,
@@ -943,52 +963,9 @@ export class PostgresNornProgramRepository {
         WHERE d.channel_id=$1 AND d.delivered_at IS NULL AND d.attempts < ${NORN_EVENT_MAX_ATTEMPTS}
           AND d.next_attempt_at<=clock_timestamp()
         ORDER BY d.next_attempt_at,d.created_at,d.program_id,d.event_id LIMIT 50`, values, 50);
-      return {
-        eventDeliveries: eventDeliveries.map(row => ({ spaceId: String(row.space_id), programId: String(row.program_id),
-          eventId: String(row.event_id), payload: row.payload_json as unknown, attempts: Number(row.attempts),
-          running: row.state === "running" && row.stop_reason === null, authorityUserId: String(row.authority_user_id),
-          ...pageMetaFields(row), authorityAllowed: row.authority_allowed === true })),
-        closings: closings.map(row => ({ programId: String(row.program_id), requestId: String(row.request_id),
-          holder: String(row.holder), holderUserId: String(row.holder_user_id), deliveryMessageId: String(row.delivery_message_id),
-          source: String(row.source), reply: row.reply_json as unknown })),
-        notices: notices.map(row => ({ programId: String(row.program_id), noticeId: String(row.notice_id),
-          recipient: String(row.recipient), body: String(row.body), authorityUserId: String(row.authority_user_id),
-          onPage: row.page_id !== null })),
-        releases: releases.map(release),
-        delegatedAway: delegatedAway.map(release),
-        passes: passes.map(row => String(row.program_id)),
-        passMeta: passes.map(row => ({
-          programId: String(row.program_id),
-          programChannelId: String(row.channel_id),
-          ...pageMetaFields(row),
-          authorityUserId: String(row.authority_user_id),
-        })),
-        deliveries: deliveries.map(row => ({ programId: String(row.program_id), requestId: String(row.request_id),
-          requestRef: String(row.request_ref), epoch: Number(row.epoch), holder: String(row.holder),
-          deliveryMessageId: String(row.delivery_message_id), ...programBranchMeta(row),
-          source: String(row.source), authorMention: strOrNull(row.author_mention),
-          onPage: row.page_id !== null, handedOn: row.handed_on === true, withPerson: row.with_person === true,
-          there: typeof row.there_instance_id === "string" && typeof row.there_mention === "string"
-            ? { instanceId: row.there_instance_id, mention: row.there_mention } : null,
-          /** The Instance a holder delegated the request to by its address, when one here takes messages. */
-          addressed: typeof row.addressed_instance_id === "string" && typeof row.addressed_mention === "string"
-            ? { instanceId: row.addressed_instance_id, mention: row.addressed_mention } : null,
-          delegation: row.delegation_json as unknown,
-          request: row.request_json as unknown })),
-        reports: reports.map(row => ({ programId: String(row.program_id), state: String(row.state),
-          ...(typeof row.harness_source === "string" ? {
-            harnessSource: row.harness_source,
-            harnessAnswers: (row.harness_answers ?? undefined) as Record<string, string[]> | undefined,
-          } : {}),
-          authorMention: strOrNull(row.author_mention), onPage: row.page_id !== null,
-          authorInstanceId: strOrNull(row.author_instance_id), name: strOrNull(row.page_name),
-          authorityUserId: String(row.authority_user_id), ended: row.ended_json as unknown, requests: row.requests_json as unknown,
-          appRefs: (Array.isArray(row.app_refs_json) ? row.app_refs_json as unknown[] : []).filter((ref): ref is string => typeof ref === "string"),
-          authorityName: strOrNull(row.authority_name),
-          people: (Array.isArray(row.people_json) ? row.people_json as { userId?: unknown; name?: unknown }[] : [])
-            .flatMap(person => typeof person.userId === "string" && typeof person.name === "string"
-              ? [{ userId: person.userId, name: person.name }] : []) })),
-      };
+      return unshieldLoneSurrogatesInValue(JSON.parse(projectNornChannelWorkJson(encodeMbtSentinelJson({
+        eventDeliveries, closings, notices, releases, delegatedAway, passes, deliveries, reports,
+      }))));
     });
   }
 
@@ -1151,32 +1128,35 @@ export class PostgresNornProgramRepository {
               AND launch.state NOT IN ('failed','cancelled'))) AS started_for
         ${NORN_REQ_PROG_JOIN_SQL}
         WHERE r.space_id=$1 AND r.channel_id=$2 AND r.request_ref=$3 LIMIT 1`,
-      [this.placement.spaceId, input.channelId, input.requestRef, input.runId, input.instanceId]);
-      if (!row) throw unavailable();
-      if (row.held !== true) throw new ControlError("norn_request_not_held", 403, "This request is not yours to answer");
-      if (row.settled_at !== null) throw new ControlError("norn_request_ended", 409, "The request has already ended");
-      return { programId: String(row.program_id), requestId: String(row.request_id), epoch: Number(row.epoch), holder: String(row.holder),
-        deliveryMessageId: String(row.delivery_message_id), source: String(row.source),
-        startedFor: row.started_for === true, ...programBranchMeta(row) };
+        [this.placement.spaceId, input.channelId, input.requestRef, input.runId, input.instanceId]);
+      const res = projectNornHeldRequestJson(row ? encodeMbtSentinelJson(row) : "", Boolean(row));
+      if (!res.ok) throw new ControlError(res.code, res.status, res.message);
+      return unshieldLoneSurrogatesInValue(JSON.parse(res.json) as {
+        programId: string; requestId: string; epoch: number; holder: string; deliveryMessageId: string;
+        source: string; startedFor: boolean; programChannelId: string; pageId: string | null;
+        pageName: string | null; authorityUserId: string;
+      });
     });
   }
 
   /** The open requests this Run holds, and those of the programs its Instance started. */
-  async openRequests(input: { requestId: string; channelId: string; runId: string; instanceId: string }) {
-    return this.read(input.requestId, "open-requests", async tx => (await queryRows<QueryResultRow>(
-      tx, "norn_requests_open_v3", `SELECT r.request_ref,r.holder,r.program_id,
-          p.ledger_json->'requests'->r.request_id->>'text' AS text,
-          p.ledger_json->'requests'->r.request_id->>'by' AS by_millis,
-          (p.author_kind='agent' AND p.author_id=$4) AS asked,
-          ${nornRunHoldsRequestSql("r", "$3", "$4")} AS held
-        ${NORN_REQ_PROG_JOIN_SQL}
-        WHERE r.space_id=$1 AND r.channel_id=$2 AND r.settled_at IS NULL
-        ORDER BY r.created_at,r.request_id LIMIT 200`,
-      [this.placement.spaceId, input.channelId, input.runId, input.instanceId], 200))
-      .filter(row => row.held === true || row.asked === true)
-      .map(row => ({ requestRef: String(row.request_ref), holder: String(row.holder), programId: String(row.program_id),
-        text: String(row.text ?? ""), by: row.by_millis === null ? null : new Date(Number(row.by_millis)).toISOString(),
-        held: row.held === true, asked: row.asked === true })));
+  async openRequests(input: { requestId: string; channelId: string; runId: string; instanceId: string }): Promise<Array<{
+    requestRef: string; holder: string; programId: string; text: string; by: string | null; held: boolean; asked: boolean;
+  }>> {
+    return this.read(input.requestId, "open-requests", async tx => {
+      const rows = (await queryRows<QueryResultRow>(
+        tx, "norn_requests_open_v3", `SELECT r.request_ref,r.holder,r.program_id,
+            p.ledger_json->'requests'->r.request_id->>'text' AS text,
+            p.ledger_json->'requests'->r.request_id->>'by' AS by_millis,
+            (p.author_kind='agent' AND p.author_id=$4) AS asked,
+            ${nornRunHoldsRequestSql("r", "$3", "$4")} AS held
+          ${NORN_REQ_PROG_JOIN_SQL}
+          WHERE r.space_id=$1 AND r.channel_id=$2 AND r.settled_at IS NULL
+          ORDER BY r.created_at,r.request_id LIMIT 200`,
+        [this.placement.spaceId, input.channelId, input.runId, input.instanceId], 200))
+        .map(row => ({ ...row, by_iso: row.by_millis === null ? null : new Date(Number(row.by_millis)).toISOString() }));
+      return unshieldLoneSurrogatesInValue(JSON.parse(projectNornOpenRequestsJson(encodeMbtSentinelJson(rows))));
+    });
   }
 
   /**
@@ -1199,17 +1179,9 @@ export class PostgresNornProgramRepository {
           ORDER BY r.created_at DESC LIMIT 20`,
       [this.placement.spaceId, input.channelId, input.holderUserId], 20),
     );
-    const byAsker: Record<string, { requestRef: string; text: string }[]> = {};
-    for (const row of rows) {
-      const asker = typeof row.asker_instance_id === "string" ? row.asker_instance_id.trim() : "";
-      const requestRef = typeof row.request_ref === "string" ? row.request_ref.trim() : "";
-      if (!asker || !requestRef) continue;
-      const list = (byAsker[asker] ??= []);
-      if (list.length < 5) {
-        list.push({ requestRef, text: String(row.text ?? "").replace(/\s+/gu, " ").trim().slice(0, 120) });
-      }
-    }
-    return byAsker;
+    return unshieldLoneSurrogatesInValue(
+      JSON.parse(groupNornOpenQuestionCardsJson(encodeMbtSentinelJson(rows))) as Record<string, { requestRef: string; text: string }[]>,
+    );
   }
 }
 
@@ -1242,21 +1214,24 @@ export async function readNornRequest(database: AuthorityDatabase, input: { requ
  * the rule that delivered each to them. A request asked without a deadline stays open until it is
  * answered, so a person can hold many; the bound keeps the ones asked last.
  */
-export async function readNornRequestsOfPerson(database: AuthorityDatabase, input: { requestId: string; spaceId: string; userId: string }) {
+export async function readNornRequestsOfPerson(database: AuthorityDatabase, input: { requestId: string; spaceId: string; userId: string }): Promise<Array<{
+  requestRef: string; channelId: string; deliveryMessageId: string; deliveredAt: string; programId: string;
+  pageId: string | null; pageName: string | null; source: string; authorMention: string | null; request: unknown;
+}>> {
   return readInActiveSpace(database, { requestId: input.requestId, operation: "norn.requests-of-person", spaceId: input.spaceId },
-    NornSpaceError, async tx => (await queryRows<QueryResultRow>(tx, "norn_requests_of_person_v2", `SELECT r.request_ref,
+    NornSpaceError, async tx => {
+      const rows = (await tx.query<QueryResultRow>({ name: "norn_requests_of_person_v2", text: `SELECT r.request_ref,
           r.channel_id,r.delivery_message_id,r.delivered_at,r.program_id,p.page_id,p.page_name,p.source,
           ${AUTHOR_MENTION_SQL} AS author_mention,
           p.ledger_json->'requests'->r.request_id AS request_json
         ${NORN_REQ_PROG_CHAN_JOIN_SQL}
         WHERE r.space_id=$1 AND r.holder_user_id=$2 AND r.settled_at IS NULL AND r.delivered_at IS NOT NULL
-          AND ${userReadsChannelSql("c", "$2")}
-        ORDER BY r.delivered_at DESC,r.request_id DESC LIMIT 200`, [input.spaceId, input.userId], 200))
-      .map(row => ({ requestRef: String(row.request_ref), channelId: String(row.channel_id),
-        deliveryMessageId: String(row.delivery_message_id), deliveredAt: new Date(row.delivered_at as string | Date).toISOString(),
-        programId: String(row.program_id), pageId: strOrNull(row.page_id),
-        pageName: strOrNull(row.page_name), source: String(row.source),
-        authorMention: strOrNull(row.author_mention), request: row.request_json as unknown })));
+          AND ${channelCapabilityPredicate({ capability: "message_content_read", channelAlias: "c", principalKindSql: "'user'",
+            principalIdSql: "$2" })}
+        ORDER BY r.delivered_at DESC,r.request_id DESC LIMIT 200`, values: [input.spaceId, input.userId], maxRows: 200 }))
+        .map(row => ({ ...row, delivered_at: new Date(row.delivered_at as string | Date).toISOString() }));
+      return unshieldLoneSurrogatesInValue(JSON.parse(projectNornPersonRequestsJson(encodeMbtSentinelJson(rows))));
+    });
 }
 
 /**
@@ -1307,77 +1282,68 @@ export async function readDeletedConversations(database: AuthorityDatabase, inpu
  * Space, because a Page's programs each work in a conversation of their own.
  * The caller has read the Page as whoever asks.
  */
-export async function readPageNornPrograms(database: AuthorityDatabase, input: { requestId: string; spaceId: string; pageId: string }) {
+export async function readPageNornPrograms(database: AuthorityDatabase, input: { requestId: string; spaceId: string; pageId: string }): Promise<Array<{
+  name: string; programId: string; channelId: string; source: string; state: string;
+  stopReason: string | null; retiredFromPageAt: string | null; runs: number; ledger: unknown;
+}>> {
   return readInActiveSpace(database, { requestId: input.requestId, operation: "norn.page-programs", spaceId: input.spaceId }, NornSpaceError,
-    async tx => (await queryRows<QueryResultRow>(tx, "norn_page_programs_v3",
-      `SELECT DISTINCT ON (p.page_name) p.page_name,p.program_id,p.channel_id,p.source,p.state,
-          p.stop_reason,p.retired_from_page_at,p.ledger_json,(SELECT count(*) FROM data.norn_programs earlier WHERE earlier.space_id=p.space_id
-            AND earlier.page_id=p.page_id AND earlier.page_name=p.page_name)::int AS runs
-        FROM data.norn_programs p WHERE p.space_id=$1 AND p.page_id=$2
-        ORDER BY p.page_name,p.created_at DESC LIMIT 200`, [input.spaceId, input.pageId], 200))
-      .map(row => ({ name: String(row.page_name), programId: String(row.program_id), channelId: String(row.channel_id),
-        source: String(row.source), state: String(row.state), stopReason: nullStr(row.stop_reason),
-        retiredFromPageAt: row.retired_from_page_at == null ? null
-          : row.retired_from_page_at instanceof Date ? row.retired_from_page_at.toISOString() : String(row.retired_from_page_at),
-        runs: Number(row.runs), ledger: row.ledger_json as unknown })));
+    async tx => {
+      const rows = (await queryRows<QueryResultRow>(tx, "norn_page_programs_v3",
+        `SELECT DISTINCT ON (p.page_name) p.page_name,p.program_id,p.channel_id,p.source,p.state,
+            p.stop_reason,p.retired_from_page_at,p.ledger_json,(SELECT count(*) FROM data.norn_programs earlier WHERE earlier.space_id=p.space_id
+              AND earlier.page_id=p.page_id AND earlier.page_name=p.page_name)::int AS runs
+          FROM data.norn_programs p WHERE p.space_id=$1 AND p.page_id=$2
+          ORDER BY p.page_name,p.created_at DESC LIMIT 200`, [input.spaceId, input.pageId], 200))
+        .map(row => ({
+          ...row,
+          retired_from_page_at: row.retired_from_page_at == null ? null
+            : row.retired_from_page_at instanceof Date ? row.retired_from_page_at.toISOString() : String(row.retired_from_page_at),
+        }));
+      return unshieldLoneSurrogatesInValue(JSON.parse(projectNornPageProgramsJson(encodeMbtSentinelJson(rows))));
+    });
 }
 
-/**
- * The running programs on this shard that wait on an outside stream, with
- * what each waits on, for an event to be matched against. Only a program
- * whose authority may use its Space's connected apps now is told of an event:
- * owner, admin or member, as for a Page's schedule. Supports keyset paging via
- * `afterProgramId` so ingress never truncates past a single page.
- */
 export async function readWaitingNornPrograms(database: AuthorityDatabase, input: {
   requestId: string; spaceId?: string; afterProgramId?: string; limit?: number;
-}) {
-  const limit = Math.max(1, Math.min(1000, Math.trunc(input.limit ?? 200)));
+}): Promise<Array<{
+  spaceId: string; channelId: string; programId: string; pageId: string | null;
+  pageName: string | null; authorityUserId: string; waits: unknown[];
+}>> {
+  const limit = clampNornWaitingLimit(input.limit ?? 200);
   return database.transaction({ requestId: input.requestId, operation: "norn.waiting-programs",
-    statement: "single_read" }, async tx =>
-    (await queryRows<QueryResultRow>(tx, "norn_waiting_programs_v4", `SELECT p.space_id,p.channel_id,p.program_id,
+    statement: "single_read" }, async tx => {
+    const rows = await tx.query<QueryResultRow>({ name: "norn_waiting_programs_v4", text: `SELECT p.space_id,p.channel_id,p.program_id,
         p.page_id,p.page_name,p.authority_user_id,p.waits_json
       FROM data.norn_programs p JOIN data.space_members member ON member.space_id=p.space_id
         AND member.user_id=p.authority_user_id AND member.role NOT IN ('viewer','participant')
       WHERE p.state='running' AND p.stop_reason IS NULL AND p.waits_json IS NOT NULL AND ($1::text IS NULL OR p.space_id=$1)
         AND ($2::text IS NULL OR p.program_id>$2)
-      ORDER BY p.program_id LIMIT $3`, [input.spaceId ?? null, input.afterProgramId ?? null, limit], limit))
-      .map(row => ({ spaceId: String(row.space_id), channelId: String(row.channel_id), programId: String(row.program_id),
-        ...pageMetaFields(row), authorityUserId: String(row.authority_user_id),
-        waits: Array.isArray(row.waits_json) ? row.waits_json as unknown[] : [] })));
+      ORDER BY p.program_id LIMIT $3`, values: [input.spaceId ?? null, input.afterProgramId ?? null, limit], maxRows: limit });
+    return unshieldLoneSurrogatesInValue(JSON.parse(projectNornWaitingProgramsJson(encodeMbtSentinelJson(rows))));
+  });
 }
 
-/**
- * Running programs in `spaceId` that hold at least one `Holds.kind` under
- * `sourcePrefix` (e.g. `"page:"`), whose authority is still an active member
- * able to run Space programs.
- */
 export async function readHoldingNornPrograms(database: AuthorityDatabase, input: {
   requestId: string; spaceId: string; sourcePrefix: string;
-}) {
+}): Promise<Array<{
+  channelId: string; programId: string; pageId: string | null; pageName: string | null;
+  authorityUserId: string; holdKinds: string[];
+}>> {
   return readInActiveSpace(database, { requestId: input.requestId, operation: "norn.holding-programs", spaceId: input.spaceId },
-    NornSpaceError, async tx => (await queryRows<QueryResultRow>(tx, "norn_holding_programs_v2",
-      `SELECT p.channel_id,p.program_id,p.page_id,p.page_name,p.authority_user_id,p.waits_json
-        FROM data.norn_programs p
-        JOIN data.space_members member ON member.space_id=p.space_id AND member.user_id=p.authority_user_id
-          AND member.role NOT IN ('viewer','participant')
-        WHERE p.space_id=$1 AND p.state='running' AND p.stop_reason IS NULL AND p.waits_json IS NOT NULL
-          AND EXISTS (SELECT 1 FROM jsonb_array_elements(p.waits_json) w
-            WHERE w->>'type'='hold' AND starts_with(COALESCE(w->>'kind',''), $2))
-        ORDER BY p.program_id LIMIT 200`, [input.spaceId, input.sourcePrefix], 200))
-      .map(row => {
-        const waits = Array.isArray(row.waits_json) ? row.waits_json as Array<{ type?: unknown; kind?: unknown }> : [];
-        const holdKinds = waits
-          .filter(w => w?.type === "hold" && typeof w.kind === "string" && w.kind.startsWith(input.sourcePrefix))
-          .map(w => w.kind as string);
-        return {
-          channelId: String(row.channel_id),
-          programId: String(row.program_id),
-          ...pageMetaFields(row),
-          authorityUserId: String(row.authority_user_id),
-          holdKinds,
-        };
-      }));
+    NornSpaceError, async tx => {
+      const rows = await queryRows<QueryResultRow>(tx, "norn_holding_programs_v2",
+        `SELECT p.channel_id,p.program_id,p.page_id,p.page_name,p.authority_user_id,p.waits_json
+          FROM data.norn_programs p
+          JOIN data.space_members member ON member.space_id=p.space_id AND member.user_id=p.authority_user_id
+            AND member.role NOT IN ('viewer','participant')
+          WHERE p.space_id=$1 AND p.state='running' AND p.stop_reason IS NULL AND p.waits_json IS NOT NULL
+            AND EXISTS (SELECT 1 FROM jsonb_array_elements(p.waits_json) w
+              WHERE w->>'type'='hold' AND starts_with(COALESCE(w->>'kind',''), $2))
+          ORDER BY p.program_id LIMIT 200`, [input.spaceId, input.sourcePrefix], 200);
+      return unshieldLoneSurrogatesInValue(JSON.parse(
+        projectNornHoldingProgramsJson(encodeMbtSentinelJson(rows), input.sourcePrefix),
+      ));
+    });
 }
 
 /** Completed one-shot page Norn candidates for deterministic fence retirement. */
@@ -1413,7 +1379,8 @@ export async function listRetirableCompletedPageNorns(database: AuthorityDatabas
   const graceSecs = Math.max(60, Math.trunc((input.graceMs ?? 24 * 60 * 60 * 1000) / 1000));
   return database.transaction(
     { requestId: input.requestId, operation: "norn.retirable-completed-page", statement: "single_read" },
-    async (tx) => (await queryRows<QueryResultRow & {
+    async (tx) => {
+      const rows = await queryRows<QueryResultRow & {
       space_id: string; page_id: string; page_name: string; program_id: string; channel_id: string;
       source: string; authority_user_id: string; updated_at: Date | string;
       stop_reason: string | null; ended_error: string | null;
@@ -1447,24 +1414,25 @@ export async function listRetirableCompletedPageNorns(database: AuthorityDatabas
                 AND newer.created_at > p.created_at
             )
           ORDER BY p.updated_at ASC, p.space_id, p.page_id, p.page_name
-          LIMIT $3`, [
-      input.shardId, graceSecs, limit,
-      input.after?.updatedAt ?? null, input.after?.spaceId ?? null,
-      input.after?.pageId ?? null, input.after?.pageName ?? null,
-    ], limit)).map((row) => ({
-      spaceId: String(row.space_id),
-      pageId: String(row.page_id),
-      pageName: String(row.page_name),
-      programId: String(row.program_id),
-      channelId: String(row.channel_id),
-      source: String(row.source),
-      authorityUserId: String(row.authority_user_id),
-      updatedAt: row.updated_at instanceof Date ? row.updated_at.toISOString() : String(row.updated_at),
-      stopReason: nullStr(row.stop_reason),
-      endedError: nullStr(row.ended_error),
-      governance: Boolean(row.is_governance),
-      agentSuggestOnly: Boolean(row.agent_suggest_only),
-    })),
+          LIMIT $3`,
+        [
+          input.shardId,
+          graceSecs,
+          limit,
+          input.after?.updatedAt ?? null,
+          input.after?.spaceId ?? null,
+          input.after?.pageId ?? null,
+          input.after?.pageName ?? null,
+        ],
+        limit);
+      const normalized = rows.map((row) => ({
+        ...row,
+        updated_at: row.updated_at instanceof Date ? row.updated_at.toISOString() : String(row.updated_at),
+      }));
+      return unshieldLoneSurrogatesInValue(
+        JSON.parse(projectNornRetirablePageProgramsJson(encodeMbtSentinelJson(normalized))) as RetirableCompletedPageNorn[],
+      );
+    },
   );
 }
 
@@ -1505,9 +1473,8 @@ export async function enqueueNornEventDeliveries(database: AuthorityDatabase, in
         JOIN data.norn_programs p ON p.space_id=entry.space_id AND p.program_id=entry.program_id AND p.state='running' AND p.stop_reason IS NULL
       ON CONFLICT (space_id,program_id,event_id) DO NOTHING
       RETURNING program_id`,
-    [JSON.stringify(input.deliveries.slice(0, 200).map(entry => ({
-      space_id: entry.spaceId, channel_id: entry.channelId, program_id: entry.programId,
-      event_id: entry.eventId, payload_json: entry.payload,
-    })))], 200));
+    [JSON.stringify(unshieldLoneSurrogatesInValue(JSON.parse(
+      prepareNornEventDeliveriesEnqueueJson(encodeMbtSentinelJson(input.deliveries)),
+    )))], 200));
   return rows.length;
 }

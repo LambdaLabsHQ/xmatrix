@@ -1,5 +1,15 @@
 import type { QueryResultRow } from "pg";
-import { SPACE_CONNECTOR } from "@xmatrix/protocol";
+import { SPACE_CONNECTOR, encodeMbtSentinelJson, unshieldLoneSurrogatesInValue } from "@xmatrix/protocol";
+import {
+  checkAppSpaceRole, collectGithubInstallationsTouched,
+  extractGithubInstallationIdsJson, normalizeAppSpaceFeedRefs, normalizeAppStringArrayJson,
+  normalizeGithubSourceKind, parseAppPageCursor, planAppPutRelationJson, planAppUpsertJson,
+  projectAppConnectionViewsJson, projectAppConnectorEventRoutesJson, projectAppExecutionViewJson,
+  projectAppGithubSubscriptionRoutesJson, projectAppOauthEventConnectionsJson, projectAppRelationJson,
+  validateAppConnectorEventRouteJson, validateAppExecutionVisibility, validateAppFinalizeExecution,
+  validateAppGithubCatalogInvalidation, validateAppGithubLinksRecord, validateAppLimit,
+  validateAppOauthEventRoute, validateAppRetirement, validateAppVercelEventRoute,
+} from "#mbt/content_and_mutations";
 import { STRIPE_NATIVE_GRANT_SQL } from "./stripe-account-routing.js";
 import { RESOURCE_PAGE_SIZE, resourcePages } from "./resource-pages.js";
 import { commandDigest as digest } from "./command-digest.js";
@@ -11,8 +21,7 @@ import {
   type ChannelCapabilityGrant,
 } from "./channel-capability-policy.js";
 import { execQuery, queryOne, queryRequired, queryRows, spaceMemberRole } from "./space-members.js";
-import { readsOnly } from "./space-roles.js";
-import { compact, optIso, optNum, optStr, parseJsonCursor } from "./row-codec.js";
+import { compact, optIso, optNum, parseJsonCursor } from "./row-codec.js";
 import { storedIso } from "./stored-values.js";
 import { readScopedCommandReplay, storeScopedCommandReplay, COMMAND_REPLAY_TTL_MS as REPLAY_TTL_MS } from "./command-replay.js";
 import { DatabaseCommitUnknownError } from "./errors.js";
@@ -36,7 +45,19 @@ export function appPrincipal(input: Record<string, unknown>): AppPrincipal {
 const reusedCommand = () => new AppControlError("idempotency_mismatch", 409, "command id was reused");
 
 
-const UUID_PATTERN = /^[a-f0-9]{8}(?:-[a-f0-9]{4}){3}-[a-f0-9]{12}$/u;
+function throwAppGate(res: { ok: boolean; code: string; status: number; message: string; retryable?: boolean }): void {
+  if (!res.ok) throw new AppControlError(res.code, res.status, res.message, res.retryable ?? false);
+}
+
+function parseAppGate<T>(res: { ok: boolean; json: string; code: string; status: number; message: string; retryable?: boolean }): T {
+  throwAppGate(res);
+  return unshieldLoneSurrogatesInValue(JSON.parse(res.json) as T);
+}
+
+function iso(value: string | Date): string {
+  return new Date(value).toISOString();
+}
+
 const reqId = (input: { requestId: string }): string => text(input.requestId, "requestId", 200);
 const asStringList = (value: unknown): string[] =>
   Array.isArray(value) ? (value as unknown[]).map(String) : [];
@@ -51,56 +72,21 @@ const parseLimit = (value: unknown, max = 500, message = "limit is invalid"): nu
 };
 
 function boundedRetirement(input: { requestId: string; appClientId: string; installationId: string; at: string; limit: number },
-  idPattern: RegExp, invalid: string) {
+  kind: "vercel" | "slack", eventScopeId?: string) {
   const appClientId = text(input.appClientId, "appClientId", 256);
   const installationId = text(input.installationId, "installationId", 128);
-  const at = storedIso(input.at);
-  if (!idPattern.test(installationId)) throw new AppControlError("invalid_app_request", 400, invalid);
-  parseLimit(input.limit, 100, invalid);
-  return { requestId: reqId(input), appClientId, installationId, at };
+  const at = iso(input.at);
+  throwAppGate(validateAppRetirement(kind, installationId, Number(input.limit), eventScopeId));
+  return { requestId: text(input.requestId, "requestId", 200), appClientId, installationId, at };
 }
 
-function array(value: unknown, field: string, fallback: string[] = []): string[] {
-  if (value === undefined) return fallback;
-  if (!Array.isArray(value) || value.length > 200 || value.some((item) =>
-    typeof item !== "string" || !item.trim() || item.length > 300)) {
-    throw new AppControlError("invalid_app_request", 400, `${field} is invalid`);
-  }
-  return Array.from(new Set(value.map((item) => String(item).trim()))).sort();
-}
-
-/**
- * Adds each `metadataAppend` value to its string-list field, keeping every
- * other field and every value already listed. Runs under the connection's
- * row lock, so concurrent appends (a second org's install) cannot drop each
- * other; an already-listed value is a no-op.
- */
-export function appendMetadataLists(metadata: Record<string, unknown>, append: unknown): Record<string, unknown> {
-  if (append === undefined) return metadata;
-  if (!append || typeof append !== "object" || Array.isArray(append)) {
-    throw new AppControlError("invalid_app_request", 400, "metadataAppend is invalid");
-  }
-  const merged = { ...metadata };
-  for (const [field, raw] of Object.entries(append as Record<string, unknown>)) {
-    const value = typeof raw === "string" ? raw.trim() : "";
-    if (!value || value.length > 300) {
-      throw new AppControlError("invalid_app_request", 400, "metadataAppend is invalid");
-    }
-    const existing = merged[field];
-    if (existing !== undefined && !Array.isArray(existing)) {
-      throw new AppControlError("invalid_app_request", 400, "metadataAppend field is not a list");
-    }
-    const list = ((existing as unknown[] | undefined) ?? []).filter((item): item is string =>
-      typeof item === "string");
-    if (list.includes(value)) continue;
-    merged[field] = [...list, value];
-  }
-  return merged;
+function pageCursor(value: unknown, arity: number): readonly string[] | null {
+  return parseAppPageCursor(typeof value === "string" ? value : undefined, arity) ?? null;
 }
 
 async function requireSpace(tx: DatabaseTransaction, spaceId: string, userId: string, write: boolean, use = false) {
   const role = await spaceMemberRole(tx, "app_space_role_v1", spaceId, userId);
-  if (!role || (write && role !== "owner" && role !== "admin") || (use && readsOnly(role))) {
+  if (!checkAppSpaceRole(role ?? undefined, write, use)) {
     throw new AppControlError("space_not_found", 404, "Space not found");
   }
 }
@@ -186,36 +172,42 @@ async function githubLinksByConnection(tx: DatabaseTransaction, connectionIds: s
   return byConnection;
 }
 
+type AppConnectionView = {
+  id: string; spaceId: string; providerId: string; providerName: string; status: string; authMode: string;
+  scopes: string[]; secretRefs: string[]; capabilities: string[]; channelIds: string[]; credentialFields: string[];
+  credentialUpdatedAt?: string; credentialVersion?: number; createdBy: string; createdAt: string; updatedAt: string;
+  lastCheckedAt?: string; error?: string; metadata?: Record<string, unknown>; version: number;
+  githubLinks?: Array<{ installationId: string; githubUserId: number }>;
+  channelState?: { channelId: string; enabled: boolean; bound: boolean; subscriptions: Subscription[] };
+};
+
 /** Connection rows as the App authority returns them, reading their details in a few queries. */
-async function connectionViews(tx: DatabaseTransaction, rows: QueryResultRow[], channelId?: string) {
+async function connectionViews(tx: DatabaseTransaction, rows: QueryResultRow[], channelId?: string): Promise<AppConnectionView[]> {
   if (rows.length === 0) return [];
   const ids = rows.map((row) => String(row.connection_id));
   const subscriptions = channelId ? await relationsByConnection(tx, ids, channelId) : new Map<string, Subscription[]>();
   const credentialMeta = await credentialMetaByConnection(tx, ids);
-  const credentials = new Map([...credentialMeta.entries()].map(([id, meta]) => [id, meta.fields]));
   const nativeStripe = await queryRows(tx, "stripe_connection_fields_v1", `SELECT DISTINCT connection_id
     FROM data.app_stripe_account_grants WHERE connection_id=ANY($1::text[])`, [ids], ids.length);
-  for (const row of nativeStripe) credentials.set(String(row.connection_id), ["stripeAccounts"]);
   const githubLinks = await githubLinksByConnection(tx,
     rows.filter((row) => row.provider_id === "github").map((row) => String(row.connection_id)));
-  return rows.map((row) => {
-    const id = String(row.connection_id);
-    const subscribed = subscriptions.get(id) ?? [];
-    const credMeta = credentialMeta.get(id);
-    return compact({ id, spaceId: String(row.space_id), providerId: String(row.provider_id),
-      providerName: String(row.provider_name), status: String(row.status), authMode: String(row.auth_mode),
-      scopes: row.scopes_json, secretRefs: row.secret_refs_json, capabilities: row.capabilities_json,
-      channelIds: [], credentialFields: credentials.get(id) ?? [],
-      credentialUpdatedAt: credMeta?.updatedAt, credentialVersion: credMeta?.version,
-      createdBy: String(row.created_by), createdAt: storedIso(row.created_at), updatedAt: storedIso(row.updated_at),
-      lastCheckedAt: optIso(row.last_checked_at), error: optStr(row.error),
-      metadata: row.metadata_json || undefined, version: Number(row.version),
-      githubLinks: row.provider_id === "github" ? (githubLinks.get(id) ?? []) : undefined,
-      channelState: channelId ? { channelId, enabled: true, bound: subscribed.length > 0, subscriptions: subscribed } : undefined });
-  });
+  const normalizedRows = rows.map((row) => ({
+    ...row,
+    created_at: storedIso(row.created_at),
+    updated_at: storedIso(row.updated_at),
+    last_checked_at: optIso(row.last_checked_at) ?? null,
+  }));
+  return unshieldLoneSurrogatesInValue(JSON.parse(projectAppConnectionViewsJson(encodeMbtSentinelJson({
+    rows: normalizedRows,
+    subscriptions: Object.fromEntries(subscriptions),
+    credentialMeta: Object.fromEntries(credentialMeta),
+    nativeStripeIds: nativeStripe.map((row) => String(row.connection_id)),
+    githubLinks: Object.fromEntries(githubLinks),
+    ...(channelId ? { channelId } : {}),
+  }))) as AppConnectionView[]);
 }
 
-async function connection(tx: DatabaseTransaction, row: QueryResultRow, channelId?: string) {
+async function connection(tx: DatabaseTransaction, row: QueryResultRow, channelId?: string): Promise<AppConnectionView> {
   return (await connectionViews(tx, [row], channelId))[0]!;
 }
 
@@ -224,28 +216,24 @@ async function connection(tx: DatabaseTransaction, row: QueryResultRow, channelI
  * store its id and times differently, so they pass those in already read.
  */
 function visibility(value: unknown): "public" | "private" {
-  if (value === "public" || value === "private") return value;
-  throw new AppControlError("invalid_app_request", 400, "execution result visibility is invalid");
+  throwAppGate(validateAppExecutionVisibility(typeof value === "string" ? value : undefined));
+  return value as "public" | "private";
 }
 
-/** A stored remedy code, `reconnect` or `credential:<field>`, as the execution reports it. */
-function appExecutionRemedy(code: string) {
-  return code === "reconnect" ? { kind: "reconnect" as const }
-    : { kind: "credential" as const, field: code.slice("credential:".length) };
-}
+type AppExecutionView = {
+  id: string; spaceId: string; channelId: string; messageId: string; providerId: string; providerName: string;
+  actionId?: string; actionLabel?: string; status: string; reason?: string; connectionId?: string;
+  resultChannelId?: string; resultSummary?: string; requestedBy: string; requestedByLabel?: string;
+  requestedByAgent?: string; requestedByAgentHarness?: string;
+  remedy?: { kind: "reconnect" } | { kind: "credential"; field: string };
+  retryable?: boolean; resultVisibility?: string; version: number; createdAt: string; updatedAt: string;
+};
 
 export function appExecutionView(row: Record<string, unknown>,
-  stored: { id: string; createdAt: string; updatedAt: string }) {
-  return compact({ id: stored.id, spaceId: String(row.space_id), channelId: String(row.channel_id),
-    messageId: String(row.message_id), providerId: String(row.provider_id), providerName: String(row.provider_name),
-    actionId: optStr(row.action_id), actionLabel: optStr(row.action_label), status: String(row.status),
-    reason: optStr(row.reason), connectionId: optStr(row.connection_id),
-    resultChannelId: optStr(row.result_channel_id), resultSummary: optStr(row.result_summary),
-    requestedBy: String(row.requested_by), requestedByLabel: optStr(row.requested_by_label),
-    requestedByAgent: optStr(row.requested_by_agent), requestedByAgentHarness: optStr(row.requested_by_harness),
-    remedy: row.remedy ? appExecutionRemedy(String(row.remedy)) : undefined,
-    retryable: row.retry_command ? true : undefined, resultVisibility: optStr(row.result_visibility),
-    version: Number(row.version), createdAt: stored.createdAt, updatedAt: stored.updatedAt });
+  stored: { id: string; createdAt: string; updatedAt: string }): AppExecutionView {
+  return unshieldLoneSurrogatesInValue(JSON.parse(
+    projectAppExecutionViewJson(encodeMbtSentinelJson(row), stored.id, stored.createdAt, stored.updatedAt),
+  ) as AppExecutionView);
 }
 
 function execution(row: QueryResultRow) {
@@ -253,12 +241,15 @@ function execution(row: QueryResultRow) {
     updatedAt: storedIso(row.updated_at) });
 }
 
-function relation(row: QueryResultRow) {
-  return { id: String(row.relation_id), connectionId: String(row.connection_id),
-    spaceId: String(row.space_id), channelId: String(row.channel_id), kind: String(row.source_kind),
-    source: String(row.source_ref), features: row.features_json, version: Number(row.version),
-    createdBy: String(row.created_by), createdAt: storedIso(row.created_at),
-    updatedAt: storedIso(row.updated_at) };
+type AppRelationView = {
+  id: string; connectionId: string; spaceId: string; channelId: string; kind: string; source: string;
+  features: unknown; version: number; createdBy: string; createdAt: string; updatedAt: string;
+};
+
+function relation(row: QueryResultRow): AppRelationView {
+  return unshieldLoneSurrogatesInValue(JSON.parse(projectAppRelationJson(
+    encodeMbtSentinelJson(row), iso(row.created_at as string | Date), iso(row.updated_at as string | Date),
+  )) as AppRelationView);
 }
 
 export interface AppProviderPolicy {
@@ -291,12 +282,15 @@ type AppPrincipal = { kind: "user" | "agent"; id: string };
 export type GitHubSourceKind = "repository" | "issue" | "workflow_run";
 
 function githubSourceKind(value: unknown): GitHubSourceKind {
-  return value === "issue" || value === "workflow_run" ? value : "repository";
+  return normalizeGithubSourceKind(typeof value === "string" ? value : undefined) as GitHubSourceKind;
 }
 
 /** A route read's source and bound, shared by every ingress that resolves subscriptions. */
 function routeRead(input: { sourceRef: string; limit: number }): { sourceRef: string; limit: number } {
-  return { sourceRef: text(input.sourceRef, "sourceRef", 300).toLowerCase(), limit: parseLimit(input.limit, 1_001) };
+  const sourceRef = text(input.sourceRef, "sourceRef", 300).toLowerCase();
+  const limit = Number(input.limit);
+  throwAppGate(validateAppLimit(limit, 1_001));
+  return { sourceRef, limit };
 }
 
 /**
@@ -342,10 +336,7 @@ const GITHUB_INSTALLATION_LINKED_SQL = `(c.metadata_json->>'installationId'=$1 O
             WHERE linked.value=$1))`;
 
 function githubInstallationIds(row: QueryResultRow | undefined): string[] {
-  const metadata = row?.metadata_json && typeof row.metadata_json === "object" && !Array.isArray(row.metadata_json)
-    ? row.metadata_json as Record<string, unknown> : {};
-  const listed = Array.isArray(metadata.installationIds) ? metadata.installationIds : [];
-  return [metadata.installationId, ...listed].filter((id): id is string => typeof id === "string" && id.length > 0);
+  return extractGithubInstallationIdsJson(encodeMbtSentinelJson(row?.metadata_json ?? null));
 }
 
 /**
@@ -355,8 +346,10 @@ function githubInstallationIds(row: QueryResultRow | undefined): string[] {
  */
 function githubInstallationsTouched(providerId: string, ...rows: (QueryResultRow | undefined)[]):
   { githubInstallations?: string[] } {
-  if (providerId !== "github") return {};
-  const ids = [...new Set(rows.flatMap(githubInstallationIds))];
+  const ids = collectGithubInstallationsTouched(
+    providerId,
+    rows.map((row) => encodeMbtSentinelJson(row?.metadata_json ?? null)),
+  );
   return ids.length ? { githubInstallations: ids } : {};
 }
 
@@ -389,8 +382,9 @@ export class PostgresAppRepository {
     const requestId = reqId(input);
     const spaceId = text(input.spaceId, "spaceId", 300);
     const actorUserId = text(input.actorUserId, "actorUserId", 300);
-    const after = parseJsonCursor(input.cursor, 2);
-    const limit = parseLimit(input.limit);
+    const after = pageCursor(input.cursor, 2);
+    const limit = Number(input.limit);
+    throwAppGate(validateAppLimit(limit, 500));
     return this.read({ requestId, operation: "app.connections.list" }, async (tx) => {
       await requireSpace(tx, spaceId, actorUserId, false, input.use);
       if (input.channelId) await connectionChannel(tx, input.channelId, actorUserId, spaceId, input.use, false);
@@ -429,10 +423,8 @@ export class PostgresAppRepository {
   async invalidateGitHubRepositoryCatalog(input: { requestId: string; installationId: string; limit: number }) {
     const requestId = reqId(input);
     const installationId = text(input.installationId, "installationId", 20);
-    if (!/^[1-9][0-9]{0,19}$/u.test(installationId)) {
-      throw new AppControlError("invalid_app_request", 400, "Invalid GitHub catalog invalidation");
-    }
-    const limit = parseLimit(input.limit, 1000, "Invalid GitHub catalog invalidation");
+    const limit = Number(input.limit);
+    throwAppGate(validateAppGithubCatalogInvalidation(installationId, limit));
     // Only the database cache fence is replayed. Client notification stays
     // outside, and a lost COMMIT still fails for webhook redelivery.
     return retryTransactionBeforeCommit(this.database, { requestId, operation: "app.github-catalog.invalidate" }, async tx => {
@@ -461,12 +453,10 @@ export class PostgresAppRepository {
     const requestId = reqId(input);
     const spaceId = text(input.spaceId, "spaceId", 300);
     const actorUserId = text(input.actorUserId, "actorUserId", 300);
-    const at = storedIso(input.at);
-    if (!Number.isSafeInteger(input.githubUserId) || input.githubUserId < 1 || !Array.isArray(input.installationIds) ||
-        input.installationIds.length > 100 ||
-        input.installationIds.some((id) => typeof id !== "string" || !/^[1-9][0-9]{0,19}$/u.test(id))) {
-      throw new AppControlError("invalid_app_request", 400, "Invalid GitHub installation link record");
-    }
+    const at = iso(input.at);
+    const requestedIds = parseAppGate<string[]>(validateAppGithubLinksRecord(
+      Number(input.githubUserId), encodeMbtSentinelJson(input.installationIds),
+    ));
     const connectionId = `${spaceId}:github`;
     return this.database.transaction({ requestId, operation: "app.github-links.record" }, async (tx) => {
       await requireSpace(tx, spaceId, actorUserId, true);
@@ -475,7 +465,7 @@ export class PostgresAppRepository {
       [connectionId, spaceId]);
       if (!current) return { recorded: [] as string[] };
       const linked = githubInstallationIds(current);
-      const recorded = [...new Set(input.installationIds)].filter((id) => linked.includes(id));
+      const recorded = requestedIds.filter((id) => linked.includes(id));
       await execQuery(tx, "app_github_links_prune_v1", `DELETE FROM data.app_github_installation_links
         WHERE connection_id=$1 AND NOT (installation_id=ANY($2::text[]))`, [connectionId, linked]);
       if (recorded.length > 0) {
@@ -587,11 +577,10 @@ export class PostgresAppRepository {
           AND ${GITHUB_INSTALLATION_LINKED_SQL}
         ORDER BY r.channel_id,r.space_id,r.connection_id,r.source_kind,lower(r.source_ref) LIMIT $3`,
       values: [installationId, sourceRefs, limit, feature], maxRows: limit });
-      return rows.map((row) => ({ relationId: String(row.relation_id), installationId, sourceRef: String(row.source_ref),
-        sourceKind: githubSourceKind(row.source_kind), createdAt: storedIso(row.created_at),
-        spaceId: String(row.space_id), channelId: String(row.channel_id),
-        connectionId: String(row.connection_id), authorityRootUserId: String(row.created_by),
-        features: asStringList(row.features_json) }));
+      const normalized = rows.map((row) => ({ ...row, created_at: iso(row.created_at as string | Date) }));
+      return unshieldLoneSurrogatesInValue(JSON.parse(
+        projectAppGithubSubscriptionRoutesJson(encodeMbtSentinelJson(normalized), installationId),
+      ) as PostgresGitHubSubscriptionRoute[]);
     });
   }
 
@@ -604,8 +593,9 @@ export class PostgresAppRepository {
   async githubSubscribedSources(input: { requestId: string; installationId: string; limit: number }):
     Promise<Array<{ sourceKind: GitHubSourceKind; sourceRef: string; feature: string }>> {
     const installationId = text(input.installationId, "installationId", 100);
-    const limit = parseLimit(input.limit, 10_000);
-    return this.database.transaction({ requestId: reqId(input),
+    const limit = Number(input.limit);
+    throwAppGate(validateAppLimit(limit, 10_000));
+    return this.database.transaction({ requestId: text(input.requestId, "requestId", 200),
       operation: "app.github-subscribed-sources", statement: "single_read" }, async (tx) => {
       const rows = await queryRows(tx, "app_github_subscribed_sources_v2", `SELECT
         DISTINCT r.source_kind,lower(r.source_ref) AS source_ref,feature.value AS feature
@@ -628,11 +618,9 @@ export class PostgresAppRepository {
     const providerId = text(input.providerId, "providerId", 80);
     const appClientId = text(input.appClientId, "appClientId", 256);
     const installationId = text(input.installationId, "installationId", 128);
-    if (!["slack", "linear"].includes(providerId)) {
-      throw new AppControlError("invalid_app_request", 400, "Invalid OAuth event route");
-    }
-    const limit = parseLimit(input.limit, 100, "Invalid OAuth event route");
-    return this.database.transaction({ requestId: reqId(input),
+    const limit = Number(input.limit);
+    throwAppGate(validateAppOauthEventRoute(providerId, limit));
+    return this.database.transaction({ requestId: text(input.requestId, "requestId", 200),
       operation: "app.oauth-event-connections", statement: "single_read" }, async (tx) => {
       const rows = await queryRows(tx, "app_oauth_event_connections_v3", `SELECT
         i.connection_id,i.space_id,i.credential_version,i.grant_generation,c.status,
@@ -650,10 +638,9 @@ export class PostgresAppRepository {
       // (claimSlackWorkspace), and only for what Slack dates from that claim on:
       // another Space's binding, however current, and an event from before an
       // uninstall get nothing. Only a configured connection is delivered to.
-      return rows.filter(row => row.owned === true && row.status === "configured").map(row => ({
-        connectionId: String(row.connection_id), spaceId: String(row.space_id),
-        credentialVersion: Number(row.credential_version),
-        grantGeneration: row.grant_generation === null ? null : String(row.grant_generation) }));
+      return unshieldLoneSurrogatesInValue(JSON.parse(
+        projectAppOauthEventConnectionsJson(encodeMbtSentinelJson(rows)),
+      ) as Array<{ connectionId: string; spaceId: string; credentialVersion: number; grantGeneration: string | null }>);
     });
   }
 
@@ -661,11 +648,9 @@ export class PostgresAppRepository {
   async vercelEventConnections(input: { requestId: string; appClientId: string; eventScopeId: string; limit: number }) {
     const appClientId = text(input.appClientId, "appClientId", 256);
     const scope = text(input.eventScopeId, "eventScopeId", 128);
-    if (!/^(team|user)_[A-Za-z0-9_-]{1,80}$/u.test(scope)) {
-      throw new AppControlError("invalid_app_request", 400, "Invalid Vercel event route");
-    }
-    const limit = parseLimit(input.limit, 100, "Invalid Vercel event route");
-    return this.database.transaction({ requestId: reqId(input),
+    const limit = Number(input.limit);
+    throwAppGate(validateAppVercelEventRoute(scope, limit));
+    return this.database.transaction({ requestId: text(input.requestId, "requestId", 200),
       operation: "app.vercel-event-connections", statement: "single_read" }, async (tx) => {
       const rows = await queryRows(tx, "app_vercel_event_connections_v1", `SELECT
         i.connection_id,i.space_id,i.installation_id,i.credential_version
@@ -683,12 +668,8 @@ export class PostgresAppRepository {
   /** Only a verified app removal/transfer delivery retires this exact current installation. */
   async retireVercelInstallation(input: { requestId: string; appClientId: string; installationId: string;
     eventScopeId: string; at: string; limit: number }): Promise<number> {
-    const { requestId, appClientId, installationId, at } = boundedRetirement(
-      input, /^icfg_[A-Za-z0-9]{1,80}$/u, "Invalid Vercel retirement");
     const scope = text(input.eventScopeId, "eventScopeId", 128);
-    if (!/^(team|user)_[A-Za-z0-9_-]{1,80}$/u.test(scope)) {
-      throw new AppControlError("invalid_app_request", 400, "Invalid Vercel retirement");
-    }
+    const { requestId, appClientId, installationId, at } = boundedRetirement(input, "vercel", scope);
     return this.database.transaction({ requestId, operation: "app.vercel-installation-retire" }, async tx => {
       const rows = await queryRows(tx, "app_vercel_retirement_lock_v1", `SELECT i.connection_id
         ${CONFIGURED_OAUTH_INSTALLATION_FROM_SQL}
@@ -718,8 +699,7 @@ export class PostgresAppRepository {
   async retireSlackWorkspace(input: { requestId: string; appClientId: string; installationId: string; at: string;
     eventAt: string; limit: number; uninstalled: boolean }): Promise<number> {
     const eventAt = storedIso(input.eventAt);
-    const { requestId, appClientId, installationId, at } = boundedRetirement(
-      input, /^[A-Za-z0-9_-]{1,128}$/u, "Invalid Slack retirement");
+    const { requestId, appClientId, installationId, at } = boundedRetirement(input, "slack");
     return this.database.transaction({ requestId, operation: "app.slack-workspace-retire" }, async tx => {
       await queryOne(tx, "slack_workspace_lock_v1",
         "SELECT pg_advisory_xact_lock(hashtextextended($1,0))", [`slack:${appClientId}:${installationId}`]);
@@ -780,28 +760,13 @@ export class PostgresAppRepository {
     const { sourceRef, limit } = routeRead(input);
     const binding = input.oauthBinding;
     const chat = input.teamsBinding ?? input.googleChatBinding ?? input.feishuBinding ?? input.telegramBinding;
-    const roomProvider = input.teamsBinding ? "teams" : input.telegramBinding ? "telegram" : input.feishuBinding ? "feishu" : "googlechat";
-    if (chat && (binding || [input.googleChatBinding, input.feishuBinding, input.telegramBinding, input.teamsBinding].filter(Boolean).length > 1 || !connectionId.endsWith(`:${roomProvider}`) || chat.appIdentity.length > 600 ||
-        !(roomProvider === "teams" ? /^room-[a-f0-9]{64}$/u : roomProvider === "telegram" ? /^-[1-9][0-9]{0,15}$/u : roomProvider === "feishu" ? /^[A-Za-z0-9_-]{1,64}\/oc_[A-Za-z0-9]{4,64}$/u : /^spaces\/[A-Za-z0-9_-]{1,128}$/u).test(chat.chatSpace) || (roomProvider === "telegram" && !Number.isSafeInteger(Number(chat.chatSpace))) ||
-        !UUID_PATTERN.test(chat.grantGeneration))) {
-      throw new AppControlError("invalid_app_request", 400, "Invalid bot room route grant");
-    }
     const wecom = input.wecomBinding;
-    if (wecom && (chat || binding || !connectionId.endsWith(":wecom") || !/^wecom\|(?:ww|wx)[A-Za-z0-9]{8,64}\|[a-f0-9]{64}$/u.test(wecom.appIdentity) ||
-        !/^[a-f0-9]{64}$/u.test(wecom.companyDigest) || !UUID_PATTERN.test(wecom.grantGeneration))) {
-      throw new AppControlError("invalid_app_request", 400, "Invalid WeCom company route grant");
-    }
-    const bounded = binding?.providerId === "sentry" || binding?.providerId === "stripe" || !!chat || !!wecom;
-    if (binding?.providerId === "stripe" && !UUID_PATTERN.test(binding.grantGeneration ?? "")) {
-      throw new AppControlError("invalid_app_request", 400, "Stripe route requires its grant generation");
-    }
-    if (binding?.providerId === "vercel" && (!Number.isSafeInteger(binding.credentialVersion) || binding.credentialVersion! < 1)) {
-      throw new AppControlError("invalid_app_request", 400, "Vercel route requires its credential version");
-    }
-    if (binding?.providerId === "sentry" && (!Number.isSafeInteger(binding.credentialVersion) || binding.credentialVersion! < 1 ||
-        !UUID_PATTERN.test(binding.grantGeneration ?? ""))) {
-      throw new AppControlError("invalid_app_request", 400, "Sentry route requires its current grant generation and version");
-    }
+    const routePlan = validateAppConnectorEventRouteJson(connectionId, encodeMbtSentinelJson({
+      oauthBinding: binding, googleChatBinding: input.googleChatBinding, feishuBinding: input.feishuBinding,
+      teamsBinding: input.teamsBinding, telegramBinding: input.telegramBinding, wecomBinding: wecom,
+    }));
+    throwAppGate(routePlan);
+    const { room_provider: roomProvider, bounded } = routePlan;
     const roomBindingSql = (provider: string, extraJoin = "", extraWhere = "") =>
       `($12='${provider}' AND EXISTS (SELECT 1 FROM data.app_${provider}_room_bindings g${extraJoin}
         WHERE g.connection_id=c.connection_id AND g.space_id=c.space_id AND c.provider_id='${provider}'
@@ -855,11 +820,9 @@ export class PostgresAppRepository {
           input.originChannelId ?? null], maxRows });
       if (bounded && rows.length > limit) throw new AppControlError("too_many_routes", 503,
         chat ? "Google Chat event routing exceeds its bound" : "Sentry event routing exceeds its bound", true);
-      return rows.map((row) => ({ spaceId: String(row.space_id), channelId: String(row.channel_id),
-        authorityRootUserId: String(row.created_by),
-        /** The Space's settings, its language among them: a notification is written in it. */
-        spaceMetadata: (row.space_metadata_json ?? {}) as Record<string, unknown>,
-        features: asStringList(row.features_json) }));
+      return unshieldLoneSurrogatesInValue(JSON.parse(
+        projectAppConnectorEventRoutesJson(encodeMbtSentinelJson(rows)),
+      ) as Array<{ spaceId: string; channelId: string; authorityRootUserId: string; spaceMetadata: Record<string, unknown>; features: string[] }>);
     });
   }
 
@@ -867,10 +830,9 @@ export class PostgresAppRepository {
   async listSpaceFeedRoutes(input: {
     requestId: string; sourceRefs: readonly string[]; limit: number;
   }): Promise<Array<{ spaceId: string; channelId: string; sourceRef: string; authorityRootUserId: string; features: string[] }>> {
-    const sourceRefs = [...new Set(input.sourceRefs.map((ref) => ref.trim().toLowerCase()).filter(Boolean))];
+    const { refs: sourceRefs, limit } = normalizeAppSpaceFeedRefs([...input.sourceRefs], Number(input.limit));
     if (sourceRefs.length === 0) return [];
-    const limit = Math.max(1, Math.min(200, Math.trunc(input.limit) || 50));
-    return this.database.transaction({ requestId: reqId(input),
+    return this.database.transaction({ requestId: text(input.requestId, "requestId", 200),
       operation: "app.space-feed-routes", statement: "single_read" }, async (tx) => {
       const rows = await queryRows(tx, "app_space_feed_routes_v1", `SELECT
         r.space_id, r.channel_id, lower(r.source_ref) AS source_ref, r.created_by, r.features_json
@@ -930,46 +892,15 @@ export class PostgresAppRepository {
         const id = `${spaceId}:${providerId}`;
         const current = await queryOne(tx, "app_connection_lock_v1",
           "SELECT * FROM data.app_connector_connections WHERE connection_id=$1 FOR UPDATE", [id]);
-        if (body.initializeOnly !== undefined && typeof body.initializeOnly !== "boolean") {
-          throw new AppControlError("invalid_app_request", 400, "initializeOnly is invalid");
-        }
-        if (body.initializeOnly === true && current) {
-          return { connection: await connection(tx, current), reused: false };
-        }
-        const status = body.status === undefined ? String(current?.status ?? "configured") : body.status;
-        if (status !== "configured" && status !== "disconnected" && status !== "error") {
-          throw new AppControlError("invalid_app_request", 400, "status is invalid");
-        }
-        const authMode = body.authMode === undefined ? String(current?.auth_mode ?? input.provider.authMode) : body.authMode;
-        if (authMode !== input.provider.authMode) throw new AppControlError(
-          "invalid_app_request", 400, `authMode must be ${input.provider.authMode}`);
-        const scopes = array(body.scopes, "scopes", (current?.scopes_json as string[] | undefined) ?? []);
-        if (scopes.some((item) => !input.provider.scopes.includes(item))) throw new AppControlError(
-          "invalid_app_request", 400, "Unsupported connector scope");
-        const secretRefs = array(body.secretRefs, "secretRefs",
-          (current?.secret_refs_json as string[] | undefined) ?? []);
-        if (secretRefs.some((item) => !input.provider.secretRefs.includes(item))) throw new AppControlError(
-          "invalid_app_request", 400, "Unsupported connector secret ref");
-        const derived = input.provider.capabilities.filter((capability) =>
-          capability.scopes.every((scope) => scopes.includes(scope))).map((capability) => capability.id);
-        const capabilities = array(body.capabilities, "capabilities",
-          (current?.capabilities_json as string[] | undefined) ?? derived);
-        if (capabilities.some((item) => !input.provider.capabilities.some((allowed) => allowed.id === item))) {
-          throw new AppControlError("invalid_app_request", 400, "Unsupported connector capability");
-        }
-        // `connectedAccount` is the Check's own record of the account reached: a save keeps it, never sets it.
-        const stored = (current?.metadata_json as Record<string, unknown> | undefined) ?? {};
-        const { connectedAccount: _sent, ...sent } = body.metadata === undefined ? stored : object(body.metadata, "metadata");
-        const metadata = appendMetadataLists({ ...sent,
-          ...(typeof stored.connectedAccount === "string" ? { connectedAccount: stored.connectedAccount } : {}) }, body.metadataAppend);
-        if (Object.keys(metadata).some((key) => key !== "connectedAccount" && !input.provider.metadataFields.includes(key))) {
-          throw new AppControlError("invalid_app_request", 400, "Connector metadata contains an unsupported field");
-        }
-        // A connection belongs to the Space; Agents reach it through their
-        // registration's approved resources, never through a bound Agent.
-        if (body.agentId !== undefined && body.agentId !== null) throw new AppControlError(
-          "invalid_app_request", 400, "Connector connections are not bound to an Agent");
-        const version = Number(current?.version ?? 0) + 1;
+        const plan = parseAppGate<{
+          returnCurrent: boolean; status: string; authMode: string; scopes: string[]; secretRefs: string[];
+          capabilities: string[]; metadata: Record<string, unknown>; version: number; error: string | null;
+        }>(planAppUpsertJson(
+          encodeMbtSentinelJson(input.provider), encodeMbtSentinelJson(body),
+          current ? encodeMbtSentinelJson(current) : "", Boolean(current),
+        ));
+        if (plan.returnCurrent && current) return { connection: await connection(tx, current), reused: false };
+        const { status, authMode, scopes, secretRefs, capabilities, metadata, version, error } = plan;
         if (providerId === "stripe" && status === "disconnected") {
           await execQuery(tx, "stripe_disconnect_accounts_v1",
             "DELETE FROM data.app_stripe_account_grants WHERE connection_id=$1", [id]);
@@ -980,7 +911,6 @@ export class PostgresAppRepository {
           await execQuery(tx, "wecom_disconnect_attempt_v1",
             "DELETE FROM data.app_wecom_install_attempts WHERE connection_id=$1", [id]);
         }
-        const error = status === "error" && typeof body.error === "string" ? body.error.slice(0, 240) : null;
         if (current) await execQuery(tx, "app_connection_update_v2", `UPDATE
           data.app_connector_connections SET provider_name=$1,status=$2,auth_mode=$3,scopes_json=$4::jsonb,
           secret_refs_json=$5::jsonb,capabilities_json=$6::jsonb,channel_ids_json=$7::jsonb,
@@ -1071,10 +1001,14 @@ export class PostgresAppRepository {
     const connectionId = text(input.connectionId, "connectionId", 300);
     const channelId = text(input.channelId, "channelId", 300);
     const sourceKind = text(input.sourceKind, "sourceKind", 80);
-    if (sourceKind !== "repository" && sourceKind !== "issue" && sourceKind !== "workflow_run") throw new AppControlError(
-      "invalid_app_request", 400, "sourceKind is invalid");
     const sourceRef = text(input.sourceRef, "sourceRef", 300);
-    const features = array(input.features, "features");
+    parseAppGate<string[]>(normalizeAppStringArrayJson(
+      input.features === undefined ? "" : encodeMbtSentinelJson(input.features),
+      input.features !== undefined, "features", "[]",
+    ));
+    if (sourceKind !== "repository" && sourceKind !== "issue" && sourceKind !== "workflow_run") {
+      throw new AppControlError("invalid_app_request", 400, "sourceKind is invalid");
+    }
     const current = await queryOne(tx, "app_relation_connection_v1",
       "SELECT * FROM data.app_connector_connections WHERE connection_id=$1 LIMIT 1", [connectionId]);
     if (!current || current.status !== "configured") throw new AppControlError(
@@ -1086,14 +1020,16 @@ export class PostgresAppRepository {
     const existing = await queryOne(tx, "app_relation_lock_v2", `SELECT * FROM data.app_source_relations
       WHERE connection_id=$1 AND channel_id=$2 AND source_kind=$3 AND source_ref=$4 FOR UPDATE`,
     [connectionId, channelId, sourceKind, sourceRef]);
-    const relationId = existing ? String(existing.relation_id) : `${connectionId}:${channelId}:${sourceKind}:${sourceRef}`;
-    if (relationId.length > 300) throw new AppControlError("invalid_app_request", 400, "relation identity is too large");
-    const preservedSubscribers = (sourceKind === "issue" || sourceKind === "workflow_run") &&
-      Array.isArray(existing?.features_json)
-      ? (existing.features_json as unknown[]).filter((item): item is string =>
-        typeof item === "string" && item.startsWith("subscriber:")) : [];
-    const mergedFeatures = preservedSubscribers.length > 0
-      ? Array.from(new Set([...features, ...preservedSubscribers])).sort().slice(0, 200) : features;
+    const { relationId, features: mergedFeatures } = parseAppGate<{
+      relationId: string; features: string[]; version: number;
+    }>(planAppPutRelationJson(
+      connectionId, channelId, sourceKind, sourceRef,
+      input.features === undefined ? "" : encodeMbtSentinelJson(input.features),
+      input.features !== undefined,
+      existing ? String(existing.relation_id) : undefined,
+      encodeMbtSentinelJson(existing?.features_json ?? []),
+      Number(existing?.version ?? 0),
+    ));
     await execQuery(tx, "app_relation_upsert_v1", `INSERT INTO data.app_source_relations
       (relation_id,connection_id,space_id,channel_id,source_kind,source_ref,features_json,version,
        created_by,created_at,updated_at) VALUES ($1,$2,$3,$4,$5,$6,$7::jsonb,$8,$9,$10,$11)
@@ -1157,16 +1093,11 @@ export class PostgresAppRepository {
       () => new AppControlError("execution_not_found", 404, "App execution not found"));
     await appChannelCapability(tx, String(current.channel_id), actor, "app_terminalize");
     const expected = Number(input.expectedVersion);
-    if (!Number.isSafeInteger(expected) || Number(current.version) !== expected || current.dispatch_state !== "pending") {
-      throw new AppControlError("version_conflict", 409, "App execution changed during provider I/O", true);
-    }
     const status = text(input.status, "status", 80);
-    if (!new Set(["completed", "failed", "blocked", "planned"]).has(status)) throw new AppControlError(
-      "invalid_app_request", 400, "terminal execution status is invalid");
     const remedy = optText(input.remedy, "remedy", 120);
-    if (remedy !== null && !/^(reconnect|credential:[A-Za-z0-9_]{1,80})$/u.test(remedy)) {
-      throw new AppControlError("invalid_app_request", 400, "execution remedy is invalid");
-    }
+    throwAppGate(validateAppFinalizeExecution(
+      expected, Number(current.version), String(current.dispatch_state ?? ""), status, remedy ?? undefined,
+    ));
     await execQuery(tx, "app_execution_finalize_v2", `UPDATE data.app_connector_executions SET
       status=$1,reason=$2,result_channel_id=$3,result_summary=$4,remedy=$8,dispatch_state='terminal',
       version=version+1,updated_at=$5 WHERE execution_id=$6 AND version=$7 AND dispatch_state='pending'`,
