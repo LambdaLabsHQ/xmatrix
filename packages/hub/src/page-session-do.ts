@@ -1,171 +1,77 @@
 import { DurableObject } from "cloudflare:workers";
 import { ControlError, PageControlError, PostgresPageRepository, type PagePrincipal } from "@xmatrix/db";
+import {
+  pagePrincipalFromSessionJson, pageSessionBuildAttachmentJson, pageSessionBuildTicketPayloadJson,
+  pageSessionClassifyCommitError, pageSessionPlanBlockViewDeliveryJson, pageSessionPlanChunkCleanupJson,
+  pageSessionPlanCommitPostJson, pageSessionPlanDirtyShardJson, pageSessionPlanEditScheduleNoteJson,
+  pageSessionPlanRehydrateLoaderJson, pageSessionPlanRevalidateActionsJson, pageSessionPlanRevalidateKeysJson,
+  pageSessionPlanSettleJson, pageSessionPlanSummaryDueJson, pageSessionPlanWakeMissingJson,
+  pageSessionProgramsRetryDelayMs, pageSessionRouteRequest, pageSessionValidateBlockShardSyncJson,
+} from "#mbt/runtime_and_do_core";
 import { postgresControlErrorResponse } from "./postgres-authority-http";
 import { failureResponse, transientFailure } from "./error-contract";
 import { createPostgresAuthorityDatabase } from "./postgres-authority-fleet";
 import { POSTGRES_MESSAGE_CONNECT_TIMEOUT_MS } from "./postgres-message-database-policy";
 import {
-  PageSession, PageSessionBloatGrowthError, PageSessionConflict, PageSessionProgramGuardError, encodeNotice, type PageSessionPorts, type PageSessionPrincipal,
-  type PageSessionState,
+  PageSession, PageSessionBloatGrowthError, PageSessionConflict, PageSessionProgramGuardError, encodeNotice,
+  type PageSessionPorts, type PageSessionPrincipal, type PageSessionState,
 } from "./page-session";
 import { startPageSummary } from "./page-summary";
 import type { Env } from "./types";
 import { isPageSessionBlockShardsEnabled, pageRepositoryOptions } from "./page-blocks-flag";
 import {
-  BASE_BODY_CHUNK_STORAGE_PREFIX,
-  BLOCK_MANIFEST_CHUNK_STORAGE_PREFIX,
-  BLOCK_SHARD_CHUNK_STORAGE_PREFIX,
-  BLOCK_SHARD_STORAGE_PREFIX,
-  concatByteChunks,
-  DOC_UPDATE_CHUNK_STORAGE_PREFIX,
-  MAX_INLINE_BLOCK_SHARD_BYTES,
-  splitBytesIntoChunks,
-  type PersistedBlockShard,
+  BASE_BODY_CHUNK_STORAGE_PREFIX, BLOCK_MANIFEST_CHUNK_STORAGE_PREFIX, BLOCK_SHARD_CHUNK_STORAGE_PREFIX,
+  BLOCK_SHARD_STORAGE_PREFIX, concatByteChunks, DOC_UPDATE_CHUNK_STORAGE_PREFIX,
+  MAX_INLINE_BLOCK_SHARD_BYTES, splitBytesIntoChunks, type PersistedBlockShard,
 } from "./page-block-shards";
 import { base64UrlDecodeBytes } from "./relay-v2-primitives";
 import { pageCoWriteDataPoint } from "./page-co-write-diagnostics";
 import { tellPageCoWriter } from "./page-co-write-instruction";
 import { runAsDeliveryInvocation } from "./runtime-transport/runtime-principal-delivery";
 import { parsePageOutputWrite } from "./page-output-receipts";
-import {
-  PAGE_SESSION_SUBPROTOCOL_PREFIX,
-  parseUnifiedBlockDiffFrame,
-  type PageEditCursorAnchor,
-  type PageScheduleProblem,
-} from "@xmatrix/protocol";
+import { PAGE_SESSION_SUBPROTOCOL_PREFIX, parseUnifiedBlockDiffFrame, type PageEditCursorAnchor, type PageScheduleProblem } from "@xmatrix/protocol";
 import { fanoutEditedPageBlocks } from "./block-placement-fanout";
 import { deliverPageEditToLinkedAgents } from "./page-change-delivery";
 import { syncPageFacts } from "./norn-facts";
 import { loadSpaceLibraryCatalog, pageProgramsKey, runningPageNornPrograms, syncPagePrograms } from "./norn-page-programs";
 import { wakeAgentLaunchCoordinator } from "./agent-launch-coordinator-wake";
 import {
-  consumeDoTicket,
-  decodeLengthPrefixedBytes,
-  deleteByteChunks,
-  DO_STORAGE_BATCH_LIMIT,
-  encodeLengthPrefixedBytes,
-  issueDoTicket,
-  loadByteChunks,
-  writeByteChunks,
+  consumeDoTicket, decodeLengthPrefixedBytes, deleteByteChunks, DO_STORAGE_BATCH_LIMIT,
+  encodeLengthPrefixedBytes, issueDoTicket, loadByteChunks, writeByteChunks,
 } from "./do-chunked-storage";
 import { ChannelBlockDoHost, isChannelBlockSocket } from "./channel-block-do-host";
 import { ChannelDocumentDoHost, isChannelDocumentSocket } from "./channel-document-do-host";
 import { captureServerErrorDiagnostic } from "./server-error-diagnostic";
 import { notifyWorkspaceResource } from "./workspace-resource-notification";
-
-/**
- * One Durable Object per page hosts its live session (page-session.ts). It
- * holds only session state: the committed page lives in PostgreSQL, and the
- * object clears its storage once every editor has left and the session has
- * committed.
- */
+import { shieldJson, unshieldValue } from "./mbt-json";
 
 export { PAGE_SESSION_SUBPROTOCOL_PREFIX };
-/**
- * The editor's heartbeat: answered by the runtime itself (a WebSocket
- * auto-response) without waking this object. The ticket names it, so an
- * editor only pings a Hub that answers.
- */
+export { pageSessionId } from "./page-session-id";
 export const PAGE_SESSION_HEARTBEAT_PING = "ping";
 const PAGE_SESSION_HEARTBEAT_PONG = "pong";
 const TICKET_TTL_MS = 60_000;
 const COMMIT_IDLE_MS = 800;
 const REVALIDATE_MS = 60_000;
-const PAGE_COMMIT_RETRY_BASE_MS = 15_000;
-const PAGE_COMMIT_RETRY_MAX_ATTEMPTS = 6;
 const PAGE_COMMIT_RETRY_KEY = "commitRetryCount";
-/** How long one sync of a page's programs may take, and how long after a failed one the next is made (doubling). */
 const PROGRAMS_SYNC_MS = 45_000;
 const PROGRAMS_RETRY_MS = 30_000;
-/** How long a whole-document edit's answer waits for the programs it changed. */
 const PROGRAMS_ANSWER_MS = 20_000;
-/** The sync of its programs a page is owed: as whom, and how many times it has failed. */
-interface ProgramsDue { userId: string; attempt: number }
 const MAX_CONNECTIONS = 64;
 
-type StoredBlockShardRecord = PersistedBlockShard & {
-  chunkGen?: string;
-  chunkCount?: number;
-};
-
-function encodeBlockShardPayload(shard: PersistedBlockShard): Uint8Array {
-  return encodeLengthPrefixedBytes(shard.baseBody, shard.update);
+interface ProgramsDue { userId: string; attempt: number }
+type StoredBlockShardRecord = PersistedBlockShard & { chunkGen?: string; chunkCount?: number };
+type SummaryExecution = { requestId: string; revision: number; startedAt: number; ended?: true };
+interface Attachment {
+  connectionId: string; spaceId: string; pageId: string; principal: PageSessionPrincipal; canEdit: boolean;
+  coWriter?: boolean; streams?: boolean; acknowledged?: boolean; reportsStart?: boolean;
 }
+interface Ticket extends Omit<Attachment, "connectionId"> { expiresAt: number; initialInput?: string }
 
-function decodeBlockShardPayload(bytes: Uint8Array): { baseBody: string; update: Uint8Array } | null {
-  const decoded = decodeLengthPrefixedBytes(bytes);
-  return decoded ? { baseBody: decoded.headText, update: decoded.tailBytes } : null;
-}
-
-/**
- * Writes dirty `block:<blockId>` shards BEFORE `"state"` flips, chunking any
- * shard over 64 KiB into `blockChunk:<blockId>:<gen>:<idx>` so no single DO KV
- * entry breaches Cloudflare's 128 KiB limit. Returns stale chunk descriptors to
- * delete only AFTER `"state"` commits.
- */
-async function writeDirtyBlockShards(
-  storage: DurableObjectStorage,
-  dirtyShards: readonly PersistedBlockShard[],
-): Promise<Array<{ prefix: string; count: number; gen: string }>> {
-  if (dirtyShards.length === 0) return [];
-  const staleChunks: Array<{ prefix: string; count: number; gen: string }> = [];
-  const existingKeys = dirtyShards.map((shard) => `${BLOCK_SHARD_STORAGE_PREFIX}${shard.blockId}`);
-  const existingMap = new Map<string, StoredBlockShardRecord>();
-  for (let i = 0; i < existingKeys.length; i += DO_STORAGE_BATCH_LIMIT) {
-    const loaded = await storage.get<StoredBlockShardRecord>(existingKeys.slice(i, i + DO_STORAGE_BATCH_LIMIT));
-    for (const [k, v] of loaded) existingMap.set(k, v);
-  }
-  const recordsToPut: Array<[string, StoredBlockShardRecord]> = [];
-  for (const shard of dirtyShards) {
-    const key = `${BLOCK_SHARD_STORAGE_PREFIX}${shard.blockId}`;
-    const prev = existingMap.get(key);
-    const bodyBytes = new TextEncoder().encode(shard.baseBody);
-    const totalBytes = bodyBytes.byteLength + shard.update.byteLength;
-    if (totalBytes > MAX_INLINE_BLOCK_SHARD_BYTES) {
-      const chunkGen = crypto.randomUUID();
-      const chunks = splitBytesIntoChunks(encodeBlockShardPayload(shard));
-      const chunkPrefix = `${BLOCK_SHARD_CHUNK_STORAGE_PREFIX}${shard.blockId}:`;
-      await writeByteChunks(storage, chunkPrefix, chunks, chunkGen);
-      recordsToPut.push([key, {
-        ...shard,
-        baseBody: "",
-        update: new Uint8Array(0),
-        chunkGen,
-        chunkCount: chunks.length,
-      }]);
-      if (prev?.chunkGen && prev.chunkCount && prev.chunkGen !== chunkGen) {
-        staleChunks.push({ prefix: chunkPrefix, count: prev.chunkCount, gen: prev.chunkGen });
-      }
-    } else {
-      recordsToPut.push([key, shard]);
-      if (prev?.chunkGen && prev.chunkCount) {
-        staleChunks.push({
-          prefix: `${BLOCK_SHARD_CHUNK_STORAGE_PREFIX}${shard.blockId}:`,
-          count: prev.chunkCount,
-          gen: prev.chunkGen,
-        });
-      }
-    }
-  }
-  for (let i = 0; i < recordsToPut.length; i += DO_STORAGE_BATCH_LIMIT) {
-    const batch: Record<string, StoredBlockShardRecord> = {};
-    for (const [key, record] of recordsToPut.slice(i, i + DO_STORAGE_BATCH_LIMIT)) {
-      batch[key] = record;
-    }
-    await storage.put(batch);
-  }
-  return staleChunks;
-}
-
-async function readStoredBlockShardRecords(
-  storage: DurableObjectStorage,
-  blockIds: readonly string[],
-): Promise<Map<string, StoredBlockShardRecord>> {
+async function readStoredBlockShardRecords(storage: DurableObjectStorage, blockIds: readonly string[]): Promise<Map<string, StoredBlockShardRecord>> {
   const records = new Map<string, StoredBlockShardRecord>();
   for (let i = 0; i < blockIds.length; i += DO_STORAGE_BATCH_LIMIT) {
     const slice = blockIds.slice(i, i + DO_STORAGE_BATCH_LIMIT);
-    const keys = slice.map((id) => `${BLOCK_SHARD_STORAGE_PREFIX}${id}`);
-    const loaded = await storage.get<StoredBlockShardRecord>(keys);
+    const loaded = await storage.get<StoredBlockShardRecord>(slice.map((id) => `${BLOCK_SHARD_STORAGE_PREFIX}${id}`));
     for (const id of slice) {
       const record = loaded.get(`${BLOCK_SHARD_STORAGE_PREFIX}${id}`);
       if (record) records.set(id, record);
@@ -174,167 +80,86 @@ async function readStoredBlockShardRecords(
   return records;
 }
 
-/**
- * Deletes removed `block:<blockId>` shards (and any associated chunked payloads)
- * AFTER `"state"` has committed the updated manifest.
- */
-async function deleteRemovedBlockShards(
-  storage: DurableObjectStorage,
-  removedBlockIds: readonly string[],
-): Promise<void> {
+async function writeDirtyBlockShards(storage: DurableObjectStorage, dirtyShards: readonly PersistedBlockShard[]): Promise<Array<{ prefix: string; count: number; gen: string }>> {
+  if (dirtyShards.length === 0) return [];
+  const staleChunks: Array<{ prefix: string; count: number; gen: string }> = [];
+  const existing = await readStoredBlockShardRecords(storage, dirtyShards.map((s) => s.blockId));
+  const recordsToPut: Array<[string, StoredBlockShardRecord]> = [];
+  const encoder = new TextEncoder();
+  for (const shard of dirtyShards) {
+    const key = `${BLOCK_SHARD_STORAGE_PREFIX}${shard.blockId}`;
+    const prev = existing.get(shard.blockId);
+    const chunkGen = crypto.randomUUID();
+    const plan = JSON.parse(pageSessionPlanDirtyShardJson(
+      shard.blockId, encoder.encode(shard.baseBody).byteLength, shard.update.byteLength,
+      MAX_INLINE_BLOCK_SHARD_BYTES, Boolean(prev?.chunkGen), prev?.chunkGen ?? "", prev?.chunkCount ?? 0, chunkGen,
+    )) as { chunk: boolean; deleteStale: boolean; staleGen?: string; staleCount?: number };
+    const chunkPrefix = `${BLOCK_SHARD_CHUNK_STORAGE_PREFIX}${shard.blockId}:`;
+    if (plan.chunk) {
+      const chunks = splitBytesIntoChunks(encodeLengthPrefixedBytes(shard.baseBody, shard.update));
+      await writeByteChunks(storage, chunkPrefix, chunks, chunkGen);
+      recordsToPut.push([key, { ...shard, baseBody: "", update: new Uint8Array(0), chunkGen, chunkCount: chunks.length }]);
+    } else recordsToPut.push([key, shard]);
+    if (plan.deleteStale && plan.staleGen && plan.staleCount) staleChunks.push({ prefix: chunkPrefix, count: plan.staleCount, gen: plan.staleGen });
+  }
+  for (let i = 0; i < recordsToPut.length; i += DO_STORAGE_BATCH_LIMIT) {
+    await storage.put(Object.fromEntries(recordsToPut.slice(i, i + DO_STORAGE_BATCH_LIMIT)));
+  }
+  return staleChunks;
+}
+
+async function deleteRemovedBlockShards(storage: DurableObjectStorage, removedBlockIds: readonly string[]): Promise<void> {
   if (removedBlockIds.length === 0) return;
-  const records = await readStoredBlockShardRecords(storage, removedBlockIds);
-  for (const [id, record] of records) {
-    if (record.chunkGen && record.chunkCount) {
-      await deleteByteChunks(
-        storage,
-        `${BLOCK_SHARD_CHUNK_STORAGE_PREFIX}${id}:`,
-        record.chunkCount,
-        record.chunkGen,
-      );
-    }
+  for (const [id, record] of await readStoredBlockShardRecords(storage, removedBlockIds)) {
+    if (record.chunkGen && record.chunkCount) await deleteByteChunks(storage, `${BLOCK_SHARD_CHUNK_STORAGE_PREFIX}${id}:`, record.chunkCount, record.chunkGen);
   }
   for (let i = 0; i < removedBlockIds.length; i += DO_STORAGE_BATCH_LIMIT) {
-    const keys = removedBlockIds
-      .slice(i, i + DO_STORAGE_BATCH_LIMIT)
-      .map((id) => `${BLOCK_SHARD_STORAGE_PREFIX}${id}`);
-    await storage.delete(keys);
+    await storage.delete(removedBlockIds.slice(i, i + DO_STORAGE_BATCH_LIMIT).map((id) => `${BLOCK_SHARD_STORAGE_PREFIX}${id}`));
   }
 }
 
-async function loadBlockShardsFromStorage(
-  storage: DurableObjectStorage,
-  blockIds: readonly string[],
-): Promise<Map<string, PersistedBlockShard>> {
+async function loadBlockShardsFromStorage(storage: DurableObjectStorage, blockIds: readonly string[]): Promise<Map<string, PersistedBlockShard>> {
   const out = new Map<string, PersistedBlockShard>();
-  const records = await readStoredBlockShardRecords(storage, blockIds);
-  for (const [id, record] of records) {
+  for (const [id, record] of await readStoredBlockShardRecords(storage, blockIds)) {
     if (record.chunkGen && (record.chunkCount ?? 0) > 0) {
-      const chunks = await loadByteChunks(
-        storage,
-        `${BLOCK_SHARD_CHUNK_STORAGE_PREFIX}${id}:`,
-        record.chunkCount!,
-        record.chunkGen,
-      );
-      if (!chunks) continue;
-      const decoded = decodeBlockShardPayload(concatByteChunks(chunks));
+      const chunks = await loadByteChunks(storage, `${BLOCK_SHARD_CHUNK_STORAGE_PREFIX}${id}:`, record.chunkCount!, record.chunkGen);
+      const decoded = chunks ? decodeLengthPrefixedBytes(concatByteChunks(chunks)) : null;
       if (!decoded) continue;
       const { chunkGen: _g, chunkCount: _c, ...rest } = record;
-      out.set(id, { ...rest, baseBody: decoded.baseBody, update: decoded.update });
-    } else {
-      out.set(id, record);
-    }
+      out.set(id, { ...rest, baseBody: decoded.headText, update: decoded.tailBytes });
+    } else out.set(id, record);
   }
   return out;
 }
 
-interface Attachment {
-  connectionId: string;
-  spaceId: string;
-  pageId: string;
-  principal: PageSessionPrincipal;
-  canEdit: boolean;
-  /** An Agent's runtime co-writing the page live, not a replica of the document. */
-  coWriter?: boolean;
-  /** A co-writer streaming what its Agent writes from a conversation; the session asks it nothing. */
-  streams?: boolean;
-  acknowledged?: boolean;
-  reportsStart?: boolean;
-}
-
-interface Ticket extends Omit<Attachment, "connectionId"> {
-  expiresAt: number;
-  /** Consumed on the fresh connect; never serialized into the socket attachment. */
-  initialInput?: string;
-}
-
-export { pageSessionId } from "./page-session-id";
-
 export function pagePrincipalFromSession(principal: PageSessionPrincipal): PagePrincipal {
-  if (principal.kind === "agent" && principal.runProof) {
-    return {
-      kind: "agent",
-      id: principal.id,
-      label: principal.label,
-      ...(principal.harness ? { harness: principal.harness } : {}),
-      runProof: principal.runProof,
-    };
-  }
-  if (principal.kind === "agent" && principal.ownerUserId) {
-    return {
-      kind: "agent",
-      id: principal.id,
-      label: principal.label,
-      ...(principal.harness ? { harness: principal.harness } : {}),
-      ownerUserId: principal.ownerUserId,
-    };
-  }
-  return {
-    kind: "user",
-    id: principal.id,
-    label: principal.label,
-    ...(principal.application ? { application: principal.application } : {}),
-    ...(principal.system ? { system: true as const } : {}),
-    ...(principal.authorId ? { authorId: principal.authorId } : {}),
-  };
+  const { json, shielded } = shieldJson(principal);
+  return unshieldValue(JSON.parse(pagePrincipalFromSessionJson(json)) as PagePrincipal, shielded);
 }
 
-/**
- * Deliver a read-only cross-container block view frame (`block_updated` or
- * `block_placement_changed`) to connected non-coWriter Human sockets whose
- * userId is in `allowedUserIds`. Structurally NEVER wakes co-writers.
- */
 export function deliverPageSessionBlockViewFrame(
   sockets: Iterable<{ deserializeAttachment(): unknown; send(data: Uint8Array): void }>,
   body: { frame?: unknown; allowedUserIds?: unknown } | null,
 ): { ok: true; delivered: number } | { ok: false } {
   const frame = parseUnifiedBlockDiffFrame(body?.frame);
-  if (!frame || (frame.type !== "block_updated" && frame.type !== "block_placement_changed")) {
-    return { ok: false };
-  }
-  const allowed = new Set(
-    Array.isArray(body?.allowedUserIds)
-      ? body.allowedUserIds.filter((id): id is string => typeof id === "string" && id.trim().length > 0)
-      : [],
-  );
-  const encoded = encodeNotice({ type: frame.type, frame });
+  const socketList = [...sockets];
+  const plan = JSON.parse(pageSessionPlanBlockViewDeliveryJson(
+    Boolean(frame), frame?.type ?? "", shieldJson(body?.allowedUserIds ?? []).json,
+    shieldJson(socketList.map((s) => s.deserializeAttachment())).json,
+  )) as { ok: boolean; targetIndices: number[] };
+  if (!plan.ok || !frame) return { ok: false };
+  const encoded = encodeNotice({ type: frame.type as "block_updated" | "block_placement_changed", frame });
   let delivered = 0;
-  for (const socket of sockets) {
-    const attachment = socket.deserializeAttachment() as Attachment | null;
-    if (!attachment || attachment.coWriter || attachment.principal.kind !== "user") continue;
-    if (!allowed.has(attachment.principal.id)) continue;
-    try {
-      socket.send(encoded);
-      delivered += 1;
-    } catch {
-      /* closed */
-    }
-  }
+  for (const idx of plan.targetIndices) { try { socketList[idx]?.send(encoded); delivered += 1; } catch { /* closed */ } }
   return { ok: true, delivered };
 }
 
 function pages(env: Env): PostgresPageRepository {
   return new PostgresPageRepository(createPostgresAuthorityDatabase(env, {
     applicationName: "xmatrix-page-session", connectTimeoutMs: POSTGRES_MESSAGE_CONNECT_TIMEOUT_MS,
-    statementTimeoutMs: 5_000,
-    transactionTimeoutMs: 10_000, lockTimeoutMs: 2_000,
+    statementTimeoutMs: 5_000, transactionTimeoutMs: 10_000, lockTimeoutMs: 2_000,
   }), pageRepositoryOptions(env));
 }
-
-/**
- * A commit the Space answers without a server fault: plan refusals (Agent
- * credits gone, Free allowance used, past-due read-only) and a page over its
- * markdown size. Pending edits stay for a later commit; CaptureConsole must
- * not open a Hub issue (HUB-FW).
- */
-const COMMIT_REFUSALS = new Set([
-  "credits_exhausted", "payment_required", "billing_grace_read_only", "page_body_too_large",
-]);
-
-/** The summary being written for this page, so a second one does not start beside it. */
-type SummaryExecution = { requestId: string; revision: number; startedAt: number; ended?: true };
-/** A summary that has not ended in this long is taken as lost: an unclaimed task expires, a claimed one times out. */
-const SUMMARY_EXECUTION_MS = 6 * 60 * 1_000;
 
 export class RelayPageSession extends DurableObject<Env> {
   private readonly session: PageSession;
@@ -344,17 +169,18 @@ export class RelayPageSession extends DurableObject<Env> {
   private spaceId: string | null = null;
   private pageId: string | null = null;
   private rehydrated: Promise<void> | null = null;
-  private persistedDocChunkCount = 0;
-  private persistedDocChunkGen: string | undefined;
-  private persistedBaseBodyChunkCount = 0;
-  private persistedBaseBodyChunkGen: string | undefined;
-  private persistedManifestChunkCount = 0;
-  private persistedManifestChunkGen: string | undefined;
+  private chunkMeta: { doc: [number, string | undefined]; base: [number, string | undefined]; manifest: [number, string | undefined] } = {
+    doc: [0, undefined], base: [0, undefined], manifest: [0, undefined],
+  };
   private summaryStarting: Promise<void> | null = null;
-  /** Co-writers already told to join, until their socket is here. One tell, not one per keystroke. */
   private readonly waking = new Set<string>();
   private wakeAgain = false;
   private wakeRunning = false;
+  private programsSynced: string | null = null;
+  private programsSyncing: Promise<void> = Promise.resolve();
+  private factsSyncing: Promise<void> = Promise.resolve();
+  private programsProblem: string | null = null;
+  private programsFound: { key: string; problems: PageScheduleProblem[] } | null = null;
 
   constructor(state: DurableObjectState, env: Env) {
     super(state, env);
@@ -362,119 +188,59 @@ export class RelayPageSession extends DurableObject<Env> {
     this.session = this.newSession();
   }
 
-  private getChannelBlockHost(): ChannelBlockDoHost {
-    this.channelBlockHost ??= new ChannelBlockDoHost(this.ctx, this.env);
-    return this.channelBlockHost;
-  }
-
-  private getChannelDocumentHost(): ChannelDocumentDoHost {
-    this.channelDocumentHost ??= new ChannelDocumentDoHost(this.ctx, this.env);
-    return this.channelDocumentHost;
-  }
+  private getChannelBlockHost(): ChannelBlockDoHost { return (this.channelBlockHost ??= new ChannelBlockDoHost(this.ctx, this.env)); }
+  private getChannelDocumentHost(): ChannelDocumentDoHost { return (this.channelDocumentHost ??= new ChannelDocumentDoHost(this.ctx, this.env)); }
 
   private newSession(): PageSession {
     const ports: PageSessionPorts = {
       observeCoWriting: (principal, event) => {
         const sink = this.env.DIAGNOSTICS_AE;
-        if (!sink) return;
-        this.later(pageCoWriteDataPoint(principal, this.need("page"), event,
-          this.env.DIAGNOSTICS_HASH_SECRET || this.env.BETTER_AUTH_SECRET)
-          .then((point) => sink.writeDataPoint(point)).catch(() => { /* never block the page on diagnostics */ }));
+        if (sink) this.later(pageCoWriteDataPoint(principal, this.need("page"), event, this.env.DIAGNOSTICS_HASH_SECRET || this.env.BETTER_AUTH_SECRET).then((pt) => sink.writeDataPoint(pt)).catch(() => undefined));
       },
       loadHead: async (principal) => {
-        const { page, storageMode, blocks, crdtState } = await pages(this.env).read({ loadDocument: true, requestId: crypto.randomUUID(), spaceId: this.need("space"),
-          pageId: this.need("page"), principal: pagePrincipalFromSession(principal) });
-        return {
-          revision: page.headRevision,
-          ...(crdtState ? { crdtState } : {}),
-          body: page.body,
-          agentSuggestOnly: page.agentSuggestOnly,
-          storageMode,
-          ...(blocks ? { blocks } : {}),
-        };
+        const { page, storageMode, blocks, crdtState } = await pages(this.env).read({
+          loadDocument: true, requestId: crypto.randomUUID(), spaceId: this.need("space"), pageId: this.need("page"), principal: pagePrincipalFromSession(principal),
+        });
+        return { revision: page.headRevision, body: page.body, agentSuggestOnly: page.agentSuggestOnly, storageMode, ...(crdtState ? { crdtState } : {}), ...(blocks ? { blocks } : {}) };
       },
       loadHeadMeta: async (principal) => {
-        const access = await pages(this.env).access({
-          requestId: crypto.randomUUID(),
-          spaceId: this.need("space"),
-          pageId: this.need("page"),
-          principal: pagePrincipalFromSession(principal),
-        });
+        const access = await pages(this.env).access({ requestId: crypto.randomUUID(), spaceId: this.need("space"), pageId: this.need("page"), principal: pagePrincipalFromSession(principal) });
         return { revision: access.headRevision, agentSuggestOnly: access.agentSuggestOnly };
       },
-      loadRevision: async (principal, revision) => {
-        const { page } = await pages(this.env).read({ requestId: crypto.randomUUID(), spaceId: this.need("space"),
-          pageId: this.need("page"), principal: pagePrincipalFromSession(principal), revision });
-        return page.body;
-      },
+      loadRevision: async (principal, revision) => (await pages(this.env).read({ requestId: crypto.randomUUID(), spaceId: this.need("space"), pageId: this.need("page"), principal: pagePrincipalFromSession(principal), revision })).page.body,
       commit: async (principal, input) => {
         try {
           const { previousBody, fromLiveSocket, ...editInput } = input;
-          const result = await pages(this.env).edit({ requestId: crypto.randomUUID(), spaceId: this.need("space"),
-            pageId: this.need("page"), principal: pagePrincipalFromSession(principal), ...editInput });
-          if (result.revision.kind !== "suggestion") {
-            this.programsChanged(principal, input.body);
-            if (input.factsChanged) this.factsChanged(principal);
-            if (result.reanchoredCommentCount && result.reanchoredCommentCount > 0) {
-              this.later(
-                notifyWorkspaceResource(this.env, {
-                  spaceId: this.need("space"),
-                  resource: "page_comments",
-                }).catch(() => undefined),
-              );
-            }
-            if (result.editedBlocks && result.editedBlocks.length > 0) {
-              this.later(
-                fanoutEditedPageBlocks(this.env, {
-                  spaceId: this.need("space"),
-                  editedBlocks: result.editedBlocks,
-                  updatedAt: result.revision.createdAt,
-                }),
-              );
-            }
-            if ((principal.kind === "user" || principal.kind === "agent") && typeof previousBody === "string" && !principal.system) {
-              const deliveryPromise = deliverPageEditToLinkedAgents(this.env, {
-                spaceId: this.need("space"),
-                pageId: this.need("page"),
-                pageTitle: result.page.title,
-                restricted: result.page.effectivelyRestricted ?? result.page.accessMode === "restricted",
-                revision: result.revision.revision,
-                previousBody,
-                nextBody: input.body,
-                principal,
-                sourceConversationIds: editInput.conversationIds,
-                fromLiveSocket: fromLiveSocket === true,
-                connectedCoWriterConversationIds: [...this.connectedCoWriters()],
-                updatedAt: result.revision.createdAt,
-              }).catch((error: unknown) => {
-                console.warn("Page edit delivery to linked agents failed", {
-                  pageId: this.need("page"),
-                  error: error instanceof Error ? error.message : String(error),
-                });
-              });
-              if (!fromLiveSocket && editInput.conversationIds.length > 0) {
-                await deliveryPromise;
-              } else {
-                this.later(deliveryPromise);
-              }
-            }
+          const result = await pages(this.env).edit({ requestId: crypto.randomUUID(), spaceId: this.need("space"), pageId: this.need("page"), principal: pagePrincipalFromSession(principal), ...editInput });
+          const post = JSON.parse(pageSessionPlanCommitPostJson(
+            result.revision.kind, Boolean(input.factsChanged), result.reanchoredCommentCount ?? 0,
+            result.editedBlocks?.length ?? 0, principal.kind, Boolean(principal.system),
+            typeof previousBody === "string", fromLiveSocket === true, editInput.conversationIds.length,
+          )) as { syncPrograms: boolean; syncFacts: boolean; notifyComments: boolean; fanoutBlocks: boolean; deliverAgents: boolean; awaitAgents: boolean };
+          if (post.syncPrograms) this.programsChanged(principal, input.body);
+          if (post.syncFacts) this.factsChanged(principal);
+          if (post.notifyComments) this.later(notifyWorkspaceResource(this.env, { spaceId: this.need("space"), resource: "page_comments" }).catch(() => undefined));
+          if (post.fanoutBlocks) this.later(fanoutEditedPageBlocks(this.env, { spaceId: this.need("space"), editedBlocks: result.editedBlocks!, updatedAt: result.revision.createdAt }));
+          if (post.deliverAgents) {
+            const p = deliverPageEditToLinkedAgents(this.env, {
+              spaceId: this.need("space"), pageId: this.need("page"), pageTitle: result.page.title,
+              restricted: result.page.effectivelyRestricted ?? result.page.accessMode === "restricted",
+              revision: result.revision.revision, previousBody: previousBody!, nextBody: input.body, principal,
+              sourceConversationIds: editInput.conversationIds, fromLiveSocket: fromLiveSocket === true,
+              connectedCoWriterConversationIds: [...this.connectedCoWriters()], updatedAt: result.revision.createdAt,
+            }).catch((error: unknown) => { console.warn("Page edit delivery to linked agents failed", { pageId: this.need("page"), error: error instanceof Error ? error.message : String(error) }); });
+            if (post.awaitAgents) await p; else this.later(p);
           }
           return {
-            revision: result.revision.revision,
-            kind: result.revision.kind,
-            headRevision: result.page.headRevision,
-            agentSuggestOnly: result.page.agentSuggestOnly,
-            ...(result.storageMode ? { storageMode: result.storageMode } : {}),
+            revision: result.revision.revision, kind: result.revision.kind, headRevision: result.page.headRevision,
+            agentSuggestOnly: result.page.agentSuggestOnly, ...(result.storageMode ? { storageMode: result.storageMode } : {}),
             ...(result.activeBlocks ? { activeBlocks: result.activeBlocks } : {}),
           };
         } catch (error) {
-          if (error instanceof PageControlError && error.code === "page_revision_conflict") {
-            throw new PageSessionConflict(Number(error.detail?.headRevision ?? 0), String(error.detail?.body ?? ""));
-          }
-          // Pending text stays in the session for the next commit the Space's plan admits.
-          if (error instanceof PageControlError && COMMIT_REFUSALS.has(error.code)) {
-            ports.broadcast(encodeNotice({ type: "error", code: error.code }));
-          }
+          const isPageErr = error instanceof PageControlError;
+          const kind = pageSessionClassifyCommitError(isPageErr, isPageErr ? error.status : 500, isPageErr ? error.code : "");
+          if (kind === "conflict" && isPageErr) throw new PageSessionConflict(Number(error.detail?.headRevision ?? 0), String(error.detail?.body ?? ""));
+          if (kind === "broadcast_refusal" && isPageErr) ports.broadcast(encodeNotice({ type: "error", code: error.code }));
           throw error;
         }
       },
@@ -484,100 +250,47 @@ export class RelayPageSession extends DurableObject<Env> {
       loadBaseBodyChunks: (count, gen) => loadByteChunks(this.ctx.storage, BASE_BODY_CHUNK_STORAGE_PREFIX, count, gen),
       loadBlockManifestChunks: (count, gen) => loadByteChunks(this.ctx.storage, BLOCK_MANIFEST_CHUNK_STORAGE_PREFIX, count, gen),
       persist: async (state, shardDelta, docChunks, baseBodyChunks, blockManifestChunks) => {
-        const nextDocChunkCount = docChunks?.length ?? 0;
-        const nextDocChunkGen = state.docChunkGen;
-        const nextBaseBodyChunkCount = baseBodyChunks?.length ?? 0;
-        const nextBaseBodyChunkGen = state.baseBodyChunkGen;
-        const nextManifestChunkCount = blockManifestChunks?.length ?? 0;
-        const nextManifestChunkGen = state.blockManifestChunkGen;
-        if (docChunks && nextDocChunkCount > 0) {
-          await writeByteChunks(this.ctx.storage, DOC_UPDATE_CHUNK_STORAGE_PREFIX, docChunks, nextDocChunkGen);
-        }
-        if (baseBodyChunks && nextBaseBodyChunkCount > 0) {
-          await writeByteChunks(this.ctx.storage, BASE_BODY_CHUNK_STORAGE_PREFIX, baseBodyChunks, nextBaseBodyChunkGen);
-        }
-        if (blockManifestChunks && nextManifestChunkCount > 0) {
-          await writeByteChunks(this.ctx.storage, BLOCK_MANIFEST_CHUNK_STORAGE_PREFIX, blockManifestChunks, nextManifestChunkGen);
-        }
-        const staleShardChunks = shardDelta
-          ? await writeDirtyBlockShards(this.ctx.storage, shardDelta.dirtyShards)
-          : [];
-        // Atomic commit point: `"state"` flips to the new generation only after all new chunks & dirty shards landed.
+        const nextDoc = docChunks?.length ?? 0, nextBase = baseBodyChunks?.length ?? 0, nextMan = blockManifestChunks?.length ?? 0;
+        if (docChunks && nextDoc > 0) await writeByteChunks(this.ctx.storage, DOC_UPDATE_CHUNK_STORAGE_PREFIX, docChunks, state.docChunkGen);
+        if (baseBodyChunks && nextBase > 0) await writeByteChunks(this.ctx.storage, BASE_BODY_CHUNK_STORAGE_PREFIX, baseBodyChunks, state.baseBodyChunkGen);
+        if (blockManifestChunks && nextMan > 0) await writeByteChunks(this.ctx.storage, BLOCK_MANIFEST_CHUNK_STORAGE_PREFIX, blockManifestChunks, state.blockManifestChunkGen);
+        const staleShardChunks = shardDelta ? await writeDirtyBlockShards(this.ctx.storage, shardDelta.dirtyShards) : [];
         await this.ctx.storage.put("state", state);
-        // Clean up superseded/removed shards and chunks strictly AFTER `"state"` commits.
-        if (shardDelta && shardDelta.removedBlockIds.length > 0) {
-          await deleteRemovedBlockShards(this.ctx.storage, shardDelta.removedBlockIds);
-        }
-        for (const stale of staleShardChunks) {
-          await deleteByteChunks(this.ctx.storage, stale.prefix, stale.count, stale.gen);
-        }
-        const docDeleteFrom = nextDocChunkGen && nextDocChunkGen !== this.persistedDocChunkGen ? 0 : nextDocChunkCount;
-        await deleteByteChunks(
-          this.ctx.storage,
-          DOC_UPDATE_CHUNK_STORAGE_PREFIX,
-          this.persistedDocChunkCount,
-          this.persistedDocChunkGen,
-          docDeleteFrom,
-        );
-        const baseDeleteFrom = nextBaseBodyChunkGen && nextBaseBodyChunkGen !== this.persistedBaseBodyChunkGen ? 0 : nextBaseBodyChunkCount;
-        await deleteByteChunks(
-          this.ctx.storage,
-          BASE_BODY_CHUNK_STORAGE_PREFIX,
-          this.persistedBaseBodyChunkCount,
-          this.persistedBaseBodyChunkGen,
-          baseDeleteFrom,
-        );
-        const manifestDeleteFrom = nextManifestChunkGen && nextManifestChunkGen !== this.persistedManifestChunkGen ? 0 : nextManifestChunkCount;
-        await deleteByteChunks(
-          this.ctx.storage,
-          BLOCK_MANIFEST_CHUNK_STORAGE_PREFIX,
-          this.persistedManifestChunkCount,
-          this.persistedManifestChunkGen,
-          manifestDeleteFrom,
-        );
-        this.persistedDocChunkCount = nextDocChunkCount;
-        this.persistedDocChunkGen = nextDocChunkGen;
-        this.persistedBaseBodyChunkCount = nextBaseBodyChunkCount;
-        this.persistedBaseBodyChunkGen = nextBaseBodyChunkGen;
-        this.persistedManifestChunkCount = nextManifestChunkCount;
-        this.persistedManifestChunkGen = nextManifestChunkGen;
+        if (shardDelta?.removedBlockIds.length) await deleteRemovedBlockShards(this.ctx.storage, shardDelta.removedBlockIds);
+        for (const stale of staleShardChunks) await deleteByteChunks(this.ctx.storage, stale.prefix, stale.count, stale.gen);
+        const [pDoc, pBase, pMan] = [this.chunkMeta.doc, this.chunkMeta.base, this.chunkMeta.manifest];
+        const cleanup = JSON.parse(pageSessionPlanChunkCleanupJson(
+          pDoc[0], Boolean(pDoc[1]), pDoc[1] ?? "", nextDoc, Boolean(state.docChunkGen), state.docChunkGen ?? "",
+          pBase[0], Boolean(pBase[1]), pBase[1] ?? "", nextBase, Boolean(state.baseBodyChunkGen), state.baseBodyChunkGen ?? "",
+          pMan[0], Boolean(pMan[1]), pMan[1] ?? "", nextMan, Boolean(state.blockManifestChunkGen), state.blockManifestChunkGen ?? "",
+        )) as { docDeleteFrom: number; baseDeleteFrom: number; manifestDeleteFrom: number };
+        await deleteByteChunks(this.ctx.storage, DOC_UPDATE_CHUNK_STORAGE_PREFIX, pDoc[0], pDoc[1], cleanup.docDeleteFrom);
+        await deleteByteChunks(this.ctx.storage, BASE_BODY_CHUNK_STORAGE_PREFIX, pBase[0], pBase[1], cleanup.baseDeleteFrom);
+        await deleteByteChunks(this.ctx.storage, BLOCK_MANIFEST_CHUNK_STORAGE_PREFIX, pMan[0], pMan[1], cleanup.manifestDeleteFrom);
+        this.chunkMeta = { doc: [nextDoc, state.docChunkGen], base: [nextBase, state.baseBodyChunkGen], manifest: [nextMan, state.blockManifestChunkGen] };
       },
-      send: (connectionId, data) => {
-        for (const socket of this.ctx.getWebSockets()) {
-          if ((socket.deserializeAttachment() as Attachment | null)?.connectionId === connectionId) {
-            try { socket.send(data); } catch { /* closed; the close handler cleans up */ }
-          }
-        }
-      },
+      send: (connectionId, data) => this.forEachConnection(connectionId, (s) => { try { s.send(data); } catch { /* closed */ } }),
       broadcast: (data, except) => {
-        for (const socket of this.ctx.getWebSockets()) {
-          const attachment = socket.deserializeAttachment() as Attachment | null;
-          // A co-writer is told what it needs in its turns, not every keystroke.
-          if (attachment?.connectionId === except || attachment?.coWriter) continue;
-          try { socket.send(data); } catch { /* closed */ }
+        for (const s of this.ctx.getWebSockets()) {
+          const att = s.deserializeAttachment() as Attachment | null;
+          if (att?.connectionId !== except && !att?.coWriter) { try { s.send(data); } catch { /* closed */ } }
         }
       },
-      closeConnection: (connectionId, code, reason) => {
-        for (const socket of this.ctx.getWebSockets()) {
-          if ((socket.deserializeAttachment() as Attachment | null)?.connectionId === connectionId) {
-            try { socket.close(code, reason); } catch { /* closed */ }
-          }
-        }
-      },
+      closeConnection: (connectionId, code, reason) => this.forEachConnection(connectionId, (s) => { try { s.close(code, reason); } catch { /* closed */ } }),
       wakeCoWriters: () => this.onPeopleTyped(),
-      spaceLibraries: (principal, overrideBody) => loadSpaceLibraryCatalog(this.env, {
-        spaceId: this.need("space"),
-        principal: pagePrincipalFromSession(principal),
-        override: { pageId: this.need("page"), body: overrideBody },
-      }),
+      spaceLibraries: (principal, overrideBody) => loadSpaceLibraryCatalog(this.env, { spaceId: this.need("space"), principal: pagePrincipalFromSession(principal), override: { pageId: this.need("page"), body: overrideBody } }),
       runningPrograms: async () => {
         let timer: ReturnType<typeof setTimeout> | undefined;
-        await Promise.race([this.programsSyncing, new Promise<void>((resolve) => { timer = setTimeout(resolve, 5_000); })]);
+        await Promise.race([this.programsSyncing, new Promise<void>((r) => { timer = setTimeout(r, 5_000); })]);
         clearTimeout(timer);
         return runningPageNornPrograms(this.env, { spaceId: this.need("space"), pageId: this.need("page") });
       },
     };
     return new PageSession(ports);
+  }
+
+  private forEachConnection(connectionId: string, fn: (socket: WebSocket) => void): void {
+    for (const s of this.ctx.getWebSockets()) if ((s.deserializeAttachment() as Attachment | null)?.connectionId === connectionId) fn(s);
   }
 
   private need(which: "space" | "page"): string {
@@ -587,48 +300,47 @@ export class RelayPageSession extends DurableObject<Env> {
   }
 
   private bind(spaceId: string, pageId: string): void {
-    if ((this.spaceId && this.spaceId !== spaceId) || (this.pageId && this.pageId !== pageId)) {
-      throw new Error("page session identity mismatch");
-    }
+    if ((this.spaceId && this.spaceId !== spaceId) || (this.pageId && this.pageId !== pageId)) throw new Error("page session identity mismatch");
     this.spaceId = spaceId;
     this.pageId = pageId;
   }
 
-  /** After hibernation: reload session state and re-register surviving sockets. */
+  private async bindAndPersist(spaceId: string, pageId: string): Promise<void> {
+    this.bind(spaceId, pageId);
+    await this.ctx.storage.put("identity", { spaceId, pageId });
+  }
+
   private async ready(principal?: PageSessionPrincipal): Promise<void> {
     if (!this.rehydrated) {
-      this.rehydrated = (async () => {
+      const hydration = (async () => {
         const identity = await this.ctx.storage.get<{ spaceId: string; pageId: string }>("identity");
         if (identity) this.bind(identity.spaceId, identity.pageId);
         const sockets = this.ctx.getWebSockets();
         const first = (sockets[0]?.deserializeAttachment() as Attachment | null) ?? null;
         if (first) this.bind(first.spaceId, first.pageId);
         const persisted = await this.ctx.storage.get<PageSessionState>("state");
-        this.persistedDocChunkCount = persisted?.docChunkCount ?? 0;
-        this.persistedDocChunkGen = persisted?.docChunkGen;
-        this.persistedBaseBodyChunkCount = persisted?.baseBodyChunkCount ?? 0;
-        this.persistedBaseBodyChunkGen = persisted?.baseBodyChunkGen;
-        this.persistedManifestChunkCount = persisted?.blockManifestChunkCount ?? 0;
-        this.persistedManifestChunkGen = persisted?.blockManifestChunkGen;
-        const persistedEditor = persisted?.editors?.length
-          ? persisted.editors[persisted.editors.length - 1]?.principal
-          : undefined;
-        // Phase 3: With 0 sockets connected (e.g. `onAlarm()` or `/internal/block-shard-sync`
-        // after hibernation), fall back to the persisted editor principal (or system rehydration
-        // sentinel when persisted state already holds `base` + `update`) so uncommitted human
-        // edits are never stranded in storage!
-        const loader = first?.principal ?? principal ?? persistedEditor
-          ?? (persisted ? { kind: "user" as const, id: "system:page-session-rehydrate", label: "system" } : undefined);
-        if (loader && (persisted || sockets.length)) await this.session.ensureLoaded(loader, persisted ?? null);
-        for (const socket of sockets) {
-          const attachment = socket.deserializeAttachment() as Attachment | null;
-          if (attachment) this.session.connect({ id: attachment.connectionId, principal: attachment.principal,
-            canEdit: attachment.canEdit, coWriter: attachment.coWriter === true, streams: attachment.streams === true,
-            acknowledged: attachment.acknowledged === true, reportsStart: attachment.reportsStart === true },
-          { resumed: true });
+        const plan = JSON.parse(pageSessionPlanRehydrateLoaderJson(
+          Boolean(first?.principal), Boolean(principal),
+          persisted ? shieldJson({
+            docChunkCount: persisted.docChunkCount, docChunkGen: persisted.docChunkGen,
+            baseBodyChunkCount: persisted.baseBodyChunkCount, baseBodyChunkGen: persisted.baseBodyChunkGen,
+            blockManifestChunkCount: persisted.blockManifestChunkCount, blockManifestChunkGen: persisted.blockManifestChunkGen,
+            editors: persisted.editors,
+          }).json : "null",
+          sockets.length,
+        )) as { docChunkCount: number; docChunkGen?: string; baseBodyChunkCount: number; baseBodyChunkGen?: string; blockManifestChunkCount: number; blockManifestChunkGen?: string; loaderSource: string; shouldLoad: boolean };
+        this.chunkMeta = { doc: [plan.docChunkCount, plan.docChunkGen], base: [plan.baseBodyChunkCount, plan.baseBodyChunkGen], manifest: [plan.blockManifestChunkCount, plan.blockManifestChunkGen] };
+        const loader = plan.loaderSource === "first_socket" ? first?.principal : plan.loaderSource === "arg" ? principal
+          : plan.loaderSource === "persisted_editor" ? persisted?.editors?.[persisted.editors.length - 1]?.principal
+          : plan.loaderSource === "system_rehydrate" ? { kind: "user" as const, id: "system:page-session-rehydrate", label: "system" } : undefined;
+        if (plan.shouldLoad && loader) await this.session.ensureLoaded(loader, persisted ?? null);
+        for (const ws of sockets) {
+          const a = ws.deserializeAttachment() as Attachment | null;
+          if (a) this.session.connect({ id: a.connectionId, principal: a.principal, canEdit: a.canEdit, coWriter: a.coWriter === true, streams: a.streams === true, acknowledged: a.acknowledged === true, reportsStart: a.reportsStart === true }, { resumed: true });
         }
       })();
-      this.rehydrated.catch(() => { this.rehydrated = null; });
+      this.rehydrated = hydration;
+      hydration.catch(() => { this.rehydrated = null; });
     }
     await this.rehydrated;
     if (principal) await this.session.ensureLoaded(principal, await this.ctx.storage.get<PageSessionState>("state") ?? null);
@@ -640,265 +352,167 @@ export class RelayPageSession extends DurableObject<Env> {
     if (current === null || current > at) await this.ctx.storage.setAlarm(at);
   }
 
-  // Each event is one delivery invocation: what it publishes shares one budget.
-  override fetch(request: Request): Promise<Response> { return runAsDeliveryInvocation(() => this.onRequest(request)); }
-  override webSocketMessage(socket: WebSocket, message: string | ArrayBuffer): Promise<void> {
-    return runAsDeliveryInvocation(() => this.onSocketMessage(socket, message));
+  private async schedulePendingCommit(): Promise<void> {
+    if (!this.session.hasPendingEdits) return;
+    await this.ctx.storage.delete(PAGE_COMMIT_RETRY_KEY);
+    await this.scheduleAlarm(COMMIT_IDLE_MS);
   }
+
+  override fetch(request: Request): Promise<Response> { return runAsDeliveryInvocation(() => this.onRequest(request)); }
+  override webSocketMessage(socket: WebSocket, message: string | ArrayBuffer): Promise<void> { return runAsDeliveryInvocation(() => this.onSocketMessage(socket, message)); }
   override webSocketClose(socket: WebSocket): Promise<void> { return runAsDeliveryInvocation(() => this.onSocketClose(socket)); }
   override webSocketError(socket: WebSocket): Promise<void> { return runAsDeliveryInvocation(() => this.onSocketClose(socket)); }
   override alarm(): Promise<void> { return runAsDeliveryInvocation(() => this.onAlarm()); }
 
   private async onRequest(request: Request): Promise<Response> {
-    const url = new URL(request.url);
+    const route = pageSessionRouteRequest(request.method, new URL(request.url).pathname);
     try {
-      if (url.pathname.startsWith("/internal/channel-block/") || url.pathname === "/ws-channel-block") {
-        return await this.getChannelBlockHost().onRequest(request);
-      }
-      if (url.pathname.startsWith("/internal/channel-doc/") || url.pathname === "/ws-channel-doc") {
-        const response = await this.getChannelDocumentHost().onRequest(request);
-        if (response.status === 101) await this.scheduleAlarm(REVALIDATE_MS);
-        return response;
-      }
-      if (request.method === "POST" && url.pathname === "/internal/block-view-frame") {
-        // Read-only cross-container block view update (`block_updated` / `block_placement_changed`).
-        // Pushed ONLY to connected non-coWriter Human sockets whose userId is in `allowedUserIds`.
-        // NEVER wakes co-writers (`wakeCoWriters()` / `onPeopleTyped()` is never called here).
-        const body = await request.json<{ frame?: unknown; allowedUserIds?: unknown }>().catch(() => null);
-        const result = deliverPageSessionBlockViewFrame(this.ctx.getWebSockets(), body);
-        if (!result.ok) {
-          return Response.json({ error: "Invalid block view frame" }, { status: 400 });
+      switch (route) {
+        case "channel_block": return await this.getChannelBlockHost().onRequest(request);
+        case "channel_doc": {
+          const res = await this.getChannelDocumentHost().onRequest(request);
+          if (res.status === 101) await this.scheduleAlarm(REVALIDATE_MS);
+          return res;
         }
-        return Response.json(result);
-      }
-      if (request.method === "POST" && url.pathname === "/internal/block-shard-sync") {
-        // Phase 3b-2 single-block sync from an external home-block edit (`xmatrix block edit`
-        // or cross-container home edit). Skips dormant sessions without loading PostgreSQL.
-        const body = await request.json<{
-          spaceId?: string;
-          pageId?: string;
-          blockId?: string;
-          entityVersion?: number;
-          contentHash?: string;
-          body?: string;
-          authorLabel?: string;
-        }>().catch(() => null);
-        if (
-          !body?.spaceId ||
-          !body?.pageId ||
-          !body?.blockId ||
-          typeof body.entityVersion !== "number" ||
-          typeof body.contentHash !== "string" ||
-          typeof body.body !== "string"
-        ) {
-          return Response.json({ error: "Invalid block shard sync payload" }, { status: 400 });
+        case "ws": return await this.accept(request);
+        case "block_view_frame": {
+          const result = deliverPageSessionBlockViewFrame(this.ctx.getWebSockets(), await request.json<{ frame?: unknown; allowedUserIds?: unknown }>().catch(() => null));
+          return result.ok ? Response.json(result) : Response.json({ error: "Invalid block view frame" }, { status: 400 });
         }
-        if (!this.session.loaded && !(await this.ctx.storage.get("state"))) {
-          return Response.json({ applied: false, reason: "session_inactive" });
+        case "block_shard_sync": {
+          const body = await request.json<Record<string, unknown>>().catch(() => null);
+          const v = JSON.parse(pageSessionValidateBlockShardSyncJson(shieldJson(body).json)) as { ok: boolean; authorLabel?: string };
+          if (!v.ok || !body) return Response.json({ error: "Invalid block shard sync payload" }, { status: 400 });
+          if (!this.session.loaded && !(await this.ctx.storage.get("state"))) return Response.json({ applied: false, reason: "session_inactive" });
+          this.bind(body.spaceId as string, body.pageId as string);
+          await this.ready();
+          return Response.json(await this.session.applyExternalBlockEdit({
+            blockId: body.blockId as string, entityVersion: body.entityVersion as number,
+            contentHash: body.contentHash as string, body: body.body as string, authorLabel: v.authorLabel ?? "external",
+          }));
         }
-        this.bind(body.spaceId, body.pageId);
-        await this.ready();
-        const outcome = await this.session.applyExternalBlockEdit({
-          blockId: body.blockId,
-          entityVersion: body.entityVersion,
-          contentHash: body.contentHash,
-          body: body.body,
-          authorLabel: body.authorLabel || "external",
-        });
-        return Response.json(outcome);
-      }
-      if (request.method === "POST" && url.pathname === "/internal/output") {
-        const body = await request.json() as { spaceId: string; pageId: string;
-          principal: PageSessionPrincipal; write: unknown };
-        const write = parsePageOutputWrite(body.write);
-        if (!write || body.principal?.kind !== "agent" || !body.principal.runProof) {
-          return Response.json({ error: "Invalid page output" }, { status: 400 });
+        case "output": {
+          const body = await request.json<{ spaceId: string; pageId: string; principal: PageSessionPrincipal; write: unknown }>();
+          const write = parsePageOutputWrite(body.write);
+          if (!write || body.principal?.kind !== "agent" || !body.principal.runProof) return Response.json({ error: "Invalid page output" }, { status: 400 });
+          this.bind(body.spaceId, body.pageId);
+          const page = await pages(this.env).access({ requestId: crypto.randomUUID(), spaceId: body.spaceId, pageId: body.pageId, principal: pagePrincipalFromSession(body.principal) });
+          if (!page.canEdit || page.agentSuggestOnly) return Response.json({ error: "The page does not allow live Agent output" }, { status: 403 });
+          await this.bindAndPersist(body.spaceId, body.pageId);
+          await this.ready(body.principal);
+          const receipt = await this.session.output(body.principal, write);
+          await this.schedulePendingCommit();
+          return Response.json(receipt);
         }
-        this.bind(body.spaceId, body.pageId);
-        // Recheck the live Run and Page permission on every delivery, including
-        // retries. A receipt and a marker never grant access to a page.
-        const page = await pages(this.env).access({ requestId: crypto.randomUUID(), spaceId: body.spaceId,
-          pageId: body.pageId, principal: pagePrincipalFromSession(body.principal) });
-        if (!page.canEdit || page.agentSuggestOnly) {
-          return Response.json({ error: "The page does not allow live Agent output" }, { status: 403 });
+        case "ticket": {
+          const body = await request.json<Ticket & { ticket: string }>();
+          await this.bindAndPersist(body.spaceId, body.pageId);
+          const { json, shielded } = shieldJson(body);
+          const payload = unshieldValue(JSON.parse(pageSessionBuildTicketPayloadJson(json)) as Omit<Ticket, "expiresAt">, shielded);
+          return issueDoTicket(this.tickets, body.ticket, payload, TICKET_TTL_MS, MAX_CONNECTIONS)
+            ? Response.json({ ok: true }) : Response.json({ error: "Too many pending page connections" }, { status: 503 });
         }
-        await this.ctx.storage.put("identity", { spaceId: body.spaceId, pageId: body.pageId });
-        await this.ready(body.principal);
-        const receipt = await this.session.output(body.principal, write);
-        if (this.session.hasPendingEdits) {
-      await this.ctx.storage.delete(PAGE_COMMIT_RETRY_KEY);
-      await this.scheduleAlarm(COMMIT_IDLE_MS);
-    }
-        return Response.json(receipt);
-      }
-      if (request.method === "POST" && url.pathname === "/internal/ticket") {
-        const body = await request.json() as Ticket & { ticket: string };
-        this.bind(body.spaceId, body.pageId);
-        await this.ctx.storage.put("identity", { spaceId: body.spaceId, pageId: body.pageId });
-        // A ticket may hold the complete first input until its socket opens.
-        // TTL alone does not bound memory when a caller keeps requesting tickets.
-        if (!issueDoTicket(this.tickets, body.ticket, {
-          spaceId: body.spaceId, pageId: body.pageId, principal: body.principal,
-          canEdit: body.canEdit, ...(body.coWriter === true ? { coWriter: true } : {}),
-          ...(body.coWriter === true && body.streams === true ? { streams: true } : {}),
-          ...(body.coWriter === true && !body.streams && body.acknowledged === true ? { acknowledged: true } : {}),
-          ...(body.coWriter === true && !body.streams && body.reportsStart === true ? { reportsStart: true } : {}),
-          ...(body.acknowledged === true && typeof body.initialInput === "string" ? { initialInput: body.initialInput } : {}),
-        }, TICKET_TTL_MS, MAX_CONNECTIONS)) {
-          return Response.json({ error: "Too many pending page connections" }, { status: 503 });
+        case "edit": return await this.handleEdit(request);
+        case "seed": {
+          const body = await request.json<{ spaceId: string; pageId: string; principal: PageSessionPrincipal; document: string }>();
+          await this.bindAndPersist(body.spaceId, body.pageId);
+          await this.ready();
+          if (this.session.loaded || await this.ctx.storage.get("state")) return Response.json({ seeded: false });
+          await this.session.ensureLoaded(body.principal, null, base64UrlDecodeBytes(body.document));
+          return Response.json({ seeded: true });
         }
-        return Response.json({ ok: true });
-      }
-      if (url.pathname === "/ws") return await this.accept(request);
-      if (request.method === "POST" && url.pathname === "/internal/edit") {
-        const body = await request.json() as { spaceId: string; pageId: string; principal: PageSessionPrincipal;
-          baseRevision: number; body: string; conversationIds: string[]; removePrograms?: string[];
-          cursorAnchor?: PageEditCursorAnchor | null };
-        this.bind(body.spaceId, body.pageId);
-        await this.ctx.storage.put("identity", { spaceId: body.spaceId, pageId: body.pageId });
-        await this.ready(body.principal);
-        try {
-          const result = await this.session.submitEdit(body.principal, body);
-          await this.settle();
-          // The programs this revision changed are started before its writer is answered, so the answer can say when
-          // they were not. A sync of many programs is not waited out: it goes on, owed, and the writer is answered.
-          let waited: ReturnType<typeof setTimeout> | undefined;
-          await Promise.race([
-            Promise.all([this.programsSyncing, this.factsSyncing]),
-            new Promise<void>(resolve => { waited = setTimeout(resolve, PROGRAMS_ANSWER_MS); }),
-          ]);
-          clearTimeout(waited);
-          if (this.programsProblem && Array.isArray(result.scheduleProblems)) {
-            result.scheduleProblems.push({ source: "```norn run", problem:
-              `The page's programs could not be brought up to date just now (${this.programsProblem}). xMatrix tries again by itself; check with xmatrix page read.` });
-          } else if (this.programsFound?.key === this.programsSynced && Array.isArray(result.scheduleProblems)) {
-            // What the sync of the text as it now stands found that the text alone cannot say.
-            result.scheduleProblems.push(...this.programsFound.problems);
-          }
+        case "summary_ended": {
+          const body = await request.json<{ spaceId: string; pageId: string; requestId: string }>();
+          this.bind(body.spaceId, body.pageId);
+          await this.summaryStarting;
+          const running = await this.ctx.storage.get<SummaryExecution>("summary");
+          if (running?.requestId === body.requestId) await this.ctx.storage.put("summary", { ...running, ended: true });
           this.later(this.summaryDue());
-          return Response.json(result);
-        } catch (error) {
-          if (error instanceof PageSessionConflict) {
-            return Response.json({ error: error.message, code: "page_revision_conflict",
-              detail: { headRevision: error.headRevision, body: error.body } }, { status: 409 });
-          }
-          if (error instanceof PageSessionProgramGuardError) {
-            return Response.json({ error: error.message, code: "page_program_edit_blocked",
-              detail: { violations: error.violations } }, { status: 422 });
-          }
-          if (error instanceof PageSessionBloatGrowthError) {
-            return Response.json({ error: error.message, code: error.code, detail: error.detail }, { status: 422 });
-          }
-          throw error;
+          return Response.json({ ok: true });
         }
-      }
-      if (request.method === "POST" && url.pathname === "/internal/seed") {
-        // A page just made from the document its author is writing: the session starts from that
-        // document, which their editor goes on syncing. Only a session that never loaded takes one.
-        const body = await request.json() as { spaceId: string; pageId: string; principal: PageSessionPrincipal;
-          document: string };
-        this.bind(body.spaceId, body.pageId);
-        await this.ctx.storage.put("identity", { spaceId: body.spaceId, pageId: body.pageId });
-        await this.ready();
-        if (this.session.loaded || await this.ctx.storage.get("state")) return Response.json({ seeded: false });
-        await this.session.ensureLoaded(body.principal, null, base64UrlDecodeBytes(body.document));
-        return Response.json({ seeded: true });
-      }
-      if (request.method === "POST" && url.pathname === "/internal/summary-ended") {
-        const body = await request.json() as { spaceId: string; pageId: string; requestId: string };
-        this.bind(body.spaceId, body.pageId);
-        await this.summaryStarting;
-        const running = await this.ctx.storage.get<SummaryExecution>("summary");
-        if (running?.requestId === body.requestId) await this.ctx.storage.put("summary", { ...running, ended: true });
-        // The page may have moved on while that one ran: the next one reads the new head.
-        this.later(this.summaryDue());
-        return Response.json({ ok: true });
-      }
-      if (request.method === "POST" && url.pathname === "/internal/view") {
-        const body = await request.json() as {
-          principal: PageSessionPrincipal;
-          blockId: string;
-          activity?: "viewing" | "editing" | "writing";
-          commentId?: string;
-        };
-        await this.ready();
-        if (this.ctx.getWebSockets().length && this.session.loaded) {
-          this.session.agentViewing(body.principal, body.blockId, {
-            ...(body.activity ? { activity: body.activity } : {}),
-            ...(body.commentId ? { commentId: body.commentId } : {}),
-          });
+        case "view": {
+          const body = await request.json<{ principal: PageSessionPrincipal; blockId: string; activity?: "viewing" | "editing" | "writing"; commentId?: string }>();
+          await this.ready();
+          if (this.ctx.getWebSockets().length && this.session.loaded) {
+            this.session.agentViewing(body.principal, body.blockId, { ...(body.activity ? { activity: body.activity } : {}), ...(body.commentId ? { commentId: body.commentId } : {}) });
+          }
+          return Response.json({ ok: true });
         }
-        return Response.json({ ok: true });
-      }
-      if (request.method === "POST" && url.pathname === "/internal/reload") {
-        const body = await request.json() as { principal: PageSessionPrincipal; agentSuggestOnly?: boolean;
-          redact?: { needle: string; replacement: string }; replace?: boolean };
-        // A session kept in storage must adopt the change too, even with nobody connected,
-        // or it would bring back what was promoted over or redacted when it next loads.
-        if (!this.session.loaded && !(await this.ctx.storage.get("state"))) return Response.json({ ok: true });
-        await this.ready(body.principal);
-        if (typeof body.agentSuggestOnly === "boolean") await this.session.setAgentSuggestOnly(body.agentSuggestOnly);
-        else await this.session.reload(body.principal, {
-          ...(body.redact ? { redact: body.redact } : {}),
-          ...(body.replace ? { replace: true } : {}),
-        });
-        return Response.json({ ok: true });
-      }
-      if (request.method === "POST" && url.pathname === "/internal/co-write-undo") {
-        const body = await request.json() as { spaceId: string; pageId: string; principal: PageSessionPrincipal;
-          conversationId: string };
-        this.bind(body.spaceId, body.pageId);
-        if (!this.ctx.getWebSockets().length) return Response.json({ outcome: "nothing" });
-        await this.ready(body.principal);
-        const outcome = this.session.loaded ? this.session.undoCoWriting(body.conversationId, body.principal.label) : "nothing";
-        if (this.session.hasPendingEdits) {
-      await this.ctx.storage.delete(PAGE_COMMIT_RETRY_KEY);
-      await this.scheduleAlarm(COMMIT_IDLE_MS);
-    }
-        return Response.json({ outcome });
-      }
-      if (request.method === "GET" && url.pathname === "/internal/presence") {
-        if (!this.ctx.getWebSockets().length) return Response.json({ present: [] });
-        await this.ready();
-        return Response.json({ present: this.session.loaded ? this.session.present() : [] });
-      }
-      if (request.method === "POST" && url.pathname === "/internal/revalidate") {
-        await this.revalidateOpenSockets();
-        return Response.json({ ok: true });
-      }
-      if (request.method === "POST" && url.pathname === "/internal/remove") {
-        const body = await request.json() as { spaceId: string; pageId: string; principal: PageSessionPrincipal };
-        this.bind(body.spaceId, body.pageId);
-        return Response.json(await this.remove(body.principal));
-      }
-      if (request.method === "POST" && url.pathname === "/internal/purge") {
-        this.tickets.clear();
-        this.channelBlockHost = null;
-        this.channelDocumentHost = null;
-        this.rehydrated = null;
-        this.persistedDocChunkCount = 0;
-        this.persistedDocChunkGen = undefined;
-        this.persistedBaseBodyChunkCount = 0;
-        this.persistedBaseBodyChunkGen = undefined;
-        this.persistedManifestChunkCount = 0;
-        this.persistedManifestChunkGen = undefined;
-        for (const socket of this.ctx.getWebSockets()) {
-          try { socket.close(4004, "Removed"); } catch { /* already closed */ }
+        case "reload": {
+          const body = await request.json<{ principal: PageSessionPrincipal; agentSuggestOnly?: boolean; redact?: { needle: string; replacement: string }; replace?: boolean }>();
+          if (!this.session.loaded && !(await this.ctx.storage.get("state"))) return Response.json({ ok: true });
+          await this.ready(body.principal);
+          if (typeof body.agentSuggestOnly === "boolean") await this.session.setAgentSuggestOnly(body.agentSuggestOnly);
+          else await this.session.reload(body.principal, { ...(body.redact ? { redact: body.redact } : {}), ...(body.replace ? { replace: true } : {}) });
+          return Response.json({ ok: true });
         }
-        await this.ctx.storage.deleteAlarm();
-        await this.ctx.storage.deleteAll();
-        return Response.json({ purged: true });
+        case "co_write_undo": {
+          const body = await request.json<{ spaceId: string; pageId: string; principal: PageSessionPrincipal; conversationId: string }>();
+          this.bind(body.spaceId, body.pageId);
+          if (!this.ctx.getWebSockets().length) return Response.json({ outcome: "nothing" });
+          await this.ready(body.principal);
+          const outcome = this.session.loaded ? this.session.undoCoWriting(body.conversationId, body.principal.label) : "nothing";
+          await this.schedulePendingCommit();
+          return Response.json({ outcome });
+        }
+        case "presence": {
+          if (!this.ctx.getWebSockets().length) return Response.json({ present: [] });
+          await this.ready();
+          return Response.json({ present: this.session.loaded ? this.session.present() : [] });
+        }
+        case "revalidate": await this.revalidateOpenSockets(); return Response.json({ ok: true });
+        case "remove": {
+          const body = await request.json<{ spaceId: string; pageId: string; principal: PageSessionPrincipal }>();
+          this.bind(body.spaceId, body.pageId);
+          return Response.json(await this.remove(body.principal));
+        }
+        case "purge": {
+          this.tickets.clear();
+          this.channelBlockHost = this.channelDocumentHost = null;
+          this.rehydrated = null;
+          this.chunkMeta = { doc: [0, undefined], base: [0, undefined], manifest: [0, undefined] };
+          for (const s of this.ctx.getWebSockets()) { try { s.close(4004, "Removed"); } catch { /* closed */ } }
+          await this.ctx.storage.deleteAlarm();
+          await this.ctx.storage.deleteAll();
+          return Response.json({ purged: true });
+        }
+        default: return Response.json({ error: "Not found" }, { status: 404 });
       }
-      return Response.json({ error: "Not found" }, { status: 404 });
     } catch (error) {
       if (error instanceof ControlError) return postgresControlErrorResponse(error);
       const transient = transientFailure(error, () => ({ operation: "PageSession.fetch" }));
       if (transient) return failureResponse(transient);
       captureServerErrorDiagnostic("page.session.fetch", error, { pageId: this.pageId ?? undefined });
-      // The Hub's console logs are not always kept, so the editor sees what failed.
       const reason = error instanceof Error ? `${error.name}: ${error.message}`.slice(0, 300) : "unknown error";
-      return Response.json({ error: `Page session failed (${reason})`, code: "page_session_failed" },
-        { status: 500 });
+      return Response.json({ error: `Page session failed (${reason})`, code: "page_session_failed" }, { status: 500 });
+    }
+  }
+
+  private async handleEdit(request: Request): Promise<Response> {
+    const body = await request.json<{ spaceId: string; pageId: string; principal: PageSessionPrincipal; baseRevision: number; body: string; conversationIds: string[]; removePrograms?: string[]; cursorAnchor?: PageEditCursorAnchor | null }>();
+    await this.bindAndPersist(body.spaceId, body.pageId);
+    await this.ready(body.principal);
+    try {
+      const result = await this.session.submitEdit(body.principal, body);
+      await this.settle();
+      let waited: ReturnType<typeof setTimeout> | undefined;
+      await Promise.race([Promise.all([this.programsSyncing, this.factsSyncing]), new Promise<void>((r) => { waited = setTimeout(r, PROGRAMS_ANSWER_MS); })]);
+      clearTimeout(waited);
+      if (Array.isArray(result.scheduleProblems)) {
+        const note = JSON.parse(pageSessionPlanEditScheduleNoteJson(
+          Boolean(this.programsProblem), this.programsProblem ?? "", this.programsFound !== null,
+          this.programsFound?.key ?? "", this.programsSynced ?? "", this.programsSynced !== null,
+        )) as { action: string; source?: string; problem?: string };
+        if (note.action === "push_problem") result.scheduleProblems.push({ source: note.source!, problem: note.problem! });
+        else if (note.action === "push_found" && this.programsFound) result.scheduleProblems.push(...this.programsFound.problems);
+      }
+      this.later(this.summaryDue());
+      return Response.json(result);
+    } catch (error) {
+      if (error instanceof PageSessionConflict) return Response.json({ error: error.message, code: "page_revision_conflict", detail: { headRevision: error.headRevision, body: error.body } }, { status: 409 });
+      if (error instanceof PageSessionProgramGuardError) return Response.json({ error: error.message, code: "page_program_edit_blocked", detail: { violations: error.violations } }, { status: 422 });
+      if (error instanceof PageSessionBloatGrowthError) return Response.json({ error: error.message, code: error.code, detail: error.detail }, { status: 422 });
+      throw error;
     }
   }
 
@@ -908,133 +522,64 @@ export class RelayPageSession extends DurableObject<Env> {
     if (!ticket) return new Response("Invalid page session ticket", { status: 401 });
     if (this.ctx.getWebSockets().length >= MAX_CONNECTIONS) return new Response("Page session is full", { status: 503 });
     await this.ready(ticket.principal);
-    const pair = new WebSocketPair();
-    const [client, server] = [pair[0], pair[1]];
-    const attachment: Attachment = { connectionId: crypto.randomUUID(), spaceId: ticket.spaceId,
-      pageId: ticket.pageId, principal: ticket.principal, canEdit: ticket.canEdit,
-      ...(ticket.coWriter ? { coWriter: true } : {}), ...(ticket.streams ? { streams: true } : {}),
-      ...(ticket.acknowledged ? { acknowledged: true } : {}),
-      ...(ticket.reportsStart ? { reportsStart: true } : {}) };
-    server.serializeAttachment(attachment);
-    this.ctx.acceptWebSocket(server);
+    const wsPair = new WebSocketPair();
+    const { json, shielded } = shieldJson(ticket);
+    const attachment = unshieldValue(JSON.parse(pageSessionBuildAttachmentJson(crypto.randomUUID(), json)) as Attachment, shielded);
+    wsPair[1].serializeAttachment(attachment);
+    this.ctx.acceptWebSocket(wsPair[1]);
     if (attachment.coWriter && attachment.principal.conversationId) this.waking.delete(attachment.principal.conversationId);
-    this.session.connect({ id: attachment.connectionId, principal: attachment.principal, canEdit: attachment.canEdit,
+    this.session.connect({
+      id: attachment.connectionId, principal: attachment.principal, canEdit: attachment.canEdit,
       coWriter: attachment.coWriter === true, streams: attachment.streams === true,
       acknowledged: attachment.acknowledged === true, reportsStart: attachment.reportsStart === true,
-      initialInput: ticket.initialInput });
+      initialInput: ticket.initialInput,
+    });
     await this.scheduleAlarm(REVALIDATE_MS);
-    const protocol = request.headers.get("sec-websocket-protocol")?.split(",")[0]?.trim();
-    return new Response(null, { status: 101, webSocket: client,
-      ...(protocol ? { headers: { "sec-websocket-protocol": protocol } } : {}) });
+    const subprotocol = request.headers.get("sec-websocket-protocol")?.split(",")[0]?.trim();
+    return new Response(null, { status: 101, webSocket: wsPair[0], ...(subprotocol ? { headers: { "sec-websocket-protocol": subprotocol } } : {}) });
   }
 
   private async onSocketMessage(socket: WebSocket, message: string | ArrayBuffer): Promise<void> {
-    if (isChannelBlockSocket(socket)) {
-      await this.getChannelBlockHost().onSocketMessage(socket, message);
-      return;
-    }
-    if (isChannelDocumentSocket(socket)) {
-      await this.getChannelDocumentHost().onSocketMessage(socket, message);
-      return;
-    }
+    if (isChannelBlockSocket(socket)) return void await this.getChannelBlockHost().onSocketMessage(socket, message);
+    if (isChannelDocumentSocket(socket)) return void await this.getChannelDocumentHost().onSocketMessage(socket, message);
     const attachment = socket.deserializeAttachment() as Attachment | null;
     if (!attachment || typeof message === "string") return;
     await this.ready();
-    try {
-      this.session.receive(attachment.connectionId, new Uint8Array(message));
-    } catch {
-      socket.close(1003, "Invalid page session frame");
-      return;
-    }
-    this.later(
-      this.session.flushPersist().catch((error: unknown) => {
-        captureServerErrorDiagnostic("page.session.persist", error, { pageId: this.pageId ?? undefined });
-      }),
-    );
-    if (this.session.hasPendingEdits) {
-      await this.ctx.storage.delete(PAGE_COMMIT_RETRY_KEY);
-      await this.scheduleAlarm(COMMIT_IDLE_MS);
-    }
+    try { this.session.receive(attachment.connectionId, new Uint8Array(message)); } catch { return void socket.close(1003, "Invalid page session frame"); }
+    this.later(this.session.flushPersist().catch((e: unknown) => captureServerErrorDiagnostic("page.session.persist", e, { pageId: this.pageId ?? undefined })));
+    await this.schedulePendingCommit();
   }
 
   private async onSocketClose(socket: WebSocket): Promise<void> {
-    if (isChannelBlockSocket(socket)) {
-      await this.getChannelBlockHost().onSocketClose(socket);
-      return;
-    }
-    if (isChannelDocumentSocket(socket)) {
-      await this.getChannelDocumentHost().onSocketClose(socket);
-      return;
-    }
+    if (isChannelBlockSocket(socket)) return void await this.getChannelBlockHost().onSocketClose(socket);
+    if (isChannelDocumentSocket(socket)) return void await this.getChannelDocumentHost().onSocketClose(socket);
     const attachment = socket.deserializeAttachment() as Attachment | null;
     await this.ready();
     if (attachment) this.session.disconnect(attachment.connectionId);
-    // Ensure any in-flight keystroke snapshot finishes persisting before settle()
-    // so a refused or transient commit failure cannot lose the last edit on eviction.
     if (typeof this.session.flushPersist === "function") {
-      await this.session.flushPersist().catch((error: unknown) => {
-        captureServerErrorDiagnostic("page.session.persist", error, { pageId: this.pageId ?? undefined });
-      });
+      await this.session.flushPersist().catch((e: unknown) => captureServerErrorDiagnostic("page.session.persist", e, { pageId: this.pageId ?? undefined }));
     }
     await this.settle();
-    // The last person leaving is when a page they edited gets its summary.
     this.later(this.summaryDue(socket));
   }
-
-  /**
-   * Starts the page's summary when its head has none, nobody is editing it by
-   * hand and no summary is already being written. A person in the editor
-   * commits every few seconds, so their page is summarised once, when the
-   * last of them leaves; an Agent's edit is summarised at once. One at a time:
-   * a change during a summary is picked up when that summary ends.
-   */
-  /**
-   * The page's programs are its `norn run` blocks: a revision that changed
-   * them is synced as whoever wrote it, after the commit, one sync at a time.
-   * The event that committed the revision waits for its sync, so the sync runs
-   * while the session is certainly alive, and whoever saved is told when the
-   * programs could not be started.
-   */
-  private programsSynced: string | null = null;
-  private programsSyncing: Promise<void> = Promise.resolve();
-  private factsSyncing: Promise<void> = Promise.resolve();
-  /** Why the page's programs are not yet what its text says; null once a sync succeeded. */
-  private programsProblem: string | null = null;
-  /** What the last sync that succeeded found wrong with blocks, for the text it synced (`key`). */
-  private programsFound: { key: string; problems: PageScheduleProblem[] } | null = null;
 
   private factsChanged(principal: PageSessionPrincipal): void {
     const editorConversationId = principal.kind === "agent" ? principal.conversationId : undefined;
     this.factsSyncing = this.factsSyncing.then(() =>
-      syncPageFacts(this.env, {
-        spaceId: this.need("space"),
-        pageId: this.need("page"),
-        ...(editorConversationId ? { editorConversationId } : {}),
-      }).catch((error: unknown) => {
-        captureServerErrorDiagnostic("page.facts.sync", error, { pageId: this.pageId ?? undefined });
-      }));
+      syncPageFacts(this.env, { spaceId: this.need("space"), pageId: this.need("page"), ...(editorConversationId ? { editorConversationId } : {}) })
+        .catch((e: unknown) => { captureServerErrorDiagnostic("page.facts.sync", e, { pageId: this.pageId ?? undefined }); }));
     this.later(this.factsSyncing);
   }
 
   private programsChanged(principal: PageSessionPrincipal, body: string): void {
-    // The first revision this session commits is synced whatever it holds: a block removed while
-    // the session was away is seen only by reading the page's programs. After that, only a change syncs.
     const key = pageProgramsKey(body);
-    if (key === this.programsSynced) return;
     const userId = principal.kind === "agent" ? principal.ownerUserId ?? "" : principal.id;
-    if (!userId) return;
+    if (key === this.programsSynced || !userId) return;
     this.programsSynced = key;
     this.programsSyncing = this.programsSyncing.then(() => this.syncPrograms(userId, 0));
     this.later(this.programsSyncing);
   }
 
-  /**
-   * Makes the page's programs what its saved text says. What is owed is
-   * stored before the work and cleared only when it is done, with an alarm
-   * set: a sync that failed, that hung, or that the session did not live to
-   * finish is made again from the alarm until it succeeds. Syncing twice
-   * starts nothing twice. Never rejects.
-   */
   private async syncPrograms(userId: string, attempt: number): Promise<void> {
     let timer: ReturnType<typeof setTimeout> | undefined;
     const key = this.programsSynced;
@@ -1049,31 +594,21 @@ export class RelayPageSession extends DurableObject<Env> {
       this.programsProblem = null;
       this.programsFound = key === null ? null : { key, problems };
     } catch (error) {
-      // The next revision that touches a program syncs again, and so does the alarm.
       this.programsSynced = null;
       this.programsProblem = error instanceof Error ? error.message : String(error);
       captureServerErrorDiagnostic("page.programs.sync", error, { pageId: this.pageId ?? undefined, attempt });
-      await this.scheduleAlarm(Math.min(PROGRAMS_RETRY_MS * 2 ** Math.min(attempt, 6), 15 * 60_000)).catch(() => undefined);
-    } finally {
-      clearTimeout(timer);
-    }
+      await this.scheduleAlarm(pageSessionProgramsRetryDelayMs(attempt)).catch(() => undefined);
+    } finally { clearTimeout(timer); }
   }
 
-  /** The sync a session owes from before: one that failed, or one it did not live to finish. */
   private async programsOwed(): Promise<void> {
     const due = await this.ctx.storage.get<ProgramsDue>("programsDue");
     if (!due) return;
-    this.programsSyncing = this.programsSyncing.then(async () => {
-      // A sync made meanwhile, by a newer revision, has settled what was owed.
-      if (await this.ctx.storage.get<ProgramsDue>("programsDue")) await this.syncPrograms(due.userId, due.attempt + 1);
-    });
+    this.programsSyncing = this.programsSyncing.then(async () => { if (await this.ctx.storage.get<ProgramsDue>("programsDue")) await this.syncPrograms(due.userId, due.attempt + 1); });
     await this.programsSyncing;
   }
 
-  /** Work that outlives the call that started it; a test's context may not retain it. */
-  private later(task: Promise<unknown>): void {
-    try { this.ctx.waitUntil(task); } catch { void task; }
-  }
+  private later(task: Promise<unknown>): void { try { this.ctx.waitUntil(task); } catch { void task; } }
 
   private summaryDue(leaving?: WebSocket): Promise<void> {
     if (this.summaryStarting) return this.summaryStarting.then(() => this.summaryDue(leaving));
@@ -1083,59 +618,28 @@ export class RelayPageSession extends DurableObject<Env> {
 
   private async startSummaryDue(leaving?: WebSocket): Promise<void> {
     try {
-      if (!this.spaceId || !this.pageId) return;
-      if (this.people(leaving)) return;
+      const hasPeople = this.ctx.getWebSockets().some((s) => { const a = s.deserializeAttachment() as Attachment | null; return s !== leaving && a !== null && a.principal.kind === "user" && a.coWriter !== true; });
       const last = await this.ctx.storage.get<SummaryExecution>("summary");
-      if (last && !last.ended && Date.now() - last.startedAt < SUMMARY_EXECUTION_MS) return;
-      const started = await startPageSummary(this.env, { spaceId: this.spaceId, pageId: this.pageId,
-        ...(last ? { triedRevision: last.revision } : {}) });
-      if (started.started) {
-        await this.ctx.storage.put("summary", { requestId: started.requestId, revision: started.revision,
-          startedAt: Date.now() } satisfies SummaryExecution);
-      }
-    } catch (error) {
-      captureServerErrorDiagnostic("page.summary.start", error, { pageId: this.pageId ?? undefined });
-    }
+      const plan = JSON.parse(pageSessionPlanSummaryDueJson(Boolean(this.spaceId && this.pageId), hasPeople, Boolean(last), Boolean(last?.ended), last?.startedAt ?? 0, last?.revision ?? 0, Date.now())) as { shouldStart: boolean; hasTriedRevision?: boolean; triedRevision?: number };
+      if (!plan.shouldStart) return;
+      const started = await startPageSummary(this.env, { spaceId: this.spaceId!, pageId: this.pageId!, ...(plan.hasTriedRevision ? { triedRevision: plan.triedRevision } : {}) });
+      if (started.started) await this.ctx.storage.put("summary", { requestId: started.requestId, revision: started.revision, startedAt: Date.now() } satisfies SummaryExecution);
+    } catch (error) { captureServerErrorDiagnostic("page.summary.start", error, { pageId: this.pageId ?? undefined }); }
   }
 
-  /** Whether a person (not an Agent's co-writer) is on the page, besides one leaving. */
-  private people(leaving?: WebSocket): boolean {
-    return this.ctx.getWebSockets().some((socket) => {
-      const attachment = socket.deserializeAttachment() as Attachment | null;
-      return socket !== leaving && attachment !== null && isPerson(attachment);
-    });
-  }
-
-  /**
-   * A person typed. Co-writing stays until they stop it (pages-live-document.md §4.2). An Agent that is
-   * not on the page — asleep, or told to leave by an older Hub — is woken, once, until its socket arrives.
-   */
   private onPeopleTyped(): void {
     this.wakeAgain = true;
     if (this.wakeRunning) return;
     this.wakeRunning = true;
-    this.later(this.drainWake());
-  }
-
-  private async drainWake(): Promise<void> {
-    try {
-      while (this.wakeAgain) {
-        this.wakeAgain = false;
-        await this.wakeMissing();
-      }
-    } finally {
-      this.wakeRunning = false;
-      if (this.wakeAgain) this.onPeopleTyped();
-    }
+    this.later((async () => {
+      try { while (this.wakeAgain) { this.wakeAgain = false; await this.wakeMissing(); } }
+      finally { this.wakeRunning = false; if (this.wakeAgain) this.onPeopleTyped(); }
+    })());
   }
 
   private connectedCoWriters(): Set<string> {
     const present = new Set<string>();
-    for (const socket of this.ctx.getWebSockets()) {
-      const attachment = socket.deserializeAttachment() as Attachment | null;
-      const conversationId = attachment?.coWriter ? attachment.principal.conversationId : undefined;
-      if (conversationId) present.add(conversationId);
-    }
+    for (const s of this.ctx.getWebSockets()) { const a = s.deserializeAttachment() as Attachment | null; if (a?.coWriter && a.principal.conversationId) present.add(a.principal.conversationId); }
     return present;
   }
 
@@ -1144,113 +648,62 @@ export class RelayPageSession extends DurableObject<Env> {
     const present = this.connectedCoWriters();
     for (const id of present) this.waking.delete(id);
     let due: Array<{ conversationId: string; startedByUserId: string; ended: boolean }>;
-    try {
-      due = await pages(this.env).coWritersToWake({ requestId: crypto.randomUUID(), spaceId: this.spaceId,
-        pageId: this.pageId });
-    } catch (error) {
-      captureServerErrorDiagnostic("page.co_writers.list", error, { pageId: this.pageId ?? undefined });
-      return;
-    }
-    for (const co of due) {
-      if (present.has(co.conversationId) || this.waking.has(co.conversationId)) continue;
-      // Reserved before the await: the socket can arrive while the tell is in flight, and that arrival
-      // clears the reservation. Adding it afterwards would hide a co-writer that had already joined.
+    try { due = await pages(this.env).coWritersToWake({ requestId: crypto.randomUUID(), spaceId: this.spaceId, pageId: this.pageId }); }
+    catch (error) { return void captureServerErrorDiagnostic("page.co_writers.list", error, { pageId: this.pageId ?? undefined }); }
+    for (const co of JSON.parse(pageSessionPlanWakeMissingJson(JSON.stringify([...present]), JSON.stringify([...this.waking]), JSON.stringify(due))) as typeof due) {
       this.waking.add(co.conversationId);
       try {
-        if (co.ended) await pages(this.env).reopenCoWriting({ requestId: crypto.randomUUID(), spaceId: this.spaceId,
-          pageId: this.pageId, conversationId: co.conversationId });
-        await tellPageCoWriter(this.env, { spaceId: this.spaceId, pageId: this.pageId, conversationId: co.conversationId,
-          userId: co.startedByUserId, active: true });
+        if (co.ended) await pages(this.env).reopenCoWriting({ requestId: crypto.randomUUID(), spaceId: this.spaceId, pageId: this.pageId, conversationId: co.conversationId });
+        await tellPageCoWriter(this.env, { spaceId: this.spaceId, pageId: this.pageId, conversationId: co.conversationId, userId: co.startedByUserId, active: true });
       } catch (error) {
         this.waking.delete(co.conversationId);
-        captureServerErrorDiagnostic("page.co_writers.wake", error, {
-          pageId: this.pageId ?? undefined,
-          conversationId: co.conversationId,
-        });
+        captureServerErrorDiagnostic("page.co_writers.wake", error, { pageId: this.pageId ?? undefined, conversationId: co.conversationId });
         continue;
       }
       if (this.connectedCoWriters().has(co.conversationId)) this.waking.delete(co.conversationId);
     }
   }
 
-
-  /**
-   * With nobody connected, commit. The document keeps its CRDT identity in
-   * storage, so a client that reconnects later with its own replica merges
-   * into the same document instead of a fresh copy of the same text.
-   */
   private async settle(options?: { skipCommit?: boolean; retryTransient?: boolean }): Promise<void> {
-    if (this.ctx.getWebSockets().length) return;
-    let retryTransient = options?.retryTransient ?? false;
-    if (!options?.skipCommit) {
-      retryTransient = await this.commitPending();
-    }
-    // A Hub that used to end co-writing when people left may still have that alarm stored.
+    const sockets = this.ctx.getWebSockets().length;
+    if (sockets > 0) return;
+    const retryTransient = options?.skipCommit ? (options.retryTransient ?? false) : await this.commitPending();
     await this.ctx.storage.delete("peopleLeft");
-    if (this.session.hasPendingEdits && retryTransient) {
-      const retries = (await this.ctx.storage.get<number>(PAGE_COMMIT_RETRY_KEY)) ?? 0;
-      if (retries < PAGE_COMMIT_RETRY_MAX_ATTEMPTS) {
-        const delayMs = PAGE_COMMIT_RETRY_BASE_MS * (2 ** retries);
-        await this.ctx.storage.put(PAGE_COMMIT_RETRY_KEY, retries + 1);
-        await this.scheduleAlarm(delayMs);
-        return;
-      }
-    }
+    const plan = JSON.parse(pageSessionPlanSettleJson(
+      sockets, this.session.hasPendingEdits, retryTransient,
+      (await this.ctx.storage.get<number>(PAGE_COMMIT_RETRY_KEY)) ?? 0, Boolean(await this.ctx.storage.get("programsDue")),
+    )) as { action: string; nextRetries?: number; delayMs?: number; deleteAlarm?: boolean };
+    if (plan.action === "schedule_retry") { await this.ctx.storage.put(PAGE_COMMIT_RETRY_KEY, plan.nextRetries!); return void await this.scheduleAlarm(plan.delayMs!); }
     await this.ctx.storage.delete(PAGE_COMMIT_RETRY_KEY);
-    if (!(await this.ctx.storage.get("programsDue"))) await this.ctx.storage.deleteAlarm();
+    if (plan.deleteAlarm) await this.ctx.storage.deleteAlarm();
   }
 
-  /**
-   * A refused commit (no Agent credits left, a Free allowance used up, a page
-   * over its size) keeps its edits pending for a later commit; it never stops
-   * the alarm that re-authorizes open connections.
-   * Returns `true` only when a transient failure should be retried via bounded alarm backoff.
-   */
   private async commitPending(): Promise<boolean> {
     let transient = false;
-    try {
-      await this.session.commit();
-      await this.ctx.storage.delete(PAGE_COMMIT_RETRY_KEY);
-    } catch (error) {
-      const permanentRefusal =
-        error instanceof PageControlError
-        && error.status < 500
-        && error.status !== 408
-        && error.status !== 429;
-      if (!permanentRefusal) {
+    try { await this.session.commit(); await this.ctx.storage.delete(PAGE_COMMIT_RETRY_KEY); } catch (error) {
+      const isPageErr = error instanceof PageControlError;
+      if (pageSessionClassifyCommitError(isPageErr, isPageErr ? error.status : 500, isPageErr ? error.code : "") === "transient") {
         transient = true;
         captureServerErrorDiagnostic("page.session.commit", error, { pageId: this.pageId ?? undefined });
       }
     }
-    // The event that committed waits for the programs and facts the revision changed.
     await Promise.all([this.programsSyncing, this.factsSyncing]);
     return transient;
   }
 
-  /**
-   * Removes the page in the session's write order. The removal's intent,
-   * with who asked for it, is stored first; the session's storage is dropped
-   * only once PostgreSQL confirms the page row is gone. A retry or the alarm
-   * resumes an interrupted removal from its intent.
-   */
   private async remove(principal: PageSessionPrincipal): Promise<{ removed: boolean }> {
-    await this.ctx.storage.put({ identity: { spaceId: this.need("space"), pageId: this.need("page") },
-      removing: { principal } });
+    await this.ctx.storage.put({ identity: { spaceId: this.need("space"), pageId: this.need("page") }, removing: { principal } });
     await this.ctx.storage.setAlarm(Date.now() + REVALIDATE_MS);
     return this.session.end(async () => {
-      const repository = pages(this.env);
-      const identity = { requestId: crypto.randomUUID(), spaceId: this.need("space"), pageId: this.need("page") };
+      const repository = pages(this.env), identity = { requestId: crypto.randomUUID(), spaceId: this.need("space"), pageId: this.need("page") };
       try {
         if (await repository.exists(identity)) {
           const removed = await repository.remove({ ...identity, principal: pagePrincipalFromSession(principal) });
-          for (const channelId of removed.programChannels ?? []) await wakeAgentLaunchCoordinator(this.env, channelId, ["norn"]);
+          for (const ch of removed.programChannels ?? []) await wakeAgentLaunchCoordinator(this.env, ch, ["norn"]);
           await syncPageFacts(this.env, { spaceId: identity.spaceId, pageId: identity.pageId, deleted: true }).catch(() => undefined);
         }
-      } catch (error) {
-        await this.ctx.storage.delete("removing");
-        throw error;
-      }
-      for (const socket of this.ctx.getWebSockets()) socket.close(4004, "Page removed");
+      } catch (error) { await this.ctx.storage.delete("removing"); throw error; }
+      for (const s of this.ctx.getWebSockets()) s.close(4004, "Page removed");
       await this.ctx.storage.deleteAll();
       return { removed: true };
     });
@@ -1262,65 +715,51 @@ export class RelayPageSession extends DurableObject<Env> {
       if (this.ctx.getWebSockets().some(isChannelDocumentSocket)) await this.scheduleAlarm(REVALIDATE_MS);
       return;
     }
-    if (await this.getChannelBlockHost().isChannelBlockAlarm()) {
-      await this.getChannelBlockHost().onAlarm();
-      return;
-    }
+    if (await this.getChannelBlockHost().isChannelBlockAlarm()) return void await this.getChannelBlockHost().onAlarm();
     const removing = await this.ctx.storage.get<{ principal: PageSessionPrincipal }>("removing");
     if (removing) {
       const identity = await this.ctx.storage.get<{ spaceId: string; pageId: string }>("identity");
       if (identity) this.bind(identity.spaceId, identity.pageId);
-      await this.remove(removing.principal).catch(() => undefined);
-      return;
+      return void await this.remove(removing.principal).catch(() => undefined);
     }
     await this.ready();
-    const commitRetryTransient = await this.commitPending();
+    const retryTransient = await this.commitPending();
     await this.programsOwed();
     await this.ctx.storage.delete("peopleLeft");
     await this.revalidateOpenSockets();
-    // The fired alarm is spent; one set above for co-writing that waits to end may come sooner.
     if (this.ctx.getWebSockets().length) await this.scheduleAlarm(REVALIDATE_MS);
-    else await this.settle({ skipCommit: true, retryTransient: commitRetryTransient });
+    else await this.settle({ skipCommit: true, retryTransient });
   }
 
-  // Access changes reach open connections: re-authorize each distinct principal.
-  // Access is the read check without the page's text, which a verdict never needs.
   private async revalidateOpenSockets(): Promise<void> {
     const sockets = this.ctx.getWebSockets();
     if (sockets.length === 0) return;
+    const attachments = sockets.map((s) => s.deserializeAttachment() as Attachment | null);
+    const socketsJson = shieldJson(attachments).json;
+    const keyPlan = JSON.parse(pageSessionPlanRevalidateKeysJson(socketsJson)) as { checks: Array<{ key: string; socketIndex: number }>; socketKeys: string[] };
     const repository = pages(this.env);
-    const verdicts = new Map<string, { canRead: boolean; canEdit: boolean }>();
-    for (const socket of sockets) {
-      const attachment = socket.deserializeAttachment() as Attachment | null;
-      if (!attachment) continue;
-      const key = `${attachment.principal.kind}:${attachment.principal.id}:${attachment.principal.runProof?.runId ?? ""}`;
-      if (!verdicts.has(key)) {
-        try {
-          const { canEdit } = await repository.access({ requestId: crypto.randomUUID(), spaceId: attachment.spaceId,
-            pageId: attachment.pageId, principal: pagePrincipalFromSession(attachment.principal) });
-          verdicts.set(key, { canRead: true, canEdit });
-        } catch (error) {
-          if (!(error instanceof PageControlError) || error.status >= 500) continue;
-          verdicts.set(key, { canRead: false, canEdit: false });
-        }
+    const verdicts: Record<string, { canRead: boolean; canEdit: boolean }> = {};
+    for (const check of keyPlan.checks) {
+      const att = attachments[check.socketIndex];
+      if (!att) continue;
+      try {
+        const { canEdit } = await repository.access({ requestId: crypto.randomUUID(), spaceId: att.spaceId, pageId: att.pageId, principal: pagePrincipalFromSession(att.principal) });
+        verdicts[check.key] = { canRead: true, canEdit };
+      } catch (error) {
+        if (error instanceof PageControlError && error.status < 500) verdicts[check.key] = { canRead: false, canEdit: false };
       }
-      const verdict = verdicts.get(key);
-      if (!verdict) continue;
-      if (!verdict.canRead) {
+    }
+    for (const act of JSON.parse(pageSessionPlanRevalidateActionsJson(socketsJson, JSON.stringify(keyPlan.socketKeys), JSON.stringify(verdicts))) as Array<{ kind: string; socketIndex: number; connectionId: string; canEdit?: boolean }>) {
+      const socket = sockets[act.socketIndex], att = attachments[act.socketIndex];
+      if (!socket || !att) continue;
+      if (act.kind === "revoke") {
         try { socket.send(encodeNotice({ type: "access", canRead: false })); } catch { /* closed */ }
         socket.close(4003, "Page access revoked");
-        this.session.disconnect(attachment.connectionId);
-        continue;
-      }
-      if (verdict.canEdit !== attachment.canEdit) {
-        socket.serializeAttachment({ ...attachment, canEdit: verdict.canEdit });
-        this.session.setCanEdit(attachment.connectionId, verdict.canEdit);
+        this.session.disconnect(act.connectionId);
+      } else if (act.kind === "update_can_edit") {
+        socket.serializeAttachment({ ...att, canEdit: Boolean(act.canEdit) });
+        this.session.setCanEdit(act.connectionId, Boolean(act.canEdit));
       }
     }
   }
-}
-
-/** A person on the page, as against an Agent's runtime co-writing it. */
-function isPerson(attachment: Attachment): boolean {
-  return attachment.principal.kind === "user" && attachment.coWriter !== true;
 }
