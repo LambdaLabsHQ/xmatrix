@@ -27,6 +27,8 @@ import {
 import { encodeMbtSentinelJson, plainRecord } from "./plain-record.js";
 
 export const VOICE_BLOCK_METADATA_KEY = "voiceBlock" as const;
+/** @testonly */
+export const VOICE_TRANSCRIPT_HEADER = "**Voice transcript**" as const;
 export const DEFAULT_VOICE_SILENCE_SPLIT_MS = 180_000;
 
 export type VoiceSessionMode = "global" | "channel";

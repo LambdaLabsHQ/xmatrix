@@ -13,6 +13,7 @@ import {
   routingDefaultCatalogIndices,
   routingExclusionText as mbtRoutingExclusionText,
   routingExtractProviderUsageJson,
+  routingFailureText as mbtRoutingFailureText,
   routingFailureTextEntries,
   routingHarnessLabel as mbtRoutingHarnessLabel,
   routingHostObservedRequirements,
@@ -25,6 +26,7 @@ import {
   routingParseMachineResourcesJson,
   routingParsePresentedDecisionJson,
   routingParseRequirementsJson,
+  routingQuotaResetTimeJson,
   routingQuotaScopeConstrains as mbtRoutingQuotaScopeConstrains,
   routingQuotaText as mbtRoutingQuotaText,
 } from "#mbt/collab_routing";
@@ -293,6 +295,11 @@ export function isKnownRoutingFailureCode(code: OpaqueErrorCode | string | undef
   return Boolean(raw && routingLookupFailureText(raw) !== undefined);
 }
 
+/** @testonly */
+export function routingFailureText(code: OpaqueErrorCode | string | undefined): string {
+  return mbtRoutingFailureText(code === undefined ? undefined : rawErrorCodeForTransport(code));
+}
+
 export function routingDecisionCopy(decision: {
   source: string;
   rows?: readonly RoutingChoiceRow[];
@@ -375,6 +382,11 @@ export const ROUTING_QUOTA_MAX_CLOCK_SKEW_MS = 5 * 60_000;
 
 export function clampRoutingQuotaObservedTime(observed: number, now: number): number | undefined {
   return routingClampObservedMs(observed, now, ROUTING_QUOTA_MAX_CLOCK_SKEW_MS);
+}
+
+/** @testonly */
+export function routingQuotaResetTime(value: unknown): number {
+  return routingQuotaResetTimeJson(encodeMbtSentinelJson(value));
 }
 
 export function routingQuotaScopeConstrains(

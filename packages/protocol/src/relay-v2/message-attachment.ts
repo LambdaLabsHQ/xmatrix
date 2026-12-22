@@ -37,6 +37,8 @@ export const RELAY_V2_BLOB_UPLOAD_PART_STATE_HEADER =
  * staying below the 100 MB Cloudflare Worker request body limit.
  */
 export const RELAY_V2_BLOB_PART_BYTES = 64 * 1024 * 1024;
+/** @testonly */
+export const RELAY_V2_BLOB_FAST_PART_BYTES = 8 * 1024 * 1024;
 /** R2's own ceiling on the parts of one multipart upload. */
 export const RELAY_V2_BLOB_MAX_PARTS = 10_000;
 /**

@@ -11,6 +11,7 @@ import {
   extractRichDiffRawJsonMbt,
   finalizeWordMergeJsonMbt,
   finishRichDiffReconcileJsonMbt,
+  pageDiffNodePlainTextJsonMbt,
   prepareWordMergeJsonMbt,
   sharedWordsStatsJsonMbt,
 } from "#mbt/page_diff_cards";
@@ -110,6 +111,12 @@ function allMarked(node: PageDocumentJsonNode, mark: "inserted" | "deleted"): Mu
     const json = cloneJson(child);
     return { ...json, marks: [{ type: mark }, ...(json.marks ?? [])] };
   });
+}
+
+/** Reader-facing plain text of a diff JSON node, excluding `deleted` spans unless the whole node is removed. */
+/** @testonly */
+export function pageDiffNodePlainText(node: PageDiffJsonNode, options?: { readonly includeDeleted?: boolean }): string {
+  return pageDiffNodePlainTextJsonMbt(JSON.stringify(node), options?.includeDeleted ?? false);
 }
 
 interface MergedWords { content: MutableJson[]; alike: number }

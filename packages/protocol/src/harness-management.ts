@@ -288,16 +288,19 @@ export function parseHarnessActionResult(value: unknown, issued: HarnessActionRe
 export function harnessActionAvailable(management: HarnessManagement | undefined, action: HarnessAction): boolean {
   if (!management) return false;
   return harnessActionAvailableCore(
-    management.install.unix !== null || management.install.windows !== null,
-    management.update.unix !== null || management.update.windows !== null,
-    management.uninstall.unix !== null || management.uninstall.windows !== null,
+    management.install?.unix !== null && management.install?.unix !== undefined
+      || management.install?.windows !== null && management.install?.windows !== undefined,
+    management.update?.unix !== null && management.update?.unix !== undefined
+      || management.update?.windows !== null && management.update?.windows !== undefined,
+    management.uninstall?.unix !== null && management.uninstall?.unix !== undefined
+      || management.uninstall?.windows !== null && management.uninstall?.windows !== undefined,
     management.login !== undefined,
     management.accountLogin !== undefined,
     management.login?.logout !== undefined,
     management.quotaRead ?? "",
     management.quotaReset === true,
-    management.autoUpdate.behavior,
-    management.autoUpdate.controls.length > 0,
+    management.autoUpdate?.behavior ?? "",
+    (management.autoUpdate?.controls?.length ?? 0) > 0,
     action,
   );
 }
