@@ -1,17 +1,18 @@
+import { mctProjectJson } from "#mbt/voice_workspace_models";
 import {
+  encodeMbtSentinelJson,
+  unshieldLoneSurrogatesInValue,
   type PageCursorTrailEntry,
   type PageCursorTrailScope,
 } from "@xmatrix/protocol";
 import type { InlineRowCursorDescriptor, PlacedMemoryCursor } from "./channel-attention-projection";
 import {
-  earliestFlowMemoryMessageMs,
   parseFlowMemoryIsoMs,
-  resolveFlowMemoryOwnerMessageId,
   type FlowLinkedMemoryMessage,
 } from "./flow-linked-memory-model";
 import type { MemoryWindowActivity } from "./memory-activity-model";
-import { memoryEmbedTargetKey } from "./message-memory-embeds-model";
 
+/** @testonly */
 export const MAX_TRAIL_SLICES_PER_MESSAGE = 6;
 
 export interface ProjectedMemoryTrailItem {
@@ -41,10 +42,17 @@ export interface MemoryCursorTrailProjection {
   readonly activeCursorsByTargetKey: ReadonlyMap<string, readonly InlineRowCursorDescriptor[]>;
 }
 
-function targetKey(pageId: string, blockId: string): string {
-  const normalizedPageId = pageId.trim().toLowerCase();
-  const trimmed = blockId.trim();
-  return trimmed ? memoryEmbedTargetKey(normalizedPageId, trimmed) : normalizedPageId;
+type RawProjectedItem = Omit<ProjectedMemoryTrailItem, "activeCursors"> & {
+  readonly liveCursorIndices: readonly number[];
+};
+
+interface RawProjectionResult {
+  readonly slicesByMessageId: Record<string, readonly RawProjectedItem[]>;
+  readonly activeLiveItems: readonly RawProjectedItem[];
+  readonly trailCoveredPageIds: readonly string[];
+  readonly updatedTargetKeys: readonly string[];
+  readonly focusTextsByTargetKey: Record<string, readonly string[]>;
+  readonly activeCursorIndicesByTargetKey: Record<string, readonly number[]>;
 }
 
 /**
@@ -69,207 +77,97 @@ export function projectMemoryCursorTrail(input: {
   readonly pageTitleLookup?: ReadonlyMap<string, string>;
   readonly excludePageId?: string | null;
 }): MemoryCursorTrailProjection {
-  const {
-    trailEntries,
-    liveMemoryCursors,
-    messages,
-    hasOlderMessages = false,
-    editedSectionKeys = new Set<string>(),
-    editedWholePageIds = new Set<string>(),
-    editedPageIdsByMessage,
-    embeddedSectionKeys = new Set<string>(),
-    pageTitleLookup,
-    excludePageId = null,
-  } = input;
-
-  const activeMessages = messages.filter((message) => !message.recalled);
-  const timedMessages = activeMessages.map((message) => ({
-    message,
-    sentAtMs: parseFlowMemoryIsoMs(message.sentAt),
-  }));
-  const windowStartMs = earliestFlowMemoryMessageMs(timedMessages);
-  const lastMessageId = activeMessages.at(-1)?.id ?? null;
-
-  const trailCoveredPageIds = new Set<string>();
-  const knownPageTitles = new Map<string, string>(pageTitleLookup);
-  for (const entry of trailEntries) {
-    if (entry.pageId && entry.pageTitle) {
-      knownPageTitles.set(entry.pageId, entry.pageTitle);
+  const editedByMsgObj: Record<string, string[]> = {};
+  if (input.editedPageIdsByMessage) {
+    for (const [msgId, pageIds] of input.editedPageIdsByMessage) {
+      editedByMsgObj[msgId] = [...pageIds];
+    }
+  }
+  const pageTitleObj: Record<string, string> = {};
+  if (input.pageTitleLookup) {
+    for (const [pageId, title] of input.pageTitleLookup) {
+      pageTitleObj[pageId] = title;
     }
   }
 
-  type MutableItem = {
-    key: string;
-    pageId: string;
-    pageTitle: string;
-    blockId: string;
-    activity: MemoryWindowActivity;
-    scope: PageCursorTrailScope;
-    focusTexts: string[];
-    activeCursors: InlineRowCursorDescriptor[];
-    lastSeenAt: string;
+  const payload = {
+    hasOlderMessages: Boolean(input.hasOlderMessages),
+    excludePageId: input.excludePageId ?? null,
+    editedSectionKeys: input.editedSectionKeys ? [...input.editedSectionKeys] : [],
+    editedWholePageIds: input.editedWholePageIds ? [...input.editedWholePageIds] : [],
+    editedPageIdsByMessage: editedByMsgObj,
+    embeddedSectionKeys: input.embeddedSectionKeys ? [...input.embeddedSectionKeys] : [],
+    pageTitleLookup: pageTitleObj,
+    messages: input.messages.map((m) => ({
+      id: m.id,
+      recalled: Boolean(m.recalled),
+      sentAtMs: parseFlowMemoryIsoMs(m.sentAt),
+      editedAtMs: parseFlowMemoryIsoMs(m.editedAt),
+      isAgent: Boolean(m.isAgent),
+      senderInstanceId: m.senderInstanceId ?? "",
+      canOwnMemory: m.canOwnMemory !== false,
+    })),
+    trailEntries: input.trailEntries.map((e) => ({
+      pageId: e.pageId,
+      pageTitle: e.pageTitle,
+      blockId: e.blockId,
+      verb: e.verb,
+      scope: e.scope,
+      focusText: e.focusText ?? "",
+      actorKind: e.actorKind,
+      actorId: e.actorId,
+      createdAt: e.createdAt,
+      createdAtMs: parseFlowMemoryIsoMs(e.createdAt),
+    })),
+    liveMemoryCursors: input.liveMemoryCursors.map((live) => ({
+      pageId: live.pageId,
+      blockId: live.blockId,
+      verb: live.record.verb,
+      object: live.record.object ?? "",
+      sinceIso: new Date(live.record.since).toISOString(),
+    })),
   };
 
-  const slicesByMessageMut = new Map<string, Map<string, MutableItem>>();
-  const updatedTargetKeysMut = new Set<string>();
-  const focusTextsByTargetMut = new Map<string, string[]>();
-  const activeCursorsByTargetMut = new Map<string, InlineRowCursorDescriptor[]>();
-  const normalizedEmbeddedKeys = new Set<string>();
-  for (const rawKey of embeddedSectionKeys) {
-    const hash = rawKey.indexOf("#");
-    if (hash >= 0) {
-      normalizedEmbeddedKeys.add(memoryEmbedTargetKey(rawKey.slice(0, hash), rawKey.slice(hash + 1)));
-    }
-  }
-  const normalizedEditedKeys = new Set<string>();
-  for (const rawKey of editedSectionKeys) {
-    const hash = rawKey.indexOf("#");
-    if (hash >= 0) {
-      normalizedEditedKeys.add(memoryEmbedTargetKey(rawKey.slice(0, hash), rawKey.slice(hash + 1)));
-    }
-  }
+  const raw = unshieldLoneSurrogatesInValue(
+    JSON.parse(mctProjectJson(encodeMbtSentinelJson(payload))),
+  ) as RawProjectionResult;
 
-  for (const entry of trailEntries) {
-    if (!entry.pageId || entry.pageId === excludePageId) continue;
-    // Flow only expands updated Memory; read-only cursor trail events stay out of the Flow stream.
-    if (entry.verb !== "editing") continue;
-
-    const trimmedBlockId = entry.blockId.trim();
-    const key = targetKey(entry.pageId, trimmedBlockId);
-
-    if (trimmedBlockId) {
-      updatedTargetKeysMut.add(key);
-      if (entry.focusText) {
-        const focusList = focusTextsByTargetMut.get(key) ?? [];
-        if (!focusList.includes(entry.focusText) && focusList.length < 4) {
-          focusList.push(entry.focusText);
-          focusTextsByTargetMut.set(key, focusList);
-        }
-      }
-    }
-
-    const ownerId = resolveFlowMemoryOwnerMessageId(
-      parseFlowMemoryIsoMs(entry.createdAt),
-      timedMessages,
-      lastMessageId,
-      { kind: entry.actorKind, id: entry.actorId },
-      { hasOlderMessages, windowStartMs },
-    );
-    if (!ownerId) {
-      continue;
-    }
-
-    // Deduplicate against inline MessageMemoryEmbeds and PageEditCard so an edited page/section never renders twice.
-    if (trimmedBlockId && normalizedEmbeddedKeys.has(key)) {
-      trailCoveredPageIds.add(entry.pageId);
-      continue;
-    }
-    if (
-      normalizedEditedKeys.has(key)
-      || editedPageIdsByMessage?.get(ownerId)?.has(entry.pageId)
-      || (!trimmedBlockId && editedWholePageIds.has(entry.pageId))
-    ) {
-      trailCoveredPageIds.add(entry.pageId);
-      continue;
-    }
-
-    trailCoveredPageIds.add(entry.pageId);
-
-    let bucket = slicesByMessageMut.get(ownerId);
-    if (!bucket) {
-      bucket = new Map();
-      slicesByMessageMut.set(ownerId, bucket);
-    }
-
-    const existing = bucket.get(key);
-    if (!existing) {
-      if (bucket.size >= MAX_TRAIL_SLICES_PER_MESSAGE) continue;
-      bucket.set(key, {
-        key,
-        pageId: entry.pageId,
-        pageTitle: entry.pageTitle,
-        blockId: trimmedBlockId,
-        activity: "updated",
-        scope: entry.scope,
-        focusTexts: entry.focusText ? [entry.focusText] : [],
-        activeCursors: [],
-        lastSeenAt: entry.createdAt,
-      });
-    } else {
-      existing.activity = "updated";
-      existing.scope = entry.scope;
-      if (entry.focusText && !existing.focusTexts.includes(entry.focusText) && existing.focusTexts.length < 4) {
-        existing.focusTexts.push(entry.focusText);
-      }
-      if (entry.createdAt > existing.lastSeenAt) {
-        existing.lastSeenAt = entry.createdAt;
-      }
-    }
-  }
-
-  // Follow the last placed updated slice for each target in document order.
-  const lastSliceByTarget = new Map<string, MutableItem>();
-  for (const message of activeMessages) {
-    for (const item of slicesByMessageMut.get(message.id)?.values() ?? []) {
-      lastSliceByTarget.set(item.key, item);
-    }
-  }
-
-  const activeLiveByKey = new Map<string, MutableItem>();
-
-  for (const live of liveMemoryCursors) {
-    if (!live.pageId || live.pageId === excludePageId) continue;
-    // Live Memory windows in Flow only open for active edits/writes, never read-only browsing.
-    if (live.record.verb !== "editing" && live.record.verb !== "writing") continue;
-
-    const key = targetKey(live.pageId, live.blockId);
-    const placed = lastSliceByTarget.get(key) ?? lastSliceByTarget.get(live.pageId.trim().toLowerCase());
-    if (placed) {
-      placed.activeCursors.push(live.descriptor);
-      continue;
-    }
-    if (live.blockId.trim() && normalizedEmbeddedKeys.has(key)) {
-      const list = activeCursorsByTargetMut.get(key) ?? [];
-      list.push(live.descriptor);
-      activeCursorsByTargetMut.set(key, list);
-      continue;
-    }
-    if (
-      normalizedEditedKeys.has(key)
-      || (!live.blockId.trim() && editedWholePageIds.has(live.pageId))
-    ) {
-      continue;
-    }
-    const liveSinceIso = new Date(live.record.since).toISOString();
-    const existing = activeLiveByKey.get(key);
-    if (existing) {
-      existing.activeCursors.push(live.descriptor);
-    } else {
-      activeLiveByKey.set(key, {
-        key,
-        pageId: live.pageId,
-        pageTitle: knownPageTitles.get(live.pageId) ?? "",
-        blockId: live.blockId,
-        activity: "updated",
-        scope: live.blockId ? "section" : "full",
-        focusTexts: live.record.object ? [live.record.object] : [],
-        activeCursors: [live.descriptor],
-        lastSeenAt: liveSinceIso,
-      });
-    }
-  }
+  const hydrateItem = (item: RawProjectedItem): ProjectedMemoryTrailItem => ({
+    key: item.key,
+    pageId: item.pageId,
+    pageTitle: item.pageTitle,
+    blockId: item.blockId,
+    activity: item.activity,
+    scope: item.scope,
+    focusTexts: item.focusTexts,
+    activeCursors: item.liveCursorIndices.map((idx) => input.liveMemoryCursors[idx]!.descriptor),
+    lastSeenAt: item.lastSeenAt,
+  });
 
   const slicesByMessageId = new Map<string, readonly ProjectedMemoryTrailItem[]>();
-  for (const [messageId, itemMap] of slicesByMessageMut) {
-    if (itemMap.size > 0) slicesByMessageId.set(messageId, [...itemMap.values()]);
+  for (const [msgId, items] of Object.entries(raw.slicesByMessageId)) {
+    slicesByMessageId.set(msgId, items.map(hydrateItem));
+  }
+
+  const focusTextsByTargetKey = new Map<string, readonly string[]>();
+  for (const [key, list] of Object.entries(raw.focusTextsByTargetKey)) {
+    focusTextsByTargetKey.set(key, list);
+  }
+
+  const activeCursorsByTargetKey = new Map<string, readonly InlineRowCursorDescriptor[]>();
+  for (const [key, indices] of Object.entries(raw.activeCursorIndicesByTargetKey)) {
+    activeCursorsByTargetKey.set(
+      key,
+      indices.map((idx) => input.liveMemoryCursors[idx]!.descriptor),
+    );
   }
 
   return {
     slicesByMessageId,
-    activeLiveItems: [...activeLiveByKey.values()],
-    trailCoveredPageIds,
-    updatedTargetKeys: updatedTargetKeysMut,
-    focusTextsByTargetKey: focusTextsByTargetMut,
-    activeCursorsByTargetKey: activeCursorsByTargetMut,
+    activeLiveItems: raw.activeLiveItems.map(hydrateItem),
+    trailCoveredPageIds: new Set(raw.trailCoveredPageIds),
+    updatedTargetKeys: new Set(raw.updatedTargetKeys),
+    focusTextsByTargetKey,
+    activeCursorsByTargetKey,
   };
 }

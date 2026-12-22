@@ -1146,8 +1146,6 @@ export function agentBusyTraceStaleActivity({
 
 /* busiestAgentInstance re-exported from formatters */
 
-export { isTraceDeltaPhase } from "./workspace-shell-presence";
-
 /** Center a toolbar within the main viewport's existing twelve-pixel gutter. */
 export function centeredToolbarPosition(avatar: Element, toolbarWidth: number) {
   const avatarRect = avatar.getBoundingClientRect();

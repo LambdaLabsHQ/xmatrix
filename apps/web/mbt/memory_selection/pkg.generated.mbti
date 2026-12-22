@@ -1,0 +1,576 @@
+// Generated using `moon info`, DON'T EDIT IT
+package "xmatrix/web_mbt/memory_selection"
+
+// Values
+pub fn alc_complete_launch_fragment(String, Int32, Int32, Bool, Int32, Bool, Bool, String) -> MbtLaunchCompletionEdit
+
+pub fn alc_filter_launch_candidate_indices(FixedArray[MbtLaunchCandidateFilterInput], String) -> FixedArray[Int32]
+
+pub fn alc_has_leading_horizontal_space(String) -> Bool
+
+pub fn alc_interleave_field_indices(FixedArray[String]) -> FixedArray[Int32]
+
+pub fn alc_is_summon_already_landed(Int32, Int32, FixedArray[MbtPendingSummonSpan]) -> Bool
+
+pub fn alc_launch_field_candidate_indices(FixedArray[MbtLaunchCandidateFilterInput], String) -> FixedArray[Int32]
+
+pub fn alc_launch_field_prefix(String) -> Bool
+
+pub fn alc_match_launch_field_candidate(String, Int32) -> MbtActiveLaunchField?
+
+pub fn alc_select_summon_at_completion(String, Int32, FixedArray[MbtSummonSpan]) -> Int32
+
+pub fn alc_summon_condition_indices(FixedArray[MbtLaunchCandidateFilterInput], String) -> FixedArray[Int32]
+
+pub fn alc_summon_start_indices(FixedArray[MbtLaunchCandidateFilterInput]) -> FixedArray[Int32]
+
+pub fn cs_collect_splittable_host_anchor_ends_json(String, String) -> String
+
+pub fn cs_collect_visible_hast_text_json(String) -> String
+
+pub fn cs_comment_anchor_style(String, Bool) -> String
+
+pub fn cs_emit_inline_comment_slots_json(String, String, String, String) -> String
+
+pub fn cs_extract_reading_focus_range(String, String) -> MbtTextRange?
+
+pub fn cs_extract_runs_and_code_spans_json(String, String?) -> String
+
+pub fn cs_normalize_raw_offset_for_lf(String, Int32) -> Int32
+
+pub fn cs_selection_background(String, Double) -> String
+
+pub fn cs_slice_hast_text_node_json(String, String, Int32, Int32) -> String
+
+pub fn cs_wrap_selections_and_collect_hosts_json(String, String) -> MbtWrapAndHostsResult
+
+pub fn dsp_derive_setup_progress(MbtDesktopSetupInput, MbtDesktopSetupStrings) -> MbtDesktopSetupProgress
+
+pub fn dsp_infer_daemon_phase(Bool, String, String, String) -> String?
+
+pub fn dsp_poll_interval_ms(Double) -> Int32
+
+pub fn dsp_strip_version_prefix(String) -> String
+
+pub fn dss_apply_optimistic_switch(MbtStandbyCollaborator, FixedArray[MbtStandbyCollaborator]) -> MbtOptimisticSwitchResult
+
+pub fn dss_build_standby_query_snapshot(MbtStandbyCollaborator?, FixedArray[MbtStandbyCollaborator], Bool, Bool, Bool) -> MbtStandbyQuerySnapshot
+
+pub fn dss_collaborator_key_of(MbtStandbyCollaborator) -> MbtStandbyCollaboratorKey
+
+pub fn dss_create_empty_scoped_view(String, Bool) -> MbtScopedStandbyView
+
+pub fn dss_decode_standby_commit_json(String, MbtStandbyCollaboratorKey?, Double) -> MbtDecodedStandbyCommit
+
+pub fn dss_downgrade_expired_ready(MbtStandbyCollaborator?, FixedArray[MbtStandbyCollaborator]) -> MbtDowngradedStandbySnapshot
+
+pub fn dss_is_ready_expired(Bool, Double, Double, Double) -> Bool
+
+pub fn dss_parse_response_json(String) -> MbtParsedStandbyResponse
+
+pub fn dss_project_collaborator_hint(MbtStandbyCollaborator?) -> MbtStandbyCollaboratorHint?
+
+pub fn dss_project_scoped_view(MbtScopedStandbyView, String, Bool) -> MbtScopedStandbyView
+
+pub fn dss_resolve_committed_rollback(MbtCommittedStandbySnapshot, Double, Double) -> MbtCommittedStandbySnapshot
+
+pub fn dss_resolve_panel_state(MbtStandbyQuerySnapshot, MbtSpaceAgentCatalogSnapshot, Bool) -> MbtDraftStandbyPanelState
+
+pub fn dss_snapshot_has_ready_slot(MbtStandbyCollaborator?, FixedArray[MbtStandbyCollaborator]) -> Bool
+
+pub fn dss_summarize_registrations(Bool, Bool, FixedArray[MbtStandbyRegistrationFact]) -> MbtSpaceAgentCatalogSnapshot
+
+pub fn flm_assign_entries(FixedArray[MbtFlowMemoryEntryInput], FixedArray[MbtTimedFlowMemoryMessage], FixedArray[String], FixedArray[String], FixedArray[String], String?, Bool) -> MbtFlowMemoryAssignResult
+
+pub fn flm_earliest_message_ms(FixedArray[MbtTimedFlowMemoryMessage]) -> MbtEarliestMsResult
+
+pub fn flm_resolve_owner_message_id(Bool, Double, FixedArray[MbtTimedFlowMemoryMessage], String?, String, String, Bool, Bool, Bool, Double) -> String?
+
+pub fn mdm_clip_rich_diff_preview_doc_json(String, Int32) -> String
+
+pub fn mdm_compact_rich_diff_doc_json(String, Int32, Int32, Int32, Int32, Int32) -> MbtCompactRichDiffResult
+
+pub fn mdm_format_folded_text_preview(String, Int32) -> String
+
+pub fn mdm_should_await_revision_summary(String, Bool, Bool, Int32, Int32, Bool, Double, Double) -> Bool
+
+pub fn mdm_should_fold_removed_rich_diff(String, String) -> Bool
+
+pub fn msm_advance_slice_after_save(String, MbtMemorySectionSlice, String) -> MbtAdvanceSliceResult
+
+pub fn msm_build_save_payload(String, MbtMemorySectionSlice, String) -> MbtSliceSavePayload
+
+pub fn msm_compact_preview_text(String) -> MbtCompactPreviewResult
+
+pub fn msm_extract_edited_slices(FixedArray[MbtEditedGlimpseInput]) -> FixedArray[MbtEditedMemorySliceTarget]
+
+pub fn msm_finalize_section_slice(String, Bool, String, String, Int32, Int32, Int32, String?, FixedArray[MbtSectionProseBlock], Int32, Int32, Int32, Int32) -> MbtMemorySectionSlice
+
+pub fn msm_find_memory_prose_block_range(String, String) -> MbtTextRange?
+
+pub fn msm_format_section_for_save(String?, String) -> String
+
+pub fn msm_normalize_memory_match_text(String) -> String
+
+pub fn msm_prepare_section_slice(String, Bool, String, String, Int32, Int32, Int32, Int32, Int32, FixedArray[String], Bool, Int32, Bool, Int32) -> MbtSliceWindowPrep
+
+pub fn msm_reconcile_slice(String, String, MbtMemorySectionSlice, Bool, Int32, Int32) -> MbtMemorySectionSlice?
+
+pub fn msm_resolve_diff_focus_texts(FixedArray[MbtDiffFocusEntry], Bool, String, Bool, Int32) -> FixedArray[String]
+
+pub fn msm_split_section_prose_blocks(String, Int32, Int32) -> FixedArray[MbtSectionProseBlock]
+
+pub fn msm_strip_redundant_leading_heading(String, String, String?) -> String
+
+pub fn pdh_attachment_place_from_src(String, String?) -> MbtAttachmentPlace
+
+pub fn pdh_is_attachment_picture_row_json(String, String) -> Bool
+
+pub fn pdh_message_url_transform(String, Bool, Bool) -> String
+
+pub fn pdh_page_json_to_hast_json(String, Bool, Int32, String, String, String, String) -> MbtPageJsonToHastResult
+
+pub fn sc_build_slash_commands(FixedArray[MbtSlashTargetSortKey], FixedArray[MbtRawSlashOption]) -> FixedArray[MbtBuiltSlashCommand]
+
+pub fn sc_complete_slash_command_target(String, Int32, String, String) -> MbtSlashCompletionEdit
+
+pub fn sc_complete_slash_command_token(String, Int32, String) -> MbtSlashCompletionEdit
+
+pub fn sc_filter_slash_command_indices(FixedArray[MbtSlashFilterCommandInput], String) -> FixedArray[Int32]
+
+pub fn sc_filter_slash_target_indices(FixedArray[MbtSlashFilterTargetInput], String) -> FixedArray[Int32]
+
+pub fn sc_find_active_slash_command(String, Int32) -> MbtActiveSlashCommand?
+
+pub fn sc_normalize_slash_token(String) -> String
+
+pub fn stabilize_streaming_markdown_links(String) -> MbtStabilizedStreamingLinks
+
+// Errors
+
+// Types and methods
+pub(all) struct MbtActiveLaunchField {
+  start : Int32
+  end : Int32
+  tokenEnd : Int32
+  query : String
+}
+
+pub(all) struct MbtActiveSlashCommand {
+  start : Int32
+  end : Int32
+  tokenEnd : Int32
+  stage : String
+  hasToken : Bool
+  token : String
+  query : String
+}
+
+pub(all) struct MbtAdvanceSliceResult {
+  payload : MbtSliceSavePayload
+  nextPageBody : String
+  nextSlice : MbtMemorySectionSlice
+}
+
+pub(all) struct MbtAttachmentPlace {
+  kind : String
+  hashValue : String
+  numValue : Int32
+}
+
+pub(all) struct MbtBuiltSlashCommand {
+  id : String
+  token : String
+  label : String
+  description : String?
+  action : String?
+  targetIndices : FixedArray[Int32]
+}
+
+pub(all) struct MbtCommittedStandbySnapshot {
+  collaborator : MbtStandbyCollaborator?
+  candidates : FixedArray[MbtStandbyCollaborator]
+  preferredKey : MbtStandbyCollaboratorKey?
+  hasReadyObservedAt : Bool
+  readyObservedAt : Double
+}
+
+pub(all) struct MbtCompactPreviewResult {
+  text : String
+  truncated : Bool
+}
+
+pub(all) struct MbtCompactRichDiffResult {
+  docJson : String
+  elidedChars : Int32
+}
+
+pub(all) struct MbtDecodedStandbyCommit {
+  ok : Bool
+  committed : MbtCommittedStandbySnapshot
+}
+
+pub(all) struct MbtDesktopMachineDaemon {
+  userId : String
+  machineId : String
+  hostId : String
+  status : String
+  machineName : String
+  name : String
+  hasInventory : Bool
+  installedCount : Int32
+}
+
+pub(all) struct MbtDesktopSetupInput {
+  userId : String
+  machineId : String
+  hostId : String
+  hostLabel : String
+  hasHandoff : Bool
+  handoffDaemon : String
+  handoffActiveRuns : Int32
+  supportsPreflight : Bool
+  hasDaemonStatus : Bool
+  daemonPhase : String
+  daemonState : String
+  daemonMessage : String
+  daemonFailureDetail : String?
+  hasDaemonExitCode : Bool
+  daemonExitCode : Int32
+  daemonErrorDetail : String
+  bridgeSupportsDaemonStatus : Bool
+  canStartDaemon : Bool
+  canReconnect : Bool
+  canRestart : Bool
+  sessionSyncActive : Bool
+  sessionSyncError : String
+  sessionSyncOwnerUnconfirmed : Bool
+  needsFirstSession : Bool
+  needsSessionSync : Bool
+  daemonsLoaded : Bool
+  connectDelayed : Bool
+  daemons : FixedArray[MbtDesktopMachineDaemon]
+}
+
+pub(all) struct MbtDesktopSetupProgress {
+  steps : FixedArray[MbtDesktopSetupStep]
+  inventoryReady : Bool
+  noAgentsMachineName : String?
+  machineName : String?
+  shouldPollDaemons : Bool
+  waitingForHubConnection : Bool
+  ownerBusy : Bool
+  ownerBusyActiveRuns : Int32
+  shouldProbeSessionHandoff : Bool
+}
+
+pub(all) struct MbtDesktopSetupStep {
+  id : String
+  state : String
+  title : String
+  detail : String?
+  hasActions : Bool
+  actions : FixedArray[String]
+  failureDetail : String?
+  hasExitCode : Bool
+  exitCode : Int32
+}
+
+pub(all) struct MbtDesktopSetupStrings {
+  signInTitle : String
+  serviceTitle : String
+  connectTitle : String
+  scanTitle : String
+  thisComputer : String
+  ownerBusyDetail : String
+  ownerUnconfirmed : String
+  machineNameRequired : String
+  switchDelayed : String
+  switchingAccount : String
+  savingSession : String
+  installingCli : String
+  checkingService : String
+  waitingForService : String
+  spawningDaemon : String
+  restartingService : String
+  startingLaunchAgent : String
+  startingWindowsTask : String
+  startingSystemd : String
+  startingService : String
+  serviceStopped : String
+  cliMissing : String
+  checkingConnection : String
+  connectingDelayed : String
+  connectingHost : String
+  scanningHost : String
+}
+
+pub(all) struct MbtDiffFocusEntry {
+  blockId : String
+  kind : String
+  plainText : String
+}
+
+pub(all) struct MbtDowngradedStandbySnapshot {
+  collaborator : MbtStandbyCollaborator?
+  candidates : FixedArray[MbtStandbyCollaborator]
+}
+
+pub(all) struct MbtDraftStandbyPanelState {
+  kind : String
+  collaborator : MbtStandbyCollaborator?
+  candidates : FixedArray[MbtStandbyCollaborator]
+  canSwitch : Bool
+  manualOnlyOnlineCount : Int32
+  offlineCount : Int32
+  registeredCount : Int32
+  enabledCount : Int32
+}
+
+pub(all) struct MbtEarliestMsResult {
+  hasValue : Bool
+  value : Double
+}
+
+pub(all) struct MbtEditedGlimpseInput {
+  blockId : String
+  section : String
+  kind : String
+  lineText : String
+}
+
+pub(all) struct MbtEditedMemorySliceTarget {
+  blockId : String
+  sectionTitle : String?
+  focusTexts : FixedArray[String]
+  hasNonRemoval : Bool
+}
+
+pub(all) struct MbtFlowMemoryAssignResult {
+  headerIndices : FixedArray[Int32]
+  buckets : FixedArray[MbtFlowMemoryBucket]
+}
+
+pub(all) struct MbtFlowMemoryBucket {
+  messageId : String
+  entryIndices : FixedArray[Int32]
+}
+
+pub(all) struct MbtFlowMemoryEntryInput {
+  pageId : String
+  blockId : String
+  hasQuote : Bool
+  hasLinkTimeMs : Bool
+  linkTimeMs : Double
+  embeddedKey : String
+}
+
+pub(all) struct MbtLaunchCandidateFilterInput {
+  id : String
+  name : String
+  description : String
+  launchField : String
+  hasHarnessTag : Bool
+  tagValue : String
+  hasTagValue : Bool
+  paramValuesJson : String
+}
+
+pub(all) struct MbtLaunchCompletionEdit {
+  value : String
+  cursor : Int32
+}
+
+pub(all) struct MbtMemorySectionSlice {
+  sectionId : String?
+  sectionTitle : String?
+  headingLine : String?
+  headingIncludedInEdit : Bool
+  markdown : String
+  editableMarkdown : String
+  sectionStart : Int32
+  sectionEnd : Int32
+  sliceStart : Int32
+  sliceEnd : Int32
+  omittedBefore : Int32
+  omittedAfter : Int32
+  isPartialPage : Bool
+  isEmptyBody : Bool
+}
+
+pub(all) struct MbtOptimisticSwitchResult {
+  nextKey : MbtStandbyCollaboratorKey
+  collaborator : MbtStandbyCollaborator
+  candidates : FixedArray[MbtStandbyCollaborator]
+}
+
+pub(all) struct MbtPageJsonToHastResult {
+  hastJson : String
+  picturedNumbers : FixedArray[Int32]
+  picturedHashes : FixedArray[String]
+  nornRunCount : Int32
+}
+
+pub(all) struct MbtParsedStandbyResponse {
+  ok : Bool
+  kind : String
+  collaborator : MbtStandbyCollaborator?
+  candidates : FixedArray[MbtStandbyCollaborator]
+}
+
+pub(all) struct MbtPendingSummonSpan {
+  start : Int32
+  end : Int32
+}
+
+pub(all) struct MbtRawSlashOption {
+  token : String
+  label : String
+  description : String?
+  action : String?
+  targetIndex : Int32
+}
+
+pub(all) struct MbtScopedStandbyView {
+  scopeKey : String
+  collaborator : MbtStandbyCollaborator?
+  candidates : FixedArray[MbtStandbyCollaborator]
+  loading : Bool
+  switching : Bool
+  error : Bool
+  switchError : Bool
+  loaded : Bool
+}
+
+pub(all) struct MbtSectionProseBlock {
+  start : Int32
+  end : Int32
+  text : String
+}
+
+pub(all) struct MbtSlashCompletionEdit {
+  value : String
+  cursor : Int32
+}
+
+pub(all) struct MbtSlashFilterCommandInput {
+  id : String
+  label : String
+  description : String?
+}
+
+pub(all) struct MbtSlashFilterTargetInput {
+  mention : String
+  label : String
+  isLocal : Bool
+}
+
+pub(all) struct MbtSlashTargetSortKey {
+  instanceId : String
+  isLocal : Bool
+  statusRank : Int32
+  mention : String
+}
+
+pub(all) struct MbtSliceSavePayload {
+  sectionId : String?
+  body : String
+}
+
+pub(all) struct MbtSliceWindowPrep {
+  ready : Bool
+  isEmptyBody : Bool
+  emptySlice : MbtMemorySectionSlice?
+  proseBlocks : FixedArray[MbtSectionProseBlock]
+  headingLine : String?
+  blockCount : Int32
+  focusStart : Int32
+  focusEnd : Int32
+  contextBlocks : Int32
+  maxBlocks : Int32
+}
+
+pub(all) struct MbtSpaceAgentCatalogSnapshot {
+  kind : String
+  registeredCount : Int32
+  enabledCount : Int32
+  onlineEnabledCount : Int32
+  manualOnlyOnlineCount : Int32
+}
+
+pub(all) struct MbtStabilizedStreamingLinks {
+  text : String
+  stabilized : Bool
+}
+
+pub(all) struct MbtStandbyCollaborator {
+  ownerUserId : String
+  machineId : String
+  harness : String
+  agentName : String
+  standbyState : String
+  warmCapable : Bool
+  spaceId : String?
+  machineName : String?
+  model : String?
+  effort : String?
+}
+
+pub(all) struct MbtStandbyCollaboratorHint {
+  ownerUserId : String
+  machineId : String
+  harness : String
+  agentName : String
+  model : String?
+  effort : String?
+}
+
+pub(all) struct MbtStandbyCollaboratorKey {
+  ownerUserId : String
+  machineId : String
+  harness : String
+}
+
+pub(all) struct MbtStandbyQuerySnapshot {
+  kind : String
+  collaborator : MbtStandbyCollaborator?
+  candidates : FixedArray[MbtStandbyCollaborator]
+}
+
+pub(all) struct MbtStandbyRegistrationFact {
+  state : String
+  machineOnline : Bool
+  hasAutoAssignFalse : Bool
+}
+
+pub(all) struct MbtSummonSpan {
+  start : Int32
+  end : Int32
+  hasError : Bool
+}
+
+pub(all) struct MbtTextRange {
+  start : Int32
+  end : Int32
+}
+
+pub(all) struct MbtTimedFlowMemoryMessage {
+  id : String
+  hasSentAtMs : Bool
+  sentAtMs : Double
+  hasEditedAtMs : Bool
+  editedAtMs : Double
+  isAgent : Bool
+  senderInstanceId : String
+  canOwnMemory : Bool
+}
+
+pub(all) struct MbtWrapAndHostsResult {
+  treeJson : String
+  highlighted : Bool
+  hostsJson : String
+}
+
+// Type aliases
+
+// Traits

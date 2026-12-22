@@ -1,9 +1,29 @@
 import {
+  vscBuildHandoffSurface,
+  vscClassifyObservedMessageJson,
+  vscCleanSpeechText,
+  vscEvaluateReceiptJson,
+  vscFormatChannelTaskBody,
+  vscFormatTranscriptBlockJson,
+  vscHasExplicitMention,
+  vscIsBlockedByRestricted,
+  vscIsConflictError,
+  vscIsTargetChannelWriteAllowed,
+  vscParseSummonLabels,
+  vscSelectBackingAgentIndexJson,
+  vscSelectChannelActiveAgentSummonJson,
+  vscShouldBufferOpeningGreeting,
+  vscStripCodeFences,
+  vscSupersedeHandoffIndices,
+} from "#mbt/voice_workspace_models";
+import {
   decideVoiceBlockPlacement,
   deriveVoiceBlockSummary,
+  encodeMbtSentinelJson,
   formatAutoLaunchMention,
   machineMentionValue,
   parseVoiceAction,
+  unshieldLoneSurrogatesInValue,
   unwrapMarkdownLinks,
   VOICE_BLOCK_METADATA_KEY,
   type AgentRegistrationSummary,
@@ -175,7 +195,6 @@ export interface VoiceSessionChannelBridgeConfig {
 const DEFAULT_POLL_INTERVAL_MS = 5_000;
 const DEFAULT_MAX_BUSY_POLL_MS = 180_000;
 const MAX_TRANSCRIPT_BLOCK_CHARS = 12_000;
-const EXPLICIT_MENTION_RE = /(?:^|[\s([{"'「『（])[@＠][a-zA-Z0-9][a-zA-Z0-9._-]*(?::[1-9]\d*)?/u;
 
 export function parseVoiceFinalReplyAction(raw: unknown): VoiceFinalReplyAction | null {
   return parseVoiceAction(raw) ?? null;
@@ -186,31 +205,15 @@ export function buildVoiceHandoffSurface(input: {
   activeSurface: VoiceActiveSurface;
   anchoredChannel?: VoiceSessionChannelInfo | null;
 }): VoiceHandoffSurfaceRef | undefined {
-  const { activeSurface, mode, anchoredChannel } = input;
-  if (activeSurface.kind !== "channel" && activeSurface.kind !== "page") return undefined;
-  const id = activeSurface.id?.trim();
-  if (!id || activeSurface.isRestricted) return undefined;
-  if (
-    mode === "channel" &&
-    anchoredChannel &&
-    activeSurface.kind === "channel" &&
-    id === anchoredChannel.id
-  ) {
-    return undefined;
-  }
-  return { kind: activeSurface.kind, id };
-}
-
-function parseSummonLabels(summon: string | null): { agentLabel?: string; machineLabel?: string } {
-  if (!summon) return {};
-  const trimmed = summon.trim();
-  const agent = /^@([a-zA-Z0-9._-]+(?::[1-9]\d*)?)/u.exec(trimmed)?.[1];
-  const machineMatch = /\bmachine:(?:"([^"]+)"|([^\s]+))/u.exec(trimmed);
-  const machineLabel = (machineMatch?.[1] ?? machineMatch?.[2])?.trim() || undefined;
-  return {
-    ...(agent && agent !== "auto" ? { agentLabel: agent } : {}),
-    ...(machineLabel ? { machineLabel } : {}),
-  };
+  const res = vscBuildHandoffSurface(
+    input.mode,
+    input.activeSurface.kind,
+    input.activeSurface.id ?? "",
+    Boolean(input.activeSurface.isRestricted),
+    Boolean(input.anchoredChannel),
+    input.anchoredChannel?.id ?? "",
+  );
+  return res.hasSurface ? { kind: res.kind as "channel" | "page", id: res.id } : undefined;
 }
 
 function formatRegistrationSummon(reg: AgentRegistrationSummary): string {
@@ -224,33 +227,22 @@ export function selectVoiceBackingAgentSummon(input: {
   voiceMachineId?: string | null;
   voiceMachineName?: string | null;
 }): string {
-  const eligible = (input.registrations ?? []).filter(
-    (r) => r.state === "enabled" && r.routingReady && r.live?.machine.online !== false,
+  const regs = input.registrations ?? [];
+  const idx = vscSelectBackingAgentIndexJson(
+    encodeMbtSentinelJson(regs),
+    input.userId ?? "",
+    input.voiceMachineId ?? "",
   );
-  const owned = input.userId ? eligible.filter((r) => r.key.ownerUserId === input.userId) : [];
-  const isCodex = (r: AgentRegistrationSummary) => r.key.harness.toLowerCase() === "codex";
-  const onMachine = (r: AgentRegistrationSummary) =>
-    Boolean(input.voiceMachineId && r.key.machineId === input.voiceMachineId);
-  const best =
-    owned.find((r) => onMachine(r) && isCodex(r)) ??
-    owned.find(onMachine) ??
-    owned.find(isCodex) ??
-    owned[0];
+  const best = idx >= 0 ? regs[idx] : undefined;
   return best ? formatRegistrationSummon(best) : "@auto";
 }
 
 export function selectChannelActiveAgentSummon(
   messages: readonly VoiceChannelMessageEntry[],
 ): string | null {
-  for (let i = messages.length - 1; i >= 0; i -= 1) {
-    const msg = messages[i];
-    if (!msg || msg.isActivity || msg.kind !== "agent") continue;
-    const rawName = (msg.agentName || msg.author || "").trim();
-    if (!rawName || /\s/u.test(rawName)) continue;
-    const ordinal = /:([1-9]\d*)$/u.exec(msg.instanceId?.trim() ?? "")?.[1];
-    return ordinal ? `@${rawName}:${ordinal}` : `@${rawName}`;
-  }
-  return null;
+  return unshieldLoneSurrogatesInValue(
+    vscSelectChannelActiveAgentSummonJson(encodeMbtSentinelJson(messages)) ?? null,
+  ) as string | null;
 }
 
 export function selectChannelVoiceAgentSummon(input: {
@@ -261,7 +253,7 @@ export function selectChannelVoiceAgentSummon(input: {
   voiceMachineId?: string | null;
   voiceMachineName?: string | null;
 }): string | null {
-  if (EXPLICIT_MENTION_RE.test(input.task)) return null;
+  if (vscHasExplicitMention(input.task)) return null;
   return input.channelActiveAgentSummon?.trim() || selectVoiceBackingAgentSummon(input);
 }
 
@@ -269,48 +261,56 @@ export function formatVoiceTranscriptBlock(
   turns: readonly VoiceTranscriptTurn[],
   maxChars = MAX_TRANSCRIPT_BLOCK_CHARS,
 ): string {
-  const header = "**Voice transcript**";
-  const lines: string[] = [];
-  for (const turn of turns) {
-    const cleaned = turn.text.replace(/\s+/gu, " ").trim();
-    if (cleaned) lines.push(`- **${turn.role === "user" ? "You" : "Voice"}**: ${cleaned}`);
-  }
-  if (lines.length === 0) return header;
-  const full = `${header}\n\n${lines.join("\n")}`;
-  if (full.length <= maxChars) return full;
-
-  const kept: string[] = [];
-  let total = header.length + 34;
-  for (let i = lines.length - 1; i >= 0; i -= 1) {
-    const line = lines[i]!;
-    if (total + line.length + 1 > maxChars && kept.length > 0) break;
-    kept.unshift(line);
-    total += line.length + 1;
-  }
-  return `${header}\n\n- _… earlier turns omitted_\n${kept.join("\n")}`;
+  return unshieldLoneSurrogatesInValue(
+    vscFormatTranscriptBlockJson(encodeMbtSentinelJson(turns), maxChars),
+  ) as string;
 }
 
 export function formatVoiceChannelTaskBody(input: {
   summon: string | null;
   task: string;
 }): string {
-  const intent = input.task.trim();
-  const summon = input.summon?.trim();
-  return summon ? `${summon}\n\n${intent}` : intent;
+  return vscFormatChannelTaskBody(input.summon ?? "", input.task);
 }
 
 export function formatAgentReplyForSpeech(rawBody: string, maxChars = 1_100): string {
   // Strip directives BEFORE markdown underscores so `[[end_call]]` cannot degrade to `[[endcall]]`.
-  const withoutFences = rawBody.replace(/```[\s\S]*?```/gu, " [code omitted] ");
-  const stripped = unwrapMarkdownLinks(stripVoiceDirectives(withoutFences))
-    .replace(/^#{1,6}\s+/gmu, "")
-    .replace(/[*_`~>]+/gu, "")
-    .replace(/\r?\n+/gu, " ")
-    .replace(/\s{2,}/gu, " ")
-    .trim();
-  if (!stripped) return "";
-  return stripped.length <= maxChars ? stripped : `${stripped.slice(0, maxChars - 1).trimEnd()}…`;
+  const withoutFences = vscStripCodeFences(rawBody);
+  const unwrapped = unwrapMarkdownLinks(stripVoiceDirectives(withoutFences));
+  return vscCleanSpeechText(unwrapped, maxChars);
 }
+
+type EvaluatedReceipt =
+  | { readonly kind: "noop" }
+  | { readonly kind: "ignore_stale_action" }
+  | {
+      readonly kind: "failed";
+      readonly errorMessage: string;
+      readonly agentLabel?: string;
+      readonly machineLabel?: string;
+    }
+  | {
+      readonly kind: "progress";
+      readonly status?: VoiceHandoffStatus;
+      readonly agentLabel?: string;
+      readonly machineLabel?: string;
+      readonly phaseLabel?: string;
+    }
+  | {
+      readonly kind: "complete";
+      readonly finalReplyMessageId: string;
+      readonly shouldEndCall: boolean;
+      readonly agentLabel?: string;
+      readonly machineLabel?: string;
+    };
+
+type ObservedMessagePlan = {
+  readonly kind: "ignore" | "own" | "noop" | "norn_question" | "agent_recorded_only" | "agent_progress";
+  readonly body?: string;
+  readonly markExternalWrite?: boolean;
+  readonly syncChannelDoc?: boolean;
+  readonly recordObservedAgent?: boolean;
+};
 
 export class VoiceSessionChannelBridge {
   private readonly config: VoiceSessionChannelBridgeConfig;
@@ -438,19 +438,17 @@ export class VoiceSessionChannelBridge {
   }
 
   private supersedeActiveHandoffs(exceptHandoffId: string): void {
-    let changed = false;
+    const indices = vscSupersedeHandoffIndices(
+      this.handoffs.map((h) => h.handoffId),
+      this.handoffs.map((h) => h.status),
+      exceptHandoffId,
+    );
+    if (indices.length === 0) return;
     const now = this.now();
-    for (let i = 0; i < this.handoffs.length; i += 1) {
-      const item = this.handoffs[i]!;
-      if (
-        item.handoffId !== exceptHandoffId &&
-        (item.status === "dispatched" || item.status === "running" || item.status === "needs_input")
-      ) {
-        this.handoffs[i] = { ...item, status: "superseded", updatedAt: now };
-        changed = true;
-      }
+    for (const idx of indices) {
+      this.handoffs[idx] = { ...this.handoffs[idx]!, status: "superseded", updatedAt: now };
     }
-    if (changed) this.emitHandoffs();
+    this.emitHandoffs();
   }
 
   private setActiveVoiceBlockId(nextId: string | null): void {
@@ -464,16 +462,20 @@ export class VoiceSessionChannelBridge {
   }
 
   private isTargetChannelWriteAllowed(): boolean {
-    return (
-      (this.mode === "channel" && Boolean(this.channel?.isRestricted)) ||
-      this.isOpenChannelWriteAllowed()
+    return vscIsTargetChannelWriteAllowed(
+      this.mode,
+      Boolean(this.channel?.isRestricted),
+      this.isOpenChannelWriteAllowed(),
     );
   }
 
   private isBlockedByRestricted(surface: VoiceActiveSurface): boolean {
-    return this.mode === "channel"
-      ? !this.isTargetChannelWriteAllowed()
-      : !this.isOpenChannelWriteAllowed() || Boolean(surface.isRestricted);
+    return vscIsBlockedByRestricted(
+      this.mode,
+      Boolean(this.channel?.isRestricted),
+      this.isOpenChannelWriteAllowed(),
+      Boolean(surface.isRestricted),
+    );
   }
 
   private buildSealFold(
@@ -697,9 +699,10 @@ export class VoiceSessionChannelBridge {
         error && typeof error === "object" ? (error as { status?: unknown; code?: unknown }) : null;
       const isConflict =
         candidate !== null &&
-        (candidate.status === 409 ||
-          candidate.code === "message_version_conflict" ||
-          candidate.code === "message_edit_conflict");
+        vscIsConflictError(
+          typeof candidate.status === "number" ? candidate.status : 0,
+          typeof candidate.code === "string" ? candidate.code : "",
+        );
       if (!isConflict) throw error;
       this.clearActiveTranscriptState();
       this.transcriptSegmentStartIndex = Math.min(
@@ -756,10 +759,14 @@ export class VoiceSessionChannelBridge {
       this.transcriptTurns.push({ role, text });
       // Buffer opening greeting until human speaks or delegates so accidental clicks leave zero clutter.
       if (
-        role === "assistant" &&
-        !this.hasUserSpoken &&
-        !this.transcriptMessageId &&
-        (this.mode === "channel" || (!this.channel && !this.ensureChannelPromise))
+        vscShouldBufferOpeningGreeting(
+          role,
+          this.hasUserSpoken,
+          Boolean(this.transcriptMessageId),
+          this.mode,
+          Boolean(this.channel),
+          Boolean(this.ensureChannelPromise),
+        )
       ) {
         return;
       }
@@ -902,7 +909,7 @@ export class VoiceSessionChannelBridge {
           ...(handoffSurface ? { surface: handoffSurface } : {}),
         };
 
-        const summonLabels = parseSummonLabels(summon);
+        const summonLabels = vscParseSummonLabels(summon ?? "");
         const now = this.now();
         const lastKnownAgent =
           summonLabels.agentLabel ??
@@ -1054,47 +1061,47 @@ export class VoiceSessionChannelBridge {
       const receipt = await this.loadHandoffReceipt(channelId, taskId, signal);
       if (signal.aborted || !receipt || this.pendingTaskId !== taskId) return false;
 
-      const receiptAgent = receipt.agentName?.trim() || receipt.targetHarness?.trim() || undefined;
-      const receiptMachine = receipt.hostName?.trim() || undefined;
-      const receiptPhase = receipt.phase?.trim() || undefined;
+      const voiceAction = parseVoiceFinalReplyAction(receipt.voiceAction);
+      const outcome = unshieldLoneSurrogatesInValue(
+        JSON.parse(
+          vscEvaluateReceiptJson(
+            encodeMbtSentinelJson(receipt),
+            taskId,
+            this.callId,
+            voiceAction !== null,
+            voiceAction?.kind ?? "",
+            voiceAction?.callId ?? "",
+            voiceAction?.handoffId ?? "",
+          ),
+        ),
+      ) as EvaluatedReceipt;
 
-      if (
-        !receipt.finalReplyMessageId &&
-        (receipt.executionState === "failed" ||
-          receipt.launchState === "failed" ||
-          Boolean(receipt.errorMessage))
-      ) {
+      if (outcome.kind === "failed") {
         this.pendingTaskId = null;
         this.stopSafetyPoll();
         this.updateHandoffRecord(taskId, {
           status: "failed",
-          errorMessage: receipt.errorMessage?.trim() || "Voice Agent execution failed",
-          ...(receiptAgent ? { agentLabel: receiptAgent } : {}),
-          ...(receiptMachine ? { machineLabel: receiptMachine } : {}),
+          errorMessage: outcome.errorMessage,
+          ...(outcome.agentLabel ? { agentLabel: outcome.agentLabel } : {}),
+          ...(outcome.machineLabel ? { machineLabel: outcome.machineLabel } : {}),
         });
         this.config.onStatusLabel?.("Voice Agent failed");
         return true;
       }
 
-      if (!receipt.finalReplyMessageId) {
-        const nextStatus: VoiceHandoffStatus | undefined =
-          receipt.executionState === "running" ||
-          receipt.launchState === "connected" ||
-          receipt.launchState === "spawned"
-            ? "running"
-            : undefined;
-        if (nextStatus || receiptAgent || receiptMachine || receiptPhase) {
-          this.updateHandoffRecord(taskId, {
-            ...(nextStatus ? { status: nextStatus } : {}),
-            ...(receiptAgent ? { agentLabel: receiptAgent } : {}),
-            ...(receiptMachine ? { machineLabel: receiptMachine } : {}),
-            ...(receiptPhase ? { phaseLabel: receiptPhase } : {}),
-          });
-        }
+      if (outcome.kind === "progress") {
+        this.updateHandoffRecord(taskId, {
+          ...(outcome.status ? { status: outcome.status } : {}),
+          ...(outcome.agentLabel ? { agentLabel: outcome.agentLabel } : {}),
+          ...(outcome.machineLabel ? { machineLabel: outcome.machineLabel } : {}),
+          ...(outcome.phaseLabel ? { phaseLabel: outcome.phaseLabel } : {}),
+        });
         return false;
       }
 
-      const finalId = receipt.finalReplyMessageId;
+      if (outcome.kind !== "complete") return false;
+
+      const finalId = outcome.finalReplyMessageId;
       let message = this.observedAgentMessages.get(finalId);
       if (!message) {
         const history = await this.config.fetchHistory(channelId, 16, signal);
@@ -1107,29 +1114,20 @@ export class VoiceSessionChannelBridge {
       }
       if (!message) return false;
 
-      const voiceAction = parseVoiceFinalReplyAction(receipt.voiceAction);
-      const stillActive = receipt.executionState === "accepted" || receipt.executionState === "running";
-      if (stillActive && voiceAction && voiceAction.handoffId !== taskId) return false;
-      const shouldEndCall = Boolean(
-        voiceAction?.kind === "end_call" &&
-          voiceAction.callId === this.callId &&
-          voiceAction.handoffId === taskId,
-      );
-
       this.pendingTaskId = null;
       this.stopSafetyPoll();
       this.updateHandoffRecord(taskId, {
         status: "completed",
         finalReplyMessageId: finalId,
         errorMessage: undefined,
-        ...(receiptAgent
-          ? { agentLabel: receiptAgent }
+        ...(outcome.agentLabel
+          ? { agentLabel: outcome.agentLabel }
           : message.author
             ? { agentLabel: message.author }
             : {}),
-        ...(receiptMachine ? { machineLabel: receiptMachine } : {}),
+        ...(outcome.machineLabel ? { machineLabel: outcome.machineLabel } : {}),
       });
-      this.announceAgentReply(finalId, message.author, message.body, taskId, shouldEndCall);
+      this.announceAgentReply(finalId, message.author, message.body, taskId, outcome.shouldEndCall);
       return true;
     } catch {
       return false;
@@ -1146,35 +1144,45 @@ export class VoiceSessionChannelBridge {
     isOwnMessage: boolean,
     change: "created" | "edited" = "created",
   ): void {
-    if (this.disposed || !this.channel || this.ownMessageIds.has(message.id) || message.isActivity) {
-      return;
-    }
-    if (
-      this.transcriptMessageId &&
-      this.transcriptSequence !== undefined &&
-      message.sequence !== undefined &&
-      message.sequence <= this.transcriptSequence
-    ) {
-      return;
-    }
-    const body = message.body.trim();
-    if (!body) return;
+    if (this.disposed || !this.channel) return;
+    const trimmedBody = message.body.trim();
+    const plan = unshieldLoneSurrogatesInValue(
+      JSON.parse(
+        vscClassifyObservedMessageJson(
+          encodeMbtSentinelJson({
+            isActivity: Boolean(message.isActivity),
+            isOwnMessageId: this.ownMessageIds.has(message.id),
+            hasTranscriptId: Boolean(this.transcriptMessageId),
+            transcriptId: this.transcriptMessageId ?? "",
+            hasTranscriptSeq: this.transcriptSequence !== undefined,
+            transcriptSeq: this.transcriptSequence ?? 0,
+            hasMessageSeq: message.sequence !== undefined,
+            messageSeq: message.sequence ?? 0,
+            body: message.body,
+            messageId: message.id,
+            change,
+            mode: this.mode,
+            isOwnMessage,
+            alreadySyncedSameBody: this.syncedChannelDocSnapshots.get(message.id) === trimmedBody,
+            alreadyAnnouncedSameBody: this.announcedSnapshots.get(message.id) === trimmedBody,
+            hasPendingTask: Boolean(this.pendingTaskId),
+            isNornCard: Boolean(message.isNornCard),
+            messageKind: message.kind ?? "",
+          }),
+        ),
+      ),
+    ) as ObservedMessagePlan;
 
-    if (change === "created" && this.transcriptMessageId && message.id !== this.transcriptMessageId) {
-      this.externalWriteSinceActiveBlock = true;
-    }
-    if (
-      this.mode === "channel" &&
-      !isOwnMessage &&
-      this.syncedChannelDocSnapshots.get(message.id) !== body
-    ) {
+    if (plan.kind === "ignore" || !plan.body) return;
+    const body = plan.body;
+    if (plan.markExternalWrite) this.externalWriteSinceActiveBlock = true;
+    if (plan.syncChannelDoc) {
       this.syncedChannelDocSnapshots.set(message.id, body);
       this.config.onChannelDocumentUpdate?.(message);
     }
-    if (isOwnMessage) return;
+    if (plan.kind === "own" || plan.kind === "noop") return;
 
-    if (message.isNornCard || message.id.startsWith("norn:")) {
-      if (this.announcedSnapshots.get(message.id) === body) return;
+    if (plan.kind === "norn_question") {
       this.announcedSnapshots.set(message.id, body);
       if (this.pendingTaskId) {
         this.updateHandoffRecord(this.pendingTaskId, {
@@ -1197,9 +1205,10 @@ export class VoiceSessionChannelBridge {
       return;
     }
 
-    if (message.kind !== "agent") return;
-    this.observedAgentMessages.set(message.id, { author: message.author || "Agent", body });
-    if (this.announcedSnapshots.get(message.id) === body || !this.pendingTaskId) return;
+    if (plan.recordObservedAgent) {
+      this.observedAgentMessages.set(message.id, { author: message.author || "Agent", body });
+    }
+    if (plan.kind !== "agent_progress" || !this.pendingTaskId) return;
     const progress = formatAgentReplyForSpeech(body, 96);
     this.updateHandoffRecord(this.pendingTaskId, {
       status: "running",
