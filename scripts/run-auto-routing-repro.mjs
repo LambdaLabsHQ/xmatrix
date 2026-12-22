@@ -11,7 +11,7 @@ import { createServer } from "node:net";
 import { resolveTestPostgresTools } from "./test-postgres-tools.mjs";
 import { turboCacheArgs } from "./turbo-cache.mjs";
 import { partitionCachedTests, writeTestContentCachePlan } from "./test-content-cache.mjs";
-import { postgresSuitePlan } from "../packages/db/scripts/package-tests.mjs";
+import { packPostgresParallelLanes, postgresSuitePlan } from "../packages/db/scripts/package-tests.mjs";
 import { HUB_IN_PROCESS_HTTP_E2E_FILES, listHubSuiteFiles } from "../packages/hub/test/hub-suite-inventory.mjs";
 import { prebundleHubTestWorkers } from "../packages/hub/test/support/prebundle-worker.mjs";
 
@@ -377,67 +377,13 @@ try {
           parallelToRun.length,
           cpuCount <= 4 ? 5 : Math.min(10, cpuCount),
         );
-        // Pack parallel PostgreSQL files onto lanes longest-first using measured
-        // hosted CI wall-clock durations so heavy migration/lock/launch suites
-        // spread evenly across all lanes instead of piling onto one tail lane.
-        const dbFileWeights = new Map([
-          ["migration-index-drift-postgres.test.mjs", 20],
-          ["dingtalk-inbound-postgres.test.mjs", 15],
-          ["drop-automations-migration-postgres.test.mjs", 13],
-          ["space-secret-postgres.test.mjs", 11],
-          ["client-postgres.test.mjs", 15],
-          ["release-migrations-postgres.test.mjs", 10],
-          ["machine-control-lock-postgres.test.mjs", 10],
-          ["account-deletion-postgres.test.mjs", 9],
-          ["client-read-timeout-postgres.test.mjs", 7],
-          ["agent-registration-launch-postgres.test.mjs", 6],
-          ["app-credential-postgres.test.mjs", 7],
-          ["legacy-hostname-retirement-postgres.test.mjs", 7],
-          ["postgres-fixture-lifecycle.test.mjs", 6],
-          ["machine-harness-action-postgres.test.mjs", 6],
-          ["message-asks-postgres.test.mjs", 6],
-          ["content-lock-evidence-postgres.test.mjs", 5],
-          ["agent-quota-retry-postgres.test.mjs", 5],
-          ["machine-harness-inventory-postgres.test.mjs", 5],
-          ["message-position-postgres.test.mjs", 4],
-          ["sentry-event-postgres.test.mjs", 4],
-          ["account-message-profile-erasure-postgres.test.mjs", 4],
-          ["catalog-read-recovery-postgres.test.mjs", 4],
-          ["block-placement-control-postgres.test.mjs", 4],
-          ["account-space-closure-postgres.test.mjs", 4],
-          ["machine-resource-history-postgres.test.mjs", 4],
-          ["runtime-head-deadlock-postgres.test.mjs", 3],
-          ["feishu-app-postgres.test.mjs", 3],
-          ["content-storage-postgres.test.mjs", 3],
-          ["content-ref-commit-postgres.test.mjs", 3],
-          ["googlechat-room-postgres.test.mjs", 3],
-          ["machine-rehost-postgres.test.mjs", 3],
-          ["telegram-room-postgres.test.mjs", 2],
-          ["dingtalk-company-postgres.test.mjs", 2],
-          ["page-control-postgres.test.mjs", 2],
-          ["page-block-storage-postgres.test.mjs", 2],
-          ["gmail-routing-postgres.test.mjs", 2],
-          ["apple-commerce-postgres.test.mjs", 2],
-          ["placement-fence-postgres.test.mjs", 2],
-        ]);
-        const dbFileWeight = (file) => dbFileWeights.get(path.basename(file)) ?? 1;
-        const orderedParallel = [...parallelToRun].sort((left, right) => (
-          dbFileWeight(right) - dbFileWeight(left) || left.localeCompare(right)
-        ));
-        const parallelBins = Array.from({ length: dbConcurrency }, () => ({ files: [], weight: 0 }));
-        for (const file of orderedParallel) {
-          const target = parallelBins.reduce((best, candidate) => (candidate.weight < best.weight ? candidate : best));
-          target.files.push(file);
-          target.weight += dbFileWeight(file);
-        }
-        const parallelBuckets = parallelBins.map((bin) => bin.files);
-        const laneTemplates = parallelBuckets.map((_, index) => {
-          const name = `${cleanTemplate}_${index}`;
-          run("createdb", ["-h", directory, "-p", port, "-U", role, "-T", cleanTemplate, name]);
-          return name;
-        });
-        const cloneDatabaseUrl = (dbName) => {
-          run("createdb", ["-h", directory, "-p", port, "-U", role, "-T", workerTemplate, dbName]);
+        const parallelBuckets = packPostgresParallelLanes(parallelToRun, dbConcurrency);
+        // Clone `cleanTemplate` (for parallel lanes) and `workerTemplate` (for
+        // serial + billing-official) concurrently — distinct template databases
+        // do not lock each other — and spawn each lane as soon as its DB clone
+        // completes rather than blocking behind all sequential `createdb` calls.
+        const cloneTemplateAsync = async (templateName, dbName) => {
+          await runAsync("createdb", ["-h", directory, "-p", port, "-U", role, "-T", templateName, dbName]);
           const fileUrl = new URL(`postgresql://${role}@localhost/${dbName}`);
           fileUrl.searchParams.set("host", directory);
           fileUrl.searchParams.set("port", port);
@@ -449,36 +395,55 @@ try {
         const serialGroups = serialToRun.length > 1
           ? [[serialToRun[0]], serialToRun.slice(1)]
           : serialToRun.map((file) => [file]);
-        const serialPromises = serialGroups.map((group, index) => {
-          const dbUrl = cloneDatabaseUrl(`routing_repro_serial_${index}`);
-          return spawnBuffered("node", [...preloadImportArgs, "--test", "--test-concurrency=1", ...group], {
-            ...packagePreloadEnv,
-            XMATRIX_TEST_POSTGRES_URL: dbUrl,
-          }).then((result) => ({ label: group.join(", "), result }));
-        });
-        // `@xmatrix/billing-official` is pretranspiled with esbuild (or built
-        // by Turbo when prebundling is disabled), so run its PostgreSQL suite
-        // directly instead of re-invoking tsc.
-        const otherPackagesPromise = runBillingOfficial
-          ? spawnBuffered(
-              "node",
-              [...preloadImportArgs, "--test", billingTestFile],
-              {
+        const parallelLanePromises = [];
+        const cleanQueuePromise = (async () => {
+          for (let index = 0; index < parallelBuckets.length; index += 1) {
+            const bucket = parallelBuckets[index];
+            const templateName = `${cleanTemplate}_${index}`;
+            await runAsync("createdb", ["-h", directory, "-p", port, "-U", role, "-T", cleanTemplate, templateName]);
+            parallelLanePromises.push(
+              spawnBuffered(
+                "node",
+                [...preloadImportArgs, fileURLToPath(import.meta.url), "--shared-lane", ...bucket],
+                {
+                  ...packagePreloadEnv,
+                  XMATRIX_TEST_POSTGRES_CLEAN_TEMPLATE: templateName,
+                },
+              ).then((result) => ({ label: `db parallel lane#${index + 1} (${bucket.length} files)`, result })),
+            );
+          }
+        })();
+        const workerLanePromises = [];
+        const workerQueuePromise = (async () => {
+          for (let index = 0; index < serialGroups.length; index += 1) {
+            const group = serialGroups[index];
+            const dbUrl = await cloneTemplateAsync(workerTemplate, `routing_repro_serial_${index}`);
+            workerLanePromises.push(
+              spawnBuffered("node", [...preloadImportArgs, "--test", "--test-concurrency=1", ...group], {
                 ...packagePreloadEnv,
-                XMATRIX_TEST_POSTGRES_URL: cloneDatabaseUrl("routing_repro_workspace_packages"),
-              },
-            ).then((result) => ({ label: "billing-official test:postgres", result }))
-          : Promise.resolve({ label: "billing-official test:postgres (cached)", result: { status: 0, output: "" } });
-        const parallelPromises = parallelBuckets.map((bucket, index) =>
-          spawnBuffered(
-            "node",
-            [...preloadImportArgs, fileURLToPath(import.meta.url), "--shared-lane", ...bucket],
-            {
-              ...packagePreloadEnv,
-              XMATRIX_TEST_POSTGRES_CLEAN_TEMPLATE: laneTemplates[index],
-            },
-          ).then((result) => ({ label: `db parallel lane#${index + 1} (${bucket.length} files)`, result })));
-        const suiteResults = await Promise.all([...parallelPromises, ...serialPromises, otherPackagesPromise]);
+                XMATRIX_TEST_POSTGRES_URL: dbUrl,
+              }).then((result) => ({ label: group.join(", "), result })),
+            );
+          }
+          if (runBillingOfficial) {
+            // `@xmatrix/billing-official` is pretranspiled with esbuild (or built
+            // by Turbo when prebundling is disabled), so run its PostgreSQL suite
+            // directly instead of re-invoking tsc.
+            const dbUrl = await cloneTemplateAsync(workerTemplate, "routing_repro_workspace_packages");
+            workerLanePromises.push(
+              spawnBuffered(
+                "node",
+                [...preloadImportArgs, "--test", billingTestFile],
+                {
+                  ...packagePreloadEnv,
+                  XMATRIX_TEST_POSTGRES_URL: dbUrl,
+                },
+              ).then((result) => ({ label: "billing-official test:postgres", result })),
+            );
+          }
+        })();
+        await Promise.all([cleanQueuePromise, workerQueuePromise]);
+        const suiteResults = await Promise.all([...parallelLanePromises, ...workerLanePromises]);
         for (const { label, result } of suiteResults) {
           if (result.output.length > 0) process.stdout.write(result.output);
           if (result.status !== 0) {

@@ -35,6 +35,10 @@
     "#mbt/voice_workspace_models": {
       "types": "./src/generated/voice_workspace_models.d.ts",
       "default": "./src/generated/voice_workspace_models.js"
+    },
+    "#mbt/workspace_view_models": {
+      "types": "./src/generated/workspace_view_models.d.ts",
+      "default": "./src/generated/workspace_view_models.js"
     }
   },
   "scripts": {

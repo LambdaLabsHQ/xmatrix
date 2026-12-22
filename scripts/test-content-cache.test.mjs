@@ -1161,3 +1161,57 @@ test("tracks canonical protocol corpus, TS/CJS loaders, Hub E2E/resources, DB mi
   const s3 = partitionCachedTests({ rootDir: root, scope: "script-sound", files: scriptFiles, env });
   assert.deepEqual(s3.cachedFiles, []);
 });
+
+test("postgres-migration.fixture.mjs and dingtalk-crossdb.fixture.mjs cache soundly and fail closed on drift", async (t) => {
+  const { root, env } = await setupFixture(t, {
+    "package.json": JSON.stringify({ name: "fixture-root", private: true }),
+    "packages/db/package.json": JSON.stringify({ name: "@xmatrix/db" }),
+    "packages/db/migrations/0001_init.sql": "CREATE TABLE a(id int);\n",
+    "packages/db/test/postgres-migration.fixture.mjs": [
+      'import { readFile } from "node:fs/promises";',
+      "const MIGRATION_FILE_RE = /^[A-Za-z0-9_.-]+\\.sql$/u;",
+      "export function readMigrationSql(filename) {",
+      '  if (typeof filename !== "string" || !MIGRATION_FILE_RE.test(filename) || filename.includes("..")) throw new Error("bad");',
+      '  return readFile(new URL(`../migrations/${filename}`, import.meta.url), "utf8");',
+      "}",
+    ].join("\n"),
+    "packages/db/test/uses-mig.test.mjs": 'import { readMigrationSql } from "./postgres-migration.fixture.mjs";\nconsole.log(readMigrationSql);\n',
+    "packages/db/test/dingtalk-crossdb.fixture.mjs": [
+      'import { readFile } from "node:fs/promises";',
+      "export const serversFile=process.env.XMATRIX_DINGTALK_CROSSDB_SERVERS;",
+      "export async function crossFixture() { return JSON.parse(await readFile(serversFile,'utf8')); }",
+    ].join("\n"),
+    "packages/db/test/uses-crossdb.test.mjs": 'import { crossFixture } from "./dingtalk-crossdb.fixture.mjs";\nconsole.log(crossFixture);\n',
+  });
+  const files = [
+    "packages/db/test/uses-mig.test.mjs",
+    "packages/db/test/uses-crossdb.test.mjs",
+  ];
+  const r1 = partitionCachedTests({ rootDir: root, scope: "pg-fx", files, forcePostgres: true, env });
+  assert.deepEqual(r1.uncacheableFiles, []);
+  r1.recordPassed();
+  const r2 = partitionCachedTests({ rootDir: root, scope: "pg-fx", files, forcePostgres: true, env });
+  assert.deepEqual(r2.cachedFiles, files);
+
+  // Editing any SQL migration invalidates both postgres tests.
+  await writeFile(path.join(root, "packages/db/migrations/0001_init.sql"), "CREATE TABLE a(id bigint);\n");
+  const r3 = partitionCachedTests({ rootDir: root, scope: "pg-fx", files, forcePostgres: true, env });
+  assert.deepEqual(r3.cachedFiles, []);
+  r3.recordPassed();
+
+  // Drifting postgres-migration.fixture.mjs (removing filename guard) fails closed.
+  await writeFile(
+    path.join(root, "packages/db/test/postgres-migration.fixture.mjs"),
+    'import { readFile } from "node:fs/promises";\nexport const readMigrationSql = (f) => readFile(new URL(`../migrations/${f}`, import.meta.url), "utf8");\n',
+  );
+  const r4 = partitionCachedTests({ rootDir: root, scope: "pg-fx", files, forcePostgres: true, env });
+  assert.deepEqual(r4.uncacheableFiles, ["packages/db/test/uses-mig.test.mjs"]);
+
+  // Drifting dingtalk-crossdb.fixture.mjs (adding a second readFile) fails closed.
+  await writeFile(
+    path.join(root, "packages/db/test/dingtalk-crossdb.fixture.mjs"),
+    'import { readFile } from "node:fs/promises";\nexport const serversFile=process.env.XMATRIX_DINGTALK_CROSSDB_SERVERS;\nexport async function crossFixture(p) { return [await readFile(serversFile,\'utf8\'), await readFile(p,\'utf8\')]; }\n',
+  );
+  const r5 = partitionCachedTests({ rootDir: root, scope: "pg-fx", files, forcePostgres: true, env });
+  assert.deepEqual(r5.uncacheableFiles, files);
+});

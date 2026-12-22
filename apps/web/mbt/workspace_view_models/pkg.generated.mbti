@@ -1,0 +1,1155 @@
+// Generated using `moon info`, DON'T EDIT IT
+package "xmatrix/web_mbt/workspace_view_models"
+
+// Values
+pub fn wvm_build_attachment_tile_model(String, String, String?, Bool, Bool, Bool) -> WvmAttachmentTileModel
+
+pub fn wvm_build_channel_context_menu_model(String, Bool, String) -> WvmChannelContextMenuModel
+
+pub fn wvm_build_channel_nav_item_model(WvmChannelNavItemInput) -> WvmChannelNavItemModel
+
+pub fn wvm_build_channel_second_line_model(Int32, Bool, Int32, Int32, Int32) -> WvmChannelSecondLineModel
+
+pub fn wvm_build_create_button_title(String, String?) -> String
+
+pub fn wvm_build_inline_mention_candidates(FixedArray[WvmMentionAgentInput], FixedArray[WvmMentionMemberInput]) -> FixedArray[WvmMentionCandidate]
+
+pub fn wvm_build_issue_report_client_label(Bool, String?, String?, String?, String?, String) -> String
+
+pub fn wvm_build_local_save_failure_model(String?, Bool, Bool) -> WvmLocalSaveFailureModel
+
+pub fn wvm_build_mobile_inline_actions_model(String, Bool, Bool, String) -> WvmMobileInlineActionsModel
+
+pub fn wvm_build_mobile_row_model(String, Bool) -> WvmMobileRowModel
+
+pub fn wvm_build_reborn_button_model(String, Bool) -> WvmRebornButtonModel
+
+pub fn wvm_build_space_switcher_view_model(FixedArray[WvmSpaceSwitcherInputItem], String?, String?, Bool, Bool) -> WvmSpaceSwitcherViewModel
+
+pub fn wvm_can_open_full_row_context_menu(Bool, Bool, Bool, Bool, Bool, Bool, Bool) -> Bool
+
+pub fn wvm_can_render_fast_github_slip_row(WvmFastGitHubSlipInput) -> Bool
+
+pub fn wvm_can_render_fast_resting_prose_row(WvmFastRestingProseInput) -> Bool
+
+pub fn wvm_can_start_prose_interaction(Bool, Bool, Bool, Bool, Int32) -> Bool
+
+pub fn wvm_can_swipe_comment_row(Bool, Bool, Bool, Bool, Bool, Bool, Bool, Bool) -> Bool
+
+pub fn wvm_channel_activity_at(WvmChannelActivityInput) -> String?
+
+pub fn wvm_clamp_channel_context_menu_point(WvmContextMenuPositionInput) -> WvmContextMenuPoint
+
+pub fn wvm_classify_mobile_row_keydown(String, Bool, Bool) -> String
+
+pub fn wvm_collect_own_web_pages(FixedArray[WvmOwnWebPageInput], Int32) -> FixedArray[WvmOwnWebPageItem]
+
+pub fn wvm_derive_active_nav_meta(WvmActiveNavMetaInput) -> WvmActiveNavMeta
+
+pub fn wvm_derive_catalog_load_state(Bool, Bool, Bool, Bool, Bool) -> WvmCatalogLoadState
+
+pub fn wvm_derive_harness_setup_flags(Bool, Bool, Bool, Bool, Bool, Bool, Int32) -> WvmHarnessSetupFlags
+
+pub fn wvm_derive_mobile_channel_list_state(WvmMobileChannelListStateInput) -> WvmMobileChannelListState
+
+pub fn wvm_derive_overview_reg_row(WvmOverviewRegInput) -> WvmOverviewRegDerived
+
+pub fn wvm_derive_sidebar_view_state(WvmSidebarViewStateInput) -> WvmSidebarViewState
+
+pub fn wvm_derive_timeline_loading_state(Bool, Bool, Bool, Bool, Bool, Int32, Int32, Bool, Int32, Bool, Bool, Bool, Bool, Bool, Bool, String, Bool, Bool, Bool) -> WvmTimelineLoadingState
+
+pub fn wvm_fast_context_menu_excluded_selector(Bool) -> String
+
+pub fn wvm_fast_row_class_variant(Bool, Bool) -> String
+
+pub fn wvm_full_row_highlight_variant(Bool, Bool, Bool, Bool) -> String
+
+pub fn wvm_has_page_section_focus(String?, Bool, Int32, Bool) -> Bool
+
+pub fn wvm_is_co_edit_trace_enabled(Bool, Bool, Bool, Bool, Bool, Bool, Bool) -> Bool
+
+pub fn wvm_is_fast_resting_edit_key(String) -> Bool
+
+pub fn wvm_is_nav_route_settled(WvmNavRouteSettledInput) -> Bool
+
+pub fn wvm_is_new_flow_shortcut(Bool, Bool, Bool, Bool, Bool, Bool, String) -> Bool
+
+pub fn wvm_is_positive_attachment_index(String) -> Bool
+
+pub fn wvm_is_workspace_app_path(String) -> Bool
+
+pub fn wvm_mobile_pointer_exceeded_tolerance(Double, Double, Double) -> Bool
+
+pub fn wvm_partition_channel_list_sections(FixedArray[WvmSidebarSectionChannelInput], String, String) -> FixedArray[WvmSidebarSectionBucket]
+
+pub fn wvm_plan_change_dock_tab(WvmChangeDockTabInput) -> WvmChangeDockTabPlan
+
+pub fn wvm_plan_channel_media_intake_active(String, Bool, Bool, Bool, Bool, Bool, Bool, Bool, Bool, Bool) -> Bool
+
+pub fn wvm_plan_channel_permissions(WvmChannelPermissionsInput) -> WvmChannelPermissions
+
+pub fn wvm_plan_channel_tail_keydown(Bool, Bool, Bool, Bool, Bool, String, Bool) -> String
+
+pub fn wvm_plan_companion_state(WvmCompanionStateInput) -> WvmCompanionState
+
+pub fn wvm_plan_compose_mention_insert(String, String) -> WvmComposeInsertResult
+
+pub fn wvm_plan_conversation_surface_layout(WvmConversationSurfaceLayoutInput) -> WvmConversationSurfaceLayout
+
+pub fn wvm_plan_cursor_baseline(WvmCursorBaselineInput) -> WvmCursorBaselinePlan
+
+pub fn wvm_plan_draft_first_save_failure(Bool, Bool, Bool, Bool, Bool, String?) -> WvmFirstSaveFailurePlan
+
+pub fn wvm_plan_drop_files_route(Bool, Bool, Bool) -> String
+
+pub fn wvm_plan_editor_preload_schedule(Bool, Bool, Bool, Bool, Bool) -> WvmEditorPreloadSchedule
+
+pub fn wvm_plan_inline_height_report(Int32, Int32, Bool, Bool, Double, Double, Double) -> WvmInlineHeightReportPlan
+
+pub fn wvm_plan_inline_outbox_change(String, Bool, Bool) -> String
+
+pub fn wvm_plan_leave_page_action(String?, String?, Bool, String) -> String
+
+pub fn wvm_plan_live_edit_commit(WvmLiveEditCommitInput) -> WvmLiveEditCommitPlan
+
+pub fn wvm_plan_mobile_back_action(WvmMobileBackActionInput) -> String
+
+pub fn wvm_plan_mobile_dock_state(WvmMobileDockStateInput) -> WvmMobileDockState
+
+pub fn wvm_plan_prefill_command_insert(String, String) -> WvmComposeInsertResult
+
+pub fn wvm_plan_remove_declaration(String, String, Bool, Bool) -> WvmRemoveDeclarationPlan
+
+pub fn wvm_plan_row_capabilities(WvmRowCapabilitiesInput) -> WvmRowCapabilities
+
+pub fn wvm_plan_space_onboarding_visibility(WvmOnboardingVisibilityInput) -> WvmOnboardingVisibility
+
+pub fn wvm_plan_space_row_click_action(Bool, Bool, Bool) -> String
+
+pub fn wvm_plan_stage_quote(WvmStageQuoteInput) -> WvmStageQuotePlan
+
+pub fn wvm_plan_startup_report_delay_ms(Bool, Bool, Bool, Bool, Int32) -> Int32
+
+pub fn wvm_plan_startup_shell_layout(WvmStartupShellLayoutInput) -> WvmStartupShellLayout
+
+pub fn wvm_plan_timeline_tail_state(WvmTimelineTailStateInput) -> WvmTimelineTailState
+
+pub fn wvm_plan_unstage_quote(WvmUnstageQuoteInput) -> WvmUnstageQuotePlan
+
+pub fn wvm_plan_voice_active_surface(WvmVoiceActiveSurfaceInput) -> WvmVoiceActiveSurface
+
+pub fn wvm_resolve_author_click_action(Bool, String, Bool, Bool) -> String
+
+pub fn wvm_resolve_bound_tail_target_channel(String?, String?, String?) -> String?
+
+pub fn wvm_resolve_card_body_route(WvmCardBodyRouteInput) -> WvmCardBodyRoutePlan
+
+pub fn wvm_resolve_collaborative_cursor_tree(WvmResolveCursorTreeInput) -> WvmResolvedCursorTree
+
+pub fn wvm_resolve_fast_context_menu_return_focus(Bool, Bool, Bool, Bool, Bool) -> String
+
+pub fn wvm_resolve_ios_native_active_view(String?, Bool, String, String?, String, Bool) -> String
+
+pub fn wvm_resolve_mobile_row_badge_count(Bool, Bool, Int32, Int32, Int32) -> Int32
+
+pub fn wvm_resolve_opened_page_bar(Bool, String?, String?, Bool, String?, String, String, String, String) -> WvmOpenedPageBarModel?
+
+pub fn wvm_resolve_row_context_menu_point(Double, Double, Double, Double) -> WvmRowContextMenuPoint
+
+pub fn wvm_resolve_tool_surface_views(String, String, Bool) -> FixedArray[String]
+
+pub fn wvm_select_rich_message_body(Bool, String?, String?, String) -> String
+
+pub fn wvm_should_bump_inline_popover_editing(String, Bool, Bool, Bool, Bool) -> Bool
+
+pub fn wvm_should_check_event_card(String, Bool, Bool, Bool, Bool, Bool) -> Bool
+
+pub fn wvm_should_minimize_inline_popover_on_escape(String, Bool, Bool, Bool, Bool, Bool, Bool, String) -> Bool
+
+pub fn wvm_should_offer_create_for_view(String, Bool) -> Bool
+
+pub fn wvm_should_show_browser_page_footer(Bool, Bool, Bool, Bool) -> Bool
+
+pub fn wvm_should_show_full_author_gutter(Bool, Bool, Bool, Bool, Bool, Bool, Bool) -> Bool
+
+pub fn wvm_should_show_mobile_channel_skeleton(Bool, Int32, Bool, Bool) -> Bool
+
+pub fn wvm_should_show_row_provenance_badge(Bool, Bool, Bool, Bool, Bool, Bool, Bool, Bool, Bool) -> Bool
+
+pub fn wvm_should_start_long_press(Bool, String, Int32) -> Bool
+
+pub fn wvm_should_suppress_inline_tail_presence(Bool, Bool, Bool, Bool) -> Bool
+
+pub fn wvm_slice_direct_section_counts(FixedArray[Int32], Int32) -> FixedArray[Int32]
+
+pub fn wvm_strip_user_prefix(String) -> String
+
+pub fn wvm_update_inline_quote_follow(Bool, Bool, Double, Double, Double) -> Bool
+
+pub fn wvm_validate_space_rename(Bool, String, String, Bool) -> WvmSpaceRenameValidation
+
+// Errors
+
+// Types and methods
+pub(all) struct WvmActiveInlineCursor {
+  sourceKind : String
+  actorId : String
+  color : String
+  actorKind : String
+  label : String
+  statusText : String?
+  liveInstanceId : String?
+  hasCaretOffset : Bool
+  caretOffset : Int32
+  hasSelection : Bool
+  selectionStart : Int32
+  selectionEnd : Int32
+}
+
+pub(all) struct WvmActiveNavMeta {
+  title : String
+  kind : String
+}
+
+pub(all) struct WvmActiveNavMetaInput {
+  view : String
+  composingConversation : Bool
+  newConversationCustomName : String
+  selectedChannelTitle : String?
+  selectedPageId : String?
+  selectedPageTitle : String?
+  viewLabel : String
+  messagesViewLabel : String
+  pagesViewLabel : String
+  overviewPageId : String
+  overviewTitle : String
+  dreamPageId : String
+  dreamTitle : String
+}
+
+pub(all) struct WvmAttachmentTileModel {
+  isWideSpan : Bool
+  primaryAction : String
+  buttonTitle : String
+  subtitleKind : String
+  showImageHoverActions : Bool
+  audioProgressLabel : String
+  videoProgressLabel : String
+}
+
+pub(all) struct WvmCardBodyRouteInput {
+  hasOnboardingStage : Bool
+  hasSupportHandoff : Bool
+  hasCrossSpaceRead : Bool
+  hasNornRequest : Bool
+  hasChannel : Bool
+  hasSettingsRequest : Bool
+  hasToken : Bool
+  hasMessageId : Bool
+  hasSequence : Bool
+  hasSecretRequest : Bool
+  hasSecretAccessRequest : Bool
+  hasQuestionnaire : Bool
+  hasRoutingDecision : Bool
+  hasQuotaRetryId : Bool
+  hasSignedOutNotice : Bool
+  hasOfflineNotice : Bool
+  hasLaunchRejection : Bool
+  hasTurnFailure : Bool
+  hasStalledTurn : Bool
+  hasSpaceFlowFeed : Bool
+  hasSpacePageFeed : Bool
+  hasEventCard : Bool
+  hasGitHubSlip : Bool
+  hasGitHubFact : Bool
+  hasWorkActivity : Bool
+  hasConnectorReceipt : Bool
+  isMachineRunFailure : Bool
+  problemCount : Int32
+  canReportFailure : Bool
+  isEvent : Bool
+}
+
+pub(all) struct WvmCardBodyRoutePlan {
+  kind : String
+  supportOfferInCard : Bool
+  wrapProblemHistory : Bool
+  wrapSupportOfferOutside : Bool
+  hasCardBody : Bool
+}
+
+pub(all) struct WvmCatalogLoadState {
+  channelsLoaded : Bool
+  catalogPending : Bool
+}
+
+pub(all) struct WvmChangeDockTabInput {
+  nextView : String
+  currentView : String
+  selectedPageId : String?
+  overviewPageId : String
+  composingConversation : Bool
+  hasSelectedChannelId : Bool
+  canCreateChannel : Bool
+  nextSlot : Int32
+  currentSlot : Int32
+}
+
+pub(all) struct WvmChangeDockTabPlan {
+  action : String
+  clearComposing : Bool
+  clearPageFromOverview : Bool
+  createAvailable : Bool
+  slotChanged : Bool
+}
+
+pub(all) struct WvmChannelActivityInput {
+  updatedAt : String?
+  hasUpdatedAtMs : Bool
+  updatedAtMs : Double
+  lastMessageSentAt : String?
+  hasLastSentAtMs : Bool
+  lastSentAtMs : Double
+}
+
+pub(all) struct WvmChannelContextMenuModel {
+  ariaLabel : String
+  showDone : Bool
+  copyLabel : String
+  copyIcon : String
+  copyDestructive : Bool
+  supportChannelName : String
+}
+
+pub(all) struct WvmChannelNavItemInput {
+  channelTitle : String
+  active : Bool
+  unifiedDesktop : Bool
+  linkedPeer : Bool
+  hasUnreadMention : Bool
+  isPinnedRoot : Bool
+  pinnedSectionEnd : Bool
+  waitsOnReader : Bool
+  agentWorking : Bool
+}
+
+pub(all) struct WvmChannelNavItemModel {
+  pinActionLabel : String
+  badgeTitle : String
+  doneAriaLabel : String
+  showWaitingDot : Bool
+  showPinnedMark : Bool
+  showHash : Bool
+  showLinkedArrow : Bool
+  showNeedsYouText : Bool
+  showAgentWorkingDot : Bool
+  showPinnedBg : Bool
+  pinnedBoundaryAttr : Bool
+  waitingAttr : Bool
+  linkedPeerAttr : Bool
+}
+
+pub(all) struct WvmChannelPermissions {
+  isSpaceAdmin : Bool
+  canEditSpace : Bool
+  canMovePages : Bool
+  canRenameChannel : Bool
+  canChangeVisibility : Bool
+  canToggleShare : Bool
+  canRunDesktopDream : Bool
+  canToggleDesktopDreamRules : Bool
+  canRunMobileDream : Bool
+  canToggleMobileDreamRules : Bool
+}
+
+pub(all) struct WvmChannelPermissionsInput {
+  spaceRole : String?
+  channelCreatedBy : String?
+  currentUserId : String
+  hasCurrentSpace : Bool
+  hasSelectedChannel : Bool
+  canUseSelectedChannel : Bool
+  isMobileViewport : Bool
+  placement : String
+  hasToken : Bool
+  isSpaceDreamChannel : Bool
+}
+
+pub(all) struct WvmChannelSecondLineModel {
+  effectiveBadgeCount : Int32
+  showPresenceAvatars : Bool
+  showBadge : Bool
+}
+
+pub(all) struct WvmCompanionState {
+  companionBoundChannelRoute : Bool
+  companionIdle : Bool
+  shouldSyncBoundThread : Bool
+  showCompanionLoading : Bool
+  showCompanionHeader : Bool
+}
+
+pub(all) struct WvmCompanionStateInput {
+  hasCompanion : Bool
+  isInlinePopover : Bool
+  composingConversation : Bool
+  hasSelectedChannel : Bool
+  hasRouteChannelKey : Bool
+  hasCompanionPagePath : Bool
+}
+
+pub(all) struct WvmComposeInsertResult {
+  nextBody : String
+  initialDirty : Bool
+}
+
+pub(all) struct WvmContextMenuPoint {
+  x : Double
+  y : Double
+}
+
+pub(all) struct WvmContextMenuPositionInput {
+  isPointerEvent : Bool
+  clientX : Double
+  clientY : Double
+  rectLeft : Double
+  rectTop : Double
+  rectHeight : Double
+  viewportWidth : Double
+  viewportHeight : Double
+}
+
+pub(all) struct WvmConversationSurfaceLayout {
+  canDockDesktopDetails : Bool
+  isDraftSurface : Bool
+  showingChannelHistory : Bool
+  awaitingChannel : Bool
+  shouldReserveDesktopRail : Bool
+  draftHeadingLabel : String
+  draftModeLabel : String
+  topBarDraftTitle : String
+  hasBottomDock : Bool
+  animationScopeActive : Bool
+  showStandaloneDreamError : Bool
+  showMainToolClass : Bool
+  showWindowsCaptionBand : Bool
+  desktopOverviewSelected : Bool
+  showDesktopOverviewAndMemory : Bool
+}
+
+pub(all) struct WvmConversationSurfaceLayoutInput {
+  placement : String
+  isCompanion : Bool
+  isInlinePopover : Bool
+  isDesktopDetailsRailViewport : Bool
+  isMainDraftChannel : Bool
+  hasToken : Bool
+  channelHistoryOpen : Bool
+  hasSelectedChannel : Bool
+  resolvingConversation : Bool
+  mobileChannelDetailsOpen : Bool
+  newConversationTitleBody : String
+  automaticDraftTitle : String
+  newConversationCustomName : String
+  newConversationMode : String
+  welcomeLocale : String
+  channelHasPendingApprovals : Bool
+  hasSpaceAllowanceNotice : Bool
+  isMobileViewport : Bool
+  isSpaceDreamChannel : Bool
+  hasDreamActionError : Bool
+  view : String
+  hasAgentConfigDialog : Bool
+  showSpaceAgentSetup : Bool
+  showSpaceFirstTask : Bool
+  selectedPageId : String?
+  overviewPageId : String
+  desktopFrameClass : String?
+}
+
+pub(all) struct WvmCursorBaselineInput {
+  recalled : Bool
+  editing : Bool
+  includeInEditingSurface : Bool
+  hasCardBody : Bool
+  writing : Bool
+  displayBody : String
+  senderKind : String
+  senderId : String?
+  author : String
+  writingUserColor : String
+  hasPrevious : Bool
+  previousActive : Bool
+  previousBody : String
+  hasRemoteDraft : Bool
+  remoteActorId : String
+  remoteColor : String
+  remoteLabel : String
+  hasRemoteCaret : Bool
+  remoteCaretOffset : Int32
+  hasRemoteSelection : Bool
+  remoteSelectionStart : Int32
+  remoteSelectionEnd : Int32
+  workingCursor : WvmRowCursorDescriptor?
+}
+
+pub(all) struct WvmCursorBaselinePlan {
+  suppressed : Bool
+  baselineActive : Bool
+  baselineBody : String
+  needInkRange : Bool
+  activeCursor : WvmActiveInlineCursor?
+}
+
+pub(all) struct WvmEditorPreloadSchedule {
+  mode : String
+  delayMs : Int32
+}
+
+pub(all) struct WvmFastGitHubSlipInput {
+  hasGitHubSlip : Bool
+  hasMessageId : Bool
+  hasBlockStreamEntry : Bool
+  hasCursorAssignmentActivity : Bool
+  inPageMargin : Bool
+  contextOnly : Bool
+  foldsDiscussionHead : Bool
+  waitsOnReader : Bool
+  isJumpHighlighted : Bool
+  hasOpenReductionAnchors : Bool
+  hasReadingFocus : Bool
+  hasPageEdits : Bool
+  hasMemoryEmbeds : Bool
+  hasLinkedMemory : Bool
+  hasBlockingMessageFlags : Bool
+  hasAttachmentsOrThread : Bool
+}
+
+pub(all) struct WvmFastRestingProseInput {
+  hasBlockStreamEntry : Bool
+  hasCursorAssignmentActivity : Bool
+  isJoined : Bool
+  inPageMargin : Bool
+  contextOnly : Bool
+  foldsDiscussionHead : Bool
+  liveEditActive : Bool
+  liveEditFocused : Bool
+  hasRemoteEditDraft : Bool
+  hasCollaborativeSelections : Bool
+  waitsOnReader : Bool
+  isJumpHighlighted : Bool
+  hasOpenReductionAnchors : Bool
+  hasReadingFocus : Bool
+  hasPageEdits : Bool
+  hasMemoryEmbeds : Bool
+  hasLinkedMemory : Bool
+  hasInvocationActivity : Bool
+  hasMessageId : Bool
+  senderKind : String
+  hasBlockingMessageFlags : Bool
+  hasMetadataOrCardProps : Bool
+  hasRichAttachmentsOrTraces : Bool
+  isFastBodyEligible : Bool
+}
+
+pub(all) struct WvmFirstSaveFailurePlan {
+  action : String
+  userMessage : String
+}
+
+pub(all) struct WvmHarnessSetupFlags {
+  keepHarnessSetup : Bool
+  agentsLoaded : Bool
+}
+
+pub(all) struct WvmInlineHeightReportPlan {
+  shouldReportHeight : Bool
+  shouldScrollFollow : Bool
+}
+
+pub(all) struct WvmLiveEditCommitInput {
+  body : String
+  rawText : String?
+  baseBody : String?
+  committedDisplayBody : String
+  originalMessageBody : String
+  reason : String?
+  keepOpen : Bool
+  hasFlushId : Bool
+  hasEditAttachments : Bool
+  hasExistingAttachments : Bool
+  hasRecoveryOpIds : Bool
+  isAlwaysLiveSurface : Bool
+  hasTargetChannelId : Bool
+  hasMessageId : Bool
+}
+
+pub(all) struct WvmLiveEditCommitPlan {
+  action : String
+  clearsCaption : Bool
+  effectiveBody : String
+  flushBody : String
+  flushBaseBody : String
+  shouldCloseEditor : Bool
+}
+
+pub(all) struct WvmLocalSaveFailureModel {
+  messageText : String
+  showConflictDetails : Bool
+  conflictSummary : String
+  showRetryButton : Bool
+  retryLabel : String
+  discardLabel : String
+}
+
+pub(all) struct WvmMentionAgentInput {
+  id : String
+  agentName : String?
+  label : String?
+  harness : String?
+  channelInstanceId : String?
+}
+
+pub(all) struct WvmMentionCandidate {
+  kind : String
+  id : String
+  token : String
+  label : String
+  detail : String?
+  harness : String?
+}
+
+pub(all) struct WvmMentionMemberInput {
+  userId : String
+  name : String?
+  handle : String?
+}
+
+pub(all) struct WvmMobileBackActionInput {
+  mobileChannelDetailsOpen : Bool
+  phonePageConversation : Bool
+  phonePageOpen : Bool
+  view : String
+  hasSelectedChannel : Bool
+  isSplitToolView : Bool
+  isMoreTabView : Bool
+}
+
+pub(all) struct WvmMobileChannelListState {
+  skeletonInputActive : Bool
+  showOverview : Bool
+  showEmpty : Bool
+  showEarlierToggle : Bool
+  earlierToggleLabel : String
+  showEarlierCollapse : Bool
+}
+
+pub(all) struct WvmMobileChannelListStateInput {
+  paintedConfirmed : Bool
+  conversationCount : Int32
+  pageLoading : Bool
+  pinsReady : Bool
+  hasPageError : Bool
+  showChannelSkeleton : Bool
+  foldedCount : Int32
+  earlierFlowsOpen : Bool
+  mobileRecentVisibleLimit : Int32
+}
+
+pub(all) struct WvmMobileDockState {
+  isIOSNativeShell : Bool
+  mobileDockPager : Bool
+  mobileDockView : String
+  mobileDockSlot : Int32
+  isMobileDockView : Bool
+  mobilePagePushed : Bool
+  mobileDockCoveredBeforePages : Bool
+  mobilePagesEmptyMigration : Bool
+  mobileDockCovered : Bool
+  phonePageOpen : Bool
+  phonePageConversation : Bool
+  onPushedMobileScreen : Bool
+  mobileTabRootVisible : Bool
+  mobileDockPhase : String
+  searchInMessageColumn : Bool
+  listTransitionChannel : Bool
+  listTransitionPage : Bool
+  listTransitionFree : Bool
+  listTransitionConversationOverList : Bool
+  listTransitionListShowing : Bool
+  dockTabRootShowing : Bool
+}
+
+pub(all) struct WvmMobileDockStateInput {
+  view : String
+  dockTabView : String
+  dockTabIndex : Int32
+  isMobileViewport : Bool
+  bridgeClient : String?
+  bridgePlatform : String?
+  loading : Bool
+  hasUser : Bool
+  hasSelectedChannel : Bool
+  hasSelectedChannelId : Bool
+  composingConversation : Bool
+  selectedPageId : String?
+  overviewPageId : String
+  hasAgentConfigDialog : Bool
+  mobileChannelDetailsOpen : Bool
+  searchSurfaceActive : Bool
+  workspaceSearchOpen : Bool
+  hasPageFromOverview : Bool
+  isCompanion : Bool
+  isDockTabView : Bool
+  pageTreeEmpty : Bool
+  canMovePages : Bool
+}
+
+pub(all) struct WvmMobileInlineActionItem {
+  key : String
+  icon : String
+  label : String
+  destructive : Bool
+}
+
+pub(all) struct WvmMobileInlineActionsModel {
+  ariaLabel : String
+  items : FixedArray[WvmMobileInlineActionItem]
+}
+
+pub(all) struct WvmMobileRowModel {
+  ariaLabel : String
+  badgeTitle : String
+}
+
+pub(all) struct WvmNavRouteSettledInput {
+  view : String
+  routeView : String
+  composingConversation : Bool
+  routeChannelId : String?
+  selectedChannelId : String?
+  selectedPageId : String?
+  locationPageId : String?
+  overviewPageId : String
+}
+
+pub(all) struct WvmOnboardingVisibility {
+  channelsLoaded : Bool
+  catalogPending : Bool
+  keepHarnessSetup : Bool
+  agentsLoaded : Bool
+  resolvingConversation : Bool
+  emptyLanding : Bool
+  welcomeEligibility : Bool
+  welcomePending : Bool
+  showSpaceAgentSetup : Bool
+  showSpaceFirstTask : Bool
+  showMobileAgentSetup : Bool
+  showZeroSpaceStart : Bool
+}
+
+pub(all) struct WvmOnboardingVisibilityInput {
+  hasToken : Bool
+  hasCurrentSpaceId : Bool
+  loadingWorkspace : Bool
+  startupRootLoaded : Bool
+  hasStartupRootError : Bool
+  registrationSuccess : Bool
+  installedEnablingAll : Bool
+  bringingLocal : Bool
+  hasInstalledError : Bool
+  installedCandidateCount : Int32
+  installedReady : Bool
+  view : String
+  hasSelectedChannel : Bool
+  hasRouteChannelId : Bool
+  hasRouteKeyOrSelectedId : Bool
+  spaceAgentSetupKind : String
+  spaceFirstTaskKind : String
+  spaceChannelCount : Int32
+  welcomeQueryPending : Bool
+  isMobileViewport : Bool
+  spacesLoaded : Bool
+  spaceCount : Int32
+  composingConversation : Bool
+}
+
+pub(all) struct WvmOpenedPageBarModel {
+  id : String?
+  title : String
+  back : String?
+}
+
+pub(all) struct WvmOverviewRegDerived {
+  online : Bool
+  state : String
+  working : Int32
+  attentionBrief : String?
+  detail : String
+  hasUsage : Bool
+  usagePercent : Double
+  usageHigh : Bool
+}
+
+pub(all) struct WvmOverviewRegInput {
+  activityState : String
+  activityWorking : Int32
+  activityBrief : String?
+  activityLine : String
+  missingKind : String?
+  isSignedOut : Bool
+  hasLiveMachineOnline : Bool
+  liveMachineOnline : Bool
+  hasTightestUsage : Bool
+  tightestUsagePercent : Double
+  tightestUsageTone : String
+}
+
+pub(all) struct WvmOwnWebPageInput {
+  isCurrentUser : Bool
+  title : String?
+  href : String?
+}
+
+pub(all) struct WvmOwnWebPageItem {
+  title : String
+  href : String
+}
+
+pub(all) struct WvmRebornButtonModel {
+  ariaLabel : String
+  label : String
+}
+
+pub(all) struct WvmRemoveDeclarationPlan {
+  action : String
+  nextBody : String
+}
+
+pub(all) struct WvmResolveCursorTreeInput {
+  suppressed : Bool
+  cursorBlockId : String
+  displayBodyLength : Int32
+  writing : Bool
+  streamActive : Bool
+  advancing : Bool
+  activeCursor : WvmActiveInlineCursor?
+  hasActiveEditRange : Bool
+  activeEditStart : Int32
+  activeEditEnd : Int32
+  workingCursor : WvmRowCursorDescriptor?
+  extraActiveCursors : FixedArray[WvmRowCursorDescriptor]
+  parkedCursors : FixedArray[WvmRowCursorDescriptor]
+  hasReadingFocus : Bool
+  readingFocusActorId : String
+  readingFocusStart : Int32
+  readingFocusEnd : Int32
+}
+
+pub(all) struct WvmResolvedCursorNode {
+  sourceKind : String
+  sourceIndex : Int32
+  actorKey : String
+  blockId : String
+  color : String
+  actorKind : String
+  actorId : String
+  label : String
+  statusText : String?
+  liveInstanceId : String?
+  live : Bool
+  parked : Bool
+  streaming : Bool
+  typing : Bool
+  statusAriaLabel : String?
+  hasEditOffsets : Bool
+  editStartOffset : Int32
+  editEndOffset : Int32
+  hasSelection : Bool
+  selectionStart : Int32
+  selectionEnd : Int32
+}
+
+pub(all) struct WvmResolvedCursorTree {
+  primary : WvmResolvedCursorNode?
+  extras : FixedArray[WvmResolvedCursorNode]
+}
+
+pub(all) struct WvmRowCapabilities {
+  isOutboundPending : Bool
+  unsentStatus : String?
+  previewRemoteEdit : Bool
+  isActivelyStreaming : Bool
+  canDismissProblemNotice : Bool
+  canCoEditBlock : Bool
+  isAlwaysLiveSurface : Bool
+  editRequested : Bool
+  canEditMessage : Bool
+  canRecallMessage : Bool
+  canToggleDefaultBlockFold : Bool
+}
+
+pub(all) struct WvmRowCapabilitiesInput {
+  isJoined : Bool
+  contextOnly : Bool
+  inPageMargin : Bool
+  recalled : Bool
+  writing : Bool
+  sendStatus : String?
+  hasLocalSave : Bool
+  streamActive : Bool
+  smoothAdvancing : Bool
+  hasRemoteEditDraft : Bool
+  liveEditActive : Bool
+  liveEditFocused : Bool
+  hasBlockStreamText : Bool
+  hasPersistedStreamOverlay : Bool
+  isHumanReadOnly : Bool
+  hasMessageId : Bool
+  hasOnDismissProblem : Bool
+  hasSignedOutRequestedBy : Bool
+  isDismissibleProblemMetadata : Bool
+  hasAnyProblemNotice : Bool
+  hasCardBody : Bool
+  hasWorkActivity : Bool
+  isEvent : Bool
+  hasGitHubSlip : Bool
+  hasConnectorInvocation : Bool
+  hasGoalCommand : Bool
+  senderKind : String
+  own : Bool
+  hasParsedReductionRequest : Bool
+  hasResolvedBlockFold : Bool
+  isVoiceBlock : Bool
+  displayBody : String
+  plainTextMaxLength : Int32
+  startsWithComments : Bool
+  hasOpenReductionAnchors : Bool
+  hasInstanceMentionInMultiPara : Bool
+  hasContinuationInvocations : Bool
+  isDirectHttpsMediaLink : Bool
+  hasQuotedAttachmentImage : Bool
+  carriesNorn : Bool
+}
+
+pub(all) struct WvmRowContextMenuPoint {
+  x : Double
+  y : Double
+}
+
+pub(all) struct WvmRowCursorDescriptor {
+  sourceIndex : Int32
+  actorKind : String
+  actorId : String
+  color : String
+  label : String
+  verbText : String?
+  liveInstanceId : String?
+  showCaret : Bool
+  hasClampedChar : Bool
+  clampedStart : Int32
+  clampedEnd : Int32
+  hasSelection : Bool
+  selectionStart : Int32
+  selectionEnd : Int32
+}
+
+pub(all) struct WvmSidebarSectionBucket {
+  kind : String
+  label : String
+  hasCount : Bool
+  count : Int32
+  channelIndices : FixedArray[Int32]
+}
+
+pub(all) struct WvmSidebarSectionChannelInput {
+  id : String
+  waitsOnReader : Bool
+  pinned : Bool
+}
+
+pub(all) struct WvmSidebarViewState {
+  isMaintainer : Bool
+  paintedReady : Bool
+  showSkeletonActive : Bool
+  showFlowError : Bool
+  flowErrorMessage : String?
+  canRetryFlowError : Bool
+  canDismissFlowError : Bool
+  showEmptyFlows : Bool
+  flowPaneBounded : Bool
+  virtuosoInitialItemCount : Int32
+}
+
+pub(all) struct WvmSidebarViewStateInput {
+  memberRole : String?
+  loading : Bool
+  rootCatalogLoading : Bool
+  rootCatalogLoaded : Bool
+  pinsReady : Bool
+  paintedConfirmed : Bool
+  visibleChannelCount : Int32
+  rootCatalogError : String?
+  error : String?
+  spacesError : String?
+  unifiedDesktop : Bool
+  orderedUnifiedCount : Int32
+  desktopInitialRows : Int32
+}
+
+pub(all) struct WvmSpaceRenameValidation {
+  shouldSubmit : Bool
+  trimmedName : String
+  resetToCurrentName : Bool
+}
+
+pub(all) struct WvmSpaceSwitcherInputItem {
+  id : String
+  name : String
+  memberCount : Int32
+  roleLabel : String
+  ownerLabel : String
+  disambiguatorId : String
+}
+
+pub(all) struct WvmSpaceSwitcherRowModel {
+  id : String
+  selected : Bool
+  duplicateName : Bool
+  memberLabel : String
+  metaLabel : String
+  tooltipTitle : String
+}
+
+pub(all) struct WvmSpaceSwitcherViewModel {
+  currentSpacePending : Bool
+  renamingCurrentSpace : Bool
+  showDefaultBuildingIcon : Bool
+  headerDisplayName : String
+  triggerAriaLabel : String?
+  rows : FixedArray[WvmSpaceSwitcherRowModel]
+}
+
+pub(all) struct WvmStageQuoteInput {
+  isDraft : Bool
+  hasChannelId : Bool
+  canUseSelectedChannel : Bool
+  hasTypedText : Bool
+  hasBoundBlockId : Bool
+  boundMatchesLastRowOrNoLastRow : Bool
+  previousPosition : String?
+  tailDraftMatchesChannel : Bool
+  hasSuppressedTailClientIds : Bool
+}
+
+pub(all) struct WvmStageQuotePlan {
+  position : String
+  materializeLead : Bool
+  openTailDraft : Bool
+  scrollToBottom : Bool
+}
+
+pub(all) struct WvmStartupShellLayout {
+  hidesDesktopSidebar : Bool
+  isToolLayout : Bool
+  mobileTitle : String
+  showWindowsCaptionBand : Bool
+  surfaceMode : String
+}
+
+pub(all) struct WvmStartupShellLayoutInput {
+  view : String
+  viewLabel : String
+  hidesDesktopSidebar : Bool
+  desktopFrameClass : String?
+}
+
+pub(all) struct WvmTimelineLoadingState {
+  timelineLoading : Bool
+  desktopTailHasHistory : Bool
+  mainDesktopDocumentTailEligible : Bool
+}
+
+pub(all) struct WvmTimelineTailState {
+  timelineLoading : Bool
+  desktopTailHasHistory : Bool
+  mainDesktopDocumentTailEligible : Bool
+  unifiedDocumentTail : Bool
+  continuousEnd : Bool
+  showTailSlot : Bool
+  tailAutoFocus : Bool
+  tailAriaLabel : String
+  tailPlaceholder : String?
+  tailShowRotatingHint : Bool
+  inlineTailEditorMounted : Bool
+}
+
+pub(all) struct WvmTimelineTailStateInput {
+  awaitingOpeningMemory : Bool
+  resolvingConversation : Bool
+  loadingWorkspace : Bool
+  hasSelectedChannel : Bool
+  hasSelectedChannelId : Bool
+  timelineLength : Int32
+  renderableHistoryLength : Int32
+  hasThreadRootMessage : Bool
+  channelCount : Int32
+  catalogPending : Bool
+  hasHistoryError : Bool
+  loadingHistory : Bool
+  historyRenderAuthorized : Bool
+  isMobileViewport : Bool
+  isCompanion : Bool
+  isInlinePopover : Bool
+  view : String
+  hasActiveSurfaceChannel : Bool
+  canUseSelectedChannel : Bool
+  showSpaceAgentSetup : Bool
+  showSpaceFirstTask : Bool
+  surfaceKind : String
+  unifiedTailDraftOpen : Bool
+  inlineInsertOpen : Bool
+  workspaceSearchOpen : Bool
+  hasActiveTailDraft : Bool
+}
+
+pub(all) struct WvmUnstageQuoteInput {
+  soft : Bool
+  hasBoundBlock : Bool
+  isDraft : Bool
+  hasChannelId : Bool
+  hasTypedText : Bool
+}
+
+pub(all) struct WvmUnstageQuotePlan {
+  clearBoundAndOutbox : Bool
+  releaseBoundSession : Bool
+  clearChannelDraftAndDismiss : Bool
+  clearNewConversationDraft : Bool
+  dismissEmptyChannelTail : Bool
+}
+
+pub(all) struct WvmVoiceActiveSurface {
+  kind : String
+  id : String
+  title : String
+  isRestricted : Bool
+}
+
+pub(all) struct WvmVoiceActiveSurfaceInput {
+  view : String
+  selectedPageId : String?
+  isSelectedPageVirtual : Bool
+  selectedPageTitle : String?
+  selectedPageAccessMode : String?
+  hasSelectedChannel : Bool
+  selectedChannelId : String?
+  selectedChannelTitle : String?
+  selectedChannelMode : String?
+  currentSpaceId : String?
+  currentSpaceName : String?
+}
+
+// Type aliases
+
+// Traits
