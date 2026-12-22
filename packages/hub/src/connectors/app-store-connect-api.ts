@@ -85,18 +85,6 @@ export const ascCreate = (
   ...(body.included ? { included: body.included } : {}),
 });
 
-/** Shared JSON:API upsert: PATCH when `existing` is present, otherwise POST with `createAttributes`/`relationships`. */
-export const ascUpsert = (
-  api: AppStoreConnectApi,
-  existing: AppleResource | undefined,
-  type: string,
-  attributes: Record<string, unknown>,
-  create: { attributes?: Record<string, unknown>; relationships: Record<string, unknown> },
-  opts?: { quiet?: boolean },
-) => existing
-  ? ascPatch(api, type, existing.id, { attributes }, opts)
-  : ascCreate(api, type, { attributes: create.attributes ?? attributes, relationships: create.relationships }, opts);
-
 /** Construct a key-authenticated App Store Connect action. */
 export const ascAction = (
   effect: ConnectorAction["effect"],
