@@ -230,11 +230,12 @@ interface SubscriptionReadCursor {
   groupId?: string;
   groupName?: string;
   subCursor?: string;
+  pendingGroups?: Array<{ groupId: string; groupName?: string; subCursor: string }>;
 }
 
 function encodeSubCursor(state: SubscriptionReadCursor): string | undefined {
   const json = JSON.stringify(state);
-  return json.length <= 900 ? base64UrlEncodeValue(json) : undefined;
+  return json.length <= 2_400 ? base64UrlEncodeValue(json) : undefined;
 }
 
 function decodeSubCursor(token: string): SubscriptionReadCursor {
@@ -254,7 +255,50 @@ function decodeSubCursor(token: string): SubscriptionReadCursor {
     }
     return value;
   };
-  return { groupCursor: str("groupCursor"), groupId: str("groupId"), groupName: str("groupName"), subCursor: str("subCursor") };
+  const pendingRaw = row.pendingGroups;
+  let pendingGroups: Array<{ groupId: string; groupName?: string; subCursor: string }> | undefined;
+  if (pendingRaw !== undefined) {
+    if (!Array.isArray(pendingRaw) || pendingRaw.length > 50) {
+      throw new ProviderRequestError(400, "Invalid subscription pagination cursor");
+    }
+    pendingGroups = pendingRaw.map((entry) => {
+      if (!entry || typeof entry !== "object" || Array.isArray(entry)) {
+        throw new ProviderRequestError(400, "Invalid subscription pagination cursor");
+      }
+      const item = entry as Record<string, unknown>;
+      const groupId = typeof item.groupId === "string" ? item.groupId.trim() : "";
+      const subCursor = typeof item.subCursor === "string" ? item.subCursor.trim() : "";
+      const groupName = typeof item.groupName === "string" && item.groupName.trim() ? item.groupName.trim().slice(0, 200) : undefined;
+      if (!/^[A-Za-z0-9._-]{1,128}$/u.test(groupId) || !subCursor || subCursor.length > 1400) {
+        throw new ProviderRequestError(400, "Invalid subscription pagination cursor");
+      }
+      return { groupId, ...(groupName ? { groupName } : {}), subCursor };
+    });
+  }
+  return {
+    groupCursor: str("groupCursor"),
+    groupId: str("groupId"),
+    groupName: str("groupName"),
+    subCursor: str("subCursor"),
+    pendingGroups,
+  };
+}
+
+function nextPendingSubCursor(
+  pending: ReadonlyArray<{ groupId: string; groupName?: string; subCursor: string }>,
+  groupCursor?: string,
+): string | undefined {
+  if (pending.length > 0) {
+    const [head, ...rest] = pending;
+    return encodeSubCursor({
+      groupId: head!.groupId,
+      ...(head!.groupName ? { groupName: head!.groupName } : {}),
+      subCursor: head!.subCursor,
+      ...(rest.length > 0 ? { pendingGroups: rest } : {}),
+      ...(groupCursor ? { groupCursor } : {}),
+    });
+  }
+  return groupCursor ? encodeSubCursor({ groupCursor }) : undefined;
 }
 
 async function subscriptions(api: AppStoreConnectApi, appId: string, complete: boolean, cursorToken?: string) {
@@ -274,11 +318,12 @@ async function subscriptions(api: AppStoreConnectApi, appId: string, complete: b
       const rows = list.rows.map(row => ({ id: row.id, groupId: state.groupId!, group: state.groupName ?? state.groupId!,
         productId: text(row.attributes.productId), name: text(row.attributes.name), state: text(row.attributes.state) || "UNKNOWN",
         level: text(row.attributes.groupLevel), period: text(row.attributes.subscriptionPeriod) }));
-      const nextCursor = list.cursor
-        ? encodeSubCursor({ groupId: state.groupId, ...(state.groupName ? { groupName: state.groupName } : {}), subCursor: list.cursor,
-            ...(state.groupCursor ? { groupCursor: state.groupCursor } : {}) })
-        : state.groupCursor ? encodeSubCursor({ groupCursor: state.groupCursor }) : undefined;
-      return { rows, incomplete: Boolean(list.incomplete || state.groupCursor), cursor: nextCursor };
+      const restPending = state.pendingGroups ?? [];
+      const nextQueue = list.cursor
+        ? [{ groupId: state.groupId, ...(state.groupName ? { groupName: state.groupName } : {}), subCursor: list.cursor }, ...restPending]
+        : restPending;
+      const nextCursor = nextPendingSubCursor(nextQueue, state.groupCursor);
+      return { rows, incomplete: Boolean(list.incomplete || nextQueue.length > 0 || state.groupCursor), cursor: nextCursor };
     }
     if (!state.groupCursor) throw new ProviderRequestError(400, "Invalid subscription pagination cursor");
     groupCursor = state.groupCursor;
@@ -290,11 +335,14 @@ async function subscriptions(api: AppStoreConnectApi, appId: string, complete: b
   const rows = groups.flatMap((group, index) => lists[index]!.rows.map(row => ({ id: row.id, groupId: group.id, group: text(group.attributes.referenceName),
     productId: text(row.attributes.productId), name: text(row.attributes.name), state: text(row.attributes.state) || "UNKNOWN",
     level: text(row.attributes.groupLevel), period: text(row.attributes.subscriptionPeriod) })));
-  const truncatedIndex = lists.findIndex(list => list.incomplete && list.cursor);
-  const nextCursor = truncatedIndex >= 0
-    ? encodeSubCursor({ groupId: groups[truncatedIndex]!.id, groupName: text(groups[truncatedIndex]!.attributes.referenceName),
-        subCursor: lists[truncatedIndex]!.cursor!, ...(groupList.cursor ? { groupCursor: groupList.cursor } : {}) })
-    : groupList.cursor ? encodeSubCursor({ groupCursor: groupList.cursor }) : undefined;
+  const truncatedGroups = groups
+    .map((group, index) => ({ group, list: lists[index]! }))
+    .filter(({ list }) => list.incomplete && list.cursor)
+    .map(({ group, list }) => {
+      const groupName = text(group.attributes.referenceName);
+      return { groupId: group.id, ...(groupName ? { groupName } : {}), subCursor: list.cursor! };
+    });
+  const nextCursor = nextPendingSubCursor(truncatedGroups, groupList.cursor);
   return { rows, incomplete: Boolean(groupList.incomplete || lists.some(list => list.incomplete)), cursor: nextCursor };
 }
 

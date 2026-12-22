@@ -46,11 +46,19 @@ export class DingTalkEffectJournal {
         values: [input.effectId],maxRows: 1 });
       if (prior[0]) {
         if (prior[0].binding_digest===input.bindingDigest) return { ...await decode(prior[0]),reused: true };
-        if (!["committed","aborted"].includes(String(prior[0].state)) || !equal(stable(prior[0].binding_json),stable(input.binding))) throw changed();
-        // A later lease may retry only the same stable intent. Old gate/decision
-        // tombstones remain, and actual owners reauthorize before their replay.
-
+        const priorState=String(prior[0].state);
+        if (!["committed","aborted"].includes(priorState) || !equal(stable(prior[0].binding_json),stable(input.binding))) throw changed();
+        // Once committed for this effectId + stable intent, short-circuit as reused; never open a second 2PC cycle.
+        if (priorState==="committed") return { ...await decode(prior[0]),reused: true };
+        // A later lease may retry an aborted attempt of the same stable intent.
       }
+      // Prune expired terminal tombstones (>7 days) before enforcing the 10,000-row retention bound.
+      await tx.query({ name: "dingtalk_journal_prune_terminal_v1", text: `DELETE FROM control.dingtalk_effect_journal
+        WHERE binding_digest IN (
+          SELECT binding_digest FROM control.dingtalk_effect_journal
+          WHERE state IN ('committed','aborted') AND updated_at < clock_timestamp() - interval '7 days'
+          ORDER BY updated_at ASC LIMIT 256
+        )`, maxRows: 0 });
       const bounds=await tx.query({ name: "dingtalk_journal_bounds_v1",text: `SELECT
         $2::double precision>extract(epoch from clock_timestamp())*1000 AS fresh,
         (SELECT count(*) FROM (SELECT 1 FROM control.dingtalk_effect_journal LIMIT 10000) n) retained,
@@ -114,9 +122,12 @@ export class DingTalkEffectJournal {
       SET state=CASE WHEN state='commit_decided' THEN 'committed' ELSE 'aborted' END,updated_at=clock_timestamp()
       WHERE binding_digest=$1 AND state=$2 AND source_proved AND target_proved AND state IN ('commit_decided','abort_decided') RETURNING *`,[c.bindingDigest,c.state]);
   }
-  async pending() {
+  async pending(after?: { updatedAt: string; bindingDigest: string }) {
     return this.database.transaction({ requestId: crypto.randomUUID(),operation: "app.dingtalk.coordination-pending",statement: "single_read" },async tx =>
-      Promise.all((await tx.query({ name: "dingtalk_journal_pending_v1",text: `SELECT * FROM control.dingtalk_effect_journal
-        WHERE state NOT IN ('committed','aborted') ORDER BY updated_at,binding_digest LIMIT 8`,maxRows: 8 })).map(decode)));
+      Promise.all((await tx.query({ name: "dingtalk_journal_pending_v2",text: `SELECT * FROM control.dingtalk_effect_journal
+        WHERE state NOT IN ('committed','aborted')
+          AND ($1::timestamptz IS NULL OR (updated_at,binding_digest)>($1::timestamptz,$2::text))
+        ORDER BY (leader_until <= clock_timestamp()) DESC, updated_at, binding_digest LIMIT 8`,
+        values: [after?.updatedAt ?? null, after?.bindingDigest ?? null], maxRows: 8 })).map(decode)));
   }
 }

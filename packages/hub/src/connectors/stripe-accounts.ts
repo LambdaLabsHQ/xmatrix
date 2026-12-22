@@ -52,6 +52,9 @@ export function stripeActionCapability(env: Env, input: { spaceId: string; chann
         if (batch.length < 50) return ids;
         after = batch[batch.length - 1];
       }
+      if ((await repository.activeAccounts(input.spaceId, after)).length > 0) {
+        throw new ProviderRequestError(502, `Connected Stripe accounts exceed the ${ids.length}-account listing cap; narrow by explicit acct_… ID`);
+      }
       return ids;
     },
     request: async (accountId, path) => {
@@ -119,7 +122,15 @@ export async function stripeAccountCredentials(env: Env, spaceId: string, id: st
     next = { ...claim.grant, accessToken: fields.oauthToken, refreshToken: fields.oauthRefreshToken,
       expiresAt: Number(fields.oauthExpiresAt) };
   } catch (error) {
-    await repository.finishRefresh({ spaceId, claim });
+    const permanentRevocation = (error instanceof ConnectorRemedy && error.status === 401)
+      || (error instanceof ProviderRequestError
+        && (error.status === 400 || error.status === 401)
+        && (error.providerErrorCode === "invalid_grant" || error.providerErrorCode === "invalid_client"));
+    if (permanentRevocation) {
+      await repository.finishRefresh({ spaceId, claim });
+    } else {
+      await repository.releaseRefresh({ spaceId, claim }).catch(() => undefined);
+    }
     throw error;
   }
   // A persistence failure never repeats the upstream token rotation.

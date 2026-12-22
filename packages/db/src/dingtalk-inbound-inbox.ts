@@ -106,7 +106,11 @@ export class PostgresDingTalkInboundInboxRepository {
     return this.database.transaction({ requestId: text(input.requestId,"requestId",200),operation: "app.dingtalk.inbound-current" },
       tx => this.currentTransaction(tx,input));
   }
-  private async currentTransaction(tx: DatabaseTransaction,input: Request & { job: DingTalkInboundJob }) {
+  private async currentTransaction(
+    tx: DatabaseTransaction,
+    input: Request & { job: DingTalkInboundJob },
+    options: { allowExpiredLease?: boolean } = {},
+  ) {
     const handle = dingtalkInboundHandle(input);
       const target = await tx.query<QueryResultRow>({ name: "dingtalk_inbound_current_lock_v1",text: `SELECT company_digest
         FROM data.app_dingtalk_inbound_jobs WHERE app_identity=$1 AND event_digest=$2 AND connection_id=$3 AND inbound_generation=$4::uuid`,
@@ -117,9 +121,11 @@ export class PostgresDingTalkInboundInboxRepository {
         FROM data.app_dingtalk_inbound_receipts WHERE app_identity=$1 AND event_digest=$2 AND retain_until>clock_timestamp() FOR SHARE`,
         values: handle.slice(0,2),maxRows: 1 });
       if (!receipts[0]) return null;
-      const jobs = await tx.query<QueryResultRow>({ name: "dingtalk_inbound_current_job_v1",text: `SELECT * FROM data.app_dingtalk_inbound_jobs
+      const jobs = await tx.query<QueryResultRow>({
+        name: options.allowExpiredLease ? "dingtalk_inbound_current_job_finish_v1" : "dingtalk_inbound_current_job_v1",
+        text: `SELECT * FROM data.app_dingtalk_inbound_jobs
         WHERE app_identity=$1 AND event_digest=$2 AND connection_id=$3 AND inbound_generation=$4::uuid
-          AND state='leased' AND lease_id=$5::uuid AND lease_until>clock_timestamp()
+          AND state='leased' AND lease_id=$5::uuid${options.allowExpiredLease ? "" : " AND lease_until>clock_timestamp()"}
           AND payload_expires_epoch>extract(epoch from clock_timestamp())*1000 FOR SHARE`,values: handle,maxRows: 1 });
       const row = jobs[0];
       if (!row || row.space_id!==input.job.spaceId || row.scope_digest!==input.job.scopeDigest || row.parent_generation!==input.job.parentGeneration ||
@@ -167,13 +173,14 @@ export class PostgresDingTalkInboundInboxRepository {
     const handle = dingtalkInboundHandle(input);
     if (!["done","obsolete","retry"].includes(input.outcome)) dingtalkDenied();
     return this.database.transaction({ requestId: text(input.requestId,"requestId",200),operation: "app.dingtalk.inbound-finish" },async tx => {
-      const outcome = input.outcome==='done' && !await this.currentTransaction(tx,input) ? 'obsolete' : input.outcome;
-      await tx.query({ name: "dingtalk_inbound_finish_v1",text: `UPDATE data.app_dingtalk_inbound_jobs SET
+      const outcome = input.outcome === "done" && !await this.currentTransaction(tx, input, { allowExpiredLease: true })
+        ? "obsolete" : input.outcome;
+      await tx.query({ name: "dingtalk_inbound_finish_v2",text: `UPDATE data.app_dingtalk_inbound_jobs SET
         state=CASE WHEN $6<>'retry' THEN $6 WHEN attempts>=5 THEN 'failed' ELSE 'pending' END,
         encrypted_value_json=CASE WHEN $6='retry' AND attempts<5 THEN encrypted_value_json ELSE '{}'::jsonb END,
         available_at=clock_timestamp()+make_interval(secs=>least(300,30*power(2,attempts-1))::int),lease_id=NULL,lease_until=NULL
         WHERE app_identity=$1 AND event_digest=$2 AND connection_id=$3 AND inbound_generation=$4::uuid
-          AND lease_id=$5::uuid AND state='leased' AND lease_until>clock_timestamp()`,values: [...handle,outcome],maxRows: 0 });
+          AND lease_id=$5::uuid AND state='leased'`,values: [...handle,outcome],maxRows: 0 });
     });
   }
   /** Dormant same-physical-database authority; no live adapter constructs this capability. */

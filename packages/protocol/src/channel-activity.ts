@@ -665,11 +665,29 @@ function parseCommandResultConnectorReceipt(raw: unknown): CommandResultConnecto
   const fixes = Array.isArray(entry.fixes)
     ? connectorReceiptFixesOf({ [CONNECTOR_RECEIPT_FIXES_KEY]: entry.fixes })
     : [];
+  const entries = Array.isArray(entry.entries)
+    ? entry.entries
+      .filter((item): item is Record<string, unknown> => Boolean(item && typeof item === "object" && !Array.isArray(item)))
+      .map((item) => {
+        const subject = typeof item.subject === "string" ? item.subject.slice(0, 240) : "";
+        const detail = typeof item.detail === "string" ? item.detail.slice(0, 16_000) : "";
+        const status = typeof item.status === "string" && ["completed", "failed", "blocked", "denied", "queued", "ignored"].includes(item.status)
+          ? item.status as NonNullable<CommandResultConnectorReceipt["entries"]>[number]["status"]
+          : undefined;
+        return {
+          subject,
+          ...(status ? { status } : {}),
+          detail,
+          private: item.private === true,
+        };
+      })
+    : [];
   return {
     id,
     appId,
     appName,
     body,
+    ...(entries.length ? { entries } : {}),
     at,
     ...(privateOwnerUserId ? { privateOwnerUserId } : {}),
     ...(fixes.length ? { fixes } : {}),
