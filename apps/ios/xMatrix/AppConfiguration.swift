@@ -101,12 +101,15 @@ enum AppConfiguration {
                     return true
                 }
             }
-            if segments.contains("channels") || segments.contains("pages") {
+            if let channelsIdx = segments.firstIndex(of: "channels"), channelsIdx + 1 < segments.count {
+                return true
+            }
+            if let pagesIdx = segments.firstIndex(of: "pages"), pagesIdx + 1 < segments.count {
                 return true
             }
         }
         if let queryItems = URLComponents(url: url, resolvingAgainstBaseURL: false)?.queryItems,
-           queryItems.contains(where: { $0.name == "channel" && !($0.value?.isEmpty ?? true) }) {
+           queryItems.contains(where: { ($0.name == "channel" || $0.name == "page") && !($0.value?.isEmpty ?? true) }) {
             return true
         }
         return false
