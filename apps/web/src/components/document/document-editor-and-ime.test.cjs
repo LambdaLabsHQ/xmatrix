@@ -169,14 +169,19 @@ test("document-ime-guard: composition deferral, Process/229 grace, voice dictati
     },
     dispatch: (tr) => dispatched.push(Array.from(tr.metas.entries())),
   };
+  let resolveDictationSettle;
+  const dictationSettled = new Promise((resolve) => { resolveDictationSettle = resolve; });
   const g2 = createDocumentImeGuard({
     getView: () => cView,
     settleMs: 10,
-    onSettled: (v, metas) => dispatchDeferredImeMetas(v, metas),
+    onSettled: (v, metas) => {
+      dispatchDeferredImeMetas(v, metas);
+      resolveDictationSettle();
+    },
   });
   g2.domEvents.compositionstart();
   g2.domEvents.input(cView, { inputType: "insertReplacementText", isComposing: false });
-  await new Promise((r) => setTimeout(r, 85));
+  await dictationSettled;
   assert.ok(!g2.isBusy(cView) && counts.forceFlushes >= 1 && counts.flushes >= 1);
 
   g2.domEvents.compositionstart();
