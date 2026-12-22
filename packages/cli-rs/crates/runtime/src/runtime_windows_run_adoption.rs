@@ -46,6 +46,57 @@ struct AdoptionChallenge {
     auth_broker: Option<BrokerTarget>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     request_broker: Option<BrokerTarget>,
+    /// Ed25519 signature by the local daemon adoption authority over the
+    /// canonical challenge payload (excluding this field). Required before
+    /// rotating `auth_proxy` or `request_proxy` (`D5-16`).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    authority_signature: Option<String>,
+}
+
+const ADOPTION_AUTHORITY_KEY_FILE: &str = "windows-adoption-authority.key";
+
+fn load_or_create_adoption_authority_key() -> error::Result<SigningKey> {
+    let path = config::config_dir().join(ADOPTION_AUTHORITY_KEY_FILE);
+    if let Ok(raw) = std::fs::read_to_string(&path)
+        && let Ok(bytes) = base64::engine::general_purpose::STANDARD.decode(raw.trim())
+        && let Ok(secret) = <[u8; 32]>::try_from(bytes)
+    {
+        return Ok(SigningKey::from_bytes(&secret));
+    }
+    let mut secret = [0u8; 32];
+    getrandom::fill(&mut secret).map_err(|error| {
+        CliError::Launch(format!("Daemon adoption authority key generation failed: {error}"))
+    })?;
+    let encoded = base64::engine::general_purpose::STANDARD.encode(secret);
+    let signing_key = SigningKey::from_bytes(&secret);
+    secret.fill(0);
+    config::write_private_file_atomically(&path, encoded.as_bytes()).map_err(CliError::Io)?;
+    Ok(signing_key)
+}
+
+fn authority_challenge_bytes(challenge: &AdoptionChallenge) -> Vec<u8> {
+    let unsigned = AdoptionChallenge {
+        transaction_id: challenge.transaction_id.clone(),
+        nonce: challenge.nonce.clone(),
+        run_id: challenge.run_id.clone(),
+        auth_broker: challenge.auth_broker.clone(),
+        request_broker: challenge.request_broker.clone(),
+        authority_signature: None,
+    };
+    let mut bytes = b"xmatrix-adoption-authority-v1\0".to_vec();
+    bytes.extend_from_slice(&serde_json::to_vec(&unsigned).unwrap_or_default());
+    bytes
+}
+
+fn parse_verifying_key_b64(encoded: &str) -> error::Result<VerifyingKey> {
+    let bytes = base64::engine::general_purpose::STANDARD
+        .decode(encoded.trim())
+        .map_err(|_| CliError::Launch("Run adoption authority public key is invalid".into()))?;
+    let key_bytes: [u8; 32] = bytes
+        .try_into()
+        .map_err(|_| CliError::Launch("Run adoption authority public key length is invalid".into()))?;
+    VerifyingKey::from_bytes(&key_bytes)
+        .map_err(|_| CliError::Launch("Run adoption authority public key is malformed".into()))
 }
 
 #[derive(Clone, Debug, Deserialize, Serialize)]
@@ -190,12 +241,40 @@ pub(super) fn complete_wrapper_bootstrap() -> error::Result<()> {
         "XMATRIX_DAEMON_REQUEST_CAPABILITY",
         "request",
     )?;
+    control
+        .send(&ControlMessage::WrapperObserved {
+            nonce: bootstrap_nonce.clone(),
+            evidence,
+        })
+        .map_err(|error| CliError::Launch(format!("Run bootstrap evidence failed: {error}")))?;
+    let authority_verifying_key = match control
+        .receive()
+        .map_err(|error| CliError::Launch(format!("Run bootstrap authorization failed: {error}")))?
+    {
+        ControlMessage::LaunchAuthorized {
+            nonce,
+            authority_public_key,
+        } if nonce == bootstrap_nonce => {
+            let encoded = authority_public_key.ok_or_else(|| {
+                CliError::Launch(
+                    "Run bootstrap LaunchAuthorized omitted daemon authority public key".into(),
+                )
+            })?;
+            parse_verifying_key_b64(&encoded)?
+        }
+        _ => {
+            return Err(CliError::Launch(
+                "Run wrapper did not receive exact LaunchAuthorized evidence".into(),
+            ));
+        }
+    };
     std::thread::Builder::new()
         .name("xmatrix-run-adoption".into())
         .spawn(move || {
             adoption_server(
                 listener,
                 signing_key,
+                authority_verifying_key,
                 run_id,
                 wrapper_nonce,
                 auth_proxy,
@@ -203,31 +282,14 @@ pub(super) fn complete_wrapper_bootstrap() -> error::Result<()> {
             )
         })
         .map_err(|error| CliError::Launch(format!("Run adoption server failed: {error}")))?;
-
-    control
-        .send(&ControlMessage::WrapperObserved {
-            nonce: bootstrap_nonce.clone(),
-            evidence,
-        })
-        .map_err(|error| CliError::Launch(format!("Run bootstrap evidence failed: {error}")))?;
-    match control
-        .receive()
-        .map_err(|error| CliError::Launch(format!("Run bootstrap authorization failed: {error}")))?
-    {
-        ControlMessage::LaunchAuthorized { nonce } if nonce == bootstrap_nonce => {
-            record_continuity_event(
-                "run_launch_authorized",
-                Some(&event_run_id),
-                None,
-                Some("launch_authorized"),
-                None,
-            );
-            Ok(())
-        }
-        _ => Err(CliError::Launch(
-            "Run wrapper did not receive exact LaunchAuthorized evidence".into(),
-        )),
-    }
+    record_continuity_event(
+        "run_launch_authorized",
+        Some(&event_run_id),
+        None,
+        Some("launch_authorized"),
+        None,
+    );
+    Ok(())
 }
 
 pub(super) fn persist_evidence(status_path: &Path, evidence: &RunEvidence) -> error::Result<()> {
@@ -286,9 +348,13 @@ pub(super) fn authorize_spawned_wrapper(
         ))
     })?;
     persist_evidence(status_path, &evidence)?;
+    let authority_key = load_or_create_adoption_authority_key()?;
+    let authority_public_key =
+        base64::engine::general_purpose::STANDARD.encode(authority_key.verifying_key().to_bytes());
     control
         .send(&ControlMessage::LaunchAuthorized {
             nonce: nonce.to_string(),
+            authority_public_key: Some(authority_public_key),
         })
         .map_err(|error| CliError::Launch(format!("Run LaunchAuthorized failed: {error}")))?;
     Ok(evidence)
@@ -375,13 +441,18 @@ fn challenge_inner(
     )?;
     stream.set_read_timeout(Some(ADOPTION_IO_TIMEOUT))?;
     stream.set_write_timeout(Some(ADOPTION_IO_TIMEOUT))?;
-    let challenge = AdoptionChallenge {
+    let authority_key = load_or_create_adoption_authority_key()?;
+    let mut challenge = AdoptionChallenge {
         transaction_id: transaction_id.to_string(),
         nonce: nonce.to_string(),
         run_id: evidence.run_id.clone(),
         auth_broker: rotation.auth,
         request_broker: rotation.request,
+        authority_signature: None,
     };
+    let sig = authority_key.sign(&authority_challenge_bytes(&challenge));
+    challenge.authority_signature =
+        Some(base64::engine::general_purpose::STANDARD.encode(sig.to_bytes()));
     write_frame(&mut stream, &challenge)?;
     let proof: AdoptionProof = read_frame(&mut stream)?;
     if proof.wrapper_nonce != evidence.wrapper_nonce
@@ -444,6 +515,7 @@ fn record_continuity_event(
 fn adoption_server(
     listener: TcpListener,
     signing_key: SigningKey,
+    authority_verifying_key: VerifyingKey,
     run_id: String,
     wrapper_nonce: String,
     auth_proxy: Option<ProxyControl>,
@@ -459,6 +531,23 @@ fn adoption_server(
         if challenge.run_id != run_id
             || challenge.transaction_id.trim().is_empty()
             || challenge.nonce.len() < 32
+        {
+            continue;
+        }
+        // Mutual authentication (`D5-16`): verify daemon authority signature BEFORE
+        // rotating auth_proxy/request_proxy targets so local callers cannot hijack brokers.
+        let Some(encoded_sig) = challenge.authority_signature.as_deref() else {
+            continue;
+        };
+        let Ok(sig_bytes) = base64::engine::general_purpose::STANDARD.decode(encoded_sig) else {
+            continue;
+        };
+        let Ok(signature) = Signature::from_slice(&sig_bytes) else {
+            continue;
+        };
+        if authority_verifying_key
+            .verify(&authority_challenge_bytes(&challenge), &signature)
+            .is_err()
         {
             continue;
         }

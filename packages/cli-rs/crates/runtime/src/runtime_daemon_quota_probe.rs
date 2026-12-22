@@ -470,6 +470,19 @@ fn positive_verdict(result: &MachineQuotaProbeTargetResult) -> bool {
             .is_some_and(|account| account.allowed == Some(true))
 }
 
+fn exhausted_unitless_credits(result: &MachineQuotaProbeTargetResult) -> bool {
+    !has_balance(result)
+        && result.quota_account.as_ref().is_some_and(|account| {
+            account.allowed == Some(false)
+                && account.credits.as_ref().is_some_and(|credits| {
+                    !credits.unlimited
+                        && credits
+                            .balance
+                            .is_some_and(|amount| amount.is_finite() && amount <= 0.0)
+                })
+        })
+}
+
 fn valid_iso_currency(currency: &str) -> Option<String> {
     let trimmed = currency.trim();
     if trimmed.len() == 3 && trimmed.bytes().all(|b| b.is_ascii_alphabetic()) {
@@ -546,7 +559,8 @@ fn accept_only_what_the_hub_asked(
         let account_only = if has_balance(result) {
             probe.account_balance
         } else {
-            probe.account_verdict_only && positive_verdict(result)
+            probe.account_verdict_only
+                && (positive_verdict(result) || exhausted_unitless_credits(result))
         };
         if result.status == "observed" && !has_window(result) && !account_only {
             *result = unavailable(

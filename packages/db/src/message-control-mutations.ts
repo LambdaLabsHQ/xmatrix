@@ -1634,6 +1634,16 @@ export class PostgresMessageMutationRepository extends PostgresMessageRepository
       if (candidate.recalled_at !== null) {
         throw new MessageAuthorityError("message_not_movable", 409, "Recalled message cannot be moved");
       }
+      if (
+        input.expectedEntityVersion !== undefined &&
+        Number(candidate.entity_version) !== Number(input.expectedEntityVersion)
+      ) {
+        throw new MessageAuthorityError(
+          "message_version_conflict",
+          409,
+          `Message ${messageId} was concurrently modified (current v${candidate.entity_version}, expected v${input.expectedEntityVersion})`,
+        );
+      }
       return work({
         transaction, candidate, spaceId, channelId, messageId, commandId, requestDigest, principal, now,
       });

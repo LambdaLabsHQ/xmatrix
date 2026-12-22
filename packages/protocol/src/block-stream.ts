@@ -73,6 +73,7 @@ export interface AgentInstanceBlockStreamOpenMessage {
   readonly placement?: BlockStreamPlacement;
   readonly initialText?: string;
   readonly baseBody?: string;
+  readonly expectedEntityVersion?: number;
 }
 
 /** Agent -> Hub: append an idempotent incremental chunk (`seq` strictly increases). */
@@ -255,6 +256,12 @@ export function parseAgentBlockStreamOpen(
   ) {
     return undefined;
   }
+  if (
+    raw.expectedEntityVersion !== undefined &&
+    (!nonNegativeSafeInt(raw.expectedEntityVersion) || raw.expectedEntityVersion < 1)
+  ) {
+    return undefined;
+  }
   return {
     type: "block_stream_open",
     ...(typeof raw.requestId === "string" ? { requestId: raw.requestId.trim() } : {}),
@@ -264,6 +271,7 @@ export function parseAgentBlockStreamOpen(
     ...(placement ? { placement } : {}),
     ...(typeof raw.initialText === "string" ? { initialText: raw.initialText } : {}),
     ...(typeof raw.baseBody === "string" ? { baseBody: raw.baseBody } : {}),
+    ...(typeof raw.expectedEntityVersion === "number" ? { expectedEntityVersion: raw.expectedEntityVersion } : {}),
   };
 }
 

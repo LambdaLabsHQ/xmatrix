@@ -12,7 +12,12 @@ import { configurationFields } from "./configuration-fields.js";
 import { parseLaunchParameterEvidence, type LaunchParameterEvidence } from "./launch-parameter-evidence.js";
 import { canonicalRegistrationHarness } from "./agent-registration.js";
 import { cleanAgentModelCatalog } from "./agent-instance-catalogs.js";
-import { isQuotaBalanceExhausted, parseLlmQuotaAccount, quotaAccountBalance } from "./llm-quota-helpers.js";
+import {
+  isExhaustedUnitlessCreditAccount,
+  isQuotaBalanceExhausted,
+  parseLlmQuotaAccount,
+  quotaAccountBalance,
+} from "./llm-quota-helpers.js";
 import { hasControlCharacter, replaceControlCharacters } from "./field-validation.js";
 import { asOpaqueErrorCode, rawErrorCodeForTransport, type OpaqueErrorCode } from "./opaque-error-code.js";
 
@@ -782,6 +787,10 @@ export function routingQuotaObservation(usage: unknown, now: number,
     const expires = observed + ROUTING_QUOTA_MAX_AGE_MS;
     if ((Array.isArray(row.quotaUsages) && row.quotaUsages.length) || expires <= now) return undefined;
     if (!balance) {
+      if (isExhaustedUnitlessCreditAccount(accountState)) {
+        return { value: 0, observedAt: new Date(observed).toISOString(),
+          expiresAt: new Date(expires).toISOString(), source: "provider" };
+      }
       if (!accountState?.windowless || allowed !== true) return undefined;
       return { value: ROUTING_SERVED_PAST_LIMIT_REMAINING, observedAt: new Date(observed).toISOString(),
         expiresAt: new Date(expires).toISOString(), source: "provider" };

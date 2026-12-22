@@ -262,6 +262,7 @@ export interface ChannelBlockAgentStreamOpenInput {
   readonly mode: BlockStreamMode;
   readonly initialText?: string;
   readonly baseBody?: string;
+  readonly expectedEntityVersion?: number;
   readonly placement?: BlockStreamPlacement;
   readonly from?: MessageSender;
   readonly since?: number;
@@ -3242,6 +3243,22 @@ export class ChannelBlockSession {
     if (active && (active.mode !== input.mode || !initialText.startsWith(active.streamedText))) {
       active.lastSeq = null;
       return STREAM_PREFIX_MISMATCH;
+    }
+    if (
+      !active &&
+      input.mode !== "create" &&
+      typeof input.expectedEntityVersion === "number" &&
+      Number.isSafeInteger(input.expectedEntityVersion) &&
+      input.expectedEntityVersion >= 1 &&
+      this.entityVersion > 0 &&
+      (input.expectedEntityVersion > this.entityVersion ||
+        (input.expectedEntityVersion < this.entityVersion && typeof input.baseBody !== "string"))
+    ) {
+      return {
+        ok: false,
+        code: "block_stream_version_conflict",
+        error: `Block version conflict (expected v${input.expectedEntityVersion}, current v${this.entityVersion})`,
+      };
     }
     const baseBody = active?.baseBody ?? (input.mode === "create"
       ? ""

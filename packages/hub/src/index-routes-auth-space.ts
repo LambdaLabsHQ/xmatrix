@@ -661,18 +661,26 @@ export function registerIndexRoutesAuthSpace(app: Hono<{ Bindings: Env }>): void
    * Daemons that predate the binding send no Run; they are admitted only while
    * `GITHUB_REPOSITORY_TOKEN_LEGACY_UNBOUND_ENABLED` is "true".
    */
-  app.post(HUB_ROUTES.machine_daemon_github_repository_token, (c) => jsonErrors(c, async () => {
-    const principal = await requireMachineDaemonAuth(c.req.raw, c.env);
+  const parseMachineDaemonRepoBody = async (c: { req: { json: () => Promise<unknown> } }) => {
     const body = await c.req.json().catch(() => ({})) as {
       channelId?: unknown;
       repository?: unknown;
       runId?: unknown;
       executionKey?: unknown;
+      deferCheckoutRecord?: unknown;
     };
-    const channelId = typeof body.channelId === "string" ? body.channelId.trim() : "";
-    const repository = typeof body.repository === "string" ? body.repository.trim() : "";
-    const runId = typeof body.runId === "string" ? body.runId.trim() : "";
-    const executionKey = typeof body.executionKey === "string" ? body.executionKey.trim() : "";
+    return {
+      channelId: typeof body.channelId === "string" ? body.channelId.trim() : "",
+      repository: typeof body.repository === "string" ? body.repository.trim() : "",
+      runId: typeof body.runId === "string" ? body.runId.trim() : "",
+      executionKey: typeof body.executionKey === "string" ? body.executionKey.trim() : "",
+      deferCheckoutRecord: body.deferCheckoutRecord === true,
+    };
+  };
+
+  app.post(HUB_ROUTES.machine_daemon_github_repository_token, (c) => jsonErrors(c, async () => {
+    const principal = await requireMachineDaemonAuth(c.req.raw, c.env);
+    const { channelId, repository, runId, executionKey, deferCheckoutRecord } = await parseMachineDaemonRepoBody(c);
     if (!channelId) return c.json({ error: "channelId is required" }, 400);
     // One shared reader decides what names a GitHub repository, so a spelling
     // the picker offered cannot be one this mint rejects.
@@ -730,10 +738,10 @@ export function registerIndexRoutesAuthSpace(app: Hono<{ Bindings: Env }>): void
       const grant = await mintGitHubRepositoryToken(
         c.env, connection as any, target.owner, target.repo,
       );
-      // A Run in its managed directory has just been given this repository
-      // (`xmatrix repo checkout`): its card names it from now on. Only shown,
-      // so a failure here never costs the Run its token.
-      if (runId) {
+      // Newer daemons pass `deferCheckoutRecord: true` and report the checkout via
+      // `machine_daemon_run_checkout` only after local git checkout succeeds (covering
+      // non-GitHub repos too and preventing failed fetches from polluting checkedOutRepos).
+      if (runId && !deferCheckoutRecord) {
         const shown = recordRunCheckout(c.env, { runId, executionKey, actorUserId: principal.ownerUserId,
           repository: `${target.owner}/${target.repo}` });
         try { c.executionCtx.waitUntil(shown); } catch { await shown; }
@@ -750,6 +758,47 @@ export function registerIndexRoutesAuthSpace(app: Hono<{ Bindings: Env }>): void
       }
       return refuse(reason);
     }
+  }));
+  /**
+   * Post-checkout confirmation called by the machine daemon AFTER a managed-workspace
+   * Run completes `xmatrix repo checkout` locally (both GitHub and non-GitHub repos).
+   */
+  app.post(HUB_ROUTES.machine_daemon_run_checkout, (c) => jsonErrors(c, async () => {
+    const principal = await requireMachineDaemonAuth(c.req.raw, c.env);
+    const { channelId, repository, runId, executionKey } = await parseMachineDaemonRepoBody(c);
+    if (!channelId || !runId || !executionKey || !repository || repository.length > 300 || hasControlCharacter(repository)) {
+      return c.json({ error: "channelId, runId, executionKey, and repository are required" }, 400);
+    }
+    const runResult = await runtimeRepository(c.env).getRun({
+      requestId: crypto.randomUUID(),
+      runId,
+      actorUserId: principal.ownerUserId,
+      requireExecutionAccess: true,
+    }).catch(controlErrorResponse);
+    if (runResult instanceof Response) {
+      return c.json({ error: "run_checkout_unavailable" }, 403, { "cache-control": "no-store" });
+    }
+    const runRecord = runResult.run as Record<string, unknown>;
+    const metadata = runRecord.metadata && typeof runRecord.metadata === "object" && !Array.isArray(runRecord.metadata)
+      ? runRecord.metadata as Record<string, unknown>
+      : {};
+    if (
+      runRecord.channelId !== channelId ||
+      (runRecord.status !== "starting" && runRecord.status !== "running") ||
+      metadata.executionKey !== executionKey ||
+      metadata.machineId !== principal.machineId
+    ) {
+      return c.json({ error: "run_checkout_forbidden" }, 403, { "cache-control": "no-store" });
+    }
+    const github = githubRepositoryReference(repository);
+    const normalizedRepo = github ? `${github.owner}/${github.repo}` : repository;
+    await recordRunCheckout(c.env, {
+      runId,
+      executionKey,
+      actorUserId: principal.ownerUserId,
+      repository: normalizedRepo,
+    });
+    return c.json({ ok: true, repository: normalizedRepo }, 200, { "cache-control": "no-store" });
   }));
   app.get(HUB_ROUTES.daemon_spawn_intents, (c) => jsonErrors(c, async () => {
     const poll = await machineDaemonPoll(c, "/internal/daemon/spawn-intents");
