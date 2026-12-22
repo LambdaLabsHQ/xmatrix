@@ -1,7 +1,3 @@
-export function createPongFrame(requestId: string | undefined) {
-  return { type: "pong" as const, requestId, ts: new Date().toISOString() };
-}
-
 export function trimNonEmpty(value: unknown, maxLength?: number): string | undefined {
   if (typeof value !== "string") return undefined;
   const clean = value.trim();
