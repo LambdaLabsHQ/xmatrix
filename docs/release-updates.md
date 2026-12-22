@@ -6,6 +6,12 @@ New Desktop App users now stay in Welcome after creating their first Space inste
 
 Ship beta Web. Verify localized `ZeroSpaceStartScreen`, Welcome continuity on first Desktop Space creation, Overview Agent setup after Import, reply-after-enable on `connect-agents`, and `harness_missing` install & retry in Web unit tests and live on beta Web before promoting to stable. No migration is needed. Recover with a CI-validated Web revert.
 
+## Unreleased — Confirm the local computer before showing it as connected
+
+The desktop start screen waits for the Hub to report this machine online for the signed-in account. A running background service alone no longer earns a checkmark. Both Space choices remain available while it connects. The browser now describes the connection step without promising automatic setup.
+
+Ship Web only. Verify pending, offline, other-account and matching online reports with the first-Space checkmark test. No migration is needed. Recover with a CI-validated Web revert.
+
 ## Unreleased — Redesign Norn program task cards and restore intermediate connector & Memory edit visibility
 
 Norn program-to-Agent task cards now lead with the Agent's outcome and subsequent actions instead of a full-emphasis prompt wall: the program instruction moves into a quiet, collapsible 2-line preview, the full multi-paragraph report renders directly on the paper surface without nested-box clipping, and attached connector reads and work traces appear in an always-visible expandable activity bar (with expandable connector receipts). Read-only connector queries following an Agent-held Norn card now attach directly to the Norn card, `FastGitHubSlipMessageRow` no longer drops attached traces, `page_message_edits_v7` attributes Memory page edits made during an Agent Norn turn to the Norn request card, and freeform Norn report prompts instruct Agents to include the verdict, key metrics/evidence, and changes directly in `<answer>`.
