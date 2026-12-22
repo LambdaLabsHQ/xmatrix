@@ -1,6 +1,7 @@
 import type { MessageSender } from "./authority.js";
 import { utf8ByteLength } from "./hex.js";
 import { isPlainRecord } from "./plain-record.js";
+import { WIRE_CONTRACTS } from "./wire-contracts.js";
 
 /**
  * Unified single-object block streaming contract (`block_stream_v1`).
@@ -18,7 +19,7 @@ import { isPlainRecord } from "./plain-record.js";
  *   - Rollback/abandon: `(V, k+1)` with `status = "persisted"` (existing) or `"abandoned"` (new)
  */
 
-export const BLOCK_STREAM_V1_CAPABILITY = "block_stream_v1";
+export const BLOCK_STREAM_V1_CAPABILITY = WIRE_CONTRACTS.blockStream.capability;
 
 export const BLOCK_STREAM_MODES = ["create", "replace", "append"] as const;
 export type BlockStreamMode = (typeof BLOCK_STREAM_MODES)[number];
@@ -26,11 +27,11 @@ export type BlockStreamMode = (typeof BLOCK_STREAM_MODES)[number];
 export const BLOCK_STREAM_STATUSES = ["streaming", "persisted", "abandoned"] as const;
 export type BlockStreamStatus = (typeof BLOCK_STREAM_STATUSES)[number];
 
-export const BLOCK_STREAM_DELTA_MAX_CHARS = 8_000;
-export const BLOCK_STREAM_BODY_MAX_BYTES = 64 * 1024;
-const BLOCK_STREAM_ID_MAX_CHARS = 300;
-const BLOCK_STREAM_CHANNEL_ID_MAX_CHARS = 180;
-const BLOCK_STREAM_REASON_MAX_CHARS = 240;
+export const BLOCK_STREAM_DELTA_MAX_CHARS = WIRE_CONTRACTS.blockStream.deltaMaxChars;
+export const BLOCK_STREAM_BODY_MAX_BYTES = WIRE_CONTRACTS.blockStream.bodyMaxBytes;
+const BLOCK_STREAM_ID_MAX_CHARS = WIRE_CONTRACTS.blockStream.idMaxChars;
+const BLOCK_STREAM_CHANNEL_ID_MAX_CHARS = WIRE_CONTRACTS.blockStream.channelIdMaxChars;
+const BLOCK_STREAM_REASON_MAX_CHARS = WIRE_CONTRACTS.blockStream.reasonMaxChars;
 
 export interface BlockStreamPlacement {
   readonly afterMessageId?: string;

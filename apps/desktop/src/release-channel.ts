@@ -4,6 +4,8 @@
  * channel's update feed, and loads and trusts only its channel's Web.
  */
 
+import { parseReleaseChannel } from "@xmatrix/protocol/desktop";
+
 const DESKTOP_RELEASE_FEEDS = "https://xmatrix.page/api/desktop/releases";
 // Each channel's Web: a build opens the first origin and trusts all of them.
 // Both .page and .sh origins are trusted on each channel so the App origin
@@ -19,7 +21,7 @@ const STABLE_WEB_ORIGINS = [
 ];
 
 function isBetaBuild(version: string): boolean {
-  return (version.split("+", 1)[0] ?? "").includes("-");
+  return parseReleaseChannel(version) === "dev";
 }
 
 /**
