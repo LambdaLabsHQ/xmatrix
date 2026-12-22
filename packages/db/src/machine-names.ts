@@ -1,7 +1,6 @@
-import type { QueryResultRow } from "pg";
-
 import type { AuthorityDatabase, DatabaseTransaction } from "./contracts.js";
 import { ControlError } from "./control-error.js";
+import { execQuery, queryOne, queryRequired } from "./space-members.js";
 
 /** A Machine's name is owner-unique data; renaming it changes no key. */
 export class MachineNameError extends ControlError {
@@ -26,9 +25,8 @@ function normalizeMachineName(value: unknown): string | undefined {
 }
 
 async function lockMachineNames(tx: DatabaseTransaction, ownerUserId: string): Promise<void> {
-  await tx.query({ name: "machine_names_owner_lock_v1", text:
-    "SELECT pg_advisory_xact_lock(hashtextextended('machine-names:'||$1,0))",
-  values: [ownerUserId], maxRows: 1 });
+  await queryOne(tx, "machine_names_owner_lock_v1",
+    "SELECT pg_advisory_xact_lock(hashtextextended('machine-names:'||$1,0))", [ownerUserId]);
 }
 
 /** A chosen name is a Machine authority fact, never a hostname default.
@@ -38,10 +36,9 @@ async function lockMachineNames(tx: DatabaseTransaction, ownerUserId: string): P
 export async function requireMachineName(tx: DatabaseTransaction, input: {
   ownerUserId: string; machineId: string;
 }): Promise<void> {
-  const rows = await tx.query<QueryResultRow>({ name: "machine_name_require_v1", text: `SELECT name
-    FROM data.machines WHERE owner_user_id=$1 AND machine_id=$2`,
-  values: [input.ownerUserId, input.machineId], maxRows: 1 });
-  if (!normalizeMachineName(rows[0]?.name)) throw new MachineNameError("machine_name_required", 409,
+  const row = await queryOne(tx, "machine_name_require_v1",
+    "SELECT name FROM data.machines WHERE owner_user_id=$1 AND machine_id=$2", [input.ownerUserId, input.machineId]);
+  if (!normalizeMachineName(row?.name)) throw new MachineNameError("machine_name_required", 409,
     "Name this Machine in xMatrix setup before starting its daemon");
 }
 
@@ -54,9 +51,9 @@ async function observeParentMachine(tx: DatabaseTransaction, input: {
   ownerUserId: string; machineId: string;
 }, parent: string | undefined): Promise<void> {
   if (!parent) return;
-  await tx.query({ name: "machine_parent_observe_v1", text: `UPDATE data.machines SET parent_machine_id=$3
+  await execQuery(tx, "machine_parent_observe_v1", `UPDATE data.machines SET parent_machine_id=$3
     WHERE owner_user_id=$1 AND machine_id=$2 AND parent_machine_id IS DISTINCT FROM $3`,
-  values: [input.ownerUserId, input.machineId, parent], maxRows: 0 });
+    [input.ownerUserId, input.machineId, parent]);
 }
 
 /**
@@ -70,10 +67,8 @@ export async function ensureMachineName(tx: DatabaseTransaction, input: {
   ownerUserId: string; machineId: string; hostName?: string | null; hostId: string; parentMachineId?: unknown;
 }): Promise<void> {
   const parent = observedParentMachineId(input.parentMachineId, input.machineId);
-  const existing = await tx.query<QueryResultRow>({ name: "machine_name_existing_v1", text: `SELECT 1
-    FROM data.machines WHERE owner_user_id=$1 AND machine_id=$2`,
-  values: [input.ownerUserId, input.machineId], maxRows: 1 });
-  if (existing[0]) {
+  if (await queryOne(tx, "machine_name_existing_v1",
+    "SELECT 1 FROM data.machines WHERE owner_user_id=$1 AND machine_id=$2", [input.ownerUserId, input.machineId])) {
     await observeParentMachine(tx, input, parent);
     return;
   }
@@ -81,15 +76,13 @@ export async function ensureMachineName(tx: DatabaseTransaction, input: {
   const reported = [...(input.hostName ?? "").replace(/\p{Cc}/gu, "").trim() ||
     input.hostId.replace(/\p{Cc}/gu, "").trim() || "machine"];
   const base = reported.slice(0, MAX_BASE_LENGTH).join("").trim() || "machine";
-  await tx.query({ name: "machine_name_assign_v1", text: `INSERT INTO data.machines (owner_user_id,machine_id,name)
+  await execQuery(tx, "machine_name_assign_v1", `INSERT INTO data.machines (owner_user_id,machine_id,name)
     SELECT $1,$2,candidate.name FROM (
       SELECT CASE WHEN suffix=1 THEN $3::text ELSE $3::text||'-'||suffix END AS name, suffix
       FROM generate_series(1,$4::int) AS suffix) candidate
     WHERE NOT EXISTS (SELECT 1 FROM data.machines WHERE owner_user_id=$1 AND machine_id=$2)
       AND NOT EXISTS (SELECT 1 FROM data.machines WHERE owner_user_id=$1 AND lower(name)=lower(candidate.name))
-    ORDER BY candidate.suffix LIMIT 1
-    ON CONFLICT DO NOTHING`,
-  values: [input.ownerUserId, input.machineId, base, MAX_SUFFIX], maxRows: 0 });
+    ORDER BY candidate.suffix LIMIT 1 ON CONFLICT DO NOTHING`, [input.ownerUserId, input.machineId, base, MAX_SUFFIX]);
   await observeParentMachine(tx, input, parent);
 }
 
@@ -118,21 +111,19 @@ async function writeMachineName(database: AuthorityDatabase, input: {
     `A Machine name is 1-${MAX_NAME_LENGTH} characters without control characters`);
   return database.transaction({ requestId: input.requestId, operation: create ? "machine.name" : "machine.rename" }, async (tx) => {
     await lockMachineNames(tx, input.ownerUserId);
-    const taken = await tx.query<QueryResultRow>({ name: "machine_rename_taken_v1", text: `SELECT machine_id
-      FROM data.machines WHERE owner_user_id=$1 AND lower(name)=lower($2) AND machine_id<>$3`,
-    values: [input.ownerUserId, name, input.machineId], maxRows: 1 });
-    if (taken[0]) throw new MachineNameError("machine_name_taken", 409,
-      `Another of your Machines is already named ${name}`);
-    const rows = create ? await tx.query<QueryResultRow>({ name: "machine_name_set_v1", text: `INSERT INTO data.machines
-      (owner_user_id,machine_id,name) VALUES ($1,$2,$3)
-      ON CONFLICT (owner_user_id,machine_id) DO UPDATE SET name=EXCLUDED.name,
-        renamed_at=CASE WHEN data.machines.name IS DISTINCT FROM EXCLUDED.name
-          THEN clock_timestamp() ELSE data.machines.renamed_at END RETURNING name`,
-    values: [input.ownerUserId, input.machineId, name], maxRows: 1 }) : await tx.query<QueryResultRow>({ name: "machine_rename_v1", text: `UPDATE data.machines
-      SET name=$3, renamed_at=clock_timestamp() WHERE owner_user_id=$1 AND machine_id=$2 RETURNING name`,
-    values: [input.ownerUserId, input.machineId, name], maxRows: 1 });
-    if (!rows[0]) throw new MachineNameError("machine_not_found", 404, "Machine not found");
-    return { machineId: input.machineId, name: String(rows[0].name) };
+    if (await queryOne(tx, "machine_rename_taken_v1",
+      "SELECT machine_id FROM data.machines WHERE owner_user_id=$1 AND lower(name)=lower($2) AND machine_id<>$3",
+      [input.ownerUserId, name, input.machineId])) {
+      throw new MachineNameError("machine_name_taken", 409, `Another of your Machines is already named ${name}`);
+    }
+    const row = await queryRequired(tx, create ? "machine_name_set_v1" : "machine_rename_v1", create
+      ? `INSERT INTO data.machines (owner_user_id,machine_id,name) VALUES ($1,$2,$3)
+          ON CONFLICT (owner_user_id,machine_id) DO UPDATE SET name=EXCLUDED.name,
+            renamed_at=CASE WHEN data.machines.name IS DISTINCT FROM EXCLUDED.name
+              THEN clock_timestamp() ELSE data.machines.renamed_at END RETURNING name`
+      : "UPDATE data.machines SET name=$3, renamed_at=clock_timestamp() WHERE owner_user_id=$1 AND machine_id=$2 RETURNING name",
+      [input.ownerUserId, input.machineId, name], () => new MachineNameError("machine_not_found", 404, "Machine not found"));
+    return { machineId: input.machineId, name: String(row.name) };
   });
 }
 
@@ -142,10 +133,9 @@ export async function getMachineName(database: AuthorityDatabase, input: {
 }): Promise<{ machineId: string; name: string | null }> {
   return database.transaction({ requestId: input.requestId, operation: "machine.get-name",
     statement: "single_read" }, async (tx) => {
-    const rows = await tx.query<QueryResultRow>({ name: "machine_name_get_v1", text: `SELECT name
-      FROM data.machines WHERE owner_user_id=$1 AND machine_id=$2`,
-    values: [input.ownerUserId, input.machineId], maxRows: 1 });
-    return { machineId: input.machineId, name: rows[0] ? String(rows[0].name) : null };
+    const row = await queryOne(tx, "machine_name_get_v1",
+      "SELECT name FROM data.machines WHERE owner_user_id=$1 AND machine_id=$2", [input.ownerUserId, input.machineId]);
+    return { machineId: input.machineId, name: row ? String(row.name) : null };
   });
 }
 
@@ -157,10 +147,10 @@ export async function setMachineAutoAssign(database: AuthorityDatabase, input: {
   if (typeof input.autoAssign !== "boolean") throw new MachineNameError("invalid_machine_auto_assign", 400,
     "autoAssign must be true or false");
   return database.transaction({ requestId: input.requestId, operation: "machine.auto-assign" }, async (tx) => {
-    const rows = await tx.query<QueryResultRow>({ name: "machine_auto_assign_set_v1", text: `UPDATE data.machines
-      SET auto_assign=$3 WHERE owner_user_id=$1 AND machine_id=$2 AND retired_at IS NULL RETURNING auto_assign`,
-    values: [input.ownerUserId, input.machineId, input.autoAssign], maxRows: 1 });
-    if (!rows[0]) throw new MachineNameError("machine_not_found", 404, "Machine not found");
-    return { machineId: input.machineId, autoAssign: rows[0].auto_assign !== false };
+    const row = await queryRequired(tx, "machine_auto_assign_set_v1",
+      "UPDATE data.machines SET auto_assign=$3 WHERE owner_user_id=$1 AND machine_id=$2 AND retired_at IS NULL RETURNING auto_assign",
+      [input.ownerUserId, input.machineId, input.autoAssign],
+      () => new MachineNameError("machine_not_found", 404, "Machine not found"));
+    return { machineId: input.machineId, autoAssign: row.auto_assign !== false };
   });
 }

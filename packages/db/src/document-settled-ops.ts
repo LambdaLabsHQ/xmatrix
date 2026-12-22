@@ -1,6 +1,8 @@
 import type { QueryResultRow } from "pg";
 import type { AuthorityDatabase, DatabaseTransaction } from "./contracts.js";
 import { requireChannelCapability } from "./channel-capability-policy.js";
+import { runControlCommand } from "./control-command.js";
+import { requireRow } from "./control-error.js";
 import { MessageAuthorityError } from "./message-authority-error.js";
 import { PostgresSpacePlacementDirectory } from "./placement.js";
 
@@ -122,39 +124,32 @@ export async function readReadableChannelBlockRow<T extends ReadableBlockRow>(
     readonly principal: DocumentReadPrincipal;
   },
 ): Promise<{ readonly row: T; readonly homeContainerId: string }> {
-  const err = (failure: { readonly code: string; readonly status: number; readonly message: string }) =>
-    new MessageAuthorityError(failure.code, failure.status, failure.message);
-  await requireChannelCapability(transaction, {
-    spaceId: input.spaceId,
-    channelId: input.channelId,
-    principal: input.principal,
-    capability: "message_content_read",
-    error: err,
-  });
-  const rows = await transaction.query<T>({
-    name: "block_revision_message_read_v1",
-    text: `SELECT m.* FROM data.messages m
-      WHERE m.space_id = $1 AND m.channel_id = $2 AND m.message_id = $3
-        AND m.container_kind = 'channel'
-        AND m.deleted_at IS NULL
-      LIMIT 1`,
-    values: [input.spaceId, input.channelId, input.blockId],
-    maxRows: 1,
-  });
-  const row = rows[0];
-  if (!row) throw new MessageAuthorityError("message_not_found", 404, "Block not found");
+  const requireRead = (channelId: string) =>
+    requireChannelCapability(transaction, {
+      spaceId: input.spaceId,
+      channelId,
+      principal: input.principal,
+      capability: "message_content_read",
+      error: (f) => new MessageAuthorityError(f.code, f.status, f.message),
+    });
+  await requireRead(input.channelId);
+  const row = requireRow(
+    await transaction.query<T>({
+      name: "block_revision_message_read_v1",
+      text: `SELECT m.* FROM data.messages m
+        WHERE m.space_id = $1 AND m.channel_id = $2 AND m.message_id = $3
+          AND m.container_kind = 'channel'
+          AND m.deleted_at IS NULL
+        LIMIT 1`,
+      values: [input.spaceId, input.channelId, input.blockId],
+      maxRows: 1,
+    }),
+    () => new MessageAuthorityError("message_not_found", 404, "Block not found"),
+  );
   const homeContainerId = typeof row.home_container_id === "string" && row.home_container_id.length > 0
     ? row.home_container_id
     : row.channel_id;
-  if (homeContainerId !== input.channelId) {
-    await requireChannelCapability(transaction, {
-      spaceId: input.spaceId,
-      channelId: homeContainerId,
-      principal: input.principal,
-      capability: "message_content_read",
-      error: err,
-    });
-  }
+  if (homeContainerId !== input.channelId) await requireRead(homeContainerId);
   return { row, homeContainerId };
 }
 
@@ -221,11 +216,15 @@ export class PostgresDocumentSettledOpsRepository {
     if (placement.state !== "active" || !placement.shardId) {
       throw new MessageAuthorityError("space_placement_unavailable", 503, "Space placement is unavailable", true);
     }
-    return this.database.transaction(
+    return runControlCommand(
+      this.database,
       {
-        requestId,
-        operation: "message.settled-ops",
-        placement: { spaceId, shardId: placement.shardId, placementEpoch: placement.placementEpoch },
+        context: {
+          requestId,
+          operation: "message.settled-ops",
+          placement: { spaceId, shardId: placement.shardId, placementEpoch: placement.placementEpoch },
+        },
+        retry: false,
       },
       (transaction) =>
         listSettledDocumentOpIdsInTx(transaction, {
