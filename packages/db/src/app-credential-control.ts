@@ -1,4 +1,4 @@
-import { normalizeSentryPublicIntegrationScopes, utf8ByteLength } from "@xmatrix/protocol";
+import { normalizeSentryPublicIntegrationScopes, sha256Hex, utf8ByteLength } from "@xmatrix/protocol";
 import type { QueryResultRow } from "pg";
 import type { AuthorityDatabase, DatabaseTransaction } from "./contracts.js";
 import { AppControlError, SLACK_WORKSPACE_HELD_SQL, SLACK_WORKSPACE_OWNED_SQL, SLACK_WORKSPACE_TAKEN } from "./app-control-shared.js";
@@ -28,7 +28,23 @@ const LIST_VALUE_BYTES: Readonly<Record<string, number>> = {
 };
 const FIELD_NAME = /^[A-Za-z][A-Za-z0-9]{0,63}$/u;
 const ENVELOPE_REF = "credentials";
+const OAUTH_COMPLETION_REPLAY_KIND = "connector.oauth.complete";
+const OAUTH_COMPLETION_REPLAY_TTL_MS = 15 * 60_000;
 const envelopeOwner = (connectionId: string) => `app-connection:${connectionId}`;
+
+async function oauthCompletionReplayKey(input: {
+  spaceId: string; providerId: string; actorUserId: string; nonce: string;
+}) {
+  const spaceId = text(input.spaceId, "spaceId");
+  const providerId = text(input.providerId, "providerId", 80).toLowerCase();
+  const actorUserId = text(input.actorUserId, "actorUserId");
+  const nonce = text(input.nonce, "nonce", 128);
+  return {
+    spaceId, actorUserId,
+    commandId: `connector-oauth-complete:${providerId}:${nonce}`,
+    digest: await sha256Hex(JSON.stringify([providerId, actorUserId, nonce])),
+  };
+}
 
 /** The largest value a connection may store in one credential field. */
 export function appCredentialValueLimit(providerId: string, field: string): number {
@@ -152,6 +168,72 @@ export class PostgresAppCredentialRepository {
     const spaceId = text(input.spaceId, "spaceId"), userId = text(input.actorUserId, "actorUserId");
     return this.database.transaction({ requestId: text(input.requestId, "requestId", 200),
       operation: "app.credentials.authorize-admin" }, (tx) => requireSpaceAdmin(tx, spaceId, userId));
+  }
+
+  /**
+   * Verifies live Space admin authority and checks whether this signed OAuth state
+   * nonce already completed, in a single lock-free `single_read`.
+   */
+  async readOAuthCompletionReplay(input: {
+    requestId: string; spaceId: string; providerId: string; actorUserId: string; nonce: string;
+  }): Promise<{ redirect: string } | null> {
+    const { spaceId, actorUserId, commandId, digest } = await oauthCompletionReplayKey(input);
+    const [row] = await this.database.transaction({
+      requestId: text(input.requestId, "requestId", 200),
+      operation: "app.credentials.oauth-replay-read",
+      statement: "single_read",
+    }, (tx) => tx.query<QueryResultRow>({
+      name: "app_credential_oauth_replay_read_v1",
+      text: `WITH ${ADMIN_ACCESS_CTE}
+        SELECT (a.authorized IS NOT NULL) AS is_admin, r.command_kind, r.request_digest, r.result_json
+        FROM (SELECT 1) one
+        LEFT JOIN admin_access a ON TRUE
+        LEFT JOIN control.scoped_control_command_replays r
+          ON a.authorized IS NOT NULL
+          AND r.scope_kind='space'
+          AND r.scope_id=$1
+          AND r.command_id=$3
+          AND r.expires_at>clock_timestamp()
+        LIMIT 1`,
+      values: [spaceId, actorUserId, commandId],
+      maxRows: 1,
+    }));
+    if (row?.is_admin !== true) throw new AppControlError("space_not_found", 404, "Space not found");
+    if (row.command_kind !== OAUTH_COMPLETION_REPLAY_KIND || row.request_digest !== digest) return null;
+    const redirect = (row.result_json as { redirect?: unknown } | null)?.redirect;
+    return typeof redirect === "string" && redirect.length > 0 ? { redirect } : null;
+  }
+
+  /** Persists an idempotent redirect for a completed OAuth state nonce (admin-gated, 15m TTL). */
+  async recordOAuthCompletionReplay(input: {
+    requestId: string; spaceId: string; providerId: string; actorUserId: string; nonce: string; redirect: string; at: string;
+  }): Promise<void> {
+    const { spaceId, actorUserId, commandId, digest } = await oauthCompletionReplayKey(input);
+    const redirect = text(input.redirect, "redirect", 2_048);
+    const createdAt = new Date(input.at);
+    if (!Number.isFinite(createdAt.getTime())) {
+      throw new AppControlError("invalid_app_request", 400, "at is invalid");
+    }
+    const createdIso = createdAt.toISOString();
+    const expiresIso = new Date(createdAt.getTime() + OAUTH_COMPLETION_REPLAY_TTL_MS).toISOString();
+    await runControlCommand(this.database, {
+      context: { requestId: text(input.requestId, "requestId", 200), operation: "app.credentials.oauth-replay-write" },
+    }, async (tx) => {
+      await tx.query({
+        name: "app_credential_oauth_replay_write_v1",
+        text: `INSERT INTO control.scoped_control_command_replays
+          (scope_kind,scope_id,command_id,command_kind,request_digest,result_json,created_at,expires_at)
+          SELECT 'space',$1,$2,$3,$4,$5::jsonb,$6::timestamptz,$7::timestamptz
+          WHERE EXISTS (
+            SELECT 1 FROM data.space_members
+            WHERE space_id=$1 AND user_id=$8 AND role IN ('owner','admin')
+              AND NOT EXISTS (SELECT 1 FROM data.space_deletions d WHERE d.space_id=$1)
+          )
+          ON CONFLICT (scope_kind,scope_id,command_id) DO NOTHING`,
+        values: [spaceId, commandId, OAUTH_COMPLETION_REPLAY_KIND, digest, JSON.stringify({ redirect }), createdIso, expiresIso, actorUserId],
+        maxRows: 0,
+      });
+    });
   }
 
   async put(input: { requestId: string; spaceId: string; providerId: string; actorUserId: string;
