@@ -1,5 +1,5 @@
 import assert from "node:assert/strict";
-import { mkdtemp, mkdir, rm, writeFile } from "node:fs/promises";
+import { mkdtemp, mkdir, readFile, rm, writeFile } from "node:fs/promises";
 import os from "node:os";
 import path from "node:path";
 import test from "node:test";
@@ -69,11 +69,62 @@ test("fails closed when a test uses dynamic imports or PostgreSQL migrations cha
   assert.deepEqual(afterSrc.cachedFiles, ["packages/hub/test/pg.test.mjs"]);
   afterSrc.recordPassed();
 
+  // The database is prepared by the CLI before the test imports anything.
+  await writeFile(path.join(root, "packages/db/scripts/online-index-migration.mjs"), "export const online = true;");
+  const afterHelper = partitionCachedTests({ rootDir: root, scope: "hub", files, env });
+  assert.deepEqual(afterHelper.uncachedFiles, ["packages/hub/test/pg.test.mjs"]);
+  afterHelper.recordPassed();
+
+  await writeFile(path.join(root, "scripts/setup-test-postgres.sh"), "# new PostgreSQL version");
+  const afterToolchain = partitionCachedTests({ rootDir: root, scope: "hub", files, env });
+  assert.deepEqual(afterToolchain.uncachedFiles, ["packages/hub/test/pg.test.mjs"]);
+  afterToolchain.recordPassed();
+
   // PG test invalidates when any migration changes.
   await writeFile(path.join(root, "packages/db/migrations/0001.sql"), "CREATE TABLE t(id bigint);\n");
   const afterMig = partitionCachedTests({ rootDir: root, scope: "hub", files, env });
   assert.deepEqual(afterMig.uncachedFiles, ["packages/hub/test/pg.test.mjs"]);
   assert.deepEqual(afterMig.cachedFiles, ["packages/hub/test/dyn.test.mjs"]);
+});
+
+test("PostgreSQL fixture replays only while the complete migration inputs stay unchanged", async (t) => {
+  const fixture = "packages/db/test/postgres-database.fixture.mjs";
+  const source = await readFile(new URL("../packages/db/test/postgres-database.fixture.mjs", import.meta.url), "utf8");
+  const entry = "packages/db/test/example-postgres.test.mjs";
+  const sql = "packages/db/migrations/0000_expand_test.sql";
+  const helper = "packages/db/scripts/online-index-migration.mjs";
+  const { root, env } = await setupFixture(t, {
+    [entry]: "import { isolatedPostgres } from './postgres-database.fixture.mjs';",
+    [fixture]: source,
+    [sql]: "SELECT 1;",
+    [helper]: "export const online = true;",
+    "packages/db/package.json": JSON.stringify({ name: "@xmatrix/db" }),
+    "packages/db/dist/index.js": "export const createAuthorityDatabase = () => {};",
+    "packages/db/scripts/migrate.mjs": "import './online-index-migration.mjs';",
+  });
+  const plan = () => partitionCachedTests({ rootDir: root, scope: "hub-packages", files: [entry], env });
+  plan().recordPassed();
+  assert.deepEqual(plan().cachedFiles, [entry]);
+  for (const file of [sql, helper, "packages/db/scripts/migrate.mjs"]) {
+    await writeFile(path.join(root, file), "// changed");
+    const edited = plan();
+    assert.deepEqual(edited.uncachedFiles, [entry], file);
+    edited.recordPassed();
+    assert.deepEqual(plan().cachedFiles, [entry]);
+  }
+  const dynamic = "import { readFileSync } from 'node:fs';\nreadFileSync(process.env.INPUT);";
+  await writeFile(path.join(root, fixture), source + "\n" + dynamic);
+  assert.deepEqual(plan().uncacheableFiles, [entry]);
+});
+
+test("a destructured fs binding does not hide later reads on the same line", async (t) => {
+  const files = ["scripts/read.test.mjs", "scripts/read.test.cjs"];
+  const { root, env } = await setupFixture(t, {
+    [files[0]]: "import { readFileSync } from 'node:fs'; readFileSync(process.env.INPUT);",
+    [files[1]]: "const { readFileSync } = require('node:fs'); readFileSync(process.env.INPUT);",
+  });
+  const result = partitionCachedTests({ rootDir: root, scope: "node-scripts", files, env });
+  assert.deepEqual(result.uncacheableFiles, files);
 });
 
 test("invalidates dependents when an imported @xmatrix/* workspace package changes", async (t) => {

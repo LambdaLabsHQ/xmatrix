@@ -411,12 +411,8 @@ function extractConstAssignments(commentStripped) {
 }
 
 function isInsideImportOrRequireDestructure(commentStripped, idx) {
-  const lineStart = commentStripped.lastIndexOf("\n", idx) + 1;
-  const lineEndIdx = commentStripped.indexOf("\n", idx);
-  const line = commentStripped.slice(lineStart, lineEndIdx === -1 ? undefined : lineEndIdx);
-  if (/^\s*import\s+\{[^}]*\}\s+from\s+["']/u.test(line)) return true;
-  if (/^\s*(?:const|let|var)\s+\{[^}]*\}\s*=\s*require\s*\(/u.test(line)) return true;
-  // Multi-line import `{ ... } from "..."` or destructuring `= require(...)`
+  // Only the identifier between the braces declares a binding. Another
+  // occurrence on the same line can be a read whose input we must track.
   const before = commentStripped.slice(Math.max(0, idx - 320), idx);
   const after = commentStripped.slice(idx, Math.min(commentStripped.length, idx + 320));
   if (/\bimport\s+\{[^{}]*$/u.test(before) && /^[^{}]*\}\s*from\s+["']/u.test(after)) return true;
@@ -2547,7 +2543,12 @@ function createTestHasher(rawRootDir) {
     }
     if (needsPostgres) {
       parts.push(`pg-migrations:${hashDirectory(path.join(rootDir, "packages/db/migrations"))}`);
-      parts.push(`pg-migrate:${hashFile(path.join(rootDir, "packages/db/scripts/migrate.mjs"))}`);
+      // PostgreSQL setup runs the CLI out of process. Include the scripts
+      // it loads even for tests that only connect to a prepared database.
+      repoAssetDirs.add(path.join(rootDir, "packages/db/scripts"));
+      for (const input of ["run-auto-routing-repro.mjs", "setup-test-postgres.sh", "test-postgres-apt.conf", "test-postgres-tools.mjs"]) {
+        repoAssetFiles.add(path.join(rootDir, "scripts", input));
+      }
     }
     for (const assetFile of [...repoAssetFiles].sort()) {
       parts.push(`asset-file:${relPosix(assetFile)}=${hashFile(assetFile)}`);

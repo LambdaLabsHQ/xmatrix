@@ -62,7 +62,7 @@ runs:
       uses: actions/cache/restore@v6
       with:
         path: ~/.cache/xmatrix-test-postgres-seeded
-        key: pg17-seeded-${{ runner.os }}-${{ runner.arch }}-${{ hashFiles('scripts/setup-test-postgres.sh', 'scripts/test-postgres-apt.conf', 'packages/db/migrations/**', 'packages/db/scripts/migrate.mjs') }}
+        key: pg17-seeded-${{ runner.os }}-${{ runner.arch }}-${{ hashFiles('scripts/setup-test-postgres.sh', 'scripts/test-postgres-apt.conf', 'scripts/run-auto-routing-repro.mjs', 'packages/db/migrations/**', 'packages/db/scripts/**', 'pnpm-lock.yaml') }}
     - name: Restore content-addressed test pass cache
       id: test-pass-cache
       if: runner.environment == 'github-hosted' && inputs.postgres == 'true' && inputs.restore-test-pass-cache == 'true'
