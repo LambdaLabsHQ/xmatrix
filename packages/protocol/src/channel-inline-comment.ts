@@ -12,13 +12,14 @@ import {
   parseInlineCommentBlockMbt,
   prepareCommentReplyOrderMbt,
   sanitizeInlineCommentQuoteMbt,
-  selectCommentResolverAgentMbt,
-  selectPageDiscussionResolverMbt,
   withInlineCommentAnchorMbt,
   withInlineCommentStatusMbt,
 } from "#mbt/page_diff_cards";
+import {
+  tailCommentSelectPageDiscussionResolverJson,
+  tailCommentSelectResolverJson,
+} from "#mbt/protocol_tail";
 import { summonMentions } from "./agent-invocation-selection.js";
-import { isAddressableAgentInstance, isLiveAgentStatus } from "./authority-foundation.js";
 import { encodeMbtSentinelJson, unshieldLoneSurrogatesInValue } from "./plain-record.js";
 
 export type InlineCommentStatus = "open" | "resolving" | "resolved";
@@ -214,17 +215,6 @@ export interface PageCommentReplySummary {
   readonly body: string;
 }
 
-function toRawCandidates(instances: readonly CommentResolverCandidate[] | undefined) {
-  return (instances ?? []).map((inst) => ({
-    id: inst.id ?? "",
-    label: inst.label ?? "",
-    agent_name: inst.agentName,
-    status: typeof inst.status === "string" ? inst.status : "",
-    is_addressable: isAddressableAgentInstance(inst),
-    is_live: isLiveAgentStatus(inst.status),
-  }));
-}
-
 /**
  * Picks the single addressable Agent Instance in a Channel that should summarize
  * and crystallize a comment thread.
@@ -235,20 +225,12 @@ export function selectCommentResolverAgent(input: {
   readonly targetMessage?: CommentAuthorMessageLike | null;
   readonly excludeInstanceId?: string | null;
 }): string | null {
-  const res = selectCommentResolverAgentMbt(
-    toRawCandidates(input.instances),
-    (input.threadMessages ?? []).map((m) => ({
-      sender_kind: m.senderKind ?? "",
-      sender_instance_id: m.senderInstanceId ?? "",
-      author: m.author ?? "",
-    })),
-    Boolean(input.targetMessage),
-    input.targetMessage?.senderKind ?? "",
-    input.targetMessage?.senderInstanceId ?? "",
-    input.targetMessage?.author ?? "",
+  return tailCommentSelectResolverJson(
+    encodeMbtSentinelJson(input.instances),
+    encodeMbtSentinelJson(input.threadMessages ?? []),
+    encodeMbtSentinelJson(input.targetMessage ?? null),
     input.excludeInstanceId ?? "",
-  );
-  return res ?? null;
+  ) ?? null;
 }
 
 /**
@@ -260,16 +242,11 @@ export function selectPageDiscussionResolver(input: {
   readonly listedAgents?: ReadonlyArray<{ readonly name: string; readonly status?: unknown }>;
   readonly excludeInstanceId?: string | null;
 }): string | null {
-  const res = selectPageDiscussionResolverMbt(
-    toRawCandidates(input.instances),
-    (input.listedAgents ?? []).map((agent) => ({
-      name: agent.name,
-      status: typeof agent.status === "string" ? agent.status : "",
-      is_live: isLiveAgentStatus(agent.status),
-    })),
+  return tailCommentSelectPageDiscussionResolverJson(
+    encodeMbtSentinelJson(input.instances ?? []),
+    encodeMbtSentinelJson(input.listedAgents ?? []),
     input.excludeInstanceId ?? "",
-  );
-  return res ?? null;
+  ) ?? null;
 }
 
 /** Formats the in-thread crystallization request for a Channel inline comment. */

@@ -13,9 +13,13 @@ import {
   mathTextPrevious as mbtMathTextPrevious,
   mathTextStep,
   parseMathMarkdownSource as mbtParseMathMarkdownSource,
-  standaloneDisplayMathTex,
   type MathTokenState,
 } from "#mbt/markdown_ast";
+import {
+  tailMathInlineTexFromRaw,
+  tailMathPlanStandalonePromotionsJson,
+  tailMathTokenName,
+} from "#mbt/protocol_tail";
 
 export interface ParsedMathMarkdown {
   readonly tex: string;
@@ -25,20 +29,6 @@ export interface ParsedMathMarkdown {
 
 const CODE_DOLLAR = 36;
 const CODE_NULL_SENTINEL = -999;
-
-const MATH_TOKEN_NAMES = [
-  "mathFlow",
-  "mathFlowFence",
-  "mathFlowFenceSequence",
-  "whitespace",
-  "mathFlowValue",
-  "mathFlowContentBreak",
-  "lineEnding",
-  "linePrefix",
-  "mathText",
-  "mathTextSequence",
-  "mathTextData",
-] as const;
 
 type Code = number | null;
 type State = (code: Code) => State | undefined;
@@ -89,8 +79,8 @@ function replayMathOps(effects: EffectsLike, state: MathTokenState, code: Code):
   for (let i = 0; i < count; i += 1) {
     const op = ops[i]!;
     if (op === 200) effects.consume(code);
-    else if (op < 100) effects.enter(MATH_TOKEN_NAMES[op - 1]!);
-    else effects.exit(MATH_TOKEN_NAMES[op - 101]!);
+    else if (op < 100) effects.enter(tailMathTokenName(op));
+    else effects.exit(tailMathTokenName(op - 100));
   }
 }
 
@@ -278,10 +268,9 @@ function enterMathText(this: CompileContextLike, token: TokenLike): void {
 function exitMathText(this: CompileContextLike, token: TokenLike): void {
   this.resume();
   const raw = this.sliceSerialize(token);
-  const parsed = parseMathMarkdownSource(raw, false);
   const node = (this as unknown as { stack: Record<string, unknown>[] }).stack.at(-1);
   if (node) {
-    const tex = parsed ? parsed.tex : raw;
+    const tex = tailMathInlineTexFromRaw(raw);
     node.value = tex;
     const data = node.data as { hProperties?: Record<string, unknown>; hChildren?: unknown[] };
     data.hProperties = { "data-math-formula": "inline", "data-math-raw": raw };
@@ -325,40 +314,28 @@ interface MathTreeNodeLike {
  * after opening `$$`) to a display `math` block node.
  */
 export function promoteStandaloneDisplayMath<TNode extends MathTreeNodeLike>(tree: TNode): void {
-  const stack: MathTreeNodeLike[] = [tree];
-  while (stack.length > 0) {
-    const current = stack.pop()!;
-    const children = current.children;
-    if (!Array.isArray(children)) continue;
-    for (let i = 0; i < children.length; i += 1) {
-      const child = children[i]!;
-      if (child.type === "paragraph" && Array.isArray(child.children)) {
-        const meaningful = child.children.filter(
-          (item) => !(item.type === "text" && !(item.value ?? "").trim()),
-        );
-        if (meaningful.length === 1 && meaningful[0]!.type === "inlineMath") {
-          const mathNode = meaningful[0]!;
-          const raw = typeof mathNode.data?.hProperties?.["data-math-raw"] === "string"
-            ? mathNode.data.hProperties["data-math-raw"]
-            : "";
-          const tex = standaloneDisplayMathTex(raw, mathNode.value ?? "");
-          if (tex !== undefined) {
-            children[i] = {
-              type: "math",
-              value: tex,
-              ...(child.position ? { position: child.position } : {}),
-              data: {
-                hName: "pre",
-                hProperties: { "data-math-formula": "block", "data-math-raw": raw },
-                hChildren: [{ type: "text", value: tex }],
-              },
-            };
-            continue;
-          }
-        }
-      }
-      if (Array.isArray(child.children)) stack.push(child);
+  const plans = JSON.parse(tailMathPlanStandalonePromotionsJson(JSON.stringify(tree))) as Array<{
+    readonly path: readonly number[];
+    readonly tex: string;
+    readonly raw: string;
+  }>;
+  for (const plan of plans) {
+    let parent: MathTreeNodeLike = tree;
+    for (let k = 0; k < plan.path.length - 1; k += 1) {
+      parent = parent.children![plan.path[k]!]!;
     }
+    const idx = plan.path[plan.path.length - 1]!;
+    const child = parent.children![idx]!;
+    parent.children![idx] = {
+      type: "math",
+      value: plan.tex,
+      ...(child.position ? { position: child.position } : {}),
+      data: {
+        hName: "pre",
+        hProperties: { "data-math-formula": "block", "data-math-raw": plan.raw },
+        hChildren: [{ type: "text", value: plan.tex }],
+      },
+    };
   }
 }
 

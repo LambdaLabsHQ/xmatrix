@@ -1532,6 +1532,116 @@ export interface SpaceDreamMetrics {
   spentOneShotPrograms: number;
 }
 
+export interface MbtBirthplacePrepItem {
+  readonly skip: boolean;
+  readonly summon_removed: boolean;
+  readonly is_bound_match: boolean;
+  readonly identity_changed: boolean;
+  readonly config_changed: boolean;
+  readonly model_changed: boolean;
+  readonly model_cleared: boolean;
+  readonly effort_changed: boolean;
+  readonly effort_cleared: boolean;
+  readonly goal_changed: boolean;
+  readonly goal_cleared: boolean;
+  readonly prev_text_trimmed_lower: string;
+  readonly next_text_trimmed_lower: string;
+  readonly next_text_trimmed: string;
+  readonly next_has_error: boolean;
+  readonly next_harness?: string | undefined;
+  readonly next_machine?: string | undefined;
+  readonly next_model?: string | undefined;
+  readonly next_effort?: string | undefined;
+  readonly next_repo?: string | undefined;
+  readonly next_pwd?: string | undefined;
+  readonly next_goal?: string | undefined;
+  readonly next_params_json?: string | undefined;
+}
+
+export interface MbtBoundDeclHead {
+  readonly start: number;
+  readonly head_end: number;
+  readonly head_text: string;
+  readonly agent: string;
+  readonly ordinal: number;
+}
+
+export interface MbtChangedSectionPair {
+  readonly id: string;
+  readonly has_old: boolean;
+  readonly old_text: string;
+  readonly has_section: boolean;
+  readonly section_text: string;
+}
+
+export interface MbtCollabTransitionPrep {
+  readonly in_prev_scope: boolean;
+  readonly has_ordinal: boolean;
+  readonly identity_changed: boolean;
+  readonly config_changed: boolean;
+  readonly model_changed: boolean;
+  readonly model_cleared: boolean;
+  readonly effort_changed: boolean;
+  readonly effort_cleared: boolean;
+  readonly goal_changed: boolean;
+}
+
+export interface MbtPageDocBlock {
+  readonly id: string;
+  readonly title: string;
+  readonly depth: number;
+  readonly pos: number;
+}
+
+export interface MbtRefusalTarget {
+  readonly ok: boolean;
+  readonly is_account: boolean;
+  readonly index: number;
+  readonly scope: string;
+}
+
+export interface MbtRefusalWindowsUpdate {
+  readonly windows_json: string;
+  readonly scoped_json?: string | undefined;
+}
+
+export interface MbtRouteDescriptor {
+  readonly key: string;
+  readonly template: string;
+  readonly is_static: boolean;
+  readonly is_absolute: boolean;
+}
+
+export interface MbtSourceSpanArrays {
+  readonly sources: number[];
+  readonly ends: number[];
+}
+
+export interface MbtSummonHeadInfo {
+  readonly head_end: number;
+  readonly head_text: string;
+  readonly is_auto: boolean;
+  readonly harness?: string | undefined;
+}
+
+export interface MbtTailGitHubFileRef {
+  readonly repository: string;
+  readonly path: string;
+  readonly ref_name?: string | undefined;
+}
+
+export interface MbtTailKv {
+  readonly key: string;
+  readonly value: string;
+}
+
+export interface MbtTailPageMedia {
+  readonly file: string;
+  readonly content_hash: string;
+  readonly mime_type: string;
+  readonly video: boolean;
+}
+
 export interface AgentInstanceContractConstants {
   readonly connect_join_channel_capability: string;
   readonly join_edit_catchup_capability: string;
@@ -2560,6 +2670,140 @@ export function isWithinPageBodySafetyCeiling(utf8_byte_length: number): boolean
 export function pageBodySafetyMaxBytes(): number;
 
 export function pageBodySafetyMaxMib(): number;
+
+export function tailAuthoritySqlInList(values: readonly string[]): string;
+
+export function tailHumanParseBrowserReadAnswerJson(value_json: string): string | undefined;
+
+export function tailAdminNumericLimitJson(kind: string, value_json: string): number;
+
+export function tailHarnessActionAvailableJson(management_json: string, action: string): boolean;
+
+export function tailNotionSpliceAssetRewrites(markdown: string, starts: readonly number[], ends: readonly number[], replacements: readonly string[]): string;
+
+export function tailCommentSelectPageDiscussionResolverJson(instances_json: string, listed_json: string, exclude_id: string): string | undefined;
+
+export function tailCommentSelectResolverJson(instances_json: string, thread_json: string, target_json: string, exclude_id: string): string | undefined;
+
+export function tailCborMakePrimitiveNode(kind: number, bool_val: boolean, num_val: number, str_val: string, int_val: number): CborNode;
+
+export function tailCborParseArrayIndex(key: string): number;
+
+export function tailCborApplicationTagsJson(): string;
+
+export function tailMathPlanStandalonePromotionsJson(tree_json: string): string;
+
+export function tailMathInlineTexFromRaw(raw: string): string;
+
+export function tailMathTokenName(op: number): string;
+
+export function tailPageDocPlanPreserveEmptyChecked(before_empty: readonly boolean[], target_empty: readonly boolean[], before_keys: readonly string[], target_keys: readonly string[]): number[];
+
+export function tailPageDocPlanCarryTokenCopies(a_from: readonly number[], a_to: readonly number[], b_from: readonly number[], hunks_flat: readonly number[]): number[];
+
+export function tailPageDocPlanCarryUnitCopies(old_unit_pos: readonly number[], old_unit_sizes: readonly number[], now_unit_pos: readonly number[], hunks_flat: readonly number[], prefix: number): number[];
+
+export function tailPageDocOffsetChangesJson(changes_json: string, delta: number): string;
+
+export function tailPageDocMapSourceSpans(doc_size: number, inline_pos: readonly number[], inline_sizes: readonly number[], raw_spans: readonly number[], has_crlf: boolean, orig_offsets: readonly number[]): MbtSourceSpanArrays;
+
+export function tailPageDocNumberHeadings(bases: readonly string[], titles: readonly string[], depths: readonly number[], positions: readonly number[]): MbtPageDocBlock[];
+
+export function tailPageDocChangedBlockSections(before: string, after: string): MbtChangedSectionPair[];
+
+export function tailPageDocPmToMdastJson(pm_json: string): string;
+
+export function tailCollabClassifySummonHead(body: string, summon_start: number, summon_text: string, is_condition: boolean, has_cond_end: boolean, cond_end: number): MbtSummonHeadInfo;
+
+export function tailCollabScanBoundDeclarationHeads(body: string): MbtBoundDeclHead[];
+
+export function tailCollabAssembleWrittenCommands(markdown: string, raw_kinds: readonly string[], raw_key_prefixes: readonly string[], raw_starts: readonly number[], raw_ends: readonly number[], raw_dedup_against_prior: readonly boolean[], lines: readonly string[], collab_spans: readonly MbtCollabFenceSpan[], norn_spans: readonly MbtCollabFenceSpan[]): MbtWrittenCommand[];
+
+export function tailCollabFinalizeBirthplaceDeltaJson(born_instances_json: string, preps: readonly MbtBirthplacePrepItem[], reconcile_actions: readonly string[], allow_new_launches: readonly boolean[]): string;
+
+export function tailCollabPrepareBirthplaceDelta(born_instances_json: string, prev_bound_json: string, next_bound_json: string, prev_unbound_json: string, next_unbound_json: string): MbtBirthplacePrepItem[];
+
+export function tailCollabFinalizeReconcileJson(baseline_json: string, prev_declared_json: string | undefined, removable_ordinals: readonly number[], stop_transitions: readonly string[], next_json: string, next_transitions: readonly string[], preps: readonly MbtCollabTransitionPrep[], dedup_prev_spawns: boolean): string;
+
+export function tailCollabPrepareReconcileTransitions(baseline_json: string, prev_declared_json: string | undefined, next_json: string): MbtCollabTransitionPrep[];
+
+export function tailCollabFactsFromInstancesJson(instances_json: string, machines_json: string): string;
+
+export function tailCollabFactsFromPresenceJson(presence_json: string, machines_json: string): string;
+
+export function tailCollabFormatDeclarationJson(facts_json: string): string;
+
+export function tailCollabParseReconcileDeclarationJson(text: string, scope: string, allowed_fields: readonly string[]): string;
+
+export function tailCollabParseDeclarationJson(text: string): string;
+
+export function tailQuotaProbeRebuildMergedWindowJson(window_json: string, used_percent: number, refused: boolean): string;
+
+export function tailQuotaProbeAssembleRecordWithWindowsJson(observed_at: string, windows_json: string, scoped_json: string | undefined, account_json: string | undefined, quota_account_json: string | undefined, expires_at: string | undefined): string | undefined;
+
+export function tailQuotaProbeBuildUsageForWindowsJson(observed_at: string, windows_json: string, scoped_json: string | undefined, quota_account_json: string | undefined): string;
+
+export function tailQuotaProbeApplyRefusalUpdateJson(record_json: string, target_is_account: boolean, target_index: number): MbtRefusalWindowsUpdate;
+
+export function tailQuotaProbeResolveRefusalTarget(mode: string, summary: MbtRefusalAttributionSummary): MbtRefusalTarget;
+
+export function tailQuotaProbeExtractTargetHarness(target_id: string): string;
+
+export function tailQuotaProbeAccountPartExpiry(account_expires_at: string | undefined, observed_at_ms: number): string;
+
+export function tailQuotaProbeBuildRecordJson(row_json: string, observed_ms: number, now: number, account_json: string | undefined, scoped_expires_at: string | undefined, quota_account_json: string | undefined): string | undefined;
+
+export function tailQuotaProbeIsVerdictOnly(row_json: string, account_allowed_is_true: boolean, has_balance: boolean): boolean;
+
+export function tailQuotaProbeUsageWindowsJson(windows_json: string): string;
+
+export function tailRoutingFormatProviderObservationJson(value: number, observed: number, expires: number): string;
+
+export function tailRoutingFormatMaxExpiryIso(expires_list: readonly number[]): string | undefined;
+
+export function tailRoutingEvaluateWindowlessFallbackJson(has_quota_usages_non_empty: boolean, observed: number, now: number, has_allowed: boolean, allowed: boolean, has_balance: boolean, balance_exhausted: boolean, exhausted_unitless: boolean, is_windowless: boolean): string | undefined;
+
+export function tailRoutingModelCatalogObservationJson(cleaned_json: string, has_at: boolean, at_ms: number, now: number): string | undefined;
+
+export function tailRoutingVisibleChoiceIndices(rows_json: string): number[];
+
+export function tailRoutingBuildHarnessLabelEntries(presets_json: string): MbtHarnessLabelEntry[];
+
+export function tailPageMdResolveBlockId(cleaned_fragment: string, is_section: boolean, target_slug: string, target_occurrence: number, outline_ids: readonly string[], raw_slugs: readonly string[], raw_occurrences: readonly number[], plain_slugs: readonly string[], plain_occurrences: readonly number[], all_block_ids: readonly string[]): string;
+
+export function tailPageMdMediaRefId(prefix: string, owner_id: string, content_hash: string): string;
+
+export function tailPageMdFileReferences(markdown: string, scheme: string): string[];
+
+export function tailPageMdParseSchemeFile(src: string, scheme: string): RawPageFileAttachment | undefined;
+
+export function tailPageMdMediaReferences(markdown: string, scheme: string, media_types: readonly MbtTailKv[]): string[];
+
+export function tailPageMdMediaReference(scheme: string, content_hash: string, extension: string | undefined, media_types: readonly MbtTailKv[]): string | undefined;
+
+export function tailPageMdParseSchemeMedia(src: string, scheme: string, media_types: readonly MbtTailKv[]): MbtTailPageMedia | undefined;
+
+export function tailPageMdMediaFile(file: string, media_types: readonly MbtTailKv[]): MbtTailPageMedia | undefined;
+
+export function tailPageMdGitHubFileReferences(markdown: string): string[];
+
+export function tailPageMdGitHubFileFromUrlParts(protocol: string, hostname: string, trimmed_pathname: string): MbtTailGitHubFileRef | undefined;
+
+export function tailPageMdGitHubFileUrl(repository: string, path: string, ref_name: string | undefined): string;
+
+export function tailPageMdGitHubFileReferenceHref(repository: string, path: string, ref_name: string | undefined): string;
+
+export function tailPageMdParseGitHubFileReference(href: string): MbtTailGitHubFileRef | undefined;
+
+export function tailRoutesExpandTemplate(api: string, template: string, args: readonly string[]): string;
+
+export function tailRoutesMaterializeStatic(api: string, entry: MbtRouteDescriptor): string;
+
+export function tailRoutesWebProxyExtraCatalog(): MbtRouteDescriptor[];
+
+export function tailRoutesHubExtraCatalog(): MbtRouteDescriptor[];
+
+export function tailRoutesSharedCatalog(): MbtRouteDescriptor[];
 
 export function serverErrorReportJson(event_json: string): string;
 
