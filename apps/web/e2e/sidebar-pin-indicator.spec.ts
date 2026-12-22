@@ -55,7 +55,7 @@ test("unified desktop sidebar pins show a right-pointing left gutter tack, hover
   await expect(pinnedRow).toBeVisible();
   await expect(unpinnedRow).toBeVisible();
 
-  // 1. At rest: pinned row has left-gutter tack pointing down-right (-45deg), no "Pinned" pill,
+  // 1. At rest: pinned row has left-gutter tack pointing horizontally right (-90deg), no "Pinned" pill,
   //    no spurious initial animation, and hover action hidden on the right.
   await expect(pinnedRow).toHaveAttribute("data-pinned", "true");
   await expect(pinnedRow).not.toHaveAttribute("data-just-pinned", "true");
@@ -81,7 +81,7 @@ test("unified desktop sidebar pins show a right-pointing left gutter tack, hover
   expect(pinnedMarkGeometry).toEqual({
     leftOfTitle: true,
     insideRowLeft: true,
-    angleDeg: -45,
+    angleDeg: -90,
   });
 
   const pinnedRightAction = pinnedRow.locator('[data-channel-row-action="true"][data-pin-state="pinned"]');
