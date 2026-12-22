@@ -1,4 +1,5 @@
-import { assert, fs, path, test, rootDir, readRepoFile } from "./script-test-fixture.mjs";
+import { parse } from "yaml";
+import { assert, fs, path, test, rootDir, readRepoFile, spawnSync, withTempDir } from "./script-test-fixture.mjs";
 const signingPreparation = readRepoFile("scripts/macos-signing-keychain.sh");
 const workflow = readRepoFile(".github/workflows/desktop-release.yml");
 
@@ -96,4 +97,33 @@ test("macOS desktop releases use resilient checksum-aware binary mirrors and cac
     ).length,
     1,
   );
+});
+
+test("desktop release checks the host's signed CLI seed before starting the native app", async () => {
+  const release = parse(workflow).jobs.release;
+  const probe = release.steps.find((step) => step.id === "native_seed");
+  assert.ok(probe, "the release must verify a native CLI on either Mac host");
+  await withTempDir("desktop-native-seed-", async (root) => {
+    const envFile = path.join(root, "env");
+    for (const arch of ["arm64", "x64"]) {
+      fs.mkdirSync(path.join(root, arch));
+      fs.writeFileSync(path.join(root, arch, "xmatrix"),
+        `#!/bin/sh
+test "$1" = --version || exit 1
+echo "xmatrix 1.0.0-${arch}"
+`, { mode: 0o755 });
+    }
+    const run = (host, target) => spawnSync("bash", ["-c", probe.run], {
+      encoding: "utf8",
+      env: { PATH: process.env.PATH, GITHUB_ENV: envFile, CLI_SEED_ROOT: root, RUNNER_ARCH: host, DESKTOP_VERSION: `1.0.0-${target}` },
+    });
+    for (const [host, target] of [["ARM64", "arm64"], ["X64", "x64"]]) {
+      fs.writeFileSync(envFile, "");
+      const result = run(host, target);
+      assert.equal(result.status, 0, result.stderr);
+      assert.equal(fs.readFileSync(envFile, "utf8").trim(), `DESKTOP_NATIVE_ARCH=${target}`);
+      assert.notEqual(run(host, "wrong").status, 0);
+    }
+    assert.notEqual(run("unsupported", "x64").status, 0);
+  });
 });
