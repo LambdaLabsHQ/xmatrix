@@ -31,9 +31,20 @@ const ENVELOPE_REF = "credentials";
 const OAUTH_COMPLETION_REPLAY_KIND = "connector.oauth.complete";
 const OAUTH_COMPLETION_REPLAY_TTL_MS = 15 * 60_000;
 const envelopeOwner = (connectionId: string) => `app-connection:${connectionId}`;
-const oauthCompletionCommandId = (providerId: string, nonce: string) => `connector-oauth-complete:${providerId}:${nonce}`;
-const oauthCompletionDigest = (providerId: string, actorUserId: string, nonce: string) =>
-  sha256Hex(JSON.stringify([providerId, actorUserId, nonce]));
+
+async function oauthCompletionReplayKey(input: {
+  spaceId: string; providerId: string; actorUserId: string; nonce: string;
+}) {
+  const spaceId = text(input.spaceId, "spaceId");
+  const providerId = text(input.providerId, "providerId", 80).toLowerCase();
+  const actorUserId = text(input.actorUserId, "actorUserId");
+  const nonce = text(input.nonce, "nonce", 128);
+  return {
+    spaceId, actorUserId,
+    commandId: `connector-oauth-complete:${providerId}:${nonce}`,
+    digest: await sha256Hex(JSON.stringify([providerId, actorUserId, nonce])),
+  };
+}
 
 /** The largest value a connection may store in one credential field. */
 export function appCredentialValueLimit(providerId: string, field: string): number {
@@ -166,12 +177,7 @@ export class PostgresAppCredentialRepository {
   async readOAuthCompletionReplay(input: {
     requestId: string; spaceId: string; providerId: string; actorUserId: string; nonce: string;
   }): Promise<{ redirect: string } | null> {
-    const spaceId = text(input.spaceId, "spaceId");
-    const providerId = text(input.providerId, "providerId", 80).toLowerCase();
-    const actorUserId = text(input.actorUserId, "actorUserId");
-    const nonce = text(input.nonce, "nonce", 128);
-    const commandId = oauthCompletionCommandId(providerId, nonce);
-    const digest = await oauthCompletionDigest(providerId, actorUserId, nonce);
+    const { spaceId, actorUserId, commandId, digest } = await oauthCompletionReplayKey(input);
     const [row] = await this.database.transaction({
       requestId: text(input.requestId, "requestId", 200),
       operation: "app.credentials.oauth-replay-read",
@@ -202,10 +208,7 @@ export class PostgresAppCredentialRepository {
   async recordOAuthCompletionReplay(input: {
     requestId: string; spaceId: string; providerId: string; actorUserId: string; nonce: string; redirect: string; at: string;
   }): Promise<void> {
-    const spaceId = text(input.spaceId, "spaceId");
-    const providerId = text(input.providerId, "providerId", 80).toLowerCase();
-    const actorUserId = text(input.actorUserId, "actorUserId");
-    const nonce = text(input.nonce, "nonce", 128);
+    const { spaceId, actorUserId, commandId, digest } = await oauthCompletionReplayKey(input);
     const redirect = text(input.redirect, "redirect", 2_048);
     const createdAt = new Date(input.at);
     if (!Number.isFinite(createdAt.getTime())) {
@@ -213,8 +216,6 @@ export class PostgresAppCredentialRepository {
     }
     const createdIso = createdAt.toISOString();
     const expiresIso = new Date(createdAt.getTime() + OAUTH_COMPLETION_REPLAY_TTL_MS).toISOString();
-    const commandId = oauthCompletionCommandId(providerId, nonce);
-    const digest = await oauthCompletionDigest(providerId, actorUserId, nonce);
     await runControlCommand(this.database, {
       context: { requestId: text(input.requestId, "requestId", 200), operation: "app.credentials.oauth-replay-write" },
     }, async (tx) => {

@@ -242,24 +242,15 @@ test("OAuth state encoding, X 500-char bound, legacy format, tamper rejection, a
   });
 });
 
-test("OAuth callback grant failures: granular consent omission, structured Sentry diagnostics, and Discord redaction (XMATRIX-HUB-J1)", async t => {
+async function mountOAuthCompleteApp(repo) {
   const route = await compileCommonJsSourceModule(new URL("../src/index-routes-connector-oauth.ts", import.meta.url));
-  const googleEnv = {
-    CONNECTOR_GOOGLE_CLIENT_ID: "fixture-client.apps.googleusercontent.com", CONNECTOR_GOOGLE_CLIENT_SECRET: "fixture-secret",
-    HUB_URL: "https://hub.test", APP_URL: "https://xmatrix.test",
-  };
-  const DRIVE_SCOPE = "https://www.googleapis.com/auth/drive.file";
-  const IDENTITY_SCOPES = "openid https://www.googleapis.com/auth/userinfo.email";
-  const BASE_GRANT = { access_token: "fixture-access", refresh_token: "fixture-refresh", token_type: "Bearer", expires_in: 3600, scope: `${IDENTITY_SCOPES} ${DRIVE_SCOPE}` };
-
-  const puts = [];
   const imports = {
     "./github-connect-authorization": { isGitHubConnectState: () => false },
     "./connectors/oauth": oauth, "./connectors/http": { ProviderRequestError }, "./connectors/oauth-grant-failure": oauthGrantFailure, "./usage-cost-metering": metering,
     "./app-connectors": { getAppConnectorProvider: id => APP_CONNECTOR_PROVIDER_MANIFESTS.find(m => m.id === id) },
     "./app-connection-check": { checkAppConnection: async () => ({ ok: true }) },
     "./deployment-origins": { appOrigin: () => "https://xmatrix.test", appOrigins: () => ["https://xmatrix.test"] },
-    "./connectors/credentials": { connectorCredentialRepository: () => ({ authorizeAdmin: async () => {}, put: async inp => { puts.push(inp); return {}; } }), mintConnectorSecret: () => "unused", INGRESS_KEY_FIELD: "ingressKey" },
+    "./connectors/credentials": { connectorCredentialRepository: () => repo, mintConnectorSecret: () => "unused", INGRESS_KEY_FIELD: "ingressKey" },
     "@xmatrix/protocol": { HUB_ROUTES, appViewAddress }, "@xmatrix/db": { ControlError, SLACK_WORKSPACE_TAKEN: "slack_workspace_taken" },
     "./index-shared": {
       requireAuth: async () => ({ agentRun: false }), requireHumanAuth: () => ({ id: "admin-1" }), connectorHubOrigin: () => "https://hub.test",
@@ -269,6 +260,20 @@ test("OAuth callback grant failures: granular consent omission, structured Sentr
   };
   const app = new Hono();
   route(name => imports[name] ?? {}).registerConnectorOAuthRoutes(app);
+  return app;
+}
+
+test("OAuth callback grant failures: granular consent omission, structured Sentry diagnostics, and Discord redaction (XMATRIX-HUB-J1)", async t => {
+  const googleEnv = {
+    CONNECTOR_GOOGLE_CLIENT_ID: "fixture-client.apps.googleusercontent.com", CONNECTOR_GOOGLE_CLIENT_SECRET: "fixture-secret",
+    HUB_URL: "https://hub.test", APP_URL: "https://xmatrix.test",
+  };
+  const DRIVE_SCOPE = "https://www.googleapis.com/auth/drive.file";
+  const IDENTITY_SCOPES = "openid https://www.googleapis.com/auth/userinfo.email";
+  const BASE_GRANT = { access_token: "fixture-access", refresh_token: "fixture-refresh", token_type: "Bearer", expires_in: 3600, scope: `${IDENTITY_SCOPES} ${DRIVE_SCOPE}` };
+
+  const puts = [];
+  const app = await mountOAuthCompleteApp({ authorizeAdmin: async () => {}, put: async inp => { puts.push(inp); return {}; } });
 
   const completeGoogleGrant = async tokenBody => {
     const authUrl = new URL(await oauth.oauthAuthorizeUrl(oauth.oauthClient(googleEnv, "google"), {
@@ -339,7 +344,6 @@ test("OAuth callback grant failures: granular consent omission, structured Sentr
 });
 
 test("OAuth completion replays completed state nonce without re-exchanging consumed code or alerting Sentry (XMATRIX-HUB-KD)", async (t) => {
-  const route = await compileCommonJsSourceModule(new URL("../src/index-routes-connector-oauth.ts", import.meta.url));
   const linearEnv = {
     CONNECTOR_LINEAR_CLIENT_ID: "lin-id", CONNECTOR_LINEAR_CLIENT_SECRET: "lin-secret",
     HUB_URL: "https://hub.test", APP_URL: "https://xmatrix.test",
@@ -358,22 +362,7 @@ test("OAuth completion replays completed state nonce without re-exchanging consu
     },
     put: async () => { puts++; return {}; },
   };
-  const imports = {
-    "./github-connect-authorization": { isGitHubConnectState: () => false },
-    "./connectors/oauth": oauth, "./connectors/http": { ProviderRequestError }, "./connectors/oauth-grant-failure": oauthGrantFailure, "./usage-cost-metering": metering,
-    "./app-connectors": { getAppConnectorProvider: id => APP_CONNECTOR_PROVIDER_MANIFESTS.find(m => m.id === id) },
-    "./app-connection-check": { checkAppConnection: async () => ({ ok: true }) },
-    "./deployment-origins": { appOrigin: () => "https://xmatrix.test", appOrigins: () => ["https://xmatrix.test"] },
-    "./connectors/credentials": { connectorCredentialRepository: () => repo, mintConnectorSecret: () => "unused", INGRESS_KEY_FIELD: "ingressKey" },
-    "@xmatrix/protocol": { HUB_ROUTES, appViewAddress }, "@xmatrix/db": { ControlError, SLACK_WORKSPACE_TAKEN: "slack_workspace_taken" },
-    "./index-shared": {
-      requireAuth: async () => ({ agentRun: false }), requireHumanAuth: () => ({ id: "admin-1" }), connectorHubOrigin: () => "https://hub.test",
-      jsonErrors: async (c, run) => { try { return await run(); } catch (err) { return c.json({ error: err.message }, err.status ?? 500); } },
-    },
-    "./apps": { upsertAppConnection: async () => ({}) },
-  };
-  const app = new Hono();
-  route(name => imports[name] ?? {}).registerConnectorOAuthRoutes(app);
+  const app = await mountOAuthCompleteApp(repo);
 
   const envelopes = captureErrorReports(t);
   t.mock.method(console, "warn", () => {});
