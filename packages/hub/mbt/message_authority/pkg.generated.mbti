@@ -1,0 +1,252 @@
+// Generated using `moon info`, DON'T EDIT IT
+package "xmatrix/hub_mbt/message_authority"
+
+// Values
+pub fn build_agent_sender_presentation_json(String, String?) -> String
+
+pub fn build_app_fact_initial_delivery_payload_json(String, String, String, String, String, String, String, String, String) -> String
+
+pub fn build_bounded_request_id(String, String, Int32) -> String
+
+pub fn build_card_answered_command_id(String, String, String) -> String
+
+pub fn build_delivery_share_request_json(String, String, Bool, Bool, String, String, Bool, Bool) -> String
+
+pub fn build_edit_mutation_envelope_json(String, String, String, String, String) -> String
+
+pub fn build_fallback_work_payload_json(String, String, String) -> String
+
+pub fn build_history_response_meta_json(String, Bool, Int32, Int32, Double, Double, String, String) -> String
+
+pub fn build_imported_sender_snapshot_json(String, String) -> MbtAuthorityDecision
+
+pub fn build_moved_product_update_json(String, String, String, String?) -> String
+
+pub fn build_postgres_sender_snapshot_json(String, String, String?, String?) -> String
+
+pub fn build_prepare_append_work_target_json(String, String, String, String?, String?) -> String
+
+pub fn build_recovery_op_conflict_details_json(String, Int32, String, String) -> String
+
+pub fn build_targeted_agent_work_payload_json(String, String, Double, String, String, String, String, String) -> String
+
+pub fn build_tombstone_product_message_json(String, String, String) -> String
+
+pub fn classify_app_fact_append_error(Bool, String, Bool, Int32) -> String
+
+pub fn classify_append_coordination_error_code(Bool, String, Bool, String) -> String
+
+pub fn classify_postgres_message_failure(Bool, Bool, Bool, Bool, Int32, String, String, Bool, Bool, String?, Bool, Bool, String, String) -> MbtFailureClassification
+
+pub fn evaluate_block_access_json(String) -> MbtAuthorityDecision
+
+pub fn extract_batch_tail_agent_message_ids(String) -> FixedArray[String]
+
+pub fn extract_content_authority_json(String) -> String
+
+pub fn extract_external_edit_route_context_json(String) -> String
+
+pub fn extract_questionnaire_route_json(String, String, Bool) -> String
+
+pub fn extract_yjs_edit_sync_context_json(String, String?) -> String
+
+pub fn filter_launchable_edit_summons(FixedArray[String], FixedArray[String]) -> FixedArray[String]
+
+pub fn finalize_append_result_json(String, String, String, String?, String, String, String, String) -> String
+
+pub fn github_fact_attempt_command_id(String, Int32) -> String
+
+pub fn is_collaboratively_editable_block(String, String, String, String) -> Bool
+
+pub fn is_committed_work_target_json(String) -> Bool
+
+pub fn is_live_routing_json(String) -> Bool
+
+pub fn is_stale_channel_route(Bool, Bool, Int32, String?) -> Bool
+
+pub fn is_streaming_block_metadata_json(String) -> Bool
+
+pub fn match_search_candidate_json(String, String, String?) -> String
+
+pub fn parse_space_attention_subject_json(String) -> String
+
+pub fn plan_acknowledge_json(String, String, String) -> MbtAuthorityDecision
+
+pub fn plan_app_fact_about_schedule_kind(Bool, Bool, Bool, String, Bool, Int32) -> String
+
+pub fn plan_app_fact_append_fields_json(String, Bool, String?, String?) -> String
+
+pub fn plan_app_fact_work_audience_json(Bool, FixedArray[String]) -> String
+
+pub fn plan_append_commit_json(String) -> MbtAuthorityDecision
+
+pub fn plan_append_preflight_json(String, String, String) -> MbtAuthorityDecision
+
+pub fn plan_batch_tail_byte_trims_json(String, Int32, Int32) -> String
+
+pub fn plan_batch_tails_fold_phase2(Int32, Int32, Int32) -> MbtBatchFoldPhase2Plan
+
+pub fn plan_block_placement_fanout_json(Bool, String?, String, String?, String?, String) -> String
+
+pub fn plan_broadcast_update_frames_json(String, Bool, FixedArray[String], Bool, FixedArray[String], String) -> String
+
+pub fn plan_channel_command_meta_sync_json(String, String, Bool) -> String
+
+pub fn plan_channel_edit_command_context_json(String, String, String, Bool, Bool, Bool) -> String
+
+pub fn plan_channel_live_delivery_json(String, String, Bool, Bool) -> String
+
+pub fn plan_channel_move_updates_json(String, String) -> String
+
+pub fn plan_collection_mutation_json(String, String, String, String) -> MbtAuthorityDecision
+
+pub fn plan_deliver_channel_message_json(String, String, String, Bool, Bool, Bool, String?) -> String
+
+pub fn plan_document_patch_edit_op_json(String, Bool, Int32, Bool, Bool, String, String, Int32, Bool, Bool) -> String
+
+pub fn plan_document_patch_post_effects_json(String, String, String, FixedArray[Bool], String, String?, String) -> String
+
+pub fn plan_document_patch_recall_op(Int32, Bool, Int32, Bool, Bool) -> MbtAuthorityDecision
+
+pub fn plan_document_patch_restore_fields_json(String, String, String, String, String, String, Bool, Bool) -> String
+
+pub fn plan_document_patch_targets_json(String) -> MbtAuthorityDecision
+
+pub fn plan_document_work_json(Bool, Bool, String, String, String?, String, FixedArray[String]) -> String
+
+pub fn plan_edit_candidate_preflight_json(String) -> MbtAuthorityDecision
+
+pub fn plan_edit_metadata_and_residual_json(String) -> MbtAuthorityDecision
+
+pub fn plan_edit_update_dispatch_json(String) -> MbtAuthorityDecision
+
+pub fn plan_evaluation_trace_upsert_json(String, String, String, String) -> MbtAuthorityDecision
+
+pub fn plan_external_edit_route_decision_json(String, Bool, Bool, String, Bool, Bool, Bool, String?, String?) -> String
+
+pub fn plan_history_request(Bool, Bool, String?, Bool, Int32, Bool, Double, Int32) -> MbtHistoryRequestPlan
+
+pub fn plan_mark_card_answered_result_json(String) -> String
+
+pub fn plan_message_move_json(String, String, String, String) -> MbtAuthorityDecision
+
+pub fn plan_message_search_query(String, Bool, Bool, Bool) -> MbtSearchQueryPlan
+
+pub fn plan_search_loop_step(Int32, Int32, Int32, Int32, Int32, Int32, Int32, Bool) -> MbtSearchStepDecision
+
+pub fn plan_sender_repair_request_json(String, String) -> MbtAuthorityDecision
+
+pub fn plan_system_notice_update_json(String, Bool, String, String, Bool, String, String, String, String) -> MbtAuthorityDecision
+
+pub fn plan_work_activity_update_json(String, Bool, String, String, String, Bool) -> MbtAuthorityDecision
+
+pub fn project_message_outline_entries_json(String) -> String
+
+pub fn project_product_message_json(String) -> String
+
+pub fn reduce_delivery_agent_responses_json(String, Bool, Bool, Bool, Bool, Bool, String?) -> String
+
+pub fn resolve_attachment_owner_user_id_json(String) -> MbtAuthorityDecision
+
+pub fn select_agent_run_work_block_id(String, String, FixedArray[Bool]) -> String?
+
+pub fn select_history_page_by_budget(FixedArray[Int32], Bool, Int32) -> MbtHistoryPageBudgetResult
+
+pub fn select_idlest_live_instance_index(String) -> Int32
+
+pub fn select_resting_wake_plan_json(String, Bool, Bool, Bool, FixedArray[String]) -> String
+
+pub fn should_reanchor_inline_comment(Bool, String, String, String, Bool) -> Bool
+
+pub fn should_retry_message_mutation_conflict(Bool, Bool, String, Int32, Int32) -> Bool
+
+pub fn should_scan_inline_comments(String, String, Bool, Bool) -> Bool
+
+pub fn strip_caller_origin_json(String) -> MbtAuthorityDecision
+
+pub fn validate_app_fact_candidate(Bool, String, String, String, Bool) -> MbtAuthorityDecision
+
+pub fn validate_block_undo_preflight(String, Bool, Bool, Int32, Int32, Bool, Int32, Bool, Int32, Bool, Int32, Bool) -> MbtAuthorityDecision
+
+pub fn validate_bounded_text(String, Bool, String, Int32) -> MbtAuthorityDecision
+
+pub fn validate_principal_json(String) -> MbtAuthorityDecision
+
+pub fn validate_product_thread_summary_json(String) -> String
+
+pub fn validate_sender_repair_candidate_json(String, String, String, Bool, String, String) -> MbtAuthorityDecision
+
+// Errors
+
+// Types and methods
+pub(all) struct MbtAuthorityDecision {
+  ok : Bool
+  code : String
+  status : Int32
+  message : String
+  retryable : Bool
+  reason : String?
+  detailsJson : String?
+  payloadJson : String
+}
+
+pub(all) struct MbtBatchFoldPhase2Plan {
+  shouldRunPhase2 : Bool
+  remainingByteBudget : Int32
+  phase2TotalMaxBytes : Int32
+}
+
+pub(all) struct MbtFailureClassification {
+  status : Int32
+  error : String
+  code : String
+  retryable : Bool
+  outage : Bool
+  reported : Bool
+  shouldReportConflict : Bool
+  shouldCaptureDiagnostic : Bool
+  includeDetails : Bool
+  reason : String?
+}
+
+pub(all) struct MbtHistoryPageBudgetResult {
+  ok : Bool
+  errorCode : String
+  errorStatus : Int32
+  errorMessage : String
+  startIndex : Int32
+  endIndex : Int32
+  truncated : Bool
+}
+
+pub(all) struct MbtHistoryRequestPlan {
+  ok : Bool
+  errorCode : String
+  errorStatus : Int32
+  errorMessage : String
+  forward : Bool
+  requestedLimit : Int32
+  expandCap : Int32
+  passExpandFoldedTo : Bool
+}
+
+pub(all) struct MbtSearchQueryPlan {
+  ok : Bool
+  errorCode : String
+  errorStatus : Int32
+  errorMessage : String
+  needle : String
+  budget : Int32
+  resultLimit : Int32
+  candidatePageSize : Int32
+}
+
+pub(all) struct MbtSearchStepDecision {
+  continueScan : Bool
+  nextRequested : Int32
+  execution : String
+}
+
+// Type aliases
+
+// Traits

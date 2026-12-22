@@ -57,12 +57,6 @@ export function postgresRequestText(value: unknown, invalid: () => Error, maximu
   return result;
 }
 
-/** Principal kind validation shared by fact adapters; each domain owns its error and id rules. */
-export function postgresPrincipalKind(value: unknown, invalid: () => Error): "user" | "agent" {
-  if (value !== "user" && value !== "agent") throw invalid();
-  return value;
-}
-
 /** Legacy optional identifiers distinguish an absent/empty value from malformed text. */
 export function postgresOptionalRequestText(value: unknown, invalid: () => Error, maximumBytes = Infinity): string {
   return value === undefined || value === "" ? "" : postgresRequestText(value, invalid, maximumBytes);
