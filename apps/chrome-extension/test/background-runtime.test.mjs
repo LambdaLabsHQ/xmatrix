@@ -3,12 +3,7 @@ import test from "node:test";
 
 import { initBackgroundRuntime } from "../src/background-runtime.js";
 import { OWN_WEB_APP_EXCLUDE_MATCHES } from "../src/own-web-app.js";
-
-function makeJwt(expSeconds, sub = "user-1") {
-  const header = Buffer.from(JSON.stringify({ alg: "HS256", typ: "JWT" })).toString("base64url");
-  const payload = Buffer.from(JSON.stringify({ sub, exp: expSeconds })).toString("base64url");
-  return `${header}.${payload}.sig`;
-}
+import { createEvent, createStorageArea, makeJwt } from "./chrome-harness.mjs";
 
 async function waitUntil(predicate, label, timeoutMs = 2_000) {
   const deadline = Date.now() + timeoutMs;
@@ -18,51 +13,6 @@ async function waitUntil(predicate, label, timeoutMs = 2_000) {
     }
     await new Promise((resolve) => setImmediate(resolve));
   }
-}
-
-function createStorageArea(initial = {}, { asyncYield = false } = {}) {
-  const data = { ...initial };
-  return {
-    data,
-    async get(keys) {
-      let out;
-      if (keys == null) out = { ...data };
-      else if (typeof keys === "string") out = keys in data ? { [keys]: data[keys] } : {};
-      else if (Array.isArray(keys)) {
-        out = {};
-        for (const k of keys) if (k in data) out[k] = data[k];
-      } else {
-        out = {};
-        for (const [k, def] of Object.entries(keys)) out[k] = k in data ? data[k] : def;
-      }
-      if (asyncYield) {
-        const snapshot = structuredClone(out);
-        await new Promise((resolve) => setImmediate(resolve));
-        return snapshot;
-      }
-      return out;
-    },
-    async set(patch) {
-      Object.assign(data, patch);
-    },
-    async remove(keys) {
-      const list = Array.isArray(keys) ? keys : [keys];
-      for (const k of list) delete data[k];
-    },
-  };
-}
-
-function createEvent() {
-  const listeners = [];
-  return {
-    listeners,
-    addListener(fn) {
-      listeners.push(fn);
-    },
-    fire(...args) {
-      return listeners.map((fn) => fn(...args));
-    },
-  };
 }
 
 function createChromeHarness({
