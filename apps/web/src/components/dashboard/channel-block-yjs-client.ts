@@ -1,4 +1,3 @@
-import { blockSessionCrdtReconnectAction } from "@xmatrix/core-mbt";
 import {
   CHANNEL_BLOCK_YJS_FRAGMENT,
   CHANNEL_BLOCK_YJS_HEARTBEAT_PING,
@@ -8,32 +7,39 @@ import {
   CHANNEL_BLOCK_YJS_MSG_SYNC,
   CHANNEL_BLOCK_YJS_RECOVERY_OPS_MAP,
   CHANNEL_BLOCK_YJS_SUBPROTOCOL_PREFIX,
-  DEFAULT_HUB_URL,
   CHANNEL_DOC_YJS_SUBPROTOCOL_PREFIX,
+  PAGE_SESSION_LINEAGE_RESET_CLOSE_CODE,
   type ChannelDocumentYjsFlushPayload,
   type ChannelDocumentYjsNotice,
   type ChannelDocumentYjsTicketResponse,
-  normalizeHubUrl,
   type ChannelBlockYjsFlushPayload,
   type ChannelBlockYjsNotice,
   type ChannelBlockYjsTicketResponse,
 } from "@xmatrix/protocol";
 import * as decoding from "lib0/decoding";
 import * as encoding from "lib0/encoding";
-import {
-  defaultDeleteFilter,
-  defaultProtectedNodes,
-  ySyncPluginKey,
-} from "y-prosemirror";
+import { ySyncPluginKey } from "y-prosemirror";
 import * as awarenessProtocol from "y-protocols/awareness";
 import * as syncProtocol from "y-protocols/sync";
 import * as Y from "yjs";
+import { createSharedYjsUndoManager } from "@/components/document/yjs-undo-manager";
 import { ReconnectingSocket, type SocketTransport } from "@/lib/connectivity/reconnecting-socket";
-import { createInboundSyncDeferBuffer, encodePageAwareness, encodePageSync, readPageSyncReply } from "@/lib/pages/page-sync-codec";
+import {
+  YJS_SESSION_HEARTBEAT_INTERVAL_MS,
+  YJS_SESSION_HEARTBEAT_TIMEOUT_MS,
+  checkCrdtReconnectEpoch,
+  clearRemoteAwareness,
+  createInboundSyncDeferBuffer,
+  drainMergedYjsUpdates,
+  encodePageAwareness,
+  encodePageSync,
+  publishLocalAwarenessUser,
+  readPageSyncReply,
+  resolveHubWebSocketUrl,
+  sendYjsInitialSync,
+} from "@/lib/pages/page-sync-codec";
 
 const TICKET_TIMEOUT_MS = 10_000;
-const HEARTBEAT_INTERVAL_MS = 25_000;
-const HEARTBEAT_TIMEOUT_MS = 10_000;
 const FLUSH_DRAIN_MS = 5_000;
 
 export interface ChannelBlockYjsUser {
@@ -651,9 +657,7 @@ export function decodeChannelBlockNotice(bytes: Uint8Array): ChannelBlockYjsNoti
 
 /** Resolves a Hub-relative WebSocket path against the configured Hub origin. */
 export function channelBlockYjsSocketUrl(socketPath: string): string {
-  const target = new URL(socketPath, normalizeHubUrl(process.env.NEXT_PUBLIC_XMATRIX_HUB_URL || DEFAULT_HUB_URL));
-  target.protocol = target.protocol === "https:" ? "wss:" : "ws:";
-  return target.toString();
+  return resolveHubWebSocketUrl(socketPath);
 }
 
 /**
@@ -664,13 +668,7 @@ export function channelBlockYjsSocketUrl(socketPath: string): string {
 const LOCAL_UNDO_CAPTURE_TIMEOUT_MS = 500;
 
 export function createChannelBlockLocalUndoManager(fragment: Y.XmlFragment): Y.UndoManager {
-  const localOrigins = new Set<unknown>([ySyncPluginKey]);
-  return new Y.UndoManager(fragment, {
-    captureTimeout: LOCAL_UNDO_CAPTURE_TIMEOUT_MS,
-    trackedOrigins: localOrigins,
-    captureTransaction: (transaction) => transaction.meta.get("addToHistory") !== false,
-    deleteFilter: (item) => defaultDeleteFilter(item, defaultProtectedNodes),
-  });
+  return createSharedYjsUndoManager(fragment, { captureTimeout: LOCAL_UNDO_CAPTURE_TIMEOUT_MS });
 }
 
 function defaultCreateSocket(url: string, protocol: string): WebSocket {
@@ -728,7 +726,7 @@ export class ChannelBlockYjsSession {
       this.parked = true;
       this.awareness.setLocalState(null);
     } else {
-      this.awareness.setLocalStateField("user", { ...input.user, kind: "user" });
+      publishLocalAwarenessUser(this.awareness, input.user);
     }
 
     this.doc.on("update", this.handleLocalDocUpdate);
@@ -745,12 +743,7 @@ export class ChannelBlockYjsSession {
           this.emit({ type: "status", connected: true });
           return;
         }
-        socket.send(encodePageSync((encoder) => syncProtocol.writeSyncStep1(encoder, this.doc)));
-        if (!this.parked) {
-          socket.send(
-            encodePageAwareness(awarenessProtocol.encodeAwarenessUpdate(this.awareness, [this.doc.clientID])),
-          );
-        }
+        sendYjsInitialSync(socket, this.doc, this.awareness, this.parked);
         this.emit({ type: "status", connected: true });
       },
       onMessage: (_socket, event) => {
@@ -760,15 +753,16 @@ export class ChannelBlockYjsSession {
       onDown: () => {
         this.synced = false;
         this.awaitingEpochCheck = false;
-        const remoteIds = Array.from(this.awareness.getStates().keys()).filter((id) => id !== this.doc.clientID);
-        if (remoteIds.length > 0) {
-          awarenessProtocol.removeAwarenessStates(this.awareness, remoteIds, this);
-        }
+        clearRemoteAwareness(this.awareness, this.doc, this);
         if (this.draining) this.closeNow();
         else if (!this.destroyed) this.emit({ type: "status", connected: false });
       },
       onClose: (event) => {
         if (this.destroyed || this.draining) return "stop";
+        if (event.code === PAGE_SESSION_LINEAGE_RESET_CLOSE_CODE) {
+          this.triggerFallback("crdt_epoch_reset");
+          return "stop";
+        }
         if (event.code === 4003 || event.code === 4004) {
           this.emit({ type: "closed", reason: event.code === 4004 ? "deleted" : "forbidden" });
           this.notifyEvicted();
@@ -781,8 +775,8 @@ export class ChannelBlockYjsSession {
         return "reconnect";
       },
       heartbeat: {
-        intervalMs: HEARTBEAT_INTERVAL_MS,
-        timeoutMs: HEARTBEAT_TIMEOUT_MS,
+        intervalMs: YJS_SESSION_HEARTBEAT_INTERVAL_MS,
+        timeoutMs: YJS_SESSION_HEARTBEAT_TIMEOUT_MS,
         ping: (socket) => socket.send(CHANNEL_BLOCK_YJS_HEARTBEAT_PING),
         supported: (socket) => this.heartbeatSockets.has(socket),
       },
@@ -860,14 +854,7 @@ export class ChannelBlockYjsSession {
   resume(user: ChannelBlockYjsUser): void {
     if (!this.canPark()) return;
     this.parked = false;
-    const nextUser = { ...user, kind: "user" as const };
-    // `y-protocols/awareness` ignores `setLocalStateField` when local state is `null`
-    // (which `startParked` and `park()` set via `setLocalState(null)` / `removeAwarenessStates`).
-    if (this.awareness.getLocalState() === null) {
-      this.awareness.setLocalState({ user: nextUser });
-    } else {
-      this.awareness.setLocalStateField("user", nextUser);
-    }
+    publishLocalAwarenessUser(this.awareness, user);
   }
 
   private isComposing(): boolean {
@@ -1059,10 +1046,8 @@ export class ChannelBlockYjsSession {
       );
       return;
     }
-    if (this.pendingLocalUpdates.length === 0) return;
-    const updates = this.pendingLocalUpdates;
-    this.pendingLocalUpdates = [];
-    const merged = updates.length === 1 ? updates[0]! : Y.mergeUpdates(updates);
+    const merged = drainMergedYjsUpdates(this.pendingLocalUpdates);
+    if (!merged) return;
     this.sendBinary(encodePageSync((encoder) => syncProtocol.writeUpdate(encoder, merged)));
   }
 
@@ -1236,29 +1221,23 @@ export class ChannelBlockYjsSession {
   }
 
   private acceptEpoch(epoch: string | undefined) {
-    const hasServerEpoch = typeof epoch === "string" && epoch.length > 0;
-    const epochMatches = Boolean(
-      hasServerEpoch && this.serverCrdtEpoch && epoch === this.serverCrdtEpoch,
-    );
-    if (blockSessionCrdtReconnectAction(this.hasSyncedOnce, hasServerEpoch, epochMatches) === "reset_epoch") {
+    const epochCheck = checkCrdtReconnectEpoch({
+      hasSyncedOnce: this.hasSyncedOnce,
+      currentEpoch: this.serverCrdtEpoch,
+      serverEpoch: epoch,
+    });
+    if (epochCheck.action === "reset_epoch") {
       this.awaitingEpochCheck = false;
       this.triggerFallback("crdt_epoch_reset");
       return false;
     }
-    if (hasServerEpoch) {
-      this.serverCrdtEpoch = epoch!;
-    }
+    this.serverCrdtEpoch = epochCheck.nextEpoch;
     if (this.awaitingEpochCheck) {
       this.awaitingEpochCheck = false;
       const socket = this.connection.current;
       if (isSocketOpen(socket)) {
-        socket.send(encodePageSync((encoder) => syncProtocol.writeSyncStep1(encoder, this.doc)));
+        sendYjsInitialSync(socket, this.doc, this.awareness, this.parked);
         this.flushPendingLocalUpdates();
-        if (!this.parked) {
-          socket.send(
-            encodePageAwareness(awarenessProtocol.encodeAwarenessUpdate(this.awareness, [this.doc.clientID])),
-          );
-        }
       }
     }
     return true;

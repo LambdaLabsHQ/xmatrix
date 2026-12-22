@@ -1,6 +1,4 @@
-import { blockSessionCrdtReconnectAction } from "@xmatrix/core-mbt";
 import {
-  DEFAULT_HUB_URL,
   PAGE_DOCUMENT_FRAGMENT,
   PAGE_MESSAGE_AWARENESS,
   PAGE_MESSAGE_NOTICE,
@@ -8,7 +6,6 @@ import {
   PAGE_SESSION_LINEAGE_RESET_CLOSE_CODE,
   PAGE_SESSION_SUBPROTOCOL_PREFIX,
   WEB_PROXY_ROUTES,
-  normalizeHubUrl,
   parsePageSessionNotice,
 } from "@xmatrix/protocol";
 import * as decoding from "lib0/decoding";
@@ -18,16 +15,24 @@ import * as Y from "yjs";
 import { ReconnectingSocket } from "@/lib/connectivity/reconnecting-socket";
 import { xmatrixHubRead } from "@/lib/query/hub-read";
 import { hubPage, type PageSessionNotice } from "./page-client";
-import { createInboundSyncDeferBuffer, encodePageAwareness, encodePageSync, readPageSyncReply } from "./page-sync-codec";
+import {
+  YJS_SESSION_HEARTBEAT_INTERVAL_MS,
+  YJS_SESSION_HEARTBEAT_PING,
+  YJS_SESSION_HEARTBEAT_TIMEOUT_MS,
+  checkCrdtReconnectEpoch,
+  clearRemoteAwareness,
+  createInboundSyncDeferBuffer,
+  drainMergedYjsUpdates,
+  encodePageAwareness,
+  encodePageSync,
+  publishLocalAwarenessUser,
+  readPageSyncReply,
+  resolveHubWebSocketUrl,
+  sendYjsInitialSync,
+} from "./page-sync-codec";
 
 /** The page session protocol this editor speaks: the page as a document. */
 const PAGE_SESSION_PROTOCOL = PAGE_SESSION_SUBPROTOCOL_PREFIX;
-
-function hubSocketUrl(socketPath: string): string {
-  const url = new URL(socketPath, normalizeHubUrl(process.env.NEXT_PUBLIC_XMATRIX_HUB_URL || DEFAULT_HUB_URL));
-  url.protocol = url.protocol === "https:" ? "wss:" : "ws:";
-  return url.toString();
-}
 
 /**
  * The browser side of a page's live session: a Yjs document and awareness
@@ -35,14 +40,6 @@ function hubSocketUrl(socketPath: string): string {
  * reconnecting with backoff until closed or refused.
  */
 const PAGE_TICKET_TIMEOUT_MS = 15_000;
-/**
- * The Hub answers this text frame itself (a WebSocket auto-response), without
- * waking the page's Durable Object, so a dead socket is found in seconds at no
- * cost. Only a Hub whose ticket names it is pinged.
- */
-const PAGE_SESSION_PING = "ping";
-const PAGE_HEARTBEAT_INTERVAL_MS = 25_000;
-const PAGE_HEARTBEAT_TIMEOUT_MS = 10_000;
 
 /** A new page whose making failed is tried again on a write at least this much later. */
 const PAGE_MAKE_RETRY_MS = 2_000;
@@ -123,7 +120,7 @@ export class PageLiveSession {
     if (this.parked) {
       this.awareness.setLocalState(null);
     } else {
-      this.awareness.setLocalStateField("user", { ...this.user, kind: "user" });
+      publishLocalAwarenessUser(this.awareness, this.user);
     }
     this.doc.on("update", (update: Uint8Array, origin: unknown) => {
       if (origin === this) return;
@@ -150,17 +147,14 @@ export class PageLiveSession {
         const startVerifiedSync = () => {
           this.awaitingEpochCheck = false;
           this.activeFrameReceiver = (data) => this.receiveVerified(data);
-          socket.send(encodePageSync((encoder) => syncProtocol.writeSyncStep1(encoder, this.doc)));
-          if (!this.parked) {
-            socket.send(encodePageAwareness(awarenessProtocol.encodeAwarenessUpdate(this.awareness, [this.doc.clientID])));
-          }
+          sendYjsInitialSync(socket, this.doc, this.awareness, this.parked);
         };
         if (!this.hasSyncedOnce) {
           startVerifiedSync();
         } else {
           // Reconnecting with an existing local Y.Doc lineage: block BOTH inbound sync
           // and outbound local updates until Hub's `session` notice passes Z3
-          // `blockSessionCrdtReconnectAction`.
+          // `checkCrdtReconnectEpoch`.
           this.awaitingEpochCheck = true;
           const bufferedSyncFrames: Uint8Array[] = [];
           this.activeFrameReceiver = (data) => {
@@ -182,19 +176,16 @@ export class PageLiveSession {
                 return;
               }
               if (notice.type === "session") {
-                const serverEpoch = typeof notice.docEpoch === "string" && notice.docEpoch.length > 0
-                  ? notice.docEpoch
-                  : null;
-                const action = blockSessionCrdtReconnectAction(
-                  true,
-                  serverEpoch !== null,
-                  serverEpoch !== null && this.docEpoch !== null && serverEpoch === this.docEpoch,
-                );
-                if (action === "reset_epoch") {
-                  this.triggerLineageReset("crdt_lineage_mismatch", serverEpoch ?? undefined);
+                const epochCheck = checkCrdtReconnectEpoch({
+                  hasSyncedOnce: true,
+                  currentEpoch: this.docEpoch,
+                  serverEpoch: notice.docEpoch,
+                });
+                if (epochCheck.action === "reset_epoch") {
+                  this.triggerLineageReset("crdt_lineage_mismatch", epochCheck.nextEpoch ?? undefined);
                   return;
                 }
-                this.docEpoch = serverEpoch;
+                this.docEpoch = epochCheck.nextEpoch;
                 this.canEdit = notice.canEdit;
                 this.headRevision = notice.headRevision;
                 this.emit(notice);
@@ -218,11 +209,7 @@ export class PageLiveSession {
         this.awaitingEpochCheck = false;
         this.connected = false;
         this.synced = false;
-        awarenessProtocol.removeAwarenessStates(
-          this.awareness,
-          [...this.awareness.getStates().keys()].filter((id) => id !== this.doc.clientID),
-          this,
-        );
+        clearRemoteAwareness(this.awareness, this.doc, this);
         this.emit({ type: "status", connected: false });
       },
       onClose: (event) => {
@@ -240,9 +227,9 @@ export class PageLiveSession {
         return "stop";
       },
       heartbeat: {
-        intervalMs: PAGE_HEARTBEAT_INTERVAL_MS,
-        timeoutMs: PAGE_HEARTBEAT_TIMEOUT_MS,
-        ping: (socket) => socket.send(PAGE_SESSION_PING),
+        intervalMs: YJS_SESSION_HEARTBEAT_INTERVAL_MS,
+        timeoutMs: YJS_SESSION_HEARTBEAT_TIMEOUT_MS,
+        ping: (socket) => socket.send(YJS_SESSION_HEARTBEAT_PING),
         supported: (socket) => this.heartbeatSockets.has(socket),
       },
       backoff: { baseMs: 500, maxMs: 30_000 },
@@ -307,10 +294,7 @@ export class PageLiveSession {
     if (this.destroyed) return;
     if (user) this.user = user;
     this.parked = false;
-    this.awareness.setLocalState({
-      ...this.awareness.getLocalState(),
-      user: { ...this.user, kind: "user" },
-    });
+    publishLocalAwarenessUser(this.awareness, this.user);
   }
 
   /** Updates local awareness user metadata in place without tearing down the live Y.Doc session. */
@@ -407,9 +391,9 @@ export class PageLiveSession {
     }
     this.canEdit = session.canEdit;
     this.emit({ type: "access", canEdit: session.canEdit });
-    const socket = new WebSocket(hubSocketUrl(session.socketPath), session.protocol);
+    const socket = new WebSocket(resolveHubWebSocketUrl(session.socketPath), session.protocol);
     socket.binaryType = "arraybuffer";
-    if (session.heartbeat === PAGE_SESSION_PING) this.heartbeatSockets.add(socket);
+    if (session.heartbeat === YJS_SESSION_HEARTBEAT_PING) this.heartbeatSockets.add(socket);
     return socket;
   }
 
@@ -430,12 +414,9 @@ export class PageLiveSession {
   }
 
   flushComposingUpdates(): void {
-    if (this.composingDeferredUpdates.length > 0 && !this.isComposingGate?.()) {
-      const merged = this.composingDeferredUpdates.length === 1
-        ? this.composingDeferredUpdates[0]!
-        : Y.mergeUpdates(this.composingDeferredUpdates);
-      this.composingDeferredUpdates = [];
-      this.sendLocalDocUpdate(merged);
+    if (!this.isComposingGate?.()) {
+      const merged = drainMergedYjsUpdates(this.composingDeferredUpdates);
+      if (merged) this.sendLocalDocUpdate(merged);
     }
     this.flushDeferredInbound();
   }
