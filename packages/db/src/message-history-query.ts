@@ -65,14 +65,14 @@ export interface BuildSingleChannelHistoryQueryParams {
  */
 export function buildSingleChannelHistoryQuery(params: BuildSingleChannelHistoryQueryParams): string {
   const { extraPredicatesSql, pageOrderSql, shownOrderSql, outerOrderSql, expandFold } = params;
-  const pageCte = expandFold
-    ? `base_page AS MATERIALIZED (
-          SELECT ${MESSAGE_HISTORY_COLUMNS}, preview_json
-          FROM data.messages
+  const pageFilter = `FROM data.messages
           WHERE EXISTS (SELECT 1 FROM authorized_channel)
             AND space_id = $1 AND channel_id = $2 AND deleted_at IS NULL
             ${extraPredicatesSql}
-          ORDER BY ${pageOrderSql} LIMIT $6
+          ORDER BY ${pageOrderSql}`;
+  const pageCte = expandFold
+    ? `base_page AS MATERIALIZED (
+          SELECT ${MESSAGE_HISTORY_COLUMNS}, preview_json ${pageFilter} LIMIT $6
         ), fold_probe AS MATERIALIZED (
           SELECT (
             (SELECT COUNT(*) FROM base_page) > $5
@@ -92,13 +92,12 @@ export function buildSingleChannelHistoryQuery(params: BuildSingleChannelHistory
           SELECT ${MESSAGE_HISTORY_COLUMNS} FROM extra_page
         )`
     : `history_page AS MATERIALIZED (
-          SELECT ${MESSAGE_HISTORY_COLUMNS}
-          FROM data.messages
-          WHERE EXISTS (SELECT 1 FROM authorized_channel)
-            AND space_id = $1 AND channel_id = $2 AND deleted_at IS NULL
-            ${extraPredicatesSql}
-          ORDER BY ${pageOrderSql} LIMIT $6
+          SELECT ${MESSAGE_HISTORY_COLUMNS} ${pageFilter} LIMIT $6
         )`;
+  const threadReplyWhere = `WHERE reply.space_id=$1 AND reply.channel_id=thread.thread_channel_id
+                AND reply.deleted_at IS NULL
+                AND reply.message_id<>COALESCE(thread.root_copy_message_id,'')
+                AND reply.message_id<>thread.root_message_id`;
   const threadShownLimitSql = expandFold
     ? `(CASE WHEN (SELECT should_expand FROM fold_probe) THEN ${expandFold.expandLimitParam}::integer ELSE $5::integer END)`
     : "$5";
@@ -133,20 +132,12 @@ export function buildSingleChannelHistoryQuery(params: BuildSingleChannelHistory
           -- PostgreSQL 17 inlines an unmarked CTE and would repeat this reply
           -- count once per history row. The count itself stays the same.
           SELECT thread.root_message_id,thread.thread_channel_id,thread.thread_updated_at,
-            (SELECT COUNT(*) FROM data.messages reply
-              WHERE reply.space_id=$1 AND reply.channel_id=thread.thread_channel_id
-                AND reply.deleted_at IS NULL
-                AND reply.message_id<>COALESCE(thread.root_copy_message_id,'')
-                AND reply.message_id<>thread.root_message_id) AS reply_count,
+            (SELECT COUNT(*) FROM data.messages reply ${threadReplyWhere}) AS reply_count,
             COALESCE(preview.reply_rows,'[]'::jsonb) AS reply_rows
           FROM thread_candidates thread
           LEFT JOIN LATERAL (
             SELECT jsonb_agg(to_jsonb(reply_row) ORDER BY reply_row.timeline_sequence) AS reply_rows
-            FROM (SELECT reply.* FROM data.messages reply
-              WHERE reply.space_id=$1 AND reply.channel_id=thread.thread_channel_id
-                AND reply.deleted_at IS NULL
-                AND reply.message_id<>COALESCE(thread.root_copy_message_id,'')
-                AND reply.message_id<>thread.root_message_id
+            FROM (SELECT reply.* FROM data.messages reply ${threadReplyWhere}
               ORDER BY reply.timeline_sequence DESC LIMIT 2) reply_row
           ) preview ON TRUE
         ), history_metadata AS MATERIALIZED (
