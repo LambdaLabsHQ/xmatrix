@@ -1,4 +1,20 @@
 import {
+  appendH2MemorySection,
+  buildMemoryOrganizerRequestId as mbtBuildMemoryOrganizerRequestId,
+  extractJsonObjectString,
+  findMatchingMemorySectionBlock,
+  flowActivityWindow as mbtFlowActivityWindow,
+  formatMemoryOrganizerTree as mbtFormatMemoryOrganizerTree,
+  formatPageForReconcile as mbtFormatPageForReconcile,
+  isH1MarkdownBody,
+  isMemoryOrganizerExcludedChannel as mbtIsMemoryOrganizerExcludedChannel,
+  memoryOrganizerRequest as mbtMemoryOrganizerRequest,
+  prepareMemoryOrganizerAnswer,
+  prepareMemoryOrganizerCreate,
+  prepareMemoryOrganizerReconcileAnswer,
+  removePageSectionSlice,
+} from "#mbt/domain_policies";
+import {
   memoryOrganizerActionGate,
   memoryOrganizerCreateGuard,
   memoryOrganizerRunEligibility,
@@ -13,7 +29,6 @@ import {
   pageOutline,
   pageSection,
   replacePageSection,
-  utf8ByteLength,
 } from "@xmatrix/protocol";
 import { evaluateSpaceFeatureFlag } from "./block-revision-flag";
 import type { Env } from "./types";
@@ -29,13 +44,9 @@ export const MEMORY_ORGANIZER_IN_FLIGHT_DEFER_MS = 60_000;
 /** Minimum total characters for a single-message Flow to qualify for Layer-2 Memory organization. */
 export const MEMORY_ORGANIZER_MIN_SINGLE_MESSAGE_CHARS = 200;
 
-const MAX_RECONCILE_UPDATES = 8;
-const MAX_TREE_PAGES = 300;
-const TREE_SUMMARY_MAX_CHARS = 72;
-const LINKED_SIMILARITY_DUPLICATE_THRESHOLD = 0.6;
-const RECENT_FLOW_PAGE_GRACE_MS = 60_000;
+import { shieldText, unshieldText } from "./mbt-json";
 
-const EXCLUDED_CHANNEL_CREATORS = new Set(["space-dream", "page-import"]);
+const MAX_TREE_PAGES = 300;
 
 type MemoryOrganizerFlagEnv = Pick<Env, "MEMORY_ORGANIZER_ENABLED" | "MEMORY_ORGANIZER_SPACE_IDS">;
 
@@ -51,19 +62,11 @@ export function isMemoryOrganizerExcludedChannel(
   metadata: Record<string, unknown> | undefined,
 ): boolean {
   if (!metadata) return false;
-  if (typeof metadata.createdBy === "string" && EXCLUDED_CHANNEL_CREATORS.has(metadata.createdBy)) {
-    return true;
-  }
-  if (typeof metadata.spaceDreamScope === "string" && metadata.spaceDreamScope.trim().length > 0) {
-    return true;
-  }
-  return false;
+  return mbtIsMemoryOrganizerExcludedChannel(
+    typeof metadata.createdBy === "string" ? metadata.createdBy : undefined,
+    typeof metadata.spaceDreamScope === "string" ? metadata.spaceDreamScope : undefined,
+  );
 }
-
-const TRIAGE_REQUEST_PATTERN =
-  /^memory-organizer:([^:]{1,100}):([^:]{1,100}):(\d{1,12}):r(\d{1,12}):([0-9a-f-]{8,36})(:retry)?$/u;
-const RECONCILE_REQUEST_PATTERN =
-  /^memory-organizer:([^:]{1,100}):([^:]{1,100}):(\d{1,12}):r(\d{1,12}):p:([^:]{1,64}):([0-9a-f-]{8,36})(:retry)?$/u;
 
 export interface ParsedMemoryOrganizerRequest {
   readonly channelId: string;
@@ -85,42 +88,30 @@ export function buildMemoryOrganizerRequestId(input: {
   readonly nonce?: string;
   readonly retry?: boolean;
 }): string {
-  const seq = Math.max(0, Math.trunc(input.throughSequence));
-  const rev = Math.max(0, Math.trunc(input.throughContentRevision));
-  const suffix = input.retry ? ":retry" : "";
-  if (input.targetPageId) {
-    const rawNonce = (input.nonce ?? crypto.randomUUID()).replace(/[^0-9a-f]/giu, "").toLowerCase();
-    const nonce = rawNonce.length >= 8 ? rawNonce.slice(0, 12) : crypto.randomUUID().replace(/-/gu, "").slice(0, 12);
-    return `memory-organizer:${input.channelId}:${input.spaceId}:${seq}:r${rev}:p:${input.targetPageId}:${nonce}${suffix}`;
-  }
-  const nonce = input.nonce ?? crypto.randomUUID();
-  return `memory-organizer:${input.channelId}:${input.spaceId}:${seq}:r${rev}:${nonce}${suffix}`;
+  return mbtBuildMemoryOrganizerRequestId(
+    input.channelId,
+    input.spaceId,
+    input.throughSequence,
+    input.throughContentRevision,
+    input.targetPageId,
+    input.nonce,
+    crypto.randomUUID(),
+    input.retry === true,
+  );
 }
 
 export function memoryOrganizerRequest(requestId: string): ParsedMemoryOrganizerRequest | null {
-  const reconcile = RECONCILE_REQUEST_PATTERN.exec(requestId);
-  if (reconcile) {
-    return {
-      channelId: reconcile[1]!,
-      spaceId: reconcile[2]!,
-      throughSequence: Number(reconcile[3]),
-      throughContentRevision: Number(reconcile[4]),
-      phase: "reconcile",
-      targetPageId: reconcile[5]!,
-      nonce: reconcile[6]!,
-      ...(reconcile[7] ? { retried: true as const } : {}),
-    };
-  }
-  const triage = TRIAGE_REQUEST_PATTERN.exec(requestId);
-  if (!triage) return null;
+  const res = mbtMemoryOrganizerRequest(requestId);
+  if (!res) return null;
   return {
-    channelId: triage[1]!,
-    spaceId: triage[2]!,
-    throughSequence: Number(triage[3]),
-    throughContentRevision: Number(triage[4]),
-    phase: "triage",
-    nonce: triage[5]!,
-    ...(triage[6] ? { retried: true as const } : {}),
+    channelId: res.channelId,
+    spaceId: res.spaceId,
+    throughSequence: res.throughSequence,
+    throughContentRevision: res.throughContentRevision,
+    phase: res.phase as "triage" | "reconcile",
+    ...(res.targetPageId !== undefined ? { targetPageId: res.targetPageId } : {}),
+    nonce: res.nonce,
+    ...(res.retried ? { retried: true as const } : {}),
   };
 }
 
@@ -138,38 +129,17 @@ export type MemoryOrganizerReconcileDecision =
   | { readonly action: "apply_sections"; readonly updates: readonly MemoryOrganizerSectionUpdate[]; readonly summary?: string };
 
 export function extractJsonObject(raw: string): Record<string, unknown> | null {
-  const trimmed = raw.trim();
-  let candidate = trimmed;
-  if (trimmed.length >= 6 && trimmed.startsWith("```") && trimmed.endsWith("```")) {
-    const afterFence = trimmed.slice(3, -3);
-    candidate = (/^json/iu.test(afterFence) ? afterFence.slice(4) : afterFence).trim();
-  }
-  const start = candidate.indexOf("{");
-  const end = candidate.lastIndexOf("}");
-  if (start < 0 || end <= start) return null;
+  const { text, shielded } = shieldText(raw);
+  const slice = extractJsonObjectString(text);
+  if (slice === undefined) return null;
   try {
-    const parsed = JSON.parse(candidate.slice(start, end + 1));
+    const parsed = JSON.parse(unshieldText(slice, shielded));
     return parsed && typeof parsed === "object" && !Array.isArray(parsed)
       ? (parsed as Record<string, unknown>)
       : null;
   } catch {
     return null;
   }
-}
-
-function nonEmptyString(value: unknown, maxLen: number): string | null {
-  if (typeof value !== "string") return null;
-  const trimmed = value.trim();
-  if (!trimmed || trimmed.length > maxLen) return null;
-  return trimmed;
-}
-
-function cleanPageRef(value: unknown): string | null {
-  const raw = nonEmptyString(value, 140);
-  if (!raw) return null;
-  const cleaned = raw.replace(/^page:/iu, "").trim();
-  if (!cleaned || cleaned.toLowerCase() === "root" || cleaned.toLowerCase() === "null") return null;
-  return cleaned.length <= 128 ? cleaned : null;
 }
 
 function evaluateParsedAction(input: {
@@ -203,28 +173,36 @@ function evaluateParsedAction(input: {
  * `update_section` route into Phase-2 read-before-write reconciliation so the organizer
  * never blindly writes to an unread page.
  */
+function unshieldOpt(v: string | undefined, shielded: boolean): string | undefined {
+  return v !== undefined ? unshieldText(v, shielded) : undefined;
+}
+
+function toMbtTreePages(pages: readonly MemoryOrganizerTreePage[]) {
+  return pages.map((p) => ({
+    pageId: p.pageId,
+    parentPageId: p.parentPageId ?? undefined,
+    title: p.title,
+    accessMode: p.accessMode,
+    canEdit: p.canEdit !== false,
+    summary: p.summary ?? undefined,
+  }));
+}
+
 export function parseMemoryOrganizerAnswer(raw: string): {
   readonly decision: MemoryOrganizerDecision;
   readonly gate: MemoryOrganizerActionGate;
 } | null {
-  const obj = extractJsonObject(raw);
-  if (!obj) return null;
-  const rawAction = obj.action;
-  const action = rawAction === "update_section" ? "update_page" : rawAction;
-  if (action !== "skip" && action !== "update_page" && action !== "create_page") return null;
-
-  const pageId = cleanPageRef(obj.pageId);
-  const title = nonEmptyString(obj.title, 160);
-  const body = nonEmptyString(obj.body, 32_000);
-  const summary = nonEmptyString(obj.summary, 240) ?? undefined;
-  const reason = nonEmptyString(obj.reason, 240) ?? undefined;
-  const parentPageId = cleanPageRef(obj.parentPageId);
+  const { text, shielded } = shieldText(raw);
+  const prep = prepareMemoryOrganizerAnswer(text);
+  if (!prep) return null;
+  const reason = unshieldOpt(prep.reason, shielded);
+  const summary = unshieldOpt(prep.summary, shielded);
 
   const gated = evaluateParsedAction({
-    action,
-    hasTargetPage: Boolean(pageId),
-    hasTitle: Boolean(title),
-    hasNonEmptyBody: Boolean(body),
+    action: prep.action as "skip" | "update_page" | "create_page",
+    hasTargetPage: prep.hasTargetPage,
+    hasTitle: prep.hasTitle,
+    hasNonEmptyBody: prep.hasNonEmptyBody,
     reason,
   });
   if (gated.status === "invalid") return null;
@@ -235,7 +213,7 @@ export function parseMemoryOrganizerAnswer(raw: string): {
       gate,
       decision: {
         action: "update_page",
-        pageId: pageId!,
+        pageId: unshieldOpt(prep.pageId, shielded)!,
         ...(reason ? { reason } : summary ? { reason: summary } : {}),
       },
     };
@@ -244,9 +222,9 @@ export function parseMemoryOrganizerAnswer(raw: string): {
     gate,
     decision: {
       action: "create_page",
-      parentPageId: parentPageId ?? null,
-      title: title!,
-      body: body!,
+      parentPageId: unshieldOpt(prep.parentPageId, shielded) ?? null,
+      title: unshieldOpt(prep.title, shielded)!,
+      body: unshieldOpt(prep.body, shielded)!,
       ...(summary ? { summary } : {}),
     },
   };
@@ -260,48 +238,21 @@ export function parseMemoryOrganizerReconcileAnswer(raw: string): {
   readonly decision: MemoryOrganizerReconcileDecision;
   readonly gate: MemoryOrganizerActionGate;
 } | null {
-  const obj = extractJsonObject(raw);
-  if (!obj) return null;
-  const rawAction = obj.action;
-  if (rawAction !== "skip" && rawAction !== "apply_sections" && rawAction !== "update_section") return null;
-
-  const reason = nonEmptyString(obj.reason, 240) ?? undefined;
-  const summary = nonEmptyString(obj.summary, 240) ?? undefined;
-  const updates: MemoryOrganizerSectionUpdate[] = [];
-  const seenSections = new Set<string>();
-
-  const pushUpdate = (item: Record<string, unknown>) => {
-    if (updates.length >= MAX_RECONCILE_UPDATES) return;
-    const sectionId = nonEmptyString(item.sectionId, 128);
-    if (!sectionId) return;
-    const dedupKey = sectionId.toLowerCase();
-    if (dedupKey !== "new" && seenSections.has(dedupKey)) return;
-    if (item.remove === true) {
-      if (dedupKey === "new") return;
-      seenSections.add(dedupKey);
-      updates.push({ sectionId, remove: true });
-      return;
-    }
-    const body = nonEmptyString(item.body, 24_000);
-    if (!body) return;
-    if (dedupKey !== "new") seenSections.add(dedupKey);
-    updates.push({ sectionId, body });
-  };
-
-  if (rawAction === "apply_sections" && Array.isArray(obj.updates)) {
-    for (const entry of obj.updates) {
-      if (entry && typeof entry === "object" && !Array.isArray(entry)) {
-        pushUpdate(entry as Record<string, unknown>);
-      }
-    }
-  } else if (rawAction === "update_section") {
-    pushUpdate(obj);
-  }
+  const { text, shielded } = shieldText(raw);
+  const prep = prepareMemoryOrganizerReconcileAnswer(text);
+  if (!prep) return null;
+  const reason = unshieldOpt(prep.reason, shielded);
+  const summary = unshieldOpt(prep.summary, shielded);
+  const updates: MemoryOrganizerSectionUpdate[] = prep.updates.map((u) =>
+    u.remove
+      ? { sectionId: unshieldText(u.sectionId, shielded), remove: true as const }
+      : { sectionId: unshieldText(u.sectionId, shielded), body: unshieldText(u.body, shielded) },
+  );
 
   const gated = evaluateParsedAction({
-    action: rawAction === "skip" ? "skip" : "apply_sections",
-    hasSectionUpdates: updates.length > 0,
-    hasNonEmptyBody: updates.length > 0,
+    action: prep.action as "skip" | "apply_sections",
+    hasSectionUpdates: prep.hasSectionUpdates,
+    hasNonEmptyBody: prep.hasNonEmptyBody,
     reason,
   });
   if (gated.status === "invalid") return null;
@@ -378,31 +329,6 @@ export function evaluateMemoryOrganizerWrite(input: {
   };
 }
 
-export function normalizeMemoryOrganizerTitle(title: string): string {
-  return title
-    .toLowerCase()
-    .replace(/[\s\-_—–:：|｜/／()（）【】[\]「」『』.,，。!?！？#]+/gu, "")
-    .trim();
-}
-
-function titleBigramSimilarity(a: string, b: string): number {
-  if (!a || !b) return 0;
-  if (a === b) return 1;
-  const charsA = [...a];
-  const charsB = [...b];
-  if (charsA.length < 2 || charsB.length < 2) return 0;
-  const setA = new Set<string>();
-  const setB = new Set<string>();
-  for (let i = 0; i < charsA.length - 1; i += 1) setA.add(`${charsA[i]}${charsA[i + 1]}`);
-  for (let i = 0; i < charsB.length - 1; i += 1) setB.add(`${charsB[i]}${charsB[i + 1]}`);
-  let overlap = 0;
-  for (const gram of setA) {
-    if (setB.has(gram)) overlap += 1;
-  }
-  const union = setA.size + setB.size - overlap;
-  return union > 0 ? overlap / union : 0;
-}
-
 export interface MemoryOrganizerTreePage {
   readonly pageId: string;
   readonly parentPageId: string | null;
@@ -439,71 +365,29 @@ export function evaluateMemoryOrganizerCreate(input: {
   readonly guard: MemoryOrganizerCreateGuard;
   readonly duplicatePageId: string | null;
 } {
-  const spaceHasHierarchy = input.treePages.some((page) => page.parentPageId !== null);
-  const hasParentId = input.parentPageId !== null;
-  const parentPage = input.parentPageId
-    ? input.treePages.find((page) => page.pageId === input.parentPageId)
-    : undefined;
-  const flowIsClosed = input.flowMode === "closed";
-  const parentValidAndCompatible = Boolean(
-    parentPage
-    && parentPage.canEdit !== false
-    && (flowIsClosed || parentPage.accessMode !== "restricted"),
+  const prep = prepareMemoryOrganizerCreate(
+    input.flowMode,
+    input.parentPageId ?? undefined,
+    input.title,
+    toMbtTreePages(input.treePages),
+    input.linkedPages.map((l) => ({
+      pageId: l.pageId,
+      title: l.title,
+      hasHeadRevision: l.headRevision !== undefined,
+      headRevision: l.headRevision ?? 0,
+      updatedAt: l.updatedAt,
+      readOnly: l.readOnly === true,
+    })),
+    input.flowFirstActivityMs !== undefined,
+    input.flowFirstActivityMs ?? 0,
   );
-
-  const normalizedNew = normalizeMemoryOrganizerTitle(input.title);
-  let duplicatePageId: string | null = null;
-
-  if (normalizedNew.length >= 2) {
-    const exactSpaceMatch = input.treePages.find(
-      (page) => normalizeMemoryOrganizerTitle(page.title) === normalizedNew,
-    );
-    if (exactSpaceMatch) {
-      duplicatePageId = exactSpaceMatch.pageId;
-    }
-  }
-
-  if (!duplicatePageId) {
-    for (const linked of input.linkedPages) {
-      if (linked.readOnly) continue;
-      const normalizedLinked = normalizeMemoryOrganizerTitle(linked.title);
-      if (normalizedNew.length >= 2 && normalizedLinked.length >= 2) {
-        const minLen = Math.min(normalizedNew.length, normalizedLinked.length);
-        const contained = minLen >= 6
-          && (normalizedNew.includes(normalizedLinked) || normalizedLinked.includes(normalizedNew));
-        if (contained || titleBigramSimilarity(normalizedNew, normalizedLinked) >= LINKED_SIMILARITY_DUPLICATE_THRESHOLD) {
-          duplicatePageId = linked.pageId;
-          break;
-        }
-      }
-      if (input.flowFirstActivityMs !== undefined && linked.updatedAt && linked.headRevision === 1) {
-        const updatedMs = Date.parse(linked.updatedAt);
-        if (Number.isFinite(updatedMs) && updatedMs >= input.flowFirstActivityMs - RECENT_FLOW_PAGE_GRACE_MS) {
-          duplicatePageId = linked.pageId;
-          break;
-        }
-      }
-    }
-  }
-
   const guard = memoryOrganizerCreateGuard({
-    hasParentId,
-    parentValidAndCompatible,
-    spaceHasHierarchy,
-    hasDuplicatePage: duplicatePageId !== null,
+    hasParentId: prep.hasParentId,
+    parentValidAndCompatible: prep.parentValidAndCompatible,
+    spaceHasHierarchy: prep.spaceHasHierarchy,
+    hasDuplicatePage: prep.hasDuplicatePage,
   });
-
-  return { guard, duplicatePageId };
-}
-
-function clipSummary(text: string | null | undefined): string {
-  if (!text) return "";
-  const compact = text.replace(/\s+/gu, " ").trim();
-  if (!compact) return "";
-  const chars = [...compact];
-  return chars.length > TREE_SUMMARY_MAX_CHARS
-    ? `${chars.slice(0, TREE_SUMMARY_MAX_CHARS).join("")}…`
-    : compact;
+  return { guard, duplicatePageId: prep.duplicatePageId ?? null };
 }
 
 /**
@@ -516,70 +400,11 @@ export function formatMemoryOrganizerTree(
   pages: readonly MemoryOrganizerTreePage[],
   options: { readonly maxBytes: number; readonly maxPages?: number } = { maxBytes: 20_000 },
 ): string {
-  if (pages.length === 0) return "(no existing Memory pages)";
-  const maxPages = Math.min(options.maxPages ?? MAX_TREE_PAGES, pages.length);
-  const byId = new Map(pages.map((page) => [page.pageId, page]));
-  const childrenByParent = new Map<string | null, MemoryOrganizerTreePage[]>();
-  for (const page of pages) {
-    const parentKey = page.parentPageId && byId.has(page.parentPageId) && page.parentPageId !== page.pageId
-      ? page.parentPageId
-      : null;
-    const list = childrenByParent.get(parentKey) ?? [];
-    list.push(page);
-    childrenByParent.set(parentKey, list);
-  }
-
-  const ordered: Array<{ page: MemoryOrganizerTreePage; depth: number }> = [];
-  const visited = new Set<string>();
-  const walk = (parentId: string | null, depth: number) => {
-    for (const child of childrenByParent.get(parentId) ?? []) {
-      if (visited.has(child.pageId)) continue;
-      visited.add(child.pageId);
-      ordered.push({ page: child, depth });
-      if (ordered.length >= maxPages) return;
-      if (depth < 8) walk(child.pageId, depth + 1);
-      if (ordered.length >= maxPages) return;
-    }
-  };
-  walk(null, 0);
-  // Include any pages in disconnected parent cycles so nothing accessible disappears.
-  for (const page of pages) {
-    if (ordered.length >= maxPages) break;
-    if (!visited.has(page.pageId)) {
-      visited.add(page.pageId);
-      ordered.push({ page, depth: 0 });
-    }
-  }
-
-  const renderLines = (withSummaries: boolean) =>
-    ordered.map(({ page, depth }) => {
-      const indent = "  ".repeat(depth);
-      const summary = withSummaries ? clipSummary(page.summary) : "";
-      return `${indent}- ${page.pageId} | ${page.accessMode} | ${page.title}${summary ? ` — ${summary}` : ""}`;
-    });
-
-  const withSummaries = renderLines(true).join("\n");
-  if (utf8ByteLength(withSummaries) <= options.maxBytes) {
-    return withSummaries;
-  }
-
-  const titleOnly = renderLines(false).join("\n");
-  if (utf8ByteLength(titleOnly) <= options.maxBytes) {
-    return titleOnly;
-  }
-
-  // Fallback when even title-only exceeds maxBytes: breadth-first order so top-level & domain folders survive.
-  const bfs = [...ordered].sort((a, b) => a.depth - b.depth);
-  const kept: string[] = [];
-  let bytes = 0;
-  for (const { page, depth } of bfs) {
-    const line = `${"  ".repeat(depth)}- ${page.pageId} | ${page.accessMode} | ${page.title}`;
-    const size = utf8ByteLength(line) + 1;
-    if (bytes + size > options.maxBytes && kept.length > 0) break;
-    kept.push(line);
-    bytes += size;
-  }
-  return kept.join("\n");
+  return mbtFormatMemoryOrganizerTree(
+    toMbtTreePages(pages),
+    options.maxBytes,
+    options.maxPages ?? MAX_TREE_PAGES,
+  );
 }
 
 /**
@@ -591,95 +416,38 @@ export function formatPageForReconcile(
   page: { readonly pageId: string; readonly title: string; readonly accessMode: string; readonly body: string },
   maxBytes: number,
 ): string {
-  const outline = pageOutline(page.body);
-  const outlineLines = outline.map(
-    (entry) => `- id="${entry.id || "(preamble)"}" | depth=${entry.depth} | "${entry.title || "(preamble)"}" (${entry.chars} chars)`,
-  );
-  const header = [
-    `Target Memory page: ${page.pageId} | ${page.accessMode} | ${page.title}`,
-    "Section outline (use exact sectionId when updating or removing):",
-    ...(outlineLines.length > 0 ? outlineLines : ["- (no headings yet)"]),
-    "",
-  ].join("\n");
-
-  const fullDoc = `${header}Current page markdown (complete):\n${page.body}`;
-  if (utf8ByteLength(fullDoc) <= maxBytes) {
-    return fullDoc;
-  }
-
-  const blocks = pageBlocks(page.body);
-  const budget = Math.max(2_000, maxBytes - utf8ByteLength(header) - 200);
-  const perSectionChars = Math.max(240, Math.floor(budget / Math.max(1, blocks.length) / 2));
-  const excerpts: string[] = [];
-  let usedBytes = 0;
-  for (const block of blocks) {
-    const raw = page.body.slice(block.start, block.end).trim();
-    const chars = [...raw];
-    const clipped = chars.length > perSectionChars
-      ? `${chars.slice(0, perSectionChars).join("")}\n… (truncated ${chars.length - perSectionChars} chars)`
-      : raw;
+  const outline = pageOutline(page.body).map((entry) => ({
+    id: entry.id,
+    depth: entry.depth,
+    title: entry.title,
+    chars: entry.chars,
+  }));
+  const rawBlocks = pageBlocks(page.body);
+  const blocks = rawBlocks.map((block) => {
     const section = block.id ? pageSection(page.body, block.id) : null;
     const childIds = section
-      ? blocks
+      ? rawBlocks
         .filter((other) => other.id && other.id !== block.id && other.start >= section.start && other.end <= section.end)
         .map((other) => other.id)
       : [];
-    const childNote = childIds.length > 0
-      ? ` (subtree includes subsections: ${childIds.join(", ")})`
-      : "";
-    const entry = `[sectionId="${block.id || "(preamble)"}"${childNote}]\n${clipped}`;
-    const size = utf8ByteLength(entry) + 2;
-    if (usedBytes + size > budget && excerpts.length > 0) break;
-    excerpts.push(entry);
-    usedBytes += size;
-  }
-  return `${header}Current page sections (bounded preview across all sections):\n${excerpts.join("\n\n")}`;
-}
-
-function removePageSection(markdown: string, id: string): string | null {
-  const section = pageSection(markdown, id);
-  if (!section || section.depth <= 1) return null;
-  const before = markdown.slice(0, section.start).trimEnd();
-  const after = markdown.slice(section.end).trimStart();
-  if (!before && !after) return null;
-  const joined = before && after ? `${before}\n\n${after}\n` : `${before || after}\n`;
-  return joined !== markdown ? joined : null;
-}
-
-function firstHeadingTitle(sectionBody: string): string | null {
-  const firstLine = sectionBody.trimStart().split(/\r?\n/u, 1)[0] ?? "";
-  const match = /^#{2,6}\s+(.+?)\s*#*$/u.exec(firstLine);
-  return match ? match[1]!.trim() : null;
-}
-
-function findMatchingSectionBlock(
-  markdown: string,
-  sectionId: string,
-  sectionBody?: string,
-): { readonly id: string; readonly depth: number } | null {
-  const blocks = pageBlocks(markdown);
-  const direct = blocks.find((block) => block.id === sectionId);
-  if (direct) return direct;
-
-  const normalizedQuery = sectionId.trim().toLowerCase();
-  const byTitle = blocks.find((block) =>
-    block.id.toLowerCase() === normalizedQuery || block.title.trim().toLowerCase() === normalizedQuery,
+    return {
+      id: block.id,
+      depth: block.depth,
+      title: block.title,
+      start: block.start,
+      end: block.end,
+      childIds,
+    };
+  });
+  return mbtFormatPageForReconcile(
+    page.pageId,
+    page.title,
+    page.accessMode,
+    page.body,
+    outline,
+    blocks,
+    maxBytes,
   );
-  if (byTitle) return byTitle;
-
-  if (sectionBody) {
-    const heading = firstHeadingTitle(sectionBody);
-    if (heading) {
-      const normalizedHeading = normalizeMemoryOrganizerTitle(heading);
-      if (normalizedHeading.length >= 2) {
-        const byBodyHeading = blocks.find(
-          (block) => block.depth >= 2 && normalizeMemoryOrganizerTitle(block.title) === normalizedHeading,
-        );
-        if (byBodyHeading) return byBodyHeading;
-      }
-    }
-  }
-  return null;
 }
 
 /**
@@ -698,20 +466,27 @@ export function applyMemoryOrganizerPageUpdates(
   const originalH1 = pageBlocks(targetBody).find((block) => block.depth === 1)?.title ?? null;
 
   for (const update of updates) {
+    const curBlocks = pageBlocks(current);
+    const blockIds = curBlocks.map((b) => b.id);
+    const blockDepths = curBlocks.map((b) => b.depth);
+    const blockTitles = curBlocks.map((b) => b.title);
+
     if (update.remove) {
-      const matched = findMatchingSectionBlock(current, update.sectionId);
+      const matched = findMatchingMemorySectionBlock(blockIds, blockDepths, blockTitles, update.sectionId, undefined);
       if (!matched || matched.depth <= 1) continue;
-      const removed = removePageSection(current, matched.id);
-      if (removed) {
+      const section = pageSection(current, matched.id);
+      if (!section) continue;
+      const removed = removePageSectionSlice(current, section.start, section.end, section.depth);
+      if (removed !== undefined) {
         current = removed;
         resolvedSectionIds.push(matched.id);
       }
       continue;
     }
 
-    const matched = findMatchingSectionBlock(current, update.sectionId, update.body);
+    const matched = findMatchingMemorySectionBlock(blockIds, blockDepths, blockTitles, update.sectionId, update.body);
     if (matched) {
-      if (matched.depth <= 1 && !/^#\s+\S/u.test(update.body.trimStart())) continue;
+      if (matched.depth <= 1 && !isH1MarkdownBody(update.body)) continue;
       const replaced = replacePageSection(current, matched.id, update.body);
       if (replaced && replaced !== current) {
         current = replaced;
@@ -720,16 +495,12 @@ export function applyMemoryOrganizerPageUpdates(
       continue;
     }
 
-    const trimmedSection = update.body.trim();
-    if (/^##\s+\S/u.test(trimmedSection)) {
-      const base = current.trimEnd();
-      const appended = base ? `${base}\n\n${trimmedSection}\n` : `${trimmedSection}\n`;
-      if (appended !== current) {
-        current = appended;
-        const createdBlocks = pageBlocks(appended);
-        const lastHeading = createdBlocks[createdBlocks.length - 1];
-        resolvedSectionIds.push(lastHeading?.id ?? update.sectionId);
-      }
+    const appended = appendH2MemorySection(current, update.body);
+    if (appended !== undefined) {
+      current = appended;
+      const createdBlocks = pageBlocks(appended);
+      const lastHeading = createdBlocks[createdBlocks.length - 1];
+      resolvedSectionIds.push(lastHeading?.id ?? update.sectionId);
     }
   }
 
@@ -750,20 +521,11 @@ export function applyMemoryOrganizerPageUpdates(
 export function flowActivityWindow(
   messages: ReadonlyArray<{ readonly sentAt?: unknown; readonly editedAt?: unknown }>,
 ): { readonly firstActivityAtMs: number; readonly lastActivityAtMs: number } {
-  let firstActivityAtMs = 0;
-  let lastActivityAtMs = 0;
-  for (const msg of messages) {
-    const sentMs = typeof msg.sentAt === "string" ? Date.parse(msg.sentAt) : Number.NaN;
-    const editedMs = typeof msg.editedAt === "string" ? Date.parse(msg.editedAt) : Number.NaN;
-    const validSent = Number.isFinite(sentMs) && sentMs > 0 ? sentMs : 0;
-    const validEdited = Number.isFinite(editedMs) && editedMs > 0 ? editedMs : 0;
-    const activityMs = Math.max(validSent, validEdited);
-    if (validSent > 0 && (firstActivityAtMs === 0 || validSent < firstActivityAtMs)) {
-      firstActivityAtMs = validSent;
-    }
-    if (activityMs > lastActivityAtMs) {
-      lastActivityAtMs = activityMs;
-    }
-  }
-  return { firstActivityAtMs, lastActivityAtMs };
+  const sentAts = messages.map((m) => (typeof m.sentAt === "string" ? m.sentAt : ""));
+  const editedAts = messages.map((m) => (typeof m.editedAt === "string" ? m.editedAt : ""));
+  const res = mbtFlowActivityWindow(sentAts, editedAts);
+  return {
+    firstActivityAtMs: res.firstActivityAtMs,
+    lastActivityAtMs: res.lastActivityAtMs,
+  };
 }

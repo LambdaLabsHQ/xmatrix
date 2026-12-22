@@ -4,6 +4,20 @@
   "private": true,
   "license": "FSL-1.1-ALv2",
   "type": "module",
+  "imports": {
+    "#mbt/doc_connectors": {
+      "types": "./src/generated/doc_connectors.d.ts",
+      "default": "./src/generated/doc_connectors.js"
+    },
+    "#mbt/domain_policies": {
+      "types": "./src/generated/domain_policies.d.ts",
+      "default": "./src/generated/domain_policies.js"
+    },
+    "#mbt/norn_core": {
+      "types": "./src/generated/norn_core.d.ts",
+      "default": "./src/generated/norn_core.js"
+    }
+  },
   "scripts": {
     "dev": "node ../../scripts/dev-stack.mjs --hub-only",
     "build": "echo 'Hub is deployed via wrangler'",

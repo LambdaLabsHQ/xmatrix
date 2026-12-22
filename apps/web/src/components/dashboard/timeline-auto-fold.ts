@@ -4,7 +4,19 @@ import {
   prReviewNextState,
   prStatusRank,
 } from "@xmatrix/core-mbt";
-import type { GitHubPullRequestPendingReview } from "@xmatrix/protocol";
+import {
+  encodeMbtSentinelJson,
+  unshieldLoneSurrogatesInValue,
+  type GitHubPullRequestPendingReview,
+} from "@xmatrix/protocol";
+import {
+  timelineExtractCommitSha,
+  timelineFoldPlanJson,
+  timelineParsePrRefFromTextJson,
+  timelineParseWorkflowPrEventJson,
+  timelinePrFactKey,
+  timelinePrReviewBadgeCopyJson,
+} from "#mbt/ui_models";
 import {
   rebuildGitHubSlipRow,
   timelineItemGitHubFact,
@@ -14,12 +26,9 @@ import {
 import type { TimelineItem } from "./workspace-shell-message-model";
 
 /**
- * Pure PR lifecycle auto-folding.
- *
- * Prose messages (human prompts, Agent replies, discussions) are NEVER folded
- * away; only noisy non-contiguous GitHub PR lifecycle events (opened / follow /
- * CI / merged / closed / release) collapse into one current-status row per PR.
- * Human PR reviews and comments carry words and stay visible.
+ * Pure PR lifecycle auto-folding. Core grouping, ranking, SHA/ref extraction,
+ * and fold-plan computation are implemented in `#mbt/ui_models`; Z3-verified
+ * state transitions and ranks come from `@xmatrix/core-mbt`.
  */
 
 export type PrLifecycleStatus =
@@ -49,70 +58,44 @@ export type AutoFoldEntry =
       status: PrLifecycleStatus;
       statusLabel: string;
       latestItem: TimelineItem;
-      /** Every lifecycle event collapsed into this PR line, oldest first. */
       items: TimelineItem[];
       releaseLabel?: string;
-      /** Unresolved review requests & inline threads currently blocking this PR. */
       pendingReviews?: readonly GitHubPullRequestPendingReview[];
-      /** Count of already-resolved review items on this PR fact block. */
       resolvedReviewCount?: number;
     };
 
 export interface AutoFoldContext {
-  /** Last-read sequence watermark: unread PR lifecycle rows stay expanded (`needsAttention`). */
   lastReadSequence?: number;
-  /** Explicit unread message ids (complement to `lastReadSequence`). */
   unreadMessageIds?: ReadonlySet<string>;
-  /** Group ids (`fold-pr:...`) manually expanded by the reader. */
   expandedGroupIds?: ReadonlySet<string>;
-  /**
-   * Controls when bare PR events emit a `pr_lifecycle` row:
-   * - `"all"` (default): every bare PR event emits a `pr_lifecycle` row.
-   * - `"multi_event"`: only PRs spanning 2+ separate rows collapse into `pr_lifecycle`,
-   *   preserving single-row native `PullRequestSlip` rows untouched.
-   */
   prCollapseMode?: "all" | "multi_event";
 }
 
 type PrRef = { repository: string; number: number; url: string };
 
-const PR_STATUS_LABELS: Record<PrLifecycleStatus, string> = {
-  opened: "已开启",
-  ci_passed: "CI 通过",
-  ci_failed: "CI 失败",
-  merged: "已合并",
-  closed: "已关闭",
-  released: "已发布",
-};
-
-const PR_REF_IN_TEXT = /\b([A-Za-z0-9_.-]+\/[A-Za-z0-9_.-]+)#([1-9]\d{0,7})\b/u;
-const PR_URL_IN_TEXT = /https:\/\/github\.com\/([A-Za-z0-9_.-]+\/[A-Za-z0-9_.-]+)\/pull\/([1-9]\d{0,7})\b/u;
-const RELEASE_TAG_IN_TEXT = /\b(v?\d+\.\d+\.\d+(?:-beta\.\d+)?|beta\.\d+)\b/iu;
-const COMMIT_SHA_IN_RELEASE = /\b(?:from|at|commit)\s+([0-9a-f]{7,40})\b/iu;
+interface ExtractedPrEvent {
+  ref: PrRef;
+  status: PrLifecycleStatus;
+  title?: string;
+  releaseLabel?: string;
+  pendingReviews?: readonly GitHubPullRequestPendingReview[];
+  resolvedReviewCount?: number;
+}
 
 function isUnreadItem(item: TimelineItem, context: AutoFoldContext): boolean {
   if (item.messageId && context.unreadMessageIds?.has(item.messageId)) return true;
-  if (
-    context.lastReadSequence !== undefined &&
-    typeof item.sequence === "number" &&
-    Number.isFinite(item.sequence) &&
-    item.sequence > context.lastReadSequence
-  ) {
-    return true;
-  }
-  return false;
+  return (
+    context.lastReadSequence !== undefined
+    && typeof item.sequence === "number"
+    && Number.isFinite(item.sequence)
+    && item.sequence > context.lastReadSequence
+  );
 }
 
 export function prFactKey(ref: Pick<PrRef, "repository" | "number">): string {
-  return `${ref.repository.toLowerCase()}#${ref.number}`;
+  return timelinePrFactKey(ref.repository, ref.number);
 }
 
-/**
- * Collects the latest human review verdict per pull request from timeline items
- * (`event === "reviewed"`) without absorbing or hiding the review blocks themselves.
- * Matches GitHub's normalized review states (`approved`, `changes_requested`,
- * `dismissed`, `commented`/`reviewed`) strictly without regex substring guessing.
- */
 export function collectPrReviewStates(items: readonly TimelineItem[]): ReadonlyMap<string, PrReviewState> {
   const states = new Map<string, PrReviewState>();
   const visit = (item: TimelineItem) => {
@@ -144,94 +127,71 @@ export function collectPrReviewStates(items: readonly TimelineItem[]): ReadonlyM
   return states;
 }
 
-/** Badge copy and status tone for a pull request's pending/settled review state on a fact block. */
 export function prReviewBadgeCopy(
   reviewState: PrReviewState,
   pendingCount = 0,
 ): { label: string; tone: "attention" | "settled" } | null {
   const kind = prReviewBadgeKind(reviewState, pendingCount);
-  if (kind === "changes_with_count") return { label: `待修改 · ${pendingCount} 项待定`, tone: "attention" };
-  if (kind === "pending_review") return { label: "待评审", tone: "attention" };
-  if (kind === "changes_requested") return { label: "待修改", tone: "attention" };
-  if (kind === "approved") return { label: "已批准", tone: "settled" };
-  return null;
-}
-
-function isTerminalPrStatus(status: PrLifecycleStatus): boolean {
-  return prIsTerminalStatus(status);
+  if (!kind) return null;
+  const raw = timelinePrReviewBadgeCopyJson(kind, pendingCount);
+  return raw !== undefined
+    ? (JSON.parse(raw) as { label: string; tone: "attention" | "settled" })
+    : null;
 }
 
 function extractCommitSha(item: TimelineItem): string | undefined {
   const fact = item.metadata?.xmatrixGitHubPullRequest as Record<string, unknown> | undefined;
   const run = item.metadata?.xmatrixGitHubWorkflowRun as Record<string, unknown> | undefined;
+  const candidates: string[] = [];
   for (const raw of [fact?.mergeCommitSha, fact?.headSha, fact?.sha, run?.headSha, run?.sha, item.metadata?.commitSha]) {
-    if (typeof raw === "string" && /^[0-9a-f]{7,40}$/iu.test(raw.trim())) {
-      return raw.trim().toLowerCase().slice(0, 7);
-    }
+    if (typeof raw === "string") candidates.push(raw);
   }
-  const match = COMMIT_SHA_IN_RELEASE.exec(item.body);
-  return match?.[1] ? match[1].toLowerCase().slice(0, 7) : undefined;
+  return timelineExtractCommitSha(candidates, item.body);
 }
 
-/**
- * Extracts a bare PR lifecycle event (opened, follow, CI, merged, closed, or
- * PR-scoped release run matched by PR number OR merge commit SHA). Human PR
- * reviews/comments return `undefined` so they are never hidden.
- */
 function prLifecycleEventOf(
   item: TimelineItem,
-  knownReposByPrNumber: ReadonlyMap<number, PrRef>,
-  knownPrByShortSha: ReadonlyMap<string, PrRef>,
-): {
-  ref: PrRef;
-  status: PrLifecycleStatus;
-  title?: string;
-  releaseLabel?: string;
-  pendingReviews?: readonly GitHubPullRequestPendingReview[];
-  resolvedReviewCount?: number;
-} | undefined {
+  knownByNumJson: string,
+  knownByShaJson: string,
+): ExtractedPrEvent | undefined {
   if (item.recalledAt || item.sendStatus || item.isEvent) return undefined;
 
   const directRef = timelineItemPullRequest(item);
   if (directRef) {
     const fact = timelineItemGitHubFact(item);
     if (fact) {
-      const title = "title" in fact && typeof fact.title === "string" && fact.title.trim()
-        ? fact.title.trim()
-        : undefined;
+      const title =
+        "title" in fact && typeof fact.title === "string" && fact.title.trim()
+          ? fact.title.trim()
+          : undefined;
       switch (fact.event) {
         case "status": {
           const mapped: PrLifecycleStatus =
             fact.state === "ci_passed"
-              ? "ci_passed"
-              : fact.state === "ci_failed"
-                ? "ci_failed"
-                : fact.state === "merged"
-                  ? "merged"
-                  : fact.state === "closed"
-                    ? "closed"
-                    : fact.state === "released"
-                      ? "released"
-                      : "opened";
+            || fact.state === "ci_failed"
+            || fact.state === "merged"
+            || fact.state === "closed"
+            || fact.state === "released"
+              ? fact.state
+              : "opened";
           return {
             ref: directRef,
             status: mapped,
             ...(fact.title ? { title: fact.title } : {}),
             ...(fact.releaseLabel ? { releaseLabel: fact.releaseLabel } : {}),
-            ...(fact.pendingReviews && fact.pendingReviews.length > 0 ? { pendingReviews: fact.pendingReviews } : {}),
+            ...(fact.pendingReviews && fact.pendingReviews.length > 0
+              ? { pendingReviews: fact.pendingReviews }
+              : {}),
             ...(fact.resolvedReviewCount ? { resolvedReviewCount: fact.resolvedReviewCount } : {}),
           };
         }
         case "subscribed":
           return { ref: directRef, status: "opened", ...(title ? { title } : {}) };
         case "ci_passed":
-          return { ref: directRef, status: "ci_passed", ...(title ? { title } : {}) };
         case "ci_failed":
-          return { ref: directRef, status: "ci_failed", ...(title ? { title } : {}) };
         case "merged":
-          return { ref: directRef, status: "merged", ...(title ? { title } : {}) };
         case "closed":
-          return { ref: directRef, status: "closed", ...(title ? { title } : {}) };
+          return { ref: directRef, status: fact.event, ...(title ? { title } : {}) };
         case "reviewed":
         case "commented":
           return undefined;
@@ -240,305 +200,212 @@ function prLifecycleEventOf(
     return { ref: directRef, status: "opened" };
   }
 
-  // GitHub follow-up notices (`app:github:follow:...`) carrying bare PR tracking.
   if (item.senderKind === "app" && item.messageId?.startsWith("app:github:follow:")) {
-    const match = PR_REF_IN_TEXT.exec(item.body) ?? PR_URL_IN_TEXT.exec(item.body);
-    if (match) {
-      const repository = match[1]!;
-      const number = Number(match[2]);
-      return {
-        ref: { repository, number, url: `https://github.com/${repository}/pull/${number}` },
-        status: "opened",
-      };
+    const parsedRef = timelineParsePrRefFromTextJson(item.body);
+    if (parsedRef !== undefined) {
+      return { ref: JSON.parse(parsedRef) as PrRef, status: "opened" };
     }
   }
 
-  // Bare workflow runs naming a PR number OR a PR's merge commit SHA (e.g. `Production Release train from a708f34`).
   const run = timelineItemWorkflowRun(item);
   if (run) {
     const runNames = run.kind === "group" ? run.runs.map((entry) => entry.name).join(" ") : run.run.name;
-    const searchable = `${runNames} ${item.body}`;
-    const fullMatch = PR_REF_IN_TEXT.exec(searchable) ?? PR_URL_IN_TEXT.exec(searchable);
-    const shortPrMatch = !fullMatch ? /#([1-9]\d{0,7})\b/u.exec(searchable) : null;
-    const commitSha = (run.kind === "group" ? run.commitSha : undefined)
-      ?? extractCommitSha(item)
-      ?? COMMIT_SHA_IN_RELEASE.exec(runNames)?.[1]?.toLowerCase().slice(0, 7);
-    const ref: PrRef | undefined = fullMatch
-      ? {
-          repository: fullMatch[1]!,
-          number: Number(fullMatch[2]),
-          url: `https://github.com/${fullMatch[1]}/pull/${fullMatch[2]}`,
-        }
-      : shortPrMatch && knownReposByPrNumber.has(Number(shortPrMatch[1]))
-        ? knownReposByPrNumber.get(Number(shortPrMatch[1]))
-        : commitSha
-          ? knownPrByShortSha.get(commitSha)
-          : undefined;
-    if (ref) {
-      const isRelease = /release/iu.test(searchable);
-      const tagMatch = isRelease ? RELEASE_TAG_IN_TEXT.exec(searchable) : null;
-      const verdict = run.kind === "group"
+    const isRunningOrHandedOff = run.kind === "group" ? run.state === "running" : run.kind === "handed_off";
+    const verdict =
+      run.kind === "group"
         ? (run.state === "running" ? undefined : run.state)
         : run.kind === "handed_off"
           ? undefined
           : run.verdict;
-      const failed = verdict !== undefined && /fail|error|timeout|timed_out|cancel/iu.test(verdict);
-      const status: PrLifecycleStatus = (run.kind === "group" ? run.state === "running" : run.kind === "handed_off")
-        ? "opened"
-        : failed
-          ? "ci_failed"
-          : isRelease
-            ? "released"
-            : "ci_passed";
-      return {
-        ref,
-        status,
-        ...(isRelease && tagMatch ? { releaseLabel: tagMatch[1] } : {}),
-      };
+    const raw = timelineParseWorkflowPrEventJson(
+      runNames,
+      item.body,
+      run.kind === "group" ? run.commitSha : undefined,
+      extractCommitSha(item),
+      isRunningOrHandedOff,
+      verdict,
+      knownByNumJson,
+      knownByShaJson,
+    );
+    if (raw !== undefined) {
+      return unshieldLoneSurrogatesInValue(JSON.parse(raw) as ExtractedPrEvent);
     }
   }
 
   return undefined;
 }
 
-function nextPrStatus(current: PrLifecycleStatus, incoming: PrLifecycleStatus): PrLifecycleStatus {
-  // Never regress a merged/released PR back to an earlier opened/follow event.
-  if (prStatusRank(incoming) < prStatusRank(current)) return current;
-  return incoming;
-}
-
-function formatPrStatusLabel(status: PrLifecycleStatus, releaseLabel?: string): string {
-  if (status === "released" && releaseLabel) return `已发布 ${releaseLabel}`;
-  return PR_STATUS_LABELS[status];
-}
-
-/**
- * Pure transformation from chronological/document-ordered timeline blocks to
- * entries where non-contiguous PR lifecycle events collapse into one row per PR,
- * while all human and Agent prose messages remain directly visible.
- */
 export function foldCompletedTimeline(
   items: readonly TimelineItem[],
   context: AutoFoldContext = {},
 ): AutoFoldEntry[] {
   if (items.length === 0) return [];
 
-  // --- Pass 1: Group all non-contiguous bare PR lifecycle events by repo#number ---
-  const knownReposByPrNumber = new Map<number, PrRef>();
-  const knownPrByShortSha = new Map<string, PrRef>();
+  const knownByNum: Record<string, PrRef> = {};
+  const knownBySha: Record<string, PrRef> = {};
   const registerPrRefsFrom = (item: TimelineItem) => {
     const direct = timelineItemPullRequest(item);
     if (direct) {
-      knownReposByPrNumber.set(direct.number, direct);
+      knownByNum[String(direct.number)] = direct;
       const sha = extractCommitSha(item);
-      if (sha) knownPrByShortSha.set(sha, direct);
+      if (sha) knownBySha[sha] = direct;
     }
     if (item.githubSlip && item.folded) {
       for (const child of item.folded) registerPrRefsFrom(child);
     }
   };
   for (const item of items) registerPrRefsFrom(item);
+  const knownByNumJson = encodeMbtSentinelJson(knownByNum);
+  const knownByShaJson = encodeMbtSentinelJson(knownBySha);
 
-  interface PrAccumulator {
-    key: string;
-    ref: PrRef;
-    title?: string;
-    status: PrLifecycleStatus;
-    releaseLabel?: string;
-    pendingReviews?: readonly GitHubPullRequestPendingReview[];
-    resolvedReviewCount?: number;
-    indices: number[];
-    items: TimelineItem[];
-    unread: boolean;
-  }
+  const eventSources: Array<{ item: TimelineItem; pendingReviews?: readonly GitHubPullRequestPendingReview[] }> = [];
+  const planEvents: Array<Record<string, unknown>> = [];
+  const multiSlipIndices: number[] = [];
 
-  const prByKey = new Map<string, PrAccumulator>();
-  const prIndexOwner = new Map<number, string>();
-  const slipEntriesByIndex = new Map<number, { keys: Set<string>; item: TimelineItem }>();
-
-  const recordPrEvent = (
-    index: number,
+  const pushEvent = (
+    itemIndex: number,
     sourceItem: TimelineItem,
-    event: {
-      ref: PrRef;
-      status: PrLifecycleStatus;
-      title?: string;
-      releaseLabel?: string;
-      pendingReviews?: readonly GitHubPullRequestPendingReview[];
-      resolvedReviewCount?: number;
-    },
+    event: ExtractedPrEvent,
     fromMultiSlip: boolean,
   ) => {
-    const key = prFactKey(event.ref);
-    if (!fromMultiSlip) prIndexOwner.set(index, key);
-    const existing = prByKey.get(key);
-    const unread = isUnreadItem(sourceItem, context);
-    if (existing) {
-      if (!existing.indices.includes(index)) existing.indices.push(index);
-      existing.items.push(sourceItem);
-      existing.status = nextPrStatus(existing.status, event.status);
-      if (event.title) existing.title = event.title;
-      if (event.releaseLabel) existing.releaseLabel = event.releaseLabel;
-      if (isTerminalPrStatus(existing.status)) {
-        existing.pendingReviews = undefined;
-      } else if (event.pendingReviews !== undefined) {
-        existing.pendingReviews = event.pendingReviews;
-      }
-      if (event.resolvedReviewCount !== undefined) {
-        existing.resolvedReviewCount = event.resolvedReviewCount;
-      }
-      if (unread) existing.unread = true;
-    } else {
-      prByKey.set(key, {
-        key,
-        ref: event.ref,
-        ...(event.title ? { title: event.title } : {}),
-        status: event.status,
-        ...(event.releaseLabel ? { releaseLabel: event.releaseLabel } : {}),
-        ...(!isTerminalPrStatus(event.status) && event.pendingReviews && event.pendingReviews.length > 0
-          ? { pendingReviews: event.pendingReviews }
-          : {}),
-        ...(event.resolvedReviewCount ? { resolvedReviewCount: event.resolvedReviewCount } : {}),
-        indices: [index],
-        items: [sourceItem],
-        unread,
-      });
-    }
+    const eventId = eventSources.length;
+    eventSources.push({ item: sourceItem, pendingReviews: event.pendingReviews });
+    planEvents.push({
+      itemIndex,
+      eventId,
+      key: prFactKey(event.ref),
+      fromMultiSlip,
+      repository: event.ref.repository,
+      number: event.ref.number,
+      url: event.ref.url,
+      status: event.status,
+      statusRank: prStatusRank(event.status),
+      isTerminal: prIsTerminalStatus(event.status),
+      ...(event.title ? { title: event.title } : {}),
+      ...(event.releaseLabel ? { releaseLabel: event.releaseLabel } : {}),
+      hasPendingReviews: Boolean(event.pendingReviews && event.pendingReviews.length > 0),
+      hasResolvedReviewCount: event.resolvedReviewCount !== undefined,
+      resolvedReviewCount: event.resolvedReviewCount ?? 0,
+      unread: isUnreadItem(sourceItem, context),
+    });
   };
 
   for (let index = 0; index < items.length; index += 1) {
     const item = items[index]!;
     if (item.githubSlip && item.githubSlip.length > 0) {
       const multi = item.githubSlip.length > 1;
-      const keys = new Set<string>();
+      let anyKey = false;
       for (const entry of item.githubSlip) {
         if (entry.kind === "pull_request") {
-          const key = prFactKey(entry.ref);
-          keys.add(key);
+          anyKey = true;
           for (const child of entry.items) {
-            const event = prLifecycleEventOf(child, knownReposByPrNumber, knownPrByShortSha);
-            if (event) recordPrEvent(index, child, event, multi);
+            const event = prLifecycleEventOf(child, knownByNumJson, knownByShaJson);
+            if (event) pushEvent(index, child, event, multi);
           }
         } else {
-          const event = prLifecycleEventOf(entry.item, knownReposByPrNumber, knownPrByShortSha);
+          const event = prLifecycleEventOf(entry.item, knownByNumJson, knownByShaJson);
           if (event) {
-            keys.add(prFactKey(event.ref));
-            recordPrEvent(index, entry.item, event, multi);
+            anyKey = true;
+            pushEvent(index, entry.item, event, multi);
           }
         }
       }
-      if (multi && keys.size > 0) {
-        slipEntriesByIndex.set(index, { keys, item });
-      }
+      if (multi && anyKey) multiSlipIndices.push(index);
       continue;
     }
-    const event = prLifecycleEventOf(item, knownReposByPrNumber, knownPrByShortSha);
-    if (!event) continue;
-    recordPrEvent(index, item, event, false);
+    const event = prLifecycleEventOf(item, knownByNumJson, knownByShaJson);
+    if (event) pushEvent(index, item, event, false);
   }
 
-  const reviewStateByPrKey = collectPrReviewStates(items);
-  const resolvePrReviewState = (key: string, status: PrLifecycleStatus): PrReviewState =>
-    isTerminalPrStatus(status) ? "settled" : (reviewStateByPrKey.get(key) ?? "pending_review");
+  const reviewStatesObj: Record<string, PrReviewState> = {};
+  for (const [key, state] of collectPrReviewStates(items)) reviewStatesObj[key] = state;
 
-  // In `"multi_event"` mode, only PRs spanning 2+ separate rows collapse into `pr_lifecycle`;
-  // a PR that already lives in a single row stays untouched as its native slip.
-  if (context.prCollapseMode === "multi_event") {
-    for (const [key, acc] of prByKey.entries()) {
-      if (acc.indices.length < 2) {
-        for (const idx of acc.indices) {
-          if (prIndexOwner.get(idx) === key) prIndexOwner.delete(idx);
-        }
-        prByKey.delete(key);
-      }
-    }
-  }
+  type PlanEntry =
+    | { kind: "item"; itemIndex: number }
+    | { kind: "multi_slip"; itemIndex: number }
+    | {
+        kind: "pr_lifecycle";
+        id: string;
+        collapsed: boolean;
+        needsAttention: boolean;
+        reviewState: PrReviewState;
+        pendingReview: boolean;
+        ref: { repository: string; number: number; url: string; title?: string };
+        status: PrLifecycleStatus;
+        statusLabel: string;
+        eventIds: number[];
+        releaseLabel?: string;
+        pendingReviewsEventId?: number;
+        resolvedReviewCount?: number;
+      };
 
-  // Anchor each PR lifecycle group in place at its first-seen index (document model:
-  // updates refresh a fact block in place rather than dragging it to the document tail).
-  const prAnchorsAtIndex = new Map<number, PrAccumulator[]>();
-  for (const acc of prByKey.values()) {
-    const firstIndex = acc.indices[0]!;
-    const list = prAnchorsAtIndex.get(firstIndex);
-    if (list) list.push(acc);
-    else prAnchorsAtIndex.set(firstIndex, [acc]);
-  }
+  const plan = unshieldLoneSurrogatesInValue(
+    JSON.parse(
+      timelineFoldPlanJson(
+        encodeMbtSentinelJson({
+          itemCount: items.length,
+          prCollapseMode: context.prCollapseMode ?? "all",
+          expandedGroupIds: context.expandedGroupIds ? [...context.expandedGroupIds] : [],
+          reviewStates: reviewStatesObj,
+          multiSlipIndices,
+          events: planEvents,
+        }),
+      ),
+    ) as { activeKeys: string[]; entries: PlanEntry[] },
+  );
 
-  // --- Pass 2: Emit final entries preserving anchor positions ---
+  const activeKeySet = new Set(plan.activeKeys);
   const entries: AutoFoldEntry[] = [];
-  for (let index = 0; index < items.length; index += 1) {
-    // Preserve any non-collapsed entries inside a multi-PR `githubSlip` (e.g. a 1-event PR alongside a collapsed PR).
-    const multiSlip = slipEntriesByIndex.get(index);
-    if (multiSlip && multiSlip.item.githubSlip) {
-      const remainingSlip = multiSlip.item.githubSlip.filter((entry) => {
-        if (entry.kind === "pull_request") return !prByKey.has(prFactKey(entry.ref));
-        const ev = prLifecycleEventOf(entry.item, knownReposByPrNumber, knownPrByShortSha);
-        return !ev || !prByKey.has(prFactKey(ev.ref));
+  for (const entry of plan.entries) {
+    if (entry.kind === "item") {
+      const item = items[entry.itemIndex]!;
+      entries.push({ kind: "item", id: item.id, item });
+      continue;
+    }
+    if (entry.kind === "multi_slip") {
+      const item = items[entry.itemIndex]!;
+      if (!item.githubSlip) continue;
+      const remainingSlip = item.githubSlip.filter((slipEntry) => {
+        if (slipEntry.kind === "pull_request") return !activeKeySet.has(prFactKey(slipEntry.ref));
+        const ev = prLifecycleEventOf(slipEntry.item, knownByNumJson, knownByShaJson);
+        return !ev || !activeKeySet.has(prFactKey(ev.ref));
       });
       if (remainingSlip.length > 0) {
-        const retainedItem: TimelineItem = remainingSlip.length < multiSlip.item.githubSlip.length
-          ? rebuildGitHubSlipRow(multiSlip.item, remainingSlip)
-          : multiSlip.item;
+        const retainedItem: TimelineItem =
+          remainingSlip.length < item.githubSlip.length
+            ? rebuildGitHubSlipRow(item, remainingSlip)
+            : item;
         entries.push({ kind: "item", id: retainedItem.id, item: retainedItem });
       }
-    }
-
-    const prAnchors = prAnchorsAtIndex.get(index);
-    if (prAnchors) {
-      for (const prAnchor of prAnchors) {
-        const id = `fold-pr:${prAnchor.key}`;
-        const latestItem = prAnchor.items[prAnchor.items.length - 1]!;
-        const pendingReviews = isTerminalPrStatus(prAnchor.status) ? undefined : prAnchor.pendingReviews;
-        const hasPendingReviews = Boolean(pendingReviews && pendingReviews.length > 0);
-        const reviewState: PrReviewState = hasPendingReviews
-          ? "changes_requested"
-          : resolvePrReviewState(prAnchor.key, prAnchor.status);
-        const pendingReview = reviewState === "pending_review" || reviewState === "changes_requested" || hasPendingReviews;
-        const needsAttention = prAnchor.status === "ci_failed" || prAnchor.unread || hasPendingReviews;
-        const expanded = Boolean(context.expandedGroupIds?.has(id));
-        entries.push({
-          kind: "pr_lifecycle",
-          id,
-          collapsed: !expanded && !needsAttention,
-          needsAttention,
-          reviewState,
-          pendingReview,
-          ref: {
-            ...prAnchor.ref,
-            ...(prAnchor.title ? { title: prAnchor.title } : {}),
-          },
-          status: prAnchor.status,
-          statusLabel: formatPrStatusLabel(prAnchor.status, prAnchor.releaseLabel),
-          latestItem,
-          items: prAnchor.items,
-          ...(prAnchor.releaseLabel ? { releaseLabel: prAnchor.releaseLabel } : {}),
-          ...(hasPendingReviews ? { pendingReviews } : {}),
-          ...(prAnchor.resolvedReviewCount ? { resolvedReviewCount: prAnchor.resolvedReviewCount } : {}),
-        });
-      }
       continue;
     }
-    if (prIndexOwner.has(index) || multiSlip) {
-      // Earlier event for a PR whose single current-status row emits at its latest event.
-      continue;
-    }
-
-    const item = items[index]!;
+    const groupItems = entry.eventIds.map((eid) => eventSources[eid]!.item);
+    const latestItem = groupItems[groupItems.length - 1]!;
+    const pendingReviews =
+      entry.pendingReviewsEventId !== undefined
+        ? eventSources[entry.pendingReviewsEventId]?.pendingReviews
+        : undefined;
     entries.push({
-      kind: "item",
-      id: item.id,
-      item,
+      kind: "pr_lifecycle",
+      id: entry.id,
+      collapsed: entry.collapsed,
+      needsAttention: entry.needsAttention,
+      reviewState: entry.reviewState,
+      pendingReview: entry.pendingReview,
+      ref: entry.ref,
+      status: entry.status,
+      statusLabel: entry.statusLabel,
+      latestItem,
+      items: groupItems,
+      ...(entry.releaseLabel ? { releaseLabel: entry.releaseLabel } : {}),
+      ...(pendingReviews && pendingReviews.length > 0 ? { pendingReviews } : {}),
+      ...(entry.resolvedReviewCount ? { resolvedReviewCount: entry.resolvedReviewCount } : {}),
     });
   }
 
   return entries;
 }
 
-/**
- * Adapts `foldCompletedTimeline` directly onto `TimelineItem[]` so Virtuoso,
- * `scrollToMessage`, and working-cursor viewport partitioning keep operating on
- * one unified `TimelineItem` array.
- */
 export function applyAutoFoldToTimelineRows(
   rows: readonly TimelineItem[],
   context: AutoFoldContext = {},

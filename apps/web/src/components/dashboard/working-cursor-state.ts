@@ -1,4 +1,19 @@
 import {
+  wcAssignCursorColors,
+  wcCleanActorName,
+  wcFormatAction,
+  wcFormatElapsed,
+  wcIsOpaqueActorId,
+  wcIsWaitingOnViewer,
+  wcLayoutOffscreenCursorOffsets,
+  wcMapRawRangeToRendered,
+  wcReconcileEvictions,
+  wcResolveActorDisplayName,
+  wcResolveCursorColor,
+  wcResolveRecentOffscreenActor,
+  wcSortOffscreenItems,
+} from "#mbt/dashboard_models";
+import {
   attentionIsPresenceAlive,
   attentionShouldKeepChannelPresence,
   cursorClampAnchorX,
@@ -63,9 +78,12 @@ export function isWorkingCursorWaitingOnViewer(
   record: WorkingPresenceRecord,
   currentUserId: string | null | undefined,
 ): boolean {
-  if (record.verb !== "waiting" || record.waitingOn?.kind !== "user") return false;
-  if (!record.waitingOn.id) return true;
-  return Boolean(currentUserId && record.waitingOn.id === currentUserId);
+  return wcIsWaitingOnViewer(
+    record.verb,
+    record.waitingOn?.kind ?? "",
+    record.waitingOn?.id ?? "",
+    currentUserId ?? "",
+  );
 }
 
 /**
@@ -76,67 +94,14 @@ export function formatWorkingCursorAction(
   record: WorkingPresenceRecord,
   currentUserId?: string | null,
 ): string {
-  const obj = record.object?.trim();
-  switch (record.verb) {
-    case "editing":
-      return obj ? `正在改 · ${obj}` : "正在改";
-    case "writing":
-      return obj ? `正在写 · ${obj}` : "正在写";
-    case "tool":
-      return obj || "运行工具";
-    case "thinking":
-      return "思考中";
-    case "reading":
-      return obj ? `在看 · ${obj}` : "在看";
-    case "waiting": {
-      if (isWorkingCursorWaitingOnViewer(record, currentUserId)) {
-        return obj ? `在等你 · ${obj}` : "在等你";
-      }
-      if (record.waitingOn?.kind === "ci") {
-        return obj ? `在等 ${obj}` : "在等 CI";
-      }
-      if (record.waitingOn?.kind === "agent") {
-        return obj ? `在等 ${obj}` : "在等同伴";
-      }
-      if (record.waitingOn?.kind === "user") {
-        return obj ? `在等他人 · ${obj}` : "在等他人";
-      }
-      return obj ? `在等 ${obj}` : "等待中";
-    }
-    case "idle":
-      return "空闲";
-    default:
-      // Forward-compatibility rule: unknown non-idle verbs always draw as active working.
-      return obj ? `在干活 · ${obj}` : "在干活";
-  }
+  return wcFormatAction(
+    record.verb,
+    record.object ?? "",
+    record.waitingOn?.kind ?? "",
+    record.waitingOn?.id ?? "",
+    currentUserId ?? "",
+  );
 }
-
-/**
- * Distinct warm/cool ink palette for simultaneous collaborative cursors.
- * Matches the 5 signature Agent inks from the Launch live-docs reference video
- * (Claude terracotta, Codex cobalt, Cursor emerald, Gemini violet, Grok magenta)
- * plus 3 high-contrast inks. Every ink maintains >= 4.5:1 contrast with white pill text.
- */
-const WORKING_CURSOR_PALETTE = [
-  "#d46a3c", // Claude warm terracotta-orange
-  "#2563eb", // Codex vivid cobalt blue
-  "#059669", // Cursor vivid emerald green
-  "#7c3aed", // Gemini vivid violet purple
-  "#db2777", // Grok vivid crimson magenta
-  "#0891b2", // ocean cyan-teal
-  "#d97706", // vivid amber-gold
-  "#e11d48", // rose crimson
-] as const;
-
-const VENDOR_PREFERRED_SLOTS: ReadonlyArray<readonly [RegExp, number]> = [
-  [/^claude\b/i, 0],
-  [/^(?:codex|antigravity)\b/i, 1],
-  [/^cursor\b/i, 2],
-  [/^gemini\b/i, 3],
-  [/^grok\b/i, 4],
-];
-
-const OPAQUE_UUID_ACTOR_PATTERN = /^(?:agent:|user:)?(?:[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}|[0-9a-f]{32})(?::\S+)?$/iu;
 
 /**
  * True when `value` is an internal UUID / channel-instance identifier (such as
@@ -144,14 +109,11 @@ const OPAQUE_UUID_ACTOR_PATTERN = /^(?:agent:|user:)?(?:[0-9a-f]{8}-[0-9a-f]{4}-
  * cursor flag label.
  */
 export function isOpaqueWorkingActorId(value: string | null | undefined): boolean {
-  const trimmed = value?.trim().replace(/^@+/, "") ?? "";
-  if (!trimmed) return true;
-  return OPAQUE_UUID_ACTOR_PATTERN.test(trimmed);
+  return wcIsOpaqueActorId(value ?? "");
 }
 
 function cleanActorNameCandidate(value: string | null | undefined): string | undefined {
-  const cleaned = value?.trim().replace(/^@+/, "") ?? "";
-  return cleaned && !isOpaqueWorkingActorId(cleaned) ? cleaned : undefined;
+  return wcCleanActorName(value ?? "");
 }
 
 /**
@@ -163,22 +125,12 @@ export function resolveWorkingActorDisplayName(
   record: WorkingPresenceRecord,
   resolveActorName?: (record: WorkingPresenceRecord) => string | undefined,
 ): string {
-  return (
-    cleanActorNameCandidate(resolveActorName?.(record))
-    ?? cleanActorNameCandidate(record.actor.name)
-    ?? cleanActorNameCandidate(record.actor.id)
-    ?? (record.actor.kind === "user" ? "Member" : "Agent")
+  return wcResolveActorDisplayName(
+    resolveActorName?.(record) ?? "",
+    record.actor.name ?? "",
+    record.actor.id,
+    record.actor.kind === "user",
   );
-}
-
-function preferredWorkingCursorSlot(actorKey: string, actorName?: string): number {
-  const cleanName = actorName?.trim().replace(/^@+/, "") ?? "";
-  for (const [pattern, slot] of VENDOR_PREFERRED_SLOTS) {
-    if (pattern.test(cleanName)) return slot;
-  }
-  let hash = 0;
-  for (const char of actorKey) hash = (hash * 31 + char.charCodeAt(0)) >>> 0;
-  return hash % WORKING_CURSOR_PALETTE.length;
 }
 
 /**
@@ -191,33 +143,18 @@ export function assignWorkingCursorColors(
   records: readonly WorkingPresenceRecord[],
   options?: { readonly resolveActorName?: (record: WorkingPresenceRecord) => string | undefined },
 ): ReadonlyMap<string, string> {
-  const byActor = new Map<string, WorkingPresenceRecord>();
-  for (const record of records) {
-    // Keep resting Agent cursors in the color map so active <-> idle transitions
-    // never cause an Agent's ink color to shift or collide with a peer.
-    if (!isActiveWorkingPresenceVerb(record.verb) && record.actor.kind !== "agent") continue;
-    const key = workingPresenceActorKey(record.actor);
-    const prev = byActor.get(key);
-    if (!prev || record.since < prev.since) byActor.set(key, record);
-  }
-  const ordered = [...byActor.entries()].sort(
-    ([keyA, recA], [keyB, recB]) => recA.since - recB.since || keyA.localeCompare(keyB),
-  );
-  const usedSlots = new Set<number>();
+  const inputs = records.map((record) => ({
+    actorKey: workingPresenceActorKey(record.actor),
+    isAgent: record.actor.kind === "agent",
+    isActive: isActiveWorkingPresenceVerb(record.verb),
+    since: record.since,
+    resolvedName: options?.resolveActorName?.(record) ?? "",
+    actorName: record.actor.name ?? "",
+    actorId: record.actor.id,
+  }));
   const colors = new Map<string, string>();
-  for (const [actorKey, record] of ordered) {
-    const resolvedName = resolveWorkingActorDisplayName(record, options?.resolveActorName);
-    const preferred = preferredWorkingCursorSlot(actorKey, resolvedName);
-    let chosen = preferred;
-    for (let offset = 0; offset < WORKING_CURSOR_PALETTE.length; offset += 1) {
-      const candidate = (preferred + offset) % WORKING_CURSOR_PALETTE.length;
-      if (!usedSlots.has(candidate)) {
-        chosen = candidate;
-        break;
-      }
-    }
-    usedSlots.add(chosen);
-    colors.set(actorKey, WORKING_CURSOR_PALETTE[chosen]!);
+  for (const entry of wcAssignCursorColors(inputs)) {
+    colors.set(entry.actorKey, entry.color);
   }
   return colors;
 }
@@ -228,14 +165,7 @@ export function resolveWorkingCursorColor(
   actorColors?: ReadonlyMap<string, string>,
 ): string {
   const key = workingPresenceActorKey(actor);
-  return actorColors?.get(key) ?? WORKING_CURSOR_PALETTE[preferredWorkingCursorSlot(key, actor.name)]!;
-}
-
-function workingCursorColor(
-  record: WorkingPresenceRecord,
-  actorColors?: ReadonlyMap<string, string>,
-): string {
-  return resolveWorkingCursorColor(record.actor, actorColors);
+  return actorColors?.get(key) ?? wcResolveCursorColor(key, actor.name ?? "");
 }
 
 export interface CollaborativeInkRange {
@@ -253,71 +183,13 @@ export function collaborativeInkRange(previousBody: string | undefined, currentB
   if (previousBody === currentBody) return { start: 0, end: currentBody.length };
 
   const { prefix, suffix } = commonAffixLengths(previousBody, currentBody);
-
-  // If an in-place edit only deleted characters (empty span), place the caret at `start`.
   return cursorInkSpanBounds(currentBody.length, prefix, suffix);
-}
-
-export const MARKDOWN_CONTAINER_BLOCK_PREFIX_RE =
-  /^[ \t]*(?:>[ \t]*|(?:[-*+]|\d+[.)])[ \t]+(?:\[[ xX]\][ \t]+)?)/u;
-export const MARKDOWN_HEADING_BLOCK_PREFIX_RE = /^[ \t]*#{1,6}[ \t]+/u;
-export const MARKDOWN_CODE_FENCE_OPEN_RE = /^([ \t]*)(`{3,}|~{3,})[^\n]*(?:\n|$)/u;
-export const MARKDOWN_CODE_FENCE_CLOSE_RE = /^[ \t]*(`{3,}|~{3,})[ \t]*(?:\n|$)/u;
-
-const MARKDOWN_ESCAPABLE_RE = /^[\\`*_{}[\]()#+\-.!~|<>]/u;
-
-/**
- * If `rawText` at `idx` begins a Markdown inline link/image destination `](...)`
- * (balancing nested parentheses and skipping quoted titles/escapes), returns the
- * index immediately after the closing `)`; otherwise returns `-1`.
- */
-function skipMarkdownLinkDestinationForward(rawText: string, idx: number, limit: number): number {
-  if (idx + 1 >= rawText.length || rawText.charCodeAt(idx) !== 93 /* ] */ || rawText.charCodeAt(idx + 1) !== 40 /* ( */) {
-    return -1;
-  }
-  let pos = idx + 2;
-  let depth = 1;
-  while (pos < rawText.length && depth > 0) {
-    const ch = rawText.charCodeAt(pos);
-    if (ch === 92 /* \ */ && pos + 1 < rawText.length) {
-      pos += 2;
-      continue;
-    }
-    if (ch === 10 /* \n */) return -1;
-    if (ch === 40 /* ( */) depth += 1;
-    else if (ch === 41 /* ) */) depth -= 1;
-    pos += 1;
-  }
-  if (depth !== 0) return -1;
-  return pos <= limit ? pos : limit;
-}
-
-/**
- * Backward mirror of `skipMarkdownLinkDestinationForward`: if `idx` sits on the
- * closing `)` of a single-line Markdown inline link/image destination `](...)`
- * without crossing `floor`, returns the index before `]`; otherwise `-1`.
- */
-function skipMarkdownLinkDestinationBackward(rawText: string, idx: number, floor: number): number {
-  if (idx < 2 || rawText.charCodeAt(idx) !== 41 /* ) */) return -1;
-  let pos = idx - 1;
-  let depth = 1;
-  while (pos >= floor && depth > 0) {
-    const ch = rawText.charCodeAt(pos);
-    if (ch === 10 /* \n */) return -1;
-    if (ch === 41 /* ) */) depth += 1;
-    else if (ch === 40 /* ( */) depth -= 1;
-    pos -= 1;
-  }
-  if (depth !== 0 || pos < floor || rawText.charCodeAt(pos) !== 93 /* ] */) return -1;
-  return pos - 1;
 }
 
 /**
  * Maps a raw Markdown `[rawStart, rawEnd)` edit range onto the concatenated rendered
  * text of its HAST tree by aligning characters forward from the start and backward from
- * the end (skipping raw Markdown syntax such as `#`, `*`, `_`, `` ` ``, extra `\n`,
- * escaped punctuation, block list/quote/heading prefixes, code fences, and inline
- * link/image destinations `](...)`). Runs in O(n) with zero extra Markdown parsing.
+ * the end. Runs in O(n) with zero extra Markdown parsing.
  */
 export function mapRawRangeToRendered(
   rawText: string,
@@ -325,136 +197,10 @@ export function mapRawRangeToRendered(
   rawStart: number,
   rawEnd: number,
 ): CollaborativeInkRange {
-  if (rawStart <= 0 && rawEnd >= rawText.length) {
-    return { start: 0, end: renderedText.length };
-  }
-
-  let r = 0;
-  let v = 0;
-  let lineStart = true;
-  let fenceChar = "";
-  let fenceLen = 0;
-  let inlineCodeTicks = 0;
-  const clampedStart = Math.max(0, Math.min(rawStart, rawText.length));
-  while (r < clampedStart && v < renderedText.length) {
-    if (lineStart && inlineCodeTicks === 0) {
-      const rest = rawText.slice(r);
-      if (fenceLen > 0) {
-        const closeMatch = MARKDOWN_CODE_FENCE_CLOSE_RE.exec(rest);
-        if (closeMatch && closeMatch[1]![0] === fenceChar && closeMatch[1]!.length >= fenceLen) {
-          const nextR = r + closeMatch[0].length;
-          if (nextR > clampedStart) break;
-          r = nextR;
-          fenceChar = "";
-          fenceLen = 0;
-          lineStart = true;
-          continue;
-        }
-      } else {
-        const fenceMatch = MARKDOWN_CODE_FENCE_OPEN_RE.exec(rest);
-        if (fenceMatch) {
-          const nextR = r + fenceMatch[0].length;
-          if (nextR > clampedStart) break;
-          r = nextR;
-          fenceChar = fenceMatch[2]![0]!;
-          fenceLen = fenceMatch[2]!.length;
-          lineStart = true;
-          continue;
-        }
-        const headingMatch = MARKDOWN_HEADING_BLOCK_PREFIX_RE.exec(rest);
-        if (headingMatch) {
-          const nextR = r + headingMatch[0].length;
-          if (nextR > clampedStart) break;
-          r = nextR;
-          lineStart = false;
-          continue;
-        }
-        const containerMatch = MARKDOWN_CONTAINER_BLOCK_PREFIX_RE.exec(rest);
-        if (containerMatch) {
-          const nextR = r + containerMatch[0].length;
-          if (nextR > clampedStart) break;
-          r = nextR;
-          continue;
-        }
-      }
-    }
-    const rc = rawText.charCodeAt(r);
-    if (fenceLen === 0) {
-      if (rc === 96 /* ` */) {
-        let tickEnd = r;
-        while (tickEnd < rawText.length && rawText.charCodeAt(tickEnd) === 96) tickEnd += 1;
-        const tickCount = tickEnd - r;
-        if (inlineCodeTicks === 0) {
-          inlineCodeTicks = tickCount;
-          r = Math.min(tickEnd, clampedStart);
-          lineStart = false;
-          continue;
-        }
-        if (tickCount === inlineCodeTicks) {
-          inlineCodeTicks = 0;
-          r = Math.min(tickEnd, clampedStart);
-          lineStart = false;
-          continue;
-        }
-      }
-      if (inlineCodeTicks === 0) {
-        if (rc === 92 /* \ */ && r + 1 < clampedStart && MARKDOWN_ESCAPABLE_RE.test(rawText[r + 1]!)) {
-          r += 1;
-          lineStart = false;
-          continue;
-        }
-        if (rc === 93 /* ] */) {
-          const afterLink = skipMarkdownLinkDestinationForward(rawText, r, clampedStart);
-          if (afterLink >= 0) {
-            r = afterLink;
-            lineStart = false;
-            continue;
-          }
-        }
-      }
-    }
-    if (rc === renderedText.charCodeAt(v)) {
-      r += 1;
-      v += 1;
-      lineStart = rc === 10;
-    } else if (renderedText.charCodeAt(v) === 10 && rc !== 10) {
-      // HAST may insert a single structural newline between elements that wasn't at this raw char.
-      v += 1;
-    } else {
-      r += 1;
-      lineStart = rc === 10;
-    }
-  }
-  const start = v;
-
-  const clampedEnd = Math.max(clampedStart, Math.min(rawEnd, rawText.length));
-  if (clampedEnd >= rawText.length) {
-    return { start, end: renderedText.length };
-  }
-
-  let rb = rawText.length - 1;
-  let vb = renderedText.length - 1;
-  while (rb >= clampedEnd && vb >= start) {
-    const rbc = rawText.charCodeAt(rb);
-    if (rbc === 41 /* ) */) {
-      const beforeLink = skipMarkdownLinkDestinationBackward(rawText, rb, clampedEnd);
-      if (beforeLink >= clampedEnd - 1) {
-        rb = beforeLink;
-        continue;
-      }
-    }
-    if (rbc === renderedText.charCodeAt(vb)) {
-      rb -= 1;
-      vb -= 1;
-    } else if (renderedText.charCodeAt(vb) === 10 && rbc !== 10) {
-      vb -= 1;
-    } else {
-      rb -= 1;
-    }
-  }
-  const end = Math.max(start, vb + 1);
-  return { start, end };
+  const mapped = wcMapRawRangeToRendered(rawText, renderedText, rawStart, rawEnd);
+  return { start: mapped.start, end: mapped.end };
 }
+
 export interface WorkingCursorPresentationOptions {
   readonly resolveActorName?: (record: WorkingPresenceRecord) => string | undefined;
   readonly actorColors?: ReadonlyMap<string, string>;
@@ -477,7 +223,7 @@ export function collaborativeSelectionsForBlock(
     ranges.push({
       start: selection.selectionStart,
       end: selection.selectionEnd,
-      color: workingCursorColor(record, options?.actorColors),
+      color: resolveWorkingCursorColor(record.actor, options?.actorColors),
       actorId: record.actor.id,
       actorKind: record.actor.kind,
       label: resolveWorkingActorDisplayName(record, options?.resolveActorName),
@@ -488,16 +234,7 @@ export function collaborativeSelectionsForBlock(
 
 /** Formats elapsed time since `since` ms into compact `12s` / `3m 15s` / `1h 5m`. */
 export function formatWorkingCursorElapsed(since: number, now: number): string {
-  const totalSeconds = Math.max(0, Math.floor((now - since) / 1_000));
-  if (totalSeconds < 60) return `${totalSeconds}s`;
-  const totalMinutes = Math.floor(totalSeconds / 60);
-  const seconds = totalSeconds % 60;
-  if (totalMinutes < 60) {
-    return seconds > 0 ? `${totalMinutes}m ${seconds}s` : `${totalMinutes}m`;
-  }
-  const hours = Math.floor(totalMinutes / 60);
-  const minutes = totalMinutes % 60;
-  return minutes > 0 ? `${hours}h ${minutes}m` : `${hours}h`;
+  return wcFormatElapsed(since, now);
 }
 
 export interface WorkingCursorViewportPartition {
@@ -582,62 +319,29 @@ export function resolveRecentOffscreenUpdateActor(
   readonly name: string;
   readonly face?: FaceOf;
 } | null {
-  const viewerUserId = currentUserIdentityId.replace(/^user:/, "");
-  if (kind === "edited" && row.editedBy) {
-    if (row.editedBy.kind === "agent") {
-      const actorId = (
-        row.editedBy.instanceId
-        || row.editedBy.identityId
-        || row.editedBy.agentName
-        || row.editedBy.label
-        || row.senderInstanceId
-        || row.senderId
-        || row.author
-      ).trim();
-      if (!actorId) return null;
-      const name = (row.editedBy.label || row.editedBy.agentName || row.author || "Agent").trim();
-      const sameAuthor = row.senderKind === "agent" && (row.senderInstanceId === actorId || row.senderId === actorId);
-      return {
-        actorKey: `agent:${actorId}`,
-        actorKind: "agent",
-        actorId,
-        name,
-        ...(sameAuthor ? { face: row.face } : {}),
-      };
-    }
-    if (row.editedBy.kind === "user") {
-      const editorId = (row.editedBy.userId || row.editedBy.identityId || "").replace(/^user:/, "").trim();
-      if (editorId && viewerUserId && editorId === viewerUserId) return null;
-      const actorId = editorId || row.editedBy.label?.trim() || row.author;
-      if (!actorId) return null;
-      const name = (row.editedBy.label || row.author || "Member").trim();
-      const sameAuthor = row.senderKind === "user" && row.senderId?.replace(/^user:/, "") === actorId;
-      return {
-        actorKey: `user:${actorId}`,
-        actorKind: "user",
-        actorId,
-        name,
-        ...(sameAuthor ? { face: row.face } : {}),
-      };
-    }
-  }
-  if (row.own) return null;
-  if (row.senderKind !== "user" && row.senderKind !== "agent") return null;
-  if (row.senderKind === "user") {
-    const senderId = row.senderId?.replace(/^user:/, "");
-    if (senderId && viewerUserId && senderId === viewerUserId) return null;
-  }
-  const actorKind: "agent" | "user" = row.senderKind;
-  const actorId = actorKind === "agent"
-    ? (row.senderInstanceId || row.senderId || row.author)
-    : (row.senderId?.replace(/^user:/, "") || row.author);
-  if (!actorId) return null;
+  const resolved = wcResolveRecentOffscreenActor({
+    isEdited: kind === "edited",
+    own: Boolean(row.own),
+    senderKind: row.senderKind ?? "",
+    senderId: row.senderId ?? "",
+    senderInstanceId: row.senderInstanceId ?? "",
+    author: row.author,
+    hasEditedBy: Boolean(row.editedBy),
+    editedByKind: row.editedBy?.kind ?? "",
+    editedByUserId: row.editedBy?.userId ?? "",
+    editedByIdentityId: row.editedBy?.identityId ?? "",
+    editedByInstanceId: row.editedBy?.instanceId ?? "",
+    editedByLabel: row.editedBy?.label ?? "",
+    editedByAgentName: row.editedBy?.agentName ?? "",
+    currentUserIdentityId,
+  });
+  if (!resolved) return null;
   return {
-    actorKey: `${actorKind}:${actorId}`,
-    actorKind,
-    actorId,
-    name: row.author,
-    face: row.face,
+    actorKey: resolved.actorKey,
+    actorKind: resolved.actorKind === "agent" ? "agent" : "user",
+    actorId: resolved.actorId,
+    name: resolved.name,
+    ...(resolved.keepRowFace ? { face: row.face } : {}),
   };
 }
 
@@ -674,49 +378,20 @@ export function layoutOffscreenCursorOffsets(
   const gap = Math.max(0, options.gapPx ?? 6);
   const reserveRight = Math.max(0, options.reserveRightPx ?? 0);
   const availableWidth = Math.max(0, trackWidth - reserveRight);
-  const widths = items.map((item) => Math.max(0, item.width));
-  const totalNeeded = widths.reduce((sum, w) => sum + w, 0) + gap * Math.max(0, items.length - 1);
-
-  if (availableWidth <= 0 || totalNeeded > availableWidth) {
-    return { positioned: false, offsets };
-  }
-
   const entries = items.map((item, priority) => {
     const width = Math.max(0, item.width);
-    const desiredX = cursorClampAnchorX(item.anchorX, width, availableWidth);
-    return { key: item.key, width, desiredX, priority, x: desiredX };
+    return {
+      key: item.key,
+      width,
+      desiredX: cursorClampAnchorX(item.anchorX, width, availableWidth),
+      priority,
+    };
   });
-
-  entries.sort((a, b) => a.desiredX - b.desiredX || a.priority - b.priority);
-
-  // Pass 1: push right to eliminate overlaps.
-  for (let i = 1; i < entries.length; i += 1) {
-    const prev = entries[i - 1]!;
-    const cur = entries[i]!;
-    const minX = prev.x + prev.width + gap;
-    if (cur.x < minX) cur.x = minX;
+  const laidOut = wcLayoutOffscreenCursorOffsets(entries, availableWidth, gap);
+  for (const o of laidOut.offsets) {
+    offsets.set(o.key, o.x);
   }
-
-  // Pass 2: pull left if the right tail overflowed availableWidth.
-  const last = entries[entries.length - 1]!;
-  if (last.x + last.width > availableWidth) {
-    last.x = Math.max(0, availableWidth - last.width);
-    for (let i = entries.length - 2; i >= 0; i -= 1) {
-      const cur = entries[i]!;
-      const next = entries[i + 1]!;
-      const maxX = next.x - cur.width - gap;
-      if (cur.x > maxX) cur.x = Math.max(0, maxX);
-    }
-  }
-
-  for (const entry of entries) {
-    offsets.set(entry.key, Math.round(entry.x));
-  }
-  return { positioned: true, offsets };
-}
-
-function offscreenActorPriority(item: { waitingOnViewer: boolean; verb?: string; active: boolean }): number {
-  return cursorOffscreenPriority(item.waitingOnViewer, item.verb, item.active);
+  return { positioned: laidOut.positioned, offsets };
 }
 
 /**
@@ -757,7 +432,6 @@ export function buildOffscreenActivityItems(params: {
       { kind: record.actor.kind, id: record.actor.id, name: displayName },
       actorColors,
     );
-    const anchorX = anchorXByActor?.get(actorKey) ?? 0;
     byActor.set(actorKey, {
       verb: record.verb,
       item: {
@@ -773,7 +447,7 @@ export function buildOffscreenActivityItems(params: {
         color,
         waitingOnViewer,
         active: record.verb !== "waiting" && record.verb !== "reading",
-        anchorX,
+        anchorX: anchorXByActor?.get(actorKey) ?? 0,
         since: record.since,
       },
     });
@@ -810,14 +484,16 @@ export function buildOffscreenActivityItems(params: {
     }
   }
 
-  return [...byActor.values()]
-    .sort((a, b) => (
-      offscreenActorPriority({ waitingOnViewer: b.item.waitingOnViewer, verb: b.verb, active: b.item.active })
-      - offscreenActorPriority({ waitingOnViewer: a.item.waitingOnViewer, verb: a.verb, active: a.item.active })
-      || b.item.since - a.item.since
-      || a.item.actorKey.localeCompare(b.item.actorKey)
-    ))
-    .map((entry) => entry.item);
+  const values = [...byActor.values()];
+  const sortedIndices = wcSortOffscreenItems(
+    values.map((entry, index) => ({
+      index,
+      priority: cursorOffscreenPriority(entry.item.waitingOnViewer, entry.verb, entry.item.active),
+      since: entry.item.since,
+      actorKey: entry.item.actorKey,
+    })),
+  );
+  return sortedIndices.map((idx) => values[idx]!.item);
 }
 
 export interface BlockVerticalBounds {
@@ -882,7 +558,6 @@ export function partitionWorkingCursorsByViewport(
   };
 }
 
-/** Maps active Agent and remote Human working cursors by target `blockId`. */
 interface WorkingCursorStoreOptions {
   now?: () => number;
 }
@@ -890,7 +565,6 @@ interface WorkingCursorStoreOptions {
 /**
  * Single-stream functional channel attention reader fed EXCLUSIVELY by Hub's
  * authoritative `working_presence` frames (`createChannelFrameStream`).
- * Zero dual-track `receiveLive`, zero debounce timer state machine, zero mutable Map state.
  */
 export function createWorkingCursorStore(options: WorkingCursorStoreOptions = {}) {
   let live: { channelId: string | null; ids: ReadonlySet<string>; rosterKnown: boolean } = {
@@ -953,8 +627,6 @@ export function createWorkingCursorStore(options: WorkingCursorStoreOptions = {}
       const evictionChanged = parsed ? updateEvictionForRecord(parsed) : false;
       const before = stream.records();
       stream.receive(frame);
-      // If an explicit unanchored eviction arrived for an online Agent that hadn't sent
-      // an earlier frame yet, force a subscriber tick so Exact-1 online fallback clears immediately.
       if (evictionChanged && stream.records() === before) {
         stream.transform((records) => [...records]);
       }
@@ -978,19 +650,16 @@ export function createWorkingCursorStore(options: WorkingCursorStoreOptions = {}
       live = { channelId, ids, rosterKnown };
       if (channelId !== stream.focusedChannelId()) return;
       if (evictedAgents.size > 0) {
-        // Clear eviction markers for any Agent that re-joined or left the roster.
-        let changedEviction = false;
-        const nextEvicted = new Set<string>();
-        for (const id of evictedAgents) {
-          const rejoined = ids.has(id) && prevIds !== undefined && !prevIds.has(id);
-          if (!ids.has(id) || rejoined) {
-            changedEviction = true;
-          } else {
-            nextEvicted.add(id);
-          }
-        }
-        if (changedEviction) {
-          evictedAgents = nextEvicted.size === 0 ? emptyEvictedAgents : nextEvicted;
+        const reconciled = wcReconcileEvictions(
+          [...evictedAgents],
+          prevIds !== undefined,
+          prevIds ? [...prevIds] : [],
+          [...ids],
+        );
+        if (reconciled.changed) {
+          evictedAgents = reconciled.evictedIds.length === 0
+            ? emptyEvictedAgents
+            : new Set(reconciled.evictedIds);
         }
       }
       if (names) {
