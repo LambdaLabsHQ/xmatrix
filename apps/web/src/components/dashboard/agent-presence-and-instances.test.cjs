@@ -15,6 +15,11 @@ const {
 
 const { installTypeScriptRequire } = require("./typescript-require.cjs");
 installTypeScriptRequire();
+const {
+  pemChooseIncomingAuthority,
+  pemIsPeerChannelSnapshotStale,
+  pemParseChannelRevision,
+} = require("#mbt/page_editor_models");
 
 const {
   FIXTURE_AGENT_REGISTRATION,
@@ -169,7 +174,13 @@ const shellFns = loadShellFunctions(
   shellModules,
   SHELL_FN_NAMES,
   "exports.mergeChannels = mergeChannels; exports.commitCatalogChannels = commitCatalogChannels;",
-  { previewTime, QUOTA_DISPLAY_ORDER: ["5h", "1w", "2h", "1mo"] },
+  {
+    previewTime,
+    QUOTA_DISPLAY_ORDER: ["5h", "1w", "2h", "1mo"],
+    pemChooseIncomingAuthority,
+    pemIsPeerChannelSnapshotStale,
+    pemParseChannelRevision,
+  },
 );
 
 const {
