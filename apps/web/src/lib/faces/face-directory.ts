@@ -63,10 +63,24 @@ export function createFaceDirectory(options: FaceDirectoryOptions = {}) {
   let cancelSave: Disposer | null = null;
   let restored = false;
   let accountId: string | null = null;
+  let storageBound = false;
 
   const storageKey = () => (accountId ? `${STORAGE_KEY}:${accountId}` : STORAGE_KEY);
 
+  const ensureCrossTabSync = () => {
+    if (storageBound || typeof window === "undefined" || typeof window.addEventListener !== "function") return;
+    storageBound = true;
+    window.addEventListener("storage", (event: StorageEvent) => {
+      if (event.key !== storageKey() && event.key !== STORAGE_KEY && event.key !== null) return;
+      entries.clear();
+      restored = false;
+      if (event.newValue !== null) restore();
+      notify();
+    });
+  };
+
   const restore = () => {
+    ensureCrossTabSync();
     if (restored) return;
     restored = true;
     for (const [key, entry] of readStoredFaces(storageKey())) entries.set(key, entry);

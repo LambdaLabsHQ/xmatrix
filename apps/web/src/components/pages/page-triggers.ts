@@ -1,6 +1,7 @@
 import { pageSchema } from "@xmatrix/protocol/page-document";
 import { type Command, type EditorState, Plugin, PluginKey, TextSelection } from "prosemirror-state";
 import { findActiveReference } from "../dashboard/reference-complete";
+import { sealDocumentCommand } from "../document/document-transaction";
 
 /**
  * What typing at the caret has opened on a page, as in the composer: `/` the
@@ -46,7 +47,7 @@ export function pageTriggerAt(state: EditorState): PageTrigger | null {
     : { kind: "channel", from: at(reference.start), to: $from.pos, query: reference.query };
 }
 
-export function pageTriggers(): Plugin<PageTrigger | null> {
+export function pageTriggers(isImeBusy?: () => boolean): Plugin<PageTrigger | null> {
   return new Plugin<PageTrigger | null>({
     key: triggersKey,
     state: {
@@ -54,6 +55,7 @@ export function pageTriggers(): Plugin<PageTrigger | null> {
       apply: (tr, value, _old, state) => {
         const meta = tr.getMeta(triggersKey) as PageTrigger | "close" | undefined;
         if (meta === "close") return null;
+        if (isImeBusy?.()) return null;
         if (meta) return meta;
         if (!tr.docChanged && !tr.selectionSet) return value;
         return pageTriggerAt(state);
@@ -69,14 +71,19 @@ export function pageTriggers(): Plugin<PageTrigger | null> {
 export function insertReference(trigger: PageTrigger, token: string): Command {
   return (state, dispatch) => {
     if (dispatch) {
-      const $to = state.doc.resolve(trigger.to);
+      const live = triggersKey.getState(state);
+      const active = live && live.kind === trigger.kind ? live : trigger;
+      const docSize = state.doc.content.size;
+      const from = Math.max(0, Math.min(active.from, docSize));
+      const to = Math.max(from, Math.min(active.to, docSize));
+      const $to = state.doc.resolve(to);
       const after = $to.parent.textBetween($to.parentOffset, $to.parent.content.size, undefined, "￼");
-      const closing = trigger.kind === "page" ? /^\s*(\]\]|】】)/u.exec(after)?.[0].length ?? 0 : 0;
+      const closing = active.kind === "page" ? /^\s*(\]\]|】】)/u.exec(after)?.[0].length ?? 0 : 0;
       const spacer = /^[ \t]/u.test(after.slice(closing)) ? "" : " ";
-      const tr = state.tr.insertText(token + spacer, trigger.from, trigger.to + closing);
+      const tr = state.tr.insertText(token + spacer, from, Math.min(docSize, to + closing));
       // Past the space, so the reference reads as its chip.
-      tr.setSelection(TextSelection.create(tr.doc, trigger.from + token.length + 1));
-      dispatch(tr.setMeta(triggersKey, "close").scrollIntoView());
+      tr.setSelection(TextSelection.create(tr.doc, Math.min(tr.doc.content.size, from + token.length + 1)));
+      dispatch(sealDocumentCommand(tr.setMeta(triggersKey, "close").scrollIntoView()));
     }
     return true;
   };

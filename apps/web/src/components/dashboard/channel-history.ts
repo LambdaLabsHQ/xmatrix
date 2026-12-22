@@ -479,8 +479,24 @@ function withHeldJudgments<T extends ChannelHistoryLike>(held: T, incoming: T): 
   if (held.commandResult && incoming.commandResult) incoming = {
     ...incoming, commandResult: mergeCommandResults(held.commandResult, incoming.commandResult),
   };
-  const kept = HUB_JUDGMENTS.filter((key) => (held as Record<string, unknown>)[key] !== undefined &&
-    (incoming as Record<string, unknown>)[key] === undefined);
+  const kept = HUB_JUDGMENTS.filter((key) => {
+    const heldVal = (held as Record<string, unknown>)[key];
+    const incomingVal = (incoming as Record<string, unknown>)[key];
+    if (heldVal === undefined) return false;
+    if (incomingVal === undefined) return true;
+    // Preserve held attachments when a partial equal/older-version echo arrives with `attachments: []`.
+    if (
+      key === "attachments"
+      && Array.isArray(heldVal) && heldVal.length > 0
+      && Array.isArray(incomingVal) && incomingVal.length === 0
+      && (incomingIsOlderEdit
+        || ((incoming as { entityVersion?: number }).entityVersion ?? 0)
+          <= ((held as { entityVersion?: number }).entityVersion ?? 0))
+    ) {
+      return true;
+    }
+    return false;
+  });
   const heldPrevBody = (held as { previousBody?: unknown }).previousBody;
   const incomingPrevBody = (incoming as { previousBody?: unknown }).previousBody;
   const heldBody = (held as { body?: unknown }).body;

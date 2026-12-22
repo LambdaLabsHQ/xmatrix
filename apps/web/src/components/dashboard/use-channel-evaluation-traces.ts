@@ -7,7 +7,9 @@ import {
   type BlockEvaluationTraceRecord,
   type ChannelEvaluationTracesResponse,
 } from "@xmatrix/protocol";
+import { useAuth } from "@/lib/auth-context";
 import { xmatrixHubRead } from "@/lib/query/hub-read";
+import { channelEvaluationTracesQueryKey } from "./channel-open-bundle-cache";
 import { usePostPaintScopeReady } from "./use-post-paint-scope-ready";
 
 const EMPTY_TRACES: readonly BlockEvaluationTraceRecord[] = [];
@@ -17,9 +19,11 @@ export function useChannelEvaluationTraces(
   token: string | null | undefined,
   enabled = true,
 ): readonly BlockEvaluationTraceRecord[] {
+  const { user } = useAuth();
+  const userId = user?.id ?? "anonymous";
   const postPaintReady = usePostPaintScopeReady(channelId, Boolean(enabled && channelId && token));
   const query = useQuery({
-    queryKey: ["channel-evaluation-traces", channelId],
+    queryKey: channelEvaluationTracesQueryKey(userId, channelId ?? ""),
     enabled: postPaintReady,
     staleTime: 60_000,
     retry: false,

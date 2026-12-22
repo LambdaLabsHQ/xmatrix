@@ -1,21 +1,29 @@
 import type { Node as DocNode } from "prosemirror-model";
 import { PluginKey, TextSelection, type EditorState, type Transaction } from "prosemirror-state";
+import { Decoration, DecorationSet } from "prosemirror-view";
 import { pageSchema } from "@xmatrix/protocol/page-document";
 
 /**
- * A file pasted into a page is stored by its content hash, and that hash is
- * also what an image already on the page is named. The hash therefore cannot
- * say which nodes a paste added: a failed upload of a file the page already
- * shows would delete every copy, including someone else's. A paste owns the
- * nodes it inserted. Later edits move those positions; membership never
- * follows the hash.
+ * A file pasted or dropped into a page stays strictly in local L0 editor state
+ * (a ProseMirror widget decoration whose position tracks edits via `tr.mapping`)
+ * until hashing and upload succeed. Only after the Hub accepts the blob does
+ * the page insert the real `xmatrix:page-media/<sha-256>.<ext>` node into L3
+ * `Y.Doc`, so failed or abandoned uploads never pollute collaborative history.
  */
-export interface MediaHold {
-  id: string;
-  src: string;
-  from: number;
-  to: number;
+export interface PendingMediaPlaceholder {
+  readonly id: string;
+  readonly pos: number;
+  readonly atEnd?: boolean;
+  readonly name: string;
+  readonly previewUrl: string;
+  readonly video: boolean;
+  readonly progress: number;
 }
+
+type PendingMediaMeta =
+  | { readonly kind: "add"; readonly items: readonly PendingMediaPlaceholder[] }
+  | { readonly kind: "progress"; readonly id: string; readonly progress: number }
+  | { readonly kind: "remove"; readonly id: string };
 
 /** One writer's preview of a file, shared by every paste of that file still showing it. */
 export interface LocalMedia {
@@ -26,73 +34,96 @@ export interface LocalMedia {
   holders: number;
 }
 
-export const pageMediaOwnKey = new PluginKey<MediaHold[]>("pageMediaOwn");
-const pageMediaDropKey = new PluginKey<string>("pageMediaDrop");
+export const pageMediaOwnKey = new PluginKey<PendingMediaPlaceholder[]>("pageMediaOwn");
 
 export function pageMediaOwnSpec() {
   return {
-    init(): MediaHold[] {
+    init(): PendingMediaPlaceholder[] {
       return [];
     },
-    apply(tr: Transaction, holds: MediaHold[]): MediaHold[] {
-      // Positions stored on an insert are already in that transaction's document.
-      let next = holds.flatMap((hold) => {
-        const from = tr.mapping.map(hold.from, -1);
-        const to = tr.mapping.map(hold.to, 1);
-        return from < to ? [{ ...hold, from, to }] : [];
-      });
-      const added = tr.getMeta(pageMediaOwnKey) as MediaHold[] | undefined;
-      if (added?.length) next = next.concat(added);
-      const dropped = tr.getMeta(pageMediaDropKey) as string | undefined;
-      if (dropped) next = next.filter((hold) => hold.id !== dropped);
-      return next;
+    apply(tr: Transaction, pending: PendingMediaPlaceholder[]): PendingMediaPlaceholder[] {
+      let next = tr.docChanged
+        ? pending.map((item) => ({
+            ...item,
+            pos: item.atEnd
+              ? tr.doc.content.size
+              : Math.max(0, Math.min(tr.mapping.map(item.pos, 1), tr.doc.content.size)),
+          }))
+        : pending;
+      const meta = tr.getMeta(pageMediaOwnKey) as PendingMediaMeta | undefined;
+      if (!meta) return next;
+      if (meta.kind === "add") {
+        return [...next, ...meta.items];
+      }
+      if (meta.kind === "progress") {
+        return next.map((item) => (item.id === meta.id ? { ...item, progress: meta.progress } : item));
+      }
+      return next.filter((item) => item.id !== meta.id);
     },
   };
 }
 
-/**
- * Records the image nodes `tr` just inserted across `range` (positions in the
- * document before `tr`) as owned by those pastes, in order. A node already in
- * the range is not owned: only as many images as were inserted, and only when
- * each one's src is the paste's.
- */
-export function rememberOwnedImages(
-  tr: Transaction,
-  range: { from: number; to: number },
-  items: readonly { id: string; src: string }[],
-): void {
-  const from = tr.mapping.map(range.from, -1);
-  const to = tr.mapping.map(range.to, 1);
-  const owns: MediaHold[] = [];
-  let index = 0;
-  if (from < to) {
-    tr.doc.nodesBetween(from, to, (node, pos) => {
-      if (index >= items.length || node.type !== pageSchema.nodes.image) return;
-      const item = items[index];
-      if (!item || node.attrs.src !== item.src) return false;
-      index += 1;
-      owns.push({ id: item.id, src: item.src, from: pos, to: pos + node.nodeSize });
-      return false;
-    });
-  }
-  const prior = tr.getMeta(pageMediaOwnKey) as MediaHold[] | undefined;
-  tr.setMeta(pageMediaOwnKey, [...(prior ?? []), ...owns]);
+export function addPendingMediaPlaceholders(
+  state: EditorState,
+  items: readonly PendingMediaPlaceholder[],
+): Transaction {
+  return state.tr.setMeta(pageMediaOwnKey, { kind: "add", items } satisfies PendingMediaMeta);
 }
 
-/** Removes the nodes one paste still owns. An image that moved or was replaced is left where it is. */
-export function dropOwnedMedia(state: EditorState, id: string): Transaction {
-  const holds = (pageMediaOwnKey.getState(state) ?? []).filter((hold) => hold.id === id);
-  let tr = state.tr;
-  for (const hold of [...holds].sort((left, right) => right.from - left.from)) {
-    const from = tr.mapping.map(hold.from, -1);
-    const to = tr.mapping.map(hold.to, 1);
-    const node: DocNode | null = from < to ? tr.doc.nodeAt(from) : null;
-    if (node?.type === pageSchema.nodes.image && node.attrs.src === hold.src && from + node.nodeSize === to) {
-      tr = tr.delete(from, to);
-    }
-  }
-  tr.setMeta(pageMediaDropKey, id);
-  return tr;
+export function updatePendingMediaProgress(
+  state: EditorState,
+  id: string,
+  progress: number,
+): Transaction {
+  return state.tr.setMeta(pageMediaOwnKey, { kind: "progress", id, progress } satisfies PendingMediaMeta);
+}
+
+export function removePendingMediaPlaceholder(state: EditorState, id: string): Transaction {
+  return state.tr.setMeta(pageMediaOwnKey, { kind: "remove", id } satisfies PendingMediaMeta);
+}
+
+export function attachRemovePendingMediaMeta(tr: Transaction, id: string): Transaction {
+  return tr.setMeta(pageMediaOwnKey, { kind: "remove", id } satisfies PendingMediaMeta);
+}
+
+export function findPendingMediaPlaceholder(
+  state: EditorState,
+  id: string,
+): PendingMediaPlaceholder | undefined {
+  return (pageMediaOwnKey.getState(state) ?? []).find((item) => item.id === id);
+}
+
+export function buildPendingMediaDecorations(state: EditorState): DecorationSet {
+  const pending = pageMediaOwnKey.getState(state) ?? [];
+  if (pending.length === 0) return DecorationSet.empty;
+  const widgets = pending.map((item) => {
+    const pos = item.atEnd ? state.doc.content.size : Math.max(0, Math.min(item.pos, state.doc.content.size));
+    return Decoration.widget(
+      pos,
+      () => {
+        const frame = document.createElement("span");
+        frame.className = "page-media";
+        frame.contentEditable = "false";
+        frame.dataset.testid = "page-media-pending";
+        frame.dataset.uploading = String(item.progress);
+        const el = item.video ? document.createElement("video") : document.createElement("img");
+        el.src = item.previewUrl;
+        if (el instanceof HTMLVideoElement) {
+          el.muted = true;
+          el.playsInline = true;
+          el.preload = "metadata";
+          if (item.name) el.title = item.name;
+        } else {
+          el.alt = item.name;
+          el.draggable = false;
+        }
+        frame.append(el);
+        return frame;
+      },
+      { side: 1, ignoreSelection: true, key: `pending-media:${item.id}:${item.progress}` },
+    );
+  });
+  return DecorationSet.create(state.doc, widgets);
 }
 
 /** Keeps one preview per file. Another paste of the same file counts as another holder. */
@@ -104,19 +135,6 @@ export function retainPageMedia(local: Map<string, LocalMedia>, name: string, op
   }
   held.holders += 1;
   return held;
-}
-
-/** Drops one paste's claim on a preview, and the blob when no paste still draws it. */
-export function releasePageMedia(
-  local: Map<string, LocalMedia>,
-  name: string,
-  held: LocalMedia,
-  revoke: (url: string) => void,
-): void {
-  held.holders = Math.max(0, held.holders - 1);
-  if (held.holders > 0 || local.get(name) !== held) return;
-  local.delete(name);
-  revoke(held.url);
 }
 
 function findFirstTitleHeading(doc: DocNode): { pos: number; end: number; index: number } | null {

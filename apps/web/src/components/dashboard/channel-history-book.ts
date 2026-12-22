@@ -463,7 +463,9 @@ export function createHistoryBook(limits: HistoryBookLimits, now: () => number =
       const head = Math.max(held?.historyHeadSequence ?? 0, newestSequence(held?.messages ?? []));
       const appends = held ? incoming.filter(row => (row.sequence ?? 0) > head
         && !held.messages.some(existing => existing.messageId === row.messageId)) : incoming;
-      return appends.length ? mergeRows(channelId, appends, held?.hasOlderMessages ?? hasMore) : held;
+      if (!appends.length) return held;
+      return mergeRows(channelId, appends, held?.hasOlderMessages ?? hasMore,
+        held ? undefined : { contentRevision: null, provisional: true });
     },
     /** One socket edit can prove exactly one revision, including an edit outside this window. */
     applySocketUpdate(input: HistoryEdit): HistoryWindow | undefined {
@@ -508,11 +510,24 @@ export function createHistoryBook(limits: HistoryBookLimits, now: () => number =
         || version < (row.entityVersion ?? 0) || (version === row.entityVersion && body !== row.body)) return;
       mergeRows(channelId, [{ ...row, body, entityVersion: version }]);
     },
-    settleFlush(channelId: string, messageId: string, opId: string, failure?: FlowFailure) {
+    settleFlush(channelId: string, messageId: string, opId: string | null, failure?: FlowFailure) {
       const change = edits.get(channelId, messageId);
-      if (!opId || change?.flushId !== opId || change.status !== "saving") return;
-      if (failure) edits.fail(change, failure);
-      else edits.forget(channelId, messageId);
+      if (!change || change.status !== "saving") return;
+      if (opId !== null) {
+        if (!opId || change.flushId !== opId) return;
+      } else if (!failure) {
+        return;
+      }
+      if (failure) {
+        edits.fail(change, failure);
+      } else {
+        const saved = windows.get(channelId)?.messages.find((row) => row.messageId === messageId);
+        if (!saved || (change.recalledAt ? !saved.recalledAt : rebaseFlowBody(change, saved.body).body !== saved.body)) {
+          edits.fail(change, "conflict");
+        } else {
+          edits.forget(channelId, messageId);
+        }
+      }
       changed(channelId);
     },
     /** Publish before starting I/O. Only this operation may report its result. */

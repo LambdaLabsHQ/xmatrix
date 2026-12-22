@@ -6,6 +6,7 @@ import {
 } from "@xmatrix/protocol";
 import { useCallback, useEffect, useLayoutEffect, useMemo, useState } from "react";
 import { xmatrixApiRequest } from "@/lib/query/api-client";
+import { isChannelRevokedOrMissingError } from "@/components/dashboard/use-channel-catalog-paging";
 import { subscribeSpaceLiveEvents } from "../voice/space-live-events";
 import { applySavedComment, projectDocumentComments } from "./document-comments";
 import type { InlineCommentCollection } from "../dashboard/reduction-request";
@@ -151,7 +152,11 @@ export function useSourceComments(
     };
     void xmatrixApiRequest<{ comments: ChannelDocumentCommentView[] }>({
       url: WEB_PROXY_ROUTES.channel_document_comments(scope.channelId), token: scope.token, signal,
-    }).then(response => replace(Array.isArray(response.comments) ? response.comments : [])).catch(() => replace([]));
+    }).then(response => replace(Array.isArray(response.comments) ? response.comments : [])).catch((error) => {
+      // Preserve previously rendered comments on transient network/5xx errors (`D3-F17`);
+      // only clear on authoritative 401/403/404 denial/removal.
+      if (isChannelRevokedOrMissingError(error)) replace([]);
+    });
     return () => controller.abort();
   }, [scope, generation, contentRevision]);
   const inlineComments = useMemo(() => scope && snapshot.scope === scope

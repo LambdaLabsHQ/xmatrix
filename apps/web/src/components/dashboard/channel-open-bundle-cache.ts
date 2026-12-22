@@ -145,8 +145,27 @@ interface ChannelSidecarRevisionWatermark {
   readonly contentRevision: number;
 }
 
+export function channelEvaluationTracesQueryKey(userId: string, channelId: string) {
+  return xmatrixQueryKeys.domain({ userId }, "channel-evaluation-traces", [channelId]);
+}
+
+export function channelOutlineQueryKey(userId: string, channelId: string) {
+  return xmatrixQueryKeys.domain({ userId }, "channel-outline", [channelId]);
+}
+
 function channelSidecarRevisionKey(userId: string, channelId: string) {
   return ["channel-open-bundle-sidecar-revision", userId, channelId] as const;
+}
+
+function setSidecarIfNotStale<T>(
+  queryClient: QueryClient,
+  queryKey: readonly unknown[],
+  data: T,
+  updatedAt: number,
+): void {
+  const existing = queryClient.getQueryState(queryKey);
+  if (existing && existing.dataUpdatedAt > updatedAt) return;
+  queryClient.setQueryData(queryKey, data, { updatedAt });
 }
 
 /**
@@ -367,10 +386,11 @@ export function applyChannelOpenBundleToCaches(
   }
 
   if (Array.isArray(bundle.evaluationTraces)) {
-    queryClient.setQueryData(
-      ["channel-evaluation-traces", channelId],
+    setSidecarIfNotStale(
+      queryClient,
+      channelEvaluationTracesQueryKey(userId, channelId),
       bundle.evaluationTraces,
-      { updatedAt: now },
+      now,
     );
   }
 
@@ -392,33 +412,37 @@ export function applyChannelOpenBundleToCaches(
         ownerUserId: grant.ownerUserId,
         ...(typeof grant.agentName === "string" && grant.agentName ? { agentName: grant.agentName } : {}),
       };
-      queryClient.setQueryData(
+      setSidecarIfNotStale(
+        queryClient,
         ["cross-space-read-grant", userId, request.spaceId, request.grantId],
         raw,
-        { updatedAt: now },
+        now,
       );
       return [request];
     });
-    queryClient.setQueryData(
+    setSidecarIfNotStale(
+      queryClient,
       ["channel-pending-cross-space-reads", userId, channelId],
       mapped,
-      { updatedAt: now },
+      now,
     );
   }
 
   if (Array.isArray(bundle.connectorActionRequests)) {
-    queryClient.setQueryData(
+    setSidecarIfNotStale(
+      queryClient,
       ["connector-action-approvals", userId, channelId],
       bundle.connectorActionRequests,
-      { updatedAt: now },
+      now,
     );
   }
 
   if (bundle.outline && Array.isArray(bundle.outline.entries)) {
-    queryClient.setQueryData(
-      ["channel-outline", channelId],
+    setSidecarIfNotStale(
+      queryClient,
+      channelOutlineQueryKey(userId, channelId),
       bundle.outline.entries,
-      { updatedAt: now },
+      now,
     );
   }
 
@@ -427,10 +451,11 @@ export function applyChannelOpenBundleToCaches(
   if (bundle.privateConnectorResults) {
     for (const [messageId, state] of Object.entries(bundle.privateConnectorResults)) {
       if (!state || (state.status !== "ok" && state.status !== "unavailable")) continue;
-      queryClient.setQueryData(
+      setSidecarIfNotStale(
+        queryClient,
         privateConnectorResultQueryKey(userId, channelId, messageId),
         state,
-        { updatedAt: now },
+        now,
       );
     }
   }
@@ -786,12 +811,15 @@ export function purgeProvisionalChannelSidecars(
   purgeStaleChannelPageEdits(queryClient, userId, channelId);
   if (!userId || !channelId) return;
   const identity = { userId };
+  queryClient.removeQueries({ queryKey: channelSidecarRevisionKey(userId, channelId) });
   queryClient.removeQueries({ queryKey: xmatrixQueryKeys.domain(identity, "conversation-memory-cursor-trail", [channelId]) });
+  queryClient.removeQueries({ queryKey: xmatrixQueryKeys.domain(identity, "private-connector-result", [channelId]) });
   if (spaceId) {
     queryClient.removeQueries({ queryKey: xmatrixQueryKeys.domain(identity, "conversation-page-links", [spaceId, channelId]) });
+    queryClient.removeQueries({ queryKey: ["cross-space-read-grant", userId, spaceId] });
   }
-  queryClient.removeQueries({ queryKey: ["channel-outline", channelId] });
-  queryClient.removeQueries({ queryKey: ["channel-evaluation-traces", userId, channelId] });
+  queryClient.removeQueries({ queryKey: channelOutlineQueryKey(userId, channelId) });
+  queryClient.removeQueries({ queryKey: channelEvaluationTracesQueryKey(userId, channelId) });
   queryClient.removeQueries({ queryKey: ["channel-pending-cross-space-reads", userId, channelId] });
   queryClient.removeQueries({ queryKey: ["connector-action-approvals", userId, channelId] });
 }
@@ -979,7 +1007,7 @@ export function snapshotPersistedOpenBundleFromCaches(input: {
       ? trailData.entries
       : (linkedPages?.length === 0 && trailData !== undefined ? [] : undefined);
   const evaluationTraces = queryClient.getQueryData<BlockEvaluationTraceRecord[]>(
-    ["channel-evaluation-traces", channelId],
+    channelEvaluationTracesQueryKey(userId, channelId),
   );
   const bundledEdits = queryClient.getQueryData<CachedBundledPageEdits>(bundledPageEditsKey(userId, channelId));
   const pageEdits = bundledEdits && bundledEdits.spaceId === spaceId && bundledEdits.contentRevision === contentRevision

@@ -45,8 +45,10 @@ import { getDesktopBridge } from "./desktop/bridge";
 import { handDesktopSessionToCli } from "./desktop/session-exchange";
 import { disableBrowserPush, forgetPhonePush, registerPhonePush } from "./push-subscription";
 import { XMatrixQueryProvider } from "./query/query-provider";
-import { clearFlowChanges } from "@/components/dashboard/flow-edit-outbox";
 import { clearPersistedDraftBook } from "@/components/dashboard/composer-draft-algebra";
+import { browserTailCacheNamespace } from "@/components/dashboard/workspace-shell-helpers";
+import { purgeAllClientDeviceData } from "@/lib/client-persistence-registry";
+import { openSharedWorkspaceBroadcast } from "@/lib/relay-v2/shared-workspace-broadcast";
 import { faceDirectory } from "@/lib/faces/face-directory";
 import { xmatrixApiRequest, xmatrixRawResponse } from "@/lib/query/api-client";
 import { hubReadResponse } from "@/lib/query/hub-read";
@@ -215,7 +217,13 @@ export function AuthProvider({ children }: { children: ReactNode }) {
   useEffect(() => {
     const parent = extensionEmbedParent();
     if (mockAuthState || !parent) return;
-    const stopSignOut = subscribeEmbedSignOut(parent, () => setState({ session: null, user: null, loading: false }));
+    const stopSignOut = subscribeEmbedSignOut(parent, () => {
+      const leavingUserId = stateRef.current.user?.id;
+      void purgeAllClientDeviceData(leavingUserId, { broadcast: false });
+      const signedOut = { session: null, user: null, loading: false };
+      stateRef.current = signedOut;
+      setState(signedOut);
+    });
     const stopSession = subscribeEmbedSession(parent, (embed) => {
       const { session, user } = stateRef.current;
       if (session && user && (!embed.user || embed.user.id === user.id)) {
@@ -234,6 +242,20 @@ export function AuthProvider({ children }: { children: ReactNode }) {
       stopSession();
     };
   }, [applySessionState, loadSessionStateOnce, mockAuthState]);
+
+  // Cross-tab sign-out & account-purge broadcast listener (Guardrail P0#1).
+  useEffect(() => {
+    if (mockAuthState || !signedInUserId) return;
+    const handle = openSharedWorkspaceBroadcast(browserTailCacheNamespace(signedInUserId), (event) => {
+      if (event.type !== "account-purge" || event.userId !== signedInUserId) return;
+      void purgeAllClientDeviceData(signedInUserId, { broadcast: false });
+      const signedOut = { session: null, user: null, loading: false };
+      stateRef.current = signedOut;
+      setState(signedOut);
+      router.push("/login");
+    });
+    return () => handle.close();
+  }, [mockAuthState, router, signedInUserId]);
 
   useEffect(() => {
     if (mockAuthState) {
@@ -491,12 +513,13 @@ export function AuthProvider({ children }: { children: ReactNode }) {
   const logout = async (options?: { redirectTo?: LogoutDestination }) => {
     pendingEmail.current = null;
     const destination = logoutDestination(options?.redirectTo);
+    const leavingUserId = stateRef.current.user?.id ?? state.user?.id ?? null;
     // Recorded first: the person is leaving this account, whatever the sign-out below answers.
     rememberAppSignOut();
     configureDiagnosticsConsent(null);
-    clearPersistedDraftBook(state.user?.id);
-    clearFlowChanges(state.user?.id);
+    clearPersistedDraftBook(leavingUserId);
     faceDirectory.clear();
+    await purgeAllClientDeviceData(leavingUserId);
     if (mockAuthState) {
       setState(mockAuthState || { session: null, user: null, loading: false });
       router.push(destination);
