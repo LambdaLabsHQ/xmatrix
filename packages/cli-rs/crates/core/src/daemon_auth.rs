@@ -190,134 +190,74 @@ pub(crate) fn normalize_loopback_broker_url(value: &str) -> Option<String> {
 
 #[cfg(test)]
 mod tests {
-    use xmatrix_test_support::http as http_fixture;
-
-    use super::{
-        CliError, DaemonAuthBrokerState, DaemonSessionOwnerStatus, DaemonSessionReloadOutcome,
-        local_daemon_session_owner_from_broker_state, normalize_loopback_broker_url,
-        reload_saved_session_from_broker_state,
-    };
-    use tokio::io::AsyncWriteExt;
+    use super::*;
+    use crate::test_support::{http_json, spawn_http_replies};
 
     #[test]
     fn broker_session_reload_accepts_only_explicit_loopback_http_urls() {
-        assert_eq!(
-            normalize_loopback_broker_url("http://127.0.0.1:4512"),
-            Some("http://127.0.0.1:4512".to_string())
-        );
-        assert_eq!(
-            normalize_loopback_broker_url("http://[::1]:4512/"),
-            Some("http://[::1]:4512".to_string())
-        );
-        assert_eq!(normalize_loopback_broker_url("http://localhost:4512"), None);
-        assert_eq!(
-            normalize_loopback_broker_url("https://127.0.0.1:4512"),
-            None
-        );
-        assert_eq!(
-            normalize_loopback_broker_url("http://127.0.0.1:4512/path"),
-            None
-        );
-        assert_eq!(normalize_loopback_broker_url("http://127.0.0.1"), None);
-    }
-
-    #[tokio::test]
-    async fn broker_session_reload_sends_the_private_capability() {
-        let (address, server) = http_fixture::spawn_single_request_server(|mut stream, request| async move {
-            assert!(request.starts_with("POST /auth/session/reload HTTP/1.1"));
-            assert!(
-                request
-                    .to_ascii_lowercase()
-                    .contains("x-xmatrix-session-reload-capability: reload-test")
+        for (url, expected) in [
+            ("http://127.0.0.1:4512", Some("http://127.0.0.1:4512")),
+            ("http://[::1]:4512/", Some("http://[::1]:4512")),
+            ("http://localhost:4512", None),
+            ("https://127.0.0.1:4512", None),
+            ("http://127.0.0.1:4512/path", None),
+            ("http://127.0.0.1", None),
+        ] {
+            assert_eq!(
+                normalize_loopback_broker_url(url).as_deref(),
+                expected,
+                "{url}"
             );
-            let body = r#"{"reloaded":true}"#;
-            stream
-                .write_all(
-                    format!(
-                        "HTTP/1.1 200 OK\r\ncontent-type: application/json\r\ncontent-length: {}\r\nconnection: close\r\n\r\n{body}",
-                        body.len()
-                    )
-                    .as_bytes(),
-                )
-                .await
-                .unwrap();
-        }).await;
-
-        let outcome = reload_saved_session_from_broker_state(DaemonAuthBrokerState {
-            url: format!("http://{address}"),
-            updated_at: "1".to_string(),
-            session_reload_capability: Some("reload-test".to_string()),
-        })
-        .await
-        .unwrap();
-
-        assert_eq!(outcome, DaemonSessionReloadOutcome::Reloaded);
-        server.await.unwrap();
+        }
     }
 
     #[tokio::test]
-    async fn broker_session_reload_reports_busy_owner_with_active_runs() {
-        let (address, server) = http_fixture::spawn_single_request_server(|mut stream, _request| async move {
-            let body = r#"{"code":"busy_profile_owner_changed","activeRuns":2,"error":"busy"}"#;
-            stream
-                .write_all(
-                    format!(
-                        "HTTP/1.1 409 Conflict\r\ncontent-type: application/json\r\ncontent-length: {}\r\nconnection: close\r\n\r\n{body}",
-                        body.len()
-                    )
-                    .as_bytes(),
-                )
+    async fn broker_session_reload_busy_owner_and_owner_status() {
+        let (addr, _, server) = spawn_http_replies(vec![
+            http_json("200 OK", r#"{"reloaded":true}"#),
+            http_json(
+                "409 Conflict",
+                r#"{"code":"busy_profile_owner_changed","activeRuns":2,"error":"busy"}"#,
+            ),
+            http_json("200 OK", r#"{"userId":"user:a","activeRuns":3}"#),
+        ])
+        .await;
+        let state = || DaemonAuthBrokerState {
+            url: format!("http://{addr}"),
+            updated_at: "1".into(),
+            session_reload_capability: Some("reload-test".into()),
+        };
+
+        assert_eq!(
+            reload_saved_session_from_broker_state(state())
                 .await
-                .unwrap();
-        }).await;
-
-        let err = reload_saved_session_from_broker_state(DaemonAuthBrokerState {
-            url: format!("http://{address}"),
-            updated_at: "1".to_string(),
-            session_reload_capability: Some("reload-test".to_string()),
-        })
-        .await
-        .unwrap_err();
-
+                .unwrap(),
+            DaemonSessionReloadOutcome::Reloaded
+        );
+        let err = reload_saved_session_from_broker_state(state())
+            .await
+            .unwrap_err();
         assert!(
             matches!(err, CliError::DaemonOwnerBusy { active_runs: 2 }),
             "{err:?}"
         );
-        server.await.unwrap();
-    }
-
-    #[tokio::test]
-    async fn broker_session_owner_reads_user_id_and_active_runs() {
-        let (address, server) = http_fixture::spawn_single_request_server(|mut stream, request| async move {
-            assert!(request.starts_with("POST /auth/session/owner HTTP/1.1"));
-            let body = r#"{"userId":"user:a","activeRuns":3}"#;
-            stream
-                .write_all(
-                    format!(
-                        "HTTP/1.1 200 OK\r\ncontent-type: application/json\r\ncontent-length: {}\r\nconnection: close\r\n\r\n{body}",
-                        body.len()
-                    )
-                    .as_bytes(),
-                )
-                .await
-                .unwrap();
-        }).await;
-
-        let owner = local_daemon_session_owner_from_broker_state(DaemonAuthBrokerState {
-            url: format!("http://{address}"),
-            updated_at: "1".to_string(),
-            session_reload_capability: Some("reload-test".to_string()),
-        })
-        .await
-        .unwrap();
-
         assert_eq!(
-            owner,
+            local_daemon_session_owner_from_broker_state(state())
+                .await
+                .unwrap(),
             Some(DaemonSessionOwnerStatus {
-                user_id: "user:a".to_string(),
+                user_id: "user:a".into(),
                 active_runs: 3,
             })
         );
-        server.await.unwrap();
+
+        let reqs = server.await.unwrap();
+        assert!(reqs[0].starts_with("POST /auth/session/reload HTTP/1.1"));
+        assert!(
+            reqs[0]
+                .to_ascii_lowercase()
+                .contains("x-xmatrix-session-reload-capability: reload-test")
+        );
+        assert!(reqs[2].starts_with("POST /auth/session/owner HTTP/1.1"));
     }
 }

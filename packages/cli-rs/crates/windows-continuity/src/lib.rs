@@ -1823,7 +1823,29 @@ fn replace_path(source: &Path, destination: &Path) -> Result<(), ContinuityError
 mod tests {
     use super::*;
 
-    fn test_journal_payload(committed: ArtifactIdentity) -> JournalPayload {
+    struct TempDir(PathBuf);
+    impl TempDir {
+        fn new(label: &str) -> Self {
+            let p = std::env::temp_dir().join(format!("xmatrix-{label}-{}", uuid::Uuid::new_v4()));
+            fs::create_dir_all(&p).unwrap();
+            Self(p)
+        }
+    }
+    impl Drop for TempDir {
+        fn drop(&mut self) {
+            let _ = fs::remove_dir_all(&self.0);
+        }
+    }
+
+    fn journal_payload(
+        committed: ArtifactIdentity,
+        epoch: Option<u64>,
+        pin: bool,
+    ) -> JournalPayload {
+        let pins = pin
+            .then(|| committed.generation.clone())
+            .into_iter()
+            .collect();
         JournalPayload {
             schema: JOURNAL_SCHEMA,
             revision: 1,
@@ -1832,9 +1854,13 @@ mod tests {
             candidate: None,
             transaction: None,
             quarantined_sha256: BTreeSet::new(),
-            generation_pins: BTreeSet::new(),
-            last_hub_epoch: None,
+            generation_pins: pins,
+            last_hub_epoch: epoch,
         }
+    }
+
+    fn test_journal_payload(committed: ArtifactIdentity) -> JournalPayload {
+        journal_payload(committed, None, false)
     }
 
     fn artifact(name: &str, digest: char) -> ArtifactIdentity {
@@ -1855,94 +1881,39 @@ mod tests {
         }
     }
 
-    #[test]
-    fn activation_order_has_no_active_before_local_stable() {
-        let mut transaction = ActivationTransaction {
-            id: "tx-1".into(),
-            nonce: "n".repeat(32),
-            kind: TransactionKind::Update,
-            phase: ActivationPhase::CandidateStaged,
-            source_sha256: "a".repeat(64),
-            target_sha256: "b".repeat(64),
-            run_set_digest: None,
-            hub_receipt_ids: BTreeMap::new(),
-            attempt: 1,
-            source_hub_epoch: None,
-            observed_hub_epoch: None,
-        };
-        assert!(
-            transaction
-                .advance(ActivationPhase::PreflightPassed)
-                .is_ok()
-        );
-        assert!(transaction.advance(ActivationPhase::HubActive).is_err());
+    fn apply_all(kernel: &mut ActivationKernel, events: impl IntoIterator<Item = KernelEvent>) {
+        for event in events {
+            kernel.apply(event).unwrap();
+        }
+    }
+
+    fn tamper_byte(path: &Path, from: u8, to: u8) {
+        let mut bytes = fs::read(path).unwrap();
+        let i = bytes.iter().position(|b| *b == from).unwrap();
+        bytes[i] = to;
+        fs::write(path, bytes).unwrap();
     }
 
     #[test]
-    fn journal_round_trip_detects_tampering() {
-        let root =
-            std::env::temp_dir().join(format!("xmatrix-continuity-{}", uuid::Uuid::new_v4()));
-        let path = root.join("activation.json");
-        let payload = JournalPayload {
-            ..test_journal_payload(artifact("stable", 'a'))
-        };
+    fn journals_and_event_log_enforce_integrity_recovery_and_quarantine() {
+        let dir = TempDir::new("continuity-journal");
+        let path = dir.0.join("activation.json");
         let journal = ActivationJournal::new(&path);
+        let mut payload = journal_payload(artifact("stable", 'a'), Some(7), false);
         journal.store(&payload).unwrap();
         assert_eq!(journal.load().unwrap(), payload);
-        let mut bytes = fs::read(&path).unwrap();
-        let index = bytes.iter().position(|value| *value == b'a').unwrap();
-        bytes[index] = b'b';
-        fs::write(&path, bytes).unwrap();
+        tamper_byte(&path, b'a', b'b');
         assert!(journal.load().is_err());
-        fs::remove_dir_all(root).unwrap();
-    }
 
-    #[test]
-    fn activation_journal_recovers_the_last_valid_previous_image() {
-        let root = std::env::temp_dir().join(format!(
-            "xmatrix-continuity-previous-{}",
-            uuid::Uuid::new_v4()
-        ));
-        let path = root.join("activation.json");
-        let journal = ActivationJournal::new(&path);
-        let mut payload = JournalPayload {
-            last_hub_epoch: Some(7),
-            ..test_journal_payload(artifact("stable", 'a'))
-        };
         journal.store(&payload).unwrap();
         payload.revision = 2;
         payload.last_hub_epoch = Some(8);
         journal.store(&payload).unwrap();
         fs::write(&path, b"power-loss").unwrap();
         let recovered = journal.load().unwrap();
-        assert_eq!(recovered.revision, 1);
-        assert_eq!(recovered.last_hub_epoch, Some(7));
+        assert_eq!((recovered.revision, recovered.last_hub_epoch), (1, Some(7)));
         assert!(previous_image_path(&path).is_file());
-        fs::remove_dir_all(root).unwrap();
-    }
 
-    #[test]
-    fn frames_are_bounded_and_typed() {
-        let message = ControlMessage::Hello {
-            protocol_major: 1,
-            nonce: "n".repeat(32),
-        };
-        let frame = encode_frame(&message).unwrap();
-        assert_eq!(decode_frame(&mut frame.as_slice()).unwrap(), message);
-        let oversized = (MAX_CONTROL_FRAME_BYTES as u32 + 1).to_be_bytes();
-        assert!(matches!(
-            decode_frame(&mut oversized.as_slice()),
-            Err(ContinuityError::FrameTooLarge(_))
-        ));
-    }
-
-    #[test]
-    fn an_unreadable_activation_journal_is_kept_aside_for_a_first_start() {
-        let root =
-            std::env::temp_dir().join(format!("xmatrix-activation-{}", uuid::Uuid::new_v4()));
-        fs::create_dir_all(&root).unwrap();
-        let path = root.join("activation-journal.json");
-        let journal = ActivationJournal::new(&path);
         fs::write(&path, b"{\"schema\":").unwrap();
         fs::write(previous_image_path(&path), b"also unreadable").unwrap();
         assert!(matches!(journal.load(), Err(ContinuityError::Json(_))));
@@ -1950,134 +1921,141 @@ mod tests {
         assert_eq!(kept.len(), 2);
         assert_eq!(fs::read(&kept[0]).unwrap(), b"{\"schema\":");
         assert_eq!(fs::read(&kept[1]).unwrap(), b"also unreadable");
-        // What a first start sees: no journal at all.
         assert!(matches!(
             journal.load(),
-            Err(ContinuityError::Io(error)) if error.kind() == std::io::ErrorKind::NotFound
+            Err(ContinuityError::Io(e)) if e.kind() == std::io::ErrorKind::NotFound
         ));
-        let _ = fs::remove_dir_all(root);
-    }
 
-    #[test]
-    fn boot_journal_selects_only_valid_non_quarantined_artifact() {
-        let committed = artifact("supervisor-stable", 'a');
         let pending = artifact("supervisor-next", 'b');
-        let mut payload = BootPayload {
+        let mut boot = BootPayload {
             schema: JOURNAL_SCHEMA,
             revision: 1,
             phase: BootPhase::Pending,
-            committed,
+            committed: artifact("supervisor-stable", 'a'),
             previous: None,
             pending: Some(pending.clone()),
             quarantined_sha256: BTreeSet::new(),
         };
-        assert_eq!(payload.selected().unwrap(), &pending);
-        payload.quarantined_sha256.insert(pending.sha256.clone());
-        assert!(payload.selected().is_err());
+        assert_eq!(boot.selected().unwrap(), &pending);
+        boot.quarantined_sha256.insert(pending.sha256);
+        assert!(boot.selected().is_err());
+
+        let events_path = dir.0.join("events.json");
+        let log = ContinuityEventLog::new(&events_path);
+        for i in 0..(MAX_CONTINUITY_EVENTS + 7) {
+            log.append(
+                "supervisor",
+                "activation_transition",
+                Some(&format!("tx-{i}")),
+                Some(&hex_sha256(i.to_string().as_bytes())),
+                Some("recovering"),
+                None,
+            )
+            .unwrap();
+        }
+        let events = log.read().unwrap();
+        assert_eq!(
+            (events.len(), events[0].sequence),
+            (MAX_CONTINUITY_EVENTS, 8)
+        );
+        tamper_byte(&events_path, b's', b'x');
+        assert!(log.read().is_err());
     }
 
     #[test]
-    fn replay_guard_rejects_duplicate_and_out_of_order_frames() {
+    fn control_frames_replay_guard_and_release_envelope_contracts() {
         let nonce = "n".repeat(32);
-        let mut guard = ReplayGuard::new(nonce.clone()).unwrap();
-        let frame = AuthenticatedControlFrame {
+        let msg = ControlMessage::Hello {
             protocol_major: 1,
-            sequence: 1,
+            nonce: nonce.clone(),
+        };
+        assert_eq!(
+            decode_frame(&mut encode_frame(&msg).unwrap().as_slice()).unwrap(),
+            msg
+        );
+        let oversized = (MAX_CONTROL_FRAME_BYTES as u32 + 1).to_be_bytes();
+        assert!(matches!(
+            decode_frame(&mut oversized.as_slice()),
+            Err(ContinuityError::FrameTooLarge(_))
+        ));
+
+        let mut guard = ReplayGuard::new(nonce.clone()).unwrap();
+        let mut frame = AuthenticatedControlFrame {
+            protocol_major: 1,
+            sequence: 0,
             nonce,
             message: ControlMessage::FailClosed {
                 transaction_id: None,
                 reason: "test".into(),
             },
         };
-        guard.validate(&frame).unwrap();
-        assert!(matches!(
-            guard.validate(&frame),
-            Err(ContinuityError::ReplayRejected)
-        ));
-    }
+        for seq in 1..=8u64 {
+            frame.sequence = seq;
+            guard.validate(&frame).unwrap();
+            assert!(matches!(
+                guard.validate(&frame),
+                Err(ContinuityError::ReplayRejected)
+            ));
+        }
 
-    #[test]
-    fn signed_release_envelope_binds_exact_artifact_and_rollback_floor() {
-        let artifact = artifact("daemon-next", 'b');
+        let target = artifact("daemon-next", 'b');
         let payload = ReleaseEnvelopePayload {
             workflow: "cli-release.yml".into(),
             run_id: 42,
             run_attempt: 1,
             git_sha: "c".repeat(40),
             provenance: "github-actions:LambdaLabsHQ/xmatrix".into(),
-            release_sequence: artifact.release_sequence,
-            target: artifact.target.clone(),
+            release_sequence: target.release_sequence,
+            target: target.target.clone(),
             size: 123,
-            sha256: artifact.sha256.clone(),
-            publisher: artifact.publisher_sha256.clone(),
-            protocol_min: artifact.protocol_min,
-            protocol_max: artifact.protocol_max,
-            rollback_floor: artifact.release_sequence,
+            sha256: target.sha256.clone(),
+            publisher: target.publisher_sha256.clone(),
+            protocol_min: target.protocol_min,
+            protocol_max: target.protocol_max,
+            rollback_floor: target.release_sequence,
             expires_at_unix: 2_000,
         };
-        validate_release_envelope_payload(&payload, &artifact, 123, 1_999, 127, false).unwrap();
-        assert!(
-            validate_release_envelope_payload(&payload, &artifact, 124, 1_999, 127, false).is_err()
-        );
-        assert!(
-            validate_release_envelope_payload(&payload, &artifact, 123, 2_001, 127, false).is_err()
-        );
-        validate_release_envelope_payload(
-            &payload,
-            &artifact,
-            123,
-            2_001,
-            artifact.release_sequence,
-            true,
-        )
-        .unwrap();
-        assert!(
-            validate_release_envelope_payload(
-                &payload,
-                &artifact,
-                123,
-                1_999,
-                artifact.release_sequence + 1,
-                true,
-            )
-            .is_err()
-        );
+        for (size, now, floor, recovery, ok) in [
+            (123, 1_999, 127, false, true),
+            (124, 1_999, 127, false, false),
+            (123, 2_001, 127, false, false),
+            (123, 2_001, target.release_sequence, true, true),
+            (123, 1_999, target.release_sequence + 1, true, false),
+        ] {
+            let r =
+                validate_release_envelope_payload(&payload, &target, size, now, floor, recovery);
+            assert_eq!(r.is_ok(), ok);
+        }
 
-        let root =
-            std::env::temp_dir().join(format!("xmatrix-release-envelope-{}", uuid::Uuid::new_v4()));
-        fs::create_dir_all(&root).unwrap();
-        let path = root.join("release-envelope.exe");
+        let dir = TempDir::new("release-envelope");
+        let path = dir.0.join("release-envelope.exe");
         let envelope = EmbeddedReleaseEnvelope { schema: 1, payload };
         let mut bytes = b"signed-pe-template".to_vec();
         bytes.extend_from_slice(&encode_release_envelope_trailer(&envelope).unwrap());
         fs::write(&path, bytes).unwrap();
         assert_eq!(read_embedded_release_envelope(&path).unwrap(), envelope);
-        fs::remove_dir_all(root).unwrap();
     }
 
     #[test]
-    fn release_sequence_is_monotonic_across_minor_and_major_trains() {
-        assert!(
-            release_sequence_from_version("0.17.0").unwrap()
-                > release_sequence_from_version("0.16.999999").unwrap()
-        );
-        assert!(
-            release_sequence_from_version("1.0.0").unwrap()
-                > release_sequence_from_version("0.999999.999999").unwrap()
-        );
-    }
-
-    #[test]
-    fn release_versions_order_betas_before_their_stable() {
+    fn release_versions_sequences_staging_floor_and_reported_version() {
+        use release_version_precedence as cmp;
         use std::cmp::Ordering::{Equal, Greater, Less};
-        let order = |left, right| release_version_precedence(left, right);
-        assert_eq!(order("1.0.606-beta.10", "1.0.606-beta.2"), Some(Greater));
-        assert_eq!(order("1.0.606", "1.0.606-beta.10"), Some(Greater));
-        assert_eq!(order("1.0.606-beta.1", "1.0.606"), Some(Less));
-        assert_eq!(order("1.0.607-beta.1", "1.0.606"), Some(Greater));
-        assert_eq!(order("1.0.606+build.2", "1.0.606"), Some(Equal));
-        assert_eq!(order("1.2", "1.2.0"), Some(Equal));
-        for invalid in [
+
+        fn seq(v: &str) -> u64 {
+            release_sequence_from_version(v).unwrap()
+        }
+        assert!(seq("0.17.0") > seq("0.16.999999") && seq("1.0.0") > seq("0.999999.999999"));
+        for (l, r, expected) in [
+            ("1.0.606-beta.10", "1.0.606-beta.2", Some(Greater)),
+            ("1.0.606", "1.0.606-beta.10", Some(Greater)),
+            ("1.0.606-beta.1", "1.0.606", Some(Less)),
+            ("1.0.607-beta.1", "1.0.606", Some(Greater)),
+            ("1.0.606+build.2", "1.0.606", Some(Equal)),
+            ("1.2", "1.2.0", Some(Equal)),
+        ] {
+            assert_eq!(cmp(l, r), expected, "{l} vs {r}");
+        }
+        for bad in [
             "",
             "1..2",
             "v1.0.0",
@@ -2086,162 +2064,198 @@ mod tests {
             "1.0.x",
             "+1.0.0",
         ] {
-            assert_eq!(order(invalid, "1.0.0"), None, "{invalid}");
+            assert_eq!(cmp(bad, "1.0.0"), None, "{bad}");
         }
-    }
 
-    #[test]
-    fn a_candidate_never_stages_below_the_committed_version_of_its_release_sequence() {
-        let stage = |committed: &str, candidate: &str| {
-            let mut current = artifact("daemon-committed", 'a');
-            current.version = committed.into();
-            current.release_sequence = release_sequence_from_version(committed).unwrap();
-            let mut kernel = ActivationKernel::new(test_journal_payload(current)).unwrap();
-            let mut next = artifact("daemon-candidate", 'b');
-            next.version = candidate.into();
-            // An unreadable version gets a sequence above every floor, so only
-            // the version check can refuse it.
-            next.release_sequence = release_sequence_from_version(candidate).unwrap_or(u64::MAX);
-            kernel
-                .apply(KernelEvent::StageCandidate {
-                    transaction_id: "update".into(),
-                    nonce: "n".repeat(32),
-                    kind: TransactionKind::Update,
-                    source_hub_epoch: Some(1),
-                    artifact: next,
-                })
-                .map(|_| ())
+        // Seeded property check: reflexivity, antisymmetry, and sequence monotonicity.
+        let mut s = 0x9e37_79b9_7f4a_7c15u64;
+        let mut gen_ver = || {
+            s = s.wrapping_add(0x9e37_79b9_7f4a_7c15);
+            let r = (s ^ (s >> 30)).wrapping_mul(0xbf58_476d_1ce4_e5b9);
+            let core = format!("{}.{}.{}", r % 4, (r >> 4) % 8, ((r >> 8) % 16) + 1);
+            if (r >> 16).is_multiple_of(2) {
+                core
+            } else {
+                format!("{core}-beta.{}", ((r >> 20) % 12) + 1)
+            }
         };
-        assert!(stage("1.0.606-beta.2", "1.0.606-beta.10").is_ok());
-        assert!(stage("1.0.606-beta.10", "1.0.606").is_ok());
-        assert!(
-            stage("1.0.606", "1.0.606").is_ok(),
-            "the same release reinstalls"
-        );
-        // Same release sequence, older version: the sequence floor alone admits these.
-        assert!(stage("1.0.606-beta.10", "1.0.606-beta.2").is_err());
-        assert!(stage("1.0.606", "1.0.606-beta.10").is_err());
-        assert!(stage("1.0.606", "not-a-version").is_err());
-    }
+        for _ in 0..64 {
+            let (a, b) = (gen_ver(), gen_ver());
+            let ord = cmp(&a, &b).unwrap();
+            assert_eq!(
+                (cmp(&a, &a), cmp(&b, &a)),
+                (Some(Equal), Some(ord.reverse()))
+            );
+            if seq(&a) != seq(&b) {
+                assert_eq!(seq(&a).cmp(&seq(&b)), ord);
+            }
+        }
 
-    #[test]
-    fn a_binary_proves_its_version_only_by_reporting_it_exactly() {
-        assert!(verify_reported_version("xmatrix 1.0.606-beta.1\n", "1.0.606-beta.1").is_ok());
-        assert!(verify_reported_version("xmatrix 1.0.606-beta.1\r\n", "1.0.606-beta.1").is_ok());
-        for output in [
-            "xmatrix 1.0.606-beta.10\n",
-            "xmatrix 1.0.606\n",
-            "",
-            "1.0.606-beta.1\n",
+        let stage = |committed: &str, candidate: &str| {
+            let (mut cur, mut next) = (artifact("committed", 'a'), artifact("candidate", 'b'));
+            (cur.version, cur.release_sequence) = (committed.into(), seq(committed));
+            next.version = candidate.into();
+            next.release_sequence = release_sequence_from_version(candidate).unwrap_or(u64::MAX);
+            let mut k = ActivationKernel::new(journal_payload(cur, None, false)).unwrap();
+            k.apply(KernelEvent::StageCandidate {
+                transaction_id: "update".into(),
+                nonce: "n".repeat(32),
+                kind: TransactionKind::Update,
+                source_hub_epoch: Some(1),
+                artifact: next,
+            })
+            .is_ok()
+        };
+        for (committed, candidate, ok) in [
+            ("1.0.606-beta.2", "1.0.606-beta.10", true),
+            ("1.0.606-beta.10", "1.0.606", true),
+            ("1.0.606", "1.0.606", true),
+            ("1.0.606-beta.10", "1.0.606-beta.2", false),
+            ("1.0.606", "1.0.606-beta.10", false),
+            ("1.0.606", "not-a-version", false),
         ] {
-            assert!(
-                verify_reported_version(output, "1.0.606-beta.1").is_err(),
-                "{output:?}"
+            assert_eq!(
+                stage(committed, candidate),
+                ok,
+                "{committed} -> {candidate}"
+            );
+        }
+
+        for (out, ok) in [
+            ("xmatrix 1.0.606-beta.1\n", true),
+            ("xmatrix 1.0.606-beta.1\r\n", true),
+            ("xmatrix 1.0.606-beta.10\n", false),
+            ("xmatrix 1.0.606\n", false),
+            ("", false),
+            ("1.0.606-beta.1\n", false),
+        ] {
+            assert_eq!(
+                verify_reported_version(out, "1.0.606-beta.1").is_ok(),
+                ok,
+                "{out:?}"
             );
         }
     }
 
     #[test]
-    fn thousand_handoff_rollback_and_crash_transactions_remain_bounded() {
-        let committed = artifact("daemon-soak-0", 'a');
-        let mut kernel = ActivationKernel::new(JournalPayload {
-            generation_pins: BTreeSet::from([committed.generation.clone()]),
-            last_hub_epoch: Some(1),
-            ..test_journal_payload(committed)
-        })
-        .unwrap();
-        for iteration in 1..=1_000u64 {
-            let nonce = format!("{iteration:032x}");
-            if iteration % 5 == 0 {
-                kernel
-                    .apply(KernelEvent::BeginCrashRecovery {
-                        transaction_id: format!("crash-{iteration}"),
-                        nonce,
-                        source_hub_epoch: iteration,
-                    })
-                    .unwrap();
+    fn activation_kernel_ordering_admission_rollback_and_soak() {
+        use KernelEvent as E;
+
+        let commit = |k: &mut ActivationKernel, tag: &str, i: u64| {
+            apply_all(
+                k,
+                [
+                    E::ActivationPrepared {
+                        receipt_id: format!("{tag}prepared-{i}"),
+                        run_set_digest: hex_sha256(format!("{tag}adopted-{i}").as_bytes()),
+                    },
+                    E::LocalCommit,
+                ],
+            );
+        };
+
+        // 1,000 updates, crash recoveries, and LKG rollbacks: phase ordering, admission,
+        // post-commit abort rejection, quarantine, and bounded payload size.
+        let mut k =
+            ActivationKernel::new(journal_payload(artifact("soak-0", 'a'), Some(1), true)).unwrap();
+        let h = |s: String| hex_sha256(s.as_bytes());
+        for i in 1..=1_000u64 {
+            let nonce = format!("{i:032x}");
+            if i.is_multiple_of(5) {
+                k.apply(E::BeginCrashRecovery {
+                    transaction_id: format!("crash-{i}"),
+                    nonce,
+                    source_hub_epoch: i,
+                })
+                .unwrap();
             } else {
-                let mut candidate = artifact("daemon-soak-candidate", 'b');
-                candidate.generation = format!("daemon-soak-{iteration}");
-                candidate.sha256 = hex_sha256(candidate.generation.as_bytes());
-                candidate.release_envelope_sha256 =
-                    hex_sha256(format!("envelope-{iteration}").as_bytes());
-                candidate.release_sequence = 1_000_000_000 + iteration;
-                kernel
-                    .apply(KernelEvent::StageCandidate {
-                        transaction_id: format!("update-{iteration}"),
-                        nonce: nonce.clone(),
-                        kind: TransactionKind::Update,
-                        source_hub_epoch: Some(iteration),
-                        artifact: candidate.clone(),
-                    })
-                    .unwrap();
-                kernel.apply(KernelEvent::PreflightPassed).unwrap();
-                kernel.apply(KernelEvent::BeginDrain).unwrap();
-                kernel
-                    .apply(KernelEvent::DrainReady {
-                        run_set_digest: hex_sha256(format!("runs-{iteration}").as_bytes()),
-                        generation_pins: BTreeSet::from([
-                            kernel.payload().committed.generation.clone(),
-                            candidate.generation,
-                        ]),
-                    })
-                    .unwrap();
-                kernel.apply(KernelEvent::OldExited).unwrap();
-                kernel.apply(KernelEvent::BeginRecovery).unwrap();
-            }
-            kernel
-                .apply(KernelEvent::ActivationPrepared {
-                    receipt_id: format!("prepared-{iteration}"),
-                    run_set_digest: hex_sha256(format!("adopted-{iteration}").as_bytes()),
+                let mut next = artifact(&format!("daemon-soak-{i}"), 'b');
+                next.sha256 = h(next.generation.clone());
+                next.release_envelope_sha256 = h(format!("env-{i}"));
+                next.release_sequence = 1_000_000_000 + i;
+                let pins = BTreeSet::from([
+                    k.payload().committed.generation.clone(),
+                    next.generation.clone(),
+                ]);
+                let next_sha = next.sha256.clone();
+                k.apply(E::StageCandidate {
+                    transaction_id: format!("update-{i}"),
+                    nonce,
+                    kind: TransactionKind::Update,
+                    source_hub_epoch: Some(i),
+                    artifact: next,
                 })
                 .unwrap();
-            kernel.apply(KernelEvent::LocalCommit).unwrap();
-
-            if iteration % 7 == 0 && iteration % 5 != 0 {
-                let rollback = kernel.payload().previous.clone().unwrap();
-                kernel
-                    .apply(KernelEvent::BeginRollback {
-                        transaction_id: format!("rollback-{iteration}"),
-                        nonce: format!("r{iteration:031x}"),
-                        source_hub_epoch: iteration + 1,
-                        artifact: rollback,
-                    })
-                    .unwrap();
-                kernel
-                    .apply(KernelEvent::ActivationPrepared {
-                        receipt_id: format!("rollback-prepared-{iteration}"),
-                        run_set_digest: hex_sha256(
-                            format!("rollback-adopted-{iteration}").as_bytes(),
-                        ),
-                    })
-                    .unwrap();
-                kernel.apply(KernelEvent::LocalCommit).unwrap();
+                assert!(!k.admission_open());
+                if i == 1 {
+                    assert!(
+                        k.apply(E::HubActive {
+                            receipt_id: "oob".into()
+                        })
+                        .is_err()
+                    );
+                }
+                apply_all(
+                    &mut k,
+                    [
+                        E::PreflightPassed,
+                        E::BeginDrain,
+                        E::DrainReady {
+                            run_set_digest: h(format!("runs-{i}")),
+                            generation_pins: pins,
+                        },
+                        E::OldExited,
+                        E::BeginRecovery,
+                    ],
+                );
+                if i == 1 {
+                    assert_eq!(k.payload().candidate.as_ref().unwrap().sha256, next_sha);
+                }
             }
-
-            for event in [
-                KernelEvent::ActiveFenced {
-                    receipt_id: format!("fenced-{iteration}"),
-                },
-                KernelEvent::BeginProbation,
-                KernelEvent::HubActive {
-                    receipt_id: format!("active-{iteration}"),
-                },
-                KernelEvent::PersistStable,
-                KernelEvent::StableGranted,
-            ] {
-                kernel.apply(event).unwrap();
+            commit(&mut k, "", i);
+            if i == 1 {
+                assert!(k.apply(E::AbortBeforeCommit).is_err());
             }
-            kernel
-                .apply(KernelEvent::CompleteStable {
-                    hub_epoch: iteration + 1,
+            if i.is_multiple_of(7) && !i.is_multiple_of(5) {
+                let failed_sha = k.payload().committed.sha256.clone();
+                let prev = k.payload().previous.clone().unwrap();
+                k.apply(E::BeginRollback {
+                    transaction_id: format!("rollback-{i}"),
+                    nonce: format!("r{i:031x}"),
+                    source_hub_epoch: i + 1,
+                    artifact: prev.clone(),
                 })
                 .unwrap();
-            assert!(kernel.admission_open());
-            assert!(kernel.payload().transaction.is_none());
-            assert!(kernel.payload().generation_pins.len() <= 2);
-            assert!(kernel.payload().quarantined_sha256.len() <= MAX_QUARANTINED_ARTIFACTS);
-            assert!(serde_json::to_vec(kernel.payload()).unwrap().len() < MAX_CONTROL_FRAME_BYTES);
+                let p = k.payload();
+                assert_eq!(p.candidate.as_ref().unwrap().sha256, prev.sha256);
+                assert!(p.quarantined_sha256.contains(&failed_sha));
+                assert_eq!(
+                    p.transaction.as_ref().unwrap().kind,
+                    TransactionKind::Rollback
+                );
+                commit(&mut k, "rb-", i);
+            }
+            apply_all(
+                &mut k,
+                [
+                    E::ActiveFenced {
+                        receipt_id: format!("fenced-{i}"),
+                    },
+                    E::BeginProbation,
+                    E::HubActive {
+                        receipt_id: format!("active-{i}"),
+                    },
+                    E::PersistStable,
+                    E::StableGranted,
+                ],
+            );
+            assert!(k.admission_open());
+            k.apply(E::CompleteStable { hub_epoch: i + 1 }).unwrap();
+            let p = k.payload();
+            assert!(k.admission_open() && p.transaction.is_none());
+            assert!(p.generation_pins.len() <= 2);
+            assert!(p.quarantined_sha256.len() <= MAX_QUARANTINED_ARTIFACTS);
+            assert!(serde_json::to_vec(p).unwrap().len() < MAX_CONTROL_FRAME_BYTES);
         }
     }
 

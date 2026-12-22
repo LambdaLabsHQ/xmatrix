@@ -100,24 +100,21 @@ mod tests {
     use clap::Parser;
 
     #[test]
-    fn local_inventory_and_remote_target_are_mutually_exclusive() {
+    fn harness_targets_and_closed_actions_parse_and_validate() {
         assert!(Cli::try_parse_from(["xmatrix", "harness", "list", "--local", "--json"]).is_ok());
-        assert!(
-            Cli::try_parse_from([
+        for rejected in [
+            &[
                 "xmatrix",
                 "harness",
                 "list",
                 "--local",
                 "--machine",
-                "other"
-            ])
-            .is_err()
-        );
-    }
-
-    #[test]
-    fn action_shell_only_accepts_closed_actions_and_explicit_targets() {
-        assert!(Cli::try_parse_from(["xmatrix", "harness", "apply", "codex", "shell"]).is_err());
+                "other",
+            ][..],
+            &["xmatrix", "harness", "apply", "codex", "shell"][..],
+        ] {
+            assert!(Cli::try_parse_from(rejected).is_err(), "{rejected:?}");
+        }
         let cli = Cli::try_parse_from([
             "xmatrix",
             "harness",

@@ -62,3 +62,6 @@ pub mod wire_compat;
 #[cfg(test)]
 #[path = "../tests/support/channel_fixtures.rs"]
 mod channel_fixtures;
+
+#[cfg(test)]
+mod test_support;

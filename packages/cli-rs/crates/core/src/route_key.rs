@@ -150,7 +150,7 @@ mod tests {
     use super::*;
 
     #[test]
-    fn tokens_match_the_web() {
+    fn route_tokens_segments_and_share_short_ids() {
         assert_eq!(
             entity_token('s', "0b5c1d9e-7f3a-4c2b-9e1d-2a6f8c4b5e70"),
             "so7livxfrfb"
@@ -160,10 +160,6 @@ mod tests {
             "c3efck6xm5n"
         );
         assert_eq!(entity_token('c', "--"), "cunknown");
-    }
-
-    #[test]
-    fn a_key_yields_its_token_and_segment() {
         assert_eq!(
             key_token("Acme-Team-So7livxfrfb", 's').as_deref(),
             Some("so7livxfrfb")
@@ -174,34 +170,39 @@ mod tests {
             Some("a b-c1")
         );
         assert_eq!(slug("  #Hello, World!! "), "hello-world");
-    }
 
-    #[test]
-    fn parses_unified_share_short_ids() {
-        assert_eq!(
-            share_short_id("https://xmatrix.page/f/a1b2c3d4e5f6#doc:m1", "f").as_deref(),
-            Some("a1b2c3d4e5f6")
-        );
-        assert_eq!(
-            share_short_id("https://xmatrix.page/f/launch-log-A1B2C3D4E5F6?preview=1", "f").as_deref(),
-            Some("a1b2c3d4e5f6")
-        );
-        assert_eq!(
-            share_short_id("/p/agent-setup-k8x4m2n9q7p2#section:intro", "p").as_deref(),
-            Some("k8x4m2n9q7p2")
-        );
-        // Reject untrusted external hosts, legacy 2-segment paths, mismatched prefixes, and UUIDs.
-        assert_eq!(share_short_id("https://example.org/p/a1b2c3d4e5f6", "p"), None);
-        assert_eq!(share_short_id("https://example.org/f/a1b2c3d4e5f6", "f"), None);
-        assert_eq!(
-            share_short_id("https://xmatrix.page/p/a1b2c3d4e5f6/?preview=1", "p").as_deref(),
-            Some("a1b2c3d4e5f6")
-        );
-        assert_eq!(share_short_id("https://xmatrix.page/p/space/page", "p"), None);
-        assert_eq!(share_short_id("https://xmatrix.page/p/a1b2c3d4e5f6", "f"), None);
-        assert_eq!(
-            share_short_id("https://xmatrix.page/p/11111111-2222-3333-4444-555555555555", "p"),
-            None
-        );
+        for (url, prefix, expected) in [
+            (
+                "https://xmatrix.page/f/a1b2c3d4e5f6#doc:m1",
+                "f",
+                Some("a1b2c3d4e5f6"),
+            ),
+            (
+                "https://xmatrix.page/f/launch-log-A1B2C3D4E5F6?preview=1",
+                "f",
+                Some("a1b2c3d4e5f6"),
+            ),
+            (
+                "/p/agent-setup-k8x4m2n9q7p2#section:intro",
+                "p",
+                Some("k8x4m2n9q7p2"),
+            ),
+            (
+                "https://xmatrix.page/p/a1b2c3d4e5f6/?preview=1",
+                "p",
+                Some("a1b2c3d4e5f6"),
+            ),
+            ("https://example.org/p/a1b2c3d4e5f6", "p", None),
+            ("https://example.org/f/a1b2c3d4e5f6", "f", None),
+            ("https://xmatrix.page/p/space/page", "p", None),
+            ("https://xmatrix.page/p/a1b2c3d4e5f6", "f", None),
+            (
+                "https://xmatrix.page/p/11111111-2222-3333-4444-555555555555",
+                "p",
+                None,
+            ),
+        ] {
+            assert_eq!(share_short_id(url, prefix).as_deref(), expected, "{url}");
+        }
     }
 }

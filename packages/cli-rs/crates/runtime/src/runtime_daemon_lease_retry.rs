@@ -88,119 +88,61 @@ pub use xmatrix_cli_core::error::describe_error_chain;
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::error::CliError;
+    use reqwest::StatusCode;
 
     #[test]
-    fn the_first_renewal_retries_a_bounded_number_of_times() {
-        assert_eq!(
-            initial_renew_retry_delay(0),
-            Some(Duration::from_millis(250))
-        );
-        assert_eq!(
-            initial_renew_retry_delay(1),
-            Some(Duration::from_millis(750))
-        );
+    fn lease_retry_schedules_status_filters_and_admission_fallbacks() {
+        assert_eq!(initial_renew_retry_delay(0), Some(Duration::from_millis(250)));
+        assert_eq!(initial_renew_retry_delay(1), Some(Duration::from_millis(750)));
         assert_eq!(initial_renew_retry_delay(2), None);
         assert_eq!(initial_renew_retry_delay(u32::MAX), None);
-    }
+        assert!(INITIAL_RENEW_RETRY_BACKOFF_MS.iter().sum::<u64>() < 5_000);
 
-    #[test]
-    fn the_retry_schedule_stays_far_inside_the_lease_it_refreshes() {
-        let total: u64 = INITIAL_RENEW_RETRY_BACKOFF_MS.iter().sum();
-        assert!(
-            total < 5_000,
-            "retrying must not consume the lease it is refreshing, got {total}ms",
-        );
-    }
-
-    #[test]
-    fn completion_retry_schedule_is_bounded_inside_the_command_lease() {
-        assert_eq!(
-            control_result_retry_delay(0),
-            Some(Duration::from_millis(250))
-        );
-        assert_eq!(
-            control_result_retry_delay(3),
-            Some(Duration::from_millis(2_500))
-        );
+        assert_eq!(control_result_retry_delay(0), Some(Duration::from_millis(250)));
+        assert_eq!(control_result_retry_delay(3), Some(Duration::from_millis(2_500)));
         assert_eq!(control_result_retry_delay(4), None);
         assert!(CONTROL_RESULT_RETRY_BACKOFF_MS.iter().sum::<u64>() < 10_000);
-    }
 
-    #[test]
-    fn completion_retries_only_transport_class_http_statuses() {
-        assert!(control_result_status_is_retryable(
-            reqwest::StatusCode::SERVICE_UNAVAILABLE
-        ));
-        assert!(control_result_status_is_retryable(
-            reqwest::StatusCode::REQUEST_TIMEOUT
-        ));
-        assert!(control_result_status_is_retryable(
-            reqwest::StatusCode::TOO_MANY_REQUESTS
-        ));
-        assert!(!control_result_status_is_retryable(
-            reqwest::StatusCode::CONFLICT
-        ));
-        assert!(!control_result_status_is_retryable(
-            reqwest::StatusCode::UNAUTHORIZED
-        ));
-    }
+        for (status, retryable) in [
+            (StatusCode::SERVICE_UNAVAILABLE, true),
+            (StatusCode::REQUEST_TIMEOUT, true),
+            (StatusCode::TOO_MANY_REQUESTS, true),
+            (StatusCode::CONFLICT, false),
+            (StatusCode::UNAUTHORIZED, false),
+        ] {
+            assert_eq!(control_result_status_is_retryable(status), retryable);
+        }
 
-    #[test]
-    fn socket_transport_failures_fall_back_to_http() {
-        assert!(command_lease_renewal_falls_back_to_http(
-            &crate::error::CliError::RelayTransient(
-                "Machine Daemon control connection is offline".into()
-            ),
-        ));
-        assert!(command_lease_renewal_falls_back_to_http(
-            &crate::error::CliError::RelayTransient(
-                "command lease renewal timed out after 10s".into()
-            ),
-        ));
-    }
+        for msg in [
+            "Machine Daemon control connection is offline",
+            "command lease renewal timed out after 10s",
+        ] {
+            assert!(command_lease_renewal_falls_back_to_http(&CliError::RelayTransient(msg.into())));
+        }
+        assert!(!command_lease_renewal_falls_back_to_http(&CliError::Launch(
+            "Machine Daemon renewal does not own the current live spawn lease generation".into(),
+        )));
 
-    #[test]
-    fn fence_lost_does_not_fall_back_to_http() {
-        assert!(!command_lease_renewal_falls_back_to_http(
-            &crate::error::CliError::Launch(
-                "Machine Daemon renewal does not own the current live spawn lease generation"
-                    .into(),
-            ),
-        ));
-    }
-
-    #[test]
-    fn a_stalled_admission_round_trip_falls_back_instead_of_losing_the_command() {
-        // The exact failures this daemon logged thousands of times while
-        // reborn spawns and their predecessor stops never reached a process.
-        for message in [
+        for msg in [
             "command admission timed out after 10s",
             "Machine Daemon control connection is offline",
             "Machine Daemon command admission was cancelled",
         ] {
-            assert!(
-                matches!(
-                    classify_socket_command_admission(Err(crate::error::CliError::RelayTransient(
-                        message.into()
-                    ))),
-                    DaemonAdmissionOutcome::FallBackToHttp(_),
-                ),
-                "{message} must fall back to HTTP"
-            );
+            assert!(matches!(
+                classify_socket_command_admission(Err(CliError::RelayTransient(msg.into()))),
+                DaemonAdmissionOutcome::FallBackToHttp(_)
+            ));
         }
-    }
-
-    #[test]
-    fn an_answered_refusal_does_not_retry_the_same_lease_generation() {
         assert!(matches!(
-            classify_socket_command_admission(Err(crate::error::CliError::Launch(
+            classify_socket_command_admission(Err(CliError::Launch(
                 "The command lease is stale or no longer held by this Machine".into(),
             ))),
-            DaemonAdmissionOutcome::Failed(_),
+            DaemonAdmissionOutcome::Failed(_)
         ));
         assert!(matches!(
             classify_socket_command_admission(Ok("2026-09-18T13:00:00Z".into())),
-            DaemonAdmissionOutcome::Admitted,
+            DaemonAdmissionOutcome::Admitted
         ));
     }
 }

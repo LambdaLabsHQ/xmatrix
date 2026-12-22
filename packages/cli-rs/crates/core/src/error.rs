@@ -130,102 +130,72 @@ impl ProviderTransportFailure {
 
 #[cfg(test)]
 mod tests {
-    use super::describe_error_chain;
+    use super::{CliError, ProviderTransportFailure, describe_error_chain};
 
     #[derive(Debug)]
     struct TestError {
-        message: &'static str,
+        message: String,
         source: Option<Box<TestError>>,
     }
-
     impl std::fmt::Display for TestError {
-        fn fmt(&self, formatter: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
-            formatter.write_str(self.message)
+        fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+            f.write_str(&self.message)
         }
     }
-
     impl std::error::Error for TestError {
         fn source(&self) -> Option<&(dyn std::error::Error + 'static)> {
             self.source
-                .as_ref()
-                .map(|source| source.as_ref() as &(dyn std::error::Error + 'static))
+                .as_deref()
+                .map(|s| s as &(dyn std::error::Error + 'static))
         }
     }
 
-    fn error(message: &'static str, source: Option<TestError>) -> TestError {
+    fn err(msg: impl Into<String>, source: Option<TestError>) -> TestError {
         TestError {
-            message,
+            message: msg.into(),
             source: source.map(Box::new),
         }
     }
 
     #[test]
-    fn provider_transport_names_the_vendor_size_and_limit() {
-        let reported = super::CliError::ProviderTransport {
-            vendor: "Codex".into(),
-            transport: "WebSocket",
-            source: super::ProviderTransportFailure::MessageTooLarge {
-                size: 20_184_530,
-                max_size: 16_777_216,
-            },
-        }
-        .to_string();
+    fn provider_transport_formatting_and_error_chain_bounds() {
+        let too_large = ProviderTransportFailure::MessageTooLarge {
+            size: 20_184_530,
+            max_size: 16_777_216,
+        };
+        assert!(!too_large.retryable());
         assert_eq!(
-            reported,
+            CliError::ProviderTransport {
+                vendor: "Codex".into(),
+                transport: "WebSocket",
+                source: too_large,
+            }
+            .to_string(),
             "Codex WebSocket transport: message too large (20184530 bytes; limit 16777216 bytes)"
         );
-        assert!(
-            !super::ProviderTransportFailure::MessageTooLarge {
-                size: 20_184_530,
-                max_size: 16_777_216,
-            }
-            .retryable()
-        );
-        assert!(super::ProviderTransportFailure::Closed { code: Some(1000) }.retryable());
-    }
+        assert!(ProviderTransportFailure::Closed { code: Some(1000) }.retryable());
 
-    #[test]
-    fn a_transport_error_reports_the_cause_its_display_omits() {
-        let reported = describe_error_chain(&error(
-            "error sending request for url (https://hub.example/api/machine-daemon/workspaces)",
-            Some(error("connection reset", None)),
-        ));
         assert_eq!(
-            reported,
-            "error sending request for url (https://hub.example/api/machine-daemon/workspaces): connection reset",
-        );
-    }
-
-    #[test]
-    fn an_error_without_a_source_is_unchanged() {
-        assert_eq!(
-            describe_error_chain(&error("plain failure", None)),
+            describe_error_chain(&err("plain failure", None)),
             "plain failure"
         );
-    }
-
-    #[test]
-    fn a_cause_already_quoted_by_its_wrapper_is_not_repeated() {
-        let reported = describe_error_chain(&error(
-            "outer: inner detail",
-            Some(error("inner detail", None)),
-        ));
-        assert_eq!(reported, "outer: inner detail");
-    }
-
-    #[test]
-    fn a_deep_chain_is_bounded() {
-        let mut deepest = error("cause-9", None);
-        for index in (0..9).rev() {
-            let message: &'static str = Box::leak(format!("cause-{index}").into_boxed_str());
-            deepest = error(message, Some(deepest));
-        }
-        let reported = describe_error_chain(&deepest);
-        assert!(reported.starts_with("cause-0: cause-1"), "got {reported}");
-        assert!(
-            !reported.contains("cause-7"),
-            "chain must stop at the depth cap, got {reported}",
+        assert_eq!(
+            describe_error_chain(&err(
+                "error sending request for url (https://hub.example/api)",
+                Some(err("connection reset", None))
+            )),
+            "error sending request for url (https://hub.example/api): connection reset"
         );
+        assert_eq!(
+            describe_error_chain(&err("outer: inner detail", Some(err("inner detail", None)))),
+            "outer: inner detail"
+        );
+
+        let deep = (0..9).rev().fold(err("cause-9", None), |acc, i| {
+            err(format!("cause-{i}"), Some(acc))
+        });
+        let described = describe_error_chain(&deep);
+        assert!(described.starts_with("cause-0: cause-1") && !described.contains("cause-7"));
     }
 }
 

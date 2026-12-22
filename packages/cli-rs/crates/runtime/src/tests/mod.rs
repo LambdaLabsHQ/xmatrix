@@ -137,5 +137,99 @@ pub(crate) fn test_empty_persisted_daemon_run() -> super::PersistedDaemonRun {
     run
 }
 
+fn test_relay_client(url: String, name: &str, kind: &str) -> AgentInstanceConnectionClient {
+    AgentInstanceConnectionClient::new(url, "token".into(), name.into(), kind.into(), None)
+}
+
+fn test_message_source(
+    channel_id: &str,
+    message_id: &str,
+    sequence: u64,
+    entity_version: u64,
+    hash_char: &str,
+) -> super::protocol::AgentRuntimeMessageSource {
+    super::protocol::AgentRuntimeMessageSource {
+        channel_id: channel_id.into(),
+        message_id: message_id.into(),
+        sequence,
+        entity_version,
+        body_hash: hash_char.repeat(64),
+    }
+}
+
+fn test_spawn_wire(overrides: serde_json::Value) -> serde_json::Value {
+    let mut base = serde_json::json!({
+        "type": "machine_spawn_agent",
+        "requestId": "command",
+        "spaceId": "space",
+        "channelId": "channel",
+        "runId": "run",
+        "instanceId": "instance",
+        "identityId": "instance",
+        "runtime": "codex",
+        "agentName": "Agent",
+        "prompt": "task",
+        "workspace": {
+            "ownerUserId": "owner",
+            "machineId": "machine",
+            "hostId": "host",
+            "canonicalCwd": "/repo",
+            "displayName": "Repo",
+            "visibility": "private",
+            "createdAt": "now",
+            "updatedAt": "now",
+            "lastSeenAt": "now",
+        },
+    });
+    if let (Some(dst), Some(src)) = (base.as_object_mut(), overrides.as_object()) {
+        for (k, v) in src {
+            dst.insert(k.clone(), v.clone());
+        }
+    }
+    base
+}
+
+fn test_registration_wire(
+    harness: &str,
+    workspaces: serde_json::Value,
+    models: serde_json::Value,
+) -> serde_json::Value {
+    serde_json::json!({
+        "schemaVersion": 1,
+        "key": {
+            "spaceId": "space",
+            "ownerUserId": "owner",
+            "machineId": "machine",
+            "harness": harness,
+        },
+        "runId": "run",
+        "instanceId": "instance",
+        "allocationId": "allocation",
+        "authorizationDigest": "a".repeat(64),
+        "environmentVersion": 1,
+        "resources": {
+            "workspaces": workspaces,
+            "models": models,
+            "secrets": [],
+            "capabilities": [],
+        },
+    })
+}
+
+fn assert_pending_message_front(
+    pending: &VecDeque<AgentInstanceConnectionEvent>,
+    expected_id: &str,
+) {
+    assert!(
+        matches!(
+            pending.front(),
+            Some(AgentInstanceConnectionEvent::Server(
+                AgentInstanceServerMessage::ChannelMessageReceived { message, .. }
+            )) if message.message_id == expected_id
+        ),
+        "expected front pending message {expected_id}, got {pending:?}"
+    );
+}
+
 #[path = "../../../core/tests/support/channel_fixtures.rs"]
 mod channel_fixtures;

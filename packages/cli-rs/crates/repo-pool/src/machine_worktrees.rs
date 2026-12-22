@@ -476,17 +476,17 @@ pub(crate) fn log_foreign_reclaim_outcome(outcome: &ForeignReclaimOutcome) {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use std::fs;
     use xmatrix_test_support::{TempDir, git};
 
-    /// A repository whose commit a remote already has, so only real WIP
-    /// needs a snapshot.
     fn published_repo(dir: &Path) {
         let remote = dir.with_extension("remote.git");
-        std::fs::create_dir_all(&remote).unwrap();
+        fs::create_dir_all(&remote).unwrap();
         git::seed_remote(&remote, dir);
     }
 
-    fn add_worktree(base: &Path, path: &Path) {
+    fn add_wt(base: &Path, path: &Path) {
+        fs::create_dir_all(path.parent().unwrap()).unwrap();
         git::run(
             base,
             &[
@@ -500,77 +500,63 @@ mod tests {
         );
     }
 
-    fn roots_under(scratch: &Path) -> InventoryRoots {
+    fn roots_under(s: &Path) -> InventoryRoots {
         InventoryRoots {
-            pools_root: Some(scratch.join("repo-pools")),
-            run_worktrees_root: scratch.join("xmatrix").join("worktrees"),
-            managed_repos_root: scratch.join("xmatrix").join("repos"),
-            codex_worktrees_root: Some(scratch.join("codex").join("worktrees")),
-            cursor_worktrees_root: Some(scratch.join("cursor").join("worktrees")),
+            pools_root: Some(s.join("repo-pools")),
+            run_worktrees_root: s.join("xmatrix/worktrees"),
+            managed_repos_root: s.join("xmatrix/repos"),
+            codex_worktrees_root: Some(s.join("codex/worktrees")),
+            cursor_worktrees_root: Some(s.join("cursor/worktrees")),
         }
     }
 
     #[test]
-    fn parses_porcelain_listing() {
-        let listing = "worktree /repo\nHEAD abc\nbranch refs/heads/main\n\nworktree /tmp/fix\nHEAD def\ndetached\nlocked held by me\n\nworktree /tmp/gone\nHEAD 123\nbranch refs/heads/feat/x\nprunable gitdir file points to non-existent location";
+    fn porcelain_parsing_layout_classification_and_policy_file() {
+        let listing = "worktree /repo\nHEAD abc\nbranch refs/heads/main\n\nworktree /tmp/fix\nHEAD def\ndetached\nlocked held by me\n\nworktree /tmp/gone\nHEAD 123\nbranch refs/heads/feat/x\nprunable gone";
         let trees = parse_worktree_list(listing);
         assert_eq!(trees.len(), 3);
         assert_eq!(trees[0].branch.as_deref(), Some("main"));
         assert_eq!(trees[1].path, PathBuf::from("/tmp/fix"));
-        assert_eq!(trees[1].branch, None);
-        assert_eq!(trees[1].locked.as_deref(), Some("held by me"));
+        assert_eq!(
+            (trees[1].branch.as_deref(), trees[1].locked.as_deref()),
+            (None, Some("held by me"))
+        );
         assert_eq!(trees[2].branch.as_deref(), Some("feat/x"));
-    }
 
-    #[test]
-    fn classifies_by_layout() {
-        let scratch = TempDir::new("classify");
-        let roots = roots_under(&scratch);
-        let cases = [
+        let s = TempDir::new("classify");
+        let roots = roots_under(&s);
+        for (p, origin) in [
+            (s.join("repo-pools/b43d/abf4"), WorktreeOrigin::RepoPool),
             (
-                scratch.join("repo-pools/b43d/abf4"),
-                WorktreeOrigin::RepoPool,
-            ),
-            (
-                scratch.join("xmatrix/worktrees/run-1"),
+                s.join("xmatrix/worktrees/run-1"),
                 WorktreeOrigin::RunWorktree,
             ),
+            (s.join("codex/worktrees/a1/repo"), WorktreeOrigin::Codex),
+            (s.join("cursor/worktrees/repo/x"), WorktreeOrigin::Cursor),
             (
-                scratch.join("codex/worktrees/a1/repo"),
-                WorktreeOrigin::Codex,
-            ),
-            (
-                scratch.join("cursor/worktrees/repo/x"),
-                WorktreeOrigin::Cursor,
-            ),
-            (
-                scratch.join("xmatrix/repos/r/.claude/worktrees/agent-1"),
+                s.join("xmatrix/repos/r/.claude/worktrees/a1"),
                 WorktreeOrigin::ClaudeCode,
             ),
             (PathBuf::from("/tmp/some-fix"), WorktreeOrigin::Manual),
-        ];
-        for (path, origin) in cases {
-            assert_eq!(roots.classify(&path), origin, "{}", path.display());
+        ] {
+            assert_eq!(roots.classify(&p), origin, "{}", p.display());
         }
-    }
 
-    #[test]
-    fn foreign_auto_reclaim_is_off_until_turned_on() {
-        let scratch = TempDir::new("policy");
-        let path = scratch.join(POLICY_FILE);
+        let path = s.join(POLICY_FILE);
         assert!(!read_foreign_auto_reclaim(&path).unwrap());
-        std::fs::write(&path, r#"{"other": 1}"#).unwrap();
+        fs::write(&path, r#"{"other": 1}"#).unwrap();
         assert!(!read_foreign_auto_reclaim(&path).unwrap());
         write_foreign_auto_reclaim(&path, true).unwrap();
         assert!(read_foreign_auto_reclaim(&path).unwrap());
-        let kept: serde_json::Value =
-            serde_json::from_slice(&std::fs::read(&path).unwrap()).unwrap();
+        let kept: serde_json::Value = serde_json::from_slice(&fs::read(&path).unwrap()).unwrap();
         assert_eq!(kept["other"], 1);
         write_foreign_auto_reclaim(&path, false).unwrap();
         assert!(!read_foreign_auto_reclaim(&path).unwrap());
-        std::fs::write(&path, "not json").unwrap();
-        assert!(read_foreign_auto_reclaim(&path).is_err());
-        assert!(write_foreign_auto_reclaim(&path, true).is_err());
+        fs::write(&path, "not json").unwrap();
+        assert!(
+            read_foreign_auto_reclaim(&path).is_err()
+                && write_foreign_auto_reclaim(&path, true).is_err()
+        );
     }
 
     #[tokio::test]
@@ -578,76 +564,65 @@ mod tests {
         if !git::available() {
             return;
         }
-        let scratch = TempDir::new("inventory");
-        let roots = roots_under(&scratch);
+        let s = TempDir::new("inventory");
+        let roots = roots_under(&s);
         let base = roots.managed_repos_root.join("owner-repo");
-        std::fs::create_dir_all(&base).unwrap();
+        fs::create_dir_all(&base).unwrap();
         published_repo(&base);
-        let run_tree = roots.run_worktrees_root.join("run-abc");
-        let claude_tree = base.join(".claude/worktrees/agent-1");
-        let manual_tree = scratch.join("tmp").join("fix");
-        let busy_tree = scratch.join("tmp").join("busy");
-        for tree in [&run_tree, &claude_tree, &manual_tree, &busy_tree] {
-            std::fs::create_dir_all(tree.parent().unwrap()).unwrap();
-            add_worktree(&base, tree);
+        let (run_t, claude_t, manual_t, busy_t) = (
+            roots.run_worktrees_root.join("run-abc"),
+            base.join(".claude/worktrees/agent-1"),
+            s.join("tmp/fix"),
+            s.join("tmp/busy"),
+        );
+        for t in [&run_t, &claude_t, &manual_t, &busy_t] {
+            add_wt(&base, t);
         }
-        std::fs::write(manual_tree.join("wip.txt"), "unlanded").unwrap();
+        fs::write(manual_t.join("wip.txt"), "unlanded").unwrap();
 
-        // A Codex tree of a repository xMatrix never launched in.
-        let outside = scratch.join("outside-repo");
-        std::fs::create_dir_all(&outside).unwrap();
+        let outside = s.join("outside-repo");
+        fs::create_dir_all(&outside).unwrap();
         published_repo(&outside);
-        let codex_tree = roots
+        let codex_t = roots
             .codex_worktrees_root
             .as_ref()
             .unwrap()
-            .join("a1")
-            .join("outside-repo");
-        std::fs::create_dir_all(codex_tree.parent().unwrap()).unwrap();
-        add_worktree(&outside, &codex_tree);
+            .join("a1/outside-repo");
+        add_wt(&outside, &codex_t);
 
         let trees = machine_worktrees_at(&roots, &[]).await;
-        let origin_of = |path: &Path| {
+        let origin_of = |p: &Path| {
             trees
                 .iter()
-                .find(|tree| canonical(&tree.path) == canonical(path))
-                .map(|tree| tree.origin)
+                .find(|t| canonical(&t.path) == canonical(p))
+                .map(|t| t.origin)
         };
-        assert_eq!(origin_of(&run_tree), Some(WorktreeOrigin::RunWorktree));
-        assert_eq!(origin_of(&claude_tree), Some(WorktreeOrigin::ClaudeCode));
-        assert_eq!(origin_of(&manual_tree), Some(WorktreeOrigin::Manual));
-        assert_eq!(origin_of(&codex_tree), Some(WorktreeOrigin::Codex));
-        assert_eq!(
-            origin_of(&base),
-            None,
-            "a main worktree is not a linked tree"
-        );
+        assert_eq!(origin_of(&run_t), Some(WorktreeOrigin::RunWorktree));
+        assert_eq!(origin_of(&claude_t), Some(WorktreeOrigin::ClaudeCode));
+        assert_eq!(origin_of(&manual_t), Some(WorktreeOrigin::Manual));
+        assert_eq!(origin_of(&codex_t), Some(WorktreeOrigin::Codex));
+        assert_eq!(origin_of(&base), None);
 
-        let live: HashSet<PathBuf> = [busy_tree.clone()].into_iter().collect();
+        let live: HashSet<PathBuf> = [busy_t.clone()].into_iter().collect();
         let dry = reclaim_foreign_worktrees(&trees, &live, None, Duration::ZERO, false).await;
-        assert_eq!(dry.reclaimed.len(), 3, "{dry:?}");
-        assert!(manual_tree.exists());
+        assert!(dry.reclaimed.len() == 3 && manual_t.exists());
 
-        let outcome = reclaim_foreign_worktrees(&trees, &live, None, Duration::ZERO, true).await;
-        let canonical_all =
-            |paths: &[PathBuf]| paths.iter().map(|path| canonical(path)).collect::<Vec<_>>();
-        assert_eq!(canonical_all(&outcome.in_use), vec![canonical(&busy_tree)]);
+        let out = reclaim_foreign_worktrees(&trees, &live, None, Duration::ZERO, true).await;
+        let canon: Vec<_> = out.in_use.iter().map(|p| canonical(p)).collect();
+        assert_eq!(canon, [canonical(&busy_t)]);
         assert!(
-            run_tree.exists(),
-            "xMatrix's own trees keep their own reclaim"
+            run_t.exists()
+                && busy_t.exists()
+                && !claude_t.exists()
+                && !manual_t.exists()
+                && !codex_t.exists()
         );
-        assert!(busy_tree.exists());
-        assert!(!claude_tree.exists());
-        assert!(!manual_tree.exists());
-        assert!(!codex_tree.exists());
-        // Removed trees no longer canonicalize, and git spells Windows paths
-        // with forward slashes; the directory name is enough here.
-        let snapshotted: Vec<_> = outcome
+        let snapped: Vec<_> = out
             .snapshotted
             .iter()
-            .filter_map(|path| path.file_name())
+            .filter_map(|p| p.file_name())
             .collect();
-        assert_eq!(snapshotted, vec![std::ffi::OsStr::new("fix")]);
+        assert_eq!(snapped, [std::ffi::OsStr::new("fix")]);
         let refs = std::process::Command::new("git")
             .arg("-C")
             .arg(&base)
@@ -658,14 +633,15 @@ mod tests {
             ])
             .output()
             .unwrap();
-        let refs = String::from_utf8_lossy(&refs.stdout);
         assert!(
-            refs.contains("refs/xmatrix/snapshot/foreign/manual/fix-"),
-            "{refs}"
+            String::from_utf8_lossy(&refs.stdout)
+                .contains("refs/xmatrix/snapshot/foreign/manual/fix-")
         );
-
-        let idle_floor =
-            reclaim_foreign_worktrees(&trees, &live, None, Duration::from_secs(3600), true).await;
-        assert!(idle_floor.reclaimed.is_empty());
+        assert!(
+            reclaim_foreign_worktrees(&trees, &live, None, Duration::from_secs(3600), true)
+                .await
+                .reclaimed
+                .is_empty()
+        );
     }
 }

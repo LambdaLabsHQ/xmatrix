@@ -5,1422 +5,6 @@ mod attachment_fixture {
     ));
 }
 
-#[test]
-fn combined_inbound_prompt_preserves_each_message_once() {
-    let prompt = combined_inbound_channel_prompt(vec![
-        "xMatrix channel chan-a messageId=m1 from Yiming Hu [user]: first".to_string(),
-        "xMatrix channel chan-a messageId=m2 from Yiming Hu [user]: second".to_string(),
-    ]);
-
-    assert!(prompt.starts_with("Multiple xMatrix messages delivered together:"));
-    assert_eq!(prompt.matches("messageId=m1").count(), 1);
-    assert_eq!(prompt.matches("messageId=m2").count(), 1);
-    assert_eq!(prompt.matches("\n---\n").count(), 1);
-}
-
-#[test]
-fn combined_inbound_prompt_preserves_reply_and_attachment_context() {
-    let sender = test_sender("Yiming Hu");
-    let reply_sender = MessageSender {
-        kind: "agent".to_string(),
-        label: "codex".to_string(),
-        identity_id: Some("agent:codex".to_string()),
-        instance_id: Some("inst-1".to_string()),
-        ..test_sender("codex")
-    };
-    let reply = ChannelReplyContext {
-        message_id: "reply-1".to_string(),
-        from: reply_sender,
-        body_preview: "previous answer".to_string(),
-        sent_at: "2026-01-01T00:00:00.000Z".to_string(),
-        recalled_at: None,
-    };
-    let mut first_files = LocalImageFiles::empty();
-    first_files.remember_path("att-1", PathBuf::from("/tmp/one.png"));
-    let mut second_files = LocalImageFiles::empty();
-    second_files.remember_path("att-2", PathBuf::from("/tmp/two.png"));
-    let parts = vec![
-        format_incoming_channel_message_with_context(
-            "chan-a",
-            Some("m1"),
-            Some("reply-1"),
-            Some(&reply),
-            true,
-            &sender,
-            None,
-            "first",
-            Some(&[test_attachment("att-1", "one.png")]),
-            Some(&first_files),
-        ),
-        format_incoming_channel_message_with_context(
-            "chan-a",
-            Some("m2"),
-            None,
-            None,
-            false,
-            &sender,
-            None,
-            "second",
-            Some(&[test_attachment("att-2", "two.png")]),
-            Some(&second_files),
-        ),
-    ];
-
-    let prompt = combined_inbound_channel_prompt(parts);
-
-    assert!(prompt.contains("messageId=m1 replyToMessageId=reply-1"));
-    assert!(!prompt.contains("Reply context:"));
-    assert!(prompt.contains("- image one.png at /tmp/one.png"));
-    assert!(prompt.contains("messageId=m2"));
-    assert!(prompt.contains("- image two.png at /tmp/two.png"));
-}
-
-#[test]
-fn the_hubs_rendering_is_the_turn_and_this_machine_adds_where_its_files_are() {
-    let message = |hub_prompt: Option<&str>| InboundChannelMessage {
-        hub_prompt: hub_prompt.map(str::to_string),
-        entity_version: None,
-        body_hash: None,
-        message_id: "m-hub".to_string(),
-        channel_id: "chan-hub-prompt".to_string(),
-        sequence: Some(1),
-        from: test_sender("Yiming Hu"),
-        body: "look".to_string(),
-        previous_body: None,
-        reply_to_message_id: None,
-        after_message_id: None,
-        parent_message_id: None,
-        reply_to: None,
-        attachments: Some(vec![test_attachment("att-1", "one.png")]),
-        metadata: None,
-    };
-    let agent = test_agent_record();
-    let hub = "xMatrix channel chan-hub-prompt messageId=m-hub from Yiming Hu [user]:look";
-    assert_eq!(message(Some(hub)).prompt_text(&agent, None), hub);
-    let mut revised = message(Some(hub));
-    revised.entity_version = Some(2);
-    assert_eq!(revised.prompt_text(&agent, None), hub);
-    let mut files = LocalImageFiles::empty();
-    files.remember_path("att-1", PathBuf::from("/tmp/one.png"));
-    let with_files = message(Some(hub)).prompt_text(&agent, Some(&files));
-    assert!(with_files.starts_with(hub), "{with_files}");
-    assert!(
-        with_files.ends_with("\n\nLocal copies:\n- image one.png at /tmp/one.png (68 bytes, image/png) — read this file to view the image"),
-        "{with_files}"
-    );
-    // From an older Hub the runtime still writes the message itself.
-    assert!(
-        message(None)
-            .prompt_text(&agent, None)
-            .starts_with("xMatrix channel chan-hub-prompt messageId=m-hub deliveredAt=")
-    );
-}
-
-#[test]
-fn replying_to_an_edited_child_uses_its_position_in_the_document() {
-    let mut edited = test_channel_message("m2", "chan-anchored-reply", "What does this mean?");
-    edited.entity_version = Some(2);
-    edited.parent_message_id = Some("m1".into());
-    let message =
-        inbound_channel_message_from_event(channel_live_event(edited, None, None)).unwrap();
-    let prompt = inbound_channel_batch_prompt(&[message], &test_agent_record());
-
-    assert!(prompt.contains("⟦doc after:m2⟧"), "{prompt}");
-    assert!(!prompt.contains("⟦doc under:m2⟧"), "{prompt}");
-}
-
-#[test]
-fn inline_comment_turns_keep_default_reply_anchor_inside_comment_thread() {
-    let mut comment_root = test_channel_message(
-        "c11",
-        "chan-comment",
-        "```comment\ntarget: b10\nquote: 金标 + 矩阵号\n```\n给我找几个例子？",
-    );
-    comment_root.parent_message_id = Some("b10".into());
-    let root_msg =
-        inbound_channel_message_from_event(channel_live_event(comment_root, None, None)).unwrap();
-    assert_eq!(
-        root_msg.reply_anchor(),
-        Some(crate::runtime_live_output::ReplyAnchor::After("c11"))
-    );
-    let fallback_prompt = inbound_channel_batch_prompt(&[root_msg], &test_agent_record());
-    assert!(
-        fallback_prompt.contains("ALWAYS reply inside the original comment thread"),
-        "{fallback_prompt}"
-    );
-    assert!(
-        fallback_prompt.contains("⟦doc comment reply:c11⟧"),
-        "{fallback_prompt}"
-    );
-    assert!(
-        fallback_prompt.contains("[label](#doc:b10)"),
-        "{fallback_prompt}"
-    );
-    assert!(fallback_prompt.contains("⟦doc patch:b10⟧"), "{fallback_prompt}");
-    assert!(
-        fallback_prompt.contains("⟦doc comment resolve:c11⟧"),
-        "{fallback_prompt}"
-    );
-    assert!(
-        fallback_prompt.contains("decide for yourself whether to mark"),
-        "{fallback_prompt}"
-    );
-    assert!(
-        fallback_prompt.contains("resolved comments and replies disappear from the document flow"),
-        "{fallback_prompt}"
-    );
-    assert!(
-        !fallback_prompt.contains("Do NOT blindly reply"),
-        "{fallback_prompt}"
-    );
-
-    let mut hub_comment_reply = test_channel_message("r13", "chan-comment", "给我找几个例子？");
-    hub_comment_reply.parent_message_id = Some("b10".into());
-    hub_comment_reply.after_message_id = Some("c11".into());
-    let mut reply_msg =
-        inbound_channel_message_from_event(channel_live_event(hub_comment_reply, None, None))
-            .unwrap();
-    reply_msg.hub_prompt = Some(
-        "xMatrix channel chan-comment #13 messageId=r13 from Daniel [user]:给我找几个例子？\n\n[xMatrix document placement] This message is a reply in inline comment #11 (c11) on block #10 (b10)."
-            .into(),
-    );
-    assert_eq!(
-        reply_msg.reply_anchor(),
-        Some(crate::runtime_live_output::ReplyAnchor::After("r13"))
-    );
-}
-
-#[test]
-fn combined_inbound_attachments_collects_all_messages() {
-    let messages = vec![
-        InboundChannelMessage {
-            hub_prompt: None,
-            entity_version: None,
-            body_hash: None,
-            message_id: "m1".to_string(),
-            channel_id: "chan-a".to_string(),
-            sequence: Some(1),
-            from: test_sender("Yiming Hu"),
-            body: "first".to_string(),
-            previous_body: None,
-            reply_to_message_id: None,
-            after_message_id: None,
-            parent_message_id: None,
-            reply_to: None,
-            attachments: Some(vec![test_attachment("att-1", "one.png")]),
-            metadata: None,
-        },
-        InboundChannelMessage {
-            hub_prompt: None,
-            entity_version: None,
-            body_hash: None,
-            message_id: "m2".to_string(),
-            channel_id: "chan-a".to_string(),
-            sequence: Some(2),
-            from: test_sender("Yiming Hu"),
-            body: "second".to_string(),
-            previous_body: None,
-            reply_to_message_id: None,
-            after_message_id: None,
-            parent_message_id: None,
-            reply_to: None,
-            attachments: Some(vec![test_attachment("att-2", "two.png")]),
-            metadata: None,
-        },
-    ];
-
-    let attachments = combined_inbound_channel_attachments(&messages).unwrap();
-
-    assert_eq!(attachments.len(), 2);
-    assert_eq!(attachments[0].id, "att-1");
-    assert_eq!(attachments[1].id, "att-2");
-}
-
-#[test]
-fn inbound_ready_drain_stops_at_lifecycle_boundary() {
-    let (tx, mut rx) = tokio::sync::mpsc::unbounded_channel();
-    tx.send(channel_message_event("m1", "chan-a", "first"))
-        .unwrap();
-    tx.send(channel_message_event("m2", "chan-a", "second"))
-        .unwrap();
-    tx.send(AgentInstanceConnectionEvent::Disconnected {
-        reason: "offline".to_string(),
-    })
-    .unwrap();
-    tx.send(channel_message_event("m3", "chan-a", "after disconnect"))
-        .unwrap();
-
-    let mut pending = VecDeque::new();
-    let mut messages = Vec::new();
-
-    drain_ready_inbound_channel_messages(&mut rx, &mut pending, "chan-a", &mut messages, None);
-
-    assert_channel_message_ids(&messages, &["m1", "m2"]);
-    assert_eq!(pending.len(), 1);
-    assert!(matches!(
-        pending.pop_front(),
-        Some(AgentInstanceConnectionEvent::Disconnected { .. })
-    ));
-    assert!(matches!(
-        rx.try_recv().unwrap(),
-        AgentInstanceConnectionEvent::Server(AgentInstanceServerMessage::ChannelMessageReceived { message, .. })
-            if message.message_id == "m3"
-    ));
-}
-
-#[test]
-fn inbound_drain_combines_tail_revisions_without_splitting_or_replaying_the_original() {
-    let (tx, mut rx) = tokio::sync::mpsc::unbounded_channel();
-    let mut first = test_channel_message("tail", "chan-revise", "draft");
-    first.entity_version = Some(1);
-    let mut revised = first.clone();
-    revised.entity_version = Some(2);
-    revised.body = "updated".into();
-    tx.send(channel_live_event(first, None, None)).unwrap();
-    tx.send(channel_live_event(revised, None, None)).unwrap();
-    tx.send(channel_message_event("different", "chan-revise", "new")).unwrap();
-    let mut pending = VecDeque::new();
-    let mut batch = Vec::new();
-    drain_ready_inbound_channel_messages(&mut rx, &mut pending, "chan-revise", &mut batch, None);
-    assert_channel_message_ids(&batch, &["tail"]);
-    assert_eq!(batch[0].previous_body.as_deref(), Some("draft"));
-    assert_eq!(batch[0].body, "updated");
-    assert_eq!(pending.len(), 1);
-}
-
-#[test]
-fn inbound_drain_keeps_an_edited_passage_separate_from_a_new_topic() {
-    let (tx, mut rx) = tokio::sync::mpsc::unbounded_channel();
-    tx.send(channel_message_event("m2", "chan-a", "A new topic"))
-        .unwrap();
-    let mut edited = test_channel_message("m1", "chan-a", "这是什么意思？");
-    edited.entity_version = Some(2);
-    let mut pending = VecDeque::from([channel_live_event(edited, None, None)]);
-
-    let mut batch = Vec::new();
-    drain_ready_inbound_channel_messages(&mut rx, &mut pending, "chan-a", &mut batch, None);
-    assert_channel_message_ids(&batch, &["m1"]);
-
-    let mut next = vec![inbound_channel_message_from_event(pending.pop_front().unwrap()).unwrap()];
-    drain_ready_inbound_channel_messages(&mut rx, &mut pending, "chan-a", &mut next, None);
-    assert_channel_message_ids(&next, &["m2"]);
-}
-
-#[test]
-fn inbound_ready_drain_stops_in_front_of_slash_passthrough_message() {
-    let agent = test_serialized_agent("codex");
-    let (tx, mut rx) = tokio::sync::mpsc::unbounded_channel();
-    tx.send(channel_message_event("m1", "chan-a", "first"))
-        .unwrap();
-    tx.send(channel_message_event(
-        "m2",
-        "chan-a",
-        "@codex:1 /goal ship it",
-    ))
-    .unwrap();
-    tx.send(channel_message_event("m3", "chan-a", "after slash"))
-        .unwrap();
-
-    let mut pending = VecDeque::new();
-    let mut messages = Vec::new();
-
-    drain_ready_inbound_channel_messages(
-        &mut rx,
-        &mut pending,
-        "chan-a",
-        &mut messages,
-        Some(&agent),
-    );
-
-    // The slash command must not join the batch; it parks in pending so
-    // it seeds the next delivery, and nothing newer jumps ahead of it.
-    assert_eq!(messages.len(), 1);
-    assert_eq!(messages[0].message_id, "m1");
-    assert_eq!(pending.len(), 1);
-    assert!(matches!(
-        rx.try_recv().unwrap(),
-        AgentInstanceConnectionEvent::Server(AgentInstanceServerMessage::ChannelMessageReceived { message, .. })
-            if message.message_id == "m3"
-    ));
-
-    // The parked slash command seeds its own single-message batch.
-    let mut slash_batch =
-        vec![inbound_channel_message_from_event(pending.pop_front().unwrap()).unwrap()];
-    tx.send(channel_message_event("m4", "chan-a", "even newer"))
-        .unwrap();
-    drain_ready_inbound_channel_messages(
-        &mut rx,
-        &mut pending,
-        "chan-a",
-        &mut slash_batch,
-        Some(&agent),
-    );
-    assert_eq!(slash_batch.len(), 1);
-    assert_eq!(
-        single_message_slash_passthrough(&slash_batch, &agent).as_deref(),
-        Some("/goal ship it")
-    );
-}
-
-#[test]
-fn inbound_pending_drain_parks_slash_passthrough_for_next_delivery() {
-    let agent = test_serialized_agent("codex");
-    let (_tx, mut rx) = tokio::sync::mpsc::unbounded_channel();
-    let mut pending = VecDeque::from([
-        channel_message_event("m2", "chan-a", "@codex:1 /goal clear"),
-        channel_message_event("m3", "chan-a", "queued after slash"),
-    ]);
-    let mut messages = seeded_inbound_messages();
-
-    drain_ready_inbound_channel_messages(
-        &mut rx,
-        &mut pending,
-        "chan-a",
-        &mut messages,
-        Some(&agent),
-    );
-
-    assert_eq!(messages.len(), 1);
-    assert_eq!(messages[0].message_id, "m1");
-    // Both the slash command and everything behind it stay pending, in order.
-    assert_eq!(pending.len(), 2);
-    assert!(matches!(
-        pending.front(),
-        Some(AgentInstanceConnectionEvent::Server(AgentInstanceServerMessage::ChannelMessageReceived { message, .. }))
-            if message.message_id == "m2"
-    ));
-}
-
-#[test]
-fn inbound_drain_without_agent_keeps_slash_messages_batched() {
-    let (tx, mut rx) = tokio::sync::mpsc::unbounded_channel();
-    tx.send(channel_message_event(
-        "m2",
-        "chan-a",
-        "@codex:1 /goal ship it",
-    ))
-    .unwrap();
-
-    let mut pending = VecDeque::new();
-    let mut messages = seeded_inbound_messages();
-
-    drain_ready_inbound_channel_messages(&mut rx, &mut pending, "chan-a", &mut messages, None);
-
-    assert_eq!(messages.len(), 2);
-    assert!(pending.is_empty());
-}
-
-#[test]
-fn inbound_drain_ignores_attachment_bearing_slash_messages() {
-    let agent = test_serialized_agent("codex");
-    let (tx, mut rx) = tokio::sync::mpsc::unbounded_channel();
-    let AgentInstanceConnectionEvent::Server(AgentInstanceServerMessage::ChannelMessageReceived {
-        mut message,
-        ack_required,
-        interrupt_requested,
-        ..
-    }) = channel_message_event("m2", "chan-a", "@codex:1 /goal ship it")
-    else {
-        unreachable!("channel_message_event returns a channel message");
-    };
-    message.attachments = Some(vec![test_attachment("att-1", "one.png")]);
-    tx.send(AgentInstanceConnectionEvent::Server(
-        AgentInstanceServerMessage::ChannelMessageReceived {
-            prompt: None,
-            message,
-            client_message_id: None,
-            ack_required,
-            interrupt_requested,
-            steer_allowed: None,
-            delivery_intent: None,
-            wake_entity_version: None,
-        },
-    ))
-    .unwrap();
-
-    let mut pending = VecDeque::new();
-    let mut messages = seeded_inbound_messages();
-
-    drain_ready_inbound_channel_messages(
-        &mut rx,
-        &mut pending,
-        "chan-a",
-        &mut messages,
-        Some(&agent),
-    );
-
-    // Attachment-bearing bodies are not passthrough-eligible, so they
-    // keep normal batching.
-    assert_eq!(messages.len(), 2);
-    assert!(pending.is_empty());
-}
-
-#[test]
-fn codex_app_turn_input_preserves_channel_image_attachment() {
-    let attachment = test_attachment("att-1", "screen.png");
-    let sender = test_sender("Yiming Hu");
-
-    let prompt = format_incoming_channel_message(
-        "chan-1",
-        &sender,
-        "我发了个图片，你能看到吗",
-        Some(std::slice::from_ref(&attachment)),
-    );
-    let image_files = write_local_image_files(Some(std::slice::from_ref(&attachment)))
-        .expect("image attachment should materialize");
-    let input = codex_turn_input_items(&prompt, Some(&[attachment]), Some(image_files.paths()))
-        .expect("local image input should encode");
-
-    assert_eq!(input.len(), 2);
-    assert_eq!(input[0]["type"], "text");
-    let prompt_text = input[0]["text"].as_str().unwrap();
-    assert!(prompt_text.contains("xMatrix channel chan-1 from Yiming Hu [user]"));
-    assert!(!prompt_text.contains("xMatrix channel contract:"));
-    assert!(prompt_text.contains("Attachments:"));
-    assert!(prompt_text.contains("- image screen.png (68 bytes, image/png)"));
-    assert!(!prompt_text.contains("data:image/png;base64"));
-    assert_eq!(input[1]["type"], "image");
-    assert_eq!(input[1]["url"], "data:image/png;base64,iVBORw0KGgo=");
-}
-
-#[test]
-fn codex_app_turn_does_not_forward_remote_image_after_local_download_failure() {
-    let attachment = ChannelAttachment {
-        id: "att-1".to_string(),
-        kind: "image".to_string(),
-        name: "screen.png".to_string(),
-        mime_type: "image/png".to_string(),
-        size: 68,
-        channel_id: Some("chan-1".to_string()),
-        message_id: Some("message-1".to_string()),
-        data_url: String::new(),
-        url: Some("https://hub.example.test/stale-image-url".to_string()),
-    };
-    let prompt = codex_turn_text_with_unavailable_images("please inspect this image");
-
-    let input = codex_turn_input_items(&prompt, Some(&[attachment]), Some(&[]))
-        .expect("failed local materialization should still produce text input");
-
-    assert_eq!(input.len(), 1);
-    assert_eq!(input[0]["type"], "text");
-    let text = input[0]["text"].as_str().unwrap();
-    assert!(text.contains("xMatrix retried local retrieval"));
-    assert!(text.contains("do not claim to have inspected"));
-    assert!(!text.contains("stale-image-url"));
-}
-
-#[test]
-fn claude_inbound_message_embeds_local_image_paths() {
-    let attachment = test_attachment("att-1", "screen.png");
-    let sender = test_sender("Yiming Hu");
-
-    let local_path = PathBuf::from("/tmp/xmatrix-attachment-fake.png");
-    let payload = format_incoming_channel_message_with_local_paths(
-        "chan-1",
-        &sender,
-        "看这张图",
-        Some(&[attachment]),
-        Some(std::slice::from_ref(&local_path)),
-    );
-
-    assert!(payload.contains("xMatrix channel chan-1 from Yiming Hu [user]"));
-    assert!(payload.contains("Attachments:"));
-    assert!(payload.contains("- image screen.png at /tmp/xmatrix-attachment-fake.png"));
-    assert!(payload.contains("read this file to view the image"));
-    assert!(!payload.contains("xMatrix channel contract:"));
-    assert!(!payload.contains("data:image/png;base64"));
-}
-
-#[test]
-fn write_local_image_files_materializes_image_bytes_on_disk() {
-    let original_bytes: Vec<u8> = vec![137, 80, 78, 71, 13, 10, 26, 10];
-    let encoded = base64::engine::general_purpose::STANDARD.encode(&original_bytes);
-    let attachment = ChannelAttachment {
-        size: original_bytes.len() as u64,
-        data_url: format!("data:image/png;base64,{encoded}"),
-        ..test_attachment("att-1", "shot.png")
-    };
-
-    let files = write_local_image_files(Some(&[attachment])).unwrap();
-    assert_eq!(files.paths().len(), 1);
-    let path = files.paths()[0].clone();
-    let on_disk = std::fs::read(&path).unwrap();
-    assert_eq!(on_disk, original_bytes);
-    assert_eq!(path.extension().and_then(|s| s.to_str()), Some("png"));
-    assert!(
-        path.file_name()
-            .and_then(|s| s.to_str())
-            .map(|s| s.starts_with("xmatrix-attachment-"))
-            .unwrap_or(false)
-    );
-
-    drop(files);
-    assert!(!path.exists());
-}
-
-#[test]
-fn incoming_file_attachment_uses_local_path_when_materialized() {
-    let attachment = ChannelAttachment {
-        id: "att-file".to_string(),
-        kind: "file".to_string(),
-        name: "notes.pdf".to_string(),
-        mime_type: "application/pdf".to_string(),
-        size: 12,
-        channel_id: Some("ch-1".to_string()),
-        message_id: Some("msg-1".to_string()),
-        data_url: String::new(),
-        url: None,
-    };
-    let sender = test_sender("Yiming Hu");
-    let payload = format_incoming_channel_message_with_local_paths(
-        "chan-1",
-        &sender,
-        "see this pdf",
-        Some(&[attachment]),
-        Some(&[PathBuf::from("/tmp/xmatrix-attachment-notes.pdf")]),
-    );
-    assert!(payload.contains("- file notes.pdf at /tmp/xmatrix-attachment-notes.pdf"));
-    assert!(payload.contains("read this file"));
-}
-
-#[tokio::test]
-async fn materialize_reuses_durable_attachment_cache_across_drops() {
-    let _guard = test_process_env_lock();
-    let root = std::env::temp_dir().join(format!(
-        "xmatrix-attachment-cache-test-{}",
-        uuid::Uuid::new_v4()
-    ));
-    std::fs::create_dir_all(&root).unwrap();
-    let previous = xmatrix_cli_core::run_env::var("XMATRIX_CONFIG_DIR").ok();
-    unsafe { std::env::set_var("XMATRIX_CONFIG_DIR", &root) };
-
-    let original_bytes: Vec<u8> = vec![37, 80, 68, 70, 45, 49, 46, 52];
-    let encoded = base64::engine::general_purpose::STANDARD.encode(&original_bytes);
-    let attachment = ChannelAttachment {
-        id: "att-pdf".to_string(),
-        kind: "file".to_string(),
-        name: "notes.pdf".to_string(),
-        mime_type: "application/pdf".to_string(),
-        size: original_bytes.len() as u64,
-        channel_id: Some("ch-1".to_string()),
-        message_id: Some("msg-1".to_string()),
-        data_url: format!("data:application/pdf;base64,{encoded}"),
-        url: None,
-    };
-
-    let first = materialize_local_image_files(Some(std::slice::from_ref(&attachment)), None)
-        .await
-        .unwrap();
-    assert_eq!(first.paths().len(), 1);
-    let ephemeral = first.paths()[0].clone();
-    assert_eq!(std::fs::read(&ephemeral).unwrap(), original_bytes);
-    let stem = attachment_cache::cache_stem_for_attachment(&attachment, Some(&original_bytes));
-    let cached = attachment_cache::cached_attachment_path(&stem);
-    assert!(cached.exists());
-    drop(first);
-    assert!(!ephemeral.exists());
-    assert!(cached.exists());
-
-    let second = materialize_local_image_files(Some(&[attachment]), None)
-        .await
-        .unwrap();
-    assert_eq!(second.paths().len(), 1);
-    assert_eq!(std::fs::read(&second.paths()[0]).unwrap(), original_bytes);
-    drop(second);
-
-    match previous {
-        Some(value) => unsafe { std::env::set_var("XMATRIX_CONFIG_DIR", value) },
-        None => unsafe { std::env::remove_var("XMATRIX_CONFIG_DIR") },
-    }
-    let _ = std::fs::remove_dir_all(root);
-}
-
-#[test]
-fn incoming_url_attachment_uses_local_path_when_materialized() {
-    let attachment = attachment_fixture::stored_url_attachment();
-    let sender = test_sender("Yiming Hu");
-    let local_path = PathBuf::from("/tmp/xmatrix-attachment-url.png");
-
-    let payload = format_incoming_channel_message_with_local_paths(
-        "chan-1",
-        &sender,
-        "",
-        Some(&[attachment]),
-        Some(&[local_path]),
-    );
-
-    assert!(payload.contains("- image stored.png at /tmp/xmatrix-attachment-url.png"));
-    assert!(payload.contains("read this file to view the image"));
-    assert!(!payload.contains("https://xmatrix.sh/api/xmatrix/channels/"));
-}
-
-#[test]
-fn channel_image_data_url_accepts_parameters_before_base64() {
-    let original_bytes: Vec<u8> = vec![1, 2, 3, 4];
-    let encoded = base64::engine::general_purpose::STANDARD.encode(&original_bytes);
-    let attachment = ChannelAttachment {
-        size: original_bytes.len() as u64,
-        data_url: format!("DATA:IMAGE/PNG;charset=utf-8;BASE64,{encoded}"),
-        ..test_attachment("att-1", "shot.png")
-    };
-
-    let bytes = decode_channel_image_attachment_data_url(&attachment).unwrap();
-
-    assert_eq!(bytes, original_bytes);
-}
-
-#[test]
-fn channel_image_data_url_rejects_mime_mismatch() {
-    let attachment = ChannelAttachment {
-        data_url: "data:image/jpeg;base64,AQID".to_string(),
-        ..attachment_fixture::image_attachment("att-1", "shot.png", "image/png", 3)
-    };
-
-    let error = decode_channel_image_attachment_data_url(&attachment).unwrap_err();
-
-    assert!(
-        error
-            .to_string()
-            .contains("Invalid channel image attachment data URL")
-    );
-}
-
-#[test]
-fn render_initial_message_attachment_lines_includes_paths() {
-    let attachment = ChannelAttachment {
-        data_url: "data:image/png;base64,AAAA".to_string(),
-        ..attachment_fixture::image_attachment("att-1", "task.png", "image/png", 12)
-    };
-    let path = PathBuf::from("/tmp/xmatrix-attachment-init.png");
-    let mut files = LocalImageFiles::empty();
-    files.remember_path("att-1", path);
-    let lines = render_initial_message_attachment_lines(Some(&[attachment]), &files);
-    assert!(lines.contains("Attachments from xMatrix chat:"));
-    assert!(lines.contains("- image task.png at /tmp/xmatrix-attachment-init.png"));
-    assert!(lines.contains("read this file to view the image"));
-}
-
-#[test]
-fn append_local_attachment_prompt_lines_adds_local_copies_when_hub_already_listed_attachments() {
-    let attachment = ChannelAttachment {
-        data_url: String::new(),
-        ..attachment_fixture::image_attachment("att-1", "shot.jpg", "image/jpeg", 219_233)
-    };
-    let path = PathBuf::from("/tmp/xmatrix-attachment-shot.jpg");
-    let mut files = LocalImageFiles::empty();
-    files.push(&attachment, path.clone());
-
-    let hub_prompt =
-        "xMatrix channel ch-1 messageId=m-1 from Daniel [user]:look\n\nAttachments:\n- image shot.jpg (219233 bytes, image/jpeg)";
-    let rendered =
-        append_local_attachment_prompt_lines(hub_prompt, Some(std::slice::from_ref(&attachment)), &files);
-    assert!(rendered.contains("Local copies:\n- image shot.jpg at /tmp/xmatrix-attachment-shot.jpg"), "{rendered}");
-    // Running again when the path is already present must not duplicate it.
-    let deduped = append_local_attachment_prompt_lines(&rendered, Some(&[attachment]), &files);
-    assert_eq!(deduped, rendered);
-}
-
-#[test]
-fn shared_bootstrap_is_folded_once_into_the_first_runtime_input() {
-    let mut bootstrap = Some("shared bootstrap".to_string());
-
-    let first = codex_turn_with_bootstrap(&mut bootstrap, "current input");
-    assert_eq!(first, "shared bootstrap\n\ncurrent input");
-    assert!(bootstrap.is_none());
-    assert_eq!(
-        codex_turn_with_bootstrap(&mut bootstrap, "next input"),
-        "next input"
-    );
-
-    let mut blank_bootstrap = Some("  \n".to_string());
-    assert_eq!(
-        codex_turn_with_bootstrap(&mut blank_bootstrap, "first input"),
-        "first input"
-    );
-}
-
-#[test]
-fn child_agent_env_enforces_utf8_instead_of_inheriting_old_encoding() {
-    let mut env = vec![
-        ("PythonUtf8".to_string(), "0".to_string()),
-        ("LC_ALL".to_string(), "C".to_string()),
-        ("OTHER".to_string(), "keep".to_string()),
-    ];
-    append_windows_utf8_env(&mut env).unwrap();
-    if cfg!(windows) {
-        for &(key, value) in WINDOWS_UTF8_CHILD_ENV {
-            let matching = env
-                .iter()
-                .filter(|(name, _)| name.eq_ignore_ascii_case(key))
-                .collect::<Vec<_>>();
-            assert_eq!(matching.len(), 1);
-            assert_eq!(matching[0].1, value);
-        }
-    } else {
-        assert_eq!(env[0].1, "0");
-        assert_eq!(env[1].1, "C");
-    }
-    assert!(
-        env.iter()
-            .any(|(key, value)| key == "OTHER" && value == "keep")
-    );
-}
-
-#[test]
-fn codex_app_cwd_preflight_rejects_missing_directory() {
-    let missing = std::env::temp_dir().join(format!("xmatrix-missing-cwd-{}", std::process::id()));
-    let result = validate_codex_app_cwd(Some(&missing.to_string_lossy()));
-
-    assert!(result.is_err());
-    assert!(
-        result
-            .unwrap_err()
-            .to_string()
-            .contains("cwd preflight hook failed")
-    );
-}
-
-#[test]
-fn codex_resume_session_round_trips_by_resume_key() {
-    let _guard = test_process_env_lock();
-    let key = format!("codex-resume-test-{}", uuid::Uuid::new_v4());
-    save_codex_resume_session_id(Some(&key), Some("thread-123")).expect("save codex resume");
-
-    assert_eq!(
-        load_codex_resume_session_id(Some(&key)).as_deref(),
-        Some("thread-123")
-    );
-
-    let _ = std::fs::remove_file(codex_resume_session_path(&key));
-}
-
-#[test]
-fn codex_resume_session_ignores_blank_values() {
-    assert_eq!(load_codex_resume_session_id(None), None);
-    assert_eq!(load_codex_resume_session_id(Some("   ")), None);
-    save_codex_resume_session_id(Some("   "), Some("thread-123")).expect("blank key ignored");
-    save_codex_resume_session_id(Some("codex-blank-thread"), Some("   "))
-        .expect("blank session ignored");
-
-    let _ = std::fs::remove_file(codex_resume_session_path("codex-blank-thread"));
-}
-
-#[test]
-fn codex_cancelled_turn_is_not_labeled_failed() {
-    let message = codex_turn_error_message("operation was canceled");
-
-    assert!(message.contains("turn cancelled"));
-    assert!(!message.contains("turn failed"));
-}
-
-#[test]
-fn codex_turn_restart_is_limited_to_session_transport_failures() {
-    assert!(!codex_turn_error_requires_restart(
-        "Invalid channel image attachment data URL"
-    ));
-    assert!(!codex_turn_error_requires_restart("Network failed"));
-    assert!(!codex_turn_error_requires_restart(
-        "codex app-server turn/start failed: {\"message\":\"image not found\"}"
-    ));
-    assert!(codex_turn_error_requires_restart(
-        "Codex app-server exited during turn"
-    ));
-    assert!(codex_turn_error_requires_restart(
-        "codex app-server write failed: broken pipe"
-    ));
-    assert!(codex_turn_error_requires_restart(
-        "Codex app-server connection lost: no events for 180s after final reconnect attempt (Reconnecting... 5/5)"
-    ));
-}
-
-#[test]
-fn codex_auth_failure_exits_instead_of_leaving_app_server_idle() {
-    assert!(codex_auth_failure_requires_exit(
-        "The token could not be refreshed because you logged out or switched accounts."
-    ));
-    assert!(codex_auth_failure_requires_exit(
-        "Refresh token already used; please sign in again"
-    ));
-    assert!(codex_auth_failure_requires_exit(
-        "Authentication required. Run `codex login`"
-    ));
-    assert!(!codex_auth_failure_requires_exit(
-        "You have 120 weighted tokens left"
-    ));
-    assert!(!codex_auth_failure_requires_exit(
-        "Codex app-server connection lost"
-    ));
-}
-
-#[test]
-fn codex_app_error_message_prefers_human_readable_fields() {
-    let direct = serde_json::json!({
-        "message": "Network failed",
-        "code": "network_error",
-        "data": {"httpStatusCode": 403, "requestId": "req-safe"},
-    });
-    let nested = serde_json::json!({
-        "error": {
-            "message": "Connection reset by peer",
-            "type": "api_error"
-        }
-    });
-
-    assert_eq!(
-        codex_app_error_message(&direct),
-        "Network failed | code=network_error | httpStatusCode=403 | requestId=req-safe"
-    );
-    assert_eq!(
-        codex_app_error_message(&nested),
-        "Connection reset by peer | type=api_error"
-    );
-}
-
-#[test]
-fn codex_app_transport_reconnect_errors_are_transient() {
-    assert!(codex_app_error_is_transient_transport(
-        "Reconnecting... 2/5 (unexpected status 403 Forbidden)"
-    ));
-    assert!(codex_app_error_is_transient_transport(
-        "Falling back from WebSockets to HTTPS transport. unexpected status 403 Forbidden"
-    ));
-    assert!(!codex_app_error_is_transient_transport("Network failed"));
-    assert!(!codex_app_error_is_transient_transport(
-        "codex app-server turn/start failed"
-    ));
-}
-
-#[test]
-fn codex_https_fallback_clears_final_reconnect_grace() {
-    let mut state = CodexTransportRecoveryState::Healthy;
-
-    assert!(state.observe_transport_error("Reconnecting... 2/5 (unexpected status 403 Forbidden)"));
-    assert_eq!(state, CodexTransportRecoveryState::WebsocketReconnecting);
-    assert!(state.observe_transport_error("Reconnecting... 5/5 (unexpected status 403 Forbidden)"));
-    assert!(state.awaiting_https_fallback());
-    assert_eq!(
-        codex_reconnect_wait_timeout(state.awaiting_https_fallback()),
-        Some(std::time::Duration::from_secs(180)),
-    );
-
-    assert!(state.observe_transport_error(
-        "Falling back from WebSockets to HTTPS transport. unexpected status 403 Forbidden"
-    ));
-    assert_eq!(state, CodexTransportRecoveryState::Healthy);
-    assert_eq!(
-        codex_reconnect_wait_timeout(state.awaiting_https_fallback()),
-        None
-    );
-
-    state.observe_non_error_event();
-    assert_eq!(state, CodexTransportRecoveryState::Healthy);
-}
-
-#[test]
-fn codex_final_reconnect_without_fallback_keeps_silence_grace() {
-    let mut state = CodexTransportRecoveryState::Healthy;
-    assert!(state.observe_transport_error("Reconnecting... 5/5"));
-
-    assert_eq!(state.last_exhausted_error(), Some("Reconnecting... 5/5"));
-    assert_eq!(
-        codex_reconnect_wait_timeout(state.awaiting_https_fallback()),
-        Some(std::time::Duration::from_secs(180)),
-    );
-}
-
-#[test]
-fn codex_non_transport_error_does_not_change_recovery_state() {
-    let mut state = CodexTransportRecoveryState::Healthy;
-    assert!(!state.observe_transport_error("Network failed"));
-    assert_eq!(state, CodexTransportRecoveryState::Healthy);
-}
-
-#[test]
-fn codex_reconnect_attempts_parses_attempt_fraction() {
-    assert_eq!(
-        codex_reconnect_attempts("Reconnecting... 2/5"),
-        Some((2, 5))
-    );
-    assert_eq!(
-        codex_reconnect_attempts("Reconnecting... 5/5 (unexpected status 403 Forbidden)"),
-        Some((5, 5))
-    );
-    assert_eq!(codex_reconnect_attempts("Reconnecting..."), None);
-    assert_eq!(
-        codex_reconnect_attempts("Falling back from WebSockets to HTTPS transport"),
-        None
-    );
-    assert_eq!(codex_reconnect_attempts("Network failed"), None);
-}
-
-#[test]
-fn codex_reconnect_wait_timeout_error_reports_connection_loss() {
-    let error = codex_reconnect_wait_timeout_error("Reconnecting... 5/5", 180);
-    assert!(error.contains("connection lost"));
-    assert!(error.contains("no events for 180s"));
-    assert!(error.contains("Reconnecting... 5/5"));
-}
-
-#[tokio::test]
-async fn agent_disconnect_falls_back_locally_without_failing_completed_work() {
-    let hard_disconnected = std::sync::Arc::new(std::sync::atomic::AtomicBool::new(false));
-    let hard_disconnected_for_callback = hard_disconnected.clone();
-    let result = finish_agent_disconnect(
-        async { Err(CliError::Relay("unregister unavailable".to_string())) },
-        move || {
-            hard_disconnected_for_callback.store(true, std::sync::atomic::Ordering::SeqCst);
-        },
-    )
-    .await;
-
-    assert!(result.is_ok());
-    assert!(hard_disconnected.load(std::sync::atomic::Ordering::SeqCst));
-}
-
-#[test]
-fn codex_runtime_trace_payload_classifies_transient_reconnect_errors() {
-    let params = serde_json::json!({
-        "error": {
-            "message": "Reconnecting... 2/5",
-            "additionalDetails": "request timed out",
-        },
-        "threadId": "thread-1",
-        "turnId": "turn-1",
-    });
-
-    let payload = codex_runtime_trace_payload("error", &params, "thread-1", Some("turn-1"));
-
-    assert_eq!(payload["category"], "connection");
-    assert_eq!(payload["status"], "retrying");
-    assert_eq!(
-        payload["summary"],
-        "connection retrying: Reconnecting... 2/5 | request timed out"
-    );
-    assert_eq!(
-        payload["message"],
-        "Reconnecting... 2/5 | request timed out"
-    );
-}
-
-#[test]
-fn codex_runtime_trace_payload_keeps_fatal_errors_with_readable_summary() {
-    let params = serde_json::json!({
-        "error": { "message": "Model unavailable" },
-    });
-
-    let payload = codex_runtime_trace_payload("error", &params, "thread-1", None);
-
-    assert_eq!(payload["category"], "error");
-    assert_eq!(payload["status"], "failed");
-    assert_eq!(payload["summary"], "error failed: Model unavailable");
-    assert_eq!(payload["message"], "Model unavailable");
-}
-
-#[test]
-fn codex_text_input_redacts_inline_data_urls() {
-    let text = "before data:image/png;base64,iVBORw0KGgo= after";
-    let input = codex_turn_input_items(text, None, None).unwrap();
-    let prompt_text = input[0]["text"].as_str().unwrap();
-
-    assert!(prompt_text.contains("before [data URL redacted: "));
-    assert!(prompt_text.contains(" after"));
-    assert!(!prompt_text.contains("data:image/png;base64"));
-}
-
-#[test]
-fn codex_raw_response_message_extracts_output_text() {
-    let item = serde_json::json!({
-        "type": "message",
-        "role": "assistant",
-        "phase": codex_primary_output_phase(),
-        "content": [
-            { "type": "output_text", "text": "hello " },
-            { "type": "output_text", "text": "world" }
-        ]
-    });
-
-    let (text, phase) = codex_raw_response_message_text(&item).unwrap();
-
-    assert_eq!(text, "hello world");
-    assert_eq!(
-        phase.as_deref(),
-        Some(codex_primary_output_phase().as_str())
-    );
-    for (field, value) in [
-        ("type", "reasoning"),
-        ("type", "function_call_output"),
-        ("role", "tool"),
-        ("channel", "analysis"),
-        ("phase", "reasoning"),
-    ] {
-        let mut hidden = item.clone();
-        hidden[field] = serde_json::json!(value);
-        assert!(
-            codex_raw_response_message_text(&hidden).is_none(),
-            "{field}={value} is not assistant output"
-        );
-    }
-    assert!(
-        codex_raw_response_message_text(&serde_json::json!({ "delta": "unclassified" })).is_none()
-    );
-}
-
-#[test]
-fn codex_raw_response_delta_extracts_common_stream_shapes() {
-    let direct = serde_json::json!({
-        "itemId": "raw-1",
-        "delta": "hello "
-    });
-    let nested = serde_json::json!({
-        "item": {
-            "id": "raw-2",
-            "type": "message",
-            "role": "assistant",
-            "content": [
-                { "type": "output_text", "text": "world" }
-            ]
-        }
-    });
-
-    assert_eq!(codex_response_item_id(&direct).as_deref(), Some("raw-1"));
-    assert_eq!(codex_response_item_id(&nested).as_deref(), Some("raw-2"));
-    assert_eq!(
-        codex_raw_response_delta_text(&direct).as_deref(),
-        Some("hello ")
-    );
-    assert_eq!(
-        codex_raw_response_delta_text(&nested).as_deref(),
-        Some("world")
-    );
-}
-
-#[test]
-fn codex_runtime_trace_payload_normalizes_function_call_items() {
-    let event = serde_json::json!({
-        "item": {
-            "id": "call-1",
-            "type": "function_call",
-            "name": "exec_command",
-            "status": "completed",
-            "arguments": { "cmd": "rg trace apps/web" }
-        }
-    });
-
-    let payload = codex_runtime_trace_payload(
-        "rawResponseItem/completed",
-        &event,
-        "thread-1",
-        Some("turn-1"),
-    );
-
-    assert_eq!(payload["threadId"], "thread-1");
-    assert_eq!(payload["turnId"], "turn-1");
-    assert_eq!(payload["runtimeMethod"], "rawResponseItem/completed");
-    assert_eq!(payload["category"], "tool");
-    assert_eq!(payload["status"], "completed");
-    assert_eq!(payload["itemId"], "call-1");
-    assert_eq!(payload["itemType"], "function_call");
-    assert_eq!(payload["toolName"], "exec_command");
-    assert_eq!(payload["details"]["arguments"]["cmd"], "rg trace apps/web");
-}
-
-#[test]
-fn codex_runtime_trace_payload_normalizes_shell_call_shapes() {
-    let event = serde_json::json!({
-        "item": {
-            "id": "call-2",
-            "type": "local_shell_call",
-            "status": "completed",
-            "call_id": "call_abc",
-            "action": { "type": "shell_command", "command": "git status --short" },
-            "output": " M packages/cli-rs/src/main.rs"
-        }
-    });
-
-    let payload =
-        codex_runtime_trace_payload("responseItem/completed", &event, "thread-1", Some("turn-1"));
-
-    assert_eq!(payload["category"], "tool");
-    assert_eq!(payload["status"], "completed");
-    assert_eq!(payload["itemType"], "local_shell_call");
-    assert_eq!(payload["toolName"], "shell_command");
-    assert_eq!(payload["details"]["call_id"], "call_abc");
-    assert_eq!(
-        payload["details"]["action"]["command"],
-        "git status --short"
-    );
-    assert!(should_publish_codex_runtime_trace(
-        "responseItem/completed",
-        &event
-    ));
-}
-
-#[test]
-fn codex_runtime_trace_payload_normalizes_function_call_output_items() {
-    let event = serde_json::json!({
-        "item": {
-            "type": "function_call_output",
-            "call_id": "call_abc",
-            "output": "Exit code: 0\nWall time: 0.3 seconds\nOutput:\n M packages/cli-rs/src/main.rs"
-        }
-    });
-
-    let payload = codex_runtime_trace_payload(
-        "rawResponseItem/completed",
-        &event,
-        "thread-1",
-        Some("turn-1"),
-    );
-
-    assert_eq!(payload["category"], "tool");
-    assert_eq!(payload["status"], "completed");
-    assert_eq!(payload["itemType"], "function_call_output");
-    assert_eq!(payload["details"]["call_id"], "call_abc");
-    assert!(
-        payload["details"]["output"]
-            .as_str()
-            .unwrap()
-            .contains("Exit code: 0")
-    );
-    assert!(should_publish_codex_runtime_trace(
-        "rawResponseItem/completed",
-        &event
-    ));
-}
-
-#[test]
-fn codex_runtime_trace_payload_covers_historical_tool_item_types() {
-    let cases = vec![
-        (
-            "custom_tool_call",
-            serde_json::json!({
-                "type": "custom_tool_call",
-                "name": "apply_patch",
-                "status": "completed",
-                "call_id": "call_patch",
-                "input": "*** Begin Patch\n*** End Patch"
-            }),
-        ),
-        (
-            "custom_tool_call_output",
-            serde_json::json!({
-                "type": "custom_tool_call_output",
-                "call_id": "call_patch",
-                "output": "Success. Updated files"
-            }),
-        ),
-        (
-            "patch_apply_end",
-            serde_json::json!({
-                "type": "patch_apply_end",
-                "status": "completed",
-                "call_id": "call_patch",
-                "success": true,
-                "stdout": "Success. Updated files",
-                "stderr": "",
-                "changes": ["packages/cli-rs/src/main.rs"]
-            }),
-        ),
-        (
-            "exec_command_end",
-            serde_json::json!({
-                "type": "exec_command_end",
-                "status": "completed",
-                "call_id": "call_exec",
-                "command": "cargo test codex_runtime_trace",
-                "exit_code": 0,
-                "stdout": "test result: ok",
-                "stderr": "",
-                "formatted_output": "Exit code: 0\nOutput:\ntest result: ok"
-            }),
-        ),
-        (
-            "mcp_tool_call_end",
-            serde_json::json!({
-                "type": "mcp_tool_call_end",
-                "call_id": "call_mcp",
-                "duration": 42,
-                "invocation": { "tool": "browser.open" },
-                "result": { "ok": true }
-            }),
-        ),
-        (
-            "web_search_call",
-            serde_json::json!({
-                "type": "web_search_call",
-                "status": "completed",
-                "action": { "query": "xmatrix trace" }
-            }),
-        ),
-        (
-            "web_search_end",
-            serde_json::json!({
-                "type": "web_search_end",
-                "call_id": "ws_123",
-                "query": "xmatrix trace",
-                "action": { "query": "xmatrix trace" }
-            }),
-        ),
-        (
-            "image_generation_call",
-            serde_json::json!({
-                "type": "image_generation_call",
-                "id": "ig_123",
-                "status": "generating",
-                "revised_prompt": "diagram"
-            }),
-        ),
-        (
-            "image_generation_end",
-            serde_json::json!({
-                "type": "image_generation_end",
-                "call_id": "ig_123",
-                "status": "completed",
-                "saved_path": "C:/tmp/image.png"
-            }),
-        ),
-        (
-            "tool_search_call",
-            serde_json::json!({
-                "type": "tool_search_call",
-                "status": "completed",
-                "call_id": "call_search",
-                "arguments": { "query": "browser tools" }
-            }),
-        ),
-        (
-            "tool_search_output",
-            serde_json::json!({
-                "type": "tool_search_output",
-                "status": "completed",
-                "call_id": "call_search",
-                "tools": [{ "name": "browser.open" }]
-            }),
-        ),
-    ];
-
-    for (item_type, item) in cases {
-        let event = serde_json::json!({ "item": item });
-        let payload = codex_runtime_trace_payload(
-            "responseItem/completed",
-            &event,
-            "thread-1",
-            Some("turn-1"),
-        );
-
-        assert_eq!(payload["category"], "tool", "{item_type}");
-        assert_eq!(payload["itemType"], item_type, "{item_type}");
-        assert!(
-            should_publish_codex_runtime_trace("responseItem/completed", &event),
-            "{item_type}"
-        );
-        assert!(payload.get("details").is_some(), "{item_type}");
-    }
-}
-
-/* The daemon hands the wrapper the name the Hub bound the Run to, and the Hub
-compares it verbatim. The Hub accepts any display name, so a wrapper that
-folded a name it did not like into an ASCII slug (`测试助手` became
-`xmatrix-agent`) made that Agent fail every handshake. */
-#[test]
-fn the_name_the_hub_bound_the_run_to_is_sent_verbatim() {
-    let long = "名".repeat(26);
-    for name in [
-        "测试助手",
-        "测试工程师claude",
-        "My Agent",
-        "emoji-🎉",
-        "claude-Devs-MacBook-Pro.local",
-        "codex_worker.02",
-        long.as_str(),
-    ] {
-        assert_eq!(super::build_agent_name_from(Some(name), "codex"), name);
-    }
-    // The Hub trims the display name it stores and the name it compares.
-    assert_eq!(
-        super::build_agent_name_from(Some(" 测试助手 "), "codex"),
-        "测试助手"
-    );
-}
-
-#[test]
-fn without_a_bound_name_the_wrapper_names_itself_after_its_tool() {
-    for missing in [None, Some(""), Some("  ")] {
-        let name = super::build_agent_name_from(missing, "codex");
-        assert!(name.starts_with("codex-"), "{name}");
-    }
-}
-
-#[test]
-fn sanitizing_still_folds_names_the_platform_rejects() {
-    // Names the wrapper makes up itself (tool, directory, host) are still folded.
-    assert_eq!(super::sanitize_agent_name("My Agent"), "my-agent");
-    assert_eq!(
-        super::sanitize_agent_name("claude-Devs-MacBook-Pro.local"),
-        "claude-devs-macbook-pro-local"
-    );
-}
-
-#[test]
-fn a_linked_agent_header_names_the_channel_its_ordinal_belongs_to() {
-    let linked = MessageSender {
-        kind: "agent".to_string(),
-        label: "claude:3".to_string(),
-        origin_channel_id: Some("chan-home".to_string()),
-        ..test_sender("claude:3")
-    };
-    let prompt = format_incoming_channel_message("chan-away", &linked, "can you confirm?", None);
-    assert!(
-        prompt.contains("xMatrix channel chan-away from claude:3 [agent] via Channel chan-home:")
-    );
-
-    let local = MessageSender {
-        kind: "agent".to_string(),
-        label: "claude:3".to_string(),
-        ..test_sender("claude:3")
-    };
-    let prompt = format_incoming_channel_message("chan-away", &local, "hi", None);
-    assert!(prompt.contains("xMatrix channel chan-away from claude:3 [agent]:"));
-}
-
-#[test]
-fn a_relayed_reply_header_names_who_answered_and_where_to_answer_back() {
-    let relayed = MessageSender {
-        kind: "user".to_string(),
-        label: "claude:2".to_string(),
-        ..test_sender("claude:2")
-    };
-    let metadata = serde_json::json!({
-        "xmatrixProvenance": "cross_channel_reply",
-        "crossChannelReply": {
-            "sourceChannelId": "chan-away",
-            "sourceMessageId": "reply-9",
-            "linkMessageId": "link-1",
-            "replierKind": "agent",
-        },
-    });
-    let prompt = format_incoming_channel_message_with_context(
-        "chan-home",
-        Some("link-reply:reply-9"),
-        None,
-        None,
-        false,
-        &relayed,
-        Some(&metadata),
-        "confirmed",
-        None,
-        None,
-    );
-    assert!(
-        prompt.contains(
-            "from claude:2 [agent] replying in Channel chan-away to a cross-Channel request from this Channel \
-             (answer there in Channel chan-away, replying to messageId=reply-9):"
-        ),
-        "{prompt}"
-    );
-    assert!(prompt.contains("messageId=reply-9):confirmed"), "{prompt}");
-}
-
 fn seeded_inbound_messages() -> Vec<InboundChannelMessage> {
     vec![inbound_channel_message_from_event(channel_message_event("m1", "chan-a", "seed")).unwrap()]
 }
@@ -1433,51 +17,973 @@ fn assert_channel_message_ids(messages: &[InboundChannelMessage], expected: &[&s
 }
 
 #[test]
-fn a_message_from_the_chrome_side_panel_names_the_page_beside_it() {
+fn inbound_prompt_rendering_hub_prompts_comments_replies_and_browser_pages() {
+    let prompt = combined_inbound_channel_prompt(vec![
+        "xMatrix channel chan-a messageId=m1 from Yiming Hu [user]: first".into(),
+        "xMatrix channel chan-a messageId=m2 from Yiming Hu [user]: second".into(),
+    ]);
+    assert!(prompt.starts_with("Multiple xMatrix messages delivered together:"));
+    assert_eq!(
+        (
+            prompt.matches("messageId=m1").count(),
+            prompt.matches("messageId=m2").count(),
+            prompt.matches("\n---\n").count()
+        ),
+        (1, 1, 1)
+    );
+
+    // Reply context + local image paths.
+    let sender = test_sender("Yiming Hu");
+    let reply = ChannelReplyContext {
+        message_id: "reply-1".into(),
+        from: MessageSender {
+            kind: "agent".into(),
+            label: "codex".into(),
+            identity_id: Some("agent:codex".into()),
+            instance_id: Some("inst-1".into()),
+            ..test_sender("codex")
+        },
+        body_preview: "previous answer".into(),
+        sent_at: "2026-01-01T00:00:00.000Z".into(),
+        recalled_at: None,
+    };
+    let (mut f1, mut f2) = (LocalImageFiles::empty(), LocalImageFiles::empty());
+    f1.remember_path("att-1", PathBuf::from("/tmp/one.png"));
+    f2.remember_path("att-2", PathBuf::from("/tmp/two.png"));
+    let combined = combined_inbound_channel_prompt(vec![
+        format_incoming_channel_message_with_context(
+            "chan-a",
+            Some("m1"),
+            Some("reply-1"),
+            Some(&reply),
+            true,
+            &sender,
+            None,
+            "first",
+            Some(&[test_attachment("att-1", "one.png")]),
+            Some(&f1),
+        ),
+        format_incoming_channel_message_with_context(
+            "chan-a",
+            Some("m2"),
+            None,
+            None,
+            false,
+            &sender,
+            None,
+            "second",
+            Some(&[test_attachment("att-2", "two.png")]),
+            Some(&f2),
+        ),
+    ]);
+    assert!(
+        combined.contains("messageId=m1 replyToMessageId=reply-1")
+            && !combined.contains("Reply context:")
+    );
+    assert!(
+        combined.contains("- image one.png at /tmp/one.png")
+            && combined.contains("- image two.png at /tmp/two.png")
+    );
+
+    // Hub prompt passthrough + local copies + fallback rendering.
+    let mk_msg = |hub_prompt: Option<&str>| {
+        let mut m = test_inbound_message("m-hub", "chan-hub-prompt", "look");
+        m.hub_prompt = hub_prompt.map(str::to_string);
+        m.attachments = Some(vec![test_attachment("att-1", "one.png")]);
+        m
+    };
+    let agent = test_agent_record();
+    let hub = "xMatrix channel chan-hub-prompt messageId=m-hub from Yiming Hu [user]:look";
+    assert_eq!(mk_msg(Some(hub)).prompt_text(&agent, None), hub);
+    let mut rev = mk_msg(Some(hub));
+    rev.entity_version = Some(2);
+    assert_eq!(rev.prompt_text(&agent, None), hub);
+    let with_files = mk_msg(Some(hub)).prompt_text(&agent, Some(&f1));
+    assert!(with_files.starts_with(hub) && with_files.ends_with("\n\nLocal copies:\n- image one.png at /tmp/one.png (68 bytes, image/png) — read this file to view the image"));
+    assert!(
+        mk_msg(None)
+            .prompt_text(&agent, None)
+            .starts_with("xMatrix channel chan-hub-prompt messageId=m-hub deliveredAt=")
+    );
+
+    // Edited child uses `after:` anchor; inline comment keeps comment thread reply anchor.
+    let mut edited = test_channel_message("m2", "chan-anchored-reply", "What does this mean?");
+    edited.entity_version = Some(2);
+    edited.parent_message_id = Some("m1".into());
+    let edited_prompt = inbound_channel_batch_prompt(
+        &[inbound_channel_message_from_event(channel_live_event(edited, None, None)).unwrap()],
+        &agent,
+    );
+    assert!(edited_prompt.contains("⟦doc after:m2⟧") && !edited_prompt.contains("⟦doc under:m2⟧"));
+
+    let mut croot = test_channel_message(
+        "c11",
+        "chan-comment",
+        "```comment\ntarget: b10\nquote: 金标 + 矩阵号\n```\n给我找几个例子？",
+    );
+    croot.parent_message_id = Some("b10".into());
+    let root_msg =
+        inbound_channel_message_from_event(channel_live_event(croot, None, None)).unwrap();
+    assert_eq!(
+        root_msg.reply_anchor(),
+        Some(crate::runtime_live_output::ReplyAnchor::After("c11"))
+    );
+    let cp = inbound_channel_batch_prompt(&[root_msg], &agent);
+    for needle in [
+        "ALWAYS reply inside the original comment thread",
+        "⟦doc comment reply:c11⟧",
+        "[label](#doc:b10)",
+        "⟦doc patch:b10⟧",
+        "⟦doc comment resolve:c11⟧",
+        "decide for yourself whether to mark",
+        "resolved comments and replies disappear from the document flow",
+    ] {
+        assert!(cp.contains(needle), "missing {needle}");
+    }
+    assert!(!cp.contains("Do NOT blindly reply"));
+
+    let mut creply = test_channel_message("r13", "chan-comment", "给我找几个例子？");
+    creply.parent_message_id = Some("b10".into());
+    creply.after_message_id = Some("c11".into());
+    let mut reply_msg =
+        inbound_channel_message_from_event(channel_live_event(creply, None, None)).unwrap();
+    reply_msg.hub_prompt = Some("xMatrix channel chan-comment #13 messageId=r13 from Daniel [user]:给我找几个例子？\n\n[xMatrix document placement] This message is a reply in inline comment #11 (c11) on block #10 (b10).".into());
+    assert_eq!(
+        reply_msg.reply_anchor(),
+        Some(crate::runtime_live_output::ReplyAnchor::After("r13"))
+    );
+
+    // Combined attachments across messages.
+    let mut m1 = test_inbound_message("m1", "chan-a", "first");
+    m1.attachments = Some(vec![test_attachment("att-1", "one.png")]);
+    let mut m2 = test_inbound_message("m2", "chan-a", "second");
+    m2.attachments = Some(vec![test_attachment("att-2", "two.png")]);
+    let atts = combined_inbound_channel_attachments(&[m1, m2]).unwrap();
+    assert_eq!(
+        (atts.len(), atts[0].id.as_str(), atts[1].id.as_str()),
+        (2, "att-1", "att-2")
+    );
+
+    // Linked agent, cross-channel reply, and Chrome side panel headers.
+    let linked = MessageSender {
+        kind: "agent".into(),
+        label: "claude:3".into(),
+        origin_channel_id: Some("chan-home".into()),
+        ..test_sender("claude:3")
+    };
+    assert!(
+        format_incoming_channel_message("chan-away", &linked, "confirm?", None)
+            .contains("xMatrix channel chan-away from claude:3 [agent] via Channel chan-home:")
+    );
+    let local = MessageSender {
+        kind: "agent".into(),
+        label: "claude:3".into(),
+        ..test_sender("claude:3")
+    };
+    assert!(
+        format_incoming_channel_message("chan-away", &local, "hi", None)
+            .contains("xMatrix channel chan-away from claude:3 [agent]:")
+    );
+
+    let relayed = MessageSender {
+        kind: "user".into(),
+        label: "claude:2".into(),
+        ..test_sender("claude:2")
+    };
+    let relay_meta = serde_json::json!({"xmatrixProvenance":"cross_channel_reply","crossChannelReply":{"sourceChannelId":"chan-away","sourceMessageId":"reply-9","linkMessageId":"link-1","replierKind":"agent"}});
+    let rp = format_incoming_channel_message_with_context(
+        "chan-home",
+        Some("link-reply:reply-9"),
+        None,
+        None,
+        false,
+        &relayed,
+        Some(&relay_meta),
+        "confirmed",
+        None,
+        None,
+    );
+    assert!(rp.contains("from claude:2 [agent] replying in Channel chan-away to a cross-Channel request from this Channel (answer there in Channel chan-away, replying to messageId=reply-9):confirmed"));
+
     let person = MessageSender {
-        kind: "user".to_string(),
-        label: "Daniel".to_string(),
+        kind: "user".into(),
+        label: "Daniel".into(),
         ..test_sender("Daniel")
     };
-    let metadata = serde_json::json!({ "browserPage": { "title": "Pool  sizing", "href": "https://docs.example.test/pool" } });
-    let prompt = format_incoming_channel_message_with_context(
-        "chan-a",
-        Some("m1"),
-        None,
-        None,
-        false,
-        &person,
-        Some(&metadata),
-        "what does this say?",
-        None,
-        None,
+    let ok_page = serde_json::json!({"browserPage":{"title":"Pool  sizing","href":"https://docs.example.test/pool"}});
+    assert!(format_incoming_channel_message_with_context("chan-a", Some("m1"), None, None, false, &person, Some(&ok_page), "what?", None, None)
+        .contains("what?\n\nViewing in Chrome: Pool sizing <https://docs.example.test/pool> (`xmatrix browse` reads this page from their browser)"));
+    let bad_page = serde_json::json!({"browserPage":{"title":"x","href":"file:///etc/passwd"}});
+    assert!(
+        !format_incoming_channel_message_with_context(
+            "chan-a",
+            Some("m2"),
+            None,
+            None,
+            false,
+            &person,
+            Some(&bad_page),
+            "hi",
+            None,
+            None
+        )
+        .contains("Viewing in Chrome")
     );
-    assert!(prompt.contains(
-        "what does this say?\n\nViewing in Chrome: Pool sizing <https://docs.example.test/pool> (`xmatrix browse` reads this page from their browser)"
+}
+
+#[test]
+fn inbound_ready_drain_boundaries_revisions_and_slash_parking() {
+    let agent = test_serialized_agent("codex");
+
+    // 1. Stops at lifecycle boundary.
+    let (tx, mut rx) = tokio::sync::mpsc::unbounded_channel();
+    for ev in [
+        channel_message_event("m1", "chan-a", "first"),
+        channel_message_event("m2", "chan-a", "second"),
+        AgentInstanceConnectionEvent::Disconnected {
+            reason: "offline".into(),
+        },
+        channel_message_event("m3", "chan-a", "after disconnect"),
+    ] {
+        tx.send(ev).unwrap();
+    }
+    let (mut pending, mut msgs) = (VecDeque::new(), Vec::new());
+    drain_ready_inbound_channel_messages(&mut rx, &mut pending, "chan-a", &mut msgs, None);
+    assert_channel_message_ids(&msgs, &["m1", "m2"]);
+    assert!(matches!(
+        pending.pop_front(),
+        Some(AgentInstanceConnectionEvent::Disconnected { .. })
     ));
-    // Only a web address is named.
-    let unsafe_page =
-        serde_json::json!({ "browserPage": { "title": "x", "href": "file:///etc/passwd" } });
-    let prompt = format_incoming_channel_message_with_context(
+    assert!(
+        matches!(rx.try_recv().unwrap(), AgentInstanceConnectionEvent::Server(AgentInstanceServerMessage::ChannelMessageReceived { message, .. }) if message.message_id == "m3")
+    );
+
+    // 2. Combines tail revisions without splitting; keeps edited passage separate from new topic.
+    let (tx, mut rx) = tokio::sync::mpsc::unbounded_channel();
+    let mut v1 = test_channel_message("tail", "chan-revise", "draft");
+    v1.entity_version = Some(1);
+    let mut v2 = v1.clone();
+    v2.entity_version = Some(2);
+    v2.body = "updated".into();
+    tx.send(channel_live_event(v1, None, None)).unwrap();
+    tx.send(channel_live_event(v2, None, None)).unwrap();
+    tx.send(channel_message_event("different", "chan-revise", "new"))
+        .unwrap();
+    let (mut pending, mut batch) = (VecDeque::new(), Vec::new());
+    drain_ready_inbound_channel_messages(&mut rx, &mut pending, "chan-revise", &mut batch, None);
+    assert_channel_message_ids(&batch, &["tail"]);
+    assert_eq!(
+        (
+            batch[0].previous_body.as_deref(),
+            batch[0].body.as_str(),
+            pending.len()
+        ),
+        (Some("draft"), "updated", 1)
+    );
+
+    let (tx, mut rx) = tokio::sync::mpsc::unbounded_channel();
+    tx.send(channel_message_event("m2", "chan-a", "A new topic"))
+        .unwrap();
+    let mut edited = test_channel_message("m1", "chan-a", "这是什么意思？");
+    edited.entity_version = Some(2);
+    let mut pending = VecDeque::from([channel_live_event(edited, None, None)]);
+    let mut batch = Vec::new();
+    drain_ready_inbound_channel_messages(&mut rx, &mut pending, "chan-a", &mut batch, None);
+    assert_channel_message_ids(&batch, &["m1"]);
+    let mut next = vec![inbound_channel_message_from_event(pending.pop_front().unwrap()).unwrap()];
+    drain_ready_inbound_channel_messages(&mut rx, &mut pending, "chan-a", &mut next, None);
+    assert_channel_message_ids(&next, &["m2"]);
+
+    // 3. Slash command parks in pending and seeds its own lone batch; pending slash stays parked;
+    //    without agent or with attachments, normal batching applies.
+    let (tx, mut rx) = tokio::sync::mpsc::unbounded_channel();
+    tx.send(channel_message_event("m1", "chan-a", "first"))
+        .unwrap();
+    tx.send(channel_message_event(
+        "m2",
         "chan-a",
-        Some("m2"),
+        "@codex:1 /goal ship it",
+    ))
+    .unwrap();
+    tx.send(channel_message_event("m3", "chan-a", "after slash"))
+        .unwrap();
+    let (mut pending, mut msgs) = (VecDeque::new(), Vec::new());
+    drain_ready_inbound_channel_messages(&mut rx, &mut pending, "chan-a", &mut msgs, Some(&agent));
+    assert_channel_message_ids(&msgs, &["m1"]);
+    assert_eq!(pending.len(), 1);
+    let mut slash_batch =
+        vec![inbound_channel_message_from_event(pending.pop_front().unwrap()).unwrap()];
+    tx.send(channel_message_event("m4", "chan-a", "even newer"))
+        .unwrap();
+    drain_ready_inbound_channel_messages(
+        &mut rx,
+        &mut pending,
+        "chan-a",
+        &mut slash_batch,
+        Some(&agent),
+    );
+    assert_eq!(
+        (
+            slash_batch.len(),
+            single_message_slash_passthrough(&slash_batch, &agent).as_deref()
+        ),
+        (1, Some("/goal ship it"))
+    );
+
+    let (_tx, mut rx) = tokio::sync::mpsc::unbounded_channel();
+    let mut pending = VecDeque::from([
+        channel_message_event("m2", "chan-a", "@codex:1 /goal clear"),
+        channel_message_event("m3", "chan-a", "queued after slash"),
+    ]);
+    let mut msgs = seeded_inbound_messages();
+    drain_ready_inbound_channel_messages(&mut rx, &mut pending, "chan-a", &mut msgs, Some(&agent));
+    assert_channel_message_ids(&msgs, &["m1"]);
+    assert_eq!(pending.len(), 2);
+    assert_pending_message_front(&pending, "m2");
+
+    let (tx, mut rx) = tokio::sync::mpsc::unbounded_channel();
+    tx.send(channel_message_event(
+        "m2",
+        "chan-a",
+        "@codex:1 /goal ship it",
+    ))
+    .unwrap();
+    let (mut pending, mut msgs) = (VecDeque::new(), seeded_inbound_messages());
+    drain_ready_inbound_channel_messages(&mut rx, &mut pending, "chan-a", &mut msgs, None);
+    assert_eq!((msgs.len(), pending.len()), (2, 0));
+
+    let (tx, mut rx) = tokio::sync::mpsc::unbounded_channel();
+    let mut att_msg = test_channel_message("m2", "chan-a", "@codex:1 /goal ship it");
+    att_msg.attachments = Some(vec![test_attachment("att-1", "one.png")]);
+    tx.send(channel_live_event(att_msg, None, None)).unwrap();
+    let (mut pending, mut msgs) = (VecDeque::new(), seeded_inbound_messages());
+    drain_ready_inbound_channel_messages(&mut rx, &mut pending, "chan-a", &mut msgs, Some(&agent));
+    assert_eq!((msgs.len(), pending.len()), (2, 0));
+}
+
+#[test]
+fn attachments_materialization_decoding_bootstrap_env_and_agent_names() {
+    let sender = test_sender("Yiming Hu");
+    let att = test_attachment("att-1", "screen.png");
+
+    // Codex image attachment input + failed remote download fallback + data URL redaction.
+    let prompt = format_incoming_channel_message(
+        "chan-1",
+        &sender,
+        "我发了个图片，你能看到吗",
+        Some(std::slice::from_ref(&att)),
+    );
+    let files = write_local_image_files(Some(std::slice::from_ref(&att))).unwrap();
+    let input = codex_turn_input_items(
+        &prompt,
+        Some(std::slice::from_ref(&att)),
+        Some(files.paths()),
+    )
+    .unwrap();
+    assert_eq!(
+        (
+            input.len(),
+            input[0]["type"].as_str(),
+            input[1]["type"].as_str(),
+            input[1]["url"].as_str()
+        ),
+        (
+            2,
+            Some("text"),
+            Some("image"),
+            Some("data:image/png;base64,iVBORw0KGgo=")
+        )
+    );
+    let text = input[0]["text"].as_str().unwrap();
+    assert!(
+        text.contains("- image screen.png (68 bytes, image/png)")
+            && !text.contains("xMatrix channel contract:")
+            && !text.contains("data:image/png;base64")
+    );
+
+    let remote_att = ChannelAttachment {
+        channel_id: Some("chan-1".into()),
+        message_id: Some("message-1".into()),
+        data_url: String::new(),
+        url: Some("https://hub.example.test/stale-image-url".into()),
+        ..att.clone()
+    };
+    let unavail = codex_turn_input_items(
+        &codex_turn_text_with_unavailable_images("inspect"),
+        Some(&[remote_att]),
+        Some(&[]),
+    )
+    .unwrap();
+    let utext = unavail[0]["text"].as_str().unwrap();
+    assert!(
+        unavail.len() == 1
+            && utext.contains("xMatrix retried local retrieval")
+            && utext.contains("do not claim to have inspected")
+            && !utext.contains("stale-image-url")
+    );
+
+    let redacted = codex_turn_input_items(
+        "before data:image/png;base64,iVBORw0KGgo= after",
         None,
         None,
-        false,
-        &person,
-        Some(&unsafe_page),
-        "hi",
-        None,
+    )
+    .unwrap();
+    let rtext = redacted[0]["text"].as_str().unwrap();
+    assert!(
+        rtext.contains("before [data URL redacted: ")
+            && rtext.contains(" after")
+            && !rtext.contains("data:image/png;base64")
+    );
+
+    // Local paths for images, files, URL attachments, initial message lines, and deduped local copies.
+    let p = PathBuf::from("/tmp/xmatrix-attachment-fake.png");
+    let claude_payload = format_incoming_channel_message_with_local_paths(
+        "chan-1",
+        &sender,
+        "看这张图",
+        Some(&[att]),
+        Some(&[p]),
+    );
+    assert!(
+        claude_payload.contains("- image screen.png at /tmp/xmatrix-attachment-fake.png")
+            && claude_payload.contains("read this file to view the image")
+            && !claude_payload.contains("data:image/png;base64")
+    );
+
+    let pdf_att = ChannelAttachment {
+        id: "att-file".into(),
+        kind: "file".into(),
+        name: "notes.pdf".into(),
+        mime_type: "application/pdf".into(),
+        size: 12,
+        channel_id: Some("ch-1".into()),
+        message_id: Some("msg-1".into()),
+        data_url: String::new(),
+        url: None,
+    };
+    let pdf_payload = format_incoming_channel_message_with_local_paths(
+        "chan-1",
+        &sender,
+        "see pdf",
+        Some(&[pdf_att]),
+        Some(&[PathBuf::from("/tmp/xmatrix-attachment-notes.pdf")]),
+    );
+    assert!(
+        pdf_payload.contains("- file notes.pdf at /tmp/xmatrix-attachment-notes.pdf")
+            && pdf_payload.contains("read this file")
+    );
+
+    let url_payload = format_incoming_channel_message_with_local_paths(
+        "chan-1",
+        &sender,
+        "",
+        Some(&[attachment_fixture::stored_url_attachment()]),
+        Some(&[PathBuf::from("/tmp/xmatrix-attachment-url.png")]),
+    );
+    assert!(
+        url_payload.contains("- image stored.png at /tmp/xmatrix-attachment-url.png")
+            && !url_payload.contains("https://xmatrix.sh/api/xmatrix/channels/")
+    );
+
+    // Materialize + drop cleanup + data URL decoding + mime mismatch rejection.
+    let raw_png: Vec<u8> = vec![137, 80, 78, 71, 13, 10, 26, 10];
+    let enc = base64::engine::general_purpose::STANDARD.encode(&raw_png);
+    let mat_att = ChannelAttachment {
+        size: raw_png.len() as u64,
+        data_url: format!("DATA:IMAGE/PNG;charset=utf-8;BASE64,{enc}"),
+        ..test_attachment("att-1", "shot.png")
+    };
+    assert_eq!(
+        decode_channel_image_attachment_data_url(&mat_att).unwrap(),
+        raw_png
+    );
+    let mat_files = write_local_image_files(Some(&[mat_att])).unwrap();
+    let mat_path = mat_files.paths()[0].clone();
+    assert_eq!(fs::read(&mat_path).unwrap(), raw_png);
+    assert_eq!(mat_path.extension().and_then(|s| s.to_str()), Some("png"));
+    assert!(
+        mat_path
+            .file_name()
+            .unwrap()
+            .to_string_lossy()
+            .starts_with("xmatrix-attachment-")
+    );
+    drop(mat_files);
+    assert!(!mat_path.exists());
+
+    let mismatch = ChannelAttachment {
+        data_url: "data:image/jpeg;base64,AQID".into(),
+        ..attachment_fixture::image_attachment("att-1", "shot.png", "image/png", 3)
+    };
+    assert!(
+        decode_channel_image_attachment_data_url(&mismatch)
+            .unwrap_err()
+            .to_string()
+            .contains("Invalid channel image attachment data URL")
+    );
+
+    let init_att = ChannelAttachment {
+        data_url: "data:image/png;base64,AAAA".into(),
+        ..attachment_fixture::image_attachment("att-1", "task.png", "image/png", 12)
+    };
+    let mut init_files = LocalImageFiles::empty();
+    init_files.remember_path("att-1", PathBuf::from("/tmp/xmatrix-attachment-init.png"));
+    let init_lines = render_initial_message_attachment_lines(Some(&[init_att]), &init_files);
+    assert!(
+        init_lines.contains("Attachments from xMatrix chat:")
+            && init_lines.contains("- image task.png at /tmp/xmatrix-attachment-init.png")
+    );
+
+    let shot_att = ChannelAttachment {
+        data_url: String::new(),
+        ..attachment_fixture::image_attachment("att-1", "shot.jpg", "image/jpeg", 219_233)
+    };
+    let mut shot_files = LocalImageFiles::empty();
+    shot_files.push(&shot_att, PathBuf::from("/tmp/xmatrix-attachment-shot.jpg"));
+    let hub_p = "xMatrix channel ch-1 messageId=m-1 from Daniel [user]:look\n\nAttachments:\n- image shot.jpg (219233 bytes, image/jpeg)";
+    let rendered = append_local_attachment_prompt_lines(
+        hub_p,
+        Some(std::slice::from_ref(&shot_att)),
+        &shot_files,
+    );
+    assert!(
+        rendered.contains("Local copies:\n- image shot.jpg at /tmp/xmatrix-attachment-shot.jpg")
+    );
+    assert_eq!(
+        append_local_attachment_prompt_lines(&rendered, Some(&[shot_att]), &shot_files),
+        rendered
+    );
+
+    // Shared bootstrap, Windows UTF-8 env, CWD preflight, resume session roundtrip, agent naming.
+    let mut bp = Some("shared bootstrap".to_string());
+    assert_eq!(
+        codex_turn_with_bootstrap(&mut bp, "current input"),
+        "shared bootstrap\n\ncurrent input"
+    );
+    assert_eq!(
+        codex_turn_with_bootstrap(&mut bp, "next input"),
+        "next input"
+    );
+    assert_eq!(
+        codex_turn_with_bootstrap(&mut Some("  \n".into()), "first input"),
+        "first input"
+    );
+
+    let mut env = vec![
+        ("PythonUtf8".into(), "0".into()),
+        ("LC_ALL".into(), "C".into()),
+        ("OTHER".into(), "keep".into()),
+    ];
+    append_windows_utf8_env(&mut env).unwrap();
+    if cfg!(windows) {
+        for &(k, v) in WINDOWS_UTF8_CHILD_ENV {
+            let m: Vec<_> = env
+                .iter()
+                .filter(|(n, _)| n.eq_ignore_ascii_case(k))
+                .collect();
+            assert_eq!((m.len(), m[0].1.as_str()), (1, v));
+        }
+    } else {
+        assert_eq!((env[0].1.as_str(), env[1].1.as_str()), ("0", "C"));
+    }
+    assert!(env.iter().any(|(k, v)| k == "OTHER" && v == "keep"));
+
+    let missing = std::env::temp_dir().join(format!("xmatrix-missing-cwd-{}", std::process::id()));
+    assert!(
+        validate_codex_app_cwd(Some(&missing.to_string_lossy()))
+            .unwrap_err()
+            .to_string()
+            .contains("cwd preflight hook failed")
+    );
+
+    {
+        let _guard = test_process_env_lock();
+        let key = format!("codex-resume-test-{}", uuid::Uuid::new_v4());
+        save_codex_resume_session_id(Some(&key), Some("thread-123")).unwrap();
+        assert_eq!(
+            load_codex_resume_session_id(Some(&key)).as_deref(),
+            Some("thread-123")
+        );
+        let _ = fs::remove_file(codex_resume_session_path(&key));
+        assert_eq!(load_codex_resume_session_id(None), None);
+        assert_eq!(load_codex_resume_session_id(Some("   ")), None);
+        save_codex_resume_session_id(Some("   "), Some("thread-123")).unwrap();
+        save_codex_resume_session_id(Some("codex-blank-thread"), Some("   ")).unwrap();
+        let _ = fs::remove_file(codex_resume_session_path("codex-blank-thread"));
+    }
+
+    let long = "名".repeat(26);
+    for name in [
+        "测试助手",
+        "测试工程师claude",
+        "My Agent",
+        "emoji-🎉",
+        "claude-Devs-MacBook-Pro.local",
+        "codex_worker.02",
+        long.as_str(),
+    ] {
+        assert_eq!(super::build_agent_name_from(Some(name), "codex"), name);
+    }
+    assert_eq!(
+        super::build_agent_name_from(Some(" 测试助手 "), "codex"),
+        "测试助手"
+    );
+    for missing in [None, Some(""), Some("  ")] {
+        assert!(super::build_agent_name_from(missing, "codex").starts_with("codex-"));
+    }
+    assert_eq!(super::sanitize_agent_name("My Agent"), "my-agent");
+    assert_eq!(
+        super::sanitize_agent_name("claude-Devs-MacBook-Pro.local"),
+        "claude-devs-macbook-pro-local"
+    );
+}
+
+#[test]
+fn materialize_reuses_durable_attachment_cache_across_drops() {
+    let root = TempDir::new("attachment-cache");
+    let _env = EnvGuard::new().set("XMATRIX_CONFIG_DIR", root.path());
+    let original_bytes: Vec<u8> = vec![37, 80, 68, 70, 45, 49, 46, 52];
+    let encoded = base64::engine::general_purpose::STANDARD.encode(&original_bytes);
+    let att = ChannelAttachment {
+        id: "att-pdf".into(),
+        kind: "file".into(),
+        name: "notes.pdf".into(),
+        mime_type: "application/pdf".into(),
+        size: original_bytes.len() as u64,
+        channel_id: Some("ch-1".into()),
+        message_id: Some("msg-1".into()),
+        data_url: format!("data:application/pdf;base64,{encoded}"),
+        url: None,
+    };
+    tokio::runtime::Builder::new_current_thread()
+        .enable_all()
+        .build()
+        .unwrap()
+        .block_on(async {
+            let first = materialize_local_image_files(Some(std::slice::from_ref(&att)), None)
+                .await
+                .unwrap();
+            let ephemeral = first.paths()[0].clone();
+            assert_eq!(fs::read(&ephemeral).unwrap(), original_bytes);
+            let cached = attachment_cache::cached_attachment_path(
+                &attachment_cache::cache_stem_for_attachment(&att, Some(&original_bytes)),
+            );
+            assert!(cached.exists());
+            drop(first);
+            assert!(!ephemeral.exists() && cached.exists());
+            let second = materialize_local_image_files(Some(&[att]), None)
+                .await
+                .unwrap();
+            assert_eq!(fs::read(&second.paths()[0]).unwrap(), original_bytes);
+        });
+}
+
+#[test]
+fn codex_errors_transport_recovery_and_trace_normalization() {
+    // Error classification & formatting.
+    let cancelled = codex_turn_error_message("operation was canceled");
+    assert!(cancelled.contains("turn cancelled") && !cancelled.contains("turn failed"));
+
+    for (msg, restart) in [
+        ("Invalid channel image attachment data URL", false),
+        ("Network failed", false),
+        (
+            "codex app-server turn/start failed: {\"message\":\"image not found\"}",
+            false,
+        ),
+        ("Codex app-server exited during turn", true),
+        ("codex app-server write failed: broken pipe", true),
+        (
+            "Codex app-server connection lost: no events for 180s after final reconnect attempt (Reconnecting... 5/5)",
+            true,
+        ),
+    ] {
+        assert_eq!(codex_turn_error_requires_restart(msg), restart, "{msg}");
+    }
+
+    for (msg, exit) in [
+        (
+            "The token could not be refreshed because you logged out or switched accounts.",
+            true,
+        ),
+        ("Refresh token already used; please sign in again", true),
+        ("Authentication required. Run `codex login`", true),
+        ("You have 120 weighted tokens left", false),
+        ("Codex app-server connection lost", false),
+    ] {
+        assert_eq!(codex_auth_failure_requires_exit(msg), exit, "{msg}");
+    }
+
+    assert_eq!(
+        codex_app_error_message(
+            &serde_json::json!({"message":"Network failed","code":"network_error","data":{"httpStatusCode":403,"requestId":"req-safe"}})
+        ),
+        "Network failed | code=network_error | httpStatusCode=403 | requestId=req-safe"
+    );
+    assert_eq!(
+        codex_app_error_message(
+            &serde_json::json!({"error":{"message":"Connection reset by peer","type":"api_error"}})
+        ),
+        "Connection reset by peer | type=api_error"
+    );
+
+    // Transport recovery state machine & reconnect attempts.
+    assert!(codex_app_error_is_transient_transport(
+        "Reconnecting... 2/5 (unexpected status 403 Forbidden)"
+    ));
+    assert!(codex_app_error_is_transient_transport(
+        "Falling back from WebSockets to HTTPS transport. unexpected status 403 Forbidden"
+    ));
+    assert!(!codex_app_error_is_transient_transport("Network failed"));
+    assert!(!codex_app_error_is_transient_transport(
+        "codex app-server turn/start failed"
+    ));
+
+    let mut st = CodexTransportRecoveryState::Healthy;
+    assert!(
+        !st.observe_transport_error("Network failed") && st == CodexTransportRecoveryState::Healthy
+    );
+    assert!(st.observe_transport_error("Reconnecting... 2/5 (unexpected status 403 Forbidden)"));
+    assert_eq!(st, CodexTransportRecoveryState::WebsocketReconnecting);
+    assert!(st.observe_transport_error("Reconnecting... 5/5 (unexpected status 403 Forbidden)"));
+    assert!(
+        st.awaiting_https_fallback()
+            && codex_reconnect_wait_timeout(true) == Some(Duration::from_secs(180))
+    );
+    assert!(st.observe_transport_error(
+        "Falling back from WebSockets to HTTPS transport. unexpected status 403 Forbidden"
+    ));
+    assert_eq!(st, CodexTransportRecoveryState::Healthy);
+    assert_eq!(
+        codex_reconnect_wait_timeout(st.awaiting_https_fallback()),
+        None
+    );
+    st.observe_non_error_event();
+    assert_eq!(st, CodexTransportRecoveryState::Healthy);
+
+    let mut st2 = CodexTransportRecoveryState::Healthy;
+    assert!(st2.observe_transport_error("Reconnecting... 5/5"));
+    assert_eq!(st2.last_exhausted_error(), Some("Reconnecting... 5/5"));
+
+    for (msg, expected) in [
+        ("Reconnecting... 2/5", Some((2, 5))),
+        (
+            "Reconnecting... 5/5 (unexpected status 403 Forbidden)",
+            Some((5, 5)),
+        ),
+        ("Reconnecting...", None),
+        ("Falling back from WebSockets to HTTPS transport", None),
+        ("Network failed", None),
+    ] {
+        assert_eq!(codex_reconnect_attempts(msg), expected);
+    }
+    let timeout_err = codex_reconnect_wait_timeout_error("Reconnecting... 5/5", 180);
+    assert!(
+        timeout_err.contains("connection lost")
+            && timeout_err.contains("no events for 180s")
+            && timeout_err.contains("Reconnecting... 5/5")
+    );
+
+    // Error trace payloads.
+    let retry_p = codex_runtime_trace_payload(
+        "error",
+        &serde_json::json!({"error":{"message":"Reconnecting... 2/5","additionalDetails":"request timed out"},"threadId":"thread-1","turnId":"turn-1"}),
+        "thread-1",
+        Some("turn-1"),
+    );
+    assert_eq!(
+        (
+            retry_p["category"].as_str(),
+            retry_p["status"].as_str(),
+            retry_p["summary"].as_str()
+        ),
+        (
+            Some("connection"),
+            Some("retrying"),
+            Some("connection retrying: Reconnecting... 2/5 | request timed out")
+        )
+    );
+    let fatal_p = codex_runtime_trace_payload(
+        "error",
+        &serde_json::json!({"error":{"message":"Model unavailable"}}),
+        "thread-1",
         None,
     );
-    assert!(!prompt.contains("Viewing in Chrome"));
+    assert_eq!(
+        (
+            fatal_p["category"].as_str(),
+            fatal_p["status"].as_str(),
+            fatal_p["summary"].as_str()
+        ),
+        (
+            Some("error"),
+            Some("failed"),
+            Some("error failed: Model unavailable")
+        )
+    );
+
+    // Raw response output & deltas.
+    let item = serde_json::json!({"type":"message","role":"assistant","phase":codex_primary_output_phase(),"content":[{"type":"output_text","text":"hello "},{"type":"output_text","text":"world"}]});
+    assert_eq!(
+        codex_raw_response_message_text(&item),
+        Some(("hello world".into(), Some(codex_primary_output_phase())))
+    );
+    for (field, val) in [
+        ("type", "reasoning"),
+        ("type", "function_call_output"),
+        ("role", "tool"),
+        ("channel", "analysis"),
+        ("phase", "reasoning"),
+    ] {
+        let mut hidden = item.clone();
+        hidden[field] = serde_json::json!(val);
+        assert!(codex_raw_response_message_text(&hidden).is_none());
+    }
+    assert!(
+        codex_raw_response_message_text(&serde_json::json!({"delta":"unclassified"})).is_none()
+    );
+
+    let direct = serde_json::json!({"itemId":"raw-1","delta":"hello "});
+    let nested = serde_json::json!({"item":{"id":"raw-2","type":"message","role":"assistant","content":[{"type":"output_text","text":"world"}]}});
+    assert_eq!(
+        (
+            codex_response_item_id(&direct).as_deref(),
+            codex_raw_response_delta_text(&direct).as_deref()
+        ),
+        (Some("raw-1"), Some("hello "))
+    );
+    assert_eq!(
+        (
+            codex_response_item_id(&nested).as_deref(),
+            codex_raw_response_delta_text(&nested).as_deref()
+        ),
+        (Some("raw-2"), Some("world"))
+    );
+
+    // Tool item normalization across function_call, local_shell_call, function_call_output, and historical types.
+    let fc = codex_runtime_trace_payload(
+        "rawResponseItem/completed",
+        &serde_json::json!({"item":{"id":"call-1","type":"function_call","name":"exec_command","status":"completed","arguments":{"cmd":"rg trace apps/web"}}}),
+        "thread-1",
+        Some("turn-1"),
+    );
+    assert_eq!(
+        (
+            fc["category"].as_str(),
+            fc["itemId"].as_str(),
+            fc["toolName"].as_str()
+        ),
+        (Some("tool"), Some("call-1"), Some("exec_command"))
+    );
+    let shell_ev = serde_json::json!({"item":{"id":"call-2","type":"local_shell_call","status":"completed","call_id":"call_abc","action":{"type":"shell_command","command":"git status --short"},"output":" M a.rs"}});
+    let shell = codex_runtime_trace_payload(
+        "responseItem/completed",
+        &shell_ev,
+        "thread-1",
+        Some("turn-1"),
+    );
+    assert_eq!(
+        (shell["category"].as_str(), shell["toolName"].as_str()),
+        (Some("tool"), Some("shell_command"))
+    );
+    assert!(should_publish_codex_runtime_trace(
+        "responseItem/completed",
+        &shell_ev
+    ));
+    let fco_ev = serde_json::json!({"item":{"type":"function_call_output","call_id":"call_abc","output":"Exit code: 0"}});
+    let fco = codex_runtime_trace_payload(
+        "rawResponseItem/completed",
+        &fco_ev,
+        "thread-1",
+        Some("turn-1"),
+    );
+    assert_eq!(
+        (fco["category"].as_str(), fco["itemType"].as_str()),
+        (Some("tool"), Some("function_call_output"))
+    );
+    assert!(should_publish_codex_runtime_trace(
+        "rawResponseItem/completed",
+        &fco_ev
+    ));
+
+    for (item_type, item) in [
+        (
+            "custom_tool_call",
+            serde_json::json!({"type":"custom_tool_call","name":"apply_patch","status":"completed","call_id":"c","input":"patch"}),
+        ),
+        (
+            "custom_tool_call_output",
+            serde_json::json!({"type":"custom_tool_call_output","call_id":"c","output":"Success"}),
+        ),
+        (
+            "patch_apply_end",
+            serde_json::json!({"type":"patch_apply_end","status":"completed","call_id":"c","success":true,"changes":["a.rs"]}),
+        ),
+        (
+            "exec_command_end",
+            serde_json::json!({"type":"exec_command_end","status":"completed","call_id":"c","command":"cargo test","exit_code":0}),
+        ),
+        (
+            "mcp_tool_call_end",
+            serde_json::json!({"type":"mcp_tool_call_end","call_id":"c","duration":42,"invocation":{"tool":"browser.open"}}),
+        ),
+        (
+            "web_search_call",
+            serde_json::json!({"type":"web_search_call","status":"completed","action":{"query":"xmatrix"}}),
+        ),
+        (
+            "web_search_end",
+            serde_json::json!({"type":"web_search_end","call_id":"w","query":"xmatrix"}),
+        ),
+        (
+            "image_generation_call",
+            serde_json::json!({"type":"image_generation_call","id":"i","status":"generating"}),
+        ),
+        (
+            "image_generation_end",
+            serde_json::json!({"type":"image_generation_end","call_id":"i","status":"completed","saved_path":"a.png"}),
+        ),
+        (
+            "tool_search_call",
+            serde_json::json!({"type":"tool_search_call","status":"completed","call_id":"s","arguments":{"query":"browser"}}),
+        ),
+        (
+            "tool_search_output",
+            serde_json::json!({"type":"tool_search_output","status":"completed","call_id":"s","tools":[{"name":"browser.open"}]}),
+        ),
+    ] {
+        let ev = serde_json::json!({ "item": item });
+        assert_codex_tool_trace("responseItem/completed", &ev, item_type);
+    }
+}
+
+fn assert_codex_tool_trace(method: &str, ev: &Value, item_type: &str) {
+    let p = codex_runtime_trace_payload(method, ev, "thread-1", Some("turn-1"));
+    assert_eq!(
+        (p["category"].as_str(), p["itemType"].as_str()),
+        (Some("tool"), Some(item_type))
+    );
+    assert!(should_publish_codex_runtime_trace(method, ev) && p.get("details").is_some());
 }
 
 #[tokio::test]
-async fn a_catchup_task_keeps_the_newer_block_as_context() {
+async fn agent_disconnect_fallback_and_catchup_task_context() {
+    let hard = Arc::new(std::sync::atomic::AtomicBool::new(false));
+    let hard_cb = hard.clone();
+    assert!(
+        finish_agent_disconnect(
+            async { Err(CliError::Relay("unregister unavailable".into())) },
+            move || hard_cb.store(true, std::sync::atomic::Ordering::SeqCst),
+        )
+        .await
+        .is_ok()
+    );
+    assert!(hard.load(std::sync::atomic::Ordering::SeqCst));
+
+    // Catch-up task keeps a newer contextual edit in prompt.
     use futures_util::SinkExt as _;
     let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
-    let address = listener.local_addr().unwrap();
+    let addr = listener.local_addr().unwrap();
     let agent = test_serialized_agent("edit-catchup");
     let mut updated = test_channel_message("m1", "ch-catchup-review", "Latest contextual edit");
     updated.entity_version = Some(3);
@@ -1487,9 +993,8 @@ async fn a_catchup_task_keeps_the_newer_block_as_context() {
     task.edited_at = Some("2026-12-14T15:00:36.000Z".into());
     task.body = "Please review the database change".into();
     let frames = vec![
-        serde_json::json!({"type":"channel_message_updated", "channelId":updated.channel_id, "message":updated}),
-        serde_json::json!({"type":"channel_message_received", "message":task, "prompt":task.body,
-            "ackRequired":true, "interruptRequested":true, "wakeEntityVersion":2}),
+        serde_json::json!({"type":"channel_message_updated","channelId":updated.channel_id,"message":updated}),
+        serde_json::json!({"type":"channel_message_received","message":task,"prompt":task.body,"ackRequired":true,"interruptRequested":true,"wakeEntityVersion":2}),
     ];
     let (done, finished) = tokio::sync::oneshot::channel();
     let server = tokio::spawn(async move {
@@ -1504,29 +1009,23 @@ async fn a_catchup_task_keeps_the_newer_block_as_context() {
             },
         )
         .await;
-        for frame in frames {
+        for f in frames {
             socket
                 .send(tokio_tungstenite::tungstenite::Message::Text(
-                    frame.to_string().into(),
+                    f.to_string().into(),
                 ))
                 .await
                 .unwrap();
         }
         let _ = finished.await;
     });
-    let mut relay = AgentInstanceConnectionClient::new(
-        format!("ws://{address}/ws/agent-instances"),
-        "test".into(),
-        "codex".into(),
-        "codex".into(),
-        None,
-    );
+    let mut relay = test_relay_client(format!("ws://{addr}/ws/agent-instances"), "codex", "codex");
     let mut events = relay.event_rx.take().unwrap();
     relay.register().await.unwrap();
     let work = tokio::time::timeout(Duration::from_secs(3), async {
-        while let Some(event) = events.recv().await {
-            if let Ok(message) = inbound_channel_message_from_event(event) {
-                return message;
+        while let Some(ev) = events.recv().await {
+            if let Ok(msg) = inbound_channel_message_from_event(ev) {
+                return msg;
             }
         }
         panic!("missing work");
@@ -1537,9 +1036,9 @@ async fn a_catchup_task_keeps_the_newer_block_as_context() {
     let _ = done.send(());
     relay.disconnect();
     server.await.unwrap();
-    assert!(prompt.contains("Please review the database change"), "{prompt}");
     assert!(
-        prompt.contains("Latest contextual edit"),
-        "newer context discarded: {prompt}"
+        prompt.contains("Please review the database change")
+            && prompt.contains("Latest contextual edit"),
+        "{prompt}"
     );
 }

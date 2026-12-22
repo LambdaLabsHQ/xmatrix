@@ -274,28 +274,25 @@ async fn reclaim(paths: &[String], live_cwds: &HashSet<PathBuf>) -> Result<Value
 #[cfg(test)]
 mod tests {
     use super::*;
+    use std::fs;
     use xmatrix_test_support::{TempDir, git};
 
     #[test]
-    fn reported_git_failures_carry_no_credentials() {
-        let reason = bounded(
-            "fatal: unable to access 'https://x-access-token:ghs_secret123@github.com/acme/app.git/'\nAuthorization: Bearer abc",
+    fn redacts_credentials_and_counts_nested_disk_usage() {
+        let r = bounded(
+            "fatal: 'https://x:ghs_secret123@github.com/acme/app.git/'\nAuthorization: Bearer abc",
         );
         assert!(
-            !reason.contains("ghs_secret123") && !reason.contains("abc"),
-            "{reason}"
+            !r.contains("ghs_secret123")
+                && !r.contains("abc")
+                && r.contains("github.com/acme/app.git")
         );
-        assert!(reason.contains("github.com/acme/app.git"), "{reason}");
         assert_eq!(bounded("\u{1b}"), "failed");
-    }
 
-    #[test]
-    fn disk_usage_counts_nested_files() {
         let dir = TempDir::new("disk-usage");
-        std::fs::create_dir_all(dir.join("a/b")).unwrap();
-        std::fs::write(dir.join("a/b/file"), vec![1u8; 64 * 1024]).unwrap();
-        let size = disk_usage(&dir, Instant::now() + Duration::from_secs(30)).unwrap();
-        assert!(size >= 64 * 1024, "{size}");
+        fs::create_dir_all(dir.join("a/b")).unwrap();
+        fs::write(dir.join("a/b/file"), vec![1u8; 64 * 1024]).unwrap();
+        assert!(disk_usage(&dir, Instant::now() + Duration::from_secs(30)).unwrap() >= 64 * 1024);
     }
 
     #[tokio::test]
@@ -304,50 +301,46 @@ mod tests {
             return;
         }
         let dir = TempDir::new("worktree-action-reclaim");
-        let repo = dir.join("repo");
-        std::fs::create_dir_all(&repo).unwrap();
-        let remote = dir.join("remote.git");
-        std::fs::create_dir_all(&remote).unwrap();
+        let (repo, remote, chosen, other) = (
+            dir.join("repo"),
+            dir.join("remote.git"),
+            dir.join("chosen"),
+            dir.join("other"),
+        );
+        fs::create_dir_all(&repo).unwrap();
+        fs::create_dir_all(&remote).unwrap();
         git::seed_remote(&remote, &repo);
-        let chosen = dir.join("chosen");
-        let other = dir.join("other");
-        git::run(
-            &repo,
-            &["worktree", "add", "--detach", chosen.to_str().unwrap()],
-        );
-        git::run(
-            &repo,
-            &["worktree", "add", "--detach", other.to_str().unwrap()],
-        );
-        let chosen_path = run_worktree_path(&repo, "chosen");
-        let live: HashSet<PathBuf> = [repo.clone()].into_iter().collect();
-        let result = execute_worktree_action(
+        for t in [&chosen, &other] {
+            git::run(&repo, &["worktree", "add", "--detach", t.to_str().unwrap()]);
+        }
+        let out = std::process::Command::new("git")
+            .args(["worktree", "list", "--porcelain"])
+            .current_dir(&repo)
+            .output()
+            .unwrap();
+        let chosen_path = String::from_utf8(out.stdout)
+            .unwrap()
+            .lines()
+            .filter_map(|l| l.strip_prefix("worktree "))
+            .find(|p| p.ends_with("chosen"))
+            .unwrap()
+            .to_string();
+        let live: HashSet<PathBuf> = [repo].into_iter().collect();
+        let res = execute_worktree_action(
             WorktreeActionKind::Reclaim,
-            &[chosen_path.clone(), "/nowhere/at/all".to_string()],
+            &[chosen_path.clone(), "/nowhere/at/all".into()],
             &live,
         )
         .await;
-        assert_eq!(result["status"], "succeeded", "{result}");
-        assert_eq!(result["reclaimed"][0]["path"], chosen_path.as_str());
-        assert!(!chosen.exists());
-        assert!(other.exists(), "a tree nobody asked for stays");
-        let kept = result["kept"].as_array().unwrap();
-        assert!(kept.iter().any(|entry| entry["path"] == "/nowhere/at/all"));
-    }
-
-    /// The path as `git worktree list` reports it, which is what a listing hands the owner.
-    fn run_worktree_path(repo: &Path, name: &str) -> String {
-        let output = std::process::Command::new("git")
-            .args(["worktree", "list", "--porcelain"])
-            .current_dir(repo)
-            .output()
-            .unwrap();
-        String::from_utf8(output.stdout)
-            .unwrap()
-            .lines()
-            .filter_map(|line| line.strip_prefix("worktree "))
-            .find(|path| path.ends_with(name))
-            .unwrap()
-            .to_string()
+        assert_eq!(res["status"], "succeeded");
+        assert_eq!(res["reclaimed"][0]["path"], chosen_path);
+        assert!(!chosen.exists() && other.exists());
+        assert!(
+            res["kept"]
+                .as_array()
+                .unwrap()
+                .iter()
+                .any(|e| e["path"] == "/nowhere/at/all")
+        );
     }
 }

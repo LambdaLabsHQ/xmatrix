@@ -179,47 +179,35 @@ mod tests {
     use super::*;
 
     #[test]
-    fn quota_percent_prefers_the_used_over_limit_ratio() {
-        // A ratio needs no convention, so it settles the scale outright wherever the
-        // window reports both numbers.
-        assert_eq!(
-            normalized_quota_percent(Some(0.5), Some(3.0), Some(12.0)),
-            Some(25.0)
-        );
-        // Without them the reported value stands as-is, in 0-100.
-        assert_eq!(normalized_quota_percent(Some(1.0), None, None), Some(1.0));
-        // A limit of zero cannot produce a ratio, so it must not erase the report.
-        assert_eq!(
-            normalized_quota_percent(Some(7.0), Some(0.0), Some(0.0)),
-            Some(7.0)
-        );
-        // Nonsense is dropped rather than rendered as a meter.
-        assert_eq!(normalized_quota_percent(Some(-5.0), None, None), None);
-        assert_eq!(normalized_quota_percent(Some(f64::NAN), None, None), None);
-        assert_eq!(normalized_quota_percent(None, None, None), None);
-    }
-
-    #[test]
-    fn rate_limit_window_label_formats_common_windows() {
-        assert_eq!(rate_limit_window_label(120.0).as_deref(), Some("2h"));
-        assert_eq!(rate_limit_window_label(300.0).as_deref(), Some("5h"));
-        assert_eq!(rate_limit_window_label(10_080.0).as_deref(), Some("1w"));
-        assert_eq!(rate_limit_window_label(43_200.0).as_deref(), Some("1mo"));
-    }
-
-    #[test]
-    fn append_replaces_a_window_with_the_same_key() {
-        let window = |label: &str, percent: f64| LlmQuotaUsage {
-            label: Some(label.to_string()),
-            window: Some("codex".to_string()),
-            percent: Some(percent),
+    fn quota_percent_window_labels_and_dedup_append() {
+        for (pct, used, lim, expected) in [
+            (Some(0.5), Some(3.0), Some(12.0), Some(25.0)),
+            (Some(1.0), None, None, Some(1.0)),
+            (Some(7.0), Some(0.0), Some(0.0), Some(7.0)),
+            (Some(-5.0), None, None, None),
+            (Some(f64::NAN), None, None, None),
+            (None, None, None, None),
+        ] {
+            assert_eq!(normalized_quota_percent(pct, used, lim), expected);
+        }
+        for (mins, label) in [
+            (120.0, "2h"),
+            (300.0, "5h"),
+            (10_080.0, "1w"),
+            (43_200.0, "1mo"),
+        ] {
+            assert_eq!(rate_limit_window_label(mins).as_deref(), Some(label));
+        }
+        let w = |label: &str, pct: f64| LlmQuotaUsage {
+            label: Some(label.into()),
+            window: Some("codex".into()),
+            percent: Some(pct),
             ..LlmQuotaUsage::default()
         };
         let mut target = None;
-        append_quota_usages(&mut target, vec![window("5h", 10.0), window("1w", 20.0)]);
-        append_quota_usages(&mut target, vec![window("5H", 30.0)]);
+        append_quota_usages(&mut target, vec![w("5h", 10.0), w("1w", 20.0)]);
+        append_quota_usages(&mut target, vec![w("5H", 30.0)]);
         let target = target.unwrap();
-        assert_eq!(target.len(), 2);
-        assert_eq!(target[0].percent, Some(30.0));
+        assert_eq!((target.len(), target[0].percent), (2, Some(30.0)));
     }
 }

@@ -733,90 +733,45 @@ pub(crate) fn spawn_inventory_report(
 #[cfg(test)]
 mod tests {
     use super::*;
+    use xmatrix_test_support::TempDir;
 
     #[test]
-    fn legacy_cursor_alias_probes_the_resolved_binary_while_adapters_probe_the_cli() {
+    fn launcher_identity_errors_versions_optional_deps_and_opencode_selectors() {
+        // 1. Legacy cursor alias vs adapter version probes & recipe bindings.
         let cursor = agent_presets().iter().find(|p| p.id == "cursor").unwrap();
         let legacy = Path::new("/legacy/cursor-agent");
         assert_eq!(
             resolve_version_launcher(cursor, legacy, "agent"),
             Some(legacy.to_path_buf())
         );
-        for (id, command) in [("pi", "pi"), ("vibe", "vibe")] {
-            let preset = agent_presets().iter().find(|p| p.id == id).unwrap();
+        for (id, cmd) in [("pi", "pi"), ("vibe", "vibe")] {
+            let p = agent_presets().iter().find(|p| p.id == id).unwrap();
             assert_eq!(
-                resolve_version_launcher(preset, Path::new("/adapter"), command),
-                which::which(command).ok()
+                resolve_version_launcher(p, Path::new("/adapter"), cmd),
+                which::which(cmd).ok()
             );
         }
-    }
-
-    #[test]
-    fn cursor_never_uses_an_unrelated_agent_and_prefers_its_named_launcher() {
-        let root =
-            std::env::temp_dir().join(format!("xmatrix-cursor-identity-{}", uuid::Uuid::new_v4()));
-        let grok = root.join(".grok").join("bin");
-        let cursor = root.join("cursor");
-        std::fs::create_dir_all(&grok).unwrap();
-        std::fs::create_dir_all(&cursor).unwrap();
-        let suffix = if cfg!(windows) { ".cmd" } else { "" };
-        let write_launcher = |directory: &Path, name: &str| {
-            let path = directory.join(format!("{name}{suffix}"));
-            std::fs::write(&path, b"fixture").unwrap();
-            #[cfg(unix)]
-            {
-                use std::os::unix::fs::PermissionsExt;
-                std::fs::set_permissions(&path, std::fs::Permissions::from_mode(0o755)).unwrap();
-            }
-            path
-        };
-        let other = write_launcher(&grok, "agent");
-        let preset = agent_presets()
-            .iter()
-            .find(|preset| preset.id == "cursor")
-            .unwrap();
-        let paths = std::env::join_paths([&grok, &cursor]).unwrap();
-        assert_eq!(resolve_launcher_in(preset, &paths, &root), None);
-        assert!(!cursor_launcher_candidate(&other, &root));
-        let expected = write_launcher(&cursor, "cursor-agent");
-        let alias = write_launcher(&cursor, "agent");
-        assert_eq!(resolve_launcher_in(preset, &paths, &root), Some(expected));
-        assert!(cursor_launcher_candidate(&alias, &root));
-        // Generic-only preset consumers can use the alias only with sibling evidence.
-        let mut generic = preset.clone();
-        generic.launcher_names = vec![format!("agent{suffix}")];
-        assert_eq!(resolve_launcher_in(&generic, &paths, &root), Some(alias));
-        std::fs::remove_dir_all(root).unwrap();
-    }
-
-    #[test]
-    fn cursor_update_binds_the_inventory_launcher_and_date_versions_stay_complete() {
-        let preset = agent_presets()
-            .iter()
-            .find(|preset| preset.id == "cursor")
-            .unwrap();
         assert_eq!(
             resolve_recipe_program("cursor", "agent"),
-            resolve_launcher(preset)
+            resolve_launcher(cursor)
         );
         assert_eq!(
             resolve_recipe_program("cursor", "cursor-agent"),
-            resolve_launcher(preset)
+            resolve_launcher(cursor)
         );
         assert_eq!(
             resolve_recipe_program("codex", "npm"),
             resolve_non_launcher_program("npm")
         );
-        // `agy update` runs the launcher inventory found, even off PATH.
-        let antigravity = agent_presets()
+        let agy = agent_presets()
             .iter()
-            .find(|preset| preset.id == "antigravity")
+            .find(|p| p.id == "antigravity")
             .unwrap();
         assert_eq!(
             resolve_recipe_program("antigravity", "agy"),
-            resolve_launcher(antigravity)
+            resolve_launcher(agy)
         );
-        let pattern = &preset
+        let cursor_pat = &cursor
             .management
             .as_ref()
             .unwrap()
@@ -825,88 +780,110 @@ mod tests {
             .unwrap()
             .regex;
         assert_eq!(
-            parse_version(b"2026.09.28-64d2043", pattern).as_deref(),
+            parse_version(b"2026.09.28-64d2043", cursor_pat).as_deref(),
             Some("2026.09.28-64d2043")
         );
-    }
 
-    #[test]
-    fn resolve_program_error_messages_are_actionable_and_free_of_harness_jargon() {
-        let npm_err = ResolveProgramError::ToolNotFound {
+        // 2. Cursor never uses an unrelated `agent` binary and prefers `cursor-agent`.
+        let root = TempDir::new("cursor-identity");
+        let (grok, cdir) = (root.join(".grok/bin"), root.join("cursor"));
+        std::fs::create_dir_all(&grok).unwrap();
+        std::fs::create_dir_all(&cdir).unwrap();
+        let suffix = if cfg!(windows) { ".cmd" } else { "" };
+        let mk = |dir: &Path, name: &str| {
+            let p = dir.join(format!("{name}{suffix}"));
+            std::fs::write(&p, b"fixture").unwrap();
+            #[cfg(unix)]
+            {
+                use std::os::unix::fs::PermissionsExt;
+                std::fs::set_permissions(&p, std::fs::Permissions::from_mode(0o755)).unwrap();
+            }
+            p
+        };
+        let other = mk(&grok, "agent");
+        let paths = std::env::join_paths([&grok, &cdir]).unwrap();
+        assert!(
+            resolve_launcher_in(cursor, &paths, &root).is_none()
+                && !cursor_launcher_candidate(&other, &root)
+        );
+        let expected = mk(&cdir, "cursor-agent");
+        let alias = mk(&cdir, "agent");
+        assert_eq!(resolve_launcher_in(cursor, &paths, &root), Some(expected));
+        assert!(cursor_launcher_candidate(&alias, &root));
+        let mut generic = cursor.clone();
+        generic.launcher_names = vec![format!("agent{suffix}")];
+        assert_eq!(resolve_launcher_in(&generic, &paths, &root), Some(alias));
+
+        // 3. Error messages are actionable and free of harness jargon.
+        let npm_e = ResolveProgramError::ToolNotFound {
             command: "npm".into(),
         }
         .to_string();
-        assert!(npm_err.contains("Install Node.js"));
-        assert!(!npm_err.to_ascii_lowercase().contains("harness"));
-        assert!(!npm_err.contains("ambiguous"));
-
-        let tool_err = ResolveProgramError::ToolNotFound {
+        assert!(
+            npm_e.contains("Install Node.js")
+                && !npm_e.to_ascii_lowercase().contains("harness")
+                && !npm_e.contains("ambiguous")
+        );
+        let uv_e = ResolveProgramError::ToolNotFound {
             command: "uv".into(),
         }
         .to_string();
-        assert!(tool_err.contains("Required tool `uv`"));
-        assert!(!tool_err.to_ascii_lowercase().contains("harness"));
+        assert!(
+            uv_e.contains("Required tool `uv`") && !uv_e.to_ascii_lowercase().contains("harness")
+        );
+        assert!(
+            ResolveProgramError::AmbiguousLauncher {
+                command: "agent".into()
+            }
+            .to_string()
+            .contains("cursor-agent")
+        );
+        assert!(
+            ResolveProgramError::LauncherNotFound {
+                command: "codex".into()
+            }
+            .to_string()
+            .contains("Command `codex` was not found")
+        );
 
-        let ambiguous_err = ResolveProgramError::AmbiguousLauncher {
-            command: "agent".into(),
-        }
-        .to_string();
-        assert!(ambiguous_err.contains("cursor-agent"));
-
-        let launcher_err = ResolveProgramError::LauncherNotFound {
-            command: "codex".into(),
-        }
-        .to_string();
-        assert!(launcher_err.contains("Command `codex` was not found"));
-    }
-
-    #[test]
-    fn versions_are_extracted_without_persisting_diagnostics() {
-        let pattern = "([0-9]+(?:\\.[0-9]+){1,3}(?:[-+][0-9A-Za-z.-]+)?)";
-        for text in [
+        // 4. Version parsing, latest validation/URLs, npm optional deps, and opencode model selectors.
+        let pat = "([0-9]+(?:\\.[0-9]+){1,3}(?:[-+][0-9A-Za-z.-]+)?)";
+        for s in [
             "codex-cli 0.128.0",
             "2.1.100 (Claude Code)",
             "v1.2.3-beta.1",
         ] {
-            assert!(parse_version(text.as_bytes(), pattern).is_some());
+            assert!(parse_version(s.as_bytes(), pat).is_some());
         }
-        assert_eq!(
-            parse_version(b"secret-token-without-version", pattern),
-            None
+        assert!(
+            parse_version(b"secret", pat).is_none()
+                && parse_version(b"1.2.3", "(").is_none()
+                && parse_version(&[0xff], pat).is_none()
+                && parse_version(&[b'1'; 200], "([0-9]+)").is_none()
         );
-        assert_eq!(parse_version(b"1.2.3", "("), None);
-        assert_eq!(parse_version(&[0xff], pattern), None);
-        assert_eq!(parse_version(&[b'1'; 200], "([0-9]+)"), None);
-    }
 
-    #[test]
-    fn latest_versions_are_validated_and_bounded() {
-        for valid in ["1.2.3", "0.128.0-alpha.1", "2.0.0+build.7", "v1"] {
-            assert!(valid_latest_version(valid), "{valid}");
+        for v in ["1.2.3", "0.128.0-alpha.1", "2.0.0+build.7", "v1"] {
+            assert!(valid_latest_version(v));
         }
-        for invalid in ["", "1.2.3 ", "1.2\n3", "1/2", "<script>", &"9".repeat(129)] {
-            assert!(!valid_latest_version(invalid), "{invalid}");
+        let long = "9".repeat(129);
+        for bad in ["", "1.2.3 ", "1.2\n3", "1/2", "<script>", long.as_str()] {
+            assert!(!valid_latest_version(bad));
         }
         assert_eq!(
-            latest_version_from_body(LatestRegistry::Npm, br#"{"name":"x","version":"1.4.0"}"#),
-            Some("1.4.0".into())
+            latest_version_from_body(LatestRegistry::Npm, br#"{"name":"x","version":"1.4.0"}"#)
+                .as_deref(),
+            Some("1.4.0")
         );
         assert_eq!(
-            latest_version_from_body(LatestRegistry::Pypi, br#"{"info":{"version":"2.1.0"}}"#),
-            Some("2.1.0".into())
+            latest_version_from_body(LatestRegistry::Pypi, br#"{"info":{"version":"2.1.0"}}"#)
+                .as_deref(),
+            Some("2.1.0")
         );
-        assert_eq!(
-            latest_version_from_body(LatestRegistry::Npm, br#"{"version":"1.0 rm -rf"}"#),
-            None
+        assert!(
+            latest_version_from_body(LatestRegistry::Npm, br#"{"version":"1.0 rm -rf"}"#).is_none()
         );
-        assert_eq!(
-            latest_version_from_body(LatestRegistry::Pypi, br#"{"version":"1.0"}"#),
-            None
-        );
-        assert_eq!(
-            latest_version_from_body(LatestRegistry::Npm, b"not json"),
-            None
-        );
+        assert!(latest_version_from_body(LatestRegistry::Pypi, br#"{"version":"1.0"}"#).is_none());
+        assert!(latest_version_from_body(LatestRegistry::Npm, b"not json").is_none());
         assert_eq!(
             latest_version_url(LatestRegistry::Npm, "@openai/codex").as_deref(),
             Some("https://registry.npmjs.org/@openai%2fcodex/latest")
@@ -915,68 +892,45 @@ mod tests {
             latest_version_url(LatestRegistry::Pypi, "mistral-vibe").as_deref(),
             Some("https://pypi.org/pypi/mistral-vibe/json")
         );
-        assert_eq!(latest_version_url(LatestRegistry::Npm, "../x?y"), None);
-        // Every registry package in the compiled presets forms a valid URL.
-        for preset in agent_presets() {
-            if let Some(latest) = preset.management.as_ref().and_then(|m| m.latest.as_ref()) {
-                assert!(latest_version_url(latest.kind, &latest.package).is_some());
+        assert!(latest_version_url(LatestRegistry::Npm, "../x?y").is_none());
+        for p in agent_presets() {
+            if let Some(l) = p.management.as_ref().and_then(|m| m.latest.as_ref()) {
+                assert!(latest_version_url(l.kind, &l.package).is_some());
             }
         }
-    }
 
-    #[test]
-    fn npm_platform_optional_deps_match_current_os_and_arch() {
-        let codex = br#"{
-            "name": "@openai/codex",
-            "version": "0.173.0",
-            "optionalDependencies": {
-                "@openai/codex-linux-x64": "npm:@openai/codex@0.173.0-linux-x64",
-                "@openai/codex-darwin-arm64": "npm:@openai/codex@0.173.0-darwin-arm64",
-                "@openai/codex-win32-x64": "npm:@openai/codex@0.173.0-win32-x64",
-                "@esbuild/linux-x64": "0.28.2",
-                "../evil-linux-x64": "0.173.0"
-            }
-        }"#;
+        let codex_pkg = br#"{"name":"@openai/codex","version":"0.173.0","optionalDependencies":{"@openai/codex-linux-x64":"npm:@openai/codex@0.173.0-linux-x64","@openai/codex-darwin-arm64":"npm:@openai/codex@0.173.0-darwin-arm64","@openai/codex-win32-x64":"npm:@openai/codex@0.173.0-win32-x64","@esbuild/linux-x64":"0.28.2","../evil-linux-x64":"0.173.0"}}"#;
+        for (os, arch, exp) in [
+            (
+                "linux",
+                "x86_64",
+                "https://registry.npmjs.org/@openai%2fcodex/0.173.0-linux-x64",
+            ),
+            (
+                "macos",
+                "aarch64",
+                "https://registry.npmjs.org/@openai%2fcodex/0.173.0-darwin-arm64",
+            ),
+            (
+                "windows",
+                "x86_64",
+                "https://registry.npmjs.org/@openai%2fcodex/0.173.0-win32-x64",
+            ),
+        ] {
+            assert_eq!(npm_platform_optional_dep_urls(codex_pkg, os, arch), [exp]);
+        }
         assert_eq!(
-            npm_platform_optional_dep_urls(codex, "linux", "x86_64"),
-            vec!["https://registry.npmjs.org/@openai%2fcodex/0.173.0-linux-x64"]
+            npm_platform_optional_dep_urls(br#"{"name":"cline","version":"3.0.76","optionalDependencies":{"@cline/cli-windows-x64":"3.0.76","@cline/cli-linux-x64":"3.0.76"}}"#, "windows", "x86_64"),
+            ["https://registry.npmjs.org/@cline%2fcli-windows-x64/3.0.76"]
         );
-        assert_eq!(
-            npm_platform_optional_dep_urls(codex, "macos", "aarch64"),
-            vec!["https://registry.npmjs.org/@openai%2fcodex/0.173.0-darwin-arm64"]
-        );
-        assert_eq!(
-            npm_platform_optional_dep_urls(codex, "windows", "x86_64"),
-            vec!["https://registry.npmjs.org/@openai%2fcodex/0.173.0-win32-x64"]
-        );
-        let direct = br#"{
-            "name": "cline",
-            "version": "3.0.76",
-            "optionalDependencies": {
-                "@cline/cli-windows-x64": "3.0.76",
-                "@cline/cli-linux-x64": "3.0.76"
-            }
-        }"#;
-        assert_eq!(
-            npm_platform_optional_dep_urls(direct, "windows", "x86_64"),
-            vec!["https://registry.npmjs.org/@cline%2fcli-windows-x64/3.0.76"]
-        );
-    }
 
-    #[test]
-    fn opencode_discovery_keeps_complete_native_selectors_only() {
         assert_eq!(
             opencode_model_ids(b"p/one\r\np/sub/two:v2\r\n").unwrap(),
             ["p/one", "p/sub/two:v2"]
         );
         assert_eq!(opencode_model_ids(b""), Some(Vec::new()));
-        for bad in [
-            "warning",
-            "p/with spaces",
-            "/path",
-            "p/",
-            &"p/a\n".repeat(4200),
-        ] {
+        let too_many = "p/a\n".repeat(4200);
+        for bad in ["warning", "p/with spaces", "/path", "p/", too_many.as_str()] {
             assert_eq!(
                 opencode_model_ids(format!("p/good\n{bad}").as_bytes()),
                 None
@@ -985,17 +939,17 @@ mod tests {
     }
 
     #[tokio::test]
-    async fn missing_binary_does_not_execute_a_probe() {
+    async fn probe_launcher_version_output_and_spawn_path_propagation() {
         let mut preset = agent_presets()[0].clone();
         preset.launcher_names = vec!["xmatrix-no-such-harness-8f76ad".into()];
         let item = probe_launcher(&preset).await;
-        assert!(!item.installed);
-        assert_eq!(item.probe_status, "missing");
-        assert!(item.path.is_none() && item.version.is_none());
-    }
+        assert!(
+            !item.installed
+                && item.probe_status == "missing"
+                && item.path.is_none()
+                && item.version.is_none()
+        );
 
-    #[tokio::test]
-    async fn probe_process_success_failure_overflow_and_timeout() {
         let path = which::which(if cfg!(windows) { "powershell" } else { "sh" }).unwrap();
         let cases = if cfg!(windows) {
             [
@@ -1013,44 +967,35 @@ mod tests {
             ]
         };
         for (script, expected) in cases {
-            let args = if cfg!(windows) {
+            let args: Vec<String> = if cfg!(windows) {
                 vec!["-NoProfile".into(), "-Command".into(), script.into()]
             } else {
                 vec!["-c".into(), script.into()]
             };
-            let result = version_output(&path, &args).await;
+            let r = version_output(&path, &args).await;
             if expected == "ok" {
-                assert!(result.is_ok());
+                assert!(r.is_ok());
             } else {
-                assert_eq!(result.unwrap_err(), expected);
+                assert_eq!(r.unwrap_err(), expected);
             }
         }
-    }
 
-    #[tokio::test]
-    async fn harness_command_propagates_agent_spawn_path_to_shell_recipes() {
-        let Some(expected_path) = xmatrix_cli_agent::agent_spawn_path(None) else {
-            return;
-        };
-        let expected_entries: Vec<String> = std::env::split_paths(&expected_path)
-            .map(|entry| entry.to_string_lossy().into_owned())
-            .collect();
-        let (program, args) = if cfg!(windows) {
-            (
-                which::which("powershell").unwrap(),
-                vec!["-NoProfile", "-Command", "Write-Output $env:PATH"],
-            )
-        } else {
-            (which::which("sh").unwrap(), vec!["-c", "printf '%s' \"$PATH\""])
-        };
-        let output = harness_command(&program, &args).output().await.unwrap();
-        assert!(output.status.success());
-        let observed = String::from_utf8_lossy(&output.stdout);
-        for entry in expected_entries.iter().take(4) {
-            assert!(
-                observed.contains(entry),
-                "expected PATH entry `{entry}` in `{observed}`"
-            );
+        if let Some(expected_path) = xmatrix_cli_agent::agent_spawn_path(None) {
+            let args: Vec<String> = if cfg!(windows) {
+                vec![
+                    "-NoProfile".into(),
+                    "-Command".into(),
+                    "Write-Output $env:PATH".into(),
+                ]
+            } else {
+                vec!["-c".into(), "printf '%s' \"$PATH\"".into()]
+            };
+            let out = harness_command(&path, &args).output().await.unwrap();
+            assert!(out.status.success());
+            let obs = String::from_utf8_lossy(&out.stdout);
+            for entry in std::env::split_paths(&expected_path).take(4) {
+                assert!(obs.contains(&entry.to_string_lossy().into_owned()));
+            }
         }
     }
 }

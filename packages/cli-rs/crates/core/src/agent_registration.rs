@@ -156,54 +156,52 @@ fn identity(value: &str) -> Result<(), String> {
 
 #[cfg(test)]
 mod tests {
+    use serde_json::json;
+
     use super::*;
+
     fn binding() -> serde_json::Value {
-        serde_json::json!({"schemaVersion":1,"key":{"spaceId":"space","ownerUserId":"owner","machineId":"machine","harness":"codex"},
-            "runId":"run","instanceId":"instance","allocationId":"allocation","authorizationDigest":"a".repeat(64),"environmentVersion":1,"runtimeModel":"provider/model",
-            "resources":{"workspaces":["repo"],"models":["model"],"secrets":[],"capabilities":[]}})
+        json!({
+            "schemaVersion": 1,
+            "key": {"spaceId": "space", "ownerUserId": "owner", "machineId": "machine", "harness": "codex"},
+            "runId": "run", "instanceId": "instance", "allocationId": "allocation",
+            "authorizationDigest": "a".repeat(64), "environmentVersion": 1, "runtimeModel": "provider/model",
+            "resources": {"workspaces": ["repo"], "models": ["model"], "secrets": [], "capabilities": []}
+        })
     }
+
     #[test]
-    fn structured_binding_checks_all_execution_dimensions() {
-        let value: RegistrationLaunchBinding = serde_json::from_value(binding()).unwrap();
-        let current = serde_json::to_value(&value).unwrap();
-        serde_json::from_value::<RegistrationLaunchBinding>(current)
-            .unwrap()
-            .validate()
-            .unwrap();
-        value
+    fn launch_binding_validates_target_resources_versions_and_rejects_smuggled_fields() {
+        let parsed: RegistrationLaunchBinding = serde_json::from_value(binding()).unwrap();
+        let roundtrip: RegistrationLaunchBinding =
+            serde_json::from_value(serde_json::to_value(&parsed).unwrap()).unwrap();
+        roundtrip.validate().unwrap();
+        parsed
             .require_target("machine", "space", Some("run"), Some("instance"))
             .unwrap();
-        for (machine, space, run, instance) in [
-            ("other", "space", "run", "instance"),
-            ("machine", "other", "run", "instance"),
-            ("machine", "space", "other", "instance"),
-            ("machine", "space", "run", "other"),
+        for (m, s, r, i) in [
+            ("other", "space", Some("run"), Some("instance")),
+            ("machine", "other", Some("run"), Some("instance")),
+            ("machine", "space", Some("other"), Some("instance")),
+            ("machine", "space", Some("run"), Some("other")),
+            ("machine", "space", None, Some("instance")),
         ] {
-            assert!(
-                value
-                    .require_target(machine, space, Some(run), Some(instance))
-                    .is_err()
+            assert!(parsed.require_target(m, s, r, i).is_err());
+        }
+
+        for (workspaces, valid) in [(json!([]), true), (json!(["repo", "other"]), false)] {
+            let mut v = binding();
+            v["resources"]["workspaces"] = workspaces;
+            assert_eq!(
+                serde_json::from_value::<RegistrationLaunchBinding>(v)
+                    .unwrap()
+                    .validate()
+                    .is_ok(),
+                valid
             );
         }
-        assert!(
-            value
-                .require_target("machine", "space", None, Some("instance"))
-                .is_err()
-        );
-        // No workspace is a private managed directory; two is never admitted.
-        for (workspaces, valid) in [
-            (serde_json::json!([]), true),
-            (serde_json::json!(["repo", "other"]), false),
-        ] {
-            let mut changed = binding();
-            changed["resources"]["workspaces"] = workspaces;
-            let parsed: RegistrationLaunchBinding = serde_json::from_value(changed).unwrap();
-            assert_eq!(parsed.validate().is_ok(), valid);
-        }
-    }
-    #[test]
-    fn launch_cannot_smuggle_installation_or_surrogate_identity_fields() {
-        for field in [
+
+        for smuggled in [
             "runtime",
             "env",
             "agentId",
@@ -211,34 +209,32 @@ mod tests {
             "backend",
             "sandboxMode",
         ] {
-            let mut value = binding();
-            value[field] = serde_json::json!("injected");
-            assert!(serde_json::from_value::<RegistrationLaunchBinding>(value).is_err());
+            let mut v = binding();
+            v[smuggled] = json!("injected");
+            assert!(serde_json::from_value::<RegistrationLaunchBinding>(v).is_err());
         }
-        let mut value = binding();
-        value["key"]["configurationId"] = serde_json::json!("extra");
-        assert!(serde_json::from_value::<RegistrationLaunchBinding>(value).is_err());
-    }
-    #[test]
-    fn broad_or_unversioned_grants_are_not_launch_evidence() {
+        let mut extra_key = binding();
+        extra_key["key"]["configurationId"] = json!("extra");
+        assert!(serde_json::from_value::<RegistrationLaunchBinding>(extra_key).is_err());
+
         for (field, invalid) in [
-            ("schemaVersion", serde_json::json!(2)),
-            ("environmentVersion", serde_json::json!(0)),
-            ("authorizationDigest", serde_json::json!("F".repeat(64))),
+            ("schemaVersion", json!(2)),
+            ("environmentVersion", json!(0)),
+            ("authorizationDigest", json!("F".repeat(64))),
         ] {
-            let mut value = binding();
-            value[field] = invalid;
+            let mut v = binding();
+            v[field] = invalid;
             assert!(
-                serde_json::from_value::<RegistrationLaunchBinding>(value)
+                serde_json::from_value::<RegistrationLaunchBinding>(v)
                     .unwrap()
                     .validate()
                     .is_err()
             );
         }
-        let mut value = binding();
-        value["resources"]["models"] = serde_json::json!(["model", "other"]);
+        let mut two_models = binding();
+        two_models["resources"]["models"] = json!(["model", "other"]);
         assert!(
-            serde_json::from_value::<RegistrationLaunchBinding>(value)
+            serde_json::from_value::<RegistrationLaunchBinding>(two_models)
                 .unwrap()
                 .validate()
                 .is_err()

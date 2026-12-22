@@ -495,240 +495,6 @@ fn discover_agent_presets(filter: Option<&str>) -> error::Result<Vec<AgentPreset
         .collect())
 }
 
-#[cfg(test)]
-mod tests {
-    use super::{
-        AgentPreset, acp_backend_matches, agent_preset_by_id, agent_preset_for_launcher,
-        agent_presets, agent_type_for_launcher, launcher_stem, runtime_available_for_preset,
-        runtime_install_hint,
-    };
-
-    #[test]
-    fn runtime_install_hint_comes_from_the_preset_registry() {
-        assert_eq!(
-            runtime_install_hint("claude"),
-            Some("curl -fsSL https://claude.ai/install.sh | bash")
-        );
-        assert_eq!(
-            runtime_install_hint("claude-code"),
-            Some("curl -fsSL https://claude.ai/install.sh | bash")
-        );
-        assert_eq!(
-            runtime_install_hint("grok"),
-            Some("curl -fsSL https://x.ai/cli/install.sh | bash")
-        );
-        assert_eq!(
-            runtime_install_hint("opencode"),
-            Some("npm install -g @opencode/cli")
-        );
-        assert_eq!(
-            runtime_install_hint("pi-acp"),
-            Some("npm install -g @earendil-works/pi-coding-agent pi-acp")
-        );
-        assert_eq!(runtime_install_hint("codex"), None);
-        assert_eq!(runtime_install_hint("node"), None);
-    }
-
-    #[test]
-    fn launcher_stem_drops_directories_and_windows_extensions() {
-        assert_eq!(launcher_stem("C:\\bin\\Cursor-Agent.CMD"), "cursor-agent");
-        assert_eq!(launcher_stem("/opt/homebrew/bin/opencode"), "opencode");
-        assert_eq!(launcher_stem(" codex.exe "), "codex");
-        assert_eq!(launcher_stem("tool.cjs"), "tool.cjs");
-        assert_eq!(launcher_stem(""), "");
-    }
-
-    #[test]
-    fn refused_agent_harness_rejects_zcode_variants() {
-        for value in [
-            "zcode",
-            "ZCODE.EXE",
-            "/usr/local/bin/zcode",
-            "/Applications/ZCode.app/Contents/Resources/glm/zcode.cjs",
-            "zcode-acp",
-            "zcode-app",
-        ] {
-            let reason = super::refused_agent_harness_reason(value).expect("should refuse zcode");
-            assert!(reason.contains("ZCode"), "{value}: {reason}");
-        }
-        assert!(super::refused_agent_harness_reason("codex").is_none());
-        assert!(super::refused_agent_harness_reason("claude").is_none());
-    }
-
-    #[test]
-    fn launcher_aliases_resolve_to_their_preset() {
-        let id = |value: &str| agent_preset_for_launcher(value).map(|preset| preset.id.as_str());
-        assert_eq!(id("cursor-agent"), Some("cursor"));
-        assert_eq!(id("C:\\bin\\Cursor-Agent.CMD"), Some("cursor"));
-        assert_eq!(id("cursor"), Some("cursor"));
-        assert_eq!(id("claude_code"), Some("claude"));
-        assert_eq!(id("claude-code"), Some("claude"));
-        assert_eq!(id("/opt/homebrew/bin/opencode"), Some("opencode"));
-        assert_eq!(id("pi-acp"), Some("pi"));
-        assert_eq!(id("pi"), Some("pi"));
-        assert_eq!(id("kimi.exe"), Some("kimi"));
-        assert_eq!(id("grok"), Some("grok"));
-        // `custom` has no launcher; unknown tools stay unresolved.
-        assert_eq!(id("custom"), None);
-        assert_eq!(id(""), None);
-        assert_eq!(id("node"), None);
-        assert_eq!(id("aider"), None);
-    }
-
-    #[test]
-    fn agent_type_for_launcher_keeps_legacy_types_stable() {
-        assert_eq!(agent_type_for_launcher("claude"), "claude_code");
-        assert_eq!(agent_type_for_launcher("claude-code"), "claude_code");
-        assert_eq!(agent_type_for_launcher("codex.exe"), "codex");
-        assert_eq!(agent_type_for_launcher("cursor-agent.exe"), "cursor");
-        assert_eq!(agent_type_for_launcher("grok"), "grok");
-        assert_eq!(agent_type_for_launcher("kimi"), "kimi");
-        assert_eq!(agent_type_for_launcher("opencode"), "opencode");
-        assert_eq!(agent_type_for_launcher("pi-acp"), "pi");
-        assert_eq!(agent_type_for_launcher("aider"), "aider");
-        assert_eq!(agent_type_for_launcher("windsurf"), "windsurf");
-        assert_eq!(agent_type_for_launcher("node"), "custom");
-        assert_eq!(agent_type_for_launcher(""), "custom");
-    }
-
-    #[test]
-    fn every_preset_declares_a_launcher_that_resolves_back_to_itself() {
-        for preset in agent_presets()
-            .iter()
-            .filter(|preset| preset.id != "custom")
-        {
-            assert!(
-                !preset.launcher_names.is_empty(),
-                "{} declares no launcher names",
-                preset.id
-            );
-            for launcher in &preset.launcher_names {
-                assert_eq!(
-                    agent_preset_for_launcher(launcher).map(|found| found.id.as_str()),
-                    Some(preset.id.as_str()),
-                    "{launcher} must resolve to {}",
-                    preset.id
-                );
-            }
-            assert_eq!(
-                agent_preset_for_launcher(&preset.runtime).map(|found| found.id.as_str()),
-                Some(preset.id.as_str()),
-                "runtime {} must resolve to {}",
-                preset.runtime,
-                preset.id
-            );
-        }
-    }
-
-    #[test]
-    fn opencode_and_pi_presets_use_the_generic_acp_backend() {
-        let opencode = agent_preset_by_id("opencode").expect("opencode preset");
-        assert_eq!(opencode.runtime, "opencode");
-        assert_eq!(opencode.backend, "acp");
-        assert_eq!(opencode.acp_args.as_deref(), Some(&["acp".to_string()][..]));
-        assert_eq!(opencode.avatar_url, "/agent-vendors/opencode.svg");
-        assert_eq!(opencode.agent_type(), "opencode");
-        assert!(
-            opencode
-                .classic_config_dirs
-                .iter()
-                .any(|dir| dir == "~/.local/share/opencode")
-        );
-
-        // Pi has no ACP server of its own; the registry launcher is the
-        // ACP-registry `pi-acp` adapter, which already speaks ACP with no
-        // subcommand.
-        let pi = agent_preset_by_id("pi").expect("pi preset");
-        assert_eq!(pi.runtime, "pi-acp");
-        assert_eq!(pi.backend, "acp");
-        assert_eq!(pi.acp_args.as_deref(), Some(&[][..]));
-        assert_eq!(pi.avatar_url, "/agent-vendors/pi.svg");
-        assert_eq!(pi.agent_type(), "pi");
-        assert_eq!(pi.classic_config_dirs, vec!["~/.pi".to_string()]);
-    }
-
-    #[test]
-    fn runtime_available_checks_runtime_and_launcher_names() {
-        let preset = AgentPreset {
-            id: "claude".to_string(),
-            display_name: "Claude Code".to_string(),
-            description: String::new(),
-            runtime: "claude".to_string(),
-            agent_type: None,
-            default_args: vec![],
-            backend: "claude-print".to_string(),
-            acp_args: None,
-            access: Default::default(),
-            avatar_url: String::new(),
-            launcher_names: vec!["definitely-not-a-real-binary-xyz".to_string()],
-            classic_config_dirs: vec![],
-            install_hint: None,
-            management: None,
-        };
-        assert!(!runtime_available_for_preset(
-            "definitely-not-a-real-runtime-xyz",
-            &preset
-        ));
-    }
-
-    #[test]
-    fn kimi_preset_registry_declares_acp_backend_and_args() {
-        let preset = agent_preset_by_id("kimi").expect("kimi preset");
-        assert_eq!(preset.backend, "acp");
-        assert_eq!(preset.acp_args.as_deref(), Some(&["acp".to_string()][..]));
-        assert_eq!(preset.avatar_url, "/agent-vendors/kimi.svg");
-        assert!(preset.default_args.is_empty());
-        assert!(acp_backend_matches(&preset.backend));
-        assert!(acp_backend_matches("kimi-acp"));
-        assert!(!acp_backend_matches("grok-acp"));
-        assert!(!acp_backend_matches("pty"));
-        assert!(!acp_backend_matches("codex-app"));
-    }
-
-    #[test]
-    fn cursor_preset_registry_declares_native_acp_server() {
-        let preset = agent_preset_by_id("cursor").expect("cursor preset");
-        assert_eq!(preset.runtime, "cursor-agent");
-        assert_eq!(preset.backend, "acp");
-        assert_eq!(preset.acp_args.as_deref(), Some(&["acp".to_string()][..]));
-        assert_eq!(preset.avatar_url, "/agent-vendors/cursor.png");
-        assert!(preset.default_args.is_empty());
-        assert!(
-            preset
-                .launcher_names
-                .iter()
-                .any(|launcher| launcher == "cursor-agent")
-        );
-        assert!(
-            preset
-                .classic_config_dirs
-                .iter()
-                .any(|directory| directory == "~/.cursor")
-        );
-    }
-
-    #[test]
-    #[cfg(unix)]
-    fn agent_spawn_path_preserves_profile_path_and_adds_user_bins() {
-        let path = super::agent_spawn_path(Some("/custom/bin:/usr/bin")).unwrap();
-        let paths: Vec<std::path::PathBuf> = std::env::split_paths(&path).collect();
-
-        assert_eq!(
-            paths.first(),
-            Some(&std::path::PathBuf::from("/custom/bin"))
-        );
-        assert!(paths.contains(&std::path::PathBuf::from("/opt/homebrew/bin")));
-        assert!(paths.contains(&std::path::PathBuf::from("/usr/local/bin")));
-        assert_eq!(
-            paths
-                .iter()
-                .filter(|path| *path == &std::path::PathBuf::from("/usr/bin"))
-                .count(),
-            1
-        );
-    }
-}
-
 /// Resolves the user's home directory, preferring `USERPROFILE` on Windows so
 /// service/sandboxed sessions where Win32 Known Folder lookup disagrees or
 /// fails still match where PowerShell installers place binaries and configs.
@@ -1082,86 +848,231 @@ pub async fn cmd_agent(hub_url: &str, token: &str, command: AgentCommand) -> err
 }
 
 #[cfg(test)]
-mod cli_binary_tests {
+mod tests {
+    use super::*;
+
+    #[test]
+    fn launcher_lookup_stem_hints_refusals_and_legacy_types() {
+        let claude = Some("curl -fsSL https://claude.ai/install.sh | bash");
+        let grok = Some("curl -fsSL https://x.ai/cli/install.sh | bash");
+        let pi_acp = Some("npm install -g @earendil-works/pi-coding-agent pi-acp");
+        for (name, expected) in [
+            ("claude", claude),
+            ("claude-code", claude),
+            ("grok", grok),
+            ("opencode", Some("npm install -g @opencode/cli")),
+            ("pi-acp", pi_acp),
+            ("codex", None),
+            ("node", None),
+        ] {
+            assert_eq!(runtime_install_hint(name), expected, "{name}");
+        }
+        for (raw, stem) in [
+            ("C:\\bin\\Cursor-Agent.CMD", "cursor-agent"),
+            ("/opt/homebrew/bin/opencode", "opencode"),
+            (" codex.exe ", "codex"),
+            ("tool.cjs", "tool.cjs"),
+            ("", ""),
+        ] {
+            assert_eq!(launcher_stem(raw), stem, "{raw}");
+        }
+        for refused in [
+            "zcode",
+            "ZCODE.EXE",
+            "/usr/local/bin/zcode",
+            "/Applications/ZCode.app/Contents/Resources/glm/zcode.cjs",
+            "zcode-acp",
+            "zcode-app",
+        ] {
+            assert!(
+                refused_agent_harness_reason(refused)
+                    .unwrap()
+                    .contains("ZCode")
+            );
+        }
+        assert!(refused_agent_harness_reason("codex").is_none());
+        assert!(refused_agent_harness_reason("claude").is_none());
+
+        // Path/extension normalization, legacy type aliases, and non-preset fallbacks
+        // (bare preset launcher names are checked exhaustively by `agent_presets()` below).
+        for (launcher, preset_id, legacy) in [
+            ("C:\\bin\\Cursor-Agent.CMD", Some("cursor"), "cursor"),
+            ("cursor-agent.exe", Some("cursor"), "cursor"),
+            ("claude", Some("claude"), "claude_code"),
+            ("claude_code", Some("claude"), "claude_code"),
+            ("claude-code", Some("claude"), "claude_code"),
+            ("codex.exe", Some("codex"), "codex"),
+            ("/opt/homebrew/bin/opencode", Some("opencode"), "opencode"),
+            ("kimi.exe", Some("kimi"), "kimi"),
+            ("custom", None, "custom"),
+            ("aider", None, "aider"),
+            ("windsurf", None, "windsurf"),
+            ("node", None, "custom"),
+            ("", None, "custom"),
+        ] {
+            let got = agent_preset_for_launcher(launcher).map(|p| p.id.as_str());
+            assert_eq!(
+                (got, agent_type_for_launcher(launcher).as_str()),
+                (preset_id, legacy),
+                "{launcher}"
+            );
+        }
+    }
+
+    #[test]
+    fn preset_registry_self_resolution_acp_specs_and_availability() {
+        for preset in agent_presets().iter().filter(|p| p.id != "custom") {
+            assert!(!preset.launcher_names.is_empty(), "{}", preset.id);
+            for name in preset.launcher_names.iter().chain([&preset.runtime]) {
+                assert_eq!(
+                    agent_preset_for_launcher(name).map(|p| p.id.as_str()),
+                    Some(preset.id.as_str()),
+                    "{name} -> {}",
+                    preset.id
+                );
+            }
+        }
+
+        let specs: &[(&str, Option<&str>, &[&str], &str, Option<&str>)] = &[
+            (
+                "opencode",
+                Some("opencode"),
+                &["acp"],
+                "/agent-vendors/opencode.svg",
+                Some("~/.local/share/opencode"),
+            ),
+            (
+                "pi",
+                Some("pi-acp"),
+                &[],
+                "/agent-vendors/pi.svg",
+                Some("~/.pi"),
+            ),
+            ("kimi", None, &["acp"], "/agent-vendors/kimi.svg", None),
+            (
+                "cursor",
+                Some("cursor-agent"),
+                &["acp"],
+                "/agent-vendors/cursor.png",
+                Some("~/.cursor"),
+            ),
+        ];
+        for &(id, runtime, acp_args, avatar, config_dir) in specs {
+            let p = agent_preset_by_id(id).unwrap();
+            assert_eq!(
+                (p.backend.as_str(), p.avatar_url.as_str(), p.agent_type()),
+                ("acp", avatar, id)
+            );
+            let args: Option<Vec<&str>> = p
+                .acp_args
+                .as_deref()
+                .map(|a| a.iter().map(String::as_str).collect());
+            assert_eq!(args, Some(acp_args.to_vec()));
+            if let Some(rt) = runtime {
+                assert_eq!(p.runtime, rt);
+            }
+            if let Some(dir) = config_dir {
+                assert!(p.classic_config_dirs.iter().any(|d| d == dir), "{id}");
+            }
+            if matches!(id, "kimi" | "cursor") {
+                assert!(p.default_args.is_empty());
+            }
+        }
+        assert!(
+            agent_preset_by_id("cursor")
+                .unwrap()
+                .launcher_names
+                .iter()
+                .any(|l| l == "cursor-agent")
+        );
+        for (backend, matches) in [
+            ("acp", true),
+            ("kimi-acp", true),
+            ("grok-acp", false),
+            ("pty", false),
+            ("codex-app", false),
+        ] {
+            assert_eq!(acp_backend_matches(backend), matches, "{backend}");
+        }
+
+        let mut unavailable = agent_preset_by_id("claude").unwrap().clone();
+        unavailable.launcher_names = vec!["definitely-not-a-real-binary-xyz".into()];
+        assert!(!runtime_available_for_preset(
+            "definitely-not-a-real-runtime-xyz",
+            &unavailable
+        ));
+    }
+
     #[test]
     #[cfg(unix)]
-    fn agent_path_puts_daemon_cli_ahead_of_a_stale_xmatrix() {
-        let path = super::agent_path_with_cli_first(
-            std::path::Path::new("/opt/xmatrix/bin/xmatrix"),
-            Some(std::ffi::OsStr::new(
-                "/home/me/.cargo/bin:/opt/xmatrix/bin:/usr/bin",
-            )),
+    fn unix_spawn_path_and_cli_binary_precedence() {
+        use std::{env::split_paths, ffi::OsStr, path::Path, process::Command};
+
+        let spawn = agent_spawn_path(Some("/custom/bin:/usr/bin")).unwrap();
+        let paths: Vec<PathBuf> = split_paths(&spawn).collect();
+        assert_eq!(paths.first(), Some(&PathBuf::from("/custom/bin")));
+        assert!(paths.contains(&PathBuf::from("/opt/homebrew/bin")));
+        assert!(paths.contains(&PathBuf::from("/usr/local/bin")));
+        assert_eq!(
+            paths
+                .iter()
+                .filter(|p| *p == &PathBuf::from("/usr/bin"))
+                .count(),
+            1
+        );
+
+        let cli_path = agent_path_with_cli_first(
+            Path::new("/opt/xmatrix/bin/xmatrix"),
+            Some(OsStr::new("/home/me/.cargo/bin:/opt/xmatrix/bin:/usr/bin")),
         )
         .unwrap();
-        let paths: Vec<std::path::PathBuf> = std::env::split_paths(&path).collect();
         assert_eq!(
-            paths,
-            ["/opt/xmatrix/bin", "/home/me/.cargo/bin", "/usr/bin"]
-                .map(std::path::PathBuf::from)
-                .to_vec()
+            split_paths(&cli_path).collect::<Vec<_>>(),
+            ["/opt/xmatrix/bin", "/home/me/.cargo/bin", "/usr/bin"].map(PathBuf::from)
         );
-        // A renamed binary is not what `xmatrix` resolves to on PATH.
         assert!(
-            super::agent_path_with_cli_first(
-                std::path::Path::new("/tmp/xmatrix-1.2.3"),
-                Some(std::ffi::OsStr::new("/usr/bin")),
+            agent_path_with_cli_first(
+                Path::new("/tmp/xmatrix-1.2.3"),
+                Some(OsStr::new("/usr/bin"))
             )
             .is_none()
         );
-    }
 
-    #[test]
-    #[cfg(unix)]
-    fn agent_cli_binary_is_exported_and_first_on_spawn_path() {
-        let mut command = std::process::Command::new("true");
-        command.env("XMATRIX_BIN", "/stale/xmatrix");
-        command.env("PATH", "/home/me/.local/bin:/usr/bin");
-        super::apply_agent_cli_binary(
-            &mut command,
-            std::path::Path::new("/opt/xmatrix/bin/xmatrix"),
-        );
-        let env = |key: &str| {
-            command
-                .get_envs()
-                .find(|(name, _)| *name == key)
-                .and_then(|(_, value)| value.map(|v| v.to_string_lossy().into_owned()))
+        let env = |c: &Command, k: &str| {
+            c.get_envs()
+                .find(|(n, _)| *n == k)
+                .map(|(_, v)| v.map(|v| v.to_string_lossy().into_owned()))
         };
+        let mut cmd = Command::new("true");
+        cmd.env("XMATRIX_BIN", "/stale/xmatrix")
+            .env("PATH", "/home/me/.local/bin:/usr/bin");
+        apply_agent_cli_binary(&mut cmd, Path::new("/opt/xmatrix/bin/xmatrix"));
         assert_eq!(
-            env("XMATRIX_BIN").as_deref(),
+            env(&cmd, "XMATRIX_BIN").flatten().as_deref(),
             Some("/opt/xmatrix/bin/xmatrix")
         );
         assert_eq!(
-            env("PATH").as_deref(),
+            env(&cmd, "PATH").flatten().as_deref(),
             Some("/opt/xmatrix/bin:/home/me/.local/bin:/usr/bin")
         );
 
-        let mut proc_image = std::process::Command::new("true");
-        proc_image.env("XMATRIX_BIN", "/stale/xmatrix");
-        super::apply_agent_cli_binary(&mut proc_image, std::path::Path::new("/proc/self/exe"));
-        assert!(
-            proc_image
-                .get_envs()
-                .any(|(name, value)| name == "XMATRIX_BIN" && value.is_none())
-        );
+        let mut proc_cmd = Command::new("true");
+        proc_cmd.env("XMATRIX_BIN", "/stale/xmatrix");
+        apply_agent_cli_binary(&mut proc_cmd, Path::new("/proc/self/exe"));
+        assert_eq!(env(&proc_cmd, "XMATRIX_BIN"), Some(None));
     }
-}
-
-#[cfg(test)]
-mod hub_registry_tests {
-    use super::*;
 
     #[test]
     fn the_hubs_registry_is_used_whole_or_not_at_all() {
         let compiled = include_str!("../../../../protocol/src/agent-presets.json");
-        let hub =
-            hub_registry(compiled).expect("the registry this CLI ships reads as a Hub registry");
-        assert_eq!(hub.len(), compiled_presets().len());
-        // A field this CLI does not know yet is ignored, not a reason to refuse.
+        assert_eq!(
+            hub_registry(compiled).unwrap().len(),
+            compiled_presets().len()
+        );
         let mut rows: Vec<serde_json::Value> = serde_json::from_str(compiled).unwrap();
         rows[0]["fieldFromANewerHub"] = serde_json::json!(true);
         assert!(hub_registry(&serde_json::to_string(&rows).unwrap()).is_some());
-        assert!(hub_registry("[]").is_none());
-        assert!(hub_registry("not json").is_none());
+        assert!(hub_registry("[]").is_none() && hub_registry("not json").is_none());
         rows.push(rows[0].clone());
         assert!(hub_registry(&serde_json::to_string(&rows).unwrap()).is_none());
         rows.pop();

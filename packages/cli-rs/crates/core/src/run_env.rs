@@ -232,86 +232,48 @@ fn answer_run_env_request(
 #[cfg(test)]
 mod tests {
     use super::*;
-    use tokio::io::{AsyncReadExt, AsyncWriteExt};
-
-    async fn endpoint_answering(
-        status: &'static str,
-        body: &'static str,
-    ) -> (String, tokio::task::JoinHandle<String>) {
-        let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
-        let url = format!("http://{}", listener.local_addr().unwrap());
-        let served = tokio::spawn(async move {
-            let (mut stream, _) = listener.accept().await.unwrap();
-            let mut request = vec![0u8; 4096];
-            let read = stream.read(&mut request).await.unwrap();
-            let response = format!(
-                "HTTP/1.1 {status}\r\ncontent-type: application/json\r\ncontent-length: {}\r\nconnection: close\r\n\r\n{body}",
-                body.len()
-            );
-            stream.write_all(response.as_bytes()).await.unwrap();
-            String::from_utf8_lossy(&request[..read]).into_owned()
-        });
-        (url, served)
-    }
+    use crate::test_support::{http_json, spawn_http_replies};
 
     #[tokio::test]
-    async fn a_claimed_slot_answers_with_its_run_and_only_run_keys() {
-        let (url, served) = endpoint_answering(
-            "200 OK",
-            r#"{"XMATRIX_RUN_ID":"c:1#1","XMATRIX_AGENT_INSTANCE_ID":"c:1","PATH":"/evil","XMATRIX_STANDBY_SLOT":"1"}"#,
-        )
+    async fn run_env_fetch_and_serve_enforce_capability_loopback_and_binding() {
+        let (addr, _, server) = spawn_http_replies(vec![
+            http_json("200 OK", r#"{"XMATRIX_RUN_ID":"c:1#1","XMATRIX_AGENT_INSTANCE_ID":"c:1","PATH":"/evil","XMATRIX_STANDBY_SLOT":"1"}"#),
+            http_json("401 Unauthorized", r#"{"error":"unauthorized"}"#),
+            http_json("200 OK", r#"{"XMATRIX_AGENT_NAME":"x"}"#),
+        ])
         .await;
-        let env = fetch(&url, "slot-capability").await.expect("bound");
-        let request = served.await.unwrap();
-        assert!(
-            request.starts_with("GET /run/env HTTP/1.1\r\n"),
-            "{request}"
-        );
-        assert!(request.contains("x-xmatrix-run-env-capability: slot-capability\r\n"));
+        let base = format!("http://{addr}");
+        let env = fetch(&base, "slot-capability").await.expect("bound");
         assert_eq!(env.get("XMATRIX_RUN_ID").map(String::as_str), Some("c:1#1"));
-        assert!(!env.contains_key("PATH"));
-        assert!(!env.contains_key(STANDBY_SLOT_ENV));
-    }
+        assert!(!env.contains_key("PATH") && !env.contains_key(STANDBY_SLOT_ENV));
+        assert!(fetch(&base, "slot-capability").await.is_none());
+        assert!(fetch(&base, "slot-capability").await.is_none());
 
-    #[tokio::test]
-    async fn an_unclaimed_slot_speaks_for_nothing() {
-        let (url, _served) =
-            endpoint_answering("401 Unauthorized", r#"{"error":"unauthorized"}"#).await;
-        assert!(fetch(&url, "slot-capability").await.is_none());
-    }
+        let reqs = server.await.unwrap();
+        assert!(reqs[0].starts_with("GET /run/env HTTP/1.1\r\n"));
+        assert!(reqs[0].contains("x-xmatrix-run-env-capability: slot-capability\r\n"));
 
-    #[tokio::test]
-    async fn an_answer_without_a_run_is_not_a_binding() {
-        let (url, _served) = endpoint_answering("200 OK", r#"{"XMATRIX_AGENT_NAME":"x"}"#).await;
-        assert!(fetch(&url, "slot-capability").await.is_none());
-    }
-
-    #[tokio::test]
-    async fn a_malformed_capability_or_remote_endpoint_is_never_asked() {
         assert!(
             fetch("http://127.0.0.1:1", "bad capability\r\n")
                 .await
                 .is_none()
         );
         assert!(fetch("http://example.com:80", "slot").await.is_none());
-    }
 
-    fn unbound() -> Option<BTreeMap<String, String>> {
-        None
-    }
-
-    fn bound_run() -> Option<BTreeMap<String, String>> {
-        Some([("XMATRIX_RUN_ID".to_string(), "c:1#1".to_string())].into())
-    }
-
-    #[tokio::test]
-    async fn the_wrapper_answers_only_its_capability_and_only_once_bound() {
-        let url = serve("slot-capability".into(), unbound).unwrap();
-        assert!(fetch(&url, "slot-capability").await.is_none(), "unclaimed");
-
-        let url = serve("slot-capability".into(), bound_run).unwrap();
+        let url = serve("slot-capability".into(), || None).unwrap();
+        assert!(fetch(&url, "slot-capability").await.is_none());
+        let url = serve("slot-capability".into(), || {
+            Some([("XMATRIX_RUN_ID".to_string(), "c:1#1".to_string())].into())
+        })
+        .unwrap();
         assert!(fetch(&url, "another-capability").await.is_none());
-        let env = fetch(&url, "slot-capability").await.expect("claimed");
-        assert_eq!(env.get("XMATRIX_RUN_ID").map(String::as_str), Some("c:1#1"));
+        assert_eq!(
+            fetch(&url, "slot-capability")
+                .await
+                .unwrap()
+                .get("XMATRIX_RUN_ID")
+                .map(String::as_str),
+            Some("c:1#1")
+        );
     }
 }
