@@ -133,11 +133,30 @@ function snapshotChannelReadCounts(counts: WorkspaceShellState["channelReadCount
   return counts.getSnapshot();
 }
 
+const referencedChannelsCache = new WeakMap<
+  readonly ChannelMessage[],
+  WeakMap<readonly ChannelSnapshot[], Map<string, ChannelSnapshot[]>>
+>();
+
 function resolveReferencedChannelsForMessages(
   targetId: string | undefined,
   messages: readonly ChannelMessage[],
   allChannels: readonly ChannelSnapshot[],
 ): ChannelSnapshot[] {
+  let byCatalog = referencedChannelsCache.get(messages);
+  if (!byCatalog) {
+    byCatalog = new WeakMap();
+    referencedChannelsCache.set(messages, byCatalog);
+  }
+  let byTarget = byCatalog.get(allChannels);
+  if (!byTarget) {
+    byTarget = new Map();
+    byCatalog.set(allChannels, byTarget);
+  }
+  const cacheKey = targetId ?? "";
+  const cached = byTarget.get(cacheKey);
+  if (cached) return cached;
+
   const indices = ss.ssResolveReferencedChannelIndices(
     targetId,
     messages.map((m) => ({
@@ -151,7 +170,9 @@ function resolveReferencedChannelsForMessages(
       threadRootChannelId: metadataString(c.metadata, "threadRootChannelId"),
     })),
   );
-  return indices.length === 0 ? EMPTY_REFERENCED_CHANNELS : indices.map((idx) => allChannels[idx]!);
+  const resolved = indices.length === 0 ? EMPTY_REFERENCED_CHANNELS : indices.map((idx) => allChannels[idx]!);
+  byTarget.set(cacheKey, resolved);
+  return resolved;
 }
 
 export function useWorkspaceShellActions(s: WorkspaceShellState) {

@@ -733,6 +733,14 @@ integration("pages: in-place comments, cursor trail, and delegated agent / syste
     const ownerTrail = await call("conversationCursorTrail", { principal: owner, conversationId: ids.open });
     assert.equal(ownerTrail.entries[0].pageTitle, "Architecture");
     assert.deepEqual((await call("readConversationMemoryContext", { principal: owner, conversationId: ids.open })).entries, ownerTrail.entries);
+    const combinedContext = await call("readConversationMemoryContext", {
+      principal: owner, conversationId: ids.open, includeChannelSidecars: true, includePrimaryActionRequestProbe: true,
+    });
+    assert.deepEqual(combinedContext.entries, ownerTrail.entries);
+    assert.equal(combinedContext.memberRole, "owner");
+    assert.deepEqual(combinedContext.evaluationTraces, []);
+    assert.deepEqual(combinedContext.crossSpaceReadNotices, []);
+    assert.equal(combinedContext.hasPendingActionRequests, false);
     assert.deepEqual(ownerTrail.entries.map((e) => [e.pageId === openPage.pageId ? "open" : "secret", e.blockId, e.verb, e.scope]), [
       ["open", "", "reading", "outline"], ["open", "alpha", "reading", "section"],
       ["open", "beta", "reading", "section"], ["open", "beta", "editing", "section"], ["secret", "secret", "reading", "search"],

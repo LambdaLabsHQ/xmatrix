@@ -1,5 +1,11 @@
 # Release Updates
 
+## Unreleased — Coalesce Channel open sidecar reads and eliminate preload waterfall stalls
+
+Opening a Flow now reads Memory links, cursor trail, evaluation traces, cross-space read notices, and primary approval probes in one Wave-1 PostgreSQL session instead of four separate pool checkouts. On Web, in-flight `/open` requests hold standalone fallback waterfalls for 500 ms, stalled low-priority warmups are bypassed on click, timed-out edge hops briefly cool down to direct Hub, and cache-hit switches bypass unnecessary JSON folding and channel-reference reallocations.
+
+Ship Hub and beta Web. Verify single-session sidecar reads in Hub/DB tests and preload/transport cooldown in Web tests. No migration is needed. Recover with a CI-validated revert.
+
 ## Unreleased — Count sidebar reads claimed during a Flow switch
 
 A switch that joins a pending sidebar read counts as a preload even when only the newest messages have arrived. Complete cache hits and message readiness keep their existing definitions.

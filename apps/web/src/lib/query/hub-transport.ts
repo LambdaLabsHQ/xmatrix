@@ -41,6 +41,11 @@ export function directHubRequest(token: string): { origin: string; headers: Reco
 
 // Remember an unmounted Worker (e.g. local next dev) only for this page load.
 const unavailableEdgeHubProxyWindows = new WeakSet<object>();
+// Temporarily cool down the edge proxy hop when a read times out / drops on
+// edge and immediately succeeds on direct, avoiding repeated 3.5s stalls across
+// concurrent requests on a half-open HTTP/2 socket.
+const EDGE_HOP_COOLDOWN_MS = 15_000;
+const edgeHopCooldownUntil = new WeakMap<object, number>();
 
 function renewalAbortError(signal: AbortSignal | null | undefined): unknown {
   if (signal?.reason !== undefined) return signal.reason;
@@ -163,7 +168,10 @@ export async function fetchWithHubTransport(
     hasToken: Boolean(token),
     admitted: direct !== null,
     isExtension,
-    edgeAvailable: hasWindow && !switchCheckpoint && !unavailableEdgeHubProxyWindows.has(window),
+    edgeAvailable: hasWindow
+      && !switchCheckpoint
+      && !unavailableEdgeHubProxyWindows.has(window)
+      && (edgeHopCooldownUntil.get(window) ?? 0) <= Date.now(),
     tokenExpired: Boolean(token && accessTokenNeedsRefresh(token, undefined, 1)),
   });
   const readHopTimeoutMs = plan.mode === "hub" && plan.transport === "read"
@@ -208,6 +216,7 @@ export async function fetchWithHubTransport(
     return { ...init, headers: hopHeaders, credentials: "omit", cache: "default" };
   };
   let renewedAfter401 = false;
+  let edgeFailed = false;
   for (const hop of plan.hops) {
     const origin = hop === "edge" ? EDGE_HUB_PROXY_PREFIX : direct.origin;
     for (let attempt = 0; attempt < 2; attempt += 1) {
@@ -224,7 +233,11 @@ export async function fetchWithHubTransport(
           renewedAfter401,
         });
         if (decision.outcome === "return_response") {
-          return deadline ? await deadline.finish(response) : response;
+          const finalResponse = deadline ? await deadline.finish(response) : response;
+          if (hop === "direct" && edgeFailed && hasWindow) {
+            edgeHopCooldownUntil.set(window, Date.now() + EDGE_HOP_COOLDOWN_MS);
+          }
+          return finalResponse;
         }
         deadline?.clear();
         if (decision.outcome === "retry_after_401_renewal") {
@@ -250,6 +263,7 @@ export async function fetchWithHubTransport(
         const hopTimedOut = Boolean(deadline?.signal.aborted && !init.signal?.aborted);
         const aborted = Boolean(init.signal?.aborted) || (!hopTimedOut && cause instanceof DOMException && cause.name === "AbortError");
         if (decideHubHopError({ transport: plan.transport, aborted }) === "rethrow") throw cause;
+        if (hop === "edge") edgeFailed = true;
         break;
       } finally {
         deadline?.clear();
