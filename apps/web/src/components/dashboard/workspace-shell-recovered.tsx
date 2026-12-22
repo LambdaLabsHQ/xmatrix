@@ -156,7 +156,6 @@ export {
   isLlmTraceEvent,
   isOlderThan,
   isOnlinePresence,
-  isTraceDeltaPhase,
   latestAgentWorkEvent,
   memberPresence,
   presenceStatusLabel,

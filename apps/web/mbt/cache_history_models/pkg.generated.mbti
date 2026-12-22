@@ -1,0 +1,773 @@
+// Generated using `moon info`, DON'T EDIT IT
+package "xmatrix/web_mbt/cache_history_models"
+
+// Values
+pub fn atod_bounded_http_failure_code(Bool, String, Int32) -> String
+
+pub fn atod_bounded_reason(Bool, Bool, String) -> MbtBoundedReasonResult
+
+pub fn atod_hold_read_through_failure(Bool, String, Bool, Bool, Double, String, String, Double, Double) -> MbtHeldTraceFailure
+
+pub fn atod_is_exact_instance_id(String) -> Bool
+
+pub fn atod_live_sync_delay_ms(Bool, Bool, Int32, Int32) -> MbtLiveSyncDelayResult
+
+pub fn atod_merge_history_responses_plan(FixedArray[String], FixedArray[String], FixedArray[String], FixedArray[Bool], FixedArray[FixedArray[String]]) -> MbtMergedTracePlan
+
+pub fn atod_older_page_error_copy(String, String) -> String
+
+pub fn atod_pick_newest_order_watermark(FixedArray[String], FixedArray[Double], Bool, String, Double) -> MbtOrderWatermarkResult
+
+pub fn atod_plan_history_requests(FixedArray[String], Int32) -> MbtTraceRequestPlan
+
+pub fn atod_status_copy(String, Bool, Bool, Bool, String) -> MbtTraceStatusCopy?
+
+pub fn atod_validate_bootstrap_config(Double, Double, Double, Double, Double) -> String?
+
+pub fn atod_validate_response_envelope(String, Double, Bool, String, Bool, Bool, Bool, Bool, Int32, Bool, Bool, Bool, String) -> MbtTraceEnvelopeResult
+
+pub fn ccr_coalesce_catalog_changes(FixedArray[MbtCatalogChangeDetail]) -> FixedArray[MbtCatalogChangeDetail]
+
+pub fn ccr_in_conversation_list(String, String, Bool, Bool, String, Bool, String) -> Bool
+
+pub fn ccr_is_conversation_list(String, String, Bool, String) -> Bool
+
+pub fn ccr_is_search_catalog_query(String, String) -> Bool
+
+pub fn ccr_next_catalog_leases(String, String, FixedArray[String], FixedArray[Int32], String, FixedArray[String], Int32) -> MbtCatalogLeasesPlan
+
+pub fn ccr_plan_commit_resolve(Bool, Int32, Int32, Bool, Int32, Int32) -> MbtCommitResolvePlan
+
+pub fn ccr_plan_message_query_moves(FixedArray[MbtCatalogMessageEvent], FixedArray[String], FixedArray[String], String, Bool, Bool, Bool, FixedArray[String], FixedArray[String], FixedArray[Bool], FixedArray[String]) -> MbtCatalogMessageMovePlan
+
+pub fn ccr_plan_observe_revision(Double, Double, Bool, Double, Bool) -> MbtObserveRevisionPlan
+
+pub fn ccr_plan_resolve_chunks(FixedArray[String], Int32) -> FixedArray[FixedArray[String]]
+
+pub fn ccr_query_catalog_revision(FixedArray[Double]) -> Double
+
+pub fn ch_calendar_day_number(Int32, Int32, Int32) -> Int32
+
+pub fn ch_classify_timestamp_bucket(Int32, Int32, Int32, Int32, Int32, Int32) -> String
+
+pub fn ch_compare_position_cursors(String, String, String, String) -> Int32
+
+pub fn ch_earliest_position_cursor_index(FixedArray[String], FixedArray[String]) -> Int32
+
+pub fn ch_history_page_proves_sequence_head(Bool, Bool, Bool, Bool, Bool) -> Bool
+
+pub fn ch_pick_position_cursor(Bool, String, String, Bool, String, String, Int32) -> Int32
+
+pub fn ch_plan_edited_history_message(Bool, Bool, String, String, String, String, Bool, Bool, Double, Bool, Double, Bool, Bool, Bool, Bool, Bool, Bool, Bool, Bool, Bool) -> MbtEditedHistoryPlan
+
+pub fn ch_plan_with_held_judgments(String, Bool, Bool, Bool, Bool, Bool, Bool, Bool, Bool, Bool, Bool, Bool, Bool, Bool, Bool, Bool, Bool, Bool, Bool, Bool, Bool, Bool, Bool, Bool, Bool) -> MbtHeldJudgmentsPlan
+
+pub fn ch_resolve_applied_channel_has_older(Bool, Bool, Bool, Bool, Double, Bool, Double, Bool, String, String, Bool, String, String, Bool) -> Bool
+
+pub fn ch_resolve_effective_presented_head(Double, Bool, Double) -> Double
+
+pub fn ch_resolve_incremental_catch_up_watermark(Bool, Double, Bool, Double, Bool, Bool, Bool) -> MbtOptionalSafeInt
+
+pub fn ch_same_position_cursor(Bool, String, Bool, String, Bool, String, Bool, String) -> Bool
+
+pub fn chb_can_accept_delta(Bool, Bool, Double, Bool, Double, Bool, Double) -> Bool
+
+pub fn chb_can_project_flush(Bool, Bool, Bool, Double, Double, Bool) -> Bool
+
+pub fn chb_history_revision_floor(Bool, Double, Bool, Double) -> MbtOptionalSafeInt
+
+pub fn chb_plan_apply_page(Bool, Bool, Bool, Double, Bool, Bool, Bool, Double, Bool, Double, Double, Bool, Double, Double) -> MbtApplyPagePlan
+
+pub fn chb_plan_commit_meta(Bool, Bool, Double, Bool, Double, Bool, Bool, Double, Bool, Bool, Bool, Double, Bool, Bool, Bool, Int32, Double, Bool, Double, Bool, Double, Bool, Bool, Int32, Bool, Double, Bool, Bool) -> MbtHistoryBookCommitPlan
+
+pub fn chb_plan_compact_order(FixedArray[String], String, FixedArray[Double], FixedArray[Int32], Int32, Int32) -> FixedArray[MbtCompactChannelAction]
+
+pub fn chb_plan_invalidate(Bool, Bool, Double, Bool, Double, Int32, Bool) -> MbtInvalidatePlan
+
+pub fn chb_plan_settle_flush(Bool, Bool, Bool, String, String, Bool, Bool, Bool, Bool, Bool) -> String
+
+pub fn chb_plan_socket_update(Bool, Bool, Bool, Double, Bool, Double, Bool, Double, Bool, Bool, Bool) -> MbtSocketUpdatePlan
+
+pub fn chb_plan_warm_page(Bool, Bool, Bool, Double, Double, Bool, Double, Double) -> String
+
+pub fn cobc_advance_opening_frame_visit(String?, Int32, Bool, Bool, Double, Bool, Double, String?, Bool, Bool, Double, Bool, Double) -> MbtOpeningFrameVisitNext
+
+pub fn cobc_bundled_page_edits_ttl_ms(Bool, Double, Double) -> Double
+
+pub fn cobc_can_apply_sidecars(Bool, Double, Bool, Double) -> Bool
+
+pub fn cobc_can_read_bundled_launches(Double, Double, Double, FixedArray[String], FixedArray[String]) -> Bool
+
+pub fn cobc_merge_keyed_order(FixedArray[String], FixedArray[String]) -> FixedArray[MbtMergeKeyedItem]
+
+pub fn cobc_merge_unique_strings(FixedArray[String], FixedArray[String]) -> FixedArray[String]
+
+pub fn cobc_normalize_content_revision(Bool, Double) -> MbtOptionalSafeInt
+
+pub fn cobc_parse_page_revision_key(String, String, Double) -> MbtParsedPageRevKey
+
+pub fn cobc_plan_bundled_launches_update(Double, Double, Bool, Double, Bool, Double, FixedArray[String], Bool, Double, FixedArray[String]) -> MbtBundledLaunchesPlan
+
+pub fn cobc_plan_bundled_page_edits_seed(Double, Double, Double, Bool, Double, Bool, Double, FixedArray[String], Bool, Double, FixedArray[String]) -> MbtBundledPageEditsSeedPlan
+
+pub fn cobc_plan_disk_open_bundle_admission(Bool, Bool, Bool, Bool, Bool, Bool, Bool, Bool, Bool, Bool, Bool, Bool) -> MbtDiskBundleAdmissionPlan
+
+pub fn cobc_plan_missing_embed_page_ids(FixedArray[String], FixedArray[String], Int32) -> FixedArray[String]
+
+pub fn cobc_plan_page_edits_query_action(FixedArray[String], Bool, Double, FixedArray[String]) -> MbtPageEditsQueryAction
+
+pub fn cobc_plan_persisted_bundle_refs(FixedArray[String], FixedArray[Bool], FixedArray[String], FixedArray[Bool], FixedArray[String], FixedArray[String], FixedArray[Int32], FixedArray[String], FixedArray[Bool], Int32) -> MbtPersistedBundleRefsPlan
+
+pub fn cobc_plan_prefetch_edit_snapshots(FixedArray[String], FixedArray[Int32], FixedArray[String], Int32) -> FixedArray[MbtPageRevRef]
+
+pub fn cobc_plan_read_bundled_page_edits(Double, Double, Double, Double, Bool, Double, FixedArray[String], FixedArray[String], FixedArray[String], Bool, Double) -> MbtReadBundledPageEditsPlan
+
+pub fn cobc_should_record_sidecar_revision(Bool, Double, Double) -> Bool
+
+pub fn fie_build_slot_key(FixedArray[String], FixedArray[String], FixedArray[String], FixedArray[String]) -> String
+
+pub fn fie_collapse_plain_text(String) -> String
+
+pub fn fie_extract_text_embed_refs(String, Bool) -> MbtExtractedTextEmbedRefs
+
+pub fn fie_normalize_embed_url(String) -> String?
+
+pub fn fie_parse_connector_embed_code(String) -> String?
+
+pub fn fie_parse_connector_embed_href(String) -> String?
+
+pub fn fie_parse_github_pr_url_key(String) -> String?
+
+pub fn fie_parse_github_run_message_id(String) -> String?
+
+pub fn fie_parse_github_run_url_key(String) -> String?
+
+pub fn fie_plan_paragraph_embeds(FixedArray[MbtParagraphEmbedInput], FixedArray[String], FixedArray[String], FixedArray[String], FixedArray[Bool], FixedArray[String], FixedArray[String], FixedArray[Bool], FixedArray[Double], FixedArray[FixedArray[String]], FixedArray[FixedArray[String]], FixedArray[FixedArray[String]]) -> MbtParagraphEmbedPlan
+
+pub fn pom_find_result_agent_index(FixedArray[String]) -> Int32
+
+pub fn pom_find_suggested_actions_index(FixedArray[Bool], FixedArray[Int32]) -> Int32
+
+pub fn pom_normalize_system_machine(Bool, Bool, Bool, Int32, Int32, Bool) -> MbtNormalizedSystemMachine
+
+pub fn pom_plan_phone_summary(Bool, Bool, FixedArray[String], String) -> MbtPhoneSummaryPlan
+
+pub fn pom_visible_harnesses_count(Int32, Int32) -> MbtVisibleCount
+
+pub fn prd_clamp_diff_index(Int32, Int32) -> Int32
+
+pub fn prd_compute_scroll_target_top(Double, Double, Double, Double, Double, Double, Double, Double) -> MbtDiffScrollTarget
+
+pub fn prd_diff_class_for(String, Bool, Bool) -> String
+
+pub fn prd_overlaps_active_range(FixedArray[Int32], FixedArray[Int32], Int32, Int32) -> Bool
+
+pub fn prd_plan_show_recent_diff(Bool, Bool, Bool, Int32, Int32, Bool) -> MbtShowRecentDiffPlan
+
+pub fn prd_plan_textblock_segments(Int32, Int32, FixedArray[Int32], FixedArray[Int32], FixedArray[Int32], FixedArray[Int32]) -> FixedArray[MbtTextblockDiffSegment]
+
+pub fn prd_plan_view_update(Bool, Bool, Int32, Bool, Bool, Bool, Bool, Bool, Bool, Int32, String) -> MbtDiffViewUpdatePlan
+
+pub fn tra_compute_header_shift(Double, Double, Double) -> MbtHeaderShiftResult
+
+pub fn tra_compute_idle_recapture_delay(Double, Double, Bool, Bool, Double) -> Int32
+
+pub fn tra_compute_scroll_delta_outcome(Double, Double, Double, Double, Double) -> MbtScrollDeltaOutcome
+
+pub fn tra_credit_browser_bottom_clamp(Double, Double, Double, Double, Double, Double, Double, Bool, Bool) -> MbtBottomClampResult
+
+pub fn tra_plan_hold_layout_delta(Double, Double, Double) -> MbtHoldLayoutResult
+
+pub fn tra_plan_layout_correction_state(Double, Double, Bool, Bool, Bool, Bool, Double, Double) -> MbtLayoutCorrectionState
+
+pub fn tra_plan_settle_tick(Double, Double, Double, Double, Double, Bool, Double, Bool, Bool) -> MbtSettleTickPlan
+
+pub fn tra_plan_user_input(String, Int32, Double, Bool, Bool, Double, Bool, Bool, Double) -> MbtUserInputPlan
+
+pub fn tra_select_anchor_candidate(Double, Double, Double, Bool, String, Double, Double, FixedArray[MbtAnchorRowCandidate]) -> MbtAnchorSelection?
+
+pub fn tvm_assign_stable_timeline_row_keys(FixedArray[MbtRowKeyInput], FixedArray[String], FixedArray[String]) -> MbtStableRowKeysResult
+
+pub fn tvm_attachment_copy_label(String, Bool, Bool) -> String
+
+pub fn tvm_collect_visible_row_scopes(FixedArray[MbtVisibleRowItem], FixedArray[String], Int32) -> MbtVisibleRowScopes
+
+pub fn tvm_compact_invocation_body_key(String) -> String
+
+pub fn tvm_compute_exposed_high_water(FixedArray[MbtExposedSeqEntry], String) -> FixedArray[MbtChannelHighWater]
+
+pub fn tvm_estimate_timeline_row_height(Bool, Bool, Bool, Int32, String, Int32) -> Int32
+
+pub fn tvm_has_non_tail_row_structure_change(Bool, FixedArray[String], FixedArray[String]) -> Bool
+
+pub fn tvm_held_scope_reuse(Bool, FixedArray[String], FixedArray[String]) -> Bool
+
+pub fn tvm_message_anchor_id(String) -> String?
+
+pub fn tvm_message_copy_text(String, Bool, String) -> String
+
+pub fn tvm_reaction_reactors_summary(FixedArray[String], FixedArray[String], String) -> String
+
+pub fn tvm_resolve_next_first_item_index(Bool, FixedArray[String], FixedArray[FixedArray[String]], FixedArray[String], FixedArray[FixedArray[String]], Int32, Int32) -> MbtFirstItemIndexResult
+
+pub fn tvm_select_invocation_placeholder_ids(FixedArray[MbtPlaceholderRevEntry]) -> MbtPlaceholderSelection
+
+pub fn tvm_select_prioritized_scope_ids(FixedArray[String], FixedArray[String], FixedArray[String], Int32, Int32) -> FixedArray[String]
+
+pub fn wnh_create_initial(String, String, String, Bool, String, Bool, String) -> MbtNavHistoryState
+
+pub fn wnh_infer_nav_entry_meta(String, String) -> MbtNavEntryMeta
+
+pub fn wnh_nav_path_base(String) -> String
+
+pub fn wnh_nav_shortcut_direction(String, String, Bool, Bool, Bool, Bool, Bool, Bool, Bool) -> String?
+
+pub fn wnh_plan_jump_delta(Int32, Int32, Int32) -> Int32
+
+pub fn wnh_plan_scroll_restore_tick(Bool, Double, Double, Int32, Int32, Int32) -> MbtNavScrollRestoreTick
+
+pub fn wnh_push(MbtNavHistoryState, String, String, String, Bool, String, Bool, String, Int32) -> MbtNavPushResult
+
+pub fn wnh_replace(MbtNavHistoryState, String, String, String, Bool, String, Bool, String, Bool) -> MbtNavReplaceResult
+
+pub fn wnh_sync_on_pop_state(MbtNavHistoryState, Bool, Int32, String, String, String) -> MbtNavStateUpdate
+
+pub fn wnh_update_current_meta(MbtNavHistoryState, String, String, Bool, String) -> MbtNavStateUpdate
+
+pub fn wnh_update_current_scroll_top(MbtNavHistoryState, Double) -> MbtNavStateUpdate
+
+pub fn wsn_app_route_info(FixedArray[String], String, String, String) -> MbtAppRouteInfo
+
+pub fn wsn_app_view_path(String, Bool, String, String, Bool, String) -> String
+
+pub fn wsn_conversation_view_open(String) -> Bool
+
+pub fn wsn_dock_tab_of(String) -> String
+
+pub fn wsn_is_app_view(String) -> Bool
+
+pub fn wsn_is_fleet_view(String) -> Bool
+
+pub fn wsn_mobile_back_state(String, Bool, Bool, Bool, Bool) -> MbtMobileBackState
+
+pub fn wsn_pathname_only(String) -> String
+
+pub fn wsn_plan_browser_path_push(String, String, String, Bool) -> String
+
+pub fn wsn_plan_pending_nav_status(Double, Double, Double, Bool) -> String
+
+pub fn wsn_view_for_route_segment(String) -> String?
+
+// Errors
+
+// Types and methods
+pub(all) struct MbtAnchorRowCandidate {
+  rowId : String
+  contentTop : Double
+  contentBottom : Double
+  rowTop : Double
+}
+
+pub(all) struct MbtAnchorSelection {
+  rowId : String
+  offset : Double
+  heldViewportDocTop : Double
+  heldScrollTop : Double
+  hasBackup : Bool
+  backupRowId : String
+  backupHeldViewportDocTop : Double
+}
+
+pub(all) struct MbtAppRouteInfo {
+  spaceKey : String?
+  channelKey : String?
+  legacyChannelId : String?
+  conversationKey : String?
+  view : String
+}
+
+pub(all) struct MbtApplyPagePlan {
+  action : String
+  replaceThrough : Double
+  hasResolvedHeadSeq : Bool
+  resolvedHeadSeq : Double
+}
+
+pub(all) struct MbtBottomClampResult {
+  credited : Bool
+  clampedDelta : Double
+  nextHeldScrollTop : Double
+  nextHeldViewportDocTop : Double
+  nextScrollDelta : Double
+  nextLayoutDelta : Double
+}
+
+pub(all) struct MbtBoundedReasonResult {
+  valid : Bool
+  hasReason : Bool
+  reason : String
+}
+
+pub(all) struct MbtBundledLaunchesPlan {
+  canMergeExisting : Bool
+  mergedSourceIds : FixedArray[String]
+}
+
+pub(all) struct MbtBundledPageEditsSeedPlan {
+  accept : Bool
+  canMergeExisting : Bool
+  mergedMessageIds : FixedArray[String]
+}
+
+pub(all) struct MbtCatalogChangeDetail {
+  kind : String
+  channelId : String
+  spaceId : String
+  hasRevision : Bool
+  revision : Double
+  at : String
+}
+
+pub(all) struct MbtCatalogLeaseEntry {
+  spaceId : String
+  leaseId : Int32
+  reused : Bool
+}
+
+pub(all) struct MbtCatalogLeasesPlan {
+  unchanged : Bool
+  key : String
+  entries : FixedArray[MbtCatalogLeaseEntry]
+  nextSerial : Int32
+}
+
+pub(all) struct MbtCatalogMessageEvent {
+  channelId : String
+  at : String
+}
+
+pub(all) struct MbtCatalogMessageMovePlan {
+  moves : FixedArray[MbtCatalogMoveEntry]
+  lacking : Bool
+}
+
+pub(all) struct MbtCatalogMoveEntry {
+  channelId : String
+  fromFallback : Bool
+  fallbackIndex : Int32
+  nextOwnActivityAt : String
+  updatedActivity : Bool
+}
+
+pub(all) struct MbtChannelHighWater {
+  channelId : String
+  sequence : Double
+}
+
+pub(all) struct MbtCommitResolvePlan {
+  useHeld : Bool
+  evictOldest : Bool
+}
+
+pub(all) struct MbtCompactChannelAction {
+  index : Int32
+  needsTrim : Bool
+}
+
+pub(all) struct MbtDiffScrollTarget {
+  useDirectScrollTop : Bool
+  shouldAssign : Bool
+  nextScrollTop : Double
+}
+
+pub(all) struct MbtDiffViewUpdatePlan {
+  clearScrollState : Bool
+  scheduleRelay : Bool
+  scrollAction : String
+  reportSig : String
+  shouldNotify : Bool
+}
+
+pub(all) struct MbtDiskBundleAdmissionPlan {
+  admitAny : Bool
+  includeLinkedPages : Bool
+  includeMemoryCursorTrail : Bool
+  includePageSummaries : Bool
+  includeEvaluationTraces : Bool
+  includePageEdits : Bool
+  includeAgentLaunches : Bool
+  includePageDocuments : Bool
+  includePageRevisions : Bool
+}
+
+pub(all) struct MbtEditedHistoryPlan {
+  apply : Bool
+  isMove : Bool
+  previousBodyChoice : String
+}
+
+pub(all) struct MbtExposedSeqEntry {
+  channelId : String
+  sequence : Double
+}
+
+pub(all) struct MbtExtractedTextEmbedRefs {
+  githubKeys : FixedArray[String]
+  connectorProviders : FixedArray[String]
+  urls : FixedArray[String]
+}
+
+pub(all) struct MbtFirstItemIndexResult {
+  prependedCount : Int32
+  nextFirstItemIndex : Int32
+}
+
+pub(all) struct MbtHeaderShiftResult {
+  viewportShift : Double
+  shouldApply : Bool
+}
+
+pub(all) struct MbtHeldJudgmentsPlan {
+  action : String
+  copyNewerContent : Bool
+  copyHeldPlacement : Bool
+  fillPosition : Bool
+  fillParent : Bool
+  fillAfter : Bool
+  mergeCommandResult : Bool
+  keepQuestionnaireState : Bool
+  keepAnnotations : Bool
+  keepCommandResult : Bool
+  keepAttachments : Bool
+  keepPreviousBody : Bool
+}
+
+pub(all) struct MbtHeldTraceFailure {
+  hold : Bool
+  complete : Bool
+  staleSince : Double
+}
+
+pub(all) struct MbtHistoryBookCommitPlan {
+  rejectedByFloor : Bool
+  unchanged : Bool
+  nextHasOlder : Bool
+  nextHasRev : Bool
+  nextRev : Double
+  nextHasPending : Bool
+  nextPending : Double
+  nextHasHeadSeq : Bool
+  nextHeadSeq : Double
+  nextOlderUnverified : Bool
+  nextProvisional : Bool
+  nextHasProvRev : Bool
+  nextProvRev : Double
+}
+
+pub(all) struct MbtHoldLayoutResult {
+  layoutDelta : Double
+  shouldApply : Bool
+}
+
+pub(all) struct MbtInvalidatePlan {
+  apply : Bool
+  useRemaining : Bool
+  hasPendingRev : Bool
+  pendingRev : Double
+}
+
+pub(all) struct MbtLayoutCorrectionState {
+  nextPrependCorrected : Bool
+  clearUncorrected : Bool
+  advanceByApplied : Bool
+  nextHeldScrollTop : Double
+  nextHeldViewportDocTop : Double
+}
+
+pub(all) struct MbtLiveSyncDelayResult {
+  nextFailures : Int32
+  delayMs : Int32
+}
+
+pub(all) struct MbtMergeKeyedItem {
+  fromNext : Bool
+  index : Int32
+}
+
+pub(all) struct MbtMergedEventRef {
+  responseIndex : Int32
+  eventIndex : Int32
+}
+
+pub(all) struct MbtMergedTracePlan {
+  complete : Bool
+  eventRefs : FixedArray[MbtMergedEventRef]
+}
+
+pub(all) struct MbtMobileBackState {
+  conversationOverPage : Bool
+  pageOpen : Bool
+  composingOpen : Bool
+  conversationOpen : Bool
+  showBack : Bool
+}
+
+pub(all) struct MbtNavEntryMeta {
+  title : String
+  kind : String
+}
+
+pub(all) struct MbtNavHistoryEntry {
+  id : Int32
+  path : String
+  title : String
+  kind : String
+  hasScrollTop : Bool
+  scrollTop : Int32
+}
+
+pub(all) struct MbtNavHistoryState {
+  entries : FixedArray[MbtNavHistoryEntry]
+  index : Int32
+  nextId : Int32
+}
+
+pub(all) struct MbtNavPushResult {
+  state : MbtNavHistoryState
+  entry : MbtNavHistoryEntry
+  pushed : Bool
+  changed : Bool
+}
+
+pub(all) struct MbtNavReplaceResult {
+  state : MbtNavHistoryState
+  entry : MbtNavHistoryEntry
+  changed : Bool
+}
+
+pub(all) struct MbtNavScrollRestoreTick {
+  action : String
+  scrollTop : Int32
+}
+
+pub(all) struct MbtNavStateUpdate {
+  state : MbtNavHistoryState
+  changed : Bool
+}
+
+pub(all) struct MbtNormalizedSystemMachine {
+  online : Bool
+  stalled : Bool
+  working : Int32
+  includeLoadAlert : Bool
+}
+
+pub(all) struct MbtObserveRevisionPlan {
+  action : String
+  nextWatermark : Double
+  updateStaleRefetch : Bool
+}
+
+pub(all) struct MbtOpeningFrameVisitNext {
+  changed : Bool
+  channelId : String?
+  visitId : Int32
+  wasProvisional : Bool
+  hasHead : Bool
+  headSequence : Double
+  hasRev : Bool
+  contentRevision : Double
+}
+
+pub(all) struct MbtOptionalSafeInt {
+  valid : Bool
+  value : Double
+}
+
+pub(all) struct MbtOrderWatermarkResult {
+  usePrior : Bool
+  bestIndex : Int32
+}
+
+pub(all) struct MbtPageEditsQueryAction {
+  action : String
+  requestedIds : FixedArray[String]
+}
+
+pub(all) struct MbtPageRevRef {
+  pageId : String
+  revision : Int32
+}
+
+pub(all) struct MbtParagraphCursorInfo {
+  offset : Int32
+  hasSourceEnd : Bool
+  sourceEnd : Int32
+  textStart : Int32
+  textEnd : Int32
+  plainText : String
+}
+
+pub(all) struct MbtParagraphEmbedInput {
+  offset : Int32
+  hasSourceEnd : Bool
+  sourceEnd : Int32
+  paraIndex : Int32
+  textStart : Int32
+  textEnd : Int32
+  plainText : String
+  memoryKeys : FixedArray[String]
+  pageIds : FixedArray[String]
+  githubKeys : FixedArray[String]
+  connectorProviders : FixedArray[String]
+  urls : FixedArray[String]
+}
+
+pub(all) struct MbtParagraphEmbedPlan {
+  slots : FixedArray[MbtParagraphSlotPlan]
+  unplacedMemoryIndices : FixedArray[Int32]
+  unplacedEditIndices : FixedArray[Int32]
+  unplacedGitHubIndices : FixedArray[Int32]
+  unplacedConnectorIndices : FixedArray[Int32]
+}
+
+pub(all) struct MbtParagraphSlotPlan {
+  paraIndex : Int32
+  memoryIndices : FixedArray[Int32]
+  editIndices : FixedArray[Int32]
+  githubIndices : FixedArray[Int32]
+  connectorIndices : FixedArray[Int32]
+}
+
+pub(all) struct MbtParsedPageRevKey {
+  valid : Bool
+  pageId : String
+  revision : Double
+}
+
+pub(all) struct MbtPersistedBundleRefsPlan {
+  summaryPageIds : FixedArray[String]
+  docPageIds : FixedArray[String]
+  revRefs : FixedArray[MbtPageRevRef]
+}
+
+pub(all) struct MbtPhoneSummaryPlan {
+  source : String
+  topCallIndex : Int32
+  updating : Bool
+}
+
+pub(all) struct MbtPlaceholderRevEntry {
+  id : String
+  hasPrior : Bool
+  sameRevision : Bool
+  priorRecalled : Bool
+  currentRecalled : Bool
+  priorSummons : String
+  currentSummons : String
+}
+
+pub(all) struct MbtPlaceholderSelection {
+  selectedIds : FixedArray[String]
+  sameSummonsIds : FixedArray[String]
+}
+
+pub(all) struct MbtReadBundledPageEditsPlan {
+  hit : Bool
+  matchingEditIndices : FixedArray[Int32]
+}
+
+pub(all) struct MbtRowKeyInput {
+  id : String
+  hasConnectorCalls : Bool
+  firstCallId : String
+  lastCallId : String
+}
+
+pub(all) struct MbtRowKeyPair {
+  key : String
+  value : String
+}
+
+pub(all) struct MbtScrollDeltaOutcome {
+  applied : Double
+  clamped : Bool
+  hitBound : Bool
+}
+
+pub(all) struct MbtSettleTickPlan {
+  action : String
+  delayMs : Int32
+}
+
+pub(all) struct MbtShowRecentDiffPlan {
+  action : String
+  pendingScrollAction : String
+}
+
+pub(all) struct MbtSocketUpdatePlan {
+  apply : Bool
+  advanceRev : Bool
+  nextRev : Double
+}
+
+pub(all) struct MbtStableRowKeysResult {
+  rowKeys : FixedArray[MbtRowKeyPair]
+  nextByMember : FixedArray[MbtRowKeyPair]
+}
+
+pub(all) struct MbtTextblockDiffSegment {
+  start : Int32
+  end : Int32
+  isAdded : Bool
+  diffIndex : Int32
+}
+
+pub(all) struct MbtTraceEnvelopeResult {
+  valid : Bool
+  errorMessage : String
+  normalizedComplete : Bool
+}
+
+pub(all) struct MbtTraceRequestPlan {
+  instanceIds : FixedArray[String]
+  omittedCount : Int32
+}
+
+pub(all) struct MbtTraceStatusCopy {
+  title : String
+  detail : String
+}
+
+pub(all) struct MbtUserInputPlan {
+  ignore : Bool
+  nextPointerHeld : Bool
+  nextTouchHeld : Bool
+  nextIosInputUntil : Double
+  shouldReleasePrepend : Bool
+  markPrependInput : Bool
+}
+
+pub(all) struct MbtVisibleCount {
+  visibleCount : Int32
+  hiddenCount : Int32
+}
+
+pub(all) struct MbtVisibleRowItem {
+  id : String
+  isInvocationSource : Bool
+  isEligibleAgent : Bool
+  agentMessageId : String
+  parentId : String
+  parentIsInvocationSource : Bool
+  isSecondaryFold : Bool
+}
+
+pub(all) struct MbtVisibleRowScopes {
+  invocationIds : FixedArray[String]
+  agentIds : FixedArray[String]
+}
+
+// Type aliases
+
+// Traits

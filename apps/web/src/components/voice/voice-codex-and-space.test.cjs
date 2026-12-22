@@ -39,7 +39,14 @@ const {
   stripVoiceDirectives,
 } = require("./viewport-bridge.ts");
 
+let activeSessionRestore = null;
+
 async function startVoiceSession(t, { playTurns = false, mic = 0.1, setRemoteDescriptionError = null } = {}) {
+  if (activeSessionRestore) {
+    const prev = activeSessionRestore;
+    activeSessionRestore = null;
+    prev();
+  }
   const actions = [];
   const capturedConstraints = [];
   const audioElements = [];
@@ -153,7 +160,15 @@ async function startVoiceSession(t, { playTurns = false, mic = 0.1, setRemoteDes
       throw new Error(`Unexpected fetch: ${method} ${urlStr}`);
     },
   });
-  t.after(restore);
+  let restored = false;
+  const cleanupGlobals = () => {
+    if (restored) return;
+    restored = true;
+    if (activeSessionRestore === cleanupGlobals) activeSessionRestore = null;
+    restore();
+  };
+  activeSessionRestore = cleanupGlobals;
+  t.after(cleanupGlobals);
 
   const transcripts = [];
   const assistantTexts = [];

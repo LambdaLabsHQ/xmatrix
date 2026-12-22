@@ -786,17 +786,6 @@ export function productCommandId(
   return `product:${family}:${suffix}`.slice(0, 200);
 }
 
-export function hasMeaningfulProductField(
-  input: Record<string, unknown>,
-  field: string,
-): boolean {
-  const value = input[field];
-  if (value === undefined || value === null || value === "") return false;
-  if (Array.isArray(value)) return value.length > 0;
-  if (typeof value === "object") return Object.keys(value as Record<string, unknown>).length > 0;
-  return true;
-}
-
 /**
  * The `@app[:action]` token leading a message, past invisible format
  * characters, and the message rewritten with that token canonical and shielded.

@@ -1,7 +1,17 @@
+import {
+  ptmBuildSummaryLabels,
+  ptmFormatActorProofLine,
+  ptmFormatDuration,
+  ptmPlanActorGroupsJson,
+  ptmPlanMergeTrace,
+  ptmResolveExplicitSubjectBlockId,
+} from "#mbt/voice_workspace_models";
 import { evalTraceMonoidFold, type EvalTraceMetrics } from "@xmatrix/core-mbt";
 import {
   channelActivityOf,
+  encodeMbtSentinelJson,
   evaluationTurnDurationMs,
+  unshieldLoneSurrogatesInValue,
   type BlockEvaluationTraceRecord,
   type ChannelActivity,
 } from "@xmatrix/protocol";
@@ -53,20 +63,7 @@ const ZERO_METRICS: EvalTraceMetrics = {
 };
 
 export function formatProofDuration(totalMs: number): string {
-  const seconds = Math.max(0, Math.round(totalMs / 1000));
-  if (seconds < 60) return `${seconds}s`;
-  const minutes = Math.floor(seconds / 60);
-  const remSec = seconds % 60;
-  if (minutes < 60) return remSec > 0 ? `${minutes}m ${remSec}s` : `${minutes}m`;
-  const hours = Math.floor(minutes / 60);
-  const remMin = minutes % 60;
-  return remMin > 0 ? `${hours}h ${remMin}m` : `${hours}h`;
-}
-
-function proofActorKey(item: Pick<TimelineItem, "senderInstanceId" | "senderKind" | "senderId" | "author">): string {
-  if (item.senderInstanceId) return `instance:${item.senderInstanceId}`;
-  if (item.senderId) return `${item.senderKind ?? "agent"}:${item.senderId}`;
-  return `author:${item.author || "agent"}`;
+  return ptmFormatDuration(totalMs);
 }
 
 /**
@@ -77,23 +74,20 @@ function proofActorKey(item: Pick<TimelineItem, "senderInstanceId" | "senderKind
 export function resolveExplicitTraceSubjectBlockId(
   item: Pick<TimelineItem, "metadata" | "parentMessageId" | "afterMessageId">,
 ): string | undefined {
-  const meta = item.metadata;
-  if (meta && typeof meta === "object") {
-    const rawActivity = (meta as Record<string, unknown>).xmatrixActivity;
-    if (rawActivity && typeof rawActivity === "object") {
-      const subject = (rawActivity as Record<string, unknown>).subjectBlockId;
-      if (typeof subject === "string" && subject.trim().length > 0) return subject.trim();
-    }
-    const metaSubject = (meta as Record<string, unknown>).subjectBlockId;
-    if (typeof metaSubject === "string" && metaSubject.trim().length > 0) return metaSubject.trim();
-  }
-  if (typeof item.parentMessageId === "string" && item.parentMessageId.trim().length > 0) {
-    return item.parentMessageId.trim();
-  }
-  if (typeof item.afterMessageId === "string" && item.afterMessageId.trim().length > 0) {
-    return item.afterMessageId.trim();
-  }
-  return undefined;
+  const meta = item.metadata && typeof item.metadata === "object"
+    ? (item.metadata as Record<string, unknown>)
+    : null;
+  const rawActivity = meta?.xmatrixActivity && typeof meta.xmatrixActivity === "object"
+    ? (meta.xmatrixActivity as Record<string, unknown>)
+    : null;
+  const activitySubject = typeof rawActivity?.subjectBlockId === "string" ? rawActivity.subjectBlockId : "";
+  const metaSubject = typeof meta?.subjectBlockId === "string" ? meta.subjectBlockId : "";
+  return ptmResolveExplicitSubjectBlockId(
+    activitySubject,
+    metaSubject,
+    typeof item.parentMessageId === "string" ? item.parentMessageId : "",
+    typeof item.afterMessageId === "string" ? item.afterMessageId : "",
+  );
 }
 
 /**
@@ -105,13 +99,25 @@ export function mergeEvaluationTraceRecord(
   incoming: BlockEvaluationTraceRecord,
 ): readonly BlockEvaluationTraceRecord[] {
   const list = current ? [...current] : [];
-  const idx = list.findIndex((entry) => entry.evaluationId === incoming.evaluationId);
-  if (idx >= 0) {
-    list[idx] = incoming;
+  const plan = ptmPlanMergeTrace(list.map((e) => e.evaluationId), incoming.evaluationId);
+  if (plan.replaceIndex >= 0) {
+    list[plan.replaceIndex] = incoming;
   } else {
     list.unshift(incoming);
   }
-  return list.length > 500 ? list.slice(0, 500) : list;
+  return list.length > plan.capLength ? list.slice(0, plan.capLength) : list;
+}
+
+type PlannedTurnRef =
+  | { readonly source: "ledger"; readonly recordIndex: number; readonly turnIndex: number }
+  | { readonly source: "work"; readonly itemIndex: number };
+
+interface PlannedActorBucket {
+  readonly actorKey: string;
+  readonly actorLabel: string;
+  readonly actorInstanceId?: string;
+  readonly turns: readonly PlannedTurnRef[];
+  readonly connectorReadIndices: readonly number[];
 }
 
 /**
@@ -125,112 +131,136 @@ export function buildProofTermActorGroups(
   connectorTraces?: readonly TimelineItem[],
   ledgerTraces?: readonly BlockEvaluationTraceRecord[],
 ): readonly ProofTermActorGroup[] {
-  const buckets = new Map<
-    string,
-    {
-      actorKey: string;
-      actorLabel: string;
-      actorInstanceId?: string;
-      turns: ProofTermTurn[];
-      seenTurnIds: Set<string>;
-      connectorReads: TimelineItem[];
-      metrics: EvalTraceMetrics;
-    }
-  >();
+  const ledgerList = ledgerTraces ?? [];
+  const workList = workTraces ?? [];
+  const connectorList = connectorTraces ?? [];
 
-  const ensureBucketByKey = (actorKey: string, actorLabel: string, actorInstanceId?: string) => {
-    let bucket = buckets.get(actorKey);
-    if (!bucket) {
-      bucket = {
-        actorKey,
-        actorLabel: actorLabel || "Agent",
-        ...(actorInstanceId ? { actorInstanceId } : {}),
-        turns: [],
-        seenTurnIds: new Set<string>(),
-        connectorReads: [],
-        metrics: ZERO_METRICS,
-      };
-      buckets.set(actorKey, bucket);
-    }
-    return bucket;
-  };
-
-  const ensureBucket = (item: TimelineItem) =>
-    ensureBucketByKey(proofActorKey(item), item.author || "Agent", item.senderInstanceId);
-
-  for (const record of ledgerTraces ?? []) {
-    const key = record.actorInstanceId ? `instance:${record.actorInstanceId}` : `author:${record.actorName}`;
-    const bucket = ensureBucketByKey(key, record.actorName, record.actorInstanceId);
-    for (const turn of record.turns) {
-      if (bucket.seenTurnIds.has(turn.turnId)) continue;
-      bucket.seenTurnIds.add(turn.turnId);
-      const diff = sumStepDiffStats(turn.steps);
-      bucket.turns.push({
-        turnId: turn.turnId,
-        startedAt: turn.startedAt,
-        endedAt: turn.endedAt,
-        durationMs: turn.durationMs,
-        steps: turn.steps,
-        ...(turn.inProgress ? { inProgress: true } : {}),
-      });
-      bucket.metrics = evalTraceMonoidFold(bucket.metrics, {
-        durationMs: turn.durationMs,
-        actionCount: turn.steps.length,
-        turnCount: 1,
-        addedLines: diff.added,
-        removedLines: diff.removed,
+  const ledgerTurns: Array<{
+    actorInstanceId: string;
+    actorName: string;
+    turnId: string;
+    recordIndex: number;
+    turnIndex: number;
+  }> = [];
+  for (let rIdx = 0; rIdx < ledgerList.length; rIdx += 1) {
+    const rec = ledgerList[rIdx]!;
+    for (let tIdx = 0; tIdx < rec.turns.length; tIdx += 1) {
+      ledgerTurns.push({
+        actorInstanceId: rec.actorInstanceId ?? "",
+        actorName: rec.actorName,
+        turnId: rec.turns[tIdx]!.turnId,
+        recordIndex: rIdx,
+        turnIndex: tIdx,
       });
     }
   }
 
-  for (const item of workTraces ?? []) {
+  const workActivities = new Map<number, Extract<ChannelActivity, { kind: "work" }>>();
+  const workItems: Array<{
+    senderInstanceId: string;
+    senderKind: string;
+    senderId: string;
+    author: string;
+    turnId: string;
+    itemIndex: number;
+  }> = [];
+  for (let i = 0; i < workList.length; i += 1) {
+    const item = workList[i]!;
     const activity = channelActivityOf(item.metadata) as Extract<ChannelActivity, { kind: "work" }> | undefined;
     if (!activity || activity.kind !== "work") continue;
-    const bucket = ensureBucket(item);
-    const turnId = item.messageId ?? item.id;
-    if (bucket.seenTurnIds.has(turnId)) continue;
-    bucket.seenTurnIds.add(turnId);
-    const durationMs = evaluationTurnDurationMs(activity.startedAt, activity.endedAt);
-    const diff = sumStepDiffStats(activity.steps);
-    bucket.turns.push({
-      turnId,
-      startedAt: activity.startedAt,
-      endedAt: activity.endedAt,
-      durationMs,
-      steps: activity.steps,
-      ...(activity.inProgress ? { inProgress: true } : {}),
-    });
-    bucket.metrics = evalTraceMonoidFold(bucket.metrics, {
-      durationMs,
-      actionCount: activity.steps.length,
-      turnCount: 1,
-      addedLines: diff.added,
-      removedLines: diff.removed,
+    workActivities.set(i, activity);
+    workItems.push({
+      senderInstanceId: item.senderInstanceId ?? "",
+      senderKind: item.senderKind ?? "",
+      senderId: item.senderId ?? "",
+      author: item.author ?? "",
+      turnId: item.messageId ?? item.id,
+      itemIndex: i,
     });
   }
 
-  for (const read of connectorTraces ?? []) {
-    const bucket = ensureBucket(read);
-    bucket.connectorReads.push(read);
-  }
+  const connectorItems = connectorList.map((read, itemIndex) => ({
+    senderInstanceId: read.senderInstanceId ?? "",
+    senderKind: read.senderKind ?? "",
+    senderId: read.senderId ?? "",
+    author: read.author ?? "",
+    itemIndex,
+  }));
 
-  return [...buckets.values()];
+  const planned = unshieldLoneSurrogatesInValue(
+    JSON.parse(
+      ptmPlanActorGroupsJson(
+        encodeMbtSentinelJson({ ledgerTurns, workItems, connectorItems }),
+      ),
+    ),
+  ) as PlannedActorBucket[];
+
+  return planned.map((bucket) => {
+    const turns: ProofTermTurn[] = [];
+    let metrics = ZERO_METRICS;
+    for (const ref of bucket.turns) {
+      if (ref.source === "ledger") {
+        const turn = ledgerList[ref.recordIndex]!.turns[ref.turnIndex]!;
+        const diff = sumStepDiffStats(turn.steps);
+        turns.push({
+          turnId: turn.turnId,
+          startedAt: turn.startedAt,
+          endedAt: turn.endedAt,
+          durationMs: turn.durationMs,
+          steps: turn.steps,
+          ...(turn.inProgress ? { inProgress: true } : {}),
+        });
+        metrics = evalTraceMonoidFold(metrics, {
+          durationMs: turn.durationMs,
+          actionCount: turn.steps.length,
+          turnCount: 1,
+          addedLines: diff.added,
+          removedLines: diff.removed,
+        });
+      } else {
+        const item = workList[ref.itemIndex]!;
+        const activity = workActivities.get(ref.itemIndex)!;
+        const durationMs = evaluationTurnDurationMs(activity.startedAt, activity.endedAt);
+        const diff = sumStepDiffStats(activity.steps);
+        turns.push({
+          turnId: item.messageId ?? item.id,
+          startedAt: activity.startedAt,
+          endedAt: activity.endedAt,
+          durationMs,
+          steps: activity.steps,
+          ...(activity.inProgress ? { inProgress: true } : {}),
+        });
+        metrics = evalTraceMonoidFold(metrics, {
+          durationMs,
+          actionCount: activity.steps.length,
+          turnCount: 1,
+          addedLines: diff.added,
+          removedLines: diff.removed,
+        });
+      }
+    }
+    return {
+      actorKey: bucket.actorKey,
+      actorLabel: bucket.actorLabel,
+      ...(bucket.actorInstanceId ? { actorInstanceId: bucket.actorInstanceId } : {}),
+      turns,
+      connectorReads: bucket.connectorReadIndices.map((idx) => connectorList[idx]!),
+      metrics,
+    };
+  });
 }
 
 export function formatActorProofLine(group: ProofTermActorGroup): string {
-  const parts: string[] = [];
-  if (group.metrics.turnCount > 1) parts.push(`${group.metrics.turnCount} turns`);
-  if (group.metrics.turnCount > 0) {
-    parts.push(formatProofDuration(group.metrics.durationMs));
-    if (group.metrics.actionCount > 0) {
-      parts.push(`${group.metrics.actionCount} ${group.metrics.actionCount === 1 ? "action" : "actions"}`);
-    }
-  }
-  if (group.connectorReads.length > 0) {
-    const summary = summarizeConnectorCalls(group.connectorReads);
-    parts.push(`${summary.total} ${summary.total === 1 ? "read" : "reads"} (${summary.detailLabel})`);
-  }
-  return parts.join(" · ");
+  const readsSummary = group.connectorReads.length > 0
+    ? summarizeConnectorCalls(group.connectorReads)
+    : null;
+  return ptmFormatActorProofLine(
+    group.metrics.turnCount,
+    group.metrics.durationMs,
+    group.metrics.actionCount,
+    readsSummary?.total ?? 0,
+    readsSummary?.detailLabel ?? "",
+  );
 }
 
 export function summarizeProofTermGroups(groups: readonly ProofTermActorGroup[]): ProofTermSummary | undefined {
@@ -241,23 +271,17 @@ export function summarizeProofTermGroups(groups: readonly ProofTermActorGroup[])
     totalMetrics = evalTraceMonoidFold(totalMetrics, group.metrics);
     totalReads += group.connectorReads.length;
   }
-
-  const compactParts: string[] = [];
-  if (totalMetrics.turnCount > 0) {
-    compactParts.push(formatProofDuration(totalMetrics.durationMs));
-    if (totalMetrics.actionCount > 0) compactParts.push(`${totalMetrics.actionCount}`);
-  } else if (totalReads > 0) {
-    compactParts.push(`${totalReads} ${totalReads === 1 ? "read" : "reads"}`);
-  }
-  const compactLabel = compactParts.join(" · ") || "proof";
-
-  const fullLabel = groups.length === 1
-    ? `${groups[0]!.actorLabel} · ${formatActorProofLine(groups[0]!)}`
-    : groups.map((g) => `${g.actorLabel} (${formatActorProofLine(g)})`).join("; ");
-
+  const labels = ptmBuildSummaryLabels(
+    totalMetrics.turnCount,
+    totalMetrics.durationMs,
+    totalMetrics.actionCount,
+    totalReads,
+    groups.map((g) => g.actorLabel),
+    groups.map((g) => formatActorProofLine(g)),
+  );
   return {
-    compactLabel,
-    fullLabel,
+    compactLabel: labels.compactLabel,
+    fullLabel: labels.fullLabel,
     totalTurns: totalMetrics.turnCount,
     totalActions: totalMetrics.actionCount,
     totalReads,

@@ -1,13 +1,24 @@
 "use client";
 
+import {
+  traComputeHeaderShift,
+  traComputeIdleRecaptureDelay,
+  traComputeScrollDeltaOutcome,
+  traCreditBrowserBottomClamp,
+  traPlanHoldLayoutDelta,
+  traPlanLayoutCorrectionState,
+  traPlanSettleTick,
+  traPlanUserInput,
+  traSelectAnchorCandidate,
+  type MbtAnchorRowCandidate,
+} from "#mbt/cache_history_models";
 import { scrollPlanReadingCompensate, scrollPlanReadingScrollEvent } from "@xmatrix/core-mbt";
 import { useCallback, useEffect, useMemo, useRef } from "react";
+
 import { SCROLLING_MOVES_NO_ROWS } from "./timeline-scroll-rest";
 
-interface ReadingBackupAnchor {
-  rowId: string;
-  heldViewportDocTop: number;
-}
+/* Single-owner timeline scroll anchor.
+   Pure anchor selection, clamp credit, and settle state transitions live in `#mbt/cache_history_models`. */
 
 interface ReadingAnchorSnapshot {
   rowId: string;
@@ -15,6 +26,11 @@ interface ReadingAnchorSnapshot {
   heldViewportDocTop: number;
   heldScrollTop: number;
   backup: ReadingBackupAnchor | null;
+}
+
+interface ReadingBackupAnchor {
+  rowId: string;
+  heldViewportDocTop: number;
 }
 
 interface AnchorState {
@@ -28,56 +44,38 @@ interface AnchorState {
 const READING_ANCHOR_SETTLE_MS = 750;
 const READING_ANCHOR_MAX_MS = 10_000;
 const USER_SCROLL_TAIL_MS = 200;
-const INPUT_EVENTS = ["wheel", "touchstart", "touchmove", "keydown", "pointerdown"] as const;
-const HOLD_READER_EVENTS = ["wheel", "touchstart", "keydown", "pointerdown"] as const;
-
-function snapshotToAnchorState(snap: ReadingAnchorSnapshot, rowId = snap.rowId): AnchorState {
-  return {
-    rowId,
-    heldViewportDocTop: snap.heldViewportDocTop,
-    heldScrollTop: snap.heldScrollTop,
-    desiredOffset: snap.offset,
-    backup: snap.backup,
-  };
-}
-
-function listenEvents(
-  target: EventTarget | null | undefined,
-  events: readonly string[],
-  handler: EventListener,
-  options: AddEventListenerOptions,
-): () => void {
-  if (!target) return () => {};
-  for (const event of events) target.addEventListener(event, handler, options);
-  return () => {
-    for (const event of events) target.removeEventListener(event, handler, options.capture);
-  };
-}
 
 export function readingRowContentElement(row: HTMLElement): HTMLElement {
-  const fold =
-    (typeof row.closest === "function"
-      ? row.closest<HTMLElement>("[data-testid='connector-calls-fold'][data-connector-calls-expanded='false']")
-      : null)
-    ?? (typeof row.querySelector === "function"
-      ? row.querySelector<HTMLElement>(":scope > [data-testid='connector-calls-fold']")
-      : null);
-  const foldToggle = fold && typeof fold.querySelector === "function"
-    ? fold.querySelector<HTMLElement>("[data-testid='connector-calls-fold-toggle']")
-    : null;
-  if (foldToggle) return foldToggle;
-
+  if (typeof row.closest === "function") {
+    const fold = row.closest<HTMLElement>("[data-testid='connector-calls-fold'][data-connector-calls-expanded='false']");
+    const foldToggle = fold && typeof fold.querySelector === "function"
+      ? fold.querySelector<HTMLElement>("[data-testid='connector-calls-fold-toggle']")
+      : null;
+    if (foldToggle) return foldToggle;
+  }
+  if (typeof row.querySelector === "function") {
+    const ownFold = row.querySelector<HTMLElement>(":scope > [data-testid='connector-calls-fold']");
+    const foldToggle = ownFold && typeof ownFold.querySelector === "function"
+      ? ownFold.querySelector<HTMLElement>("[data-testid='connector-calls-fold-toggle']")
+      : null;
+    if (foldToggle) return foldToggle;
+  }
   let child = row.lastElementChild as HTMLElement | null;
   while (child && typeof child.hasAttribute === "function" && child.hasAttribute("data-live-insert-slot")) {
     child = child.previousElementSibling as HTMLElement | null;
   }
   const target = child ?? row;
-  return (typeof target.querySelector === "function" ? target.querySelector<HTMLElement>("[data-message-row-content='true']") : null) ?? target;
+  if (typeof target.querySelector === "function") {
+    const inner = target.querySelector<HTMLElement>("[data-message-row-content='true']");
+    if (inner) return inner;
+  }
+  return target;
 }
 
 function readingAnchorContent(root: HTMLElement, rowId: string): HTMLElement | null {
   const row = root.ownerDocument.getElementById(rowId);
-  return row && root.contains(row) ? readingRowContentElement(row) : null;
+  if (!row || !root.contains(row)) return null;
+  return readingRowContentElement(row);
 }
 
 function captureReadingAnchorSnapshot(root: HTMLElement, preferredRow?: HTMLElement | null): ReadingAnchorSnapshot | null {
@@ -87,48 +85,52 @@ function captureReadingAnchorSnapshot(root: HTMLElement, preferredRow?: HTMLElem
   const scrollTop = root.scrollTop;
   const activeElement = root.ownerDocument?.activeElement as HTMLElement | null | undefined;
   const focusedRow = preferredRow
-    ?? (activeElement && typeof activeElement.closest === "function" ? activeElement.closest<HTMLElement>("[id^='message:']") : null);
+    ?? (activeElement && typeof activeElement.closest === "function"
+      ? activeElement.closest<HTMLElement>("[id^='message:']")
+      : null);
+  let hasFocused = false;
+  let focusedId = "";
+  let focusedTop = 0;
+  let focusedBottom = 0;
   if (focusedRow && root.contains(focusedRow)) {
     const rect = readingRowContentElement(focusedRow).getBoundingClientRect();
-    if (rect.bottom > rootTop && rect.top < rootBottom) {
-      return {
-        rowId: focusedRow.id,
-        offset: rect.top - rootTop,
-        heldViewportDocTop: scrollTop + rect.top,
-        heldScrollTop: scrollTop,
-        backup: null,
-      };
-    }
+    hasFocused = true;
+    focusedId = focusedRow.id;
+    focusedTop = rect.top;
+    focusedBottom = rect.bottom;
   }
-  let chosen: { rowId: string; offset: number; rectTop: number } | null = null;
-  let backup: ReadingBackupAnchor | null = null;
-  let clippedFallback: { rowId: string; offset: number; rectTop: number } | null = null;
-  for (const row of root.querySelectorAll<HTMLElement>("[id^='message:']")) {
-    const rect = readingRowContentElement(row).getBoundingClientRect();
-    if (rect.bottom <= rootTop) continue;
-    if (rect.top >= rootBottom && clippedFallback) break;
-    if (!chosen) {
-      if (rect.top >= rootTop - 1) chosen = { rowId: row.id, offset: rect.top - rootTop, rectTop: rect.top };
-      else if (!clippedFallback) clippedFallback = {
+  const candidates: MbtAnchorRowCandidate[] = [];
+  if (!hasFocused || !(focusedBottom > rootTop && focusedTop < rootBottom)) {
+    for (const row of root.querySelectorAll<HTMLElement>("[id^='message:']")) {
+      const rect = readingRowContentElement(row).getBoundingClientRect();
+      candidates.push({
         rowId: row.id,
-        offset: row.getBoundingClientRect().top - rootTop,
-        rectTop: rect.top,
-      };
-      continue;
+        contentTop: rect.top,
+        contentBottom: rect.bottom,
+        rowTop: rect.top < rootTop - 1 && rect.bottom > rootTop ? row.getBoundingClientRect().top : rect.top,
+      });
     }
-    if (rect.top < rootBottom) backup = { rowId: row.id, heldViewportDocTop: scrollTop + rect.top };
-    break;
   }
-  const anchor = chosen ?? clippedFallback;
-  return anchor
-    ? {
-      rowId: anchor.rowId,
-      offset: anchor.offset,
-      heldViewportDocTop: scrollTop + anchor.rectTop,
-      heldScrollTop: scrollTop,
-      backup,
-    }
-    : null;
+  const selected = traSelectAnchorCandidate(
+    rootTop,
+    rootBottom,
+    scrollTop,
+    hasFocused,
+    focusedId,
+    focusedTop,
+    focusedBottom,
+    candidates,
+  );
+  if (!selected) return null;
+  return {
+    rowId: selected.rowId,
+    offset: selected.offset,
+    heldViewportDocTop: selected.heldViewportDocTop,
+    heldScrollTop: selected.heldScrollTop,
+    backup: selected.hasBackup
+      ? { rowId: selected.backupRowId, heldViewportDocTop: selected.backupHeldViewportDocTop }
+      : null,
+  };
 }
 
 export function observeTimelineBoxes(root: Element, observer: ResizeObserver, depth = 3) {
@@ -151,36 +153,38 @@ function extractScrollByTop(arg0: unknown, arg1: unknown): number | null {
 function installSingleOwnerScrollByGateway(
   root: HTMLElement,
   onVirtuosoScrollBy: (topDelta: number, nativeScrollBy: (delta: number) => void) => void,
-) {
+): {
+  applyScrollDelta: (delta: number) => { applied: number; clamped: boolean; hitBound: boolean };
+  dispose: () => void;
+} {
   const hasNative = typeof root.scrollBy === "function";
   const hasOwn = Object.prototype.hasOwnProperty.call(root, "scrollBy");
   const original = root.scrollBy;
 
   const nativeScrollBy = (delta: number) => {
-    if (hasNative) (original as (options: ScrollToOptions) => void).call(root, {
-      top: delta,
-      behavior: "auto",
-    });
+    if (hasNative) (original as (options: ScrollToOptions) => void).call(root, { top: delta, behavior: "auto" });
     else root.scrollTop += delta;
   };
 
   const applyScrollDelta = (delta: number) => {
     const before = root.scrollTop;
     nativeScrollBy(delta);
-    const after = root.scrollTop;
-    const applied = after - before;
-    const scrollHeight = typeof root.scrollHeight === "number" ? root.scrollHeight : 0;
-    const clientHeight = typeof root.clientHeight === "number" ? root.clientHeight : 0;
-    const maxScrollTop = scrollHeight > 0 ? Math.max(0, scrollHeight - clientHeight) : 0;
-    const hitBound = (delta < 0 && scrollHeight > 0 && after <= 0.5) || (delta > 0 && maxScrollTop > 0 && after >= maxScrollTop - 1);
-    return { applied, clamped: Math.abs(delta - applied) >= 1, hitBound };
+    return traComputeScrollDeltaOutcome(
+      delta,
+      before,
+      root.scrollTop,
+      typeof root.scrollHeight === "number" ? root.scrollHeight : 0,
+      typeof root.clientHeight === "number" ? root.clientHeight : 0,
+    );
   };
 
   if (!hasNative) return { applyScrollDelta, dispose: () => {} };
 
   const wrapped: typeof root.scrollBy = function singleOwnerScrollBy(this: Element, ...args: unknown[]) {
     const topDelta = extractScrollByTop(args[0], args[1]);
-    if (topDelta === null || Math.abs(topDelta) < 0.5) return (original as (...a: unknown[]) => void).apply(this, args);
+    if (topDelta === null || Math.abs(topDelta) < 0.5) {
+      return (original as (...a: unknown[]) => void).apply(this, args);
+    }
     onVirtuosoScrollBy(topDelta, nativeScrollBy);
   };
   root.scrollBy = wrapped;
@@ -188,9 +192,10 @@ function installSingleOwnerScrollByGateway(
   return {
     applyScrollDelta,
     dispose: () => {
-      if (root.scrollBy !== wrapped) return;
-      if (hasOwn) root.scrollBy = original;
-      else delete (root as { scrollBy?: typeof root.scrollBy }).scrollBy;
+      if (root.scrollBy === wrapped) {
+        if (hasOwn) root.scrollBy = original;
+        else delete (root as { scrollBy?: typeof root.scrollBy }).scrollBy;
+      }
     },
   };
 }
@@ -203,20 +208,20 @@ function followTimelineLayout(
 ): () => void {
   const observer = new ResizeObserver(onLayout);
   const row = root.ownerDocument.getElementById(rowId);
-  let disposeMutations: (() => void) | null = null;
+  let mutations: MutationObserver | null = null;
   if (mode === "full") {
     observeTimelineBoxes(root, observer);
-    const mutations = new MutationObserver(onLayout);
+    mutations = new MutationObserver(onLayout);
     mutations.observe(root, { subtree: true, childList: true, attributes: true, attributeFilter: ["style"] });
-    disposeMutations = () => mutations.disconnect();
   } else {
     const list = typeof root.querySelector === "function"
       ? root.querySelector<HTMLElement>("[data-testid='virtuoso-item-list']")
       : null;
-    observer.observe(root, { box: "border-box" });
     if (list) {
-      if (list.parentElement) {
-        for (const child of list.parentElement.children) observer.observe(child, { box: "border-box" });
+      observer.observe(root, { box: "border-box" });
+      const container = list.parentElement;
+      if (container) {
+        for (const child of container.children) observer.observe(child, { box: "border-box" });
       } else {
         observer.observe(list, { box: "border-box" });
       }
@@ -228,49 +233,58 @@ function followTimelineLayout(
         postLayoutProbe.unobserve(list);
         onLayout();
       });
-      const mutations = new MutationObserver(() => {
+      const onStyleMutation = () => {
         const nextPaddingTop = list.style.paddingTop;
         if (nextPaddingTop === lastPaddingTop) return;
         lastPaddingTop = nextPaddingTop;
         if (probeArmed) return;
         probeArmed = true;
         postLayoutProbe.observe(list, { box: "border-box" });
-      });
+      };
+      mutations = new MutationObserver(onStyleMutation);
       mutations.observe(list, { attributes: true, attributeFilter: ["style"] });
-      disposeMutations = () => {
+      const originalDisconnect = mutations.disconnect.bind(mutations);
+      mutations.disconnect = () => {
         probeArmed = false;
         postLayoutProbe.disconnect();
-        mutations.disconnect();
+        originalDisconnect();
       };
     } else {
+      observer.observe(root, { box: "border-box" });
       observeTimelineBoxes(root, observer);
     }
   }
   if (row && root.contains(row)) observer.observe(row, { box: "border-box" });
   return () => {
     observer.disconnect();
-    disposeMutations?.();
+    mutations?.disconnect();
   };
 }
 
+/**
+ * Single-owner scroll anchor for continuous reading, history prepends, header
+ * shifts (older-messages skeleton), and jump landings.
+ */
 export function useTimelineReadingAnchor(root: HTMLElement | null) {
   const pendingRef = useRef<{ key: unknown; snapshot: ReadingAnchorSnapshot } | null>(null);
   const pendingHeaderShiftRef = useRef<{ key: unknown; snapshot: ReadingAnchorSnapshot } | null>(null);
   const activeUncorrectedSnapshotRef = useRef<ReadingAnchorSnapshot | null>(null);
+
   const activeModeRef = useRef<"idle" | "reading" | "prepend" | "hold">("idle");
   const readingDesiredRef = useRef(false);
   const iosInputUntilRef = useRef(-1);
 
-  const sessionRef = useRef<{
-    dispose: () => void;
-    reconcile: () => void;
-    syncBaseline: (appliedDelta: number, clamped: boolean) => void;
-    applyScrollDelta: (delta: number) => { applied: number; clamped: boolean };
-  } | null>(null);
+  const sessionDisposeRef = useRef<(() => void) | null>(null);
+  const sessionReconcileRef = useRef<(() => void) | null>(null);
+  const sessionSyncBaselineRef = useRef<((appliedDelta: number, clamped: boolean) => void) | null>(null);
+  const sessionApplyScrollDeltaRef = useRef<((delta: number) => { applied: number; clamped: boolean }) | null>(null);
 
   const stopSession = useCallback(() => {
-    sessionRef.current?.dispose();
-    sessionRef.current = null;
+    sessionDisposeRef.current?.();
+    sessionDisposeRef.current = null;
+    sessionReconcileRef.current = null;
+    sessionSyncBaselineRef.current = null;
+    sessionApplyScrollDeltaRef.current = null;
     activeUncorrectedSnapshotRef.current = null;
     activeModeRef.current = "idle";
   }, []);
@@ -306,31 +320,55 @@ export function useTimelineReadingAnchor(root: HTMLElement | null) {
 
     const isIosUserScrolling = (now: number) =>
       SCROLLING_MOVES_NO_ROWS && (pointerHeld || touchHeld || now < iosInputUntilRef.current);
+
     const clearIdleRecapture = () => {
       if (idleRecaptureTimer !== null) {
         clearTimeout(idleRecaptureTimer);
         idleRecaptureTimer = null;
       }
     };
+
     const releasePrepend = () => {
       if (activeModeRef.current !== "prepend") return;
       stopSession();
       if (readingDesiredRef.current) startUnifiedSession("reading");
     };
+
     const captureCurrent = (preferredRow?: HTMLElement | null): AnchorState | null => {
       clearIdleRecapture();
       const snap = captureReadingAnchorSnapshot(root, preferredRow);
-      return (state = snap ? snapshotToAnchorState(snap) : null);
+      if (!snap) {
+        state = null;
+        return null;
+      }
+      state = {
+        rowId: snap.rowId,
+        heldViewportDocTop: snap.heldViewportDocTop,
+        heldScrollTop: snap.heldScrollTop,
+        desiredOffset: snap.offset,
+        backup: snap.backup,
+      };
+      return state;
     };
+
     const scheduleIdleRecapture = (now: number) => {
       clearIdleRecapture();
-      const delay = pointerHeld || touchHeld ? USER_SCROLL_TAIL_MS : Math.max(USER_SCROLL_TAIL_MS, Math.ceil(iosInputUntilRef.current - now) + 2);
+      const delay = traComputeIdleRecaptureDelay(
+        now,
+        iosInputUntilRef.current,
+        pointerHeld,
+        touchHeld,
+        USER_SCROLL_TAIL_MS,
+      );
       idleRecaptureTimer = setTimeout(() => {
         idleRecaptureTimer = null;
         if (activeModeRef.current !== "reading") return;
         const t = performance.now();
-        if (isIosUserScrolling(t)) scheduleIdleRecapture(t);
-        else captureCurrent();
+        if (isIosUserScrolling(t)) {
+          scheduleIdleRecapture(t);
+          return;
+        }
+        captureCurrent();
       }, delay);
     };
 
@@ -352,7 +390,8 @@ export function useTimelineReadingAnchor(root: HTMLElement | null) {
 
     const inspectAnchor = () => {
       if (!state) {
-        if (!isPrepend) captureCurrent();
+        if (isPrepend) return null;
+        captureCurrent();
         return null;
       }
       const content = resolveContent();
@@ -361,9 +400,9 @@ export function useTimelineReadingAnchor(root: HTMLElement | null) {
           if (!prependCorrected && !missingAnchorNotified && prependConfig?.onMissingAnchor) {
             missingAnchorNotified = true;
             prependConfig.onMissingAnchor(state.rowId, state.desiredOffset);
-          } else if (prependCorrected) {
-            releasePrepend();
+            return null;
           }
+          if (prependCorrected) releasePrepend();
           return null;
         }
         captureCurrent();
@@ -372,7 +411,9 @@ export function useTimelineReadingAnchor(root: HTMLElement | null) {
       const contentTop = content.getBoundingClientRect().top;
       const viewportDocTop = root.scrollTop + contentTop;
       return {
-        content, contentTop, viewportDocTop,
+        content,
+        contentTop,
+        viewportDocTop,
         layoutDelta: viewportDocTop - state.heldViewportDocTop,
         scrollDelta: root.scrollTop - state.heldScrollTop,
       };
@@ -403,11 +444,20 @@ export function useTimelineReadingAnchor(root: HTMLElement | null) {
       syncBackupBaseline();
     };
 
-    const releaseIfIosPrependScrolled = () => {
-      if (!isPrepend || !SCROLLING_MOVES_NO_ROWS || !state || root.scrollTop === state.heldScrollTop) return false;
+    const releaseIfIosPrependScrolled = (): boolean => {
+      if (!isPrepend || !SCROLLING_MOVES_NO_ROWS || !state) return false;
+      if (root.scrollTop === state.heldScrollTop) return false;
       iosInputUntilRef.current = Math.max(iosInputUntilRef.current, performance.now() + USER_SCROLL_TAIL_MS);
       releasePrepend();
       return true;
+    };
+
+    const advanceMissingAnchorScroll = (prevScrollTop: number) => {
+      if (!state) return;
+      const applied = root.scrollTop - prevScrollTop;
+      state.heldScrollTop = root.scrollTop;
+      state.heldViewportDocTop += applied;
+      if (state.backup) state.backup.heldViewportDocTop += applied;
     };
 
     const gateway = installSingleOwnerScrollByGateway(root, (topDelta, nativeScrollBy) => {
@@ -423,28 +473,28 @@ export function useTimelineReadingAnchor(root: HTMLElement | null) {
       }
       const prevScrollTop = root.scrollTop;
       nativeScrollBy(topDelta);
-      if (isPrepend && state) {
-        const applied = root.scrollTop - prevScrollTop;
-        state.heldScrollTop = root.scrollTop;
-        state.heldViewportDocTop += applied;
-        if (state.backup) state.backup.heldViewportDocTop += applied;
-      } else if (!isPrepend) {
-        captureCurrent();
-      }
+      if (isPrepend) advanceMissingAnchorScroll(prevScrollTop);
+      else captureCurrent();
     });
 
     const applyLayoutCorrection = (correction: number) => {
       const { applied, clamped, hitBound } = gateway.applyScrollDelta(correction);
-      if (isPrepend) {
-        lastActivityAt = performance.now();
-        if (!clamped || correction >= 0) {
-          prependCorrected = true;
-          activeUncorrectedSnapshotRef.current = null;
-        }
-      }
-      if (state && !hitBound) {
-        state.heldScrollTop = root.scrollTop;
-        state.heldViewportDocTop += applied;
+      if (isPrepend) lastActivityAt = performance.now();
+      const plan = traPlanLayoutCorrectionState(
+        correction,
+        applied,
+        clamped,
+        hitBound,
+        isPrepend,
+        prependCorrected,
+        root.scrollTop,
+        state?.heldViewportDocTop ?? 0,
+      );
+      prependCorrected = plan.nextPrependCorrected;
+      if (plan.clearUncorrected) activeUncorrectedSnapshotRef.current = null;
+      if (state && plan.advanceByApplied) {
+        state.heldScrollTop = plan.nextHeldScrollTop;
+        state.heldViewportDocTop = plan.nextHeldViewportDocTop;
         syncBackupBaseline();
       } else {
         settleBaseline();
@@ -452,22 +502,30 @@ export function useTimelineReadingAnchor(root: HTMLElement | null) {
     };
 
     const creditBrowserBottomClamp = (sample: { scrollDelta: number; layoutDelta: number }): boolean => {
-      if (!state || sample.scrollDelta > -0.5 || sample.layoutDelta > -0.5) return false;
-      const maxScrollTop = Math.max(0, root.scrollHeight - root.clientHeight);
-      const atClampBound = root.scrollTop >= maxScrollTop - 1 && state.heldScrollTop > maxScrollTop + 0.5;
-      const passiveShrinkClamp = isPrepend && !userInputDuringPrepend && sample.scrollDelta >= sample.layoutDelta - 2;
-      if (!atClampBound && !passiveShrinkClamp) return false;
-      const clampedDelta = root.scrollTop - state.heldScrollTop;
-      state.heldScrollTop = root.scrollTop;
-      state.heldViewportDocTop += clampedDelta;
-      if (state.backup) state.backup.heldViewportDocTop += clampedDelta;
-      sample.scrollDelta = 0;
-      sample.layoutDelta -= clampedDelta;
+      if (!state) return false;
+      const res = traCreditBrowserBottomClamp(
+        root.scrollTop,
+        root.scrollHeight,
+        root.clientHeight,
+        state.heldScrollTop,
+        state.heldViewportDocTop,
+        sample.scrollDelta,
+        sample.layoutDelta,
+        isPrepend,
+        userInputDuringPrepend,
+      );
+      if (!res.credited) return false;
+      state.heldScrollTop = res.nextHeldScrollTop;
+      state.heldViewportDocTop = res.nextHeldViewportDocTop;
+      if (state.backup) state.backup.heldViewportDocTop += res.clampedDelta;
+      sample.scrollDelta = res.nextScrollDelta;
+      sample.layoutDelta = res.nextLayoutDelta;
       return true;
     };
 
     const reconcileLayout = () => {
-      if (activeModeRef.current !== mode || releaseIfIosPrependScrolled()) return;
+      if (activeModeRef.current !== mode) return;
+      if (releaseIfIosPrependScrolled()) return;
       const now = performance.now();
       if (isPrepend && now - lastInputAt > READING_ANCHOR_MAX_MS) {
         releasePrepend();
@@ -477,6 +535,7 @@ export function useTimelineReadingAnchor(root: HTMLElement | null) {
       if (!sample || !state) return;
       if (isPrepend) lastActivityAt = now;
       creditBrowserBottomClamp(sample);
+
       const blockWriteDuringScroll = isIosUserScrolling(now);
       const plan = scrollPlanReadingCompensate({
         layoutDelta: sample.layoutDelta,
@@ -484,22 +543,32 @@ export function useTimelineReadingAnchor(root: HTMLElement | null) {
         blockWriteDuringScroll,
         pendingPrepend: isPrepend,
       });
-      if (plan.action === "noop") {
-        if (isPrepend && !prependCorrected) {
-          prependCorrected = true;
-          activeUncorrectedSnapshotRef.current = null;
-        }
-      } else if (plan.action === "apply_layout") {
-        applyLayoutCorrection(plan.correction);
-        if (plan.captureAfter) scheduleIdleRecapture(now);
-      } else {
-        settleBaseline(sample);
-        if (plan.action === "capture_current" && blockWriteDuringScroll) scheduleIdleRecapture(now);
+
+      switch (plan.action) {
+        case "noop":
+          if (isPrepend && !prependCorrected) {
+            prependCorrected = true;
+            activeUncorrectedSnapshotRef.current = null;
+          }
+          return;
+        case "capture_current":
+          settleBaseline(sample);
+          if (blockWriteDuringScroll) scheduleIdleRecapture(now);
+          return;
+        case "apply_layout":
+          applyLayoutCorrection(plan.correction);
+          if (plan.captureAfter) scheduleIdleRecapture(now);
+          return;
+        case "update_baseline":
+          settleBaseline(sample);
+          return;
       }
     };
 
     const onScroll = (event?: Event) => {
-      if ((event?.target && event.target !== root) || activeModeRef.current !== mode || releaseIfIosPrependScrolled()) return;
+      if (event && event.target && event.target !== root) return;
+      if (activeModeRef.current !== mode) return;
+      if (releaseIfIosPrependScrolled()) return;
       const now = performance.now();
       const blockWriteDuringScroll = isIosUserScrolling(now);
       if (blockWriteDuringScroll) {
@@ -522,27 +591,45 @@ export function useTimelineReadingAnchor(root: HTMLElement | null) {
         blockWriteDuringScroll,
         pendingPrepend: isPrepend,
       });
-      if (plan.action === "apply_layout") applyLayoutCorrection(plan.correction);
-      else if (plan.action === "settle_held") settleBaseline(sample);
-      else if (plan.action === "capture_current") {
-        settleBaseline(sample);
-        if (!isPrepend) scheduleIdleRecapture(now);
+
+      switch (plan.action) {
+        case "noop":
+          return;
+        case "apply_layout":
+          applyLayoutCorrection(plan.correction);
+          return;
+        case "settle_held":
+          settleBaseline(sample);
+          return;
+        case "capture_current":
+          settleBaseline(sample);
+          if (!isPrepend) scheduleIdleRecapture(now);
+          return;
       }
     };
 
     const onUserInput = (event: Event) => {
-      if (event.type === "pointermove" && (event as PointerEvent).buttons === 0) return;
       const now = performance.now();
-      if (event.type === "pointerdown") pointerHeld = true;
-      if (event.type === "touchstart" || event.type === "touchmove") touchHeld = true;
-      if (SCROLLING_MOVES_NO_ROWS && event.type !== "keydown") {
-        iosInputUntilRef.current = Math.max(iosInputUntilRef.current, now + USER_SCROLL_TAIL_MS);
-        if (isPrepend) {
-          releasePrepend();
-          return;
-        }
+      const plan = traPlanUserInput(
+        event.type,
+        event.type === "pointermove" ? (event as PointerEvent).buttons : 1,
+        now,
+        pointerHeld,
+        touchHeld,
+        iosInputUntilRef.current,
+        SCROLLING_MOVES_NO_ROWS,
+        isPrepend,
+        USER_SCROLL_TAIL_MS,
+      );
+      if (plan.ignore) return;
+      pointerHeld = plan.nextPointerHeld;
+      touchHeld = plan.nextTouchHeld;
+      iosInputUntilRef.current = plan.nextIosInputUntil;
+      if (plan.shouldReleasePrepend) {
+        releasePrepend();
+        return;
       }
-      if (isPrepend) {
+      if (plan.markPrependInput) {
         userInputDuringPrepend = true;
         lastActivityAt = now;
         lastInputAt = now;
@@ -554,18 +641,31 @@ export function useTimelineReadingAnchor(root: HTMLElement | null) {
     const onPointerRelease = () => {
       if (!pointerHeld) return;
       pointerHeld = false;
-      if (SCROLLING_MOVES_NO_ROWS) iosInputUntilRef.current = Math.max(iosInputUntilRef.current, performance.now() + USER_SCROLL_TAIL_MS);
+      if (SCROLLING_MOVES_NO_ROWS) {
+        iosInputUntilRef.current = Math.max(iosInputUntilRef.current, performance.now() + USER_SCROLL_TAIL_MS);
+      }
     };
     const onTouchRelease = (event: Event) => {
-      if (!touchHeld || (event as TouchEvent).touches?.length) return;
+      if (!touchHeld) return;
+      const touches = (event as TouchEvent).touches;
+      if (touches && touches.length > 0) return;
       touchHeld = false;
-      if (SCROLLING_MOVES_NO_ROWS) iosInputUntilRef.current = Math.max(iosInputUntilRef.current, performance.now() + USER_SCROLL_TAIL_MS);
+      if (SCROLLING_MOVES_NO_ROWS) {
+        iosInputUntilRef.current = Math.max(iosInputUntilRef.current, performance.now() + USER_SCROLL_TAIL_MS);
+      }
     };
 
     if (isPrepend && prependConfig) {
-      const resolvedRowId = prependConfig.resolveRowId ? prependConfig.resolveRowId(prependConfig.snapshot.rowId) : prependConfig.snapshot.rowId;
-      state = snapshotToAnchorState(prependConfig.snapshot, resolvedRowId);
-      activeUncorrectedSnapshotRef.current = { ...prependConfig.snapshot, rowId: resolvedRowId };
+      const snap = prependConfig.snapshot;
+      const resolvedRowId = prependConfig.resolveRowId ? prependConfig.resolveRowId(snap.rowId) : snap.rowId;
+      state = {
+        rowId: resolvedRowId,
+        heldViewportDocTop: snap.heldViewportDocTop,
+        heldScrollTop: snap.heldScrollTop,
+        desiredOffset: snap.offset,
+        backup: snap.backup,
+      };
+      activeUncorrectedSnapshotRef.current = { ...snap, rowId: resolvedRowId };
     } else {
       captureCurrent();
     }
@@ -575,7 +675,9 @@ export function useTimelineReadingAnchor(root: HTMLElement | null) {
       if (isPrepend || activeModeRef.current !== "reading") return;
       const target = event.target as HTMLElement | null;
       if (!target?.isContentEditable && target?.tagName !== "TEXTAREA" && target?.tagName !== "INPUT") return;
-      const focusedRow = typeof target.closest === "function" ? target.closest<HTMLElement>("[id^='message:']") : null;
+      const focusedRow = target && typeof target.closest === "function"
+        ? target.closest<HTMLElement>("[id^='message:']")
+        : null;
       if (!focusedRow || !root.contains(focusedRow)) return;
       const prevRowId = state?.rowId ?? "";
       const nextState = captureCurrent(focusedRow);
@@ -585,66 +687,89 @@ export function useTimelineReadingAnchor(root: HTMLElement | null) {
       }
     };
 
+    const scrollListenTarget: HTMLElement = root.parentElement ?? root;
+    scrollListenTarget.addEventListener("scroll", onScroll, { passive: true, capture: true });
+    root.addEventListener("focusin", onFocusIn);
+    const inputEvents = ["wheel", "touchstart", "touchmove", "keydown", "pointerdown"] as const;
+    for (const event of inputEvents) root.addEventListener(event, onUserInput, { passive: true });
     const ownerWindow = root.ownerDocument?.defaultView;
-    const unbindListeners = [
-      listenEvents(root.parentElement ?? root, ["scroll"], onScroll, { passive: true, capture: true }),
-      listenEvents(root, ["focusin"], onFocusIn as EventListener, {}),
-      listenEvents(root, INPUT_EVENTS, onUserInput, { passive: true }),
-      listenEvents(ownerWindow, ["pointerup", "pointercancel"], onPointerRelease, { passive: true }),
-      listenEvents(ownerWindow, ["touchend", "touchcancel"], onTouchRelease, { passive: true }),
-    ];
+    ownerWindow?.addEventListener("pointerup", onPointerRelease, { passive: true });
+    ownerWindow?.addEventListener("pointercancel", onPointerRelease, { passive: true });
+    ownerWindow?.addEventListener("touchend", onTouchRelease, { passive: true });
+    ownerWindow?.addEventListener("touchcancel", onTouchRelease, { passive: true });
 
     const scheduleSettle = () => {
+      const idle = performance.now() - lastActivityAt;
       settleTimer = setTimeout(() => {
         settleTimer = null;
         if (activeModeRef.current !== "prepend") return;
         const now = performance.now();
-        if (state && now - lastInputAt <= READING_ANCHOR_MAX_MS) {
-          const content = resolveContent();
-          if (content && Math.abs((root.scrollTop + content.getBoundingClientRect().top) - state.heldViewportDocTop) >= 0.5 && !isIosUserScrolling(now)) {
-            reconcileLayout();
-            scheduleSettle();
-            return;
-          }
-        }
-        if (now - lastActivityAt < READING_ANCHOR_SETTLE_MS) {
+        const content = state ? resolveContent() : null;
+        const layoutDelta = content && state
+          ? (root.scrollTop + content.getBoundingClientRect().top) - state.heldViewportDocTop
+          : 0;
+        const plan = traPlanSettleTick(
+          now,
+          lastActivityAt,
+          lastInputAt,
+          READING_ANCHOR_MAX_MS,
+          READING_ANCHOR_SETTLE_MS,
+          Boolean(content),
+          layoutDelta,
+          isIosUserScrolling(now),
+          inputNeedsPaint,
+        );
+        if (plan.action === "reconcile_and_reschedule") {
+          reconcileLayout();
           scheduleSettle();
           return;
         }
-        if (!inputNeedsPaint) {
-          releasePrepend();
+        if (plan.action === "reschedule") {
+          scheduleSettle();
           return;
         }
-        inputNeedsPaint = false;
-        settleFrame = requestAnimationFrame(() => {
+        if (plan.action === "paint_then_reschedule") {
+          inputNeedsPaint = false;
           settleFrame = requestAnimationFrame(() => {
-            settleFrame = null;
-            scheduleSettle();
+            settleFrame = requestAnimationFrame(() => {
+              settleFrame = null;
+              scheduleSettle();
+            });
           });
-        });
-      }, Math.max(0, READING_ANCHOR_SETTLE_MS - (performance.now() - lastActivityAt)));
+          return;
+        }
+        releasePrepend();
+      }, Math.max(0, READING_ANCHOR_SETTLE_MS - idle));
     };
+
     if (isPrepend) {
       scheduleSettle();
       deadlineTimer = setTimeout(releasePrepend, READING_ANCHOR_MAX_MS);
     }
 
-    sessionRef.current = {
-      reconcile: reconcileLayout,
-      applyScrollDelta: gateway.applyScrollDelta,
-      syncBaseline: () => {
-        if (state && resolveContent()) settleBaseline();
-        else if (!isPrepend) captureCurrent();
-      },
-      dispose: () => {
-        clearIdleRecapture();
-        if (settleTimer !== null) clearTimeout(settleTimer);
-        if (settleFrame !== null) cancelAnimationFrame(settleFrame);
-        if (deadlineTimer !== null) clearTimeout(deadlineTimer);
-        gateway.dispose();
-        stopFollowing();
-        for (const unbind of unbindListeners) unbind();
-      },
+    sessionReconcileRef.current = reconcileLayout;
+    sessionApplyScrollDeltaRef.current = gateway.applyScrollDelta;
+    sessionSyncBaselineRef.current = () => {
+      if (state && resolveContent()) {
+        settleBaseline();
+        return;
+      }
+      if (!isPrepend) captureCurrent();
+    };
+    sessionDisposeRef.current = () => {
+      clearIdleRecapture();
+      if (settleTimer !== null) clearTimeout(settleTimer);
+      if (settleFrame !== null) cancelAnimationFrame(settleFrame);
+      if (deadlineTimer !== null) clearTimeout(deadlineTimer);
+      gateway.dispose();
+      stopFollowing();
+      scrollListenTarget.removeEventListener("scroll", onScroll, true);
+      root.removeEventListener("focusin", onFocusIn);
+      for (const event of inputEvents) root.removeEventListener(event, onUserInput);
+      ownerWindow?.removeEventListener("pointerup", onPointerRelease);
+      ownerWindow?.removeEventListener("pointercancel", onPointerRelease);
+      ownerWindow?.removeEventListener("touchend", onTouchRelease);
+      ownerWindow?.removeEventListener("touchcancel", onTouchRelease);
     };
   }, [root, stopSession]);
 
@@ -662,16 +787,20 @@ export function useTimelineReadingAnchor(root: HTMLElement | null) {
     if (activeModeRef.current === "idle") startUnifiedSession("reading");
   }, [startUnifiedSession, stopSession]);
 
-  const reconcile = useCallback(() => { sessionRef.current?.reconcile(); }, []);
+  const reconcile = useCallback(() => {
+    sessionReconcileRef.current?.();
+  }, []);
 
   const snapshot = useCallback((key: unknown) => {
-    if (!root || pendingRef.current?.key === key) return;
+    if (!root) return;
+    if (pendingRef.current?.key === key) return;
     const snap = activeUncorrectedSnapshotRef.current ?? captureReadingAnchorSnapshot(root);
     pendingRef.current = snap ? { key, snapshot: snap } : null;
   }, [root]);
 
   const snapshotHeaderShift = useCallback((key: unknown) => {
-    if (!root || pendingHeaderShiftRef.current?.key === key) return;
+    if (!root) return;
+    if (pendingHeaderShiftRef.current?.key === key) return;
     const snap = captureReadingAnchorSnapshot(root);
     pendingHeaderShiftRef.current = snap ? { key, snapshot: snap } : null;
   }, [root]);
@@ -682,20 +811,24 @@ export function useTimelineReadingAnchor(root: HTMLElement | null) {
     if (!root || !pending || pending.key !== key) return 0;
     const content = readingAnchorContent(root, pending.snapshot.rowId);
     if (!content) return 0;
-    const viewportShift = content.getBoundingClientRect().top - (pending.snapshot.heldViewportDocTop - pending.snapshot.heldScrollTop);
-    if (Math.abs(viewportShift) < 0.5) {
-      sessionRef.current?.syncBaseline(0, false);
+    const shift = traComputeHeaderShift(
+      pending.snapshot.heldViewportDocTop,
+      pending.snapshot.heldScrollTop,
+      content.getBoundingClientRect().top,
+    );
+    if (!shift.shouldApply) {
+      sessionSyncBaselineRef.current?.(0, false);
       return 0;
     }
-    const { applied, clamped } = sessionRef.current
-      ? sessionRef.current.applyScrollDelta(viewportShift)
+    const { applied, clamped } = sessionApplyScrollDeltaRef.current
+      ? sessionApplyScrollDeltaRef.current(shift.viewportShift)
       : (() => {
           const before = root.scrollTop;
-          root.scrollTop += viewportShift;
+          root.scrollTop += shift.viewportShift;
           const actual = root.scrollTop - before;
-          return { applied: actual, clamped: Math.abs(viewportShift - actual) >= 1 };
+          return { applied: actual, clamped: Math.abs(shift.viewportShift - actual) >= 1 };
         })();
-    sessionRef.current?.syncBaseline(applied, clamped);
+    sessionSyncBaselineRef.current?.(applied, clamped);
     return applied;
   }, [root]);
 
@@ -704,7 +837,7 @@ export function useTimelineReadingAnchor(root: HTMLElement | null) {
     options?: {
       resolveRowId?: (rowId: string) => string;
       onMissingAnchor?: (rowId: string, offset: number) => void;
-      expectedHeaderShrinkPx?: number
+      expectedHeaderShrinkPx?: number;
     },
   ) => {
     const pending = pendingRef.current;
@@ -735,43 +868,44 @@ export function useTimelineReadingAnchor(root: HTMLElement | null) {
       nativeScrollBy(topDelta);
       release();
     });
+
     const correctLayout = () => {
       if (activeModeRef.current !== "hold") return;
-      const cur = readingAnchorContent(root, rowId);
-      if (!cur) {
+      const currentContent = readingAnchorContent(root, rowId);
+      if (!currentContent) {
         release();
         return;
       }
-      const layoutDelta = (root.scrollTop + cur.getBoundingClientRect().top) - heldViewportDocTop;
-      if (Math.abs(layoutDelta) >= 0.5) gateway.applyScrollDelta(layoutDelta);
+      const delta = traPlanHoldLayoutDelta(root.scrollTop, currentContent.getBoundingClientRect().top, heldViewportDocTop);
+      if (delta.shouldApply) gateway.applyScrollDelta(delta.layoutDelta);
       heldScrollTop = root.scrollTop;
-      heldViewportDocTop = heldScrollTop + cur.getBoundingClientRect().top;
+      heldViewportDocTop = heldScrollTop + currentContent.getBoundingClientRect().top;
     };
-    const onScroll = () => {
-      if (activeModeRef.current === "hold" && Math.abs(root.scrollTop - heldScrollTop) >= 0.5) release();
-    };
-    const stopFollowing = followTimelineLayout(root, rowId, correctLayout, "full");
-    const unbindScroll = listenEvents(root, ["scroll"], onScroll, { passive: true, capture: true });
-    const unbindReader = listenEvents(root.ownerDocument, HOLD_READER_EVENTS, release, {
-      passive: true,
-      capture: true,
-    });
 
-    sessionRef.current = {
-      reconcile: correctLayout,
-      applyScrollDelta: gateway.applyScrollDelta,
-      syncBaseline: () => {
-        const cur = readingAnchorContent(root, rowId);
-        if (!cur) return;
-        heldScrollTop = root.scrollTop;
-        heldViewportDocTop = heldScrollTop + cur.getBoundingClientRect().top;
-      },
-      dispose: () => {
-        gateway.dispose();
-        stopFollowing();
-        unbindScroll();
-        unbindReader();
-      },
+    const onScroll = () => {
+      if (activeModeRef.current !== "hold") return;
+      if (Math.abs(root.scrollTop - heldScrollTop) >= 0.5) release();
+    };
+
+    const stopFollowing = followTimelineLayout(root, rowId, correctLayout, "full");
+    root.addEventListener("scroll", onScroll, { passive: true, capture: true });
+    const page = root.ownerDocument;
+    const readerEvents = ["wheel", "touchstart", "keydown", "pointerdown"] as const;
+    for (const event of readerEvents) page.addEventListener(event, release, { passive: true, capture: true });
+
+    sessionReconcileRef.current = correctLayout;
+    sessionApplyScrollDeltaRef.current = gateway.applyScrollDelta;
+    sessionSyncBaselineRef.current = () => {
+      const currentContent = readingAnchorContent(root, rowId);
+      if (!currentContent) return;
+      heldScrollTop = root.scrollTop;
+      heldViewportDocTop = heldScrollTop + currentContent.getBoundingClientRect().top;
+    };
+    sessionDisposeRef.current = () => {
+      gateway.dispose();
+      stopFollowing();
+      root.removeEventListener("scroll", onScroll, true);
+      for (const event of readerEvents) page.removeEventListener(event, release, true);
     };
   }, [release, root, stopSession]);
 

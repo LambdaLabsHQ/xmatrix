@@ -1,0 +1,464 @@
+// Generated using `moon info`, DON'T EDIT IT
+package "xmatrix/db_mbt/control_models"
+
+// Values
+pub fn activation_may_claim_epoch(Bool, String?, Double, Double) -> Bool
+
+pub fn apply_channel_metadata_patch_json(String, String, String, String?, String) -> ChannelMetadataPatchResult
+
+pub fn build_archive_stop_targets_json(String) -> String
+
+pub fn build_unanswered_spawn_reports_json(String, String, String, String, String, Double, String) -> UnansweredSpawnReportsResult
+
+pub fn clamp_block_query_limit(Bool, Double, Int32, Int32) -> Int32
+
+pub fn classify_machine_action(String, String) -> MachineActionFlags
+
+pub fn classify_page_exposure_profile(Bool, Bool, Bool, FixedArray[String], FixedArray[String]) -> ExposureProfileResult
+
+pub fn collect_sorted_unique_ids(String, FixedArray[String]) -> FixedArray[String]
+
+pub fn compute_channel_name_storage_key(String, String) -> String
+
+pub fn decide_accept_space_invite(String, Bool, Double, Double, Bool, Double, Double, String?, String, Bool, Bool, Bool) -> AcceptSpaceInviteDecision
+
+pub fn decide_activation_advance(String, String, Double) -> ActivationAdvanceDecision
+
+pub fn decide_activation_begin(String, Int32, Bool, String?, String?, String?, Double, String?, String, String, Double, Double, Bool) -> ActivationBeginDecision
+
+pub fn decide_activation_prepare(String, String, Double, Int32) -> ActivationPrepareDecision
+
+pub fn decide_block_actor_ref(String, String?, String?) -> BlockActorDecision
+
+pub fn decide_channel_access_mutation(String, String, String, String, Bool, String?, String?, Bool, Bool, Double, Bool, Double) -> ChannelAccessMutationDecision
+
+pub fn decide_channel_configure_preflight(Bool, String?, Double, Bool, Double, String?, Bool, Bool, Bool, Bool, Bool, Bool, Double, Bool, Bool, Bool, Bool, Double, Double) -> ControlGateResult
+
+pub fn decide_container_position(String?, String?, Double, String?, String, Bool, String?, String?, String?, String?) -> ContainerPositionDecision
+
+pub fn decide_create_channel_checks(Bool, Bool, Bool, String?, String?, String) -> CreateChannelChecksDecision
+
+pub fn decide_cross_space_transfer_gate(Bool, String?, String?, String?, String?, Bool, Bool, String, String, String, Bool, Bool, Int32) -> ControlGateResult
+
+pub fn decide_edit_block_content_policy(Bool, Bool, Bool, Bool, Bool, String, String, String, String, String, String, String, Bool, Double, Double, String, Bool) -> EditBlockPolicyDecision
+
+pub fn decide_inline_lease_target(String, Bool, Bool, Double, Bool, Int32, Bool, String?, Double, FixedArray[String]) -> InlineLeaseDecision
+
+pub fn decide_join_open_space(Bool, Bool, String?, Bool) -> JoinOpenSpaceDecision
+
+pub fn decide_machine_pre_commit_guard(String, Bool, String?, String?, String?, String?, Double, String, String, String, Bool, Bool, Double, Bool, String?, String?, String?, String, String?) -> PreCommitDaemonDecision
+
+pub fn decide_member_creation_policy(String?, String?, Bool, Double, Bool, String?, String?, Double) -> MemberCreationPolicyDecision
+
+pub fn decide_membership_route_payload(Bool, Double, String?, String?, Bool, Double, String?) -> MembershipRoutePayload
+
+pub fn decide_place_block_policy(Bool, Bool, Bool, Bool, Bool, Int32, Int32) -> ControlGateResult
+
+pub fn decide_space_member_mutation(String, String, String, Bool, Double, Bool, String?, Double, Bool, Bool) -> SpaceMemberMutationDecision
+
+pub fn decide_space_mutation_policy(String, Bool, Double, Double, String?, Bool, String?, String, String, Bool, String?, String?) -> SpaceMutationPolicyDecision
+
+pub fn decide_space_restore_policy(Bool, String?, String?, String, FixedArray[String], FixedArray[String], FixedArray[String]) -> SpaceRestoreDecision
+
+pub fn decide_transfer_home_access(Bool, Bool, Bool, Bool, Bool) -> TransferAccessDecision
+
+pub fn decide_transfer_home_widening_and_cap(Bool, String?, String, String, Bool, Bool, Bool, Int32, Bool, Int32) -> ControlGateResult
+
+pub fn decide_transfer_proposal_replay(Bool, String?, String?, Bool, String?, String?, String, String, String, String) -> TransferProposalReplayDecision
+
+pub fn deduplicate_resource_history_buckets(FixedArray[Double]) -> ResourceHistoryBucketResult
+
+pub fn evaluate_machine_lease_fence(String, String, Double, Bool, String, Double, Double, String, String?, Double, Double, Bool, String, Double, Double, Double, Double, Double) -> LeaseFenceResult
+
+pub fn evaluate_transfer_exposure_widening(String, String, String, String, Bool, Bool, FixedArray[String], FixedArray[String]) -> ExposureWideningResult
+
+pub fn extract_block_body_text(String?, String?, String?) -> String
+
+pub fn extract_deleted_channel_versions_json(FixedArray[String], String, Double) -> String
+
+pub fn filter_block_search_indices(FixedArray[String], FixedArray[String], Int32) -> FixedArray[Int32]
+
+pub fn intersect_user_ids(FixedArray[String], FixedArray[String]) -> FixedArray[String]
+
+pub fn is_full_sha256_hex(String) -> Bool
+
+pub fn is_host_derived_machine_id(String) -> Bool
+
+pub fn is_valid_machine_command_type(String) -> Bool
+
+pub fn merge_daemon_commit_metadata_json(Bool, String?, String?, String?, String?, Double, Double) -> String
+
+pub fn merge_space_deletions_json(String) -> String
+
+pub fn normalize_block_author_kind(String?) -> String
+
+pub fn normalize_block_container_kind(String?) -> String
+
+pub fn normalize_block_heading_slug(String?) -> String?
+
+pub fn normalize_block_role(Bool, String?, String) -> String?
+
+pub fn normalize_space_flow_limit(Bool, Double, Int32, Int32) -> Int32
+
+pub fn normalize_text_task_targets(FixedArray[String], FixedArray[String], Int32) -> TextTaskTargetBatch
+
+pub fn normalize_unified_block_kind(String?, String) -> String
+
+pub fn parse_block_search_terms(String, Int32) -> FixedArray[String]
+
+pub fn partition_channel_public_routes_json(String) -> String
+
+pub fn plan_machine_snapshot_routes(String, Double, Bool, Double, Double) -> SnapshotRoutesPlan
+
+pub fn prepare_daemon_commit_plan(String, Bool, String?, Bool, String?, String?) -> DaemonCommitPlan
+
+pub fn project_activation_receipt_json(String, String?) -> String
+
+pub fn project_authorized_blocks_json(String, Bool, String, String, String?) -> String
+
+pub fn project_daemon_row_json(String, String, String, String?, String?) -> String
+
+pub fn project_event_row_json(String, String) -> String
+
+pub fn project_join_requests_page_json(String, String, Int32) -> String
+
+pub fn project_placement_row_json(String, String, String, String?) -> String
+
+pub fn project_space_flows_json(String, Bool) -> String
+
+pub fn required_harness_capabilities(String, String, Bool, Bool) -> FixedArray[HarnessCapabilityCheck]
+
+pub fn resolve_page_restriction_chain(FixedArray[String], FixedArray[String], FixedArray[String], String) -> PageRestrictionChainResult
+
+pub fn serialize_channel_json(String, String?, String?, String, String, Double, Double, FixedArray[String], String, String, String) -> SerializeChannelResult
+
+pub fn serialize_space_json(String, String, String?, String?, Bool, Double) -> String
+
+pub fn should_store_machine_replay(Bool, String, String?, Bool) -> Bool
+
+pub fn utf8_prefix_upper_bound(String) -> String?
+
+pub fn validate_block_bounded_text(String, Int32) -> String?
+
+pub fn validate_command_status_match_json(String, String, String, String) -> Bool
+
+pub fn validate_exact_command_result_json(String, String, String, String, String, String, FixedArray[String], String?) -> ExactResultCheck
+
+pub fn validate_issue_sleep_or_recover_payload(String, String) -> ControlGateResult
+
+pub fn validate_machine_issue_batch_uniqueness(FixedArray[String], FixedArray[String], Int32) -> ControlGateResult
+
+pub fn validate_machine_principal(String, String, String, String?, String?, String?, String?, String?) -> ControlGateResult
+
+pub fn validate_machine_status_batch_ids(FixedArray[String], Int32) -> ControlGateResult
+
+pub fn validate_metadata_history_bounds(Bool, Double, Bool, Double, Double) -> ControlGateResult
+
+pub fn validate_renew_expected_json(String, String) -> ControlGateResult
+
+pub fn validate_space_expected_version(Bool, Double, Int32) -> ControlGateResult
+
+pub fn validate_space_invite_limits(Bool, Double, Bool, Double) -> ControlGateResult
+
+pub fn validate_space_page_limit(Bool, Double, Int32) -> SpacePageLimitResult
+
+pub fn verify_activation_db_evidence(FixedArray[String], FixedArray[String], String, String, String) -> ControlGateResult
+
+pub fn verify_move_tree_snapshot(FixedArray[String], FixedArray[Double], FixedArray[String], FixedArray[Double]) -> Bool
+
+// Errors
+
+// Types and methods
+pub(all) struct AcceptSpaceInviteDecision {
+  decision : String
+  next_status : String
+  next_use_count : Double
+  error_code : String?
+  error_status : Int32
+  error_message : String?
+}
+
+pub(all) struct ActivationAdvanceDecision {
+  decision : String
+  next_phase : String
+  needs_daemon_fence : Bool
+  receipt_id : String
+  receipt_column : String?
+  error_code : String?
+  error_status : Int32
+  error_message : String?
+}
+
+pub(all) struct ActivationBeginDecision {
+  decision : String
+  error_code : String?
+  error_status : Int32
+  error_message : String?
+}
+
+pub(all) struct ActivationPrepareDecision {
+  decision : String
+  adopted_run_ids : FixedArray[String]
+  terminal_run_ids : FixedArray[String]
+  receipt_id : String?
+  error_code : String?
+  error_status : Int32
+  error_message : String?
+}
+
+pub(all) struct BlockActorDecision {
+  ok : Bool
+  actor_kind : String
+  actor_id : String
+  label : String?
+  error_code : String?
+  error_status : Int32
+  error_message : String?
+}
+
+pub(all) struct ChannelAccessMutationDecision {
+  ok : Bool
+  expected_version : Double
+  entity_version : Double
+  change_kind : String
+  error_code : String?
+  error_status : Int32
+  error_message : String?
+}
+
+pub(all) struct ChannelMetadataPatchResult {
+  ok : Bool
+  next_name : String
+  metadata_json : String
+  error_code : String?
+  error_status : Int32
+  error_message : String?
+}
+
+pub(all) struct ContainerPositionDecision {
+  ok : Bool
+  position : String
+  parent_block_id : String?
+  local_sequence : Double
+  target_kind : String?
+  target_block_id : String?
+  error_code : String?
+  error_status : Int32
+  error_message : String?
+}
+
+pub(all) struct ControlGateResult {
+  ok : Bool
+  error_code : String?
+  error_status : Int32
+  error_message : String?
+  detail_json : String?
+}
+
+pub(all) struct CreateChannelChecksDecision {
+  ok : Bool
+  metadata_json : String
+  error_code : String?
+  error_status : Int32
+  error_message : String?
+}
+
+pub(all) struct DaemonCommitPlan {
+  skip_update : Bool
+  status : String
+  updates_metadata : Bool
+  increment_epoch : Int32
+  ensure_machine_name : Bool
+  replace_capabilities : Bool
+  host_name : String?
+  display_name : String?
+}
+
+pub(all) struct EditBlockPolicyDecision {
+  ok : Bool
+  mode : String
+  error_code : String?
+  error_status : Int32
+  error_message : String?
+  detail_json : String?
+}
+
+pub(all) struct ExactResultCheck {
+  ok : Bool
+  reason : String?
+  message : String?
+}
+
+pub(all) struct ExposureProfileResult {
+  level : String
+  is_restricted : Bool
+  is_published : Bool
+  has_guests : Bool
+  grantee_keys : FixedArray[String]
+}
+
+pub(all) struct ExposureWideningResult {
+  widens : Bool
+  reason : String?
+}
+
+pub(all) struct HarnessCapabilityCheck {
+  query_name : String
+  capability : String
+  message : String
+}
+
+pub(all) struct InlineLeaseDecision {
+  eligible : Bool
+  connection_epoch : Double
+  lease_ms : Int32
+}
+
+pub(all) struct JoinOpenSpaceDecision {
+  decision : String
+  error_code : String?
+  error_status : Int32
+  error_message : String?
+}
+
+pub(all) struct LeaseFenceResult {
+  ok : Bool
+  reason : String?
+  message : String?
+  command_type : String?
+  has_timing : Bool
+  lease_window_ms : Int32
+  lease_expired_for_ms : Int32
+  command_age_ms : Int32
+}
+
+pub(all) struct MachineActionFlags {
+  valid : Bool
+  is_daemon_record : Bool
+  is_rehost : Bool
+  is_retired_refused : Bool
+  is_activation : Bool
+  requires_epoch : Bool
+  requires_registered_connect : Bool
+  requires_registered_activation : Bool
+  is_host_derived : Bool
+  is_minted_upgrade_required : Bool
+}
+
+pub(all) struct MemberCreationPolicyDecision {
+  ok : Bool
+  expected_version : Double
+  next_version : Double
+  agent_creation : String
+  automation_creation : String
+  error_code : String?
+  error_status : Int32
+  error_message : String?
+}
+
+pub(all) struct MembershipRoutePayload {
+  ok : Bool
+  role : String
+  membership_version : Double
+  route_version : Double
+  state : String
+  updated_at : String
+}
+
+pub(all) struct PageRestrictionChainResult {
+  found : Bool
+  open_chain : FixedArray[String]
+  nearest_restricted_id : String?
+}
+
+pub(all) struct PreCommitDaemonDecision {
+  decision : String
+  host_id : String
+  error_code : String?
+  error_status : Int32
+  error_message : String?
+}
+
+pub(all) struct ResourceHistoryBucketResult {
+  minute_ms : FixedArray[Double]
+  best_indices : FixedArray[Int32]
+}
+
+pub(all) struct SerializeChannelResult {
+  ok : Bool
+  json : String
+  error_code : String?
+  error_status : Int32
+  error_message : String?
+}
+
+pub(all) struct SnapshotRoutesPlan {
+  reported_run_ids : FixedArray[String]
+  reconcile_from_ms : Double
+}
+
+pub(all) struct SpaceMemberMutationDecision {
+  ok : Bool
+  needs_admin : Bool
+  needs_seat_admission : Bool
+  expected_version : Double
+  entity_version : Double
+  change_kind : String
+  error_code : String?
+  error_status : Int32
+  error_message : String?
+}
+
+pub(all) struct SpaceMutationPolicyDecision {
+  decision : String
+  expected_version : Double
+  next_version : Double
+  error_code : String?
+  error_status : Int32
+  error_message : String?
+}
+
+pub(all) struct SpacePageLimitResult {
+  ok : Bool
+  limit : Int32
+  error_code : String?
+  error_status : Int32
+  error_message : String?
+}
+
+pub(all) struct SpaceRestoreDecision {
+  decision : String
+  error_code : String?
+  error_status : Int32
+  error_message : String?
+}
+
+pub(all) struct TextTaskTargetBatch {
+  owner_ids : FixedArray[String]
+  machine_ids : FixedArray[String]
+}
+
+pub(all) struct TransferAccessDecision {
+  ok : Bool
+  noop : Bool
+  error_code : String?
+  error_status : Int32
+  error_message : String?
+}
+
+pub(all) struct TransferProposalReplayDecision {
+  ok : Bool
+  reused : Bool
+  error_code : String?
+  error_status : Int32
+  error_message : String?
+}
+
+pub(all) struct UnansweredSpawnReportsResult {
+  reports_json : String
+  channel_ids : FixedArray[String]
+}
+
+// Type aliases
+
+// Traits

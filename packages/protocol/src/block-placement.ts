@@ -1,30 +1,19 @@
 import {
+  compareBlockOrderCore,
+  effectiveBlockPosition as mbtEffectiveBlockPosition,
+  findInsertPlacementTarget,
+  resolveAppendPlacementJson,
+  scanInsertPlacementBounds,
+} from "#mbt/page_presence_contracts";
+import {
   blockResolveOneLevelParent,
   blockResolveReplyIntentCode,
 } from "@xmatrix/core-mbt";
-import {
-  compareBytewise,
-  compareMessagePosition,
-  defaultMessagePosition,
-  messagePositionBetween,
-} from "./message-position.js";
+import { messagePositionBetween } from "./message-position.js";
 
 /**
  * Canonical block placement algebra shared by streaming, live inline editing,
  * pending outgoing rows, and committed PostgreSQL history (`order=position`).
- *
- * Design invariants (formally proved in `packages/core-mbt/mbt/block_placement.mbt`
- * via Z3 `moon prove`, with integration model tests in `block-placement-model-check.test.mjs`):
- *
- * 1. Single ordering truth: document order is `(effectiveBlockPosition, messageId)`
- *    using bytewise `COLLATE "C"` comparison. In-place edits never mutate
- *    `position`, `parentMessageId`, or `sentAt`.
- * 2. Stream-to-commit rank invariance: streaming replies, live inline insert
- *    editors, remote insert drafts, pending outgoing messages, and PostgreSQL
- *    `resolveBlockPlacement` all compute placement from the same `BlockPlacementIntent`
- *    and the same 1-level subtree rule.
- * 3. Attention != placement: working-cursor `blockId` / `anchorMessageId` only
- *    describes where an actor is attending; it never fabricates a block position.
  */
 
 export type BlockInsertMode = "after" | "under";
@@ -49,18 +38,11 @@ export interface BlockOrderNode {
 export interface ResolvedInMemoryPlacement {
   readonly kind: "insert" | "append";
   readonly resolvedParentId: string | undefined;
-  /** The document-order block immediately preceding the insertion point, if any. */
   readonly loBlockId: string | undefined;
   readonly loIndex: number;
   readonly loPosition: string | undefined;
   readonly hiPosition: string | undefined;
-  /** Exact array insertion index (`loIndex + 1`) inside `orderedBlocks`. */
   readonly insertIndex: number;
-  /**
-   * Synthetic Base-62 position key for mid-channel insertions (`hiPosition !== undefined`).
-   * `undefined` for tail insertions, matching PostgreSQL leaving `position = NULL` when
-   * `anchor.hi IS NULL` so `COALESCE(position, lpad(seq, 19, '0'))` stays canonical.
-   */
   readonly syntheticPosition: string | undefined;
   readonly saturated: boolean;
 }
@@ -73,60 +55,39 @@ export function effectiveBlockPosition(entry: {
   readonly position?: string | null;
   readonly sequence?: number;
 }): string | undefined {
-  if (typeof entry.position === "string" && entry.position.length > 0) {
-    return entry.position;
-  }
-  if (typeof entry.sequence === "number" && Number.isFinite(entry.sequence) && entry.sequence >= 1) {
-    return defaultMessagePosition(entry.sequence);
-  }
-  return undefined;
-}
-
-function nodeKeyId(node: Pick<BlockOrderNode, "messageId" | "id">): string {
-  return node.messageId || node.id || "";
+  const pos = typeof entry.position === "string" && entry.position.length > 0 ? entry.position : undefined;
+  const hasSeq = typeof entry.sequence === "number" && Number.isFinite(entry.sequence) && entry.sequence >= 1;
+  return mbtEffectiveBlockPosition(pos, hasSeq, hasSeq ? entry.sequence! : 0);
 }
 
 /**
  * Canonical total-order comparator for document blocks.
  * Matches PostgreSQL `(effective_position COLLATE "C", message_id COLLATE "C")`.
- * Unpositioned live tail rows sort strictly after positioned blocks.
  */
 export function compareBlockOrder(a: BlockOrderNode, b: BlockOrderNode): number {
   const posA = effectiveBlockPosition(a);
   const posB = effectiveBlockPosition(b);
-  if (posA !== undefined && posB !== undefined) {
-    return compareMessagePosition(
-      { position: posA, messageId: nodeKeyId(a) },
-      { position: posB, messageId: nodeKeyId(b) },
-    );
-  }
-  const tailLiveA = Boolean(a.writing) && posA === undefined;
-  const tailLiveB = Boolean(b.writing) && posB === undefined;
-  if (tailLiveA !== tailLiveB) return tailLiveA ? 1 : -1;
   const msA = a.sentAt ? Date.parse(a.sentAt) : Number.NaN;
   const msB = b.sentAt ? Date.parse(b.sentAt) : Number.NaN;
-  if (Number.isFinite(msA) && Number.isFinite(msB) && msA !== msB) {
-    return msA - msB;
-  }
-  return compareBytewise(nodeKeyId(a), nodeKeyId(b));
+  const hasMsA = Number.isFinite(msA);
+  const hasMsB = Number.isFinite(msB);
+  return compareBlockOrderCore(
+    posA,
+    posB,
+    a.messageId || a.id || "",
+    b.messageId || b.id || "",
+    Boolean(a.writing),
+    Boolean(b.writing),
+    hasMsA,
+    hasMsA ? msA : 0,
+    hasMsB,
+    hasMsB ? msB : 0,
+  );
 }
 
 /**
  * Resolves the exact insertion slot for `intent` in `orderedBlocks` (which must
  * be sorted by `compareBlockOrder`).
- *
- * Mirrors `packages/db/src/message-move.ts#resolveBlockPlacement` +
- * `allocateBlockPosition` verbatim:
- * - `mode === "under"`: `resolvedParentId = target.parent ?? target.id`; appends
- *   after `target` and all existing children of `resolvedParentId`.
- * - `mode === "after"` on a top-level block (`target.parent == null`):
- *   `resolvedParentId = undefined`; appends after `target` and its entire 1-level
- *   subtree so children remain contiguous beneath their parent.
- * - `mode === "after"` on a child block (`target.parent != null`):
- *   `resolvedParentId = target.parent`; inserts immediately after `target` as its
- *   next sibling child.
- * - Returns `undefined` when an `"insert"` target is not present in `orderedBlocks`
- *   (or when `intent.kind === "edit"`), so callers can handle fallback explicitly.
  */
 export function resolveBlockPlacementInMemory(
   orderedBlocks: readonly BlockOrderNode[],
@@ -137,40 +98,36 @@ export function resolveBlockPlacementInMemory(
   },
 ): ResolvedInMemoryPlacement | undefined {
   if (intent.kind === "edit") return undefined;
-  const excluded = options?.excludeMessageIds;
+  const orderedJson = JSON.stringify(orderedBlocks);
+  const excluded = options?.excludeMessageIds ? [...options.excludeMessageIds] : [];
 
   if (intent.kind === "append") {
-    let loIndex = -1;
-    for (let i = orderedBlocks.length - 1; i >= 0; i -= 1) {
-      const id = nodeKeyId(orderedBlocks[i]!);
-      if (excluded?.has(id)) continue;
-      loIndex = i;
-      break;
-    }
-    const loBlock = loIndex >= 0 ? orderedBlocks[loIndex] : undefined;
+    const raw = JSON.parse(resolveAppendPlacementJson(orderedJson, excluded)) as {
+      loBlockId?: string;
+      loIndex: number;
+      loPosition?: string;
+      insertIndex: number;
+    };
     return {
       kind: "append",
       resolvedParentId: undefined,
-      loBlockId: loBlock?.messageId,
-      loIndex,
-      loPosition: loBlock ? effectiveBlockPosition(loBlock) : undefined,
+      loBlockId: raw.loBlockId,
+      loIndex: raw.loIndex,
+      loPosition: raw.loPosition,
       hiPosition: undefined,
-      insertIndex: orderedBlocks.length,
+      insertIndex: raw.insertIndex,
       syntheticPosition: undefined,
       saturated: false,
     };
   }
 
-  const targetIndex = orderedBlocks.findIndex(
-    (block) => block.messageId === intent.targetId && !excluded?.has(nodeKeyId(block)),
-  );
-  if (targetIndex < 0) return undefined;
+  const target = findInsertPlacementTarget(orderedJson, intent.targetId, excluded);
+  if (!target.found) return undefined;
 
-  const target = orderedBlocks[targetIndex]!;
-  const targetParent = target.parentMessageId ?? undefined;
-  const targetPos = effectiveBlockPosition(target);
+  const targetParent = target.has_target_parent ? target.target_parent : undefined;
+  const targetPos = target.has_target_pos ? target.target_pos : undefined;
 
-  const parentPlan = blockResolveOneLevelParent(intent.mode === "under", targetParent !== undefined);
+  const parentPlan = blockResolveOneLevelParent(intent.mode === "under", target.has_target_parent);
   const resolvedParentId =
     parentPlan.resolvedParentKind === "target_parent"
       ? targetParent
@@ -184,88 +141,36 @@ export function resolveBlockPlacementInMemory(
         ? intent.targetId
         : undefined;
 
-  let loIndex = targetIndex;
-  let loPos = targetPos;
-
-  if (subtreeParentId !== undefined) {
-    for (let i = 0; i < orderedBlocks.length; i += 1) {
-      const candidate = orderedBlocks[i]!;
-      const cid = nodeKeyId(candidate);
-      if (excluded?.has(cid)) continue;
-      if (candidate.parentMessageId !== subtreeParentId) continue;
-      const candidatePos = effectiveBlockPosition(candidate);
-      if (targetPos !== undefined && candidatePos !== undefined) {
-        if (compareBytewise(candidatePos, targetPos) > 0 &&
-            (loPos === undefined || compareBytewise(candidatePos, loPos) >= 0)) {
-          loPos = candidatePos;
-          loIndex = i;
-        }
-      } else if (i > loIndex) {
-        loIndex = i;
-        loPos = candidatePos;
-      }
-    }
-  }
-
-  const effectiveLoPos = options?.loPositionOverride ?? loPos;
-
-  let hiIndex: number | undefined;
-  let hiPos: string | undefined;
-  for (let i = loIndex + 1; i < orderedBlocks.length; i += 1) {
-    const candidate = orderedBlocks[i]!;
-    if (excluded?.has(nodeKeyId(candidate))) continue;
-    const candidatePos = effectiveBlockPosition(candidate);
-    if (effectiveLoPos !== undefined && candidatePos !== undefined) {
-      if (compareBytewise(candidatePos, effectiveLoPos) > 0) {
-        hiIndex = i;
-        hiPos = candidatePos;
-        break;
-      }
-    } else if (effectiveLoPos === undefined) {
-      hiIndex = i;
-      hiPos = candidatePos;
-      break;
-    }
-  }
+  const bounds = scanInsertPlacementBounds(
+    orderedJson,
+    target.target_index,
+    targetPos,
+    subtreeParentId,
+    excluded,
+    options?.loPositionOverride,
+  );
 
   let syntheticPosition: string | undefined;
   let saturated = false;
-  if (hiPos !== undefined && effectiveLoPos !== undefined) {
-    if (compareBytewise(effectiveLoPos, hiPos) < 0) {
-      const between = messagePositionBetween(effectiveLoPos, hiPos);
-      syntheticPosition = between.position;
-      saturated = between.saturated;
-    } else {
-      syntheticPosition = effectiveLoPos;
-      saturated = true;
-    }
-  } else if (hiIndex !== undefined && effectiveLoPos !== undefined && hiPos === undefined) {
-    syntheticPosition = effectiveLoPos;
-    saturated = true;
+  if (bounds.needs_between && bounds.lo_position !== undefined && bounds.hi_position !== undefined) {
+    const between = messagePositionBetween(bounds.lo_position, bounds.hi_position);
+    syntheticPosition = between.position;
+    saturated = between.saturated;
   }
 
-  const loBlock = orderedBlocks[loIndex];
   return {
     kind: "insert",
     resolvedParentId,
-    loBlockId: loBlock?.messageId,
-    loIndex,
-    loPosition: effectiveLoPos,
-    hiPosition: hiPos,
-    insertIndex: loIndex + 1,
+    loBlockId: bounds.lo_block_id,
+    loIndex: bounds.lo_index,
+    loPosition: bounds.lo_position,
+    hiPosition: bounds.hi_position,
+    insertIndex: bounds.insert_index,
     syntheticPosition,
     saturated,
   };
 }
 
-/**
- * Resolves the exact committed block id directly beneath which an inline insert
- * editor (`LiveBlockEditor mode="insert"`) or remote insert draft
- * (`RemoteLiveInsertBlock`) must render so its live visual position matches the
- * committed PostgreSQL placement with zero jump.
- *
- * Returns `undefined` when the insert lands at the document tail (or target absent).
- */
 export function resolveVisualInsertAnchorId(
   orderedBlocks: readonly BlockOrderNode[],
   anchor: { readonly afterBlockId?: string; readonly underBlockId?: string },
@@ -280,12 +185,6 @@ export function resolveVisualInsertAnchorId(
   return resolved?.loBlockId;
 }
 
-/**
- * Builds the canonical `BlockPlacementIntent` for an Agent reply given explicit
- * marker attributes and an optional turn-scoped default placement (for mid-channel
- * edits or mid-channel inserted blocks). Both streaming frames and committed HTTP
- * writes consume this single decision so streaming and commit never diverge.
- */
 export function resolveReplyPlacementIntent(input: {
   readonly editMessageId?: string;
   readonly coalescedTargetId?: string;

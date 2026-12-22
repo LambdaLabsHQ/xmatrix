@@ -1,18 +1,25 @@
-import { whilePageActive } from "@/lib/connectivity/connectivity";
 import {
-  agentTraceOrderCursor,
-  parseAgentTraceOrder,
-  parseAgentTraceOrderCursor,
-  rfc3339TimestampEpochNanoseconds,
-  type ObservabilityEvent,
-} from "@xmatrix/protocol";
+  atodBoundedHttpFailureCode,
+  atodBoundedReason,
+  atodHoldReadThroughFailure,
+  atodLiveSyncDelayMs,
+  atodMergeHistoryResponsesPlan,
+  atodOlderPageErrorCopy,
+  atodPickNewestOrderWatermark,
+  atodPlanHistoryRequests,
+  atodStatusCopy,
+  atodValidateBootstrapConfig,
+  atodValidateResponseEnvelope,
+} from "#mbt/cache_history_models";
+import { whilePageActive } from "@/lib/connectivity/connectivity";
+import { agentTraceOrderCursor, parseAgentTraceOrder, parseAgentTraceOrderCursor, rfc3339TimestampEpochNanoseconds } from "@xmatrix/protocol";
+import type { ObservabilityEvent } from "@xmatrix/protocol";
 
 export const AGENT_TRACE_ON_DEMAND_LIMIT = 500;
 export const AGENT_TRACE_ON_DEMAND_MAX_INSTANCES = 16;
 export const AGENT_TRACE_ON_DEMAND_CONCURRENCY = 4;
 export const AGENT_TRACE_ON_DEMAND_TIMEOUT_MS = 10_000;
 export const AGENT_TRACE_LIVE_SYNC_INTERVAL_MS = 1_000;
-const AGENT_TRACE_LIVE_SYNC_MAX_BACKOFF_MS = 30_000;
 export const AGENT_TRACE_REPLICA_MAX_EVENTS = 5_000;
 export const AGENT_TRACE_DELTA_MAX_PAGES = 10;
 export const AGENT_TRACE_LIVE_WAIT_MS = 25_000;
@@ -30,9 +37,11 @@ export type AgentTraceHistoryReadState = {
   nextCursor?: string | null;
   staleSince?: number;
 };
+
 export type AgentTraceOlderPageResult =
   | { phase: "available"; nextCursor: string | null; complete: boolean; eventCount: number }
   | { phase: "unavailable" | "expired" | "error"; reason?: string };
+
 export type AgentTraceHistoryRequestPlan = { instanceIds: string[]; omittedCount: number };
 export type AgentTraceHistoryBootstrap = { plan: AgentTraceHistoryRequestPlan; done: Promise<void>; cancel: () => void };
 export type AgentTraceHistorySync = {
@@ -46,8 +55,12 @@ export type AgentTraceHistoryFetch = (
   options: { limit: number; signal: AbortSignal; since?: string; before?: string; waitMs?: number },
 ) => Promise<Response>;
 export type AgentTraceHistoryWireResponse = {
-  availability: AgentTraceWireAvailability; complete: boolean; events: ObservabilityEvent[];
-  reason?: string; cursor: null; nextCursor: string | null;
+  availability: AgentTraceWireAvailability;
+  complete: boolean;
+  events: ObservabilityEvent[];
+  reason?: string;
+  cursor: null;
+  nextCursor: string | null;
 };
 export type AgentTraceHistoryMergedResponse = { complete: boolean; events: ObservabilityEvent[] };
 export type AgentTraceHistoryBootstrapInput = {
@@ -66,69 +79,34 @@ export type AgentTraceHistoryBootstrapInput = {
   reportLoading?: boolean;
 };
 
-const RETRY_NO_FALLBACK = "Sync retries while this detail stays open; Hub and R2 provide no fallback history.";
-const AUTHORIZATION_FAILURES = new Set(["trace_access_denied", "http_401", "http_403"]);
-const STATUS_COPY_RULES: ReadonlyArray<[(s: AgentTraceHistoryReadState) => boolean, {
-  title: string;
-  detail: string
-}]> = [
-  [(s) => s.phase === "available", {
-    title: "Only recent trace history is available",
-    detail: "The Agent host has no earlier page: older steps fell outside its retention window, or the host predates trace paging (update it with xmatrix update). Live sync continues while this detail stays open.",
-  }],
-  [(s) => s.phase === "expired", {
-    title: "Local trace retention expired",
-    detail: "This instance no longer retains the requested history. Hub and R2 do not keep a fallback trace copy.",
-  }],
-  [(s) => s.phase === "unavailable" && Boolean(s.reason?.includes("timeout")), {
-    title: "Agent host timed out",
-    detail: `The exact Agent host did not answer the latest live-sync request. ${RETRY_NO_FALLBACK}`,
-  }],
-  [(s) => s.phase === "unavailable" && s.reason === "host_overloaded", {
-    title: "Agent host is busy",
-    detail: `Too many trace reads are open for this instance right now. ${RETRY_NO_FALLBACK}`,
-  }],
-  [(s) => s.phase === "unavailable" && s.reason === "host_offline", {
-    title: "Agent host is offline",
-    detail: `Local trace history is unavailable until the exact Agent host can answer. ${RETRY_NO_FALLBACK}`,
-  }],
-  [(s) => s.phase === "unavailable", {
-    title: "Agent host could not read its trace",
-    detail: `The Agent host is connected but did not return this instance's trace history. ${RETRY_NO_FALLBACK}`,
-  }],
-  [(s) => s.phase === "error" && (s.reason === "trace_access_denied" || s.reason === "http_403"), {
-    title: "You cannot view this trace",
-    detail: "A trace is visible to the Agent's owner and to people who can read its Channel in the owner's Space. Previously loaded history for this instance was cleared.",
-  }],
-  [(s) => s.phase === "error" && s.reason === "http_401", {
-    title: "Your session expired",
-    detail: "Sign in again to reload this trace. Previously loaded history for this instance was cleared.",
-  }],
-];
-
-const plainRecord = (v: unknown) => (v && typeof v === "object" && !Array.isArray(v) ? (v as Record<string, unknown>) : undefined);
-const nonEmptyString = (v: unknown) => (typeof v === "string" && v.trim() ? v.trim() : undefined);
-const isExactInstanceId = (v: unknown): v is string => typeof v === "string" && v.trim() === v && v.length > 0 && v.length <= 160;
-const assertBoundedInt = (value: number, min: number, max: number, label: string) => {
-  if (!Number.isSafeInteger(value) || value < min || value > max) throw new TypeError(`Agent trace ${label} is invalid`);
-};
-
 export function liveSyncDelayMs(input: {
   held: boolean;
   failed: boolean;
   refreshIntervalMs: number;
   failures: Map<string, number>;
-  instanceId: string
+  instanceId: string;
 }): number {
-  const failures = input.failed ? (input.failures.get(input.instanceId) ?? 0) + 1 : 0;
-  input.failures.set(input.instanceId, failures);
-  return failures > 0 ? Math.min(AGENT_TRACE_LIVE_SYNC_MAX_BACKOFF_MS, input.refreshIntervalMs * 2 ** failures) : input.held ? 0 : input.refreshIntervalMs;
+  const res = atodLiveSyncDelayMs(
+    input.held,
+    input.failed,
+    input.refreshIntervalMs,
+    input.failures.get(input.instanceId) ?? 0,
+  );
+  input.failures.set(input.instanceId, res.nextFailures);
+  return res.delayMs;
 }
 
-export function planAgentTraceHistoryRequests(candidates: readonly string[], maxInstances = AGENT_TRACE_ON_DEMAND_MAX_INSTANCES): AgentTraceHistoryRequestPlan {
+function assertBoundedInt(value: number, min: number, max: number, label: string): void {
+  if (!Number.isSafeInteger(value) || value < min || value > max) throw new TypeError(`Agent trace ${label} is invalid`);
+}
+
+export function planAgentTraceHistoryRequests(
+  candidates: readonly string[],
+  maxInstances = AGENT_TRACE_ON_DEMAND_MAX_INSTANCES,
+): AgentTraceHistoryRequestPlan {
   assertBoundedInt(maxInstances, 1, Number.MAX_SAFE_INTEGER, "instance request bound");
-  const unique = [...new Set(candidates.filter(isExactInstanceId))];
-  return { instanceIds: unique.slice(0, maxInstances), omittedCount: Math.max(0, unique.length - maxInstances) };
+  const res = atodPlanHistoryRequests(candidates, maxInstances);
+  return { instanceIds: res.instanceIds, omittedCount: res.omittedCount };
 }
 
 export function parseAgentTraceHistoryResponse(
@@ -136,37 +114,60 @@ export function parseAgentTraceHistoryResponse(
   expectedInstanceId: string,
   limit = AGENT_TRACE_ON_DEMAND_LIMIT,
 ): AgentTraceHistoryWireResponse {
-  if (!isExactInstanceId(expectedInstanceId)) throw new TypeError("Agent trace instance id is invalid");
-  assertBoundedInt(limit, 1, AGENT_TRACE_ON_DEMAND_LIMIT, "event limit");
   const record = plainRecord(candidate);
-  if (!record) throw new TypeError("Agent host trace response is invalid");
-  const availability = record.availability;
-  if (availability !== "available" && availability !== "unavailable" && availability !== "expired") throw new TypeError("Agent host trace availability is invalid");
-  if (typeof record.complete !== "boolean" || record.cursor !== null || !Array.isArray(record.events)) throw new TypeError("Agent host trace response is incomplete");
-  const rawReason = nonEmptyString(record.reason);
-  const reason = record.reason === undefined ? undefined : rawReason && rawReason.length <= 160 ? rawReason : undefined;
-  if (record.reason !== undefined && reason === undefined) throw new TypeError("Agent host trace reason is invalid");
-  const nextCursor = record.nextCursor ?? null;
-  if (nextCursor !== null && (typeof nextCursor !== "string" || !nextCursor || nextCursor.length > 240)) throw new TypeError("Agent host trace cursor is invalid");
+  const rawReason = record?.reason;
+  const reasonCheck = atodBoundedReason(
+    rawReason !== undefined,
+    typeof rawReason === "string",
+    typeof rawReason === "string" ? rawReason : "",
+  );
+  const nextCursor = record?.nextCursor ?? null;
+  const availability = typeof record?.availability === "string" ? record.availability : "";
+  const eventsIsArray = Array.isArray(record?.events);
+  const rawEvents = eventsIsArray ? (record!.events as unknown[]) : [];
+  const check = atodValidateResponseEnvelope(
+    expectedInstanceId,
+    limit,
+    Boolean(record),
+    availability,
+    typeof record?.complete === "boolean",
+    Boolean(record?.complete),
+    record?.cursor === null,
+    eventsIsArray,
+    rawEvents.length,
+    reasonCheck.valid,
+    nextCursor !== null,
+    typeof nextCursor === "string",
+    typeof nextCursor === "string" ? nextCursor : "",
+  );
+  if (!check.valid) throw new TypeError(check.errorMessage);
+  const reason = reasonCheck.hasReason ? reasonCheck.reason : undefined;
   if (availability !== "available") {
-    if (record.complete || record.events.length !== 0) throw new TypeError("Unavailable Agent host trace cannot claim retained history");
-    return { availability, complete: false, events: [], ...(reason ? { reason } : {}), cursor: null, nextCursor: null };
+    return {
+      availability: availability as AgentTraceWireAvailability,
+      complete: false,
+      events: [],
+      ...(reason ? { reason } : {}),
+      cursor: null,
+      nextCursor: null,
+    };
   }
-  if (record.events.length > limit) throw new TypeError("Agent host trace response exceeds the requested bound");
   const eventIds = new Set<string>();
   const events: ObservabilityEvent[] = [];
-  for (const event of record.events) {
-    if (!isExactAgentTraceEvent(event, expectedInstanceId) || eventIds.has(event.id)) throw new TypeError("Agent host trace response contains an invalid event");
+  for (const event of rawEvents) {
+    if (!isExactAgentTraceEvent(event, expectedInstanceId) || eventIds.has(event.id)) {
+      throw new TypeError("Agent host trace response contains an invalid event");
+    }
     eventIds.add(event.id);
     events.push(event);
   }
   return {
-    availability,
-    complete: record.complete && nextCursor === null,
+    availability: "available",
+    complete: check.normalizedComplete,
     events,
     ...(reason ? { reason } : {}),
     cursor: null,
-    nextCursor,
+    nextCursor: nextCursor as string | null,
   };
 }
 
@@ -174,38 +175,34 @@ export function mergeTraceInstanceHistoryResponses(
   requestedInstanceIds: readonly string[],
   responses: readonly { instanceId: string; response: AgentTraceHistoryWireResponse }[],
 ): AgentTraceHistoryMergedResponse {
-  const requested = [...new Set(requestedInstanceIds.filter(isExactInstanceId))];
-  const byInstance = new Map<string, AgentTraceHistoryWireResponse>();
-  let duplicate = false;
-  for (const item of responses) {
-    if (!requested.includes(item.instanceId)) continue;
-    if (byInstance.has(item.instanceId)) duplicate = true;
-    byInstance.set(item.instanceId, item.response);
-  }
-  const eventsById = new Map<string, ObservabilityEvent>();
-  for (const id of requested) {
-    const r = byInstance.get(id);
-    if (r?.availability === "available") for (const e of r.events) if (!eventsById.has(e.id)) eventsById.set(e.id, e);
-  }
+  const plan = atodMergeHistoryResponsesPlan(
+    requestedInstanceIds,
+    responses.map((r) => r.instanceId),
+    responses.map((r) => r.response.availability),
+    responses.map((r) => r.response.complete),
+    responses.map((r) => r.response.events.map((e) => e.id)),
+  );
   return {
-    complete: Boolean(requested.length > 0 && !duplicate && byInstance.size === requested.length && requested.every((id) => byInstance.get(id)?.availability === "available" && byInstance.get(id)?.complete)),
-    events: [...eventsById.values()],
+    complete: plan.complete,
+    events: plan.eventRefs.map((ref) => responses[ref.responseIndex]!.response.events[ref.eventIndex]!),
   };
 }
 
+type AgentTraceHistoryPageRead =
+  | { ok: true; response: AgentTraceHistoryWireResponse }
+  | { ok: false; reason: string };
+
 async function readAgentTraceHistoryPage(
-  fetchHistory: AgentTraceHistoryFetch, instanceId: string,
+  fetchHistory: AgentTraceHistoryFetch,
+  instanceId: string,
   options: { limit: number; signal: AbortSignal; since?: string; before?: string; waitMs?: number },
-): Promise<{ ok: true; response: AgentTraceHistoryWireResponse } | { ok: false; reason: string }> {
+): Promise<AgentTraceHistoryPageRead> {
   const response = await fetchHistory(instanceId, options);
-  if (!response.ok) {
-    const payload = await response.clone().json().catch(() => null);
-    const code = nonEmptyString(plainRecord(payload)?.code);
-    return { ok: false, reason: code && code.length <= 120 ? code : `http_${response.status}` };
-  }
+  if (!response.ok) return { ok: false, reason: await boundedHttpFailureCode(response) };
   return { ok: true, response: parseAgentTraceHistoryResponse(await response.json(), instanceId, options.limit) };
 }
 
+/** Runs `run` under a child AbortSignal cancelled by either `parent` or `timeoutMs`. */
 async function withScopedTimeout<T>(
   timeoutMs: number,
   parent: AbortSignal,
@@ -251,24 +248,32 @@ function sleepAbortable(ms: number, signal: AbortSignal): Promise<void> {
   });
 }
 
-function validateBootstrapConfig(input: AgentTraceHistoryBootstrapInput) {
+async function runPool<T>(items: readonly T[], concurrency: number, work: (item: T) => Promise<void>, signal: AbortSignal): Promise<void> {
+  let cursor = 0;
+  await Promise.all(Array.from({ length: Math.min(concurrency, items.length) }, async () => {
+    while (!signal.aborted && cursor < items.length) await work(items[cursor++]!);
+  }));
+}
+
+type ValidatedBootstrapConfig = { limit: number; headLimit: number; waitMs: number; concurrency: number; timeoutMs: number };
+
+function validateBootstrapConfig(input: AgentTraceHistoryBootstrapInput): ValidatedBootstrapConfig {
   const limit = input.limit ?? AGENT_TRACE_ON_DEMAND_LIMIT;
   const headLimit = input.headLimit ?? limit;
   const waitMs = input.waitMs ?? 0;
   const concurrency = input.concurrency ?? AGENT_TRACE_ON_DEMAND_CONCURRENCY;
   const timeoutMs = input.timeoutMs ?? AGENT_TRACE_ON_DEMAND_TIMEOUT_MS;
-  assertBoundedInt(limit, 1, AGENT_TRACE_ON_DEMAND_LIMIT, "event limit");
-  assertBoundedInt(headLimit, 1, limit, "event limit");
-  assertBoundedInt(concurrency, 1, 8, "request concurrency");
-  assertBoundedInt(timeoutMs, 1, 60_000, "request timeout");
-  assertBoundedInt(waitMs, 0, AGENT_TRACE_LIVE_WAIT_MS, "wait");
+  const error = atodValidateBootstrapConfig(limit, headLimit, waitMs, concurrency, timeoutMs);
+  if (error) throw new TypeError(error);
   return { limit, headLimit, waitMs, concurrency, timeoutMs };
 }
 
 async function pullInstanceHistory(
-  instanceId: string, config: ReturnType<typeof validateBootstrapConfig>,
+  instanceId: string,
+  config: ValidatedBootstrapConfig,
   input: Pick<AgentTraceHistoryBootstrapInput, "fetchHistory" | "onState" | "onEvents">,
-  parentSignal: AbortSignal, since: string | undefined,
+  parentSignal: AbortSignal,
+  since: string | undefined,
 ): Promise<{ response?: AgentTraceHistoryWireResponse; received: boolean; failed: boolean }> {
   const wait = since ? config.waitMs : 0;
   let received = false;
@@ -277,10 +282,11 @@ async function pullInstanceHistory(
     if (state.phase === "error" || state.phase === "unavailable" || state.phase === "expired") failed = true;
     input.onState(state);
   };
-  const emitEvents = (events: ObservabilityEvent[]) => { if (events.length) {
+  const emitEvents = (events: ObservabilityEvent[]) => {
+    if (events.length === 0) return;
     received = true;
     input.onEvents(instanceId, events);
-  } };
+  };
 
   return withScopedTimeout(config.timeoutMs + wait, parentSignal, async (signal, isTimedOut) => {
     try {
@@ -316,7 +322,10 @@ async function pullInstanceHistory(
         complete = complete && page.response.complete;
       }
       emitState({
-        instanceId, phase: payload.availability, complete: complete && !gapCursor, eventCount,
+        instanceId,
+        phase: payload.availability,
+        complete: complete && !gapCursor,
+        eventCount,
         ...(payload.reason ? { reason: payload.reason } : {}),
         ...(since || payload.availability !== "available" ? {} : { nextCursor: payload.nextCursor }),
       });
@@ -336,7 +345,10 @@ async function pullInstanceHistory(
   });
 }
 
-export function startAgentTraceHistoryBootstrap(input: AgentTraceHistoryBootstrapInput, parentSignal?: AbortSignal): AgentTraceHistoryBootstrap {
+export function startAgentTraceHistoryBootstrap(
+  input: AgentTraceHistoryBootstrapInput,
+  parentSignal?: AbortSignal,
+): AgentTraceHistoryBootstrap {
   const config = validateBootstrapConfig(input);
   const plan = planAgentTraceHistoryRequests(input.instanceIds, input.maxInstances ?? AGENT_TRACE_ON_DEMAND_MAX_INSTANCES);
   const controller = new AbortController();
@@ -346,33 +358,31 @@ export function startAgentTraceHistoryBootstrap(input: AgentTraceHistoryBootstra
   const responses = new Map<string, AgentTraceHistoryWireResponse>();
 
   if (input.reportLoading !== false) {
-    for (const instanceId of plan.instanceIds) input.onState({
-      instanceId,
-      phase: "loading",
-      complete: false,
-      eventCount: 0,
-    });
-  }
-  let cursor = 0;
-  const done = Promise.all(Array.from({ length: Math.min(config.concurrency, plan.instanceIds.length) }, async () => {
-    while (!controller.signal.aborted && cursor < plan.instanceIds.length) {
-      const id = plan.instanceIds[cursor++]!;
-      const result = await pullInstanceHistory(id, config, input, controller.signal, input.sinceByInstance?.get(id));
-      if (result.response) responses.set(id, result.response);
+    for (const instanceId of plan.instanceIds) {
+      input.onState({ instanceId, phase: "loading", complete: false, eventCount: 0 });
     }
-  })).then(() => {
+  }
+
+  const done = runPool(plan.instanceIds, config.concurrency, async (instanceId) => {
+    const result = await pullInstanceHistory(instanceId, config, input, controller.signal, input.sinceByInstance?.get(instanceId));
+    if (result.response) responses.set(instanceId, result.response);
+  }, controller.signal).then(() => {
     if (controller.signal.aborted) return;
-    const merged = mergeTraceInstanceHistoryResponses(plan.instanceIds, Array.from(responses, ([instanceId, response]) => ({
-      instanceId,
-      response,
-    })));
+    const merged = mergeTraceInstanceHistoryResponses(
+      plan.instanceIds,
+      Array.from(responses, ([instanceId, response]) => ({ instanceId, response })),
+    );
     input.onComplete?.({ ...merged, complete: plan.omittedCount === 0 && merged.complete });
-  }).finally(() => parentSignal?.removeEventListener("abort", onParentAbort));
+  }).finally(() => {
+    parentSignal?.removeEventListener("abort", onParentAbort);
+  });
 
   return { plan, done, cancel: () => controller.abort() };
 }
 
-export function startAgentTraceHistorySync(input: AgentTraceHistoryBootstrapInput & { refreshIntervalMs?: number }): AgentTraceHistorySync {
+export function startAgentTraceHistorySync(
+  input: AgentTraceHistoryBootstrapInput & { refreshIntervalMs?: number },
+): AgentTraceHistorySync {
   const refreshIntervalMs = input.refreshIntervalMs ?? AGENT_TRACE_LIVE_SYNC_INTERVAL_MS;
   assertBoundedInt(refreshIntervalMs, 250, 60_000, "refresh interval");
   const config = validateBootstrapConfig(input);
@@ -392,7 +402,7 @@ export function startAgentTraceHistorySync(input: AgentTraceHistoryBootstrapInpu
   const failures = new Map<string, number>();
   const olderReads = new Map<string, Promise<AgentTraceOlderPageResult>>();
 
-  const tracked = {
+  const trackedCallbacks = {
     fetchHistory: input.fetchHistory,
     onState: (state: AgentTraceHistoryReadState) => {
       if (state.phase !== "loading" && state.phase !== "available") sinceByInstance.delete(state.instanceId);
@@ -405,31 +415,29 @@ export function startAgentTraceHistorySync(input: AgentTraceHistoryBootstrapInpu
     },
   };
 
-  const followInstance = async (instanceId: string, fgSignal: AbortSignal, initialDelay: number) => {
-    let delayMs = initialDelay;
+  const followInstance = async (instanceId: string, fgSignal: AbortSignal, delay: number): Promise<void> => {
+    let delayMs = delay;
     while (!fgSignal.aborted) {
       await sleepAbortable(delayMs, fgSignal);
       if (fgSignal.aborted) return;
       const waitMs = sinceByInstance.has(instanceId) ? config.waitMs : 0;
       const startedAt = Date.now();
-      const { received, failed } = await pullInstanceHistory(instanceId, {
-        ...config,
-        waitMs,
-      }, tracked, fgSignal, sinceByInstance.get(instanceId));
-      if (fgSignal.aborted) return;
-      delayMs = liveSyncDelayMs({
-        held: waitMs > 0 && (received || Date.now() - startedAt >= waitMs / 2),
-        failed,
-        refreshIntervalMs,
-        failures,
+      const { received, failed } = await pullInstanceHistory(
         instanceId,
-      });
+        { ...config, waitMs },
+        trackedCallbacks,
+        fgSignal,
+        sinceByInstance.get(instanceId),
+      );
+      if (fgSignal.aborted) return;
+      const held = waitMs > 0 && (received || Date.now() - startedAt >= waitMs / 2);
+      delayMs = liveSyncDelayMs({ held, failed, refreshIntervalMs, failures, instanceId });
     }
   };
 
   const first = startAgentTraceHistoryBootstrap({
     ...input,
-    ...tracked,
+    ...trackedCallbacks,
     instanceIds: plan.instanceIds,
     maxInstances: plan.instanceIds.length,
     waitMs: 0,
@@ -440,10 +448,10 @@ export function startAgentTraceHistorySync(input: AgentTraceHistoryBootstrapInpu
     if (signal.aborted) return;
     let delay = input.waitMs ? 0 : refreshIntervalMs;
     const stop = whilePageActive(() => {
-      const fg = new AbortController();
-      for (const id of plan.instanceIds) void followInstance(id, fg.signal, delay);
+      const foreground = new AbortController();
+      for (const id of plan.instanceIds) void followInstance(id, foreground.signal, delay);
       delay = 0;
-      return () => fg.abort();
+      return () => foreground.abort();
     });
     signal.addEventListener("abort", stop, { once: true });
   });
@@ -452,29 +460,27 @@ export function startAgentTraceHistorySync(input: AgentTraceHistoryBootstrapInpu
     const key = `${instanceId}\n${before}`;
     const pending = olderReads.get(key);
     if (pending) return pending;
-    if (signal.aborted || !plan.instanceIds.includes(instanceId)) return Promise.resolve({
-      phase: "error",
-      reason: "trace_detail_closed",
-    });
+    if (signal.aborted || !plan.instanceIds.includes(instanceId)) {
+      return Promise.resolve({ phase: "error", reason: "trace_detail_closed" });
+    }
     const read = withScopedTimeout(config.timeoutMs, signal, async (reqSignal) => {
       try {
         const page = await readAgentTraceHistoryPage(input.fetchHistory, instanceId, {
-          limit: config.limit,
-          signal: reqSignal,
-          before,
+          limit: config.limit, signal: reqSignal, before,
         });
         if (!page.ok) return { phase: "error", reason: page.reason } as const;
         const { response } = page;
-        if (response.availability !== "available") return {
-          phase: response.availability,
-          ...(response.reason ? { reason: response.reason } : {}),
-        };
+        if (response.availability !== "available") {
+          return { phase: response.availability, ...(response.reason ? { reason: response.reason } : {}) };
+        }
         if (response.reason) return { phase: "error", reason: response.reason } as const;
         if (!signal.aborted && response.events.length > 0) input.onEvents(instanceId, response.events);
         return { phase: "available", nextCursor: response.nextCursor, complete: response.complete, eventCount: response.events.length } as const;
       } catch {
         return { phase: "error", reason: reqSignal.aborted ? "request_timeout" : "request_failed" } as const;
-      } finally { olderReads.delete(key); }
+      } finally {
+        olderReads.delete(key);
+      }
     });
     olderReads.set(key, read);
     return read;
@@ -484,58 +490,65 @@ export function startAgentTraceHistorySync(input: AgentTraceHistoryBootstrapInpu
 }
 
 export function agentTraceHistoryStatusCopy(state: AgentTraceHistoryReadState): { title: string; detail: string } | null {
-  if (state.phase === "loading" || state.staleSince !== undefined) return null;
-  if (state.phase === "available" && (state.complete || typeof state.nextCursor === "string")) return null;
-  return STATUS_COPY_RULES.find(([matches]) => matches(state))?.[1] ?? {
-    title: "Agent host trace request failed",
-    detail: "No history was accepted. Live sync will retry while this detail stays open.",
-  };
+  const res = atodStatusCopy(
+    state.phase,
+    state.complete,
+    typeof state.nextCursor === "string",
+    state.staleSince !== undefined,
+    state.reason ?? "",
+  );
+  return res ? { title: res.title, detail: res.detail } : null;
 }
 
 export function holdAgentTraceReadThroughFailure(
-  previous: AgentTraceHistoryReadState | undefined, next: AgentTraceHistoryReadState,
-  now: number, graceMs = AGENT_TRACE_STALE_GRACE_MS,
+  previous: AgentTraceHistoryReadState | undefined,
+  next: AgentTraceHistoryReadState,
+  now: number,
+  graceMs = AGENT_TRACE_STALE_GRACE_MS,
 ): AgentTraceHistoryReadState | null {
-  if (previous?.phase !== "available") return null;
-  const transient = next.phase === "unavailable" || (next.phase === "error" && !AUTHORIZATION_FAILURES.has(next.reason ?? ""));
-  if (!transient) return null;
-  const staleSince = previous.staleSince ?? now;
-  if (now - staleSince >= graceMs) return null;
+  const res = atodHoldReadThroughFailure(
+    previous !== undefined,
+    previous?.phase ?? "",
+    Boolean(previous?.complete),
+    previous?.staleSince !== undefined,
+    previous?.staleSince ?? 0,
+    next.phase,
+    next.reason ?? "",
+    now,
+    graceMs,
+  );
+  if (!res.hold) return null;
   return {
     instanceId: next.instanceId,
     phase: "available",
-    complete: previous.complete,
+    complete: res.complete,
     eventCount: 0,
     ...(next.reason ? { reason: next.reason } : {}),
-    staleSince,
+    staleSince: res.staleSince,
   };
 }
 
 export function agentTraceOlderPageErrorCopy(result: Exclude<AgentTraceOlderPageResult, { phase: "available" }>): string {
-  if (result.reason === "host_paging_unsupported") return "This Agent host predates trace paging. Update it with xmatrix update to load earlier steps.";
-  if (result.reason === "trace_access_denied" || result.reason === "http_403") return "You can no longer view this trace.";
-  if (result.phase === "expired") return "This instance no longer retains its trace history.";
-  if (result.phase === "unavailable" || result.reason?.includes("timeout")) return "The Agent host did not answer. Try again.";
-  return "Earlier trace could not be loaded. Try again.";
+  return atodOlderPageErrorCopy(result.phase, result.reason ?? "");
 }
 
 function newestTraceWatermark(events: readonly ObservabilityEvent[], previous?: string): string | undefined {
-  let received: ReturnType<typeof parseAgentTraceOrder>;
-  for (const e of events) {
-    const order = parseAgentTraceOrder(e.traceOrder);
-    if (order && (!received || order.sequence > received.sequence)) received = order;
-  }
-  if (received) {
-    const prior = parseAgentTraceOrderCursor(previous);
-    return prior && prior.streamId === received.streamId && prior.sequence > received.sequence ? previous : agentTraceOrderCursor(received);
+  const parsedOrders = events.map((e) => parseAgentTraceOrder(e.traceOrder));
+  const prior = parseAgentTraceOrderCursor(previous);
+  const picked = atodPickNewestOrderWatermark(
+    parsedOrders.map((o) => o?.streamId ?? ""),
+    parsedOrders.map((o) => o?.sequence ?? -1),
+    prior !== undefined,
+    prior?.streamId ?? "",
+    prior?.sequence ?? -1,
+  );
+  if (picked.bestIndex >= 0) {
+    return picked.usePrior ? previous : agentTraceOrderCursor(parsedOrders[picked.bestIndex]!);
   }
   let newest: { timestamp: string; instant: bigint } | undefined;
-  for (const e of events) {
-    const instant = rfc3339TimestampEpochNanoseconds(e.timestamp);
-    if (instant !== undefined && (!newest || instant > newest.instant)) newest = {
-      timestamp: e.timestamp,
-      instant,
-    };
+  for (const event of events) {
+    const instant = rfc3339TimestampEpochNanoseconds(event.timestamp);
+    if (instant !== undefined && (!newest || instant > newest.instant)) newest = { timestamp: event.timestamp, instant };
   }
   const priorInstant = rfc3339TimestampEpochNanoseconds(previous);
   return newest && priorInstant !== undefined && priorInstant > newest.instant ? previous : newest?.timestamp;
@@ -549,9 +562,23 @@ function isExactAgentTraceEvent(candidate: unknown, expectedInstanceId: string):
   const channelId = nonEmptyString(event?.channelId) ?? nonEmptyString(payload?.channelId);
   const agentId = nonEmptyString(event?.agentId) ?? nonEmptyString(event?.targetAgentId) ?? nonEmptyString(agent?.id);
   return Boolean(
-    event && nonEmptyString(event.id) && event.type === "event_published" && channelId && agentId
-    && metadata?.eventType === "llm_trace" && agent?.instanceId === expectedInstanceId
-    && typeof event.timestamp === "string" && event.timestamp.length <= 64 && Number.isFinite(Date.parse(event.timestamp))
-    && (event.traceOrder === undefined || parseAgentTraceOrder(event.traceOrder) !== undefined),
+    event && nonEmptyString(event.id) && event.type === "event_published" && channelId && agentId &&
+    metadata?.eventType === "llm_trace" && agent?.instanceId === expectedInstanceId &&
+    typeof event.timestamp === "string" && event.timestamp.length <= 64 && Number.isFinite(Date.parse(event.timestamp)) &&
+    (event.traceOrder === undefined || parseAgentTraceOrder(event.traceOrder) !== undefined),
   );
+}
+
+async function boundedHttpFailureCode(response: Response): Promise<string> {
+  const payload = await response.clone().json().catch(() => null);
+  const rawCode = plainRecord(payload)?.code;
+  return atodBoundedHttpFailureCode(typeof rawCode === "string", typeof rawCode === "string" ? rawCode : "", response.status);
+}
+
+function nonEmptyString(value: unknown): string | undefined {
+  return typeof value === "string" && value.trim() ? value.trim() : undefined;
+}
+
+function plainRecord(value: unknown): Record<string, unknown> | undefined {
+  return value && typeof value === "object" && !Array.isArray(value) ? value as Record<string, unknown> : undefined;
 }

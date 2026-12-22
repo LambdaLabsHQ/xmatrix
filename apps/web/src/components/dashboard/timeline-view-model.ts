@@ -1,5 +1,24 @@
 "use client";
 
+import {
+  tvmAssignStableTimelineRowKeys,
+  tvmAttachmentCopyLabel,
+  tvmCollectVisibleRowScopes,
+  tvmCompactInvocationBodyKey,
+  tvmComputeExposedHighWater,
+  tvmEstimateTimelineRowHeight,
+  tvmHasNonTailRowStructureChange,
+  tvmHeldScopeReuse,
+  tvmMessageAnchorId,
+  tvmMessageCopyText,
+  tvmReactionReactorsSummary,
+  tvmResolveNextFirstItemIndex,
+  tvmSelectInvocationPlaceholderIds,
+  tvmSelectPrioritizedScopeIds,
+  type MbtExposedSeqEntry,
+  type MbtPlaceholderRevEntry,
+  type MbtVisibleRowItem,
+} from "#mbt/cache_history_models";
 import { useMemo, useRef } from "react";
 import { useQuery, useQueryClient } from "@tanstack/react-query";
 import { hasBundledAgentLaunches, readBundledAgentLaunches } from "./channel-open-bundle-cache";
@@ -24,28 +43,17 @@ export interface InvocationRevision {
   readonly recalledAt?: string;
 }
 
-const INLINE_INVOCATION_BODY_KEY_MAX_CHARS = 48;
 const invocationRevisions = new WeakMap<TimelineItem, InvocationRevision>();
 const invocationRevisionBodies = new WeakMap<InvocationRevision, string>();
 const invocationSummonsSignatures = new WeakMap<InvocationRevision, string>();
 
-function compactInvocationBodyKey(body: string): string {
-  if (body.length <= INLINE_INVOCATION_BODY_KEY_MAX_CHARS) return body;
-  let h1 = 0xdeadbeef ^ body.length;
-  let h2 = 0x41c6ce57 ^ body.length;
-  for (let i = 0; i < body.length; i += 1) {
-    const ch = body.charCodeAt(i);
-    h1 = Math.imul(h1 ^ ch, 2654435761);
-    h2 = Math.imul(h2 ^ ch, 1597334677);
-  }
-  h1 = Math.imul(h1 ^ (h1 >>> 16), 2246822507) ^ Math.imul(h2 ^ (h2 >>> 13), 3266489909);
-  h2 = Math.imul(h2 ^ (h2 >>> 16), 2246822507) ^ Math.imul(h1 ^ (h1 >>> 13), 3266489909);
-  return `\0${body.length.toString(36)}:${(4294967296 * (2097151 & h2) + (h1 >>> 0)).toString(36)}`;
-}
-
-function sameInvocationRevision(a: InvocationRevision | undefined, b: InvocationRevision | undefined): boolean {
+function sameInvocationRevision(
+  a: InvocationRevision | undefined,
+  b: InvocationRevision | undefined,
+): boolean {
   if (a === b) return true;
-  if (!a || !b || a.key !== b.key || a.editedAt !== b.editedAt || a.recalledAt !== b.recalledAt) return false;
+  if (!a || !b) return false;
+  if (a.key !== b.key || a.editedAt !== b.editedAt || a.recalledAt !== b.recalledAt) return false;
   return invocationRevisionBodies.get(a) === invocationRevisionBodies.get(b);
 }
 
@@ -53,10 +61,14 @@ function operationalSummonsSignatureOf(revision: InvocationRevision): string {
   const hit = invocationSummonsSignatures.get(revision);
   if (hit !== undefined) return hit;
   const body = invocationRevisionBodies.get(revision) ?? "";
-  const summons = body && (body.includes("@") || body.includes("\uff20"))
-    ? writtenBlockCommands(body).filter((c) => c.kind === "summon")
-    : [];
-  const signature = summons.length > 0 ? JSON.stringify(summons.map(({ start, end }) => [start, body.slice(start, end)])) : "";
+  if (!body || (!body.includes("@") && !body.includes("\uff20"))) {
+    invocationSummonsSignatures.set(revision, "");
+    return "";
+  }
+  const summons = writtenBlockCommands(body).filter((command) => command.kind === "summon");
+  const signature = summons.length > 0
+    ? JSON.stringify(summons.map(({ start, end }) => [start, body.slice(start, end)]))
+    : "";
   invocationSummonsSignatures.set(revision, signature);
   return signature;
 }
@@ -66,7 +78,7 @@ export function invocationRevisionOf(message: TimelineItem): InvocationRevision 
   if (cached) return cached;
   const body = message.body ?? "";
   const revision: InvocationRevision = {
-    key: compactInvocationBodyKey(body),
+    key: tvmCompactInvocationBodyKey(body),
     editedAt: message.editedAt,
     recalledAt: message.recalledAt,
   };
@@ -85,7 +97,10 @@ export function isStopCommand(message: TimelineItem): boolean {
   return known;
 }
 
-export function groupBySourceMessageId<T extends { sourceMessageId: string }>(items: readonly T[] | undefined): Map<string, T[]> {
+/** Pure grouping of invocation records by `sourceMessageId`. */
+export function groupBySourceMessageId<T extends { sourceMessageId: string }>(
+  items: readonly T[] | undefined,
+): Map<string, T[]> {
   const grouped = new Map<string, T[]>();
   for (const item of items ?? []) {
     const list = grouped.get(item.sourceMessageId);
@@ -95,34 +110,46 @@ export function groupBySourceMessageId<T extends { sourceMessageId: string }>(it
   return grouped;
 }
 
+/** Reuses equal values from `previous` so untouched message rows keep referential identity. */
 export function shareMapValues<K, V>(previous: ReadonlyMap<K, V>, next: Map<K, V>): Map<K, V> {
   if (previous.size === 0 && next.size === 0) return previous as Map<K, V>;
   let unchanged = previous.size === next.size;
   for (const [key, value] of next) {
     const prior = previous.get(key);
-    if (prior !== undefined && sameValue(prior, value)) next.set(key, prior);
-    else unchanged = false;
+    if (prior !== undefined && sameValue(prior, value)) {
+      next.set(key, prior);
+    } else {
+      unchanged = false;
+    }
   }
   return unchanged ? (previous as Map<K, V>) : next;
 }
 
+/** Preserve confirmed launches during prose autosaves. */
 export function selectInvocationPlaceholderData(
   previous: AgentInvocationQueryPage | undefined,
   prior: ReadonlyMap<string, InvocationRevision>,
   current: ReadonlyMap<string, InvocationRevision>,
 ): AgentInvocationQueryPage | undefined {
   if (!previous) return undefined;
-  const selected = new Set<string>();
-  const sameSummons = new Set<string>();
+  const entries: MbtPlaceholderRevEntry[] = [];
   for (const [id, after] of current) {
     const before = prior.get(id);
-    if (!before) continue;
-    if (sameInvocationRevision(before, after)) selected.add(id);
-    else if (!before.recalledAt && !after.recalledAt) {
-      const afterSummons = operationalSummonsSignatureOf(after);
-      if (afterSummons && operationalSummonsSignatureOf(before) === afterSummons) sameSummons.add(id);
-    }
+    const sameRev = sameInvocationRevision(before, after);
+    const needsSummons = Boolean(before && !sameRev && !before.recalledAt && !after.recalledAt);
+    entries.push({
+      id,
+      hasPrior: before !== undefined,
+      sameRevision: sameRev,
+      priorRecalled: Boolean(before?.recalledAt),
+      currentRecalled: Boolean(after.recalledAt),
+      priorSummons: needsSummons && before ? operationalSummonsSignatureOf(before) : "",
+      currentSummons: needsSummons ? operationalSummonsSignatureOf(after) : "",
+    });
   }
+  const plan = tvmSelectInvocationPlaceholderIds(entries);
+  const selected = new Set(plan.selectedIds);
+  const sameSummons = new Set(plan.sameSummonsIds);
   const launches = previous.launches.filter((l) => selected.has(l.sourceMessageId) || sameSummons.has(l.sourceMessageId));
   if (!selected.size && !launches.length) return undefined;
   return {
@@ -138,14 +165,14 @@ export function selectInvocationPlaceholderData(
   };
 }
 
+/** Retains the previous visible scope for `channelId` while it still covers every id in view. */
 export function heldScope(
   previous: { channelId: string; ids: string[] } | null,
   channelId: string,
   ids: string[],
 ): { channelId: string; ids: string[] } {
-  if (previous?.channelId === channelId && (ids.length > 0 || previous.ids.length === 0)) {
-    const held = new Set(previous.ids);
-    if (ids.every((id) => held.has(id))) return previous;
+  if (previous && tvmHeldScopeReuse(previous.channelId === channelId, previous.ids, ids)) {
+    return previous;
   }
   return { channelId, ids };
 }
@@ -154,43 +181,26 @@ export const MAX_VISIBLE_INVOCATION_SCOPE_IDS = 1_000;
 export const INVOCATION_PREFETCH_PAGE_SIZE = 100;
 export const PAGE_EDITS_PREFETCH_PAGE_SIZE = 40;
 
-function selectPrioritizedScopeIds<T>(
-  items: readonly T[],
-  pickId: (item: T) => string | undefined,
-  visibleIds: readonly string[] | undefined,
-  previousIds: readonly string[] | undefined,
-  prefetchPageSize: number,
-  maxIds: number,
-): string[] {
-  const limit = Math.max(0, maxIds);
-  if (limit === 0 || items.length === 0) return [];
-  const validSet = new Set<string>();
-  const allIds: string[] = [];
-  for (const item of items) {
-    const id = pickId(item);
-    if (!id || validSet.has(id)) continue;
-    validSet.add(id);
-    allIds.push(id);
-  }
-  if (allIds.length === 0) return [];
-  const seen = new Set<string>();
-  const add = (id: string) => { if (seen.size < limit && !seen.has(id) && validSet.has(id)) seen.add(id); };
-  for (const id of visibleIds ?? []) add(id);
-  for (let i = allIds.length - 1; i >= Math.max(0, allIds.length - prefetchPageSize); i -= 1) add(allIds[i]!);
-  for (const id of previousIds ?? []) add(id);
-  return allIds.filter((id) => seen.has(id));
-}
-
 export function expandPageEditsScope(
   timeline: readonly Pick<TimelineItem, "senderKind" | "messageId" | "writing">[],
   visibleIds: readonly string[] | undefined,
   previousIds: readonly string[] | undefined,
   maxAgentIds = 100,
 ): string[] {
-  return selectPrioritizedScopeIds(
-    timeline,
-    (item) => (item.senderKind === "agent" && item.messageId && !item.writing ? item.messageId : undefined),
-    visibleIds, previousIds, PAGE_EDITS_PREFETCH_PAGE_SIZE, maxAgentIds,
+  const limit = Math.max(0, maxAgentIds);
+  if (limit === 0 || timeline.length === 0) return [];
+  const allAgentIds: string[] = [];
+  for (const item of timeline) {
+    if (item.senderKind === "agent" && item.messageId && !item.writing) {
+      allAgentIds.push(item.messageId);
+    }
+  }
+  return tvmSelectPrioritizedScopeIds(
+    allAgentIds,
+    visibleIds ?? [],
+    previousIds ?? [],
+    PAGE_EDITS_PREFETCH_PAGE_SIZE,
+    limit,
   );
 }
 
@@ -200,10 +210,19 @@ export function expandInvocationScope(
   previousIds: readonly string[] | undefined,
   maxInvocationIds = MAX_VISIBLE_INVOCATION_SCOPE_IDS,
 ): string[] {
-  return selectPrioritizedScopeIds(
-    timeline,
-    (item) => (isInvocationSource(item) ? (item.messageId || item.id) : undefined),
-    visibleIds, previousIds, INVOCATION_PREFETCH_PAGE_SIZE, maxInvocationIds,
+  const limit = Math.max(0, maxInvocationIds);
+  if (limit === 0 || timeline.length === 0) return [];
+  const allSourceIds: string[] = [];
+  for (const item of timeline) {
+    const id = item.messageId || item.id;
+    if (id && isInvocationSource(item)) allSourceIds.push(id);
+  }
+  return tvmSelectPrioritizedScopeIds(
+    allSourceIds,
+    visibleIds ?? [],
+    previousIds ?? [],
+    INVOCATION_PREFETCH_PAGE_SIZE,
+    limit,
   );
 }
 
@@ -212,41 +231,32 @@ export function collectVisibleRowScopes(
   timelineById: ReadonlyMap<string, TimelineItem>,
   maxInvocationIds = MAX_VISIBLE_INVOCATION_SCOPE_IDS,
 ): { invocationIds: string[]; agentIds: string[] } {
-  const invocationIds: string[] = [];
-  const seenInvocation = new Set<string>();
-  const agentIds: string[] = [];
-  const seenAgent = new Set<string>();
-
-  const addInvocation = (item: TimelineItem | undefined) => {
-    if (!item || invocationIds.length >= maxInvocationIds) return;
-    const id = item.messageId || item.id;
-    if (!id || seenInvocation.has(id) || !timelineById.has(id) || !isInvocationSource(item)) return;
-    seenInvocation.add(id);
-    invocationIds.push(id);
+  const flatItems: MbtVisibleRowItem[] = [];
+  const pushItem = (item: TimelineItem, isSecondaryFold: boolean) => {
+    const parentId = item.replyToMessageId ?? item.replyTo?.messageId ?? "";
+    const parent = parentId ? timelineById.get(parentId) : undefined;
+    flatItems.push({
+      id: item.messageId || item.id,
+      isInvocationSource: isInvocationSource(item),
+      isEligibleAgent: item.senderKind === "agent" && Boolean(item.messageId) && !item.writing,
+      agentMessageId: item.messageId ?? "",
+      parentId: parent ? (parent.messageId || parent.id) : "",
+      parentIsInvocationSource: parent ? isInvocationSource(parent) : false,
+      isSecondaryFold,
+    });
   };
-  const visitItem = (item: TimelineItem) => {
-    addInvocation(item);
-    if (item.senderKind === "agent" && item.messageId && !item.writing && !seenAgent.has(item.messageId) && timelineById.has(item.messageId)) {
-      seenAgent.add(item.messageId);
-      agentIds.push(item.messageId);
-    }
-    const parentId = item.replyToMessageId ?? item.replyTo?.messageId;
-    if (parentId) addInvocation(timelineById.get(parentId));
-  };
-
-  const secondaryFoldChildren: TimelineItem[] = [];
   for (const { data } of renderedItems) {
     if (!data) continue;
     const foldItems = data.autoFold?.items;
-    if (foldItems?.length) {
-      visitItem(foldItems[0]!);
-      for (let i = 1; i < foldItems.length; i += 1) secondaryFoldChildren.push(foldItems[i]!);
+    if (foldItems && foldItems.length > 0) {
+      pushItem(foldItems[0]!, false);
+      for (let i = 1; i < foldItems.length; i += 1) pushItem(foldItems[i]!, true);
     } else {
-      visitItem(data);
+      pushItem(data, false);
     }
   }
-  for (const child of secondaryFoldChildren) visitItem(child);
-  return { invocationIds, agentIds };
+  const res = tvmCollectVisibleRowScopes(flatItems, [...timelineById.keys()], maxInvocationIds);
+  return { invocationIds: res.invocationIds, agentIds: res.agentIds };
 }
 
 export type TimelineRowIdentityLike = Pick<TimelineItem, "id"> & {
@@ -264,36 +274,55 @@ export type TimelineRowIdentityLike = Pick<TimelineItem, "id"> & {
 
 const rowMemberKeysCache = new WeakMap<TimelineRowIdentityLike, string[]>();
 
+/** Stable identity keys carried by one rendered row, including folded/absorbed member messages. */
 export function timelineRowMemberKeys(row: TimelineRowIdentityLike): string[] {
   const cached = rowMemberKeysCache.get(row);
   if (cached) return cached;
   if (
-    !row.folded?.length && !row.autoFold?.items.length && !row.connectorCalls?.length
-    && !row.attachedWorkTraces?.length && !row.attachedConnectorTraces?.length
-    && !row.connectorResults?.length && !row.ownedNornCards?.length
-    && !row.ownedGitHubSlips?.length && !row.ownedConnectorGroups?.length
+    !row.folded?.length
+    && !row.autoFold?.items.length
+    && !row.connectorCalls?.length
+    && !row.attachedWorkTraces?.length
+    && !row.attachedConnectorTraces?.length
+    && !row.connectorResults?.length
+    && !row.ownedNornCards?.length
+    && !row.ownedGitHubSlips?.length
+    && !row.ownedConnectorGroups?.length
   ) {
     const simple = row.messageId && row.messageId !== row.id ? [row.id, row.messageId] : [row.id];
     rowMemberKeysCache.set(row, simple);
     return simple;
   }
   const keys = new Set<string>();
-  const add = (value: string | undefined) => { if (value) keys.add(value); };
-  const visitChild = (child: Pick<TimelineItem, "id" | "messageId" | "connectorResults">) => {
-    add(child.id);
-    add(child.messageId);
-    for (const r of child.connectorResults ?? []) {
-      add(r.id);
-      add(r.messageId);
-    }
+  const add = (value: string | undefined) => {
+    if (value) keys.add(value);
   };
   add(row.id);
   add(row.messageId);
-  for (const list of [row.folded, row.autoFold?.items, row.connectorCalls, row.attachedWorkTraces, row.attachedConnectorTraces, row.connectorResults, row.ownedNornCards]) {
-    for (const item of list ?? []) visitChild(item);
+  const visitChild = (child: Pick<TimelineItem, "id" | "messageId" | "connectorResults">) => {
+    add(child.id);
+    add(child.messageId);
+    for (const receipt of child.connectorResults ?? []) {
+      add(receipt.id);
+      add(receipt.messageId);
+    }
+  };
+  for (const child of row.folded ?? []) visitChild(child);
+  for (const child of row.autoFold?.items ?? []) visitChild(child);
+  for (const call of row.connectorCalls ?? []) visitChild(call);
+  for (const trace of row.attachedWorkTraces ?? []) visitChild(trace);
+  for (const trace of row.attachedConnectorTraces ?? []) visitChild(trace);
+  for (const receipt of row.connectorResults ?? []) {
+    add(receipt.id);
+    add(receipt.messageId);
+  }
+  for (const card of row.ownedNornCards ?? []) {
+    add(card.id);
+    add(card.messageId);
   }
   for (const slip of row.ownedGitHubSlips ?? []) {
-    for (const item of slip.kind === "workflow_run" ? [slip.item] : slip.items) visitChild(item);
+    if (slip.kind === "workflow_run") visitChild(slip.item);
+    else for (const item of slip.items) visitChild(item);
   }
   for (const group of row.ownedConnectorGroups ?? []) {
     visitChild(group);
@@ -308,63 +337,23 @@ export function resolveNextFirstItemIndex(
   previous: {
     channelId?: string;
     itemIds: readonly string[];
-    itemMemberKeys?: readonly (readonly string[])[]
+    itemMemberKeys?: readonly (readonly string[])[];
   },
   channelId: string | undefined,
   rows: readonly TimelineRowIdentityLike[],
   currentFirstItemIndex: number,
   defaultIndex = 1_000_000,
 ): { prependedCount: number; nextFirstItemIndex: number } {
-  if (previous.channelId !== channelId) return { prependedCount: 0, nextFirstItemIndex: defaultIndex };
-  const unchanged = { prependedCount: 0, nextFirstItemIndex: currentFirstItemIndex };
-  if (previous.itemIds.length === 0 || rows.length === 0) return unchanged;
-  const exactOffset = rows.findIndex((row) => row.id === previous.itemIds[0]);
-  if (exactOffset > 0 && previous.itemIds.every((id, index) => rows[exactOffset + index]?.id === id)) {
-    const prependedCount = Math.min(exactOffset, currentFirstItemIndex);
-    return { prependedCount, nextFirstItemIndex: currentFirstItemIndex - prependedCount };
-  }
-
-  const nextIndexByKey = new Map<string, number>();
-  rows.forEach((row, rowIndex) => {
-    for (const key of timelineRowMemberKeys(row)) if (!nextIndexByKey.has(key)) nextIndexByKey.set(key, rowIndex);
-  });
-  const matched: Array<{ prevIndex: number; nextIndex: number; shift: number }> = [];
-  for (let prevIndex = 0; prevIndex < previous.itemIds.length; prevIndex += 1) {
-    const keys = previous.itemMemberKeys?.[prevIndex] ?? [previous.itemIds[prevIndex]!];
-    const foundIndex = keys.map((k) => nextIndexByKey.get(k)).find((idx): idx is number => idx !== undefined);
-    if (foundIndex !== undefined) matched.push({
-      prevIndex,
-      nextIndex: foundIndex,
-      shift: foundIndex - prevIndex,
-    });
-  }
-
-  const allSurvived = matched.length === previous.itemIds.length;
-  if ((!allSurvived && !(matched.length >= 2 && matched.length * 2 >= previous.itemIds.length))
-    || (matched[0]?.prevIndex === 0 && matched[0]?.nextIndex === 0)) {
-    return unchanged;
-  }
-
-  const shiftStats = new Map<number, { count: number; earliestPrevIndex: number }>();
-  for (const { shift, prevIndex } of matched) {
-    if (shift <= 0) continue;
-    const existing = shiftStats.get(shift);
-    if (existing) existing.count += 1;
-    else shiftStats.set(shift, { count: 1, earliestPrevIndex: prevIndex });
-  }
-  let bestShift = 0;
-  let bestCount = 0;
-  let bestEarliest = Number.POSITIVE_INFINITY;
-  for (const [shift, stats] of shiftStats) {
-    if (stats.count > bestCount || (stats.count === bestCount && stats.earliestPrevIndex < bestEarliest)) {
-      bestShift = shift;
-      bestCount = stats.count;
-      bestEarliest = stats.earliestPrevIndex;
-    }
-  }
-  if (bestShift <= 0 || (!allSurvived && bestCount < 2)) return unchanged;
-  const prependedCount = Math.min(bestShift, currentFirstItemIndex);
-  return { prependedCount, nextFirstItemIndex: currentFirstItemIndex - prependedCount };
+  const res = tvmResolveNextFirstItemIndex(
+    previous.channelId === channelId,
+    previous.itemIds,
+    previous.itemMemberKeys ? previous.itemMemberKeys.map((keys) => [...keys]) : previous.itemIds.map((id) => [id]),
+    rows.map((r) => r.id),
+    rows.map(timelineRowMemberKeys),
+    currentFirstItemIndex,
+    defaultIndex,
+  );
+  return { prependedCount: res.prependedCount, nextFirstItemIndex: res.nextFirstItemIndex };
 }
 
 export function hasNonTailRowStructureChange(
@@ -372,92 +361,101 @@ export function hasNonTailRowStructureChange(
   channelId: string | undefined,
   rows: readonly Pick<TimelineItem, "id">[],
 ): boolean {
-  if (previous.channelId !== channelId || previous.itemIds.length === 0 || rows.length === 0) return false;
-  const shared = Math.min(previous.itemIds.length, rows.length);
-  for (let i = 0; i < shared; i += 1) if (previous.itemIds[i] !== rows[i]?.id) return true;
-  return false;
+  return tvmHasNonTailRowStructureChange(
+    previous.channelId === channelId,
+    previous.itemIds,
+    rows.map((r) => r.id),
+  );
 }
 
 export function assignStableTimelineRowKeys(
   rows: readonly Pick<TimelineItem, "id" | "connectorCalls">[],
   previousByMemberId: ReadonlyMap<string, string>,
 ): { rowKeyById: Map<string, string>; nextByMemberId: Map<string, string> } {
+  const prevIds: string[] = [];
+  const prevKeys: string[] = [];
+  for (const [k, v] of previousByMemberId) {
+    prevIds.push(k);
+    prevKeys.push(v);
+  }
+  const res = tvmAssignStableTimelineRowKeys(
+    rows.map((row) => {
+      const calls = row.connectorCalls;
+      const hasCalls = Boolean(calls && calls.length > 0);
+      return {
+        id: row.id,
+        hasConnectorCalls: hasCalls,
+        firstCallId: hasCalls ? calls![0]!.id : "",
+        lastCallId: hasCalls ? calls![calls!.length - 1]!.id : "",
+      };
+    }),
+    prevIds,
+    prevKeys,
+  );
   const rowKeyById = new Map<string, string>();
-  const claimed = new Set<string>();
+  for (const p of res.rowKeys) rowKeyById.set(p.key, p.value);
   const nextByMemberId = new Map<string, string>();
-
-  for (const row of rows) {
-    if (!row.connectorCalls?.length) {
-      rowKeyById.set(row.id, row.id);
-      claimed.add(row.id);
-    }
-  }
-  for (const row of rows) {
-    const calls = row.connectorCalls;
-    if (!calls?.length) continue;
-    const firstId = calls[0]!.id;
-    const lastId = calls[calls.length - 1]!.id;
-    const candidate = previousByMemberId.get(firstId) ?? previousByMemberId.get(lastId);
-    let key = candidate && !claimed.has(candidate) ? candidate : !claimed.has(row.id) ? row.id : `${row.id}:${lastId}`;
-    for (let suffix = 1; claimed.has(key); suffix += 1) key = `${row.id}:${lastId}:${suffix}`;
-    claimed.add(key);
-    rowKeyById.set(row.id, key);
-    nextByMemberId.set(firstId, key);
-    nextByMemberId.set(lastId, key);
-  }
+  for (const p of res.nextByMember) nextByMemberId.set(p.key, p.value);
   return { rowKeyById, nextByMemberId };
 }
 
 export function estimateTimelineRowHeight(item: TimelineItem): number {
-  if (item.recalledAt) return 32;
-  if (channelActivityOf(item.metadata)?.kind === "work") return 26;
-  if (item.autoFold || item.connectorCalls?.length) return 38;
-  if (item.githubSlip?.length) {
-    return 96 + Math.min(Math.max(prSlipTailVisibleRowCount(item.githubSlip.length) - 1, 0), 4) * 32;
-  }
-  let lines = 0;
-  for (const rawLine of (item.body ?? "").split("\n")) lines += Math.max(1, Math.ceil(rawLine.length / 46));
-  return Math.min(960, Math.max(44, 28 + lines * 22 + (item.attachments?.length ?? 0) * 160));
+  const activity = channelActivityOf(item.metadata);
+  const slipVisible = item.githubSlip?.length ? prSlipTailVisibleRowCount(item.githubSlip.length) : 0;
+  return tvmEstimateTimelineRowHeight(
+    Boolean(item.recalledAt),
+    activity?.kind === "work",
+    Boolean(item.autoFold || item.connectorCalls?.length),
+    slipVisible,
+    item.body ?? "",
+    item.attachments?.length ?? 0,
+  );
 }
 
+/** Pure high-water exposure fold across rendered timeline items. */
 export function computeExposedHighWater(
   items: ReadonlyArray<{ data?: Pick<TimelineItem, "channelId" | "sequence" | "connectorResults" | "attachedWorkTraces" | "attachedConnectorTraces"> }>,
   fallbackChannelId: string | undefined,
 ): Map<string, number> {
-  const highWater = new Map<string, number>();
-  for (const message of items.flatMap(({ data }) => {
-    if (!data) return [];
-    const nested = (data.attachedConnectorTraces ?? []).flatMap((call) => [call, ...(call.connectorResults ?? [])]);
-    return [data, ...(data.connectorResults ?? []), ...(data.attachedWorkTraces ?? []), ...nested];
-  })) {
-    const channelId = message.channelId ?? fallbackChannelId;
-    const seq = message.sequence;
-    if (!channelId || typeof seq !== "number" || !Number.isFinite(seq) || seq <= 0) continue;
-    highWater.set(channelId, Math.max(highWater.get(channelId) ?? 0, seq));
+  const entries: MbtExposedSeqEntry[] = [];
+  for (const { data } of items) {
+    if (!data) continue;
+    const nestedConnectors = (data.attachedConnectorTraces ?? []).flatMap((call) => [call, ...(call.connectorResults ?? [])]);
+    for (const msg of [data, ...(data.connectorResults ?? []), ...(data.attachedWorkTraces ?? []), ...nestedConnectors]) {
+      if (typeof msg.sequence === "number") {
+        entries.push({ channelId: msg.channelId ?? "", sequence: msg.sequence });
+      }
+    }
   }
+  const res = tvmComputeExposedHighWater(entries, fallbackChannelId ?? "");
+  const highWater = new Map<string, number>();
+  for (const entry of res) highWater.set(entry.channelId, entry.sequence);
   return highWater;
 }
 
 export function timelineBelongsToChannel(timeline: readonly TimelineItem[], channelId: string): boolean {
-  return timeline.every((m) => m.channelId === undefined || m.channelId === channelId);
+  return timeline.every((message) => message.channelId === undefined || message.channelId === channelId);
 }
 
 export function messageAnchorId(message: TimelineItem): string | undefined {
-  return message.messageId ? `message:${message.messageId}` : undefined;
+  return tvmMessageAnchorId(message.messageId ?? "");
 }
 
 export function messageCopyText(message: TimelineItem): string {
   const body = normalizeMessageBodyForDisplay(message.body, message.senderKind);
-  return message.isEvent && message.author !== "xMatrix" ? `${message.author} - ${body}` : body;
+  return tvmMessageCopyText(body, Boolean(message.isEvent), message.author);
 }
 
 export function reactionReactorsSummary(reaction: ChannelReaction, currentUserIdentityId: string): string {
-  const names = reaction.reactors.map((r) => (r.identityId === currentUserIdentityId ? "You" : r.label));
-  return names.length <= 1 ? (names[0] ?? "") : `${names.slice(0, -1).join(", ")} and ${names[names.length - 1]}`;
+  return tvmReactionReactorsSummary(
+    reaction.reactors.map((r) => r.identityId),
+    reaction.reactors.map((r) => r.label),
+    currentUserIdentityId,
+  );
 }
 
 export function attachmentCopyLabel(name: string, failed: boolean, copied: boolean): string {
-  return `${failed ? "Could not copy" : copied ? "Copied" : "Copy"} ${name}`;
+  return tvmAttachmentCopyLabel(name, failed, copied);
 }
 
 const EMPTY_LAUNCH_SOURCE_MESSAGES: readonly TimelineItem[] = [];
@@ -474,7 +472,9 @@ export function useChannelAgentLaunches(
   const channelId = channel?.id;
   const canInspectScope = fetchEnabled || hasBundledAgentLaunches(queryClient, viewerIdentity, channelId);
   const launchSourceMessages = useMemo(
-    () => (!canInspectScope || !token || !viewerIdentity || !channelId ? EMPTY_LAUNCH_SOURCE_MESSAGES : invocationSourceMessages(timeline, visibleMessageIds)),
+    () => (!canInspectScope || !token || !viewerIdentity || !channelId
+      ? EMPTY_LAUNCH_SOURCE_MESSAGES
+      : invocationSourceMessages(timeline, visibleMessageIds)),
     [canInspectScope, channelId, timeline, token, viewerIdentity, visibleMessageIds],
   );
   const shownMessageIds = useMemo(() => launchSourceMessages.map((m) => m.messageId || m.id), [launchSourceMessages]);
@@ -489,7 +489,9 @@ export function useChannelAgentLaunches(
     return (askedRef.current = { channelId, ids: shownMessageIds, revisions: shownRevisionKey });
   }, [channelId, shownMessageIds, shownRevisionKey]);
 
-  const bundledLaunches = canInspectScope ? readBundledAgentLaunches(queryClient, viewerIdentity, channelId, sourceMessageIds) : undefined;
+  const bundledLaunches = canInspectScope
+    ? readBundledAgentLaunches(queryClient, viewerIdentity, channelId, sourceMessageIds)
+    : undefined;
   return useQuery<AgentInvocationQueryPage>({
     queryKey: canInspectScope
       ? ["agent-launches", channelId, viewerIdentity, sourceMessageIds, sourceRevisionKey]
@@ -512,8 +514,10 @@ export function useChannelAgentLaunches(
         new Map(sourceMessageIds.map((id, i) => [id, sourceRevisionKey[i]!])),
       );
     },
-    queryFn: ({ signal }) =>
-      readBundledAgentLaunches(queryClient, viewerIdentity, channel?.id, sourceMessageIds)
-      ?? readChannelInvocations(channel!.id, token!, sourceMessageIds, signal),
+    queryFn: ({ signal }) => {
+      const freshBundled = readBundledAgentLaunches(queryClient, viewerIdentity, channel?.id, sourceMessageIds);
+      if (freshBundled) return freshBundled;
+      return readChannelInvocations(channel!.id, token!, sourceMessageIds, signal);
+    },
   });
 }

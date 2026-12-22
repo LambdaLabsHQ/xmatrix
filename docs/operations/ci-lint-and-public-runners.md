@@ -204,7 +204,10 @@ caches — and `ci.yml` does not run on `push: beta` while release trains skip
 ledgered partitions — `.github/workflows/ci-cache-warm.yml` (`CI Cache Warm`)
 incrementally warms `beta`'s `node-tests` (`turbo-Linux-node`,
 `chrome-extension-build-app`, `test-pass-cache-Linux-node` covering script,
-`@xmatrix/protocol`, and `@xmatrix/db` unit scopes), Web fast-tier
+`@xmatrix/protocol`, `@xmatrix/db` unit, and per-root fail-closed MoonBit
+verification scopes (`moonbit-verify.json`, running changed/uncached MoonBit
+module roots concurrently with bounded workers in `scripts/verify-moonbit.mjs`),
+Web fast-tier
 jobs (`web-compiler-cache-<lockfile>-*`, Turbo scopes `turbo-Linux-product`,
 `turbo-Linux-web-check`, and `turbo-Linux-web-unit`, `web-check-cache-Linux-*`
 for parallel incremental TypeScript checking (persisting fail-closed,
