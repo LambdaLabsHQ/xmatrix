@@ -136,14 +136,14 @@ integration("channel loading DB baseline: bounded SQL bytes, 32-channel fairness
 
     const principal = { kind: "user", id: reader };
     let batchQueryCount = 0, rawBatchTailsSqlBytes = 0;
-    const capturedBatch = captureQuery(session, "message_history_batch_tails_v5");
+    const capturedBatch = captureQuery(session, "message_history_batch_tails_v6");
     const countedBatchDb = {
       ...capturedBatch.database,
       transaction: (ctx, cb) => capturedBatch.database.transaction(ctx, (tx) => cb({
         query: async (q) => {
-          if (q.name === "message_history_batch_tails_v5") batchQueryCount += 1;
+          if (q.name === "message_history_batch_tails_v6") batchQueryCount += 1;
           const rows = await tx.query(q);
-          if (q.name === "message_history_batch_tails_v5" && rows[0]?.tails !== undefined) {
+          if (q.name === "message_history_batch_tails_v6" && rows[0]?.tails !== undefined) {
             rawBatchTailsSqlBytes = Buffer.byteLength(JSON.stringify(rows[0].tails), "utf8");
           }
           return rows;

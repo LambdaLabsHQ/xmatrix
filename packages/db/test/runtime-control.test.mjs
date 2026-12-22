@@ -148,10 +148,10 @@ test("Agent Launch first reply, archived reads, late evidence, read replay, pres
 
   const launch = { ...connectedLaunch(), launch_id: "launch-archived", instance_id: "channel-1:2", run_metadata_json: { handoffSourceInstanceId: "channel-1:1" } };
   const source = { schemaVersion: 1, kind: "reborn", sourceMessageId: "message-1", sourceMessageVersion: 1, sourceMention: "@Alpha:2", sourceInstanceId: launch.instance_id, sourceRunId: launch.run_id, sourceName: "Alpha", sourceOrdinal: 2, targetInstanceId: launch.instance_id };
-  const qDb = placedDb({ runtime_agent_launches_envelope_v1: launchEnvelope({ launches: [launch, { ...launch, launch_id: "other", run_metadata_json: { handoffSourceInstanceId: "another-channel:1" } }], continuations: [{ ...launch, run_id: "run-2", invocation_source_json: source, run_status: "running", run_metadata_json: { preferredRuntimeModel: "resumed" } }] }) });
+  const qDb = placedDb({ runtime_agent_launches_envelope_v2: launchEnvelope({ launches: [launch, { ...launch, launch_id: "other", run_metadata_json: { handoffSourceInstanceId: "another-channel:1" } }], continuations: [{ ...launch, run_id: "run-2", invocation_source_json: source, run_status: "running", run_metadata_json: { preferredRuntimeModel: "resumed" } }] }) });
   const page = await new PostgresRuntimeRepository(qDb).queryAgentLaunches({ requestId: "arch", channelId: "channel-1", sourceMessageIds: ["message-1"], actorUserId: "user-1" });
   assert.deepEqual([page.launches[0].launchId, page.launches.map((i) => i.handoffSourceInstanceId), page.continuations[0].targetModel], ["launch-archived", ["channel-1:1", undefined], "resumed"]);
-  assert.doesNotMatch(findCall(qDb, "runtime_agent_launches_envelope_v1").text, /archived_at IS NULL/u);
+  assert.doesNotMatch(findCall(qDb, "runtime_agent_launches_envelope_v2").text, /archived_at IS NULL/u);
 
   const connected = connectedLaunch(), spawnedAt = "2026-09-04T00:00:00.750Z";
   const lateDb = placedDb({ channel_capability_runtime_terminalize_v3: [channel], runtime_agent_launch_update_lock_v3: [connected], runtime_agent_launch_late_evidence_v1: [{ ...connected, spawned_at: spawnedAt }] });
@@ -400,7 +400,7 @@ test("routing rejections bind publication, replay once, reject untyped codes, an
       channel_capability_runtime_new_work_v3: () => (allowed ? [channel] : []),
       channel_capability_runtime_history_read_v3: () => (allowed ? [channel] : []),
       runtime_initial_message_source_v7: () => (published ? [{ entity_version: 1, body_hash: bodyHash, timeline_sequence: 1 }] : []),
-      runtime_agent_launches_envelope_v1: () => launchEnvelope({ authorized: allowed, outcomes: saved ? [{ ...saved, command_id: "routing-preflight:message", created_at: "2026-09-22T18:00:00Z", expires_at: "2026-09-23T18:00:00Z" }] : [] }),
+      runtime_agent_launches_envelope_v2: () => launchEnvelope({ authorized: allowed, outcomes: saved ? [{ ...saved, command_id: "routing-preflight:message", created_at: "2026-09-22T18:00:00Z", expires_at: "2026-09-23T18:00:00Z" }] : [] }),
       runtime_replay_read_v1: () => (saved ? [saved] : []),
       runtime_replay_upsert_v1: (q) => { saved = { command_kind: q.values[3], request_digest: q.values[4], result_json: JSON.parse(q.values[5]) }; return []; },
     });
@@ -435,7 +435,7 @@ test("routing rejections bind publication, replay once, reject untyped codes, an
     runtime_initial_message_source_v7: [{ entity_version: 1, body_hash: "a".repeat(64), timeline_sequence: 7 }],
     runtime_replay_read_v1: () => (saved ? [saved] : []),
     runtime_replay_upsert_v1: (q) => { saved = { command_id: q.values[2], command_kind: q.values[3], request_digest: q.values[4], result_json: JSON.parse(q.values[5]) }; return []; },
-    runtime_agent_launches_envelope_v1: (q) => { queriedIds = q.values[10]; return launchEnvelope({ outcomes: saved && queriedIds.includes(saved.command_id) ? [{ ...saved, created_at: "2026-12-03T12:00:02Z", expires_at: "2026-12-04T12:00:02Z" }] : [] }); },
+    runtime_agent_launches_envelope_v2: (q) => { queriedIds = q.values[10]; return launchEnvelope({ outcomes: saved && queriedIds.includes(saved.command_id) ? [{ ...saved, created_at: "2026-12-03T12:00:02Z", expires_at: "2026-12-04T12:00:02Z" }] : [] }); },
   });
   const wr = new PostgresRuntimeRepository(wakeDb);
   await wr.recordRoutingRejections({ commandPrefix: "resting-wake-rejections", channelId: "channel-1", sourceMessageId: "norn:rtest123456:0", actorUserId: "user-1", rejected: [{ sourceMention: "@claude:8", targetRef: "claude", code: "registration_disabled" }] });

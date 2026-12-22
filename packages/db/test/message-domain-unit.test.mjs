@@ -135,7 +135,7 @@ test("storedMessagePreview, readMessagePreview, attachment/tombstone hydration, 
     health: async () => ({ ok: true }),
     transaction: async (_ctx, cb) => cb({ query: async (q) => { captured.push(q); return [{ principal_authorized: true, tails: [] }]; } }),
   }, { requestId: "req-1", spaceId: "sp-1", channelIds: ["ch-1"], principal: { kind: "user", id: "u-1" } });
-  const batchQ = captured.find((q) => q.name === "message_history_batch_tails_v5");
+  const batchQ = captured.find((q) => q.name === "message_history_batch_tails_v6");
   assert.ok(batchQ);
   for (const pat of [/annotations_json::text/, /attachments_json::text/, /reactions_json::text/, /octet_length\(serialized\.row_json::text\)/, /WHERE total_cum_bytes <= \(SELECT effective_total_max_bytes FROM budget_ceiling\)/, /WHERE s\.base_count = 0 OR COALESCE\(ks\.kept_count, 0\) > 0/]) {
     assert.match(batchQ.text, pat);

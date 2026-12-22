@@ -419,6 +419,8 @@ export class PostgresPageDocumentRepository extends PostgresPageRepositoryCore {
     hasEvaluationTraces?: boolean;
     crossSpaceReadNotices?: CrossSpaceReadNoticeSeed[];
     hasPendingActionRequests?: boolean;
+    contentRevision?: number | null;
+    hasPageEdits?: boolean;
   }> {
     const spaceId = bounded(input.spaceId, "spaceId"), conversationId = bounded(input.conversationId, "conversationId");
     if (input.principal.kind === "user") {
