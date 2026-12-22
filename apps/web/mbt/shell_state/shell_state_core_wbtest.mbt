@@ -290,6 +290,22 @@ test "channel_switch_planner: intent, checkpoint, opening state, pointer, fast s
   assert_true(hit.shouldAct)
   assert_eq(hit.cache, "hit")
   assert_true(hit.hasMessagesMsZero)
+  let warming : MbtSwitchIntentInput = {
+    channelId: "c2", hasPerf: true, currentSelectedId: Some("c1"), rowPress: true, nowMs: 1000.0,
+    hasExistingTiming: false, existingChannelId: "", existingStartedAtMs: 0.0,
+    cachedStale: false, cachedMessageCount: 20, underfilled: true, hasUserId: true,
+    hasOpeningContext: false, hasToken: true, isWarming: true, hasPriorPreload: false,
+    hasLocalChanges: false, hasSettledPreload: false, hasRevisionFloor: true, revisionFloor: 2.0,
+    hasSettledRevision: false, settledRevision: 0.0, documentHidden: false,
+  }
+  let claimed = ss_plan_channel_switch_intent(warming)
+  assert_true(claimed.triggerPreload)
+  assert_eq(claimed.cache, "preload")
+  assert_true(claimed.hasMessagesMsZero)
+  assert_false(claimed.adoptSettledPreload)
+  let ineligible = ss_plan_channel_switch_intent({ ..warming, hasUserId: false })
+  assert_eq(ineligible.cache, "miss")
+  assert_false(ineligible.triggerPreload)
   let preload = ss_plan_channel_switch_intent({
     channelId: "c2", hasPerf: true, currentSelectedId: Some("c1"), rowPress: true, nowMs: 1000.0,
     hasExistingTiming: false, existingChannelId: "", existingStartedAtMs: 0.0,

@@ -10529,12 +10529,12 @@ function _M0FP37xmatrix8web__mbt12shell__state33ss__plan__channel__switch__inten
     return _M0FP37xmatrix8web__mbt12shell__state33ss__plan__channel__switch__intentN5noActS2626;
   }
   const cachedWindowReady = !input.cachedStale && (input.cachedMessageCount > 0 && (!input.underfilled && (input.hasUserId && input.hasOpeningContext)));
-  const triggerPreload = !cachedWindowReady && (input.hasToken && input.isWarming);
+  const triggerPreload = !cachedWindowReady && (input.hasToken && (input.hasUserId && input.isWarming));
   const hasPriorPreload = !cachedWindowReady && (input.hasToken && input.hasPriorPreload);
   const floorOk = !input.hasRevisionFloor || input.hasSettledRevision && input.settledRevision >= input.revisionFloor;
   const adoptSettledPreload = hasPriorPreload && (!input.hasLocalChanges && (input.hasSettledPreload && floorOk));
   const messagesAlreadyPresent = !input.cachedStale && input.cachedMessageCount > 0;
-  const cache = cachedWindowReady ? "hit" : hasPriorPreload ? "preload" : "miss";
+  const cache = cachedWindowReady ? "hit" : hasPriorPreload || triggerPreload ? "preload" : "miss";
   const hasMessagesMsZero = cache === "hit" || (adoptSettledPreload || messagesAlreadyPresent);
   return new _M0TP37xmatrix8web__mbt12shell__state19MbtSwitchIntentPlan(true, true, triggerPreload, adoptSettledPreload, cache, input.documentHidden, hasMessagesMsZero);
 }
