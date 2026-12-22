@@ -33,7 +33,8 @@ import { useMachineDaemonLoad } from "./use-machine-daemon-load";
 import {
   advanceOpeningFrameVisit,
   applyChannelOpenBundleToCaches,
-  hasVerifiedOpeningPageEdits,
+  prefetchMissingPageEditSnapshots,
+  verifiedOpeningPageEdits,
   hydrateMissingWindowLayoutDeps,
   invalidateChannelOpenBundleSidecars,
   needsMoreOpeningRows,
@@ -433,32 +434,26 @@ export function useWorkspaceShellState({ children }: { children?: React.ReactNod
       && !(heldWindow.hasOlderMessages && needsMoreOpeningRows(heldWindow.messages)),
     );
     const channelSpaceId = realtimeChannels.get(channelId)?.spaceId ?? routeSpaceIdRef.current ?? "";
-    // Channels prewarmed by `/api/channels/tails` with `has_page_edits=true` or linked Memory
-    // have messages cached but lack Memory links/trail/edits/revisions; let hover/pointerdown
-    // fetch the single batched `openBundle` so clicking avoids a multi-wave browser waterfall.
-    // Channels proven empty (`emptyMemoryContext=true`) or previously opened already have both
-    // queries seeded in `queryClient` and keep their 0-RTT fast path.
-    const hasMemoryContextCached = hasOpeningMemory(queryClient, authenticatedUserId, channelSpaceId, channelId);
     const key = historyPreloadKey(token, channelId);
-    if (windowUpToDate && hasMemoryContextCached && !historyPreloadRef.current.isWarming(key)) {
-      const heldMessages = heldWindow!.messages;
-      const agentIds = openingEditIds(heldWindow!);
-      if (
-        heldWindow!.contentRevision !== undefined
-        && !hasVerifiedOpeningPageEdits(queryClient, authenticatedUserId, channelId, heldWindow!.contentRevision, agentIds)
-      ) {
+    if (windowUpToDate && heldWindow && !historyPreloadRef.current.isWarming(key)
+      && hasOpeningMemory(queryClient, authenticatedUserId, channelSpaceId, channelId, heldWindow)) {
+      const agentIds = openingEditIds(heldWindow);
+      const edits = verifiedOpeningPageEdits(queryClient, authenticatedUserId, channelId, heldWindow.contentRevision, agentIds);
+      if (edits) {
+        prefetchMissingPageEditSnapshots(queryClient, authenticatedUserId, channelSpaceId, token, edits);
+      } else if (heldWindow.contentRevision !== undefined) {
         prefetchVerifiedOpeningPageEdits({
           client: queryClient,
           userId: authenticatedUserId,
           spaceId: channelSpaceId,
           channelId,
-          revision: heldWindow!.contentRevision,
+          revision: heldWindow.contentRevision,
           ids: agentIds,
           token,
         });
       }
       void prefetchChannelPrivateConnectorResults(queryClient, {
-        userId: authenticatedUserId, token, channelId, messages: heldMessages,
+        userId: authenticatedUserId, token, channelId, messages: heldWindow.messages,
       });
       return;
     }
@@ -1776,8 +1771,10 @@ export function useWorkspaceShellState({ children }: { children?: React.ReactNod
     scheduleProductTailCachePersist(channelId);
     const held = historyBook.get(channelId);
     if (!held?.messages.length) return;
-    if (selectedChannelIdRef.current === channelId) onChannelSwitchMessages(channelId);
-    else prewarmTimelineHandlerRef.current?.(channelId, held.messages);
+    // Touch activation can follow the press. The timing callback already
+    // checks the pressed Channel and records only its first accepted tail.
+    onChannelSwitchMessages(channelId);
+    if (selectedChannelIdRef.current !== channelId) prewarmTimelineHandlerRef.current?.(channelId, held.messages);
   }, [historyBook, onChannelSwitchMessages, scheduleProductTailCachePersist]);
 
   const { warmChannels, warmSearchResults } = useChannelHistoryWarmup({

@@ -13,6 +13,7 @@ import type { QueryClient } from "@tanstack/react-query";
 import {
   MAX_FOLD_EXPANDED_HISTORY_LIMIT,
   messageReferenceSpans,
+  pageEditRevisionNumbers,
   selectFoldAwareHistoryWindow,
   type AgentInvocationQueryPage,
   type BlockEvaluationTraceRecord,
@@ -679,22 +680,18 @@ export function readBundledPageEdits(
   return entry ? { edits: entry.edits, contentRevision: entry.contentRevision } : undefined;
 }
 
-/**
- * True when `queryClient` already holds an exact-revision, uninvalidated `page-message-edits`
- * result (direct query, bundled openBundle, or verified wider scope) covering every `messageIds`.
- */
-export function hasVerifiedOpeningPageEdits(
+/** An empty result proves absence. Missing coverage cannot. */
+export function verifiedOpeningPageEdits(
   queryClient: QueryClient,
   userId: string | null | undefined,
   channelId: string | null | undefined,
   contentRevision: number | undefined,
   messageIds: readonly string[],
-): boolean {
-  if (messageIds.length === 0) return true;
-  if (!userId || !channelId || contentRevision === undefined) return false;
-  if (readBundledPageEdits(queryClient, userId, channelId, messageIds, contentRevision) !== undefined) {
-    return true;
-  }
+): readonly PageMessageEdit[] | undefined {
+  if (messageIds.length === 0) return [];
+  if (!userId || !channelId || contentRevision === undefined) return;
+  const bundled = readBundledPageEdits(queryClient, userId, channelId, messageIds, contentRevision);
+  if (bundled) return bundled.edits;
   const state = queryClient.getQueryState<VersionedPageEditsResult>(
     pageEditsQueryKey(userId, channelId, contentRevision, messageIds),
   );
@@ -704,9 +701,13 @@ export function hasVerifiedOpeningPageEdits(
     && state.data?.contentRevision === contentRevision
     && Array.isArray(state.data.edits)
   ) {
-    return true;
+    return state.data.edits;
   }
-  return initialPageEditsFromWiderScope(queryClient, userId, channelId, contentRevision, messageIds) !== undefined;
+  return initialPageEditsFromWiderScope(queryClient, userId, channelId, contentRevision, messageIds)?.initialData.edits;
+}
+
+export function hasVerifiedOpeningPageEdits(...args: Parameters<typeof verifiedOpeningPageEdits>): boolean {
+  return verifiedOpeningPageEdits(...args) !== undefined;
 }
 
 const MAX_PREFETCHED_EDIT_REVISIONS = 12;
@@ -728,7 +729,7 @@ export function prefetchMissingPageEditSnapshots(
   const refs = new Map<string, { pageId: string; revision: number }>();
   for (let i = edits.length - 1; i >= 0 && refs.size < MAX_PREFETCHED_EDIT_REVISIONS; i -= 1) {
     const edit = edits[i]!;
-    for (const rev of collectEditRevisionNumbers(edit)) {
+    for (const rev of pageEditRevisionNumbers(edit)) {
       if (refs.size >= MAX_PREFETCHED_EDIT_REVISIONS) break;
       const refKey = `${edit.pageId}:${rev}`;
       if (refs.has(refKey)) continue;
@@ -958,17 +959,6 @@ export async function hydrateMissingWindowLayoutDeps(
   }
 }
 
-function collectEditRevisionNumbers(edit: PageMessageEdit): number[] {
-  const endpoints = edit.revisions.reduce<Array<[number, number]>>((acc, item) => {
-    const start = item.basedOnRevision ?? item.revision - 1;
-    const prev = acc[acc.length - 1];
-    if (prev && prev[1] === start) prev[1] = item.revision;
-    else acc.push([start, item.revision]);
-    return acc;
-  }, []);
-  return [...new Set(endpoints.flat().filter((rev) => rev > 0))];
-}
-
 export interface OpenBundleDiskSnapshot {
   readonly openBundle: PersistedChannelOpenBundle;
   readonly docs: readonly PageDocument[];
@@ -1037,7 +1027,7 @@ export function snapshotPersistedOpenBundleFromCaches(input: {
   for (const edit of pageEdits?.edits ?? []) {
     summaryPageIds.add(edit.pageId);
     docPageIds.add(edit.pageId);
-    for (const rev of collectEditRevisionNumbers(edit)) addRevRef(edit.pageId, rev);
+    for (const rev of pageEditRevisionNumbers(edit)) addRevRef(edit.pageId, rev);
   }
   for (let i = messages.length - 1; i >= 0; i -= 1) {
     const msg = messages[i]!;
