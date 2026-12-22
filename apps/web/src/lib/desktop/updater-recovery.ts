@@ -37,7 +37,7 @@ export function isBrokenDesktopUpdaterError(message?: string | null): boolean {
 }
 
 function desktopReleaseChannelForVersion(version?: string | null): "dev" | "stable" {
-  return version?.includes("-") ? "dev" : "stable";
+  return (version?.split("+", 1)[0] ?? "").includes("-") ? "dev" : "stable";
 }
 
 export function classifyDesktopUpdaterVersion(

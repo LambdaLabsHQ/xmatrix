@@ -97,14 +97,23 @@ function phoneStore(): Storage | null {
 /**
  * In a phone app, register the device its system gave it. The app asks for
  * notification permission the first time; a refusal registers nothing.
+ * Transient offline token-fetch failures (`status: "unavailable"`) never
+ * unregister an existing Hub push device.
  */
 export async function registerPhonePush(token: string): Promise<void> {
-  const device = await getDesktopBridge()?.pushDevice?.();
+  const result = await getDesktopBridge()?.pushDevice?.();
+  if (result && "status" in result) {
+    if (result.status === "unsupported" || result.status === "denied") {
+      return forgetPhonePush(token);
+    }
+    // Transient offline/timeout failure: keep existing Hub registration intact.
+    return;
+  }
   // A shell that no longer has an address (the Mac app stopped being pushed to)
   // has the Hub forget the one it registered before.
-  if (!device) return forgetPhonePush(token);
-  const response = await request(token, WEB_PROXY_ROUTES.push_devices, { method: "POST", body: JSON.stringify(device) });
-  if (response.ok) phoneStore()?.setItem(PHONE_DEVICE_KEY, await sha256Hex(`${device.platform}\n${device.token}`));
+  if (!result) return forgetPhonePush(token);
+  const response = await request(token, WEB_PROXY_ROUTES.push_devices, { method: "POST", body: JSON.stringify(result) });
+  if (response.ok) phoneStore()?.setItem(PHONE_DEVICE_KEY, await sha256Hex(`${result.platform}\n${result.token}`));
 }
 
 /** Tell the Hub to forget this phone, as signing out does. */

@@ -35,6 +35,7 @@ function harness() {
     startDaemonBestEffort: async () => calls.push("daemon"),
     configureAutoUpdates: async () => null,
     powerMonitor: { on() {} },
+    handleDesktopSuspend() {},
     dropStaleRendererConnections() {},
     isTrustedSender: event => event.trusted,
   });

@@ -14,6 +14,7 @@ import com.android.billingclient.api.QueryPurchasesParams;
 import java.util.ArrayList;
 import java.util.Collections;
 import java.util.List;
+import java.util.concurrent.atomic.AtomicBoolean;
 import java.util.function.Consumer;
 import org.json.JSONArray;
 import org.json.JSONObject;
@@ -78,28 +79,48 @@ final class PlayBilling {
       reply.accept(NativeBridge.failureJson("The subscription purchase could not be prepared."));
       return;
     }
-    details(subscriptionId, reply, product -> {
-      ProductDetails.SubscriptionOfferDetails chosen = null;
-      for (ProductDetails.SubscriptionOfferDetails offer : baseOffers(product)) {
-        if (basePlanId.equals(offer.getBasePlanId())) chosen = offer;
-      }
-      if (chosen == null) { reply.accept(NativeBridge.failureJson("This subscription is not available in Google Play.")); return; }
-      BillingFlowParams params = BillingFlowParams.newBuilder()
-        .setProductDetailsParamsList(Collections.singletonList(BillingFlowParams.ProductDetailsParams.newBuilder()
-          .setProductDetails(product).setOfferToken(chosen.getOfferToken()).build()))
-        // The Hub reads this back from Google to find the owner and Space.
-        .setObfuscatedAccountId(accountToken.toLowerCase())
-        .build();
-      activity.runOnUiThread(() -> {
-        if (pendingPurchase != null) { reply.accept(NativeBridge.failureJson("A purchase is already in progress.")); return; }
-        pendingPurchase = reply;
-        BillingResult launched = billingClient().launchBillingFlow(activity, params);
-        if (launched.getResponseCode() != BillingClient.BillingResponseCode.OK) {
-          pendingPurchase = null;
-          reply.accept(failure(launched));
+    String normalizedAccountToken = accountToken.toLowerCase();
+    // Client-side cross-Space guard: refuse launching a purchase flow when this Google
+    // account already holds an active PURCHASED subscription bound to a different Space.
+    connected(reply, () -> billingClient().queryPurchasesAsync(
+      QueryPurchasesParams.newBuilder().setProductType(BillingClient.ProductType.SUBS).build(),
+      (queryResult, existingPurchases) -> {
+        if (queryResult.getResponseCode() == BillingClient.BillingResponseCode.OK && existingPurchases != null) {
+          for (Purchase existing : existingPurchases) {
+            if (existing.getPurchaseState() != Purchase.PurchaseState.PURCHASED
+              || !existing.getProducts().contains(subscriptionId)) continue;
+            AccountIdentifiers ids = existing.getAccountIdentifiers();
+            String bound = ids == null ? null : ids.getObfuscatedAccountId();
+            if (bound != null && !bound.isEmpty() && !bound.equalsIgnoreCase(normalizedAccountToken)) {
+              reply.accept(NativeBridge.failureJson(
+                "Your Google Play subscription is bound to another Space. Rebinding is not supported."));
+              return;
+            }
+          }
         }
-      });
-    });
+        details(subscriptionId, reply, product -> {
+          ProductDetails.SubscriptionOfferDetails chosen = null;
+          for (ProductDetails.SubscriptionOfferDetails offer : baseOffers(product)) {
+            if (basePlanId.equals(offer.getBasePlanId())) chosen = offer;
+          }
+          if (chosen == null) { reply.accept(NativeBridge.failureJson("This subscription is not available in Google Play.")); return; }
+          BillingFlowParams params = BillingFlowParams.newBuilder()
+            .setProductDetailsParamsList(Collections.singletonList(BillingFlowParams.ProductDetailsParams.newBuilder()
+              .setProductDetails(product).setOfferToken(chosen.getOfferToken()).build()))
+            // The Hub reads this back from Google to find the owner and Space.
+            .setObfuscatedAccountId(normalizedAccountToken)
+            .build();
+          activity.runOnUiThread(() -> {
+            if (pendingPurchase != null) { reply.accept(NativeBridge.failureJson("A purchase is already in progress.")); return; }
+            pendingPurchase = reply;
+            BillingResult launched = billingClient().launchBillingFlow(activity, params);
+            if (launched.getResponseCode() != BillingClient.BillingResponseCode.OK) {
+              pendingPurchase = null;
+              reply.accept(failure(launched));
+            }
+          });
+        });
+      }));
   }
 
   /** Subscriptions this Google account holds now, including ones awaiting payment. */
@@ -171,8 +192,10 @@ final class PlayBilling {
   private void connected(Consumer<String> reply, Runnable work) {
     BillingClient activeClient = billingClient();
     if (activeClient.isReady()) { work.run(); return; }
+    AtomicBoolean settled = new AtomicBoolean(false);
     activeClient.startConnection(new BillingClientStateListener() {
       @Override public void onBillingSetupFinished(BillingResult result) {
+        if (!settled.compareAndSet(false, true)) return;
         if (result.getResponseCode() == BillingClient.BillingResponseCode.OK) work.run();
         else reply.accept(failure(result));
       }

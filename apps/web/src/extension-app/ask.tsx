@@ -145,6 +145,7 @@ type AskContext = {
   tabId: number | null;
   /** The selection it was read for. */
   round?: number;
+  upgradeRequired?: boolean;
 };
 
 type Extension = {
@@ -214,6 +215,7 @@ function Surface() {
   const [space, setSpace] = useState<SerializedSpace | null>(null);
   const [problem, setProblem] = useState<string | null>(null);
   const [problemCode, setProblemCode] = useState<string | null>(null);
+  const [upgradeRequired, setUpgradeRequired] = useState(false);
   const [signInPending, setSignInPending] = useState<{ userCode?: string; error?: string } | null>(null);
   const [startingSignIn, setStartingSignIn] = useState(false);
   const [outboxFailures, setOutboxFailures] = useState<OutboxFailure[]>([]);
@@ -417,6 +419,7 @@ function Surface() {
         setWarmApp(true);
         if (!contextRef.current) {
           void ask<AskContext>("askContext", { optionalPassage: true }).then((next) => {
+            if (next.upgradeRequired) setUpgradeRequired(true);
             markExtensionAskSurface(next.token);
             setContext((current) => current ?? { ...next, round: 0 });
             if (next.thread) {
@@ -1079,7 +1082,28 @@ function Surface() {
             />
           </div>
         ) : null}
-        {mode === "dock" ? (
+        {upgradeRequired && (mode === "ask" || mode === "thread") ? (
+          <div
+            data-ask-interactive="true"
+            className="w-full rounded-[14px] bg-[var(--app-panel-paper,#ffffff)] p-4 shadow-[0_6px_24px_rgba(32,24,16,0.14)]"
+          >
+            <div className="space-y-2.5">
+              <p className="text-[14px] font-semibold text-foreground">Update xMatrix extension</p>
+              <p className="text-[12.5px] leading-[1.45] text-muted-foreground">
+                This build of the xMatrix extension is no longer supported. Update it in Chrome to continue.
+              </p>
+              <div className="flex flex-wrap items-center gap-2 pt-0.5">
+                <button
+                  type="button"
+                  onClick={() => tellFrame({ type: "close" })}
+                  className={actionClass({ variant: "quiet", size: "sm" })}
+                >
+                  Close
+                </button>
+              </div>
+            </div>
+          </div>
+        ) : mode === "dock" ? (
           <EdgeDockTab working={pendingSendsCount > 0} onOpenSidePanel={dockToSidePanel} />
         ) : mode === "ask" && context && passage ? (
           <GrantedAuthProvider token={context.token} user={context.user}>
@@ -1172,7 +1196,7 @@ function Surface() {
             )}
           </div>
         ) : null}
-        {mountThreadFrame && context ? (
+        {!upgradeRequired && mountThreadFrame && context ? (
           <InlineThreadCard
             visible={mode === "thread"}
             softHide={softDock}
@@ -1206,6 +1230,10 @@ function Surface() {
             onThreadBound={handleThreadBound}
             onThreadCleared={handleThreadCleared}
             onPendingSendsChange={handlePendingSendsChange}
+            onUpgradeRequired={() => {
+              setUpgradeRequired(true);
+              releaseInlineAppNow();
+            }}
           />
         ) : null}
       </div>

@@ -33,8 +33,7 @@ struct WebContainerView: UIViewRepresentable {
         containerView.backgroundColor = Self.shellBackground
 
         context.coordinator.attach(to: containerView)
-        if let url = router.pendingDeepLink {
-            context.coordinator.lastHandledDeepLink = url
+        if let url = router.takeNext() {
             context.coordinator.openDeepLink(AppConfiguration.mapDeepLink(url))
         } else if let pendingTap = NotificationTaps.shared.takePending(),
                   let target = NativeBridge.notificationDestination(from: pendingTap) {
@@ -49,12 +48,9 @@ struct WebContainerView: UIViewRepresentable {
     }
 
     func updateUIView(_ containerView: UIView, context: Context) {
-        guard let url = router.pendingDeepLink, context.coordinator.lastHandledDeepLink != url else {
-            return
+        while let url = router.takeNext() {
+            context.coordinator.openDeepLink(AppConfiguration.mapDeepLink(url))
         }
-
-        context.coordinator.lastHandledDeepLink = url
-        context.coordinator.openDeepLink(AppConfiguration.mapDeepLink(url))
     }
 
     /// One page for the whole app. The native tab bar only tells it which dock
@@ -70,6 +66,8 @@ struct WebContainerView: UIViewRepresentable {
         /// The dock tab the page last reported showing.
         private(set) var activeTab: MobileTabView = .messages
         private var lastTabState = MobileTabState()
+        /// True once Web has explicitly reported `setMobileTabState` for the current navigation.
+        private var webReportedTabStateForNavigation = false
         private(set) var voiceSessionState = VoiceSessionState()
         private var voicePlayer: AVAudioPlayer?
         private var endingPlayback: Task<Void, Never>?
@@ -197,6 +195,7 @@ struct WebContainerView: UIViewRepresentable {
                 reloadAfterProcessTermination(webView)
                 return
             }
+            bridge?.resetBadgeCache()
             runScript(webView, "window.dispatchEvent(new Event('xmatrix:native-resume'));")
             publishThermalState()
         }
@@ -460,6 +459,7 @@ struct WebContainerView: UIViewRepresentable {
 
             bridge.webView = webView
             bridge.onMobileTabStateChanged = { [weak self] state in
+                self?.webReportedTabStateForNavigation = true
                 self?.update(state)
             }
             bridge.onVoiceCallCue = { [weak self] cue in
@@ -470,6 +470,17 @@ struct WebContainerView: UIViewRepresentable {
             }
             bridge.onOpenURL = { [weak self] url in
                 self?.openDeepLink(url)
+            }
+            bridge.onClearSession = { [weak self] in
+                self?.pageCoordinator?.releaseStagedAttachments()
+            }
+            bridge.startTransactionUpdatesObserver { [weak self] in
+                guard let self, let webView = self.webView else { return }
+                self.runScript(webView, "window.dispatchEvent(new Event('xmatrix:store-transaction-updated'));")
+            }
+            PushRegistration.shared.onTokenRotated = { [weak self] _ in
+                guard let self, let webView = self.webView else { return }
+                self.runScript(webView, "window.dispatchEvent(new Event('xmatrix:push-token-changed'));")
             }
             Task { @MainActor [weak bridge] in
                 NotificationTaps.shared.deliver { userInfo in
@@ -501,6 +512,7 @@ struct WebContainerView: UIViewRepresentable {
                 ])
             }
             lastRequestedURL = url
+            webReportedTabStateForNavigation = false
             syncDockVisibility(for: url)
             webView.load(URLRequest(url: url))
         }
@@ -594,10 +606,10 @@ struct WebContainerView: UIViewRepresentable {
             NotificationCenter.default.post(name: .xmatrixMobileTabStateChanged, object: state)
         }
 
-        /// Keeps the native dock visible on workspace routes and hides it only
-        /// on unauthenticated or gate pages (sign-in, password reset, upgrade).
+        /// Pre-hydration dock visibility fallback. Once Web reports `setMobileTabState`
+        /// for the current navigation, Web (`mobileDockResolve`) is the sole owner.
         fileprivate func syncDockVisibility(for url: URL?) {
-            guard let url else { return }
+            guard !webReportedTabStateForNavigation, let url else { return }
             let shouldShow = !AppConfiguration.hidesNativeMobileDock(for: url)
             guard shouldShow != lastTabState.visible else { return }
             update(MobileTabState(
@@ -872,12 +884,17 @@ struct WebContainerView: UIViewRepresentable {
         private var downloadFiles: [ObjectIdentifier: URL] = [:]
         private lazy var attachmentPicker = NativeAttachmentPicker()
 
+        func releaseStagedAttachments() {
+            attachmentPicker.store.releaseAll()
+        }
+
         init(owner: Coordinator) {
             self.owner = owner
         }
 
         func webView(_ webView: WKWebView, didCommit navigation: WKNavigation!) {
             owner?.resetVoiceSession()
+            owner?.webReportedTabStateForNavigation = false
             owner?.syncDockVisibility(for: webView.url)
         }
 

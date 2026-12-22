@@ -34,6 +34,47 @@ final class AppSignIn: NSObject {
     private var heldWindow: UIWindow?
     private var attemptFacts = AppleAuthorizationFacts()
 
+    @MainActor
+    private final class OneShotContinuation<Value: Sendable> {
+        private var continuation: CheckedContinuation<Value, Error>?
+
+        init(_ continuation: CheckedContinuation<Value, Error>) {
+            self.continuation = continuation
+        }
+
+        func finish(_ result: Result<Value, Error>, owner: AppSignIn?) {
+            guard let continuation else { return }
+            self.continuation = nil
+            owner?.webSession = nil
+            continuation.resume(with: result)
+        }
+    }
+
+    private func runWebAuthenticationSession(url: URL, ephemeral: Bool) async throws -> URL {
+        webSession?.cancel()
+        webSession = nil
+        return try await withCheckedThrowingContinuation { continuation in
+            let settler = OneShotContinuation(continuation)
+            let session = ASWebAuthenticationSession(url: url, callback: .customScheme(Self.callbackScheme)) { [weak self] callback, error in
+                Task { @MainActor in
+                    if let callback {
+                        settler.finish(.success(callback), owner: self)
+                    } else {
+                        settler.finish(.failure(error ?? CancellationError()), owner: self)
+                    }
+                }
+            }
+            session.presentationContextProvider = self
+            // Without saved browser sign-ins, so another account can be chosen.
+            session.prefersEphemeralWebBrowserSession = ephemeral
+            webSession = session
+            if !session.start() {
+                settler.finish(.failure(NSError(domain: "sh.xmatrix.app", code: 500,
+                    userInfo: [NSLocalizedDescriptionKey: "The sign-in sheet couldn't open"])), owner: self)
+            }
+        }
+    }
+
     /// Opens the Hub's sign-in start page with this app as its return address and answers where it returned.
     func authorize(url value: String, redirectParam: String, ephemeral: Bool) async throws -> String {
         guard
@@ -52,24 +93,7 @@ final class AppSignIn: NSObject {
                           userInfo: [NSLocalizedDescriptionKey: "Not an xMatrix sign-in page"])
         }
 
-        webSession?.cancel()
-        return try await withCheckedThrowingContinuation { continuation in
-            let session = ASWebAuthenticationSession(url: start, callback: .customScheme(Self.callbackScheme)) { callback, error in
-                if let callback {
-                    continuation.resume(returning: callback.absoluteString)
-                } else {
-                    continuation.resume(throwing: error ?? CancellationError())
-                }
-            }
-            session.presentationContextProvider = self
-            // Without saved browser sign-ins, so another account can be chosen.
-            session.prefersEphemeralWebBrowserSession = ephemeral
-            webSession = session
-            if !session.start() {
-                continuation.resume(throwing: NSError(domain: "sh.xmatrix.app", code: 500,
-                    userInfo: [NSLocalizedDescriptionKey: "The sign-in sheet couldn't open"]))
-            }
-        }
+        return try await runWebAuthenticationSession(url: start, ephemeral: ephemeral).absoluteString
     }
 
     /// Opens a connect's authorization page (`url`, the provider's own
@@ -87,22 +111,7 @@ final class AppSignIn: NSObject {
             return nil
         }
 
-        webSession?.cancel()
-        let callback: URL = try await withCheckedThrowingContinuation { continuation in
-            let session = ASWebAuthenticationSession(url: url, callback: .customScheme(Self.callbackScheme)) { callback, error in
-                if let callback {
-                    continuation.resume(returning: callback)
-                } else {
-                    continuation.resume(throwing: error ?? CancellationError())
-                }
-            }
-            session.presentationContextProvider = self
-            webSession = session
-            if !session.start() {
-                continuation.resume(throwing: NSError(domain: "sh.xmatrix.app", code: 500,
-                    userInfo: [NSLocalizedDescriptionKey: "The sign-in sheet couldn't open"]))
-            }
-        }
+        let callback = try await runWebAuthenticationSession(url: url, ephemeral: false)
         guard Self.isConnectReturn(callback) else {
             throw NSError(domain: "sh.xmatrix.app", code: 400,
                           userInfo: [NSLocalizedDescriptionKey: "The connect returned an unexpected address"])

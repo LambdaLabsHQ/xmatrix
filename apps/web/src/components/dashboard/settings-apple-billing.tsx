@@ -5,7 +5,7 @@ import { useCallback } from "react";
 import type { ApplePurchaseTransaction } from "@/lib/desktop/bridge";
 import { xmatrixApiRequest } from "@/lib/query/api-client";
 import { actionClass } from "@/components/ui/action-tone";
-import { StoreBillingFrame, useStoreCatalog, useStoreSection, useStorePurchaseRecovery } from "./store-billing";
+import { StoreBillingFrame, reconcileStoreRestoreItems, useStoreCatalog, useStoreSection, useStorePurchaseRecovery } from "./store-billing";
 
 type Product = { id: string; interval: "month" | "year"; displayName: string; displayPrice: string };
 
@@ -60,8 +60,7 @@ export function AppleSpaceBillingSection({ userId, space }: { userId: string; sp
     if (busy) return;
     void run(async () => {
       const transactions = await bridge!.applePurchases!({ productIds: products.map((item) => item.id), restore: true });
-      for (const transaction of transactions) await reconcile(transaction);
-      return transactions.length ? "Purchases checked. The original Space binding is unchanged." : "No current App Store subscription was found.";
+      return reconcileStoreRestoreItems(transactions, reconcile, "No current App Store subscription was found.");
     }, "Couldn't restore the purchase");
   }
 

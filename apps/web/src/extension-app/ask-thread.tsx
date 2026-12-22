@@ -70,6 +70,7 @@ export function InlineThreadCard({
   onThreadBound,
   onThreadCleared,
   onPendingSendsChange,
+  onUpgradeRequired,
 }: {
   visible?: boolean;
   softHide?: boolean;
@@ -103,6 +104,7 @@ export function InlineThreadCard({
   onThreadBound?: (thread: InlineThreadTarget) => void;
   onThreadCleared?: (unsentDraft?: string, error?: string) => void;
   onPendingSendsChange?: (count: number) => void;
+  onUpgradeRequired?: () => void;
 }) {
   const iframeRef = useRef<HTMLIFrameElement>(null);
   const composing = useCallback(() => earlyInput.dataset.composing === "true", [earlyInput]);
@@ -146,6 +148,7 @@ export function InlineThreadCard({
     onThreadBound,
     onThreadCleared,
     onPendingSendsChange,
+    onUpgradeRequired,
   });
   latestRef.current = {
     thread,
@@ -166,6 +169,7 @@ export function InlineThreadCard({
     onThreadBound,
     onThreadCleared,
     onPendingSendsChange,
+    onUpgradeRequired,
   };
 
   const channelPath = thread?.spaceId && thread?.channelId
@@ -293,6 +297,9 @@ export function InlineThreadCard({
           postToApp({ type: "host-tab", tabId: currentTabId });
         }
         pushInitialState();
+      } else if (data.type === "upgrade-required") {
+        void rpc("reportUpgradeRequired").catch(() => undefined);
+        latestRef.current.onUpgradeRequired?.();
       } else if (data.type === "minimize") {
         minimize();
       } else if (data.type === "engaged") {
