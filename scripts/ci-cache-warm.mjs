@@ -69,7 +69,30 @@ const RUST_CACHE_PATHS = [
   ".github/workflows/ci-cache-warm.yml",
 ];
 
-// Inputs that invalidate `turbo-Linux-hub-*`, `pg17-seeded-*`, or
+// Inputs that invalidate `turbo-Linux-hub-*` or `hub-typecheck-cache-*` on
+// `refs/heads/beta` (built and saved by `hub-typecheck` without PostgreSQL).
+const HUB_TYPECHECK_CACHE_PATHS = [
+  ...SHARED_CONFIG_PATHS,
+  "packages/core-mbt",
+  "packages/protocol",
+  "packages/billing",
+  "packages/billing-official",
+  "packages/db",
+  "packages/hub/src",
+  "packages/hub/scripts",
+  "packages/hub/tsconfig.json",
+  "packages/hub/package.json",
+  "scripts/check-hub-db-write-ports.mjs",
+  "scripts/deploy-config.mjs",
+  "scripts/turbo-cache.mjs",
+  "scripts/ci.mjs",
+  ".github/actions/hub-caches-restore",
+  ".github/actions/hub-caches-save",
+  ".github/actions/scoped-turbo-cache-restore",
+  ".github/actions/scoped-turbo-cache-save",
+];
+
+// Inputs that invalidate `pg17-seeded-*` or
 // `test-pass-cache-Linux-hub-packages-*` on `refs/heads/beta`.
 const HUB_PACKAGES_CACHE_PATHS = [
   ...SHARED_CONFIG_PATHS,
@@ -115,9 +138,9 @@ function touches(files, roots) {
 }
 
 /**
- * Pure: returns `{ node, web, rust, hubPackages, hubFiles }` indicating which
- * `refs/heads/beta` fast-tier cache scopes need incremental warming for the
- * given changed repository paths.
+ * Pure: returns `{ node, web, rust, hubTypecheck, hubPackages, hubFiles }`
+ * indicating which `refs/heads/beta` fast-tier cache scopes need incremental
+ * warming for the given changed repository paths.
  */
 export function cacheWarmTargets(changedFiles) {
   const files = (changedFiles ?? [])
@@ -127,18 +150,40 @@ export function cacheWarmTargets(changedFiles) {
     node: touches(files, NODE_CACHE_PATHS),
     web: touches(files, WEB_CACHE_PATHS),
     rust: touches(files, RUST_CACHE_PATHS),
+    hubTypecheck: touches(files, HUB_TYPECHECK_CACHE_PATHS),
     hubPackages: touches(files, HUB_PACKAGES_CACHE_PATHS),
     hubFiles: touches(files, HUB_FILES_CACHE_PATHS),
   };
 }
 
-export function hubWarmMatrix({ hubPackages, hubFiles }) {
+export function hubWarmMatrix({ hubTypecheck = false, hubPackages, hubFiles }) {
   const entries = [];
+  if (hubTypecheck) {
+    entries.push({
+      partition: "hub-typecheck",
+      postgres: "false",
+      save_turbo: "true",
+      save_pg_seed: "false",
+      save_hub_typecheck_cache: "true",
+    });
+  }
   if (hubPackages) {
-    entries.push({ partition: "hub-packages", save_turbo: "true", save_pg_seed: "false" });
+    entries.push({
+      partition: "hub-packages",
+      postgres: "true",
+      save_turbo: "false",
+      save_pg_seed: "false",
+      save_hub_typecheck_cache: "false",
+    });
   }
   if (hubFiles) {
-    entries.push({ partition: "hub-files", save_turbo: "false", save_pg_seed: "true" });
+    entries.push({
+      partition: "hub-files",
+      postgres: "true",
+      save_turbo: "false",
+      save_pg_seed: "true",
+      save_hub_typecheck_cache: "false",
+    });
   }
   return entries;
 }
@@ -146,9 +191,9 @@ export function hubWarmMatrix({ hubPackages, hubFiles }) {
 if (isCliMain(import.meta.url)) {
   const raw = fs.readFileSync(0, "utf8");
   const changedFiles = raw.includes("\0") ? raw.split("\0") : raw.split(/\r?\n/u);
-  const { node, web, rust, hubPackages, hubFiles } = cacheWarmTargets(changedFiles);
-  const hubMatrix = hubWarmMatrix({ hubPackages, hubFiles });
+  const { node, web, rust, hubTypecheck, hubPackages, hubFiles } = cacheWarmTargets(changedFiles);
+  const hubMatrix = hubWarmMatrix({ hubTypecheck, hubPackages, hubFiles });
   console.log(
-    `node=${node}\nweb=${web}\nrust=${rust}\nhub_packages=${hubPackages}\nhub_files=${hubFiles}\nhub_matrix=${JSON.stringify(hubMatrix)}`,
+    `node=${node}\nweb=${web}\nrust=${rust}\nhub_typecheck=${hubTypecheck}\nhub_packages=${hubPackages}\nhub_files=${hubFiles}\nhub_matrix=${JSON.stringify(hubMatrix)}`,
   );
 }
