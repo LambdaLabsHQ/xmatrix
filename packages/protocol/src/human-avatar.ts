@@ -16,6 +16,15 @@
  * `<img>` at all.
  */
 
+import {
+  pmHumanAvatarBytesMatchMimeType,
+  pmHumanAvatarExtension,
+  pmHumanAvatarMimeType,
+  pmHumanAvatarMimeTypeForObjectKey,
+  pmHumanAvatarObjectKey,
+  pmIsHumanAvatarObjectPath,
+} from "#mbt/protocol_models";
+
 /** Formats a client may upload. Anything else is refused before any I/O. */
 export const HUMAN_AVATAR_MIME_TYPES = ["image/webp", "image/png", "image/jpeg"] as const;
 
@@ -35,29 +44,13 @@ export const HUMAN_AVATAR_EDGE_PX = 512;
  */
 export const HUMAN_AVATAR_MAX_BYTES = 1024 * 1024;
 
-const EXTENSIONS: Record<HumanAvatarMimeType, string> = {
-  "image/webp": "webp",
-  "image/png": "png",
-  "image/jpeg": "jpg",
-};
-
-const MIME_BY_EXTENSION: Record<string, HumanAvatarMimeType> = {
-  webp: "image/webp",
-  png: "image/png",
-  jpg: "image/jpeg",
-};
-
 export function humanAvatarMimeType(value: string | null | undefined): HumanAvatarMimeType | null {
-  if (!value) return null;
-  // A browser may append parameters; the type alone decides.
-  const base = value.split(";", 1)[0]?.trim().toLowerCase() ?? "";
-  return (HUMAN_AVATAR_MIME_TYPES as readonly string[]).includes(base)
-    ? (base as HumanAvatarMimeType)
-    : null;
+  return (pmHumanAvatarMimeType(value ?? undefined) ?? null) as HumanAvatarMimeType | null;
 }
 
+/** @testonly */
 export function humanAvatarExtension(mimeType: HumanAvatarMimeType): string {
-  return EXTENSIONS[mimeType];
+  return pmHumanAvatarExtension(mimeType);
 }
 
 /**
@@ -65,8 +58,7 @@ export function humanAvatarExtension(mimeType: HumanAvatarMimeType): string {
  * than from anything a client said at upload time or a sniffer guesses later.
  */
 export function humanAvatarMimeTypeForObjectKey(key: string): HumanAvatarMimeType | null {
-  const extension = key.split(".").pop()?.toLowerCase() ?? "";
-  return MIME_BY_EXTENSION[extension] ?? null;
+  return (pmHumanAvatarMimeTypeForObjectKey(key) ?? null) as HumanAvatarMimeType | null;
 }
 
 /**
@@ -80,13 +72,8 @@ export function humanAvatarObjectKey(
   contentHash: string,
   mimeType: HumanAvatarMimeType,
 ): string {
-  return `avatars/${userId}/${contentHash}.${humanAvatarExtension(mimeType)}`;
+  return pmHumanAvatarObjectKey(userId, contentHash, mimeType);
 }
-
-/* No `.` in the owner segment. With it, `..` is a legal segment and
-   `../<hash>.webp` validates — which is exactly the traversal this is here to
-   refuse. Account ids are alphanumeric with `-`/`_`, so nothing is lost. */
-const OBJECT_PATH = /^[A-Za-z0-9_~-]{1,128}\/[0-9a-f]{64}\.(?:webp|png|jpg)$/u;
 
 /**
  * Validates the `<userId>/<hash>.<ext>` tail of a read URL before it reaches
@@ -94,7 +81,7 @@ const OBJECT_PATH = /^[A-Za-z0-9_~-]{1,128}\/[0-9a-f]{64}\.(?:webp|png|jpg)$/u;
  * bucket read, rather than trusting the router's own path parsing.
  */
 export function isHumanAvatarObjectPath(value: string): boolean {
-  return OBJECT_PATH.test(value);
+  return pmIsHumanAvatarObjectPath(value);
 }
 
 /**
@@ -109,21 +96,6 @@ export function humanAvatarBytesMatchMimeType(
   bytes: Uint8Array,
   mimeType: HumanAvatarMimeType,
 ): boolean {
-  if (mimeType === "image/png") {
-    return startsWith(bytes, [0x89, 0x50, 0x4e, 0x47, 0x0d, 0x0a, 0x1a, 0x0a]);
-  }
-  if (mimeType === "image/jpeg") {
-    return startsWith(bytes, [0xff, 0xd8, 0xff]);
-  }
-  // RIFF....WEBP — the size field between the two markers is not fixed.
-  return (
-    startsWith(bytes, [0x52, 0x49, 0x46, 0x46]) &&
-    bytes.length >= 12 &&
-    startsWith(bytes.subarray(8, 12), [0x57, 0x45, 0x42, 0x50])
-  );
+  return pmHumanAvatarBytesMatchMimeType(bytes, mimeType);
 }
 
-function startsWith(bytes: Uint8Array, signature: readonly number[]): boolean {
-  if (bytes.length < signature.length) return false;
-  return signature.every((byte, index) => bytes[index] === byte);
-}

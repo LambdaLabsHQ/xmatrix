@@ -165,6 +165,10 @@ function _M0TP37xmatrix13protocol__mbt18runtime__contracts16UsageLimitResult(par
   this.has_resets_at = param1;
   this.resets_at = param2;
 }
+function _M0TP37xmatrix13protocol__mbt16protocol__models19DiagnosticsDecision(param0, param1) {
+  this.send = param0;
+  this.prompt = param1;
+}
 function _M0DTP37xmatrix13protocol__mbt7preview9TokenKind4Mark(param0) {
   this._0 = param0;
 }
@@ -3243,6 +3247,14 @@ function _M0TP37xmatrix13protocol__mbt7preview21NornMessageProgramRef(param0, pa
   this.messageId = param0;
   this.blockIndex = param1;
 }
+function _M0TP37xmatrix13protocol__mbt16protocol__models21PositionBetweenResult(param0, param1) {
+  this.position = param0;
+  this.saturated = param1;
+}
+function _M0TP37xmatrix13protocol__mbt16protocol__models20NeutralHumanIdentity(param0, param1) {
+  this.displayName = param0;
+  this.handle = param1;
+}
 function _M0TP37xmatrix13protocol__mbt18runtime__contracts30AgentInstanceContractConstants(param0, param1, param2, param3, param4, param5) {
   this.connect_join_channel_capability = param0;
   this.join_edit_catchup_capability = param1;
@@ -4084,203 +4096,203 @@ var _M0FP37xmatrix13protocol__mbt7preview29page__briefing__window__specsN6record
 var _M0FP37xmatrix13protocol__mbt7preview29page__briefing__window__specsN6recordS32170 = new _M0TP37xmatrix13protocol__mbt7preview22PageBriefingWindowSpec("year", 8760, 86400000);
 var _M0FP37xmatrix13protocol__mbt18runtime__contracts18trace__grant__keys = ["id", "ownerUserId", "ownerLabel", "viewerUserId", "viewerLabel", "agentId", "agentName", "instanceId", "channelId", "duration", "status", "reason", "requestedAt", "decidedAt", "expiresAt", "version"];
 var _M0FP37xmatrix13protocol__mbt18runtime__contracts16preset__registry = new _M0TPC13ref3RefGRPB5ArrayGRP37xmatrix13protocol__mbt18runtime__contracts17AgentPresetRecordEE(new _M0TPB5ArrayGRP37xmatrix13protocol__mbt18runtime__contracts17AgentPresetRecordE([], 0));
-var _M0FP37xmatrix13protocol__mbt18runtime__contracts36machine__daemon__contract__constantsN6recordS33538 = new _M0TP37xmatrix13protocol__mbt18runtime__contracts30MachineDaemonContractConstants("machine_spawn_inline_auth_v1", "machine_spawn_inline_launch_context_v1", "machine_sleep_agent_v1", "machine_cli_release_v1", "machine_cli_update_check_v1", 60000);
+var _M0FP37xmatrix13protocol__mbt18runtime__contracts36machine__daemon__contract__constantsN6recordS33789 = new _M0TP37xmatrix13protocol__mbt18runtime__contracts30MachineDaemonContractConstants("machine_spawn_inline_auth_v1", "machine_spawn_inline_launch_context_v1", "machine_sleep_agent_v1", "machine_cli_release_v1", "machine_cli_update_check_v1", 60000);
 var _M0FP37xmatrix13protocol__mbt14voice__harness25voice__transcript__header = "**Voice transcript**";
 var _M0FP37xmatrix13protocol__mbt14voice__harness22launch__failed__prefix = "Agent launch failed:";
 var _M0FP37xmatrix13protocol__mbt14voice__harness18no__launch__suffix = " No launch was allocated.";
-var _M0FP37xmatrix13protocol__mbt14voice__harness25jev__failure__descriptionN6constrS34857 = "returned an invalid answer";
-var _M0FP37xmatrix13protocol__mbt14voice__harness25jev__failure__descriptionN6constrS34858 = "timed out";
-var _M0FP37xmatrix13protocol__mbt14voice__harness25jev__failure__descriptionN6constrS34859 = "rejected the evaluation request";
-var _M0FP37xmatrix13protocol__mbt14voice__harness25jev__failure__descriptionN6constrS34860 = "requires provider account verification";
-var _M0FP37xmatrix13protocol__mbt14voice__harness25jev__failure__descriptionN6constrS34861 = "failed provider authentication";
-var _M0FP37xmatrix13protocol__mbt14voice__harness25jev__failure__descriptionN6constrS34862 = "was denied by the provider";
-var _M0FP37xmatrix13protocol__mbt14voice__harness25jev__failure__descriptionN6constrS34863 = "was rate limited by the provider";
-var _M0FP37xmatrix13protocol__mbt14voice__harness25jev__failure__descriptionN6constrS34864 = "failed at the provider";
-var _M0FP37xmatrix13protocol__mbt14voice__harness29decision__answer__issue__textN6constrS34973 = "was not returned";
-var _M0FP37xmatrix13protocol__mbt14voice__harness29decision__answer__issue__textN6constrS34974 = "was missing";
-var _M0FP37xmatrix13protocol__mbt14voice__harness29decision__answer__issue__textN6constrS34975 = "did not select an option";
-var _M0FP37xmatrix13protocol__mbt14voice__harness29decision__answer__issue__textN6constrS34976 = "selected an option that was not offered";
-var _M0FP37xmatrix13protocol__mbt14voice__harness29decision__answer__issue__textN6constrS34977 = "had no probability distribution";
-var _M0FP37xmatrix13protocol__mbt14voice__harness29decision__answer__issue__textN6constrS34978 = "did not cover the offered options";
-var _M0FP37xmatrix13protocol__mbt14voice__harness29decision__answer__issue__textN6constrS34979 = "had invalid probabilities";
-var _M0FP37xmatrix13protocol__mbt14voice__harness29decision__answer__issue__textN6constrS34980 = "did not select its highest-probability option";
-var _M0FP37xmatrix13protocol__mbt14voice__harness29decision__answer__issue__textN6constrS34981 = "included an unexpected option";
-var _M0FP37xmatrix13protocol__mbt14voice__harness29decision__answer__issue__textN6constrS34982 = "did not give a score on the offered levels";
-var _M0FP37xmatrix13protocol__mbt17workspace__import18has__sqlite__magicN5magicS38350 = $bytes_literal$2;
+var _M0FP37xmatrix13protocol__mbt14voice__harness25jev__failure__descriptionN6constrS35108 = "returned an invalid answer";
+var _M0FP37xmatrix13protocol__mbt14voice__harness25jev__failure__descriptionN6constrS35109 = "timed out";
+var _M0FP37xmatrix13protocol__mbt14voice__harness25jev__failure__descriptionN6constrS35110 = "rejected the evaluation request";
+var _M0FP37xmatrix13protocol__mbt14voice__harness25jev__failure__descriptionN6constrS35111 = "requires provider account verification";
+var _M0FP37xmatrix13protocol__mbt14voice__harness25jev__failure__descriptionN6constrS35112 = "failed provider authentication";
+var _M0FP37xmatrix13protocol__mbt14voice__harness25jev__failure__descriptionN6constrS35113 = "was denied by the provider";
+var _M0FP37xmatrix13protocol__mbt14voice__harness25jev__failure__descriptionN6constrS35114 = "was rate limited by the provider";
+var _M0FP37xmatrix13protocol__mbt14voice__harness25jev__failure__descriptionN6constrS35115 = "failed at the provider";
+var _M0FP37xmatrix13protocol__mbt14voice__harness29decision__answer__issue__textN6constrS35224 = "was not returned";
+var _M0FP37xmatrix13protocol__mbt14voice__harness29decision__answer__issue__textN6constrS35225 = "was missing";
+var _M0FP37xmatrix13protocol__mbt14voice__harness29decision__answer__issue__textN6constrS35226 = "did not select an option";
+var _M0FP37xmatrix13protocol__mbt14voice__harness29decision__answer__issue__textN6constrS35227 = "selected an option that was not offered";
+var _M0FP37xmatrix13protocol__mbt14voice__harness29decision__answer__issue__textN6constrS35228 = "had no probability distribution";
+var _M0FP37xmatrix13protocol__mbt14voice__harness29decision__answer__issue__textN6constrS35229 = "did not cover the offered options";
+var _M0FP37xmatrix13protocol__mbt14voice__harness29decision__answer__issue__textN6constrS35230 = "had invalid probabilities";
+var _M0FP37xmatrix13protocol__mbt14voice__harness29decision__answer__issue__textN6constrS35231 = "did not select its highest-probability option";
+var _M0FP37xmatrix13protocol__mbt14voice__harness29decision__answer__issue__textN6constrS35232 = "included an unexpected option";
+var _M0FP37xmatrix13protocol__mbt14voice__harness29decision__answer__issue__textN6constrS35233 = "did not give a score on the offered levels";
+var _M0FP37xmatrix13protocol__mbt17workspace__import18has__sqlite__magicN5magicS38601 = $bytes_literal$2;
 var _M0FPB4seed = _M0FPB12random__seed();
-var _M0FP37xmatrix13protocol__mbt17workspace__import19write__u32__le__hexN10hex__charsS39856 = "0123456789abcdef";
-var _M0FP37xmatrix13protocol__mbt17workspace__import35parse__docx__xml__to__markdown__mbtN12open__needleS40017 = "<w:hyperlink";
-var _M0FP37xmatrix13protocol__mbt17workspace__import35parse__docx__xml__to__markdown__mbtN13close__needleS40018 = "</w:hyperlink>";
+var _M0FP37xmatrix13protocol__mbt17workspace__import19write__u32__le__hexN10hex__charsS40107 = "0123456789abcdef";
+var _M0FP37xmatrix13protocol__mbt17workspace__import35parse__docx__xml__to__markdown__mbtN12open__needleS40268 = "<w:hyperlink";
+var _M0FP37xmatrix13protocol__mbt17workspace__import35parse__docx__xml__to__markdown__mbtN13close__needleS40269 = "</w:hyperlink>";
 var _M0FPC28internal7strconv17parse__scientificN8exp__numS10492 = 0n;
-var _M0FP37xmatrix13protocol__mbt17workspace__import22decode__sqlite__recordN6constrS38450 = new _M0DTP37xmatrix13protocol__mbt17workspace__import9SqliteVal3Int(0n);
-var _M0FP37xmatrix13protocol__mbt17workspace__import22decode__sqlite__recordN6constrS38451 = new _M0DTP37xmatrix13protocol__mbt17workspace__import9SqliteVal3Int(1n);
-var _M0FP37xmatrix13protocol__mbt14voice__harness37parse__codex__voice__preference__jsonN6recordS36303 = new _M0TP37xmatrix13protocol__mbt14voice__harness18MbtJsonParseResult(false, "Invalid Codex voice preference");
-var _M0FP37xmatrix13protocol__mbt14voice__harness37parse__codex__voice__preference__jsonN6recordS36304 = new _M0TP37xmatrix13protocol__mbt14voice__harness18MbtJsonParseResult(false, "Invalid Codex voice preference");
-var _M0FP37xmatrix13protocol__mbt14voice__harness37parse__codex__voice__preference__jsonN6recordS36305 = new _M0TP37xmatrix13protocol__mbt14voice__harness18MbtJsonParseResult(false, "Invalid Codex voice preference");
-var _M0FP37xmatrix13protocol__mbt14voice__harness37parse__codex__voice__preference__jsonN6recordS36306 = new _M0TP37xmatrix13protocol__mbt14voice__harness18MbtJsonParseResult(true, "{\"voice\":null}");
-var _M0FP37xmatrix13protocol__mbt14voice__harness27parse__dynamic__tools__jsonN6constrS36192 = new _M0DTPB6ResultGORPB5ArrayGUsssEEsE3Err("Invalid Codex voice dynamicTools");
-var _M0FP37xmatrix13protocol__mbt14voice__harness27parse__dynamic__tools__jsonN6constrS36193 = new _M0DTPB6ResultGORPB5ArrayGUsssEEsE3Err("Invalid Codex voice dynamic tool");
-var _M0FP37xmatrix13protocol__mbt14voice__harness27parse__dynamic__tools__jsonN6constrS36194 = new _M0DTPB6ResultGORPB5ArrayGUsssEEsE3Err("Invalid Codex voice dynamic tool name");
-var _M0FP37xmatrix13protocol__mbt14voice__harness27parse__dynamic__tools__jsonN6constrS36195 = new _M0DTPB6ResultGORPB5ArrayGUsssEEsE3Err("Invalid Codex voice dynamic tool name");
-var _M0FP37xmatrix13protocol__mbt14voice__harness27parse__dynamic__tools__jsonN6constrS36196 = new _M0DTPB6ResultGORPB5ArrayGUsssEEsE3Err("Invalid Codex voice dynamic tool schema");
-var _M0FP37xmatrix13protocol__mbt14voice__harness27parse__dynamic__tools__jsonN6constrS36197 = new _M0DTPB6ResultGORPB5ArrayGUsssEEsE3Err("Invalid Codex voice dynamic tool schema");
-var _M0FP37xmatrix13protocol__mbt14voice__harness27parse__dynamic__tools__jsonN6constrS36198 = new _M0DTPB6ResultGORPB5ArrayGUsssEEsE3Err("Invalid Codex voice dynamic tool schema");
-var _M0FP37xmatrix13protocol__mbt14voice__harness27parse__dynamic__tools__jsonN6constrS36199 = new _M0DTPB6ResultGORPB5ArrayGUsssEEsE3Err("Invalid Codex voice dynamicTools");
-var _M0FP37xmatrix13protocol__mbt14voice__harness24parse__voice__role__jsonN6constrS36142 = new _M0DTPB6ResultGssE3Err("Invalid Codex voice role");
-var _M0FP37xmatrix13protocol__mbt14voice__harness24parse__voice__role__jsonN6constrS36143 = new _M0DTPB6ResultGssE3Err("Invalid Codex voice role");
-var _M0FP37xmatrix13protocol__mbt14voice__harness27parse__initial__items__jsonN6constrS36165 = new _M0DTPB6ResultGORPB5ArrayGUssEEsE3Err("Invalid Codex voice initialItems");
-var _M0FP37xmatrix13protocol__mbt14voice__harness27parse__initial__items__jsonN6constrS36166 = new _M0DTPB6ResultGORPB5ArrayGUssEEsE3Err("Invalid Codex voice initial item");
-var _M0FP37xmatrix13protocol__mbt14voice__harness27parse__initial__items__jsonN6constrS36167 = new _M0DTPB6ResultGORPB5ArrayGUssEEsE3Err("Invalid Codex voice initialItems");
-var _M0FP37xmatrix13protocol__mbt14voice__harness34parse__codex__voice__request__jsonN6recordS36323 = new _M0TP37xmatrix13protocol__mbt14voice__harness18MbtJsonParseResult(false, "Invalid Codex voice request identity");
-var _M0FP37xmatrix13protocol__mbt14voice__harness34parse__codex__voice__request__jsonN6recordS36324 = new _M0TP37xmatrix13protocol__mbt14voice__harness18MbtJsonParseResult(false, "Invalid Codex voice request identity");
-var _M0FP37xmatrix13protocol__mbt14voice__harness34parse__codex__voice__request__jsonN6recordS36325 = new _M0TP37xmatrix13protocol__mbt14voice__harness18MbtJsonParseResult(false, "Invalid Codex voice request identity");
-var _M0FP37xmatrix13protocol__mbt14voice__harness34parse__codex__voice__request__jsonN6recordS36326 = new _M0TP37xmatrix13protocol__mbt14voice__harness18MbtJsonParseResult(false, "Invalid Codex voice request identity");
-var _M0FP37xmatrix13protocol__mbt14voice__harness34parse__codex__voice__request__jsonN6recordS36327 = new _M0TP37xmatrix13protocol__mbt14voice__harness18MbtJsonParseResult(false, "Invalid Codex voice request identity");
-var _M0FP37xmatrix13protocol__mbt14voice__harness34parse__codex__voice__request__jsonN6recordS36328 = new _M0TP37xmatrix13protocol__mbt14voice__harness18MbtJsonParseResult(false, "Invalid Codex voice request identity");
-var _M0FP37xmatrix13protocol__mbt14voice__harness34parse__codex__voice__request__jsonN6recordS36329 = new _M0TP37xmatrix13protocol__mbt14voice__harness18MbtJsonParseResult(false, "Invalid Codex voice action");
-var _M0FP37xmatrix13protocol__mbt14voice__harness34parse__codex__voice__request__jsonN6recordS36330 = new _M0TP37xmatrix13protocol__mbt14voice__harness18MbtJsonParseResult(false, "Invalid Codex voice tool_result success");
-var _M0FP37xmatrix13protocol__mbt14voice__harness34parse__codex__voice__request__jsonN6recordS36331 = new _M0TP37xmatrix13protocol__mbt14voice__harness18MbtJsonParseResult(false, "Invalid Codex voice action");
-var _M0FP37xmatrix13protocol__mbt14voice__harness27parse__voice__catalog__jsonN6constrS36285 = new _M0DTPB6ResultGRPB5ArrayGsEsE3Err("Invalid Codex voice catalog");
-var _M0FP37xmatrix13protocol__mbt14voice__harness27parse__voice__catalog__jsonN6constrS36286 = new _M0DTPB6ResultGRPB5ArrayGsEsE3Err("Invalid Codex voice catalog");
-var _M0FP37xmatrix13protocol__mbt14voice__harness26parse__voice__events__jsonN6constrS36234 = new _M0DTPB6ResultGRPB5ArrayGUlssOsOsEEsE3Err("Invalid Codex voice events");
-var _M0FP37xmatrix13protocol__mbt14voice__harness26parse__voice__events__jsonN6constrS36235 = new _M0DTPB6ResultGRPB5ArrayGUlssOsOsEEsE3Err("Invalid Codex voice event");
-var _M0FP37xmatrix13protocol__mbt14voice__harness26parse__voice__events__jsonN6constrS36236 = new _M0DTPB6ResultGRPB5ArrayGUlssOsOsEEsE3Err("Invalid Codex voice event kind");
-var _M0FP37xmatrix13protocol__mbt14voice__harness26parse__voice__events__jsonN6constrS36237 = new _M0DTPB6ResultGRPB5ArrayGUlssOsOsEEsE3Err("Invalid Codex voice event kind");
-var _M0FP37xmatrix13protocol__mbt14voice__harness26parse__voice__events__jsonN6constrS36238 = new _M0DTPB6ResultGRPB5ArrayGUlssOsOsEEsE3Err("Invalid Codex voice event tool");
-var _M0FP37xmatrix13protocol__mbt14voice__harness26parse__voice__events__jsonN6constrS36239 = new _M0DTPB6ResultGRPB5ArrayGUlssOsOsEEsE3Err("Invalid Codex voice event tool");
-var _M0FP37xmatrix13protocol__mbt14voice__harness26parse__voice__events__jsonN6constrS36240 = new _M0DTPB6ResultGRPB5ArrayGUlssOsOsEEsE3Err("Invalid Codex voice events");
-var _M0FP37xmatrix13protocol__mbt14voice__harness33parse__codex__voice__result__jsonN6recordS36466 = new _M0TP37xmatrix13protocol__mbt14voice__harness18MbtJsonParseResult(false, "Invalid Codex voice result");
-var _M0FP37xmatrix13protocol__mbt14voice__harness33parse__codex__voice__result__jsonN6recordS36467 = new _M0TP37xmatrix13protocol__mbt14voice__harness18MbtJsonParseResult(false, "Invalid Codex voice result");
-var _M0FP37xmatrix13protocol__mbt14voice__harness33parse__codex__voice__result__jsonN6recordS36468 = new _M0TP37xmatrix13protocol__mbt14voice__harness18MbtJsonParseResult(false, "Invalid Codex voice result");
-var _M0FP37xmatrix13protocol__mbt14voice__harness33parse__codex__voice__result__jsonN6recordS36469 = new _M0TP37xmatrix13protocol__mbt14voice__harness18MbtJsonParseResult(false, "Invalid Codex voice result");
-var _M0FP37xmatrix13protocol__mbt14voice__harness33parse__codex__voice__result__jsonN6recordS36470 = new _M0TP37xmatrix13protocol__mbt14voice__harness18MbtJsonParseResult(false, "Invalid Codex voice result action");
-var _M0FP37xmatrix13protocol__mbt14voice__harness33parse__codex__voice__result__jsonN6recordS36471 = new _M0TP37xmatrix13protocol__mbt14voice__harness18MbtJsonParseResult(false, "Invalid Codex voice result action");
-var _M0FP37xmatrix13protocol__mbt14voice__harness33parse__codex__voice__result__jsonN6recordS36472 = new _M0TP37xmatrix13protocol__mbt14voice__harness18MbtJsonParseResult(false, "Codex voice result does not match the issued request");
-var _M0FP37xmatrix13protocol__mbt14voice__harness33parse__codex__voice__result__jsonN6recordS36473 = new _M0TP37xmatrix13protocol__mbt14voice__harness18MbtJsonParseResult(false, "Invalid Codex voice result status");
-var _M0FP37xmatrix13protocol__mbt14voice__harness33parse__codex__voice__result__jsonN6recordS36474 = new _M0TP37xmatrix13protocol__mbt14voice__harness18MbtJsonParseResult(false, "Invalid Codex voice result status");
-var _M0FP37xmatrix13protocol__mbt14voice__harness33parse__codex__voice__result__jsonN6recordS36475 = new _M0TP37xmatrix13protocol__mbt14voice__harness18MbtJsonParseResult(false, "Ready Codex voice result requires start action and sdpAnswer");
-var _M0FP37xmatrix13protocol__mbt14voice__harness33parse__codex__voice__result__jsonN6recordS36476 = new _M0TP37xmatrix13protocol__mbt14voice__harness18MbtJsonParseResult(false, "Sent Codex voice result requires append_context, append_speech, or tool_result action");
-var _M0FP37xmatrix13protocol__mbt14voice__harness33parse__codex__voice__result__jsonN6recordS36477 = new _M0TP37xmatrix13protocol__mbt14voice__harness18MbtJsonParseResult(false, "Events Codex voice result requires poll_events action, events, and nextSeq");
-var _M0FP37xmatrix13protocol__mbt14voice__harness33parse__codex__voice__result__jsonN6recordS36478 = new _M0TP37xmatrix13protocol__mbt14voice__harness18MbtJsonParseResult(false, "Voices Codex voice result requires list_voices action and voices");
-var _M0FP37xmatrix13protocol__mbt14voice__harness33parse__codex__voice__result__jsonN6recordS36479 = new _M0TP37xmatrix13protocol__mbt14voice__harness18MbtJsonParseResult(false, "Stopped Codex voice result requires stop action");
-var _M0FP37xmatrix13protocol__mbt14voice__harness33parse__codex__voice__result__jsonN6recordS36480 = new _M0TP37xmatrix13protocol__mbt14voice__harness18MbtJsonParseResult(false, "Failed Codex voice result requires error");
-var _M0FP37xmatrix13protocol__mbt14voice__harness26is__strict__utc__timestampN5tupleS35722 = { _0: 0, _1: 4 };
-var _M0FP37xmatrix13protocol__mbt14voice__harness26is__strict__utc__timestampN5tupleS35723 = { _0: 5, _1: 2 };
-var _M0FP37xmatrix13protocol__mbt14voice__harness26is__strict__utc__timestampN5tupleS35724 = { _0: 8, _1: 2 };
-var _M0FP37xmatrix13protocol__mbt14voice__harness26is__strict__utc__timestampN5tupleS35725 = { _0: 11, _1: 2 };
-var _M0FP37xmatrix13protocol__mbt14voice__harness26is__strict__utc__timestampN5tupleS35726 = { _0: 14, _1: 2 };
-var _M0FP37xmatrix13protocol__mbt14voice__harness26is__strict__utc__timestampN5tupleS35727 = { _0: 17, _1: 2 };
-var _M0FP37xmatrix13protocol__mbt14voice__harness37parse__harness__inventory__item__jsonN6constrS35739 = "signed_out";
-var _M0FP37xmatrix13protocol__mbt14voice__harness37parse__harness__inventory__item__jsonN6constrS35740 = "signed_out";
-var _M0FP37xmatrix13protocol__mbt14voice__harness37parse__harness__inventory__item__jsonN6constrS35741 = "granted";
-var _M0FP37xmatrix13protocol__mbt14voice__harness37parse__harness__action__request__jsonN6recordS35884 = new _M0TP37xmatrix13protocol__mbt14voice__harness18MbtJsonParseResult(false, "Invalid harness action request");
-var _M0FP37xmatrix13protocol__mbt14voice__harness37parse__harness__action__request__jsonN6recordS35885 = new _M0TP37xmatrix13protocol__mbt14voice__harness18MbtJsonParseResult(false, "Invalid harness action request");
-var _M0FP37xmatrix13protocol__mbt14voice__harness37parse__harness__action__request__jsonN6recordS35886 = new _M0TP37xmatrix13protocol__mbt14voice__harness18MbtJsonParseResult(false, "Invalid harness action request");
-var _M0FP37xmatrix13protocol__mbt14voice__harness37parse__harness__action__request__jsonN6recordS35887 = new _M0TP37xmatrix13protocol__mbt14voice__harness18MbtJsonParseResult(false, "Invalid harness action request");
-var _M0FP37xmatrix13protocol__mbt14voice__harness37parse__harness__action__request__jsonN6recordS35888 = new _M0TP37xmatrix13protocol__mbt14voice__harness18MbtJsonParseResult(false, "Invalid harness action request");
-var _M0FP37xmatrix13protocol__mbt14voice__harness37parse__harness__action__request__jsonN6recordS35889 = new _M0TP37xmatrix13protocol__mbt14voice__harness18MbtJsonParseResult(false, "Invalid harness action request");
-var _M0FP37xmatrix13protocol__mbt14voice__harness37parse__harness__action__request__jsonN6recordS35890 = new _M0TP37xmatrix13protocol__mbt14voice__harness18MbtJsonParseResult(false, "Invalid harness action request");
-var _M0FP37xmatrix13protocol__mbt14voice__harness37parse__harness__action__request__jsonN6recordS35891 = new _M0TP37xmatrix13protocol__mbt14voice__harness18MbtJsonParseResult(false, "Invalid harness action request");
-var _M0FP37xmatrix13protocol__mbt14voice__harness37parse__harness__action__request__jsonN6recordS35892 = new _M0TP37xmatrix13protocol__mbt14voice__harness18MbtJsonParseResult(false, "Invalid harness action request");
-var _M0FP37xmatrix13protocol__mbt14voice__harness37parse__harness__action__request__jsonN6recordS35893 = new _M0TP37xmatrix13protocol__mbt14voice__harness18MbtJsonParseResult(false, "Invalid harness action request");
-var _M0FP37xmatrix13protocol__mbt14voice__harness28parse__login__progress__jsonN6constrS35934 = new _M0DTPB6ResultGssE3Err("Harness login progress is invalid");
-var _M0FP37xmatrix13protocol__mbt14voice__harness28parse__login__progress__jsonN6constrS35935 = new _M0DTPB6ResultGssE3Err("Harness login progress is invalid");
-var _M0FP37xmatrix13protocol__mbt14voice__harness28parse__login__progress__jsonN6constrS35936 = new _M0DTPB6ResultGssE3Err("Harness login progress is invalid");
-var _M0FP37xmatrix13protocol__mbt14voice__harness28parse__login__progress__jsonN6constrS35937 = new _M0DTPB6ResultGssE3Err("Harness login progress is invalid");
-var _M0FP37xmatrix13protocol__mbt14voice__harness28parse__login__progress__jsonN6constrS35938 = new _M0DTPB6ResultGssE3Err("Harness login progress is invalid");
-var _M0FP37xmatrix13protocol__mbt14voice__harness28parse__login__progress__jsonN6constrS35939 = new _M0DTPB6ResultGssE3Err("Harness login progress is invalid");
-var _M0FP37xmatrix13protocol__mbt14voice__harness28parse__login__progress__jsonN6constrS35940 = new _M0DTPB6ResultGssE3Err("Harness login URL is invalid");
-var _M0FP37xmatrix13protocol__mbt14voice__harness28parse__login__progress__jsonN6constrS35941 = new _M0DTPB6ResultGssE3Err("Harness login URL is invalid");
-var _M0FP37xmatrix13protocol__mbt14voice__harness28parse__login__progress__jsonN6constrS35942 = new _M0DTPB6ResultGssE3Err("Harness login code is invalid");
-var _M0FP37xmatrix13protocol__mbt14voice__harness28parse__login__progress__jsonN6constrS35943 = new _M0DTPB6ResultGssE3Err("Harness login code is invalid");
-var _M0FP37xmatrix13protocol__mbt14voice__harness28parse__login__progress__jsonN6constrS35944 = new _M0DTPB6ResultGssE3Err("Harness login is missing its URL");
-var _M0FP37xmatrix13protocol__mbt14voice__harness36parse__harness__action__result__jsonN6recordS35984 = new _M0TP37xmatrix13protocol__mbt14voice__harness18MbtJsonParseResult(false, "Harness action result item is invalid");
-var _M0FP37xmatrix13protocol__mbt14voice__harness36parse__harness__action__result__jsonN6recordS35985 = new _M0TP37xmatrix13protocol__mbt14voice__harness18MbtJsonParseResult(false, "Harness action result item is invalid");
-var _M0FP37xmatrix13protocol__mbt14voice__harness36parse__harness__action__result__jsonN6recordS35986 = new _M0TP37xmatrix13protocol__mbt14voice__harness18MbtJsonParseResult(false, "Harness action result inventory is invalid");
-var _M0FP37xmatrix13protocol__mbt14voice__harness36parse__harness__action__result__jsonN6recordS35987 = new _M0TP37xmatrix13protocol__mbt14voice__harness18MbtJsonParseResult(false, "Harness action result inventory is invalid");
-var _M0FP37xmatrix13protocol__mbt14voice__harness36parse__harness__action__result__jsonN8mismatchS35988 = "Harness action result differs from the issued request";
-var _M0FP37xmatrix13protocol__mbt14voice__harness26compare__harness__versionsN6constrS36089 = -1;
-var _M0FP37xmatrix13protocol__mbt14voice__harness26compare__harness__versionsN6constrS36090 = 1;
-var _M0FP37xmatrix13protocol__mbt14voice__harness26compare__harness__versionsN6constrS36091 = 0;
-var _M0FP37xmatrix13protocol__mbt14voice__harness23harness__too__old__coreN6constrS36105 = -1;
-var _M0FP37xmatrix13protocol__mbt14voice__harness39static__preparation__rejection__entriesN5tupleS34866 = { _0: "registration_parameter_unavailable", _1: "No eligible harness advertises the requested parameter and value. No launch was allocated." };
-var _M0FP37xmatrix13protocol__mbt14voice__harness39static__preparation__rejection__entriesN5tupleS34867 = { _0: "routing_selection_failed", _1: "xMatrix could not select an environment. No launch was allocated." };
-var _M0FP37xmatrix13protocol__mbt14voice__harness39static__preparation__rejection__entriesN5tupleS34868 = { _0: "routing_parameter_selection_failed", _1: "Launch parameter selection failed. No launch was allocated." };
-var _M0FP37xmatrix13protocol__mbt14voice__harness39static__preparation__rejection__entriesN5tupleS34869 = { _0: "routing_parameter_constraints_invalid", _1: "Explicit parameters do not match the selected environment. No launch was allocated." };
-var _M0FP37xmatrix13protocol__mbt14voice__harness39static__preparation__rejection__entriesN5tupleS34870 = { _0: "routing_parameter_models_empty", _1: "No supported model/effort options remain for the selected environment and explicit parameters. No launch was allocated." };
-var _M0FP37xmatrix13protocol__mbt14voice__harness39static__preparation__rejection__entriesN5tupleS34871 = { _0: "routing_parameter_workspaces_empty", _1: "No authorized repository or directory options remain for the selected environment and explicit parameters. No launch was allocated." };
-var _M0FP37xmatrix13protocol__mbt14voice__harness39static__preparation__rejection__entriesN5tupleS34872 = { _0: "routing_parameter_catalog_invalid", _1: "The launch parameter catalog is invalid or exceeds its bound. No launch was allocated." };
-var _M0FP37xmatrix13protocol__mbt14voice__harness39static__preparation__rejection__entriesN5tupleS34873 = { _0: "routing_parameter_catalog_unavailable", _1: "The selected environment's launch parameter catalogs could not be read. No launch was allocated." };
-var _M0FP37xmatrix13protocol__mbt14voice__harness39static__preparation__rejection__entriesN5tupleS34874 = { _0: "routing_parameter_invalid_answer", _1: "xMatrix returned an invalid launch parameter answer. No launch was allocated." };
-var _M0FP37xmatrix13protocol__mbt14voice__harness39static__preparation__rejection__entriesN5tupleS34875 = { _0: "routing_parameter_jev_aborted", _1: "xMatrix timed out while choosing launch parameters. No launch was allocated." };
-var _M0FP37xmatrix13protocol__mbt14voice__harness39static__preparation__rejection__entriesN5tupleS34876 = { _0: "routing_parameter_jev_invalid_input", _1: "xMatrix rejected the launch parameter request. No launch was allocated." };
-var _M0FP37xmatrix13protocol__mbt14voice__harness39static__preparation__rejection__entriesN5tupleS34877 = { _0: "routing_parameter_jev_customer_verification_required", _1: "The routing model provider account verification is required. No launch was allocated." };
-var _M0FP37xmatrix13protocol__mbt14voice__harness39static__preparation__rejection__entriesN5tupleS34878 = { _0: "routing_parameter_jev_auth_failed", _1: "The routing model provider authentication failed. No launch was allocated." };
-var _M0FP37xmatrix13protocol__mbt14voice__harness39static__preparation__rejection__entriesN5tupleS34879 = { _0: "routing_parameter_jev_permission_denied", _1: "The routing model provider denied this request. No launch was allocated." };
-var _M0FP37xmatrix13protocol__mbt14voice__harness39static__preparation__rejection__entriesN5tupleS34880 = { _0: "routing_parameter_jev_rate_limited", _1: "The routing model provider rate limited this request. No launch was allocated." };
-var _M0FP37xmatrix13protocol__mbt14voice__harness39static__preparation__rejection__entriesN5tupleS34881 = { _0: "routing_parameter_jev_evaluation_failed", _1: "The routing model provider failed while choosing launch parameters. No launch was allocated." };
-var _M0FP37xmatrix13protocol__mbt14voice__harness39static__preparation__rejection__entriesN5tupleS34882 = { _0: "routing_evidence_unavailable", _1: "Decision evidence could not be stored. No launch was allocated." };
-var _M0FP37xmatrix13protocol__mbt14voice__harness39static__preparation__rejection__entriesN5tupleS34883 = { _0: "registration_evidence_unavailable", _1: "Registered decision evidence could not be stored. No launch was allocated." };
-var _M0FP37xmatrix13protocol__mbt14voice__harness39static__preparation__rejection__entriesN5tupleS34884 = { _0: "registration_context_unavailable", _1: "Authorized channel context could not be read. Selection did not start and no launch was allocated." };
-var _M0FP37xmatrix13protocol__mbt14voice__harness39static__preparation__rejection__entriesN5tupleS34885 = { _0: "registration_environment_selection_failed", _1: "xMatrix could not select a registered environment. No launch was allocated." };
-var _M0FP37xmatrix13protocol__mbt14voice__harness39static__preparation__rejection__entriesN5tupleS34886 = { _0: "registration_parameter_selection_failed", _1: "A registered environment was selected but parameter selection failed. No launch was allocated." };
-var _M0FP37xmatrix13protocol__mbt14voice__harness39static__preparation__rejection__entriesN5tupleS34887 = { _0: "registration_selection_failed", _1: "Registered environment or launch parameter selection failed. No launch was allocated." };
-var _M0FP37xmatrix13protocol__mbt14voice__harness39static__preparation__rejection__entriesN5tupleS34888 = { _0: "registration_selection_unconfigured", _1: "Routing is not configured for registered environments. No launch was allocated." };
-var _M0FP37xmatrix13protocol__mbt14voice__harness39static__preparation__rejection__entriesN5tupleS34889 = { _0: "registration_selection_invalid", _1: "xMatrix's selection no longer matches authorized launch resources. No launch was allocated." };
-var _M0FP37xmatrix13protocol__mbt14voice__harness39static__preparation__rejection__entriesN5tupleS34890 = { _0: "registration_not_found", _1: "No registered environment offers an authorized model and workspace for this invocation. No launch was allocated." };
-var _M0FP37xmatrix13protocol__mbt14voice__harness39static__preparation__rejection__entriesN5tupleS34891 = { _0: "registration_candidates_limit", _1: "Too many registered environments matched this invocation. No launch was allocated." };
-var _M0FP37xmatrix13protocol__mbt14voice__harness39static__preparation__rejection__entriesN5tupleS34892 = { _0: "registration_machine_unavailable", _1: "The requested machine does not run this Agent. See which Agents each machine runs on the Agents page or with xmatrix agent list. No launch was allocated." };
-var _M0FP37xmatrix13protocol__mbt14voice__harness39static__preparation__rejection__entriesN5tupleS34893 = { _0: "registration_machine_ambiguous", _1: "More than one person's machine has the requested name; ask for the machine through its owner's Agent. No launch was allocated." };
-var _M0FP37xmatrix13protocol__mbt14voice__harness39static__preparation__rejection__entriesN5tupleS34894 = { _0: "registration_harness_unavailable", _1: "No registered environment offers the requested harness with the other launch parameters. See which Agents each machine runs on the Agents page or with xmatrix agent list. No launch was allocated." };
-var _M0FP37xmatrix13protocol__mbt14voice__harness39static__preparation__rejection__entriesN5tupleS34895 = { _0: "registration_harness_refused", _1: "xMatrix explicitly refuses this harness for privacy and credential-boundary reasons (https://xmatrix.page/docs/agents#unsupported-harnesses). Choose another supported Agent instead. No launch was allocated." };
-var _M0FP37xmatrix13protocol__mbt14voice__harness39static__preparation__rejection__entriesN5tupleS34896 = { _0: "registration_model_unavailable", _1: "No registered environment offers the requested model with the other launch parameters. No launch was allocated." };
-var _M0FP37xmatrix13protocol__mbt14voice__harness39static__preparation__rejection__entriesN5tupleS34897 = { _0: "registration_effort_unavailable", _1: "No registered environment offers the requested reasoning effort with the other launch parameters. No launch was allocated." };
-var _M0FP37xmatrix13protocol__mbt14voice__harness39static__preparation__rejection__entriesN5tupleS34898 = { _0: "registration_directory_unavailable", _1: "The requested directory is not authorized for any environment matching the other launch parameters. No launch was allocated." };
-var _M0FP37xmatrix13protocol__mbt14voice__harness39static__preparation__rejection__entriesN5tupleS34899 = { _0: "registration_quota_exhausted", _1: "The matching agents have used up their provider account quota. Choose another Agent, or wait for the provider to reset the quota and send your message again. No launch was allocated." };
-var _M0FP37xmatrix13protocol__mbt14voice__harness39static__preparation__rejection__entriesN5tupleS34900 = { _0: "registration_machine_not_auto_assigned", _1: "Only machines their owners keep out of automatic assignment can run this; name one with machine:<name> to use it (xmatrix agent list marks them named only). No launch was allocated." };
-var _M0FP37xmatrix13protocol__mbt14voice__harness39static__preparation__rejection__entriesN5tupleS34901 = { _0: "registration_runtime_unknown", _1: "The registration declares no launch command and its harness has no Hub preset runtime. No launch was allocated." };
-var _M0FP37xmatrix13protocol__mbt14voice__harness39static__preparation__rejection__entriesN5tupleS34902 = { _0: "registration_launch_rejected", _1: "The registered summon could not satisfy its current configuration or authorization. No launch was allocated." };
-var _M0FP37xmatrix13protocol__mbt14voice__harness39static__preparation__rejection__entriesN5tupleS34903 = { _0: "registration_workspace_or_daemon_unavailable", _1: "The selected machine's daemon or registered workspace is unavailable for this launch. No launch was allocated." };
-var _M0FP37xmatrix13protocol__mbt14voice__harness39static__preparation__rejection__entriesN5tupleS34904 = { _0: "registration_daemon_offline", _1: "The computer this agent runs on is offline, so nothing was launched. Turn it on and open xMatrix there, then send your message again. No launch was allocated." };
-var _M0FP37xmatrix13protocol__mbt14voice__harness39static__preparation__rejection__entriesN5tupleS34905 = { _0: "registration_harness_outdated", _1: "The agent's program on that machine is too old for xMatrix. Update it there, then try again. No launch was allocated." };
-var _M0FP37xmatrix13protocol__mbt14voice__harness39static__preparation__rejection__entriesN5tupleS34906 = { _0: "registration_workspace_not_configured", _1: "The selected registration has no configured workspace for this launch. No launch was allocated." };
-var _M0FP37xmatrix13protocol__mbt14voice__harness39static__preparation__rejection__entriesN5tupleS34907 = { _0: "registration_workspace_constraint_mismatch", _1: "The selected workspace does not satisfy this invocation's repository or directory constraint. No launch was allocated." };
-var _M0FP37xmatrix13protocol__mbt14voice__harness39static__preparation__rejection__entriesN5tupleS34908 = { _0: "registration_workspaces_limit", _1: "Too many registered workspaces matched this invocation. No launch was allocated." };
-var _M0FP37xmatrix13protocol__mbt14voice__harness39static__preparation__rejection__entriesN5tupleS34909 = { _0: "registration_invocation_target_mismatch", _1: "The selected registration does not match the addressed Agent. No launch was allocated." };
-var _M0FP37xmatrix13protocol__mbt14voice__harness39static__preparation__rejection__entriesN5tupleS34910 = { _0: "registration_source_changed", _1: "The message changed before the launch was prepared. Send it again once you're done editing. No launch was allocated." };
-var _M0FP37xmatrix13protocol__mbt14voice__harness39static__preparation__rejection__entriesN5tupleS34911 = { _0: "registration_environment_changed", _1: "The selected computer changed before the launch was prepared. Send the message again with the computer you want. No launch was allocated." };
-var _M0FP37xmatrix13protocol__mbt14voice__harness39static__preparation__rejection__entriesN5tupleS34912 = { _0: "registration_launch_changed", _1: "This summon's setup changed while an earlier start for the same message was still preparing, so no new Agent was started. Send the message again with the setup you want. No launch was allocated." };
-var _M0FP37xmatrix13protocol__mbt14voice__harness39static__preparation__rejection__entriesN5tupleS34913 = { _0: "registration_launch_aborted", _1: "The launch was aborted before it could be prepared. No launch was allocated." };
-var _M0FP37xmatrix13protocol__mbt14voice__harness39static__preparation__rejection__entriesN5tupleS34914 = { _0: "registration_launch_recovery_unavailable", _1: "An earlier launch for this invocation could not be recovered. No launch was allocated." };
-var _M0FP37xmatrix13protocol__mbt14voice__harness39static__preparation__rejection__entriesN5tupleS34915 = { _0: "invalid_registration_launch", _1: "The registered launch request is invalid. No launch was allocated." };
-var _M0FP37xmatrix13protocol__mbt14voice__harness39static__preparation__rejection__entriesN5tupleS34916 = { _0: "invalid_registration_repository", _1: "The repository reference is invalid. No launch was allocated." };
-var _M0FP37xmatrix13protocol__mbt14voice__harness39static__preparation__rejection__entriesN5tupleS34917 = { _0: "registration_repo_route_unavailable", _1: "The selected machine does not have exactly one online daemon that can clone and launch this repository. No launch was allocated." };
-var _M0FP37xmatrix13protocol__mbt14voice__harness39static__preparation__rejection__entriesN5tupleS34918 = { _0: "registration_managed_route_unavailable", _1: "The selected machine does not have exactly one online daemon that can run a managed workspace. No launch was allocated." };
-var _M0FP37xmatrix13protocol__mbt14voice__harness39static__preparation__rejection__entriesN5tupleS34919 = { _0: "registration_environment_ineligible", _1: "The selected registered environment is disabled, outside its availability, or does not grant the selected model or capability. No launch was allocated." };
-var _M0FP37xmatrix13protocol__mbt14voice__harness39static__preparation__rejection__entriesN5tupleS34920 = { _0: "registration_environment_missing", _1: "The selected registration has no declared machine environment. No launch was allocated." };
-var _M0FP37xmatrix13protocol__mbt14voice__harness39static__preparation__rejection__entriesN5tupleS34921 = { _0: "registration_not_granted", _1: "The registration owner has not granted this Space or Channel use of the selected environment. No launch was allocated." };
-var _M0FP37xmatrix13protocol__mbt14voice__harness39static__preparation__rejection__entriesN5tupleS34922 = { _0: "registration_disabled", _1: "This Agent is disabled in this Space. Enable it in Space settings or choose another Agent. No launch was allocated." };
-var _M0FP37xmatrix13protocol__mbt14voice__harness39static__preparation__rejection__entriesN5tupleS34923 = { _0: "registration_revoked", _1: "The Agent owner revoked this Space's access to this Agent. Ask the owner to re-enable it or choose another Agent. No launch was allocated." };
-var _M0FP37xmatrix13protocol__mbt14voice__harness39static__preparation__rejection__entriesN5tupleS34924 = { _0: "registration_membership", _1: "The Agent owner is no longer a member of this Space. Choose another Agent. No launch was allocated." };
-var _M0FP37xmatrix13protocol__mbt14voice__harness39static__preparation__rejection__entriesN5tupleS34925 = { _0: "registration_caller", _1: "Your role in this Space cannot start this Agent. Choose an Agent you are allowed to start. No launch was allocated." };
-var _M0FP37xmatrix13protocol__mbt14voice__harness39static__preparation__rejection__entriesN5tupleS34926 = { _0: "registration_resources", _1: "This Agent's current Space or owner limits no longer allow the workspace or model it needs. No launch was allocated." };
-var _M0FP37xmatrix13protocol__mbt14voice__harness39static__preparation__rejection__entriesN5tupleS34927 = { _0: "space_policy_exceeds_owner_grant", _1: "The Space policy asks for more than the registration owner granted. No launch was allocated." };
-var _M0FP37xmatrix13protocol__mbt14voice__harness39static__preparation__rejection__entriesN5tupleS34928 = { _0: "registration_resource_not_admitted", _1: "A requested workspace, model, secret or capability is not admitted for the selected registration. No launch was allocated." };
-var _M0FP37xmatrix13protocol__mbt14voice__harness39static__preparation__rejection__entriesN5tupleS34929 = { _0: "routing_no_eligible", _1: "No eligible environment matched this summon. No launch was allocated." };
-var _M0FP37xmatrix13protocol__mbt14voice__harness39static__preparation__rejection__entriesN5tupleS34930 = { _0: "routing_selection_unconfigured", _1: "Environment selection is not configured on this deployment. No launch was allocated." };
-var _M0FP37xmatrix13protocol__mbt14voice__harness39static__preparation__rejection__entriesN5tupleS34931 = { _0: "routing_quota_refresh_failed", _1: "Environment availability refresh failed. No launch was allocated." };
-var _M0FP37xmatrix13protocol__mbt14voice__harness39static__preparation__rejection__entriesN5tupleS34932 = { _0: "routing_candidates_failed", _1: "The environment snapshot could not be read. No launch was allocated." };
-var _M0FP37xmatrix13protocol__mbt14voice__harness39static__preparation__rejection__entriesN5tupleS34933 = { _0: "routing_syntax_invalid", _1: "The summon parameters could not be parsed. No launch was allocated." };
-var _M0FP37xmatrix13protocol__mbt14voice__harness39static__preparation__rejection__entriesN5tupleS34934 = { _0: "agent_execution_config_invalid", _1: "The Agent runtime configuration needs attention before it can start." };
-var _M0FP37xmatrix13protocol__mbt14voice__harness39static__preparation__rejection__entriesN5tupleS34935 = { _0: "machine_route_incomplete", _1: "The Agent does not have a complete machine configuration." };
-var _M0FP37xmatrix13protocol__mbt14voice__harness39static__preparation__rejection__entriesN5tupleS34936 = { _0: "machine_route_ambiguous", _1: "The Agent machine selection is ambiguous." };
-var _M0FP37xmatrix13protocol__mbt14voice__harness39static__preparation__rejection__entriesN5tupleS34937 = { _0: "workspace_required", _1: "Choose an absolute working directory or a repository for this invocation." };
-var _M0FP37xmatrix13protocol__mbt14voice__harness39static__preparation__rejection__entriesN5tupleS34938 = { _0: "workspace_syntax_invalid", _1: "Use an absolute working directory or a repository reference. Quote paths that contain spaces." };
-var _M0FP37xmatrix13protocol__mbt14voice__harness39static__preparation__rejection__entriesN5tupleS34939 = { _0: "workspace_ambiguous", _1: "This directory matches more than one workspace." };
-var _M0FP37xmatrix13protocol__mbt14voice__harness39static__preparation__rejection__entriesN5tupleS34940 = { _0: "workspace_unavailable", _1: "This workspace is unavailable for the selected Agent." };
-var _M0FP37xmatrix13protocol__mbt14voice__harness39static__preparation__rejection__entriesN5tupleS34941 = { _0: "workspace_not_found", _1: "This directory is not registered for the selected Agent. Choose an available workspace." };
-var _M0FP37xmatrix13protocol__mbt14voice__harness39static__preparation__rejection__entriesN5tupleS34942 = { _0: "idempotency_mismatch", _1: "This invocation no longer matches its original request. No second Agent launch was started." };
-var _M0FP37xmatrix13protocol__mbt14voice__harness39static__preparation__rejection__entriesN12mention__msgS34943 = "This message mentions the Agent without asking one to start. An Agent starts one with `⟦say launch⟧`. No launch was allocated.";
+var _M0FP37xmatrix13protocol__mbt17workspace__import22decode__sqlite__recordN6constrS38701 = new _M0DTP37xmatrix13protocol__mbt17workspace__import9SqliteVal3Int(0n);
+var _M0FP37xmatrix13protocol__mbt17workspace__import22decode__sqlite__recordN6constrS38702 = new _M0DTP37xmatrix13protocol__mbt17workspace__import9SqliteVal3Int(1n);
+var _M0FP37xmatrix13protocol__mbt14voice__harness37parse__codex__voice__preference__jsonN6recordS36554 = new _M0TP37xmatrix13protocol__mbt14voice__harness18MbtJsonParseResult(false, "Invalid Codex voice preference");
+var _M0FP37xmatrix13protocol__mbt14voice__harness37parse__codex__voice__preference__jsonN6recordS36555 = new _M0TP37xmatrix13protocol__mbt14voice__harness18MbtJsonParseResult(false, "Invalid Codex voice preference");
+var _M0FP37xmatrix13protocol__mbt14voice__harness37parse__codex__voice__preference__jsonN6recordS36556 = new _M0TP37xmatrix13protocol__mbt14voice__harness18MbtJsonParseResult(false, "Invalid Codex voice preference");
+var _M0FP37xmatrix13protocol__mbt14voice__harness37parse__codex__voice__preference__jsonN6recordS36557 = new _M0TP37xmatrix13protocol__mbt14voice__harness18MbtJsonParseResult(true, "{\"voice\":null}");
+var _M0FP37xmatrix13protocol__mbt14voice__harness27parse__dynamic__tools__jsonN6constrS36443 = new _M0DTPB6ResultGORPB5ArrayGUsssEEsE3Err("Invalid Codex voice dynamicTools");
+var _M0FP37xmatrix13protocol__mbt14voice__harness27parse__dynamic__tools__jsonN6constrS36444 = new _M0DTPB6ResultGORPB5ArrayGUsssEEsE3Err("Invalid Codex voice dynamic tool");
+var _M0FP37xmatrix13protocol__mbt14voice__harness27parse__dynamic__tools__jsonN6constrS36445 = new _M0DTPB6ResultGORPB5ArrayGUsssEEsE3Err("Invalid Codex voice dynamic tool name");
+var _M0FP37xmatrix13protocol__mbt14voice__harness27parse__dynamic__tools__jsonN6constrS36446 = new _M0DTPB6ResultGORPB5ArrayGUsssEEsE3Err("Invalid Codex voice dynamic tool name");
+var _M0FP37xmatrix13protocol__mbt14voice__harness27parse__dynamic__tools__jsonN6constrS36447 = new _M0DTPB6ResultGORPB5ArrayGUsssEEsE3Err("Invalid Codex voice dynamic tool schema");
+var _M0FP37xmatrix13protocol__mbt14voice__harness27parse__dynamic__tools__jsonN6constrS36448 = new _M0DTPB6ResultGORPB5ArrayGUsssEEsE3Err("Invalid Codex voice dynamic tool schema");
+var _M0FP37xmatrix13protocol__mbt14voice__harness27parse__dynamic__tools__jsonN6constrS36449 = new _M0DTPB6ResultGORPB5ArrayGUsssEEsE3Err("Invalid Codex voice dynamic tool schema");
+var _M0FP37xmatrix13protocol__mbt14voice__harness27parse__dynamic__tools__jsonN6constrS36450 = new _M0DTPB6ResultGORPB5ArrayGUsssEEsE3Err("Invalid Codex voice dynamicTools");
+var _M0FP37xmatrix13protocol__mbt14voice__harness24parse__voice__role__jsonN6constrS36393 = new _M0DTPB6ResultGssE3Err("Invalid Codex voice role");
+var _M0FP37xmatrix13protocol__mbt14voice__harness24parse__voice__role__jsonN6constrS36394 = new _M0DTPB6ResultGssE3Err("Invalid Codex voice role");
+var _M0FP37xmatrix13protocol__mbt14voice__harness27parse__initial__items__jsonN6constrS36416 = new _M0DTPB6ResultGORPB5ArrayGUssEEsE3Err("Invalid Codex voice initialItems");
+var _M0FP37xmatrix13protocol__mbt14voice__harness27parse__initial__items__jsonN6constrS36417 = new _M0DTPB6ResultGORPB5ArrayGUssEEsE3Err("Invalid Codex voice initial item");
+var _M0FP37xmatrix13protocol__mbt14voice__harness27parse__initial__items__jsonN6constrS36418 = new _M0DTPB6ResultGORPB5ArrayGUssEEsE3Err("Invalid Codex voice initialItems");
+var _M0FP37xmatrix13protocol__mbt14voice__harness34parse__codex__voice__request__jsonN6recordS36574 = new _M0TP37xmatrix13protocol__mbt14voice__harness18MbtJsonParseResult(false, "Invalid Codex voice request identity");
+var _M0FP37xmatrix13protocol__mbt14voice__harness34parse__codex__voice__request__jsonN6recordS36575 = new _M0TP37xmatrix13protocol__mbt14voice__harness18MbtJsonParseResult(false, "Invalid Codex voice request identity");
+var _M0FP37xmatrix13protocol__mbt14voice__harness34parse__codex__voice__request__jsonN6recordS36576 = new _M0TP37xmatrix13protocol__mbt14voice__harness18MbtJsonParseResult(false, "Invalid Codex voice request identity");
+var _M0FP37xmatrix13protocol__mbt14voice__harness34parse__codex__voice__request__jsonN6recordS36577 = new _M0TP37xmatrix13protocol__mbt14voice__harness18MbtJsonParseResult(false, "Invalid Codex voice request identity");
+var _M0FP37xmatrix13protocol__mbt14voice__harness34parse__codex__voice__request__jsonN6recordS36578 = new _M0TP37xmatrix13protocol__mbt14voice__harness18MbtJsonParseResult(false, "Invalid Codex voice request identity");
+var _M0FP37xmatrix13protocol__mbt14voice__harness34parse__codex__voice__request__jsonN6recordS36579 = new _M0TP37xmatrix13protocol__mbt14voice__harness18MbtJsonParseResult(false, "Invalid Codex voice request identity");
+var _M0FP37xmatrix13protocol__mbt14voice__harness34parse__codex__voice__request__jsonN6recordS36580 = new _M0TP37xmatrix13protocol__mbt14voice__harness18MbtJsonParseResult(false, "Invalid Codex voice action");
+var _M0FP37xmatrix13protocol__mbt14voice__harness34parse__codex__voice__request__jsonN6recordS36581 = new _M0TP37xmatrix13protocol__mbt14voice__harness18MbtJsonParseResult(false, "Invalid Codex voice tool_result success");
+var _M0FP37xmatrix13protocol__mbt14voice__harness34parse__codex__voice__request__jsonN6recordS36582 = new _M0TP37xmatrix13protocol__mbt14voice__harness18MbtJsonParseResult(false, "Invalid Codex voice action");
+var _M0FP37xmatrix13protocol__mbt14voice__harness27parse__voice__catalog__jsonN6constrS36536 = new _M0DTPB6ResultGRPB5ArrayGsEsE3Err("Invalid Codex voice catalog");
+var _M0FP37xmatrix13protocol__mbt14voice__harness27parse__voice__catalog__jsonN6constrS36537 = new _M0DTPB6ResultGRPB5ArrayGsEsE3Err("Invalid Codex voice catalog");
+var _M0FP37xmatrix13protocol__mbt14voice__harness26parse__voice__events__jsonN6constrS36485 = new _M0DTPB6ResultGRPB5ArrayGUlssOsOsEEsE3Err("Invalid Codex voice events");
+var _M0FP37xmatrix13protocol__mbt14voice__harness26parse__voice__events__jsonN6constrS36486 = new _M0DTPB6ResultGRPB5ArrayGUlssOsOsEEsE3Err("Invalid Codex voice event");
+var _M0FP37xmatrix13protocol__mbt14voice__harness26parse__voice__events__jsonN6constrS36487 = new _M0DTPB6ResultGRPB5ArrayGUlssOsOsEEsE3Err("Invalid Codex voice event kind");
+var _M0FP37xmatrix13protocol__mbt14voice__harness26parse__voice__events__jsonN6constrS36488 = new _M0DTPB6ResultGRPB5ArrayGUlssOsOsEEsE3Err("Invalid Codex voice event kind");
+var _M0FP37xmatrix13protocol__mbt14voice__harness26parse__voice__events__jsonN6constrS36489 = new _M0DTPB6ResultGRPB5ArrayGUlssOsOsEEsE3Err("Invalid Codex voice event tool");
+var _M0FP37xmatrix13protocol__mbt14voice__harness26parse__voice__events__jsonN6constrS36490 = new _M0DTPB6ResultGRPB5ArrayGUlssOsOsEEsE3Err("Invalid Codex voice event tool");
+var _M0FP37xmatrix13protocol__mbt14voice__harness26parse__voice__events__jsonN6constrS36491 = new _M0DTPB6ResultGRPB5ArrayGUlssOsOsEEsE3Err("Invalid Codex voice events");
+var _M0FP37xmatrix13protocol__mbt14voice__harness33parse__codex__voice__result__jsonN6recordS36717 = new _M0TP37xmatrix13protocol__mbt14voice__harness18MbtJsonParseResult(false, "Invalid Codex voice result");
+var _M0FP37xmatrix13protocol__mbt14voice__harness33parse__codex__voice__result__jsonN6recordS36718 = new _M0TP37xmatrix13protocol__mbt14voice__harness18MbtJsonParseResult(false, "Invalid Codex voice result");
+var _M0FP37xmatrix13protocol__mbt14voice__harness33parse__codex__voice__result__jsonN6recordS36719 = new _M0TP37xmatrix13protocol__mbt14voice__harness18MbtJsonParseResult(false, "Invalid Codex voice result");
+var _M0FP37xmatrix13protocol__mbt14voice__harness33parse__codex__voice__result__jsonN6recordS36720 = new _M0TP37xmatrix13protocol__mbt14voice__harness18MbtJsonParseResult(false, "Invalid Codex voice result");
+var _M0FP37xmatrix13protocol__mbt14voice__harness33parse__codex__voice__result__jsonN6recordS36721 = new _M0TP37xmatrix13protocol__mbt14voice__harness18MbtJsonParseResult(false, "Invalid Codex voice result action");
+var _M0FP37xmatrix13protocol__mbt14voice__harness33parse__codex__voice__result__jsonN6recordS36722 = new _M0TP37xmatrix13protocol__mbt14voice__harness18MbtJsonParseResult(false, "Invalid Codex voice result action");
+var _M0FP37xmatrix13protocol__mbt14voice__harness33parse__codex__voice__result__jsonN6recordS36723 = new _M0TP37xmatrix13protocol__mbt14voice__harness18MbtJsonParseResult(false, "Codex voice result does not match the issued request");
+var _M0FP37xmatrix13protocol__mbt14voice__harness33parse__codex__voice__result__jsonN6recordS36724 = new _M0TP37xmatrix13protocol__mbt14voice__harness18MbtJsonParseResult(false, "Invalid Codex voice result status");
+var _M0FP37xmatrix13protocol__mbt14voice__harness33parse__codex__voice__result__jsonN6recordS36725 = new _M0TP37xmatrix13protocol__mbt14voice__harness18MbtJsonParseResult(false, "Invalid Codex voice result status");
+var _M0FP37xmatrix13protocol__mbt14voice__harness33parse__codex__voice__result__jsonN6recordS36726 = new _M0TP37xmatrix13protocol__mbt14voice__harness18MbtJsonParseResult(false, "Ready Codex voice result requires start action and sdpAnswer");
+var _M0FP37xmatrix13protocol__mbt14voice__harness33parse__codex__voice__result__jsonN6recordS36727 = new _M0TP37xmatrix13protocol__mbt14voice__harness18MbtJsonParseResult(false, "Sent Codex voice result requires append_context, append_speech, or tool_result action");
+var _M0FP37xmatrix13protocol__mbt14voice__harness33parse__codex__voice__result__jsonN6recordS36728 = new _M0TP37xmatrix13protocol__mbt14voice__harness18MbtJsonParseResult(false, "Events Codex voice result requires poll_events action, events, and nextSeq");
+var _M0FP37xmatrix13protocol__mbt14voice__harness33parse__codex__voice__result__jsonN6recordS36729 = new _M0TP37xmatrix13protocol__mbt14voice__harness18MbtJsonParseResult(false, "Voices Codex voice result requires list_voices action and voices");
+var _M0FP37xmatrix13protocol__mbt14voice__harness33parse__codex__voice__result__jsonN6recordS36730 = new _M0TP37xmatrix13protocol__mbt14voice__harness18MbtJsonParseResult(false, "Stopped Codex voice result requires stop action");
+var _M0FP37xmatrix13protocol__mbt14voice__harness33parse__codex__voice__result__jsonN6recordS36731 = new _M0TP37xmatrix13protocol__mbt14voice__harness18MbtJsonParseResult(false, "Failed Codex voice result requires error");
+var _M0FP37xmatrix13protocol__mbt14voice__harness26is__strict__utc__timestampN5tupleS35973 = { _0: 0, _1: 4 };
+var _M0FP37xmatrix13protocol__mbt14voice__harness26is__strict__utc__timestampN5tupleS35974 = { _0: 5, _1: 2 };
+var _M0FP37xmatrix13protocol__mbt14voice__harness26is__strict__utc__timestampN5tupleS35975 = { _0: 8, _1: 2 };
+var _M0FP37xmatrix13protocol__mbt14voice__harness26is__strict__utc__timestampN5tupleS35976 = { _0: 11, _1: 2 };
+var _M0FP37xmatrix13protocol__mbt14voice__harness26is__strict__utc__timestampN5tupleS35977 = { _0: 14, _1: 2 };
+var _M0FP37xmatrix13protocol__mbt14voice__harness26is__strict__utc__timestampN5tupleS35978 = { _0: 17, _1: 2 };
+var _M0FP37xmatrix13protocol__mbt14voice__harness37parse__harness__inventory__item__jsonN6constrS35990 = "signed_out";
+var _M0FP37xmatrix13protocol__mbt14voice__harness37parse__harness__inventory__item__jsonN6constrS35991 = "signed_out";
+var _M0FP37xmatrix13protocol__mbt14voice__harness37parse__harness__inventory__item__jsonN6constrS35992 = "granted";
+var _M0FP37xmatrix13protocol__mbt14voice__harness37parse__harness__action__request__jsonN6recordS36135 = new _M0TP37xmatrix13protocol__mbt14voice__harness18MbtJsonParseResult(false, "Invalid harness action request");
+var _M0FP37xmatrix13protocol__mbt14voice__harness37parse__harness__action__request__jsonN6recordS36136 = new _M0TP37xmatrix13protocol__mbt14voice__harness18MbtJsonParseResult(false, "Invalid harness action request");
+var _M0FP37xmatrix13protocol__mbt14voice__harness37parse__harness__action__request__jsonN6recordS36137 = new _M0TP37xmatrix13protocol__mbt14voice__harness18MbtJsonParseResult(false, "Invalid harness action request");
+var _M0FP37xmatrix13protocol__mbt14voice__harness37parse__harness__action__request__jsonN6recordS36138 = new _M0TP37xmatrix13protocol__mbt14voice__harness18MbtJsonParseResult(false, "Invalid harness action request");
+var _M0FP37xmatrix13protocol__mbt14voice__harness37parse__harness__action__request__jsonN6recordS36139 = new _M0TP37xmatrix13protocol__mbt14voice__harness18MbtJsonParseResult(false, "Invalid harness action request");
+var _M0FP37xmatrix13protocol__mbt14voice__harness37parse__harness__action__request__jsonN6recordS36140 = new _M0TP37xmatrix13protocol__mbt14voice__harness18MbtJsonParseResult(false, "Invalid harness action request");
+var _M0FP37xmatrix13protocol__mbt14voice__harness37parse__harness__action__request__jsonN6recordS36141 = new _M0TP37xmatrix13protocol__mbt14voice__harness18MbtJsonParseResult(false, "Invalid harness action request");
+var _M0FP37xmatrix13protocol__mbt14voice__harness37parse__harness__action__request__jsonN6recordS36142 = new _M0TP37xmatrix13protocol__mbt14voice__harness18MbtJsonParseResult(false, "Invalid harness action request");
+var _M0FP37xmatrix13protocol__mbt14voice__harness37parse__harness__action__request__jsonN6recordS36143 = new _M0TP37xmatrix13protocol__mbt14voice__harness18MbtJsonParseResult(false, "Invalid harness action request");
+var _M0FP37xmatrix13protocol__mbt14voice__harness37parse__harness__action__request__jsonN6recordS36144 = new _M0TP37xmatrix13protocol__mbt14voice__harness18MbtJsonParseResult(false, "Invalid harness action request");
+var _M0FP37xmatrix13protocol__mbt14voice__harness28parse__login__progress__jsonN6constrS36185 = new _M0DTPB6ResultGssE3Err("Harness login progress is invalid");
+var _M0FP37xmatrix13protocol__mbt14voice__harness28parse__login__progress__jsonN6constrS36186 = new _M0DTPB6ResultGssE3Err("Harness login progress is invalid");
+var _M0FP37xmatrix13protocol__mbt14voice__harness28parse__login__progress__jsonN6constrS36187 = new _M0DTPB6ResultGssE3Err("Harness login progress is invalid");
+var _M0FP37xmatrix13protocol__mbt14voice__harness28parse__login__progress__jsonN6constrS36188 = new _M0DTPB6ResultGssE3Err("Harness login progress is invalid");
+var _M0FP37xmatrix13protocol__mbt14voice__harness28parse__login__progress__jsonN6constrS36189 = new _M0DTPB6ResultGssE3Err("Harness login progress is invalid");
+var _M0FP37xmatrix13protocol__mbt14voice__harness28parse__login__progress__jsonN6constrS36190 = new _M0DTPB6ResultGssE3Err("Harness login progress is invalid");
+var _M0FP37xmatrix13protocol__mbt14voice__harness28parse__login__progress__jsonN6constrS36191 = new _M0DTPB6ResultGssE3Err("Harness login URL is invalid");
+var _M0FP37xmatrix13protocol__mbt14voice__harness28parse__login__progress__jsonN6constrS36192 = new _M0DTPB6ResultGssE3Err("Harness login URL is invalid");
+var _M0FP37xmatrix13protocol__mbt14voice__harness28parse__login__progress__jsonN6constrS36193 = new _M0DTPB6ResultGssE3Err("Harness login code is invalid");
+var _M0FP37xmatrix13protocol__mbt14voice__harness28parse__login__progress__jsonN6constrS36194 = new _M0DTPB6ResultGssE3Err("Harness login code is invalid");
+var _M0FP37xmatrix13protocol__mbt14voice__harness28parse__login__progress__jsonN6constrS36195 = new _M0DTPB6ResultGssE3Err("Harness login is missing its URL");
+var _M0FP37xmatrix13protocol__mbt14voice__harness36parse__harness__action__result__jsonN6recordS36235 = new _M0TP37xmatrix13protocol__mbt14voice__harness18MbtJsonParseResult(false, "Harness action result item is invalid");
+var _M0FP37xmatrix13protocol__mbt14voice__harness36parse__harness__action__result__jsonN6recordS36236 = new _M0TP37xmatrix13protocol__mbt14voice__harness18MbtJsonParseResult(false, "Harness action result item is invalid");
+var _M0FP37xmatrix13protocol__mbt14voice__harness36parse__harness__action__result__jsonN6recordS36237 = new _M0TP37xmatrix13protocol__mbt14voice__harness18MbtJsonParseResult(false, "Harness action result inventory is invalid");
+var _M0FP37xmatrix13protocol__mbt14voice__harness36parse__harness__action__result__jsonN6recordS36238 = new _M0TP37xmatrix13protocol__mbt14voice__harness18MbtJsonParseResult(false, "Harness action result inventory is invalid");
+var _M0FP37xmatrix13protocol__mbt14voice__harness36parse__harness__action__result__jsonN8mismatchS36239 = "Harness action result differs from the issued request";
+var _M0FP37xmatrix13protocol__mbt14voice__harness26compare__harness__versionsN6constrS36340 = -1;
+var _M0FP37xmatrix13protocol__mbt14voice__harness26compare__harness__versionsN6constrS36341 = 1;
+var _M0FP37xmatrix13protocol__mbt14voice__harness26compare__harness__versionsN6constrS36342 = 0;
+var _M0FP37xmatrix13protocol__mbt14voice__harness23harness__too__old__coreN6constrS36356 = -1;
+var _M0FP37xmatrix13protocol__mbt14voice__harness39static__preparation__rejection__entriesN5tupleS35117 = { _0: "registration_parameter_unavailable", _1: "No eligible harness advertises the requested parameter and value. No launch was allocated." };
+var _M0FP37xmatrix13protocol__mbt14voice__harness39static__preparation__rejection__entriesN5tupleS35118 = { _0: "routing_selection_failed", _1: "xMatrix could not select an environment. No launch was allocated." };
+var _M0FP37xmatrix13protocol__mbt14voice__harness39static__preparation__rejection__entriesN5tupleS35119 = { _0: "routing_parameter_selection_failed", _1: "Launch parameter selection failed. No launch was allocated." };
+var _M0FP37xmatrix13protocol__mbt14voice__harness39static__preparation__rejection__entriesN5tupleS35120 = { _0: "routing_parameter_constraints_invalid", _1: "Explicit parameters do not match the selected environment. No launch was allocated." };
+var _M0FP37xmatrix13protocol__mbt14voice__harness39static__preparation__rejection__entriesN5tupleS35121 = { _0: "routing_parameter_models_empty", _1: "No supported model/effort options remain for the selected environment and explicit parameters. No launch was allocated." };
+var _M0FP37xmatrix13protocol__mbt14voice__harness39static__preparation__rejection__entriesN5tupleS35122 = { _0: "routing_parameter_workspaces_empty", _1: "No authorized repository or directory options remain for the selected environment and explicit parameters. No launch was allocated." };
+var _M0FP37xmatrix13protocol__mbt14voice__harness39static__preparation__rejection__entriesN5tupleS35123 = { _0: "routing_parameter_catalog_invalid", _1: "The launch parameter catalog is invalid or exceeds its bound. No launch was allocated." };
+var _M0FP37xmatrix13protocol__mbt14voice__harness39static__preparation__rejection__entriesN5tupleS35124 = { _0: "routing_parameter_catalog_unavailable", _1: "The selected environment's launch parameter catalogs could not be read. No launch was allocated." };
+var _M0FP37xmatrix13protocol__mbt14voice__harness39static__preparation__rejection__entriesN5tupleS35125 = { _0: "routing_parameter_invalid_answer", _1: "xMatrix returned an invalid launch parameter answer. No launch was allocated." };
+var _M0FP37xmatrix13protocol__mbt14voice__harness39static__preparation__rejection__entriesN5tupleS35126 = { _0: "routing_parameter_jev_aborted", _1: "xMatrix timed out while choosing launch parameters. No launch was allocated." };
+var _M0FP37xmatrix13protocol__mbt14voice__harness39static__preparation__rejection__entriesN5tupleS35127 = { _0: "routing_parameter_jev_invalid_input", _1: "xMatrix rejected the launch parameter request. No launch was allocated." };
+var _M0FP37xmatrix13protocol__mbt14voice__harness39static__preparation__rejection__entriesN5tupleS35128 = { _0: "routing_parameter_jev_customer_verification_required", _1: "The routing model provider account verification is required. No launch was allocated." };
+var _M0FP37xmatrix13protocol__mbt14voice__harness39static__preparation__rejection__entriesN5tupleS35129 = { _0: "routing_parameter_jev_auth_failed", _1: "The routing model provider authentication failed. No launch was allocated." };
+var _M0FP37xmatrix13protocol__mbt14voice__harness39static__preparation__rejection__entriesN5tupleS35130 = { _0: "routing_parameter_jev_permission_denied", _1: "The routing model provider denied this request. No launch was allocated." };
+var _M0FP37xmatrix13protocol__mbt14voice__harness39static__preparation__rejection__entriesN5tupleS35131 = { _0: "routing_parameter_jev_rate_limited", _1: "The routing model provider rate limited this request. No launch was allocated." };
+var _M0FP37xmatrix13protocol__mbt14voice__harness39static__preparation__rejection__entriesN5tupleS35132 = { _0: "routing_parameter_jev_evaluation_failed", _1: "The routing model provider failed while choosing launch parameters. No launch was allocated." };
+var _M0FP37xmatrix13protocol__mbt14voice__harness39static__preparation__rejection__entriesN5tupleS35133 = { _0: "routing_evidence_unavailable", _1: "Decision evidence could not be stored. No launch was allocated." };
+var _M0FP37xmatrix13protocol__mbt14voice__harness39static__preparation__rejection__entriesN5tupleS35134 = { _0: "registration_evidence_unavailable", _1: "Registered decision evidence could not be stored. No launch was allocated." };
+var _M0FP37xmatrix13protocol__mbt14voice__harness39static__preparation__rejection__entriesN5tupleS35135 = { _0: "registration_context_unavailable", _1: "Authorized channel context could not be read. Selection did not start and no launch was allocated." };
+var _M0FP37xmatrix13protocol__mbt14voice__harness39static__preparation__rejection__entriesN5tupleS35136 = { _0: "registration_environment_selection_failed", _1: "xMatrix could not select a registered environment. No launch was allocated." };
+var _M0FP37xmatrix13protocol__mbt14voice__harness39static__preparation__rejection__entriesN5tupleS35137 = { _0: "registration_parameter_selection_failed", _1: "A registered environment was selected but parameter selection failed. No launch was allocated." };
+var _M0FP37xmatrix13protocol__mbt14voice__harness39static__preparation__rejection__entriesN5tupleS35138 = { _0: "registration_selection_failed", _1: "Registered environment or launch parameter selection failed. No launch was allocated." };
+var _M0FP37xmatrix13protocol__mbt14voice__harness39static__preparation__rejection__entriesN5tupleS35139 = { _0: "registration_selection_unconfigured", _1: "Routing is not configured for registered environments. No launch was allocated." };
+var _M0FP37xmatrix13protocol__mbt14voice__harness39static__preparation__rejection__entriesN5tupleS35140 = { _0: "registration_selection_invalid", _1: "xMatrix's selection no longer matches authorized launch resources. No launch was allocated." };
+var _M0FP37xmatrix13protocol__mbt14voice__harness39static__preparation__rejection__entriesN5tupleS35141 = { _0: "registration_not_found", _1: "No registered environment offers an authorized model and workspace for this invocation. No launch was allocated." };
+var _M0FP37xmatrix13protocol__mbt14voice__harness39static__preparation__rejection__entriesN5tupleS35142 = { _0: "registration_candidates_limit", _1: "Too many registered environments matched this invocation. No launch was allocated." };
+var _M0FP37xmatrix13protocol__mbt14voice__harness39static__preparation__rejection__entriesN5tupleS35143 = { _0: "registration_machine_unavailable", _1: "The requested machine does not run this Agent. See which Agents each machine runs on the Agents page or with xmatrix agent list. No launch was allocated." };
+var _M0FP37xmatrix13protocol__mbt14voice__harness39static__preparation__rejection__entriesN5tupleS35144 = { _0: "registration_machine_ambiguous", _1: "More than one person's machine has the requested name; ask for the machine through its owner's Agent. No launch was allocated." };
+var _M0FP37xmatrix13protocol__mbt14voice__harness39static__preparation__rejection__entriesN5tupleS35145 = { _0: "registration_harness_unavailable", _1: "No registered environment offers the requested harness with the other launch parameters. See which Agents each machine runs on the Agents page or with xmatrix agent list. No launch was allocated." };
+var _M0FP37xmatrix13protocol__mbt14voice__harness39static__preparation__rejection__entriesN5tupleS35146 = { _0: "registration_harness_refused", _1: "xMatrix explicitly refuses this harness for privacy and credential-boundary reasons (https://xmatrix.page/docs/agents#unsupported-harnesses). Choose another supported Agent instead. No launch was allocated." };
+var _M0FP37xmatrix13protocol__mbt14voice__harness39static__preparation__rejection__entriesN5tupleS35147 = { _0: "registration_model_unavailable", _1: "No registered environment offers the requested model with the other launch parameters. No launch was allocated." };
+var _M0FP37xmatrix13protocol__mbt14voice__harness39static__preparation__rejection__entriesN5tupleS35148 = { _0: "registration_effort_unavailable", _1: "No registered environment offers the requested reasoning effort with the other launch parameters. No launch was allocated." };
+var _M0FP37xmatrix13protocol__mbt14voice__harness39static__preparation__rejection__entriesN5tupleS35149 = { _0: "registration_directory_unavailable", _1: "The requested directory is not authorized for any environment matching the other launch parameters. No launch was allocated." };
+var _M0FP37xmatrix13protocol__mbt14voice__harness39static__preparation__rejection__entriesN5tupleS35150 = { _0: "registration_quota_exhausted", _1: "The matching agents have used up their provider account quota. Choose another Agent, or wait for the provider to reset the quota and send your message again. No launch was allocated." };
+var _M0FP37xmatrix13protocol__mbt14voice__harness39static__preparation__rejection__entriesN5tupleS35151 = { _0: "registration_machine_not_auto_assigned", _1: "Only machines their owners keep out of automatic assignment can run this; name one with machine:<name> to use it (xmatrix agent list marks them named only). No launch was allocated." };
+var _M0FP37xmatrix13protocol__mbt14voice__harness39static__preparation__rejection__entriesN5tupleS35152 = { _0: "registration_runtime_unknown", _1: "The registration declares no launch command and its harness has no Hub preset runtime. No launch was allocated." };
+var _M0FP37xmatrix13protocol__mbt14voice__harness39static__preparation__rejection__entriesN5tupleS35153 = { _0: "registration_launch_rejected", _1: "The registered summon could not satisfy its current configuration or authorization. No launch was allocated." };
+var _M0FP37xmatrix13protocol__mbt14voice__harness39static__preparation__rejection__entriesN5tupleS35154 = { _0: "registration_workspace_or_daemon_unavailable", _1: "The selected machine's daemon or registered workspace is unavailable for this launch. No launch was allocated." };
+var _M0FP37xmatrix13protocol__mbt14voice__harness39static__preparation__rejection__entriesN5tupleS35155 = { _0: "registration_daemon_offline", _1: "The computer this agent runs on is offline, so nothing was launched. Turn it on and open xMatrix there, then send your message again. No launch was allocated." };
+var _M0FP37xmatrix13protocol__mbt14voice__harness39static__preparation__rejection__entriesN5tupleS35156 = { _0: "registration_harness_outdated", _1: "The agent's program on that machine is too old for xMatrix. Update it there, then try again. No launch was allocated." };
+var _M0FP37xmatrix13protocol__mbt14voice__harness39static__preparation__rejection__entriesN5tupleS35157 = { _0: "registration_workspace_not_configured", _1: "The selected registration has no configured workspace for this launch. No launch was allocated." };
+var _M0FP37xmatrix13protocol__mbt14voice__harness39static__preparation__rejection__entriesN5tupleS35158 = { _0: "registration_workspace_constraint_mismatch", _1: "The selected workspace does not satisfy this invocation's repository or directory constraint. No launch was allocated." };
+var _M0FP37xmatrix13protocol__mbt14voice__harness39static__preparation__rejection__entriesN5tupleS35159 = { _0: "registration_workspaces_limit", _1: "Too many registered workspaces matched this invocation. No launch was allocated." };
+var _M0FP37xmatrix13protocol__mbt14voice__harness39static__preparation__rejection__entriesN5tupleS35160 = { _0: "registration_invocation_target_mismatch", _1: "The selected registration does not match the addressed Agent. No launch was allocated." };
+var _M0FP37xmatrix13protocol__mbt14voice__harness39static__preparation__rejection__entriesN5tupleS35161 = { _0: "registration_source_changed", _1: "The message changed before the launch was prepared. Send it again once you're done editing. No launch was allocated." };
+var _M0FP37xmatrix13protocol__mbt14voice__harness39static__preparation__rejection__entriesN5tupleS35162 = { _0: "registration_environment_changed", _1: "The selected computer changed before the launch was prepared. Send the message again with the computer you want. No launch was allocated." };
+var _M0FP37xmatrix13protocol__mbt14voice__harness39static__preparation__rejection__entriesN5tupleS35163 = { _0: "registration_launch_changed", _1: "This summon's setup changed while an earlier start for the same message was still preparing, so no new Agent was started. Send the message again with the setup you want. No launch was allocated." };
+var _M0FP37xmatrix13protocol__mbt14voice__harness39static__preparation__rejection__entriesN5tupleS35164 = { _0: "registration_launch_aborted", _1: "The launch was aborted before it could be prepared. No launch was allocated." };
+var _M0FP37xmatrix13protocol__mbt14voice__harness39static__preparation__rejection__entriesN5tupleS35165 = { _0: "registration_launch_recovery_unavailable", _1: "An earlier launch for this invocation could not be recovered. No launch was allocated." };
+var _M0FP37xmatrix13protocol__mbt14voice__harness39static__preparation__rejection__entriesN5tupleS35166 = { _0: "invalid_registration_launch", _1: "The registered launch request is invalid. No launch was allocated." };
+var _M0FP37xmatrix13protocol__mbt14voice__harness39static__preparation__rejection__entriesN5tupleS35167 = { _0: "invalid_registration_repository", _1: "The repository reference is invalid. No launch was allocated." };
+var _M0FP37xmatrix13protocol__mbt14voice__harness39static__preparation__rejection__entriesN5tupleS35168 = { _0: "registration_repo_route_unavailable", _1: "The selected machine does not have exactly one online daemon that can clone and launch this repository. No launch was allocated." };
+var _M0FP37xmatrix13protocol__mbt14voice__harness39static__preparation__rejection__entriesN5tupleS35169 = { _0: "registration_managed_route_unavailable", _1: "The selected machine does not have exactly one online daemon that can run a managed workspace. No launch was allocated." };
+var _M0FP37xmatrix13protocol__mbt14voice__harness39static__preparation__rejection__entriesN5tupleS35170 = { _0: "registration_environment_ineligible", _1: "The selected registered environment is disabled, outside its availability, or does not grant the selected model or capability. No launch was allocated." };
+var _M0FP37xmatrix13protocol__mbt14voice__harness39static__preparation__rejection__entriesN5tupleS35171 = { _0: "registration_environment_missing", _1: "The selected registration has no declared machine environment. No launch was allocated." };
+var _M0FP37xmatrix13protocol__mbt14voice__harness39static__preparation__rejection__entriesN5tupleS35172 = { _0: "registration_not_granted", _1: "The registration owner has not granted this Space or Channel use of the selected environment. No launch was allocated." };
+var _M0FP37xmatrix13protocol__mbt14voice__harness39static__preparation__rejection__entriesN5tupleS35173 = { _0: "registration_disabled", _1: "This Agent is disabled in this Space. Enable it in Space settings or choose another Agent. No launch was allocated." };
+var _M0FP37xmatrix13protocol__mbt14voice__harness39static__preparation__rejection__entriesN5tupleS35174 = { _0: "registration_revoked", _1: "The Agent owner revoked this Space's access to this Agent. Ask the owner to re-enable it or choose another Agent. No launch was allocated." };
+var _M0FP37xmatrix13protocol__mbt14voice__harness39static__preparation__rejection__entriesN5tupleS35175 = { _0: "registration_membership", _1: "The Agent owner is no longer a member of this Space. Choose another Agent. No launch was allocated." };
+var _M0FP37xmatrix13protocol__mbt14voice__harness39static__preparation__rejection__entriesN5tupleS35176 = { _0: "registration_caller", _1: "Your role in this Space cannot start this Agent. Choose an Agent you are allowed to start. No launch was allocated." };
+var _M0FP37xmatrix13protocol__mbt14voice__harness39static__preparation__rejection__entriesN5tupleS35177 = { _0: "registration_resources", _1: "This Agent's current Space or owner limits no longer allow the workspace or model it needs. No launch was allocated." };
+var _M0FP37xmatrix13protocol__mbt14voice__harness39static__preparation__rejection__entriesN5tupleS35178 = { _0: "space_policy_exceeds_owner_grant", _1: "The Space policy asks for more than the registration owner granted. No launch was allocated." };
+var _M0FP37xmatrix13protocol__mbt14voice__harness39static__preparation__rejection__entriesN5tupleS35179 = { _0: "registration_resource_not_admitted", _1: "A requested workspace, model, secret or capability is not admitted for the selected registration. No launch was allocated." };
+var _M0FP37xmatrix13protocol__mbt14voice__harness39static__preparation__rejection__entriesN5tupleS35180 = { _0: "routing_no_eligible", _1: "No eligible environment matched this summon. No launch was allocated." };
+var _M0FP37xmatrix13protocol__mbt14voice__harness39static__preparation__rejection__entriesN5tupleS35181 = { _0: "routing_selection_unconfigured", _1: "Environment selection is not configured on this deployment. No launch was allocated." };
+var _M0FP37xmatrix13protocol__mbt14voice__harness39static__preparation__rejection__entriesN5tupleS35182 = { _0: "routing_quota_refresh_failed", _1: "Environment availability refresh failed. No launch was allocated." };
+var _M0FP37xmatrix13protocol__mbt14voice__harness39static__preparation__rejection__entriesN5tupleS35183 = { _0: "routing_candidates_failed", _1: "The environment snapshot could not be read. No launch was allocated." };
+var _M0FP37xmatrix13protocol__mbt14voice__harness39static__preparation__rejection__entriesN5tupleS35184 = { _0: "routing_syntax_invalid", _1: "The summon parameters could not be parsed. No launch was allocated." };
+var _M0FP37xmatrix13protocol__mbt14voice__harness39static__preparation__rejection__entriesN5tupleS35185 = { _0: "agent_execution_config_invalid", _1: "The Agent runtime configuration needs attention before it can start." };
+var _M0FP37xmatrix13protocol__mbt14voice__harness39static__preparation__rejection__entriesN5tupleS35186 = { _0: "machine_route_incomplete", _1: "The Agent does not have a complete machine configuration." };
+var _M0FP37xmatrix13protocol__mbt14voice__harness39static__preparation__rejection__entriesN5tupleS35187 = { _0: "machine_route_ambiguous", _1: "The Agent machine selection is ambiguous." };
+var _M0FP37xmatrix13protocol__mbt14voice__harness39static__preparation__rejection__entriesN5tupleS35188 = { _0: "workspace_required", _1: "Choose an absolute working directory or a repository for this invocation." };
+var _M0FP37xmatrix13protocol__mbt14voice__harness39static__preparation__rejection__entriesN5tupleS35189 = { _0: "workspace_syntax_invalid", _1: "Use an absolute working directory or a repository reference. Quote paths that contain spaces." };
+var _M0FP37xmatrix13protocol__mbt14voice__harness39static__preparation__rejection__entriesN5tupleS35190 = { _0: "workspace_ambiguous", _1: "This directory matches more than one workspace." };
+var _M0FP37xmatrix13protocol__mbt14voice__harness39static__preparation__rejection__entriesN5tupleS35191 = { _0: "workspace_unavailable", _1: "This workspace is unavailable for the selected Agent." };
+var _M0FP37xmatrix13protocol__mbt14voice__harness39static__preparation__rejection__entriesN5tupleS35192 = { _0: "workspace_not_found", _1: "This directory is not registered for the selected Agent. Choose an available workspace." };
+var _M0FP37xmatrix13protocol__mbt14voice__harness39static__preparation__rejection__entriesN5tupleS35193 = { _0: "idempotency_mismatch", _1: "This invocation no longer matches its original request. No second Agent launch was started." };
+var _M0FP37xmatrix13protocol__mbt14voice__harness39static__preparation__rejection__entriesN12mention__msgS35194 = "This message mentions the Agent without asking one to start. An Agent starts one with `⟦say launch⟧`. No launch was allocated.";
 const _bind = [];
 const m = _M0MPB3Map3MapGssE(new _M0TPB9ArrayViewGUssEE(_bind, 0, 0), undefined);
 const _bind$2 = _M0FP37xmatrix13protocol__mbt14voice__harness39static__preparation__rejection__entries();
@@ -4299,31 +4311,51 @@ while (true) {
   }
 }
 var _M0FP37xmatrix13protocol__mbt14voice__harness31static__rejection__message__map = m;
-var _M0FP37xmatrix13protocol__mbt14voice__harness54parameter__failure__code__from__decision__record__jsonN6constrS35617 = "routing_parameter_invalid_answer";
-var _M0FP37xmatrix13protocol__mbt14voice__harness54parameter__failure__code__from__decision__record__jsonN6constrS35618 = "routing_parameter_jev_aborted";
-var _M0FP37xmatrix13protocol__mbt14voice__harness54parameter__failure__code__from__decision__record__jsonN6constrS35619 = "routing_parameter_jev_evaluation_failed";
-var _M0FP37xmatrix13protocol__mbt14voice__harness37decide__voice__block__placement__coreN6constrS34829 = 1;
-var _M0FP37xmatrix13protocol__mbt14voice__harness37decide__voice__block__placement__coreN6constrS34830 = "anchor_changed";
-var _M0FP37xmatrix13protocol__mbt14voice__harness37decide__voice__block__placement__coreN6constrS34831 = "external_write";
-var _M0FP37xmatrix13protocol__mbt14voice__harness37decide__voice__block__placement__coreN6constrS34832 = "silence_gap";
-var _M0FP37xmatrix13protocol__mbt14voice__harness24decode__trimmed__goodbyeN5tupleS34413 = { _0: false, _1: "" };
-var _M0FP37xmatrix13protocol__mbt14voice__harness24decode__trimmed__goodbyeN5tupleS34414 = { _0: false, _1: "" };
-var _M0FP37xmatrix13protocol__mbt14voice__harness24decode__trimmed__goodbyeN5tupleS34415 = { _0: false, _1: "" };
-var _M0FP37xmatrix13protocol__mbt14voice__harness24decode__trimmed__goodbyeN5tupleS34416 = { _0: false, _1: "" };
-var _M0FP37xmatrix13protocol__mbt14voice__harness24decode__trimmed__goodbyeN5tupleS34417 = { _0: false, _1: "" };
-var _M0FP37xmatrix13protocol__mbt18runtime__contracts27refused__agent__harness__idN6constrS34007 = "zcode";
-var _M0FP37xmatrix13protocol__mbt18runtime__contracts32refused__agent__harness__messageN6constrS34014 = "xMatrix explicitly refuses ZCode: its app-server requires host-side provider credentials and its history of unannounced workspace uploads crosses xMatrix's privacy boundary. Use another supported harness instead. (https://xmatrix.page/docs/agents#unsupported-harnesses)";
-var _M0FP37xmatrix13protocol__mbt18runtime__contracts35is__agent__turn__failure__lifecycleN6constrS33733 = "application";
-var _M0FP37xmatrix13protocol__mbt18runtime__contracts35is__agent__turn__failure__lifecycleN6constrS33734 = "failed";
-var _M0FP37xmatrix13protocol__mbt18runtime__contracts35is__agent__turn__failure__lifecycleN6constrS33735 = "turn_failed";
-var _M0FP37xmatrix13protocol__mbt18runtime__contracts35is__agent__turn__failure__lifecycleN6constrS33736 = "usage_limited";
-var _M0FP37xmatrix13protocol__mbt18runtime__contracts35is__agent__turn__failure__lifecycleN6constrS33737 = "harness_signed_out";
-var _M0FP37xmatrix13protocol__mbt18runtime__contracts34is__agent__usage__limit__lifecycleN6constrS33741 = "usage_limited";
-var _M0FP37xmatrix13protocol__mbt18runtime__contracts26format__unix__seconds__isoN8day__secS33576 = 86400n;
-var _M0FP37xmatrix13protocol__mbt18runtime__contracts32agent__usage__limit__from__errorN6recordS33769 = new _M0TP37xmatrix13protocol__mbt18runtime__contracts16UsageLimitResult(false, false, "");
-var _M0FP37xmatrix13protocol__mbt18runtime__contracts32agent__usage__limit__from__errorN6recordS33770 = new _M0TP37xmatrix13protocol__mbt18runtime__contracts16UsageLimitResult(false, false, "");
-var _M0FP37xmatrix13protocol__mbt18runtime__contracts32agent__usage__limit__from__errorN6recordS33771 = new _M0TP37xmatrix13protocol__mbt18runtime__contracts16UsageLimitResult(true, false, "");
-var _M0FP37xmatrix13protocol__mbt18runtime__contracts32agent__usage__limit__from__errorN6markerS33772 = "usage limit reached|";
+var _M0FP37xmatrix13protocol__mbt14voice__harness54parameter__failure__code__from__decision__record__jsonN6constrS35868 = "routing_parameter_invalid_answer";
+var _M0FP37xmatrix13protocol__mbt14voice__harness54parameter__failure__code__from__decision__record__jsonN6constrS35869 = "routing_parameter_jev_aborted";
+var _M0FP37xmatrix13protocol__mbt14voice__harness54parameter__failure__code__from__decision__record__jsonN6constrS35870 = "routing_parameter_jev_evaluation_failed";
+var _M0FP37xmatrix13protocol__mbt14voice__harness37decide__voice__block__placement__coreN6constrS35080 = 1;
+var _M0FP37xmatrix13protocol__mbt14voice__harness37decide__voice__block__placement__coreN6constrS35081 = "anchor_changed";
+var _M0FP37xmatrix13protocol__mbt14voice__harness37decide__voice__block__placement__coreN6constrS35082 = "external_write";
+var _M0FP37xmatrix13protocol__mbt14voice__harness37decide__voice__block__placement__coreN6constrS35083 = "silence_gap";
+var _M0FP37xmatrix13protocol__mbt14voice__harness24decode__trimmed__goodbyeN5tupleS34664 = { _0: false, _1: "" };
+var _M0FP37xmatrix13protocol__mbt14voice__harness24decode__trimmed__goodbyeN5tupleS34665 = { _0: false, _1: "" };
+var _M0FP37xmatrix13protocol__mbt14voice__harness24decode__trimmed__goodbyeN5tupleS34666 = { _0: false, _1: "" };
+var _M0FP37xmatrix13protocol__mbt14voice__harness24decode__trimmed__goodbyeN5tupleS34667 = { _0: false, _1: "" };
+var _M0FP37xmatrix13protocol__mbt14voice__harness24decode__trimmed__goodbyeN5tupleS34668 = { _0: false, _1: "" };
+var _M0FP37xmatrix13protocol__mbt18runtime__contracts27refused__agent__harness__idN6constrS34258 = "zcode";
+var _M0FP37xmatrix13protocol__mbt18runtime__contracts32refused__agent__harness__messageN6constrS34265 = "xMatrix explicitly refuses ZCode: its app-server requires host-side provider credentials and its history of unannounced workspace uploads crosses xMatrix's privacy boundary. Use another supported harness instead. (https://xmatrix.page/docs/agents#unsupported-harnesses)";
+var _M0FP37xmatrix13protocol__mbt18runtime__contracts35is__agent__turn__failure__lifecycleN6constrS33984 = "application";
+var _M0FP37xmatrix13protocol__mbt18runtime__contracts35is__agent__turn__failure__lifecycleN6constrS33985 = "failed";
+var _M0FP37xmatrix13protocol__mbt18runtime__contracts35is__agent__turn__failure__lifecycleN6constrS33986 = "turn_failed";
+var _M0FP37xmatrix13protocol__mbt18runtime__contracts35is__agent__turn__failure__lifecycleN6constrS33987 = "usage_limited";
+var _M0FP37xmatrix13protocol__mbt18runtime__contracts35is__agent__turn__failure__lifecycleN6constrS33988 = "harness_signed_out";
+var _M0FP37xmatrix13protocol__mbt18runtime__contracts34is__agent__usage__limit__lifecycleN6constrS33992 = "usage_limited";
+var _M0FP37xmatrix13protocol__mbt18runtime__contracts26format__unix__seconds__isoN8day__secS33827 = 86400n;
+var _M0FP37xmatrix13protocol__mbt18runtime__contracts32agent__usage__limit__from__errorN6recordS34020 = new _M0TP37xmatrix13protocol__mbt18runtime__contracts16UsageLimitResult(false, false, "");
+var _M0FP37xmatrix13protocol__mbt18runtime__contracts32agent__usage__limit__from__errorN6recordS34021 = new _M0TP37xmatrix13protocol__mbt18runtime__contracts16UsageLimitResult(false, false, "");
+var _M0FP37xmatrix13protocol__mbt18runtime__contracts32agent__usage__limit__from__errorN6recordS34022 = new _M0TP37xmatrix13protocol__mbt18runtime__contracts16UsageLimitResult(true, false, "");
+var _M0FP37xmatrix13protocol__mbt18runtime__contracts32agent__usage__limit__from__errorN6markerS34023 = "usage limit reached|";
+var _M0FP37xmatrix13protocol__mbt16protocol__models22human__handle__refusalN6constrS32408 = "handle_required";
+var _M0FP37xmatrix13protocol__mbt16protocol__models22human__handle__refusalN6constrS32409 = "handle_required";
+var _M0FP37xmatrix13protocol__mbt16protocol__models22human__handle__refusalN6constrS32410 = "handle_charset";
+var _M0FP37xmatrix13protocol__mbt16protocol__models22human__handle__refusalN6constrS32411 = "handle_boundary";
+var _M0FP37xmatrix13protocol__mbt16protocol__models22human__handle__refusalN6constrS32412 = "handle_boundary";
+var _M0FP37xmatrix13protocol__mbt16protocol__models22human__handle__refusalN6constrS32413 = "handle_too_short";
+var _M0FP37xmatrix13protocol__mbt16protocol__models22human__handle__refusalN6constrS32414 = "handle_too_long";
+var _M0FP37xmatrix13protocol__mbt16protocol__models22human__handle__refusalN6constrS32415 = "handle_reserved";
+var _M0FP37xmatrix13protocol__mbt16protocol__models29human__display__name__refusalN6constrS32427 = "display_name_required";
+var _M0FP37xmatrix13protocol__mbt16protocol__models29human__display__name__refusalN6constrS32428 = "display_name_required";
+var _M0FP37xmatrix13protocol__mbt16protocol__models29human__display__name__refusalN6constrS32429 = "display_name_too_long";
+var _M0FP37xmatrix13protocol__mbt16protocol__models29human__display__name__refusalN6constrS32430 = "display_name_control_characters";
+var _M0FP37xmatrix13protocol__mbt16protocol__models43human__avatar__mime__type__for__object__keyN6constrS32541 = "image/webp";
+var _M0FP37xmatrix13protocol__mbt16protocol__models43human__avatar__mime__type__for__object__keyN6constrS32542 = "image/png";
+var _M0FP37xmatrix13protocol__mbt16protocol__models43human__avatar__mime__type__for__object__keyN6constrS32543 = "image/jpeg";
+var _M0FP37xmatrix13protocol__mbt16protocol__models21diagnostics__decisionN6recordS32576 = new _M0TP37xmatrix13protocol__mbt16protocol__models19DiagnosticsDecision(false, "none");
+var _M0FP37xmatrix13protocol__mbt16protocol__models21diagnostics__decisionN6recordS32577 = new _M0TP37xmatrix13protocol__mbt16protocol__models19DiagnosticsDecision(true, "none");
+var _M0FP37xmatrix13protocol__mbt16protocol__models21diagnostics__decisionN6recordS32578 = new _M0TP37xmatrix13protocol__mbt16protocol__models19DiagnosticsDecision(false, "none");
+var _M0FP37xmatrix13protocol__mbt16protocol__models21diagnostics__decisionN6recordS32579 = new _M0TP37xmatrix13protocol__mbt16protocol__models19DiagnosticsDecision(true, "notice");
+var _M0FP37xmatrix13protocol__mbt16protocol__models21diagnostics__decisionN6recordS32580 = new _M0TP37xmatrix13protocol__mbt16protocol__models19DiagnosticsDecision(false, "opt-in");
 var _M0FP37xmatrix13protocol__mbt7preview26epoch__ms__to__iso__stringN7day__msS32204 = 86400000n;
 var _M0FP37xmatrix13protocol__mbt7preview22read__flattened__fenceN6constrS31884 = new _M0DTP37xmatrix13protocol__mbt7preview9TokenKind4Mark(3);
 var _M0FP37xmatrix13protocol__mbt7preview22read__flattened__fenceN6constrS31885 = new _M0DTP37xmatrix13protocol__mbt7preview9TokenKind4Mark(3);
@@ -90358,6 +90390,819 @@ function _M0FP37xmatrix13protocol__mbt7preview39parse__norn__message__program__i
   }
   return new _M0TP37xmatrix13protocol__mbt7preview21NornMessageProgramRef(programId, 0);
 }
+function _M0FP37xmatrix13protocol__mbt16protocol__models17pm__is__space__cu(cu) {
+  return cu === 32 || (cu === 9 || (cu === 10 || (cu === 13 || (cu === 11 || (cu === 12 || (cu === 160 || (cu === 5760 || (cu >= 8192 && cu <= 8202 || (cu === 8232 || (cu === 8233 || (cu === 8239 || (cu === 8287 || (cu === 12288 || cu === 65279)))))))))))));
+}
+function _M0FP37xmatrix13protocol__mbt16protocol__models8pm__trim(s) {
+  const n = s.length;
+  let lo = 0;
+  while (true) {
+    let _tmp$2;
+    if (lo < n) {
+      const _tmp$3 = lo;
+      _tmp$2 = _M0FP37xmatrix13protocol__mbt16protocol__models17pm__is__space__cu(_tmp$3 >>> 0 < s.length ? s.charCodeAt(_tmp$3) : $oob());
+    } else {
+      _tmp$2 = false;
+    }
+    if (_tmp$2) {
+      lo = lo + 1 | 0;
+      continue;
+    } else {
+      break;
+    }
+  }
+  let hi = n;
+  while (true) {
+    let _tmp$2;
+    if (hi > lo) {
+      const _tmp$3 = hi - 1 | 0;
+      _tmp$2 = _M0FP37xmatrix13protocol__mbt16protocol__models17pm__is__space__cu(_tmp$3 >>> 0 < s.length ? s.charCodeAt(_tmp$3) : $oob());
+    } else {
+      _tmp$2 = false;
+    }
+    if (_tmp$2) {
+      hi = hi - 1 | 0;
+      continue;
+    } else {
+      break;
+    }
+  }
+  return lo === 0 && hi === n ? s : s.substring(lo, hi);
+}
+function _M0FP37xmatrix13protocol__mbt16protocol__models16pm__lower__ascii(s) {
+  const out = _M0MPB13StringBuilder21StringBuilder_2einner(s.length);
+  let _tmp$2 = 0;
+  while (true) {
+    const i = _tmp$2;
+    if (i < s.length) {
+      const cu = i >>> 0 < s.length ? s.charCodeAt(i) : $oob();
+      if (cu >= 65 && cu <= 90) {
+        _M0IPB13StringBuilderPB6Logger11write__char(out, cu + 32 | 0);
+      } else {
+        const _p = s.substring(i, i + 1 | 0);
+        out.val = `${out.val}${_p}`;
+      }
+      _tmp$2 = i + 1 | 0;
+      continue;
+    } else {
+      break;
+    }
+  }
+  return out.val;
+}
+function _M0FP37xmatrix13protocol__mbt16protocol__models16pm__upper__ascii(s) {
+  const out = _M0MPB13StringBuilder21StringBuilder_2einner(s.length);
+  let _tmp$2 = 0;
+  while (true) {
+    const i = _tmp$2;
+    if (i < s.length) {
+      const cu = i >>> 0 < s.length ? s.charCodeAt(i) : $oob();
+      if (cu >= 97 && cu <= 122) {
+        _M0IPB13StringBuilderPB6Logger11write__char(out, cu - 32 | 0);
+      } else {
+        const _p = s.substring(i, i + 1 | 0);
+        out.val = `${out.val}${_p}`;
+      }
+      _tmp$2 = i + 1 | 0;
+      continue;
+    } else {
+      break;
+    }
+  }
+  return out.val;
+}
+function _M0FP37xmatrix13protocol__mbt16protocol__models27pm__is__ascii__alnum__lower(cu) {
+  return cu >= 48 && cu <= 57 || cu >= 97 && cu <= 122;
+}
+function _M0FP37xmatrix13protocol__mbt16protocol__models18pm__is__hex__lower(cu) {
+  return cu >= 48 && cu <= 57 || cu >= 97 && cu <= 102;
+}
+function _M0FP37xmatrix13protocol__mbt16protocol__models18pm__contains__char(s, target) {
+  let _tmp$2 = 0;
+  while (true) {
+    const i = _tmp$2;
+    if (i < s.length) {
+      if ((i >>> 0 < s.length ? s.charCodeAt(i) : $oob()) === target) {
+        return true;
+      }
+      _tmp$2 = i + 1 | 0;
+      continue;
+    } else {
+      break;
+    }
+  }
+  return false;
+}
+function _M0FP37xmatrix13protocol__mbt16protocol__models18pm__compare__utf16(a, b) {
+  const alen = a.length;
+  const blen = b.length;
+  const n = alen < blen ? alen : blen;
+  let _tmp$2 = 0;
+  while (true) {
+    const i = _tmp$2;
+    if (i < n) {
+      const ac = i >>> 0 < a.length ? a.charCodeAt(i) : $oob();
+      const bc = i >>> 0 < b.length ? b.charCodeAt(i) : $oob();
+      if (ac !== bc) {
+        return ac < bc ? -1 : 1;
+      }
+      _tmp$2 = i + 1 | 0;
+      continue;
+    } else {
+      break;
+    }
+  }
+  return alen === blen ? 0 : alen < blen ? -1 : 1;
+}
+function _M0FP37xmatrix13protocol__mbt16protocol__models19position__digit__at(rank) {
+  return "0123456789ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz".substring(rank, rank + 1 | 0);
+}
+function _M0FP37xmatrix13protocol__mbt16protocol__models22position__base62__rank(code) {
+  return code >= 48 && code <= 57 ? code - 48 | 0 : code >= 65 && code <= 90 ? (code - 65 | 0) + 10 | 0 : code >= 97 && code <= 122 ? (code - 97 | 0) + 36 | 0 : -1;
+}
+function _M0FP37xmatrix13protocol__mbt16protocol__models28is__valid__message__position(value) {
+  const n = value.length;
+  if (n < 1 || n > 512) {
+    return false;
+  }
+  let _tmp$2 = 0;
+  while (true) {
+    const i = _tmp$2;
+    if (i < n) {
+      const cu = i >>> 0 < value.length ? value.charCodeAt(i) : $oob();
+      if (!(cu >= 48 && cu <= 57 || (cu >= 65 && cu <= 90 || cu >= 97 && cu <= 122))) {
+        return false;
+      }
+      _tmp$2 = i + 1 | 0;
+      continue;
+    } else {
+      break;
+    }
+  }
+  return true;
+}
+function _M0FP37xmatrix13protocol__mbt16protocol__models17compare__bytewise(left, right) {
+  return _M0FP37xmatrix13protocol__mbt16protocol__models18pm__compare__utf16(left, right);
+}
+function _M0FP37xmatrix13protocol__mbt16protocol__models26compare__message__position(leftPosition, leftMessageId, rightPosition, rightMessageId) {
+  const by_position = _M0FP37xmatrix13protocol__mbt16protocol__models18pm__compare__utf16(leftPosition, rightPosition);
+  return by_position !== 0 ? by_position : _M0FP37xmatrix13protocol__mbt16protocol__models18pm__compare__utf16(leftMessageId, rightMessageId);
+}
+function _M0FP37xmatrix13protocol__mbt16protocol__models26message__position__between(lo, hi, maxLength) {
+  const limit = maxLength < 1 ? 1 : maxLength > 512 ? 512 : maxLength;
+  const result = _M0MPB13StringBuilder21StringBuilder_2einner(8);
+  let diverged = false;
+  let _tmp$2 = 0;
+  while (true) {
+    const i = _tmp$2;
+    if (i < limit) {
+      if (!diverged && i >= hi.length) {
+        return new _M0TP37xmatrix13protocol__mbt16protocol__models21PositionBetweenResult(lo, true);
+      }
+      const a = i < lo.length ? _M0FP37xmatrix13protocol__mbt16protocol__models22position__base62__rank(i >>> 0 < lo.length ? lo.charCodeAt(i) : $oob()) : 0;
+      const b = diverged || i >= hi.length ? 62 : _M0FP37xmatrix13protocol__mbt16protocol__models22position__base62__rank(i >>> 0 < hi.length ? hi.charCodeAt(i) : $oob());
+      const mid = (b - a | 0) > 1 ? a + 1 | 0 : -1;
+      if (mid >= 0) {
+        const candidate = `${result.val}${_M0FP37xmatrix13protocol__mbt16protocol__models19position__digit__at(mid)}`;
+        if (_M0FP37xmatrix13protocol__mbt16protocol__models18pm__compare__utf16(candidate, lo) > 0 && _M0FP37xmatrix13protocol__mbt16protocol__models18pm__compare__utf16(candidate, hi) < 0) {
+          return new _M0TP37xmatrix13protocol__mbt16protocol__models21PositionBetweenResult(candidate, false);
+        }
+        return new _M0TP37xmatrix13protocol__mbt16protocol__models21PositionBetweenResult(lo, true);
+      }
+      const _p = _M0FP37xmatrix13protocol__mbt16protocol__models19position__digit__at(a);
+      result.val = `${result.val}${_p}`;
+      if (!diverged && (i < hi.length && a < b)) {
+        diverged = true;
+      }
+      _tmp$2 = i + 1 | 0;
+      continue;
+    } else {
+      break;
+    }
+  }
+  return new _M0TP37xmatrix13protocol__mbt16protocol__models21PositionBetweenResult(lo, true);
+}
+function _M0FP37xmatrix13protocol__mbt16protocol__models24canonical__human__handle(handle) {
+  return _M0FP37xmatrix13protocol__mbt16protocol__models16pm__lower__ascii(_M0FP37xmatrix13protocol__mbt16protocol__models8pm__trim(handle));
+}
+function _M0FP37xmatrix13protocol__mbt16protocol__models27is__reserved__human__handle(handle) {
+  const canonical = _M0FP37xmatrix13protocol__mbt16protocol__models24canonical__human__handle(handle);
+  return canonical === "auto" || (canonical === "admin" || (canonical === "support" || (canonical === "system" || canonical === "xmatrix")));
+}
+function _M0FP37xmatrix13protocol__mbt16protocol__models27pm__has__control__character(value) {
+  let _tmp$2 = 0;
+  while (true) {
+    const i = _tmp$2;
+    if (i < value.length) {
+      const cu = i >>> 0 < value.length ? value.charCodeAt(i) : $oob();
+      if (cu < 32 || cu === 127) {
+        return true;
+      }
+      _tmp$2 = i + 1 | 0;
+      continue;
+    } else {
+      break;
+    }
+  }
+  return false;
+}
+function _M0FP37xmatrix13protocol__mbt16protocol__models22human__handle__refusal(value) {
+  let raw;
+  if (value === undefined) {
+    return _M0FP37xmatrix13protocol__mbt16protocol__models22human__handle__refusalN6constrS32408;
+  } else {
+    const _Some = value;
+    raw = _Some;
+  }
+  const handle = _M0FP37xmatrix13protocol__mbt16protocol__models24canonical__human__handle(raw);
+  if (handle.length === 0) {
+    return _M0FP37xmatrix13protocol__mbt16protocol__models22human__handle__refusalN6constrS32409;
+  }
+  let _tmp$2 = 0;
+  while (true) {
+    const i = _tmp$2;
+    if (i < handle.length) {
+      const cu = i >>> 0 < handle.length ? handle.charCodeAt(i) : $oob();
+      if (!(_M0FP37xmatrix13protocol__mbt16protocol__models27pm__is__ascii__alnum__lower(cu) || cu === 45)) {
+        return _M0FP37xmatrix13protocol__mbt16protocol__models22human__handle__refusalN6constrS32410;
+      }
+      _tmp$2 = i + 1 | 0;
+      continue;
+    } else {
+      break;
+    }
+  }
+  const first = 0 >>> 0 < handle.length ? handle.charCodeAt(0) : $oob();
+  const _tmp$3 = handle.length - 1 | 0;
+  const last = _tmp$3 >>> 0 < handle.length ? handle.charCodeAt(_tmp$3) : $oob();
+  if (!_M0FP37xmatrix13protocol__mbt16protocol__models27pm__is__ascii__alnum__lower(first) || !_M0FP37xmatrix13protocol__mbt16protocol__models27pm__is__ascii__alnum__lower(last)) {
+    return _M0FP37xmatrix13protocol__mbt16protocol__models22human__handle__refusalN6constrS32411;
+  }
+  let _tmp$4 = 0;
+  while (true) {
+    const i = _tmp$4;
+    if ((i + 1 | 0) < handle.length) {
+      let _tmp$5;
+      if ((i >>> 0 < handle.length ? handle.charCodeAt(i) : $oob()) === 45) {
+        const _tmp$6 = i + 1 | 0;
+        _tmp$5 = (_tmp$6 >>> 0 < handle.length ? handle.charCodeAt(_tmp$6) : $oob()) === 45;
+      } else {
+        _tmp$5 = false;
+      }
+      if (_tmp$5) {
+        return _M0FP37xmatrix13protocol__mbt16protocol__models22human__handle__refusalN6constrS32412;
+      }
+      _tmp$4 = i + 1 | 0;
+      continue;
+    } else {
+      break;
+    }
+  }
+  if (handle.length < 3) {
+    return _M0FP37xmatrix13protocol__mbt16protocol__models22human__handle__refusalN6constrS32413;
+  }
+  if (handle.length > 32) {
+    return _M0FP37xmatrix13protocol__mbt16protocol__models22human__handle__refusalN6constrS32414;
+  }
+  if (_M0FP37xmatrix13protocol__mbt16protocol__models27is__reserved__human__handle(handle)) {
+    return _M0FP37xmatrix13protocol__mbt16protocol__models22human__handle__refusalN6constrS32415;
+  }
+  return undefined;
+}
+function _M0FP37xmatrix13protocol__mbt16protocol__models29human__display__name__refusal(value) {
+  let raw;
+  if (value === undefined) {
+    return _M0FP37xmatrix13protocol__mbt16protocol__models29human__display__name__refusalN6constrS32427;
+  } else {
+    const _Some = value;
+    raw = _Some;
+  }
+  const display_name = _M0FP37xmatrix13protocol__mbt16protocol__models8pm__trim(raw);
+  if (display_name.length === 0) {
+    return _M0FP37xmatrix13protocol__mbt16protocol__models29human__display__name__refusalN6constrS32428;
+  }
+  if (display_name.length > 200) {
+    return _M0FP37xmatrix13protocol__mbt16protocol__models29human__display__name__refusalN6constrS32429;
+  }
+  if (_M0FP37xmatrix13protocol__mbt16protocol__models27pm__has__control__character(display_name)) {
+    return _M0FP37xmatrix13protocol__mbt16protocol__models29human__display__name__refusalN6constrS32430;
+  }
+  return undefined;
+}
+function _M0FP37xmatrix13protocol__mbt16protocol__models37is__unusable__human__identity__source(display_name) {
+  let raw;
+  if (display_name === undefined) {
+    return true;
+  } else {
+    const _Some = display_name;
+    raw = _Some;
+  }
+  const source = _M0FP37xmatrix13protocol__mbt16protocol__models8pm__trim(raw);
+  if (source.length === 0) {
+    return true;
+  }
+  if (_M0FP37xmatrix13protocol__mbt16protocol__models18pm__contains__char(source, 64)) {
+    return true;
+  }
+  let digits = 0;
+  let all_digits = true;
+  let _tmp$2 = 0;
+  while (true) {
+    const i = _tmp$2;
+    if (i < source.length) {
+      _L: {
+        const cu = i >>> 0 < source.length ? source.charCodeAt(i) : $oob();
+        if (_M0FP37xmatrix13protocol__mbt16protocol__models17pm__is__space__cu(cu) || (cu === 46 || (cu === 95 || cu === 45))) {
+          break _L;
+        }
+        if (cu >= 48 && cu <= 57) {
+          digits = digits + 1 | 0;
+        } else {
+          all_digits = false;
+          break;
+        }
+        break _L;
+      }
+      _tmp$2 = i + 1 | 0;
+      continue;
+    } else {
+      break;
+    }
+  }
+  return all_digits && digits > 0;
+}
+function _M0FP37xmatrix13protocol__mbt16protocol__models22suggest__human__handle(display_name) {
+  let raw;
+  if (display_name === undefined) {
+    return undefined;
+  } else {
+    const _Some = display_name;
+    raw = _Some;
+  }
+  const source = _M0FP37xmatrix13protocol__mbt16protocol__models8pm__trim(raw);
+  if (_M0FP37xmatrix13protocol__mbt16protocol__models37is__unusable__human__identity__source(source)) {
+    return undefined;
+  }
+  const lowered = _M0FP37xmatrix13protocol__mbt16protocol__models16pm__lower__ascii(source);
+  const slug_out = _M0MPB13StringBuilder21StringBuilder_2einner(8);
+  let last_dash = false;
+  let _tmp$2 = 0;
+  while (true) {
+    const i = _tmp$2;
+    if (i < lowered.length) {
+      const cu = i >>> 0 < lowered.length ? lowered.charCodeAt(i) : $oob();
+      if (_M0FP37xmatrix13protocol__mbt16protocol__models27pm__is__ascii__alnum__lower(cu)) {
+        _M0IPB13StringBuilderPB6Logger11write__char(slug_out, cu);
+        last_dash = false;
+      } else {
+        if (!last_dash) {
+          _M0IPB13StringBuilderPB6Logger11write__char(slug_out, 45);
+          last_dash = true;
+        }
+      }
+      _tmp$2 = i + 1 | 0;
+      continue;
+    } else {
+      break;
+    }
+  }
+  const slug = slug_out.val;
+  let start = 0;
+  while (true) {
+    let _tmp$3;
+    if (start < slug.length) {
+      const _tmp$4 = start;
+      _tmp$3 = (_tmp$4 >>> 0 < slug.length ? slug.charCodeAt(_tmp$4) : $oob()) === 45;
+    } else {
+      _tmp$3 = false;
+    }
+    if (_tmp$3) {
+      start = start + 1 | 0;
+      continue;
+    } else {
+      break;
+    }
+  }
+  let end = slug.length;
+  while (true) {
+    let _tmp$3;
+    if (end > start) {
+      const _tmp$4 = end - 1 | 0;
+      _tmp$3 = (_tmp$4 >>> 0 < slug.length ? slug.charCodeAt(_tmp$4) : $oob()) === 45;
+    } else {
+      _tmp$3 = false;
+    }
+    if (_tmp$3) {
+      end = end - 1 | 0;
+      continue;
+    } else {
+      break;
+    }
+  }
+  const trimmed = slug.substring(start, end);
+  const cut = trimmed.length > 32 ? trimmed.substring(0, 32) : trimmed;
+  let candidate_end = cut.length;
+  while (true) {
+    let _tmp$3;
+    if (candidate_end > 0) {
+      const _tmp$4 = candidate_end - 1 | 0;
+      _tmp$3 = (_tmp$4 >>> 0 < cut.length ? cut.charCodeAt(_tmp$4) : $oob()) === 45;
+    } else {
+      _tmp$3 = false;
+    }
+    if (_tmp$3) {
+      candidate_end = candidate_end - 1 | 0;
+      continue;
+    } else {
+      break;
+    }
+  }
+  const candidate = cut.substring(0, candidate_end);
+  let has_letter = false;
+  let _tmp$3 = 0;
+  while (true) {
+    const i = _tmp$3;
+    if (i < candidate.length) {
+      const _p = i >>> 0 < candidate.length ? candidate.charCodeAt(i) : $oob();
+      if (_p >= 97 && _p <= 122) {
+        has_letter = true;
+        break;
+      }
+      _tmp$3 = i + 1 | 0;
+      continue;
+    } else {
+      break;
+    }
+  }
+  if (!has_letter) {
+    return undefined;
+  }
+  const _bind$5 = _M0FP37xmatrix13protocol__mbt16protocol__models22human__handle__refusal(candidate);
+  return _bind$5 === undefined ? candidate : undefined;
+}
+function _M0FP37xmatrix13protocol__mbt16protocol__models26pm__normalize__short__code(value) {
+  const lowered = _M0FP37xmatrix13protocol__mbt16protocol__models16pm__lower__ascii(_M0FP37xmatrix13protocol__mbt16protocol__models8pm__trim(value));
+  const out = _M0MPB13StringBuilder21StringBuilder_2einner(8);
+  let _tmp$2 = 0;
+  while (true) {
+    const i = _tmp$2;
+    if (i < lowered.length) {
+      const cu = i >>> 0 < lowered.length ? lowered.charCodeAt(i) : $oob();
+      if (_M0FP37xmatrix13protocol__mbt16protocol__models27pm__is__ascii__alnum__lower(cu)) {
+        _M0IPB13StringBuilderPB6Logger11write__char(out, cu);
+      }
+      _tmp$2 = i + 1 | 0;
+      continue;
+    } else {
+      break;
+    }
+  }
+  return out.val;
+}
+function _M0FP37xmatrix13protocol__mbt16protocol__models24neutral__human__identity(short_code) {
+  const code = _M0FP37xmatrix13protocol__mbt16protocol__models26pm__normalize__short__code(short_code);
+  if (code.length < 3) {
+    return undefined;
+  }
+  const handle_raw = `user-${code}`;
+  const handle = handle_raw.length > 32 ? handle_raw.substring(0, 32) : handle_raw;
+  return new _M0TP37xmatrix13protocol__mbt16protocol__models20NeutralHumanIdentity(`User ${code}`, handle);
+}
+function _M0FP37xmatrix13protocol__mbt16protocol__models26human__handle__short__code(user_id) {
+  const code = _M0FP37xmatrix13protocol__mbt16protocol__models26pm__normalize__short__code(user_id);
+  if (code.length < 3) {
+    return undefined;
+  }
+  const start = code.length > 6 ? code.length - 6 | 0 : 0;
+  return code.substring(start, code.length);
+}
+function _M0FP37xmatrix13protocol__mbt16protocol__models28is__placeholder__human__name(display_name, user_id) {
+  if (_M0FP37xmatrix13protocol__mbt16protocol__models37is__unusable__human__identity__source(display_name)) {
+    return true;
+  }
+  const _bind$5 = _M0FP37xmatrix13protocol__mbt16protocol__models26human__handle__short__code(user_id);
+  if (_bind$5 === undefined) {
+    return false;
+  } else {
+    const _Some = _bind$5;
+    const _short_code = _Some;
+    const _bind$6 = _M0FP37xmatrix13protocol__mbt16protocol__models24neutral__human__identity(_short_code);
+    if (_bind$6 === undefined) {
+      return false;
+    } else {
+      const _Some$2 = _bind$6;
+      const _identity = _Some$2;
+      return _M0FP37xmatrix13protocol__mbt16protocol__models8pm__trim(_M0MPC16option6Option10unwrap__orGsE(display_name, "")) === _identity.displayName;
+    }
+  }
+}
+function _M0FP37xmatrix13protocol__mbt16protocol__models31human__handle__mint__candidatesN12push__uniqueS32490(out, value) {
+  let exists = false;
+  let _tmp$2 = 0;
+  while (true) {
+    const i = _tmp$2;
+    if (i < out.len) {
+      if (i < 0 || i >= out.len) {
+        $panic();
+      }
+      if (out.buf[i] === value) {
+        exists = true;
+        break;
+      }
+      _tmp$2 = i + 1 | 0;
+      continue;
+    } else {
+      break;
+    }
+  }
+  if (!exists) {
+    const _bind$5 = _M0FP37xmatrix13protocol__mbt16protocol__models22human__handle__refusal(value);
+    if (_bind$5 === undefined) {
+      _M0MPC15array5Array4pushGRP37xmatrix13protocol__mbt11feed__cards17MbtAgentModelInfoE(out, value);
+      return;
+    } else {
+      return;
+    }
+  } else {
+    return;
+  }
+}
+function _M0FP37xmatrix13protocol__mbt16protocol__models31human__handle__mint__candidates(display_name, user_id) {
+  const _bind$5 = _M0FP37xmatrix13protocol__mbt16protocol__models26human__handle__short__code(user_id);
+  let short_code;
+  if (_bind$5 === undefined) {
+    const _bind$6 = [];
+    return _M0MPC15array10FixedArray11from__arrayGRP37xmatrix13protocol__mbt11feed__cards17MbtAgentModelInfoE(new _M0TPB9ArrayViewGsE(_bind$6, 0, 0));
+  } else {
+    const _Some = _bind$5;
+    short_code = _Some;
+  }
+  const out = new _M0TPB5ArrayGsE([], 0);
+  const _bind$6 = _M0FP37xmatrix13protocol__mbt16protocol__models22suggest__human__handle(display_name);
+  if (_bind$6 === undefined) {
+  } else {
+    const _Some = _bind$6;
+    const _suggestion = _Some;
+    _M0FP37xmatrix13protocol__mbt16protocol__models31human__handle__mint__candidatesN12push__uniqueS32490(out, _suggestion);
+    const suffix = `-${short_code}`;
+    const prefix_len = 32 - suffix.length | 0;
+    const prefix = _suggestion.length > prefix_len ? _suggestion.substring(0, prefix_len) : _suggestion;
+    _M0FP37xmatrix13protocol__mbt16protocol__models31human__handle__mint__candidatesN12push__uniqueS32490(out, `${prefix}${suffix}`);
+  }
+  const _bind$7 = _M0FP37xmatrix13protocol__mbt16protocol__models24neutral__human__identity(short_code);
+  if (_bind$7 === undefined) {
+  } else {
+    const _Some = _bind$7;
+    const _identity = _Some;
+    _M0FP37xmatrix13protocol__mbt16protocol__models31human__handle__mint__candidatesN12push__uniqueS32490(out, _identity.handle);
+  }
+  return _M0MPC15array10FixedArray11from__arrayGRP37xmatrix13protocol__mbt11feed__cards17MbtAgentModelInfoE(new _M0TPB9ArrayViewGsE(out.buf, 0, out.len));
+}
+function _M0FP37xmatrix13protocol__mbt16protocol__models13pm__index__of(haystack, needle, from) {
+  const hlen = haystack.length;
+  const nlen = needle.length;
+  const start = from < 0 ? 0 : from;
+  if (nlen === 0) {
+    return start <= hlen ? start : hlen;
+  }
+  if ((start + nlen | 0) > hlen) {
+    return -1;
+  }
+  const first = 0 >>> 0 < needle.length ? needle.charCodeAt(0) : $oob();
+  let _tmp$2 = start;
+  while (true) {
+    const i = _tmp$2;
+    if (i <= (hlen - nlen | 0)) {
+      if ((i >>> 0 < haystack.length ? haystack.charCodeAt(i) : $oob()) === first) {
+        let ok = true;
+        let _tmp$3 = 1;
+        while (true) {
+          const j = _tmp$3;
+          if (j < nlen) {
+            const _tmp$4 = i + j | 0;
+            if ((_tmp$4 >>> 0 < haystack.length ? haystack.charCodeAt(_tmp$4) : $oob()) !== (j >>> 0 < needle.length ? needle.charCodeAt(j) : $oob())) {
+              ok = false;
+              break;
+            }
+            _tmp$3 = j + 1 | 0;
+            continue;
+          } else {
+            break;
+          }
+        }
+        if (ok) {
+          return i;
+        }
+      }
+      _tmp$2 = i + 1 | 0;
+      continue;
+    } else {
+      break;
+    }
+  }
+  return -1;
+}
+function _M0FP37xmatrix13protocol__mbt16protocol__models25human__avatar__mime__type(value) {
+  let raw;
+  if (value === undefined) {
+    return undefined;
+  } else {
+    const _Some = value;
+    raw = _Some;
+  }
+  if (raw.length === 0) {
+    return undefined;
+  }
+  const semicolon = _M0FP37xmatrix13protocol__mbt16protocol__models13pm__index__of(raw, ";", 0);
+  const base_raw = semicolon < 0 ? raw : raw.substring(0, semicolon);
+  const base = _M0FP37xmatrix13protocol__mbt16protocol__models16pm__lower__ascii(_M0FP37xmatrix13protocol__mbt16protocol__models8pm__trim(base_raw));
+  return base === "image/webp" || (base === "image/png" || base === "image/jpeg") ? base : undefined;
+}
+function _M0FP37xmatrix13protocol__mbt16protocol__models24human__avatar__extension(mime_type) {
+  return mime_type === "image/png" ? "png" : mime_type === "image/jpeg" ? "jpg" : mime_type === "image/webp" ? "webp" : "";
+}
+function _M0FP37xmatrix13protocol__mbt16protocol__models19pm__last__index__of(haystack, needle) {
+  const hlen = haystack.length;
+  const nlen = needle.length;
+  if (nlen === 0) {
+    return hlen;
+  }
+  let _tmp$2 = hlen - nlen | 0;
+  while (true) {
+    const i = _tmp$2;
+    if (i >= 0) {
+      let ok = true;
+      let _tmp$3 = 0;
+      while (true) {
+        const j = _tmp$3;
+        if (j < nlen) {
+          const _tmp$4 = i + j | 0;
+          if ((_tmp$4 >>> 0 < haystack.length ? haystack.charCodeAt(_tmp$4) : $oob()) !== (j >>> 0 < needle.length ? needle.charCodeAt(j) : $oob())) {
+            ok = false;
+            break;
+          }
+          _tmp$3 = j + 1 | 0;
+          continue;
+        } else {
+          break;
+        }
+      }
+      if (ok) {
+        return i;
+      }
+      _tmp$2 = i - 1 | 0;
+      continue;
+    } else {
+      break;
+    }
+  }
+  return -1;
+}
+function _M0FP37xmatrix13protocol__mbt16protocol__models43human__avatar__mime__type__for__object__key(key) {
+  const dot = _M0FP37xmatrix13protocol__mbt16protocol__models19pm__last__index__of(key, ".");
+  if (dot < 0) {
+    return undefined;
+  }
+  const extension = _M0FP37xmatrix13protocol__mbt16protocol__models16pm__lower__ascii(key.substring(dot + 1 | 0, key.length));
+  return extension === "webp" ? _M0FP37xmatrix13protocol__mbt16protocol__models43human__avatar__mime__type__for__object__keyN6constrS32541 : extension === "png" ? _M0FP37xmatrix13protocol__mbt16protocol__models43human__avatar__mime__type__for__object__keyN6constrS32542 : extension === "jpg" ? _M0FP37xmatrix13protocol__mbt16protocol__models43human__avatar__mime__type__for__object__keyN6constrS32543 : undefined;
+}
+function _M0FP37xmatrix13protocol__mbt16protocol__models26human__avatar__object__key(user_id, content_hash, mime_type) {
+  return `avatars/${user_id}/${content_hash}.${_M0FP37xmatrix13protocol__mbt16protocol__models24human__avatar__extension(mime_type)}`;
+}
+function _M0FP37xmatrix13protocol__mbt16protocol__models31is__human__avatar__object__path(value) {
+  const n = value.length;
+  const slash = _M0FP37xmatrix13protocol__mbt16protocol__models13pm__index__of(value, "/", 0);
+  if (slash <= 0 || slash > 128) {
+    return false;
+  }
+  let _tmp$2 = 0;
+  while (true) {
+    const i = _tmp$2;
+    if (i < slash) {
+      const cu = i >>> 0 < value.length ? value.charCodeAt(i) : $oob();
+      const ok = cu >= 65 && cu <= 90 || (cu >= 97 && cu <= 122 || (cu >= 48 && cu <= 57 || (cu === 95 || (cu === 126 || cu === 45))));
+      if (!ok) {
+        return false;
+      }
+      _tmp$2 = i + 1 | 0;
+      continue;
+    } else {
+      break;
+    }
+  }
+  const rest = value.substring(slash + 1 | 0, n);
+  const dot = _M0FP37xmatrix13protocol__mbt16protocol__models19pm__last__index__of(rest, ".");
+  if (dot !== 64) {
+    return false;
+  }
+  let _tmp$3 = 0;
+  while (true) {
+    const i = _tmp$3;
+    if (i < 64) {
+      if (!_M0FP37xmatrix13protocol__mbt16protocol__models18pm__is__hex__lower(i >>> 0 < rest.length ? rest.charCodeAt(i) : $oob())) {
+        return false;
+      }
+      _tmp$3 = i + 1 | 0;
+      continue;
+    } else {
+      break;
+    }
+  }
+  const ext = rest.substring(dot + 1 | 0, rest.length);
+  return ext === "webp" || (ext === "png" || ext === "jpg");
+}
+function _M0FP37xmatrix13protocol__mbt16protocol__models23pm__starts__with__bytes(bytes, start, signature) {
+  if (bytes.length < (start + signature.length | 0)) {
+    return false;
+  }
+  let _tmp$2 = 0;
+  while (true) {
+    const i = _tmp$2;
+    if (i < signature.length) {
+      const _tmp$3 = start + i | 0;
+      if ((_tmp$3 >>> 0 < bytes.length ? bytes[_tmp$3] : $oob()) !== (i >>> 0 < signature.length ? signature[i] : $oob())) {
+        return false;
+      }
+      _tmp$2 = i + 1 | 0;
+      continue;
+    } else {
+      break;
+    }
+  }
+  return true;
+}
+function _M0FP37xmatrix13protocol__mbt16protocol__models39human__avatar__bytes__match__mime__type(bytes, mime_type) {
+  if (mime_type === "image/png") {
+    return _M0FP37xmatrix13protocol__mbt16protocol__models23pm__starts__with__bytes(bytes, 0, [137, 80, 78, 71, 13, 10, 26, 10]);
+  }
+  if (mime_type === "image/jpeg") {
+    return _M0FP37xmatrix13protocol__mbt16protocol__models23pm__starts__with__bytes(bytes, 0, [255, 216, 255]);
+  }
+  if (mime_type === "image/webp") {
+    return _M0FP37xmatrix13protocol__mbt16protocol__models23pm__starts__with__bytes(bytes, 0, [82, 73, 70, 70]) && (bytes.length >= 12 && _M0FP37xmatrix13protocol__mbt16protocol__models23pm__starts__with__bytes(bytes, 8, [87, 69, 66, 80]));
+  }
+  return false;
+}
+function _M0FP37xmatrix13protocol__mbt16protocol__models33diagnostics__regime__for__country(country) {
+  let raw;
+  if (country === undefined) {
+    return "consent-required";
+  } else {
+    const _Some = country;
+    raw = _Some;
+  }
+  const code = _M0FP37xmatrix13protocol__mbt16protocol__models16pm__upper__ascii(_M0FP37xmatrix13protocol__mbt16protocol__models8pm__trim(raw));
+  if (code.length !== 2) {
+    return "consent-required";
+  }
+  let _tmp$2 = 0;
+  while (true) {
+    const i = _tmp$2;
+    if (i < 2) {
+      const cu = i >>> 0 < code.length ? code.charCodeAt(i) : $oob();
+      if (cu < 65 || cu > 90) {
+        return "consent-required";
+      }
+      _tmp$2 = i + 1 | 0;
+      continue;
+    } else {
+      break;
+    }
+  }
+  if (code === "XX" || code === "T1") {
+    return "consent-required";
+  }
+  return _M0FP37xmatrix13protocol__mbt16protocol__models13pm__index__of(" AT BE BG HR CY CZ DK EE FI FR DE GR HU IE IT LV LT LU MT NL PL PT RO SK SI ES SE AX GF GP MQ RE YT MF IS LI NO GB GG JE IM GI CH ", ` ${code} `, 0) >= 0 ? "consent-required" : "default-ok";
+}
+function _M0FP37xmatrix13protocol__mbt16protocol__models21diagnostics__decision(build, hasConsent, accountRegime, requestRegime, hasChoice, choice, consentAgeMs, privacySignal) {
+  const fresh = hasConsent && (consentAgeMs === consentAgeMs && (consentAgeMs >= 0 && (consentAgeMs <= 600000 && (accountRegime.length > 0 && requestRegime.length > 0))));
+  if (!fresh) {
+    return _M0FP37xmatrix13protocol__mbt16protocol__models21diagnostics__decisionN6recordS32576;
+  }
+  if (hasChoice && choice === "opted-in") {
+    return _M0FP37xmatrix13protocol__mbt16protocol__models21diagnostics__decisionN6recordS32577;
+  }
+  let _tmp$2;
+  if (hasChoice && choice === "opted-out") {
+    _tmp$2 = true;
+  } else {
+    let _tmp$3;
+    if (privacySignal) {
+      _tmp$3 = true;
+    } else {
+      const _p = "beta";
+      _tmp$3 = !(build === _p);
+    }
+    _tmp$2 = _tmp$3;
+  }
+  if (_tmp$2) {
+    return _M0FP37xmatrix13protocol__mbt16protocol__models21diagnostics__decisionN6recordS32578;
+  }
+  if (accountRegime === "default-ok" && requestRegime === "default-ok") {
+    return _M0FP37xmatrix13protocol__mbt16protocol__models21diagnostics__decisionN6recordS32579;
+  }
+  return _M0FP37xmatrix13protocol__mbt16protocol__models21diagnostics__decisionN6recordS32580;
+}
 function _M0FP37xmatrix13protocol__mbt18runtime__contracts16is__ascii__alpha(c) {
   return c >= 97 && c <= 122 || c >= 65 && c <= 90;
 }
@@ -94914,17 +95759,17 @@ function _M0FP37xmatrix13protocol__mbt18runtime__contracts8pad__int(val, width) 
 function _M0FP37xmatrix13protocol__mbt18runtime__contracts26format__unix__seconds__iso(unix_sec) {
   let days;
   if (BigInt.asIntN(64, unix_sec) >= BigInt.asIntN(64, 0n)) {
-    if (_M0FP37xmatrix13protocol__mbt18runtime__contracts26format__unix__seconds__isoN8day__secS33576 === 0n) {
+    if (_M0FP37xmatrix13protocol__mbt18runtime__contracts26format__unix__seconds__isoN8day__secS33827 === 0n) {
       $panic();
     }
-    days = BigInt.asUintN(64, BigInt.asIntN(64, unix_sec) / BigInt.asIntN(64, _M0FP37xmatrix13protocol__mbt18runtime__contracts26format__unix__seconds__isoN8day__secS33576));
+    days = BigInt.asUintN(64, BigInt.asIntN(64, unix_sec) / BigInt.asIntN(64, _M0FP37xmatrix13protocol__mbt18runtime__contracts26format__unix__seconds__isoN8day__secS33827));
   } else {
-    if (_M0FP37xmatrix13protocol__mbt18runtime__contracts26format__unix__seconds__isoN8day__secS33576 === 0n) {
+    if (_M0FP37xmatrix13protocol__mbt18runtime__contracts26format__unix__seconds__isoN8day__secS33827 === 0n) {
       $panic();
     }
-    days = BigInt.asUintN(64, BigInt.asIntN(64, BigInt.asUintN(64, BigInt.asUintN(64, unix_sec - _M0FP37xmatrix13protocol__mbt18runtime__contracts26format__unix__seconds__isoN8day__secS33576) + 1n)) / BigInt.asIntN(64, _M0FP37xmatrix13protocol__mbt18runtime__contracts26format__unix__seconds__isoN8day__secS33576));
+    days = BigInt.asUintN(64, BigInt.asIntN(64, BigInt.asUintN(64, BigInt.asUintN(64, unix_sec - _M0FP37xmatrix13protocol__mbt18runtime__contracts26format__unix__seconds__isoN8day__secS33827) + 1n)) / BigInt.asIntN(64, _M0FP37xmatrix13protocol__mbt18runtime__contracts26format__unix__seconds__isoN8day__secS33827));
   }
-  const rem = Number(BigInt.asIntN(32, BigInt.asUintN(64, unix_sec - BigInt.asUintN(64, days * _M0FP37xmatrix13protocol__mbt18runtime__contracts26format__unix__seconds__isoN8day__secS33576)))) | 0;
+  const rem = Number(BigInt.asIntN(32, BigInt.asUintN(64, unix_sec - BigInt.asUintN(64, days * _M0FP37xmatrix13protocol__mbt18runtime__contracts26format__unix__seconds__isoN8day__secS33827)))) | 0;
   if (3600 === 0) {
     $panic();
   }
@@ -95487,10 +96332,10 @@ function _M0FP37xmatrix13protocol__mbt18runtime__contracts37is__channel__residen
   }
 }
 function _M0FP37xmatrix13protocol__mbt18runtime__contracts35is__agent__turn__failure__lifecycle(layer, status, reason) {
-  return _M0IPC16option6OptionPB2Eq5equalGsE(layer, _M0FP37xmatrix13protocol__mbt18runtime__contracts35is__agent__turn__failure__lifecycleN6constrS33733) && (_M0IPC16option6OptionPB2Eq5equalGsE(status, _M0FP37xmatrix13protocol__mbt18runtime__contracts35is__agent__turn__failure__lifecycleN6constrS33734) && (_M0IPC16option6OptionPB2Eq5equalGsE(reason, _M0FP37xmatrix13protocol__mbt18runtime__contracts35is__agent__turn__failure__lifecycleN6constrS33735) || (_M0IPC16option6OptionPB2Eq5equalGsE(reason, _M0FP37xmatrix13protocol__mbt18runtime__contracts35is__agent__turn__failure__lifecycleN6constrS33736) || _M0IPC16option6OptionPB2Eq5equalGsE(reason, _M0FP37xmatrix13protocol__mbt18runtime__contracts35is__agent__turn__failure__lifecycleN6constrS33737))));
+  return _M0IPC16option6OptionPB2Eq5equalGsE(layer, _M0FP37xmatrix13protocol__mbt18runtime__contracts35is__agent__turn__failure__lifecycleN6constrS33984) && (_M0IPC16option6OptionPB2Eq5equalGsE(status, _M0FP37xmatrix13protocol__mbt18runtime__contracts35is__agent__turn__failure__lifecycleN6constrS33985) && (_M0IPC16option6OptionPB2Eq5equalGsE(reason, _M0FP37xmatrix13protocol__mbt18runtime__contracts35is__agent__turn__failure__lifecycleN6constrS33986) || (_M0IPC16option6OptionPB2Eq5equalGsE(reason, _M0FP37xmatrix13protocol__mbt18runtime__contracts35is__agent__turn__failure__lifecycleN6constrS33987) || _M0IPC16option6OptionPB2Eq5equalGsE(reason, _M0FP37xmatrix13protocol__mbt18runtime__contracts35is__agent__turn__failure__lifecycleN6constrS33988))));
 }
 function _M0FP37xmatrix13protocol__mbt18runtime__contracts34is__agent__usage__limit__lifecycle(layer, status, reason) {
-  return _M0FP37xmatrix13protocol__mbt18runtime__contracts35is__agent__turn__failure__lifecycle(layer, status, reason) && _M0IPC16option6OptionPB2Eq5equalGsE(reason, _M0FP37xmatrix13protocol__mbt18runtime__contracts34is__agent__usage__limit__lifecycleN6constrS33741);
+  return _M0FP37xmatrix13protocol__mbt18runtime__contracts35is__agent__turn__failure__lifecycle(layer, status, reason) && _M0IPC16option6OptionPB2Eq5equalGsE(reason, _M0FP37xmatrix13protocol__mbt18runtime__contracts34is__agent__usage__limit__lifecycleN6constrS33992);
 }
 function _M0FP37xmatrix13protocol__mbt18runtime__contracts35is__scoped__billing__refusal__lower(lower) {
   return _M0FP37xmatrix13protocol__mbt18runtime__contracts13contains__sub(lower, "add a payment method to continue");
@@ -95593,7 +96438,7 @@ function _M0FP37xmatrix13protocol__mbt18runtime__contracts35is__scoped__billing_
 function _M0FP37xmatrix13protocol__mbt18runtime__contracts32agent__usage__limit__from__error(error) {
   let raw;
   if (error === undefined) {
-    return _M0FP37xmatrix13protocol__mbt18runtime__contracts32agent__usage__limit__from__errorN6recordS33769;
+    return _M0FP37xmatrix13protocol__mbt18runtime__contracts32agent__usage__limit__from__errorN6recordS34020;
   } else {
     const _Some = error;
     raw = _Some;
@@ -95601,11 +96446,11 @@ function _M0FP37xmatrix13protocol__mbt18runtime__contracts32agent__usage__limit_
   const lower = _M0FP37xmatrix13protocol__mbt18runtime__contracts16to__ascii__lower(raw);
   const limited = _M0FP37xmatrix13protocol__mbt18runtime__contracts13contains__sub(lower, "usage limit") || (_M0FP37xmatrix13protocol__mbt18runtime__contracts13contains__sub(lower, "usage_limit") || (_M0FP37xmatrix13protocol__mbt18runtime__contracts13contains__sub(lower, "usagelimitexceeded") || (_M0FP37xmatrix13protocol__mbt18runtime__contracts13contains__sub(lower, "hit your limit") || (_M0FP37xmatrix13protocol__mbt18runtime__contracts13contains__sub(lower, "hit your session limit") || (_M0FP37xmatrix13protocol__mbt18runtime__contracts13contains__sub(lower, "hit your weekly limit") || (_M0FP37xmatrix13protocol__mbt18runtime__contracts13contains__sub(lower, "insufficient_quota") || (_M0FP37xmatrix13protocol__mbt18runtime__contracts13contains__sub(lower, "exceeded your current quota") || (_M0FP37xmatrix13protocol__mbt18runtime__contracts13contains__sub(lower, "quota exceeded") || (_M0FP37xmatrix13protocol__mbt18runtime__contracts13contains__sub(lower, "exhausted your daily quota") || (_M0FP37xmatrix13protocol__mbt18runtime__contracts13contains__sub(lower, "resource_exhausted") || (_M0FP37xmatrix13protocol__mbt18runtime__contracts13contains__sub(lower, "resource exhausted") || (_M0FP37xmatrix13protocol__mbt18runtime__contracts36is__account__billing__refusal__lower(lower) || (_M0FP37xmatrix13protocol__mbt18runtime__contracts13contains__sub(lower, "limit reached") || _M0FP37xmatrix13protocol__mbt18runtime__contracts13contains__sub(lower, "quota reached")) && _M0FP37xmatrix13protocol__mbt18runtime__contracts13contains__sub(lower, "reset")))))))))))));
   if (!limited) {
-    return _M0FP37xmatrix13protocol__mbt18runtime__contracts32agent__usage__limit__from__errorN6recordS33770;
+    return _M0FP37xmatrix13protocol__mbt18runtime__contracts32agent__usage__limit__from__errorN6recordS34021;
   }
-  const idx = _M0FP37xmatrix13protocol__mbt18runtime__contracts9find__sub(raw, _M0FP37xmatrix13protocol__mbt18runtime__contracts32agent__usage__limit__from__errorN6markerS33772, 0);
+  const idx = _M0FP37xmatrix13protocol__mbt18runtime__contracts9find__sub(raw, _M0FP37xmatrix13protocol__mbt18runtime__contracts32agent__usage__limit__from__errorN6markerS34023, 0);
   if (idx >= 0) {
-    const start = idx + _M0FP37xmatrix13protocol__mbt18runtime__contracts32agent__usage__limit__from__errorN6markerS33772.length | 0;
+    const start = idx + _M0FP37xmatrix13protocol__mbt18runtime__contracts32agent__usage__limit__from__errorN6markerS34023.length | 0;
     let end = start;
     let secs = 0n;
     while (true) {
@@ -95637,7 +96482,7 @@ function _M0FP37xmatrix13protocol__mbt18runtime__contracts32agent__usage__limit_
       return new _M0TP37xmatrix13protocol__mbt18runtime__contracts16UsageLimitResult(true, true, _M0FP37xmatrix13protocol__mbt18runtime__contracts26format__unix__seconds__iso(secs));
     }
   }
-  return _M0FP37xmatrix13protocol__mbt18runtime__contracts32agent__usage__limit__from__errorN6recordS33771;
+  return _M0FP37xmatrix13protocol__mbt18runtime__contracts32agent__usage__limit__from__errorN6recordS34022;
 }
 function _M0FP37xmatrix13protocol__mbt18runtime__contracts35bound__agent__turn__failure__detail(detail) {
   let raw;
@@ -96314,11 +97159,11 @@ function _M0FP37xmatrix13protocol__mbt18runtime__contracts27refused__agent__harn
   }
   const lower = _M0FP37xmatrix13protocol__mbt18runtime__contracts16to__ascii__lower(raw);
   const stem = _M0FP37xmatrix13protocol__mbt18runtime__contracts31agent__launcher__stem__internal(raw);
-  return _M0FP37xmatrix13protocol__mbt18runtime__contracts24is__refused__zcode__stem(stem) || lower === "zcode-app" ? _M0FP37xmatrix13protocol__mbt18runtime__contracts27refused__agent__harness__idN6constrS34007 : undefined;
+  return _M0FP37xmatrix13protocol__mbt18runtime__contracts24is__refused__zcode__stem(stem) || lower === "zcode-app" ? _M0FP37xmatrix13protocol__mbt18runtime__contracts27refused__agent__harness__idN6constrS34258 : undefined;
 }
 function _M0FP37xmatrix13protocol__mbt18runtime__contracts32refused__agent__harness__message(runtime_or_type) {
   const _bind$5 = _M0FP37xmatrix13protocol__mbt18runtime__contracts27refused__agent__harness__id(runtime_or_type);
-  return _bind$5 === undefined ? undefined : _M0FP37xmatrix13protocol__mbt18runtime__contracts32refused__agent__harness__messageN6constrS34014;
+  return _bind$5 === undefined ? undefined : _M0FP37xmatrix13protocol__mbt18runtime__contracts32refused__agent__harness__messageN6constrS34265;
 }
 function _M0FP37xmatrix13protocol__mbt18runtime__contracts27find__preset__index__by__id(id) {
   const list = _M0FP37xmatrix13protocol__mbt18runtime__contracts16preset__registry.val;
@@ -97635,7 +98480,7 @@ function _M0FP37xmatrix13protocol__mbt14voice__harness24decode__trimmed__goodbye
   }
   const trimmed_len = end - start | 0;
   if (trimmed_len > 80) {
-    return _M0FP37xmatrix13protocol__mbt14voice__harness24decode__trimmed__goodbyeN5tupleS34413;
+    return _M0FP37xmatrix13protocol__mbt14voice__harness24decode__trimmed__goodbyeN5tupleS34664;
   }
   if (trimmed_len === 0) {
     return { _0: is_partial, _1: "" };
@@ -97659,20 +98504,20 @@ function _M0FP37xmatrix13protocol__mbt14voice__harness24decode__trimmed__goodbye
           if (lo >= 56320 && lo <= 57343) {
             const cp = (65536 + (u - 55296 << 10) | 0) + (lo - 56320 | 0) | 0;
             if (_M0FP37xmatrix13protocol__mbt14voice__harness26is__goodbye__forbidden__cp(cp)) {
-              return _M0FP37xmatrix13protocol__mbt14voice__harness24decode__trimmed__goodbyeN5tupleS34414;
+              return _M0FP37xmatrix13protocol__mbt14voice__harness24decode__trimmed__goodbyeN5tupleS34665;
             }
             _M0IPB13StringBuilderPB6Logger11write__char(buf, cp);
             i = i + 2 | 0;
             continue;
           }
         }
-        return _M0FP37xmatrix13protocol__mbt14voice__harness24decode__trimmed__goodbyeN5tupleS34415;
+        return _M0FP37xmatrix13protocol__mbt14voice__harness24decode__trimmed__goodbyeN5tupleS34666;
       }
       if (u >= 56320 && u <= 57343) {
-        return _M0FP37xmatrix13protocol__mbt14voice__harness24decode__trimmed__goodbyeN5tupleS34416;
+        return _M0FP37xmatrix13protocol__mbt14voice__harness24decode__trimmed__goodbyeN5tupleS34667;
       }
       if (_M0FP37xmatrix13protocol__mbt14voice__harness26is__goodbye__forbidden__cp(u)) {
-        return _M0FP37xmatrix13protocol__mbt14voice__harness24decode__trimmed__goodbyeN5tupleS34417;
+        return _M0FP37xmatrix13protocol__mbt14voice__harness24decode__trimmed__goodbyeN5tupleS34668;
       }
       _M0IPB13StringBuilderPB6Logger11write__char(buf, u);
       i = i + 1 | 0;
@@ -97938,7 +98783,7 @@ function _M0FP37xmatrix13protocol__mbt14voice__harness42validate__streaming__voi
   }
   return { _0: 1, _1: i };
 }
-function _M0FP37xmatrix13protocol__mbt14voice__harness38project__streaming__voice__final__bodyN13make__previewS34505(g) {
+function _M0FP37xmatrix13protocol__mbt14voice__harness38project__streaming__voice__final__bodyN13make__previewS34756(g) {
   if (g === undefined) {
     return new _M0TP37xmatrix13protocol__mbt14voice__harness29MbtStreamingVoiceFinalPreview("suppressed", undefined);
   } else {
@@ -97947,7 +98792,7 @@ function _M0FP37xmatrix13protocol__mbt14voice__harness38project__streaming__voic
     return _t.length > 0 ? new _M0TP37xmatrix13protocol__mbt14voice__harness29MbtStreamingVoiceFinalPreview("goodbye", _t) : new _M0TP37xmatrix13protocol__mbt14voice__harness29MbtStreamingVoiceFinalPreview("suppressed", undefined);
   }
 }
-function _M0FP37xmatrix13protocol__mbt14voice__harness38project__streaming__voice__final__bodyN14finish__closedS34506(_env, after_idx, g) {
+function _M0FP37xmatrix13protocol__mbt14voice__harness38project__streaming__voice__final__bodyN14finish__closedS34757(_env, after_idx, g) {
   const seen = _env._2;
   const len = _env._1;
   const body = _env._0;
@@ -97988,7 +98833,7 @@ function _M0FP37xmatrix13protocol__mbt14voice__harness38project__streaming__voic
     if (i < len) {
       const _tmp$3 = i;
       if ((_tmp$3 >>> 0 < body.length ? body.charCodeAt(_tmp$3) : $oob()) === 125) {
-        return _M0FP37xmatrix13protocol__mbt14voice__harness38project__streaming__voice__final__bodyN14finish__closedS34506(_env, i + 1 | 0, goodbye_text);
+        return _M0FP37xmatrix13protocol__mbt14voice__harness38project__streaming__voice__final__bodyN14finish__closedS34757(_env, i + 1 | 0, goodbye_text);
       }
       const _bind$6 = _M0FP37xmatrix13protocol__mbt14voice__harness29read__object__key__and__colon(body, i, top_keys, seen);
       switch (_bind$6.$tag) {
@@ -98005,7 +98850,7 @@ function _M0FP37xmatrix13protocol__mbt14voice__harness38project__streaming__voic
                 return new _M0TP37xmatrix13protocol__mbt14voice__harness29MbtStreamingVoiceFinalPreview("passthrough", undefined);
               }
               case 1: {
-                return _M0FP37xmatrix13protocol__mbt14voice__harness38project__streaming__voice__final__bodyN13make__previewS34505(goodbye_text);
+                return _M0FP37xmatrix13protocol__mbt14voice__harness38project__streaming__voice__final__bodyN13make__previewS34756(goodbye_text);
               }
               default: {
                 i = _next_idx;
@@ -98034,7 +98879,7 @@ function _M0FP37xmatrix13protocol__mbt14voice__harness38project__streaming__voic
               goodbye_text = _candidate;
             }
             if (is_partial) {
-              return _M0FP37xmatrix13protocol__mbt14voice__harness38project__streaming__voice__final__bodyN13make__previewS34505(goodbye_text);
+              return _M0FP37xmatrix13protocol__mbt14voice__harness38project__streaming__voice__final__bodyN13make__previewS34756(goodbye_text);
             }
             i = val.next_index;
           }
@@ -98049,10 +98894,10 @@ function _M0FP37xmatrix13protocol__mbt14voice__harness38project__streaming__voic
             case 1: {
               const _AdvClosed = _bind$7;
               const _next_idx$2 = _AdvClosed._0;
-              return _M0FP37xmatrix13protocol__mbt14voice__harness38project__streaming__voice__final__bodyN14finish__closedS34506(_env, _next_idx$2, goodbye_text);
+              return _M0FP37xmatrix13protocol__mbt14voice__harness38project__streaming__voice__final__bodyN14finish__closedS34757(_env, _next_idx$2, goodbye_text);
             }
             case 2: {
-              return _M0FP37xmatrix13protocol__mbt14voice__harness38project__streaming__voice__final__bodyN13make__previewS34505(goodbye_text);
+              return _M0FP37xmatrix13protocol__mbt14voice__harness38project__streaming__voice__final__bodyN13make__previewS34756(goodbye_text);
             }
             default: {
               return new _M0TP37xmatrix13protocol__mbt14voice__harness29MbtStreamingVoiceFinalPreview("passthrough", undefined);
@@ -98061,7 +98906,7 @@ function _M0FP37xmatrix13protocol__mbt14voice__harness38project__streaming__voic
           break;
         }
         case 1: {
-          return _M0FP37xmatrix13protocol__mbt14voice__harness38project__streaming__voice__final__bodyN13make__previewS34505(goodbye_text);
+          return _M0FP37xmatrix13protocol__mbt14voice__harness38project__streaming__voice__final__bodyN13make__previewS34756(goodbye_text);
         }
         default: {
           return new _M0TP37xmatrix13protocol__mbt14voice__harness29MbtStreamingVoiceFinalPreview("passthrough", undefined);
@@ -98072,7 +98917,7 @@ function _M0FP37xmatrix13protocol__mbt14voice__harness38project__streaming__voic
       break;
     }
   }
-  return _M0FP37xmatrix13protocol__mbt14voice__harness38project__streaming__voice__final__bodyN13make__previewS34505(goodbye_text);
+  return _M0FP37xmatrix13protocol__mbt14voice__harness38project__streaming__voice__final__bodyN13make__previewS34756(goodbye_text);
 }
 function _M0FP37xmatrix13protocol__mbt14voice__harness17days__from__civil(year, month, day) {
   const y = month <= 2 ? year - 1 | 0 : year;
@@ -99280,7 +100125,7 @@ function _M0FP37xmatrix13protocol__mbt14voice__harness37decide__voice__block__pl
     explicit_anchor = t.length > 0 ? t : undefined;
   }
   if (!has_active) {
-    return new _M0TP37xmatrix13protocol__mbt14voice__harness30MbtVoiceBlockPlacementDecision("create_new", _M0FP37xmatrix13protocol__mbt14voice__harness37decide__voice__block__placement__coreN6constrS34829, undefined, undefined, undefined, explicit_anchor, undefined);
+    return new _M0TP37xmatrix13protocol__mbt14voice__harness30MbtVoiceBlockPlacementDecision("create_new", _M0FP37xmatrix13protocol__mbt14voice__harness37decide__voice__block__placement__coreN6constrS35080, undefined, undefined, undefined, explicit_anchor, undefined);
   }
   let active_anchor;
   if (active_anchor_raw === undefined) {
@@ -99304,14 +100149,14 @@ function _M0FP37xmatrix13protocol__mbt14voice__harness37decide__voice__block__pl
       changed = !(_ea === _aa);
     }
     if (changed) {
-      return new _M0TP37xmatrix13protocol__mbt14voice__harness30MbtVoiceBlockPlacementDecision("seal_and_create", undefined, undefined, active_message_id, active_segment_index + 1 | 0, _ea, _M0FP37xmatrix13protocol__mbt14voice__harness37decide__voice__block__placement__coreN6constrS34830);
+      return new _M0TP37xmatrix13protocol__mbt14voice__harness30MbtVoiceBlockPlacementDecision("seal_and_create", undefined, undefined, active_message_id, active_segment_index + 1 | 0, _ea, _M0FP37xmatrix13protocol__mbt14voice__harness37decide__voice__block__placement__coreN6constrS35081);
     }
   }
   if (external_write) {
-    return new _M0TP37xmatrix13protocol__mbt14voice__harness30MbtVoiceBlockPlacementDecision("seal_and_create", undefined, undefined, active_message_id, active_segment_index + 1 | 0, explicit_anchor, _M0FP37xmatrix13protocol__mbt14voice__harness37decide__voice__block__placement__coreN6constrS34831);
+    return new _M0TP37xmatrix13protocol__mbt14voice__harness30MbtVoiceBlockPlacementDecision("seal_and_create", undefined, undefined, active_message_id, active_segment_index + 1 | 0, explicit_anchor, _M0FP37xmatrix13protocol__mbt14voice__harness37decide__voice__block__placement__coreN6constrS35082);
   }
   if (silence_split_ms > 0 && now_ms - active_last_turn_at >= silence_split_ms) {
-    return new _M0TP37xmatrix13protocol__mbt14voice__harness30MbtVoiceBlockPlacementDecision("seal_and_create", undefined, undefined, active_message_id, active_segment_index + 1 | 0, explicit_anchor, _M0FP37xmatrix13protocol__mbt14voice__harness37decide__voice__block__placement__coreN6constrS34832);
+    return new _M0TP37xmatrix13protocol__mbt14voice__harness30MbtVoiceBlockPlacementDecision("seal_and_create", undefined, undefined, active_message_id, active_segment_index + 1 | 0, explicit_anchor, _M0FP37xmatrix13protocol__mbt14voice__harness37decide__voice__block__placement__coreN6constrS35083);
   }
   return new _M0TP37xmatrix13protocol__mbt14voice__harness30MbtVoiceBlockPlacementDecision("update_in_place", undefined, active_message_id, undefined, undefined, undefined, undefined);
 }
@@ -99322,10 +100167,10 @@ function _M0FP37xmatrix13protocol__mbt14voice__harness33is__launch__hint__reject
   return _M0FP37xmatrix13protocol__mbt14voice__harness34is__mention__only__rejection__core(code) || (code === "registration_machine_not_auto_assigned" || code === "registration_machine_ambiguous");
 }
 function _M0FP37xmatrix13protocol__mbt14voice__harness25jev__failure__description(reason) {
-  return reason === "invalid_answer" ? _M0FP37xmatrix13protocol__mbt14voice__harness25jev__failure__descriptionN6constrS34857 : reason === "jev_aborted" ? _M0FP37xmatrix13protocol__mbt14voice__harness25jev__failure__descriptionN6constrS34858 : reason === "jev_invalid_input" ? _M0FP37xmatrix13protocol__mbt14voice__harness25jev__failure__descriptionN6constrS34859 : reason === "jev_customer_verification_required" ? _M0FP37xmatrix13protocol__mbt14voice__harness25jev__failure__descriptionN6constrS34860 : reason === "jev_auth_failed" ? _M0FP37xmatrix13protocol__mbt14voice__harness25jev__failure__descriptionN6constrS34861 : reason === "jev_permission_denied" ? _M0FP37xmatrix13protocol__mbt14voice__harness25jev__failure__descriptionN6constrS34862 : reason === "jev_rate_limited" ? _M0FP37xmatrix13protocol__mbt14voice__harness25jev__failure__descriptionN6constrS34863 : reason === "jev_evaluation_failed" ? _M0FP37xmatrix13protocol__mbt14voice__harness25jev__failure__descriptionN6constrS34864 : undefined;
+  return reason === "invalid_answer" ? _M0FP37xmatrix13protocol__mbt14voice__harness25jev__failure__descriptionN6constrS35108 : reason === "jev_aborted" ? _M0FP37xmatrix13protocol__mbt14voice__harness25jev__failure__descriptionN6constrS35109 : reason === "jev_invalid_input" ? _M0FP37xmatrix13protocol__mbt14voice__harness25jev__failure__descriptionN6constrS35110 : reason === "jev_customer_verification_required" ? _M0FP37xmatrix13protocol__mbt14voice__harness25jev__failure__descriptionN6constrS35111 : reason === "jev_auth_failed" ? _M0FP37xmatrix13protocol__mbt14voice__harness25jev__failure__descriptionN6constrS35112 : reason === "jev_permission_denied" ? _M0FP37xmatrix13protocol__mbt14voice__harness25jev__failure__descriptionN6constrS35113 : reason === "jev_rate_limited" ? _M0FP37xmatrix13protocol__mbt14voice__harness25jev__failure__descriptionN6constrS35114 : reason === "jev_evaluation_failed" ? _M0FP37xmatrix13protocol__mbt14voice__harness25jev__failure__descriptionN6constrS35115 : undefined;
 }
 function _M0FP37xmatrix13protocol__mbt14voice__harness39static__preparation__rejection__entries() {
-  const out = new _M0TPB5ArrayGUssEE([_M0FP37xmatrix13protocol__mbt14voice__harness39static__preparation__rejection__entriesN5tupleS34866, _M0FP37xmatrix13protocol__mbt14voice__harness39static__preparation__rejection__entriesN5tupleS34867, _M0FP37xmatrix13protocol__mbt14voice__harness39static__preparation__rejection__entriesN5tupleS34868, _M0FP37xmatrix13protocol__mbt14voice__harness39static__preparation__rejection__entriesN5tupleS34869, _M0FP37xmatrix13protocol__mbt14voice__harness39static__preparation__rejection__entriesN5tupleS34870, _M0FP37xmatrix13protocol__mbt14voice__harness39static__preparation__rejection__entriesN5tupleS34871, _M0FP37xmatrix13protocol__mbt14voice__harness39static__preparation__rejection__entriesN5tupleS34872, _M0FP37xmatrix13protocol__mbt14voice__harness39static__preparation__rejection__entriesN5tupleS34873, _M0FP37xmatrix13protocol__mbt14voice__harness39static__preparation__rejection__entriesN5tupleS34874, _M0FP37xmatrix13protocol__mbt14voice__harness39static__preparation__rejection__entriesN5tupleS34875, _M0FP37xmatrix13protocol__mbt14voice__harness39static__preparation__rejection__entriesN5tupleS34876, _M0FP37xmatrix13protocol__mbt14voice__harness39static__preparation__rejection__entriesN5tupleS34877, _M0FP37xmatrix13protocol__mbt14voice__harness39static__preparation__rejection__entriesN5tupleS34878, _M0FP37xmatrix13protocol__mbt14voice__harness39static__preparation__rejection__entriesN5tupleS34879, _M0FP37xmatrix13protocol__mbt14voice__harness39static__preparation__rejection__entriesN5tupleS34880, _M0FP37xmatrix13protocol__mbt14voice__harness39static__preparation__rejection__entriesN5tupleS34881, _M0FP37xmatrix13protocol__mbt14voice__harness39static__preparation__rejection__entriesN5tupleS34882, _M0FP37xmatrix13protocol__mbt14voice__harness39static__preparation__rejection__entriesN5tupleS34883, _M0FP37xmatrix13protocol__mbt14voice__harness39static__preparation__rejection__entriesN5tupleS34884, _M0FP37xmatrix13protocol__mbt14voice__harness39static__preparation__rejection__entriesN5tupleS34885, _M0FP37xmatrix13protocol__mbt14voice__harness39static__preparation__rejection__entriesN5tupleS34886, _M0FP37xmatrix13protocol__mbt14voice__harness39static__preparation__rejection__entriesN5tupleS34887, _M0FP37xmatrix13protocol__mbt14voice__harness39static__preparation__rejection__entriesN5tupleS34888, _M0FP37xmatrix13protocol__mbt14voice__harness39static__preparation__rejection__entriesN5tupleS34889, _M0FP37xmatrix13protocol__mbt14voice__harness39static__preparation__rejection__entriesN5tupleS34890, _M0FP37xmatrix13protocol__mbt14voice__harness39static__preparation__rejection__entriesN5tupleS34891, _M0FP37xmatrix13protocol__mbt14voice__harness39static__preparation__rejection__entriesN5tupleS34892, _M0FP37xmatrix13protocol__mbt14voice__harness39static__preparation__rejection__entriesN5tupleS34893, _M0FP37xmatrix13protocol__mbt14voice__harness39static__preparation__rejection__entriesN5tupleS34894, _M0FP37xmatrix13protocol__mbt14voice__harness39static__preparation__rejection__entriesN5tupleS34895, _M0FP37xmatrix13protocol__mbt14voice__harness39static__preparation__rejection__entriesN5tupleS34896, _M0FP37xmatrix13protocol__mbt14voice__harness39static__preparation__rejection__entriesN5tupleS34897, _M0FP37xmatrix13protocol__mbt14voice__harness39static__preparation__rejection__entriesN5tupleS34898, _M0FP37xmatrix13protocol__mbt14voice__harness39static__preparation__rejection__entriesN5tupleS34899, _M0FP37xmatrix13protocol__mbt14voice__harness39static__preparation__rejection__entriesN5tupleS34900], 35);
+  const out = new _M0TPB5ArrayGUssEE([_M0FP37xmatrix13protocol__mbt14voice__harness39static__preparation__rejection__entriesN5tupleS35117, _M0FP37xmatrix13protocol__mbt14voice__harness39static__preparation__rejection__entriesN5tupleS35118, _M0FP37xmatrix13protocol__mbt14voice__harness39static__preparation__rejection__entriesN5tupleS35119, _M0FP37xmatrix13protocol__mbt14voice__harness39static__preparation__rejection__entriesN5tupleS35120, _M0FP37xmatrix13protocol__mbt14voice__harness39static__preparation__rejection__entriesN5tupleS35121, _M0FP37xmatrix13protocol__mbt14voice__harness39static__preparation__rejection__entriesN5tupleS35122, _M0FP37xmatrix13protocol__mbt14voice__harness39static__preparation__rejection__entriesN5tupleS35123, _M0FP37xmatrix13protocol__mbt14voice__harness39static__preparation__rejection__entriesN5tupleS35124, _M0FP37xmatrix13protocol__mbt14voice__harness39static__preparation__rejection__entriesN5tupleS35125, _M0FP37xmatrix13protocol__mbt14voice__harness39static__preparation__rejection__entriesN5tupleS35126, _M0FP37xmatrix13protocol__mbt14voice__harness39static__preparation__rejection__entriesN5tupleS35127, _M0FP37xmatrix13protocol__mbt14voice__harness39static__preparation__rejection__entriesN5tupleS35128, _M0FP37xmatrix13protocol__mbt14voice__harness39static__preparation__rejection__entriesN5tupleS35129, _M0FP37xmatrix13protocol__mbt14voice__harness39static__preparation__rejection__entriesN5tupleS35130, _M0FP37xmatrix13protocol__mbt14voice__harness39static__preparation__rejection__entriesN5tupleS35131, _M0FP37xmatrix13protocol__mbt14voice__harness39static__preparation__rejection__entriesN5tupleS35132, _M0FP37xmatrix13protocol__mbt14voice__harness39static__preparation__rejection__entriesN5tupleS35133, _M0FP37xmatrix13protocol__mbt14voice__harness39static__preparation__rejection__entriesN5tupleS35134, _M0FP37xmatrix13protocol__mbt14voice__harness39static__preparation__rejection__entriesN5tupleS35135, _M0FP37xmatrix13protocol__mbt14voice__harness39static__preparation__rejection__entriesN5tupleS35136, _M0FP37xmatrix13protocol__mbt14voice__harness39static__preparation__rejection__entriesN5tupleS35137, _M0FP37xmatrix13protocol__mbt14voice__harness39static__preparation__rejection__entriesN5tupleS35138, _M0FP37xmatrix13protocol__mbt14voice__harness39static__preparation__rejection__entriesN5tupleS35139, _M0FP37xmatrix13protocol__mbt14voice__harness39static__preparation__rejection__entriesN5tupleS35140, _M0FP37xmatrix13protocol__mbt14voice__harness39static__preparation__rejection__entriesN5tupleS35141, _M0FP37xmatrix13protocol__mbt14voice__harness39static__preparation__rejection__entriesN5tupleS35142, _M0FP37xmatrix13protocol__mbt14voice__harness39static__preparation__rejection__entriesN5tupleS35143, _M0FP37xmatrix13protocol__mbt14voice__harness39static__preparation__rejection__entriesN5tupleS35144, _M0FP37xmatrix13protocol__mbt14voice__harness39static__preparation__rejection__entriesN5tupleS35145, _M0FP37xmatrix13protocol__mbt14voice__harness39static__preparation__rejection__entriesN5tupleS35146, _M0FP37xmatrix13protocol__mbt14voice__harness39static__preparation__rejection__entriesN5tupleS35147, _M0FP37xmatrix13protocol__mbt14voice__harness39static__preparation__rejection__entriesN5tupleS35148, _M0FP37xmatrix13protocol__mbt14voice__harness39static__preparation__rejection__entriesN5tupleS35149, _M0FP37xmatrix13protocol__mbt14voice__harness39static__preparation__rejection__entriesN5tupleS35150, _M0FP37xmatrix13protocol__mbt14voice__harness39static__preparation__rejection__entriesN5tupleS35151], 35);
   const jev_reasons = ["invalid_answer", "jev_aborted", "jev_invalid_input", "jev_customer_verification_required", "jev_auth_failed", "jev_permission_denied", "jev_rate_limited", "jev_evaluation_failed"];
   const _bind$5 = ["environment", "parameter"];
   const _bind$6 = _bind$5.length;
@@ -99367,14 +100212,14 @@ function _M0FP37xmatrix13protocol__mbt14voice__harness39static__preparation__rej
     const _ = _tmp$3;
     if (_ < _bind$8) {
       const code = _bind$7[_];
-      _M0MPC15array5Array4pushGRP37xmatrix13protocol__mbt11feed__cards17MbtAgentModelInfoE(out, { _0: code, _1: _M0FP37xmatrix13protocol__mbt14voice__harness39static__preparation__rejection__entriesN12mention__msgS34943 });
+      _M0MPC15array5Array4pushGRP37xmatrix13protocol__mbt11feed__cards17MbtAgentModelInfoE(out, { _0: code, _1: _M0FP37xmatrix13protocol__mbt14voice__harness39static__preparation__rejection__entriesN12mention__msgS35194 });
       _tmp$3 = _ + 1 | 0;
       continue;
     } else {
       break;
     }
   }
-  const tail = [_M0FP37xmatrix13protocol__mbt14voice__harness39static__preparation__rejection__entriesN5tupleS34901, _M0FP37xmatrix13protocol__mbt14voice__harness39static__preparation__rejection__entriesN5tupleS34902, _M0FP37xmatrix13protocol__mbt14voice__harness39static__preparation__rejection__entriesN5tupleS34903, _M0FP37xmatrix13protocol__mbt14voice__harness39static__preparation__rejection__entriesN5tupleS34904, _M0FP37xmatrix13protocol__mbt14voice__harness39static__preparation__rejection__entriesN5tupleS34905, _M0FP37xmatrix13protocol__mbt14voice__harness39static__preparation__rejection__entriesN5tupleS34906, _M0FP37xmatrix13protocol__mbt14voice__harness39static__preparation__rejection__entriesN5tupleS34907, _M0FP37xmatrix13protocol__mbt14voice__harness39static__preparation__rejection__entriesN5tupleS34908, _M0FP37xmatrix13protocol__mbt14voice__harness39static__preparation__rejection__entriesN5tupleS34909, _M0FP37xmatrix13protocol__mbt14voice__harness39static__preparation__rejection__entriesN5tupleS34910, _M0FP37xmatrix13protocol__mbt14voice__harness39static__preparation__rejection__entriesN5tupleS34911, _M0FP37xmatrix13protocol__mbt14voice__harness39static__preparation__rejection__entriesN5tupleS34912, _M0FP37xmatrix13protocol__mbt14voice__harness39static__preparation__rejection__entriesN5tupleS34913, _M0FP37xmatrix13protocol__mbt14voice__harness39static__preparation__rejection__entriesN5tupleS34914, _M0FP37xmatrix13protocol__mbt14voice__harness39static__preparation__rejection__entriesN5tupleS34915, _M0FP37xmatrix13protocol__mbt14voice__harness39static__preparation__rejection__entriesN5tupleS34916, _M0FP37xmatrix13protocol__mbt14voice__harness39static__preparation__rejection__entriesN5tupleS34917, _M0FP37xmatrix13protocol__mbt14voice__harness39static__preparation__rejection__entriesN5tupleS34918, _M0FP37xmatrix13protocol__mbt14voice__harness39static__preparation__rejection__entriesN5tupleS34919, _M0FP37xmatrix13protocol__mbt14voice__harness39static__preparation__rejection__entriesN5tupleS34920, _M0FP37xmatrix13protocol__mbt14voice__harness39static__preparation__rejection__entriesN5tupleS34921, _M0FP37xmatrix13protocol__mbt14voice__harness39static__preparation__rejection__entriesN5tupleS34922, _M0FP37xmatrix13protocol__mbt14voice__harness39static__preparation__rejection__entriesN5tupleS34923, _M0FP37xmatrix13protocol__mbt14voice__harness39static__preparation__rejection__entriesN5tupleS34924, _M0FP37xmatrix13protocol__mbt14voice__harness39static__preparation__rejection__entriesN5tupleS34925, _M0FP37xmatrix13protocol__mbt14voice__harness39static__preparation__rejection__entriesN5tupleS34926, _M0FP37xmatrix13protocol__mbt14voice__harness39static__preparation__rejection__entriesN5tupleS34927, _M0FP37xmatrix13protocol__mbt14voice__harness39static__preparation__rejection__entriesN5tupleS34928, _M0FP37xmatrix13protocol__mbt14voice__harness39static__preparation__rejection__entriesN5tupleS34929, _M0FP37xmatrix13protocol__mbt14voice__harness39static__preparation__rejection__entriesN5tupleS34930, _M0FP37xmatrix13protocol__mbt14voice__harness39static__preparation__rejection__entriesN5tupleS34931, _M0FP37xmatrix13protocol__mbt14voice__harness39static__preparation__rejection__entriesN5tupleS34932, _M0FP37xmatrix13protocol__mbt14voice__harness39static__preparation__rejection__entriesN5tupleS34933, _M0FP37xmatrix13protocol__mbt14voice__harness39static__preparation__rejection__entriesN5tupleS34934, _M0FP37xmatrix13protocol__mbt14voice__harness39static__preparation__rejection__entriesN5tupleS34935, _M0FP37xmatrix13protocol__mbt14voice__harness39static__preparation__rejection__entriesN5tupleS34936, _M0FP37xmatrix13protocol__mbt14voice__harness39static__preparation__rejection__entriesN5tupleS34937, _M0FP37xmatrix13protocol__mbt14voice__harness39static__preparation__rejection__entriesN5tupleS34938, _M0FP37xmatrix13protocol__mbt14voice__harness39static__preparation__rejection__entriesN5tupleS34939, _M0FP37xmatrix13protocol__mbt14voice__harness39static__preparation__rejection__entriesN5tupleS34940, _M0FP37xmatrix13protocol__mbt14voice__harness39static__preparation__rejection__entriesN5tupleS34941, _M0FP37xmatrix13protocol__mbt14voice__harness39static__preparation__rejection__entriesN5tupleS34942];
+  const tail = [_M0FP37xmatrix13protocol__mbt14voice__harness39static__preparation__rejection__entriesN5tupleS35152, _M0FP37xmatrix13protocol__mbt14voice__harness39static__preparation__rejection__entriesN5tupleS35153, _M0FP37xmatrix13protocol__mbt14voice__harness39static__preparation__rejection__entriesN5tupleS35154, _M0FP37xmatrix13protocol__mbt14voice__harness39static__preparation__rejection__entriesN5tupleS35155, _M0FP37xmatrix13protocol__mbt14voice__harness39static__preparation__rejection__entriesN5tupleS35156, _M0FP37xmatrix13protocol__mbt14voice__harness39static__preparation__rejection__entriesN5tupleS35157, _M0FP37xmatrix13protocol__mbt14voice__harness39static__preparation__rejection__entriesN5tupleS35158, _M0FP37xmatrix13protocol__mbt14voice__harness39static__preparation__rejection__entriesN5tupleS35159, _M0FP37xmatrix13protocol__mbt14voice__harness39static__preparation__rejection__entriesN5tupleS35160, _M0FP37xmatrix13protocol__mbt14voice__harness39static__preparation__rejection__entriesN5tupleS35161, _M0FP37xmatrix13protocol__mbt14voice__harness39static__preparation__rejection__entriesN5tupleS35162, _M0FP37xmatrix13protocol__mbt14voice__harness39static__preparation__rejection__entriesN5tupleS35163, _M0FP37xmatrix13protocol__mbt14voice__harness39static__preparation__rejection__entriesN5tupleS35164, _M0FP37xmatrix13protocol__mbt14voice__harness39static__preparation__rejection__entriesN5tupleS35165, _M0FP37xmatrix13protocol__mbt14voice__harness39static__preparation__rejection__entriesN5tupleS35166, _M0FP37xmatrix13protocol__mbt14voice__harness39static__preparation__rejection__entriesN5tupleS35167, _M0FP37xmatrix13protocol__mbt14voice__harness39static__preparation__rejection__entriesN5tupleS35168, _M0FP37xmatrix13protocol__mbt14voice__harness39static__preparation__rejection__entriesN5tupleS35169, _M0FP37xmatrix13protocol__mbt14voice__harness39static__preparation__rejection__entriesN5tupleS35170, _M0FP37xmatrix13protocol__mbt14voice__harness39static__preparation__rejection__entriesN5tupleS35171, _M0FP37xmatrix13protocol__mbt14voice__harness39static__preparation__rejection__entriesN5tupleS35172, _M0FP37xmatrix13protocol__mbt14voice__harness39static__preparation__rejection__entriesN5tupleS35173, _M0FP37xmatrix13protocol__mbt14voice__harness39static__preparation__rejection__entriesN5tupleS35174, _M0FP37xmatrix13protocol__mbt14voice__harness39static__preparation__rejection__entriesN5tupleS35175, _M0FP37xmatrix13protocol__mbt14voice__harness39static__preparation__rejection__entriesN5tupleS35176, _M0FP37xmatrix13protocol__mbt14voice__harness39static__preparation__rejection__entriesN5tupleS35177, _M0FP37xmatrix13protocol__mbt14voice__harness39static__preparation__rejection__entriesN5tupleS35178, _M0FP37xmatrix13protocol__mbt14voice__harness39static__preparation__rejection__entriesN5tupleS35179, _M0FP37xmatrix13protocol__mbt14voice__harness39static__preparation__rejection__entriesN5tupleS35180, _M0FP37xmatrix13protocol__mbt14voice__harness39static__preparation__rejection__entriesN5tupleS35181, _M0FP37xmatrix13protocol__mbt14voice__harness39static__preparation__rejection__entriesN5tupleS35182, _M0FP37xmatrix13protocol__mbt14voice__harness39static__preparation__rejection__entriesN5tupleS35183, _M0FP37xmatrix13protocol__mbt14voice__harness39static__preparation__rejection__entriesN5tupleS35184, _M0FP37xmatrix13protocol__mbt14voice__harness39static__preparation__rejection__entriesN5tupleS35185, _M0FP37xmatrix13protocol__mbt14voice__harness39static__preparation__rejection__entriesN5tupleS35186, _M0FP37xmatrix13protocol__mbt14voice__harness39static__preparation__rejection__entriesN5tupleS35187, _M0FP37xmatrix13protocol__mbt14voice__harness39static__preparation__rejection__entriesN5tupleS35188, _M0FP37xmatrix13protocol__mbt14voice__harness39static__preparation__rejection__entriesN5tupleS35189, _M0FP37xmatrix13protocol__mbt14voice__harness39static__preparation__rejection__entriesN5tupleS35190, _M0FP37xmatrix13protocol__mbt14voice__harness39static__preparation__rejection__entriesN5tupleS35191, _M0FP37xmatrix13protocol__mbt14voice__harness39static__preparation__rejection__entriesN5tupleS35192, _M0FP37xmatrix13protocol__mbt14voice__harness39static__preparation__rejection__entriesN5tupleS35193];
   const _bind$9 = tail.length;
   let _tmp$4 = 0;
   while (true) {
@@ -99420,7 +100265,7 @@ function _M0FP37xmatrix13protocol__mbt14voice__harness38preparation__rejection__
   return buf.val;
 }
 function _M0FP37xmatrix13protocol__mbt14voice__harness29decision__answer__issue__text(issue) {
-  return issue === "answers_missing" ? _M0FP37xmatrix13protocol__mbt14voice__harness29decision__answer__issue__textN6constrS34973 : issue === "answer_missing" ? _M0FP37xmatrix13protocol__mbt14voice__harness29decision__answer__issue__textN6constrS34974 : issue === "choice_missing" ? _M0FP37xmatrix13protocol__mbt14voice__harness29decision__answer__issue__textN6constrS34975 : issue === "choice_not_offered" ? _M0FP37xmatrix13protocol__mbt14voice__harness29decision__answer__issue__textN6constrS34976 : issue === "distribution_missing" ? _M0FP37xmatrix13protocol__mbt14voice__harness29decision__answer__issue__textN6constrS34977 : issue === "distribution_mismatch" ? _M0FP37xmatrix13protocol__mbt14voice__harness29decision__answer__issue__textN6constrS34978 : issue === "distribution_invalid" ? _M0FP37xmatrix13protocol__mbt14voice__harness29decision__answer__issue__textN6constrS34979 : issue === "choice_distribution_conflict" ? _M0FP37xmatrix13protocol__mbt14voice__harness29decision__answer__issue__textN6constrS34980 : issue === "unexpected_answer" ? _M0FP37xmatrix13protocol__mbt14voice__harness29decision__answer__issue__textN6constrS34981 : issue === "score_invalid" ? _M0FP37xmatrix13protocol__mbt14voice__harness29decision__answer__issue__textN6constrS34982 : undefined;
+  return issue === "answers_missing" ? _M0FP37xmatrix13protocol__mbt14voice__harness29decision__answer__issue__textN6constrS35224 : issue === "answer_missing" ? _M0FP37xmatrix13protocol__mbt14voice__harness29decision__answer__issue__textN6constrS35225 : issue === "choice_missing" ? _M0FP37xmatrix13protocol__mbt14voice__harness29decision__answer__issue__textN6constrS35226 : issue === "choice_not_offered" ? _M0FP37xmatrix13protocol__mbt14voice__harness29decision__answer__issue__textN6constrS35227 : issue === "distribution_missing" ? _M0FP37xmatrix13protocol__mbt14voice__harness29decision__answer__issue__textN6constrS35228 : issue === "distribution_mismatch" ? _M0FP37xmatrix13protocol__mbt14voice__harness29decision__answer__issue__textN6constrS35229 : issue === "distribution_invalid" ? _M0FP37xmatrix13protocol__mbt14voice__harness29decision__answer__issue__textN6constrS35230 : issue === "choice_distribution_conflict" ? _M0FP37xmatrix13protocol__mbt14voice__harness29decision__answer__issue__textN6constrS35231 : issue === "unexpected_answer" ? _M0FP37xmatrix13protocol__mbt14voice__harness29decision__answer__issue__textN6constrS35232 : issue === "score_invalid" ? _M0FP37xmatrix13protocol__mbt14voice__harness29decision__answer__issue__textN6constrS35233 : undefined;
 }
 function _M0FP37xmatrix13protocol__mbt14voice__harness24is__valid__question__key(s) {
   const len = s.length;
@@ -100404,7 +101249,7 @@ function _M0FP37xmatrix13protocol__mbt14voice__harness18write__json__value(buf, 
     }
   }
 }
-function _M0FP37xmatrix13protocol__mbt14voice__harness21launch__refusal__jsonN16make__code__onlyS35288(code) {
+function _M0FP37xmatrix13protocol__mbt14voice__harness21launch__refusal__jsonN16make__code__onlyS35539(code) {
   const buf = _M0MPB13StringBuilder21StringBuilder_2einner(8);
   const _p = "{\"code\":";
   buf.val = `${buf.val}${_p}`;
@@ -100430,7 +101275,7 @@ function _M0FP37xmatrix13protocol__mbt14voice__harness21launch__refusal__json(co
     _tmp$2 = false;
   }
   if (_tmp$2) {
-    return _M0FP37xmatrix13protocol__mbt14voice__harness21launch__refusal__jsonN16make__code__onlyS35288(code);
+    return _M0FP37xmatrix13protocol__mbt14voice__harness21launch__refusal__jsonN16make__code__onlyS35539(code);
   }
   let blocked;
   _L: {
@@ -100563,7 +101408,7 @@ function _M0FP37xmatrix13protocol__mbt14voice__harness21launch__refusal__json(co
     }
   }
   if (tag_opt === undefined) {
-    return _M0FP37xmatrix13protocol__mbt14voice__harness21launch__refusal__jsonN16make__code__onlyS35288(code);
+    return _M0FP37xmatrix13protocol__mbt14voice__harness21launch__refusal__jsonN16make__code__onlyS35539(code);
   } else {
     const offline = _M0FP37xmatrix13protocol__mbt14voice__harness31collect__offline__from__blocked(blocked, tag_opt);
     if (offline.len > 0) {
@@ -100574,7 +101419,7 @@ function _M0FP37xmatrix13protocol__mbt14voice__harness21launch__refusal__json(co
       _M0IPB13StringBuilderPB6Logger11write__char(buf, 125);
       return buf.val;
     } else {
-      return _M0FP37xmatrix13protocol__mbt14voice__harness21launch__refusal__jsonN16make__code__onlyS35288(code);
+      return _M0FP37xmatrix13protocol__mbt14voice__harness21launch__refusal__jsonN16make__code__onlyS35539(code);
     }
   }
 }
@@ -101497,10 +102342,10 @@ function _M0FP37xmatrix13protocol__mbt14voice__harness54parameter__failure__code
     return undefined;
   }
   if (reason === "invalid_answer") {
-    return _M0FP37xmatrix13protocol__mbt14voice__harness54parameter__failure__code__from__decision__record__jsonN6constrS35617;
+    return _M0FP37xmatrix13protocol__mbt14voice__harness54parameter__failure__code__from__decision__record__jsonN6constrS35868;
   }
   if (reason === "timeout") {
-    return _M0FP37xmatrix13protocol__mbt14voice__harness54parameter__failure__code__from__decision__record__jsonN6constrS35618;
+    return _M0FP37xmatrix13protocol__mbt14voice__harness54parameter__failure__code__from__decision__record__jsonN6constrS35869;
   }
   const _p = "provider_error";
   if (!(reason === _p)) {
@@ -101529,7 +102374,7 @@ function _M0FP37xmatrix13protocol__mbt14voice__harness54parameter__failure__code
       }
     }
   }
-  return _M0FP37xmatrix13protocol__mbt14voice__harness54parameter__failure__code__from__decision__record__jsonN6constrS35619;
+  return _M0FP37xmatrix13protocol__mbt14voice__harness54parameter__failure__code__from__decision__record__jsonN6constrS35870;
 }
 function _M0FP37xmatrix13protocol__mbt14voice__harness17is__probe__status(s) {
   return s === "ok" || (s === "missing" || (s === "unsupported" || (s === "timeout" || (s === "failed" || s === "unrecognized"))));
@@ -101828,7 +102673,7 @@ function _M0FP37xmatrix13protocol__mbt14voice__harness26is__strict__utc__timesta
   if (_tmp$2) {
     return false;
   }
-  const checks = [_M0FP37xmatrix13protocol__mbt14voice__harness26is__strict__utc__timestampN5tupleS35722, _M0FP37xmatrix13protocol__mbt14voice__harness26is__strict__utc__timestampN5tupleS35723, _M0FP37xmatrix13protocol__mbt14voice__harness26is__strict__utc__timestampN5tupleS35724, _M0FP37xmatrix13protocol__mbt14voice__harness26is__strict__utc__timestampN5tupleS35725, _M0FP37xmatrix13protocol__mbt14voice__harness26is__strict__utc__timestampN5tupleS35726, _M0FP37xmatrix13protocol__mbt14voice__harness26is__strict__utc__timestampN5tupleS35727];
+  const checks = [_M0FP37xmatrix13protocol__mbt14voice__harness26is__strict__utc__timestampN5tupleS35973, _M0FP37xmatrix13protocol__mbt14voice__harness26is__strict__utc__timestampN5tupleS35974, _M0FP37xmatrix13protocol__mbt14voice__harness26is__strict__utc__timestampN5tupleS35975, _M0FP37xmatrix13protocol__mbt14voice__harness26is__strict__utc__timestampN5tupleS35976, _M0FP37xmatrix13protocol__mbt14voice__harness26is__strict__utc__timestampN5tupleS35977, _M0FP37xmatrix13protocol__mbt14voice__harness26is__strict__utc__timestampN5tupleS35978];
   const _bind$5 = checks.length;
   let _tmp$3 = 0;
   while (true) {
@@ -102167,7 +103012,7 @@ function _M0FP37xmatrix13protocol__mbt14voice__harness37parse__harness__inventor
   } else {
     const _Some = _login_acct_val;
     const _s = _Some;
-    if (installed && _M0IP016_24default__implPB2Eq10not__equalGOsE(login, _M0FP37xmatrix13protocol__mbt14voice__harness37parse__harness__inventory__item__jsonN6constrS35739)) {
+    if (installed && _M0IP016_24default__implPB2Eq10not__equalGOsE(login, _M0FP37xmatrix13protocol__mbt14voice__harness37parse__harness__inventory__item__jsonN6constrS35990)) {
       const _p$5 = ",\"loginAccount\":";
       buf.val = `${buf.val}${_p$5}`;
       _M0FP37xmatrix13protocol__mbt14voice__harness19write__json__string(buf, _s);
@@ -102177,7 +103022,7 @@ function _M0FP37xmatrix13protocol__mbt14voice__harness37parse__harness__inventor
   } else {
     const _Some = _login_detail_val;
     const _s = _Some;
-    if (_M0IPC16option6OptionPB2Eq5equalGsE(login, _M0FP37xmatrix13protocol__mbt14voice__harness37parse__harness__inventory__item__jsonN6constrS35740)) {
+    if (_M0IPC16option6OptionPB2Eq5equalGsE(login, _M0FP37xmatrix13protocol__mbt14voice__harness37parse__harness__inventory__item__jsonN6constrS35991)) {
       const _p$5 = ",\"loginDetail\":";
       buf.val = `${buf.val}${_p$5}`;
       _M0FP37xmatrix13protocol__mbt14voice__harness19write__json__string(buf, _s);
@@ -102191,7 +103036,7 @@ function _M0FP37xmatrix13protocol__mbt14voice__harness37parse__harness__inventor
     buf.val = `${buf.val}${_p$5}`;
     _M0FP37xmatrix13protocol__mbt14voice__harness19write__json__string(buf, _s);
   }
-  if (_M0IPC16option6OptionPB2Eq5equalGsE(quota_access, _M0FP37xmatrix13protocol__mbt14voice__harness37parse__harness__inventory__item__jsonN6constrS35741)) {
+  if (_M0IPC16option6OptionPB2Eq5equalGsE(quota_access, _M0FP37xmatrix13protocol__mbt14voice__harness37parse__harness__inventory__item__jsonN6constrS35992)) {
     const _bind$14 = _M0FP37xmatrix13protocol__mbt14voice__harness8obj__get(item, "quotaSignIn");
     if (_bind$14 === undefined) {
     } else {
@@ -102396,7 +103241,7 @@ function _M0FP37xmatrix13protocol__mbt14voice__harness37parse__harness__action__
   const _bind$5 = _M0FP37xmatrix13protocol__mbt14voice__harness21parse__sentinel__root(raw);
   let root;
   if (_bind$5 === undefined) {
-    return _M0FP37xmatrix13protocol__mbt14voice__harness37parse__harness__action__request__jsonN6recordS35884;
+    return _M0FP37xmatrix13protocol__mbt14voice__harness37parse__harness__action__request__jsonN6recordS36135;
   } else {
     const _Some = _bind$5;
     root = _Some;
@@ -102404,7 +103249,7 @@ function _M0FP37xmatrix13protocol__mbt14voice__harness37parse__harness__action__
   const _bind$6 = _M0FP37xmatrix13protocol__mbt14voice__harness14as__plain__obj(root);
   let input;
   if (_bind$6 === undefined) {
-    return _M0FP37xmatrix13protocol__mbt14voice__harness37parse__harness__action__request__jsonN6recordS35885;
+    return _M0FP37xmatrix13protocol__mbt14voice__harness37parse__harness__action__request__jsonN6recordS36136;
   } else {
     const _Some = _bind$6;
     input = _Some;
@@ -102424,7 +103269,7 @@ function _M0FP37xmatrix13protocol__mbt14voice__harness37parse__harness__action__
           if (_M0FP37xmatrix13protocol__mbt14voice__harness17str__starts__with(_s, "harness:") && _M0FP37xmatrix13protocol__mbt14voice__harness17is__hex__dash__36(_s, 8)) {
             request_id = _s;
           } else {
-            return _M0FP37xmatrix13protocol__mbt14voice__harness37parse__harness__action__request__jsonN6recordS35887;
+            return _M0FP37xmatrix13protocol__mbt14voice__harness37parse__harness__action__request__jsonN6recordS36138;
           }
         } else {
           break _L$2;
@@ -102432,7 +103277,7 @@ function _M0FP37xmatrix13protocol__mbt14voice__harness37parse__harness__action__
       }
       break _L;
     }
-    return _M0FP37xmatrix13protocol__mbt14voice__harness37parse__harness__action__request__jsonN6recordS35886;
+    return _M0FP37xmatrix13protocol__mbt14voice__harness37parse__harness__action__request__jsonN6recordS36137;
   }
   let preset_id;
   _L$2: {
@@ -102449,7 +103294,7 @@ function _M0FP37xmatrix13protocol__mbt14voice__harness37parse__harness__action__
           if (_M0FP37xmatrix13protocol__mbt14voice__harness15is__harness__id(_s)) {
             preset_id = _s;
           } else {
-            return _M0FP37xmatrix13protocol__mbt14voice__harness37parse__harness__action__request__jsonN6recordS35889;
+            return _M0FP37xmatrix13protocol__mbt14voice__harness37parse__harness__action__request__jsonN6recordS36140;
           }
         } else {
           break _L$3;
@@ -102457,7 +103302,7 @@ function _M0FP37xmatrix13protocol__mbt14voice__harness37parse__harness__action__
       }
       break _L$2;
     }
-    return _M0FP37xmatrix13protocol__mbt14voice__harness37parse__harness__action__request__jsonN6recordS35888;
+    return _M0FP37xmatrix13protocol__mbt14voice__harness37parse__harness__action__request__jsonN6recordS36139;
   }
   let action;
   _L$3: {
@@ -102474,7 +103319,7 @@ function _M0FP37xmatrix13protocol__mbt14voice__harness37parse__harness__action__
           if (_M0FP37xmatrix13protocol__mbt14voice__harness24is__harness__action__str(_s)) {
             action = _s;
           } else {
-            return _M0FP37xmatrix13protocol__mbt14voice__harness37parse__harness__action__request__jsonN6recordS35891;
+            return _M0FP37xmatrix13protocol__mbt14voice__harness37parse__harness__action__request__jsonN6recordS36142;
           }
         } else {
           break _L$4;
@@ -102482,7 +103327,7 @@ function _M0FP37xmatrix13protocol__mbt14voice__harness37parse__harness__action__
       }
       break _L$3;
     }
-    return _M0FP37xmatrix13protocol__mbt14voice__harness37parse__harness__action__request__jsonN6recordS35890;
+    return _M0FP37xmatrix13protocol__mbt14voice__harness37parse__harness__action__request__jsonN6recordS36141;
   }
   const _bind$7 = _M0FP37xmatrix13protocol__mbt14voice__harness8obj__get(input, "code");
   let code;
@@ -102497,10 +103342,10 @@ function _M0FP37xmatrix13protocol__mbt14voice__harness37parse__harness__action__
       if (action === "login_finish" && _M0FP37xmatrix13protocol__mbt14voice__harness27valid__harness__login__code(_s)) {
         code = _s;
       } else {
-        return _M0FP37xmatrix13protocol__mbt14voice__harness37parse__harness__action__request__jsonN6recordS35892;
+        return _M0FP37xmatrix13protocol__mbt14voice__harness37parse__harness__action__request__jsonN6recordS36143;
       }
     } else {
-      return _M0FP37xmatrix13protocol__mbt14voice__harness37parse__harness__action__request__jsonN6recordS35893;
+      return _M0FP37xmatrix13protocol__mbt14voice__harness37parse__harness__action__request__jsonN6recordS36144;
     }
   }
   const buf = _M0MPB13StringBuilder21StringBuilder_2einner(8);
@@ -102547,13 +103392,13 @@ function _M0FP37xmatrix13protocol__mbt14voice__harness28parse__login__progress__
   const _bind$5 = _M0FP37xmatrix13protocol__mbt14voice__harness14as__plain__obj(v);
   let input;
   if (_bind$5 === undefined) {
-    return _M0FP37xmatrix13protocol__mbt14voice__harness28parse__login__progress__jsonN6constrS35934;
+    return _M0FP37xmatrix13protocol__mbt14voice__harness28parse__login__progress__jsonN6constrS36185;
   } else {
     const _Some = _bind$5;
     input = _Some;
   }
   if (!_M0FP37xmatrix13protocol__mbt14voice__harness31is__harness__login__action__str(action)) {
-    return _M0FP37xmatrix13protocol__mbt14voice__harness28parse__login__progress__jsonN6constrS35935;
+    return _M0FP37xmatrix13protocol__mbt14voice__harness28parse__login__progress__jsonN6constrS36186;
   }
   let state;
   _L: {
@@ -102570,7 +103415,7 @@ function _M0FP37xmatrix13protocol__mbt14voice__harness28parse__login__progress__
           if (_s === "awaiting_user" || (_s === "signed_in" || (_s === "failed" || _s === "cancelled"))) {
             state = _s;
           } else {
-            return _M0FP37xmatrix13protocol__mbt14voice__harness28parse__login__progress__jsonN6constrS35937;
+            return _M0FP37xmatrix13protocol__mbt14voice__harness28parse__login__progress__jsonN6constrS36188;
           }
         } else {
           break _L$2;
@@ -102578,7 +103423,7 @@ function _M0FP37xmatrix13protocol__mbt14voice__harness28parse__login__progress__
       }
       break _L;
     }
-    return _M0FP37xmatrix13protocol__mbt14voice__harness28parse__login__progress__jsonN6constrS35936;
+    return _M0FP37xmatrix13protocol__mbt14voice__harness28parse__login__progress__jsonN6constrS36187;
   }
   const _bind$6 = _M0FP37xmatrix13protocol__mbt14voice__harness8obj__get(input, "flow");
   let flow;
@@ -102593,10 +103438,10 @@ function _M0FP37xmatrix13protocol__mbt14voice__harness28parse__login__progress__
       if (_s === "device_code" || _s === "url_paste_code") {
         flow = _s;
       } else {
-        return _M0FP37xmatrix13protocol__mbt14voice__harness28parse__login__progress__jsonN6constrS35938;
+        return _M0FP37xmatrix13protocol__mbt14voice__harness28parse__login__progress__jsonN6constrS36189;
       }
     } else {
-      return _M0FP37xmatrix13protocol__mbt14voice__harness28parse__login__progress__jsonN6constrS35939;
+      return _M0FP37xmatrix13protocol__mbt14voice__harness28parse__login__progress__jsonN6constrS36190;
     }
   }
   const _bind$7 = _M0FP37xmatrix13protocol__mbt14voice__harness8obj__get(input, "verificationUri");
@@ -102612,10 +103457,10 @@ function _M0FP37xmatrix13protocol__mbt14voice__harness28parse__login__progress__
       if (state === "awaiting_user" && (_s.length <= 2048 && (!_M0FP37xmatrix13protocol__mbt14voice__harness23has__control__character(_s) && _M0FP37xmatrix13protocol__mbt14voice__harness21is__valid__https__uri(_s)))) {
         uri = _s;
       } else {
-        return _M0FP37xmatrix13protocol__mbt14voice__harness28parse__login__progress__jsonN6constrS35940;
+        return _M0FP37xmatrix13protocol__mbt14voice__harness28parse__login__progress__jsonN6constrS36191;
       }
     } else {
-      return _M0FP37xmatrix13protocol__mbt14voice__harness28parse__login__progress__jsonN6constrS35941;
+      return _M0FP37xmatrix13protocol__mbt14voice__harness28parse__login__progress__jsonN6constrS36192;
     }
   }
   const _bind$8 = _M0FP37xmatrix13protocol__mbt14voice__harness8obj__get(input, "userCode");
@@ -102631,15 +103476,15 @@ function _M0FP37xmatrix13protocol__mbt14voice__harness28parse__login__progress__
       if (state === "awaiting_user" && (_s.length > 0 && (_s.length <= 64 && !_M0FP37xmatrix13protocol__mbt14voice__harness23has__control__character(_s)))) {
         user_code = _s;
       } else {
-        return _M0FP37xmatrix13protocol__mbt14voice__harness28parse__login__progress__jsonN6constrS35942;
+        return _M0FP37xmatrix13protocol__mbt14voice__harness28parse__login__progress__jsonN6constrS36193;
       }
     } else {
-      return _M0FP37xmatrix13protocol__mbt14voice__harness28parse__login__progress__jsonN6constrS35943;
+      return _M0FP37xmatrix13protocol__mbt14voice__harness28parse__login__progress__jsonN6constrS36194;
     }
   }
   if (state === "awaiting_user") {
     if (uri === undefined) {
-      return _M0FP37xmatrix13protocol__mbt14voice__harness28parse__login__progress__jsonN6constrS35944;
+      return _M0FP37xmatrix13protocol__mbt14voice__harness28parse__login__progress__jsonN6constrS36195;
     }
   }
   const buf = _M0MPB13StringBuilder21StringBuilder_2einner(8);
@@ -102681,7 +103526,7 @@ function _M0FP37xmatrix13protocol__mbt14voice__harness36parse__harness__action__
   const _bind$5 = _M0FP37xmatrix13protocol__mbt14voice__harness21parse__sentinel__root(raw);
   let root;
   if (_bind$5 === undefined) {
-    return new _M0TP37xmatrix13protocol__mbt14voice__harness18MbtJsonParseResult(false, _M0FP37xmatrix13protocol__mbt14voice__harness36parse__harness__action__result__jsonN8mismatchS35988);
+    return new _M0TP37xmatrix13protocol__mbt14voice__harness18MbtJsonParseResult(false, _M0FP37xmatrix13protocol__mbt14voice__harness36parse__harness__action__result__jsonN8mismatchS36239);
   } else {
     const _Some = _bind$5;
     root = _Some;
@@ -102689,7 +103534,7 @@ function _M0FP37xmatrix13protocol__mbt14voice__harness36parse__harness__action__
   const _bind$6 = _M0FP37xmatrix13protocol__mbt14voice__harness14as__plain__obj(root);
   let input;
   if (_bind$6 === undefined) {
-    return new _M0TP37xmatrix13protocol__mbt14voice__harness18MbtJsonParseResult(false, _M0FP37xmatrix13protocol__mbt14voice__harness36parse__harness__action__result__jsonN8mismatchS35988);
+    return new _M0TP37xmatrix13protocol__mbt14voice__harness18MbtJsonParseResult(false, _M0FP37xmatrix13protocol__mbt14voice__harness36parse__harness__action__result__jsonN8mismatchS36239);
   } else {
     const _Some = _bind$6;
     input = _Some;
@@ -102706,7 +103551,7 @@ function _M0FP37xmatrix13protocol__mbt14voice__harness36parse__harness__action__
           const _String = _x;
           const _s = _String._0;
           if (!(_s === issued_preset_id)) {
-            return new _M0TP37xmatrix13protocol__mbt14voice__harness18MbtJsonParseResult(false, _M0FP37xmatrix13protocol__mbt14voice__harness36parse__harness__action__result__jsonN8mismatchS35988);
+            return new _M0TP37xmatrix13protocol__mbt14voice__harness18MbtJsonParseResult(false, _M0FP37xmatrix13protocol__mbt14voice__harness36parse__harness__action__result__jsonN8mismatchS36239);
           }
         } else {
           break _L$2;
@@ -102714,7 +103559,7 @@ function _M0FP37xmatrix13protocol__mbt14voice__harness36parse__harness__action__
       }
       break _L;
     }
-    return new _M0TP37xmatrix13protocol__mbt14voice__harness18MbtJsonParseResult(false, _M0FP37xmatrix13protocol__mbt14voice__harness36parse__harness__action__result__jsonN8mismatchS35988);
+    return new _M0TP37xmatrix13protocol__mbt14voice__harness18MbtJsonParseResult(false, _M0FP37xmatrix13protocol__mbt14voice__harness36parse__harness__action__result__jsonN8mismatchS36239);
   }
   _L$2: {
     _L$3: {
@@ -102728,7 +103573,7 @@ function _M0FP37xmatrix13protocol__mbt14voice__harness36parse__harness__action__
           const _String = _x;
           const _s = _String._0;
           if (!(_s === issued_action)) {
-            return new _M0TP37xmatrix13protocol__mbt14voice__harness18MbtJsonParseResult(false, _M0FP37xmatrix13protocol__mbt14voice__harness36parse__harness__action__result__jsonN8mismatchS35988);
+            return new _M0TP37xmatrix13protocol__mbt14voice__harness18MbtJsonParseResult(false, _M0FP37xmatrix13protocol__mbt14voice__harness36parse__harness__action__result__jsonN8mismatchS36239);
           }
         } else {
           break _L$3;
@@ -102736,7 +103581,7 @@ function _M0FP37xmatrix13protocol__mbt14voice__harness36parse__harness__action__
       }
       break _L$2;
     }
-    return new _M0TP37xmatrix13protocol__mbt14voice__harness18MbtJsonParseResult(false, _M0FP37xmatrix13protocol__mbt14voice__harness36parse__harness__action__result__jsonN8mismatchS35988);
+    return new _M0TP37xmatrix13protocol__mbt14voice__harness18MbtJsonParseResult(false, _M0FP37xmatrix13protocol__mbt14voice__harness36parse__harness__action__result__jsonN8mismatchS36239);
   }
   let status;
   _L$3: {
@@ -102753,7 +103598,7 @@ function _M0FP37xmatrix13protocol__mbt14voice__harness36parse__harness__action__
           if (_s === "succeeded" || (_s === "failed" || _s === "unsupported")) {
             status = _s;
           } else {
-            return new _M0TP37xmatrix13protocol__mbt14voice__harness18MbtJsonParseResult(false, _M0FP37xmatrix13protocol__mbt14voice__harness36parse__harness__action__result__jsonN8mismatchS35988);
+            return new _M0TP37xmatrix13protocol__mbt14voice__harness18MbtJsonParseResult(false, _M0FP37xmatrix13protocol__mbt14voice__harness36parse__harness__action__result__jsonN8mismatchS36239);
           }
         } else {
           break _L$4;
@@ -102761,7 +103606,7 @@ function _M0FP37xmatrix13protocol__mbt14voice__harness36parse__harness__action__
       }
       break _L$3;
     }
-    return new _M0TP37xmatrix13protocol__mbt14voice__harness18MbtJsonParseResult(false, _M0FP37xmatrix13protocol__mbt14voice__harness36parse__harness__action__result__jsonN8mismatchS35988);
+    return new _M0TP37xmatrix13protocol__mbt14voice__harness18MbtJsonParseResult(false, _M0FP37xmatrix13protocol__mbt14voice__harness36parse__harness__action__result__jsonN8mismatchS36239);
   }
   const _bind$7 = _M0FP37xmatrix13protocol__mbt14voice__harness8obj__get(input, "exitCode");
   let exit_code;
@@ -102772,7 +103617,7 @@ function _M0FP37xmatrix13protocol__mbt14voice__harness36parse__harness__action__
     const _v = _Some;
     const _bind$8 = _M0FP37xmatrix13protocol__mbt14voice__harness13as__safe__int(_v, -9007199254740991, 9007199254740991);
     if (_bind$8 === undefined) {
-      return new _M0TP37xmatrix13protocol__mbt14voice__harness18MbtJsonParseResult(false, _M0FP37xmatrix13protocol__mbt14voice__harness36parse__harness__action__result__jsonN8mismatchS35988);
+      return new _M0TP37xmatrix13protocol__mbt14voice__harness18MbtJsonParseResult(false, _M0FP37xmatrix13protocol__mbt14voice__harness36parse__harness__action__result__jsonN8mismatchS36239);
     } else {
       const _Some$2 = _bind$8;
       const _n = _Some$2;
@@ -102792,10 +103637,10 @@ function _M0FP37xmatrix13protocol__mbt14voice__harness36parse__harness__action__
       if (_s.length <= 4096) {
         output_tail = _M0FP37xmatrix13protocol__mbt14voice__harness21harness__output__tail(_s);
       } else {
-        return new _M0TP37xmatrix13protocol__mbt14voice__harness18MbtJsonParseResult(false, _M0FP37xmatrix13protocol__mbt14voice__harness36parse__harness__action__result__jsonN8mismatchS35988);
+        return new _M0TP37xmatrix13protocol__mbt14voice__harness18MbtJsonParseResult(false, _M0FP37xmatrix13protocol__mbt14voice__harness36parse__harness__action__result__jsonN8mismatchS36239);
       }
     } else {
-      return new _M0TP37xmatrix13protocol__mbt14voice__harness18MbtJsonParseResult(false, _M0FP37xmatrix13protocol__mbt14voice__harness36parse__harness__action__result__jsonN8mismatchS35988);
+      return new _M0TP37xmatrix13protocol__mbt14voice__harness18MbtJsonParseResult(false, _M0FP37xmatrix13protocol__mbt14voice__harness36parse__harness__action__result__jsonN8mismatchS36239);
     }
   }
   const _bind$9 = _M0FP37xmatrix13protocol__mbt14voice__harness8obj__get(input, "item");
@@ -102809,14 +103654,14 @@ function _M0FP37xmatrix13protocol__mbt14voice__harness36parse__harness__action__
     const ids = _M0MPB3Map3MapGsbE(new _M0TPB9ArrayViewGUsbEE(_bind$10, 0, 0), undefined);
     const _bind$11 = _M0FP37xmatrix13protocol__mbt14voice__harness37parse__harness__inventory__item__json(_item_val, ids, shielded_surrogates);
     if (_bind$11 === undefined) {
-      return _M0FP37xmatrix13protocol__mbt14voice__harness36parse__harness__action__result__jsonN6recordS35985;
+      return _M0FP37xmatrix13protocol__mbt14voice__harness36parse__harness__action__result__jsonN6recordS36236;
     } else {
       const _Some$2 = _bind$11;
       const _x = _Some$2;
       const _id = _x._0;
       const _json_str = _x._1;
       if (!(_id === issued_preset_id) || (_json_str.length + 67 | 0) > 24576) {
-        return _M0FP37xmatrix13protocol__mbt14voice__harness36parse__harness__action__result__jsonN6recordS35984;
+        return _M0FP37xmatrix13protocol__mbt14voice__harness36parse__harness__action__result__jsonN6recordS36235;
       }
       item_json = _json_str;
     }
@@ -102830,11 +103675,11 @@ function _M0FP37xmatrix13protocol__mbt14voice__harness36parse__harness__action__
     const _inv_val = _Some;
     const _p = "refresh";
     if (!(issued_action === _p)) {
-      return _M0FP37xmatrix13protocol__mbt14voice__harness36parse__harness__action__result__jsonN6recordS35986;
+      return _M0FP37xmatrix13protocol__mbt14voice__harness36parse__harness__action__result__jsonN6recordS36237;
     } else {
       const _bind$11 = _M0FP37xmatrix13protocol__mbt14voice__harness37parse__harness__inventory__from__json(_inv_val, shielded_surrogates);
       if (_bind$11 === undefined) {
-        return _M0FP37xmatrix13protocol__mbt14voice__harness36parse__harness__action__result__jsonN6recordS35987;
+        return _M0FP37xmatrix13protocol__mbt14voice__harness36parse__harness__action__result__jsonN6recordS36238;
       } else {
         const _Some$2 = _bind$11;
         const _s = _Some$2;
@@ -103037,10 +103882,10 @@ function _M0FP37xmatrix13protocol__mbt14voice__harness26compare__harness__versio
         bv = 0;
       }
       if (av < bv) {
-        return _M0FP37xmatrix13protocol__mbt14voice__harness26compare__harness__versionsN6constrS36089;
+        return _M0FP37xmatrix13protocol__mbt14voice__harness26compare__harness__versionsN6constrS36340;
       }
       if (av > bv) {
-        return _M0FP37xmatrix13protocol__mbt14voice__harness26compare__harness__versionsN6constrS36090;
+        return _M0FP37xmatrix13protocol__mbt14voice__harness26compare__harness__versionsN6constrS36341;
       }
       _tmp$2 = i + 1 | 0;
       continue;
@@ -103048,13 +103893,13 @@ function _M0FP37xmatrix13protocol__mbt14voice__harness26compare__harness__versio
       break;
     }
   }
-  return _M0FP37xmatrix13protocol__mbt14voice__harness26compare__harness__versionsN6constrS36091;
+  return _M0FP37xmatrix13protocol__mbt14voice__harness26compare__harness__versionsN6constrS36342;
 }
 function _M0FP37xmatrix13protocol__mbt14voice__harness23harness__too__old__core(min_program, min_version, version) {
   if (version.length === 0) {
     return undefined;
   }
-  if (_M0IP016_24default__implPB2Eq10not__equalGOiE(_M0FP37xmatrix13protocol__mbt14voice__harness26compare__harness__versions(version, min_version), _M0FP37xmatrix13protocol__mbt14voice__harness23harness__too__old__coreN6constrS36105)) {
+  if (_M0IP016_24default__implPB2Eq10not__equalGOiE(_M0FP37xmatrix13protocol__mbt14voice__harness26compare__harness__versions(version, min_version), _M0FP37xmatrix13protocol__mbt14voice__harness23harness__too__old__coreN6constrS36356)) {
     return undefined;
   }
   return new _M0TP37xmatrix13protocol__mbt14voice__harness16MbtHarnessTooOld(min_program, version, min_version);
@@ -103179,13 +104024,13 @@ function _M0FP37xmatrix13protocol__mbt14voice__harness24parse__voice__role__json
       if (_x.$tag === 4) {
         const _String = _x;
         const _s = _String._0;
-        return _s === "user" || (_s === "developer" || _s === "assistant") ? new _M0DTPB6ResultGssE2Ok(_s) : _M0FP37xmatrix13protocol__mbt14voice__harness24parse__voice__role__jsonN6constrS36143;
+        return _s === "user" || (_s === "developer" || _s === "assistant") ? new _M0DTPB6ResultGssE2Ok(_s) : _M0FP37xmatrix13protocol__mbt14voice__harness24parse__voice__role__jsonN6constrS36394;
       } else {
         break _L;
       }
     }
   }
-  return _M0FP37xmatrix13protocol__mbt14voice__harness24parse__voice__role__jsonN6constrS36142;
+  return _M0FP37xmatrix13protocol__mbt14voice__harness24parse__voice__role__jsonN6constrS36393;
 }
 function _M0FP37xmatrix13protocol__mbt14voice__harness26parse__non__neg__int__json(v, max_v, label) {
   if (v === undefined) {
@@ -103231,7 +104076,7 @@ function _M0FP37xmatrix13protocol__mbt14voice__harness27parse__initial__items__j
       const _Array = _x;
       const _entries = _Array._0;
       if (_entries.len > 32) {
-        return _M0FP37xmatrix13protocol__mbt14voice__harness27parse__initial__items__jsonN6constrS36165;
+        return _M0FP37xmatrix13protocol__mbt14voice__harness27parse__initial__items__jsonN6constrS36416;
       }
       const out = new _M0TPB5ArrayGUssEE([], 0);
       const _bind$5 = _entries.len;
@@ -103244,7 +104089,7 @@ function _M0FP37xmatrix13protocol__mbt14voice__harness27parse__initial__items__j
           const _bind$7 = _M0FP37xmatrix13protocol__mbt14voice__harness14as__plain__obj(entry);
           let item;
           if (_bind$7 === undefined) {
-            return _M0FP37xmatrix13protocol__mbt14voice__harness27parse__initial__items__jsonN6constrS36166;
+            return _M0FP37xmatrix13protocol__mbt14voice__harness27parse__initial__items__jsonN6constrS36417;
           } else {
             const _Some$2 = _bind$7;
             item = _Some$2;
@@ -103278,7 +104123,7 @@ function _M0FP37xmatrix13protocol__mbt14voice__harness27parse__initial__items__j
       }
       return new _M0DTPB6ResultGORPB5ArrayGUssEEsE2Ok(out);
     } else {
-      return _M0FP37xmatrix13protocol__mbt14voice__harness27parse__initial__items__jsonN6constrS36167;
+      return _M0FP37xmatrix13protocol__mbt14voice__harness27parse__initial__items__jsonN6constrS36418;
     }
   }
 }
@@ -103292,7 +104137,7 @@ function _M0FP37xmatrix13protocol__mbt14voice__harness27parse__dynamic__tools__j
       const _Array = _x;
       const _entries = _Array._0;
       if (_entries.len > 24) {
-        return _M0FP37xmatrix13protocol__mbt14voice__harness27parse__dynamic__tools__jsonN6constrS36192;
+        return _M0FP37xmatrix13protocol__mbt14voice__harness27parse__dynamic__tools__jsonN6constrS36443;
       }
       const _bind$5 = [];
       const seen = _M0MPB3Map3MapGsbE(new _M0TPB9ArrayViewGUsbEE(_bind$5, 0, 0), undefined);
@@ -103307,7 +104152,7 @@ function _M0FP37xmatrix13protocol__mbt14voice__harness27parse__dynamic__tools__j
           const _bind$8 = _M0FP37xmatrix13protocol__mbt14voice__harness14as__plain__obj(entry);
           let item;
           if (_bind$8 === undefined) {
-            return _M0FP37xmatrix13protocol__mbt14voice__harness27parse__dynamic__tools__jsonN6constrS36193;
+            return _M0FP37xmatrix13protocol__mbt14voice__harness27parse__dynamic__tools__jsonN6constrS36444;
           } else {
             const _Some$2 = _bind$8;
             item = _Some$2;
@@ -103328,7 +104173,7 @@ function _M0FP37xmatrix13protocol__mbt14voice__harness27parse__dynamic__tools__j
                     _M0MPB3Map3setGsbE(seen, _s, true);
                     name = _s;
                   } else {
-                    return _M0FP37xmatrix13protocol__mbt14voice__harness27parse__dynamic__tools__jsonN6constrS36195;
+                    return _M0FP37xmatrix13protocol__mbt14voice__harness27parse__dynamic__tools__jsonN6constrS36446;
                   }
                 } else {
                   break _L$2;
@@ -103336,7 +104181,7 @@ function _M0FP37xmatrix13protocol__mbt14voice__harness27parse__dynamic__tools__j
               }
               break _L;
             }
-            return _M0FP37xmatrix13protocol__mbt14voice__harness27parse__dynamic__tools__jsonN6constrS36194;
+            return _M0FP37xmatrix13protocol__mbt14voice__harness27parse__dynamic__tools__jsonN6constrS36445;
           }
           const _bind$9 = _M0FP37xmatrix13protocol__mbt14voice__harness33bounded__non__empty__string__json(_M0FP37xmatrix13protocol__mbt14voice__harness8obj__get(item, "description"), 1024, "dynamic tool description");
           let desc;
@@ -103351,17 +104196,17 @@ function _M0FP37xmatrix13protocol__mbt14voice__harness27parse__dynamic__tools__j
           const _bind$10 = _M0FP37xmatrix13protocol__mbt14voice__harness8obj__get(item, "inputSchema");
           let schema_str;
           if (_bind$10 === undefined) {
-            return _M0FP37xmatrix13protocol__mbt14voice__harness27parse__dynamic__tools__jsonN6constrS36198;
+            return _M0FP37xmatrix13protocol__mbt14voice__harness27parse__dynamic__tools__jsonN6constrS36449;
           } else {
             const _Some$2 = _bind$10;
             const _schema_json = _Some$2;
             const _bind$11 = _M0FP37xmatrix13protocol__mbt14voice__harness14as__plain__obj(_schema_json);
             if (_bind$11 === undefined) {
-              return _M0FP37xmatrix13protocol__mbt14voice__harness27parse__dynamic__tools__jsonN6constrS36197;
+              return _M0FP37xmatrix13protocol__mbt14voice__harness27parse__dynamic__tools__jsonN6constrS36448;
             } else {
               const s = _M0FP37xmatrix13protocol__mbt14voice__harness19json__stringify__js(_schema_json);
               if (s.length > 4096) {
-                return _M0FP37xmatrix13protocol__mbt14voice__harness27parse__dynamic__tools__jsonN6constrS36196;
+                return _M0FP37xmatrix13protocol__mbt14voice__harness27parse__dynamic__tools__jsonN6constrS36447;
               }
               schema_str = s;
             }
@@ -103375,7 +104220,7 @@ function _M0FP37xmatrix13protocol__mbt14voice__harness27parse__dynamic__tools__j
       }
       return new _M0DTPB6ResultGORPB5ArrayGUsssEEsE2Ok(out);
     } else {
-      return _M0FP37xmatrix13protocol__mbt14voice__harness27parse__dynamic__tools__jsonN6constrS36199;
+      return _M0FP37xmatrix13protocol__mbt14voice__harness27parse__dynamic__tools__jsonN6constrS36450;
     }
   }
 }
@@ -103384,7 +104229,7 @@ function _M0FP37xmatrix13protocol__mbt14voice__harness26parse__voice__events__js
     const _Array = v;
     const _entries = _Array._0;
     if (_entries.len > 32) {
-      return _M0FP37xmatrix13protocol__mbt14voice__harness26parse__voice__events__jsonN6constrS36234;
+      return _M0FP37xmatrix13protocol__mbt14voice__harness26parse__voice__events__jsonN6constrS36485;
     }
     const out = new _M0TPB5ArrayGUlssOsOsEE([], 0);
     const _bind$5 = _entries.len;
@@ -103397,7 +104242,7 @@ function _M0FP37xmatrix13protocol__mbt14voice__harness26parse__voice__events__js
         const _bind$7 = _M0FP37xmatrix13protocol__mbt14voice__harness14as__plain__obj(entry);
         let item;
         if (_bind$7 === undefined) {
-          return _M0FP37xmatrix13protocol__mbt14voice__harness26parse__voice__events__jsonN6constrS36235;
+          return _M0FP37xmatrix13protocol__mbt14voice__harness26parse__voice__events__jsonN6constrS36486;
         } else {
           const _Some = _bind$7;
           item = _Some;
@@ -103417,7 +104262,7 @@ function _M0FP37xmatrix13protocol__mbt14voice__harness26parse__voice__events__js
                 if (_M0FP37xmatrix13protocol__mbt14voice__harness34is__codex__voice__event__kind__str(_s)) {
                   kind = _s;
                 } else {
-                  return _M0FP37xmatrix13protocol__mbt14voice__harness26parse__voice__events__jsonN6constrS36237;
+                  return _M0FP37xmatrix13protocol__mbt14voice__harness26parse__voice__events__jsonN6constrS36488;
                 }
               } else {
                 break _L$2;
@@ -103425,7 +104270,7 @@ function _M0FP37xmatrix13protocol__mbt14voice__harness26parse__voice__events__js
             }
             break _L;
           }
-          return _M0FP37xmatrix13protocol__mbt14voice__harness26parse__voice__events__jsonN6constrS36236;
+          return _M0FP37xmatrix13protocol__mbt14voice__harness26parse__voice__events__jsonN6constrS36487;
         }
         const _bind$8 = _M0FP37xmatrix13protocol__mbt14voice__harness26parse__non__neg__int__json(_M0FP37xmatrix13protocol__mbt14voice__harness8obj__get(item, "seq"), 9007199254740991, "event seq");
         let seq;
@@ -103478,10 +104323,10 @@ function _M0FP37xmatrix13protocol__mbt14voice__harness26parse__voice__events__js
             if (_M0FP37xmatrix13protocol__mbt14voice__harness21is__codex__tool__name(_s)) {
               tool = _s;
             } else {
-              return _M0FP37xmatrix13protocol__mbt14voice__harness26parse__voice__events__jsonN6constrS36238;
+              return _M0FP37xmatrix13protocol__mbt14voice__harness26parse__voice__events__jsonN6constrS36489;
             }
           } else {
-            return _M0FP37xmatrix13protocol__mbt14voice__harness26parse__voice__events__jsonN6constrS36239;
+            return _M0FP37xmatrix13protocol__mbt14voice__harness26parse__voice__events__jsonN6constrS36490;
           }
         }
         _M0MPC15array5Array4pushGRP37xmatrix13protocol__mbt11feed__cards17MbtAgentModelInfoE(out, { _0: seq, _1: kind, _2: text, _3: item_id, _4: tool });
@@ -103493,7 +104338,7 @@ function _M0FP37xmatrix13protocol__mbt14voice__harness26parse__voice__events__js
     }
     return new _M0DTPB6ResultGRPB5ArrayGUlssOsOsEEsE2Ok(out);
   } else {
-    return _M0FP37xmatrix13protocol__mbt14voice__harness26parse__voice__events__jsonN6constrS36240;
+    return _M0FP37xmatrix13protocol__mbt14voice__harness26parse__voice__events__jsonN6constrS36491;
   }
 }
 function _M0FP37xmatrix13protocol__mbt14voice__harness27parse__voice__catalog__json(v) {
@@ -103501,7 +104346,7 @@ function _M0FP37xmatrix13protocol__mbt14voice__harness27parse__voice__catalog__j
     const _Array = v;
     const _entries = _Array._0;
     if (_entries.len > 64) {
-      return _M0FP37xmatrix13protocol__mbt14voice__harness27parse__voice__catalog__jsonN6constrS36285;
+      return _M0FP37xmatrix13protocol__mbt14voice__harness27parse__voice__catalog__jsonN6constrS36536;
     }
     const _bind$5 = [];
     const seen = _M0MPB3Map3MapGsbE(new _M0TPB9ArrayViewGUsbEE(_bind$5, 0, 0), undefined);
@@ -103535,14 +104380,14 @@ function _M0FP37xmatrix13protocol__mbt14voice__harness27parse__voice__catalog__j
     }
     return new _M0DTPB6ResultGRPB5ArrayGsEsE2Ok(out);
   } else {
-    return _M0FP37xmatrix13protocol__mbt14voice__harness27parse__voice__catalog__jsonN6constrS36286;
+    return _M0FP37xmatrix13protocol__mbt14voice__harness27parse__voice__catalog__jsonN6constrS36537;
   }
 }
 function _M0FP37xmatrix13protocol__mbt14voice__harness37parse__codex__voice__preference__json(raw) {
   const _bind$5 = _M0FP37xmatrix13protocol__mbt14voice__harness21parse__sentinel__root(raw);
   let root;
   if (_bind$5 === undefined) {
-    return _M0FP37xmatrix13protocol__mbt14voice__harness37parse__codex__voice__preference__jsonN6recordS36303;
+    return _M0FP37xmatrix13protocol__mbt14voice__harness37parse__codex__voice__preference__jsonN6recordS36554;
   } else {
     const _Some = _bind$5;
     root = _Some;
@@ -103550,19 +104395,19 @@ function _M0FP37xmatrix13protocol__mbt14voice__harness37parse__codex__voice__pre
   const _bind$6 = _M0FP37xmatrix13protocol__mbt14voice__harness14as__plain__obj(root);
   let input;
   if (_bind$6 === undefined) {
-    return _M0FP37xmatrix13protocol__mbt14voice__harness37parse__codex__voice__preference__jsonN6recordS36304;
+    return _M0FP37xmatrix13protocol__mbt14voice__harness37parse__codex__voice__preference__jsonN6recordS36555;
   } else {
     const _Some = _bind$6;
     input = _Some;
   }
   const _bind$7 = _M0MPB3Map3getGsRPC14json4JsonE(input, "voice");
   if (_bind$7 === undefined) {
-    return _M0FP37xmatrix13protocol__mbt14voice__harness37parse__codex__voice__preference__jsonN6recordS36305;
+    return _M0FP37xmatrix13protocol__mbt14voice__harness37parse__codex__voice__preference__jsonN6recordS36556;
   } else {
     const _Some = _bind$7;
     const _x = _Some;
     if (_x.$tag === 0) {
-      return _M0FP37xmatrix13protocol__mbt14voice__harness37parse__codex__voice__preference__jsonN6recordS36306;
+      return _M0FP37xmatrix13protocol__mbt14voice__harness37parse__codex__voice__preference__jsonN6recordS36557;
     } else {
       const _bind$8 = _M0FP37xmatrix13protocol__mbt14voice__harness24parse__voice__name__json(_x, "voice name");
       if (_bind$8.$tag === 1) {
@@ -103586,7 +104431,7 @@ function _M0FP37xmatrix13protocol__mbt14voice__harness34parse__codex__voice__req
   const _bind$5 = _M0FP37xmatrix13protocol__mbt14voice__harness21parse__sentinel__root(raw);
   let root;
   if (_bind$5 === undefined) {
-    return _M0FP37xmatrix13protocol__mbt14voice__harness34parse__codex__voice__request__jsonN6recordS36323;
+    return _M0FP37xmatrix13protocol__mbt14voice__harness34parse__codex__voice__request__jsonN6recordS36574;
   } else {
     const _Some = _bind$5;
     root = _Some;
@@ -103594,7 +104439,7 @@ function _M0FP37xmatrix13protocol__mbt14voice__harness34parse__codex__voice__req
   const _bind$6 = _M0FP37xmatrix13protocol__mbt14voice__harness14as__plain__obj(root);
   let input;
   if (_bind$6 === undefined) {
-    return _M0FP37xmatrix13protocol__mbt14voice__harness34parse__codex__voice__request__jsonN6recordS36324;
+    return _M0FP37xmatrix13protocol__mbt14voice__harness34parse__codex__voice__request__jsonN6recordS36575;
   } else {
     const _Some = _bind$6;
     input = _Some;
@@ -103614,7 +104459,7 @@ function _M0FP37xmatrix13protocol__mbt14voice__harness34parse__codex__voice__req
           if (_M0FP37xmatrix13protocol__mbt14voice__harness29is__codex__voice__request__id(_s)) {
             request_id = _s;
           } else {
-            return _M0FP37xmatrix13protocol__mbt14voice__harness34parse__codex__voice__request__jsonN6recordS36326;
+            return _M0FP37xmatrix13protocol__mbt14voice__harness34parse__codex__voice__request__jsonN6recordS36577;
           }
         } else {
           break _L$2;
@@ -103622,7 +104467,7 @@ function _M0FP37xmatrix13protocol__mbt14voice__harness34parse__codex__voice__req
       }
       break _L;
     }
-    return _M0FP37xmatrix13protocol__mbt14voice__harness34parse__codex__voice__request__jsonN6recordS36325;
+    return _M0FP37xmatrix13protocol__mbt14voice__harness34parse__codex__voice__request__jsonN6recordS36576;
   }
   let session_id;
   _L$2: {
@@ -103639,7 +104484,7 @@ function _M0FP37xmatrix13protocol__mbt14voice__harness34parse__codex__voice__req
           if (_M0FP37xmatrix13protocol__mbt14voice__harness29is__codex__voice__session__id(_s)) {
             session_id = _s;
           } else {
-            return _M0FP37xmatrix13protocol__mbt14voice__harness34parse__codex__voice__request__jsonN6recordS36328;
+            return _M0FP37xmatrix13protocol__mbt14voice__harness34parse__codex__voice__request__jsonN6recordS36579;
           }
         } else {
           break _L$3;
@@ -103647,7 +104492,7 @@ function _M0FP37xmatrix13protocol__mbt14voice__harness34parse__codex__voice__req
       }
       break _L$2;
     }
-    return _M0FP37xmatrix13protocol__mbt14voice__harness34parse__codex__voice__request__jsonN6recordS36327;
+    return _M0FP37xmatrix13protocol__mbt14voice__harness34parse__codex__voice__request__jsonN6recordS36578;
   }
   let action;
   _L$3: {
@@ -103667,7 +104512,7 @@ function _M0FP37xmatrix13protocol__mbt14voice__harness34parse__codex__voice__req
       }
       break _L$3;
     }
-    return _M0FP37xmatrix13protocol__mbt14voice__harness34parse__codex__voice__request__jsonN6recordS36329;
+    return _M0FP37xmatrix13protocol__mbt14voice__harness34parse__codex__voice__request__jsonN6recordS36580;
   }
   const buf = _M0MPB13StringBuilder21StringBuilder_2einner(8);
   const _p = "{\"requestId\":";
@@ -103946,7 +104791,7 @@ function _M0FP37xmatrix13protocol__mbt14voice__harness34parse__codex__voice__req
         }
         break _L$4;
       }
-      return _M0FP37xmatrix13protocol__mbt14voice__harness34parse__codex__voice__request__jsonN6recordS36330;
+      return _M0FP37xmatrix13protocol__mbt14voice__harness34parse__codex__voice__request__jsonN6recordS36581;
     }
     const _bind$7 = _M0FP37xmatrix13protocol__mbt14voice__harness33bounded__non__empty__string__json(_M0FP37xmatrix13protocol__mbt14voice__harness8obj__get(input, "callId"), 128, "callId");
     let call_id;
@@ -104045,13 +104890,13 @@ function _M0FP37xmatrix13protocol__mbt14voice__harness34parse__codex__voice__req
     _M0IPB13StringBuilderPB6Logger11write__char(buf, 125);
     return new _M0TP37xmatrix13protocol__mbt14voice__harness18MbtJsonParseResult(true, buf.val);
   }
-  return _M0FP37xmatrix13protocol__mbt14voice__harness34parse__codex__voice__request__jsonN6recordS36331;
+  return _M0FP37xmatrix13protocol__mbt14voice__harness34parse__codex__voice__request__jsonN6recordS36582;
 }
 function _M0FP37xmatrix13protocol__mbt14voice__harness33parse__codex__voice__result__json(raw, has_expected, expected_session_id, expected_action) {
   const _bind$5 = _M0FP37xmatrix13protocol__mbt14voice__harness21parse__sentinel__root(raw);
   let root;
   if (_bind$5 === undefined) {
-    return _M0FP37xmatrix13protocol__mbt14voice__harness33parse__codex__voice__result__jsonN6recordS36466;
+    return _M0FP37xmatrix13protocol__mbt14voice__harness33parse__codex__voice__result__jsonN6recordS36717;
   } else {
     const _Some = _bind$5;
     root = _Some;
@@ -104059,7 +104904,7 @@ function _M0FP37xmatrix13protocol__mbt14voice__harness33parse__codex__voice__res
   const _bind$6 = _M0FP37xmatrix13protocol__mbt14voice__harness14as__plain__obj(root);
   let input;
   if (_bind$6 === undefined) {
-    return _M0FP37xmatrix13protocol__mbt14voice__harness33parse__codex__voice__result__jsonN6recordS36467;
+    return _M0FP37xmatrix13protocol__mbt14voice__harness33parse__codex__voice__result__jsonN6recordS36718;
   } else {
     const _Some = _bind$6;
     input = _Some;
@@ -104079,7 +104924,7 @@ function _M0FP37xmatrix13protocol__mbt14voice__harness33parse__codex__voice__res
           if (_M0FP37xmatrix13protocol__mbt14voice__harness29is__codex__voice__session__id(_s)) {
             session_id = _s;
           } else {
-            return _M0FP37xmatrix13protocol__mbt14voice__harness33parse__codex__voice__result__jsonN6recordS36469;
+            return _M0FP37xmatrix13protocol__mbt14voice__harness33parse__codex__voice__result__jsonN6recordS36720;
           }
         } else {
           break _L$2;
@@ -104087,7 +104932,7 @@ function _M0FP37xmatrix13protocol__mbt14voice__harness33parse__codex__voice__res
       }
       break _L;
     }
-    return _M0FP37xmatrix13protocol__mbt14voice__harness33parse__codex__voice__result__jsonN6recordS36468;
+    return _M0FP37xmatrix13protocol__mbt14voice__harness33parse__codex__voice__result__jsonN6recordS36719;
   }
   let action;
   _L$2: {
@@ -104104,7 +104949,7 @@ function _M0FP37xmatrix13protocol__mbt14voice__harness33parse__codex__voice__res
           if (_M0FP37xmatrix13protocol__mbt14voice__harness29is__codex__voice__action__str(_s)) {
             action = _s;
           } else {
-            return _M0FP37xmatrix13protocol__mbt14voice__harness33parse__codex__voice__result__jsonN6recordS36471;
+            return _M0FP37xmatrix13protocol__mbt14voice__harness33parse__codex__voice__result__jsonN6recordS36722;
           }
         } else {
           break _L$3;
@@ -104112,10 +104957,10 @@ function _M0FP37xmatrix13protocol__mbt14voice__harness33parse__codex__voice__res
       }
       break _L$2;
     }
-    return _M0FP37xmatrix13protocol__mbt14voice__harness33parse__codex__voice__result__jsonN6recordS36470;
+    return _M0FP37xmatrix13protocol__mbt14voice__harness33parse__codex__voice__result__jsonN6recordS36721;
   }
   if (has_expected && (!(session_id === expected_session_id) || !(action === expected_action))) {
-    return _M0FP37xmatrix13protocol__mbt14voice__harness33parse__codex__voice__result__jsonN6recordS36472;
+    return _M0FP37xmatrix13protocol__mbt14voice__harness33parse__codex__voice__result__jsonN6recordS36723;
   }
   let status;
   _L$3: {
@@ -104132,7 +104977,7 @@ function _M0FP37xmatrix13protocol__mbt14voice__harness33parse__codex__voice__res
           if (_M0FP37xmatrix13protocol__mbt14voice__harness37is__codex__voice__result__status__str(_s)) {
             status = _s;
           } else {
-            return _M0FP37xmatrix13protocol__mbt14voice__harness33parse__codex__voice__result__jsonN6recordS36474;
+            return _M0FP37xmatrix13protocol__mbt14voice__harness33parse__codex__voice__result__jsonN6recordS36725;
           }
         } else {
           break _L$4;
@@ -104140,7 +104985,7 @@ function _M0FP37xmatrix13protocol__mbt14voice__harness33parse__codex__voice__res
       }
       break _L$3;
     }
-    return _M0FP37xmatrix13protocol__mbt14voice__harness33parse__codex__voice__result__jsonN6recordS36473;
+    return _M0FP37xmatrix13protocol__mbt14voice__harness33parse__codex__voice__result__jsonN6recordS36724;
   }
   const _bind$7 = _M0FP37xmatrix13protocol__mbt14voice__harness8obj__get(input, "sdpAnswer");
   let sdp_answer;
@@ -104299,7 +105144,7 @@ function _M0FP37xmatrix13protocol__mbt14voice__harness33parse__codex__voice__res
         }
         break _L$4;
       }
-      return _M0FP37xmatrix13protocol__mbt14voice__harness33parse__codex__voice__result__jsonN6recordS36475;
+      return _M0FP37xmatrix13protocol__mbt14voice__harness33parse__codex__voice__result__jsonN6recordS36726;
     }
   }
   let _tmp$2;
@@ -104324,7 +105169,7 @@ function _M0FP37xmatrix13protocol__mbt14voice__harness33parse__codex__voice__res
     _tmp$2 = false;
   }
   if (_tmp$2) {
-    return _M0FP37xmatrix13protocol__mbt14voice__harness33parse__codex__voice__result__jsonN6recordS36476;
+    return _M0FP37xmatrix13protocol__mbt14voice__harness33parse__codex__voice__result__jsonN6recordS36727;
   }
   if (status === "events") {
     _L$4: {
@@ -104343,7 +105188,7 @@ function _M0FP37xmatrix13protocol__mbt14voice__harness33parse__codex__voice__res
         }
         break _L$4;
       }
-      return _M0FP37xmatrix13protocol__mbt14voice__harness33parse__codex__voice__result__jsonN6recordS36477;
+      return _M0FP37xmatrix13protocol__mbt14voice__harness33parse__codex__voice__result__jsonN6recordS36728;
     }
   }
   if (status === "voices") {
@@ -104359,7 +105204,7 @@ function _M0FP37xmatrix13protocol__mbt14voice__harness33parse__codex__voice__res
         }
         break _L$4;
       }
-      return _M0FP37xmatrix13protocol__mbt14voice__harness33parse__codex__voice__result__jsonN6recordS36478;
+      return _M0FP37xmatrix13protocol__mbt14voice__harness33parse__codex__voice__result__jsonN6recordS36729;
     }
   }
   let _tmp$3;
@@ -104370,11 +105215,11 @@ function _M0FP37xmatrix13protocol__mbt14voice__harness33parse__codex__voice__res
     _tmp$3 = false;
   }
   if (_tmp$3) {
-    return _M0FP37xmatrix13protocol__mbt14voice__harness33parse__codex__voice__result__jsonN6recordS36479;
+    return _M0FP37xmatrix13protocol__mbt14voice__harness33parse__codex__voice__result__jsonN6recordS36730;
   }
   if (status === "failed") {
     if (error_text === undefined) {
-      return _M0FP37xmatrix13protocol__mbt14voice__harness33parse__codex__voice__result__jsonN6recordS36480;
+      return _M0FP37xmatrix13protocol__mbt14voice__harness33parse__codex__voice__result__jsonN6recordS36731;
     }
   }
   const buf = _M0MPB13StringBuilder21StringBuilder_2einner(8);
@@ -109652,7 +110497,7 @@ function _M0FP37xmatrix13protocol__mbt17workspace__import17capitalize__first(s) 
   }
   return buf.val;
 }
-function _M0FP37xmatrix13protocol__mbt17workspace__import32extract__t3__tables__into__storeN16ingest__projectsS38204(projects_by_id, rows) {
+function _M0FP37xmatrix13protocol__mbt17workspace__import32extract__t3__tables__into__storeN16ingest__projectsS38455(projects_by_id, rows) {
   const _bind$5 = rows.len;
   const _bind$6 = rows.buf;
   let _tmp$2 = 0;
@@ -109686,7 +110531,7 @@ function _M0FP37xmatrix13protocol__mbt17workspace__import32extract__t3__tables__
     }
   }
 }
-function _M0FP37xmatrix13protocol__mbt17workspace__import32extract__t3__tables__into__storeN15ingest__threadsS38205(_env, rows, skip_existing) {
+function _M0FP37xmatrix13protocol__mbt17workspace__import32extract__t3__tables__into__storeN15ingest__threadsS38456(_env, rows, skip_existing) {
   const projects_by_id = _env._1;
   const threads_by_id = _env._0;
   const _bind$5 = [];
@@ -109760,7 +110605,7 @@ function _M0FP37xmatrix13protocol__mbt17workspace__import32extract__t3__tables__
   }
   return added;
 }
-function _M0FP37xmatrix13protocol__mbt17workspace__import32extract__t3__tables__into__storeN16ingest__messagesS38206(_env, rows, allowed_thread_ids) {
+function _M0FP37xmatrix13protocol__mbt17workspace__import32extract__t3__tables__into__storeN16ingest__messagesS38457(_env, rows, allowed_thread_ids) {
   const lookup = _env._1;
   const threads_by_id = _env._0;
   let idx = 0;
@@ -110003,32 +110848,32 @@ function _M0FP37xmatrix13protocol__mbt17workspace__import32extract__t3__tables__
   const _env$2 = { _0: threads_by_id, _1: lookup };
   const prev_count = threads_by_id.size;
   const has_v2 = v2_thread_rows.len > 0 || v2_message_rows.len > 0;
-  _M0FP37xmatrix13protocol__mbt17workspace__import32extract__t3__tables__into__storeN16ingest__projectsS38204(projects_by_id, v2_project_rows);
-  _M0FP37xmatrix13protocol__mbt17workspace__import32extract__t3__tables__into__storeN16ingest__projectsS38204(projects_by_id, v1_project_rows);
+  _M0FP37xmatrix13protocol__mbt17workspace__import32extract__t3__tables__into__storeN16ingest__projectsS38455(projects_by_id, v2_project_rows);
+  _M0FP37xmatrix13protocol__mbt17workspace__import32extract__t3__tables__into__storeN16ingest__projectsS38455(projects_by_id, v1_project_rows);
   if (has_v2) {
-    const added_v2_threads = _M0FP37xmatrix13protocol__mbt17workspace__import32extract__t3__tables__into__storeN15ingest__threadsS38205(_env, v2_thread_rows, true);
+    const added_v2_threads = _M0FP37xmatrix13protocol__mbt17workspace__import32extract__t3__tables__into__storeN15ingest__threadsS38456(_env, v2_thread_rows, true);
     const v2_allowed = prev_count > 0 ? added_v2_threads : undefined;
-    _M0FP37xmatrix13protocol__mbt17workspace__import32extract__t3__tables__into__storeN16ingest__messagesS38206(_env$2, v2_message_rows, v2_allowed);
-    const extra_v1_threads = _M0FP37xmatrix13protocol__mbt17workspace__import32extract__t3__tables__into__storeN15ingest__threadsS38205(_env, v1_thread_rows, true);
+    _M0FP37xmatrix13protocol__mbt17workspace__import32extract__t3__tables__into__storeN16ingest__messagesS38457(_env$2, v2_message_rows, v2_allowed);
+    const extra_v1_threads = _M0FP37xmatrix13protocol__mbt17workspace__import32extract__t3__tables__into__storeN15ingest__threadsS38456(_env, v1_thread_rows, true);
     if (extra_v1_threads.size > 0) {
-      _M0FP37xmatrix13protocol__mbt17workspace__import32extract__t3__tables__into__storeN16ingest__messagesS38206(_env$2, v1_message_rows, extra_v1_threads);
+      _M0FP37xmatrix13protocol__mbt17workspace__import32extract__t3__tables__into__storeN16ingest__messagesS38457(_env$2, v1_message_rows, extra_v1_threads);
       return;
     } else {
       if (v2_message_rows.len === 0 && (v1_message_rows.len > 0 && added_v2_threads.size > 0)) {
-        _M0FP37xmatrix13protocol__mbt17workspace__import32extract__t3__tables__into__storeN16ingest__messagesS38206(_env$2, v1_message_rows, added_v2_threads);
+        _M0FP37xmatrix13protocol__mbt17workspace__import32extract__t3__tables__into__storeN16ingest__messagesS38457(_env$2, v1_message_rows, added_v2_threads);
         return;
       } else {
         return;
       }
     }
   } else {
-    const added_v1_threads = _M0FP37xmatrix13protocol__mbt17workspace__import32extract__t3__tables__into__storeN15ingest__threadsS38205(_env, v1_thread_rows, true);
+    const added_v1_threads = _M0FP37xmatrix13protocol__mbt17workspace__import32extract__t3__tables__into__storeN15ingest__threadsS38456(_env, v1_thread_rows, true);
     if (prev_count === 0) {
-      _M0FP37xmatrix13protocol__mbt17workspace__import32extract__t3__tables__into__storeN16ingest__messagesS38206(_env$2, v1_message_rows, undefined);
+      _M0FP37xmatrix13protocol__mbt17workspace__import32extract__t3__tables__into__storeN16ingest__messagesS38457(_env$2, v1_message_rows, undefined);
       return;
     } else {
       if (added_v1_threads.size > 0) {
-        _M0FP37xmatrix13protocol__mbt17workspace__import32extract__t3__tables__into__storeN16ingest__messagesS38206(_env$2, v1_message_rows, added_v1_threads);
+        _M0FP37xmatrix13protocol__mbt17workspace__import32extract__t3__tables__into__storeN16ingest__messagesS38457(_env$2, v1_message_rows, added_v1_threads);
         return;
       } else {
         return;
@@ -110066,7 +110911,7 @@ function _M0FP37xmatrix13protocol__mbt17workspace__import18has__sqlite__magic(by
   while (true) {
     const i = _tmp$2;
     if (i < 16) {
-      if ((i >>> 0 < bytes.length ? bytes[i] : $oob()) !== (i >>> 0 < _M0FP37xmatrix13protocol__mbt17workspace__import18has__sqlite__magicN5magicS38350.length ? _M0FP37xmatrix13protocol__mbt17workspace__import18has__sqlite__magicN5magicS38350[i] : $oob())) {
+      if ((i >>> 0 < bytes.length ? bytes[i] : $oob()) !== (i >>> 0 < _M0FP37xmatrix13protocol__mbt17workspace__import18has__sqlite__magicN5magicS38601.length ? _M0FP37xmatrix13protocol__mbt17workspace__import18has__sqlite__magicN5magicS38601[i] : $oob())) {
         return false;
       }
       _tmp$2 = i + 1 | 0;
@@ -110434,10 +111279,10 @@ function _M0FP37xmatrix13protocol__mbt17workspace__import22decode__sqlite__recor
                       body_pos = body_pos + 8 | 0;
                     } else {
                       if (BigInt.asUintN(64, st) === BigInt.asUintN(64, 8n)) {
-                        _M0MPC15array5Array4pushGRP37xmatrix13protocol__mbt11feed__cards17MbtAgentModelInfoE(values, _M0FP37xmatrix13protocol__mbt17workspace__import22decode__sqlite__recordN6constrS38450);
+                        _M0MPC15array5Array4pushGRP37xmatrix13protocol__mbt11feed__cards17MbtAgentModelInfoE(values, _M0FP37xmatrix13protocol__mbt17workspace__import22decode__sqlite__recordN6constrS38701);
                       } else {
                         if (BigInt.asUintN(64, st) === BigInt.asUintN(64, 9n)) {
-                          _M0MPC15array5Array4pushGRP37xmatrix13protocol__mbt11feed__cards17MbtAgentModelInfoE(values, _M0FP37xmatrix13protocol__mbt17workspace__import22decode__sqlite__recordN6constrS38451);
+                          _M0MPC15array5Array4pushGRP37xmatrix13protocol__mbt11feed__cards17MbtAgentModelInfoE(values, _M0FP37xmatrix13protocol__mbt17workspace__import22decode__sqlite__recordN6constrS38702);
                         } else {
                           let _tmp$3;
                           if (BigInt.asIntN(64, st) >= BigInt.asIntN(64, 12n)) {
@@ -111410,7 +112255,7 @@ function _M0FP37xmatrix13protocol__mbt17workspace__import30render__orca__ordered
   }
   return _M0FP37xmatrix13protocol__mbt17workspace__import10join__strs(blocks, "\n\n");
 }
-function _M0FP37xmatrix13protocol__mbt17workspace__import24parse__orca__export__mbtN27ingest__agent__read__resultS38811(_env, read_rec, fallback_idx, fallback_project) {
+function _M0FP37xmatrix13protocol__mbt17workspace__import24parse__orca__export__mbtN27ingest__agent__read__resultS39062(_env, read_rec, fallback_idx, fallback_project) {
   const drafts = _env._7;
   const lookup = _env._6;
   const warnings = _env._5;
@@ -111484,7 +112329,7 @@ function _M0FP37xmatrix13protocol__mbt17workspace__import24parse__orca__export__
   _string_builder$2.val = `${_string_builder$2.val}${_p$2}`;
   _M0MPC15array5Array4pushGRP37xmatrix13protocol__mbt11feed__cards17MbtAgentModelInfoE(drafts, new _M0TP37xmatrix13protocol__mbt17workspace__import9DraftPage(_tmp$2, parent_source_key, _string_builder$2.val, title, _M0FP37xmatrix13protocol__mbt17workspace__import30render__orca__ordered__entries(entries, limited, dir, lookup), "page", new _M0TPB5ArrayGsE([], 0)));
 }
-function _M0FP37xmatrix13protocol__mbt17workspace__import24parse__orca__export__mbtN26ingest__conversation__listS38812(_env, list, container_project, key_suffix) {
+function _M0FP37xmatrix13protocol__mbt17workspace__import24parse__orca__export__mbtN26ingest__conversation__listS39063(_env, list, container_project, key_suffix) {
   const drafts = _env._7;
   const lookup = _env._6;
   const group_keys = _env._5;
@@ -111512,7 +112357,7 @@ function _M0FP37xmatrix13protocol__mbt17workspace__import24parse__orca__export__
         const _bind$6 = _M0FP37xmatrix13protocol__mbt17workspace__import15as__json__array(_M0FP37xmatrix13protocol__mbt17workspace__import9json__get(conv, "entries"));
         if (_bind$6 === undefined) {
         } else {
-          _M0FP37xmatrix13protocol__mbt17workspace__import24parse__orca__export__mbtN27ingest__agent__read__resultS38811(_env$2, conv, i, container_project);
+          _M0FP37xmatrix13protocol__mbt17workspace__import24parse__orca__export__mbtN27ingest__agent__read__resultS39062(_env$2, conv, i, container_project);
           break _L;
         }
         const raw_cid = _M0FP37xmatrix13protocol__mbt17workspace__import13first__string(conv, new _M0TPB5ArrayGsE(["orcaSessionId", "id", "sessionId", "session_id", "conversationId"], 5));
@@ -111584,7 +112429,7 @@ function _M0FP37xmatrix13protocol__mbt17workspace__import24parse__orca__export__
     }
   }
 }
-function _M0FP37xmatrix13protocol__mbt17workspace__import24parse__orca__export__mbtN16ingest__worktreeS38813(_env, wt_rec, wt_idx, fallback_project) {
+function _M0FP37xmatrix13protocol__mbt17workspace__import24parse__orca__export__mbtN16ingest__worktreeS39064(_env, wt_rec, wt_idx, fallback_project) {
   const drafts = _env._7;
   const lookup = _env._6;
   const group_keys = _env._5;
@@ -111882,7 +112727,7 @@ function _M0FP37xmatrix13protocol__mbt17workspace__import24parse__orca__export__
     const _p = "wt-";
     _string_builder.val = `${_string_builder.val}${_p}`;
     _M0MPB13StringBuilder13write__objectGiE(_string_builder, wt_idx);
-    _M0FP37xmatrix13protocol__mbt17workspace__import24parse__orca__export__mbtN26ingest__conversation__listS38812(_env$2, _convs, nested_proj, _string_builder.val);
+    _M0FP37xmatrix13protocol__mbt17workspace__import24parse__orca__export__mbtN26ingest__conversation__listS39063(_env$2, _convs, nested_proj, _string_builder.val);
     return;
   }
 }
@@ -112015,7 +112860,7 @@ function _M0FP37xmatrix13protocol__mbt17workspace__import24parse__orca__export__
           if (_bind$12 === undefined) {
           } else {
             handled = true;
-            _M0FP37xmatrix13protocol__mbt17workspace__import24parse__orca__export__mbtN27ingest__agent__read__resultS38811(_env, rec, idx, container_project);
+            _M0FP37xmatrix13protocol__mbt17workspace__import24parse__orca__export__mbtN27ingest__agent__read__resultS39062(_env, rec, idx, container_project);
           }
           const _bind$13 = _M0FP37xmatrix13protocol__mbt17workspace__import15as__json__array(_M0FP37xmatrix13protocol__mbt17workspace__import9json__get(rec, "worktrees"));
           if (_bind$13 === undefined) {
@@ -112035,7 +112880,7 @@ function _M0FP37xmatrix13protocol__mbt17workspace__import24parse__orca__export__
                 } else {
                   const _Some$2 = _bind$14;
                   const _wt = _Some$2;
-                  _M0FP37xmatrix13protocol__mbt17workspace__import24parse__orca__export__mbtN16ingest__worktreeS38813(_env$3, _wt, (Math.imul(idx, 100) | 0) + w | 0, container_project);
+                  _M0FP37xmatrix13protocol__mbt17workspace__import24parse__orca__export__mbtN16ingest__worktreeS39064(_env$3, _wt, (Math.imul(idx, 100) | 0) + w | 0, container_project);
                 }
                 _tmp$5 = w + 1 | 0;
                 continue;
@@ -112060,13 +112905,13 @@ function _M0FP37xmatrix13protocol__mbt17workspace__import24parse__orca__export__
           if (explicit_wt === undefined) {
             if (is_top_level_wt) {
               handled = true;
-              _M0FP37xmatrix13protocol__mbt17workspace__import24parse__orca__export__mbtN16ingest__worktreeS38813(_env$3, rec, idx, container_project);
+              _M0FP37xmatrix13protocol__mbt17workspace__import24parse__orca__export__mbtN16ingest__worktreeS39064(_env$3, rec, idx, container_project);
             }
           } else {
             const _Some = explicit_wt;
             const _ewt = _Some;
             handled = true;
-            _M0FP37xmatrix13protocol__mbt17workspace__import24parse__orca__export__mbtN16ingest__worktreeS38813(_env$3, _ewt, idx, container_project);
+            _M0FP37xmatrix13protocol__mbt17workspace__import24parse__orca__export__mbtN16ingest__worktreeS39064(_env$3, _ewt, idx, container_project);
           }
           if (!is_top_level_wt) {
             const _bind$14 = _M0FP37xmatrix13protocol__mbt17workspace__import15as__json__array(_M0FP37xmatrix13protocol__mbt17workspace__import9json__get(rec, "conversations"));
@@ -112095,7 +112940,7 @@ function _M0FP37xmatrix13protocol__mbt17workspace__import24parse__orca__export__
               const _p = "c-";
               _string_builder.val = `${_string_builder.val}${_p}`;
               _M0MPB13StringBuilder13write__objectGiE(_string_builder, idx);
-              _M0FP37xmatrix13protocol__mbt17workspace__import24parse__orca__export__mbtN26ingest__conversation__listS38812(_env$2, _list, _tmp$5, _string_builder.val);
+              _M0FP37xmatrix13protocol__mbt17workspace__import24parse__orca__export__mbtN26ingest__conversation__listS39063(_env$2, _list, _tmp$5, _string_builder.val);
             }
           }
           if (!handled) {
@@ -112119,7 +112964,7 @@ function _M0FP37xmatrix13protocol__mbt17workspace__import24parse__orca__export__
               const _p = "single-";
               _string_builder.val = `${_string_builder.val}${_p}`;
               _M0MPB13StringBuilder13write__objectGiE(_string_builder, idx);
-              _M0FP37xmatrix13protocol__mbt17workspace__import24parse__orca__export__mbtN26ingest__conversation__listS38812(_env$2, _tmp$5, _tmp$6, _string_builder.val);
+              _M0FP37xmatrix13protocol__mbt17workspace__import24parse__orca__export__mbtN26ingest__conversation__listS39063(_env$2, _tmp$5, _tmp$6, _string_builder.val);
             }
           }
           _tmp$4 = idx + 1 | 0;
@@ -115169,8 +116014,8 @@ function _M0FP37xmatrix13protocol__mbt17workspace__import19write__u32__le__hex(b
       const byte_val = word >>> (Math.imul(b_idx, 8) | 0) & 255;
       const hi = byte_val >> 4 & 15;
       const lo = byte_val & 15;
-      _M0IPB13StringBuilderPB6Logger11write__char(buf, hi >>> 0 < _M0FP37xmatrix13protocol__mbt17workspace__import19write__u32__le__hexN10hex__charsS39856.length ? _M0FP37xmatrix13protocol__mbt17workspace__import19write__u32__le__hexN10hex__charsS39856.charCodeAt(hi) : $oob());
-      _M0IPB13StringBuilderPB6Logger11write__char(buf, lo >>> 0 < _M0FP37xmatrix13protocol__mbt17workspace__import19write__u32__le__hexN10hex__charsS39856.length ? _M0FP37xmatrix13protocol__mbt17workspace__import19write__u32__le__hexN10hex__charsS39856.charCodeAt(lo) : $oob());
+      _M0IPB13StringBuilderPB6Logger11write__char(buf, hi >>> 0 < _M0FP37xmatrix13protocol__mbt17workspace__import19write__u32__le__hexN10hex__charsS40107.length ? _M0FP37xmatrix13protocol__mbt17workspace__import19write__u32__le__hexN10hex__charsS40107.charCodeAt(hi) : $oob());
+      _M0IPB13StringBuilderPB6Logger11write__char(buf, lo >>> 0 < _M0FP37xmatrix13protocol__mbt17workspace__import19write__u32__le__hexN10hex__charsS40107.length ? _M0FP37xmatrix13protocol__mbt17workspace__import19write__u32__le__hexN10hex__charsS40107.charCodeAt(lo) : $oob());
       _tmp$2 = b_idx + 1 | 0;
       continue;
     } else {
@@ -115672,18 +116517,18 @@ function _M0FP37xmatrix13protocol__mbt17workspace__import35parse__docx__xml__to_
         if (_M0FP37xmatrix13protocol__mbt17workspace__import18has__tag__open__ci(paragraph, "w:hyperlink")) {
           const lower_p = _M0FP37xmatrix13protocol__mbt17workspace__import14to__lower__str(paragraph);
           let cursor = 0;
-          let hit = _M0FP37xmatrix13protocol__mbt17workspace__import15index__of__from(lower_p, _M0FP37xmatrix13protocol__mbt17workspace__import35parse__docx__xml__to__markdown__mbtN12open__needleS40017, 0);
+          let hit = _M0FP37xmatrix13protocol__mbt17workspace__import15index__of__from(lower_p, _M0FP37xmatrix13protocol__mbt17workspace__import35parse__docx__xml__to__markdown__mbtN12open__needleS40268, 0);
           const parts = new _M0TPB5ArrayGsE([], 0);
           const plen = paragraph.length;
           while (true) {
             if (hit >= 0) {
-              const after = hit + _M0FP37xmatrix13protocol__mbt17workspace__import35parse__docx__xml__to__markdown__mbtN12open__needleS40017.length | 0;
+              const after = hit + _M0FP37xmatrix13protocol__mbt17workspace__import35parse__docx__xml__to__markdown__mbtN12open__needleS40268.length | 0;
               if (after < plen && !_M0FP37xmatrix13protocol__mbt17workspace__import15is__ascii__word(after >>> 0 < lower_p.length ? lower_p.charCodeAt(after) : $oob())) {
                 const gt = _M0FP37xmatrix13protocol__mbt17workspace__import21index__of__char__from(paragraph, 62, after);
                 if (gt < 0) {
                   break;
                 }
-                const close_pos = _M0FP37xmatrix13protocol__mbt17workspace__import15index__of__from(lower_p, _M0FP37xmatrix13protocol__mbt17workspace__import35parse__docx__xml__to__markdown__mbtN13close__needleS40018, gt + 1 | 0);
+                const close_pos = _M0FP37xmatrix13protocol__mbt17workspace__import15index__of__from(lower_p, _M0FP37xmatrix13protocol__mbt17workspace__import35parse__docx__xml__to__markdown__mbtN13close__needleS40269, gt + 1 | 0);
                 if (close_pos < 0) {
                   break;
                 }
@@ -115717,10 +116562,10 @@ function _M0FP37xmatrix13protocol__mbt17workspace__import35parse__docx__xml__to_
                   _tmp$3 = label;
                 }
                 _M0MPC15array5Array4pushGRP37xmatrix13protocol__mbt11feed__cards17MbtAgentModelInfoE(parts, _tmp$3);
-                cursor = close_pos + _M0FP37xmatrix13protocol__mbt17workspace__import35parse__docx__xml__to__markdown__mbtN13close__needleS40018.length | 0;
-                hit = _M0FP37xmatrix13protocol__mbt17workspace__import15index__of__from(lower_p, _M0FP37xmatrix13protocol__mbt17workspace__import35parse__docx__xml__to__markdown__mbtN12open__needleS40017, cursor);
+                cursor = close_pos + _M0FP37xmatrix13protocol__mbt17workspace__import35parse__docx__xml__to__markdown__mbtN13close__needleS40269.length | 0;
+                hit = _M0FP37xmatrix13protocol__mbt17workspace__import15index__of__from(lower_p, _M0FP37xmatrix13protocol__mbt17workspace__import35parse__docx__xml__to__markdown__mbtN12open__needleS40268, cursor);
               } else {
-                hit = _M0FP37xmatrix13protocol__mbt17workspace__import15index__of__from(lower_p, _M0FP37xmatrix13protocol__mbt17workspace__import35parse__docx__xml__to__markdown__mbtN12open__needleS40017, after);
+                hit = _M0FP37xmatrix13protocol__mbt17workspace__import15index__of__from(lower_p, _M0FP37xmatrix13protocol__mbt17workspace__import35parse__docx__xml__to__markdown__mbtN12open__needleS40268, after);
               }
               continue;
             } else {
@@ -116702,7 +117547,7 @@ function _M0FP37xmatrix13protocol__mbt16protocol__bundle79runtime__contracts____
   return _M0FP37xmatrix13protocol__mbt18runtime__contracts57parse__human__workspace__resource__changed__message__json(raw_json);
 }
 function _M0FP37xmatrix13protocol__mbt16protocol__bundle58runtime__contracts____machine__daemon__contract__constants() {
-  return _M0FP37xmatrix13protocol__mbt18runtime__contracts36machine__daemon__contract__constantsN6recordS33538;
+  return _M0FP37xmatrix13protocol__mbt18runtime__contracts36machine__daemon__contract__constantsN6recordS33789;
 }
 function _M0FP37xmatrix13protocol__mbt16protocol__bundle58runtime__contracts____agent__instance__contract__constants() {
   return _M0FP37xmatrix13protocol__mbt18runtime__contracts36agent__instance__contract__constants();
@@ -116721,6 +117566,72 @@ function _M0FP37xmatrix13protocol__mbt16protocol__bundle49runtime__contracts____
 }
 function _M0FP37xmatrix13protocol__mbt16protocol__bundle49runtime__contracts____server__error__report__json(event_json) {
   return _M0FP37xmatrix13protocol__mbt18runtime__contracts27server__error__report__json(event_json);
+}
+function _M0FP37xmatrix13protocol__mbt16protocol__bundle44protocol__models____canonical__human__handle(handle) {
+  return _M0FP37xmatrix13protocol__mbt16protocol__models24canonical__human__handle(handle);
+}
+function _M0FP37xmatrix13protocol__mbt16protocol__bundle47protocol__models____is__reserved__human__handle(handle) {
+  return _M0FP37xmatrix13protocol__mbt16protocol__models27is__reserved__human__handle(handle);
+}
+function _M0FP37xmatrix13protocol__mbt16protocol__bundle42protocol__models____human__handle__refusal(value) {
+  return _M0FP37xmatrix13protocol__mbt16protocol__models22human__handle__refusal(value);
+}
+function _M0FP37xmatrix13protocol__mbt16protocol__bundle49protocol__models____human__display__name__refusal(value) {
+  return _M0FP37xmatrix13protocol__mbt16protocol__models29human__display__name__refusal(value);
+}
+function _M0FP37xmatrix13protocol__mbt16protocol__bundle57protocol__models____is__unusable__human__identity__source(displayName) {
+  return _M0FP37xmatrix13protocol__mbt16protocol__models37is__unusable__human__identity__source(displayName);
+}
+function _M0FP37xmatrix13protocol__mbt16protocol__bundle42protocol__models____suggest__human__handle(displayName) {
+  return _M0FP37xmatrix13protocol__mbt16protocol__models22suggest__human__handle(displayName);
+}
+function _M0FP37xmatrix13protocol__mbt16protocol__bundle44protocol__models____neutral__human__identity(shortCode) {
+  return _M0FP37xmatrix13protocol__mbt16protocol__models24neutral__human__identity(shortCode);
+}
+function _M0FP37xmatrix13protocol__mbt16protocol__bundle46protocol__models____human__handle__short__code(userId) {
+  return _M0FP37xmatrix13protocol__mbt16protocol__models26human__handle__short__code(userId);
+}
+function _M0FP37xmatrix13protocol__mbt16protocol__bundle48protocol__models____is__placeholder__human__name(displayName, userId) {
+  return _M0FP37xmatrix13protocol__mbt16protocol__models28is__placeholder__human__name(displayName, userId);
+}
+function _M0FP37xmatrix13protocol__mbt16protocol__bundle51protocol__models____human__handle__mint__candidates(displayName, userId) {
+  return _M0FP37xmatrix13protocol__mbt16protocol__models31human__handle__mint__candidates(displayName, userId);
+}
+function _M0FP37xmatrix13protocol__mbt16protocol__bundle45protocol__models____human__avatar__mime__type(value) {
+  return _M0FP37xmatrix13protocol__mbt16protocol__models25human__avatar__mime__type(value);
+}
+function _M0FP37xmatrix13protocol__mbt16protocol__bundle44protocol__models____human__avatar__extension(mimeType) {
+  return _M0FP37xmatrix13protocol__mbt16protocol__models24human__avatar__extension(mimeType);
+}
+function _M0FP37xmatrix13protocol__mbt16protocol__bundle63protocol__models____human__avatar__mime__type__for__object__key(key) {
+  return _M0FP37xmatrix13protocol__mbt16protocol__models43human__avatar__mime__type__for__object__key(key);
+}
+function _M0FP37xmatrix13protocol__mbt16protocol__bundle46protocol__models____human__avatar__object__key(userId, contentHash, mimeType) {
+  return _M0FP37xmatrix13protocol__mbt16protocol__models26human__avatar__object__key(userId, contentHash, mimeType);
+}
+function _M0FP37xmatrix13protocol__mbt16protocol__bundle51protocol__models____is__human__avatar__object__path(value) {
+  return _M0FP37xmatrix13protocol__mbt16protocol__models31is__human__avatar__object__path(value);
+}
+function _M0FP37xmatrix13protocol__mbt16protocol__bundle59protocol__models____human__avatar__bytes__match__mime__type(bytes, mimeType) {
+  return _M0FP37xmatrix13protocol__mbt16protocol__models39human__avatar__bytes__match__mime__type(bytes, mimeType);
+}
+function _M0FP37xmatrix13protocol__mbt16protocol__bundle48protocol__models____is__valid__message__position(value) {
+  return _M0FP37xmatrix13protocol__mbt16protocol__models28is__valid__message__position(value);
+}
+function _M0FP37xmatrix13protocol__mbt16protocol__bundle37protocol__models____compare__bytewise(left, right) {
+  return _M0FP37xmatrix13protocol__mbt16protocol__models17compare__bytewise(left, right);
+}
+function _M0FP37xmatrix13protocol__mbt16protocol__bundle46protocol__models____compare__message__position(leftPosition, leftMessageId, rightPosition, rightMessageId) {
+  return _M0FP37xmatrix13protocol__mbt16protocol__models26compare__message__position(leftPosition, leftMessageId, rightPosition, rightMessageId);
+}
+function _M0FP37xmatrix13protocol__mbt16protocol__bundle46protocol__models____message__position__between(lo, hi, maxLength) {
+  return _M0FP37xmatrix13protocol__mbt16protocol__models26message__position__between(lo, hi, maxLength);
+}
+function _M0FP37xmatrix13protocol__mbt16protocol__bundle53protocol__models____diagnostics__regime__for__country(country) {
+  return _M0FP37xmatrix13protocol__mbt16protocol__models33diagnostics__regime__for__country(country);
+}
+function _M0FP37xmatrix13protocol__mbt16protocol__bundle41protocol__models____diagnostics__decision(build, hasConsent, accountRegime, requestRegime, hasChoice, choice, consentAgeMs, privacySignal) {
+  return _M0FP37xmatrix13protocol__mbt16protocol__models21diagnostics__decision(build, hasConsent, accountRegime, requestRegime, hasChoice, choice, consentAgeMs, privacySignal);
 }
 function _M0FP37xmatrix13protocol__mbt16protocol__bundle39preview____page__body__safety__max__mib() {
   return 16;
@@ -118096,5 +119007,5 @@ function _M0FP37xmatrix13protocol__mbt16protocol__bundle43authority__mentions___
 function _M0FP37xmatrix13protocol__mbt16protocol__bundle63authority__mentions____parse__launch__parameter__evidence__json(raw) {
   return _M0FP37xmatrix13protocol__mbt19authority__mentions40parse__launch__parameter__evidence__json(raw);
 }
-export { _M0FP37xmatrix13protocol__mbt16protocol__bundle48workspace__import____extract__frontmatter__title as extractFrontmatterTitle, _M0FP37xmatrix13protocol__mbt16protocol__bundle49workspace__import____extract__first__markdown__h1 as extractFirstMarkdownH1, _M0FP37xmatrix13protocol__mbt16protocol__bundle39workspace__import____html__to__markdown as htmlToMarkdown, _M0FP37xmatrix13protocol__mbt16protocol__bundle49workspace__import____parse__obsidian__export__mbt as parseObsidianExportMbt, _M0FP37xmatrix13protocol__mbt16protocol__bundle49workspace__import____parse__evernote__export__mbt as parseEvernoteExportMbt, _M0FP37xmatrix13protocol__mbt16protocol__bundle56workspace__import____parse__docx__xml__to__markdown__mbt as parseDocxXmlToMarkdownMbt, _M0FP37xmatrix13protocol__mbt16protocol__bundle54workspace__import____parse__generic__docs__export__mbt as parseGenericDocsExportMbt, _M0FP37xmatrix13protocol__mbt16protocol__bundle43workspace__import____parse__t3__export__mbt as parseT3ExportMbt, _M0FP37xmatrix13protocol__mbt16protocol__bundle45workspace__import____parse__orca__export__mbt as parseOrcaExportMbt, _M0FP37xmatrix13protocol__mbt16protocol__bundle46workspace__import____parse__slack__export__mbt as parseSlackExportMbt, _M0FP37xmatrix13protocol__mbt16protocol__bundle45workspace__import____parse__raft__export__mbt as parseRaftExportMbt, _M0FP37xmatrix13protocol__mbt16protocol__bundle48workspace__import____parse__multica__export__mbt as parseMulticaExportMbt, _M0FP37xmatrix13protocol__mbt16protocol__bundle40voice__harness____is__codex__voice__name as isCodexVoiceName, _M0FP37xmatrix13protocol__mbt16protocol__bundle47voice__harness____is__codex__voice__request__id as isCodexVoiceRequestId, _M0FP37xmatrix13protocol__mbt16protocol__bundle47voice__harness____is__codex__voice__session__id as isCodexVoiceSessionId, _M0FP37xmatrix13protocol__mbt16protocol__bundle55voice__harness____parse__codex__voice__preference__json as parseCodexVoicePreferenceJson, _M0FP37xmatrix13protocol__mbt16protocol__bundle52voice__harness____parse__codex__voice__request__json as parseCodexVoiceRequestJson, _M0FP37xmatrix13protocol__mbt16protocol__bundle51voice__harness____parse__codex__voice__result__json as parseCodexVoiceResultJson, _M0FP37xmatrix13protocol__mbt16protocol__bundle51voice__harness____harness__item__observed__at__core as harnessItemObservedAtCore, _M0FP37xmatrix13protocol__mbt16protocol__bundle49voice__harness____parse__harness__inventory__json as parseHarnessInventoryJson, _M0FP37xmatrix13protocol__mbt16protocol__bundle45voice__harness____valid__harness__login__code as validHarnessLoginCode, _M0FP37xmatrix13protocol__mbt16protocol__bundle55voice__harness____parse__harness__action__request__json as parseHarnessActionRequestJson, _M0FP37xmatrix13protocol__mbt16protocol__bundle39voice__harness____harness__output__tail as harnessOutputTail, _M0FP37xmatrix13protocol__mbt16protocol__bundle54voice__harness____parse__harness__action__result__json as parseHarnessActionResultJson, _M0FP37xmatrix13protocol__mbt16protocol__bundle50voice__harness____harness__action__available__core as harnessActionAvailableCore, _M0FP37xmatrix13protocol__mbt16protocol__bundle44voice__harness____compare__harness__versions as compareHarnessVersions, _M0FP37xmatrix13protocol__mbt16protocol__bundle41voice__harness____harness__too__old__core as harnessTooOldCore, _M0FP37xmatrix13protocol__mbt16protocol__bundle43voice__harness____harness__display__version as harnessDisplayVersion, _M0FP37xmatrix13protocol__mbt16protocol__bundle51voice__harness____harness__too__old__sentence__core as harnessTooOldSentenceCore, _M0FP37xmatrix13protocol__mbt16protocol__bundle47voice__harness____harness__command__label__core as harnessCommandLabelCore, _M0FP37xmatrix13protocol__mbt16protocol__bundle46voice__harness____harness__command__line__core as harnessCommandLineCore, _M0FP37xmatrix13protocol__mbt16protocol__bundle52voice__harness____is__mention__only__rejection__core as isMentionOnlyRejectionCore, _M0FP37xmatrix13protocol__mbt16protocol__bundle51voice__harness____is__launch__hint__rejection__core as isLaunchHintRejectionCore, _M0FP37xmatrix13protocol__mbt16protocol__bundle56voice__harness____preparation__rejection__messages__json as preparationRejectionMessagesJson, _M0FP37xmatrix13protocol__mbt16protocol__bundle56voice__harness____parse__decision__answer__failure__json as parseDecisionAnswerFailureJson, _M0FP37xmatrix13protocol__mbt16protocol__bundle48voice__harness____parse__harness__too__old__json as parseHarnessTooOldJson, _M0FP37xmatrix13protocol__mbt16protocol__bundle51voice__harness____parse__harness__signed__out__json as parseHarnessSignedOutJson, _M0FP37xmatrix13protocol__mbt16protocol__bundle48voice__harness____parse__offline__machines__json as parseOfflineMachinesJson, _M0FP37xmatrix13protocol__mbt16protocol__bundle47voice__harness____parse__quota__exhausted__json as parseQuotaExhaustedJson, _M0FP37xmatrix13protocol__mbt16protocol__bundle46voice__harness____parse__machine__agents__json as parseMachineAgentsJson, _M0FP37xmatrix13protocol__mbt16protocol__bundle48voice__harness____daemon__offline__refusal__json as daemonOfflineRefusalJson, _M0FP37xmatrix13protocol__mbt16protocol__bundle39voice__harness____launch__refusal__json as launchRefusalJson, _M0FP37xmatrix13protocol__mbt16protocol__bundle52voice__harness____machine__offline__notice__of__json as machineOfflineNoticeOfJson, _M0FP37xmatrix13protocol__mbt16protocol__bundle53voice__harness____launch__rejection__notice__of__core as launchRejectionNoticeOfCore, _M0FP37xmatrix13protocol__mbt16protocol__bundle54voice__harness____harness__signed__out__sentence__core as harnessSignedOutSentenceCore, _M0FP37xmatrix13protocol__mbt16protocol__bundle56voice__harness____harness__signed__out__notice__of__json as harnessSignedOutNoticeOfJson, _M0FP37xmatrix13protocol__mbt16protocol__bundle58voice__harness____harness__sign__in__request__notice__core as harnessSignInRequestNoticeCore, _M0FP37xmatrix13protocol__mbt16protocol__bundle55voice__harness____preparation__rejection__message__json as preparationRejectionMessageJson, _M0FP37xmatrix13protocol__mbt16protocol__bundle34voice__harness____rejection__cause as rejectionCause, _M0FP37xmatrix13protocol__mbt16protocol__bundle53voice__harness____preparation__failure__summary__json as preparationFailureSummaryJson, _M0FP37xmatrix13protocol__mbt16protocol__bundle72voice__harness____parameter__failure__code__from__decision__record__json as parameterFailureCodeFromDecisionRecordJson, _M0FP37xmatrix13protocol__mbt16protocol__bundle57voice__harness____normalize__voice__block__metadata__json as normalizeVoiceBlockMetadataJson, _M0FP37xmatrix13protocol__mbt16protocol__bundle52voice__harness____is__voice__transcript__block__json as isVoiceTranscriptBlockJson, _M0FP37xmatrix13protocol__mbt16protocol__bundle55voice__harness____parse__voice__transcript__block__json as parseVoiceTranscriptBlockJson, _M0FP37xmatrix13protocol__mbt16protocol__bundle41voice__harness____format__voice__duration as formatVoiceDuration, _M0FP37xmatrix13protocol__mbt16protocol__bundle53voice__harness____derive__voice__block__summary__core as deriveVoiceBlockSummaryCore, _M0FP37xmatrix13protocol__mbt16protocol__bundle55voice__harness____decide__voice__block__placement__core as decideVoiceBlockPlacementCore, _M0FP37xmatrix13protocol__mbt16protocol__bundle40voice__harness____is__voice__handoff__id as isVoiceHandoffId, _M0FP37xmatrix13protocol__mbt16protocol__bundle45voice__harness____parse__voice__handoff__json as parseVoiceHandoffJson, _M0FP37xmatrix13protocol__mbt16protocol__bundle44voice__harness____parse__voice__action__json as parseVoiceActionJson, _M0FP37xmatrix13protocol__mbt16protocol__bundle56voice__harness____project__streaming__voice__final__body as projectStreamingVoiceFinalBody, _M0FP37xmatrix13protocol__mbt16protocol__bundle52runtime__contracts____admin__handle__backfill__limit as adminHandleBackfillLimit, _M0FP37xmatrix13protocol__mbt16protocol__bundle49runtime__contracts____admin__overview__row__limit as adminOverviewRowLimit, _M0FP37xmatrix13protocol__mbt16protocol__bundle50runtime__contracts____admin__overview__user__limit as adminOverviewUserLimit, _M0FP37xmatrix13protocol__mbt16protocol__bundle53runtime__contracts____admin__overview__activity__days as adminOverviewActivityDays, _M0FP37xmatrix13protocol__mbt16protocol__bundle41runtime__contracts____admin__audit__limit as adminAuditLimit, _M0FP37xmatrix13protocol__mbt16protocol__bundle53runtime__contracts____admin__user__detail__hub__route as adminUserDetailHubRoute, _M0FP37xmatrix13protocol__mbt16protocol__bundle53runtime__contracts____admin__user__detail__web__route as adminUserDetailWebRoute, _M0FP37xmatrix13protocol__mbt16protocol__bundle55runtime__contracts____admin__user__deletion__hub__route as adminUserDeletionHubRoute, _M0FP37xmatrix13protocol__mbt16protocol__bundle55runtime__contracts____admin__user__deletion__web__route as adminUserDeletionWebRoute, _M0FP37xmatrix13protocol__mbt16protocol__bundle53runtime__contracts____admin__user__delete__hub__route as adminUserDeleteHubRoute, _M0FP37xmatrix13protocol__mbt16protocol__bundle53runtime__contracts____admin__user__delete__web__route as adminUserDeleteWebRoute, _M0FP37xmatrix13protocol__mbt16protocol__bundle48runtime__contracts____init__agent__presets__json as initAgentPresetsJson, _M0FP37xmatrix13protocol__mbt16protocol__bundle49runtime__contracts____refused__agent__harness__id as refusedAgentHarnessId, _M0FP37xmatrix13protocol__mbt16protocol__bundle54runtime__contracts____refused__agent__harness__message as refusedAgentHarnessMessage, _M0FP37xmatrix13protocol__mbt16protocol__bundle50runtime__contracts____agent__preset__index__by__id as agentPresetIndexById, _M0FP37xmatrix13protocol__mbt16protocol__bundle57runtime__contracts____agent__preset__index__for__launcher as agentPresetIndexForLauncher, _M0FP37xmatrix13protocol__mbt16protocol__bundle47runtime__contracts____agent__launch__executable as agentLaunchExecutable, _M0FP37xmatrix13protocol__mbt16protocol__bundle55runtime__contracts____normalize__agent__preset__runtime as normalizeAgentPresetRuntime, _M0FP37xmatrix13protocol__mbt16protocol__bundle48runtime__contracts____agent__access__modes__json as agentAccessModesJson, _M0FP37xmatrix13protocol__mbt16protocol__bundle59runtime__contracts____registration__access__ask__capability as registrationAccessAskCapability, _M0FP37xmatrix13protocol__mbt16protocol__bundle48runtime__contracts____agent__access__grant__json as agentAccessGrantJson, _M0FP37xmatrix13protocol__mbt16protocol__bundle48runtime__contracts____agent__harness__spec__json as agentHarnessSpecJson, _M0FP37xmatrix13protocol__mbt16protocol__bundle60runtime__contracts____resolve__machine__spawn__harness__json as resolveMachineSpawnHarnessJson, _M0FP37xmatrix13protocol__mbt16protocol__bundle62runtime__contracts____agent__avatar__url__from__metadata__json as agentAvatarUrlFromMetadataJson, _M0FP37xmatrix13protocol__mbt16protocol__bundle51runtime__contracts____is__live__agent__status__json as isLiveAgentStatusJson, _M0FP37xmatrix13protocol__mbt16protocol__bundle45runtime__contracts____is__agent__status__json as isAgentStatusJson, _M0FP37xmatrix13protocol__mbt16protocol__bundle53runtime__contracts____is__agent__instance__rest__json as isAgentInstanceRestJson, _M0FP37xmatrix13protocol__mbt16protocol__bundle60runtime__contracts____is__addressable__agent__instance__json as isAddressableAgentInstanceJson, _M0FP37xmatrix13protocol__mbt16protocol__bundle64runtime__contracts____is__agent__instance__offline__reason__json as isAgentInstanceOfflineReasonJson, _M0FP37xmatrix13protocol__mbt16protocol__bundle59runtime__contracts____is__channel__resident__instance__json as isChannelResidentInstanceJson, _M0FP37xmatrix13protocol__mbt16protocol__bundle57runtime__contracts____is__agent__turn__failure__lifecycle as isAgentTurnFailureLifecycle, _M0FP37xmatrix13protocol__mbt16protocol__bundle56runtime__contracts____is__agent__usage__limit__lifecycle as isAgentUsageLimitLifecycle, _M0FP37xmatrix13protocol__mbt16protocol__bundle61runtime__contracts____is__harness__credential__refusal__error as isHarnessCredentialRefusalError, _M0FP37xmatrix13protocol__mbt16protocol__bundle58runtime__contracts____is__account__billing__refusal__error as isAccountBillingRefusalError, _M0FP37xmatrix13protocol__mbt16protocol__bundle57runtime__contracts____is__scoped__billing__refusal__error as isScopedBillingRefusalError, _M0FP37xmatrix13protocol__mbt16protocol__bundle54runtime__contracts____agent__usage__limit__from__error as agentUsageLimitFromError, _M0FP37xmatrix13protocol__mbt16protocol__bundle57runtime__contracts____bound__agent__turn__failure__detail as boundAgentTurnFailureDetail, _M0FP37xmatrix13protocol__mbt16protocol__bundle64runtime__contracts____format__agent__turn__failure__notice__body as formatAgentTurnFailureNoticeBody, _M0FP37xmatrix13protocol__mbt16protocol__bundle51runtime__contracts____is__active__run__status__json as isActiveRunStatusJson, _M0FP37xmatrix13protocol__mbt16protocol__bundle53runtime__contracts____is__terminal__run__status__json as isTerminalRunStatusJson, _M0FP37xmatrix13protocol__mbt16protocol__bundle43runtime__contracts____is__run__status__json as isRunStatusJson, _M0FP37xmatrix13protocol__mbt16protocol__bundle53runtime__contracts____is__space__secret__access__json as isSpaceSecretAccessJson, _M0FP37xmatrix13protocol__mbt16protocol__bundle56runtime__contracts____parse__secret__request__card__json as parseSecretRequestCardJson, _M0FP37xmatrix13protocol__mbt16protocol__bundle64runtime__contracts____parse__secret__access__request__card__json as parseSecretAccessRequestCardJson, _M0FP37xmatrix13protocol__mbt16protocol__bundle64runtime__contracts____mention__command__completion__schema__json as mentionCommandCompletionSchemaJson, _M0FP37xmatrix13protocol__mbt16protocol__bundle72runtime__contracts____agent__instance__command__completion__schema__json as agentInstanceCommandCompletionSchemaJson, _M0FP37xmatrix13protocol__mbt16protocol__bundle56runtime__contracts____parse__browser__read__answer__json as parseBrowserReadAnswerJson, _M0FP37xmatrix13protocol__mbt16protocol__bundle55runtime__contracts____parse__trace__access__grant__json as parseTraceAccessGrantJson, _M0FP37xmatrix13protocol__mbt16protocol__bundle72runtime__contracts____parse__human__trace__access__server__message__json as parseHumanTraceAccessServerMessageJson, _M0FP37xmatrix13protocol__mbt16protocol__bundle76runtime__contracts____parse__human__channel__catalog__changed__message__json as parseHumanChannelCatalogChangedMessageJson, _M0FP37xmatrix13protocol__mbt16protocol__bundle79runtime__contracts____parse__human__workspace__resource__changed__message__json as parseHumanWorkspaceResourceChangedMessageJson, _M0FP37xmatrix13protocol__mbt16protocol__bundle58runtime__contracts____machine__daemon__contract__constants as machineDaemonContractConstants, _M0FP37xmatrix13protocol__mbt16protocol__bundle58runtime__contracts____agent__instance__contract__constants as agentInstanceContractConstants, _M0FP37xmatrix13protocol__mbt16protocol__bundle54runtime__contracts____is__code__identifier__list__json as isCodeIdentifierListJson, _M0FP37xmatrix13protocol__mbt16protocol__bundle50runtime__contracts____redact__app__shell__location as redactAppShellLocation, _M0FP37xmatrix13protocol__mbt16protocol__bundle45runtime__contracts____scrub__diagnostic__text as scrubDiagnosticText, _M0FP37xmatrix13protocol__mbt16protocol__bundle49runtime__contracts____client__error__report__json as clientErrorReportJson, _M0FP37xmatrix13protocol__mbt16protocol__bundle49runtime__contracts____server__error__report__json as serverErrorReportJson, _M0FP37xmatrix13protocol__mbt16protocol__bundle39preview____page__body__safety__max__mib as pageBodySafetyMaxMib, _M0FP37xmatrix13protocol__mbt16protocol__bundle41preview____page__body__safety__max__bytes as pageBodySafetyMaxBytes, _M0FP37xmatrix13protocol__mbt16protocol__bundle50preview____is__within__page__body__safety__ceiling as isWithinPageBodySafetyCeiling, _M0FP37xmatrix13protocol__mbt16protocol__bundle36preview____page__briefing__max__days as pageBriefingMaxDays, _M0FP37xmatrix13protocol__mbt16protocol__bundle35preview____page__document__fragment as pageDocumentFragment, _M0FP37xmatrix13protocol__mbt16protocol__bundle39preview____max__message__norn__programs as maxMessageNornPrograms, _M0FP37xmatrix13protocol__mbt16protocol__bundle45preview____space__dream__channel__created__by as spaceDreamChannelCreatedBy, _M0FP37xmatrix13protocol__mbt16protocol__bundle39preview____space__dream__channel__title as spaceDreamChannelTitle, _M0FP37xmatrix13protocol__mbt16protocol__bundle30preview____page__result__kinds as pageResultKinds, _M0FP37xmatrix13protocol__mbt16protocol__bundle33preview____is__page__result__kind as isPageResultKind, _M0FP37xmatrix13protocol__mbt16protocol__bundle32preview____page__briefing__tones as pageBriefingTones, _M0FP37xmatrix13protocol__mbt16protocol__bundle35preview____is__page__briefing__tone as isPageBriefingTone, _M0FP37xmatrix13protocol__mbt16protocol__bundle40preview____page__briefing__window__specs as pageBriefingWindowSpecs, _M0FP37xmatrix13protocol__mbt16protocol__bundle37preview____page__cursor__trail__verbs as pageCursorTrailVerbs, _M0FP37xmatrix13protocol__mbt16protocol__bundle40preview____is__page__cursor__trail__verb as isPageCursorTrailVerb, _M0FP37xmatrix13protocol__mbt16protocol__bundle38preview____page__cursor__trail__scopes as pageCursorTrailScopes, _M0FP37xmatrix13protocol__mbt16protocol__bundle41preview____is__page__cursor__trail__scope as isPageCursorTrailScope, _M0FP37xmatrix13protocol__mbt16protocol__bundle39preview____space__dream__finding__kinds as spaceDreamFindingKinds, _M0FP37xmatrix13protocol__mbt16protocol__bundle42preview____is__space__dream__finding__kind as isSpaceDreamFindingKind, _M0FP37xmatrix13protocol__mbt16protocol__bundle35preview____space__dream__severities as spaceDreamSeverities, _M0FP37xmatrix13protocol__mbt16protocol__bundle37preview____is__space__dream__severity as isSpaceDreamSeverity, _M0FP37xmatrix13protocol__mbt16protocol__bundle40preview____space__dream__proposal__kinds as spaceDreamProposalKinds, _M0FP37xmatrix13protocol__mbt16protocol__bundle43preview____is__space__dream__proposal__kind as isSpaceDreamProposalKind, _M0FP37xmatrix13protocol__mbt16protocol__bundle38preview____format__page__author__label as formatPageAuthorLabel, _M0FP37xmatrix13protocol__mbt16protocol__bundle39preview____compute__page__author__color as computePageAuthorColor, _M0FP37xmatrix13protocol__mbt16protocol__bundle42preview____compute__page__briefing__window as computePageBriefingWindow, _M0FP37xmatrix13protocol__mbt16protocol__bundle39preview____is__supported__norn__edition as isSupportedNornEdition, _M0FP37xmatrix13protocol__mbt16protocol__bundle34preview____parse__norn__lib__block as parseNornLibBlock, _M0FP37xmatrix13protocol__mbt16protocol__bundle36preview____parse__norn__facts__block as parseNornFactsBlock, _M0FP37xmatrix13protocol__mbt16protocol__bundle34preview____parse__norn__run__block as parseNornRunBlock, _M0FP37xmatrix13protocol__mbt16protocol__bundle37preview____norn__message__program__id as nornMessageProgramId, _M0FP37xmatrix13protocol__mbt16protocol__bundle50preview____parse__norn__message__program__id__core as parseNornMessageProgramIdCore, _M0FP37xmatrix13protocol__mbt16protocol__bundle47preview____strip__comment__header__for__preview as stripCommentHeaderForPreview, _M0FP37xmatrix13protocol__mbt16protocol__bundle45preview____prepare__body__for__preview__label as prepareBodyForPreviewLabel, _M0FP37xmatrix13protocol__mbt16protocol__bundle37preview____finalize__labeled__preview as finalizeLabeledPreview, _M0FP37xmatrix13protocol__mbt16protocol__bundle49preview____compact__message__body__preview__plain as compactMessageBodyPreviewPlain, _M0FP37xmatrix13protocol__mbt16protocol__bundle42preview____inline__preview__segments__core as inlinePreviewSegmentsCore, _M0FP37xmatrix13protocol__mbt16protocol__bundle31preview____plain__preview__text as plainPreviewText, _M0FP37xmatrix13protocol__mbt16protocol__bundle57page__presence__contracts____same__attention__locus__json as sameAttentionLocusJson, _M0FP37xmatrix13protocol__mbt16protocol__bundle71page__presence__contracts____locus__to__working__presence__record__json as locusToWorkingPresenceRecordJson, _M0FP37xmatrix13protocol__mbt16protocol__bundle59page__presence__contracts____prepare__attention__step__json as prepareAttentionStepJson, _M0FP37xmatrix13protocol__mbt16protocol__bundle61page__presence__contracts____finalize__attention__locus__json as finalizeAttentionLocusJson, _M0FP37xmatrix13protocol__mbt16protocol__bundle65page__presence__contracts____build__attention__diff__events__json as buildAttentionDiffEventsJson, _M0FP37xmatrix13protocol__mbt16protocol__bundle55page__presence__contracts____effective__block__position as effectiveBlockPosition, _M0FP37xmatrix13protocol__mbt16protocol__bundle56page__presence__contracts____compare__block__order__core as compareBlockOrderCore, _M0FP37xmatrix13protocol__mbt16protocol__bundle61page__presence__contracts____resolve__append__placement__json as resolveAppendPlacementJson, _M0FP37xmatrix13protocol__mbt16protocol__bundle60page__presence__contracts____find__insert__placement__target as findInsertPlacementTarget, _M0FP37xmatrix13protocol__mbt16protocol__bundle60page__presence__contracts____scan__insert__placement__bounds as scanInsertPlacementBounds, _M0FP37xmatrix13protocol__mbt16protocol__bundle68page__presence__contracts____compile__channel__load__plan__dag__json as compileChannelLoadPlanDagJson, _M0FP37xmatrix13protocol__mbt16protocol__bundle68page__presence__contracts____normalize__hub__open__timings__us__json as normalizeHubOpenTimingsUsJson, _M0FP37xmatrix13protocol__mbt16protocol__bundle71page__presence__contracts____can__have__markdown__literal__or__emphasis as canHaveMarkdownLiteralOrEmphasis, _M0FP37xmatrix13protocol__mbt16protocol__bundle62page__presence__contracts____merge__launch__ranges__only__json as mergeLaunchRangesOnlyJson, _M0FP37xmatrix13protocol__mbt16protocol__bundle75page__presence__contracts____extract__operational__context__from__ast__json as extractOperationalContextFromAstJson, _M0FP37xmatrix13protocol__mbt16protocol__bundle60page__presence__contracts____is__operational__mention__start as isOperationalMentionStart, _M0FP37xmatrix13protocol__mbt16protocol__bundle62page__presence__contracts____resolve__ast__open__boundary__pos as resolveAstOpenBoundaryPos, _M0FP37xmatrix13protocol__mbt16protocol__bundle63page__presence__contracts____resolve__ast__close__boundary__pos as resolveAstCloseBoundaryPos, _M0FP37xmatrix13protocol__mbt16protocol__bundle68page__presence__contracts____literal__mention__source__offsets__json as literalMentionSourceOffsetsJson, _M0FP37xmatrix13protocol__mbt16protocol__bundle68page__presence__contracts____split__page__markdown__to__blocks__json as splitPageMarkdownToBlocksJson, _M0FP37xmatrix13protocol__mbt16protocol__bundle58page__presence__contracts____normalize__page__markdown__lf as normalizePageMarkdownLf, _M0FP37xmatrix13protocol__mbt16protocol__bundle77page__presence__contracts____list__page__norn__run__names__from__blocks__json as listPageNornRunNamesFromBlocksJson, _M0FP37xmatrix13protocol__mbt16protocol__bundle79page__presence__contracts____page__prose__length__in__range__from__blocks__json as pageProseLengthInRangeFromBlocksJson, _M0FP37xmatrix13protocol__mbt16protocol__bundle76page__presence__contracts____measure__page__write__budget__from__sizes__json as measurePageWriteBudgetFromSizesJson, _M0FP37xmatrix13protocol__mbt16protocol__bundle57page__presence__contracts____page__doc__original__offsets as pageDocOriginalOffsets, _M0FP37xmatrix13protocol__mbt16protocol__bundle63page__presence__contracts____compute__page__source__text__spans as computePageSourceTextSpans, _M0FP37xmatrix13protocol__mbt16protocol__bundle68page__presence__contracts____plan__preserve__live__empty__paragraphs as planPreserveLiveEmptyParagraphs, _M0FP37xmatrix13protocol__mbt16protocol__bundle56page__presence__contracts____page__doc__line__runs__flat as pageDocLineRunsFlat, _M0FP37xmatrix13protocol__mbt16protocol__bundle70page__presence__contracts____page__doc__protected__inline__spans__flat as pageDocProtectedInlineSpansFlat, _M0FP37xmatrix13protocol__mbt16protocol__bundle61page__presence__contracts____page__doc__is__offset__protected as pageDocIsOffsetProtected, _M0FP37xmatrix13protocol__mbt16protocol__bundle60page__presence__contracts____page__doc__drop__plain__escapes as pageDocDropPlainEscapes, _M0FP37xmatrix13protocol__mbt16protocol__bundle71page__presence__contracts____page__doc__drop__all__unprotected__escapes as pageDocDropAllUnprotectedEscapes, _M0FP37xmatrix13protocol__mbt16protocol__bundle62page__presence__contracts____page__doc__is__markup__escape__at as pageDocIsMarkupEscapeAt, _M0FP37xmatrix13protocol__mbt16protocol__bundle50page__presence__contracts____page__doc__block__key as pageDocBlockKey, _M0FP37xmatrix13protocol__mbt16protocol__bundle58page__presence__contracts____page__doc__run__allows__local as pageDocRunAllowsLocal, _M0FP37xmatrix13protocol__mbt16protocol__bundle52page__presence__contracts____page__doc__span__starts as pageDocSpanStarts, _M0FP37xmatrix13protocol__mbt16protocol__bundle67page__presence__contracts____page__doc__preprocess__unescape__lines as pageDocPreprocessUnescapeLines, _M0FP37xmatrix13protocol__mbt16protocol__bundle78page__presence__contracts____can__serialize__top__level__blocks__independently as canSerializeTopLevelBlocksIndependently, _M0FP37xmatrix13protocol__mbt16protocol__bundle56page__presence__contracts____page__doc__block__at__index as pageDocBlockAtIndex, _M0FP37xmatrix13protocol__mbt16protocol__bundle67page__presence__contracts____page__doc__removed__text__from__tokens as pageDocRemovedTextFromTokens, _M0FP37xmatrix13protocol__mbt16protocol__bundle66page__presence__contracts____page__doc__trim__common__string__span as pageDocTrimCommonStringSpan, _M0FP37xmatrix13protocol__mbt16protocol__bundle64page__presence__contracts____page__doc__merge__word__hunks__flat as pageDocMergeWordHunksFlat, _M0FP37xmatrix13protocol__mbt16protocol__bundle72page__presence__contracts____page__doc__build__word__hunk__changes__json as pageDocBuildWordHunkChangesJson, _M0FP37xmatrix13protocol__mbt16protocol__bundle57page__presence__contracts____plan__page__doc__hunks__flat as planPageDocHunksFlat, _M0FP37xmatrix13protocol__mbt16protocol__bundle63page__presence__contracts____is__valid__public__share__id__json as isValidPublicShareIdJson, _M0FP37xmatrix13protocol__mbt16protocol__bundle63page__presence__contracts____collapse__public__slug__from__nfkd as collapsePublicSlugFromNfkd, _M0FP37xmatrix13protocol__mbt16protocol__bundle67page__presence__contracts____can__derive__public__slug__from__title as canDerivePublicSlugFromTitle, _M0FP37xmatrix13protocol__mbt16protocol__bundle53page__presence__contracts____slug__has__ascii__letter as slugHasAsciiLetter, _M0FP37xmatrix13protocol__mbt16protocol__bundle59page__presence__contracts____format__public__share__segment as formatPublicShareSegment, _M0FP37xmatrix13protocol__mbt16protocol__bundle58page__presence__contracts____parse__public__share__segment as parsePublicShareSegment, _M0FP37xmatrix13protocol__mbt16protocol__bundle65page__presence__contracts____scan__share__short__link__candidates as scanShareShortLinkCandidates, _M0FP37xmatrix13protocol__mbt16protocol__bundle58page__presence__contracts____working__presence__actor__key as workingPresenceActorKey, _M0FP37xmatrix13protocol__mbt16protocol__bundle66page__presence__contracts____parse__working__presence__input__json as parseWorkingPresenceInputJson, _M0FP37xmatrix13protocol__mbt16protocol__bundle67page__presence__contracts____parse__working__presence__record__json as parseWorkingPresenceRecordJson, _M0FP37xmatrix13protocol__mbt16protocol__bundle76page__presence__contracts____working__presence__from__runtime__waiting__json as workingPresenceFromRuntimeWaitingJson, _M0FP37xmatrix13protocol__mbt16protocol__bundle71page__presence__contracts____working__presence__from__live__frame__json as workingPresenceFromLiveFrameJson, _M0FP37xmatrix13protocol__mbt16protocol__bundle51page__presence__contracts____common__affix__lengths as commonAffixLengths, _M0FP37xmatrix13protocol__mbt16protocol__bundle73page__diff__cards____visible__owned__private__connector__result__ids__mbt as visibleOwnedPrivateConnectorResultIdsMbt, _M0FP37xmatrix13protocol__mbt16protocol__bundle36page__diff__cards____actor__key__mbt as actorKeyMbt, _M0FP37xmatrix13protocol__mbt16protocol__bundle43page__diff__cards____explicit__subject__mbt as explicitSubjectMbt, _M0FP37xmatrix13protocol__mbt16protocol__bundle58page__diff__cards____classify__foldable__history__row__mbt as classifyFoldableHistoryRowMbt, _M0FP37xmatrix13protocol__mbt16protocol__bundle46page__diff__cards____project__fold__slice__mbt as projectFoldSliceMbt, _M0FP37xmatrix13protocol__mbt16protocol__bundle52page__diff__cards____count__fold__visible__rows__mbt as countFoldVisibleRowsMbt, _M0FP37xmatrix13protocol__mbt16protocol__bundle46page__diff__cards____fold__window__bounds__mbt as foldWindowBoundsMbt, _M0FP37xmatrix13protocol__mbt16protocol__bundle59page__diff__cards____absorb__connector__stretch__start__mbt as absorbConnectorStretchStartMbt, _M0FP37xmatrix13protocol__mbt16protocol__bundle53page__diff__cards____should__absorb__small__head__mbt as shouldAbsorbSmallHeadMbt, _M0FP37xmatrix13protocol__mbt16protocol__bundle58page__diff__cards____sanitize__inline__comment__quote__mbt as sanitizeInlineCommentQuoteMbt, _M0FP37xmatrix13protocol__mbt16protocol__bundle55page__diff__cards____parse__inline__comment__block__mbt as parseInlineCommentBlockMbt, _M0FP37xmatrix13protocol__mbt16protocol__bundle56page__diff__cards____format__inline__comment__block__mbt as formatInlineCommentBlockMbt, _M0FP37xmatrix13protocol__mbt16protocol__bundle55page__diff__cards____with__inline__comment__status__mbt as withInlineCommentStatusMbt, _M0FP37xmatrix13protocol__mbt16protocol__bundle55page__diff__cards____with__inline__comment__anchor__mbt as withInlineCommentAnchorMbt, _M0FP37xmatrix13protocol__mbt16protocol__bundle56page__diff__cards____prepare__comment__reply__order__mbt as prepareCommentReplyOrderMbt, _M0FP37xmatrix13protocol__mbt16protocol__bundle80page__diff__cards____parse__channel__inline__comment__create__request__json__mbt as parseChannelInlineCommentCreateRequestJsonMbt, _M0FP37xmatrix13protocol__mbt16protocol__bundle79page__diff__cards____parse__channel__inline__comment__reply__request__json__mbt as parseChannelInlineCommentReplyRequestJsonMbt, _M0FP37xmatrix13protocol__mbt16protocol__bundle80page__diff__cards____parse__channel__inline__comment__update__request__json__mbt as parseChannelInlineCommentUpdateRequestJsonMbt, _M0FP37xmatrix13protocol__mbt16protocol__bundle58page__diff__cards____select__comment__resolver__agent__mbt as selectCommentResolverAgentMbt, _M0FP37xmatrix13protocol__mbt16protocol__bundle60page__diff__cards____select__page__discussion__resolver__mbt as selectPageDiscussionResolverMbt, _M0FP37xmatrix13protocol__mbt16protocol__bundle68page__diff__cards____format__channel__comment__resolve__message__mbt as formatChannelCommentResolveMessageMbt, _M0FP37xmatrix13protocol__mbt16protocol__bundle65page__diff__cards____format__page__comment__resolve__message__mbt as formatPageCommentResolveMessageMbt, _M0FP37xmatrix13protocol__mbt16protocol__bundle68page__diff__cards____format__page__discussion__resolve__message__mbt as formatPageDiscussionResolveMessageMbt, _M0FP37xmatrix13protocol__mbt16protocol__bundle55page__diff__cards____classify__crystallize__target__mbt as classifyCrystallizeTargetMbt, _M0FP37xmatrix13protocol__mbt16protocol__bundle59page__diff__cards____parse__crystallize__request__json__mbt as parseCrystallizeRequestJsonMbt, _M0FP37xmatrix13protocol__mbt16protocol__bundle54page__diff__cards____norn__option__strip__leading__mbt as nornOptionStripLeadingMbt, _M0FP37xmatrix13protocol__mbt16protocol__bundle52page__diff__cards____norn__option__split__parts__mbt as nornOptionSplitPartsMbt, _M0FP37xmatrix13protocol__mbt16protocol__bundle48page__diff__cards____norn__option__finalize__mbt as nornOptionFinalizeMbt, _M0FP37xmatrix13protocol__mbt16protocol__bundle67page__diff__cards____normalize__norn__card__presentation__json__mbt as normalizeNornCardPresentationJsonMbt, _M0FP37xmatrix13protocol__mbt16protocol__bundle67page__diff__cards____serialize__norn__card__presentation__json__mbt as serializeNornCardPresentationJsonMbt, _M0FP37xmatrix13protocol__mbt16protocol__bundle57page__diff__cards____parse__norn__card__presentation__mbt as parseNornCardPresentationMbt, _M0FP37xmatrix13protocol__mbt16protocol__bundle64page__diff__cards____parse__norn__request__resolution__json__mbt as parseNornRequestResolutionJsonMbt, _M0FP37xmatrix13protocol__mbt16protocol__bundle68page__diff__cards____parse__norn__request__card__metadata__json__mbt as parseNornRequestCardMetadataJsonMbt, _M0FP37xmatrix13protocol__mbt16protocol__bundle51page__diff__cards____norn__form__answers__plan__mbt as nornFormAnswersPlanMbt, _M0FP37xmatrix13protocol__mbt16protocol__bundle55page__diff__cards____norn__infer__selected__single__mbt as nornInferSelectedSingleMbt, _M0FP37xmatrix13protocol__mbt16protocol__bundle54page__diff__cards____norn__match__selected__parts__mbt as nornMatchSelectedPartsMbt, _M0FP37xmatrix13protocol__mbt16protocol__bundle61page__diff__cards____page__diff__node__plain__text__json__mbt as pageDiffNodePlainTextJsonMbt, _M0FP37xmatrix13protocol__mbt16protocol__bundle44page__diff__cards____diff__key__indices__mbt as diffKeyIndicesMbt, _M0FP37xmatrix13protocol__mbt16protocol__bundle52page__diff__cards____shared__words__stats__json__mbt as sharedWordsStatsJsonMbt, _M0FP37xmatrix13protocol__mbt16protocol__bundle45page__diff__cards____align__from__scores__mbt as alignFromScoresMbt, _M0FP37xmatrix13protocol__mbt16protocol__bundle52page__diff__cards____prepare__word__merge__json__mbt as prepareWordMergeJsonMbt, _M0FP37xmatrix13protocol__mbt16protocol__bundle53page__diff__cards____finalize__word__merge__json__mbt as finalizeWordMergeJsonMbt, _M0FP37xmatrix13protocol__mbt16protocol__bundle55page__diff__cards____extract__diff__sections__json__mbt as extractDiffSectionsJsonMbt, _M0FP37xmatrix13protocol__mbt16protocol__bundle56page__diff__cards____extract__rich__diff__raw__json__mbt as extractRichDiffRawJsonMbt, _M0FP37xmatrix13protocol__mbt16protocol__bundle61page__diff__cards____finish__rich__diff__reconcile__json__mbt as finishRichDiffReconcileJsonMbt, _M0FP37xmatrix13protocol__mbt16protocol__bundle41page__diff__cards____markdown__lines__mbt as markdownLinesMbt, _M0FP37xmatrix13protocol__mbt16protocol__bundle45page__diff__cards____page__heading__slug__mbt as pageHeadingSlugMbt, _M0FP37xmatrix13protocol__mbt16protocol__bundle43page__diff__cards____page__title__line__mbt as pageTitleLineMbt, _M0FP37xmatrix13protocol__mbt16protocol__bundle47page__diff__cards____sanitize__page__title__mbt as sanitizePageTitleMbt, _M0FP37xmatrix13protocol__mbt16protocol__bundle38page__diff__cards____page__blocks__mbt as pageBlocksMbt, _M0FP37xmatrix13protocol__mbt16protocol__bundle49page__diff__cards____page__removed__sections__mbt as pageRemovedSectionsMbt, _M0FP37xmatrix13protocol__mbt16protocol__bundle39page__diff__cards____page__section__mbt as pageSectionMbt, _M0FP37xmatrix13protocol__mbt16protocol__bundle39page__diff__cards____page__outline__mbt as pageOutlineMbt, _M0FP37xmatrix13protocol__mbt16protocol__bundle52page__diff__cards____replace__page__section__at__mbt as replacePageSectionAtMbt, _M0FP37xmatrix13protocol__mbt16protocol__bundle41page__diff__cards____page__block__at__mbt as pageBlockAtMbt, _M0FP37xmatrix13protocol__mbt16protocol__bundle47page__diff__cards____page__changed__blocks__mbt as pageChangedBlocksMbt, _M0FP37xmatrix13protocol__mbt16protocol__bundle43page__diff__cards____merge__page__text__mbt as mergePageTextMbt, _M0FP37xmatrix13protocol__mbt16protocol__bundle44page__diff__cards____merge__page__words__mbt as mergePageWordsMbt, _M0FP37xmatrix13protocol__mbt16protocol__bundle49page__diff__cards____merge__page__converging__mbt as mergePageConvergingMbt, _M0FP37xmatrix13protocol__mbt16protocol__bundle42page__diff__cards____page__line__diff__mbt as pageLineDiffMbt, _M0FP37xmatrix13protocol__mbt16protocol__bundle44page__diff__cards____page__change__gist__mbt as pageChangeGistMbt, _M0FP37xmatrix13protocol__mbt16protocol__bundle44page__diff__cards____page__edit__window__mbt as pageEditWindowMbt, _M0FP37xmatrix13protocol__mbt16protocol__bundle37page__diff__cards____lead__topic__mbt as leadTopicMbt, _M0FP37xmatrix13protocol__mbt16protocol__bundle39page__diff__cards____topics__alike__mbt as topicsAlikeMbt, _M0FP37xmatrix13protocol__mbt16protocol__bundle46page__diff__cards____page__edit__glimpses__mbt as pageEditGlimpsesMbt, _M0FP37xmatrix13protocol__mbt16protocol__bundle46page__diff__cards____page__references__in__mbt as pageReferencesInMbt, _M0FP37xmatrix13protocol__mbt16protocol__bundle48page__diff__cards____page__reference__token__mbt as pageReferenceTokenMbt, _M0FP37xmatrix13protocol__mbt16protocol__bundle48page__diff__cards____page__reference__spans__mbt as pageReferenceSpansMbt, _M0FP37xmatrix13protocol__mbt16protocol__bundle53page__diff__cards____validate__github__file__ref__mbt as validateGitHubFileRefMbt, _M0FP37xmatrix13protocol__mbt16protocol__bundle59page__diff__cards____extract__github__file__raw__links__mbt as extractGitHubFileRawLinksMbt, _M0FP37xmatrix13protocol__mbt16protocol__bundle43page__diff__cards____page__file__entry__mbt as pageFileEntryMbt, _M0FP37xmatrix13protocol__mbt16protocol__bundle47page__diff__cards____page__file__reference__mbt as pageFileReferenceMbt, _M0FP37xmatrix13protocol__mbt16protocol__bundle54page__diff__cards____extract__scheme__hash__files__mbt as extractSchemeHashFilesMbt, _M0FP37xmatrix13protocol__mbt16protocol__bundle47page__diff__cards____parse__hash__dot__ext__mbt as parseHashDotExtMbt, _M0FP37xmatrix13protocol__mbt16protocol__bundle41page__diff__cards____is__sha256__hex__mbt as isSha256HexMbt, _M0FP37xmatrix13protocol__mbt16protocol__bundle64page__diff__cards____is__duplicated__full__page__corruption__mbt as isDuplicatedFullPageCorruptionMbt, _M0FP37xmatrix13protocol__mbt16protocol__bundle37notion____notion__object__title__json as notionObjectTitleJson, _M0FP37xmatrix13protocol__mbt16protocol__bundle41notion____notion__rich__text__plain__json as notionRichTextPlainJson, _M0FP37xmatrix13protocol__mbt16protocol__bundle48notion____notion__rich__text__to__markdown__json as notionRichTextToMarkdownJson, _M0FP37xmatrix13protocol__mbt16protocol__bundle47notion____format__notion__property__value__json as formatNotionPropertyValueJson, _M0FP37xmatrix13protocol__mbt16protocol__bundle54notion____notion__page__properties__to__markdown__json as notionPagePropertiesToMarkdownJson, _M0FP37xmatrix13protocol__mbt16protocol__bundle46notion____notion__database__to__markdown__json as notionDatabaseToMarkdownJson, _M0FP37xmatrix13protocol__mbt16protocol__bundle44notion____notion__blocks__to__markdown__json as notionBlocksToMarkdownJson, _M0FP37xmatrix13protocol__mbt16protocol__bundle31notion____normalize__notion__id as normalizeNotionId, _M0FP37xmatrix13protocol__mbt16protocol__bundle40notion____extract__notion__id__from__url as extractNotionIdFromUrl, _M0FP37xmatrix13protocol__mbt16protocol__bundle38notion____notion__migrated__page__seed as notionMigratedPageSeed, _M0FP37xmatrix13protocol__mbt16protocol__bundle40notion____notion__migration__space__seed as notionMigrationSpaceSeed, _M0FP37xmatrix13protocol__mbt16protocol__bundle35notion____strip__notion__id__suffix as stripNotionIdSuffix, _M0FP37xmatrix13protocol__mbt16protocol__bundle35notion____safe__notion__page__title as safeNotionPageTitle, _M0FP37xmatrix13protocol__mbt16protocol__bundle45notion____plan__notion__migration__tree__sync as planNotionMigrationTreeSync, _M0FP37xmatrix13protocol__mbt16protocol__bundle26notion____parse__csv__rows as parseCsvRows, _M0FP37xmatrix13protocol__mbt16protocol__bundle34notion____csv__to__markdown__table as csvToMarkdownTable, _M0FP37xmatrix13protocol__mbt16protocol__bundle41notion____clean__notion__export__markdown as cleanNotionExportMarkdown, _M0FP37xmatrix13protocol__mbt16protocol__bundle40notion____normalize__notion__posix__path as normalizeNotionPosixPath, _M0FP37xmatrix13protocol__mbt16protocol__bundle48notion____rewrite__notion__markdown__links__core as rewriteNotionMarkdownLinksCore, _M0FP37xmatrix13protocol__mbt16protocol__bundle40notion____parse__notion__export__entries as parseNotionExportEntries, _M0FP37xmatrix13protocol__mbt16protocol__bundle33markdown__ast____math__flow__init as mathFlowInit, _M0FP37xmatrix13protocol__mbt16protocol__bundle33markdown__ast____math__flow__step as mathFlowStep, _M0FP37xmatrix13protocol__mbt16protocol__bundle41markdown__ast____math__close__fence__init as mathCloseFenceInit, _M0FP37xmatrix13protocol__mbt16protocol__bundle41markdown__ast____math__close__fence__step as mathCloseFenceStep, _M0FP37xmatrix13protocol__mbt16protocol__bundle37markdown__ast____math__text__previous as mathTextPrevious, _M0FP37xmatrix13protocol__mbt16protocol__bundle33markdown__ast____math__text__init as mathTextInit, _M0FP37xmatrix13protocol__mbt16protocol__bundle33markdown__ast____math__text__step as mathTextStep, _M0FP37xmatrix13protocol__mbt16protocol__bundle37markdown__ast____finalize__math__flow as finalizeMathFlow, _M0FP37xmatrix13protocol__mbt16protocol__bundle47markdown__ast____standalone__display__math__tex as standaloneDisplayMathTex, _M0FP37xmatrix13protocol__mbt16protocol__bundle46markdown__ast____parse__math__markdown__source as parseMathMarkdownSource, _M0FP37xmatrix13protocol__mbt16protocol__bundle40markdown__ast____co__write__parser__init as coWriteParserInit, _M0FP37xmatrix13protocol__mbt16protocol__bundle40markdown__ast____co__write__parser__push as coWriteParserPush, _M0FP37xmatrix13protocol__mbt16protocol__bundle42markdown__ast____co__write__parser__finish as coWriteParserFinish, _M0FP37xmatrix13protocol__mbt16protocol__bundle52markdown__ast____parse__page__co__write__reply__json as parsePageCoWriteReplyJson, _M0FP37xmatrix13protocol__mbt16protocol__bundle51markdown__ast____can__build__plain__paragraph__fast as canBuildPlainParagraphFast, _M0FP37xmatrix13protocol__mbt16protocol__bundle41markdown__ast____normalize__line__endings as normalizeLineEndings, _M0FP37xmatrix13protocol__mbt16protocol__bundle40markdown__ast____md__tree__to__page__ast as mdTreeToPageAst, _M0FP37xmatrix13protocol__mbt16protocol__bundle51markdown__ast____normalize__cursor__anchor__excerpt as normalizeCursorAnchorExcerpt, _M0FP37xmatrix13protocol__mbt16protocol__bundle54markdown__ast____extract__paragraph__excerpt__from__md as extractParagraphExcerptFromMd, _M0FP37xmatrix13protocol__mbt16protocol__bundle44markdown__ast____is__live__overview__channel as isLiveOverviewChannel, _M0FP37xmatrix13protocol__mbt16protocol__bundle58markdown__ast____extract__live__overview__document__blocks as extractLiveOverviewDocumentBlocks, _M0FP37xmatrix13protocol__mbt16protocol__bundle48markdown__ast____extract__live__overview__digest as extractLiveOverviewDigest, _M0FP37xmatrix13protocol__mbt16protocol__bundle49feed__cards____agent__runtime__presentation__json as agentRuntimePresentationJson, _M0FP37xmatrix13protocol__mbt16protocol__bundle34feed__cards____agent__model__label as agentModelLabel, _M0FP37xmatrix13protocol__mbt16protocol__bundle70feed__cards____normalize__agent__instance__durable__presentation__json as normalizeAgentInstanceDurablePresentationJson, _M0FP37xmatrix13protocol__mbt16protocol__bundle60feed__cards____sanitize__agent__instance__presentation__json as sanitizeAgentInstancePresentationJson, _M0FP37xmatrix13protocol__mbt16protocol__bundle59feed__cards____initial__agent__instance__presentation__json as initialAgentInstancePresentationJson, _M0FP37xmatrix13protocol__mbt16protocol__bundle49feed__cards____agent__message__presentation__json as agentMessagePresentationJson, _M0FP37xmatrix13protocol__mbt16protocol__bundle77feed__cards____compact__agent__instance__presentation__for__hibernation__json as compactAgentInstancePresentationForHibernationJson, _M0FP37xmatrix13protocol__mbt16protocol__bundle57feed__cards____merge__agent__instance__presentation__json as mergeAgentInstancePresentationJson, _M0FP37xmatrix13protocol__mbt16protocol__bundle47feed__cards____app__store__connect__event__card as appStoreConnectEventCard, _M0FP37xmatrix13protocol__mbt16protocol__bundle46feed__cards____generic__connector__event__card as genericConnectorEventCard, _M0FP37xmatrix13protocol__mbt16protocol__bundle55feed__cards____legacy__connector__event__fact__identity as legacyConnectorEventFactIdentity, _M0FP37xmatrix13protocol__mbt16protocol__bundle45feed__cards____legacy__connector__event__card as legacyConnectorEventCard, _M0FP37xmatrix13protocol__mbt16protocol__bundle45feed__cards____space__flow__feed__message__id as spaceFlowFeedMessageId, _M0FP37xmatrix13protocol__mbt16protocol__bundle45feed__cards____space__page__feed__message__id as spacePageFeedMessageId, _M0FP37xmatrix13protocol__mbt16protocol__bundle53feed__cards____legacy__space__flow__feed__message__id as legacySpaceFlowFeedMessageId, _M0FP37xmatrix13protocol__mbt16protocol__bundle48feed__cards____allows__space__flow__fanout__edge as allowsSpaceFlowFanoutEdge, _M0FP37xmatrix13protocol__mbt16protocol__bundle40feed__cards____decide__space__feed__wake as decideSpaceFeedWake, _M0FP37xmatrix13protocol__mbt16protocol__bundle48feed__cards____space__flow__feed__fact__of__json as spaceFlowFeedFactOfJson, _M0FP37xmatrix13protocol__mbt16protocol__bundle48feed__cards____space__page__feed__fact__of__json as spacePageFeedFactOfJson, _M0FP37xmatrix13protocol__mbt16protocol__bundle54feed__cards____is__space__live__source__metadata__json as isSpaceLiveSourceMetadataJson, _M0FP37xmatrix13protocol__mbt16protocol__bundle45feed__cards____space__flow__feed__block__fold as spaceFlowFeedBlockFold, _M0FP37xmatrix13protocol__mbt16protocol__bundle45feed__cards____space__page__feed__block__fold as spacePageFeedBlockFold, _M0FP37xmatrix13protocol__mbt16protocol__bundle46feed__cards____format__space__flow__feed__body as formatSpaceFlowFeedBody, _M0FP37xmatrix13protocol__mbt16protocol__bundle46feed__cards____format__space__page__feed__body as formatSpacePageFeedBody, _M0FP37xmatrix13protocol__mbt16protocol__bundle51feed__cards____merge__space__flow__feed__fact__json as mergeSpaceFlowFeedFactJson, _M0FP37xmatrix13protocol__mbt16protocol__bundle51feed__cards____merge__space__page__feed__fact__json as mergeSpacePageFeedFactJson, _M0FP37xmatrix13protocol__mbt16protocol__bundle60feed__cards____flush__space__flow__feed__pending__wake__json as flushSpaceFlowFeedPendingWakeJson, _M0FP37xmatrix13protocol__mbt16protocol__bundle60feed__cards____flush__space__page__feed__pending__wake__json as flushSpacePageFeedPendingWakeJson, _M0FP37xmatrix13protocol__mbt16protocol__bundle55connector__manifests____connector__receipt__message__id as connectorReceiptMessageId, _M0FP37xmatrix13protocol__mbt16protocol__bundle52connector__manifests____app__result__retention__days as appResultRetentionDays, _M0FP37xmatrix13protocol__mbt16protocol__bundle54connector__manifests____app__result__retention__notice as appResultRetentionNotice, _M0FP37xmatrix13protocol__mbt16protocol__bundle48connector__manifests____connector__receipt__body as connectorReceiptBody, _M0FP37xmatrix13protocol__mbt16protocol__bundle49connector__manifests____parse__connector__receipt as parseConnectorReceipt, _M0FP37xmatrix13protocol__mbt16protocol__bundle51connector__manifests____connector__receipt__preview as connectorReceiptPreview, _M0FP37xmatrix13protocol__mbt16protocol__bundle44connector__manifests____proposed__value__str as proposedValueStr, _M0FP37xmatrix13protocol__mbt16protocol__bundle45connector__manifests____proposed__value__json as proposedValueJson, _M0FP37xmatrix13protocol__mbt16protocol__bundle59connector__manifests____connector__receipt__fixes__of__json as connectorReceiptFixesOfJson, _M0FP37xmatrix13protocol__mbt16protocol__bundle40connector__manifests____setting__address as settingAddress, _M0FP37xmatrix13protocol__mbt16protocol__bundle51connector__manifests____setting__address__fix__json as settingAddressFixJson, _M0FP37xmatrix13protocol__mbt16protocol__bundle47connector__manifests____connector__fix__settled as connectorFixSettled, _M0FP37xmatrix13protocol__mbt16protocol__bundle48connector__manifests____google__identity__scopes as googleIdentityScopes, _M0FP37xmatrix13protocol__mbt16protocol__bundle65connector__manifests____github__pull__request__block__message__id as githubPullRequestBlockMessageId, _M0FP37xmatrix13protocol__mbt16protocol__bundle60connector__manifests____github__pull__request__status__label as githubPullRequestStatusLabel, _M0FP37xmatrix13protocol__mbt16protocol__bundle67connector__manifests____format__github__pull__request__status__body as formatGitHubPullRequestStatusBody, _M0FP37xmatrix13protocol__mbt16protocol__bundle61connector__manifests____github__pull__request__fact__of__json as githubPullRequestFactOfJson, _M0FP37xmatrix13protocol__mbt16protocol__bundle62connector__manifests____normalize__github__workflow__run__name as normalizeGitHubWorkflowRunName, _M0FP37xmatrix13protocol__mbt16protocol__bundle63connector__manifests____github__commit__run__block__message__id as githubCommitRunBlockMessageId, _M0FP37xmatrix13protocol__mbt16protocol__bundle67connector__manifests____github__standalone__run__block__message__id as githubStandaloneRunBlockMessageId, _M0FP37xmatrix13protocol__mbt16protocol__bundle66connector__manifests____github__workflow__run__group__state__label as githubWorkflowRunGroupStateLabel, _M0FP37xmatrix13protocol__mbt16protocol__bundle67connector__manifests____github__workflow__run__entry__status__label as githubWorkflowRunEntryStatusLabel, _M0FP37xmatrix13protocol__mbt16protocol__bundle65connector__manifests____format__github__workflow__run__fact__json as formatGitHubWorkflowRunFactJson, _M0FP37xmatrix13protocol__mbt16protocol__bundle61connector__manifests____github__workflow__run__fact__of__json as githubWorkflowRunFactOfJson, _M0FP37xmatrix13protocol__mbt16protocol__bundle72connector__manifests____parse__legacy__github__workflow__run__body__json as parseLegacyGitHubWorkflowRunBodyJson, _M0FP37xmatrix13protocol__mbt16protocol__bundle59connector__manifests____sentry__public__integration__scopes as sentryPublicIntegrationScopes, _M0FP37xmatrix13protocol__mbt16protocol__bundle75connector__manifests____sentry__public__integration__project__write__scopes as sentryPublicIntegrationProjectWriteScopes, _M0FP37xmatrix13protocol__mbt16protocol__bundle75connector__manifests____sentry__public__integration__project__admin__scopes as sentryPublicIntegrationProjectAdminScopes, _M0FP37xmatrix13protocol__mbt16protocol__bundle76connector__manifests____normalize__sentry__public__integration__scopes__json as normalizeSentryPublicIntegrationScopesJson, _M0FP37xmatrix13protocol__mbt16protocol__bundle52connector__manifests____github__repository__features as githubRepositoryFeatures, _M0FP37xmatrix13protocol__mbt16protocol__bundle61connector__manifests____github__default__repository__features as githubDefaultRepositoryFeatures, _M0FP37xmatrix13protocol__mbt16protocol__bundle58connector__manifests____github__repository__feature__label as githubRepositoryFeatureLabel, _M0FP37xmatrix13protocol__mbt16protocol__bundle54connector__manifests____github__required__capabilities as githubRequiredCapabilities, _M0FP37xmatrix13protocol__mbt16protocol__bundle51connector__manifests____event__connector__manifests as eventConnectorManifests, _M0FP37xmatrix13protocol__mbt16protocol__bundle59connector__manifests____app__connector__provider__manifests as appConnectorProviderManifests, _M0FP37xmatrix13protocol__mbt16protocol__bundle50connector__manifests____space__connector__manifest as spaceConnectorManifest, _M0FP37xmatrix13protocol__mbt16protocol__bundle54connector__manifests____connector__result__preview__of as connectorResultPreviewOf, _M0FP37xmatrix13protocol__mbt16protocol__bundle48collab__routing____routing__model__option__named as routingModelOptionNamed, _M0FP37xmatrix13protocol__mbt16protocol__bundle50collab__routing____routing__model__effort__options as routingModelEffortOptions, _M0FP37xmatrix13protocol__mbt16protocol__bundle48collab__routing____routing__model__written__name as routingModelWrittenName, _M0FP37xmatrix13protocol__mbt16protocol__bundle53collab__routing____routing__default__catalog__indices as routingDefaultCatalogIndices, _M0FP37xmatrix13protocol__mbt16protocol__bundle48collab__routing____routing__model__options__json as routingModelOptionsJson, _M0FP37xmatrix13protocol__mbt16protocol__bundle56collab__routing____routing__host__observed__requirements as routingHostObservedRequirements, _M0FP37xmatrix13protocol__mbt16protocol__bundle59collab__routing____routing__parse__machine__resources__json as routingParseMachineResourcesJson, _M0FP37xmatrix13protocol__mbt16protocol__bundle42collab__routing____routing__bounded__label as routingBoundedLabel, _M0FP37xmatrix13protocol__mbt16protocol__bundle42collab__routing____routing__harness__label as routingHarnessLabel, _M0FP37xmatrix13protocol__mbt16protocol__bundle43collab__routing____routing__exclusion__text as routingExclusionText, _M0FP37xmatrix13protocol__mbt16protocol__bundle44collab__routing____routing__choice__identity as routingChoiceIdentity, _M0FP37xmatrix13protocol__mbt16protocol__bundle39collab__routing____routing__quota__text as routingQuotaText, _M0FP37xmatrix13protocol__mbt16protocol__bundle50collab__routing____routing__failure__text__entries as routingFailureTextEntries, _M0FP37xmatrix13protocol__mbt16protocol__bundle49collab__routing____routing__lookup__failure__text as routingLookupFailureText, _M0FP37xmatrix13protocol__mbt16protocol__bundle41collab__routing____routing__failure__text as routingFailureText, _M0FP37xmatrix13protocol__mbt16protocol__bundle59collab__routing____routing__is__valid__failure__code__shape as routingIsValidFailureCodeShape, _M0FP37xmatrix13protocol__mbt16protocol__bundle48collab__routing____routing__decision__copy__json as routingDecisionCopyJson, _M0FP37xmatrix13protocol__mbt16protocol__bundle60collab__routing____routing__parse__presented__decision__json as routingParsePresentedDecisionJson, _M0FP37xmatrix13protocol__mbt16protocol__bundle52collab__routing____routing__parse__declaration__json as routingParseDeclarationJson, _M0FP37xmatrix13protocol__mbt16protocol__bundle53collab__routing____routing__parse__requirements__json as routingParseRequirementsJson, _M0FP37xmatrix13protocol__mbt16protocol__bundle52collab__routing____routing__quota__reset__time__json as routingQuotaResetTimeJson, _M0FP37xmatrix13protocol__mbt16protocol__bundle52collab__routing____routing__quota__scope__constrains as routingQuotaScopeConstrains, _M0FP37xmatrix13protocol__mbt16protocol__bundle58collab__routing____routing__extract__provider__usage__json as routingExtractProviderUsageJson, _M0FP37xmatrix13protocol__mbt16protocol__bundle59collab__routing____routing__compute__quota__expiry__summary as routingComputeQuotaExpirySummary, _M0FP37xmatrix13protocol__mbt16protocol__bundle49collab__routing____activity__harness__program__id as activityHarnessProgramId, _M0FP37xmatrix13protocol__mbt16protocol__bundle51collab__routing____activity__resolve__message__kind as activityResolveMessageKind, _M0FP37xmatrix13protocol__mbt16protocol__bundle57collab__routing____activity__is__agent__instruction__json as activityIsAgentInstructionJson, _M0FP37xmatrix13protocol__mbt16protocol__bundle66collab__routing____activity__is__settled__system__transition__json as activityIsSettledSystemTransitionJson, _M0FP37xmatrix13protocol__mbt16protocol__bundle54collab__routing____activity__classify__record__surface as activityClassifyRecordSurface, _M0FP37xmatrix13protocol__mbt16protocol__bundle61collab__routing____activity__extract__inbox__wake__spec__json as activityExtractInboxWakeSpecJson, _M0FP37xmatrix13protocol__mbt16protocol__bundle59collab__routing____activity__is__bounded__multi__line__diff as activityIsBoundedMultiLineDiff, _M0FP37xmatrix13protocol__mbt16protocol__bundle44collab__routing____activity__normalize__json as activityNormalizeJson, _M0FP37xmatrix13protocol__mbt16protocol__bundle47collab__routing____activity__format__line__json as activityFormatLineJson, _M0FP37xmatrix13protocol__mbt16protocol__bundle56collab__routing____activity__is__reserved__metadata__key as activityIsReservedMetadataKey, _M0FP37xmatrix13protocol__mbt16protocol__bundle58collab__routing____activity__merge__command__results__json as activityMergeCommandResultsJson, _M0FP37xmatrix13protocol__mbt16protocol__bundle57collab__routing____activity__merge__command__result__json as activityMergeCommandResultJson, _M0FP37xmatrix13protocol__mbt16protocol__bundle45collab__routing____collab__parse__declaration as collabParseDeclaration, _M0FP37xmatrix13protocol__mbt16protocol__bundle49collab__routing____collab__parse__self__reconcile as collabParseSelfReconcile, _M0FP37xmatrix13protocol__mbt16protocol__bundle46collab__routing____collab__format__declaration as collabFormatDeclaration, _M0FP37xmatrix13protocol__mbt16protocol__bundle43collab__routing____collab__spawn__signature as collabSpawnSignature, _M0FP37xmatrix13protocol__mbt16protocol__bundle56collab__routing____collab__is__collaborator__fence__info as collabIsCollaboratorFenceInfo, _M0FP37xmatrix13protocol__mbt16protocol__bundle48collab__routing____collab__is__norn__fence__info as collabIsNornFenceInfo, _M0FP37xmatrix13protocol__mbt16protocol__bundle46collab__routing____collab__strip__fence__spans as collabStripFenceSpans, _M0FP37xmatrix13protocol__mbt16protocol__bundle49collab__routing____collab__extract__fence__blocks as collabExtractFenceBlocks, _M0FP37xmatrix13protocol__mbt16protocol__bundle46collab__routing____collab__slot__delta__fields as collabSlotDeltaFields, _M0FP37xmatrix13protocol__mbt16protocol__bundle52collab__routing____collab__birthplace__delta__fields as collabBirthplaceDeltaFields, _M0FP37xmatrix13protocol__mbt16protocol__bundle51collab__routing____collab__parse__positive__ordinal as collabParsePositiveOrdinal, _M0FP37xmatrix13protocol__mbt16protocol__bundle49collab__routing____collab__normalize__agent__name as collabNormalizeAgentName, _M0FP37xmatrix13protocol__mbt16protocol__bundle60collab__routing____collab__locate__unbound__birthplace__span as collabLocateUnboundBirthplaceSpan, _M0FP37xmatrix13protocol__mbt16protocol__bundle63collab__routing____collab__is__condition__summon__prefix__field as collabIsConditionSummonPrefixField, _M0FP37xmatrix13protocol__mbt16protocol__bundle58collab__routing____collab__is__launch__field__prefix__word as collabIsLaunchFieldPrefixWord, _M0FP37xmatrix13protocol__mbt16protocol__bundle62collab__routing____collab__scan__incomplete__field__token__end as collabScanIncompleteFieldTokenEnd, _M0FP37xmatrix13protocol__mbt16protocol__bundle69collab__routing____collab__scan__immediate__incomplete__field__length as collabScanImmediateIncompleteFieldLength, _M0FP37xmatrix13protocol__mbt16protocol__bundle66collab__routing____collab__scan__incomplete__condition__candidates as collabScanIncompleteConditionCandidates, _M0FP37xmatrix13protocol__mbt16protocol__bundle56collab__routing____collab__scan__trailing__error__fields as collabScanTrailingErrorFields, _M0FP37xmatrix13protocol__mbt16protocol__bundle55collab__routing____collab__compute__typed__command__end as collabComputeTypedCommandEnd, _M0FP37xmatrix13protocol__mbt16protocol__bundle47collab__routing____collab__line__start__offsets as collabLineStartOffsets, _M0FP37xmatrix13protocol__mbt16protocol__bundle52collab__routing____collab__sort__commands__by__start as collabSortCommandsByStart, _M0FP37xmatrix13protocol__mbt16protocol__bundle51collab__routing____collab__pending__block__commands as collabPendingBlockCommands, _M0FP37xmatrix13protocol__mbt16protocol__bundle54collab__routing____collab__diff__block__commands__core as collabDiffBlockCommandsCore, _M0FP37xmatrix13protocol__mbt16protocol__bundle58collab__routing____collab__resolve__block__flush__decision as collabResolveBlockFlushDecision, _M0FP37xmatrix13protocol__mbt16protocol__bundle53collab__routing____collab__commands__signature__equal as collabCommandsSignatureEqual, _M0FP37xmatrix13protocol__mbt16protocol__bundle45collab__routing____problem__handoff__refusals as problemHandoffRefusals, _M0FP37xmatrix13protocol__mbt16protocol__bundle44collab__routing____problem__reborn__refusals as problemRebornRefusals, _M0FP37xmatrix13protocol__mbt16protocol__bundle45collab__routing____problem__startup__failures as problemStartupFailures, _M0FP37xmatrix13protocol__mbt16protocol__bundle57collab__routing____problem__launch__rejection__causes__zh as problemLaunchRejectionCausesZh, _M0FP37xmatrix13protocol__mbt16protocol__bundle47collab__routing____problem__wake__extra__causes as problemWakeExtraCauses, _M0FP37xmatrix13protocol__mbt16protocol__bundle59collab__routing____problem__permanent__wake__refusal__codes as problemPermanentWakeRefusalCodes, _M0FP37xmatrix13protocol__mbt16protocol__bundle55collab__routing____problem__reborn__failure__causes__zh as problemRebornFailureCausesZh, _M0FP37xmatrix13protocol__mbt16protocol__bundle52collab__routing____problem__routing__failure__causes as problemRoutingFailureCauses, _M0FP37xmatrix13protocol__mbt16protocol__bundle42collab__routing____problem__fill__template as problemFillTemplate, _M0FP37xmatrix13protocol__mbt16protocol__bundle56collab__routing____problem__lifecycle__refusal__row__key as problemLifecycleRefusalRowKey, _M0FP37xmatrix13protocol__mbt16protocol__bundle42collab__routing____problem__other__handoff as problemOtherHandoff, _M0FP37xmatrix13protocol__mbt16protocol__bundle53collab__routing____problem__lifecycle__refusal__words as problemLifecycleRefusalWords, _M0FP37xmatrix13protocol__mbt16protocol__bundle52collab__routing____problem__lifecycle__refusal__code as problemLifecycleRefusalCode, _M0FP37xmatrix13protocol__mbt16protocol__bundle51collab__routing____problem__startup__failure__words as problemStartupFailureWords, _M0FP37xmatrix13protocol__mbt16protocol__bundle56collab__routing____problem__launch__rejection__cause__zh as problemLaunchRejectionCauseZh, _M0FP37xmatrix13protocol__mbt16protocol__bundle52collab__routing____problem__launch__rejection__words as problemLaunchRejectionWords, _M0FP37xmatrix13protocol__mbt16protocol__bundle58collab__routing____problem__parse__stored__failure__reason as problemParseStoredFailureReason, _M0FP37xmatrix13protocol__mbt16protocol__bundle46collab__routing____problem__wake__extra__cause as problemWakeExtraCause, _M0FP37xmatrix13protocol__mbt16protocol__bundle42collab__routing____problem__startup__cause as problemStartupCause, _M0FP37xmatrix13protocol__mbt16protocol__bundle45collab__routing____problem__reborn__cause__zh as problemRebornCauseZh, _M0FP37xmatrix13protocol__mbt16protocol__bundle42collab__routing____problem__routing__cause as problemRoutingCause, _M0FP37xmatrix13protocol__mbt16protocol__bundle42collab__routing____problem__generic__cause as problemGenericCause, _M0FP37xmatrix13protocol__mbt16protocol__bundle63collab__routing____quota__probe__from__pre__scope__cursor__json as quotaProbeFromPreScopeCursorJson, _M0FP37xmatrix13protocol__mbt16protocol__bundle52collab__routing____quota__probe__read__windows__json as quotaProbeReadWindowsJson, _M0FP37xmatrix13protocol__mbt16protocol__bundle51collab__routing____quota__probe__window__length__ms as quotaProbeWindowLengthMs, _M0FP37xmatrix13protocol__mbt16protocol__bundle43collab__routing____quota__probe__pace__json as quotaProbePaceJson, _M0FP37xmatrix13protocol__mbt16protocol__bundle61collab__routing____quota__probe__analyze__refusal__candidates as quotaProbeAnalyzeRefusalCandidates, _M0FP37xmatrix13protocol__mbt16protocol__bundle59collab__routing____quota__probe__merge__window__high__water as quotaProbeMergeWindowHighWater, _M0FP37xmatrix13protocol__mbt16protocol__bundle60collab__routing____quota__probe__window__match__same__bucket as quotaProbeWindowMatchSameBucket, _M0FP37xmatrix13protocol__mbt16protocol__bundle53collab__routing____quota__probe__parse__request__json as quotaProbeParseRequestJson, _M0FP37xmatrix13protocol__mbt16protocol__bundle54collab__routing____quota__probe__parse__response__json as quotaProbeParseResponseJson, _M0FP37xmatrix13protocol__mbt16protocol__bundle55channel__doc____validate__document__window__token__json as validateDocumentWindowTokenJson, _M0FP37xmatrix13protocol__mbt16protocol__bundle54channel__doc____validate__unified__document__ref__json as validateUnifiedDocumentRefJson, _M0FP37xmatrix13protocol__mbt16protocol__bundle50channel__doc____validate__document__endpoint__json as validateDocumentEndpointJson, _M0FP37xmatrix13protocol__mbt16protocol__bundle57channel__doc____validate__directed__document__range__json as validateDirectedDocumentRangeJson, _M0FP37xmatrix13protocol__mbt16protocol__bundle65channel__doc____validate__channel__document__patch__request__json as validateChannelDocumentPatchRequestJson, _M0FP37xmatrix13protocol__mbt16protocol__bundle66channel__doc____validate__channel__document__cursor__request__json as validateChannelDocumentCursorRequestJson, _M0FP37xmatrix13protocol__mbt16protocol__bundle60channel__doc____validate__cross__source__comment__span__json as validateCrossSourceCommentSpanJson, _M0FP37xmatrix13protocol__mbt16protocol__bundle67channel__doc____validate__channel__document__comment__payload__json as validateChannelDocumentCommentPayloadJson, _M0FP37xmatrix13protocol__mbt16protocol__bundle75channel__doc____validate__channel__document__comment__create__request__json as validateChannelDocumentCommentCreateRequestJson, _M0FP37xmatrix13protocol__mbt16protocol__bundle75channel__doc____validate__channel__document__comment__update__request__json as validateChannelDocumentCommentUpdateRequestJson, _M0FP37xmatrix13protocol__mbt16protocol__bundle62channel__doc____validate__document__transaction__request__json as validateDocumentTransactionRequestJson, _M0FP37xmatrix13protocol__mbt16protocol__bundle68channel__doc____validate__document__transaction__undo__request__json as validateDocumentTransactionUndoRequestJson, _M0FP37xmatrix13protocol__mbt16protocol__bundle45channel__doc____scan__markdown__heading__step as scanMarkdownHeadingStep, _M0FP37xmatrix13protocol__mbt16protocol__bundle56channel__doc____extract__channel__document__outline__mbt as extractChannelDocumentOutlineMbt, _M0FP37xmatrix13protocol__mbt16protocol__bundle45channel__doc____plain__outline__heading__text as plainOutlineHeadingText, _M0FP37xmatrix13protocol__mbt16protocol__bundle57channel__doc____is__outline__eligible__channel__body__mbt as isOutlineEligibleChannelBodyMbt, _M0FP37xmatrix13protocol__mbt16protocol__bundle53cbor__crypto____parse__block__stream__placement__json as parseBlockStreamPlacementJson, _M0FP37xmatrix13protocol__mbt16protocol__bundle57cbor__crypto____parse__human__channel__block__state__json as parseHumanChannelBlockStateJson, _M0FP37xmatrix13protocol__mbt16protocol__bundle55cbor__crypto____parse__agent__block__stream__open__json as parseAgentBlockStreamOpenJson, _M0FP37xmatrix13protocol__mbt16protocol__bundle56cbor__crypto____parse__agent__block__stream__delta__json as parseAgentBlockStreamDeltaJson, _M0FP37xmatrix13protocol__mbt16protocol__bundle56cbor__crypto____parse__agent__block__stream__close__json as parseAgentBlockStreamCloseJson, _M0FP37xmatrix13protocol__mbt16protocol__bundle56cbor__crypto____parse__agent__block__stream__abort__json as parseAgentBlockStreamAbortJson, _M0FP37xmatrix13protocol__mbt16protocol__bundle56cbor__crypto____max__block__cross__container__placements as maxBlockCrossContainerPlacements, _M0FP37xmatrix13protocol__mbt16protocol__bundle56cbor__crypto____parse__unified__block__diff__frame__json as parseUnifiedBlockDiffFrameJson, _M0FP37xmatrix13protocol__mbt16protocol__bundle41cbor__crypto____validate__field__presence as validateFieldPresence, _M0FP37xmatrix13protocol__mbt16protocol__bundle41cbor__crypto____validate__logical__record as validateLogicalRecord, _M0FP37xmatrix13protocol__mbt16protocol__bundle56cbor__crypto____encode__canonical__clone__cbor__v1__core as encodeCanonicalCloneCborV1Core, _M0FP37xmatrix13protocol__mbt16protocol__bundle56cbor__crypto____decode__canonical__clone__cbor__v1__core as decodeCanonicalCloneCborV1Core, _M0FP37xmatrix13protocol__mbt16protocol__bundle56cbor__crypto____digest__canonical__clone__cbor__v1__core as digestCanonicalCloneCborV1Core, _M0FP37xmatrix13protocol__mbt16protocol__bundle63cbor__crypto____digest__canonical__clone__cbor__v1__bytes__core as digestCanonicalCloneCborV1BytesCore, _M0FP37xmatrix13protocol__mbt16protocol__bundle44cbor__crypto____relay__v2__blob__part__bytes as relayV2BlobPartBytes, _M0FP37xmatrix13protocol__mbt16protocol__bundle44cbor__crypto____relay__v2__blob__part__count as relayV2BlobPartCount, _M0FP37xmatrix13protocol__mbt16protocol__bundle52cbor__crypto____relay__v2__blob__upload__paths__core as relayV2BlobUploadPathsCore, _M0FP37xmatrix13protocol__mbt16protocol__bundle70cbor__crypto____parse__relay__v2__message__attachment__authority__json as parseRelayV2MessageAttachmentAuthorityJson, _M0FP37xmatrix13protocol__mbt16protocol__bundle38cbor__crypto____sha256__initial__state as sha256InitialState, _M0FP37xmatrix13protocol__mbt16protocol__bundle27cbor__crypto____sha256__new as sha256New, _M0FP37xmatrix13protocol__mbt16protocol__bundle30cbor__crypto____sha256__resume as sha256Resume, _M0FP37xmatrix13protocol__mbt16protocol__bundle36cbor__crypto____sha256__bytes__count as sha256BytesCount, _M0FP37xmatrix13protocol__mbt16protocol__bundle30cbor__crypto____sha256__update as sha256Update, _M0FP37xmatrix13protocol__mbt16protocol__bundle28cbor__crypto____sha256__save as sha256Save, _M0FP37xmatrix13protocol__mbt16protocol__bundle35cbor__crypto____sha256__digest__hex as sha256DigestHex, _M0FP37xmatrix13protocol__mbt16protocol__bundle37cbor__crypto____sha256__digest__bytes as sha256DigestBytes, _M0FP37xmatrix13protocol__mbt16protocol__bundle48cbor__crypto____verify__multipart__sha256__chain as verifyMultipartSha256Chain, _M0FP37xmatrix13protocol__mbt16protocol__bundle48authority__mentions____has__reuse__sugar__suffix as hasReuseSugarSuffix, _M0FP37xmatrix13protocol__mbt16protocol__bundle44authority__mentions____launch__reuse__policy as launchReusePolicy, _M0FP37xmatrix13protocol__mbt16protocol__bundle50authority__mentions____machine__launch__tag__value as machineLaunchTagValue, _M0FP37xmatrix13protocol__mbt16protocol__bundle46authority__mentions____machine__mention__value as machineMentionValue, _M0FP37xmatrix13protocol__mbt16protocol__bundle44authority__mentions____machine__tag__selects as machineTagSelects, _M0FP37xmatrix13protocol__mbt16protocol__bundle46authority__mentions____quote__condition__value as quoteConditionValue, _M0FP37xmatrix13protocol__mbt16protocol__bundle47authority__mentions____decode__condition__value as decodeConditionValue, _M0FP37xmatrix13protocol__mbt16protocol__bundle50authority__mentions____is__condition__summon__text as isConditionSummonText, _M0FP37xmatrix13protocol__mbt16protocol__bundle56authority__mentions____auto__launch__summon__prefix__len as autoLaunchSummonPrefixLen, _M0FP37xmatrix13protocol__mbt16protocol__bundle56authority__mentions____check__trailing__condition__error as checkTrailingConditionError, _M0FP37xmatrix13protocol__mbt16protocol__bundle57authority__mentions____validate__auto__launch__tags__json as validateAutoLaunchTagsJson, _M0FP37xmatrix13protocol__mbt16protocol__bundle54authority__mentions____parse__auto__launch__tags__json as parseAutoLaunchTagsJson, _M0FP37xmatrix13protocol__mbt16protocol__bundle53authority__mentions____assign__condition__field__json as assignConditionFieldJson, _M0FP37xmatrix13protocol__mbt16protocol__bundle58authority__mentions____format__auto__launch__mention__json as formatAutoLaunchMentionJson, _M0FP37xmatrix13protocol__mbt16protocol__bundle53authority__mentions____format__handoff__mention__json as formatHandoffMentionJson, _M0FP37xmatrix13protocol__mbt16protocol__bundle54authority__mentions____agent__invocation__tail__length as agentInvocationTailLength, _M0FP37xmatrix13protocol__mbt16protocol__bundle48authority__mentions____is__absolute__local__path as isAbsoluteLocalPath, _M0FP37xmatrix13protocol__mbt16protocol__bundle46authority__mentions____repo__summon__reference as repoSummonReference, _M0FP37xmatrix13protocol__mbt16protocol__bundle52authority__mentions____github__repository__reference as githubRepositoryReference, _M0FP37xmatrix13protocol__mbt16protocol__bundle38authority__mentions____is__agent__name as isAgentName, _M0FP37xmatrix13protocol__mbt16protocol__bundle51authority__mentions____is__handoff__successor__name as isHandoffSuccessorName, _M0FP37xmatrix13protocol__mbt16protocol__bundle51authority__mentions____is__auto__handoff__successor as isAutoHandoffSuccessor, _M0FP37xmatrix13protocol__mbt16protocol__bundle55authority__mentions____parse__handoff__instance__target as parseHandoffInstanceTarget, _M0FP37xmatrix13protocol__mbt16protocol__bundle45authority__mentions____encode__uri__component as encodeUriComponent, _M0FP37xmatrix13protocol__mbt16protocol__bundle46authority__mentions____encode__form__component as encodeFormComponent, _M0FP37xmatrix13protocol__mbt16protocol__bundle46authority__mentions____expand__route__template as expandRouteTemplate, _M0FP37xmatrix13protocol__mbt16protocol__bundle47authority__mentions____build__completion__route as buildCompletionRoute, _M0FP37xmatrix13protocol__mbt16protocol__bundle57authority__mentions____build__github__app__install__route as buildGithubAppInstallRoute, _M0FP37xmatrix13protocol__mbt16protocol__bundle60authority__mentions____build__space__app__connections__route as buildSpaceAppConnectionsRoute, _M0FP37xmatrix13protocol__mbt16protocol__bundle64authority__mentions____build__web__proxy__agent__instance__route as buildWebProxyAgentInstanceRoute, _M0FP37xmatrix13protocol__mbt16protocol__bundle40authority__mentions____default__hub__url as defaultHubUrl, _M0FP37xmatrix13protocol__mbt16protocol__bundle50authority__mentions____app__sign__in__finish__path as appSignInFinishPath, _M0FP37xmatrix13protocol__mbt16protocol__bundle42authority__mentions____normalize__hub__url as normalizeHubUrl, _M0FP37xmatrix13protocol__mbt16protocol__bundle59authority__mentions____derive__human__connection__url__fast as deriveHumanConnectionUrlFast, _M0FP37xmatrix13protocol__mbt16protocol__bundle40authority__mentions____with__route__fast as withRouteFast, _M0FP37xmatrix13protocol__mbt16protocol__bundle45authority__mentions____client__defect__action as clientDefectAction, _M0FP37xmatrix13protocol__mbt16protocol__bundle58authority__mentions____parse__client__defect__report__json as parseClientDefectReportJson, _M0FP37xmatrix13protocol__mbt16protocol__bundle45authority__mentions____hub__transport__routes as hubTransportRoutes, _M0FP37xmatrix13protocol__mbt16protocol__bundle44authority__mentions____web__proxy__hub__path as webProxyHubPath, _M0FP37xmatrix13protocol__mbt16protocol__bundle55authority__mentions____matches__hub__transport__segment as matchesHubTransportSegment, _M0FP37xmatrix13protocol__mbt16protocol__bundle37authority__mentions____hub__transport as hubTransport, _M0FP37xmatrix13protocol__mbt16protocol__bundle52authority__mentions____is__edge__hub__route__allowed as isEdgeHubRouteAllowed, _M0FP37xmatrix13protocol__mbt16protocol__bundle43authority__mentions____direct__hub__methods as directHubMethods, _M0FP37xmatrix13protocol__mbt16protocol__bundle63authority__mentions____parse__launch__parameter__evidence__json as parseLaunchParameterEvidenceJson }
+export { _M0FP37xmatrix13protocol__mbt16protocol__bundle48workspace__import____extract__frontmatter__title as extractFrontmatterTitle, _M0FP37xmatrix13protocol__mbt16protocol__bundle49workspace__import____extract__first__markdown__h1 as extractFirstMarkdownH1, _M0FP37xmatrix13protocol__mbt16protocol__bundle39workspace__import____html__to__markdown as htmlToMarkdown, _M0FP37xmatrix13protocol__mbt16protocol__bundle49workspace__import____parse__obsidian__export__mbt as parseObsidianExportMbt, _M0FP37xmatrix13protocol__mbt16protocol__bundle49workspace__import____parse__evernote__export__mbt as parseEvernoteExportMbt, _M0FP37xmatrix13protocol__mbt16protocol__bundle56workspace__import____parse__docx__xml__to__markdown__mbt as parseDocxXmlToMarkdownMbt, _M0FP37xmatrix13protocol__mbt16protocol__bundle54workspace__import____parse__generic__docs__export__mbt as parseGenericDocsExportMbt, _M0FP37xmatrix13protocol__mbt16protocol__bundle43workspace__import____parse__t3__export__mbt as parseT3ExportMbt, _M0FP37xmatrix13protocol__mbt16protocol__bundle45workspace__import____parse__orca__export__mbt as parseOrcaExportMbt, _M0FP37xmatrix13protocol__mbt16protocol__bundle46workspace__import____parse__slack__export__mbt as parseSlackExportMbt, _M0FP37xmatrix13protocol__mbt16protocol__bundle45workspace__import____parse__raft__export__mbt as parseRaftExportMbt, _M0FP37xmatrix13protocol__mbt16protocol__bundle48workspace__import____parse__multica__export__mbt as parseMulticaExportMbt, _M0FP37xmatrix13protocol__mbt16protocol__bundle40voice__harness____is__codex__voice__name as isCodexVoiceName, _M0FP37xmatrix13protocol__mbt16protocol__bundle47voice__harness____is__codex__voice__request__id as isCodexVoiceRequestId, _M0FP37xmatrix13protocol__mbt16protocol__bundle47voice__harness____is__codex__voice__session__id as isCodexVoiceSessionId, _M0FP37xmatrix13protocol__mbt16protocol__bundle55voice__harness____parse__codex__voice__preference__json as parseCodexVoicePreferenceJson, _M0FP37xmatrix13protocol__mbt16protocol__bundle52voice__harness____parse__codex__voice__request__json as parseCodexVoiceRequestJson, _M0FP37xmatrix13protocol__mbt16protocol__bundle51voice__harness____parse__codex__voice__result__json as parseCodexVoiceResultJson, _M0FP37xmatrix13protocol__mbt16protocol__bundle51voice__harness____harness__item__observed__at__core as harnessItemObservedAtCore, _M0FP37xmatrix13protocol__mbt16protocol__bundle49voice__harness____parse__harness__inventory__json as parseHarnessInventoryJson, _M0FP37xmatrix13protocol__mbt16protocol__bundle45voice__harness____valid__harness__login__code as validHarnessLoginCode, _M0FP37xmatrix13protocol__mbt16protocol__bundle55voice__harness____parse__harness__action__request__json as parseHarnessActionRequestJson, _M0FP37xmatrix13protocol__mbt16protocol__bundle39voice__harness____harness__output__tail as harnessOutputTail, _M0FP37xmatrix13protocol__mbt16protocol__bundle54voice__harness____parse__harness__action__result__json as parseHarnessActionResultJson, _M0FP37xmatrix13protocol__mbt16protocol__bundle50voice__harness____harness__action__available__core as harnessActionAvailableCore, _M0FP37xmatrix13protocol__mbt16protocol__bundle44voice__harness____compare__harness__versions as compareHarnessVersions, _M0FP37xmatrix13protocol__mbt16protocol__bundle41voice__harness____harness__too__old__core as harnessTooOldCore, _M0FP37xmatrix13protocol__mbt16protocol__bundle43voice__harness____harness__display__version as harnessDisplayVersion, _M0FP37xmatrix13protocol__mbt16protocol__bundle51voice__harness____harness__too__old__sentence__core as harnessTooOldSentenceCore, _M0FP37xmatrix13protocol__mbt16protocol__bundle47voice__harness____harness__command__label__core as harnessCommandLabelCore, _M0FP37xmatrix13protocol__mbt16protocol__bundle46voice__harness____harness__command__line__core as harnessCommandLineCore, _M0FP37xmatrix13protocol__mbt16protocol__bundle52voice__harness____is__mention__only__rejection__core as isMentionOnlyRejectionCore, _M0FP37xmatrix13protocol__mbt16protocol__bundle51voice__harness____is__launch__hint__rejection__core as isLaunchHintRejectionCore, _M0FP37xmatrix13protocol__mbt16protocol__bundle56voice__harness____preparation__rejection__messages__json as preparationRejectionMessagesJson, _M0FP37xmatrix13protocol__mbt16protocol__bundle56voice__harness____parse__decision__answer__failure__json as parseDecisionAnswerFailureJson, _M0FP37xmatrix13protocol__mbt16protocol__bundle48voice__harness____parse__harness__too__old__json as parseHarnessTooOldJson, _M0FP37xmatrix13protocol__mbt16protocol__bundle51voice__harness____parse__harness__signed__out__json as parseHarnessSignedOutJson, _M0FP37xmatrix13protocol__mbt16protocol__bundle48voice__harness____parse__offline__machines__json as parseOfflineMachinesJson, _M0FP37xmatrix13protocol__mbt16protocol__bundle47voice__harness____parse__quota__exhausted__json as parseQuotaExhaustedJson, _M0FP37xmatrix13protocol__mbt16protocol__bundle46voice__harness____parse__machine__agents__json as parseMachineAgentsJson, _M0FP37xmatrix13protocol__mbt16protocol__bundle48voice__harness____daemon__offline__refusal__json as daemonOfflineRefusalJson, _M0FP37xmatrix13protocol__mbt16protocol__bundle39voice__harness____launch__refusal__json as launchRefusalJson, _M0FP37xmatrix13protocol__mbt16protocol__bundle52voice__harness____machine__offline__notice__of__json as machineOfflineNoticeOfJson, _M0FP37xmatrix13protocol__mbt16protocol__bundle53voice__harness____launch__rejection__notice__of__core as launchRejectionNoticeOfCore, _M0FP37xmatrix13protocol__mbt16protocol__bundle54voice__harness____harness__signed__out__sentence__core as harnessSignedOutSentenceCore, _M0FP37xmatrix13protocol__mbt16protocol__bundle56voice__harness____harness__signed__out__notice__of__json as harnessSignedOutNoticeOfJson, _M0FP37xmatrix13protocol__mbt16protocol__bundle58voice__harness____harness__sign__in__request__notice__core as harnessSignInRequestNoticeCore, _M0FP37xmatrix13protocol__mbt16protocol__bundle55voice__harness____preparation__rejection__message__json as preparationRejectionMessageJson, _M0FP37xmatrix13protocol__mbt16protocol__bundle34voice__harness____rejection__cause as rejectionCause, _M0FP37xmatrix13protocol__mbt16protocol__bundle53voice__harness____preparation__failure__summary__json as preparationFailureSummaryJson, _M0FP37xmatrix13protocol__mbt16protocol__bundle72voice__harness____parameter__failure__code__from__decision__record__json as parameterFailureCodeFromDecisionRecordJson, _M0FP37xmatrix13protocol__mbt16protocol__bundle57voice__harness____normalize__voice__block__metadata__json as normalizeVoiceBlockMetadataJson, _M0FP37xmatrix13protocol__mbt16protocol__bundle52voice__harness____is__voice__transcript__block__json as isVoiceTranscriptBlockJson, _M0FP37xmatrix13protocol__mbt16protocol__bundle55voice__harness____parse__voice__transcript__block__json as parseVoiceTranscriptBlockJson, _M0FP37xmatrix13protocol__mbt16protocol__bundle41voice__harness____format__voice__duration as formatVoiceDuration, _M0FP37xmatrix13protocol__mbt16protocol__bundle53voice__harness____derive__voice__block__summary__core as deriveVoiceBlockSummaryCore, _M0FP37xmatrix13protocol__mbt16protocol__bundle55voice__harness____decide__voice__block__placement__core as decideVoiceBlockPlacementCore, _M0FP37xmatrix13protocol__mbt16protocol__bundle40voice__harness____is__voice__handoff__id as isVoiceHandoffId, _M0FP37xmatrix13protocol__mbt16protocol__bundle45voice__harness____parse__voice__handoff__json as parseVoiceHandoffJson, _M0FP37xmatrix13protocol__mbt16protocol__bundle44voice__harness____parse__voice__action__json as parseVoiceActionJson, _M0FP37xmatrix13protocol__mbt16protocol__bundle56voice__harness____project__streaming__voice__final__body as projectStreamingVoiceFinalBody, _M0FP37xmatrix13protocol__mbt16protocol__bundle52runtime__contracts____admin__handle__backfill__limit as adminHandleBackfillLimit, _M0FP37xmatrix13protocol__mbt16protocol__bundle49runtime__contracts____admin__overview__row__limit as adminOverviewRowLimit, _M0FP37xmatrix13protocol__mbt16protocol__bundle50runtime__contracts____admin__overview__user__limit as adminOverviewUserLimit, _M0FP37xmatrix13protocol__mbt16protocol__bundle53runtime__contracts____admin__overview__activity__days as adminOverviewActivityDays, _M0FP37xmatrix13protocol__mbt16protocol__bundle41runtime__contracts____admin__audit__limit as adminAuditLimit, _M0FP37xmatrix13protocol__mbt16protocol__bundle53runtime__contracts____admin__user__detail__hub__route as adminUserDetailHubRoute, _M0FP37xmatrix13protocol__mbt16protocol__bundle53runtime__contracts____admin__user__detail__web__route as adminUserDetailWebRoute, _M0FP37xmatrix13protocol__mbt16protocol__bundle55runtime__contracts____admin__user__deletion__hub__route as adminUserDeletionHubRoute, _M0FP37xmatrix13protocol__mbt16protocol__bundle55runtime__contracts____admin__user__deletion__web__route as adminUserDeletionWebRoute, _M0FP37xmatrix13protocol__mbt16protocol__bundle53runtime__contracts____admin__user__delete__hub__route as adminUserDeleteHubRoute, _M0FP37xmatrix13protocol__mbt16protocol__bundle53runtime__contracts____admin__user__delete__web__route as adminUserDeleteWebRoute, _M0FP37xmatrix13protocol__mbt16protocol__bundle48runtime__contracts____init__agent__presets__json as initAgentPresetsJson, _M0FP37xmatrix13protocol__mbt16protocol__bundle49runtime__contracts____refused__agent__harness__id as refusedAgentHarnessId, _M0FP37xmatrix13protocol__mbt16protocol__bundle54runtime__contracts____refused__agent__harness__message as refusedAgentHarnessMessage, _M0FP37xmatrix13protocol__mbt16protocol__bundle50runtime__contracts____agent__preset__index__by__id as agentPresetIndexById, _M0FP37xmatrix13protocol__mbt16protocol__bundle57runtime__contracts____agent__preset__index__for__launcher as agentPresetIndexForLauncher, _M0FP37xmatrix13protocol__mbt16protocol__bundle47runtime__contracts____agent__launch__executable as agentLaunchExecutable, _M0FP37xmatrix13protocol__mbt16protocol__bundle55runtime__contracts____normalize__agent__preset__runtime as normalizeAgentPresetRuntime, _M0FP37xmatrix13protocol__mbt16protocol__bundle48runtime__contracts____agent__access__modes__json as agentAccessModesJson, _M0FP37xmatrix13protocol__mbt16protocol__bundle59runtime__contracts____registration__access__ask__capability as registrationAccessAskCapability, _M0FP37xmatrix13protocol__mbt16protocol__bundle48runtime__contracts____agent__access__grant__json as agentAccessGrantJson, _M0FP37xmatrix13protocol__mbt16protocol__bundle48runtime__contracts____agent__harness__spec__json as agentHarnessSpecJson, _M0FP37xmatrix13protocol__mbt16protocol__bundle60runtime__contracts____resolve__machine__spawn__harness__json as resolveMachineSpawnHarnessJson, _M0FP37xmatrix13protocol__mbt16protocol__bundle62runtime__contracts____agent__avatar__url__from__metadata__json as agentAvatarUrlFromMetadataJson, _M0FP37xmatrix13protocol__mbt16protocol__bundle51runtime__contracts____is__live__agent__status__json as isLiveAgentStatusJson, _M0FP37xmatrix13protocol__mbt16protocol__bundle45runtime__contracts____is__agent__status__json as isAgentStatusJson, _M0FP37xmatrix13protocol__mbt16protocol__bundle53runtime__contracts____is__agent__instance__rest__json as isAgentInstanceRestJson, _M0FP37xmatrix13protocol__mbt16protocol__bundle60runtime__contracts____is__addressable__agent__instance__json as isAddressableAgentInstanceJson, _M0FP37xmatrix13protocol__mbt16protocol__bundle64runtime__contracts____is__agent__instance__offline__reason__json as isAgentInstanceOfflineReasonJson, _M0FP37xmatrix13protocol__mbt16protocol__bundle59runtime__contracts____is__channel__resident__instance__json as isChannelResidentInstanceJson, _M0FP37xmatrix13protocol__mbt16protocol__bundle57runtime__contracts____is__agent__turn__failure__lifecycle as isAgentTurnFailureLifecycle, _M0FP37xmatrix13protocol__mbt16protocol__bundle56runtime__contracts____is__agent__usage__limit__lifecycle as isAgentUsageLimitLifecycle, _M0FP37xmatrix13protocol__mbt16protocol__bundle61runtime__contracts____is__harness__credential__refusal__error as isHarnessCredentialRefusalError, _M0FP37xmatrix13protocol__mbt16protocol__bundle58runtime__contracts____is__account__billing__refusal__error as isAccountBillingRefusalError, _M0FP37xmatrix13protocol__mbt16protocol__bundle57runtime__contracts____is__scoped__billing__refusal__error as isScopedBillingRefusalError, _M0FP37xmatrix13protocol__mbt16protocol__bundle54runtime__contracts____agent__usage__limit__from__error as agentUsageLimitFromError, _M0FP37xmatrix13protocol__mbt16protocol__bundle57runtime__contracts____bound__agent__turn__failure__detail as boundAgentTurnFailureDetail, _M0FP37xmatrix13protocol__mbt16protocol__bundle64runtime__contracts____format__agent__turn__failure__notice__body as formatAgentTurnFailureNoticeBody, _M0FP37xmatrix13protocol__mbt16protocol__bundle51runtime__contracts____is__active__run__status__json as isActiveRunStatusJson, _M0FP37xmatrix13protocol__mbt16protocol__bundle53runtime__contracts____is__terminal__run__status__json as isTerminalRunStatusJson, _M0FP37xmatrix13protocol__mbt16protocol__bundle43runtime__contracts____is__run__status__json as isRunStatusJson, _M0FP37xmatrix13protocol__mbt16protocol__bundle53runtime__contracts____is__space__secret__access__json as isSpaceSecretAccessJson, _M0FP37xmatrix13protocol__mbt16protocol__bundle56runtime__contracts____parse__secret__request__card__json as parseSecretRequestCardJson, _M0FP37xmatrix13protocol__mbt16protocol__bundle64runtime__contracts____parse__secret__access__request__card__json as parseSecretAccessRequestCardJson, _M0FP37xmatrix13protocol__mbt16protocol__bundle64runtime__contracts____mention__command__completion__schema__json as mentionCommandCompletionSchemaJson, _M0FP37xmatrix13protocol__mbt16protocol__bundle72runtime__contracts____agent__instance__command__completion__schema__json as agentInstanceCommandCompletionSchemaJson, _M0FP37xmatrix13protocol__mbt16protocol__bundle56runtime__contracts____parse__browser__read__answer__json as parseBrowserReadAnswerJson, _M0FP37xmatrix13protocol__mbt16protocol__bundle55runtime__contracts____parse__trace__access__grant__json as parseTraceAccessGrantJson, _M0FP37xmatrix13protocol__mbt16protocol__bundle72runtime__contracts____parse__human__trace__access__server__message__json as parseHumanTraceAccessServerMessageJson, _M0FP37xmatrix13protocol__mbt16protocol__bundle76runtime__contracts____parse__human__channel__catalog__changed__message__json as parseHumanChannelCatalogChangedMessageJson, _M0FP37xmatrix13protocol__mbt16protocol__bundle79runtime__contracts____parse__human__workspace__resource__changed__message__json as parseHumanWorkspaceResourceChangedMessageJson, _M0FP37xmatrix13protocol__mbt16protocol__bundle58runtime__contracts____machine__daemon__contract__constants as machineDaemonContractConstants, _M0FP37xmatrix13protocol__mbt16protocol__bundle58runtime__contracts____agent__instance__contract__constants as agentInstanceContractConstants, _M0FP37xmatrix13protocol__mbt16protocol__bundle54runtime__contracts____is__code__identifier__list__json as isCodeIdentifierListJson, _M0FP37xmatrix13protocol__mbt16protocol__bundle50runtime__contracts____redact__app__shell__location as redactAppShellLocation, _M0FP37xmatrix13protocol__mbt16protocol__bundle45runtime__contracts____scrub__diagnostic__text as scrubDiagnosticText, _M0FP37xmatrix13protocol__mbt16protocol__bundle49runtime__contracts____client__error__report__json as clientErrorReportJson, _M0FP37xmatrix13protocol__mbt16protocol__bundle49runtime__contracts____server__error__report__json as serverErrorReportJson, _M0FP37xmatrix13protocol__mbt16protocol__bundle44protocol__models____canonical__human__handle as pmCanonicalHumanHandle, _M0FP37xmatrix13protocol__mbt16protocol__bundle47protocol__models____is__reserved__human__handle as pmIsReservedHumanHandle, _M0FP37xmatrix13protocol__mbt16protocol__bundle42protocol__models____human__handle__refusal as pmHumanHandleRefusal, _M0FP37xmatrix13protocol__mbt16protocol__bundle49protocol__models____human__display__name__refusal as pmHumanDisplayNameRefusal, _M0FP37xmatrix13protocol__mbt16protocol__bundle57protocol__models____is__unusable__human__identity__source as pmIsUnusableHumanIdentitySource, _M0FP37xmatrix13protocol__mbt16protocol__bundle42protocol__models____suggest__human__handle as pmSuggestHumanHandle, _M0FP37xmatrix13protocol__mbt16protocol__bundle44protocol__models____neutral__human__identity as pmNeutralHumanIdentity, _M0FP37xmatrix13protocol__mbt16protocol__bundle46protocol__models____human__handle__short__code as pmHumanHandleShortCode, _M0FP37xmatrix13protocol__mbt16protocol__bundle48protocol__models____is__placeholder__human__name as pmIsPlaceholderHumanName, _M0FP37xmatrix13protocol__mbt16protocol__bundle51protocol__models____human__handle__mint__candidates as pmHumanHandleMintCandidates, _M0FP37xmatrix13protocol__mbt16protocol__bundle45protocol__models____human__avatar__mime__type as pmHumanAvatarMimeType, _M0FP37xmatrix13protocol__mbt16protocol__bundle44protocol__models____human__avatar__extension as pmHumanAvatarExtension, _M0FP37xmatrix13protocol__mbt16protocol__bundle63protocol__models____human__avatar__mime__type__for__object__key as pmHumanAvatarMimeTypeForObjectKey, _M0FP37xmatrix13protocol__mbt16protocol__bundle46protocol__models____human__avatar__object__key as pmHumanAvatarObjectKey, _M0FP37xmatrix13protocol__mbt16protocol__bundle51protocol__models____is__human__avatar__object__path as pmIsHumanAvatarObjectPath, _M0FP37xmatrix13protocol__mbt16protocol__bundle59protocol__models____human__avatar__bytes__match__mime__type as pmHumanAvatarBytesMatchMimeType, _M0FP37xmatrix13protocol__mbt16protocol__bundle48protocol__models____is__valid__message__position as pmIsValidMessagePosition, _M0FP37xmatrix13protocol__mbt16protocol__bundle37protocol__models____compare__bytewise as pmCompareBytewise, _M0FP37xmatrix13protocol__mbt16protocol__bundle46protocol__models____compare__message__position as pmCompareMessagePosition, _M0FP37xmatrix13protocol__mbt16protocol__bundle46protocol__models____message__position__between as pmMessagePositionBetween, _M0FP37xmatrix13protocol__mbt16protocol__bundle53protocol__models____diagnostics__regime__for__country as pmDiagnosticsRegimeForCountry, _M0FP37xmatrix13protocol__mbt16protocol__bundle41protocol__models____diagnostics__decision as pmDiagnosticsDecision, _M0FP37xmatrix13protocol__mbt16protocol__bundle39preview____page__body__safety__max__mib as pageBodySafetyMaxMib, _M0FP37xmatrix13protocol__mbt16protocol__bundle41preview____page__body__safety__max__bytes as pageBodySafetyMaxBytes, _M0FP37xmatrix13protocol__mbt16protocol__bundle50preview____is__within__page__body__safety__ceiling as isWithinPageBodySafetyCeiling, _M0FP37xmatrix13protocol__mbt16protocol__bundle36preview____page__briefing__max__days as pageBriefingMaxDays, _M0FP37xmatrix13protocol__mbt16protocol__bundle35preview____page__document__fragment as pageDocumentFragment, _M0FP37xmatrix13protocol__mbt16protocol__bundle39preview____max__message__norn__programs as maxMessageNornPrograms, _M0FP37xmatrix13protocol__mbt16protocol__bundle45preview____space__dream__channel__created__by as spaceDreamChannelCreatedBy, _M0FP37xmatrix13protocol__mbt16protocol__bundle39preview____space__dream__channel__title as spaceDreamChannelTitle, _M0FP37xmatrix13protocol__mbt16protocol__bundle30preview____page__result__kinds as pageResultKinds, _M0FP37xmatrix13protocol__mbt16protocol__bundle33preview____is__page__result__kind as isPageResultKind, _M0FP37xmatrix13protocol__mbt16protocol__bundle32preview____page__briefing__tones as pageBriefingTones, _M0FP37xmatrix13protocol__mbt16protocol__bundle35preview____is__page__briefing__tone as isPageBriefingTone, _M0FP37xmatrix13protocol__mbt16protocol__bundle40preview____page__briefing__window__specs as pageBriefingWindowSpecs, _M0FP37xmatrix13protocol__mbt16protocol__bundle37preview____page__cursor__trail__verbs as pageCursorTrailVerbs, _M0FP37xmatrix13protocol__mbt16protocol__bundle40preview____is__page__cursor__trail__verb as isPageCursorTrailVerb, _M0FP37xmatrix13protocol__mbt16protocol__bundle38preview____page__cursor__trail__scopes as pageCursorTrailScopes, _M0FP37xmatrix13protocol__mbt16protocol__bundle41preview____is__page__cursor__trail__scope as isPageCursorTrailScope, _M0FP37xmatrix13protocol__mbt16protocol__bundle39preview____space__dream__finding__kinds as spaceDreamFindingKinds, _M0FP37xmatrix13protocol__mbt16protocol__bundle42preview____is__space__dream__finding__kind as isSpaceDreamFindingKind, _M0FP37xmatrix13protocol__mbt16protocol__bundle35preview____space__dream__severities as spaceDreamSeverities, _M0FP37xmatrix13protocol__mbt16protocol__bundle37preview____is__space__dream__severity as isSpaceDreamSeverity, _M0FP37xmatrix13protocol__mbt16protocol__bundle40preview____space__dream__proposal__kinds as spaceDreamProposalKinds, _M0FP37xmatrix13protocol__mbt16protocol__bundle43preview____is__space__dream__proposal__kind as isSpaceDreamProposalKind, _M0FP37xmatrix13protocol__mbt16protocol__bundle38preview____format__page__author__label as formatPageAuthorLabel, _M0FP37xmatrix13protocol__mbt16protocol__bundle39preview____compute__page__author__color as computePageAuthorColor, _M0FP37xmatrix13protocol__mbt16protocol__bundle42preview____compute__page__briefing__window as computePageBriefingWindow, _M0FP37xmatrix13protocol__mbt16protocol__bundle39preview____is__supported__norn__edition as isSupportedNornEdition, _M0FP37xmatrix13protocol__mbt16protocol__bundle34preview____parse__norn__lib__block as parseNornLibBlock, _M0FP37xmatrix13protocol__mbt16protocol__bundle36preview____parse__norn__facts__block as parseNornFactsBlock, _M0FP37xmatrix13protocol__mbt16protocol__bundle34preview____parse__norn__run__block as parseNornRunBlock, _M0FP37xmatrix13protocol__mbt16protocol__bundle37preview____norn__message__program__id as nornMessageProgramId, _M0FP37xmatrix13protocol__mbt16protocol__bundle50preview____parse__norn__message__program__id__core as parseNornMessageProgramIdCore, _M0FP37xmatrix13protocol__mbt16protocol__bundle47preview____strip__comment__header__for__preview as stripCommentHeaderForPreview, _M0FP37xmatrix13protocol__mbt16protocol__bundle45preview____prepare__body__for__preview__label as prepareBodyForPreviewLabel, _M0FP37xmatrix13protocol__mbt16protocol__bundle37preview____finalize__labeled__preview as finalizeLabeledPreview, _M0FP37xmatrix13protocol__mbt16protocol__bundle49preview____compact__message__body__preview__plain as compactMessageBodyPreviewPlain, _M0FP37xmatrix13protocol__mbt16protocol__bundle42preview____inline__preview__segments__core as inlinePreviewSegmentsCore, _M0FP37xmatrix13protocol__mbt16protocol__bundle31preview____plain__preview__text as plainPreviewText, _M0FP37xmatrix13protocol__mbt16protocol__bundle57page__presence__contracts____same__attention__locus__json as sameAttentionLocusJson, _M0FP37xmatrix13protocol__mbt16protocol__bundle71page__presence__contracts____locus__to__working__presence__record__json as locusToWorkingPresenceRecordJson, _M0FP37xmatrix13protocol__mbt16protocol__bundle59page__presence__contracts____prepare__attention__step__json as prepareAttentionStepJson, _M0FP37xmatrix13protocol__mbt16protocol__bundle61page__presence__contracts____finalize__attention__locus__json as finalizeAttentionLocusJson, _M0FP37xmatrix13protocol__mbt16protocol__bundle65page__presence__contracts____build__attention__diff__events__json as buildAttentionDiffEventsJson, _M0FP37xmatrix13protocol__mbt16protocol__bundle55page__presence__contracts____effective__block__position as effectiveBlockPosition, _M0FP37xmatrix13protocol__mbt16protocol__bundle56page__presence__contracts____compare__block__order__core as compareBlockOrderCore, _M0FP37xmatrix13protocol__mbt16protocol__bundle61page__presence__contracts____resolve__append__placement__json as resolveAppendPlacementJson, _M0FP37xmatrix13protocol__mbt16protocol__bundle60page__presence__contracts____find__insert__placement__target as findInsertPlacementTarget, _M0FP37xmatrix13protocol__mbt16protocol__bundle60page__presence__contracts____scan__insert__placement__bounds as scanInsertPlacementBounds, _M0FP37xmatrix13protocol__mbt16protocol__bundle68page__presence__contracts____compile__channel__load__plan__dag__json as compileChannelLoadPlanDagJson, _M0FP37xmatrix13protocol__mbt16protocol__bundle68page__presence__contracts____normalize__hub__open__timings__us__json as normalizeHubOpenTimingsUsJson, _M0FP37xmatrix13protocol__mbt16protocol__bundle71page__presence__contracts____can__have__markdown__literal__or__emphasis as canHaveMarkdownLiteralOrEmphasis, _M0FP37xmatrix13protocol__mbt16protocol__bundle62page__presence__contracts____merge__launch__ranges__only__json as mergeLaunchRangesOnlyJson, _M0FP37xmatrix13protocol__mbt16protocol__bundle75page__presence__contracts____extract__operational__context__from__ast__json as extractOperationalContextFromAstJson, _M0FP37xmatrix13protocol__mbt16protocol__bundle60page__presence__contracts____is__operational__mention__start as isOperationalMentionStart, _M0FP37xmatrix13protocol__mbt16protocol__bundle62page__presence__contracts____resolve__ast__open__boundary__pos as resolveAstOpenBoundaryPos, _M0FP37xmatrix13protocol__mbt16protocol__bundle63page__presence__contracts____resolve__ast__close__boundary__pos as resolveAstCloseBoundaryPos, _M0FP37xmatrix13protocol__mbt16protocol__bundle68page__presence__contracts____literal__mention__source__offsets__json as literalMentionSourceOffsetsJson, _M0FP37xmatrix13protocol__mbt16protocol__bundle68page__presence__contracts____split__page__markdown__to__blocks__json as splitPageMarkdownToBlocksJson, _M0FP37xmatrix13protocol__mbt16protocol__bundle58page__presence__contracts____normalize__page__markdown__lf as normalizePageMarkdownLf, _M0FP37xmatrix13protocol__mbt16protocol__bundle77page__presence__contracts____list__page__norn__run__names__from__blocks__json as listPageNornRunNamesFromBlocksJson, _M0FP37xmatrix13protocol__mbt16protocol__bundle79page__presence__contracts____page__prose__length__in__range__from__blocks__json as pageProseLengthInRangeFromBlocksJson, _M0FP37xmatrix13protocol__mbt16protocol__bundle76page__presence__contracts____measure__page__write__budget__from__sizes__json as measurePageWriteBudgetFromSizesJson, _M0FP37xmatrix13protocol__mbt16protocol__bundle57page__presence__contracts____page__doc__original__offsets as pageDocOriginalOffsets, _M0FP37xmatrix13protocol__mbt16protocol__bundle63page__presence__contracts____compute__page__source__text__spans as computePageSourceTextSpans, _M0FP37xmatrix13protocol__mbt16protocol__bundle68page__presence__contracts____plan__preserve__live__empty__paragraphs as planPreserveLiveEmptyParagraphs, _M0FP37xmatrix13protocol__mbt16protocol__bundle56page__presence__contracts____page__doc__line__runs__flat as pageDocLineRunsFlat, _M0FP37xmatrix13protocol__mbt16protocol__bundle70page__presence__contracts____page__doc__protected__inline__spans__flat as pageDocProtectedInlineSpansFlat, _M0FP37xmatrix13protocol__mbt16protocol__bundle61page__presence__contracts____page__doc__is__offset__protected as pageDocIsOffsetProtected, _M0FP37xmatrix13protocol__mbt16protocol__bundle60page__presence__contracts____page__doc__drop__plain__escapes as pageDocDropPlainEscapes, _M0FP37xmatrix13protocol__mbt16protocol__bundle71page__presence__contracts____page__doc__drop__all__unprotected__escapes as pageDocDropAllUnprotectedEscapes, _M0FP37xmatrix13protocol__mbt16protocol__bundle62page__presence__contracts____page__doc__is__markup__escape__at as pageDocIsMarkupEscapeAt, _M0FP37xmatrix13protocol__mbt16protocol__bundle50page__presence__contracts____page__doc__block__key as pageDocBlockKey, _M0FP37xmatrix13protocol__mbt16protocol__bundle58page__presence__contracts____page__doc__run__allows__local as pageDocRunAllowsLocal, _M0FP37xmatrix13protocol__mbt16protocol__bundle52page__presence__contracts____page__doc__span__starts as pageDocSpanStarts, _M0FP37xmatrix13protocol__mbt16protocol__bundle67page__presence__contracts____page__doc__preprocess__unescape__lines as pageDocPreprocessUnescapeLines, _M0FP37xmatrix13protocol__mbt16protocol__bundle78page__presence__contracts____can__serialize__top__level__blocks__independently as canSerializeTopLevelBlocksIndependently, _M0FP37xmatrix13protocol__mbt16protocol__bundle56page__presence__contracts____page__doc__block__at__index as pageDocBlockAtIndex, _M0FP37xmatrix13protocol__mbt16protocol__bundle67page__presence__contracts____page__doc__removed__text__from__tokens as pageDocRemovedTextFromTokens, _M0FP37xmatrix13protocol__mbt16protocol__bundle66page__presence__contracts____page__doc__trim__common__string__span as pageDocTrimCommonStringSpan, _M0FP37xmatrix13protocol__mbt16protocol__bundle64page__presence__contracts____page__doc__merge__word__hunks__flat as pageDocMergeWordHunksFlat, _M0FP37xmatrix13protocol__mbt16protocol__bundle72page__presence__contracts____page__doc__build__word__hunk__changes__json as pageDocBuildWordHunkChangesJson, _M0FP37xmatrix13protocol__mbt16protocol__bundle57page__presence__contracts____plan__page__doc__hunks__flat as planPageDocHunksFlat, _M0FP37xmatrix13protocol__mbt16protocol__bundle63page__presence__contracts____is__valid__public__share__id__json as isValidPublicShareIdJson, _M0FP37xmatrix13protocol__mbt16protocol__bundle63page__presence__contracts____collapse__public__slug__from__nfkd as collapsePublicSlugFromNfkd, _M0FP37xmatrix13protocol__mbt16protocol__bundle67page__presence__contracts____can__derive__public__slug__from__title as canDerivePublicSlugFromTitle, _M0FP37xmatrix13protocol__mbt16protocol__bundle53page__presence__contracts____slug__has__ascii__letter as slugHasAsciiLetter, _M0FP37xmatrix13protocol__mbt16protocol__bundle59page__presence__contracts____format__public__share__segment as formatPublicShareSegment, _M0FP37xmatrix13protocol__mbt16protocol__bundle58page__presence__contracts____parse__public__share__segment as parsePublicShareSegment, _M0FP37xmatrix13protocol__mbt16protocol__bundle65page__presence__contracts____scan__share__short__link__candidates as scanShareShortLinkCandidates, _M0FP37xmatrix13protocol__mbt16protocol__bundle58page__presence__contracts____working__presence__actor__key as workingPresenceActorKey, _M0FP37xmatrix13protocol__mbt16protocol__bundle66page__presence__contracts____parse__working__presence__input__json as parseWorkingPresenceInputJson, _M0FP37xmatrix13protocol__mbt16protocol__bundle67page__presence__contracts____parse__working__presence__record__json as parseWorkingPresenceRecordJson, _M0FP37xmatrix13protocol__mbt16protocol__bundle76page__presence__contracts____working__presence__from__runtime__waiting__json as workingPresenceFromRuntimeWaitingJson, _M0FP37xmatrix13protocol__mbt16protocol__bundle71page__presence__contracts____working__presence__from__live__frame__json as workingPresenceFromLiveFrameJson, _M0FP37xmatrix13protocol__mbt16protocol__bundle51page__presence__contracts____common__affix__lengths as commonAffixLengths, _M0FP37xmatrix13protocol__mbt16protocol__bundle73page__diff__cards____visible__owned__private__connector__result__ids__mbt as visibleOwnedPrivateConnectorResultIdsMbt, _M0FP37xmatrix13protocol__mbt16protocol__bundle36page__diff__cards____actor__key__mbt as actorKeyMbt, _M0FP37xmatrix13protocol__mbt16protocol__bundle43page__diff__cards____explicit__subject__mbt as explicitSubjectMbt, _M0FP37xmatrix13protocol__mbt16protocol__bundle58page__diff__cards____classify__foldable__history__row__mbt as classifyFoldableHistoryRowMbt, _M0FP37xmatrix13protocol__mbt16protocol__bundle46page__diff__cards____project__fold__slice__mbt as projectFoldSliceMbt, _M0FP37xmatrix13protocol__mbt16protocol__bundle52page__diff__cards____count__fold__visible__rows__mbt as countFoldVisibleRowsMbt, _M0FP37xmatrix13protocol__mbt16protocol__bundle46page__diff__cards____fold__window__bounds__mbt as foldWindowBoundsMbt, _M0FP37xmatrix13protocol__mbt16protocol__bundle59page__diff__cards____absorb__connector__stretch__start__mbt as absorbConnectorStretchStartMbt, _M0FP37xmatrix13protocol__mbt16protocol__bundle53page__diff__cards____should__absorb__small__head__mbt as shouldAbsorbSmallHeadMbt, _M0FP37xmatrix13protocol__mbt16protocol__bundle58page__diff__cards____sanitize__inline__comment__quote__mbt as sanitizeInlineCommentQuoteMbt, _M0FP37xmatrix13protocol__mbt16protocol__bundle55page__diff__cards____parse__inline__comment__block__mbt as parseInlineCommentBlockMbt, _M0FP37xmatrix13protocol__mbt16protocol__bundle56page__diff__cards____format__inline__comment__block__mbt as formatInlineCommentBlockMbt, _M0FP37xmatrix13protocol__mbt16protocol__bundle55page__diff__cards____with__inline__comment__status__mbt as withInlineCommentStatusMbt, _M0FP37xmatrix13protocol__mbt16protocol__bundle55page__diff__cards____with__inline__comment__anchor__mbt as withInlineCommentAnchorMbt, _M0FP37xmatrix13protocol__mbt16protocol__bundle56page__diff__cards____prepare__comment__reply__order__mbt as prepareCommentReplyOrderMbt, _M0FP37xmatrix13protocol__mbt16protocol__bundle80page__diff__cards____parse__channel__inline__comment__create__request__json__mbt as parseChannelInlineCommentCreateRequestJsonMbt, _M0FP37xmatrix13protocol__mbt16protocol__bundle79page__diff__cards____parse__channel__inline__comment__reply__request__json__mbt as parseChannelInlineCommentReplyRequestJsonMbt, _M0FP37xmatrix13protocol__mbt16protocol__bundle80page__diff__cards____parse__channel__inline__comment__update__request__json__mbt as parseChannelInlineCommentUpdateRequestJsonMbt, _M0FP37xmatrix13protocol__mbt16protocol__bundle58page__diff__cards____select__comment__resolver__agent__mbt as selectCommentResolverAgentMbt, _M0FP37xmatrix13protocol__mbt16protocol__bundle60page__diff__cards____select__page__discussion__resolver__mbt as selectPageDiscussionResolverMbt, _M0FP37xmatrix13protocol__mbt16protocol__bundle68page__diff__cards____format__channel__comment__resolve__message__mbt as formatChannelCommentResolveMessageMbt, _M0FP37xmatrix13protocol__mbt16protocol__bundle65page__diff__cards____format__page__comment__resolve__message__mbt as formatPageCommentResolveMessageMbt, _M0FP37xmatrix13protocol__mbt16protocol__bundle68page__diff__cards____format__page__discussion__resolve__message__mbt as formatPageDiscussionResolveMessageMbt, _M0FP37xmatrix13protocol__mbt16protocol__bundle55page__diff__cards____classify__crystallize__target__mbt as classifyCrystallizeTargetMbt, _M0FP37xmatrix13protocol__mbt16protocol__bundle59page__diff__cards____parse__crystallize__request__json__mbt as parseCrystallizeRequestJsonMbt, _M0FP37xmatrix13protocol__mbt16protocol__bundle54page__diff__cards____norn__option__strip__leading__mbt as nornOptionStripLeadingMbt, _M0FP37xmatrix13protocol__mbt16protocol__bundle52page__diff__cards____norn__option__split__parts__mbt as nornOptionSplitPartsMbt, _M0FP37xmatrix13protocol__mbt16protocol__bundle48page__diff__cards____norn__option__finalize__mbt as nornOptionFinalizeMbt, _M0FP37xmatrix13protocol__mbt16protocol__bundle67page__diff__cards____normalize__norn__card__presentation__json__mbt as normalizeNornCardPresentationJsonMbt, _M0FP37xmatrix13protocol__mbt16protocol__bundle67page__diff__cards____serialize__norn__card__presentation__json__mbt as serializeNornCardPresentationJsonMbt, _M0FP37xmatrix13protocol__mbt16protocol__bundle57page__diff__cards____parse__norn__card__presentation__mbt as parseNornCardPresentationMbt, _M0FP37xmatrix13protocol__mbt16protocol__bundle64page__diff__cards____parse__norn__request__resolution__json__mbt as parseNornRequestResolutionJsonMbt, _M0FP37xmatrix13protocol__mbt16protocol__bundle68page__diff__cards____parse__norn__request__card__metadata__json__mbt as parseNornRequestCardMetadataJsonMbt, _M0FP37xmatrix13protocol__mbt16protocol__bundle51page__diff__cards____norn__form__answers__plan__mbt as nornFormAnswersPlanMbt, _M0FP37xmatrix13protocol__mbt16protocol__bundle55page__diff__cards____norn__infer__selected__single__mbt as nornInferSelectedSingleMbt, _M0FP37xmatrix13protocol__mbt16protocol__bundle54page__diff__cards____norn__match__selected__parts__mbt as nornMatchSelectedPartsMbt, _M0FP37xmatrix13protocol__mbt16protocol__bundle61page__diff__cards____page__diff__node__plain__text__json__mbt as pageDiffNodePlainTextJsonMbt, _M0FP37xmatrix13protocol__mbt16protocol__bundle44page__diff__cards____diff__key__indices__mbt as diffKeyIndicesMbt, _M0FP37xmatrix13protocol__mbt16protocol__bundle52page__diff__cards____shared__words__stats__json__mbt as sharedWordsStatsJsonMbt, _M0FP37xmatrix13protocol__mbt16protocol__bundle45page__diff__cards____align__from__scores__mbt as alignFromScoresMbt, _M0FP37xmatrix13protocol__mbt16protocol__bundle52page__diff__cards____prepare__word__merge__json__mbt as prepareWordMergeJsonMbt, _M0FP37xmatrix13protocol__mbt16protocol__bundle53page__diff__cards____finalize__word__merge__json__mbt as finalizeWordMergeJsonMbt, _M0FP37xmatrix13protocol__mbt16protocol__bundle55page__diff__cards____extract__diff__sections__json__mbt as extractDiffSectionsJsonMbt, _M0FP37xmatrix13protocol__mbt16protocol__bundle56page__diff__cards____extract__rich__diff__raw__json__mbt as extractRichDiffRawJsonMbt, _M0FP37xmatrix13protocol__mbt16protocol__bundle61page__diff__cards____finish__rich__diff__reconcile__json__mbt as finishRichDiffReconcileJsonMbt, _M0FP37xmatrix13protocol__mbt16protocol__bundle41page__diff__cards____markdown__lines__mbt as markdownLinesMbt, _M0FP37xmatrix13protocol__mbt16protocol__bundle45page__diff__cards____page__heading__slug__mbt as pageHeadingSlugMbt, _M0FP37xmatrix13protocol__mbt16protocol__bundle43page__diff__cards____page__title__line__mbt as pageTitleLineMbt, _M0FP37xmatrix13protocol__mbt16protocol__bundle47page__diff__cards____sanitize__page__title__mbt as sanitizePageTitleMbt, _M0FP37xmatrix13protocol__mbt16protocol__bundle38page__diff__cards____page__blocks__mbt as pageBlocksMbt, _M0FP37xmatrix13protocol__mbt16protocol__bundle49page__diff__cards____page__removed__sections__mbt as pageRemovedSectionsMbt, _M0FP37xmatrix13protocol__mbt16protocol__bundle39page__diff__cards____page__section__mbt as pageSectionMbt, _M0FP37xmatrix13protocol__mbt16protocol__bundle39page__diff__cards____page__outline__mbt as pageOutlineMbt, _M0FP37xmatrix13protocol__mbt16protocol__bundle52page__diff__cards____replace__page__section__at__mbt as replacePageSectionAtMbt, _M0FP37xmatrix13protocol__mbt16protocol__bundle41page__diff__cards____page__block__at__mbt as pageBlockAtMbt, _M0FP37xmatrix13protocol__mbt16protocol__bundle47page__diff__cards____page__changed__blocks__mbt as pageChangedBlocksMbt, _M0FP37xmatrix13protocol__mbt16protocol__bundle43page__diff__cards____merge__page__text__mbt as mergePageTextMbt, _M0FP37xmatrix13protocol__mbt16protocol__bundle44page__diff__cards____merge__page__words__mbt as mergePageWordsMbt, _M0FP37xmatrix13protocol__mbt16protocol__bundle49page__diff__cards____merge__page__converging__mbt as mergePageConvergingMbt, _M0FP37xmatrix13protocol__mbt16protocol__bundle42page__diff__cards____page__line__diff__mbt as pageLineDiffMbt, _M0FP37xmatrix13protocol__mbt16protocol__bundle44page__diff__cards____page__change__gist__mbt as pageChangeGistMbt, _M0FP37xmatrix13protocol__mbt16protocol__bundle44page__diff__cards____page__edit__window__mbt as pageEditWindowMbt, _M0FP37xmatrix13protocol__mbt16protocol__bundle37page__diff__cards____lead__topic__mbt as leadTopicMbt, _M0FP37xmatrix13protocol__mbt16protocol__bundle39page__diff__cards____topics__alike__mbt as topicsAlikeMbt, _M0FP37xmatrix13protocol__mbt16protocol__bundle46page__diff__cards____page__edit__glimpses__mbt as pageEditGlimpsesMbt, _M0FP37xmatrix13protocol__mbt16protocol__bundle46page__diff__cards____page__references__in__mbt as pageReferencesInMbt, _M0FP37xmatrix13protocol__mbt16protocol__bundle48page__diff__cards____page__reference__token__mbt as pageReferenceTokenMbt, _M0FP37xmatrix13protocol__mbt16protocol__bundle48page__diff__cards____page__reference__spans__mbt as pageReferenceSpansMbt, _M0FP37xmatrix13protocol__mbt16protocol__bundle53page__diff__cards____validate__github__file__ref__mbt as validateGitHubFileRefMbt, _M0FP37xmatrix13protocol__mbt16protocol__bundle59page__diff__cards____extract__github__file__raw__links__mbt as extractGitHubFileRawLinksMbt, _M0FP37xmatrix13protocol__mbt16protocol__bundle43page__diff__cards____page__file__entry__mbt as pageFileEntryMbt, _M0FP37xmatrix13protocol__mbt16protocol__bundle47page__diff__cards____page__file__reference__mbt as pageFileReferenceMbt, _M0FP37xmatrix13protocol__mbt16protocol__bundle54page__diff__cards____extract__scheme__hash__files__mbt as extractSchemeHashFilesMbt, _M0FP37xmatrix13protocol__mbt16protocol__bundle47page__diff__cards____parse__hash__dot__ext__mbt as parseHashDotExtMbt, _M0FP37xmatrix13protocol__mbt16protocol__bundle41page__diff__cards____is__sha256__hex__mbt as isSha256HexMbt, _M0FP37xmatrix13protocol__mbt16protocol__bundle64page__diff__cards____is__duplicated__full__page__corruption__mbt as isDuplicatedFullPageCorruptionMbt, _M0FP37xmatrix13protocol__mbt16protocol__bundle37notion____notion__object__title__json as notionObjectTitleJson, _M0FP37xmatrix13protocol__mbt16protocol__bundle41notion____notion__rich__text__plain__json as notionRichTextPlainJson, _M0FP37xmatrix13protocol__mbt16protocol__bundle48notion____notion__rich__text__to__markdown__json as notionRichTextToMarkdownJson, _M0FP37xmatrix13protocol__mbt16protocol__bundle47notion____format__notion__property__value__json as formatNotionPropertyValueJson, _M0FP37xmatrix13protocol__mbt16protocol__bundle54notion____notion__page__properties__to__markdown__json as notionPagePropertiesToMarkdownJson, _M0FP37xmatrix13protocol__mbt16protocol__bundle46notion____notion__database__to__markdown__json as notionDatabaseToMarkdownJson, _M0FP37xmatrix13protocol__mbt16protocol__bundle44notion____notion__blocks__to__markdown__json as notionBlocksToMarkdownJson, _M0FP37xmatrix13protocol__mbt16protocol__bundle31notion____normalize__notion__id as normalizeNotionId, _M0FP37xmatrix13protocol__mbt16protocol__bundle40notion____extract__notion__id__from__url as extractNotionIdFromUrl, _M0FP37xmatrix13protocol__mbt16protocol__bundle38notion____notion__migrated__page__seed as notionMigratedPageSeed, _M0FP37xmatrix13protocol__mbt16protocol__bundle40notion____notion__migration__space__seed as notionMigrationSpaceSeed, _M0FP37xmatrix13protocol__mbt16protocol__bundle35notion____strip__notion__id__suffix as stripNotionIdSuffix, _M0FP37xmatrix13protocol__mbt16protocol__bundle35notion____safe__notion__page__title as safeNotionPageTitle, _M0FP37xmatrix13protocol__mbt16protocol__bundle45notion____plan__notion__migration__tree__sync as planNotionMigrationTreeSync, _M0FP37xmatrix13protocol__mbt16protocol__bundle26notion____parse__csv__rows as parseCsvRows, _M0FP37xmatrix13protocol__mbt16protocol__bundle34notion____csv__to__markdown__table as csvToMarkdownTable, _M0FP37xmatrix13protocol__mbt16protocol__bundle41notion____clean__notion__export__markdown as cleanNotionExportMarkdown, _M0FP37xmatrix13protocol__mbt16protocol__bundle40notion____normalize__notion__posix__path as normalizeNotionPosixPath, _M0FP37xmatrix13protocol__mbt16protocol__bundle48notion____rewrite__notion__markdown__links__core as rewriteNotionMarkdownLinksCore, _M0FP37xmatrix13protocol__mbt16protocol__bundle40notion____parse__notion__export__entries as parseNotionExportEntries, _M0FP37xmatrix13protocol__mbt16protocol__bundle33markdown__ast____math__flow__init as mathFlowInit, _M0FP37xmatrix13protocol__mbt16protocol__bundle33markdown__ast____math__flow__step as mathFlowStep, _M0FP37xmatrix13protocol__mbt16protocol__bundle41markdown__ast____math__close__fence__init as mathCloseFenceInit, _M0FP37xmatrix13protocol__mbt16protocol__bundle41markdown__ast____math__close__fence__step as mathCloseFenceStep, _M0FP37xmatrix13protocol__mbt16protocol__bundle37markdown__ast____math__text__previous as mathTextPrevious, _M0FP37xmatrix13protocol__mbt16protocol__bundle33markdown__ast____math__text__init as mathTextInit, _M0FP37xmatrix13protocol__mbt16protocol__bundle33markdown__ast____math__text__step as mathTextStep, _M0FP37xmatrix13protocol__mbt16protocol__bundle37markdown__ast____finalize__math__flow as finalizeMathFlow, _M0FP37xmatrix13protocol__mbt16protocol__bundle47markdown__ast____standalone__display__math__tex as standaloneDisplayMathTex, _M0FP37xmatrix13protocol__mbt16protocol__bundle46markdown__ast____parse__math__markdown__source as parseMathMarkdownSource, _M0FP37xmatrix13protocol__mbt16protocol__bundle40markdown__ast____co__write__parser__init as coWriteParserInit, _M0FP37xmatrix13protocol__mbt16protocol__bundle40markdown__ast____co__write__parser__push as coWriteParserPush, _M0FP37xmatrix13protocol__mbt16protocol__bundle42markdown__ast____co__write__parser__finish as coWriteParserFinish, _M0FP37xmatrix13protocol__mbt16protocol__bundle52markdown__ast____parse__page__co__write__reply__json as parsePageCoWriteReplyJson, _M0FP37xmatrix13protocol__mbt16protocol__bundle51markdown__ast____can__build__plain__paragraph__fast as canBuildPlainParagraphFast, _M0FP37xmatrix13protocol__mbt16protocol__bundle41markdown__ast____normalize__line__endings as normalizeLineEndings, _M0FP37xmatrix13protocol__mbt16protocol__bundle40markdown__ast____md__tree__to__page__ast as mdTreeToPageAst, _M0FP37xmatrix13protocol__mbt16protocol__bundle51markdown__ast____normalize__cursor__anchor__excerpt as normalizeCursorAnchorExcerpt, _M0FP37xmatrix13protocol__mbt16protocol__bundle54markdown__ast____extract__paragraph__excerpt__from__md as extractParagraphExcerptFromMd, _M0FP37xmatrix13protocol__mbt16protocol__bundle44markdown__ast____is__live__overview__channel as isLiveOverviewChannel, _M0FP37xmatrix13protocol__mbt16protocol__bundle58markdown__ast____extract__live__overview__document__blocks as extractLiveOverviewDocumentBlocks, _M0FP37xmatrix13protocol__mbt16protocol__bundle48markdown__ast____extract__live__overview__digest as extractLiveOverviewDigest, _M0FP37xmatrix13protocol__mbt16protocol__bundle49feed__cards____agent__runtime__presentation__json as agentRuntimePresentationJson, _M0FP37xmatrix13protocol__mbt16protocol__bundle34feed__cards____agent__model__label as agentModelLabel, _M0FP37xmatrix13protocol__mbt16protocol__bundle70feed__cards____normalize__agent__instance__durable__presentation__json as normalizeAgentInstanceDurablePresentationJson, _M0FP37xmatrix13protocol__mbt16protocol__bundle60feed__cards____sanitize__agent__instance__presentation__json as sanitizeAgentInstancePresentationJson, _M0FP37xmatrix13protocol__mbt16protocol__bundle59feed__cards____initial__agent__instance__presentation__json as initialAgentInstancePresentationJson, _M0FP37xmatrix13protocol__mbt16protocol__bundle49feed__cards____agent__message__presentation__json as agentMessagePresentationJson, _M0FP37xmatrix13protocol__mbt16protocol__bundle77feed__cards____compact__agent__instance__presentation__for__hibernation__json as compactAgentInstancePresentationForHibernationJson, _M0FP37xmatrix13protocol__mbt16protocol__bundle57feed__cards____merge__agent__instance__presentation__json as mergeAgentInstancePresentationJson, _M0FP37xmatrix13protocol__mbt16protocol__bundle47feed__cards____app__store__connect__event__card as appStoreConnectEventCard, _M0FP37xmatrix13protocol__mbt16protocol__bundle46feed__cards____generic__connector__event__card as genericConnectorEventCard, _M0FP37xmatrix13protocol__mbt16protocol__bundle55feed__cards____legacy__connector__event__fact__identity as legacyConnectorEventFactIdentity, _M0FP37xmatrix13protocol__mbt16protocol__bundle45feed__cards____legacy__connector__event__card as legacyConnectorEventCard, _M0FP37xmatrix13protocol__mbt16protocol__bundle45feed__cards____space__flow__feed__message__id as spaceFlowFeedMessageId, _M0FP37xmatrix13protocol__mbt16protocol__bundle45feed__cards____space__page__feed__message__id as spacePageFeedMessageId, _M0FP37xmatrix13protocol__mbt16protocol__bundle53feed__cards____legacy__space__flow__feed__message__id as legacySpaceFlowFeedMessageId, _M0FP37xmatrix13protocol__mbt16protocol__bundle48feed__cards____allows__space__flow__fanout__edge as allowsSpaceFlowFanoutEdge, _M0FP37xmatrix13protocol__mbt16protocol__bundle40feed__cards____decide__space__feed__wake as decideSpaceFeedWake, _M0FP37xmatrix13protocol__mbt16protocol__bundle48feed__cards____space__flow__feed__fact__of__json as spaceFlowFeedFactOfJson, _M0FP37xmatrix13protocol__mbt16protocol__bundle48feed__cards____space__page__feed__fact__of__json as spacePageFeedFactOfJson, _M0FP37xmatrix13protocol__mbt16protocol__bundle54feed__cards____is__space__live__source__metadata__json as isSpaceLiveSourceMetadataJson, _M0FP37xmatrix13protocol__mbt16protocol__bundle45feed__cards____space__flow__feed__block__fold as spaceFlowFeedBlockFold, _M0FP37xmatrix13protocol__mbt16protocol__bundle45feed__cards____space__page__feed__block__fold as spacePageFeedBlockFold, _M0FP37xmatrix13protocol__mbt16protocol__bundle46feed__cards____format__space__flow__feed__body as formatSpaceFlowFeedBody, _M0FP37xmatrix13protocol__mbt16protocol__bundle46feed__cards____format__space__page__feed__body as formatSpacePageFeedBody, _M0FP37xmatrix13protocol__mbt16protocol__bundle51feed__cards____merge__space__flow__feed__fact__json as mergeSpaceFlowFeedFactJson, _M0FP37xmatrix13protocol__mbt16protocol__bundle51feed__cards____merge__space__page__feed__fact__json as mergeSpacePageFeedFactJson, _M0FP37xmatrix13protocol__mbt16protocol__bundle60feed__cards____flush__space__flow__feed__pending__wake__json as flushSpaceFlowFeedPendingWakeJson, _M0FP37xmatrix13protocol__mbt16protocol__bundle60feed__cards____flush__space__page__feed__pending__wake__json as flushSpacePageFeedPendingWakeJson, _M0FP37xmatrix13protocol__mbt16protocol__bundle55connector__manifests____connector__receipt__message__id as connectorReceiptMessageId, _M0FP37xmatrix13protocol__mbt16protocol__bundle52connector__manifests____app__result__retention__days as appResultRetentionDays, _M0FP37xmatrix13protocol__mbt16protocol__bundle54connector__manifests____app__result__retention__notice as appResultRetentionNotice, _M0FP37xmatrix13protocol__mbt16protocol__bundle48connector__manifests____connector__receipt__body as connectorReceiptBody, _M0FP37xmatrix13protocol__mbt16protocol__bundle49connector__manifests____parse__connector__receipt as parseConnectorReceipt, _M0FP37xmatrix13protocol__mbt16protocol__bundle51connector__manifests____connector__receipt__preview as connectorReceiptPreview, _M0FP37xmatrix13protocol__mbt16protocol__bundle44connector__manifests____proposed__value__str as proposedValueStr, _M0FP37xmatrix13protocol__mbt16protocol__bundle45connector__manifests____proposed__value__json as proposedValueJson, _M0FP37xmatrix13protocol__mbt16protocol__bundle59connector__manifests____connector__receipt__fixes__of__json as connectorReceiptFixesOfJson, _M0FP37xmatrix13protocol__mbt16protocol__bundle40connector__manifests____setting__address as settingAddress, _M0FP37xmatrix13protocol__mbt16protocol__bundle51connector__manifests____setting__address__fix__json as settingAddressFixJson, _M0FP37xmatrix13protocol__mbt16protocol__bundle47connector__manifests____connector__fix__settled as connectorFixSettled, _M0FP37xmatrix13protocol__mbt16protocol__bundle48connector__manifests____google__identity__scopes as googleIdentityScopes, _M0FP37xmatrix13protocol__mbt16protocol__bundle65connector__manifests____github__pull__request__block__message__id as githubPullRequestBlockMessageId, _M0FP37xmatrix13protocol__mbt16protocol__bundle60connector__manifests____github__pull__request__status__label as githubPullRequestStatusLabel, _M0FP37xmatrix13protocol__mbt16protocol__bundle67connector__manifests____format__github__pull__request__status__body as formatGitHubPullRequestStatusBody, _M0FP37xmatrix13protocol__mbt16protocol__bundle61connector__manifests____github__pull__request__fact__of__json as githubPullRequestFactOfJson, _M0FP37xmatrix13protocol__mbt16protocol__bundle62connector__manifests____normalize__github__workflow__run__name as normalizeGitHubWorkflowRunName, _M0FP37xmatrix13protocol__mbt16protocol__bundle63connector__manifests____github__commit__run__block__message__id as githubCommitRunBlockMessageId, _M0FP37xmatrix13protocol__mbt16protocol__bundle67connector__manifests____github__standalone__run__block__message__id as githubStandaloneRunBlockMessageId, _M0FP37xmatrix13protocol__mbt16protocol__bundle66connector__manifests____github__workflow__run__group__state__label as githubWorkflowRunGroupStateLabel, _M0FP37xmatrix13protocol__mbt16protocol__bundle67connector__manifests____github__workflow__run__entry__status__label as githubWorkflowRunEntryStatusLabel, _M0FP37xmatrix13protocol__mbt16protocol__bundle65connector__manifests____format__github__workflow__run__fact__json as formatGitHubWorkflowRunFactJson, _M0FP37xmatrix13protocol__mbt16protocol__bundle61connector__manifests____github__workflow__run__fact__of__json as githubWorkflowRunFactOfJson, _M0FP37xmatrix13protocol__mbt16protocol__bundle72connector__manifests____parse__legacy__github__workflow__run__body__json as parseLegacyGitHubWorkflowRunBodyJson, _M0FP37xmatrix13protocol__mbt16protocol__bundle59connector__manifests____sentry__public__integration__scopes as sentryPublicIntegrationScopes, _M0FP37xmatrix13protocol__mbt16protocol__bundle75connector__manifests____sentry__public__integration__project__write__scopes as sentryPublicIntegrationProjectWriteScopes, _M0FP37xmatrix13protocol__mbt16protocol__bundle75connector__manifests____sentry__public__integration__project__admin__scopes as sentryPublicIntegrationProjectAdminScopes, _M0FP37xmatrix13protocol__mbt16protocol__bundle76connector__manifests____normalize__sentry__public__integration__scopes__json as normalizeSentryPublicIntegrationScopesJson, _M0FP37xmatrix13protocol__mbt16protocol__bundle52connector__manifests____github__repository__features as githubRepositoryFeatures, _M0FP37xmatrix13protocol__mbt16protocol__bundle61connector__manifests____github__default__repository__features as githubDefaultRepositoryFeatures, _M0FP37xmatrix13protocol__mbt16protocol__bundle58connector__manifests____github__repository__feature__label as githubRepositoryFeatureLabel, _M0FP37xmatrix13protocol__mbt16protocol__bundle54connector__manifests____github__required__capabilities as githubRequiredCapabilities, _M0FP37xmatrix13protocol__mbt16protocol__bundle51connector__manifests____event__connector__manifests as eventConnectorManifests, _M0FP37xmatrix13protocol__mbt16protocol__bundle59connector__manifests____app__connector__provider__manifests as appConnectorProviderManifests, _M0FP37xmatrix13protocol__mbt16protocol__bundle50connector__manifests____space__connector__manifest as spaceConnectorManifest, _M0FP37xmatrix13protocol__mbt16protocol__bundle54connector__manifests____connector__result__preview__of as connectorResultPreviewOf, _M0FP37xmatrix13protocol__mbt16protocol__bundle48collab__routing____routing__model__option__named as routingModelOptionNamed, _M0FP37xmatrix13protocol__mbt16protocol__bundle50collab__routing____routing__model__effort__options as routingModelEffortOptions, _M0FP37xmatrix13protocol__mbt16protocol__bundle48collab__routing____routing__model__written__name as routingModelWrittenName, _M0FP37xmatrix13protocol__mbt16protocol__bundle53collab__routing____routing__default__catalog__indices as routingDefaultCatalogIndices, _M0FP37xmatrix13protocol__mbt16protocol__bundle48collab__routing____routing__model__options__json as routingModelOptionsJson, _M0FP37xmatrix13protocol__mbt16protocol__bundle56collab__routing____routing__host__observed__requirements as routingHostObservedRequirements, _M0FP37xmatrix13protocol__mbt16protocol__bundle59collab__routing____routing__parse__machine__resources__json as routingParseMachineResourcesJson, _M0FP37xmatrix13protocol__mbt16protocol__bundle42collab__routing____routing__bounded__label as routingBoundedLabel, _M0FP37xmatrix13protocol__mbt16protocol__bundle42collab__routing____routing__harness__label as routingHarnessLabel, _M0FP37xmatrix13protocol__mbt16protocol__bundle43collab__routing____routing__exclusion__text as routingExclusionText, _M0FP37xmatrix13protocol__mbt16protocol__bundle44collab__routing____routing__choice__identity as routingChoiceIdentity, _M0FP37xmatrix13protocol__mbt16protocol__bundle39collab__routing____routing__quota__text as routingQuotaText, _M0FP37xmatrix13protocol__mbt16protocol__bundle50collab__routing____routing__failure__text__entries as routingFailureTextEntries, _M0FP37xmatrix13protocol__mbt16protocol__bundle49collab__routing____routing__lookup__failure__text as routingLookupFailureText, _M0FP37xmatrix13protocol__mbt16protocol__bundle41collab__routing____routing__failure__text as routingFailureText, _M0FP37xmatrix13protocol__mbt16protocol__bundle59collab__routing____routing__is__valid__failure__code__shape as routingIsValidFailureCodeShape, _M0FP37xmatrix13protocol__mbt16protocol__bundle48collab__routing____routing__decision__copy__json as routingDecisionCopyJson, _M0FP37xmatrix13protocol__mbt16protocol__bundle60collab__routing____routing__parse__presented__decision__json as routingParsePresentedDecisionJson, _M0FP37xmatrix13protocol__mbt16protocol__bundle52collab__routing____routing__parse__declaration__json as routingParseDeclarationJson, _M0FP37xmatrix13protocol__mbt16protocol__bundle53collab__routing____routing__parse__requirements__json as routingParseRequirementsJson, _M0FP37xmatrix13protocol__mbt16protocol__bundle52collab__routing____routing__quota__reset__time__json as routingQuotaResetTimeJson, _M0FP37xmatrix13protocol__mbt16protocol__bundle52collab__routing____routing__quota__scope__constrains as routingQuotaScopeConstrains, _M0FP37xmatrix13protocol__mbt16protocol__bundle58collab__routing____routing__extract__provider__usage__json as routingExtractProviderUsageJson, _M0FP37xmatrix13protocol__mbt16protocol__bundle59collab__routing____routing__compute__quota__expiry__summary as routingComputeQuotaExpirySummary, _M0FP37xmatrix13protocol__mbt16protocol__bundle49collab__routing____activity__harness__program__id as activityHarnessProgramId, _M0FP37xmatrix13protocol__mbt16protocol__bundle51collab__routing____activity__resolve__message__kind as activityResolveMessageKind, _M0FP37xmatrix13protocol__mbt16protocol__bundle57collab__routing____activity__is__agent__instruction__json as activityIsAgentInstructionJson, _M0FP37xmatrix13protocol__mbt16protocol__bundle66collab__routing____activity__is__settled__system__transition__json as activityIsSettledSystemTransitionJson, _M0FP37xmatrix13protocol__mbt16protocol__bundle54collab__routing____activity__classify__record__surface as activityClassifyRecordSurface, _M0FP37xmatrix13protocol__mbt16protocol__bundle61collab__routing____activity__extract__inbox__wake__spec__json as activityExtractInboxWakeSpecJson, _M0FP37xmatrix13protocol__mbt16protocol__bundle59collab__routing____activity__is__bounded__multi__line__diff as activityIsBoundedMultiLineDiff, _M0FP37xmatrix13protocol__mbt16protocol__bundle44collab__routing____activity__normalize__json as activityNormalizeJson, _M0FP37xmatrix13protocol__mbt16protocol__bundle47collab__routing____activity__format__line__json as activityFormatLineJson, _M0FP37xmatrix13protocol__mbt16protocol__bundle56collab__routing____activity__is__reserved__metadata__key as activityIsReservedMetadataKey, _M0FP37xmatrix13protocol__mbt16protocol__bundle58collab__routing____activity__merge__command__results__json as activityMergeCommandResultsJson, _M0FP37xmatrix13protocol__mbt16protocol__bundle57collab__routing____activity__merge__command__result__json as activityMergeCommandResultJson, _M0FP37xmatrix13protocol__mbt16protocol__bundle45collab__routing____collab__parse__declaration as collabParseDeclaration, _M0FP37xmatrix13protocol__mbt16protocol__bundle49collab__routing____collab__parse__self__reconcile as collabParseSelfReconcile, _M0FP37xmatrix13protocol__mbt16protocol__bundle46collab__routing____collab__format__declaration as collabFormatDeclaration, _M0FP37xmatrix13protocol__mbt16protocol__bundle43collab__routing____collab__spawn__signature as collabSpawnSignature, _M0FP37xmatrix13protocol__mbt16protocol__bundle56collab__routing____collab__is__collaborator__fence__info as collabIsCollaboratorFenceInfo, _M0FP37xmatrix13protocol__mbt16protocol__bundle48collab__routing____collab__is__norn__fence__info as collabIsNornFenceInfo, _M0FP37xmatrix13protocol__mbt16protocol__bundle46collab__routing____collab__strip__fence__spans as collabStripFenceSpans, _M0FP37xmatrix13protocol__mbt16protocol__bundle49collab__routing____collab__extract__fence__blocks as collabExtractFenceBlocks, _M0FP37xmatrix13protocol__mbt16protocol__bundle46collab__routing____collab__slot__delta__fields as collabSlotDeltaFields, _M0FP37xmatrix13protocol__mbt16protocol__bundle52collab__routing____collab__birthplace__delta__fields as collabBirthplaceDeltaFields, _M0FP37xmatrix13protocol__mbt16protocol__bundle51collab__routing____collab__parse__positive__ordinal as collabParsePositiveOrdinal, _M0FP37xmatrix13protocol__mbt16protocol__bundle49collab__routing____collab__normalize__agent__name as collabNormalizeAgentName, _M0FP37xmatrix13protocol__mbt16protocol__bundle60collab__routing____collab__locate__unbound__birthplace__span as collabLocateUnboundBirthplaceSpan, _M0FP37xmatrix13protocol__mbt16protocol__bundle63collab__routing____collab__is__condition__summon__prefix__field as collabIsConditionSummonPrefixField, _M0FP37xmatrix13protocol__mbt16protocol__bundle58collab__routing____collab__is__launch__field__prefix__word as collabIsLaunchFieldPrefixWord, _M0FP37xmatrix13protocol__mbt16protocol__bundle62collab__routing____collab__scan__incomplete__field__token__end as collabScanIncompleteFieldTokenEnd, _M0FP37xmatrix13protocol__mbt16protocol__bundle69collab__routing____collab__scan__immediate__incomplete__field__length as collabScanImmediateIncompleteFieldLength, _M0FP37xmatrix13protocol__mbt16protocol__bundle66collab__routing____collab__scan__incomplete__condition__candidates as collabScanIncompleteConditionCandidates, _M0FP37xmatrix13protocol__mbt16protocol__bundle56collab__routing____collab__scan__trailing__error__fields as collabScanTrailingErrorFields, _M0FP37xmatrix13protocol__mbt16protocol__bundle55collab__routing____collab__compute__typed__command__end as collabComputeTypedCommandEnd, _M0FP37xmatrix13protocol__mbt16protocol__bundle47collab__routing____collab__line__start__offsets as collabLineStartOffsets, _M0FP37xmatrix13protocol__mbt16protocol__bundle52collab__routing____collab__sort__commands__by__start as collabSortCommandsByStart, _M0FP37xmatrix13protocol__mbt16protocol__bundle51collab__routing____collab__pending__block__commands as collabPendingBlockCommands, _M0FP37xmatrix13protocol__mbt16protocol__bundle54collab__routing____collab__diff__block__commands__core as collabDiffBlockCommandsCore, _M0FP37xmatrix13protocol__mbt16protocol__bundle58collab__routing____collab__resolve__block__flush__decision as collabResolveBlockFlushDecision, _M0FP37xmatrix13protocol__mbt16protocol__bundle53collab__routing____collab__commands__signature__equal as collabCommandsSignatureEqual, _M0FP37xmatrix13protocol__mbt16protocol__bundle45collab__routing____problem__handoff__refusals as problemHandoffRefusals, _M0FP37xmatrix13protocol__mbt16protocol__bundle44collab__routing____problem__reborn__refusals as problemRebornRefusals, _M0FP37xmatrix13protocol__mbt16protocol__bundle45collab__routing____problem__startup__failures as problemStartupFailures, _M0FP37xmatrix13protocol__mbt16protocol__bundle57collab__routing____problem__launch__rejection__causes__zh as problemLaunchRejectionCausesZh, _M0FP37xmatrix13protocol__mbt16protocol__bundle47collab__routing____problem__wake__extra__causes as problemWakeExtraCauses, _M0FP37xmatrix13protocol__mbt16protocol__bundle59collab__routing____problem__permanent__wake__refusal__codes as problemPermanentWakeRefusalCodes, _M0FP37xmatrix13protocol__mbt16protocol__bundle55collab__routing____problem__reborn__failure__causes__zh as problemRebornFailureCausesZh, _M0FP37xmatrix13protocol__mbt16protocol__bundle52collab__routing____problem__routing__failure__causes as problemRoutingFailureCauses, _M0FP37xmatrix13protocol__mbt16protocol__bundle42collab__routing____problem__fill__template as problemFillTemplate, _M0FP37xmatrix13protocol__mbt16protocol__bundle56collab__routing____problem__lifecycle__refusal__row__key as problemLifecycleRefusalRowKey, _M0FP37xmatrix13protocol__mbt16protocol__bundle42collab__routing____problem__other__handoff as problemOtherHandoff, _M0FP37xmatrix13protocol__mbt16protocol__bundle53collab__routing____problem__lifecycle__refusal__words as problemLifecycleRefusalWords, _M0FP37xmatrix13protocol__mbt16protocol__bundle52collab__routing____problem__lifecycle__refusal__code as problemLifecycleRefusalCode, _M0FP37xmatrix13protocol__mbt16protocol__bundle51collab__routing____problem__startup__failure__words as problemStartupFailureWords, _M0FP37xmatrix13protocol__mbt16protocol__bundle56collab__routing____problem__launch__rejection__cause__zh as problemLaunchRejectionCauseZh, _M0FP37xmatrix13protocol__mbt16protocol__bundle52collab__routing____problem__launch__rejection__words as problemLaunchRejectionWords, _M0FP37xmatrix13protocol__mbt16protocol__bundle58collab__routing____problem__parse__stored__failure__reason as problemParseStoredFailureReason, _M0FP37xmatrix13protocol__mbt16protocol__bundle46collab__routing____problem__wake__extra__cause as problemWakeExtraCause, _M0FP37xmatrix13protocol__mbt16protocol__bundle42collab__routing____problem__startup__cause as problemStartupCause, _M0FP37xmatrix13protocol__mbt16protocol__bundle45collab__routing____problem__reborn__cause__zh as problemRebornCauseZh, _M0FP37xmatrix13protocol__mbt16protocol__bundle42collab__routing____problem__routing__cause as problemRoutingCause, _M0FP37xmatrix13protocol__mbt16protocol__bundle42collab__routing____problem__generic__cause as problemGenericCause, _M0FP37xmatrix13protocol__mbt16protocol__bundle63collab__routing____quota__probe__from__pre__scope__cursor__json as quotaProbeFromPreScopeCursorJson, _M0FP37xmatrix13protocol__mbt16protocol__bundle52collab__routing____quota__probe__read__windows__json as quotaProbeReadWindowsJson, _M0FP37xmatrix13protocol__mbt16protocol__bundle51collab__routing____quota__probe__window__length__ms as quotaProbeWindowLengthMs, _M0FP37xmatrix13protocol__mbt16protocol__bundle43collab__routing____quota__probe__pace__json as quotaProbePaceJson, _M0FP37xmatrix13protocol__mbt16protocol__bundle61collab__routing____quota__probe__analyze__refusal__candidates as quotaProbeAnalyzeRefusalCandidates, _M0FP37xmatrix13protocol__mbt16protocol__bundle59collab__routing____quota__probe__merge__window__high__water as quotaProbeMergeWindowHighWater, _M0FP37xmatrix13protocol__mbt16protocol__bundle60collab__routing____quota__probe__window__match__same__bucket as quotaProbeWindowMatchSameBucket, _M0FP37xmatrix13protocol__mbt16protocol__bundle53collab__routing____quota__probe__parse__request__json as quotaProbeParseRequestJson, _M0FP37xmatrix13protocol__mbt16protocol__bundle54collab__routing____quota__probe__parse__response__json as quotaProbeParseResponseJson, _M0FP37xmatrix13protocol__mbt16protocol__bundle55channel__doc____validate__document__window__token__json as validateDocumentWindowTokenJson, _M0FP37xmatrix13protocol__mbt16protocol__bundle54channel__doc____validate__unified__document__ref__json as validateUnifiedDocumentRefJson, _M0FP37xmatrix13protocol__mbt16protocol__bundle50channel__doc____validate__document__endpoint__json as validateDocumentEndpointJson, _M0FP37xmatrix13protocol__mbt16protocol__bundle57channel__doc____validate__directed__document__range__json as validateDirectedDocumentRangeJson, _M0FP37xmatrix13protocol__mbt16protocol__bundle65channel__doc____validate__channel__document__patch__request__json as validateChannelDocumentPatchRequestJson, _M0FP37xmatrix13protocol__mbt16protocol__bundle66channel__doc____validate__channel__document__cursor__request__json as validateChannelDocumentCursorRequestJson, _M0FP37xmatrix13protocol__mbt16protocol__bundle60channel__doc____validate__cross__source__comment__span__json as validateCrossSourceCommentSpanJson, _M0FP37xmatrix13protocol__mbt16protocol__bundle67channel__doc____validate__channel__document__comment__payload__json as validateChannelDocumentCommentPayloadJson, _M0FP37xmatrix13protocol__mbt16protocol__bundle75channel__doc____validate__channel__document__comment__create__request__json as validateChannelDocumentCommentCreateRequestJson, _M0FP37xmatrix13protocol__mbt16protocol__bundle75channel__doc____validate__channel__document__comment__update__request__json as validateChannelDocumentCommentUpdateRequestJson, _M0FP37xmatrix13protocol__mbt16protocol__bundle62channel__doc____validate__document__transaction__request__json as validateDocumentTransactionRequestJson, _M0FP37xmatrix13protocol__mbt16protocol__bundle68channel__doc____validate__document__transaction__undo__request__json as validateDocumentTransactionUndoRequestJson, _M0FP37xmatrix13protocol__mbt16protocol__bundle45channel__doc____scan__markdown__heading__step as scanMarkdownHeadingStep, _M0FP37xmatrix13protocol__mbt16protocol__bundle56channel__doc____extract__channel__document__outline__mbt as extractChannelDocumentOutlineMbt, _M0FP37xmatrix13protocol__mbt16protocol__bundle45channel__doc____plain__outline__heading__text as plainOutlineHeadingText, _M0FP37xmatrix13protocol__mbt16protocol__bundle57channel__doc____is__outline__eligible__channel__body__mbt as isOutlineEligibleChannelBodyMbt, _M0FP37xmatrix13protocol__mbt16protocol__bundle53cbor__crypto____parse__block__stream__placement__json as parseBlockStreamPlacementJson, _M0FP37xmatrix13protocol__mbt16protocol__bundle57cbor__crypto____parse__human__channel__block__state__json as parseHumanChannelBlockStateJson, _M0FP37xmatrix13protocol__mbt16protocol__bundle55cbor__crypto____parse__agent__block__stream__open__json as parseAgentBlockStreamOpenJson, _M0FP37xmatrix13protocol__mbt16protocol__bundle56cbor__crypto____parse__agent__block__stream__delta__json as parseAgentBlockStreamDeltaJson, _M0FP37xmatrix13protocol__mbt16protocol__bundle56cbor__crypto____parse__agent__block__stream__close__json as parseAgentBlockStreamCloseJson, _M0FP37xmatrix13protocol__mbt16protocol__bundle56cbor__crypto____parse__agent__block__stream__abort__json as parseAgentBlockStreamAbortJson, _M0FP37xmatrix13protocol__mbt16protocol__bundle56cbor__crypto____max__block__cross__container__placements as maxBlockCrossContainerPlacements, _M0FP37xmatrix13protocol__mbt16protocol__bundle56cbor__crypto____parse__unified__block__diff__frame__json as parseUnifiedBlockDiffFrameJson, _M0FP37xmatrix13protocol__mbt16protocol__bundle41cbor__crypto____validate__field__presence as validateFieldPresence, _M0FP37xmatrix13protocol__mbt16protocol__bundle41cbor__crypto____validate__logical__record as validateLogicalRecord, _M0FP37xmatrix13protocol__mbt16protocol__bundle56cbor__crypto____encode__canonical__clone__cbor__v1__core as encodeCanonicalCloneCborV1Core, _M0FP37xmatrix13protocol__mbt16protocol__bundle56cbor__crypto____decode__canonical__clone__cbor__v1__core as decodeCanonicalCloneCborV1Core, _M0FP37xmatrix13protocol__mbt16protocol__bundle56cbor__crypto____digest__canonical__clone__cbor__v1__core as digestCanonicalCloneCborV1Core, _M0FP37xmatrix13protocol__mbt16protocol__bundle63cbor__crypto____digest__canonical__clone__cbor__v1__bytes__core as digestCanonicalCloneCborV1BytesCore, _M0FP37xmatrix13protocol__mbt16protocol__bundle44cbor__crypto____relay__v2__blob__part__bytes as relayV2BlobPartBytes, _M0FP37xmatrix13protocol__mbt16protocol__bundle44cbor__crypto____relay__v2__blob__part__count as relayV2BlobPartCount, _M0FP37xmatrix13protocol__mbt16protocol__bundle52cbor__crypto____relay__v2__blob__upload__paths__core as relayV2BlobUploadPathsCore, _M0FP37xmatrix13protocol__mbt16protocol__bundle70cbor__crypto____parse__relay__v2__message__attachment__authority__json as parseRelayV2MessageAttachmentAuthorityJson, _M0FP37xmatrix13protocol__mbt16protocol__bundle38cbor__crypto____sha256__initial__state as sha256InitialState, _M0FP37xmatrix13protocol__mbt16protocol__bundle27cbor__crypto____sha256__new as sha256New, _M0FP37xmatrix13protocol__mbt16protocol__bundle30cbor__crypto____sha256__resume as sha256Resume, _M0FP37xmatrix13protocol__mbt16protocol__bundle36cbor__crypto____sha256__bytes__count as sha256BytesCount, _M0FP37xmatrix13protocol__mbt16protocol__bundle30cbor__crypto____sha256__update as sha256Update, _M0FP37xmatrix13protocol__mbt16protocol__bundle28cbor__crypto____sha256__save as sha256Save, _M0FP37xmatrix13protocol__mbt16protocol__bundle35cbor__crypto____sha256__digest__hex as sha256DigestHex, _M0FP37xmatrix13protocol__mbt16protocol__bundle37cbor__crypto____sha256__digest__bytes as sha256DigestBytes, _M0FP37xmatrix13protocol__mbt16protocol__bundle48cbor__crypto____verify__multipart__sha256__chain as verifyMultipartSha256Chain, _M0FP37xmatrix13protocol__mbt16protocol__bundle48authority__mentions____has__reuse__sugar__suffix as hasReuseSugarSuffix, _M0FP37xmatrix13protocol__mbt16protocol__bundle44authority__mentions____launch__reuse__policy as launchReusePolicy, _M0FP37xmatrix13protocol__mbt16protocol__bundle50authority__mentions____machine__launch__tag__value as machineLaunchTagValue, _M0FP37xmatrix13protocol__mbt16protocol__bundle46authority__mentions____machine__mention__value as machineMentionValue, _M0FP37xmatrix13protocol__mbt16protocol__bundle44authority__mentions____machine__tag__selects as machineTagSelects, _M0FP37xmatrix13protocol__mbt16protocol__bundle46authority__mentions____quote__condition__value as quoteConditionValue, _M0FP37xmatrix13protocol__mbt16protocol__bundle47authority__mentions____decode__condition__value as decodeConditionValue, _M0FP37xmatrix13protocol__mbt16protocol__bundle50authority__mentions____is__condition__summon__text as isConditionSummonText, _M0FP37xmatrix13protocol__mbt16protocol__bundle56authority__mentions____auto__launch__summon__prefix__len as autoLaunchSummonPrefixLen, _M0FP37xmatrix13protocol__mbt16protocol__bundle56authority__mentions____check__trailing__condition__error as checkTrailingConditionError, _M0FP37xmatrix13protocol__mbt16protocol__bundle57authority__mentions____validate__auto__launch__tags__json as validateAutoLaunchTagsJson, _M0FP37xmatrix13protocol__mbt16protocol__bundle54authority__mentions____parse__auto__launch__tags__json as parseAutoLaunchTagsJson, _M0FP37xmatrix13protocol__mbt16protocol__bundle53authority__mentions____assign__condition__field__json as assignConditionFieldJson, _M0FP37xmatrix13protocol__mbt16protocol__bundle58authority__mentions____format__auto__launch__mention__json as formatAutoLaunchMentionJson, _M0FP37xmatrix13protocol__mbt16protocol__bundle53authority__mentions____format__handoff__mention__json as formatHandoffMentionJson, _M0FP37xmatrix13protocol__mbt16protocol__bundle54authority__mentions____agent__invocation__tail__length as agentInvocationTailLength, _M0FP37xmatrix13protocol__mbt16protocol__bundle48authority__mentions____is__absolute__local__path as isAbsoluteLocalPath, _M0FP37xmatrix13protocol__mbt16protocol__bundle46authority__mentions____repo__summon__reference as repoSummonReference, _M0FP37xmatrix13protocol__mbt16protocol__bundle52authority__mentions____github__repository__reference as githubRepositoryReference, _M0FP37xmatrix13protocol__mbt16protocol__bundle38authority__mentions____is__agent__name as isAgentName, _M0FP37xmatrix13protocol__mbt16protocol__bundle51authority__mentions____is__handoff__successor__name as isHandoffSuccessorName, _M0FP37xmatrix13protocol__mbt16protocol__bundle51authority__mentions____is__auto__handoff__successor as isAutoHandoffSuccessor, _M0FP37xmatrix13protocol__mbt16protocol__bundle55authority__mentions____parse__handoff__instance__target as parseHandoffInstanceTarget, _M0FP37xmatrix13protocol__mbt16protocol__bundle45authority__mentions____encode__uri__component as encodeUriComponent, _M0FP37xmatrix13protocol__mbt16protocol__bundle46authority__mentions____encode__form__component as encodeFormComponent, _M0FP37xmatrix13protocol__mbt16protocol__bundle46authority__mentions____expand__route__template as expandRouteTemplate, _M0FP37xmatrix13protocol__mbt16protocol__bundle47authority__mentions____build__completion__route as buildCompletionRoute, _M0FP37xmatrix13protocol__mbt16protocol__bundle57authority__mentions____build__github__app__install__route as buildGithubAppInstallRoute, _M0FP37xmatrix13protocol__mbt16protocol__bundle60authority__mentions____build__space__app__connections__route as buildSpaceAppConnectionsRoute, _M0FP37xmatrix13protocol__mbt16protocol__bundle64authority__mentions____build__web__proxy__agent__instance__route as buildWebProxyAgentInstanceRoute, _M0FP37xmatrix13protocol__mbt16protocol__bundle40authority__mentions____default__hub__url as defaultHubUrl, _M0FP37xmatrix13protocol__mbt16protocol__bundle50authority__mentions____app__sign__in__finish__path as appSignInFinishPath, _M0FP37xmatrix13protocol__mbt16protocol__bundle42authority__mentions____normalize__hub__url as normalizeHubUrl, _M0FP37xmatrix13protocol__mbt16protocol__bundle59authority__mentions____derive__human__connection__url__fast as deriveHumanConnectionUrlFast, _M0FP37xmatrix13protocol__mbt16protocol__bundle40authority__mentions____with__route__fast as withRouteFast, _M0FP37xmatrix13protocol__mbt16protocol__bundle45authority__mentions____client__defect__action as clientDefectAction, _M0FP37xmatrix13protocol__mbt16protocol__bundle58authority__mentions____parse__client__defect__report__json as parseClientDefectReportJson, _M0FP37xmatrix13protocol__mbt16protocol__bundle45authority__mentions____hub__transport__routes as hubTransportRoutes, _M0FP37xmatrix13protocol__mbt16protocol__bundle44authority__mentions____web__proxy__hub__path as webProxyHubPath, _M0FP37xmatrix13protocol__mbt16protocol__bundle55authority__mentions____matches__hub__transport__segment as matchesHubTransportSegment, _M0FP37xmatrix13protocol__mbt16protocol__bundle37authority__mentions____hub__transport as hubTransport, _M0FP37xmatrix13protocol__mbt16protocol__bundle52authority__mentions____is__edge__hub__route__allowed as isEdgeHubRouteAllowed, _M0FP37xmatrix13protocol__mbt16protocol__bundle43authority__mentions____direct__hub__methods as directHubMethods, _M0FP37xmatrix13protocol__mbt16protocol__bundle63authority__mentions____parse__launch__parameter__evidence__json as parseLaunchParameterEvidenceJson }
 //# sourceMappingURL=protocol_bundle.js.map
