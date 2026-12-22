@@ -3,7 +3,7 @@ import {
   type ChannelCapability,
   type ChannelCapabilityGrant,
 } from "./channel-capability-policy.js";
-import { ControlError } from "./control-error.js";
+import { ControlError, defineControlError } from "./control-error.js";
 import type { DatabaseTransaction } from "./contracts.js";
 import { writeOutbox } from "./outbox.js";
 import { advanceSpaceControlHead } from "./space-control-head.js";
@@ -13,9 +13,8 @@ import { advanceSpaceControlHead } from "./space-control-head.js";
  * that launch's refused start is answered by sending its summon again. */
 export const SUMMON_LAUNCH_COMMAND = "registration-launch:%";
 
-export class RuntimeControlError extends ControlError {
-  override name = "RuntimeControlError";
-}
+export const RuntimeControlError = defineControlError("RuntimeControlError", ControlError);
+export type RuntimeControlError = InstanceType<typeof RuntimeControlError>;
 
 const runtimeCapabilityError = (failure: {
   code: "channel_not_found"; status: 404; message: string;
@@ -29,6 +28,27 @@ export function runtimeChannelCapability(tx: DatabaseTransaction, channelId: str
     capability, error: runtimeCapabilityError });
 }
 
+/** Shared join from a Run ID to its binding and Space Agent registration. */
+export function runRegistrationJoinSql(runIdExpr: string, opts: {
+  bindingAlias?: string; regAlias?: string; spaceExpr?: string;
+  bindingJoin?: "JOIN" | "LEFT JOIN"; regJoin?: "JOIN" | "LEFT JOIN";
+} = {}): string {
+  const b = opts.bindingAlias ?? "binding";
+  const reg = opts.regAlias ?? "registration";
+  const bJoin = opts.bindingJoin ?? "LEFT JOIN";
+  const rJoin = opts.regJoin ?? "LEFT JOIN";
+  const spaceCond = opts.spaceExpr ? ` AND ${b}.space_id=${opts.spaceExpr}` : "";
+  return `${bJoin} data.run_agent_registrations ${b} ON ${b}.run_id=${runIdExpr}${spaceCond}
+    ${rJoin} data.space_agent_registrations ${reg} ON ${reg}.space_id=${b}.space_id
+      AND ${reg}.owner_user_id=${b}.owner_user_id AND ${reg}.machine_id=${b}.machine_id
+      AND ${reg}.harness=${b}.harness`;
+}
+
+/** Projects a bounded subset of keys out of a JSONB column, stripping nulls. */
+export function slimJsonbSql(alias: string, column: string, keys: readonly string[]): string {
+  return `jsonb_strip_nulls(jsonb_build_object(${keys.map((k) => `'${k}',${alias}.${column}->'${k}'`).join(",")}))`;
+}
+
 export async function commitRuntime(tx: DatabaseTransaction, spaceId: string,
   value: Record<string, unknown>, at: string,
   names = { head: "runtime_control_head_advance_v1", outbox: "runtime_outbox_v1" }) {
@@ -38,13 +58,8 @@ export async function commitRuntime(tx: DatabaseTransaction, spaceId: string,
   await writeOutbox(tx, {
     name: names.outbox,
     outboxId: `space-control:${spaceId}:${commitSequence}`,
-    spaceId,
-    topic: "space-control",
-    aggregateKind: "runtime",
-    aggregateId: String(value.entityId),
-    aggregateSequence: commitSequence,
-    payload: value,
-    at,
+    spaceId, topic: "space-control", aggregateKind: "runtime",
+    aggregateId: String(value.entityId), aggregateSequence: commitSequence, payload: value, at,
   });
 }
 

@@ -24,6 +24,9 @@ import type { QueryResultRow } from "pg";
 import { channelCapabilityPredicate } from "./channel-capability-policy.js";
 import type { DatabaseTransaction } from "./contracts.js";
 import { DatabaseContractError } from "./errors.js";
+import { compact, optStr, optTrimmed } from "./row-codec.js";
+import { runRegistrationJoinSql } from "./runtime-control-shared.js";
+import { queryOne, queryRows } from "./space-members.js";
 
 const MAX_CHANNEL_SELECTORS = 20_200;
 const MAX_ACTIVE_AGENT_INSTANCES = 512;
@@ -78,14 +81,6 @@ interface InstanceRecordRow extends QueryResultRow {
 
 const iso = (value: string | Date) => checkedStoredIso(value,
   () => new DatabaseContractError("Agent presence timestamp is invalid"));
-
-function metadataText(
-  metadata: Record<string, unknown>,
-  key: string,
-): string | undefined {
-  const value = metadata[key];
-  return typeof value === "string" && value.trim() ? value.trim() : undefined;
-}
 
 /** The repositories a Run checked out itself (`recordRunCheckout`), as summon references. */
 function checkedOutRepos(metadata: Record<string, unknown>): string[] {
@@ -199,9 +194,7 @@ const REST_COLUMNS_SQL = `i.rest_state,i.rest_reason,
 function recordFromSql(spaceSql: string): string {
   return `FROM data.instances i
       JOIN data.runs r ON r.run_id=i.run_id AND r.channel_id=i.channel_id
-      JOIN data.run_agent_registrations b ON b.run_id=r.run_id AND b.space_id=${spaceSql}
-      LEFT JOIN data.space_agent_registrations s ON s.space_id=b.space_id AND s.owner_user_id=b.owner_user_id
-        AND s.machine_id=b.machine_id AND s.harness=b.harness
+      ${runRegistrationJoinSql("r.run_id", { bindingAlias: "b", regAlias: "s", spaceExpr: spaceSql, bindingJoin: "JOIN" })}
       LEFT JOIN data.space_members owner ON owner.space_id=${spaceSql} AND owner.user_id=b.owner_user_id`;
 }
 
@@ -246,21 +239,17 @@ function restingWindowSql(columns: string, channels: string, perChannel: string)
   // A resting Instance is offline but still the Channel's: the next message
   // wakes it (docs/instance-sleep.md §5). Newest first, a bounded few per
   // Channel; unlike live Instances, a Channel with more simply shows fewer.
+  const branch = (where: string) => `SELECT ${columns},${REST_COLUMNS_SQL}
+        ${recordFromSql("$1")}
+        WHERE i.channel_id=${channels} AND i.status='offline' AND ${where}`;
   return `SELECT * FROM (SELECT *,
         row_number() OVER (PARTITION BY channel_id ORDER BY updated_at DESC,instance_id) AS rest_rank
       FROM (
-        SELECT ${columns},${REST_COLUMNS_SQL}
-        ${recordFromSql("$1")}
-        WHERE i.channel_id=${channels} AND i.status='offline'
-          AND i.rest_state IN ('sleeping','interrupted','wake_failed')
+        ${branch("i.rest_state IN ('sleeping','interrupted','wake_failed')")}
         UNION ALL
-        SELECT ${columns},${REST_COLUMNS_SQL}
-        ${recordFromSql("$1")}
-        WHERE i.channel_id=${channels} AND i.status='offline'
-          AND i.rest_state IS NULL AND r.status IN ('starting','running')
-          AND EXISTS (
-            SELECT 1 FROM data.agent_launches launch WHERE launch.instance_id=i.instance_id
-              AND launch.state IN ('prepared','queued','admitted','spawned'))
+        ${branch(`i.rest_state IS NULL AND r.status IN ('starting','running')
+          AND EXISTS (SELECT 1 FROM data.agent_launches launch WHERE launch.instance_id=i.instance_id
+            AND launch.state IN ('prepared','queued','admitted','spawned'))`)}
       ) resting_candidates) resting
       WHERE resting.rest_rank<=${perChannel}
       ORDER BY resting.channel_id,resting.channel_instance_id,resting.instance_id
@@ -307,17 +296,13 @@ export async function loadChannelInstanceRecords(
   const queryName = includeLiveCatalogs
     ? (includeRestingCatalogs ? "channel_agent_presence_window_v1" : "channel_agent_presence_window_live_only_v1")
     : (includeRestingCatalogs ? "channel_agent_presence_window_resting_only_v1" : "channel_agent_presence_window_compact_v1");
-  const [envelope] = await transaction.query<QueryResultRow & {
+  const envelope = await queryOne<QueryResultRow & {
     live_rows: InstanceRecordRow[] | null;
     resting_rows: InstanceRecordRow[] | null;
-  }>({
-    name: queryName,
-    text: `SELECT
+  }>(transaction, queryName, `SELECT
       COALESCE((SELECT json_agg(t) FROM (${liveQuery}) t), '[]'::json) AS live_rows,
       COALESCE((SELECT json_agg(t) FROM (${restingQuery}) t), '[]'::json) AS resting_rows`,
-    values: [spaceId, selected, MAX_RESTING_INSTANCES_PER_CHANNEL],
-    maxRows: 1,
-  });
+    [spaceId, selected, MAX_RESTING_INSTANCES_PER_CHANNEL]);
   const liveRows = Array.isArray(envelope?.live_rows) ? envelope.live_rows : [];
   const restingRows = Array.isArray(envelope?.resting_rows) ? envelope.resting_rows : [];
   const live = includeLiveCatalogs ? withSharedCatalogs(liveRows) : liveRows;
@@ -335,18 +320,15 @@ export async function loadPageLiveAgents(transaction: DatabaseTransaction, space
   const selected = selectedChannels(channelIds);
   const byChannel = new Map<string, PageLiveAgent[]>(selected.map((channelId) => [channelId, []]));
   if (selected.length === 0) return byChannel;
-  const rows = await transaction.query<Pick<InstanceRecordRow, "instance_id" | "channel_id" | "channel_instance_id" |
-    "status" | "run_status" | "agent_name" | "shown_offline_reason" | "registration_harness" | "created_at">>({
-    name: "page_conversation_live_agents_v1",
-    text: `SELECT i.instance_id,i.channel_id,i.channel_instance_id,i.status,r.status AS run_status,
+  const rows = await queryRows<Pick<InstanceRecordRow, "instance_id" | "channel_id" | "channel_instance_id" |
+    "status" | "run_status" | "agent_name" | "shown_offline_reason" | "registration_harness" | "created_at">>(
+    transaction, "page_conversation_live_agents_v1", `SELECT i.instance_id,i.channel_id,i.channel_instance_id,i.status,r.status AS run_status,
         ${AGENT_NAME_SQL} AS agent_name,${SHOWN_OFFLINE_REASON_SQL} AS shown_offline_reason,
         b.harness AS registration_harness,i.created_at
       ${recordFromSql("$1")}
       WHERE i.channel_id=ANY($2::text[]) AND ${LIVE_RECORD_FILTER_SQL}
-      ORDER BY i.channel_id,i.channel_instance_id,i.instance_id
-      LIMIT ${MAX_ACTIVE_AGENT_INSTANCES + 1}`,
-    values: [spaceId, selected], maxRows: MAX_ACTIVE_AGENT_INSTANCES + 1,
-  });
+      ORDER BY i.channel_id,i.channel_instance_id,i.instance_id LIMIT ${MAX_ACTIVE_AGENT_INSTANCES + 1}`,
+    [spaceId, selected], MAX_ACTIVE_AGENT_INSTANCES + 1);
   if (rows.length > MAX_ACTIVE_AGENT_INSTANCES) {
     throw new DatabaseContractError("Active Agent Instance presence limit exceeded");
   }
@@ -355,11 +337,10 @@ export async function loadPageLiveAgents(transaction: DatabaseTransaction, space
     if (!isLiveAgentStatus(status)) continue;
     const agents = byChannel.get(row.channel_id);
     if (!agents) throw new DatabaseContractError("Agent presence escaped its selected Channel scope");
-    agents.push({
+    agents.push(compact({
       instanceId: row.instance_id, name: instanceLabel(row.agent_name, instanceOrdinal(row)), status,
-      ...(row.registration_harness ? { harness: row.registration_harness } : {}),
-      connectedAt: iso(row.created_at),
-    });
+      harness: optStr(row.registration_harness), connectedAt: iso(row.created_at),
+    }));
   }
   return byChannel;
 }
@@ -387,16 +368,11 @@ export async function loadAgentInstanceRecordsById(
   }
   const channels = selectedChannels(channelIds);
   if (requested.length === 0 || channels.length === 0) return { records: [], missingInstanceIds: requested };
-  const rows = withSharedCatalogs(await transaction.query<InstanceRecordRow>({
-    name: "agent_instance_records_by_id_v3",
-    text: sharingCatalogs(`SELECT ${RECORD_COLUMNS_SQL},${REST_COLUMNS_SQL}
-      ${recordFromSql("$1")}
+  const rows = withSharedCatalogs(await queryRows<InstanceRecordRow>(transaction, "agent_instance_records_by_id_v3",
+    sharingCatalogs(`SELECT ${RECORD_COLUMNS_SQL},${REST_COLUMNS_SQL} ${recordFromSql("$1")}
       WHERE i.instance_id=ANY($2::text[]) AND i.channel_id=ANY($3::text[])
-      ORDER BY i.channel_id,i.channel_instance_id,i.instance_id
-      LIMIT 1024`),
-    values: [spaceId, requested, channels],
-    maxRows: MAX_KNOWN_INSTANCE_IDS,
-  }));
+      ORDER BY i.channel_id,i.channel_instance_id,i.instance_id LIMIT 1024`),
+    [spaceId, requested, channels], MAX_KNOWN_INSTANCE_IDS));
   const allowed = new Set(channels);
   const records = rows.map((row) => {
     if (!allowed.has(row.channel_id)) {
@@ -533,12 +509,10 @@ export async function loadVisibleLiveAgentPresence(
         FROM (${liveWindowSql(RECORD_COLUMNS_SQL, selected)}) live
         UNION ALL
         (${restingWindowSql(RECORD_COLUMNS_SQL, selected, "$4")})`;
-  const rows = withSharedCatalogs(await transaction.query<InstanceRecordRow>({
-    name: "visible_live_agent_presence_v1",
-    text: `WITH visible AS MATERIALIZED (${visible}) ${sharingCatalogs(windows)}`,
-    values: [spaceId, principal.kind, principal.id, MAX_RESTING_INSTANCES_PER_CHANNEL],
-    maxRows: MAX_ACTIVE_AGENT_INSTANCES + 1 + MAX_RESTING_AGENT_INSTANCES,
-  }));
+  const rows = withSharedCatalogs(await queryRows<InstanceRecordRow>(transaction, "visible_live_agent_presence_v1",
+    `WITH visible AS MATERIALIZED (${visible}) ${sharingCatalogs(windows)}`,
+    [spaceId, principal.kind, principal.id, MAX_RESTING_INSTANCES_PER_CHANNEL],
+    MAX_ACTIVE_AGENT_INSTANCES + 1 + MAX_RESTING_AGENT_INSTANCES));
   const byChannel = new Map<string, AgentInstanceRecord[]>(rows.map(row => [row.channel_id, []]));
   placeLive(byChannel, rows.filter(row => row.status !== "offline"));
   placeResting(byChannel, rows.filter(row => row.status === "offline"));
@@ -611,15 +585,18 @@ function instanceRecord(row: InstanceRecordRow): AgentInstanceRecord {
   const channelInstanceId = instanceOrdinal(row);
   const { status, rest, offlineReason: shownOffline } = recordState(row);
   const runMetadata = row.run_metadata_json ?? {};
-  const remoteRepo = metadataText(runMetadata, "remoteRepo");
+  const remoteRepo = optTrimmed(runMetadata.remoteRepo);
   const repository = remoteRepo ? repoSummonReference(remoteRepo) : undefined;
   // Started in its managed directory: nothing to name until it checks a repository out.
-  const managedWorkspace = !remoteRepo && metadataText(runMetadata, "managedWorkspaceKey") !== undefined;
+  const managedWorkspace = !remoteRepo && optTrimmed(runMetadata.managedWorkspaceKey) !== undefined;
   const checkedOutRepositories = managedWorkspace ? checkedOutRepos(runMetadata) : [];
   const label = row.agent_name;
   const { usage: storedUsage, ...presentation } = definedAgentInstanceDurablePresentation(row.instance_presentation);
-  const usage = localLlmUsage(storedUsage);
-  return {
+  const hostname = optTrimmed(runMetadata.hostname);
+  const offlineReason = shownOffline
+    ?? ((rest === "sleeping" || rest === "interrupted") && isAgentInstanceOfflineReason(row.rest_reason)
+      ? row.rest_reason : undefined);
+  return compact({
     id: row.instance_id,
     channelInstanceId,
     channelId: row.channel_id,
@@ -627,51 +604,30 @@ function instanceRecord(row: InstanceRecordRow): AgentInstanceRecord {
     connectedAt: iso(row.created_at),
     lastSeenAt: iso(row.updated_at),
     status,
-    ...(repository ? { repository } : {}),
-    ...(managedWorkspace ? { managedWorkspace: true as const } : {}),
-    ...(checkedOutRepositories.length ? { checkedOutRepositories } : {}),
-    ...(usage ? { usage } : {}),
-    ...(rest ? { rest } : {}),
-    ...(rest === "wake_failed" && row.rest_reason ? { restReason: asOpaqueFailureReason(row.rest_reason) } : {}),
-    // A message could not wake it: its machine is offline, and wakes it on reconnect.
-    ...((rest === "sleeping" || rest === "interrupted") && isAgentInstanceOfflineReason(row.rest_reason)
-      ? { offlineReason: row.rest_reason } : {}),
-    ...(shownOffline ? { offlineReason: shownOffline } : {}),
-    ...(metadataText(runMetadata, "clientVersion")
-      ? { clientVersion: metadataText(runMetadata, "clientVersion") }
-      : {}),
-    ...(metadataText(runMetadata, "machineId") || row.workspace_machine_id
-      ? { machineId: metadataText(runMetadata, "machineId") || row.workspace_machine_id! }
-      : {}),
-    ...(metadataText(runMetadata, "hostname")
-      ? { hostname: metadataText(runMetadata, "hostname") }
-      : {}),
-    ...(metadataText(runMetadata, "hostname") || metadataText(runMetadata, "hostId")
-      ? { hostId: metadataText(runMetadata, "hostname") || metadataText(runMetadata, "hostId") }
-      : {}),
-    ...(metadataText(runMetadata, "hostname") || metadataText(runMetadata, "hostName")
-      ? { hostName: metadataText(runMetadata, "hostname") || metadataText(runMetadata, "hostName") }
-      : {}),
-    ...(metadataText(runMetadata, "cwd") || metadataText(runMetadata, "canonicalCwd") ||
-        row.workspace_canonical_cwd
-      ? { cwd: metadataText(runMetadata, "cwd") ||
-          metadataText(runMetadata, "canonicalCwd") || row.workspace_canonical_cwd! }
-      : {}),
-    ...(metadataText(runMetadata, "workspaceName")
-      ? { workspaceName: metadataText(runMetadata, "workspaceName") }
-      : {}),
+    repository,
+    managedWorkspace: managedWorkspace ? true as const : undefined,
+    checkedOutRepositories: checkedOutRepositories.length ? checkedOutRepositories : undefined,
+    usage: localLlmUsage(storedUsage),
+    rest,
+    restReason: rest === "wake_failed" && row.rest_reason ? asOpaqueFailureReason(row.rest_reason) : undefined,
+    offlineReason,
+    clientVersion: optTrimmed(runMetadata.clientVersion),
+    machineId: optTrimmed(runMetadata.machineId) ?? row.workspace_machine_id ?? undefined,
+    hostname,
+    hostId: hostname ?? optTrimmed(runMetadata.hostId),
+    hostName: hostname ?? optTrimmed(runMetadata.hostName),
+    cwd: optTrimmed(runMetadata.cwd) ?? optTrimmed(runMetadata.canonicalCwd) ?? row.workspace_canonical_cwd ?? undefined,
+    workspaceName: optTrimmed(runMetadata.workspaceName),
     // The branch the connection last reported, else the one its Run started on.
-    ...(presentation.gitBranch || metadataText(runMetadata, "gitBranch")
-      ? { gitBranch: presentation.gitBranch || metadataText(runMetadata, "gitBranch") }
-      : {}),
+    gitBranch: presentation.gitBranch || optTrimmed(runMetadata.gitBranch),
     ...presentation,
     agentName: label,
     registration: { ownerUserId: row.registration_owner, machineId: row.registration_machine,
       harness: row.registration_harness },
     ...registrationPresentationOf(row),
-    ...(row.owner_email ? { email: row.owner_email } : {}),
+    email: optStr(row.owner_email),
     revision: revisionOf(row),
-  };
+  }) as AgentInstanceRecord;
 }
 
 /**
@@ -703,15 +659,9 @@ function placeRecord(byChannel: Map<string, AgentInstanceRecord[]>, record: Agen
 function memberPresenceEntry(record: AgentInstanceRecord): ChannelMemberPresence {
   const { agentName, registration, email, revision: _revision, registrationPresentation: _presentation,
     ...instance } = record;
-  const avatarUrl = harnessAvatarUrl(registration.harness);
-  return {
-    kind: "agent",
-    label: agentName,
-    registration,
-    ...(email ? { email } : {}),
-    ...(avatarUrl ? { avatarUrl } : {}),
-    lastSeenAt: instance.lastSeenAt,
-    usage: instance.usage,
-    instances: [instance],
-  };
+  return compact({
+    kind: "agent" as const, label: agentName, registration, email,
+    avatarUrl: harnessAvatarUrl(registration.harness),
+    lastSeenAt: instance.lastSeenAt, usage: instance.usage, instances: [instance],
+  });
 }

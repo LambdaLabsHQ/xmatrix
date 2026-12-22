@@ -1,9 +1,13 @@
-import { sha256Hex } from "@xmatrix/protocol";
 import type { QueryResultRow } from "pg";
-import type { DatabaseTransaction } from "./contracts.js";
-import { AppControlError } from "./app-control-shared.js";
+import { sha256Hex } from "@xmatrix/protocol";
 import { wecomAppIdentity, type WeComAppIdentity } from "./wecom-suite-control.js";
-import { encryptSecretValue, decryptSecretValue } from "./secret-value-control.js";
+import { appRequestText as text } from "./app-request-text.js";
+import { AppControlError } from "./app-control-shared.js";
+import type { AuthorityDatabase, DatabaseTransaction } from "./contracts.js";
+import {
+  advisoryXactLock, assertPrimarySecretAuthority, decryptJsonSecret, encryptJsonSecret,
+  lockConnectorSnapshot, maintainCompanyInstallTables, requireActiveSpaceAdmin,
+} from "./connector-control-shared.js";
 
 export interface WeComCompanyGrant { corpId: string; permanentCode: string; agentId: number }
 export interface WeComInstallation extends WeComCompanyGrant {
@@ -35,46 +39,45 @@ export async function wecomRecipientRef(installation: WeComInstallation, member:
   if (!installation.members.includes(member.toLowerCase())) wecomDenied();
   return "member-" + await sha256Hex(JSON.stringify([installation.appIdentity, installation.corpId, installation.agentId, member.toLowerCase()]));
 }
-export async function wecomAdmin(tx: DatabaseTransaction, spaceId: string, userId: string) {
-  const rows = await tx.query<QueryResultRow>({ name: "wecom_install_admin_v1", text: `SELECT role FROM data.space_members
-    WHERE space_id=$1 AND user_id=$2 AND NOT EXISTS (SELECT 1 FROM data.space_deletions WHERE space_id=$1)
-    LIMIT 1 FOR SHARE`, values: [spaceId, userId], maxRows: 1 });
-  if (rows[0]?.role !== "owner" && rows[0]?.role !== "admin") throw new AppControlError("space_not_found", 404, "Space not found");
+export function wecomAdmin(tx: DatabaseTransaction, spaceId: string, userId: string): Promise<void> {
+  return requireActiveSpaceAdmin(tx, "wecom_install_admin_v1", spaceId, userId,
+    () => new AppControlError("space_not_found", 404, "Space not found"));
 }
-export async function wecomConnection(tx: DatabaseTransaction, connectionId: string) {
-  const connections = await tx.query<QueryResultRow>({ name: "wecom_install_connection_v1", text: `SELECT version,space_id,search_rank_sequence
-    FROM data.app_connector_connections WHERE connection_id=$1 AND provider_id='wecom' FOR UPDATE`, values: [connectionId], maxRows: 1 });
-  if (!connections[0]) wecomDenied();
-  const credentials = await tx.query<QueryResultRow>({ name: "wecom_install_credentials_v1", text: `SELECT version
-    FROM data.app_connector_credentials WHERE connection_id=$1 FOR UPDATE`, values: [connectionId], maxRows: 1 });
-  return { connectionVersion: Number(connections[0].version), credentialVersion: Number(credentials[0]?.version ?? 0),
-    generation: String(connections[0].search_rank_sequence), spaceId: String(connections[0].space_id) };
+export function wecomConnection(tx: DatabaseTransaction, connectionId: string) {
+  return lockConnectorSnapshot(tx, "wecom_install_connection_v1", "wecom_install_credentials_v1",
+    connectionId, "wecom", () => wecomDenied());
 }
-export async function lockWeComCompany(tx: DatabaseTransaction, identity: string, company: string) {
-  await tx.query({ name: "wecom_company_lock_v1", text: "SELECT pg_advisory_xact_lock(hashtextextended($1,0))",
-    values: [JSON.stringify(["wecom-company", identity, company])], maxRows: 1 });
+export function lockWeComCompany(tx: DatabaseTransaction, identity: string, company: string): Promise<void> {
+  return advisoryXactLock(tx, "wecom_company_lock_v1", JSON.stringify(["wecom-company", identity, company]));
 }
 export function wecomAttemptOwner(row: QueryResultRow): string {
   return JSON.stringify(["attempt", row.state_digest, row.connection_id, row.app_identity,
     row.actor_user_id, row.connection_version, row.credential_version, row.connection_generation]);
 }
 /** Bounded primary cleanup; expired attempts cannot become active again. Live grants preserve retirement fences. */
-export async function maintainWeCom(tx: DatabaseTransaction) {
-  await tx.query({ name: "wecom_expired_attempt_cleanup_v1", text: `DELETE FROM data.app_wecom_install_attempts
-    WHERE state_digest IN (SELECT state_digest FROM data.app_wecom_install_attempts
-      WHERE expires_at<=clock_timestamp() ORDER BY expires_at LIMIT 64 FOR UPDATE SKIP LOCKED)`, values: [], maxRows: 0 });
-  await tx.query({ name: "wecom_old_barrier_cleanup_v1", text: `DELETE FROM data.app_wecom_company_lifecycle WHERE
-    (app_identity,company_digest) IN (SELECT l.app_identity,l.company_digest FROM data.app_wecom_company_lifecycle l
-      WHERE changed_at<clock_timestamp()-interval '11 minutes' AND NOT EXISTS (SELECT 1 FROM data.app_wecom_installations g
-        WHERE g.app_identity=l.app_identity AND g.company_digest=l.company_digest AND g.started_at<=l.changed_at)
-      ORDER BY changed_at LIMIT 64 FOR UPDATE SKIP LOCKED)`, values: [], maxRows: 0 });
+export function maintainWeCom(tx: DatabaseTransaction): Promise<void> {
+  return maintainCompanyInstallTables(tx, {
+    attemptQueryName: "wecom_expired_attempt_cleanup_v1", attemptTable: "data.app_wecom_install_attempts",
+    fenceQueryName: "wecom_old_barrier_cleanup_v1", fenceTable: "data.app_wecom_company_lifecycle",
+    grantTable: "data.app_wecom_installations",
+  });
 }
 export function wecomEncrypt(material: string, owner: string, version: number, value: unknown) {
-  return encryptSecretValue(material, `wecom-private:${owner}`, "grant", version, JSON.stringify(value));
+  return encryptJsonSecret(material, `wecom-private:${owner}`, "grant", version, value);
 }
 export async function wecomDecrypt(material: string, owner: string, version: number, envelope: QueryResultRow) {
-  const value = JSON.parse(await decryptSecretValue(material, { encrypted_value_json: envelope,
-    owner_user_id: `wecom-private:${owner}`, secret_ref: "grant", authority_version: version })) as unknown;
+  const value = await decryptJsonSecret(material, `wecom-private:${owner}`, "grant", version, envelope);
   if (!value || typeof value !== "object" || Array.isArray(value)) wecomDenied();
   return value as Record<string, unknown>;
+}
+
+/** Shared base for WeCom primary-authority repositories. */
+export class WeComRepositoryBase {
+  constructor(protected readonly database: AuthorityDatabase, protected readonly material: string) {
+    assertPrimarySecretAuthority(database, material,
+      () => new AppControlError("wecom_authority_unavailable", 503, "WeCom private authority is unavailable"));
+  }
+  protected run<T>(requestId: string, operation: string, fn: (tx: DatabaseTransaction) => Promise<T>) {
+    return this.database.transaction({ requestId: text(requestId, "requestId", 200), operation: `app.wecom.${operation}` }, fn);
+  }
 }
