@@ -73,16 +73,18 @@ export async function compileCommonJsSourceModule(filePath) {
   const { outputText, compiledFn, fallbacks } = await compiledPromise;
   return (resolveImport, context) => {
     const wrappedResolve = (spec) => {
-      const resolved = resolveImport(spec);
-      if (
-        fallbacks.has(spec)
-        && resolved
-        && typeof resolved === "object"
-        && Object.keys(resolved).length === 0
-      ) {
+      if (fallbacks.has(spec)) {
+        try {
+          const resolved = resolveImport(spec);
+          if (resolved && typeof resolved === "object" && Object.keys(resolved).length > 0) {
+            return resolved;
+          }
+        } catch {
+          // Strict test loaders throw for unmocked internal MoonBit bundles (`#mbt/*`, `./mbt-json`).
+        }
         return fallbacks.get(spec);
       }
-      return resolved;
+      return resolveImport(spec);
     };
     const cjsModule = { exports: {} };
     if (context) {
