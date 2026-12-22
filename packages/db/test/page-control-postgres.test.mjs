@@ -1,6 +1,7 @@
 import assert from "node:assert/strict";
+import { Client } from "pg";
 import { pageChangedBlocks, pageTitleLine } from "@xmatrix/protocol";
-import { PageControlError } from "../dist/index.js";
+import { PageControlError, PostgresPageRepository } from "../dist/index.js";
 import { dueBriefingReaders, renamedPageBody } from "../dist/page-control.js";
 import { migratedPageId, PostgresPageMigrationRepository } from "../dist/page-migration.js";
 import { assertControlError, expectErrorCode as code, withPageFixture } from "./pg-seed.fixture.mjs";
