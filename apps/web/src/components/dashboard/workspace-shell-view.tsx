@@ -195,7 +195,7 @@ import { useAgentRegistrationCatalog } from "./agent-capability-select";
 import { agentListGroups } from "./agent-list-groups";
 import { AGENT_USAGE_REFRESH_MS } from "./agent-quota-usage";
 import { useNow } from "./agent-work-intent";
-import { signedOutRegistrations, uninstalledRegistrations } from "./harness-sign-in";
+import { signedOutRegistrations, uninstalledRegistrations } from "./registration-health-derive";
 import { machineUnresponsive } from "./machine-list-row";
 import { machineGlanceReadings, machineLoadReadings, meterTone } from "./machine-load";
 import { registrationListed } from "./my-agents-registrations";

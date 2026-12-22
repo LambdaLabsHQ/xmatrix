@@ -18,7 +18,7 @@ if ($env:XMATRIX_AGENT_ID -or $env:XMATRIX_AGENT_NAME) {
 
 These variables are a hint, not proof of registration. An unwrapped process cannot
 be retroactively registered as a live Instance. Start a fresh wrapped runtime such
-as `xmatrix codex`, `xmatrix claude`, or `xmatrix aider` when that is the goal.
+as `xmatrix codex`, `xmatrix claude`, or `xmatrix gemini` when that is the goal.
 
 ## Install only if missing
 

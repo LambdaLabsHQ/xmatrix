@@ -10,7 +10,7 @@ import { useOnboardingCopy, useOnboardingLocale } from "@/lib/onboarding-locale"
 import { xmatrixApiRequest } from "@/lib/query/api-client";
 import { BringAgentsIn } from "./bring-agents-in";
 import { BringWorkIn } from "./bring-work-in";
-import { signedOutRegistrations } from "./harness-sign-in";
+import { signedOutRegistrations } from "./registration-health-derive";
 import { WelcomeExamples } from "./welcome-examples";
 import { SignedOutAgents } from "./signed-out-agents";
 import { useInstalledHarnesses } from "./use-installed-harnesses";

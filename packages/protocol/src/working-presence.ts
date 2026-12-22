@@ -1,4 +1,4 @@
-import { cursorInkSpanBounds, workingPresenceBlockAnchorSlot, workingPresenceDerivedVerb } from "@xmatrix/core-mbt";
+import { attentionIsActiveVerb, cursorInkSpanBounds, workingPresenceBlockAnchorSlot, workingPresenceDerivedVerb } from "@xmatrix/core-mbt";
 import { isPlainRecord } from "./plain-record.js";
 import type { AgentRuntimeWaiting } from "./authority.js";
 
@@ -115,7 +115,7 @@ export function workingPresenceActorKey(actor: Pick<WorkingPresenceActor, "kind"
 
 /** True when the verb represents active presence (including unknown future verbs). */
 export function isActiveWorkingPresenceVerb(verb: string): boolean {
-  return verb !== "idle";
+  return attentionIsActiveVerb(verb);
 }
 
 function boundedId(value: unknown): string | undefined {
