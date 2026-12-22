@@ -30,6 +30,14 @@ import {
   routingQuotaScopeConstrains as mbtRoutingQuotaScopeConstrains,
   routingQuotaText as mbtRoutingQuotaText,
 } from "#mbt/collab_routing";
+import {
+  tailRoutingBuildHarnessLabelEntries,
+  tailRoutingEvaluateWindowlessFallbackJson,
+  tailRoutingFormatMaxExpiryIso,
+  tailRoutingFormatProviderObservationJson,
+  tailRoutingModelCatalogObservationJson,
+  tailRoutingVisibleChoiceIndices,
+} from "#mbt/protocol_tail";
 import { parseHarnessParameterValues } from "./harness-parameters.js";
 import { machineNetworkObservation } from "./machine-network.js";
 import { configurationFields } from "./configuration-fields.js";
@@ -151,11 +159,13 @@ export function routingModelOptions(value: unknown): RoutingModelOption[] {
 
 export function routingModelCatalogObservation(value: unknown, observedAt: unknown, now: number): RoutingObservation<RoutingModelOption[]> | undefined {
   const at = typeof observedAt === "string" ? Date.parse(observedAt) : NaN;
-  if (!Number.isFinite(at) || at > now || now - at >= 86_400_000) return undefined;
-  const models = routingModelOptions(value);
-  return models.length
-    ? { value: models, observedAt: new Date(at).toISOString(), expiresAt: new Date(at + 86_400_000).toISOString(), source: "launch-authority" }
-    : undefined;
+  const out = tailRoutingModelCatalogObservationJson(
+    encodeMbtSentinelJson(cleanAgentModelCatalog(value) ?? []),
+    Number.isFinite(at),
+    Number.isFinite(at) ? at : 0,
+    now,
+  );
+  return out !== undefined ? unshieldLoneSurrogatesInValue(JSON.parse(out) as RoutingObservation<RoutingModelOption[]>) : undefined;
 }
 
 export interface MachineResourceObservation {
@@ -223,24 +233,8 @@ export interface RoutingChoiceRow {
   excluded?: AgentRoutingExclusion[];
 }
 
-const SHORT_ROUTING_LABEL: Partial<Record<string, string>> = {
-  grok: "Grok", kimi: "Kimi", copilot: "Copilot", gemini: "Gemini", kiro: "Kiro", hermes: "Hermes",
-  qoder: "Qoder", codebuddy: "CodeBuddy", droid: "Droid", trae: "TraeCode", antigravity: "Antigravity",
-  autohand: "Autohand", deepseek: "DeepSeek",
-};
-
-const HARNESS_LABEL_ENTRIES: ReadonlyArray<{ readonly key: string; readonly label: string }> = (() => {
-  const labels: Record<string, string> = {};
-  for (const preset of AGENT_PRESETS) {
-    const label = SHORT_ROUTING_LABEL[preset.id] ?? preset.displayName;
-    labels[preset.id] = label;
-    if (preset.agentType) labels[preset.agentType] = label;
-    for (const launcher of preset.launcherNames) {
-      if (!(launcher in labels)) labels[launcher] = label;
-    }
-  }
-  return Object.entries(labels).map(([key, label]) => ({ key, label }));
-})();
+const HARNESS_LABEL_ENTRIES: ReadonlyArray<{ readonly key: string; readonly label: string }> =
+  tailRoutingBuildHarnessLabelEntries(JSON.stringify(AGENT_PRESETS));
 
 export function routingHarnessLabel(harness: string): string {
   return mbtRoutingHarnessLabel(harness, HARNESS_LABEL_ENTRIES);
@@ -261,8 +255,7 @@ export function routingQuotaText(row: Pick<RoutingChoiceRow, "remainingQuota" | 
 }
 
 export function visibleRoutingChoiceRows(rows: readonly RoutingChoiceRow[]): RoutingChoiceRow[] {
-  return rows.filter((row) => !row.excluded?.some((reason) =>
-    reason === "machine_mismatch" || reason === "harness_mismatch"));
+  return tailRoutingVisibleChoiceIndices(encodeMbtSentinelJson(rows)).map((idx) => rows[idx]!);
 }
 
 export const ROUTING_DECISION_SOURCES = ["deterministic", "jev", "jev-abstained", "jev-unavailable"] as const;
@@ -474,21 +467,18 @@ export function routingQuotaObservation(
   if (!account.length && !scoped.length && !holds.length) {
     const accountState = parseLlmQuotaAccount((usage as Record<string, unknown>).quotaAccount);
     const balance = quotaAccountBalance(accountState);
-    const expires = observed + ROUTING_QUOTA_MAX_AGE_MS;
-    if (extracted.hasQuotaUsagesNonEmpty || expires <= now) return undefined;
-    if (!balance) {
-      if (isExhaustedUnitlessCreditAccount(accountState)) {
-        return { value: 0, observedAt: new Date(observed).toISOString(), expiresAt: new Date(expires).toISOString(), source: "provider" };
-      }
-      if (!accountState?.windowless || allowed !== true) return undefined;
-      return { value: ROUTING_SERVED_PAST_LIMIT_REMAINING, observedAt: new Date(observed).toISOString(), expiresAt: new Date(expires).toISOString(), source: "provider" };
-    }
-    return {
-      value: !isQuotaBalanceExhausted({ amount: balance.amount, allowed }) ? 100 : 0,
-      observedAt: new Date(observed).toISOString(),
-      expiresAt: new Date(expires).toISOString(),
-      source: "provider",
-    };
+    const out = tailRoutingEvaluateWindowlessFallbackJson(
+      extracted.hasQuotaUsagesNonEmpty,
+      observed,
+      now,
+      allowed !== undefined,
+      allowed === true,
+      Boolean(balance),
+      Boolean(balance && isQuotaBalanceExhausted({ amount: balance.amount, allowed })),
+      isExhaustedUnitlessCreditAccount(accountState),
+      Boolean(accountState?.windowless),
+    );
+    return out !== undefined ? JSON.parse(out) as RoutingObservation<number> : undefined;
   }
   const summary = routingComputeQuotaExpirySummary(allowed === true, account, scoped, holds);
   const value = routingResolveHeadroomBp({
@@ -500,7 +490,7 @@ export function routingQuotaObservation(
     hasHold: summary.hasHold,
     servedFloorBp: ROUTING_SERVED_PAST_LIMIT_REMAINING * 100,
   }) / 100;
-  return { value, observedAt: new Date(observed).toISOString(), expiresAt: new Date(summary.expires).toISOString(), source: "provider" };
+  return JSON.parse(tailRoutingFormatProviderObservationJson(value, observed, summary.expires)) as RoutingObservation<number>;
 }
 
 export type RoutingQuotaVerdict =
@@ -528,5 +518,5 @@ export function routingScopedQuotaExpiry(usage: unknown, now: number): string | 
   const { extracted, scopedObserved } = ctx;
   const allowed = extracted.hasAllowed && !extracted.allowed ? false : undefined;
   const readings = evaluateRawWindows(extracted.allNamedScopedWindows, scopedObserved, now, allowed);
-  return readings.length ? new Date(Math.max(...readings.map((item) => item.expires))).toISOString() : undefined;
+  return tailRoutingFormatMaxExpiryIso(readings.map((item) => item.expires));
 }

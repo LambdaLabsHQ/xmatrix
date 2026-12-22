@@ -1,6 +1,5 @@
 import {
   compareHarnessVersions as mbtCompareHarnessVersions,
-  harnessActionAvailableCore,
   harnessCommandLabelCore,
   harnessCommandLineCore,
   harnessDisplayVersion as mbtHarnessDisplayVersion,
@@ -13,6 +12,7 @@ import {
   parseHarnessInventoryJson,
   validHarnessLoginCode as mbtValidHarnessLoginCode,
 } from "#mbt/voice_harness";
+import { tailHarnessActionAvailableJson } from "#mbt/protocol_tail";
 import { encodeMbtSentinelJson, encodeTrackedMbtSentinelJson, unshieldLoneSurrogatesInValue } from "./plain-record.js";
 
 /** Upstream recipes are documentation data. Executing one requires owner approval. */
@@ -286,23 +286,7 @@ export function parseHarnessActionResult(value: unknown, issued: HarnessActionRe
  * running the update recipe on a schedule when the harness has no updater.
  */
 export function harnessActionAvailable(management: HarnessManagement | undefined, action: HarnessAction): boolean {
-  if (!management) return false;
-  return harnessActionAvailableCore(
-    management.install?.unix !== null && management.install?.unix !== undefined
-      || management.install?.windows !== null && management.install?.windows !== undefined,
-    management.update?.unix !== null && management.update?.unix !== undefined
-      || management.update?.windows !== null && management.update?.windows !== undefined,
-    management.uninstall?.unix !== null && management.uninstall?.unix !== undefined
-      || management.uninstall?.windows !== null && management.uninstall?.windows !== undefined,
-    management.login !== undefined,
-    management.accountLogin !== undefined,
-    management.login?.logout !== undefined,
-    management.quotaRead ?? "",
-    management.quotaReset === true,
-    management.autoUpdate?.behavior ?? "",
-    (management.autoUpdate?.controls?.length ?? 0) > 0,
-    action,
-  );
+  return management ? tailHarnessActionAvailableJson(encodeMbtSentinelJson(management), action) : false;
 }
 
 /** Numeric dot segments in order; a build suffix such as `-4852336` carries no order. */

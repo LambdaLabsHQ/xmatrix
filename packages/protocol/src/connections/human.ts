@@ -1,10 +1,10 @@
 import {
-  parseBrowserReadAnswerJson,
   parseHumanChannelCatalogChangedMessageJson,
   parseHumanTraceAccessServerMessageJson,
   parseHumanWorkspaceResourceChangedMessageJson,
   parseTraceAccessGrantJson,
 } from "#mbt/runtime_contracts";
+import { tailHumanParseBrowserReadAnswerJson } from "#mbt/protocol_tail";
 import type { BrowserPage } from "../browser-page.js";
 import type { AgentRegistrationKey } from "../agent-registration.js";
 import type { WorkingPresenceInput, WorkingPresenceRecord } from "../working-presence.js";
@@ -332,24 +332,8 @@ export type BrowserReadAnswer =
 
 /** Bounds an answer from the person's browser: a web page's title, address and at most 200,000 characters of text. */
 export function parseBrowserReadAnswer(value: unknown): BrowserReadAnswer | null {
-  const raw = parseBrowserReadAnswerJson(encodeMbtSentinelJson(value));
-  if (raw === undefined) return null;
-  const parsed = unshieldLoneSurrogatesInValue(JSON.parse(raw) as BrowserReadAnswer);
-  if ("pages" in parsed && parsed.pages) {
-    const validPages = parsed.pages.filter((page) => {
-      try {
-        new URL(page.href);
-        return true;
-      } catch {
-        return false;
-      }
-    });
-    if (validPages.length > 0) {
-      return { title: parsed.title, href: parsed.href, text: parsed.text, pages: validPages };
-    }
-    return { title: parsed.title, href: parsed.href, text: parsed.text };
-  }
-  return parsed;
+  const raw = tailHumanParseBrowserReadAnswerJson(encodeMbtSentinelJson(value));
+  return raw !== undefined ? unshieldLoneSurrogatesInValue(JSON.parse(raw) as BrowserReadAnswer) : null;
 }
 
 export type HumanServerMessage =

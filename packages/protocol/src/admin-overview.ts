@@ -8,11 +8,6 @@
  */
 
 import {
-  adminAuditLimit as mbtAdminAuditLimit,
-  adminHandleBackfillLimit as mbtAdminHandleBackfillLimit,
-  adminOverviewActivityDays as mbtAdminOverviewActivityDays,
-  adminOverviewRowLimit as mbtAdminOverviewRowLimit,
-  adminOverviewUserLimit as mbtAdminOverviewUserLimit,
   adminUserDeleteHubRoute as mbtAdminUserDeleteHubRoute,
   adminUserDeleteWebRoute as mbtAdminUserDeleteWebRoute,
   adminUserDeletionHubRoute as mbtAdminUserDeletionHubRoute,
@@ -20,7 +15,9 @@ import {
   adminUserDetailHubRoute as mbtAdminUserDetailHubRoute,
   adminUserDetailWebRoute as mbtAdminUserDetailWebRoute,
 } from "#mbt/runtime_contracts";
+import { tailAdminNumericLimitJson } from "#mbt/protocol_tail";
 import type { AccountDeletionState } from "./account-deletion.js";
+import { encodeMbtSentinelJson } from "./plain-record.js";
 
 /**
  * Hub and web-proxy routes for the admin overview. They live with the rest of
@@ -51,8 +48,7 @@ export const ADMIN_HUMAN_HANDLE_BACKFILL_HUB_ROUTE = "/api/admin/human-handle-ba
 export const ADMIN_HANDLE_BACKFILL_MAX_LIMIT = 500;
 
 export function adminHandleBackfillLimit(raw: unknown): number {
-  const value = Number(raw);
-  return mbtAdminHandleBackfillLimit(Number.isFinite(value), Number.isFinite(value) ? value : 0);
+  return tailAdminNumericLimitJson("handle_backfill", encodeMbtSentinelJson(raw));
 }
 
 export interface AdminPlatformTotals {
@@ -196,28 +192,16 @@ export const ADMIN_OVERVIEW_MAX_ACTIVITY_DAYS = 365;
 /** @testonly */
 export const ADMIN_OVERVIEW_DEFAULT_ACTIVITY_DAYS = 14;
 
-function parseAdminNumericArg(value: unknown): [boolean, number] {
-  const parsed = typeof value === "number"
-    ? value
-    : typeof value === "string" && value.trim()
-      ? Number(value)
-      : Number.NaN;
-  return Number.isFinite(parsed) ? [true, parsed] : [false, 0];
-}
-
 export function adminOverviewRowLimit(value: unknown): number {
-  const [finite, parsed] = parseAdminNumericArg(value);
-  return mbtAdminOverviewRowLimit(finite, parsed);
+  return tailAdminNumericLimitJson("overview_row", encodeMbtSentinelJson(value));
 }
 
 export function adminOverviewUserLimit(value: unknown): number {
-  const [finite, parsed] = parseAdminNumericArg(value);
-  return mbtAdminOverviewUserLimit(finite, parsed);
+  return tailAdminNumericLimitJson("overview_user", encodeMbtSentinelJson(value));
 }
 
 export function adminOverviewActivityDays(value: unknown): number {
-  const [finite, parsed] = parseAdminNumericArg(value);
-  return mbtAdminOverviewActivityDays(finite, parsed);
+  return tailAdminNumericLimitJson("overview_activity_days", encodeMbtSentinelJson(value));
 }
 
 /**
@@ -438,6 +422,5 @@ export interface AdminAuditEvent {
 }
 
 export function adminAuditLimit(value: unknown): number {
-  const [finite, parsed] = parseAdminNumericArg(value);
-  return mbtAdminAuditLimit(finite, parsed);
+  return tailAdminNumericLimitJson("audit", encodeMbtSentinelJson(value));
 }
