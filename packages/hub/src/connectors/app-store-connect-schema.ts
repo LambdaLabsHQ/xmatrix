@@ -1,9 +1,10 @@
 import generated from "./generated/app-store-connect.json";
-import type { AppleOperationId } from "./generated/app-store-connect";
 import type { AppStoreConnectApi } from "./app-store-connect-api";
 import { record } from "./event-format";
 import { ProviderRequestError } from "./http";
 import { catalogFail, validateCatalogValue, type CatalogSchema } from "./api-catalog-schema";
+
+export type AppleOperationId = keyof typeof generated.operations;
 
 export type AppleSchema = CatalogSchema;
 export interface AppleOperation {

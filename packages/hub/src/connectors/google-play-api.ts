@@ -1,9 +1,10 @@
 import generated from "./generated/google-play.json";
-import type { GooglePlayOperationId } from "./generated/google-play";
 import { catalogFail as fail, validateCatalogValue, type CatalogSchema } from "./api-catalog-schema";
 import { oneLine, record, text } from "./event-format";
 import { ConnectorRemedy, providerJson, ProviderRequestError } from "./http";
 import { googleHeaders } from "./actions/google-headers";
+
+export type GooglePlayOperationId = keyof typeof generated.operations;
 
 /*
  * Google Play Android Developer API (androidpublisher v3) for the `googleplay`
