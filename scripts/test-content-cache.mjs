@@ -48,6 +48,8 @@ const HUB_CJS_LOADER_REL = "packages/hub/test/support/commonjs-source-module.mjs
 const HUB_E2E_UTILS_REL = "packages/hub/test/e2e-utils.mjs";
 const HUB_TEST_RESOURCES_REL = "packages/hub/test/hub-test-resources.mjs";
 const DB_MIGRATE_SCRIPT_REL = "packages/db/scripts/migrate.mjs";
+const DB_POSTGRES_MIGRATION_FIXTURE_REL = "packages/db/test/postgres-migration.fixture.mjs";
+const DB_DINGTALK_CROSSDB_FIXTURE_REL = "packages/db/test/dingtalk-crossdb.fixture.mjs";
 const SCRIPT_TEST_FIXTURE_REL = "scripts/script-test-fixture.mjs";
 const WORKERD_OR_FULL_HUB_RE = /\b(?:startHubWorker|startPgHubWorker|startMockUserHubWorker|startJwtPgHubWorker|startGitHubUserWorker|startInProcessHub|createInProcessHub|unstable_dev)\b|index-scoped-authority-test|wrangler\.test\.toml|in-process-hub/u;
 const POSTGRES_OR_MIGRATION_RE = /\b(?:XMATRIX_TEST_POSTGRES_URL|XMATRIX_REQUIRE_POSTGRES_TEST|isolatedPostgres|spaceSecretFixture|inTestTransaction)\b|from\s+["']pg["']|packages\/db\/migrations/u;
@@ -2251,6 +2253,29 @@ function createTestHasher(rawRootDir) {
           && commentStripped.includes("readdir(directory)")
           && commentStripped.includes('readFile(resolve(directory, name), "utf8")')
           && POSTGRES_OR_MIGRATION_RE.test(source)
+          && !DYNAMIC_REQUIRE_RE.test(stripped)
+        );
+      }
+
+      if (relFile === DB_POSTGRES_MIGRATION_FIXTURE_REL) {
+        if (
+          countNonImportFsCalls() === 1
+          && commentStripped.includes("MIGRATION_FILE_RE = /^[A-Za-z0-9_.-]+\\.sql$/u")
+          && commentStripped.includes('!MIGRATION_FILE_RE.test(filename) || filename.includes("..")')
+          && commentStripped.includes('readFile(new URL(`../migrations/${filename}`, import.meta.url), "utf8")')
+          && !DYNAMIC_REQUIRE_RE.test(stripped)
+        ) {
+          repoAssetDirs.add(path.join(rootDir, "packages/db/migrations"));
+          return true;
+        }
+        return false;
+      }
+
+      if (relFile === DB_DINGTALK_CROSSDB_FIXTURE_REL) {
+        return (
+          countNonImportFsCalls() === 1
+          && commentStripped.includes("serversFile=process.env.XMATRIX_DINGTALK_CROSSDB_SERVERS")
+          && commentStripped.includes("readFile(serversFile,'utf8')")
           && !DYNAMIC_REQUIRE_RE.test(stripped)
         );
       }

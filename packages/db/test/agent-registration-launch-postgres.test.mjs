@@ -1,5 +1,4 @@
 import assert from "node:assert/strict";
-import { readFile } from "node:fs/promises";
 import { Client } from "pg";
 import { digestCanonicalCloneCborV1 } from "@xmatrix/protocol";
 import {
@@ -11,7 +10,7 @@ import {
   isolatedPostgres,
   seedTestSpacePlacement,
 } from "./postgres-database.fixture.mjs";
-import { applyTestMigrations } from "./postgres-migration.fixture.mjs";
+import { applyTestMigrations, readMigrationSql } from "./postgres-migration.fixture.mjs";
 import { withDropSchema } from "./pg-seed.fixture.mjs";
 import { spaceSecretFixture } from "./space-secret-postgres.fixture.mjs";
 import { recoveringDatabase } from "./response-fault-postgres.fixture.mjs";
@@ -494,7 +493,7 @@ integration("launch, reborn, handoff, resting wake, managed cwd, native models, 
     await sql("UPDATE data.page_links SET resolved_at=now()");
 
     // 5. Reborn targets, kill targets, managed reborn, stop-fenced reborn, reconnect grace, switchTargetFacts, wake model/effort, handoff
-    const controlSql = await readFile(new URL("../migrations/0011_expand_space_control_authority.sql", import.meta.url), "utf8");
+    const controlSql = await readMigrationSql("0011_expand_space_control_authority.sql");
     await sql(controlSql.match(/CREATE TABLE control\.channel_space_directory \([\s\S]*?\n\);/u)[0]);
     await sql(`INSERT INTO control.postgres_shards VALUES ('test','active','test',now(),now());
       INSERT INTO control.space_placement VALUES ('space','test',1,'active',NULL,'test',now(),now());

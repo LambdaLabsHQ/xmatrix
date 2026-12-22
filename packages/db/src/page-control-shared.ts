@@ -1,4 +1,5 @@
 import { storedIso as iso } from "./stored-values.js";
+import { queryOne, queryRows } from "./space-members.js";
 import type { QueryResultRow } from "pg";
 import { PAGE_BODY_SAFETY_MAX_BYTES, PAGE_BODY_SAFETY_MAX_MIB, PAGE_BRIEFING_MAX_DAYS, pageBlocks, pagePositionBetween as positionBetween, PagePositionError, pageTitleLine, sanitizePageTitle, utf8ByteLength } from "@xmatrix/protocol";
 import { assemblePageHeadBody, readBlockPageTitlesAtRevisions, type StoredPageBlock } from "./page-block-storage.js";
@@ -47,6 +48,24 @@ export class PageControlError extends MessageAuthorityError {
     super(code, status, message);
   }
 }
+
+export const pageErr = (
+  code: string, status: number, message = code, detail?: Record<string, unknown>,
+) => new PageControlError(code, status, message, detail);
+
+export const spaceScope = (input: { requestId: string; spaceId: string }) => ({
+  requestId: bounded(input.requestId, "requestId"),
+  spaceId: bounded(input.spaceId, "spaceId"),
+});
+
+export const pageScope = (input: { requestId: string; spaceId: string; pageId: string }) => ({
+  requestId: bounded(input.requestId, "requestId"),
+  spaceId: bounded(input.spaceId, "spaceId"),
+  pageId: bounded(input.pageId, "pageId"),
+});
+
+export const REVISION_META_COLUMNS = "revision,kind,authors_json,conversation_ids,based_on_revision,created_at";
+export const REVISION_FULL_COLUMNS = "revision,kind,body,authors_json,conversation_ids,based_on_revision,created_at";
 
 export const MAX_PAGES = 5_000;
 
@@ -106,7 +125,7 @@ export interface PageBriefingReader { spaceId: string; userId: string; timeZone:
 export function briefingStretch(input: { from: string; to: string }): { from: string; to: string } {
   const from = Date.parse(input.from), to = Date.parse(input.to);
   if (!Number.isFinite(from) || !Number.isFinite(to) || !(from < to) || to - from > (PAGE_BRIEFING_MAX_DAYS + 1) * 86_400_000) {
-    throw new PageControlError("invalid_request", 400, "the stretch of time is invalid");
+    throw pageErr("invalid_request", 400, "the stretch of time is invalid");
   }
   return { from: new Date(from).toISOString(), to: new Date(to).toISOString() };
 }
@@ -116,14 +135,13 @@ type BriefingSpanRow = QueryResultRow & { page_id: string; first: string; last: 
 /** For each of these pages that changed in the stretch, its first and last revision in it: the most recently changed first. */
 export function briefingSpanRows(tx: DatabaseTransaction, spaceId: string, pageIds: readonly string[],
   stretch: { from: string; to: string }): Promise<readonly BriefingSpanRow[]> {
-  return tx.query<BriefingSpanRow>({
-    name: "page_briefing_spans_v1",
-    text: `SELECT page_id, min(revision)::text AS first, max(revision)::text AS last, max(created_at) AS at
+  return queryRows<BriefingSpanRow>(tx, "page_briefing_spans_v1",
+    `SELECT page_id, min(revision)::text AS first, max(revision)::text AS last, max(created_at) AS at
       FROM data.page_revisions
       WHERE space_id=$1 AND page_id=ANY($2::text[]) AND created_at >= $3 AND created_at < $4
         AND created_at > now() - make_interval(days => $5)
       GROUP BY page_id ORDER BY max(created_at) DESC, page_id LIMIT ${MAX_BRIEFING_PAGES}`,
-    values: [spaceId, [...pageIds], stretch.from, stretch.to, PAGE_BRIEFING_MAX_DAYS + 1], maxRows: MAX_BRIEFING_PAGES });
+    [spaceId, [...pageIds], stretch.from, stretch.to, PAGE_BRIEFING_MAX_DAYS + 1], MAX_BRIEFING_PAGES);
 }
 
 /**
@@ -135,17 +153,17 @@ export async function dueBriefingReaders(database: AuthorityDatabase, input: { r
   const limit = Math.max(1, Math.min(100, Math.trunc(input.limit)));
   return database.transaction({ requestId: bounded(input.requestId, "requestId"), operation: "page.briefing.due",
     statement: "single_read" }, async (tx) =>
-    (await tx.query<QueryResultRow & { space_id: string; user_id: string; time_zone: string }>({ name: "page_briefing_due_v1",
-      text: `SELECT r.space_id,r.user_id,r.time_zone FROM data.page_briefing_readers r
+    (await queryRows<QueryResultRow & { space_id: string; user_id: string; time_zone: string }>(tx, "page_briefing_due_v1",
+      `SELECT r.space_id,r.user_id,r.time_zone FROM data.page_briefing_readers r
         JOIN control.space_placement p ON p.space_id=r.space_id
         WHERE r.due_at <= now() AND p.state='active' AND p.target_shard_id IS NULL AND p.shard_id=$1
         ORDER BY r.due_at,r.space_id,r.user_id LIMIT $2`,
-      values: [input.shardId, limit], maxRows: limit }))
+      [input.shardId, limit], limit))
       .map((row) => ({ spaceId: row.space_id, userId: row.user_id, timeZone: row.time_zone })));
 }
 
 export function briefingHash(hash: string): string {
-  if (!/^[0-9a-f]{64}$/u.test(hash)) throw new PageControlError("invalid_request", 400, "sourceHash is invalid");
+  if (!/^[0-9a-f]{64}$/u.test(hash)) throw pageErr("invalid_request", 400, "sourceHash is invalid");
   return hash;
 }
 export const MAX_OVERVIEW_RESULTS = 500;
@@ -164,18 +182,18 @@ const BLOCK = /^[\p{L}\p{N}_-]{1,200}$/u;
 
 export function bounded(value: unknown, field: string, max = 300): string {
   if (typeof value !== "string" || !value.trim() || value.length > max) {
-    throw new PageControlError("invalid_request", 400, `${field} is invalid`);
+    throw pageErr("invalid_request", 400, `${field} is invalid`);
   }
   return value;
 }
 
 export function pageTitle(value: unknown): string {
   if (typeof value !== "string" || !value.trim() || [...value.trim()].length > 200) {
-    throw new PageControlError("invalid_page_title", 400, "A page title is 1-200 characters");
+    throw pageErr("invalid_page_title", 400, "A page title is 1-200 characters");
   }
   const sanitized = sanitizePageTitle(value);
   if (!sanitized) {
-    throw new PageControlError("invalid_page_title", 400, "A page title must contain text, not only images");
+    throw pageErr("invalid_page_title", 400, "A page title must contain text, not only images");
   }
   return sanitized;
 }
@@ -218,9 +236,9 @@ export const HEAD_REVISION = `LEFT JOIN data.page_revisions r
   ON r.space_id=p.space_id AND r.page_id=p.page_id AND r.revision=p.head_revision`;
 
 export function pageBody(value: unknown): string {
-  if (typeof value !== "string") throw new PageControlError("invalid_page_body", 400, "A page body is text");
+  if (typeof value !== "string") throw pageErr("invalid_page_body", 400, "A page body is text");
   if (utf8ByteLength(value) > PAGE_BODY_SAFETY_MAX_BYTES) {
-    throw new PageControlError("page_body_too_large", 413, `A page is at most ${PAGE_BODY_SAFETY_MAX_MIB} MiB of markdown`);
+    throw pageErr("page_body_too_large", 413, `A page is at most ${PAGE_BODY_SAFETY_MAX_MIB} MiB of markdown`);
   }
   return value;
 }
@@ -284,7 +302,7 @@ export function pageSearchHit(title: string, body: string, pageId: string, query
 export function blockId(value: unknown): string {
   if (value === undefined || value === null || value === "") return "";
   if (typeof value !== "string" || !BLOCK.test(value)) {
-    throw new PageControlError("invalid_block_id", 400, "A block id is a heading slug");
+    throw pageErr("invalid_block_id", 400, "A block id is a heading slug");
   }
   return value;
 }
@@ -295,7 +313,7 @@ export function pagePositionBetween(before: string | null, after: string | null)
     return positionBetween(before, after);
   } catch (error) {
     if (error instanceof PagePositionError) {
-      throw new PageControlError(error.code, error.code === "invalid_page_position" ? 400 : 409, error.message);
+      throw pageErr(error.code, error.code === "invalid_page_position" ? 400 : 409, error.message);
     }
     throw error;
   }
@@ -334,25 +352,19 @@ export function linkOf(row: LinkRow): PageLink {
 
 /** A page's or a conversation's links, the most recently seen first. */
 export function linkRows(tx: DatabaseTransaction, spaceId: string, pageId: string | null, conversationId: string | null) {
-  return tx.query<LinkRow>({
-    name: "page_links_list_v2",
-    text: `SELECT ${LINK_COLUMNS}
-      FROM data.page_links WHERE space_id=$1
-        AND ($2::text IS NULL OR page_id=$2) AND ($3::text IS NULL OR conversation_id=$3)
+  return queryRows<LinkRow>(tx, "page_links_list_v2",
+    `SELECT ${LINK_COLUMNS} FROM data.page_links WHERE space_id=$1
+      AND ($2::text IS NULL OR page_id=$2) AND ($3::text IS NULL OR conversation_id=$3)
       ORDER BY last_seen_at DESC, link_id LIMIT ${MAX_LINKS}`,
-    values: [spaceId, pageId, conversationId], maxRows: MAX_LINKS,
-  });
+    [spaceId, pageId, conversationId], MAX_LINKS);
 }
 
 /** A negative answer and its revision must come from one statement. Keep
  * the same bounded link window as linkRows, then compare it as a set. */
 export async function readPageEditWindow(tx: DatabaseTransaction, spaceId: string, conversationId: string) {
-  const [row] = await tx.query<QueryResultRow & {
-    content_revision: string | number;
-    edited_ids: string[];
-  }>({
-    name: "page_conversation_edit_window_v2",
-    text: `SELECT GREATEST(
+  const row = await queryOne<QueryResultRow & { content_revision: string | number; edited_ids: string[] }>(
+    tx, "page_conversation_edit_window_v2",
+    `SELECT GREATEST(
              COALESCE((SELECT content_revision FROM data.channel_content_counters
                WHERE space_id=$1 AND channel_id=$2), 0),
              COALESCE((SELECT content_revision FROM data.channel_documents
@@ -363,12 +375,10 @@ export async function readPageEditWindow(tx: DatabaseTransaction, spaceId: strin
              WHERE space_id=$1 AND conversation_id=$2
              ORDER BY last_seen_at DESC, link_id LIMIT ${MAX_LINKS}
            ) links WHERE (source='edit' OR last_edited_at IS NOT NULL) ORDER BY page_id) AS edited_ids`,
-    values: [spaceId, conversationId],
-    maxRows: 1,
-  });
+    [spaceId, conversationId]);
   const revision = Number(row?.content_revision);
   if (!row || row.content_revision == null || !Number.isSafeInteger(revision) || revision < 0) {
-    throw new PageControlError("invalid_content_revision", 503);
+    throw pageErr("invalid_content_revision", 503);
   }
   return { contentAuthority: { protocolVersion: 1 as const, contentRevision: revision }, editedIds: row.edited_ids };
 }
@@ -403,12 +413,12 @@ export function linkAnchor(value: PageLinkAnchor): PageLinkAnchor {
   const quote = typeof value?.quote === "string" ? value.quote.trim().slice(0, 1000) : "";
   const position = (entry: unknown) => (entry !== null && typeof entry === "object" && !Array.isArray(entry));
   if (!quote || !position(value.from) || !position(value.to)) {
-    throw new PageControlError("invalid_request", 400, "an anchor is a quote with from and to positions");
+    throw pageErr("invalid_request", 400, "an anchor is a quote with from and to positions");
   }
   const rawRange = value.range;
   const range = rawRange && Number.isSafeInteger(rawRange.start) && Number.isSafeInteger(rawRange.end) && rawRange.start >= 0 && rawRange.end > rawRange.start ? { start: rawRange.start, end: rawRange.end } : undefined;
   const anchor: PageLinkAnchor = { quote, from: value.from, to: value.to, ...(range ? { range } : {}) };
-  if (JSON.stringify(anchor).length > 4000) throw new PageControlError("invalid_request", 400, "the anchor is too large");
+  if (JSON.stringify(anchor).length > 4000) throw pageErr("invalid_request", 400, "the anchor is too large");
   return anchor;
 }
 
@@ -468,13 +478,11 @@ write: boolean): Promise<PageActor> {
   let userId = principal.id;
   if (principal.kind === "agent") {
     if (principal.runProof) {
-      const run = (await tx.query<QueryResultRow & { owner_user_id: string; channel_id: string;
-        metadata_json: Record<string, unknown> | null }>({
-        name: "page_agent_run_v2",
-        text: "SELECT owner_user_id, channel_id, metadata_json FROM data.runs WHERE run_id=$1 LIMIT 1",
-        values: [bounded(principal.runProof.runId, "runId")], maxRows: 1,
-      }))[0];
-      if (!run) throw new PageControlError("agent_run_forbidden", 403);
+      const run = await queryOne<QueryResultRow & { owner_user_id: string; channel_id: string;
+        metadata_json: Record<string, unknown> | null }>(tx, "page_agent_run_v2",
+        "SELECT owner_user_id, channel_id, metadata_json FROM data.runs WHERE run_id=$1 LIMIT 1",
+        [bounded(principal.runProof.runId, "runId")]);
+      if (!run) throw pageErr("agent_run_forbidden", 403);
       // Proves the exact Run is live in this Space, as its Channel access does.
       await requireAgentChannelAccess(tx, { spaceId, channelId: run.channel_id, agentId: principal.id,
         runProof: principal.runProof, capability: write ? "message_active_command" : "content_history_read" });
@@ -482,15 +490,12 @@ write: boolean): Promise<PageActor> {
     } else if (principal.ownerUserId) {
       userId = bounded(principal.ownerUserId, "ownerUserId");
     } else {
-      throw new PageControlError("agent_run_forbidden", 403);
+      throw pageErr("agent_run_forbidden", 403);
     }
   }
-  const member = (await tx.query<QueryResultRow & { role: Actor["role"] }>({
-    name: "page_actor_member_v1",
-    text: "SELECT role FROM data.space_members WHERE space_id=$1 AND user_id=$2 LIMIT 1",
-    values: [spaceId, userId], maxRows: 1,
-  }))[0];
-  if (!member) throw new PageControlError("space_not_found", 404);
+  const member = await queryOne<QueryResultRow & { role: Actor["role"] }>(tx, "page_actor_member_v1",
+    "SELECT role FROM data.space_members WHERE space_id=$1 AND user_id=$2 LIMIT 1", [spaceId, userId]);
+  if (!member) throw pageErr("space_not_found", 404);
   const label = (principal.label ?? principal.id).slice(0, 200);
   const harness = principal.kind === "agent" && typeof principal.harness === "string" && principal.harness.trim()
     ? principal.harness.trim().slice(0, 64)
@@ -530,9 +535,9 @@ export async function accessibleTree(tx: DatabaseTransaction, spaceId: string, a
   // Every page request checks access through here, so its round trips and bytes are paid on every one.
   const detailed = (expression: string) =>
     `CASE WHEN $3::text[] IS NULL OR p.page_id=ANY($3::text[]) THEN ${expression} END`;
-  const rows = await tx.query<PageRow & { actor_access: "read" | "edit" | null; is_governance: boolean }>({
-    name: chainIds ? "page_chain_access_v6" : "page_tree_access_v7",
-    text: `${chainIds ? `WITH RECURSIVE chain AS (
+  const rows = await queryRows<PageRow & { actor_access: "read" | "edit" | null; is_governance: boolean }>(
+    tx, chainIds ? "page_chain_access_v6" : "page_tree_access_v7",
+    `${chainIds ? `WITH RECURSIVE chain AS (
         SELECT page.page_id,page.parent_page_id FROM data.pages page
         WHERE page.space_id=$1 AND page.page_id=ANY($4::text[])
         UNION
@@ -558,9 +563,7 @@ export async function accessibleTree(tx: DatabaseTransaction, spaceId: string, a
       WHERE p.space_id=$1${chainIds ? " AND p.page_id IN (SELECT chain.page_id FROM chain)" : ""}
       ORDER BY p.parent_page_id NULLS FIRST, p.position, p.page_id
       LIMIT ${MAX_PAGES + 1}`,
-    values: [spaceId, actor.userId, detail === "all" ? null : detail, ...(chainIds ? [chainIds] : [])],
-    maxRows: MAX_PAGES + 1,
-  });
+    [spaceId, actor.userId, detail === "all" ? null : detail, ...(chainIds ? [chainIds] : [])], MAX_PAGES + 1);
   return resolveAccessibleTreeRows(tx, spaceId, actor, detail, rows);
 }
 
@@ -571,7 +574,7 @@ export async function resolveAccessibleTreeRows(
   detail: TreeDetail,
   rows: ReadonlyArray<RawOpenBundleTreeRow>,
 ): Promise<TreeRow[]> {
-  if (rows.length > MAX_PAGES) throw new PageControlError("page_tree_too_large", 409);
+  if (rows.length > MAX_PAGES) throw pageErr("page_tree_too_large", 409);
   const byId = new Map(rows.map((row) => [row.page_id, row]));
   const admin = actor.role === "owner" || actor.role === "admin";
   const memo = new Map<string, AccessView>();
@@ -652,7 +655,7 @@ export const MAX_PAGE_GUESTS = 500;
 /** Who changes who reads a page: a Space owner or admin, and only as a person. */
 export function requireSharer(actor: Actor): void {
   if (actor.isAgent || (actor.role !== "owner" && actor.role !== "admin")) {
-    throw new PageControlError("page_sharing_admin_only", 403, "Only Space owners and admins change who reads a page");
+    throw pageErr("page_sharing_admin_only", 403, "Only Space owners and admins change who reads a page");
   }
 }
 
@@ -668,16 +671,13 @@ type ReaderRow = Pick<PageRow, "page_id" | "parent_page_id" | "title" | "access_
 
 /** Every page of a Space as its reader address needs them: where each stands, and whether it is public. */
 export async function readerTree(tx: DatabaseTransaction, spaceId: string): Promise<readonly ReaderRow[]> {
-  const rows = await tx.query<QueryResultRow & ReaderRow>({
-    name: "page_reader_tree_v5",
-    text: `SELECT p.page_id,p.parent_page_id,data.page_title(r.body) AS title,
+  const rows = await queryRows<QueryResultRow & ReaderRow>(tx, "page_reader_tree_v5",
+    `SELECT p.page_id,p.parent_page_id,data.page_title(r.body) AS title,
         COALESCE(r.body <> '', false) AS has_mirrored_body,
         p.access_mode,p.head_revision,p.storage_mode,p.updated_at,p.published_at,p.public_id,p.public_slug,
         p.public_history_enabled
       FROM data.pages p ${HEAD_REVISION}
-      WHERE p.space_id=$1 ORDER BY p.position, p.page_id LIMIT ${MAX_PAGES + 1}`,
-    values: [spaceId], maxRows: MAX_PAGES + 1,
-  });
+      WHERE p.space_id=$1 ORDER BY p.position, p.page_id LIMIT ${MAX_PAGES + 1}`, [spaceId], MAX_PAGES + 1);
   await resolveTreeTitles(tx, spaceId, rows, "all");
   return rows;
 }
@@ -706,32 +706,27 @@ export function sharedThrough(rows: readonly ReaderRow[], pageId: string, shared
 export async function readerPage(tx: DatabaseTransaction, spaceId: string, pageId: string, rows: readonly ReaderRow[],
   visible: (pageId: string) => boolean): Promise<PublicPage> {
   const row = rows.find((item) => item.page_id === pageId);
-  if (!row) throw new PageControlError("page_not_found", 404);
-  const head = await tx.query<RevisionRow>({
-    name: "page_public_revision_v1",
-    text: `SELECT revision,kind,body,authors_json,conversation_ids,based_on_revision,created_at
-      FROM data.page_revisions WHERE space_id=$1 AND page_id=$2 AND revision=$3`,
-    values: [spaceId, pageId, Number(row.head_revision)], maxRows: 1,
-  });
-  const space = await tx.query<QueryResultRow & { name: string; open_to_join: boolean | null }>({
-    name: "page_public_space_v2",
-    text: "SELECT name, (metadata_json->>'openParticipation')::boolean AS open_to_join FROM data.spaces WHERE space_id=$1",
-    values: [spaceId], maxRows: 1,
-  });
-  const revision = head[0];
-  if (!revision) throw new PageControlError("page_not_found", 404);
-  const body = row.storage_mode === "blocks" && !revision.body
+  if (!row) throw pageErr("page_not_found", 404);
+  const head = await queryOne<RevisionRow>(tx, "page_public_revision_v1",
+    `SELECT ${REVISION_FULL_COLUMNS} FROM data.page_revisions WHERE space_id=$1 AND page_id=$2 AND revision=$3`,
+    [spaceId, pageId, Number(row.head_revision)]);
+  const space = await queryOne<QueryResultRow & { name: string; open_to_join: boolean | null }>(
+    tx, "page_public_space_v2",
+    "SELECT name, (metadata_json->>'openParticipation')::boolean AS open_to_join FROM data.spaces WHERE space_id=$1",
+    [spaceId]);
+  if (!head) throw pageErr("page_not_found", 404);
+  const body = row.storage_mode === "blocks" && !head.body
     ? await assemblePageHeadBody(tx, spaceId, pageId)
-    : (revision.body ?? "");
+    : (head.body ?? "");
   const title = resolvedPageTitle(row.title ?? pageTitleLine(body)?.title);
   return {
-    spaceId, spaceName: space[0]?.name ?? "", pageId,
+    spaceId, spaceName: space?.name ?? "", pageId,
     publicId: row.public_id ?? null,
     publicSlug: row.public_slug ?? null,
     publicHistoryEnabled: isPublic(rows, pageId) && row.public_history_enabled === true,
     title, body,
     headRevision: Number(row.head_revision), updatedAt: iso(row.updated_at),
-    authors: revisionOf(revision).authors.map((author) => ({ kind: author.kind, label: author.label })),
+    authors: revisionOf(head).authors.map((author) => ({ kind: author.kind, label: author.label })),
     children: rows.filter((child) => child.parent_page_id === pageId && visible(child.page_id))
       .map((child) => ({
         pageId: child.page_id,
@@ -739,14 +734,14 @@ export async function readerPage(tx: DatabaseTransaction, spaceId: string, pageI
         publicId: child.public_id ?? null,
         publicSlug: child.public_slug ?? null,
       })),
-    openToJoin: space[0]?.open_to_join === true,
+    openToJoin: space?.open_to_join === true,
   };
 }
 
 export function validAuthor(value: PageAuthor): PageAuthor {
   if (!value || (value.kind !== "user" && value.kind !== "agent") || typeof value.id !== "string" ||
       !value.id || value.id.length > 300 || typeof value.label !== "string") {
-    throw new PageControlError("invalid_request", 400, "coAuthors are invalid");
+    throw pageErr("invalid_request", 400, "coAuthors are invalid");
   }
   return {
     kind: value.kind,
@@ -772,7 +767,7 @@ export class PostgresPageRepositoryCore {
   protected readonly publicShareRoutes: PostgresPublicShareRouteDirectory;
 
   constructor(protected readonly database: AuthorityDatabase, protected readonly options: PageRepositoryOptions = {}) {
-    if (database.cacheMode !== "disabled") throw new PageControlError("cached_authority_forbidden", 500);
+    if (database.cacheMode !== "disabled") throw pageErr("cached_authority_forbidden", 500);
     this.publicShareRoutes = new PostgresPublicShareRouteDirectory(database);
   }
 
@@ -782,17 +777,10 @@ export class PostgresPageRepositoryCore {
       { kind: "page", spaceId, targetId: pageId, preferredPublicId: existing },
     );
     if (existing === minted) return minted;
-    const saved = await this.inSpace(requestId, "page.public_id.persist", spaceId, async (tx) => {
-      const rows = await tx.query<QueryResultRow & { public_id: string | null }>({
-        name: "page_public_id_persist_v1",
-        text: `UPDATE data.pages SET public_id = COALESCE(public_id, $3)
-          WHERE space_id = $1 AND page_id = $2
-          RETURNING public_id`,
-        values: [spaceId, pageId, minted],
-        maxRows: 1,
-      });
-      return rows[0]?.public_id ?? null;
-    });
+    const saved = await this.inSpace(requestId, "page.public_id.persist", spaceId, async (tx) =>
+      (await queryOne<QueryResultRow & { public_id: string | null }>(tx, "page_public_id_persist_v1",
+        "UPDATE data.pages SET public_id = COALESCE(public_id, $3) WHERE space_id = $1 AND page_id = $2 RETURNING public_id",
+        [spaceId, pageId, minted]))?.public_id ?? null);
     await this.publicShareRoutes.reconcilePersistedRoutes(
       { requestId, operation: "page.public_route" },
       {
@@ -802,7 +790,7 @@ export class PostgresPageRepositoryCore {
         persisted: saved ? new Map([[pageId, saved]]) : new Map(),
       },
     );
-    if (!saved) throw new PageControlError("page_not_found", 404);
+    if (!saved) throw pageErr("page_not_found", 404);
     return saved;
   }
 
@@ -822,7 +810,7 @@ export class PostgresPageRepositoryCore {
     const rejection = await spaceBilling.durableWrite(tx, { spaceId, now, kind: "page_revision",
       author: actor.isAgent ? "agent" : "person", creditsWaived: spaceId === this.options.creditsWaivedSpaceId,
       ownerUserId: actor.userId, authorName: actor.isAgent ? actor.author.label : "" });
-    if (rejection) throw new PageControlError(rejection.code, rejection.status, rejection.message, rejection.details);
+    if (rejection) throw pageErr(rejection.code, rejection.status, rejection.message, rejection.details);
   }
 
   protected inSpace<T>(requestId: string, operation: string, spaceId: string,
@@ -845,13 +833,13 @@ export class PostgresPageRepositoryCore {
     need: "read" | "edit"): Promise<TreeRow> {
     const tree = await this.accessibleTree(tx, spaceId, actor, [pageId], [pageId]);
     const row = tree.find((item) => item.page_id === pageId);
-    if (!row) throw new PageControlError("page_not_found", 404);
-    if (need === "edit" && !row.canEdit) throw new PageControlError("page_edit_forbidden", 403);
+    if (!row) throw pageErr("page_not_found", 404);
+    if (need === "edit" && !row.canEdit) throw pageErr("page_edit_forbidden", 403);
     return row;
   }
 
   protected requireStructure(actor: Actor): void {
-    if (readsOnly(actor.role)) throw new PageControlError("page_edit_forbidden", 403);
+    if (readsOnly(actor.role)) throw pageErr("page_edit_forbidden", 403);
   }
 
   protected async ensurePagePublicIds(requestId: string, spaceId: string, pageIds: readonly string[]): Promise<Map<string, string>> {
@@ -863,18 +851,14 @@ export class PostgresPageRepositoryCore {
     );
     const entries = [...ensured.entries()];
     if (entries.length === 0) return new Map();
-    const persisted = await this.inSpace(requestId, "page.public_id.persist_batch", spaceId, async (tx) => {
-      return tx.query<QueryResultRow & { page_id: string; public_id: string | null }>({
-        name: "page_public_id_persist_batch_v1",
-        text: `UPDATE data.pages AS p
+    const persisted = await this.inSpace(requestId, "page.public_id.persist_batch", spaceId, (tx) =>
+      queryRows<QueryResultRow & { page_id: string; public_id: string | null }>(tx, "page_public_id_persist_batch_v1",
+        `UPDATE data.pages AS p
           SET public_id = COALESCE(p.public_id, v.public_id)
           FROM unnest($2::text[], $3::text[]) AS v(page_id, public_id)
           WHERE p.space_id = $1 AND p.page_id = v.page_id
           RETURNING p.page_id, p.public_id`,
-        values: [spaceId, entries.map(([id]) => id), entries.map(([, publicId]) => publicId)],
-        maxRows: entries.length,
-      });
-    });
+        [spaceId, entries.map(([id]) => id), entries.map(([, publicId]) => publicId)], entries.length));
     const out = new Map<string, string>();
     for (const row of persisted) {
       if (row.public_id) out.set(row.page_id, row.public_id);
@@ -912,10 +896,9 @@ export class PostgresPageRepositoryCore {
   protected async implicitLink(tx: DatabaseTransaction, spaceId: string, actor: Actor, principal: PagePrincipal,
     input: { conversationId: string; pageId: string; blockId: string; source: "read" | "edit" | "reference" }):
     Promise<boolean> {
-    const unlinked = await tx.query({ name: "page_unlink_find_v1",
-      text: "SELECT 1 FROM data.page_unlinks WHERE space_id=$1 AND conversation_id=$2 AND page_id=$3",
-      values: [spaceId, bounded(input.conversationId, "conversationId"), input.pageId], maxRows: 1 });
-    if (unlinked.length) return false;
+    if (await queryOne(tx, "page_unlink_find_v1",
+      "SELECT 1 FROM data.page_unlinks WHERE space_id=$1 AND conversation_id=$2 AND page_id=$3",
+      [spaceId, bounded(input.conversationId, "conversationId"), input.pageId])) return false;
     await this.recordLink(tx, spaceId, actor, principal, input);
     return true;
   }
@@ -926,17 +909,18 @@ export class PostgresPageRepositoryCore {
     conversationId: string,
     actor: Actor,
     principal: PagePrincipal,
+    capability: "message_content_read" | "message_active_command" = "message_content_read",
   ): Promise<void> {
     const readers = principal.kind === "agent" && principal.runProof
       ? [{ kind: "agent" as const, id: principal.id }, { kind: "user" as const, id: actor.userId }]
       : [{ kind: "user" as const, id: actor.userId }];
     for (const reader of readers) {
       await requireChannelCapability(tx, {
-        capability: "message_content_read",
+        capability,
         channelId: conversationId,
         spaceId,
         principal: reader,
-        error: (failure) => new PageControlError(failure.code, failure.status),
+        error: (failure) => pageErr(failure.code, failure.status),
       });
     }
   }
@@ -949,9 +933,8 @@ export class PostgresPageRepositoryCore {
     const anchor = input.anchor ? linkAnchor(input.anchor) : null;
     await this.requireConversationReaders(tx, spaceId, conversationId, actor, principal);
     const now = new Date().toISOString();
-    const row = (await tx.query<LinkRow>({
-      name: "page_link_upsert_v4",
-      text: `INSERT INTO data.page_links (space_id,link_id,conversation_id,page_id,block_id,source,
+    const row = (await queryOne<LinkRow>(tx, "page_link_upsert_v4",
+      `INSERT INTO data.page_links (space_id,link_id,conversation_id,page_id,block_id,source,
           created_by_kind,created_by_id,created_at,last_seen_at,last_edited_at,anchor_json)
         VALUES ($1,$2,$3,$4,$5,$6,$7,$8,$9,$9,CASE WHEN $6='edit' THEN $9::timestamptz ELSE NULL END,$10::jsonb)
         ON CONFLICT (space_id,conversation_id,page_id,block_id) DO UPDATE SET
@@ -968,26 +951,17 @@ export class PostgresPageRepositoryCore {
           END,
           anchor_json=COALESCE(EXCLUDED.anchor_json, data.page_links.anchor_json)
         RETURNING ${LINK_COLUMNS}`,
-      values: [spaceId, crypto.randomUUID(), conversationId, input.pageId, input.blockId, input.source,
-        principal.kind, principal.id, now, anchor ? JSON.stringify(anchor) : null],
-      maxRows: 1,
-    }))[0]!;
+      [spaceId, crypto.randomUUID(), conversationId, input.pageId, input.blockId, input.source,
+        principal.kind, principal.id, now, anchor ? JSON.stringify(anchor) : null]))!;
     return linkOf(row);
   }
 
   protected async requireLinkForActor(
-    tx: DatabaseTransaction,
-    spaceId: string,
-    actor: Actor,
-    linkId: string,
-    permission: "read" | "edit",
+    tx: DatabaseTransaction, spaceId: string, actor: Actor, linkId: string, permission: "read" | "edit",
   ): Promise<LinkRow> {
-    const found = (await tx.query<LinkRow>({
-      name: "page_link_get_v1",
-      text: `SELECT ${LINK_COLUMNS} FROM data.page_links WHERE space_id=$1 AND link_id=$2`,
-      values: [spaceId, linkId], maxRows: 1,
-    }))[0];
-    if (!found) throw new PageControlError("page_link_not_found", 404);
+    const found = await queryOne<LinkRow>(tx, "page_link_get_v1",
+      `SELECT ${LINK_COLUMNS} FROM data.page_links WHERE space_id=$1 AND link_id=$2`, [spaceId, linkId]);
+    if (!found) throw pageErr("page_link_not_found", 404);
     await this.page(tx, spaceId, actor, found.page_id, permission);
     return found;
   }

@@ -8,7 +8,7 @@ import { readScopedCommandReplay, storeScopedCommandReplay } from "./command-rep
 import { ACTIVE_RUN_STATUSES, isActiveRunStatus, sha256Hex } from "@xmatrix/protocol";
 import { assertUncachedAuthority } from "./connector-control-shared.js";
 import { ControlError, requireRow } from "./control-error.js";
-import { compact, optIso, optStr, parseBoundedLimit } from "./row-codec.js";
+import { compact, optIso, optStr, parseBoundedLimit, parseJsonCursor } from "./row-codec.js";
 
 const REPLAY_TTL_MS = 30 * 24 * 60 * 60_000;
 const GRANT_TTL_MS = 24 * 60 * 60_000;
@@ -63,14 +63,6 @@ function grant(row: QueryResultRow): Record<string, unknown> {
     requestedAt: iso(row.requested_at), decidedAt: optIso(row.decided_at), expiresAt: optIso(row.expires_at),
     version: Number(row.version),
   });
-}
-
-function pageCursor(value: unknown): [string, string] | null {
-  if (typeof value !== "string" || !value) return null;
-  try {
-    const parsed = JSON.parse(value) as unknown;
-    return Array.isArray(parsed) && parsed.length === 2 && parsed.every(item => typeof item === "string") ? parsed as [string, string] : null;
-  } catch { return null; }
 }
 
 function replay(tx: DatabaseTransaction, scopeKind: string, scopeId: string, commandId: string, commandKind: string, requestDigest: string) {
@@ -268,7 +260,7 @@ export class PostgresTraceAccessRepository {
   }
 
   async list(input: Record<string, unknown>): Promise<TraceAccessAuthorityResult> {
-    const principalId = user(input), cursor = pageCursor(input.cursor), at = new Date().toISOString();
+    const principalId = user(input), cursor = parseJsonCursor(input.cursor, 2), at = new Date().toISOString();
     const limit = parseBoundedLimit(input.limit === undefined ? undefined : Number(input.limit), 50, MAX_PAGE,
       () => new TraceAccessControlError("invalid_request", 400, "limit is invalid"));
     return this.tx("list", async (tx) => {

@@ -1,23 +1,5 @@
 import { storedIso } from "./stored-values.js";
-
-export type CompactRecord<T extends Record<string, unknown>> = {
-  [K in keyof T as undefined extends T[K] ? never : K]: T[K];
-} & {
-  [K in keyof T as undefined extends T[K] ? K : never]?: Exclude<T[K], undefined>;
-};
-
-/**
- * Strips entries whose value is `undefined` from a plain record, replacing
- * repetitive conditional object spreads (`...(v ? { k: v } : {})`) across
- * PostgreSQL row serializers while preserving `null`, `false`, `0`, and `""`.
- */
-export function compact<T extends Record<string, unknown>>(fields: T): CompactRecord<T> {
-  const out: Record<string, unknown> = {};
-  for (const [key, value] of Object.entries(fields)) {
-    if (value !== undefined) out[key] = value;
-  }
-  return out as CompactRecord<T>;
-}
+export { compact, type CompactRecord } from "@xmatrix/protocol";
 
 /** Optional non-empty string field decoded from a PostgreSQL row column. */
 export function optStr(value: unknown): string | undefined {
@@ -44,6 +26,21 @@ export function optIso(value: unknown): string | undefined {
 /** Nullable ISO-8601 timestamp decoded from a PostgreSQL `timestamptz` column. */
 export function nullIso(value: unknown): string | null {
   return value === null || value === undefined ? null : storedIso(value);
+}
+
+/** Parses a JSON-encoded string-tuple pagination cursor of fixed `arity`. */
+export function parseJsonCursor(value: unknown, arity: number): string[] | null {
+  if (typeof value !== "string" || !value) return null;
+  try {
+    const parsed = JSON.parse(value) as unknown;
+    return Array.isArray(parsed)
+      && parsed.length === arity
+      && parsed.every((item) => typeof item === "string")
+      ? parsed as string[]
+      : null;
+  } catch {
+    return null;
+  }
 }
 
 /** Parses a bounded integer page limit with a caller-supplied error factory. */

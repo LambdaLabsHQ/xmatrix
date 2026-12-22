@@ -5,7 +5,7 @@ import test from "node:test";
 import { parse } from "yaml";
 
 import { affectedPartitions } from "./ci-areas.mjs";
-import { cacheWarmTargets, hubWarmMatrix } from "./ci-cache-warm.mjs";
+import { cacheWarmTargets, hubWarmMatrix, suppressSupersededWarmTargets } from "./ci-cache-warm.mjs";
 import { discoverCoLocatedMoonBitPackages } from "./moonbit-build-lib.mjs";
 import { readRepoFile, rootDir } from "./script-test-fixture.mjs";
 
@@ -341,4 +341,20 @@ test("every discovered co-located MoonBit package triggers both node-checks CI a
       );
     }
   }
+});
+
+test("suppressSupersededWarmTargets prevents stale detect runs from cancelling newer warm jobs", () => {
+  const older = cacheWarmTargets(["packages/db/src/client.ts", "packages/cli-rs/crates/cli/src/main.rs"]);
+  const newer = cacheWarmTargets(["packages/db/src/space-control.ts"]);
+  const filtered = suppressSupersededWarmTargets(older, newer);
+  assert.equal(filtered.rust, true, "non-overlapping scope must still be warmed");
+  assert.equal(filtered.hubPackages, false, "overlapping hub-packages must defer to newer beta commit");
+  assert.equal(filtered.hubFiles, false, "overlapping hub-files must defer to newer beta commit");
+  assert.equal(filtered.hubTypecheck, false, "overlapping hub-typecheck must defer to newer beta commit");
+  assert.equal(filtered.node, false, "overlapping node must defer to newer beta commit");
+
+  const warm = readYaml(".github/workflows/ci-cache-warm.yml");
+  const selectStep = findStep(warm.jobs.detect.steps, "id", "select");
+  assert.match(selectStep.run, /git ls-remote origin refs\/heads\/beta/u);
+  assert.match(selectStep.run, /--superseded-file/u);
 });
