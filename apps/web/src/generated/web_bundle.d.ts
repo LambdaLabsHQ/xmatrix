@@ -7275,6 +7275,10 @@ export function ssPlanPreloadChannelHistory(input: MbtPreloadPlanInput): MbtPrel
 
 export function ssMergeChannelHighWater(input: MbtHighWaterMergeInput): MbtHighWaterMergeResult;
 
+export function scAlternativesCopyZhTwJson(): string;
+
+export function scAlternativesCopyZhJson(): string;
+
 export function scAdjacentPlatformsJson(): string;
 
 export function scControlPlanesJson(): string;

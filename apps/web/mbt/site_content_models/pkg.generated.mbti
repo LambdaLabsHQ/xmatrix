@@ -4,6 +4,10 @@ package "xmatrix/web_mbt/site_content_models"
 // Values
 pub fn sc_adjacent_platforms_json() -> String
 
+pub fn sc_alternatives_copy_zh_json() -> String
+
+pub fn sc_alternatives_copy_zh_tw_json() -> String
+
 pub fn sc_control_planes_json() -> String
 
 pub fn sc_direct_competitors_json() -> String
