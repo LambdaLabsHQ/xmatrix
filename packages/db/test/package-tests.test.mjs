@@ -1,9 +1,11 @@
 import assert from "node:assert/strict";
 import test from "node:test";
 import {
+  DB_PARALLEL_FILE_WEIGHTS,
   declaresPostgresTest,
   declaresUngatedTest,
   packageTestFiles,
+  packPostgresParallelLanes,
   postgresSuitePlan,
 } from "../scripts/package-tests.mjs";
 
@@ -48,4 +50,25 @@ test("the PostgreSQL suite plan discovers every gated database test without over
     assert.equal(external.has(base), false, `external test must not run in single-cluster plan: ${base}`);
     assert.equal(quarantined.has(base), false, `quarantined test must not run in single-cluster plan: ${base}`);
   }
+});
+
+test("DB_PARALLEL_FILE_WEIGHTS matches current parallel PostgreSQL files and packs evenly", () => {
+  const plan = postgresSuitePlan();
+  const parallelBasenames = new Set(plan.parallel.map((file) => file.split(/[\\/]/u).at(-1)));
+  for (const [name, weight] of Object.entries(DB_PARALLEL_FILE_WEIGHTS)) {
+    assert.ok(parallelBasenames.has(name), `stale DB_PARALLEL_FILE_WEIGHTS entry not in parallel suite: ${name}`);
+    assert.ok(Number.isFinite(weight) && weight > 0, `weight must be positive for ${name}`);
+  }
+  const weightedCount = [...parallelBasenames].filter((name) => Object.hasOwn(DB_PARALLEL_FILE_WEIGHTS, name)).length;
+  assert.ok(
+    weightedCount >= parallelBasenames.size - 4,
+    `too many unweighted parallel PostgreSQL tests (${parallelBasenames.size - weightedCount}); update DB_PARALLEL_FILE_WEIGHTS`,
+  );
+  const buckets = packPostgresParallelLanes(plan.parallel, 5);
+  assert.equal(buckets.length, 5);
+  const totals = buckets.map((bucket) =>
+    bucket.reduce((sum, file) => sum + (DB_PARALLEL_FILE_WEIGHTS[file.split(/[\\/]/u).at(-1)] ?? 1), 0),
+  );
+  const spread = Math.max(...totals) - Math.min(...totals);
+  assert.ok(spread <= 10, `expected balanced 5-lane weights, got ${JSON.stringify(totals)} (spread ${spread})`);
 });
