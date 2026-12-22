@@ -158,6 +158,31 @@ type WebProxyRoutes = SharedApiRoutes
     agent_instance: (spaceId: string, channelId: string, instanceId: string) => string;
   };
 
+function routeTemplateArity(template: string): number {
+  let arity = 0;
+  for (const match of template.matchAll(/\{(?:[?!])?(\d+)\}/gu)) {
+    arity = Math.max(arity, Number(match[1]) + 1);
+  }
+  return arity;
+}
+
+function compileRouteBuilder(
+  api: string,
+  template: string,
+): (...args: readonly unknown[]) => string {
+  const expand = (...args: readonly unknown[]) =>
+    tailRoutesExpandTemplate(api, template, args.map((a) => (a === undefined ? "" : String(a))));
+  switch (routeTemplateArity(template)) {
+    case 0: return () => expand();
+    case 1: return (a: unknown) => expand(a);
+    case 2: return (a: unknown, b: unknown) => expand(a, b);
+    case 3: return (a: unknown, b: unknown, c: unknown) => expand(a, b, c);
+    case 4: return (a: unknown, b: unknown, c: unknown, d: unknown) => expand(a, b, c, d);
+    case 5: return (a: unknown, b: unknown, c: unknown, d: unknown, e: unknown) => expand(a, b, c, d, e);
+    default: return expand;
+  }
+}
+
 function materializeCatalog(
   api: string,
   entries: ReadonlyArray<{ readonly key: string; readonly template: string; readonly is_static: boolean; readonly is_absolute: boolean }>,
@@ -166,8 +191,7 @@ function materializeCatalog(
   for (const entry of entries) {
     out[entry.key] = entry.is_static
       ? tailRoutesMaterializeStatic(api, entry)
-      : (...args: unknown[]) =>
-        tailRoutesExpandTemplate(api, entry.template, args.map((a) => (a === undefined ? "" : String(a))));
+      : compileRouteBuilder(api, entry.template);
   }
   return out;
 }
