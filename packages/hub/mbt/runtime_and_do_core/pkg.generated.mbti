@@ -1,0 +1,197 @@
+// Generated using `moon info`, DON'T EDIT IT
+package "xmatrix/hub_mbt/runtime_and_do_core"
+
+// Values
+pub fn agent_history_build_query_json(String, Bool, Bool, Bool) -> String
+
+pub fn agent_history_is_excluded_editor_json(String, String, String, String, String) -> Bool
+
+pub fn agent_history_is_unseen_candidate(Double, Bool, Double, Bool, Double, Double, Bool) -> Bool
+
+pub fn agent_history_normalize_edited_by_json(String, String, String) -> String
+
+pub fn agent_history_patch_joined_frame_json(String, Int32, Bool, Bool, String) -> String
+
+pub fn agent_history_plan_edit_catchup_init_json(Double, Bool, Double, Bool, Double, Bool, Double, Bool, Double, Bool, Double, Bool, Double, Bool) -> String
+
+pub fn agent_history_plan_edit_entry_gate_json(Bool, Double, Double, Double, Bool, Double, Bool, Double, Bool, Bool, Double, Double, Double, Bool, Bool, Bool) -> String
+
+pub fn agent_history_plan_join_json(Int32, Bool, Double, Bool, Double, Double, Double) -> String
+
+pub fn agent_history_plan_replay_json(Int32, Bool, Double, Bool, Double, Double) -> String
+
+pub fn agent_history_plan_replay_metrics_json(String, Int32, Int32, String, Bool, Double, Double, String, Double, Double) -> String
+
+pub fn agent_history_validate_binding(String, String, String) -> String
+
+pub fn agent_history_validate_limit(Double, Bool) -> String
+
+pub fn agent_history_validate_page_json(String, Int32, String, String, Bool, Int32) -> String
+
+pub fn agent_history_validate_sequence(Bool, Double, String) -> String
+
+pub fn build_block_stream_create_command_json(String) -> String
+
+pub fn channel_block_alarm_retry_delay_ms(Double) -> Int32
+
+pub fn channel_block_build_tombstone_command_id(String, String, String, String) -> String
+
+pub fn channel_block_compute_dormant_drift_json(Double, Bool, Bool, Bool, String, String, Double, String) -> String
+
+pub fn channel_block_format_commit_receipt_json(String, String) -> String
+
+pub fn channel_block_format_submit_edit_error_json(String, String) -> String
+
+pub fn channel_block_merge_recovery_op_ids_json(String, String) -> String
+
+pub fn channel_block_plan_alarm_post_flush_json(String, String, Bool, Bool, Bool, Bool, Int32, Int32, Int32, Bool) -> String
+
+pub fn channel_block_plan_persist_state_json(Int32, Int32, Bool, String, String) -> String
+
+pub fn channel_block_plan_socket_message_alarm(Bool, Bool, Bool, Bool) -> String
+
+pub fn channel_block_plan_stream_close_create_json(String, String, String, String, String, String, Bool, String, String, String, String, String, String) -> String
+
+pub fn channel_block_route_request(String, String) -> String
+
+pub fn channel_block_validate_stream_open_json(String) -> String
+
+pub fn channel_block_validate_submit_edit_json(String) -> String
+
+pub fn channel_block_validate_sync_json(Bool, String) -> String
+
+pub fn channel_block_validate_ticket_json(String) -> String
+
+pub fn machine_daemon_clean_capabilities_json(String) -> String
+
+pub fn machine_daemon_compare_recency(Double, Double, Double, Double) -> Int32
+
+pub fn machine_daemon_plan_catalog_heal_json(Bool, Bool, Bool, Bool, Double, Double, Double) -> String
+
+pub fn machine_daemon_plan_deliver_prepared_gate(Bool, Bool, Double, Double) -> String
+
+pub fn machine_daemon_plan_dispatch_gate_json(Bool, String) -> String
+
+pub fn machine_daemon_plan_dispatch_post_json(Bool, String, Bool, Bool, String, Bool, String, Bool) -> String
+
+pub fn machine_daemon_plan_evict_silent_json(String, Double, Double) -> String
+
+pub fn machine_daemon_plan_rehydrate_route_json(Double, Double, String) -> String
+
+pub fn machine_daemon_plan_resolve_sole_route_json(String) -> String
+
+pub fn machine_daemon_plan_standby_slots_json(String, String, String) -> String
+
+pub fn machine_daemon_route_key(String, String) -> String
+
+pub fn machine_daemon_same_route_identity(String, String, String, String) -> Bool
+
+pub fn machine_daemon_should_persist_offline(Int32, Int32) -> Bool
+
+pub fn machine_daemon_validate_connect_binding(String, String, String, String, String, String, String, String, String) -> Bool
+
+pub fn norn_block_tag_str(String, String, Bool, String) -> String
+
+pub fn norn_classify_read_answer(String, Bool, String, String, String, Bool, String) -> String
+
+pub fn norn_format_diagnostics_str(String, String) -> String
+
+pub fn norn_guard_running_blocks_plan_json(String, String, String, String, Bool) -> String
+
+pub fn norn_normalize_option_obj_json(String) -> String
+
+pub fn norn_passes_undeliverable_reason(Bool, String, Bool, Bool, String, Bool, Int32, Bool, String, Int32, Int32) -> String
+
+pub fn norn_program_build_card_note_json(String, String, String, String, String, String, String) -> String
+
+pub fn norn_program_build_reopen_plan_json(String, String, String, Bool, String, String, Bool, String, String, String) -> String
+
+pub fn norn_program_build_say_payload_json(String) -> String
+
+pub fn norn_program_delegate_target_refusal(String, Bool, Int32, String, Bool, String, Bool, Bool, Bool) -> String
+
+pub fn norn_program_event_retry_delay_ms(Int32) -> Int32
+
+pub fn norn_program_extract_harness_answer_json(String) -> String
+
+pub fn norn_program_format_start_problems(Int32, String, Int32, String) -> String
+
+pub fn norn_program_plan_sync_diff_json(String, String) -> String
+
+pub fn norn_program_reply_to_id(String, Bool, String, String, String) -> String
+
+pub fn norn_program_validate_delegate_syntax_json(String) -> String
+
+pub fn norn_step_finalize_write_json(String, String, String, String, String, String, String, Int32) -> String
+
+pub fn norn_step_plan_draining_json(String, String, String) -> String
+
+pub fn page_principal_from_session_json(String) -> String
+
+pub fn page_session_build_attachment_json(String, String) -> String
+
+pub fn page_session_build_ticket_payload_json(String) -> String
+
+pub fn page_session_classify_commit_error(Bool, Int32, String) -> String
+
+pub fn page_session_plan_block_view_delivery_json(Bool, String, String, String) -> String
+
+pub fn page_session_plan_chunk_cleanup_json(Int32, Bool, String, Int32, Bool, String, Int32, Bool, String, Int32, Bool, String, Int32, Bool, String, Int32, Bool, String) -> String
+
+pub fn page_session_plan_commit_post_json(String, Bool, Int32, Int32, String, Bool, Bool, Bool, Int32) -> String
+
+pub fn page_session_plan_dirty_shard_json(String, Int32, Int32, Int32, Bool, String, Int32, String) -> String
+
+pub fn page_session_plan_edit_schedule_note_json(Bool, String, Bool, String, String, Bool) -> String
+
+pub fn page_session_plan_rehydrate_loader_json(Bool, Bool, String, Int32) -> String
+
+pub fn page_session_plan_revalidate_actions_json(String, String, String) -> String
+
+pub fn page_session_plan_revalidate_keys_json(String) -> String
+
+pub fn page_session_plan_settle_json(Int32, Bool, Bool, Int32, Bool) -> String
+
+pub fn page_session_plan_summary_due_json(Bool, Bool, Bool, Bool, Double, Double, Double) -> String
+
+pub fn page_session_plan_wake_missing_json(String, String, String) -> String
+
+pub fn page_session_programs_retry_delay_ms(Int32) -> Int32
+
+pub fn page_session_route_request(String, String) -> String
+
+pub fn page_session_validate_block_shard_sync_json(String) -> String
+
+pub fn relay_runtime_admit_cell(Bool, String, String) -> String
+
+pub fn relay_runtime_bounded_id(String, Int32) -> String
+
+pub fn relay_runtime_parse_agent_presence_query_json(Bool, String, Bool, String, Bool, String, Bool, String) -> String
+
+pub fn relay_runtime_plan_committed_event_json(Int32, String, Bool, Double, Bool, Double, String, Bool, Double, String, String) -> String
+
+pub fn relay_runtime_plan_human_fanout_json(String, Bool, String, Int32, Int32, Bool) -> String
+
+pub fn relay_runtime_validate_agent_trace_query_json(String, Double, Int32, Bool, String, Bool, Bool, Bool, Bool, Bool, Double, Int32) -> String
+
+pub fn relay_runtime_validate_control_switch_json(String) -> String
+
+pub fn relay_runtime_validate_inbox_wake_json(String) -> String
+
+pub fn relay_runtime_validate_machine_control_json(String, String) -> String
+
+pub fn relay_runtime_validate_observable_event_json(Bool, String) -> String
+
+pub fn relay_runtime_validate_switch_continuation_json(String) -> String
+
+pub fn relay_runtime_validate_turn_interrupt_json(String) -> String
+
+pub fn relay_runtime_validate_turn_retry_json(String) -> Bool
+
+// Errors
+
+// Types and methods
+
+// Type aliases
+
+// Traits
