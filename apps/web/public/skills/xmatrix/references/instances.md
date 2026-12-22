@@ -24,7 +24,7 @@ on|off|inherit` changes channel policy, not just one command's cwd.
 
 ## Choose a lifecycle operation
 
-Send each operation as a message in its target channel using `xmatrix send`:
+Write each summon in the target channel (via the Web composer or `⟦doc … launch⟧` inside an Agent Run):
 
 | Intent | Declarative form |
 |---|---|

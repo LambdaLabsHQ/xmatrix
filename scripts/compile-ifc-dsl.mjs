@@ -502,12 +502,27 @@ function typecheckProgram(ast) {
     }
   }
 
-  // Enforce RenderSink -> Void.
+  // Enforce RenderSink -> Void and valid parameter type/level.
+  const validSinkParamTypes = new Set(["Int", "Int64", "Bool", ast.state.name]);
   for (const s of ast.sinks) {
     if (s.returnType !== "Void") {
       throw new IfcCompileError(
         "NON_VOID_SINK",
         `Render sink '${s.name}' must return 'Void', got '${s.returnType}'`,
+        s.line,
+      );
+    }
+    if (!validSinkParamTypes.has(s.paramType)) {
+      throw new IfcCompileError(
+        "TYPE_ERROR",
+        `Render sink '${s.name}' has invalid parameter type '${s.paramType}'`,
+        s.line,
+      );
+    }
+    if (s.level && !(s.level in LEVEL_RANK)) {
+      throw new IfcCompileError(
+        "TYPE_ERROR",
+        `Render sink '${s.name}' has unknown integrity level '${s.level}'`,
         s.line,
       );
     }
@@ -586,7 +601,17 @@ function typecheckProgram(ast) {
             const outType = l.type === "Int64" || rt.type === "Int64" ? "Int64" : "Int";
             return { type: outType, rank, emitsCommit: false };
           }
-          if ([">", "<", ">=", "<=", "==", "!="].includes(expr.op)) {
+          if ([">", "<", ">=", "<="].includes(expr.op)) {
+            if (!numericOk(l.type) || !numericOk(rt.type)) {
+              throw new IfcCompileError("TYPE_ERROR", `Ordering '${expr.op}' requires Int/Int64, got '${l.type}' and '${rt.type}'`, expr.line);
+            }
+            return { type: "Bool", rank, emitsCommit: false };
+          }
+          if (expr.op === "==" || expr.op === "!=") {
+            const eqCompatible = l.type === rt.type || (numericOk(l.type) && numericOk(rt.type));
+            if (!eqCompatible) {
+              throw new IfcCompileError("TYPE_ERROR", `Equality '${expr.op}' type mismatch: '${l.type}' vs '${rt.type}'`, expr.line);
+            }
             return { type: "Bool", rank, emitsCommit: false };
           }
           if (expr.op === "&&" || expr.op === "||") {
@@ -613,10 +638,18 @@ function typecheckProgram(ast) {
             throw new IfcCompileError("TYPE_ERROR", `Branch type mismatch: '${tRes.type}' vs '${eRes.type}'`, expr.line);
           }
           const outType = tRes.isIntLiteral ? eRes.type : tRes.type;
+          let exactStateRecord;
+          if (tRes.exactStateRecord && eRes.exactStateRecord) {
+            const preservedHighFields = new Set(
+              [...tRes.exactStateRecord.preservedHighFields].filter((f) => eRes.exactStateRecord.preservedHighFields.has(f)),
+            );
+            exactStateRecord = { preservedHighFields };
+          }
           return {
             type: outType,
             rank: minRank(branchPc, minRank(tRes.rank, eRes.rank)),
             emitsCommit: tRes.emitsCommit || eRes.emitsCommit,
+            ...(exactStateRecord ? { exactStateRecord } : {}),
           };
         }
         case "call": {
@@ -994,19 +1027,17 @@ function generateMoonBit(checked) {
 
     lines.push("} {");
 
-    let effectExpr = r.resultEffectExpr;
-    let stateExpr = r.resultStateExpr;
+    const untypedBindingMap = new Map();
     for (const b of r.bindings) {
       if (b.declaredType) {
-        lines.push(`  let ${b.name} : ${b.declaredType} = ${emitTypedExprMbt(b.expr, stateFields, localTypes, b.declaredType)}`);
+        const rhs = inlineBindings(b.expr, untypedBindingMap);
+        lines.push(`  let ${b.name} : ${b.declaredType} = ${emitTypedExprMbt(rhs, stateFields, localTypes, b.declaredType)}`);
+      } else {
+        untypedBindingMap.set(b.name, inlineBindings(b.expr, untypedBindingMap));
       }
     }
-    if (stateExpr.kind === "ident" && bindingMap.has(stateExpr.name)) {
-      stateExpr = bindingMap.get(stateExpr.name);
-    }
-    if (effectExpr.kind === "ident" && bindingMap.has(effectExpr.name)) {
-      effectExpr = bindingMap.get(effectExpr.name);
-    }
+    const stateExpr = inlineBindings(r.resultStateExpr, untypedBindingMap);
+    const effectExpr = inlineBindings(r.resultEffectExpr, untypedBindingMap);
 
     lines.push(`  let next : IfcDocState = ${emitTypedExprMbt(stateExpr, stateFields, localTypes, ast.state.name)}`);
     const eff = emitEffectCodegen(effectExpr, stateFields, localTypes);

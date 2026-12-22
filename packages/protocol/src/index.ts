@@ -118,6 +118,7 @@ export * from "./client-compatibility.js";
 export * from "./connections/client-metadata.js";
 export * from "./channel-message.js";
 export * from "./channel-history-fold.js";
+export { channelAboutWriteSupersedes } from "@xmatrix/core-mbt";
 export * from "./channel-document.js";
 export * from "./channel-document-address.js";
 export * from "./comment-anchor-reanchor.js";

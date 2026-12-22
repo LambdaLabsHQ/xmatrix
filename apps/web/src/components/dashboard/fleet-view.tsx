@@ -20,7 +20,7 @@ import { AGENT_USAGE_REFRESH_MS } from "./agent-quota-usage";
 import { useNow } from "./agent-work-intent";
 import { BringAgentsIn } from "./bring-agents-in";
 import { channelTitle } from "./channel-links";
-import { signedOutRegistrations, uninstalledRegistrations } from "./harness-sign-in";
+import { signedOutRegistrations, uninstalledRegistrations } from "./registration-health-derive";
 import { FleetCellEditor } from "./fleet-cell-editor";
 import { FleetMatrix, type FleetMatrixCell, type FleetMatrixCellKey, type FleetMatrixEditor, type FleetMatrixRow } from "./fleet-matrix";
 import {

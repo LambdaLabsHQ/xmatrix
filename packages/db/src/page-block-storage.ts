@@ -1,5 +1,6 @@
 import type { QueryResultRow } from "pg";
 import {
+  CHANNEL_LOAD_PLAN_SPEC,
   PAGE_BODY_SAFETY_MAX_BYTES,
   allocateBalancedPagePositions,
   PagePositionError,
@@ -30,7 +31,7 @@ import type { DatabaseTransaction } from "./contracts.js";
  */
 
 const MAX_BLOCK_BYTES = PAGE_BODY_SAFETY_MAX_BYTES;
-const MAX_PAGE_BLOCKS = 2_000;
+const MAX_PAGE_BLOCKS = CHANNEL_LOAD_PLAN_SPEC.envelope.maxBlocksPerPage;
 /** Both body and title reads return at most one row per requested page. */
 const PAGES_PER_ACTIVE_BLOCKS_BATCH = 20;
 
