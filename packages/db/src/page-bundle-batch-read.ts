@@ -208,6 +208,14 @@ function buildMessageEditsMatchedCtesSql(options: {
   readonly guardSql?: string;
 }): string {
   const guard = options.guardSql ? `${options.guardSql} AND ` : "";
+  const anchoredExistsSql = `EXISTS (
+                SELECT 1 FROM data.messages anchored
+                WHERE anchored.space_id = $1 AND anchored.channel_id = $2
+                  AND anchored.message_id = r.cursor_anchor_json->>'blockId'
+                  AND anchored.author_kind = 'agent' AND anchored.author_id = spans.author_id
+                  AND anchored.message_kind = 'xmatrix.message.text'
+                  AND anchored.deleted_at IS NULL AND anchored.recalled_at IS NULL
+              )`;
   return `revs AS MATERIALIZED (
         SELECT r.space_id, r.page_id, r.revision, r.based_on_revision, r.created_at,
           r.authors_json, r.cursor_anchor_json
@@ -257,27 +265,13 @@ function buildMessageEditsMatchedCtesSql(options: {
             (
               r.cursor_anchor_json IS NOT NULL
               AND r.cursor_anchor_json->>'blockId' = spans.message_id
-              AND EXISTS (
-                SELECT 1 FROM data.messages anchored
-                WHERE anchored.space_id = $1 AND anchored.channel_id = $2
-                  AND anchored.message_id = r.cursor_anchor_json->>'blockId'
-                  AND anchored.author_kind = 'agent' AND anchored.author_id = spans.author_id
-                  AND anchored.message_kind = 'xmatrix.message.text'
-                  AND anchored.deleted_at IS NULL AND anchored.recalled_at IS NULL
-              )
+              AND ${anchoredExistsSql}
             )
             OR (
               (
                 r.cursor_anchor_json IS NULL
                 OR r.cursor_anchor_json->>'blockId' IS NULL
-                OR NOT EXISTS (
-                  SELECT 1 FROM data.messages anchored
-                  WHERE anchored.space_id = $1 AND anchored.channel_id = $2
-                    AND anchored.message_id = r.cursor_anchor_json->>'blockId'
-                    AND anchored.author_kind = 'agent' AND anchored.author_id = spans.author_id
-                    AND anchored.message_kind = 'xmatrix.message.text'
-                    AND anchored.deleted_at IS NULL AND anchored.recalled_at IS NULL
-                )
+                OR NOT ${anchoredExistsSql}
               )
               AND r.created_at <= spans.until AND (spans.since IS NULL OR r.created_at > spans.since)
             )
@@ -311,15 +305,7 @@ export async function readHumanMemoryContextSeedInTx(
     trail_page_ids: string[] | null;
   }>({
     name: "page_conversation_memory_context_seed_v1",
-    text: `WITH member AS (
-        SELECT role FROM data.space_members WHERE space_id = $1 AND user_id = $3 LIMIT 1
-      ),
-      auth_channel AS (
-        SELECT EXISTS (
-          SELECT 1 FROM data.channels c
-          WHERE c.space_id = $1 AND c.channel_id = $2 AND ${HUMAN_READ_CAPABILITY_SQL}
-        ) AS ok
-      )
+    text: `WITH ${HUMAN_OPEN_BUNDLE_GATE_HEAD_CTES_SQL}
       SELECT
         (SELECT role FROM member) AS role,
         (SELECT ok FROM auth_channel) AS channel_authorized,

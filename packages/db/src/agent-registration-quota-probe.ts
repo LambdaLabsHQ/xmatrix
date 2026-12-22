@@ -8,6 +8,7 @@ import { ACCOUNT_QUOTA_SCOPE, parseRoutingQuotaProbeResponse, attributeRoutingQu
 import type { QueryResultRow } from "pg";
 import type { AuthorityDatabase, DatabaseTransaction } from "./contracts.js";
 import type { DatabasePlacementContext } from "./context.js";
+import { execQuery, queryOne, queryRows } from "./space-members.js";
 import { storedObject } from "./stored-values.js";
 
 /** A registration target on the machine quota probe wire. Owner and machine are
@@ -442,48 +443,49 @@ export async function readCurrentRegistrationQuotaPoolObservation(
   return obs;
 }
 
+const OBSERVATION_INSERT_COLUMNS = `(owner_user_id,quota_pool_id,remaining,observed_at,expires_at,source,
+  windows_json,account_json,scoped_windows_json,scoped_observed_at,scoped_expires_at)`;
+
+async function readRegistrationQuotaPoolId(
+  tx: DatabaseTransaction, name: string,
+  input: { ownerUserId: string; machineId: string; harness: string },
+): Promise<string | undefined> {
+  const pool = await queryOne<QueryResultRow>(tx, name,
+    `SELECT ${REGISTRATION_QUOTA_POOL_SQL} AS quota_pool_id FROM control.agent_registration_environments e
+      WHERE e.owner_user_id=$1 AND e.machine_id=$2 AND e.harness=$3`,
+    [input.ownerUserId, input.machineId, input.harness]);
+  return pool ? String(pool.quota_pool_id) : undefined;
+}
+
+async function ackPoolReconciliation(tx: DatabaseTransaction, ownerUserId: string, quotaPoolId: string): Promise<void> {
+  await execQuery(tx, "registration_quota_pool_reconcile_ack_v1",
+    `UPDATE control.registration_quota_pool_reconciliations
+      SET reconciled_revision=reconcile_needed_revision,reconcile_cursor_channel_id=NULL,updated_at=clock_timestamp()
+      WHERE owner_user_id=$1 AND quota_pool_id=$2`,
+    [ownerUserId, quotaPoolId]);
+}
+
 /**
  * Atomically advance a pool's observation revision and either arm a fresh
  * durable reconciliation obligation (when the pool has headroom) or clear any
  * stale pending obligation (when an exhausted reading or hold replaces it).
  */
 export async function recordPoolReconciliationTransition(
-  tx: DatabaseTransaction,
-  ownerUserId: string,
-  quotaPoolId: string,
-  open: boolean,
+  tx: DatabaseTransaction, ownerUserId: string, quotaPoolId: string, open: boolean,
 ): Promise<void> {
-  if (open) {
-    await tx.query({
-      name: "registration_quota_pool_reconcile_arm_v1",
-      text: `INSERT INTO control.registration_quota_pool_reconciliations
-          (owner_user_id,quota_pool_id,observation_revision,reconcile_needed_revision,reconciled_revision,
-            reconcile_cursor_channel_id,updated_at)
-        VALUES ($1,$2,1,1,0,NULL,clock_timestamp())
-        ON CONFLICT (owner_user_id,quota_pool_id) DO UPDATE SET
-          observation_revision=registration_quota_pool_reconciliations.observation_revision + 1,
-          reconcile_needed_revision=registration_quota_pool_reconciliations.observation_revision + 1,
-          reconcile_cursor_channel_id=NULL,
-          updated_at=clock_timestamp()`,
-      values: [ownerUserId, quotaPoolId],
-      maxRows: 0,
-    });
-    return;
-  }
-  await tx.query({
-    name: "registration_quota_pool_reconcile_clear_v1",
-    text: `INSERT INTO control.registration_quota_pool_reconciliations
+  await execQuery(tx, open ? "registration_quota_pool_reconcile_arm_v1" : "registration_quota_pool_reconcile_clear_v1",
+    `INSERT INTO control.registration_quota_pool_reconciliations
         (owner_user_id,quota_pool_id,observation_revision,reconcile_needed_revision,reconciled_revision,
           reconcile_cursor_channel_id,updated_at)
-      VALUES ($1,$2,1,0,0,NULL,clock_timestamp())
+      VALUES ($1,$2,1,${open ? 1 : 0},0,NULL,clock_timestamp())
       ON CONFLICT (owner_user_id,quota_pool_id) DO UPDATE SET
         observation_revision=registration_quota_pool_reconciliations.observation_revision + 1,
-        reconciled_revision=registration_quota_pool_reconciliations.reconcile_needed_revision,
+        ${open
+          ? "reconcile_needed_revision=registration_quota_pool_reconciliations.observation_revision + 1"
+          : "reconciled_revision=registration_quota_pool_reconciliations.reconcile_needed_revision"},
         reconcile_cursor_channel_id=NULL,
         updated_at=clock_timestamp()`,
-    values: [ownerUserId, quotaPoolId],
-    maxRows: 0,
-  });
+    [ownerUserId, quotaPoolId]);
 }
 
 /**
@@ -498,58 +500,38 @@ export async function reconcileRegistrationQuotaPoolPage(
 ): Promise<{ readied: number; hasReady: boolean; more: boolean }> {
   const pageSize = Math.min(Math.max(Math.trunc(input.pageSize ?? QUOTA_WAITER_RECONCILE_PAGE_SIZE), 1), 256);
   const obs = input.observation ?? await readCurrentRegistrationQuotaPoolObservation(tx, input.ownerUserId, input.quotaPoolId);
-  const [state] = await tx.query<QueryResultRow>({
-    name: "registration_quota_pool_reconcile_read_v1",
-    text: `SELECT reconcile_needed_revision,reconciled_revision,reconcile_cursor_channel_id
+  const state = await queryOne<QueryResultRow>(tx, "registration_quota_pool_reconcile_read_v1",
+    `SELECT reconcile_needed_revision,reconciled_revision,reconcile_cursor_channel_id
       FROM control.registration_quota_pool_reconciliations
       WHERE owner_user_id=$1 AND quota_pool_id=$2 FOR UPDATE`,
-    values: [input.ownerUserId, input.quotaPoolId],
-    maxRows: 1,
-  });
+    [input.ownerUserId, input.quotaPoolId]);
   const open = obs !== undefined && registrationQuotaVerdict(obs).state !== "usedUp";
   if (!open) {
     if (state && (Number(state.reconcile_needed_revision) > Number(state.reconciled_revision)
         || state.reconcile_cursor_channel_id !== null)) {
-      await tx.query({
-        name: "registration_quota_pool_reconcile_ack_v1",
-        text: `UPDATE control.registration_quota_pool_reconciliations
-          SET reconciled_revision=reconcile_needed_revision,reconcile_cursor_channel_id=NULL,updated_at=clock_timestamp()
-          WHERE owner_user_id=$1 AND quota_pool_id=$2`,
-        values: [input.ownerUserId, input.quotaPoolId],
-        maxRows: 0,
-      });
+      await ackPoolReconciliation(tx, input.ownerUserId, input.quotaPoolId);
     }
     return { readied: 0, hasReady: false, more: false };
   }
 
   const cursor = typeof state?.reconcile_cursor_channel_id === "string" ? state.reconcile_cursor_channel_id : null;
-  const candidates = await tx.query<QueryResultRow>({
-    name: "registration_quota_pool_waiters_page_v1",
-    text: `SELECT channel_id
-      FROM control.registration_quota_waiters
+  const candidates = await queryRows<QueryResultRow>(tx, "registration_quota_pool_waiters_page_v1",
+    `SELECT channel_id FROM control.registration_quota_waiters
       WHERE owner_user_id=$1 AND quota_pool_id=$2
         AND ready_at IS NULL AND expires_at>statement_timestamp()
-        AND refused_through<$3::timestamptz
-        AND ($4::text IS NULL OR channel_id>$4)
-      ORDER BY channel_id ASC
-      LIMIT $5`,
-    values: [input.ownerUserId, input.quotaPoolId, obs.observed_at, cursor, pageSize],
-    maxRows: pageSize,
-  });
+        AND refused_through<$3::timestamptz AND ($4::text IS NULL OR channel_id>$4)
+      ORDER BY channel_id ASC LIMIT $5`,
+    [input.ownerUserId, input.quotaPoolId, obs.observed_at, cursor, pageSize], pageSize);
 
   let readied = 0;
   if (candidates.length) {
     const channelIds = candidates.map(row => String(row.channel_id));
-    const updated = await tx.query<QueryResultRow>({
-      name: "registration_quota_pool_waiters_ready_v1",
-      text: `UPDATE control.registration_quota_waiters
+    const updated = await queryRows<QueryResultRow>(tx, "registration_quota_pool_waiters_ready_v1",
+      `UPDATE control.registration_quota_waiters
         SET ready_at=clock_timestamp(),ready_token=gen_random_uuid()
         WHERE owner_user_id=$1 AND quota_pool_id=$2
-          AND channel_id=ANY($3::text[]) AND ready_at IS NULL
-        RETURNING channel_id`,
-      values: [input.ownerUserId, input.quotaPoolId, channelIds],
-      maxRows: channelIds.length,
-    });
+          AND channel_id=ANY($3::text[]) AND ready_at IS NULL RETURNING channel_id`,
+      [input.ownerUserId, input.quotaPoolId, channelIds], channelIds.length);
     readied = updated.length;
   }
 
@@ -557,37 +539,22 @@ export async function reconcileRegistrationQuotaPoolPage(
   if (state) {
     if (more) {
       const nextCursor = String(candidates[candidates.length - 1]!.channel_id);
-      await tx.query({
-        name: "registration_quota_pool_reconcile_cursor_v1",
-        text: `UPDATE control.registration_quota_pool_reconciliations
+      await execQuery(tx, "registration_quota_pool_reconcile_cursor_v1",
+        `UPDATE control.registration_quota_pool_reconciliations
           SET reconcile_cursor_channel_id=$3,updated_at=clock_timestamp()
           WHERE owner_user_id=$1 AND quota_pool_id=$2`,
-        values: [input.ownerUserId, input.quotaPoolId, nextCursor],
-        maxRows: 0,
-      });
+        [input.ownerUserId, input.quotaPoolId, nextCursor]);
     } else if (Number(state.reconcile_needed_revision) > Number(state.reconciled_revision) || cursor !== null) {
-      await tx.query({
-        name: "registration_quota_pool_reconcile_ack_v1",
-        text: `UPDATE control.registration_quota_pool_reconciliations
-          SET reconciled_revision=reconcile_needed_revision,reconcile_cursor_channel_id=NULL,updated_at=clock_timestamp()
-          WHERE owner_user_id=$1 AND quota_pool_id=$2`,
-        values: [input.ownerUserId, input.quotaPoolId],
-        maxRows: 0,
-      });
+      await ackPoolReconciliation(tx, input.ownerUserId, input.quotaPoolId);
     }
   }
 
   let hasReady = readied > 0;
   if (!hasReady) {
-    const existingReady = await tx.query<QueryResultRow>({
-      name: "registration_quota_pool_has_ready_v1",
-      text: `SELECT 1 FROM control.registration_quota_waiters
-        WHERE owner_user_id=$1 AND quota_pool_id=$2 AND ready_at IS NOT NULL AND expires_at>statement_timestamp()
-        LIMIT 1`,
-      values: [input.ownerUserId, input.quotaPoolId],
-      maxRows: 1,
-    });
-    hasReady = existingReady.length > 0;
+    hasReady = Boolean(await queryOne(tx, "registration_quota_pool_has_ready_v1",
+      `SELECT 1 FROM control.registration_quota_waiters
+        WHERE owner_user_id=$1 AND quota_pool_id=$2 AND ready_at IS NOT NULL AND expires_at>statement_timestamp() LIMIT 1`,
+      [input.ownerUserId, input.quotaPoolId]));
   }
   return { readied, hasReady, more };
 }
@@ -608,22 +575,19 @@ export async function upsertRegistrationQuotaObservation(tx: DatabaseTransaction
   const incomingScopedExpiry = incoming.scoped?.expiresAt ?? null;
 
   for (let attempt = 0; attempt < 2; attempt++) {
-    const inserted = await tx.query<QueryResultRow>({ name: "registration_quota_observe_insert_v2", text: `INSERT INTO
-        control.registration_quota_observations
-        (owner_user_id,quota_pool_id,remaining,observed_at,expires_at,source,windows_json,account_json,
-          scoped_windows_json,scoped_observed_at,scoped_expires_at)
+    const inserted = await queryOne<QueryResultRow>(tx, "registration_quota_observe_insert_v2",
+      `INSERT INTO control.registration_quota_observations ${OBSERVATION_INSERT_COLUMNS}
       SELECT $1,$2,$3,LEAST($4::timestamptz,statement_timestamp()),$5::timestamptz,'provider',$6::jsonb,$7::jsonb,$8::jsonb,
         CASE WHEN $9::timestamptz IS NULL THEN NULL ELSE LEAST($9::timestamptz,statement_timestamp()) END,$10::timestamptz
       WHERE $4::timestamptz<=statement_timestamp()+($11::integer*interval '1 millisecond')
         AND GREATEST($5::timestamptz,$10::timestamptz)>statement_timestamp()
-      ON CONFLICT (owner_user_id,quota_pool_id) DO NOTHING
-      RETURNING 1 AS inserted`,
-    values: [input.ownerUserId, input.quotaPoolId, incoming.account?.value ?? 100, incoming.observedAt,
-      incomingAccountExpiry, incoming.windows.length ? JSON.stringify(incoming.windows) : null,
-      incoming.quotaAccount ? JSON.stringify(incoming.quotaAccount) : null,
-      incoming.scoped ? JSON.stringify(incoming.scoped.windows) : null, incoming.scoped ? incoming.observedAt : null,
-      incomingScopedExpiry, ROUTING_QUOTA_MAX_CLOCK_SKEW_MS], maxRows: 1 });
-    if (inserted.length > 0) break;
+      ON CONFLICT (owner_user_id,quota_pool_id) DO NOTHING RETURNING 1 AS inserted`,
+      [input.ownerUserId, input.quotaPoolId, incoming.account?.value ?? 100, incoming.observedAt,
+        incomingAccountExpiry, incoming.windows.length ? JSON.stringify(incoming.windows) : null,
+        incoming.quotaAccount ? JSON.stringify(incoming.quotaAccount) : null,
+        incoming.scoped ? JSON.stringify(incoming.scoped.windows) : null, incoming.scoped ? incoming.observedAt : null,
+        incomingScopedExpiry, ROUTING_QUOTA_MAX_CLOCK_SKEW_MS]);
+    if (inserted) break;
 
     const [existing] = await tx.query<QueryResultRow>({ name: "registration_quota_observe_lock_v1", text: `SELECT
         to_json(statement_timestamp())#>>'{}' AS server_now,source,remaining,
@@ -926,12 +890,8 @@ export async function recordRegistrationUsageLimit(tx: DatabaseTransaction, inpu
 }): Promise<RegistrationUsageLimit | undefined> {
   const now = Date.now();
   const reset = input.resetsAt ? Date.parse(input.resetsAt) : NaN;
-  const [pool] = await tx.query<QueryResultRow>({ name: "registration_usage_limit_pool_v1", text: `SELECT
-      ${REGISTRATION_QUOTA_POOL_SQL} AS quota_pool_id FROM control.agent_registration_environments e
-    WHERE e.owner_user_id=$1 AND e.machine_id=$2 AND e.harness=$3`,
-  values: [input.ownerUserId, input.machineId, input.harness], maxRows: 1 });
-  if (!pool) return undefined;
-  const quotaPoolId = String(pool.quota_pool_id);
+  const quotaPoolId = await readRegistrationQuotaPoolId(tx, "registration_usage_limit_pool_v1", input);
+  if (!quotaPoolId) return undefined;
   await lockRegistrationQuotaPools(tx, [{ ownerUserId: input.ownerUserId, quotaPoolId }]);
   if (input.billingRefusal) {
     const scope = input.quotaScope?.trim();
@@ -943,9 +903,8 @@ export async function recordRegistrationUsageLimit(tx: DatabaseTransaction, inpu
       const entry = `jsonb_build_object($3::text,jsonb_build_object(
         'observedAt',to_json(statement_timestamp())#>>'{}',
         'expiresAt',to_json(statement_timestamp()+interval '${REGISTRATION_BILLING_REFUSAL_HOLD}')#>>'{}'))`;
-      const rows = await tx.query<QueryResultRow>({ name: "registration_usage_limit_billing_scope_v1", text: `INSERT INTO
-          control.registration_quota_observations AS o (owner_user_id,quota_pool_id,remaining,observed_at,expires_at,source,
-            windows_json,account_json,scoped_windows_json,scoped_observed_at,scoped_expires_at)
+      const row = await queryOne<QueryResultRow>(tx, "registration_usage_limit_billing_scope_v1",
+        `INSERT INTO control.registration_quota_observations AS o ${OBSERVATION_INSERT_COLUMNS}
           SELECT $1,$2,100,statement_timestamp()-interval '1 millisecond',statement_timestamp(),'provider',NULL,
             jsonb_build_object('billingRefusalScopes',${entry}),NULL,NULL,NULL
         ON CONFLICT (owner_user_id,quota_pool_id) DO UPDATE SET
@@ -960,15 +919,14 @@ export async function recordRegistrationUsageLimit(tx: DatabaseTransaction, inpu
                 THEN o.account_json->'billingRefusalScopes' ELSE '{}'::jsonb END) e
               WHERE lower(btrim(e.key))<>lower($3::text)),'{}'::jsonb) || ${entry})
         RETURNING to_json(statement_timestamp()+interval '${REGISTRATION_BILLING_REFUSAL_HOLD}')#>>'{}' AS expires_at`,
-      values: [input.ownerUserId, quotaPoolId, scope], maxRows: 1 });
-      const limitedUntil = rows[0] ? new Date(String(rows[0].expires_at)).toISOString() : undefined;
+        [input.ownerUserId, quotaPoolId, scope]);
+      const limitedUntil = row ? new Date(String(row.expires_at)).toISOString() : undefined;
       return { quotaPoolId, ...(limitedUntil ? { limitedUntil } : {}), usedUp: "scope", scope };
     }
     // Account-level billing/payment refusals have no reset timer and do not return to @auto
     // until a direct Run succeeds on this registration.
-    const rows = await tx.query<QueryResultRow>({ name: "registration_usage_limit_billing_v1", text: `INSERT INTO
-        control.registration_quota_observations AS o (owner_user_id,quota_pool_id,remaining,observed_at,expires_at,source,
-          windows_json,account_json,scoped_windows_json,scoped_observed_at,scoped_expires_at)
+    const row = await queryOne<QueryResultRow>(tx, "registration_usage_limit_billing_v1",
+      `INSERT INTO control.registration_quota_observations AS o ${OBSERVATION_INSERT_COLUMNS}
         SELECT $1,$2,0,statement_timestamp(),statement_timestamp()+interval '${REGISTRATION_BILLING_REFUSAL_HOLD}',
           'daemon',NULL,'{"billingRefusal":true}'::jsonb,NULL,NULL,NULL
       ON CONFLICT (owner_user_id,quota_pool_id) DO UPDATE SET remaining=EXCLUDED.remaining,observed_at=EXCLUDED.observed_at,
@@ -976,9 +934,9 @@ export async function recordRegistrationUsageLimit(tx: DatabaseTransaction, inpu
         scoped_windows_json=NULL,scoped_observed_at=NULL,scoped_expires_at=NULL
         WHERE EXCLUDED.observed_at>=o.observed_at
       RETURNING to_json(expires_at)#>>'{}' AS expires_at`,
-    values: [input.ownerUserId, quotaPoolId], maxRows: 1 });
-    const limitedUntil = rows[0] ? new Date(String(rows[0].expires_at)).toISOString() : undefined;
-    if (rows[0]) await recordPoolReconciliationTransition(tx, input.ownerUserId, quotaPoolId, false);
+      [input.ownerUserId, quotaPoolId]);
+    const limitedUntil = row ? new Date(String(row.expires_at)).toISOString() : undefined;
+    if (row) await recordPoolReconciliationTransition(tx, input.ownerUserId, quotaPoolId, false);
     return { quotaPoolId, ...(limitedUntil ? { limitedUntil } : {}), usedUp: "account" };
   }
   const record = input.usage === undefined ? undefined : routingQuotaRecord(input.usage, now, input.harness);
@@ -1023,12 +981,9 @@ export async function clearRegistrationAccountHold(directory: AuthorityDatabase,
 }): Promise<boolean> {
   const scopes = [...new Set((input.scopes ?? []).map(scope => scope.trim().toLowerCase()).filter(Boolean))];
   return directory.transaction({ requestId: input.requestId, operation: "registration.account-hold.clear" }, async tx => {
-    const [pool] = await tx.query<QueryResultRow>({ name: "registration_account_hold_pool_v1", text: `SELECT
-        ${REGISTRATION_QUOTA_POOL_SQL} AS quota_pool_id FROM control.agent_registration_environments e
-      WHERE e.owner_user_id=$1 AND e.machine_id=$2 AND e.harness=$3`,
-    values: [input.ownerUserId, input.machineId, input.harness], maxRows: 1 });
-    if (pool) {
-      await lockRegistrationQuotaPools(tx, [{ ownerUserId: input.ownerUserId, quotaPoolId: String(pool.quota_pool_id) }]);
+    const quotaPoolId = await readRegistrationQuotaPoolId(tx, "registration_account_hold_pool_v1", input);
+    if (quotaPoolId) {
+      await lockRegistrationQuotaPools(tx, [{ ownerUserId: input.ownerUserId, quotaPoolId }]);
     }
     const rows = await tx.query<QueryResultRow>({ name: "registration_account_hold_clear_v1", text: `DELETE FROM
         control.registration_quota_observations o

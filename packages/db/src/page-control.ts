@@ -1,5 +1,6 @@
 import { openDocumentCrdt } from "./document-crdt.js";
 import { storedIso as iso } from "./stored-values.js";
+import { execQuery, queryOne, queryRows } from "./space-members.js";
 import type { QueryResultRow } from "pg";
 import { LIVE_AGENT_STATUS_SQL, PAGE_RESULT_KINDS, canonicalPublicShareSegment, listPageNornRunNames, pageBlocks, pageChangeGist, pageTitleLine, reassemblePageMarkdownFromBlocks, resolvePageBlockIdForHash } from "@xmatrix/protocol";
 import { canonicalPageMarkdown } from "@xmatrix/protocol/page-document";
@@ -38,6 +39,7 @@ import {
   MAX_PAGE_GUESTS,
   OVERVIEW_DAYS,
   PageControlError,
+  REVISION_FULL_COLUMNS,
   UNNAMED_PAGE,
   blockId,
   bounded,
@@ -51,12 +53,15 @@ import {
   linkRows,
   openToEveryMember,
   pageActor,
+  pageErr,
+  pageScope,
   readerPage,
   readerTree,
   requireSharer,
   resolvedPageTitle,
   revisionOf,
   sharedThrough,
+  spaceScope,
   type Actor,
   type LinkRow,
   type PageBriefingChange,
@@ -112,25 +117,67 @@ export class PostgresPageRepository extends PostgresPageDocumentRepository {
    * revision the page has moved on from is refused, so the page never carries
    * a line about text it no longer has; whoever may edit the page may write it.
    */
+  private async resolvePublicRoute(requestId: string, operation: string, publicId: string): Promise<PublicShareRoute> {
+    const route = await this.publicShareRoutes.resolve({ requestId, operation }, "page", publicId);
+    if (!route) throw pageErr("page_not_found", 404);
+    return route;
+  }
+
+  private async guestPageIds(tx: DatabaseTransaction, spaceId: string, email: string | null): Promise<Set<string>> {
+    if (!email) return new Set();
+    return new Set((await queryRows<QueryResultRow & { page_id: string }>(tx, "page_reader_guest_v1",
+      "SELECT page_id FROM data.page_guests WHERE space_id=$1 AND email=$2", [spaceId, email], MAX_PAGES))
+      .map((row) => row.page_id));
+  }
+
+  private async backfillPublicPageIds(
+    requestId: string,
+    spaceId: string,
+    pageId: string,
+    page: PublicPage,
+    childMeta?: Array<{ pageId: string; publicId: string | null }>,
+    ensureRootFallback = false,
+  ): Promise<void> {
+    const missingPageIds = [
+      ...(!page.publicId ? [pageId] : []),
+      ...page.children.filter((child) => !child.publicId).map((child) => child.pageId),
+    ];
+    if (missingPageIds.length === 0) return;
+    const minted = await this.ensurePagePublicIds(requestId, spaceId, missingPageIds);
+    if (!page.publicId) {
+      const assigned = minted.get(pageId) ?? (ensureRootFallback ? await this.ensurePagePublicId(requestId, spaceId, pageId) : undefined);
+      if (assigned) page.publicId = assigned;
+    }
+    for (const child of page.children) {
+      if (!child.publicId) {
+        const assigned = minted.get(child.pageId);
+        if (assigned) {
+          child.publicId = assigned;
+          const meta = childMeta?.find((entry) => entry.pageId === child.pageId);
+          if (meta) meta.publicId = assigned;
+        }
+      }
+    }
+  }
+
   async setSummary(input: { requestId: string; spaceId: string; pageId: string; principal: PagePrincipal;
     baseRevision: number; summary: string }): Promise<{ summary: NonNullable<PageSummary["summary"]> }> {
-    const spaceId = bounded(input.spaceId, "spaceId");
-    const pageId = bounded(input.pageId, "pageId");
+    const { requestId, spaceId, pageId } = pageScope(input);
     const text = typeof input.summary === "string" ? input.summary.replace(/\s+/gu, " ").trim() : "";
     if (!text || [...text].length > 240) {
-      throw new PageControlError("invalid_request", 400, "summary must be 1 to 240 characters");
+      throw pageErr("invalid_request", 400, "summary must be 1 to 240 characters");
     }
     if (!Number.isSafeInteger(input.baseRevision) || input.baseRevision < 1) {
-      throw new PageControlError("invalid_request", 400, "baseRevision is invalid");
+      throw pageErr("invalid_request", 400, "baseRevision is invalid");
     }
-    return this.inSpace(bounded(input.requestId, "requestId"), "page.summary.set", spaceId, async (tx) => {
+    return this.inSpace(requestId, "page.summary.set", spaceId, async (tx) => {
       const actor = await pageActor(tx, spaceId, input.principal, true);
       await this.page(tx, spaceId, actor, pageId, "edit");
-      const row = (await tx.query<QueryResultRow & { summary_at: Date | string }>({ name: "page_summary_set_v1",
-        text: `UPDATE data.pages SET summary=$3, summary_revision=$4, summary_at=now()
+      const row = await queryOne<QueryResultRow & { summary_at: Date | string }>(tx, "page_summary_set_v1",
+        `UPDATE data.pages SET summary=$3, summary_revision=$4, summary_at=now()
           WHERE space_id=$1 AND page_id=$2 AND head_revision=$4 RETURNING summary_at`,
-        values: [spaceId, pageId, text, input.baseRevision], maxRows: 1 }))[0];
-      if (!row) throw new PageControlError("page_summary_stale", 409, "the page has changed since that revision");
+        [spaceId, pageId, text, input.baseRevision]);
+      if (!row) throw pageErr("page_summary_stale", 409, "the page has changed since that revision");
       return { summary: { text, revision: input.baseRevision, at: iso(row.summary_at) } };
     });
   }
@@ -142,32 +189,31 @@ export class PostgresPageRepository extends PostgresPageDocumentRepository {
    */
   async recordSummary(input: { requestId: string; spaceId: string; pageId: string; revision: number; summary: string;
     result?: { kind: PageResultKind; text: string } }): Promise<{ recorded: boolean }> {
-    const spaceId = bounded(input.spaceId, "spaceId");
-    const pageId = bounded(input.pageId, "pageId");
+    const { requestId, spaceId, pageId } = pageScope(input);
     const text = typeof input.summary === "string" ? input.summary.replace(/\s+/gu, " ").trim() : "";
     if (!text || [...text].length > 240 || !Number.isSafeInteger(input.revision) || input.revision < 1) {
-      throw new PageControlError("invalid_request", 400, "summary is invalid");
+      throw pageErr("invalid_request", 400, "summary is invalid");
     }
     const result = input.result && { kind: input.result.kind, text: input.result.text.replace(/\s+/gu, " ").trim() };
     if (result && (!PAGE_RESULT_KINDS.includes(result.kind) || !result.text || [...result.text].length > 240)) {
-      throw new PageControlError("invalid_request", 400, "result is invalid");
+      throw pageErr("invalid_request", 400, "result is invalid");
     }
-    return this.inSpace(bounded(input.requestId, "requestId"), "page.summary.record", spaceId, async (tx) => {
-      const [row] = await tx.query<QueryResultRow & { previous_revision: string | null }>({ name: "page_summary_record_v2",
-        text: `WITH before AS (SELECT summary_revision FROM data.pages WHERE space_id=$1 AND page_id=$2 FOR UPDATE)
+    return this.inSpace(requestId, "page.summary.record", spaceId, async (tx) => {
+      const row = await queryOne<QueryResultRow & { previous_revision: string | null }>(tx, "page_summary_record_v2",
+        `WITH before AS (SELECT summary_revision FROM data.pages WHERE space_id=$1 AND page_id=$2 FOR UPDATE)
           UPDATE data.pages SET summary=$3, summary_revision=$4, summary_at=now()
           WHERE space_id=$1 AND page_id=$2 AND head_revision=$4
           RETURNING (SELECT summary_revision::text FROM before) AS previous_revision`,
-        values: [spaceId, pageId, text, input.revision], maxRows: 1 });
+        [spaceId, pageId, text, input.revision]);
       if (!row) return { recorded: false };
       if (!result) return { recorded: true };
       // What the execution read as the change: from the revision last summarised (or the one before this) to this one.
       const from = row.previous_revision === null ? input.revision - 1 : Number(row.previous_revision);
-      const bodies = await tx.query<QueryResultRow & { revision: string; body: string | null; created_at: Date | string }>({
-        name: "page_result_bodies_v1",
-        text: `SELECT revision::text,body,created_at FROM data.page_revisions
+      const bodies = await queryRows<QueryResultRow & { revision: string; body: string | null; created_at: Date | string }>(
+        tx, "page_result_bodies_v1",
+        `SELECT revision::text,body,created_at FROM data.page_revisions
           WHERE space_id=$1 AND page_id=$2 AND revision IN ($3,$4) ORDER BY revision`,
-        values: [spaceId, pageId, from, input.revision], maxRows: 2 });
+        [spaceId, pageId, from, input.revision], 2);
       const head = bodies.find((item) => Number(item.revision) === input.revision);
       if (!head) return { recorded: true };
       const before = from < input.revision ? bodies.find((item) => Number(item.revision) === from) : undefined;
@@ -175,11 +221,11 @@ export class PostgresPageRepository extends PostgresPageDocumentRepository {
       const older = before ? (from === 1 ? canonicalPageMarkdown(before.body ?? "") : before.body ?? "") : "";
       const blockId = pageChangeGist(older, after).blockId;
       const block = blockId ? pageBlocks(after).find((item) => item.id === blockId) : undefined;
-      await tx.query({ name: "page_result_record_v1",
-        text: `INSERT INTO data.page_results (space_id,page_id,revision,kind,text,block_id,block_title,created_at)
+      await execQuery(tx, "page_result_record_v1",
+        `INSERT INTO data.page_results (space_id,page_id,revision,kind,text,block_id,block_title,created_at)
           VALUES ($1,$2,$3,$4,$5,$6,$7,$8) ON CONFLICT (space_id,page_id,revision) DO NOTHING`,
-        values: [spaceId, pageId, input.revision, result.kind, result.text, block?.id ?? null,
-          block ? block.title.slice(0, 300) || block.id : null, iso(head.created_at)], maxRows: 0 });
+        [spaceId, pageId, input.revision, result.kind, result.text, block?.id ?? null,
+          block ? block.title.slice(0, 300) || block.id : null, iso(head.created_at)]);
       return { recorded: true };
     });
   }
@@ -213,7 +259,7 @@ export class PostgresPageRepository extends PostgresPageDocumentRepository {
     limit?: number;
   }): Promise<Array<{ pageId: string; title: string; summary: string | null; updatedAt: string; headRevision: number }>> {
     const spaceId = bounded(input.spaceId, "spaceId");
-    if (input.principal.kind !== "user") throw new PageControlError("page_overview_human_only", 403);
+    if (input.principal.kind !== "user") throw pageErr("page_overview_human_only", 403);
     const sinceMs = Date.parse(input.sinceIso);
     const cutoffMs = Number.isFinite(sinceMs) ? sinceMs : 0;
     const limit = Math.max(1, Math.min(20, Math.trunc(input.limit ?? 8) || 8));
@@ -239,30 +285,29 @@ export class PostgresPageRepository extends PostgresPageDocumentRepository {
    * with how far they have seen them and which they have handled. It is a person's own: an Agent Run has none.
    */
   async overview(input: { requestId: string; spaceId: string; principal: PagePrincipal }): Promise<PageOverview> {
-    const spaceId = bounded(input.spaceId, "spaceId");
-    if (input.principal.kind !== "user") throw new PageControlError("page_overview_human_only", 403);
-    return this.readInSpace(bounded(input.requestId, "requestId"), "page.overview", spaceId, async (tx) => {
+    const { requestId, spaceId } = spaceScope(input);
+    if (input.principal.kind !== "user") throw pageErr("page_overview_human_only", 403);
+    return this.readInSpace(requestId, "page.overview", spaceId, async (tx) => {
       const actor = await pageActor(tx, spaceId, input.principal, false);
       const titles = new Map((await this.accessibleTree(tx, spaceId, actor)).map((row) => [row.page_id, row.title ?? UNNAMED_PAGE]));
-      const rows = titles.size === 0 ? [] : await tx.query<RevisionRow & { page_id: string; result_kind: PageResultKind;
-        text: string; block_id: string | null; block_title: string | null; result_at: Date | string }>({
-        name: "page_overview_results_v1",
-        text: `SELECT r.page_id,r.revision,r.kind AS result_kind,r.text,r.block_id,r.block_title,r.created_at AS result_at,
+      const rows = titles.size === 0 ? [] : await queryRows<RevisionRow & { page_id: string; result_kind: PageResultKind;
+        text: string; block_id: string | null; block_title: string | null; result_at: Date | string }>(
+        tx, "page_overview_results_v1",
+        `SELECT r.page_id,r.revision,r.kind AS result_kind,r.text,r.block_id,r.block_title,r.created_at AS result_at,
             v.kind,v.authors_json,v.conversation_ids,v.based_on_revision,v.created_at
           FROM data.page_results r
-            JOIN data.page_revisions v ON v.space_id=r.space_id AND v.page_id=r.page_id AND v.revision=r.revision
+          JOIN data.page_revisions v ON v.space_id=r.space_id AND v.page_id=r.page_id AND v.revision=r.revision
           WHERE r.space_id=$1 AND r.page_id=ANY($2::text[]) AND r.created_at > now() - make_interval(days => $3)
           ORDER BY r.created_at DESC, r.page_id LIMIT ${MAX_OVERVIEW_RESULTS}`,
-        values: [spaceId, [...titles.keys()], OVERVIEW_DAYS], maxRows: MAX_OVERVIEW_RESULTS });
-      const marks = await tx.query<QueryResultRow & { page_id: string; revision: string; conversation_id: string | null;
-        created_at: Date | string }>({ name: "page_overview_marks_v1",
-        text: `SELECT page_id,revision::text,conversation_id,created_at FROM data.page_result_marks
+        [spaceId, [...titles.keys()], OVERVIEW_DAYS], MAX_OVERVIEW_RESULTS);
+      const marks = await queryRows<QueryResultRow & { page_id: string; revision: string; conversation_id: string | null;
+        created_at: Date | string }>(tx, "page_overview_marks_v1",
+        `SELECT page_id,revision::text,conversation_id,created_at FROM data.page_result_marks
           WHERE space_id=$1 AND user_id=$2 AND created_at > now() - make_interval(days => $3)
           ORDER BY created_at DESC LIMIT ${MAX_OVERVIEW_RESULTS}`,
-        values: [spaceId, actor.userId, OVERVIEW_DAYS], maxRows: MAX_OVERVIEW_RESULTS });
-      const [seen] = await tx.query<QueryResultRow & { seen_at: Date | string }>({ name: "page_overview_seen_v1",
-        text: "SELECT seen_at FROM data.page_overview_reads WHERE space_id=$1 AND user_id=$2",
-        values: [spaceId, actor.userId], maxRows: 1 });
+        [spaceId, actor.userId, OVERVIEW_DAYS], MAX_OVERVIEW_RESULTS);
+      const seen = await queryOne<QueryResultRow & { seen_at: Date | string }>(tx, "page_overview_seen_v1",
+        "SELECT seen_at FROM data.page_overview_reads WHERE space_id=$1 AND user_id=$2", [spaceId, actor.userId]);
       const results: PageResult[] = rows.map((row) => {
         const { revision, authors, conversationIds } = revisionOf(row);
         return { pageId: row.page_id, title: titles.get(row.page_id) ?? UNNAMED_PAGE, revision, kind: row.result_kind, text: row.text,
@@ -278,20 +323,20 @@ export class PostgresPageRepository extends PostgresPageDocumentRepository {
   /** Moves how far this person has seen the Space's results forward to a time that has passed; it never moves back. */
   async markOverviewSeen(input: { requestId: string; spaceId: string; principal: PagePrincipal; through: string }):
     Promise<{ seenAt: string }> {
-    const spaceId = bounded(input.spaceId, "spaceId");
-    if (input.principal.kind !== "user") throw new PageControlError("page_overview_human_only", 403);
+    const { requestId, spaceId } = spaceScope(input);
+    if (input.principal.kind !== "user") throw pageErr("page_overview_human_only", 403);
     const through = typeof input.through === "string" ? Date.parse(input.through) : Number.NaN;
-    if (!Number.isFinite(through)) throw new PageControlError("invalid_request", 400, "through is invalid");
-    return this.inSpace(bounded(input.requestId, "requestId"), "page.overview.seen", spaceId, async (tx) => {
+    if (!Number.isFinite(through)) throw pageErr("invalid_request", 400, "through is invalid");
+    return this.inSpace(requestId, "page.overview.seen", spaceId, async (tx) => {
       const actor = await pageActor(tx, spaceId, input.principal, false);
-      const [stored] = await tx.query<QueryResultRow & { seen_at: Date | string }>({ name: "page_overview_mark_seen_v1",
-        text: `INSERT INTO data.page_overview_reads (space_id,user_id,seen_at,updated_at)
+      const stored = (await queryOne<QueryResultRow & { seen_at: Date | string }>(tx, "page_overview_mark_seen_v1",
+        `INSERT INTO data.page_overview_reads (space_id,user_id,seen_at,updated_at)
           VALUES ($1,$2,LEAST($3::timestamptz, now()),now())
           ON CONFLICT (space_id,user_id) DO UPDATE
             SET seen_at=GREATEST(data.page_overview_reads.seen_at, EXCLUDED.seen_at), updated_at=EXCLUDED.updated_at
           RETURNING seen_at`,
-        values: [spaceId, actor.userId, new Date(through).toISOString()], maxRows: 1 });
-      return { seenAt: iso(stored!.seen_at) };
+        [spaceId, actor.userId, new Date(through).toISOString()]))!;
+      return { seenAt: iso(stored.seen_at) };
     });
   }
 
@@ -301,24 +346,24 @@ export class PostgresPageRepository extends PostgresPageDocumentRepository {
    */
   async markResultHandled(input: { requestId: string; spaceId: string; principal: PagePrincipal; pageId: string;
     revision: number; conversationId?: string }): Promise<{ handled: true }> {
-    const spaceId = bounded(input.spaceId, "spaceId");
-    const pageId = bounded(input.pageId, "pageId");
-    if (input.principal.kind !== "user") throw new PageControlError("page_overview_human_only", 403);
+    const { requestId, spaceId, pageId } = pageScope(input);
+    if (input.principal.kind !== "user") throw pageErr("page_overview_human_only", 403);
     if (!Number.isSafeInteger(input.revision) || input.revision < 1) {
-      throw new PageControlError("invalid_request", 400, "revision is invalid");
+      throw pageErr("invalid_request", 400, "revision is invalid");
     }
     const conversationId = input.conversationId === undefined ? null : bounded(input.conversationId, "conversationId");
-    return this.inSpace(bounded(input.requestId, "requestId"), "page.overview.handled", spaceId, async (tx) => {
+    return this.inSpace(requestId, "page.overview.handled", spaceId, async (tx) => {
       const actor = await pageActor(tx, spaceId, input.principal, false);
       await this.page(tx, spaceId, actor, pageId, "read");
-      const marked = await tx.query({ name: "page_result_mark_v1",
-        text: `INSERT INTO data.page_result_marks (space_id,user_id,page_id,revision,conversation_id,created_at)
+      if (!(await queryOne(tx, "page_result_mark_v1",
+        `INSERT INTO data.page_result_marks (space_id,user_id,page_id,revision,conversation_id,created_at)
           SELECT $1,$2,$3,$4,$5,now() FROM data.page_results WHERE space_id=$1 AND page_id=$3 AND revision=$4
           ON CONFLICT (space_id,user_id,page_id,revision) DO UPDATE
             SET conversation_id=COALESCE(EXCLUDED.conversation_id, data.page_result_marks.conversation_id)
           RETURNING page_id`,
-        values: [spaceId, actor.userId, pageId, input.revision, conversationId], maxRows: 1 });
-      if (!marked.length) throw new PageControlError("page_result_not_found", 404);
+        [spaceId, actor.userId, pageId, input.revision, conversationId]))) {
+        throw pageErr("page_result_not_found", 404);
+      }
       return { handled: true };
     });
   }
@@ -329,22 +374,22 @@ export class PostgresPageRepository extends PostgresPageDocumentRepository {
    */
   async briefingSpans(input: { requestId: string; spaceId: string; principal: PagePrincipal; from: string; to: string }):
     Promise<PageBriefingSpan[]> {
-    const spaceId = bounded(input.spaceId, "spaceId");
-    if (input.principal.kind !== "user") throw new PageControlError("page_overview_human_only", 403);
+    const { requestId, spaceId } = spaceScope(input);
+    if (input.principal.kind !== "user") throw pageErr("page_overview_human_only", 403);
     const stretch = briefingStretch(input);
-    return this.readInSpace(bounded(input.requestId, "requestId"), "page.briefing.spans", spaceId, async (tx) => {
+    return this.readInSpace(requestId, "page.briefing.spans", spaceId, async (tx) => {
       const actor = await pageActor(tx, spaceId, input.principal, false);
       // Access alone: a title is read from a page's text, and only the pages that changed are named.
       const readable = (await this.accessibleTree(tx, spaceId, actor, [])).map((row) => row.page_id);
       if (readable.length === 0) return [];
       const spans = await briefingSpanRows(tx, spaceId, readable, stretch);
       if (spans.length === 0) return [];
-      const titles = new Map((await tx.query<QueryResultRow & { page_id: string; title: string | null }>({
-        name: "page_briefing_titles_v1",
-        text: `SELECT p.page_id, data.page_title(r.body) AS title FROM data.pages p
+      const titles = new Map((await queryRows<QueryResultRow & { page_id: string; title: string | null }>(
+        tx, "page_briefing_titles_v1",
+        `SELECT p.page_id, data.page_title(r.body) AS title FROM data.pages p
           JOIN data.page_revisions r ON r.space_id=p.space_id AND r.page_id=p.page_id AND r.revision=p.head_revision
           WHERE p.space_id=$1 AND p.page_id=ANY($2::text[]) LIMIT ${MAX_BRIEFING_PAGES}`,
-        values: [spaceId, spans.map((span) => span.page_id)], maxRows: MAX_BRIEFING_PAGES })).map((row) => [row.page_id, row.title]));
+        [spaceId, spans.map((span) => span.page_id)], MAX_BRIEFING_PAGES)).map((row) => [row.page_id, row.title]));
       return spans.map((span) => ({ pageId: span.page_id, title: resolvedPageTitle(titles.get(span.page_id)),
         fromRevision: Number(span.first) - 1, revision: Number(span.last), at: iso(span.at) }));
     });
@@ -361,11 +406,11 @@ export class PostgresPageRepository extends PostgresPageDocumentRepository {
     allowedPageIds?: readonly string[];
   }):
     Promise<{ changes: PageBriefingChange[]; standing: PageBriefingStanding[] }> {
-    const spaceId = bounded(input.spaceId, "spaceId");
-    if (input.principal.kind !== "user") throw new PageControlError("page_overview_human_only", 403);
+    const { requestId, spaceId } = spaceScope(input);
+    if (input.principal.kind !== "user") throw pageErr("page_overview_human_only", 403);
     const stretch = briefingStretch(input);
     const allowedSet = input.allowedPageIds ? new Set(input.allowedPageIds) : null;
-    return this.readInSpace(bounded(input.requestId, "requestId"), "page.briefing.changes", spaceId, async (tx) => {
+    return this.readInSpace(requestId, "page.briefing.changes", spaceId, async (tx) => {
       const actor = await pageActor(tx, spaceId, input.principal, false);
       const accessible = await this.accessibleTree(tx, spaceId, actor);
       const tree = new Map(
@@ -378,13 +423,13 @@ export class PostgresPageRepository extends PostgresPageDocumentRepository {
       // Both ends of every stretch in one read: the revision before it began, and its last.
       const ends = spans.flatMap((span) => [[span.page_id, Number(span.first) - 1], [span.page_id, Number(span.last)]] as const)
         .filter(([, revision]) => revision >= 1);
-      const bodies = await tx.query<QueryResultRow & { page_id: string; revision: string; body: string | null }>({
-        name: "page_briefing_bodies_v1",
-        text: `SELECT v.page_id, v.revision::text, v.body FROM data.page_revisions v
+      const bodies = await queryRows<QueryResultRow & { page_id: string; revision: string; body: string | null }>(
+        tx, "page_briefing_bodies_v1",
+        `SELECT v.page_id, v.revision::text, v.body FROM data.page_revisions v
           JOIN unnest($2::text[], $3::bigint[]) AS wanted(page_id, revision)
             ON wanted.page_id=v.page_id AND wanted.revision=v.revision
           WHERE v.space_id=$1 LIMIT ${MAX_BRIEFING_PAGES * 2}`,
-        values: [spaceId, ends.map(([pageId]) => pageId), ends.map(([, revision]) => revision)], maxRows: MAX_BRIEFING_PAGES * 2 });
+        [spaceId, ends.map(([pageId]) => pageId), ends.map(([, revision]) => revision)], MAX_BRIEFING_PAGES * 2);
       const body = new Map(bodies.map((row) => [`${row.page_id}:${row.revision}`, row.body ?? ""]));
       const path = (pageId: string): string[] => {
         const titles: string[] = [];
@@ -414,21 +459,20 @@ export class PostgresPageRepository extends PostgresPageDocumentRepository {
   async readBriefing(input: { requestId: string; spaceId: string; sourceHash: string; readerUserId: string; from: string;
     to: string }): Promise<{ briefing: { state: "running" | "done" | "failed"; body: unknown; startedAt: string; writtenAt: string } | null;
       earlier: { body: unknown; source: unknown; writtenAt: string } | null }> {
-    const spaceId = bounded(input.spaceId, "spaceId");
+    const { requestId, spaceId } = spaceScope(input);
     const readerUserId = bounded(input.readerUserId, "readerUserId");
-    return this.readInSpace(bounded(input.requestId, "requestId"), "page.briefing.read", spaceId, async (tx) => {
+    return this.readInSpace(requestId, "page.briefing.read", spaceId, async (tx) => {
       const sourceHash = briefingHash(input.sourceHash);
-      const [row] = await tx.query<QueryResultRow & { state: "running" | "done" | "failed"; body_json: unknown;
-        started_at: Date | string; updated_at: Date | string }>({ name: "page_briefing_read_v2",
-        text: "SELECT state,body_json,started_at,updated_at FROM data.page_briefings WHERE space_id=$1 AND source_hash=$2",
-        values: [spaceId, sourceHash], maxRows: 1 });
-      const [earlier] = row?.state === "done" ? [] : await tx.query<QueryResultRow & { body_json: unknown; source_json: unknown;
-        updated_at: Date | string }>({ name: "page_briefing_earlier_v3",
-        text: `SELECT body_json,source_json,updated_at FROM data.page_briefings
+      const row = await queryOne<QueryResultRow & { state: "running" | "done" | "failed"; body_json: unknown;
+        started_at: Date | string; updated_at: Date | string }>(tx, "page_briefing_read_v2",
+        "SELECT state,body_json,started_at,updated_at FROM data.page_briefings WHERE space_id=$1 AND source_hash=$2",
+        [spaceId, sourceHash]);
+      const earlier = row?.state === "done" ? undefined : await queryOne<QueryResultRow & { body_json: unknown; source_json: unknown;
+        updated_at: Date | string }>(tx, "page_briefing_earlier_v3",
+        `SELECT body_json,source_json,updated_at FROM data.page_briefings
           WHERE space_id=$1 AND reader_user_id=$2 AND stretch_to - stretch_from = $4::timestamptz - $3::timestamptz
-            AND stretch_to <= $4::timestamptz AND state='done' AND source_hash<>$5
-          ORDER BY updated_at DESC LIMIT 1`,
-        values: [spaceId, readerUserId, input.from, input.to, sourceHash], maxRows: 1 });
+            AND stretch_to <= $4::timestamptz AND state='done' AND source_hash<>$5 ORDER BY updated_at DESC LIMIT 1`,
+        [spaceId, readerUserId, input.from, input.to, sourceHash]);
       return { briefing: row ? { state: row.state, body: row.body_json, startedAt: iso(row.started_at), writtenAt: iso(row.updated_at) } : null,
         earlier: earlier ? { body: earlier.body_json, source: earlier.source_json, writtenAt: iso(earlier.updated_at) } : null };
     });
@@ -442,11 +486,11 @@ export class PostgresPageRepository extends PostgresPageDocumentRepository {
    */
   async startBriefing(input: { requestId: string; spaceId: string; sourceHash: string; source: unknown; staleAfterMs: number;
     retryAfterMs: number; readerUserId: string; from: string; to: string }): Promise<{ started: boolean }> {
-    const spaceId = bounded(input.spaceId, "spaceId");
+    const { requestId, spaceId } = spaceScope(input);
     const readerUserId = bounded(input.readerUserId, "readerUserId");
-    return this.inSpace(bounded(input.requestId, "requestId"), "page.briefing.start", spaceId, async (tx) => {
-      const rows = await tx.query({ name: "page_briefing_start_v3",
-        text: `INSERT INTO data.page_briefings (space_id,source_hash,state,source_json,reader_user_id,stretch_from,stretch_to)
+    return this.inSpace(requestId, "page.briefing.start", spaceId, async (tx) => ({
+      started: Boolean(await queryOne(tx, "page_briefing_start_v3",
+        `INSERT INTO data.page_briefings (space_id,source_hash,state,source_json,reader_user_id,stretch_from,stretch_to)
           VALUES ($1,$2,'running',$3::jsonb,$5,$6,$7)
           ON CONFLICT (space_id,source_hash) DO UPDATE
             SET state='running', body_json=NULL, source_json=EXCLUDED.source_json, started_at=clock_timestamp(),
@@ -458,24 +502,22 @@ export class PostgresPageRepository extends PostgresPageDocumentRepository {
               AND (data.page_briefings.attempts < $9
                 OR data.page_briefings.updated_at < clock_timestamp() - make_interval(secs => $8::double precision / 1000.0))
           RETURNING source_hash`,
-        values: [spaceId, briefingHash(input.sourceHash), JSON.stringify(input.source), input.staleAfterMs, readerUserId,
-          input.from, input.to, input.retryAfterMs, BRIEFING_ATTEMPTS], maxRows: 1 });
-      return { started: rows.length > 0 };
-    });
+        [spaceId, briefingHash(input.sourceHash), JSON.stringify(input.source), input.staleAfterMs, readerUserId,
+          input.from, input.to, input.retryAfterMs, BRIEFING_ATTEMPTS])),
+    }));
   }
 
   /** What a briefing's writer answered, or that it wrote nothing that can be shown (`body` null). */
   async recordBriefing(input: { requestId: string; spaceId: string; sourceHash: string; body: unknown | null }):
     Promise<{ recorded: boolean }> {
-    const spaceId = bounded(input.spaceId, "spaceId");
-    return this.inSpace(bounded(input.requestId, "requestId"), "page.briefing.record", spaceId, async (tx) => {
-      const rows = await tx.query({ name: "page_briefing_record_v1",
-        text: `UPDATE data.page_briefings SET state=$3, body_json=$4::jsonb, updated_at=clock_timestamp()
+    const { requestId, spaceId } = spaceScope(input);
+    return this.inSpace(requestId, "page.briefing.record", spaceId, async (tx) => ({
+      recorded: Boolean(await queryOne(tx, "page_briefing_record_v1",
+        `UPDATE data.page_briefings SET state=$3, body_json=$4::jsonb, updated_at=clock_timestamp()
           WHERE space_id=$1 AND source_hash=$2 AND state='running' RETURNING source_hash`,
-        values: [spaceId, briefingHash(input.sourceHash), input.body === null ? "failed" : "done",
-          input.body === null ? null : JSON.stringify(input.body)], maxRows: 1 });
-      return { recorded: rows.length > 0 };
-    });
+        [spaceId, briefingHash(input.sourceHash), input.body === null ? "failed" : "done",
+          input.body === null ? null : JSON.stringify(input.body)])),
+    }));
   }
 
   /**
@@ -485,18 +527,17 @@ export class PostgresPageRepository extends PostgresPageDocumentRepository {
    */
   async noteBriefingReader(input: { requestId: string; spaceId: string; userId: string; timeZone: string; behind: boolean }):
     Promise<void> {
-    const spaceId = bounded(input.spaceId, "spaceId");
+    const { requestId, spaceId } = spaceScope(input);
     const userId = bounded(input.userId, "userId");
     const timeZone = bounded(input.timeZone, "timeZone", 64);
-    await this.inSpace(bounded(input.requestId, "requestId"), "page.briefing.reader", spaceId, (tx) => tx.query({
-      name: "page_briefing_reader_note_v1",
-      text: `INSERT INTO data.page_briefing_readers AS r (space_id,user_id,time_zone,opened_at,due_at)
+    await this.inSpace(requestId, "page.briefing.reader", spaceId, (tx) => execQuery(tx, "page_briefing_reader_note_v1",
+      `INSERT INTO data.page_briefing_readers AS r (space_id,user_id,time_zone,opened_at,due_at)
         VALUES ($1,$2,$3,now(),CASE WHEN $4 THEN now() END)
         ON CONFLICT (space_id,user_id) DO UPDATE
           SET time_zone=EXCLUDED.time_zone, opened_at=EXCLUDED.opened_at, due_at=COALESCE(r.due_at, EXCLUDED.due_at)
           WHERE r.time_zone<>EXCLUDED.time_zone OR r.opened_at < now() - interval '10 minutes'
             OR (r.due_at IS NULL AND EXCLUDED.due_at IS NOT NULL)`,
-      values: [spaceId, userId, timeZone, input.behind], maxRows: 0 }));
+      [spaceId, userId, timeZone, input.behind]));
   }
 
   /**
@@ -504,12 +545,11 @@ export class PostgresPageRepository extends PostgresPageDocumentRepository {
    * are due already. One who has not opened the Overview for the week it covers is not written for.
    */
   async briefingsDue(input: { requestId: string; spaceId: string; at: string }): Promise<void> {
-    const spaceId = bounded(input.spaceId, "spaceId");
-    await this.inSpace(bounded(input.requestId, "requestId"), "page.briefing.due.set", spaceId, (tx) => tx.query({
-      name: "page_briefing_readers_due_v1",
-      text: `UPDATE data.page_briefing_readers SET due_at=$2
+    const { requestId, spaceId } = spaceScope(input);
+    await this.inSpace(requestId, "page.briefing.due.set", spaceId, (tx) => execQuery(tx, "page_briefing_readers_due_v1",
+      `UPDATE data.page_briefing_readers SET due_at=$2
         WHERE space_id=$1 AND due_at IS NULL AND opened_at > now() - make_interval(days => $3)`,
-      values: [spaceId, input.at, OVERVIEW_DAYS], maxRows: 0 }));
+      [spaceId, input.at, OVERVIEW_DAYS]));
   }
 
   /**
@@ -517,27 +557,24 @@ export class PostgresPageRepository extends PostgresPageDocumentRepository {
    * when they stopped reading the Overview and are left until they open it again.
    */
   async takeBriefingReader(input: { requestId: string; spaceId: string; userId: string }): Promise<PageBriefingReader | null> {
-    const spaceId = bounded(input.spaceId, "spaceId");
+    const { requestId, spaceId } = spaceScope(input);
     const userId = bounded(input.userId, "userId");
-    return this.inSpace(bounded(input.requestId, "requestId"), "page.briefing.reader.take", spaceId, async (tx) => {
-      const [taken] = await tx.query<QueryResultRow & { time_zone: string; reading: boolean }>({ name: "page_briefing_reader_take_v1",
-        text: `UPDATE data.page_briefing_readers SET due_at=NULL
-          WHERE space_id=$1 AND user_id=$2 AND due_at <= now()
+    return this.inSpace(requestId, "page.briefing.reader.take", spaceId, async (tx) => {
+      const taken = await queryOne<QueryResultRow & { time_zone: string; reading: boolean }>(tx, "page_briefing_reader_take_v1",
+        `UPDATE data.page_briefing_readers SET due_at=NULL WHERE space_id=$1 AND user_id=$2 AND due_at <= now()
           RETURNING time_zone, opened_at > now() - make_interval(days => $3) AS reading`,
-        values: [spaceId, userId, OVERVIEW_DAYS], maxRows: 1 });
+        [spaceId, userId, OVERVIEW_DAYS]);
       return taken?.reading ? { spaceId, userId, timeZone: taken.time_zone } : null;
     });
   }
 
   /** This reader's briefings are looked at again at `at`, or sooner when they are already due sooner. */
   async briefingReaderDueAt(input: { requestId: string; spaceId: string; userId: string; at: string }): Promise<void> {
-    const spaceId = bounded(input.spaceId, "spaceId");
+    const { requestId, spaceId } = spaceScope(input);
     const userId = bounded(input.userId, "userId");
-    await this.inSpace(bounded(input.requestId, "requestId"), "page.briefing.reader.due", spaceId, (tx) => tx.query({
-      name: "page_briefing_reader_due_v1",
-      text: `UPDATE data.page_briefing_readers SET due_at=LEAST(COALESCE(due_at, $3::timestamptz), $3::timestamptz)
-        WHERE space_id=$1 AND user_id=$2`,
-      values: [spaceId, userId, input.at], maxRows: 0 }));
+    await this.inSpace(requestId, "page.briefing.reader.due", spaceId, (tx) => execQuery(tx, "page_briefing_reader_due_v1",
+      `UPDATE data.page_briefing_readers SET due_at=LEAST(COALESCE(due_at, $3::timestamptz), $3::timestamptz)
+        WHERE space_id=$1 AND user_id=$2`, [spaceId, userId, input.at]));
   }
 
   /**
@@ -546,8 +583,8 @@ export class PostgresPageRepository extends PostgresPageDocumentRepository {
    */
   async dreamSnapshot(input: { requestId: string; spaceId: string; principal: PagePrincipal }):
     Promise<{ pages: SpaceDreamSnapshotPage[] }> {
-    const spaceId = bounded(input.spaceId, "spaceId");
-    return this.readInSpace(bounded(input.requestId, "requestId"), "page.dream.snapshot", spaceId, async (tx) => {
+    const { requestId, spaceId } = spaceScope(input);
+    return this.readInSpace(requestId, "page.dream.snapshot", spaceId, async (tx) => {
       const actor = await pageActor(tx, spaceId, input.principal, false);
       const tree = await this.accessibleTree(tx, spaceId, actor);
       const openRows = tree.filter((row) => openToEveryMember(tree, row.page_id));
@@ -557,16 +594,14 @@ export class PostgresPageRepository extends PostgresPageDocumentRepository {
         .sort((a, b) => Date.parse(iso(b.updated_at)) - Date.parse(iso(a.updated_at)))
         .slice(0, MAX_SPACE_DREAM_PAGES);
       const selectedIds = selected.map((row) => row.page_id);
-      const bodyRows = await tx.query<QueryResultRow & { page_id: string; char_len: number; preview: string }>({
-        name: "page_dream_snapshot_bodies_v1",
-        text: `SELECT p.page_id, char_length(r.body)::int AS char_len, left(r.body, 400) AS preview
+      const bodyRows = await queryRows<QueryResultRow & { page_id: string; char_len: number; preview: string }>(
+        tx, "page_dream_snapshot_bodies_v1",
+        `SELECT p.page_id, char_length(r.body)::int AS char_len, left(r.body, 400) AS preview
           FROM data.pages p
           JOIN data.page_revisions r
             ON r.space_id=p.space_id AND r.page_id=p.page_id AND r.revision=p.head_revision
           WHERE p.space_id=$1 AND p.page_id = ANY($2::text[])`,
-        values: [spaceId, selectedIds],
-        maxRows: MAX_SPACE_DREAM_PAGES,
-      });
+        [spaceId, selectedIds], MAX_SPACE_DREAM_PAGES);
       const bodyByPage = new Map(bodyRows.map((row) => [row.page_id, {
         charLength: Number(row.char_len) || 0,
         bodyPreview: typeof row.preview === "string" ? row.preview : "",
@@ -583,9 +618,9 @@ export class PostgresPageRepository extends PostgresPageDocumentRepository {
 
       // Terminal one-shot programs whose latest run for (page_id, page_name) is completed/failed
       // and whose fence is still on the Page (spent Memory noise; never flag re-run `running` blocks).
-      const terminalRows = await tx.query<QueryResultRow & { page_id: string; page_name: string }>({
-        name: "page_dream_snapshot_spent_norns_v2",
-        text: `SELECT latest.page_id, latest.page_name
+      const terminalRows = await queryRows<QueryResultRow & { page_id: string; page_name: string }>(
+        tx, "page_dream_snapshot_spent_norns_v2",
+        `SELECT latest.page_id, latest.page_name
           FROM (
             SELECT DISTINCT ON (p.page_id, p.page_name) p.page_id, p.page_name, p.state
             FROM data.norn_programs p
@@ -595,30 +630,25 @@ export class PostgresPageRepository extends PostgresPageDocumentRepository {
             ORDER BY p.page_id, p.page_name, p.created_at DESC, p.updated_at DESC
           ) latest
           WHERE latest.state IN ('completed','failed')`,
-        values: [spaceId, selectedIds],
-        maxRows: 500,
-      });
+        [spaceId, selectedIds], 500);
       const terminalByPage = new Map<string, string[]>();
       for (const row of terminalRows) {
         const pageId = String(row.page_id);
-        const name = String(row.page_name);
         const list = terminalByPage.get(pageId) ?? [];
-        list.push(name);
+        list.push(String(row.page_name));
         terminalByPage.set(pageId, list);
       }
       const spentBodyByPage = new Map<string, string>();
       const spentCandidateIds = [...terminalByPage.keys()];
       if (spentCandidateIds.length > 0) {
-        const spentBodyRows = await tx.query<QueryResultRow & { page_id: string; body: string }>({
-          name: "page_dream_snapshot_spent_bodies_v1",
-          text: `SELECT p.page_id, r.body
+        const spentBodyRows = await queryRows<QueryResultRow & { page_id: string; body: string }>(
+          tx, "page_dream_snapshot_spent_bodies_v1",
+          `SELECT p.page_id, r.body
             FROM data.pages p
             JOIN data.page_revisions r
               ON r.space_id=p.space_id AND r.page_id=p.page_id AND r.revision=p.head_revision
             WHERE p.space_id=$1 AND p.page_id = ANY($2::text[])`,
-          values: [spaceId, spentCandidateIds],
-          maxRows: MAX_SPACE_DREAM_PAGES,
-        });
+          [spaceId, spentCandidateIds], MAX_SPACE_DREAM_PAGES);
         for (const row of spentBodyRows) {
           if (typeof row.body === "string") spentBodyByPage.set(row.page_id, row.body);
         }
@@ -729,16 +759,14 @@ export class PostgresPageRepository extends PostgresPageDocumentRepository {
    */
   async readState(input: { requestId: string; spaceId: string; pageId: string; principal: PagePrincipal }):
     Promise<{ revision: number | null }> {
-    const spaceId = bounded(input.spaceId, "spaceId");
-    const pageId = bounded(input.pageId, "pageId");
-    if (input.principal.kind !== "user") throw new PageControlError("page_read_state_human_only", 403);
-    return this.readInSpace(bounded(input.requestId, "requestId"), "page.read_state", spaceId, async (tx) => {
+    const { requestId, spaceId, pageId } = pageScope(input);
+    if (input.principal.kind !== "user") throw pageErr("page_read_state_human_only", 403);
+    return this.readInSpace(requestId, "page.read_state", spaceId, async (tx) => {
       const actor = await pageActor(tx, spaceId, input.principal, false);
       await this.page(tx, spaceId, actor, pageId, "read");
-      const row = (await tx.query<QueryResultRow & { revision: string }>({
-        name: "page_read_state_v3",
-        text: "SELECT revision::text FROM data.page_reads WHERE space_id=$1 AND page_id=$2 AND user_id=$3",
-        values: [spaceId, pageId, actor.userId], maxRows: 1 }))[0];
+      const row = await queryOne<QueryResultRow & { revision: string }>(tx, "page_read_state_v3",
+        "SELECT revision::text FROM data.page_reads WHERE space_id=$1 AND page_id=$2 AND user_id=$3",
+        [spaceId, pageId, actor.userId]);
       return { revision: row ? Number(row.revision) : null };
     });
   }
@@ -746,25 +774,24 @@ export class PostgresPageRepository extends PostgresPageDocumentRepository {
   /** Moves how far this person has read a page forward to a revision the page has; it never moves back. */
   async markRead(input: { requestId: string; spaceId: string; pageId: string; principal: PagePrincipal;
     revision: number }): Promise<{ revision: number }> {
-    const spaceId = bounded(input.spaceId, "spaceId");
-    const pageId = bounded(input.pageId, "pageId");
-    if (input.principal.kind !== "user") throw new PageControlError("page_read_state_human_only", 403);
+    const { requestId, spaceId, pageId } = pageScope(input);
+    if (input.principal.kind !== "user") throw pageErr("page_read_state_human_only", 403);
     if (!Number.isSafeInteger(input.revision) || input.revision < 1) {
-      throw new PageControlError("invalid_request", 400, "revision is invalid");
+      throw pageErr("invalid_request", 400, "revision is invalid");
     }
-    return this.inSpace(bounded(input.requestId, "requestId"), "page.mark_read", spaceId, async (tx) => {
+    return this.inSpace(requestId, "page.mark_read", spaceId, async (tx) => {
       const actor = await pageActor(tx, spaceId, input.principal, false);
       const row = await this.page(tx, spaceId, actor, pageId, "read");
       const revision = Math.min(input.revision, Number(row.head_revision));
-      const stored = (await tx.query<QueryResultRow & { revision: string }>({ name: "page_mark_read_v3",
-        text: `INSERT INTO data.page_reads (space_id,page_id,user_id,revision,updated_at)
+      const stored = (await queryOne<QueryResultRow & { revision: string }>(tx, "page_mark_read_v3",
+        `INSERT INTO data.page_reads (space_id,page_id,user_id,revision,updated_at)
           VALUES ($1,$2,$3,$4,now())
           ON CONFLICT (space_id,page_id,user_id) DO UPDATE
             SET revision=GREATEST(data.page_reads.revision, EXCLUDED.revision),
               updated_at=CASE WHEN EXCLUDED.revision > data.page_reads.revision
                 THEN EXCLUDED.updated_at ELSE data.page_reads.updated_at END
           RETURNING revision::text`,
-        values: [spaceId, pageId, actor.userId, revision], maxRows: 1 }))[0]!;
+        [spaceId, pageId, actor.userId, revision]))!;
       return { revision: Number(stored.revision) };
     });
   }
@@ -784,19 +811,17 @@ export class PostgresPageRepository extends PostgresPageDocumentRepository {
       published: boolean;
       blockId?: string;
     } | null> {
-    const spaceId = bounded(input.spaceId, "spaceId");
-    const pageId = bounded(input.pageId, "pageId");
-    const requestId = bounded(input.requestId, "requestId");
+    const { requestId, spaceId, pageId } = pageScope(input);
     const result = await this.inSpace(requestId, "page.pull_request", spaceId, async (tx) => {
-      const space = await tx.query<QueryResultRow & { owner_user_id: string }>({
-        name: "page_pull_request_space_v1", text: "SELECT owner_user_id FROM data.spaces WHERE space_id=$1",
-        values: [spaceId], maxRows: 1 });
-      if (!space[0]) return null;
-      const pages = await tx.query<QueryResultRow & Pick<PageRow, "page_id" | "parent_page_id" | "access_mode" | "title" | "storage_mode" | "public_id" | "public_slug" | "published_at">>({
-        name: "page_pull_request_tree_v4",
-        text: `SELECT p.page_id,p.parent_page_id,p.access_mode,p.storage_mode,p.public_id,p.public_slug,p.published_at,data.page_title(r.body) AS title
+      const space = await queryOne<QueryResultRow & { owner_user_id: string }>(tx, "page_pull_request_space_v1",
+        "SELECT owner_user_id FROM data.spaces WHERE space_id=$1", [spaceId]);
+      if (!space) return null;
+      type PullRequestPageRow = QueryResultRow & Pick<PageRow,
+        "page_id" | "parent_page_id" | "access_mode" | "title" | "storage_mode" | "public_id" | "public_slug" | "published_at">;
+      const pages = await queryRows<PullRequestPageRow>(tx, "page_pull_request_tree_v4",
+        `SELECT p.page_id,p.parent_page_id,p.access_mode,p.storage_mode,p.public_id,p.public_slug,p.published_at,data.page_title(r.body) AS title
           FROM data.pages p ${HEAD_REVISION} WHERE p.space_id=$1
-          ORDER BY p.page_id LIMIT ${MAX_PAGES + 1}`, values: [spaceId], maxRows: MAX_PAGES + 1 });
+          ORDER BY p.page_id LIMIT ${MAX_PAGES + 1}`, [spaceId], MAX_PAGES + 1);
       const page = pages.find((row) => row.page_id === pageId);
       let resolvedBlockId = input.blockId;
       let body: string | null = null;
@@ -810,12 +835,8 @@ export class PostgresPageRepository extends PostgresPageDocumentRepository {
         if (page.storage_mode === "blocks") {
           body = await assemblePageHeadBody(tx, spaceId, pageId);
         } else {
-          const [rev] = await tx.query<QueryResultRow & { body: string | null }>({
-            name: "page_pull_request_head_body_v1",
-            text: `SELECT r.body FROM data.pages p ${HEAD_REVISION} WHERE p.space_id=$1 AND p.page_id=$2 LIMIT 1`,
-            values: [spaceId, pageId],
-            maxRows: 1,
-          });
+          const rev = await queryOne<QueryResultRow & { body: string | null }>(tx, "page_pull_request_head_body_v1",
+            `SELECT r.body FROM data.pages p ${HEAD_REVISION} WHERE p.space_id=$1 AND p.page_id=$2 LIMIT 1`, [spaceId, pageId]);
           body = rev?.body ?? null;
         }
         if (body !== null && resolvedBlockId && resolvedBlockId.startsWith("section:")) {
@@ -827,7 +848,7 @@ export class PostgresPageRepository extends PostgresPageDocumentRepository {
         : null;
       const restricted = !openToEveryMember(pages, pageId);
       return {
-        spaceOwnerUserId: space[0].owner_user_id,
+        spaceOwnerUserId: space.owner_user_id,
         pageTitle,
         restricted,
         publicId: page?.public_id ?? null,
@@ -861,26 +882,24 @@ export class PostgresPageRepository extends PostgresPageDocumentRepository {
     return this.readInSpace(bounded(input.requestId, "requestId"), "page.git.view", spaceId, async (tx) => {
       const actor = await pageActor(tx, spaceId, input.principal, false);
       const readable = await this.accessibleTree(tx, spaceId, actor);
-      const rows = readable.length === 0 ? [] : await tx.query<RevisionRow & { page_id: string }>({
-        name: "page_git_revisions_v1",
-        text: `SELECT page_id,revision,kind,body,authors_json,conversation_ids,based_on_revision,created_at
-          FROM data.page_revisions WHERE space_id=$1 AND page_id = ANY($2::text[])
+      const rows = readable.length === 0 ? [] : await queryRows<RevisionRow & { page_id: string }>(
+        tx, "page_git_revisions_v1",
+        `SELECT page_id,${REVISION_FULL_COLUMNS} FROM data.page_revisions
+          WHERE space_id=$1 AND page_id = ANY($2::text[])
           ORDER BY created_at, page_id, revision LIMIT ${MAX_GIT_REVISIONS + 1}`,
-        values: [spaceId, readable.map((row) => row.page_id)], maxRows: MAX_GIT_REVISIONS + 1,
-      });
+        [spaceId, readable.map((row) => row.page_id)], MAX_GIT_REVISIONS + 1);
       if (rows.length > MAX_GIT_REVISIONS) {
-        throw new PageControlError("page_history_too_large", 409, "This Space's page history is too long to serve as git");
+        throw pageErr("page_history_too_large", 409, "This Space's page history is too long to serve as git");
       }
       const blockPageIds = readable.filter((row) => row.storage_mode === "blocks").map((row) => row.page_id);
       const assembledBodies = blockPageIds.length > 0
         ? await assemblePageRevisionsBatch(tx, { spaceId, pageIds: blockPageIds })
         : new Map<string, string>();
-      const space = await tx.query<QueryResultRow & { name: string }>({
-        name: "page_git_space_v1", text: "SELECT name FROM data.spaces WHERE space_id=$1", values: [spaceId], maxRows: 1,
-      });
-      if (!space[0]) throw new PageControlError("space_not_found", 404);
+      const space = await queryOne<QueryResultRow & { name: string }>(
+        tx, "page_git_space_v1", "SELECT name FROM data.spaces WHERE space_id=$1", [spaceId]);
+      if (!space) throw pageErr("space_not_found", 404);
       return {
-        spaceName: space[0].name,
+        spaceName: space.name,
         pages: readable.map((row) => ({ pageId: row.page_id, parentPageId: row.parent_page_id,
           title: row.title ?? UNNAMED_PAGE, position: row.position })),
         revisions: rows.map((row) => {
@@ -900,32 +919,22 @@ export class PostgresPageRepository extends PostgresPageDocumentRepository {
    */
   async publicRead(input: { requestId: string; spaceId: string; pageId: string }):
     Promise<{ page: PublicPage; etag: string; canonicalSegment: string }> {
-    const requestId = bounded(input.requestId, "requestId");
-    const spaceId = bounded(input.spaceId, "spaceId");
-    const pageId = bounded(input.pageId, "pageId");
+    const { requestId, spaceId, pageId } = pageScope(input);
     const snapshot = await this.readInSpace(requestId, "page.public.read", spaceId, async (tx) => {
       const target = await loadPublicTargetRow(tx, spaceId, pageId, true, MAX_DEPTH);
-      if (!target) throw new PageControlError("page_not_found", 404);
-      const children = await tx.query<QueryResultRow & {
-        page_id: string;
-        title: string | null;
-        has_mirrored_body: boolean;
-        storage_mode: "legacy" | "blocks" | null;
-        public_id: string | null;
-        public_slug: string | null;
-        version: string | number;
-        head_revision: string | number;
-      }>({
-        name: "page_public_read_children_v1",
-        text: `SELECT p.page_id, data.page_title(r.body) AS title,
+      if (!target) throw pageErr("page_not_found", 404);
+      const children = await queryRows<QueryResultRow & {
+        page_id: string; title: string | null; has_mirrored_body: boolean; storage_mode: "legacy" | "blocks" | null;
+        public_id: string | null; public_slug: string | null; version: string | number; head_revision: string | number;
+      }>(tx, "page_public_read_children_v1",
+        `SELECT p.page_id, data.page_title(r.body) AS title,
             COALESCE(r.body <> '', false) AS has_mirrored_body,
             p.storage_mode, p.public_id, p.public_slug, p.version, p.head_revision
           FROM data.pages p ${HEAD_REVISION}
           WHERE p.space_id=$1 AND p.parent_page_id=$2
             AND p.published_at IS NOT NULL AND p.access_mode='open'
           ORDER BY p.position, p.page_id LIMIT ${MAX_PAGES + 1}`,
-        values: [spaceId, pageId], maxRows: MAX_PAGES + 1,
-      });
+        [spaceId, pageId], MAX_PAGES + 1);
       const body = target.storage_mode === "blocks" && !target.body
         ? await assemblePageHeadBody(tx, spaceId, pageId)
         : (target.body ?? "");
@@ -983,26 +992,7 @@ export class PostgresPageRepository extends PostgresPageDocumentRepository {
       };
     });
     const { page, version, childMeta } = snapshot;
-    const missingPageIds = [
-      ...(!page.publicId ? [pageId] : []),
-      ...page.children.filter((child) => !child.publicId).map((child) => child.pageId),
-    ];
-    if (missingPageIds.length > 0) {
-      const minted = await this.ensurePagePublicIds(requestId, spaceId, missingPageIds);
-      if (!page.publicId) {
-        page.publicId = minted.get(pageId) ?? await this.ensurePagePublicId(requestId, spaceId, pageId);
-      }
-      for (const child of page.children) {
-        if (!child.publicId) {
-          const assigned = minted.get(child.pageId);
-          if (assigned) {
-            child.publicId = assigned;
-            const meta = childMeta.find((entry) => entry.pageId === child.pageId);
-            if (meta) meta.publicId = assigned;
-          }
-        }
-      }
-    }
+    await this.backfillPublicPageIds(requestId, spaceId, pageId, page, childMeta, true);
     const etag = await buildPublicPageEtag({
       publicId: page.publicId ?? null,
       publicSlug: page.publicSlug ?? null,
@@ -1058,15 +1048,10 @@ export class PostgresPageRepository extends PostgresPageDocumentRepository {
     onResolved?: (route: PublicShareRoute) => void;
   }): Promise<{ page: PublicPage; etag: string; canonicalSegment: string }> {
     const requestId = bounded(input.requestId, "requestId");
-    const route = await this.publicShareRoutes.resolve(
-      { requestId, operation: "page.public.resolve" },
-      "page",
-      input.publicId,
-    );
-    if (!route) throw new PageControlError("page_not_found", 404);
+    const route = await this.resolvePublicRoute(requestId, "page.public.resolve", input.publicId);
     input.onResolved?.(route);
     const result = await this.publicRead({ requestId, spaceId: route.spaceId, pageId: route.targetId });
-    if (result.page.publicId !== route.publicId) throw new PageControlError("page_not_found", 404);
+    if (result.page.publicId !== route.publicId) throw pageErr("page_not_found", 404);
     return result;
   }
 
@@ -1077,32 +1062,18 @@ export class PostgresPageRepository extends PostgresPageDocumentRepository {
    */
   async publicHeadByPublicId(input: { requestId: string; publicId: string }): Promise<PublicShareHead> {
     const requestId = bounded(input.requestId, "requestId");
-    const route = await this.publicShareRoutes.resolve(
-      { requestId, operation: "page.public.head.resolve" },
-      "page",
-      input.publicId,
-    );
-    if (!route) throw new PageControlError("page_not_found", 404);
+    const route = await this.resolvePublicRoute(requestId, "page.public.head.resolve", input.publicId);
     return this.readInSpace(requestId, "page.public.head", route.spaceId, async (tx) => {
       const target = await loadPublicTargetRow(tx, route.spaceId, route.targetId, false, MAX_DEPTH);
-      if (!target || target.public_id !== route.publicId) {
-        throw new PageControlError("page_not_found", 404);
-      }
-      const children = await tx.query<QueryResultRow & {
-        page_id: string;
-        public_id: string | null;
-        public_slug: string | null;
-        version: string | number;
-        head_revision: string | number;
-      }>({
-        name: "page_public_head_children_v1",
-        text: `SELECT page_id, public_id, public_slug, version, head_revision
-          FROM data.pages
-          WHERE space_id=$1 AND parent_page_id=$2
-            AND published_at IS NOT NULL AND access_mode='open'
+      if (!target || target.public_id !== route.publicId) throw pageErr("page_not_found", 404);
+      const children = await queryRows<QueryResultRow & {
+        page_id: string; public_id: string | null; public_slug: string | null;
+        version: string | number; head_revision: string | number;
+      }>(tx, "page_public_head_children_v1",
+        `SELECT page_id, public_id, public_slug, version, head_revision FROM data.pages
+          WHERE space_id=$1 AND parent_page_id=$2 AND published_at IS NOT NULL AND access_mode='open'
           ORDER BY position, page_id LIMIT ${MAX_PAGES + 1}`,
-        values: [route.spaceId, route.targetId], maxRows: MAX_PAGES + 1,
-      });
+        [route.spaceId, route.targetId], MAX_PAGES + 1);
       let title = target.title;
       if (!title && target.storage_mode === "blocks" && !target.has_mirrored_body) {
         const body = await assemblePageHeadBody(tx, route.spaceId, route.targetId);
@@ -1123,29 +1094,20 @@ export class PostgresPageRepository extends PostgresPageDocumentRepository {
         children: mapPublicChildMeta(children),
       });
       const canonicalSegment = canonicalPublicShareSegment({
-        publicId: target.public_id,
-        publicSlug: target.public_slug ?? null,
-        title: resolvedTitle,
+        publicId: target.public_id, publicSlug: target.public_slug ?? null, title: resolvedTitle,
       });
       return { publicId: target.public_id, canonicalSegment, etag };
     });
   }
 
   private async resolvePublicHistoryRoute(
-    requestId: string,
-    publicId: string,
-    operation: string,
+    requestId: string, publicId: string, operation: string,
   ): Promise<PublicShareRoute> {
-    const route = await this.publicShareRoutes.resolve(
-      { requestId, operation: `${operation}.resolve` },
-      "page",
-      publicId,
-    );
-    if (!route) throw new PageControlError("page_not_found", 404);
+    const route = await this.resolvePublicRoute(requestId, `${operation}.resolve`, publicId);
     await this.readInSpace(requestId, `${operation}.gate`, route.spaceId, async (tx) => {
       const row = await loadPublicTargetRow(tx, route.spaceId, route.targetId, false, MAX_DEPTH);
       if (!row || row.public_id !== route.publicId || row.public_history_enabled !== true) {
-        throw new PageControlError("page_not_found", 404);
+        throw pageErr("page_not_found", 404);
       }
     });
     return route;
@@ -1161,7 +1123,7 @@ export class PostgresPageRepository extends PostgresPageDocumentRepository {
     return this.readInSpace(requestId, operation, spaceId, async (tx) => {
       const target = await loadPublicTargetRow(tx, spaceId, pageId, false, MAX_DEPTH);
       if (!target || target.public_history_enabled !== true) {
-        throw new PageControlError("page_not_found", 404);
+        throw pageErr("page_not_found", 404);
       }
       return reader(tx, target);
     });
@@ -1179,22 +1141,17 @@ export class PostgresPageRepository extends PostgresPageDocumentRepository {
     before?: number;
     limit?: number;
   }): Promise<{ headRevision: number; revisions: PageRevision[] }> {
-    const requestId = bounded(input.requestId, "requestId");
-    const spaceId = bounded(input.spaceId, "spaceId");
-    const pageId = bounded(input.pageId, "pageId");
+    const { requestId, spaceId, pageId } = pageScope(input);
     const limit = Math.min(Math.max(Math.trunc(input.limit ?? 50), 1), MAX_HISTORY);
     return this.readPublicHistoryTarget(requestId, "page.public.history", spaceId, pageId, async (tx, target) => {
-      const rows = await tx.query<RevisionRow>({
-        name: "page_public_history_v1",
-        text: `SELECT revision,kind,authors_json,based_on_revision,created_at
+      const rows = await queryRows<RevisionRow>(tx, "page_public_history_v1",
+        `SELECT revision,kind,authors_json,based_on_revision,created_at
           FROM data.page_revisions
           WHERE space_id=$1 AND page_id=$2
             AND kind <> 'suggestion'
             AND ($3::bigint IS NULL OR revision < $3)
           ORDER BY revision DESC LIMIT ${limit}`,
-        values: [spaceId, pageId, input.before ?? null],
-        maxRows: limit,
-      });
+        [spaceId, pageId, input.before ?? null], limit);
       return {
         headRevision: Number(target.head_revision),
         revisions: rows.map((row) => ({
@@ -1231,24 +1188,19 @@ export class PostgresPageRepository extends PostgresPageDocumentRepository {
     pageId: string;
     revision: number;
   }): Promise<{ revision: number; body: string; createdAt: string }> {
-    const requestId = bounded(input.requestId, "requestId");
-    const spaceId = bounded(input.spaceId, "spaceId");
-    const pageId = bounded(input.pageId, "pageId");
+    const { requestId, spaceId, pageId } = pageScope(input);
     const revision = Math.trunc(input.revision);
     if (!Number.isSafeInteger(revision) || revision < 1) {
-      throw new PageControlError("invalid_request", 400, "revision must be a positive integer");
+      throw pageErr("invalid_request", 400, "revision must be a positive integer");
     }
     return this.readPublicHistoryTarget(requestId, "page.public.revision", spaceId, pageId, async (tx, target) => {
-      const [rev] = await tx.query<RevisionRow>({
-        name: "page_public_revision_read_v1",
-        text: `SELECT revision,kind,body,created_at
+      const rev = await queryOne<RevisionRow>(tx, "page_public_revision_read_v1",
+        `SELECT revision,kind,body,created_at
           FROM data.page_revisions
           WHERE space_id=$1 AND page_id=$2 AND revision=$3 AND kind <> 'suggestion'
           LIMIT 1`,
-        values: [spaceId, pageId, revision],
-        maxRows: 1,
-      });
-      if (!rev) throw new PageControlError("page_not_found", 404);
+        [spaceId, pageId, revision]);
+      if (!rev) throw pageErr("page_not_found", 404);
       let body = rev.body ?? "";
       if (target.storage_mode === "blocks") {
         if (revision === Number(target.head_revision)) {
@@ -1291,93 +1243,50 @@ export class PostgresPageRepository extends PostgresPageDocumentRepository {
     /** Whether a guest's read is recorded on the share: the page is, a file it shows is not. */
     record?: boolean }):
     Promise<{ page: PublicPage; audience: PageReaderAudience }> {
-    const requestId = bounded(input.requestId, "requestId");
-    const spaceId = bounded(input.spaceId, "spaceId");
-    const pageId = bounded(input.pageId, "pageId");
+    const { requestId, spaceId, pageId } = pageScope(input);
     const userId = bounded(input.userId, "userId");
     const email = guestEmail(input.email);
     const result = await this.inSpace(requestId, "page.shared.read", spaceId, async (tx) => {
       const rows = await readerTree(tx, spaceId);
-      const member = (await tx.query<QueryResultRow & { role: Actor["role"] }>({
-        name: "page_reader_member_v1",
-        text: "SELECT role FROM data.space_members WHERE space_id=$1 AND user_id=$2 LIMIT 1",
-        values: [spaceId, userId], maxRows: 1,
-      }))[0];
+      const member = await queryOne<QueryResultRow & { role: Actor["role"] }>(tx, "page_reader_member_v1",
+        "SELECT role FROM data.space_members WHERE space_id=$1 AND user_id=$2 LIMIT 1", [spaceId, userId]);
       const memberReads = new Set(member ? (await this.accessibleTree(tx, spaceId,
         { userId, role: member.role, isAgent: false, author: { kind: "user", id: userId, label: "" } }, [pageId]))
         .map((row) => row.page_id) : []);
-      const guestOf = email ? new Set((await tx.query<QueryResultRow & { page_id: string }>({
-        name: "page_reader_guest_v1",
-        text: "SELECT page_id FROM data.page_guests WHERE space_id=$1 AND email=$2",
-        values: [spaceId, email], maxRows: MAX_PAGES,
-      })).map((row) => row.page_id)) : new Set<string>();
+      const guestOf = await this.guestPageIds(tx, spaceId, email);
       const shared = (id: string) => sharedThrough(rows, id, guestOf);
       const visible = (id: string) => isPublic(rows, id) || memberReads.has(id) || shared(id) !== null;
       const audience: PageReaderAudience | null = isPublic(rows, pageId) ? "public"
         : memberReads.has(pageId) ? "member" : shared(pageId) !== null ? "guest" : null;
-      if (!audience) throw new PageControlError("page_not_found", 404);
+      if (!audience) throw pageErr("page_not_found", 404);
       if (audience === "guest" && input.record !== false) {
-        await tx.query({
-          name: "page_guest_opened_v1",
-          text: "UPDATE data.page_guests SET opened_at=now() WHERE space_id=$1 AND page_id=$2 AND email=$3",
-          values: [spaceId, shared(pageId), email], maxRows: 0,
-        });
+        await execQuery(tx, "page_guest_opened_v1",
+          "UPDATE data.page_guests SET opened_at=now() WHERE space_id=$1 AND page_id=$2 AND email=$3",
+          [spaceId, shared(pageId), email]);
       }
       return { page: await readerPage(tx, spaceId, pageId, rows, visible), audience };
     });
-    const missingPageIds = [
-      ...(!result.page.publicId ? [pageId] : []),
-      ...result.page.children.filter((child) => !child.publicId).map((child) => child.pageId),
-    ];
-    if (missingPageIds.length > 0) {
-      try {
-        const minted = await this.ensurePagePublicIds(requestId, spaceId, missingPageIds);
-        if (!result.page.publicId) {
-          const assigned = minted.get(pageId);
-          if (assigned) result.page.publicId = assigned;
-        }
-        for (const child of result.page.children) {
-          if (!child.publicId) {
-            const assigned = minted.get(child.pageId);
-            if (assigned) child.publicId = assigned;
-          }
-        }
-      } catch {
-        // Non-fatal fallback when write is unavailable.
-      }
+    try {
+      await this.backfillPublicPageIds(requestId, spaceId, pageId, result.page);
+    } catch {
+      // Non-fatal fallback when write is unavailable.
     }
     return result;
   }
 
   async sharedReadByPublicId(input: {
-    requestId: string;
-    publicId: string;
-    userId: string;
-    email: string;
-    record?: boolean;
+    requestId: string; publicId: string; userId: string; email: string; record?: boolean;
   }): Promise<{ page: PublicPage; audience: PageReaderAudience }> {
     const requestId = bounded(input.requestId, "requestId");
-    const route = await this.publicShareRoutes.resolve(
-      { requestId, operation: "page.shared.resolve" },
-      "page",
-      input.publicId,
-    );
-    if (!route) throw new PageControlError("page_not_found", 404);
+    const route = await this.resolvePublicRoute(requestId, "page.shared.resolve", input.publicId);
     const result = await this.sharedRead({
-      requestId,
-      spaceId: route.spaceId,
-      pageId: route.targetId,
-      userId: input.userId,
-      email: input.email,
-      record: input.record,
+      requestId, spaceId: route.spaceId, pageId: route.targetId,
+      userId: input.userId, email: input.email, record: input.record,
     });
     if (result.page.publicId && result.page.publicId !== route.publicId) {
-      throw new PageControlError("page_not_found", 404);
+      throw pageErr("page_not_found", 404);
     }
-    return {
-      ...result,
-      page: { ...result.page, publicId: route.publicId },
-    };
+    return { ...result, page: { ...result.page, publicId: route.publicId } };
   }
 
   /**
@@ -1386,77 +1295,37 @@ export class PostgresPageRepository extends PostgresPageDocumentRepository {
    * Missing and unauthorized pages both throw 404 so existence is never leaked.
    */
   async resolveByPublicId(input: {
-    requestId: string;
-    publicId: string;
-    principal: PagePrincipal;
-    email?: string;
+    requestId: string; publicId: string; principal: PagePrincipal; email?: string;
   }): Promise<ShareResolveResult> {
     const requestId = bounded(input.requestId, "requestId");
-    const route = await this.publicShareRoutes.resolve(
-      { requestId, operation: "page.resolve" },
-      "page",
-      input.publicId,
-    );
-    if (!route) throw new PageControlError("page_not_found", 404);
+    const route = await this.resolvePublicRoute(requestId, "page.resolve", input.publicId);
     const email = input.email ? guestEmail(input.email) : null;
     return this.readInSpace(requestId, "page.resolve.target", route.spaceId, async (tx) => {
       const rows = await readerTree(tx, route.spaceId);
       const target = rows.find((row) => row.page_id === route.targetId);
       if (!target || (target.public_id && target.public_id !== route.publicId)) {
-        throw new PageControlError("page_not_found", 404);
+        throw pageErr("page_not_found", 404);
       }
       const published = isPublic(rows, route.targetId);
+      const shareResult = (audience: PageReaderAudience, isPub = published): ShareResolveResult => ({
+        kind: "page", spaceId: route.spaceId, targetId: route.targetId,
+        publicId: route.publicId, publicSlug: target.public_slug ?? null, published: isPub, audience,
+      });
       let isMemberReader = false;
       try {
         const actor = await pageActor(tx, route.spaceId, input.principal, false);
         const accessible = await this.accessibleTree(tx, route.spaceId, actor, [route.targetId], [route.targetId]);
         isMemberReader = accessible.some((row) => row.page_id === route.targetId);
       } catch (error) {
-        if (!(error instanceof PageControlError && (error.status === 403 || error.status === 404))) {
-          throw error;
-        }
+        if (!(error instanceof PageControlError && (error.status === 403 || error.status === 404))) throw error;
       }
-      if (isMemberReader) {
-        return {
-          kind: "page",
-          spaceId: route.spaceId,
-          targetId: route.targetId,
-          publicId: route.publicId,
-          publicSlug: target.public_slug ?? null,
-          published,
-          audience: "member",
-        };
-      }
+      if (isMemberReader) return shareResult("member");
       if (input.principal.kind === "user" && email) {
-        const guestOf = new Set((await tx.query<QueryResultRow & { page_id: string }>({
-          name: "page_reader_guest_v1",
-          text: "SELECT page_id FROM data.page_guests WHERE space_id=$1 AND email=$2",
-          values: [route.spaceId, email], maxRows: MAX_PAGES,
-        })).map((row) => row.page_id));
-        if (sharedThrough(rows, route.targetId, guestOf) !== null) {
-          return {
-            kind: "page",
-            spaceId: route.spaceId,
-            targetId: route.targetId,
-            publicId: route.publicId,
-            publicSlug: target.public_slug ?? null,
-            published,
-            audience: "guest",
-          };
-        }
+        const guestOf = await this.guestPageIds(tx, route.spaceId, email);
+        if (sharedThrough(rows, route.targetId, guestOf) !== null) return shareResult("guest");
       }
-      if (published) {
-        return {
-          kind: "page",
-          spaceId: route.spaceId,
-          targetId: route.targetId,
-          publicId: route.publicId,
-          publicSlug: target.public_slug ?? null,
-          published: true,
-          audience: "public",
-        };
-      }
-      throw new PageControlError("page_not_found", 404);
+      if (published) return shareResult("public", true);
+      throw pageErr("page_not_found", 404);
     });
   }
 
@@ -1526,7 +1395,7 @@ export class PostgresPageRepository extends PostgresPageDocumentRepository {
   private async sharingOf(tx: DatabaseTransaction, spaceId: string, actor: Actor, pageId: string): Promise<PageSharing> {
     const tree = await this.accessibleTree(tx, spaceId, actor, "all", [pageId]);
     const row = tree.find((item) => item.page_id === pageId);
-    if (!row) throw new PageControlError("page_not_found", 404);
+    if (!row) throw pageErr("page_not_found", 404);
     const byId = new Map(tree.map((item) => [item.page_id, item]));
     let restrictedBy: PageSharing["restrictedBy"] = null;
     for (let current = row.parent_page_id ? byId.get(row.parent_page_id) : undefined, depth = 0;
@@ -1536,19 +1405,16 @@ export class PostgresPageRepository extends PostgresPageDocumentRepository {
         break;
       }
     }
-    const people = await tx.query<QueryResultRow & { user_id: string; access: "read" | "edit"; display_name: string | null;
-      email: string | null }>({
-      name: "page_sharing_people_v1",
-      text: `SELECT a.subject_id AS user_id, a.access, m.display_name, m.email FROM data.page_access a
+    const people = await queryRows<QueryResultRow & { user_id: string; access: "read" | "edit"; display_name: string | null;
+      email: string | null }>(tx, "page_sharing_people_v1",
+      `SELECT a.subject_id AS user_id, a.access, m.display_name, m.email FROM data.page_access a
         JOIN data.space_members m ON m.space_id=a.space_id AND m.user_id=a.subject_id
         WHERE a.space_id=$1 AND a.page_id=$2 AND a.subject_kind='user' ORDER BY a.created_at, a.subject_id`,
-      values: [spaceId, pageId], maxRows: 500,
-    });
-    const guests = await tx.query<QueryResultRow & { email: string; created_at: Date | string; opened_at: Date | string | null }>({
-      name: "page_sharing_guests_v1",
-      text: "SELECT email, created_at, opened_at FROM data.page_guests WHERE space_id=$1 AND page_id=$2 ORDER BY created_at, email",
-      values: [spaceId, pageId], maxRows: MAX_PAGE_GUESTS,
-    });
+      [spaceId, pageId], 500);
+    const guests = await queryRows<QueryResultRow & { email: string; created_at: Date | string; opened_at: Date | string | null }>(
+      tx, "page_sharing_guests_v1",
+      "SELECT email, created_at, opened_at FROM data.page_guests WHERE space_id=$1 AND page_id=$2 ORDER BY created_at, email",
+      [spaceId, pageId], MAX_PAGE_GUESTS);
     return {
       accessMode: row.access_mode, restrictedBy,
       people: people.map((person) => ({ userId: person.user_id, access: person.access,
@@ -1569,42 +1435,33 @@ export class PostgresPageRepository extends PostgresPageDocumentRepository {
    */
   async addGuests(input: { requestId: string; spaceId: string; pageId: string; principal: PagePrincipal;
     emails: readonly string[] }): Promise<{ sharing: PageSharing; added: string[]; title: string; spaceName: string }> {
-    const spaceId = bounded(input.spaceId, "spaceId");
-    const pageId = bounded(input.pageId, "pageId");
+    const { requestId, spaceId, pageId } = pageScope(input);
     if (!Array.isArray(input.emails) || input.emails.length === 0 || input.emails.length > MAX_GUEST_EMAILS_PER_REQUEST) {
-      throw new PageControlError("invalid_request", 400, `share with 1 to ${MAX_GUEST_EMAILS_PER_REQUEST} addresses at once`);
+      throw pageErr("invalid_request", 400, `share with 1 to ${MAX_GUEST_EMAILS_PER_REQUEST} addresses at once`);
     }
     const emails = [...new Set(input.emails.map((value) => {
       const email = guestEmail(value);
-      if (!email) throw new PageControlError("invalid_guest_email", 400, `${String(value).slice(0, 320)} is not an email address`);
+      if (!email) throw pageErr("invalid_guest_email", 400, `${String(value).slice(0, 320)} is not an email address`);
       return email;
     }))];
-    const requestId = bounded(input.requestId, "requestId");
     const result = await this.inSpace(requestId, "page.guests.add", spaceId, async (tx) => {
       const actor = await pageActor(tx, spaceId, input.principal, true);
       requireSharer(actor);
       const row = await this.page(tx, spaceId, actor, pageId, "read");
-      const added = await tx.query<QueryResultRow & { email: string }>({
-        name: "page_guests_add_v1",
-        text: `INSERT INTO data.page_guests (space_id,page_id,email,invited_by_user_id,created_at)
+      const added = await queryRows<QueryResultRow & { email: string }>(tx, "page_guests_add_v1",
+        `INSERT INTO data.page_guests (space_id,page_id,email,invited_by_user_id,created_at)
           SELECT $1,$2,email,$4,now() FROM unnest($3::text[]) AS email
           ON CONFLICT (space_id,page_id,email) DO NOTHING RETURNING email`,
-        values: [spaceId, pageId, emails, actor.userId], maxRows: emails.length,
-      });
-      const count = await tx.query<QueryResultRow & { n: number }>({
-        name: "page_guests_count_v1",
-        text: "SELECT count(*)::int AS n FROM data.page_guests WHERE space_id=$1 AND page_id=$2",
-        values: [spaceId, pageId], maxRows: 1,
-      });
-      if (Number(count[0]?.n ?? 0) > MAX_PAGE_GUESTS) {
-        throw new PageControlError("page_guests_too_many", 409, `A page is shared with at most ${MAX_PAGE_GUESTS} addresses`);
+        [spaceId, pageId, emails, actor.userId], emails.length);
+      const count = await queryOne<QueryResultRow & { n: number }>(tx, "page_guests_count_v1",
+        "SELECT count(*)::int AS n FROM data.page_guests WHERE space_id=$1 AND page_id=$2", [spaceId, pageId]);
+      if (Number(count?.n ?? 0) > MAX_PAGE_GUESTS) {
+        throw pageErr("page_guests_too_many", 409, `A page is shared with at most ${MAX_PAGE_GUESTS} addresses`);
       }
-      const space = await tx.query<QueryResultRow & { name: string }>({
-        name: "page_guests_space_v1", text: "SELECT name FROM data.spaces WHERE space_id=$1",
-        values: [spaceId], maxRows: 1,
-      });
+      const space = await queryOne<QueryResultRow & { name: string }>(tx, "page_guests_space_v1",
+        "SELECT name FROM data.spaces WHERE space_id=$1", [spaceId]);
       return { sharing: await this.sharingOf(tx, spaceId, actor, pageId), added: added.map((item) => item.email),
-        title: row.title ?? UNNAMED_PAGE, spaceName: space[0]?.name ?? "" };
+        title: row.title ?? UNNAMED_PAGE, spaceName: space?.name ?? "" };
     });
     if (!result.sharing.publicId) {
       result.sharing.publicId = await this.ensurePagePublicId(requestId, spaceId, pageId);
@@ -1615,19 +1472,15 @@ export class PostgresPageRepository extends PostgresPageDocumentRepository {
   /** Stops sharing a page with an address: its reader is turned away on their next read. */
   async removeGuest(input: { requestId: string; spaceId: string; pageId: string; principal: PagePrincipal;
     email: string }): Promise<{ sharing: PageSharing }> {
-    const spaceId = bounded(input.spaceId, "spaceId");
-    const pageId = bounded(input.pageId, "pageId");
+    const { requestId, spaceId, pageId } = pageScope(input);
     const email = guestEmail(input.email);
-    if (!email) throw new PageControlError("invalid_guest_email", 400, "not an email address");
-    return this.inSpace(bounded(input.requestId, "requestId"), "page.guests.remove", spaceId, async (tx) => {
+    if (!email) throw pageErr("invalid_guest_email", 400, "not an email address");
+    return this.inSpace(requestId, "page.guests.remove", spaceId, async (tx) => {
       const actor = await pageActor(tx, spaceId, input.principal, true);
       requireSharer(actor);
       await this.page(tx, spaceId, actor, pageId, "read");
-      await tx.query({
-        name: "page_guests_remove_v1",
-        text: "DELETE FROM data.page_guests WHERE space_id=$1 AND page_id=$2 AND email=$3",
-        values: [spaceId, pageId, email], maxRows: 0,
-      });
+      await execQuery(tx, "page_guests_remove_v1",
+        "DELETE FROM data.page_guests WHERE space_id=$1 AND page_id=$2 AND email=$3", [spaceId, pageId, email]);
       return { sharing: await this.sharingOf(tx, spaceId, actor, pageId) };
     });
   }
@@ -1641,60 +1494,48 @@ export class PostgresPageRepository extends PostgresPageDocumentRepository {
       const actor = await pageActor(tx, spaceId, input.principal, true);
       this.requireStructure(actor);
       await this.page(tx, spaceId, actor, pageId, "edit");
-      const child = await tx.query({ name: "page_has_child_v1",
-        text: "SELECT 1 FROM data.pages WHERE space_id=$1 AND parent_page_id=$2 LIMIT 1",
-        values: [spaceId, pageId], maxRows: 1 });
-      if (child.length) throw new PageControlError("page_has_children", 409, "Move or remove its child pages first");
+      if (await queryOne(tx, "page_has_child_v1",
+        "SELECT 1 FROM data.pages WHERE space_id=$1 AND parent_page_id=$2 LIMIT 1", [spaceId, pageId])) {
+        throw pageErr("page_has_children", 409, "Move or remove its child pages first");
+      }
       for (const table of PAGE_REMOVE_DIRECT_TABLES) {
-        await tx.query({ name: `page_remove_${table.slice(5)}_v1`,
-          text: `DELETE FROM ${table} WHERE space_id=$1 AND page_id=$2`, values: [spaceId, pageId], maxRows: 0 });
+        await execQuery(tx, `page_remove_${table.slice(5)}_v1`,
+          `DELETE FROM ${table} WHERE space_id=$1 AND page_id=$2`, [spaceId, pageId]);
       }
       // Detach or remove cross-source document_comments referencing the deleted Page so
       // restricted_page_ids does not fail-close surviving Flow comments permanently.
-      await tx.query({ name: "page_remove_document_comments_detach_v1",
-        text: `UPDATE data.document_comments
+      await execQuery(tx, "page_remove_document_comments_detach_v1",
+        `UPDATE data.document_comments
           SET restricted_page_ids = array_remove(restricted_page_ids, $2),
               source_spans_json = COALESCE(
                 (SELECT jsonb_agg(span) FROM jsonb_array_elements(source_spans_json) AS span
-                 WHERE NOT (span->'source'->>'kind' = 'page' AND span->'source'->>'pageId' = $2)),
-                '[]'::jsonb
-              ),
+                 WHERE NOT (span->'source'->>'kind' = 'page' AND span->'source'->>'pageId' = $2)), '[]'::jsonb),
               cross_source = EXISTS (
                 SELECT 1 FROM jsonb_array_elements(source_spans_json) AS span
-                WHERE span->'source'->>'kind' = 'page' AND span->'source'->>'pageId' IS DISTINCT FROM $2
-              ),
-              version = version + 1,
-              updated_at = clock_timestamp()
-          WHERE space_id = $1
-            AND (restricted_page_ids @> ARRAY[$2::text]
+                WHERE span->'source'->>'kind' = 'page' AND span->'source'->>'pageId' IS DISTINCT FROM $2),
+              version = version + 1, updated_at = clock_timestamp()
+          WHERE space_id = $1 AND (restricted_page_ids @> ARRAY[$2::text]
               OR source_spans_json @> jsonb_build_array(jsonb_build_object('source', jsonb_build_object('kind', 'page', 'pageId', $2::text))))`,
-        values: [spaceId, pageId], maxRows: 0 });
-      await tx.query({ name: "page_remove_document_comments_orphan_v1",
-        text: `DELETE FROM data.document_comments
-          WHERE space_id = $1 AND anchor_block_id IS NULL AND source_spans_json = '[]'::jsonb`,
-        values: [spaceId], maxRows: 0 });
-      await tx.query({ name: "page_remove_document_settled_ops_v1",
-        text: `DELETE FROM data.document_settled_ops
-          WHERE space_id = $1 AND (doc_id = $2 OR doc_id IN (
-            SELECT message_id FROM data.messages WHERE space_id = $1 AND container_kind = 'page' AND home_container_id = $2
-          ))`,
-        values: [spaceId, pageId], maxRows: 0 });
-      await tx.query({ name: "page_remove_container_block_events_v1",
-        text: `DELETE FROM data.container_block_events
-          WHERE space_id = $1 AND (container_id = $2 OR block_id IN (
-            SELECT message_id FROM data.messages WHERE space_id = $1 AND container_kind = 'page' AND home_container_id = $2
-          ))`,
-        values: [spaceId, pageId], maxRows: 0 });
+        [spaceId, pageId]);
+      await execQuery(tx, "page_remove_document_comments_orphan_v1",
+        "DELETE FROM data.document_comments WHERE space_id = $1 AND anchor_block_id IS NULL AND source_spans_json = '[]'::jsonb",
+        [spaceId]);
+      const pageHomeMsgSubquery = "SELECT message_id FROM data.messages WHERE space_id = $1 AND container_kind = 'page' AND home_container_id = $2";
+      await execQuery(tx, "page_remove_document_settled_ops_v1",
+        `DELETE FROM data.document_settled_ops WHERE space_id = $1 AND (doc_id = $2 OR doc_id IN (${pageHomeMsgSubquery}))`,
+        [spaceId, pageId]);
+      await execQuery(tx, "page_remove_container_block_events_v1",
+        `DELETE FROM data.container_block_events WHERE space_id = $1 AND (container_id = $2 OR block_id IN (${pageHomeMsgSubquery}))`,
+        [spaceId, pageId]);
       await removePageBlocks(tx, spaceId, pageId);
-      const removed = await tx.query({ name: "page_remove_v1",
-        text: "DELETE FROM data.pages WHERE space_id=$1 AND page_id=$2 RETURNING page_id",
-        values: [spaceId, pageId], maxRows: 1 });
+      const removed = await queryOne(tx, "page_remove_v1",
+        "DELETE FROM data.pages WHERE space_id=$1 AND page_id=$2 RETURNING page_id", [spaceId, pageId]);
       // The page's Norn programs go with it (including any draining after block removal): each one's next pass ends it and cancels what it left open.
-      const programChannels = (await tx.query<QueryResultRow & { channel_id: string }>({ name: "page_remove_norn_programs_v2",
-        text: `UPDATE data.norn_programs SET stop_reason='Removed with its page',updated_at=clock_timestamp()
+      const programChannels = (await queryRows<QueryResultRow & { channel_id: string }>(tx, "page_remove_norn_programs_v2",
+        `UPDATE data.norn_programs SET stop_reason='Removed with its page',updated_at=clock_timestamp()
           WHERE space_id=$1 AND page_id=$2 AND state='running' AND (stop_reason IS NULL OR stop_reason=$3) RETURNING channel_id`,
-        values: [spaceId, pageId, "Removed from its page"], maxRows: 200 })).map(row => String(row.channel_id));
-      return { removed: removed.length === 1, programChannels };
+        [spaceId, pageId, "Removed from its page"], 200)).map(row => String(row.channel_id));
+      return { removed: Boolean(removed), programChannels };
     });
     if (result.removed) {
       await this.publicShareRoutes.deleteRoutesAndEngagement(
@@ -1712,35 +1553,29 @@ export class PostgresPageRepository extends PostgresPageDocumentRepository {
    */
   async purge(input: { requestId: string; spaceId: string; pageId: string; principal: PagePrincipal;
     needle: string; replacement?: string }): Promise<{ redactedRevisions: number }> {
-    const spaceId = bounded(input.spaceId, "spaceId");
-    const pageId = bounded(input.pageId, "pageId");
+    const { requestId, spaceId, pageId } = pageScope(input);
     const needle = bounded(input.needle, "needle", 10_000);
     const replacement = input.replacement ?? "[redacted]";
-    return this.inSpace(bounded(input.requestId, "requestId"), "page.purge", spaceId, async (tx) => {
+    return this.inSpace(requestId, "page.purge", spaceId, async (tx) => {
       const actor = await pageActor(tx, spaceId, input.principal, true);
       if (actor.role !== "owner" && actor.role !== "admin") {
-        throw new PageControlError("page_purge_admin_only", 403);
+        throw pageErr("page_purge_admin_only", 403);
       }
       await this.page(tx, spaceId, actor, pageId, "read");
       // One count row: query results are capped at 10000 rows and a page may have more revisions.
-      const rows = await tx.query<QueryResultRow & { n: number }>({
-        name: "page_purge_v2",
-        text: `WITH invalidate AS (UPDATE data.pages SET crdt_state=NULL WHERE space_id=$1 AND page_id=$2),
+      const row = await queryOne<QueryResultRow & { n: number }>(tx, "page_purge_v2",
+        `WITH invalidate AS (UPDATE data.pages SET crdt_state=NULL WHERE space_id=$1 AND page_id=$2),
           redacted AS (UPDATE data.page_revisions SET body=replace(body,$3,$4)
           WHERE space_id=$1 AND page_id=$2 AND strpos(body,$3) > 0 RETURNING 1) SELECT count(*)::int AS n FROM redacted`,
-        values: [spaceId, pageId, needle, replacement], maxRows: 1,
-      });
+        [spaceId, pageId, needle, replacement]);
       // What the page's revisions changed, and who wrote what, were derived from bodies this may have
       // rewritten, and can name the removed text's headings or measure it: they are derived again from the
       // redacted bodies (page-section-changes.ts, page-blame.ts).
-      await tx.query({
-        name: "page_purge_forget_derivations_v1",
-        text: `UPDATE data.page_revisions SET changed_blocks=NULL, blame=NULL
-          WHERE space_id=$1 AND page_id=$2 AND (changed_blocks IS NOT NULL OR blame IS NOT NULL)`,
-        values: [spaceId, pageId], maxRows: 0,
-      });
+      await execQuery(tx, "page_purge_forget_derivations_v1",
+        `UPDATE data.page_revisions SET changed_blocks=NULL, blame=NULL
+          WHERE space_id=$1 AND page_id=$2 AND (changed_blocks IS NOT NULL OR blame IS NOT NULL)`, [spaceId, pageId]);
       const redactedBlocks = await purgePageBlocks(tx, spaceId, pageId, needle, replacement);
-      return { redactedRevisions: Math.max(Number(rows[0]?.n ?? 0), redactedBlocks) };
+      return { redactedRevisions: Math.max(Number(row?.n ?? 0), redactedBlocks) };
     });
   }
 
@@ -1754,9 +1589,9 @@ export class PostgresPageRepository extends PostgresPageDocumentRepository {
     linkId: string;
     requireEdit?: boolean;
   }): Promise<{ link: PageLink }> {
-    const spaceId = bounded(input.spaceId, "spaceId");
+    const { requestId, spaceId } = spaceScope(input);
     const linkId = bounded(input.linkId, "linkId");
-    return this.readInSpace(bounded(input.requestId, "requestId"), "page.link.get", spaceId, async (tx) => {
+    return this.readInSpace(requestId, "page.link.get", spaceId, async (tx) => {
       const actor = await pageActor(tx, spaceId, input.principal, false);
       const found = await this.requireLinkForActor(tx, spaceId, actor, linkId, input.requireEdit ? "edit" : "read");
       await this.requireConversationReaders(tx, spaceId, found.conversation_id, actor, input.principal);
@@ -1770,26 +1605,22 @@ export class PostgresPageRepository extends PostgresPageDocumentRepository {
    */
   async resolveLink(input: { requestId: string; spaceId: string; principal: PagePrincipal; linkId: string;
     resolved: boolean }): Promise<{ link: PageLink }> {
-    const spaceId = bounded(input.spaceId, "spaceId");
+    const { requestId, spaceId } = spaceScope(input);
     const linkId = bounded(input.linkId, "linkId");
-    return this.inSpace(bounded(input.requestId, "requestId"), "page.link.resolve", spaceId, async (tx) => {
+    return this.inSpace(requestId, "page.link.resolve", spaceId, async (tx) => {
       const actor = await pageActor(tx, spaceId, input.principal, false);
       await this.requireLinkForActor(tx, spaceId, actor, linkId, "edit");
-      const row = (await tx.query<LinkRow>({
-        name: "page_link_resolve_v1",
-        text: `UPDATE data.page_links SET resolved_at=CASE WHEN $3 THEN COALESCE(resolved_at, now()) END
-          WHERE space_id=$1 AND link_id=$2 RETURNING ${LINK_COLUMNS}`,
-        values: [spaceId, linkId, input.resolved], maxRows: 1,
-      }))[0]!;
+      const row = (await queryOne<LinkRow>(tx, "page_link_resolve_v1",
+        `UPDATE data.page_links SET resolved_at=CASE WHEN $3 THEN COALESCE(resolved_at, now()) END
+          WHERE space_id=$1 AND link_id=$2 RETURNING ${LINK_COLUMNS}`, [spaceId, linkId, input.resolved]))!;
       return { link: linkOf(row) };
     });
   }
 
   /** Lists in-place comments anchored directly on a Page without creating a Channel. */
   async listComments(input: PageScopeInput & { includeResolved?: boolean }): Promise<{ comments: PageComment[] }> {
-    const spaceId = bounded(input.spaceId, "spaceId");
-    const pageId = bounded(input.pageId, "pageId");
-    return this.readInSpace(bounded(input.requestId, "requestId"), "page.comments.list", spaceId, async (tx) => {
+    const { requestId, spaceId, pageId } = pageScope(input);
+    return this.readInSpace(requestId, "page.comments.list", spaceId, async (tx) => {
       const actor = await pageActor(tx, spaceId, input.principal, false);
       await this.page(tx, spaceId, actor, pageId, "read");
       const comments = await listPageCommentsInTx(tx, spaceId, pageId, Boolean(input.includeResolved));
@@ -1803,13 +1634,12 @@ export class PostgresPageRepository extends PostgresPageDocumentRepository {
     const actor = await pageActor(tx, spaceId, principal, false);
     await this.page(tx, spaceId, actor, pageId, "read");
     const { locked, headBody } = await this.lockPageHead(tx, spaceId, pageId);
-    if (!locked || headBody === null) throw new PageControlError("revision_conflict", 409);
+    if (!locked || headBody === null) throw pageErr("revision_conflict", 409);
     const document = openDocumentCrdt(headBody, locked.crdt_state);
-    if (!locked.crdt_state) await tx.query({
-      name: "page_comment_bind_document_v1",
-      text: "UPDATE data.pages SET crdt_state=$3 WHERE space_id=$1 AND page_id=$2",
-      values: [spaceId, pageId, document.encode()], maxRows: 0,
-    });
+    if (!locked.crdt_state) {
+      await execQuery(tx, "page_comment_bind_document_v1",
+        "UPDATE data.pages SET crdt_state=$3 WHERE space_id=$1 AND page_id=$2", [spaceId, pageId, document.encode()]);
+    }
     return { body: headBody, revision: Number(locked.head_revision), document };
   }
 
@@ -1818,10 +1648,9 @@ export class PostgresPageRepository extends PostgresPageDocumentRepository {
     anchor?: PageLinkAnchor | null;
     body: unknown;
   }): Promise<{ comment: PageComment }> {
-    const spaceId = bounded(input.spaceId, "spaceId");
-    const pageId = bounded(input.pageId, "pageId");
+    const { requestId, spaceId, pageId } = pageScope(input);
     const anchor = input.anchor ? linkAnchor(input.anchor) : null;
-    return this.inSpace(bounded(input.requestId, "requestId"), "page.comment.create", spaceId, async (tx) => {
+    return this.inSpace(requestId, "page.comment.create", spaceId, async (tx) => {
       const actor = await pageActor(tx, spaceId, input.principal, false);
       let bound = anchor;
       if (anchor && (anchor.range || input.anchor?.passage)) {
@@ -1837,10 +1666,9 @@ export class PostgresPageRepository extends PostgresPageDocumentRepository {
 
   /** Appends an in-place reply to an existing Page comment. */
   async replyComment(input: PageScopeInput & { commentId: string; body: unknown }): Promise<{ comment: PageComment }> {
-    const spaceId = bounded(input.spaceId, "spaceId");
-    const pageId = bounded(input.pageId, "pageId");
+    const { requestId, spaceId, pageId } = pageScope(input);
     const commentId = bounded(input.commentId, "commentId");
-    return this.inSpace(bounded(input.requestId, "requestId"), "page.comment.reply", spaceId, async (tx) => {
+    return this.inSpace(requestId, "page.comment.reply", spaceId, async (tx) => {
       const actor = await pageActor(tx, spaceId, input.principal, false);
       await this.page(tx, spaceId, actor, pageId, "read");
       const comment = await replyPageCommentInTx(tx, {
@@ -1856,29 +1684,17 @@ export class PostgresPageRepository extends PostgresPageDocumentRepository {
     status?: PageCommentStatus;
     promotedConversationId?: string;
   }): Promise<{ comment: PageComment }> {
-    const spaceId = bounded(input.spaceId, "spaceId");
-    const pageId = bounded(input.pageId, "pageId");
+    const { requestId, spaceId, pageId } = pageScope(input);
     const commentId = bounded(input.commentId, "commentId");
     const promotedConversationId = input.promotedConversationId !== undefined
       ? bounded(input.promotedConversationId, "promotedConversationId")
       : undefined;
     const needsEdit = input.status !== undefined;
-    return this.inSpace(bounded(input.requestId, "requestId"), "page.comment.update", spaceId, async (tx) => {
+    return this.inSpace(requestId, "page.comment.update", spaceId, async (tx) => {
       const actor = await pageActor(tx, spaceId, input.principal, false);
       const { canEdit } = await this.page(tx, spaceId, actor, pageId, needsEdit ? "edit" : "read");
       if (promotedConversationId !== undefined) {
-        const readers = input.principal.kind === "agent" && input.principal.runProof
-          ? [{ kind: "agent" as const, id: input.principal.id }, { kind: "user" as const, id: actor.userId }]
-          : [{ kind: "user" as const, id: actor.userId }];
-        for (const reader of readers) {
-          await requireChannelCapability(tx, {
-            capability: "message_content_read",
-            channelId: promotedConversationId,
-            spaceId,
-            principal: reader,
-            error: (failure) => new PageControlError(failure.code, failure.status),
-          });
-        }
+        await this.requireConversationReaders(tx, spaceId, promotedConversationId, actor, input.principal);
       }
       const comment = await updatePageCommentInTx(tx, {
         spaceId,
@@ -1896,21 +1712,20 @@ export class PostgresPageRepository extends PostgresPageDocumentRepository {
   async link(input: { requestId: string; spaceId: string; principal: PagePrincipal; conversationId: string;
     pageId: string; blockId?: string; source: "jev" | "reference" | "manual" | "migration";
     anchor?: PageLinkAnchor | null }): Promise<{ link: PageLink }> {
-    const spaceId = bounded(input.spaceId, "spaceId");
-    const pageId = bounded(input.pageId, "pageId");
+    const { requestId, spaceId, pageId } = pageScope(input);
     if (!["jev", "reference", "manual", "migration"].includes(input.source)) {
-      throw new PageControlError("invalid_request", 400, "source is invalid");
+      throw pageErr("invalid_request", 400, "source is invalid");
     }
-    return this.inSpace(bounded(input.requestId, "requestId"), "page.link", spaceId, async (tx) => {
+    return this.inSpace(requestId, "page.link", spaceId, async (tx) => {
       const actor = await pageActor(tx, spaceId, input.principal, false);
       await this.page(tx, spaceId, actor, pageId, "read");
       const link = await this.recordLink(tx, spaceId, actor, input.principal,
         { conversationId: input.conversationId, pageId, blockId: blockId(input.blockId), source: input.source,
           anchor: input.anchor ?? null });
       // Linking it again by hand undoes an unlink.
-      await tx.query({ name: "page_unlink_clear_v1",
-        text: "DELETE FROM data.page_unlinks WHERE space_id=$1 AND conversation_id=$2 AND page_id=$3",
-        values: [spaceId, link.conversationId, pageId], maxRows: 0 });
+      await execQuery(tx, "page_unlink_clear_v1",
+        "DELETE FROM data.page_unlinks WHERE space_id=$1 AND conversation_id=$2 AND page_id=$3",
+        [spaceId, link.conversationId, pageId]);
       return { link };
     });
   }
@@ -1950,23 +1765,20 @@ export class PostgresPageRepository extends PostgresPageDocumentRepository {
 
   async unlink(input: { requestId: string; spaceId: string; principal: PagePrincipal; linkId: string }):
     Promise<{ removed: boolean }> {
-    const spaceId = bounded(input.spaceId, "spaceId");
-    return this.inSpace(bounded(input.requestId, "requestId"), "page.unlink", spaceId, async (tx) => {
+    const { requestId, spaceId } = spaceScope(input);
+    return this.inSpace(requestId, "page.unlink", spaceId, async (tx) => {
       const actor = await pageActor(tx, spaceId, input.principal, true);
-      const link = (await tx.query<QueryResultRow & { page_id: string; conversation_id: string }>({
-        name: "page_link_find_v1",
-        text: "SELECT page_id, conversation_id FROM data.page_links WHERE space_id=$1 AND link_id=$2",
-        values: [spaceId, bounded(input.linkId, "linkId")], maxRows: 1,
-      }))[0];
+      const link = await queryOne<QueryResultRow & { page_id: string; conversation_id: string }>(tx, "page_link_find_v1",
+        "SELECT page_id, conversation_id FROM data.page_links WHERE space_id=$1 AND link_id=$2",
+        [spaceId, bounded(input.linkId, "linkId")]);
       if (!link) return { removed: false };
       await this.page(tx, spaceId, actor, link.page_id, "read");
       await requireChannelCapability(tx, { capability: "message_active_command", channelId: link.conversation_id,
         spaceId, principal: { kind: "user", id: actor.userId },
-        error: (failure) => new PageControlError(failure.code, failure.status) });
-      const rows = await tx.query({ name: "page_link_remove_v1",
-        text: "DELETE FROM data.page_links WHERE space_id=$1 AND link_id=$2 RETURNING link_id",
-        values: [spaceId, input.linkId], maxRows: 1 });
-      return { removed: rows.length === 1 };
+        error: (failure) => pageErr(failure.code, failure.status) });
+      const removed = await queryOne(tx, "page_link_remove_v1",
+        "DELETE FROM data.page_links WHERE space_id=$1 AND link_id=$2 RETURNING link_id", [spaceId, input.linkId]);
+      return { removed: Boolean(removed) };
     });
   }
 
@@ -1979,33 +1791,26 @@ export class PostgresPageRepository extends PostgresPageDocumentRepository {
    */
   async unlinkPage(input: { requestId: string; spaceId: string; principal: PagePrincipal; conversationId: string;
     pageId: string }): Promise<{ removed: number }> {
-    const spaceId = bounded(input.spaceId, "spaceId");
-    const pageId = bounded(input.pageId, "pageId");
+    const { requestId, spaceId, pageId } = pageScope(input);
     const conversationId = bounded(input.conversationId, "conversationId");
-    return this.inSpace(bounded(input.requestId, "requestId"), "page.unlink_page", spaceId, async (tx) => {
+    return this.inSpace(requestId, "page.unlink_page", spaceId, async (tx) => {
       const actor = await pageActor(tx, spaceId, input.principal, true);
       await this.page(tx, spaceId, actor, pageId, "read");
-      const readers = input.principal.kind === "agent" && input.principal.runProof
-        ? [{ kind: "agent" as const, id: input.principal.id }, { kind: "user" as const, id: actor.userId }]
-        : [{ kind: "user" as const, id: actor.userId }];
-      for (const reader of readers) {
-        await requireChannelCapability(tx, { capability: "message_active_command", channelId: conversationId,
-          spaceId, principal: reader, error: (failure) => new PageControlError(failure.code, failure.status) });
-      }
-      const removed = await tx.query({ name: "page_unlink_page_v1",
-        text: "DELETE FROM data.page_links WHERE space_id=$1 AND conversation_id=$2 AND page_id=$3 RETURNING link_id",
-        values: [spaceId, conversationId, pageId], maxRows: MAX_LINKS });
-      await tx.query({ name: "page_unlink_page_co_writing_v1",
-        text: `UPDATE data.page_co_writing SET ended_at=COALESCE(ended_at, now()), stopped=true
+      await this.requireConversationReaders(tx, spaceId, conversationId, actor, input.principal, "message_active_command");
+      const removed = await queryRows(tx, "page_unlink_page_v1",
+        "DELETE FROM data.page_links WHERE space_id=$1 AND conversation_id=$2 AND page_id=$3 RETURNING link_id",
+        [spaceId, conversationId, pageId], MAX_LINKS);
+      await execQuery(tx, "page_unlink_page_co_writing_v1",
+        `UPDATE data.page_co_writing SET ended_at=COALESCE(ended_at, now()), stopped=true
           WHERE space_id=$1 AND page_id=$2 AND conversation_id=$3 AND stopped IS NOT TRUE`,
-        values: [spaceId, pageId, conversationId], maxRows: 0 });
-      await tx.query({ name: "page_unlink_record_v1",
-        text: `INSERT INTO data.page_unlinks (space_id,conversation_id,page_id,unlinked_by_kind,unlinked_by_id)
+        [spaceId, pageId, conversationId]);
+      await execQuery(tx, "page_unlink_record_v1",
+        `INSERT INTO data.page_unlinks (space_id,conversation_id,page_id,unlinked_by_kind,unlinked_by_id)
           VALUES ($1,$2,$3,$4,$5)
           ON CONFLICT (space_id,conversation_id,page_id) DO UPDATE
             SET unlinked_by_kind=EXCLUDED.unlinked_by_kind, unlinked_by_id=EXCLUDED.unlinked_by_id,
               unlinked_at=clock_timestamp()`,
-        values: [spaceId, conversationId, pageId, input.principal.kind, input.principal.id], maxRows: 0 });
+        [spaceId, conversationId, pageId, input.principal.kind, input.principal.id]);
       return { removed: removed.length };
     });
   }
@@ -2021,19 +1826,19 @@ export class PostgresPageRepository extends PostgresPageDocumentRepository {
     Promise<{ links: PageLink[]; described?: Described }> {
     const spaceId = bounded(input.spaceId, "spaceId");
     if (!input.pageId === !input.conversationId) {
-      throw new PageControlError("invalid_request", 400, "name exactly one of pageId or conversationId");
+      throw pageErr("invalid_request", 400, "name exactly one of pageId or conversationId");
     }
     return this.readInSpace(bounded(input.requestId, "requestId"), "page.links", spaceId, async (tx) => {
       const actor = await pageActor(tx, spaceId, input.principal, false);
       if (input.pageId) {
         const access = await this.accessibleTree(tx, spaceId, actor, [], [input.pageId]);
-        if (!access.some((row) => row.page_id === input.pageId)) throw new PageControlError("page_not_found", 404);
+        if (!access.some((row) => row.page_id === input.pageId)) throw pageErr("page_not_found", 404);
       }
       if (input.conversationId) {
         await requireChannelCapability(tx, { capability: "message_content_read",
           channelId: bounded(input.conversationId, "conversationId"), spaceId,
           principal: { kind: "user", id: actor.userId },
-          error: (failure) => new PageControlError(failure.code, failure.status) });
+          error: (failure) => pageErr(failure.code, failure.status) });
       }
       const rows = await linkRows(tx, spaceId, input.pageId ?? null, input.conversationId ?? null);
       const pageIds = [...new Set(rows.map((row) => row.page_id))];
@@ -2041,14 +1846,13 @@ export class PostgresPageRepository extends PostgresPageDocumentRepository {
         : (await this.accessibleTree(tx, spaceId, actor, [], pageIds)).map((row) => row.page_id));
       // A link grants nothing: only links whose page this reader may open are
       // returned, and for a page listing only conversations the reader may open.
-      const visible = new Set(input.pageId ? (await tx.query<QueryResultRow & { channel_id: string }>({
-        name: "page_link_conversations_visible_v1",
-        text: `SELECT c.channel_id FROM data.channels c WHERE c.space_id=$1 AND c.channel_id = ANY($2::text[])
+      const visible = new Set(input.pageId ? (await queryRows<QueryResultRow & { channel_id: string }>(
+        tx, "page_link_conversations_visible_v1",
+        `SELECT c.channel_id FROM data.channels c WHERE c.space_id=$1 AND c.channel_id = ANY($2::text[])
           AND ${channelCapabilityPredicate({ capability: "message_content_read", channelAlias: "c",
             principalKindSql: "'user'", principalIdSql: "$3" })}`,
-        values: [spaceId, [...new Set(rows.map((row) => row.conversation_id))], actor.userId],
-        maxRows: MAX_LINKS,
-      })).map((row) => row.channel_id) : rows.map((row) => row.conversation_id));
+        [spaceId, [...new Set(rows.map((row) => row.conversation_id))], actor.userId], MAX_LINKS)).map((row) => row.channel_id)
+        : rows.map((row) => row.conversation_id));
       const out: PageLink[] = rows
         .filter((row) => readable.has(row.page_id) && visible.has(row.conversation_id))
         .map(linkOf);
@@ -2068,16 +1872,15 @@ export class PostgresPageRepository extends PostgresPageDocumentRepository {
     /** Reads more about the open discussions, newest first, in the same read session (as `links` does). */
     describe?: (tx: DatabaseTransaction, userId: string, discussions: string[]) => Promise<Described> }):
     Promise<{ pages: Array<{ pageId: string; agents: PageTreeAgent[]; discussions: string[] }>; described?: Described }> {
-    const spaceId = bounded(input.spaceId, "spaceId");
-    return this.readInSpace(bounded(input.requestId, "requestId"), "page.agents", spaceId, async (tx) => {
+    const { requestId, spaceId } = spaceScope(input);
+    return this.readInSpace(requestId, "page.agents", spaceId, async (tx) => {
       const actor = await pageActor(tx, spaceId, input.principal, false);
       // Only access and each page's head: undetailed rows carry both.
       const tree = await this.accessibleTree(tx, spaceId, actor, []);
       const readable = new Set(tree.map((row) => row.page_id));
-      const rows = await tx.query<QueryResultRow & { page_id: string; conversation_id: string; block_id: string;
-        last_seen_at: string | Date; source: string }>({
-        name: "page_agents_v4",
-        text: `WITH live_channels AS MATERIALIZED (
+      const rows = await queryRows<QueryResultRow & { page_id: string; conversation_id: string; block_id: string;
+        last_seen_at: string | Date; source: string }>(tx, "page_agents_v4",
+        `WITH live_channels AS MATERIALIZED (
             SELECT c.channel_id, MIN(i.created_at) AS earliest_live_created_at
             FROM data.instances i
             JOIN data.runs r ON r.run_id=i.run_id AND r.channel_id=i.channel_id
@@ -2113,12 +1916,10 @@ export class PostgresPageRepository extends PostgresPageDocumentRepository {
             CASE WHEN src.source='edit' THEN 0 ELSE 1 END,
             src.last_seen_at DESC
           LIMIT ${MAX_LINKS}`,
-        values: [spaceId, actor.userId], maxRows: MAX_LINKS,
-      });
+        [spaceId, actor.userId], MAX_LINKS);
       // A discussion is open until its outcome is written into the page; the others wait on nobody.
-      const open = await tx.query<QueryResultRow & { page_id: string; conversation_id: string }>({
-        name: "page_open_discussions_v1",
-        text: `SELECT pl.page_id, pl.conversation_id, max(pl.last_seen_at) AS seen
+      const open = await queryRows<QueryResultRow & { page_id: string; conversation_id: string }>(tx, "page_open_discussions_v1",
+        `SELECT pl.page_id, pl.conversation_id, max(pl.last_seen_at) AS seen
           FROM data.page_links pl
           JOIN data.channels c ON c.space_id=pl.space_id AND c.channel_id=pl.conversation_id
           WHERE pl.space_id=$1 AND pl.anchor_json IS NOT NULL AND pl.resolved_at IS NULL
@@ -2127,8 +1928,7 @@ export class PostgresPageRepository extends PostgresPageDocumentRepository {
           GROUP BY pl.page_id, pl.conversation_id
           ORDER BY seen DESC
           LIMIT ${MAX_LINKS}`,
-        values: [spaceId, actor.userId], maxRows: MAX_LINKS,
-      });
+        [spaceId, actor.userId], MAX_LINKS);
       const discussionsOf = new Map<string, string[]>();
       for (const row of open.filter((item) => readable.has(item.page_id))) {
         discussionsOf.set(row.page_id, [...(discussionsOf.get(row.page_id) ?? []), row.conversation_id]);
@@ -2150,15 +1950,12 @@ export class PostgresPageRepository extends PostgresPageDocumentRepository {
       // The section an Agent is in, by its heading, read from the page's head.
       const sectioned = tree.filter((row) => byPage.get(row.page_id)?.some((agent) => agent.blockId));
       if (sectioned.length > 0) {
-        const heads = await tx.query<QueryResultRow & { page_id: string; body: string | null }>({
-          name: "page_agent_sections_v1",
-          text: `SELECT r.page_id, r.body FROM data.page_revisions r
+        const heads = await queryRows<QueryResultRow & { page_id: string; body: string | null }>(tx, "page_agent_sections_v1",
+          `SELECT r.page_id, r.body FROM data.page_revisions r
             JOIN unnest($2::text[], $3::bigint[]) AS head(page_id, revision)
               ON r.page_id=head.page_id AND r.revision=head.revision
             WHERE r.space_id=$1`,
-          values: [spaceId, sectioned.map((row) => row.page_id), sectioned.map((row) => String(row.head_revision))],
-          maxRows: sectioned.length,
-        });
+          [spaceId, sectioned.map((row) => row.page_id), sectioned.map((row) => String(row.head_revision))], sectioned.length);
         for (const head of heads) {
           // Readers see the canonical form, and stored heads almost always are;
           // a whole page is put in that form only when a section is missing.
