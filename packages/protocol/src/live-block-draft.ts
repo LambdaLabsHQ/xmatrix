@@ -3,9 +3,8 @@ import {
   liveDraftValidOffsets,
   liveDraftValidTimestamps,
 } from "@xmatrix/core-mbt";
+import { asRecord, bool, decodeRecord, lit, oneOf, opt, str } from "./codec.js";
 import { hasControlCharacter } from "./field-validation.js";
-import { utf8ByteLength } from "./hex.js";
-import { isPlainRecord } from "./plain-record.js";
 
 /** Soft expiry for transient Human live block drafts without keystroke/heartbeat refresh. */
 export const LIVE_BLOCK_DRAFT_TTL_MS = 15_000;
@@ -70,112 +69,55 @@ export function liveBlockDraftKey(actorId: string, draftId: string): string {
   return `user:${actorId}:${draftId}`;
 }
 
-function boundedToken(value: unknown, maxChars: number): string | undefined {
-  if (typeof value !== "string" || value.length === 0 || value.trim() !== value) return undefined;
-  return [...value].length <= maxChars && !hasControlCharacter(value) ? value : undefined;
-}
-
-function parseOptionalAnchor(value: unknown): string | undefined | null {
-  if (value === undefined) return undefined;
-  const valid = boundedToken(value, BLOCK_ID_MAX_CHARS);
-  return valid ?? null;
-}
+const safeInt = (v: unknown): number | undefined =>
+  typeof v === "number" && Number.isSafeInteger(v) ? v : undefined;
+const boundedToken = (maxChars: number) => (v: unknown): string | undefined =>
+  typeof v === "string" && v.length > 0 && v.trim() === v && [...v].length <= maxChars && !hasControlCharacter(v)
+    ? v : undefined;
+const draftBodyDec = str(undefined, { allowEmpty: true, maxBytes: LIVE_BLOCK_DRAFT_MAX_BODY_BYTES });
+const anchorToken = boundedToken(BLOCK_ID_MAX_CHARS);
+const draftModeDec = oneOf(LIVE_BLOCK_DRAFT_MODES);
+const actorDec = (v: unknown): LiveBlockDraftActor | undefined =>
+  decodeRecord(v, { kind: lit("user"), id: boundedToken(DRAFT_ID_MAX_CHARS), name: opt(boundedToken(ACTOR_NAME_MAX_CHARS)) });
 
 /** Strictly validates an untrusted client `LiveBlockDraftInput` payload. */
 export function parseLiveBlockDraftInput(value: unknown): LiveBlockDraftInput | undefined {
-  if (!isPlainRecord(value)) return undefined;
-  const draftId = boundedToken(value.draftId, DRAFT_ID_MAX_CHARS);
-  const mode = value.mode;
-  const body = value.body;
-  const caretOffset = value.caretOffset;
-  const active = value.active;
-  if (!draftId || (mode !== "edit" && mode !== "insert") || typeof body !== "string" ||
-      utf8ByteLength(body) > LIVE_BLOCK_DRAFT_MAX_BODY_BYTES || typeof active !== "boolean" ||
-      typeof caretOffset !== "number" || !Number.isSafeInteger(caretOffset)) {
+  const p = decodeRecord(value, {
+    draftId: boundedToken(DRAFT_ID_MAX_CHARS),
+    mode: draftModeDec,
+    blockId: opt(anchorToken),
+    afterBlockId: opt(anchorToken),
+    underBlockId: opt(anchorToken),
+    body: draftBodyDec,
+    caretOffset: safeInt,
+    selectionStart: opt(safeInt),
+    selectionEnd: opt(safeInt),
+    active: bool,
+  });
+  if (!p) return undefined;
+  if ((p.selectionStart !== undefined) !== (p.selectionEnd !== undefined)) return undefined;
+  if (!liveDraftValidOffsets({ bodyLen: p.body.length, caret: p.caretOffset, selectionStart: p.selectionStart, selectionEnd: p.selectionEnd })) {
     return undefined;
   }
-  const rawSelectionStart = value.selectionStart;
-  const rawSelectionEnd = value.selectionEnd;
-  let selectionStart: number | undefined;
-  let selectionEnd: number | undefined;
-  if (rawSelectionStart !== undefined || rawSelectionEnd !== undefined) {
-    if (typeof rawSelectionStart !== "number" || !Number.isSafeInteger(rawSelectionStart) ||
-        typeof rawSelectionEnd !== "number" || !Number.isSafeInteger(rawSelectionEnd)) {
-      return undefined;
-    }
-    selectionStart = rawSelectionStart;
-    selectionEnd = rawSelectionEnd;
-  }
-  if (!liveDraftValidOffsets({ bodyLen: body.length, caret: caretOffset, selectionStart, selectionEnd })) {
-    return undefined;
-  }
-  const blockId = parseOptionalAnchor(value.blockId);
-  const afterBlockId = parseOptionalAnchor(value.afterBlockId);
-  const underBlockId = parseOptionalAnchor(value.underBlockId);
-  if (blockId === null || afterBlockId === null || underBlockId === null) return undefined;
   if (!liveDraftValidAnchors({
-    isEdit: mode === "edit",
-    hasBlock: blockId !== undefined,
-    hasAfter: afterBlockId !== undefined,
-    hasUnder: underBlockId !== undefined,
+    isEdit: p.mode === "edit",
+    hasBlock: p.blockId !== undefined,
+    hasAfter: p.afterBlockId !== undefined,
+    hasUnder: p.underBlockId !== undefined,
   })) {
     return undefined;
   }
-  return {
-    draftId,
-    mode,
-    ...(blockId !== undefined ? { blockId } : {}),
-    ...(afterBlockId !== undefined ? { afterBlockId } : {}),
-    ...(underBlockId !== undefined ? { underBlockId } : {}),
-    body,
-    caretOffset,
-    ...(selectionStart !== undefined && selectionEnd !== undefined ? { selectionStart, selectionEnd } : {}),
-    active,
-  };
+  return p;
 }
 
 /** Strictly validates a full `LiveBlockDraftRecord` across cells and on Human clients. */
 export function parseLiveBlockDraftRecord(value: unknown): LiveBlockDraftRecord | undefined {
-  if (!isPlainRecord(value) || !isPlainRecord(value.actor)) return undefined;
-  const { kind, id, name: rawName } = value.actor;
-  if (kind !== "user") return undefined;
-  const actorId = boundedToken(id, DRAFT_ID_MAX_CHARS);
-  if (!actorId) return undefined;
-  let actorName: string | undefined;
-  if (rawName !== undefined) {
-    actorName = boundedToken(rawName, ACTOR_NAME_MAX_CHARS);
-    if (!actorName) return undefined;
-  }
-  const input = parseLiveBlockDraftInput(value);
-  if (!input) return undefined;
-  const updatedAt = value.updatedAt;
-  if (typeof updatedAt !== "number" || !Number.isSafeInteger(updatedAt)) {
+  const raw = asRecord(value);
+  const input = parseLiveBlockDraftInput(raw);
+  const meta = input ? decodeRecord(raw, { actor: actorDec, createdAt: opt(safeInt), updatedAt: safeInt, expiresAt: opt(safeInt) }) : undefined;
+  if (!input || !meta) return undefined;
+  if (!liveDraftValidTimestamps({ active: input.active, updatedAt: meta.updatedAt, createdAt: meta.createdAt, expiresAt: meta.expiresAt })) {
     return undefined;
   }
-  const rawCreatedAt = value.createdAt;
-  let createdAt: number | undefined;
-  if (rawCreatedAt !== undefined) {
-    if (typeof rawCreatedAt !== "number" || !Number.isSafeInteger(rawCreatedAt)) {
-      return undefined;
-    }
-    createdAt = rawCreatedAt;
-  }
-  const rawExpiresAt = value.expiresAt;
-  let expiresAt: number | undefined;
-  if (rawExpiresAt !== undefined) {
-    if (typeof rawExpiresAt !== "number" || !Number.isSafeInteger(rawExpiresAt)) {
-      return undefined;
-    }
-    expiresAt = rawExpiresAt;
-  }
-  if (!liveDraftValidTimestamps({ active: input.active, updatedAt, createdAt, expiresAt })) {
-    return undefined;
-  }
-  return {
-    ...input,
-    actor: { kind: "user", id: actorId, ...(actorName ? { name: actorName } : {}) },
-    ...(createdAt !== undefined ? { createdAt } : {}),
-    updatedAt,
-    ...(expiresAt !== undefined ? { expiresAt } : {}),
-  };
+  return { ...input, ...meta };
 }

@@ -1,5 +1,6 @@
 import { rawErrorCodeForTransport, type OpaqueErrorCode } from "./opaque-error-code.js";
 import { machineTagSelects } from "./agent-auto-mention.js";
+import { arr, decodeRecord, oneOf, opt, str } from "./codec.js";
 import { hasControlCharacter, replaceControlCharacters } from "./field-validation.js";
 import { harnessTooOldSentence, type HarnessTooOld } from "./harness-management.js";
 
@@ -171,16 +172,15 @@ export type DecisionAnswerIssue = typeof DECISION_ANSWER_ISSUES[number];
 export type DecisionAnswerFailure = { questionKey?: string;
   issue: DecisionAnswerIssue };
 
+const decisionIssueDec = oneOf(DECISION_ANSWER_ISSUES);
+const questionKeyDec = str(64, { pattern: /^[A-Za-z][A-Za-z0-9_-]{0,63}$/u });
+const cleanText = (max: number, pattern?: RegExp) => (v: unknown): string | undefined =>
+  typeof v === "string" && v.length > 0 && v.length <= max && !hasControlCharacter(v) && (!pattern || pattern.test(v))
+    ? v : undefined;
+
 /** The key is server-authored from the actual decision request, never model output. */
 export function parseDecisionAnswerFailure(value: unknown): DecisionAnswerFailure | undefined {
-  if (!value || typeof value !== "object" || Array.isArray(value)) return undefined;
-  const detail = value as Record<string, unknown>;
-  if (typeof detail.issue !== "string" ||
-    !(DECISION_ANSWER_ISSUES as readonly string[]).includes(detail.issue)) return undefined;
-  if (detail.questionKey !== undefined && (typeof detail.questionKey !== "string" ||
-    !/^[A-Za-z][A-Za-z0-9_-]{0,63}$/u.test(detail.questionKey))) return undefined;
-  return { issue: detail.issue as DecisionAnswerIssue,
-    ...(detail.questionKey ? { questionKey: detail.questionKey as string } : {}) };
+  return decodeRecord(value, { issue: decisionIssueDec, questionKey: opt(questionKeyDec) });
 }
 
 function parameterAnswerMessage(detail: DecisionAnswerFailure): string {
@@ -256,60 +256,41 @@ export function launchRefusal(code: string, machineTag: string | undefined,
   return offline.length ? { code: "registration_daemon_offline", offline } : { code };
 }
 
-/** A stored refusal detail's bounded text fields, or undefined when it is not a record. */
-function storedDetail(value: unknown) {
-  if (!value || typeof value !== "object" || Array.isArray(value)) return undefined;
-  const detail = value as Record<string, unknown>;
-  return { detail, field: (key: string, max: number) => {
-    const text = detail[key];
-    return typeof text === "string" && text.length > 0 && text.length <= max && !hasControlCharacter(text) ? text : undefined;
-  } };
-}
-
 /** A stored too-old refusal read back; anything else carries no detail. */
 export function parseHarnessTooOld(value: unknown): HarnessTooOld | undefined {
-  const stored = storedDetail(value);
-  if (!stored) return undefined;
-  const { detail, field } = stored;
-  const program = field("program", 80), version = field("version", 80), minimumVersion = field("minimumVersion", 40);
-  const machineName = field("machineName", 200), update = field("update", 300);
-  if (!program || !version || !minimumVersion || (detail.machineName !== undefined && !machineName) ||
-      (detail.update !== undefined && !update)) return undefined;
-  return { program, version, minimumVersion, ...(machineName ? { machineName } : {}), ...(update ? { update } : {}) };
+  return decodeRecord(value, {
+    program: cleanText(80),
+    version: cleanText(80),
+    minimumVersion: cleanText(40),
+    machineName: opt(cleanText(200)),
+    update: opt(cleanText(300)),
+  });
 }
 
 /** A stored signed-out refusal read back; anything else carries no detail. */
 export function parseHarnessSignedOut(value: unknown): HarnessSignedOut | undefined {
-  const stored = storedDetail(value);
-  if (!stored) return undefined;
-  const { detail, field } = stored;
-  const harness = field("harness", 64), program = field("program", 80), machineId = field("machineId", 300);
-  const machineName = field("machineName", 200);
-  if (!harness || !/^[a-z][a-z0-9-]{0,63}$/u.test(harness) || !program || !machineId ||
-      (detail.machineName !== undefined && !machineName)) return undefined;
-  return { harness, program, machineId, ...(machineName ? { machineName } : {}) };
+  return decodeRecord(value, {
+    harness: cleanText(64, /^[a-z][a-z0-9-]{0,63}$/u),
+    program: cleanText(80),
+    machineId: cleanText(300),
+    machineName: opt(cleanText(200)),
+  });
 }
 
 /** The refused summon a notice answers, to send again once its cause is fixed. */
 function refusedSummonOf(metadata: Record<string, unknown>): { sourceMention: string; sourceMessageId: string } | undefined {
-  const { sourceMention, sourceMessageId } = metadata;
-  return typeof sourceMention === "string" && /^[@＠]/u.test(sourceMention) && sourceMention.length <= 4_500 &&
-    typeof sourceMessageId === "string" && sourceMessageId && sourceMessageId.length <= 300
-    ? { sourceMention, sourceMessageId } : undefined;
+  return decodeRecord(metadata, {
+    sourceMention: str(4_500, { pattern: /^[@＠]/u }),
+    sourceMessageId: str(300),
+  });
 }
 
 /** A stored offline refusal's machines read back; anything else carries no detail. */
 export function parseOfflineMachines(value: unknown): OfflineMachine[] | undefined {
-  if (!Array.isArray(value) || !value.length || value.length > OFFLINE_MACHINES_MAX) return undefined;
-  const machines: OfflineMachine[] = [];
-  for (const item of value) {
-    const stored = storedDetail(item);
-    if (!stored) return undefined;
-    const machineId = stored.field("machineId", 300), machineName = stored.field("machineName", 200);
-    if (!machineId || (stored.detail.machineName !== undefined && !machineName)) return undefined;
-    machines.push({ machineId, ...(machineName ? { machineName } : {}) });
-  }
-  return machines;
+  return arr(
+    (item) => decodeRecord(item, { machineId: cleanText(300), machineName: opt(cleanText(200)) }),
+    { min: 1, max: OFFLINE_MACHINES_MAX },
+  )(value);
 }
 
 /** A summon that named a model whose provider quota is used up: which
@@ -318,9 +299,8 @@ export interface QuotaExhausted { model: string; resetsAt: string }
 
 /** A stored used-up refusal's model and reset read back; anything else carries no detail. */
 export function parseQuotaExhausted(value: unknown): QuotaExhausted | undefined {
-  const stored = storedDetail(value);
-  const model = stored?.field("model", 160), resetsAt = stored?.field("resetsAt", 64);
-  return model && resetsAt && Number.isFinite(Date.parse(resetsAt)) ? { model, resetsAt } : undefined;
+  const parsed = decodeRecord(value, { model: cleanText(160), resetsAt: cleanText(64) });
+  return parsed && Number.isFinite(Date.parse(parsed.resetsAt)) ? parsed : undefined;
 }
 
 /** The named model, when its quota is back, and what to do meanwhile. */
@@ -338,12 +318,10 @@ const MACHINE_AGENTS_MAX = 64;
 
 /** A stored named-machine refusal's harnesses read back; anything else carries no detail. */
 export function parseMachineAgents(value: unknown): MachineAgents | undefined {
-  const stored = storedDetail(value);
-  const machineName = stored?.field("machineName", 200);
-  const harnesses = stored?.detail.harnesses;
-  if (!machineName || !Array.isArray(harnesses) || harnesses.length > MACHINE_AGENTS_MAX ||
-    !harnesses.every(harness => typeof harness === "string" && /^[a-z0-9][a-z0-9._-]{0,63}$/u.test(harness))) return undefined;
-  return { machineName, harnesses: [...harnesses] as string[] };
+  return decodeRecord(value, {
+    machineName: cleanText(200),
+    harnesses: arr(str(64, { pattern: /^[a-z0-9][a-z0-9._-]{0,63}$/u }), { max: MACHINE_AGENTS_MAX }),
+  });
 }
 
 /** What the named machine does run, so the next summon can name one of them. */
