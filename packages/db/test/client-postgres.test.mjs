@@ -251,6 +251,12 @@ integration("placement read waits, single-read fence waits, and opted-in read ti
       INSERT INTO control.space_placement VALUES ('private-space','read-fence',1,'active',NULL,'free')`);
 
     // Placement read timeout sampling (available, unavailable, missing) + fast path.
+    const expectTwoTimeoutAttempts = (err) => {
+      assert.match(err.message, /Query read timeout/u);
+      const attempts = databaseFailureEvidence(err);
+      assert.equal(attempts.length, 2);
+      return attempts;
+    };
     await holder.query("BEGIN; SET LOCAL application_name='xmatrix-agent-launch-coordinator'");
     await holder.query("LOCK control.space_placement IN ACCESS EXCLUSIVE MODE");
     for (const mode of ["available", "unavailable", "missing"]) {
@@ -276,14 +282,7 @@ integration("placement read waits, single-read fence waits, and opted-in read ti
           };
         },
       });
-    const expectTwoTimeoutAttempts = (err) => {
-      assert.match(err.message, /Query read timeout/u);
-      const attempts = databaseFailureEvidence(err);
-      assert.equal(attempts.length, 2);
-      return attempts;
-    };
-
-    await assert.rejects(new PostgresSpacePlacementDirectory(db).read({ requestId: "private-request", operation: "page.links" }, "private-space"), (err) => {
+      await assert.rejects(new PostgresSpacePlacementDirectory(db).read({ requestId: "private-request", operation: "page.links" }, "private-space"), (err) => {
         const attempts = expectTwoTimeoutAttempts(err);
         for (const a of attempts) {
           assert.equal(a.queryWait?.status, mode === "available" ? "sampled" : mode);

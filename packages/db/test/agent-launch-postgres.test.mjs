@@ -34,16 +34,19 @@ async function seedLaunchSpace(shardId = "shard-0") {
       data.channel_access,data.outbox,data.workspaces,data.channels,data.space_control_heads,data.space_members,
       data.spaces,control.channel_space_routes,control.channel_space_directory,control.entity_space_routes,
       control.space_placement,control.postgres_shards,control.scoped_control_command_replays,
-      control.registration_quota_observations CASCADE;
-      INSERT INTO control.postgres_shards (shard_id,state,capacity_class,created_at,updated_at) VALUES ('shard-0','active','test',$1,$1),('shard-1','active','test',$1,$1);
-      INSERT INTO control.space_placement (space_id,shard_id,placement_epoch,state,target_shard_id,plan_class,created_at,updated_at) VALUES ('space-launch',$2,1,'active',NULL,'test',$1,$1);
-      INSERT INTO data.spaces (space_id,owner_user_id,name,search_rank_sequence,version,metadata_json,created_at,updated_at) VALUES ('space-launch','owner','Launch test','space-launch-rank',1,'{}',$1,$1);
-      INSERT INTO data.space_members (space_id,user_id,role,version,email,display_name,created_at,updated_at) VALUES ('space-launch','owner','owner',1,'owner@example.test','Owner',$1,$1);
-      INSERT INTO data.space_control_heads (space_id,commit_sequence,updated_at) VALUES ('space-launch',1,$1);
-      INSERT INTO data.channels (channel_id,space_id,name,name_key,mode,search_rank_sequence,version,metadata_json,created_at,updated_at,activity_at) VALUES ('channel-launch','space-launch','Launch','launch','open','channel-launch-rank',1,'{}',$1,$1,$1);
-      INSERT INTO control.channel_space_routes (channel_id,space_id,shard_id,placement_epoch,entity_version,state,updated_at) VALUES ('channel-launch','space-launch',$2,1,1,'active',$1);
-      INSERT INTO data.workspaces (workspace_id,owner_user_id,machine_id,canonical_cwd,search_rank_sequence,version,metadata_json,created_at,updated_at) VALUES ('workspace-launch','owner','machine-1','/srv/xmatrix','workspace-rank',1,'{"hostId":"host-1","displayName":"xmatrix"}',$1,$1)`,
-    [AT, shardId]);
+      control.registration_quota_observations CASCADE`);
+    for (const [q, v] of [
+      ["INSERT INTO control.postgres_shards (shard_id,state,capacity_class,created_at,updated_at) VALUES ('shard-0','active','test',$1,$1),('shard-1','active','test',$1,$1)", [AT]],
+      ["INSERT INTO control.space_placement (space_id,shard_id,placement_epoch,state,target_shard_id,plan_class,created_at,updated_at) VALUES ('space-launch',$2,1,'active',NULL,'test',$1,$1)", [AT, shardId]],
+      ["INSERT INTO data.spaces (space_id,owner_user_id,name,search_rank_sequence,version,metadata_json,created_at,updated_at) VALUES ('space-launch','owner','Launch test','space-launch-rank',1,'{}',$1,$1)", [AT]],
+      ["INSERT INTO data.space_members (space_id,user_id,role,version,email,display_name,created_at,updated_at) VALUES ('space-launch','owner','owner',1,'owner@example.test','Owner',$1,$1)", [AT]],
+      ["INSERT INTO data.space_control_heads (space_id,commit_sequence,updated_at) VALUES ('space-launch',1,$1)", [AT]],
+      ["INSERT INTO data.channels (channel_id,space_id,name,name_key,mode,search_rank_sequence,version,metadata_json,created_at,updated_at,activity_at) VALUES ('channel-launch','space-launch','Launch','launch','open','channel-launch-rank',1,'{}',$1,$1,$1)", [AT]],
+      ["INSERT INTO control.channel_space_routes (channel_id,space_id,shard_id,placement_epoch,entity_version,state,updated_at) VALUES ('channel-launch','space-launch',$2,1,1,'active',$1)", [AT, shardId]],
+      ["INSERT INTO data.workspaces (workspace_id,owner_user_id,machine_id,canonical_cwd,search_rank_sequence,version,metadata_json,created_at,updated_at) VALUES ('workspace-launch','owner','machine-1','/srv/xmatrix','workspace-rank',1,'{\"hostId\":\"host-1\",\"displayName\":\"xmatrix\"}',$1,$1)", [AT]],
+    ]) {
+      await client.query(q, v);
+    }
   });
 }
 
@@ -176,13 +179,17 @@ integration("first-reply observation, signed-out turn metadata, clock skew, mess
       await client.query("UPDATE data.space_members SET role='owner' WHERE user_id='owner'; UPDATE data.channels SET mode='open' WHERE channel_id='channel-launch'");
 
       // Signed-out turn metadata + daemon clock skew
-      await client.query(`INSERT INTO data.runs (run_id,owner_user_id,channel_id,workspace_machine_id,workspace_canonical_cwd,status,version,metadata_json,created_at,updated_at)
-        VALUES ('channel-launch:1#1','owner','channel-launch','machine-1','/srv/xmatrix','running',1,'{}',$1,$1),
-               ('channel-launch:7#1','owner','channel-launch','machine-1','/srv/xmatrix','starting',1,'{}',$1,$1);
-        INSERT INTO control.entity_space_routes (entity_kind,entity_id,space_id,shard_id,placement_epoch,entity_version,route_version,state,updated_at) VALUES ('run','channel-launch:1#1','space-launch','shard-0',1,1,1,'active',$1);
-        INSERT INTO data.instances (instance_id,run_id,channel_id,channel_instance_id,status,version,created_at,updated_at) VALUES ('channel-launch:7','channel-launch:7#1','channel-launch',7,'offline',1,$1,$1);
-        INSERT INTO data.agent_launches (launch_id,space_id,channel_id,trigger_id,launch_kind,owner_user_id,run_id,instance_id,execution_key,control_id,machine_id,hostname,state,spawn_payload_json,next_attempt_at,created_at,updated_at,prepared_at)
-        VALUES ('launch-skew','space-launch','channel-launch','trigger-skew','registration','owner','channel-launch:7#1','channel-launch:7','execution-skew','control-skew','machine-1','host-1','prepared','{}',$1,$1,$1,$1)`, [AT]);
+      for (const q of [
+        `INSERT INTO data.runs (run_id,owner_user_id,channel_id,workspace_machine_id,workspace_canonical_cwd,status,version,metadata_json,created_at,updated_at)
+          VALUES ('channel-launch:1#1','owner','channel-launch','machine-1','/srv/xmatrix','running',1,'{}',$1,$1),
+                 ('channel-launch:7#1','owner','channel-launch','machine-1','/srv/xmatrix','starting',1,'{}',$1,$1)`,
+        `INSERT INTO control.entity_space_routes (entity_kind,entity_id,space_id,shard_id,placement_epoch,entity_version,route_version,state,updated_at) VALUES ('run','channel-launch:1#1','space-launch','shard-0',1,1,1,'active',$1)`,
+        `INSERT INTO data.instances (instance_id,run_id,channel_id,channel_instance_id,status,version,created_at,updated_at) VALUES ('channel-launch:7','channel-launch:7#1','channel-launch',7,'offline',1,$1,$1)`,
+        `INSERT INTO data.agent_launches (launch_id,space_id,channel_id,trigger_id,launch_kind,owner_user_id,run_id,instance_id,execution_key,control_id,machine_id,hostname,state,spawn_payload_json,next_attempt_at,created_at,updated_at,prepared_at)
+          VALUES ('launch-skew','space-launch','channel-launch','trigger-skew','registration','owner','channel-launch:7#1','channel-launch:7','execution-skew','control-skew','machine-1','host-1','prepared','{}',$1,$1,$1,$1)`,
+      ]) {
+        await client.query(q, [AT]);
+      }
       const at1 = "2026-09-04T00:01:00.000Z";
       assert.equal(await repo.recordRunSignedOutTurn({ requestId: randomUUID(), runId: "channel-launch:1#1", actorUserId: "owner", at: at1 }), true);
       const meta = (await client.query("SELECT metadata_json FROM data.runs WHERE run_id='channel-launch:1#1'")).rows[0].metadata_json;

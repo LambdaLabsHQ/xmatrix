@@ -106,9 +106,9 @@ integration("launch, reborn, handoff, resting wake, managed cwd, native models, 
     let machineEnvVersion = 0;
     const registerHarness = async (harness, { displayName, config, grantLimits = limits, environment, grantCmd, envCmd }) => {
       const hKey = { ...key, harness };
-      await sql(`INSERT INTO data.agent_registrations VALUES ('owner','machine',$1,1,now(),now());
-        INSERT INTO data.space_agent_registrations VALUES ('space','owner','machine',$1,$2,$3::jsonb,1,now(),now())`,
-      [harness, displayName, JSON.stringify(config)]);
+      await sql("INSERT INTO data.agent_registrations VALUES ('owner','machine',$1,1,now(),now())", [harness]);
+      await sql("INSERT INTO data.space_agent_registrations VALUES ('space','owner','machine',$1,$2,$3::jsonb,1,now(),now())",
+        [harness, displayName, JSON.stringify(config)]);
       await access.change({ key: hKey, actorUserId: "owner", commandId: grantCmd, expectedRevision: 1, state: "active", limits: grantLimits });
       await envs.change({
         key: { ownerUserId: "owner", machineId: "machine", harness }, actorUserId: "owner", commandId: envCmd,
@@ -550,7 +550,8 @@ integration("launch, reborn, handoff, resting wake, managed cwd, native models, 
     // Reconnect grace, switchTargetFacts, elsewhere machines, wake model/effort, native switchback
     const cold = await launches.dispatchInput({ commandId: "local-runtime-default", actorUserId: "caller", channelId: "channel", body: "Continue in the registered directory" },
       async ({ candidates }) => ({ key: candidates[0].key, model: "", workspaceReference: "workspace", useRuntimeDefaultModel: true }));
-    await sql("UPDATE data.runs SET status='failed' WHERE run_id=$1; UPDATE data.machine_daemons SET status='offline'", [cold.runId]);
+    await sql("UPDATE data.runs SET status='failed' WHERE run_id=$1", [cold.runId]);
+    await sql("UPDATE data.machine_daemons SET status='offline'");
     await assert.rejects(() => reborn.prepare({ commandId: "default-reborn-offline", actorUserId: "caller", channelId: "channel", sourceMessageId: "repository", sourceInstanceId: cold.instanceId, prompt: "continue" }),
       (e) => e.code === "registration_daemon_offline" && e.status === 409);
     await sql("UPDATE data.machine_daemons SET updated_at=now()-interval '30 seconds'");
@@ -559,7 +560,8 @@ integration("launch, reborn, handoff, resting wake, managed cwd, native models, 
     const waiting = (await sql("SELECT r.metadata_json->'machineReconnect' AS rec,l.control_id FROM data.runs r JOIN data.agent_launches l ON l.run_id=r.run_id WHERE r.run_id=$1", [reconnecting.runId])).rows[0];
     assert.equal(waiting.rec.controlId, waiting.control_id);
     assert.ok(Math.abs(Date.parse(waiting.rec.waitUntil) - (Date.now() + 270_000)) < 15_000);
-    await sql("UPDATE data.runs SET status='failed' WHERE run_id=$1; UPDATE data.machine_daemons SET updated_at=now()-interval '3 minutes'", [reconnecting.runId]);
+    await sql("UPDATE data.runs SET status='failed' WHERE run_id=$1", [reconnecting.runId]);
+    await sql("UPDATE data.machine_daemons SET updated_at=now()-interval '3 minutes'");
     await assert.rejects(() => launches.dispatchInput({ commandId: "offline-past-grace", actorUserId: "caller", channelId: "channel", body: "Continue" }, () => assert.fail()),
       (e) => e.code === "registration_daemon_offline" && e.status === 409);
     await sql("UPDATE data.machine_daemons SET status='online'");
@@ -589,15 +591,15 @@ integration("launch, reborn, handoff, resting wake, managed cwd, native models, 
     assert.deepEqual((await elsewhere()).elsewhere.map((m) => [m.machineName, m.usage.quotaUsages.length]), [["spare-box", 1]]);
     await sql("UPDATE data.machine_daemons SET status='offline' WHERE daemon_id='daemon-2'");
     assert.equal((await elsewhere()).elsewhere, undefined);
-    await sql(`UPDATE data.runs SET metadata_json=metadata_json-'remoteRepo' WHERE run_id=$1;
-      DELETE FROM control.registration_quota_observations WHERE quota_pool_id='registration:machine-2:codex';
+    await sql("UPDATE data.runs SET metadata_json=metadata_json-'remoteRepo' WHERE run_id=$1", [cold.runId]);
+    await sql(`DELETE FROM control.registration_quota_observations WHERE quota_pool_id='registration:machine-2:codex';
       DELETE FROM data.machine_daemons WHERE daemon_id='daemon-2';
       DELETE FROM data.machines WHERE owner_user_id='owner' AND machine_id IN ('machine','machine-2');
       DELETE FROM control.agent_registration_environments WHERE machine_id='machine-2';
       DELETE FROM data.space_agent_registration_access WHERE machine_id='machine-2';
       DELETE FROM data.space_agent_registrations WHERE machine_id='machine-2';
       DELETE FROM data.agent_registrations WHERE machine_id='machine-2';
-      DELETE FROM control.machine_execution_capacity WHERE machine_id='machine-2'`, [cold.runId]);
+      DELETE FROM control.machine_execution_capacity WHERE machine_id='machine-2'`);
 
     const factsOf = (id) => reborn.continuationModelFacts({ commandId: id, channelId: "channel", sourceInstanceId: cold.instanceId });
     assert.equal(await factsOf("cf-declared"), undefined);
@@ -613,7 +615,8 @@ integration("launch, reborn, handoff, resting wake, managed cwd, native models, 
     await assert.rejects(() => reborn.prepare({ commandId: "wm-reborn", actorUserId: "caller", channelId: "channel", sourceMessageId: "repository", sourceInstanceId: cold.instanceId, prompt: "continue" }), (e) => e.code === "registration_workspace_or_daemon_unavailable");
     await sql("UPDATE data.instances SET rest_state=NULL WHERE instance_id=$1", [cold.instanceId]);
     await assert.rejects(() => reborn.chooseWakeModel({ commandId: "wm-nr", channelId: "channel", instanceId: cold.instanceId, model: "Other" }), (e) => e.code === "instance_not_resting");
-    await sql("UPDATE data.runs SET metadata_json=metadata_json-'wakeRuntimeModel' WHERE run_id=$1; UPDATE data.instances SET status=$2,rest_state=$3 WHERE instance_id=$1", [cold.instanceId, rested.status, rested.rest_state]);
+    await sql("UPDATE data.runs SET metadata_json=metadata_json-'wakeRuntimeModel' WHERE run_id=$1", [cold.instanceId]);
+    await sql("UPDATE data.instances SET status=$2,rest_state=$3 WHERE instance_id=$1", [cold.instanceId, rested.status, rested.rest_state]);
 
     const switched = { commandId: "default-reborn", actorUserId: "caller", channelId: "channel", sourceMessageId: "repository", sourceInstanceId: cold.instanceId, prompt: "continue", preferredRuntimeModel: "provider/other" };
     await assert.rejects(() => reborn.prepare(switched), (e) => e.code === "registration_workspace_or_daemon_unavailable");
@@ -626,10 +629,11 @@ integration("launch, reborn, handoff, resting wake, managed cwd, native models, 
     assert.deepEqual(await switchedRun(defReborn.intentId), { model: "provider/other", original: "" });
 
     const resumeAgain = async (reqId, scopedUsed) => {
-      await sql("UPDATE data.agent_reborn_intents SET state='spawned' WHERE source_instance_id=$1 AND state='prepared'; UPDATE data.runs SET status='failed' WHERE run_id=(SELECT run_id FROM data.instances WHERE instance_id=$1)", [cold.instanceId]);
+      await sql("UPDATE data.agent_reborn_intents SET state='spawned' WHERE source_instance_id=$1 AND state='prepared'", [cold.instanceId]);
+      await sql("UPDATE data.runs SET status='failed' WHERE run_id=(SELECT run_id FROM data.instances WHERE instance_id=$1)", [cold.instanceId]);
       const week = new Date(Date.now() + 4 * 86_400_000).toISOString();
-      await sql(`DELETE FROM control.registration_quota_observations;
-        INSERT INTO control.registration_quota_observations (owner_user_id,quota_pool_id,remaining,observed_at,expires_at,source,windows_json,scoped_windows_json,scoped_observed_at,scoped_expires_at)
+      await sql("DELETE FROM control.registration_quota_observations");
+      await sql(`INSERT INTO control.registration_quota_observations (owner_user_id,quota_pool_id,remaining,observed_at,expires_at,source,windows_json,scoped_windows_json,scoped_observed_at,scoped_expires_at)
         SELECT owner_user_id,COALESCE(NULLIF(btrim(declaration_json->>'quotaPoolId'),''),'registration:'||machine_id||':'||harness),45,statement_timestamp()-interval '1 second',
           statement_timestamp()+interval '10 minutes','provider',$1::jsonb,$2::jsonb,statement_timestamp()-interval '1 second',$3::timestamptz
         FROM control.agent_registration_environments WHERE harness='codex'`,
@@ -641,7 +645,8 @@ integration("launch, reborn, handoff, resting wake, managed cwd, native models, 
     };
     assert.equal((await resumeAgain("message", 100)).context.preferredModel, "provider/other");
     assert.deepEqual((await resumeAgain("used-up", 10)).run, { model: null, original: null });
-    await sql("DELETE FROM control.registration_quota_observations; UPDATE data.space_agent_registrations SET configuration_json=$1::jsonb WHERE harness='codex'", [JSON.stringify(declaredConfig)]);
+    await sql("DELETE FROM control.registration_quota_observations");
+    await sql("UPDATE data.space_agent_registrations SET configuration_json=$1::jsonb WHERE harness='codex'", [JSON.stringify(declaredConfig)]);
 
     // 6. Handoff to Grok, return reborn, connector repos, pooled repo reborn & handoff return
     await registerHarness("grok", {
@@ -671,7 +676,9 @@ integration("launch, reborn, handoff, resting wake, managed cwd, native models, 
     assert.equal((await reborn.prepareAutoHandoff({ ...hReplay, sourceMessageId: "another" })).outcome, "source_transferred");
     const retained = (await sql("SELECT * FROM data.instances WHERE instance_id=$1", [handoffSource.instanceId])).rows[0];
     assert.equal(retained.rest_state, "stopped");
-    await sql("UPDATE data.agent_reborn_intents SET state='spawned' WHERE intent_id=$1; UPDATE data.runs SET status='running' WHERE run_id=$2; UPDATE data.instances SET status='online' WHERE instance_id=$3", [handoff.intentId, handedOff.runId, handedOff.instanceId]);
+    await sql("UPDATE data.agent_reborn_intents SET state='spawned' WHERE intent_id=$1", [handoff.intentId]);
+    await sql("UPDATE data.runs SET status='running' WHERE run_id=$1", [handedOff.runId]);
+    await sql("UPDATE data.instances SET status='online' WHERE instance_id=$1", [handedOff.instanceId]);
     const retPrep = await reborn.prepare({ commandId: "return-handoff", actorUserId: "caller", channelId: "channel", sourceMessageId: "return-message", sourceInstanceId: handoffSource.instanceId, prompt: "resume" });
     const returned = await reborn.advance({ intentId: retPrep.intentId, actorUserId: "caller", channelId: "channel" });
     assert.deepEqual([returned.instanceId, returned.spawnPayload.resume, returned.spawnPayload.handoffTransfer], [handoffSource.instanceId, true, undefined]);
@@ -725,10 +732,13 @@ integration("launch, reborn, handoff, resting wake, managed cwd, native models, 
     const repoAdv = await reborn.advance({ intentId: repoPrep.intentId, actorUserId: "caller", channelId: "channel" });
     assert.deepEqual({ repoIdentity: repoAdv.spawnPayload.repoIdentity, repoKeyId: repoAdv.spawnPayload.repoKeyId, slotId: repoAdv.spawnPayload.slotId }, repoPool);
 
-    await sql("UPDATE data.agent_reborn_intents SET state='spawned' WHERE intent_id=$1; UPDATE data.runs SET status='stopped',metadata_json=metadata_json||$3::jsonb WHERE run_id=$2", [repoPrep.intentId, repoAdv.runId, { repoPool }]);
+    await sql("UPDATE data.agent_reborn_intents SET state='spawned' WHERE intent_id=$1", [repoPrep.intentId]);
+    await sql("UPDATE data.runs SET status='stopped',metadata_json=metadata_json||$2::jsonb WHERE run_id=$1", [repoAdv.runId, { repoPool }]);
     const pooledH = await reborn.prepareHandoff({ commandId: "pooled-handoff", actorUserId: "caller", channelId: "channel", sourceMessageId: "pooled-handoff-message", sourceInstanceId: repoInstanceId, successorHarness: "grok", prompt: "continue" });
     const pooledSucc = await reborn.advance({ intentId: pooledH.intentId, actorUserId: "caller", channelId: "channel" });
-    await sql("UPDATE data.agent_reborn_intents SET state='spawned' WHERE intent_id=$1; UPDATE data.runs SET status='running',metadata_json=metadata_json||$3::jsonb WHERE run_id=$2; UPDATE data.instances SET status='online' WHERE instance_id=$4", [pooledH.intentId, pooledSucc.runId, { repoPool }, pooledSucc.instanceId]);
+    await sql("UPDATE data.agent_reborn_intents SET state='spawned' WHERE intent_id=$1", [pooledH.intentId]);
+    await sql("UPDATE data.runs SET status='running',metadata_json=metadata_json||$2::jsonb WHERE run_id=$1", [pooledSucc.runId, { repoPool }]);
+    await sql("UPDATE data.instances SET status='online' WHERE instance_id=$1", [pooledSucc.instanceId]);
     const pooledRes = await reborn.advance({ intentId: (await reborn.prepare({ commandId: "pooled-handoff-resume", actorUserId: "caller", channelId: "channel", sourceMessageId: "pooled-resume-message", sourceInstanceId: repoInstanceId, prompt: "resume" })).intentId, actorUserId: "caller", channelId: "channel" });
     assert.deepEqual([pooledRes.instanceId, pooledRes.spawnPayload.handoffTransfer, pooledRes.spawnPayload.handoffSourceInstanceId, pooledRes.spawnPayload.slotId],
       [repoInstanceId, true, pooledSucc.instanceId, repoPool.slotId]);
@@ -742,7 +752,8 @@ integration("launch, reborn, handoff, resting wake, managed cwd, native models, 
     const repoSleeper = connectorRun;
     await sql("UPDATE data.runs SET metadata_json=metadata_json||$2::jsonb WHERE run_id=$1", [repoSleeper.runId, { connectorRepositoryAuthorization: { connectionId: "space:github", connectionVersion: 1, repository: "owner/shared" } }]);
     for (const t of [sleeper, repoSleeper]) {
-      await sql("UPDATE data.runs SET status='exited' WHERE run_id=$1; UPDATE data.instances SET status='offline',rest_state='sleeping' WHERE instance_id=$2", [t.runId, t.instanceId]);
+      await sql("UPDATE data.runs SET status='exited' WHERE run_id=$1", [t.runId]);
+      await sql("UPDATE data.instances SET status='offline',rest_state='sleeping' WHERE instance_id=$1", [t.instanceId]);
     }
     await sql(`INSERT INTO control.registration_quota_observations (owner_user_id,quota_pool_id,remaining,observed_at,expires_at,source)
       SELECT DISTINCT owner_user_id,COALESCE(NULLIF(btrim(declaration_json->>'quotaPoolId'),''),'registration:'||machine_id||':'||harness),0,
@@ -758,7 +769,8 @@ integration("launch, reborn, handoff, resting wake, managed cwd, native models, 
     const disWake = await reborn.wakeResting({ commandId: "wake-disabled", channelId: "channel", sourceMessageId: "disabled", targetInstanceId: sleeper.instanceId });
     assert.deepEqual(disWake.refused.map((i) => [i.code, i.permanent]), [["registration_disabled", true]]);
     assert.deepEqual((await sql("SELECT rest_state,rest_reason FROM data.instances WHERE instance_id=$1", [sleeper.instanceId])).rows[0], { rest_state: "wake_failed", rest_reason: "registration_disabled" });
-    await sql("UPDATE data.space_agent_registration_access SET policy_state='enabled' WHERE harness='codex'; UPDATE data.instances SET rest_state='sleeping',rest_reason=NULL WHERE instance_id=$1; UPDATE control.registration_quota_observations SET remaining=50,windows_json=NULL,scoped_windows_json=NULL", [sleeper.instanceId]);
+    await sql("UPDATE data.space_agent_registration_access SET policy_state='enabled' WHERE harness='codex'; UPDATE control.registration_quota_observations SET remaining=50,windows_json=NULL,scoped_windows_json=NULL");
+    await sql("UPDATE data.instances SET rest_state='sleeping',rest_reason=NULL WHERE instance_id=$1", [sleeper.instanceId]);
 
     // Signed-out Run & inventory vs targeted wake & explicit sign-in
     const signedOutAt = new Date(Date.now() - 5_000).toISOString();
@@ -773,7 +785,8 @@ integration("launch, reborn, handoff, resting wake, managed cwd, native models, 
     await sql("DELETE FROM data.agent_reborn_intents WHERE source_instance_id=$1", [sleeper.instanceId]);
     await setHarnesses([{ id: "codex", installed: true, probeStatus: "ok", version: "1.0.0", login: "signed_in", observedAt: new Date().toISOString() }]);
     assert.equal((await reborn.wakeResting({ commandId: "wake-b-in", channelId: "channel", sourceMessageId: "b-in" })).woken.length, 2);
-    await sql("DELETE FROM data.agent_reborn_intents WHERE source_instance_id=ANY($1); UPDATE data.runs SET metadata_json=metadata_json-'invocationProgress' WHERE run_id=$2", [[sleeper.instanceId, repoSleeper.instanceId], sleeper.runId]);
+    await sql("DELETE FROM data.agent_reborn_intents WHERE source_instance_id=ANY($1)", [[sleeper.instanceId, repoSleeper.instanceId]]);
+    await sql("UPDATE data.runs SET metadata_json=metadata_json-'invocationProgress' WHERE run_id=$1", [sleeper.runId]);
 
     // Wake model fallback + wake effort + HUB-G0 FOR SHARE channel lock + multi-cycle sleep
     const week = new Date(Date.now() + 4 * 86_400_000).toISOString();
@@ -812,7 +825,9 @@ integration("launch, reborn, handoff, resting wake, managed cwd, native models, 
     await insertMsg(quietId, "first edit", { authorKind: "system", authorId: "xmatrix", seq: 31, ver: 2, edited: true, rawTargets: null });
     const sleepAgain = async (intentId) => {
       const res = await reborn.advance({ intentId, actorUserId: "owner", channelId: "channel" });
-      await sql("UPDATE data.agent_reborn_intents SET state='spawned' WHERE intent_id=$1; UPDATE data.runs SET status='exited' WHERE run_id=$1; UPDATE data.instances SET status='offline',rest_state='sleeping' WHERE run_id=$1", [intentId]);
+      await sql("UPDATE data.agent_reborn_intents SET state='spawned' WHERE intent_id=$1", [intentId]);
+      await sql("UPDATE data.runs SET status='exited' WHERE run_id=$1", [intentId]);
+      await sql("UPDATE data.instances SET status='offline',rest_state='sleeping' WHERE run_id=$1", [intentId]);
       return res.spawnPayload;
     };
     await sleepAgain(repoWakeId);
@@ -827,7 +842,8 @@ integration("launch, reborn, handoff, resting wake, managed cwd, native models, 
     await sleepAgain(p2.woken[0].intentId);
     assert.deepEqual(await pushEdit(2, "obsolete"), { woken: [], refused: [] });
 
-    await sql("UPDATE data.instances SET rest_state='stopped' WHERE instance_id=$1; UPDATE data.agent_reborn_intents SET state='failed' WHERE intent_id=$2", [repoSleeper.instanceId, sleeperWakeId]);
+    await sql("UPDATE data.instances SET rest_state='stopped' WHERE instance_id=$1", [repoSleeper.instanceId]);
+    await sql("UPDATE data.agent_reborn_intents SET state='failed' WHERE intent_id=$1", [sleeperWakeId]);
     const sleeperOrd = (await sql("SELECT channel_instance_id FROM data.instances WHERE instance_id=$1", [sleeper.instanceId])).rows[0].channel_instance_id;
     assert.deepEqual((await rt.stopRestingInstances({ requestId: "rest-stop", channelId: "channel", actorUserId: "caller", mention: `CODEX:${sleeperOrd}` })).stopped.map((i) => i.instanceId), [sleeper.instanceId]);
 
@@ -870,10 +886,13 @@ integration("launch, reborn, handoff, resting wake, managed cwd, native models, 
     assert.equal((await launches.candidatesFor({ managedWorkspace: true, checkoutAtRun: true })).offered.find((c) => c.key.harness === "codex")?.accountBillingRefusal, undefined);
     await sql("UPDATE data.runs SET metadata_json=COALESCE(metadata_json,'{}'::jsonb)||jsonb_build_object('turnSignedOutAt',$2::text) WHERE run_id=$1", [managedLaunches[0].runId, new Date(Date.now() + 20_000).toISOString()]);
     assert.equal((await launches.candidatesFor({ managedWorkspace: true, checkoutAtRun: true })).offered.find((c) => c.key.harness === "codex")?.signedOut, true);
-    await sql("UPDATE data.runs SET metadata_json=metadata_json-'turnSignedOutAt' WHERE run_id=$1; UPDATE data.machine_daemons SET metadata_json=metadata_json-'harnesses'", [managedLaunches[0].runId]);
+    await sql("UPDATE data.runs SET metadata_json=metadata_json-'turnSignedOutAt' WHERE run_id=$1", [managedLaunches[0].runId]);
+    await sql("UPDATE data.machine_daemons SET metadata_json=metadata_json-'harnesses'");
 
     const away = managedLaunches[0];
-    await sql("UPDATE data.runs SET status='exited' WHERE run_id=$1; UPDATE data.instances SET status='offline',rest_state='interrupted',rest_reason=NULL WHERE instance_id=$2; UPDATE data.machine_daemons SET status='offline'", [away.runId, away.instanceId]);
+    await sql("UPDATE data.runs SET status='exited' WHERE run_id=$1", [away.runId]);
+    await sql("UPDATE data.instances SET status='offline',rest_state='interrupted',rest_reason=NULL WHERE instance_id=$1", [away.instanceId]);
+    await sql("UPDATE data.machine_daemons SET status='offline'");
     const offWake = await reborn.wakeResting({ commandId: "wake-offline", channelId: "channel", sourceMessageId: "offline-message", targetInstanceId: away.instanceId, prompt: "hello" });
     assert.equal(offWake.refused[0].code, "registration_daemon_offline");
     assert.equal((await runMetaOf(away.runId)).wakeAwaitingMessageId, "offline-message");
@@ -919,7 +938,8 @@ integration("launch, reborn, handoff, resting wake, managed cwd, native models, 
     await sql("UPDATE data.instances SET presentation_json=$2::jsonb,updated_at=now() WHERE instance_id=$1", [v2L.prepared[0].instanceId, JSON.stringify(freshDef)]);
     await sql("UPDATE data.instances SET presentation_json=$2::jsonb,updated_at=now() WHERE instance_id=$1", [v3L.prepared[0].instanceId, JSON.stringify(newerSwitched)]);
     assert.equal((await launches.previewLaunch({ actorUserId: "caller", body: "@codex check", tags: { harness: "codex" } }, chooseNative)).defaultModel, "gemini-4-neon-high");
-    await sql("UPDATE data.instances SET presentation_json='{}'::jsonb; UPDATE data.instances SET presentation_json=$2::jsonb,updated_at=now() WHERE instance_id=$1", [v3L.prepared[0].instanceId, JSON.stringify(newerSwitched)]);
+    await sql("UPDATE data.instances SET presentation_json='{}'::jsonb");
+    await sql("UPDATE data.instances SET presentation_json=$2::jsonb,updated_at=now() WHERE instance_id=$1", [v3L.prepared[0].instanceId, JSON.stringify(newerSwitched)]);
     assert.equal((await launches.previewLaunch({ actorUserId: "caller", body: "@codex check", tags: { harness: "codex" } }, chooseNative)).defaultModel, undefined);
 
     // Norn epoch retry marks priorAttemptFailedAt + OpenCode first-use native model & sign-in invalidation
@@ -1028,26 +1048,25 @@ integration("launch candidate observations stay bounded by partial indexes as hi
     const nowAt = new Date().toISOString();
     await seedTestSpacePlacement(client, spaceId, nowAt);
     await seedTestSpacePlacement(client, otherSpaceId, nowAt);
-    await client.query(`
-      INSERT INTO data.spaces (space_id,owner_user_id,name,search_rank_sequence,version,metadata_json,created_at,updated_at) VALUES ($1,$3,'Main','sr-main',1,'{}',now(),now()),($2,$3,'Other','sr-other',1,'{}',now(),now());
-      INSERT INTO data.space_members (space_id,user_id,role,version,email,display_name,created_at,updated_at) VALUES ($1,$3,'owner',1,'owner@example.test','Owner',now(),now()),($2,$3,'owner',1,'owner@example.test','Owner',now(),now());
-      INSERT INTO data.channels (channel_id,space_id,name,name_key,mode,search_rank_sequence,version,metadata_json,created_at,updated_at) VALUES ('ch-main',$1,'main','main','open','sr-ch-main',1,'{}',now(),now()),('ch-other',$2,'other','other','open','sr-ch-other',1,'{}',now(),now());
-      INSERT INTO data.space_control_heads (space_id,commit_sequence,updated_at) VALUES ($1,0,now()),($2,0,now())`, [spaceId, otherSpaceId, owner]);
+    await client.query("INSERT INTO data.spaces (space_id,owner_user_id,name,search_rank_sequence,version,metadata_json,created_at,updated_at) VALUES ($1,$3,'Main','sr-main',1,'{}',now(),now()),($2,$3,'Other','sr-other',1,'{}',now(),now())", [spaceId, otherSpaceId, owner]);
+    await client.query("INSERT INTO data.space_members (space_id,user_id,role,version,email,display_name,created_at,updated_at) VALUES ($1,$3,'owner',1,'owner@example.test','Owner',now(),now()),($2,$3,'owner',1,'owner@example.test','Owner',now(),now())", [spaceId, otherSpaceId, owner]);
+    await client.query("INSERT INTO data.channels (channel_id,space_id,name,name_key,mode,search_rank_sequence,version,metadata_json,created_at,updated_at) VALUES ('ch-main',$1,'main','main','open','sr-ch-main',1,'{}',now(),now()),('ch-other',$2,'other','other','open','sr-ch-other',1,'{}',now(),now())", [spaceId, otherSpaceId]);
+    await client.query("INSERT INTO data.space_control_heads (space_id,commit_sequence,updated_at) VALUES ($1,0,now()),($2,0,now())", [spaceId, otherSpaceId]);
 
     const db = createAuthorityDatabase({ connectionString: isolated.url.toString(), shardId: "shard-0" });
     const access = new PostgresRegistrationAccessRepository(db, placement);
     const envRepo = new PostgresAgentEnvironmentRepository(db);
     let envSeq = 0;
     for (const machineId of machines) {
-      await client.query(`INSERT INTO data.machines (owner_user_id,machine_id,name,created_at) VALUES ($1,$2,$2,now());
-        INSERT INTO data.machine_daemons (daemon_id,owner_user_id,owner_email,machine_id,hostname,status,capabilities_json,metadata_json,connection_epoch,version,created_at,updated_at)
+      await client.query("INSERT INTO data.machines (owner_user_id,machine_id,name,created_at) VALUES ($1,$2,$2,now())", [owner, machineId]);
+      await client.query(`INSERT INTO data.machine_daemons (daemon_id,owner_user_id,owner_email,machine_id,hostname,status,capabilities_json,metadata_json,connection_epoch,version,created_at,updated_at)
         VALUES ('d-'||$2,$1,'owner@example.test',$2,'host-'||$2,'online',
           '["registration_launch_v2","registration_launch_v3","registration_managed_v1","registration_optional_model_v1","registration_native_model_v1","machine_routing_parameters_v1","run_repo_checkout_v1"]'::jsonb,'{}',1,1,now(),now())`, [owner, machineId]);
       let machineVersion = 0;
       for (const harness of harnesses) {
         envSeq++;
-        await client.query(`INSERT INTO data.agent_registrations (owner_user_id,machine_id,harness,version,created_at,updated_at) VALUES ($1,$2,$3,1,now(),now());
-          INSERT INTO data.space_agent_registrations (space_id,owner_user_id,machine_id,harness,display_name,configuration_json,version,created_at,updated_at)
+        await client.query("INSERT INTO data.agent_registrations (owner_user_id,machine_id,harness,version,created_at,updated_at) VALUES ($1,$2,$3,1,now(),now())", [owner, machineId, harness]);
+        await client.query(`INSERT INTO data.space_agent_registrations (space_id,owner_user_id,machine_id,harness,display_name,configuration_json,version,created_at,updated_at)
           VALUES ($4,$1,$2,$3,$3,'{"workspaceReferences":[],"secretReferences":[],"model":"m1","routing":{"schemaVersion":1,"enabled":true,"models":["m1"],"description":"d"}}'::jsonb,1,now(),now()),
                  ($5,$1,$2,$3,$3,'{"workspaceReferences":[],"secretReferences":[],"model":"m1","routing":{"schemaVersion":1,"enabled":true,"models":["m1"],"description":"d"}}'::jsonb,1,now(),now())`,
         [owner, machineId, harness, spaceId, otherSpaceId]);
@@ -1115,11 +1134,11 @@ integration("launch candidate observations stay bounded by partial indexes as hi
       ('l-cur-2',$1::text,'ch-main','msg-s2','message',$2::text,'ch-main:90007#1','ch-main:90007','ek-s2','ctrl-s2','machine-b','connected',jsonb_build_object('registration',jsonb_build_object('key',jsonb_build_object('spaceId',$1::text,'ownerUserId',$2::text,'machineId','machine-b','harness','cursor'))),1,now()-interval '3 hours',false,false,1,now()-interval '3 hours',now()-interval '3 hours',now()-interval '3 hours',NULL),
       ('l-cur-3',$1::text,'ch-main','msg-s3','message',$2::text,'ch-main:90008#1','ch-main:90008','ek-s3','ctrl-s3','machine-b','connected',jsonb_build_object('registration',jsonb_build_object('key',jsonb_build_object('spaceId',$1::text,'ownerUserId',$2::text,'machineId','machine-b','harness','cursor'))),1,now()-interval '2 hours',false,false,1,now()-interval '2 hours',now()-interval '2 hours',now()-interval '2 hours',NULL)`, [spaceId, owner, replyTs]);
     await client.query(`INSERT INTO data.agent_message_executions (binding_id,space_id,channel_id,run_id,instance_id,execution_id,revision,binding_digest,report_digest,source_message_id,source_entity_version,source_body_hash,source_sequence,source_count,state,started_at_millis,updated_at_millis,finished_at_millis,created_at,observed_at,expires_at)
-      SELECT 'hist-exec-'||n,$1,'ch-main','ch-main:'||n||'#1','ch-main:'||n,'e-'||n,1,repeat('d',64),repeat('e',64),'hist-msg-'||n,1,repeat('f',64),n,1,'completed',1000,2000,2000,now()-interval '15 days',now()-interval '15 days',now()+interval '7 days' FROM generate_series(1,2000) AS n;
-      INSERT INTO data.agent_message_executions (binding_id,space_id,channel_id,run_id,instance_id,execution_id,revision,binding_digest,report_digest,source_message_id,source_entity_version,source_body_hash,source_sequence,source_count,state,started_at_millis,updated_at_millis,finished_at_millis,created_at,observed_at,expires_at) VALUES
-        ('exec-s1',$1,'ch-main','ch-main:90006#1','ch-main:90006','e1',1,repeat('d',64),repeat('e',64),'msg-s1',1,repeat('f',64),1,1,'completed',1000,2000,2000,now(),now(),now()+interval '7 days'),
-        ('exec-s2',$1,'ch-main','ch-main:90007#1','ch-main:90007','e2',1,repeat('d',64),repeat('e',64),'msg-s2',1,repeat('f',64),2,1,'completed',1000,2000,2000,now(),now(),now()+interval '7 days'),
-        ('exec-s3',$1,'ch-main','ch-main:90008#1','ch-main:90008','e3',1,repeat('d',64),repeat('e',64),'msg-s3',1,repeat('f',64),3,1,'completed',1000,2000,2000,now(),now(),now()+interval '7 days')`, [spaceId]);
+      SELECT 'hist-exec-'||n,$1,'ch-main','ch-main:'||n||'#1','ch-main:'||n,'e-'||n,1,repeat('d',64),repeat('e',64),'hist-msg-'||n,1,repeat('f',64),n,1,'completed',1000,2000,2000,now()-interval '15 days',now()-interval '15 days',now()+interval '7 days' FROM generate_series(1,2000) AS n`, [spaceId]);
+    await client.query(`INSERT INTO data.agent_message_executions (binding_id,space_id,channel_id,run_id,instance_id,execution_id,revision,binding_digest,report_digest,source_message_id,source_entity_version,source_body_hash,source_sequence,source_count,state,started_at_millis,updated_at_millis,finished_at_millis,created_at,observed_at,expires_at) VALUES
+      ('exec-s1',$1,'ch-main','ch-main:90006#1','ch-main:90006','e1',1,repeat('d',64),repeat('e',64),'msg-s1',1,repeat('f',64),1,1,'completed',1000,2000,2000,now(),now(),now()+interval '7 days'),
+      ('exec-s2',$1,'ch-main','ch-main:90007#1','ch-main:90007','e2',1,repeat('d',64),repeat('e',64),'msg-s2',1,repeat('f',64),2,1,'completed',1000,2000,2000,now(),now(),now()+interval '7 days'),
+      ('exec-s3',$1,'ch-main','ch-main:90008#1','ch-main:90008','e3',1,repeat('d',64),repeat('e',64),'msg-s3',1,repeat('f',64),3,1,'completed',1000,2000,2000,now(),now(),now()+interval '7 days')`, [spaceId]);
     await client.query("ANALYZE data.runs; ANALYZE data.instances; ANALYZE data.run_agent_registrations; ANALYZE data.agent_launches; ANALYZE data.agent_message_executions;");
 
     const captured = new Map();
@@ -1196,16 +1215,18 @@ integration("launch candidate, machine-name, settings, host, and fallback reads 
     return val;
   };
   try {
-    await f.client.query(`INSERT INTO control.machine_execution_capacity VALUES ($1,$2,2,1,now());
-      INSERT INTO control.agent_registration_environments VALUES ($1,$2,'claude',$3,1,now());
-      UPDATE data.machine_daemons SET capabilities_json=$4 WHERE daemon_id=$5;
-      UPDATE data.instances SET presentation_json=$6 WHERE instance_id=$7;
-      INSERT INTO data.machines (owner_user_id,machine_id,name) VALUES ($1,$2,'recovery-box')`, [
+    await f.client.query("INSERT INTO control.machine_execution_capacity VALUES ($1,$2,2,1,now())", [f.ids.owner, f.ids.machine]);
+    await f.client.query("INSERT INTO control.agent_registration_environments VALUES ($1,$2,'claude',$3,1,now())", [
       f.ids.owner, f.ids.machine,
       { schemaVersion: 1, enabled: true, models: [], availability: "interactive", maxConcurrent: 2, capabilities: [], description: "" },
-      JSON.stringify(["registration_launch_v3", "registration_managed_v1", "registration_optional_model_v1"]),
-      f.ids.daemon, { models: [{ model: "observed-model" }], modelsObservedAt: new Date().toISOString() }, f.ids.instance,
     ]);
+    await f.client.query("UPDATE data.machine_daemons SET capabilities_json=$1 WHERE daemon_id=$2", [
+      JSON.stringify(["registration_launch_v3", "registration_managed_v1", "registration_optional_model_v1"]), f.ids.daemon,
+    ]);
+    await f.client.query("UPDATE data.instances SET presentation_json=$1 WHERE instance_id=$2", [
+      { models: [{ model: "observed-model" }], modelsObservedAt: new Date().toISOString() }, f.ids.instance,
+    ]);
+    await f.client.query("INSERT INTO data.machines (owner_user_id,machine_id,name) VALUES ($1,$2,'recovery-box')", [f.ids.owner, f.ids.machine]);
 
     const readCand = () => launches.readHarnessToStart({ actorUserId: f.ids.owner, body: "Synthetic routing check" }, async ({ candidates }) => {
       assert.equal(candidates.length, 1);
@@ -1261,7 +1282,9 @@ integration("launch candidate, machine-name, settings, host, and fallback reads 
     await assert.rejects(launches.withHost("recovery-host", { launchId: "missing-launch" }), /statement timeout/u);
     assert.equal(state.fault.checkouts.length, 1);
   } finally {
-    await f.client.query("DELETE FROM data.machines WHERE owner_user_id=$1 AND machine_id=$2; DELETE FROM control.agent_registration_environments WHERE owner_user_id=$1; DELETE FROM control.machine_execution_capacity WHERE owner_user_id=$1", [f.ids.owner, f.ids.machine]);
+    await f.client.query("DELETE FROM data.machines WHERE owner_user_id=$1 AND machine_id=$2", [f.ids.owner, f.ids.machine]);
+    await f.client.query("DELETE FROM control.agent_registration_environments WHERE owner_user_id=$1", [f.ids.owner]);
+    await f.client.query("DELETE FROM control.machine_execution_capacity WHERE owner_user_id=$1", [f.ids.owner]);
     await f.close();
   }
 });

@@ -491,7 +491,9 @@ describe("instance records and first-message launch choice postgres", { concurre
         const [dec] = await readChoices([where.messageId]);
         assert.deepEqual([dec.open, dec.choice.harness, dec.choice.by], [false, "codex", "jev"]);
       } finally {
-        await client.query("DELETE FROM data.instances WHERE instance_id=$1; DELETE FROM data.run_agent_registrations WHERE run_id=$2; DELETE FROM data.runs WHERE run_id=$2", [instance, run]);
+        await client.query("DELETE FROM data.instances WHERE instance_id=$1", [instance]);
+        await client.query("DELETE FROM data.run_agent_registrations WHERE run_id=$1", [run]);
+        await client.query("DELETE FROM data.runs WHERE run_id=$1", [run]);
       }
     });
   });

@@ -20,11 +20,16 @@ import {
 
 async function setupScopedPool(prefix, harness, { withDaemon = false } = {}) {
   const { sql, rewrite, close } = await registrationQuotaSchema(prefix);
-  await sql(`INSERT INTO data.agent_registrations VALUES ('owner','m1',$1,1,now(),now());
-    INSERT INTO control.machine_execution_capacity VALUES ('owner','m1',4,1,now());
-    INSERT INTO control.agent_registration_environments VALUES ('owner','m1',$1,'{"enabled":true}',1,now())`, [harness]);
-  if (withDaemon) {
-    await sql(`INSERT INTO data.machine_daemons VALUES ('d1','owner','m1','h1','online','["machine_quota_probe_v2"]',3)`);
+  try {
+    await sql("INSERT INTO data.agent_registrations VALUES ('owner','m1',$1,1,now(),now())", [harness]);
+    await sql("INSERT INTO control.machine_execution_capacity VALUES ('owner','m1',4,1,now())");
+    await sql("INSERT INTO control.agent_registration_environments VALUES ('owner','m1',$1,'{\"enabled\":true}',1,now())", [harness]);
+    if (withDaemon) {
+      await sql(`INSERT INTO data.machine_daemons VALUES ('d1','owner','m1','h1','online','["machine_quota_probe_v2"]',3)`);
+    }
+  } catch (error) {
+    await close();
+    throw error;
   }
   const database = postgresConnections(undefined, { rewrite });
   const key = { ownerUserId: "owner", machineId: "m1", harness };
@@ -32,11 +37,17 @@ async function setupScopedPool(prefix, harness, { withDaemon = false } = {}) {
     scoped_windows_json,scoped_observed_at,scoped_expires_at FROM control.registration_quota_observations
     WHERE owner_user_id='owner'`)).rows[0];
   const limit = (input) => database.transaction({}, (tx) => recordRegistrationUsageLimit(tx, { ...key, ...input }));
-  return { sql, database, close, key, row, limit };
+  const assertScopedLimitUsedUp = async (scope) => {
+    const stored = await row();
+    assert.equal(stored.source, "provider");
+    assert.equal(registrationQuotaReading(stored).remainingPercent, 45);
+    assert.equal(registrationQuotaReading(stored, scope).remainingPercent, 0);
+  };
+  return { sql, database, close, key, row, limit, assertScopedLimitUsedUp };
 }
 
 integration("a pool reading keeps an account part and a scoped part, and a usage limit records what it used up", async () => {
-  const { sql, database, close, key, row, limit } = await setupScopedPool("registration_quota_scopes", "claude");
+  const { sql, database, close, key, row, limit, assertScopedLimitUsedUp } = await setupScopedPool("registration_quota_scopes", "claude");
   try {
     const fable = { quotaScopes: ["Fable"] };
     const week = new Date(Date.now() + 4 * 86_400_000).toISOString();
@@ -70,16 +81,10 @@ integration("a pool reading keeps an account part and a scoped part, and a usage
     const refused = new Date(Date.parse(week) + 1000).toISOString();
     const soon = new Date(Date.now() + 2 * 3_600_000).toISOString();
 
-    const assertScopedLimitUsedUp = async () => {
-      assert.equal((await row()).source, "provider");
-      assert.equal(registrationQuotaReading(await row()).remainingPercent, 45);
-      assert.equal(registrationQuotaReading(await row(), fable).remainingPercent, 0);
-    };
-
     await clear();
     const scoped = await limit({ resetsAt: refused, quotaScope: "Fable", usage: reading(1000, 55, 99) });
     assert.deepEqual([scoped.usedUp, scoped.scope], ["scope", "Fable"]);
-    await assertScopedLimitUsedUp();
+    await assertScopedLimitUsedUp(fable);
 
     await clear();
     assert.equal((await limit({ resetsAt: refused, quotaScope: "account", usage: reading(1000, 99, 10) })).usedUp, "account");
@@ -132,7 +137,7 @@ integration("a pool reading keeps an account part and a scoped part, and a usage
 });
 
 integration("an attributed refusal survives passive rounding until a fresh probe or reset", async () => {
-  const { sql, database, close, key, row, limit } = await setupScopedPool("registration_quota_holds", "claude", { withDaemon: true });
+  const { sql, database, close, key, row, limit, assertScopedLimitUsedUp } = await setupScopedPool("registration_quota_holds", "claude", { withDaemon: true });
   try {
     const fable = { quotaScopes: ["Fable"] };
     const reading = (ago, reset, account, scoped) => ({
@@ -158,7 +163,7 @@ integration("an attributed refusal survives passive rounding until a fresh probe
     await observeRegistrationQuota(database, key, reading(0, soon, 55, 60), "ambiguous");
     assert.equal((await row()).source, "daemon");
     await observeRegistrationQuota(database, key, reading(0, soon, 55, 100), "told");
-    await assertScopedLimitUsedUp();
+    await assertScopedLimitUsedUp(fable);
 
     await sql("DELETE FROM control.registration_quota_observations");
     await limit({ resetsAt: later, quotaScope: "Fable", usage: reading(2000, later, 55, 97) });

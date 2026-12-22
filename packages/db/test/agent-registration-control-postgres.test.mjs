@@ -1,7 +1,6 @@
 import assert from "node:assert/strict";
 import { Client } from "pg";
 import {
-  applyTestMigrations,
   connectionString as url,
   integration,
   isolatedPostgres,
@@ -9,6 +8,7 @@ import {
   registrationChannelTables,
   savepointDatabase,
 } from "./postgres-database.fixture.mjs";
+import { applyTestMigrations } from "./postgres-migration.fixture.mjs";
 import { withDropSchema, withTestSchema } from "./pg-seed.fixture.mjs";
 import {
   changeSpaceState,
@@ -576,8 +576,8 @@ integration("Space shards share global enrollment, and interrupted sharing resum
       if (name === "directory") {
         await setup.query(`INSERT INTO ${schema}.machine_daemons VALUES ('daemon','owner','machine')`);
       } else {
-        await setup.query(`INSERT INTO ${schema}.space_members VALUES ($1,'owner','owner');
-          INSERT INTO ${schema}.agent_registration_authority (space_id,mode,manifest_digest,version) VALUES ($1,'composite',repeat('a',64),1)`, [name]);
+        await setup.query(`INSERT INTO ${schema}.space_members VALUES ($1,'owner','owner')`, [name]);
+        await setup.query(`INSERT INTO ${schema}.agent_registration_authority (space_id,mode,manifest_digest,version) VALUES ($1,'composite',repeat('a',64),1)`, [name]);
       }
     }
     const database = postgresConnections(undefined, {
@@ -658,8 +658,8 @@ integration("owner grants, Space policy mutations, and Run registration authorit
     await assert.rejects(() => admit({ fence: { ...admission.fence, grantRevision: 1 } }), (e) => e.code === "registration_stale_authorization");
 
     // Run registration access checks bound to admission fence
-    await client.query(`INSERT INTO ${schema}.runs (run_id,owner_user_id,channel_id) VALUES ('run','owner','channel-a'),('unbound','owner','channel-a');
-      INSERT INTO ${schema}.run_agent_registrations
+    await client.query(`INSERT INTO ${schema}.runs (run_id,owner_user_id,channel_id) VALUES ('run','owner','channel-a'),('unbound','owner','channel-a')`);
+    await client.query(`INSERT INTO ${schema}.run_agent_registrations
         (run_id,space_id,owner_user_id,machine_id,harness,actor_user_id,allocation_id,authorization_digest,
          grant_revision,grant_execution_revision,policy_revision,policy_execution_revision,requested_json)
       VALUES ('run','a','owner','machine','codex','member','allocation',repeat('a',64),$1,$2,$3,$4,$5)`,
@@ -759,23 +759,29 @@ integration("revocation persists exact stop obligations and settles ledger only 
       });
     await query(`INSERT INTO data.agent_registrations VALUES ('owner','machine','codex',1,now(),now())`);
     for (const sp of ["space", "other"]) {
-      await query(`INSERT INTO data.channels VALUES ($1,$1,'open','{}',1,NULL);
-        INSERT INTO data.space_members VALUES ($1,'owner','member'),($1,'caller','member'),($1,'admin','admin');
-        INSERT INTO data.agent_registration_authority VALUES ($1,'composite',repeat('a',64),1,now());
-        INSERT INTO data.space_agent_registrations VALUES ($1,'owner','machine','codex','codex','{}',1,now(),now());
-        INSERT INTO data.space_control_heads VALUES ($1,0,now())`, [sp]);
+      for (const q of [
+        "INSERT INTO data.channels VALUES ($1,$1,'open','{}',1,NULL)",
+        "INSERT INTO data.space_members VALUES ($1,'owner','member'),($1,'caller','member'),($1,'admin','admin')",
+        "INSERT INTO data.agent_registration_authority VALUES ($1,'composite',repeat('a',64),1,now())",
+        "INSERT INTO data.space_agent_registrations VALUES ($1,'owner','machine','codex','codex','{}',1,now(),now())",
+        "INSERT INTO data.space_control_heads VALUES ($1,0,now())",
+      ]) {
+        await query(q, [sp]);
+      }
       await change(sp, "owner", 1, "active");
     }
     const addRun = async (id, sp, status) => {
-      await query(`INSERT INTO data.runs VALUES ($1,'owner',$2,$3,1,'{"hostId":"host","executionKey":"execution"}',now());
-        INSERT INTO data.instances VALUES ($4,$1,$2);
-        INSERT INTO data.run_agent_registrations
+      const instanceId = `instance-${id}`;
+      await query("INSERT INTO data.runs VALUES ($1,'owner',$2,$3,1,'{\"hostId\":\"host\",\"executionKey\":\"execution\"}',now())", [id, sp, status]);
+      await query("INSERT INTO data.instances VALUES ($1,$2,$3)", [instanceId, id, sp]);
+      await query(`INSERT INTO data.run_agent_registrations
           (run_id,space_id,owner_user_id,machine_id,harness,actor_user_id,allocation_id,authorization_digest,
            grant_revision,grant_execution_revision,policy_revision,policy_execution_revision,requested_json)
         SELECT $1,$2,'owner','machine','codex','caller',$1,repeat('a',64),grant_revision,grant_execution_revision,
-          policy_revision,policy_execution_revision,$5::jsonb FROM data.space_agent_registration_access WHERE space_id=$2;
-        INSERT INTO data.agent_launches VALUES ($1,$1,$2,$4,$6,TRUE,NULL,NULL,1,now(),NULL)`,
-      [id, sp, status, `instance-${id}`, JSON.stringify({ ...limits, maxConcurrent: 1 }), status === "starting" ? "queued" : "connected"]);
+          policy_revision,policy_execution_revision,$3::jsonb FROM data.space_agent_registration_access WHERE space_id=$2`,
+      [id, sp, JSON.stringify({ ...limits, maxConcurrent: 1 })]);
+      await query("INSERT INTO data.agent_launches VALUES ($1,$1,$2,$3,$4,TRUE,NULL,NULL,1,now(),NULL)",
+        [id, sp, instanceId, status === "starting" ? "queued" : "connected"]);
     };
 
     await addRun("accepted", "space", "running");
@@ -1016,9 +1022,9 @@ integration("parallel allocations across Spaces are unrestricted and terminal ev
        authorization_digest,requirements_json,request_digest,environment_version,runtime_model,state,daemon_id,connection_epoch,admitted_at,created_at)
       SELECT 'finished-allocation-'||n,'finished-run-'||n,1,'finished-source-'||n,'caller','a','owner','machine','codex',
         repeat('a',64),$1::jsonb,repeat('a',64),1,'model','admitted','daemon',1,now(),'2000-01-01'::timestamptz+n*interval '1 second'
-      FROM generate_series(1,66) n;
-      INSERT INTO ${schema}.machine_run_routes SELECT 'finished-run-'||n,'owner','machine',now() FROM generate_series(1,66) n`,
+      FROM generate_series(1,66) n`,
     [JSON.stringify(reservation("a", "ignored").requirements)]);
+    await client.query(`INSERT INTO ${schema}.machine_run_routes SELECT 'finished-run-'||n,'owner','machine',now() FROM generate_series(1,66) n`);
     const finished = { ...admission, key: reservation("a", "ignored").key, runId: "finished-run-66", allocationId: "finished-allocation-66" };
     await assert.rejects(() => capacity.requireContinuation(finished), (e) => e.code === "allocation_not_admitted");
     await assert.rejects(() => capacity.admit(finished), (e) => e.code === "allocation_terminal");

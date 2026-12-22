@@ -158,13 +158,16 @@ describe("index and migration postgres", { concurrency: 2 }, () => {
         SELECT 'ch-' || ((g % 399) + 2) || ':' || g || '#1', 'ch-' || ((g % 399) + 2), 'u-1', 'exited', 1, '{}'::jsonb, $1, $1 FROM generate_series(1, 500) g`, [earlier]);
       await f3.client.query(`INSERT INTO data.instances (instance_id, run_id, channel_id, channel_instance_id, status, rest_state, version, created_at, updated_at)
         SELECT 'ch-' || ((g % 399) + 2) || ':' || g, 'ch-' || ((g % 399) + 2) || ':' || g || '#1', 'ch-' || ((g % 399) + 2), g, 'offline', 'sleeping', 1, $1, $1 FROM generate_series(1, 500) g`, [earlier]);
-      await f3.client.query(`
-        INSERT INTO data.agent_registrations (owner_user_id, machine_id, harness, version, created_at, updated_at) VALUES ('u-1', 'm-1', 'codex', 1, $1, $1);
-        INSERT INTO data.space_agent_registrations (space_id, owner_user_id, machine_id, harness, display_name, configuration_json, version, created_at, updated_at) VALUES ('sp-1', 'u-1', 'm-1', 'codex', 'codex', '{}'::jsonb, 1, $1, $1);
-        INSERT INTO data.runs (run_id, channel_id, owner_user_id, status, version, metadata_json, created_at, updated_at) VALUES ('ch-1:1#1', 'ch-1', 'u-1', 'running', 1, '{}'::jsonb, $1, $1);
-        INSERT INTO data.run_agent_registrations (run_id, space_id, owner_user_id, machine_id, harness, allocation_id, actor_user_id, authorization_digest, grant_revision, grant_execution_revision, policy_revision, policy_execution_revision, requested_json, created_at)
-        VALUES ('ch-1:1#1', 'sp-1', 'u-1', 'm-1', 'codex', 'alloc-1', 'u-1', repeat('a', 64), 1, 1, 1, 1, '{}'::jsonb, $1);
-        INSERT INTO data.instances (instance_id, run_id, channel_id, channel_instance_id, status, version, created_at, updated_at) VALUES ('ch-1:1', 'ch-1:1#1', 'ch-1', 1, 'busy', 1, $1, $1)`, [now]);
+      for (const q of [
+        "INSERT INTO data.agent_registrations (owner_user_id, machine_id, harness, version, created_at, updated_at) VALUES ('u-1', 'm-1', 'codex', 1, $1, $1)",
+        "INSERT INTO data.space_agent_registrations (space_id, owner_user_id, machine_id, harness, display_name, configuration_json, version, created_at, updated_at) VALUES ('sp-1', 'u-1', 'm-1', 'codex', 'codex', '{}'::jsonb, 1, $1, $1)",
+        "INSERT INTO data.runs (run_id, channel_id, owner_user_id, status, version, metadata_json, created_at, updated_at) VALUES ('ch-1:1#1', 'ch-1', 'u-1', 'running', 1, '{}'::jsonb, $1, $1)",
+        `INSERT INTO data.run_agent_registrations (run_id, space_id, owner_user_id, machine_id, harness, allocation_id, actor_user_id, authorization_digest, grant_revision, grant_execution_revision, policy_revision, policy_execution_revision, requested_json, created_at)
+         VALUES ('ch-1:1#1', 'sp-1', 'u-1', 'm-1', 'codex', 'alloc-1', 'u-1', repeat('a', 64), 1, 1, 1, 1, '{}'::jsonb, $1)`,
+        "INSERT INTO data.instances (instance_id, run_id, channel_id, channel_instance_id, status, version, created_at, updated_at) VALUES ('ch-1:1', 'ch-1:1#1', 'ch-1', 1, 'busy', 1, $1, $1)",
+      ]) {
+        await f3.client.query(q, [now]);
+      }
       await f3.client.query(`INSERT INTO data.page_links (space_id, link_id, page_id, conversation_id, block_id, source, created_by_kind, created_by_id, created_at, anchor_json, resolved_at, last_seen_at)
         SELECT 'sp-1', 'link-' || g, ($2::text[])[(g % 4) + 1], 'ch-' || ((g % 399) + 2), 'blk-' || g, CASE WHEN g % 2 = 0 THEN 'edit' ELSE 'read' END, 'agent', 'ch-' || ((g % 399) + 2) || ':1', $1,
           CASE WHEN g <= 2 THEN '{"quote":"q"}'::jsonb ELSE NULL END, NULL, $1 FROM generate_series(1, 4000) g`, [earlier, pageIds]);

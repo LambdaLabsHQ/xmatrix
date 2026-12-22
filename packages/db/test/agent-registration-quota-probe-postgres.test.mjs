@@ -60,8 +60,8 @@ integration("registration quota probe targets, observations, freshness, throttli
     const probeCap = '["machine_quota_probe_v2"]';
     await sql(`INSERT INTO data.space_members VALUES ('space','owner','owner'),('other-space','outsider','owner');
       INSERT INTO data.agent_registration_authority VALUES ('space','composite',repeat('a',64),1,now()),
-        ('legacy-space','prepared',repeat('a',64),1,now());
-      INSERT INTO data.machine_daemons VALUES ('d1','owner','m1','h1','online',$1,7),
+        ('legacy-space','prepared',repeat('a',64),1,now())`);
+    await sql(`INSERT INTO data.machine_daemons VALUES ('d1','owner','m1','h1','online',$1,7),
         ('d2a','owner','m2','h2a','online',$1,1),('d2b','owner','m2','h2b','online',$1,1),
         ('d3','owner','m3','h3','online','[]',1),('d4','owner','m4','h4','offline',$1,1),
         ('d5','outsider','m5','h5','online',$1,1)`, [probeCap]);
@@ -360,7 +360,8 @@ integration("quota probe recent-command throttle stays bounded by its partial in
         now()-((g+300)||' seconds')::interval,now()+interval '1 day',
         now()-((g+300)||' seconds')::interval,now()-((g+300)||' seconds')::interval
       FROM generate_series(1,6000) g`, [owner]);
-    await client.query("VACUUM ANALYZE data.machine_daemon_commands; ANALYZE data.machine_daemons; ANALYZE control.agent_registration_environments;");
+    await client.query("VACUUM ANALYZE data.machine_daemon_commands");
+    await client.query("ANALYZE data.machine_daemons; ANALYZE control.agent_registration_environments;");
 
     const rawDb = createAuthorityDatabase({ connectionString: isolated.url.toString(), shardId: "shard-0" });
     const spy = captureQuery(rawDb, "registration_quota_probe_daemons_v10");

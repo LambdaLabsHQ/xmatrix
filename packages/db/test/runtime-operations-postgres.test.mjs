@@ -383,11 +383,13 @@ describe("runtime operations postgres", { concurrency: 4 }, () => {
       assert.deepEqual([meta1.wakeRuntimeModel, meta1.wakeRuntimeModelSource, meta1.wakeRuntimeEffort, meta1.pendingControlSwitches["sw-req-1"].sourceMessageId],
         ["claude-opus-4-6", "msg-cmd-1", "high", "msg-cmd-1"]);
 
-      await setup.query("UPDATE data.runs SET status='exited' WHERE run_id=$1; UPDATE data.instances SET rest_state='sleeping' WHERE instance_id=$2", [runId, instanceId]);
+      await setup.query("UPDATE data.runs SET status='exited' WHERE run_id=$1", [runId]);
+      await setup.query("UPDATE data.instances SET rest_state='sleeping' WHERE instance_id=$1", [instanceId]);
       const facts = await repo.switchTargetFacts({ commandId: `${id}:facts`, channelId: channel, ordinal: 1 });
       assert.deepEqual([facts?.state, facts?.wakeModel, facts?.currentEffort], ["asleep", "claude-opus-4-6", "high"]);
 
-      await setup.query("UPDATE data.runs SET status='running' WHERE run_id=$1; UPDATE data.instances SET rest_state=NULL WHERE instance_id=$2", [runId, instanceId]);
+      await setup.query("UPDATE data.runs SET status='running' WHERE run_id=$1", [runId]);
+      await setup.query("UPDATE data.instances SET rest_state=NULL WHERE instance_id=$1", [instanceId]);
       const cModel = await repo.consumeActiveRunPendingSwitchReceipt({ commandId: `${id}:cm`, channelId: channel, instanceId, switchRequestId: "sw-req-1", kind: "model", selected: "claude-opus-4-6" });
       assert.deepEqual([cModel?.sourceMessageId, cModel?.previousValue, cModel?.target], ["msg-cmd-1", "claude-sonnet-4-6", "claude:1"]);
       const meta2 = (await setup.query("SELECT metadata_json FROM data.runs WHERE run_id=$1", [runId])).rows[0].metadata_json;

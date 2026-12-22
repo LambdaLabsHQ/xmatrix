@@ -7,7 +7,8 @@ import {
   SPACE_PURGE_STEPS,
 } from "../dist/index.js";
 import { withTestSchema } from "./pg-seed.fixture.mjs";
-import { applyTestMigrations, connectionString, integration } from "./postgres-database.fixture.mjs";
+import { connectionString, integration } from "./postgres-database.fixture.mjs";
+import { applyTestMigrations } from "./postgres-migration.fixture.mjs";
 import { recoveringSpaceControl } from "./response-fault-postgres.fixture.mjs";
 import { ALLOW_ALL as POLICY, sha256, withProgram } from "./space-admission-policy-postgres.fixture.mjs";
 import { spaceSecretFixture } from "./space-secret-postgres.fixture.mjs";
