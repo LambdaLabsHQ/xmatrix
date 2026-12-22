@@ -1,4 +1,14 @@
 import {
+  commitGroupShaForWorkflowRun as mbtCommitGroupShaForWorkflowRun,
+  finalizePrStatusTransition,
+  finalizeWorkflowRunGroupTransition,
+  githubSubscriptionBlockMessageId as mbtGithubSubscriptionBlockMessageId,
+  githubSubscriptionBlockToken as mbtGithubSubscriptionBlockToken,
+  preparePrStatusTransition,
+  prepareWorkflowRunGroupTransition,
+  workflowRunConclusionStatus as mbtWorkflowRunConclusionStatus,
+} from "#mbt/domain_policies";
+import {
   ghPrCiIsTerminal,
   ghPrCiShouldAlert,
   ghPrEffectivePendingCount,
@@ -23,18 +33,13 @@ import {
   githubWorkflowRunFactOf,
   normalizeGitHubWorkflowRunName,
   type GitHubPullRequestFactCheck,
-  type GitHubPullRequestPendingReview,
   type GitHubPullRequestReviewState,
   type GitHubPullRequestStatusFact,
   type GitHubWorkflowRunEntryStatus,
   type GitHubWorkflowRunGroupEntry,
   type GitHubWorkflowRunGroupFact,
-  type GitHubWorkflowRunGroupState,
 } from "@xmatrix/protocol";
-
-const HEX_SHA = /\b([0-9a-f]{7,40})\b/iu;
-const RELEASE_TAG_REF = /(?:^|[-/])v?\d+\.\d+\.\d+/iu;
-const COMMIT_BOUND_EVENTS = new Set(["push", "release", "deployment", "merge_group"]);
+import { shieldJson, unshieldValue } from "./mbt-json";
 
 export interface GitHubFactBlockMergeOutcome<TFact> {
   fact: TFact;
@@ -110,89 +115,9 @@ export type PullRequestStatusUpdate =
     })
   | (PullRequestRefBase & { kind: "released"; releaseLabel: string });
 
-function earliestIsoTimestamp(a: string | undefined, b: string | undefined): string | undefined {
-  const aMs = a ? Date.parse(a) : NaN;
-  const bMs = b ? Date.parse(b) : NaN;
-  if (Number.isFinite(aMs) && Number.isFinite(bMs)) return aMs <= bMs ? a : b;
-  if (Number.isFinite(aMs)) return a;
-  if (Number.isFinite(bMs)) return b;
-  return undefined;
-}
-
 function existingPullRequestStatus(metadata: Record<string, unknown> | undefined): GitHubPullRequestStatusFact | undefined {
   const fact = githubPullRequestFactOf(metadata);
   return fact?.event === "status" ? fact : undefined;
-}
-
-const MAX_PENDING_REVIEWS = 20;
-
-function sameActor(a: string, b: string): boolean {
-  return a.trim().toLowerCase() === b.trim().toLowerCase();
-}
-
-function upsertPendingReview(
-  existing: readonly GitHubPullRequestPendingReview[],
-  entry: GitHubPullRequestPendingReview,
-): GitHubPullRequestPendingReview[] {
-  const idx = existing.findIndex(
-    (item) =>
-      item.id === entry.id ||
-      (entry.commentId !== undefined && item.commentId === entry.commentId) ||
-      (entry.threadId !== undefined && item.threadId === entry.threadId) ||
-      (entry.kind === "changes_requested" && item.kind === "changes_requested" && sameActor(item.actor, entry.actor)),
-  );
-  if (idx >= 0) {
-    return existing.map((item, i) => (i === idx ? { ...item, ...entry } : item));
-  }
-  const combined = [...existing, entry];
-  return combined.length > MAX_PENDING_REVIEWS ? combined.slice(combined.length - MAX_PENDING_REVIEWS) : combined;
-}
-
-function buildReviewCommentPendingEntry(
-  id: string,
-  input: {
-    actor: string;
-    summary: string;
-    commentId?: number;
-    reviewId?: number;
-    threadId?: string;
-    path?: string;
-    line?: number;
-    commentUrl?: string;
-    createdAt?: string;
-  },
-): GitHubPullRequestPendingReview {
-  return {
-    id,
-    kind: "review_comment",
-    actor: input.actor.trim(),
-    summary: input.summary.trim() || "行内审查意见",
-    ...(input.commentId !== undefined ? { commentId: input.commentId } : {}),
-    ...(input.reviewId !== undefined ? { reviewId: input.reviewId } : {}),
-    ...(input.threadId ? { threadId: input.threadId } : {}),
-    ...(input.path ? { path: input.path } : {}),
-    ...(input.line !== undefined ? { line: input.line } : {}),
-    ...(input.commentUrl ? { url: input.commentUrl } : {}),
-    ...(input.createdAt ? { createdAt: input.createdAt } : {}),
-  };
-}
-
-function applyPendingReviewsState(
-  base: GitHubPullRequestStatusFact,
-  pendingReviews: GitHubPullRequestPendingReview[],
-  resolvedReviewCount: number,
-  explicitReviewState?: GitHubPullRequestReviewState,
-): GitHubPullRequestStatusFact {
-  const effectiveCount = ghPrEffectivePendingCount(base.state, pendingReviews.length);
-  const effectivePending = effectiveCount > 0 ? pendingReviews : [];
-  const nextReviewState = ghPrEffectiveReviewState(base.state, base.reviewState, effectiveCount, explicitReviewState);
-  const { pendingReviews: _dropPending, resolvedReviewCount: _dropResolved, reviewState: _dropReview, ...rest } = base;
-  return {
-    ...rest,
-    ...(nextReviewState ? { reviewState: nextReviewState } : {}),
-    ...(effectivePending.length > 0 ? { pendingReviews: effectivePending } : {}),
-    ...(resolvedReviewCount > 0 ? { resolvedReviewCount } : {}),
-  };
 }
 
 /**
@@ -206,185 +131,64 @@ export function mergeGitHubPullRequestStatusFact(
   update: PullRequestStatusUpdate,
 ): GitHubFactBlockMergeOutcome<GitHubPullRequestStatusFact> {
   const prior = existingPullRequestStatus(existingMetadata);
-  const title = update.title?.trim() || prior?.title;
-  const base: GitHubPullRequestStatusFact = {
-    repository: update.repository,
-    number: update.number,
-    url: update.url,
-    event: "status",
-    state: prior?.state ?? "open",
-    ...(title ? { title } : {}),
-    ...(prior?.reviewState ? { reviewState: prior.reviewState } : {}),
-    ...(prior?.latestCi ? { latestCi: prior.latestCi } : {}),
-    ...(prior?.mergeCommitSha ? { mergeCommitSha: prior.mergeCommitSha } : {}),
-    ...(prior?.releaseLabel ? { releaseLabel: prior.releaseLabel } : {}),
-    ...(prior?.lastAlertedCiSha ? { lastAlertedCiSha: prior.lastAlertedCiSha } : {}),
-    ...(prior?.lastCiState ? { lastCiState: prior.lastCiState } : {}),
-    ...(prior?.actor ? { actor: prior.actor } : {}),
-    ...(prior?.pendingReviews && prior.pendingReviews.length > 0 ? { pendingReviews: prior.pendingReviews } : {}),
-    ...(prior?.resolvedReviewCount ? { resolvedReviewCount: prior.resolvedReviewCount } : {}),
-  };
-  const priorPending = base.pendingReviews ?? [];
-  const priorResolved = base.resolvedReviewCount ?? 0;
+  const priorEncoded = prior !== undefined ? shieldJson(prior) : undefined;
+  const updateEncoded = shieldJson(update);
+  const shielded = Boolean(priorEncoded?.shielded || updateEncoded.shielded);
+  const prep = preparePrStatusTransition(priorEncoded?.json, updateEncoded.json);
 
-  let next: GitHubPullRequestStatusFact = base;
+  const priorState = prep.priorState as GitHubPullRequestStatusFact["state"];
+  let nextState = "";
+  let shouldAlertFailure = false;
   let terminal = false;
+  let effectivePendingCount = prep.pendingCount;
+  let nextReviewState: GitHubPullRequestReviewState | undefined;
 
-  switch (update.kind) {
-    case "subscribed":
+  switch (prep.kind) {
+    case "ci_running":
+      nextState = ghPrNextStateCiRunning(priorState);
       break;
-    case "ci_running": {
-      const sha = update.sha.trim().slice(0, 7);
-      const priorStartedAt = base.latestCi?.sha === sha && base.latestCi.state === "running"
-        ? base.latestCi.startedAt
-        : undefined;
-      const startedAt = earliestIsoTimestamp(priorStartedAt, update.startedAt);
-      next = {
-        ...base,
-        state: ghPrNextStateCiRunning(base.state),
-        latestCi: { sha, state: "running", ...(startedAt ? { startedAt } : {}) },
-      };
+    case "ci_settled":
+      shouldAlertFailure = ghPrCiShouldAlert(prep.isFailure, prep.sameSha);
+      terminal = ghPrCiIsTerminal(prep.isFailure, prep.sameSha);
+      nextState = ghPrNextStateCiSettled(priorState, prep.isFailure);
       break;
-    }
-    case "ci_settled": {
-      const sha = update.sha.trim().slice(0, 7);
-      const failed = (update.failed ?? []).slice(0, 10);
-      const more = update.more && update.more > 0 ? update.more : 0;
-      const isFailure = update.verdict === "failed";
-      const sameSha = base.lastAlertedCiSha === sha;
-      const startedAt = base.latestCi?.sha === sha ? base.latestCi.startedAt : undefined;
-      const shouldAlertFailure = ghPrCiShouldAlert(isFailure, sameSha);
-      terminal = ghPrCiIsTerminal(isFailure, sameSha);
-      next = {
-        ...base,
-        state: ghPrNextStateCiSettled(base.state, isFailure),
-        latestCi: {
-          sha,
-          state: update.verdict,
-          ...(failed.length > 0 ? { failed } : {}),
-          ...(more > 0 ? { more } : {}),
-          ...(startedAt ? { startedAt } : {}),
-          ...(update.settledAt ? { settledAt: update.settledAt } : {}),
-        },
-        lastCiState: update.verdict,
-        ...(shouldAlertFailure ? { lastAlertedCiSha: sha } : {}),
-      };
+    case "review_changes_requested":
+    case "review_comment_opened":
+    case "review_thread_unresolved":
+      terminal = !ghPrIsSettled(priorState);
       break;
-    }
-    case "review":
-      next = applyPendingReviewsState(base, priorPending, priorResolved, update.reviewState);
+    case "review_approved":
+      terminal = !ghPrIsSettled(priorState) && prep.pendingCount === 0;
       break;
-    case "review_changes_requested": {
-      const entry: GitHubPullRequestPendingReview = {
-        id: `review:${update.actor.trim().toLowerCase()}`,
-        kind: "changes_requested",
-        actor: update.actor.trim(),
-        summary: update.summary.trim() || "请求修改",
-        ...(update.reviewId !== undefined ? { reviewId: update.reviewId } : {}),
-        ...(update.reviewUrl ? { url: update.reviewUrl } : {}),
-        ...(update.createdAt ? { createdAt: update.createdAt } : {}),
-      };
-      const updated = upsertPendingReview(priorPending, entry);
-      next = applyPendingReviewsState(base, updated, priorResolved, "changes_requested");
-      terminal = !ghPrIsSettled(base.state);
-      break;
-    }
-    case "review_approved": {
-      // Approving settles both this reviewer's own changes_requested item AND any
-      // inline review_comments they opened, preventing deadlock when GitHub App
-      // `pull_request_review_thread` webhooks are not yet enabled.
-      const remaining = priorPending.filter((item) => !sameActor(item.actor, update.actor));
-      const cleared = priorPending.length - remaining.length;
-      next = applyPendingReviewsState(base, remaining, priorResolved + cleared, "approved");
-      terminal = !ghPrIsSettled(base.state) && remaining.length === 0;
-      break;
-    }
-    case "review_dismissed": {
-      const remaining = priorPending.filter((item) => {
-        if (update.reviewId !== undefined && item.reviewId === update.reviewId) return false;
-        if (item.kind === "changes_requested" && sameActor(item.actor, update.actor)) return false;
-        return true;
-      });
-      const cleared = priorPending.length - remaining.length;
-      next = applyPendingReviewsState(base, remaining, priorResolved + cleared);
-      break;
-    }
-    case "review_comment_opened": {
-      const id = update.threadId ? `thread:${update.threadId}` : `comment:${update.commentId}`;
-      const entry = buildReviewCommentPendingEntry(id, update);
-      const updated = upsertPendingReview(priorPending, entry);
-      next = applyPendingReviewsState(base, updated, priorResolved);
-      terminal = !ghPrIsSettled(base.state);
-      break;
-    }
-    case "review_comment_edited": {
-      const updated = priorPending.map((item) =>
-        item.commentId === update.commentId
-          ? { ...item, summary: update.summary.trim() || item.summary }
-          : item,
-      );
-      next = applyPendingReviewsState(base, updated, priorResolved);
-      break;
-    }
-    case "review_comment_deleted": {
-      const remaining = priorPending.filter((item) => item.commentId !== update.commentId);
-      const cleared = priorPending.length - remaining.length;
-      next = applyPendingReviewsState(base, remaining, priorResolved + cleared);
-      break;
-    }
-    case "review_thread_resolved": {
-      const remaining = priorPending.filter((item) => {
-        if (update.threadId && item.threadId === update.threadId) return false;
-        if (update.rootCommentId !== undefined && item.commentId === update.rootCommentId) return false;
-        if (update.threadId && item.id === `thread:${update.threadId}`) return false;
-        if (update.rootCommentId !== undefined && item.id === `comment:${update.rootCommentId}`) return false;
-        return true;
-      });
-      const cleared = priorPending.length - remaining.length;
-      next = applyPendingReviewsState(base, remaining, priorResolved + cleared);
-      break;
-    }
-    case "review_thread_unresolved": {
-      const id = update.threadId
-        ? `thread:${update.threadId}`
-        : update.rootCommentId !== undefined
-          ? `comment:${update.rootCommentId}`
-          : `review:${update.actor.trim().toLowerCase()}`;
-      const entry = buildReviewCommentPendingEntry(id, {
-        ...update,
-        ...(update.rootCommentId !== undefined ? { commentId: update.rootCommentId } : {}),
-      });
-      const updated = upsertPendingReview(priorPending, entry);
-      next = applyPendingReviewsState(base, updated, priorResolved);
-      terminal = !ghPrIsSettled(base.state);
-      break;
-    }
-    case "closed": {
+    case "closed":
       terminal = true;
-      const { pendingReviews: _clearedPending, ...baseWithoutPending } = base;
-      next = {
-        ...baseWithoutPending,
-        state: ghPrNextStateClosed(base.state, update.merged),
-        ...(update.actor ? { actor: update.actor } : {}),
-        ...(update.mergeCommitSha ? { mergeCommitSha: update.mergeCommitSha.trim().toLowerCase() } : {}),
-      };
+      nextState = ghPrNextStateClosed(priorState, prep.merged);
       break;
-    }
-    case "released": {
-      const combined = base.releaseLabel && !base.releaseLabel.includes(update.releaseLabel)
-        ? `${base.releaseLabel}, ${update.releaseLabel}`
-        : update.releaseLabel;
+    case "released":
       terminal = true;
-      const { pendingReviews: _clearedPending, ...baseWithoutPending } = base;
-      next = {
-        ...baseWithoutPending,
-        state: "released",
-        releaseLabel: combined,
-      };
       break;
-    }
   }
 
+  if (prep.hasPendingReviewsUpdate) {
+    effectivePendingCount = ghPrEffectivePendingCount(priorState, prep.pendingCount);
+    nextReviewState = ghPrEffectiveReviewState(
+      priorState,
+      prep.priorReviewState as GitHubPullRequestReviewState | undefined,
+      effectivePendingCount,
+      prep.explicitReviewState as GitHubPullRequestReviewState | undefined,
+    );
+  }
+
+  const finalJson = finalizePrStatusTransition(
+    prep.draftFactJson,
+    nextState,
+    prep.hasPendingReviewsUpdate,
+    effectivePendingCount,
+    nextReviewState,
+    shouldAlertFailure,
+    prep.sha,
+  );
+  const next = unshieldValue(JSON.parse(finalJson) as GitHubPullRequestStatusFact, shielded);
   const unchanged = prior !== undefined && JSON.stringify(prior) === JSON.stringify(next);
   return {
     fact: next,
@@ -415,42 +219,27 @@ export function commitGroupShaForWorkflowRun(input: {
   event?: string;
   pullRequestNumbers?: readonly number[];
 }): string | undefined {
-  if (input.pullRequestNumbers && input.pullRequestNumbers.length > 0) return undefined;
-  const rawHeadSha = (input.headSha ?? "").trim().toLowerCase();
-  const validHeadSha = /^[0-9a-f]{7,40}$/u.test(rawHeadSha) ? rawHeadSha.slice(0, 7) : undefined;
-  if (!validHeadSha) return undefined;
-  const event = (input.event ?? "").trim().toLowerCase();
-  if (COMMIT_BOUND_EVENTS.has(event)) return validHeadSha;
-  if (event === "workflow_dispatch") {
-    const title = (input.displayTitle ?? "").trim();
-    const titleSha = HEX_SHA.exec(title)?.[1]?.toLowerCase().slice(0, 7);
-    if (titleSha) return titleSha;
-    const branch = (input.headBranch ?? "").trim();
-    const defaultBranch = (input.defaultBranch ?? "main").trim();
-    if (branch && branch !== defaultBranch && RELEASE_TAG_REF.test(branch)) {
-      return validHeadSha;
-    }
-  }
-  return undefined;
+  return mbtCommitGroupShaForWorkflowRun(
+    input.headSha,
+    input.headBranch,
+    input.defaultBranch,
+    input.displayTitle,
+    input.event,
+    Boolean(input.pullRequestNumbers && input.pullRequestNumbers.length > 0),
+  );
 }
 
-const GITHUB_BLOCK_FEATURE_PREFIX = "block:";
-
 export function githubSubscriptionBlockToken(messageId: string | undefined): string | undefined {
-  const trimmed = typeof messageId === "string" ? messageId.trim() : "";
-  if (!trimmed || trimmed.length > 200) return undefined;
-  return `${GITHUB_BLOCK_FEATURE_PREFIX}${trimmed}`;
+  return mbtGithubSubscriptionBlockToken(typeof messageId === "string" ? messageId : undefined);
 }
 
 export function githubSubscriptionBlockMessageId(stored: unknown): string | undefined {
   if (!Array.isArray(stored)) return undefined;
-  for (const value of stored) {
-    if (typeof value === "string" && value.startsWith(GITHUB_BLOCK_FEATURE_PREFIX)) {
-      const id = value.slice(GITHUB_BLOCK_FEATURE_PREFIX.length).trim();
-      if (id && id.length <= 200) return id;
-    }
+  const strings: string[] = [];
+  for (const v of stored) {
+    if (typeof v === "string") strings.push(v);
   }
-  return undefined;
+  return mbtGithubSubscriptionBlockMessageId(strings);
 }
 
 export function workflowRunBlockMessageId(input: {
@@ -467,50 +256,12 @@ export function workflowRunBlockMessageId(input: {
 }
 
 export function workflowRunConclusionStatus(conclusion: string): "passed" | "failed" | "cancelled" {
-  const normalized = conclusion.trim().toLowerCase();
-  if (normalized === "success" || normalized === "skipped" || normalized === "neutral") return "passed";
-  if (normalized === "cancelled") return "cancelled";
-  return "failed";
+  return mbtWorkflowRunConclusionStatus(conclusion) as "passed" | "failed" | "cancelled";
 }
 
 function existingWorkflowRunGroup(metadata: Record<string, unknown> | undefined): GitHubWorkflowRunGroupFact | undefined {
   const fact = githubWorkflowRunFactOf(metadata);
   return fact?.kind === "group" ? fact : undefined;
-}
-
-/** A delayed listing or in-progress delivery must not undo a newer attempt or its verdict. */
-function upsertRunEntry(
-  runs: readonly GitHubWorkflowRunGroupEntry[],
-  entry: GitHubWorkflowRunGroupEntry,
-): GitHubWorkflowRunGroupEntry[] | undefined {
-  const index = runs.findIndex((candidate) => candidate.runId === entry.runId);
-  const prior = runs[index];
-  const attempt = entry.attempt ?? 1;
-  const priorAttempt = prior?.attempt ?? 1;
-  const sameAttempt = prior && priorAttempt === attempt;
-  if (priorAttempt > attempt || (sameAttempt && prior.status !== "running" && entry.status === "running")) {
-    return undefined;
-  }
-  const startedAt = entry.startedAt && Number.isFinite(Date.parse(entry.startedAt))
-    ? entry.startedAt : sameAttempt ? prior.startedAt : undefined;
-  const normalized: GitHubWorkflowRunGroupEntry = {
-    runId: entry.runId,
-    ...(attempt > 1 ? { attempt } : {}),
-    name: normalizeGitHubWorkflowRunName(entry.name),
-    ...(entry.number && entry.number > 0 ? { number: entry.number } : {}),
-    url: entry.url,
-    status: entry.status,
-    ...(entry.verdict ? { verdict: entry.verdict } : {}),
-    ...(entry.replacedByRunId ? { replacedByRunId: entry.replacedByRunId } : {}),
-    ...(startedAt ? { startedAt } : {}),
-  };
-  return prior ? runs.map((run, i) => i === index ? normalized : run) : [...runs, normalized];
-}
-
-function computeGroupState(runs: readonly GitHubWorkflowRunGroupEntry[]): GitHubWorkflowRunGroupState {
-  const active = runs.filter((entry) => entry.status !== "handed_off");
-  const count = (status: GitHubWorkflowRunEntryStatus) => active.filter((entry) => entry.status === status).length;
-  return ghWorkflowGroupState(active.length, count("running"), count("failed"), count("passed"));
 }
 
 export interface WorkflowRunGroupUpdate {
@@ -527,34 +278,36 @@ export function mergeGitHubWorkflowRunGroupFact(
   update: WorkflowRunGroupUpdate,
 ): GitHubFactBlockMergeOutcome<GitHubWorkflowRunGroupFact> {
   const prior = existingWorkflowRunGroup(existingMetadata);
-  const commitSha = update.commitSha ?? prior?.commitSha;
-  const previousRuns = prior?.runs ?? [];
-  const main = upsertRunEntry(previousRuns, update.run);
-  const accepted = update.successor ? upsertRunEntry(main ?? previousRuns, update.successor) : main;
-  // A replay can encounter a copy written here before cross-commit handoffs
-  // were split. Remove only the specific run now owned by the other block.
-  const externalId = main && !update.successor ? update.run.replacedByRunId : undefined;
-  const updated = accepted ?? main ?? previousRuns;
-  const runs = externalId ? updated.filter(entry => entry.runId !== externalId) : updated;
-  const effectiveEntry = update.successor ?? update.run;
-  const state = computeGroupState(runs);
-  const failureKey = `${effectiveEntry.runId}:${effectiveEntry.attempt ?? 1}`;
-  const sameKey = prior?.lastAlertedFailureKey === failureKey;
-  const shouldAlertFailure = accepted && ghWorkflowShouldAlert(effectiveEntry.status === "failed", sameKey);
-  const terminal = accepted !== undefined && ghWorkflowIsTerminal(effectiveEntry.status, sameKey);
-
-  const next: GitHubWorkflowRunGroupFact = {
-    kind: "group",
-    repository: update.repository,
-    ...(commitSha ? { commitSha: commitSha.toLowerCase().slice(0, 7) } : {}),
-    state,
-    runs,
-    ...(shouldAlertFailure
-      ? { lastAlertedFailureKey: failureKey }
-      : prior?.lastAlertedFailureKey
-        ? { lastAlertedFailureKey: prior.lastAlertedFailureKey }
-        : {}),
+  const normalizedUpdate: WorkflowRunGroupUpdate = {
+    ...update,
+    run: { ...update.run, name: normalizeGitHubWorkflowRunName(update.run.name) },
+    ...(update.successor
+      ? { successor: { ...update.successor, name: normalizeGitHubWorkflowRunName(update.successor.name) } }
+      : {}),
   };
+  const priorEncoded = prior !== undefined ? shieldJson(prior) : undefined;
+  const updateEncoded = shieldJson(normalizedUpdate);
+  const shielded = Boolean(priorEncoded?.shielded || updateEncoded.shielded);
+  const prep = prepareWorkflowRunGroupTransition(priorEncoded?.json, updateEncoded.json);
+
+  const state = ghWorkflowGroupState(
+    prep.activeCount,
+    prep.runningCount,
+    prep.failedCount,
+    prep.passedCount,
+  );
+  const shouldAlertFailure = prep.accepted
+    && ghWorkflowShouldAlert(prep.effectiveStatus === "failed", prep.sameKey);
+  const terminal = prep.accepted
+    && ghWorkflowIsTerminal(prep.effectiveStatus as GitHubWorkflowRunEntryStatus, prep.sameKey);
+
+  const finalJson = finalizeWorkflowRunGroupTransition(
+    prep.draftFactJson,
+    state,
+    shouldAlertFailure,
+    prep.failureKey,
+  );
+  const next = unshieldValue(JSON.parse(finalJson) as GitHubWorkflowRunGroupFact, shielded);
   const unchanged = prior !== undefined && JSON.stringify(prior) === JSON.stringify(next);
   return {
     fact: next,

@@ -21,6 +21,7 @@ import type {
   CommandResultTurnInterruptOutcome,
   TurnInterruptReceiptStatus,
 } from "./command-result.js";
+import { asRecord, decodeRecord, nonNegInt, oneOf, opt, trimmedStr } from "./codec.js";
 import { parseNornRequestResolution } from "./norn-request-card.js";
 import { rfc3339TimestampEpochNanoseconds } from "./timestamp.js";
 
@@ -557,7 +558,7 @@ export function channelActivityOf(metadata: unknown): ChannelActivity | undefine
   }
 }
 
-const VALID_TURN_INTERRUPT_STATUSES = new Set<TurnInterruptReceiptStatus>([
+const VALID_TURN_INTERRUPT_STATUSES = oneOf<readonly TurnInterruptReceiptStatus[]>([
   "interrupted", "idle", "unsupported", "error", "no_instance",
 ]);
 
@@ -565,17 +566,15 @@ function parseCommandResultTurnInterruptOutcomes(raw: unknown): CommandResultTur
   if (!Array.isArray(raw)) return undefined;
   const parsed: CommandResultTurnInterruptOutcome[] = [];
   for (const item of raw) {
-    if (!item || typeof item !== "object" || Array.isArray(item)) continue;
-    const entry = item as Record<string, unknown>;
-    if (typeof entry.status !== "string" || !VALID_TURN_INTERRUPT_STATUSES.has(entry.status as TurnInterruptReceiptStatus)) {
-      continue;
-    }
-    const instanceId = typeof entry.instanceId === "string" ? entry.instanceId.trim() : "";
-    const mentionTarget = typeof entry.mentionTarget === "string" ? entry.mentionTarget.trim() : "";
+    const entry = asRecord(item);
+    const status = entry ? VALID_TURN_INTERRUPT_STATUSES(entry.status) : undefined;
+    if (!entry || !status) continue;
+    const instanceId = trimmedStr(200)(entry.instanceId);
+    const mentionTarget = trimmedStr(200)(entry.mentionTarget);
     parsed.push({
-      status: entry.status as TurnInterruptReceiptStatus,
-      ...(instanceId && instanceId.length <= 200 ? { instanceId } : {}),
-      ...(mentionTarget && mentionTarget.length <= 200 ? { mentionTarget } : {}),
+      status,
+      ...(instanceId ? { instanceId } : {}),
+      ...(mentionTarget ? { mentionTarget } : {}),
     });
   }
   return parsed.length > 0 ? parsed : undefined;
@@ -596,6 +595,22 @@ export function commandResultOf(annotations: unknown): CommandResult | undefined
     ? result : undefined;
 }
 
+function mergeLatestByKey<T extends { readonly at: string }>(
+  held: readonly T[] | undefined,
+  incoming: readonly T[] | undefined,
+  keyOf: (item: T) => string,
+  tieBreakOf: (item: T) => string,
+): T[] | undefined {
+  if (!held && !incoming) return undefined;
+  const merged = new Map<string, T>();
+  for (const item of [...(held ?? []), ...(incoming ?? [])]) {
+    const key = keyOf(item);
+    const prior = merged.get(key);
+    if (!prior || item.at >= prior.at) merged.set(key, item);
+  }
+  return [...merged.values()].sort((a, b) => a.at.localeCompare(b.at) || tieBreakOf(a).localeCompare(tieBreakOf(b)));
+}
+
 /**
  * Join the facts two reads know about one command. Each note has its annotation's
  * identity and recording time: partial or out-of-order snapshots cannot remove
@@ -609,86 +624,57 @@ export function mergeCommandResults(held: CommandResult | undefined, incoming: C
     const retryId = held.problem.retryId ?? incoming.problem.retryId;
     result.problem = { ...later, ...(retryId ? { retryId } : {}) };
   }
-  if (held?.notes || incoming.notes) {
-    const notes = new Map<string, CommandResultNote>();
-    for (const note of [...(held?.notes ?? []), ...(incoming.notes ?? [])]) {
-      const prior = notes.get(note.id);
-      if (!prior || note.at >= prior.at) notes.set(note.id, note);
-    }
-    result.notes = [...notes.values()].sort((a, b) => a.at.localeCompare(b.at) || a.id.localeCompare(b.id));
-  }
-  if (held?.interrupts || incoming.interrupts) {
-    const interrupts = new Map<string, CommandResultInterrupt>();
-    for (const item of [...(held?.interrupts ?? []), ...(incoming.interrupts ?? [])]) {
-      const prior = interrupts.get(item.instanceId);
-      if (!prior || item.at >= prior.at) interrupts.set(item.instanceId, item);
-    }
-    result.interrupts = [...interrupts.values()]
-      .sort((a, b) => a.at.localeCompare(b.at) || a.instanceId.localeCompare(b.instanceId));
-  }
-  if (held?.connectorReceipts || incoming.connectorReceipts) {
-    const receipts = new Map<string, CommandResultConnectorReceipt>();
-    for (const item of [...(held?.connectorReceipts ?? []), ...(incoming.connectorReceipts ?? [])]) {
-      const prior = receipts.get(item.id);
-      if (!prior || item.at >= prior.at) receipts.set(item.id, item);
-    }
-    result.connectorReceipts = [...receipts.values()]
-      .sort((a, b) => a.at.localeCompare(b.at) || a.id.localeCompare(b.id));
-  }
-  if (held?.reusedInstances || incoming.reusedInstances) {
-    const reused = new Map<string, CommandResultReusedInstance>();
-    for (const item of [...(held?.reusedInstances ?? []), ...(incoming.reusedInstances ?? [])]) {
-      const key = `${item.sourceMention}\0${item.instanceId}`;
-      const prior = reused.get(key);
-      if (!prior || item.at >= prior.at) reused.set(key, item);
-    }
-    result.reusedInstances = [...reused.values()]
-      .sort((a, b) => a.at.localeCompare(b.at) || a.instanceId.localeCompare(b.instanceId));
-  }
+  const notes = mergeLatestByKey(held?.notes, incoming.notes, (item) => item.id, (item) => item.id);
+  if (notes) result.notes = notes;
+  const interrupts = mergeLatestByKey(held?.interrupts, incoming.interrupts, (item) => item.instanceId, (item) => item.instanceId);
+  if (interrupts) result.interrupts = interrupts;
+  const connectorReceipts = mergeLatestByKey(held?.connectorReceipts, incoming.connectorReceipts, (item) => item.id, (item) => item.id);
+  if (connectorReceipts) result.connectorReceipts = connectorReceipts;
+  const reusedInstances = mergeLatestByKey(
+    held?.reusedInstances,
+    incoming.reusedInstances,
+    (item) => `${item.sourceMention}\0${item.instanceId}`,
+    (item) => item.instanceId,
+  );
+  if (reusedInstances) result.reusedInstances = reusedInstances;
   return result;
 }
 
+const RECEIPT_ENTRY_STATUS = oneOf(["completed", "failed", "blocked", "denied", "queued", "ignored"] as const);
+const POSITIVE_ORDINAL_RE = /^[1-9]\d*$/u;
+
 function parseCommandResultConnectorReceipt(raw: unknown): CommandResultConnectorReceipt | undefined {
-  if (!raw || typeof raw !== "object" || Array.isArray(raw)) return undefined;
-  const entry = raw as Record<string, unknown>;
-  const id = typeof entry.id === "string" ? entry.id.trim() : "";
-  const appId = typeof entry.appId === "string" ? entry.appId.trim() : "";
-  const appName = typeof entry.appName === "string" ? entry.appName.trim() : "";
-  const body = typeof entry.body === "string" ? entry.body : "";
-  const at = typeof entry.at === "string" ? entry.at.trim() : "";
-  if (!id || id.length > 240 || !appId || appId.length > 80 || !appName || appName.length > 160 || !body || !at) {
-    return undefined;
-  }
-  const privateOwnerUserId = typeof entry.privateOwnerUserId === "string" && entry.privateOwnerUserId.trim().length > 0
-    && entry.privateOwnerUserId.trim().length <= 200
-    ? entry.privateOwnerUserId.trim() : undefined;
+  const entry = asRecord(raw);
+  if (!entry) return undefined;
+  const base = decodeRecord(entry, {
+    id: trimmedStr(240),
+    appId: trimmedStr(80),
+    appName: trimmedStr(160),
+    body: (v) => (typeof v === "string" && v.length > 0 ? v : undefined),
+    at: trimmedStr(),
+  });
+  if (!base) return undefined;
+  const privateOwnerUserId = trimmedStr(200)(entry.privateOwnerUserId);
   const fixes = Array.isArray(entry.fixes)
     ? connectorReceiptFixesOf({ [CONNECTOR_RECEIPT_FIXES_KEY]: entry.fixes })
     : [];
   const entries = Array.isArray(entry.entries)
     ? entry.entries
-      .filter((item): item is Record<string, unknown> => Boolean(item && typeof item === "object" && !Array.isArray(item)))
+      .map(asRecord)
+      .filter((item): item is Record<string, unknown> => Boolean(item))
       .map((item) => {
-        const subject = typeof item.subject === "string" ? item.subject.slice(0, 240) : "";
-        const detail = typeof item.detail === "string" ? item.detail.slice(0, 16_000) : "";
-        const status = typeof item.status === "string" && ["completed", "failed", "blocked", "denied", "queued", "ignored"].includes(item.status)
-          ? item.status as NonNullable<CommandResultConnectorReceipt["entries"]>[number]["status"]
-          : undefined;
+        const status = RECEIPT_ENTRY_STATUS(item.status);
         return {
-          subject,
+          subject: typeof item.subject === "string" ? item.subject.slice(0, 240) : "",
           ...(status ? { status } : {}),
-          detail,
+          detail: typeof item.detail === "string" ? item.detail.slice(0, 16_000) : "",
           private: item.private === true,
         };
       })
     : [];
   return {
-    id,
-    appId,
-    appName,
-    body,
+    ...base,
     ...(entries.length ? { entries } : {}),
-    at,
     ...(privateOwnerUserId ? { privateOwnerUserId } : {}),
     ...(fixes.length ? { fixes } : {}),
   };
@@ -697,9 +683,9 @@ function parseCommandResultConnectorReceipt(raw: unknown): CommandResultConnecto
 /** `result` with one recorded command-result annotation applied, as a client
  * applies the live event and the Hub applies its stored annotations. */
 export function mergeCommandResult(result: CommandResult | undefined, annotationId: string, payload: unknown): CommandResult {
-  const value = payload && typeof payload === "object" && !Array.isArray(payload) ? payload as Record<string, unknown> : {};
+  const value = asRecord(payload) ?? {};
   const next: CommandResult = {};
-  const problem = value.problem && typeof value.problem === "object" ? value.problem as Record<string, unknown> : undefined;
+  const problem = asRecord(value.problem);
   if (problem && typeof problem.count === "number" && Number.isSafeInteger(problem.count) && problem.count > 0) {
     next.problem = { count: problem.count,
       ...(Array.isArray(problem.references) ? { references: problem.references.slice(-16)
@@ -710,7 +696,7 @@ export function mergeCommandResult(result: CommandResult | undefined, annotation
     item && typeof item === "object" && typeof (item as { status?: unknown }).status === "string")) {
     next.controls = value.controls as NonNullable<CommandResult["controls"]>;
   }
-  const note = value.note && typeof value.note === "object" ? value.note as Record<string, unknown> : undefined;
+  const note = asRecord(value.note);
   if (annotationId && note && typeof note.at === "string" && ((typeof note.text === "string" && note.text) || note.cleared === true)) {
     const stopOutcome: CommandResultNote["stopOutcome"] =
       note.stopOutcome === "stopped" || note.stopOutcome === "not_stopped" ? note.stopOutcome : undefined;
@@ -730,22 +716,14 @@ export function mergeCommandResult(result: CommandResult | undefined, annotation
     }];
   }
   if (Array.isArray(value.interrupts)) {
-    const interrupts: CommandResultInterrupt[] = [];
-    for (const raw of value.interrupts) {
-      if (!raw || typeof raw !== "object" || Array.isArray(raw)) continue;
-      const entry = raw as Record<string, unknown>;
-      const instanceId = typeof entry.instanceId === "string" ? entry.instanceId.trim() : "";
-      const agentName = typeof entry.agentName === "string" ? entry.agentName.trim() : "";
-      const at = typeof entry.at === "string" ? entry.at.trim() : "";
-      const ordinal = typeof entry.channelInstanceId === "string" ? entry.channelInstanceId.trim() : "";
-      if (!instanceId || instanceId.length > 200 || !agentName || agentName.length > 160 || !at) continue;
-      interrupts.push({
-        instanceId,
-        agentName,
-        ...(ordinal && /^[1-9]\d*$/u.test(ordinal) ? { channelInstanceId: ordinal } : {}),
-        at,
-      });
-    }
+    const interrupts = value.interrupts
+      .map((raw) => decodeRecord(raw, {
+        instanceId: trimmedStr(200),
+        agentName: trimmedStr(160),
+        at: trimmedStr(),
+        channelInstanceId: opt((v) => trimmedStr(undefined, POSITIVE_ORDINAL_RE)(v)),
+      }))
+      .filter((item): item is CommandResultInterrupt => Boolean(item));
     if (interrupts.length) next.interrupts = interrupts;
   }
   const singleReceipt = parseCommandResultConnectorReceipt(value.connectorReceipt);
@@ -757,28 +735,25 @@ export function mergeCommandResult(result: CommandResult | undefined, annotation
   if (Array.isArray(value.reusedInstances)) {
     const reusedInstances: CommandResultReusedInstance[] = [];
     for (const raw of value.reusedInstances) {
-      if (!raw || typeof raw !== "object" || Array.isArray(raw)) continue;
-      const entry = raw as Record<string, unknown>;
-      const sourceMention = typeof entry.sourceMention === "string" ? entry.sourceMention.trim() : "";
-      const instanceId = typeof entry.instanceId === "string" ? entry.instanceId.trim() : "";
-      const agentName = typeof entry.agentName === "string" ? entry.agentName.trim() : "";
-      const at = typeof entry.at === "string" ? entry.at.trim() : "";
-      const mode = entry.mode === "live" || entry.mode === "resting" ? entry.mode : undefined;
-      const harness = typeof entry.harness === "string" && entry.harness.trim().length > 0 && entry.harness.trim().length <= 80
-        ? entry.harness.trim() : undefined;
-      const ordinal = typeof entry.channelInstanceId === "string" ? entry.channelInstanceId.trim()
-        : typeof entry.channelInstanceId === "number" && Number.isSafeInteger(entry.channelInstanceId) && entry.channelInstanceId >= 1
-          ? String(entry.channelInstanceId) : "";
-      if (!sourceMention || sourceMention.length > 400 || !instanceId || instanceId.length > 200 ||
-          !agentName || agentName.length > 160 || !at || !mode) continue;
+      const entry = asRecord(raw);
+      const base = entry ? decodeRecord(entry, {
+        sourceMention: trimmedStr(400),
+        instanceId: trimmedStr(200),
+        agentName: trimmedStr(160),
+        mode: oneOf(["live", "resting"] as const),
+        at: trimmedStr(),
+      }) : undefined;
+      if (!entry || !base) continue;
+      const harness = trimmedStr(80)(entry.harness);
+      const ordinal = typeof entry.channelInstanceId === "string"
+        ? trimmedStr(undefined, POSITIVE_ORDINAL_RE)(entry.channelInstanceId)
+        : nonNegInt(entry.channelInstanceId) && (entry.channelInstanceId as number) >= 1
+          ? String(entry.channelInstanceId)
+          : undefined;
       reusedInstances.push({
-        sourceMention,
-        instanceId,
-        agentName,
+        ...base,
         ...(harness ? { harness } : {}),
-        ...(ordinal && /^[1-9]\d*$/u.test(ordinal) ? { channelInstanceId: ordinal } : {}),
-        mode,
-        at,
+        ...(ordinal ? { channelInstanceId: ordinal } : {}),
       });
     }
     if (reusedInstances.length) next.reusedInstances = reusedInstances;

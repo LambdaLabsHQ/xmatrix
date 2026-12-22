@@ -1,3 +1,10 @@
+import {
+  extractGuideBodyAfterHeading,
+  guideBasePath,
+  parseGuideFrontMatter,
+  resolveGuideSlugFile,
+  rewriteGuideLinkHref,
+} from "#mbt/lib_core";
 import type { Metadata } from "@/web/metadata";
 import { pageBlocks } from "@xmatrix/protocol";
 
@@ -174,29 +181,20 @@ export interface GuidePage {
   sections: { id: string; title: string }[];
 }
 
-function guideBasePath(file: string): string {
-  return file === "index" ? "/docs" : `/docs/${file}`;
-}
-
-/** A file opens with `---`, `title: "…"`, `description: "…"`, `---`; GitHub draws that as a table. */
-const FRONT_MATTER = /^---\ntitle: "([^"\n]+)"\ndescription: "([^"\n]+)"\n---\n+/u;
-
 function parseGuidePages(locale: SiteLocale): GuidePage[] {
   return sourcesByLocale[locale].map(([file, raw]) => {
-    const source = raw.replaceAll("\r\n", "\n");
-    const frontMatter = FRONT_MATTER.exec(source);
+    const frontMatter = parseGuideFrontMatter(raw);
     if (!frontMatter) throw new Error(`guide/${locale}/${file}.md needs a front matter title and description`);
-    const markdown = source.slice(frontMatter[0].length);
-    const [title, ...sections] = pageBlocks(markdown).filter((block) => block.depth === 1 || block.depth === 2);
+    const [title, ...sections] = pageBlocks(frontMatter.markdown).filter((block) => block.depth === 1 || block.depth === 2);
     const basePath = guideBasePath(file);
     return {
       file,
       basePath,
       href: localizedPath(locale, basePath),
       title: title!.title,
-      searchTitle: frontMatter[1]!,
-      description: frontMatter[2]!,
-      body: markdown.slice(markdown.indexOf("\n", title!.start) + 1),
+      searchTitle: frontMatter.title,
+      description: frontMatter.description,
+      body: extractGuideBodyAfterHeading(frontMatter.markdown, title!.start),
       sections: sections.map((block) => ({ id: block.id, title: block.title })),
     };
   });
@@ -213,12 +211,10 @@ export function guidePagesForLocale(locale: SiteLocale): GuidePage[] {
   return pages;
 }
 
-
 export function findGuidePage(slug: string[] = [], locale: SiteLocale = "en"): GuidePage | undefined {
-  if (slug.length > 1) return undefined;
-  return guidePagesForLocale(locale).find(
-    (page) => page.file === (slug[0] ?? "index") && (slug.length === 0 || page.file !== "index"),
-  );
+  const targetFile = resolveGuideSlugFile(slug);
+  if (targetFile === undefined) return undefined;
+  return guidePagesForLocale(locale).find((page) => page.file === targetFile);
 }
 
 export function guidePageMetadata(slug: string[] | undefined, locale: SiteLocale): Metadata {
@@ -229,6 +225,6 @@ export function guidePageMetadata(slug: string[] | undefined, locale: SiteLocale
 
 /** `syntax.md#mentions` as written in the guide becomes `/docs/syntax#mentions` (or localized equivalent). */
 export function guideLinkHref(href: string, locale: SiteLocale = "en"): string {
-  const link = /^([a-z-]+)\.md(#.*)?$/u.exec(href);
-  return link ? localizedPath(locale, guideBasePath(link[1]!)) + (link[2] ?? "") : href;
+  const rewritten = rewriteGuideLinkHref(href);
+  return rewritten ? localizedPath(locale, rewritten.basePath) + rewritten.hash : href;
 }
