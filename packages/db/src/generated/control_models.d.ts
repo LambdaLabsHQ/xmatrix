@@ -405,7 +405,7 @@ export function decideCrossSpaceTransferGate(has_proposal: boolean, proposal_sta
 
 export function decideCreateChannelChecks(has_check: boolean, has_space: boolean, channel_exists: boolean, role: string | undefined, requested_metadata_json: string | undefined, principal_id: string): CreateChannelChecksDecision;
 
-export function serializeChannelJson(identity_json: string, metadata_json: string | undefined, created_by_json: string | undefined, mode: string, visibility_scope_id: string, history_head_sequence: number, content_revision: number, visible_human_ids: readonly string[], member_presence_json: string, created_at_iso: string, updated_at_iso: string): SerializeChannelResult;
+export function serializeChannelJson(identity_json: string, metadata_json: string | undefined, created_by: string | undefined, mode: string, visibility_scope_id: string, history_head_sequence: number, content_revision: number, visible_human_ids: readonly string[], member_presence_json: string, created_at_iso: string, updated_at_iso: string): SerializeChannelResult;
 
 export function extractDeletedChannelVersionsJson(deleted_ids: readonly string[], projection_mutations_json: string, fallback_version: number): string;
 

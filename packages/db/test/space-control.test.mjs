@@ -651,6 +651,7 @@ test("Space read methods run lock-free single_read statements and replay 08006 (
   const listed = await repo.listChannels({ requestId: "req-list", spaceId: "space-1", principal: { kind: "user", id: "user-1" } });
   assert.equal(listed.catalogRevision, 42);
   assert.equal(listed.channels[0].id, "channel-1");
+  assert.equal(listed.channels[0].createdBy, "user-1");
   assert.deepEqual(listed.openChannelHumanMemberIdsBySpace, { "space-1": ["user:user-1"] });
 
   assert.deepEqual(await repo.getChannelCatalogRevision({
