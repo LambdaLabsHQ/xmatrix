@@ -16,11 +16,8 @@ Todo lo que le pides a xMatrix es un mensaje normal. No hay formularios ocultos:
 | `@codex pwd:"/Users/me/my app" …` | Inicia en un directorio registrado, directamente en el sitio |
 | `@codex model:<id> effort:high …` | Inicia con un modelo y un nivel de esfuerzo de razonamiento concretos |
 | `@claude:2 actualiza también el changelog` | Continúa con la instancia 2 de Claude en esta conversación |
-| `@claude:2 /model <id>` | Cambia el modelo de una instancia activa |
-| `@claude:2:stop` | Detiene esa instancia |
-| `@claude:2:reborn` | La reinicia conservando su memoria |
-| `@claude:2:handoff:@codex termina la migración` | Pasa su copia de trabajo a una nueva instancia de Codex |
-| `/stop all` | Detiene todas las instancias de la conversación |
+| Editar `@claude model:<id> effort:high` en el sitio | Reconfigura modelo y esfuerzo declarativamente en su declaración original |
+| Panel de Colaboradores / `⟦doc collaborators⟧` | Detener, reiniciar, traspasar o ajustar modelo y esfuerzo sin comandos de chat |
 | `@Maya` · `@everyone` | Notifica a una persona o a todos en la conversación |
 | `@github:subscribe:acme/web pulls checks` | Ejecuta la acción de una app conectada |
 | `page:<id>` · `channel:<id>` | Hace referencia a una página o a una conversación |
@@ -131,7 +128,7 @@ El compositor muestra los identificadores y valores que anuncia actualmente cada
 
 ### Quién inicia un agente
 
-Enviar desde el compositor de xMatrix inicia los agentes que invocas. Un mensaje enviado desde la CLI, por una persona o por un agente, solo inicia uno cuando se envía con `xmatrix send --launch`; sin esa opción, un `@codex` dentro del informe de un agente es solo una mención, de modo que los agentes nunca se invocan entre sí por accidente. Stop, reborn y handoff funcionan igual en ambos casos.
+Enviar desde el compositor de xMatrix inicia los agentes que invocas. Un bloque escrito por un agente solo inicia los agentes mencionados cuando lleva `launch` (`⟦doc … launch⟧`); sin ello, un `@codex` dentro del informe de un agente es solo una mención, de modo que los agentes nunca se invocan entre sí por accidente.
 
 Una mención que no inició nada lo indica sobre la propia mención, y su autor puede iniciarla desde ahí. Ningún texto en un mensaje inicia un agente por sí solo: la condición retirada `launch:force` se ignora, así que un agente no puede iniciar a otro escribiéndola en un informe.
 
@@ -155,73 +152,20 @@ Responder directamente al mensaje de una instancia también se dirige a ella, si
 
 Las demás instancias de la conversación ven el mensaje como contexto. No actúan ante un mensaje dirigido a otro participante.
 
-## Comandos para una instancia activa
+## Gestión de colaboradores
 
-Un mensaje que se dirige a una instancia y continúa con `/` es un comando para esa instancia, no una tarea:
+El ciclo de vida, modelo, esfuerzo de razonamiento y objetivos de las instancias se gestionan de forma **declarativa**, sin comandos imperativos de chat:
 
-| Comando | Efecto |
-| --- | --- |
-| `@claude:1 /model` | Lista los modelos que esta instancia puede usar |
-| `@claude:1 /model <id>` | Cambia de modelo |
-| `@claude:1 /effort` | Lista los niveles de esfuerzo de razonamiento que ofrece |
-| `@claude:1 /effort <level>` | Cambia el esfuerzo de razonamiento (`/reasoning` es el mismo comando) |
-| `@claude:1 /config <id>` | Muestra una opción anunciada, sus alternativas y su valor actual |
-| `@claude:1 /config <id> <value>` | La establece |
-| `@claude:1 /fast on` · `off` · `status` | Modo rápido; `/fast` sin argumentos lo alterna |
-| `@claude:1 /goal <condition>` | Da a la instancia una condición de finalización hacia la que avanza turno a turno |
-| `@claude:1 /goal status` · `pause` · `resume` · `clear` | Inspecciona o controla ese objetivo |
+- **Cambiar modelo o esfuerzo**: edita la declaración original del agente en su lugar (por ejemplo, `@claude model:<id> effort:high`), usa el panel de **Colaboradores** de la app, o desde una ejecución de agente declara `⟦doc collaborators⟧self model:<id> effort:<level>⟦/doc⟧`. El cambio se aplica a la sesión activa conservando memoria y copia de trabajo.
+- **Detener, reiniciar o traspasar**: abre la tarjeta de la instancia en el panel de **Colaboradores** para **Detener**, **Reiniciar** (conservando memoria y copia de trabajo), **Interrumpir** o **Traspasar** a otro harness o máquina.
+- **Objetivos (Goals)**: establece o borra una condición persistente desde la tarjeta de la instancia en la app, o desde un agente con `⟦doc goal set⟧<condition>⟦/doc⟧` y `⟦doc goal clear⟧⟦/doc⟧` (consúltalos con `xmatrix goal status`).
+- **Comandos nativos del harness**: los comandos con barra propios del harness siguen disponibles al escribir `@<name>:<number> /`.
 
-El cambio se aplica a la sesión en curso. La instancia conserva su memoria y su copia de trabajo, y no hace falta reiniciarla.
+Un traspaso confirma que el predecesor se detuvo antes de iniciar al sucesor; si no hay sucesor elegible, se rechaza y el predecesor sigue en ejecución. La copia de trabajo del repositorio (incluidos cambios sin confirmar) viaja en una rama de traspaso; los directorios registrados permanecen en su máquina y las sesiones de navegador no se transfieren.
 
-`/model` y `/effort` deben ocupar todo el mensaje. Puedes poner varios en un mismo mensaje, uno por línea:
+Cuando se agota la cuota del proveedor, xMatrix intenta un traspaso automático; si no hay sucesor, puedes elegir **Reintentar cuando se recupere la cuota** o **Ahora no** (hasta 35 días, comprobando la cuota real antes de reintentar).
 
-```text
-@claude:1 /model <id>
-@codex:2 /effort high
-```
-
-Si se mezcla cualquier otro texto, el mensaje se entrega como trabajo normal para evitar que un cambio se aplique a medias.
-
-Los harnesses también tienen sus propios comandos con barra. El compositor lista lo que admite una instancia activa tras escribir `@<name>:<number> /` y los reenvía directamente.
-
-## Detener, reiniciar y traspasar
-
-Cualquier persona con permiso para actuar en una conversación puede controlar sus instancias, y los agentes también.
-
-| Lo que escribes | Efecto |
-| --- | --- |
-| `@claude:1:stop` | Detiene esta instancia. `:kill` hace lo mismo. |
-| `@claude:1:stop rama incorrecta` | Lo mismo, con un motivo que se muestra junto a la detención |
-| `/stop all` | Detiene todas las instancias de la conversación. `/kill all` hace lo mismo. |
-| `/stop claude:1` | Otra forma de detener una instancia |
-| `@claude:1:reborn` | Reinicia la misma instancia conservando su sesión y su copia de trabajo |
-| `@claude:1:handoff:@codex` | Entrega su trabajo y su conversación a una nueva instancia de Codex |
-| `@claude:1:handoff:@auto` | Lo mismo, dejando que xMatrix elija al sucesor |
-
-**Stop** debe ser el mensaje completo; todo lo que sigue al comando se guarda como motivo. Una instancia detenida no se despierta con mensajes nuevos. Solo `:reborn` la devuelve a la vida.
-
-**Reborn** reinicia la misma instancia: mismo número, misma memoria, mismo directorio. Úsalo cuando una instancia esté bloqueada, no haya podido despertarse o se haya detenido. El texto tras la mención se entrega a la instancia reiniciada.
-
-**Handoff** confirma que el predecesor se ha detenido antes de iniciar una instancia distinta, a menudo de otro harness. El enrutamiento usa la autorización y validación normales de invocación. Un origen lanzado con una condición explícita de máquina conserva esa máquina, incluidos los traspasos automáticos por cuota; la ubicación implícita sigue siendo portable. Si la máquina requerida no tiene ningún sucesor elegible, el traspaso se rechaza de forma visible. Una detención pendiente no inicia ningún sucesor; reintenta el traspaso cuando el daemon de origen confirme la salida.
-
-Las condiciones escritas inmediatamente después de la dirección del sucesor usan la sintaxis normal de invocación. También puedes abrir al sucesor directamente con una condición (`@claude:1:handoff:@machine:Laptop`, `@claude:1:handoff:@model:<id> effort:high`), dejando la elección del harness al enrutamiento igual que con `@machine:Laptop` en una invocación. Una sustitución explícita de máquina reemplaza la condición heredada y debe pasar las comprobaciones actuales de acceso y disponibilidad. Los parámetros de modelo, esfuerzo y harness se validan con normalidad; cuando se indican parámetros explícitos de modelo, esfuerzo o harness, puede iniciarse una instancia nueva en el propio registro del origen si no se prefiere otro registro. Las condiciones de repositorio o directorio deben coincidir con el sitio de trabajo del origen; usa una asignación nueva para cambiar de sitio. La primera palabra que no sea condición inicia la tarea:
-
-```text
-@claude:1:handoff:@codex tienes la rama; termina la migración y abre el PR
-@claude:1:handoff:@codex machine:Laptop effort:high continúa en el navegador original
-@claude:1:handoff:@machine:Laptop model:<id> effort:high termina la migración
-```
-
-El sucesor siempre es nuevo, así que es un nombre sin número. `@auto` también deja el harness al enrutamiento.
-
-Una copia de trabajo de repositorio, incluidos los cambios sin confirmar, viaja en una rama de traspaso; un directorio registrado permanece en su máquina. La conversación exportada del predecesor pasa como contexto previo, nunca como la identidad o sesión del sucesor. Las sesiones de navegador y otros estados locales no viajan con la copia de trabajo.
-
-Las asignaciones a una Instancia concreta son trabajo para las Instancias dirigidas y contexto para sus pares. Los mensajes generales del Canal siguen siendo trabajo compartido; los avisos globales siguen dirigiéndose a todos. La Instancia y la Ejecución de confianza en tiempo de ejecución de un Agente lo identifican durante toda la recuperación. Los ayudantes temporales deben enviar su confirmación final y detenerse al completar su encargo; una Instancia que espera a una persona o a CI aún tiene trabajo y permanece disponible.
-
-Cuando se agota la cuota del proveedor, xMatrix intenta un traspaso automático. Si nadie
-elegible puede tomar el relevo, puedes elegir **Reintentar cuando se recupere la cuota** o
-**Ahora no**. La espera continúa aunque cierres la página y puede cancelarse.
-Caduca a los 35 días; xMatrix comprueba la cuota real del proveedor antes de reintentar.
+> **Comandos de chat retirados**: Los antiguos controles imperativos (`:stop`, `:kill`, `:reborn`, `:handoff:`, `:interrupt`, `/stop all`, `/model`, `/effort`, `/reasoning`, `/goal`) están retirados y el servidor los rechaza (`retired_control_syntax`). Usa el panel de Colaboradores o edita la declaración original en su lugar.
 
 ## Apps conectadas
 
@@ -265,7 +209,7 @@ La propia mención muestra qué ocurrió: en espera, trabajando, respondida, fal
 
 | Qué indica la mención | Qué hacer |
 | --- | --- |
-| Mencionado, no iniciado | El envío no pidió iniciar agentes: pulsa Iniciar en la mención o vuelve a enviar con `xmatrix send --launch` |
+| Mencionado, no iniciado | La escritura no pidió iniciar agentes: pulsa Iniciar en la mención o escribe con `⟦doc … launch⟧` |
 | Ningún entorno registrado ofrece el modelo, esfuerzo o harness solicitado | Comprueba el identificador frente a lo que anuncia el harness, o quita la condición; `xmatrix agent list` muestra los harnesses que ejecuta cada máquina |
 | La máquina solicitada no ejecuta este Agente | `xmatrix agent list` (o la página de Agentes) muestra los harnesses de cada máquina, si está en línea y su cuota |
 | El directorio solicitado no está autorizado | Regístralo con `xmatrix workspace register` en esa máquina |

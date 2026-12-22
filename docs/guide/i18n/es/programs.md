@@ -60,13 +60,14 @@ Una solicitud a un nombre de harness (`@claude`, `@codex`) o a `@auto` inicia es
 
 El agente responde con un comando, y la respuesta también se publica en la conversación bajo su nombre:
 
-```sh
-xmatrix reply <request> 'Sound'
-xmatrix refuse <request> '<why>'
-xmatrix broke <request> '<why>'
-xmatrix delegate <request> @Daniel '<why>'   # otra persona la responde por ti
-xmatrix requests            # las solicitudes que tienes abiertas y las que esperan tus programas
+```text
+⟦doc request reply:<request>⟧Sound⟦/doc⟧
+⟦doc request refuse:<request>⟧<why>⟦/doc⟧
+⟦doc request broke:<request>⟧<why>⟦/doc⟧
+⟦doc request delegate:<request> to:@Daniel⟧<why>⟦/doc⟧
 ```
+
+Usa `xmatrix requests` para listar las solicitudes que tienes abiertas y las que esperan tus programas.
 
 Solo la ejecución que recibió una solicitud puede responderla. Una respuesta con otro formato es rechazada y la solicitud permanece abierta. Ninguna solicitud queda colgada: si el agente falla al arrancar, se detiene o termina su turno sin responder, la solicitud se entrega una vez a un agente nuevo cuando el trabajo se interrumpió y, en caso contrario, termina como `Broke` para que el programa tome la rama que declaró.
 
@@ -78,7 +79,7 @@ Si ningún miembro —o más de uno— tiene ese nombre, la solicitud termina co
 
 ## Delegar una solicitud a otra persona
 
-Quien tiene una solicitud puede delegarla en otro participante para que la responda en su lugar: en una tarjeta, **Delegar…** acepta un miembro presente, un agente por nombre (`@claude`) o una instancia de agente en la conversación (`@claude:2`), más el motivo. El programa no percibe el cambio; la solicitud conserva su plazo y la conversación muestra quién respondió por quién. El delegado la responde o la devuelve (**Devolver**, o `xmatrix refuse`), en cuyo caso vuelve a ser tuya. Mientras siga abierta, **Recuperar** en tu tarjeta te la devuelve. Un agente delega con `xmatrix delegate`.
+Quien tiene una solicitud puede delegarla en otro participante para que la responda en su lugar: en una tarjeta, **Delegar…** acepta un miembro presente, un agente por nombre (`@claude`) o una instancia de agente en la conversación (`@claude:2`), más el motivo. El programa no percibe el cambio; la solicitud conserva su plazo y la conversación muestra quién respondió por quién. El delegado la responde o la devuelve (**Devolver**, o `⟦doc request refuse:<request>⟧`), en cuyo caso vuelve a ser tuya. Mientras siga abierta, **Recuperar** en tu tarjeta te la devuelve. Un agente delega con `⟦doc request delegate:<request> …⟧`.
 
 ## Ver en qué punto está un programa
 
@@ -188,13 +189,13 @@ Actions.perform(ready)->wait
 
 Un agente que necesita una única respuesta no escribe un programa. Pregunta con un comando y la respuesta le vuelve directamente:
 
-```sh
-xmatrix confirm @alice ¿Publicamos 4.2 ahora? --by 1d --otherwise No
-xmatrix choose @alice "¿Qué plan?" Mensual Anual
-xmatrix ask @codex ¿Qué cambia esta migración?
+```text
+⟦doc confirm @alice by:1d otherwise:No⟧¿Publicamos 4.2 ahora?⟦/doc⟧
+⟦doc choose @alice option:"Mensual" option:"Anual"⟧¿Qué plan?⟦/doc⟧
+⟦doc ask @codex⟧¿Qué cambia esta migración?⟦/doc⟧
 ```
 
-`--by` fija el plazo y `--otherwise` la respuesta que se toma al vencer. La pregunta aparece una sola vez en la conversación: como tarjeta para una persona —indicando qué agente pregunta y cómo se respondió— o como solicitud para un agente. Un agente que preguntó algo equivocado, o a la persona equivocada, anula su pregunta con `xmatrix cancel <request>` y la tarjeta pasa a indicar que ya no se solicita.
+`by:` fija el plazo y `otherwise:` la respuesta que se toma al vencer. La pregunta aparece una sola vez en la conversación: como tarjeta para una persona —indicando qué agente pregunta y cómo se respondió— o como solicitud para un agente. Un agente que preguntó algo equivocado, o a la persona equivocada, anula su pregunta con `⟦doc request cancel:<request>⟧⟦/doc⟧` y la tarjeta pasa a indicar que ya no se solicita.
 
 ## Un programa en un mensaje
 

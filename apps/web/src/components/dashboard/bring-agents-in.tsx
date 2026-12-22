@@ -18,7 +18,7 @@ import {
   connectStep, defaultInstallPlatform, setupInstallCommand, setupIntentNeeded, terminalInstallPlatform,
   type ConnectStep, type InstallPlatform,
 } from "./connect-machine";
-import { signedOutRegistrations } from "./harness-sign-in";
+import { signedOutRegistrations } from "./registration-health-derive";
 import { SignedOutAgents } from "./signed-out-agents";
 import { AgentInstallPicker, AgentsLine } from "./supported-agents";
 import { DesktopSetupSteps, useDesktopSetupProgress } from "./desktop-setup-steps";

@@ -39,7 +39,8 @@ bindings = [
   { name = "RELAY_RUNTIME_CHANNEL_FANOUT", class_name = "RelayRuntimeChannelFanout" },
   { name = "DEVICE_AUTH", class_name = "DeviceAuthBroker" },
   { name = "GITHUB_SUBSCRIPTION_INDEX", class_name = "GitHubSubscriptionIndex" },
-  { name = "RELAY_X_UPLOAD_EXECUTOR", class_name = "RelayXUploadExecutor" }
+  { name = "RELAY_X_UPLOAD_EXECUTOR", class_name = "RelayXUploadExecutor" },
+  { name = "RELAY_REQUEST_ALLOWANCE", class_name = "RelayRequestAllowance" }
 ]
 
 [[r2_buckets]]
@@ -134,6 +135,11 @@ new_sqlite_classes = ["GitHubSubscriptionIndex"]
 [[migrations]]
 tag = "x-upload-executor-test"
 new_sqlite_classes = ["RelayXUploadExecutor"]
+
+# Rate-limit / request-allowance Durable Object matching production wrangler.toml.
+[[migrations]]
+tag = "request-allowance-test"
+new_sqlite_classes = ["RelayRequestAllowance"]
 
 # Official Agent prompt documents are bundled with the Hub deployment.
 [[rules]]
