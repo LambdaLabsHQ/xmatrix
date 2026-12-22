@@ -9,7 +9,13 @@ import { APP_STORE_URL, CHROME_WEB_STORE_URL, GOOGLE_PLAY_URL } from "@/lib/app-
 import type { SiteLocale } from "@/lib/site-locales";
 import { sitePagesCopy, type DownloadPageCopy } from "@/lib/site-pages-copy";
 
-import { DOWNLOAD_QUIET_LINK_CLASS, DownloadRecommendation, webApp, type Channel } from "./download-recommendation";
+import {
+  DOWNLOAD_QUIET_LINK_CLASS,
+  DownloadRecommendation,
+  isDesktopInstallerHref,
+  webApp,
+  type Channel,
+} from "./download-recommendation";
 
 // `store` builds are the same in every channel, so they carry no Preview suffix.
 type Build = { label: string; href: string; store?: boolean };
@@ -137,6 +143,7 @@ function ChannelMenu({
 
 export function DesktopDownload({ locale = "en" }: { locale?: SiteLocale }) {
   const [channel, setChannel] = useState<Channel>("stable");
+  const [downloadStarted, setDownloadStarted] = useState(false);
   const copy = sitePagesCopy[locale].download;
   // `/download?channel=preview` opens the list on Preview, so the choice can be linked.
   useEffect(() => {
@@ -149,6 +156,9 @@ export function DesktopDownload({ locale = "en" }: { locale?: SiteLocale }) {
     else url.searchParams.delete("channel");
     history.replaceState(history.state, "", url);
   };
+  const onLinkClick = (href: string) => {
+    if (isDesktopInstallerHref(href)) setDownloadStarted(true);
+  };
   const channels = channelOptions(copy);
   const current = channels.find(({ id }) => id === channel)!;
   const suffix = channel === "dev" ? copy.previewSuffix : "";
@@ -157,7 +167,13 @@ export function DesktopDownload({ locale = "en" }: { locale?: SiteLocale }) {
   return (
     <section id="download" className="x-section download-page pt-[clamp(7rem,11vw,9.5rem)]! pb-[clamp(5.5rem,9vw,8.5rem)]! [&_a:focus-visible]:outline-2 [&_a:focus-visible]:outline-offset-2 [&_a:focus-visible]:outline-[var(--site-wood-deep)]">
       <div className="x-container">
-        <DownloadRecommendation channel={channel} channelSwitch={channelSwitch} locale={locale} />
+        <DownloadRecommendation
+          channel={channel}
+          channelSwitch={channelSwitch}
+          locale={locale}
+          downloadStarted={downloadStarted}
+          onDesktopDownloadStart={() => setDownloadStarted(true)}
+        />
 
         <div id="all-downloads" className="mx-auto mt-16 max-w-2xl scroll-mt-24 sm:mt-20">
           <h2 className="download-list-heading pb-3 text-[0.68rem] font-[760] tracking-[0.19em] text-[var(--site-wood-deep)] uppercase">{copy.allPlatforms(current.label)}</h2>
@@ -171,7 +187,7 @@ export function DesktopDownload({ locale = "en" }: { locale?: SiteLocale }) {
                 </div>
                 <div className="flex shrink-0 flex-wrap justify-end gap-2">
                   {builds.map((build) => (
-                    <a key={build.href} href={build.href} className="download-build inline-flex h-9 items-center rounded-full bg-white px-4 text-sm font-[650] whitespace-nowrap text-[var(--site-ink)] shadow-[inset_0_0_0_1px_oklch(0.255_0.025_58/0.14)] transition-[background-color,box-shadow] duration-120 ease-in-out hover:bg-[var(--site-paper-soft)] hover:shadow-[inset_0_0_0_1px_oklch(0.255_0.025_58/0.26)]" aria-label={`${name} ${build.label}${build.store ? "" : suffix}`}>{build.label}</a>
+                    <a key={build.href} href={build.href} onClick={() => onLinkClick(build.href)} className="download-build inline-flex h-9 items-center rounded-full bg-white px-4 text-sm font-[650] whitespace-nowrap text-[var(--site-ink)] shadow-[inset_0_0_0_1px_oklch(0.255_0.025_58/0.14)] transition-[background-color,box-shadow] duration-120 ease-in-out hover:bg-[var(--site-paper-soft)] hover:shadow-[inset_0_0_0_1px_oklch(0.255_0.025_58/0.26)]" aria-label={`${name} ${build.label}${build.store ? "" : suffix}`}>{build.label}</a>
                   ))}
                 </div>
               </li>
@@ -180,7 +196,7 @@ export function DesktopDownload({ locale = "en" }: { locale?: SiteLocale }) {
 
           <p className="mt-5 flex flex-wrap gap-x-4 gap-y-1 text-[13px]">
             {more(channel, copy).map((link) => (
-              <a key={link.href} href={link.href} className={DOWNLOAD_QUIET_LINK_CLASS} aria-label={`${link.label}${suffix}`}>{link.label}</a>
+              <a key={link.href} href={link.href} onClick={() => onLinkClick(link.href)} className={DOWNLOAD_QUIET_LINK_CLASS} aria-label={`${link.label}${suffix}`}>{link.label}</a>
             ))}
           </p>
         </div>
