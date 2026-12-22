@@ -28,6 +28,10 @@
       "types": "./src/generated/web_bundle.d.ts",
       "default": "./src/generated/web_bundle.js"
     },
+    "#mbt/page_editor_models": {
+      "types": "./src/generated/web_bundle.d.ts",
+      "default": "./src/generated/web_bundle.js"
+    },
     "#mbt/relay_and_lib_models": {
       "types": "./src/generated/web_bundle.d.ts",
       "default": "./src/generated/web_bundle.js"

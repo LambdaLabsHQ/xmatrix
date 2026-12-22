@@ -2458,6 +2458,63 @@ export interface MbtWrapAndHostsResult {
   readonly hostsJson: string;
 }
 
+export interface CrdtAttachDecision {
+  readonly action: string;
+  readonly reason: string;
+  readonly waitMs: number;
+}
+
+export interface CursorGlidePlan {
+  readonly dx: number;
+  readonly dy: number;
+  readonly durationMs: number;
+  readonly easing: string;
+  readonly fromOpacity: number;
+}
+
+export interface DragSweep {
+  readonly startX: number;
+  readonly startY: number;
+  readonly endX: number;
+  readonly endY: number;
+}
+
+export interface MediaDragNode {
+  readonly pos: number;
+  readonly endPos: number;
+  readonly left: number;
+  readonly top: number;
+  readonly right: number;
+  readonly bottom: number;
+}
+
+export interface OlderCursor {
+  readonly beforePosition: string;
+  readonly beforeMessageId?: string | undefined;
+}
+
+export interface OlderPageEntry {
+  readonly beforePosition: string;
+  readonly beforeMessageId?: string | undefined;
+  readonly contentRevision: number;
+  readonly fetchedAt: number;
+  readonly hasMore: boolean;
+  readonly hasNextCursor: boolean;
+  readonly nextBeforePosition: string;
+  readonly nextBeforeMessageId?: string | undefined;
+}
+
+export interface SpanRange {
+  readonly from: number;
+  readonly to: number;
+}
+
+export interface TextPatch {
+  readonly start: number;
+  readonly oldEnd: number;
+  readonly insert: string;
+}
+
 export interface MbtApiErrorPlan {
   readonly message: string;
   readonly status: number;
@@ -6558,6 +6615,48 @@ export function alcMatchLaunchFieldCandidate(body: string, cursor: number): MbtA
 export function alcSelectSummonAtCompletion(body: string, token_start: number, summons: readonly MbtSummonSpan[]): number;
 
 export function alcHasLeadingHorizontalSpace(text: string): boolean;
+
+export function pemShortId(id: string): string;
+
+export function pemTimelineItemId(clientMessageId: string | undefined, messageId: string | undefined): string;
+
+export function pemMessageProvenance(value: string | undefined): string | undefined;
+
+export function pemSystemNoticeTone(body: string): string;
+
+export function pemPlanNextOlderPrefetchCursor(startHas: boolean, startPos: string, startMsg: string | undefined, pages: readonly OlderPageEntry[], contentRevision: number, nowMs: number, maxDepth: number, ttlMs: number): OlderCursor | undefined;
+
+export function pemOlderPageAdvancedCursor(hasRequested: boolean, requestedPos: string, requestedMsg: string, hasNext: boolean, nextPos: string, nextMsg: string): boolean;
+
+export function pemOlderHistoryQueryScopeKey(hasValue: boolean, value: number): number;
+
+export function pemComputeMediaDragSelectionSpan(anchorPos: number | undefined, focusPos: number | undefined, nodes: readonly MediaDragNode[], sweep: DragSweep): SpanRange | undefined;
+
+export function pemRectIntersectsDragSweep(left: number, top: number, right: number, bottom: number, startX: number, startY: number, endX: number, endY: number): boolean;
+
+export function pemRemoveDeclarationFromMarkdown(body: string, declarationText: string): string;
+
+export function pemAdjacentInvocationSpanIndex(starts: readonly number[], ends: readonly number[], caretPos: number, directionBackward: boolean): number | undefined;
+
+export function pemStepIntoInvocationSpan(starts: readonly number[], ends: readonly number[], caretPos: number, directionLeft: boolean): number | undefined;
+
+export function pemSelectionEntersInvocationSpan(selFrom: number, selTo: number, from: number, to: number): boolean;
+
+export function pemRemapMarkdownOffsetAcrossDiff(previous: string, next: string, offset: number): number;
+
+export function pemMinimalTextPatch(previous: string, next: string): TextPatch;
+
+export function pemDecideCrdtAttach(composing: boolean, committing: boolean, lastUserInputAt: number, now: number, quietMs: number, hasLocalHttpCommit: boolean, lastConfirmedServerBody: string, syncedMd: string, hasReceivedPostCommitSync: boolean): CrdtAttachDecision;
+
+export function pemShouldKeepLiveBlockOpenOnBlur(hasDocumentFocus: boolean, hasRelatedTarget: boolean, pointerDownOutside: boolean, attachmentPickerOpen: boolean): boolean;
+
+export function pemShouldDeferLiveBlockCommit(composing: boolean, viewComposing: boolean, settling: boolean): boolean;
+
+export function pemIsLiveBlockImeKeyEvent(isComposing: boolean, key: string | undefined, keyCode: number): boolean;
+
+export function pemIsLiveBlockImeInputEvent(inputType: string | undefined, isComposing: boolean): boolean;
+
+export function pemComputeCursorGlide(dx: number, dy: number, ageMs: number, reducedMotion: boolean): CursorGlidePlan | undefined;
 
 export function tcDedupeRevisionRefIndices(page_ids: readonly string[], revisions: readonly number[], max_items: number): number[];
 
