@@ -379,7 +379,7 @@ integration("OAuth bindings: Vercel, Slack workspace claims/uninstall/Space dele
 
     await b.credentials.put(vercelIn(b.space));
     const retire = (ov = {}) => a.apps.retireVercelInstallation({ requestId: randomUUID(), appClientId: "oac_app", installationId: "icfg_A", eventScopeId: "team_A", at, limit: 50, ...ov });
-    assert.deepEqual([await retire({ installationId: "old" }), await retire({ eventScopeId: "team_B" }), await retire({ appClientId: "other" })], [0, 0, 0]);
+    assert.deepEqual([await retire({ installationId: "icfg_old" }), await retire({ eventScopeId: "team_B" }), await retire({ appClientId: "other" })], [0, 0, 0]);
     await assert.rejects(retire({ limit: 1 }), /exceeds its bound/);
     assert.equal((await vercelConns(a.apps)).length, 2);
     const before = await a.credentials.resolve({ requestId: randomUUID(), spaceId: a.space, providerId: "vercel" });

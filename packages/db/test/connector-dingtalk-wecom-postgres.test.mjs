@@ -30,9 +30,11 @@ const corrupt = (e) => e.code === "secret_authority_corrupt";
 
 async function seedConnectorSpaces(sql, spaces, providerId, providerName, members = [["owner", "owner"], ["other", "admin"]]) {
   for (const space of spaces) {
-    for (const [u, role] of members) {
-      await sql(`INSERT INTO data.space_members(space_id,user_id,role,version,created_at,updated_at) VALUES($1,$2,$3,1,now(),now())`, [space, u, role]);
-    }
+    await sql(
+      `INSERT INTO data.space_members(space_id,user_id,role,version,created_at,updated_at)
+       SELECT $1, u, r, 1, now(), now() FROM unnest($2::text[], $3::text[]) AS t(u, r)`,
+      [space, members.map(([u]) => u), members.map(([, r]) => r)],
+    );
     await sql(`INSERT INTO data.app_connector_connections(connection_id,space_id,provider_id,provider_name,status,auth_mode,
       scopes_json,secret_refs_json,capabilities_json,channel_ids_json,created_by,search_rank_sequence,version,created_at,updated_at)
       VALUES($1||':'||$2,$1,$2,$3,'disconnected','api-token','[]','[]','[]','[]','owner',$1||':birth',1,now(),now())`, [space, providerId, providerName]);
@@ -91,9 +93,9 @@ integration("DingTalk & WeCom suite tickets and DingTalk token cache enforce enc
     const oldLease = raced.find((r) => r.status === "fulfilled").value;
     await sql("UPDATE data.app_dingtalk_company_tokens SET lease_until=clock_timestamp()-interval '1 second' WHERE app_identity=$1 AND token_kind='suite'", [dtId]);
     const freshLease = await dtTokens.acquire(dtReq(suiteKey));
-    await assert.rejects(dtTokens.save(dtReq({ ...suiteKey, ...oldLease, value: "stale", expireIn: 60 })), changed);
-    await dtTokens.save(dtReq({ ...suiteKey, ...freshLease, value: "current", expireIn: 60 }));
-    assert.deepEqual(await dtTokens.acquire(dtReq(suiteKey)), { value: "current" });
+    await assert.rejects(dtTokens.save(dtReq({ ...suiteKey, ...oldLease, value: "private_stale_token", expireIn: 60 })), changed);
+    await dtTokens.save(dtReq({ ...suiteKey, ...freshLease, value: "private_current_token", expireIn: 60 }));
+    assert.deepEqual(await dtTokens.acquire(dtReq(suiteKey)), { value: "private_current_token" });
     await assert.rejects(new PostgresDingTalkTokenRepository(database, "rotated").acquire(dtReq(corpKey)), corrupt);
     await sql("UPDATE data.app_dingtalk_company_tokens SET token_generation=$2 WHERE app_identity=$1 AND token_kind='corp'", [dtId, randomUUID()]);
     await assert.rejects(dtTokens.acquire(dtReq(corpKey)), corrupt);
@@ -388,7 +390,7 @@ integration("DingTalk inbound consent, encryption, leases, AAD, quota, retry era
     try {
       await hold.seen; const ret = f.companies.retire(f.request({ corpId: f.selection.corpId, eventTime: await f.time() }));
       await assertWaiting(f); hold.release(); await acc; await ret;
-      assert.equal((await f.sql("SELECT state FROM data.app_dingtalk_inbound_jobs WHERE app_identity=$1", [f.identity])).rows[0].state, "obsolete");
+      assert.equal((await f.inbox.claim(f.request())).length, 0);
     } finally { hold.release(); await acc.catch(() => {}); }
   });
   for (const op of ["accept", "begin", "revoke", "confirm", "current"]) {
