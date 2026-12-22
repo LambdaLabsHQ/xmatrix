@@ -48,9 +48,8 @@ export class DingTalkEffectJournal {
         if (prior[0].binding_digest===input.bindingDigest) return { ...await decode(prior[0]),reused: true };
         const priorState=String(prior[0].state);
         if (!["committed","aborted"].includes(priorState) || !equal(stable(prior[0].binding_json),stable(input.binding))) throw changed();
-        // Once committed for this effectId + stable intent, short-circuit as reused; never open a second 2PC cycle.
-        if (priorState==="committed") return { ...await decode(prior[0]),reused: true };
-        // A later lease may retry an aborted attempt of the same stable intent.
+        // A later lease may retry only the same stable intent. Old gate/decision
+        // tombstones remain, and actual owners reauthorize before their replay.
       }
       // Prune expired terminal tombstones (>7 days) before enforcing the 10,000-row retention bound.
       await tx.query({ name: "dingtalk_journal_prune_terminal_v1", text: `DELETE FROM control.dingtalk_effect_journal
