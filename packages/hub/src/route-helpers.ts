@@ -99,24 +99,6 @@ export function ownerUserIdOf(user: AuthUser): string {
   return user.agentRun?.ownerUserId || user.id;
 }
 
-export type ReadPrincipal =
-  | { readonly kind: "agent"; readonly id: string; readonly agentSpaceId: string }
-  | { readonly kind: "user"; readonly id: string };
-
-export function readPrincipalOf(user: AuthUser): ReadPrincipal {
-  return user.agentRun
-    ? { kind: "agent", id: user.agentRun.agentId, agentSpaceId: user.agentRun.spaceId }
-    : { kind: "user", id: user.id };
-}
-
-export function wsTicketHeaders(c: HubContext, prefix: string, errorMessage: string, ticketHeader: string): Headers | Response {
-  const protocol = c.req.header("sec-websocket-protocol")?.split(",")[0]?.trim() ?? "";
-  if (c.req.header("Upgrade") !== "websocket" || !protocol.startsWith(prefix)) return c.json({ error: errorMessage }, 426);
-  const headers = new Headers(c.req.raw.headers);
-  headers.set(ticketHeader, protocol.slice(prefix.length));
-  return headers;
-}
-
 export type ChannelMutationActor = Exclude<Awaited<ReturnType<typeof messageMutationActor>>, Response>;
 
 export function actorProfileFields(user: AuthUser): { email?: string; name?: string; avatarUrl?: string } {

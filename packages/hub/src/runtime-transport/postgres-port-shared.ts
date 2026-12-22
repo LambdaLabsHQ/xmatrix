@@ -35,22 +35,6 @@ export function buildHubHandshakeFields(
   };
 }
 
-export async function observeLaunchStage<T>(
-  observer: ((stage: string, outcome: "ok" | "error", durationMs: number) => void) | undefined,
-  stage: string,
-  work: () => Promise<T>,
-): Promise<T> {
-  const started = performance.now();
-  try {
-    const result = await work();
-    observer?.(stage, "ok", performance.now() - started);
-    return result;
-  } catch (error) {
-    observer?.(stage, "error", performance.now() - started);
-    throw error;
-  }
-}
-
 const MACHINE_CAPABILITY_ROWS = [
   ["quota_probe", "machine_quota_probe", "machine_quota_probe_result", "machine_quota_probe_v2", "Quota probe"],
   ["harness_action", "machine_harness_action", "machine_harness_action_result", MACHINE_HARNESS_ACTION_CAPABILITY, "Harness action"],
@@ -64,10 +48,6 @@ const MACHINE_CAPABILITY_ROWS = [
 export const MACHINE_CAPABILITY_SPECS = MACHINE_CAPABILITY_ROWS.map(([claimType, commandType, resultType, capability, label]) => ({
   claimType, commandType, resultType, capability, label,
 }));
-
-export const MACHINE_RESULT_CAPABILITY = new Map<string, string>(
-  MACHINE_CAPABILITY_SPECS.map((spec) => [spec.resultType, spec.capability]),
-);
 
 export const MACHINE_COMMAND_SPEC = new Map<string, (typeof MACHINE_CAPABILITY_SPECS)[number]>(
   MACHINE_CAPABILITY_SPECS.map((spec) => [spec.commandType, spec]),
