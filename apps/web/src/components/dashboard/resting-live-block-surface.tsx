@@ -1,6 +1,7 @@
 "use client";
 
-import { useEffect, useLayoutEffect, useMemo, useRef, useState, type FocusEvent as ReactFocusEvent, type KeyboardEvent as ReactKeyboardEvent, type MouseEvent as ReactMouseEvent } from "react";
+import { activatesDocumentLink, startLinkSelection } from "../document/document-link";
+import { useEffect, useLayoutEffect, useMemo, useRef, useState, type FocusEvent as ReactFocusEvent, type KeyboardEvent as ReactKeyboardEvent, type MouseEvent as ReactMouseEvent, type PointerEvent as ReactPointerEvent } from "react";
 import { tableScrollWrapperTabIndex } from "@xmatrix/core-mbt";
 import { pageSchema } from "@xmatrix/protocol/page-document";
 import { parseMathMarkdownSource } from "@xmatrix/protocol";
@@ -666,7 +667,7 @@ export function RestingLiveBlockSurface({
     nonPrimaryPointerDownRef.current = false;
   };
 
-  const handlePointerDown = (event: ReactMouseEvent<HTMLDivElement>) => {
+  const handlePointerDown = (event: ReactPointerEvent<HTMLDivElement>) => {
     if (event.button !== 0 || isAppleContextMenuCtrlClick(event)) {
       // Right-click / middle-click / macOS Ctrl+click on a `tabIndex={0}` resting
       // block focuses the root before `contextmenu`; suppress edit promotion for
@@ -677,6 +678,7 @@ export function RestingLiveBlockSurface({
       return;
     }
     nonPrimaryPointerDownRef.current = false;
+    startLinkSelection(event.nativeEvent);
     rememberTaskPress(event.target, initialBody);
     pointerDownRef.current = { x: event.clientX, y: event.clientY, inBlock: true };
     armPointerDownEditIntent({
@@ -692,7 +694,7 @@ export function RestingLiveBlockSurface({
     if (!root) return;
 
     const target = event.target instanceof Element ? event.target : null;
-    if (target?.closest("a[href], button, [data-task-checkbox], [data-resting-code-action], [data-resting-mermaid-canvas], [data-working-cursor-caret]")) {
+    if (target?.closest("a, button, [data-task-checkbox], [data-resting-code-action], [data-resting-mermaid-canvas], [data-working-cursor-caret]")) {
       return;
     }
 
@@ -800,6 +802,10 @@ export function RestingLiveBlockSurface({
     if (anchor && root.contains(anchor)) {
       event.preventDefault();
       if (!root.ownerDocument.getSelection()?.isCollapsed) return;
+      if (!activatesDocumentLink(event.nativeEvent)) {
+        onPromote({ kind: "coords", left: event.clientX, top: event.clientY });
+        return;
+      }
       if (!["http:", "https:", "mailto:", "tel:"].includes(anchor.protocol)) return;
       if (onOpenInternalAppLink?.(anchor.href)) return;
       window.open(anchor.href, "_blank", "noopener,noreferrer");
@@ -832,7 +838,7 @@ export function RestingLiveBlockSurface({
   };
 
   const handleKeyDown = (event: ReactKeyboardEvent<HTMLDivElement>) => {
-    if (event.target instanceof Element && event.target.closest("button")) return;
+    if (event.target instanceof Element && event.target.closest("button, a[href]")) return;
     if (event.key === "Enter" || event.key === "Backspace" || event.key === "Delete") {
       onPromote({ kind: "end" });
     }

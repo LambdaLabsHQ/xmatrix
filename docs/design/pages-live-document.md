@@ -339,11 +339,14 @@ fact is about.
   carries shows pressed and its button takes it off. Link asks for the address.
   *Comment* follows; commenting and asking for a change are the same box, so
   there is no separate AI action.
-  Clicking or tapping a link's label opens it in a new tab, including bare
-  URLs and Markdown links, while the page remains editable. Dragging across
-  a link selects its text without opening it. Web, email and telephone links
-  can open; other URL schemes are blocked. Clicking a link's visible
-  destination edits the address.
+  In editable Flow and Memory prose, clicking a link places the caret and
+  dragging across its label selects text. Hold Command on Mac or Ctrl on
+  Windows and Linux while clicking to follow the link. This also applies
+  before the live editor loads. Taps, keyboard activation and clicks in
+  read-only prose still follow links directly. Internal destinations use
+  workspace navigation. External web links open in a new tab. Email and
+  telephone links keep their handlers. Clicking a link's visible destination
+  edits the address.
 - **Copy and cut** show a brief confirmation by the selection without taking
   focus. Each editor writes plain text and HTML. Flow writes Markdown for
   selections spanning blocks and checks the range again before removing text.

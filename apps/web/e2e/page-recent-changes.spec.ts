@@ -2,7 +2,7 @@ import * as awarenessProtocol from "y-protocols/awareness";
 import * as syncProtocol from "y-protocols/sync";
 import * as encoding from "lib0/encoding";
 import * as decoding from "lib0/decoding";
-import { expect, test } from "./fixtures";
+import { expect, test, type Page } from "./fixtures";
 import { encodePageSync } from "../src/lib/pages/page-sync-codec";
 import { pageDocument } from "./page-document-fixture";
 import {
@@ -292,7 +292,7 @@ for (const [device, context] of [
     });
 
     if (device === "desktop") {
-      test("renders inline diffs and scrolls to diff 1 immediately in static preview before Yjs WebSocket syncs, with zero wrong-revision fetch", async ({ page }) => {
+      async function openPreview(page: Page, body: string) {
         await page.setViewportSize({ width: 1440, height: 900 });
         await installWorkspaceStubs(page, { spaces: [E2E_SPACE], channels: [E2E_CHANNEL] });
 
@@ -339,7 +339,7 @@ for (const [device, context] of [
         await fixtureJson(page, "page-doc-design", /\/api\/xmatrix\/spaces\/[^/]+\/pages\/p-design$/u, {
           page: {
             ...pages[0],
-            body: LONG_DOC_BODY,
+            body,
             revisionInfo: { revision: 5, kind: "edit", authors: pages[0]!.lastEditedBy, conversationIds: [], createdAt: ago(3) },
           },
         });
@@ -350,10 +350,34 @@ for (const [device, context] of [
           page: { ...pages[0], headRevision: 4, body: BASELINE_DOC_BODY },
         });
 
-        await serveSinglePageWs(page, LONG_DOC_BODY, liveSocketGate);
+        await serveSinglePageWs(page, body, liveSocketGate);
         await page.goto(`/app/${E2E_SPACE.id}/pages`);
 
         await page.getByRole("button", { name: /Design System/u }).first().click();
+
+        return releaseLiveSocket;
+      }
+
+      test("clicking a Memory link places the caret through preview handoff and only a modified click opens it", async ({ page }) => {
+        const url = "https://example.test/reference";
+        await page.context().route(url, (route) => route.fulfill({ body: "Reference" }));
+        const release = await openPreview(page, `# Design System\n\nSee [the reference](${url}) here.\n`);
+        const preview = page.getByTestId("page-preview");
+        await preview.locator("a").filter({ hasText: "the reference" }).click();
+        release();
+        const editor = page.getByTestId("page-editor").locator(".page-document[contenteditable=true]");
+        await expect(editor).toBeFocused();
+        const link = editor.locator("a").filter({ hasText: "the reference" });
+        await link.click();
+        expect(await link.evaluate((a) => a.contains(document.getSelection()?.anchorNode ?? null))).toBe(true);
+        const popup = page.context().waitForEvent("page");
+        await link.click({ modifiers: ["Meta"] });
+        await expect(await popup).toHaveURL(url);
+        expect(page.context().pages()).toHaveLength(2);
+      });
+
+      test("renders inline diffs and scrolls to diff 1 immediately in static preview before Yjs WebSocket syncs, with zero wrong-revision fetch", async ({ page }) => {
+        const releaseLiveSocket = await openPreview(page, LONG_DOC_BODY);
 
         // While Yjs WebSocket sync is STILL gated, static preview already renders inline diffs,
         // shows 1/2 in the stepper, and has scrolled straight to the first diff!
