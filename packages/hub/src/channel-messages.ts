@@ -1736,9 +1736,9 @@ async function openQuestionCardsAskedOfUser(
   try {
     const db = input.scope?.database ?? createPostgresAuthorityDatabase(env, {
       applicationName: "xmatrix-channel-open-questions",
-      statementTimeoutMs: 2_000,
-      transactionTimeoutMs: 4_000,
-      lockTimeoutMs: 1_000,
+      statementTimeoutMs: 5_000,
+      transactionTimeoutMs: 10_000,
+      lockTimeoutMs: 2_000,
     });
     const route = input.scope?.placement ?? await postgresMessageRoute(env, input.channelId, requestId, { database: db });
     return await new PostgresNornProgramRepository(db, route).openQuestionCardsByAsker({
