@@ -1,7 +1,7 @@
 import { hasExplicitSignupSource, WEB_PROXY_ROUTES } from "@xmatrix/protocol";
 import { getDesktopBridge } from "@/lib/desktop/bridge";
 import { xmatrixApiRequest } from "@/lib/query/api-client";
-import { currentSignupSource } from "@/lib/signup-source";
+import { currentSignupSource, waitForOpenTabSignupSource } from "@/lib/signup-source";
 
 let sent = false;
 
@@ -23,8 +23,23 @@ export function sendSignupSource(token: string, options: { accountCreatedAt?: st
   if (!isNew) return;
   const source = currentSignupSource();
   if (!source) return;
-  if (getDesktopBridge() && !hasExplicitSignupSource(source)) return;
+  const isNative = Boolean(getDesktopBridge());
+  if (isNative && !hasExplicitSignupSource(source)) return;
   sent = true;
-  void xmatrixApiRequest({ url: WEB_PROXY_ROUTES.me_signup_source, token, method: "POST", body: source })
-    .catch(() => { /* Knowing the source is never worth an error in front of a new person. */ });
+  const post = (resolved: typeof source | null) => {
+    if (!resolved) return;
+    if (isNative && !hasExplicitSignupSource(resolved)) return;
+    void xmatrixApiRequest({ url: WEB_PROXY_ROUTES.me_signup_source, token, method: "POST", body: resolved })
+      .catch(() => { /* Knowing the source is never worth an error in front of a new person. */ });
+  };
+  if (hasExplicitSignupSource(source) || isNative) {
+    post(source);
+    return;
+  }
+  void waitForOpenTabSignupSource(120).then((resolved) => post(resolved ?? source));
+}
+
+/** @testonly Resets the once-per-visit send guard. */
+export function __resetSignupSourceSendForTests(): void {
+  sent = false;
 }

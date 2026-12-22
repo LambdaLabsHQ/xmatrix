@@ -1,4 +1,5 @@
 import { createWebWorker } from "../worker-runtime.mjs";
+import { handleAppSignInHandoffRoute } from "./api/app-sign-in-handoff.mjs";
 import { handleAvatarProxyRoute, handleMeAvatarRoute } from "./api/avatar.mjs";
 import { handleClientCompatibilityRoute } from "./api/client-compatibility.mjs";
 import { handleClientDefectsRoute } from "./api/client-defects.mjs";
@@ -26,6 +27,7 @@ const fixedRoutes = new Map([
   ["/api/client-compatibility", compatibility],
   ["/api/xmatrix/client-compatibility", compatibility],
   ["/api/client-defects", handleClientDefectsRoute],
+  ["/api/xmatrix/app-sign-in-handoff", (request, url) => handleAppSignInHandoffRoute(request, url)],
   ["/api/xmatrix/native-session", (request, url, env, _ctx, options) => handleNativeSessionRoute(request, url, env, options)],
   ["/api/xmatrix/avatar", (request, url, _env, _ctx, options) => handleAvatarProxyRoute(request, url, options)],
   ["/api/xmatrix/me/avatar", (request, _url, env, _ctx, options) => handleMeAvatarRoute(request, { ...options, env })],
