@@ -2,7 +2,7 @@
   "$schema": "./node_modules/oxlint/configuration_schema.json",
   "plugins": ["eslint", "typescript", "unicorn", "react", "promise"],
   "categories": { "correctness": "warn" },
-  "ignorePatterns": ["apps/chrome-extension/snapshot/playwright/**", "packages/core-mbt/generated/**", "**/src/generated/**"],
+  "ignorePatterns": ["apps/chrome-extension/snapshot/playwright/**", "packages/core-mbt/generated/**", "**/src/generated/**", "scripts/generated/**"],
   "rules": {
     "typescript/await-thenable": "error",
     "typescript/no-floating-promises": "error",

@@ -91,6 +91,7 @@ export function discoverCoLocatedMoonBitPackages(repoRoot) {
       relMbtDir: "scripts/mbt",
       generatedDir: path.join(repoRoot, "scripts", "generated"),
       relGeneratedDir: "scripts/generated",
+      emitEsmPackageJson: true,
     });
   }
   return found;
@@ -672,6 +673,9 @@ function syncOrCheckCoLocatedGeneratedArtifacts(repoRoot, pkgInfo, foreignPkgs, 
   const { mbtDir, relMbtDir, generatedDir } = pkgInfo;
   const buildRoot = path.join(mbtDir, "_build", "js", "release", "build");
   const expectedFiles = new Map();
+  if (pkgInfo.emitEsmPackageJson) {
+    expectedFiles.set("package.json", '{\n  "type": "module"\n}\n');
+  }
   const banner = `// Generated from ${relMbtDir} via \`node scripts/verify-moonbit.mjs --write\`. Do not edit by hand.\n`;
 
   for (const fp of foreignPkgs) {

@@ -20,6 +20,7 @@
     "packages/core-mbt/generated/**",
     "packages/core-mbt/mbt/_build/**",
     "**/src/generated/**",
+    "scripts/generated/**",
     "**/mbt/_build/**",
     "apps/android/app/build/**",
     "apps/android/app/src/main/assets/xmatrix-web/**",
