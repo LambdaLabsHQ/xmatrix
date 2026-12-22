@@ -309,7 +309,20 @@ test("live-block comments re-anchor across edit/delete/undo, preserve formatting
   const saved = draft.projectSelection(normalized);
   assert.equal(saved.documentRange.anchor.charOffset, normalized.lastIndexOf("字"));
   assert.deepEqual(createCommentSource(normalized)(cDoc).editorRange(saved.range), { from, to: from + 1 });
-  assert.equal(draft.projectSelection(compact.replace("字字", "字乙")), null);
+  const edited = draft.projectSelection(compact.replace("字字", "字乙"));
+  assert.ok(edited && !edited.detached);
+  assert.equal(edited.quote, "乙");
+  assert.equal(edited.documentRange.anchor.charOffset, compact.replace("字字", "字乙").indexOf("乙"));
+  const removed = draft.projectSelection(compact.replace("**字字**", ""));
+  assert.ok(removed && removed.detached === true);
+  assert.equal(removed.quote, "字");
+  assert.deepEqual(removed.range, { start: 0, end: 0 });
+  const dupBefore = "alpha cat\n\nbeta cat";
+  const dupDoc = markdownToPageDoc(dupBefore);
+  const dupDraft = createCommentSource(dupBefore)(dupDoc).draft("block", dupDoc.content.size - 4, dupDoc.content.size - 1, false);
+  const dupDeleted = dupDraft.projectSelection("alpha cat");
+  assert.ok(dupDeleted && dupDeleted.detached === true);
+  assert.equal(dupDeleted.quote, "cat");
 
   assert.equal(buildCommentDecs(markdownToPageDoc("second cat"), { commentMessageId: "c", quote: "cat", detached: true }).highlight, undefined);
   assert.equal(

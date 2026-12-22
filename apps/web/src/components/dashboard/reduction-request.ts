@@ -29,6 +29,7 @@ export interface ReductionAnchorReference {
   readonly author?: string;
 }
 export interface CommentDraftAnchor {
+  readonly detached?: boolean;
   readonly projectSelection?: (body: string) => CommentDraftAnchor | null;
   readonly documentSources?: import("../document/document-range").DocumentSelection;
   readonly blockId: string; readonly quote: string; readonly range: AnchorTextRange;
