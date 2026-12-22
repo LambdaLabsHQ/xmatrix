@@ -26,6 +26,7 @@ const BASELINE_EWMA_ALPHA = 0.2;
 const BASELINE_MIN_MS = 25;
 const BASELINE_MAX_MS = 10_000;
 const MAX_TRACKED_STRINGS = 16;
+const WAITING_VISIBLE_COALESCE_WINDOW_MS = 60_000;
 
 export interface ChannelSwitchAlertSample {
   readonly nowMs: number;
@@ -208,13 +209,31 @@ export function recordChannelSwitchAlertSample(
     hubVersion: sample.hubVersion.trim() || "unknown",
     userHash: sample.userHash.trim() || "unknown",
   };
-  const recent = [...state.samples.filter((s) => s.atMs >= cutoffMs), entry].slice(-MAX_RETAINED_SAMPLES);
+  const filtered = state.samples.filter((s) => s.atMs >= cutoffMs);
+  // A single stalled channel switch emits a `waiting` checkpoint followed by a
+  // final `visible` report when it completes. Replace the matching recent
+  // waiting checkpoint for the same user instead of double-counting one switch.
+  let coalescedWaitingIdx = -1;
+  if (!entry.waiting && entry.userHash !== "unknown") {
+    for (let i = filtered.length - 1; i >= 0; i -= 1) {
+      const prev = filtered[i]!;
+      if (prev.waiting && prev.userHash === entry.userHash && nowMs - prev.atMs >= 0 && nowMs - prev.atMs <= WAITING_VISIBLE_COALESCE_WINDOW_MS) {
+        coalescedWaitingIdx = i;
+        break;
+      }
+    }
+  }
+  const merged = coalescedWaitingIdx >= 0
+    ? [...filtered.slice(0, coalescedWaitingIdx), entry, ...filtered.slice(coalescedWaitingIdx + 1)]
+    : [...filtered, entry];
+  const recent = merged.slice(-MAX_RETAINED_SAMPLES);
   const isSlow = elapsedMs >= CHANNEL_SWITCH_SLOW_MS;
+  const coalescedPriorSlow = coalescedWaitingIdx >= 0 && filtered[coalescedWaitingIdx]!.elapsedMs >= CHANNEL_SWITCH_SLOW_MS;
 
   if (state.incident) {
     const inc = state.incident;
     if (isSlow) {
-      const slowCount = inc.slowCount + 1;
+      const slowCount = coalescedPriorSlow ? inc.slowCount : inc.slowCount + 1;
       const worstMs = Math.max(inc.worstMs, elapsedMs);
       const recentP50Ms = medianOf(recent.map((s) => s.elapsedMs));
       const appVersions = addBoundedUnique(inc.appVersions, entry.appVersion);
@@ -230,9 +249,10 @@ export function recordChannelSwitchAlertSample(
         inc.lastAlertP50Ms + CHANNEL_SWITCH_ESCALATION_MIN_DELTA_MS,
       );
       const shouldEscalate = cooldownElapsed && (worstEscalated || p50Escalated);
+      const nextLastSlowAtMs = Math.max(inc.lastSlowAtMs, nowMs);
       const updatedIncident: ActiveChannelSwitchIncident = {
         ...inc,
-        lastSlowAtMs: nowMs,
+        lastSlowAtMs: nextLastSlowAtMs,
         slowCount,
         worstMs,
         recentP50Ms,
@@ -245,7 +265,7 @@ export function recordChannelSwitchAlertSample(
           : {}),
       };
       const nextState: ChannelSwitchAlertState = { ...state, samples: recent, incident: updatedIncident };
-      const nextAlarmAtMs = nowMs + CHANNEL_SWITCH_RECOVERY_QUIET_MS;
+      const nextAlarmAtMs = nextLastSlowAtMs + CHANNEL_SWITCH_RECOVERY_QUIET_MS;
       return {
         state: nextState,
         ...(shouldEscalate
@@ -256,7 +276,15 @@ export function recordChannelSwitchAlertSample(
     }
 
     // Fast/moderate sample during an open incident: check early verified recovery.
-    const nextFast = elapsedMs < CHANNEL_SWITCH_FAST_MS
+    // Respect higher healthy baselines (e.g. 600ms mobile miss) while staying strictly below 1s slow threshold.
+    const recoveryFastLimitMs = Math.min(
+      CHANNEL_SWITCH_SLOW_MS - 1,
+      Math.max(
+        CHANNEL_SWITCH_FAST_MS,
+        inc.baselineMedianMs !== null ? Math.round(inc.baselineMedianMs * 1.5) : CHANNEL_SWITCH_FAST_MS,
+      ),
+    );
+    const nextFast = elapsedMs < recoveryFastLimitMs
       ? [...inc.fastSinceLastSlow, elapsedMs].slice(-MAX_RETAINED_SAMPLES)
       : inc.fastSinceLastSlow;
     const quietMs = nowMs - inc.lastSlowAtMs;
@@ -289,8 +317,8 @@ export function recordChannelSwitchAlertSample(
     };
   }
 
-  // No active incident: check for a new breach BEFORE updating healthy baseline with this sample.
-  const breach = detectBreach(recent, state.baselineMedianMs);
+  // No active incident: only a slow sample can open a new breach (a fast sample must never open an incident).
+  const breach = isSlow ? detectBreach(recent, state.baselineMedianMs) : null;
   if (breach) {
     const slowEntries = recent.filter((s) => s.elapsedMs >= CHANNEL_SWITCH_SLOW_MS);
     const seedEntries = slowEntries.length > 0 ? slowEntries : recent;

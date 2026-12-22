@@ -2387,7 +2387,6 @@ export const ChannelNavItem = memo(function ChannelNavItem({
             aria-hidden="true"
           >
             <Pin
-              key={justPinnedSeq ?? 0}
               className={cn(
                 "size-[11px] fill-current [transform:rotate(-90deg)]",
                 justPinnedSeq !== undefined && "motion-safe:animate-[app-channel-pin-in_380ms_cubic-bezier(0.22,1.28,0.36,1)_both]",
@@ -2473,7 +2472,7 @@ export const ChannelNavItem = memo(function ChannelNavItem({
             }}
             className={cn(
               "group/pin-toggle relative z-0 inline-flex shrink-0 items-center justify-center rounded-full border-0! bg-transparent! p-0 text-[var(--m-ink-attention,oklch(0.42_0.11_64))] shadow-none! focus-visible:outline-none focus-visible:ring-1 focus-visible:ring-[var(--m-ink-attention,oklch(0.42_0.11_64))]",
-              unifiedDesktop && "pointer-events-none size-5 opacity-0 transition-opacity duration-150 group-focus-within/channel-row:pointer-events-auto group-focus-within/channel-row:opacity-100 group-hover/channel-row:pointer-events-auto group-hover/channel-row:opacity-100",
+              unifiedDesktop && "size-5 transition-opacity duration-150 [@media(hover:hover)_and_(pointer:fine)]:pointer-events-none [@media(hover:hover)_and_(pointer:fine)]:opacity-0 [@media(hover:hover)_and_(pointer:fine)]:group-focus-within/channel-row:pointer-events-auto [@media(hover:hover)_and_(pointer:fine)]:group-focus-within/channel-row:opacity-100 [@media(hover:hover)_and_(pointer:fine)]:group-hover/channel-row:pointer-events-auto [@media(hover:hover)_and_(pointer:fine)]:group-hover/channel-row:opacity-100",
             )}
           >
             {unifiedDesktop ? (
@@ -2500,9 +2499,7 @@ export const ChannelNavItem = memo(function ChannelNavItem({
             }}
             className={cn(
               "group/pin-toggle relative z-0 flex size-5 shrink-0 items-center justify-center rounded border-0! bg-transparent! p-0 text-sidebar-foreground/55 shadow-none! transition-opacity duration-150",
-              unifiedDesktop
-                ? "pointer-events-none opacity-0 group-focus-within/channel-row:pointer-events-auto group-focus-within/channel-row:opacity-100 group-hover/channel-row:pointer-events-auto group-hover/channel-row:opacity-100"
-                : "[@media(hover:hover)_and_(pointer:fine)]:pointer-events-none [@media(hover:hover)_and_(pointer:fine)]:opacity-0 [@media(hover:hover)_and_(pointer:fine)]:group-focus-within/channel-row:pointer-events-auto [@media(hover:hover)_and_(pointer:fine)]:group-focus-within/channel-row:opacity-100 [@media(hover:hover)_and_(pointer:fine)]:group-hover/channel-row:pointer-events-auto [@media(hover:hover)_and_(pointer:fine)]:group-hover/channel-row:opacity-100",
+              "[@media(hover:hover)_and_(pointer:fine)]:pointer-events-none [@media(hover:hover)_and_(pointer:fine)]:opacity-0 [@media(hover:hover)_and_(pointer:fine)]:group-focus-within/channel-row:pointer-events-auto [@media(hover:hover)_and_(pointer:fine)]:group-focus-within/channel-row:opacity-100 [@media(hover:hover)_and_(pointer:fine)]:group-hover/channel-row:pointer-events-auto [@media(hover:hover)_and_(pointer:fine)]:group-hover/channel-row:opacity-100",
             )}
           >
             <span className="inline-flex size-5 items-center justify-center rounded transition-colors group-focus-visible/pin-toggle:bg-sidebar-accent group-focus-visible/pin-toggle:text-sidebar-accent-foreground group-hover/pin-toggle:bg-sidebar-accent group-hover/pin-toggle:text-sidebar-accent-foreground">
