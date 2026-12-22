@@ -3,10 +3,23 @@
  * shifted Source Map v3 normalization for co-located workspace MoonBit packages
  * (`packages/<pkg>/mbt` -> `packages/<pkg>/src/generated`, `apps/<app>/mbt` -> `apps/<app>/src/generated`).
  */
-import { execFileSync } from "node:child_process";
-import { randomBytes } from "node:crypto";
+import { execFile } from "node:child_process";
+import { createHash, randomBytes } from "node:crypto";
 import fs from "node:fs";
+import os from "node:os";
 import path from "node:path";
+import { promisify } from "node:util";
+import { gzipSync } from "node:zlib";
+
+const execFileAsync = promisify(execFile);
+
+const MOONBIT_VERIFY_CACHE_SCHEMA_VERSION = 1;
+const MOONBIT_HASH_SKIP_DIRS = new Set(["_build", ".mooncakes", "target", "node_modules", ".git"]);
+const HEX_SHA256_RE = /^[0-9a-f]{64}$/u;
+
+function isEnoent(error) {
+  return Boolean(error && typeof error === "object" && error.code === "ENOENT");
+}
 
 export function normalizeLf(raw) {
   return raw.replace(/\r\n/gu, "\n");
@@ -16,9 +29,7 @@ export function readOptionalUtf8(filePath) {
   try {
     return fs.readFileSync(filePath, "utf8");
   } catch (error) {
-    if (error && typeof error === "object" && error.code === "ENOENT") {
-      return null;
-    }
+    if (isEnoent(error)) return null;
     throw error;
   }
 }
@@ -41,9 +52,7 @@ function readOptionalDirEntries(dirPath) {
   try {
     return fs.readdirSync(dirPath);
   } catch (error) {
-    if (error && typeof error === "object" && error.code === "ENOENT") {
-      return [];
-    }
+    if (isEnoent(error)) return [];
     throw error;
   }
 }
@@ -74,6 +83,58 @@ export function discoverCoLocatedMoonBitPackages(repoRoot) {
     }
   }
   return found;
+}
+
+// Per-domain ceilings keep savings in one runtime from hiding growth in another.
+// Initial raw/gzip caps round up to 64/16 KiB. Review increases explicitly.
+// Keep these inputs in the build library so Turbo and per-root caches see them.
+const OUTPUT_LIMITS = {
+  "packages/core-mbt": { rawKiB: 256, gzipKiB: 48 },
+  "packages/db": { rawKiB: 1792, gzipKiB: 256, jsonParsers: 3, numberTables: 3 },
+  "packages/hub": { rawKiB: 8128, gzipKiB: 1120, jsonParsers: 11, numberTables: 11 },
+  "packages/protocol": { rawKiB: 8256, gzipKiB: 1184, jsonParsers: 13, numberTables: 13 },
+  "apps/web": { rawKiB: 4928, gzipKiB: 704, jsonParsers: 6, numberTables: 6 },
+};
+
+/** Count mapped standard-library sources once per independently linked JS file. */
+export function checkMoonBitOutput({ id, generatedDir }, limits = OUTPUT_LIMITS[id]) {
+  const files = fs.readdirSync(generatedDir).filter(name => name.endsWith(".js")).sort();
+  if (!files.length) throw new Error(`${id}: no generated MoonBit JS found`);
+  let raw = 0;
+  let gzip = 0;
+  const parsers = [];
+  const tables = [];
+  for (const name of files) {
+    const file = path.join(generatedDir, name);
+    const js = Buffer.from(normalizeLf(fs.readFileSync(file, "utf8")));
+    raw += js.length;
+    gzip += gzipSync(js, { level: 6 }).length;
+    if (id === "packages/core-mbt") continue; // The verified kernel emits no map.
+    const { sources } = JSON.parse(fs.readFileSync(`${file}.map`, "utf8"));
+    if (!Array.isArray(sources) || !sources.length) throw new Error(`${id}: missing sources in ${name}.map`);
+    if (sources.includes("moon-core://json/parse.mbt")) parsers.push(name);
+    if (sources.includes("moon-core://internal/strconv/strconv_eisel_lemire_table.mbt")) tables.push(name);
+  }
+  const metrics = { rawKiB: Math.ceil(raw / 1024), gzipKiB: Math.ceil(gzip / 1024) };
+  if (id !== "packages/core-mbt") {
+    metrics.jsonParsers = parsers.length;
+    metrics.numberTables = tables.length;
+  }
+  const failures = [];
+  for (const [metric, value] of Object.entries(metrics)) {
+    const cap = limits?.[metric];
+    if (!Number.isSafeInteger(cap) || cap < 0) failures.push(`missing or invalid ${metric} budget`);
+    else if (value > cap) failures.push(`${metric} ${value} > ${cap}`);
+  }
+  const summary = `${id}: ${files.length} JS, ${raw} bytes raw, ${gzip} bytes gzip, ${JSON.stringify(metrics)}`;
+  if (failures.length) {
+    throw new Error([
+      `MoonBit output budget failed for ${summary}`, ...failures,
+      `JSON parser: ${parsers.join(", ")}`, `Number table: ${tables.join(", ")}`,
+      "Check foreign_library boundaries and JSON bridges before revising OUTPUT_LIMITS in scripts/moonbit-build-lib.mjs.",
+    ].join("\n"));
+  }
+  return summary;
 }
 
 function splitTopLevel(input, delimiter = ",") {
@@ -494,54 +555,32 @@ function hasAnyMoonBitTests(mbtDir) {
   return walk(mbtDir);
 }
 
-/**
- * Build, typecheck, unit-test, and synchronize/check all artifacts for one co-located
- * workspace MoonBit domain directory (`<pkg>/mbt` -> `<pkg>/src/generated`).
- */
-export function verifyOrBuildCoLocatedMoonBitPackage(
-  repoRoot,
-  pkgInfo,
-  { writeMode = false, env = process.env } = {},
-) {
-  const { mbtDir, relMbtDir, generatedDir } = pkgInfo;
-  const run = (args) =>
-    execFileSync("moon", args, {
-      cwd: mbtDir,
-      env,
-      stdio: "inherit",
-    });
-
-  run(["check", "--deny-warn"]);
-  if (hasAnyMoonBitTests(mbtDir)) {
-    run(["test", "--target", "js"]);
-  }
-
-  // In writeMode, refresh `.mbti` interfaces; in checkMode, verify `.mbti` zero-drift.
-  const foreignPkgs = collectForeignLibraryPackages(mbtDir);
+function snapshotMbtiFiles(foreignPkgs) {
   const preInfoMbti = new Map();
-  if (!writeMode) {
-    for (const fp of foreignPkgs) {
-      const mbtiPath = path.join(fp.pkgDir, "pkg.generated.mbti");
-      const rawBefore = readOptionalUtf8(mbtiPath);
-      preInfoMbti.set(mbtiPath, rawBefore === null ? null : normalizeLf(rawBefore));
-    }
+  for (const fp of foreignPkgs) {
+    const mbtiPath = path.join(fp.pkgDir, "pkg.generated.mbti");
+    const rawBefore = readOptionalUtf8(mbtiPath);
+    preInfoMbti.set(mbtiPath, rawBefore === null ? null : normalizeLf(rawBefore));
   }
-  run(["info"]);
+  return preInfoMbti;
+}
+
+function checkMbtiDriftAndRestore(repoRoot, preInfoMbti) {
   const drifted = [];
-  if (!writeMode) {
-    for (const [mbtiPath, before] of preInfoMbti.entries()) {
-      const rawAfter = readOptionalUtf8(mbtiPath);
-      const after = rawAfter === null ? null : normalizeLf(rawAfter);
-      if (before !== after) {
-        if (before === null) fs.rmSync(mbtiPath, { force: true });
-        else writeFileAtomically(mbtiPath, before);
-        drifted.push(path.relative(repoRoot, mbtiPath).replace(/\\/gu, "/"));
-      }
+  for (const [mbtiPath, before] of preInfoMbti.entries()) {
+    const rawAfter = readOptionalUtf8(mbtiPath);
+    const after = rawAfter === null ? null : normalizeLf(rawAfter);
+    if (before !== after) {
+      if (before === null) fs.rmSync(mbtiPath, { force: true });
+      else writeFileAtomically(mbtiPath, before);
+      drifted.push(path.relative(repoRoot, mbtiPath).replace(/\\/gu, "/"));
     }
   }
+  return drifted;
+}
 
-  run(["build", "--target", "js", "--release", "--no-strip"]);
-
+function syncOrCheckCoLocatedGeneratedArtifacts(repoRoot, pkgInfo, foreignPkgs, { writeMode = false } = {}) {
+  const { mbtDir, relMbtDir, generatedDir } = pkgInfo;
   const buildRoot = path.join(mbtDir, "_build", "js", "release", "build");
   const expectedFiles = new Map();
   const banner = `// Generated from ${relMbtDir} via \`node scripts/verify-moonbit.mjs --write\`. Do not edit by hand.\n`;
@@ -596,6 +635,7 @@ export function verifyOrBuildCoLocatedMoonBitPackage(
     }
   }
 
+  const drifted = [];
   if (writeMode) {
     fs.mkdirSync(generatedDir, { recursive: true });
     for (const [relName, content] of expectedFiles.entries()) {
@@ -623,6 +663,268 @@ export function verifyOrBuildCoLocatedMoonBitPackage(
       }
     }
   }
+  return drifted;
+}
 
-  return { drifted, packageCount: foreignPkgs.length };
+export async function runMoonCommand(args, { cwd, env = process.env, label = cwd, logs = [] } = {}) {
+  try {
+    const { stdout, stderr } = await execFileAsync("moon", args, {
+      cwd,
+      env,
+      maxBuffer: 32 * 1024 * 1024,
+    });
+    if (stdout) logs.push(stdout);
+    if (stderr) logs.push(stderr);
+    return stdout;
+  } catch (error) {
+    if (error?.stdout) logs.push(String(error.stdout));
+    if (error?.stderr) logs.push(String(error.stderr));
+    const wrapped = new Error(`moon ${args.join(" ")} failed in ${label}: ${error?.message ?? error}`);
+    wrapped.output = logs.join("");
+    throw wrapped;
+  }
+}
+
+/**
+ * Build, typecheck, unit-test, and synchronize/check all artifacts for one co-located
+ * workspace MoonBit domain directory (`<pkg>/mbt` -> `<pkg>/src/generated`).
+ * Captures command output per root so bounded-parallel verification across
+ * independent roots never interleaves stdout/stderr.
+ */
+export async function verifyOrBuildCoLocatedMoonBitPackage(
+  repoRoot,
+  pkgInfo,
+  { writeMode = false, env = process.env } = {},
+) {
+  const { mbtDir, relMbtDir } = pkgInfo;
+  const logs = [];
+  const run = (args) => runMoonCommand(args, { cwd: mbtDir, env, label: relMbtDir, logs });
+
+  await run(["check", "--deny-warn"]);
+  if (hasAnyMoonBitTests(mbtDir)) {
+    await run(["test", "--target", "js"]);
+  }
+
+  const foreignPkgs = collectForeignLibraryPackages(mbtDir);
+  const preInfoMbti = writeMode ? null : snapshotMbtiFiles(foreignPkgs);
+  await run(["info"]);
+  const drifted = writeMode ? [] : checkMbtiDriftAndRestore(repoRoot, preInfoMbti);
+
+  await run(["build", "--target", "js", "--release", "--no-strip"]);
+  drifted.push(...syncOrCheckCoLocatedGeneratedArtifacts(repoRoot, pkgInfo, foreignPkgs, { writeMode }));
+
+  return { drifted, packageCount: foreignPkgs.length, output: logs.join("") };
+}
+
+const DISABLED_MOONBIT_CACHE = Object.freeze({
+  enabled: false,
+  cacheFile: null,
+  canRead: false,
+  canWrite: false,
+});
+
+/**
+ * Resolve MoonBit per-root content-addressed verification cache configuration
+ * from the shared `XMATRIX_TEST_CONTENT_CACHE_*` environment contract.
+ */
+export function resolveMoonBitCacheConfig(env = process.env) {
+  const rawDir = String(env.XMATRIX_TEST_CONTENT_CACHE_DIR ?? "").trim();
+  const mode = String(env.XMATRIX_TEST_CONTENT_CACHE_MODE ?? "read-write").trim().toLowerCase();
+  const flagOff = env.XMATRIX_TEST_CONTENT_CACHE === "0" || env.XMATRIX_TEST_CONTENT_CACHE === "false";
+  if (!rawDir || rawDir === "off" || rawDir === "0" || flagOff || mode === "off" || mode === "disabled") {
+    return { ...DISABLED_MOONBIT_CACHE };
+  }
+  const baseDir = rawDir.startsWith("~/") ? path.join(os.homedir(), rawDir.slice(2)) : path.resolve(rawDir);
+  return {
+    enabled: true,
+    cacheFile: path.join(baseDir, "moonbit-verify.json"),
+    canRead: mode !== "write-only",
+    canWrite: mode !== "read-only",
+  };
+}
+
+export function loadMoonBitPassCache(cacheFile) {
+  const entries = new Map();
+  if (!cacheFile) return entries;
+  const raw = readOptionalUtf8(cacheFile);
+  if (raw === null) return entries;
+  try {
+    const parsed = JSON.parse(raw);
+    if (
+      parsed?.schemaVersion !== MOONBIT_VERIFY_CACHE_SCHEMA_VERSION ||
+      !parsed.entries ||
+      typeof parsed.entries !== "object"
+    ) {
+      return entries;
+    }
+    for (const [key, value] of Object.entries(parsed.entries)) {
+      if (typeof value === "string" && HEX_SHA256_RE.test(value)) {
+        entries.set(key, value);
+      }
+    }
+  } catch {
+    return new Map();
+  }
+  return entries;
+}
+
+export function saveMoonBitPassCache(cacheFile, entriesMap) {
+  if (!cacheFile) return;
+  const sortedEntries = Object.fromEntries(
+    [...entriesMap.entries()].sort((a, b) => a[0].localeCompare(b[0])),
+  );
+  const payload = `${JSON.stringify(
+    {
+      schemaVersion: MOONBIT_VERIFY_CACHE_SCHEMA_VERSION,
+      entries: sortedEntries,
+    },
+    null,
+    2,
+  )}\n`;
+  writeFileAtomically(cacheFile, payload);
+}
+
+function moonModDeclaresDependencies(moonModText) {
+  // Fail closed if a module root declares any external or path-based `deps`
+  // outside its own directory tree so cross-root dependencies can never be missed.
+  const stripped = normalizeLf(moonModText)
+    .replace(/\/\/[^\n]*/gu, "")
+    .replace(/#[^\n]*/gu, "");
+  return /^\s*(?:"deps"|deps)\s*[:=]/mu.test(stripped);
+}
+
+function lstatOptional(targetPath) {
+  try {
+    return fs.lstatSync(targetPath);
+  } catch (error) {
+    if (isEnoent(error)) return null;
+    throw error;
+  }
+}
+
+function hashDirectoryTree(hasher, label, dirAbs, { required = false } = {}) {
+  const rootStat = lstatOptional(dirAbs);
+  if (rootStat === null) {
+    if (required) return false;
+    hasher.update(`${label}:<missing>\0`);
+    return true;
+  }
+  if (rootStat.isSymbolicLink() || !rootStat.isDirectory()) return false;
+
+  const walk = (currentDir, relPrefix) => {
+    const names = fs.readdirSync(currentDir).sort((a, b) => a.localeCompare(b));
+    for (const name of names) {
+      const fullPath = path.join(currentDir, name);
+      const st = lstatOptional(fullPath);
+      if (st === null || st.isSymbolicLink()) return false;
+      const relPosix = relPrefix ? `${relPrefix}/${name}` : name;
+      if (st.isDirectory()) {
+        if (MOONBIT_HASH_SKIP_DIRS.has(name)) continue;
+        if (!walk(fullPath, relPosix)) return false;
+        continue;
+      }
+      if (!st.isFile()) return false;
+      const bytes = fs.readFileSync(fullPath);
+      hasher.update(`${label}/${relPosix}\0${bytes.length}\0`);
+      hasher.update(bytes);
+      hasher.update("\0");
+    }
+    return true;
+  };
+
+  hasher.update(`${label}:<dir>\0`);
+  return walk(dirAbs, "");
+}
+
+/**
+ * Compute a strict, fail-closed SHA-256 content hash for one MoonBit module root.
+ * Returns `null` (forcing fresh verification) if toolchain versions are unavailable,
+ * `moon.mod` declares cross-root/external deps, symlinks appear, or any required
+ * verification script/file is missing.
+ */
+export function hashMoonBitRootInputs(
+  repoRoot,
+  rootSpec,
+  {
+    moonVersion = "",
+    z3Version = "",
+    extraFiles = [],
+    runtimeIdentity = `${process.platform}:${process.arch}:${process.version}`,
+  } = {},
+) {
+  const cleanMoon = String(moonVersion).trim();
+  if (!cleanMoon) return null;
+  const cleanZ3 = String(z3Version).trim();
+  if (rootSpec.requiresZ3 && !cleanZ3) return null;
+
+  const moonModText = readOptionalUtf8(path.join(rootSpec.mbtDir, "moon.mod"));
+  const moonModJsonText = readOptionalUtf8(path.join(rootSpec.mbtDir, "moon.mod.json"));
+  if (moonModText === null && moonModJsonText === null) return null;
+  if (moonModText !== null && moonModDeclaresDependencies(moonModText)) return null;
+  if (moonModJsonText !== null && moonModDeclaresDependencies(moonModJsonText)) return null;
+
+  const hasher = createHash("sha256");
+  hasher.update(`schema:${MOONBIT_VERIFY_CACHE_SCHEMA_VERSION}\0`);
+  hasher.update(`runtime:${runtimeIdentity}\0`);
+  hasher.update(`root:${rootSpec.id}\0`);
+  hasher.update(`moon:${cleanMoon}\0`);
+  if (rootSpec.requiresZ3) hasher.update(`z3:${cleanZ3}\0`);
+
+  const sortedExtra = [...new Set(extraFiles.map((f) => f.replaceAll("\\", "/")))].sort((a, b) =>
+    a.localeCompare(b),
+  );
+  for (const relFile of sortedExtra) {
+    const absFile = path.resolve(repoRoot, relFile);
+    const st = lstatOptional(absFile);
+    if (st === null || st.isSymbolicLink() || !st.isFile()) return null;
+    const bytes = fs.readFileSync(absFile);
+    hasher.update(`extra/${relFile}\0${bytes.length}\0`);
+    hasher.update(bytes);
+    hasher.update("\0");
+  }
+
+  if (!hashDirectoryTree(hasher, "mbt", rootSpec.mbtDir, { required: true })) return null;
+  if (!hashDirectoryTree(hasher, "generated", rootSpec.generatedDir, { required: false })) return null;
+  return hasher.digest("hex");
+}
+
+export function countMoonBitSourceFiles(mbtDir) {
+  let count = 0;
+  const walk = (dir) => {
+    for (const ent of fs.readdirSync(dir, { withFileTypes: true })) {
+      if (ent.isDirectory()) {
+        if (MOONBIT_HASH_SKIP_DIRS.has(ent.name)) continue;
+        walk(path.join(dir, ent.name));
+      } else if (ent.name.endsWith(".mbt")) {
+        count += 1;
+      }
+    }
+  };
+  const st = lstatOptional(mbtDir);
+  if (st && st.isDirectory()) walk(mbtDir);
+  return count;
+}
+
+export async function runWithConcurrency(items, concurrency, worker) {
+  const limit = Math.max(1, Math.min(items.length || 1, Number(concurrency) || 1));
+  const results = Array.from({ length: items.length });
+  let nextIndex = 0;
+  let firstError = null;
+
+  const runners = Array.from({ length: limit }, async () => {
+    while (firstError === null) {
+      const idx = nextIndex;
+      if (idx >= items.length) break;
+      nextIndex += 1;
+      try {
+        results[idx] = await worker(items[idx], idx);
+      } catch (error) {
+        if (firstError === null) firstError = error;
+        return;
+      }
+    }
+  });
+  await Promise.all(runners);
+  if (firstError !== null) throw firstError;
+  return results;
 }

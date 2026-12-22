@@ -67,19 +67,28 @@ export function decodeRecord<S extends Record<string, FieldDecoder>>(
   return out as Flat<DecodedShape<S>>;
 }
 
+const CONTROL_CHAR_RE = /\p{Cc}/u;
+
 export function str(maxLen?: number, options?: {
   readonly allowEmpty?: boolean;
   readonly trim?: boolean;
   readonly trimLen?: boolean;
+  readonly exactTrim?: boolean;
+  readonly maxCodePoints?: number;
+  readonly noControlChars?: boolean;
   readonly maxBytes?: number;
   readonly pattern?: RegExp;
 }): Decoder<string> {
   return (value: unknown) => {
     if (typeof value !== "string") return undefined;
     if (maxLen !== undefined && !options?.trimLen && value.length > maxLen) return undefined;
-    const out = options?.trim ? value.trim() : value;
+    const trimmed = value.trim();
+    if (options?.exactTrim && trimmed !== value) return undefined;
+    const out = options?.trim ? trimmed : value;
     if (!options?.allowEmpty && out.length === 0) return undefined;
     if (maxLen !== undefined && options?.trimLen && out.length > maxLen) return undefined;
+    if (options?.maxCodePoints !== undefined && [...out].length > options.maxCodePoints) return undefined;
+    if (options?.noControlChars && CONTROL_CHAR_RE.test(out)) return undefined;
     if (options?.maxBytes !== undefined && utf8ByteLength(out) > options.maxBytes) return undefined;
     if (options?.pattern && !options.pattern.test(out)) return undefined;
     return out;
@@ -89,6 +98,7 @@ export function str(maxLen?: number, options?: {
 export const trimmedStr = (maxLen?: number, pattern?: RegExp): Decoder<string> =>
   str(maxLen, { trim: true, ...(pattern ? { pattern } : {}) });
 
+/** @testonly */
 export const anyStr = (maxLen?: number): Decoder<string> => str(maxLen, { allowEmpty: true });
 
 export const nonNegInt: Decoder<number> = (value: unknown) =>
@@ -96,6 +106,20 @@ export const nonNegInt: Decoder<number> = (value: unknown) =>
 
 export const posInt: Decoder<number> = (value: unknown) =>
   typeof value === "number" && Number.isSafeInteger(value) && value >= 1 ? value : undefined;
+
+export type CompactRecord<T extends Record<string, unknown>> = {
+  [K in keyof T as undefined extends T[K] ? never : K]: T[K];
+} & {
+  [K in keyof T as undefined extends T[K] ? K : never]?: Exclude<T[K], undefined>;
+};
+
+export function compact<T extends Record<string, unknown>>(fields: T): CompactRecord<T> {
+  const out: Record<string, unknown> = {};
+  for (const [key, value] of Object.entries(fields)) {
+    if (value !== undefined) out[key] = value;
+  }
+  return out as CompactRecord<T>;
+}
 
 export const bool: Decoder<boolean> = (value: unknown) =>
   typeof value === "boolean" ? value : undefined;
@@ -147,5 +171,6 @@ export function filterArr<T>(item: Decoder<T>, max?: number): Decoder<T[]> {
   };
 }
 
+/** @testonly */
 export const isoTimestamp: Decoder<string> = (value: unknown) =>
   typeof value === "string" && rfc3339TimestampEpochNanoseconds(value) !== undefined ? value : undefined;

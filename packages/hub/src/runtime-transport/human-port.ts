@@ -1,219 +1,85 @@
 import type {
-  HumanChannelCatalogChangedMessage,
-  HumanClientMessage,
-  HumanConnectMessage,
-  HumanServerMessage,
-  HumanTraceAccessServerMessage,
-  HumanWorkspaceResourceChangedMessage,
+  HumanChannelCatalogChangedMessage, HumanClientMessage, HumanConnectMessage, HumanServerMessage,
+  HumanTraceAccessServerMessage, HumanWorkspaceResourceChangedMessage,
 } from "@xmatrix/protocol/connections/human";
 import {
-  HUMAN_CLIENT_BROWSER_READ,
-  HUMAN_CLIENT_INSTANCE_LIVE,
-  HUMAN_CLIENT_INSTANCE_RECORDS,
-  HUMAN_CLIENT_LIVE_BLOCK_DRAFT,
-  HUMAN_CLIENT_PRESENCE_COVERAGE,
-  HUMAN_CLIENT_PRESENCE_DIGEST,
-  HUMAN_CLIENT_WORKING_PRESENCE,
-} from "@xmatrix/protocol/connections/human";
-import {
-  BLOCK_STREAM_V1_CAPABILITY,
-  HUMAN_AUTH_INVALID_FAILURE_CODE,
-  HUMAN_AUTH_REQUIRED_CLOSE_CODE,
-  HUMAN_CLIENT_WORKING_PRESENCE_CHAR_SPAN,
-  evaluateClientCompatibility,
-  inferClientReleaseChannel,
-  isNonDocumentRuntimeRecord,
-  normalizeClientPlatform,
-  parseLiveBlockDraftInput,
-  parseWorkingPresenceInput,
-  type ClientCompatibilityDecision,
-  type ClientPlatform,
-  type ClientReleaseChannel,
-  type LiveBlockDraftInput,
-  type WorkingPresenceInput,
+  CLIENT_UPGRADE_REQUIRED_CLOSE_CODE, evaluateClientCompatibility, HUMAN_AUTH_INVALID_FAILURE_CODE,
+  HUMAN_AUTH_REQUIRED_CLOSE_CODE, inferClientReleaseChannel, isNonDocumentRuntimeRecord,
+  normalizeClientPlatform, parseLiveBlockDraftInput, parseWorkingPresenceInput,
+  type ClientCompatibilityDecision, type ClientPlatform, type ClientReleaseChannel,
+  type LiveBlockDraftInput, type WorkingPresenceInput,
 } from "@xmatrix/protocol";
-import { iosHubMobileFanoutPolicy } from "@xmatrix/core-mbt";
-import { HumanConnectionController, type HumanConnectionPort } from "../connections/human/controller";
-import {
-  publishHumanChannelCatalogChangedToSessions,
-  publishHumanTraceAccessToSessions,
-  publishHumanWorkspaceResourceChangedToSessions,
-  type HumanProjectionPublishResult,
-  type HumanProjectionSender,
-  type HumanProjectionSession,
-} from "../connections/human/registry";
 import type { ChannelLiveOutputFrame } from "./live-output-watches";
+import {
+  buildHumanRuntimeSessionJson, extractRecipientUserIdsMbt, humanCompatibilityComponentMbt,
+  humanLiveFrameDeliverableMbt, humanSessionAcceptsFrameMbt, isMobileGlobalAttentionEventMbt,
+  isMobileHumanPlatformMbt, planDeliverToUserActivitySplitJson, planHumanChannelDeliveryFrameJson,
+  planHumanConnectFailureCloseMbt, planHumanDeliverRecordsFilterJson, planHumanLiveBlockDraftErrorMbt,
+  refusedClientFieldsJson, validateFocusChannelMessageJson, validateHumanAuthenticationMbt,
+  validateHumanChannelIdMbt,
+} from "#mbt/runtime_transport_tail";
 import { channelMessage, type ChannelMessageFrameInput } from "./channel-message-frame";
 import { isChannelMessageUpdate } from "./channel-update-delivery";
-import { RuntimeSocketState, type RuntimeSocketCloseArgs } from "./ordered-socket-dispatch";
+import { HumanConnectionController, type HumanConnectionPort } from "../connections/human/controller";
+import type { HumanProjectionPublishResult, HumanProjectionSender, HumanProjectionSession } from "../connections/human/registry";
+import {
+  publishHumanChannelCatalogChangedToSessions, publishHumanTraceAccessToSessions,
+  publishHumanWorkspaceResourceChangedToSessions,
+} from "../connections/human/registry";
+import { RuntimeSocketState } from "./ordered-socket-dispatch";
+import { iosHubMobileFanoutPolicy } from "@xmatrix/core-mbt";
 import { HumanPresenceDigests } from "./human-presence-digest";
 import { RuntimeClientOperationError } from "./runtime-operation-failure";
-import {
-  parseHumanHibernationAttachment,
-  serializeHumanHibernationAttachment,
-  type HumanHibernationAttachment,
-} from "./human-hibernation";
+import { parseHumanHibernationAttachment, serializeHumanHibernationAttachment, type HumanHibernationAttachment } from "./human-hibernation";
 import { liveHumanSessionSnapshots, type LiveHumanSessionSnapshot } from "./human-live-presence";
-import { admissionGate, refuseConnect, RuntimeSocketRefused, type RuntimeSocketAdmit } from "./runtime-socket-admission";
-import {
-  closedOnRehydrateGuard,
-  createErrorFrame,
-  createPongFrame,
-  isNonNegativeSafeInt,
-  omitUndefined,
-  rejectIncompatibleConnect,
-  trimNonEmpty,
-  validateFocusChannelFields,
-  warnErrorCode,
-} from "./relay-socket-port-shared";
+import { admissionGate, closedIfRefused, refuseConnect, RuntimeSocketRefused, type RuntimeSocketAdmit } from "./runtime-socket-admission";
+import { shieldJson, unshieldValue } from "../mbt-json";
 
 type Message<Type extends HumanClientMessage["type"]> = Extract<HumanClientMessage, { type: Type }>;
 type HumanUser = Extract<HumanServerMessage, { type: "human_connected" }>["user"];
 type AuthorityOutput = HumanServerMessage | readonly HumanServerMessage[] | undefined;
-
-/** RFC 6455 "Try Again Later": the server could not finish the handshake right now. */
-const TRY_AGAIN_LATER_CLOSE_CODE = 1013;
-/** How long a refused sign-in's socket stays open, bounding retry loops from older clients. */
 const REFUSED_SIGN_IN_CLOSE_DELAY_MS = 30_000;
 
-const MOBILE_ATTENTION_EVENTS = new Set([
-  "channel_mention",
-  "channel_attention_updated",
-  "agent_spawn_started",
-  "agent_spawn_finished",
-]);
+function isMobileHumanSession(session: HumanRuntimeSession): boolean { return isMobileHumanPlatformMbt(session.platform ?? ""); }
 
-const HUMAN_CAPABILITY_FLAGS = [
-  ["presenceDigest", HUMAN_CLIENT_PRESENCE_DIGEST],
-  ["presenceCoverage", HUMAN_CLIENT_PRESENCE_COVERAGE],
-  ["instanceRecords", HUMAN_CLIENT_INSTANCE_RECORDS],
-  ["browserRead", HUMAN_CLIENT_BROWSER_READ],
-  ["instanceLive", HUMAN_CLIENT_INSTANCE_LIVE],
-  ["workingPresence", HUMAN_CLIENT_WORKING_PRESENCE],
-  ["workingPresenceCharSpan", HUMAN_CLIENT_WORKING_PRESENCE_CHAR_SPAN],
-  ["liveBlockDraft", HUMAN_CLIENT_LIVE_BLOCK_DRAFT],
-  ["blockStream", BLOCK_STREAM_V1_CAPABILITY],
-] as const;
-
-type HumanCapabilityFlag = (typeof HUMAN_CAPABILITY_FLAGS)[number][0];
-
-const LIVE_FRAME_CAPABILITY: Record<ChannelLiveOutputFrame["type"], HumanCapabilityFlag> = {
-  instance_live: "instanceLive",
-  working_presence: "workingPresence",
-  channel_live_block_draft: "liveBlockDraft",
-  channel_block_state: "blockStream",
-};
-
-const FRAME_CAPABILITY_REQUIREMENT: Partial<Record<HumanServerMessage["type"], HumanCapabilityFlag>> = {
-  browser_read_requested: "browserRead",
-  working_presence: "workingPresence",
-  channel_live_block_draft: "liveBlockDraft",
-  channel_block_state: "blockStream",
-  instance_records: "instanceRecords",
-  instance_activity: "instanceRecords",
-};
-
-function isMobileHumanSession(session: HumanRuntimeSession): boolean {
-  return session.platform === "ios" || session.platform === "android";
+function sessionCapsMask(session: HumanRuntimeSession): number {
+  return (session.presenceDigest ? 1 : 0) | (session.presenceCoverage ? 2 : 0) | (session.instanceRecords ? 4 : 0)
+    | (session.browserRead ? 8 : 0) | (session.instanceLive ? 16 : 0) | (session.workingPresence ? 32 : 0)
+    | (session.workingPresenceCharSpan ? 64 : 0) | (session.liveBlockDraft ? 128 : 0) | (session.blockStream ? 256 : 0);
 }
 
-function mobileFanoutPolicy(
-  session: HumanRuntimeSession,
-  overrides: { sameChannel?: boolean; isEditOnlyUpdate?: boolean; isUserAttentionEvent?: boolean } = {},
-) {
+function unfocusedPresencePolicy(session: HumanRuntimeSession) {
   return iosHubMobileFanoutPolicy({
-    isMobile: isMobileHumanSession(session),
-    hasFocusedChannel: session.focusedChannelId !== null,
-    sameChannel: overrides.sameChannel ?? false,
-    isEditOnlyUpdate: overrides.isEditOnlyUpdate ?? false,
-    isUserAttentionEvent: overrides.isUserAttentionEvent ?? false,
+    isMobile: isMobileHumanSession(session), hasFocusedChannel: session.focusedChannelId !== null,
+    sameChannel: false, isEditOnlyUpdate: false, isUserAttentionEvent: false,
   });
 }
 
-function sessionWantsLive(session: HumanRuntimeSession): boolean {
-  return Boolean(session.instanceLive || session.workingPresence || session.liveBlockDraft || session.blockStream);
-}
-
-export interface HumanAuthorityAuthentication {
-  user: HumanUser;
-  connected: Extract<HumanServerMessage, { type: "human_connected" }>;
-}
+export interface HumanAuthorityAuthentication { user: HumanUser; connected: Extract<HumanServerMessage, { type: "human_connected" }> }
 
 export interface HumanRuntimeSession {
-  user: HumanUser;
-  connectedAt: string;
-  lastSeenAt: string;
-  focusedChannelId: string | null;
-  deviceClient?: string;
-  deviceLabel?: string;
-  platform?: ClientPlatform;
-  clientVersion?: string;
-  releaseChannel?: ClientReleaseChannel;
-  clientProtocolVersion?: number;
-  presenceDigest?: true;
-  presenceCoverage?: true;
-  instanceRecords?: true;
-  browserRead?: true;
-  instanceLive?: true;
-  workingPresence?: true;
-  workingPresenceCharSpan?: true;
-  liveBlockDraft?: true;
-  blockStream?: true;
+  user: HumanUser; connectedAt: string; lastSeenAt: string; focusedChannelId: string | null;
+  deviceClient?: string; deviceLabel?: string; platform?: ClientPlatform; clientVersion?: string;
+  releaseChannel?: ClientReleaseChannel; clientProtocolVersion?: number;
+  presenceDigest?: true; presenceCoverage?: true; instanceRecords?: true; browserRead?: true;
+  instanceLive?: true; workingPresence?: true; workingPresenceCharSpan?: true; liveBlockDraft?: true; blockStream?: true;
 }
 
 export interface HumanSocketBackend {
   authenticate(message: HumanConnectMessage, admit?: (ownerUserId: string) => void): Promise<HumanAuthorityAuthentication>;
-  focusChannel(
-    session: Readonly<HumanRuntimeSession>,
-    message: Message<"user_focus_channel">,
-    sendExtra?: (message: HumanServerMessage) => void,
-  ): Promise<AuthorityOutput>;
-  disconnected(
-    session: Readonly<HumanRuntimeSession>,
-    details: { code?: number; reason?: string; wasClean?: boolean },
-  ): void | Promise<void>;
+  focusChannel(session: Readonly<HumanRuntimeSession>, message: Message<"user_focus_channel">, sendExtra?: (message: HumanServerMessage) => void): Promise<AuthorityOutput>;
+  disconnected(session: Readonly<HumanRuntimeSession>, details: { code?: number; reason?: string; wasClean?: boolean }): void | Promise<void>;
 }
 
 export type HumanChannelFocusHandler = (input: {
-  userId: string;
-  channelId: string;
-  send: (message: HumanServerMessage) => void;
+  userId: string; channelId: string; send: (message: HumanServerMessage) => void;
   grantLiveWatch?: (input: { spaceId: string; instanceOwnerUserIds: readonly string[]; canWrite?: boolean }) => void;
 }) => Promise<void>;
-
 export type HumanChannelLiveWatchHandler = (input: { userId: string; channelId: string }) => Promise<boolean>;
+export type HumanWorkingPresenceHandler = (input: { userId: string; userName?: string; channelId: string; presence: WorkingPresenceInput }) => Promise<boolean>;
+export type HumanLiveBlockDraftHandler = (input: { userId: string; userName?: string; channelId: string; draft: LiveBlockDraftInput }) => Promise<"ok" | "not_found" | "forbidden">;
 
-export type HumanWorkingPresenceHandler = (input: {
-  userId: string;
-  userName?: string;
-  channelId: string;
-  presence: WorkingPresenceInput;
-}) => Promise<boolean>;
-
-export type HumanLiveBlockDraftHandler = (input: {
-  userId: string;
-  userName?: string;
-  channelId: string;
-  draft: LiveBlockDraftInput;
-}) => Promise<"ok" | "not_found" | "forbidden">;
-
-type FocusLiveWatchInput = {
-  userId: string;
-  channelId: string;
-  spaceId: string;
-  instanceOwnerUserIds: readonly string[];
-  canWrite?: boolean;
-  send?: (message: HumanServerMessage) => void;
-  skipLocalReplay?: boolean;
-};
-
-type FastFocusReplayInput = {
-  userId: string;
-  channelId: string;
-  send: (message: HumanServerMessage) => void;
-};
-
-interface HumanRuntimeTransportOptions {
+type HumanTransportOptions = {
   refusedSignInCloseDelayMs?: number;
   admit?: RuntimeSocketAdmit;
   onChannelFocus?: HumanChannelFocusHandler;
@@ -221,34 +87,31 @@ interface HumanRuntimeTransportOptions {
   onHumanWorkingPresence?: HumanWorkingPresenceHandler;
   onHumanLiveBlockDraft?: HumanLiveBlockDraftHandler;
   onHumanDisconnected?: (userId: string) => void;
-  onFocusLiveWatch?: (input: FocusLiveWatchInput) => void;
-  onFastFocusReplay?: (input: FastFocusReplayInput) => boolean;
-}
+  onFocusLiveWatch?: (input: {
+    userId: string; channelId: string; spaceId: string; instanceOwnerUserIds: readonly string[];
+    canWrite?: boolean; send?: (message: HumanServerMessage) => void; skipLocalReplay?: boolean;
+  }) => void;
+  onFastFocusReplay?: (input: { userId: string; channelId: string; send: (message: HumanServerMessage) => void }) => boolean;
+};
 
-/** Pure-Authority transport adapter for `/ws/humans`. */
 export class HumanRuntimeTransport {
   readonly controller: HumanConnectionController;
   private readonly backend: HumanSocketBackend;
   private readonly sockets: RuntimeSocketState<HumanRuntimeSession, HumanServerMessage>;
-  private readonly refusedSignInCloseDelayMs: number;
-  private readonly options: HumanRuntimeTransportOptions;
+  private readonly opts: HumanTransportOptions;
   private readonly focuses = new WeakMap<WebSocket, object>();
   private readonly dirtyAttachments = new WeakSet<WebSocket>();
   private readonly presenceDigests = new HumanPresenceDigests((socket, message) => {
     if (this.sockets.get(socket)) this.sockets.send(socket, message);
   });
-  private readonly projectionSender: HumanProjectionSender = (socket, message) => {
-    this.sockets.send(socket, message);
-    return true;
-  };
+  private readonly projectionSender: HumanProjectionSender = (socket, message) => { this.sockets.send(socket, message); return true; };
 
-  constructor(backend: HumanSocketBackend, options: HumanRuntimeTransportOptions = {}) {
+  constructor(backend: HumanSocketBackend, options: HumanTransportOptions = {}) {
     this.backend = backend;
-    this.options = options;
-    this.refusedSignInCloseDelayMs = options.refusedSignInCloseDelayMs ?? REFUSED_SIGN_IN_CLOSE_DELAY_MS;
+    this.opts = options;
     this.sockets = new RuntimeSocketState(
       "Human",
-      createErrorFrame,
+      (requestId, message, failure) => ({ type: "error", requestId, message, ...(failure ? { failure } : {}) }),
       (session, details) => this.handleDisconnected(session, details),
     );
     const port: HumanConnectionPort = {
@@ -258,78 +121,46 @@ export class HumanRuntimeTransport {
       watchChannelLive: (ws, message) => this.sockets.ordered.schedule(this.watchChannelLive(ws, message)),
       workingPresence: (ws, message) => this.sockets.ordered.schedule(this.workingPresence(ws, message)),
       liveBlockDraft: (ws, message) => this.sockets.ordered.schedule(this.liveBlockDraft(ws, message)),
-      ping: (ws, requestId) => { this.sockets.sendOutput(ws, createPongFrame(requestId)); },
+      ping: (ws, requestId) => { this.sockets.sendOutput(ws, { type: "pong", requestId, ts: new Date().toISOString() }); },
     };
     this.controller = new HumanConnectionController(port);
   }
 
   accept(ws: WebSocket): void { this.controller.socket.accept(ws); }
-
-  handleFrame(ws: WebSocket, frame: string | ArrayBuffer): Promise<void> {
-    return this.sockets.ordered.run(ws, "frame", () => this.controller.handleFrame(ws, frame));
+  handleFrame(ws: WebSocket, frame: string | ArrayBuffer): Promise<void> { return this.sockets.ordered.run(ws, "frame", () => this.controller.handleFrame(ws, frame)); }
+  handleClose(ws: WebSocket, code?: number, reason?: string, wasClean?: boolean): Promise<void> {
+    return this.sockets.ordered.run(ws, "close", () => this.controller.socket.handleClose(ws, code, reason, wasClean), false);
   }
-
-  handleClose(...args: RuntimeSocketCloseArgs): Promise<void> {
-    return this.sockets.closeWithController(this.controller.socket, ...args);
-  }
-
   session(ws: WebSocket): Readonly<HumanRuntimeSession> | undefined { return this.sockets.get(ws); }
   consumeAttachmentDirty(ws: WebSocket): boolean { return this.dirtyAttachments.delete(ws); }
-
-  liveSessions(): readonly LiveHumanSessionSnapshot[] {
-    return liveHumanSessionSnapshots(Array.from(this.sockets.entries(), ([, session]) => session));
-  }
-
+  liveSessions(): readonly LiveHumanSessionSnapshot[] { return liveHumanSessionSnapshots(Array.from(this.sockets.entries(), ([, s]) => s)); }
   hibernationAttachment(ws: WebSocket): HumanHibernationAttachment | undefined {
-    const session = this.sockets.get(ws);
-    return session ? serializeHumanHibernationAttachment(session) : undefined;
+    const s = this.sockets.get(ws);
+    return s ? serializeHumanHibernationAttachment(s) : undefined;
   }
-
   rehydrate(ws: WebSocket, value: unknown): boolean {
     const attachment = parseHumanHibernationAttachment(value);
     if (!attachment) return false;
-    if (closedOnRehydrateGuard(
-      ws,
-      humanSessionCompatibility(attachment.session).compatible,
-      this.options.admit,
-      attachment.session.user.id,
-    )) {
-      return true;
-    }
+    if (!humanSessionCompatibility(attachment.session).compatible) { ws.close(CLIENT_UPGRADE_REQUIRED_CLOSE_CODE, "Client upgrade required"); return true; }
+    if (closedIfRefused(ws, this.opts.admit, attachment.session.user.id)) return true;
     this.sockets.restore(ws, attachment.session);
     return true;
   }
-
   publishTraceAccess(message: HumanTraceAccessServerMessage): HumanProjectionPublishResult {
     return publishHumanTraceAccessToSessions({ message }, this.projectionSessions(), this.projectionSender);
   }
-
-  publishChannelCatalogChanged(
-    message: HumanChannelCatalogChangedMessage,
-    recipientUserIds: readonly string[],
-  ): HumanProjectionPublishResult {
-    return publishHumanChannelCatalogChangedToSessions(
-      { message, recipientUserIds }, this.projectionSessions(), this.projectionSender,
-    );
+  publishChannelCatalogChanged(message: HumanChannelCatalogChangedMessage, recipientUserIds: readonly string[]): HumanProjectionPublishResult {
+    return publishHumanChannelCatalogChangedToSessions({ message, recipientUserIds }, this.projectionSessions(), this.projectionSender);
   }
-
-  publishWorkspaceResourceChanged(
-    message: HumanWorkspaceResourceChangedMessage,
-    recipientUserIds: readonly string[],
-  ): HumanProjectionPublishResult {
-    return publishHumanWorkspaceResourceChangedToSessions(
-      { message, recipientUserIds }, this.projectionSessions(), this.projectionSender,
-    );
+  publishWorkspaceResourceChanged(message: HumanWorkspaceResourceChangedMessage, recipientUserIds: readonly string[]): HumanProjectionPublishResult {
+    return publishHumanWorkspaceResourceChangedToSessions({ message, recipientUserIds }, this.projectionSessions(), this.projectionSender);
   }
-
   private projectionSessions(): Array<readonly [WebSocket, HumanProjectionSession]> {
-    return Array.from(this.sockets.entries(), ([socket, session]) =>
-      [socket, { userId: session.user.id }] as const);
+    return Array.from(this.sockets.entries(), ([socket, session]) => [socket, { userId: session.user.id }] as const);
   }
 
   deliverAgentPresence(
-    userId: string,
-    channelId: string,
+    userId: string, channelId: string,
     card: Extract<HumanServerMessage, { type: "enhanced_presence" }> | undefined,
     channel: Extract<HumanServerMessage, { type: "channel_updated" }> | undefined,
   ): boolean {
@@ -341,10 +172,8 @@ export class HumanRuntimeTransport {
         if (card) this.sockets.send(socket, card);
         if (channel && session.presenceCoverage) this.sockets.send(socket, channel);
       } else if (card) {
-        const fanout = mobileFanoutPolicy(session);
-        if (fanout.deliverUnfocusedPresence) {
-          this.presenceDigests.add(socket, card.agent, fanout.digestIntervalMs);
-        }
+        const fanout = unfocusedPresencePolicy(session);
+        if (fanout.deliverUnfocusedPresence) this.presenceDigests.add(socket, card.agent, fanout.digestIntervalMs);
       }
     }
     return delivered;
@@ -365,37 +194,40 @@ export class HumanRuntimeTransport {
     for (const [socket, session] of this.sockets.entries()) {
       if (session.user.id !== userId || !humanSessionAcceptsFrame(session, message)) continue;
       if (message.type === "instance_activity" && session.presenceDigest) {
-        const focused = message.activities.filter((activity) => activity.channelId === session.focusedChannelId);
-        const fanout = mobileFanoutPolicy(session);
-        if (fanout.deliverUnfocusedPresence) {
-          for (const activity of message.activities) {
-            if (activity.channelId !== session.focusedChannelId) {
-              this.presenceDigests.addActivity(socket, activity, fanout.digestIntervalMs);
-            }
-          }
-        }
-        if (focused.length) {
-          this.sockets.send(socket, { type: "instance_activity", activities: focused });
-          delivered = true;
-        } else if (fanout.deliverUnfocusedPresence) {
-          delivered = true;
-        }
+        const enc = shieldJson(message.activities);
+        const split = unshieldValue(
+          JSON.parse(planDeliverToUserActivitySplitJson(enc.json, session.focusedChannelId !== null, session.focusedChannelId ?? "")) as {
+            focused: typeof message.activities; unfocused: typeof message.activities;
+          },
+          enc.shielded,
+        );
+        const fanout = unfocusedPresencePolicy(session);
+        if (fanout.deliverUnfocusedPresence) for (const a of split.unfocused) this.presenceDigests.addActivity(socket, a, fanout.digestIntervalMs);
+        if (split.focused.length) { this.sockets.send(socket, { type: "instance_activity", activities: split.focused }); delivered = true; }
+        else if (fanout.deliverUnfocusedPresence) delivered = true;
         continue;
       }
       if (message.type === "instance_records") {
-        const fanout = mobileFanoutPolicy(session);
+        const fanout = unfocusedPresencePolicy(session);
         if (!fanout.deliverUnfocusedPresence) {
-          const focused = message.records.filter((record) => record.channelId === session.focusedChannelId);
-          if (focused.length === 0) continue;
-          this.sockets.send(socket, focused.length === message.records.length ? message : { ...message, records: focused });
+          const enc = shieldJson(message.records);
+          const filtered = unshieldValue(
+            JSON.parse(planHumanDeliverRecordsFilterJson(enc.json, session.focusedChannelId !== null, session.focusedChannelId ?? "")) as {
+              empty: boolean; unchanged: boolean; records: typeof message.records;
+            },
+            enc.shielded,
+          );
+          if (filtered.empty) continue;
+          this.sockets.send(socket, filtered.unchanged ? message : { ...message, records: filtered.records });
           delivered = true;
           continue;
         }
       }
       if (message.type === "observable_event" && message.event.channelId) {
-        const fanout = mobileFanoutPolicy(session, {
-          sameChannel: message.event.channelId === session.focusedChannelId,
-          isUserAttentionEvent: Boolean(message.event.type && MOBILE_ATTENTION_EVENTS.has(message.event.type)),
+        const fanout = iosHubMobileFanoutPolicy({
+          isMobile: isMobileHumanSession(session), hasFocusedChannel: session.focusedChannelId !== null,
+          sameChannel: message.event.channelId === session.focusedChannelId, isEditOnlyUpdate: false,
+          isUserAttentionEvent: isMobileGlobalAttentionEventMbt(message.event.type ?? ""),
         });
         if (!fanout.deliverObservableEvent) continue;
       }
@@ -409,14 +241,10 @@ export class HumanRuntimeTransport {
     let delivered = 0;
     for (const [socket, session] of this.sockets.entries()) {
       if (session.user.id !== userId || session.focusedChannelId === null) continue;
+      const mask = sessionCapsMask(session);
       for (const frame of frames) {
-        if (frame.channelId !== session.focusedChannelId || !session[LIVE_FRAME_CAPABILITY[frame.type]]) continue;
-        try {
-          this.sockets.send(socket, frame);
-          delivered += 1;
-        } catch {
-          // Closing socket misses transient output.
-        }
+        if (!humanLiveFrameDeliverableMbt(true, session.focusedChannelId, mask, frame.type, frame.channelId)) continue;
+        try { this.sockets.send(socket, frame); delivered += 1; } catch { /* closing */ }
       }
     }
     return delivered;
@@ -424,20 +252,12 @@ export class HumanRuntimeTransport {
 
   deliverChannelMessage(input: HumanChannelLiveDeliveryInput): HumanChannelLiveDeliveryResult {
     const rawMetadata = input.metadata && typeof input.metadata === "object" && !Array.isArray(input.metadata)
-      ? (input.metadata as Record<string, unknown>)
-      : undefined;
+      ? (input.metadata as Record<string, unknown>) : undefined;
     if (isNonDocumentRuntimeRecord({
       messageId: typeof input.messageId === "string" ? input.messageId : undefined,
-      body: typeof input.body === "string" ? input.body : undefined,
-      metadata: rawMetadata,
-    }) || !humanChannelDeliveryFrame(input)) {
-      return { matched: 0, delivered: 0 };
-    }
-    const recipientUserIds = new Set(
-      (Array.isArray(input.recipientUserIds) ? input.recipientUserIds : [])
-        .map((id) => trimNonEmpty(id))
-        .filter((id): id is string => id !== undefined),
-    );
+      body: typeof input.body === "string" ? input.body : undefined, metadata: rawMetadata,
+    }) || !humanChannelDeliveryFrame(input)) return { matched: 0, delivered: 0 };
+    const recipientUserIds = new Set(extractRecipientUserIdsMbt(JSON.stringify(input.recipientUserIds ?? [])));
     let matched = 0;
     let delivered = 0;
     for (const [socket, session] of this.sockets.entries()) {
@@ -445,121 +265,117 @@ export class HumanRuntimeTransport {
       matched += 1;
       try {
         const outbound = humanChannelDeliveryFrame(input, session.user.id)!;
-        const isEditOnlyUpdate = outbound.type === "channel_message_updated"
-          && !outbound.message.deletedAt && !outbound.message.recalledAt;
-        if (isEditOnlyUpdate && !mobileFanoutPolicy(session, {
-          sameChannel: outbound.channelId === session.focusedChannelId,
-          isEditOnlyUpdate: true,
-        }).deliverMessageUpdate) {
-          continue;
+        if (outbound.type === "channel_message_updated" && !outbound.message.deletedAt && !outbound.message.recalledAt) {
+          const fanout = iosHubMobileFanoutPolicy({
+            isMobile: isMobileHumanSession(session), hasFocusedChannel: session.focusedChannelId !== null,
+            sameChannel: outbound.channelId === session.focusedChannelId, isEditOnlyUpdate: true, isUserAttentionEvent: false,
+          });
+          if (!fanout.deliverMessageUpdate) continue;
         }
         this.sockets.send(socket, outbound);
         delivered += 1;
-      } catch {
-        // Best-effort live fanout.
-      }
+      } catch { /* best-effort */ }
     }
     return { matched, delivered };
   }
 
+  private rejectIncompatibleClient(ws: WebSocket, requestId: string | undefined, error: string | undefined): void {
+    this.sockets.sendOutput(ws, { type: "error", requestId, message: error || "Client upgrade required" });
+    this.sockets.remove(ws);
+    ws.close(CLIENT_UPGRADE_REQUIRED_CLOSE_CODE, "Client upgrade required");
+  }
+
   private async connect(ws: WebSocket, message: HumanConnectMessage): Promise<void> {
-    if (rejectIncompatibleConnect(this.sockets, ws, message.requestId, humanMessageCompatibility(message))) return;
+    const compatibility = humanMessageCompatibility(message);
+    if (!compatibility.compatible) return this.rejectIncompatibleClient(ws, message.requestId, compatibility.error);
     try {
-      const admit = admissionGate(this.options.admit);
+      const admit = admissionGate(this.opts.admit);
       const authentication = await this.backend.authenticate(message, admit);
-      assertAuthentication(message, authentication);
+      if (!validateHumanAuthenticationMbt(
+        message.token, authentication.connected.type, authentication.user?.id ?? "",
+        authentication.connected.user?.id ?? "", message.requestId ?? "", authentication.connected.requestId ?? "",
+      )) throw new Error("Human handshake does not match the authenticated Authority principal");
       admit(authentication.user.id);
-      const now = new Date().toISOString();
       const device = message.device && typeof message.device === "object" && !Array.isArray(message.device)
-        ? (message.device as Record<string, unknown>)
-        : {};
-      const clientVersion = trimNonEmpty(device.version);
-      const clientProtocolVersion = Number(device.protocolVersion);
-      const capabilities = Array.isArray(device.capabilities) ? device.capabilities : [];
-      const session: HumanRuntimeSession = omitUndefined({
-        user: authentication.user,
-        connectedAt: now,
-        lastSeenAt: now,
-        focusedChannelId: null,
-        deviceClient: trimNonEmpty(device.client),
-        deviceLabel: trimNonEmpty(device.label),
-        platform: normalizeClientPlatform(device.platform),
-        clientVersion,
-        releaseChannel: inferClientReleaseChannel(clientVersion ?? "", device.releaseChannel),
-        clientProtocolVersion: Number.isSafeInteger(clientProtocolVersion) ? clientProtocolVersion : undefined,
-      });
-      for (const [flag, capability] of HUMAN_CAPABILITY_FLAGS) {
-        if (capabilities.includes(capability)) session[flag] = true;
-      }
+        ? message.device as Record<string, unknown> : {};
+      const uEnc = shieldJson(authentication.user);
+      const dEnc = shieldJson(device);
+      const session = unshieldValue(
+        JSON.parse(buildHumanRuntimeSessionJson(
+          uEnc.json, new Date().toISOString(), dEnc.json,
+          normalizeClientPlatform(device.platform) ?? "",
+          inferClientReleaseChannel(typeof device.version === "string" ? device.version.trim() : "", device.releaseChannel) ?? "",
+        )) as HumanRuntimeSession,
+        uEnc.shielded || dEnc.shielded,
+      );
       this.sockets.establish(ws, session, authentication.connected);
       this.dirtyAttachments.add(ws);
       this.sockets.send(ws, { type: "agent_list", requestId: message.requestId, agents: [] });
     } catch (error) {
-      if (error instanceof RuntimeSocketRefused) {
-        return refuseConnect(this.sockets, ws, message.requestId, error.admission, "Could not connect this session");
-      }
+      if (error instanceof RuntimeSocketRefused) return refuseConnect(this.sockets, ws, message.requestId, error.admission, "Could not connect this session");
       this.sockets.sendFailure(ws, message.requestId, error, "Could not connect this session");
-      const code = error instanceof RuntimeClientOperationError ? error.failure.code : undefined;
-      if (code === HUMAN_AUTH_INVALID_FAILURE_CODE) {
+      const closePlan = planHumanConnectFailureCloseMbt(
+        error instanceof RuntimeClientOperationError ? error.failure.code : "",
+        HUMAN_AUTH_INVALID_FAILURE_CODE, HUMAN_AUTH_REQUIRED_CLOSE_CODE, Boolean(this.sockets.get(ws)),
+      );
+      if (closePlan.action === "hold_auth_invalid") {
         console.warn("Human sign-in refused", {
           diagnosticId: (error as RuntimeClientOperationError).failure.diagnosticId,
-          ...refusedClient(message.device),
+          ...(JSON.parse(refusedClientFieldsJson(JSON.stringify(message.device ?? null))) as Record<string, string>),
         });
-        this.holdRefusedSocket(ws, HUMAN_AUTH_REQUIRED_CLOSE_CODE, "Sign in again");
-      } else if (code === "human_rate_limited") {
-        this.holdRefusedSocket(ws, TRY_AGAIN_LATER_CLOSE_CODE, "Try again later");
-      } else if (!this.sockets.get(ws)) {
-        ws.close(TRY_AGAIN_LATER_CLOSE_CODE, "Try again later");
-      }
+        this.holdRefusedSocket(ws, closePlan.closeCode, closePlan.reason);
+      } else if (closePlan.action === "hold") this.holdRefusedSocket(ws, closePlan.closeCode, closePlan.reason);
+      else if (closePlan.action === "close") ws.close(closePlan.closeCode, closePlan.reason);
     }
   }
 
   private holdRefusedSocket(ws: WebSocket, closeCode: number, reason: string): void {
     this.sockets.remove(ws);
-    const close = () => ws.close(closeCode, reason);
-    if (this.refusedSignInCloseDelayMs > 0) setTimeout(close, this.refusedSignInCloseDelayMs);
-    else close();
+    const delay = this.opts.refusedSignInCloseDelayMs ?? REFUSED_SIGN_IN_CLOSE_DELAY_MS;
+    if (delay > 0) setTimeout(() => ws.close(closeCode, reason), delay);
+    else ws.close(closeCode, reason);
   }
 
   private async focusChannel(ws: WebSocket, message: Message<"user_focus_channel">): Promise<void> {
     const session = this.sockets.get(ws);
     if (!session) return this.sockets.sendUnauthenticated(ws, message.requestId, "Human");
-    const validationError = validateFocusChannelMessage(message);
-    if (validationError) {
-      this.sockets.sendOutput(ws, { type: "error", requestId: message.requestId, message: validationError });
-      return;
-    }
+    const valid = validateFocusChannelMessageJson(JSON.stringify({
+      channelId: message.channelId,
+      ...(message.historyLimit !== undefined ? { historyLimit: message.historyLimit } : {}),
+      ...(message.order !== undefined ? { order: message.order } : {}),
+      ...(message.knownContentRevision !== undefined ? { knownContentRevision: message.knownContentRevision } : {}),
+      ...(message.knownHeadSequence !== undefined ? { knownHeadSequence: message.knownHeadSequence } : {}),
+    }));
+    if (!valid.ok) { this.sockets.sendOutput(ws, { type: "error", requestId: message.requestId, message: valid.error }); return; }
     const previousFocusedChannelId = session.focusedChannelId;
     const nextFocusedChannelId = message.channelId;
     const focus = {};
     this.focuses.set(ws, focus);
     const sameFocus = previousFocusedChannelId === nextFocusedChannelId;
-    const wantsLive = sessionWantsLive(session);
-    const promoteFocus = (channelId: string | null) => {
-      if (session.focusedChannelId === channelId) return;
-      session.focusedChannelId = channelId;
-      if (isMobileHumanSession(session) && channelId !== null) this.presenceDigests.discard(ws);
-      this.dirtyAttachments.add(ws);
-    };
+    const wantsLive = Boolean(session.instanceLive || session.workingPresence || session.liveBlockDraft || session.blockStream);
     const promoteAuthorizedFocus = () => {
-      if (this.focuses.get(ws) === focus && nextFocusedChannelId !== null) promoteFocus(nextFocusedChannelId);
+      if (this.focuses.get(ws) !== focus || nextFocusedChannelId === null || session.focusedChannelId === nextFocusedChannelId) return;
+      session.focusedChannelId = nextFocusedChannelId;
+      if (isMobileHumanSession(session)) this.presenceDigests.discard(ws);
+      this.dirtyAttachments.add(ws);
     };
     const sendIfCurrent = (outbound: HumanServerMessage) => {
       const active = this.sockets.get(ws);
-      if (this.focuses.get(ws) === focus && active && humanSessionAcceptsFrame(active, outbound)) {
-        this.sockets.send(ws, outbound);
-      }
+      if (this.focuses.get(ws) === focus && active && humanSessionAcceptsFrame(active, outbound)) this.sockets.send(ws, outbound);
     };
     try {
-      const replayedLocally = nextFocusedChannelId !== null && wantsLive && this.options.onFastFocusReplay
-        ? this.options.onFastFocusReplay({ userId: session.user.id, channelId: nextFocusedChannelId, send: sendIfCurrent })
-        : false;
+      const replayedLocally = nextFocusedChannelId !== null && wantsLive && this.opts.onFastFocusReplay
+        ? this.opts.onFastFocusReplay({ userId: session.user.id, channelId: nextFocusedChannelId, send: sendIfCurrent }) : false;
       if (replayedLocally) promoteAuthorizedFocus();
       if (nextFocusedChannelId !== null && (!sameFocus || !replayedLocally)) {
         this.showChannelAgents(ws, focus, session.user.id, nextFocusedChannelId, wantsLive, replayedLocally, promoteAuthorizedFocus);
       }
       const output = await this.backend.focusChannel(session, message, sendIfCurrent);
-      promoteFocus(nextFocusedChannelId);
+      if (session.focusedChannelId !== nextFocusedChannelId) {
+        session.focusedChannelId = nextFocusedChannelId;
+        if (isMobileHumanSession(session) && nextFocusedChannelId !== null) this.presenceDigests.discard(ws);
+        this.dirtyAttachments.add(ws);
+      }
       this.sockets.sendOutput(ws, output);
     } catch (error) {
       if (this.focuses.get(ws) === focus) {
@@ -573,207 +389,122 @@ export class HumanRuntimeTransport {
     }
   }
 
-  private async runChannelAction(
-    ws: WebSocket,
-    message: { requestId?: string; channelId: unknown },
-    fallback: string,
-    action: (ctx: { session: HumanRuntimeSession; channelId: string; refuse: (text: string) => void }) => Promise<void>,
-  ): Promise<void> {
+  private channelRequestContext(ws: WebSocket, message: { requestId?: string; channelId: unknown }) {
     const session = this.sockets.get(ws);
-    if (!session) return this.sockets.sendUnauthenticated(ws, message.requestId, "Human");
-    const refuse = (text: string) => {
-      this.sockets.sendOutput(ws, { type: "error", requestId: message.requestId, message: text });
-    };
-    const channelId = trimNonEmpty(message.channelId, 180);
-    if (!channelId) return refuse("channelId must be a non-empty string");
-    try {
-      await action({ session, channelId, refuse });
-    } catch (error) {
-      this.sockets.sendFailure(ws, message.requestId, error, fallback);
+    if (!session) { this.sockets.sendUnauthenticated(ws, message.requestId, "Human"); return undefined; }
+    const refuse = (text: string) => { this.sockets.sendOutput(ws, { type: "error", requestId: message.requestId, message: text }); };
+    const channelId = typeof message.channelId === "string" ? validateHumanChannelIdMbt(message.channelId) : "";
+    if (!channelId) { refuse("channelId must be a non-empty string"); return undefined; }
+    return { session, channelId, refuse };
+  }
+
+  private async watchChannelLive(ws: WebSocket, message: Message<"user_watch_channel_live">): Promise<void> {
+    const ctx = this.channelRequestContext(ws, message);
+    if (!ctx) return;
+    if ((!ctx.session.instanceLive && !ctx.session.workingPresence && !ctx.session.liveBlockDraft && !ctx.session.blockStream) || !this.opts.onChannelLiveWatch) {
+      return ctx.refuse("Live output is not available on this connection");
     }
+    try { if (!(await this.opts.onChannelLiveWatch({ userId: ctx.session.user.id, channelId: ctx.channelId }))) ctx.refuse("Channel not found"); }
+    catch (error) { this.sockets.sendFailure(ws, message.requestId, error, "Could not watch this Channel"); }
   }
 
-  private watchChannelLive(ws: WebSocket, message: Message<"user_watch_channel_live">): Promise<void> {
-    return this.runChannelAction(ws, message, "Could not watch this Channel", async ({ session, channelId, refuse }) => {
-      if (!sessionWantsLive(session) || !this.options.onChannelLiveWatch) {
-        return refuse("Live output is not available on this connection");
-      }
-      if (!(await this.options.onChannelLiveWatch({ userId: session.user.id, channelId }))) {
-        refuse("Channel not found");
-      }
-    });
+  private async workingPresence(ws: WebSocket, message: Message<"user_working_presence">): Promise<void> {
+    const ctx = this.channelRequestContext(ws, message);
+    if (!ctx) return;
+    const presence = parseWorkingPresenceInput(message.presence);
+    if (!presence) return ctx.refuse("Invalid working presence payload");
+    if (!this.opts.onHumanWorkingPresence) return ctx.refuse("Working presence is not available on this connection");
+    try {
+      if (!(await this.opts.onHumanWorkingPresence({
+        userId: ctx.session.user.id, ...(ctx.session.user.name ? { userName: ctx.session.user.name } : {}), channelId: ctx.channelId, presence,
+      }))) ctx.refuse("Channel not found");
+    } catch (error) { this.sockets.sendFailure(ws, message.requestId, error, "Could not update working presence"); }
   }
 
-  private workingPresence(ws: WebSocket, message: Message<"user_working_presence">): Promise<void> {
-    return this.runChannelAction(ws, message, "Could not update working presence", async ({ session, channelId, refuse }) => {
-      const presence = parseWorkingPresenceInput(message.presence);
-      if (!presence) return refuse("Invalid working presence payload");
-      if (!this.options.onHumanWorkingPresence) return refuse("Working presence is not available on this connection");
-      if (!(await this.options.onHumanWorkingPresence(omitUndefined({
-        userId: session.user.id, userName: session.user.name || undefined, channelId, presence,
-      })))) {
-        refuse("Channel not found");
-      }
-    });
-  }
-
-  private liveBlockDraft(ws: WebSocket, message: Message<"user_live_block_draft">): Promise<void> {
-    return this.runChannelAction(ws, message, "Could not update live block draft", async ({ session, channelId, refuse }) => {
-      const draft = parseLiveBlockDraftInput(message.draft);
-      if (!draft) return refuse("Invalid live block draft payload");
-      if (!this.options.onHumanLiveBlockDraft) return refuse("Live block drafts are not available on this connection");
-      const outcome = await this.options.onHumanLiveBlockDraft(omitUndefined({
-        userId: session.user.id, userName: session.user.name || undefined, channelId, draft,
+  private async liveBlockDraft(ws: WebSocket, message: Message<"user_live_block_draft">): Promise<void> {
+    const ctx = this.channelRequestContext(ws, message);
+    if (!ctx) return;
+    const draft = parseLiveBlockDraftInput(message.draft);
+    if (!draft) return ctx.refuse("Invalid live block draft payload");
+    if (!this.opts.onHumanLiveBlockDraft) return ctx.refuse("Live block drafts are not available on this connection");
+    try {
+      const err = planHumanLiveBlockDraftErrorMbt(await this.opts.onHumanLiveBlockDraft({
+        userId: ctx.session.user.id, ...(ctx.session.user.name ? { userName: ctx.session.user.name } : {}), channelId: ctx.channelId, draft,
       }));
-      if (outcome === "not_found") refuse("Channel not found");
-      else if (outcome === "forbidden") refuse("Write access is required to edit this Channel");
-    });
+      if (err) ctx.refuse(err);
+    } catch (error) { this.sockets.sendFailure(ws, message.requestId, error, "Could not update live block draft"); }
   }
 
   private showChannelAgents(
-    ws: WebSocket,
-    focus: object,
-    userId: string,
-    channelId: string,
-    instanceLive: boolean,
-    skipLocalReplay = false,
-    onWatchAuthorized?: () => void,
+    ws: WebSocket, focus: object, userId: string, channelId: string, instanceLive: boolean, skipLocalReplay = false, onWatchAuthorized?: () => void,
   ): void {
-    if (!this.options.onChannelFocus) return;
+    if (!this.opts.onChannelFocus) return;
     const current = () => this.focuses.get(ws) === focus && this.sockets.get(ws) !== undefined;
     const send = (message: HumanServerMessage) => {
       const session = this.sockets.get(ws);
       if (current() && session && humanSessionAcceptsFrame(session, message)) this.sockets.send(ws, message);
     };
-    const grantLiveWatch = instanceLive && this.options.onFocusLiveWatch
-      ? ({ spaceId, instanceOwnerUserIds, canWrite }: {
-          spaceId: string; instanceOwnerUserIds: readonly string[]; canWrite?: boolean;
-        }) => {
+    void this.opts.onChannelFocus({
+      userId, channelId, send,
+      ...(instanceLive && this.opts.onFocusLiveWatch ? {
+        grantLiveWatch: ({ spaceId, instanceOwnerUserIds, canWrite }) => {
           if (!current()) return;
           onWatchAuthorized?.();
-          this.options.onFocusLiveWatch!(omitUndefined({
-            userId, channelId, spaceId, instanceOwnerUserIds, canWrite, send,
-            skipLocalReplay: skipLocalReplay || undefined,
-          }));
-        }
-      : undefined;
-    void this.options.onChannelFocus(omitUndefined({ userId, channelId, send, grantLiveWatch }))
-      .catch((error: unknown) => warnErrorCode("Agents of a focused Channel could not be shown", error));
+          this.opts.onFocusLiveWatch!({
+            userId, channelId, spaceId, instanceOwnerUserIds,
+            ...(canWrite !== undefined ? { canWrite } : {}), send, ...(skipLocalReplay ? { skipLocalReplay: true } : {}),
+          });
+        },
+      } : {}),
+    }).catch((error: unknown) => {
+      console.warn("Agents of a focused Channel could not be shown", { errorCode: error instanceof Error ? error.name : "unknown" });
+    });
   }
 
-  private async handleDisconnected(
-    session: Readonly<HumanRuntimeSession>,
-    details: { code?: number; reason?: string; wasClean?: boolean },
-  ): Promise<void> {
-    if (this.options.onHumanDisconnected) {
-      let hasAnotherSocket = false;
-      for (const [, active] of this.sockets.entries()) {
-        if (active.user.id === session.user.id) {
-          hasAnotherSocket = true;
-          break;
-        }
-      }
-      if (!hasAnotherSocket) this.options.onHumanDisconnected(session.user.id);
+  private async handleDisconnected(session: Readonly<HumanRuntimeSession>, details: { code?: number; reason?: string; wasClean?: boolean }): Promise<void> {
+    if (this.opts.onHumanDisconnected && !Array.from(this.sockets.entries()).some(([, active]) => active.user.id === session.user.id)) {
+      this.opts.onHumanDisconnected(session.user.id);
     }
     await this.backend.disconnected(session, details);
   }
 }
 
-function validateFocusChannelMessage(message: Message<"user_focus_channel">): string | undefined {
-  if (message.channelId !== null && !trimNonEmpty(message.channelId)) {
-    return "channelId must be a non-empty string or null";
-  }
-  return validateFocusChannelFields(message);
-}
-
 export function humanMessageCompatibility(message: HumanConnectMessage): ClientCompatibilityDecision {
-  return evaluateClientCompatibility(humanCompatibilityIdentity(
-    message.device?.client, message.device?.version, message.device?.protocolVersion, message.device?.platform,
-  ));
+  return evaluateClientCompatibility(humanCompatibilityIdentity(message.device?.client, message.device?.version, message.device?.protocolVersion, message.device?.platform));
 }
 
 export function humanSessionCompatibility(session: Readonly<HumanRuntimeSession>): ClientCompatibilityDecision {
-  return evaluateClientCompatibility(humanCompatibilityIdentity(
-    session.deviceClient, session.clientVersion, session.clientProtocolVersion, session.platform,
-  ));
+  return evaluateClientCompatibility(humanCompatibilityIdentity(session.deviceClient, session.clientVersion, session.clientProtocolVersion, session.platform));
 }
 
 function humanCompatibilityIdentity(client: unknown, version: unknown, protocolVersion: unknown, platform: unknown): unknown {
-  const normalized = typeof client === "string" ? client.trim().toLowerCase() : "";
-  const component = normalized === "cli" || normalized.startsWith("xmatrix-cli")
-    ? "cli"
-    : ["web", "desktop", "ios", "android"].includes(normalized)
-      ? "app"
-      : undefined;
-  return { component, version, protocolVersion, platform };
-}
-
-function assertAuthentication(message: HumanConnectMessage, value: HumanAuthorityAuthentication): void {
-  if (!message.token.trim() || value.connected.type !== "human_connected" ||
-      !value.user?.id || value.connected.user?.id !== value.user.id ||
-      value.connected.requestId !== message.requestId) {
-    throw new Error("Human handshake does not match the authenticated Authority principal");
-  }
+  return { component: typeof client === "string" ? (humanCompatibilityComponentMbt(client) || undefined) : undefined, version, protocolVersion, platform };
 }
 
 export function humanChannelDeliveryFrame(
-  input: HumanChannelLiveDeliveryInput,
-  recipientUserId?: string,
+  input: HumanChannelLiveDeliveryInput, recipientUserId?: string,
 ): Extract<HumanServerMessage, { type: "channel_message_received" | "channel_message_updated" }> | undefined {
   const message = channelMessage(input);
-  const hasRecipient = Array.isArray(input.recipientUserIds) && input.recipientUserIds.some((id) => Boolean(trimNonEmpty(id)));
-  if (!message || !hasRecipient) return undefined;
-  if (input.deliveryKind === "update") {
-    if (!isChannelMessageUpdate(message)) return undefined;
-    const raw = input.contentAuthority;
-    return omitUndefined({
-      type: "channel_message_updated" as const,
-      channelId: message.channelId,
-      message,
-      contentAuthority: raw?.protocolVersion === 1 && isNonNegativeSafeInt(raw.contentRevision)
-        ? { protocolVersion: 1, contentRevision: raw.contentRevision }
-        : undefined,
-    });
-  }
-  const notification = recipientUserId
-    ? input.recipientNotifications?.find((entry) => entry.userId === recipientUserId)?.notification
-    : undefined;
-  return omitUndefined({
-    type: "channel_message_received" as const,
-    message,
-    clientMessageId: trimNonEmpty(input.clientMessageId),
-    notification,
-  });
+  if (!message) return undefined;
+  const inEnc = shieldJson(input);
+  const msgEnc = shieldJson(message);
+  const planned = unshieldValue(
+    JSON.parse(planHumanChannelDeliveryFrameJson(inEnc.json, msgEnc.json, isChannelMessageUpdate(message), recipientUserId ?? "")) as
+      | { ok: false } | { ok: true; frame: Extract<HumanServerMessage, { type: "channel_message_received" | "channel_message_updated" }> },
+    inEnc.shielded || msgEnc.shielded,
+  );
+  return planned.ok ? planned.frame : undefined;
 }
 
 export type HumanChannelLiveDeliveryInput = ChannelMessageFrameInput & {
   deliveryKind?: "update";
   contentAuthority?: { protocolVersion: number; contentRevision: number };
   recipientUserIds: string[];
-  recipientNotifications?: Array<{
-    userId: string;
-    notification: import("@xmatrix/protocol").ChannelMessageNotification;
-  }>;
+  recipientNotifications?: Array<{ userId: string; notification: import("@xmatrix/protocol").ChannelMessageNotification }>;
   clientMessageId?: string;
 };
+export type HumanChannelLiveDeliveryResult = { matched: number; delivered: number };
 
-export type HumanChannelLiveDeliveryResult = {
-  matched: number;
-  delivered: number;
-};
-
-function refusedClient(device: unknown): Record<string, string> {
-  if (!device || typeof device !== "object" || Array.isArray(device)) return {};
-  const fields: Record<string, string> = {};
-  for (const key of ["client", "version", "platform", "protocolVersion"] as const) {
-    const value = (device as Record<string, unknown>)[key];
-    if (typeof value === "string" || typeof value === "number") fields[key] = String(value).slice(0, 64);
-  }
-  return fields;
-}
-
-/** Capability negotiation affects representation only, never audience grants. */
 function humanSessionAcceptsFrame(session: HumanRuntimeSession, message: HumanServerMessage): boolean {
-  const required = FRAME_CAPABILITY_REQUIREMENT[message.type];
-  return !required || session[required] === true;
+  return humanSessionAcceptsFrameMbt(sessionCapsMask(session), message.type);
 }

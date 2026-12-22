@@ -14,77 +14,63 @@ import { pageApi } from "@/lib/pages/page-client";
 import { xmatrixQueryKeys } from "@/lib/query/query-keys";
 import { cn } from "@/lib/utils";
 import {
-  overviewSuggestedActions,
-  overviewTreeKey,
-  overviewWindows,
-  type OverviewSuggestedActions,
-  type OverviewWindow,
+  overviewSuggestedActions, overviewTreeKey, overviewWindows,
+  type OverviewSuggestedActions, type OverviewWindow,
 } from "./page-overview-model";
-
-/**
- * What changed, as it is told (docs/design/pages-overview.md §1): a pyramid of briefings, the last 24 hours on
- * top, then the last 7 days, 30 days and year, each told whole from that stretch's changes by an Agent's harness
- * the way a chief of staff reports to whoever runs the Space. There is no range to pick: every stretch is there,
- * named by what it covers. The words are the writer's own; the parts are named, so they are drawn as a board:
- * a band for what the stretch comes to, a block for each thing told at length with how it weighs and the figures
- * that carry it, a line for each smaller thing, and suggested actions lifted once into the right-hand rail.
- * Selecting any passage in a briefing or suggested action opens a Discuss popover that starts a conversation
- * right beside the Overview.
- *
- * The Hub writes every stretch in the background as the Space's pages change, a wider one less often, so the
- * Overview opens on what is already written and says as of when (§2.2). Only a reader's very first briefing of
- * a stretch is waited for. The year is opened by its reader: the narrower ones are open from the start.
- */
 
 export const BRIEFING_WINDOW_NAME: Record<OverviewWindow["key"], string> = {
   day: "Last 24 hours", week: "Last 7 days", month: "Last 30 days", year: "Last year",
 };
 export const OVERVIEW_SUGGESTED_ACTIONS_TITLE = "Suggested actions";
-const OPEN_AT_FIRST: ReadonlySet<OverviewWindow["key"]> = new Set(["day", "week", "month"]);
-/** Height of each sticky stretch header in pixels; divisible by 4 to avoid fractional-DPR seams when stacked. */
-const STRETCH_HEADER_HEIGHT = 44;
-
-/** While one is being written the reader waits for it; one that is behind is written again within the hour. */
-const WRITING_ASK_MS = 4_000;
-const BEHIND_ASK_MS = 60_000;
-
-/** How a thing weighs, as the bar beside it says it. */
 export const BRIEFING_TONE: Record<PageBriefingTone, { ink: string; word: string }> = {
   risk: { ink: "text-destructive", word: "At risk" },
   shift: { ink: statusInkClass("attention"), word: "Changed course" },
   win: { ink: "text-[oklch(0.5_0.12_155)]", word: "Good news" },
   note: { ink: "text-muted-foreground", word: "Worth knowing" },
 };
+export const OVERVIEW_CARD_CLASS = "w-full rounded-2xl bg-foreground/[0.035] px-4 py-3";
+export const BRIEFING_STACK_CLASS = "flex min-w-0 flex-col gap-3";
+export const BRIEFING_LEAD_CLASS = "rounded-2xl bg-foreground/[0.045] px-4 py-3 text-[15.5px] leading-relaxed font-medium [overflow-wrap:anywhere]";
 
-/** Every stretch runs up to now, so each says as of when it is told. */
+const OPEN_AT_FIRST: ReadonlySet<OverviewWindow["key"]> = new Set(["day", "week", "month"]);
+const STRETCH_HEADER_HEIGHT = 44;
+const WRITING_ASK_MS = 4_000;
+const BEHIND_ASK_MS = 60_000;
+const BRIEFING_ITEM_ROW_CLASS = "flex min-w-0 gap-3";
+const BRIEFING_ACCENT_BAR_CLASS = "w-[3px] shrink-0 self-stretch rounded-full bg-current";
+const BRIEFING_ITEM_HEAD_CLASS = "flex min-w-0 flex-wrap items-center gap-x-2 gap-y-1";
+const BRIEFING_ITEM_TOPIC_CLASS = "min-w-0 text-[15px] font-extrabold tracking-tight [overflow-wrap:anywhere]";
+const BRIEFING_ITEM_BODY_CLASS = "mt-1 text-[14.5px] leading-relaxed [overflow-wrap:anywhere]";
+const BRIEFING_SKELETON_ITEMS = [
+  { topic: "9.5rem", figure: "3.5rem", line1: "94%", line2: "72%", chip: "5.5rem" },
+  { topic: "7.5rem", figure: "4rem", line1: "88%", line2: "60%", chip: "6.5rem" },
+  { topic: "8.5rem", figure: "3rem", line1: "90%", line2: "66%", chip: "5rem" },
+] as const;
+
 export function formatBriefingAsOf(writtenAt: string): string {
   return `as of ${dateTimeFormat(undefined, { hour: "numeric", minute: "2-digit" }).format(new Date(writtenAt))}`;
 }
 
-/** Reads one stretch's briefing from the Hub, sharing the cache between the phone digest and the Overview board. */
 export function useBriefingStretch({ spaceId, token, stretch, moved, enabled, live = true }: {
   spaceId: string | null; token: string; stretch: OverviewWindow; moved: string; enabled: boolean; live?: boolean;
 }) {
   const { user } = useAuth();
   return useQuery<PageBriefingRead>({
-    // Each is asked for again when a page moves: that is when what is written falls behind.
     queryKey: xmatrixQueryKeys.domain({ userId: user?.id ?? "anonymous" }, "page-briefing", [spaceId, stretch.from, stretch.to, moved]),
     enabled: enabled && Boolean(spaceId && token && user?.id),
-    // A stretch is asked for once a visit: the Hub keeps what was written and writes on in the background.
     staleTime: Number.POSITIVE_INFINITY, refetchOnMount: "always", placeholderData: (shown) => shown,
-    // One being written is asked for until it is there; one that is behind, until the Hub has written it again.
     refetchInterval: ({ state: { data: last } }) => !live ? false
       : last?.state === "writing" ? WRITING_ASK_MS
       : last?.state !== "written" || !last.behind ? false : last.behind === "writing" ? WRITING_ASK_MS : BEHIND_ASK_MS,
-    queryFn: ({ signal }) => pageApi.briefing(spaceId!, token, { from: stretch.from, to: stretch.to,
-      offsetMinutes: -new Date().getTimezoneOffset(), timeZone: dateTimeFormat(undefined, {}).resolvedOptions().timeZone }, signal),
+    queryFn: ({ signal }) => pageApi.briefing(spaceId!, token, {
+      from: stretch.from,
+      to: stretch.to,
+      offsetMinutes: -new Date().getTimezoneOffset(),
+      timeZone: dateTimeFormat(undefined, {}).resolvedOptions().timeZone,
+    }, signal),
   });
 }
 
-/**
- * Owns the four Overview briefing stretch queries once so the left-hand briefing pyramid and the right-hand
- * Suggested actions card read the exact same data without duplicate fetches.
- */
 export function useOverviewBriefingStretches({ spaceId, token, now, pages }: {
   spaceId: string | null; token: string; now: Date; pages: readonly PageSummary[];
 }) {
@@ -98,9 +84,7 @@ export function useOverviewBriefingStretches({ spaceId, token, now, pages }: {
   const reads = useMemo(() => [day, week, month, year] as const, [day, week, month, year]);
   const suggestedActions = useMemo(
     () => overviewSuggestedActions(windows.map((stretch, index) => ({
-      key: stretch.key,
-      label: BRIEFING_WINDOW_NAME[stretch.key],
-      read: reads[index]?.data,
+      key: stretch.key, label: BRIEFING_WINDOW_NAME[stretch.key], read: reads[index]?.data,
     }))),
     [windows, reads],
   );
@@ -114,7 +98,6 @@ export function useOverviewBriefingStretches({ spaceId, token, now, pages }: {
   return { windows, opened, toggle, reads, suggestedActions };
 }
 
-/** A passage selected inside an Overview briefing or Suggested actions card, ready to open a Discuss thread. */
 export interface BriefingSelection {
   readonly quote: string;
   readonly windowLabel: string;
@@ -122,38 +105,23 @@ export interface BriefingSelection {
   readonly pageIds: readonly string[];
 }
 
-function elementOf(node: Node | null): Element | null {
-  if (!node) return null;
-  return node.nodeType === Node.ELEMENT_NODE ? (node as Element) : node.parentElement;
-}
+const elementOf = (node: Node | null): Element | null =>
+  !node ? null : node.nodeType === Node.ELEMENT_NODE ? (node as Element) : node.parentElement;
 
-function isExcludedBriefingNode(node: Node | null): boolean {
-  const el = elementOf(node);
-  if (!el) return false;
-  return Boolean(el.closest(
-    "button, input, textarea, .ProseMirror, [data-testid='overview-briefing'], [data-testid='overview-briefing-page'], [data-testid='overview-briefing-pages']",
-  ));
-}
+const isExcludedBriefingNode = (node: Node | null): boolean => Boolean(elementOf(node)?.closest(
+  "button, input, textarea, .ProseMirror, [data-testid='overview-briefing'], [data-testid='overview-briefing-page'], [data-testid='overview-briefing-pages']",
+));
 
-function briefingSelectableHost(node: Node | null, container: HTMLElement): HTMLElement | null {
+const briefingSelectableHost = (node: Node | null, container: HTMLElement): HTMLElement | null => {
   if (!node || isExcludedBriefingNode(node)) return null;
   const host = elementOf(node)?.closest<HTMLElement>("[data-briefing-selectable='true']");
   return host && container.contains(host) ? host : null;
-}
+};
 
-function parseDataPages(raw: string | undefined): string[] {
-  if (!raw) return [];
-  return raw.split(",").map((id) => id.trim()).filter(Boolean);
-}
+const parseDataPages = (raw: string | undefined): string[] =>
+  raw ? raw.split(",").map((id) => id.trim()).filter(Boolean) : [];
 
-/**
- * Floating "Discuss" selection toolbar for Overview briefings and Suggested actions, matching PageEditor's
- * PaperPopover (desktop floating beside pointer/selection, mobile thumb-reachable bottom dock).
- */
-export function BriefingSelectionPopover({
-  containerRef,
-  onDiscuss,
-}: {
+export function BriefingSelectionPopover({ containerRef, onDiscuss }: {
   readonly containerRef: RefObject<HTMLElement | null>;
   readonly onDiscuss: (selection: BriefingSelection) => void;
 }) {
@@ -164,8 +132,7 @@ export function BriefingSelectionPopover({
       action={{ label: "Discuss", dataAction: "discuss-overview-briefing" }}
       quoteOf={(selection) => selection.quote}
       readSelection={({ container, range, quote }) => {
-        if (!quote) return null;
-        if (isExcludedBriefingNode(range.startContainer) || isExcludedBriefingNode(range.endContainer)) return null;
+        if (!quote || isExcludedBriefingNode(range.startContainer) || isExcludedBriefingNode(range.endContainer)) return null;
         const startHost = briefingSelectableHost(range.startContainer, container);
         const endHost = briefingSelectableHost(range.endContainer, container);
         if (!startHost && !endHost) return null;
@@ -182,13 +149,8 @@ export function BriefingSelectionPopover({
           pageIds = parseDataPages(startHost.dataset.briefingPages);
         } else {
           const touched = new Set<string>();
-          const parts = windowEl.querySelectorAll<HTMLElement>("[data-briefing-selectable='true']");
-          for (const part of parts) {
-            try {
-              if (!range.intersectsNode(part)) continue;
-            } catch {
-              continue;
-            }
+          for (const part of windowEl.querySelectorAll<HTMLElement>("[data-briefing-selectable='true']")) {
+            try { if (!range.intersectsNode(part)) continue; } catch { continue; }
             for (const id of parseDataPages(part.dataset.briefingPages)) touched.add(id);
           }
           pageIds = [...touched];
@@ -205,9 +167,11 @@ export function BriefingSelectionPopover({
   );
 }
 
-/** The pages a part draws on, each a chip that opens its page; one the reader's tree does not hold is not drawn. */
-function PageChips({ ids, title, onOpen }: { ids: readonly string[]; title: (pageId: string) => string | null;
-  onOpen: (pageId: string) => void }) {
+function PageChips({ ids, title, onOpen }: {
+  ids: readonly string[];
+  title: (pageId: string) => string | null;
+  onOpen: (pageId: string) => void
+}) {
   const known = ids.flatMap((pageId) => { const name = title(pageId); return name ? [{ pageId, name }] : []; });
   if (known.length === 0) return null;
   return (
@@ -222,31 +186,8 @@ function PageChips({ ids, title, onOpen }: { ids: readonly string[]; title: (pag
   );
 }
 
-/** Shared Overview card surface reused across Suggested actions, System status, and aligned skeletons. */
-export const OVERVIEW_CARD_CLASS = "w-full rounded-2xl bg-foreground/[0.035] px-4 py-3";
-export const BRIEFING_STACK_CLASS = "flex min-w-0 flex-col gap-3";
-export const BRIEFING_LEAD_CLASS = "rounded-2xl bg-foreground/[0.045] px-4 py-3 text-[15.5px] leading-relaxed font-medium [overflow-wrap:anywhere]";
-const BRIEFING_ITEM_ROW_CLASS = "flex min-w-0 gap-3";
-const BRIEFING_ACCENT_BAR_CLASS = "w-[3px] shrink-0 self-stretch rounded-full bg-current";
-const BRIEFING_ITEM_HEAD_CLASS = "flex min-w-0 flex-wrap items-center gap-x-2 gap-y-1";
-const BRIEFING_ITEM_TOPIC_CLASS = "min-w-0 text-[15px] font-extrabold tracking-tight [overflow-wrap:anywhere]";
-const BRIEFING_ITEM_BODY_CLASS = "mt-1 text-[14.5px] leading-relaxed [overflow-wrap:anywhere]";
-const BRIEFING_SKELETON_ITEMS = [
-  { topic: "9.5rem", figure: "3.5rem", line1: "94%", line2: "72%", chip: "5.5rem" },
-  { topic: "7.5rem", figure: "4rem", line1: "88%", line2: "60%", chip: "6.5rem" },
-  { topic: "8.5rem", figure: "3rem", line1: "90%", line2: "66%", chip: "5rem" },
-] as const;
-
-/** Shared left-accented briefing article frame used by both real Briefing items and BriefingSkeleton. */
-function BriefingItemFrame({
-  barClassName,
-  barLabel,
-  children,
-  ...rest
-}: {
-  barClassName: string;
-  barLabel?: string;
-  children: ReactNode;
+function BriefingItemFrame({ barClassName, barLabel, children, ...rest }: {
+  barClassName: string; barLabel?: string; children: ReactNode;
 } & HTMLAttributes<HTMLElement>) {
   return (
     <article {...rest} className={cn(BRIEFING_ITEM_ROW_CLASS, rest.className)}>
@@ -261,7 +202,6 @@ function BriefingItemFrame({
   );
 }
 
-/** Briefing placeholder built from the exact lead box + left-accented item shells of Briefing. */
 export function BriefingSkeleton({ label, items = 2 }: { label: string; items?: number }) {
   return (
     <div className={cn(BRIEFING_STACK_CLASS, "app-skeleton-inert")} role="status" aria-label={label}>
@@ -288,10 +228,6 @@ export function BriefingSkeleton({ label, items = 2 }: { label: string; items?: 
   );
 }
 
-/**
- * Right-hand rail card for the briefing's suggested actions, lifted once from the freshest written stretch so
- * they are never repeated across 24h, 7d, 30d, and year stretches. Selecting text inside any item pops up Discuss.
- */
 export function OverviewSuggestedActionsCard({ suggestedActions, title, onOpen }: {
   suggestedActions: OverviewSuggestedActions;
   title: (pageId: string) => string | null;
@@ -328,14 +264,24 @@ export function OverviewSuggestedActionsCard({ suggestedActions, title, onOpen }
   );
 }
 
-function Briefing({ briefing, windowLabel, title, onOpen }: { briefing: PageBriefing; windowLabel: string;
-  title: (pageId: string) => string | null; onOpen: (pageId: string) => void }) {
+function Briefing({ briefing, windowLabel, title, onOpen }: {
+  briefing: PageBriefing;
+  windowLabel: string;
+  title: (pageId: string) => string | null;
+  onOpen: (pageId: string) => void;
+}) {
   const chips = (ids: readonly string[]) => <PageChips ids={ids} title={title} onOpen={onOpen} />;
   return (
     <div className={BRIEFING_STACK_CLASS} data-testid="overview-briefing-body" data-briefing-window-label={windowLabel}>
       {briefing.lead && (
-        <p className={BRIEFING_LEAD_CLASS}
-          data-testid="overview-briefing-lead" data-briefing-selectable="true" data-briefing-part="lead">{briefing.lead}</p>
+        <p
+          className={BRIEFING_LEAD_CLASS}
+          data-testid="overview-briefing-lead"
+          data-briefing-selectable="true"
+          data-briefing-part="lead"
+        >
+          {briefing.lead}
+        </p>
       )}
       {briefing.items.map((item, index) => (
         <BriefingItemFrame
@@ -356,18 +302,24 @@ function Briefing({ briefing, windowLabel, title, onOpen }: { briefing: PageBrie
                 data-testid="overview-briefing-figure">{figure}</span>
             ))}
           </div>
-          {item.body.split(/\n{2,}/u).map((paragraph, at) => (
-            <p key={at} className={BRIEFING_ITEM_BODY_CLASS}>{paragraph}</p>
-          ))}
+          {item.body.split(/\n{2,}/u).map((paragraph, at) => <p
+            key={at}
+            className={BRIEFING_ITEM_BODY_CLASS}
+          >{paragraph}</p>)}
           <div className="mt-1.5">{chips(item.pages)}</div>
         </BriefingItemFrame>
       ))}
       {briefing.notes.length > 0 && (
         <ul className="min-w-0 divide-y divide-foreground/10" data-testid="overview-briefing-notes">
           {briefing.notes.map((note, index) => (
-            <li key={index} className="flex min-w-0 flex-wrap items-baseline gap-x-2 gap-y-1 py-1.5 text-[14px] leading-snug"
-              data-briefing-selectable="true" data-briefing-part="note" data-briefing-label={note.label ?? ""}
-              data-briefing-pages={note.pages.join(",")}>
+            <li
+              key={index}
+              className="flex min-w-0 flex-wrap items-baseline gap-x-2 gap-y-1 py-1.5 text-[14px] leading-snug"
+              data-briefing-selectable="true"
+              data-briefing-part="note"
+              data-briefing-label={note.label ?? ""}
+              data-briefing-pages={note.pages.join(",")}
+            >
               {note.label && <b className="shrink-0 font-bold">{note.label}</b>}
               <span className="min-w-0 flex-1 basis-64 [overflow-wrap:anywhere]">{note.text}</span>
               {chips(note.pages)}
@@ -379,7 +331,6 @@ function Briefing({ briefing, windowLabel, title, onOpen }: { briefing: PageBrie
   );
 }
 
-/** The pages a briefing was written from, each opening its page. */
 function BriefingPages({ pages, onOpen }: { pages: readonly PageBriefingPage[]; onOpen: (pageId: string) => void }) {
   const [open, setOpen] = useState(false);
   if (pages.length === 0) return null;
@@ -420,21 +371,16 @@ function StretchBriefing({ stretch, index, count, open, onToggle, scrollerRef, r
   const data = read.data;
   const shown = data?.state === "written" ? data.briefing : undefined;
   const behind = data?.state === "written" ? data.behind : undefined;
-  let waiting: ReactNode = null;
   const name = BRIEFING_WINDOW_NAME[stretch.key];
-  if (!data) waiting = <BriefingSkeleton label={`Loading the briefing of the ${name.toLowerCase()}`} items={2} />;
-  else if (data.state === "none") {
-    waiting = <p className="text-sm text-muted-foreground">Nothing changed in the {name.toLowerCase()}.</p>;
-  } else if (data.state === "writing") waiting = <BriefingSkeleton label={`Writing the briefing of the ${name.toLowerCase()}`} items={3} />;
-  else if (data.state === "unwritten") {
-    waiting = (
-      <p className="text-sm text-muted-foreground">
-        This briefing could not be written just now: no Agent&apos;s machine took it, or the one that did failed.
-        It is tried again later.
-      </p>
-    );
-  }
-  // Every stretch runs up to now, so each says as of when it is told.
+  const waiting: ReactNode = !data
+    ? <BriefingSkeleton label={`Loading the briefing of the ${name.toLowerCase()}`} items={2} />
+    : data.state === "none"
+      ? <p className="text-sm text-muted-foreground">Nothing changed in the {name.toLowerCase()}.</p>
+      : data.state === "writing"
+        ? <BriefingSkeleton label={`Writing the briefing of the ${name.toLowerCase()}`} items={3} />
+        : data.state === "unwritten"
+          ? <p className="text-sm text-muted-foreground">This briefing could not be written just now: no Agent&apos;s machine took it, or the one that did failed. It is tried again later.</p>
+          : null;
   const asOf = shown ? formatBriefingAsOf(shown.writtenAt) : null;
   const scrollToStretch = () => {
     const scroller = scrollerRef.current;
@@ -449,8 +395,6 @@ function StretchBriefing({ stretch, index, count, open, onToggle, scrollerRef, r
     if (!header || !body) { onToggle(); return; }
     const headerBox = header.getBoundingClientRect();
     const bodyBox = body.getBoundingClientRect();
-    // Because header is sticky and body stays in normal flow immediately after it, comparing their edges tells
-    // whether this heading is currently docked at the bottom or pinned at the top without any scroll listener.
     const dockedBottom = bodyBox.top > headerBox.bottom + 2;
     const scrolledPastTop = bodyBox.top < headerBox.bottom - 2;
     const bodyOffScreenAbove = scrolledPastTop && bodyBox.bottom <= headerBox.bottom + 8;
@@ -466,10 +410,10 @@ function StretchBriefing({ stretch, index, count, open, onToggle, scrollerRef, r
     onToggle();
     if (scrolledPastTop) requestAnimationFrame(scrollToStretch);
   };
-  const state = data?.state ?? (open ? "loading" : "closed");
   return (
     <>
-      <div ref={headerRef} data-testid="overview-briefing" data-window={stretch.key} data-state={state} data-behind={behind}
+      <div ref={headerRef} data-testid="overview-briefing" data-window={stretch.key}
+        data-state={data?.state ?? (open ? "loading" : "closed")} data-behind={behind}
         className={cn("sticky z-10 -mx-1 flex h-11 w-[calc(100%+0.5rem)] items-center bg-[var(--app-panel-paper,var(--background))]",
           index > 0 && "[border-top:1px_solid_color-mix(in_oklab,var(--foreground)_10%,transparent)]")}
         style={{ top: topOffset, bottom: bottomOffset }}>
@@ -485,8 +429,13 @@ function StretchBriefing({ stretch, index, count, open, onToggle, scrollerRef, r
           )}
         </button>
       </div>
-      <section ref={bodyRef} aria-labelledby={headingId} data-testid="overview-briefing-panel" data-window={stretch.key}
-        className={open ? "min-w-0 pb-4" : "h-0"}>
+      <section
+        ref={bodyRef}
+        aria-labelledby={headingId}
+        data-testid="overview-briefing-panel"
+        data-window={stretch.key}
+        className={open ? "min-w-0 pb-4" : "h-0"}
+      >
         {open && (
           <>
             {waiting}
@@ -513,10 +462,18 @@ export function OverviewBriefings({ windows, opened, onToggle, reads, title, onO
   return (
     <div className="min-w-0" data-testid="overview-briefings">
       {windows.map((stretch, index) => (
-        <StretchBriefing key={stretch.key} stretch={stretch} index={index} count={windows.length}
-          open={opened.has(stretch.key)} scrollerRef={scrollerRef} read={reads[index]!}
-          title={title} onOpen={(pageId) => onOpenSection(pageId, null)}
-          onToggle={() => onToggle(stretch.key)} />
+        <StretchBriefing
+          key={stretch.key}
+          stretch={stretch}
+          index={index}
+          count={windows.length}
+          open={opened.has(stretch.key)}
+          scrollerRef={scrollerRef}
+          read={reads[index]!}
+          title={title}
+          onOpen={(pageId) => onOpenSection(pageId, null)}
+          onToggle={() => onToggle(stretch.key)}
+        />
       ))}
     </div>
   );

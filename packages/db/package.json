@@ -7,9 +7,17 @@
   "main": "./src/index.ts",
   "types": "./src/index.ts",
   "imports": {
+    "#mbt/control_models": {
+      "types": "./src/generated/control_models.d.ts",
+      "default": "./src/generated/control_models.js"
+    },
     "#mbt/db_core": {
       "types": "./src/generated/db_core.d.ts",
       "default": "./src/generated/db_core.js"
+    },
+    "#mbt/page_message_control": {
+      "types": "./src/generated/page_message_control.d.ts",
+      "default": "./src/generated/page_message_control.js"
     }
   },
   "scripts": {

@@ -41,9 +41,14 @@ export function hasOpeningMemory(
   return true;
 }
 
+const openingEditIdsCache = new WeakMap<HistoryWindow["messages"], string[]>();
 export function openingEditIds(held: HistoryWindow) {
-  return expandPageEditsScope(held.messages.map(({ messageId, from }) =>
+  const cached = openingEditIdsCache.get(held.messages);
+  if (cached) return cached;
+  const ids = expandPageEditsScope(held.messages.map(({ messageId, from }) =>
     ({ messageId, senderKind: from.kind })), undefined, undefined);
+  openingEditIdsCache.set(held.messages, ids);
+  return ids;
 }
 
 /** Shared by warmup, press classification, the preview and the entry read.

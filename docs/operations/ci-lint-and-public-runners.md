@@ -204,7 +204,10 @@ caches — and `ci.yml` does not run on `push: beta` while release trains skip
 ledgered partitions — `.github/workflows/ci-cache-warm.yml` (`CI Cache Warm`)
 incrementally warms `beta`'s `node-tests` (`turbo-Linux-node`,
 `chrome-extension-build-app`, `test-pass-cache-Linux-node` covering script,
-`@xmatrix/protocol`, and `@xmatrix/db` unit scopes), Web fast-tier
+`@xmatrix/protocol`, `@xmatrix/db` unit, and per-root fail-closed MoonBit
+verification scopes (`moonbit-verify.json`, running changed/uncached MoonBit
+module roots concurrently with bounded workers in `scripts/verify-moonbit.mjs`),
+Web fast-tier
 jobs (`web-compiler-cache-<lockfile>-*`, Turbo scopes `turbo-Linux-product`,
 `turbo-Linux-web-check`, and `turbo-Linux-web-unit`, `web-check-cache-Linux-*`
 for parallel incremental TypeScript checking (persisting fail-closed,
@@ -292,8 +295,15 @@ cluster startup, the runner snapshots a clean unseeded template database
 isolated databases under a PostgreSQL advisory lock in tens of milliseconds
 instead of re-running the full migration sequence per test. The
 `freshMigration` option forces the migration CLI and `migrate: false` creates
-an empty database. Tests that read selected SQL files dynamically import the
-helpers from `postgres-migration.fixture.mjs` and always run. The common fixture
+an empty database. Tests that read selected SQL files use the validated helpers
+in `postgres-migration.fixture.mjs` (which `scripts/test-content-cache.mjs`
+structurally verifies and binds to the full `packages/db/migrations/` directory,
+alongside `dingtalk-crossdb.fixture.mjs`'s runtime `servers.json` reader), so
+all `hub-packages` files cache soundly while failing closed on fixture drift.
+Parallel DB files are packed longest-first using measured weights in
+`packages/db/scripts/package-tests.mjs` (`DB_PARALLEL_FILE_WEIGHTS`, guarded by
+`package-tests.test.mjs`) while overlapping `cleanTemplate` and `workerTemplate`
+database clones. The common fixture
 starts the CLI in its script directory. PostgreSQL test results track the
 whole DB scripts and migrations directories, cluster bootstrap and toolchain
 inputs. The hosted cluster snapshot uses an exact key over those directories,

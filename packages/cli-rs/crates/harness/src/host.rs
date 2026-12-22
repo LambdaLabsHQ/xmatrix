@@ -22,6 +22,12 @@ pub fn home_dir_path() -> Option<PathBuf> {
         .map(PathBuf::from)
 }
 
+pub(crate) fn env_non_empty(key: &str) -> Option<String> {
+    let raw = std::env::var(key).ok()?;
+    let trimmed = raw.trim();
+    (!trimmed.is_empty()).then(|| trimmed.to_string())
+}
+
 /// Lowercase hex of a digest; used only for in-memory cache keys.
 pub(crate) fn lowercase_hex(bytes: &[u8]) -> String {
     const CHARS: &[u8; 16] = b"0123456789abcdef";

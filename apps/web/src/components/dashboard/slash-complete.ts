@@ -1,3 +1,12 @@
+import {
+  scBuildSlashCommands,
+  scCompleteSlashCommandTarget,
+  scCompleteSlashCommandToken,
+  scFilterSlashCommandIndices,
+  scFilterSlashTargetIndices,
+  scFindActiveSlashCommand,
+  scNormalizeSlashToken,
+} from "#mbt/memory_selection";
 import type { SerializedAgent, LiveChannel, FaceOf } from "@xmatrix/protocol";
 import {
   agentInstanceMentionLabel,
@@ -7,7 +16,6 @@ import {
   isLocalAgentCandidate,
   mentionLocalMachineKeys,
   mentionStatusRank,
-  type InstanceCommandOption,
   type MentionCandidate,
   type MentionLocalContext,
 } from "./mention-complete";
@@ -25,11 +33,6 @@ import {
  * every chat client already trains: a slash mid-sentence is a slash, and
  * `@claude:1 /model` keeps belonging to the mention stage that owns it.
  */
-
-/** `/mod` — choosing which command to run. */
-const SLASH_COMMAND_QUERY_RE = /^\s*\/([^\s@]*)$/;
-/** `/model @cl` — the command is chosen, now choosing which instance runs it. */
-const SLASH_TARGET_QUERY_RE = /^\s*\/(\S+)\s+@(\S*)$/;
 
 export type SlashCompletionStage = "command" | "target";
 
@@ -100,23 +103,7 @@ const EMPTY_RESULT: SlashCompletionResult = {
 };
 
 export function normalizeSlashToken(token: string): string {
-  return token.trim().replace(/^\/+/, "").toLowerCase();
-}
-
-/** True when `prefix` ends inside an unclosed fenced code block (` ``` ` or `~~~`). */
-function isInsideOpenCodeFence(prefix: string): boolean {
-  let openFence: { char: string; len: number } | null = null;
-  for (const line of prefix.split("\n")) {
-    const match = /^[ \t]{0,3}(`{3,}|~{3,})/.exec(line);
-    if (!match) continue;
-    const token = match[1]!;
-    if (!openFence) {
-      openFence = { char: token[0]!, len: token.length };
-    } else if (token[0] === openFence.char && token.length >= openFence.len && /^[ \t]*$/.test(line.slice(match[0].length))) {
-      openFence = null;
-    }
-  }
-  return openFence !== null;
+  return scNormalizeSlashToken(token);
 }
 
 /**
@@ -130,49 +117,17 @@ export function findActiveSlashCommand(
   draft: string,
   cursor: number
 ): ActiveSlashCommand | null {
-  const clamped = Math.max(0, cursor);
-  const beforeCursor = draft.slice(0, clamped);
-  const lineStart = beforeCursor.lastIndexOf("\n") + 1;
-  if (lineStart > 0 && isInsideOpenCodeFence(beforeCursor.slice(0, lineStart - 1))) {
-    return null;
-  }
-  const currentLine = beforeCursor.slice(lineStart);
-  const localSlashIndex = currentLine.search(/\S/);
-  if (localSlashIndex < 0 || currentLine.charAt(localSlashIndex) !== "/") return null;
-  const slashIndex = lineStart + localSlashIndex;
-
-  const targetMatch = currentLine.match(SLASH_TARGET_QUERY_RE);
-  if (targetMatch) {
-    return {
-      start: slashIndex,
-      end: clamped,
-      tokenEnd: slashExpressionEnd(draft, clamped),
-      stage: "target",
-      token: `/${normalizeSlashToken(targetMatch[1])}`,
-      query: targetMatch[2],
-    };
-  }
-
-  const commandMatch = currentLine.match(SLASH_COMMAND_QUERY_RE);
-  if (!commandMatch) return null;
+  const found = scFindActiveSlashCommand(draft, cursor);
+  if (!found) return null;
+  const stage: SlashCompletionStage = found.stage === "target" ? "target" : "command";
   return {
-    start: slashIndex,
-    end: clamped,
-    tokenEnd: slashExpressionEnd(draft, clamped),
-    stage: "command",
-    query: commandMatch[1],
+    start: found.start,
+    end: found.end,
+    tokenEnd: found.tokenEnd,
+    stage,
+    ...(found.hasToken ? { token: found.token } : {}),
+    query: found.query,
   };
-}
-
-/**
- * Where the slash expression ends, using the same close set as the mention
- * grammar: whitespace or a closing bracket. Equal to the caret when the human
- * is typing at the end of the expression, which is the common case.
- */
-function slashExpressionEnd(draft: string, cursor: number): number {
-  let end = Math.max(0, cursor);
-  while (end < draft.length && !/[\s\]})]/u.test(draft.charAt(end))) end += 1;
-  return end;
 }
 
 /**
@@ -187,112 +142,87 @@ export function channelSlashCommands(
   if (!channel) return [];
 
   const localMachineKeys = mentionLocalMachineKeys(localContext);
-  const byToken = new Map<string, SlashCommandCandidate>();
+  const allTargets: SlashCommandTarget[] = [];
+  const targetSortKeys: Array<{
+    instanceId: string;
+    isLocal: boolean;
+    statusRank: number;
+    mention: string;
+  }> = [];
+  const rawOptions: Array<{
+    token: string;
+    label: string;
+    description: string | undefined;
+    action: string | undefined;
+    targetIndex: number;
+  }> = [];
 
   for (const agent of channelAgents(channel)) {
     for (const instance of channelAgentInstances(channel, agent)) {
       const label = instance.label?.trim() || `Instance ${instance.channelInstanceId || ""}`.trim();
-      const target: SlashCommandTarget = {
+      const local = isLocalAgentCandidate(localMachineKeys, agent, instance);
+      const mention = agentInstanceMentionLabel(agent.name, instance);
+      const targetIndex = allTargets.length;
+      allTargets.push({
         agentId: agent.id,
         instanceId: instance.id,
-        // Channel slots are unique within a Channel, so `name:slot` is exact.
-        mention: agentInstanceMentionLabel(agent.name, instance),
+        mention,
         label,
         status: instance.status,
         rest: instance.rest,
         offlineReason: instance.offlineReason,
-        local: isLocalAgentCandidate(localMachineKeys, agent, instance),
+        local,
         face: { kind: "agent", name: label, harness: agent.type || null, id: instance.id },
         email: agent.email,
-      };
+      });
+      targetSortKeys.push({
+        instanceId: instance.id,
+        isLocal: local,
+        statusRank: mentionStatusRank(instance.status),
+        mention,
+      });
       for (const option of instanceCommandOptions(agent, instance)) {
-        addSlashCommandTarget(byToken, option, target);
+        rawOptions.push({
+          token: option.token,
+          label: option.label,
+          description: option.description,
+          action: option.action,
+          targetIndex,
+        });
       }
     }
   }
 
-  return Array.from(byToken.values())
-    .map((command) => ({ ...command, targets: sortSlashCommandTargets(command.targets) }))
-    .sort((left, right) => left.token.localeCompare(right.token));
-}
-
-/** Retired imperative control slash commands are never offered in completion. */
-const RETIRED_IMPERATIVE_SLASH_TOKENS = new Set([
-  "model",
-  "effort",
-  "reasoning",
-  "goal",
-  "stop",
-  "kill",
-  "interrupt",
-  "reborn",
-]);
-
-function addSlashCommandTarget(
-  byToken: Map<string, SlashCommandCandidate>,
-  option: InstanceCommandOption,
-  target: SlashCommandTarget
-): void {
-  const id = normalizeSlashToken(option.token);
-  if (!id || RETIRED_IMPERATIVE_SLASH_TOKENS.has(id)) return;
-  const existing = byToken.get(id);
-  if (!existing) {
-    byToken.set(id, {
-      id,
-      token: `/${id}`,
-      label: option.label || `/${id}`,
-      description: option.description,
-      action: option.action,
-      targets: [target],
-    });
-    return;
-  }
-  /* Two runtimes can advertise the same token with different copy. The first
-     one's label already named the row the human is reading, so it stays; only
-     the target list grows. */
-  if (!existing.targets.some((candidate) => candidate.instanceId === target.instanceId)) {
-    existing.targets.push(target);
-  }
-}
-
-function sortSlashCommandTargets(targets: SlashCommandTarget[]): SlashCommandTarget[] {
-  return [...targets].sort((left, right) => {
-    if (left.local !== right.local) return left.local ? -1 : 1;
-    const statusOrder = mentionStatusRank(left.status) - mentionStatusRank(right.status);
-    if (statusOrder !== 0) return statusOrder;
-    return left.mention.localeCompare(right.mention);
-  });
+  return scBuildSlashCommands(targetSortKeys, rawOptions).map((built) => ({
+    id: built.id,
+    token: built.token,
+    label: built.label,
+    description: built.description,
+    action: built.action as MentionCandidate["action"],
+    targets: built.targetIndices.map((idx) => allTargets[idx]!),
+  }));
 }
 
 export function filterSlashCommands(
   commands: SlashCommandCandidate[],
   query: string
 ): SlashCommandCandidate[] {
-  const normalized = query.trim().toLowerCase();
-  if (!normalized) return commands;
-  return commands.filter((command) => {
-    const token = command.id;
-    return (
-      token.startsWith(normalized) ||
-      token.includes(normalized) ||
-      command.label.toLowerCase().includes(normalized) ||
-      (command.description?.toLowerCase().includes(normalized) ?? false)
-    );
-  });
+  const indices = scFilterSlashCommandIndices(
+    commands.map((c) => ({ id: c.id, label: c.label, description: c.description })),
+    query
+  );
+  return indices.map((idx) => commands[idx]!);
 }
 
 export function filterSlashCommandTargets(
   targets: SlashCommandTarget[],
   query: string
 ): SlashCommandTarget[] {
-  const normalized = query.trim().replace(/^@/, "").toLowerCase();
-  if (!normalized) return targets;
-  return targets.filter(
-    (target) =>
-      target.mention.toLowerCase().includes(normalized) ||
-      target.label.toLowerCase().includes(normalized) ||
-      (target.local && "this machine local".includes(normalized))
+  const indices = scFilterSlashTargetIndices(
+    targets.map((t) => ({ mention: t.mention, label: t.label, isLocal: t.local })),
+    query
   );
+  return indices.map((idx) => targets[idx]!);
 }
 
 export function resolveSlashCompletion(
@@ -336,29 +266,19 @@ export function resolveSlashCompletion(
 /**
  * Pick a command whose runner is still unknown: keep the slash expression and
  * open the target stage after it.
- *
- * The trailing `@` is what makes the next keystroke a target query rather than
- * damage — `/model` + `c` reads as `/modelc`, which is no command at all, while
- * `/model @` + `c` is a command whose runner is being typed. A human who never
- * picks a target is left with plain text that sends as written.
  */
 export function completeSlashCommandToken(
   draft: string,
   cursor: number,
   token: string
 ): { value: string; cursor: number } {
-  const active = findActiveSlashCommand(draft, cursor);
-  if (!active) return { value: draft, cursor };
-  const insert = `/${normalizeSlashToken(token)} @`;
-  const value = `${draft.slice(0, active.start)}${insert}${draft.slice(active.tokenEnd)}`;
-  return { value, cursor: active.start + insert.length };
+  const res = scCompleteSlashCommandToken(draft, cursor, token);
+  return { value: res.value, cursor: res.cursor };
 }
 
 /**
  * Commit command and runner together, rewriting the slash expression into the
- * `@instance /command ` text the Hub parses. The caret lands after the trailing
- * space, which is exactly where the existing `@instance /command <arg>` stage
- * takes over — so `/model` picked here still gets its model list next.
+ * `@instance /command ` text the Hub parses.
  */
 export function completeSlashCommandTarget(
   draft: string,
@@ -366,10 +286,6 @@ export function completeSlashCommandTarget(
   token: string,
   mention: string
 ): { value: string; cursor: number } {
-  const active = findActiveSlashCommand(draft, cursor);
-  if (!active) return { value: draft, cursor };
-  const suffix = draft.slice(active.tokenEnd);
-  const insert = `@${mention} /${normalizeSlashToken(token)}${/^\s/u.test(suffix) ? "" : " "}`;
-  const value = `${draft.slice(0, active.start)}${insert}${suffix}`;
-  return { value, cursor: active.start + insert.length };
+  const res = scCompleteSlashCommandTarget(draft, cursor, token, mention);
+  return { value: res.value, cursor: res.cursor };
 }

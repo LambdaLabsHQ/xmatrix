@@ -56,18 +56,44 @@ pub fn quota_probes_disabled() -> bool {
     quota_probes_disabled_in(|key| std::env::var(key).ok())
 }
 
+pub(crate) fn provider_usage(
+    quota_usages: Option<Vec<crate::usage::LlmQuotaUsage>>,
+    scoped_quota_usages: Option<Vec<crate::usage::LlmQuotaUsage>>,
+    quota_account: Option<crate::usage::LlmQuotaAccount>,
+) -> LlmUsage {
+    LlmUsage {
+        quota_source: Some("provider_api".to_string()),
+        quota_observed_at: observed_now(),
+        quota_usages,
+        scoped_quota_usages,
+        quota_account,
+        ..LlmUsage::default()
+    }
+}
+
 pub(crate) fn observed_provider_quotas(
     quotas: Vec<crate::usage::LlmQuotaUsage>,
 ) -> Option<LlmUsage> {
     let mut windows = None;
     windows::append_quota_usages(&mut windows, quotas);
-    let usage = LlmUsage {
-        quota_source: Some("provider_api".to_string()),
-        quota_usages: Some(windows?),
-        quota_observed_at: observed_now(),
-        ..LlmUsage::default()
-    };
+    let usage = provider_usage(Some(windows?), None, None);
     crate::usage::has_llm_usage(&usage).then_some(usage)
+}
+
+/// Format Unix seconds as RFC 3339 UTC.
+pub(crate) fn rfc3339_from_unix_secs(secs: i64) -> Option<String> {
+    time::OffsetDateTime::from_unix_timestamp(secs)
+        .ok()?
+        .format(&time::format_description::well_known::Rfc3339)
+        .ok()
+}
+
+/// Format Unix milliseconds as RFC 3339 UTC.
+pub(crate) fn rfc3339_from_unix_millis(millis: i64) -> Option<String> {
+    time::OffsetDateTime::from_unix_timestamp_nanos(i128::from(millis) * 1_000_000)
+        .ok()?
+        .format(&time::format_description::well_known::Rfc3339)
+        .ok()
 }
 
 /// A provider whose account quota this crate can read.
@@ -130,7 +156,7 @@ pub async fn invalidate_quota_cache(preset_id: &str) {
         "cursor" => cache::account_meter_cache(cache::AccountMeter::Cursor).clear(),
         "deepseek" => deepseek::invalidate_deepseek_quota_cache(),
         "grok" => grok::invalidate_grok_quota_cache(),
-        "opencode" => opencode::invalidate_opencode_quota_cache().await,
+        "opencode" => opencode::invalidate_opencode_quota_cache(),
         _ => {}
     }
 }
@@ -171,22 +197,7 @@ pub async fn read(provider: Provider, options: ReadOptions) -> Option<LlmUsage> 
         }
         (Provider::OpenCode, Account::Process) => opencode::read_opencode_go_usage(force).await,
         (Provider::Zai, Account::Process) => zai::read_zai_coding_plan_quota_usage(force).await,
-        (
-            Provider::Antigravity
-            | Provider::Claude
-            | Provider::DeepSeek
-            | Provider::OpenCode
-            | Provider::Zai,
-            Account::Home(_),
-        )
-        | (
-            Provider::Codex
-            | Provider::DeepSeek
-            | Provider::Grok
-            | Provider::OpenCode
-            | Provider::Zai,
-            Account::DefaultLogin,
-        ) => None,
+        _ => None,
     }
 }
 

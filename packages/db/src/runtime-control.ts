@@ -1,5 +1,16 @@
 import { fenceChannelRunsForStop } from "./channel-stop-fence.js";
-import { cleanRepositoryBaseline, hasControlCharacter, localLlmUsage, parseNaturalInstanceId } from "@xmatrix/protocol";
+import { cleanRepositoryBaseline, localLlmUsage, parseNaturalInstanceId } from "@xmatrix/protocol";
+import {
+  checkPredecessorTerminalAndHandoff, decidePresentationReconcile, evaluateIdleSleepTransition,
+  evaluateRebornTargetSelection, isAgentLaunchRetryEligible, isPresentationQuotaOutageCode,
+  isTypedRegistrationRejectionCode, isValidRebornState, isValidRuntimeMutateKind,
+  parseRuntimeInstanceCursor, planAgentLaunchUpdate, planConnectInstance, planHandoffFence,
+  planInstanceTransition, projectAgentStopJson, projectBirthplaceFromRowJson,
+  projectKillTargetsPageJson, projectPostgresRunJson, projectSerializedInstanceJson,
+  resolveEffectiveBirthplaceInstanceId, resolveMutateRouteTargets, sanitizeDiagnosticsPageJson,
+  validateDiagnosticsInput, validatePresentationWriteInput, validateRecordRoutingRejectionsInput,
+  validateRoutingRejectionItem, validateTargetModelName,
+} from "#mbt/page_message_control";
 import { modelQuotaScopes } from "./agent-registration-quota-probe.js";
 import { hostnameMetadata } from "./hostname-metadata.js";
 import { firstMessageLaunchChoicesSelectSql, serializeFirstMessageLaunchChoice } from "./first-message-launch-choice.js";
@@ -15,30 +26,27 @@ import { readInvocationProgress } from "./runtime-invocation-progress.js";
 import { readContinuationMachineConstraint, readContinuationSource } from "./runtime-continuation-source.js";
 import { messageAgentTargetsSelectSql, serializeMessageAgentTargetRows } from "./message-agent-targets.js";
 import { messageExecutionsSelectSql, selectRunExecutionSources, serializeMessageExecutionRows } from "./runtime-message-executions.js";
-import { ACTIVE_RUN_STATUS_SQL, asOpaqueErrorCode, isActiveRunStatus, isRunStatus, isTerminalRunStatus, validRunTransition, type RunStatus, PREPARATION_REJECTION_MESSAGES, REGISTRATION_PREPARATION_REJECTION_CODES, preparationRejectionMessage, parseDecisionAnswerFailure, parseHarnessTooOld, parseHarnessSignedOut, parseOfflineMachines, parseMachineAgents, parseQuotaExhausted,
-  parsePresentedRoutingDecision, rebornFailureReason, isAgentStatus,
-  isLiveAgentStatus, LIVE_AGENT_STATUS_SQL, agentPresetById, type HarnessSignedOut, normalizeAgentPresetRuntime, type AgentStatus, type AgentLaunchState,
-  type RuntimeOperationFailure, type SerializedAgentContinuation, type SerializedAgentLaunch, type SerializedAgentInvocationRejection, type SerializedAgentStop, type AgentStopPhase, type AgentInvocationQueryPage, type AgentLaunchActivity, type InvocationDiagnosticsReport } from "@xmatrix/protocol";
+import {
+  ACTIVE_RUN_STATUS_SQL, asOpaqueErrorCode, isActiveRunStatus, isRunStatus, isTerminalRunStatus, validRunTransition,
+  PREPARATION_REJECTION_MESSAGES, REGISTRATION_PREPARATION_REJECTION_CODES, preparationRejectionMessage,
+  parseDecisionAnswerFailure, parseHarnessTooOld, parseHarnessSignedOut, parseOfflineMachines, parseMachineAgents,
+  parseQuotaExhausted, parsePresentedRoutingDecision, rebornFailureReason, isAgentStatus, isLiveAgentStatus,
+  LIVE_AGENT_STATUS_SQL, agentPresetById, normalizeAgentPresetRuntime,
+  type RunStatus, type HarnessSignedOut, type AgentStatus, type AgentLaunchState, type RuntimeOperationFailure,
+  type SerializedAgentContinuation, type SerializedAgentLaunch, type SerializedAgentInvocationRejection,
+  type SerializedAgentStop, type AgentInvocationQueryPage, type AgentLaunchActivity, type InvocationDiagnosticsReport,
+} from "@xmatrix/protocol";
 import { commandDigest as digest } from "./command-digest.js";
-
 import type { AuthorityDatabase, DatabaseTransaction } from "./contracts.js";
 import { COMMAND_REPLAY_TTL_MS as REPLAY_TTL_MS, readScopedCommandReplay, storeScopedCommandReplay } from "./command-replay.js";
 import { runControlCommand } from "./control-command.js";
 import { compact, optIso, optNum, optStr, optTrimmed } from "./row-codec.js";
 import { execQuery, queryOne, queryRequired, queryRows } from "./space-members.js";
 import { storedIso, storedObject } from "./stored-values.js";
-import {
-  channelCapabilityCte,
-  lockChannelLifecycle,
-} from "./channel-capability-policy.js";
+import { channelCapabilityCte, lockChannelLifecycle } from "./channel-capability-policy.js";
 import { PostgresEntitySpaceDirectory, type EntitySpaceRouteKind } from "./entity-directory.js";
-import {
-  PostgresChannelSpaceDirectory,
-  WritableSpacePlacements,
-  type SpacePlacement,
-} from "./placement.js";
-import {
-   NaturalKeyError, reserveNaturalKey } from "./natural-keys.js";
+import { PostgresChannelSpaceDirectory, WritableSpacePlacements, type SpacePlacement } from "./placement.js";
+import { NaturalKeyError, reserveNaturalKey } from "./natural-keys.js";
 import { commandFields } from "./command-fields.js";
 import { lostBeforeCommit } from "./client.js";
 import { DatabaseCircuitOpenError } from "./connectivity-breaker.js";
@@ -47,116 +55,74 @@ import { DatabaseCommitUnknownError } from "./errors.js";
 import { singleReadStatements } from "./single-read-statements.js";
 import { retryBeforeCommit } from "./transaction-recovery.js";
 import {
-  commitRuntime,
-  expireInstanceTraceAccess,
-  runRegistrationJoinSql,
-  runtimeChannelCapability,
-  RuntimeControlError,
-  slimJsonbSql,
-  SUMMON_LAUNCH_COMMAND,
+  commitRuntime, expireInstanceTraceAccess, runRegistrationJoinSql, runtimeChannelCapability,
+  RuntimeControlError, slimJsonbSql, SUMMON_LAUNCH_COMMAND,
 } from "./runtime-control-shared.js";
 
-/**
- * HUB-FP / HUB-CE: after the presentation write has committed, a follow-up
- * quota-binding read may still meet a lost wire, answered capacity refusal, or
- * open breaker. Those must not undo the write's answer; the next presence
- * retries quota. Contract and SQL defects still surface.
- */
-function presentationQuotaFollowUpOutage(error: unknown): boolean {
-  if (lostBeforeCommit(error) || error instanceof DatabaseCircuitOpenError) return true;
-  const code = error && typeof error === "object" && "code" in error && typeof error.code === "string"
-    ? error.code.toUpperCase() : "";
-  return code === "53300" || code === "57P03" || code === "DATABASE_CIRCUIT_OPEN";
+function assertRuntimeCheck(check: { ok: boolean; error_code?: string; error_status: number; error_message?: string }): void {
+  if (!check.ok) throw new RuntimeControlError(check.error_code ?? "invalid_runtime_request", check.error_status, check.error_message ?? "Invalid runtime request");
 }
 
-/** Runtime catalogs an Instance report keeps from the row when it omits them, each with its observation stamp. */
+function presentationQuotaFollowUpOutage(error: unknown): boolean {
+  if (lostBeforeCommit(error) || error instanceof DatabaseCircuitOpenError) return true;
+  const code = error && typeof error === "object" && "code" in error && typeof error.code === "string" ? error.code : "";
+  return isPresentationQuotaOutageCode(code);
+}
+
 const RETAINED_INSTANCE_CATALOGS: readonly (readonly [string, string?])[] = [
   ["models", "modelsObservedAt"], ["parameters", "parametersObservedAt"], ["commands"], ["capabilities"],
 ];
-type InstanceStatus = AgentStatus;
-
 const { text, integer, object: record } = commandFields((field) =>
   new RuntimeControlError("invalid_runtime_request", 400, `${field} is invalid`));
 
 function runStatus(value: unknown): RunStatus {
   const result = text(value, "status", 32) as RunStatus;
-  if (!isRunStatus(result)) throw new RuntimeControlError(
-    "invalid_runtime_request", 400, "run status is invalid");
+  if (!isRunStatus(result)) throw new RuntimeControlError("invalid_runtime_request", 400, "run status is invalid");
   return result;
 }
-
-function instanceStatus(value: unknown): InstanceStatus {
+function instanceStatus(value: unknown): AgentStatus {
   const result = text(value, "status", 32);
-  if (!isAgentStatus(result)) throw new RuntimeControlError(
-    "invalid_runtime_request", 400, "instance status is invalid");
+  if (!isAgentStatus(result)) throw new RuntimeControlError("invalid_runtime_request", 400, "instance status is invalid");
   return result;
 }
-
 function result(entityId: string, entityVersion: number, extra: Record<string, unknown> = {}) {
   return { entityId, entityVersion, projectionMutations: [], recipientChanges: [], ...extra };
 }
-
-async function replay(tx: DatabaseTransaction, spaceId: string, commandId: string,
-  kind: string, requestDigest: string, legacyRequestDigest = requestDigest): Promise<Record<string, unknown> | null> {
+async function replay(tx: DatabaseTransaction, spaceId: string, commandId: string, kind: string,
+  requestDigest: string, legacyRequestDigest = requestDigest): Promise<Record<string, unknown> | null> {
   const stored = await readScopedCommandReplay(tx, "runtime_replay_read_v1", {
-    scopeKind: "space", scopeId: spaceId, commandId, commandKind: kind, requestDigest,
-  }, () => new RuntimeControlError("idempotency_mismatch", 409, "command id was reused"), {
-    alternateRequestDigest: legacyRequestDigest,
-  });
+    scopeKind: "space", scopeId: spaceId, commandId, commandKind: kind, requestDigest },
+    () => new RuntimeControlError("idempotency_mismatch", 409, "command id was reused"),
+    { alternateRequestDigest: legacyRequestDigest });
   return stored ? { ...stored, reused: true } : null;
 }
-
-function storeReplay(tx: DatabaseTransaction, spaceId: string, commandId: string,
-  kind: string, requestDigest: string, value: Record<string, unknown>, at: string) {
+function storeReplay(tx: DatabaseTransaction, spaceId: string, commandId: string, kind: string,
+  requestDigest: string, value: Record<string, unknown>, at: string) {
   return storeScopedCommandReplay(tx, "runtime_replay_write_v1", {
-    scopeKind: "space", scopeId: spaceId, commandId, commandKind: kind,
-    requestDigest, result: value, at, ttlMs: REPLAY_TTL_MS,
-  });
+    scopeKind: "space", scopeId: spaceId, commandId, commandKind: kind, requestDigest, result: value, at, ttlMs: REPLAY_TTL_MS });
 }
-
-function metadata(row: QueryResultRow, field = "metadata_json") {
-  return storedObject(row[field]);
-}
-
-function normalizedAgentName(value: string): string {
-  return value.trim().normalize("NFKC").toLocaleLowerCase("en-US");
-}
+const metadata = (row: QueryResultRow, field = "metadata_json") => storedObject(row[field]);
+const normalizedAgentName = (value: string) => value.trim().normalize("NFKC").toLocaleLowerCase("en-US");
 
 function runtimeInstanceCursor(value: unknown): [number, string] | null {
-  if (value === undefined || value === null) return null;
-  if (typeof value !== "string" || !value) throw new RuntimeControlError(
-    "invalid_runtime_request", 400, "cursor is invalid");
-  try {
-    const decoded = JSON.parse(value) as unknown;
-    if (!Array.isArray(decoded) || decoded.length !== 2 ||
-        !Number.isSafeInteger(decoded[0]) || Number(decoded[0]) < 1 ||
-        typeof decoded[1] !== "string" || !decoded[1]) {
-      throw new Error("invalid cursor");
-    }
-    return [Number(decoded[0]), decoded[1]];
-  } catch {
-    throw new RuntimeControlError("invalid_runtime_request", 400, "cursor is invalid");
-  }
+  const parsed = parseRuntimeInstanceCursor(value == null ? undefined : typeof value === "string" ? value : "", typeof value === "string");
+  if (!parsed.ok) throw new RuntimeControlError("invalid_runtime_request", 400, "cursor is invalid");
+  return parsed.has_cursor ? [parsed.ordinal, parsed.instance_id] : null;
 }
 
 function invocationRunActivity(row: QueryResultRow): AgentLaunchActivity | undefined {
   if (!row.run_status) return undefined;
-  const runMetadata = metadata(row, "run_metadata_json");
-  const progress = readInvocationProgress(runMetadata.invocationProgress);
+  const runMetadata = metadata(row, "run_metadata_json"), progress = readInvocationProgress(runMetadata.invocationProgress);
   const observedAt = typeof progress.observedAt === "string" ? progress.observedAt : undefined;
   const host = [runMetadata.hostname, runMetadata.hostName, runMetadata.hostId].find((v): v is string => typeof v === "string" && Boolean(v));
   return compact({
-    runStatus: String(row.run_status),
-    repositoryBaseline: cleanRepositoryBaseline(runMetadata.repositoryBaseline),
-    instanceStatus: optStr(row.instance_status),
-    hostName: host?.slice(0, 160),
-    updatedAt: optIso(row.run_updated_at) || storedIso(row.updated_at),
-    finishedAt: optIso(row.run_finished_at),
+    runStatus: String(row.run_status), repositoryBaseline: cleanRepositoryBaseline(runMetadata.repositoryBaseline),
+    instanceStatus: optStr(row.instance_status), hostName: host?.slice(0, 160),
+    updatedAt: optIso(row.run_updated_at) || storedIso(row.updated_at), finishedAt: optIso(row.run_finished_at),
     phase: typeof progress.phase === "string" ? progress.phase : undefined,
     startupSteps: Array.isArray(progress.startupSteps) ? progress.startupSteps as Array<{ phase: string; at: string }> : undefined,
     connectionRetry: progress.connectionRetry as { attempt: number; nextAttemptAt?: string } | undefined,
-    observedAt,
-    evidenceStale: observedAt ? Date.now() - Date.parse(observedAt) > 90_000 : undefined,
+    observedAt, evidenceStale: observedAt ? Date.now() - Date.parse(observedAt) > 90_000 : undefined,
     wrapperReadyAt: typeof progress.wrapperReadyAt === "string" ? progress.wrapperReadyAt : undefined,
     wrapperVersion: typeof progress.wrapperVersion === "string" ? progress.wrapperVersion : undefined,
     operationFailure: progress.operationFailure as RuntimeOperationFailure | undefined,
@@ -165,116 +131,66 @@ function invocationRunActivity(row: QueryResultRow): AgentLaunchActivity | undef
   }) as AgentLaunchActivity;
 }
 
-/** The harness an invocation's Agent runs, which gives it its face (protocol faces.ts). */
-function invocationTargetHarness(row: QueryResultRow): string | undefined {
-  return typeof row.target_runtime === "string" && row.target_runtime
-    ? normalizeAgentPresetRuntime(row.target_runtime) ?? row.target_runtime : undefined;
-}
-
-/** A fenced stop's phase. The Machine's stop receipt is the only
- * confirmation; a Run that merely left `stopping` some other way is not. */
-function stopReceiptPhase(status: string, runMetadata: Record<string, unknown>): AgentStopPhase {
-  const evidence = runMetadata.daemonStopEvidence;
-  if (evidence && typeof evidence === "object" && !Array.isArray(evidence) &&
-      (evidence as { schemaVersion?: unknown; kind?: unknown }).schemaVersion === 1 &&
-      (evidence as { kind?: unknown }).kind === "stop_succeeded") return "confirmed";
-  if (status === "stopping" || status === "starting" || status === "running") return "accepted";
-  if (status === "failed") return "failed";
-  return "unconfirmed";
-}
+const invocationTargetHarness = (row: QueryResultRow) =>
+  typeof row.target_runtime === "string" && row.target_runtime ? normalizeAgentPresetRuntime(row.target_runtime) ?? row.target_runtime : undefined;
 
 function serializeAgentStop(row: QueryResultRow): SerializedAgentStop | undefined {
   const runMetadata = metadata(row, "metadata_json");
-  const request = runMetadata.stopRequest;
-  if (!request || typeof request !== "object" || Array.isArray(request)) return undefined;
-  const sourceMessageId = (request as { sourceMessageId?: unknown }).sourceMessageId;
-  if (typeof sourceMessageId !== "string" || !sourceMessageId) return undefined;
-  const evidence = runMetadata.daemonStopEvidence;
-  const confirmedAt = evidence && typeof evidence === "object" && !Array.isArray(evidence)
-    ? optIso((evidence as { completedAt?: unknown }).completedAt) : undefined;
-  const requestedAt = optIso((request as { requestedAt?: unknown }).requestedAt) ?? optIso(row.updated_at);
-  if (!requestedAt) return undefined;
-  const phase = stopReceiptPhase(String(row.status), runMetadata);
-  return compact({
-    stopId: `${sourceMessageId}:${row.run_id}`.slice(0, 300),
-    channelId: String(row.channel_id), sourceMessageId, runId: String(row.run_id),
-    targetName: String(row.target_name || "Agent").slice(0, 80),
-    targetHarness: invocationTargetHarness(row),
-    instanceOrdinal: /^[1-9]\d*$/u.test(String(row.channel_instance_id ?? "")) ? String(row.channel_instance_id) : undefined,
-    machineName: optTrimmed(row.machine_name)?.slice(0, 120),
-    phase, requestedAt,
-    confirmedAt: phase === "confirmed" ? confirmedAt : undefined,
-  });
+  const req = runMetadata.stopRequest as { requestedAt?: unknown } | undefined;
+  const ev = runMetadata.daemonStopEvidence as { completedAt?: unknown } | undefined;
+  const json = projectAgentStopJson(JSON.stringify({
+    run_id: String(row.run_id ?? ""), channel_id: String(row.channel_id ?? ""), status: String(row.status ?? ""),
+    target_name: String(row.target_name ?? ""), channel_instance_id_str: String(row.channel_instance_id ?? ""),
+    machine_name: typeof row.machine_name === "string" ? row.machine_name : undefined,
+    requested_at: optIso(req?.requestedAt) ?? optIso(row.updated_at),
+    confirmed_at: ev && typeof ev === "object" && !Array.isArray(ev) ? optIso(ev.completedAt) : undefined,
+    metadata_json: runMetadata,
+  }), invocationTargetHarness(row));
+  return json ? JSON.parse(json) as SerializedAgentStop : undefined;
 }
 
-const REBORN_STATES = new Set(["waiting", "prepared", "spawned", "failed"]);
-
 function serializeAgentContinuation(row: QueryResultRow): SerializedAgentContinuation[] {
-  const source = readContinuationSource(row.invocation_source_json);
-  const activity = invocationRunActivity(row);
-  const rebornState = typeof row.reborn_state === "string" && REBORN_STATES.has(row.reborn_state)
+  const source = readContinuationSource(row.invocation_source_json), activity = invocationRunActivity(row);
+  const rebornState = typeof row.reborn_state === "string" && isValidRebornState(row.reborn_state)
     ? row.reborn_state as NonNullable<SerializedAgentContinuation["reborn"]>["state"] : undefined;
-  // A reborn intent is shown before its successor Run exists; any other
-  // continuation is its successor Run.
   if (!source || (!activity && !rebornState)) return [];
-  const previous = metadata(row, "predecessor_metadata_json");
-  const terminal = previous.daemonTerminalEvidence as Record<string, unknown> | undefined;
-  const handoff = previous.instanceHandoff as Record<string, unknown> | undefined;
-  const safeAt = (value: unknown) => typeof value === "string" && Number.isFinite(Date.parse(value))
-    ? new Date(value).toISOString() : undefined;
-  const predecessorExitedAt = terminal?.schemaVersion === 1 && terminal.runId === source.sourceRunId &&
-    (terminal.kind === "run_exited" || terminal.kind === "stop_succeeded") ? safeAt(terminal.completedAt) : undefined;
-  const handoffFencedAt = source.kind === "handoff" && handoff?.schemaVersion === 1 &&
-    handoff.runId === source.sourceRunId && handoff.instanceId === source.sourceInstanceId &&
-    handoff.sourceMessageId === source.sourceMessageId && handoff.successorInstanceId === source.targetInstanceId
-    ? safeAt(handoff.transferredAt) : undefined;
+  const prev = JSON.parse(checkPredecessorTerminalAndHandoff(
+    JSON.stringify(metadata(row, "predecessor_metadata_json")), source.kind,
+    source.sourceRunId, source.sourceInstanceId, source.sourceMessageId, source.targetInstanceId,
+  )) as { terminalAt?: string; handoffAt?: string };
+  const safeAt = (v: unknown) => typeof v === "string" && Number.isFinite(Date.parse(v)) ? new Date(v).toISOString() : undefined;
   const resumed = metadata(row, "run_metadata_json");
   const model = resumed.modelResource ?? resumed.preferredRuntimeModel;
-  // Only a known reborn failure code is public; any other is `reborn_failed`.
   const errorCode = rebornFailureReason(publicRuntimeErrorCode(row.reborn_error_code)).code;
   return [compact({
     ...source, runId: String(row.run_id), channelId: String(row.channel_id), targetName: String(row.target_name),
-    targetModel: source.kind === "reborn" && typeof model === "string" && model.trim() && model.length <= 160 &&
-      !hasControlCharacter(model) ? model : undefined,
-    targetHarness: invocationTargetHarness(row),
-    createdAt: optIso(row.created_at)!,
-    runCreatedAt: activity ? optIso(row.run_created_at) : undefined,
-    reborn: rebornState ? compact({
-      state: rebornState, stopRequired: row.reborn_stop_required === true,
-      errorCode: rebornState === "failed" ? asOpaqueErrorCode(errorCode) : undefined,
-      updatedAt: optIso(row.reborn_updated_at)!,
-    }) as SerializedAgentContinuation["reborn"] : undefined,
-    activity, predecessorExitedAt, handoffFencedAt,
+    targetModel: source.kind === "reborn" ? validateTargetModelName(typeof model === "string" ? model : undefined) : undefined,
+    targetHarness: invocationTargetHarness(row), createdAt: optIso(row.created_at)!, runCreatedAt: activity ? optIso(row.run_created_at) : undefined,
+    reborn: rebornState ? compact({ state: rebornState, stopRequired: row.reborn_stop_required === true,
+      errorCode: rebornState === "failed" ? asOpaqueErrorCode(errorCode) : undefined, updatedAt: optIso(row.reborn_updated_at)! }) as SerializedAgentContinuation["reborn"] : undefined,
+    activity, predecessorExitedAt: safeAt(prev.terminalAt), handoffFencedAt: safeAt(prev.handoffAt),
   }) as SerializedAgentContinuation];
 }
 
-function routingDecisionView(value: unknown): SerializedAgentLaunch["routingDecision"] {
+const routingDecisionView = (value: unknown): SerializedAgentLaunch["routingDecision"] => {
   const parsed = parsePresentedRoutingDecision(value);
   return parsed ? { ...parsed, source: parsed.source } : undefined;
-}
+};
 
 function serializeAgentLaunch(row: QueryResultRow): SerializedAgentLaunch {
-  const errorCode = publicLaunchFailureCode(row.error_code, row.error_message);
-  const runMetadata = metadata(row, "run_metadata_json");
-  const predecessor = runMetadata.handoffSourceInstanceId;
-  const queuedOffline = row.state === "queued" && row.daemon_offline === true;
+  const errorCode = publicLaunchFailureCode(row.error_code, row.error_message), runMetadata = metadata(row, "run_metadata_json");
+  const predecessor = runMetadata.handoffSourceInstanceId, queuedOffline = row.state === "queued" && row.daemon_offline === true;
   return compact({
     launchId: String(row.launch_id), channelId: String(row.channel_id), sourceMessageId: String(row.trigger_id),
-    targetName: optStr(row.target_name), targetHarness: invocationTargetHarness(row),
-    launchKind: String(row.launch_kind),
-    handoffSourceInstanceId: typeof predecessor === "string" && predecessor !== row.instance_id &&
-      parseNaturalInstanceId(predecessor)?.channelId === row.channel_id ? predecessor : undefined,
+    targetName: optStr(row.target_name), targetHarness: invocationTargetHarness(row), launchKind: String(row.launch_kind),
+    handoffSourceInstanceId: typeof predecessor === "string" && predecessor !== row.instance_id && parseNaturalInstanceId(predecessor)?.channelId === row.channel_id ? predecessor : undefined,
     sourceMention: typeof runMetadata.sourceMention === "string" ? runMetadata.sourceMention : undefined,
-    routingDecision: routingDecisionView(runMetadata.routingDecision),
-    activity: invocationRunActivity(row),
-    runId: String(row.run_id), instanceId: String(row.instance_id),
-    state: String(row.state) as AgentLaunchState, attempt: Number(row.attempt), retryable: row.retryable === true,
-    daemonOffline: queuedOffline ? true : undefined,
-    // Its first spawn was routed to a daemon that had just dropped (a restart).
+    routingDecision: routingDecisionView(runMetadata.routingDecision), activity: invocationRunActivity(row),
+    runId: String(row.run_id), instanceId: String(row.instance_id), state: String(row.state) as AgentLaunchState,
+    attempt: Number(row.attempt), retryable: row.retryable === true, daemonOffline: queuedOffline ? true : undefined,
     machineReconnecting: queuedOffline && runMetadata.machineReconnect && typeof runMetadata.machineReconnect === "object" &&
       (runMetadata.machineReconnect as Record<string, unknown>).controlId === row.control_id ? true : undefined,
-    errorStage: publicRuntimeErrorCode(row.error_stage),
-    errorCode: errorCode ? asOpaqueErrorCode(errorCode) : undefined,
+    errorStage: publicRuntimeErrorCode(row.error_stage), errorCode: errorCode ? asOpaqueErrorCode(errorCode) : undefined,
     errorMessage: row.state === "failed" || row.error_message ? publicLaunchFailureMessage(row.error_code, row.error_message) : undefined,
     createdAt: storedIso(row.created_at), updatedAt: storedIso(row.updated_at),
     triggerCommittedAt: optIso(row.trigger_committed_at), interpretStartedAt: optIso(row.interpret_started_at),
@@ -285,28 +201,23 @@ function serializeAgentLaunch(row: QueryResultRow): SerializedAgentLaunch {
   }) as SerializedAgentLaunch;
 }
 
-const ROUTING_REJECTION_CODES = new Set(["routing_parameter_constraints_invalid", "routing_parameter_models_empty", "routing_parameter_workspaces_empty", "routing_parameter_catalog_invalid", "routing_parameter_catalog_unavailable", "routing_parameter_invalid_answer", "routing_parameter_jev_aborted", "routing_parameter_jev_invalid_input", "routing_parameter_jev_customer_verification_required", "routing_parameter_jev_auth_failed", "routing_parameter_jev_permission_denied", "routing_parameter_jev_rate_limited", "routing_parameter_jev_evaluation_failed", "routing_no_eligible", "routing_selection_unconfigured",
+const ROUTING_REJECTION_CODES = ["routing_parameter_constraints_invalid", "routing_parameter_models_empty", "routing_parameter_workspaces_empty", "routing_parameter_catalog_invalid", "routing_parameter_catalog_unavailable", "routing_parameter_invalid_answer", "routing_parameter_jev_aborted", "routing_parameter_jev_invalid_input", "routing_parameter_jev_customer_verification_required", "routing_parameter_jev_auth_failed", "routing_parameter_jev_permission_denied", "routing_parameter_jev_rate_limited", "routing_parameter_jev_evaluation_failed", "routing_no_eligible", "routing_selection_unconfigured",
   "routing_quota_refresh_failed", "routing_candidates_failed", "routing_syntax_invalid", "routing_parameter_selection_failed", "routing_selection_failed", "routing_evidence_unavailable",
-  ...REGISTRATION_PREPARATION_REJECTION_CODES]);
-
-/** A typed domain rejection code: a bounded server identifier, never provider or user text. */
-const TYPED_REGISTRATION_REJECTION = /^[a-z][a-z0-9_]{2,79}$/u;
+  ...REGISTRATION_PREPARATION_REJECTION_CODES];
 
 function serializeInvocationRejections(row: QueryResultRow): SerializedAgentInvocationRejection[] {
-  const result = metadata(row, "result_json");
-  if (!Array.isArray(result.rejected) || typeof result.channelId !== "string" ||
-      typeof result.sourceMessageId !== "string") return [];
-  return result.rejected.slice(0, 50).flatMap((raw, index) => {
+  const res = metadata(row, "result_json");
+  if (!Array.isArray(res.rejected) || typeof res.channelId !== "string" || typeof res.sourceMessageId !== "string") return [];
+  return res.rejected.slice(0, 50).flatMap((raw, index) => {
     if (!raw || typeof raw !== "object" || Array.isArray(raw)) return [];
     const value = raw as Record<string, unknown>;
-    if (typeof value.sourceMention !== "string" || !/^[@＠]/u.test(value.sourceMention) ||
-        value.sourceMention.length > 4_500 || typeof value.targetRef !== "string") return [];
+    if (typeof value.sourceMention !== "string" || !/^[@＠]/u.test(value.sourceMention) || value.sourceMention.length > 4_500 || typeof value.targetRef !== "string") return [];
     const known = typeof value.code === "string" && Object.hasOwn(PREPARATION_REJECTION_MESSAGES, value.code);
-    const typed = !known && typeof value.code === "string" && TYPED_REGISTRATION_REJECTION.test(value.code);
+    const typed = !known && typeof value.code === "string" && isTypedRegistrationRejectionCode(value.code);
     const code = known || typed ? String(value.code) : "invocation.preparation_rejected";
     return [compact({
       invocationId: `${row.command_id}:${row.rejection_ordinal === undefined ? index : Number(row.rejection_ordinal) - 1}`,
-      channelId: String(result.channelId), sourceMessageId: String(result.sourceMessageId),
+      channelId: String(res.channelId), sourceMessageId: String(res.sourceMessageId),
       sourceMention: value.sourceMention, targetRef: value.targetRef.slice(0, 300), code: asOpaqueErrorCode(code),
       routingDecision: routingDecisionView(value.routingDecision),
       offline: code === "registration_daemon_offline" ? parseOfflineMachines(value.offline) : undefined,
@@ -320,80 +231,61 @@ function serializeInvocationRejections(row: QueryResultRow): SerializedAgentInvo
   });
 }
 
-function launchRequest(input: { requestId: string; launchId: string; channelId: string }) {
-  return { requestId: text(input.requestId, "requestId", 200), launchId: text(input.launchId, "launchId", 300),
-    channelId: text(input.channelId, "channelId", 300) };
-}
+const launchRequest = (input: { requestId: string; launchId: string; channelId: string }) =>
+  ({ requestId: text(input.requestId, "requestId", 200), launchId: text(input.launchId, "launchId", 300), channelId: text(input.channelId, "channelId", 300) });
 
-/** The locked Instance row, which must belong to the acting owner. */
 function ownedInstanceRow(current: QueryResultRow | undefined, actorUserId: string): QueryResultRow {
   if (!current) throw new RuntimeControlError("not_found", 404, "Instance not found");
   if (current.owner_user_id !== actorUserId) throw new RuntimeControlError("forbidden", 403, "Instance owner mismatch");
   return current;
 }
 
-/** The workspace a Run or Instance row was started in, when it names one. */
-function workspaceField(row: QueryResultRow): { workspace?: { machineId: string; canonicalCwd: string } } {
-  return row.workspace_machine_id && row.workspace_canonical_cwd ? { workspace: {
-    machineId: String(row.workspace_machine_id), canonicalCwd: String(row.workspace_canonical_cwd) } } : {};
-}
+const workspaceField = (row: QueryResultRow) =>
+  row.workspace_machine_id && row.workspace_canonical_cwd ? { workspace: { machineId: String(row.workspace_machine_id), canonicalCwd: String(row.workspace_canonical_cwd) } } : {};
 
 export function serializePostgresRun(row: QueryResultRow) {
-  const body = metadata(row);
-  return compact({
-    id: String(row.run_id), runId: String(row.run_id), ownerUserId: String(row.owner_user_id),
-    channelId: String(row.channel_id), ...workspaceField(row),
-    status: String(row.status), version: Number(row.version), metadata: body,
-    error: optTrimmed(body.terminalError),
-    instanceId: optStr(row.instance_id), instanceStatus: optStr(row.instance_status),
-    instanceVersion: optNum(row.instance_version),
-    channelInstanceId: row.instance_channel_instance_id ? Number(row.instance_channel_instance_id) : undefined,
-    createdAt: optIso(row.created_at), updatedAt: optIso(row.updated_at), finishedAt: optIso(row.finished_at),
-  });
+  return JSON.parse(projectPostgresRunJson(JSON.stringify({
+    run_id: String(row.run_id), owner_user_id: String(row.owner_user_id), channel_id: String(row.channel_id),
+    workspace_machine_id: row.workspace_machine_id ? String(row.workspace_machine_id) : null,
+    workspace_canonical_cwd: row.workspace_canonical_cwd ? String(row.workspace_canonical_cwd) : null,
+    status: String(row.status), version: Number(row.version), metadata_json: metadata(row),
+    instance_id: optStr(row.instance_id), instance_status: optStr(row.instance_status),
+    instance_version: optNum(row.instance_version),
+    instance_channel_instance_id: row.instance_channel_instance_id ? Number(row.instance_channel_instance_id) : undefined,
+    created_at: optIso(row.created_at), updated_at: optIso(row.updated_at), finished_at: optIso(row.finished_at),
+  })));
 }
 
 function serializedInstance(row: QueryResultRow) {
-  return compact({
-    id: String(row.instance_id), instanceId: String(row.instance_id), runId: String(row.run_id),
-    channelId: String(row.channel_id), channelInstanceId: Number(row.channel_instance_id),
-    ...workspaceField(row), status: String(row.status), version: Number(row.version),
-    runStatus: optStr(row.run_status),
-    runMetadata: row.run_metadata_json === undefined ? undefined : metadata(row, "run_metadata_json"),
-    agentName: optStr(row.agent_name), agentHarness: optStr(row.agent_harness),
-    createdAt: optIso(row.created_at), updatedAt: optIso(row.updated_at),
-  });
+  return JSON.parse(projectSerializedInstanceJson(JSON.stringify({
+    instance_id: String(row.instance_id), run_id: String(row.run_id), channel_id: String(row.channel_id),
+    channel_instance_id: Number(row.channel_instance_id),
+    workspace_machine_id: row.workspace_machine_id ? String(row.workspace_machine_id) : null,
+    workspace_canonical_cwd: row.workspace_canonical_cwd ? String(row.workspace_canonical_cwd) : null,
+    status: String(row.status), version: Number(row.version), run_status: optStr(row.run_status),
+    has_run_metadata: row.run_metadata_json !== undefined,
+    run_metadata_json: row.run_metadata_json === undefined ? undefined : metadata(row, "run_metadata_json"),
+    agent_name: optStr(row.agent_name), agent_harness: optStr(row.agent_harness),
+    created_at: optIso(row.created_at), updated_at: optIso(row.updated_at),
+  })));
 }
 
-/** A Run names at most this many repositories it checked out itself. */
 const MAX_RUN_CHECKOUTS = 32;
 
 export interface InstanceBirthplace {
-  readonly instanceId: string;
-  readonly sourceMessageId: string;
-  readonly selectionIndex?: number;
-  readonly agentName?: string;
-  readonly ordinal?: number;
+  readonly instanceId: string; readonly sourceMessageId: string;
+  readonly selectionIndex?: number; readonly agentName?: string; readonly ordinal?: number;
 }
 
 function birthplaceFromRow(row: QueryResultRow | undefined): InstanceBirthplace | null {
-  if (!row || typeof row.instance_id !== "string" || typeof row.source_message_id !== "string") return null;
-  const sourceMessageId = row.source_message_id.trim();
-  if (!sourceMessageId) return null;
-  const intField = (value: unknown, min: number) => typeof value === "number" && Number.isInteger(value) && value >= min ? value
-    : typeof value === "string" && (min === 0 ? /^\d+$/u : /^[1-9]\d*$/u).test(value) ? Number(value) : undefined;
-  return compact({
-    instanceId: row.instance_id, sourceMessageId,
-    selectionIndex: intField(row.selection_index, 0),
-    agentName: optTrimmed(row.agent_name),
-    ordinal: intField(row.channel_instance_id, 1),
-  });
+  if (!row) return null;
+  const json = projectBirthplaceFromRowJson(JSON.stringify(row));
+  return json ? JSON.parse(json) as InstanceBirthplace : null;
 }
 
-/** Wraps a target SQL subquery with a lock-free `runtime_check` capability CTE. */
 function authorizedChannelCheckSql(targetSql: string, alias: string, orderBy = ""): string {
-  return `WITH runtime_input AS (
-      SELECT $1::text AS space_id, $2::text AS channel_id, 'user'::text AS principal_kind, $3::text AS principal_id
-    ), ${channelCapabilityCte({ capability: "runtime_check", inputCte: "runtime_input" })}
+  return `WITH runtime_input AS (SELECT $1::text AS space_id, $2::text AS channel_id, 'user'::text AS principal_kind, $3::text AS principal_id),
+    ${channelCapabilityCte({ capability: "runtime_check", inputCte: "runtime_input" })}
     SELECT auth.authorized AS __runtime_authorized, ${alias}.*
     FROM (SELECT EXISTS (SELECT 1 FROM authorized_channel) AS authorized) auth
     LEFT JOIN (${targetSql}) ${alias} ON auth.authorized${orderBy}`;
@@ -415,19 +307,16 @@ export class PostgresRuntimeRepository {
   }
 
   private async inChannelRead<T>(requestId: string, channelId: string, opPrefix: string,
-    work: (tx: DatabaseTransaction, placement: SpacePlacement) => Promise<T>,
-    operation = opPrefix): Promise<T> {
+    work: (tx: DatabaseTransaction, placement: SpacePlacement) => Promise<T>, operation = opPrefix): Promise<T> {
     const placement = await this.channelPlacement(requestId, channelId, `${opPrefix}.locate`, `${opPrefix}.placement`);
     return this.spaces.read(requestId, operation, placement, (tx) => work(tx, placement));
   }
 
   private entityContext(requestId: string, operation: string, placement: SpacePlacement | null) {
-    return placement
-      ? { requestId, operation, placement: { spaceId: placement.spaceId, shardId: placement.shardId, placementEpoch: placement.placementEpoch } }
+    return placement ? { requestId, operation, placement: { spaceId: placement.spaceId, shardId: placement.shardId, placementEpoch: placement.placementEpoch } }
       : { requestId, operation: `${operation}-legacy` };
   }
 
-  /** The Space of a Channel the caller may start new work in. */
   async launchChannelSpace(input: { requestId: string; channelId: string; actorUserId: string }): Promise<{ spaceId: string }> {
     return this.inChannelTx(input.requestId, input.channelId, "runtime.launch", async (tx, placement) => {
       const channel = await runtimeChannelCapability(tx, input.channelId, input.actorUserId, "runtime_new_work");
@@ -436,30 +325,26 @@ export class PostgresRuntimeRepository {
     }, { operation: "runtime.launch.channel", retry: true });
   }
 
-  /** An exact Run's Hub-owned retry control. Its separate columns cannot be
-   * overwritten by provider metadata or a Run lifecycle report. */
   async capacityRetryTransaction<T>(input: {
     requestId: string; actorUserId: string; runId: string; channelId: string;
     instanceId?: string; executionKey?: string; operationId?: string; terminalRetryReport?: boolean;
   }, work: (tx: DatabaseTransaction, run: QueryResultRow, mayContinue: boolean) => Promise<T>): Promise<T> {
     return this.inChannelTx(input.requestId, input.channelId, "runtime.retry", async (tx, placement) => {
-      // Stops and message appends take the Channel before touching a Run.
-      // Take the strongest admission lock now, before reading a starting Run.
       await lockChannelLifecycle(tx, { channelId: input.channelId, capability: "runtime_new_work" });
       const run = await queryOne(tx, "runtime_capacity_retry_run_lock_v1", `SELECT r.*,i.instance_id,i.status AS instance_status
         FROM data.runs r LEFT JOIN data.instances i ON i.run_id=r.run_id
         WHERE r.run_id=$1 AND r.channel_id=$2 AND r.owner_user_id=$3 FOR UPDATE OF r`,
         [input.runId, input.channelId, input.actorUserId]);
       if (!run || input.instanceId && run.instance_id !== input.instanceId ||
-          input.executionKey && (run.metadata_json as Record<string, unknown>)?.executionKey !== input.executionKey)
+          input.executionKey && (run.metadata_json as Record<string, unknown>)?.executionKey !== input.executionKey) {
         throw new RuntimeControlError("agent_run_binding_mismatch", 403, "Retry Run binding is invalid");
-      let mayContinue = ["starting", "running"].includes(String(run.status)) &&
-        Boolean(run.instance_id) && !(run.metadata_json as Record<string, unknown>)?.stopRequest;
+      }
+      let mayContinue = ["starting", "running"].includes(String(run.status)) && Boolean(run.instance_id) && !(run.metadata_json as Record<string, unknown>)?.stopRequest;
       if (mayContinue) {
         try {
           await runtimeChannelCapability(tx, input.channelId, input.actorUserId, "runtime_new_work");
-          await requireRunRegistrationAccess(tx, { runId: input.runId, channelId: input.channelId,
-            phase: "continuation", error: (code, status) => new RuntimeControlError(code, status, code) });
+          await requireRunRegistrationAccess(tx, { runId: input.runId, channelId: input.channelId, phase: "continuation",
+            error: (code, status) => new RuntimeControlError(code, status, code) });
         } catch (error) {
           if (!(error instanceof RuntimeControlError) || error.status >= 500) throw error;
           mayContinue = false;
@@ -469,8 +354,9 @@ export class PostgresRuntimeRepository {
         const commandId = `capacity-operation:${await digest([input.runId, input.operationId])}`;
         const requestDigest = await digest([input.actorUserId, input.runId, input.channelId, input.operationId]);
         const known = await replay(tx, placement.spaceId, commandId, "capacity_retry_operation", requestDigest);
-        if (known && !input.terminalRetryReport && (run.capacity_retry_json as Record<string, unknown>)?.operationId !== input.operationId)
+        if (known && !input.terminalRetryReport && (run.capacity_retry_json as Record<string, unknown>)?.operationId !== input.operationId) {
           throw new RuntimeControlError("conflict", 409, "Retired retry operation cannot be reopened");
+        }
         if (!known) await storeReplay(tx, placement.spaceId, commandId, "capacity_retry_operation", requestDigest,
           { operationId: input.operationId, retired: input.terminalRetryReport === true }, new Date().toISOString());
       }
@@ -478,60 +364,37 @@ export class PostgresRuntimeRepository {
     }, { operation: "runtime.retry.control" });
   }
 
-  /**
-   * Record whether a running, resumable Run rests (docs/instance-sleep.md):
-   * its sleep falls due `windowMs` after it starts resting and is withdrawn
-   * the moment it works again. A Run already resting keeps its due time.
-   * Returns the due time now in force, and whether this call set it.
-   */
-  async markRunResting(input: {
-    requestId: string; actorUserId: string; runId: string; channelId: string;
-    resting: boolean; windowMs: number;
-  }): Promise<{ idleSleepAt: string | null; started: boolean }> {
-    // XMATRIX-HUB-G6: database-only write; a 55P03 lock timeout or pre-COMMIT
-    // drop aborts cleanly before COMMIT, so replay once on a fresh checkout.
+  async markRunResting(input: { requestId: string; actorUserId: string; runId: string; channelId: string;
+    resting: boolean; windowMs: number }): Promise<{ idleSleepAt: string | null; started: boolean }> {
     return this.inChannelTx(input.requestId, input.channelId, "runtime.idle-sleep", async (tx) => {
       const run = await queryOne(tx, "runtime_idle_sleep_run_lock_v1", `SELECT status,metadata_json,idle_sleep_at
         FROM data.runs WHERE run_id=$1 AND channel_id=$2 AND owner_user_id=$3 FOR UPDATE`,
         [input.runId, input.channelId, input.actorUserId]);
       if (!run) return { idleSleepAt: null, started: false };
-      const metadata = (run.metadata_json ?? {}) as Record<string, unknown>;
-      // Only a Run the next message can wake again may sleep (instance-rest-state.ts).
-      const sleeps = input.resting && run.status === "running" && resumableChannelRun(metadata) &&
-        metadata.stopRequest === undefined;
+      const meta = (run.metadata_json ?? {}) as Record<string, unknown>;
       const previous = run.idle_sleep_at ? storedIso(run.idle_sleep_at) : null;
-      if (sleeps && previous) return { idleSleepAt: previous, started: false };
-      if (!sleeps && !previous) return { idleSleepAt: null, started: false };
+      const dec = evaluateIdleSleepTransition(input.resting, String(run.status), resumableChannelRun(meta), meta.stopRequest !== undefined, previous !== null);
+      if (dec.action === "keep_existing") return { idleSleepAt: previous, started: false };
+      if (dec.action === "noop_null") return { idleSleepAt: null, started: false };
       const updated = await queryOne(tx, "runtime_idle_sleep_mark_v2", `UPDATE data.runs
         SET idle_sleep_at=CASE WHEN $2::boolean THEN clock_timestamp()+($3::integer*interval '1 millisecond') END
-        WHERE run_id=$1 RETURNING idle_sleep_at`, [input.runId, sleeps, Math.max(1, Math.trunc(input.windowMs))]);
+        WHERE run_id=$1 RETURNING idle_sleep_at`, [input.runId, dec.sleeps, Math.max(1, Math.trunc(input.windowMs))]);
       const at = updated?.idle_sleep_at ? storedIso(updated.idle_sleep_at) : null;
       return { idleSleepAt: at, started: Boolean(at) };
     }, { operation: "runtime.idle-sleep.mark", retry: { lockTimeout: true } });
   }
 
-  /** Bounded historical outcomes only. They neither reserve capacity nor authorize a launch. */
-  async recordRoutingRejections(input: { channelId: string; sourceMessageId: string; actorUserId: string;
-    expectedBodyHash?: string;
+  async recordRoutingRejections(input: { channelId: string; sourceMessageId: string; actorUserId: string; expectedBodyHash?: string;
     commandPrefix?: "routing-preflight" | "resting-wake-rejections";
     rejected: Array<{ sourceMention: string; targetRef?: string; code: string; routingDecision?: unknown;
       answerFailure?: unknown; tooOld?: unknown; offline?: unknown; machineAgents?: unknown; quotaExhausted?: unknown }> }) {
-    const channelId = text(input.channelId, "channelId", 300);
-    const sourceMessageId = text(input.sourceMessageId, "sourceMessageId", 160);
+    const channelId = text(input.channelId, "channelId", 300), sourceMessageId = text(input.sourceMessageId, "sourceMessageId", 160);
     const commandPrefix = input.commandPrefix ?? "routing-preflight";
-    if (commandPrefix !== "routing-preflight" && commandPrefix !== "resting-wake-rejections") {
-      throw new RuntimeControlError("invalid_runtime_request", 400, "Invalid rejection command prefix");
-    }
+    assertRuntimeCheck(validateRecordRoutingRejectionsInput(commandPrefix, Array.isArray(input.rejected), Array.isArray(input.rejected) ? input.rejected.length : 0));
     const commandId = `${commandPrefix}:${sourceMessageId}`;
-    if (!Array.isArray(input.rejected) || !input.rejected.length || input.rejected.length > 50)
-      throw new RuntimeControlError("invalid_runtime_request", 400, "Invalid rejection count");
-    const rejected = input.rejected.map(item => {
-      if (!ROUTING_REJECTION_CODES.has(item.code) && !TYPED_REGISTRATION_REJECTION.test(item.code)) {
-        throw new RuntimeControlError("invalid_runtime_request", 400, "Invalid rejection code");
-      }
+    const rejected = input.rejected.map((item) => {
       const sourceMention = text(item.sourceMention, "sourceMention", 4500);
-      if (!/^[@＠]/u.test(sourceMention))
-        throw new RuntimeControlError("invalid_runtime_request", 400, "Invalid source mention");
+      assertRuntimeCheck(validateRoutingRejectionItem(item.code, ROUTING_REJECTION_CODES, sourceMention));
       const targetRef = item.targetRef === undefined ? "auto" : text(item.targetRef, "targetRef", 300);
       return compact({
         sourceMention, targetRef, code: item.code,
@@ -543,104 +406,72 @@ export class PostgresRuntimeRepository {
         routingDecision: item.routingDecision ? routingDecisionView(item.routingDecision) : undefined,
       });
     });
-    const placement = await this.channelPlacement(commandId, channelId,
-      "runtime.routing-rejections.locate", "runtime.routing-rejections.placement");
-    // Evidence varies across retries. The first committed outcome for a given
-    // source revision stays immutable; a newer edited revision replaces it.
+    const placement = await this.channelPlacement(commandId, channelId, "runtime.routing-rejections.locate", "runtime.routing-rejections.placement");
     const legacyRequestDigest = await digest({ channelId, sourceMessageId, actorUserId: input.actorUserId });
-    return this.spaces.transaction(commandId, "runtime.routing-rejections.record", placement, async tx => {
+    return this.spaces.transaction(commandId, "runtime.routing-rejections.record", placement, async (tx) => {
       const channel = await runtimeChannelCapability(tx, channelId, input.actorUserId, "runtime_new_work");
       if (channel.spaceId !== placement.spaceId) throw new RuntimeControlError("conflict", 409, "Space changed");
       const sourceRecord = await readInitialMessageSource(tx, {
         spaceId: channel.spaceId, channelId, messageId: sourceMessageId, actorUserId: input.actorUserId,
-        ...(input.expectedBodyHash ? { expectedBodyHash: input.expectedBodyHash } : {}),
-      });
+        ...(input.expectedBodyHash ? { expectedBodyHash: input.expectedBodyHash } : {}) });
       if (!sourceRecord) throw new RuntimeControlError("invocation_source_unavailable", 409, "Source message changed or unavailable");
-      const sourceInputVersion = sourceRecord.inputVersion;
-      const sourceBodyHash = sourceRecord.source.bodyHash;
+      const sourceInputVersion = sourceRecord.inputVersion, sourceBodyHash = sourceRecord.source.bodyHash;
       const requestDigest = await digest({ channelId, sourceMessageId, actorUserId: input.actorUserId, sourceInputVersion, sourceBodyHash });
-      await queryOne(tx, "routing_command_lock_v1",
-        "SELECT pg_advisory_xact_lock(hashtextextended('routing-command:'||$1||':'||$2,0))", [channelId, commandId]);
+      await queryOne(tx, "routing_command_lock_v1", "SELECT pg_advisory_xact_lock(hashtextextended('routing-command:'||$1||':'||$2,0))", [channelId, commandId]);
       const prior = await readScopedCommandReplay(tx, "runtime_replay_read_v1", {
-        scopeKind: "space", scopeId: channel.spaceId, commandId, commandKind: "routing_preflight_rejections_v1", requestDigest,
-      }, () => new RuntimeControlError("idempotency_mismatch", 409, "command id was reused"), {
-        alternateRequestDigest: legacyRequestDigest,
-        tolerateDigestMismatch: true,
-      });
+        scopeKind: "space", scopeId: channel.spaceId, commandId, commandKind: "routing_preflight_rejections_v1", requestDigest },
+        () => new RuntimeControlError("idempotency_mismatch", 409, "command id was reused"),
+        { alternateRequestDigest: legacyRequestDigest, tolerateDigestMismatch: true });
       if (prior) {
         const priorVersion = typeof prior.sourceInputVersion === "number" ? prior.sourceInputVersion : 1;
         const priorHash = typeof prior.sourceBodyHash === "string" ? prior.sourceBodyHash : undefined;
-        if (priorVersion === sourceInputVersion && (!priorHash || priorHash === sourceBodyHash)) {
-          return { ...prior, reused: true };
-        }
+        if (priorVersion === sourceInputVersion && (!priorHash || priorHash === sourceBodyHash)) return { ...prior, reused: true };
       }
-      const result = { channelId, sourceMessageId, sourceInputVersion, sourceBodyHash, rejected };
-      const at = new Date().toISOString();
+      const res = { channelId, sourceMessageId, sourceInputVersion, sourceBodyHash, rejected }, at = new Date().toISOString();
       await execQuery(tx, "runtime_replay_upsert_v1", `INSERT INTO control.scoped_control_command_replays
         (scope_kind,scope_id,command_id,command_kind,request_digest,result_json,created_at,expires_at)
         VALUES ($1,$2,$3,$4,$5,$6::jsonb,$7,$8)
         ON CONFLICT (scope_kind,scope_id,command_id) DO UPDATE
         SET command_kind=EXCLUDED.command_kind,request_digest=EXCLUDED.request_digest,
             result_json=EXCLUDED.result_json,created_at=EXCLUDED.created_at,expires_at=EXCLUDED.expires_at`,
-        ["space", channel.spaceId, commandId, "routing_preflight_rejections_v1",
-          requestDigest, JSON.stringify(result), at, new Date(Date.parse(at) + REPLAY_TTL_MS).toISOString()]);
-      return result;
+        ["space", channel.spaceId, commandId, "routing_preflight_rejections_v1", requestDigest, JSON.stringify(res), at, new Date(Date.parse(at) + REPLAY_TTL_MS).toISOString()]);
+      return res;
     });
   }
 
   constructor(private readonly database: AuthorityDatabase, _directoryShardId?: string) {
-    if (database.cacheMode !== "disabled") throw new RuntimeControlError(
-      "cached_authority_forbidden", 500, "Runtime authority requires uncached PostgreSQL");
+    if (database.cacheMode !== "disabled") throw new RuntimeControlError("cached_authority_forbidden", 500, "Runtime authority requires uncached PostgreSQL");
     this.channelDirectory = new PostgresChannelSpaceDirectory(database);
     this.entityDirectory = new PostgresEntitySpaceDirectory(database);
-    this.spaces = new WritableSpacePlacements(
-      database,
+    this.spaces = new WritableSpacePlacements(database,
       () => new RuntimeControlError("space_placement_unavailable", 503, "Space placement is unavailable", true),
-      () => new RuntimeControlError("space_not_found", 404, "Space not found"),
-    );
+      () => new RuntimeControlError("space_not_found", 404, "Space not found"));
   }
 
-  /** The writable placement of a Channel's Space; `locate` and `operation` name the two lookups. */
-  private async channelPlacement(requestId: string, channelId: string, locate: string,
-    operation: string): Promise<SpacePlacement> {
+  private async channelPlacement(requestId: string, channelId: string, locate: string, operation: string): Promise<SpacePlacement> {
     const route = await this.channelDirectory.resolve({ requestId, operation: locate }, channelId);
     if (!route) throw new RuntimeControlError("channel_not_found", 404, "Channel not found");
     return this.spaces.resolve(requestId, operation, route.spaceId);
   }
 
-  /** Optional writable placement for an entity (`run` or `instance`), returning `null` when unrouted. */
-  private async optionalEntityPlacement(requestId: string, kind: "run" | "instance", entityId: string,
-    opPrefix: string): Promise<SpacePlacement | null> {
+  private async optionalEntityPlacement(requestId: string, kind: "run" | "instance", entityId: string, opPrefix: string): Promise<SpacePlacement | null> {
     const route = await this.entityDirectory.resolve({ requestId, operation: `${opPrefix}.locate` }, kind, entityId);
     return route ? this.spaces.resolve(requestId, `${opPrefix}.placement`, route.spaceId) : null;
   }
 
-  private async mutationPlacement(
-    commandId: string, kind: string, input: Record<string, unknown>,
-  ): Promise<SpacePlacement> {
-    const channelKinds = new Set(["natural_key_reserve"]);
+  private async mutationPlacement(commandId: string, kind: string, input: Record<string, unknown>): Promise<SpacePlacement> {
     let spaceId: string | null = null;
-    if (channelKinds.has(kind)) {
-      const channelId = text(input.channelId, "channelId", 300);
-      spaceId = (await this.channelDirectory.resolve(
-        { requestId: commandId, operation: "runtime.channel.locate" }, channelId,
-      ))?.spaceId ?? null;
+    if (kind === "natural_key_reserve") {
+      spaceId = (await this.channelDirectory.resolve({ requestId: commandId, operation: "runtime.channel.locate" }, text(input.channelId, "channelId", 300)))?.spaceId ?? null;
     } else {
       const entityKind: EntitySpaceRouteKind = kind === "run_transition" ? "run" : "instance";
-      const entityId = entityKind === "run" ? text(input.runId, "runId", 300)
-        : text(input.instanceId, "instanceId", 300);
-      spaceId = (await this.entityDirectory.resolve(
-        { requestId: commandId, operation: `runtime.${entityKind}.locate` }, entityKind, entityId,
-      ))?.spaceId ?? null;
+      const entityId = entityKind === "run" ? text(input.runId, "runId", 300) : text(input.instanceId, "instanceId", 300);
+      spaceId = (await this.entityDirectory.resolve({ requestId: commandId, operation: `runtime.${entityKind}.locate` }, entityKind, entityId))?.spaceId ?? null;
       if (!spaceId) {
-        const row = await this.database.transaction(
-          { requestId: commandId, operation: `runtime.${entityKind}.locate-legacy` },
-          (tx) => queryOne(tx, "runtime_entity_space_legacy_v1",
-            entityKind === "run"
-              ? `SELECT c.space_id FROM data.runs r JOIN data.channels c ON c.channel_id=r.channel_id WHERE r.run_id=$1 LIMIT 1`
-              : `SELECT c.space_id FROM data.instances i JOIN data.runs r ON r.run_id=i.run_id
-                   JOIN data.channels c ON c.channel_id=r.channel_id WHERE i.instance_id=$1 LIMIT 1`, [entityId]),
-        );
+        const row = await this.database.transaction({ requestId: commandId, operation: `runtime.${entityKind}.locate-legacy` }, (tx) =>
+          queryOne(tx, "runtime_entity_space_legacy_v1", entityKind === "run"
+            ? `SELECT c.space_id FROM data.runs r JOIN data.channels c ON c.channel_id=r.channel_id WHERE r.run_id=$1 LIMIT 1`
+            : `SELECT c.space_id FROM data.instances i JOIN data.runs r ON r.run_id=i.run_id JOIN data.channels c ON c.channel_id=r.channel_id WHERE i.instance_id=$1 LIMIT 1`, [entityId]));
         spaceId = row ? String(row.space_id) : null;
       }
     }
@@ -648,309 +479,157 @@ export class PostgresRuntimeRepository {
     return this.spaces.resolve(commandId, `runtime.${kind}.placement`, spaceId);
   }
 
-  private async publishRuntimeRoute(
-    requestId: string, placement: SpacePlacement, kind: "run" | "instance", entityId: string,
-  ): Promise<void> {
+  private async publishRuntimeRoute(requestId: string, placement: SpacePlacement, kind: "run" | "instance", entityId: string): Promise<void> {
     const source = await runControlCommand(this.database, {
-      context: {
-        requestId, operation: `runtime.${kind}.directory-source`,
-        placement: { spaceId: placement.spaceId, shardId: placement.shardId, placementEpoch: placement.placementEpoch },
-      },
-      singleRead: true,
+      context: { requestId, operation: `runtime.${kind}.directory-source`,
+        placement: { spaceId: placement.spaceId, shardId: placement.shardId, placementEpoch: placement.placementEpoch } }, singleRead: true,
     }, (tx) => queryRequired<QueryResultRow & { entity_version: string | number; route_version: string | number; updated_at: string }>(
       tx, `runtime_${kind}_route_source_v1`, kind === "run"
-        ? `SELECT run.version AS entity_version,head.commit_sequence AS route_version,head.updated_at
-            FROM data.runs run JOIN data.channels channel ON channel.channel_id=run.channel_id
-            JOIN data.space_control_heads head ON head.space_id=channel.space_id
+        ? `SELECT run.version AS entity_version,head.commit_sequence AS route_version,head.updated_at FROM data.runs run
+            JOIN data.channels channel ON channel.channel_id=run.channel_id JOIN data.space_control_heads head ON head.space_id=channel.space_id
             WHERE channel.space_id=$1 AND run.run_id=$2 LIMIT 1`
-        : `SELECT instance.version AS entity_version,head.commit_sequence AS route_version,head.updated_at
-            FROM data.instances instance JOIN data.runs run ON run.run_id=instance.run_id
-            JOIN data.channels channel ON channel.channel_id=run.channel_id
-            JOIN data.space_control_heads head ON head.space_id=channel.space_id
-            WHERE channel.space_id=$1 AND instance.instance_id=$2 LIMIT 1`,
+        : `SELECT instance.version AS entity_version,head.commit_sequence AS route_version,head.updated_at FROM data.instances instance
+            JOIN data.runs run ON run.run_id=instance.run_id JOIN data.channels channel ON channel.channel_id=run.channel_id
+            JOIN data.space_control_heads head ON head.space_id=channel.space_id WHERE channel.space_id=$1 AND instance.instance_id=$2 LIMIT 1`,
       [placement.spaceId, entityId],
       () => new RuntimeControlError("entity_directory_source_incomplete", 503, "Runtime directory source is incomplete", true)));
     await this.entityDirectory.publish({ requestId, operation: `runtime.${kind}.directory-publish` }, {
-      kind, entityId, spaceId: placement.spaceId, shardId: placement.shardId,
-      placementEpoch: placement.placementEpoch, entityVersion: Number(source.entity_version),
-      routeVersion: Number(source.route_version), state: "active", updatedAt: source.updated_at,
-    });
+      kind, entityId, spaceId: placement.spaceId, shardId: placement.shardId, placementEpoch: placement.placementEpoch,
+      entityVersion: Number(source.entity_version), routeVersion: Number(source.route_version), state: "active", updatedAt: source.updated_at });
   }
 
   async mutate(input: Record<string, unknown>): Promise<Record<string, unknown>> {
     const kind = text(input.kind, "kind", 80);
-    if (!new Set(["natural_key_reserve", "run_transition", "instance_handoff_fence", "instance_transition",
-      "instance_connect"]).has(kind)) {
-      throw new RuntimeControlError(
-      "invalid_runtime_request", 400, "runtime command is invalid");
-    }
-    const commandId = text(input.commandId, "commandId", 200);
-    const actorUserId = text(input.actorUserId, "actorUserId", 300);
-    const at = text(input.at, "at", 100);
-    if (!Number.isFinite(Date.parse(at))) throw new RuntimeControlError(
-      "invalid_runtime_request", 400, "at is invalid");
+    if (!isValidRuntimeMutateKind(kind)) throw new RuntimeControlError("invalid_runtime_request", 400, "runtime command is invalid");
+    const commandId = text(input.commandId, "commandId", 200), actorUserId = text(input.actorUserId, "actorUserId", 300), at = text(input.at, "at", 100);
+    if (!Number.isFinite(Date.parse(at))) throw new RuntimeControlError("invalid_runtime_request", 400, "at is invalid");
     const { at: _serverTimestamp, ...request } = input;
     const requestDigest = await digest(request);
     const placement = await this.mutationPlacement(commandId, kind, input);
     const value: Record<string, unknown> = await retryBeforeCommit(() => this.spaces.transaction(commandId, `runtime.${kind}`, placement, async (tx) => {
       const spaceId = placement.spaceId;
-      if (kind === "natural_key_reserve") {
-        const channelId = text(input.channelId, "channelId", 300);
-        if ((await runtimeChannelCapability(
-          tx, channelId, actorUserId, "runtime_new_work"
-        )).spaceId !== spaceId) {
-          throw new RuntimeControlError("conflict", 409, "Channel Space placement changed");
-        }
+      if (kind === "natural_key_reserve" && (await runtimeChannelCapability(tx, text(input.channelId, "channelId", 300), actorUserId, "runtime_new_work")).spaceId !== spaceId) {
+        throw new RuntimeControlError("conflict", 409, "Channel Space placement changed");
       }
       const prior = await replay(tx, spaceId, commandId, kind, requestDigest);
       if (prior) return prior;
       if (kind === "natural_key_reserve") {
-        // A reservation writes no runtime fact, so it advances no commit head.
-        const value = { commandId, kind, reused: false, ...await this.reserveNaturalKey(tx, input, at) };
-        await storeReplay(tx, spaceId, commandId, kind, requestDigest, value, at);
-        return value;
+        const res = { commandId, kind, reused: false, ...await this.reserveNaturalKey(tx, input, at) };
+        await storeReplay(tx, spaceId, commandId, kind, requestDigest, res, at);
+        return res;
       }
       const fresh = kind === "run_transition" ? await this.transitionRun(tx, input, actorUserId, at)
-            : kind === "instance_handoff_fence" ? await this.fenceHandoff(tx, input, actorUserId, at)
-              : kind === "instance_connect" ? await this.connectInstance(tx, input, actorUserId, at)
-                : await this.transitionInstance(tx, input, actorUserId, at);
+        : kind === "instance_handoff_fence" ? await this.fenceHandoff(tx, input, actorUserId, at)
+        : kind === "instance_connect" ? await this.connectInstance(tx, input, actorUserId, at)
+        : await this.transitionInstance(tx, input, actorUserId, at);
       if ("deferred" in fresh && fresh.deferred === true) return fresh;
-      const value = { commandId, kind, reused: false, ...fresh };
-      await commitRuntime(tx, spaceId, value, at);
-      await storeReplay(tx, spaceId, commandId, kind, requestDigest, value, at);
-      return value;
+      const res = { commandId, kind, reused: false, ...fresh };
+      await commitRuntime(tx, spaceId, res, at);
+      await storeReplay(tx, spaceId, commandId, kind, requestDigest, res, at);
+      return res;
     }), { lockTimeout: true });
-    const runId = typeof value.runId === "string" ? value.runId
-      : kind === "run_transition" ? text(input.runId, "runId", 300) : null;
-    const instanceId = typeof value.instanceId === "string" ? value.instanceId
-      : kind === "instance_handoff_fence" || kind === "instance_transition" ||
-          kind === "instance_connect"
-        ? text(input.instanceId, "instanceId", 300) : null;
+    const routeTargets = resolveMutateRouteTargets(kind);
     if (kind === "natural_key_reserve") return value;
+    const runId = typeof value.runId === "string" ? value.runId : routeTargets.publish_run ? text(input.runId, "runId", 300) : null;
+    const instanceId = typeof value.instanceId === "string" ? value.instanceId : routeTargets.publish_instance ? text(input.instanceId, "instanceId", 300) : null;
     if (runId) await this.publishRuntimeRoute(commandId, placement, "run", runId);
     if (instanceId) await this.publishRuntimeRoute(commandId, placement, "instance", instanceId);
     return value;
   }
 
-  /**
-   * An Agent message header's tags are stamped from this row by the very
-   * transaction that authorizes the message, so the Worker serving the REST
-   * send path never has to call the Runtime cell to learn them.
-   *
-   * Presentation is display state, not a lifecycle transition: it bumps no
-   * instance version, writes no command replay and publishes no route.
-   *
-   * A connection orders its own reports. With `expectedVersion` (the version
-   * its connect claimed), `runId` and `presenceSequence` (its report count),
-   * a report is written only while the row still holds that version and Run
-   * and no later report of the same version has been: a predecessor socket,
-   * or a report overtaken by a newer one, is refused (`recorded: false`). The
-   * row then carries `presenceVersion`/`presenceSequence`, so every read
-   * orders it against live reports by the same revision (version, sequence).
-   * Without the three fields a write is unordered: it stores no sequence, and
-   * is refused once an ordered report holds the row's current version, so a
-   * connection that cannot order its reports never overwrites one that does.
-   *
-   * `status` is the live phase (online, busy or idle) the Instance reported
-   * with this presentation. It only moves between live statuses: whether an
-   * Instance is live at all stays the lifecycle's to decide.
-   */
   async recordInstancePresentation(input: {
-    requestId: string;
-    actorUserId: string;
-    spaceId: string;
-    instanceId: string;
-    presentation: Record<string, unknown> | null;
-    status?: string;
-    expectedVersion?: number;
-    runId?: string;
-    presenceSequence?: number;
-    /** Whether this presentation write carries a fresh provider quota reading to observe (default true). */
-    observeQuota?: boolean;
-    at: string;
-  }): Promise<{ instanceId: string; recorded: boolean; registration?: { ownerUserId: string; machineId: string; harness: string };
-    record?: AgentInstanceRecord }> {
-    const requestId = text(input.requestId, "requestId", 200);
-    const spaceId = text(input.spaceId, "spaceId", 300);
-    const instanceId = text(input.instanceId, "instanceId", 300);
-    const at = text(input.at, "at", 100);
-    if (!Number.isFinite(Date.parse(at))) throw new RuntimeControlError(
-      "invalid_runtime_request", 400, "at is invalid");
-    if (input.status !== undefined && !isLiveAgentStatus(input.status)) throw new RuntimeControlError(
-      "invalid_runtime_request", 400, "status is invalid");
-    const ordering = [input.expectedVersion, input.runId, input.presenceSequence];
-    if (ordering.some((value) => value !== undefined) && ordering.some((value) => value === undefined)) {
-      throw new RuntimeControlError("invalid_runtime_request", 400,
-        "An ordered presentation needs expectedVersion, runId and presenceSequence together");
-    }
-    const ordered = input.expectedVersion !== undefined ? {
-      version: integer(input.expectedVersion, "expectedVersion", 1),
-      runId: text(input.runId, "runId", 300),
-      sequence: integer(input.presenceSequence, "presenceSequence", 1),
-    } : undefined;
-    const reported = input.presentation === null ||
-        input.presentation === undefined ||
-        Object.keys(input.presentation).length === 0
-      ? null
-      : input.presentation;
-    // The ordering keys are the row's to stamp, never the reporter's.
-    const { presenceVersion: _version, presenceSequence: _sequence, ...rest } = reported ?? {};
+    requestId: string; actorUserId: string; spaceId: string; instanceId: string;
+    presentation: Record<string, unknown> | null; status?: string; expectedVersion?: number; runId?: string;
+    presenceSequence?: number; observeQuota?: boolean; at: string;
+  }): Promise<{ instanceId: string; recorded: boolean; registration?: { ownerUserId: string; machineId: string; harness: string }; record?: AgentInstanceRecord }> {
+    const requestId = text(input.requestId, "requestId", 200), spaceId = text(input.spaceId, "spaceId", 300);
+    const instanceId = text(input.instanceId, "instanceId", 300), at = text(input.at, "at", 100);
+    assertRuntimeCheck(validatePresentationWriteInput(
+      Number.isFinite(Date.parse(at)), input.status !== undefined, input.status !== undefined && isLiveAgentStatus(input.status),
+      input.expectedVersion !== undefined, input.runId !== undefined, input.presenceSequence !== undefined,
+    ));
+    const ordered = input.expectedVersion !== undefined
+      ? { version: integer(input.expectedVersion, "expectedVersion", 1), runId: text(input.runId, "runId", 300), sequence: integer(input.presenceSequence, "presenceSequence", 1) }
+      : undefined;
+    const reported = input.presentation && Object.keys(input.presentation).length > 0 ? input.presentation : null;
+    const { presenceVersion: _v, presenceSequence: _s, ...rest } = reported ?? {};
     const presentation = reported === null ? null : rest;
     const placement = await this.spaces.resolve(requestId, "runtime.instance.presentation", spaceId);
-    // HUB-FD: 55P03 aborts this database-only write before COMMIT and releases
-    // the Instance row lock, so one fresh session may run it again. HUB-HW:
-    // if COMMIT's reply is lost, reconcile with a lock-free single_read:
-    // - zero-row no-ops return cleanly without touching the DB again;
-    // - exact xmin proves this transaction committed (never rerun);
-    // - ordered writes superseded by a newer version/run/presenceSequence
-    //   return recorded=false without overwriting newer state;
-    // - ordered writes mathematically proved rolled back (same version & run,
-    //   presenceVersion/presenceSequence still behind this monotonic sequence)
-    //   retry once on a fresh checkout under the same monotonic WHERE fence.
     const txContext = { requestId, operation: "runtime.instance.presentation", placement };
-    const presentationJson = presentation === null
-      ? null
-      : JSON.stringify({ ...presentation, usage: localLlmUsage(presentation.usage as import("@xmatrix/protocol").LlmUsage | undefined) });
+    const presentationJson = presentation === null ? null : JSON.stringify({ ...presentation, usage: localLlmUsage(presentation.usage as import("@xmatrix/protocol").LlmUsage | undefined) });
     const actor = text(input.actorUserId, "actorUserId", 300);
     let lastAttempt: { rows: readonly QueryResultRow[]; record: AgentInstanceRecord | undefined } | undefined;
     const runPresentationTx = () => runControlCommand(this.database, { context: txContext }, async (tx) => {
       lastAttempt = undefined;
       const rows = await tx.query<QueryResultRow>({
         name: "runtime_instance_presentation_v6",
-        // Hibernation omits the runtime catalogs from live presentation.
-        // Omission is not a withdrawal; only an explicit catalog field replaces
-        // the durable observation, including an empty list that clears it.
         text: `UPDATE data.instances SET presentation_json=${RETAINED_INSTANCE_CATALOGS.map(([key, observedAt]) =>
             `CASE WHEN NOT (COALESCE($2::jsonb,'{}'::jsonb) ? '${key}')
-              THEN jsonb_strip_nulls(jsonb_build_object('${key}',presentation_json->'${key}'${observedAt
-                ? `,'${observedAt}',presentation_json->'${observedAt}'` : ""})) ELSE '{}'::jsonb END || `).join("")}COALESCE($2::jsonb,'{}'::jsonb) ||
-            CASE WHEN $6::bigint IS NULL THEN '{}'::jsonb
-              ELSE jsonb_build_object('presenceVersion',$6::bigint,'presenceSequence',$8::bigint) END,updated_at=$3,
+              THEN jsonb_strip_nulls(jsonb_build_object('${key}',presentation_json->'${key}'${observedAt ? `,'${observedAt}',presentation_json->'${observedAt}'` : ""})) ELSE '{}'::jsonb END || `).join("")}COALESCE($2::jsonb,'{}'::jsonb) ||
+            CASE WHEN $6::bigint IS NULL THEN '{}'::jsonb ELSE jsonb_build_object('presenceVersion',$6::bigint,'presenceSequence',$8::bigint) END,updated_at=$3,
             status=CASE WHEN $4::text IS NOT NULL AND status IN (${LIVE_AGENT_STATUS_SQL}) THEN $4::text ELSE status END
-          WHERE instance_id=$1 AND EXISTS (SELECT 1 FROM data.runs r
-            WHERE r.run_id=data.instances.run_id AND r.owner_user_id=$5)
-            AND CASE WHEN $6::bigint IS NULL
-              THEN presentation_json->'presenceVersion' IS DISTINCT FROM to_jsonb(version)
+          WHERE instance_id=$1 AND EXISTS (SELECT 1 FROM data.runs r WHERE r.run_id=data.instances.run_id AND r.owner_user_id=$5)
+            AND CASE WHEN $6::bigint IS NULL THEN presentation_json->'presenceVersion' IS DISTINCT FROM to_jsonb(version)
               ELSE version=$6::bigint AND run_id=$7::text
-                AND (presentation_json->'presenceVersion' IS DISTINCT FROM to_jsonb($6::bigint)
-                  OR COALESCE((presentation_json->>'presenceSequence')::bigint,0)<$8::bigint) END
+                AND (presentation_json->'presenceVersion' IS DISTINCT FROM to_jsonb($6::bigint) OR COALESCE((presentation_json->>'presenceSequence')::bigint,0)<$8::bigint) END
           RETURNING instance_id,run_id,channel_id,xmin::text AS written_version`,
-        values: [instanceId, presentationJson, at, input.status ?? null, actor,
-          ordered?.version ?? null, ordered?.runId ?? null, ordered?.sequence ?? null],
-        maxRows: 1,
-      });
-      // What this report made the Instance, read back by the one projection
-      // every read uses: whoever relays it shows exactly what a read would.
-      const record = rows[0] && ordered
-        ? (await loadAgentInstanceRecordsById(tx, spaceId, [String(rows[0].channel_id)], [instanceId])).records[0]
-        : undefined;
-      const attempt = { rows, record };
-      lastAttempt = attempt;
-      return attempt;
+        values: [instanceId, presentationJson, at, input.status ?? null, actor, ordered?.version ?? null, ordered?.runId ?? null, ordered?.sequence ?? null], maxRows: 1 });
+      const record = rows[0] && ordered ? (await loadAgentInstanceRecordsById(tx, spaceId, [String(rows[0].channel_id)], [instanceId])).records[0] : undefined;
+      lastAttempt = { rows, record };
+      return lastAttempt;
     });
     let written: { rows: readonly QueryResultRow[]; record: AgentInstanceRecord | undefined };
-    try {
-      written = await runPresentationTx();
-    } catch (error) {
+    try { written = await runPresentationTx(); } catch (error) {
       if (!(error instanceof DatabaseCommitUnknownError) || !lastAttempt) throw error;
-      if (lastAttempt.rows.length === 0) {
-        written = lastAttempt;
-      } else {
+      if (lastAttempt.rows.length === 0) { written = lastAttempt; } else {
         const writtenVersion = String(lastAttempt.rows[0]!.written_version);
-        const reconcileContext = {
-          ...txContext, operation: `${txContext.operation}.reconcile`, statement: "single_read" as const,
-        };
+        const reconcileContext = { ...txContext, operation: `${txContext.operation}.reconcile`, statement: "single_read" as const };
         if (!ordered) {
           let confirmed = false;
           try {
-            const [row] = await runControlCommand(this.database, { context: reconcileContext }, tx => tx.query<{ confirmed: boolean }>({
+            const [row] = await runControlCommand(this.database, { context: reconcileContext }, (tx) => tx.query<{ confirmed: boolean }>({
               name: "runtime_instance_presentation_confirm_v1",
-              text: `SELECT TRUE AS confirmed FROM data.instances WHERE instance_id=$1 AND xmin::text=$2`,
-              values: [instanceId, writtenVersion], maxRows: 1,
-            }));
+              text: `SELECT TRUE AS confirmed FROM data.instances WHERE instance_id=$1 AND xmin::text=$2`, values: [instanceId, writtenVersion], maxRows: 1 }));
             confirmed = row?.confirmed === true;
-          } catch (readError) {
-            linkDatabaseFailures(error, error, readError);
-          }
+          } catch (readError) { linkDatabaseFailures(error, error, readError); }
           if (!confirmed) throw error;
           written = lastAttempt;
         } else {
           let reconciled: { exact_xmin?: boolean; superseded_or_applied?: boolean; rolled_back?: boolean } | undefined;
           try {
-            const [row] = await runControlCommand(this.database, { context: reconcileContext }, tx => tx.query<QueryResultRow>({
+            const [row] = await runControlCommand(this.database, { context: reconcileContext }, (tx) => tx.query<QueryResultRow>({
               name: "runtime_instance_presentation_reconcile_v1",
-              text: `SELECT
-                xmin::text = $2 AS exact_xmin,
-                (
-                  version > $3::bigint
-                  OR run_id IS DISTINCT FROM $4::text
-                  OR (
-                    version = $3::bigint
-                    AND presentation_json->'presenceVersion' = to_jsonb($3::bigint)
-                    AND COALESCE((presentation_json->>'presenceSequence')::bigint, 0) >= $5::bigint
-                  )
-                ) AS superseded_or_applied,
-                (
-                  version = $3::bigint
-                  AND run_id = $4::text
-                  AND (
-                    presentation_json->'presenceVersion' IS DISTINCT FROM to_jsonb($3::bigint)
-                    OR COALESCE((presentation_json->>'presenceSequence')::bigint, 0) < $5::bigint
-                  )
-                ) AS rolled_back
-              FROM data.instances
-              WHERE instance_id = $1
-              LIMIT 1`,
-              values: [instanceId, writtenVersion, ordered.version, ordered.runId, ordered.sequence],
-              maxRows: 1,
-            }));
+              text: `SELECT xmin::text = $2 AS exact_xmin,
+                (version > $3::bigint OR run_id IS DISTINCT FROM $4::text OR (version = $3::bigint AND presentation_json->'presenceVersion' = to_jsonb($3::bigint) AND COALESCE((presentation_json->>'presenceSequence')::bigint, 0) >= $5::bigint)) AS superseded_or_applied,
+                (version = $3::bigint AND run_id = $4::text AND (presentation_json->'presenceVersion' IS DISTINCT FROM to_jsonb($3::bigint) OR COALESCE((presentation_json->>'presenceSequence')::bigint, 0) < $5::bigint)) AS rolled_back
+              FROM data.instances WHERE instance_id = $1 LIMIT 1`,
+              values: [instanceId, writtenVersion, ordered.version, ordered.runId, ordered.sequence], maxRows: 1 }));
             reconciled = row as typeof reconciled;
-          } catch (readError) {
-            linkDatabaseFailures(error, error, readError);
-            throw error;
-          }
-          if (reconciled?.exact_xmin === true) {
-            written = lastAttempt;
-          } else if (reconciled?.superseded_or_applied === true) {
-            written = { rows: [], record: undefined };
-          } else if (reconciled?.rolled_back === true) {
-            try {
-              written = await runPresentationTx();
-            } catch (retryError) {
-              linkDatabaseFailures(retryError, error);
-              throw retryError;
-            }
-          } else {
-            throw error;
-          }
+          } catch (readError) { linkDatabaseFailures(error, error, readError); throw error; }
+          const recPlan = decidePresentationReconcile(reconciled?.exact_xmin === true, reconciled?.superseded_or_applied === true, reconciled?.rolled_back === true);
+          if (recPlan.action === "keep") written = lastAttempt;
+          else if (recPlan.action === "noop") written = { rows: [], record: undefined };
+          else if (recPlan.action === "retry") {
+            try { written = await runPresentationTx(); } catch (retryError) { linkDatabaseFailures(retryError, error); throw retryError; }
+          } else throw error;
         }
       }
     }
     const { rows, record } = written;
-    // Lock-free: this read must not wait on the Instance row the write just released.
     let key: QueryResultRow | undefined;
     if (input.observeQuota !== false && rows[0] && input.presentation?.usage) {
       try {
-        key = await this.database.transaction({
-          requestId, operation: "runtime.instance.quota-binding", statement: "single_read",
-          placement: { spaceId, shardId: placement.shardId, placementEpoch: placement.placementEpoch },
-        }, (tx) => queryOne(tx, "runtime_instance_quota_binding_v1", `SELECT b.owner_user_id,b.machine_id,b.harness
-            FROM data.run_agent_registrations b WHERE b.run_id=$1 AND b.space_id=$2`, [rows[0]!.run_id, spaceId]));
-      } catch (error) {
-        if (!presentationQuotaFollowUpOutage(error)) throw error;
-      }
+        key = await this.database.transaction({ requestId, operation: "runtime.instance.quota-binding", statement: "single_read",
+          placement: { spaceId, shardId: placement.shardId, placementEpoch: placement.placementEpoch } }, (tx) =>
+          queryOne(tx, "runtime_instance_quota_binding_v1", `SELECT b.owner_user_id,b.machine_id,b.harness FROM data.run_agent_registrations b WHERE b.run_id=$1 AND b.space_id=$2`, [rows[0]!.run_id, spaceId]));
+      } catch (error) { if (!presentationQuotaFollowUpOutage(error)) throw error; }
     }
-    return compact({
-      instanceId, recorded: rows.length > 0,
-      registration: key ? { ownerUserId: String(key.owner_user_id), machineId: String(key.machine_id), harness: String(key.harness) } : undefined,
-      record,
-    });
+    return compact({ instanceId, recorded: rows.length > 0,
+      registration: key ? { ownerUserId: String(key.owner_user_id), machineId: String(key.machine_id), harness: String(key.harness) } : undefined, record });
   }
 
   private async transitionRun(tx: DatabaseTransaction, input: Record<string, unknown>, actorUserId: string, at: string) {
-    const runId = text(input.runId, "runId", 300);
-    const expected = integer(input.expectedVersion, "expectedVersion", 1);
-    const status = runStatus(input.status);
+    const runId = text(input.runId, "runId", 300), expected = integer(input.expectedVersion, "expectedVersion", 1), status = runStatus(input.status);
     const current = await queryRequired(tx, "runtime_run_transition_lock_v1", `SELECT r.owner_user_id,r.status,r.version,i.instance_id
       FROM data.runs r LEFT JOIN data.instances i ON i.run_id=r.run_id WHERE r.run_id=$1 FOR UPDATE OF r`,
       [runId], () => new RuntimeControlError("not_found", 404, "Run not found"));
@@ -959,238 +638,142 @@ export class PostgresRuntimeRepository {
       throw new RuntimeControlError("conflict", 409, "Run transition conflicts with current state");
     }
     const terminal = isTerminalRunStatus(status) ? at : null;
-    await execQuery(tx, "runtime_run_transition_v1", `UPDATE data.runs SET status=$1,
-      version=$2,metadata_json=COALESCE($3::jsonb,metadata_json),updated_at=$4,finished_at=$5
+    await execQuery(tx, "runtime_run_transition_v1", `UPDATE data.runs SET status=$1, version=$2, metadata_json=COALESCE($3::jsonb,metadata_json), updated_at=$4, finished_at=$5
       WHERE run_id=$6 AND owner_user_id=$7 AND version=$8 AND status=$9`, [status, expected + 1,
-      input.metadata === undefined ? null : JSON.stringify(hostnameMetadata(record(input.metadata, "metadata"))),
-      at, terminal, runId, actorUserId, expected, current.status]);
+      input.metadata === undefined ? null : JSON.stringify(hostnameMetadata(record(input.metadata, "metadata"))), at, terminal, runId, actorUserId, expected, current.status]);
     if (terminal) await expireInstanceTraceAccess(tx, current.instance_id, at);
     return result(runId, expected + 1);
   }
 
   private async reserveNaturalKey(tx: DatabaseTransaction, input: Record<string, unknown>, at: string) {
     const scope = text(input.scope, "scope", 20);
-    if (scope !== "instance" && scope !== "run") throw new RuntimeControlError(
-      "invalid_runtime_request", 400, "scope is invalid");
+    if (scope !== "instance" && scope !== "run") throw new RuntimeControlError("invalid_runtime_request", 400, "scope is invalid");
     try {
-      const reservation = await reserveNaturalKey(tx, { creationKey: text(input.creationKey, "creationKey", 300),
-        channelId: text(input.channelId, "channelId", 300), scope, at,
+      const reservation = await reserveNaturalKey(tx, { creationKey: text(input.creationKey, "creationKey", 300), channelId: text(input.channelId, "channelId", 300), scope, at,
         ...(scope === "run" ? { channelInstanceId: integer(input.channelInstanceId, "channelInstanceId", 1) } : {}) });
       return { runId: reservation.runId, runOrdinal: reservation.runOrdinal,
-        ...(reservation.instanceId ? { instanceId: reservation.instanceId,
-          channelInstanceId: reservation.channelInstanceId } : {}) };
+        ...(reservation.instanceId ? { instanceId: reservation.instanceId, channelInstanceId: reservation.channelInstanceId } : {}) };
     } catch (error) {
       if (error instanceof NaturalKeyError) throw new RuntimeControlError(
-        error.code === "natural_key_instance_missing" ? "not_found" : "conflict",
-        error.code === "natural_key_instance_missing" ? 404 : 409, error.code);
+        error.code === "natural_key_instance_missing" ? "not_found" : "conflict", error.code === "natural_key_instance_missing" ? 404 : 409, error.code);
       throw error;
     }
   }
 
-  private async fenceHandoff(tx: DatabaseTransaction, input: Record<string, unknown>, actorUserId: string,
-    at: string) {
-    const instanceId = text(input.instanceId, "instanceId", 300);
-    const runId = text(input.runId, "runId", 300);
-    const current = ownedInstanceRow(await queryOne(tx, "runtime_handoff_lock_v1", `SELECT
-      r.owner_user_id,r.version AS run_version,r.metadata_json FROM data.instances i
-      JOIN data.runs r ON r.run_id=i.run_id WHERE i.instance_id=$1 AND r.run_id=$2 FOR UPDATE OF r`,
-      [instanceId, runId]), actorUserId);
-    const body = metadata(current);
-    if (body.instanceDeletion !== undefined) throw new RuntimeControlError("conflict", 409,
-      "Agent Instance already has a delete fence");
-    const existing = body.instanceHandoff as Record<string, unknown> | undefined;
-    if (existing) {
-      if (existing.sourceMessageId === input.sourceMessageId &&
-          existing.successorInstanceId === input.successorInstanceId) return result(instanceId, Number(current.run_version));
-      throw new RuntimeControlError("conflict", 409, "Agent Instance was already handed off");
-    }
-    body.instanceHandoff = { schemaVersion: 1, instanceId, runId,
-      successorInstanceId: text(input.successorInstanceId, "successorInstanceId", 300),
-      sourceMessageId: text(input.sourceMessageId, "sourceMessageId", 300),
-      reason: text(input.reason, "reason", 600), transferredAt: at };
-    await execQuery(tx, "runtime_handoff_fence_v1", `UPDATE data.runs SET metadata_json=$1::jsonb,
-      version=version+1,updated_at=$2 WHERE run_id=$3 AND owner_user_id=$4 AND version=$5`,
-      [JSON.stringify(hostnameMetadata(body)), at, runId, actorUserId, current.run_version]);
+  private async fenceHandoff(tx: DatabaseTransaction, input: Record<string, unknown>, actorUserId: string, at: string) {
+    const instanceId = text(input.instanceId, "instanceId", 300), runId = text(input.runId, "runId", 300);
+    const current = ownedInstanceRow(await queryOne(tx, "runtime_handoff_lock_v1", `SELECT r.owner_user_id,r.version AS run_version,r.metadata_json
+      FROM data.instances i JOIN data.runs r ON r.run_id=i.run_id WHERE i.instance_id=$1 AND r.run_id=$2 FOR UPDATE OF r`, [instanceId, runId]), actorUserId);
+    const body = metadata(current), existing = body.instanceHandoff as Record<string, unknown> | undefined;
+    const plan = planHandoffFence(body.instanceDeletion !== undefined, Boolean(existing),
+      Boolean(existing && existing.sourceMessageId === input.sourceMessageId && existing.successorInstanceId === input.successorInstanceId));
+    assertRuntimeCheck(plan);
+    if (plan.error_code === "idempotent") return result(instanceId, Number(current.run_version));
+    body.instanceHandoff = { schemaVersion: 1, instanceId, runId, successorInstanceId: text(input.successorInstanceId, "successorInstanceId", 300),
+      sourceMessageId: text(input.sourceMessageId, "sourceMessageId", 300), reason: text(input.reason, "reason", 600), transferredAt: at };
+    await execQuery(tx, "runtime_handoff_fence_v1", `UPDATE data.runs SET metadata_json=$1::jsonb, version=version+1, updated_at=$2
+      WHERE run_id=$3 AND owner_user_id=$4 AND version=$5`, [JSON.stringify(hostnameMetadata(body)), at, runId, actorUserId, current.run_version]);
     return result(instanceId, Number(current.run_version) + 1);
   }
 
-  private async transitionInstance(tx: DatabaseTransaction, input: Record<string, unknown>,
-    actorUserId: string, at: string) {
-    const instanceId = text(input.instanceId, "instanceId", 300);
-    const expected = integer(input.expectedVersion, "expectedVersion", 1);
-    const status = instanceStatus(input.status);
+  private async transitionInstance(tx: DatabaseTransaction, input: Record<string, unknown>, actorUserId: string, at: string) {
+    const instanceId = text(input.instanceId, "instanceId", 300), expected = integer(input.expectedVersion, "expectedVersion", 1), status = instanceStatus(input.status);
     const current = ownedInstanceRow(await queryOne(tx, "runtime_instance_transition_lock_v1", `SELECT
-      r.owner_user_id,i.version,i.status,i.run_id,r.status AS run_status,r.version AS run_version,
-      r.metadata_json AS run_metadata_json FROM data.instances i JOIN data.runs r ON r.run_id=i.run_id
-      WHERE i.instance_id=$1 FOR UPDATE OF i,r`, [instanceId]), actorUserId);
-    if (Number(current.version) !== expected) throw new RuntimeControlError("conflict", 409, "Instance version changed");
+      r.owner_user_id,i.version,i.status,i.run_id,r.status AS run_status,r.version AS run_version,r.metadata_json AS run_metadata_json
+      FROM data.instances i JOIN data.runs r ON r.run_id=i.run_id WHERE i.instance_id=$1 FOR UPDATE OF i,r`, [instanceId]), actorUserId);
     const expectedRunId = input.expectedRunId === undefined ? undefined : text(input.expectedRunId, "expectedRunId", 300);
-    if (expectedRunId && current.run_id !== expectedRunId) throw new RuntimeControlError(
-      "conflict", 409, "Instance no longer belongs to the expected Run");
     const body = metadata(current, "run_metadata_json");
-    const deletion = body.instanceDeletion && typeof body.instanceDeletion === "object"
-      ? body.instanceDeletion as Record<string, unknown> : undefined;
-    const deletePhase = input.deletePhase;
-    const terminalRunFence = input.terminal === true && status === "offline" && deletePhase === undefined;
-    const hasDeleteField = deletePhase !== undefined || input.expectedRunId !== undefined && !terminalRunFence ||
-      input.deleteControlId !== undefined;
-    if (hasDeleteField && ((deletePhase !== "prepare" && deletePhase !== "commit") ||
-        typeof input.expectedRunId !== "string" || typeof input.deleteControlId !== "string" ||
-        deletePhase === "prepare" && input.terminal !== undefined ||
-        deletePhase === "commit" && input.terminal !== true)) throw new RuntimeControlError(
-      "invalid_runtime_request", 400,
-      "Instance delete transition requires an exact phase, Run, control intent, and terminal contract");
-    if (deletePhase !== undefined && deletePhase !== "prepare" && deletePhase !== "commit") {
-      throw new RuntimeControlError("invalid_runtime_request", 400, "deletePhase is invalid");
-    }
-    if (body.instanceDeletion !== undefined && deletePhase === undefined) throw new RuntimeControlError(
-      "conflict", 409, "A deleted or deleting Instance cannot transition");
-    if (deletePhase === "prepare") {
-      const fencedRunId = text(expectedRunId, "expectedRunId", 300);
-      // A live Instance moves between online, busy and idle with every turn
-      // (see recordInstancePresentation); that is not a change this fence guards.
-      const sameLifecycle = status === current.status ||
-        (isLiveAgentStatus(status) && isLiveAgentStatus(current.status));
-      if (!sameLifecycle || deletion) throw new RuntimeControlError("conflict", 409,
-        "Instance changed before delete fencing");
-      const controlId = text(input.deleteControlId, "deleteControlId", 300);
-      body.instanceDeletion = { schemaVersion: 1, state: "pending", instanceId,
-        runId: fencedRunId, controlId, requestedAt: at };
-      await execQuery(tx, "runtime_instance_delete_prepare_v1", `UPDATE data.instances SET
-        version=version+1,updated_at=$1 WHERE instance_id=$2 AND run_id=$3 AND version=$4 AND status=$5`,
-        [at, instanceId, fencedRunId, expected, current.status]);
-      await execQuery(tx, "runtime_instance_delete_run_fence_v1", `UPDATE data.runs SET
-        metadata_json=$1::jsonb,version=version+1,updated_at=$2 WHERE run_id=$3 AND owner_user_id=$4 AND version=$5`,
-        [JSON.stringify(hostnameMetadata(body)), at, fencedRunId, actorUserId, current.run_version]);
+    const deletion = body.instanceDeletion && typeof body.instanceDeletion === "object" ? body.instanceDeletion as Record<string, unknown> : undefined;
+    const deletePhase = typeof input.deletePhase === "string" ? input.deletePhase : "";
+    const commitMatches = Boolean(deletion && deletion.schemaVersion === 1 && deletion.state === "pending" &&
+      deletion.instanceId === instanceId && deletion.runId === expectedRunId && deletion.controlId === input.deleteControlId);
+    const plan = planInstanceTransition(
+      Number(current.version) === expected, !expectedRunId || current.run_id === expectedRunId,
+      input.expectedRunId !== undefined, typeof input.expectedRunId === "string",
+      input.deletePhase !== undefined, deletePhase, input.deleteControlId !== undefined, typeof input.deleteControlId === "string",
+      input.terminal !== undefined, input.terminal === true, status, String(current.status),
+      isLiveAgentStatus(status), isLiveAgentStatus(current.status), isActiveRunStatus(current.run_status),
+      body.instanceDeletion !== undefined, commitMatches,
+    );
+    assertRuntimeCheck(plan);
+    if (plan.action === "prepare") {
+      const fencedRunId = text(expectedRunId, "expectedRunId", 300), controlId = text(input.deleteControlId, "deleteControlId", 300);
+      body.instanceDeletion = { schemaVersion: 1, state: "pending", instanceId, runId: fencedRunId, controlId, requestedAt: at };
+      await execQuery(tx, "runtime_instance_delete_prepare_v1", `UPDATE data.instances SET version=version+1,updated_at=$1
+        WHERE instance_id=$2 AND run_id=$3 AND version=$4 AND status=$5`, [at, instanceId, fencedRunId, expected, current.status]);
+      await execQuery(tx, "runtime_instance_delete_run_fence_v1", `UPDATE data.runs SET metadata_json=$1::jsonb,version=version+1,updated_at=$2
+        WHERE run_id=$3 AND owner_user_id=$4 AND version=$5`, [JSON.stringify(hostnameMetadata(body)), at, fencedRunId, actorUserId, current.run_version]);
       return result(instanceId, expected + 1);
     }
-    const commitRunId = deletePhase === "commit" ? text(expectedRunId, "expectedRunId", 300) : undefined;
-    if (deletePhase === "commit" && (!deletion || deletion.schemaVersion !== 1 ||
-        deletion.state !== "pending" || deletion.instanceId !== instanceId ||
-        deletion.runId !== commitRunId || deletion.controlId !== input.deleteControlId)) {
-      throw new RuntimeControlError("conflict", 409, "Instance delete commit does not match its fence");
-    }
-    const terminal = input.terminal === true;
-    if (terminal && status !== "offline") throw new RuntimeControlError(
-      "invalid_runtime_request", 400, "Terminal Instance status must be offline");
-    if (!terminal && status !== "offline" &&
-        !isActiveRunStatus(current.run_status)) {
-      throw new RuntimeControlError("conflict", 409, "A terminal Run cannot resume an Instance");
-    }
-    if (!terminal && current.status === status) throw new RuntimeControlError("conflict", 409,
-      "Instance transition does not change status");
     await execQuery(tx, "runtime_instance_transition_v2", `UPDATE data.instances SET
       status=$1,rest_state=CASE WHEN $1='offline' THEN rest_state END,version=version+1,updated_at=$2
-      WHERE instance_id=$3 AND run_id=$4 AND version=$5 AND status=$6`,
-      [status, at, instanceId, current.run_id, expected, current.status]);
-    const liveRun = isActiveRunStatus(current.run_status);
-    if (deletePhase === "commit") {
+      WHERE instance_id=$3 AND run_id=$4 AND version=$5 AND status=$6`, [status, at, instanceId, current.run_id, expected, current.status]);
+    if (plan.action === "commit") {
       body.instanceDeletion = { ...deletion, state: "deleted", completedAt: at };
       await execQuery(tx, "runtime_instance_delete_commit_v1", `UPDATE data.runs SET
-        status=$1,version=version+1,metadata_json=$2::jsonb,updated_at=$3,
-        finished_at=CASE WHEN $4 THEN $3 ELSE finished_at END
+        status=$1,version=version+1,metadata_json=$2::jsonb,updated_at=$3, finished_at=CASE WHEN $4 THEN $3 ELSE finished_at END
         WHERE run_id=$5 AND owner_user_id=$6 AND version=$7 AND status=$8`,
-        [liveRun ? "stopped" : current.run_status, JSON.stringify(hostnameMetadata(body)), at, liveRun,
-          current.run_id, actorUserId, current.run_version, current.run_status]);
-    } else if (terminal && liveRun) {
-      await execQuery(tx, "runtime_instance_terminal_run_v1", `UPDATE data.runs SET
-        status='stopped',version=version+1,updated_at=$1,finished_at=$1
-        WHERE run_id=$2 AND owner_user_id=$3 AND version=$4 AND status=$5`,
-        [at, current.run_id, actorUserId, current.run_version, current.run_status]);
+        [plan.live_run ? "stopped" : current.run_status, JSON.stringify(hostnameMetadata(body)), at, plan.live_run, current.run_id, actorUserId, current.run_version, current.run_status]);
+    } else if (input.terminal === true && plan.live_run) {
+      await execQuery(tx, "runtime_instance_terminal_run_v1", `UPDATE data.runs SET status='stopped',version=version+1,updated_at=$1,finished_at=$1
+        WHERE run_id=$2 AND owner_user_id=$3 AND version=$4 AND status=$5`, [at, current.run_id, actorUserId, current.run_version, current.run_status]);
     }
-    if (deletePhase === "commit" || terminal) await expireInstanceTraceAccess(tx, instanceId, at);
+    if (plan.expire_trace) await expireInstanceTraceAccess(tx, instanceId, at);
     return result(instanceId, expected + 1);
   }
 
-  private async connectInstance(tx: DatabaseTransaction, input: Record<string, unknown>,
-    actorUserId: string, at: string) {
+  private async connectInstance(tx: DatabaseTransaction, input: Record<string, unknown>, actorUserId: string, at: string) {
     const instanceId = text(input.instanceId, "instanceId", 300);
     const discovered = ownedInstanceRow(await queryOne(tx, "runtime_instance_connect_channel_v1",
-      `SELECT run.channel_id,run.owner_user_id FROM data.instances instance
-       JOIN data.runs run ON run.run_id=instance.run_id WHERE instance.instance_id=$1`, [instanceId]), actorUserId);
-    // Discover without holding the Run, then order behind the Channel exactly
-    // as stops and appends do. Admission may need UPDATE even if discovery saw
-    // a running predecessor, so never upgrade a shared lock after locking it.
+      `SELECT run.channel_id,run.owner_user_id FROM data.instances instance JOIN data.runs run ON run.run_id=instance.run_id WHERE instance.instance_id=$1`, [instanceId]), actorUserId);
     await lockChannelLifecycle(tx, { channelId: String(discovered.channel_id), capability: "runtime_new_work" });
     const current = ownedInstanceRow(await queryOne(tx, "runtime_instance_connect_lock_v2", `SELECT
       instance.status AS instance_status,instance.version AS instance_version,run.run_id,run.channel_id,
-      run.owner_user_id,run.status AS run_status,run.version AS run_version,run.metadata_json,
-      launch.launch_id,launch.state AS launch_state
+      run.owner_user_id,run.status AS run_status,run.version AS run_version,run.metadata_json,launch.launch_id,launch.state AS launch_state
       FROM data.instances instance JOIN data.runs run ON run.run_id=instance.run_id
-      LEFT JOIN data.agent_launches launch ON launch.instance_id=instance.instance_id
-        AND launch.run_id=run.run_id
+      LEFT JOIN data.agent_launches launch ON launch.instance_id=instance.instance_id AND launch.run_id=run.run_id
       WHERE instance.instance_id=$1 FOR UPDATE OF instance,run`, [instanceId]), actorUserId);
-    if (current.channel_id !== discovered.channel_id) throw new RuntimeControlError(
-      "conflict", 409, "Instance Channel changed before connection claim");
     if (input.expectedVersion !== undefined) integer(input.expectedVersion, "expectedVersion", 1);
-    const liveRun = current.run_status === "starting" || current.run_status === "running";
-    // A timed-out handshake retries with the version it observed before the
-    // predecessor committed, so a stale expectedVersion continues from the live
-    // row. Once the Run is stopping or terminal (or the Instance cannot connect),
-    // reject with the typed lifecycle code instead of a generic conflict (HUB-HR/HS).
-    if (!liveRun) {
-      throw new RuntimeControlError("agent_run_not_live", 409, "A terminal Run cannot connect an Instance");
-    }
-    if (!isAgentStatus(current.instance_status)) {
-      throw new RuntimeControlError("agent_instance_not_live", 409, "Instance state cannot connect");
-    }
+    const plan = planConnectInstance(current.channel_id === discovered.channel_id, String(current.run_status),
+      isAgentStatus(current.instance_status), Boolean(current.launch_id), String(current.launch_state ?? ""));
+    assertRuntimeCheck(plan);
     await requireRunRegistrationAccess(tx, { runId: String(current.run_id), channelId: String(current.channel_id),
-      phase: current.run_status === "starting" ? "admission" : "continuation",
+      phase: plan.advance_run ? "admission" : "continuation",
       error: (code, status) => new RuntimeControlError(code, status, "Registration no longer authorizes this Run") });
-    // Every authenticated transport claims a new version, including reconnects
-    // while the predecessor still looks online. Its close is fenced by this CAS.
-    // A connected Instance is live again, whatever rest it woke from.
     await execQuery(tx, "runtime_instance_connect_online_v2",
-      "UPDATE data.instances SET status='online',rest_state=NULL,rest_reason=NULL,version=version+1,updated_at=$2 WHERE instance_id=$1",
-      [instanceId, at]);
-    if (current.run_status === "starting") await execQuery(tx, "runtime_instance_connect_run_v1",
+      "UPDATE data.instances SET status='online',rest_state=NULL,rest_reason=NULL,version=version+1,updated_at=$2 WHERE instance_id=$1", [instanceId, at]);
+    if (plan.advance_run) await execQuery(tx, "runtime_instance_connect_run_v1",
       "UPDATE data.runs SET status='running',version=version+1,updated_at=$2 WHERE run_id=$1", [current.run_id, at]);
-    if (current.launch_id && current.launch_state !== "connected") await execQuery(tx, "runtime_instance_connect_launch_v1",
-      `UPDATE data.agent_launches SET state='connected',
-        retryable=FALSE,daemon_offline=FALSE,error_stage=NULL,error_code=NULL,error_message=NULL,
-        lease_owner=NULL,lease_until=NULL,
-        version=version+1,updated_at=$2,connected_at=COALESCE(connected_at,$2),
+    if (plan.advance_launch) await execQuery(tx, "runtime_instance_connect_launch_v1",
+      `UPDATE data.agent_launches SET state='connected', retryable=FALSE,daemon_offline=FALSE,error_stage=NULL,error_code=NULL,error_message=NULL,
+        lease_owner=NULL,lease_until=NULL, version=version+1,updated_at=$2,connected_at=COALESCE(connected_at,$2),
         last_reconciled_at=$2,finished_at=$2 WHERE launch_id=$1`, [current.launch_id, at]);
     return result(instanceId, Number(current.instance_version) + 1, { runId: current.run_id,
-      runVersion: Number(current.run_version) + (current.run_status === "starting" ? 1 : 0),
+      runVersion: Number(current.run_version) + (plan.advance_run ? 1 : 0),
       ...(current.launch_id ? { launchId: current.launch_id, launchState: "connected" } : {}) });
   }
 
   async invocationDiagnostics(input: { requestId: string; actorUserId: string; channelId?: string;
     runId?: string; sourceMessageIds?: readonly string[]; limit?: number; cursor?: string | null;
     agentProof?: { agentId: string; runId: string; instanceId: string; executionKey: string; channelId: string; spaceId: string } }): Promise<InvocationDiagnosticsReport> {
-    const requestId = text(input.requestId, "requestId", 200);
-    const actorUserId = text(input.actorUserId, "actorUserId", 300);
-    if (Boolean(input.channelId) === Boolean(input.runId)) throw new RuntimeControlError(
-      "invalid_runtime_request", 400, "Select exactly one Channel or Run");
+    const requestId = text(input.requestId, "requestId", 200), actorUserId = text(input.actorUserId, "actorUserId", 300);
     const limit = input.limit ?? 20;
-    if (!Number.isSafeInteger(limit) || limit < 1 || limit > 100) throw new RuntimeControlError(
-      "invalid_runtime_request", 400, "Diagnostic message limit must be between 1 and 100");
-    if (input.sourceMessageIds !== undefined && (!Array.isArray(input.sourceMessageIds) ||
-        input.sourceMessageIds.length > 100)) throw new RuntimeControlError(
-      "invalid_runtime_request", 400, "Diagnostic source message count is invalid");
+    assertRuntimeCheck(validateDiagnosticsInput(Boolean(input.channelId), Boolean(input.runId), limit,
+      input.sourceMessageIds !== undefined, Array.isArray(input.sourceMessageIds), input.sourceMessageIds?.length ?? 0));
     const runId = input.runId ? text(input.runId, "runId", 300) : undefined;
     if (input.agentProof) {
-      // Authenticate the caller's execution independently of the selected
-      // diagnostic target. Read authority below still belongs to its Channel.
       const proof = input.agentProof;
-      const callerRoute = await this.entityDirectory.resolve(
-        { requestId, operation: "runtime.diagnostics.caller.locate" }, "run", proof.runId);
-      if (!callerRoute || callerRoute.spaceId !== proof.spaceId) throw new RuntimeControlError(
-        "forbidden", 403, "Diagnostic credentials do not match a live Run");
+      const callerRoute = await this.entityDirectory.resolve({ requestId, operation: "runtime.diagnostics.caller.locate" }, "run", proof.runId);
+      if (!callerRoute || callerRoute.spaceId !== proof.spaceId) throw new RuntimeControlError("forbidden", 403, "Diagnostic credentials do not match a live Run");
       const callerPlacement = await this.spaces.resolve(requestId, "runtime.diagnostics.caller.placement", callerRoute.spaceId);
-      await this.spaces.transaction(requestId, "runtime.diagnostics.caller", callerPlacement, async tx => {
-        const caller = await queryOne(tx, "runtime_diagnostic_caller_v2", `SELECT
-          r.owner_user_id,r.channel_id,r.status,r.metadata_json,i.instance_id
-          FROM data.runs r JOIN data.instances i ON i.run_id=r.run_id AND i.channel_id=r.channel_id
-          WHERE r.run_id=$1 AND i.instance_id=$2 LIMIT 1`, [proof.runId, proof.instanceId]);
-        // A Run acts as its Instance.
-        if (!caller || caller.owner_user_id !== actorUserId || caller.instance_id !== proof.agentId ||
-            caller.channel_id !== proof.channelId || metadata(caller).executionKey !== proof.executionKey ||
-            !["starting", "running"].includes(String(caller.status))) throw new RuntimeControlError(
-          "forbidden", 403, "Diagnostic credentials do not match a live Run");
-        await requireRunRegistrationAccess(tx, { runId: proof.runId, channelId: proof.channelId,
-          phase: caller.status === "starting" ? "admission" : "continuation",
+      await this.spaces.transaction(requestId, "runtime.diagnostics.caller", callerPlacement, async (tx) => {
+        const caller = await queryOne(tx, "runtime_diagnostic_caller_v2", `SELECT r.owner_user_id,r.channel_id,r.status,r.metadata_json,i.instance_id
+          FROM data.runs r JOIN data.instances i ON i.run_id=r.run_id AND i.channel_id=r.channel_id WHERE r.run_id=$1 AND i.instance_id=$2 LIMIT 1`, [proof.runId, proof.instanceId]);
+        if (!caller || caller.owner_user_id !== actorUserId || caller.instance_id !== proof.agentId || caller.channel_id !== proof.channelId ||
+            metadata(caller).executionKey !== proof.executionKey || !["starting", "running"].includes(String(caller.status))) {
+          throw new RuntimeControlError("forbidden", 403, "Diagnostic credentials do not match a live Run");
+        }
+        await requireRunRegistrationAccess(tx, { runId: proof.runId, channelId: proof.channelId, phase: caller.status === "starting" ? "admission" : "continuation",
           error: (code, status) => new RuntimeControlError(code, status, "Registration no longer authorizes this Run") });
       });
     }
@@ -1202,67 +785,41 @@ export class PostgresRuntimeRepository {
     const placement = await this.spaces.resolve(requestId, "runtime.diagnostics.placement", route.spaceId);
     const selection = await this.spaces.transaction(requestId, "runtime.diagnostics.select", placement, async (tx) => {
       const diagRun = runId ? await queryRequired(tx, "runtime_diagnostic_run_v3", `SELECT
-        run.run_id,run.owner_user_id,run.channel_id,run.status AS run_status,
-        run.updated_at AS run_updated_at,run.metadata_json AS run_metadata_json,
-        run.finished_at AS run_finished_at,instance.instance_id,instance.status AS instance_status,
-        COALESCE(registration.display_name,run.metadata_json->>'agentName') AS target_name,COALESCE(launch.trigger_id,run.invocation_source_json->>'sourceMessageId') AS trigger_id
+        run.run_id,run.owner_user_id,run.channel_id,run.status AS run_status,run.updated_at AS run_updated_at,
+        run.metadata_json AS run_metadata_json,run.finished_at AS run_finished_at,instance.instance_id,instance.status AS instance_status,
+        COALESCE(registration.display_name,run.metadata_json->>'agentName') AS target_name,
+        COALESCE(launch.trigger_id,run.invocation_source_json->>'sourceMessageId') AS trigger_id
         FROM data.runs run JOIN data.channels channel ON channel.channel_id=run.channel_id AND channel.space_id=$2
-        LEFT JOIN data.instances instance ON instance.run_id=run.run_id
-        ${runRegistrationJoinSql("run.run_id")}
-        LEFT JOIN data.agent_launches launch ON launch.run_id=run.run_id
-        WHERE run.run_id=$1 LIMIT 1`, [runId, route.spaceId],
+        LEFT JOIN data.instances instance ON instance.run_id=run.run_id ${runRegistrationJoinSql("run.run_id")}
+        LEFT JOIN data.agent_launches launch ON launch.run_id=run.run_id WHERE run.run_id=$1 LIMIT 1`, [runId, route.spaceId],
         () => new RuntimeControlError("not_found", 404, "Diagnostic target not found")) : undefined;
       const channelId = requestedChannel ?? String(diagRun!.channel_id);
       const channel = await runtimeChannelCapability(tx, channelId, actorUserId, "runtime_history_read");
       if (channel.spaceId !== route.spaceId) throw new RuntimeControlError("conflict", 409, "Diagnostic route changed");
       const explicit = input.sourceMessageIds?.map((id) => text(id, "sourceMessageId", 300));
       const recent = !runId && explicit === undefined ? await queryRows(tx, "runtime_diagnostic_recent_messages_v1",
-        `SELECT message_id FROM data.messages WHERE space_id=$1 AND channel_id=$2 ORDER BY timeline_sequence DESC LIMIT $3`,
-        [route.spaceId, channelId, limit + 1], limit + 1) : [];
-      const runSources = runId ? await selectRunExecutionSources(tx, {
-        spaceId: route.spaceId, channelId, runId, limit, explicit,
-        ...(diagRun?.trigger_id ? { triggerId: String(diagRun.trigger_id) } : {}),
-      }) : undefined;
-      const sourceMessageIds = runSources?.sourceMessageIds
-        ?? explicit ?? recent.slice(0, limit).map((row) => String(row.message_id));
-      if (runId && explicit && (explicit.length !== sourceMessageIds.length ||
-          explicit.some((id) => !sourceMessageIds.includes(id)))) throw new RuntimeControlError(
-        "invalid_runtime_request", 400, "Source messages do not match this Run");
+        `SELECT message_id FROM data.messages WHERE space_id=$1 AND channel_id=$2 ORDER BY timeline_sequence DESC LIMIT $3`, [route.spaceId, channelId, limit + 1], limit + 1) : [];
+      const runSources = runId ? await selectRunExecutionSources(tx, { spaceId: route.spaceId, channelId, runId, limit, explicit, ...(diagRun?.trigger_id ? { triggerId: String(diagRun.trigger_id) } : {}) }) : undefined;
+      const sourceMessageIds = runSources?.sourceMessageIds ?? explicit ?? recent.slice(0, limit).map((r) => String(r.message_id));
+      if (runId && explicit && (explicit.length !== sourceMessageIds.length || explicit.some((id) => !sourceMessageIds.includes(id)))) {
+        throw new RuntimeControlError("invalid_runtime_request", 400, "Source messages do not match this Run");
+      }
       const activity = diagRun ? invocationRunActivity(diagRun) : undefined;
-      return compact({
-        channelId, sourceMessageIds, hasOlderMessages: runSources?.hasOlderMessages ?? recent.length > limit,
-        run: diagRun && activity ? compact({
-          runId: String(diagRun.run_id), activity,
-          instanceId: optStr(diagRun.instance_id), name: optStr(diagRun.target_name),
-        }) : undefined,
-      });
+      return compact({ channelId, sourceMessageIds, hasOlderMessages: runSources?.hasOlderMessages ?? recent.length > limit,
+        run: diagRun && activity ? compact({ runId: String(diagRun.run_id), activity, instanceId: optStr(diagRun.instance_id), name: optStr(diagRun.target_name) }) : undefined });
     });
-    const page = await this.queryAgentLaunches({ requestId, actorUserId, channelId: selection.channelId,
-      sourceMessageIds: selection.sourceMessageIds, pageSize: 100, cursor: input.cursor, runId });
-    return { schemaVersion: 1, generatedAt: new Date().toISOString(), channelId: selection.channelId,
-      sourceMessageIds: selection.sourceMessageIds,
+    const page = await this.queryAgentLaunches({ requestId, actorUserId, channelId: selection.channelId, sourceMessageIds: selection.sourceMessageIds, pageSize: 100, cursor: input.cursor, runId });
+    const sanitized = JSON.parse(sanitizeDiagnosticsPageJson(JSON.stringify(page), runId)) as Pick<InvocationDiagnosticsReport, "launches" | "rejections" | "continuations" | "targets" | "executions">;
+    return { schemaVersion: 1, generatedAt: new Date().toISOString(), channelId: selection.channelId, sourceMessageIds: selection.sourceMessageIds,
       selection: { kind: runId ? "run" : input.sourceMessageIds ? "messages" : "recent-messages",
-        limit: input.sourceMessageIds ? selection.sourceMessageIds.length : limit, hasOlderMessages: selection.hasOlderMessages }, ...(selection.run ? { run: selection.run } : {}),
-      launches: page.launches.filter((launch) => !runId || launch.runId === runId).map((launch) => {
-        const { sourceMention: _address, errorMessage: _freeformError, targetHarness: _face,
-          errorCode, errorStage, ...safe } = launch;
-        const code = (value: unknown): value is string => typeof value === "string" && /^[a-z][a-z0-9_.-]{0,79}$/u.test(value);
-        return { ...safe, ...(code(errorCode) ? { errorCode } : {}), ...(code(errorStage) ? { errorStage } : {}) };
-      }),
-      rejections: runId ? [] : (page.rejections ?? []).map(({ sourceMention: _address, ...safe }) => safe),
-      continuations: (page.continuations ?? []).map(({ sourceMention: _address, targetHarness: _face, ...safe }) => safe),
-      targets: (page.targets ?? []).map(({ sourceBodyHash: _hash, sourceMention: _mention, ...safe }) => safe),
-      executions: (page.executions ?? []).map(({ sourceBodyHash: _hash, ...safe }) => safe),
-      nextCursor: page.nextCursor ?? null };
+        limit: input.sourceMessageIds ? selection.sourceMessageIds.length : limit, hasOlderMessages: selection.hasOlderMessages },
+      ...(selection.run ? { run: selection.run } : {}), ...sanitized, nextCursor: page.nextCursor ?? null };
   }
 
   async replyRecoveryTarget(input: { requestId: string; channelId: string; bindingId: string; actorUserId: string; requireLive?: boolean }) {
-    const channelId = text(input.channelId, "channelId", 300);
-    const actorUserId = text(input.actorUserId, "actorUserId", 300);
-    const bindingId = text(input.bindingId, "bindingId", 64);
+    const channelId = text(input.channelId, "channelId", 300), actorUserId = text(input.actorUserId, "actorUserId", 300), bindingId = text(input.bindingId, "bindingId", 64);
     return this.inChannelTx(input.requestId, channelId, "reply-recovery", async (tx, placement) => {
-      await runtimeChannelCapability(tx, channelId, actorUserId,
-        input.requireLive === false ? "runtime_history_read" : "runtime_new_work");
+      await runtimeChannelCapability(tx, channelId, actorUserId, input.requireLive === false ? "runtime_history_read" : "runtime_new_work");
       const row = await queryRequired(tx, "runtime_reply_recovery_target_v3", `SELECT
         execution.execution_id,execution.run_id,execution.instance_id,run.owner_user_id,run.status,run.metadata_json
         FROM data.agent_message_executions execution
@@ -1272,112 +829,73 @@ export class PostgresRuntimeRepository {
           AND execution.source_entity_version BETWEEN COALESCE(source.invocation_input_version,source.entity_version) AND source.entity_version
           AND source.timeline_sequence=execution.source_sequence AND source.deleted_at IS NULL AND source.recalled_at IS NULL
         JOIN data.instances instance ON instance.instance_id=execution.instance_id AND instance.run_id=run.run_id
-        WHERE execution.space_id=$1 AND execution.channel_id=$2 AND execution.binding_id=$3
-          AND run.owner_user_id=$4 AND execution.expires_at>clock_timestamp()
-          AND execution.state IN ('completed','failed','interrupted','unknown') LIMIT 1`,
+        WHERE execution.space_id=$1 AND execution.channel_id=$2 AND execution.binding_id=$3 AND run.owner_user_id=$4
+          AND execution.expires_at>clock_timestamp() AND execution.state IN ('completed','failed','interrupted','unknown') LIMIT 1`,
         [placement.spaceId, channelId, bindingId, actorUserId],
         () => new RuntimeControlError("reply_recovery_forbidden", 403, "Saved reply recovery requires the original input and its Run owner"));
       if (input.requireLive !== false && !["starting", "running"].includes(String(row.status))) {
         throw new RuntimeControlError("reply_recovery_run_ended", 409, "The original Run has ended; its reply cannot be resent with expired authority");
       }
-      const metadata = row.metadata_json ?? {};
+      const meta = row.metadata_json ?? {};
       return { channelId, runId: String(row.run_id), instanceId: String(row.instance_id), agentId: String(row.instance_id),
-        executionId: String(row.execution_id), ownerUserId: actorUserId,
-        executionKey: text(metadata.executionKey, "Run execution binding", 200),
-        machineId: text(metadata.machineId, "Run machine", 160), hostId: typeof metadata.hostname === "string" ? metadata.hostname :
-          typeof metadata.hostId === "string" ? metadata.hostId : "" };
+        executionId: String(row.execution_id), ownerUserId: actorUserId, executionKey: text(meta.executionKey, "Run execution binding", 200),
+        machineId: text(meta.machineId, "Run machine", 160), hostId: typeof meta.hostname === "string" ? meta.hostname : typeof meta.hostId === "string" ? meta.hostId : "" };
     }, { operation: "reply-recovery.target" });
   }
 
-  async queryAgentLaunches(input: { requestId: string; channelId: string;
-    sourceMessageIds: readonly string[]; actorUserId: string; cursor?: string | null; pageSize?: number; runId?: string;
-    resolvedPlacement?: { spaceId: string; shardId: string; placementEpoch: number } }): Promise<AgentInvocationQueryPage> {
-    const requestId = text(input.requestId, "requestId", 200);
-    const channelId = text(input.channelId, "channelId", 300);
-    const actorUserId = text(input.actorUserId, "actorUserId", 300);
-    if (!Array.isArray(input.sourceMessageIds) || input.sourceMessageIds.length > 100) throw new RuntimeControlError(
-      "invalid_runtime_request", 400, "sourceMessageIds exceeds its 100-item bound");
+  async queryAgentLaunches(input: { requestId: string; channelId: string; sourceMessageIds: readonly string[]; actorUserId: string;
+    cursor?: string | null; pageSize?: number; runId?: string; resolvedPlacement?: { spaceId: string; shardId: string; placementEpoch: number } }): Promise<AgentInvocationQueryPage> {
+    const requestId = text(input.requestId, "requestId", 200), channelId = text(input.channelId, "channelId", 300), actorUserId = text(input.actorUserId, "actorUserId", 300);
+    if (!Array.isArray(input.sourceMessageIds) || input.sourceMessageIds.length > 100) throw new RuntimeControlError("invalid_runtime_request", 400, "sourceMessageIds exceeds its 100-item bound");
     const sourceMessageIds = [...new Set(input.sourceMessageIds.map((id) => text(id, "sourceMessageId", 300)))];
-    const paginated = input.pageSize !== undefined || input.cursor !== undefined;
-    const pageSize = input.pageSize ?? 100;
-    if (!Number.isSafeInteger(pageSize) || pageSize < 1 || pageSize > 100) throw new RuntimeControlError(
-      "invalid_runtime_request", 400, "pageSize must be between 1 and 100");
+    const paginated = input.pageSize !== undefined || input.cursor !== undefined, pageSize = input.pageSize ?? 100;
+    if (!Number.isSafeInteger(pageSize) || pageSize < 1 || pageSize > 100) throw new RuntimeControlError("invalid_runtime_request", 400, "pageSize must be between 1 and 100");
     const runFilter = input.runId === undefined ? undefined : text(input.runId, "runId", 300);
     const scope = await digest([channelId, actorUserId, [...sourceMessageIds].sort(), ...(runFilter ? [runFilter] : [])]);
     let position: InvocationPagePosition;
     try { position = decodeInvocationPageCursor(input.cursor, scope); }
     catch { throw new RuntimeControlError("invalid_runtime_request", 400, "Invocation cursor does not match this query"); }
     if (sourceMessageIds.length === 0) return { launches: [], ...(paginated ? { nextCursor: null } : {}) };
-    const placement = input.resolvedPlacement ?? await this.channelPlacement(requestId, channelId,
-      "runtime.agent-launches.channel.locate", "runtime.agent-launches.placement");
-    const includeLaunches = position.launch !== null;
-    const includeRejections = position.rejection !== null && !runFilter;
-    const includeContinuations = position.continuation !== null;
-    const includeExecutions = paginated && position.execution !== null;
-    const includeTargets = paginated && position.target !== null;
-    const includeFirstPage = !input.cursor && !runFilter;
-    const replayCommandIds = includeRejections
-      ? sourceMessageIds.flatMap((id) => [`product:summon-prepare-v2:${id}`.slice(0, 200), `routing-preflight:${id}`, `resting-wake-rejections:${id}`])
-      : [];
-    // Single fenced lock-free multi-CTE read: skips BEGIN/COMMIT and collapses
-    // capability + 8 independent reads into 1 PostgreSQL round trip (XMATRIX-HUB-C6).
+    const placement = input.resolvedPlacement ?? await this.channelPlacement(requestId, channelId, "runtime.agent-launches.channel.locate", "runtime.agent-launches.placement");
+    const includeLaunches = position.launch !== null, includeRejections = position.rejection !== null && !runFilter;
+    const includeContinuations = position.continuation !== null, includeExecutions = paginated && position.execution !== null;
+    const includeTargets = paginated && position.target !== null, includeFirstPage = !input.cursor && !runFilter;
+    const replayCommandIds = includeRejections ? sourceMessageIds.flatMap((id) => [`product:summon-prepare-v2:${id}`.slice(0, 200), `routing-preflight:${id}`, `resting-wake-rejections:${id}`]) : [];
     return runControlCommand(this.database, {
-      context: {
-        requestId, operation: "runtime.agent-launches.query",
-        placement: { spaceId: placement.spaceId, shardId: placement.shardId, placementEpoch: placement.placementEpoch },
-      },
+      context: { requestId, operation: "runtime.agent-launches.query", placement: { spaceId: placement.spaceId, shardId: placement.shardId, placementEpoch: placement.placementEpoch } },
       singleRead: true,
     }, async (tx) => {
-      const envelopes = await tx.query<QueryResultRow & {
-        authorized: boolean;
-        launches: QueryResultRow[];
-        outcomes: QueryResultRow[];
-        continuations: QueryResultRow[];
-        executions: QueryResultRow[];
-        targets: QueryResultRow[];
-        launch_choices: QueryResultRow[];
-        asks: QueryResultRow[];
-        stops: QueryResultRow[];
+      const [envelope] = await tx.query<QueryResultRow & {
+        authorized: boolean; launches: QueryResultRow[]; outcomes: QueryResultRow[]; continuations: QueryResultRow[];
+        executions: QueryResultRow[]; targets: QueryResultRow[]; launch_choices: QueryResultRow[]; asks: QueryResultRow[]; stops: QueryResultRow[];
       }>({
         name: "runtime_agent_launches_envelope_v1",
-        text: `WITH launch_input AS (
-            SELECT $1::text AS space_id, $2::text AS channel_id,
-              'user'::text AS principal_kind, $3::text AS principal_id
-          ), ${channelCapabilityCte({ capability: "runtime_history_read", inputCte: "launch_input" })},
+        text: `WITH launch_input AS (SELECT $1::text AS space_id, $2::text AS channel_id, 'user'::text AS principal_kind, $3::text AS principal_id),
+          ${channelCapabilityCte({ capability: "runtime_history_read", inputCte: "launch_input" })},
           launches_cte AS (
             SELECT (to_jsonb(launch) - 'spawn_payload_json' - 'initial_source_json') || jsonb_build_object(
               'cursor_created_at', to_char(launch.created_at AT TIME ZONE 'UTC','YYYY-MM-DD"T"HH24:MI:SS.US"Z"'),
               'target_name', COALESCE(registration.display_name,run.metadata_json->>'agentName','Agent'),
-              'target_runtime', binding.harness,
-              'run_status', run.status,
-              'run_updated_at', run.updated_at,
-              'run_finished_at', run.finished_at,
-              'run_metadata_json', ${slimRunMetadataSql("run")},
-              'instance_status', instance.status
+              'target_runtime', binding.harness, 'run_status', run.status, 'run_updated_at', run.updated_at,
+              'run_finished_at', run.finished_at, 'run_metadata_json', ${slimRunMetadataSql("run")}, 'instance_status', instance.status
             ) AS row_json, launch.created_at AS sort_at, launch.launch_id AS sort_id
-            FROM data.agent_launches launch
-            ${runRegistrationJoinSql("launch.run_id")}
+            FROM data.agent_launches launch ${runRegistrationJoinSql("launch.run_id")}
             JOIN data.runs run ON run.run_id=launch.run_id AND run.channel_id=launch.channel_id
-            LEFT JOIN data.instances instance ON instance.instance_id=launch.instance_id
-              AND instance.run_id=launch.run_id
-            WHERE $7::boolean AND EXISTS (SELECT 1 FROM authorized_channel)
-              AND launch.channel_id=$2 AND launch.trigger_id=ANY($4::text[])
+            LEFT JOIN data.instances instance ON instance.instance_id=launch.instance_id AND instance.run_id=launch.run_id
+            WHERE $7::boolean AND EXISTS (SELECT 1 FROM authorized_channel) AND launch.channel_id=$2 AND launch.trigger_id=ANY($4::text[])
               AND ($8::timestamptz IS NULL OR (launch.created_at,launch.launch_id)>($8::timestamptz,$9::text))
               AND ($6::text IS NULL OR launch.run_id=$6::text)
             ORDER BY launch.created_at,launch.launch_id LIMIT $5
           ),
           outcomes_cte AS (
-            SELECT replay.command_id,
-              replay.created_at,to_char(replay.created_at AT TIME ZONE 'UTC','YYYY-MM-DD"T"HH24:MI:SS.US"Z"') AS cursor_created_at,replay.expires_at,
-              item.ordinality AS rejection_ordinal,
-              jsonb_build_object('channelId',replay.result_json->'channelId',
-                'sourceMessageId',replay.result_json->'sourceMessageId',
-                'rejected',jsonb_build_array(item.value)) AS result_json
+            SELECT replay.command_id, replay.created_at,
+              to_char(replay.created_at AT TIME ZONE 'UTC','YYYY-MM-DD"T"HH24:MI:SS.US"Z"') AS cursor_created_at,
+              replay.expires_at, item.ordinality AS rejection_ordinal,
+              jsonb_build_object('channelId',replay.result_json->'channelId','sourceMessageId',replay.result_json->'sourceMessageId','rejected',jsonb_build_array(item.value)) AS result_json
             FROM control.scoped_control_command_replays replay CROSS JOIN LATERAL jsonb_array_elements(
-              CASE WHEN jsonb_typeof(replay.result_json->'rejected')='array'
-                THEN replay.result_json->'rejected' ELSE '[]'::jsonb END) WITH ORDINALITY AS item(value,ordinality)
-            WHERE $10::boolean AND EXISTS (SELECT 1 FROM authorized_channel)
-              AND replay.scope_kind='space' AND replay.scope_id=$1 AND replay.command_kind IN ('summon_prepare_resolved_batch_v2','routing_preflight_rejections_v1')
+              CASE WHEN jsonb_typeof(replay.result_json->'rejected')='array' THEN replay.result_json->'rejected' ELSE '[]'::jsonb END) WITH ORDINALITY AS item(value,ordinality)
+            WHERE $10::boolean AND EXISTS (SELECT 1 FROM authorized_channel) AND replay.scope_kind='space' AND replay.scope_id=$1
+              AND replay.command_kind IN ('summon_prepare_resolved_batch_v2','routing_preflight_rejections_v1')
               AND (replay.command_kind<>'routing_preflight_rejections_v1' OR EXISTS (SELECT 1 FROM data.messages source
                 WHERE source.space_id=$1 AND source.channel_id=$2 AND source.message_id=replay.result_json->>'sourceMessageId'
                   AND source.deleted_at IS NULL AND source.recalled_at IS NULL
@@ -1385,44 +903,17 @@ export class PostgresRuntimeRepository {
                     THEN COALESCE(source.invocation_input_version,source.entity_version)::text=replay.result_json->>'sourceInputVersion'
                       AND (NOT (replay.result_json ? 'sourceBodyHash') OR source.body_hash=replay.result_json->>'sourceBodyHash')
                       AND (COALESCE(source.invocation_input_version,source.entity_version)>1 OR source.edited_at IS NULL)
-                    ELSE COALESCE(source.invocation_input_version,source.entity_version)=1
-                      AND source.edited_at IS NULL END)))
+                    ELSE COALESCE(source.invocation_input_version,source.entity_version)=1 AND source.edited_at IS NULL END)))
               AND replay.command_id=ANY($11::text[]) AND replay.expires_at>clock_timestamp()
-              AND replay.result_json->>'channelId'=$2 AND replay.result_json->>'sourceMessageId'=ANY($4::text[])
-              AND item.ordinality<=50
-              AND ($12::timestamptz IS NULL OR (replay.created_at,replay.command_id,item.ordinality)>
-                ($12::timestamptz,$13::text,$14::bigint))
+              AND replay.result_json->>'channelId'=$2 AND replay.result_json->>'sourceMessageId'=ANY($4::text[]) AND item.ordinality<=50
+              AND ($12::timestamptz IS NULL OR (replay.created_at,replay.command_id,item.ordinality)>($12::timestamptz,$13::text,$14::bigint))
             ORDER BY replay.created_at,replay.command_id,item.ordinality LIMIT $5
           ),
-          continuations_cte AS (
-            ${continuationInvocationsSelectSql({
-              spaceId: "$1", channelId: "$2", messageIds: "$4",
-              cursorAt: "$16", cursorId: "$17", limit: "$5", runId: "$6",
-              extraWhere: "$15::boolean AND EXISTS (SELECT 1 FROM authorized_channel)",
-            })}
-          ),
-          executions_cte AS (
-            ${messageExecutionsSelectSql({
-              spaceId: "$1", channelId: "$2", messageIds: "$4",
-              cursorAt: "$19", cursorId: "$20", limit: "$5", runId: "$6",
-              extraWhere: "$18::boolean AND EXISTS (SELECT 1 FROM authorized_channel)",
-            })}
-          ),
-          targets_cte AS (
-            ${messageAgentTargetsSelectSql({
-              spaceId: "$1", channelId: "$2", messageIds: "$4",
-              cursorAt: "$22", cursorId: "$23", limit: "$5", runId: "$6",
-              extraWhere: "$21::boolean AND EXISTS (SELECT 1 FROM authorized_channel)",
-            })}
-          ),
-          launch_choices_cte AS (
-            SELECT * FROM (${firstMessageLaunchChoicesSelectSql("$2", "$4")}) c
-            WHERE $24::boolean AND EXISTS (SELECT 1 FROM authorized_channel)
-          ),
-          asks_cte AS (
-            SELECT * FROM (${messageAsksSelectSql("$2", "$4", "$3")}) a
-            WHERE $24::boolean AND EXISTS (SELECT 1 FROM authorized_channel)
-          ),
+          continuations_cte AS (${continuationInvocationsSelectSql({ spaceId: "$1", channelId: "$2", messageIds: "$4", cursorAt: "$16", cursorId: "$17", limit: "$5", runId: "$6", extraWhere: "$15::boolean AND EXISTS (SELECT 1 FROM authorized_channel)" })}),
+          executions_cte AS (${messageExecutionsSelectSql({ spaceId: "$1", channelId: "$2", messageIds: "$4", cursorAt: "$19", cursorId: "$20", limit: "$5", runId: "$6", extraWhere: "$18::boolean AND EXISTS (SELECT 1 FROM authorized_channel)" })}),
+          targets_cte AS (${messageAgentTargetsSelectSql({ spaceId: "$1", channelId: "$2", messageIds: "$4", cursorAt: "$22", cursorId: "$23", limit: "$5", runId: "$6", extraWhere: "$21::boolean AND EXISTS (SELECT 1 FROM authorized_channel)" })}),
+          launch_choices_cte AS (SELECT * FROM (${firstMessageLaunchChoicesSelectSql("$2", "$4")}) c WHERE $24::boolean AND EXISTS (SELECT 1 FROM authorized_channel)),
+          asks_cte AS (SELECT * FROM (${messageAsksSelectSql("$2", "$4", "$3")}) a WHERE $24::boolean AND EXISTS (SELECT 1 FROM authorized_channel)),
           stops_cte AS (
             SELECT r.run_id,r.channel_id,r.status,r.updated_at,${slimStopMetadataSql("r")} AS metadata_json,
               COALESCE(registration.display_name,r.metadata_json->>'agentName','Agent') AS target_name,
@@ -1432,16 +923,13 @@ export class PostgresRuntimeRepository {
               AND message.message_id=r.metadata_json->'stopRequest'->>'sourceMessageId'
               AND message.deleted_at IS NULL AND message.recalled_at IS NULL AND message.edited_at IS NULL
             ${runRegistrationJoinSql("r.run_id")}
-            LEFT JOIN data.machines machine ON machine.owner_user_id=binding.owner_user_id
-              AND machine.machine_id=binding.machine_id
+            LEFT JOIN data.machines machine ON machine.owner_user_id=binding.owner_user_id AND machine.machine_id=binding.machine_id
             LEFT JOIN data.instances instance ON instance.run_id=r.run_id
-            WHERE $24::boolean AND EXISTS (SELECT 1 FROM authorized_channel)
-              AND r.channel_id=$2 AND r.metadata_json ? 'stopRequest'
+            WHERE $24::boolean AND EXISTS (SELECT 1 FROM authorized_channel) AND r.channel_id=$2 AND r.metadata_json ? 'stopRequest'
               AND r.metadata_json->'stopRequest'->>'sourceMessageId'=ANY($4::text[])
             ORDER BY r.updated_at,r.run_id LIMIT 500
           )
-          SELECT
-            EXISTS (SELECT 1 FROM authorized_channel) AS authorized,
+          SELECT EXISTS (SELECT 1 FROM authorized_channel) AS authorized,
             COALESCE((SELECT jsonb_agg(row_json ORDER BY sort_at, sort_id) FROM launches_cte), '[]'::jsonb) AS launches,
             COALESCE((SELECT jsonb_agg(to_jsonb(outcomes_cte) ORDER BY created_at, command_id, rejection_ordinal) FROM outcomes_cte), '[]'::jsonb) AS outcomes,
             COALESCE((SELECT jsonb_agg(to_jsonb(continuations_cte) ORDER BY created_at, run_id) FROM continuations_cte), '[]'::jsonb) AS continuations,
@@ -1453,113 +941,69 @@ export class PostgresRuntimeRepository {
         values: [
           placement.spaceId, channelId, actorUserId, sourceMessageIds, pageSize + 1, runFilter ?? null,
           includeLaunches, position.launch?.[0] ?? null, position.launch?.[1] ?? null,
-          includeRejections, replayCommandIds,
-          position.rejection?.[0] ?? null, position.rejection?.[1] ?? null, position.rejection?.[2] ?? null,
+          includeRejections, replayCommandIds, position.rejection?.[0] ?? null, position.rejection?.[1] ?? null, position.rejection?.[2] ?? null,
           includeContinuations, position.continuation?.[0] ?? null, position.continuation?.[1] ?? null,
           includeExecutions, position.execution?.[0] ?? null, position.execution?.[1] ?? null,
-          includeTargets, position.target?.[0] ?? null, position.target?.[1] ?? null,
-          includeFirstPage,
-        ],
-        maxRows: 1,
-      });
-      const envelope = envelopes[0];
-      if (!envelope?.authorized) {
-        throw new RuntimeControlError("channel_not_found", 404, "Channel not found");
-      }
+          includeTargets, position.target?.[0] ?? null, position.target?.[1] ?? null, includeFirstPage,
+        ], maxRows: 1 });
+      if (envelope?.authorized !== true) throw new RuntimeControlError("channel_not_found", 404, "Channel not found");
       const rows = Array.isArray(envelope.launches) ? envelope.launches : [];
       const outcomes = Array.isArray(envelope.outcomes) ? envelope.outcomes : [];
       const continuations = Array.isArray(envelope.continuations) ? envelope.continuations : [];
-      if (!paginated && (rows.length > pageSize || outcomes.length > pageSize || continuations.length > pageSize)) throw new RuntimeControlError(
-        "agent_launch_query_too_large", 409, "This invocation query requires pagination");
-      const launchPage = rows.slice(0, pageSize);
-      const rejectionPage = outcomes.slice(0, pageSize);
-      const continuationPage = continuations.slice(0, pageSize);
-      const lastLaunch = launchPage.at(-1);
-      const lastRejection = rejectionPage.at(-1);
-      const lastContinuation = continuationPage.at(-1);
-      const executionPage = paginated
-        ? serializeMessageExecutionRows(Array.isArray(envelope.executions) ? envelope.executions : [], pageSize, actorUserId)
-        : { records: [], next: null };
-      const targetPage = paginated
-        ? serializeMessageAgentTargetRows(Array.isArray(envelope.targets) ? envelope.targets : [], channelId, pageSize)
-        : { records: [], next: null };
+      if (!paginated && (rows.length > pageSize || outcomes.length > pageSize || continuations.length > pageSize)) {
+        throw new RuntimeControlError("agent_launch_query_too_large", 409, "This invocation query requires pagination");
+      }
+      const launchPage = rows.slice(0, pageSize), rejectionPage = outcomes.slice(0, pageSize), continuationPage = continuations.slice(0, pageSize);
+      const lastLaunch = launchPage.at(-1), lastRejection = rejectionPage.at(-1), lastContinuation = continuationPage.at(-1);
+      const executionPage = paginated ? serializeMessageExecutionRows(Array.isArray(envelope.executions) ? envelope.executions : [], pageSize, actorUserId) : { records: [], next: null };
+      const targetPage = paginated ? serializeMessageAgentTargetRows(Array.isArray(envelope.targets) ? envelope.targets : [], channelId, pageSize) : { records: [], next: null };
       const nextCursor = encodeInvocationPageCursor({
-        launch: rows.length > pageSize && lastLaunch
-          ? [String(lastLaunch.cursor_created_at), String(lastLaunch.launch_id)] : null,
-        rejection: outcomes.length > pageSize && lastRejection
-          ? [String(lastRejection.cursor_created_at), String(lastRejection.command_id), Number(lastRejection.rejection_ordinal)] : null,
-        continuation: continuations.length > pageSize && lastContinuation
-          ? [String(lastContinuation.cursor_created_at), String(lastContinuation.run_id)] : null,
+        launch: rows.length > pageSize && lastLaunch ? [String(lastLaunch.cursor_created_at), String(lastLaunch.launch_id)] : null,
+        rejection: outcomes.length > pageSize && lastRejection ? [String(lastRejection.cursor_created_at), String(lastRejection.command_id), Number(lastRejection.rejection_ordinal)] : null,
+        continuation: continuations.length > pageSize && lastContinuation ? [String(lastContinuation.cursor_created_at), String(lastContinuation.run_id)] : null,
         execution: executionPage.next, target: targetPage.next,
       }, scope);
-      const launchChoices = includeFirstPage && Array.isArray(envelope.launch_choices)
-        ? envelope.launch_choices.map(serializeFirstMessageLaunchChoice) : [];
-      const asks = includeFirstPage && Array.isArray(envelope.asks)
-        ? envelope.asks.map((row) => serializeMessageAsk(channelId, row)) : [];
-      const stopRows = includeFirstPage && Array.isArray(envelope.stops) ? envelope.stops : [];
-      const stops = stopRows.flatMap(row => {
-        const stop = serializeAgentStop(row);
-        return stop && stop.channelId === channelId && sourceMessageIds.includes(stop.sourceMessageId) ? [stop] : [];
+      const launchChoices = includeFirstPage && Array.isArray(envelope.launch_choices) ? envelope.launch_choices.map(serializeFirstMessageLaunchChoice) : [];
+      const asks = includeFirstPage && Array.isArray(envelope.asks) ? envelope.asks.map((r) => serializeMessageAsk(channelId, r)) : [];
+      const stops = (includeFirstPage && Array.isArray(envelope.stops) ? envelope.stops : []).flatMap((r) => {
+        const s = serializeAgentStop(r);
+        return s && s.channelId === channelId && sourceMessageIds.includes(s.sourceMessageId) ? [s] : [];
       });
       return compact({
-        launches: launchPage.map(serializeAgentLaunch),
-        rejections: rejectionPage.flatMap(serializeInvocationRejections),
+        launches: launchPage.map(serializeAgentLaunch), rejections: rejectionPage.flatMap(serializeInvocationRejections),
         continuations: continuationPage.flatMap(serializeAgentContinuation),
-        launchChoices: launchChoices.length ? launchChoices : undefined,
-        asks: asks.length ? asks : undefined,
-        stops: stops.length ? stops : undefined,
-        executions: paginated ? executionPage.records : undefined,
-        targets: paginated ? targetPage.records : undefined,
-        nextCursor: paginated ? nextCursor : undefined,
+        launchChoices: launchChoices.length ? launchChoices : undefined, asks: asks.length ? asks : undefined,
+        stops: stops.length ? stops : undefined, executions: paginated ? executionPage.records : undefined,
+        targets: paginated ? targetPage.records : undefined, nextCursor: paginated ? nextCursor : undefined,
       });
     });
   }
 
-  async updateAgentLaunch(input: { requestId: string; launchId: string; channelId: string;
-    actorUserId?: string; state: AgentLaunchState; at: string; errorStage?: string;
-    errorCode?: string; errorMessage?: string; retryable?: boolean }): Promise<{ launch: SerializedAgentLaunch }> {
+  async updateAgentLaunch(input: { requestId: string; launchId: string; channelId: string; actorUserId?: string;
+    state: AgentLaunchState; at: string; errorStage?: string; errorCode?: string; errorMessage?: string; retryable?: boolean }): Promise<{ launch: SerializedAgentLaunch }> {
     const { requestId, launchId, channelId } = launchRequest(input);
     return this.inChannelTx(requestId, channelId, "runtime.agent-launch.update", async (tx) => {
-      if (input.actorUserId) await runtimeChannelCapability(tx, channelId,
-        text(input.actorUserId, "actorUserId", 300), "runtime_terminalize");
-      // A Launch's name and runtime are the ones its spawn carries.
+      if (input.actorUserId) await runtimeChannelCapability(tx, channelId, text(input.actorUserId, "actorUserId", 300), "runtime_terminalize");
       const current = await queryRequired(tx, "runtime_agent_launch_update_lock_v3", `SELECT
-        launch.*,launch.spawn_payload_json->>'agentName' AS target_name,
-        launch.spawn_payload_json->>'runtime' AS target_runtime FROM data.agent_launches launch
-        WHERE launch.launch_id=$1 AND launch.channel_id=$2 FOR UPDATE OF launch`,
+        launch.*,launch.spawn_payload_json->>'agentName' AS target_name, launch.spawn_payload_json->>'runtime' AS target_runtime
+        FROM data.agent_launches launch WHERE launch.launch_id=$1 AND launch.channel_id=$2 FOR UPDATE OF launch`,
         [launchId, channelId], () => new RuntimeControlError("not_found", 404, "Agent Launch not found"));
-      const target = input.state;
-      const currentState = String(current.state) as AgentLaunchState;
-      const transitions: Record<AgentLaunchState, readonly AgentLaunchState[]> = {
-        // Command issue can wake the daemon before the coordinator's queued
-        // settlement commits. Admission and process evidence may therefore
-        // legitimately skip the derived queued state.
-        prepared: ["queued", "admitted", "spawned", "connected", "failed", "cancelled"],
-        queued: ["admitted", "spawned", "connected", "failed", "cancelled"],
-        admitted: ["spawned", "connected", "failed", "cancelled"],
-        spawned: ["connected", "failed", "cancelled"],
-        connected: [], failed: ["prepared", "cancelled"], cancelled: [],
-      };
-      const lateEvidence = target === "admitted" && ["spawned", "connected"].includes(currentState) ||
-        target === "spawned" && currentState === "connected";
-      if (lateEvidence) {
-        if (target === "admitted" ? current.admitted_at : current.spawned_at) {
-          return { launch: serializeAgentLaunch(current) };
-        }
+      const plan = planAgentLaunchUpdate(String(current.state), input.state, Boolean(current.admitted_at), Boolean(current.spawned_at),
+        input.retryable === true, Boolean(current.run_id));
+      if (plan.action === "noop") return { launch: serializeAgentLaunch(current) };
+      if (plan.action === "conflict") {
+        throw Object.assign(new RuntimeControlError(plan.error_code ?? "launch_transition_conflict", plan.error_status, plan.error_message ?? "Invalid Agent Launch transition"),
+          { reason: plan.reason });
+      }
+      const at = text(input.at, "at", 100);
+      if (plan.action === "late_evidence") {
         const updated = await queryOne(tx, "runtime_agent_launch_late_evidence_v1", `UPDATE data.agent_launches SET
             admitted_at=CASE WHEN $2='admitted' THEN COALESCE(admitted_at,$3::timestamptz) ELSE admitted_at END,
             spawned_at=CASE WHEN $2='spawned' THEN COALESCE(spawned_at,$3::timestamptz) ELSE spawned_at END,
             last_reconciled_at=GREATEST(COALESCE(last_reconciled_at,$3::timestamptz),$3::timestamptz),
-            version=version+1,updated_at=GREATEST(updated_at,$3::timestamptz)
-            WHERE launch_id=$1 RETURNING *`, [launchId, target, text(input.at, "at", 100)]);
+            version=version+1,updated_at=GREATEST(updated_at,$3::timestamptz) WHERE launch_id=$1 RETURNING *`, [launchId, input.state, at]);
         return { launch: serializeAgentLaunch({ ...updated, target_name: current.target_name, target_runtime: current.target_runtime }) };
       }
-      if (!transitions[currentState]?.includes(target)) {
-        if (current.state === target) return { launch: serializeAgentLaunch(current) };
-        throw Object.assign(new RuntimeControlError("launch_transition_conflict", 409,
-          `Invalid Agent Launch transition ${currentState} -> ${target}`), { reason: `${currentState}_to_${target}` });
-      }
-      const at = text(input.at, "at", 100);
       const errorMessage = input.errorMessage?.trim().slice(0, 2_000) || null;
       const updated = await queryOne(tx, "runtime_agent_launch_update_v2", `UPDATE data.agent_launches SET
           state=$2,error_stage=$3,error_code=$4,error_message=$5,
@@ -1570,34 +1014,26 @@ export class PostgresRuntimeRepository {
           connected_at=CASE WHEN $2='connected' THEN COALESCE(connected_at,$7) ELSE connected_at END,
           last_reconciled_at=$7,version=version+1,updated_at=GREATEST(updated_at,$7::timestamptz),
           finished_at=CASE WHEN $2 IN ('connected','failed','cancelled') THEN $7 ELSE NULL END
-        WHERE launch_id=$1 RETURNING *`,
-        [launchId, target, input.errorStage || null, input.errorCode || null, errorMessage, input.retryable === true, at]);
-      if (target === "failed" && input.retryable !== true && current.run_id) {
+        WHERE launch_id=$1 RETURNING *`, [launchId, input.state, input.errorStage || null, input.errorCode || null, errorMessage, input.retryable === true, at]);
+      if (plan.fail_run) {
         await execQuery(tx, "runtime_agent_launch_fail_run_v2", `UPDATE data.runs SET status='failed',
-          version=version+1,updated_at=GREATEST(updated_at,$2::timestamptz),finished_at=$2
-          WHERE run_id=$1 AND status='starting'`, [current.run_id, at]);
+          version=version+1,updated_at=GREATEST(updated_at,$2::timestamptz),finished_at=$2 WHERE run_id=$1 AND status='starting'`, [current.run_id, at]);
       }
       return { launch: serializeAgentLaunch({ ...updated, target_name: current.target_name, target_runtime: current.target_runtime }) };
     });
   }
 
-  async retryAgentLaunch(input: { requestId: string; launchId: string; channelId: string; actorUserId: string;
-    at: string }): Promise<{ launch: SerializedAgentLaunch }> {
+  async retryAgentLaunch(input: { requestId: string; launchId: string; channelId: string; actorUserId: string; at: string }): Promise<{ launch: SerializedAgentLaunch }> {
     const { requestId, launchId, channelId } = launchRequest(input);
     return this.inChannelTx(requestId, channelId, "runtime.agent-launch.retry", async (tx) => {
       const current = await queryRequired(tx, "runtime_agent_launch_retry_lock_v3", `SELECT
-        launch.*,launch.spawn_payload_json->>'agentName' AS target_name,
-        launch.spawn_payload_json->>'runtime' AS target_runtime,run.status AS run_status
-        FROM data.agent_launches launch JOIN data.runs run ON run.run_id=launch.run_id
-        WHERE launch.launch_id=$1 FOR UPDATE OF launch`, [launchId],
-        () => new RuntimeControlError("not_found", 404, "Agent Launch not found"));
+        launch.*,launch.spawn_payload_json->>'agentName' AS target_name,launch.spawn_payload_json->>'runtime' AS target_runtime,run.status AS run_status
+        FROM data.agent_launches launch JOIN data.runs run ON run.run_id=launch.run_id WHERE launch.launch_id=$1 FOR UPDATE OF launch`,
+        [launchId], () => new RuntimeControlError("not_found", 404, "Agent Launch not found"));
       if (current.channel_id !== channelId) throw new RuntimeControlError("not_found", 404, "Agent Launch not found");
       await runtimeChannelCapability(tx, channelId, text(input.actorUserId, "actorUserId", 300), "runtime_new_work");
-      if (current.state !== "failed" || current.retryable !== true || current.run_status !== "starting" ||
-          !new Set(["launch_prepare", "directory_publish", "command_issue", "reverse_wake",
-            "daemon_claim", "daemon_admit", "daemon_spawn"]).has(String(current.error_stage))) {
-        throw new RuntimeControlError("launch_retry_conflict", 409,
-          "This Launch may have produced a physical side effect; summon again instead");
+      if (!isAgentLaunchRetryEligible(String(current.state), current.retryable === true, String(current.run_status), String(current.error_stage ?? ""))) {
+        throw new RuntimeControlError("launch_retry_conflict", 409, "This Launch may have produced a physical side effect; summon again instead");
       }
       const at = text(input.at, "at", 100);
       const retryControlId = `launch-retry:${(await digest([launchId, Number(current.attempt) + 1])).slice(0, 40)}`;
@@ -1612,457 +1048,267 @@ export class PostgresRuntimeRepository {
     });
   }
 
-  async recordAgentLaunchFirstReply(input: { requestId: string; channelId: string; runId: string;
-    actorUserId: string; at: string }): Promise<{ recorded: boolean; launchAgeMs?: number }> {
-    const requestId = text(input.requestId, "requestId", 200);
-    const channelId = text(input.channelId, "channelId", 300);
-    const route = await this.channelDirectory.resolve(
-      { requestId, operation: "runtime.agent-launch.first-reply.locate" }, channelId);
+  async recordAgentLaunchFirstReply(input: { requestId: string; channelId: string; runId: string; actorUserId: string; at: string }): Promise<{ recorded: boolean; launchAgeMs?: number }> {
+    const requestId = text(input.requestId, "requestId", 200), channelId = text(input.channelId, "channelId", 300);
+    const route = await this.channelDirectory.resolve({ requestId, operation: "runtime.agent-launch.first-reply.locate" }, channelId);
     if (!route) return { recorded: false };
     const placement = await this.spaces.resolve(requestId, "runtime.agent-launch.first-reply.placement", route.spaceId);
     return this.spaces.transaction(requestId, "runtime.agent-launch.first-reply", placement, async (tx) => {
-      // The reply is already committed. This observation starts no work and
-      // changes no Channel state, so it must not queue behind a Channel writer.
       await runtimeChannelCapability(tx, channelId, text(input.actorUserId, "actorUserId", 300), "runtime_check");
-      const row = await queryOne(tx, "runtime_agent_launch_first_reply_v1", `UPDATE
-        data.agent_launches SET first_reply_at=$3,updated_at=GREATEST(updated_at,$3),version=version+1
+      const row = await queryOne(tx, "runtime_agent_launch_first_reply_v1", `UPDATE data.agent_launches
+        SET first_reply_at=$3,updated_at=GREATEST(updated_at,$3),version=version+1
         WHERE channel_id=$1 AND run_id=$2 AND state='connected' AND first_reply_at IS NULL
         RETURNING EXTRACT(EPOCH FROM ($3::timestamptz-created_at))*1000 AS launch_age_ms`,
         [channelId, text(input.runId, "runId", 300), text(input.at, "at", 100)]);
-      return row ? { recorded: true, launchAgeMs: Math.max(0, Number(row.launch_age_ms)) }
-        : { recorded: false };
+      return row ? { recorded: true, launchAgeMs: Math.max(0, Number(row.launch_age_ms)) } : { recorded: false };
     });
   }
 
-  /** Record that a connected Run refused a turn as signed out (`turnSignedOutAt`),
-   * without touching `signedOutAt` or blocking explicit summons to that harness. */
   async recordRunSignedOutTurn(input: { requestId: string; runId: string; actorUserId: string; at: string }): Promise<boolean> {
-    const requestId = text(input.requestId, "requestId", 200);
-    const runId = text(input.runId, "runId", 300);
-    const at = text(input.at, "at", 100);
+    const requestId = text(input.requestId, "requestId", 200), runId = text(input.runId, "runId", 300), at = text(input.at, "at", 100);
     const placement = await this.optionalEntityPlacement(requestId, "run", runId, "runtime.run-signed-out-turn");
     if (!placement) return false;
     return Boolean(await this.spaces.transaction(requestId, "runtime.run-signed-out-turn", placement, (tx) =>
       queryOne(tx, "runtime_run_signed_out_turn_v1", `UPDATE data.runs
-        SET metadata_json=CASE
-          WHEN pg_input_is_valid(metadata_json->>'turnSignedOutAt','timestamp with time zone')
+        SET metadata_json=CASE WHEN pg_input_is_valid(metadata_json->>'turnSignedOutAt','timestamp with time zone')
             AND (metadata_json->>'turnSignedOutAt')::timestamptz>=$3::timestamptz THEN metadata_json
           ELSE COALESCE(metadata_json,'{}'::jsonb)||jsonb_build_object('turnSignedOutAt',$3::text) END,
-          updated_at=GREATEST(updated_at,$3::timestamptz),version=version+1
-        WHERE run_id=$1 AND owner_user_id=$2 RETURNING run_id`,
+          updated_at=GREATEST(updated_at,$3::timestamptz),version=version+1 WHERE run_id=$1 AND owner_user_id=$2 RETURNING run_id`,
         [runId, text(input.actorUserId, "actorUserId", 300), at])));
   }
 
-  /** The registration bound to a Run, plus the model quota scopes it ran when
-   * known (for clearing account or scoped billing holds on first reply). */
-  async readRunRegistration(input: { requestId: string; channelId: string; runId: string }): Promise<{
-    ownerUserId: string; machineId: string; harness: string; scopes?: string[];
-  } | undefined> {
-    const requestId = text(input.requestId, "requestId", 200);
-    const channelId = text(input.channelId, "channelId", 300);
-    const route = await this.channelDirectory.resolve(
-      { requestId, operation: "runtime.run-registration.locate" }, channelId);
+  async readRunRegistration(input: { requestId: string; channelId: string; runId: string }):
+    Promise<{ ownerUserId: string; machineId: string; harness: string; scopes?: string[] } | undefined> {
+    const requestId = text(input.requestId, "requestId", 200), channelId = text(input.channelId, "channelId", 300);
+    const route = await this.channelDirectory.resolve({ requestId, operation: "runtime.run-registration.locate" }, channelId);
     if (!route) return undefined;
     const placement = await this.spaces.resolve(requestId, "runtime.run-registration.placement", route.spaceId);
     const row = await this.spaces.read(requestId, "runtime.run-registration", placement, (tx) =>
       queryOne(tx, "runtime_run_registration_read_v2", `SELECT r.owner_user_id,r.machine_id,r.harness,
           i.presentation_json->>'model' AS model,i.presentation_json->'models' AS models,
-          run.metadata_json->>'preferredRuntimeModel' AS preferred_model,
-          run.metadata_json->>'requestedRuntimeModel' AS requested_model
-        FROM data.run_agent_registrations r
-        JOIN data.runs run ON run.run_id=r.run_id
-        LEFT JOIN data.instances i ON i.run_id=r.run_id
-        WHERE r.run_id=$1 LIMIT 1`, [text(input.runId, "runId", 300)]));
+          run.metadata_json->>'preferredRuntimeModel' AS preferred_model,run.metadata_json->>'requestedRuntimeModel' AS requested_model
+        FROM data.run_agent_registrations r JOIN data.runs run ON run.run_id=r.run_id
+        LEFT JOIN data.instances i ON i.run_id=r.run_id WHERE r.run_id=$1 LIMIT 1`, [text(input.runId, "runId", 300)]));
     if (!row) return undefined;
-    const model = [row.model, row.preferred_model, row.requested_model]
-      .find((value): value is string => typeof value === "string" && Boolean(value.trim()));
+    const model = [row.model, row.preferred_model, row.requested_model].find((v): v is string => typeof v === "string" && Boolean(v.trim()));
     const scopes = modelQuotaScopes(row.models, model);
-    return compact({ ownerUserId: String(row.owner_user_id), machineId: String(row.machine_id),
-      harness: String(row.harness), scopes: scopes.length ? scopes : undefined });
+    return compact({ ownerUserId: String(row.owner_user_id), machineId: String(row.machine_id), harness: String(row.harness), scopes: scopes.length ? scopes : undefined });
   }
 
-  async getChannelAgentRebornTarget(input: { requestId: string; channelId: string;
-    agentName: string; channelInstanceId: number; actorUserId: string; instanceId?: string }) {
-    const requestId = text(input.requestId, "requestId", 200);
-    const channelId = text(input.channelId, "channelId", 300);
+  async getChannelAgentRebornTarget(input: { requestId: string; channelId: string; agentName: string; channelInstanceId: number; actorUserId: string; instanceId?: string }) {
+    const requestId = text(input.requestId, "requestId", 200), channelId = text(input.channelId, "channelId", 300);
     const instanceId = input.instanceId !== undefined ? text(input.instanceId, "instanceId", 300) : undefined;
     const agentName = instanceId ? (input.agentName?.trim().slice(0, 128) ?? "") : text(input.agentName, "agentName", 128);
-    const channelInstanceId = integer(input.channelInstanceId, "channelInstanceId", 1);
-    const actorUserId = text(input.actorUserId, "actorUserId", 300);
+    const channelInstanceId = integer(input.channelInstanceId, "channelInstanceId", 1), actorUserId = text(input.actorUserId, "actorUserId", 300);
     return this.inChannelRead(requestId, channelId, "runtime.reborn-target", async (tx, placement) => {
-      const targetFromSql = `SELECT
-          i.instance_id,i.status AS instance_status,i.channel_instance_id,
-          r.run_id,r.owner_user_id,r.workspace_machine_id,
-          r.workspace_canonical_cwd,r.metadata_json,r.status AS run_status,sr.display_name AS agent_name,
+      const targetFromSql = `SELECT i.instance_id,i.status AS instance_status,i.channel_instance_id,r.run_id,r.owner_user_id,
+          r.workspace_machine_id,r.workspace_canonical_cwd,r.metadata_json,r.status AS run_status,sr.display_name AS agent_name,
           sr.harness,launch.launch_request_json,origin.spawn_payload_json->>'prompt' AS launch_prompt
-        FROM data.instances i
-        JOIN data.runs r ON r.run_id=i.run_id AND r.channel_id=i.channel_id
+        FROM data.instances i JOIN data.runs r ON r.run_id=i.run_id AND r.channel_id=i.channel_id
         ${runRegistrationJoinSql("r.run_id", { bindingAlias: "b", regAlias: "sr", spaceExpr: "$1", bindingJoin: "JOIN", regJoin: "JOIN" })}
         LEFT JOIN data.registration_launch_intents launch ON launch.instance_id=i.instance_id
         LEFT JOIN data.agent_launches origin ON origin.launch_id=launch.launch_id`;
-      const whereSql = instanceId
-        ? "WHERE i.channel_id=$2 AND i.instance_id=$4"
-        : "WHERE i.channel_id=$2 AND i.channel_instance_id=$4 AND (lower(sr.display_name)=$5 OR sr.harness=$5)";
-      const values = instanceId
-        ? [placement.spaceId, channelId, actorUserId, instanceId]
-        : [placement.spaceId, channelId, actorUserId, channelInstanceId, normalizedAgentName(agentName)];
       const rows = await queryRows(tx, instanceId ? "runtime_reborn_target_by_id_v2" : "runtime_reborn_target_v6",
-        authorizedChannelCheckSql(`${targetFromSql} ${whereSql} LIMIT 2`, "target"), values, 2);
-      if (rows[0]?.__runtime_authorized !== true) throw new RuntimeControlError("channel_not_found", 404, "Channel not found");
-      const targets = rows.filter((candidate) => candidate.instance_id != null);
-      if (targets.length > 1) throw new RuntimeControlError(
-        "ambiguous_agent_name", 409, "Select an Agent by owner and machine to identify this Instance");
-      const row = targets[0];
-      if (!row) throw new RuntimeControlError("instance_not_found", 404, "Agent Instance not found in channel");
-      const runMetadata = metadata(row);
-      if (runMetadata.instanceDeletion !== undefined) {
-        throw new RuntimeControlError("instance_not_found", 404, "Agent Instance was deleted or is being deleted");
-      }
+        authorizedChannelCheckSql(`${targetFromSql} ${instanceId ? "WHERE i.channel_id=$2 AND i.instance_id=$4" : "WHERE i.channel_id=$2 AND i.channel_instance_id=$4 AND (lower(sr.display_name)=$5 OR sr.harness=$5)"} LIMIT 2`, "target"),
+        instanceId ? [placement.spaceId, channelId, actorUserId, instanceId] : [placement.spaceId, channelId, actorUserId, channelInstanceId, normalizedAgentName(agentName)], 2);
+      const targets = rows.filter((c) => c.instance_id != null);
+      const row = targets[0], runMetadata = row ? metadata(row) : {};
+      assertRuntimeCheck(evaluateRebornTargetSelection(rows[0]?.__runtime_authorized === true, targets.length, runMetadata.instanceDeletion !== undefined));
       return {
         target: compact({
-          instanceId: String(row.instance_id), instanceStatus: String(row.instance_status), channelId,
-          channelInstanceId: Number(row.channel_instance_id), runId: String(row.run_id),
-          runStatus: String(row.run_status), agentName: String(row.agent_name), harness: String(row.harness),
-          ownerUserId: String(row.owner_user_id),
-          launchMachineId: readContinuationMachineConstraint(row.launch_request_json, row.launch_prompt),
-          ...workspaceField(row), metadata: runMetadata,
+          instanceId: String(row!.instance_id), instanceStatus: String(row!.instance_status), channelId,
+          channelInstanceId: Number(row!.channel_instance_id), runId: String(row!.run_id), runStatus: String(row!.run_status),
+          agentName: String(row!.agent_name), harness: String(row!.harness), ownerUserId: String(row!.owner_user_id),
+          launchMachineId: readContinuationMachineConstraint(row!.launch_request_json, row!.launch_prompt),
+          ...workspaceField(row!), metadata: runMetadata,
         }),
       };
     });
   }
 
-  async listChannelAgentKillTargets(input: { requestId: string; channelId: string;
-    actorUserId: string; cursor?: string | null; limit?: number;
-    handoffSource?: { instanceId: string; runId: string } }) {
-    const requestId = text(input.requestId, "requestId", 200);
-    const channelId = text(input.channelId, "channelId", 300);
-    const actorUserId = text(input.actorUserId, "actorUserId", 300);
+  async listChannelAgentKillTargets(input: { requestId: string; channelId: string; actorUserId: string;
+    cursor?: string | null; limit?: number; handoffSource?: { instanceId: string; runId: string } }) {
+    const requestId = text(input.requestId, "requestId", 200), channelId = text(input.channelId, "channelId", 300), actorUserId = text(input.actorUserId, "actorUserId", 300);
     const limit = integer(input.limit ?? 200, "limit", 1);
     if (limit > 200) throw new RuntimeControlError("invalid_runtime_request", 400, "limit is invalid");
     const cursor = runtimeInstanceCursor(input.cursor);
     const handoffInstanceId = input.handoffSource ? text(input.handoffSource.instanceId, "instanceId", 300) : null;
     const handoffRunId = input.handoffSource ? text(input.handoffSource.runId, "runId", 300) : null;
     return this.inChannelRead(requestId, channelId, "runtime.kill-targets", async (tx, placement) => {
-      // A registered Run is identified by its Space registration and its Instance.
       const rows = await queryRows(tx, "runtime_kill_targets_v9", authorizedChannelCheckSql(`
           SELECT * FROM (
-            SELECT i.instance_id,i.run_id,i.channel_instance_id,r.owner_user_id,
-              r.metadata_json,b.owner_user_id AS machine_owner_user_id,
-              COALESCE(sr.display_name,r.metadata_json->>'agentName','Agent') AS agent_name,
-              r.status AS run_status,i.status AS instance_status
-            FROM data.instances i
-            JOIN data.runs r ON r.run_id=i.run_id AND r.channel_id=i.channel_id
+            SELECT i.instance_id,i.run_id,i.channel_instance_id,r.owner_user_id,r.metadata_json,b.owner_user_id AS machine_owner_user_id,
+              COALESCE(sr.display_name,r.metadata_json->>'agentName','Agent') AS agent_name,r.status AS run_status,i.status AS instance_status
+            FROM data.instances i JOIN data.runs r ON r.run_id=i.run_id AND r.channel_id=i.channel_id
             ${runRegistrationJoinSql("r.run_id", { bindingAlias: "b", regAlias: "sr", spaceExpr: "$1", bindingJoin: "JOIN" })}
             WHERE i.channel_id=$2) target
           WHERE (($7::text IS NOT NULL AND target.instance_id=$7 AND target.run_id=$8::text)
             OR ($7::text IS NULL AND target.run_status IN (${ACTIVE_RUN_STATUS_SQL})
-            AND (target.instance_status<>'offline' OR target.run_status IN ('starting','running')
-              OR target.metadata_json ? 'stopRequest')))
+            AND (target.instance_status<>'offline' OR target.run_status IN ('starting','running') OR target.metadata_json ? 'stopRequest')))
             AND ($4::bigint IS NULL OR (target.channel_instance_id,target.instance_id)>($4::bigint,$5::text))
           ORDER BY target.channel_instance_id,target.instance_id LIMIT $6`,
         "page", " ORDER BY page.channel_instance_id,page.instance_id"),
-        [placement.spaceId, channelId, actorUserId, cursor?.[0] ?? null, cursor?.[1] ?? null,
-          limit + 1, handoffInstanceId, handoffRunId], limit + 1);
+        [placement.spaceId, channelId, actorUserId, cursor?.[0] ?? null, cursor?.[1] ?? null, limit + 1, handoffInstanceId, handoffRunId], limit + 1);
       if (rows[0]?.__runtime_authorized !== true) throw new RuntimeControlError("channel_not_found", 404, "Channel not found");
-      const matched = rows.filter((row) => row.instance_id != null);
-      const page = matched.slice(0, limit);
-      return {
-        targets: page.map((row) => {
-          const runMetadata = metadata(row);
-          const stopRequest = runMetadata.stopRequest && typeof runMetadata.stopRequest === "object"
-            ? runMetadata.stopRequest as Record<string, unknown> : undefined;
-          return compact({
-            instanceId: String(row.instance_id), runId: String(row.run_id),
-            agentId: String(row.instance_id), agentName: String(row.agent_name),
-            mentionTarget: `${String(row.agent_name)}:${Number(row.channel_instance_id)}`,
-            ownerUserId: String(row.owner_user_id),
-            machineOwnerUserId: String(row.machine_owner_user_id),
-            machineId: typeof runMetadata.machineId === "string" ? runMetadata.machineId : "",
-            hostId: typeof runMetadata.hostname === "string" ? runMetadata.hostname :
-              typeof runMetadata.hostId === "string" ? runMetadata.hostId : "",
-            executionKey: typeof runMetadata.executionKey === "string" ? runMetadata.executionKey : undefined,
-            resumeSessionKey: input.handoffSource ? runMetadata.resumeSessionKey : undefined,
-            repoPool: input.handoffSource ? runMetadata.repoPool : undefined,
-            routedAs: typeof runMetadata.routedAs === "string" ? runMetadata.routedAs : undefined,
-            stopRequestSourceMessageId: typeof stopRequest?.sourceMessageId === "string" ? stopRequest.sourceMessageId : undefined,
-          });
-        }),
-        cursor: matched.length > limit && page.at(-1)
-          ? JSON.stringify([Number(page.at(-1)!.channel_instance_id), String(page.at(-1)!.instance_id)])
-          : null,
-      };
+      return JSON.parse(projectKillTargetsPageJson(JSON.stringify(rows), limit, Boolean(input.handoffSource)));
     });
   }
 
-  /**
-   * Stop resting Instances (docs/instance-sleep.md §4). They have no process to
-   * terminate, so a stop only records that the next message must not wake
-   * them. `mention` selects `name:ordinal`; omitting it stops every resting
-   * Instance in the Channel. Instances in `exclude` are live stop targets the
-   * caller stops through the daemon instead.
-   */
   async stopRestingInstances(input: { requestId: string; channelId: string; actorUserId: string;
     mention?: string; instanceId?: string; exclude?: readonly string[]; handoffSource?: { instanceId: string; runId: string } }) {
-    const requestId = text(input.requestId, "requestId", 200);
-    const channelId = text(input.channelId, "channelId", 300);
-    const actorUserId = text(input.actorUserId, "actorUserId", 300);
+    const requestId = text(input.requestId, "requestId", 200), channelId = text(input.channelId, "channelId", 300), actorUserId = text(input.actorUserId, "actorUserId", 300);
     const mention = input.mention === undefined ? null : text(input.mention, "mention", 300).toLowerCase();
     const instanceId = input.instanceId === undefined ? null : text(input.instanceId, "instanceId", 300);
-    const exclude = [...new Set(input.exclude ?? [])].map((value) => text(value, "exclude", 300));
+    const exclude = [...new Set(input.exclude ?? [])].map((v) => text(v, "exclude", 300));
     const handoffInstanceId = input.handoffSource ? text(input.handoffSource.instanceId, "instanceId", 300) : null;
     const handoffRunId = input.handoffSource ? text(input.handoffSource.runId, "runId", 300) : null;
     if (exclude.length > 1_000) throw new RuntimeControlError("invalid_runtime_request", 400, "exclude is invalid");
     return this.inChannelTx(requestId, channelId, "runtime.resting-stop", async (tx, placement) => {
       await runtimeChannelCapability(tx, channelId, actorUserId, "runtime_terminalize");
       if (handoffInstanceId) {
-        // Serialize with continuation preparation: a wake already in progress
-        // cannot be left behind when this handoff starts somewhere else.
-        await queryOne(tx, "runtime_handoff_rest_stop_lock_v1",
-          "SELECT pg_advisory_xact_lock(hashtextextended('runtime-instance:'||$1,0))", [channelId]);
+        await queryOne(tx, "runtime_handoff_rest_stop_lock_v1", "SELECT pg_advisory_xact_lock(hashtextextended('runtime-instance:'||$1,0))", [channelId]);
         await queryRequired(tx, "runtime_handoff_rest_stop_source_v1",
-          "SELECT instance_id FROM data.instances WHERE instance_id=$1 AND run_id=$2 AND channel_id=$3 FOR UPDATE",
-          [handoffInstanceId, handoffRunId, channelId],
+          "SELECT instance_id FROM data.instances WHERE instance_id=$1 AND run_id=$2 AND channel_id=$3 FOR UPDATE", [handoffInstanceId, handoffRunId, channelId],
           () => new RuntimeControlError("reborn_source_changed", 409, "Handoff source was replaced"));
         if (await queryOne(tx, "runtime_handoff_rest_stop_pending_v1",
-          "SELECT intent_id FROM data.agent_reborn_intents WHERE source_instance_id=$1 AND channel_id=$2 AND state IN ('waiting','prepared') LIMIT 1",
-          [handoffInstanceId, channelId])) {
+          "SELECT intent_id FROM data.agent_reborn_intents WHERE source_instance_id=$1 AND channel_id=$2 AND state IN ('waiting','prepared') LIMIT 1", [handoffInstanceId, channelId])) {
           throw new RuntimeControlError("reborn_pending", 409, "Handoff source is already continuing");
         }
       }
       const rows = await queryRows(tx, "runtime_resting_stop_v3", `WITH target AS (
-          SELECT i.instance_id,i.channel_instance_id,
-            COALESCE(sr.display_name,r.metadata_json->>'agentName','Agent') AS agent_name
-          FROM data.instances i
-          JOIN data.runs r ON r.run_id=i.run_id AND r.channel_id=i.channel_id
+          SELECT i.instance_id,i.channel_instance_id, COALESCE(sr.display_name,r.metadata_json->>'agentName','Agent') AS agent_name
+          FROM data.instances i JOIN data.runs r ON r.run_id=i.run_id AND r.channel_id=i.channel_id
           ${runRegistrationJoinSql("r.run_id", { bindingAlias: "b", regAlias: "sr", spaceExpr: "$2", bindingJoin: "JOIN" })}
           WHERE i.channel_id=$1 AND i.status='offline' AND i.rest_state IN ('sleeping','interrupted','wake_failed')
             AND NOT (i.instance_id=ANY($4::text[]))
-            AND (
-              ($8::text IS NOT NULL AND i.instance_id=$8)
-              OR ($8::text IS NULL AND ($3::text IS NULL OR lower(COALESCE(sr.display_name,r.metadata_json->>'agentName','Agent')||':'||i.channel_instance_id::text)=$3))
-            )
+            AND (($8::text IS NOT NULL AND i.instance_id=$8) OR ($8::text IS NULL AND ($3::text IS NULL OR lower(COALESCE(sr.display_name,r.metadata_json->>'agentName','Agent')||':'||i.channel_instance_id::text)=$3)))
             AND ($6::text IS NULL OR (i.instance_id=$6 AND i.run_id=$7::text))
           ORDER BY i.channel_instance_id,i.instance_id LIMIT 1000 FOR UPDATE OF i)
         UPDATE data.instances i SET rest_state='stopped',version=i.version+1,updated_at=GREATEST(i.updated_at,$5)
-        FROM target WHERE i.instance_id=target.instance_id
-        RETURNING i.instance_id,target.channel_instance_id,target.agent_name`,
+        FROM target WHERE i.instance_id=target.instance_id RETURNING i.instance_id,target.channel_instance_id,target.agent_name`,
         [channelId, placement.spaceId, mention, exclude, new Date().toISOString(), handoffInstanceId, handoffRunId, instanceId], 1_000);
-      return { stopped: rows.map((row) => ({ instanceId: String(row.instance_id),
-        mentionTarget: `${String(row.agent_name)}:${Number(row.channel_instance_id)}` })) };
+      return { stopped: rows.map((r) => ({ instanceId: String(r.instance_id), mentionTarget: `${String(r.agent_name)}:${Number(r.channel_instance_id)}` })) };
     });
   }
 
-  /** The program and machine of a Run whose program refused a turn as signed
-   * out, for the sign-in its notice offers; whether the Run has yet to reply
-   * (`unanswered`: the work it was started for is still nobody's); and, when a
-   * message's own summon started it, that summon, to send again once signed in.
-   * Nothing is recorded: only the program knows whether its provider accepts
-   * it, and it says so each time it is given work.
-   * Undefined for a Run without a registration. */
-  async signedOutRunHarness(input: { requestId: string; runId: string; actorUserId: string }): Promise<{
-    signedOut: HarnessSignedOut; unanswered: boolean; summon?: { sourceMessageId: string; sourceMention: string } } | undefined> {
-    const requestId = text(input.requestId, "requestId", 200);
-    const runId = text(input.runId, "runId", 300);
+  async signedOutRunHarness(input: { requestId: string; runId: string; actorUserId: string }):
+    Promise<{ signedOut: HarnessSignedOut; unanswered: boolean; summon?: { sourceMessageId: string; sourceMention: string } } | undefined> {
+    const requestId = text(input.requestId, "requestId", 200), runId = text(input.runId, "runId", 300);
     const placement = await this.optionalEntityPlacement(requestId, "run", runId, "runtime.run-signed-out");
     if (!placement) return undefined;
     const row = await runControlCommand(this.database, {
-      context: { requestId, operation: "runtime.run-signed-out",
-        placement: { spaceId: placement.spaceId, shardId: placement.shardId, placementEpoch: placement.placementEpoch } },
-      singleRead: true,
+      context: { requestId, operation: "runtime.run-signed-out", placement: { spaceId: placement.spaceId, shardId: placement.shardId, placementEpoch: placement.placementEpoch } }, singleRead: true,
     }, (tx) => queryOne(tx, "runtime_run_signed_out_v2", `SELECT b.machine_id,b.harness,
         (SELECT name FROM data.machines m WHERE m.owner_user_id=b.owner_user_id AND m.machine_id=b.machine_id) AS machine_name,
         intent.source_message_id,run.metadata_json->>'sourceMention' AS source_mention,
-        EXISTS (SELECT 1 FROM data.agent_launches launch
-          WHERE launch.run_id=b.run_id AND launch.first_reply_at IS NOT NULL) AS replied
+        EXISTS (SELECT 1 FROM data.agent_launches launch WHERE launch.run_id=b.run_id AND launch.first_reply_at IS NOT NULL) AS replied
       FROM data.run_agent_registrations b JOIN data.runs run ON run.run_id=b.run_id
-      LEFT JOIN data.registration_launch_intents intent ON intent.run_id=b.run_id AND intent.state='committed'
-        AND intent.command_id LIKE '${SUMMON_LAUNCH_COMMAND}'
-      WHERE b.run_id=$1 AND b.owner_user_id=$2 LIMIT 1`,
-      [runId, text(input.actorUserId, "actorUserId", 300)]));
+      LEFT JOIN data.registration_launch_intents intent ON intent.run_id=b.run_id AND intent.state='committed' AND intent.command_id LIKE '${SUMMON_LAUNCH_COMMAND}'
+      WHERE b.run_id=$1 AND b.owner_user_id=$2 LIMIT 1`, [runId, text(input.actorUserId, "actorUserId", 300)]));
     if (!row) return undefined;
     const harness = String(row.harness);
-    const signedOut = parseHarnessSignedOut(compact({
-      harness, program: agentPresetById(harness)?.displayName ?? harness,
-      machineId: String(row.machine_id), machineName: optTrimmed(row.machine_name),
-    }));
+    const signedOut = parseHarnessSignedOut(compact({ harness, program: agentPresetById(harness)?.displayName ?? harness, machineId: String(row.machine_id), machineName: optTrimmed(row.machine_name) }));
     if (!signedOut) return undefined;
     const sourceMention = typeof row.source_mention === "string" ? row.source_mention : "";
-    return compact({
-      signedOut, unanswered: row.replied !== true,
-      summon: row.replied !== true && typeof row.source_message_id === "string" && /^[@＠]/u.test(sourceMention)
-        ? { sourceMessageId: row.source_message_id, sourceMention } : undefined,
-    });
+    return compact({ signedOut, unanswered: row.replied !== true,
+      summon: row.replied !== true && typeof row.source_message_id === "string" && /^[@＠]/u.test(sourceMention) ? { sourceMessageId: row.source_message_id, sourceMention } : undefined });
   }
 
   async getRun(input: { requestId: string; runId: string; actorUserId: string; requireExecutionAccess?: boolean }) {
-    const requestId = text(input.requestId, "requestId", 200);
-    const runId = text(input.runId, "runId", 300);
+    const requestId = text(input.requestId, "requestId", 200), runId = text(input.runId, "runId", 300);
     const placement = await this.optionalEntityPlacement(requestId, "run", runId, "runtime.get-run");
     const session = typeof this.database.openSession === "function" ? this.database.openSession() : undefined;
     try {
       const tx = singleReadStatements(session ?? this.database, this.entityContext(requestId, "runtime.get-run", placement));
-      const row = await queryRequired(tx, "runtime_get_run_v1", `SELECT r.*,
-        i.instance_id,i.status AS instance_status,i.version AS instance_version,
-        i.channel_instance_id AS instance_channel_instance_id FROM data.runs r
-        LEFT JOIN data.instances i ON i.run_id=r.run_id
-        WHERE r.run_id=$1 AND r.owner_user_id=$2 LIMIT 1`,
-        [runId, text(input.actorUserId, "actorUserId", 300)],
-        () => new RuntimeControlError("not_found", 404, "Run not found"));
+      const row = await queryRequired(tx, "runtime_get_run_v1", `SELECT r.*,i.instance_id,i.status AS instance_status,
+        i.version AS instance_version,i.channel_instance_id AS instance_channel_instance_id FROM data.runs r
+        LEFT JOIN data.instances i ON i.run_id=r.run_id WHERE r.run_id=$1 AND r.owner_user_id=$2 LIMIT 1`,
+        [runId, text(input.actorUserId, "actorUserId", 300)], () => new RuntimeControlError("not_found", 404, "Run not found"));
       let registrationAdmission;
       if (input.requireExecutionAccess) {
-        if (!["starting", "running"].includes(String(row.status))) throw new RuntimeControlError(
-          "registration_run_terminal", 403, "This Run no longer accepts execution authority");
+        if (!["starting", "running"].includes(String(row.status))) throw new RuntimeControlError("registration_run_terminal", 403, "This Run no longer accepts execution authority");
         registrationAdmission = await requireRunRegistrationAccess(tx, { runId, channelId: String(row.channel_id),
           phase: row.status === "starting" ? "admission" : "continuation", lock: "none",
           error: (code, status) => new RuntimeControlError(code, status, "Registration no longer authorizes this Run") });
       }
       return compact({ run: serializePostgresRun(row), registrationAdmission });
-    } finally {
-      await session?.close();
-    }
+    } finally { await session?.close(); }
   }
 
-  /**
-   * Record a repository a live Run in its managed directory checked out for
-   * itself (`xmatrix repo checkout`), so its Instance can name it. The list
-   * keeps first-checkout order and only grows; a repository already on it, a
-   * Run launched with `repo:` or one in a directory of its own changes
-   * nothing. Returns the Instance to show again, or undefined when unchanged.
-   */
-  async recordRunCheckout(input: { requestId: string; runId: string; actorUserId: string; executionKey: string;
-    repository: string }): Promise<{ channelId: string; instanceId: string } | undefined> {
-    const requestId = text(input.requestId, "requestId", 200);
-    const runId = text(input.runId, "runId", 300);
-    const repository = text(input.repository, "repository", 300);
+  async recordRunCheckout(input: { requestId: string; runId: string; actorUserId: string; executionKey: string; repository: string }):
+    Promise<{ channelId: string; instanceId: string } | undefined> {
+    const requestId = text(input.requestId, "requestId", 200), runId = text(input.runId, "runId", 300), repository = text(input.repository, "repository", 300);
     const placement = await this.optionalEntityPlacement(requestId, "run", runId, "runtime.run-checkout");
-    const row = await runControlCommand(this.database, {
-      context: this.entityContext(requestId, "runtime.run-checkout", placement),
-    }, (tx) => queryOne(tx, "runtime_run_checkout_v1", `UPDATE data.runs r
+    const row = await runControlCommand(this.database, { context: this.entityContext(requestId, "runtime.run-checkout", placement) }, (tx) =>
+      queryOne(tx, "runtime_run_checkout_v1", `UPDATE data.runs r
         SET metadata_json=r.metadata_json||jsonb_build_object('checkedOutRepos',
-          CASE WHEN jsonb_typeof(r.metadata_json->'checkedOutRepos')='array'
-            THEN r.metadata_json->'checkedOutRepos' ELSE '[]'::jsonb END||to_jsonb($3::text)),
+          CASE WHEN jsonb_typeof(r.metadata_json->'checkedOutRepos')='array' THEN r.metadata_json->'checkedOutRepos' ELSE '[]'::jsonb END||to_jsonb($3::text)),
           version=r.version+1,updated_at=clock_timestamp()
-        WHERE r.run_id=$1 AND r.owner_user_id=$2 AND r.status IN ('starting','running')
-          AND r.metadata_json->>'executionKey'=$4
+        WHERE r.run_id=$1 AND r.owner_user_id=$2 AND r.status IN ('starting','running') AND r.metadata_json->>'executionKey'=$4
           AND r.metadata_json ? 'managedWorkspaceKey' AND NOT r.metadata_json ? 'remoteRepo'
           AND NOT COALESCE(r.metadata_json->'checkedOutRepos' @> jsonb_build_array($3::text),false)
-          AND COALESCE(jsonb_array_length(CASE WHEN jsonb_typeof(r.metadata_json->'checkedOutRepos')='array'
-            THEN r.metadata_json->'checkedOutRepos' END),0)<${MAX_RUN_CHECKOUTS}
+          AND COALESCE(jsonb_array_length(CASE WHEN jsonb_typeof(r.metadata_json->'checkedOutRepos')='array' THEN r.metadata_json->'checkedOutRepos' END),0)<${MAX_RUN_CHECKOUTS}
         RETURNING r.channel_id,(SELECT i.instance_id FROM data.instances i WHERE i.run_id=r.run_id LIMIT 1) AS instance_id`,
-      [runId, text(input.actorUserId, "actorUserId", 300), repository, text(input.executionKey, "executionKey", 300)]));
-    return row && typeof row.instance_id === "string"
-      ? { channelId: String(row.channel_id), instanceId: row.instance_id } : undefined;
+        [runId, text(input.actorUserId, "actorUserId", 300), repository, text(input.executionKey, "executionKey", 300)]));
+    return row && typeof row.instance_id === "string" ? { channelId: String(row.channel_id), instanceId: row.instance_id } : undefined;
   }
 
   async getInstance(input: { requestId: string; instanceId: string; actorUserId: string }) {
-    const requestId = text(input.requestId, "requestId", 200);
-    const instanceId = text(input.instanceId, "instanceId", 300);
+    const requestId = text(input.requestId, "requestId", 200), instanceId = text(input.instanceId, "instanceId", 300);
     const placement = await this.optionalEntityPlacement(requestId, "instance", instanceId, "runtime.get-instance");
-    return runControlCommand(this.database, {
-      context: this.entityContext(requestId, "runtime.get-instance", placement),
-      singleRead: true,
-    }, async (tx) => {
-      const row = await queryRequired(tx, "runtime_get_instance_v3", `SELECT i.*,
-        r.workspace_machine_id,r.workspace_canonical_cwd,r.status AS run_status,
-        r.metadata_json AS run_metadata_json,
+    return runControlCommand(this.database, { context: this.entityContext(requestId, "runtime.get-instance", placement), singleRead: true }, async (tx) => {
+      const row = await queryRequired(tx, "runtime_get_instance_v3", `SELECT i.*,r.workspace_machine_id,r.workspace_canonical_cwd,
+        r.status AS run_status,r.metadata_json AS run_metadata_json,
         COALESCE(s.display_name,r.metadata_json->>'agentName') AS agent_name,b.harness AS agent_harness
-        FROM data.instances i JOIN data.runs r ON r.run_id=i.run_id
-        ${runRegistrationJoinSql("r.run_id", { bindingAlias: "b", regAlias: "s" })}
-        WHERE i.instance_id=$1 AND r.owner_user_id=$2 LIMIT 1`,
-        [instanceId, text(input.actorUserId, "actorUserId", 300)],
+        FROM data.instances i JOIN data.runs r ON r.run_id=i.run_id ${runRegistrationJoinSql("r.run_id", { bindingAlias: "b", regAlias: "s" })}
+        WHERE i.instance_id=$1 AND r.owner_user_id=$2 LIMIT 1`, [instanceId, text(input.actorUserId, "actorUserId", 300)],
         () => new RuntimeControlError("not_found", 404, "Instance not found"));
       return { instance: serializedInstance(row) };
     });
   }
 
-  /**
-   * Locates the document block where a Channel Agent Instance was originally
-   * summoned (`source_message_id` + optional `selection_index`), so declarative
-   * state edits can rewrite its expression in place at its birthplace.
-   */
-  async findInstanceBirthplace(input: {
-    requestId: string; channelId: string; instanceId?: string; ordinal?: number;
-  }): Promise<InstanceBirthplace | null> {
-    const requestId = text(input.requestId, "requestId", 200);
-    const channelId = text(input.channelId, "channelId", 300);
-    const effectiveInstanceId = input.instanceId?.trim()
-      || (input.ordinal !== undefined && Number.isInteger(input.ordinal) && input.ordinal >= 1
-        ? `${channelId}:${input.ordinal}` : "");
+  async findInstanceBirthplace(input: { requestId: string; channelId: string; instanceId?: string; ordinal?: number }): Promise<InstanceBirthplace | null> {
+    const requestId = text(input.requestId, "requestId", 200), channelId = text(input.channelId, "channelId", 300);
+    const effectiveInstanceId = resolveEffectiveBirthplaceInstanceId(channelId, input.instanceId, input.ordinal !== undefined, input.ordinal ?? 0);
     if (!effectiveInstanceId) return null;
     return this.inChannelRead(requestId, channelId, "runtime.birthplace", async (tx) =>
       birthplaceFromRow(await queryOne(tx, "runtime_find_instance_birthplace_v1", `SELECT
           i.instance_id, i.channel_instance_id,
-          COALESCE(NULLIF(intent.source_message_id, ''), NULLIF(launch.initial_source_json->>'sourceMessageId', ''),
-            NULLIF(launch.trigger_id, '')) AS source_message_id,
+          COALESCE(NULLIF(intent.source_message_id, ''), NULLIF(launch.initial_source_json->>'sourceMessageId', ''), NULLIF(launch.trigger_id, '')) AS source_message_id,
           intent.selection_index,
-          COALESCE(NULLIF(intent.display_name, ''), NULLIF(launch.spawn_payload_json->>'agentName', ''),
-            NULLIF(r.metadata_json->>'agentName', '')) AS agent_name
+          COALESCE(NULLIF(intent.display_name, ''), NULLIF(launch.spawn_payload_json->>'agentName', ''), NULLIF(r.metadata_json->>'agentName', '')) AS agent_name
         FROM data.instances i JOIN data.runs r ON r.run_id = i.run_id
         LEFT JOIN data.agent_launches launch ON launch.instance_id = i.instance_id AND launch.channel_id = i.channel_id
-        LEFT JOIN data.registration_launch_intents intent
-          ON intent.instance_id = i.instance_id AND intent.channel_id = i.channel_id AND intent.state <> 'aborted'
-        WHERE i.channel_id = $1 AND i.instance_id = $2 LIMIT 1`, [channelId, effectiveInstanceId])),
-      "runtime.birthplace.find");
+        LEFT JOIN data.registration_launch_intents intent ON intent.instance_id = i.instance_id AND intent.channel_id = i.channel_id AND intent.state <> 'aborted'
+        WHERE i.channel_id = $1 AND i.instance_id = $2 LIMIT 1`, [channelId, effectiveInstanceId])), "runtime.birthplace.find");
   }
 
-  /**
-   * Immediately fences an active Run (`status = 'stopping'`) and records
-   * `stopRequest.sourceMessageId` so declarative stops prevent in-flight
-   * Agent appends and attach daemon stop outcomes onto the birthplace block.
-   */
-  async fenceRunForStop(input: {
-    requestId: string; channelId: string; actorUserId: string;
-    runId: string; sourceMessageId: string; at: string;
-  }): Promise<number> {
-    const requestId = text(input.requestId, "requestId", 200);
-    const channelId = text(input.channelId, "channelId", 300);
-    const actorUserId = text(input.actorUserId, "actorUserId", 300);
-    const runId = text(input.runId, "runId", 300);
-    const sourceMessageId = text(input.sourceMessageId, "sourceMessageId", 300);
+  async fenceRunForStop(input: { requestId: string; channelId: string; actorUserId: string; runId: string; sourceMessageId: string; at: string }): Promise<number> {
+    const requestId = text(input.requestId, "requestId", 200), channelId = text(input.channelId, "channelId", 300);
+    const actorUserId = text(input.actorUserId, "actorUserId", 300), runId = text(input.runId, "runId", 300), sourceMessageId = text(input.sourceMessageId, "sourceMessageId", 300);
     return this.inChannelTx(requestId, channelId, "runtime.stop-fence", (tx, placement) =>
-      fenceChannelRunsForStop(tx, {
-        spaceId: placement.spaceId, channelId, actorUserId, sourceMessageId, at: input.at,
-        scope: { kind: "run", runId },
-      }), { operation: "runtime.stop-fence.apply" });
+      fenceChannelRunsForStop(tx, { spaceId: placement.spaceId, channelId, actorUserId, sourceMessageId, at: input.at, scope: { kind: "run", runId } }),
+      { operation: "runtime.stop-fence.apply" });
   }
 
-  /**
-   * Lists all Agent Instances born from a given document block (`sourceMessageId`),
-   * using index-driven lookups on `registration_launch_intents` and `agent_launches`.
-   */
-  async listBirthplaceInstances(input: {
-    requestId: string; channelId: string; sourceMessageId: string;
-  }): Promise<InstanceBirthplace[]> {
-    const requestId = text(input.requestId, "requestId", 200);
-    const channelId = text(input.channelId, "channelId", 300);
-    const sourceMessageId = text(input.sourceMessageId, "sourceMessageId", 300);
+  async listBirthplaceInstances(input: { requestId: string; channelId: string; sourceMessageId: string }): Promise<InstanceBirthplace[]> {
+    const requestId = text(input.requestId, "requestId", 200), channelId = text(input.channelId, "channelId", 300), sourceMessageId = text(input.sourceMessageId, "sourceMessageId", 300);
     return this.inChannelRead(requestId, channelId, "runtime.birthplace-list", async (tx) => {
       const rows = await queryRows(tx, "runtime_list_birthplace_instances_v1", `WITH born AS (
           SELECT intent.instance_id, intent.source_message_id, intent.selection_index, intent.display_name AS agent_name
-          FROM data.registration_launch_intents intent
-          WHERE intent.channel_id = $1 AND intent.source_message_id = $2 AND intent.state <> 'aborted'
+          FROM data.registration_launch_intents intent WHERE intent.channel_id = $1 AND intent.source_message_id = $2 AND intent.state <> 'aborted'
           UNION ALL
-          SELECT launch.instance_id,
-            COALESCE(NULLIF(launch.initial_source_json->>'sourceMessageId', ''), launch.trigger_id) AS source_message_id,
+          SELECT launch.instance_id, COALESCE(NULLIF(launch.initial_source_json->>'sourceMessageId', ''), launch.trigger_id) AS source_message_id,
             NULL::integer AS selection_index, launch.spawn_payload_json->>'agentName' AS agent_name
-          FROM data.agent_launches launch
-          WHERE launch.channel_id = $1
-            AND (launch.trigger_id = $2 OR launch.initial_source_json->>'sourceMessageId' = $2)
+          FROM data.agent_launches launch WHERE launch.channel_id = $1 AND (launch.trigger_id = $2 OR launch.initial_source_json->>'sourceMessageId' = $2)
         ), dedup AS (
-          SELECT DISTINCT ON (instance_id) instance_id, source_message_id, selection_index, agent_name
-          FROM born ORDER BY instance_id, selection_index ASC NULLS LAST
+          SELECT DISTINCT ON (instance_id) instance_id, source_message_id, selection_index, agent_name FROM born ORDER BY instance_id, selection_index ASC NULLS LAST
         )
         SELECT d.instance_id, i.channel_instance_id, d.source_message_id, d.selection_index,
           COALESCE(NULLIF(d.agent_name, ''), NULLIF(r.metadata_json->>'agentName', '')) AS agent_name
-        FROM dedup d
-        JOIN data.instances i ON i.instance_id = d.instance_id AND i.channel_id = $1
-        JOIN data.runs r ON r.run_id = i.run_id
-        ORDER BY d.selection_index ASC NULLS LAST, i.created_at ASC LIMIT 32`,
-        [channelId, sourceMessageId], 32);
-      return rows.flatMap((row) => {
-        const parsed = birthplaceFromRow(row);
-        return parsed ? [parsed] : [];
-      });
+        FROM dedup d JOIN data.instances i ON i.instance_id = d.instance_id AND i.channel_id = $1 JOIN data.runs r ON r.run_id = i.run_id
+        ORDER BY d.selection_index ASC NULLS LAST, i.created_at ASC LIMIT 32`, [channelId, sourceMessageId], 32);
+      return rows.flatMap((row) => { const parsed = birthplaceFromRow(row); return parsed ? [parsed] : []; });
     }, "runtime.birthplace.list");
   }
 }
@@ -2076,14 +1322,7 @@ const slimStopMetadataSql = (alias: string) => slimJsonbSql(alias, "metadata_jso
 
 /** @testonly */
 export function continuationInvocationsSelectSql(params: {
-  spaceId: string;
-  channelId: string;
-  messageIds: string;
-  cursorAt: string;
-  cursorId: string;
-  limit: string;
-  runId: string;
-  extraWhere?: string;
+  spaceId: string; channelId: string; messageIds: string; cursorAt: string; cursorId: string; limit: string; runId: string; extraWhere?: string;
 }): string {
   const extra = params.extraWhere ? `${params.extraWhere} AND ` : "";
   return `SELECT continuation.*,
@@ -2094,8 +1333,7 @@ export function continuationInvocationsSelectSql(params: {
     intent.run_input_json->'invocationSource' AS invocation_source_json,instance.status AS instance_status,
     COALESCE(successor_registration.display_name,intent.run_input_json->'metadata'->>'agentName',
       registration.display_name,intent.run_input_json->'invocationSource'->>'sourceName','Agent') AS target_name,
-    COALESCE(successor_registration.harness,intent.run_input_json->'registration'->'key'->>'harness',
-      source_binding.harness) AS target_runtime,
+    COALESCE(successor_registration.harness,intent.run_input_json->'registration'->'key'->>'harness',source_binding.harness) AS target_runtime,
     ${slimPrevMetadataSql("previous")} AS predecessor_metadata_json,
     intent.state AS reborn_state,intent.stop_required AS reborn_stop_required,
     intent.error_code AS reborn_error_code,intent.updated_at AS reborn_updated_at
@@ -2121,12 +1359,9 @@ export function continuationInvocationsSelectSql(params: {
     run.status AS run_status,run.updated_at AS run_updated_at,run.finished_at AS run_finished_at,
     ${slimRunMetadataSql("run")} AS run_metadata_json,run.invocation_source_json,instance.status AS instance_status,
     COALESCE(registration.display_name,run.invocation_source_json->>'targetNameAtCreation','Agent') AS target_name,
-    binding.harness AS target_runtime,
-    ${slimPrevMetadataSql("previous")} AS predecessor_metadata_json,
-    NULL::text AS reborn_state,NULL::boolean AS reborn_stop_required,
-    NULL::text AS reborn_error_code,NULL::timestamptz AS reborn_updated_at
-    FROM data.runs run
-    ${runRegistrationJoinSql("run.run_id")}
+    binding.harness AS target_runtime,${slimPrevMetadataSql("previous")} AS predecessor_metadata_json,
+    NULL::text AS reborn_state,NULL::boolean AS reborn_stop_required,NULL::text AS reborn_error_code,NULL::timestamptz AS reborn_updated_at
+    FROM data.runs run ${runRegistrationJoinSql("run.run_id")}
     JOIN data.messages message ON message.space_id=${params.spaceId} AND message.channel_id=run.channel_id
       AND message.message_id=run.invocation_source_json->>'sourceMessageId'
       AND (run.invocation_source_json->>'sourceMessageVersion')::bigint
@@ -2135,15 +1370,12 @@ export function continuationInvocationsSelectSql(params: {
       AND message.author_kind=run.invocation_source_json->>'sourceAuthorKind'
       AND message.author_id=run.invocation_source_json->>'sourceAuthorId'
       AND message.deleted_at IS NULL AND message.recalled_at IS NULL
-    LEFT JOIN data.instances instance ON instance.run_id=run.run_id
-      AND instance.instance_id=run.invocation_source_json->>'targetInstanceId'
-    LEFT JOIN data.runs previous ON previous.run_id=run.invocation_source_json->>'sourceRunId'
-      AND previous.channel_id=run.channel_id
+    LEFT JOIN data.instances instance ON instance.run_id=run.run_id AND instance.instance_id=run.invocation_source_json->>'targetInstanceId'
+    LEFT JOIN data.runs previous ON previous.run_id=run.invocation_source_json->>'sourceRunId' AND previous.channel_id=run.channel_id
     WHERE ${extra}run.channel_id=${params.channelId} AND run.invocation_source_json IS NOT NULL
       AND run.invocation_source_json->>'sourceMessageId'=ANY(${params.messageIds}::text[])
       AND NOT EXISTS (SELECT 1 FROM data.agent_launches launch WHERE launch.run_id=run.run_id)
-      AND NOT EXISTS (SELECT 1 FROM data.agent_reborn_intents intent WHERE intent.successor_run_id=run.run_id
-        AND intent.run_input_json ? 'invocationSource')
+      AND NOT EXISTS (SELECT 1 FROM data.agent_reborn_intents intent WHERE intent.successor_run_id=run.run_id AND intent.run_input_json ? 'invocationSource')
     ) continuation
     WHERE (${params.cursorAt}::timestamptz IS NULL OR (continuation.created_at,continuation.run_id)>(${params.cursorAt}::timestamptz,${params.cursorId}::text))
       AND (${params.runId}::text IS NULL OR continuation.run_id=${params.runId})

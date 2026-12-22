@@ -76,6 +76,8 @@ test("shared database and protocol source, manifests, and tests run every depend
   for (const file of [
     "packages/core-mbt/mbt/attention.mbt",
     "packages/core-mbt/generated/core.js",
+    "scripts/verify-moonbit.mjs",
+    "scripts/moonbit-build-lib.mjs",
     "packages\\protocol\\src\\index.ts",
     "packages/protocol/package.json",
     "packages/protocol/test/agent-mention.test.mjs",
@@ -83,6 +85,12 @@ test("shared database and protocol source, manifests, and tests run every depend
     "packages/db/package.json",
     "packages/db/test/message-run-locks-postgres.test.mjs"]) {
     assert.deepEqual(affectedPartitions([file]), ["node-checks", "web", "web-browser", "hub", "duplicates"], file);
+  }
+});
+
+test("new MoonBit domains cannot skip artifact checks before they have a CI partition", () => {
+  for (const file of ["packages/future/mbt/moon.mod", "apps/future/src/generated/view.js.map"]) {
+    assert.ok(affectedPartitions([file]).includes("node-checks"), file);
   }
 });
 

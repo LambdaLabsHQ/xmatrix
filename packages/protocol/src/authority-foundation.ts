@@ -1,3 +1,26 @@
+import {
+  agentAvatarUrlFromMetadataJson,
+  agentUsageLimitFromError as mbtAgentUsageLimitFromError,
+  boundAgentTurnFailureDetail as mbtBoundAgentTurnFailureDetail,
+  formatAgentTurnFailureNoticeBody,
+  isAccountBillingRefusalError as mbtIsAccountBillingRefusalError,
+  isActiveRunStatusJson,
+  isAddressableAgentInstanceJson,
+  isAgentInstanceOfflineReasonJson,
+  isAgentInstanceRestJson,
+  isAgentStatusJson,
+  isAgentTurnFailureLifecycle as mbtIsAgentTurnFailureLifecycle,
+  isAgentUsageLimitLifecycle as mbtIsAgentUsageLimitLifecycle,
+  isChannelResidentInstanceJson,
+  isHarnessCredentialRefusalError as mbtIsHarnessCredentialRefusalError,
+  isLiveAgentStatusJson,
+  isRunStatusJson,
+  isScopedBillingRefusalError as mbtIsScopedBillingRefusalError,
+  isSpaceSecretAccessJson,
+  isTerminalRunStatusJson,
+  parseSecretAccessRequestCardJson,
+  parseSecretRequestCardJson,
+} from "#mbt/runtime_contracts";
 import { agentFailureEvidence, agentFailureStatusLines, safeAgentFailureDetail } from "./agent-failure-detail.js";
 
 export * from "./agent-status-tags.js";
@@ -8,10 +31,10 @@ import type {
 } from "./authority-runtime.js";
 import type { AgentLifetime } from "./authority-identity.js";
 
-import { AGENT_PRESETS, agentPresetForLauncher } from "./agent-presets.js";
+import "./agent-presets.js";
 import type { AutoLaunchTags } from "./agent-auto-mention.js";
 import type { OpaqueErrorCode, OpaqueFailureReason } from "./opaque-error-code.js";
-import { agentFaceUrl } from "./faces.js";
+import { encodeMbtSentinelJson, unshieldLoneSurrogatesInValue } from "./plain-record.js";
 
 export {
   AGENT_PRESETS,
@@ -42,41 +65,11 @@ export function agentAvatarUrlFromMetadata(
   metadata: Record<string, unknown> | undefined | null,
   agentType?: string | null
 ): string | undefined {
-  const avatarValue = metadataStringValue(metadata, "avatarUrl") ?? metadataStringValue(metadata, "avatar_url");
-  if (avatarValue) {
-    return avatarValue;
-  }
-
-  const candidates = [
-    metadataStringValue(metadata, "presetId"),
-    metadataStringValue(metadata, "preset_id"),
-    metadataStringValue(metadata, "tool"),
-    metadataStringValue(metadata, "backend"),
-    agentType?.trim(),
-  ].filter((value): value is string => Boolean(value));
-
-  for (const candidate of candidates) {
-    // A shared backend (`acp`, `pty`) names no vendor; only dedicated
-    // adapters identify their harness by backend alone.
-    const preset =
-      agentPresetForLauncher(candidate) ??
-      AGENT_PRESETS.find(
-        (item) => item.backend === candidate && item.backend !== "acp" && item.backend !== "pty",
-      );
-    const face = agentFaceUrl(preset?.id);
-    if (face) return face;
-  }
-
-  return undefined;
-}
-
-function metadataStringValue(
-  metadata: Record<string, unknown> | undefined | null,
-  key: string
-): string | undefined {
-  if (!metadata || !(key in metadata)) return undefined;
-  const value = metadata[key];
-  return typeof value === "string" ? value.trim() : undefined;
+  const res = agentAvatarUrlFromMetadataJson(
+    encodeMbtSentinelJson(metadata),
+    agentType ?? undefined,
+  );
+  return res !== undefined ? unshieldLoneSurrogatesInValue(res) : undefined;
 }
 
 export type {
@@ -103,13 +96,11 @@ export const AGENT_STATUSES = [...LIVE_AGENT_STATUSES, "offline"] as const;
 export type AgentStatus = (typeof AGENT_STATUSES)[number];
 
 export function isLiveAgentStatus(value: unknown): value is LiveAgentStatus {
-  return typeof value === "string" &&
-    (LIVE_AGENT_STATUSES as readonly string[]).includes(value);
+  return isLiveAgentStatusJson(encodeMbtSentinelJson(value));
 }
 
 export function isAgentStatus(value: unknown): value is AgentStatus {
-  return typeof value === "string" &&
-    (AGENT_STATUSES as readonly string[]).includes(value);
+  return isAgentStatusJson(encodeMbtSentinelJson(value));
 }
 
 /** `... AND i.status IN (${LIVE_AGENT_STATUS_SQL})` — the same set as the predicate. */
@@ -129,8 +120,7 @@ export const AGENT_INSTANCE_RESTS = ["sleeping", "interrupted", "waking", "wake_
 export type AgentInstanceRest = (typeof AGENT_INSTANCE_RESTS)[number];
 
 export function isAgentInstanceRest(value: unknown): value is AgentInstanceRest {
-  return typeof value === "string" &&
-    (AGENT_INSTANCE_RESTS as readonly string[]).includes(value);
+  return isAgentInstanceRestJson(encodeMbtSentinelJson(value));
 }
 
 /**
@@ -138,14 +128,10 @@ export function isAgentInstanceRest(value: unknown): value is AgentInstanceRest 
  * and stopped (`offline` with no rest) need an explicit `:reborn` and are
  * excluded from peer rosters, 400 hints, and the `@` menu's in-conversation list.
  */
-export const ADDRESSABLE_AGENT_INSTANCE_RESTS = ["sleeping", "interrupted", "waking"] as const;
-
 export function isAddressableAgentInstance(
   instance: { status?: unknown; rest?: unknown },
 ): boolean {
-  return isLiveAgentStatus(instance.status) ||
-    (typeof instance.rest === "string" &&
-      (ADDRESSABLE_AGENT_INSTANCE_RESTS as readonly string[]).includes(instance.rest));
+  return isAddressableAgentInstanceJson(encodeMbtSentinelJson(instance));
 }
 
 /**
@@ -161,8 +147,7 @@ export const AGENT_INSTANCE_OFFLINE_REASONS = ["machine_offline"] as const;
 export type AgentInstanceOfflineReason = (typeof AGENT_INSTANCE_OFFLINE_REASONS)[number];
 
 export function isAgentInstanceOfflineReason(value: unknown): value is AgentInstanceOfflineReason {
-  return typeof value === "string" &&
-    (AGENT_INSTANCE_OFFLINE_REASONS as readonly string[]).includes(value);
+  return isAgentInstanceOfflineReasonJson(encodeMbtSentinelJson(value));
 }
 
 /**
@@ -174,9 +159,7 @@ export function isAgentInstanceOfflineReason(value: unknown): value is AgentInst
 export function isChannelResidentInstance(
   instance: { status?: unknown; rest?: unknown; offlineReason?: unknown },
 ): boolean {
-  return isLiveAgentStatus(instance.status) ||
-    (instance.status === "offline" &&
-      (isAgentInstanceRest(instance.rest) || isAgentInstanceOfflineReason(instance.offlineReason)));
+  return isChannelResidentInstanceJson(encodeMbtSentinelJson(instance));
 }
 export type AgentRuntimeWorkStatus = "idle" | "running";
 /** Reported execution evidence; the receiving authority must validate each source. */
@@ -302,17 +285,16 @@ export const AGENT_USAGE_LIMIT_LIFECYCLE_REASON: AgentLifecycleReason = "usage_l
 /** A turn failure because the harness's own sign-in is missing or expired on its Machine. */
 export const AGENT_SIGNED_OUT_LIFECYCLE_REASON: AgentLifecycleReason = "harness_signed_out";
 
-const AGENT_TURN_FAILURE_DETAIL_MAX_CHARS = 600;
-
 export function isAgentTurnFailureLifecycle(message: {
   layer?: string | null;
   status?: string | null;
   reason?: string | null;
 }): boolean {
-  return message.layer === AGENT_TURN_FAILURE_LIFECYCLE_LAYER
-    && message.status === AGENT_TURN_FAILURE_LIFECYCLE_STATUS
-    && (message.reason === AGENT_TURN_FAILURE_LIFECYCLE_REASON || message.reason === AGENT_USAGE_LIMIT_LIFECYCLE_REASON
-      || message.reason === AGENT_SIGNED_OUT_LIFECYCLE_REASON);
+  return mbtIsAgentTurnFailureLifecycle(
+    message.layer ?? undefined,
+    message.status ?? undefined,
+    message.reason ?? undefined,
+  );
 }
 
 /** The turn failed because the provider account's usage limit is used up. */
@@ -321,103 +303,47 @@ export function isAgentUsageLimitLifecycle(message: {
   status?: string | null;
   reason?: string | null;
 }): boolean {
-  return isAgentTurnFailureLifecycle(message) && message.reason === AGENT_USAGE_LIMIT_LIFECYCLE_REASON;
+  return mbtIsAgentUsageLimitLifecycle(
+    message.layer ?? undefined,
+    message.status ?? undefined,
+    message.reason ?? undefined,
+  );
 }
 
 /**
- * A turn failure whose provider error says the account's usage limit or quota
- * or prepaid balance is used up. Hub reads this from the original error, so every host that
- * reports a failed turn gets the same handoff. Plain rate limiting (`429`,
- * "rate limit", "overloaded") is retried by the provider CLIs and is not a
- * usage limit.
- */
-const SCOPED_BILLING_REFUSAL_PHRASES = [
-  // Cursor CLI refuses non-Auto (API) models with this message while Auto
-  // stays included on the same account.
-  "add a payment method to continue",
-] as const;
-
-const ACCOUNT_BILLING_REFUSAL_PHRASES = [
-  // A prepaid API account with nothing left (DeepSeek and Moonshot "Insufficient Balance",
-  // OpenRouter "Insufficient credits", Anthropic "credit balance is too low").
-  "insufficient balance", "insufficient credits", "credit balance is too low", "余额不足",
-  ...SCOPED_BILLING_REFUSAL_PHRASES,
-] as const;
-
-/**
- * Whether a failed turn's provider error refuses the harness's own credential:
- * a sign-in that expired, or an API key that is missing or not accepted. Hub
- * reads it from the original error, so every host's failures are judged alike
- * (a host may report these as plain turn failures). Vendors' wording, as
- * observed: Claude Code "OAuth session expired" / "Please run /login", Codex
- * "Not logged in", Qwen Code "Missing API key", DeepSeek Harness "Authentication
- * Fails, Your api key: ****ABCD is invalid" and "no API key for provider route".
- * Claude Code's bare "Failed to authenticate" is a step, not a cause (a network
- * block in front of the API reads the same), so it alone does not count.
+ * Whether a failed turn's provider error refuses the harness's own credential.
  */
 export function isHarnessCredentialRefusalError(error: string | undefined | null): boolean {
-  const lower = (error ?? "").toLowerCase();
-  return HARNESS_CREDENTIAL_REFUSAL_PHRASES.some((phrase) => lower.includes(phrase)) ||
-    /\bapi key\b[^\n]{0,40}\bis invalid\b/u.test(lower);
+  return mbtIsHarnessCredentialRefusalError(error ?? undefined);
 }
-
-const HARNESS_CREDENTIAL_REFUSAL_PHRASES = [
-  "api error: 401", "oauth session expired", "oauth token has expired", "not logged in", "please run /login",
-  "run `claude /login`", "invalid api key", "missing api key", "no api key for", "authentication fails",
-  "authentication_error", "authentication required", "login required", "401 unauthorized",
-] as const;
 
 /** Whether a provider error refuses billing/payment until fixed (no time-based reset). */
 export function isAccountBillingRefusalError(error: string | undefined | null): boolean {
-  const lower = (error ?? "").toLowerCase();
-  return ACCOUNT_BILLING_REFUSAL_PHRASES.some((phrase) => lower.includes(phrase));
+  return mbtIsAccountBillingRefusalError(error ?? undefined);
 }
 
-/** Whether a billing refusal can apply to one model's quota scope alone
- * (e.g. Cursor's `API` pool requiring a payment method while `Auto` runs
- * included) rather than an empty prepaid account balance. */
+/** Whether a billing refusal can apply to one model's quota scope alone. */
 export function isScopedBillingRefusalError(error: string | undefined | null): boolean {
-  const lower = (error ?? "").toLowerCase();
-  return SCOPED_BILLING_REFUSAL_PHRASES.some((phrase) => lower.includes(phrase));
+  return mbtIsScopedBillingRefusalError(error ?? undefined);
 }
 
 export function agentUsageLimitFromError(error: string | undefined | null): { resetsAt?: string } | undefined {
-  const lower = (error ?? "").toLowerCase();
-  const limited = ["usage limit", "usage_limit", "usagelimitexceeded", "hit your limit", "hit your session limit",
-    "hit your weekly limit", "insufficient_quota", "exceeded your current quota", "quota exceeded",
-    // Gemini CLI on a personal account: "You have exhausted your daily quota on this model."
-    "exhausted your daily quota",
-    // ConnectRPC / gRPC resource exhaustion surfaced as a terminal turn failure
-    // (e.g. Cursor ACP `Internal error | code=-32603 | [resource_exhausted] Error`,
-    // Google/gRPC `RESOURCE_EXHAUSTED`) after the harness's own retries failed.
-    "resource_exhausted", "resource exhausted",
-    ...ACCOUNT_BILLING_REFUSAL_PHRASES]
-    .some((phrase) => lower.includes(phrase))
-    || ((lower.includes("limit reached") || lower.includes("quota reached")) && lower.includes("reset"));
-  if (!limited) return undefined;
-  // Claude Code's legacy result text `Claude AI usage limit reached|<unix seconds>`.
-  const seconds = /usage limit reached\|(\d{1,12})/u.exec(error ?? "")?.[1];
-  const reset = seconds ? new Date(Number(seconds) * 1000) : undefined;
-  return reset && Number.isFinite(reset.getTime()) ? { resetsAt: reset.toISOString().replace(/\.000Z$/u, "Z") } : {};
+  const res = mbtAgentUsageLimitFromError(error ?? undefined);
+  if (!res.matched) return undefined;
+  return res.has_resets_at ? { resetsAt: res.resets_at } : {};
 }
 
 export function boundAgentTurnFailureDetail(detail: string | undefined | null): string {
-  const compact = (detail ?? "").replace(/\s+/gu, " ").trim();
-  if (!compact) return "";
-  return Array.from(compact).slice(0, AGENT_TURN_FAILURE_DETAIL_MAX_CHARS).join("");
+  return mbtBoundAgentTurnFailureDetail(detail ?? undefined);
 }
 
 export function agentTurnFailureNoticeBody(input: {
   agentName: string;
   detail?: string | null;
 }): string {
-  const name = input.agentName.trim() || "agent";
-  const detail = boundAgentTurnFailureDetail(safeAgentFailureDetail(input.detail));
-  const cause = detail
-    ? `xMatrix could not complete this ${name} turn: ${detail}`
-    : `xMatrix could not complete this ${name} turn.`;
-  return [cause, ...(!detail ? ["The harness supplied no error detail."] : []),
-    ...agentFailureStatusLines(agentFailureEvidence(input.detail))].join("\n");
+  const safeDetail = safeAgentFailureDetail(input.detail);
+  const statusLines = agentFailureStatusLines(agentFailureEvidence(input.detail));
+  return formatAgentTurnFailureNoticeBody(input.agentName, safeDetail, statusLines);
 }
 
 export interface AgentLifecycleSnapshot {
@@ -708,18 +634,15 @@ export const RUN_STATUSES = [...ACTIVE_RUN_STATUSES, ...TERMINAL_RUN_STATUSES] a
 export type RunStatus = (typeof RUN_STATUSES)[number];
 
 export function isActiveRunStatus(value: unknown): value is ActiveRunStatus {
-  return typeof value === "string" &&
-    (ACTIVE_RUN_STATUSES as readonly string[]).includes(value);
+  return isActiveRunStatusJson(encodeMbtSentinelJson(value));
 }
 
 export function isTerminalRunStatus(value: unknown): value is TerminalRunStatus {
-  return typeof value === "string" &&
-    (TERMINAL_RUN_STATUSES as readonly string[]).includes(value);
+  return isTerminalRunStatusJson(encodeMbtSentinelJson(value));
 }
 
 export function isRunStatus(value: unknown): value is RunStatus {
-  return typeof value === "string" &&
-    (RUN_STATUSES as readonly string[]).includes(value);
+  return isRunStatusJson(encodeMbtSentinelJson(value));
 }
 
 /** `... AND r.status IN (${ACTIVE_RUN_STATUS_SQL})` — the same set as the predicate. */
@@ -747,7 +670,7 @@ export const SPACE_SECRET_ACCESS = ["auto", "ask"] as const;
 export type SpaceSecretAccess = (typeof SPACE_SECRET_ACCESS)[number];
 
 export function isSpaceSecretAccess(value: unknown): value is SpaceSecretAccess {
-  return value === "auto" || value === "ask";
+  return isSpaceSecretAccessJson(encodeMbtSentinelJson(value));
 }
 
 /** A secret of a Space, as its members see it; the value is never included. */
@@ -779,23 +702,12 @@ export interface SecretRequestCard {
 
 /** The trusted `secretRequest` metadata of a card, or null. */
 export function parseSecretRequestCard(value: unknown): SecretRequestCard | null {
-  if (!value || typeof value !== "object" || Array.isArray(value)) return null;
-  const row = value as Record<string, unknown>;
-  const text = (field: string, max: number) => typeof row[field] === "string" && (row[field] as string).trim() &&
-    (row[field] as string).length <= max ? (row[field] as string).trim() : undefined;
-  const secretRef = text("secretRef", 160), envName = text("envName", 120);
-  const runId = text("runId", 300), channelId = text("channelId", 200);
-  if (!secretRef || (envName && !SECRET_ENV_NAME_PATTERN.test(envName)) || !runId || !channelId) return null;
-  const optional = (field: string, max: number) => { const item = text(field, max); return item ? { [field]: item } : {}; };
-  return { secretRef, ...(envName ? { envName } : {}), ...optional("description", 600), ...optional("reason", 600),
-    ...optional("agentName", 120), runId, channelId };
+  const raw = parseSecretRequestCardJson(encodeMbtSentinelJson(value));
+  return raw !== undefined ? unshieldLoneSurrogatesInValue(JSON.parse(raw) as SecretRequestCard) : null;
 }
 
 /** A card an Agent posts asking that Space secrets be read without asking each time. */
 export const SECRET_ACCESS_REQUEST_MESSAGE_KIND = "xmatrix.system.secret-access-request";
-
-/** The most secrets one such card names. */
-export const SECRET_ACCESS_REQUEST_MAX = 100;
 
 /** What a secret access card asks: that each named secret become `auto`. A
  * Space admin chooses which of them, on the card; the Agent changes nothing. */
@@ -809,17 +721,8 @@ export interface SecretAccessRequestCard {
 
 /** The trusted `secretAccessRequest` metadata of a card, or null. */
 export function parseSecretAccessRequestCard(value: unknown): SecretAccessRequestCard | null {
-  if (!value || typeof value !== "object" || Array.isArray(value)) return null;
-  const row = value as Record<string, unknown>;
-  const text = (item: unknown, max: number) => typeof item === "string" && item.trim() && item.length <= max
-    ? item.trim() : undefined;
-  const listed = Array.isArray(row.secretRefs) ? row.secretRefs.map((item) => text(item, 160)) : [];
-  const secretRefs = [...new Set(listed.filter((item): item is string => item !== undefined))];
-  const runId = text(row.runId, 300), channelId = text(row.channelId, 200);
-  if (!secretRefs.length || secretRefs.length !== listed.length || secretRefs.length > SECRET_ACCESS_REQUEST_MAX ||
-      !runId || !channelId) return null;
-  const reason = text(row.reason, 600), agentName = text(row.agentName, 120);
-  return { secretRefs, ...(reason ? { reason } : {}), ...(agentName ? { agentName } : {}), runId, channelId };
+  const raw = parseSecretAccessRequestCardJson(encodeMbtSentinelJson(value));
+  return raw !== undefined ? unshieldLoneSurrogatesInValue(JSON.parse(raw) as SecretAccessRequestCard) : null;
 }
 
 /** One repo the Channel's Space is authorized to launch an Agent into. */

@@ -1,4 +1,19 @@
+import {
+  agentAccessGrantJson,
+  agentAccessModesJson,
+  agentHarnessSpecJson,
+  agentLaunchExecutable as mbtAgentLaunchExecutable,
+  agentPresetIndexById,
+  agentPresetIndexForLauncher,
+  initAgentPresetsJson,
+  normalizeAgentPresetRuntime as mbtNormalizeAgentPresetRuntime,
+  refusedAgentHarnessId,
+  refusedAgentHarnessMessage as mbtRefusedAgentHarnessMessage,
+  registrationAccessAskCapability as mbtRegistrationAccessAskCapability,
+  resolveMachineSpawnHarnessJson,
+} from "#mbt/runtime_contracts";
 import agentPresets from "./agent-presets.json" with { type: "json" };
+import { encodeMbtSentinelJson, unshieldLoneSurrogatesInValue } from "./plain-record.js";
 
 /**
  * The Agent harness registry. `agent-presets.json` is the single source of
@@ -118,6 +133,7 @@ export interface AgentPreset {
 }
 
 export const AGENT_PRESETS = agentPresets as AgentPreset[];
+initAgentPresetsJson(JSON.stringify(AGENT_PRESETS));
 
 /** A harness xMatrix explicitly refuses to register, manage, or run. */
 export interface RefusedAgentHarness {
@@ -148,33 +164,19 @@ export const REFUSED_AGENT_BACKENDS = new Set<string>(
 export function refusedAgentHarness(
   runtimeOrType?: string | null,
 ): RefusedAgentHarness | undefined {
-  const raw = runtimeOrType?.trim();
-  if (!raw) return undefined;
-  const lower = raw.toLowerCase();
-  const stem = agentLauncherStem(raw);
-  return REFUSED_AGENT_HARNESSES.find(
-    (entry) =>
-      entry.id === stem ||
-      entry.launcherStems.includes(stem) ||
-      entry.backends.includes(lower),
-  );
+  const id = refusedAgentHarnessId(runtimeOrType ?? undefined);
+  return id !== undefined ? REFUSED_AGENT_HARNESSES.find((entry) => entry.id === id) : undefined;
 }
 
 export function refusedAgentHarnessMessage(
   runtimeOrType?: string | null,
 ): string | undefined {
-  const entry = refusedAgentHarness(runtimeOrType);
-  return entry ? `${entry.reason} (${entry.docsUrl})` : undefined;
+  return mbtRefusedAgentHarnessMessage(runtimeOrType ?? undefined);
 }
 
 export function agentPresetById(id: string | undefined | null): AgentPreset | undefined {
-  return AGENT_PRESETS.find((preset) => preset.id === id);
-}
-
-/** Lowercase launcher stem: drops directories and Windows launcher extensions. */
-function agentLauncherStem(value: string): string {
-  const fileName = value.replace(/\\/g, "/").split("/").pop() || value;
-  return fileName.toLowerCase().replace(/\.(exe|cmd|bat)$/u, "");
+  const idx = agentPresetIndexById(id ?? undefined);
+  return idx >= 0 ? AGENT_PRESETS[idx] : undefined;
 }
 
 /**
@@ -185,17 +187,8 @@ function agentLauncherStem(value: string): string {
 export function agentPresetForLauncher(
   runtimeOrType?: string | null,
 ): AgentPreset | undefined {
-  const raw = runtimeOrType?.trim();
-  if (!raw) return undefined;
-  const stem = agentLauncherStem(raw);
-  return AGENT_PRESETS.find(
-    (preset) =>
-      preset.id !== "custom" &&
-      (preset.id === stem ||
-        preset.agentType === stem ||
-        agentLauncherStem(preset.runtime) === stem ||
-        preset.launcherNames.some((launcher) => agentLauncherStem(launcher) === stem)),
-  );
+  const idx = agentPresetIndexForLauncher(runtimeOrType ?? undefined);
+  return idx >= 0 ? AGENT_PRESETS[idx] : undefined;
 }
 
 /**
@@ -205,10 +198,7 @@ export function agentPresetForLauncher(
  * token or path is the executable exactly as declared.
  */
 export function agentLaunchExecutable(runtime: string): string {
-  const preset = AGENT_PRESETS.find(
-    (candidate) => candidate.id !== "custom" && (candidate.id === runtime || candidate.agentType === runtime),
-  );
-  return preset?.runtime ?? runtime;
+  return mbtAgentLaunchExecutable(runtime);
 }
 
 /**
@@ -219,63 +209,36 @@ export function agentLaunchExecutable(runtime: string): string {
 export function normalizeAgentPresetRuntime(
   runtimeOrType?: string | null,
 ): string | undefined {
-  const raw = runtimeOrType?.trim();
-  if (!raw) return undefined;
-  return agentPresetForLauncher(raw)?.id ?? raw;
+  return mbtNormalizeAgentPresetRuntime(runtimeOrType ?? undefined);
 }
 
-/**
- * The launch-relevant part of a preset, as the Hub sends it on every
- * `machine_spawn_agent`. The Hub is the only preset authority: a daemon uses
- * this spec instead of any copy compiled into it. Presentation fields stay
- * behind; the install hint travels because the daemon shows it when the
- * launcher is missing.
- */
-/** The backends whose bridge receives the harness's permission requests
- * (ACP `session/request_permission`, Claude `can_use_tool`, Codex
- * `requestApproval`): in `full` it answers them with allow, in `ask` it
- * shows each as a card in the Channel and waits. A harness on another backend
- * can only be given `full`. */
-const REQUEST_RELAYING_BACKENDS = new Set<AgentPresetBackend>(["acp", "grok-acp", "claude-print", "codex-app"]);
-
-/** The access modes a harness can be added with, the default first.
- *
- * A harness whose full access is an environment setting keeps its limit in
- * its own sandbox: a refused write fails the command outright and sends no
- * request. Left on its default, DeepSeek Harness cannot write
- * `~/.config/xmatrix`, so no `xmatrix` command runs in its shell and the
- * Agent could not answer in its Channel. Such a harness is offered full
- * access alone. */
+/** The access modes a harness can be added with, the default first. */
 export function agentAccessModes(preset: AgentPreset | undefined): AgentAccessMode[] {
-  if (!preset || !REQUEST_RELAYING_BACKENDS.has(preset.backend)) return ["full"];
-  return Object.keys(preset.access?.full?.env ?? {}).length ? ["full"] : ["full", "ask"];
+  return agentAccessModesJson(encodeMbtSentinelJson(preset)) as AgentAccessMode[];
 }
 
 /** A daemon with this capability shows an `ask` launch's permission requests
  * in its Channel. An earlier one answers them all with allow, so an `ask`
- * launch is never routed to it. */
+ * launch is never routed to it.
+ * @testonly
+ */
 export const REGISTRATION_ACCESS_ASK_CAPABILITY = "registration_access_ask_v1";
 
 /** A daemon with this capability shows a Codex (`codex-app`) `ask` launch's
  * approval requests in its Channel. Earlier daemons carrying only
- * `registration_access_ask_v1` relay ACP and Claude requests, not Codex. */
+ * `registration_access_ask_v1` relay ACP and Claude requests, not Codex.
+ * @testonly
+ */
 export const REGISTRATION_ACCESS_ASK_CODEX_CAPABILITY = "registration_access_ask_codex_v1";
 
 export function registrationAccessAskCapability(backend?: string | null): string {
-  return backend === "codex-app"
-    ? REGISTRATION_ACCESS_ASK_CODEX_CAPABILITY
-    : REGISTRATION_ACCESS_ASK_CAPABILITY;
+  return mbtRegistrationAccessAskCapability(backend ?? undefined);
 }
 
 export function agentAccessGrant(preset: AgentPreset | undefined, mode: AgentAccessMode): AgentAccessGrant {
-  const added = mode === "full" ? preset?.access?.full : undefined;
-  return {
-    mode,
-    args: [...(added?.args ?? [])],
-    env: { ...added?.env },
-    session: { ...added?.session },
-    approvesRequests: mode === "full" && preset !== undefined && REQUEST_RELAYING_BACKENDS.has(preset.backend),
-  };
+  return unshieldLoneSurrogatesInValue(
+    JSON.parse(agentAccessGrantJson(encodeMbtSentinelJson(preset), mode)) as AgentAccessGrant,
+  );
 }
 
 export interface AgentHarnessSpec {
@@ -290,38 +253,20 @@ export interface AgentHarnessSpec {
   installHint?: string;
 }
 
+/** @testonly */
 export function agentHarnessSpec(
   presetId?: string | null,
   runtime?: string | null,
 ): AgentHarnessSpec | undefined {
-  const preset = agentPresetById(presetId ?? undefined) ?? agentPresetForLauncher(runtime);
-  if (!preset || preset.id === "custom") return undefined;
-  return {
-    id: preset.id,
-    runtime: preset.runtime,
-    agentType: preset.agentType ?? preset.id,
-    backend: preset.backend,
-    defaultArgs: [...preset.defaultArgs],
-    ...(preset.acpArgs ? { acpArgs: [...preset.acpArgs] } : {}),
-    launcherNames: [...preset.launcherNames],
-    classicConfigDirs: [...preset.classicConfigDirs],
-    ...(preset.installHint ? { installHint: preset.installHint } : {}),
-  };
+  const raw = agentHarnessSpecJson(presetId ?? undefined, runtime ?? undefined);
+  return raw !== undefined ? (JSON.parse(raw) as AgentHarnessSpec) : undefined;
 }
 
 /** The Hub is the only preset authority: every delivered `machine_spawn_agent`
  * carries its harness spec, whichever channel (socket claim or HTTP control
  * poll) delivers it. A registered launch is refused by the daemon without one. */
 export function withMachineSpawnHarness<T>(command: T): T {
-  if (!command || typeof command !== "object" || Array.isArray(command)) return command;
-  const payload = command as Record<string, unknown>;
-  if (
-    (payload.type !== "machine_spawn_agent" && payload.type !== "machine_warm_standby")
-    || payload.harness !== undefined
-  ) return command;
-  const harness = agentHarnessSpec(
-    typeof payload.agentPresetId === "string" ? payload.agentPresetId : undefined,
-    typeof payload.runtime === "string" ? payload.runtime : undefined,
-  );
-  return (harness ? { ...payload, harness } : command) as T;
+  const raw = resolveMachineSpawnHarnessJson(encodeMbtSentinelJson(command));
+  if (raw === undefined) return command;
+  return { ...(command as Record<string, unknown>), harness: JSON.parse(raw) as AgentHarnessSpec } as T;
 }

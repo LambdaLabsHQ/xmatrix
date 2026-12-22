@@ -2,7 +2,8 @@ use std::time::Duration;
 
 use serde::{Deserialize, Serialize};
 use xmatrix_cli_core::error::{CliError, Result};
-use xmatrix_cli_core::{http, protocol::with_route};
+
+use crate::hub::{Hub, emit_json_or};
 
 pub(crate) fn validated_message_id(value: &str) -> Result<&str> {
     if value.is_empty()
@@ -88,21 +89,14 @@ pub async fn cmd_message_receipt(
             "--receipt requires a Channel URL or ID".into(),
         ));
     }
+    let hub = Hub::new(hub_url, token);
     let receipt = tokio::time::timeout(Duration::from_secs(30), async {
-        let channel_id = super::resolve_channel_reference(hub_url, token, channel).await?;
-        let receipt: Receipt = http::request_json(
-            &with_route(
-                hub_url,
-                &format!(
-                    "/api/channels/{}/document/append/receipt",
-                    urlencoding::encode(&channel_id)
-                ),
-            ),
-            "POST",
-            Some(token),
-            Some(serde_json::json!({ "opId": message_id })),
-        )
-        .await?;
+        let (channel_id, route) = hub
+            .channel_route(channel, "/document/append/receipt")
+            .await?;
+        let receipt: Receipt = hub
+            .post(&route, Some(serde_json::json!({ "opId": message_id })))
+            .await?;
         receipt.validate(&channel_id, message_id)?;
         Ok::<_, CliError>(receipt)
     })
@@ -110,22 +104,17 @@ pub async fn cmd_message_receipt(
     .map_err(|_| {
         CliError::Relay("Message receipt lookup timed out; commit status remains unknown".into())
     })??;
-    if json {
-        println!("{}", serde_json::to_string_pretty(&receipt)?);
-    } else {
-        match receipt.outcome {
-            Outcome::Committed { sequence, .. } => println!(
-                "Message {message_id} was committed (sequence {sequence}). This receipt confirms message publication only."
-            ),
-            Outcome::NotFound => println!(
-                "No commit observed for message {message_id}. An in-flight append may still commit; retain this ID."
-            ),
-            Outcome::ReceiptUnavailable => println!(
-                "Commit status for message {message_id} is unknown because its original receipt is unavailable. Do not resend with a new ID."
-            ),
-        }
-    }
-    Ok(())
+    emit_json_or(json, &receipt, || match receipt.outcome {
+        Outcome::Committed { sequence, .. } => println!(
+            "Message {message_id} was committed (sequence {sequence}). This receipt confirms message publication only."
+        ),
+        Outcome::NotFound => println!(
+            "No commit observed for message {message_id}. An in-flight append may still commit; retain this ID."
+        ),
+        Outcome::ReceiptUnavailable => println!(
+            "Commit status for message {message_id} is unknown because its original receipt is unavailable. Do not resend with a new ID."
+        ),
+    })
 }
 
 #[cfg(test)]
@@ -139,7 +128,8 @@ mod tests {
             "status": "committed", "sequence": 1, "bodyHash": "a".repeat(64),
             "sender": { "kind": "agent", "id": "agent", "instanceId": "instance", "token": "PRIVATE_SENTINEL" },
             "body": "PRIVATE_SENTINEL", "executionKey": "PRIVATE_SENTINEL",
-        })).unwrap();
+        }))
+        .unwrap();
         receipt.validate("channel", "message").unwrap();
         assert!(receipt.validate("other", "message").is_err());
         assert!(receipt.validate("channel", "other").is_err());

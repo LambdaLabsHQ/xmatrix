@@ -5,6 +5,10 @@
   "license": "FSL-1.1-ALv2",
   "type": "module",
   "imports": {
+    "#mbt/agent_ports": {
+      "types": "./src/generated/agent_ports.d.ts",
+      "default": "./src/generated/agent_ports.js"
+    },
     "#mbt/doc_connectors": {
       "types": "./src/generated/doc_connectors.d.ts",
       "default": "./src/generated/doc_connectors.js"
@@ -13,13 +17,33 @@
       "types": "./src/generated/domain_policies.d.ts",
       "default": "./src/generated/domain_policies.js"
     },
+    "#mbt/http_routes_core": {
+      "types": "./src/generated/http_routes_core.d.ts",
+      "default": "./src/generated/http_routes_core.js"
+    },
+    "#mbt/message_authority": {
+      "types": "./src/generated/message_authority.d.ts",
+      "default": "./src/generated/message_authority.js"
+    },
     "#mbt/norn_core": {
       "types": "./src/generated/norn_core.d.ts",
       "default": "./src/generated/norn_core.js"
     },
+    "#mbt/routes_orchestration": {
+      "types": "./src/generated/routes_orchestration.d.ts",
+      "default": "./src/generated/routes_orchestration.js"
+    },
+    "#mbt/runtime_and_do_core": {
+      "types": "./src/generated/runtime_and_do_core.d.ts",
+      "default": "./src/generated/runtime_and_do_core.js"
+    },
     "#mbt/runtime_policies": {
       "types": "./src/generated/runtime_policies.d.ts",
       "default": "./src/generated/runtime_policies.js"
+    },
+    "#mbt/runtime_transport_tail": {
+      "types": "./src/generated/runtime_transport_tail.d.ts",
+      "default": "./src/generated/runtime_transport_tail.js"
     },
     "#mbt/session_core": {
       "types": "./src/generated/session_core.d.ts",

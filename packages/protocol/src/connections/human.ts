@@ -1,18 +1,15 @@
 import {
-  anyStr,
-  asRecord,
-  decodeRecord,
-  isoTimestamp,
-  lit,
-  oneOf,
-  opt,
-  posInt,
-  str,
-} from "../codec.js";
-import { BROWSER_PAGE_METADATA_KEY, browserPageOf, type BrowserPage } from "../browser-page.js";
+  parseBrowserReadAnswerJson,
+  parseHumanChannelCatalogChangedMessageJson,
+  parseHumanTraceAccessServerMessageJson,
+  parseHumanWorkspaceResourceChangedMessageJson,
+  parseTraceAccessGrantJson,
+} from "#mbt/runtime_contracts";
+import type { BrowserPage } from "../browser-page.js";
 import type { AgentRegistrationKey } from "../agent-registration.js";
 import type { WorkingPresenceInput, WorkingPresenceRecord } from "../working-presence.js";
 import type { LiveBlockDraftInput, LiveBlockDraftRecord } from "../live-block-draft.js";
+import { encodeMbtSentinelJson, unshieldLoneSurrogatesInValue } from "../plain-record.js";
 import type { ClientPlatform, ClientReleaseChannel } from "./client-metadata.js";
 import type {
   AgentLifecycleLayer,
@@ -29,7 +26,6 @@ import type {
   SerializedSpace,
   TraceAccessGrant,
 } from "../authority.js";
-import { rfc3339TimestampEpochNanoseconds } from "../timestamp.js";
 
 /**
  * The Hub refused a `human_connect` credential (expired, invalid, or not a
@@ -334,25 +330,26 @@ export type BrowserReadAnswer =
   | { title: string; href: string; text: string; pages?: BrowserPage[] }
   | { refusal: string };
 
-const MAX_BROWSER_READ_PAGES = 8;
-
 /** Bounds an answer from the person's browser: a web page's title, address and at most 200,000 characters of text. */
 export function parseBrowserReadAnswer(value: unknown): BrowserReadAnswer | null {
-  const record = asRecord(value);
-  if (!record) return null;
-  if (typeof record.refusal === "string") return record.refusal.length <= 500 ? { refusal: record.refusal } : null;
-  const parsed = decodeRecord(record, {
-    title: anyStr(300),
-    href: str(2_000, { pattern: /^https?:\/\//u }),
-    text: anyStr(200_000),
-  });
-  if (!parsed) return null;
-  const pages = Array.isArray(record.pages)
-    ? record.pages.slice(0, MAX_BROWSER_READ_PAGES)
-      .map((page) => browserPageOf({ [BROWSER_PAGE_METADATA_KEY]: page }))
-      .filter((page): page is BrowserPage => page !== null)
-    : [];
-  return { ...parsed, ...(pages.length > 0 ? { pages } : {}) };
+  const raw = parseBrowserReadAnswerJson(encodeMbtSentinelJson(value));
+  if (raw === undefined) return null;
+  const parsed = unshieldLoneSurrogatesInValue(JSON.parse(raw) as BrowserReadAnswer);
+  if ("pages" in parsed && parsed.pages) {
+    const validPages = parsed.pages.filter((page) => {
+      try {
+        new URL(page.href);
+        return true;
+      } catch {
+        return false;
+      }
+    });
+    if (validPages.length > 0) {
+      return { title: parsed.title, href: parsed.href, text: parsed.text, pages: validPages };
+    }
+    return { title: parsed.title, href: parsed.href, text: parsed.text };
+  }
+  return parsed;
 }
 
 export type HumanServerMessage =
@@ -460,87 +457,41 @@ export type HumanServerMessage =
     }
   | HumanChannelOpenBundleMessage;
 
-const TRACE_EVENT_TYPES = oneOf(["trace_access_requested", "trace_access_updated"] as const);
-const TRACE_DURATIONS = oneOf(["permanent", "channel", "once"] as const);
-const TRACE_STATUSES = oneOf(["pending", "approved", "denied", "revoked", "expired"] as const);
-const WORKSPACE_RESOURCE_DEC = oneOf(WORKSPACE_RESOURCE_KINDS);
-const traceBytes = (maxBytes: number) => str(undefined, { maxBytes });
-
 /** Strictly decode Authority-authored trace access invalidations on the Human socket. */
 export function parseHumanTraceAccessServerMessage(
   value: unknown,
 ): HumanTraceAccessServerMessage | undefined {
-  const parsed = decodeRecord(value, { type: TRACE_EVENT_TYPES, grant: parseTraceAccessGrant }, { exact: true });
-  if (!parsed) return undefined;
-  const ok = parsed.type === "trace_access_requested"
-    ? parsed.grant.status === "pending"
-    : parsed.grant.status !== "pending";
-  return ok ? parsed : undefined;
+  const raw = parseHumanTraceAccessServerMessageJson(encodeMbtSentinelJson(value));
+  return raw !== undefined
+    ? unshieldLoneSurrogatesInValue(JSON.parse(raw) as HumanTraceAccessServerMessage)
+    : undefined;
 }
 
 export function parseHumanChannelCatalogChangedMessage(
   value: unknown,
 ): HumanChannelCatalogChangedMessage | undefined {
-  return decodeRecord(
-    value,
-    { type: lit("space_channel_catalog_changed"), spaceId: str(200), revision: posInt },
-    { exact: true },
-  );
+  const raw = parseHumanChannelCatalogChangedMessageJson(encodeMbtSentinelJson(value));
+  return raw !== undefined
+    ? unshieldLoneSurrogatesInValue(JSON.parse(raw) as HumanChannelCatalogChangedMessage)
+    : undefined;
 }
 
 export function parseHumanWorkspaceResourceChangedMessage(
   value: unknown,
 ): HumanWorkspaceResourceChangedMessage | undefined {
-  return decodeRecord(
-    value,
-    {
-      type: lit("workspace_resource_changed"),
-      spaceId: str(200),
-      resource: WORKSPACE_RESOURCE_DEC,
-      channelId: opt(str(200)),
-      revision: posInt,
-    },
-    { exact: true },
-  );
+  const raw = parseHumanWorkspaceResourceChangedMessageJson(encodeMbtSentinelJson(value));
+  return raw !== undefined
+    ? unshieldLoneSurrogatesInValue(JSON.parse(raw) as HumanWorkspaceResourceChangedMessage)
+    : undefined;
 }
 
-/** Strict decoder shared by Human WebSocket and trace-access REST responses. */
+/**
+ * Strict decoder shared by Human WebSocket and trace-access REST responses.
+ * @testonly
+ */
 export function parseTraceAccessGrant(value: unknown): TraceAccessGrant | undefined {
-  const grant = decodeRecord(value, {
-    id: traceBytes(200),
-    ownerUserId: traceBytes(200),
-    ownerLabel: opt(traceBytes(800)),
-    viewerUserId: traceBytes(200),
-    viewerLabel: opt(traceBytes(800)),
-    agentId: traceBytes(200),
-    agentName: opt(traceBytes(800)),
-    instanceId: opt(traceBytes(200)),
-    channelId: opt(traceBytes(180)),
-    duration: TRACE_DURATIONS,
-    status: TRACE_STATUSES,
-    reason: opt(traceBytes(2_000)),
-    requestedAt: isoTimestamp,
-    decidedAt: opt(isoTimestamp),
-    expiresAt: opt(isoTimestamp),
-    version: posInt,
-  }, { exact: true });
-  if (!grant || grant.ownerUserId === grant.viewerUserId) return undefined;
-  if (grant.status === "pending") {
-    if (grant.decidedAt !== undefined) return undefined;
-  } else if (grant.status !== "expired" && grant.decidedAt === undefined) {
-    return undefined;
-  }
-  const requestedAt = rfc3339TimestampEpochNanoseconds(grant.requestedAt)!;
-  const expiresAt = grant.expiresAt !== undefined ? rfc3339TimestampEpochNanoseconds(grant.expiresAt)! : undefined;
-  const decidedAt = grant.decidedAt !== undefined ? rfc3339TimestampEpochNanoseconds(grant.decidedAt)! : undefined;
-  if (expiresAt !== undefined &&
-      (expiresAt < requestedAt || (expiresAt === requestedAt && grant.status !== "expired"))) {
-    return undefined;
-  }
-  if (decidedAt !== undefined && decidedAt < requestedAt) return undefined;
-  if (grant.status !== "expired" && expiresAt !== undefined &&
-      decidedAt !== undefined && decidedAt >= expiresAt) {
-    return undefined;
-  }
-  return grant;
+  const raw = parseTraceAccessGrantJson(encodeMbtSentinelJson(value));
+  return raw !== undefined
+    ? unshieldLoneSurrogatesInValue(JSON.parse(raw) as TraceAccessGrant)
+    : undefined;
 }

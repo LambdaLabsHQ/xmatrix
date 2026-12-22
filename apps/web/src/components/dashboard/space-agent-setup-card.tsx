@@ -1,7 +1,7 @@
 "use client";
 
 import { useEffect, useMemo, useRef, useState } from "react";
-import { agentPresetForLauncher, type AgentAccessMode, type DesktopSessionHandoff } from "@xmatrix/protocol";
+import { agentPresetForLauncher, type DesktopSessionHandoff } from "@xmatrix/protocol";
 import { useDesktopDaemonFailureDelivered } from "@/lib/desktop-daemon-failure-report";
 import { AnimatedIcon } from "@/components/ui/animated-icon";
 import { actionClass } from "@/components/ui/action-tone";
@@ -19,6 +19,7 @@ import { defaultInstallPlatform, type InstallPlatform } from "./connect-machine"
 import { InstalledHarnessSwitchList } from "./installed-harness-switch-list";
 import { resolveInlineAccessMap, useCandidateAccessStates } from "./agent-access";
 import { isCandidateSignedIn } from "./found-agents-access";
+import { BulkAccessModeBar, useInlineAccessModes } from "./found-agents-list";
 import { AgentInstallPicker } from "./supported-agents";
 import { BringAgentsIn, RemoteMachineHint } from "./bring-agents-in";
 import type { useInstalledHarnesses } from "./use-installed-harnesses";
@@ -99,10 +100,13 @@ export function SpaceAgentSetupCard({
   const waiting = !connected && (state.kind === "ready-to-bind" || (state.kind === "daemon-stopped" && Boolean(busy)));
   const connection = useMachineConnection(connected, waiting, Boolean(busy), copy, fleet?.daemons.refetch, onReconnect, sessionHandoff);
   const [search, setSearch] = useState("");
-  const [chosenModes, setChosenModes] = useState<ReadonlyMap<string, AgentAccessMode>>(() => new Map());
   const [resolvingAll, setResolvingAll] = useState(false);
   const fleetCandidates = useMemo(() => fleet?.candidates ?? [], [fleet?.candidates]);
   const accessById = useCandidateAccessStates(fleet?.token ?? token, fleetCandidates);
+  const { chosenModes, askCapableUnconfirmed, setModeFor, setModeForAll } = useInlineAccessModes(
+    fleetCandidates,
+    accessById,
+  );
   const query = search.trim().toLowerCase();
   const findAgent = <input type="search" aria-label={copy.findAgent} placeholder={copy.findAgent} value={search}
     onChange={event => setSearch(event.target.value)}
@@ -126,24 +130,6 @@ export function SpaceAgentSetupCard({
     const candidates = fleet.candidates.filter(({ preset }) => matchesQuery(preset.displayName, preset.runtime, preset.id));
     const reportedHere = (presetId: string) => candidates.some(c => c.key.machineId === localMachineId && c.preset.id === presetId);
     const missing = connected ? notices.filter(n => !n.runtimeAvailable && !reportedHere(n.presetId)) : [];
-    const askCapableUnconfirmed = fleet.candidates.filter((candidate) => {
-      const access = accessById.get(candidate.id);
-      return Boolean(access && !access.confirmedMode && access.modes.includes("ask"));
-    });
-    const setModeFor = (id: string, mode: AgentAccessMode) => {
-      setChosenModes((current) => {
-        const next = new Map(current);
-        next.set(id, mode);
-        return next;
-      });
-    };
-    const setModeForAll = (mode: AgentAccessMode) => {
-      setChosenModes((current) => {
-        const next = new Map(current);
-        for (const candidate of askCapableUnconfirmed) next.set(candidate.id, mode);
-        return next;
-      });
-    };
     const bulkTargets = fleet.candidates.filter(isCandidateSignedIn);
     const bringAllInline = async () => {
       if (resolvingAll || !fleet.ready || Boolean(fleet.pending) || fleet.enablingAll) return;
@@ -162,20 +148,12 @@ export function SpaceAgentSetupCard({
         {findAgent}{missing.length > 0 && scanButton}
       </div>}
       {askCapableUnconfirmed.length >= 2 && !query && (
-        <div className="mt-3 flex flex-wrap items-center justify-end gap-1.5 text-xs text-muted-foreground">
-          <span>{copy.accessAll}</span>
-          <button type="button" disabled={Boolean(fleet.pending) || fleet.enablingAll || resolvingAll}
-            onClick={() => setModeForAll("full")}
-            className="font-medium text-foreground underline-offset-2 hover:underline disabled:opacity-50">
-            {copy.accessFull}
-          </button>
-          <span aria-hidden="true">·</span>
-          <button type="button" disabled={Boolean(fleet.pending) || fleet.enablingAll || resolvingAll}
-            onClick={() => setModeForAll("ask")}
-            className="font-medium text-foreground underline-offset-2 hover:underline disabled:opacity-50">
-            {copy.accessAsk}
-          </button>
-        </div>
+        <BulkAccessModeBar
+          disabled={Boolean(fleet.pending) || fleet.enablingAll || resolvingAll}
+          copy={copy}
+          onSetAll={setModeForAll}
+          className="mt-3 flex-wrap justify-end text-xs text-muted-foreground"
+        />
       )}
       {query && candidates.length === 0 && !missing.length && <p role="status" className="mt-4 text-sm">{copy.noReportedMatch}</p>}
       {error && !fleet.error && <ErrorSlip className="mt-4" message={error} />}

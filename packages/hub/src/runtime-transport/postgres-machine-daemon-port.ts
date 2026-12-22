@@ -1,32 +1,26 @@
 import { harnessRegistryForConnect } from "../harness-registry-delivery";
-import { isAgentStatus, plainRecord, sha256Hex, type SerializedMachineDaemon, type TextTaskResult } from "@xmatrix/protocol";
+import { plainRecord, sha256Hex, type SerializedMachineDaemon, type TextTaskResult } from "@xmatrix/protocol";
 import { reportError } from "@xmatrix/protocol/error-reporting";
 import { machineHostnameObservation } from "../machine-hostname-observation";
-import {
-  MACHINE_SPAWN_INLINE_AUTH_CAPABILITY,
-  type MachineDaemonClientMessage,
-  type MachineDaemonCommandCompletionAcked,
-  type MachineDaemonConnectMessage,
-  type MachineDaemonServerMessage,
-  type MachineDaemonTextTaskResultReport,
+import type {
+  MachineDaemonClientMessage, MachineDaemonCommandCompletionAcked, MachineDaemonConnectMessage,
+  MachineDaemonServerMessage, MachineDaemonTextTaskResultReport,
 } from "@xmatrix/protocol/connections/machine-daemon";
 import {
-  machineDaemonCommandPrincipal,
-  verifyMachineDaemonCredential,
-  type MachineDaemonPrincipal,
-} from "../connections/machine-daemon/auth";
+  buildMachineConnectCommandJson, buildMachineSessionCommandJson, buildSpawnLaunchUpdateJson,
+  claimLeaseMsMbt, computeEffectiveClaimCommandTypesMbt, extractProbeChangedHarnessesJson,
+  machineLeaseKeyMbt, parseActivationReceiptJson, parseSerializedDaemonJson, planMachineExecuteRouteMbt,
+  planPositiveIntOrFallbackMbt, planPostExecuteAckJson, planRunLifecyclePostActionMbt,
+  planSnapshotChannelsJson, routeIdentityKeyMbt, validateTerminalInstanceIdsJson,
+} from "#mbt/runtime_transport_tail";
+import { machineDaemonCommandPrincipal, verifyMachineDaemonCredential, type MachineDaemonPrincipal } from "../connections/machine-daemon/auth";
 import type { Env } from "../types";
 import { channelAboutAnswered, channelAboutRequest } from "../channel-about";
 import { memoryOrganizerAnswered } from "../memory-organizer";
 import { memoryOrganizerRequest } from "../memory-organizer-policy";
 import { spaceDreamAnswered } from "../space-dream";
 import { spaceDreamRequest } from "../space-dream-policy";
-import {
-  machineDaemonRouteKey,
-  type MachineDaemonAuthorityPrincipal,
-  type MachineDaemonRuntimeSession,
-  type MachineDaemonSocketBackend,
-} from "./machine-daemon-port";
+import { machineDaemonRouteKey, type MachineDaemonAuthorityPrincipal, type MachineDaemonRuntimeSession, type MachineDaemonSocketBackend } from "./machine-daemon-port";
 import { recordValue, runtimeCommandId } from "./runtime-messages";
 import { recordAgentLaunchStage } from "../postgres-observability";
 import { isRecoverableLaunchFailure } from "../live-run-admission";
@@ -44,44 +38,10 @@ import { RuntimeClientOperationError, supersededMachineDaemonConnection } from "
 import { assertMachineRegistryCausality } from "./machine-registry-causality";
 import { captureServerErrorDiagnostic } from "../server-error-diagnostic";
 import { ORDERED_SOCKET_OPERATION_BUDGET_MS } from "./ordered-socket-dispatch";
-import {
-  admitInlineSpawnForEnv,
-  enrichRawClaimedCommands,
-  messageRelayLease,
-  optionalString,
-  requiredString,
-  type InlineSpawnAdmitter,
-  type MachineCommandLease,
-} from "./machine-daemon-claimed-commands";
-import { MACHINE_CAPABILITY_SPECS, MACHINE_RESULT_CAPABILITY, observeLaunchStage } from "./postgres-port-shared";
-import { isNonNegativeSafeInt, isPositiveSafeInt, omitUndefined, runBackgroundSafe } from "./relay-socket-port-shared";
+import { admitInlineSpawnForEnv, enrichRawClaimedCommands, messageRelayLease, optionalString, requiredString, type InlineSpawnAdmitter, type MachineCommandLease } from "./machine-daemon-claimed-commands";
+import { shieldJson, unshieldValue } from "../mbt-json";
 
-type ExecutableMessage = Exclude<
-  MachineDaemonClientMessage,
-  MachineDaemonConnectMessage | { type: "ping" } | { type: "refresh_auth" }
->;
-
-const COMPLETION_EVENTS = new Set([
-  "machine_spawn_result", "machine_stop_result", "machine_request_resolve_result",
-  "machine_worktree_cleanup_result", "machine_recover_reply_result", "machine_quota_probe_result",
-  "machine_harness_action_result", "machine_worktree_action_result", "machine_text_task_result",
-  "machine_sleep_result", "machine_log_excerpt_result", "machine_codex_voice_result",
-]);
-const RUN_LIFECYCLE_REPLICA_TYPES = new Set<string>(["machine_spawn_result", "machine_run_exited", "machine_stop_result"]);
-const PRIVATE_AUDIT_FIELDS = new Set(["token", "userCode", "verificationUriComplete", "secretGrantId", "sdpOffer", "sdpAnswer"]);
-const ACTIVATION_ACTION_BY_TYPE: Record<string, "activation_begin" | "activation_prepare" | "activation_advance"> = {
-  machine_activation_begin: "activation_begin",
-  machine_activation_prepare: "activation_prepare",
-  machine_activation_advance: "activation_advance",
-};
-
-function textTaskKind(requestId: string): string {
-  if (channelAboutRequest(requestId)) return "channel-about";
-  if (memoryOrganizerRequest(requestId)) return "memory-organizer";
-  if (spaceDreamRequest(requestId)) return "space-dream";
-  if (pageBriefingRequest(requestId)) return "page-briefing";
-  return "page-summary";
-}
+type ExecutableMessage = Exclude<MachineDaemonClientMessage, MachineDaemonConnectMessage | { type: "ping" } | { type: "refresh_auth" }>;
 
 export interface PostgresMachineDaemonPortDependencies {
   authenticate(token: string): Promise<MachineDaemonPrincipal>;
@@ -99,7 +59,6 @@ export interface PostgresMachineDaemonPortDependencies {
   admitInlineSpawn?: InlineSpawnAdmitter;
 }
 
-/** Machine Daemon composition whose durable effects are PostgreSQL commands on the owner's Machine and its Runs. */
 export class PostgresMachineDaemonPort implements MachineDaemonSocketBackend {
   private readonly activeLeases = new Map<string, MachineCommandLease>();
   private readonly applyingTextTasks = new Map<string, Promise<void>>();
@@ -107,165 +66,121 @@ export class PostgresMachineDaemonPort implements MachineDaemonSocketBackend {
   private readonly snapshotFanouts = new Map<string, { next?: () => Promise<void> }>();
 
   static fromEnv(input: {
-    env: Env;
-    terminateInstance?: (instanceId: string) => void;
+    env: Env; terminateInstance?: (instanceId: string) => void;
     quotaChanged?: PostgresMachineDaemonPortDependencies["quotaChanged"];
     runtimeSelf?: { cellName(): string; fetch(request: Request): Promise<Response> };
     keepAlive?: (task: Promise<unknown>) => void;
   }): PostgresMachineDaemonPort {
-    const { env } = input;
-    const textTaskHandlers: Record<string, (task: { requestId: string; result: TextTaskResult; ownerUserId: string; machineId?: string }) => Promise<void>> = {
-      "channel-about": (task) => channelAboutAnswered(env, task, input.runtimeSelf
-        ? { runtimeSelf: { cellName: input.runtimeSelf.cellName(), fetch: (req) => input.runtimeSelf!.fetch(req) } }
-        : {}),
-      "memory-organizer": (task) => memoryOrganizerAnswered(env, task),
-      "space-dream": (task) => spaceDreamAnswered(env, task),
-      "page-briefing": (task) => pageBriefingAnswered(env, task),
-      "page-summary": (task) => pageSummaryAnswered(env, task),
-    };
-    return new PostgresMachineDaemonPort(omitUndefined({
-      authenticate: (token: string) => verifyMachineDaemonCredential(token, env),
-      daemonCommand: (command: Record<string, unknown>) => machineDaemonCommand(env, command),
-      runLifecycleReport: (report: Record<string, unknown>) => machineRunLifecycleReport(env, report),
-      launchUpdate: (update: Parameters<typeof updateAgentLaunch>[1]) => updateAgentLaunch(env, update),
-      machineConnected: (route: { ownerUserId: string; machineId: string }) => Promise.all([
-        wakeMachineChannels(env, route),
-        wakeInstancesAwaitingMachine(env, route),
-        verifyWaitedQuotaOnMachine(env, route),
+    return new PostgresMachineDaemonPort({
+      authenticate: (token) => verifyMachineDaemonCredential(token, input.env),
+      daemonCommand: (command) => machineDaemonCommand(input.env, command),
+      runLifecycleReport: (report) => machineRunLifecycleReport(input.env, report),
+      launchUpdate: (update) => updateAgentLaunch(input.env, update),
+      machineConnected: (route) => Promise.all([
+        wakeMachineChannels(input.env, route), wakeInstancesAwaitingMachine(input.env, route), verifyWaitedQuotaOnMachine(input.env, route),
       ]),
-      harnessSignedIn: ({ ownerUserId, machineId, harness, readAfter }: { ownerUserId: string; machineId: string; harness: string; readAfter: string }) =>
-        verifyRegistrationQuota(env, { registrations: [{ ownerUserId, machineId, harness }], readAfter }),
-      textTaskAnswered: (task: { requestId: string; result: TextTaskResult; ownerUserId: string; machineId?: string }) =>
-        textTaskHandlers[textTaskKind(task.requestId)]!(task),
+      harnessSignedIn: ({ ownerUserId, machineId, harness, readAfter }) =>
+        verifyRegistrationQuota(input.env, { registrations: [{ ownerUserId, machineId, harness }], readAfter }),
+      textTaskAnswered: (task) => channelAboutRequest(task.requestId)
+        ? channelAboutAnswered(input.env, task, input.runtimeSelf ? { runtimeSelf: { cellName: input.runtimeSelf.cellName(), fetch: (r) => input.runtimeSelf!.fetch(r) } } : {})
+        : memoryOrganizerRequest(task.requestId) ? memoryOrganizerAnswered(input.env, task)
+          : spaceDreamRequest(task.requestId) ? spaceDreamAnswered(input.env, task)
+            : pageBriefingRequest(task.requestId) ? pageBriefingAnswered(input.env, task) : pageSummaryAnswered(input.env, task),
       terminateInstance: input.terminateInstance,
       quotaChanged: input.quotaChanged,
-      observeAgentLaunchStage: (stage: string, outcome: "ok" | "error", durationMs: number) => recordAgentLaunchStage({ env, stage, outcome, durationMs }),
-      wakeCoordinator: (channelId: string, work: readonly ScheduledStep[]) => wakeAgentLaunchCoordinator(env, channelId, work),
-      admitInlineSpawn: (admitInput: Parameters<InlineSpawnAdmitter>[0]) => admitInlineSpawnForEnv(env, admitInput),
-      keepAlive: input.keepAlive,
-    }));
+      observeAgentLaunchStage: (stage, outcome, durationMs) => recordAgentLaunchStage({ env: input.env, stage, outcome, durationMs }),
+      wakeCoordinator: (channelId, work) => wakeAgentLaunchCoordinator(input.env, channelId, work),
+      admitInlineSpawn: (arg) => admitInlineSpawnForEnv(input.env, arg),
+      ...(input.keepAlive ? { keepAlive: input.keepAlive } : {}),
+    });
   }
 
   constructor(private readonly dependencies: PostgresMachineDaemonPortDependencies) {}
 
   async authenticate(message: MachineDaemonConnectMessage, admit?: (ownerUserId: string) => void) {
     const authenticated = await this.dependencies.authenticate(message.token);
-    if (message.machineId !== authenticated.machineId) {
-      throw new Error("Machine Daemon credential does not match the Machine");
-    }
+    if (message.machineId !== authenticated.machineId) throw new Error("Machine Daemon credential does not match the Machine");
     admit?.(authenticated.ownerUserId);
     const principal = { ...authenticated, ...machineHostnameObservation(message) };
-    const result = await this.dependencies.daemonCommand(
-      machineCommand(principal, message, message.activation ? "recover_connect" : "connect"),
-    );
+    const result = await this.dependencies.daemonCommand(machineCommand(principal, message, message.activation ? "recover_connect" : "connect"));
     const activation = plainRecord(result.activation);
     this.machineOnline(principal);
     if (result.registrationQuotaChanged === true) {
-      runBackgroundSafe(
-        this.dependencies.keepAlive,
-        this.dependencies.quotaChanged?.({ ownerUserId: principal.ownerUserId, machineId: principal.machineId }),
-        "Connect quota change notify failed",
-      );
+      const notified = this.dependencies.quotaChanged?.({ ownerUserId: principal.ownerUserId, machineId: principal.machineId })
+        ?.catch((e: unknown) => console.warn("Connect quota change notify failed", { errorCode: e instanceof Error ? e.name : "unknown" }));
+      if (notified) this.dependencies.keepAlive?.(notified);
     }
     this.probeChangedHarnesses(principal, result);
+    const epoch = planPositiveIntOrFallbackMbt(result.connectionEpoch !== undefined, Number(result.connectionEpoch), -1);
+    if (epoch < 1) throw new Error("PostgreSQL returned invalid connectionEpoch");
     return {
       principal,
       connected: {
         type: "machine_daemon_connected" as const,
-        daemon: serializedDaemon(recordValue(result.daemon, "daemon")),
-        connectionEpoch: requiredPositiveInteger(result.connectionEpoch, "connectionEpoch"),
-        ...(activation ? { activation: activationReceipt(activation, message.requestId) } : {}),
+        daemon: parseSerializedDaemon(recordValue(result.daemon, "daemon")),
+        connectionEpoch: epoch,
+        ...(activation ? { activation: parseActivationReceipt(activation, message.requestId) } : {}),
         ...harnessRegistryForConnect(message),
       },
     };
   }
 
-  private machineOnline(route: { ownerUserId: string; machineId: string }): void {
-    runBackgroundSafe(
-      this.dependencies.keepAlive,
-      this.dependencies.machineConnected?.({ ownerUserId: route.ownerUserId, machineId: route.machineId }),
-      "Machine reconnect could not wake its Channels",
-    );
+  private machineOnline(route: { ownerUserId: string; machineId: string }) {
+    const woken = this.dependencies.machineConnected?.({ ownerUserId: route.ownerUserId, machineId: route.machineId })
+      ?.catch((e: unknown) => console.warn("Machine reconnect could not wake its Channels", { errorCode: e instanceof Error ? e.name : "unknown" }));
+    if (woken) this.dependencies.keepAlive?.(woken);
   }
 
-  private probeChangedHarnesses(route: { ownerUserId: string; machineId: string }, result: Record<string, unknown>): void {
-    const harnesses = Array.isArray(result.registrationQuotaProbeHarnesses)
-      ? result.registrationQuotaProbeHarnesses.filter((item): item is string => typeof item === "string" && item.trim().length > 0)
-      : (() => {
-          const single = optionalString(result.registrationQuotaProbeHarness);
-          return single ? [single] : [];
-        })();
-    if (!harnesses.length) return;
-    const readAfter = optionalString(plainRecord(result.audit)?.at) ?? new Date().toISOString();
-    for (const harness of new Set(harnesses)) {
-      runBackgroundSafe(
-        this.dependencies.keepAlive,
-        this.dependencies.harnessSignedIn?.({ ownerUserId: route.ownerUserId, machineId: route.machineId, harness, readAfter }),
-        "Post-sign-in quota probe could not be issued",
-      );
+  private probeChangedHarnesses(route: { ownerUserId: string; machineId: string }, result: Record<string, unknown>) {
+    const plan = JSON.parse(extractProbeChangedHarnessesJson(JSON.stringify(result), new Date().toISOString())) as { harnesses: string[]; readAfter: string };
+    for (const harness of plan.harnesses) {
+      const probed = this.dependencies.harnessSignedIn?.({ ownerUserId: route.ownerUserId, machineId: route.machineId, harness, readAfter: plan.readAfter })
+        ?.catch((e: unknown) => console.warn("Post-sign-in quota probe could not be issued", { errorCode: e instanceof Error ? e.name : "unknown" }));
+      if (probed) this.dependencies.keepAlive?.(probed);
     }
   }
 
-  async refresh(token: string): Promise<MachineDaemonAuthorityPrincipal> {
-    return this.dependencies.authenticate(token);
-  }
+  async refresh(token: string): Promise<MachineDaemonAuthorityPrincipal> { return this.dependencies.authenticate(token); }
 
   async execute(
     session: Readonly<MachineDaemonRuntimeSession>,
     message: ExecutableMessage,
     sendDeferredCompletion?: (reply: MachineDaemonCommandCompletionAcked) => Promise<void>,
   ): Promise<MachineDaemonServerMessage | undefined> {
-    const activationAction = ACTIVATION_ACTION_BY_TYPE[message.type];
-    if (activationAction) {
-      const result = await this.dependencies.daemonCommand(sessionCommand(session, activationAction, message));
-      if (message.type === "machine_activation_advance" && message.phase === "active_fenced") {
-        this.machineOnline(session.principal);
-      }
-      return activationReceipt(recordValue(result.activation, "activation"), (message as { requestId?: string }).requestId);
+    const requestId = "requestId" in message && typeof message.requestId === "string" ? message.requestId : undefined;
+    const probe = message.type === "machine_quota_probe_result" ? message.probe : undefined;
+    const route = planMachineExecuteRouteMbt(
+      message.type, session.capabilities, typeof probe?.requestId === "string" ? probe.requestId : "", requestId ?? "",
+      typeof probe?.connectionEpoch === "number", typeof probe?.connectionEpoch === "number" ? probe.connectionEpoch : 0, session.connectionEpoch,
+    );
+    if (route.route === "activation") {
+      const result = await this.dependencies.daemonCommand(sessionCommand(session, route.action as "activation_begin" | "activation_prepare" | "activation_advance", message));
+      if (message.type === "machine_activation_advance" && message.phase === "active_fenced") this.machineOnline(session.principal);
+      return parseActivationReceipt(recordValue(result.activation, "activation"), requestId);
     }
-    if (message.type === "machine_command_lease_renew") {
-      const { controlId, requestId, result } = await this.renewCommandLease(session, message);
-      return { type: "machine_command_lease_renewed", requestId, controlId, leaseUntil: requiredString(result.leaseUntil, "leaseUntil") };
+    if (route.route === "lease_renew") {
+      const { controlId, requestId: reqId, result } = await this.renewCommandLease(session, message as Extract<MachineDaemonClientMessage, { type: "machine_command_lease_renew" }>);
+      return { type: "machine_command_lease_renewed", requestId: reqId, controlId, leaseUntil: requiredString(result.leaseUntil, "leaseUntil") };
     }
-    if (message.type === "machine_command_admitted") {
-      return observeLaunchStage(this.dependencies.observeAgentLaunchStage, "daemon_admit", async () => {
-        const { controlId, requestId, result } = await this.renewCommandLease(session, message);
-        if (message.launchId && message.channelId) {
-          await this.dependencies.launchUpdate({
-            launchId: message.launchId,
-            channelId: message.channelId,
-            actorUserId: session.principal.ownerUserId,
-            state: "admitted",
-            at: message.admittedAt,
-          });
+    if (route.route === "command_admitted") {
+      const admitted = message as Extract<MachineDaemonClientMessage, { type: "machine_command_admitted" }>;
+      const t0 = performance.now();
+      try {
+        const { controlId, requestId: reqId, result } = await this.renewCommandLease(session, admitted);
+        if (admitted.launchId && admitted.channelId) {
+          await this.dependencies.launchUpdate({ launchId: admitted.launchId, channelId: admitted.channelId, actorUserId: session.principal.ownerUserId, state: "admitted", at: admitted.admittedAt });
         }
-        return {
-          type: "machine_command_admission_acked" as const,
-          requestId,
-          controlId,
-          leaseUntil: requiredString(result.leaseUntil, "leaseUntil"),
-        };
-      });
+        this.dependencies.observeAgentLaunchStage?.("daemon_admit", "ok", performance.now() - t0);
+        return { type: "machine_command_admission_acked", requestId: reqId, controlId, leaseUntil: requiredString(result.leaseUntil, "leaseUntil") };
+      } catch (error) { this.dependencies.observeAgentLaunchStage?.("daemon_admit", "error", performance.now() - t0); throw error; }
     }
 
     assertMachineRegistryCausality(session, message);
-    const requiredCapability = MACHINE_RESULT_CAPABILITY.get(message.type);
-    if (requiredCapability) {
-      if (!session.capabilities.includes(requiredCapability) ||
-          (message.type === "machine_quota_probe_result" && message.probe?.requestId !== message.requestId)) {
-        throw new RuntimeClientOperationError("machine_report_unsupported");
-      }
-      if (message.type === "machine_quota_probe_result" && message.probe?.connectionEpoch !== session.connectionEpoch) {
-        throw new RuntimeClientOperationError("machine_quota_probe_stale");
-      }
-    }
+    if (route.route === "error") throw new RuntimeClientOperationError(route.errorCode as "machine_report_unsupported" | "machine_quota_probe_stale");
 
-    const action = message.type === "unregister" ? "unregister" : COMPLETION_EVENTS.has(message.type) ? "complete" : "report";
-    const requestId = "requestId" in message && typeof message.requestId === "string" ? message.requestId : undefined;
+    const action = route.action as "unregister" | "complete" | "report";
     const leaseKey = requestId ? machineLeaseKey(session, requestId) : undefined;
-    const relayLease = action === "complete" && leaseKey
-      ? this.activeLeases.get(leaseKey) ?? messageRelayLease(message)
-      : undefined;
+    const relayLease = action === "complete" && leaseKey ? this.activeLeases.get(leaseKey) ?? messageRelayLease(message) : undefined;
     const machineControlInput = sessionCommand(session, action, message, relayLease);
     if (message.type === "machine_run_snapshot" && message.registryConnectionEpoch !== undefined && message.registrySequence !== undefined) {
       machineControlInput.commandId = await causalSnapshotCommandId(session, message);
@@ -281,127 +196,90 @@ export class PostgresMachineDaemonPort implements MachineDaemonSocketBackend {
     if (message.type === "machine_text_task_result") {
       const key = machineLeaseKey(session, message.requestId);
       this.activeLeases.delete(key);
-      const reply: MachineDaemonCommandCompletionAcked = {
-        type: "machine_command_completion_acked",
-        requestId: message.requestId,
-        controlId: message.requestId,
-      };
+      const reply: MachineDaemonCommandCompletionAcked = { type: "machine_command_completion_acked", requestId: message.requestId, controlId: message.requestId };
       const applied = this.applyTextTask(session, message, key);
-      if (sendDeferredCompletion && this.dependencies.keepAlive) {
-        this.dependencies.keepAlive(applied.then(() => sendDeferredCompletion(reply)));
-        return;
-      }
+      if (sendDeferredCompletion && this.dependencies.keepAlive) { this.dependencies.keepAlive(applied.then(() => sendDeferredCompletion(reply))); return; }
       await applied;
       return reply;
     }
     if (message.type === "machine_spawn_result" && message.launchId && message.channelId) {
-      await observeLaunchStage(this.dependencies.observeAgentLaunchStage, "daemon_spawn", () =>
-        this.dependencies.launchUpdate({
-          launchId: message.launchId!,
-          channelId: message.channelId!,
-          actorUserId: session.principal.ownerUserId,
-          state: message.ok ? "spawned" : "failed",
-          at: message.ok ? message.spawnedAt : new Date().toISOString(),
-          ...(message.ok ? {} : {
-            errorStage: "daemon_spawn",
-            errorCode: "daemon_spawn_failed",
-            errorMessage: message.error,
-            retryable: isRecoverableLaunchFailure(message.error),
-          }),
-        }));
+      const t0 = performance.now();
+      try {
+        const errEnc = shieldJson(message.error ?? "");
+        const update = unshieldValue(
+          JSON.parse(buildSpawnLaunchUpdateJson(
+            message.launchId, message.channelId, session.principal.ownerUserId, message.ok,
+            message.spawnedAt ?? "", new Date().toISOString(), JSON.parse(errEnc.json) as string, isRecoverableLaunchFailure(message.error),
+          )) as Parameters<typeof updateAgentLaunch>[1],
+          errEnc.shielded,
+        );
+        await this.dependencies.launchUpdate(update);
+        this.dependencies.observeAgentLaunchStage?.("daemon_spawn", "ok", performance.now() - t0);
+      } catch (error) { this.dependencies.observeAgentLaunchStage?.("daemon_spawn", "error", performance.now() - t0); throw error; }
     }
 
     const runId = "runId" in message && typeof message.runId === "string" ? message.runId : undefined;
     const messageChannelId = "channelId" in message && typeof message.channelId === "string" ? message.channelId : undefined;
-    const runLifecycleChannelId = optionalString(result.runLifecycleChannelId) ?? messageChannelId ??
-      (runId ? this.activeRunChannels.get(runId) : undefined);
-    if (result.runTerminalReportRecorded === true) {
+    const runLifecycleChannelId = optionalString(result.runLifecycleChannelId) ?? messageChannelId ?? (runId ? this.activeRunChannels.get(runId) : undefined);
+    const postAction = planRunLifecyclePostActionMbt(
+      result.runTerminalReportRecorded === true, Boolean(runLifecycleChannelId), Boolean(runId), route.isRunLifecycleReplica,
+      message.type, typeof result.runLifecycleStopPurpose === "string" ? result.runLifecycleStopPurpose : "",
+    );
+    if (postAction === "wake_terminal") {
       if (runLifecycleChannelId) await this.dependencies.wakeCoordinator?.(runLifecycleChannelId, ["runTerminal", "reborn"]);
       if (runId) this.activeRunChannels.delete(runId);
-    } else if (runLifecycleChannelId && runId && RUN_LIFECYCLE_REPLICA_TYPES.has(message.type)) {
+    } else if (postAction !== "none" && runLifecycleChannelId && runId) {
       const lifecycleResult = await this.dependencies.runLifecycleReport({
         ...sessionCommand(session, "report", message),
-        commandId: runtimeCommandId(
-          "machine-run-lifecycle",
-          `${message.type}:${runId}:${requestId ?? "report"}${result.reused === true ? `:completion-reconcile:${session.connectionEpoch}` : ""}`,
-        ),
-        channelId: runLifecycleChannelId,
-        runLifecycleReplica: true,
-        ...(result.runLifecycleStopPurpose === "reborn-predecessor" ? { runLifecycleStopPurpose: "reborn-predecessor" } : {}),
+        commandId: runtimeCommandId("machine-run-lifecycle", `${message.type}:${runId}:${requestId ?? "report"}${result.reused === true ? `:completion-reconcile:${session.connectionEpoch}` : ""}`),
+        channelId: runLifecycleChannelId, runLifecycleReplica: true,
+        ...(postAction === "replica_reborn" ? { runLifecycleStopPurpose: "reborn-predecessor" } : {}),
       });
-      if (message.type === "machine_stop_result") {
-        if (result.runLifecycleStopPurpose === "reborn-predecessor") {
-          await this.dependencies.wakeCoordinator?.(runLifecycleChannelId, ["reborn"]);
-        } else {
-          await this.dependencies.wakeCoordinator?.(runLifecycleChannelId, ["registrationStop"])?.catch(() => undefined);
-        }
-      }
+      if (postAction === "replica_reborn") await this.dependencies.wakeCoordinator?.(runLifecycleChannelId, ["reborn"]);
+      else if (postAction === "replica_reg_stop") await this.dependencies.wakeCoordinator?.(runLifecycleChannelId, ["registrationStop"])?.catch(() => undefined);
       this.closeCommittedTerminalInstances(lifecycleResult);
-      if (message.type === "machine_run_exited" || message.type === "machine_stop_result") {
-        this.activeRunChannels.delete(runId);
-      }
+      if (postAction !== "replica_only") this.activeRunChannels.delete(runId);
     }
     if (message.type === "machine_run_snapshot") {
       if (message.snapshotComplete === true) this.fanOutSnapshot(session, message, requestId, result);
       else await this.reconcileSnapshotChannels(session, message, requestId, result);
     }
     if (action === "complete" && leaseKey) this.activeLeases.delete(leaseKey);
-    if (message.type === "machine_request_notice") {
-      return {
-        type: "machine_request_notice_accepted",
-        requestId: message.requestId,
-        channelId: message.channelId,
-        messageId: requiredString(result.requestNoticeMessageId, "requestNoticeMessageId"),
-      };
-    }
-    if (action === "complete" && requestId) {
-      return { type: "machine_command_completion_acked", requestId, controlId: requestId };
-    }
-    if (message.type === "machine_run_exited" && requestId && runId) {
-      return { type: "machine_run_report_acked", requestId, runId };
-    }
-    if (message.type === "machine_run_snapshot" && message.snapshotComplete !== true) {
-      return { type: "machine_run_snapshot_acked" };
-    }
-    return message.type === "unregister" ? { type: "unregistered", requestId: message.requestId } : undefined;
+
+    const ack = JSON.parse(planPostExecuteAckJson(
+      message.type, action, requestId ?? "", runId ?? "", messageChannelId ?? "",
+      message.type === "machine_run_snapshot" && message.snapshotComplete === true,
+      typeof result.requestNoticeMessageId === "string" ? result.requestNoticeMessageId : "",
+    )) as { kind: "none" } | { kind: "error"; error: string } | { kind: "reply"; reply: MachineDaemonServerMessage };
+    if (ack.kind === "error") throw new Error(ack.error);
+    return ack.kind === "reply" ? ack.reply : undefined;
   }
 
-  private applyTextTask(
-    session: Readonly<MachineDaemonRuntimeSession>,
-    message: MachineDaemonTextTaskResultReport,
-    key: string,
-  ): Promise<void> {
+  private applyTextTask(session: Readonly<MachineDaemonRuntimeSession>, message: MachineDaemonTextTaskResultReport, key: string): Promise<void> {
     const apply = this.dependencies.textTaskAnswered;
     if (!apply) return Promise.resolve();
     const running = this.applyingTextTasks.get(key);
     if (running) return running;
-    const taskKind = textTaskKind(message.requestId);
+    const taskKind = channelAboutRequest(message.requestId) ? "channel-about"
+      : memoryOrganizerRequest(message.requestId) ? "memory-organizer"
+      : spaceDreamRequest(message.requestId) ? "space-dream"
+      : pageBriefingRequest(message.requestId) ? "page-briefing" : "page-summary";
     const timer = setTimeout(() => reportError(
       new Error(`xMatrix text task result application exceeded its budget: ${taskKind} · ${ORDERED_SOCKET_OPERATION_BUDGET_MS} ms`),
       { operation: "machine.text-task.apply-budget" },
     ), ORDERED_SOCKET_OPERATION_BUDGET_MS);
     const applied = Promise.resolve().then(() => apply({
-      requestId: message.requestId,
-      result: message.result,
-      ownerUserId: session.principal.ownerUserId,
-      machineId: session.principal.machineId,
-    })).catch((error: unknown) => {
-      captureServerErrorDiagnostic("machine.text-task.apply", error, { taskKind });
-    }).finally(() => {
-      clearTimeout(timer);
-      this.applyingTextTasks.delete(key);
-    });
+      requestId: message.requestId, result: message.result, ownerUserId: session.principal.ownerUserId, machineId: session.principal.machineId,
+    })).catch((error: unknown) => { captureServerErrorDiagnostic("machine.text-task.apply", error, { taskKind }); })
+      .finally(() => { clearTimeout(timer); this.applyingTextTasks.delete(key); });
     this.applyingTextTasks.set(key, applied);
     return applied;
   }
 
   private closeCommittedTerminalInstances(result: Record<string, unknown>): void {
-    if (result.terminalInstanceIds === undefined) return;
-    if (!Array.isArray(result.terminalInstanceIds) || result.terminalInstanceIds.length > 10_000 ||
-        result.terminalInstanceIds.some((id) => typeof id !== "string" || !id || id.length > 300)) {
-      throw new Error("Invalid authoritative terminal Instance list");
-    }
-    for (const id of result.terminalInstanceIds) this.dependencies.terminateInstance?.(id as string);
+    const check = JSON.parse(validateTerminalInstanceIdsJson(JSON.stringify(result))) as { ok: false; error: string } | { ok: true; ids: string[] };
+    if (!check.ok) throw new Error(check.error);
+    for (const id of check.ids) this.dependencies.terminateInstance?.(id);
   }
 
   private fanOutSnapshot(
@@ -418,11 +296,9 @@ export class PostgresMachineDaemonPort implements MachineDaemonSocketBackend {
     this.snapshotFanouts.set(key, lane);
     const drain = (async () => {
       while (lane.next) {
-        const run = lane.next;
-        lane.next = undefined;
-        await run().catch((error: unknown) => console.warn("Machine Daemon snapshot reconciliation failed", {
-          machineId: session.principal.machineId,
-          error: error instanceof Error ? error.message : String(error),
+        const run = lane.next; lane.next = undefined;
+        await run().catch((e: unknown) => console.warn("Machine Daemon snapshot reconciliation failed", {
+          machineId: session.principal.machineId, error: e instanceof Error ? e.message : String(e),
         }));
       }
       this.snapshotFanouts.delete(key);
@@ -436,95 +312,52 @@ export class PostgresMachineDaemonPort implements MachineDaemonSocketBackend {
     requestId: string | undefined,
     result: Record<string, unknown>,
   ): Promise<void> {
-    const persistedChannels = Array.isArray(result.runLifecycleChannelIds)
-      ? result.runLifecycleChannelIds.filter((value): value is string => typeof value === "string")
-      : [];
-    const channels = new Set(message.snapshotComplete === true
-      ? [...persistedChannels, ...this.activeRunChannels.values()]
-      : persistedChannels);
-    const snapshotIdentity = message.registryConnectionEpoch !== undefined && message.registrySequence !== undefined
-      ? `${message.registryConnectionEpoch}:${message.registrySequence}`
-      : requestId ?? crypto.randomUUID();
-    const retiredRunIds = new Set<string>();
-    for (const channelId of channels) {
+    const hasCausal = message.registryConnectionEpoch !== undefined && message.registrySequence !== undefined;
+    const plan = JSON.parse(planSnapshotChannelsJson(
+      JSON.stringify(result), [...this.activeRunChannels.values()], message.snapshotComplete === true,
+      hasCausal, message.registryConnectionEpoch ?? 0, message.registrySequence ?? 0, requestId ?? "", crypto.randomUUID(),
+    )) as { channels: string[]; snapshotIdentity: string };
+    const retired = new Set<string>();
+    for (const channelId of plan.channels) {
       const lifecycleResult = await this.dependencies.runLifecycleReport({
         ...sessionCommand(session, "report", message),
-        commandId: runtimeCommandId("machine-run-snapshot", `${channelId}:${snapshotIdentity}`),
-        channelId,
-        runLifecycleReplica: true,
+        commandId: runtimeCommandId("machine-run-snapshot", `${channelId}:${plan.snapshotIdentity}`),
+        channelId, runLifecycleReplica: true,
       });
-      if (Array.isArray(lifecycleResult.changedRunIds)) {
-        for (const runId of lifecycleResult.changedRunIds) {
-          if (typeof runId === "string") retiredRunIds.add(runId);
-        }
-      }
+      if (Array.isArray(lifecycleResult.changedRunIds)) for (const id of lifecycleResult.changedRunIds) if (typeof id === "string") retired.add(id);
       this.closeCommittedTerminalInstances(lifecycleResult);
     }
-    for (const retiredRunId of retiredRunIds) this.activeRunChannels.delete(retiredRunId);
+    for (const id of retired) this.activeRunChannels.delete(id);
   }
 
-  async disconnected(session: Readonly<MachineDaemonRuntimeSession>): Promise<void> {
-    await this.dependencies.daemonCommand(sessionCommand(session, "unregister"));
-  }
-
-  async confirmOnline(session: Readonly<MachineDaemonRuntimeSession>): Promise<void> {
-    await this.dependencies.daemonCommand(sessionCommand(session, "confirm-online"));
-  }
-
-  connected(
-    session: Readonly<MachineDaemonRuntimeSession>,
-    deliver: (message: MachineDaemonServerMessage) => Promise<void>,
-  ): Promise<void> {
+  async disconnected(session: Readonly<MachineDaemonRuntimeSession>): Promise<void> { await this.dependencies.daemonCommand(sessionCommand(session, "unregister")); }
+  async confirmOnline(session: Readonly<MachineDaemonRuntimeSession>): Promise<void> { await this.dependencies.daemonCommand(sessionCommand(session, "confirm-online")); }
+  connected(session: Readonly<MachineDaemonRuntimeSession>, deliver: (m: MachineDaemonServerMessage) => Promise<void>): Promise<void> {
     return this.deliverPendingOnce(session, deliver).then(() => undefined);
   }
 
-  async deliverPendingOnce(
-    session: Readonly<MachineDaemonRuntimeSession>,
-    deliver: (message: MachineDaemonServerMessage) => Promise<void>,
-  ): Promise<number> {
+  async deliverPendingOnce(session: Readonly<MachineDaemonRuntimeSession>, deliver: (m: MachineDaemonServerMessage) => Promise<void>): Promise<number> {
     const commands = await this.claimCommands(session);
     if (commands.length > 5) throw new Error("PostgreSQL returned an oversized Machine Daemon claim");
     let delivered = 0;
     for (const command of commands) {
-      try {
-        await deliver(command);
-        delivered += 1;
-      } catch (error) {
-        for (const pending of commands.slice(delivered)) {
-          await this.releaseClaimedCommand(session, pending);
-        }
-        throw error;
-      }
+      try { await deliver(command); delivered += 1; }
+      catch (error) { for (const pending of commands.slice(delivered)) await this.releaseClaimedCommand(session, pending); throw error; }
     }
     return delivered;
   }
 
-  claimPending(
-    session: Readonly<MachineDaemonRuntimeSession>,
-    deliver: (message: MachineDaemonServerMessage) => Promise<void>,
-  ): Promise<number> {
+  claimPending(session: Readonly<MachineDaemonRuntimeSession>, deliver: (m: MachineDaemonServerMessage) => Promise<void>): Promise<number> {
     return this.deliverPendingOnce(session, deliver);
   }
 
-  private trackLeasedCommand(
-    session: Readonly<MachineDaemonRuntimeSession>,
-    requestId: string | undefined,
-    relayLease: MachineCommandLease | undefined,
-    command: MachineDaemonServerMessage,
-  ): void {
-    if (requestId && relayLease) this.activeLeases.set(machineLeaseKey(session, requestId), relayLease);
-    const runId = strProp(command, "runId");
-    const channelId = strProp(command, "channelId");
-    if (runId && channelId) this.activeRunChannels.set(runId, channelId);
-  }
-
-  recordDeliveredCommands(
-    session: Readonly<MachineDaemonRuntimeSession>,
-    commands: readonly MachineDaemonServerMessage[],
-  ): void {
+  recordDeliveredCommands(session: Readonly<MachineDaemonRuntimeSession>, commands: readonly MachineDaemonServerMessage[]): void {
     for (const command of commands) {
-      const requestId = strProp(command, "requestId");
-      this.trackLeasedCommand(session, requestId, requestId ? messageRelayLease(command) : undefined, command);
+      const requestId = "requestId" in command && typeof command.requestId === "string" ? command.requestId : undefined;
+      if (requestId) { const rl = messageRelayLease(command); if (rl) this.activeLeases.set(machineLeaseKey(session, requestId), rl); }
+      if ("runId" in command && typeof command.runId === "string" && "channelId" in command && typeof command.channelId === "string") {
+        this.activeRunChannels.set(command.runId, command.channelId);
+      }
     }
   }
 
@@ -536,55 +369,39 @@ export class PostgresMachineDaemonPort implements MachineDaemonSocketBackend {
     const requestId = requiredString(message.requestId, "requestId");
     const relayLease = messageRelayLease(message);
     if (!relayLease) throw new RuntimeClientOperationError("machine_command_lease_evidence_required");
-    const result = await this.dependencies.daemonCommand({
-      ...sessionCommand(session, "renew", message, relayLease),
-      controlId,
-      leaseMs: 60_000,
-    });
+    const result = await this.dependencies.daemonCommand({ ...sessionCommand(session, "renew", message, relayLease), controlId, leaseMs: 60_000 });
     return { controlId, requestId, result };
   }
 
   async claimCommands(
     session: Readonly<MachineDaemonRuntimeSession>,
     commandTypes: readonly ("spawn" | "stop" | "cleanup" | "request_resolve" | "recover_reply" | "quota_probe" |
-      "harness_action" | "worktree_action" | "text_task" | "sleep" | "log_excerpt" | "codex_voice")[] = [
-      "spawn", "stop", "cleanup", "request_resolve",
-    ],
+      "harness_action" | "worktree_action" | "text_task" | "sleep" | "log_excerpt" | "codex_voice")[] = ["spawn", "stop", "cleanup", "request_resolve"],
   ): Promise<readonly MachineDaemonServerMessage[]> {
-    const gatedMap = new Map<string, string>(MACHINE_CAPABILITY_SPECS.map((spec) => [spec.claimType, spec.capability]));
-    const effectiveCommandTypes = [
-      ...commandTypes.filter((type) => !gatedMap.has(type) || session.capabilities.includes(gatedMap.get(type)!)),
-      ...(session.capabilities.includes("reply_recovery_v1") && !commandTypes.includes("recover_reply") ? ["recover_reply"] : []),
-      ...MACHINE_CAPABILITY_SPECS
-        .filter((spec) => session.capabilities.includes(spec.capability) && !commandTypes.includes(spec.claimType))
-        .map((spec) => spec.claimType),
-    ];
-    const result = await observeLaunchStage(this.dependencies.observeAgentLaunchStage, "daemon_claim", () =>
-      this.dependencies.daemonCommand({
-        ...sessionCommand(session, "report"),
-        commandId: runtimeCommandId("machine-claim"),
-        action: "claim",
-        eventType: undefined,
-        commandTypes: effectiveCommandTypes,
-        leaseMs: claimLeaseMs(session.capabilities),
-        payload: {},
-      }));
+    const t0 = performance.now();
+    let result: Record<string, unknown>;
+    try {
+      result = await this.dependencies.daemonCommand({
+        ...sessionCommand(session, "report"), commandId: runtimeCommandId("machine-claim"), action: "claim", eventType: undefined,
+        commandTypes: computeEffectiveClaimCommandTypesMbt(commandTypes, session.capabilities), leaseMs: claimLeaseMsMbt(session.capabilities), payload: {},
+      });
+      this.dependencies.observeAgentLaunchStage?.("daemon_claim", "ok", performance.now() - t0);
+    } catch (error) { this.dependencies.observeAgentLaunchStage?.("daemon_claim", "error", performance.now() - t0); throw error; }
     if (!Array.isArray(result.commands)) throw new Error("PostgreSQL response is missing commands");
-    const rawEpoch = Number(result.connectionEpoch);
     return enrichRawClaimedCommands({
-      session,
-      daemonId: optionalString(plainRecord(result.daemon)?.id),
-      claimedEpoch: isPositiveSafeInt(rawEpoch) ? rawEpoch : session.connectionEpoch,
-      rawCommands: result.commands,
-      admitInlineSpawn: this.dependencies.admitInlineSpawn,
-      onLeased: (requestId, relayLease, command) => this.trackLeasedCommand(session, requestId, relayLease, command),
+      session, daemonId: optionalString(plainRecord(result.daemon)?.id),
+      claimedEpoch: planPositiveIntOrFallbackMbt(result.connectionEpoch !== undefined, Number(result.connectionEpoch), session.connectionEpoch),
+      rawCommands: result.commands, admitInlineSpawn: this.dependencies.admitInlineSpawn,
+      onLeased: (requestId, relayLease, command) => {
+        this.activeLeases.set(machineLeaseKey(session, requestId), relayLease);
+        if ("runId" in command && typeof command.runId === "string" && "channelId" in command && typeof command.channelId === "string") {
+          this.activeRunChannels.set(command.runId, command.channelId);
+        }
+      },
     });
   }
 
-  private async releaseClaimedCommand(
-    session: Readonly<MachineDaemonRuntimeSession>,
-    command: MachineDaemonServerMessage,
-  ): Promise<void> {
+  private async releaseClaimedCommand(session: Readonly<MachineDaemonRuntimeSession>, command: MachineDaemonServerMessage): Promise<void> {
     const requestId = "requestId" in command && typeof command.requestId === "string" ? command.requestId : undefined;
     if (!requestId) return;
     const leaseKey = machineLeaseKey(session, requestId);
@@ -593,184 +410,66 @@ export class PostgresMachineDaemonPort implements MachineDaemonSocketBackend {
     if (!relayLease) return;
     try {
       await this.dependencies.daemonCommand({
-        ...sessionCommand(session, "report"),
-        commandId: runtimeCommandId("machine-release", requestId),
-        action: "retry",
-        controlId: requestId,
-        eventType: undefined,
-        payload: {},
-        relayLease,
-        backoffMs: 0,
+        ...sessionCommand(session, "report"), commandId: runtimeCommandId("machine-release", requestId),
+        action: "retry", controlId: requestId, eventType: undefined, payload: {}, relayLease, backoffMs: 0,
       });
     } catch (error) {
-      if (supersededMachineDaemonConnection(error)) {
-        console.warn("Machine Daemon lease release was fenced by a newer connection");
-        return;
-      }
+      if (supersededMachineDaemonConnection(error)) { console.warn("Machine Daemon lease release was fenced by a newer connection"); return; }
       console.error("Machine Daemon reverse delivery failed to release lease after send error", {
-        ownerUserId: session.principal.ownerUserId,
-        machineId: session.principal.machineId,
-        hostId: session.principal.hostId,
-        requestId,
-        error: error instanceof Error ? error.message : String(error),
+        ownerUserId: session.principal.ownerUserId, machineId: session.principal.machineId, hostId: session.principal.hostId,
+        requestId, error: error instanceof Error ? error.message : String(error),
       });
     }
   }
 }
 
-function routeIdentityKey(session: Readonly<MachineDaemonRuntimeSession>): string {
-  return JSON.stringify([session.principal.ownerUserId, session.principal.machineId, session.principal.hostId]);
-}
-
-async function causalSnapshotCommandId(
-  session: Readonly<MachineDaemonRuntimeSession>,
-  message: Extract<ExecutableMessage, { type: "machine_run_snapshot" }>,
-): Promise<string> {
-  const material = `${routeIdentityKey(session)}\0${message.registryConnectionEpoch}\0${message.registrySequence}`;
-  return runtimeCommandId("machine-report-snapshot", await sha256Hex(material));
-}
-
-function claimLeaseMs(capabilities: readonly string[]): number {
-  return capabilities.includes(MACHINE_SPAWN_INLINE_AUTH_CAPABILITY)
-    ? 60_000
-    : capabilities.includes("machine_command_admission_ack_v1") ? 10_000 : 30_000;
+async function causalSnapshotCommandId(session: Readonly<MachineDaemonRuntimeSession>, message: Extract<ExecutableMessage, { type: "machine_run_snapshot" }>): Promise<string> {
+  const key = routeIdentityKeyMbt(session.principal.ownerUserId ?? "", session.principal.machineId ?? "", session.principal.hostId ?? "");
+  return runtimeCommandId("machine-report-snapshot", await sha256Hex(`${key}\0${message.registryConnectionEpoch}\0${message.registrySequence}`));
 }
 
 function machineLeaseKey(session: Readonly<MachineDaemonRuntimeSession>, requestId: string): string {
-  return `${routeIdentityKey(session)}\0${requestId}`;
+  return machineLeaseKeyMbt(session.principal.ownerUserId ?? "", session.principal.machineId ?? "", session.principal.hostId ?? "", requestId);
 }
 
-function strProp(value: unknown, key: string): string | undefined {
-  const field = (value as Record<string, unknown> | undefined)?.[key];
-  return typeof field === "string" ? field : undefined;
-}
-
-function machineCommandBase(
-  principal: MachineDaemonPrincipal,
-  extra: {
-    commandId: string;
-    action: string;
-    displayName: string;
-    capabilities: readonly string[];
-    metadata: Readonly<Record<string, unknown>>;
-    payload: Record<string, unknown>;
-  } & Record<string, unknown>,
-): Record<string, unknown> {
-  return {
-    ownerUserId: principal.ownerUserId,
-    ownerEmail: principal.ownerEmail,
-    machineId: principal.machineId,
-    hostId: principal.hostId,
-    hostName: principal.hostName,
-    principal: machineDaemonCommandPrincipal(principal),
-    ...extra,
-  };
-}
-
-function machineCommand(
-  principal: MachineDaemonPrincipal,
-  message: MachineDaemonConnectMessage,
-  action: "connect" | "recover_connect",
-): Record<string, unknown> {
-  return machineCommandBase(principal, {
-    commandId: runtimeCommandId("machine-connect"),
-    action,
-    hostname: message.hostname,
-    displayName: message.displayName,
-    capabilities: message.capabilities || [],
-    metadata: message.machineMetadata || {},
-    payload: { type: "machine_daemon_connect", requestId: message.requestId },
-    activation: message.activation,
-  });
+function machineCommand(principal: MachineDaemonPrincipal, message: MachineDaemonConnectMessage, action: "connect" | "recover_connect"): Record<string, unknown> {
+  const pEnc = shieldJson(principal); const mEnc = shieldJson(message); const cpEnc = shieldJson(machineDaemonCommandPrincipal(principal));
+  return unshieldValue(
+    JSON.parse(buildMachineConnectCommandJson(runtimeCommandId("machine-connect"), action, pEnc.json, cpEnc.json, mEnc.json)) as Record<string, unknown>,
+    pEnc.shielded || mEnc.shielded || cpEnc.shielded,
+  );
 }
 
 function sessionCommand(
   session: Readonly<MachineDaemonRuntimeSession>,
   action: "report" | "complete" | "unregister" | "renew" | "confirm-online" | "activation_begin" | "activation_prepare" | "activation_advance",
-  message?: ExecutableMessage,
-  relayLease?: MachineCommandLease,
+  message?: ExecutableMessage, relayLease?: MachineCommandLease,
 ): Record<string, unknown> {
-  const requestId = strProp(message, "requestId");
-  if (action === "complete" && !requestId) {
-    throw new Error("A leased Machine Daemon command result requires requestId");
-  }
-  const payload = message
-    ? Object.fromEntries(Object.entries(message as unknown as Record<string, unknown>).filter(([f]) => !PRIVATE_AUDIT_FIELDS.has(f)))
-    : {};
-  return machineCommandBase(session.principal, {
-    commandId: runtimeCommandId(`machine-${action}`, requestId),
-    ...(requestId === undefined ? { replayable: false } : {}),
-    action,
-    ...(action === "complete" ? { controlId: requestId, success: payload.ok !== false, relayLease } : {}),
-    ...(action === "renew" ? { relayLease } : {}),
-    eventType: action === "renew" ? undefined : message?.type,
-    connectionEpoch: session.connectionEpoch,
-    displayName: session.displayName,
-    capabilities: session.capabilities,
-    metadata: session.machineMetadata,
-    payload,
-  });
+  const requestId = message && "requestId" in message && typeof message.requestId === "string" ? message.requestId : undefined;
+  const sEnc = shieldJson(session); const cpEnc = shieldJson(machineDaemonCommandPrincipal(session.principal));
+  const mEnc = message ? shieldJson(message) : { json: "", shielded: false };
+  const rlEnc = relayLease ? shieldJson(relayLease) : { json: "", shielded: false };
+  const res = unshieldValue(
+    JSON.parse(buildMachineSessionCommandJson(
+      runtimeCommandId(`machine-${action}`, requestId), action, sEnc.json, cpEnc.json,
+      Boolean(message), mEnc.json, Boolean(relayLease), rlEnc.json,
+    )) as { ok: false; error: string } | { ok: true; command: Record<string, unknown> },
+    sEnc.shielded || cpEnc.shielded || mEnc.shielded || rlEnc.shielded,
+  );
+  if (!res.ok) throw new Error(res.error);
+  return res.command;
 }
 
-function activationReceipt(
-  value: Record<string, unknown>,
-  requestId: string | undefined,
-): Extract<MachineDaemonServerMessage, { type: "machine_activation_receipt" }> {
-  const phase = requiredString(value.phase, "activation.phase");
-  if (!["recovering", "activation_prepared", "active_fenced", "active", "stable_granted", "aborted"].includes(phase)) {
-    throw new Error("PostgreSQL returned an invalid activation phase");
-  }
-  return omitUndefined({
-    type: "machine_activation_receipt" as const,
-    requestId: requiredString(requestId, "requestId"),
-    transactionId: requiredString(value.transactionId, "activation.transactionId"),
-    artifactSha256: requiredString(value.artifactSha256, "activation.artifactSha256"),
-    connectionEpoch: requiredPositiveInteger(value.connectionEpoch, "activation.connectionEpoch"),
-    phase: phase as "recovering" | "activation_prepared" | "active_fenced" | "active" | "stable_granted" | "aborted",
-    receiptId: requiredString(value.receiptId, "activation.receiptId"),
-    runSetDigest: optionalString(value.runSetDigest),
-    expectedRunIds: optionalStringArray(value.expectedRunIds, "activation.expectedRunIds"),
-    preparedReceiptId: optionalString(value.preparedReceiptId),
-    activeFencedReceiptId: optionalString(value.activeFencedReceiptId),
-    activeReceiptId: optionalString(value.activeReceiptId),
-  });
+function parseActivationReceipt(value: Record<string, unknown>, requestId: string | undefined): Extract<MachineDaemonServerMessage, { type: "machine_activation_receipt" }> {
+  const res = JSON.parse(parseActivationReceiptJson(JSON.stringify(value), requestId ?? "")) as
+    | { ok: false; error: string } | { ok: true; receipt: Extract<MachineDaemonServerMessage, { type: "machine_activation_receipt" }> };
+  if (!res.ok) throw new Error(res.error);
+  return res.receipt;
 }
 
-function serializedDaemon(value: Record<string, unknown>): SerializedMachineDaemon {
-  const status = requiredString(value.status, "daemon.status");
-  if (!isAgentStatus(status)) throw new Error("PostgreSQL returned an invalid daemon.status");
-  const lastSeenAt = requiredString(value.lastSeenAt, "daemon.lastSeenAt");
-  const machineId = optionalString(value.machineId);
-  const hostId = optionalString(value.hostId);
-  const hostName = optionalString(value.hostName);
-  const hostname = optionalString(value.hostname);
-  return omitUndefined({
-    id: requiredString(value.id, "daemon.id"),
-    userId: requiredString(value.userId, "daemon.userId"),
-    email: requiredString(value.email, "daemon.email"),
-    name: requiredString(value.name, "daemon.name"),
-    status: status as SerializedMachineDaemon["status"],
-    metadata: omitUndefined({ ...plainRecord(value.metadata), machineId, hostId, hostName, hostname }),
-    connectedAt: optionalString(value.firstSeenAt) || lastSeenAt,
-    lastSeenAt,
-    machineId,
-    hostId,
-    hostName,
-    hostname,
-    activeRuns: isNonNegativeSafeInt(value.activeRuns) ? value.activeRuns : undefined,
-  });
-}
-
-function requiredPositiveInteger(value: unknown, field: string): number {
-  const number = Number(value);
-  if (!isPositiveSafeInt(number)) throw new Error(`PostgreSQL returned invalid ${field}`);
-  return number;
-}
-
-function optionalStringArray(value: unknown, field: string): string[] | undefined {
-  if (value === undefined) return undefined;
-  if (!Array.isArray(value) || value.length > 1_000) throw new Error(`PostgreSQL returned invalid ${field}`);
-  const strings = value.map((item) => requiredString(item, field));
-  if (new Set(strings).size !== strings.length) throw new Error(`PostgreSQL returned duplicate ${field}`);
-  return strings;
+function parseSerializedDaemon(value: Record<string, unknown>): SerializedMachineDaemon {
+  const enc = shieldJson(value);
+  const res = unshieldValue(JSON.parse(parseSerializedDaemonJson(enc.json)) as { ok: false; error: string } | { ok: true; daemon: SerializedMachineDaemon }, enc.shielded);
+  if (!res.ok) throw new Error(res.error);
+  return res.daemon;
 }

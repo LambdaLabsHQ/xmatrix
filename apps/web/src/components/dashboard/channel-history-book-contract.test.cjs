@@ -542,6 +542,32 @@ test("ChannelHistoryPreload shares in-flight reads, protects opening claims from
   );
   preload.clear();
   assert.equal(preload.has("tok:ch-b", 1_300), false);
+
+  // A fresh background warmup is joined; a stalled warmup (>2.5s old) is bypassed on foreground click.
+  let releaseFresh;
+  const freshWarm = preload.warm("tok:ch-fresh", () => new Promise((r) => { releaseFresh = r; }), 10_000);
+  assert.equal(preload.isWarming("tok:ch-fresh", 11_000), true);
+  let sawFreshWarmup = false;
+  preload.start("tok:ch-fresh", async (_sig, warmup) => {
+    sawFreshWarmup = Boolean(warmup);
+    return warmup;
+  }, 11_000);
+  assert.equal(sawFreshWarmup, true);
+  releaseFresh({ messages: [msg("ch-fresh", 1)], historyHeadSequence: 1, contentRevision: 1 });
+  await freshWarm;
+
+  let releaseStale;
+  const staleWarm = preload.warm("tok:ch-stale", () => new Promise((r) => { releaseStale = r; }), 20_000);
+  assert.equal(preload.isWarming("tok:ch-stale", 23_000), false);
+  let sawStaleWarmup = true;
+  preload.start("tok:ch-stale", async (_sig, warmup) => {
+    sawStaleWarmup = Boolean(warmup);
+    return { messages: [msg("ch-stale", 2)], historyHeadSequence: 2, contentRevision: 1 };
+  }, 23_000);
+  assert.equal(sawStaleWarmup, false);
+  releaseStale({ messages: [msg("ch-stale", 1)], historyHeadSequence: 1, contentRevision: 1 });
+  await staleWarm;
+  preload.clear();
 });
 
 test("channel-history-warmup prioritizes candidates, detects catalog staleness, and merges warmed windows monotonically", () => {

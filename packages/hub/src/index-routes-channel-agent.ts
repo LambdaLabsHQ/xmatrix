@@ -1,121 +1,56 @@
 import { spaceAgentRunChannelCreateAllowed, spaceAgentRunChannelMoveAllowed } from "@xmatrix/core-mbt";
+import * as mbt from "#mbt/http_routes_core";
+import { shieldJson, shieldText, unshieldValue } from "./mbt-json";
+import { registerChannelMetadataRoutes } from "./index-routes-channel-metadata.js";
 import { ControlError, PostgresAgentChannelAccessRepository } from "@xmatrix/db";
-import {
-  CHANNEL_CONTROL_CONTRACT,
-  CHANNEL_CREATE_KEY_HEADER,
-  HUB_ROUTES,
-  channelCreateId,
-  sha256Hex,
-  type ChannelAttentionSummary,
-  type ChannelFreshInkReadState,
-} from "@xmatrix/protocol";
+import { acceptSpaceInvite, changeMembership, configureChannel, createChannel, getChannel, getSpaceInvite, listSpaces, readVisibleLiveAgentPresence } from "./spaces";
+import { readChannelViewPreference, readLocalePreference, updateChannelViewPreference, updateLocalePreference } from "./user-preference-postgres-authority";
+import { createPostgresAuthorityDatabase } from "./postgres-authority-fleet";
+import { registerSummonDecisionRoutes } from "./index-routes-summon-decision";
 import type { Context, Hono } from "hono";
-import { agentRunCreatedByMetadata, agentRunDelegationDenied } from "./agent-run-channel-delegation";
-import { channelCatalogTimeoutResponse, createChannelCatalogDeadline, isChannelCatalogTimeoutError } from "./channel-catalog-deadline";
-import { createChannelCatalogReadMetrics, recordChannelCatalogObservation, type ChannelCatalogOutcome } from "./channel-catalog-observability";
-import { registerChannelCatalogPagingRoutes } from "./channel-catalog-paging-routes";
-import { channelCatalogPrincipal, readChannelCatalogForPrincipal, readChannelForPrincipal } from "./channel-catalog-read";
-import { readSyncedChannelCatalogForUser } from "./channel-catalog-sync";
-import {
-  createChannelCollaboratorReconcilePort,
-  reconcileChannelCollaboratorAction,
-  reconcileChannelCollaborators,
-  type CollaboratorDirectAction,
-} from "./channel-collaborators-reconcile";
+import type { ContentfulStatusCode } from "hono/utils/http-status";
+import { registerAgentLaunchRoutes } from "./index-routes-agent-launch";
+import { registerMessageReceiptRoutes } from "./index-routes-message-receipt";
+import { relayRuntimeCellNamed, relayRuntimeOwnerCellName } from "./relay-authority-locator";
+import { RELAY_RUNTIME_CELL_HEADER } from "./runtime-transport/runtime-cell-locator";
+import { CHANNEL_CONTROL_CONTRACT, CHANNEL_CREATE_KEY_HEADER, channelCreateId, HUB_ROUTES, sha256Hex } from "@xmatrix/protocol";
+import type { Env } from "./types";
 import { readChannelLaunchContextForCaller } from "./channel-launch-context-read";
-import {
-  acknowledgeChannelMessage,
-  channelMessageAnnotations,
-  channelMessageCommand,
-  channelMessageHistory,
-  channelMessageResponse,
-  channelMessageResult,
-  publishChannelMemberRead,
-} from "./channel-messages";
+import { authorizeMachineDaemonAgentRun } from "./machine-daemon-agent-run-authorization";
+import { crossSpaceRetryOwner, retryDeniedAgentReadAcrossSpaces } from "./cross-space-read";
+import { channelCatalogJsonResponse, loadLiveHumanPresenceFromRuntime } from "./runtime-transport/human-presence-fanout";
+import { beginLiveHumanPresenceRead, channelWithLiveHumanPresence, committedChannelWithLiveHumanPresence } from "./channel-response-human-presence";
 import { openChannelBootstrap, readBatchTailPageSummaries } from "./channel-open-bundle";
 import { createChannelOpenPhaseMetrics, recordChannelOpenObservation } from "./channel-open-observability";
-import { beginLiveHumanPresenceRead, channelWithLiveHumanPresence, committedChannelWithLiveHumanPresence } from "./channel-response-human-presence";
-import { crossSpaceRetryOwner, retryDeniedAgentReadAcrossSpaces } from "./cross-space-read";
-import { registerAgentLaunchRoutes } from "./index-routes-agent-launch";
-import { registerChannelDocumentRoutes } from "./index-routes-channel-document";
-import { registerChannelMessageRoutes } from "./index-routes-channel-messages";
-import { registerChannelMetadataRoutes } from "./index-routes-channel-metadata.js";
-import { registerMessageReceiptRoutes } from "./index-routes-message-receipt";
-import { registerObservabilityMemoryRoutes } from "./index-routes-observability-memory";
-import { registerRelayStorageRoutes } from "./index-routes-relay-storage";
-import { registerSummonDecisionRoutes } from "./index-routes-summon-decision";
-import {
-  actorUserId,
-  getRelayRuntime,
-  hasMeaningfulProductField,
-  jsonErrors,
-  privateResponse,
-  productCommandId,
-  requireAuth,
-  requireHumanAuth,
-  requireMachineDaemonAuth,
-  requireSignedAuthWithRevocation,
-} from "./index-shared";
-import { serializedAgentsFromPresence } from "./live-agent-instance-read";
-import { authorizeMachineDaemonAgentRun } from "./machine-daemon-agent-run-authorization";
-import { createPostgresAuthorityDatabase } from "./postgres-authority-fleet";
-import { controlErrorResponse } from "./postgres-authority-http";
 import { postgresBatchChannelHistoryTails } from "./postgres-message-authority";
-import { stopAgentRunLeavingChannel } from "./product-agent-intervention-authority-adapter";
-import { relayRuntimeCellNamed, relayRuntimeOwnerCellName } from "./relay-authority-locator";
-import { scheduleAgentRunAttention } from "./runtime-transport/agent-attention";
+import { serializedAgentsFromPresence } from "./live-agent-instance-read";
 import { PUBLIC_DOMAIN_SOCKET_PATHS, routeDomainSocket } from "./runtime-transport/domain-socket-route";
-import { channelCatalogJsonResponse, loadLiveHumanPresenceFromRuntime } from "./runtime-transport/human-presence-fanout";
-import { RELAY_RUNTIME_CELL_HEADER } from "./runtime-transport/runtime-cell-locator";
+import { stopAgentRunLeavingChannel } from "./product-agent-intervention-authority-adapter";
+import { scheduleAgentRunAttention } from "./runtime-transport/agent-attention";
+import { requireAuth, requireSignedAuthWithRevocation, requireHumanAuth, requireMachineDaemonAuth, actorUserId, getRelayRuntime, productCommandId, privateResponse, jsonErrors, requestErrorResponse } from "./index-shared";
 import { spaceInviteAuthorityScope } from "./space-invite-token";
-import {
-  acceptSpaceInvite,
-  changeMembership,
-  configureChannel,
-  createChannel,
-  getChannel,
-  getSpaceInvite,
-  listSpaces,
-  readVisibleLiveAgentPresence,
-} from "./spaces";
-import type { Env } from "./types";
-import {
-  readChannelViewPreference,
-  readLocalePreference,
-  updateChannelViewPreference,
-  updateLocalePreference,
-} from "./user-preference-postgres-authority";
-
-const CHANNEL_HIERARCHY_RETIRED = {
-  error: "Channels no longer nest or archive. Organize work on a page, and move a conversation between Spaces with a transfer proposal.",
-  code: "channel_hierarchy_retired",
-};
-const ANNOTATION_API_HUMAN_ONLY = { error: "Agent runs cannot call the generic annotation API", code: "forbidden" };
-const CHANNEL_VIEW_PREFERENCE_HUMAN_ONLY = { error: "channel view preferences are personal to a Human user" };
-const NO_STORE = { "cache-control": "private, no-store" };
+import { acknowledgeChannelMessage, channelMessageAnnotations, channelMessageCommand, channelMessageHistory, channelMessageResponse, channelMessageResult, publishChannelMemberRead } from "./channel-messages";
+import { agentRunCreatedByMetadata, agentRunDelegationDenied } from "./agent-run-channel-delegation";
+import { channelCatalogPrincipal, readChannelCatalogForPrincipal, readChannelForPrincipal } from "./channel-catalog-read";
+import { controlErrorResponse } from "./postgres-authority-http";
+import { readSyncedChannelCatalogForUser } from "./channel-catalog-sync";
+import { createChannelCatalogReadMetrics, recordChannelCatalogObservation, type ChannelCatalogOutcome } from "./channel-catalog-observability";
+import { channelCatalogTimeoutResponse, createChannelCatalogDeadline, isChannelCatalogTimeoutError } from "./channel-catalog-deadline";
+import { registerChannelCatalogPagingRoutes } from "./channel-catalog-paging-routes";
+import { registerRelayStorageRoutes } from "./index-routes-relay-storage";
+import { registerChannelMessageRoutes } from "./index-routes-channel-messages";
+import { registerChannelDocumentRoutes } from "./index-routes-channel-document";
+import { createChannelCollaboratorReconcilePort, reconcileChannelCollaboratorAction, reconcileChannelCollaborators, type CollaboratorDirectAction } from "./channel-collaborators-reconcile";
+import { registerObservabilityMemoryRoutes } from "./index-routes-observability-memory";
 
 type ChannelAgentContext = Context<{ Bindings: Env }>;
-type SignedAuth = Awaited<ReturnType<typeof requireSignedAuthWithRevocation>>;
+const NO_STORE = { "cache-control": "private, no-store" };
+const ANNOTATION_API_HUMAN_ONLY = { error: "Agent runs cannot call the generic annotation API", code: "forbidden" };
+const CHANNEL_VIEW_PREFERENCE_HUMAN_ONLY = { error: "channel view preferences are personal to a Human user" };
 
-function err(c: ChannelAgentContext, error: string, status: 400 | 403 | 404 | 410 | 502 = 400, code?: string) {
-  return c.json({ error, ...(code ? { code } : {}) }, status);
-}
-
-function serverTimingHeaders(startedAt: number) {
-  return { ...NO_STORE, "server-timing": `hub;dur=${(performance.now() - startedAt).toFixed(1)}` };
-}
-
-function humanOnlyRoute(
-  app: Hono<{ Bindings: Env }>,
-  method: "get" | "post" | "patch" | "delete",
-  path: string,
-  refusal: Record<string, string>,
-  handler: (c: ChannelAgentContext, authUser: Awaited<ReturnType<typeof requireAuth>>) => Promise<Response>,
-) {
-  app[method](path, (c) => jsonErrors(c, async () => {
-    const authUser = await requireAuth(c.req.raw, c.env);
-    return authUser.agentRun ? c.json(refusal, 403) : handler(c, authUser);
-  }));
+async function requireHumanCaller(c: ChannelAgentContext, refusal: Record<string, string>) {
+  const authUser = await requireAuth(c.req.raw, c.env);
+  return authUser.agentRun ? c.json(refusal, 403) : authUser;
 }
 
 async function requiredTextBody(c: ChannelAgentContext, missing: string): Promise<string | Response> {
@@ -128,24 +63,8 @@ async function inviteTokenHash(c: ChannelAgentContext): Promise<string | null> {
   return spaceInviteAuthorityScope(token) ? sha256Hex(token) : null;
 }
 
-function parseIsoTimestamp(value: unknown): string | null {
-  if (typeof value !== "string" || !Number.isFinite(Date.parse(value))) return null;
-  return new Date(Date.parse(value)).toISOString();
-}
-
-function plainObject(value: unknown): Record<string, unknown> | undefined {
-  return value && typeof value === "object" && !Array.isArray(value) ? (value as Record<string, unknown>) : undefined;
-}
-
-async function refuseAfterRevocation(c: ChannelAgentContext, auth: SignedAuth, error: string): Promise<Response> {
-  await auth.assertNotRevoked();
-  return c.json({ error }, 400);
-}
-
-function optionalBoundedInt(value: unknown, min: number, max?: number): number | undefined | null {
-  if (value === undefined) return undefined;
-  const n = Number(value);
-  return Number.isSafeInteger(n) && n >= min && (max === undefined || n <= max) ? n : null;
+function agentPlanErr(c: ChannelAgentContext, plan: { status: number; payload_json: string }, headers?: Record<string, string>) {
+  return c.json(JSON.parse(plan.payload_json), plan.status as ContentfulStatusCode, headers);
 }
 
 export function registerIndexRoutesChannelAgent(app: Hono<{ Bindings: Env }>): void {
@@ -159,162 +78,113 @@ export function registerIndexRoutesChannelAgent(app: Hono<{ Bindings: Env }>): v
   registerObservabilityMemoryRoutes(app);
 
   app.post("/api/channels/:channelId/collaborators/reconcile", (c) => jsonErrors(c, async () => {
-    const channelId = c.req.param("channelId");
-    const authUser = await requireAuth(c.req.raw, c.env);
+    const channelId = c.req.param("channelId"), authUser = await requireAuth(c.req.raw, c.env);
     const denied = authUser.agentRun ? await agentRunDelegationDenied(c.env, authUser.agentRun, [channelId]) : null;
     if (denied) return denied;
-    const body = (await c.req.json().catch(() => null)) as { declaration?: unknown; action?: unknown; requestId?: unknown } | null;
-    const requestId = typeof body?.requestId === "string" && body.requestId.trim() && body.requestId.length <= 128
-      ? body.requestId.trim() : crypto.randomUUID();
+    const sh = shieldJson(await c.req.json().catch(() => null));
+    const requestId = mbt.resolveCollaboratorRequestId(sh.json, crypto.randomUUID());
     const port = createChannelCollaboratorReconcilePort({
       env: c.env, channelId, actorUserId: actorUserId(authUser), requestId,
       ...(authUser.agentRun?.instanceId ? { callerInstanceId: authUser.agentRun.instanceId } : {}),
     });
-    if (body && typeof body.declaration === "string") {
-      const result = await reconcileChannelCollaborators({
-        declaration: body.declaration, port,
-        selfInstanceId: authUser.agentRun?.channelId === channelId ? authUser.agentRun.instanceId : undefined,
-      });
-      return c.json(result.body, result.status, NO_STORE);
-    }
-    const rawAction = plainObject(body?.action);
-    if (rawAction) {
-      if (authUser.agentRun) {
-        return c.json({
-          ok: false, applied: [],
-          error: "Agent runs must reconcile collaborators declaratively via `declaration`, never imperative action verbs.",
-          code: CHANNEL_CONTROL_CONTRACT.singleMessageWriteBoundary.rejectionCode,
-        }, 403, NO_STORE);
-      }
-      const { kind } = rawAction;
-      if (kind === "stop_all" || (
-        (kind === "stop" || kind === "interrupt" || kind === "reborn" || kind === "handoff" || kind === "reconfigure")
-        && typeof rawAction.target === "string"
-      )) {
-        const result = await reconcileChannelCollaboratorAction({ action: rawAction as unknown as CollaboratorDirectAction, port });
-        return c.json(result.body, result.status, NO_STORE);
-      }
-      return c.json({ ok: false, applied: [], error: "Invalid collaborator action payload" }, 400, NO_STORE);
-    }
-    return c.json({ ok: false, applied: [], error: "declaration text or action object is required" }, 400, NO_STORE);
+    const plan = mbt.planCollaboratorReconcile(
+      sh.json, Boolean(authUser.agentRun), requestId,
+      CHANNEL_CONTROL_CONTRACT.singleMessageWriteBoundary.rejectionCode,
+    );
+    if (!plan.ok) return agentPlanErr(c, plan, NO_STORE);
+    const decoded = unshieldValue(JSON.parse(plan.payload_json), sh.shielded) as {
+      mode: "declaration" | "action"; declaration?: string; action?: CollaboratorDirectAction;
+    };
+    const result = decoded.mode === "declaration"
+      ? await reconcileChannelCollaborators({
+          declaration: decoded.declaration!, port,
+          selfInstanceId: authUser.agentRun?.channelId === channelId ? authUser.agentRun.instanceId : undefined,
+        })
+      : await reconcileChannelCollaboratorAction({ action: decoded.action!, port });
+    return c.json(result.body, result.status, NO_STORE);
   }));
 
   app.get("/api/space-invites/:token", (c) => jsonErrors(c, async () => {
     const tokenHash = await inviteTokenHash(c);
-    return tokenHash ? c.json(await getSpaceInvite(c.env, tokenHash)) : err(c, "Space invite token is invalid", 404);
+    return tokenHash ? c.json(await getSpaceInvite(c.env, tokenHash)) : c.json({ error: "Space invite token is invalid" }, 404);
   }));
-
   app.post("/api/space-invites/:token/accept", (c) => jsonErrors(c, async () => {
-    const authUser = await requireAuth(c.req.raw, c.env);
-    const tokenHash = await inviteTokenHash(c);
-    if (!tokenHash) return err(c, "Space invite token is invalid", 404);
+    const authUser = await requireAuth(c.req.raw, c.env), tokenHash = await inviteTokenHash(c);
+    if (!tokenHash) return c.json({ error: "Space invite token is invalid" }, 404);
     return c.json(await acceptSpaceInvite(c.env, {
-      commandId: productCommandId(c.req.raw, "accept-space-invite", `${authUser.id}:${tokenHash}`),
-      tokenHash, actorUserId: authUser.id,
-      ...(authUser.email ? { email: authUser.email } : {}),
-      ...(authUser.name ? { name: authUser.name } : {}),
-      ...(authUser.avatarUrl ? { avatarUrl: authUser.avatarUrl } : {}),
+      commandId: productCommandId(c.req.raw, "accept-space-invite", `${authUser.id}:${tokenHash}`), tokenHash, actorUserId: authUser.id,
+      ...(authUser.email ? { email: authUser.email } : {}), ...(authUser.name ? { name: authUser.name } : {}), ...(authUser.avatarUrl ? { avatarUrl: authUser.avatarUrl } : {}),
     }));
   }));
-
   app.post(HUB_ROUTES.machine_daemon_agent_run_token, (c) => jsonErrors(c, async () => {
     const principal = await requireMachineDaemonAuth(c.req.raw, c.env);
-    const body = (await c.req.json().catch(() => ({}))) as {
-      runId?: string; executionKey?: string; agentId?: string; spaceId?: string; channelId?: string; instanceId?: string;
-    };
-    const authorized = await authorizeMachineDaemonAgentRun(c.env, principal, body);
+    const authorized = await authorizeMachineDaemonAgentRun(c.env, principal, (await c.req.json().catch(() => ({}))) as { runId?: string; executionKey?: string; agentId?: string; spaceId?: string; channelId?: string; instanceId?: string });
     return authorized instanceof Response ? authorized : c.json(authorized);
   }));
-
   app.get(HUB_ROUTES.agent_instances, (c) => jsonErrors(c, async () => {
     const principal = channelCatalogPrincipal(await requireAuth(c.req.raw, c.env));
     try {
-      const spaceIds = principal.kind === "agent"
-        ? (principal.spaceId ? [principal.spaceId] : [])
-        : (await listSpaces(c.env, principal)).flatMap((s) => (typeof s.id === "string" && s.id.trim() ? [s.id] : []));
-      const presence = await readVisibleLiveAgentPresence(c.env, principal, spaceIds);
-      return c.json({ instances: serializedAgentsFromPresence(presence) }, 200, NO_STORE);
-    } catch (error) {
-      return controlErrorResponse(error);
-    }
+      const spaceIds = principal.kind === "agent" ? (principal.spaceId ? [principal.spaceId] : [])
+        : (await listSpaces(c.env, principal)).flatMap((s) => typeof s.id === "string" && s.id.trim() ? [s.id] : []);
+      return c.json({ instances: serializedAgentsFromPresence(await readVisibleLiveAgentPresence(c.env, principal, spaceIds)) }, 200, NO_STORE);
+    } catch (error) { return controlErrorResponse(error); }
   }));
+
+  const patchSpacePref = async (
+    c: ChannelAgentContext,
+    userId: string,
+    validate: (rawJson: string) => mbt.RoutePlan,
+    save: (args: { spaceId: string; userId: string; update: any }) => Promise<unknown>,
+  ) => {
+    const plan = validate(shieldJson(await c.req.json().catch(() => null)).json);
+    if (!plan.ok) return agentPlanErr(c, plan);
+    return c.json(await save({
+      spaceId: c.req.param("spaceId")!, userId,
+      update: { commandId: productCommandId(c.req.raw, "domain"), at: new Date().toISOString(), ...JSON.parse(plan.payload_json) },
+    }));
+  };
 
   app.get("/api/spaces/:spaceId/locale-preference", (c) => jsonErrors(c, async () => {
     const authUser = await requireAuth(c.req.raw, c.env);
-    return c.json(await readLocalePreference(c.env, {
-      spaceId: c.req.param("spaceId"), userId: authUser.agentRun?.ownerUserId || authUser.id,
-    }), 200, NO_STORE);
+    return c.json(await readLocalePreference(c.env, { spaceId: c.req.param("spaceId"), userId: authUser.agentRun?.ownerUserId || authUser.id }), 200, NO_STORE);
   }));
   app.patch("/api/spaces/:spaceId/locale-preference", (c) => jsonErrors(c, async () => {
     const authUser = await requireAuth(c.req.raw, c.env);
-    const body = (await c.req.json().catch(() => null)) as Record<string, unknown> | null;
-    if (!body || Object.keys(body).some((k) => k !== "expectedVersion" && k !== "displayLocale" && k !== "editingLocale")
-      || !Number.isSafeInteger(body.expectedVersion)
-      || (body.displayLocale !== undefined && body.displayLocale !== null && typeof body.displayLocale !== "string")
-      || (body.editingLocale !== undefined && body.editingLocale !== null && typeof body.editingLocale !== "string")) {
-      return c.json({ error: "A version and one or more locale preferences are required" }, 400);
-    }
-    if (body.displayLocale === undefined && body.editingLocale === undefined) {
-      return c.json({ error: "One or more locale preferences are required" }, 400);
-    }
-    return c.json(await updateLocalePreference(c.env, {
-      spaceId: c.req.param("spaceId"), userId: authUser.agentRun?.ownerUserId || authUser.id,
-      update: {
-        commandId: productCommandId(c.req.raw, "domain"), at: new Date().toISOString(), expectedVersion: Number(body.expectedVersion),
-        ...(body.displayLocale === undefined ? {} : { displayLocale: body.displayLocale as string | null }),
-        ...(body.editingLocale === undefined ? {} : { editingLocale: body.editingLocale as string | null }),
-      },
-    }));
+    return patchSpacePref(c, authUser.agentRun?.ownerUserId || authUser.id, mbt.validateLocalePreferencePatch, (a) => updateLocalePreference(c.env, a));
   }));
 
-  humanOnlyRoute(app, "get", "/api/spaces/:spaceId/channel-view-preference", CHANNEL_VIEW_PREFERENCE_HUMAN_ONLY, async (c, authUser) =>
-    c.json(await readChannelViewPreference(c.env, { spaceId: c.req.param("spaceId")!, userId: authUser.id }), 200, NO_STORE),
-  );
-  humanOnlyRoute(app, "patch", "/api/spaces/:spaceId/channel-view-preference", CHANNEL_VIEW_PREFERENCE_HUMAN_ONLY, async (c, authUser) => {
-    const body = (await c.req.json().catch(() => null)) as Record<string, unknown> | null;
-    if (!body || Object.keys(body).some((k) => k !== "expectedVersion" && k !== "followUpReviewSchedule" && k !== "pinnedChannelIds")
-      || !Number.isSafeInteger(body.expectedVersion)
-      || (body.followUpReviewSchedule !== undefined && typeof body.followUpReviewSchedule !== "string")
-      || (body.pinnedChannelIds !== undefined && !Array.isArray(body.pinnedChannelIds))
-      || (body.followUpReviewSchedule === undefined && body.pinnedChannelIds === undefined)) {
-      return c.json({ error: "A version and one or more channel view preferences are required" }, 400);
-    }
-    return c.json(await updateChannelViewPreference(c.env, {
-      spaceId: c.req.param("spaceId")!, userId: authUser.id,
-      update: {
-        commandId: productCommandId(c.req.raw, "domain"), at: new Date().toISOString(), expectedVersion: Number(body.expectedVersion),
-        ...(body.followUpReviewSchedule === undefined ? {} : {
-          followUpReviewSchedule: body.followUpReviewSchedule as "off" | "daily" | "weekdays" | "weekly",
-        }),
-        ...(body.pinnedChannelIds === undefined ? {} : { pinnedChannelIds: body.pinnedChannelIds as string[] }),
-      },
-    }));
-  });
+  app.get("/api/spaces/:spaceId/channel-view-preference", (c) => jsonErrors(c, async () => {
+    const authUser = await requireHumanCaller(c, CHANNEL_VIEW_PREFERENCE_HUMAN_ONLY);
+    if (authUser instanceof Response) return authUser;
+    return c.json(await readChannelViewPreference(c.env, { spaceId: c.req.param("spaceId"), userId: authUser.id }), 200, NO_STORE);
+  }));
+  app.patch("/api/spaces/:spaceId/channel-view-preference", (c) => jsonErrors(c, async () => {
+    const authUser = await requireHumanCaller(c, CHANNEL_VIEW_PREFERENCE_HUMAN_ONLY);
+    if (authUser instanceof Response) return authUser;
+    return patchSpacePref(c, authUser.id, mbt.validateChannelViewPreferencePatch, (a) => updateChannelViewPreference(c.env, a));
+  }));
 
   app.get(HUB_ROUTES.channels, (c) => jsonErrors(c, async () => {
     const authUser = await requireAuth(c.req.raw, c.env);
     const spaceId = c.req.query("spaceId");
-    const familyOfChannelId = c.req.query("familyOfChannelId")?.trim() || undefined;
-    const find = (c.req.query("find") ?? "").split(/\s+/u).filter(Boolean);
-    if (find.length > 20 || find.some((word) => word.length > 200)) {
-      return c.json({ error: "find holds too many or too long words" }, 400);
-    }
+    const qPlan = mbt.parseChannelsListQuery(c.req.query("familyOfChannelId") ?? "", c.req.query("find") ?? "");
+    if (!qPlan.ok) return agentPlanErr(c, qPlan);
+    const { familyOfChannelId, find } = JSON.parse(qPlan.payload_json) as { familyOfChannelId?: string; find: string[] };
     const observationStartedAt = Date.now();
     const metrics = createChannelCatalogReadMetrics();
     const deadline = createChannelCatalogDeadline({ onTimeout: (boundary) => { metrics.timeoutBoundary = boundary; } });
-    let observationOutcome: ChannelCatalogOutcome = "server_error";
-    let observedChannelCount = 0;
+    let observationOutcome: ChannelCatalogOutcome = "server_error", observedChannelCount = 0;
     const principal = channelCatalogPrincipal(authUser);
     const presenceStartedAt = Date.now();
     const presencePromise = loadLiveHumanPresenceFromRuntime(getRelayRuntime(c.env), c.req.url)
       .finally(() => { metrics.runtimePresenceWallMs += Date.now() - presenceStartedAt; });
     try {
-      const readCatalog = (reader: typeof principal | { kind: "user"; id: string }, readerSpaceId = spaceId) =>
+      const readCatalog = async (reader: typeof principal | { kind: "user"; id: string }, readerSpaceId = spaceId) =>
         familyOfChannelId
-          ? readChannelForPrincipal(c.env, reader, familyOfChannelId, readerSpaceId, metrics, deadline)
+          ? await readChannelForPrincipal(c.env, reader, familyOfChannelId, readerSpaceId, metrics, deadline)
           : reader.kind === "user" && !readerSpaceId && find.length === 0
-            ? readSyncedChannelCatalogForUser(c.env, reader, c.req.query("catalogSyncToken"), metrics, deadline)
-            : readChannelCatalogForPrincipal(c.env, reader, readerSpaceId, metrics, deadline, find);
+            ? await readSyncedChannelCatalogForUser(c.env, reader, c.req.query("catalogSyncToken"), metrics, deadline)
+            : await readChannelCatalogForPrincipal(c.env, reader, readerSpaceId, metrics, deadline, find);
       let catalog = await readCatalog(principal);
       if (!catalog.ok && authUser.agentRun && (familyOfChannelId || spaceId)) {
         const granted = familyOfChannelId
@@ -331,7 +201,8 @@ export function registerIndexRoutesChannelAgent(app: Hono<{ Bindings: Env }>): v
       observedChannelCount = catalog.channels.length;
       observationOutcome = "ok";
       return channelCatalogJsonResponse({
-        channels: catalog.channels, liveHumanSessions, openChannelHumanMemberIdsBySpace: catalog.openChannelHumanMemberIdsBySpace,
+        channels: catalog.channels, liveHumanSessions,
+        openChannelHumanMemberIdsBySpace: catalog.openChannelHumanMemberIdsBySpace,
         ...(catalog.projectionCacheManifest ? { projectionCacheManifest: catalog.projectionCacheManifest } : {}),
         ...(catalog.catalogSync ? { catalogSync: catalog.catalogSync } : {}),
         ...(catalog.attentionSnapshot ? { attentionSnapshot: catalog.attentionSnapshot } : {}),
@@ -344,9 +215,7 @@ export function registerIndexRoutesChannelAgent(app: Hono<{ Bindings: Env }>): v
       }
       throw error;
     } finally {
-      recordChannelCatalogObservation(c.env, {
-        outcome: observationOutcome, totalWallMs: Date.now() - observationStartedAt, channelCount: observedChannelCount, metrics,
-      });
+      recordChannelCatalogObservation(c.env, { outcome: observationOutcome, totalWallMs: Date.now() - observationStartedAt, channelCount: observedChannelCount, metrics });
     }
   }));
 
@@ -354,43 +223,22 @@ export function registerIndexRoutesChannelAgent(app: Hono<{ Bindings: Env }>): v
     const authUser = await requireAuth(c.req.raw, c.env);
     const run = authUser.agentRun;
     const actingUserId = run ? run.ownerUserId : authUser.id;
-    const bodyText = await requiredTextBody(c, "Channel create body is required");
-    if (bodyText instanceof Response) return bodyText;
-    let parsed: unknown;
-    try { parsed = JSON.parse(bodyText); }
-    catch { return err(c, "Channel create body must be valid JSON"); }
-    const body = plainObject(parsed);
-    if (!body) return err(c, "Channel create body must be a JSON object");
-    const requestedMetadata = plainObject(body.metadata);
-    if (Object.prototype.hasOwnProperty.call(body, "summary")
-        || (requestedMetadata && Object.prototype.hasOwnProperty.call(requestedMetadata, "summary"))) {
-      return err(c, "Channel Summary is maintained by xMatrix", 403, "channel_summary_ai_managed");
-    }
-    let spaceId = typeof body.spaceId === "string" ? body.spaceId.trim() : "";
+    const raw = shieldText(await c.req.text());
+    const pre = mbt.planChannelCreatePreSpace(raw.text);
+    if (!pre.ok) return agentPlanErr(c, pre);
+    const preData = JSON.parse(pre.payload_json) as { requestedSpaceId: string; body: Record<string, unknown> };
+    let spaceId = preData.requestedSpaceId;
     if (run) {
       if (!spaceAgentRunChannelCreateAllowed({ requestedSpaceId: spaceId, runSpaceId: run.spaceId })) {
-        return err(c, "An Agent Run creates Channels only in its own Space", 403, "agent_run_space_mismatch");
+        return c.json({ error: "An Agent Run creates Channels only in its own Space", code: "agent_run_space_mismatch" }, 403);
       }
       spaceId = run.spaceId;
     }
-    const name = typeof body.name === "string" ? body.name.trim() : "";
-    if (!spaceId || !name) return err(c, "spaceId and name are required");
-    const unsupported = ["members", "senderAgentId", "senderAgentName", "senderAgentInstanceId", "senderRunId", "senderExecutionKey"]
-      .filter((field) => hasMeaningfulProductField(body, field));
-    if (unsupported.length > 0) {
-      return err(c, `Legacy channel creation fields retired at Authority cutover: ${unsupported.join(", ")}`, 410, "legacy_channel_fields_retired");
-    }
-    const mode = body.mode === undefined ? "open" : body.mode;
-    if (mode !== "open" && mode !== "closed") return err(c, "channel mode must be open or closed");
-    if (Array.isArray(body.access) && body.access.some((entry) => typeof entry === "string" && entry.trim())) {
-      return err(c, "Channel access is granted after the Channel is created");
-    }
-    const metadata: Record<string, unknown> = {
-      ...requestedMetadata,
-      ...(typeof body.topic === "string" && body.topic.trim() ? { topic: body.topic.trim() } : {}),
-      ...(run ? agentRunCreatedByMetadata(run) : {}),
+    const post = mbt.planChannelCreatePostSpace(JSON.stringify(preData.body), spaceId, run ? shieldJson(agentRunCreatedByMetadata(run)).json : "");
+    if (!post.ok) return agentPlanErr(c, post);
+    const validated = unshieldValue(JSON.parse(post.payload_json), raw.shielded) as {
+      spaceId: string; name: string; mode: "open" | "closed"; metadata: Record<string, unknown>;
     };
-    if (body.parentChannelId !== undefined || metadata.kind === "thread") return c.json(CHANNEL_HIERARCHY_RETIRED, 410);
     if (run) {
       const denied = await agentRunDelegationDenied(c.env, run, []);
       if (denied) return denied;
@@ -399,12 +247,10 @@ export function registerIndexRoutesChannelAgent(app: Hono<{ Bindings: Env }>): v
     const channelId = requestKey ? await channelCreateId(actingUserId, requestKey) : crypto.randomUUID();
     const sessions = beginLiveHumanPresenceRead(c.env, c.req.url);
     const created = await createChannel(c.env, {
-      commandId: productCommandId(c.req.raw, "create-channel", channelId),
-      channelId, spaceId, name, mode, metadata, principal: { kind: "user", id: actingUserId },
-      ...(run?.instanceId && mode === "closed" ? { creatorAgentInstanceId: run.instanceId } : {}),
-    }, {
-      scheduleBackground: (task) => { try { c.executionCtx.waitUntil(task); } catch { void task; } },
-    });
+      commandId: productCommandId(c.req.raw, "create-channel", channelId), channelId, ...validated,
+      principal: { kind: "user", id: actingUserId },
+      ...(run?.instanceId && validated.mode === "closed" ? { creatorAgentInstanceId: run.instanceId } : {}),
+    }, { scheduleBackground: (task) => { try { c.executionCtx.waitUntil(task); } catch { void task; } } });
     if (created.channel && typeof created.channel === "object") {
       const committedId = (created.channel as { id?: unknown }).id;
       return c.json({
@@ -420,74 +266,44 @@ export function registerIndexRoutesChannelAgent(app: Hono<{ Bindings: Env }>): v
 
   const parseHumanChannelPost = async (c: ChannelAgentContext) => {
     const startedAt = performance.now();
-    const auth = await requireSignedAuthWithRevocation(c.req.raw, c.env);
-    return { startedAt, auth, authUser: requireHumanAuth(auth.user), body: (await c.req.json().catch(() => null)) as Record<string, unknown> | null };
+    const [auth, body] = await Promise.all([
+      requireSignedAuthWithRevocation(c.req.raw, c.env),
+      c.req.json().catch(() => null) as Promise<Record<string, unknown> | null>,
+    ]);
+    return { startedAt, auth, authUser: requireHumanAuth(auth.user), body };
   };
-
   registerChannelMetadataRoutes(app);
 
   app.post("/api/channels/open", (c) => jsonErrors(c, async () => {
     const { startedAt, auth, authUser, body } = await parseHumanChannelPost(c);
-    const channelId = typeof body?.channelId === "string" ? body.channelId.trim() : "";
-    if (!channelId || channelId.length > 180) return refuseAfterRevocation(c, auth, "channelId is required");
-    const historyLimit = optionalBoundedInt(body?.historyLimit, 1, 50);
-    if (historyLimit === null) return refuseAfterRevocation(c, auth, "historyLimit must be between 1 and 50");
-    const order = body?.order === undefined ? undefined : body.order === "sequence" || body.order === "position" ? body.order : null;
-    if (order === null) return refuseAfterRevocation(c, auth, "order must be sequence or position");
-    const afterSequence = optionalBoundedInt(body?.afterSequence, 0);
-    if (afterSequence === null) return refuseAfterRevocation(c, auth, "afterSequence must be a non-negative integer");
-    const ifContentRevision = optionalBoundedInt(body?.ifContentRevision, 0);
-    if (ifContentRevision === null) return refuseAfterRevocation(c, auth, "ifContentRevision must be a non-negative integer");
-    const beforePosition = typeof body?.beforePosition === "string" && body.beforePosition.trim() ? body.beforePosition.trim() : undefined;
-    const beforeMessageId = typeof body?.beforeMessageId === "string" && body.beforeMessageId.trim() ? body.beforeMessageId.trim() : undefined;
+    const plan = mbt.validateChannelOpenRequest(shieldJson(body).json);
+    if (!plan.ok) { await auth.assertNotRevoked(); return agentPlanErr(c, plan); }
     const metrics = createChannelOpenPhaseMetrics();
     metrics.authParseWallMs = Math.max(0, performance.now() - startedAt);
     try {
-      const result = await openChannelBootstrap(c.env, {
-        channelId, actorUserId: authUser.id,
-        ...(historyLimit !== undefined ? { historyLimit } : {}),
-        ...(order !== undefined ? { order } : {}),
-        ...(afterSequence !== undefined ? { afterSequence } : {}),
-        ...(ifContentRevision !== undefined ? { ifContentRevision } : {}),
-        ...(beforePosition ? { beforePosition } : {}),
-        ...(beforeMessageId ? { beforeMessageId } : {}),
-        includeOpenBundle: body?.includeOpenBundle !== false,
-        includeOutline: body?.includeOutline === true,
-        metrics,
-      });
+      const result = await openChannelBootstrap(c.env, { ...JSON.parse(plan.payload_json), actorUserId: authUser.id, metrics });
       const revocationStartedAt = performance.now();
       await auth.assertNotRevoked();
       metrics.revocationWallMs = Math.max(0, performance.now() - revocationStartedAt);
       const totalWallMs = performance.now() - startedAt;
       recordChannelOpenObservation(c.env, { outcome: "ok", totalWallMs, metrics });
-      return c.json(result, 200, serverTimingHeaders(startedAt));
+      return c.json(result, 200, { ...NO_STORE, "server-timing": `hub;dur=${totalWallMs.toFixed(1)}` });
     } catch (error) {
       const status = typeof (error as { status?: unknown })?.status === "number" ? (error as { status: number }).status : 500;
-      recordChannelOpenObservation(c.env, {
-        outcome: status >= 400 && status < 500 ? "client_error" : "server_error",
-        totalWallMs: performance.now() - startedAt, metrics,
-      });
+      recordChannelOpenObservation(c.env, { outcome: status >= 400 && status < 500 ? "client_error" : "server_error", totalWallMs: performance.now() - startedAt, metrics });
       throw error;
     }
   }));
 
   app.post("/api/channels/tails", (c) => jsonErrors(c, async () => {
     const { startedAt, auth, authUser, body } = await parseHumanChannelPost(c);
-    const spaceId = typeof body?.spaceId === "string" ? body.spaceId.trim() : "";
-    if (!spaceId || spaceId.length > 180) return refuseAfterRevocation(c, auth, "spaceId is required");
-    if (!Array.isArray(body?.channelIds) || body.channelIds.length === 0 || body.channelIds.length > 32
-        || body.channelIds.some((id) => typeof id !== "string" || !id.trim() || id.length > 180)) {
-      return refuseAfterRevocation(c, auth, "channelIds must contain between 1 and 32 channel ids");
-    }
-    const limit = optionalBoundedInt(body?.limit, 1, 40);
-    if (limit === null) return refuseAfterRevocation(c, auth, "limit must be between 1 and 40");
-    const result = await postgresBatchChannelHistoryTails(c.env, {
-      spaceId, channelIds: body.channelIds as string[],
-      ...(limit !== undefined ? { limit } : {}), principal: { kind: "user", id: authUser.id },
-    });
-    const pageSummaries = await readBatchTailPageSummaries(c.env, { spaceId, tails: result.tails, actorUserId: authUser.id });
+    const plan = mbt.validateChannelTailsRequest(shieldJson(body).json);
+    if (!plan.ok) { await auth.assertNotRevoked(); return agentPlanErr(c, plan); }
+    const parsed = JSON.parse(plan.payload_json) as { spaceId: string; channelIds: string[]; limit?: number };
+    const result = await postgresBatchChannelHistoryTails(c.env, { ...parsed, principal: { kind: "user", id: authUser.id } });
+    const pageSummaries = await readBatchTailPageSummaries(c.env, { spaceId: parsed.spaceId, tails: result.tails, actorUserId: authUser.id });
     await auth.assertNotRevoked();
-    return c.json(pageSummaries ? { ...result, pageSummaries } : result, 200, serverTimingHeaders(startedAt));
+    return c.json(pageSummaries ? { ...result, pageSummaries } : result, 200, { ...NO_STORE, "server-timing": `hub;dur=${(performance.now() - startedAt).toFixed(1)}` });
   }));
 
   app.patch("/api/channels/:channelId", (c) => jsonErrors(c, async () => {
@@ -495,54 +311,41 @@ export function registerIndexRoutesChannelAgent(app: Hono<{ Bindings: Env }>): v
     const channelId = c.req.param("channelId");
     const body = await requiredTextBody(c, "Channel update body is required");
     if (body instanceof Response) return body;
-    let patch: Record<string, unknown>;
-    try { patch = JSON.parse(body) as Record<string, unknown>; }
-    catch { return err(c, "Invalid JSON body"); }
-    if (["parentChannelId", "archived", "archiveReason"].some((f) => Object.prototype.hasOwnProperty.call(patch, f))) {
-      return c.json(CHANNEL_HIERARCHY_RETIRED, 410);
-    }
+    const raw = shieldText(body);
+    const plan = mbt.planChannelPatch(raw.text);
+    if (!plan.ok) return agentPlanErr(c, plan);
+    const parsed = unshieldValue(JSON.parse(plan.payload_json), raw.shielded) as {
+      hasSpacePatch: boolean; spaceIdInvalid: boolean; fields: Record<string, unknown>;
+    };
     const run = authUser.agentRun;
-    if (Object.prototype.hasOwnProperty.call(patch, "summary")) {
-      return err(c, "Channel Summary is maintained by xMatrix", 403, "channel_summary_ai_managed");
-    }
-    if (patch.expectedRevision !== undefined && (!Number.isSafeInteger(patch.expectedRevision) || Number(patch.expectedRevision) < 0)) {
-      return err(c, "expectedRevision must be a non-negative safe integer");
-    }
     const actingUserId = run ? run.ownerUserId : authUser.id;
     if (run) {
-      if (!spaceAgentRunChannelMoveAllowed({ isAgentRun: true, hasSpacePatch: Object.prototype.hasOwnProperty.call(patch, "spaceId") })) {
-        return err(c, "An Agent Run moves Channels between Spaces by transfer proposal", 403, "agent_run_space_mismatch");
+      if (!spaceAgentRunChannelMoveAllowed({ isAgentRun: true, hasSpacePatch: parsed.hasSpacePatch })) {
+        return c.json({ error: "An Agent Run moves Channels between Spaces by transfer proposal", code: "agent_run_space_mismatch" }, 403);
       }
       const denied = await agentRunDelegationDenied(c.env, run, [channelId]);
       if (denied) return denied;
     }
-    if (Object.prototype.hasOwnProperty.call(patch, "spaceId") && typeof patch.spaceId !== "string") {
-      return err(c, "Target workspace is invalid");
-    }
+    if (parsed.spaceIdInvalid) return c.json({ error: "Target workspace is invalid" }, 400);
     const sessions = beginLiveHumanPresenceRead(c.env, c.req.url);
     const result = await configureChannel(c.env, {
-      commandId: productCommandId(c.req.raw, "domain"), actorUserId: actingUserId, at: new Date().toISOString(), channelId,
-      ...(run ? { actorRunId: run.runId } : {}),
-      ...(typeof patch.expectedRevision === "number" ? { expectedRevision: patch.expectedRevision } : {}),
-      ...(typeof patch.name === "string" ? { name: patch.name } : {}),
-      ...(patch.mode === "open" || patch.mode === "closed" ? { mode: patch.mode } : {}),
-      ...(typeof patch.spaceId === "string" ? { spaceId: patch.spaceId } : {}),
+      commandId: productCommandId(c.req.raw, "domain"), actorUserId: actingUserId, at: new Date().toISOString(),
+      channelId, ...(run ? { actorRunId: run.runId } : {}), ...parsed.fields,
     });
     const migratedChannels = (result as { migratedChannels?: unknown }).migratedChannels;
     return c.json({
-      channel: await committedChannelWithLiveHumanPresence({
-        env: c.env, channelId, principal: { kind: "user", id: actingUserId }, committed: result.channel, sessions,
-      }),
+      channel: await committedChannelWithLiveHumanPresence({ env: c.env, channelId, principal: { kind: "user", id: actingUserId }, committed: result.channel, sessions }),
       ...(Array.isArray(migratedChannels) ? { migratedChannels } : {}),
     });
   }));
 
   app.patch("/api/channels/:channelId/worktree", (c) => jsonErrors(c, async () => {
     const authUser = await requireAuth(c.req.raw, c.env);
+    const channelId = c.req.param("channelId");
     const body = await requiredTextBody(c, "Channel worktree update body is required");
     if (body instanceof Response) return body;
     const sessions = beginLiveHumanPresenceRead(c.env, c.req.url);
-    const current = await getChannel(c.env, { channelId: c.req.param("channelId"), principal: { kind: "user", id: authUser.id } });
+    const current = await getChannel(c.env, { channelId, principal: { kind: "user", id: authUser.id } });
     return c.json({ channel: await channelWithLiveHumanPresence(current, sessions), ignored: true });
   }));
 
@@ -552,46 +355,46 @@ export function registerIndexRoutesChannelAgent(app: Hono<{ Bindings: Env }>): v
     const authUser = auth.user;
     const channelId = c.req.param("channelId");
     const principal = authUser.agentRun;
-    if (c.req.query("before")) {
-      await auth.assertNotRevoked();
-      return c.json({ error: "Channel family history pages by sequence; use beforeSequence", code: "invalid_request" }, 400);
-    }
-    const input: Record<string, unknown> = {
+    const qPlan = mbt.planChannelHistoryQuery(shieldJson({
+      before: c.req.query("before"), messageId: c.req.query("messageId"), limit: c.req.query("limit"),
+      beforeSequence: c.req.query("beforeSequence"), afterSequence: c.req.query("afterSequence"),
+      order: c.req.query("order"), beforePosition: c.req.query("beforePosition"),
+      beforeMessageId: c.req.query("beforeMessageId"), afterPosition: c.req.query("afterPosition"),
+      afterMessageId: c.req.query("afterMessageId"), senderKind: c.req.query("senderKind"),
+    }).json);
+    if (!qPlan.ok) { await auth.assertNotRevoked(); return agentPlanErr(c, qPlan); }
+    const input = {
       channelId,
-      principal: principal ? { kind: "agent", id: principal.agentId, agentSpaceId: principal.spaceId } : { kind: "user", id: authUser.id },
+      principal: principal
+        ? { kind: "agent" as const, id: principal.agentId, agentSpaceId: principal.spaceId }
+        : { kind: "user" as const, id: authUser.id },
+      ...JSON.parse(qPlan.payload_json),
     };
-    const queryMessageId = c.req.query("messageId");
-    if (queryMessageId !== undefined) input.messageId = queryMessageId;
-    for (const key of ["limit", "beforeSequence", "afterSequence"] as const) {
-      const value = c.req.query(key);
-      if (value) input[key] = Number(value);
-    }
-    for (const key of ["order", "beforePosition", "beforeMessageId", "afterPosition", "afterMessageId", "senderKind"] as const) {
-      const value = c.req.query(key);
-      if (value) input[key] = value;
-    }
-    type HistoryInput = Parameters<typeof channelMessageHistory>[1];
+    const historyResult = await channelMessageResult(() => channelMessageHistory(c.env, input));
+    let familyHistory: Response;
     let parsedMessages: Array<{ messageId?: unknown }> | undefined;
-    const executeHistory = async (readerInput: Record<string, unknown>) => {
-      const res = await channelMessageResult(() => channelMessageHistory(c.env, readerInput as HistoryInput));
-      if (!res.ok) return res.response;
-      parsedMessages = Array.isArray(res.payload.messages) ? (res.payload.messages as Array<{ messageId?: unknown }>) : [];
-      return Response.json(res.payload, { status: 200 });
-    };
-    let familyHistory = await executeHistory(input);
-    if (!familyHistory.ok && principal) {
-      familyHistory = await retryDeniedAgentReadAcrossSpaces(c.env, principal, { channelId }, familyHistory, (owner) =>
-        executeHistory({ ...input, principal: owner }),
-      );
+    if (historyResult.ok) {
+      parsedMessages = Array.isArray(historyResult.payload.messages) ? historyResult.payload.messages as Array<{ messageId?: unknown }> : [];
+      familyHistory = Response.json(historyResult.payload, { status: 200 });
+    } else {
+      familyHistory = historyResult.response;
+      if (principal) {
+        familyHistory = await retryDeniedAgentReadAcrossSpaces(c.env, principal, { channelId }, familyHistory, async (owner) => {
+          const retried = await channelMessageResult(() => channelMessageHistory(c.env, { ...input, principal: owner }));
+          if (!retried.ok) return retried.response;
+          parsedMessages = Array.isArray(retried.payload.messages) ? retried.payload.messages as Array<{ messageId?: unknown }> : [];
+          return Response.json(retried.payload, { status: 200 });
+        });
+      }
     }
     await auth.assertNotRevoked();
-    if (principal && familyHistory.ok && parsedMessages?.length) {
-      const explicitAnchor = c.req.query("beforeMessageId")?.trim() || c.req.query("afterMessageId")?.trim() || "";
+    if (principal && familyHistory.ok && parsedMessages && parsedMessages.length > 0) {
       const tail = parsedMessages[parsedMessages.length - 1];
-      const readBlockId = explicitAnchor || (typeof tail?.messageId === "string" ? tail.messageId.trim() : "");
-      if (readBlockId) {
-        scheduleAgentRunAttention(c, principal, { channelId, blockId: readBlockId, verb: "reading", source: "explicit_read" });
-      }
+      const readBlockId = mbt.pickHistoryAttentionBlock(
+        c.req.query("beforeMessageId") ?? "", c.req.query("afterMessageId") ?? "",
+        typeof tail?.messageId === "string" ? tail.messageId : "",
+      );
+      if (readBlockId) scheduleAgentRunAttention(c, principal, { channelId, blockId: readBlockId, verb: "reading", source: "explicit_read" });
     }
     const response = privateResponse(familyHistory);
     response.headers.set("server-timing", `hub;dur=${(performance.now() - startedAt).toFixed(1)}`);
@@ -600,150 +403,114 @@ export function registerIndexRoutesChannelAgent(app: Hono<{ Bindings: Env }>): v
 
   app.get("/api/channels/:channelId/launch-context", (c) => jsonErrors(c, async () => {
     const authUser = await requireAuth(c.req.raw, c.env);
-    const result = await readChannelLaunchContextForCaller(c.env, authUser, {
-      channelId: c.req.param("channelId"),
-      startedForId: c.req.query("startedFor")?.trim() || undefined,
-    });
+    const result = await readChannelLaunchContextForCaller(c.env, authUser, { channelId: c.req.param("channelId"), startedForId: c.req.query("startedFor")?.trim() || undefined });
     return result.ok ? Response.json(result.context, { status: 200, headers: NO_STORE }) : result.response;
   }));
 
-  humanOnlyRoute(app, "post", "/api/channels/:channelId/annotations", ANNOTATION_API_HUMAN_ONLY, async (c, authUser) => {
-    const channelId = c.req.param("channelId")!;
+  app.post("/api/channels/:channelId/annotations", (c) => jsonErrors(c, async () => {
+    const authUser = await requireHumanCaller(c, ANNOTATION_API_HUMAN_ONLY);
+    if (authUser instanceof Response) return authUser;
+    const channelId = c.req.param("channelId");
     const body = await requiredTextBody(c, "Annotation body is required");
     if (body instanceof Response) return body;
-    let annotation: Record<string, any>;
-    try { annotation = JSON.parse(body) as Record<string, any>; }
-    catch { return err(c, "Annotation body must be valid JSON"); }
-    if (!annotation.namespace || typeof annotation.namespace !== "string") return err(c, "namespace required");
-    if (annotation.target?.kind !== "message" || typeof annotation.target?.messageId !== "string") {
-      return err(c, "Channel and message-range annotations retired at Authority cutover; use a message target", 410, "legacy_annotation_target_retired");
-    }
-    const annotationId = typeof annotation.id === "string" && annotation.id.trim() ? annotation.id.trim() : crypto.randomUUID();
+    const raw = shieldText(body);
+    const plan = mbt.planAnnotationCreate(raw.text, crypto.randomUUID());
+    if (!plan.ok) return agentPlanErr(c, plan);
+    const { annotationId, messageId, namespace, payload } = unshieldValue(JSON.parse(plan.payload_json), raw.shielded) as {
+      annotationId: string; messageId: string; namespace: string; payload: unknown;
+    };
     return channelMessageResponse(() => channelMessageCommand(c.env, channelId, "message-annotation", {
-      commandId: productCommandId(c.req.raw, "message-annotation", annotationId), channelId,
-      messageId: annotation.target.messageId, annotationId, namespace: annotation.namespace,
-      payload: Object.prototype.hasOwnProperty.call(annotation, "payload") ? annotation.payload : {},
-      authorLabel: authUser.name || authUser.email, actorUserId: actorUserId(authUser), principal: { kind: "user", id: authUser.id },
+      commandId: productCommandId(c.req.raw, "message-annotation", annotationId), channelId, messageId, annotationId,
+      namespace, payload, authorLabel: authUser.name || authUser.email, actorUserId: actorUserId(authUser),
+      principal: { kind: "user" as const, id: authUser.id },
     }), 201);
-  });
+  }));
 
   app.post("/api/channels/:channelId/read", (c) => jsonErrors(c, async () => {
     const authUser = await requireAuth(c.req.raw, c.env);
     const channelId = c.req.param("channelId");
-    const body = (await c.req.json().catch(() => ({}))) as {
-      sequence?: number; responded?: boolean; freshInkSeenAt?: unknown; freshInkSeenBlocks?: unknown;
+    const bodyPlan = mbt.validateChannelReadAckBody(shieldJson(await c.req.json().catch(() => ({}))).json);
+    if (!bodyPlan.ok) return agentPlanErr(c, bodyPlan);
+    const parsed = JSON.parse(bodyPlan.payload_json) as {
+      sequence?: number; responded?: boolean; freshInkSeenAt?: string; freshInkSeenBlocks?: Record<string, string>;
     };
-    if (body.sequence !== undefined && (!Number.isSafeInteger(body.sequence) || body.sequence < 0)) {
-      return err(c, "sequence must be a non-negative safe integer");
-    }
     let freshInkSeenAt: string | undefined;
-    if (body.freshInkSeenAt !== undefined) {
-      const parsed = parseIsoTimestamp(body.freshInkSeenAt);
-      if (!parsed) return err(c, "freshInkSeenAt must be a valid ISO timestamp");
-      freshInkSeenAt = parsed;
+    if (parsed.freshInkSeenAt !== undefined) {
+      const ts = Date.parse(parsed.freshInkSeenAt);
+      if (!Number.isFinite(ts)) return c.json({ error: "freshInkSeenAt must be a valid ISO timestamp" }, 400);
+      freshInkSeenAt = new Date(ts).toISOString();
     }
     let freshInkSeenBlocks: Record<string, string> | undefined;
-    if (body.freshInkSeenBlocks !== undefined) {
-      const blocksObj = plainObject(body.freshInkSeenBlocks);
-      if (!blocksObj) return err(c, "freshInkSeenBlocks must be an object");
-      const entries = Object.entries(blocksObj);
-      if (entries.length > 64) return err(c, "freshInkSeenBlocks cannot exceed 64 entries");
+    if (parsed.freshInkSeenBlocks !== undefined) {
       freshInkSeenBlocks = {};
-      for (const [blockId, rawSeenAt] of entries) {
-        const key = blockId.trim();
-        const parsed = parseIsoTimestamp(rawSeenAt);
-        if (!key || key.length > 300 || !parsed) {
-          return err(c, "freshInkSeenBlocks entries must map blockId to valid ISO timestamps");
-        }
-        freshInkSeenBlocks[key] = parsed;
+      for (const [k, rawTs] of Object.entries(parsed.freshInkSeenBlocks)) {
+        const ts = Date.parse(rawTs);
+        if (!Number.isFinite(ts)) return c.json({ error: "freshInkSeenBlocks entries must map blockId to valid ISO timestamps" }, 400);
+        freshInkSeenBlocks[k] = new Date(ts).toISOString();
       }
     }
-    const hasFreshInkUpdate = freshInkSeenAt !== undefined || (freshInkSeenBlocks !== undefined && Object.keys(freshInkSeenBlocks).length > 0);
-    const ackKey = body.responded === true
-      ? `${channelId}:${authUser.id}:responded:${crypto.randomUUID()}`
-      : hasFreshInkUpdate
-        ? `${channelId}:${authUser.id}:fresh-ink:${crypto.randomUUID()}`
-        : `${channelId}:${authUser.id}:${body.sequence ?? "tail"}`;
+    const hasFreshInk = freshInkSeenAt !== undefined || (freshInkSeenBlocks !== undefined && Object.keys(freshInkSeenBlocks).length > 0);
+    const suffix = parsed.responded === true ? `${channelId}:${authUser.id}:responded:${crypto.randomUUID()}`
+      : hasFreshInk ? `${channelId}:${authUser.id}:fresh-ink:${crypto.randomUUID()}`
+      : `${channelId}:${authUser.id}:${parsed.sequence ?? "tail"}`;
     const result = await channelMessageResult(() => acknowledgeChannelMessage(c.env, channelId, {
-      commandId: productCommandId(c.req.raw, "acknowledge-message", ackKey),
-      channelId, sequence: body.sequence, principal: { kind: "user", id: authUser.id },
-      ...(body.responded === true ? { responded: true } : {}),
+      commandId: productCommandId(c.req.raw, "acknowledge-message", suffix),
+      channelId, sequence: parsed.sequence, principal: { kind: "user", id: authUser.id },
+      ...(parsed.responded === true ? { responded: true } : {}),
       ...(freshInkSeenAt !== undefined ? { freshInkSeenAt } : {}),
       ...(freshInkSeenBlocks !== undefined ? { freshInkSeenBlocks } : {}),
     }));
     if (!result.ok) return result.response;
-    const ackedSequence = Number(result.payload.ackedSequence);
-    const attention = plainObject(result.payload.attention) as ChannelAttentionSummary | undefined;
-    const freshInkReadState = plainObject(result.payload.freshInkReadState) as ChannelFreshInkReadState | undefined;
-    const notifyOthers = result.payload.advanced === true || result.payload.responded === true;
-    if (notifyOthers || result.payload.freshInkUpdated === true) {
-      c.executionCtx.waitUntil(publishChannelMemberRead(c.env, {
-        channelId, subjectId: `user:${authUser.id}`, readSequence: ackedSequence, actorUserId: authUser.id,
-        ...(attention ? { attention } : {}),
-        ...(freshInkReadState ? { freshInkReadState } : {}),
-        ...(!notifyOthers ? { viewerOnly: true } : {}),
-      }).catch((error: unknown) => {
+    const post = JSON.parse(mbt.planChannelReadPostAck(shieldJson(result.payload).json, channelId, authUser.id)) as {
+      notifyViewer: boolean; memberRead?: Parameters<typeof publishChannelMemberRead>[1]; response: Record<string, unknown>;
+    };
+    if (post.notifyViewer && post.memberRead) {
+      c.executionCtx.waitUntil(publishChannelMemberRead(c.env, post.memberRead).catch((error: unknown) => {
         console.error("Channel family member-read delivery failed", { channelId, error: error instanceof Error ? error.message : String(error) });
       }));
     }
-    return c.json({ ok: true, readSequence: ackedSequence, ...(attention ? { attention } : {}), ...(freshInkReadState ? { freshInkReadState } : {}) });
+    return c.json(post.response);
   }));
 
-  humanOnlyRoute(app, "get", "/api/channels/:channelId/annotations", ANNOTATION_API_HUMAN_ONLY, async (c, authUser) => {
-    const query = {
-      channelId: c.req.param("channelId")!, namespace: c.req.query("namespace"), messageId: c.req.query("messageId"),
-      targetKind: c.req.query("targetKind"), afterCreatedAt: c.req.query("afterCreatedAt"),
-      principal: { kind: "user" as const, id: authUser.id },
-    };
+  app.get("/api/channels/:channelId/annotations", (c) => jsonErrors(c, async () => {
+    const authUser = await requireHumanCaller(c, ANNOTATION_API_HUMAN_ONLY);
+    if (authUser instanceof Response) return authUser;
+    const query = { channelId: c.req.param("channelId"), namespace: c.req.query("namespace"), messageId: c.req.query("messageId"), targetKind: c.req.query("targetKind"), afterCreatedAt: c.req.query("afterCreatedAt"), principal: { kind: "user" as const, id: authUser.id } };
     return channelMessageResponse(() => channelMessageAnnotations(c.env, query));
-  });
-
-  humanOnlyRoute(app, "delete", "/api/channels/:channelId/annotations/:annotationId", ANNOTATION_API_HUMAN_ONLY, async (c, authUser) => {
-    const channelId = c.req.param("channelId")!;
-    const annotationId = c.req.param("annotationId")!;
+  }));
+  app.delete("/api/channels/:channelId/annotations/:annotationId", (c) => jsonErrors(c, async () => {
+    const authUser = await requireHumanCaller(c, ANNOTATION_API_HUMAN_ONLY);
+    if (authUser instanceof Response) return authUser;
+    const channelId = c.req.param("channelId"), annotationId = c.req.param("annotationId");
     return channelMessageResponse(() => channelMessageCommand(c.env, channelId, "message-annotation", {
-      commandId: productCommandId(c.req.raw, "message-annotation", `remove:${annotationId}`), channelId,
-      annotationId, action: "remove", actorUserId: authUser.id, principal: { kind: "user", id: authUser.id },
+      commandId: productCommandId(c.req.raw, "message-annotation", `remove:${annotationId}`), channelId, annotationId, action: "remove", actorUserId: authUser.id, principal: { kind: "user", id: authUser.id },
     }));
+  }));
+  app.post("/api/channels/:channelId/join", async (c) => {
+    try {
+      const authUser = await requireAuth(c.req.raw, c.env), channelId = c.req.param("channelId");
+      if (authUser.agentRun) {
+        const run = authUser.agentRun;
+        await new PostgresAgentChannelAccessRepository(createPostgresAuthorityDatabase(c.env, { applicationName: "xmatrix-agent-channel-access", statementTimeoutMs: 5_000, transactionTimeoutMs: 10_000, lockTimeoutMs: 2_000 }))
+          .check({ requestId: crypto.randomUUID(), channelId, agentId: run.agentId, runProof: { runId: run.runId, instanceId: run.instanceId ?? "", executionKey: run.executionKey } });
+      }
+      const principal = authUser.agentRun ? { kind: "agent" as const, id: authUser.agentRun.agentId } : { kind: "user" as const, id: authUser.id };
+      const sessions = beginLiveHumanPresenceRead(c.env, c.req.url);
+      return c.json({ ok: true, channel: await channelWithLiveHumanPresence(await getChannel(c.env, { channelId, principal }), sessions) });
+    } catch (error) { return requestErrorResponse(c, error); }
   });
-
-  app.post("/api/channels/:channelId/join", (c) => jsonErrors(c, async () => {
-    const authUser = await requireAuth(c.req.raw, c.env);
+  app.post("/api/channels/:channelId/leave", async (c) => {
     const channelId = c.req.param("channelId");
-    if (authUser.agentRun) {
-      const run = authUser.agentRun;
-      await new PostgresAgentChannelAccessRepository(createPostgresAuthorityDatabase(c.env, {
-        applicationName: "xmatrix-agent-channel-access", statementTimeoutMs: 5_000, transactionTimeoutMs: 10_000, lockTimeoutMs: 2_000,
-      })).check({
-        requestId: crypto.randomUUID(), channelId, agentId: run.agentId,
-        runProof: { runId: run.runId, instanceId: run.instanceId ?? "", executionKey: run.executionKey },
-      });
-    }
-    const principal = authUser.agentRun ? { kind: "agent" as const, id: authUser.agentRun.agentId } : { kind: "user" as const, id: authUser.id };
-    const sessions = beginLiveHumanPresenceRead(c.env, c.req.url);
-    const current = await getChannel(c.env, { channelId, principal });
-    return c.json({ ok: true, channel: await channelWithLiveHumanPresence(current, sessions) });
-  }));
-
-  app.post("/api/channels/:channelId/leave", (c) => jsonErrors(c, async () => {
-    const channelId = c.req.param("channelId");
-    const authUser = await requireAuth(c.req.raw, c.env);
-    if (authUser.agentRun) {
-      const left = await stopAgentRunLeavingChannel(c.env, authUser.agentRun, channelId);
-      return c.json(left.body, left.status);
-    }
-    const read = await getChannel(c.env, { channelId, principal: { kind: "user", id: authUser.id } });
-    if ((read.channel as Record<string, unknown>).mode === "closed") {
-      await changeMembership(c.env, {
-        commandId: productCommandId(c.req.raw, "domain", `channel-leave:${channelId}:${authUser.id}`),
-        actorUserId: authUser.id, at: new Date().toISOString(), kind: "channel_access_remove", channelId,
-        subjectKind: "user", subjectId: authUser.id,
-      }).catch((error: unknown) => {
-        if (!(error instanceof ControlError && error.status === 404)) throw error;
-      });
-    }
-    return c.json({ ok: true });
-  }));
+    try {
+      const authUser = await requireAuth(c.req.raw, c.env);
+      if (authUser.agentRun) { const left = await stopAgentRunLeavingChannel(c.env, authUser.agentRun, channelId); return c.json(left.body, left.status); }
+      if (((await getChannel(c.env, { channelId, principal: { kind: "user", id: authUser.id } })).channel as Record<string, unknown>).mode === "closed") {
+        await changeMembership(c.env, { commandId: productCommandId(c.req.raw, "domain", `channel-leave:${channelId}:${authUser.id}`), actorUserId: authUser.id, at: new Date().toISOString(), kind: "channel_access_remove", channelId, subjectKind: "user", subjectId: authUser.id })
+          .catch((error: unknown) => { if (!(error instanceof ControlError && error.status === 404)) throw error; });
+      }
+      return c.json({ ok: true });
+    } catch (error) { return requestErrorResponse(c, error); }
+  });
 
   for (const connectionPath of PUBLIC_DOMAIN_SOCKET_PATHS) {
     app.get(connectionPath, async (c) => {

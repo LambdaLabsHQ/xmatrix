@@ -194,7 +194,7 @@ export function affectedPartitions(changedFiles) {
     setupPnpmAction ||
     linuxCommonAction ||
     webWorkflow ||
-    touches(files, "apps/web", "apps/chrome-extension/scripts/build-app-cache.mjs", "docs/guide", "packages/core-mbt", "packages/db", "packages/protocol", "packages/hub/src/channel-block-do-host.ts", "packages/hub/src/channel-block-session.ts", "packages/hub/src/channel-document-adapter.ts", "version.json", "scripts/check-unidirectional-ifc.mjs", "scripts/check-history-book-ports.mjs", "scripts/web-build-cache.mjs", "scripts/test-content-cache.mjs", "scripts/verify-moonbit.mjs");
+    touches(files, "apps/web", "apps/chrome-extension/scripts/build-app-cache.mjs", "docs/guide", "packages/core-mbt", "packages/db", "packages/protocol", "packages/hub/src/channel-block-do-host.ts", "packages/hub/src/channel-block-session.ts", "packages/hub/src/channel-document-adapter.ts", "version.json", "scripts/check-unidirectional-ifc.mjs", "scripts/check-history-book-ports.mjs", "scripts/web-build-cache.mjs", "scripts/test-content-cache.mjs", "scripts/verify-moonbit.mjs", "scripts/moonbit-build-lib.mjs");
   const hub =
     rootShared ||
     setupPnpmAction ||
@@ -202,7 +202,7 @@ export function affectedPartitions(changedFiles) {
     hubDeployPolicy ||
     touches(files, "packages/hub", "packages/core-mbt", "packages/db", "packages/protocol",
       "packages/cli-rs/crates/core/prompts", "scripts/check-hub-db-write-ports.mjs", "scripts/run-auto-routing-repro.mjs", "scripts/test-content-cache.mjs",
-      "scripts/verify-moonbit.mjs", "scripts/ci-budget.mjs", "scripts/ci-budgets.json",
+      "scripts/verify-moonbit.mjs", "scripts/moonbit-build-lib.mjs", "scripts/ci-budget.mjs", "scripts/ci-budgets.json",
       ".github/actions/hub-caches-restore", ".github/actions/hub-caches-save");
   const desktop =
     rootShared ||
@@ -227,6 +227,7 @@ export function affectedPartitions(changedFiles) {
   // and newly introduced languages; a changed-path suffix must not bypass it.
   const duplicates = files.length > 0;
   const nodeChecks =
+    files.some(file => /^(?:apps|packages)\/[^/]+\/(?:mbt|src\/generated)\//u.test(file)) ||
     githubWorkflow ||
     githubAction ||
     ciAggregate ||

@@ -31,7 +31,17 @@ import { hydrateTombstoneSenders } from "./message-history-tombstone-senders.js"
 import type { MessageRow as StoredMessageRow } from "./message-row.js";
 import { allocateBlockPosition, effectiveMessagePosition, finalizeMoveCommit, lockChannelMoves, resolveBlockPlacement, serializeMoveProvenance, type MessageMoveProvenanceRow, type MessageMoveRecord, type MovedChildTransition } from "./message-move.js";
 
+import { compact } from "./row-codec.js";
+import { queryOne, queryRequired, queryRows } from "./space-members.js";
 import { editMutationPayload } from "./message-edited-since.js";
+
+const AGENT_SENDER_JOIN_SQL = `FROM data.instances instance
+  JOIN data.run_agent_registrations binding ON binding.run_id=instance.run_id
+  JOIN data.space_agent_registrations registration ON registration.space_id=binding.space_id
+    AND registration.owner_user_id=binding.owner_user_id AND registration.machine_id=binding.machine_id
+    AND registration.harness=binding.harness
+  LEFT JOIN data.space_members owner ON owner.space_id=binding.space_id
+    AND owner.user_id=binding.owner_user_id`;
 
 const DOC_BLOCK_MOVE_UPSERT_CTE = `, doc_block AS (
   INSERT INTO data.channel_document_blocks
@@ -57,13 +67,42 @@ const DOC_BLOCK_MOVE_UPSERT_CTE = `, doc_block AS (
     updated_at = GREATEST(data.channel_document_blocks.updated_at, EXCLUDED.updated_at)
 )`;
 
+async function updateMovedMessageRow(
+  transaction: DatabaseTransaction,
+  name: string,
+  input: {
+    spaceId: string; channelId: string; messageId: string; position: string | null; now: string;
+    parentMessageId?: string | null;
+  },
+): Promise<StoredMessageRow> {
+  const hasParent = "parentMessageId" in input;
+  const nowParam = hasParent ? "$6" : "$5";
+  const parentSet = hasParent ? ", parent_message_id = $5" : "";
+  const values = hasParent
+    ? [input.spaceId, input.channelId, input.messageId, input.position, input.parentMessageId ?? null, input.now]
+    : [input.spaceId, input.channelId, input.messageId, input.position, input.now];
+  const row = await queryOne<StoredMessageRow>(transaction, name, `WITH updated AS (
+    UPDATE data.messages
+      SET position = $4${parentSet}, moved_at = ${nowParam},
+          updated_at = GREATEST(created_at, updated_at, ${nowParam}::timestamptz),
+          invocation_input_version = COALESCE(invocation_input_version, entity_version),
+          entity_version = entity_version + 1
+      WHERE space_id = $1 AND channel_id = $2 AND message_id = $3
+      RETURNING *
+  )${DOC_BLOCK_MOVE_UPSERT_CTE} SELECT * FROM updated`, values);
+  return row!;
+}
+
 import {
+  EFFECTIVE_POSITION_SQL,
   IDEMPOTENCY_TTL_MS,
+  MESSAGE_CORE_COLUMNS,
   MESSAGE_MUTATION_ACCESS,
   PostgresMessageRepositoryCore,
   activeAppendPrincipal,
   applyMessageEditRowUpdate,
   applyMessageTombstoneRowUpdate,
+  attachmentPresentationResidual,
   billedAuthor,
   bounded,
   channelRequest,
@@ -78,6 +117,7 @@ import {
   messageLiveRouting,
   messageMutation,
   messageScope,
+  msgErr,
   mutableMessage,
   mutableMessagesBatch,
   mutationReplay,
@@ -89,6 +129,7 @@ import {
   positive,
   preparedDigests,
   publishedResult,
+  readChannelHeadSequence,
   recordMessageBlockRevision,
   replierPresentation,
   serializeMessage,
@@ -128,13 +169,10 @@ export class PostgresMessageMutationRepository extends PostgresMessageRepository
       const authorized = await activeAppendPrincipal(transaction, {
         spaceId, channelId, principal, runProof: input.runProof,
       });
-      const rows = await transaction.query<QueryResultRow & { sequence: string | number }>({
-        name: "message_observed_head_v1",
-        text: `SELECT COALESCE(MAX(timeline_sequence), 0) AS sequence FROM data.messages
-          WHERE space_id = $1 AND channel_id = $2`,
-        values: [spaceId, channelId], maxRows: 1,
-      });
-      return { sequence: Number(rows[0]?.sequence ?? 0), principal: authorized.principal };
+      return {
+        sequence: await readChannelHeadSequence(transaction, "message_observed_head_v1", spaceId, channelId),
+        principal: authorized.principal,
+      };
     });
   }
 
@@ -180,13 +218,7 @@ export class PostgresMessageMutationRepository extends PostgresMessageRepository
                 'ownerUserId',binding.owner_user_id,'ownerEmail',owner.email,
                 'metadata',jsonb_build_object('presetId',registration.harness,'identityKind','instance'),
                 'version',registration.version) AS value
-              FROM data.instances instance
-              JOIN data.run_agent_registrations binding ON binding.run_id=instance.run_id
-              JOIN data.space_agent_registrations registration ON registration.space_id=binding.space_id
-                AND registration.owner_user_id=binding.owner_user_id AND registration.machine_id=binding.machine_id
-                AND registration.harness=binding.harness
-              LEFT JOIN data.space_members owner ON owner.space_id=binding.space_id
-                AND owner.user_id=binding.owner_user_id
+              ${AGENT_SENDER_JOIN_SQL}
               WHERE $3='agent' AND binding.space_id=$1 AND instance.instance_id=$4
             )
             SELECT COALESCE((SELECT MAX(message.timeline_sequence) FROM data.messages message
@@ -197,7 +229,7 @@ export class PostgresMessageMutationRepository extends PostgresMessageRepository
           values: [spaceId, channelId, principal.kind, principal.id], maxRows: 1,
         }))[0];
         requireAuthorizedChannel(row?.channel_authorized, messageCapabilityError);
-        if (!row.sender_identity) throw new MessageAuthorityError(
+        if (!row.sender_identity) throw msgErr(
           "message_sender_unavailable", 409, "Message sender is unavailable",
         );
         const workTarget = input.workTarget
@@ -230,12 +262,7 @@ export class PostgresMessageMutationRepository extends PostgresMessageRepository
           transaction, spaceId, senderPrincipal,
         );
       }
-      const rows = await transaction.query<QueryResultRow & { sequence: string | number }>({
-        name: "message_prepare_observed_head_v1",
-        text: `SELECT COALESCE(MAX(timeline_sequence), 0) AS sequence FROM data.messages
-          WHERE space_id = $1 AND channel_id = $2`,
-        values: [spaceId, channelId], maxRows: 1,
-      });
+      const sequence = await readChannelHeadSequence(transaction, "message_prepare_observed_head_v1", spaceId, channelId);
       const workTarget = input.workTarget
         ? await resolveMessageWorkTarget(transaction, {
             spaceId,
@@ -244,15 +271,13 @@ export class PostgresMessageMutationRepository extends PostgresMessageRepository
             senderInstanceId: input.workTarget.senderInstanceId ?? authorized.agentRunIdentity?.instanceId,
           })
         : undefined;
-      return {
-        sequence: Number(rows[0]?.sequence ?? 0),
+      return compact({
+        sequence,
         principal: authorized.principal,
-        ...(senderIdentity ? { senderIdentity } : {}),
-        ...(authorized.agentRunIdentity
-          ? { agentRunIdentity: authorized.agentRunIdentity }
-          : {}),
-        ...(workTarget ? { workTarget } : {}),
-      };
+        senderIdentity,
+        agentRunIdentity: authorized.agentRunIdentity,
+        workTarget,
+      });
     }, input.placement);
   }
 
@@ -268,42 +293,30 @@ export class PostgresMessageMutationRepository extends PostgresMessageRepository
     const commandId = bounded(input.commandId, "commandId");
     const observedPostgresHead = nonnegative(input.observedPostgresHead, "observedPostgresHead");
     return this.retryInSpace(requestId, "message.reserve-sequence", spaceId, async (transaction) => {
-      const existing = (await transaction.query<QueryResultRow & {
+      const existing = await queryOne<QueryResultRow & {
         channel_id: string; sequence: string | number; state: "reserved" | "committed";
-      }>({
-        name: "message_sequence_reservation_read_v1",
-        text: `SELECT channel_id,sequence,state FROM data.message_sequence_reservations
-          WHERE space_id=$1 AND command_id=$2 LIMIT 1`,
-        values: [spaceId, commandId], maxRows: 1,
-      }))[0];
+      }>(transaction, "message_sequence_reservation_read_v1",
+        "SELECT channel_id,sequence,state FROM data.message_sequence_reservations WHERE space_id=$1 AND command_id=$2 LIMIT 1",
+        [spaceId, commandId]);
       let collidedSequence: number | undefined;
       if (existing) {
-        if (existing.channel_id !== channelId) throw new MessageAuthorityError(
-          "idempotency_conflict", 409, "Command id was reused",
-        );
+        if (existing.channel_id !== channelId) throw msgErr("idempotency_conflict", 409, "Command id was reused");
         const existingSequence = Number(existing.sequence);
         if (!Number.isSafeInteger(existingSequence) || existingSequence < 1) {
-          throw new MessageAuthorityError(
-            "message_sequence_unavailable", 503, "Message sequence is unavailable", true,
-          );
+          throw msgErr("message_sequence_unavailable", 503, "Message sequence is unavailable", true);
         }
         if (existing.state === "committed") {
           return { sequence: existingSequence, state: existing.state };
         }
-        const occupied = (await transaction.query<QueryResultRow>({
-          name: "message_sequence_reservation_collision_v1",
-          text: `SELECT message_id FROM data.messages
-            WHERE space_id=$1 AND channel_id=$2 AND timeline_sequence=$3 LIMIT 1`,
-          values: [spaceId, channelId, existingSequence], maxRows: 1,
-        }))[0];
+        const occupied = await queryOne(transaction, "message_sequence_reservation_collision_v1",
+          "SELECT message_id FROM data.messages WHERE space_id=$1 AND channel_id=$2 AND timeline_sequence=$3 LIMIT 1",
+          [spaceId, channelId, existingSequence]);
         if (!occupied) return { sequence: existingSequence, state: existing.state };
         collidedSequence = existingSequence;
       }
-      const allocated = (await transaction.query<QueryResultRow & {
-        allocated_sequence: string | number;
-      }>({
-        name: "message_sequence_allocate_v1",
-        text: `INSERT INTO data.channel_message_sequences
+      const allocated = await queryOne<QueryResultRow & { allocated_sequence: string | number }>(
+        transaction, "message_sequence_allocate_v1",
+        `INSERT INTO data.channel_message_sequences
             (space_id,channel_id,allocated_sequence,confirmed_sequence,updated_at)
           VALUES ($1,$2,$3::bigint+1,$3::bigint,$4)
           ON CONFLICT (space_id,channel_id) DO UPDATE SET
@@ -312,20 +325,17 @@ export class PostgresMessageMutationRepository extends PostgresMessageRepository
             )+1,
             updated_at=EXCLUDED.updated_at
           RETURNING allocated_sequence`,
-        values: [spaceId, channelId, observedPostgresHead, new Date().toISOString()], maxRows: 1,
-      }))[0];
+        [spaceId, channelId, observedPostgresHead, new Date().toISOString()]);
       const sequence = Number(allocated?.allocated_sequence);
-      if (!Number.isSafeInteger(sequence) || sequence < 1) throw new MessageAuthorityError(
-        "message_sequence_unavailable", 503, "Message sequence is unavailable", true,
-      );
+      if (!Number.isSafeInteger(sequence) || sequence < 1) {
+        throw msgErr("message_sequence_unavailable", 503, "Message sequence is unavailable", true);
+      }
       const now = new Date();
-      const inserted = (await transaction.query<QueryResultRow & {
+      const inserted = await queryOne<QueryResultRow & {
         channel_id: string; sequence: string | number; state: "reserved" | "committed";
-      }>({
-        name: collidedSequence === undefined
-          ? "message_sequence_reservation_insert_v1"
-          : "message_sequence_reservation_reallocate_v2",
-        text: collidedSequence === undefined
+      }>(transaction,
+        collidedSequence === undefined ? "message_sequence_reservation_insert_v1" : "message_sequence_reservation_reallocate_v2",
+        collidedSequence === undefined
           ? `INSERT INTO data.message_sequence_reservations
               (space_id,command_id,channel_id,sequence,state,fact_digest,created_at,updated_at,expires_at)
             VALUES ($1,$2,$3,$4,'reserved',NULL,$5,$5,$6)
@@ -337,24 +347,17 @@ export class PostgresMessageMutationRepository extends PostgresMessageRepository
             WHERE space_id=$1 AND command_id=$2 AND channel_id=$3
               AND sequence=$6 AND state='reserved' AND fact_digest IS NULL
             RETURNING channel_id,sequence,state`,
-        values: collidedSequence === undefined
+        collidedSequence === undefined
           ? [spaceId, commandId, channelId, sequence, now.toISOString(),
               new Date(now.getTime() + IDEMPOTENCY_TTL_MS).toISOString()]
-          : [spaceId, commandId, channelId, sequence, now.toISOString(), collidedSequence],
-        maxRows: 1,
-      }))[0];
+          : [spaceId, commandId, channelId, sequence, now.toISOString(), collidedSequence]);
       if (inserted) return { sequence: Number(inserted.sequence), state: inserted.state };
-      const raced = (await transaction.query<QueryResultRow & {
+      const raced = await queryOne<QueryResultRow & {
         channel_id: string; sequence: string | number; state: "reserved" | "committed";
-      }>({
-        name: "message_sequence_reservation_race_read_v1",
-        text: `SELECT channel_id,sequence,state FROM data.message_sequence_reservations
-          WHERE space_id=$1 AND command_id=$2 LIMIT 1`,
-        values: [spaceId, commandId], maxRows: 1,
-      }))[0];
-      if (!raced || raced.channel_id !== channelId) throw new MessageAuthorityError(
-        "idempotency_conflict", 409, "Command id was reused",
-      );
+      }>(transaction, "message_sequence_reservation_race_read_v1",
+        "SELECT channel_id,sequence,state FROM data.message_sequence_reservations WHERE space_id=$1 AND command_id=$2 LIMIT 1",
+        [spaceId, commandId]);
+      if (!raced || raced.channel_id !== channelId) throw msgErr("idempotency_conflict", 409, "Command id was reused");
       return { sequence: Number(raced.sequence), state: raced.state };
     }, input.placement);
   }
@@ -365,17 +368,13 @@ export class PostgresMessageMutationRepository extends PostgresMessageRepository
     principal: MessagePrincipal,
   ): Promise<PostgresMessageSenderIdentity> {
     if (principal.kind === "user") {
-      const row = (await transaction.query<QueryResultRow>({
-        name: "message_sender_user_identity_v2",
-        text: `SELECT member.user_id,member.email,COALESCE(profile.name,member.display_name) AS display_name,
-            profile.image AS avatar_url,
-            member.version
+      const row = await queryOne<QueryResultRow>(transaction, "message_sender_user_identity_v2",
+        `SELECT member.user_id,member.email,COALESCE(profile.name,member.display_name) AS display_name,
+            profile.image AS avatar_url, member.version
           FROM data.space_members member
           LEFT JOIN control.auth_users profile ON profile.id=member.user_id
-          WHERE member.space_id=$1 AND member.user_id=$2 LIMIT 1`,
-        values: [spaceId, principal.id], maxRows: 1,
-      }))[0];
-      if (!row) throw new MessageAuthorityError(
+          WHERE member.space_id=$1 AND member.user_id=$2 LIMIT 1`, [spaceId, principal.id]);
+      if (!row) throw msgErr(
         "message_sender_unavailable", 409, "Message sender is unavailable",
       );
       return { kind: "user", id: String(row.user_id),
@@ -385,23 +384,13 @@ export class PostgresMessageMutationRepository extends PostgresMessageRepository
         version: Number(row.version) };
     }
     // An Agent is the Instance of a registered Run, named by its Space registration.
-    const row = (await transaction.query<QueryResultRow>({
-      name: "message_sender_agent_identity_v3",
-      text: `SELECT instance.instance_id,registration.display_name AS name,registration.harness AS runtime,
+    const row = await queryRequired(transaction, "message_sender_agent_identity_v3",
+      `SELECT instance.instance_id,registration.display_name AS name,registration.harness AS runtime,
           binding.owner_user_id,jsonb_build_object('presetId',registration.harness,'identityKind','instance') AS metadata_json,
-          registration.version,owner.email AS owner_email FROM data.instances instance
-        JOIN data.run_agent_registrations binding ON binding.run_id=instance.run_id
-        JOIN data.space_agent_registrations registration ON registration.space_id=binding.space_id
-          AND registration.owner_user_id=binding.owner_user_id AND registration.machine_id=binding.machine_id
-          AND registration.harness=binding.harness
-        LEFT JOIN data.space_members owner ON owner.space_id=binding.space_id
-          AND owner.user_id=binding.owner_user_id
+          registration.version,owner.email AS owner_email ${AGENT_SENDER_JOIN_SQL}
         WHERE binding.space_id=$1 AND instance.instance_id=$2 LIMIT 1`,
-      values: [spaceId, principal.id], maxRows: 1,
-    }))[0];
-    if (!row) throw new MessageAuthorityError(
-      "message_sender_unavailable", 409, "Message sender is unavailable",
-    );
+      [spaceId, principal.id],
+      () => msgErr("message_sender_unavailable", 409, "Message sender is unavailable"));
     const metadata = row.metadata_json && typeof row.metadata_json === "object" &&
         !Array.isArray(row.metadata_json)
       ? row.metadata_json as Record<string, unknown> : {};
@@ -433,7 +422,7 @@ export class PostgresMessageMutationRepository extends PostgresMessageRepository
     const principal = { kind: input.principal.kind, id: bounded(input.principal.id, "principal.id") };
     const senderKind = input.senderKind;
     if (!["user", "agent", "app", "system"].includes(senderKind)) {
-      throw new MessageAuthorityError("invalid_command", 400, "senderKind is invalid");
+      throw msgErr("invalid_command", 400, "senderKind is invalid");
     }
     const senderId = bounded(input.senderId, "senderId");
     const messageKind = bounded(input.messageKind, "messageKind", 128);
@@ -450,10 +439,10 @@ export class PostgresMessageMutationRepository extends PostgresMessageRepository
     const finalId = input.finalReplyExecutionId;
     if (finalId !== undefined && (typeof finalId !== "string" ||
         !/^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/u.test(finalId))) {
-      throw new MessageAuthorityError("invalid_final_reply", 400, "Final reply requires a canonical execution UUID");
+      throw msgErr("invalid_final_reply", 400, "Final reply requires a canonical execution UUID");
     }
     if (finalId !== undefined && (!input.runProof || principal.kind !== "agent" ||
-        senderKind !== "agent" || senderId !== principal.id)) throw new MessageAuthorityError(
+        senderKind !== "agent" || senderId !== principal.id)) throw msgErr(
       "final_reply_requires_run", 403, "Final reply requires its authenticated Agent Run",
     );
     const bodyHash = digest(input.prepared.bodyHash, "prepared.bodyHash");
@@ -468,38 +457,30 @@ export class PostgresMessageMutationRepository extends PostgresMessageRepository
     );
     const attachmentViews = input.attachments ?? [];
     if (!Array.isArray(attachmentViews)) {
-      throw new MessageAuthorityError("invalid_command", 400, "attachments are invalid");
+      throw msgErr("invalid_command", 400, "attachments are invalid");
     }
     const attachmentOwnerUserId = attachmentViews.length && input.attachmentOwnerUserId
       ? bounded(input.attachmentOwnerUserId, "attachmentOwnerUserId") : null;
-    const attachmentRows = attachmentViews.map((attachment) => {
-      const presentationResidual = Object.fromEntries(
-        ["durationMs", "width", "height", "transcodingStatus"]
-          .filter((key) => attachment[key] !== undefined)
-          .map((key) => [key, attachment[key]]),
-      );
-      return {
-        attachment_id: bounded(attachment.id, "attachment.id"),
-        object_key: bounded(attachment.objectKey, "attachment.objectKey", 2_000),
-        content_hash: digest(attachment.contentHash, "attachment.contentHash"),
-        encoded_bytes: positive(attachment.size, "attachment.size"),
-        mime_type: bounded(attachment.mimeType, "attachment.mimeType"),
-        name: bounded(attachment.name, "attachment.name", 1_000),
-        presentation_residual_json: Object.keys(presentationResidual).length > 0
-          ? presentationResidual : null,
-      };
-    });
+    const attachmentRows = attachmentViews.map((attachment) => ({
+      attachment_id: bounded(attachment.id, "attachment.id"),
+      object_key: bounded(attachment.objectKey, "attachment.objectKey", 2_000),
+      content_hash: digest(attachment.contentHash, "attachment.contentHash"),
+      encoded_bytes: positive(attachment.size, "attachment.size"),
+      mime_type: bounded(attachment.mimeType, "attachment.mimeType"),
+      name: bounded(attachment.name, "attachment.name", 1_000),
+      presentation_residual_json: attachmentPresentationResidual(attachment),
+    }));
     const initialTargets = new Map<string, "mention" | "broadcast" | "reply">();
     for (const target of input.attentionTargets ?? []) {
       const subjectId = bounded(target.subjectId, "attentionTargets.subjectId");
       if (!/^(?:user|agent):.+$/u.test(subjectId) ||
           (target.kind !== "mention" && target.kind !== "broadcast")) {
-        throw new MessageAuthorityError("invalid_attention_target", 400, "Attention target is invalid");
+        throw msgErr("invalid_attention_target", 400, "Attention target is invalid");
       }
       initialTargets.set(subjectId, target.kind);
     }
     if (initialTargets.size > MAX_ATTENTION_TARGETS) {
-      throw new MessageAuthorityError("attention_target_limit_exceeded", 400, "Attention targets exceed 1000");
+      throw msgErr("attention_target_limit_exceeded", 400, "Attention targets exceed 1000");
     }
     const { afterMessageId, underMessageId } = parsePlacementTargetIds(input, false);
     const placement = await this.placement(
@@ -520,11 +501,11 @@ export class PostgresMessageMutationRepository extends PostgresMessageRepository
         if (principal.kind!=="user" || senderKind!=="app" || senderId!=="dingtalk" || input.runProof ||
           input.finalReplyExecutionId || input.invocationSelections!==undefined || input.attachments?.length ||
           input.replyToMessageId || input.attentionTargets?.length || input.messageKind!=="xmatrix.message.text" || messageId!==commandId) {
-          throw new MessageAuthorityError("invalid_command",400,"Invalid DingTalk effect message");
+          throw msgErr("invalid_command",400,"Invalid DingTalk effect message");
         }
         const source=await authorizeDingTalkEffect(transaction,dingtalkEffect,{ kind: "channel",id: channelId,channelId,spaceId,
           shardId: placement.shardId,effectId: commandId,authorityRootUserId: principal.id,bodyHash });
-        if (input.attentionBody!==source.candidate.text) throw new MessageAuthorityError("invalid_command",400,"Invalid DingTalk effect body");
+        if (input.attentionBody!==source.candidate.text) throw msgErr("invalid_command",400,"Invalid DingTalk effect body");
       }
       let authorizedPrincipal: MessagePrincipal;
       let origin: { channelId: string; runId: string; messageId?: string } | undefined;
@@ -574,23 +555,23 @@ export class PostgresMessageMutationRepository extends PostgresMessageRepository
         if (preflight.command_kind !== null) {
           if (preflight.command_kind !== "message-append" ||
               preflight.request_digest !== requestDigest) {
-            throw new MessageAuthorityError("idempotency_conflict", 409, "Command id was reused");
+            throw msgErr("idempotency_conflict", 409, "Command id was reused");
           }
-          if (!preflight.result_json) throw new MessageAuthorityError(
+          if (!preflight.result_json) throw msgErr(
             "idempotency_result_missing", 500, "Stored command result is unavailable",
           );
           if (dingtalkEffect) await finishDingTalkEffect(transaction,dingtalkEffect);
           return replayResult(preflight.result_json);
         }
         requireAuthorizedChannel(preflight.channel_authorized, messageCapabilityError);
-        if (!preflight.channel_id || !preflight.channel_mode) throw new MessageAuthorityError(
+        if (!preflight.channel_id || !preflight.channel_mode) throw msgErr(
           "postgres_fact_invalid", 500, "Authorized Channel facts are unavailable",
         );
         // Recheck after selection under the append lock, including recovery retries.
         if (messageId.startsWith(firstMessageSummonId("")) && !await messageAuthoredForActor(transaction, {
           spaceId, channelId, messageId, authorKind: senderKind, authorId: senderId, actorUserId: principal.id,
-        })) throw new MessageAuthorityError("invocation_source_unavailable", 409, "The original request is no longer current");
-        if (preflight.duplicate_exists) throw new MessageAuthorityError(
+        })) throw msgErr("invocation_source_unavailable", 409, "The original request is no longer current");
+        if (preflight.duplicate_exists) throw msgErr(
           "message_exists", 409, "Message already exists",
         );
         sequenceReservation = {
@@ -621,11 +602,11 @@ export class PostgresMessageMutationRepository extends PostgresMessageRepository
         }))[0];
         if (probe?.command_kind !== null && probe?.command_kind !== undefined) {
           if (probe.command_kind !== "message-append" || probe.request_digest !== requestDigest) {
-            throw new MessageAuthorityError("idempotency_conflict", 409, "Command id was reused");
+            throw msgErr("idempotency_conflict", 409, "Command id was reused");
           }
           return probe.result_json!;
         }
-        if (!probe?.run_channel_id) throw new MessageAuthorityError(
+        if (!probe?.run_channel_id) throw msgErr(
           "agent_run_forbidden", 403, "Message requires its exact active Agent Run", false, "run_missing",
         );
         await lockAgentRunChannels(transaction, probe.run_channel_id, channelId);
@@ -698,7 +679,7 @@ export class PostgresMessageMutationRepository extends PostgresMessageRepository
             channelId, messageId, sequence], maxRows: 1,
         }))[0];
         const run = auth?.run_json;
-        if (run?.channel_id !== probe.run_channel_id) throw new MessageAuthorityError(
+        if (run?.channel_id !== probe.run_channel_id) throw msgErr(
           "agent_run_forbidden", 403, "Agent Run Channel changed", false, "channel_changed",
         );
         const metadata = run.metadata_json ?? {};
@@ -708,18 +689,18 @@ export class PostgresMessageMutationRepository extends PostgresMessageRepository
           agentId: principal.id, proof,
         });
         if (forbiddenReason) {
-          throw new MessageAuthorityError(
+          throw msgErr(
             "agent_run_forbidden", 403, "Message requires its exact active Agent Run", false, forbiddenReason,
           );
         }
         const binding = auth?.binding_json;
-        if (!binding) throw new MessageAuthorityError(
+        if (!binding) throw msgErr(
           "registration_run_admission_missing", 403, "Registration no longer authorizes this Run",
         );
-        if (!auth.actor_channel_authorized) throw new MessageAuthorityError(
+        if (!auth.actor_channel_authorized) throw msgErr(
           "channel_not_found", 404, "Registration no longer authorizes this Run",
         );
-        if (!auth.access_json) throw new MessageAuthorityError(
+        if (!auth.access_json) throw msgErr(
           "registration_not_granted", 403, "Registration no longer authorizes this Run",
         );
         const key = {
@@ -744,25 +725,25 @@ export class PostgresMessageMutationRepository extends PostgresMessageRepository
             policyExecutionRevision: Number(binding.policy_execution_revision),
           },
         });
-        if (!decision.allowed) throw new MessageAuthorityError(
+        if (!decision.allowed) throw msgErr(
           `registration_${decision.reason}`, 403, "Registration no longer authorizes this Run",
         );
         const channelInstanceId = Number(run.channel_instance_id);
         if (!Number.isSafeInteger(channelInstanceId) || channelInstanceId < 1) {
-          throw new MessageAuthorityError(
+          throw msgErr(
             "agent_run_identity_invalid", 503, "Agent Run Instance identity is unavailable", true,
           );
         }
         if (run.channel_id !== channelId) {
           if (key.spaceId !== spaceId) {
-            throw new MessageAuthorityError("agent_run_forbidden", 403, "agent_run_forbidden", false, "cross_space");
+            throw msgErr("agent_run_forbidden", 403, "agent_run_forbidden", false, "cross_space");
           }
           if (metadata.executionCancellation !== undefined) {
-            throw new MessageAuthorityError("agent_run_forbidden", 403, "agent_run_forbidden", false, "execution_cancelled");
+            throw msgErr("agent_run_forbidden", 403, "agent_run_forbidden", false, "execution_cancelled");
           }
           if (!auth.source_agent_authorized || !auth.source_owner_authorized ||
               !auth.target_agent_authorized || !auth.target_owner_authorized) {
-            throw new MessageAuthorityError("channel_not_found", 404, "channel_not_found");
+            throw msgErr("channel_not_found", 404, "channel_not_found");
           }
           origin = {
             channelId: run.channel_id, runId: proof.runId,
@@ -770,7 +751,7 @@ export class PostgresMessageMutationRepository extends PostgresMessageRepository
           };
         }
         requireAuthorizedChannel(auth.target_agent_authorized, messageCapabilityError);
-        if (auth.duplicate_exists) throw new MessageAuthorityError(
+        if (auth.duplicate_exists) throw msgErr(
           "message_exists", 409, "Message already exists",
         );
         sequenceReservation = {
@@ -786,14 +767,14 @@ export class PostgresMessageMutationRepository extends PostgresMessageRepository
           Number(sequenceReservation.sequence) !== sequence ||
           (sequenceReservation.state === "committed" &&
             sequenceReservation.fact_digest !== recordDigest)) {
-        throw new MessageAuthorityError(
+        throw msgErr(
           "message_sequence_reservation_invalid", 409,
           "Message sequence reservation is unavailable",
         );
       }
       let agentTargets: Awaited<ReturnType<typeof resolveMessageAgentTargets>> = [];
       if (input.invocationSelections !== undefined && (senderKind !== "user" || senderId !== authorizedPrincipal.id)) {
-        throw new MessageAuthorityError("invocation_selection_forbidden", 403,
+        throw msgErr("invocation_selection_forbidden", 403,
           "Agent invocation selections require the authenticated Human author");
       }
       const invocationSelections = input.invocationSelections === undefined ? undefined :
@@ -802,7 +783,7 @@ export class PostgresMessageMutationRepository extends PostgresMessageRepository
           revision: 1, selections: input.invocationSelections });
       const preAuthorizedTargets = new Set<string>();
       if (input.attentionBody !== undefined) {
-        if (typeof input.attentionBody !== "string") throw new MessageAuthorityError(
+        if (typeof input.attentionBody !== "string") throw msgErr(
           "invalid_command", 400, "attentionBody is invalid",
         );
         const attentionBody = invocationSelections
@@ -813,7 +794,7 @@ export class PostgresMessageMutationRepository extends PostgresMessageRepository
         });
         for (const subjectId of targets.keys()) preAuthorizedTargets.add(subjectId);
         agentTargets = await resolveMessageAgentTargets(transaction, { spaceId, channelId, messageId, body: attentionBody });
-        if (!agentTargets) throw new MessageAuthorityError("invocation_target_limit_exceeded", 400,
+        if (!agentTargets) throw msgErr("invocation_target_limit_exceeded", 400,
           "Existing-instance addresses exceed the message count or storage bound");
       }
       if (input.replyToMessageId) {
@@ -837,7 +818,7 @@ export class PostgresMessageMutationRepository extends PostgresMessageRepository
         const repliedAuthorKind = replied[0]?.author_kind;
         if (!replied[0] || (repliedAuthorKind !== "user" && repliedAuthorKind !== "agent" &&
             repliedAuthorKind !== "app" && repliedAuthorKind !== "system")) {
-          throw new MessageAuthorityError("invalid_reply_target", 400, "Reply target is unavailable");
+          throw msgErr("invalid_reply_target", 400, "Reply target is unavailable");
         }
         // A reply to a link lands back in the Channel the link came from.
         if (replied[0].origin_channel_id && replied[0].origin_owner_user_id &&
@@ -859,7 +840,7 @@ export class PostgresMessageMutationRepository extends PostgresMessageRepository
         `user:${bounded(userId, "waitsOnUserIds")}`));
       for (const subjectId of waitsOn) targets.set(subjectId, "mention");
       if (targets.size > MAX_ATTENTION_TARGETS) {
-        throw new MessageAuthorityError(
+        throw msgErr(
           "attention_target_limit_exceeded", 400, "Attention targets exceed 1000",
         );
       }
@@ -876,7 +857,7 @@ export class PostgresMessageMutationRepository extends PostgresMessageRepository
           values: [spaceId, channelId, uncheckedSubjectIds], maxRows: uncheckedSubjectIds.length,
         });
         if (new Set(valid.map((row) => row.subject_id)).size !== uncheckedSubjectIds.length) {
-          throw new MessageAuthorityError(
+          throw msgErr(
             "invalid_attention_target", 400, "Attention target cannot read this Channel",
           );
         }
@@ -1034,7 +1015,7 @@ export class PostgresMessageMutationRepository extends PostgresMessageRepository
           storedPosition, storedParentMessageId],
         maxRows: 1,
       }))[0];
-      if (!committedFacts?.channel_id) throw new MessageAuthorityError(
+      if (!committedFacts?.channel_id) throw msgErr(
         "message_exists", 409, "Message already exists",
       );
       const searchRank = bounded(committedFacts.search_rank, "searchRank");
@@ -1144,10 +1125,10 @@ export class PostgresMessageMutationRepository extends PostgresMessageRepository
           input.creditsWaived === true, billed.ownerUserId, billed.name],
         maxRows: 1,
       }))[0];
-      if (admission?.accepted && !admission.channel_id) throw new MessageAuthorityError(
+      if (admission?.accepted && !admission.channel_id) throw msgErr(
         "channel_not_found", 404, "Channel not found",
       );
-      if (admission?.accepted && !admission.sequence_confirmed) throw new MessageAuthorityError(
+      if (admission?.accepted && !admission.sequence_confirmed) throw msgErr(
         "message_sequence_confirmation_failed", 500,
         "Message sequence confirmation failed",
       );
@@ -1212,9 +1193,9 @@ export class PostgresMessageMutationRepository extends PostgresMessageRepository
     const messageId = bounded(input.messageId, "messageId", 160);
     const expectedBodyHash = input.expectedBodyHash === undefined ? undefined
       : digest(input.expectedBodyHash, "expectedBodyHash");
-    if (principal.kind !== "user" && principal.kind !== "agent") throw new MessageAuthorityError(
+    if (principal.kind !== "user" && principal.kind !== "agent") throw msgErr(
       "forbidden", 403, "Message receipts require a Human or Agent principal");
-    if (principal.kind === "agent" && !input.runProof) throw new MessageAuthorityError(
+    if (principal.kind === "agent" && !input.runProof) throw msgErr(
       "agent_run_forbidden", 403, "An Agent receipt requires its exact active Run", false, "proof_missing");
     return this.retryInSpace(requestId, "message.http-append-receipt", spaceId, async (tx) => {
       const effective = await effectiveAppendPrincipal(tx, { spaceId, channelId, principal, runProof: input.runProof },
@@ -1230,7 +1211,7 @@ export class PostgresMessageMutationRepository extends PostgresMessageRepository
               AND entity_version=1 AND deleted_at IS NULL AND recalled_at IS NULL) AS publication,
           EXISTS (SELECT 1 FROM data.messages WHERE space_id=$1 AND channel_id=$3 AND message_id=$4) AS message_exists`,
         values: [spaceId, `product:append-message:${messageId}`, channelId, messageId], maxRows: 1 }))[0];
-      if (!row) throw new MessageAuthorityError("receipt_unavailable", 503, "Message receipt could not be read", true);
+      if (!row) throw msgErr("receipt_unavailable", 503, "Message receipt could not be read", true);
       const base = { schemaVersion: 1 as const, channelId, messageId, observedAt: new Date().toISOString() };
       const raw = row?.receipt;
       if (raw === null || raw === undefined) return {
@@ -1256,7 +1237,7 @@ export class PostgresMessageMutationRepository extends PostgresMessageRepository
           publication.senderKind !== sender.kind || publication.senderId !== senderId) {
         return { ...base, status: "receipt_unavailable" };
       }
-      if (expectedBodyHash !== undefined && expectedBodyHash !== receipt.bodyHash) throw new MessageAuthorityError(
+      if (expectedBodyHash !== undefined && expectedBodyHash !== receipt.bodyHash) throw msgErr(
         "idempotency_conflict", 409, "This message id was committed with different content");
       return { ...base, status: "committed", sequence: Number(receipt.sequence), bodyHash: receipt.bodyHash,
         ...(typeof receipt.agentSendFingerprint === "string" && /^[0-9a-f]{64}$/u.test(receipt.agentSendFingerprint)
@@ -1387,110 +1368,66 @@ export class PostgresMessageMutationRepository extends PostgresMessageRepository
   }
 
   async senderRepairCandidate(input: {
-    requestId: string;
-    spaceId: string;
-    channelId: string;
-    messageId: string;
-    principal: MessagePrincipal;
+    requestId: string; spaceId: string; channelId: string; messageId: string; principal: MessagePrincipal;
   }): Promise<Record<string, unknown>> {
     const { requestId, spaceId, channelId, principal, messageId } = messageIdentity(input);
     return this.inSpace(requestId, "message.sender-repair-candidate", spaceId, async (transaction) => {
-      await messageChannelCapability(transaction, { spaceId, channelId, principal },
-        "message_maintenance_repair");
-      const rows = await transaction.query<MessageRow>({
-        name: "message_sender_repair_candidate_v1",
-        text: `SELECT message_id, channel_id, timeline_sequence, entity_version, author_kind,
-            author_id, message_kind, content_hash, payload_kind, payload_ref, reactions_json,
-            annotations_json, attachments_json, sent_at, edited_at, recalled_at, deleted_at,
-            updated_at, search_rank_sequence, codec_id, payload_schema_version,
-            field_presence_base64, payload_bundle_base64, body_hash, sender_snapshot_digest,
-            record_digest, record_encoded_bytes
-          FROM data.messages WHERE space_id = $1 AND channel_id = $2 AND message_id = $3
-            AND deleted_at IS NULL LIMIT 1`,
-        values: [spaceId, channelId, messageId], maxRows: 1,
-      });
-      if (!rows[0]) throw new MessageAuthorityError("message_not_found", 404, "Message not found");
-      return serializeMessage(rows[0]);
+      await messageChannelCapability(transaction, { spaceId, channelId, principal }, "message_maintenance_repair");
+      const row = await queryRequired<MessageRow>(transaction, "message_sender_repair_candidate_v1",
+        `SELECT ${MESSAGE_CORE_COLUMNS} FROM data.messages
+          WHERE space_id = $1 AND channel_id = $2 AND message_id = $3 AND deleted_at IS NULL LIMIT 1`,
+        [spaceId, channelId, messageId],
+        () => msgErr("message_not_found", 404, "Message not found"));
+      return serializeMessage(row);
     });
   }
 
   async threadRoot(input: {
-    requestId: string;
-    spaceId: string;
-    channelId: string;
-    messageId: string;
-    sequence: number;
-    principal: MessagePrincipal;
+    requestId: string; spaceId: string; channelId: string; messageId: string; sequence: number; principal: MessagePrincipal;
   }): Promise<Record<string, unknown>> {
     const { requestId, spaceId, channelId, principal, messageId } = messageIdentity(input);
     const sequence = positive(input.sequence, "sequence");
     return this.inSpace(requestId, "message.thread-root", spaceId, async (transaction) => {
-      await messageChannelCapability(transaction, { spaceId, channelId, principal },
-        "message_active_command_preflight");
-      const rows = await transaction.query<MessageRow>({
-        name: "message_thread_root_v1",
-        text: `SELECT message_id, channel_id, timeline_sequence, entity_version, author_kind,
-            author_id, message_kind, content_hash, payload_kind, payload_ref, reactions_json,
-            annotations_json, attachments_json, sent_at, edited_at, recalled_at, deleted_at,
-            updated_at, search_rank_sequence, codec_id, payload_schema_version,
-            field_presence_base64, payload_bundle_base64, body_hash, sender_snapshot_digest,
-            record_digest, record_encoded_bytes
-          FROM data.messages WHERE space_id = $1 AND channel_id = $2 AND message_id = $3
+      await messageChannelCapability(transaction, { spaceId, channelId, principal }, "message_active_command_preflight");
+      const row = await queryOne<MessageRow>(transaction, "message_thread_root_v1",
+        `SELECT ${MESSAGE_CORE_COLUMNS} FROM data.messages
+          WHERE space_id = $1 AND channel_id = $2 AND message_id = $3
             AND timeline_sequence = $4 AND deleted_at IS NULL LIMIT 1`,
-        values: [spaceId, channelId, messageId, sequence], maxRows: 1,
-      });
-      const row = rows[0];
+        [spaceId, channelId, messageId, sequence]);
       if (!row || row.recalled_at !== null ||
           (row.author_kind !== "user" && row.author_kind !== "agent") || !row.message_kind) {
-        throw new MessageAuthorityError(
+        throw msgErr(
           "thread_root_unavailable", 409,
           "Thread root is no longer a live supported message in the parent Channel",
         );
       }
-      return {
-        messageId: row.message_id,
-        channelId: row.channel_id,
-        sequence: Number(row.timeline_sequence),
-        authorKind: row.author_kind,
-        authorId: row.author_id,
-        messageKind: row.message_kind,
-        entityVersion: Number(row.entity_version),
-        sentAt: iso(row.sent_at),
-        ...(row.edited_at ? { editedAt: iso(row.edited_at) } : {}),
-        payloadKind: row.payload_kind,
-        payloadSchemaVersion: row.payload_schema_version,
-        bodyHash: row.body_hash,
-        senderSnapshotDigest: row.sender_snapshot_digest,
+      return compact({
+        messageId: row.message_id, channelId: row.channel_id, sequence: Number(row.timeline_sequence),
+        authorKind: row.author_kind, authorId: row.author_id, messageKind: row.message_kind,
+        entityVersion: Number(row.entity_version), sentAt: iso(row.sent_at),
+        editedAt: row.edited_at ? iso(row.edited_at) : undefined,
+        payloadKind: row.payload_kind, payloadSchemaVersion: row.payload_schema_version,
+        bodyHash: row.body_hash, senderSnapshotDigest: row.sender_snapshot_digest,
         recordDigest: row.record_digest,
         recordEncodedBytes: row.record_encoded_bytes === null ? null : Number(row.record_encoded_bytes),
         searchRankSeq: row.search_rank_sequence,
-        ...(row.payload_bundle_base64 ? { payloadBundleBase64: row.payload_bundle_base64 } : {}),
-      };
+        payloadBundleBase64: row.payload_bundle_base64 || undefined,
+      });
     });
   }
 
   async annotationMessageId(input: {
-    requestId: string;
-    spaceId: string;
-    channelId: string;
-    annotationId: string;
-    principal: MessagePrincipal;
+    requestId: string; spaceId: string; channelId: string; annotationId: string; principal: MessagePrincipal;
   }): Promise<string> {
     const { requestId, spaceId, channelId, principal } = messageScope(input);
     const annotationId = bounded(input.annotationId, "annotationId");
     return this.inSpace(requestId, "message.annotation-resolve", spaceId, async (transaction) => {
-      await messageChannelCapability(transaction, { spaceId, channelId, principal },
-        "message_active_command_preflight");
-      const rows = await transaction.query<QueryResultRow & { message_id: string | null }>({
-        name: "message_annotation_resolve_v1",
-        text: `SELECT message_id FROM data.message_annotations WHERE space_id = $1
-          AND channel_id = $2 AND annotation_id = $3 LIMIT 1`,
-        values: [spaceId, channelId, annotationId], maxRows: 1,
-      });
-      if (!rows[0]?.message_id) throw new MessageAuthorityError(
-        "annotation_not_found", 404, "Annotation not found",
-      );
-      return rows[0].message_id;
+      await messageChannelCapability(transaction, { spaceId, channelId, principal }, "message_active_command_preflight");
+      const row = await queryOne<QueryResultRow & { message_id: string | null }>(transaction, "message_annotation_resolve_v1",
+        "SELECT message_id FROM data.message_annotations WHERE space_id = $1 AND channel_id = $2 AND annotation_id = $3 LIMIT 1",
+        [spaceId, channelId, annotationId]);
+      if (!row?.message_id) throw msgErr("annotation_not_found", 404, "Annotation not found");
+      return row.message_id;
     });
   }
 
@@ -1521,7 +1458,7 @@ export class PostgresMessageMutationRepository extends PostgresMessageRepository
     const access = MESSAGE_MUTATION_ACCESS[input.family ?? "edit-message"];
     return this.mutateMessage(mutation, "message.edit", "message-edit", access, async (transaction, candidate) => {
       if (candidate.recalled_at !== null || candidate.payload_bundle_base64 === null) {
-        throw new MessageAuthorityError("message_not_editable", 409, "Message cannot be edited");
+        throw msgErr("message_not_editable", 409, "Message cannot be edited");
       }
       const now = timestamp(input.editedAt, "editedAt");
       const entityVersion = expectedVersion + 1;
@@ -1632,13 +1569,13 @@ export class PostgresMessageMutationRepository extends PostgresMessageRepository
         transaction, { spaceId, channelId, messageId, principal }, true, "participant",
       );
       if (candidate.recalled_at !== null) {
-        throw new MessageAuthorityError("message_not_movable", 409, "Recalled message cannot be moved");
+        throw msgErr("message_not_movable", 409, "Recalled message cannot be moved");
       }
       if (
         input.expectedEntityVersion !== undefined &&
         Number(candidate.entity_version) !== Number(input.expectedEntityVersion)
       ) {
-        throw new MessageAuthorityError(
+        throw msgErr(
           "message_version_conflict",
           409,
           `Message ${messageId} was concurrently modified (current v${candidate.entity_version}, expected v${input.expectedEntityVersion})`,
@@ -1658,29 +1595,25 @@ export class PostgresMessageMutationRepository extends PostgresMessageRepository
     const mode: "after" | "under" = underMessageId !== undefined ? "under" : "after";
     const targetId = (underMessageId ?? afterMessageId)!;
     if (targetId === bounded(input.messageId, "messageId")) {
-      throw new MessageAuthorityError(
+      throw msgErr(
         "invalid_position_target", 400, "Cannot move a block relative to itself",
       );
     }
     return this.runChannelMoveCommand(input, "message.move", "message-move", async (ctx) => {
       const { transaction, candidate, spaceId, channelId, messageId, commandId, requestDigest, principal, now } = ctx;
-      const children = await transaction.query<StoredMessageRow>({
-        name: "message_move_children_lock_v1",
-        text: `SELECT * FROM data.messages
+      const children = await queryRows<StoredMessageRow>(transaction, "message_move_children_lock_v1",
+        `SELECT * FROM data.messages
           WHERE space_id = $1 AND channel_id = $2 AND parent_message_id = $3 AND deleted_at IS NULL
           ORDER BY (COALESCE(position, lpad(timeline_sequence::text, 19, '0')) COLLATE "C") ASC,
-                   (message_id COLLATE "C") ASC
-          FOR UPDATE`,
-        values: [spaceId, channelId, messageId],
-        maxRows: 10_000,
-      });
+                   (message_id COLLATE "C") ASC FOR UPDATE`,
+        [spaceId, channelId, messageId], 10_000);
       if (children.some((child) => child.message_id === targetId)) {
-        throw new MessageAuthorityError(
+        throw msgErr(
           "invalid_position_target", 400, "Cannot move a block relative to one of its own child blocks",
         );
       }
       if (mode === "under" && children.length > 0) {
-        throw new MessageAuthorityError(
+        throw msgErr(
           "cannot_nest_parent_block", 400,
           "Cannot move a block that has child blocks under another block (nesting is capped at one level); move it with after:<targetId> instead",
         );
@@ -1691,7 +1624,7 @@ export class PostgresMessageMutationRepository extends PostgresMessageRepository
         allowDeletedTarget: false,
       });
       if (children.length > 0 && placement.resolvedParentId !== null) {
-        throw new MessageAuthorityError(
+        throw msgErr(
           "cannot_nest_parent_block", 400,
           "Cannot move a block that has child blocks inside another block's children (nesting is capped at one level); move it with after:<topLevelBlockId> instead",
         );
@@ -1702,20 +1635,9 @@ export class PostgresMessageMutationRepository extends PostgresMessageRepository
       const newPosition = allocateBlockPosition(placement.lo, upperBound, {
         spaceId, channelId, messageId, targetId, mode,
       });
-      const updatedRow = (await transaction.query<StoredMessageRow>({
-        name: "message_move_update_v3",
-        text: `WITH updated AS (
-          UPDATE data.messages
-            SET position = $4, parent_message_id = $5, moved_at = $6,
-                updated_at = GREATEST(created_at, updated_at, $6::timestamptz),
-                invocation_input_version = COALESCE(invocation_input_version, entity_version),
-                entity_version = entity_version + 1
-            WHERE space_id = $1 AND channel_id = $2 AND message_id = $3
-            RETURNING *
-        )${DOC_BLOCK_MOVE_UPSERT_CTE} SELECT * FROM updated`,
-        values: [spaceId, channelId, messageId, newPosition, placement.resolvedParentId, now],
-        maxRows: 1,
-      }))[0]!;
+      const updatedRow = await updateMovedMessageRow(transaction, "message_move_update_v3", {
+        spaceId, channelId, messageId, position: newPosition, parentMessageId: placement.resolvedParentId, now,
+      });
       let cursorLo = newPosition;
       const updatedChildRows: StoredMessageRow[] = [];
       const movedChildren: MovedChildTransition[] = [];
@@ -1723,25 +1645,12 @@ export class PostgresMessageMutationRepository extends PostgresMessageRepository
         const nextChildPos = allocateBlockPosition(cursorLo, upperBound, {
           spaceId, channelId, messageId: child.message_id, parentMessageId: messageId, targetId, mode,
         });
-        const updatedChild = (await transaction.query<StoredMessageRow>({
-          name: "message_move_child_update_v3",
-          text: `WITH updated AS (
-            UPDATE data.messages
-              SET position = $4, moved_at = $5,
-                  updated_at = GREATEST(created_at, updated_at, $5::timestamptz),
-                  invocation_input_version = COALESCE(invocation_input_version, entity_version),
-                  entity_version = entity_version + 1
-              WHERE space_id = $1 AND channel_id = $2 AND message_id = $3
-              RETURNING *
-          )${DOC_BLOCK_MOVE_UPSERT_CTE} SELECT * FROM updated`,
-          values: [spaceId, channelId, child.message_id, nextChildPos, now],
-          maxRows: 1,
-        }))[0]!;
+        const updatedChild = await updateMovedMessageRow(transaction, "message_move_child_update_v3", {
+          spaceId, channelId, messageId: child.message_id, position: nextChildPos, now,
+        });
         updatedChildRows.push(updatedChild);
         movedChildren.push({
-          messageId: child.message_id,
-          fromPosition: child.position ?? null,
-          toPosition: nextChildPos,
+          messageId: child.message_id, fromPosition: child.position ?? null, toPosition: nextChildPos,
           entityVersion: Number(updatedChild.entity_version),
         });
         cursorLo = nextChildPos;
@@ -1765,141 +1674,73 @@ export class PostgresMessageMutationRepository extends PostgresMessageRepository
   async revertMessageMove(input: MessageMoveCommandBase): Promise<Record<string, unknown>> {
     return this.runChannelMoveCommand(input, "message.move-revert", "message-move-revert", async (ctx) => {
       const { transaction, candidate, spaceId, channelId, messageId, commandId, requestDigest, principal, now } = ctx;
-      const latest = (await transaction.query<MessageMoveProvenanceRow>({
-        name: "message_move_latest_v1",
-        text: `SELECT * FROM data.message_moves
-          WHERE space_id = $1 AND channel_id = $2 AND message_id = $3
-          ORDER BY entity_version DESC, moved_at DESC
-          LIMIT 1`,
-        values: [spaceId, channelId, messageId],
-        maxRows: 1,
-      }))[0];
-      if (!latest) {
-        throw new MessageAuthorityError("move_not_found", 404, "Message has no move history to revert");
-      }
-      if (latest.target_kind === "revert") {
-        throw new MessageAuthorityError("move_already_reverted", 409, "Latest move was already reverted");
-      }
+      const latest = await queryOne<MessageMoveProvenanceRow>(transaction, "message_move_latest_v1",
+        `SELECT * FROM data.message_moves WHERE space_id = $1 AND channel_id = $2 AND message_id = $3
+          ORDER BY entity_version DESC, moved_at DESC LIMIT 1`, [spaceId, channelId, messageId]);
+      if (!latest) throw msgErr("move_not_found", 404, "Message has no move history to revert");
+      if (latest.target_kind === "revert") throw msgErr("move_already_reverted", 409, "Latest move was already reverted");
       let restoredParentId: string | null = latest.from_parent_message_id;
       const latestMovedAt = iso(latest.moved_at) ?? now;
-      const hasMoveAtOrAfter = async (targetMessageId: string): Promise<boolean> => {
-        const rows = await transaction.query({
-          name: "message_move_revert_newer_move_v1",
-          text: `SELECT 1 FROM data.message_moves
-            WHERE space_id = $1 AND channel_id = $2 AND message_id = $3
-              AND moved_at >= $4::timestamptz
-            LIMIT 1`,
-          values: [spaceId, channelId, targetMessageId, latestMovedAt],
-          maxRows: 1,
-        });
-        return Boolean(rows[0]);
-      };
+      const hasMoveAtOrAfter = async (targetMessageId: string): Promise<boolean> =>
+        Boolean(await queryOne(transaction, "message_move_revert_newer_move_v1",
+          `SELECT 1 FROM data.message_moves
+            WHERE space_id = $1 AND channel_id = $2 AND message_id = $3 AND moved_at >= $4::timestamptz LIMIT 1`,
+          [spaceId, channelId, targetMessageId, latestMovedAt]));
       if (restoredParentId !== null) {
-        const parentRows = await transaction.query<QueryResultRow & { parent_message_id: string | null }>({
-          name: "message_move_revert_parent_check_v2",
-          text: `SELECT parent_message_id FROM data.messages
+        const parentRow = await queryOne<QueryResultRow & { parent_message_id: string | null }>(
+          transaction, "message_move_revert_parent_check_v2",
+          `SELECT parent_message_id FROM data.messages
             WHERE space_id = $1 AND channel_id = $2 AND message_id = $3 AND deleted_at IS NULL LIMIT 1`,
-          values: [spaceId, channelId, restoredParentId],
-          maxRows: 1,
-        });
-        if (!parentRows[0]) {
+          [spaceId, channelId, restoredParentId]);
+        if (!parentRow) {
           restoredParentId = null;
-        } else if (parentRows[0].parent_message_id !== null || await hasMoveAtOrAfter(restoredParentId)) {
-          throw new MessageAuthorityError(
-            "move_revert_target_moved", 409,
-            `Cannot revert this block back under ${restoredParentId} because that parent block has moved since; place it again with under:${restoredParentId}`,
-          );
+        } else if (parentRow.parent_message_id !== null || await hasMoveAtOrAfter(restoredParentId)) {
+          throw msgErr("move_revert_target_moved", 409,
+            `Cannot revert this block back under ${restoredParentId} because that parent block has moved since; place it again with under:${restoredParentId}`);
         }
       }
       if (restoredParentId !== null) {
-        const existingChild = await transaction.query({
-          name: "message_move_revert_children_guard_v1",
-          text: `SELECT 1 FROM data.messages
-            WHERE space_id = $1 AND channel_id = $2 AND parent_message_id = $3 AND deleted_at IS NULL
-            LIMIT 1`,
-          values: [spaceId, channelId, messageId],
-          maxRows: 1,
-        });
-        if (existingChild[0]) {
-          throw new MessageAuthorityError(
-            "cannot_nest_parent_block", 409,
-            "Cannot revert this block back under its previous parent because it now has child blocks (nesting is capped at one level); move it with after:<targetId> instead",
-          );
+        if (await queryOne(transaction, "message_move_revert_children_guard_v1",
+          `SELECT 1 FROM data.messages WHERE space_id = $1 AND channel_id = $2
+            AND parent_message_id = $3 AND deleted_at IS NULL LIMIT 1`, [spaceId, channelId, messageId])) {
+          throw msgErr("cannot_nest_parent_block", 409,
+            "Cannot revert this block back under its previous parent because it now has child blocks"
+            + " (nesting is capped at one level); move it with after:<targetId> instead");
         }
       }
-      const updatedRow = (await transaction.query<StoredMessageRow>({
-        name: "message_move_revert_update_v3",
-        text: `WITH updated AS (
-          UPDATE data.messages
-            SET position = $4, parent_message_id = $5, moved_at = $6,
-                updated_at = GREATEST(created_at, updated_at, $6::timestamptz),
-                invocation_input_version = COALESCE(invocation_input_version, entity_version),
-                entity_version = entity_version + 1
-            WHERE space_id = $1 AND channel_id = $2 AND message_id = $3
-            RETURNING *
-        )${DOC_BLOCK_MOVE_UPSERT_CTE} SELECT * FROM updated`,
-        values: [spaceId, channelId, messageId, latest.from_position, restoredParentId, now],
-        maxRows: 1,
-      }))[0]!;
+      const updatedRow = await updateMovedMessageRow(transaction, "message_move_revert_update_v3", {
+        spaceId, channelId, messageId, position: latest.from_position, parentMessageId: restoredParentId, now,
+      });
       const updatedChildRows: StoredMessageRow[] = [];
       const revertedChildren: MovedChildTransition[] = [];
       const recordedChildren = Array.isArray(latest.moved_children_json) ? latest.moved_children_json : [];
       for (const childEntry of recordedChildren) {
         if (!childEntry || typeof childEntry.messageId !== "string") continue;
-        const currentChild = (await transaction.query<StoredMessageRow>({
-          name: "message_move_revert_child_lock_v1",
-          text: `SELECT * FROM data.messages
-            WHERE space_id = $1 AND channel_id = $2 AND message_id = $3
-              AND parent_message_id = $4 AND deleted_at IS NULL
-            LIMIT 1 FOR UPDATE`,
-          values: [spaceId, channelId, childEntry.messageId, messageId],
-          maxRows: 1,
-        }))[0];
-        if (!currentChild) continue;
-        // Skip restoring a child that was independently moved after the parent move being reverted.
-        if (await hasMoveAtOrAfter(childEntry.messageId)) continue;
-        const restoredChild = (await transaction.query<StoredMessageRow>({
-          name: "message_move_revert_child_update_v3",
-          text: `WITH updated AS (
-            UPDATE data.messages
-              SET position = $4, moved_at = $5,
-                  updated_at = GREATEST(created_at, updated_at, $5::timestamptz),
-                  invocation_input_version = COALESCE(invocation_input_version, entity_version),
-                  entity_version = entity_version + 1
-              WHERE space_id = $1 AND channel_id = $2 AND message_id = $3
-              RETURNING *
-          )${DOC_BLOCK_MOVE_UPSERT_CTE} SELECT * FROM updated`,
-          values: [spaceId, channelId, childEntry.messageId, childEntry.fromPosition ?? null, now],
-          maxRows: 1,
-        }))[0]!;
+        const currentChild = await queryOne<StoredMessageRow>(transaction, "message_move_revert_child_lock_v1",
+          `SELECT * FROM data.messages WHERE space_id = $1 AND channel_id = $2 AND message_id = $3
+            AND parent_message_id = $4 AND deleted_at IS NULL LIMIT 1 FOR UPDATE`,
+          [spaceId, channelId, childEntry.messageId, messageId]);
+        if (!currentChild || await hasMoveAtOrAfter(childEntry.messageId)) continue;
+        const restoredChild = await updateMovedMessageRow(transaction, "message_move_revert_child_update_v3", {
+          spaceId, channelId, messageId: childEntry.messageId, position: childEntry.fromPosition ?? null, now,
+        });
         updatedChildRows.push(restoredChild);
         revertedChildren.push({
-          messageId: childEntry.messageId,
-          fromPosition: currentChild.position ?? null,
-          toPosition: childEntry.fromPosition ?? null,
-          entityVersion: Number(restoredChild.entity_version),
+          messageId: childEntry.messageId, fromPosition: currentChild.position ?? null,
+          toPosition: childEntry.fromPosition ?? null, entityVersion: Number(restoredChild.entity_version),
         });
       }
       let afterMessageId: string | undefined;
       if (restoredParentId === null) {
         const restoredEffPos = effectiveMessagePosition(updatedRow);
-        const predecessor = (await transaction.query<QueryResultRow & { message_id: string }>({
-          name: "message_move_revert_predecessor_v1",
-          text: `SELECT message_id FROM data.messages
+        const predecessor = await queryOne<QueryResultRow & { message_id: string }>(transaction,
+          "message_move_revert_predecessor_v1",
+          `SELECT message_id FROM data.messages
             WHERE space_id = $1 AND channel_id = $2 AND deleted_at IS NULL AND message_id <> $3
-              AND (
-                (COALESCE(position, lpad(timeline_sequence::text, 19, '0')) COLLATE "C") < ($4::text COLLATE "C")
-                OR (
-                  (COALESCE(position, lpad(timeline_sequence::text, 19, '0')) COLLATE "C") = ($4::text COLLATE "C")
-                  AND (message_id COLLATE "C") < ($3::text COLLATE "C")
-                )
-              )
-            ORDER BY (COALESCE(position, lpad(timeline_sequence::text, 19, '0')) COLLATE "C") DESC,
-                     (message_id COLLATE "C") DESC
-            LIMIT 1`,
-          values: [spaceId, channelId, messageId, restoredEffPos],
-          maxRows: 1,
-        }))[0];
+              AND (${EFFECTIVE_POSITION_SQL} < ($4::text COLLATE "C")
+                OR (${EFFECTIVE_POSITION_SQL} = ($4::text COLLATE "C") AND (message_id COLLATE "C") < ($3::text COLLATE "C")))
+            ORDER BY ${EFFECTIVE_POSITION_SQL} DESC, (message_id COLLATE "C") DESC LIMIT 1`,
+          [spaceId, channelId, messageId, restoredEffPos]);
         if (predecessor) afterMessageId = predecessor.message_id;
       }
       return finalizeMoveCommit(transaction, {
@@ -1930,15 +1771,9 @@ export class PostgresMessageMutationRepository extends PostgresMessageRepository
     const limit = Math.min(Math.max(1, Math.trunc(input.limit ?? 50)), 200);
     return this.inSpace(requestId, "message.move-list", spaceId, async (transaction) => {
       await messageChannelCapability(transaction, { spaceId, channelId, principal }, "message_content_read");
-      const rows = await transaction.query<MessageMoveProvenanceRow>({
-        name: "message_move_list_v1",
-        text: `SELECT * FROM data.message_moves
-          WHERE space_id = $1 AND channel_id = $2 AND message_id = $3
-          ORDER BY entity_version DESC, moved_at DESC
-          LIMIT $4`,
-        values: [spaceId, channelId, messageId, limit],
-        maxRows: limit,
-      });
+      const rows = await queryRows<MessageMoveProvenanceRow>(transaction, "message_move_list_v1",
+        `SELECT * FROM data.message_moves WHERE space_id = $1 AND channel_id = $2 AND message_id = $3
+          ORDER BY entity_version DESC, moved_at DESC LIMIT $4`, [spaceId, channelId, messageId, limit], limit);
       const requiredIso = (value: Date | string) => iso(value) ?? new Date(0).toISOString();
       return rows.map((row) => serializeMoveProvenance(row, requiredIso));
     });

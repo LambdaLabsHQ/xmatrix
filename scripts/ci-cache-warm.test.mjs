@@ -5,7 +5,8 @@ import test from "node:test";
 import { parse } from "yaml";
 
 import { affectedPartitions } from "./ci-areas.mjs";
-import { cacheWarmTargets, hubWarmMatrix } from "./ci-cache-warm.mjs";
+import { cacheWarmTargets, hubWarmMatrix, suppressSupersededWarmTargets } from "./ci-cache-warm.mjs";
+import { discoverCoLocatedMoonBitPackages } from "./moonbit-build-lib.mjs";
 import { readRepoFile, rootDir } from "./script-test-fixture.mjs";
 
 const findStep = (steps, field, value) => steps.find((step) => step[field] === value);
@@ -22,6 +23,9 @@ test("cacheWarmTargets selects only the fast-tier cache scopes affected by a mai
   });
   const cases = [
     [["packages/hub/src/index.ts"], ["hubTypecheck", "hubFiles"]],
+    [["packages/hub/mbt/session_core/session_core.mbt"], ["node", "hubFiles"]],
+    [["packages/hub/src/generated/session_core.js"], ["node", "hubTypecheck", "hubFiles"]],
+    [["apps/web/mbt/lib_core/lib_core.mbt"], ["node", "web"]],
     [["packages/hub/test/example.test.mjs"], ["hubFiles"]],
     [["apps/ios/xMatrix/App.swift", "apps/android/app/build.gradle.kts"], []],
     [["packages/cli-rs/crates/cli/src/main.rs"], ["rust"]],
@@ -133,6 +137,7 @@ test("ci-cache-warm.yml shares cache actions and exact keys with ci.yml, stays r
 
   const turbo = JSON.parse(readRepoFile("turbo.json"));
   for (const [taskName, envVars] of [
+    ["@xmatrix/core-mbt#moon:check", ["XMATRIX_TEST_CONTENT_CACHE_DIR", "XMATRIX_TEST_CONTENT_CACHE_MODE"]],
     ["@xmatrix/protocol#test", ["XMATRIX_TEST_CONTENT_CACHE_DIR", "XMATRIX_TEST_CONTENT_CACHE_MODE"]],
     ["@xmatrix/db#test:unit", ["XMATRIX_TEST_CONTENT_CACHE_DIR", "XMATRIX_TEST_CONTENT_CACHE_MODE"]],
     ["@xmatrix/web#test:ci", ["XMATRIX_TEST_CONTENT_CACHE_DIR", "XMATRIX_TEST_CONTENT_CACHE_MODE"]],
@@ -318,4 +323,38 @@ test("every cross-package include_str! input compiled by packages/cli-rs trigger
       `ci-cache-warm.mjs must warm rust kache for Rust compile-time input ${rel}`,
     );
   }
+});
+
+test("every discovered co-located MoonBit package triggers both node-checks CI and warm-node", () => {
+  const coLocated = discoverCoLocatedMoonBitPackages(rootDir);
+  assert.ok(coLocated.length > 0, "expected co-located MoonBit packages");
+  for (const pkg of coLocated) {
+    for (const sample of [`${pkg.relMbtDir}/sample.mbt`, `${pkg.relGeneratedDir}/sample.js`]) {
+      assert.ok(
+        affectedPartitions([sample]).includes("node-checks"),
+        `ci-areas.mjs must trigger node-checks for MoonBit input ${sample}`,
+      );
+      assert.equal(
+        cacheWarmTargets([sample]).node,
+        true,
+        `ci-cache-warm.mjs must warm node caches for MoonBit input ${sample}`,
+      );
+    }
+  }
+});
+
+test("suppressSupersededWarmTargets prevents stale detect runs from cancelling newer warm jobs", () => {
+  const older = cacheWarmTargets(["packages/db/src/client.ts", "packages/cli-rs/crates/cli/src/main.rs"]);
+  const newer = cacheWarmTargets(["packages/db/src/space-control.ts"]);
+  const filtered = suppressSupersededWarmTargets(older, newer);
+  assert.equal(filtered.rust, true, "non-overlapping scope must still be warmed");
+  assert.equal(filtered.hubPackages, false, "overlapping hub-packages must defer to newer beta commit");
+  assert.equal(filtered.hubFiles, false, "overlapping hub-files must defer to newer beta commit");
+  assert.equal(filtered.hubTypecheck, false, "overlapping hub-typecheck must defer to newer beta commit");
+  assert.equal(filtered.node, false, "overlapping node must defer to newer beta commit");
+
+  const warm = readYaml(".github/workflows/ci-cache-warm.yml");
+  const selectStep = findStep(warm.jobs.detect.steps, "id", "select");
+  assert.match(selectStep.run, /git ls-remote origin refs\/heads\/beta/u);
+  assert.match(selectStep.run, /--superseded-file/u);
 });

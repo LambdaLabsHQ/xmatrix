@@ -1,0 +1,549 @@
+// Generated using `moon info`, DON'T EDIT IT
+package "xmatrix/db_mbt/page_message_control"
+
+// Values
+pub fn assemble_agents_on_pages_json(String, String, FixedArray[String], String) -> String
+
+pub fn build_dispatched_inferred_conditions_json(Int32, Bool, Bool, Bool, Bool, Bool, String, String, String?, String?, String?, String?, String?) -> String?
+
+pub fn build_machine_workspace_batch_json(String) -> String
+
+pub fn check_bracketed_edit_window_match(Double, FixedArray[String], Double, FixedArray[String]) -> Bool
+
+pub fn check_locked_patch_candidate(String, Double, Double, Bool, Bool) -> LockedPatchCandidateCheck
+
+pub fn check_page_move_cycle(FixedArray[String], String, Int32) -> PageDocumentValidation
+
+pub fn check_predecessor_terminal_and_handoff(String, String, String, String, String, String) -> String
+
+pub fn clamp_page_list_limit(Double, Bool, Int32, Int32, Int32) -> Int32
+
+pub fn classify_stop_receipt_phase(String, String) -> String
+
+pub fn collect_blame_conversation_ids(String, Int32) -> FixedArray[String]
+
+pub fn collect_blame_named_revisions(FixedArray[Double]) -> FixedArray[String]
+
+pub fn collect_spent_one_shot_programs(FixedArray[String], FixedArray[String]) -> FixedArray[String]
+
+pub fn compute_allowed_summon_skip_counts_json(FixedArray[String], FixedArray[String]) -> String
+
+pub fn compute_registration_allowed_models(FixedArray[String], Bool, String, FixedArray[String], FixedArray[String]) -> AllowedModelsResult
+
+pub fn compute_summary_result_from_revision(String?, Double) -> Double
+
+pub fn decide_page_access_query(String, Bool, Bool) -> PageAccessQueryPlan
+
+pub fn decide_presentation_reconcile(Bool, Bool, Bool) -> PresentationReconcilePlan
+
+pub fn decide_questionnaire_settlement(Bool, Bool, String, String, String, Bool, String, Bool) -> QuestionnaireSettleDecision
+
+pub fn decide_resolve_by_public_id(String, String, String, Bool, FixedArray[String], Int32) -> ResolvePublicIdDecision
+
+pub fn evaluate_account_billing_refusal(Bool, Bool, Double, Bool, Double) -> Bool
+
+pub fn evaluate_candidate_signed_out(String, Bool, Double, Bool, Double, Bool, Double) -> Bool
+
+pub fn evaluate_commit_intent_fence(Bool, Bool, Bool, String, Bool, Bool, Bool) -> CommitFenceDecision
+
+pub fn evaluate_idle_sleep_transition(Bool, String, Bool, Bool, Bool) -> IdleSleepDecision
+
+pub fn evaluate_pull_request_page_plan(String, String, String?, Int32) -> PullRequestPagePlan
+
+pub fn evaluate_reborn_target_selection(Bool, Int32, Bool) -> RebornTargetDecision
+
+pub fn evaluate_recheck_edited_by_actor(String, String, String, Double) -> Bool
+
+pub fn evaluate_recover_intent_row(Bool, Bool, Bool, Bool, String, Bool) -> RecoverIntentDecision
+
+pub fn evaluate_routable_launch_plan(Int32, Bool, Bool, FixedArray[String], FixedArray[String], Bool, Bool) -> RoutableLaunchPlan
+
+pub fn filter_link_reference_ids(FixedArray[String], FixedArray[String]) -> LinkReferenceFilterResult
+
+pub fn filter_norn_tagged_block_bodies_json(String, String, String) -> String
+
+pub fn filter_personal_restricted_pages_json(String, Double, Int32, Int32, String) -> String
+
+pub fn filter_valid_sha256_hashes(FixedArray[String], Int32) -> FixedArray[String]
+
+pub fn is_agent_launch_retry_eligible(String, Bool, String, String) -> Bool
+
+pub fn is_bare_summon_burst(String?, Bool, Bool, Bool, Bool, String) -> Bool
+
+pub fn is_diagnostic_opaque_code(String) -> Bool
+
+pub fn is_presentation_quota_outage_code(String) -> Bool
+
+pub fn is_typed_registration_rejection_code(String) -> Bool
+
+pub fn is_valid_page_link_source(String) -> Bool
+
+pub fn is_valid_reborn_state(String) -> Bool
+
+pub fn is_valid_runtime_mutate_kind(String) -> Bool
+
+pub fn merge_search_candidates_json(String, String, Int32) -> String
+
+pub fn merge_unique_capped_ids(FixedArray[String], FixedArray[String], Int32) -> FixedArray[String]
+
+pub fn parse_norn_retry_source_message_id(String) -> NornRetrySource
+
+pub fn parse_runtime_instance_cursor(String?, Bool) -> RuntimeCursorResult
+
+pub fn plan_acknowledge_sequence(Bool, Double, Bool, Bool, Double, Bool, Double) -> AcknowledgeSequencePlan
+
+pub fn plan_agent_launch_update(String, String, Bool, Bool, Bool, Bool) -> AgentLaunchUpdatePlan
+
+pub fn plan_annotation_mutation_json(String, String, String, String, String, Double, String, Bool, Bool) -> AnnotationMutationPlan
+
+pub fn plan_attachment_mutation_json(String, String, String, String, Bool) -> AttachmentMutationPlan
+
+pub fn plan_briefing_changes_json(String, String, FixedArray[String], Bool, String) -> String
+
+pub fn plan_comment_update_guard(Bool, String, Bool) -> CommentUpdateGuardPlan
+
+pub fn plan_commit_edit(FixedArray[String], FixedArray[String], Double, Double, String, Bool, Bool) -> CommitEditPlan
+
+pub fn plan_commit_edit_trail_entries_json(String, String, FixedArray[String], FixedArray[String], String, String, String, Double, Double, String) -> String
+
+pub fn plan_commit_storage_mode(Bool, Bool, String, Bool, String, Bool, String, Bool) -> CommitStorageModePlan
+
+pub fn plan_connect_instance(Bool, String, Bool, Bool, String) -> ConnectInstancePlan
+
+pub fn plan_conversation_pages(FixedArray[String], FixedArray[String], FixedArray[String], Int32) -> ConversationPagesPlan
+
+pub fn plan_document_patch_batch_order(FixedArray[String]) -> PatchBatchOrderPlan
+
+pub fn plan_dream_snapshot_selection_json(String, Int32, Int32) -> String
+
+pub fn plan_handoff_fence(Bool, Bool, Bool) -> RuntimeSimpleValidation
+
+pub fn plan_instance_transition(Bool, Bool, Bool, Bool, Bool, String, Bool, Bool, Bool, Bool, String, String, Bool, Bool, Bool, Bool, Bool) -> InstanceTransitionPlan
+
+pub fn plan_message_history_query(String, Double, Int32, Bool, Bool, Bool, Bool, Bool, Bool, Bool, Bool, Bool, Bool, Bool, String, Bool, Double, Bool) -> MessageHistoryQueryPlan
+
+pub fn plan_open_bundle_prefetch(FixedArray[String], FixedArray[String], FixedArray[String], Int32) -> OpenBundlePrefetchPlan
+
+pub fn plan_page_publish_transition(Int32, Bool, Bool, Bool, Bool, Bool, Bool, Bool, Bool, Bool) -> PagePublishPlan
+
+pub fn plan_promote_revision(Bool, Bool, Bool, String, String) -> PromotePolicyPlan
+
+pub fn plan_reaction_mutation_json(String, String, String, String, String, String, String) -> ReactionMutationPlan
+
+pub fn plan_reconnecting_partition(Int32, Int32, Int32, Bool, Bool) -> ReconnectingPartitionPlan
+
+pub fn plan_sender_snapshot_repairs(String, FixedArray[String]) -> SenderRepairPlan
+
+pub fn project_agent_stop_json(String, String?) -> String?
+
+pub fn project_birthplace_from_row_json(String) -> String?
+
+pub fn project_candidate_workspaces_json(FixedArray[String], FixedArray[String], String, String, String) -> String
+
+pub fn project_inline_media_sizes_json(String) -> String
+
+pub fn project_kill_targets_page_json(String, Int32, Bool) -> String
+
+pub fn project_page_sharing_json(String, String, String, String, Int32, String) -> String?
+
+pub fn project_postgres_run_json(String) -> String
+
+pub fn project_public_history_revisions_json(Double, String) -> String
+
+pub fn project_serialized_instance_json(String) -> String
+
+pub fn resolve_effective_birthplace_instance_id(String, String?, Bool, Double) -> String?
+
+pub fn resolve_harness_update_platform(String) -> String?
+
+pub fn resolve_mutate_route_targets(String) -> MutateRouteTargets
+
+pub fn resolve_shared_read_audience(String, String, FixedArray[String], FixedArray[String], Int32) -> SharedReadAudiencePlan
+
+pub fn same_harness_parameter_values_json(String, String) -> Bool
+
+pub fn sanitize_diagnostics_page_json(String, String?) -> String
+
+pub fn validate_attachment_authority_row(String?, String?, String?, String?, Bool, Double, Bool, String, Bool, Bool, Double, String, String, String) -> AttachmentAuthorityValidation
+
+pub fn validate_diagnostics_input(Bool, Bool, Double, Bool, Bool, Int32) -> RuntimeSimpleValidation
+
+pub fn validate_guest_emails_batch(FixedArray[String], Bool, Int32) -> GuestEmailBatchValidation
+
+pub fn validate_human_read_actor(String, String?, String?, Bool) -> HumanReadActorPlan
+
+pub fn validate_human_revision_action(String, String, Double, Bool, String) -> PageRevisionValidation
+
+pub fn validate_launch_conditions_match(Bool, Bool, Bool, Bool, Bool, String, String?, Bool, Bool, Bool, Bool, String, String, String, String, String, Bool, String, String, Bool) -> Bool
+
+pub fn validate_launch_text_field(String, Bool, Int32) -> Bool
+
+pub fn validate_page_create_access(String, Bool, String, Int32) -> PageDocumentValidation
+
+pub fn validate_page_links_query(Bool, Bool) -> PageLinksQueryValidation
+
+pub fn validate_page_search_query(String) -> String?
+
+pub fn validate_page_update_input(Bool, Bool, Bool, Bool, Bool, Bool, Int32, String, String) -> PageUpdateValidation
+
+pub fn validate_prepare_launch_request(Bool, Bool, Bool, Double, Bool, Bool, Bool, Bool, Bool, Bool, Bool) -> LaunchSimpleValidation
+
+pub fn validate_presentation_write_input(Bool, Bool, Bool, Bool, Bool, Bool) -> RuntimeSimpleValidation
+
+pub fn validate_record_page_summary(String, Double, Bool, String, String, FixedArray[String]) -> PageSummaryValidation
+
+pub fn validate_record_routing_rejections_input(String, Bool, Int32) -> RuntimeSimpleValidation
+
+pub fn validate_routing_rejection_item(String, FixedArray[String], String) -> RuntimeSimpleValidation
+
+pub fn validate_search_candidates_input(String, Double, Int32, Bool, String) -> SearchCandidatesValidation
+
+pub fn validate_selected_model_selection(Bool, Bool, Int32, Bool, Bool, String, Bool, Bool) -> Bool
+
+pub fn validate_set_page_summary(String, Double) -> PageSummaryValidation
+
+pub fn validate_target_model_name(String?) -> String?
+
+pub fn verify_locked_sender_repair_candidates_json(String, String, String) -> Bool
+
+// Errors
+
+// Types and methods
+pub(all) struct AcknowledgeSequencePlan {
+  ok : Bool
+  sequence : Double
+  error_code : String?
+  error_status : Int32
+  error_message : String?
+}
+
+pub(all) struct AgentLaunchUpdatePlan {
+  action : String
+  fail_run : Bool
+  error_code : String?
+  error_status : Int32
+  error_message : String?
+  reason : String?
+}
+
+pub(all) struct AllowedModelsResult {
+  disallowed : Bool
+  models : FixedArray[String]
+}
+
+pub(all) struct AnnotationMutationPlan {
+  ok : Bool
+  is_remove : Bool
+  existing_index : Int32
+  collection_json : String
+  error_code : String?
+  error_status : Int32
+  error_message : String?
+}
+
+pub(all) struct AttachmentAuthorityValidation {
+  ok : Bool
+  encoded_bytes : Double
+  version : Double
+  error_code : String?
+  error_status : Int32
+  error_message : String?
+}
+
+pub(all) struct AttachmentMutationPlan {
+  ok : Bool
+  is_remove : Bool
+  collection_json : String
+  upserts_json : String
+  error_code : String?
+  error_status : Int32
+  error_message : String?
+}
+
+pub(all) struct CommentUpdateGuardPlan {
+  needs_edit : Bool
+  include_agent_reader : Bool
+}
+
+pub(all) struct CommitEditPlan {
+  ok : Bool
+  conversation_ids : FixedArray[String]
+  blocks : FixedArray[String]
+  is_suggestion : Bool
+  error_code : String?
+  error_status : Int32
+  error_message : String?
+}
+
+pub(all) struct CommitFenceDecision {
+  action : String
+}
+
+pub(all) struct CommitStorageModePlan {
+  target_storage_mode : String
+  action : String
+  fallback_reason : String?
+  mirror_body : Bool
+}
+
+pub(all) struct ConnectInstancePlan {
+  ok : Bool
+  advance_run : Bool
+  advance_launch : Bool
+  error_code : String?
+  error_status : Int32
+  error_message : String?
+}
+
+pub(all) struct ConversationPagesPlan {
+  page_ids : FixedArray[String]
+  read_only_page_ids : FixedArray[String]
+}
+
+pub(all) struct GuestEmailBatchValidation {
+  ok : Bool
+  emails : FixedArray[String]
+  error_code : String?
+  error_status : Int32
+  error_message : String?
+}
+
+pub(all) struct HumanReadActorPlan {
+  ok : Bool
+  label : String
+  error_code : String?
+  error_status : Int32
+}
+
+pub(all) struct IdleSleepDecision {
+  action : String
+  sleeps : Bool
+}
+
+pub(all) struct InstanceTransitionPlan {
+  ok : Bool
+  action : String
+  live_run : Bool
+  expire_trace : Bool
+  error_code : String?
+  error_status : Int32
+  error_message : String?
+}
+
+pub(all) struct LaunchSimpleValidation {
+  ok : Bool
+  error_code : String?
+  error_status : Int32
+}
+
+pub(all) struct LinkReferenceFilterResult {
+  direct_page_ids : FixedArray[String]
+  short_page_ids : FixedArray[String]
+}
+
+pub(all) struct LockedPatchCandidateCheck {
+  ok : Bool
+  needs_clear_proof : Bool
+  error_code : String?
+  error_status : Int32
+  error_message : String?
+}
+
+pub(all) struct MessageHistoryQueryPlan {
+  ok : Bool
+  order : String
+  limit : Int32
+  forward : Bool
+  direction : String
+  expand_fold_cap : Int32
+  use_single_query_fold_expand : Bool
+  cursor_kind : String
+  query_name : String
+  error_code : String?
+  error_status : Int32
+  error_message : String?
+}
+
+pub(all) struct MutateRouteTargets {
+  publish_run : Bool
+  publish_instance : Bool
+}
+
+pub(all) struct NornRetrySource {
+  matched : Bool
+  request_ref : String
+  epoch : Double
+}
+
+pub(all) struct OpenBundlePrefetchPlan {
+  use_prefetched : Bool
+  kept_indices : FixedArray[Int32]
+}
+
+pub(all) struct PageAccessQueryPlan {
+  use_write_tx : Bool
+  required_permission : String
+}
+
+pub(all) struct PageDocumentValidation {
+  ok : Bool
+  error_code : String?
+  error_status : Int32
+  error_message : String?
+}
+
+pub(all) struct PageLinksQueryValidation {
+  ok : Bool
+  error_code : String?
+  error_status : Int32
+  error_message : String?
+}
+
+pub(all) struct PagePublishPlan {
+  ok : Bool
+  next_published : Bool
+  next_public_history : Bool
+  write_slug : Bool
+  lock_initial_slug : Bool
+  error_code : String?
+  error_status : Int32
+  error_message : String?
+}
+
+pub(all) struct PageRevisionValidation {
+  ok : Bool
+  revision : Double
+  error_code : String?
+  error_status : Int32
+  error_message : String?
+}
+
+pub(all) struct PageSummaryValidation {
+  ok : Bool
+  text : String
+  has_result : Bool
+  result_kind : String
+  result_text : String
+  error_code : String?
+  error_status : Int32
+  error_message : String?
+}
+
+pub(all) struct PageUpdateValidation {
+  ok : Bool
+  reposition : Bool
+  effective_access_mode : String
+  error_code : String?
+  error_status : Int32
+  error_message : String?
+}
+
+pub(all) struct PatchBatchOrderPlan {
+  ok : Bool
+  lock_order_indices : FixedArray[Int32]
+  error_code : String?
+  error_status : Int32
+  error_message : String?
+}
+
+pub(all) struct PresentationReconcilePlan {
+  action : String
+}
+
+pub(all) struct PromotePolicyPlan {
+  ok : Bool
+  kind : String
+  assemble_blocks : Bool
+  include_co_authors : Bool
+  error_code : String?
+  error_status : Int32
+}
+
+pub(all) struct PullRequestPagePlan {
+  page_exists : Bool
+  needs_body : Bool
+  is_blocks : Bool
+  restricted : Bool
+  published : Bool
+  public_id : String?
+  public_slug : String?
+  stored_title : String?
+}
+
+pub(all) struct QuestionnaireSettleDecision {
+  action : String
+}
+
+pub(all) struct ReactionMutationPlan {
+  added : Bool
+  identity_id : String
+  collection_json : String
+  result_json : String
+}
+
+pub(all) struct RebornTargetDecision {
+  ok : Bool
+  error_code : String?
+  error_status : Int32
+  error_message : String?
+}
+
+pub(all) struct ReconnectingPartitionPlan {
+  filter_to_ready : Bool
+  offline_only : Bool
+}
+
+pub(all) struct RecoverIntentDecision {
+  action : String
+}
+
+pub(all) struct ResolvePublicIdDecision {
+  ok : Bool
+  audience : String
+  published : Bool
+  public_slug : String?
+}
+
+pub(all) struct RoutableLaunchPlan {
+  routable : Bool
+  workspace_references : FixedArray[String]
+}
+
+pub(all) struct RuntimeCursorResult {
+  ok : Bool
+  has_cursor : Bool
+  ordinal : Double
+  instance_id : String
+}
+
+pub(all) struct RuntimeSimpleValidation {
+  ok : Bool
+  error_code : String?
+  error_status : Int32
+  error_message : String?
+}
+
+pub(all) struct SearchCandidatesValidation {
+  ok : Bool
+  error_code : String?
+  error_status : Int32
+  error_message : String?
+}
+
+pub(all) struct SenderRepairPlan {
+  ok : Bool
+  sorted_indices : FixedArray[Int32]
+  error_code : String?
+  error_status : Int32
+  error_message : String?
+}
+
+pub(all) struct SharedReadAudiencePlan {
+  audience : String
+  shared_through_page_id : String?
+  visible_page_ids : FixedArray[String]
+}
+
+// Type aliases
+
+// Traits
