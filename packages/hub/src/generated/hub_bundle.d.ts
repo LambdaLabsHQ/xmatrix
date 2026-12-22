@@ -2641,6 +2641,8 @@ export function adminDayNumberMbt(date: string): AdminDayNumberResult;
 
 export function adminActivityUtcWindowMbt(now_ms: number, days: number): AdminActivityWindowResult;
 
+export function githubPullRequestEventMessageJson(event: string, payloadJson: string, owner: string, repo: string, repoUrl: string, number: number, verdictJson: string): string;
+
 export function summarizeReviewText(raw: string, fallback: string): string;
 
 export function githubPullRequestEventByAuthor(event: string, payloadJson: string): boolean;

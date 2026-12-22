@@ -76,6 +76,8 @@ pub fn github_pull_request_closed(String, String) -> Bool
 
 pub fn github_pull_request_event_by_author(String, String) -> Bool
 
+pub fn github_pull_request_event_message_json(String, String, String, String, String, Int32, String) -> String
+
 pub fn github_pull_request_running_ci_sha(String, String) -> String?
 
 pub fn github_pull_request_running_ci_started_at(String, String) -> String?
