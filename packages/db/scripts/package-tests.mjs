@@ -32,6 +32,59 @@ const HEAVY_UNIT_FILES = new Set([
   "test/runtime-control.test.mjs",
 ]);
 
+// Measured hosted-CI wall-clock weights (seconds) for parallel PostgreSQL
+// integration files so `run-auto-routing-repro.mjs` packs lanes evenly
+// longest-first. Guarded by `package-tests.test.mjs` so renames/consolidations
+// cannot silently rot this table.
+export const DB_PARALLEL_FILE_WEIGHTS = Object.freeze({
+  "page-storage-postgres.test.mjs": 32,
+  "index-and-migration-postgres.test.mjs": 29,
+  "app-postgres.test.mjs": 20,
+  "account-deletion-postgres.test.mjs": 19,
+  "agent-registration-launch-postgres.test.mjs": 18,
+  "client-postgres.test.mjs": 18,
+  "connector-dingtalk-wecom-postgres.test.mjs": 12,
+  "message-history-query-postgres.test.mjs": 12,
+  "space-postgres.test.mjs": 12,
+  "billing-commerce-postgres.test.mjs": 11,
+  "connector-rooms-events-postgres.test.mjs": 11,
+  "page-control-postgres.test.mjs": 10,
+  "block-document-postgres.test.mjs": 8,
+  "content-postgres.test.mjs": 8,
+  "agent-registration-control-postgres.test.mjs": 7,
+  "machine-operations-postgres.test.mjs": 7,
+  "channel-postgres.test.mjs": 6,
+  "message-lifecycle-postgres.test.mjs": 6,
+  "misc-controls-postgres.test.mjs": 5,
+  "consistency-wave3-postgres.test.mjs": 4,
+  "machine-harness-postgres.test.mjs": 4,
+  "runtime-operations-postgres.test.mjs": 4,
+  "instance-records-postgres.test.mjs": 3,
+  "consistency-wave4-postgres.test.mjs": 2,
+  "norn-and-cross-space-postgres.test.mjs": 2,
+  "online-index-migration.test.mjs": 1,
+  "substrate.test.mjs": 1,
+});
+
+export function packPostgresParallelLanes(files, laneCount, weights = DB_PARALLEL_FILE_WEIGHTS) {
+  const count = Math.max(0, Math.min(laneCount, files.length));
+  if (count === 0) return [];
+  const fileWeight = (file) => {
+    const base = file.split(/[\\/]/u).at(-1) ?? file;
+    return weights[base] ?? 1;
+  };
+  const ordered = [...files].sort((left, right) => (
+    fileWeight(right) - fileWeight(left) || left.localeCompare(right)
+  ));
+  const bins = Array.from({ length: count }, () => ({ files: [], weight: 0 }));
+  for (const file of ordered) {
+    const target = bins.reduce((best, candidate) => (candidate.weight < best.weight ? candidate : best));
+    target.files.push(file);
+    target.weight += fileWeight(file);
+  }
+  return bins.map((bin) => bin.files);
+}
+
 // These fixtures wipe shared tables on the shared integration database, so they
 // must run one file at a time after the parallel PostgreSQL files.
 const SERIAL_POSTGRES_TESTS = Object.freeze([

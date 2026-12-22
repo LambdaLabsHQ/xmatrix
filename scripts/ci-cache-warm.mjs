@@ -191,10 +191,53 @@ export function hubWarmMatrix({ hubTypecheck = false, hubPackages, hubFiles }) {
   return entries;
 }
 
+/**
+ * Pure: drops scopes that a newer commit already on `refs/heads/beta` will warm
+ * so an older run whose `detect` job finishes late cannot enter the same
+ * `concurrency: cancel-in-progress: true` group and cancel the newer commit's
+ * warm job (which would overwrite `beta` caches with stale results).
+ */
+export function suppressSupersededWarmTargets(targets, newerTargets) {
+  if (!newerTargets) return { ...targets };
+  return {
+    node: Boolean(targets.node && !newerTargets.node),
+    web: Boolean(targets.web && !newerTargets.web),
+    rust: Boolean(targets.rust && !newerTargets.rust),
+    hubTypecheck: Boolean(targets.hubTypecheck && !newerTargets.hubTypecheck),
+    hubPackages: Boolean(targets.hubPackages && !newerTargets.hubPackages),
+    hubFiles: Boolean(targets.hubFiles && !newerTargets.hubFiles),
+  };
+}
+
+function parseChangedPaths(raw) {
+  return raw.includes("\0") ? raw.split("\0") : raw.split(/\r?\n/u);
+}
+
+async function readStdinUtf8() {
+  const chunks = [];
+  for await (const chunk of process.stdin) {
+    chunks.push(typeof chunk === "string" ? Buffer.from(chunk, "utf8") : chunk);
+  }
+  return Buffer.concat(chunks).toString("utf8");
+}
+
 if (isCliMain(import.meta.url)) {
-  const raw = fs.readFileSync(0, "utf8");
-  const changedFiles = raw.includes("\0") ? raw.split("\0") : raw.split(/\r?\n/u);
-  const { node, web, rust, hubTypecheck, hubPackages, hubFiles } = cacheWarmTargets(changedFiles);
+  const args = process.argv.slice(2);
+  let supersededFile = "";
+  for (let i = 0; i < args.length; i += 1) {
+    if (args[i] === "--superseded-file" && args[i + 1]) {
+      supersededFile = args[i + 1];
+      i += 1;
+    }
+  }
+  const raw = await readStdinUtf8();
+  const changedFiles = parseChangedPaths(raw);
+  let targets = cacheWarmTargets(changedFiles);
+  if (supersededFile) {
+    const newerFiles = parseChangedPaths(fs.readFileSync(supersededFile, "utf8"));
+    targets = suppressSupersededWarmTargets(targets, cacheWarmTargets(newerFiles));
+  }
+  const { node, web, rust, hubTypecheck, hubPackages, hubFiles } = targets;
   const hubMatrix = hubWarmMatrix({ hubTypecheck, hubPackages, hubFiles });
   console.log(
     `node=${node}\nweb=${web}\nrust=${rust}\nhub_typecheck=${hubTypecheck}\nhub_packages=${hubPackages}\nhub_files=${hubFiles}\nhub_matrix=${JSON.stringify(hubMatrix)}`,
