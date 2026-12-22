@@ -605,6 +605,7 @@ type FullMessageRowProps = {
   onLaunchAnyway?: (messageId: string, body: string, sourceMention: string) => Promise<void>;
   onRunCommand?: (body: string) => Promise<void>;
   onResendRefusedSummon?: (sourceMessageId: string, sourceMention: string) => Promise<boolean>;
+  onAnswerAgentlessMessage?: (sourceMessageId: string, harness: string) => Promise<boolean>;
   ownsRefusedSummon?: (sourceMessageId: string) => boolean;
   contextOnly?: boolean;
   initiallyExpanded?: boolean;
@@ -1277,6 +1278,7 @@ function FullMessageRow({
   onLaunchAnyway,
   onRunCommand,
   onResendRefusedSummon,
+  onAnswerAgentlessMessage,
   ownsRefusedSummon,
   contextOnly = false,
   initiallyExpanded = false,
@@ -2089,7 +2091,13 @@ function FullMessageRow({
   });
   let baseCardBody: ReactNode = null;
   switch (cardRoute.kind) {
-    case "onboarding":
+    case "onboarding": {
+      const connectSourceId = onboardingStage === "connect-agents"
+        ? (message.replyToMessageId ?? message.replyTo?.messageId)
+        : undefined;
+      const canAnswerConnectSource = Boolean(
+        connectSourceId && onAnswerAgentlessMessage && (!ownsRefusedSummon || ownsRefusedSummon(connectSourceId)),
+      );
       baseCardBody = (
         <OnboardingMessage
           stage={onboardingStage!}
@@ -2098,9 +2106,13 @@ function FullMessageRow({
           userId={viewerUserId}
           onStartFlow={composeActions?.onStartFlow}
           recoverGuide={composeActions?.recoverWelcomeGuide}
+          onAnswerSourceMessage={canAnswerConnectSource && connectSourceId && onAnswerAgentlessMessage
+            ? (harness) => onAnswerAgentlessMessage(connectSourceId, harness)
+            : undefined}
         />
       );
       break;
+    }
     case "support_handoff":
       baseCardBody = (
         <SupportHandoffCard card={supportHandoff!} token={token} userId={viewerUserId} onHandleInSidePanel={handleThisCardInSidePanel}
@@ -2295,7 +2307,7 @@ function FullMessageRow({
       );
       break;
     case "machine_run_failure":
-      baseCardBody = <NamedMachineRunFailureNotice body={displayBody} metadata={message.metadata} spaceId={channel?.spaceId} token={token} actions={supportOffer} />;
+      baseCardBody = <NamedMachineRunFailureNotice body={displayBody} metadata={message.metadata} spaceId={channel?.spaceId} token={token} userId={viewerUserId} actions={supportOffer} />;
       break;
   }
 

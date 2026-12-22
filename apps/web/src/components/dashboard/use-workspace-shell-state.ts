@@ -445,7 +445,6 @@ export function useWorkspaceShellState({ children }: { children?: React.ReactNod
   const lastTimelineScrollTargetRef = useRef<{ channelId: string | null; itemId: string }>({ channelId: null, itemId: "" });
   const pendingChannelScrollRef = useRef<{ channelId: string } | null>(null);
   const desktopCliSessionSyncTokenRef = useRef("");
-  const desktopSetupAutoOpenRef = useRef(false);
   const previousRouteSelectionRef = useRef<{ routeChannelId: string | null; routeSpaceId: string | null; view: AppView }>({
     routeChannelId: null, routeSpaceId: null, view: "messages",
   });
@@ -1896,19 +1895,6 @@ export function useWorkspaceShellState({ children }: { children?: React.ReactNod
     });
     if (plan.shouldReplace) { replaceBrowserPath(plan.replaceTarget, { preserveMeta: true }); setBrowserPath(plan.browserPath); }
   }, [currentSpaceId, routeInfo.conversationKey, selectedChannel, selectedPageId, spaces, view]);
-
-  useEffect(() => {
-    if (!ss.ssShouldAutoOpenDesktopSetup({
-      hasDesktopBridge: Boolean(desktopBridge), hasToken, hasSetupStatus: Boolean(desktopSetupStatus),
-      hasCompletedAt: Boolean(desktopSetupStatus?.completedAt), alreadyAutoOpened: desktopSetupAutoOpenRef.current,
-      hasCurrentSpaceId: Boolean(currentSpaceId),
-    })) return;
-    desktopSetupAutoOpenRef.current = true;
-    setView("local");
-    const nextPath = appViewPath(selectedChannel, "local", currentSpaceId, spaces);
-    replaceBrowserPath(nextPath);
-    setBrowserPath(nextPath);
-  }, [currentSpaceId, desktopBridge, desktopSetupStatus, hasToken, selectedChannel, spaces]);
 
   const humanMemberId = user ? `user:${user.id}` : "";
   const spacesLoaded = spacesAuthorityReady(spacesLoadedUserId, authenticatedUserId);

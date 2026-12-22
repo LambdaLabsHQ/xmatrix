@@ -11,6 +11,7 @@ import {
   LineChart, Loader2, PenLine, Rocket, TriangleAlert, Wrench, type LucideIcon,
 } from "lucide-react";
 
+import { BringAgentsIn } from "@/components/dashboard/bring-agents-in";
 import { SkeletonBar, useEmptySurfaceSkeleton } from "@/components/dashboard/content-skeleton";
 import { Face } from "@/components/dashboard/face";
 import { InlineRowPreview } from "@/components/dashboard/inline-row-preview";
@@ -75,6 +76,8 @@ export interface PageOverviewProps {
   pages: readonly PageSummary[];
   agentsOnPages: ReadonlyMap<string, readonly PageTreeAgent[]>;
   harnesses: readonly string[];
+  /** True once Space registrations loaded and no Agent is enabled yet (e.g. after Import). */
+  needsAgents?: boolean;
   channels: readonly ChannelSnapshot[];
   restricted: (pageId: string) => boolean;
   onOpenSection: (pageId: string, blockId: string | null) => void;
@@ -658,7 +661,7 @@ function ProblemRow({ result, onOpen, onReply, onGotIt }: {
 }
 
 export function PageOverviewView({
-  spaceId, token, layout, pages, agentsOnPages, harnesses, channels, restricted, onOpenSection,
+  spaceId, token, layout, pages, agentsOnPages, harnesses, needsAgents = false, channels, restricted, onOpenSection,
   onOpenConversation, openConversationId = null, onMarkDone, onSend, conversation, onResolveConversation,
   systemStatus = null, onDiscuss, onOpenInternalLink,
 }: PageOverviewProps) {
@@ -833,6 +836,11 @@ export function PageOverviewView({
   const todo = (
     <div className="min-w-0" data-testid="overview-todo">
       {skeleton && <OverviewTodoSkeleton />}
+      {needsAgents && userId && (
+        <section className="mb-5" data-testid="overview-bring-agents">
+          <BringAgentsIn spaceId={spaceId} token={token} userId={userId} surface="space" />
+        </section>
+      )}
       {briefingState.suggestedActions && (
         <section>
           <Heading title={OVERVIEW_SUGGESTED_ACTIONS_TITLE} count={briefingState.suggestedActions.calls.length}

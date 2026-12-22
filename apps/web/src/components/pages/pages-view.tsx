@@ -2218,6 +2218,7 @@ function PagesOverview({ spaceId, pages, overview, page }: {
         pages={pages}
         agentsOnPages={agents}
         harnesses={harnesses}
+        needsAgents={writers.ready && !writers.hasEnabledAgent}
         restricted={(id) => effectivelyRestricted(id, pages)}
         onSend={page.onSend}
         conversation={page.conversation}

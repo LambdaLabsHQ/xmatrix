@@ -300,9 +300,15 @@ export function useInlineAccessModes(
 export function FoundAgentsList({
   fleet,
   copy,
+  onAfterEnable,
+  submitLabel,
 }: {
   fleet: ReturnType<typeof useInstalledHarnesses>;
   copy: OnboardingCopy;
+  /** Called right after enabling succeeds (e.g. to immediately answer an unanswered message). */
+  onAfterEnable?: (enabled: readonly InstalledCandidate[]) => Promise<void> | void;
+  /** Optional override for the primary submit button label when an extra follow-up runs. */
+  submitLabel?: (selectedCount: number, allSelected: boolean) => string;
 }) {
   const [selectionOverrides, setSelectionOverrides] = useState<ReadonlyMap<string, boolean>>(() => new Map());
   const [search, setSearch] = useState("");
@@ -361,7 +367,10 @@ export function FoundAgentsList({
     setResolving(true);
     try {
       const confirmed = await resolveInlineAccessMap(fleet.token, selectedCandidates, accessById, chosenModes);
-      await fleet.enableCandidates(selectedCandidates, confirmed);
+      const enabled = await fleet.enableCandidates(selectedCandidates, confirmed);
+      if (enabled.length > 0 && onAfterEnable) {
+        await onAfterEnable(enabled);
+      }
     } finally {
       setResolving(false);
     }
@@ -374,9 +383,11 @@ export function FoundAgentsList({
   const buttonLabel = busy
     ? copy.enabling
     : !selectedCandidates.length ? copy.chooseAgents
-    : allSelected
-      ? copy.bringThemIn
-      : copy.bringSelectedIn(selectedCandidates.length);
+    : submitLabel
+      ? submitLabel(selectedCandidates.length, allSelected)
+      : allSelected
+        ? copy.bringThemIn
+        : copy.bringSelectedIn(selectedCandidates.length);
 
   return (
     <div role="status">

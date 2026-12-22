@@ -76,7 +76,9 @@ import { parsePresentedRoutingDecision, routingSelectionNote } from "./routing-d
 import { HandoffArrowLabel, writtenHandoffSuccessor } from "./handoff-arrow";
 import { useAppPortalContainer } from "./app-portal-container";
 import { useNow } from "./agent-work-intent";
+import { useAuthToken, useOptionalAuthUserId } from "@/lib/auth-context";
 import { useReaderLocale } from "@/lib/onboarding-locale";
+import { HarnessInstallButton } from "./harness-install-button";
 import { PROBLEM_COPY } from "@/lib/problem-copy";
 import {
   useInvocationInspector, useIsInvocationInspected, useLiveBlockChipActions,
@@ -214,6 +216,9 @@ export function buildLaunchInspectorEntry({
   const ordinal = boundOrdinal !== undefined ? String(boundOrdinal) : undefined;
   const face = launchFace({ ...launch, sourceMention: launch.sourceMention || `@${name}` }, name);
   const plainTitle = `@${name}${ordinal ? `:${ordinal}` : ""}`;
+  const selectedRow = decision?.rows.find((row) => row.selected);
+  const installMachineId = selectedRow?.machineId;
+  const installHarness = launch.targetHarness || selectedRow?.harness;
   return {
     id: `launch:${launch.launchId}`,
     title: plainTitle, plainTitle,
@@ -240,7 +245,15 @@ export function buildLaunchInspectorEntry({
       <>
         {shared && <p className={INVOCATION_DESC_CLASS}>This mention shares the first invocation of this agent and lifecycle in this message.</p>}
         {execution && !unavailable && <MentionReplyRecovery key={execution.id} execution={execution} />}
-        {notes?.length ? <NoticeLines notices={notes} agent={`@${name}`} /> : null}
+        {notes?.length ? (
+          <NoticeLines
+            notices={notes}
+            agent={`@${name}`}
+            machineId={installMachineId}
+            harness={installHarness}
+            onRetry={launch.state === "failed" && launch.retryable && onRetry && !unavailable ? () => onRetry(launch) : undefined}
+          />
+        ) : null}
       </>
     ),
     details: (
@@ -629,8 +642,22 @@ function NumberedStepLines({ steps }: { readonly steps: readonly string[] }) {
   );
 }
 
-function NoticeLines({ notices, agent }: { notices: readonly CommandNotice[]; agent?: string }) {
+function NoticeLines({
+  notices,
+  agent,
+  machineId,
+  harness,
+  onRetry,
+}: {
+  notices: readonly CommandNotice[];
+  agent?: string;
+  machineId?: string;
+  harness?: string;
+  onRetry?: () => Promise<void>;
+}) {
   const locale = useReaderLocale();
+  const token = useAuthToken();
+  const userId = useOptionalAuthUserId() ?? undefined;
   return (
     <>
       {notices.map((notice) => {
@@ -648,6 +675,17 @@ function NoticeLines({ notices, agent }: { notices: readonly CommandNotice[]; ag
             <p className={INVOCATION_DESC_CLASS}>{words.explanation}</p>
             {cause && <p className={INVOCATION_CODE_CLASS}>{cause}</p>}
             <NumberedStepLines steps={words.steps} />
+            {notice.code === "harness_missing" && token && userId && machineId && harness && (
+              <div className="mt-2">
+                <HarnessInstallButton
+                  token={token}
+                  userId={userId}
+                  machineId={machineId}
+                  harness={harness}
+                  onInstalled={onRetry}
+                />
+              </div>
+            )}
           </Fragment>
         );
       })}

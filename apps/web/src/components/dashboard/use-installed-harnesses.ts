@@ -23,19 +23,26 @@ export function useInstalledHarnesses(spaceId?: string | null, token?: string | 
   async function enableCandidates(
     selected: typeof candidates,
     preconfirmed?: ReadonlyMap<string, AgentAccessMode>,
-  ) {
-    if (bulkLock.current || !control.ready || !daemons.isSuccess || control.pending || selected.length === 0) return;
+  ): Promise<typeof candidates> {
+    if (bulkLock.current || !control.ready || !daemons.isSuccess || control.pending || selected.length === 0) return [];
     bulkLock.current = true;
     setEnablingAll(true);
+    const enabled: typeof candidates = [];
     try {
       // When the owner already configured access inline in the Found list, use
       // those choices directly without opening the modal. Otherwise ask once.
       const confirmed = preconfirmed ?? await control.confirmAdds(selected);
-      if (!confirmed) return;
+      if (!confirmed) return [];
       for (const candidate of selected) {
         const toggle = harnessSpaceSwitch(candidate.registration);
-        if (toggle && !toggle.on && !(await control.set(candidate.key, candidate.preset, true, confirmed))) break;
+        if (toggle && !toggle.on) {
+          if (!(await control.set(candidate.key, candidate.preset, true, confirmed))) break;
+          enabled.push(candidate);
+        } else if (toggle?.on) {
+          enabled.push(candidate);
+        }
       }
+      return enabled;
     } finally {
       bulkLock.current = false;
       setEnablingAll(false);
