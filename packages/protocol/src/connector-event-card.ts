@@ -54,122 +54,69 @@ interface StateDescriptor {
   readonly note?: EventCardWords;
 }
 
-const APP_STORE_VERSION_STATES: Readonly<Record<string, StateDescriptor>> = {
-  PREPARE_FOR_SUBMISSION: { en: "Prepare for submission", zh: "准备提交", tone: "plain" },
-  READY_FOR_REVIEW: { en: "Ready for review", zh: "待送审", tone: "plain" },
-  WAITING_FOR_REVIEW: {
-    en: "Waiting for review",
-    zh: "等待审核",
-    tone: "plain",
-    note: { en: "Submitted; waiting for App Review", zh: "已提交，等待 App Store 审核" },
-  },
-  IN_REVIEW: {
-    en: "In review",
-    zh: "审核中",
-    tone: "plain",
-    note: { en: "App Review started", zh: "App Store 已开始审核" },
-  },
-  DEVELOPER_REJECTED: {
-    en: "Withdrawn from review",
-    zh: "已撤回审核",
-    tone: "plain",
-    note: { en: "Withdrawn by developer", zh: "开发者主动撤回" },
-  },
-  REJECTED: {
-    en: "App Review rejected",
-    zh: "审核被拒",
-    tone: "bad",
-    note: { en: "Run review_messages to read Apple's feedback", zh: "可用 review_messages 查看拒审原因" },
-  },
-  METADATA_REJECTED: {
-    en: "Metadata rejected",
-    zh: "元数据被拒",
-    tone: "bad",
-    note: {
-      en: "Listing rejected; the build can stay. Run review_messages to read why",
-      zh: "商品信息被拒，构建包可保留；可用 review_messages 查看原因",
-    },
-  },
-  INVALID_BINARY: {
-    en: "Invalid binary",
-    zh: "构建包无效",
-    tone: "bad",
-    note: { en: "Apple refused the build; upload a new one", zh: "苹果拒绝了该构建包，请重新上传" },
-  },
-  PENDING_DEVELOPER_RELEASE: {
-    en: "Approved · ready to release",
-    zh: "审核通过 · 待手动发布",
-    tone: "good",
-    note: { en: "Waiting for you to release it", zh: "已过审，等待手动发布" },
-  },
-  PENDING_APPLE_RELEASE: {
-    en: "Approved · scheduled release",
-    zh: "审核通过 · 待定时发布",
-    tone: "good",
-    note: { en: "Apple will release it on its scheduled date", zh: "已过审，苹果将按预定时间发布" },
-  },
-  PROCESSING_FOR_DISTRIBUTION: {
-    en: "Processing for distribution",
-    zh: "发布处理中",
-    tone: "good",
-    note: { en: "Approved; being published to the App Store", zh: "已过审，正在发布到 App Store" },
-  },
-  READY_FOR_DISTRIBUTION: { en: "Live on the App Store", zh: "已上架 App Store", tone: "good" },
-  READY_FOR_SALE: { en: "Live on the App Store", zh: "已上架 App Store", tone: "good" },
-  PREORDER_READY_FOR_SALE: { en: "Pre-order live", zh: "已开启预订", tone: "good" },
-  WAITING_FOR_EXPORT_COMPLIANCE: {
-    en: "Export compliance needed",
-    zh: "待填写出口合规",
-    tone: "bad",
-    note: { en: "Waiting for export compliance answers", zh: "等待完成出口合规声明" },
-  },
-  PENDING_CONTRACT: { en: "Pending contract", zh: "待签署协议", tone: "bad" },
-  REMOVED_FROM_SALE: { en: "Removed from sale", zh: "已下架", tone: "plain" },
-  DEVELOPER_REMOVED_FROM_SALE: { en: "Removed from sale", zh: "已下架", tone: "plain" },
-  REPLACED_WITH_NEW_VERSION: { en: "Replaced by new version", zh: "已被新版本替代", tone: "plain" },
-};
+type StateRow = readonly [code: string, en: string, zh: string, tone: EventCard["tone"], noteEn?: string, noteZh?: string];
 
-const APP_STORE_BUILD_STATES: Readonly<Record<string, StateDescriptor>> = {
-  COMPLETE: {
-    en: "Build processed",
-    zh: "构建已处理完成",
-    tone: "good",
-    note: { en: "Ready to attach to an App Store version", zh: "已可关联到 App Store 版本" },
-  },
-  FAILED: {
-    en: "Build upload failed",
-    zh: "构建上传失败",
-    tone: "bad",
-    note: { en: "Apple could not process the upload; read the reason in App Store Connect", zh: "苹果无法处理该构建，请在 App Store Connect 查看原因" },
-  },
-  PROCESSING: { en: "Processing build", zh: "构建处理中", tone: "plain" },
-  AWAITING_UPLOAD: { en: "Awaiting build upload", zh: "等待构建上传", tone: "plain" },
-};
+function stateTable(rows: readonly StateRow[]): Readonly<Record<string, StateDescriptor>> {
+  const out: Record<string, StateDescriptor> = {};
+  for (const [code, en, zh, tone, noteEn, noteZh] of rows) {
+    out[code] = { en, zh, tone, ...(noteEn && noteZh ? { note: { en: noteEn, zh: noteZh } } : {}) };
+  }
+  return out;
+}
 
-const APP_STORE_BETA_STATES: Readonly<Record<string, StateDescriptor>> = {
-  BETA_APPROVED: { en: "TestFlight approved", zh: "TestFlight 审核通过", tone: "good" },
-  IN_BETA_TESTING: { en: "Live on TestFlight", zh: "TestFlight 测试中", tone: "good" },
-  READY_FOR_BETA_TESTING: { en: "Ready for TestFlight testing", zh: "已可开始 TestFlight 测试", tone: "good" },
-  WAITING_FOR_BETA_REVIEW: { en: "Waiting for TestFlight review", zh: "等待 TestFlight 审核", tone: "plain" },
-  IN_BETA_REVIEW: { en: "In TestFlight review", zh: "TestFlight 审核中", tone: "plain" },
-  READY_FOR_BETA_SUBMISSION: { en: "Ready for TestFlight submission", zh: "待提交 TestFlight", tone: "plain" },
-  BETA_REJECTED: { en: "TestFlight rejected", zh: "TestFlight 审核被拒", tone: "bad" },
-  EXPIRED: { en: "TestFlight build expired", zh: "TestFlight 构建已过期", tone: "bad" },
-  MISSING_EXPORT_COMPLIANCE: { en: "Export compliance needed", zh: "待填写出口合规", tone: "bad" },
-};
+const APP_STORE_VERSION_STATES = stateTable([
+  ["PREPARE_FOR_SUBMISSION", "Prepare for submission", "准备提交", "plain"],
+  ["READY_FOR_REVIEW", "Ready for review", "待送审", "plain"],
+  ["WAITING_FOR_REVIEW", "Waiting for review", "等待审核", "plain", "Submitted; waiting for App Review", "已提交，等待 App Store 审核"],
+  ["IN_REVIEW", "In review", "审核中", "plain", "App Review started", "App Store 已开始审核"],
+  ["DEVELOPER_REJECTED", "Withdrawn from review", "已撤回审核", "plain", "Withdrawn by developer", "开发者主动撤回"],
+  ["REJECTED", "App Review rejected", "审核被拒", "bad", "Run review_messages to read Apple's feedback", "可用 review_messages 查看拒审原因"],
+  ["METADATA_REJECTED", "Metadata rejected", "元数据被拒", "bad", "Listing rejected; the build can stay. Run review_messages to read why", "商品信息被拒，构建包可保留；可用 review_messages 查看原因"],
+  ["INVALID_BINARY", "Invalid binary", "构建包无效", "bad", "Apple refused the build; upload a new one", "苹果拒绝了该构建包，请重新上传"],
+  ["PENDING_DEVELOPER_RELEASE", "Approved · ready to release", "审核通过 · 待手动发布", "good", "Waiting for you to release it", "已过审，等待手动发布"],
+  ["PENDING_APPLE_RELEASE", "Approved · scheduled release", "审核通过 · 待定时发布", "good", "Apple will release it on its scheduled date", "已过审，苹果将按预定时间发布"],
+  ["PROCESSING_FOR_DISTRIBUTION", "Processing for distribution", "发布处理中", "good", "Approved; being published to the App Store", "已过审，正在发布到 App Store"],
+  ["READY_FOR_DISTRIBUTION", "Live on the App Store", "已上架 App Store", "good"],
+  ["READY_FOR_SALE", "Live on the App Store", "已上架 App Store", "good"],
+  ["PREORDER_READY_FOR_SALE", "Pre-order live", "已开启预订", "good"],
+  ["WAITING_FOR_EXPORT_COMPLIANCE", "Export compliance needed", "待填写出口合规", "bad", "Waiting for export compliance answers", "等待完成出口合规声明"],
+  ["PENDING_CONTRACT", "Pending contract", "待签署协议", "bad"],
+  ["REMOVED_FROM_SALE", "Removed from sale", "已下架", "plain"],
+  ["DEVELOPER_REMOVED_FROM_SALE", "Removed from sale", "已下架", "plain"],
+  ["REPLACED_WITH_NEW_VERSION", "Replaced by new version", "已被新版本替代", "plain"],
+]);
 
-const APP_STORE_COMMERCE_STATES: Readonly<Record<string, StateDescriptor>> = {
-  APPROVED: { en: "Approved", zh: "审核通过", tone: "good" },
-  WAITING_FOR_REVIEW: { en: "Waiting for review", zh: "等待审核", tone: "plain" },
-  IN_REVIEW: { en: "In review", zh: "审核中", tone: "plain" },
-  SUBMITTED: { en: "Submitted", zh: "已提交", tone: "plain" },
-  READY_TO_SUBMIT: { en: "Ready to submit", zh: "待提交", tone: "plain" },
-  REJECTED: { en: "Rejected", zh: "审核被拒", tone: "bad" },
-  DEVELOPER_ACTION_NEEDED: { en: "Action needed", zh: "需要开发者处理", tone: "bad" },
-  MISSING_METADATA: { en: "Missing metadata", zh: "缺少商品信息", tone: "bad" },
-  REMOVED_FROM_SALE: { en: "Removed from sale", zh: "已下架", tone: "plain" },
-  DEVELOPER_REMOVED_FROM_SALE: { en: "Removed from sale", zh: "已下架", tone: "plain" },
-};
+const APP_STORE_BUILD_STATES = stateTable([
+  ["COMPLETE", "Build processed", "构建已处理完成", "good", "Ready to attach to an App Store version", "已可关联到 App Store 版本"],
+  ["FAILED", "Build upload failed", "构建上传失败", "bad", "Apple could not process the upload; read the reason in App Store Connect", "苹果无法处理该构建，请在 App Store Connect 查看原因"],
+  ["PROCESSING", "Processing build", "构建处理中", "plain"],
+  ["AWAITING_UPLOAD", "Awaiting build upload", "等待构建上传", "plain"],
+]);
+
+const APP_STORE_BETA_STATES = stateTable([
+  ["BETA_APPROVED", "TestFlight approved", "TestFlight 审核通过", "good"],
+  ["IN_BETA_TESTING", "Live on TestFlight", "TestFlight 测试中", "good"],
+  ["READY_FOR_BETA_TESTING", "Ready for TestFlight testing", "已可开始 TestFlight 测试", "good"],
+  ["WAITING_FOR_BETA_REVIEW", "Waiting for TestFlight review", "等待 TestFlight 审核", "plain"],
+  ["IN_BETA_REVIEW", "In TestFlight review", "TestFlight 审核中", "plain"],
+  ["READY_FOR_BETA_SUBMISSION", "Ready for TestFlight submission", "待提交 TestFlight", "plain"],
+  ["BETA_REJECTED", "TestFlight rejected", "TestFlight 审核被拒", "bad"],
+  ["EXPIRED", "TestFlight build expired", "TestFlight 构建已过期", "bad"],
+  ["MISSING_EXPORT_COMPLIANCE", "Export compliance needed", "待填写出口合规", "bad"],
+]);
+
+const APP_STORE_COMMERCE_STATES = stateTable([
+  ["APPROVED", "Approved", "审核通过", "good"],
+  ["WAITING_FOR_REVIEW", "Waiting for review", "等待审核", "plain"],
+  ["IN_REVIEW", "In review", "审核中", "plain"],
+  ["SUBMITTED", "Submitted", "已提交", "plain"],
+  ["READY_TO_SUBMIT", "Ready to submit", "待提交", "plain"],
+  ["REJECTED", "Rejected", "审核被拒", "bad"],
+  ["DEVELOPER_ACTION_NEEDED", "Action needed", "需要开发者处理", "bad"],
+  ["MISSING_METADATA", "Missing metadata", "缺少商品信息", "bad"],
+  ["REMOVED_FROM_SALE", "Removed from sale", "已下架", "plain"],
+  ["DEVELOPER_REMOVED_FROM_SALE", "Removed from sale", "已下架", "plain"],
+]);
 
 function describeState(table: Readonly<Record<string, StateDescriptor>>, code: string): StateDescriptor {
   const known = table[code];
@@ -729,52 +676,25 @@ export function legacyConnectorEventCard(senderId: string | undefined, body: str
 
     if (providerId === "appstoreconnect") {
       const app = providerLabel.split(" · ").slice(1).join(" · ").trim() || undefined;
-      const versionMatch = ASC_VERSION_TITLE.exec(title);
-      if (versionMatch) {
-        return appStoreConnectEventCard({
-          kind: "version",
-          ...(app ? { app } : {}),
-          ...(versionMatch[1] ? { previous: versionMatch[1] } : {}),
-          next: versionMatch[2]!,
-          ...(url ? { url } : {}),
-        });
-      }
-      const buildMatch = ASC_BUILD_TITLE.exec(title);
-      if (buildMatch) {
-        return appStoreConnectEventCard({ kind: "build", ...(app ? { app } : {}), next: buildMatch[1]!, ...(url ? { url } : {}) });
-      }
-      const betaMatch = ASC_BETA_TITLE.exec(title);
-      if (betaMatch) {
-        return appStoreConnectEventCard({
-          kind: "beta",
-          ...(app ? { app } : {}),
-          ...(betaMatch[1] ? { previous: betaMatch[1] } : {}),
-          next: betaMatch[2]!,
-          ...(url ? { url } : {}),
-        });
-      }
-      const feedbackMatch = ASC_FEEDBACK_TITLE.exec(title);
-      if (feedbackMatch) {
-        return appStoreConnectEventCard({
-          kind: "feedback",
-          ...(app ? { app } : {}),
-          feedbackKind: feedbackMatch[1] as "crash" | "screenshot",
-          ...(excerpt ? { comment: excerpt } : {}),
-          ...(url ? { url } : {}),
-        });
-      }
-      const commerceMatch = ASC_COMMERCE_TITLE.exec(title);
-      if (commerceMatch) {
-        const productId = details.map((d) => ASC_PRODUCT_ID.exec(d)?.[1]).find(Boolean);
-        return appStoreConnectEventCard({
-          kind: "commerce",
-          ...(app ? { app } : {}),
-          productKind: commerceMatch[1] as "subscription" | "inAppPurchase",
-          previous: commerceMatch[2]!,
-          next: commerceMatch[3]!,
-          ...(productId ? { productId } : {}),
-          ...(url ? { url } : {}),
-        });
+      const base = { ...(app ? { app } : {}), ...(url ? { url } : {}) };
+      const ascMatchers: Array<[RegExp, (m: RegExpExecArray) => AppStoreConnectCardInput]> = [
+        [ASC_VERSION_TITLE, (m) => ({ kind: "version", ...base, ...(m[1] ? { previous: m[1] } : {}), next: m[2]! })],
+        [ASC_BUILD_TITLE, (m) => ({ kind: "build", ...base, next: m[1]! })],
+        [ASC_BETA_TITLE, (m) => ({ kind: "beta", ...base, ...(m[1] ? { previous: m[1] } : {}), next: m[2]! })],
+        [ASC_FEEDBACK_TITLE, (m) => ({
+          kind: "feedback", ...base, feedbackKind: m[1] as "crash" | "screenshot", ...(excerpt ? { comment: excerpt } : {}),
+        })],
+        [ASC_COMMERCE_TITLE, (m) => {
+          const productId = details.map((d) => ASC_PRODUCT_ID.exec(d)?.[1]).find(Boolean);
+          return {
+            kind: "commerce", ...base, productKind: m[1] as "subscription" | "inAppPurchase",
+            previous: m[2]!, next: m[3]!, ...(productId ? { productId } : {}),
+          };
+        }],
+      ];
+      for (const [pattern, build] of ascMatchers) {
+        const match = pattern.exec(title);
+        if (match) return appStoreConnectEventCard(build(match));
       }
     }
 

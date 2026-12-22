@@ -1,4 +1,4 @@
-import { plainRecord as record } from "./plain-record.js";
+import { asRecord as record, isOneOf, nonNegInt, oneOf } from "./codec.js";
 
 /**
  * Full-duplex live voice over the signed-in owner's own online Machine running
@@ -208,6 +208,20 @@ export type CodexVoiceAvailability =
       message: string;
     };
 
+const roleDec = oneOf(CODEX_VOICE_ROLES);
+const actionDec = oneOf(CODEX_VOICE_ACTIONS);
+const statusDec = oneOf(CODEX_VOICE_RESULT_STATUSES);
+const eventKindDec = oneOf(CODEX_VOICE_EVENT_KINDS);
+
+function requireVal<T>(value: T | undefined, message: string): T {
+  if (value === undefined) throw new Error(message);
+  return value;
+}
+
+function optVal<T>(raw: unknown, parse: (v: unknown) => T): T | undefined {
+  return raw === undefined ? undefined : parse(raw);
+}
+
 function boundedNonEmptyString(value: unknown, maxChars: number, label: string): string {
   if (typeof value !== "string" || !value.trim() || value.length > maxChars) {
     throw new Error(`Invalid Codex voice ${label}`);
@@ -215,21 +229,24 @@ function boundedNonEmptyString(value: unknown, maxChars: number, label: string):
   return value;
 }
 
-function parseRole(value: unknown): CodexVoiceRole {
-  if (typeof value !== "string" || !(CODEX_VOICE_ROLES as readonly string[]).includes(value)) {
-    throw new Error("Invalid Codex voice role");
-  }
-  return value as CodexVoiceRole;
+const parseRole = (value: unknown): CodexVoiceRole => requireVal(roleDec(value), "Invalid Codex voice role");
+
+function parseNonNegativeInt(value: unknown, max: number, label: string): number {
+  const n = nonNegInt(value);
+  if (n === undefined || n > max) throw new Error(`Invalid Codex voice ${label}`);
+  return n;
+}
+
+function parseVoiceName(value: unknown, label = "voice name"): string {
+  if (typeof value !== "string" || !VOICE_NAME.test(value)) throw new Error(`Invalid Codex ${label}`);
+  return value;
 }
 
 function parseInitialItems(value: unknown): CodexVoiceInitialItem[] | undefined {
   if (value === undefined) return undefined;
-  if (!Array.isArray(value) || value.length > MAX_INITIAL_ITEMS) {
-    throw new Error("Invalid Codex voice initialItems");
-  }
+  if (!Array.isArray(value) || value.length > MAX_INITIAL_ITEMS) throw new Error("Invalid Codex voice initialItems");
   return value.map((entry) => {
-    const item = record(entry);
-    if (!item) throw new Error("Invalid Codex voice initial item");
+    const item = requireVal(record(entry), "Invalid Codex voice initial item");
     return {
       role: parseRole(item.role),
       text: boundedNonEmptyString(item.text, MAX_INITIAL_ITEM_TEXT_CHARS, "initial item text"),
@@ -239,23 +256,14 @@ function parseInitialItems(value: unknown): CodexVoiceInitialItem[] | undefined 
 
 function parseDynamicTools(value: unknown): CodexVoiceDynamicTool[] | undefined {
   if (value === undefined) return undefined;
-  if (!Array.isArray(value) || value.length > MAX_DYNAMIC_TOOLS) {
-    throw new Error("Invalid Codex voice dynamicTools");
-  }
+  if (!Array.isArray(value) || value.length > MAX_DYNAMIC_TOOLS) throw new Error("Invalid Codex voice dynamicTools");
   const seen = new Set<string>();
   return value.map((entry) => {
-    const item = record(entry);
-    if (!item) throw new Error("Invalid Codex voice dynamic tool");
+    const item = requireVal(record(entry), "Invalid Codex voice dynamic tool");
     const name = typeof item.name === "string" && TOOL_NAME.test(item.name) ? item.name : null;
-    if (!name || seen.has(name)) {
-      throw new Error("Invalid Codex voice dynamic tool name");
-    }
+    if (!name || seen.has(name)) throw new Error("Invalid Codex voice dynamic tool name");
     seen.add(name);
-    const description = boundedNonEmptyString(
-      item.description,
-      MAX_TOOL_DESCRIPTION_CHARS,
-      "dynamic tool description",
-    );
+    const description = boundedNonEmptyString(item.description, MAX_TOOL_DESCRIPTION_CHARS, "dynamic tool description");
     const inputSchema = record(item.inputSchema);
     if (!inputSchema || JSON.stringify(inputSchema).length > MAX_TOOL_SCHEMA_CHARS) {
       throw new Error("Invalid Codex voice dynamic tool schema");
@@ -264,65 +272,25 @@ function parseDynamicTools(value: unknown): CodexVoiceDynamicTool[] | undefined 
   });
 }
 
-function parseNonNegativeInt(value: unknown, max: number, label: string): number {
-  if (typeof value !== "number" || !Number.isSafeInteger(value) || value < 0 || value > max) {
-    throw new Error(`Invalid Codex voice ${label}`);
-  }
-  return value;
-}
-
 function parseVoiceEvents(value: unknown): CodexVoiceEvent[] {
-  if (!Array.isArray(value) || value.length > MAX_EVENTS_PER_POLL) {
-    throw new Error("Invalid Codex voice events");
-  }
+  if (!Array.isArray(value) || value.length > MAX_EVENTS_PER_POLL) throw new Error("Invalid Codex voice events");
   return value.map((entry) => {
-    const item = record(entry);
-    if (!item) throw new Error("Invalid Codex voice event");
-    const kind = item.kind;
-    if (typeof kind !== "string" || !(CODEX_VOICE_EVENT_KINDS as readonly string[]).includes(kind)) {
-      throw new Error("Invalid Codex voice event kind");
-    }
+    const item = requireVal(record(entry), "Invalid Codex voice event");
+    const kind = requireVal(eventKindDec(item.kind), "Invalid Codex voice event kind");
     const seq = parseNonNegativeInt(item.seq, Number.MAX_SAFE_INTEGER, "event seq");
     const text = boundedNonEmptyString(item.text, MAX_CONTEXT_TEXT_CHARS, "event text");
-    const itemId = item.itemId === undefined
-      ? undefined
-      : boundedNonEmptyString(item.itemId, MAX_ID_CHARS, "event itemId");
-    const tool = item.tool === undefined
-      ? undefined
-      : typeof item.tool === "string" && TOOL_NAME.test(item.tool)
-        ? item.tool
-        : (() => { throw new Error("Invalid Codex voice event tool"); })();
-    return {
-      seq,
-      kind: kind as CodexVoiceEventKind,
-      text,
-      ...(itemId !== undefined ? { itemId } : {}),
-      ...(tool !== undefined ? { tool } : {}),
-    };
+    const itemId = optVal(item.itemId, (v) => boundedNonEmptyString(v, MAX_ID_CHARS, "event itemId"));
+    const tool = optVal(item.tool, (v) => {
+      if (typeof v === "string" && TOOL_NAME.test(v)) return v;
+      throw new Error("Invalid Codex voice event tool");
+    });
+    return { seq, kind, text, ...(itemId !== undefined ? { itemId } : {}), ...(tool !== undefined ? { tool } : {}) };
   });
 }
 
-function parseVoiceName(value: unknown, label = "voice name"): string {
-  if (typeof value !== "string" || !VOICE_NAME.test(value)) {
-    throw new Error(`Invalid Codex ${label}`);
-  }
-  return value;
-}
-
 function parseVoiceCatalog(value: unknown): string[] {
-  if (!Array.isArray(value) || value.length > MAX_VOICE_CATALOG_ENTRIES) {
-    throw new Error("Invalid Codex voice catalog");
-  }
-  const seen = new Set<string>();
-  const voices: string[] = [];
-  for (const entry of value) {
-    const voice = parseVoiceName(entry);
-    if (!seen.has(voice)) {
-      seen.add(voice);
-      voices.push(voice);
-    }
-  }
-  return voices;
+  if (!Array.isArray(value) || value.length > MAX_VOICE_CATALOG_ENTRIES) throw new Error("Invalid Codex voice catalog");
+  return [...new Set(value.map((entry) => parseVoiceName(entry)))];
 }
 
 export function isCodexVoiceName(value: unknown): value is string {
@@ -331,13 +299,8 @@ export function isCodexVoiceName(value: unknown): value is string {
 
 export function parseCodexVoicePreference(value: unknown): CodexVoicePreference {
   const input = record(value);
-  if (!input || !("voice" in input)) {
-    throw new Error("Invalid Codex voice preference");
-  }
-  if (input.voice === null) {
-    return { voice: null };
-  }
-  return { voice: parseVoiceName(input.voice) };
+  if (!input || !("voice" in input)) throw new Error("Invalid Codex voice preference");
+  return { voice: input.voice === null ? null : parseVoiceName(input.voice) };
 }
 
 export function isCodexVoiceRequestId(value: unknown): value is string {
@@ -353,142 +316,79 @@ export function parseCodexVoiceRequest(value: unknown): CodexVoiceRequest {
   if (!input || !isCodexVoiceRequestId(input.requestId) || !isCodexVoiceSessionId(input.sessionId)) {
     throw new Error("Invalid Codex voice request identity");
   }
-  const action = input.action;
-  if (action === "start") {
-    const sdpOffer = boundedNonEmptyString(input.sdpOffer, MAX_SDP_CHARS, "sdpOffer");
-    const voice = input.voice === undefined
-      ? undefined
-      : typeof input.voice === "string" && VOICE_NAME.test(input.voice)
-        ? input.voice
-        : (() => { throw new Error("Invalid Codex voice name"); })();
-    const instructions = input.instructions === undefined
-      ? undefined
-      : boundedNonEmptyString(input.instructions, MAX_INSTRUCTIONS_CHARS, "instructions");
-    const brainInstructions = input.brainInstructions === undefined
-      ? undefined
-      : boundedNonEmptyString(input.brainInstructions, MAX_INSTRUCTIONS_CHARS, "brainInstructions");
-    const initialItems = parseInitialItems(input.initialItems);
-    const dynamicTools = parseDynamicTools(input.dynamicTools);
-    return {
-      requestId: input.requestId,
-      sessionId: input.sessionId,
-      action: "start",
-      sdpOffer,
-      ...(voice !== undefined ? { voice } : {}),
-      ...(instructions !== undefined ? { instructions } : {}),
-      ...(brainInstructions !== undefined ? { brainInstructions } : {}),
-      ...(initialItems !== undefined && initialItems.length > 0 ? { initialItems } : {}),
-      ...(dynamicTools !== undefined && dynamicTools.length > 0 ? { dynamicTools } : {}),
-    };
-  }
-  if (action === "append_context") {
-    return {
-      requestId: input.requestId,
-      sessionId: input.sessionId,
-      action: "append_context",
-      role: parseRole(input.role),
-      text: boundedNonEmptyString(input.text, MAX_CONTEXT_TEXT_CHARS, "text"),
-    };
-  }
-  if (action === "append_speech") {
-    return {
-      requestId: input.requestId,
-      sessionId: input.sessionId,
-      action: "append_speech",
-      text: boundedNonEmptyString(input.text, MAX_CONTEXT_TEXT_CHARS, "speech text"),
-    };
-  }
-  if (action === "tool_result") {
-    if (typeof input.success !== "boolean") {
-      throw new Error("Invalid Codex voice tool_result success");
+  const base = { requestId: input.requestId, sessionId: input.sessionId };
+  switch (input.action) {
+    case "start": {
+      const sdpOffer = boundedNonEmptyString(input.sdpOffer, MAX_SDP_CHARS, "sdpOffer");
+      const voice = optVal(input.voice, (v) => parseVoiceName(v));
+      const instructions = optVal(input.instructions, (v) => boundedNonEmptyString(v, MAX_INSTRUCTIONS_CHARS, "instructions"));
+      const brainInstructions = optVal(input.brainInstructions, (v) => boundedNonEmptyString(v, MAX_INSTRUCTIONS_CHARS, "brainInstructions"));
+      const initialItems = parseInitialItems(input.initialItems);
+      const dynamicTools = parseDynamicTools(input.dynamicTools);
+      return {
+        ...base,
+        action: "start",
+        sdpOffer,
+        ...(voice !== undefined ? { voice } : {}),
+        ...(instructions !== undefined ? { instructions } : {}),
+        ...(brainInstructions !== undefined ? { brainInstructions } : {}),
+        ...(initialItems?.length ? { initialItems } : {}),
+        ...(dynamicTools?.length ? { dynamicTools } : {}),
+      };
     }
-    return {
-      requestId: input.requestId,
-      sessionId: input.sessionId,
-      action: "tool_result",
-      callId: boundedNonEmptyString(input.callId, MAX_ID_CHARS, "callId"),
-      success: input.success,
-      text: boundedNonEmptyString(input.text, MAX_TOOL_RESULT_CHARS, "tool_result text"),
-    };
+    case "append_context":
+      return { ...base, action: "append_context", role: parseRole(input.role), text: boundedNonEmptyString(input.text, MAX_CONTEXT_TEXT_CHARS, "text") };
+    case "append_speech":
+      return { ...base, action: "append_speech", text: boundedNonEmptyString(input.text, MAX_CONTEXT_TEXT_CHARS, "speech text") };
+    case "tool_result": {
+      if (typeof input.success !== "boolean") throw new Error("Invalid Codex voice tool_result success");
+      return {
+        ...base,
+        action: "tool_result",
+        callId: boundedNonEmptyString(input.callId, MAX_ID_CHARS, "callId"),
+        success: input.success,
+        text: boundedNonEmptyString(input.text, MAX_TOOL_RESULT_CHARS, "tool_result text"),
+      };
+    }
+    case "poll_events": {
+      const afterSeq = parseNonNegativeInt(input.afterSeq ?? 0, Number.MAX_SAFE_INTEGER, "afterSeq");
+      const waitMs = optVal(input.waitMs, (v) => parseNonNegativeInt(v, MAX_POLL_WAIT_MS, "waitMs"));
+      return { ...base, action: "poll_events", afterSeq, ...(waitMs !== undefined ? { waitMs } : {}) };
+    }
+    case "list_voices":
+      return { ...base, action: "list_voices" };
+    case "stop":
+      return { ...base, action: "stop" };
+    default:
+      throw new Error("Invalid Codex voice action");
   }
-  if (action === "poll_events") {
-    const afterSeq = parseNonNegativeInt(input.afterSeq ?? 0, Number.MAX_SAFE_INTEGER, "afterSeq");
-    const waitMs = input.waitMs === undefined
-      ? undefined
-      : parseNonNegativeInt(input.waitMs, MAX_POLL_WAIT_MS, "waitMs");
-    return {
-      requestId: input.requestId,
-      sessionId: input.sessionId,
-      action: "poll_events",
-      afterSeq,
-      ...(waitMs !== undefined ? { waitMs } : {}),
-    };
-  }
-  if (action === "list_voices") {
-    return {
-      requestId: input.requestId,
-      sessionId: input.sessionId,
-      action: "list_voices",
-    };
-  }
-  if (action === "stop") {
-    return {
-      requestId: input.requestId,
-      sessionId: input.sessionId,
-      action: "stop",
-    };
-  }
-  throw new Error("Invalid Codex voice action");
 }
+
+const isSentVoiceAction = isOneOf(["append_context", "append_speech", "tool_result"] as const);
 
 export function parseCodexVoiceResult(
   value: unknown,
   expected?: Pick<CodexVoiceRequest, "sessionId" | "action">,
 ): CodexVoiceResult {
   const input = record(value);
-  if (!input || !isCodexVoiceSessionId(input.sessionId)) {
-    throw new Error("Invalid Codex voice result");
-  }
-  const action = input.action;
-  if (typeof action !== "string" || !(CODEX_VOICE_ACTIONS as readonly string[]).includes(action)) {
-    throw new Error("Invalid Codex voice result action");
-  }
+  if (!input || !isCodexVoiceSessionId(input.sessionId)) throw new Error("Invalid Codex voice result");
+  const action = requireVal(actionDec(input.action), "Invalid Codex voice result action");
   if (expected && (input.sessionId !== expected.sessionId || action !== expected.action)) {
     throw new Error("Codex voice result does not match the issued request");
   }
-  const status = input.status;
-  if (typeof status !== "string" || !(CODEX_VOICE_RESULT_STATUSES as readonly string[]).includes(status)) {
-    throw new Error("Invalid Codex voice result status");
-  }
-  const sdpAnswer = input.sdpAnswer === undefined
-    ? undefined
-    : boundedNonEmptyString(input.sdpAnswer, MAX_SDP_CHARS, "sdpAnswer");
-  const threadId = input.threadId === undefined
-    ? undefined
-    : boundedNonEmptyString(input.threadId, MAX_ID_CHARS, "threadId");
-  const realtimeSessionId = input.realtimeSessionId === undefined
-    ? undefined
-    : boundedNonEmptyString(input.realtimeSessionId, MAX_ID_CHARS, "realtimeSessionId");
-  const events = input.events === undefined ? undefined : parseVoiceEvents(input.events);
-  const nextSeq = input.nextSeq === undefined
-    ? undefined
-    : parseNonNegativeInt(input.nextSeq, Number.MAX_SAFE_INTEGER, "nextSeq");
-  const voices = input.voices === undefined ? undefined : parseVoiceCatalog(input.voices);
-  const defaultVoice = input.defaultVoice === undefined
-    ? undefined
-    : parseVoiceName(input.defaultVoice, "defaultVoice");
-  const error = input.error === undefined
-    ? undefined
-    : boundedNonEmptyString(input.error, MAX_ERROR_CHARS, "error");
+  const status = requireVal(statusDec(input.status), "Invalid Codex voice result status");
+  const sdpAnswer = optVal(input.sdpAnswer, (v) => boundedNonEmptyString(v, MAX_SDP_CHARS, "sdpAnswer"));
+  const threadId = optVal(input.threadId, (v) => boundedNonEmptyString(v, MAX_ID_CHARS, "threadId"));
+  const realtimeSessionId = optVal(input.realtimeSessionId, (v) => boundedNonEmptyString(v, MAX_ID_CHARS, "realtimeSessionId"));
+  const events = optVal(input.events, parseVoiceEvents);
+  const nextSeq = optVal(input.nextSeq, (v) => parseNonNegativeInt(v, Number.MAX_SAFE_INTEGER, "nextSeq"));
+  const voices = optVal(input.voices, parseVoiceCatalog);
+  const defaultVoice = optVal(input.defaultVoice, (v) => parseVoiceName(v, "defaultVoice"));
+  const error = optVal(input.error, (v) => boundedNonEmptyString(v, MAX_ERROR_CHARS, "error"));
   if (status === "ready" && (action !== "start" || !sdpAnswer)) {
     throw new Error("Ready Codex voice result requires start action and sdpAnswer");
   }
-  if (
-    status === "sent" &&
-    action !== "append_context" &&
-    action !== "append_speech" &&
-    action !== "tool_result"
-  ) {
+  if (status === "sent" && !isSentVoiceAction(action)) {
     throw new Error("Sent Codex voice result requires append_context, append_speech, or tool_result action");
   }
   if (status === "events" && (action !== "poll_events" || events === undefined || nextSeq === undefined)) {
@@ -497,16 +397,12 @@ export function parseCodexVoiceResult(
   if (status === "voices" && (action !== "list_voices" || voices === undefined)) {
     throw new Error("Voices Codex voice result requires list_voices action and voices");
   }
-  if (status === "stopped" && action !== "stop") {
-    throw new Error("Stopped Codex voice result requires stop action");
-  }
-  if (status === "failed" && !error) {
-    throw new Error("Failed Codex voice result requires error");
-  }
+  if (status === "stopped" && action !== "stop") throw new Error("Stopped Codex voice result requires stop action");
+  if (status === "failed" && !error) throw new Error("Failed Codex voice result requires error");
   return {
     sessionId: input.sessionId,
-    action: action as CodexVoiceAction,
-    status: status as CodexVoiceResultStatus,
+    action,
+    status,
     ...(sdpAnswer !== undefined ? { sdpAnswer } : {}),
     ...(threadId !== undefined ? { threadId } : {}),
     ...(realtimeSessionId !== undefined ? { realtimeSessionId } : {}),

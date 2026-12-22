@@ -1,6 +1,7 @@
 import { commentReplyOrderCmp, type CommentCrystallizeMode } from "@xmatrix/core-mbt";
 import { isAddressableAgentInstance, isLiveAgentStatus } from "./authority-foundation.js";
 import { summonMentions } from "./agent-invocation-selection.js";
+import { asRecord, bool, decodeRecord, oneOf, opt, str } from "./codec.js";
 import { pageReferenceToken } from "./page-markdown.js";
 
 export type InlineCommentStatus = "open" | "resolving" | "resolved";
@@ -161,32 +162,25 @@ export interface ChannelInlineCommentUpdateRequest {
   readonly finalForExecutionId?: string;
 }
 
-function asPlainRecord(raw: unknown): Record<string, unknown> | undefined {
-  return raw && typeof raw === "object" && !Array.isArray(raw)
-    ? (raw as Record<string, unknown>)
-    : undefined;
-}
-
-function optionalTrimmedString(raw: unknown, maxLen: number): string | undefined | null {
-  if (raw === undefined || raw === null) return undefined;
-  if (typeof raw !== "string") return null;
+const trimOptStr = (maxLen: number) => (raw: unknown): string | undefined => {
+  if (typeof raw !== "string") return undefined;
   const trimmed = raw.trim();
-  if (!trimmed) return undefined;
-  if (trimmed.length > maxLen) return null;
-  return trimmed;
-}
+  return trimmed.length <= maxLen ? trimmed : undefined;
+};
+const rawOptStr = (maxLen: number) => (raw: unknown): string | undefined =>
+  typeof raw === "string" && raw.length <= maxLen ? raw : undefined;
+const inlineStatusDec = oneOf(["open", "resolving", "resolved"] as const);
+const DELIVERY_FLAGS_SHAPE = {
+  launch: opt(bool),
+  wait: opt(bool),
+  finalForExecutionId: opt(trimOptStr(200), { nullish: true }),
+};
 
-function optionalRawString(raw: unknown, maxLen: number): string | undefined | null {
-  if (raw === undefined || raw === null) return undefined;
-  if (typeof raw !== "string") return null;
-  if (!raw.length) return undefined;
-  if (raw.length > maxLen) return null;
-  return raw;
-}
-
-function optionalBoolean(raw: unknown): boolean | undefined | null {
-  if (raw === undefined) return undefined;
-  return typeof raw === "boolean" ? raw : null;
+function stripEmpty<T extends Record<string, unknown>>(obj: T): T {
+  for (const key of Object.keys(obj)) {
+    if (obj[key] === "") delete obj[key];
+  }
+  return obj;
 }
 
 /**
@@ -215,80 +209,39 @@ export function compareInlineCommentReplyEntries(
   });
 }
 
-function parseOptionalDeliveryFlags(obj: Record<string, unknown>): {
-  readonly launch?: boolean;
-  readonly wait?: boolean;
-  readonly finalForExecutionId?: string;
-} | undefined {
-  const launch = optionalBoolean(obj.launch);
-  if (launch === null) return undefined;
-  const wait = optionalBoolean(obj.wait);
-  if (wait === null) return undefined;
-  const finalForExecutionId = optionalTrimmedString(obj.finalForExecutionId, 200);
-  if (finalForExecutionId === null) return undefined;
-  return {
-    ...(launch !== undefined ? { launch } : {}),
-    ...(wait !== undefined ? { wait } : {}),
-    ...(finalForExecutionId ? { finalForExecutionId } : {}),
-  };
-}
-
-function parseDeliveryBodyFields(obj: Record<string, unknown>): ChannelInlineCommentReplyRequest | undefined {
-  const body = optionalTrimmedString(obj.body, MAX_INLINE_COMMENT_BODY_CHARS);
-  if (!body) return undefined;
-  const flags = parseOptionalDeliveryFlags(obj);
-  return flags ? { body, ...flags } : undefined;
-}
-
 export function parseChannelInlineCommentCreateRequest(
   raw: unknown,
 ): ChannelInlineCommentCreateRequest | undefined {
-  const obj = asPlainRecord(raw);
-  if (!obj) return undefined;
-  const delivery = parseDeliveryBodyFields(obj);
-  if (!delivery) return undefined;
-  const targetMessageId = optionalTrimmedString(obj.targetMessageId, 200);
-  if (targetMessageId === null) return undefined;
-  const quote = optionalRawString(obj.quote, MAX_INLINE_COMMENT_QUOTE_CHARS * 4);
-  if (!quote || !quote.trim()) return undefined;
-  const contextBefore = optionalRawString(obj.contextBefore, MAX_INLINE_COMMENT_CONTEXT_CHARS);
-  if (contextBefore === null) return undefined;
-  const contextAfter = optionalRawString(obj.contextAfter, MAX_INLINE_COMMENT_CONTEXT_CHARS);
-  if (contextAfter === null) return undefined;
-  return {
-    ...(targetMessageId ? { targetMessageId } : {}),
-    quote,
-    ...(contextBefore ? { contextBefore } : {}),
-    ...(contextAfter ? { contextAfter } : {}),
-    ...delivery,
-  };
+  const parsed = decodeRecord(raw, {
+    targetMessageId: opt(trimOptStr(200), { nullish: true }),
+    quote: str(MAX_INLINE_COMMENT_QUOTE_CHARS * 4),
+    contextBefore: opt(rawOptStr(MAX_INLINE_COMMENT_CONTEXT_CHARS), { nullish: true }),
+    contextAfter: opt(rawOptStr(MAX_INLINE_COMMENT_CONTEXT_CHARS), { nullish: true }),
+    body: str(MAX_INLINE_COMMENT_BODY_CHARS, { trim: true, trimLen: true }),
+    ...DELIVERY_FLAGS_SHAPE,
+  });
+  return parsed && parsed.quote.trim() ? stripEmpty(parsed) : undefined;
 }
 
 export function parseChannelInlineCommentReplyRequest(
   raw: unknown,
 ): ChannelInlineCommentReplyRequest | undefined {
-  const obj = asPlainRecord(raw);
-  return obj ? parseDeliveryBodyFields(obj) : undefined;
+  const parsed = decodeRecord(raw, {
+    body: str(MAX_INLINE_COMMENT_BODY_CHARS, { trim: true, trimLen: true }),
+    ...DELIVERY_FLAGS_SHAPE,
+  });
+  return parsed ? stripEmpty(parsed) : undefined;
 }
 
 export function parseChannelInlineCommentUpdateRequest(
   raw: unknown,
 ): ChannelInlineCommentUpdateRequest | undefined {
-  const obj = asPlainRecord(raw);
-  if (!obj) return undefined;
-  const status = obj.status;
-  if (status !== "open" && status !== "resolving" && status !== "resolved") {
-    return undefined;
-  }
-  const note = optionalTrimmedString(obj.note, MAX_INLINE_COMMENT_BODY_CHARS);
-  if (note === null) return undefined;
-  const finalForExecutionId = optionalTrimmedString(obj.finalForExecutionId, 200);
-  if (finalForExecutionId === null) return undefined;
-  return {
-    status,
-    ...(note ? { note } : {}),
-    ...(finalForExecutionId ? { finalForExecutionId } : {}),
-  };
+  const parsed = decodeRecord(raw, {
+    status: inlineStatusDec,
+    note: opt(trimOptStr(MAX_INLINE_COMMENT_BODY_CHARS), { nullish: true }),
+    finalForExecutionId: opt(trimOptStr(200), { nullish: true }),
+  });
+  return parsed ? stripEmpty(parsed) : undefined;
 }
 
 export interface CommentResolverCandidate {
@@ -515,40 +468,25 @@ export function classifyCrystallizeTarget(rawTo?: string): ClassifiedCrystallize
   };
 }
 
-function parseCommonCrystallizeFields(
-  obj: Record<string, unknown>,
-): ChannelInlineCommentCrystallizeRequest | undefined {
-  const to = optionalTrimmedString(obj.to, 128);
-  if (to === null) return undefined;
-  if (to !== undefined && !classifyCrystallizeTarget(to).ok) return undefined;
-  const note = optionalTrimmedString(obj.note, MAX_INLINE_COMMENT_BODY_CHARS);
-  if (note === null) return undefined;
-  const flags = parseOptionalDeliveryFlags(obj);
-  if (!flags) return undefined;
-  return {
-    ...(to !== undefined ? { to } : {}),
-    ...(note !== undefined ? { note } : {}),
-    ...flags,
-  };
-}
-
 function parseCrystallizeBase(
   raw: unknown,
   opts?: { readonly disallowSelf?: boolean; readonly allowChannelId?: boolean },
 ): PageCommentCrystallizeRequest | undefined {
   if (raw === undefined || raw === null) return {};
-  const obj = asPlainRecord(raw);
-  if (!obj) return undefined;
-  const common = parseCommonCrystallizeFields(obj);
-  if (!common) return undefined;
-  if (opts?.disallowSelf && common.to) {
-    const classified = classifyCrystallizeTarget(common.to);
-    if (classified.ok && classified.mode === "self_crystallize") return undefined;
+  if (!asRecord(raw)) return undefined;
+  const parsed = decodeRecord(raw, {
+    to: opt(trimOptStr(128), { nullish: true }),
+    note: opt(trimOptStr(MAX_INLINE_COMMENT_BODY_CHARS), { nullish: true }),
+    ...DELIVERY_FLAGS_SHAPE,
+    ...(opts?.allowChannelId ? { channelId: opt(trimOptStr(200), { nullish: true }) } : {}),
+  });
+  if (!parsed) return undefined;
+  const cleaned = stripEmpty(parsed);
+  if (cleaned.to !== undefined) {
+    const classified = classifyCrystallizeTarget(cleaned.to);
+    if (!classified.ok || (opts?.disallowSelf && classified.mode === "self_crystallize")) return undefined;
   }
-  if (!opts?.allowChannelId) return common;
-  const channelId = optionalTrimmedString(obj.channelId, 200);
-  if (channelId === null) return undefined;
-  return channelId !== undefined ? { ...common, channelId } : common;
+  return cleaned;
 }
 
 export function parseChannelInlineCommentCrystallizeRequest(

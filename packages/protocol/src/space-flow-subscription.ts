@@ -14,6 +14,7 @@ import {
   BLOCK_QUIET_METADATA_KEY,
   type BlockFold,
 } from "./block-fold.js";
+import { asRecord as plainObject, oneOf, posInt, trimmedStr } from "./codec.js";
 import { PAGE_RESULT_KINDS, type PageResultKind } from "./pages.js";
 
 export const SPACE_FLOW_FEED_METADATA_KEY = "xmatrixSpaceFlowFeed" as const;
@@ -86,11 +87,6 @@ export function legacySpaceFlowFeedMessageId(channelId: string): string {
   return `${LEGACY_SPACE_FLOW_FEED_MESSAGE_PREFIX}${channelId.trim()}`;
 }
 
-function plainObject(candidate: unknown): Record<string, unknown> | undefined {
-  if (candidate === null || typeof candidate !== "object" || Array.isArray(candidate)) return undefined;
-  return candidate as Record<string, unknown>;
-}
-
 function compactFieldText(candidate: unknown, limit: number): string | undefined {
   if (typeof candidate !== "string") return undefined;
   const trimmed = candidate.replace(/\s+/gu, " ").trim();
@@ -98,9 +94,9 @@ function compactFieldText(candidate: unknown, limit: number): string | undefined
   return trimmed.length <= limit ? trimmed : `${trimmed.slice(0, limit - 1)}…`;
 }
 
-function isoField(candidate: unknown): string | undefined {
-  return typeof candidate === "string" && candidate.trim() ? candidate.trim() : undefined;
-}
+const isoField = trimmedStr();
+const flowEventKindDec = oneOf<readonly SpaceFlowFeedEventKind[]>(["created", "summary", "renamed"]);
+const pageResultKindDec = oneOf(PAGE_RESULT_KINDS);
 
 function wakeCooldownElapsed(lastWokeAt: string | undefined, at: string, cooldownMs: number): boolean {
   const effectiveCooldown = Number.isFinite(cooldownMs) && cooldownMs > 0 ? cooldownMs : 0;
@@ -148,18 +144,10 @@ function parseSpaceFlowFeedItem(value: unknown): SpaceFlowFeedItem | undefined {
   const channelId = compactFieldText(raw.channelId, 200);
   const name = compactFieldText(raw.name, 200);
   const at = isoField(raw.at);
-  const kind = raw.kind === "created" || raw.kind === "summary" || raw.kind === "renamed"
-    ? raw.kind
-    : undefined;
+  const kind = flowEventKindDec(raw.kind);
   if (!channelId || !name || !at || !kind) return undefined;
   const summary = compactFieldText(raw.summary, 400);
-  return {
-    channelId,
-    name,
-    ...(summary ? { summary } : {}),
-    kind,
-    at,
-  };
+  return { channelId, name, ...(summary ? { summary } : {}), kind, at };
 }
 
 function buildSpacePageFeedItem(fields: {
@@ -174,9 +162,7 @@ function buildSpacePageFeedItem(fields: {
   at: string;
 }): SpacePageFeedItem {
   const summary = compactFieldText(fields.summary, 400);
-  const resultKind = typeof fields.resultKind === "string" && PAGE_RESULT_KINDS.includes(fields.resultKind as PageResultKind)
-    ? fields.resultKind as PageResultKind
-    : undefined;
+  const resultKind = pageResultKindDec(fields.resultKind);
   const resultText = compactFieldText(fields.resultText, 260);
   const blockId = compactFieldText(fields.blockId, 200);
   const blockTitle = compactFieldText(fields.blockTitle, 200);
@@ -198,21 +184,12 @@ function parseSpacePageFeedItem(value: unknown): SpacePageFeedItem | undefined {
   if (!raw) return undefined;
   const pageId = compactFieldText(raw.pageId, 200);
   const title = compactFieldText(raw.title, 200);
-  const revision = typeof raw.revision === "number" && Number.isSafeInteger(raw.revision) && raw.revision >= 1
-    ? raw.revision
-    : undefined;
+  const revision = posInt(raw.revision);
   const at = isoField(raw.at);
   if (!pageId || !title || !revision || !at) return undefined;
   return buildSpacePageFeedItem({
-    pageId,
-    title,
-    revision,
-    summary: raw.summary,
-    resultKind: raw.resultKind,
-    resultText: raw.resultText,
-    blockId: raw.blockId,
-    blockTitle: raw.blockTitle,
-    at,
+    pageId, title, revision, summary: raw.summary, resultKind: raw.resultKind,
+    resultText: raw.resultText, blockId: raw.blockId, blockTitle: raw.blockTitle, at,
   });
 }
 
@@ -312,91 +289,67 @@ function formatSpacePageFeedLine(item: SpacePageFeedItem): string {
   return detail ? `${label} — ${tag}${detail}` : label;
 }
 
-export function spaceFlowFeedBlockFold(fact: SpaceFlowFeedFact): BlockFold {
+function buildSpaceFeedBlockFold<TItem>(
+  label: string,
+  emptySummary: string,
+  fact: { readonly updatedAt: string; readonly latest?: TItem; readonly items: readonly TItem[] },
+  detailOf: (latest: TItem) => string,
+): BlockFold {
   const latest = fact.latest ?? fact.items[0];
-  if (!latest) {
-    return {
-      defaultCollapsed: true,
-      kind: "source",
-      summary: "Space Flows · 实时监听公开 Flow 动态（暂无更新）",
-      updatedAt: fact.updatedAt,
-    };
-  }
-  const detail = latest.summary
-    ? `${latest.name} — ${latest.summary}`
-    : latest.kind === "created"
-      ? `${latest.name}（新建）`
-      : latest.name;
-  const rawSummary = `Space Flows · ${detail}（${fact.items.length} 条动态）`;
-  const summary = compactFieldText(rawSummary, 160) ?? "Space Flows · 实时动态源";
-  return {
-    defaultCollapsed: true,
-    kind: "source",
-    summary,
-    updatedAt: fact.updatedAt,
-  };
+  const summary = latest
+    ? compactFieldText(`${label} · ${detailOf(latest)}（${fact.items.length} 条动态）`, 160) ?? `${label} · 实时动态源`
+    : emptySummary;
+  return { defaultCollapsed: true, kind: "source", summary, updatedAt: fact.updatedAt };
 }
 
-export function spacePageFeedBlockFold(fact: SpacePageFeedFact): BlockFold {
-  const latest = fact.latest ?? fact.items[0];
-  if (!latest) {
-    return {
-      defaultCollapsed: true,
-      kind: "source",
-      summary: "Space Pages · 实时监听公开 Memory 动态（暂无更新）",
-      updatedAt: fact.updatedAt,
-    };
-  }
-  const detail = latest.resultText
-    ? `${latest.title} — ${latest.resultKind ? `[${latest.resultKind}] ` : ""}${latest.resultText}`
-    : latest.summary
-      ? `${latest.title} — ${latest.summary}`
-      : latest.title;
-  const rawSummary = `Space Pages · ${detail}（${fact.items.length} 条动态）`;
-  const summary = compactFieldText(rawSummary, 160) ?? "Space Pages · 实时动态源";
-  return {
-    defaultCollapsed: true,
-    kind: "source",
-    summary,
-    updatedAt: fact.updatedAt,
-  };
-}
+export const spaceFlowFeedBlockFold = (fact: SpaceFlowFeedFact): BlockFold =>
+  buildSpaceFeedBlockFold("Space Flows", "Space Flows · 实时监听公开 Flow 动态（暂无更新）", fact, (latest) =>
+    latest.summary ? `${latest.name} — ${latest.summary}` : latest.kind === "created" ? `${latest.name}（新建）` : latest.name);
 
-function spaceFlowFeedAppMetadata(fact: SpaceFlowFeedFact): Record<string, unknown> {
-  return {
-    [SPACE_FLOW_FEED_METADATA_KEY]: fact,
-    [BLOCK_FOLD_METADATA_KEY]: spaceFlowFeedBlockFold(fact),
-    [BLOCK_QUIET_METADATA_KEY]: true,
-  };
-}
+export const spacePageFeedBlockFold = (fact: SpacePageFeedFact): BlockFold =>
+  buildSpaceFeedBlockFold("Space Pages", "Space Pages · 实时监听公开 Memory 动态（暂无更新）", fact, (latest) =>
+    latest.resultText
+      ? `${latest.title} — ${latest.resultKind ? `[${latest.resultKind}] ` : ""}${latest.resultText}`
+      : latest.summary ? `${latest.title} — ${latest.summary}` : latest.title);
 
-function spacePageFeedAppMetadata(fact: SpacePageFeedFact): Record<string, unknown> {
-  return {
-    [SPACE_PAGE_FEED_METADATA_KEY]: fact,
-    [BLOCK_FOLD_METADATA_KEY]: spacePageFeedBlockFold(fact),
-    [BLOCK_QUIET_METADATA_KEY]: true,
-  };
-}
+const spaceFlowFeedAppMetadata = (fact: SpaceFlowFeedFact): Record<string, unknown> => ({
+  [SPACE_FLOW_FEED_METADATA_KEY]: fact,
+  [BLOCK_FOLD_METADATA_KEY]: spaceFlowFeedBlockFold(fact),
+  [BLOCK_QUIET_METADATA_KEY]: true,
+});
 
-export function formatSpaceFlowFeedBody(fact: SpaceFlowFeedFact): string {
-  if (fact.items.length === 0) {
-    return "Space Flows 实时推送已开启（监听本 Space 所有公开 Flow 的新建与摘要更新）。";
-  }
+const spacePageFeedAppMetadata = (fact: SpacePageFeedFact): Record<string, unknown> => ({
+  [SPACE_PAGE_FEED_METADATA_KEY]: fact,
+  [BLOCK_FOLD_METADATA_KEY]: spacePageFeedBlockFold(fact),
+  [BLOCK_QUIET_METADATA_KEY]: true,
+});
+
+function formatSpaceFeedBody<TItem>(
+  label: string,
+  emptyLine: string,
+  fact: { readonly latest?: TItem; readonly items: readonly TItem[] },
+  formatLine: (item: TItem) => string,
+): string {
+  if (fact.items.length === 0) return emptyLine;
   const latest = fact.latest ?? fact.items[0]!;
-  const header = `Space Flows 实时推送 · 最新：${formatSpaceFlowFeedLine(latest)}`;
-  const lines = fact.items.map((item) => `- ${formatSpaceFlowFeedLine(item)}`);
-  return [header, ...lines].join("\n");
+  return [`${label} 实时推送 · 最新：${formatLine(latest)}`, ...fact.items.map((item) => `- ${formatLine(item)}`)].join("\n");
 }
 
-export function formatSpacePageFeedBody(fact: SpacePageFeedFact): string {
-  if (fact.items.length === 0) {
-    return "Space Pages 实时推送已开启（监听本 Space 所有公开 Memory 页面的摘要与结果更新）。";
-  }
-  const latest = fact.latest ?? fact.items[0]!;
-  const header = `Space Pages 实时推送 · 最新：${formatSpacePageFeedLine(latest)}`;
-  const lines = fact.items.map((item) => `- ${formatSpacePageFeedLine(item)}`);
-  return [header, ...lines].join("\n");
-}
+export const formatSpaceFlowFeedBody = (fact: SpaceFlowFeedFact): string =>
+  formatSpaceFeedBody(
+    "Space Flows",
+    "Space Flows 实时推送已开启（监听本 Space 所有公开 Flow 的新建与摘要更新）。",
+    fact,
+    formatSpaceFlowFeedLine,
+  );
+
+export const formatSpacePageFeedBody = (fact: SpacePageFeedFact): string =>
+  formatSpaceFeedBody(
+    "Space Pages",
+    "Space Pages 实时推送已开启（监听本 Space 所有公开 Memory 页面的摘要与结果更新）。",
+    fact,
+    formatSpacePageFeedLine,
+  );
 
 function dedupeItems<T>(existing: readonly T[], seeded: readonly T[], keyOf: (item: T) => string, max: number): T[] {
   const deduped: T[] = [];

@@ -281,6 +281,41 @@ export function githubRequiredCapabilities(
   return [...result];
 }
 
+const GITHUB_CAPABILITIES: readonly (readonly [string, string, string, string])[] = [
+  ["github.metadata.read", "Read code and repository metadata", "Resolve repositories and receive commit push updates without exposing installation tokens.", "metadata:read"],
+  ["github.contents.read", "Read repository contents", "Clone and fetch repository code with a short-lived, repository-scoped installation token.", "contents:read"],
+  ["github.contents.write", "Write repository contents", "Push branches with a short-lived, repository-scoped installation token.", "contents:write"],
+  ["github.issues.read", "Read issues", "Import GitHub issue details and receive issue comment updates.", "issues:read"],
+  ["github.issues.write", "Write issues", "Create approved GitHub issues and comments.", "issues:write"],
+  ["github.pull_requests.read", "Read pull requests", "Import pull request metadata and receive pull request review updates.", "pull_requests:read"],
+  ["github.pull_requests.write", "Write pull request comments", "Create approved comments on GitHub pull requests.", "pull_requests:write"],
+  ["github.checks.read", "Read checks", "Read check run and check suite status for subscribed pull requests.", "checks:read"],
+  ["github.checks.write", "Write checks", "Report agent review outcomes as check runs so a protected branch can require them.", "checks:write"],
+  ["github.code_scanning.read", "Read code scanning alerts", "Receive code scanning alert changes in subscribed channels.", "security_events:read"],
+  ["github.actions.write", "Run GitHub Actions workflows", "Rerun failed jobs or dispatch a named workflow with bounded typed inputs.", "actions:write"],
+  ["github.workflows.write", "Write workflow definitions", "Push changes to .github/workflows, which GitHub gates behind its own permission.", "workflows:write"],
+];
+
+const GITHUB_ACTIONS: readonly (readonly [
+  id: string,
+  effect: "read" | "write" | undefined,
+  label: string,
+  description: string,
+  arg: CommandCompletionArgumentSchema,
+  requiredCapabilities?: string[],
+])[] = [
+  ["subscribe", "read", "Subscribe repository, issue, or PR", "Link the current channel or thread to repository-wide commit, issue, and pull request updates, or to one issue or PR. Use all for every repository feature; each feature requires its matching read access. Add except:<login> to leave out one account's issues, pull requests and actions.", GITHUB_ORGANIZATION_REPOSITORY_ARGUMENT],
+  ["unsubscribe", undefined, "Unsubscribe repository, issue, or PR", "Remove the current channel or thread subscription for a GitHub repository, issue, or PR, remove selected features, or use all to remove every repository feature.", GITHUB_ORGANIZATION_REPOSITORY_ARGUMENT],
+  ["comment", "write", "Comment on issue or PR", "Create a GitHub issue or pull request timeline comment.", GITHUB_ORGANIZATION_REPOSITORY_REF_ARGUMENT],
+  ["create_issue", "write", "Create issue", "Create a GitHub issue in a configured repository.", GITHUB_ORGANIZATION_REPOSITORY_ARGUMENT],
+  ["close_issue", "write", "Close issue or PR", "Close a GitHub issue or pull request.", GITHUB_ORGANIZATION_REPOSITORY_REF_ARGUMENT],
+  ["reopen_issue", "write", "Reopen issue or PR", "Reopen a GitHub issue or pull request.", GITHUB_ORGANIZATION_REPOSITORY_REF_ARGUMENT],
+  ["review", "write", "Review pull request", "Submit a GitHub pull request review.", GITHUB_ORGANIZATION_REPOSITORY_REF_ARGUMENT],
+  ["merge", "write", "Merge pull request", "Merge a GitHub pull request with the connected GitHub App.", GITHUB_ORGANIZATION_REPOSITORY_REF_ARGUMENT],
+  ["rerun_failed_jobs", "write", "Rerun failed workflow jobs", "Rerun only failed jobs in a numeric GitHub Actions run. Requires the GitHub App's Actions write permission.", GITHUB_ORGANIZATION_REPOSITORY_REF_ARGUMENT, ["github.actions.write"]],
+  ["dispatch_workflow", "write", "Dispatch workflow", "Dispatch a named workflow at an explicit ref with optional bounded JSON inputs. Requires the GitHub App's Actions write permission.", GITHUB_ORGANIZATION_REPOSITORY_REF_ARGUMENT, ["github.actions.write"]],
+];
+
 export const APP_CONNECTOR_PROVIDER_MANIFESTS: AppConnectorProviderManifest[] = [
   {
     id: "github",
@@ -290,243 +325,24 @@ export const APP_CONNECTOR_PROVIDER_MANIFESTS: AppConnectorProviderManifest[] = 
     description: "Route repository commits, issues, pull requests, checks, code scanning alerts, and release events into xMatrix channels.",
     auth: {
       type: "oauth",
-      scopes: [
-        "metadata:read",
-        "contents:read",
-        "contents:write",
-        "issues:read",
-        "issues:write",
-        "pull_requests:read",
-        "pull_requests:write",
-        "checks:read",
-        "checks:write",
-        "security_events:read",
-        "actions:write",
-        "workflows:write",
-      ],
-      secretRefs: [
-        "GITHUB_APP_ID",
-        "GITHUB_APP_CLIENT_ID",
-        "GITHUB_APP_CLIENT_SECRET",
-        "GITHUB_APP_PRIVATE_KEY",
-        "GITHUB_WEBHOOK_SECRET",
-      ],
-      capabilities: [
-        {
-          id: "github.metadata.read",
-          label: "Read code and repository metadata",
-          description: "Resolve repositories and receive commit push updates without exposing installation tokens.",
-          scopes: ["metadata:read"],
-        },
-        {
-          id: "github.contents.read",
-          label: "Read repository contents",
-          description: "Clone and fetch repository code with a short-lived, repository-scoped installation token.",
-          scopes: ["contents:read"],
-        },
-        {
-          id: "github.contents.write",
-          label: "Write repository contents",
-          description: "Push branches with a short-lived, repository-scoped installation token.",
-          scopes: ["contents:write"],
-        },
-        {
-          id: "github.issues.read",
-          label: "Read issues",
-          description: "Import GitHub issue details and receive issue comment updates.",
-          scopes: ["issues:read"],
-        },
-        {
-          id: "github.issues.write",
-          label: "Write issues",
-          description: "Create approved GitHub issues and comments.",
-          scopes: ["issues:write"],
-        },
-        {
-          id: "github.pull_requests.read",
-          label: "Read pull requests",
-          description: "Import pull request metadata and receive pull request review updates.",
-          scopes: ["pull_requests:read"],
-        },
-        {
-          id: "github.pull_requests.write",
-          label: "Write pull request comments",
-          description: "Create approved comments on GitHub pull requests.",
-          scopes: ["pull_requests:write"],
-        },
-        {
-          id: "github.checks.read",
-          label: "Read checks",
-          description: "Read check run and check suite status for subscribed pull requests.",
-          scopes: ["checks:read"],
-        },
-        {
-          id: "github.checks.write",
-          label: "Write checks",
-          description: "Report agent review outcomes as check runs so a protected branch can require them.",
-          scopes: ["checks:write"],
-        },
-        {
-          id: "github.code_scanning.read",
-          label: "Read code scanning alerts",
-          description: "Receive code scanning alert changes in subscribed channels.",
-          scopes: ["security_events:read"],
-        },
-        {
-          id: "github.actions.write",
-          label: "Run GitHub Actions workflows",
-          description: "Rerun failed jobs or dispatch a named workflow with bounded typed inputs.",
-          scopes: ["actions:write"],
-        },
-        {
-          id: "github.workflows.write",
-          label: "Write workflow definitions",
-          description: "Push changes to .github/workflows, which GitHub gates behind its own permission.",
-          scopes: ["workflows:write"],
-        },
-      ],
+      scopes: GITHUB_CAPABILITIES.map(([, , , scope]) => scope),
+      secretRefs: ["GITHUB_APP_ID", "GITHUB_APP_CLIENT_ID", "GITHUB_APP_CLIENT_SECRET", "GITHUB_APP_PRIVATE_KEY", "GITHUB_WEBHOOK_SECRET"],
+      capabilities: GITHUB_CAPABILITIES.map(([id, label, description, scope]) => ({ id, label, description, scopes: [scope] })),
     },
     connectionMetadata: [
-      {
-        id: "repository",
-        label: "Default repository",
-        description: "Repository used to resolve short issue references like #42.",
-        placeholder: "owner/repo",
-        pattern: "^[A-Za-z0-9_.-]+/[A-Za-z0-9_.-]+$",
-      },
-      {
-        id: "installationId",
-        label: "Installation reference",
-        description: "Most recent opaque GitHub App installation reference (legacy single-value). Prefer installationIds.",
-        placeholder: "github-installation-ref",
-      },
-      {
-        id: "installationIds",
-        label: "Installation references",
-        description: "Bounded list of GitHub App installation ids (one User/Org account each). Not a comma-encoded string.",
-        placeholder: "installation-id",
-        pattern: "^[A-Za-z0-9_-]+$",
-        valueType: "string-list",
-        maxItems: 32,
-        itemMaxLength: 80,
-      },
-      {
-        id: "actionsWorkflowIds",
-        label: "Allowed workflow ids",
-        description: "Workflow file names or numeric ids that the dispatch action may invoke.",
-        placeholder: "release-request.yml",
-        pattern: "^(?:[1-9][0-9]*|[A-Za-z0-9_.-]+\\.ya?ml)$",
-        valueType: "string-list",
-        maxItems: 32,
-        itemMaxLength: 128,
-      },
+      { id: "repository", label: "Default repository", description: "Repository used to resolve short issue references like #42.", placeholder: "owner/repo", pattern: "^[A-Za-z0-9_.-]+/[A-Za-z0-9_.-]+$" },
+      { id: "installationId", label: "Installation reference", description: "Most recent opaque GitHub App installation reference (legacy single-value). Prefer installationIds.", placeholder: "github-installation-ref" },
+      { id: "installationIds", label: "Installation references", description: "Bounded list of GitHub App installation ids (one User/Org account each). Not a comma-encoded string.", placeholder: "installation-id", pattern: "^[A-Za-z0-9_-]+$", valueType: "string-list", maxItems: 32, itemMaxLength: 80 },
+      { id: "actionsWorkflowIds", label: "Allowed workflow ids", description: "Workflow file names or numeric ids that the dispatch action may invoke.", placeholder: "release-request.yml", pattern: "^(?:[1-9][0-9]*|[A-Za-z0-9_.-]+\\.ya?ml)$", valueType: "string-list", maxItems: 32, itemMaxLength: 128 },
     ],
-    actions: [
-      {
-        id: "subscribe",
-        /* Imports GitHub content into the Channel; repository read access and
-           current Channel access are still required. */
-        effect: "read",
-        label: "Subscribe repository, issue, or PR",
-        description: "Link the current channel or thread to repository-wide commit, issue, and pull request updates, or to one issue or PR. Use all for every repository feature; each feature requires its matching read access. Add except:<login> to leave out one account's issues, pull requests and actions.",
-        completion: {
-          trailingDelimiter: ":",
-          arguments: GITHUB_ORGANIZATION_REPOSITORY_ARGUMENT,
-        },
-      },
-      {
-        id: "unsubscribe",
-        label: "Unsubscribe repository, issue, or PR",
-        description: "Remove the current channel or thread subscription for a GitHub repository, issue, or PR, remove selected features, or use all to remove every repository feature.",
-        completion: {
-          trailingDelimiter: ":",
-          arguments: GITHUB_ORGANIZATION_REPOSITORY_ARGUMENT,
-        },
-      },
-      {
-        id: "comment",
-        effect: "write",
-        label: "Comment on issue or PR",
-        description: "Create a GitHub issue or pull request timeline comment.",
-        completion: {
-          trailingDelimiter: ":",
-          arguments: GITHUB_ORGANIZATION_REPOSITORY_REF_ARGUMENT,
-        },
-      },
-      {
-        id: "create_issue",
-        effect: "write",
-        label: "Create issue",
-        description: "Create a GitHub issue in a configured repository.",
-        completion: {
-          trailingDelimiter: ":",
-          arguments: GITHUB_ORGANIZATION_REPOSITORY_ARGUMENT,
-        },
-      },
-      {
-        id: "close_issue",
-        effect: "write",
-        label: "Close issue or PR",
-        description: "Close a GitHub issue or pull request.",
-        completion: {
-          trailingDelimiter: ":",
-          arguments: GITHUB_ORGANIZATION_REPOSITORY_REF_ARGUMENT,
-        },
-      },
-      {
-        id: "reopen_issue",
-        effect: "write",
-        label: "Reopen issue or PR",
-        description: "Reopen a GitHub issue or pull request.",
-        completion: {
-          trailingDelimiter: ":",
-          arguments: GITHUB_ORGANIZATION_REPOSITORY_REF_ARGUMENT,
-        },
-      },
-      {
-        id: "review",
-        effect: "write",
-        label: "Review pull request",
-        description: "Submit a GitHub pull request review.",
-        completion: {
-          trailingDelimiter: ":",
-          arguments: GITHUB_ORGANIZATION_REPOSITORY_REF_ARGUMENT,
-        },
-      },
-      {
-        id: "merge",
-        effect: "write",
-        label: "Merge pull request",
-        description: "Merge a GitHub pull request with the connected GitHub App.",
-        completion: {
-          trailingDelimiter: ":",
-          arguments: GITHUB_ORGANIZATION_REPOSITORY_REF_ARGUMENT,
-        },
-      },
-      {
-        id: "rerun_failed_jobs",
-        effect: "write",
-        label: "Rerun failed workflow jobs",
-        description: "Rerun only failed jobs in a numeric GitHub Actions run. Requires the GitHub App's Actions write permission.",
-        requiredCapabilities: ["github.actions.write"],
-        completion: {
-          trailingDelimiter: ":",
-          arguments: GITHUB_ORGANIZATION_REPOSITORY_REF_ARGUMENT,
-        },
-      },
-      {
-        id: "dispatch_workflow",
-        effect: "write",
-        label: "Dispatch workflow",
-        description: "Dispatch a named workflow at an explicit ref with optional bounded JSON inputs. Requires the GitHub App's Actions write permission.",
-        requiredCapabilities: ["github.actions.write"],
-        completion: {
-          trailingDelimiter: ":",
-          arguments: GITHUB_ORGANIZATION_REPOSITORY_REF_ARGUMENT,
-        },
-      },
-
-    ],
+    actions: GITHUB_ACTIONS.map(([id, effect, label, description, args, requiredCapabilities]) => ({
+      id,
+      ...(effect ? { effect } : {}),
+      label,
+      description,
+      ...(requiredCapabilities ? { requiredCapabilities } : {}),
+      completion: { trailingDelimiter: ":", arguments: args },
+    })),
   },
   ...EVENT_CONNECTOR_MANIFESTS,
 ];

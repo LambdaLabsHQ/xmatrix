@@ -1,5 +1,6 @@
 import { extractNotionIdFromUrl, normalizeNotionId, safeNotionPageTitle, type NotionSyncDiscoveredChild } from "./notion-migration.js";
 import { isPlainRecord } from "./plain-record.js";
+import { escapeTableCell, formatMarkdownTable } from "./workspace-import-core.js";
 
 /**
  * Pure converter from Notion REST API JSON objects (rich text, nested blocks,
@@ -151,10 +152,6 @@ export function notionRichTextToMarkdown(
     .join("");
 }
 
-function escapeCell(value: string): string {
-  return value.replace(/\r?\n/gu, "<br>").replace(/[\\|]/gu, "\\$&").trim();
-}
-
 /** Formats a single Notion page property value for Markdown display or database tables. */
 export function formatNotionPropertyValue(
   rawProp: unknown,
@@ -162,72 +159,46 @@ export function formatNotionPropertyValue(
 ): string {
   const prop = rec(rawProp);
   const type = str(prop.type);
+  const arrJoin = (list: unknown, map: (item: unknown) => string) =>
+    Array.isArray(list) ? list.map(map).filter(Boolean).join(", ") : "";
   switch (type) {
-    case "title":
-      return notionRichTextPlain(prop.title).trim();
-    case "rich_text":
-      return notionRichTextToMarkdown(prop.rich_text, pageIdByNotionId).trim();
-    case "number":
-      return typeof prop.number === "number" ? String(prop.number) : "";
+    case "title": return notionRichTextPlain(prop.title).trim();
+    case "rich_text": return notionRichTextToMarkdown(prop.rich_text, pageIdByNotionId).trim();
+    case "number": return typeof prop.number === "number" ? String(prop.number) : "";
     case "select":
-      return str(rec(prop.select).name);
     case "status":
-      return str(rec(prop.status).name);
-    case "multi_select":
-      return Array.isArray(prop.multi_select)
-        ? prop.multi_select.map((opt) => str(rec(opt).name)).filter(Boolean).join(", ")
-        : "";
+    case "created_by":
+    case "last_edited_by": return str(rec(prop[type]).name);
+    case "multi_select": return arrJoin(prop.multi_select, (opt) => str(rec(opt).name));
     case "date": {
       const d = rec(prop.date);
       const start = str(d.start);
       const end = str(d.end);
       return end ? `${start} → ${end}` : start;
     }
-    case "checkbox":
-      return prop.checkbox === true ? "Yes" : "No";
+    case "checkbox": return prop.checkbox === true ? "Yes" : "No";
     case "url": {
       const u = str(prop.url);
       return u ? `[${u}](${u})` : "";
     }
     case "email":
-      return str(prop.email);
     case "phone_number":
-      return str(prop.phone_number);
-    case "people":
-      return Array.isArray(prop.people)
-        ? prop.people.map((u) => str(rec(u).name) || str(rec(u).id)).filter(Boolean).join(", ")
-        : "";
-    case "relation":
-      return Array.isArray(prop.relation)
-        ? prop.relation
-            .map((rel) => {
-              const id = normalizeNotionId(str(rec(rel).id));
-              const mapped = id ? pageIdByNotionId.get(id) : undefined;
-              return mapped ? `page:${mapped}` : id ?? "";
-            })
-            .filter(Boolean)
-            .join(", ")
-        : "";
-    case "files":
-      return Array.isArray(prop.files)
-        ? prop.files
-            .map((f) => {
-              const file = rec(f);
-              const name = str(file.name) || "file";
-              const url = str(rec(file.external).url) || str(rec(file.file).url);
-              return url ? `[${name}](${url})` : name;
-            })
-            .filter(Boolean)
-            .join(", ")
-        : "";
     case "created_time":
-      return str(prop.created_time);
-    case "last_edited_time":
-      return str(prop.last_edited_time);
-    case "created_by":
-      return str(rec(prop.created_by).name);
-    case "last_edited_by":
-      return str(rec(prop.last_edited_by).name);
+    case "last_edited_time": return str(prop[type]);
+    case "people": return arrJoin(prop.people, (u) => str(rec(u).name) || str(rec(u).id));
+    case "relation":
+      return arrJoin(prop.relation, (rel) => {
+        const id = normalizeNotionId(str(rec(rel).id));
+        const mapped = id ? pageIdByNotionId.get(id) : undefined;
+        return mapped ? `page:${mapped}` : id ?? "";
+      });
+    case "files":
+      return arrJoin(prop.files, (f) => {
+        const file = rec(f);
+        const name = str(file.name) || "file";
+        const url = str(rec(file.external).url) || str(rec(file.file).url);
+        return url ? `[${name}](${url})` : name;
+      });
     case "unique_id": {
       const uid = rec(prop.unique_id);
       const prefix = str(uid.prefix);
@@ -248,13 +219,10 @@ export function formatNotionPropertyValue(
       const rt = str(r.type);
       if (rt === "number") return typeof r.number === "number" ? String(r.number) : "";
       if (rt === "date") return str(rec(r.date).start);
-      if (rt === "array" && Array.isArray(r.array)) {
-        return r.array.map((item) => formatNotionPropertyValue(item, pageIdByNotionId)).filter(Boolean).join(", ");
-      }
+      if (rt === "array") return arrJoin(r.array, (item) => formatNotionPropertyValue(item, pageIdByNotionId));
       return "";
     }
-    default:
-      return "";
+    default: return "";
   }
 }
 
@@ -295,23 +263,17 @@ export function notionDatabaseToMarkdown(
     return parts.join("\n\n");
   }
 
-  const lines = [
-    `| ${orderedColumns.map(escapeCell).join(" | ")} |`,
-    `| ${orderedColumns.map(() => "---").join(" | ")} |`,
-  ];
-  for (const row of rows) {
+  const bodyRows = rows.map((row) => {
     const rowNotionId = normalizeNotionId(str(row.id));
     const rowXmatrixId = rowNotionId ? pageIdByNotionId.get(rowNotionId) : undefined;
     const rowProps = rec(row.properties);
-    const cells = orderedColumns.map((col, idx) => {
-      if (idx === 0 && rowXmatrixId) {
-        return `page:${rowXmatrixId}`;
-      }
-      return escapeCell(formatNotionPropertyValue(rowProps[col], pageIdByNotionId));
-    });
-    lines.push(`| ${cells.join(" | ")} |`);
-  }
-  parts.push(lines.join("\n"));
+    return orderedColumns.map((col, idx) =>
+      idx === 0 && rowXmatrixId
+        ? `page:${rowXmatrixId}`
+        : escapeTableCell(formatNotionPropertyValue(rowProps[col], pageIdByNotionId)),
+    );
+  });
+  parts.push(formatMarkdownTable(orderedColumns.map(escapeTableCell), bodyRows));
   return parts.join("\n\n");
 }
 
@@ -442,18 +404,13 @@ export function notionBlocksToMarkdown(
             const matrix = tableRows.map((row) => {
               const cells = rec(row.table_row).cells;
               return Array.isArray(cells)
-                ? cells.map((cell) => escapeCell(notionRichTextToMarkdown(cell, options.pageIdByNotionId)))
+                ? cells.map((cell) => escapeTableCell(notionRichTextToMarkdown(cell, options.pageIdByNotionId)))
                 : [];
             });
             const colCount = Math.max(1, ...matrix.map((r) => r.length));
-            const normalizeRow = (r: string[]) =>
-              Array.from({ length: colCount }, (_, idx) => r[idx] ?? "");
-            const header = normalizeRow(matrix[0] ?? []);
-            lines.push(`${pad}| ${header.join(" | ")} |`);
-            lines.push(`${pad}| ${header.map(() => "---").join(" | ")} |`);
-            for (const row of matrix.slice(1)) {
-              lines.push(`${pad}| ${normalizeRow(row).join(" | ")} |`);
-            }
+            const header = Array.from({ length: colCount }, (_, idx) => matrix[0]?.[idx] ?? "");
+            const tableMd = formatMarkdownTable(header, matrix.slice(1));
+            lines.push(...tableMd.split("\n").map((l) => `${pad}${l}`));
             if (indent === 0) lines.push("");
           }
           break;

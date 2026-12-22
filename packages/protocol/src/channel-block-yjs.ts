@@ -1,3 +1,4 @@
+import { arr, asRecord, decodeRecord, oneOf, opt, posInt, trimmedStr } from "./codec.js";
 import { PAGE_DOCUMENT_FRAGMENT } from "./pages.js";
 
 /**
@@ -27,13 +28,13 @@ export type ChannelBlockYjsFlushReason =
   | "split"
   | "navigate";
 
-const VALID_FLUSH_REASONS = new Set<ChannelBlockYjsFlushReason>([
+const VALID_FLUSH_REASONS = [
   "pause",
   "blur",
   "shortcut",
   "split",
   "navigate",
-]);
+] as const;
 
 export interface ChannelBlockYjsFlushPayload {
   readonly reason?: ChannelBlockYjsFlushReason;
@@ -97,64 +98,15 @@ export function channelBlockYjsSocketPath(channelId: string, blockId: string): s
 }
 
 export function parseChannelBlockYjsFlushPayload(value: unknown): ChannelBlockYjsFlushPayload | undefined {
-  if (!value || typeof value !== "object" || Array.isArray(value)) return undefined;
-  const raw = value as Record<string, unknown>;
-  let reason: ChannelBlockYjsFlushReason | undefined;
-  if (raw.reason !== undefined) {
-    if (typeof raw.reason !== "string" || !VALID_FLUSH_REASONS.has(raw.reason as ChannelBlockYjsFlushReason)) {
-      return undefined;
-    }
-    reason = raw.reason as ChannelBlockYjsFlushReason;
-  }
-  if (
-    raw.invocationSelections !== undefined &&
-    (typeof raw.invocationSelections !== "object" ||
-      raw.invocationSelections === null ||
-      Array.isArray(raw.invocationSelections))
-  ) {
-    return undefined;
-  }
-  let commandId: string | undefined;
-  if (raw.commandId !== undefined) {
-    if (typeof raw.commandId !== "string") return undefined;
-    const trimmed = raw.commandId.trim();
-    if (!trimmed || trimmed.length > 120) return undefined;
-    commandId = trimmed;
-  }
-  let expectedEntityVersion: number | undefined;
-  if (raw.expectedEntityVersion !== undefined) {
-    if (
-      typeof raw.expectedEntityVersion !== "number"
-      || !Number.isSafeInteger(raw.expectedEntityVersion)
-      || raw.expectedEntityVersion < 1
-    ) {
-      return undefined;
-    }
-    expectedEntityVersion = raw.expectedEntityVersion;
-  }
-  let recoveryOpIds: string[] | undefined;
-  if (raw.recoveryOpIds !== undefined) {
-    if (!Array.isArray(raw.recoveryOpIds) || raw.recoveryOpIds.length > 64) {
-      return undefined;
-    }
-    const seen = new Set<string>();
-    const normalized: string[] = [];
-    for (const item of raw.recoveryOpIds) {
-      if (typeof item !== "string") return undefined;
-      const trimmed = item.trim();
-      if (!trimmed || trimmed.length > 200) return undefined;
-      if (!seen.has(trimmed)) {
-        seen.add(trimmed);
-        normalized.push(trimmed);
-      }
-    }
-    recoveryOpIds = normalized;
-  }
-  return {
-    ...(reason ? { reason } : {}),
-    ...(raw.invocationSelections !== undefined ? { invocationSelections: raw.invocationSelections } : {}),
-    ...(commandId !== undefined ? { commandId } : {}),
-    ...(expectedEntityVersion !== undefined ? { expectedEntityVersion } : {}),
-    ...(recoveryOpIds !== undefined ? { recoveryOpIds } : {}),
+  const recoveryOpIds = (raw: unknown): string[] | undefined => {
+    const items = arr(trimmedStr(200), { max: 64 })(raw);
+    return items ? [...new Set(items)] : undefined;
   };
+  return decodeRecord(value, {
+    reason: opt(oneOf(VALID_FLUSH_REASONS)),
+    invocationSelections: opt(asRecord),
+    commandId: opt(trimmedStr(120)),
+    expectedEntityVersion: opt(posInt),
+    recoveryOpIds: opt(recoveryOpIds),
+  });
 }

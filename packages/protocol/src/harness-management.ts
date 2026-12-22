@@ -1,4 +1,4 @@
-import { plainRecord as record } from "./plain-record.js";
+import { asRecord as record, bool, decodeRecord, isOneOf, lit, oneOf, opt, str } from "./codec.js";
 import { hasControlCharacter, postgresJsonText, replaceControlCharacters, sliceCodeUnitsSafe } from "./field-validation.js";
 
 /** Upstream recipes are documentation data. Executing one requires owner approval. */
@@ -148,11 +148,18 @@ export interface HarnessInventory {
   items: HarnessInventoryItem[];
 }
 
-const AUTO_UPDATE_STATES = new Set(["enabled", "disabled", "unknown"]);
-const STATUSES = new Set(["ok", "missing", "unsupported", "timeout", "failed", "unrecognized"]);
+const autoUpdateDec = oneOf(["enabled", "disabled", "unknown"] as const);
+const probeStatusDec = oneOf(["ok", "missing", "unsupported", "timeout", "failed", "unrecognized"] as const);
+const loginStateDec = oneOf(HARNESS_LOGIN_STATES);
+const quotaAccessDec = oneOf(HARNESS_QUOTA_ACCESS_STATES);
 const ID = /^[a-z][a-z0-9-]{0,63}$/u;
 const LOGIN_DETAIL_MAX = 300;
 const LOGIN_DETAIL_RAW_MAX = 2048;
+
+function cleanStr(max: number) {
+  return (v: unknown): string | undefined =>
+    typeof v === "string" && v.length > 0 && v.length <= max && !hasControlCharacter(v) ? v : undefined;
+}
 
 function parseLoginDetail(value: unknown): { ok: true; detail?: string } | { ok: false } {
   if (value === undefined) return { ok: true };
@@ -162,7 +169,6 @@ function parseLoginDetail(value: unknown): { ok: true; detail?: string } | { ok:
   return { ok: true, ...(detail ? { detail } : {}) };
 }
 
-// No stderr, free text, partial catalogs or extra fields cross this boundary.
 function openCodeModelIds(value: unknown): string[] | undefined {
   if (!Array.isArray(value) || value.length > 4096 ||
       !value.every(id => typeof id === "string" && id.length <= 160 && /^[a-zA-Z0-9_.-]+\/[a-zA-Z0-9_./:+-]+$/u.test(id)) ||
@@ -170,51 +176,50 @@ function openCodeModelIds(value: unknown): string[] | undefined {
   return [...value];
 }
 
-/** Fail closed, strip unknown keys, and keep daemon output out of persisted metadata. */
 const TIMESTAMP = /^\d{4}-\d\d-\d\dT\d\d:\d\d:\d\d(?:\.\d{1,9})?Z$/u;
+const validTimestamp = (v: unknown): string | undefined =>
+  typeof v === "string" && TIMESTAMP.test(v) && Number.isFinite(Date.parse(v)) ? v : undefined;
 
 export function parseHarnessInventory(value: unknown): HarnessInventory | undefined {
-  const input = record(value);
-  if (!input || input.schemaVersion !== 1 || typeof input.capturedAt !== "string" ||
-      !TIMESTAMP.test(input.capturedAt) ||
-      !Number.isFinite(Date.parse(input.capturedAt)) ||
-      !Array.isArray(input.items) || input.items.length > 64) return undefined;
+  const input = decodeRecord(value, {
+    schemaVersion: lit(1),
+    capturedAt: validTimestamp,
+  });
+  const raw = record(value);
+  if (!input || !raw || !Array.isArray(raw.items) || raw.items.length > 64) return undefined;
   const ids = new Set<string>();
   const items: HarnessInventoryItem[] = [];
-  for (const value of input.items) {
-    const item = record(value);
-    if (!item || typeof item.id !== "string" || !ID.test(item.id) || ids.has(item.id) ||
-        typeof item.installed !== "boolean" || typeof item.probeStatus !== "string" ||
-        !STATUSES.has(item.probeStatus)) return undefined;
-    if (item.autoUpdate !== undefined && !AUTO_UPDATE_STATES.has(item.autoUpdate as string)) return undefined;
-    if (item.login !== undefined && !(HARNESS_LOGIN_STATES as readonly unknown[]).includes(item.login)) return undefined;
-    if (item.quotaAccess !== undefined && !(HARNESS_QUOTA_ACCESS_STATES as readonly unknown[]).includes(item.quotaAccess)) return undefined;
-    for (const [key, max] of [["path", 4096], ["version", 128], ["latestVersion", 128], ["loginAccount", 160]] as const) {
-      if (item[key] !== undefined && (typeof item[key] !== "string" ||
-          item[key].length === 0 || item[key].length > max || hasControlCharacter(item[key]))) return undefined;
-    }
-    const loginDetail = parseLoginDetail(item.loginDetail);
+  for (const entry of raw.items) {
+    const rawItem = record(entry);
+    const p = decodeRecord(rawItem, {
+      id: str(64, { pattern: ID }),
+      installed: bool,
+      probeStatus: probeStatusDec,
+      autoUpdate: opt(autoUpdateDec),
+      login: opt(loginStateDec),
+      quotaAccess: opt(quotaAccessDec),
+      path: opt(cleanStr(4096)),
+      version: opt(cleanStr(128)),
+      latestVersion: opt(cleanStr(128)),
+      loginAccount: opt(cleanStr(160)),
+    });
+    if (!p || !rawItem || ids.has(p.id)) return undefined;
+    const loginDetail = parseLoginDetail(rawItem.loginDetail);
     if (!loginDetail.ok) return undefined;
-    if (!item.installed && (item.path !== undefined || item.version !== undefined) ||
-        item.probeStatus === "ok" && (!item.installed || item.version === undefined) ||
-        item.probeStatus === "missing" && item.installed) return undefined;
-    const modelIds = item.installed && item.id === "opencode" ? openCodeModelIds(item.modelIds) : undefined;
-    ids.add(item.id);
-    items.push({ id: item.id, installed: item.installed,
-      probeStatus: item.probeStatus as HarnessInventoryItem["probeStatus"],
+    if (!p.installed && (p.path !== undefined || p.version !== undefined) ||
+        p.probeStatus === "ok" && (!p.installed || p.version === undefined) ||
+        p.probeStatus === "missing" && p.installed) return undefined;
+    const modelIds = p.installed && p.id === "opencode" ? openCodeModelIds(rawItem.modelIds) : undefined;
+    const observedAt = validTimestamp(rawItem.observedAt);
+    const { loginAccount, ...rest } = p;
+    ids.add(p.id);
+    items.push({
+      ...rest,
       ...(modelIds ? { modelIds } : {}),
-      ...(item.path === undefined ? {} : { path: item.path as string }),
-      ...(item.version === undefined ? {} : { version: item.version as string }),
-      ...(item.latestVersion === undefined ? {} : { latestVersion: item.latestVersion as string }),
-      ...(item.autoUpdate === undefined ? {} : { autoUpdate: item.autoUpdate as HarnessInventoryItem["autoUpdate"] }),
-      ...(item.login === undefined ? {} : { login: item.login as HarnessLoginState }),
-      ...(item.loginAccount === undefined || !item.installed || item.login === "signed_out"
-        ? {} : { loginAccount: item.loginAccount as string }),
-      ...(loginDetail.detail === undefined || item.login !== "signed_out" ? {} : { loginDetail: loginDetail.detail }),
-      ...(item.quotaAccess === undefined ? {} : { quotaAccess: item.quotaAccess as HarnessQuotaAccess }),
-      ...(item.quotaAccess === "granted" && item.quotaSignIn === "expired" ? { quotaSignIn: "expired" as const } : {}),
-      ...(typeof item.observedAt === "string" && TIMESTAMP.test(item.observedAt) && Number.isFinite(Date.parse(item.observedAt))
-        ? { observedAt: item.observedAt } : {}),
+      ...(loginAccount !== undefined && p.installed && p.login !== "signed_out" ? { loginAccount } : {}),
+      ...(loginDetail.detail !== undefined && p.login === "signed_out" ? { loginDetail: loginDetail.detail } : {}),
+      ...(p.quotaAccess === "granted" && rawItem.quotaSignIn === "expired" ? { quotaSignIn: "expired" as const } : {}),
+      ...(observedAt ? { observedAt } : {}),
     });
   }
   const inventory: HarnessInventory = { schemaVersion: 1, capturedAt: input.capturedAt, items };
@@ -328,9 +333,7 @@ export interface HarnessActionStatus {
   completedAt?: string;
 }
 
-function isHarnessAction(value: unknown): value is HarnessAction {
-  return typeof value === "string" && (HARNESS_ACTIONS as readonly string[]).includes(value);
-}
+const isHarnessAction = isOneOf(HARNESS_ACTIONS);
 
 /** A pasted sign-in code: one printable line. */
 export function validHarnessLoginCode(value: unknown): value is string {

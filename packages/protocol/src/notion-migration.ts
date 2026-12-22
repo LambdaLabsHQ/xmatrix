@@ -1,5 +1,14 @@
 import { deterministicUuid } from "./hex.js";
 import { sanitizePageTitle } from "./page-markdown.js";
+import {
+  dirnamePosix,
+  escapeTableCell,
+  formatMarkdownTable,
+  normalizePosixPath,
+  parseCsvRows,
+} from "./workspace-import-core.js";
+
+export { parseCsvRows };
 
 /**
  * Pure, deterministic core for Notion full-Space migration:
@@ -319,55 +328,6 @@ export async function planNotionMigrationTree(
   };
 }
 
-/** RFC 4180 CSV parser supporting UTF-8 BOM, quoted fields, escaped quotes, and multiline cells. */
-export function parseCsvRows(input: string): string[][] {
-  const text = input.startsWith("\uFEFF") ? input.slice(1) : input;
-  const rows: string[][] = [];
-  let row: string[] = [];
-  let cell = "";
-  let inQuotes = false;
-
-  for (let i = 0; i < text.length; i++) {
-    const ch = text[i]!;
-    if (inQuotes) {
-      if (ch === '"') {
-        if (text[i + 1] === '"') {
-          cell += '"';
-          i++;
-        } else {
-          inQuotes = false;
-        }
-      } else {
-        cell += ch;
-      }
-      continue;
-    }
-    if (ch === '"' && cell.length === 0) {
-      inQuotes = true;
-    } else if (ch === ",") {
-      row.push(cell);
-      cell = "";
-    } else if (ch === "\r" || ch === "\n") {
-      if (ch === "\r" && text[i + 1] === "\n") i++;
-      row.push(cell);
-      cell = "";
-      if (row.some((v) => v.length > 0)) rows.push(row);
-      row = [];
-    } else {
-      cell += ch;
-    }
-  }
-  if (cell.length > 0 || row.length > 0) {
-    row.push(cell);
-    if (row.some((v) => v.length > 0)) rows.push(row);
-  }
-  return rows;
-}
-
-function escapeTableCell(value: string): string {
-  return value.replace(/\r?\n/gu, "<br>").replace(/[\\|]/gu, "\\$&").trim();
-}
-
 /** Converts a Notion database CSV into a GFM Markdown table, optionally linking rows to child pages. */
 export function csvToMarkdownTable(
   csv: string,
@@ -383,30 +343,20 @@ export function csvToMarkdownTable(
   const maxRows = options?.maxRows ?? 500;
   const dataRows = rows.slice(1);
   const shown = dataRows.slice(0, maxRows);
-  const lines = [
-    `| ${headers.join(" | ")} |`,
-    `| ${headers.map(() => "---").join(" | ")} |`,
-  ];
-  for (const rawRow of shown) {
-    const cells: string[] = [];
-    for (let col = 0; col < colCount; col++) {
+  const bodyRows = shown.map((rawRow) =>
+    Array.from({ length: colCount }, (_, col) => {
       const raw = (rawRow[col] ?? "").trim();
       if (col === 0 && raw && options?.rowPageIdByTitle) {
         const linkedId = options.rowPageIdByTitle.get(raw.toLowerCase());
-        if (linkedId) {
-          cells.push(`page:${linkedId}`);
-          continue;
-        }
+        if (linkedId) return `page:${linkedId}`;
       }
-      cells.push(escapeTableCell(raw));
-    }
-    lines.push(`| ${cells.join(" | ")} |`);
-  }
+      return escapeTableCell(raw);
+    }),
+  );
   const truncated = dataRows.length > shown.length;
-  if (truncated) {
-    lines.push("", `_Showing ${shown.length} of ${dataRows.length} rows._`);
-  }
-  return { markdown: lines.join("\n"), rowCount: dataRows.length, truncated };
+  const table = formatMarkdownTable(headers, bodyRows);
+  const markdown = truncated ? `${table}\n\n_Showing ${shown.length} of ${dataRows.length} rows._` : table;
+  return { markdown, rowCount: dataRows.length, truncated };
 }
 
 /** Updates fenced code-block tracking for a trimmed Markdown line; returns true if this line opened or closed a fence. */
@@ -466,16 +416,7 @@ export function cleanNotionExportMarkdown(markdown: string): string {
 }
 
 /** Normalizes a relative POSIX export path (collapsing `.` and `..` and converting backslashes). */
-export function normalizeNotionPosixPath(path: string): string {
-  const parts = path.replace(/\\/gu, "/").split("/");
-  const stack: string[] = [];
-  for (const part of parts) {
-    if (!part || part === ".") continue;
-    if (part === "..") stack.pop();
-    else stack.push(part);
-  }
-  return stack.join("/");
-}
+export const normalizeNotionPosixPath = normalizePosixPath;
 
 function safeDecodeUri(value: string): string {
   try {
@@ -483,11 +424,6 @@ function safeDecodeUri(value: string): string {
   } catch {
     return value;
   }
-}
-
-function dirnamePosix(path: string): string {
-  const idx = path.lastIndexOf("/");
-  return idx < 0 ? "" : path.slice(0, idx);
 }
 
 export interface NotionLinkRewriteContext {

@@ -1,3 +1,4 @@
+import { asRecord, decodeRecord, filterArr, oneOf, opt, posInt } from "./codec.js";
 import { boundedGitHubFactMessageId, isoFactTimestamp, nonEmptyFactString } from "./github-fact-common.js";
 
 /**
@@ -59,8 +60,8 @@ const GITHUB_URL = /^https:\/\/github\.com\//u;
 const FULL_SHA = /\b([0-9a-f]{7})[0-9a-f]{33}\b/gu;
 const HEX_SHA = /^[0-9a-f]{7,40}$/iu;
 
-const VALID_GROUP_STATES = new Set<GitHubWorkflowRunGroupState>(["running", "passed", "failed", "cancelled"]);
-const VALID_ENTRY_STATUSES = new Set<GitHubWorkflowRunEntryStatus>([
+const groupStateDec = oneOf<readonly GitHubWorkflowRunGroupState[]>(["running", "passed", "failed", "cancelled"]);
+const entryStatusDec = oneOf<readonly GitHubWorkflowRunEntryStatus[]>([
   "running", "passed", "failed", "cancelled", "handed_off",
 ]);
 
@@ -174,46 +175,30 @@ export function formatGitHubWorkflowRunFact(fact: GitHubWorkflowRunFact): string
   }
 }
 
+const githubUrlDec = (v: unknown) => {
+  const s = nonEmptyFactString(v);
+  return s && GITHUB_URL.test(s) ? s : undefined;
+};
+
 function parseWorkflowRunRefObject(value: unknown): GitHubWorkflowRunRef | undefined {
-  if (!value || typeof value !== "object" || Array.isArray(value)) return undefined;
-  const record = value as Record<string, unknown>;
-  const name = nonEmptyFactString(record.name);
-  const url = nonEmptyFactString(record.url);
-  if (!name || !url || !GITHUB_URL.test(url)) return undefined;
-  if (record.number !== undefined) {
-    if (typeof record.number !== "number" || !Number.isSafeInteger(record.number) || record.number <= 0) {
-      return undefined;
-    }
-  }
-  return {
-    name: normalizeGitHubWorkflowRunName(name),
-    ...(typeof record.number === "number" ? { number: record.number } : {}),
-    url,
-  };
+  const p = decodeRecord(value, { name: nonEmptyFactString, url: githubUrlDec, number: opt(posInt) });
+  return p ? { ...p, name: normalizeGitHubWorkflowRunName(p.name) } : undefined;
 }
 
 function parseGroupEntry(value: unknown): GitHubWorkflowRunGroupEntry | undefined {
-  if (!value || typeof value !== "object" || Array.isArray(value)) return undefined;
-  const record = value as Record<string, unknown>;
-  const runId = record.runId;
+  const record = asRecord(value);
+  const p = decodeRecord(record, { runId: posInt, status: entryStatusDec });
   const ref = parseWorkflowRunRefObject(record);
-  const status = record.status;
-  if (typeof runId !== "number" || !Number.isSafeInteger(runId) || runId <= 0 || !ref ||
-      typeof status !== "string" || !VALID_ENTRY_STATUSES.has(status as GitHubWorkflowRunEntryStatus)) {
-    return undefined;
-  }
-  const attempt = typeof record.attempt === "number" && Number.isSafeInteger(record.attempt) && record.attempt > 0
-    ? record.attempt : undefined;
+  if (!record || !p || !ref) return undefined;
+  const attempt = posInt(record.attempt);
   const verdict = nonEmptyFactString(record.verdict);
-  const replacedByRunId = typeof record.replacedByRunId === "number" &&
-    Number.isSafeInteger(record.replacedByRunId) && record.replacedByRunId > 0
-    ? record.replacedByRunId : undefined;
+  const replacedByRunId = posInt(record.replacedByRunId);
   const startedAt = isoFactTimestamp(record.startedAt);
   return {
-    runId,
+    runId: p.runId,
     ...(attempt ? { attempt } : {}),
     ...ref,
-    status: status as GitHubWorkflowRunEntryStatus,
+    status: p.status,
     ...(verdict ? { verdict } : {}),
     ...(replacedByRunId ? { replacedByRunId } : {}),
     ...(startedAt ? { startedAt } : {}),
@@ -222,28 +207,20 @@ function parseGroupEntry(value: unknown): GitHubWorkflowRunGroupEntry | undefine
 
 /** The workflow run fact a message's metadata carries, or undefined when absent or malformed. */
 export function githubWorkflowRunFactOf(metadata: unknown): GitHubWorkflowRunFact | undefined {
-  if (!metadata || typeof metadata !== "object" || Array.isArray(metadata)) return undefined;
-  const value = (metadata as Record<string, unknown>)[GITHUB_WORKFLOW_RUN_FACT_METADATA_KEY];
-  if (!value || typeof value !== "object" || Array.isArray(value)) return undefined;
-  const fact = value as Record<string, unknown>;
-  const repository = nonEmptyFactString(fact.repository);
-  if (!repository) return undefined;
+  const fact = asRecord(asRecord(metadata)?.[GITHUB_WORKFLOW_RUN_FACT_METADATA_KEY]);
+  const repository = fact ? nonEmptyFactString(fact.repository) : undefined;
+  if (!fact || !repository) return undefined;
   if (fact.kind === "group") {
-    const state = fact.state;
-    if (typeof state !== "string" || !VALID_GROUP_STATES.has(state as GitHubWorkflowRunGroupState)) {
-      return undefined;
-    }
-    const runs = (Array.isArray(fact.runs) ? fact.runs : [])
-      .map(parseGroupEntry)
-      .filter((entry): entry is GitHubWorkflowRunGroupEntry => entry !== undefined);
-    if (runs.length === 0) return undefined;
+    const state = groupStateDec(fact.state);
+    const runs = filterArr(parseGroupEntry)(fact.runs);
+    if (!state || !runs?.length) return undefined;
     const commitSha = nonEmptyFactString(fact.commitSha);
     const lastAlertedFailureKey = nonEmptyFactString(fact.lastAlertedFailureKey);
     return {
       kind: "group",
       repository,
       ...(commitSha && HEX_SHA.test(commitSha) ? { commitSha: commitSha.toLowerCase().slice(0, 7) } : {}),
-      state: state as GitHubWorkflowRunGroupState,
+      state,
       runs,
       ...(lastAlertedFailureKey ? { lastAlertedFailureKey } : {}),
     };
