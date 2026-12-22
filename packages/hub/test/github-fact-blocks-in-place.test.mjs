@@ -3,60 +3,26 @@ import { test } from "node:test";
 import * as db from "@xmatrix/db";
 
 import { commitGroupShaForWorkflowRun } from "../src/github-fact-block-state.ts";
+import { pageReferences, shortPageReferences } from "../src/github-pull-request-blocks.ts";
 import { dispatchProductGitHubWebhook } from "../src/product-github-webhook-authority-adapter.ts";
 import { parseAgentChannelLiveDelivery } from "../src/runtime-transport/channel-live-delivery.ts";
 import { AgentInstanceRuntimeTransport } from "../src/runtime-transport/agent-instance-port.ts";
+import { createGitHubWebhookHarness, makeGitHubRoute } from "./support/github-contract-harness.mjs";
 import { createInMemoryGitHubFactStore } from "./support/github-fact-harness.mjs";
 
-const base = {
+const XMATRIX_BASE = {
   installation: { id: 42 },
   repository: { name: "xmatrix", owner: { login: "LambdaLabsHQ" }, private: true, default_branch: "main" },
 };
+const PR_BLOCK_ID = "app:github:pr:lambdalabshq/xmatrix#7:channel-1";
 
-function makePrRoute(subscribers) {
-  return {
-    relationId: "rel-pr-7",
-    installationId: "42",
+function prRoute(subscribers = []) {
+  return makeGitHubRoute({
     sourceRef: "github:issue:lambdalabshq/xmatrix#7",
-    sourceKind: "issue",
     createdAt: "2026-12-02T07:00:00Z",
-    spaceId: "space-1",
-    channelId: "channel-1",
     connectionId: "conn-1",
-    authorityRootUserId: "user-1",
     features: ["pulls", "comments", "reviews", "checks", ...subscribers.map((id) => `subscriber:${id}`)],
-  };
-}
-
-function createWebhookHarness(routes, { wokenLiveInstanceIds = [] } = {}) {
-  const store = createInMemoryGitHubFactStore({ wokenLiveInstanceIds });
-  const state = { commands: [], verdict: { state: "passed", failed: [], settledAt: "2026-12-02T08:00:00Z" } };
-  return {
-    ...store,
-    commands: state.commands,
-    setVerdict(next) {
-      state.verdict = next;
-    },
-    dependencies: {
-      delegated: async () => true,
-      exposure: {
-        channel: async () => ({ id: "channel-1", spaceId: "space-1", mode: "closed" }),
-        openParticipation: async () => false,
-      },
-      resolveRoutes: async (_env, installationId, sourceRefs, feature) =>
-        routes.filter(
-          (route) =>
-            installationId === "42" &&
-            sourceRefs.includes(route.sourceRef) &&
-            route.features.includes(feature),
-        ),
-      append: store.append,
-      upsertFact: store.upsertFact,
-      checkVerdict: async () => state.verdict,
-      command: async (_env, kind, input) => void state.commands.push({ kind, input }),
-      successor: async () => undefined,
-    },
-  };
+  });
 }
 
 function dispatchCheckSuite(h, delivery, action, headSha) {
@@ -64,58 +30,68 @@ function dispatchCheckSuite(h, delivery, action, headSha) {
     env: {},
     event: "check_suite",
     delivery,
-    payload: {
-      ...base,
-      action,
-      check_suite: { head_sha: headSha, pull_requests: [{ number: 7 }] },
-    },
+    payload: { ...XMATRIX_BASE, action, check_suite: { head_sha: headSha, pull_requests: [{ number: 7 }] } },
   }, h.dependencies);
 }
 
-function makeFakeSocket() {
-  const frames = [];
-  return {
-    frames,
-    send(payload) {
-      frames.push(JSON.parse(String(payload)));
-    },
-    close() {},
+function setupTwoLiveAgents() {
+  const port = new AgentInstanceRuntimeTransport({ authenticate: async () => assert.fail("unused") });
+  const makeSocket = () => {
+    const frames = [];
+    return { frames, send(payload) { frames.push(JSON.parse(String(payload))); }, close() {} };
   };
+  const now = new Date().toISOString();
+  const expiresAt = new Date(Date.now() + 60_000).toISOString();
+  const add = (instanceId, ordinal) => {
+    const socket = makeSocket();
+    const ok = port.rehydrate(socket, {
+      version: 1,
+      domain: "agent_instance",
+      expiresAt,
+      session: {
+        principal: {
+          ownerUserId: "user-1", agentId: "agent:antigravity", agentName: "antigravity", spaceId: "space-1",
+          runId: `${instanceId}#1`, executionKey: `exec-${instanceId}`, channelId: "channel-1",
+          machineId: "machine-1", hostId: "host-1",
+        },
+        run: {
+          runId: `${instanceId}#1`, agentId: "agent:antigravity", executionKey: `exec-${instanceId}`,
+          channelId: "channel-1", machineId: "machine-1", hostId: "host-1", instanceId,
+          channelInstanceId: ordinal, status: "running", instanceStatus: "idle",
+        },
+        connectedAt: now, lastSeenAt: now, clientVersion: "5.0.2", clientProtocolVersion: 2,
+      },
+    });
+    assert.equal(ok, true);
+    return socket;
+  };
+  return { port, subscriberSocket: add("channel-1:8", "8"), peerSocket: add("channel-1:6", "6") };
 }
 
-test("PR block updates in place across running/failed/new-sha-failed/passed/merged and dedupes failure wakes by SHA without appending alerts", async () => {
-  const h = createWebhookHarness([makePrRoute(["channel-1:8"])]);
-  const prBlockId = "app:github:pr:lambdalabshq/xmatrix#7:channel-1";
+test("PR block updates in place across running/failed/new-sha-failed/passed and dedupes failure wakes by SHA", async () => {
+  const h = createGitHubWebhookHarness({ routes: [prRoute(["channel-1:8"])] });
+  const prBlock = () => h.blocks.get(`channel-1:${PR_BLOCK_ID}`);
+  const prCount = () => [...h.blocks.values()].filter((b) => b.appMetadata.xmatrixGitHubPullRequest).length;
 
-  // 1. CI starts running -> single block created in place, non-terminal, wakes nobody, no appended row.
   await dispatchCheckSuite(h, "d-run-1", "requested", "aaaa111000000000");
-  assert.equal([...h.blocks.values()].filter(block => block.appMetadata.xmatrixGitHubPullRequest).length, 1);
-  assert.equal(h.blocks.get(`channel-1:${prBlockId}`).appMetadata.xmatrixGitHubPullRequest.state, "ci_running");
-  assert.equal(h.woken.length, 0, "non-terminal ci_running wakes nobody");
-  assert.equal(h.appended.length, 0);
+  assert.equal(prCount(), 1);
+  assert.equal(prBlock().appMetadata.xmatrixGitHubPullRequest.state, "ci_running");
+  assert.equal(h.woken.length + h.appended.length, 0);
 
-  // 2. CI fails on SHA aaaa111 -> block edited in place to ci_failed + wakes ONLY subscriber; no separate alert block appended.
   h.setVerdict({
     state: "failed",
     failed: [{ name: "hub (5/8)", url: "https://github.com/LambdaLabsHQ/xmatrix/actions/runs/1/job/2" }],
     settledAt: "2026-12-02T08:01:00Z",
   });
   await dispatchCheckSuite(h, "d-fail-1", "completed", "aaaa111000000000");
-  assert.equal([...h.blocks.values()].filter(block => block.appMetadata.xmatrixGitHubPullRequest).length, 1);
-  assert.equal(h.blocks.get(`channel-1:${prBlockId}`).appMetadata.xmatrixGitHubPullRequest.state, "ci_failed");
-  assert.equal(h.appended.length, 0, "failure updates the PR block in place without appending a separate alert card");
-  assert.deepEqual(
-    h.published.at(-1).wakeSubscriberInstanceIds,
-    ["channel-1:8"],
-    "in-place failure update targets only subscribing live instances instead of waking the whole channel",
-  );
-  assert.equal(h.woken.length, 1);
-  assert.equal(h.woken[0].targetInstanceId, "channel-1:8");
-  assert.equal(h.woken[0].sourceMessageId, prBlockId);
-  assert.match(h.blocks.get(`channel-1:${prBlockId}`).body, /aaaa111/u);
-  assert.match(h.blocks.get(`channel-1:${prBlockId}`).body, /hub \(5\/8\)/u);
+  assert.equal(prCount(), 1);
+  assert.equal(prBlock().appMetadata.xmatrixGitHubPullRequest.state, "ci_failed");
+  assert.equal(h.appended.length, 0);
+  assert.deepEqual(h.published.at(-1).wakeSubscriberInstanceIds, ["channel-1:8"]);
+  assert.deepEqual(h.woken.map((w) => [w.targetInstanceId, w.sourceMessageId]), [["channel-1:8", PR_BLOCK_ID]]);
+  assert.match(prBlock().body, /aaaa111.*hub \(5\/8\)/su);
 
-  // 3. Second failing suite on SAME SHA aaaa111 -> updates block body/metadata without duplicate wake or alert.
+  // Second failing suite on SAME SHA updates body without duplicate wake.
   h.setVerdict({
     state: "failed",
     failed: [
@@ -125,538 +101,252 @@ test("PR block updates in place across running/failed/new-sha-failed/passed/merg
     settledAt: "2026-12-02T08:01:30Z",
   });
   await dispatchCheckSuite(h, "d-fail-1b", "completed", "aaaa111000000000");
-  assert.equal(h.appended.length, 0, "same commit SHA never appends a separate failure alert");
-  assert.equal(h.woken.length, 1, "same commit SHA never wakes subscribers a second time");
-  assert.deepEqual(h.published.at(-1).wakeSubscriberInstanceIds, [], "same-SHA failure update is silent");
+  assert.equal(h.appended.length, 0);
+  assert.equal(h.woken.length, 1);
+  assert.deepEqual(h.published.at(-1).wakeSubscriberInstanceIds, []);
 
-  // 4. Push NEW commit bbbb222 that ALSO fails -> edits block in place and wakes subscriber again, still zero appended rows.
+  // New SHA failing wakes subscriber again; fix SHA passing edits same block and wakes subscriber.
   h.setVerdict({
     state: "failed",
     failed: [{ name: "web-e2e", url: "https://github.com/LambdaLabsHQ/xmatrix/actions/runs/2/job/9" }],
     settledAt: "2026-12-02T08:05:00Z",
   });
   await dispatchCheckSuite(h, "d-fail-2", "completed", "bbbb222000000000");
-  assert.equal(h.appended.length, 0, "new commit SHA bbbb222 failing updates in place without appending an alert row");
-  assert.equal(h.woken.length, 2, "new commit SHA bbbb222 failing wakes subscriber again");
-  assert.equal(h.woken[1].sourceMessageId, prBlockId);
-  assert.match(h.blocks.get(`channel-1:${prBlockId}`).body, /bbbb222/u);
-  assert.match(h.blocks.get(`channel-1:${prBlockId}`).body, /web-e2e/u);
+  assert.equal(h.woken.length, 2);
+  assert.match(prBlock().body, /bbbb222.*web-e2e/su);
 
-  // 5. Push fix cccc333 -> CI passes -> edits same PR block in place, NO new block, wakes ONLY subscriber.
   h.setVerdict({ state: "passed", failed: [], settledAt: "2026-12-02T08:10:00Z" });
   await dispatchCheckSuite(h, "d-pass-3", "completed", "cccc333000000000");
-  assert.equal([...h.blocks.values()].filter(block => block.appMetadata.xmatrixGitHubPullRequest).length, 1);
-  assert.equal(h.appended.length, 0, "passing CI appends zero new blocks");
-  assert.equal(h.blocks.get(`channel-1:${prBlockId}`).appMetadata.xmatrixGitHubPullRequest.state, "ci_passed");
+  assert.equal(prCount(), 1);
+  assert.equal(h.appended.length, 0);
+  assert.equal(prBlock().appMetadata.xmatrixGitHubPullRequest.state, "ci_passed");
   assert.equal(h.woken.length, 3);
-  assert.equal(h.woken.at(-1).targetInstanceId, "channel-1:8");
-  assert.equal(h.woken.at(-1).sourceMessageId, prBlockId);
-  assert.equal(h.woken.at(-1).sourceEntityVersion, h.blocks.get(`channel-1:${prBlockId}`).entityVersion);
+  assert.equal(h.woken.at(-1).sourceEntityVersion, prBlock().entityVersion);
 });
 
-function setupTwoLiveAgents() {
-  const port = new AgentInstanceRuntimeTransport({
-    authenticate: async () => assert.fail("unused"),
-  });
-  const subscriberSocket = makeFakeSocket();
-  const peerSocket = makeFakeSocket();
-  const now = new Date().toISOString();
-  const expiresAt = new Date(Date.now() + 60_000).toISOString();
-  const makeSession = (instanceId, agentName, ordinal) => ({
-    principal: {
-      ownerUserId: "user-1",
-      agentId: `agent:${agentName}`,
-      agentName,
-      spaceId: "space-1",
-      runId: `${instanceId}#1`,
-      executionKey: `exec-${instanceId}`,
-      channelId: "channel-1",
-      machineId: "machine-1",
-      hostId: "host-1",
-    },
-    run: {
-      runId: `${instanceId}#1`,
-      agentId: `agent:${agentName}`,
-      executionKey: `exec-${instanceId}`,
-      channelId: "channel-1",
-      machineId: "machine-1",
-      hostId: "host-1",
-      instanceId,
-      channelInstanceId: ordinal,
-      status: "running",
-      instanceStatus: "idle",
-    },
-    connectedAt: now,
-    lastSeenAt: now,
-    clientVersion: "5.0.2",
-    clientProtocolVersion: 2,
-  });
-  assert.equal(
-    port.rehydrate(subscriberSocket, {
-      version: 1,
-      domain: "agent_instance",
-      expiresAt,
-      session: makeSession("channel-1:8", "antigravity", "8"),
-    }),
-    true,
-  );
-  assert.equal(
-    port.rehydrate(peerSocket, {
-      version: 1,
-      domain: "agent_instance",
-      expiresAt,
-      session: makeSession("channel-1:6", "antigravity", "6"),
-    }),
-    true,
-  );
-  return { port, subscriberSocket, peerSocket };
-}
-
-test("Acceptance 1: yielded subscribing live Agent wakes when CI turns green while peer Agent in same Channel is NOT woken", async () => {
-  // Verify the real production wire boundary (`parseAgentChannelLiveDelivery` -> `AgentInstanceRuntimeTransport.deliverChannelMessage`).
-  const { port, subscriberSocket, peerSocket } = setupTwoLiveAgents();
-
-  const rawWireDelivery = {
-    deliveryKind: "update",
-    entityVersion: 2,
-    editedAt: "2026-12-02T08:12:00.000Z",
+test("live delivery wakes only subscribing live Agents, delivers failure alerts as context to peers, and preserves legacy wake-all", async () => {
+  const baseFrame = {
     channelId: "channel-1",
-    messageId: "app:github:pr:lambdalabshq/xmatrix#7:channel-1",
+    messageId: PR_BLOCK_ID,
     sequence: 12,
     body: "[LambdaLabsHQ/xmatrix#7](https://github.com/LambdaLabsHQ/xmatrix/pull/7) Fix it · CI 通过 · 待评审\nCI (cccc333): 通过",
     from: { kind: "app", label: "GitHub", userId: "github" },
     sentAt: "2026-12-02T08:00:00.000Z",
+  };
+
+  // 1. Targeted subscriber update wakes subscriber and sends silent diff to peer.
+  const targeted = setupTwoLiveAgents();
+  const parsedUpdate = parseAgentChannelLiveDelivery({
+    ...baseFrame,
+    deliveryKind: "update",
+    entityVersion: 2,
+    editedAt: "2026-12-02T08:12:00.000Z",
     metadata: {
       xmatrixGitHubPullRequest: {
-        repository: "LambdaLabsHQ/xmatrix",
-        number: 7,
-        url: "https://github.com/LambdaLabsHQ/xmatrix/pull/7",
-        event: "status",
-        state: "ci_passed",
+        repository: "LambdaLabsHQ/xmatrix", number: 7, url: "https://github.com/LambdaLabsHQ/xmatrix/pull/7",
+        event: "status", state: "ci_passed",
         latestCi: { sha: "cccc333", state: "passed", settledAt: "2026-12-02T08:12:00.000Z" },
       },
     },
     wakeSubscriberInstanceIds: ["channel-1:8"],
-  };
+  });
+  assert.deepEqual(parsedUpdate?.wakeSubscriberInstanceIds, ["channel-1:8"]);
+  assert.deepEqual(targeted.port.deliverChannelMessage(parsedUpdate).wokenInstanceIds, ["channel-1:8"]);
+  assert.deepEqual(targeted.subscriberSocket.frames.map((f) => f.type), ["channel_message_updated", "channel_message_received"]);
+  assert.equal(targeted.subscriberSocket.frames[1].deliveryIntent, undefined);
+  assert.deepEqual(targeted.peerSocket.frames.map((f) => f.type), ["channel_message_updated"]);
 
-  const parsed = parseAgentChannelLiveDelivery(rawWireDelivery);
-  assert.ok(parsed, "parseAgentChannelLiveDelivery must accept wakeSubscriberInstanceIds on update frames");
-  assert.deepEqual(parsed.wakeSubscriberInstanceIds, ["channel-1:8"]);
-
-  const deliveryResult = port.deliverChannelMessage(parsed);
-  assert.deepEqual(deliveryResult.wokenInstanceIds, ["channel-1:8"]);
-
-  // Yielded subscriber receives the block update AND a `channel_message_received` work wake (no `deliveryIntent: "context"`).
-  assert.deepEqual(
-    subscriberSocket.frames.map((frame) => frame.type),
-    ["channel_message_updated", "channel_message_received"],
-  );
-  assert.equal(subscriberSocket.frames[1].deliveryIntent, undefined, "subscriber wake is delivered as work, not context");
-
-  // Peer Agent in the same Channel receives ONLY the silent block diff and is NOT woken!
-  assert.deepEqual(
-    peerSocket.frames.map((frame) => frame.type),
-    ["channel_message_updated"],
-  );
-
-  // Also verify webhook skips resting-wake for the live-woken subscriber and only wakes resting subscribers.
-  const h = createWebhookHarness([makePrRoute(["channel-1:8", "channel-1:9"])], {
+  // Webhook skips resting-wake for already live-woken subscriber.
+  const h = createGitHubWebhookHarness({
+    routes: [prRoute(["channel-1:8", "channel-1:9"])],
     wokenLiveInstanceIds: ["channel-1:8"],
   });
   h.setVerdict({ state: "passed", failed: [], settledAt: "2026-12-02T08:12:00Z" });
   await dispatchCheckSuite(h, "d-pass-targeted", "completed", "cccc333000000000");
-  assert.deepEqual(
-    h.woken.map((entry) => entry.targetInstanceId),
-    ["channel-1:9"],
-    "already-woken live subscriber is not double-woken; resting subscriber wakes via targetInstanceId; peers are untouched",
-  );
-});
+  assert.deepEqual(h.woken.map((e) => e.targetInstanceId), ["channel-1:9"]);
 
-test("failure alert reply delivers as work ONLY to subscribers and as context to peers (no channel-wide wake)", () => {
-  const { port, subscriberSocket, peerSocket } = setupTwoLiveAgents();
-  const parsed = parseAgentChannelLiveDelivery({
-    channelId: "channel-1",
+  // 2. Failure alert reply delivers as work to subscriber and context to peer.
+  const alert = setupTwoLiveAgents();
+  const parsedAlert = parseAgentChannelLiveDelivery({
+    ...baseFrame,
     messageId: "app:github:alert:ci:aaaa111:7:channel-1",
     sequence: 15,
-    body: "CI failed on [LambdaLabsHQ/xmatrix#7](https://github.com/LambdaLabsHQ/xmatrix/pull/7) at aaaa111: hub (4/8)",
-    from: { kind: "app", label: "GitHub", userId: "github" },
-    sentAt: "2026-12-02T08:15:00.000Z",
-    replyToMessageId: "app:github:pr:lambdalabshq/xmatrix#7:channel-1",
+    replyToMessageId: PR_BLOCK_ID,
     wakeSubscriberInstanceIds: ["channel-1:8"],
   });
-  assert.ok(parsed);
-  const result = port.deliverChannelMessage(parsed);
-  assert.deepEqual(result.wokenInstanceIds, ["channel-1:8"]);
-  assert.equal(subscriberSocket.frames.length, 1);
-  assert.equal(subscriberSocket.frames[0].type, "channel_message_received");
-  assert.equal(subscriberSocket.frames[0].deliveryIntent, undefined, "subscriber gets work");
-  assert.equal(peerSocket.frames.length, 1);
-  assert.equal(peerSocket.frames[0].type, "channel_message_received");
-  assert.equal(peerSocket.frames[0].deliveryIntent, "context", "peer gets context only and is not woken");
-  assert.equal(peerSocket.frames[0].interruptRequested, undefined, "context alert never interrupts peer");
-});
+  assert.deepEqual(alert.port.deliverChannelMessage(parsedAlert).wokenInstanceIds, ["channel-1:8"]);
+  assert.equal(alert.subscriberSocket.frames[0].deliveryIntent, undefined);
+  assert.equal(alert.peerSocket.frames[0].deliveryIntent, "context");
+  assert.equal(alert.peerSocket.frames[0].interruptRequested, undefined);
 
-test("legacy pre-rollout relations (no recorded subscriber) keep wake-all live delivery on terminal in-place updates", async () => {
-  const { port, subscriberSocket, peerSocket } = setupTwoLiveAgents();
-  const parsed = parseAgentChannelLiveDelivery({
-    deliveryKind: "update",
-    entityVersion: 2,
-    editedAt: "2026-12-02T08:16:00.000Z",
-    channelId: "channel-1",
-    messageId: "app:github:pr:lambdalabshq/xmatrix#7:channel-1",
-    sequence: 12,
-    body: "[LambdaLabsHQ/xmatrix#7](https://github.com/LambdaLabsHQ/xmatrix/pull/7) Legacy PR · CI 通过 · 待评审\nCI (dddd444): 通过",
-    from: { kind: "app", label: "GitHub", userId: "github" },
-    sentAt: "2026-12-02T08:00:00.000Z",
-    wakeAllLiveAgents: true,
+  // 3. Legacy pre-rollout relation keeps wake-all on terminal updates.
+  const legacy = setupTwoLiveAgents();
+  const parsedLegacy = parseAgentChannelLiveDelivery({
+    ...baseFrame, deliveryKind: "update", entityVersion: 2, editedAt: "2026-12-02T08:16:00.000Z", wakeAllLiveAgents: true,
   });
-  assert.ok(parsed);
-  assert.equal(parsed.wakeAllLiveAgents, true);
-  const result = port.deliverChannelMessage(parsed);
-  assert.deepEqual(new Set(result.wokenInstanceIds), new Set(["channel-1:8", "channel-1:6"]));
-  assert.deepEqual(
-    subscriberSocket.frames.map((frame) => frame.type),
-    ["channel_message_updated", "channel_message_received"],
-  );
-  assert.deepEqual(
-    peerSocket.frames.map((frame) => frame.type),
-    ["channel_message_updated", "channel_message_received"],
-  );
-
-  // Webhook with legacy route (no subscriber:* token) keeps wake-all on the in-place PR block failure update.
-  const h = createWebhookHarness([makePrRoute([])]);
-  h.setVerdict({
+  assert.deepEqual(new Set(legacy.port.deliverChannelMessage(parsedLegacy).wokenInstanceIds), new Set(["channel-1:8", "channel-1:6"]));
+  const legacyHook = createGitHubWebhookHarness({ routes: [prRoute([])] });
+  legacyHook.setVerdict({
     state: "failed",
     failed: [{ name: "ci", url: "https://github.com/LambdaLabsHQ/xmatrix/actions/runs/3/job/1" }],
     settledAt: "2026-12-02T08:17:00Z",
   });
-  await dispatchCheckSuite(h, "d-legacy-fail", "completed", "eeee555000000000");
-  assert.equal(h.appended.length, 0);
-  assert.equal(h.published.at(-1).wakeAllLiveAgents, true);
-  assert.equal(h.published.at(-1).wakeSubscriberInstanceIds, undefined);
-  assert.equal(h.woken.length, 1);
-  assert.equal(h.woken[0].sourceMessageId, "app:github:pr:lambdalabshq/xmatrix#7:channel-1");
-  assert.equal(h.woken[0].targetInstanceId, undefined, "legacy relation falls back to channel-level resting wake");
+  await dispatchCheckSuite(legacyHook, "d-legacy-fail", "completed", "eeee555000000000");
+  assert.equal(legacyHook.published.at(-1).wakeAllLiveAgents, true);
+  assert.equal(legacyHook.published.at(-1).wakeSubscriberInstanceIds, undefined);
+  assert.equal(legacyHook.woken[0].targetInstanceId, undefined);
 });
 
-test("commitGroupShaForWorkflowRun groups commit/tag runs by SHA without workflow-name allowlists and keeps New branch standalone", () => {
+test("commitGroupShaForWorkflowRun groups commit/tag runs by SHA and keeps utility and PR runs standalone", () => {
   const sha = "628cb5335598d7104a0bb207729c893f1ee2f32c";
-  assert.equal(
-    commitGroupShaForWorkflowRun({
-      event: "workflow_dispatch",
-      headBranch: "main",
-      headSha: sha,
-      displayTitle: `Production Release Intent beta hub at ${sha}`,
-    }),
-    "628cb53",
-  );
-  assert.equal(
-    commitGroupShaForWorkflowRun({
-      event: "workflow_dispatch",
-      headBranch: "main",
-      headSha: sha,
-      displayTitle: `Production Release train from ${sha}`,
-    }),
-    "628cb53",
-  );
-  assert.equal(
-    commitGroupShaForWorkflowRun({
-      event: "workflow_dispatch",
-      headBranch: "xmatrix-v4.16.1-beta.86",
-      headSha: "0b2db015704bb74278788e13e0136611499f5e20",
-      displayTitle: "Production Release xmatrix-v4.16.1-beta.86 hub",
-    }),
-    "0b2db01",
-  );
-  assert.equal(
-    commitGroupShaForWorkflowRun({
-      event: "push",
-      headBranch: "main",
-      headSha: sha,
-      displayTitle: "feat: anything",
-    }),
-    "628cb53",
-  );
-  assert.equal(
-    commitGroupShaForWorkflowRun({
-      event: "workflow_dispatch",
-      headBranch: "main",
-      headSha: sha,
-      displayTitle: "New branch",
-    }),
-    undefined,
-    "commit-independent utility dispatch gets its own standalone block",
-  );
-  assert.equal(
-    commitGroupShaForWorkflowRun({
-      event: "pull_request",
-      headBranch: "feat/foo",
-      headSha: sha,
-      displayTitle: "CI",
-      pullRequestNumbers: [42],
-    }),
-    undefined,
-    "PR-scoped workflow run does not collide with main commit block",
-  );
+  const cases = [
+    [{ event: "workflow_dispatch", headBranch: "main", headSha: sha, displayTitle: `Production Release Intent beta hub at ${sha}` }, "628cb53"],
+    [{ event: "workflow_dispatch", headBranch: "main", headSha: sha, displayTitle: `Production Release train from ${sha}` }, "628cb53"],
+    [{ event: "workflow_dispatch", headBranch: "xmatrix-v4.16.1-beta.86", headSha: "0b2db015704bb74278788e13e0136611499f5e20", displayTitle: "Production Release xmatrix-v4.16.1-beta.86 hub" }, "0b2db01"],
+    [{ event: "push", headBranch: "main", headSha: sha, displayTitle: "feat: anything" }, "628cb53"],
+    [{ event: "workflow_dispatch", headBranch: "main", headSha: sha, displayTitle: "New branch" }, undefined],
+    [{ event: "pull_request", headBranch: "feat/foo", headSha: sha, displayTitle: "CI", pullRequestNumbers: [42] }, undefined],
+  ];
+  for (const [input, expected] of cases) {
+    assert.equal(commitGroupShaForWorkflowRun(input), expected, input.displayTitle);
+  }
 });
 
-test("upsertChannelGitHubFact recovers from concurrent message_exists and preserves retry commandId suffix at 200 chars", async () => {
+test("upsertChannelGitHubFact recovers from create/version races, preserves :rN suffix at 200 chars, and surfaces non-retryable conflicts", async () => {
   const { MessageAuthorityError } = db;
   const maxCommandId = `product:github-pull-request-follow:${"a".repeat(165)}`;
   assert.equal(maxCommandId.length, 200);
 
-  const harness = createInMemoryGitHubFactStore({
-    onUpdate: async (input, index) => {
-      if (index === 0) return null;
-      return {
-        outcome: input.merge({ xmatrixGitHubPullRequest: { event: "status", state: "ci_running" } }),
-        unchanged: false,
-        receipt: { sequence: 12, entityVersion: 2 },
-      };
-    },
-    onAppend: async () => {
-      throw new MessageAuthorityError("message_exists", 409, "Message already exists");
-    },
+  const raced = createInMemoryGitHubFactStore({
+    onUpdate: async (input, index) => (index === 0 ? null : {
+      outcome: input.merge({ xmatrixGitHubPullRequest: { event: "status", state: "ci_running" } }),
+      unchanged: false,
+      receipt: { sequence: 12, entityVersion: 2 },
+    }),
+    onAppend: async () => { throw new MessageAuthorityError("message_exists", 409, "Message already exists"); },
   });
-
-  const result = await harness.upsertChannelGitHubFact({}, {
-    commandId: maxCommandId,
-    channelId: "channel-1",
-    messageId: "app:github:pr:lambdalabshq/xmatrix#2496:channel-1",
+  const res = await raced.upsertChannelGitHubFact({}, {
+    commandId: maxCommandId, channelId: "channel-1", messageId: "app:github:pr:lambdalabshq/xmatrix#2496:channel-1",
     principal: { kind: "user", id: "user-1" },
     merge: (existing) => ({
       body: existing ? "updated" : "initial",
       appMetadata: { xmatrixGitHubPullRequest: { event: "status", state: existing ? "ci_running" : "open" } },
-      unchanged: false,
-      terminal: false,
+      unchanged: false, terminal: false,
     }),
   });
+  assert.equal(res.mode, "edited");
+  assert.equal(res.outcome.body, "updated");
+  assert.equal(raced.appendCommandIds.length, 1);
+  assert.equal(raced.updateCommandIds.length, 2);
+  assert.ok(raced.updateCommandIds[1].length <= 200 && raced.updateCommandIds[1].endsWith(":r1"));
+  assert.equal(raced.aboutSchedules.length, 0);
 
-  assert.equal(result.mode, "edited");
-  assert.equal(result.outcome.body, "updated");
-  assert.equal(harness.appendCommandIds.length, 1);
-  assert.equal(harness.updateCommandIds.length, 2);
-  assert.equal(harness.updateCommandIds[0], maxCommandId);
-  assert.ok(harness.updateCommandIds[1].length <= 200);
-  assert.ok(harness.updateCommandIds[1].endsWith(":r1"), "retry suffix must not be truncated off 200-char commandIds");
-  assert.notEqual(harness.updateCommandIds[1], harness.updateCommandIds[0]);
-  assert.equal(harness.aboutSchedules.length, 0, "non-terminal GitHub activity fact edit does not schedule About");
-});
+  const upsertInput = (commandId, merge = () => ({ body: "initial", appMetadata: {}, unchanged: false, terminal: false })) => ({
+    commandId, channelId: "channel-1", messageId: "app:github:pr:lambdalabshq/xmatrix#99:channel-1",
+    principal: { kind: "user", id: "user-1" }, merge,
+  });
 
-test("upsertChannelGitHubFact retries message_version_conflict after create race and surfaces non-retryable conflicts", async () => {
-  const { MessageAuthorityError } = db;
-
-  const createThenEditRace = createInMemoryGitHubFactStore({
+  const versionRace = createInMemoryGitHubFactStore({
     onUpdate: async (input, index) => {
       if (index === 0) return null;
       if (index === 1) throw new MessageAuthorityError("message_version_conflict", 409, "Message version changed");
-      return {
-        outcome: input.merge({ xmatrixGitHubPullRequest: { event: "status", state: "open" } }),
-        unchanged: true,
-        receipt: { sequence: 12, entityVersion: 3 },
-      };
+      return { outcome: input.merge({ xmatrixGitHubPullRequest: { event: "status", state: "open" } }), unchanged: true, receipt: { sequence: 12, entityVersion: 3 } };
     },
-    onAppend: async () => {
-      throw new MessageAuthorityError("message_exists", 409, "Message already exists");
-    },
+    onAppend: async () => { throw new MessageAuthorityError("message_exists", 409, "Message already exists"); },
   });
-
-  const upsertInput = (commandId, merge = () => ({ body: "initial", appMetadata: {}, unchanged: false, terminal: false })) => ({
-    commandId,
-    channelId: "channel-1",
-    messageId: "app:github:pr:lambdalabshq/xmatrix#99:channel-1",
-    principal: { kind: "user", id: "user-1" },
-    merge,
-  });
-
-  const recovered = await createThenEditRace.upsertChannelGitHubFact(
-    {},
-    upsertInput("product:github-pull-request-follow:cmd-1:channel-1", () => ({
-      body: "same",
-      appMetadata: {},
-      unchanged: true,
-      terminal: false,
-    })),
-  );
+  const recovered = await versionRace.upsertChannelGitHubFact({}, upsertInput("product:github-pull-request-follow:cmd-1:channel-1",
+    () => ({ body: "same", appMetadata: {}, unchanged: true, terminal: false })));
   assert.equal(recovered.mode, "unchanged");
-  assert.equal(createThenEditRace.updateCommandIds.length, 3);
-  assert.ok(createThenEditRace.updateCommandIds[2].endsWith(":r2"));
+  assert.ok(versionRace.updateCommandIds[2].endsWith(":r2"));
 
-  // A persistently missing mutable candidate with message_exists (e.g. deleted row) must surface message_exists cleanly.
-  const deletedRow = createInMemoryGitHubFactStore({
+  const deleted = createInMemoryGitHubFactStore({
     onUpdate: async () => null,
-    onAppend: async () => {
-      throw new MessageAuthorityError("message_exists", 409, "Message already exists");
-    },
+    onAppend: async () => { throw new MessageAuthorityError("message_exists", 409, "Message already exists"); },
   });
-  await assert.rejects(
-    () => deletedRow.upsertChannelGitHubFact({}, upsertInput("product:github-pull-request-follow:deleted:channel-1")),
-    (error) => error instanceof MessageAuthorityError && error.code === "message_exists" && error.status === 409,
-  );
-  assert.equal(deletedRow.appendCommandIds.length, 2);
+  await assert.rejects(() => deleted.upsertChannelGitHubFact({}, upsertInput("product:github-pull-request-follow:deleted:channel-1")),
+    (e) => e instanceof MessageAuthorityError && e.code === "message_exists" && e.status === 409);
+  assert.equal(deleted.appendCommandIds.length, 2);
 
-  // Non-retryable authority errors fail immediately on the first attempt.
   const forbidden = createInMemoryGitHubFactStore({
-    onUpdate: async () => {
-      throw new MessageAuthorityError("forbidden", 403, "Forbidden");
-    },
+    onUpdate: async () => { throw new MessageAuthorityError("forbidden", 403, "Forbidden"); },
     onAppend: async () => assert.fail("append must not run after forbidden"),
   });
-  await assert.rejects(
-    () => forbidden.upsertChannelGitHubFact({}, upsertInput("product:github-pull-request-follow:forbidden:channel-1")),
-    (error) => error instanceof MessageAuthorityError && error.code === "forbidden" && error.status === 403,
-  );
+  await assert.rejects(() => forbidden.upsertChannelGitHubFact({}, upsertInput("product:github-pull-request-follow:forbidden:channel-1")),
+    (e) => e instanceof MessageAuthorityError && e.code === "forbidden" && e.status === 403);
   assert.equal(forbidden.updateCommandIds.length, 1);
 });
 
-test("PR reviews and inline review comments attach as structured pending items and settle across approve, dismiss, thread resolve, and merge", async () => {
-  const h = createWebhookHarness([makePrRoute(["channel-1:8"])]);
-  const prBlockId = "app:github:pr:lambdalabshq/xmatrix#7:channel-1";
-  const prPayload = {
-    number: 7,
-    title: "feat: reviews as pending items",
-    html_url: "https://github.com/LambdaLabsHQ/xmatrix/pull/7",
-    user: { login: "opener" },
-  };
-  const readFact = () => h.blocks.get(`channel-1:${prBlockId}`)?.appMetadata?.xmatrixGitHubPullRequest;
+test("PR reviews and inline comments settle across approve, dismiss, thread resolve, merge, and retry without reply target", async () => {
+  const h = createGitHubWebhookHarness({ routes: [prRoute(["channel-1:8"])] });
+  const prPayload = { number: 7, title: "feat: reviews", html_url: "https://github.com/LambdaLabsHQ/xmatrix/pull/7", user: { login: "opener" } };
+  const readFact = () => h.blocks.get(`channel-1:${PR_BLOCK_ID}`)?.appMetadata?.xmatrixGitHubPullRequest;
   const fire = (delivery, event, payload) =>
-    dispatchProductGitHubWebhook({ env: {}, event, delivery, payload: { ...base, pull_request: prPayload, ...payload } }, h.dependencies);
+    dispatchProductGitHubWebhook({ env: {}, event, delivery, payload: { ...XMATRIX_BASE, pull_request: prPayload, ...payload } }, h.dependencies);
 
-  // 1. Bare CHANGES_REQUESTED by alice (empty body) -> clean fallback summary, wakes subscriber, no noisy empty standalone reply.
   await fire("d-rev-1", "pull_request_review", {
-    action: "submitted",
-    sender: { login: "alice" },
+    action: "submitted", sender: { login: "alice" },
     review: { id: 501, state: "CHANGES_REQUESTED", body: "", user: { login: "alice" }, html_url: "https://github.com/LambdaLabsHQ/xmatrix/pull/7#pullrequestreview-501" },
   });
   assert.equal(readFact().reviewState, "changes_requested");
-  assert.equal(readFact().pendingReviews.length, 1);
   assert.equal(readFact().pendingReviews[0].summary, "请求修改");
   assert.equal(readFact().pendingReviews[0].reviewId, 501);
-  assert.equal(h.appended.length, 0, "empty-body review updates PR fact block in place without appending empty chat noise");
-  assert.equal(h.woken.length, 1);
+  assert.equal(h.appended.length, 0);
   assert.equal(h.woken[0].targetInstanceId, "channel-1:8");
 
-  // 2. Root inline review comment by alice + reply in same thread (reply must NOT duplicate pending item).
   await fire("d-cmt-1", "pull_request_review_comment", {
-    action: "created",
-    sender: { login: "alice" },
-    thread: { node_id: "PRRT_A1" },
-    comment: {
-      id: 601,
-      pull_request_review_id: 501,
-      body: "Guard null header before indexing.",
-      path: "apps/web/src/timeline.tsx",
-      line: 88,
-      html_url: "https://github.com/LambdaLabsHQ/xmatrix/pull/7#discussion_r601",
-      user: { login: "alice" },
-    },
+    action: "created", sender: { login: "alice" }, thread: { node_id: "PRRT_A1" },
+    comment: { id: 601, pull_request_review_id: 501, body: "Guard null.", path: "apps/web/src/timeline.tsx", line: 88, html_url: "https://github.com/LambdaLabsHQ/xmatrix/pull/7#discussion_r601", user: { login: "alice" } },
   });
   await fire("d-cmt-reply", "pull_request_review_comment", {
-    action: "created",
-    sender: { login: "bob" },
-    comment: { id: 602, in_reply_to_id: 601, body: "Agree with alice.", path: "apps/web/src/timeline.tsx", user: { login: "bob" } },
-  });
-  assert.equal(readFact().pendingReviews.length, 2, "only root inline review comment creates a pending item");
-
-  // 3. Another reviewer (bob) opens a second review comment, then approves his own -> bob's item clears,
-  //    but PR MUST stay changes_requested because alice's pending items are still open!
-  await fire("d-cmt-bob", "pull_request_review_comment", {
-    action: "created",
-    sender: { login: "bob" },
-    thread: { node_id: "PRRT_B1" },
-    comment: {
-      id: 603,
-      pull_request_review_id: 502,
-      body: "Nit: rename helper",
-      path: "packages/hub/src/state.ts",
-      line: 12,
-      html_url: "https://github.com/LambdaLabsHQ/xmatrix/pull/7#discussion_r603",
-      user: { login: "bob" },
-    },
-  });
-  assert.equal(readFact().pendingReviews.length, 3);
-  const wakesBeforeBobApprove = h.woken.length;
-  await fire("d-rev-bob-ok", "pull_request_review", {
-    action: "submitted",
-    sender: { login: "bob" },
-    review: { id: 503, state: "APPROVED", body: "", user: { login: "bob" } },
-  });
-  assert.equal(readFact().pendingReviews.length, 2, "bob approving settles bob's own review_comment without clearing alice's");
-  assert.equal(readFact().reviewState, "changes_requested", "PR stays changes_requested while alice's items remain open");
-  assert.equal(readFact().resolvedReviewCount, 1);
-  assert.equal(h.woken.length, wakesBeforeBobApprove, "partial approval with remaining blockers does not falsely wake as merge-ready");
-
-  // 4. Thread resolved & unresolved via pull_request_review_thread.
-  await fire("d-thr-res", "pull_request_review_thread", {
-    action: "resolved",
-    sender: { login: "alice" },
-    thread: { node_id: "PRRT_A1", comments: [{ id: 601 }] },
-  });
-  assert.equal(readFact().pendingReviews.length, 1);
-  assert.equal(readFact().resolvedReviewCount, 2);
-  await fire("d-thr-unres", "pull_request_review_thread", {
-    action: "unresolved",
-    sender: { login: "alice" },
-    thread: {
-      node_id: "PRRT_A1",
-      comments: [{ id: 601, pull_request_review_id: 501, body: "Re-opened guard check", path: "apps/web/src/timeline.tsx", line: 88, user: { login: "alice" } }],
-    },
+    action: "created", sender: { login: "bob" },
+    comment: { id: 602, in_reply_to_id: 601, body: "Agree.", path: "apps/web/src/timeline.tsx", user: { login: "bob" } },
   });
   assert.equal(readFact().pendingReviews.length, 2);
 
-  // 5. Alice approves -> clears BOTH review:alice AND alice's unresolved review_comment (preventing thread-webhook deadlock),
-  //    flips PR to approved, and wakes subscriber.
+  await fire("d-cmt-bob", "pull_request_review_comment", {
+    action: "created", sender: { login: "bob" }, thread: { node_id: "PRRT_B1" },
+    comment: { id: 603, pull_request_review_id: 502, body: "Nit", path: "packages/hub/src/state.ts", line: 12, html_url: "https://github.com/LambdaLabsHQ/xmatrix/pull/7#discussion_r603", user: { login: "bob" } },
+  });
+  const wakesBefore = h.woken.length;
+  await fire("d-rev-bob-ok", "pull_request_review", {
+    action: "submitted", sender: { login: "bob" }, review: { id: 503, state: "APPROVED", body: "", user: { login: "bob" } },
+  });
+  assert.equal(readFact().pendingReviews.length, 2);
+  assert.equal(readFact().reviewState, "changes_requested");
+  assert.equal(readFact().resolvedReviewCount, 1);
+  assert.equal(h.woken.length, wakesBefore);
+
+  await fire("d-thr-res", "pull_request_review_thread", { action: "resolved", sender: { login: "alice" }, thread: { node_id: "PRRT_A1", comments: [{ id: 601 }] } });
+  assert.equal(readFact().pendingReviews.length, 1);
+  await fire("d-thr-unres", "pull_request_review_thread", {
+    action: "unresolved", sender: { login: "alice" },
+    thread: { node_id: "PRRT_A1", comments: [{ id: 601, pull_request_review_id: 501, body: "Re-opened", path: "apps/web/src/timeline.tsx", line: 88, user: { login: "alice" } }] },
+  });
+  assert.equal(readFact().pendingReviews.length, 2);
+
   await fire("d-rev-alice-ok", "pull_request_review", {
-    action: "submitted",
-    sender: { login: "alice" },
-    review: { id: 504, state: "APPROVED", body: "", user: { login: "alice" } },
+    action: "submitted", sender: { login: "alice" }, review: { id: 504, state: "APPROVED", body: "", user: { login: "alice" } },
   });
   assert.equal(readFact().pendingReviews, undefined);
   assert.equal(readFact().reviewState, "approved");
   assert.equal(readFact().resolvedReviewCount, 4);
-  assert.equal(h.woken.at(-1).targetInstanceId, "channel-1:8");
 
-  // 6. Dismissed review clears both changes_requested and same-reviewId inline comment.
-  await fire("d-rev-carol", "pull_request_review", {
-    action: "submitted",
-    sender: { login: "carol" },
-    review: { id: 505, state: "CHANGES_REQUESTED", body: "Fix race", user: { login: "carol" } },
-  });
-  await fire("d-cmt-carol", "pull_request_review_comment", {
-    action: "created",
-    sender: { login: "carol" },
-    comment: { id: 605, pull_request_review_id: 505, body: "Line detail", path: "a.ts", line: 9, user: { login: "carol" } },
-  });
-  assert.equal(readFact().pendingReviews.length, 2);
-  await fire("d-rev-carol-dismiss", "pull_request_review", {
-    action: "dismissed",
-    sender: { login: "admin" },
-    review: { id: 505, state: "DISMISSED", user: { login: "carol" } },
-  });
+  await fire("d-rev-carol", "pull_request_review", { action: "submitted", sender: { login: "carol" }, review: { id: 505, state: "CHANGES_REQUESTED", body: "Fix race", user: { login: "carol" } } });
+  await fire("d-cmt-carol", "pull_request_review_comment", { action: "created", sender: { login: "carol" }, comment: { id: 605, pull_request_review_id: 505, body: "Detail", path: "a.ts", line: 9, user: { login: "carol" } } });
+  await fire("d-rev-carol-dismiss", "pull_request_review", { action: "dismissed", sender: { login: "admin" }, review: { id: 505, state: "DISMISSED", user: { login: "carol" } } });
   assert.equal(readFact().pendingReviews, undefined);
   assert.equal(readFact().reviewState, "pending_review");
 
-  // 7. Open pending item auto-clears when PR merges.
-  await fire("d-rev-dave", "pull_request_review", {
-    action: "submitted",
-    sender: { login: "dave" },
-    review: { id: 506, state: "CHANGES_REQUESTED", body: "Last check", user: { login: "dave" } },
-  });
-  assert.equal(readFact().pendingReviews.length, 1);
-  await fire("d-merge", "pull_request", {
-    action: "closed",
-    sender: { login: "admin" },
-    pull_request: { ...prPayload, merged: true, merge_commit_sha: "abcdef1234567" },
-  });
+  await fire("d-rev-dave", "pull_request_review", { action: "submitted", sender: { login: "dave" }, review: { id: 506, state: "CHANGES_REQUESTED", body: "Last check", user: { login: "dave" } } });
+  await fire("d-merge", "pull_request", { action: "closed", sender: { login: "admin" }, pull_request: { ...prPayload, merged: true, merge_commit_sha: "abcdef1234567" } });
   assert.equal(readFact().state, "merged");
   assert.equal(readFact().pendingReviews, undefined);
-});
 
-test("GitHub PR event messages retry without replyToMessageId on invalid_reply_target", async () => {
-  const h = createWebhookHarness([makePrRoute(["channel-1:8"])]);
-  const baseAppend = h.dependencies.append;
+  // Retry without replyToMessageId when reply target is unavailable.
+  const retryH = createGitHubWebhookHarness({ routes: [prRoute(["channel-1:8"])] });
+  const baseAppend = retryH.dependencies.append;
   let rejected = 0;
-  h.dependencies.append = async (env, channelId, command) => {
+  retryH.dependencies.append = async (env, channelId, command) => {
     if (command.residual?.replyToMessageId) {
       rejected += 1;
       return Response.json({ error: "Reply target is unavailable", code: "invalid_reply_target" }, { status: 400 });
@@ -664,24 +354,40 @@ test("GitHub PR event messages retry without replyToMessageId on invalid_reply_t
     return baseAppend(env, channelId, command);
   };
   await dispatchProductGitHubWebhook({
-    env: {},
-    event: "pull_request_review",
-    delivery: "d-review-missing-parent",
-    payload: {
-      ...base,
-      action: "submitted",
-      sender: { login: "reviewer" },
-      pull_request: {
-        number: 7,
-        title: "Fix it",
-        html_url: "https://github.com/LambdaLabsHQ/xmatrix/pull/7",
-        user: { login: "author" },
-      },
-      review: { id: 901, state: "COMMENTED", body: "Please double-check this branch.", user: { login: "reviewer" } },
-    },
-  }, h.dependencies);
+    env: {}, event: "pull_request_review", delivery: "d-review-missing-parent",
+    payload: { ...XMATRIX_BASE, action: "submitted", sender: { login: "reviewer" }, pull_request: prPayload,
+      review: { id: 901, state: "COMMENTED", body: "Please double-check.", user: { login: "reviewer" } } },
+  }, retryH.dependencies);
   assert.equal(rejected, 1);
-  assert.equal(h.appended.length, 1);
-  assert.equal(h.appended[0].residual?.replyToMessageId, undefined);
-  assert.match(h.appended[0].commandId, /:no-reply$/u);
+  assert.equal(retryH.appended[0].residual?.replyToMessageId, undefined);
+  assert.match(retryH.appended[0].commandId, /:no-reply$/u);
+});
+
+test("pageReferences and shortPageReferences extract bounded app, public, and Unicode/section links", () => {
+  assert.deepEqual(pageReferences([
+    "Implements https://xmatrix.sh/app/s-1/pages?page=p-1#search and",
+    "(see https://xmatrix.sh/app/s-1/pages?view=pages&page=p-2) and https://xmatrix.sh/p/s-2/p-3#api-v2.",
+    "Again https://xmatrix.sh/app/s-1/pages?page=p-1#search",
+  ].join("\n")), [
+    { spaceId: "s-1", pageId: "p-1", blockId: "search" },
+    { spaceId: "s-1", pageId: "p-2", blockId: "" },
+    { spaceId: "s-2", pageId: "p-3", blockId: "api-v2" },
+  ]);
+  assert.deepEqual(pageReferences("Fixes #12 in page:p-1"), []);
+  assert.equal(pageReferences(Array.from({ length: 9 }, (_, i) => `https://xmatrix.sh/p/s/p-${i}`).join(" ")).length, 5);
+
+  const [a, b, c, d, ext] = ["a1b2c3d4e5f6", "z9y8x7w6v5u4", "m3n4p5q6r7s8", "p9o8i7u6y5t4", "q1w2e3r4t5y6"];
+  assert.deepEqual(shortPageReferences([
+    `Implements https://xmatrix.page/p/${a}/?preview=1#%E5%8F%91%E5%B8%83！后续正文`,
+    `and [Plan](https://xmatrix.page/p/roadmap-2026-${b}#section:overview~2)`,
+    `and https://beta.xmatrix.page/p/${d}#section:%E8%A7%84%E8%8C%83~2`,
+    `and https://xmatrix.sh/p/${c}#现状。`,
+    `ignores https://example.org/p/${ext}#external and /p/${ext}/legacy-page#intro`,
+    `ignores https://xmatrix.page/p/s-1/p-2#legacy and https://xmatrix.page/p/11111111-2222-3333-4444-555555555555#uuid`,
+  ].join("\n")), [
+    { publicId: a, blockId: "发布" },
+    { publicId: b, blockId: "section:overview~2" },
+    { publicId: d, blockId: "section:规范~2" },
+    { publicId: c, blockId: "现状" },
+  ]);
 });

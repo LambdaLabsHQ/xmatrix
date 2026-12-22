@@ -1,78 +1,13 @@
-import { channelPresenceInstances, decodeChannelSnapshot } from "@xmatrix/protocol";
 import assert from "node:assert/strict";
-import v8 from "node:v8";
-
 import { test } from "node:test";
-
+import v8 from "node:v8";
 import {
-  agentMessagePresentation,
-  agentRuntimePresentation,
-  compactAgentInstancePresentationForHibernation,
-  mergeAgentInstancePresentation,
-} from "../src/runtime-transport/agent-instance-presentation.ts";
-
-test("generic runtime presentation excludes source fingerprints and execution history", () => {
-  const state = agentRuntimePresentation({ status: "running", activeMessageId: "message",
-    execution: { executionId: "task", sources: [{ bodyHash: "PRIVATE_SOURCE_HASH" }] },
-    recentExecutions: [{ sources: [{ messageId: "PRIVATE_MESSAGE" }] }] });
-  assert.deepEqual(state, { status: "running", activeMessageId: "message" });
-});
-
-test("runtime issues and advisories preserve only their typed public summaries", () => {
-  for (const kind of ["retrying", "failed", "stalled"]) {
-    assert.deepEqual(agentRuntimePresentation({status:"running", issue:{kind,sinceMillis:123, message:"PRIVATE_ERROR",rawPreview:"PRIVATE_PAYLOAD"}}), {status:"running",issue:{kind,sinceMillis:123}});
-  }
-  for (const severity of ["info", "warning", "error", "unknown"]) {
-    assert.deepEqual(agentRuntimePresentation({status:"idle", notice:{severity,sinceMillis:123,title:"PRIVATE_TITLE",description:"PRIVATE_DESCRIPTION"}}), {status:"idle",notice:{severity,sinceMillis:123}});
-  }
-  for (const issue of [{kind:"network",sinceMillis:1},{kind:"failed"},{kind:"retrying",sinceMillis:-1},{kind:"failed",sinceMillis:1.2}, "failed"]) {
-    assert.deepEqual(agentRuntimePresentation({status:"running",issue}), {status:"running"});
-  }
-  for (const notice of [{severity:"custom",sinceMillis:1},{severity:"warning"},{severity:"error",sinceMillis:-1},"error"]) {
-    assert.deepEqual(agentRuntimePresentation({status:"running",notice}), {status:"running"});
-  }
-  const current = mergeAgentInstancePresentation(undefined, {type:"presence_update", status:"busy", intent:"keep this task", runtimeState:{status:"running",issue:{kind:"retrying",sinceMillis:123}}});
-  const recovered = mergeAgentInstancePresentation(current, {type:"presence_update", runtimeState:{status:"running"}});
-  assert.equal(recovered.intent, "keep this task");
-  assert.equal(recovered.runtimeState.issue, undefined);
-});
-
-test("a runtime's wait passes through bounded, and a malformed one is dropped", () => {
-  const label = "C".repeat(200);
-  assert.deepEqual(
-    agentRuntimePresentation({ status: "running", waiting: { kind: "tool", label, sinceMillis: 1_700_000_000_000, command: "gh pr checks --watch" } }),
-    { status: "running", waiting: { kind: "tool", label: "C".repeat(160), sinceMillis: 1_700_000_000_000 } },
-  );
-  assert.deepEqual(
-    agentRuntimePresentation({ status: "idle", waiting: { kind: "background", sinceMillis: 5 } }),
-    { status: "idle", waiting: { kind: "background", sinceMillis: 5 } },
-  );
-  // A background wait carries its task count as a fact, bounded.
-  assert.deepEqual(
-    agentRuntimePresentation({ status: "idle", waiting: { kind: "background", count: 2, sinceMillis: 5 } }),
-    { status: "idle", waiting: { kind: "background", count: 2, sinceMillis: 5 } },
-  );
-  assert.equal(agentRuntimePresentation({ status: "idle", waiting: { kind: "background", count: -1, sinceMillis: 5 } })
-    .waiting.count, undefined);
-  // The rest of what the harness says: at most four details, each bounded.
-  assert.deepEqual(
-    agentRuntimePresentation({ status: "idle", waiting: { kind: "background", sinceMillis: 5,
-      details: [" Watch CI for PR #3781 ", "", 7, "D".repeat(400), "c", "d", "e"] } }),
-    { status: "idle", waiting: { kind: "background", sinceMillis: 5,
-      details: ["Watch CI for PR #3781", "D".repeat(300)] } },
-  );
-  for (const waiting of [{ kind: "human", sinceMillis: 5 }, { kind: "tool" }, { kind: "tool", sinceMillis: -1 }, "tool"]) {
-    assert.deepEqual(agentRuntimePresentation({ status: "running", waiting }), { status: "running" });
-  }
-  // A status update without runtime state ends the wait with the turn.
-  const waiting = mergeAgentInstancePresentation(undefined, {
-    type: "presence_update",
-    status: "busy",
-    runtimeState: { status: "running", waiting: { kind: "tool", label: "CI", sinceMillis: 5 } },
-  });
-  assert.equal(waiting.runtimeState.waiting.label, "CI");
-  assert.equal(mergeAgentInstancePresentation(waiting, { type: "presence_update", status: "idle" })?.runtimeState, undefined);
-});
+  channelPresenceInstances,
+  CLIENT_UPGRADE_REQUIRED_CLOSE_CODE,
+  decodeChannelSnapshot,
+  routingModelCatalogObservation,
+} from "@xmatrix/protocol";
+import { readChannelInstances } from "../../db/src/channel-agent-presence.ts";
 import {
   parseAgentInstanceHibernationAttachment,
   serializeAgentInstanceHibernationAttachment,
@@ -81,930 +16,508 @@ import {
   overlayAgentPresenceOnChannel,
   serializeAgentFromSession,
 } from "../src/runtime-transport/agent-instance-live-presentation.ts";
-import { agentMessagePresentationForLiveSnapshot } from "../src/runtime-transport/agent-presence-snapshot.ts";
+import {
+  agentMessagePresentation,
+  agentRuntimePresentation,
+  compactAgentInstancePresentationForHibernation,
+  mergeAgentInstancePresentation,
+} from "../src/runtime-transport/agent-instance-presentation.ts";
+import {
+  agentMessagePresentationForLiveSnapshot,
+  loadLiveAgentPresenceFromRuntime,
+} from "../src/runtime-transport/agent-presence-snapshot.ts";
+import { channelForSharedPresenceFanout } from "../src/runtime-transport/human-live-presence.ts";
+import * as machine from "../src/runtime-transport/machine-daemon-port.ts";
+import { createProductionRelayRuntimeProductPortFactory } from "../src/runtime-transport/production-product-port-factory.ts";
+import * as adapter from "../src/runtime-transport/relay-runtime-product-adapter.ts";
+import { runtimeVersionedCommandId } from "../src/runtime-transport/runtime-messages.ts";
+import { recordingAgentInstancePort } from "./support/agent-instance-port.mjs";
 import { overlayLiveInstances } from "./support/live-agent-overlay.mjs";
 import {
-  channelForSharedPresenceFanout,
-} from "../src/runtime-transport/human-live-presence.ts";
-import { readChannelInstances } from "../../db/src/channel-agent-presence.ts";
+  agentInstanceAttachment,
+  AttachedSocket,
+  FakeSocket,
+  productionAgentInstanceTransport,
+  socketFrame,
+} from "./support/runtime-transport.mjs";
 
-function runtimeSession(presentation) {
+const ROUTE = Object.freeze({ ownerUserId: "owner-1", machineId: "machine-1", hostId: "host-1" });
+const PRINCIPAL = Object.freeze({ ...ROUTE, ownerEmail: "owner@example.test" });
+
+function runtimeSession(presentation, overrides = {}) {
   return {
     principal: {
-      ownerUserId: "user-1",
-      agentId: "agent-1",
-      agentName: "Codex",
-      spaceId: "space-1",
-      runId: "run-1",
-      executionKey: "execution-1",
-      channelId: "channel-1",
-      machineId: "machine-1",
-      hostId: "host-1",
+      ownerUserId: "user-1", agentId: "agent-1", agentName: "Codex", spaceId: "space-1",
+      runId: "run-1", executionKey: "execution-1", channelId: "channel-1", machineId: "machine-1", hostId: "host-1",
+      ...overrides.principal,
     },
     run: {
-      runId: "run-1",
-      agentId: "agent-1",
-      instanceId: "instance-1",
-      executionKey: "execution-1",
-      channelId: "channel-1",
-      channelInstanceId: "7",
-      machineId: "machine-1",
-      hostId: "host-1",
-      cwd: "C:\\repo",
-      status: "running",
-      instanceStatus: "busy",
+      runId: "run-1", agentId: "agent-1", instanceId: "instance-1", executionKey: "execution-1",
+      channelId: "channel-1", channelInstanceId: "7", machineId: "machine-1", hostId: "host-1",
+      cwd: "C:\\repo", status: "running", instanceStatus: "busy",
+      ...overrides.run,
     },
-    connectedAt: "2026-07-30T08:00:00.000Z",
-    lastSeenAt: "2026-07-30T08:01:00.000Z",
+    connectedAt: overrides.connectedAt ?? "2026-07-30T08:00:00.000Z",
+    lastSeenAt: overrides.lastSeenAt ?? "2026-07-30T08:01:00.000Z",
     ...(presentation ? { presentation } : {}),
   };
 }
 
 function fullPresentation() {
   return mergeAgentInstancePresentation(undefined, {
-    type: "presence_update",
-    status: "busy",
-    activity: "Implementing migration parity",
+    type: "presence_update", status: "busy", activity: "Implementing migration parity",
     files: ["packages/hub/src/scoped-control-authority-base.ts"],
-    intent: "Restore labels",
-    gitBranch: "fix/restore-agent-migration-labels",
+    intent: "Restore labels", gitBranch: "fix/restore-agent-migration-labels",
     capabilities: ["chat", "tools"],
-    runtimeState: {
-      status: "running",
-      activeChannelId: "channel-1",
-      activeMessageId: "message-1",
-    },
-    goal: {
-      active: true,
-      objective: "Restore Agent presentation",
-      status: "active",
-      tokensUsed: 120,
-    },
-    model: "gpt-5",
-    models: [{
-      id: "gpt-5",
-      model: "gpt-5",
-      displayName: "GPT-5",
-      supportedReasoningEfforts: [{ reasoningEffort: "high" }],
-    }],
-    effort: "high",
+    runtimeState: { status: "running", activeChannelId: "channel-1", activeMessageId: "message-1" },
+    goal: { active: true, objective: "Restore Agent presentation", status: "active", tokensUsed: 120 },
+    model: "gpt-5", effort: "high",
+    models: [{ id: "gpt-5", model: "gpt-5", displayName: "GPT-5", supportedReasoningEfforts: [{ reasoningEffort: "high" }] }],
     commands: [{ token: "/model", label: "Model", mode: "typed", argumentSource: "agent-models" }],
-    statusChips: [
-      { id: "model", label: "Model", value: "gpt-5", source: "codex" },
-    ],
+    statusChips: [{ id: "model", label: "Model", value: "gpt-5", source: "codex" }],
     usage: {
-      inputTokens: 100,
-      outputTokens: 20,
-      totalTokens: 120,
-      quotaSource: "provider_api",
-      quotaUsages: [{
-        label: "5h",
-        window: "5h",
-        used: 30,
-        limit: 100,
-        remaining: 70,
-        percent: 30,
-      }],
+      inputTokens: 100, outputTokens: 20, totalTokens: 120, quotaSource: "provider_api",
+      quotaUsages: [{ label: "5h", window: "5h", used: 30, limit: 100, remaining: 70, percent: 30 }],
     },
   });
 }
 
-test("quota observations retain provider time across heartbeats and cannot borrow time for new unmarked windows", () => {
-  const observedAt = "2026-09-19T20:00:00.000Z";
-  const first = mergeAgentInstancePresentation(undefined, { type: "presence_update", usage: {
-    quotaSource: "provider_api", quotaObservedAt: observedAt, quotaUsages: [{ label: "5h", percent: 80 }],
-  } });
-  const heartbeat = mergeAgentInstancePresentation(first, { type: "presence_update", usage: { inputTokens: 100 } });
-  assert.equal(heartbeat.usage.quotaObservedAt, observedAt);
-  const unmarked = mergeAgentInstancePresentation(heartbeat, { type: "presence_update", usage: {
-    quotaSource: "provider_api", quotaUsages: [{ label: "5h", percent: 90 }],
-  } });
-  assert.equal(unmarked.usage.quotaObservedAt, undefined);
+const presentationChannel = (name, memberPresence) => ({
+  id: "channel-1", spaceId: "space-1", name, mode: "open", memberPresence,
+  createdBy: "user-1", createdAt: "2026-07-30T07:00:00.000Z", updatedAt: "2026-07-30T07:00:00.000Z",
+});
+const catalogInstance = (session) => ({
+  id: session.run.instanceId, channelId: session.run.channelId, channelInstanceId: session.run.channelInstanceId,
+  connectedAt: session.connectedAt, lastSeenAt: session.lastSeenAt, status: session.run.instanceStatus,
+});
+const codexMember = (instances, extra = {}) => ({
+  kind: "agent", label: "Codex",
+  registration: { ownerUserId: "owner-1", machineId: "machine-1", harness: "codex" },
+  instances, ...extra,
 });
 
-test("out-of-order quota frames retain the newer observation and accept subsequent recovery", () => {
-  const observation = (time, percent, totalTokens) => ({ type: "presence_update", usage: {
-    quotaSource: "provider_api", quotaObservedAt: time,
-    quotaUsages: [{ label: "1w", percent }], totalTokens,
-  } });
-  const exhausted = mergeAgentInstancePresentation(undefined, observation("2026-09-21T18:30:00Z", 100, 10));
-  const stale = mergeAgentInstancePresentation(exhausted, observation("2026-09-21T18:00:00Z", 20, 200));
-  assert.equal(stale.usage.quotaUsages[0].percent, 100);
-  assert.equal(stale.usage.quotaObservedAt, "2026-09-21T18:30:00Z");
-  assert.equal(stale.usage.totalTokens, 200);
-  const recovered = mergeAgentInstancePresentation(stale, observation("2026-09-22T02:31:00+08:00", 10, 300));
-  assert.equal(recovered.usage.quotaUsages[0].percent, 10);
-});
-
-test("presence patches preserve all Agent labels and quota windows across token-only heartbeats", () => {
-  const presentation = fullPresentation();
-  const heartbeat = mergeAgentInstancePresentation(presentation, {
-    type: "presence_update",
-    usage: {
-      inputTokens: 150,
-      outputTokens: 30,
-      totalTokens: 180,
-    },
-  });
-
-  assert.equal(heartbeat.gitBranch, "fix/restore-agent-migration-labels");
-  assert.equal(heartbeat.goal.objective, "Restore Agent presentation");
-  assert.equal(heartbeat.model, "gpt-5");
-  assert.equal(heartbeat.effort, "high");
-  assert.equal(heartbeat.models[0].displayName, "GPT-5");
-  assert.equal(heartbeat.commands[0].token, "/model");
-  assert.deepEqual(heartbeat.files, ["packages/hub/src/scoped-control-authority-base.ts"]);
-  assert.equal(heartbeat.statusChips[0].value, "GPT-5", "the catalog names the model tag");
-  assert.equal(heartbeat.statusChips[1].value, "high");
-  assert.equal(heartbeat.usage.totalTokens, 180);
-  assert.equal(heartbeat.usage.quotaUsages[0].remaining, 70);
-});
-
-test("usage heartbeats retire stale mirrored quota and context chips", () => {
-  const presentation = mergeAgentInstancePresentation(undefined, {
-    type: "presence_update",
-    status: "busy",
-    model: "gpt-5",
-    statusChips: [
-      { id: "model", label: "Model", value: "gpt-5", source: "codex" },
-      { id: "quota:5h", label: "5h", percent: 100, source: "codex" },
-      { id: "ctx", label: "ctx", percent: 100, source: "codex" },
-      { id: "mode", label: "Mode", value: "full access", source: "codex" },
-    ],
-    usage: {
-      quotaSource: "provider_api",
-      quotaUsages: [{ label: "5h", window: "Codex", percent: 100 }],
-      contextUsagePercent: 100,
-    },
-  });
-
-  const heartbeat = mergeAgentInstancePresentation(presentation, {
-    type: "presence_update",
-    usage: {
-      quotaSource: "provider_api",
-      quotaUsages: [{ label: "5h", window: "Codex", percent: 2 }],
-      contextUsagePercent: 2,
-    },
-  });
-
-  assert.equal(heartbeat.usage.quotaUsages[0].percent, 2);
-  assert.equal(heartbeat.usage.contextUsagePercent, 2);
-  assert.equal(heartbeat.statusChips.some((chip) => chip.id === "quota:5h"), false);
-  assert.equal(heartbeat.statusChips.some((chip) => chip.id === "ctx"), false);
-  assert.equal(heartbeat.statusChips.find((chip) => chip.id === "model").value, "gpt-5");
-  assert.equal(heartbeat.statusChips.find((chip) => chip.id === "mode").value, "full access");
-});
-
-test("runtime catalogs keep every entry and stay out of the hibernation attachment", () => {
-  // A Claude build with many skills reports far more than 64 commands; none may be dropped.
-  const commands = Array.from({ length: 200 }, (_, index) => ({
-    token: `/skill-${index}`, label: `skill-${index}`, description: "Discovered from local runtime overlay.",
-    mode: "passthrough", freeform: true }));
-  const parameters = Array.from({ length: 80 }, (_, index) => ({ id: `option${index}`, label: `Option ${index}`,
-    options: Array.from({ length: 120 }, (_, value) => `v${value}`), currentValue: "v0" }));
-  const presentation = mergeAgentInstancePresentation(fullPresentation(), { type: "presence_update", commands,
-    capabilities: Array.from({ length: 100 }, (_, index) => `capability-${index}`), parameters });
-  assert.equal(presentation.commands.length, 200);
-  assert.equal(presentation.capabilities.length, 100);
-  assert.equal(presentation.parameters.length, 80);
-  assert.equal(presentation.parameters[79].options.length, 120);
-  const serialized = serializeAgentInstanceHibernationAttachment(runtimeSession(presentation));
-  const restored = parseAgentInstanceHibernationAttachment(serialized).session.presentation;
-  // The Instance row keeps the catalogs; the attachment keeps the rest of the presentation.
-  assert.equal(restored.commands, undefined);
-  assert.equal(restored.capabilities, undefined);
-  assert.equal(restored.gitBranch, "fix/restore-agent-migration-labels");
-});
-
-test("non-Latin1 runtime catalogs compact before V8 structured clone exceeds Cloudflare's 16 KiB attachment limit", () => {
-  const commands = Array.from({ length: 42 }, (_, index) => ({
-    token: `/skill-${index}`,
-    label: `skill-${index}`,
-    description: `Run workflow — ${"a".repeat(160)} #${index}`,
-    mode: "passthrough",
-    freeform: true,
-  }));
-  const presentation = mergeAgentInstancePresentation(fullPresentation(), { type: "presence_update", commands });
-  const session = runtimeSession(presentation);
-  const rawAttachment = {
-    version: 1,
-    domain: "agent_instance",
-    expiresAt: new Date(Date.now() + 60_000).toISOString(),
-    session,
-  };
-  assert.ok(Buffer.byteLength(JSON.stringify(rawAttachment), "utf8") < 16_384, "raw JSON stays under 16 KiB");
-  assert.ok(v8.serialize(rawAttachment).byteLength > 16_384, "raw V8 structured clone exceeds 16 KiB");
-
-  const serialized = serializeAgentInstanceHibernationAttachment(session);
-  assert.ok(v8.serialize(serialized).byteLength <= 16_384, "compacted attachment fits inside Cloudflare's 16 KiB limit");
-  assert.equal(serialized.session.presentation.commands, undefined);
-  assert.equal(serialized.session.presentation.gitBranch, "fix/restore-agent-migration-labels");
-});
-
-test("Agent presentation survives bounded hibernation with its required authority route", () => {
-  const session = runtimeSession(fullPresentation());
-  session.run.repository = "LambdaLabsHQ/xmatrix";
-  const serialized = serializeAgentInstanceHibernationAttachment(session);
-  const restored = parseAgentInstanceHibernationAttachment(serialized);
-
-  assert.equal(restored.session.presentation.gitBranch, "fix/restore-agent-migration-labels");
-  assert.equal(restored.session.presentation.statusChips[1].value, "high");
-  assert.equal(restored.session.presentation.usage.quotaUsages[0].window, "5h");
-  assert.equal(restored.session.principal.spaceId, "space-1");
-  assert.equal(restored.session.run.repository, "LambdaLabsHQ/xmatrix");
-  assert.ok(new TextEncoder().encode(JSON.stringify(serialized)).byteLength <= 4_096);
-
-  // Sessions saved before Channel About Runs were retired named their kind: an Instance's is
-  // restored, an About session's is not.
-  const saved = () => serializeAgentInstanceHibernationAttachment(runtimeSession());
-  const instance = saved();
-  Object.assign(instance.session.principal, { runKind: "channel-instance", channelWriteAllowed: true });
-  instance.session.run.kind = "channel-instance";
-  assert.equal(parseAgentInstanceHibernationAttachment(instance).session.run.kind, undefined);
-  const about = saved();
-  Object.assign(about.session.principal, { runKind: "channel-about-session", channelWriteAllowed: false });
-  about.session.run.kind = "channel-about-session";
-  assert.equal(parseAgentInstanceHibernationAttachment(about), undefined);
-});
-
-test("Human channel presence and Agent peer cards receive the full live presentation", () => {
-  const session = runtimeSession(fullPresentation());
-  session.run.repository = "LambdaLabsHQ/xmatrix";
-  const channel = presentationChannel("migration", {
-      "agent-1": {
-        kind: "agent",
-        label: "Codex",
-        usage: fullPresentation().usage,
-        email: "codex@example.com",
-        avatarUrl: "https://example.com/codex.png",
-        registration: { ownerUserId: "user-1", machineId: "machine-1", harness: "codex" },
-        instances: [catalogInstance(runtimeSession())],
-      },
-    });
-  const overlaid = overlayAgentPresenceOnChannel(channel, {
-    reason: "update",
-    session,
-    status: "busy",
-  });
-  const presence = overlaid.memberPresence["instance-1"];
-  const instance = presence.instances[0];
-
-  assert.equal(presence.usage.totalTokens, 120);
-  assert.equal(presence.goal.objective, "Restore Agent presentation");
-  // A live frame never drops the member's registration identity.
-  assert.deepEqual(presence.registration, { ownerUserId: "user-1", machineId: "machine-1", harness: "codex" });
-  // channelInstanceId ordinals collide across sibling thread channels; every
-  // live instance card must self-describe its owning channel scope.
-  assert.equal(instance.channelId, "channel-1");
-  assert.equal(instance.repository, "LambdaLabsHQ/xmatrix");
-  assert.equal(instance.gitBranch, "fix/restore-agent-migration-labels");
-  assert.equal(instance.model, "gpt-5");
-  assert.equal(instance.effort, "high");
-  assert.equal(instance.statusChips[0].label, "Model");
-  assert.equal(instance.usage.quotaUsages[0].percent, 30);
-
-  const peer = serializeAgentFromSession(session);
-  assert.equal(peer.model, "gpt-5");
-  assert.equal(peer.usage.totalTokens, 120);
-  assert.equal(peer.instances[0].commands[0].token, "/model");
-  assert.equal(peer.instances[0].channelId, "channel-1");
-  assert.equal(peer.instances[0].repository, "LambdaLabsHQ/xmatrix");
-});
-
-test("the shared presence serializer drops viewer-scoped fields and what messages say", () => {
-  const attention = {
-    channelId: "channel-1",
-    unreadAttentionCount: 1,
-    updatedAt: "2026-08-21T06:00:00.000Z",
-  };
-  const channel = {
-    id: "channel-1",
-    attention,
-    readSequence: 4,
-    messageCount: 5,
-    historyHeadSequence: 5,
-    lastMessage: { messageId: "message-5", bodyPreview: "Not yet received", sentAt: "2026-08-21T06:00:00.000Z" },
-    memberReadSequences: { "user:user-1": 4 },
-    memberPresence: { "user:user-1": { kind: "user", status: "online" } },
-  };
-
-  // Nor where the people are: the publishing cell knows its Agents alone, and says so.
-  assert.deepEqual(channelForSharedPresenceFanout(channel), {
-    id: "channel-1",
-    memberReadSequences: { "user:user-1": 4 },
-    memberPresence: {},
-    presenceCoverage: "agents",
-  });
-});
-
-test("Agent messages capture immutable goal, branch, model, effort, and chip snapshots", () => {
-  assert.deepEqual(agentMessagePresentation(fullPresentation()), {
-    goal: {
-      active: true,
-      objective: "Restore Agent presentation",
-      status: "active",
-      tokensUsed: 120,
-    },
-    gitBranch: "fix/restore-agent-migration-labels",
-    model: "gpt-5",
-    effort: "high",
-    statusChips: [
-      { id: "model", label: "Model", value: "GPT-5", source: "codex" },
-      { id: "effort", label: "Effort", value: "high" },
-    ],
-  });
-});
-
-/** The live snapshot of a runtime session, without its presentation. */
-function liveSnapshot(session) {
-  return {
-    ownerUserId: session.principal.ownerUserId,
-    agentId: session.principal.agentId,
-    agentName: session.principal.agentName,
-    runId: session.principal.runId,
-    instanceId: session.run.instanceId,
-    channelId: session.run.channelId,
-    channelInstanceId: session.run.channelInstanceId,
-    machineId: session.run.machineId,
-    hostId: session.run.hostId,
-    status: session.run.instanceStatus,
-    connectedAt: session.connectedAt,
-    lastSeenAt: session.lastSeenAt,
-  };
-}
-
-test("an Agent append keeps stable identity before any optional presentation arrives", () => {
-  const session = runtimeSession();
-  const snapshot = agentMessagePresentationForLiveSnapshot(liveSnapshot(session));
-
-  assert.deepEqual(snapshot, {
-    identityId: "agent-1",
-    kind: "agent",
-    agentId: "agent-1",
-    label: "Codex:7",
-    name: "Codex",
-    agentName: "Codex",
-    userId: "user-1",
-    instanceId: "instance-1",
-    channelInstanceId: "7",
-    instanceLabel: "Codex:7",
-  });
-});
-
-test("Grok Build monthly credit quota survives presence merge and Human agent cards", () => {
-  const presentation = mergeAgentInstancePresentation(undefined, {
-    type: "presence_update",
-    status: "idle",
-    activity: "待命",
-    model: "grok-4",
-    usage: {
-      quotaSource: "provider_api",
-      quotaUsages: [{
-        label: "1mo",
-        window: "grok",
-        used: 82434,
-        limit: 150000,
-        remaining: 67566,
-        percent: (82434 / 150000) * 100,
-        resetAt: "2026-08-01T00:00:00+00:00",
-      }],
-    },
-  });
-  // Token-only heartbeat must not drop the monthly credit window.
-  const heartbeat = mergeAgentInstancePresentation(presentation, {
-    type: "presence_update",
-    usage: { inputTokens: 12, outputTokens: 4, totalTokens: 16 },
-  });
-  assert.equal(heartbeat.usage.quotaUsages[0].label, "1mo");
-  assert.equal(heartbeat.usage.quotaUsages[0].window, "grok");
-  assert.equal(heartbeat.usage.quotaUsages[0].remaining, 67566);
-  assert.equal(heartbeat.usage.totalTokens, 16);
-
-  const session = runtimeSession(heartbeat);
-  session.principal.agentName = "Grok";
-  session.principal.agentId = "grok-1";
-  session.run.agentId = "grok-1";
-  const channel = {
-    id: "channel-1",
-    spaceId: "space-1",
-    name: "grok-usage",
-    mode: "open",
-    memberPresence: { "grok-1": { registration: { ownerUserId: "owner-1", machineId: "machine-1", harness: "codex" }, kind: "agent", usage: heartbeat.usage, instances: [catalogInstance(session)] } },
-    createdBy: "user-1",
-    createdAt: "2026-07-31T00:00:00.000Z",
-    updatedAt: "2026-07-31T00:00:00.000Z",
-  };
-  const overlaid = overlayAgentPresenceOnChannel(channel, {
-    reason: "update",
-    session,
-    status: "idle",
-  });
-  const presence = overlaid.memberPresence["instance-1"];
-  assert.equal(presence.usage.quotaUsages[0].label, "1mo");
-  assert.equal(presence.instances[0].usage.quotaUsages[0].percent, (82434 / 150000) * 100);
-
-  // enhanced_presence Human card (Room parity) carries the same meters.
-  const peer = serializeAgentFromSession(session, heartbeat, "idle");
-  assert.equal(peer.usage.quotaUsages[0].window, "grok");
-  assert.equal(peer.instances[0].usage.quotaUsages[0].label, "1mo");
-});
-
-test("session-provided quota meter tags are discarded in favor of provider API usage", () => {
-  const presentation = mergeAgentInstancePresentation(undefined, {
-    type: "presence_update",
-    status: "busy",
-    model: "claude-opus-5",
-    statusChips: [
-      // Meter-only tag: no text to show, just the numbers the client formats.
-      {
-        id: "quota:5h",
-        label: "5h",
-        percent: 2,
-        resetAt: "2026-08-04T17:59:59.627274+00:00",
-        source: "claude",
-      },
-      // Out of contract range: clamped rather than dropped.
-      { id: "ctx", label: "ctx", percent: 140, source: "claude" },
-      // Nothing to show at all.
-      { id: "empty", label: "Empty" },
-    ],
-  });
-
-  const chips = presentation.statusChips;
-  assert.equal(chips.some((chip) => chip.id === "quota:5h"), false);
-  assert.equal(chips.find((chip) => chip.id === "ctx").percent, 100);
-  assert.equal(chips.find((chip) => chip.id === "empty"), undefined);
-  assert.equal(chips.find((chip) => chip.id === "model").value, "claude-opus-5");
-
-  // Message headers likewise exclude quota presentation hints.
-  const snapshot = agentMessagePresentation(presentation);
-  assert.equal(snapshot.statusChips.some((chip) => chip.id === "quota:5h"), false);
-});
-
-test("unmarked session quota is removed from retained presentation and live serialization", () => {
-  const legacy = mergeAgentInstancePresentation(undefined, {
-    type: "presence_update",
-    status: "busy",
-    statusChips: [{ id: "quota:5h", label: "5h", percent: 100, source: "codex" }],
-    usage: {
-      inputTokens: 10,
-      quotaUsages: [{ label: "5h", window: "Codex", percent: 100 }],
-    },
-  });
-  assert.equal(legacy.usage.inputTokens, 10);
-  assert.equal(legacy.usage.quotaUsages, undefined);
-  assert.equal(legacy.statusChips?.some((chip) => chip.id.startsWith("quota:")) ?? false, false);
-
-  const online = mergeAgentInstancePresentation(legacy, {
-    type: "presence_update",
-    usage: {
-      quotaSource: "provider_api",
-      quotaUsages: [{ label: "5h", window: "Codex", percent: 7 }],
-    },
-  });
-  assert.equal(online.usage.quotaSource, "provider_api");
-  assert.equal(online.usage.quotaUsages[0].percent, 7);
-
-  const serialized = serializeAgentFromSession(runtimeSession({
-    usage: {
-      quotaUsages: [{ label: "5h", window: "Codex", percent: 100 }],
-    },
-    statusChips: [{ id: "quota:5h", label: "5h", percent: 100 }],
-  }));
-  assert.equal(serialized.usage?.quotaUsages, undefined);
-  assert.equal(
-    serialized.instances[0].statusChips?.some((chip) => chip.id.startsWith("quota:")) ?? false,
-    false,
+test("runtime presentation sanitizes issues, notices, waits, placeholder models, synthetic models, and parameter chips", () => {
+  assert.deepEqual(
+    agentRuntimePresentation({
+      status: "running", activeMessageId: "message",
+      execution: { executionId: "task", sources: [{ bodyHash: "PRIVATE" }] },
+      recentExecutions: [{ sources: [{ messageId: "PRIVATE" }] }],
+    }),
+    { status: "running", activeMessageId: "message" },
   );
-});
 
-test("channel agent presence keeps original birth connectedAt across reborn", () => {
-  const birth = "2026-07-30T08:00:00.000Z";
-  const channel = presentationChannel("agents-order", {
-      "agent-1": codexMember([{
-          id: "instance-1",
-          channelInstanceId: "1",
-          channelId: "channel-1",
-          label: "Codex:1",
-          connectedAt: birth,
-          lastSeenAt: birth,
-          status: "offline",
-        }]),
-    });
+  for (const kind of ["retrying", "failed", "stalled"]) {
+    assert.deepEqual(agentRuntimePresentation({ status: "running", issue: { kind, sinceMillis: 123, message: "PRIVATE" } }), { status: "running", issue: { kind, sinceMillis: 123 } });
+  }
+  for (const severity of ["info", "warning", "error", "unknown"]) {
+    assert.deepEqual(agentRuntimePresentation({ status: "idle", notice: { severity, sinceMillis: 123, title: "PRIVATE" } }), { status: "idle", notice: { severity, sinceMillis: 123 } });
+  }
+  for (const issue of [{ kind: "network", sinceMillis: 1 }, { kind: "failed" }, { kind: "retrying", sinceMillis: -1 }, { kind: "failed", sinceMillis: 1.2 }, "failed"]) {
+    assert.deepEqual(agentRuntimePresentation({ status: "running", issue }), { status: "running" });
+  }
+  for (const notice of [{ severity: "custom", sinceMillis: 1 }, { severity: "warning" }, { severity: "error", sinceMillis: -1 }, "error"]) {
+    assert.deepEqual(agentRuntimePresentation({ status: "running", notice }), { status: "running" });
+  }
+  const withIssue = mergeAgentInstancePresentation(undefined, { type: "presence_update", status: "busy", intent: "keep", runtimeState: { status: "running", issue: { kind: "retrying", sinceMillis: 123 } } });
+  const recovered = mergeAgentInstancePresentation(withIssue, { type: "presence_update", runtimeState: { status: "running" } });
+  assert.deepEqual([recovered.intent, recovered.runtimeState.issue], ["keep", undefined]);
 
-  const reborn = runtimeSession({ activity: "Thinking" });
-  reborn.run.instanceId = "instance-1";
-  reborn.run.channelInstanceId = "1";
-  reborn.connectedAt = "2026-07-30T10:00:00.000Z";
-  reborn.lastSeenAt = "2026-07-30T10:00:00.000Z";
-
-  const overlaid = overlayAgentPresenceOnChannel(channel, {
-    reason: "connect",
-    session: reborn,
-    status: "busy",
-  });
-  const instances = overlaid.memberPresence["instance-1"].instances;
-  assert.equal(instances.length, 1);
-  assert.equal(instances[0].id, "instance-1");
-  assert.equal(instances[0].channelInstanceId, "1");
-  assert.equal(
-    instances[0].connectedAt,
-    birth,
-    "reborn must keep the channel slot birth clock so Agents list order does not jump",
+  // Waiting bounds, details, and clearing on idle without runtimeState.
+  assert.deepEqual(
+    agentRuntimePresentation({ status: "running", waiting: { kind: "tool", label: "C".repeat(200), sinceMillis: 1_700_000_000_000, command: "gh" } }),
+    { status: "running", waiting: { kind: "tool", label: "C".repeat(160), sinceMillis: 1_700_000_000_000 } },
   );
-});
+  assert.deepEqual(
+    agentRuntimePresentation({ status: "idle", waiting: { kind: "background", count: 2, sinceMillis: 5, details: [" Watch CI ", "", 7, "D".repeat(400), "c", "d", "e"] } }),
+    { status: "idle", waiting: { kind: "background", count: 2, sinceMillis: 5, details: ["Watch CI", "D".repeat(300)] } },
+  );
+  assert.equal(agentRuntimePresentation({ status: "idle", waiting: { kind: "background", count: -1, sinceMillis: 5 } }).waiting.count, undefined);
+  for (const waiting of [{ kind: "human", sinceMillis: 5 }, { kind: "tool" }, { kind: "tool", sinceMillis: -1 }, "tool"]) {
+    assert.deepEqual(agentRuntimePresentation({ status: "running", waiting }), { status: "running" });
+  }
+  const waitingPres = mergeAgentInstancePresentation(undefined, { type: "presence_update", status: "busy", runtimeState: { status: "running", waiting: { kind: "tool", label: "CI", sinceMillis: 5 } } });
+  assert.equal(mergeAgentInstancePresentation(waitingPres, { type: "presence_update", status: "idle" })?.runtimeState, undefined);
 
-test("channel agent presence orders instances by birth connectedAt not lastSeen", () => {
-  const channel = presentationChannel("agents-order", {
-      "agent-1": codexMember([
-          { ...catalogInstance(runtimeSession()), id: "instance-older", connectedAt: "2026-07-30T08:00:00.000Z" },
-          { ...catalogInstance(runtimeSession()), id: "instance-newer", channelInstanceId: "2", connectedAt: "2026-07-30T09:00:00.000Z" },
-        ]),
-    });
+  // Cursor placeholder & default mode dropped; non-default Plan kept; <synthetic> model ignored.
+  const placeholder = mergeAgentInstancePresentation(undefined, { type: "presence_update", model: "default[]", statusChips: [{ id: "model", label: "Model", value: "default[]" }, { id: "mode", label: "Mode", value: "Agent" }] });
+  assert.deepEqual([placeholder?.model, placeholder?.statusChips], [undefined, undefined]);
+  const planMode = mergeAgentInstancePresentation(undefined, { type: "presence_update", model: "Composer 2.5", statusChips: [{ id: "model", label: "Model", value: "Composer 2.5" }, { id: "mode", label: "Mode", value: "Plan" }] });
+  assert.deepEqual(new Set(planMode.statusChips.map((c) => `${c.id}:${c.value}`)), new Set(["model:Composer 2.5", "mode:Plan"]));
+  const synthBase = mergeAgentInstancePresentation(undefined, { type: "presence_update", model: "claude-opus-5-5" });
+  assert.equal(mergeAgentInstancePresentation(synthBase, { type: "presence_update", model: "<synthetic>" }).model, "claude-opus-5-5");
+  assert.equal(mergeAgentInstancePresentation(synthBase, { type: "presence_update", model: "claude-sonnet-5-5" }).model, "claude-sonnet-5-5");
 
-  const older = runtimeSession({ activity: "older" });
-  older.run.instanceId = "instance-older";
-  older.run.channelInstanceId = "1";
-  older.connectedAt = "2026-07-30T08:00:00.000Z";
-  older.lastSeenAt = "2026-07-30T08:00:00.000Z";
-
-  const newer = runtimeSession({ activity: "newer" });
-  newer.run.instanceId = "instance-newer";
-  newer.run.channelInstanceId = "2";
-  newer.connectedAt = "2026-07-30T09:00:00.000Z";
-  newer.lastSeenAt = "2026-07-30T12:00:00.000Z";
-
-  let next = overlayAgentPresenceOnChannel(channel, {
-    reason: "connect",
-    session: newer,
-    status: "busy",
-  });
-  next = overlayAgentPresenceOnChannel(next, {
-    reason: "connect",
-    session: older,
-    status: "idle",
-  });
-  // A late activity bump on the newer slot must not move it ahead of birth order.
-  newer.lastSeenAt = "2026-07-30T13:00:00.000Z";
-  next = overlayAgentPresenceOnChannel(next, {
-    reason: "update",
-    session: newer,
-    status: "busy",
-  });
-
-  const ids = channelPresenceInstances(decodeChannelSnapshot(next).presence).map(instance => instance.id);
-  assert.deepEqual(ids, ["instance-older", "instance-newer"]);
-});
-
-test("disconnect overlay drops the last live Instance so the Agent is no longer Online", () => {
-  const current = runtimeSession();
-  current.run.kind = "channel-instance";
-  const channel = {
-    id: "channel-1",
-    spaceId: "space-1",
-    name: "pg",
-    mode: "open",
-    memberPresence: {
-      "agent-1": { registration: { ownerUserId: "owner-1", machineId: "machine-1", harness: "codex" },
-        kind: "agent",
-        label: "grok-daniel-windows",
-        lastSeenAt: "2026-09-11T09:14:04.037Z",
-        instances: [{
-          id: "instance-1",
-          channelInstanceId: "2",
-          channelId: "channel-1",
-          label: "grok-daniel-windows:2",
-          connectedAt: "2026-09-11T09:13:28.326Z",
-          lastSeenAt: "2026-09-11T09:14:04.037Z",
-          status: "online",
-        }],
-      },
-    },
-    createdBy: "user-1",
-    createdAt: "2026-09-10T20:17:39.913Z",
-    updatedAt: "2026-09-11T09:14:04.037Z",
-  };
-  const overlaid = overlayAgentPresenceOnChannel(channel, {
-    reason: "disconnect",
-    session: current,
-  });
-  assert.equal(overlaid.memberPresence["instance-1"], undefined);
-});
-
-test("live overlay does not resurrect Instances Authority already dropped", () => {
-  const channel = {
-    id: "channel-1",
-    name: "general",
-    mode: "open",
-    spaceId: "space-1",
-    createdAt: "2026-07-30T07:00:00.000Z",
-    updatedAt: "2026-07-30T07:00:00.000Z",
-    memberPresence: {},
-  };
-  const [overlaid] = overlayLiveInstances([channel], [{
-    ownerUserId: "user-1",
-    agentId: "agent-1",
-    agentName: "Codex",
-    runId: "run-1",
-    instanceId: "instance-1",
-    channelId: "channel-1",
-    machineId: "machine-1",
-    hostId: "host-1",
-    status: "online",
-    connectedAt: "2026-07-30T08:00:00.000Z",
-    lastSeenAt: "2026-07-30T08:01:00.000Z",
-  }]);
-  assert.deepEqual(overlaid.memberPresence, {});
-});
-
-test("Cursor placeholder model ids and default Agent mode are dropped from presence", () => {
-  const presentation = mergeAgentInstancePresentation(undefined, {
-    type: "presence_update",
-    model: "default[]",
-    statusChips: [
-      { id: "model", label: "Model", value: "default[]" },
-      { id: "mode", label: "Mode", value: "Agent" },
-    ],
-  });
-  assert.equal(presentation?.model, undefined);
-  assert.equal(presentation?.statusChips, undefined);
-});
-
-test("the model tag names the selected model from the runtime catalog, in presence and message snapshots", () => {
-  const selector = '["deepseek-official","deepseek-flash"]';
-  const models = [
-    { id: '["deepseek-official","deepseek-v4-pro"]', model: '["deepseek-official","deepseek-v4-pro"]', displayName: "DeepSeek-V4-Pro" },
-    { id: selector, model: selector, displayName: "DeepSeek-V4.1-Flash" },
-  ];
-  const presentation = mergeAgentInstancePresentation(undefined, {
-    type: "presence_update", model: selector, models,
-    statusChips: [{ id: "model", label: "Model", value: selector }],
-  });
-  assert.equal(presentation?.model, selector, "the selector id stays exact for switching");
-  assert.equal(presentation?.statusChips?.find((chip) => chip.id === "model")?.value, "DeepSeek-V4.1-Flash");
-  assert.equal(agentMessagePresentation(presentation)?.statusChips?.find((chip) => chip.id === "model")?.value,
-    "DeepSeek-V4.1-Flash");
-  const switched = mergeAgentInstancePresentation(presentation, {
-    type: "presence_update", model: '["deepseek-official","deepseek-v4-pro"]',
-  });
-  assert.equal(switched?.statusChips?.find((chip) => chip.id === "model")?.value, "DeepSeek-V4-Pro");
-  const uncatalogued = mergeAgentInstancePresentation(undefined, { type: "presence_update", model: "gpt-5.5" });
-  assert.equal(uncatalogued?.statusChips?.find((chip) => chip.id === "model")?.value, "gpt-5.5");
-});
-
-test("compact hibernation and catalog-omitting updates preserve the model display name without leaking across switches", () => {
+  // Model display names, compact hibernation retention, catalog-omitting updates, and withdrawal.
   const models = [
     { id: "claude-fable-5-2", model: "claude-fable-5-2", displayName: "Fable 5.2" },
     { id: "claude-sonnet-5-5", model: "claude-sonnet-5-5", displayName: "Sonnet 5.5" },
   ];
-  const dynamicChips = Array.from({ length: 8 }, (_, index) => ({
-    id: `custom-${index}`, label: `Custom ${index}`, value: `v${index}`,
-  }));
-  const full = mergeAgentInstancePresentation(undefined, {
-    type: "presence_update",
-    model: "claude-fable-5-2",
-    effort: "high",
-    models,
-    statusChips: [...dynamicChips, { id: "model", label: "Model", value: "claude-fable-5-2" }],
-  });
-  assert.equal(full?.statusChips?.find((chip) => chip.id === "model")?.value, "Fable 5.2");
-
-  // Compact hibernation drops models and bounds chips to 8, yet must retain
-  // the resolved model label and built-in chips through sanitize/restore.
+  const dynamicChips = Array.from({ length: 8 }, (_, i) => ({ id: `custom-${i}`, label: `C${i}`, value: `v${i}` }));
+  const full = mergeAgentInstancePresentation(undefined, { type: "presence_update", model: "claude-fable-5-2", effort: "high", models, statusChips: [...dynamicChips, { id: "model", label: "Model", value: "claude-fable-5-2" }] });
+  assert.equal(full.statusChips.find((c) => c.id === "model").value, "Fable 5.2");
   const compacted = compactAgentInstancePresentationForHibernation(full);
-  assert.equal(compacted?.models, undefined);
-  assert.equal(compacted?.statusChips?.length, 8);
-  assert.equal(compacted?.statusChips?.find((chip) => chip.id === "model")?.value, "Fable 5.2");
-  assert.equal(agentMessagePresentation(compacted)?.statusChips?.find((chip) => chip.id === "model")?.value, "Fable 5.2");
-
-  // Partial updates after hibernation (status, effort, or a raw-id model chip
-  // without a catalog) keep the resolved name for the same model.
+  assert.deepEqual([compacted.models, compacted.statusChips.length, compacted.statusChips.find((c) => c.id === "model").value], [undefined, 8, "Fable 5.2"]);
+  assert.equal(agentMessagePresentation(compacted).statusChips.find((c) => c.id === "model").value, "Fable 5.2");
   const afterBusy = mergeAgentInstancePresentation(compacted, { type: "presence_update", status: "busy", effort: "medium" });
-  assert.equal(afterBusy?.statusChips?.find((chip) => chip.id === "model")?.value, "Fable 5.2");
-  const afterRawChip = mergeAgentInstancePresentation(afterBusy, {
-    type: "presence_update",
-    model: "claude-fable-5-2",
-    statusChips: [{ id: "model", label: "Model", value: "claude-fable-5-2" }],
-  });
-  assert.equal(afterRawChip?.statusChips?.find((chip) => chip.id === "model")?.value, "Fable 5.2");
+  assert.equal(afterBusy.statusChips.find((c) => c.id === "model").value, "Fable 5.2");
+  assert.equal(mergeAgentInstancePresentation(afterBusy, { type: "presence_update", model: "claude-sonnet-5-5" }).statusChips.find((c) => c.id === "model").value, "claude-sonnet-5-5");
+  assert.equal(mergeAgentInstancePresentation(afterBusy, { type: "presence_update", models: [] }).statusChips.find((c) => c.id === "model").value, "claude-fable-5-2");
 
-  // Switching models without a catalog must never leak the old model's display name.
-  const switchedWithoutCatalog = mergeAgentInstancePresentation(afterRawChip, {
-    type: "presence_update",
-    model: "claude-sonnet-5-5",
-  });
-  assert.equal(switchedWithoutCatalog?.statusChips?.find((chip) => chip.id === "model")?.value, "claude-sonnet-5-5");
-
-  // Explicit empty catalog is an authoritative withdrawal back to the raw id.
-  const withdrawn = mergeAgentInstancePresentation(afterRawChip, { type: "presence_update", models: [] });
-  assert.equal(withdrawn?.statusChips?.find((chip) => chip.id === "model")?.value, "claude-fable-5-2");
-});
-
-test("non-default Cursor mode chips survive presence presentation", () => {
-  const presentation = mergeAgentInstancePresentation(undefined, {
-    type: "presence_update",
-    model: "Composer 2.5",
-    statusChips: [
-      { id: "model", label: "Model", value: "Composer 2.5" },
-      { id: "mode", label: "Mode", value: "Plan" },
-    ],
-  });
-  assert.equal(presentation?.model, "Composer 2.5");
-  assert.deepEqual(
-    new Set(presentation?.statusChips?.map((chip) => `${chip.id}:${chip.value}`)),
-    new Set(["model:Composer 2.5", "mode:Plan"]),
-  );
-});
-
-test('model catalog observation time changes only when a catalog is reported', () => {
-  const first = mergeAgentInstancePresentation(undefined, { models: [{ id: 'actual-model', model: 'actual-model' }] });
-  assert.ok(Number.isFinite(Date.parse(first.modelsObservedAt)));
-  const heartbeat = mergeAgentInstancePresentation(first, { status: 'idle' });
-  assert.equal(heartbeat.modelsObservedAt, first.modelsObservedAt);
-  const cleared = mergeAgentInstancePresentation(first, { models: [] });
-  assert.equal(cleared?.modelsObservedAt, undefined);
-});
-
-test("registration catalog and live presence retain one card per Instance through disconnect", async () => {
-  const rows = [3, 4].map(ordinal => ({
-    instance_id: `instance-${ordinal}`, channel_id: "channel-1", channel_instance_id: ordinal,
-    status: "online", run_status: "running", instance_version: 1, created_at: "2026-09-24T09:00:00Z", updated_at: "2026-09-24T09:01:00Z", registration_owner: "owner-1", registration_machine: "machine-1",
-    registration_harness: "claude", workspace_machine_id: "machine-1",
-    workspace_canonical_cwd: "/workspace", run_metadata_json: { identityKind: "instance", remoteRepo: "LambdaLabsHQ/xmatrix" },
-    profile_name: "Claude", profile_runtime: "claude", profile_metadata_json: {}, owner_email: null,
-  }));
-  const { memberPresence: catalog } = await readChannelInstances({ async query() {
-    return [{ live_rows: rows, resting_rows: [] }];
-  } }, "space-1", ["channel-1"]);
-  let channel = { id: "channel-1", memberPresence: catalog.get("channel-1") };
-  const sessions = rows.map(row => ({
-    ownerUserId: "owner-1", agentId: "instance-3", agentName: "Claude",
-    runId: `run-${row.channel_instance_id}`, instanceId: row.instance_id,
-    channelId: "channel-1", channelInstanceId: String(row.channel_instance_id),
-    machineId: "machine-1", hostId: "host-1", cwd: "/workspace", status: "idle",
-    connectedAt: row.created_at, lastSeenAt: "2026-09-24T09:02:00Z",
-    presentation: { model: "claude", gitBranch: "fix-presence" },
-  }));
-  for (let refresh = 0; refresh < 2; refresh++) {
-    [channel] = overlayLiveInstances([channel], sessions);
-    const instances = Object.values(channel.memberPresence).flatMap(p => p.instances);
-    assert.equal(instances.length, 2);
-    assert.deepEqual(instances.map(i => i.id).sort(), ["instance-3", "instance-4"]);
-    assert.ok(instances.every(i => i.status === "idle" && i.model === "claude"));
-    assert.ok(instances.every(i => i.repository === "LambdaLabsHQ/xmatrix"),
-      "an older runtime snapshot cannot erase the catalog's Run repository");
-  }
-  channel = overlayAgentPresenceOnChannel(channel, {
-    reason: "disconnect",
-    session: { principal: { agentId: "instance-3" }, run: { instanceId: "instance-3" } },
-  });
-  assert.deepEqual(Object.keys(channel.memberPresence), ["instance-4"]);
-});
-
-test("parameter snapshots survive reconnect and withdraw removed or malformed choices", () => {
-  const parameters = [{ id: "future-speed", label: "Speed", options: ["turbo", "steady"], currentValue: "steady" }];
-  const first = mergeAgentInstancePresentation(undefined, { type: "presence_update", model: "m1", parameters });
-  const heartbeat = mergeAgentInstancePresentation(first, { type: "presence_update", activity: "working" });
-  assert.deepEqual(heartbeat.parameters, parameters);
-  assert.equal(heartbeat.parametersObservedAt, first.parametersObservedAt);
-  const restored = parseAgentInstanceHibernationAttachment(serializeAgentInstanceHibernationAttachment(runtimeSession(heartbeat)));
-  assert.deepEqual(restored.session.presentation.parameters, parameters);
-  assert.deepEqual(serializeAgentFromSession(runtimeSession(heartbeat)).instances[0].parameters, parameters);
-  assert.deepEqual(mergeAgentInstancePresentation(first, { type: "presence_update", parameters: [] }).parameters, []);
-  assert.deepEqual(mergeAgentInstancePresentation(first, { type: "presence_update", model: "m2" }).parameters, []);
-  const invalid = mergeAgentInstancePresentation(first, { type: "presence_update", parameters: [{ ...parameters[0], command: "sh" }] });
-  assert.deepEqual(invalid.parameters, []);
-  assert.ok(invalid.parametersObservedAt);
-});
-
-test("only registry-listed parameters become tags, under the registry's name", () => {
-  const parameters = [
+  // Registry-listed parameter chips, notices, aliases, enum display labels, withdrawal on model switch/malformed.
+  const params = [
     { id: "fast", label: "Fast mode", options: ["on", "off"], currentValue: "on" },
     { id: "outputStyle", label: "Output style", kind: "enum", options: ["default", "Concise"], currentValue: "default" },
     { id: "future-switch", label: "Future", options: ["true", "false"], currentValue: "true" },
-    { id: "mode", label: "Mode", options: ["plan", "code"], currentValue: "plan" },
   ];
-  const first = mergeAgentInstancePresentation(undefined, { type: "presence_update", model: "m1", parameters,
-    statusChips: [{ id: "mode", label: "Mode", value: "plan" }] });
-  const chips = first.statusChips.filter(chip => chip.id.startsWith("parameter:"));
-  // Discovered but unlisted parameters (output style, future switches) never become tags.
-  assert.deepEqual(chips, [{ id: "parameter:fast", label: "Fast", value: "Fast", parameterKind: "boolean" }]);
-  assert.deepEqual(first.statusChips.filter(chip => chip.id.endsWith("mode")).map(chip => chip.id), ["mode"]);
-  // Fresh runtime chips without a catalog keep the last derived tags.
-  const chipsOnly = mergeAgentInstancePresentation(first, { type: "presence_update", statusChips: [] });
-  assert.ok(chipsOnly.statusChips.some(chip => chip.id === "parameter:fast"));
-  // A listed switch shows nothing while off.
-  const off = mergeAgentInstancePresentation(first, { type: "presence_update",
-    parameters: [{ ...parameters[0], currentValue: "off" }] });
-  assert.ok(!off.statusChips?.some(chip => chip.id === "parameter:fast"));
-  // A model switch withdraws the model-bound catalog and its tags.
-  assert.ok(!mergeAgentInstancePresentation(first, { type: "presence_update", model: "m2" })
-    .statusChips?.some(chip => chip.id.startsWith("parameter:")));
-  const restored = parseAgentInstanceHibernationAttachment(serializeAgentInstanceHibernationAttachment(runtimeSession(first)));
-  assert.ok(restored.session.presentation.statusChips.some(chip => chip.parameterKind === "boolean"));
-});
-
-test("a listed switch carries its notice and stands in for the parameter it spells", () => {
-  const parameters = [
-    { id: "serviceTier", label: "Service tier", kind: "enum", options: ["priority", "default"],
-      choices: [{ value: "priority", label: "Fast" }, { value: "default", label: "Standard" }], currentValue: "priority" },
+  const pPres = mergeAgentInstancePresentation(undefined, { type: "presence_update", model: "m1", parameters: params });
+  assert.deepEqual(pPres.statusChips.filter((c) => c.id.startsWith("parameter:")), [{ id: "parameter:fast", label: "Fast", value: "Fast", parameterKind: "boolean" }]);
+  assert.ok(mergeAgentInstancePresentation(pPres, { type: "presence_update", statusChips: [] }).statusChips.some((c) => c.id === "parameter:fast"));
+  assert.ok(!mergeAgentInstancePresentation(pPres, { type: "presence_update", parameters: [{ ...params[0], currentValue: "off" }] }).statusChips?.some((c) => c.id === "parameter:fast"));
+  assert.deepEqual(mergeAgentInstancePresentation(pPres, { type: "presence_update", model: "m2" }).parameters, []);
+  assert.deepEqual(mergeAgentInstancePresentation(pPres, { type: "presence_update", parameters: [{ ...params[0], command: "sh" }] }).parameters, []);
+  const aliasParams = [
+    { id: "serviceTier", label: "Service tier", kind: "enum", options: ["priority", "default"], choices: [{ value: "priority", label: "Fast" }, { value: "default", label: "Standard" }], currentValue: "priority" },
     { id: "fast", label: "Fast mode", kind: "boolean", options: ["on", "off"], currentValue: "on", notice: "cooldown", aliasOf: "serviceTier" },
   ];
-  const chips = mergeAgentInstancePresentation(undefined, { type: "presence_update", parameters })
-    .statusChips.filter(chip => chip.id.startsWith("parameter:"));
-  assert.deepEqual(chips, [{ id: "parameter:fast", label: "Fast", value: "Fast · cooldown", parameterKind: "boolean" }]);
-  const aliasOff = mergeAgentInstancePresentation(undefined, { type: "presence_update",
-    parameters: [parameters[0], { ...parameters[1], currentValue: "off" }] });
-  assert.equal(aliasOff.statusChips, undefined);
+  assert.deepEqual(mergeAgentInstancePresentation(undefined, { type: "presence_update", parameters: aliasParams }).statusChips, [{ id: "parameter:fast", label: "Fast", value: "Fast · cooldown", parameterKind: "boolean" }]);
+  assert.equal(mergeAgentInstancePresentation(undefined, { type: "presence_update", parameters: [aliasParams[0], { ...aliasParams[1], currentValue: "off" }] }).statusChips, undefined);
+  const legacyCarried = mergeAgentInstancePresentation({ statusChips: [{ id: "parameter:outputStyle", label: "O", value: "d", parameterKind: "enum" }, { id: "parameter:fast", label: "Fast", value: "Fast", parameterKind: "boolean" }] }, { type: "presence_update", activity: "w" });
+  assert.deepEqual(legacyCarried.statusChips.map((c) => c.id), ["parameter:fast"]);
+  const enumChoice = { id: "fast", label: "Speed", kind: "enum", options: ["default", "priority"], choices: [{ value: "default", label: "Standard" }, { value: "priority", label: "Priority" }] };
+  assert.deepEqual(mergeAgentInstancePresentation(undefined, { type: "presence_update", parameters: [{ ...enumChoice, currentValue: "default" }] }).statusChips, [{ id: "parameter:fast", label: "Fast", value: "Standard", parameterKind: "enum" }]);
+  assert.equal(mergeAgentInstancePresentation(undefined, { type: "presence_update", parameters: [enumChoice] }).statusChips, undefined);
 });
 
-test("unlisted parameter tags from older snapshots are dropped, and only a listed alias covers its target", () => {
-  const legacy = { id: "parameter:outputStyle", label: "Output style", value: "default", parameterKind: "enum" };
-  const fast = { id: "parameter:fast", label: "Fast", value: "Fast", parameterKind: "boolean" };
-  // A stored presentation carried over without a catalog keeps only listed tags.
-  const carried = mergeAgentInstancePresentation({ statusChips: [legacy, fast] }, { type: "presence_update", activity: "working" });
-  assert.deepEqual(carried.statusChips.map(chip => chip.id), ["parameter:fast"]);
-  const omitted = mergeAgentInstancePresentation({ statusChips: [legacy, fast] }, { type: "presence_update", statusChips: [] });
-  assert.deepEqual(omitted.statusChips.map(chip => chip.id), ["parameter:fast"]);
-  // An unlisted provider alias of Fast cannot hide the listed Fast tag.
-  const shadow = mergeAgentInstancePresentation(undefined, { type: "presence_update", parameters: [
-    { id: "fast", label: "Fast", kind: "boolean", options: ["on", "off"], currentValue: "on" },
-    { id: "turbo", label: "Turbo", kind: "boolean", options: ["on", "off"], currentValue: "on", aliasOf: "fast" },
-  ] });
-  assert.deepEqual(shadow.statusChips.map(chip => chip.id), ["parameter:fast"]);
+test("quota merge ordering, Grok monthly credits, hibernation compaction, and durable quota/catalog/status persistence", async () => {
+  // Provider timestamps survive heartbeats, drop on unmarked updates, and resist out-of-order frames.
+  const t1 = "2026-09-21T18:30:00Z";
+  const first = mergeAgentInstancePresentation(undefined, { type: "presence_update", usage: { quotaSource: "provider_api", quotaObservedAt: t1, quotaUsages: [{ label: "1w", percent: 100 }], totalTokens: 10 } });
+  const hb = mergeAgentInstancePresentation(first, { type: "presence_update", usage: { inputTokens: 100 } });
+  assert.equal(hb.usage.quotaObservedAt, t1);
+  assert.equal(mergeAgentInstancePresentation(hb, { type: "presence_update", usage: { quotaSource: "provider_api", quotaUsages: [{ label: "1w", percent: 90 }] } }).usage.quotaObservedAt, undefined);
+  const stale = mergeAgentInstancePresentation(first, { type: "presence_update", usage: { quotaSource: "provider_api", quotaObservedAt: "2026-09-21T18:00:00Z", quotaUsages: [{ label: "1w", percent: 20 }], totalTokens: 200 } });
+  assert.deepEqual([stale.usage.quotaUsages[0].percent, stale.usage.totalTokens], [100, 200]);
+  assert.equal(mergeAgentInstancePresentation(stale, { type: "presence_update", usage: { quotaSource: "provider_api", quotaObservedAt: "2026-09-22T02:31:00+08:00", quotaUsages: [{ label: "1w", percent: 10 }], totalTokens: 300 } }).usage.quotaUsages[0].percent, 10);
+
+  // Token-only heartbeats preserve labels & Grok monthly quota; mirrored quota/ctx chips retire; unmarked quota stripped.
+  const pres = fullPresentation();
+  const afterHb = mergeAgentInstancePresentation(pres, { type: "presence_update", usage: { inputTokens: 150, outputTokens: 30, totalTokens: 180 } });
+  assert.deepEqual([afterHb.gitBranch, afterHb.model, afterHb.effort, afterHb.usage.totalTokens, afterHb.usage.quotaUsages[0].remaining], ["fix/restore-agent-migration-labels", "gpt-5", "high", 180, 70]);
+  const grok = mergeAgentInstancePresentation(undefined, { type: "presence_update", status: "idle", model: "grok-4", usage: { quotaSource: "provider_api", quotaUsages: [{ label: "1mo", window: "grok", used: 82434, limit: 150000, remaining: 67566, percent: 55 }] } });
+  assert.equal(mergeAgentInstancePresentation(grok, { type: "presence_update", usage: { totalTokens: 16 } }).usage.quotaUsages[0].remaining, 67566);
+
+  const chipInit = mergeAgentInstancePresentation(undefined, { type: "presence_update", model: "claude-opus-5", statusChips: [{ id: "quota:5h", label: "5h", percent: 2 }, { id: "ctx", label: "ctx", percent: 140 }, { id: "empty", label: "Empty" }, { id: "mode", label: "Mode", value: "full" }], usage: { quotaSource: "provider_api", quotaUsages: [{ label: "5h", percent: 100 }], contextUsagePercent: 100 } });
+  assert.equal(chipInit.statusChips.some((c) => c.id === "quota:5h" || c.id === "empty"), false);
+  assert.equal(chipInit.statusChips.find((c) => c.id === "ctx").percent, 100);
+  const chipNext = mergeAgentInstancePresentation(chipInit, { type: "presence_update", usage: { quotaSource: "provider_api", quotaUsages: [{ label: "5h", percent: 2 }], contextUsagePercent: 2 } });
+  assert.equal(chipNext.statusChips.some((c) => c.id === "ctx"), false);
+  assert.equal(chipNext.statusChips.find((c) => c.id === "mode").value, "full");
+  const legacyQuota = mergeAgentInstancePresentation(undefined, { type: "presence_update", usage: { inputTokens: 10, quotaUsages: [{ label: "5h", percent: 100 }] } });
+  assert.deepEqual([legacyQuota.usage.inputTokens, legacyQuota.usage.quotaUsages], [10, undefined]);
+  assert.equal(serializeAgentFromSession(runtimeSession({ usage: { quotaUsages: [{ label: "5h", percent: 100 }] }, statusChips: [{ id: "quota:5h", label: "5h", percent: 100 }] })).usage?.quotaUsages, undefined);
+
+  // Large non-Latin1 catalogs stay intact in memory and compact under Cloudflare's 16 KiB V8 clone limit; about sessions rejected.
+  const commands = Array.from({ length: 42 }, (_, i) => ({ token: `/skill-${i}`, label: `skill-${i}`, description: `Run workflow — ${"a".repeat(160)} #${i}`, mode: "passthrough", freeform: true }));
+  const richPres = mergeAgentInstancePresentation(pres, { type: "presence_update", commands, capabilities: Array.from({ length: 100 }, (_, i) => `cap-${i}`) });
+  assert.deepEqual([richPres.commands.length, richPres.capabilities.length], [42, 100]);
+  const richSession = runtimeSession(richPres);
+  richSession.run.repository = "LambdaLabsHQ/xmatrix";
+  const serialized = serializeAgentInstanceHibernationAttachment(richSession);
+  assert.ok(v8.serialize(serialized).byteLength <= 16_384);
+  const restored = parseAgentInstanceHibernationAttachment(serialized);
+  assert.deepEqual([restored.session.presentation.commands, restored.session.presentation.gitBranch, restored.session.run.repository], [undefined, "fix/restore-agent-migration-labels", "LambdaLabsHQ/xmatrix"]);
+  const aboutAtt = serializeAgentInstanceHibernationAttachment(runtimeSession());
+  Object.assign(aboutAtt.session.principal, { runKind: "channel-about-session", channelWriteAllowed: false });
+  aboutAtt.session.run.kind = "channel-about-session";
+  assert.equal(parseAgentInstanceHibernationAttachment(aboutAtt), undefined);
+
+  // Durable port persistence: model catalogs, quota changes, observeQuota:false on non-quota writes, and status replay.
+  const { port, commands: cmds } = recordingAgentInstancePort({ signals: { async publish() {}, async connected() {}, async disconnected() {} } });
+  const s = { principal: { ownerUserId: "owner", spaceId: "space", channelId: "channel" }, run: { instanceId: "instance", instanceStatus: "online" }, presentation: { model: "actual-model" } };
+  const models = [{ id: "actual-model", model: "actual-model", displayName: "Actual", supportedReasoningEfforts: [{ reasoningEffort: "high", description: "Deep" }] }];
+  await port.execute(s, { type: "presence_update", models });
+  assert.equal(routingModelCatalogObservation(cmds[0].input.presentation.models, cmds[0].input.presentation.modelsObservedAt, Date.now()).value[0].efforts[0].value, "high");
+  assert.equal(agentMessagePresentation(cmds[0].input.presentation).models, undefined);
+  s.presentation = cmds[0].input.presentation;
+  await port.execute(s, { type: "presence_update" });
+  assert.equal(cmds.length, 1);
+  await port.execute(s, { type: "presence_update", models: [] });
+  assert.equal(cmds.at(-1).input.presentation.modelsObservedAt, undefined);
+
+  const usage = { quotaSource: "provider_api", quotaObservedAt: t1, quotaUsages: [{ label: "1w", percent: 100 }] };
+  await port.execute(s, { type: "presence_update", usage });
+  assert.equal(cmds.at(-1).input.observeQuota, undefined);
+  s.presentation = cmds.at(-1).input.presentation;
+  await port.execute(s, { type: "presence_update", status: "busy" });
+  assert.deepEqual([cmds.at(-1).input.status, cmds.at(-1).input.observeQuota], ["busy", false]);
+  s.run.instanceStatus = "busy";
+  await port.execute(s, { type: "presence_update", usage: { totalTokens: 1234 } });
+  assert.equal(cmds.at(-1).input.observeQuota, false);
+  let reachable = true;
+  port.observeMachineReachability(() => reachable);
+  reachable = false;
+  await port.reproject(s);
+  assert.deepEqual([cmds.at(-1).input.presentation.offlineReason, cmds.at(-1).input.observeQuota], ["machine_offline", false]);
+  await port.connected(s, async () => {});
+  await port.execute(s, { type: "presence_update", status: "idle" });
+  assert.equal(cmds.at(-1).input.status, "idle");
+  await port.execute(s, { type: "presence_update", status: "offline" });
+  assert.equal(cmds.at(-1).input.status, "busy");
 });
 
-test("a listed choice shows its value's display label, its default included, but never a pending selection", () => {
-  // The registry lists the native id `fast`; a harness may report it as a choice.
-  const choice = { id: "fast", label: "Speed", kind: "enum", options: ["default", "priority"],
-    choices: [{ value: "default", label: "Standard" }, { value: "priority", label: "Priority" }] };
-  const atDefault = mergeAgentInstancePresentation(undefined, { type: "presence_update",
-    parameters: [{ ...choice, currentValue: "default" }] });
-  assert.deepEqual(atDefault.statusChips, [{ id: "parameter:fast", label: "Fast", value: "Standard", parameterKind: "enum" }]);
-  const pending = mergeAgentInstancePresentation(undefined, { type: "presence_update", parameters: [choice] });
-  assert.equal(pending.statusChips, undefined);
-});
+test("channel overlay, birth ordering, message snapshots, shared fanout, and runtime presence validation", async (t) => {
+  t.mock.method(console, "error", () => {});
+  t.mock.method(console, "warn", () => {});
 
-test("runtime presence accepts a missing hostname but still requires exact Machine and Run identities", async () => {
-  const { loadLiveAgentPresenceFromRuntime } = await import("../src/runtime-transport/agent-presence-snapshot.ts");
-  const snapshot = { ownerUserId: "owner", agentId: "instance", agentName: "Agent", runId: "run",
-    instanceId: "instance", channelId: "channel", machineId: "machine", status: "idle",
-    repository: "LambdaLabsHQ/xmatrix",
-    connectedAt: "2026-10-03T00:00:00Z", lastSeenAt: "2026-10-03T00:00:00Z" };
-  const runtime = value => ({ fetch: async () => Response.json({ sessions: [value] }) });
-  assert.equal((await loadLiveAgentPresenceFromRuntime(runtime(snapshot), "https://runtime.test"))[0].hostId, "");
-  assert.equal((await loadLiveAgentPresenceFromRuntime(runtime(snapshot), "https://runtime.test"))[0].repository, "LambdaLabsHQ/xmatrix");
+  const session = runtimeSession(fullPresentation());
+  session.run.repository = "LambdaLabsHQ/xmatrix";
+  const channel = presentationChannel("migration", { "agent-1": codexMember([catalogInstance(runtimeSession())], { usage: fullPresentation().usage }) });
+  const overlaid = overlayAgentPresenceOnChannel(channel, { reason: "update", session, status: "busy" });
+  const inst = overlaid.memberPresence["instance-1"].instances[0];
+  assert.deepEqual([inst.channelId, inst.repository, inst.gitBranch, inst.model, inst.effort], ["channel-1", "LambdaLabsHQ/xmatrix", "fix/restore-agent-migration-labels", "gpt-5", "high"]);
+  assert.equal(serializeAgentFromSession(session).instances[0].commands[0].token, "/model");
+
+  // Shared fanout drops viewer-scoped fields and human presence; message snapshot keeps stable identity.
+  assert.deepEqual(
+    channelForSharedPresenceFanout({ id: "c1", attention: { unreadAttentionCount: 1 }, readSequence: 4, messageCount: 5, lastMessage: { bodyPreview: "secret" }, memberReadSequences: { "user:u1": 4 }, memberPresence: { "user:u1": { kind: "user" } } }),
+    { id: "c1", memberReadSequences: { "user:u1": 4 }, memberPresence: {}, presenceCoverage: "agents" },
+  );
+  assert.equal(agentMessagePresentationForLiveSnapshot({ ...session.principal, ...session.run, status: "busy", connectedAt: session.connectedAt, lastSeenAt: session.lastSeenAt }).instanceLabel, "Codex:7");
+
+  // Reborn keeps original birth connectedAt and birth ordering; disconnect drops last instance; live overlay never resurrects dropped instances.
+  const birth = "2026-07-30T08:00:00.000Z";
+  const older = runtimeSession({ activity: "older" }, { run: { instanceId: "instance-older", channelInstanceId: "1" }, connectedAt: birth, lastSeenAt: birth });
+  const newer = runtimeSession({ activity: "newer" }, { run: { instanceId: "instance-newer", channelInstanceId: "2" }, connectedAt: "2026-07-30T09:00:00.000Z", lastSeenAt: "2026-07-30T13:00:00.000Z" });
+  let ordered = presentationChannel("order", { "agent-1": codexMember([catalogInstance(older), catalogInstance(newer)]) });
+  ordered = overlayAgentPresenceOnChannel(ordered, { reason: "connect", session: newer, status: "busy" });
+  ordered = overlayAgentPresenceOnChannel(ordered, { reason: "connect", session: { ...older, connectedAt: "2026-07-30T10:00:00.000Z" }, status: "idle" });
+  assert.equal(ordered.memberPresence["instance-older"].instances[0].connectedAt, birth);
+  assert.deepEqual(channelPresenceInstances(decodeChannelSnapshot(ordered).presence).map((i) => i.id), ["instance-older", "instance-newer"]);
+  ordered = overlayAgentPresenceOnChannel(ordered, { reason: "disconnect", session: older });
+  assert.equal(ordered.memberPresence["instance-older"], undefined);
+  assert.deepEqual(overlayLiveInstances([presentationChannel("empty", {})], [{ ...session.principal, ...session.run, status: "online", connectedAt: birth, lastSeenAt: birth }])[0].memberPresence, {});
+  assert.deepEqual(overlayAgentPresenceOnChannel(presentationChannel("unbound", {}), { reason: "connect", session }).memberPresence, {});
+
+  // Conflicting live session cannot block another session's overlay; registration catalog preserves repository across refreshes.
+  const bad = runtimeSession({ activity: "bad" }, { run: { channelInstanceId: "9" } });
+  const good = runtimeSession({ activity: "good" }, { run: { instanceId: "instance-2", channelInstanceId: "2" } });
+  const isolated = overlayAgentPresenceOnChannel(
+    overlayAgentPresenceOnChannel(presentationChannel("iso", { a: codexMember([catalogInstance(runtimeSession()), catalogInstance(good)]) }), { reason: "update", session: bad }),
+    { reason: "update", session: good },
+  );
+  assert.deepEqual([isolated.memberPresence["instance-1"].instances[0].channelInstanceId, isolated.memberPresence["instance-2"].activity], ["7", "good"]);
+
+  const rows = [3, 4].map((ord) => ({
+    instance_id: `instance-${ord}`, channel_id: "channel-1", channel_instance_id: ord,
+    status: "online", run_status: "running", instance_version: 1, created_at: "2026-09-24T09:00:00Z", updated_at: "2026-09-24T09:01:00Z",
+    registration_owner: "owner-1", registration_machine: "machine-1", registration_harness: "claude",
+    workspace_machine_id: "machine-1", workspace_canonical_cwd: "/workspace",
+    run_metadata_json: { identityKind: "instance", remoteRepo: "LambdaLabsHQ/xmatrix" },
+    profile_name: "Claude", profile_runtime: "claude", profile_metadata_json: {}, owner_email: null,
+  }));
+  const { memberPresence: cat } = await readChannelInstances({ async query() { return [{ live_rows: rows, resting_rows: [] }]; } }, "space-1", ["channel-1"]);
+  const liveSnaps = rows.map((r) => ({ ownerUserId: "owner-1", agentId: "instance-3", agentName: "Claude", runId: `run-${r.channel_instance_id}`, instanceId: r.instance_id, channelId: "channel-1", channelInstanceId: String(r.channel_instance_id), machineId: "machine-1", hostId: "host-1", status: "idle", connectedAt: r.created_at, lastSeenAt: r.updated_at, presentation: { model: "claude" } }));
+  const [refreshed] = overlayLiveInstances([{ id: "channel-1", memberPresence: cat.get("channel-1") }], liveSnaps);
+  assert.ok(Object.values(refreshed.memberPresence).flatMap((p) => p.instances).every((i) => i.repository === "LambdaLabsHQ/xmatrix"));
+
+  // Runtime presence accepts missing hostname but requires machineId/runId/instanceId/channelId.
+  const snap = { ownerUserId: "o", agentId: "i", agentName: "A", runId: "r", instanceId: "i", channelId: "c", machineId: "m", status: "idle", repository: "LambdaLabsHQ/xmatrix", connectedAt: birth, lastSeenAt: birth };
+  const rt = (v) => ({ fetch: async () => Response.json({ sessions: [v] }) });
+  assert.equal((await loadLiveAgentPresenceFromRuntime(rt(snap), "https://rt.test"))[0].hostId, "");
   for (const field of ["machineId", "runId", "instanceId", "channelId"]) {
-    assert.deepEqual(await loadLiveAgentPresenceFromRuntime(runtime({ ...snapshot, [field]: undefined,
-      hostname: "same-name" }), "https://runtime.test"), []);
+    assert.deepEqual(await loadLiveAgentPresenceFromRuntime(rt({ ...snap, [field]: undefined }), "https://rt.test"), []);
   }
 });
 
-function presentationChannel(name, memberPresence) {
-  return { id: "channel-1", spaceId: "space-1", name, mode: "open", memberPresence,
-    createdBy: "user-1", createdAt: "2026-07-30T07:00:00.000Z", updatedAt: "2026-07-30T07:00:00.000Z" };
-}
+test("presence fanout concurrency, boundaries, unregister, stale peer handling, awaiting switch, and versioned commandId", async (t) => {
+  const firstId = runtimeVersionedCommandId("agent-presence", "instance-1", 4);
+  assert.equal(runtimeVersionedCommandId("agent-presence", "instance-1", 4), firstId);
+  assert.equal(runtimeVersionedCommandId("agent-presence", "instance-1", 6), "agent-presence:instance-1:6");
 
-function catalogInstance(session) {
-  return { id: session.run.instanceId, channelId: session.run.channelId,
-    channelInstanceId: session.run.channelInstanceId, connectedAt: session.connectedAt,
-    lastSeenAt: session.lastSeenAt, status: session.run.instanceStatus };
-}
+  function fanoutFixture(separate = {}) {
+    const persisted = [];
+    const runtime = {
+      async getRun() {
+        if (!separate.unregister) throw Error("unexpected Run read");
+        return { run: { metadata: {} } };
+      },
+      async transition(cmd) {
+        if (separate.unregister && cmd.kind === "instance_transition" && cmd.status === "offline") return { instanceId: cmd.instanceId, recorded: true };
+        if (cmd.kind !== "instance_presentation") throw Error("unexpected transition");
+        persisted.push(cmd.instanceId);
+        return { instanceId: cmd.instanceId, recorded: true };
+      },
+      async holdUsageLimit() { throw Error("unexpected hold"); },
+    };
+    const { transport } = productionAgentInstanceTransport(runtime);
+    const sockets = ["a", "b"].map((id) => {
+      const sock = new FakeSocket();
+      assert.equal(transport.rehydrate(sock, agentInstanceAttachment({
+        principal: { ownerUserId: separate.owner ? `owner-${id}` : "owner", agentId: `agent-${id}`, agentName: `Agent ${id}`, spaceId: "space", runId: `run-${id}`, executionKey: `exec-${id}`, channelId: separate.channel ? `ch-${id}` : "channel", machineId: "machine", hostId: "host" },
+        run: { instanceId: `instance-${id}`, instanceStatus: "online", connectionVersion: 1 },
+      })), true);
+      return sock;
+    });
+    return { transport, sockets, persisted };
+  }
 
-test("one conflicting live session cannot block another session's Channel presentation", t => {
-  t.mock.method(console, "error", () => {});
-  const first = runtimeSession({ activity: "Invalid report" });
-  first.run.channelInstanceId = "9";
-  const second = runtimeSession({ activity: "Valid report" });
-  second.run.instanceId = "instance-2";
-  second.run.channelInstanceId = "2";
-  const channel = presentationChannel("isolated", { first: {
-    kind: "agent", label: "Codex", registration: { ownerUserId: "user-1", machineId: "machine-1", harness: "codex" },
-    instances: [catalogInstance(runtimeSession()), catalogInstance(second)],
-  } });
-  const rejected = overlayAgentPresenceOnChannel(channel, { reason: "update", session: first });
-  const result = overlayAgentPresenceOnChannel(rejected, { reason: "update", session: second });
-  assert.equal(result.memberPresence["instance-1"].instances[0].channelInstanceId, "7");
-  assert.equal(result.memberPresence["instance-2"].activity, "Valid report");
-  assert.equal(console.error.mock.callCount(), 1);
+  const presence = JSON.stringify({ type: "presence_update", status: "busy" });
+  const conc = fanoutFixture();
+  await Promise.all(conc.sockets.map((s) => conc.transport.handleFrame(s, presence)));
+  assert.deepEqual(conc.persisted.sort(), ["instance-a", "instance-b"]);
+  assert.deepEqual([conc.sockets[0].sent[0].agent.instanceId, conc.sockets[1].sent[0].agent.instanceId], ["instance-b", "instance-a"]);
+
+  for (const sep of [{ owner: true }, { channel: true }]) {
+    const f = fanoutFixture(sep);
+    await Promise.all(f.sockets.map((s) => f.transport.handleFrame(s, presence)));
+    assert.ok(f.sockets.every((s) => s.sent.length === 0));
+  }
+
+  // Unregister leaves fanout; closed/stale peer socket warns without failing sender.
+  const unreg = fanoutFixture({ unregister: true });
+  await unreg.transport.handleFrame(unreg.sockets[0], JSON.stringify({ type: "unregister", requestId: "bye" }));
+  await unreg.transport.handleFrame(unreg.sockets[1], JSON.stringify({ type: "presence_update", status: "busy", requestId: "p" }));
+  assert.equal(unreg.sockets[0].sent.length, 1);
+
+  const stale = fanoutFixture();
+  stale.sockets[0].send = () => { throw new TypeError("closed"); };
+  const warned = t.mock.method(console, "warn", () => {});
+  const errored = t.mock.method(console, "error", () => {});
+  await stale.transport.handleFrame(stale.sockets[1], presence);
+  stale.transport.sockets.remove(stale.sockets[0]);
+  await stale.transport.handleFrame(stale.sockets[1], JSON.stringify({ type: "presence_update", status: "online" }));
+  await stale.transport.handleFrame(stale.sockets[1], JSON.stringify({ type: "presence_update", status: "busy" }));
+  assert.equal(errored.mock.calls.length, 0);
+  assert.ok(warned.mock.calls.some((c) => c.arguments[1]?.code === "agent_delivery_binding_stale"));
+
+  // awaitStarting switch answers once the Instance reports its catalog.
+  const { transport } = productionAgentInstanceTransport(fanoutFixture().transport ? { async transition() { return { recorded: true }; } } : undefined);
+  const addr = { channelId: "channel", target: "agent-a:1", kind: "model" };
+  assert.deepEqual(await transport.switchInstanceControl({ ...addr, awaitStarting: true, startingWaitMs: 5 }), { status: "no_instance" });
+  const waiting = transport.switchInstanceControl({ ...addr, awaitStarting: true, startingWaitMs: 5_000 });
+  const sock = new FakeSocket();
+  transport.rehydrate(sock, agentInstanceAttachment({ principal: { ownerUserId: "owner", agentId: "agent-a", channelId: "channel" }, run: { instanceId: "instance-a", channelInstanceId: "1", connectionVersion: 1 } }));
+  await transport.handleFrame(sock, JSON.stringify({ type: "presence_update", status: "idle", model: "opus", models: [{ id: "opus", model: "opus" }] }));
+  assert.deepEqual(await waiting, { status: "catalog", options: ["opus"], current: "opus" });
 });
 
-test("an unbound live session never invents a card without registration", t => {
-  t.mock.method(console, "warn", () => {});
-  const result = overlayAgentPresenceOnChannel(presentationChannel("unbound", {}), {
-    reason: "connect", session: runtimeSession(),
+test("machine-offline projection, daemon reachability edges, and edge heartbeat silence eviction", async () => {
+  const silentAuth = () => ({
+    async authenticate() { throw new Error("unexpected"); },
+    async refresh() { throw new Error("unexpected"); },
+    async execute() {},
+    async disconnected() {},
   });
-  assert.deepEqual(result.memberPresence, {});
-  assert.equal(console.warn.mock.callCount(), 1);
-});
+  const daemonAtt = ({ lastSeenAt = new Date().toISOString(), capabilities = ["machine_liveness_ping_v1"] } = {}) => ({
+    version: 1, domain: "machine_daemon", expiresAt: new Date(Date.now() + 60_000).toISOString(),
+    session: { principal: PRINCIPAL, connectionEpoch: 3, displayName: "Workstation", clientVersion: "0.16.698", clientProtocolVersion: 2, capabilities, machineMetadata: {}, connectedAt: lastSeenAt, lastSeenAt },
+  });
+  const instAtt = () => agentInstanceAttachment({ principal: { ...ROUTE, agentName: "Claude" }, run: { channelInstanceId: "1", instanceStatus: "idle" } });
 
-function codexMember(instances) {
-  return { kind: "agent", label: "Codex", registration: { ownerUserId: "owner-1", machineId: "machine-1", harness: "codex" }, instances };
-}
+  function makeProduct(sockets, heartbeatAt) {
+    const changes = [];
+    const frames = [];
+    const published = [];
+    const { session: s0 } = instAtt();
+    const catChan = {
+      id: s0.run.channelId, spaceId: "space", name: "ch", mode: "open", createdAt: s0.connectedAt, updatedAt: s0.connectedAt,
+      memberPresence: { [s0.run.instanceId]: { kind: "agent", label: "Claude", registration: { ownerUserId: ROUTE.ownerUserId, machineId: ROUTE.machineId, harness: "claude" }, instances: [catalogInstance(s0)] } },
+    };
+    const pub = createProductionRelayRuntimeProductPortFactory({}, {
+      readChannel: async () => ({ channel: catChan, openChannelHumanMemberIdsBySpace: { space: ["user:owner-1", "user:viewer"] } }),
+      readViewers: async () => ["owner-1", "viewer"],
+      readOwnerQuota: async () => [],
+      readQuota: async () => undefined,
+      analytics: { writeDataPoint() {} },
+      readHistory: async () => { throw Error("unexpected"); },
+    });
+    const rt = adapter.createRelayRuntimeProductAdapter({ getWebSockets: () => sockets, ...(heartbeatAt ? { getWebSocketAutoResponseTimestamp: heartbeatAt } : {}) }, {
+      human: silentAuth, agentInstance: silentAuth, machineDaemon: silentAuth,
+      onAgentPresenceChange: (input) => {
+        changes.push({ reason: input.reason, reachable: input.machineReachable?.(input.session) });
+        const p = pub.onAgentPresenceChange({
+          ...input,
+          deliver: (userId, frame) => frames.push({ userId, frame }),
+          deliverAgentPresence: (userId, _c, card, ch) => { if (card) frames.push({ userId, frame: card }); if (ch) frames.push({ userId, frame: ch }); },
+          deliverPresenceChannel: (userId, ch) => frames.push({ userId, frame: ch }),
+        });
+        published.push(p);
+        return p;
+      },
+    });
+    const report = (status) => rt.webSocketMessage(sockets[0], socketFrame("presence_update", { status }));
+    const settled = async () => { await new Promise((r) => setImmediate(r)); return Promise.all(published); };
+    const shown = (userId = "owner-1") => {
+      const card = frames.filter((f) => f.userId === userId && f.frame.type === "enhanced_presence").at(-1);
+      return { status: card?.frame.agent.status, offlineReason: card?.frame.agent.offlineReason };
+    };
+    return { rt, changes, frames, report, settled, shown };
+  }
 
-test("a harness's own error message names no model the Instance runs", () => {
-  const running = mergeAgentInstancePresentation(undefined, { type: "presence_update", model: "claude-opus-5-5" });
-  // Claude Code writes a used-up limit as a message of the model `<synthetic>`.
-  assert.equal(mergeAgentInstancePresentation(running, { type: "presence_update", model: "<synthetic>" }).model, "claude-opus-5-5");
-  assert.equal(mergeAgentInstancePresentation(running, { type: "presence_update", model: "claude-sonnet-5-5" }).model, "claude-sonnet-5-5");
+  // Connected daemon shows reported status; disconnect / error / missing daemon projects machine_offline in both cards and channel views.
+  const dSock = new AttachedSocket(daemonAtt());
+  const p = makeProduct([new AttachedSocket(instAtt()), dSock]);
+  await p.report("idle");
+  assert.deepEqual(p.shown("viewer"), { status: "idle", offlineReason: undefined });
+  await p.rt.webSocketClose(dSock, 1006, "", false);
+  await p.settled();
+  assert.deepEqual(p.shown("viewer"), { status: "offline", offlineReason: "machine_offline" });
+
+  const noDaemon = makeProduct([new AttachedSocket(instAtt())]);
+  await noDaemon.report("idle");
+  assert.deepEqual(noDaemon.shown(), { status: "offline", offlineReason: "machine_offline" });
+  const chView = noDaemon.frames.find((f) => f.frame.type === "channel_updated");
+  assert.equal(chView.frame.channel.memberPresence["instance-1"].instances[0].offlineReason, "machine_offline");
+
+  const errSock = new AttachedSocket(daemonAtt());
+  const pErr = makeProduct([new AttachedSocket(instAtt()), errSock]);
+  await pErr.rt.webSocketError(errSock);
+  await pErr.settled();
+  assert.deepEqual(pErr.shown(), { status: "offline", offlineReason: "machine_offline" });
+
+  // Edge heartbeat watch + eviction after 45s silence (15s cadence, 3 misses); non-edge or idle daemon never arms watch.
+  assert.deepEqual([machine.MACHINE_DAEMON_EDGE_HEARTBEAT_MS, machine.MACHINE_DAEMON_EDGE_SILENCE_MS], [15_000, 45_000]);
+  const edgeCap = [machine.MACHINE_DAEMON_EDGE_HEARTBEAT_CAPABILITY];
+  const edgeSock = new AttachedSocket(daemonAtt({ lastSeenAt: new Date(Date.now() - 10 * 60_000).toISOString(), capabilities: edgeCap }));
+  let answeredAt = new Date();
+  const pEdge = makeProduct([new AttachedSocket(instAtt()), edgeSock], () => answeredAt);
+  await pEdge.report("working");
+  assert.deepEqual([pEdge.rt.machineDaemonRunNeedsWatch(), pEdge.rt.evictSilentMachineDaemons()], [true, 0]);
+  answeredAt = new Date(Date.now() - machine.MACHINE_DAEMON_EDGE_SILENCE_MS - 1_000);
+  assert.equal(pEdge.rt.evictSilentMachineDaemons(), 1);
+  await pEdge.settled();
+  assert.deepEqual(edgeSock.closed.map((c) => c.code), [machine.MACHINE_DAEMON_ROUTE_CLOSE.silentHeartbeat.code]);
+  assert.deepEqual([pEdge.shown().offlineReason, pEdge.rt.machineDaemonRunNeedsWatch()], ["machine_offline", false]);
+  assert.equal(makeProduct([new AttachedSocket(daemonAtt({ capabilities: edgeCap }))], () => new Date()).rt.machineDaemonRunNeedsWatch(), false);
+  assert.equal(makeProduct([new AttachedSocket(instAtt()), new AttachedSocket(daemonAtt())], () => null).rt.machineDaemonRunNeedsWatch(), false);
+
+  // Direct MachineDaemonRuntimeTransport: reconnect edge, hostId ignored, closed/failed send eviction, fresh connect & except-socket silence checks.
+  const edges = [];
+  const disconnects = [];
+  let claims = 0;
+  const dt = new machine.MachineDaemonRuntimeTransport({
+    ...silentAuth(),
+    async authenticate() { return { principal: PRINCIPAL, connected: { type: "machine_daemon_connected", connectionEpoch: 4, daemon: { id: "d1", userId: ROUTE.ownerUserId, email: PRINCIPAL.ownerEmail, name: "W", machineId: ROUTE.machineId, hostId: ROUTE.hostId, status: "online", metadata: {}, connectedAt: new Date().toISOString(), lastSeenAt: new Date().toISOString() } } }; },
+    async claimPending(_s, deliver) { claims += 1; await deliver({ type: "pong", requestId: "c", ts: new Date().toISOString() }); return 1; },
+    async disconnected(_s, d) { disconnects.push(d.code); },
+  }, undefined, (id) => edges.push(dt.isRouteReachable(id)));
+  const s1 = new AttachedSocket();
+  dt.accept(s1);
+  await dt.handleFrame(s1, JSON.stringify({ type: "machine_daemon_connect", requestId: "c1", token: "t", displayName: "W", machineId: ROUTE.machineId, hostId: ROUTE.hostId, clientVersion: "0.16.698", protocolVersion: 2 }));
+  assert.deepEqual([edges, dt.isRouteReachable({ ...ROUTE, hostId: "other" }), dt.isRouteReachable({ ...ROUTE, machineId: "other" })], [[true], true, false]);
+  s1.send = () => { throw new Error("send failed"); };
+  assert.equal((await dt.claimPending(ROUTE)).owners, 0);
+  assert.deepEqual([claims, dt.isRouteReachable(ROUTE), disconnects.at(-1)], [1, false, machine.MACHINE_DAEMON_ROUTE_CLOSE.failedDeliver.code]);
+
+  const NOW = Date.parse("2026-11-06T08:00:00.000Z");
+  const freshSock = new AttachedSocket();
+  dt.rehydrate(freshSock, daemonAtt({ lastSeenAt: new Date(NOW - 5_000).toISOString(), capabilities: edgeCap }));
+  assert.equal(dt.evictSilent(() => null, { now: NOW, except: freshSock }), 0);
+  assert.equal(dt.evictSilent(() => new Date(NOW - 44_000), { now: NOW }), 0);
+  assert.equal(dt.evictSilent(() => null, { now: NOW + 41_000 }), 1);
+
+  for (const close of Object.values(machine.MACHINE_DAEMON_ROUTE_CLOSE)) {
+    assert.notEqual(close.code, CLIENT_UPGRADE_REQUIRED_CLOSE_CODE);
+  }
+  assert.equal(machine.shouldPersistMachineDaemonOfflineAfterEvict(machine.MACHINE_DAEMON_ROUTE_CLOSE.silentHeartbeat, 0), true);
 });

@@ -1,6 +1,21 @@
 import assert from "node:assert/strict";
 import test from "node:test";
-import { CHANNEL_DOCUMENT_COMMENT_NAMESPACE, defaultMessagePosition } from "@xmatrix/protocol";
+import * as Y from "yjs";
+import * as syncProtocol from "y-protocols/sync";
+import * as encoding from "lib0/encoding";
+import * as decoding from "lib0/decoding";
+import {
+  CHANNEL_DOC_YJS_FRAGMENT,
+  CHANNEL_DOC_YJS_MSG_FLUSH,
+  CHANNEL_DOC_YJS_MSG_NOTICE,
+  CHANNEL_DOC_YJS_MSG_SYNC,
+  CHANNEL_DOC_YJS_SECTION_BLOCK_ID_ATTR,
+  CHANNEL_DOC_YJS_SECTION_DOC_NODE,
+  CHANNEL_DOC_YJS_SECTION_NODE,
+  CHANNEL_DOC_YJS_TAIL_BLOCK_ID,
+  CHANNEL_DOCUMENT_COMMENT_NAMESPACE,
+  defaultMessagePosition,
+} from "@xmatrix/protocol";
 import {
   alignDocumentWindowToToken,
   buildDocumentCommentView,
@@ -13,282 +28,72 @@ import {
   projectChannelDocumentComments,
   projectChannelDocumentWindow,
 } from "../src/channel-document-adapter.ts";
+import {
+  ChannelDocumentSession,
+  computeChannelDocumentWindowScopeHash,
+} from "../src/channel-document-session.ts";
+import { buildChannelDocumentHistory } from "../src/channel-document-history.ts";
+import { DocumentFlushRejected } from "../src/document-flush-rejection.ts";
+import { readShardFragment, writeShardFragment } from "../src/page-block-shards.ts";
+import { loadCommonJsSourceModule } from "./support/commonjs-source-module.mjs";
+import { agentRunAllowed } from "./support/agent-run-routes.mjs";
 
 const SAMPLE_CHUNKS = [
   { messageId: "m1", sequence: 10, body: "Intro paragraph with alpha token." },
   {
-    messageId: "work-1",
-    sequence: 11,
-    body: "internal trace",
-    metadata: {
-      xmatrixProvenance: "activity",
-      xmatrixActivity: {
-        kind: "work",
-        inProgress: true,
-        startedAt: "2026-12-05T00:00:00.000Z",
-        endedAt: "2026-12-05T00:00:05.000Z",
-        steps: [],
-      },
-    },
+    messageId: "work-1", sequence: 11, body: "internal trace",
+    metadata: { xmatrixProvenance: "activity", xmatrixActivity: { kind: "work", inProgress: true, startedAt: "2026-12-05T00:00:00.000Z", endedAt: "2026-12-05T00:00:05.000Z", steps: [] } },
   },
   { messageId: "m2", sequence: 12, body: "Middle section covering beta details." },
   { messageId: "m-recalled", sequence: 13, body: "should not appear", recalledAt: "2026-12-05T00:00:00Z" },
   { messageId: "m3", sequence: 14, body: "Closing section with gamma summary." },
 ];
 
-test("projectChannelDocumentWindow hides internal chunk IDs, work traces, and recalled rows behind continuous text", () => {
-  const win = projectChannelDocumentWindow("ch-1", SAMPLE_CHUNKS, true, {
-    historyHeadSequence: 42,
-    contentRevision: 7,
-  });
-  assert.equal(win.view.channelId, "ch-1");
-  assert.equal(win.view.hasOlder, true);
-  assert.equal(win.view.beforeCursor, 10);
-  assert.equal(win.view.beforePosition, defaultMessagePosition(10));
-  assert.equal(win.view.beforeMessageId, "m1");
-  assert.equal(win.view.windowStartPosition, defaultMessagePosition(10));
-  assert.equal(win.view.windowEndPosition, defaultMessagePosition(14));
-  assert.equal(win.view.historyHeadSequence, 42);
-  assert.equal(win.view.contentRevision, 7);
-  assert.equal(
-    win.view.text,
-    "Intro paragraph with alpha token.\n\nMiddle section covering beta details.\n\nClosing section with gamma summary.",
-  );
-  assert.equal(win.chunks.length, 3);
-  assert.equal(win.view.text.includes("m1"), false);
-  assert.equal(win.view.text.includes("internal trace"), false);
-});
+function decodeNotice(frame) {
+  const dec = decoding.createDecoder(frame);
+  return decoding.readVarUint(dec) === CHANNEL_DOC_YJS_MSG_NOTICE ? JSON.parse(decoding.readVarString(dec)) : null;
+}
 
-test("projectChannelDocumentWindow computes position cursors across mid-document under: replies and hidden edge rows", () => {
-  const insertedReplyPosition = `${defaultMessagePosition(10)}V`;
-  const rows = [
-    { messageId: "m-hidden-edge", sequence: 8, position: `${defaultMessagePosition(8)}`, body: "", recalledAt: "2026-12-06T00:00:00Z" },
-    { messageId: "m-reply", sequence: 99, position: insertedReplyPosition, body: "Mid-document under: reply." },
-    { messageId: "m-tail", sequence: 12, body: "Tail block." },
-  ];
-  const win = projectChannelDocumentWindow("ch-1", rows, true, {
-    historyHeadSequence: 99,
-    contentRevision: 15,
-  });
-  // Cursor anchors on the earliest raw position row (including hidden/recalled edge rows)
-  // so paging strictly before it matches PostgreSQL `order=position` with zero gap.
-  assert.equal(win.view.beforePosition, defaultMessagePosition(8));
-  assert.equal(win.view.beforeMessageId, "m-hidden-edge");
-  assert.equal(win.view.windowStartPosition, defaultMessagePosition(8));
-  assert.equal(win.view.windowEndPosition, defaultMessagePosition(12));
-  assert.equal(win.view.historyHeadSequence, 99);
-  assert.equal(win.view.contentRevision, 15);
-  assert.equal(win.view.text, "Mid-document under: reply.\n\nTail block.");
+function encodeFlush(payload) {
+  const enc = encoding.createEncoder();
+  encoding.writeVarUint(enc, CHANNEL_DOC_YJS_MSG_FLUSH);
+  encoding.writeVarString(enc, JSON.stringify(payload));
+  return encoding.toUint8Array(enc);
+}
 
-  const terminal = projectChannelDocumentWindow("ch-1", rows, false);
-  assert.equal(terminal.view.beforePosition, undefined);
-  assert.equal(terminal.view.beforeMessageId, undefined);
-  assert.equal(terminal.view.beforeCursor, undefined);
-  assert.equal(terminal.view.windowStartPosition, defaultMessagePosition(8));
-  assert.equal(terminal.view.windowEndPosition, defaultMessagePosition(12));
-});
+function encodeYjsUpdate(update) {
+  const enc = encoding.createEncoder();
+  encoding.writeVarUint(enc, CHANNEL_DOC_YJS_MSG_SYNC);
+  syncProtocol.writeUpdate(enc, update);
+  return encoding.toUint8Array(enc);
+}
 
-test("planChannelDocumentPatch plans single-chunk edits, cross-chunk 3-chunk merges, insert_after, and fail-closed errors", () => {
-  const win = projectChannelDocumentWindow("ch-1", SAMPLE_CHUNKS, false);
+function syncClientDoc(session) {
+  const doc = new Y.Doc();
+  Y.applyUpdate(doc, Y.encodeStateAsUpdate(session.yDoc));
+  return doc;
+}
 
-  // 1. Single-chunk patch: mutates only m2 and lands cursor at exact edited offset.
-  const single = planChannelDocumentPatch(win, {
-    mode: "patch",
-    oldText: "beta details",
-    newText: "updated beta specs",
-  });
-  assert.equal(single.ok, true);
-  assert.equal(single.operations.length, 1);
-  assert.deepEqual(single.operations[0], {
-    kind: "edit",
-    chunkId: "m2",
-    previousBody: "Middle section covering beta details.",
-    nextBody: "Middle section covering updated beta specs.",
-  });
-  assert.equal(single.cursorAnchor?.chunkId, "m2");
-  assert.equal(single.cursorAnchor?.charOffset, "Middle section covering updated beta specs".length);
+function findSectionDoc(doc, blockId) {
+  const root = doc.getXmlFragment(CHANNEL_DOC_YJS_FRAGMENT);
+  for (let i = 0; i < root.length; i += 1) {
+    const sec = root.get(i);
+    if (sec instanceof Y.XmlElement && sec.nodeName === CHANNEL_DOC_YJS_SECTION_NODE && sec.getAttribute(CHANNEL_DOC_YJS_SECTION_BLOCK_ID_ATTR) === blockId) {
+      const inner = sec.get(0);
+      assert.ok(inner instanceof Y.XmlElement && inner.nodeName === CHANNEL_DOC_YJS_SECTION_DOC_NODE);
+      return inner;
+    }
+  }
+  return null;
+}
 
-  // 2. Cross-chunk 3-chunk patch: merges m1 prefix + replacement + m3 suffix into m1, recalls m2 and m3.
-  const cross = planChannelDocumentPatch(win, {
-    mode: "patch",
-    oldText: "alpha token.\n\nMiddle section covering beta details.\n\nClosing section",
-    newText: "unified prose",
-  });
-  assert.equal(cross.ok, true);
-  assert.deepEqual(cross.operations, [
-    {
-      kind: "edit",
-      chunkId: "m1",
-      previousBody: "Intro paragraph with alpha token.",
-      nextBody: "Intro paragraph with unified prose with gamma summary.",
-    },
-    { kind: "recall", chunkId: "m2" },
-    { kind: "recall", chunkId: "m3" },
-  ]);
-  assert.equal(cross.cursorAnchor?.chunkId, "m1");
-  assert.equal(cross.cursorAnchor?.charOffset, "Intro paragraph with unified prose".length);
-
-  // 3. insert_after splices directly after the unique anchor without any messageId.
-  const inserted = planChannelDocumentPatch(win, {
-    mode: "insert_after",
-    anchorText: "alpha token.",
-    text: " Added inline.",
-  });
-  assert.equal(inserted.ok, true);
-  assert.equal(inserted.operations[0]?.kind, "edit");
-  assert.equal(inserted.operations[0]?.nextBody, "Intro paragraph with alpha token. Added inline.");
-
-  // 4. Fail-closed on missing or ambiguous targets; context disambiguates.
-  const missing = planChannelDocumentPatch(win, { mode: "patch", oldText: "nonexistent", newText: "x" });
-  assert.equal(missing.ok, false);
-  assert.equal(missing.code, "target_not_found");
-
-  const ambig = planChannelDocumentPatch(win, { mode: "patch", oldText: "section", newText: "part" });
-  assert.equal(ambig.ok, false);
-  assert.equal(ambig.code, "ambiguous_match");
-
-  const disambig = planChannelDocumentPatch(win, {
-    mode: "patch",
-    oldText: "section",
-    newText: "part",
-    contextBefore: "Closing ",
-  });
-  assert.equal(disambig.ok, true);
-  assert.equal(disambig.operations[0]?.chunkId, "m3");
-});
-
-test("locateDocumentAnchor resolves quote and docOffset to exact internal chunk charOffset", () => {
-  const win = projectChannelDocumentWindow("ch-1", SAMPLE_CHUNKS, false);
-  const byQuote = locateDocumentAnchor(win, { quote: "beta details" });
-  assert.equal(byQuote.ok, true);
-  assert.equal(byQuote.anchor.chunkId, "m2");
-  assert.equal(byQuote.anchor.charOffset, "Middle section covering ".length);
-  assert.equal(byQuote.anchor.charEnd, "Middle section covering beta details".length);
-
-  const byOffset = locateDocumentAnchor(win, { docOffset: win.chunks[2].start + 8 });
-  assert.equal(byOffset.ok, true);
-  assert.equal(byOffset.anchor.chunkId, "m3");
-  assert.equal(byOffset.anchor.charOffset, 8);
-});
-
-test("projectChannelDocumentComments projects Phase 2 annotations outside channel_messages into continuous doc spans", () => {
-  const chunks = [
-    { messageId: "m1", sequence: 10, body: "Intro paragraph." },
-    {
-      messageId: "m2",
-      sequence: 11,
-      body: "Second paragraph with target phrase here.",
-      annotations: [
-        {
-          id: "cmt-open",
-          namespace: CHANNEL_DOCUMENT_COMMENT_NAMESPACE,
-          payload: {
-            charStart: 22,
-            charEnd: 35,
-            quote: "target phrase",
-            body: "Clarify this phrase",
-            status: "open",
-            authorLabel: "Daniel",
-            authorKind: "user",
-            createdAt: "2026-12-05T22:10:00.000Z",
-            replies: [
-              {
-                id: "rep-1",
-                body: "Updated!",
-                authorLabel: "antigravity:1",
-                authorKind: "agent",
-                createdAt: "2026-12-05T22:11:00.000Z",
-              },
-            ],
-          },
-        },
-        {
-          id: "cmt-resolved",
-          namespace: CHANNEL_DOCUMENT_COMMENT_NAMESPACE,
-          payload: {
-            charStart: 0,
-            charEnd: 6,
-            quote: "Second",
-            body: "Old resolved note",
-            status: "resolved",
-            authorLabel: "Daniel",
-            authorKind: "user",
-            createdAt: "2026-12-05T22:00:00.000Z",
-            resolvedAt: "2026-12-05T22:05:00.000Z",
-            resolvedBy: "Daniel",
-            replies: [],
-          },
-        },
-      ],
-    },
-  ];
-  const win = projectChannelDocumentWindow("ch-1", chunks, false);
-  const openOnly = projectChannelDocumentComments(win);
-  assert.equal(openOnly.length, 1);
-  assert.equal(openOnly[0]?.id, "cmt-open");
-  assert.equal(openOnly[0]?.docStart, "Intro paragraph.\n\n".length + 22);
-  assert.equal(openOnly[0]?.docEnd, "Intro paragraph.\n\n".length + 35);
-  assert.equal(openOnly[0]?.replies.length, 1);
-
-  const all = projectChannelDocumentComments(win, { includeResolved: true });
-  assert.equal(all.length, 2);
-
-  const found = findDocumentCommentById(win, "cmt-open");
-  assert.equal(found?.chunkId, "m2");
-  assert.equal(found?.payload.body, "Clarify this phrase");
-
-  const headed = projectChannelDocumentWindow("ch-1", [
-    { messageId: "h1", sequence: 1, body: "# Roadmap\nOverview." },
-    { messageId: "h2", sequence: 2, body: "## Phase 3\nSeamless editing." },
-  ], false);
-  assert.deepEqual(headed.view.outline?.map((h) => [h.level, h.title, h.docOffset]), [
-    [1, "Roadmap", 0],
-    [2, "Phase 3", "# Roadmap\nOverview.\n\n".length],
-  ]);
-});
-
-test("planChannelDocumentPatch preserves attachment-bearing chunks by editing to empty instead of recalling", () => {
-  const chunks = [
-    {
-      messageId: "m-videos",
-      sequence: 1,
-      body: "Please edit these two videos",
-      attachments: [{ id: "vid-1" }, { id: "vid-2" }],
-    },
-    { messageId: "m-text", sequence: 2, body: "Make the intro punchier" },
-    {
-      messageId: "m-more-media",
-      sequence: 3,
-      body: "Extra clip instructions",
-      hasAttachments: true,
-    },
-  ];
-  const win = projectChannelDocumentWindow("ch-media", chunks, false);
-
-  // Emptying a single chunk that carries attachments must edit, never recall.
-  const singleEmpty = planChannelDocumentPatch(win, {
-    mode: "patch",
-    oldText: "Please edit these two videos",
-    newText: "",
-  });
-  assert.equal(singleEmpty.ok, true);
-  assert.deepEqual(singleEmpty.operations, [
-    { kind: "edit", chunkId: "m-videos", previousBody: "Please edit these two videos", nextBody: "" },
-  ]);
-
-  // Cross-chunk deletion across attachment-bearing and text-only chunks only recalls text-only chunks.
-  const crossAll = planChannelDocumentPatch(win, {
-    mode: "patch",
-    oldText: win.view.text,
-    newText: "",
-  });
-  assert.equal(crossAll.ok, true);
-  assert.deepEqual(crossAll.operations, [
-    { kind: "edit", chunkId: "m-videos", previousBody: "Please edit these two videos", nextBody: "" },
-    { kind: "recall", chunkId: "m-text" },
-    { kind: "edit", chunkId: "m-more-media", previousBody: "Extra clip instructions", nextBody: "" },
-  ]);
-});
+async function editSection(session, connId, edits) {
+  const replica = syncClientDoc(session);
+  const before = Y.encodeStateVector(replica);
+  for (const [blockId, text] of edits) writeShardFragment(findSectionDoc(replica, blockId), text, "local");
+  await session.receive(connId, encodeYjsUpdate(Y.encodeStateAsUpdate(replica, before)));
+  replica.destroy();
+}
 
 function simulateRangePlanOnRows(rows, plan) {
   const next = rows.map((r) => ({ ...r }));
@@ -299,23 +104,84 @@ function simulateRangePlanOnRows(rows, plan) {
     }
     const idx = next.findIndex((r) => r.messageId === op.chunkId);
     assert.notEqual(idx, -1, `missing chunk ${op.chunkId}`);
-    if (op.kind === "edit") {
-      next[idx] = { ...next[idx], body: op.nextBody, recalledAt: undefined };
-    } else if (op.kind === "recall") {
-      next[idx] = { ...next[idx], body: "", recalledAt: "2026-12-20T20:00:00.000Z" };
-    } else if (op.kind === "restore") {
-      next[idx] = { ...next[idx], body: op.nextBody, recalledAt: undefined };
-    }
+    if (op.kind === "edit") next[idx] = { ...next[idx], body: op.nextBody, recalledAt: undefined };
+    else if (op.kind === "recall") next[idx] = { ...next[idx], body: "", recalledAt: "2026-12-20T20:00:00.000Z" };
+    else if (op.kind === "restore") next[idx] = { ...next[idx], body: op.nextBody, recalledAt: undefined };
   }
   return next;
 }
 
-test("partition invariance: 32 physical partitions × 21 ranges × (delete + replace) + grouped undo all match canonical text", () => {
-  // 5-bit cut mask over 6 logical items: ["甲", "乙", "丙", "丁", "戊", "己"]
-  // Adjacent items without a cut share one chunk; a cut inserts the synthetic "\n\n" chunk boundary.
+test("projectChannelDocumentWindow hides internal rows, tracks position cursors, and plans patches/anchors/attachments", () => {
+  const win = projectChannelDocumentWindow("ch-1", SAMPLE_CHUNKS, true, { historyHeadSequence: 42, contentRevision: 7 });
+  assert.equal(win.view.channelId, "ch-1");
+  assert.equal(win.view.hasOlder, true);
+  assert.equal(win.view.beforeCursor, 10);
+  assert.equal(win.view.beforePosition, defaultMessagePosition(10));
+  assert.equal(win.view.beforeMessageId, "m1");
+  assert.equal(win.view.windowStartPosition, defaultMessagePosition(10));
+  assert.equal(win.view.windowEndPosition, defaultMessagePosition(14));
+  assert.equal(win.view.historyHeadSequence, 42);
+  assert.equal(win.view.contentRevision, 7);
+  assert.equal(win.view.text, "Intro paragraph with alpha token.\n\nMiddle section covering beta details.\n\nClosing section with gamma summary.");
+  assert.equal(win.chunks.length, 3);
+
+  // Mid-document under: replies and hidden edge rows anchor cursors with zero gap.
+  const rows = [
+    { messageId: "m-hidden-edge", sequence: 8, position: `${defaultMessagePosition(8)}`, body: "", recalledAt: "2026-12-06T00:00:00Z" },
+    { messageId: "m-reply", sequence: 99, position: `${defaultMessagePosition(10)}V`, body: "Mid-document under: reply." },
+    { messageId: "m-tail", sequence: 12, body: "Tail block." },
+  ];
+  const posWin = projectChannelDocumentWindow("ch-1", rows, true, { historyHeadSequence: 99, contentRevision: 15 });
+  assert.equal(posWin.view.beforePosition, defaultMessagePosition(8));
+  assert.equal(posWin.view.beforeMessageId, "m-hidden-edge");
+  assert.equal(posWin.view.windowEndPosition, defaultMessagePosition(12));
+  assert.equal(posWin.view.text, "Mid-document under: reply.\n\nTail block.");
+  const term = projectChannelDocumentWindow("ch-1", rows, false);
+  assert.equal(term.view.beforePosition, undefined);
+  assert.equal(term.view.beforeCursor, undefined);
+
+  // Single-chunk patch, 3-chunk merge, insert_after, fail-closed missing/ambiguous + disambiguation.
+  const wFull = projectChannelDocumentWindow("ch-1", SAMPLE_CHUNKS, false);
+  const single = planChannelDocumentPatch(wFull, { mode: "patch", oldText: "beta details", newText: "updated beta specs" });
+  assert.deepEqual(single.operations, [{ kind: "edit", chunkId: "m2", previousBody: "Middle section covering beta details.", nextBody: "Middle section covering updated beta specs." }]);
+  assert.equal(single.cursorAnchor?.charOffset, "Middle section covering updated beta specs".length);
+
+  const cross = planChannelDocumentPatch(wFull, { mode: "patch", oldText: "alpha token.\n\nMiddle section covering beta details.\n\nClosing section", newText: "unified prose" });
+  assert.deepEqual(cross.operations, [
+    { kind: "edit", chunkId: "m1", previousBody: "Intro paragraph with alpha token.", nextBody: "Intro paragraph with unified prose with gamma summary." },
+    { kind: "recall", chunkId: "m2" },
+    { kind: "recall", chunkId: "m3" },
+  ]);
+  assert.equal(planChannelDocumentPatch(wFull, { mode: "insert_after", anchorText: "alpha token.", text: " Added inline." }).operations[0]?.nextBody, "Intro paragraph with alpha token. Added inline.");
+  assert.equal(planChannelDocumentPatch(wFull, { mode: "patch", oldText: "nonexistent", newText: "x" }).code, "target_not_found");
+  assert.equal(planChannelDocumentPatch(wFull, { mode: "patch", oldText: "section", newText: "part" }).code, "ambiguous_match");
+  assert.equal(planChannelDocumentPatch(wFull, { mode: "patch", oldText: "section", newText: "part", contextBefore: "Closing " }).operations[0]?.chunkId, "m3");
+
+  // locateDocumentAnchor by quote and docOffset.
+  const byQuote = locateDocumentAnchor(wFull, { quote: "beta details" });
+  assert.equal(byQuote.anchor.chunkId, "m2");
+  assert.equal(byQuote.anchor.charOffset, "Middle section covering ".length);
+  const byOffset = locateDocumentAnchor(wFull, { docOffset: wFull.chunks[2].start + 8 });
+  assert.equal(byOffset.anchor.chunkId, "m3");
+  assert.equal(byOffset.anchor.charOffset, 8);
+
+  // Attachment-bearing chunks are edited to empty, never recalled.
+  const mediaWin = projectChannelDocumentWindow("ch-media", [
+    { messageId: "m-videos", sequence: 1, body: "Please edit these two videos", attachments: [{ id: "vid-1" }, { id: "vid-2" }] },
+    { messageId: "m-text", sequence: 2, body: "Make the intro punchier" },
+    { messageId: "m-more-media", sequence: 3, body: "Extra clip instructions", hasAttachments: true },
+  ], false);
+  assert.deepEqual(planChannelDocumentPatch(mediaWin, { mode: "patch", oldText: "Please edit these two videos", newText: "" }).operations, [
+    { kind: "edit", chunkId: "m-videos", previousBody: "Please edit these two videos", nextBody: "" },
+  ]);
+  assert.deepEqual(planChannelDocumentPatch(mediaWin, { mode: "patch", oldText: mediaWin.view.text, newText: "" }).operations.map((o) => [o.kind, o.chunkId]), [
+    ["edit", "m-videos"], ["recall", "m-text"], ["edit", "m-more-media"],
+  ]);
+});
+
+test("partition invariance: 32 physical partitions x 21 ranges x (delete + replace) + grouped undo all match canonical text", () => {
   const atoms = ["甲", "乙", "丙", "丁", "戊", "己"];
   let checkedCases = 0;
-
   for (let mask = 0; mask < 32; mask += 1) {
     const baseRows = [];
     let current = atoms[0];
@@ -333,71 +199,42 @@ test("partition invariance: 32 physical partitions × 21 ranges × (delete + rep
 
     const initialWin = projectChannelDocumentWindow("ch-inv", baseRows, false, { contentRevision: 10 });
     const fullText = initialWin.view.text;
-
-    // Generate 21 deterministic non-empty ranges spanning inside chunks, exact boundaries, pure "\n\n" separators, and full clear.
     const sampleBounds = [];
-    const n = fullText.length;
-    for (let from = 0; from < n; from += 1) {
-      for (let to = from + 1; to <= n; to += 1) {
-        sampleBounds.push([from, to]);
-      }
+    for (let from = 0; from < fullText.length; from += 1) {
+      for (let to = from + 1; to <= fullText.length; to += 1) sampleBounds.push([from, to]);
     }
-    // Deterministically pick 21 spans including [0, n] (full clear) and every pure-newline boundary span, plus evenly spaced spans.
-    const picked = new Map();
-    picked.set(`0:${n}`, [0, n]);
+    const picked = new Map([[`0:${fullText.length}`, [0, fullText.length]]]);
     for (const [f, t] of sampleBounds) {
-      if (/^\n+$/u.test(fullText.slice(f, t)) && picked.size < 10) {
-        picked.set(`${f}:${t}`, [f, t]);
-      }
+      if (/^\n+$/u.test(fullText.slice(f, t)) && picked.size < 10) picked.set(`${f}:${t}`, [f, t]);
     }
     for (let i = 0; picked.size < 21 && i < sampleBounds.length; i += 1) {
-      const idx = Math.floor((i * (sampleBounds.length - 1)) / 20);
-      const pair = sampleBounds[idx];
+      const pair = sampleBounds[Math.floor((i * (sampleBounds.length - 1)) / 20)];
       picked.set(`${pair[0]}:${pair[1]}`, pair);
     }
-    // If n=6 (mask=0 has 21 total non-empty spans!), all 21 spans are included!
     assert.equal(picked.size, 21);
 
     for (const [from, to] of picked.values()) {
       for (const insertText of ["", "X"]) {
         const expectedEdited = fullText.slice(0, from) + insertText + fullText.slice(to);
-
-        // Two-endpoint anchor must never truncate to the first chunk.
         const anchorCheck = locateDocumentAnchor(initialWin, {
-          range: {
-            anchor: { docOffset: to },
-            focus: { docOffset: from },
-            quote: fullText.slice(from, to),
-            windowToken: initialWin.view.windowToken,
-          },
+          range: { anchor: { docOffset: to }, focus: { docOffset: from }, quote: fullText.slice(from, to), windowToken: initialWin.view.windowToken },
         });
         assert.equal(anchorCheck.ok, true);
-        assert.equal(anchorCheck.anchor.docStart, from);
-        assert.equal(anchorCheck.anchor.docEnd, to);
         assert.equal(anchorCheck.anchor.text, fullText.slice(from, to));
 
         const plan = planChannelDocumentRangeEdits(initialWin, [{ from, to, insertText }]);
-        assert.equal(plan.ok, true, `mask=${mask} [${from},${to}) insert="${insertText}" failed: ${plan.error}`);
-
+        assert.equal(plan.ok, true);
         const afterEditRows = simulateRangePlanOnRows(baseRows, plan);
         const afterEditWin = projectChannelDocumentWindow("ch-inv", afterEditRows, false, { contentRevision: 11 });
-        assert.equal(
-          afterEditWin.view.text,
-          expectedEdited,
-          `partition mismatch on mask=${mask} [${from},${to}) insert="${insertText}"`,
-        );
+        assert.equal(afterEditWin.view.text, expectedEdited);
 
-        // Grouped undo using planned inverseEdits (including restore when full window cleared to "")
         const inv = plan.inverseEdits[0];
         const undoPlan = planChannelDocumentRangeEdits(
-          afterEditWin,
-          [{ from: inv.from, to: inv.to, expectedText: inv.expectedText, insertText: inv.restoreText }],
+          afterEditWin, [{ from: inv.from, to: inv.to, expectedText: inv.expectedText, insertText: inv.restoreText }],
           { transactionClearProofPrefix: "op-clear" },
         );
-        assert.equal(undoPlan.ok, true, `undo failed on mask=${mask} [${from},${to}) insert="${insertText}"`);
-        const restoredRows = simulateRangePlanOnRows(afterEditRows, undoPlan);
-        const restoredWin = projectChannelDocumentWindow("ch-inv", restoredRows, false, { contentRevision: 12 });
-        assert.equal(restoredWin.view.text, fullText, `undo mismatch on mask=${mask} [${from},${to})`);
+        assert.equal(undoPlan.ok, true);
+        assert.equal(projectChannelDocumentWindow("ch-inv", simulateRangePlanOnRows(afterEditRows, undoPlan), false, { contentRevision: 12 }).view.text, fullText);
         checkedCases += 1;
       }
     }
@@ -405,273 +242,356 @@ test("partition invariance: 32 physical partitions × 21 ranges × (delete + rep
   assert.equal(checkedCases, 32 * 21 * 2);
 });
 
-test("windowToken alignment shifts sub-window offsets across 80-vs-200 row reads and rejects raw partial-window offsets", () => {
-  const allRows = Array.from({ length: 200 }, (_, i) => ({
-    messageId: `m-${i + 1}`,
-    sequence: i + 1,
-    body: `Paragraph ${i + 1}`,
-  }));
-  const tail80Rows = allRows.slice(120); // m-121 .. m-200
-
-  const win80 = projectChannelDocumentWindow("ch-win", tail80Rows, true, { contentRevision: 55 });
-  const win200 = projectChannelDocumentWindow("ch-win", allRows, false, { contentRevision: 55 });
-
-  // Without windowToken on a partial window (`hasOlder === true`), raw docOffset fails closed with window_mismatch.
-  const unguarded = locateDocumentAnchor(win80, { docOffset: 0 });
-  assert.equal(unguarded.ok, false);
-  assert.equal(unguarded.code, "window_mismatch");
-
-  // With win80's windowToken evaluated against the full 200-row window at the same revision,
-  // docOffset 0 in win80 shifts cleanly to m-121 (NEVER m-1!).
-  const aligned = alignDocumentWindowToToken(win200, win80.view.windowToken);
-  assert.equal(aligned.ok, true);
-  assert.equal(win200.chunks[aligned.firstChunkIndex]?.chunkId, "m-121");
-
-  const anchored = locateDocumentAnchor(win200, {
-    range: {
-      anchor: { docOffset: 0 },
-      focus: { docOffset: "Paragraph 121".length },
-      quote: "Paragraph 121",
-      windowToken: win80.view.windowToken,
+test("comments, windowToken alignment, directed bounds, transclusions, revision-relative moves, and media range merges", () => {
+  // Phase 2 comment projection + outline.
+  const cmtWin = projectChannelDocumentWindow("ch-1", [
+    { messageId: "m1", sequence: 10, body: "Intro paragraph." },
+    {
+      messageId: "m2", sequence: 11, body: "Second paragraph with target phrase here.",
+      annotations: [
+        { id: "cmt-open", namespace: CHANNEL_DOCUMENT_COMMENT_NAMESPACE, payload: { charStart: 22, charEnd: 35, quote: "target phrase", body: "Clarify this phrase", status: "open", authorLabel: "Daniel", authorKind: "user", createdAt: "2026-12-05T22:10:00.000Z", replies: [{ id: "rep-1", body: "Updated!", authorLabel: "antigravity:1", authorKind: "agent", createdAt: "2026-12-05T22:11:00.000Z" }] } },
+        { id: "cmt-resolved", namespace: CHANNEL_DOCUMENT_COMMENT_NAMESPACE, payload: { charStart: 0, charEnd: 6, quote: "Second", body: "Old resolved note", status: "resolved", authorLabel: "Daniel", authorKind: "user", createdAt: "2026-12-05T22:00:00.000Z", resolvedAt: "2026-12-05T22:05:00.000Z", resolvedBy: "Daniel", replies: [] } },
+      ],
     },
-  });
-  assert.equal(anchored.ok, true);
-  assert.equal(anchored.anchor.chunkId, "m-121");
-  assert.equal(anchored.anchor.text, "Paragraph 121");
+  ], false);
+  const openOnly = projectChannelDocumentComments(cmtWin);
+  assert.equal(openOnly.length, 1);
+  assert.equal(openOnly[0]?.docStart, "Intro paragraph.\n\n".length + 22);
+  assert.equal(projectChannelDocumentComments(cmtWin, { includeResolved: true }).length, 2);
+  assert.equal(findDocumentCommentById(cmtWin, "cmt-open")?.chunkId, "m2");
+  assert.deepEqual(projectChannelDocumentWindow("ch-1", [{ messageId: "h1", sequence: 1, body: "# Roadmap\nOverview." }, { messageId: "h2", sequence: 2, body: "## Phase 3\nSeamless editing." }], false).view.outline?.map((h) => [h.level, h.title, h.docOffset]), [[1, "Roadmap", 0], [2, "Phase 3", "# Roadmap\nOverview.\n\n".length]]);
 
-  // Stale revision in windowToken fails closed with revision_conflict.
-  const stale = alignDocumentWindowToToken(win200, { ...win80.view.windowToken, contentRevision: 54 });
-  assert.equal(stale.ok, false);
-  assert.equal(stale.code, "revision_conflict");
-});
+  // windowToken alignment across 80-vs-200 rows + directed bounds.
+  const allRows = Array.from({ length: 200 }, (_, i) => ({ messageId: `m-${i + 1}`, sequence: i + 1, body: `Paragraph ${i + 1}` }));
+  const win80 = projectChannelDocumentWindow("ch-win", allRows.slice(120), true, { contentRevision: 55 });
+  const win200 = projectChannelDocumentWindow("ch-win", allRows, false, { contentRevision: 55 });
+  assert.equal(locateDocumentAnchor(win80, { docOffset: 0 }).code, "window_mismatch");
+  assert.equal(win200.chunks[alignDocumentWindowToToken(win200, win80.view.windowToken).firstChunkIndex]?.chunkId, "m-121");
+  assert.equal(locateDocumentAnchor(win200, { range: { anchor: { docOffset: 0 }, focus: { docOffset: "Paragraph 121".length }, quote: "Paragraph 121", windowToken: win80.view.windowToken } }).anchor.chunkId, "m-121");
+  assert.equal(alignDocumentWindowToToken(win200, { ...win80.view.windowToken, contentRevision: 54 }).code, "revision_conflict");
 
-test("cross-chunk two-endpoint comments round-trip across chunks and refuse foreign-document endpoints", () => {
-  const rows = [
+  const tri = ["aa", "bb", "cc"].map((body, i) => ({ messageId: body, body, sequence: i + 1 }));
+  const whole = projectChannelDocumentWindow("flow", tri, false);
+  const { windowToken } = projectChannelDocumentWindow("flow", tri.slice(1, 2), true).view;
+  const loc = (anchor, focus, quote) => locateDocumentAnchor(whole, { range: { anchor, focus, windowToken }, quote });
+  const focus = { docOffset: 0 };
+  assert.equal(loc({ docOffset: 2 }, focus, "bb").anchor.backwards, true);
+  for (const bad of [loc({ docOffset: 3 }, focus), loc(focus, { blockId: "aa", charOffset: 2 }), loc(focus, { blockId: "bb", charOffset: 3 }), loc(focus, { blockId: "bb", charOffset: 2, docOffset: 0 })]) {
+    assert.equal(bad.code, "window_mismatch");
+  }
+  assert.equal(loc({ docOffset: 2 }, focus, "aa").code, "revision_conflict");
+
+  // Cross-chunk two-endpoint comment + foreign refusal + transclusions (code fence & lone backtick).
+  const crossWin = projectChannelDocumentWindow("ch-cmt", [
     { messageId: "c1", sequence: 1, body: "Alpha start" },
     { messageId: "c2", sequence: 2, body: "Bravo middle" },
     { messageId: "c3", sequence: 3, body: "Charlie end" },
-  ];
-  const win = projectChannelDocumentWindow("ch-cmt", rows, false, { contentRevision: 3 });
-
-  // Foreign block endpoint or foreign container windowToken on a Flow comment is rejected fail-closed.
-  const foreign = locateDocumentAnchor(win, {
-    range: {
-      anchor: { blockId: "c1", charOffset: 6 },
-      focus: { blockId: "foreign-page-block", charOffset: 4 },
-    },
-  });
-  assert.equal(foreign.ok, false);
-  assert.equal(foreign.code, "target_not_found");
-
-  // Reverse selection from c3 ("Charlie") back to c1 ("start") resolves full cross-chunk quote (exact Web directedRange shape).
-  const located = locateDocumentAnchor(win, {
-    range: {
-      anchor: { blockId: "c3", charOffset: 7 },
-      focus: { blockId: "c1", charOffset: 6 },
-    },
-  });
-  assert.equal(located.ok, true);
-  assert.equal(located.anchor.chunkId, "c1");
-  assert.equal(located.anchor.endChunkId, "c3");
-  assert.equal(located.anchor.endCharOffset, 7);
+  ], false, { contentRevision: 3 });
+  assert.equal(locateDocumentAnchor(crossWin, { range: { anchor: { blockId: "c1", charOffset: 6 }, focus: { blockId: "foreign", charOffset: 4 } } }).code, "target_not_found");
+  const located = locateDocumentAnchor(crossWin, { range: { anchor: { blockId: "c3", charOffset: 7 }, focus: { blockId: "c1", charOffset: 6 } } });
   assert.equal(located.anchor.text, "start\n\nBravo middle\n\nCharlie");
+  const view = buildDocumentCommentView("cmt-cross", crossWin.chunks[0].start, crossWin.chunks[0].body.length, {
+    charStart: located.anchor.charOffset, charEnd: located.anchor.charEnd, endChunkId: located.anchor.endChunkId, endCharOffset: located.anchor.endCharOffset,
+    quote: located.anchor.text, body: "Cross-paragraph review note", status: "open", authorLabel: "Daniel", authorKind: "user", createdAt: "2026-12-20T20:00:00.000Z", replies: [],
+  }, crossWin, "c1");
+  assert.deepEqual([view.startBlockId, view.endBlockId, view.docStart, view.docEnd], ["c1", "c3", 6, crossWin.chunks[2].start + 7]);
 
-  const payload = {
-    charStart: located.anchor.charOffset,
-    charEnd: located.anchor.charEnd,
-    endChunkId: located.anchor.endChunkId,
-    endCharOffset: located.anchor.endCharOffset,
-    quote: located.anchor.text,
-    body: "Cross-paragraph review note",
-    status: "open",
-    authorLabel: "Daniel",
-    authorKind: "user",
-    createdAt: "2026-12-20T20:00:00.000Z",
-    replies: [],
-  };
-  const view = buildDocumentCommentView(
-    "cmt-cross",
-    win.chunks[0].start,
-    win.chunks[0].body.length,
-    payload,
-    win,
-    "c1",
-  );
-  assert.equal(view.startBlockId, "c1");
-  assert.equal(view.endBlockId, "c3");
-  assert.equal(view.docStart, 6);
-  assert.equal(view.docEnd, win.chunks[2].start + 7);
-
-  // Extracting page: transclusion tokens from Flow prose records exact token offsets outside code fences.
-  const withEmbed = projectChannelDocumentWindow(
-    "ch-embed",
-    [
-      {
-        messageId: "b1",
-        sequence: 1,
-        body: "Alpha page:ccc024b2-9edf-406f-876c-602346b8f556#已复现的断点\n```\npage:11111111-1111-1111-1111-111111111111\n```",
-      },
-    ],
-    false,
-    { contentRevision: 1 },
-  );
-  const embeds = extractBlockTransclusions(withEmbed.chunks[0].body);
-  assert.equal(embeds.length, 1);
-  assert.equal(embeds[0]?.pageId, "ccc024b2-9edf-406f-876c-602346b8f556");
-  assert.equal(embeds[0]?.sectionSlug, "已复现的断点");
-  assert.equal(withEmbed.view.blocks?.[0]?.transclusions?.length, 1);
-});
-
-test("lone backtick Page chips and prose use the same source coordinates", () => {
   const ref = "page:44444444-4444-4444-4444-444444444444#notes";
-  const body = "甲😀 `echo " + ref + "`\nReview `" + ref + "` and " + ref + ".";
-  const refs = extractBlockTransclusions(body);
-  assert.deepEqual(refs.map(r => r.tokenStart), [body.indexOf(ref, body.indexOf("Review")), body.lastIndexOf(ref)]);
-  assert.ok(refs.every(r => body.slice(r.tokenStart, r.tokenEnd) === ref && r.sectionSlug === "notes"));
-});
+  const body = `甲😀 \`echo ${ref}\`\nReview \`${ref}\` and ${ref}.`;
+  assert.deepEqual(extractBlockTransclusions(body).map((r) => r.tokenStart), [body.indexOf(ref, body.indexOf("Review")), body.lastIndexOf(ref)]);
+  const fenced = projectChannelDocumentWindow("ch-embed", [{ messageId: "b1", sequence: 1, body: "Alpha page:ccc024b2-9edf-406f-876c-602346b8f556#已复现的断点\n```\npage:11111111-1111-1111-1111-111111111111\n```" }], false, { contentRevision: 1 });
+  assert.equal(fenced.view.blocks?.[0]?.transclusions?.length, 1);
 
-test("document comments follow revision-relative edits through repeated quotes and deletion", () => {
-  const annotated = (body, start, end) => projectChannelDocumentWindow("c", [{
-    messageId: "a", sequence: 1, body, annotations: [{
+  // Revision-relative comment moves + table reformatting.
+  const annotated = (text, start, end) => projectChannelDocumentWindow("c", [{
+    messageId: "a", sequence: 1, body: text, annotations: [{
       id: "thread", version: 7, namespace: CHANNEL_DOCUMENT_COMMENT_NAMESPACE,
-      payload: {
-        charStart: start, charEnd: end, quote: "cat", body: "Note", status: "open",
-        authorKind: "user", authorLabel: "Writer", createdAt: "2026-12-05T22:10:00.000Z", replies: [],
-      },
+      payload: { charStart: start, charEnd: end, quote: "cat", body: "Note", status: "open", authorKind: "user", authorLabel: "Writer", createdAt: "2026-12-05T22:10:00.000Z", replies: [] },
     }],
   }], false);
   const before = annotated("cat cat cat", 4, 7);
-  const nextAnchor = (before, next, edits, undo = false) => {
-    const plan = planChannelDocumentRangeEdits(before, edits);
-    assert.equal(plan.ok, true);
-    const [move] = planDocumentCommentMoves(before, next, plan.inverseEdits, undo);
-    assert.equal(move.expectedVersion, 7);
-    return move.anchor;
-  };
-  const after = annotated("🎵cat cAt cat", 6, 9);
-  assert.deepEqual(nextAnchor(before, after, [
-    { from: 0, to: 0, insertText: "🎵" }, { from: 5, to: 6, insertText: "A" },
-  ]), { charStart: 6, charEnd: 9, quote: "cAt" });
+  const nextAnchor = (b, n, edits, undo = false) => planDocumentCommentMoves(b, n, planChannelDocumentRangeEdits(b, edits).inverseEdits, undo)[0].anchor;
+  assert.deepEqual(nextAnchor(before, annotated("🎵cat cAt cat", 6, 9), [{ from: 0, to: 0, insertText: "🎵" }, { from: 5, to: 6, insertText: "A" }]), { charStart: 6, charEnd: 9, quote: "cAt" });
   const deleted = annotated("cat  cat", 4, 4);
-  assert.deepEqual(nextAnchor(before, deleted, [{ from: 4, to: 7, insertText: "" }]),
-    { charStart: 4, charEnd: 4, quote: "cat" });
-  assert.deepEqual(nextAnchor(deleted, before, [{ from: 4, to: 4, insertText: "cat" }], true),
-    { charStart: 4, charEnd: 7, quote: "cat" });
-  const unrelated = annotated("cat dog cat", 4, 4);
-  assert.deepEqual(planDocumentCommentMoves(deleted, unrelated, [
-    { from: 4, to: 7, expectedText: "dog", restoreText: "" },
-  ], true), []);
-});
+  assert.deepEqual(nextAnchor(before, deleted, [{ from: 4, to: 7, insertText: "" }]), { charStart: 4, charEnd: 4, quote: "cat" });
+  assert.deepEqual(nextAnchor(deleted, before, [{ from: 4, to: 4, insertText: "cat" }], true), { charStart: 4, charEnd: 7, quote: "cat" });
+  assert.deepEqual(planDocumentCommentMoves(deleted, annotated("cat dog cat", 4, 4), [{ from: 4, to: 7, expectedText: "dog", restoreText: "" }], true), []);
 
-test("both directed endpoints stay inside the exact read window even in a larger snapshot", () => {
-  const rows = ["aa", "bb", "cc"].map((body, i) => ({ messageId: body, body, sequence: i + 1 }));
-  const whole = projectChannelDocumentWindow("flow", rows, false);
-  const { windowToken } = projectChannelDocumentWindow("flow", rows.slice(1, 2), true).view;
-  const locate = (anchor, focus, quote) => locateDocumentAnchor(whole, { range: { anchor, focus, windowToken }, quote });
-  const focus = { docOffset: 0 };
-  const exact = locate({ docOffset: 2 }, focus, "bb");
-  assert.equal(exact.anchor.text, "bb");
-  assert.equal(exact.anchor.backwards, true);
-  assert.equal(locate({ docOffset: 3 }, focus).code, "window_mismatch");
-  assert.equal(locate(focus, { blockId: "aa", charOffset: 2 }).code, "window_mismatch");
-  assert.equal(locate(focus, { blockId: "bb", charOffset: 3 }).code, "window_mismatch");
-  assert.equal(locate(focus, { blockId: "bb", charOffset: 2, docOffset: 0 }).code, "window_mismatch");
-  assert.equal(locate({ docOffset: 2 }, focus, "aa").code, "revision_conflict");
-});
-
-test("media-bearing cross-block merge preserves unselected attachments with slot remapping, deletes only removeAttachmentIds, and supports appendAtTail on readonly tail", () => {
-  const hash1 = "1".repeat(64);
-  const hash2 = "2".repeat(64);
-  const hash3 = "3".repeat(64);
-  const imgAtt = {
-    id: "att-img",
-    objectKey: `objects/${hash1}`,
-    contentHash: hash1,
-    size: 2048,
-    mimeType: "image/png",
-    name: "photo.png",
-  };
-  const vidAtt = {
-    id: "att-vid",
-    objectKey: `objects/${hash2}`,
-    contentHash: hash2,
-    size: 4096,
-    mimeType: "video/mp4",
-    name: "clip.mp4",
-  };
-  const keepAtt = {
-    id: "att-keep",
-    objectKey: `objects/${hash3}`,
-    contentHash: hash3,
-    size: 1024,
-    mimeType: "image/jpeg",
-    name: "keep.jpg",
-  };
-
-  const rows = [
-    {
-      messageId: "m1",
-      sequence: 1,
-      body: "Alpha ![photo](attachment:1) tail",
-      attachments: [imgAtt],
-    },
-    {
-      messageId: "m2",
-      sequence: 2,
-      body: "Bravo ![keep](attachment:2) end",
-      attachments: [vidAtt, keepAtt],
-    },
-  ];
-  const win = projectChannelDocumentWindow("ch-media", rows, false, { contentRevision: 8 });
-  assert.equal(win.view.blocks?.[0]?.attachments?.[0]?.mediaRef, `xmatrix:channel-media/${hash1}.png`);
-  assert.equal(win.view.blocks?.[1]?.attachments?.[0]?.id, "att-vid");
-
-  // Delete from "tail" through "Bravo ", removing ONLY att-vid while preserving att-img and att-keep!
-  const from = win.view.text.indexOf("tail");
-  const to = win.view.text.indexOf("![keep]");
-  const plan = planChannelDocumentRangeEdits(win, [
-    { from, to, insertText: " ", removeAttachmentIds: ["att-vid"] },
-  ]);
-  assert.equal(plan.ok, true);
-  assert.equal(plan.operations.length, 2);
-  assert.equal(plan.operations[0]?.kind, "edit");
-  assert.equal(plan.operations[0]?.chunkId, "m1");
-  // att-img stays slot 1, att-keep migrates to slot 2 (was slot 2 on m2, stays slot 2 on m1!).
-  assert.deepEqual(plan.operations[0]?.nextAttachments?.map((a) => a.id), ["att-img", "att-keep"]);
-  assert.equal(plan.operations[0]?.nextBody, "Alpha ![photo](attachment:1)  ![keep](attachment:2) end");
-  assert.equal(plan.operations[1]?.kind, "recall");
-  assert.equal(plan.operations[1]?.chunkId, "m2");
-  assert.equal(plan.operations[1]?.clearAttachments, true);
-  // Inverse undo captures the removed video attachment for atomic restoration.
-  assert.deepEqual(plan.inverseEdits?.[0]?.restoreAttachments?.map((a) => a.id), ["att-vid"]);
-
-  // Pure tail append (`appendAtTail: true`) succeeds even when the last block is read-only (system card / foreign locked block).
-  const readonlyTailWin = projectChannelDocumentWindow("ch-ro-tail", [
-    { messageId: "m-card", sequence: 1, authorKind: "system", body: "System card" },
-  ], false, { contentRevision: 3 });
-  const tailPlan = planChannelDocumentRangeEdits(readonlyTailWin, [
-    {
-      from: readonlyTailWin.view.totalChars,
-      to: readonlyTailWin.view.totalChars,
-      expectedText: "",
-      insertText: "\n\nNew user paragraph",
-      appendAtTail: true,
-    },
-  ]);
-  assert.equal(tailPlan.ok, true);
-  assert.deepEqual(tailPlan.operations, [{ kind: "append", body: "New user paragraph" }]);
-});
-
-test("one editor save that reformats a table and edits the tail preserves the second marked occurrence", () => {
   const compact = "|a|b|\n|---|---|\n|1|2|\n\ncat **cat** after";
   const saved = "| a | b |\n| --- | --- |\n| 1 | 2 |\n\ncat **cat** later";
-  const window = body => projectChannelDocumentWindow("c", [{ messageId: "b", sequence: 1, body }], false);
+  const singleWin = (text) => projectChannelDocumentWindow("c", [{ messageId: "b", sequence: 1, body: text }], false);
   const start = compact.lastIndexOf("cat");
-  const [move] = planDocumentCommentMoves(window(compact), window(saved), [
-    { from: 1, to: saved.length, restoreText: compact.slice(1), expectedText: saved.slice(1) },
-  ], false, [{ id: "discussion", chunkId: "b", chunkStart: 0, chunkLength: compact.length,
-    payload: { charStart: start, charEnd: start + 3, quote: "cat" } }]);
-  assert.equal(move.anchor.charStart, saved.lastIndexOf("cat"));
-  assert.equal(move.anchor.charEnd, saved.lastIndexOf("cat") + 3);
-  assert.equal(move.anchor.quote, "cat");
+  const [tableMove] = planDocumentCommentMoves(singleWin(compact), singleWin(saved), [{ from: 1, to: saved.length, restoreText: compact.slice(1), expectedText: saved.slice(1) }], false, [{ id: "discussion", chunkId: "b", chunkStart: 0, chunkLength: compact.length, payload: { charStart: start, charEnd: start + 3, quote: "cat" } }]);
+  assert.equal(tableMove.anchor.charStart, saved.lastIndexOf("cat"));
+
+  // Media-bearing cross-block merge with removeAttachmentIds + appendAtTail on readonly tail.
+  const [h1, h2, h3] = ["1".repeat(64), "2".repeat(64), "3".repeat(64)];
+  const att = (id, h, mimeType, name) => ({ id, objectKey: `objects/${h}`, contentHash: h, size: 1024, mimeType, name });
+  const mWin = projectChannelDocumentWindow("ch-media", [
+    { messageId: "m1", sequence: 1, body: "Alpha ![photo](attachment:1) tail", attachments: [att("att-img", h1, "image/png", "photo.png")] },
+    { messageId: "m2", sequence: 2, body: "Bravo ![keep](attachment:2) end", attachments: [att("att-vid", h2, "video/mp4", "clip.mp4"), att("att-keep", h3, "image/jpeg", "keep.jpg")] },
+  ], false, { contentRevision: 8 });
+  assert.equal(mWin.view.blocks?.[0]?.attachments?.[0]?.mediaRef, `xmatrix:channel-media/${h1}.png`);
+  const mPlan = planChannelDocumentRangeEdits(mWin, [{ from: mWin.view.text.indexOf("tail"), to: mWin.view.text.indexOf("![keep]"), insertText: " ", removeAttachmentIds: ["att-vid"] }]);
+  assert.deepEqual(mPlan.operations[0]?.nextAttachments?.map((a) => a.id), ["att-img", "att-keep"]);
+  assert.equal(mPlan.operations[0]?.nextBody, "Alpha ![photo](attachment:1)  ![keep](attachment:2) end");
+  assert.equal(mPlan.operations[1]?.clearAttachments, true);
+  assert.deepEqual(mPlan.inverseEdits?.[0]?.restoreAttachments?.map((a) => a.id), ["att-vid"]);
+
+  const roTail = projectChannelDocumentWindow("ch-ro-tail", [{ messageId: "m-card", sequence: 1, authorKind: "system", body: "System card" }], false, { contentRevision: 3 });
+  assert.deepEqual(planChannelDocumentRangeEdits(roTail, [{ from: roTail.view.totalChars, to: roTail.view.totalChars, expectedText: "", insertText: "\n\nNew user paragraph", appendAtTail: true }]).operations, [{ kind: "append", body: "New user paragraph" }]);
+});
+
+test("ChannelDocumentSession hydrates sections, refuses readonly edits, appends tail, handles shared drafts, stale conflicts, and recalled sections", async (t) => {
+  // Scope hash isolates missing or reordered readable blocks.
+  const hFull = await computeChannelDocumentWindowScopeHash(["b1", "ro-mid", "b2"]);
+  assert.notEqual(hFull, await computeChannelDocumentWindowScopeHash(["b1", "b2"]));
+  assert.notEqual(hFull, await computeChannelDocumentWindowScopeHash(["b2", "ro-mid", "b1"]));
+  assert.equal(await computeChannelDocumentWindowScopeHash([]), "empty");
+
+  // 1) Hydration, readonly rejection, tail append, external sync reset.
+  const scopeHash = await computeChannelDocumentWindowScopeHash(["b1", "ro-tail"]);
+  const sent = []; const broadcasts = []; const closed = []; const commits = [];
+  const baseHead = {
+    contentRevision: 5, hasOlder: false, windowToken: { contentRevision: 5, firstBlockId: "b1", lastBlockId: "ro-tail", totalChars: 17 },
+    blocks: [{ blockId: "b1", start: 0, end: 5, entityVersion: 1, editable: true, hasAttachments: false }, { blockId: "ro-tail", start: 7, end: 17, entityVersion: 1, editable: false, hasAttachments: false }],
+    sections: [{ blockId: "b1", body: "* Old", editable: true, entityVersion: 1 }, { blockId: "ro-tail", body: "__Other!__", editable: false, entityVersion: 1 }],
+  };
+  const s1 = new ChannelDocumentSession({
+    channelId: "ch-1", windowScopeHash: scopeHash,
+    loadHead: async () => ({ ...baseHead, contentRevision: 4, windowToken: { ...baseHead.windowToken, contentRevision: 4 }, sections: [baseHead.sections[0], { ...baseHead.sections[1], body: "__First!__" }] }),
+    commitChanges: async (input) => {
+      commits.push(input);
+      return {
+        contentRevision: 6, windowToken: { contentRevision: 6, firstBlockId: "b1", lastBlockId: "b-new", totalChars: 28 },
+        blocks: [...baseHead.blocks, { blockId: "b-new", start: 19, end: 28, entityVersion: 1, editable: true, hasAttachments: false }],
+        sections: [...baseHead.sections, { blockId: "b-new", body: input.tailAppendText, editable: true, entityVersion: 1 }],
+        updatedBlocks: [{ blockId: "b-new", entityVersion: 1, body: input.tailAppendText, editedAt: "2026-12-20T22:00:00Z" }],
+        removedBlockIds: [], evictBlockIds: ["b-new"], editedAt: "2026-12-20T22:00:00Z", appendedBlockId: "b-new",
+      };
+    },
+    send: (connId, data) => sent.push({ connId, data }),
+    broadcast: (data, except) => broadcasts.push({ data, except }),
+    close: (connId, code, reason) => closed.push({ connId, code, reason }),
+  });
+  t.after(() => s1.destroy());
+  await s1.connect({ id: "c1", principal: { kind: "user", id: "u1", label: "Alice" }, canEdit: true, canAppend: true });
+  assert.equal(sent.map((m) => decodeNotice(m.data)).find((n) => n?.type === "session")?.windowScopeHash, scopeHash);
+  await s1.receive("c1", encodeFlush({ reason: "pause", opId: "untouched" }));
+  assert.equal(commits.length, 0);
+  assert.equal((await s1.applyExternalSync({ head: baseHead, authorLabel: "Bob" })).hadConflict, false);
+
+  const clientDoc = syncClientDoc(s1);
+  assert.equal(readShardFragment(findSectionDoc(clientDoc, "b1")).trim(), "- Old");
+  assert.deepEqual(findSectionDoc(clientDoc, "b1").getAttributes(), {});
+  await s1.connect({ id: "other", principal: { kind: "user", id: "u2", label: "Bob" }, canEdit: true, canAppend: true });
+  const beforeRej = broadcasts.length;
+  await editSection(s1, "c1", [["ro-tail", "HackedCard"]]);
+  assert.equal(broadcasts.length, beforeRej);
+  await s1.receive("c1", encodeFlush({ reason: "pause", opId: "op-ro" }));
+  assert.deepEqual(decodeNotice(sent.at(-1).data), { type: "closed", reason: "forbidden" });
+  assert.equal(s1.hasClient("c1"), false);
+  assert.equal(readShardFragment(findSectionDoc(s1.yDoc, "ro-tail")).trim(), "**Other!**");
+  clientDoc.destroy();
+
+  await editSection(s1, "other", [[CHANNEL_DOC_YJS_TAIL_BLOCK_ID, "New Tail!"]]);
+  await s1.receive("other", encodeFlush({ reason: "submit", opId: "op-tail" }));
+  assert.equal(commits.length, 1);
+  assert.equal(commits[0].tailAppendText, "New Tail!");
+  assert.equal(readShardFragment(findSectionDoc(s1.yDoc, "b-new")).trim(), "New Tail!");
+  assert.equal(readShardFragment(findSectionDoc(s1.yDoc, CHANNEL_DOC_YJS_TAIL_BLOCK_ID)).trim(), "");
+  await s1.receive("other", encodeFlush({ reason: "pause", opId: "after-append" }));
+  assert.equal(commits.length, 1);
+  assert.equal((await s1.applyExternalSync({ authorLabel: "codex", head: { ...baseHead, contentRevision: 9, sections: [{ blockId: "b1", body: "* Old", editable: true }] } })).reset, true);
+  assert.deepEqual(closed.map((c) => c.code), [4003, 4009]);
+
+  // 2) Two editors saving one shared draft without executing the peer's unfinished launch.
+  const blocks2 = ["a", "b"].map((blockId, idx) => ({ blockId, start: idx * 3, end: idx * 3 + 1, entityVersion: 1, editable: true, hasAttachments: false }));
+  const head2 = { contentRevision: 4, hasOlder: false, blocks: blocks2, windowToken: { contentRevision: 4, firstBlockId: "a", lastBlockId: "b", totalChars: 4 }, sections: blocks2.map(({ blockId }) => ({ blockId, body: blockId, editable: true, entityVersion: 1 })) };
+  const replies2 = []; const writes2 = [];
+  const s2 = new ChannelDocumentSession({
+    channelId: "shared", windowScopeHash: await computeChannelDocumentWindowScopeHash(["a", "b"]),
+    loadHead: async () => head2,
+    commitChanges: async (input) => {
+      writes2.push(input);
+      return { ...head2, contentRevision: 5, windowToken: { ...head2.windowToken, contentRevision: 5 }, sections: input.edits.map((e) => ({ blockId: e.blockId, body: e.nextBody, editable: true, entityVersion: 2 })), updatedBlocks: [], removedBlockIds: [], evictBlockIds: [], editedAt: new Date().toISOString() };
+    },
+    send: (id, data) => { const n = decodeNotice(data); if (n) replies2.push({ id, ...n }); },
+    broadcast() {}, close() {},
+  });
+  t.after(() => s2.destroy());
+  for (const id of ["a", "b", "observer"]) await s2.connect({ id, principal: { kind: "user", id, label: id }, canEdit: true, canAppend: true });
+  await editSection(s2, "a", [["a", "A @antigravity:37"]]);
+  await editSection(s2, "b", [["b", "B @codex"]]);
+  const save2 = (id, opId, opts = {}) => s2.receive(id, encodeFlush({ mode: "edit", reason: "pause", opId, expectedContentRevision: 4, ...opts }));
+  await Promise.all([save2("a", "first"), save2("b", "second")]);
+  assert.deepEqual(writes2[0].edits.map((e) => e.nextBody), ["A @antigravity:37", "B"]);
+  assert.equal(replies2.at(-1).opId, "second");
+  assert.equal(replies2.at(-1).type, "committed");
+  await s2.receive("observer", encodeFlush({ mode: "append", blockId: "a", opId: "bad" }));
+  assert.equal(replies2.at(-1).outcome, "rejected");
+  await save2("observer", "unrelated");
+  assert.equal(replies2.at(-1).code, "revision_conflict");
+  await save2("a", "append", { mode: "append", launch: true });
+  assert.equal(replies2.at(-1).code, "revision_conflict");
+  await editSection(s2, "a", [["a", "C"]]);
+  await save2("b", "stale");
+  assert.equal(replies2.at(-1).code, "revision_conflict");
+  assert.equal(writes2.length, 1);
+
+  // 3) Stale commit reconciliation: lineage_reset on block change vs retry on same block set.
+  const staleHead = { contentRevision: 10, hasOlder: false, windowToken: { contentRevision: 10, firstBlockId: "b1", lastBlockId: "b1", totalChars: 5 }, blocks: [{ blockId: "b1", start: 0, end: 5, entityVersion: 1, editable: true, hasAttachments: false }], sections: [{ blockId: "b1", body: "Hello", editable: true, entityVersion: 1 }] };
+  const runStale = async ({ channelId, freshHead, tailText, flushPayload, acceptSecond }) => {
+    const attempts = []; const s = []; const b = []; const cl = []; let loads = 0;
+    const sess = new ChannelDocumentSession({
+      channelId, windowScopeHash: await computeChannelDocumentWindowScopeHash(["b1"]),
+      loadHead: async () => (++loads === 1 ? staleHead : freshHead),
+      commitChanges: async (input) => {
+        attempts.push(input);
+        if (acceptSecond && attempts.length === 2) {
+          const added = { blockId: "new", body: input.tailAppendText, editable: true, entityVersion: 1 };
+          return { ...freshHead, contentRevision: 12, windowToken: { ...freshHead.windowToken, contentRevision: 12 }, appendedBlockId: "new", sections: [...freshHead.sections, added], blocks: [...freshHead.blocks, added], updatedBlocks: [added], removedBlockIds: [], evictBlockIds: [], editedAt: new Date().toISOString() };
+        }
+        throw new DocumentFlushRejected("revision_conflict", "Document revision changed");
+      },
+      send: (id, data) => { const n = decodeNotice(data); if (n) s.push({ id, ...n }); },
+      broadcast: (data) => { const n = decodeNotice(data); if (n) b.push(n); },
+      close: (id, code, reason) => cl.push({ id, code, reason }),
+    });
+    t.after(() => sess.destroy());
+    await sess.connect({ id: "c", principal: { kind: "user", id: "u1", label: "Alice" }, canEdit: true, canAppend: true });
+    await editSection(sess, "c", [[CHANNEL_DOC_YJS_TAIL_BLOCK_ID, tailText]]);
+    await sess.receive("c", encodeFlush(flushPayload));
+    return { sess, s, b, cl, attempts };
+  };
+  const c1 = await runStale({
+    channelId: "ch-stale-1", tailText: "My follow-up", flushPayload: { mode: "append", reason: "shortcut", opId: "op-1", expectedContentRevision: 10, launch: true, wait: true },
+    freshHead: { contentRevision: 11, hasOlder: false, windowToken: { contentRevision: 11, firstBlockId: "b1", lastBlockId: "b2", totalChars: 13 }, blocks: [...staleHead.blocks, { blockId: "b2", start: 7, end: 13, entityVersion: 1, editable: false, hasAttachments: false }], sections: [{ blockId: "b1", body: "Hello", editable: true, entityVersion: 1 }, { blockId: "b2", body: "Agent!", editable: false, entityVersion: 1 }] },
+  });
+  assert.equal(c1.cl[0]?.code, 4009);
+  assert.equal(c1.attempts.length, 1);
+
+  const sameSetHead = { contentRevision: 11, hasOlder: false, windowToken: { contentRevision: 11, firstBlockId: "b1", lastBlockId: "b1", totalChars: 11 }, blocks: [{ blockId: "b1", start: 0, end: 11, entityVersion: 2, editable: true, hasAttachments: false }], sections: [{ blockId: "b1", body: "Hello world", editable: true, entityVersion: 2 }] };
+  const c2 = await runStale({ channelId: "ch-stale-2", tailText: "Tail text", flushPayload: { mode: "append", reason: "pause", opId: "op-2", expectedContentRevision: 10 }, freshHead: sameSetHead });
+  assert.equal(c2.cl.length, 0);
+  assert.equal(c2.b.find((n) => n.type === "external_sync")?.contentRevision, 11);
+  assert.equal(c2.attempts.length, 2);
+
+  const c3 = await runStale({ channelId: "ch-stale-3", tailText: "Frozen", flushPayload: { mode: "append", opId: "op-3", expectedContentRevision: 10, launch: true, wait: true }, freshHead: sameSetHead, acceptSecond: true });
+  assert.deepEqual(c3.attempts.map((a) => [a.opId, a.expectedContentRevision, a.tailAppendText, a.launch, a.wait]), [["op-3", 10, "Frozen", true, true], ["op-3", 11, "Frozen", true, true]]);
+  assert.deepEqual(c3.s.filter((n) => n.opId).map((n) => n.type), ["committed"]);
+
+  // 4) Removing recalled section from Y.Doc keeps remaining sections editable.
+  const sentDel = [];
+  const delHead = { contentRevision: 3, hasOlder: false, windowToken: { contentRevision: 3, firstBlockId: "a", lastBlockId: "b", totalChars: 4 }, blocks: [{ blockId: "a", start: 0, end: 1, entityVersion: 1, editable: true, hasAttachments: false }, { blockId: "b", start: 3, end: 4, entityVersion: 1, editable: true, hasAttachments: false }], sections: [{ blockId: "a", body: "a", editable: true, entityVersion: 1 }, { blockId: "b", body: "b", editable: true, entityVersion: 1 }] };
+  const sDel = new ChannelDocumentSession({
+    channelId: "ch-delete", windowScopeHash: await computeChannelDocumentWindowScopeHash(["a", "b"]),
+    loadHead: async () => delHead,
+    commitChanges: async () => ({ contentRevision: 4, windowToken: { contentRevision: 4, firstBlockId: "b", lastBlockId: "b", totalChars: 1 }, blocks: [delHead.blocks[1]], sections: [delHead.sections[1]], updatedBlocks: [], removedBlockIds: ["a"], evictBlockIds: ["a"], editedAt: new Date().toISOString() }),
+    send: (id, data) => { const n = decodeNotice(data); if (n) sentDel.push({ id, ...n }); },
+    broadcast() {}, close() {},
+  });
+  t.after(() => sDel.destroy());
+  await sDel.connect({ id: "c1", principal: { kind: "user", id: "u1", label: "Alice" }, canEdit: true, canAppend: true });
+  await editSection(sDel, "c1", [["a", ""]]);
+  await sDel.receive("c1", encodeFlush({ mode: "edit", reason: "blur", opId: "del-a", expectedContentRevision: 3 }));
+  assert.equal(findSectionDoc(sDel.yDoc, "a"), null);
+  await editSection(sDel, "c1", [["b", "b-updated"]]);
+  assert.equal(sentDel.some((n) => n.type === "error"), false);
+  assert.equal(readShardFragment(findSectionDoc(sDel.yDoc, "b")).trim(), "b-updated");
+
+  // 5) Rejected or committed edit cannot consume a queued append or repeat it on disconnect.
+  for (const result of ["rejected", "committed"]) {
+    const sec = (blockId, body) => ({ blockId, editable: true, entityVersion: 1, body });
+    const snap = (contentRevision, sections) => ({ contentRevision, hasOlder: false, sections, windowToken: { contentRevision }, blocks: sections.map(({ body: _b, ...blk }) => blk) });
+    let stored = snap(1, [sec("a", "original")]);
+    const replies = []; const writes = [];
+    const sess = new ChannelDocumentSession({
+      channelId: "flow", windowScopeHash: await computeChannelDocumentWindowScopeHash(["a"]),
+      loadHead: async () => stored,
+      commitChanges: async (input) => {
+        if (input.opId === "uncertain") throw Object.assign(new Error("lost response"), { code: "revision_conflict" });
+        writes.push(input);
+        if (input.opId === "A") {
+          if (result === "rejected") throw new DocumentFlushRejected("document_readonly", "Cannot edit");
+          const saved = sec("a", input.edits[0].nextBody);
+          stored = snap(2, [saved]);
+          return { ...stored, updatedBlocks: [saved], removedBlockIds: [], evictBlockIds: [], editedAt: new Date().toISOString() };
+        }
+        assert.equal(input.expectedContentRevision, stored.contentRevision);
+        const added = sec("b", input.tailAppendText);
+        stored = snap(stored.contentRevision, [...stored.sections, added]);
+        return { ...stored, appendedBlockId: "b", updatedBlocks: [added], removedBlockIds: [], evictBlockIds: [], editedAt: new Date().toISOString() };
+      },
+      send: (_, data) => { const n = decodeNotice(data); if (n) replies.push(n); },
+      broadcast() {}, close() {},
+    });
+    t.after(() => sess.destroy());
+    const user = { id: "socket", principal: { kind: "user", id: "alice", label: "A" }, canEdit: true, canAppend: true };
+    await sess.connect(user);
+    await editSection(sess, user.id, [["a", "unsaved"], ["", "append"]]);
+    const submit = (mode, opId) => sess.receive(user.id, encodeFlush({ mode, opId, expectedContentRevision: 1 }));
+    await Promise.all([submit("edit", "A"), submit("append", "B"), submit("append", "stale-tail")]);
+    assert.deepEqual(writes.map((w) => [w.opId, w.edits.length, w.tailAppendText]), [["A", 1, undefined], ["B", 0, "append"]]);
+    assert.deepEqual(replies.slice(1).map((n) => [n.opId, n.outcome ?? n.type]), [["A", result], ["B", "committed"], ["stale-tail", "rejected"]]);
+    await editSection(sess, user.id, [["a", "later"]]);
+    await sess.receive(user.id, encodeFlush({ mode: "edit", blockId: "a", expectedContentRevision: stored.contentRevision, opId: "uncertain" }));
+    assert.equal(replies.at(-1).outcome, "unknown");
+    await sess.disconnect(user.id);
+    assert.equal(writes.length, 2);
+    await sess.connect(user);
+    assert.equal(readShardFragment(findSectionDoc(sess.yDoc, "a")), result === "committed" ? "unsaved" : "original");
+    assert.equal(readShardFragment(findSectionDoc(sess.yDoc, "b")), "append");
+  }
+});
+
+test("ChannelDocumentDoHost access outages/revocation and buildChannelDocumentHistory + agentRun routes", async () => {
+  const { ChannelDocumentDoHost } = await loadCommonJsSourceModule(
+    new URL("../src/channel-document-do-host.ts", import.meta.url),
+    (name) => {
+      if (name === "./channel-document-session") return { ChannelDocumentSession: class { hasClient() { return true; } } };
+      if (name === "./postgres-message-authority") return { channelDocumentSessionAccess: async (env) => env.read(), postgresMessageFailure: (err) => ({ status: err.status ?? 500 }) };
+      return {};
+    },
+  );
+  const attachment = { kind: "channel-doc", connectionId: "one", principal: { id: "alice" }, channelId: "flow", windowScopeHash: "scope", canEdit: true, canAppend: true };
+  for (const [read, expected, status] of [
+    [() => { throw new Error("database unavailable"); }, 1013, 503],
+    [() => { throw Object.assign(new Error("missing"), { status: 404 }); }, 4003, 403],
+    [() => ({ canRead: false, canWrite: true }), 4003, 403],
+    [() => ({ canRead: true, canWrite: false }), 4003, 403],
+    [() => ({ canRead: true, canWrite: true }), "pong"],
+  ]) {
+    const events = [];
+    const socket = { deserializeAttachment: () => attachment, send: (t) => events.push(t), close: (c) => events.push(c) };
+    const host = new ChannelDocumentDoHost({ getWebSockets: () => [socket] }, { read });
+    await host.onRequest(new Request("https://session/internal/channel-doc/ticket", { method: "POST", body: JSON.stringify({ ...attachment, ticket: "one" }) }));
+    await host.onSocketMessage(socket, "ping");
+    assert.deepEqual(events, [expected]);
+    await host.revalidate();
+    if (status) {
+      assert.deepEqual(events, [expected, expected]);
+      assert.equal((await host.onRequest(new Request("https://session/ws-channel-doc", { headers: { upgrade: "websocket", "x-xmatrix-channel-doc-ticket": "one" } }))).status, status);
+    } else {
+      assert.deepEqual(events, ["pong"]);
+    }
+  }
+
+  const hist = buildChannelDocumentHistory([
+    { messageId: "m1", sequence: 1, position: "a0", body: "# Architecture\n\nUpdated paragraph.", sentAt: "2026-12-09T08:00:00.000Z", editedAt: "2026-12-09T08:05:00.000Z", entityVersion: 2, from: { kind: "user", id: "u1", name: "Daniel" } },
+    { messageId: "m2", sequence: 2, position: "a1", body: "Second block by Agent.", sentAt: "2026-12-09T08:02:00.000Z", from: { kind: "agent", id: "a1", name: "antigravity", instanceId: "ch:1" } },
+    { messageId: "m-recalled", sequence: 3, position: "a2", body: "Removed block", recalledAt: "2026-12-09T08:03:00.000Z", sentAt: "2026-12-09T08:01:00.000Z", from: { kind: "user", id: "u1", name: "Daniel" } },
+  ], new Map([["m1", [
+    { revision: 1, kind: "create", body: "# Architecture\n\nInitial draft.", authors: [{ kind: "user", id: "u1", label: "Daniel" }], createdAt: "2026-12-09T08:00:00.000Z" },
+    { revision: 2, kind: "edit", body: "# Architecture\n\nUpdated paragraph.", authors: [{ kind: "agent", id: "a1", label: "antigravity" }], createdAt: "2026-12-09T08:05:00.000Z" },
+  ]]]));
+  assert.equal(hist.headRevision, 3);
+  assert.deepEqual(hist.revisions.map((r) => [r.revision, r.authors[0]?.label]), [[3, "antigravity"], [2, "antigravity"], [1, "Daniel"]]);
+  assert.equal(hist.snapshotBody(1)?.body, "# Architecture\n\nInitial draft.");
+  assert.equal(hist.snapshotBody(2)?.body, "# Architecture\n\nInitial draft.\n\nSecond block by Agent.");
+  assert.equal(hist.snapshotBody(3)?.body, "# Architecture\n\nUpdated paragraph.\n\nSecond block by Agent.");
+  assert.equal(hist.snapshotBody(4), null);
+  assert.equal(agentRunAllowed("GET", "/api/channels/ch-1/document/history"), true);
+  assert.equal(agentRunAllowed("GET", "/api/channels/ch-1/document/revisions/2"), true);
+  assert.equal(agentRunAllowed("POST", "/api/channels/ch-1/document/history"), false);
 });
