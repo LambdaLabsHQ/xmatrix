@@ -36,11 +36,18 @@ import { absolutePositionToRelativePosition, initProseMirrorDoc, updateYFragment
 import * as awarenessProtocol from "y-protocols/awareness";
 import * as syncProtocol from "y-protocols/sync";
 import * as Y from "yjs";
-import { guardRunningNornBlocks, nornBlocks, nornFactBlocks, nornLibBlocks, nornProgramProblems, pageFactsKey, type NornEditGuardViolation, type SpaceLibraryCatalog } from "./norn-host";
+import {
+  guardRunningNornBlocks, nornBlocks, nornFactBlocks, nornLibBlocks, nornProgramProblems, pageFactsKey,
+  type NornEditGuardViolation, type SpaceLibraryCatalog,
+} from "./norn-host";
 import { PageCoWriter, type PageCoWriterHost, type PageCoWriterPerson } from "./page-co-writer";
 import type { PageCoWriteObservation } from "./page-co-write-timing";
 import { finishStoredTyping, type PageStoredTypingState } from "./page-stored-typing";
 import { PageOutputReceipts, type PageOutputWrite, type PageOutputReceipt, type StoredPageOutputReceipt } from "./page-output-receipts";
+import {
+  applySyncMessageAndReply, createHibernatableYjsDoc, encodeYjsAwarenessBytes, encodeYjsJsonFrame,
+  encodeYjsSyncUpdate, sendInitialYjsSyncAndAwareness,
+} from "./yjs-session-helpers";
 
 export { PAGE_DOCUMENT_FRAGMENT, PAGE_MESSAGE_AWARENESS, PAGE_MESSAGE_NOTICE, PAGE_MESSAGE_SYNC, PAGE_SESSION_LINEAGE_RESET_CLOSE_CODE };
 
@@ -49,7 +56,8 @@ const AGENT_RENEW_MS = 15_000;
 
 function pageCoreCall<T>(fn: (s: string) => string, payload: unknown): T {
   let s = false;
-  const out = JSON.parse(fn(JSON.stringify(payload, (_k, v) => typeof v === "string" ? (({ text, shielded }) => { if (shielded) s = true; return text; })(shieldLoneSurrogatesInString(v)) : v))) as T;
+  const out = JSON.parse(fn(JSON.stringify(payload, (_k, v) =>
+    typeof v === "string" ? (({ text, shielded }) => { if (shielded) s = true; return text; })(shieldLoneSurrogatesInString(v)) : v))) as T;
   return s ? unshieldLoneSurrogatesInValue(out) : out;
 }
 
@@ -163,16 +171,10 @@ function authoredAs<T>(doc: Y.Doc, clientId: number, change: () => T): T {
   try { return change(); } finally { doc.clientID = own; }
 }
 
-function encodeFrame(msgType: number, json: string): Uint8Array {
-  const encoder = encoding.createEncoder();
-  encoding.writeVarUint(encoder, msgType);
-  encoding.writeVarString(encoder, json);
-  return encoding.toUint8Array(encoder);
-}
-
-const encodeCoWrite = (request: PageCoWriteRequest): Uint8Array => encodeFrame(PAGE_MESSAGE_CO_WRITE, JSON.stringify(request));
-export const encodeNotice = (notice: Record<string, unknown>): Uint8Array => encodeFrame(PAGE_MESSAGE_NOTICE, JSON.stringify(notice));
-const encodeCoreNotice = (payload: Record<string, unknown>): Uint8Array => encodeFrame(PAGE_MESSAGE_NOTICE, buildPageNoticeJson(JSON.stringify(payload)));
+const encodeCoWrite = (request: PageCoWriteRequest): Uint8Array => encodeYjsJsonFrame(PAGE_MESSAGE_CO_WRITE, JSON.stringify(request));
+export const encodeNotice = (notice: Record<string, unknown>): Uint8Array => encodeYjsJsonFrame(PAGE_MESSAGE_NOTICE, JSON.stringify(notice));
+const encodeCoreNotice = (payload: Record<string, unknown>): Uint8Array =>
+  encodeYjsJsonFrame(PAGE_MESSAGE_NOTICE, buildPageNoticeJson(JSON.stringify(payload)));
 
 export function pageFragmentMarkdown(fragment: Y.XmlFragment): string {
   return pageDocToMarkdown(yXmlFragmentToProseMirrorRootNode(fragment, pageSchema));
@@ -183,19 +185,11 @@ export function pageFragmentBlockCursor(fragment: Y.XmlFragment, blockId: string
   try {
     const { doc, mapping } = initProseMirrorDoc(fragment, pageSchema);
     const trimmed = blockId.trim();
-    let targetPos: number | null = null;
-    if (trimmed) {
-      const matched = pageDocBlocks(doc).find((block) => block.id === trimmed);
-      if (matched) {
-        const $pos = Selection.near(doc.resolve(Math.min(matched.pos + 1, doc.content.size)), 1).$head;
-        targetPos = $pos.parent.isTextblock ? $pos.end() : $pos.pos;
-      }
-    }
-    if (targetPos === null) {
-      const $start = Selection.atStart(doc).$head;
-      targetPos = $start.parent.isTextblock ? $start.end() : $start.pos;
-    }
-    return absolutePositionToRelativePosition(targetPos, fragment, mapping) as Y.RelativePosition;
+    const matched = trimmed ? pageDocBlocks(doc).find((block) => block.id === trimmed) : undefined;
+    const $pos = matched
+      ? Selection.near(doc.resolve(Math.min(matched.pos + 1, doc.content.size)), 1).$head
+      : Selection.atStart(doc).$head;
+    return absolutePositionToRelativePosition($pos.parent.isTextblock ? $pos.end() : $pos.pos, fragment, mapping) as Y.RelativePosition;
   } catch {
     return null;
   }
@@ -237,6 +231,16 @@ function extractUpdateLineageSummary(update: Uint8Array): { structCount: number;
   return { structCount: decoded.structs.length, dsClients: [...decoded.ds.clients.keys()], structRefs };
 }
 
+async function loadCombinedChunks(
+  loader: ((count: number, gen?: string) => Promise<Uint8Array[] | null>) | undefined,
+  count: number | undefined,
+  gen?: string,
+): Promise<Uint8Array | null> {
+  if (!loader || !count || count <= 0) return null;
+  const chunks = await loader(count, gen);
+  return chunks && chunks.length === count ? concatByteChunks(chunks) : null;
+}
+
 export class PageSession {
   doc!: Y.Doc;
   fragment!: Y.XmlFragment;
@@ -270,20 +274,21 @@ export class PageSession {
   private committedIdentity?: ReturnType<typeof liveIdentity>;
 
   constructor(private readonly ports: PageSessionPorts) {
-    this.attachDoc(new Y.Doc());
+    this.attachFreshDoc();
   }
 
-  private attachDoc(doc: Y.Doc): void {
+  private attachFreshDoc(): void {
     const previousAwareness = this.awareness;
     const previousDoc = this.doc;
-    const fragment = doc.getXmlFragment(PAGE_DOCUMENT_FRAGMENT);
-    const awareness = new awarenessProtocol.Awareness(doc);
-    clearInterval(awareness._checkInterval);
-    awareness.setLocalState(null);
-    this.doc = doc; this.fragment = fragment; this.awareness = awareness;
-    this.connectionClients.clear(); this.cached = null; this.version++;
-    if (previousAwareness) previousAwareness.destroy();
-    if (previousDoc) previousDoc.destroy();
+    const { doc, awareness } = createHibernatableYjsDoc();
+    this.doc = doc;
+    this.fragment = doc.getXmlFragment(PAGE_DOCUMENT_FRAGMENT);
+    this.awareness = awareness;
+    this.connectionClients.clear();
+    this.cached = null;
+    this.version++;
+    previousAwareness?.destroy();
+    previousDoc?.destroy();
     doc.on("update", (update: Uint8Array, origin: unknown) => {
       if (this.doc !== doc) return;
       this.version++;
@@ -291,20 +296,14 @@ export class PageSession {
       if (origin !== "external-block" && this.shardingActive) {
         this.shardsInSync = this.blockShards.syncFromWholeMarkdown(this.markdown(), origin) !== null;
       }
-      const encoder = encoding.createEncoder();
-      encoding.writeVarUint(encoder, PAGE_MESSAGE_SYNC);
-      syncProtocol.writeUpdate(encoder, update);
-      this.ports.broadcast(encoding.toUint8Array(encoder), typeof origin === "string" ? origin : undefined);
-      if (typeof origin === "string") {
-        const connection = this.connections.get(origin);
-        if (connection) this.noteEditor(connection.principal);
-      }
-      const human = typeof origin === "string" && this.connections.get(origin)?.principal.kind === "user";
+      const except = typeof origin === "string" ? origin : undefined;
+      this.ports.broadcast(encodeYjsSyncUpdate(PAGE_MESSAGE_SYNC, update), except);
+      const connection = except ? this.connections.get(except) : undefined;
+      if (connection) this.noteEditor(connection.principal);
+      const human = connection?.principal.kind === "user";
       for (const [id, writer] of this.coWriters) if (origin !== id) writer.othersEdited(human);
       if (human) this.ports.wakeCoWriters?.();
-      if (origin !== "external-block") {
-        void this.persist().catch((error: unknown) => console.warn("page session persist failed", { error: error instanceof Error ? error.message : String(error) }));
-      }
+      if (origin !== "external-block") this.persistBestEffort("page session persist failed");
     });
     awareness.on("update", ({ added, updated, removed }: { added: number[]; updated: number[]; removed: number[] }, origin: unknown) => {
       if (this.awareness !== awareness) return;
@@ -316,10 +315,10 @@ export class PageSession {
         this.connectionClients.set(origin, owned);
         for (const writer of this.coWriters.values()) writer.othersMoved();
       }
-      const encoder = encoding.createEncoder();
-      encoding.writeVarUint(encoder, PAGE_MESSAGE_AWARENESS);
-      encoding.writeVarUint8Array(encoder, awarenessProtocol.encodeAwarenessUpdate(this.awareness, changed));
-      this.ports.broadcast(encoding.toUint8Array(encoder), typeof origin === "string" ? origin : undefined);
+      this.ports.broadcast(
+        encodeYjsAwarenessBytes(PAGE_MESSAGE_AWARENESS, awarenessProtocol.encodeAwarenessUpdate(this.awareness, changed)),
+        typeof origin === "string" ? origin : undefined,
+      );
     });
   }
 
@@ -359,28 +358,85 @@ export class PageSession {
     if (meta.get("docEpoch") !== epoch) this.doc.transact(() => { meta.set("docEpoch", epoch); }, "load");
   }
 
-  private restorePersistedUpdate(update: Uint8Array, persistedEpoch?: string): void {
-    Y.applyUpdate(this.doc, update, "load");
-    this.currentDocEpoch = persistedEpoch || this.doc.getMap<string>(PAGE_SESSION_META_MAP).get("docEpoch") || crypto.randomUUID();
-    this.rebuiltLineage = false;
-  }
-
   private rebuildDocFromMarkdown(markdown: string): void {
-    this.attachDoc(new Y.Doc());
+    this.attachFreshDoc();
     setPageFragmentMarkdown(this.fragment, markdown, "load");
     this.stampDocEpoch(crypto.randomUUID());
     this.rebuiltLineage = true;
+  }
+
+  private async finalizeCommittedHead(
+    head: PageHead,
+    opts: {
+      storageMode?: "legacy" | "blocks";
+      activeBlocks?: readonly StoredPageBlock[];
+      revision?: number;
+      author?: string;
+      rejectLineages?: boolean;
+      afterSetHead?: () => void;
+    } = {},
+  ): Promise<void> {
+    this.setHead(head);
+    opts.afterSetHead?.();
+    this.reconcileShardsAfterCommit(opts.storageMode ?? head.storageMode, opts.activeBlocks ?? head.blocks);
+    this.settle();
+    await this.persist();
+    if (opts.rejectLineages) this.rejectNonCoWriterLineages();
+    this.ports.broadcast(encodeCoreNotice({
+      type: "committed",
+      revision: opts.revision ?? head.revision,
+      headRevision: head.revision,
+      ...(opts.author ? { author: opts.author } : {}),
+    }));
+  }
+
+  private activateShardsFromBlocks(blocks: readonly StoredPageBlock[], syncOrigin?: string): void {
+    this.blockShards.seedFromBlocks(blocks);
+    if (syncOrigin) this.syncShardsIfDrifted(syncOrigin);
+    this.shardingActive = true;
+  }
+
+  private broadcastTooLarge(): null {
+    this.ports.broadcast(encodeCoreNotice({ type: "error", code: "page_body_too_large" }));
+    return null;
+  }
+
+  private evalReloadPlan(
+    redact: { needle: string; replacement: string } | undefined,
+    replace: boolean,
+  ): { mode: "noop" | "redact" | "replace" | "rebase"; scrubbedChanged: boolean; scrubbedMarkdown: string } {
+    return pageCoreCall(planPageReloadJson, {
+      loaded: this.base !== null,
+      hasRedact: Boolean(redact?.needle),
+      needle: redact?.needle ?? "",
+      replacement: redact?.replacement ?? "",
+      replace,
+      currentMarkdown: this.base ? this.markdown() : "",
+    });
+  }
+
+  private syncShardsIfDrifted(origin: string): void {
+    const live = this.markdown();
+    if (live !== this.blockShards.reassembleMarkdown()) this.blockShards.syncFromWholeMarkdown(live, origin);
+  }
+
+  private rejectNonCoWriterLineages(): void {
+    for (const [connectionId, connection] of this.connections) {
+      if (!connection.coWriter) this.rejectForeignLineage(connectionId);
+    }
   }
 
   private healDuplicatedLiveDoc(reason: "load" | "commit" | "submit_edit"): boolean {
     if (!this.base) return false;
     const live = this.markdown();
     if (live === this.base.body || !isDuplicatedFullPageCorruption(this.base.body, live)) return false;
-    console.warn("page session healed duplicated live document", { reason, revision: this.base.revision, baseBytes: utf8ByteLength(this.base.body), liveBytes: utf8ByteLength(live) });
+    console.warn("page session healed duplicated live document", {
+      reason, revision: this.base.revision, baseBytes: utf8ByteLength(this.base.body), liveBytes: utf8ByteLength(live),
+    });
     this.editors.clear();
     this.rebuildDocFromMarkdown(this.base.body);
     if (this.shardingActive) this.blockShards.syncFromWholeMarkdown(this.base.body, "load");
-    for (const [connectionId, connection] of this.connections) if (!connection.coWriter) this.rejectForeignLineage(connectionId);
+    this.rejectNonCoWriterLineages();
     this.settle();
     return true;
   }
@@ -426,27 +482,26 @@ export class PageSession {
         this.outputReceipts.restore(persisted.outputs ?? []);
         let needsPersist = false;
         if ((persisted.baseBodyChunkCount ?? 0) > 0) {
-          const baseChunks = await this.ports.loadBaseBodyChunks?.(persisted.baseBodyChunkCount!, persisted.baseBodyChunkGen);
-          if (baseChunks && baseChunks.length === persisted.baseBodyChunkCount) {
-            persisted = { ...persisted, base: { ...persisted.base, body: new TextDecoder().decode(concatByteChunks(baseChunks)) } };
+          const baseBytes = await loadCombinedChunks(this.ports.loadBaseBodyChunks, persisted.baseBodyChunkCount, persisted.baseBodyChunkGen);
+          if (baseBytes) {
+            persisted = { ...persisted, base: { ...persisted.base, body: new TextDecoder().decode(baseBytes) } };
           } else {
             persisted = { ...persisted, base: this.canonical(await this.ports.loadHead(principal)) };
             needsPersist = true;
           }
         }
         let persistedUpdate: Uint8Array | null = persisted.update.byteLength > 0 ? persisted.update : null;
-        if (!persistedUpdate && (persisted.docChunkCount ?? 0) > 0 && this.ports.loadDocChunks) {
-          const chunks = await this.ports.loadDocChunks(persisted.docChunkCount!, persisted.docChunkGen);
-          if (chunks && chunks.length === persisted.docChunkCount) {
-            const combined = concatByteChunks(chunks);
-            if (combined.byteLength > 0) persistedUpdate = combined;
-          }
+        if (!persistedUpdate) {
+          const combined = await loadCombinedChunks(this.ports.loadDocChunks, persisted.docChunkCount, persisted.docChunkGen);
+          if (combined?.byteLength) persistedUpdate = combined;
         }
         let blockManifest = persisted.blockManifest;
-        if (!blockManifest && (persisted.blockManifestChunkCount ?? 0) > 0 && this.ports.loadBlockManifestChunks) {
-          const manifestChunks = await this.ports.loadBlockManifestChunks(persisted.blockManifestChunkCount!, persisted.blockManifestChunkGen);
-          if (manifestChunks && manifestChunks.length === persisted.blockManifestChunkCount) {
-            try { blockManifest = JSON.parse(new TextDecoder().decode(concatByteChunks(manifestChunks))) as BlockShardManifest; }
+        if (!blockManifest) {
+          const manifestBytes = await loadCombinedChunks(
+            this.ports.loadBlockManifestChunks, persisted.blockManifestChunkCount, persisted.blockManifestChunkGen,
+          );
+          if (manifestBytes) {
+            try { blockManifest = JSON.parse(new TextDecoder().decode(manifestBytes)) as BlockShardManifest; }
             catch { blockManifest = undefined; }
           }
         }
@@ -464,7 +519,9 @@ export class PageSession {
         });
         if (shardPlan.needsPersist) needsPersist = true;
         if (shardPlan.docSource === "persisted_update" && persistedUpdate) {
-          this.restorePersistedUpdate(persistedUpdate, persisted.docEpoch);
+          Y.applyUpdate(this.doc, persistedUpdate, "load");
+          this.currentDocEpoch = persisted.docEpoch || this.doc.getMap<string>(PAGE_SESSION_META_MAP).get("docEpoch") || crypto.randomUUID();
+          this.rebuiltLineage = false;
         } else if (shardPlan.docSource === "rebuild_shards") {
           this.rebuildDocFromMarkdown(this.blockShards.reassembleMarkdown());
         } else {
@@ -479,10 +536,7 @@ export class PageSession {
         if (persisted.shardMode === "blocks" && blockManifest) {
           if (this.wantsBlockShards(persisted.base.storageMode) && restoredFromShards) {
             this.shardingActive = true;
-            if (shardPlan.syncShardsFromLive) {
-              const live = this.markdown();
-              if (live !== this.blockShards.reassembleMarkdown()) this.blockShards.syncFromWholeMarkdown(live, "load");
-            }
+            if (shardPlan.syncShardsFromLive) this.syncShardsIfDrifted("load");
           } else {
             this.shardingActive = false;
             this.staleShardIdsToClean.push(...blockManifest.order);
@@ -492,10 +546,7 @@ export class PageSession {
         } else if (shardPlan.seedShardsFromFreshHead) {
           const freshHead = this.canonical(await this.ports.loadHead(principal));
           if (freshHead.storageMode === "blocks" && freshHead.blocks) {
-            this.blockShards.seedFromBlocks(freshHead.blocks);
-            const live = this.markdown();
-            if (live !== this.blockShards.reassembleMarkdown()) this.blockShards.syncFromWholeMarkdown(live, "load");
-            this.shardingActive = true;
+            this.activateShardsFromBlocks(freshHead.blocks, "load");
             needsPersist = true;
           }
         }
@@ -517,7 +568,10 @@ export class PageSession {
         );
         if (migration === "convert_legacy") {
           const text = legacy.toString();
-          this.doc.transact(() => { if (this.fragment.length === 0) setPageFragmentMarkdown(this.fragment, text, "load"); legacy.delete(0, legacy.length); }, "load");
+          this.doc.transact(() => {
+            if (this.fragment.length === 0) setPageFragmentMarkdown(this.fragment, text, "load");
+            legacy.delete(0, legacy.length);
+          }, "load");
           needsPersist = true;
         } else if (migration === "finish_typing") {
           for (const { clientId, state } of persisted.typing!) authoredAs(this.doc, clientId, () => finishStoredTyping(this.doc, state, "load"));
@@ -561,9 +615,7 @@ export class PageSession {
       this.stampDocEpoch(crypto.randomUUID());
       this.setHead(head);
       if (this.wantsBlockShards(head.storageMode) && head.blocks) {
-        this.blockShards.seedFromBlocks(head.blocks);
-        if (seed) { const live = this.markdown(); if (live !== this.blockShards.reassembleMarkdown()) this.blockShards.syncFromWholeMarkdown(live, "load"); }
-        this.shardingActive = true;
+        this.activateShardsFromBlocks(head.blocks, seed ? "load" : undefined);
       }
       this.settledVersion = this.version;
       await this.persist();
@@ -611,7 +663,10 @@ export class PageSession {
     const baseBodyChunks = plan.chunkBaseBody ? splitBytesIntoChunks(baseBodyBytes) : undefined;
     const docChunks = plan.chunkUpdate ? splitBytesIntoChunks(rawUpdate) : undefined;
     const commonState = {
-      base: { revision: this.base.revision, body: plan.chunkBaseBody ? "" : this.base.body, agentSuggestOnly: this.base.agentSuggestOnly, ...(this.base.storageMode ? { storageMode: this.base.storageMode } : {}) },
+      base: {
+        revision: this.base.revision, body: plan.chunkBaseBody ? "" : this.base.body,
+        agentSuggestOnly: this.base.agentSuggestOnly, ...(this.base.storageMode ? { storageMode: this.base.storageMode } : {}),
+      },
       update: plan.chunkUpdate || plan.clearUpdateForShards ? new Uint8Array(0) : rawUpdate,
       ...(docChunks ? { docChunkCount: docChunks.length, docChunkGen: crypto.randomUUID() } : {}),
       ...(baseBodyChunks ? { baseBodyChunkCount: baseBodyChunks.length, baseBodyChunkGen: crypto.randomUUID() } : {}),
@@ -621,15 +676,12 @@ export class PageSession {
     };
     if (shardSnapshot) {
       const blockManifestChunks = plan.chunkManifest && manifestBytes ? splitBytesIntoChunks(manifestBytes) : undefined;
-      await this.ports.persist(
-        {
-          ...commonState, shardMode: "blocks",
-          ...(blockManifestChunks
-            ? { blockManifestChunkCount: blockManifestChunks.length, blockManifestChunkGen: crypto.randomUUID() }
-            : { blockManifest: shardSnapshot.delta.manifest }),
-        },
-        shardSnapshot.delta, docChunks, baseBodyChunks, blockManifestChunks,
-      );
+      await this.ports.persist({
+        ...commonState, shardMode: "blocks",
+        ...(blockManifestChunks
+          ? { blockManifestChunkCount: blockManifestChunks.length, blockManifestChunkGen: crypto.randomUUID() }
+          : { blockManifest: shardSnapshot.delta.manifest }),
+      }, shardSnapshot.delta, docChunks, baseBodyChunks, blockManifestChunks);
       this.blockShards.ackPersistDelta(shardSnapshot);
       return;
     }
@@ -643,15 +695,19 @@ export class PageSession {
     }
   }
 
+  private persistBestEffort(label: string): void {
+    void this.persist().catch((error: unknown) => console.warn(label, { error: error instanceof Error ? error.message : String(error) }));
+  }
+
   private noteCoWriterRead(principal: PageSessionPrincipal, markdown: string, shouldPersist = true): void {
     const key = coWriterRunKey(principal);
     if (!key) return;
-    const updated = pageCoreCall<{ entries: SeenCoWriter[] }>(updateSeenCoWritersJson, { key, markdown, nowMs: Date.now(), entries: [...this.seenCoWriters.values()] });
+    const updated = pageCoreCall<{ entries: SeenCoWriter[] }>(updateSeenCoWritersJson, {
+      key, markdown, nowMs: Date.now(), entries: [...this.seenCoWriters.values()],
+    });
     this.seenCoWriters.clear();
     for (const entry of updated.entries) this.seenCoWriters.set(entry.key, entry);
-    if (shouldPersist) {
-      void this.persist().catch((error: unknown) => console.warn("page session co-writer persist failed", { error: error instanceof Error ? error.message : String(error) }));
-    }
+    if (shouldPersist) this.persistBestEffort("page session co-writer persist failed");
   }
 
   private hasHumanConnections(): boolean {
@@ -688,10 +744,14 @@ export class PageSession {
             connPrincipalId: connection?.principal.id ?? "", connPrincipalKind: connection?.principal.kind ?? "",
             connCanCoWrite: connection ? this.canCoWrite(connection) : false,
             connRunId: proof?.runId ?? "", connInstanceId: proof?.instanceId ?? "", connExecutionKey: proof?.executionKey ?? "",
-            principalId: principal.id, runId: principal.runProof!.runId, instanceId: principal.runProof!.instanceId, executionKey: principal.runProof!.executionKey,
+            principalId: principal.id, runId: principal.runProof!.runId,
+            instanceId: principal.runProof!.instanceId, executionKey: principal.runProof!.executionKey,
           }));
           const linked = this.sourceOutputs.get(source);
-          const pre = pageCoreCall<{ action: "cancel" | "interrupt_immediate" | "register_and_dispatch" | "dispatch"; shouldCancelWriter: boolean; registerVirtual: boolean }>(
+          const pre = pageCoreCall<{
+            action: "cancel" | "interrupt_immediate" | "register_and_dispatch" | "dispatch";
+            shouldCancelWriter: boolean; registerVirtual: boolean;
+          }>(
             planPageOutputApplyPreJson,
             {
               first, hasWriteSession: write.session !== undefined, native,
@@ -714,7 +774,8 @@ export class PageSession {
           }
           const output = this.outputConnections.get(id);
           const writer = this.coWriters.get(source);
-          const accepted = output && (!write.session || native) && (write.reply.type === "answer" ? writer?.acceptsTurn(write.reply.turn) : writer?.receive(write.reply));
+          const accepted = output && (!write.session || native)
+            && (write.reply.type === "answer" ? writer?.acceptsTurn(write.reply.turn) : writer?.receive(write.reply));
           const notices = output?.notices.splice(0) ?? [];
           if (!accepted && !notices.some((notice) => notice.type === "limited" || notice.type === "interrupt")) {
             notices.push({ type: "interrupt", turn: write.reply.turn });
@@ -750,7 +811,9 @@ export class PageSession {
     this.connections.set(connection.id, connection);
     if (connection.coWriter) {
       const writer = new PageCoWriter(this.coWriterHost(connection), {
-        streams: connection.streams === true, immediate: connection.acknowledged === true || this.outputConnections.has(connection.id), reportsStart: connection.reportsStart === true,
+        streams: connection.streams === true,
+        immediate: connection.acknowledged === true || this.outputConnections.has(connection.id),
+        reportsStart: connection.reportsStart === true,
       });
       this.coWriters.set(connection.id, writer);
       const key = !connection.streams && !connection.initialInput ? coWriterRunKey(connection.principal) : null;
@@ -761,20 +824,12 @@ export class PageSession {
     }
     if (options.resumed === true && this.rebuiltLineage) { this.rejectForeignLineage(connection.id); return; }
     this.connectionLineage.set(connection.id, options.resumed === true ? "verified" : "pending");
-    this.ports.send(connection.id, encodeCoreNotice({ type: "session", headRevision: this.base?.revision ?? null, canEdit: connection.canEdit, docEpoch: this.currentDocEpoch }));
-    const encoder = encoding.createEncoder();
-    encoding.writeVarUint(encoder, PAGE_MESSAGE_SYNC);
-    syncProtocol.writeSyncStep1(encoder, this.doc);
-    this.ports.send(connection.id, encoding.toUint8Array(encoder));
+    this.ports.send(connection.id, encodeCoreNotice({
+      type: "session", headRevision: this.base?.revision ?? null, canEdit: connection.canEdit, docEpoch: this.currentDocEpoch,
+    }));
     this.renewAgents(0);
     this.dropOutdated();
-    const states = [...this.awareness.getStates().keys()];
-    if (states.length) {
-      const aware = encoding.createEncoder();
-      encoding.writeVarUint(aware, PAGE_MESSAGE_AWARENESS);
-      encoding.writeVarUint8Array(aware, awarenessProtocol.encodeAwarenessUpdate(this.awareness, states));
-      this.ports.send(connection.id, encoding.toUint8Array(aware));
-    }
+    sendInitialYjsSyncAndAwareness(this.ports.send, connection.id, PAGE_MESSAGE_SYNC, PAGE_MESSAGE_AWARENESS, this.doc, this.awareness);
   }
 
   disconnect(connectionId: string): void {
@@ -792,15 +847,20 @@ export class PageSession {
       }
     }
     const owned = this.connectionClients.get(connectionId);
-    this.connections.delete(connectionId); this.sourceOutputs.delete(connectionId);
-    this.connectionClients.delete(connectionId); this.connectionLineage.delete(connectionId);
+    this.connections.delete(connectionId);
+    this.sourceOutputs.delete(connectionId);
+    this.connectionClients.delete(connectionId);
+    this.connectionLineage.delete(connectionId);
     if (owned?.size) awarenessProtocol.removeAwarenessStates(this.awareness, [...owned], "close");
   }
 
   undoCoWriting(conversationId: string, by: string): "undone" | "changed" | "nothing" {
     let latest: PageCoWriter | undefined;
     for (const [id, writer] of this.coWriters) {
-      if (this.connections.get(id)?.principal.conversationId === conversationId && writer.undoWrittenAt !== null && writer.undoWrittenAt >= (latest?.undoWrittenAt ?? -1)) latest = writer;
+      if (this.connections.get(id)?.principal.conversationId === conversationId
+        && writer.undoWrittenAt !== null && writer.undoWrittenAt >= (latest?.undoWrittenAt ?? -1)) {
+        latest = writer;
+      }
     }
     return latest?.undo(by) ?? "nothing";
   }
@@ -835,7 +895,8 @@ export class PageSession {
       let updateSummary = { structCount: 0, dsClients: [] as number[], structRefs: [] as number[] };
       if (lineage === "pending" && (connection.canEdit || isSyncStep1)) {
         const inspect = decoding.createDecoder(data);
-        decoding.readVarUint(inspect); decoding.readVarUint(inspect);
+        decoding.readVarUint(inspect);
+        decoding.readVarUint(inspect);
         if (isSyncStep1) {
           clientSv = [...Y.decodeStateVector(decoding.readVarUint8Array(inspect)).entries()];
           if (this.fragment.length > 0) serverSv = [...Y.decodeStateVector(Y.encodeStateVector(this.doc)).entries()];
@@ -851,16 +912,14 @@ export class PageSession {
         planPageSyncReceiveJson,
         {
           lineage, canEdit: connection.canEdit, isSyncStep1, isUpdateOrStep2, fragmentHasContent: this.fragment.length > 0,
-          clientSv, serverSv, updateStructCount: updateSummary.structCount, updateDsClients: updateSummary.dsClients, updateStructRefs: updateSummary.structRefs,
+          clientSv, serverSv, updateStructCount: updateSummary.structCount,
+          updateDsClients: updateSummary.dsClients, updateStructRefs: updateSummary.structRefs,
         },
       );
       if (decision.action === "ignore") return;
       if (decision.action === "reject_foreign") { this.rejectForeignLineage(connectionId); return; }
       this.connectionLineage.set(connectionId, decision.nextLineage);
-      const encoder = encoding.createEncoder();
-      encoding.writeVarUint(encoder, PAGE_MESSAGE_SYNC);
-      syncProtocol.readSyncMessage(decoder, encoder, this.doc, connectionId);
-      if (encoding.length(encoder) > 1) this.ports.send(connectionId, encoding.toUint8Array(encoder));
+      applySyncMessageAndReply(decoder, PAGE_MESSAGE_SYNC, this.doc, connectionId, this.ports.send);
     } else if (type === PAGE_MESSAGE_AWARENESS) {
       awarenessProtocol.applyAwarenessUpdate(this.awareness, decoding.readVarUint8Array(decoder), connectionId);
       this.renewAgents(AGENT_RENEW_MS);
@@ -880,18 +939,24 @@ export class PageSession {
     if (snapshot === this.base.body) { this.settledVersion = snapshotVersion; return null; }
     if (this.healDuplicatedLiveDoc("commit")) { await this.persist(); return null; }
     const editorList = [...this.editors.values()];
-    const plan = pageCoreCall<{ action: "settled_unchanged" | "too_large" | "no_author" | "commit"; authorIndex?: number; conversationIds?: string[]; coAuthors?: PageCommitInput["coAuthors"] }>(
+    const plan = pageCoreCall<{
+      action: "settled_unchanged" | "too_large" | "no_author" | "commit";
+      authorIndex?: number; conversationIds?: string[]; coAuthors?: PageCommitInput["coAuthors"];
+    }>(
       planPageCommitAttributionJson,
-      { snapshot, baseBody: this.base.body, maxBytes: PAGE_BODY_SAFETY_MAX_BYTES, snapshotSeq, editors: editorList.map((e) => ({ seq: e.seq, principal: e.principal })) },
+      {
+        snapshot, baseBody: this.base.body, maxBytes: PAGE_BODY_SAFETY_MAX_BYTES, snapshotSeq,
+        editors: editorList.map((e) => ({ seq: e.seq, principal: e.principal })),
+      },
     );
     if (plan.action === "settled_unchanged" || plan.action === "no_author") { this.settledVersion = snapshotVersion; return null; }
-    if (plan.action === "too_large") { this.ports.broadcast(encodeCoreNotice({ type: "error", code: "page_body_too_large" })); return null; }
+    if (plan.action === "too_large") return this.broadcastTooLarge();
     const author = editorList[plan.authorIndex!]!.principal;
     const input = (base: PageHead, body: string): PageCommitInput => ({
       baseRevision: base.revision, body,
       ...(body === snapshot && changes.edits.length ? { treeEdits: changes.edits } : {}),
       previousBody: base.body, conversationIds: plan.conversationIds ?? [], coAuthors: plan.coAuthors ?? [],
-      blockIds: pageChangedBlocks(base.body, body).filter((id) => id), fromLiveSocket: true,
+      blockIds: pageChangedBlocks(base.body, body).filter(Boolean), fromLiveSocket: true,
       ...(pageFactsKey(base.body) !== pageFactsKey(body) ? { factsChanged: true } : {}),
     });
     let committedBody = snapshot;
@@ -903,21 +968,24 @@ export class PageSession {
       const head = this.canonical(await this.ports.loadHead(author));
       const merged = mergePageText(this.base.body, snapshot, head.body);
       committedBody = merged.ok ? canonicalPageMarkdown(merged.text) : snapshot;
-      if (utf8ByteLength(committedBody) > PAGE_BODY_SAFETY_MAX_BYTES) {
-        this.ports.broadcast(encodeCoreNotice({ type: "error", code: "page_body_too_large" }));
-        return null;
-      }
+      if (utf8ByteLength(committedBody) > PAGE_BODY_SAFETY_MAX_BYTES) return this.broadcastTooLarge();
       result = await this.ports.commit(author, input(head, committedBody));
       this.setHead(head);
       this.adopt(snapshot, committedBody, "server");
     }
-    this.setHead({ ...this.base, revision: result.headRevision, body: committedBody, agentSuggestOnly: result.agentSuggestOnly, ...(result.storageMode ? { storageMode: result.storageMode } : {}) });
-    if (committedBody === snapshot) this.committedIdentity = identity;
-    for (const [key, editor] of this.editors) if (editor.seq <= snapshotSeq) this.editors.delete(key);
-    this.reconcileShardsAfterCommit(result.storageMode, result.activeBlocks);
-    this.settle();
-    await this.persist();
-    this.ports.broadcast(encodeCoreNotice({ type: "committed", revision: result.revision, headRevision: result.headRevision, author: author.label }));
+    await this.finalizeCommittedHead(
+      {
+        ...this.base, revision: result.headRevision, body: committedBody,
+        agentSuggestOnly: result.agentSuggestOnly, ...(result.storageMode ? { storageMode: result.storageMode } : {}),
+      },
+      {
+        storageMode: result.storageMode, activeBlocks: result.activeBlocks, revision: result.revision, author: author.label,
+        afterSetHead: () => {
+          if (committedBody === snapshot) this.committedIdentity = identity;
+          for (const [key, editor] of this.editors) if (editor.seq <= snapshotSeq) this.editors.delete(key);
+        },
+      },
+    );
     return { revision: result.revision, kind: result.kind };
   }
 
@@ -939,6 +1007,13 @@ export class PageSession {
     });
   }
 
+  private emitAgentAwareness(principal: PageSessionPrincipal, fields: Record<string, unknown>, conversationId?: string): void {
+    this.agentAwareness(principal, pageCoreCall<Record<string, unknown>>(buildAgentAwarenessPayloadJson, {
+      id: principal.id, label: principal.label, color: pageAuthorColor(principal), kind: principal.kind,
+      harness: principal.harness ?? "", conversationId: conversationId ?? principal.conversationId ?? "", ...fields,
+    }));
+  }
+
   private coWriterHost(connection: PageSessionConnection): PageCoWriterHost {
     const principal = connection.principal;
     const clientId = pageAgentClientId(principalKey(principal));
@@ -947,13 +1022,11 @@ export class PageSession {
       write: (change) => authoredAs(this.doc, clientId, () => this.doc.transact(change, connection.id)),
       present: ({ activity, cursor, say, undoable, wrote, since, stalled }) => {
         const resolvedCursor = cursor ?? (!this.resting.get(clientId)?.state.cursor ? pageFragmentBlockCursor(this.fragment, "") : null);
-        this.agentAwareness(principal, pageCoreCall<Record<string, unknown>>(buildAgentAwarenessPayloadJson, {
-          id: principal.id, label: principal.label, color: pageAuthorColor(principal), kind: principal.kind,
-          harness: principal.harness ?? "", conversationId: principal.conversationId ?? "", activity, since,
-          stalled: Boolean(stalled), cursorAt: resolvedCursor ? Y.relativePositionToJSON(resolvedCursor) : null,
-          say: say ?? "", undoable: Boolean(undoable),
+        this.emitAgentAwareness(principal, {
+          activity, since, stalled: Boolean(stalled), say: say ?? "", undoable: Boolean(undoable),
+          cursorAt: resolvedCursor ? Y.relativePositionToJSON(resolvedCursor) : null,
           wrote: wrote.map((c) => ({ from: Y.relativePositionToJSON(c.from), to: Y.relativePositionToJSON(c.to), at: c.at })),
-        }));
+        });
       },
       people: () => this.people(),
       hasPeople: () => this.hasHumanConnections(),
@@ -982,7 +1055,9 @@ export class PageSession {
     const clientId = pageAgentClientId(principalKey(principal));
     if (state) {
       const now = Date.now();
-      const next = pageCoreCall<Record<string, unknown>>(mergeAgentAwarenessStateJson, { state, restingState: this.resting.get(clientId)?.state ?? null, nowMs: now });
+      const next = pageCoreCall<Record<string, unknown>>(mergeAgentAwarenessStateJson, {
+        state, restingState: this.resting.get(clientId)?.state ?? null, nowMs: now,
+      });
       this.resting.set(clientId, { clientId, state: next, at: now });
       this.applyAgentState(clientId, next);
     } else {
@@ -995,8 +1070,10 @@ export class PageSession {
     const clock = nextAgentAwarenessClock(this.agentClocks.get(clientId) ?? 0, Date.now());
     this.agentClocks.set(clientId, clock);
     const encoder = encoding.createEncoder();
-    encoding.writeVarUint(encoder, 1); encoding.writeVarUint(encoder, clientId);
-    encoding.writeVarUint(encoder, clock); encoding.writeVarString(encoder, JSON.stringify(state));
+    encoding.writeVarUint(encoder, 1);
+    encoding.writeVarUint(encoder, clientId);
+    encoding.writeVarUint(encoder, clock);
+    encoding.writeVarString(encoder, JSON.stringify(state));
     awarenessProtocol.applyAwarenessUpdate(this.awareness, encoding.toUint8Array(encoder), "agent");
   }
 
@@ -1004,11 +1081,10 @@ export class PageSession {
     const activity = options?.activity === "editing" || options?.activity === "writing" ? options.activity : "viewing";
     const commentId = options?.commentId?.trim();
     const viewCursor = !commentId ? pageFragmentBlockCursor(this.fragment, blockId) : null;
-    this.agentAwareness(principal, pageCoreCall<Record<string, unknown>>(buildAgentAwarenessPayloadJson, {
-      id: principal.id, label: principal.label, color: pageAuthorColor(principal), kind: principal.kind,
-      harness: principal.harness ?? "", conversationId: principal.conversationId ?? "", activity, block: blockId,
-      cursorAt: viewCursor ? Y.relativePositionToJSON(viewCursor) : null, commentId: commentId ?? "",
-    }));
+    this.emitAgentAwareness(principal, {
+      activity, block: blockId, commentId: commentId ?? "",
+      cursorAt: viewCursor ? Y.relativePositionToJSON(viewCursor) : null,
+    });
   }
 
   present(): PageSessionPresent[] {
@@ -1027,7 +1103,9 @@ export class PageSession {
     return this.serial(async () => {
       if (!this.base) throw new Error("page session is not loaded");
       if (principal.kind === "agent" && this.base.agentSuggestOnly) {
-        const result = await this.ports.commit(principal, { baseRevision: input.baseRevision, body: input.body, conversationIds: input.conversationIds, coAuthors: [], blockIds: [] });
+        const result = await this.ports.commit(principal, {
+          baseRevision: input.baseRevision, body: input.body, conversationIds: input.conversationIds, coAuthors: [], blockIds: [],
+        });
         this.ports.broadcast(encodeCoreNotice({ type: "suggestion", revision: result.revision, author: principal.label }));
         return { ...result, removedSections: [], scheduleProblems: [] } as PageEditResult;
       }
@@ -1042,7 +1120,9 @@ export class PageSession {
       }
       if (this.healDuplicatedLiveDoc("submit_edit")) await this.persist();
       const current = this.markdown();
-      const baseText = input.baseRevision === this.base.revision ? this.base.body : canonicalPageMarkdown(await this.ports.loadRevision(principal, input.baseRevision));
+      const baseText = input.baseRevision === this.base.revision
+        ? this.base.body
+        : canonicalPageMarkdown(await this.ports.loadRevision(principal, input.baseRevision));
       const body = canonicalPageMarkdown(input.body);
       const merge = mergePageConverging(baseText, current, body, "theirs");
       const target = merge.text === body ? body : canonicalPageMarkdown(merge.text);
@@ -1076,7 +1156,7 @@ export class PageSession {
       const conversationId = principal.conversationId ?? input.conversationIds[0] ?? null;
       const result = await this.ports.commit(principal, {
         baseRevision: this.base.revision, body: target, previousBody: current, conversationIds: input.conversationIds, coAuthors: [],
-        blockIds: pageChangedBlocks(current, target).filter((id) => id), fromLiveSocket: false,
+        blockIds: pageChangedBlocks(current, target).filter(Boolean), fromLiveSocket: false,
         ...(input.cursorAnchor !== undefined ? { cursorAnchor: input.cursorAnchor } : {}),
         ...(pageFactsKey(current) !== pageFactsKey(target) ? { factsChanged: true } : {}),
       });
@@ -1085,18 +1165,20 @@ export class PageSession {
         this.ports.broadcast(encodeCoreNotice({ type: "suggestion", revision: result.revision, author: principal.label }));
         return { ...result, removedSections: [], scheduleProblems: [], ...(hygieneWarnings?.length ? { hygieneWarnings } : {}) } as PageEditResult;
       }
-      this.setHead({ ...this.base, revision: result.headRevision, body: target, agentSuggestOnly: result.agentSuggestOnly, ...(result.storageMode ? { storageMode: result.storageMode } : {}) });
+      this.setHead({
+        ...this.base, revision: result.headRevision, body: target, agentSuggestOnly: result.agentSuggestOnly,
+        ...(result.storageMode ? { storageMode: result.storageMode } : {}),
+      });
       const live = this.markdown();
       const into = live === current ? target : canonicalPageMarkdown(mergePageWords(current, live, target, "ours").text);
       const change = authoredAs(this.doc, pageAgentClientId(key), () => setPageFragmentMarkdown(this.fragment, into, `agent:${key}`));
       this.reconcileShardsAfterCommit(result.storageMode, result.activeBlocks);
       if (principal.kind === "agent") {
         const at = change.cursor ? Y.relativePositionToJSON(change.cursor) : null;
-        this.agentAwareness(principal, pageCoreCall<Record<string, unknown>>(buildAgentAwarenessPayloadJson, {
-          id: principal.id, label: principal.label, color: pageAuthorColor(principal), kind: principal.kind,
-          harness: principal.harness ?? "", conversationId: conversationId ?? "", activity: "editing", block: change.block,
-          cursorAt: at, wroteFrom: change.from ? Y.relativePositionToJSON(change.from) : null, wroteTo: at, wroteAt: Date.now(),
-        }));
+        this.emitAgentAwareness(principal, {
+          activity: "editing", block: change.block, cursorAt: at,
+          wroteFrom: change.from ? Y.relativePositionToJSON(change.from) : null, wroteTo: at, wroteAt: Date.now(),
+        }, conversationId ?? "");
       }
       this.settle();
       const writerKey = coWriterRunKey(principal);
@@ -1109,7 +1191,10 @@ export class PageSession {
         ...result, removedSections: pageRemovedSections(current, target),
         ...(merge.overlaps > 0 ? { mergedConflicts: merge.overlaps } : {}),
         ...(hygieneWarnings?.length ? { hygieneWarnings } : {}),
-        scheduleProblems: [...pageCoreCall<Array<{ source: string; problem: string }>>(buildPageScheduleProblemsJson, pageSchedules(target)), ...nornProgramProblems(target, catalog)],
+        scheduleProblems: [
+          ...pageCoreCall<Array<{ source: string; problem: string }>>(buildPageScheduleProblemsJson, pageSchedules(target)),
+          ...nornProgramProblems(target, catalog),
+        ],
       } as PageEditResult;
     });
   }
@@ -1118,7 +1203,9 @@ export class PageSession {
     return this.serial(async () => {
       if (!this.base || !this.shardingActive) return { applied: false, reason: "unknown_block" };
       if (!this.shardsInSync) {
-        if (this.blockShards.syncFromWholeMarkdown(this.markdown(), "external-block-sync") === null) return { applied: false, reason: "shards_out_of_sync" };
+        if (this.blockShards.syncFromWholeMarkdown(this.markdown(), "external-block-sync") === null) {
+          return { applied: false, reason: "shards_out_of_sync" };
+        }
         this.shardsInSync = true;
       }
       const hadPendingEdits = this.hasPendingEdits;
@@ -1131,36 +1218,32 @@ export class PageSession {
     });
   }
 
-  reload(principal: PageSessionPrincipal, options?: { needle: string; replacement: string } | { redact?: { needle: string; replacement: string }; replace?: boolean }): Promise<void> {
+  reload(
+    principal: PageSessionPrincipal,
+    options?: { needle: string; replacement: string } | { redact?: { needle: string; replacement: string }; replace?: boolean },
+  ): Promise<void> {
     const redact = options && "needle" in options ? options : options?.redact;
     const replace = Boolean(options && "replace" in options && options.replace === true);
     return this.serial(async () => {
-      const plan = pageCoreCall<{ mode: "noop" | "redact" | "replace" | "rebase"; scrubbedChanged: boolean; scrubbedMarkdown: string }>(
-        planPageReloadJson,
-        { loaded: this.base !== null, hasRedact: Boolean(redact?.needle), needle: redact?.needle ?? "", replacement: redact?.replacement ?? "", replace, currentMarkdown: this.base ? this.markdown() : "" },
-      );
+      const plan = this.evalReloadPlan(redact, replace);
       if (plan.mode === "noop" || !this.base) return;
       if (plan.mode === "redact") {
         if (this.healDuplicatedLiveDoc("submit_edit")) await this.persist();
-        const afterHeal = pageCoreCall<{ scrubbedChanged: boolean; scrubbedMarkdown: string }>(planPageReloadJson, {
-          loaded: true, hasRedact: true, needle: redact?.needle ?? "", replacement: redact?.replacement ?? "", replace: false, currentMarkdown: this.markdown(),
-        });
+        const afterHeal = this.evalReloadPlan(redact, false);
         if (afterHeal.scrubbedChanged) setPageFragmentMarkdown(this.fragment, afterHeal.scrubbedMarkdown, "server");
-        const head = this.canonical(await this.ports.loadHead(principal));
-        this.editors.clear(); this.resting.clear(); this.seenCoWriters.clear(); this.sourceOutputs.clear();
-        this.rebuildDocFromMarkdown(head.body);
-        this.setHead(head); this.reconcileShardsAfterCommit(head.storageMode, head.blocks); this.settle();
-        await this.persist();
-        for (const [connectionId, connection] of this.connections) if (!connection.coWriter) this.rejectForeignLineage(connectionId);
-        this.ports.broadcast(encodeCoreNotice({ type: "committed", revision: head.revision, headRevision: head.revision }));
-        return;
+        this.editors.clear();
+        this.resting.clear();
+        this.seenCoWriters.clear();
+        this.sourceOutputs.clear();
       }
       const head = this.canonical(await this.ports.loadHead(principal));
-      if (plan.mode === "replace") { this.editors.clear(); setPageFragmentMarkdown(this.fragment, head.body, "server"); }
+      if (plan.mode === "redact") this.rebuildDocFromMarkdown(head.body);
+      else if (plan.mode === "replace") {
+        this.editors.clear();
+        setPageFragmentMarkdown(this.fragment, head.body, "server");
+      }
       else this.adopt(this.base.body, head.body, "server");
-      this.setHead(head); this.reconcileShardsAfterCommit(head.storageMode, head.blocks); this.settle();
-      await this.persist();
-      this.ports.broadcast(encodeCoreNotice({ type: "committed", revision: head.revision, headRevision: head.revision }));
+      await this.finalizeCommittedHead(head, { rejectLineages: plan.mode === "redact" });
     });
   }
 
@@ -1173,7 +1256,10 @@ export class PageSession {
 
   destroy(): void {
     for (const writer of this.coWriters.values()) writer.stop();
-    this.coWriters.clear(); this.blockShards.destroy(); this.awareness.destroy(); this.doc.destroy();
+    this.coWriters.clear();
+    this.blockShards.destroy();
+    this.awareness.destroy();
+    this.doc.destroy();
   }
 
   setAgentSuggestOnly(value: boolean): Promise<void> {

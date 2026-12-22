@@ -2,14 +2,16 @@ import { reportError } from "@xmatrix/protocol/error-reporting";
 import type { AgentInstanceClientMessage } from "@xmatrix/protocol/connections/agent-instance";
 import type { HumanClientMessage } from "@xmatrix/protocol/connections/human";
 import type { MachineDaemonClientMessage } from "@xmatrix/protocol/connections/machine-daemon";
+import {
+  runtimeFailureStageWarnOnly,
+  runtimeOperationFailure,
+  runtimeOperationMessage,
+  type RuntimeFailureStage,
+  type RuntimeOperationFailure,
+} from "./runtime-operation-failure";
 
 export { RuntimeAuthorityOperationError } from "./runtime-operation-failure";
-import { runtimeFailureStageWarnOnly, runtimeOperationFailure, runtimeOperationMessage, type RuntimeFailureStage, type RuntimeOperationFailure } from "./runtime-operation-failure";
 
-/**
- * How long one frame may hold a socket's order before the next frame proceeds.
- * The slow operation keeps running; only the queue stops waiting for it.
- */
 export const ORDERED_SOCKET_OPERATION_BUDGET_MS = 30_000;
 
 export type OrderedSocketKind =
@@ -64,21 +66,16 @@ export class OrderedSocketDispatch {
     gate?: OrderedSocketConcurrencyGate,
     lane: SocketLane = "ordered",
   ): Promise<void> {
-    // Each lane preserves its own FIFO. Ordinary operations join both tails
-    // and become the predecessor of both lanes, including after a failure.
     const tails = this.tails.get(ws) ?? {};
-    const prior = lane !== "ordered" ? tails[lane] ?? Promise.resolve()
+    const prior = lane !== "ordered"
+      ? tails[lane] ?? Promise.resolve()
       : tails.preview && tails.report && tails.preview !== tails.report
         ? Promise.allSettled([tails.preview, tails.report])
         : tails.preview ?? tails.report ?? Promise.resolve();
     const current = prior.catch(() => undefined).then(async () => {
       if (!gate) return this.bounded(kind, operation);
       const release = await gate.acquire();
-      try {
-        await this.bounded(kind, operation);
-      } finally {
-        release();
-      }
+      try { await this.bounded(kind, operation); } finally { release(); }
     });
     if (lane !== "preview") tails.report = current;
     if (lane !== "report") tails.preview = current;
@@ -91,20 +88,12 @@ export class OrderedSocketDispatch {
     });
   }
 
-  /**
-   * An operation that never settles would otherwise stall every later frame on
-   * the socket: Hub would answer nothing, and the stalled invocation would
-   * never reach the logs. After the budget, the next frame proceeds and the
-   * stall is logged; the operation itself is neither cancelled nor repeated.
-   */
   private bounded(kind: OrderedSocketKind | (() => OrderedSocketKind), operation: () => Promise<void>): Promise<void> {
     let timer: ReturnType<typeof setTimeout> | undefined;
     const budget = new Promise<void>((resolve) => {
       timer = setTimeout(() => {
         const label = typeof kind === "function" ? kind() : kind;
         const message = "xMatrix ordered socket operation exceeded its budget";
-        // Only code-defined domains and operation kinds leave the timer. In
-        // particular, a frame contributes its validated type, never its body.
         reportError(new Error(`${message}: ${this.domain} · ${label} · ${this.operationBudgetMs} ms`), {
           operation: "runtime.ordered_socket_budget",
         });
@@ -116,9 +105,7 @@ export class OrderedSocketDispatch {
   }
 
   schedule(operation: Promise<void>): void {
-    if (!this.activeCompletion) {
-      throw new Error(`${this.domain} operation escaped ordered frame dispatch`);
-    }
+    if (!this.activeCompletion) throw new Error(`${this.domain} operation escaped ordered frame dispatch`);
     this.activeCompletion(operation);
   }
 }
@@ -131,6 +118,8 @@ export interface RuntimeTransportSession {
   lastSeenAt: string;
 }
 
+export type RuntimeSocketCloseArgs = [ws: WebSocket, code?: number, reason?: string, wasClean?: boolean];
+
 export interface RuntimeDisconnectDetails {
   code?: number;
   reason?: string;
@@ -139,16 +128,13 @@ export interface RuntimeDisconnectDetails {
 
 type ErrorMessage<Message> = (requestId: string | undefined, message: string, failure?: RuntimeOperationFailure) => Message;
 
-/** Cloudflare and browser WebSockets both expose readyState; OPEN === 1. */
 export function isWebSocketOpen(ws: WebSocket): boolean {
   const state = (ws as { readyState?: number }).readyState;
   return state === undefined || state === 1;
 }
 
-/** Whether `ws.send()` rejected only because Cloudflare/browser closed the peer socket. */
 function isWebSocketSendAfterCloseError(error: unknown): boolean {
-  return error instanceof TypeError &&
-    /^Can't call WebSocket send\(\) after close(?:\(\))?\.?$/u.test(error.message);
+  return error instanceof TypeError && /^Can't call WebSocket send\(\) after close(?:\(\))?\.?$/u.test(error.message);
 }
 
 /** Shared ephemeral socket/session mechanics; domain authority remains in each Authority port. */
@@ -160,10 +146,7 @@ export class RuntimeSocketState<Session extends RuntimeTransportSession, Message
   constructor(
     private readonly domain: string,
     private readonly errorMessage: ErrorMessage<Message>,
-    private readonly onDisconnected: (
-      session: Readonly<Session>,
-      details: RuntimeDisconnectDetails,
-    ) => void | Promise<void>,
+    private readonly onDisconnected: (session: Readonly<Session>, details: RuntimeDisconnectDetails) => void | Promise<void>,
   ) {
     this.ordered = new OrderedSocketDispatch(domain);
   }
@@ -197,7 +180,6 @@ export class RuntimeSocketState<Session extends RuntimeTransportSession, Message
     this.send(ws, connected);
   }
 
-  /** Restore a domain-validated hibernation session without replaying handshake output. */
   restore(ws: WebSocket, session: Session): void {
     this.sessions.set(ws, session);
     this.pending.delete(ws);
@@ -210,11 +192,6 @@ export class RuntimeSocketState<Session extends RuntimeTransportSession, Message
 
   send(ws: WebSocket, message: Message): void { ws.send(JSON.stringify(message)); }
 
-  /**
-   * Deliver a reply frame when the caller's socket is still open (XMATRIX-HUB-AX).
-   * Serialization stays outside the close guard so circular/BigInt defects still
-   * fail and report; only a peer socket closed while work was in flight warns.
-   */
   private sendReply(ws: WebSocket, message: Message): boolean {
     const encoded = JSON.stringify(message);
     if (!isWebSocketOpen(ws)) {
@@ -248,9 +225,7 @@ export class RuntimeSocketState<Session extends RuntimeTransportSession, Message
   sendFailure(ws: WebSocket, requestId: string | undefined, error: unknown, fallback: string, stage?: RuntimeFailureStage): void {
     const origin = runtimeOperationFailure(error);
     const failure = stage ? { ...origin, originStage: origin.stage, stage } : origin;
-    if (stage) {
-      (runtimeFailureStageWarnOnly(error) ? console.warn : console.error)("xMatrix runtime failure stage", failure);
-    }
+    if (stage) (runtimeFailureStageWarnOnly(error) ? console.warn : console.error)("xMatrix runtime failure stage", failure);
     this.sendReply(ws, this.errorMessage(requestId, runtimeTransportError(error, fallback), failure));
   }
 
@@ -261,11 +236,8 @@ export class RuntimeSocketState<Session extends RuntimeTransportSession, Message
     operation: () => void | Promise<void>,
     failureStage?: () => RuntimeFailureStage,
   ): Promise<void> {
-    try {
-      await operation();
-    } catch (error) {
-      this.sendFailure(ws, requestId, error, fallback, failureStage?.());
-    }
+    try { await operation(); }
+    catch (error) { this.sendFailure(ws, requestId, error, fallback, failureStage?.()); }
   }
 
   async authenticatedOperation(
@@ -282,6 +254,13 @@ export class RuntimeSocketState<Session extends RuntimeTransportSession, Message
 
   sendUnauthenticated(ws: WebSocket, requestId: string | undefined, subject: string): void {
     this.sendReply(ws, this.errorMessage(requestId, `An authenticated ${subject} is required`));
+  }
+
+  closeWithController(
+    controller: { handleClose(...args: RuntimeSocketCloseArgs): void },
+    ...args: RuntimeSocketCloseArgs
+  ): Promise<void> {
+    return this.ordered.run(args[0], "close", () => controller.handleClose(...args), false);
   }
 
   private async disconnect(ws: WebSocket, details: RuntimeDisconnectDetails): Promise<void> {

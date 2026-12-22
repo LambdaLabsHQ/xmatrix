@@ -1,7 +1,7 @@
 import { hmacBytes, lowercaseHex } from "@xmatrix/protocol";
 import { metered, type UpstreamMeter } from "../usage-cost-metering";
-import { record } from "./record";
 import { providerJson, ProviderRequestError } from "./http";
+import { record } from "./record";
 
 export interface XOAuth1Credentials {
   apiKey: string;
@@ -10,7 +10,6 @@ export interface XOAuth1Credentials {
   accessTokenSecret: string;
 }
 
-/** The X API operations the Hub calls, by method and path; ids never become labels. */
 const X_OPERATIONS: ReadonlyArray<readonly [string, RegExp, string]> = [
   ["POST", /^\/2\/tweets$/u, "posts_create"],
   ["DELETE", /^\/2\/tweets\/\d+$/u, "posts_delete"],
@@ -33,31 +32,29 @@ const X_ADS_OPERATIONS: ReadonlyArray<readonly [string, RegExp, string]> = [
   ["GET", /^\/12\/stats\/accounts\/[A-Za-z0-9]+(?:\?|$)/u, "ads_stats_read"],
 ];
 
-function xOperation(method: string, path: string): string {
-  return X_OPERATIONS.find(([verb, pattern]) => verb === method && pattern.test(path))?.[2] ?? "other";
-}
+const X_ADS_FORBIDDEN_MESSAGES: Readonly<Record<string, string>> = {
+  ACCOUNT_NOT_FOUND: "X Ads ACCOUNT_NOT_FOUND. Check the Ads account ID and the selected user's account access.",
+  FUNDING_INSTRUMENT_ACCESS_NOT_ALLOWED: "X Ads FUNDING_INSTRUMENT_ACCESS_NOT_ALLOWED. Check the selected user's billing permissions.",
+  ACCOUNT_LOCKED_OUT: "X Ads ACCOUNT_LOCKED_OUT. Check the advertising account status with X.",
+  CURRENT_USER_SUSPENDED: "X Ads CURRENT_USER_SUSPENDED. Check the selected user's status with X.",
+  UNAUTHORIZED_CLIENT_APPLICATION: "X Ads UNAUTHORIZED_CLIENT_APPLICATION. Verify Standard Ads API approval for this "
+    + "App. For a pre-approval token, regenerate the user token pair and use Apps → X → Update keys.",
+};
 
-function xAdsOperation(method: string, path: string): string {
-  return X_ADS_OPERATIONS.find(([verb, pattern]) => verb === method && pattern.test(path))?.[2] ?? "ads_other";
-}
+const X_ERROR_MESSAGES: Readonly<Record<number, string>> = {
+  401: "X rejected the OAuth 1.0a keys; check or regenerate your X Developer App keys",
+  402: "X rejected the request due to insufficient X Developer API credits",
+  403: "X refused this request (403); verify your X App has Read and write permissions set BEFORE generating the Access "
+    + "Token, and check API credits or plan access",
+  429: "X rate-limited this request; try again shortly",
+};
 
-function percentEncode(value: string): string {
-  return encodeURIComponent(value).replace(/[!'()*]/gu, (char) => `%${char.charCodeAt(0).toString(16).toUpperCase()}`);
-}
+const percentEncode = (value: string) =>
+  encodeURIComponent(value).replace(/[!'()*]/gu, (ch) => `%${ch.charCodeAt(0).toString(16).toUpperCase()}`);
 
-function randomNonce(): string {
-  const bytes = new Uint8Array(16);
-  crypto.getRandomValues(bytes);
-  return lowercaseHex(bytes);
-}
+const matchOp = (table: ReadonlyArray<readonly [string, RegExp, string]>, method: string, path: string, fallback: string) =>
+  table.find(([verb, pattern]) => verb === method && pattern.test(path))?.[2] ?? fallback;
 
-function bytesToBase64(bytes: Uint8Array): string {
-  let binary = "";
-  for (let i = 0; i < bytes.byteLength; i++) binary += String.fromCharCode(bytes[i]!);
-  return btoa(binary);
-}
-
-/** RFC 5849 OAuth 1.0a HMAC-SHA1 Authorization header for JSON and query-parameter X API v2 requests. */
 export async function xOAuth1Header(
   credentials: XOAuth1Credentials,
   method: string,
@@ -65,42 +62,31 @@ export async function xOAuth1Header(
   options?: { nonce?: string; timestamp?: string },
 ): Promise<string> {
   const parsed = new URL(fullUrl);
-  const baseUrl = `${parsed.origin}${parsed.pathname}`;
+  const nonceBytes = new Uint8Array(16);
+  if (!options?.nonce) crypto.getRandomValues(nonceBytes);
   const oauthParams: Record<string, string> = {
     oauth_consumer_key: credentials.apiKey,
-    oauth_nonce: options?.nonce ?? randomNonce(),
+    oauth_nonce: options?.nonce ?? lowercaseHex(nonceBytes),
     oauth_signature_method: "HMAC-SHA1",
     oauth_timestamp: options?.timestamp ?? String(Math.floor(Date.now() / 1000)),
     oauth_token: credentials.accessToken,
     oauth_version: "1.0",
   };
-  const collected: Array<[string, string]> = [];
-  for (const [key, value] of parsed.searchParams.entries()) {
-    collected.push([percentEncode(key), percentEncode(value)]);
-  }
-  for (const [key, value] of Object.entries(oauthParams)) {
-    collected.push([percentEncode(key), percentEncode(value)]);
-  }
-  collected.sort((a, b) => (a[0] < b[0] ? -1 : a[0] > b[0] ? 1 : a[1] < b[1] ? -1 : a[1] > b[1] ? 1 : 0));
-  const paramString = collected.map(([key, value]) => `${key}=${value}`).join("&");
-  const baseString = `${method.toUpperCase()}&${percentEncode(baseUrl)}&${percentEncode(paramString)}`;
+  const cmp = (a: string, b: string) => (a < b ? -1 : a > b ? 1 : 0);
+  const collected: Array<[string, string]> = [
+    ...[...parsed.searchParams.entries()].map(([k, v]): [string, string] => [percentEncode(k), percentEncode(v)]),
+    ...Object.entries(oauthParams).map(([k, v]): [string, string] => [percentEncode(k), percentEncode(v)]),
+  ].sort((a, b) => cmp(a[0], b[0]) || cmp(a[1], b[1]));
+  const baseString = `${method.toUpperCase()}&${percentEncode(`${parsed.origin}${parsed.pathname}`)}&${
+    percentEncode(collected.map(([k, v]) => `${k}=${v}`).join("&"))}`;
   const signingKey = `${percentEncode(credentials.apiSecret)}&${percentEncode(credentials.accessTokenSecret)}`;
-  const signatureBytes = await hmacBytes("SHA-1", signingKey, baseString);
+  const sigBytes = await hmacBytes("SHA-1", signingKey, baseString);
+  const signature = btoa(String.fromCharCode(...sigBytes));
   const headerParams: Array<[string, string]> = [
     ...Object.entries(oauthParams),
-    ["oauth_signature", bytesToBase64(signatureBytes)] as [string, string],
-  ].sort((a, b) => (a[0] < b[0] ? -1 : a[0] > b[0] ? 1 : 0));
-  return `OAuth ${headerParams.map(([key, value]) => `${percentEncode(key)}="${percentEncode(value)}"`).join(", ")}`;
-}
-
-function describeXError(status: number): string {
-  if (status === 401) return "X rejected the OAuth 1.0a keys; check or regenerate your X Developer App keys";
-  if (status === 402) return "X rejected the request due to insufficient X Developer API credits";
-  if (status === 403) {
-    return "X refused this request (403); verify your X App has Read and write permissions set BEFORE generating the Access Token, and check API credits or plan access";
-  }
-  if (status === 429) return "X rate-limited this request; try again shortly";
-  return "X rejected the request; check your X Developer App keys, API balance, and endpoint access";
+    ["oauth_signature", signature] as [string, string],
+  ].sort((a, b) => cmp(a[0], b[0]));
+  return `OAuth ${headerParams.map(([k, v]) => `${percentEncode(k)}="${percentEncode(v)}"`).join(", ")}`;
 }
 
 function describeXAdsError(status: number, code: unknown): string {
@@ -108,21 +94,8 @@ function describeXAdsError(status: number, code: unknown): string {
     return "X Ads API rejected the OAuth 1.0a keys (401); after X Ads API approval, regenerate your Access Token & Secret in X Developer Console and update Apps → X";
   }
   if (status === 403) {
-    // Only return fixed guidance. X error messages and unrecognized codes can contain private data.
-    switch (code) {
-      case "ACCOUNT_NOT_FOUND":
-        return "X Ads ACCOUNT_NOT_FOUND. Check the Ads account ID and the selected user's account access.";
-      case "FUNDING_INSTRUMENT_ACCESS_NOT_ALLOWED":
-        return "X Ads FUNDING_INSTRUMENT_ACCESS_NOT_ALLOWED. Check the selected user's billing permissions.";
-      case "ACCOUNT_LOCKED_OUT":
-        return "X Ads ACCOUNT_LOCKED_OUT. Check the advertising account status with X.";
-      case "CURRENT_USER_SUSPENDED":
-        return "X Ads CURRENT_USER_SUSPENDED. Check the selected user's status with X.";
-      case "UNAUTHORIZED_CLIENT_APPLICATION":
-        return "X Ads UNAUTHORIZED_CLIENT_APPLICATION. Verify Standard Ads API approval for this App. For a pre-approval token, regenerate the user token pair and use Apps → X → Update keys.";
-      default:
-        return "X Ads API refused this request. Check Standard Ads API approval, ad account access and whether the user token was generated after approval.";
-    }
+    return (typeof code === "string" && X_ADS_FORBIDDEN_MESSAGES[code]) ||
+      "X Ads API refused this request. Check Standard Ads API approval, ad account access and whether the user token was generated after approval.";
   }
   if (status === 429) return "X Ads API rate-limited this request; try again shortly";
   return "X Ads API rejected the request; check your Ad Account ID, date window (max 7 days for sync stats), and Ads API access";
@@ -144,10 +117,8 @@ async function signedXJson(
     let code: unknown;
     try {
       return await providerJson(fullUrl, {
-        ...init,
-        method,
-        headers: { ...init.headers, authorization },
-        describeError: payload => {
+        ...init, method, headers: { ...init.headers, authorization },
+        describeError: (payload) => {
           if (Array.isArray(payload.errors)) code = record(payload.errors[0]).code;
           return "X rejected the request";
         },
@@ -161,22 +132,18 @@ async function signedXJson(
   });
 }
 
-/**
- * Signed X API v2 call using the account's own BYO OAuth 1.0a Developer App keys.
- * Every call bills the user's own X Developer account; Hub meters only anonymous operation counts.
- */
-export function xProviderJson(path: string, credentials: XOAuth1Credentials,
-  init?: Parameters<typeof providerJson>[1], meter?: UpstreamMeter) {
-  return signedXJson("https://api.x.com", path, credentials, init, xOperation((init?.method ?? "GET").toUpperCase(), path), describeXError, meter);
+export function xProviderJson(path: string, credentials: XOAuth1Credentials, init?: Parameters<typeof providerJson>[1], meter?: UpstreamMeter) {
+  const op = matchOp(X_OPERATIONS, (init?.method ?? "GET").toUpperCase(), path, "other");
+  return signedXJson(
+    "https://api.x.com", path, credentials, init, op,
+    (status) => X_ERROR_MESSAGES[status] ?? "X rejected the request; check your X Developer App keys, API balance, and endpoint access",
+    meter,
+  );
 }
 
-/**
- * Signed X Ads API v12 read call using the account's own BYO OAuth 1.0a Developer App keys.
- * Targets `https://ads-api.x.com` without mutating ordinary X posting account state on Ads 401/403.
- */
-export function xAdsProviderJson(path: string, credentials: XOAuth1Credentials,
-  init?: Parameters<typeof providerJson>[1], meter?: UpstreamMeter) {
-  return signedXJson("https://ads-api.x.com", path, credentials, init, xAdsOperation((init?.method ?? "GET").toUpperCase(), path), describeXAdsError, meter);
+export function xAdsProviderJson(path: string, credentials: XOAuth1Credentials, init?: Parameters<typeof providerJson>[1], meter?: UpstreamMeter) {
+  const op = matchOp(X_ADS_OPERATIONS, (init?.method ?? "GET").toUpperCase(), path, "ads_other");
+  return signedXJson("https://ads-api.x.com", path, credentials, init, op, describeXAdsError, meter);
 }
 
 export async function verifyXCredentials(

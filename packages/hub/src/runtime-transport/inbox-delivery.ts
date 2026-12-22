@@ -1,10 +1,17 @@
-import { AGENT_INBOX_INSTRUCTIONS, isQuestionnaireAnswerMetadata, plainRecord, QUESTIONNAIRE_ANSWER_WAKE_KIND,
-  type AgentInstructionKind, type MessageSender } from "@xmatrix/protocol";
+import {
+  AGENT_INBOX_INSTRUCTIONS,
+  QUESTIONNAIRE_ANSWER_WAKE_KIND,
+  isQuestionnaireAnswerMetadata,
+  plainRecord,
+  type AgentInstructionKind,
+  type MessageSender,
+} from "@xmatrix/protocol";
 import {
   AGENT_INBOX_DOCUMENT_COMMENT_CAPABILITY,
   AGENT_INBOX_FRAME_CAPABILITY,
   type AgentInstanceServerMessage,
 } from "@xmatrix/protocol/connections/agent-instance";
+import { omitUndefined } from "./relay-socket-port-shared";
 
 type InboxFrame = Extract<AgentInstanceServerMessage, { type: "agent_inbox_wake" }>;
 const system: MessageSender = { kind: "system", label: "xMatrix", userId: "", email: "" };
@@ -12,29 +19,27 @@ const system: MessageSender = { kind: "system", label: "xMatrix", userId: "", em
 function documentCommentSender(raw: unknown): MessageSender {
   const from = plainRecord(raw);
   if (!from || typeof from.label !== "string" || !from.label.trim()) return system;
-  const kind = from.kind === "user" || from.kind === "agent" || from.kind === "app" || from.kind === "system"
-    ? from.kind
-    : "system";
-  return {
-    kind,
-    label: from.label,
+  const kind = from.kind === "user" || from.kind === "agent" || from.kind === "app" || from.kind === "system" ? from.kind : "system";
+  return omitUndefined({
+    kind, label: from.label,
     userId: typeof from.userId === "string" ? from.userId : "",
     email: typeof from.email === "string" ? from.email : "",
-    ...(typeof from.identityId === "string" ? { identityId: from.identityId } : {}),
-    ...(typeof from.instanceId === "string" ? { instanceId: from.instanceId } : {}),
-  };
+    identityId: typeof from.identityId === "string" ? from.identityId : undefined,
+    instanceId: typeof from.instanceId === "string" ? from.instanceId : undefined,
+  });
 }
 
-/** Sockets advertising only agent_inbox_frame understand answers only.
- * All compatibility translation happens here, after the durable commit. */
-export function inboxDelivery(wake: InboxFrame, capabilities?: readonly string[],
+export function inboxDelivery(
+  wake: InboxFrame,
+  capabilities?: readonly string[],
   recipient?: { run: { runId: string; instanceId: string }; principal: { ownerUserId: string } },
 ): AgentInstanceServerMessage | undefined {
   const { channelId, inboxId: messageId, payload, wakeKind } = wake;
   if (wakeKind === QUESTIONNAIRE_ANSWER_WAKE_KIND && isQuestionnaireAnswerMetadata(payload)) {
     if (capabilities?.includes(AGENT_INBOX_FRAME_CAPABILITY)) return wake;
     return {
-      type: "channel_message_received", ackRequired: true,
+      type: "channel_message_received",
+      ackRequired: true,
       message: { channelId, messageId, from: system, body: "", metadata: payload, sentAt: new Date().toISOString() },
     };
   }
@@ -43,8 +48,6 @@ export function inboxDelivery(wake: InboxFrame, capabilities?: readonly string[]
   const { body, sentAt } = payload;
   const metadata = plainRecord(payload.metadata);
   if (!metadata || typeof body !== "string" || typeof sentAt !== "string") return undefined;
-  // Reconnection may bind a successor Run to the same Instance. A retry
-  // permit only belongs to the original Run, including on the legacy wire.
   if (wakeKind === "capacity-retry") {
     const retry = plainRecord(metadata.xmatrixTurnRetry);
     if (!recipient || !retry || retry.runId !== recipient.run.runId || retry.instanceId !== recipient.run.instanceId ||
@@ -67,40 +70,34 @@ export function inboxDelivery(wake: InboxFrame, capabilities?: readonly string[]
       ...(interruptRequested ? { interruptRequested: true } : {}),
       ...(steerAllowed ? { steerAllowed: true } : {}),
       prompt: body,
-      message: {
-        channelId,
-        messageId,
-        from,
-        body,
-        sentAt,
-        metadata,
-        ...(wake.sourceBlockId ? { replyToMessageId: wake.sourceBlockId } : {}),
-      },
+      message: { channelId, messageId, from, body, sentAt, metadata, ...(wake.sourceBlockId ? { replyToMessageId: wake.sourceBlockId } : {}) },
     };
   }
   const app = plainRecord(metadata.xmatrixConnectorReceiptWake);
-  const from: MessageSender = app
-    ? { ...system, kind: "app", label: String(app.appName), identityId: `app:${app.appId}` } : system;
+  const from: MessageSender = app ? { ...system, kind: "app", label: String(app.appName), identityId: `app:${app.appId}` } : system;
   const control = kinds[wakeKind as AgentInstructionKind] === "control";
   const interruptRequested = !app && kinds[wakeKind as AgentInstructionKind] === "work";
   if (capabilities?.includes(capability)) return { ...wake, payload: { ...payload, from, interruptRequested } };
-
-  // Old Rust control decoders require a positive value to recognize Hub
-  // instructions. This constant exists only on that socket; the reserved
-  // id routes its ack to the inbox before any cursor or sequence handling.
   return {
-    type: "channel_message_received", ackRequired: true, interruptRequested, steerAllowed: interruptRequested,
+    type: "channel_message_received",
+    ackRequired: true,
+    interruptRequested,
+    steerAllowed: interruptRequested,
     ...(control ? { deliveryIntent: "context" as const } : {}),
     prompt: `xMatrix ${from.label} [${wakeKind}]: ${body}`,
-    message: { channelId, messageId, from, body, sentAt, metadata,
+    message: {
+      channelId, messageId, from, body, sentAt, metadata,
       ...(control ? { sequence: 1 } : {}),
-      ...(wake.sourceBlockId ? { replyToMessageId: wake.sourceBlockId } : {}) },
+      ...(wake.sourceBlockId ? { replyToMessageId: wake.sourceBlockId } : {}),
+    },
   };
 }
 
 export function legacyInboxAck(message: { messageId: string; sequence?: number }): boolean {
   return typeof message.messageId === "string" && (
     message.messageId.startsWith(AGENT_INBOX_INSTRUCTIONS.idPrefix) ||
-    (message.sequence === undefined && (message.messageId.startsWith(`${QUESTIONNAIRE_ANSWER_WAKE_KIND}:`) ||
-      message.messageId.startsWith("norn-harness-answer:"))));
+    (message.sequence === undefined && (
+      message.messageId.startsWith(`${QUESTIONNAIRE_ANSWER_WAKE_KIND}:`) ||
+      message.messageId.startsWith("norn-harness-answer:")
+    )));
 }

@@ -41,19 +41,9 @@ function failureClass(error: unknown): string | undefined {
   return classified.length ? classified.join(":") : undefined;
 }
 
-/**
- * Provider rate limits and transient upstream outages (XMATRIX-HUB-8Z), plus
- * Channel append outages whose database/conflict diagnostic was already
- * captured by `postgresMessageFailure` (XMATRIX-HUB-JK / HUB-7G): the durable
- * drain already finishes `retry`, so CaptureConsole must not open a duplicate
- * Hub issue. Auth refusals and unreported Hub-side failures stay errors.
- */
-function warnOnlyDrainFailure(error: unknown): boolean {
-  if (error instanceof ProviderRequestError) {
-    return error.status === 429 || error.status === 502 || error.status === 503 || error.status === 504;
-  }
-  return error instanceof ConnectorChannelDeliveryError && error.alreadyReported;
-}
+const warnOnlyDrainFailure = (error: unknown): boolean =>
+  (error instanceof ProviderRequestError && [429, 502, 503, 504].includes(error.status))
+  || (error instanceof ConnectorChannelDeliveryError && error.alreadyReported);
 
 /** Bounded, durable claim. Both post-commit wake and minute recovery use this same primary App owner. */
 export async function drainSentryEvents(env: Env, dependencies: SentryDrainDependencies = defaults): Promise<void> {
@@ -61,38 +51,40 @@ export async function drainSentryEvents(env: Env, dependencies: SentryDrainDepen
   if (!client) return;
   const receipts = dependencies.receipts(env);
   const jobs = await receipts.claim({ requestId: crypto.randomUUID(), appClientId: client.clientId, appUuid: client.appUuid });
-  // A refresh replaces the installation's only token, so parallel jobs share one refresh per Space.
   const refreshes = new Map<string, ReturnType<typeof connectionCredentials>>();
-  const shared: SentryDrainDependencies = { ...dependencies, refresh: (refreshEnv, spaceId, providerId) => {
-    if (!refreshes.has(spaceId)) refreshes.set(spaceId, dependencies.refresh(refreshEnv, spaceId, providerId));
-    return refreshes.get(spaceId)!;
-  } };
+  const shared: SentryDrainDependencies = {
+    ...dependencies,
+    refresh: (refreshEnv, spaceId, providerId) => {
+      if (!refreshes.has(spaceId)) refreshes.set(spaceId, dependencies.refresh(refreshEnv, spaceId, providerId));
+      return refreshes.get(spaceId)!;
+    },
+  };
   await Promise.all(jobs.map(async job => {
     let outcome: "done" | "obsolete" | "retry" = "retry";
     const progress: { stage: DrainStage } = { stage: "binding" };
     try {
       outcome = await deliverSentryJob(env, job, shared, progress) ? "done" : "obsolete";
     } catch (error) {
-      // Never log provider error strings, private responses, identities or credentials.
       const classified = failureClass(error);
-      const facts = { stage: progress.stage,
-        ...(classified ? { errorClass: classified } : {}),
+      const facts = {
+        stage: progress.stage, ...(classified ? { errorClass: classified } : {}),
         ...(error instanceof ProviderRequestError && Number.isInteger(error.status) && error.status >= 100 && error.status <= 599
           ? { providerStatus: error.status } : {}),
         ...(error instanceof ConnectorChannelDeliveryError && error.channelStatus !== undefined
-          ? { channelStatus: error.channelStatus } : {}) };
+          ? { channelStatus: error.channelStatus } : {}),
+      };
       (warnOnlyDrainFailure(error) ? console.warn : console.error)("Sentry event attempt failed", facts);
     }
     await receipts.finish({ ...job, requestId: crypto.randomUUID(), outcome });
   }));
 }
 
-async function deliverSentryJob(env: Env, job: SentryEventJob, dependencies: SentryDrainDependencies,
-  progress: { stage: DrainStage }): Promise<boolean> {
+async function deliverSentryJob(
+  env: Env, job: SentryEventJob, dependencies: SentryDrainDependencies, progress: { stage: DrainStage },
+): Promise<boolean> {
   const receipts = dependencies.receipts(env);
   const current = () => receipts.current({ ...job, requestId: crypto.randomUUID() });
   if (!await current()) return false;
-  // A refresh persists its complete rotated pair. It cannot create a new grant generation.
   progress.stage = "refresh";
   await dependencies.refresh(env, job.spaceId, "sentry");
   progress.stage = "binding";
@@ -108,50 +100,49 @@ async function deliverSentryJob(env: Env, job: SentryEventJob, dependencies: Sen
   if (fields.oauthClientId !== job.appClientId || fields.oauthAppUuid !== job.appUuid || fields.oauthInstallationId !== job.installationId) return false;
   progress.stage = "installation";
   await dependencies.verify(fields);
-  const identity = job.identity;
-  if ((identity.organizationId && identity.organizationId !== fields.oauthOrganizationId) ||
-      (identity.organizationSlug && identity.organizationSlug !== fields.oauthOrganization)) return false;
+  const identity = job.identity, org = fields.oauthOrganization!;
+  if ((identity.organizationId && identity.organizationId !== fields.oauthOrganizationId)
+    || (identity.organizationSlug && identity.organizationSlug !== org)) return false;
   const projects = identity.projects ?? [identity.projectSlug!];
-  // Current installed token must prove each named project in the verified organization.
-  // URLs are built from typed references; no signed or unsigned payload URL is fetched.
   for (const slug of projects) {
     progress.stage = "project";
-    const project = await dependencies.request(`https://sentry.io/api/0/projects/${encodeURIComponent(fields.oauthOrganization!)}/${encodeURIComponent(slug)}/`,
-      { headers: { authorization: `Bearer ${fields.oauthToken}` } });
+    const project = await dependencies.request(
+      `https://sentry.io/api/0/projects/${encodeURIComponent(org)}/${encodeURIComponent(slug)}/`,
+      { headers: { authorization: `Bearer ${fields.oauthToken}` } },
+    );
     const organization = record(project.organization);
-    if (project.slug !== slug || String(organization.id) !== fields.oauthOrganizationId ||
-        organization.slug !== fields.oauthOrganization || (identity.projectId && String(project.id) !== identity.projectId)) return false;
+    if (project.slug !== slug || String(organization.id) !== fields.oauthOrganizationId || organization.slug !== org
+      || (identity.projectId && String(project.id) !== identity.projectId)) return false;
   }
-  for (const slug of projects) {
+  const checkVersion = async (err: string) => {
     progress.stage = "binding";
-    const fresh = await current();
+    const live = await current();
+    if (!live) return undefined;
+    if (live.credentialVersion !== resolved.version) throw new Error(err);
+    return live;
+  };
+  const feature = identity.kind === "issue" ? ISSUE_FEATURES[identity.action]! : "alert";
+  const subject = `${identity.kind === "issue" ? "Issue" : identity.kind === "event_alert" ? "Event alert" : "Metric alert"} ${identity.objectId}`;
+  const url = `https://sentry.io/organizations/${org}/${identity.kind === "issue" ? `issues/${identity.objectId}/`
+    : identity.kind === "event_alert" ? `issues/?project=${identity.projectId}&query=${identity.objectId}` : "alerts/"}`;
+  for (const slug of projects) {
+    const fresh = await checkVersion("Sentry credentials changed during provider proof");
     if (!fresh) return false;
-    // Provider proof used exactly this token version. A concurrent rotation retries before effects.
-    if (fresh.credentialVersion !== resolved.version) throw new Error("Sentry credentials changed during provider proof");
-    const feature = identity.kind === "issue" ? ISSUE_FEATURES[identity.action]! : "alert";
-    const subject = identity.kind === "issue" ? `Issue ${identity.objectId}` : identity.kind === "event_alert" ?
-      `Event alert ${identity.objectId}` : `Metric alert ${identity.objectId}`;
-    const url = identity.kind === "issue" ? `https://sentry.io/organizations/${fields.oauthOrganization}/issues/${identity.objectId}/` :
-      identity.kind === "event_alert" ? `https://sentry.io/organizations/${fields.oauthOrganization}/issues/?project=${identity.projectId}&query=${identity.objectId}` :
-        `https://sentry.io/organizations/${fields.oauthOrganization}/alerts/`;
-    const event = connectorEvent({ eventId: await sha256Hex(`${job.deliveryDigest}:${slug}`),
-      factKey: `${identity.kind}:${identity.objectId}`, sourceRef: `sentry:${slug}`,
-      feature, summary: `${subject} ${identity.action}`, provider: `Sentry · ${slug}`, title: `${subject} ${identity.action}`, url });
+    const event = connectorEvent({
+      eventId: await sha256Hex(`${job.deliveryDigest}:${slug}`), factKey: `${identity.kind}:${identity.objectId}`,
+      sourceRef: `sentry:${slug}`, feature, summary: `${subject} ${identity.action}`,
+      provider: `Sentry · ${slug}`, title: `${subject} ${identity.action}`, url,
+    });
     const append: typeof dispatchProductMessageAppend = async (...args) => {
       const live = await current();
-      if (!live || live.credentialVersion !== resolved.version) return new Response(null, { status: 503 });
-      return dependencies.append(...args);
+      return !live || live.credentialVersion !== resolved.version ? new Response(null, { status: 503 }) : dependencies.append(...args);
     };
     progress.stage = "channel";
     await deliverEvent(env, dependencies.apps(env), append, "sentry", job.connectionId, event, {
       providerId: "sentry", appClientId: job.appClientId, installationId: job.installationId,
-      credentialVersion: fresh.credentialVersion, grantGeneration: job.grantGeneration });
-    progress.stage = "binding";
-    const eventGrant = await current();
-    if (!eventGrant) return false;
-    if (eventGrant.credentialVersion !== resolved.version) throw new Error("Sentry credentials changed before event delivery");
-    // Per-program Norn failures are isolated inside occurNornEvent; an ingress failure
-    // before obligations are persisted remains retryable by Sentry's durable drain.
+      credentialVersion: fresh.credentialVersion, grantGeneration: job.grantGeneration,
+    });
+    if (!await checkVersion("Sentry credentials changed before event delivery")) return false;
     progress.stage = "automation";
     await dependencies.events(env, { spaceId: job.spaceId, provider: "sentry", event });
   }

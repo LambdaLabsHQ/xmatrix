@@ -8,18 +8,15 @@ import {
 } from "#mbt/domain_policies";
 import {
   decodeChannelSnapshot,
-  encodeChannelSnapshot,
   emptyChannelPresence,
+  encodeChannelSnapshot,
   reduceChannelPresence,
   type ChannelMemberPresence,
   type HumanPresence,
   type SerializedChannel,
 } from "@xmatrix/protocol";
+import { omitUndefined } from "./relay-socket-port-shared";
 
-/**
- * Process-memory Human presence snapshot for RelayRuntime product sockets.
- * Product authority stays in Authority; this only describes live authenticated sessions.
- */
 export interface LiveHumanSessionSnapshot {
   userId: string;
   email?: string;
@@ -27,19 +24,13 @@ export interface LiveHumanSessionSnapshot {
   avatarUrl?: string;
   lastSeenAt: string;
   focusedChannelId: string | null;
-  /** Room-parity device instance for memberPresence.instances */
   deviceClient?: string;
   deviceLabel?: string;
   platform?: string;
 }
 
 export interface LiveHumanSessionSource {
-  user: {
-    id: string;
-    email?: string;
-    name?: string;
-    avatarUrl?: string;
-  };
+  user: { id: string; email?: string; name?: string; avatarUrl?: string };
   lastSeenAt: string;
   focusedChannelId: string | null;
   deviceClient?: string;
@@ -47,59 +38,39 @@ export interface LiveHumanSessionSource {
   platform?: string;
 }
 
-export type OpenChannelHumanMemberIdsBySpace = Readonly<
-  Record<string, readonly string[]>
->;
+export type OpenChannelHumanMemberIdsBySpace = Readonly<Record<string, readonly string[]>>;
 
-export function liveHumanSessionSnapshots(
-  sessions: Iterable<LiveHumanSessionSource>,
-): LiveHumanSessionSnapshot[] {
-  return Array.from(sessions, (session) => ({
-    userId: session.user.id,
-    ...(session.user.email ? { email: session.user.email } : {}),
-    ...(session.user.name ? { name: session.user.name } : {}),
-    ...(session.user.avatarUrl ? { avatarUrl: session.user.avatarUrl } : {}),
-    lastSeenAt: session.lastSeenAt,
-    focusedChannelId: session.focusedChannelId,
-    ...(session.deviceClient ? { deviceClient: session.deviceClient } : {}),
-    ...(session.deviceLabel ? { deviceLabel: session.deviceLabel } : {}),
-    ...(session.platform ? { platform: session.platform } : {}),
+export function liveHumanSessionSnapshots(sessions: Iterable<LiveHumanSessionSource>): LiveHumanSessionSnapshot[] {
+  return Array.from(sessions, (s) => omitUndefined({
+    userId: s.user.id,
+    email: s.user.email || undefined,
+    name: s.user.name || undefined,
+    avatarUrl: s.user.avatarUrl || undefined,
+    lastSeenAt: s.lastSeenAt,
+    focusedChannelId: s.focusedChannelId,
+    deviceClient: s.deviceClient || undefined,
+    deviceLabel: s.deviceLabel || undefined,
+    platform: s.platform || undefined,
   }));
 }
 
 function toMbtSessions(sessions: readonly LiveHumanSessionSnapshot[]): MbtLiveHumanSession[] {
-  return sessions.map((s) => ({
-    userId: s.userId,
-    email: s.email,
-    name: s.name,
-    avatarUrl: s.avatarUrl,
-    lastSeenAt: s.lastSeenAt,
-    focusedChannelId: s.focusedChannelId ?? undefined,
-    deviceClient: s.deviceClient,
-    deviceLabel: s.deviceLabel,
-    platform: s.platform,
-  }));
+  return sessions.map((s) => ({ ...s, focusedChannelId: s.focusedChannelId ?? undefined }));
 }
 
 function toHumanPresence(entry: MbtHumanMemberPresence): HumanPresence {
-  const devices = entry.devices.map((d) => ({
-    id: d.id,
+  return omitUndefined({
     status: "online" as const,
-    label: d.label,
-    hostName: d.hostName,
-    connectedAt: d.connectedAt,
-    lastSeenAt: d.lastSeenAt,
-    ...(d.platform !== undefined ? { platform: d.platform } : {}),
-  }));
-  return {
-    status: "online",
     focused: entry.focused,
-    ...(entry.label !== undefined ? { label: entry.label } : {}),
-    ...(entry.email !== undefined ? { email: entry.email } : {}),
-    ...(entry.avatarUrl !== undefined ? { avatarUrl: entry.avatarUrl } : {}),
-    ...(entry.lastSeenAt !== undefined ? { lastSeenAt: entry.lastSeenAt } : {}),
-    devices,
-  };
+    label: entry.label,
+    email: entry.email,
+    avatarUrl: entry.avatarUrl,
+    lastSeenAt: entry.lastSeenAt,
+    devices: entry.devices.map((d) => omitUndefined({
+      id: d.id, status: "online" as const, label: d.label, hostName: d.hostName,
+      connectedAt: d.connectedAt, lastSeenAt: d.lastSeenAt, platform: d.platform,
+    })),
+  });
 }
 
 export function buildHumanMemberPresenceForChannel(
@@ -107,13 +78,8 @@ export function buildHumanMemberPresenceForChannel(
   sessions: readonly LiveHumanSessionSnapshot[],
   channelId: string,
 ): ReadonlyMap<string, HumanPresence> {
-  const entries = mbtBuildHumanMemberPresenceForChannel(
-    visibleHumanMemberIds,
-    toMbtSessions(sessions),
-    channelId,
-  );
   const presence = new Map<string, HumanPresence>();
-  for (const entry of entries) {
+  for (const entry of mbtBuildHumanMemberPresenceForChannel(visibleHumanMemberIds, toMbtSessions(sessions), channelId)) {
     presence.set(entry.memberId, toHumanPresence(entry));
   }
   return presence;
@@ -124,42 +90,27 @@ function isCanonicalAgentMemberPresence(channel: SerializedChannel): boolean {
   const presence = channel.memberPresence;
   if (!presence || typeof presence !== "object" || Array.isArray(presence)) return false;
   for (const [key, entry] of Object.entries(presence)) {
-    if (!entry || entry.kind !== "agent") return false;
-    if (!Array.isArray(entry.instances) || entry.instances.length !== 1) return false;
+    if (!entry || entry.kind !== "agent" || !Array.isArray(entry.instances) || entry.instances.length !== 1) return false;
     const instance = entry.instances[0];
     if (!instance || typeof instance.id !== "string" || instance.id.trim() !== key) return false;
     if ((instance as { channelId?: unknown }).channelId !== channel.id) return false;
-    if (
-      (entry.usage?.quotaSource === "provider_api" || entry.usage?.quotaState) &&
-      entry.usage !== instance.usage
-    ) {
-      return false;
-    }
+    if ((entry.usage?.quotaSource === "provider_api" || entry.usage?.quotaState) && entry.usage !== instance.usage) return false;
   }
   return true;
 }
 
-/**
- * Reuse one session index and pre-encoded live Human entries across a catalog
- * read. Canonical Postgres-serialized Channels merge live Humans without
- * decoding and cloning every Agent Instance; legacy shapes keep the full codec.
- */
 export function createChannelHumanPresenceOverlayer(
   sessions: readonly LiveHumanSessionSnapshot[],
   openChannelHumanMemberIdsBySpace: OpenChannelHumanMemberIdsBySpace,
 ): (channel: unknown) => unknown {
-  const indexed = buildEncodedHumanPresenceIndex(toMbtSessions(sessions));
-  const encodedByUserId = new Map<
-    string,
-    {
-      memberId: string;
-      focusedChannelIds: Set<string>;
-      focusedEntry: ChannelMemberPresence;
-      unfocusedEntry: ChannelMemberPresence;
-    }
-  >();
+  const encodedByUserId = new Map<string, {
+    memberId: string;
+    focusedChannelIds: Set<string>;
+    focusedEntry: ChannelMemberPresence;
+    unfocusedEntry: ChannelMemberPresence;
+  }>();
   const onlineUserIds: string[] = [];
-  for (const entry of indexed) {
+  for (const entry of buildEncodedHumanPresenceIndex(toMbtSessions(sessions))) {
     const { devices, focused: _f, ...base } = toHumanPresence(entry);
     const instances = devices.map((device) => ({ ...device }));
     onlineUserIds.push(entry.userId);
@@ -176,10 +127,7 @@ export function createChannelHumanPresenceOverlayer(
     if (channel.mode === "open") {
       let cached = openOnlineUsersBySpace.get(channel.spaceId);
       if (!cached) {
-        cached = filterOnlineHumanUserIds(
-          openChannelHumanMemberIdsBySpace[channel.spaceId] || [],
-          onlineUserIds,
-        );
+        cached = filterOnlineHumanUserIds(openChannelHumanMemberIdsBySpace[channel.spaceId] || [], onlineUserIds);
         openOnlineUsersBySpace.set(channel.spaceId, cached);
       }
       return cached;
@@ -191,20 +139,14 @@ export function createChannelHumanPresenceOverlayer(
     if (!candidate || typeof candidate !== "object" || Array.isArray(candidate)) return candidate;
     const channel = candidate as SerializedChannel;
     if (!isCanonicalAgentMemberPresence(channel)) {
-      return overlayHumanPresenceOnChannel(
-        channel,
-        sessions,
-        humanMemberIdsForChannel(channel, openChannelHumanMemberIdsBySpace),
-      );
+      return overlayHumanPresenceOnChannel(channel, sessions, humanMemberIdsForChannel(channel, openChannelHumanMemberIdsBySpace));
     }
     const onlineUsers = onlineUsersForChannel(channel);
     if (onlineUsers.length === 0) return channel;
     const memberPresence: Record<string, ChannelMemberPresence> = {};
     for (const userId of onlineUsers) {
       const cached = encodedByUserId.get(userId)!;
-      memberPresence[cached.memberId] = cached.focusedChannelIds.has(channel.id)
-        ? cached.focusedEntry
-        : cached.unfocusedEntry;
+      memberPresence[cached.memberId] = cached.focusedChannelIds.has(channel.id) ? cached.focusedEntry : cached.unfocusedEntry;
     }
     Object.assign(memberPresence, channel.memberPresence);
     return { ...channel, memberPresence };
@@ -229,46 +171,18 @@ export function overlayHumanPresenceOnChannel(
   sessions: readonly LiveHumanSessionSnapshot[],
   humanMemberIds: readonly string[],
 ): SerializedChannel {
-  const humanPresence = buildHumanMemberPresenceForChannel(
-    humanMemberIds,
-    sessions,
-    channel.id,
-  );
   const snapshot = decodeChannelSnapshot(channel);
-  const presence = reduceChannelPresence(snapshot.presence ?? emptyChannelPresence(channel.id),
-    { type: "humans", humans: humanPresence });
+  const presence = reduceChannelPresence(snapshot.presence ?? emptyChannelPresence(channel.id), {
+    type: "humans",
+    humans: buildHumanMemberPresenceForChannel(humanMemberIds, sessions, channel.id),
+  });
   return encodeChannelSnapshot({ ...snapshot, presence });
 }
 
-/**
- * A presence update is shared with every authorized Human in the Channel.
- * `get-channel` is necessarily read as one concrete Human, so its result also
- * carries that reader's private projection. Never let those fields hitch a
- * ride on the shared update: clients merge-preserve their own copy when the
- * partial payload omits them.
- *
- * Nor does it say what was said: the last message, the count and the history
- * head move only with the message frames themselves. Read here they could
- * reach a client before the message did, and its list showed a message its
- * conversation had not received yet (as Telegram does, a chat's last message
- * is only ever the newest message the client holds).
- *
- * Nor does it say where the Channel's people are. Each person's live state
- * belongs to their own Runtime cell; the cell publishing this knows its
- * Agents, so the update speaks for them alone (`presenceCoverage`), and a
- * reader keeps the people it knows.
- */
-export function channelForSharedPresenceFanout(
-  channel: SerializedChannel,
-): SerializedChannel {
+export function channelForSharedPresenceFanout(channel: SerializedChannel): SerializedChannel {
   const {
-    attention: _viewerAttention,
-    readSequence: _viewerReadSequence,
-    lastMessage: _lastMessage,
-    messageCount: _messageCount,
-    historyHeadSequence: _historyHeadSequence,
-    memberPresence,
-    ...shared
+    attention: _a, readSequence: _r, lastMessage: _l, messageCount: _m, historyHeadSequence: _h,
+    memberPresence, ...shared
   } = channel;
   if (!memberPresence) return shared;
   const agents = Object.fromEntries(Object.entries(memberPresence).filter(([, value]) => value.kind !== "user"));

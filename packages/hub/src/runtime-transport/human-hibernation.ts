@@ -1,16 +1,15 @@
 import type { HumanRuntimeSession } from "./human-port";
 import { inferClientReleaseChannel, normalizeClientPlatform } from "@xmatrix/protocol";
 import {
-  hibernationBoundedJson,
-  hibernationClientVersions,
   hibernationBoundedString,
-  hibernationHasExactKeys,
+  hibernationClientVersions,
   hibernationHasOnlyKeys,
   hibernationRecord,
   hibernationValidDate,
-  hibernationValidExpiry,
-  nextRuntimeHibernationExpiry,
+  parseHibernationEnvelope,
+  serializeHibernationEnvelope,
 } from "./hibernation-bounds";
+import { isPositiveSafeInt, omitUndefined } from "./relay-socket-port-shared";
 
 export interface HumanHibernationAttachment {
   version: 1;
@@ -19,76 +18,68 @@ export interface HumanHibernationAttachment {
   session: HumanRuntimeSession;
 }
 
+const HUMAN_BOOL_FLAGS = [
+  "presenceDigest", "presenceCoverage", "instanceRecords", "browserRead",
+  "instanceLive", "workingPresence", "workingPresenceCharSpan", "liveBlockDraft", "blockStream",
+] as const;
+
+const HUMAN_SESSION_KEYS = [
+  "user", "connectedAt", "lastSeenAt", "focusedChannelId",
+  "deviceClient", "deviceLabel", "platform", "clientVersion", "releaseChannel", "clientProtocolVersion",
+  ...HUMAN_BOOL_FLAGS,
+] as const;
+
 export function serializeHumanHibernationAttachment(
   session: Readonly<HumanRuntimeSession>,
 ): HumanHibernationAttachment {
-  const parsed = parseHumanHibernationAttachment({ version: 1, domain: "human",
-    expiresAt: nextRuntimeHibernationExpiry(), session });
-  if (!parsed) throw new Error("Human session cannot be serialized as a bounded hibernation attachment");
-  return parsed;
+  return serializeHibernationEnvelope("human", session, parseHumanHibernationAttachment, "Human");
 }
 
 export function parseHumanHibernationAttachment(value: unknown): HumanHibernationAttachment | undefined {
-  if (!hibernationRecord(value) || !hibernationHasExactKeys(value, ["version", "domain", "expiresAt", "session"]) ||
-      value.version !== 1 || value.domain !== "human" || !hibernationValidExpiry(value.expiresAt) || !hibernationBoundedJson(value)) return undefined;
-  const session = value.session;
-  if (!hibernationRecord(session) ||
-      !hibernationHasOnlyKeys(session, [
-        "user", "connectedAt", "lastSeenAt", "focusedChannelId",
-        "deviceClient", "deviceLabel", "platform", "clientVersion", "releaseChannel", "clientProtocolVersion", "presenceDigest",
-        "presenceCoverage", "instanceRecords", "browserRead", "instanceLive", "workingPresence", "workingPresenceCharSpan", "liveBlockDraft", "blockStream",
-      ]) ||
+  const envelope = parseHibernationEnvelope(value, "human");
+  if (!envelope) return undefined;
+  const { expiresAt, session } = envelope;
+  const platform = session.platform !== undefined ? normalizeClientPlatform(session.platform) : undefined;
+  const releaseChannel = session.releaseChannel !== undefined
+    ? inferClientReleaseChannel(undefined, session.releaseChannel)
+    : undefined;
+  if (!hibernationHasOnlyKeys(session, HUMAN_SESSION_KEYS) ||
       !hibernationValidDate(session.connectedAt) || !hibernationValidDate(session.lastSeenAt) ||
       !(session.focusedChannelId === null || hibernationBoundedString(session.focusedChannelId)) ||
       !(session.deviceClient === undefined || hibernationBoundedString(session.deviceClient)) ||
       !(session.deviceLabel === undefined || hibernationBoundedString(session.deviceLabel)) ||
-      !(session.platform === undefined || normalizeClientPlatform(session.platform) !== undefined) ||
+      (session.platform !== undefined && platform === undefined) ||
       !(session.clientVersion === undefined || hibernationBoundedString(session.clientVersion, 64)) ||
-      !(session.releaseChannel === undefined || inferClientReleaseChannel(undefined, session.releaseChannel) !== undefined) ||
-      !(session.clientProtocolVersion === undefined ||
-        (Number.isSafeInteger(session.clientProtocolVersion) && (session.clientProtocolVersion as number) > 0)) ||
-      !(session.presenceDigest === undefined || session.presenceDigest === true) ||
-      !(session.presenceCoverage === undefined || session.presenceCoverage === true) ||
-      !(session.instanceRecords === undefined || session.instanceRecords === true) ||
-      !(session.browserRead === undefined || session.browserRead === true) ||
-      !(session.instanceLive === undefined || session.instanceLive === true) ||
-      !(session.workingPresence === undefined || session.workingPresence === true) ||
-      !(session.workingPresenceCharSpan === undefined || session.workingPresenceCharSpan === true) ||
-      !(session.liveBlockDraft === undefined || session.liveBlockDraft === true) ||
-      !(session.blockStream === undefined || session.blockStream === true)) {
+      (session.releaseChannel !== undefined && releaseChannel === undefined) ||
+      !(session.clientProtocolVersion === undefined || isPositiveSafeInt(session.clientProtocolVersion)) ||
+      !HUMAN_BOOL_FLAGS.every((flag) => session[flag] === undefined || session[flag] === true)) {
     return undefined;
   }
   const user = session.user;
   if (!hibernationRecord(user) || !hibernationHasOnlyKeys(user, ["id", "email", "name", "avatarUrl"]) ||
       !hibernationBoundedString(user.id) || !hibernationBoundedString(user.email) ||
       !(user.name === undefined || hibernationBoundedString(user.name)) ||
-      !(user.avatarUrl === undefined || hibernationBoundedString(user.avatarUrl, 2_048))) return undefined;
-  return {
-    version: 1,
-    domain: "human",
-    expiresAt: value.expiresAt,
-    session: {
-      user: { id: user.id, email: user.email, ...(user.name ? { name: user.name } : {}),
-        ...(user.avatarUrl ? { avatarUrl: user.avatarUrl } : {}) },
-      connectedAt: session.connectedAt,
-      lastSeenAt: session.lastSeenAt,
-      focusedChannelId: session.focusedChannelId,
-      ...(typeof session.deviceClient === "string" ? { deviceClient: session.deviceClient } : {}),
-      ...(typeof session.deviceLabel === "string" ? { deviceLabel: session.deviceLabel } : {}),
-      ...(normalizeClientPlatform(session.platform) ? { platform: normalizeClientPlatform(session.platform) } : {}),
-      ...(inferClientReleaseChannel(undefined, session.releaseChannel)
-        ? { releaseChannel: inferClientReleaseChannel(undefined, session.releaseChannel) }
-        : {}),
-      ...hibernationClientVersions(session),
-      ...(session.presenceDigest === true ? { presenceDigest: true } : {}),
-      ...(session.presenceCoverage === true ? { presenceCoverage: true } : {}),
-      ...(session.instanceRecords === true ? { instanceRecords: true } : {}),
-      ...(session.browserRead === true ? { browserRead: true } : {}),
-      ...(session.instanceLive === true ? { instanceLive: true } : {}),
-      ...(session.workingPresence === true ? { workingPresence: true } : {}),
-      ...(session.workingPresenceCharSpan === true ? { workingPresenceCharSpan: true } : {}),
-      ...(session.liveBlockDraft === true ? { liveBlockDraft: true } : {}),
-      ...(session.blockStream === true ? { blockStream: true } : {}),
-    },
-  };
+      !(user.avatarUrl === undefined || hibernationBoundedString(user.avatarUrl, 2_048))) {
+    return undefined;
+  }
+  const parsedSession: HumanRuntimeSession = omitUndefined({
+    user: omitUndefined({
+      id: user.id,
+      email: user.email,
+      name: (user.name as string | undefined) || undefined,
+      avatarUrl: (user.avatarUrl as string | undefined) || undefined,
+    }),
+    connectedAt: session.connectedAt,
+    lastSeenAt: session.lastSeenAt,
+    focusedChannelId: session.focusedChannelId,
+    deviceClient: typeof session.deviceClient === "string" ? session.deviceClient : undefined,
+    deviceLabel: typeof session.deviceLabel === "string" ? session.deviceLabel : undefined,
+    platform,
+    releaseChannel,
+    ...hibernationClientVersions(session),
+  });
+  for (const flag of HUMAN_BOOL_FLAGS) {
+    if (session[flag] === true) parsedSession[flag] = true;
+  }
+  return { version: 1, domain: "human", expiresAt, session: parsedSession };
 }
