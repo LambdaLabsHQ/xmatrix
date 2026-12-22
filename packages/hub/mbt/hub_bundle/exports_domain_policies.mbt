@@ -144,3 +144,17 @@ pub fn domain_policies__build_postgres_readiness_point(shardId : String, outcome
 pub fn domain_policies__build_agent_launch_stage_point(stage : String, outcome : String, durationMs : Double, shardId : String?, errorCode : String?, version : String, evidenceCodes : FixedArray[String]) -> @domain_policies.MbtPostgresObservabilityPoint? { @domain_policies.build_agent_launch_stage_point(stage, outcome, durationMs, shardId, errorCode, version, evidenceCodes) }
 #export_name("compileXArticleMarkdown")
 pub fn domain_policies__compile_x_article_markdown(input : @domain_policies.MbtCompileXArticleInput) -> @domain_policies.MbtCompileXArticleResult { @domain_policies.compile_x_article_markdown(input) }
+#export_name("githubWebhookIssueNumbersJson")
+pub fn domain_policies__github_webhook_issue_numbers_json(event : String, payloadJson : String) -> String { @domain_policies.github_webhook_issue_numbers_json(event, payloadJson) }
+#export_name("githubPullRequestClosed")
+pub fn domain_policies__github_pull_request_closed(event : String, action : String) -> Bool { @domain_policies.github_pull_request_closed(event, action) }
+#export_name("githubSettledCheckSuiteSha")
+pub fn domain_policies__github_settled_check_suite_sha(event : String, payloadJson : String) -> String? { @domain_policies.github_settled_check_suite_sha(event, payloadJson) }
+#export_name("githubPullRequestRunningCiSha")
+pub fn domain_policies__github_pull_request_running_ci_sha(event : String, payloadJson : String) -> String? { @domain_policies.github_pull_request_running_ci_sha(event, payloadJson) }
+#export_name("githubPullRequestRunningCiStartedAt")
+pub fn domain_policies__github_pull_request_running_ci_started_at(event : String, payloadJson : String) -> String? { @domain_policies.github_pull_request_running_ci_started_at(event, payloadJson) }
+#export_name("githubPullRequestEventByAuthor")
+pub fn domain_policies__github_pull_request_event_by_author(event : String, payloadJson : String) -> Bool { @domain_policies.github_pull_request_event_by_author(event, payloadJson) }
+#export_name("summarizeReviewText")
+pub fn domain_policies__summarize_review_text(raw : String, fallback : String) -> String { @domain_policies.summarize_review_text(raw, fallback) }

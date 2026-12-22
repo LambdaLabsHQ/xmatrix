@@ -950,9 +950,19 @@ pub fn domain_policies__github_issue_source_ref(String, Int32) -> String
 
 pub fn domain_policies__github_issue_unsubscribe_features_from_command(String) -> FixedArray[String]
 
+pub fn domain_policies__github_pull_request_closed(String, String) -> Bool
+
+pub fn domain_policies__github_pull_request_event_by_author(String, String) -> Bool
+
+pub fn domain_policies__github_pull_request_running_ci_sha(String, String) -> String?
+
+pub fn domain_policies__github_pull_request_running_ci_started_at(String, String) -> String?
+
 pub fn domain_policies__github_repository_is_public(Bool, Bool, String) -> Bool
 
 pub fn domain_policies__github_repository_webhook_event_spec(String, String, String, String, String) -> @domain_policies.MbtGitHubWebhookEventSpec?
+
+pub fn domain_policies__github_settled_check_suite_sha(String, String) -> String?
 
 pub fn domain_policies__github_subscription_anchor(FixedArray[String]) -> @domain_policies.MbtGitHubSubscriptionAnchor?
 
@@ -969,6 +979,8 @@ pub fn domain_policies__github_subscription_selection_from_command(String) -> @d
 pub fn domain_policies__github_subscription_subscriber_token(String?) -> String?
 
 pub fn domain_policies__github_subscription_subscribers(FixedArray[String]) -> FixedArray[String]
+
+pub fn domain_policies__github_webhook_issue_numbers_json(String, String) -> String
 
 pub fn domain_policies__github_webhook_message_body(String, String, String, String, String) -> String
 
@@ -1013,6 +1025,8 @@ pub fn domain_policies__remove_page_section_slice(String, Int32, Int32, Int32) -
 pub fn domain_policies__sanitize_agent_host_trace_history(@domain_policies.MbtTraceSanitizeInput) -> @domain_policies.MbtTraceSanitizeResult
 
 pub fn domain_policies__should_resolve_default_work_target(@domain_policies.MbtDefaultWorkTargetInput) -> Bool
+
+pub fn domain_policies__summarize_review_text(String, String) -> String
 
 pub fn domain_policies__visible_human_user_ids(FixedArray[String]) -> FixedArray[String]
 

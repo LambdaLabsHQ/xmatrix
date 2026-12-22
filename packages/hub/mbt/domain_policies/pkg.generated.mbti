@@ -72,9 +72,19 @@ pub fn github_issue_source_ref(String, Int32) -> String
 
 pub fn github_issue_unsubscribe_features_from_command(String) -> FixedArray[String]
 
+pub fn github_pull_request_closed(String, String) -> Bool
+
+pub fn github_pull_request_event_by_author(String, String) -> Bool
+
+pub fn github_pull_request_running_ci_sha(String, String) -> String?
+
+pub fn github_pull_request_running_ci_started_at(String, String) -> String?
+
 pub fn github_repository_is_public(Bool, Bool, String) -> Bool
 
 pub fn github_repository_webhook_event_spec(String, String, String, String, String) -> MbtGitHubWebhookEventSpec?
+
+pub fn github_settled_check_suite_sha(String, String) -> String?
 
 pub fn github_subscription_anchor(FixedArray[String]) -> MbtGitHubSubscriptionAnchor?
 
@@ -91,6 +101,8 @@ pub fn github_subscription_selection_from_command(String) -> MbtGitHubSubscripti
 pub fn github_subscription_subscriber_token(String?) -> String?
 
 pub fn github_subscription_subscribers(FixedArray[String]) -> FixedArray[String]
+
+pub fn github_webhook_issue_numbers_json(String, String) -> String
 
 pub fn github_webhook_message_body(String, String, String, String, String) -> String
 
@@ -135,6 +147,8 @@ pub fn remove_page_section_slice(String, Int32, Int32, Int32) -> String?
 pub fn sanitize_agent_host_trace_history(MbtTraceSanitizeInput) -> MbtTraceSanitizeResult
 
 pub fn should_resolve_default_work_target(MbtDefaultWorkTargetInput) -> Bool
+
+pub fn summarize_review_text(String, String) -> String
 
 pub fn visible_human_user_ids(FixedArray[String]) -> FixedArray[String]
 
