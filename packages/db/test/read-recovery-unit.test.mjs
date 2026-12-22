@@ -579,7 +579,7 @@ test("Norn program channelWork/advance wire recovery and listRetirableCompletedP
   const scope = { requestId: "request", programId: "program", channelId: "channel" };
   const placement = { spaceId: "space-1", shardId: "shard-0", placementEpoch: 1 };
   const lost = () => Object.assign(new Error("Connection to the origin database was lost."), { code: "08006" });
-  const indexSql = "locked_program AS MATERIALIZED";
+  const indexSql = "FROM (SELECT 1) one LEFT JOIN data.norn_requests";
   const noticesSql = "FROM data.norn_notices n";
   const programSql = "FROM data.norn_programs p";
 
@@ -591,12 +591,8 @@ test("Norn program channelWork/advance wire recovery and listRetirableCompletedP
       rowsForQuery: (text) => {
         if (text.startsWith("BEGIN")) return [activePlacementRow()];
         if (text.includes("__xmatrix_fence_shard_id")) return [{ __xmatrix_fence_shard_id: placement.shardId, __xmatrix_fence_placement_epoch: 1, __xmatrix_fence_state: "active", __xmatrix_fence_target_shard_id: null, __xmatrix_read_row: null }];
-        if (text.includes(indexSql)) return [{
-          program_json: { program_id: scope.programId, channel_id: scope.channelId, authority_user_id: "owner", stop_reason: null, ledger_json: { revision: ++locks } },
-          requests_json: [],
-          authority_present: true,
-          now_millis: "1000",
-        }];
+        if (text.includes(programSql)) return [{ program_id: scope.programId, channel_id: scope.channelId, authority_user_id: "owner", stop_reason: null, ledger_json: { revision: ++locks } }];
+        if (text.includes(indexSql)) return [{ request_id: null, authority_present: true, already_delivered: false, now_millis: "1000" }];
         return [];
       },
     });
@@ -616,7 +612,7 @@ test("Norn program channelWork/advance wire recovery and listRetirableCompletedP
   assert.ok(workTwice.pools.every((p) => p.ended));
 
   const adv = nornFixture("index", [lost()]);
-  assert.equal(await adv.advance(), 1);
+  assert.equal(await adv.advance(), 2);
   assert.deepEqual(adv.pools.map((p) => p.queries.includes("COMMIT")), [false, true]);
   assert.ok(adv.pools.every((p) => p.ended && p.queries.some((sql) => sql.includes(programSql) && sql.includes("FOR UPDATE"))));
   const secondIdx = lost();
