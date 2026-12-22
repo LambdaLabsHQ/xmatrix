@@ -145,11 +145,16 @@ async function completeOAuthConnect(env: Env, request: Request, verified: Verifi
       return redirect;
     }
     // A concurrent duplicate callback with the same signed state nonce can lose
-    // the race at the provider token endpoint (`400 invalid_grant`) after the
-    // winning request already recorded the completed redirect.
+    // the race at the provider token endpoint (`400 invalid_grant`) while the
+    // winning request is still persisting credentials and running connection
+    // checks before recording the completed redirect. Re-check briefly before
+    // treating it as a genuine failure.
     if (canReplay && error instanceof ProviderRequestError && error.status === 400 && error.providerErrorCode === "invalid_grant") {
-      const concurrent = await readReplay().catch(() => null);
-      if (concurrent) return concurrent.redirect;
+      for (const waitMs of [0, 120, 250, 450]) {
+        if (waitMs > 0) await new Promise((resolve) => setTimeout(resolve, waitMs));
+        const concurrent = await readReplay().catch(() => null);
+        if (concurrent) return concurrent.redirect;
+      }
     }
     reportConnectorOAuthCallbackFailure(providerId, error);
     return appsRedirect(env, verified, providerId, "failed");

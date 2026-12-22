@@ -4,7 +4,9 @@ import { Client } from "pg";
 
 import {
   createAuthorityDatabase,
+  NORN_AUTHORITY_LEFT_SPACE,
   NORN_CHANNEL_DUE_SQL,
+  PostgresNornProgramRepository,
   PostgresSpaceControlRepository,
   readAgentFaces,
   readUserFaces,
@@ -470,6 +472,100 @@ integration("Norn due checks, abandonment probes, agent span, and instanceStays 
     const launchLoops = tiePlan.nodes.filter((n) => n["Relation Name"] === "agent_launches").reduce((s, n) => s + Number(n["Actual Loops"] ?? 0), 0);
     assert.ok(launchLoops <= 25, `expected bounded agent_launches loops <= 25, got ${launchLoops}`);
   } finally {
+    await f.close();
+  }
+});
+
+integration("PostgresNornProgramRepository reads requests, delivery settlement, and Space authority in a fresh snapshot after FOR UPDATE", async () => {
+  const f = await isolatedPostgres("norn_mvcc_lock", { shard: true });
+  const holder = new Client({ connectionString: f.url.toString() });
+  const waiterDb = createAuthorityDatabase({
+    connectionString: f.url.toString(),
+    shardId: "shard-0",
+    applicationName: "norn-mvcc-waiter",
+    statementTimeoutMs: 5_000,
+    transactionTimeoutMs: 10_000,
+    lockTimeoutMs: 5_000,
+  });
+  try {
+    await holder.connect();
+    const spaceId = "sp-mvcc", channelId = "ch-mvcc", programId = "prog-mvcc", userId = "u-owner", eventId = "evt-mvcc";
+    await f.client.query(`INSERT INTO control.space_placement (space_id,shard_id,placement_epoch,state,target_shard_id,plan_class,created_at,updated_at)
+      VALUES ($1,'shard-0',1,'active',NULL,'test',now(),now())`, [spaceId]);
+    await f.client.query(`INSERT INTO data.spaces (space_id,owner_user_id,name,search_rank_sequence,version,metadata_json,created_at,updated_at)
+      VALUES ($1,$2,'MVCC',$1,1,'{}',now(),now())`, [spaceId, userId]);
+    await f.client.query(`INSERT INTO data.space_members (space_id,user_id,role,version,created_at,updated_at)
+      VALUES ($1,$2,'owner',1,now(),now())`, [spaceId, userId]);
+    await f.client.query(`INSERT INTO data.channels (channel_id,space_id,name,name_key,mode,search_rank_sequence,version,metadata_json,created_at,updated_at)
+      VALUES ($1,$2,$1,$1,'open',$1,1,'{}',now(),now())`, [channelId, spaceId]);
+    await f.client.query(`INSERT INTO data.norn_programs (space_id,program_id,channel_id,author_kind,author_id,source,ledger_json,state,authority_user_id,revision,created_at,updated_at)
+      VALUES ($1,$2,$3,'user',$4,'src','{"rev":0}'::jsonb,'running',$4,1,now(),now())`, [spaceId, programId, channelId, userId]);
+    await f.client.query(`INSERT INTO data.norn_event_deliveries (space_id,channel_id,program_id,event_id,payload_json,created_at)
+      VALUES ($1,$2,$3,$4,'{}'::jsonb,now())`, [spaceId, channelId, programId, eventId]);
+
+    const repo = new PostgresNornProgramRepository(waiterDb, { spaceId, shardId: "shard-0", placementEpoch: 1 });
+    const waitForLockWait = async () => {
+      const deadline = Date.now() + 3_000;
+      while (Date.now() < deadline) {
+        const res = await f.client.query(
+          `SELECT 1 FROM pg_stat_activity WHERE datname=current_database() AND wait_event_type='Lock' LIMIT 1`,
+        );
+        if (res.rowCount) return;
+        await new Promise((r) => setTimeout(r, 15));
+      }
+      assert.fail("waiter did not block on FOR UPDATE");
+    };
+
+    // 1. Concurrent deliverEvent for the same eventId must see delivered_at settled by winner and NOT re-deliver.
+    await holder.query("BEGIN");
+    await holder.query("SELECT 1 FROM data.norn_programs WHERE space_id=$1 AND program_id=$2 FOR UPDATE", [spaceId, programId]);
+    await holder.query(`UPDATE data.norn_programs SET ledger_json='{"rev":1}'::jsonb, revision=2 WHERE space_id=$1 AND program_id=$2`, [spaceId, programId]);
+    await holder.query(`INSERT INTO data.norn_requests (space_id,program_id,request_id,request_ref,epoch,holder,delivery_message_id,channel_id,created_at)
+      VALUES ($1,$2,'req-1','ref1',0,'@auto','norn:ref1:0',$3,now())`, [spaceId, programId, channelId]);
+    await holder.query("UPDATE data.norn_event_deliveries SET delivered_at=now() WHERE space_id=$1 AND program_id=$2 AND event_id=$3", [spaceId, programId, eventId]);
+    let duplicateStepCalled = false;
+    const dupDelivery = repo.deliverEvent({ requestId: "mvcc-1", channelId, programId, eventId }, () => {
+      duplicateStepCalled = true;
+      return { result: "duplicate" };
+    });
+    await waitForLockWait();
+    await holder.query("COMMIT");
+    assert.equal(await dupDelivery, undefined);
+    assert.equal(duplicateStepCalled, false);
+
+    // 2. Concurrent advance must see newly committed norn_requests rows matching the new ledger_json (no torn read).
+    await holder.query("BEGIN");
+    await holder.query("SELECT 1 FROM data.norn_programs WHERE space_id=$1 AND program_id=$2 FOR UPDATE", [spaceId, programId]);
+    await holder.query(`UPDATE data.norn_programs SET ledger_json='{"rev":2}'::jsonb, revision=3 WHERE space_id=$1 AND program_id=$2`, [spaceId, programId]);
+    await holder.query(`INSERT INTO data.norn_requests (space_id,program_id,request_id,request_ref,epoch,holder,delivery_message_id,channel_id,created_at)
+      VALUES ($1,$2,'req-2','ref2',0,'@auto','norn:ref2:0',$3,now())`, [spaceId, programId, channelId]);
+    let seenAdvance = null;
+    const adv = repo.advance({ requestId: "mvcc-2", channelId, programId }, (ctx) => {
+      seenAdvance = { ledger: ctx.ledger, requestIds: ctx.requests.map((r) => r.requestId) };
+      return { result: "ok" };
+    });
+    await waitForLockWait();
+    await holder.query("COMMIT");
+    await adv;
+    assert.deepEqual(seenAdvance, { ledger: { rev: 2 }, requestIds: ["req-1", "req-2"] });
+
+    // 3. Concurrent removal of the program's authority user from Space must be visible after FOR UPDATE.
+    await holder.query("BEGIN");
+    await holder.query("SELECT 1 FROM data.norn_programs WHERE space_id=$1 AND program_id=$2 FOR UPDATE", [spaceId, programId]);
+    await holder.query(`UPDATE data.norn_programs SET ledger_json='{"rev":3}'::jsonb, revision=4 WHERE space_id=$1 AND program_id=$2`, [spaceId, programId]);
+    await holder.query("DELETE FROM data.space_members WHERE space_id=$1 AND user_id=$2", [spaceId, userId]);
+    let seenAuth = null;
+    const authAdv = repo.advance({ requestId: "mvcc-3", channelId, programId }, (ctx) => {
+      seenAuth = { ledger: ctx.ledger, stopReason: ctx.stopReason };
+      return { result: "ok" };
+    });
+    await waitForLockWait();
+    await holder.query("COMMIT");
+    await authAdv;
+    assert.deepEqual(seenAuth, { ledger: { rev: 3 }, stopReason: NORN_AUTHORITY_LEFT_SPACE });
+  } finally {
+    await holder.end().catch(() => {});
+    await waiterDb.close?.();
     await f.close();
   }
 });

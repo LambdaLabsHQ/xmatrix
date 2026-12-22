@@ -179,3 +179,47 @@ test("dispatchChannelSwitchAlert enforces space-scoped Norn emission and optiona
   assert.equal(messages[0].channelId, "ch-perf");
   assert.match(messages[0].cmd.body, /^@codex \[实时性能告警 · 新异常\]/u);
 });
+
+test("coalesces waiting+visible slow reports from one switch, blocks fast-sample opens, and verifies high-baseline recovery", () => {
+  // 1. Two slow switches that each emit waiting + visible (4 reports) must NOT double-count into a 3-switch burst.
+  let state = createChannelSwitchAlertState("desktop_app", "miss");
+  for (const [idx, baseT] of [[1, 10_000], [2, 30_000]]) {
+    let s = recordChannelSwitchAlertSample(state, baseSample({ device: "desktop_app", cache: "miss", nowMs: baseT, elapsedMs: 1_200, waiting: true, userHash: `u-${idx}` }));
+    assert.equal(s.alert, undefined);
+    state = s.state;
+    s = recordChannelSwitchAlertSample(state, baseSample({ device: "desktop_app", cache: "miss", nowMs: baseT + 800, elapsedMs: 2_000, waiting: false, userHash: `u-${idx}` }));
+    assert.equal(s.alert, undefined);
+    state = s.state;
+  }
+  assert.equal(state.incident, null);
+  assert.equal(state.samples.length, 2);
+
+  // 2. A fast sample arriving after 2 slow samples must NOT open a relative_regression incident.
+  let highState = createChannelSwitchAlertState("mobile_web", "miss");
+  for (let i = 0; i < 6; i += 1) {
+    highState = recordChannelSwitchAlertSample(highState, baseSample({ device: "mobile_web", cache: "miss", nowMs: 1_000 + i * 1_000, elapsedMs: 600 })).state;
+  }
+  assert.equal(highState.baselineMedianMs, 600);
+  const jumpAt = 30 * 60_000;
+  highState = recordChannelSwitchAlertSample(highState, baseSample({ device: "mobile_web", cache: "miss", nowMs: jumpAt, elapsedMs: 2_600 })).state;
+  highState = recordChannelSwitchAlertSample(highState, baseSample({ device: "mobile_web", cache: "miss", nowMs: jumpAt + 1_000, elapsedMs: 2_700 })).state;
+  const fastAfterTwoSlow = recordChannelSwitchAlertSample(highState, baseSample({ device: "mobile_web", cache: "miss", nowMs: jumpAt + 2_000, elapsedMs: 120 }));
+  assert.equal(fastAfterTwoSlow.alert, undefined);
+  assert.equal(fastAfterTwoSlow.state.incident, null);
+
+  // 3. A third slow sample opens the incident; returning to normal 600ms baseline verifies early recovery.
+  const opened = recordChannelSwitchAlertSample(highState, baseSample({ device: "mobile_web", cache: "miss", nowMs: jumpAt + 3_000, elapsedMs: 2_800 }));
+  assert.equal(opened.alert?.kind, "opened");
+  assert.equal(opened.alert?.reason, "relative_regression");
+  let recState = opened.state;
+  const recoverAt = jumpAt + 3_000 + CHANNEL_SWITCH_RECOVERY_EARLY_QUIET_MS + 1_000;
+  let recStep;
+  for (let i = 0; i < 5; i += 1) {
+    recStep = recordChannelSwitchAlertSample(recState, baseSample({ device: "mobile_web", cache: "miss", nowMs: recoverAt + i * 1_000, elapsedMs: 620 }));
+    recState = recStep.state;
+  }
+  assert.equal(recStep.alert?.kind, "recovered");
+  assert.equal(recStep.alert?.recoveryVerified, true);
+  assert.equal(recStep.alert?.recoverySampleCount, 5);
+  assert.equal(recStep.state.incident, null);
+});

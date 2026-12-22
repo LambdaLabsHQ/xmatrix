@@ -144,6 +144,14 @@ export async function dispatchChannelSwitchAlert(
  */
 export class RelayChannelSwitchAlertMonitor extends DurableObject<Env> {
   private stateCache: ChannelSwitchAlertState | null = null;
+  private scheduledAlarmAtMs: number | null = null;
+  private mutationQueue: Promise<void> = Promise.resolve();
+
+  private serialize<T>(work: () => Promise<T>): Promise<T> {
+    const run = this.mutationQueue.then(work, work);
+    this.mutationQueue = run.then(() => undefined, () => undefined);
+    return run;
+  }
 
   private async loadState(device: string, cache: string): Promise<ChannelSwitchAlertState> {
     if (this.stateCache) return this.stateCache;
@@ -157,34 +165,46 @@ export class RelayChannelSwitchAlertMonitor extends DurableObject<Env> {
     nextAlarmAtMs: number | null,
     hadOpenIncident: boolean,
   ): Promise<void> {
-    this.stateCache = state;
     await this.ctx.storage.put(STORAGE_STATE_KEY, state);
+    this.stateCache = state;
     if (nextAlarmAtMs !== null) {
-      await this.ctx.storage.setAlarm(nextAlarmAtMs);
-    } else if (hadOpenIncident) {
+      if (this.scheduledAlarmAtMs !== nextAlarmAtMs) {
+        await this.ctx.storage.setAlarm(nextAlarmAtMs);
+        this.scheduledAlarmAtMs = nextAlarmAtMs;
+      }
+    } else if (hadOpenIncident || this.scheduledAlarmAtMs !== null) {
       await this.ctx.storage.deleteAlarm();
+      this.scheduledAlarmAtMs = null;
     }
+  }
+
+  private async runTransition(
+    loadAndStep: () => Promise<{ hadOpenIncident: boolean; step: ReturnType<typeof recordChannelSwitchAlertSample> } | null>,
+  ): Promise<void> {
+    const alert = await this.serialize(async () => {
+      const result = await loadAndStep();
+      if (!result) return undefined;
+      await this.saveAndSchedule(result.step.state, result.step.nextAlarmAtMs, result.hadOpenIncident);
+      return result.step.alert;
+    });
+    if (alert) await dispatchChannelSwitchAlert(this.env, alert);
   }
 
   async observe(sample: ChannelSwitchAlertSample): Promise<void> {
-    const current = await this.loadState(sample.device, sample.cache);
-    const hadOpenIncident = current.incident !== null;
-    const step = recordChannelSwitchAlertSample(current, sample);
-    await this.saveAndSchedule(step.state, step.nextAlarmAtMs, hadOpenIncident);
-    if (step.alert) {
-      await dispatchChannelSwitchAlert(this.env, step.alert);
-    }
+    await this.runTransition(async () => {
+      const current = await this.loadState(sample.device, sample.cache);
+      return { hadOpenIncident: current.incident !== null, step: recordChannelSwitchAlertSample(current, sample) };
+    });
   }
 
   async alarm(): Promise<void> {
-    const stored = this.stateCache ?? await this.ctx.storage.get<ChannelSwitchAlertState>(STORAGE_STATE_KEY);
-    if (!stored) return;
-    const hadOpenIncident = stored.incident !== null;
-    const step = evaluateChannelSwitchAlertAlarm(stored, Date.now());
-    await this.saveAndSchedule(step.state, step.nextAlarmAtMs, hadOpenIncident);
-    if (step.alert) {
-      await dispatchChannelSwitchAlert(this.env, step.alert);
-    }
+    await this.runTransition(async () => {
+      const stored = this.stateCache ?? await this.ctx.storage.get<ChannelSwitchAlertState>(STORAGE_STATE_KEY);
+      if (!stored) return null;
+      this.stateCache = stored;
+      this.scheduledAlarmAtMs = null;
+      return { hadOpenIncident: stored.incident !== null, step: evaluateChannelSwitchAlertAlarm(stored, Date.now()) };
+    });
   }
 }
 
