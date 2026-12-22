@@ -2479,6 +2479,33 @@ export interface DragSweep {
   readonly endY: number;
 }
 
+export interface EntranceKeyframe {
+  readonly offset: number;
+  readonly opacity: number;
+  readonly transform: string;
+}
+
+export interface FocusScrollPlan {
+  readonly shouldScroll: boolean;
+  readonly nextScrollTop: number;
+}
+
+export interface JwtClaims {
+  readonly hasExp: boolean;
+  readonly exp: number;
+  readonly hasSub: boolean;
+  readonly sub: string;
+}
+
+export interface JwtExpiresAt {
+  readonly value: number;
+}
+
+export interface JwtSubjectExp {
+  readonly sub: string;
+  readonly exp: number;
+}
+
 export interface MediaDragNode {
   readonly pos: number;
   readonly endPos: number;
@@ -2502,6 +2529,18 @@ export interface OlderPageEntry {
   readonly hasNextCursor: boolean;
   readonly nextBeforePosition: string;
   readonly nextBeforeMessageId?: string | undefined;
+}
+
+export interface RiseState {
+  readonly offset: number;
+  readonly velocity: number;
+}
+
+export interface RiseWay {
+  readonly from: number;
+  readonly velocity: number;
+  readonly corners: number[];
+  readonly durationMs: number;
 }
 
 export interface SpanRange {
@@ -6615,6 +6654,44 @@ export function alcMatchLaunchFieldCandidate(body: string, cursor: number): MbtA
 export function alcSelectSummonAtCompletion(body: string, token_start: number, summons: readonly MbtSummonSpan[]): number;
 
 export function alcHasLeadingHorizontalSpace(text: string): boolean;
+
+export function pemTimelineRiseAt(way: RiseWay, elapsed: number): RiseState;
+
+export function pemTimelineRiseWayLasting(way: RiseWay, duration: number): RiseWay;
+
+export function pemTimelineRiseWay(from: number, velocity: number): RiseWay;
+
+export function pemTimelineSpringAt(from: number, velocity: number, elapsed: number): RiseState;
+
+export function pemTimelineEntranceKeyframes(duration: number): EntranceKeyframe[];
+
+export function pemTimelineEntranceProgress(time: number): number;
+
+export function pemShouldApplySessionRead(currentTruthy: boolean, nextTruthy: boolean): boolean;
+
+export function pemIsTransientNetworkSessionError(name: string | undefined, message: string | undefined): boolean;
+
+export function pemShouldRefreshAuthSessionState(loading: boolean, hasSession: boolean, hasUser: boolean, hasAccessToken: boolean, hasExpiresAt: boolean, expiresAt: number, nowSeconds: number, refreshMarginSeconds: number): boolean;
+
+export function pemAccessTokenNeedsRefresh(token: string, nowSeconds: number, refreshMarginSeconds: number): boolean;
+
+export function pemJwtExpiresAtSeconds(token: string): JwtExpiresAt | undefined;
+
+export function pemIsTransientAuthStatus(status: number | undefined): boolean;
+
+export function pemSameSubjectReplacementJwt(callerToken: string, candidateToken: string | undefined, hasNow: boolean, nowSeconds: number, requireStrictlyLaterExp: boolean): string | undefined;
+
+export function pemJwtSubjectAndExp(token: string): JwtSubjectExp | undefined;
+
+export function pemDecodeUnverifiedJwtClaims(token: string): JwtClaims | undefined;
+
+export function pemPlanPageFocusScroll(alignStart: boolean, kindIsHeading: boolean, containerTop: number, containerHeight: number, elementTop: number, elementHeight: number, scrollTop: number, scrollHeight: number, clientHeight: number): FocusScrollPlan;
+
+export function pemMatchesFocusNeedles(haystack: string, needles: readonly string[]): boolean;
+
+export function pemBuildPageFocusNeedles(focusTexts: readonly string[]): string[];
+
+export function pemNormalizePageFocusText(text: string): string;
 
 export function pemShortId(id: string): string;
 

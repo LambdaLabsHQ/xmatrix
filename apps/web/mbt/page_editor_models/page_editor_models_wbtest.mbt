@@ -244,3 +244,147 @@ test "message model helpers" {
   assert_eq(short_id("1234567890"), "12345678")
   assert_eq(short_id("123"), "123")
 }
+
+///|
+test "page focus normalization, needle extraction and scroll planning" {
+  assert_eq(
+    normalize_page_focus_text("- [x] **Space** `Page` [待审](https://xmatrix.sh)"),
+    "space page 待审",
+  )
+  assert_eq(normalize_page_focus_text("> > Quote **bold**"), "quote bold")
+  let needles = build_page_focus_needles([
+    "- **Memory**：仅 `page:111#s` 活切片支持直编",
+  ])
+  let mut found = false
+  for i = 0; i < needles.length(); i = i + 1 {
+    if pem_contains(needles[i], "活切片支持直编") {
+      found = true
+    }
+  }
+  assert_true(found)
+  assert_true(
+    matches_focus_needles("step 9: canary rolled to 50%.", ["canary rolled"]),
+  )
+  assert_false(matches_focus_needles("", ["canary rolled"]))
+  assert_true(
+    matches_focus_needles("canary rolled", ["canary rolled to 50 percent"]),
+  )
+  let plan = plan_page_focus_scroll(
+    false, false, 100.0, 800.0, 2100.0, 28.0, 0.0, 4000.0, 800.0,
+  )
+  assert_true(plan.shouldScroll)
+  assert_eq(plan.nextScrollTop, 1760.0)
+  let start_plan = plan_page_focus_scroll(
+    true, false, 100.0, 800.0, 2100.0, 28.0, 0.0, 4000.0, 800.0,
+  )
+  assert_true(start_plan.shouldScroll)
+}
+
+///|
+test "auth policy decodes unverified JWT claims and evaluates session policy" {
+  let token = "h.eyJzdWIiOiJ1MSIsImV4cCI6MTAwMDB9.sig"
+  match decode_unverified_jwt_claims(token) {
+    Some(claims) => {
+      assert_true(claims.hasExp)
+      assert_eq(claims.exp, 10000.0)
+      assert_true(claims.hasSub)
+      assert_eq(claims.sub, "u1")
+    }
+    None => assert_true(false)
+  }
+  assert_true(decode_unverified_jwt_claims("opaque") is None)
+  assert_true(decode_unverified_jwt_claims("a.b.c") is None)
+  match jwt_expires_at_seconds_result("h.eyJleHAiOjEyMzR9.s") {
+    Some(result) => assert_eq(result.value, 1234.0)
+    None => assert_true(false)
+  }
+  assert_true(jwt_expires_at_seconds_result("opaque") is None)
+  assert_false(access_token_needs_refresh("h.eyJzdWIiOiJ1MSIsImV4cCI6MTAwMDB9.s", 1000.0, 300.0))
+  assert_true(access_token_needs_refresh("h.eyJzdWIiOiJ1MSIsImV4cCI6MTIwMH0.s", 1000.0, 300.0))
+  assert_true(is_transient_auth_status(Some(503)))
+  assert_true(is_transient_auth_status(Some(408)))
+  assert_true(is_transient_auth_status(Some(429)))
+  assert_false(is_transient_auth_status(Some(401)))
+  assert_false(is_transient_auth_status(None))
+  assert_true(
+    should_refresh_auth_session_state(
+      false, true, true, true, true, 10000.0, 1000.0, 300.0,
+    ) is false,
+  )
+  assert_true(
+    should_refresh_auth_session_state(
+      false, true, true, true, true, 1200.0, 1000.0, 300.0,
+    ),
+  )
+  assert_true(
+    should_refresh_auth_session_state(
+      true, true, true, true, true, 10000.0, 1000.0, 300.0,
+    ),
+  )
+  assert_false(
+    should_refresh_auth_session_state(
+      false, true, true, true, false, 0.0, 1000.0, 300.0,
+    ),
+  )
+  assert_true(is_transient_network_session_error(Some("AbortError"), None))
+  assert_true(
+    is_transient_network_session_error(
+      Some("TypeError"),
+      Some("Failed to fetch"),
+    ),
+  )
+  assert_false(
+    is_transient_network_session_error(Some("Error"), Some("forbidden")),
+  )
+  assert_false(should_apply_session_read(true, false))
+  assert_true(should_apply_session_read(false, false))
+  assert_true(should_apply_session_read(true, true))
+  let caller = "h.eyJzdWIiOiJ1MSIsImV4cCI6OTkwMH0.sig"
+  let fresh = "h.eyJzdWIiOiJ1MSIsImV4cCI6MTM2MDB9.sig"
+  let other = "h.eyJzdWIiOiJ1MiIsImV4cCI6MTM2MDB9.sig"
+  assert_eq(
+    same_subject_replacement_jwt(caller, Some(fresh), true, 10000.0, true),
+    Some(fresh),
+  )
+  assert_eq(
+    same_subject_replacement_jwt(caller, Some(other), true, 10000.0, true),
+    None,
+  )
+}
+
+///|
+test "timeline rise motion and entrance keyframes" {
+  assert_eq(timeline_entrance_progress(0.0), 0.0)
+  assert_eq(timeline_entrance_progress(1.0), 1.0)
+  let mid = timeline_entrance_progress(0.5)
+  assert_true(mid > 0.0 && mid < 1.0)
+  let frames = timeline_entrance_keyframes(260.0)
+  assert_eq(frames.length(), 17)
+  assert_eq(frames[0].offset, 0.0)
+  assert_eq(frames[0].opacity, 0.0)
+  assert_true(pem_starts_with(frames[0].transform, "translateY("))
+  assert_eq(frames[16].offset, 1.0)
+  assert_eq(frames[16].opacity, 1.0)
+  assert_eq(frames[16].transform, "none")
+  assert_eq(timeline_entrance_keyframes(520.0).length(), 18)
+
+  let at = timeline_spring_at(10.0, 0.0, 0.0)
+  assert_eq(at.offset, 10.0)
+  assert_eq(at.velocity, 0.0)
+  let moved = timeline_spring_at(10.0, 0.0, 50.0)
+  assert_true(moved.offset < 10.0 && moved.offset > 0.0)
+
+  let way = timeline_rise_way(-100.0, 0.0)
+  assert_eq(way.from, -100.0)
+  assert_true(way.corners.length() > 2)
+  assert_eq(way.corners[0], -100.0)
+  assert_eq(way.corners[way.corners.length() - 1], 0.0)
+  let at_start = timeline_rise_at(way, 0.0)
+  assert_eq(at_start.offset, -100.0)
+  let at_end = timeline_rise_at(way, way.durationMs.to_double())
+  assert_eq(at_end.offset, 0.0)
+  assert_eq(at_end.velocity, 0.0)
+  let lasting = timeline_rise_way_lasting(way, 500.0)
+  assert_true(lasting.durationMs >= 500)
+  assert_eq(lasting.corners[lasting.corners.length() - 1], 0.0)
+}

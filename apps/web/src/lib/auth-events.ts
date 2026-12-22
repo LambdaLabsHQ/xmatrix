@@ -1,4 +1,4 @@
-import { decodeUnverifiedJwtClaims } from "./jwt-claims";
+import { pemSameSubjectReplacementJwt } from "#mbt/page_editor_models";
 
 /**
  * Dispatched when the Hub refuses the session token, from a socket (4401) or
@@ -33,15 +33,6 @@ export function registerLiveSessionTokenBridge(bridge: LiveSessionTokenBridge): 
   };
 }
 
-function jwtSubjectAndExp(token: string | null | undefined): { sub: string; exp: number } | null {
-  const trimmed = token?.trim();
-  if (!trimmed) return null;
-  const claims = decodeUnverifiedJwtClaims(trimmed);
-  const sub = typeof claims?.sub === "string" ? claims.sub.trim() : "";
-  const exp = typeof claims?.exp === "number" && Number.isFinite(claims.exp) ? claims.exp : undefined;
-  if (!sub || exp === undefined) return null;
-  return { sub, exp };
-}
 
 /**
  * Returns `candidateToken` only when it is a distinct, unexpired JWT naming the
@@ -54,19 +45,14 @@ export function sameSubjectReplacementJwt(
   candidateToken: string | null | undefined,
   options: { requireStrictlyLaterExp?: boolean; nowSeconds?: number } = {},
 ): string | null {
-  const candidate = candidateToken?.trim();
-  if (!candidate || candidate === callerToken.trim()) return null;
-  const callerClaims = jwtSubjectAndExp(callerToken);
-  const candidateClaims = jwtSubjectAndExp(candidate);
-  if (!callerClaims || !candidateClaims || callerClaims.sub !== candidateClaims.sub) return null;
   const nowSeconds = options.nowSeconds ?? Math.floor(Date.now() / 1000);
-  if (candidateClaims.exp - nowSeconds < 1) return null;
-  if (options.requireStrictlyLaterExp !== false) {
-    if (candidateClaims.exp <= callerClaims.exp) return null;
-  } else if (candidateClaims.exp < callerClaims.exp) {
-    return null;
-  }
-  return candidate;
+  return pemSameSubjectReplacementJwt(
+    callerToken,
+    candidateToken ?? undefined,
+    true,
+    nowSeconds,
+    options.requireStrictlyLaterExp !== false,
+  ) ?? null;
 }
 
 /** Upgrades a stale JWT closure to `AuthProvider`'s fresher same-subject JWT when available. */

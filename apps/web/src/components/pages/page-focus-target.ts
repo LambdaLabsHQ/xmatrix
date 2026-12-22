@@ -1,8 +1,11 @@
 import { pageDocBlocks } from "@xmatrix/protocol/page-document";
 import type { EditorView } from "prosemirror-view";
-import { normalizeMemoryMatchText } from "../dashboard/memory-slice-model";
-
-const PAGE_HEADING_TOP_OFFSET_PX = 16;
+import {
+  pemBuildPageFocusNeedles,
+  pemMatchesFocusNeedles,
+  pemNormalizePageFocusText,
+  pemPlanPageFocusScroll,
+} from "#mbt/page_editor_models";
 
 /** Target describing the exact section and/or focused prose lines to bring into view when opening a Memory page. */
 export interface PageFocusTarget {
@@ -24,7 +27,6 @@ export interface PageFocusResolution {
   readonly kind: "focus" | "heading";
 }
 
-const REFERENCE_TOKEN_RE = /\b(?:page|channel):[0-9a-f-]{8,}(?:#[^\s.,;:!?)]+)?|\brequest:[a-zA-Z0-9_-]+/giu;
 const FOCUS_HIGHLIGHT_ATTR = "data-page-focus-target";
 const FOCUS_HIGHLIGHT_MS = 1800;
 
@@ -35,11 +37,7 @@ const highlightTimers = new WeakMap<HTMLElement, number>();
  * strips list markers, task checkboxes, Markdown formatting, and collapses whitespace.
  */
 export function normalizePageFocusText(text: string): string {
-  const withoutLead = text
-    .replace(/^\s*(?:>\s*)+/gu, "")
-    .replace(/^\s*(?:[-*+]|\d+[.)])\s+/u, "")
-    .replace(/^\[[ xX]\]\s+/u, "");
-  return normalizeMemoryMatchText(withoutLead);
+  return pemNormalizePageFocusText(text);
 }
 
 /**
@@ -48,28 +46,7 @@ export function normalizePageFocusText(text: string): string {
  * we also extract the surrounding plain-text clauses so the rendered block still matches reliably.
  */
 export function buildPageFocusNeedles(focusTexts: readonly string[] | undefined): string[] {
-  if (!focusTexts?.length) return [];
-  const raw: string[] = [];
-  for (const snippet of focusTexts) {
-    const full = normalizePageFocusText(snippet);
-    if (full.length >= 3) raw.push(full);
-    if (REFERENCE_TOKEN_RE.test(snippet)) {
-      REFERENCE_TOKEN_RE.lastIndex = 0;
-      const fragments = snippet
-        .split(REFERENCE_TOKEN_RE)
-        .map(normalizePageFocusText)
-        .filter((part) => part.length >= 4)
-        .sort((a, b) => b.length - a.length);
-      if (fragments[0]) raw.push(fragments[0]);
-    }
-  }
-  if (raw.length === 0) {
-    for (const snippet of focusTexts) {
-      const full = normalizePageFocusText(snippet);
-      if (full.length > 0) raw.push(full);
-    }
-  }
-  return [...new Set(raw)];
+  return pemBuildPageFocusNeedles(focusTexts ?? []);
 }
 
 function headingDepth(element: Element | undefined): number {
@@ -79,10 +56,7 @@ function headingDepth(element: Element | undefined): number {
 }
 
 function matchesFocusNeedles(haystack: string, needles: readonly string[]): boolean {
-  if (!haystack) return false;
-  return needles.some((needle) =>
-    haystack.includes(needle) || (haystack.length >= 12 && needle.includes(haystack)),
-  );
+  return pemMatchesFocusNeedles(haystack, needles);
 }
 
 /**
@@ -258,24 +232,22 @@ export function positionPageFocusElement(
   if (scrollContainer) {
     const containerBox = scrollContainer.getBoundingClientRect();
     const elementBox = element.getBoundingClientRect();
-    let desiredTop: number;
-    if (options.align === "start") {
-      desiredTop = containerBox.top + PAGE_HEADING_TOP_OFFSET_PX;
-    } else if (options.kind === "heading") {
-      desiredTop = containerBox.top + Math.min(88, Math.max(20, containerBox.height * 0.18));
-    } else {
-      desiredTop = containerBox.top + Math.min(
-        containerBox.height * 0.3,
-        Math.max(24, (containerBox.height - elementBox.height) / 2),
-      );
-    }
-    const maxScroll = Math.max(0, scrollContainer.scrollHeight - scrollContainer.clientHeight);
-    const nextScrollTop = Math.max(0, Math.min(maxScroll, scrollContainer.scrollTop + (elementBox.top - desiredTop)));
-    if (Math.abs(nextScrollTop - scrollContainer.scrollTop) >= 0.5) {
+    const plan = pemPlanPageFocusScroll(
+      options.align === "start",
+      options.kind === "heading",
+      containerBox.top,
+      containerBox.height,
+      elementBox.top,
+      elementBox.height,
+      scrollContainer.scrollTop,
+      scrollContainer.scrollHeight,
+      scrollContainer.clientHeight,
+    );
+    if (plan.shouldScroll) {
       if (behavior === "smooth" && typeof scrollContainer.scrollTo === "function") {
-        scrollContainer.scrollTo({ top: nextScrollTop, behavior: "smooth" });
+        scrollContainer.scrollTo({ top: plan.nextScrollTop, behavior: "smooth" });
       } else {
-        scrollContainer.scrollTop = nextScrollTop;
+        scrollContainer.scrollTop = plan.nextScrollTop;
       }
     }
   } else {

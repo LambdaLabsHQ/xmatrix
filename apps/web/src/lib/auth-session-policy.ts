@@ -1,4 +1,11 @@
-import { decodeUnverifiedJwtClaims } from "./jwt-claims";
+import {
+  pemAccessTokenNeedsRefresh,
+  pemIsTransientAuthStatus,
+  pemIsTransientNetworkSessionError,
+  pemJwtExpiresAtSeconds,
+  pemShouldApplySessionRead,
+  pemShouldRefreshAuthSessionState,
+} from "#mbt/page_editor_models";
 
 /** How long one session read may take before it counts as unanswered. */
 export const SESSION_READ_TIMEOUT_MS = 15_000;
@@ -17,7 +24,7 @@ export interface RefreshableAuthState {
 }
 
 export function isTransientAuthStatus(status: number | undefined): boolean {
-  return status === 408 || status === 429 || (status !== undefined && status >= 500);
+  return pemIsTransientAuthStatus(status);
 }
 
 export function shouldRefreshAuthSessionState(
@@ -25,20 +32,22 @@ export function shouldRefreshAuthSessionState(
   nowSeconds = Math.floor(Date.now() / 1000),
   refreshMarginSeconds = AUTH_SESSION_REFRESH_MARGIN_SECONDS
 ): boolean {
-  if (state.loading) return true;
-  if (!state.session || !state.user) return true;
-  if (!state.session.access_token?.trim()) return true;
-
-  const expiresAt = jwtExpiresAtSeconds(state.session.access_token) ?? state.session.expires_at;
-  if (!expiresAt) return false;
-  return expiresAt - nowSeconds < refreshMarginSeconds;
+  const token = state.session?.access_token;
+  const expiresAt = (token ? jwtExpiresAtSeconds(token) : undefined) ?? state.session?.expires_at;
+  return pemShouldRefreshAuthSessionState(
+    state.loading,
+    Boolean(state.session),
+    Boolean(state.user),
+    Boolean(token?.trim()),
+    Boolean(expiresAt) && Number.isFinite(expiresAt),
+    expiresAt ?? 0,
+    nowSeconds,
+    refreshMarginSeconds,
+  );
 }
 
 export function jwtExpiresAtSeconds(token: string): number | undefined {
-  const expiresAt = decodeUnverifiedJwtClaims(token)?.exp;
-  return typeof expiresAt === "number" && Number.isFinite(expiresAt)
-    ? expiresAt
-    : undefined;
+  return pemJwtExpiresAtSeconds(token)?.value;
 }
 
 /**
@@ -50,9 +59,7 @@ export function accessTokenNeedsRefresh(
   nowSeconds = Math.floor(Date.now() / 1000),
   refreshMarginSeconds = AUTH_SESSION_REFRESH_MARGIN_SECONDS,
 ): boolean {
-  const expiresAt = jwtExpiresAtSeconds(token);
-  if (!expiresAt) return false;
-  return expiresAt - nowSeconds < refreshMarginSeconds;
+  return pemAccessTokenNeedsRefresh(token, nowSeconds, refreshMarginSeconds);
 }
 
 /**
@@ -62,15 +69,7 @@ export function accessTokenNeedsRefresh(
  */
 export function isTransientNetworkSessionError(error: unknown): boolean {
   if (!(error instanceof Error)) return false;
-  if (error.name === "AbortError" || error.name === "TimeoutError") return true;
-  const message = error.message.toLowerCase();
-  return (
-    message.includes("failed to fetch") ||
-    message.includes("load failed") ||
-    message.includes("networkerror") ||
-    message.includes("network request failed") ||
-    message.includes("temporarily unavailable")
-  );
+  return pemIsTransientNetworkSessionError(error.name, error.message);
 }
 
 /**
@@ -82,6 +81,5 @@ export function shouldApplySessionRead(input: {
   currentSession: unknown;
   nextSession: unknown;
 }): boolean {
-  if (input.currentSession && !input.nextSession) return false;
-  return true;
+  return pemShouldApplySessionRead(Boolean(input.currentSession), Boolean(input.nextSession));
 }
