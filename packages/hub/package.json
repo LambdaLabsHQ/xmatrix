@@ -25,6 +25,10 @@
       "types": "./src/generated/norn_core.d.ts",
       "default": "./src/generated/norn_core.js"
     },
+    "#mbt/routes_orchestration": {
+      "types": "./src/generated/routes_orchestration.d.ts",
+      "default": "./src/generated/routes_orchestration.js"
+    },
     "#mbt/runtime_policies": {
       "types": "./src/generated/runtime_policies.d.ts",
       "default": "./src/generated/runtime_policies.js"
