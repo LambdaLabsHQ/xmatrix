@@ -91,9 +91,27 @@ export function stableUpdate(root, { run, runId, repository, development, curren
   if (!current) {
     if (!bootstrap) throw new Error("Initial stable creation requires manual dispatch");
   } else {
-    const previous = stableBaseline(tags.filter((name) => name !== tag));
+    const priorStableTags = tags
+      .filter((name) => name !== tag && parseReleaseTag(name).channel === "stable")
+      .sort((left, right) => compareReleaseTags(right, left));
+    const latestPrevious = priorStableTags[0];
+    if (!latestPrevious) throw new Error("Expected a prior stable release tag");
+    let baseline = latestPrevious;
+    if (source(root, latestPrevious, "stable").source !== current) {
+      // An intermediate tagged release (for example a cancelled deployment
+      // superseded by a hotfix) may never have synced `stable`; allow advancing
+      // from an earlier verified stable tag whose source still matches `current`.
+      const matched = priorStableTags.slice(1, 20).find((candidateTag) => {
+        try {
+          return source(root, candidateTag, "stable").source === current;
+        } catch {
+          return false;
+        }
+      });
+      if (matched) baseline = matched;
+    }
     // Reuse the same stamp, monotonicity and expected-head checks as recovery.
-    inspectBranches(root, ["recover", previous, tag, current]);
+    inspectBranches(root, ["recover", baseline, tag, current]);
   }
   return { expected: current ?? "", target: candidate.source };
 }

@@ -88,4 +88,11 @@ test("only successful production evidence for the newest stable can advance its 
   assert.throws(() => plan(success, { current: later }), /Stable changed/u);
   assert.deepEqual(plan(success, { current: source }), { expected: source, target: fix });
   assert.equal(plan(success, { current: fix }), null);
+  // If an intermediate tagged release (5.1.15) never synced `stable`, a newer
+  // superseding stable release (5.1.16) can still advance `stable` from the
+  // last synced verified stable source (5.1.14), while arbitrary heads still fail.
+  const hotfixTag = tag(later, "5.1.16");
+  const hotfixRun = { ...run, head_branch: hotfixTag, head_sha: git("rev-parse", `${hotfixTag}^{}`) };
+  assert.deepEqual(plan(hotfixRun, { current: source }), { expected: source, target: later });
+  assert.throws(() => plan(hotfixRun, { current: git("rev-parse", `${next}^{}`) }), /Stable changed/u);
 });
