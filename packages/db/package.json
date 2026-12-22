@@ -7,6 +7,10 @@
   "main": "./src/index.ts",
   "types": "./src/index.ts",
   "imports": {
+    "#mbt/content_and_mutations": {
+      "types": "./src/generated/content_and_mutations.d.ts",
+      "default": "./src/generated/content_and_mutations.js"
+    },
     "#mbt/control_models": {
       "types": "./src/generated/control_models.d.ts",
       "default": "./src/generated/control_models.js"
