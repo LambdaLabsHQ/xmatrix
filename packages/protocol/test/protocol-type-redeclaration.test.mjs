@@ -9,7 +9,7 @@ test("no package redeclares a type protocol exports", () => {
   const files = (dir) => readdirSync(dir).flatMap((name) => {
     const path = new URL(name, dir);
     if (statSync(path).isDirectory()) {
-      return name === "node_modules" || name === "dist" ? [] : files(new URL(`${name}/`, dir));
+      return name === "node_modules" || name === "dist" || name === "generated" ? [] : files(new URL(`${name}/`, dir));
     }
     return /\.tsx?$/u.test(name) && !/\.test\.tsx?$/u.test(name) ? [path] : [];
   });

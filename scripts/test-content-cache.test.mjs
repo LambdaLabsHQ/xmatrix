@@ -969,3 +969,37 @@ test("pure generated ESM modules slice named imports by symbol closure and fail 
   assert.deepEqual(afterSideEffect.cachedFiles, []);
   assert.deepEqual(afterSideEffect.uncachedFiles, files);
 });
+
+test("resolves wildcard #mbt/* subpath imports to co-located generated MoonBit bundles with per-symbol closures", async (t) => {
+  const { root, env } = await setupFixture(t, {
+    "packages/hub/package.json": JSON.stringify({
+      name: "@xmatrix/hub",
+      imports: { "#mbt/*": { types: "./src/generated/*.d.ts", default: "./src/generated/*.js" } },
+    }),
+    "packages/hub/src/generated/planner.js": [
+      "function _M0FPplanner5first(x) { return x + 1; }",
+      "function _M0FPplanner6second(x) { return x + 10; }",
+      "export { _M0FPplanner5first as firstPlan, _M0FPplanner6second as secondPlan }",
+      "",
+    ].join("\n"),
+    "packages/hub/src/first.ts": "import { firstPlan } from '#mbt/planner';\nexport const execFirst = (n) => firstPlan(n);\n",
+    "packages/hub/src/second.ts": "import { secondPlan } from '#mbt/planner';\nexport const execSecond = (n) => secondPlan(n);\n",
+    "packages/hub/test/first.test.mjs": "import { execFirst } from '../src/first.ts';\nconsole.log(execFirst(1));\n",
+    "packages/hub/test/second.test.mjs": "import { execSecond } from '../src/second.ts';\nconsole.log(execSecond(1));\n",
+  });
+  const hubTests = ["packages/hub/test/first.test.mjs", "packages/hub/test/second.test.mjs"];
+  partitionCachedTests({ rootDir: root, scope: "hub-mbt", files: hubTests, env }).recordPassed();
+
+  await writeFile(
+    path.join(root, "packages/hub/src/generated/planner.js"),
+    [
+      "function _M0FPplanner5first(x) { return x + 1; }",
+      "function _M0FPplanner6second(x) { return x + 20; }",
+      "export { _M0FPplanner5first as firstPlan, _M0FPplanner6second as secondPlan }",
+      "",
+    ].join("\n"),
+  );
+  const next = partitionCachedTests({ rootDir: root, scope: "hub-mbt", files: hubTests, env });
+  assert.deepEqual(next.cachedFiles, ["packages/hub/test/first.test.mjs"]);
+  assert.deepEqual(next.uncachedFiles, ["packages/hub/test/second.test.mjs"]);
+});

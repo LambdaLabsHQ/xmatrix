@@ -833,9 +833,21 @@ function createTestHasher(rawRootDir) {
         const pkg = JSON.parse(readFileSync(pkgJsonPath, "utf8"));
         if (typeof pkg.name === "string") {
           const importsMap = new Map();
+          const importsPatterns = [];
           if (pkg.imports && typeof pkg.imports === "object") {
             for (const [key, val] of Object.entries(pkg.imports)) {
-              const target = resolvePackageEntry(pkgDir, extractExportTargetPath(val));
+              const rawTarget = extractExportTargetPath(val);
+              if (!rawTarget) continue;
+              const starIdx = key.indexOf("*");
+              if (starIdx !== -1 && key.indexOf("*", starIdx + 1) === -1 && rawTarget.includes("*")) {
+                importsPatterns.push({
+                  prefix: key.slice(0, starIdx),
+                  suffix: key.slice(starIdx + 1),
+                  targetTemplate: rawTarget,
+                });
+                continue;
+              }
+              const target = resolvePackageEntry(pkgDir, rawTarget);
               if (target) importsMap.set(key, target);
             }
           }
@@ -847,6 +859,7 @@ function createTestHasher(rawRootDir) {
             deps: Object.keys({ ...pkg.dependencies, ...pkg.devDependencies })
               .filter((dep) => dep.startsWith("@xmatrix/")),
             importsMap,
+            importsPatterns,
           };
           workspaceMap.set(pkg.name, meta);
           workspaceByDir.set(pkgDir, meta);
@@ -1018,7 +1031,20 @@ function createTestHasher(rawRootDir) {
     if (specifier.startsWith("#")) {
       const ownerDir = owningPackageDir(fromFile);
       const ownerMeta = ownerDir ? workspaceByDir.get(ownerDir) : null;
-      const target = ownerMeta?.importsMap.get(specifier) ?? null;
+      let target = ownerMeta?.importsMap.get(specifier) ?? null;
+      if (!target && ownerMeta?.importsPatterns?.length) {
+        for (const pat of ownerMeta.importsPatterns) {
+          if (
+            specifier.length > pat.prefix.length + pat.suffix.length
+            && specifier.startsWith(pat.prefix)
+            && specifier.endsWith(pat.suffix)
+          ) {
+            const wild = specifier.slice(pat.prefix.length, specifier.length - pat.suffix.length);
+            target = resolvePackageEntry(ownerMeta.dir, pat.targetTemplate.replaceAll("*", wild));
+            if (target) break;
+          }
+        }
+      }
       return target ? { kind: "file", target, pkgName: ownerMeta.name } : { kind: "unresolved", target: null, pkgName: null };
     }
     if (specifier.startsWith("@xmatrix/")) {
