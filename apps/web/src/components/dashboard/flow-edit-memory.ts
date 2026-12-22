@@ -25,6 +25,14 @@ export type LocalFlowChange = FlowChange & Readonly<{
   failure?: FlowFailure;
 }>;
 
+export function isAutoMergeableFlowFailure(failure: FlowFailure | undefined): boolean {
+  return failure === undefined
+    || failure === "temporary"
+    || failure === "conflict"
+    || failure === "unconfirmed"
+    || failure === "merge";
+}
+
 export function flowFailure(status?: number, code?: string): FlowFailure {
   if (code === "document_unconfirmed") return "unconfirmed";
   if (code === "document_readonly" || code === "target_not_found" || code === "not_authenticated") return "denied";
@@ -127,6 +135,14 @@ export function createFlowEditMemory(account?: string | null, storage: StorageLi
       if (!channelId) return changes.size > 0;
       for (const change of changes.values()) if (change.channelId === channelId) return true;
       return false;
+    },
+    listChanges: (channelId?: string): readonly LocalFlowChange[] => {
+      if (!changes.size) return [];
+      const out: LocalFlowChange[] = [];
+      for (const change of changes.values()) {
+        if (!channelId || change.channelId === channelId) out.push(change);
+      }
+      return out;
     },
     publish(change: FlowChange) {
       const id = blockKey(change.channelId, change.messageId);

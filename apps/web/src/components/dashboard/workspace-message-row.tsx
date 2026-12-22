@@ -1,6 +1,7 @@
 "use client";
 
 import * as wvm from "#mbt/workspace_view_models";
+import { isAutoMergeableFlowFailure } from "./flow-edit-memory";
 import { mediaPlace, shownInline } from "./inline-attachments";
 import { FOREIGN_EDITOR_UI_SELECTOR } from "@/components/document/editor-foreign-ui";
 import { isFlowMediaDragClickSuppressed } from "@/components/document/flow-media-selection";
@@ -3360,6 +3361,16 @@ function FullMessageRow({
           </button>
         )}
         {message.localSave === "failed" && !contextOnly && (() => {
+          if (!recalled && isAutoMergeableFlowFailure(message.localFailure)) {
+            return (
+              <div
+                data-flow-save="syncing"
+                className="mt-1 flex items-center gap-2 text-xs text-muted-foreground"
+              >
+                <span>正在后台合并同步…</span>
+              </div>
+            );
+          }
           const failureVm = wvm.wvmBuildLocalSaveFailureModel(
             message.localFailure ?? undefined,
             message.conflictingBody !== undefined,

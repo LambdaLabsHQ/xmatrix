@@ -1,5 +1,11 @@
 # Release Updates
 
+## Unreleased — Background CRDT auto-merge for slow-network Flow edits
+
+Slow-network disconnects, concurrent block edits, and revision advances in Flow now converge and sync automatically in the background instead of prompting users to manually retry, compare drafts, or overwrite versions. The document session merges stale edit commits via `applyExternalSync`, keeps the live Y.Doc open across reconnects when new blocks arrive, re-flushes pending section edits after reconnect, and drains recoverable local edits automatically with exponential backoff while surfacing alerts only for terminal permission, size, or interrupted-upload errors.
+
+Ship Hub and beta Web. Verify concurrent Flow edits under stale revisions, reconnect re-flush after block appends, and background auto-merge recovery in Hub and Web suites. No migration is needed. Recover with a CI-validated revert.
+
 ## Unreleased — Allow submitting inline comments after selected text changes
 
 Inline comments in Flow, Memory Pages, and cross-source selections always submit instead of blocking when the selected text or document revision changes while composing. Live endpoints follow edits in place, and deleted or concurrently rewritten selections save as detached comments with their original quote without jumping to another occurrence.
