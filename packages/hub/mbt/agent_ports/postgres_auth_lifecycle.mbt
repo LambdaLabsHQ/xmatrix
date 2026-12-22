@@ -151,7 +151,6 @@ pub(all) struct MbtHistoryObservabilityParsed {
 }
 
 ///|
-#export_name("postgresPortStateCreate")
 pub fn postgres_port_state_create() -> PostgresPortState {
   {
     resting_by_instance: Map([]),
@@ -161,7 +160,6 @@ pub fn postgres_port_state_create() -> PostgresPortState {
 }
 
 ///|
-#export_name("postgresPortStateCheckResting")
 pub fn postgres_port_state_check_resting(
   state : PostgresPortState,
   run_id : String,
@@ -182,7 +180,6 @@ pub fn postgres_port_state_check_resting(
 }
 
 ///|
-#export_name("postgresPortStateClearResting")
 pub fn postgres_port_state_clear_resting(
   state : PostgresPortState,
   run_id : String,
@@ -192,7 +189,6 @@ pub fn postgres_port_state_clear_resting(
 }
 
 ///|
-#export_name("postgresPortStateForgetInstance")
 pub fn postgres_port_state_forget_instance(
   state : PostgresPortState,
   instance_id : String,
@@ -205,7 +201,6 @@ pub fn postgres_port_state_forget_instance(
 }
 
 ///|
-#export_name("postgresPortStateGetStallNotice")
 pub fn postgres_port_state_get_stall_notice(
   state : PostgresPortState,
   instance_id : String,
@@ -214,7 +209,6 @@ pub fn postgres_port_state_get_stall_notice(
 }
 
 ///|
-#export_name("postgresPortStateSetStallNotice")
 pub fn postgres_port_state_set_stall_notice(
   state : PostgresPortState,
   instance_id : String,
@@ -224,7 +218,6 @@ pub fn postgres_port_state_set_stall_notice(
 }
 
 ///|
-#export_name("postgresPortStateTakeStallNotice")
 pub fn postgres_port_state_take_stall_notice(
   state : PostgresPortState,
   instance_id : String,
@@ -235,7 +228,6 @@ pub fn postgres_port_state_take_stall_notice(
 }
 
 ///|
-#export_name("postgresPortStatePlanPresentationPersist")
 pub fn postgres_port_state_plan_presentation_persist(
   state : PostgresPortState,
   input : MbtPresentationPersistInput,
@@ -315,7 +307,6 @@ pub fn postgres_port_state_plan_presentation_persist(
 }
 
 ///|
-#export_name("postgresPortStateCommitPresentationDigest")
 pub fn postgres_port_state_commit_presentation_digest(
   state : PostgresPortState,
   instance_id : String,
@@ -328,7 +319,6 @@ pub fn postgres_port_state_commit_presentation_digest(
 }
 
 ///|
-#export_name("shouldObserveQuotaFromUsageJson")
 pub fn should_observe_quota_from_usage_json(
   has_usage : Bool,
   usage_json : String,
@@ -343,7 +333,6 @@ pub fn should_observe_quota_from_usage_json(
 }
 
 ///|
-#export_name("shouldClearActiveStallNotice")
 pub fn should_clear_active_stall_notice(
   prev_status : String,
   next_status : String,
@@ -355,7 +344,6 @@ pub fn should_clear_active_stall_notice(
 }
 
 ///|
-#export_name("classifyTransportOfflineError")
 pub fn classify_transport_offline_error(
   is_circuit_open : Bool,
   is_control_error : Bool,
@@ -385,19 +373,16 @@ pub fn classify_transport_offline_error(
 }
 
 ///|
-#export_name("validateLiveRunStatus")
 pub fn validate_live_run_status(status : String) -> Bool {
   status == "starting" || status == "running"
 }
 
 ///|
-#export_name("validateLiveInstanceStatus")
 pub fn validate_live_instance_status(status : String) -> Bool {
   is_live_agent_status_str(status)
 }
 
 ///|
-#export_name("validateRefreshClaim")
 pub fn validate_refresh_claim(
   has_conn_version : Bool,
   conn_version : Int,
@@ -413,7 +398,6 @@ pub fn validate_refresh_claim(
 }
 
 ///|
-#export_name("shouldClaimConnectVersion")
 pub fn should_claim_connect_version(
   has_connect_msg : Bool,
   atomic_connect : Bool,
@@ -428,7 +412,6 @@ pub fn should_claim_connect_version(
 }
 
 ///|
-#export_name("classifyConnectTransitionError")
 pub fn classify_connect_transition_error(
   is_control_error : Bool,
   error_code : String,
@@ -449,7 +432,6 @@ pub fn classify_connect_transition_error(
 }
 
 ///|
-#export_name("evaluateConnectErrorRecovery")
 pub fn evaluate_connect_error_recovery(
   recovered_status : String,
   recovered_instance_id : String,
@@ -493,7 +475,6 @@ pub fn evaluate_connect_error_recovery(
 }
 
 ///|
-#export_name("buildConnectedAgentJson")
 pub fn build_connected_agent_json(input : MbtConnectedAgentInput) -> String {
   let channel_inst_id = if input.channelInstanceId.length() > 0 {
     input.channelInstanceId
@@ -557,7 +538,6 @@ pub fn build_connected_agent_json(input : MbtConnectedAgentInput) -> String {
 }
 
 ///|
-#export_name("validateBoundChannel")
 pub fn validate_bound_channel(
   has_channel_id : Bool,
   msg_channel_id : String,
@@ -578,7 +558,6 @@ let agent_append_allowed_keys : FixedArray[String] = [
 ]
 
 ///|
-#export_name("validateAgentAppendEnvelopeKeys")
 pub fn validate_agent_append_envelope_keys(keys : FixedArray[String]) -> Bool {
   for i = 0; i < keys.length(); i = i + 1 {
     if !fixed_str_contains(agent_append_allowed_keys, keys[i]) {
@@ -600,7 +579,6 @@ let activity_allowed_keys : FixedArray[String] = [
 ]
 
 ///|
-#export_name("validateChannelActivityEnvelope")
 pub fn validate_channel_activity_envelope(
   input : MbtActivityEnvelopeInput,
 ) -> MbtActivityEnvelopeResult {
@@ -684,7 +662,6 @@ pub fn validate_channel_activity_envelope(
 }
 
 ///|
-#export_name("planActivityPlacement")
 pub fn plan_activity_placement(
   activity_kind : String,
   explicit_after : String,
@@ -720,13 +697,11 @@ pub fn plan_activity_placement(
 }
 
 ///|
-#export_name("validateWithdrawQuestionId")
 pub fn validate_withdraw_question_id(card_request_id : String) -> Bool {
   is_valid_card_request_id(card_request_id)
 }
 
 ///|
-#export_name("validateSettleQueuedSwitch")
 pub fn validate_settle_queued_switch(
   switch_request_id : String,
   kind : String,
@@ -738,7 +713,6 @@ pub fn validate_settle_queued_switch(
 }
 
 ///|
-#export_name("validateParameterControlInput")
 pub fn validate_parameter_control_input(
   msg_channel_id : String,
   bound_channel_id : String,
@@ -750,7 +724,6 @@ pub fn validate_parameter_control_input(
 }
 
 ///|
-#export_name("validateInboxAckInput")
 pub fn validate_inbox_ack_input(
   msg_channel_id : String,
   bound_channel_id : String,
@@ -768,7 +741,6 @@ pub fn validate_inbox_ack_input(
 }
 
 ///|
-#export_name("planUsageLimitHold")
 pub fn plan_usage_limit_hold(
   billing_refusal : Bool,
   scoped_billing_refusal : Bool,
@@ -807,7 +779,6 @@ pub fn plan_usage_limit_hold(
 }
 
 ///|
-#export_name("planTurnFailurePostCommit")
 pub fn plan_turn_failure_post_commit(
   usage_limited : Bool,
   used_up : String,
@@ -828,7 +799,6 @@ pub fn plan_turn_failure_post_commit(
 }
 
 ///|
-#export_name("shouldCheckRepeatBeforeAppend")
 pub fn should_check_repeat_before_append(
   usage_limited : Bool,
   used_up : String,
@@ -837,7 +807,6 @@ pub fn should_check_repeat_before_append(
 }
 
 ///|
-#export_name("formatParameterControlNotice")
 pub fn format_parameter_control_notice(
   input : MbtParameterControlNoticeInput,
 ) -> String {
@@ -997,7 +966,6 @@ fn build_after_sequence_metric_json(obs : MbtHistoryObservabilityParsed) -> Stri
 }
 
 ///|
-#export_name("planJoinBirthMetricsJson")
 pub fn plan_join_birth_metrics_json(
   has_after_sequence : Bool,
   history_limit : Int,
@@ -1030,7 +998,6 @@ pub fn plan_join_birth_metrics_json(
 }
 
 ///|
-#export_name("planReplayMetricJson")
 pub fn plan_replay_metric_json(
   history_limit : Int,
   after_sequence : Int,

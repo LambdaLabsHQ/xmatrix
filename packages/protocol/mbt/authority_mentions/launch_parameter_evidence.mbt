@@ -671,7 +671,6 @@ fn parse_placement(val : Json, evaluated_at : Double) -> Json? {
 }
 
 ///|
-#export_name("parseLaunchParameterEvidenceJson")
 pub fn parse_launch_parameter_evidence_json(raw : String) -> String? {
   let root = match unwrap_sentinel_envelope(raw) {
     Some(v) => v

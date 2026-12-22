@@ -360,7 +360,6 @@ fn msm_strip_line_list_markers(s : String) -> String {
 }
 
 ///|
-#export_name("msmNormalizeMemoryMatchText")
 pub fn msm_normalize_memory_match_text(text : String) -> String {
   // 1. Strip backticks
   let s1_buf = StringBuilder()
@@ -395,7 +394,6 @@ pub fn msm_normalize_memory_match_text(text : String) -> String {
 }
 
 ///|
-#export_name("msmSplitSectionProseBlocks")
 pub fn msm_split_section_prose_blocks(
   full_body : String,
   body_start : Int,
@@ -578,7 +576,6 @@ fn msm_find_focus_block_range(
 }
 
 ///|
-#export_name("msmFindMemoryProseBlockRange")
 pub fn msm_find_memory_prose_block_range(
   markdown : String,
   query_text : String,
@@ -631,7 +628,6 @@ pub fn msm_find_memory_prose_block_range(
 }
 
 ///|
-#export_name("msmResolveDiffFocusTexts")
 pub fn msm_resolve_diff_focus_texts(
   entries : FixedArray[MbtDiffFocusEntry],
   has_target_section : Bool,
@@ -699,7 +695,6 @@ fn msm_cap_max_blocks_by_char_budget(
 }
 
 ///|
-#export_name("msmPrepareSectionSlice")
 pub fn msm_prepare_section_slice(
   body : String,
   is_preamble : Bool,
@@ -883,7 +878,6 @@ pub fn msm_prepare_section_slice(
 }
 
 ///|
-#export_name("msmFinalizeSectionSlice")
 pub fn msm_finalize_section_slice(
   body : String,
   is_preamble : Bool,
@@ -955,7 +949,6 @@ pub fn msm_finalize_section_slice(
 }
 
 ///|
-#export_name("msmFormatSectionForSave")
 pub fn msm_format_section_for_save(
   heading_line : String?,
   edited_text : String,
@@ -983,7 +976,6 @@ pub fn msm_format_section_for_save(
 }
 
 ///|
-#export_name("msmBuildSavePayload")
 pub fn msm_build_save_payload(
   page_body : String,
   slice : MbtMemorySectionSlice,
@@ -1036,7 +1028,6 @@ pub fn msm_build_save_payload(
 }
 
 ///|
-#export_name("msmAdvanceSliceAfterSave")
 pub fn msm_advance_slice_after_save(
   page_body : String,
   slice : MbtMemorySectionSlice,
@@ -1169,7 +1160,6 @@ fn msm_find_first_heading_offset(body : String) -> Int {
 }
 
 ///|
-#export_name("msmReconcileSlice")
 pub fn msm_reconcile_slice(
   server_body : String,
   expected_page_body : String,
@@ -1253,7 +1243,6 @@ pub fn msm_reconcile_slice(
 }
 
 ///|
-#export_name("msmExtractEditedSlices")
 pub fn msm_extract_edited_slices(
   glimpses : FixedArray[MbtEditedGlimpseInput],
 ) -> FixedArray[MbtEditedMemorySliceTarget] {
@@ -1295,7 +1284,6 @@ pub fn msm_extract_edited_slices(
 }
 
 ///|
-#export_name("msmStripRedundantLeadingHeading")
 pub fn msm_strip_redundant_leading_heading(
   markdown : String,
   page_title : String,
@@ -1514,7 +1502,6 @@ fn msm_strip_preview_line(trimmed : String) -> String {
 }
 
 ///|
-#export_name("msmCompactPreviewText")
 pub fn msm_compact_preview_text(markdown : String) -> MbtCompactPreviewResult {
   let raw = trim_ws(normalize_crlf(markdown))
   if raw.length() == 0 {

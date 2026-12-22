@@ -116,7 +116,6 @@ pub(all) struct MbtDesktopSetupProgress {
 }
 
 ///|
-#export_name("dspStripVersionPrefix")
 pub fn dsp_strip_version_prefix(version : String) -> String {
   let trimmed = trim_ws(version)
   if str_starts_with_ci(trimmed, "xmatrix") && trimmed.length() > 7 {
@@ -132,7 +131,6 @@ pub fn dsp_strip_version_prefix(version : String) -> String {
 }
 
 ///|
-#export_name("dspPollIntervalMs")
 pub fn dsp_poll_interval_ms(elapsed_ms : Double) -> Int {
   if elapsed_ms >= dsp_slow_poll_after_ms {
     dsp_slow_poll_ms
@@ -144,7 +142,6 @@ pub fn dsp_poll_interval_ms(elapsed_ms : Double) -> Int {
 }
 
 ///|
-#export_name("dspInferDaemonPhase")
 pub fn dsp_infer_daemon_phase(
   has_status : Bool,
   phase : String,
@@ -279,7 +276,6 @@ fn dsp_simple_step(
 }
 
 ///|
-#export_name("dspDeriveSetupProgress")
 pub fn dsp_derive_setup_progress(
   input : MbtDesktopSetupInput,
   strings : MbtDesktopSetupStrings,

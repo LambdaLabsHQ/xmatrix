@@ -101,7 +101,6 @@ pub(all) struct MbtFlowActivityWindow {
 }
 
 ///|
-#export_name("isMemoryOrganizerExcludedChannel")
 pub fn is_memory_organizer_excluded_channel(
   createdBy : String?,
   spaceDreamScope : String?,
@@ -149,7 +148,6 @@ fn trunc_nonneg_int64_str(v : Double) -> String {
 }
 
 ///|
-#export_name("buildMemoryOrganizerRequestId")
 pub fn build_memory_organizer_request_id(
   channelId : String,
   spaceId : String,
@@ -217,7 +215,6 @@ fn is_valid_mo_digits(s : String) -> Bool {
 }
 
 ///|
-#export_name("memoryOrganizerRequest")
 pub fn memory_organizer_request(
   requestId : String,
 ) -> MbtParsedMemoryOrganizerRequest? {
@@ -287,7 +284,6 @@ pub fn memory_organizer_request(
 }
 
 ///|
-#export_name("extractJsonObjectString")
 pub fn extract_json_object_string(raw : String) -> String? {
   let trimmed = trim_js(raw)
   let candidate = if trimmed.length() >= 6 &&
@@ -349,7 +345,6 @@ fn mo_clean_page_ref(j : Json?) -> String? {
 }
 
 ///|
-#export_name("prepareMemoryOrganizerAnswer")
 pub fn prepare_memory_organizer_answer(raw : String) -> MbtPreparedTriageAnswer? {
   let slice = match extract_json_object_string(raw) {
     Some(s) => s
@@ -385,7 +380,6 @@ pub fn prepare_memory_organizer_answer(raw : String) -> MbtPreparedTriageAnswer?
 }
 
 ///|
-#export_name("prepareMemoryOrganizerReconcileAnswer")
 pub fn prepare_memory_organizer_reconcile_answer(
   raw : String,
 ) -> MbtPreparedReconcileAnswer? {
@@ -471,7 +465,6 @@ fn is_mo_title_strip_char(c : Int) -> Bool {
 }
 
 ///|
-#export_name("normalizeMemoryOrganizerTitle")
 pub fn normalize_memory_organizer_title(title : String) -> String {
   let lower = title.to_lower()
   let buf = StringBuilder()
@@ -558,7 +551,6 @@ fn title_bigram_similarity(a : String, b : String) -> Double {
 }
 
 ///|
-#export_name("prepareMemoryOrganizerCreate")
 pub fn prepare_memory_organizer_create(
   flowMode : String?,
   parentPageId : String?,
@@ -683,7 +675,6 @@ fn repeat_two_spaces(depth : Int) -> String {
 }
 
 ///|
-#export_name("formatMemoryOrganizerTree")
 pub fn format_memory_organizer_tree(
   pages : FixedArray[MbtMemoryTreePage],
   maxBytes : Int,
@@ -802,7 +793,6 @@ pub fn format_memory_organizer_tree(
 }
 
 ///|
-#export_name("formatPageForReconcile")
 pub fn format_page_for_reconcile(
   pageId : String,
   title : String,
@@ -893,7 +883,6 @@ fn mo_first_heading_title(section_body : String) -> String? {
 }
 
 ///|
-#export_name("findMatchingMemorySectionBlock")
 pub fn find_matching_memory_section_block(
   blockIds : FixedArray[String],
   blockDepths : FixedArray[Int],
@@ -934,7 +923,6 @@ pub fn find_matching_memory_section_block(
 }
 
 ///|
-#export_name("removePageSectionSlice")
 pub fn remove_page_section_slice(
   markdown : String,
   start : Int,
@@ -958,7 +946,6 @@ pub fn remove_page_section_slice(
 }
 
 ///|
-#export_name("isH1MarkdownBody")
 pub fn is_h1_markdown_body(body : String) -> Bool {
   let s = trim_start_js(body)
   let len = s.length()
@@ -973,7 +960,6 @@ pub fn is_h1_markdown_body(body : String) -> Bool {
 }
 
 ///|
-#export_name("appendH2MemorySection")
 pub fn append_h2_memory_section(current : String, body : String) -> String? {
   let trimmed = trim_js(body)
   let len = trimmed.length()
@@ -996,7 +982,6 @@ pub fn append_h2_memory_section(current : String, body : String) -> String? {
 }
 
 ///|
-#export_name("flowActivityWindow")
 pub fn flow_activity_window(
   sentAts : FixedArray[String],
   editedAts : FixedArray[String],

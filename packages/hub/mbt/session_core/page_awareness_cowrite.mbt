@@ -6,7 +6,6 @@
 /// Update the `seenCoWriters` LRU table after a co-writer reads `markdown`.
 /// Input JSON: `{ key, markdown, nowMs, entries: [{ key, bodyHash, at }] }`
 /// Output JSON: `{ entries: [{ key, bodyHash, at }] }`
-#export_name("updateSeenCoWritersJson")
 pub fn update_seen_co_writers_json(input_json : String) -> String {
   let root = match parse_json_obj_opt(input_json) {
     Some(m) => m
@@ -56,7 +55,6 @@ pub fn update_seen_co_writers_json(input_json : String) -> String {
 
 ///|
 /// Check whether a reconnecting co-writer Run already observed the exact current markdown.
-#export_name("isCoWriterUnchangedReconnect")
 pub fn is_cowriter_unchanged_reconnect(
   has_seen : Bool,
   seen_at_ms : Double,
@@ -75,7 +73,6 @@ pub fn is_cowriter_unchanged_reconnect(
 
 ///|
 /// Compute monotonic awareness clock for an Agent (`max(prev + 1, now)`).
-#export_name("nextAgentAwarenessClock")
 pub fn next_agent_awareness_clock(prev_clock : Double, now_ms : Double) -> Double {
   let next_from_prev = prev_clock + 1.0
   if next_from_prev > now_ms { next_from_prev } else { now_ms }
@@ -85,7 +82,6 @@ pub fn next_agent_awareness_clock(prev_clock : Double, now_ms : Double) -> Doubl
 /// Effect-as-Data planner for `renewAgents(staleMs)`.
 /// Input JSON: `{ nowMs, staleMs, resting: [{ clientId, at, inAwareness, hasMeta, lastUpdated }] }`
 /// Output JSON: `{ expiredClientIds: [...], renewClientIds: [...] }`
-#export_name("planRenewAgentsJson")
 pub fn plan_renew_agents_json(input_json : String) -> String {
   let root = match parse_json_obj_opt(input_json) {
     Some(m) => m
@@ -129,7 +125,6 @@ pub fn plan_renew_agents_json(input_json : String) -> String {
 /// Effect-as-Data planner for `dropOutdated()` awareness expiration.
 /// Input JSON: `{ nowMs, outdatedTimeoutMs, entries: [{ clientId, inStates, lastUpdated }] }`
 /// Output JSON: `{ outdatedClientIds: [...] }`
-#export_name("planDropOutdatedAwarenessJson")
 pub fn plan_drop_outdated_awareness_json(input_json : String) -> String {
   let root = match parse_json_obj_opt(input_json) {
     Some(m) => m
@@ -162,7 +157,6 @@ pub fn plan_drop_outdated_awareness_json(input_json : String) -> String {
 /// Merge incoming agent awareness state with preserved resting `cursor` / `wrote` fields.
 /// Input JSON: `{ state, restingState, nowMs }`
 /// Output JSON: merged state object (or `"null"` when clearing).
-#export_name("mergeAgentAwarenessStateJson")
 pub fn merge_agent_awareness_state_json(input_json : String) -> String {
   let root = match parse_json_obj_opt(input_json) {
     Some(m) => m
@@ -200,7 +194,6 @@ pub fn merge_agent_awareness_state_json(input_json : String) -> String {
 /// (`< inkMs`), strip `undo` and `say` and set `activity: "watching"`; otherwise clear (`null`).
 /// Input JSON: `{ restingState, nowMs, inkMs }`
 /// Output JSON: `{ keepWatching: bool, nextState: object | null }`
-#export_name("planCoWriterDisconnectAwarenessJson")
 pub fn plan_cowriter_disconnect_awareness_json(input_json : String) -> String {
   let root = match parse_json_obj_opt(input_json) {
     Some(m) => m
@@ -250,7 +243,6 @@ pub fn plan_cowriter_disconnect_awareness_json(input_json : String) -> String {
 ///|
 /// Build Agent awareness user/activity payload for `agentViewing`, `coWriterHost.present`, or `submitEdit`.
 /// Input JSON: `{ id, label, color, kind, harness, conversationId, activity, block, since, stalled, cursorAt, wroteFrom, wroteTo, wroteAt, wrote, say, undoable, commentId }`
-#export_name("buildAgentAwarenessPayloadJson")
 pub fn build_agent_awareness_payload_json(input_json : String) -> String {
   let root = match parse_json_obj_opt(input_json) {
     Some(m) => m
@@ -335,7 +327,6 @@ pub fn build_agent_awareness_payload_json(input_json : String) -> String {
 /// Compute the deduplicated `PageSessionPresent[]` list from current awareness states and resting timestamps.
 /// Input JSON: `{ nowMs, states: [{ clientId, state, hasResting, restingAt }] }`
 /// Output JSON: array of `{ name, color, kind, activity, blockId, conversationId }`
-#export_name("computePagePresentJson")
 pub fn compute_page_present_json(input_json : String) -> String {
   let root = match parse_json_obj_opt(input_json) {
     Some(m) => m
@@ -423,7 +414,6 @@ pub fn compute_page_present_json(input_json : String) -> String {
 /// native run-proof validation, and first-turn routing.
 /// Input JSON: `{ ended, loaded, principalKind, hasRunProof, principalId, runId, instanceId, executionKey, agentSuggestOnly, nowMs, outputConnections: [{ id, expiresAt, source, virtual }] }`
 /// Output JSON: `{ authorized, expired: [{ id, source, virtual }] }`
-#export_name("planPageOutputPrecheckJson")
 pub fn plan_page_output_precheck_json(input_json : String) -> String {
   let root = match parse_json_obj_opt(input_json) {
     Some(m) => m
@@ -462,7 +452,6 @@ pub fn plan_page_output_precheck_json(input_json : String) -> String {
 ///|
 /// Validate whether an acknowledged HTTP output write matches a live native co-writer session.
 /// Input JSON: `{ hasWriteSession, connExists, connAcknowledged, connStreams, connPrincipalId, connPrincipalKind, connCanCoWrite, connRunId, connInstanceId, connExecutionKey, principalId, runId, instanceId, executionKey }`
-#export_name("isNativeOutputConnectionJson")
 pub fn is_native_output_connection_json(input_json : String) -> Bool {
   let root = match parse_json_obj_opt(input_json) {
     Some(m) => m
@@ -506,7 +495,6 @@ pub fn is_native_output_connection_json(input_json : String) -> Bool {
 /// Effect-as-Data planner for `coWriterHost.send(request)`.
 /// Input JSON: `{ request, hasOutput, outputTurn, outputVirtual, outputNoticesLen, connectionId, acknowledged, hasInitialInput, initialInput }`
 /// Output JSON: `{ bufferNotice, sendSocket, clearInitialInput, outboundRequest }`
-#export_name("planCoWriterSendJson")
 pub fn plan_cowriter_send_json(input_json : String) -> String {
   let root = match parse_json_obj_opt(input_json) {
     Some(m) => m
@@ -555,7 +543,6 @@ pub fn plan_cowriter_send_json(input_json : String) -> String {
 
 ///|
 /// Decide whether an incoming `PAGE_MESSAGE_CO_WRITE` reply on a co-writer socket should be dispatched.
-#export_name("shouldDispatchCoWriterSocketReply")
 pub fn should_dispatch_cowriter_socket_reply(
   acknowledged : Bool,
   reply_type : String,
@@ -567,7 +554,6 @@ pub fn should_dispatch_cowriter_socket_reply(
 /// Filter awareness entries into live human `people` entries (excluding agents & resting clients).
 /// Input JSON: `{ states: [{ clientId, isResting, state }] }`
 /// Output JSON: array of `{ name: string, cursorHead: json | null }`
-#export_name("filterPagePeopleJson")
 pub fn filter_page_people_json(input_json : String) -> String {
   let root = match parse_json_obj_opt(input_json) {
     Some(m) => m
@@ -617,7 +603,6 @@ pub fn filter_page_people_json(input_json : String) -> String {
 /// Plan the `apply(first)` callback of `PageSession.output`.
 /// Input JSON: `{ first, hasWriteSession, native, outputVirtual, replyType, replyTurn, writerAcceptsTurn, hasLinkedOutput, linkedOutputTurn }`
 /// Output JSON: `{ action: "cancel"|"interrupt_immediate"|"register_and_dispatch"|"dispatch", shouldCancelWriter, registerVirtual }`
-#export_name("planPageOutputApplyPreJson")
 pub fn plan_page_output_apply_pre_json(input_json : String) -> String {
   let root = match parse_json_obj_opt(input_json) {
     Some(m) => m

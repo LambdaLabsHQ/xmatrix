@@ -71,14 +71,12 @@ pub(all) struct RebornTargetDecision {
 }
 
 ///|
-#export_name("isPresentationQuotaOutageCode")
 pub fn is_presentation_quota_outage_code(code : String) -> Bool {
   let u = ascii_to_upper(code)
   u == "53300" || u == "57P03" || u == "DATABASE_CIRCUIT_OPEN"
 }
 
 ///|
-#export_name("parseRuntimeInstanceCursor")
 pub fn parse_runtime_instance_cursor(
   raw : String?,
   is_string : Bool,
@@ -116,7 +114,6 @@ pub fn parse_runtime_instance_cursor(
 }
 
 ///|
-#export_name("classifyStopReceiptPhase")
 pub fn classify_stop_receipt_phase(
   status : String,
   run_metadata_json : String,
@@ -140,7 +137,6 @@ pub fn classify_stop_receipt_phase(
 }
 
 ///|
-#export_name("isTypedRegistrationRejectionCode")
 pub fn is_typed_registration_rejection_code(code : String) -> Bool {
   let len = code.length()
   if len < 3 || len > 80 {
@@ -160,7 +156,6 @@ pub fn is_typed_registration_rejection_code(code : String) -> Bool {
 }
 
 ///|
-#export_name("isDiagnosticOpaqueCode")
 pub fn is_diagnostic_opaque_code(code : String) -> Bool {
   let len = code.length()
   if len < 1 || len > 80 {
@@ -184,7 +179,6 @@ pub fn is_diagnostic_opaque_code(code : String) -> Bool {
 }
 
 ///|
-#export_name("isValidRebornState")
 pub fn is_valid_reborn_state(state : String) -> Bool {
   state == "waiting" ||
   state == "prepared" ||
@@ -193,7 +187,6 @@ pub fn is_valid_reborn_state(state : String) -> Bool {
 }
 
 ///|
-#export_name("isValidRuntimeMutateKind")
 pub fn is_valid_runtime_mutate_kind(kind : String) -> Bool {
   kind == "natural_key_reserve" ||
   kind == "run_transition" ||
@@ -203,7 +196,6 @@ pub fn is_valid_runtime_mutate_kind(kind : String) -> Bool {
 }
 
 ///|
-#export_name("resolveMutateRouteTargets")
 pub fn resolve_mutate_route_targets(kind : String) -> MutateRouteTargets {
   if kind == "natural_key_reserve" {
     return { publish_run: false, publish_instance: false }
@@ -216,7 +208,6 @@ pub fn resolve_mutate_route_targets(kind : String) -> MutateRouteTargets {
 }
 
 ///|
-#export_name("evaluateIdleSleepTransition")
 pub fn evaluate_idle_sleep_transition(
   resting : Bool,
   run_status : String,
@@ -238,7 +229,6 @@ pub fn evaluate_idle_sleep_transition(
 }
 
 ///|
-#export_name("validateRecordRoutingRejectionsInput")
 pub fn validate_record_routing_rejections_input(
   command_prefix : String,
   is_array : Bool,
@@ -265,7 +255,6 @@ pub fn validate_record_routing_rejections_input(
 }
 
 ///|
-#export_name("validateRoutingRejectionItem")
 pub fn validate_routing_rejection_item(
   code : String,
   known_codes : FixedArray[String],
@@ -292,7 +281,6 @@ pub fn validate_routing_rejection_item(
 }
 
 ///|
-#export_name("validatePresentationWriteInput")
 pub fn validate_presentation_write_input(
   at_valid : Bool,
   has_status : Bool,
@@ -333,7 +321,6 @@ pub fn validate_presentation_write_input(
 }
 
 ///|
-#export_name("decidePresentationReconcile")
 pub fn decide_presentation_reconcile(
   exact_xmin : Bool,
   superseded_or_applied : Bool,
@@ -351,7 +338,6 @@ pub fn decide_presentation_reconcile(
 }
 
 ///|
-#export_name("planHandoffFence")
 pub fn plan_handoff_fence(
   has_deletion : Bool,
   has_existing_handoff : Bool,
@@ -385,7 +371,6 @@ pub fn plan_handoff_fence(
 }
 
 ///|
-#export_name("planInstanceTransition")
 pub fn plan_instance_transition(
   version_matches : Bool,
   expected_run_matches : Bool,
@@ -486,7 +471,6 @@ pub fn plan_instance_transition(
 }
 
 ///|
-#export_name("planConnectInstance")
 pub fn plan_connect_instance(
   same_channel : Bool,
   run_status : String,
@@ -536,7 +520,6 @@ pub fn plan_connect_instance(
 }
 
 ///|
-#export_name("validateDiagnosticsInput")
 pub fn validate_diagnostics_input(
   has_channel_id : Bool,
   has_run_id : Bool,
@@ -574,7 +557,6 @@ pub fn validate_diagnostics_input(
 }
 
 ///|
-#export_name("sanitizeDiagnosticsPageJson")
 pub fn sanitize_diagnostics_page_json(
   page_json : String,
   run_id : String?,
@@ -681,7 +663,6 @@ pub fn sanitize_diagnostics_page_json(
 }
 
 ///|
-#export_name("planAgentLaunchUpdate")
 pub fn plan_agent_launch_update(
   current_state : String,
   target_state : String,
@@ -770,7 +751,6 @@ pub fn plan_agent_launch_update(
 }
 
 ///|
-#export_name("isAgentLaunchRetryEligible")
 pub fn is_agent_launch_retry_eligible(
   state : String,
   retryable : Bool,
@@ -790,7 +770,6 @@ pub fn is_agent_launch_retry_eligible(
 }
 
 ///|
-#export_name("evaluateRebornTargetSelection")
 pub fn evaluate_reborn_target_selection(
   authorized : Bool,
   target_count : Int,
@@ -834,7 +813,6 @@ pub fn evaluate_reborn_target_selection(
 }
 
 ///|
-#export_name("projectBirthplaceFromRowJson")
 pub fn project_birthplace_from_row_json(row_json : String) -> String? {
   let row = match parse_json_obj(row_json) {
     Some(m) => m
@@ -889,7 +867,6 @@ pub fn project_birthplace_from_row_json(row_json : String) -> String? {
 }
 
 ///|
-#export_name("resolveEffectiveBirthplaceInstanceId")
 pub fn resolve_effective_birthplace_instance_id(
   channel_id : String,
   instance_id : String?,
@@ -912,7 +889,6 @@ pub fn resolve_effective_birthplace_instance_id(
 }
 
 ///|
-#export_name("projectKillTargetsPageJson")
 pub fn project_kill_targets_page_json(
   rows_json : String,
   limit : Int,
@@ -1008,7 +984,6 @@ pub fn project_kill_targets_page_json(
 }
 
 ///|
-#export_name("projectPostgresRunJson")
 pub fn project_postgres_run_json(row_json : String) -> String {
   let row = parse_json_obj(row_json).unwrap_or(Map([]))
   let body = j_obj(row, "metadata_json").unwrap_or(Map([]))
@@ -1072,7 +1047,6 @@ pub fn project_postgres_run_json(row_json : String) -> String {
 }
 
 ///|
-#export_name("projectSerializedInstanceJson")
 pub fn project_serialized_instance_json(row_json : String) -> String {
   let row = parse_json_obj(row_json).unwrap_or(Map([]))
   let out : Map[String, Json] = Map([])
@@ -1125,7 +1099,6 @@ pub fn project_serialized_instance_json(row_json : String) -> String {
 }
 
 ///|
-#export_name("projectAgentStopJson")
 pub fn project_agent_stop_json(
   row_json : String,
   target_harness : String?,
@@ -1190,7 +1163,6 @@ pub fn project_agent_stop_json(
 }
 
 ///|
-#export_name("validateTargetModelName")
 pub fn validate_target_model_name(model : String?) -> String? {
   match model {
     None => None
@@ -1204,7 +1176,6 @@ pub fn validate_target_model_name(model : String?) -> String? {
 }
 
 ///|
-#export_name("checkPredecessorTerminalAndHandoff")
 pub fn check_predecessor_terminal_and_handoff(
   prev_meta_json : String,
   source_kind : String,

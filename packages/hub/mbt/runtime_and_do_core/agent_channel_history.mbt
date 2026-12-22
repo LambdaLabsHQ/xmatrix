@@ -22,7 +22,6 @@ const ACH_EDIT_CLOCK_SKEW_MS : Double = 10000.0
 const ACH_MAX_HISTORY_WINDOW_BYTES : Int = 1048576
 
 ///|
-#export_name("agentHistoryValidateLimit")
 pub fn agent_history_validate_limit(value : Double, allow_zero : Bool) -> String {
   let min_val = if allow_zero { 0 } else { 1 }
   if !is_safe_integer_double(value) || value < min_val.to_double() ||
@@ -37,7 +36,6 @@ pub fn agent_history_validate_limit(value : Double, allow_zero : Bool) -> String
 }
 
 ///|
-#export_name("agentHistoryValidateSequence")
 pub fn agent_history_validate_sequence(
   is_number : Bool,
   value : Double,
@@ -51,7 +49,6 @@ pub fn agent_history_validate_sequence(
 }
 
 ///|
-#export_name("agentHistoryValidateBinding")
 pub fn agent_history_validate_binding(
   channel_id : String,
   principal_channel_id : String,
@@ -65,7 +62,6 @@ pub fn agent_history_validate_binding(
 }
 
 ///|
-#export_name("agentHistoryBuildQueryJson")
 pub fn agent_history_build_query_json(
   message_json : String,
   before_pos_valid : Bool,
@@ -183,7 +179,6 @@ pub fn agent_history_build_query_json(
 }
 
 ///|
-#export_name("agentHistoryPlanJoinJson")
 pub fn agent_history_plan_join_json(
   requested_limit : Int,
   has_client_after : Bool,
@@ -242,7 +237,6 @@ pub fn agent_history_plan_join_json(
 }
 
 ///|
-#export_name("agentHistoryPlanReplayJson")
 pub fn agent_history_plan_replay_json(
   requested_limit : Int,
   has_client_after : Bool,
@@ -274,7 +268,6 @@ pub fn agent_history_plan_replay_json(
 }
 
 ///|
-#export_name("agentHistoryValidatePageJson")
 pub fn agent_history_validate_page_json(
   channel_id : String,
   limit : Int,
@@ -322,7 +315,6 @@ pub fn agent_history_validate_page_json(
 }
 
 ///|
-#export_name("agentHistoryPatchJoinedFrameJson")
 pub fn agent_history_patch_joined_frame_json(
   joined_json : String,
   edit_frame_count : Int,
@@ -356,7 +348,6 @@ pub fn agent_history_patch_joined_frame_json(
 }
 
 ///|
-#export_name("agentHistoryPlanReplayMetricsJson")
 pub fn agent_history_plan_replay_metrics_json(
   query_mode : String,
   query_limit : Int,
@@ -408,7 +399,6 @@ pub fn agent_history_plan_replay_metrics_json(
 }
 
 ///|
-#export_name("agentHistoryPlanEditCatchupInitJson")
 pub fn agent_history_plan_edit_catchup_init_json(
   effective_after : Double,
   has_head_rev : Bool,
@@ -556,7 +546,6 @@ fn normalize_edited_by_obj(
 }
 
 ///|
-#export_name("agentHistoryNormalizeEditedByJson")
 pub fn agent_history_normalize_edited_by_json(
   raw_json : String,
   msg_edited_by_json : String,
@@ -575,7 +564,6 @@ pub fn agent_history_normalize_edited_by_json(
 }
 
 ///|
-#export_name("agentHistoryIsExcludedEditorJson")
 pub fn agent_history_is_excluded_editor_json(
   editor_json : String,
   session_instance_id : String,
@@ -606,7 +594,6 @@ pub fn agent_history_is_excluded_editor_json(
 }
 
 ///|
-#export_name("agentHistoryPlanEditEntryGateJson")
 pub fn agent_history_plan_edit_entry_gate_json(
   has_seq : Bool,
   seq : Double,
@@ -670,7 +657,6 @@ pub fn agent_history_plan_edit_entry_gate_json(
 }
 
 ///|
-#export_name("agentHistoryIsUnseenCandidate")
 pub fn agent_history_is_unseen_candidate(
   candidate_ver : Double,
   has_seen_ver : Bool,

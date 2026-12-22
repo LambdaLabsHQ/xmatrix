@@ -75,7 +75,6 @@ pub(all) struct MbtHoldLayoutResult {
 }
 
 ///|
-#export_name("traSelectAnchorCandidate")
 pub fn tra_select_anchor_candidate(
   root_top : Double,
   root_bottom : Double,
@@ -166,7 +165,6 @@ pub fn tra_select_anchor_candidate(
 }
 
 ///|
-#export_name("traComputeScrollDeltaOutcome")
 pub fn tra_compute_scroll_delta_outcome(
   delta : Double,
   before : Double,
@@ -191,7 +189,6 @@ pub fn tra_compute_scroll_delta_outcome(
 }
 
 ///|
-#export_name("traCreditBrowserBottomClamp")
 pub fn tra_credit_browser_bottom_clamp(
   scroll_top : Double,
   scroll_height : Double,
@@ -234,7 +231,6 @@ pub fn tra_credit_browser_bottom_clamp(
 }
 
 ///|
-#export_name("traPlanLayoutCorrectionState")
 pub fn tra_plan_layout_correction_state(
   correction : Double,
   applied : Double,
@@ -256,7 +252,6 @@ pub fn tra_plan_layout_correction_state(
 }
 
 ///|
-#export_name("traComputeHeaderShift")
 pub fn tra_compute_header_shift(
   held_viewport_doc_top : Double,
   held_scroll_top : Double,
@@ -268,7 +263,6 @@ pub fn tra_compute_header_shift(
 }
 
 ///|
-#export_name("traComputeIdleRecaptureDelay")
 pub fn tra_compute_idle_recapture_delay(
   now : Double,
   ios_input_until : Double,
@@ -285,7 +279,6 @@ pub fn tra_compute_idle_recapture_delay(
 }
 
 ///|
-#export_name("traPlanSettleTick")
 pub fn tra_plan_settle_tick(
   now : Double,
   last_activity_at : Double,
@@ -316,7 +309,6 @@ pub fn tra_plan_settle_tick(
 }
 
 ///|
-#export_name("traPlanUserInput")
 pub fn tra_plan_user_input(
   event_type : String,
   pointer_buttons : Int,
@@ -364,7 +356,6 @@ pub fn tra_plan_user_input(
 }
 
 ///|
-#export_name("traPlanHoldLayoutDelta")
 pub fn tra_plan_hold_layout_delta(
   scroll_top : Double,
   content_top : Double,

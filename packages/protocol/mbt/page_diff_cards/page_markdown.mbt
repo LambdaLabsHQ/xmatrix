@@ -199,7 +199,6 @@ fn markdown_lines_arr(markdown : String) -> Array[RawMarkdownLine] {
 }
 
 ///|
-#export_name("markdownLinesMbt")
 pub fn markdown_lines_mbt(markdown : String) -> FixedArray[RawMarkdownLine] {
   FixedArray::from_array(markdown_lines_arr(markdown))
 }
@@ -358,7 +357,6 @@ fn is_non_setext_line(line : String) -> Bool {
 }
 
 ///|
-#export_name("pageHeadingSlugMbt")
 pub fn page_heading_slug_mbt(text : String) -> String {
   let stripped = strip_html_tags(to_lower_str(trim_js_ws(text)))
   let sb = StringBuilder()
@@ -387,7 +385,6 @@ pub fn page_heading_slug_mbt(text : String) -> String {
 }
 
 ///|
-#export_name("pageTitleLineMbt")
 pub fn page_title_line_mbt(markdown : String) -> RawPageTitleLine? {
   let entries = markdown_lines_arr(markdown)
   for entry in entries {
@@ -428,7 +425,6 @@ pub fn page_title_line_mbt(markdown : String) -> RawPageTitleLine? {
 }
 
 ///|
-#export_name("sanitizePageTitleMbt")
 pub fn sanitize_page_title_mbt(raw : String, stripped : String) -> String? {
   let cleaned = if stripped != raw {
     collapse_ws_and_trim(stripped)
@@ -532,13 +528,11 @@ fn page_blocks_arr(markdown : String) -> Array[RawPageBlock] {
 }
 
 ///|
-#export_name("pageBlocksMbt")
 pub fn page_blocks_mbt(markdown : String) -> FixedArray[RawPageBlock] {
   FixedArray::from_array(page_blocks_arr(markdown))
 }
 
 ///|
-#export_name("pageRemovedSectionsMbt")
 pub fn page_removed_sections_mbt(
   before : String,
   after : String,
@@ -581,7 +575,6 @@ fn page_section_from_blocks(
 }
 
 ///|
-#export_name("pageSectionMbt")
 pub fn page_section_mbt(markdown : String, id : String) -> RawPageSection? {
   let blocks = page_blocks_arr(markdown)
   for i = 0; i < blocks.length(); i = i + 1 {
@@ -593,7 +586,6 @@ pub fn page_section_mbt(markdown : String, id : String) -> RawPageSection? {
 }
 
 ///|
-#export_name("pageOutlineMbt")
 pub fn page_outline_mbt(markdown : String) -> FixedArray[RawPageOutlineEntry] {
   let blocks = page_blocks_arr(markdown)
   let out : Array[RawPageOutlineEntry] = []
@@ -612,7 +604,6 @@ pub fn page_outline_mbt(markdown : String) -> FixedArray[RawPageOutlineEntry] {
 }
 
 ///|
-#export_name("replacePageSectionAtMbt")
 pub fn replace_page_section_at_mbt(
   markdown : String,
   sec_start : Int,
@@ -639,7 +630,6 @@ pub fn replace_page_section_at_mbt(
 }
 
 ///|
-#export_name("pageBlockAtMbt")
 pub fn page_block_at_mbt(markdown : String, offset : Int) -> String {
   let mut id = ""
   for block in page_blocks_arr(markdown) {
@@ -653,7 +643,6 @@ pub fn page_block_at_mbt(markdown : String, offset : Int) -> String {
 }
 
 ///|
-#export_name("pageChangedBlocksMbt")
 pub fn page_changed_blocks_mbt(
   before : String,
   after : String,
@@ -694,7 +683,6 @@ pub fn page_changed_blocks_mbt(
 }
 
 ///|
-#export_name("mergePageTextMbt")
 pub fn merge_page_text_mbt(
   base : String,
   ours : String,
@@ -1097,7 +1085,6 @@ fn merge_page_words_core(
 }
 
 ///|
-#export_name("mergePageWordsMbt")
 pub fn merge_page_words_mbt(
   base : String,
   ours : String,
@@ -1126,7 +1113,6 @@ fn has_balanced_fences(text : String) -> Bool {
 }
 
 ///|
-#export_name("mergePageConvergingMbt")
 pub fn merge_page_converging_mbt(
   base : String,
   ours : String,
@@ -1165,7 +1151,6 @@ fn strip_trailing_lf(s : String) -> String {
 }
 
 ///|
-#export_name("pageLineDiffMbt")
 pub fn page_line_diff_mbt(
   before : String,
   after : String,
@@ -1413,7 +1398,6 @@ fn plain_page_line(line : String) -> String {
 const GIST_LENGTH_MBT : Int = 160
 
 ///|
-#export_name("pageChangeGistMbt")
 pub fn page_change_gist_mbt(
   before : String,
   after : String,
@@ -1533,7 +1517,6 @@ fn edit_window_internal(a : Array[String], b : Array[String]) -> (Int, Int) {
 }
 
 ///|
-#export_name("pageEditWindowMbt")
 pub fn page_edit_window_mbt(
   a : FixedArray[String],
   b : FixedArray[String],
@@ -1853,7 +1836,6 @@ fn bag_similarity(a : Array[String], b : Array[String]) -> Double {
 }
 
 ///|
-#export_name("leadTopicMbt")
 pub fn lead_topic_mbt(text : String) -> String {
   let n = text.length()
   let mut colon = -1
@@ -1898,7 +1880,6 @@ pub fn lead_topic_mbt(text : String) -> String {
 }
 
 ///|
-#export_name("topicsAlikeMbt")
 pub fn topics_alike_mbt(a_topic : String, b_topic : String) -> Bool {
   if a_topic.length() == 0 || b_topic.length() == 0 {
     return false
@@ -2040,7 +2021,6 @@ fn score_glimpse_candidate(
 }
 
 ///|
-#export_name("pageEditGlimpsesMbt")
 pub fn page_edit_glimpses_mbt(
   before : String,
   after : String,
@@ -2276,7 +2256,6 @@ fn is_page_token_ci_at(s : String, pos : Int) -> Bool {
 }
 
 ///|
-#export_name("pageReferencesInMbt")
 pub fn page_references_in_mbt(body : String) -> FixedArray[String] {
   let out : Array[String] = []
   let seen : Map[String, Bool] = Map([])
@@ -2315,7 +2294,6 @@ pub fn page_references_in_mbt(body : String) -> FixedArray[String] {
 }
 
 ///|
-#export_name("pageReferenceTokenMbt")
 pub fn page_reference_token_mbt(page_id : String, block_id : String) -> String {
   page_ref_token_internal(page_id, block_id)
 }
@@ -2326,7 +2304,6 @@ fn is_block_slug_cp(cp : Int) -> Bool {
 }
 
 ///|
-#export_name("pageReferenceSpansMbt")
 pub fn page_reference_spans_mbt(text : String) -> FixedArray[RawPageReferenceSpan] {
   let out : Array[RawPageReferenceSpan] = []
   let n = text.length()
@@ -2465,7 +2442,6 @@ fn is_valid_github_ref(s : String) -> Bool {
 }
 
 ///|
-#export_name("validateGitHubFileRefMbt")
 pub fn validate_github_file_ref_mbt(
   owner : String,
   repo : String,
@@ -2506,7 +2482,6 @@ pub fn validate_github_file_ref_mbt(
 }
 
 ///|
-#export_name("extractGitHubFileRawLinksMbt")
 pub fn extract_github_file_raw_links_mbt(markdown : String) -> FixedArray[String] {
   let out : Array[String] = []
   let scheme = "xmatrix:github-file/"
@@ -2681,7 +2656,6 @@ fn page_file_ext_for_bare_mime(bare : String) -> String? {
 }
 
 ///|
-#export_name("pageFileEntryMbt")
 pub fn page_file_entry_mbt(file : String) -> RawPageFileAttachment? {
   match parse_hash_dot_ext(file) {
     None => None
@@ -2694,7 +2668,6 @@ pub fn page_file_entry_mbt(file : String) -> RawPageFileAttachment? {
 }
 
 ///|
-#export_name("pageFileReferenceMbt")
 pub fn page_file_reference_mbt(
   scheme : String,
   content_hash : String,
@@ -2751,7 +2724,6 @@ pub fn page_file_reference_mbt(
 }
 
 ///|
-#export_name("extractSchemeHashFilesMbt")
 pub fn extract_scheme_hash_files_mbt(
   markdown : String,
   scheme : String,
@@ -2796,7 +2768,6 @@ pub fn extract_scheme_hash_files_mbt(
 }
 
 ///|
-#export_name("parseHashDotExtMbt")
 pub fn parse_hash_dot_ext_mbt(file : String) -> RawPageMedia? {
   match parse_hash_dot_ext(file) {
     None => None
@@ -2806,7 +2777,6 @@ pub fn parse_hash_dot_ext_mbt(file : String) -> RawPageMedia? {
 }
 
 ///|
-#export_name("isSha256HexMbt")
 pub fn is_sha256_hex_mbt(s : String) -> Bool {
   is_sha256_hex(s)
 }
@@ -2821,7 +2791,6 @@ const DUP_MIN_LINE_CHARS : Int = 20
 const DUP_MIN_UNIQUE_LINES : Int = 8
 
 ///|
-#export_name("isDuplicatedFullPageCorruptionMbt")
 pub fn is_duplicated_full_page_corruption_mbt(
   base : String,
   live : String,

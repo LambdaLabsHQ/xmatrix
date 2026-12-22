@@ -9,7 +9,6 @@ pub(all) struct MbtSpaceLanguagePatchResult {
 }
 
 ///|
-#export_name("ssBuildSpacePreferredLanguageMetadataJson")
 pub fn ss_build_space_preferred_language_metadata_json(
   hasToken : Bool,
   hasSpace : Bool,
@@ -70,7 +69,6 @@ pub(all) struct MbtRenameEntityPlan {
 }
 
 ///|
-#export_name("ssPlanRenameEntity")
 pub fn ss_plan_rename_entity(input : MbtRenameEntityInput) -> MbtRenameEntityPlan {
   if !input.hasToken || input.busy {
     return { status: "ignore", errorMessage: "", nextName: "" }
@@ -104,7 +102,6 @@ pub(all) struct MbtAdministeredMemberResult {
 }
 
 ///|
-#export_name("ssValidateAdministeredMember")
 pub fn ss_validate_administered_member(
   input : MbtAdministeredMemberInput,
 ) -> MbtAdministeredMemberResult {
@@ -135,7 +132,6 @@ pub(all) struct MbtInviteSpaceMembersInput {
 }
 
 ///|
-#export_name("ssValidateInviteSpaceMembers")
 pub fn ss_validate_invite_space_members(
   input : MbtInviteSpaceMembersInput,
 ) -> MbtAdministeredMemberResult {
@@ -169,7 +165,6 @@ pub(all) struct MbtCreateSpacePlan {
 }
 
 ///|
-#export_name("ssPlanCreateSpace")
 pub fn ss_plan_create_space(input : MbtCreateSpacePlanInput) -> MbtCreateSpacePlan {
   if !input.hasToken || input.creatingSpace {
     return {
@@ -203,7 +198,6 @@ pub(all) struct MbtStartBlankSpacePlan {
 }
 
 ///|
-#export_name("ssPlanStartBlankSpace")
 pub fn ss_plan_start_blank_space(
   hasToken : Bool,
   creatingSpace : Bool,
@@ -237,7 +231,6 @@ pub(all) struct MbtInternalLinkRoutePlan {
 }
 
 ///|
-#export_name("ssPlanInternalAppLink")
 pub fn ss_plan_internal_app_link(
   input : MbtInternalLinkRouteInput,
 ) -> MbtInternalLinkRoutePlan {
@@ -275,7 +268,6 @@ pub(all) struct MbtInternalChannelLinkPlan {
 }
 
 ///|
-#export_name("ssPlanInternalChannelLinkResolution")
 pub fn ss_plan_internal_channel_link_resolution(
   input : MbtInternalChannelLinkPlanInput,
 ) -> MbtInternalChannelLinkPlan {
@@ -324,7 +316,6 @@ pub(all) struct MbtCreateNewConversationPlan {
 }
 
 ///|
-#export_name("ssPlanCreateNewConversation")
 pub fn ss_plan_create_new_conversation(
   input : MbtCreateNewConversationInput,
 ) -> MbtCreateNewConversationPlan {
@@ -391,7 +382,6 @@ pub(all) struct MbtEmbedStartPlan {
 }
 
 ///|
-#export_name("ssPlanEmbedStartConversation")
 pub fn ss_plan_embed_start_conversation(
   input : MbtEmbedStartPlanInput,
 ) -> MbtEmbedStartPlan {
@@ -452,7 +442,6 @@ pub(all) struct MbtEmbedOpenPlan {
 }
 
 ///|
-#export_name("ssPlanEmbedOpenPath")
 pub fn ss_plan_embed_open_path(path : String) -> MbtEmbedOpenPlan {
   if path == "/app/new" || path == "/app" {
     return { action: "new_conversation", channelIdFromPath: None }
@@ -484,7 +473,6 @@ pub(all) struct MbtChannelVisibilityGuardInput {
 }
 
 ///|
-#export_name("ssCanUpdateChannelVisibility")
 pub fn ss_can_update_channel_visibility(
   input : MbtChannelVisibilityGuardInput,
 ) -> Bool {
@@ -498,7 +486,6 @@ pub(all) struct MbtCreateReceiptSeedInput {
 }
 
 ///|
-#export_name("ssShouldSeedEmptyCreatedChannel")
 pub fn ss_should_seed_empty_created_channel(
   input : MbtCreateReceiptSeedInput,
 ) -> Bool {
@@ -520,7 +507,6 @@ pub(all) struct MbtBeginConversationRecoverPlan {
 }
 
 ///|
-#export_name("ssPlanBeginConversationRecovery")
 pub fn ss_plan_begin_conversation_recovery(
   input : MbtBeginConversationRecoverInput,
 ) -> MbtBeginConversationRecoverPlan {

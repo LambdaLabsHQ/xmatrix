@@ -145,7 +145,6 @@ fn is_ascii_hex(c : Int) -> Bool {
 }
 
 ///|
-#export_name("normalizeDomSpaces")
 pub fn normalize_dom_spaces(text : String) -> String {
   let len = text.length()
   let mut has_nbsp = false

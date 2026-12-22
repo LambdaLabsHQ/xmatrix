@@ -179,7 +179,6 @@ fn norn_value_to_evaluated_value_obj(raw : Json) -> Json {
 }
 
 ///|
-#export_name("nornValueToEvaluatedValueJson")
 pub fn norn_value_to_evaluated_value_json(raw_value_json : String) -> String {
   match parse_json_opt(raw_value_json) {
     Some(val) => norn_value_to_evaluated_value_obj(val).stringify()
@@ -250,7 +249,6 @@ fn summarize_norn_value_shape_val(val : Json) -> String? {
 }
 
 ///|
-#export_name("summarizeNornValueShapeJson")
 pub fn summarize_norn_value_shape_json(reply_value_json : String) -> String {
   match parse_json_opt(reply_value_json) {
     Some(val) => summarize_norn_value_shape_val(val).unwrap_or("")
@@ -264,7 +262,6 @@ fn is_ident_start(c : Int) -> Bool {
 }
 
 ///|
-#export_name("extractActionBindingsJson")
 pub fn extract_action_bindings_json(source : String) -> String {
   let out : Array[Json] = []
   let len = source.length()
@@ -526,7 +523,6 @@ fn read_record_string_field(input : Json?, key : String) -> String? {
 }
 
 ///|
-#export_name("extractAppRequestEffectJson")
 pub fn extract_app_request_effect_json(
   request_json : String,
   app_name : String,

@@ -297,7 +297,6 @@ fn sml_is_plausible_streaming_link_destination(
 }
 
 ///|
-#export_name("stabilizeStreamingMarkdownLinks")
 pub fn stabilize_streaming_markdown_links(
   markdown : String,
 ) -> MbtStabilizedStreamingLinks {

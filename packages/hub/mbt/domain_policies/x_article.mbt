@@ -544,7 +544,6 @@ fn x_is_block_starter(
 }
 
 ///|
-#export_name("compileXArticleMarkdown")
 pub fn compile_x_article_markdown(
   input : MbtCompileXArticleInput,
 ) -> MbtCompileXArticleResult {

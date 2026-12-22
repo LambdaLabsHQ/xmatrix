@@ -4,7 +4,6 @@ let google_identity_scopes_list : FixedArray[String] = [
 ]
 
 ///|
-#export_name("googleIdentityScopes")
 pub fn google_identity_scopes() -> FixedArray[String] {
   google_identity_scopes_list
 }

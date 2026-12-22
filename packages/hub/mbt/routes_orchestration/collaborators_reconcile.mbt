@@ -65,7 +65,6 @@ fn build_launch_tags_map(
 }
 
 ///|
-#export_name("buildHandoffBirthplaceUpdateModeJson")
 pub fn build_handoff_birthplace_update_mode_json(to_json : String) -> String {
   let to_obj = parse_json_obj_opt(to_json).unwrap_or(Map([]))
   let out : Map[String, Json] = Map([])
@@ -143,7 +142,6 @@ fn match_born_facts_pairs(
 }
 
 ///|
-#export_name("buildBirthplaceLiveInstancesJson")
 pub fn build_birthplace_live_instances_json(
   born_json : String,
   facts_json : String,
@@ -176,7 +174,6 @@ pub fn build_birthplace_live_instances_json(
 }
 
 ///|
-#export_name("buildBirthplaceDeleteStopActionsJson")
 pub fn build_birthplace_delete_stop_actions_json(
   born_json : String,
   facts_json : String,
@@ -215,7 +212,6 @@ fn direct_action_err(msg : String) -> String {
 }
 
 ///|
-#export_name("planDirectCollaboratorActionJson")
 pub fn plan_direct_collaborator_action_json(
   action_json : String,
   facts_json : String,
@@ -406,7 +402,6 @@ pub fn plan_direct_collaborator_action_json(
 }
 
 ///|
-#export_name("planStopAllBirthplaceSyncsJson")
 pub fn plan_stop_all_birthplace_syncs_json(
   results_json : String,
   facts_json : String,
@@ -470,7 +465,6 @@ pub fn plan_stop_all_birthplace_syncs_json(
 }
 
 ///|
-#export_name("planSelfScopeDiffInputsJson")
 pub fn plan_self_scope_diff_inputs_json(
   self_instance_id : String,
   facts_json : String,
@@ -527,7 +521,6 @@ pub fn plan_self_scope_diff_inputs_json(
 }
 
 ///|
-#export_name("buildCollaboratorMachinesJson")
 pub fn build_collaborator_machines_json(daemons_json : String) -> String {
   let out : Array[Json] = []
   match parse_json_opt(daemons_json) {
@@ -546,7 +539,6 @@ pub fn build_collaborator_machines_json(daemons_json : String) -> String {
 }
 
 ///|
-#export_name("planCollaboratorSpawnJson")
 pub fn plan_collaborator_spawn_json(
   spec_json : String,
   request_id : String,
@@ -572,7 +564,6 @@ pub fn plan_collaborator_spawn_json(
 }
 
 ///|
-#export_name("normalizeSwitchControlOutcomeJson")
 pub fn normalize_switch_control_outcome_json(
   target : String,
   kind : String,
@@ -622,7 +613,6 @@ pub fn normalize_switch_control_outcome_json(
 }
 
 ///|
-#export_name("planCollaboratorHandoffJson")
 pub fn plan_collaborator_handoff_json(
   target : String,
   ordinal : Int,
@@ -684,7 +674,6 @@ pub fn plan_collaborator_handoff_json(
 }
 
 ///|
-#export_name("selectCollaboratorStopTargetJson")
 pub fn select_collaborator_stop_target_json(
   target : String,
   ordinal : Int,
@@ -722,7 +711,6 @@ pub fn select_collaborator_stop_target_json(
 }
 
 ///|
-#export_name("normalizeInterruptOutcomeJson")
 pub fn normalize_interrupt_outcome_json(
   target : String,
   resolved_id : String,
@@ -751,13 +739,11 @@ pub fn normalize_interrupt_outcome_json(
 }
 
 ///|
-#export_name("stripCollaboratorOrdinalSuffix")
 pub fn strip_collaborator_ordinal_suffix(target : String) -> String {
   strip_ordinal_suffix(target)
 }
 
 ///|
-#export_name("buildReconfigureEffectsJson")
 pub fn build_reconfigure_effects_json(input_json : String) -> String {
   let obj = parse_json_obj_opt(input_json).unwrap_or(Map([]))
   let steps = j_get_arr(obj, "controlSteps").unwrap_or([])

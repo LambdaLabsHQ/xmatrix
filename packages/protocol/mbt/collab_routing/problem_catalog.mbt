@@ -825,55 +825,46 @@ fn routing_failure_causes_entries() -> FixedArray[MbtBilingualEntry] {
 }
 
 ///|
-#export_name("problemHandoffRefusals")
 pub fn problem_handoff_refusals() -> FixedArray[MbtProblemRowEntry] {
   handoff_refusal_rows()
 }
 
 ///|
-#export_name("problemRebornRefusals")
 pub fn problem_reborn_refusals() -> FixedArray[MbtProblemRowEntry] {
   reborn_refusal_rows()
 }
 
 ///|
-#export_name("problemStartupFailures")
 pub fn problem_startup_failures() -> FixedArray[MbtProblemRowEntry] {
   startup_failure_rows()
 }
 
 ///|
-#export_name("problemLaunchRejectionCausesZh")
 pub fn problem_launch_rejection_causes_zh() -> FixedArray[MbtLocaleEntry] {
   launch_rejection_causes_zh_entries()
 }
 
 ///|
-#export_name("problemWakeExtraCauses")
 pub fn problem_wake_extra_causes() -> FixedArray[MbtBilingualEntry] {
   wake_extra_causes_entries()
 }
 
 ///|
-#export_name("problemPermanentWakeRefusalCodes")
 pub fn problem_permanent_wake_refusal_codes() -> FixedArray[String] {
   permanent_wake_refusal_codes_list()
 }
 
 ///|
-#export_name("problemRebornFailureCausesZh")
 pub fn problem_reborn_failure_causes_zh() -> FixedArray[MbtLocaleEntry] {
   reborn_failure_causes_zh_entries()
 }
 
 ///|
-#export_name("problemRoutingFailureCauses")
 pub fn problem_routing_failure_causes() -> FixedArray[MbtBilingualEntry] {
   routing_failure_causes_entries()
 }
 
 ///| Fill `{name}` placeholders where `name` is `[a-z]+`. Missing keys stay intact.
-#export_name("problemFillTemplate")
 pub fn problem_fill_template(
   template : String,
   keys : FixedArray[String],
@@ -955,7 +946,6 @@ fn row_for_locale(row : MbtProblemRowEntry, locale : String) -> MbtProblemWords 
 }
 
 ///|
-#export_name("problemLifecycleRefusalRowKey")
 pub fn problem_lifecycle_refusal_row_key(kind : String, code : String) -> String {
   if kind == "handoff" {
     match find_row_by_code(handoff_refusal_rows(), code) {
@@ -981,7 +971,6 @@ pub fn problem_lifecycle_refusal_row_key(kind : String, code : String) -> String
 }
 
 ///|
-#export_name("problemOtherHandoff")
 pub fn problem_other_handoff(source : String, successor : String?) -> String {
   let trimmed = to_ascii_lower(trim_js(opt_str_or_empty(successor)))
   if trimmed == "@auto" {
@@ -992,7 +981,6 @@ pub fn problem_other_handoff(source : String, successor : String?) -> String {
 }
 
 ///|
-#export_name("problemLifecycleRefusalWords")
 pub fn problem_lifecycle_refusal_words(
   kind : String,
   code : String,
@@ -1023,7 +1011,6 @@ pub fn problem_lifecycle_refusal_words(
 }
 
 ///|
-#export_name("problemLifecycleRefusalCode")
 pub fn problem_lifecycle_refusal_code(code : String?, body : String) -> String? {
   match code {
     Some(c) =>
@@ -1109,7 +1096,6 @@ pub fn problem_lifecycle_refusal_code(code : String?, body : String) -> String? 
 }
 
 ///|
-#export_name("problemStartupFailureWords")
 pub fn problem_startup_failure_words(
   code : String,
   locale : String,
@@ -1133,7 +1119,6 @@ pub fn problem_startup_failure_words(
 }
 
 ///|
-#export_name("problemLaunchRejectionCauseZh")
 pub fn problem_launch_rejection_cause_zh(code : String) -> String? {
   let entries = launch_rejection_causes_zh_entries()
   for i = 0; i < entries.length(); i = i + 1 {
@@ -1158,7 +1143,6 @@ fn strip_trailing_period_ws(s : String) -> String {
 }
 
 ///|
-#export_name("problemLaunchRejectionWords")
 pub fn problem_launch_rejection_words(
   code : String,
   locale : String,
@@ -1257,7 +1241,6 @@ fn has_code_sep(s : String) -> Bool {
 }
 
 ///|
-#export_name("problemParseStoredFailureReason")
 pub fn problem_parse_stored_failure_reason(raw : String) -> MbtStoredFailureReason {
   let trimmed = trim_js(raw)
   if trimmed.length() == 0 {
@@ -1291,7 +1274,6 @@ pub fn problem_parse_stored_failure_reason(raw : String) -> MbtStoredFailureReas
 }
 
 ///|
-#export_name("problemWakeExtraCause")
 pub fn problem_wake_extra_cause(code : String, locale : String) -> String? {
   let entries = wake_extra_causes_entries()
   for i = 0; i < entries.length(); i = i + 1 {
@@ -1303,7 +1285,6 @@ pub fn problem_wake_extra_cause(code : String, locale : String) -> String? {
 }
 
 ///|
-#export_name("problemStartupCause")
 pub fn problem_startup_cause(code : String, locale : String) -> String? {
   match find_row_by_code(startup_failure_rows(), code) {
     Some(_) => {
@@ -1315,7 +1296,6 @@ pub fn problem_startup_cause(code : String, locale : String) -> String? {
 }
 
 ///|
-#export_name("problemRebornCauseZh")
 pub fn problem_reborn_cause_zh(code : String) -> String? {
   let entries = reborn_failure_causes_zh_entries()
   for i = 0; i < entries.length(); i = i + 1 {
@@ -1327,7 +1307,6 @@ pub fn problem_reborn_cause_zh(code : String) -> String? {
 }
 
 ///|
-#export_name("problemRoutingCause")
 pub fn problem_routing_cause(code : String, locale : String) -> String? {
   let entries = routing_failure_causes_entries()
   for i = 0; i < entries.length(); i = i + 1 {
@@ -1339,7 +1318,6 @@ pub fn problem_routing_cause(code : String, locale : String) -> String? {
 }
 
 ///|
-#export_name("problemGenericCause")
 pub fn problem_generic_cause(family : String, locale : String) -> String {
   if family == "launch" {
     if locale == "zh" {

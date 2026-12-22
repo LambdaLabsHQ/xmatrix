@@ -7,7 +7,6 @@ pub(all) struct WholeDocDiffBounds {
 }
 
 ///|
-#export_name("computeWholeDocDiffBounds")
 pub fn compute_whole_doc_diff_bounds(
   prev_text : String,
   next_text : String,
@@ -37,7 +36,6 @@ pub(all) struct MappedSpanResult {
 }
 
 ///|
-#export_name("mapSpanAcrossWholeDocDiff")
 pub fn map_span_across_whole_doc_diff(
   prev_text : String,
   next_text : String,
@@ -64,7 +62,6 @@ pub fn map_span_across_whole_doc_diff(
 }
 
 ///|
-#export_name("mapCaretAcrossWholeDocDiff")
 pub fn map_caret_across_whole_doc_diff(
   prev_text : String,
   next_text : String,
@@ -88,7 +85,6 @@ pub(all) struct BoundedDictationMatch {
 }
 
 ///|
-#export_name("matchBoundedDictationReplacementStart")
 pub fn match_bounded_dictation_replacement_start(
   pre_edit_text : String,
   flat_from : Int,
@@ -123,7 +119,6 @@ pub fn match_bounded_dictation_replacement_start(
 }
 
 ///|
-#export_name("tcbMatchesNativeDeletionText")
 pub fn tcb_matches_native_deletion_text(
   pre_edit_text : String,
   after_doc_text : String,
@@ -156,7 +151,6 @@ pub(all) struct TokenPinApplyResult {
 }
 
 ///|
-#export_name("tcbPlanTokenPinApply")
 pub fn tcb_plan_token_pin_apply(
   has_prev : Bool,
   prev_id : Int,
@@ -264,7 +258,6 @@ pub(all) struct BeforeInputGuardPlan {
 }
 
 ///|
-#export_name("tcbPlanBeforeInputGuard")
 pub fn tcb_plan_before_input_guard(
   input_type : String,
   prev_event_type : String,
@@ -288,7 +281,6 @@ pub(all) struct TrustedEventGuardPlan {
 }
 
 ///|
-#export_name("tcbPlanTrustedEventGuard")
 pub fn tcb_plan_trusted_event_guard(
   event_type : String,
   has_pending : Bool,
@@ -345,7 +337,6 @@ pub(all) struct InsertTextTamperPlan {
 }
 
 ///|
-#export_name("tcbVerifyInsertTextGuard")
 pub fn tcb_verify_insert_text_guard(
   pre_edit_text : String,
   observed_doc_text : String,
@@ -454,7 +445,6 @@ pub(all) struct DictationUpdatePlan {
 }
 
 ///|
-#export_name("tcbPlanNonInsertDictationSpan")
 pub fn tcb_plan_non_insert_dictation_span(
   input_type : String,
   has_data : Bool,
@@ -505,7 +495,6 @@ pub fn tcb_plan_non_insert_dictation_span(
 }
 
 ///|
-#export_name("tcbShouldTagCompositionIdentity")
 pub fn tcb_should_tag_composition_identity(
   has_composition_meta : Bool,
   input_type : String,
@@ -526,7 +515,6 @@ pub fn tcb_should_tag_composition_identity(
 }
 
 ///|
-#export_name("tcbHasLineBreak")
 pub fn tcb_has_line_break(text : String) -> Bool {
   str_contains_char(text, 0x0A) || str_contains_char(text, 0x0D)
 }
@@ -540,7 +528,6 @@ pub(all) struct LiveAnchorRebasePrecheck {
 }
 
 ///|
-#export_name("tcbPlanLiveAnchorRebasePrecheck")
 pub fn tcb_plan_live_anchor_rebase_precheck(
   start_deleted : Bool,
   end_deleted : Bool,
@@ -597,7 +584,6 @@ pub(all) struct LiveAnchorRebaseResult {
 }
 
 ///|
-#export_name("tcbResolveLiveAnchorRebase")
 pub fn tcb_resolve_live_anchor_rebase(
   mode : String,
   anchor_intact : Bool,
@@ -627,7 +613,6 @@ pub(all) struct ImeTransitionPlan {
 }
 
 ///|
-#export_name("tcbPlanImeStateTransition")
 pub fn tcb_plan_ime_state_transition(
   prev_session_id : Int,
   prev_candidate : String,
@@ -681,7 +666,6 @@ pub(all) struct ImeInsertEffectPlan {
 }
 
 ///|
-#export_name("tcbPlanImeInsertEffect")
 pub fn tcb_plan_ime_insert_effect(
   has_session_tx_token : Bool,
   session_tx_token : Int,
@@ -727,7 +711,6 @@ pub(all) struct BeforeInputEnvelopePlan {
 }
 
 ///|
-#export_name("tcbPlanBeforeInputEnvelope")
 pub fn tcb_plan_before_input_envelope(
   phase : String,
   is_composing : Bool,
@@ -800,7 +783,6 @@ pub(all) struct KeyDownEnvelopePlan {
 }
 
 ///|
-#export_name("tcbPlanKeyDownEnvelope")
 pub fn tcb_plan_keydown_envelope(
   meta_key : Bool,
   ctrl_key : Bool,
@@ -825,7 +807,6 @@ pub(all) struct VerifyDomBatchPlan {
 }
 
 ///|
-#export_name("tcbPlanVerifyDomBatch")
 pub fn tcb_plan_verify_dom_batch(
   observed_dom_text : String,
   auth_text : String,
@@ -866,7 +847,6 @@ pub(all) struct PendingInputIdentityPlan {
 }
 
 ///|
-#export_name("tcbPlanPendingInputIdentity")
 pub fn tcb_plan_pending_input_identity(
   phase : String,
   session_id : Int,
@@ -905,7 +885,6 @@ pub fn tcb_plan_pending_input_identity(
 }
 
 ///|
-#export_name("tcbPlanTextInputAck")
 pub fn tcb_plan_text_input_ack(
   is_trusted : Bool,
   is_same_dom : Bool,
@@ -921,7 +900,6 @@ pub fn tcb_plan_text_input_ack(
 }
 
 ///|
-#export_name("tcbPlanInputSettledConfirm")
 pub fn tcb_plan_input_settled_confirm(
   has_token : Bool,
   token_matches : Bool,
@@ -940,7 +918,6 @@ pub fn tcb_plan_input_settled_confirm(
 }
 
 ///|
-#export_name("tcbPlanNativeCommitTimer")
 pub fn tcb_plan_native_commit_timer(
   phase : String,
   token_matches : Bool,
@@ -962,7 +939,6 @@ pub(all) struct PinnedCompletionClamp {
 }
 
 ///|
-#export_name("tcbClampPinnedCompletionRange")
 pub fn tcb_clamp_pinned_completion_range(
   doc_size : Int,
   start_pos : Int,

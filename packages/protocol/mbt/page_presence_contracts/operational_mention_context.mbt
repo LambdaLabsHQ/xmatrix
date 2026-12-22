@@ -41,7 +41,6 @@ fn all_emphasis_delimiters(body : String, start : Int, end : Int) -> Bool {
 }
 
 ///|
-#export_name("canHaveMarkdownLiteralOrEmphasis")
 pub fn can_have_markdown_literal_or_emphasis(body : String) -> Bool {
   let len = body.length()
   if len == 0 {
@@ -289,7 +288,6 @@ fn serialize_context_json(
 }
 
 ///|
-#export_name("mergeLaunchRangesOnlyJson")
 pub fn merge_launch_ranges_only_json(launch_ranges_json : String) -> String {
   let ranges : Array[(Int, Int)] = []
   append_launch_ranges(ranges, launch_ranges_json)
@@ -298,7 +296,6 @@ pub fn merge_launch_ranges_only_json(launch_ranges_json : String) -> String {
 }
 
 ///|
-#export_name("extractOperationalContextFromAstJson")
 pub fn extract_operational_context_from_ast_json(
   body : String,
   ast_json : String,
@@ -404,7 +401,6 @@ pub fn extract_operational_context_from_ast_json(
 }
 
 ///|
-#export_name("isOperationalMentionStart")
 pub fn is_operational_mention_start(
   start : Int,
   range_starts : FixedArray[Int],
@@ -429,7 +425,6 @@ pub fn is_operational_mention_start(
 /// - `-1`: invalid emphasis boundary (reject)
 /// - `0`: start of string (valid)
 /// - `> 0`: caller checks `isMentionBaseOpenChar(codePointBefore(body, pos))`
-#export_name("resolveAstOpenBoundaryPos")
 pub fn resolve_ast_open_boundary_pos(
   body : String,
   start : Int,
@@ -472,7 +467,6 @@ pub fn resolve_ast_open_boundary_pos(
 /// - `-1`: invalid emphasis boundary (reject)
 /// - `body.length()`: end of string (valid)
 /// - `< body.length()`: caller checks `isMentionBaseCloseBoundary(body, pos)`
-#export_name("resolveAstCloseBoundaryPos")
 pub fn resolve_ast_close_boundary_pos(
   body : String,
   end : Int,
@@ -569,7 +563,6 @@ fn match_char_ref_len(raw : String, pos : Int) -> Int {
 }
 
 ///|
-#export_name("literalMentionSourceOffsetsJson")
 pub fn literal_mention_source_offsets_json(
   raw : String,
   rendered : String,

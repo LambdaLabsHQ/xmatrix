@@ -15,7 +15,6 @@
 
 ///|
 /// Validates `receipt.contentRevision` as a non-negative safe integer.
-#export_name("extractContentAuthorityJson")
 pub fn extract_content_authority_json(receipt_json : String) -> String {
   let rec = match parse_json_obj(receipt_json) {
     Some(m) => m
@@ -238,7 +237,6 @@ fn compare_idlest_candidates(a : Map[String, Json], b : Map[String, Json]) -> In
 /// Picks the index of the single idlest live Instance from a JSON array of
 /// `{ id, status, channelInstanceId?, lastSeenAt?, connectedAt? }` records, or
 /// `-1` when empty.
-#export_name("selectIdlestLiveInstanceIndex")
 pub fn select_idlest_live_instance_index(candidates_json : String) -> Int {
   let arr = match parse_json_arr(candidates_json) {
     Some(a) => a
@@ -272,7 +270,6 @@ pub fn select_idlest_live_instance_index(candidates_json : String) -> Int {
 ///|
 /// Computes `editWorkAudience`, `liveEditTargets`, `selectRestingWakePlanFromScope`,
 /// and the `live` payload for `planDocumentWork` in one pure Effect-as-Data step.
-#export_name("planDocumentWorkJson")
 pub fn plan_document_work_json(
   has_scope : Bool,
   scope_has_broadcast : Bool,
@@ -395,7 +392,6 @@ pub fn plan_document_work_json(
 
 ///|
 /// Direct resting wake plan selector for exported `selectRestingWakePlanFromScope`.
-#export_name("selectRestingWakePlanJson")
 pub fn select_resting_wake_plan_json(
   instances_json : String,
   has_broadcast : Bool,
@@ -441,7 +437,6 @@ pub fn select_resting_wake_plan_json(
 ///|
 /// Multiset subtraction removing birthplace-modified summons from newly added
 /// summon texts (case-insensitive trimmed matching).
-#export_name("filterLaunchableEditSummons")
 pub fn filter_launchable_edit_summons(
   new_summons : FixedArray[String],
   modified_summons : FixedArray[String],
@@ -473,7 +468,6 @@ pub fn filter_launchable_edit_summons(
 
 ///|
 /// Extracts `{ authorLabel, authorId? }` for external live block edits.
-#export_name("extractExternalEditRouteContextJson")
 pub fn extract_external_edit_route_context_json(input_json : String) -> String {
   let inp = match parse_json_obj(input_json) {
     Some(m) => m
@@ -516,7 +510,6 @@ pub fn extract_external_edit_route_context_json(input_json : String) -> String {
 ///|
 /// Extracts Yjs sync payload parameters from an edited message record, or `"null"`
 /// if required fields (`messageId`, `entityVersion`, `body`) are missing.
-#export_name("extractYjsEditSyncContextJson")
 pub fn extract_yjs_edit_sync_context_json(
   edited_json : String,
   actor_user_id : String?,
@@ -618,7 +611,6 @@ fn fallback_yjs_author_id(
 ///|
 /// Builds stripped broadcast update frame payloads for
 /// `broadcastMessageUpdateFrames`.
-#export_name("planBroadcastUpdateFramesJson")
 pub fn plan_broadcast_update_frames_json(
   messages_json : String,
   wake_all : Bool,
@@ -673,7 +665,6 @@ pub fn plan_broadcast_update_frames_json(
 
 ///|
 /// Computes retry-attempt command ID for `upsertChannelAppFact` (max 200 chars).
-#export_name("githubFactAttemptCommandId")
 pub fn github_fact_attempt_command_id(command_id : String, attempt : Int) -> String {
   let base = slice_str(command_id, 0, 200)
   if attempt == 0 {
@@ -686,7 +677,6 @@ pub fn github_fact_attempt_command_id(command_id : String, attempt : Int) -> Str
 
 ///|
 /// Computes work audience and cleaned subscriber IDs for `upsertChannelAppFact`.
-#export_name("planAppFactWorkAudienceJson")
 pub fn plan_app_fact_work_audience_json(
   terminal : Bool,
   subscribers : FixedArray[String],
@@ -715,7 +705,6 @@ pub fn plan_app_fact_work_audience_json(
 ///|
 /// Builds append command fields (`appMetadata`, `placementFields`, `residual`)
 /// for `upsertChannelAppFact`.
-#export_name("planAppFactAppendFieldsJson")
 pub fn plan_app_fact_append_fields_json(
   outcome_metadata_json : String,
   include_activity_provenance : Bool,
@@ -765,7 +754,6 @@ pub fn plan_app_fact_append_fields_json(
 
 ///|
 /// Structural validator matching `isCommittedWorkTarget`.
-#export_name("isCommittedWorkTargetJson")
 pub fn is_committed_work_target_json(value_json : String) -> Bool {
   let rec = match parse_json_obj(value_json) {
     Some(m) => m
@@ -792,7 +780,6 @@ pub fn is_committed_work_target_json(value_json : String) -> Bool {
 
 ///|
 /// Structural validator matching `isLiveRouting`.
-#export_name("isLiveRoutingJson")
 pub fn is_live_routing_json(value_json : String) -> Bool {
   let rec = match parse_json_obj(value_json) {
     Some(m) => m
@@ -808,7 +795,6 @@ pub fn is_live_routing_json(value_json : String) -> Bool {
 /// computes audience, stamped/sanitized `deliveredPayload`, `isUpdate`,
 /// `collectWoken`, `allowFallbackWake`, `humanSenderId`, `channelId`,
 /// `needsOpenQuestions`, and `attachOnResponse`.
-#export_name("planDeliverChannelMessageJson")
 pub fn plan_deliver_channel_message_json(
   payload_json : String,
   routing_json : String,
@@ -928,7 +914,6 @@ pub fn plan_deliver_channel_message_json(
 /// aggregates `wokenInstanceIds`, `workDeliveredInstanceIds`,
 /// `interruptedInstances`, `connectedInstances`, receipt verification stats,
 /// and chooses the idlest fallback candidate when zero work was delivered!
-#export_name("reduceDeliveryAgentResponsesJson")
 pub fn reduce_delivery_agent_responses_json(
   responses_json : String,
   collect_woken : Bool,
@@ -1128,7 +1113,6 @@ pub fn reduce_delivery_agent_responses_json(
 
 ///|
 /// Parses a space attention `subjectId` (`user:<id>` or `agent:<id>`).
-#export_name("parseSpaceAttentionSubjectJson")
 pub fn parse_space_attention_subject_json(subject_id : String) -> String {
   if starts_with_str(subject_id, "user:") && subject_id.length() > 5 {
     let out : Map[String, Json] = Map([])
@@ -1148,7 +1132,6 @@ pub fn parse_space_attention_subject_json(subject_id : String) -> String {
 ///|
 /// Resolves `actorUserId` for `sealAttachments` from `actorUserId`,
 /// `authorityRootUserId`, or `senderSnapshot.userId`.
-#export_name("resolveAttachmentOwnerUserIdJson")
 pub fn resolve_attachment_owner_user_id_json(
   command_json : String,
 ) -> MbtAuthorityDecision {
@@ -1192,7 +1175,6 @@ pub fn resolve_attachment_owner_user_id_json(
 /// picks the newest non-recalled prose work block authored by `instance_id`,
 /// skipping channel activities/quiet records, connector result visibility,
 /// system_fact/activity metadata, blank bodies, and standalone connector calls.
-#export_name("selectAgentRunWorkBlockId")
 pub fn select_agent_run_work_block_id(
   messages_json : String,
   instance_id : String,
@@ -1288,7 +1270,6 @@ pub fn select_agent_run_work_block_id(
 ///|
 /// Plans `publishChannelLiveDelivery` push notification recipients and
 /// container_kind isolation.
-#export_name("planChannelLiveDeliveryJson")
 pub fn plan_channel_live_delivery_json(
   payload_json : String,
   routing_notifications_json : String,
@@ -1338,7 +1319,6 @@ pub fn plan_channel_live_delivery_json(
 
 ///|
 /// Builds the `markCardAnswered` acknowledge commandId (<= 200 chars).
-#export_name("buildCardAnsweredCommandId")
 pub fn build_card_answered_command_id(
   channel_id : String,
   user_id : String,

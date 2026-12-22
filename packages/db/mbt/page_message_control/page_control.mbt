@@ -76,7 +76,6 @@ pub(all) struct PageLinksQueryValidation {
 }
 
 ///|
-#export_name("validateSetPageSummary")
 pub fn validate_set_page_summary(
   summary : String,
   base_revision : Double,
@@ -119,7 +118,6 @@ pub fn validate_set_page_summary(
 }
 
 ///|
-#export_name("validateRecordPageSummary")
 pub fn validate_record_page_summary(
   summary : String,
   revision : Double,
@@ -184,7 +182,6 @@ pub fn validate_record_page_summary(
 }
 
 ///|
-#export_name("computeSummaryResultFromRevision")
 pub fn compute_summary_result_from_revision(
   previous_revision : String?,
   revision : Double,
@@ -201,7 +198,6 @@ pub fn compute_summary_result_from_revision(
 }
 
 ///|
-#export_name("clampPageListLimit")
 pub fn clamp_page_list_limit(
   raw_limit : Double,
   has_limit : Bool,
@@ -219,7 +215,6 @@ pub fn clamp_page_list_limit(
 }
 
 ///|
-#export_name("validateHumanRevisionAction")
 pub fn validate_human_revision_action(
   principal_kind : String,
   human_error_code : String,
@@ -256,7 +251,6 @@ pub fn validate_human_revision_action(
 }
 
 ///|
-#export_name("filterPersonalRestrictedPagesJson")
 pub fn filter_personal_restricted_pages_json(
   rows_json : String,
   cutoff_ms : Double,
@@ -327,7 +321,6 @@ pub fn filter_personal_restricted_pages_json(
 }
 
 ///|
-#export_name("planBriefingChangesJson")
 pub fn plan_briefing_changes_json(
   tree_json : String,
   spans_json : String,
@@ -429,7 +422,6 @@ pub fn plan_briefing_changes_json(
 }
 
 ///|
-#export_name("planDreamSnapshotSelectionJson")
 pub fn plan_dream_snapshot_selection_json(
   tree_json : String,
   max_pages : Int,
@@ -495,7 +487,6 @@ pub fn plan_dream_snapshot_selection_json(
 }
 
 ///|
-#export_name("collectSpentOneShotPrograms")
 pub fn collect_spent_one_shot_programs(
   terminal_names : FixedArray[String],
   present_names : FixedArray[String],
@@ -513,7 +504,6 @@ pub fn collect_spent_one_shot_programs(
 }
 
 ///|
-#export_name("evaluatePullRequestPagePlan")
 pub fn evaluate_pull_request_page_plan(
   pages_json : String,
   page_id : String,
@@ -577,7 +567,6 @@ pub fn evaluate_pull_request_page_plan(
 }
 
 ///|
-#export_name("resolveSharedReadAudience")
 pub fn resolve_shared_read_audience(
   rows_json : String,
   page_id : String,
@@ -630,7 +619,6 @@ pub fn resolve_shared_read_audience(
 }
 
 ///|
-#export_name("decideResolveByPublicId")
 pub fn decide_resolve_by_public_id(
   rows_json : String,
   target_id : String,
@@ -680,7 +668,6 @@ pub fn decide_resolve_by_public_id(
 }
 
 ///|
-#export_name("projectPageSharingJson")
 pub fn project_page_sharing_json(
   tree_json : String,
   page_id : String,
@@ -800,7 +787,6 @@ pub fn project_page_sharing_json(
 }
 
 ///|
-#export_name("validateGuestEmailsBatch")
 pub fn validate_guest_emails_batch(
   raw_emails : FixedArray[String],
   is_array : Bool,
@@ -851,7 +837,6 @@ pub fn validate_guest_emails_batch(
 }
 
 ///|
-#export_name("isValidPageLinkSource")
 pub fn is_valid_page_link_source(source : String) -> Bool {
   source == "jev" ||
   source == "reference" ||
@@ -860,7 +845,6 @@ pub fn is_valid_page_link_source(source : String) -> Bool {
 }
 
 ///|
-#export_name("filterLinkReferenceIds")
 pub fn filter_link_reference_ids(
   page_ids : FixedArray[String],
   short_page_ids : FixedArray[String],
@@ -885,7 +869,6 @@ pub fn filter_link_reference_ids(
 }
 
 ///|
-#export_name("mergeUniqueCappedIds")
 pub fn merge_unique_capped_ids(
   first : FixedArray[String],
   second : FixedArray[String],
@@ -911,7 +894,6 @@ pub fn merge_unique_capped_ids(
 }
 
 ///|
-#export_name("validatePageLinksQuery")
 pub fn validate_page_links_query(
   has_page_id : Bool,
   has_conversation_id : Bool,
@@ -928,7 +910,6 @@ pub fn validate_page_links_query(
 }
 
 ///|
-#export_name("planCommentUpdateGuard")
 pub fn plan_comment_update_guard(
   has_status : Bool,
   principal_kind : String,
@@ -941,7 +922,6 @@ pub fn plan_comment_update_guard(
 }
 
 ///|
-#export_name("projectPublicHistoryRevisionsJson")
 pub fn project_public_history_revisions_json(
   head_revision : Double,
   rows_json : String,
@@ -992,7 +972,6 @@ pub fn project_public_history_revisions_json(
 }
 
 ///|
-#export_name("assembleAgentsOnPagesJson")
 pub fn assemble_agents_on_pages_json(
   rows_json : String,
   open_discussions_json : String,

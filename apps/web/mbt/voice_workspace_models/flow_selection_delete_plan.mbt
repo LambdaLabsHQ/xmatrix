@@ -146,7 +146,6 @@ fn prepare_single(only : FlowSlice, replacement_len : Int) -> String {
 }
 
 ///|
-#export_name("fsdPrepareSelectionJson")
 pub fn fsd_prepare_selection_json(raw_slices_json : String, replacement_len : Int) -> String {
   let raw_arr = match vw_parse_sentinel(raw_slices_json) {
     Some(Array(arr)) => arr
@@ -234,7 +233,6 @@ pub fn fsd_prepare_selection_json(raw_slices_json : String, replacement_len : In
 }
 
 ///|
-#export_name("fsdBuildSinglePlanJson")
 pub fn fsd_build_single_plan_json(
   only_json : String,
   valid : Bool,
@@ -272,7 +270,6 @@ pub fn fsd_build_single_plan_json(
 }
 
 ///|
-#export_name("fsdBuildMultiPlanJson")
 pub fn fsd_build_multi_plan_json(
   span_json : String,
   has_middle_barrier : Bool,

@@ -9,7 +9,7 @@
         "./src/*"
       ],
       "#mbt/*": [
-        "./src/generated/*"
+        "./src/generated/web_bundle"
       ]
     },
     "allowJs": true,

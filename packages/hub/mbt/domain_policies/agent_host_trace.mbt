@@ -63,7 +63,6 @@ pub(all) struct MbtParsedLegacyTraceCursor {
 }
 
 ///|
-#export_name("agentHostTraceWaitMs")
 pub fn agent_host_trace_wait_ms(
   hasSince : Bool,
   hasBefore : Bool,
@@ -77,7 +76,6 @@ pub fn agent_host_trace_wait_ms(
 }
 
 ///|
-#export_name("agentHostTraceBudgetCanStart")
 pub fn agent_host_trace_budget_can_start(
   requestExists : Bool,
   totalRequests : Int,
@@ -88,7 +86,6 @@ pub fn agent_host_trace_budget_can_start(
 }
 
 ///|
-#export_name("agentHostTraceBudgetCanJoin")
 pub fn agent_host_trace_budget_can_join(
   requestExists : Bool,
   keyWaiters : Int,
@@ -98,7 +95,6 @@ pub fn agent_host_trace_budget_can_join(
 }
 
 ///|
-#export_name("parseAgentHostTraceLegacyCursor")
 pub fn parse_agent_host_trace_legacy_cursor(
   value : String,
 ) -> MbtParsedLegacyTraceCursor? {
@@ -182,7 +178,6 @@ fn trace_bounded_str(s : String, max_len : Int) -> String {
 }
 
 ///|
-#export_name("sanitizeAgentHostTraceHistory")
 pub fn sanitize_agent_host_trace_history(
   input : MbtTraceSanitizeInput,
 ) -> MbtTraceSanitizeResult {

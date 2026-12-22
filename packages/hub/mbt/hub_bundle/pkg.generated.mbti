@@ -1,0 +1,1940 @@
+// Generated using `moon info`, DON'T EDIT IT
+package "xmatrix/hub_mbt/hub_bundle"
+
+import {
+  "xmatrix/hub_mbt/agent_ports",
+  "xmatrix/hub_mbt/doc_connectors",
+  "xmatrix/hub_mbt/domain_policies",
+  "xmatrix/hub_mbt/http_routes_core",
+  "xmatrix/hub_mbt/message_authority",
+  "xmatrix/hub_mbt/routes_orchestration",
+  "xmatrix/hub_mbt/runtime_policies",
+  "xmatrix/hub_mbt/runtime_transport_tail",
+}
+
+// Values
+pub fn agent_ports__agent_instance_has_live_replacement(FixedArray[String], String) -> Bool
+
+pub fn agent_ports__agent_instance_mention_target(String, String) -> String
+
+pub fn agent_ports__agent_stream_author_label(String, String) -> String
+
+pub fn agent_ports__block_stream_check_close_guards(Bool, Bool, Bool, Int32) -> @agent_ports.MbtBlockStreamCloseGuard
+
+pub fn agent_ports__block_stream_commit_delta_reopen(@agent_ports.BlockStreamRegistry, String, String, String, Int32, Bool, Int32, Int32) -> Unit
+
+pub fn agent_ports__block_stream_commit_open(@agent_ports.BlockStreamRegistry, @agent_ports.MbtBlockStreamOpenCommitInput) -> Unit
+
+pub fn agent_ports__block_stream_finish_close(@agent_ports.BlockStreamRegistry, String, String, Bool, String, Bool, Int32) -> @agent_ports.MbtBlockStreamCloseFinish
+
+pub fn agent_ports__block_stream_handle_delta_result(@agent_ports.BlockStreamRegistry, @agent_ports.MbtBlockStreamDeltaInput) -> @agent_ports.MbtBlockStreamDeltaEffect
+
+pub fn agent_ports__block_stream_has_active(@agent_ports.BlockStreamRegistry, String) -> Bool
+
+pub fn agent_ports__block_stream_prepare_close_recovery(@agent_ports.BlockStreamRegistry, String, String, String, Bool, String, Bool, String, Int32) -> @agent_ports.MbtBlockStreamCloseRecovery
+
+pub fn agent_ports__block_stream_prepare_open(@agent_ports.BlockStreamRegistry, String, String, String, Double) -> @agent_ports.MbtBlockStreamOpenPrep
+
+pub fn agent_ports__block_stream_record_live_rev(@agent_ports.BlockStreamRegistry, String, Int32) -> Unit
+
+pub fn agent_ports__block_stream_registry_create() -> @agent_ports.BlockStreamRegistry
+
+pub fn agent_ports__block_stream_take_all_for_instance(@agent_ports.BlockStreamRegistry, String) -> FixedArray[@agent_ports.MbtTrackedStreamRef]
+
+pub fn agent_ports__block_stream_untrack(@agent_ports.BlockStreamRegistry, String, String) -> Bool
+
+pub fn agent_ports__bounded_text_check(String, Int32) -> Bool
+
+pub fn agent_ports__build_activity_append_payloads_json(String, String, String, String, String, String, String, String) -> String
+
+pub fn agent_ports__build_agent_stream_sender_json(String, String, String, String, String, String, String, String) -> String
+
+pub fn agent_ports__build_append_as_run_command_json(String, String, String, String, String, String, String, String, String, String, String, String, String, FixedArray[String]) -> String
+
+pub fn agent_ports__build_auth_run_binding_json(String, String, String, Bool, Int32, Bool, Int32, Int32, String, String, String) -> String
+
+pub fn agent_ports__build_block_stream_close_payload_json(String, String, String, String, String, String) -> String
+
+pub fn agent_ports__build_block_stream_open_plan_json(@agent_ports.BlockStreamRegistry, String, String, Double) -> String
+
+pub fn agent_ports__build_block_stream_reopen_request_json(String, String, String, String, String, String, Bool, Int32, Bool, String, Bool, Int32, String, String, Bool, Double, Int32, String) -> String
+
+pub fn agent_ports__build_block_stream_result_json(@agent_ports.MbtBlockStreamResultInput) -> String
+
+pub fn agent_ports__build_connected_agent_json(@agent_ports.MbtConnectedAgentInput) -> String
+
+pub fn agent_ports__build_history_observable_event_json(String, String, String, String, String, String, String) -> String
+
+pub fn agent_ports__build_parameter_control_result_entry_json(String, String, String, String, String) -> String
+
+pub fn agent_ports__build_stall_notice_payloads_json(String, String, String, String, String, String, String, String, String, Double, Double, Int32, Int32, String, String) -> String
+
+pub fn agent_ports__build_stall_recovery_command_json(@agent_ports.PostgresPortState, String, String, String, String) -> String
+
+pub fn agent_ports__build_trace_request_wire_json(String, String, Int32, Int32, Bool, String, Bool, String, Int32, Bool, String, String, String, String, String, String, String) -> String
+
+pub fn agent_ports__build_unregister_transition_json(String, String, String, String, String, String, Int32, Bool) -> String
+
+pub fn agent_ports__build_withdraw_question_command_json(String, String, String, Bool) -> String
+
+pub fn agent_ports__classify_connect_transition_error(Bool, String, Int32) -> @agent_ports.MbtConnectErrorPreDecision
+
+pub fn agent_ports__classify_inbound_frame_lane(String) -> String
+
+pub fn agent_ports__classify_transport_offline_error(Bool, Bool, String, Bool, Int32) -> String
+
+pub fn agent_ports__deduplicate_catchup_output_json(@agent_ports.EditWakeTracker, String) -> String
+
+pub fn agent_ports__delivery_was_authored_by(String, String, String, String, String, String) -> Bool
+
+pub fn agent_ports__edit_wake_tracker_accept(@agent_ports.EditWakeTracker, Bool, Bool, Int32, Bool, Int32, String, String) -> Bool
+
+pub fn agent_ports__edit_wake_tracker_create() -> @agent_ports.EditWakeTracker
+
+pub fn agent_ports__evaluate_connect_error_recovery(String, String, String, String, Bool, Int32, Bool, Int32) -> @agent_ports.MbtConnectRecoveryDecision
+
+pub fn agent_ports__evaluate_control_switch_result_json(@agent_ports.MbtControlSwitchResultInput) -> String
+
+pub fn agent_ports__evaluate_turn_interrupt_result(Bool, String, String, String) -> @agent_ports.MbtTurnInterruptResultEval
+
+pub fn agent_ports__find_inbox_wake_targets(String, String, String, FixedArray[@agent_ports.MbtSocketTargetMeta]) -> FixedArray[Int32]
+
+pub fn agent_ports__find_unique_switch_continuation_target(String, String, FixedArray[@agent_ports.MbtSocketTargetMeta]) -> Int32
+
+pub fn agent_ports__find_unique_turn_retry_target(String, Bool, String, String, String, String, FixedArray[@agent_ports.MbtSocketTargetMeta]) -> Int32
+
+pub fn agent_ports__find_want_live_output_targets(String, Double, FixedArray[@agent_ports.MbtSocketTargetMeta]) -> FixedArray[Int32]
+
+pub fn agent_ports__format_parameter_control_notice(@agent_ports.MbtParameterControlNoticeInput) -> String
+
+pub fn agent_ports__format_turn_interrupt_timeout_message(String) -> String
+
+pub fn agent_ports__has_newer_connection(FixedArray[@agent_ports.MbtLiveRunVersion], String, Bool, Int32) -> Bool
+
+pub fn agent_ports__live_output_active_drafts_json(@agent_ports.LiveOutputEngine, String, FixedArray[String]) -> FixedArray[String]
+
+pub fn agent_ports__live_output_active_human_editing_block_ids(@agent_ports.LiveOutputEngine, String, Double, FixedArray[String]) -> FixedArray[String]
+
+pub fn agent_ports__live_output_active_human_presence_json(@agent_ports.LiveOutputEngine, String, Double) -> FixedArray[String]
+
+pub fn agent_ports__live_output_apply_block_state_json(@agent_ports.LiveOutputEngine, @agent_ports.LiveWatchesEngine, String, String, Bool, Double, FixedArray[String]) -> @agent_ports.MbtBlockStatePublishEffect
+
+pub fn agent_ports__live_output_apply_human_draft_json(@agent_ports.LiveOutputEngine, @agent_ports.LiveWatchesEngine, String, String, String, Double, Double, FixedArray[String], FixedArray[String]) -> @agent_ports.MbtHumanDraftApplyEffect
+
+pub fn agent_ports__live_output_apply_human_presence_json(@agent_ports.LiveOutputEngine, @agent_ports.LiveWatchesEngine, String, String, String, Double, Double, Double, FixedArray[String]) -> @agent_ports.MbtHumanPresenceApplyEffect
+
+pub fn agent_ports__live_output_block_state_snapshots_json(@agent_ports.LiveOutputEngine, String) -> FixedArray[String]
+
+pub fn agent_ports__live_output_build_agent_focus_json(@agent_ports.LiveOutputEngine, String, String, String, String, String, String, Bool, Int32, Bool, Int32, String, String, Double) -> String
+
+pub fn agent_ports__live_output_build_frame_attention(Bool, Bool, String, String, @agent_ports.MbtLiveFrameSanitized, String, Double) -> @agent_ports.MbtLiveFrameAttentionDecision
+
+pub fn agent_ports__live_output_build_instance_live_json(String, String, String, Bool, String, Double) -> String
+
+pub fn agent_ports__live_output_clear_human_draft_for_commit(@agent_ports.LiveOutputEngine, @agent_ports.LiveWatchesEngine, String, String, String, String, String, String, Double, FixedArray[String]) -> @agent_ports.MbtCommitDraftClearEffect
+
+pub fn agent_ports__live_output_clear_human_drafts(@agent_ports.LiveOutputEngine, String, Double) -> FixedArray[@agent_ports.MbtClearedChannelDrafts]
+
+pub fn agent_ports__live_output_create() -> @agent_ports.LiveOutputEngine
+
+pub fn agent_ports__live_output_forget_block_state(@agent_ports.LiveOutputEngine, String, String) -> Bool
+
+pub fn agent_ports__live_output_get_agent_anchor(@agent_ports.LiveOutputEngine, String, String) -> @agent_ports.MbtAgentAnchorView
+
+pub fn agent_ports__live_output_get_agent_host_channel(@agent_ports.LiveOutputEngine, String) -> String
+
+pub fn agent_ports__live_output_list_drafts_for_expiry(@agent_ports.LiveOutputEngine, String) -> FixedArray[@agent_ports.MbtDraftExpiryProbe]
+
+pub fn agent_ports__live_output_merge_recipients(FixedArray[String], FixedArray[String]) -> FixedArray[String]
+
+pub fn agent_ports__live_output_plan_clear_agent(@agent_ports.LiveOutputEngine, String, String, Bool, Bool, String, String, Double) -> @agent_ports.MbtAgentRestPlan
+
+pub fn agent_ports__live_output_plan_hydrate_attention(FixedArray[String], FixedArray[String], Bool, FixedArray[String]) -> @agent_ports.MbtHydrateAttentionPlan
+
+pub fn agent_ports__live_output_plan_seed_resting(@agent_ports.LiveOutputEngine, String, String, String, String, Bool, Double) -> @agent_ports.MbtAgentRestPlan
+
+pub fn agent_ports__live_output_pre_plan_frame_json(@agent_ports.LiveOutputEngine, String, String, String) -> @agent_ports.MbtLiveFramePrePlan
+
+pub fn agent_ports__live_output_probe_block_state(@agent_ports.LiveOutputEngine, String, String) -> @agent_ports.MbtBlockStateProbe
+
+pub fn agent_ports__live_output_probe_prev_human_presence(@agent_ports.LiveOutputEngine, String, String) -> @agent_ports.MbtPrevHumanPresenceProbe
+
+pub fn agent_ports__live_output_record_drop(@agent_ports.LiveOutputEngine, String, Double) -> @agent_ports.MbtDropReportEffect
+
+pub fn agent_ports__live_output_route_attention_event_json(@agent_ports.LiveOutputEngine, @agent_ports.LiveWatchesEngine, String, String, Bool, Double, FixedArray[String]) -> @agent_ports.MbtAttentionRouteEffect
+
+pub fn agent_ports__live_output_sanitize_frame_json(@agent_ports.LiveOutputEngine, String, String, @agent_ports.MbtLiveFramePrePlan, String, String) -> @agent_ports.MbtLiveFrameSanitized
+
+pub fn agent_ports__live_output_set_agent_host_channel(@agent_ports.LiveOutputEngine, String, String) -> Unit
+
+pub fn agent_ports__live_output_should_release_editing(@agent_ports.LiveOutputEngine, String, String, String, String, FixedArray[String]) -> Bool
+
+pub fn agent_ports__live_output_sync_agent_locus(@agent_ports.LiveOutputEngine, String, Bool, String, String, String, Bool, Int32, Bool, Int32) -> Unit
+
+pub fn agent_ports__live_watches_can_renew_locally(@agent_ports.LiveWatchesEngine, String, String, Double) -> @agent_ports.MbtLocalRenewalResult
+
+pub fn agent_ports__live_watches_can_write(@agent_ports.LiveWatchesEngine, String, String, Double) -> Bool
+
+pub fn agent_ports__live_watches_create() -> @agent_ports.LiveWatchesEngine
+
+pub fn agent_ports__live_watches_forget_space(@agent_ports.LiveWatchesEngine, String, Double) -> @agent_ports.MbtWatchPersistEffect
+
+pub fn agent_ports__live_watches_grant(@agent_ports.LiveWatchesEngine, @agent_ports.MbtWatchGrantInput) -> @agent_ports.MbtWatchGrantEffect
+
+pub fn agent_ports__live_watches_has(@agent_ports.LiveWatchesEngine, String, String, Double) -> Bool
+
+pub fn agent_ports__live_watches_hydrate_json(@agent_ports.LiveWatchesEngine, String, Double) -> Int32
+
+pub fn agent_ports__live_watches_remaining_ms(@agent_ports.LiveWatchesEngine, String, Double) -> Double
+
+pub fn agent_ports__live_watches_watchers(@agent_ports.LiveWatchesEngine, String, Double) -> FixedArray[String]
+
+pub fn agent_ports__match_control_switch_target(String, String, FixedArray[@agent_ports.MbtControlSwitchCandidate]) -> FixedArray[Int32]
+
+pub fn agent_ports__normalize_message_sender_json(String) -> String?
+
+pub fn agent_ports__parse_channel_live_watch_json(String) -> @agent_ports.MbtParsedChannelLiveWatch
+
+pub fn agent_ports__parse_inline_join_channel_json(@agent_ports.MbtInlineJoinParseInput) -> @agent_ports.MbtInlineJoinParseResult
+
+pub fn agent_ports__parse_live_output_frame_json(@agent_ports.MbtLiveOutputFrameParseInput) -> @agent_ports.MbtParsedLiveOutputFrame
+
+pub fn agent_ports__plan_activity_placement(String, String, String, Bool, String, String, String) -> @agent_ports.MbtActivityPlacementPlan
+
+pub fn agent_ports__plan_catchup_edit_dedup(@agent_ports.EditWakeTracker, FixedArray[@agent_ports.MbtCatchupFrameMeta]) -> @agent_ports.MbtCatchupDedupDecision
+
+pub fn agent_ports__plan_channel_message_fanout(@agent_ports.MbtFanoutPlanInput) -> FixedArray[@agent_ports.MbtFanoutRecipientPlan]
+
+pub fn agent_ports__plan_document_window_recipients(@agent_ports.MbtDocWindowRecipientsInput) -> FixedArray[String]
+
+pub fn agent_ports__plan_join_birth_metrics_json(Bool, Int32, String) -> FixedArray[String]
+
+pub fn agent_ports__plan_rehydrate_action(Bool, Bool, Bool, String, String, FixedArray[String], FixedArray[String], FixedArray[Bool]) -> @agent_ports.MbtRehydrateDecision
+
+pub fn agent_ports__plan_replay_metric_json(Int32, Int32, String, Int32, Int32) -> String
+
+pub fn agent_ports__plan_turn_failure_post_commit(Bool, String, Bool, Bool) -> String
+
+pub fn agent_ports__plan_turn_interrupt_targets(String, FixedArray[String], FixedArray[@agent_ports.MbtTurnInterruptCandidate], Bool) -> FixedArray[@agent_ports.MbtTurnInterruptPlan]
+
+pub fn agent_ports__plan_usage_limit_hold(Bool, Bool, Bool, String, Bool, String, String, Bool, String) -> @agent_ports.MbtUsageLimitHoldPlan
+
+pub fn agent_ports__postgres_port_state_check_resting(@agent_ports.PostgresPortState, String, String, Bool, Bool, Double) -> Bool
+
+pub fn agent_ports__postgres_port_state_clear_resting(@agent_ports.PostgresPortState, String, String) -> Unit
+
+pub fn agent_ports__postgres_port_state_commit_presentation_digest(@agent_ports.PostgresPortState, String, String, Bool) -> Unit
+
+pub fn agent_ports__postgres_port_state_create() -> @agent_ports.PostgresPortState
+
+pub fn agent_ports__postgres_port_state_forget_instance(@agent_ports.PostgresPortState, String, Bool) -> Unit
+
+pub fn agent_ports__postgres_port_state_get_stall_notice(@agent_ports.PostgresPortState, String) -> String
+
+pub fn agent_ports__postgres_port_state_plan_presentation_persist(@agent_ports.PostgresPortState, @agent_ports.MbtPresentationPersistInput) -> @agent_ports.MbtPresentationPersistPlan
+
+pub fn agent_ports__postgres_port_state_set_stall_notice(@agent_ports.PostgresPortState, String, String) -> Unit
+
+pub fn agent_ports__postgres_port_state_take_stall_notice(@agent_ports.PostgresPortState, String) -> String
+
+pub fn agent_ports__resolve_control_switch_option(String, String, Bool, String, String, FixedArray[String], Bool) -> @agent_ports.MbtControlSwitchSelection
+
+pub fn agent_ports__same_trace_host_session(String, String, String, String) -> Bool
+
+pub fn agent_ports__should_check_repeat_before_append(Bool, String) -> Bool
+
+pub fn agent_ports__should_claim_connect_version(Bool, Bool, String, String, String) -> Bool
+
+pub fn agent_ports__should_clear_active_stall_notice(String, String, String) -> Bool
+
+pub fn agent_ports__should_ignore_dispatch_frame(String, String) -> Bool
+
+pub fn agent_ports__should_observe_quota_from_usage_json(Bool, String) -> Bool
+
+pub fn agent_ports__trace_registry_create() -> @agent_ports.TraceRegistry
+
+pub fn agent_ports__trace_registry_find_oldest_wait(@agent_ports.TraceRegistry, String) -> String
+
+pub fn agent_ports__trace_registry_find_requests_for_socket(@agent_ports.TraceRegistry, Int32) -> FixedArray[String]
+
+pub fn agent_ports__trace_registry_finish_pending(@agent_ports.TraceRegistry, String) -> Bool
+
+pub fn agent_ports__trace_registry_forget_terminal(@agent_ports.TraceRegistry, String) -> Unit
+
+pub fn agent_ports__trace_registry_is_terminal(@agent_ports.TraceRegistry, String) -> Bool
+
+pub fn agent_ports__trace_registry_plan_request(@agent_ports.TraceRegistry, @agent_ports.MbtTraceRequestPlanInput) -> @agent_ports.MbtTraceRequestPlan
+
+pub fn agent_ports__trace_registry_register_pending(@agent_ports.TraceRegistry, String, String, Int32, String, String, Bool) -> Unit
+
+pub fn agent_ports__trace_registry_remember_terminal(@agent_ports.TraceRegistry, String) -> Unit
+
+pub fn agent_ports__trace_registry_validate_completion(@agent_ports.TraceRegistry, String, Int32, String, Bool, String) -> Bool
+
+pub fn agent_ports__validate_agent_append_envelope_keys(FixedArray[String]) -> Bool
+
+pub fn agent_ports__validate_bound_channel(Bool, String, String) -> Bool
+
+pub fn agent_ports__validate_channel_activity_envelope(@agent_ports.MbtActivityEnvelopeInput) -> @agent_ports.MbtActivityEnvelopeResult
+
+pub fn agent_ports__validate_inbox_ack_input(String, String, String, String) -> @agent_ports.MbtInboxAckValidation
+
+pub fn agent_ports__validate_live_instance_status(String) -> Bool
+
+pub fn agent_ports__validate_live_run_status(String) -> Bool
+
+pub fn agent_ports__validate_parameter_control_input(String, String, String) -> Bool
+
+pub fn agent_ports__validate_refresh_claim(Bool, Int32, String, String, Bool, Int32) -> Bool
+
+pub fn agent_ports__validate_run_binding(@agent_ports.MbtRunBindingCheckInput) -> @agent_ports.MbtBindingValidationResult
+
+pub fn agent_ports__validate_run_binding_json(String, String) -> @agent_ports.MbtBindingValidationResult
+
+pub fn agent_ports__validate_same_principal(@agent_ports.MbtPrincipalFields, @agent_ports.MbtPrincipalFields) -> @agent_ports.MbtBindingValidationResult
+
+pub fn agent_ports__validate_settle_queued_switch(String, String, String) -> Bool
+
+pub fn agent_ports__validate_withdraw_question_id(String) -> Bool
+
+pub fn doc_connectors__admin_activity_utc_window_mbt(Double, Double) -> @doc_connectors.AdminActivityWindowResult
+
+pub fn doc_connectors__admin_day_after_mbt(String) -> @doc_connectors.AdminDayAfterResult
+
+pub fn doc_connectors__admin_day_number_mbt(String) -> @doc_connectors.AdminDayNumberResult
+
+pub fn doc_connectors__build_channel_document_history_json(String, String) -> String
+
+pub fn doc_connectors__build_oauth_diagnostic_payload_json(String, Bool, String) -> String
+
+pub fn doc_connectors__co_writer_action_outcome_message(String, Int32, String) -> String
+
+pub fn doc_connectors__co_writer_build_turn_prompt_json(String) -> String
+
+pub fn doc_connectors__co_writer_evaluate_paced_allowance(Double, Double, Double, Double, Double, String, Int32, Int32) -> @doc_connectors.CoWriterAllowanceResult
+
+pub fn doc_connectors__co_writer_is_local_image(String) -> Bool
+
+pub fn doc_connectors__co_writer_occurrences(String, String) -> Int32
+
+pub fn doc_connectors__co_writer_plan_begin_action(String, String, FixedArray[String], FixedArray[Int32], FixedArray[String]) -> @doc_connectors.CoWriterBeginPlan
+
+pub fn doc_connectors__co_writer_refusal_message(Bool) -> String
+
+pub fn doc_connectors__co_writer_replace_markdown(String, String, String) -> String
+
+pub fn doc_connectors__co_writer_shortened(String) -> String
+
+pub fn doc_connectors__connector_oauth_failure_metadata_json(String) -> String
+
+pub fn doc_connectors__diagnose_google_grant_validation_json(String, Bool, String, String, String, String) -> String
+
+pub fn doc_connectors__dingtalk_structured_json_mbt(String) -> String
+
+pub fn doc_connectors__empty_admin_platform_totals_json() -> String
+
+pub fn doc_connectors__find_chunk_indices_for_span(FixedArray[Int32], FixedArray[Int32], Int32, Int32) -> @doc_connectors.ChunkSpanIndices
+
+pub fn doc_connectors__is_collaborative_editable_chunk_json(String, Bool) -> Bool
+
+pub fn doc_connectors__locate_unique_text_span_mbt(String, String, Bool, String, Bool, String) -> @doc_connectors.UniqueTextSpanResult
+
+pub fn doc_connectors__merge_admin_overview_partitions_json(String, Int32, Int32, Int32, String) -> String
+
+pub fn doc_connectors__parse_dingtalk_sync_http_json(String, String, String, Double) -> String
+
+pub fn doc_connectors__parse_modifier_line_json(String) -> String
+
+pub fn doc_connectors__parse_repl_statement_json(String, String, Bool, Bool, String, Bool, Bool, Bool) -> String
+
+pub fn doc_connectors__parse_repl_target_json(String, Bool) -> String
+
+pub fn doc_connectors__plan_locate_document_anchor_json(String, String, Int32, Bool, Int32, Int32) -> String
+
+pub fn doc_connectors__plan_range_edits_expand_step_json(String, String, String, Int32, Bool, Bool) -> String
+
+pub fn doc_connectors__plan_range_edits_finalize_json(String, String, String, String, String) -> String
+
+pub fn doc_connectors__plan_range_edits_prepare_json(String, String, Bool, String) -> String
+
+pub fn doc_connectors__prepare_window_token_alignment(FixedArray[String], FixedArray[Int32], FixedArray[Int32], Int32, Bool, String, Bool, String) -> @doc_connectors.WindowTokenAlignmentPrep
+
+pub fn doc_connectors__project_channel_document_window_json(String, String, Bool, Bool, Double, Bool, Double) -> String
+
+pub fn doc_connectors__scan_transclusion_candidate_lines_json(String) -> String
+
+pub fn doc_connectors__sentry_event_metadata_json(String, String) -> String
+
+pub fn doc_connectors__sentry_exception_mechanism_str(String) -> String
+
+pub fn doc_connectors__sentry_issue_metadata_json(String) -> String
+
+pub fn doc_connectors__truncate_comment_quote_mbt(String) -> String
+
+pub fn doc_connectors__with_active_users_json(String, String) -> String
+
+pub fn doc_connectors__with_signups_json(String) -> String
+
+pub fn domain_policies__added_summon_texts(FixedArray[String], FixedArray[String]) -> FixedArray[String]
+
+pub fn domain_policies__agent_channel_message_delivery_intent(@domain_policies.MbtAgentDeliveryIntentInput) -> String
+
+pub fn domain_policies__agent_channel_message_may_steer(Bool, Bool) -> Bool
+
+pub fn domain_policies__agent_channel_message_requests_interrupt(String, String) -> Bool
+
+pub fn domain_policies__agent_edited_message_may_steer(String, Bool) -> Bool
+
+pub fn domain_policies__agent_edited_message_should_wake(@domain_policies.MbtEditedWakeInput) -> Bool
+
+pub fn domain_policies__agent_host_trace_budget_can_join(Bool, Int32, Int32) -> Bool
+
+pub fn domain_policies__agent_host_trace_budget_can_start(Bool, Int32, Int32, Int32) -> Bool
+
+pub fn domain_policies__agent_host_trace_wait_ms(Bool, Bool, Bool, Double) -> Int32
+
+pub fn domain_policies__append_h2_memory_section(String, String) -> String?
+
+pub fn domain_policies__build_agent_launch_stage_point(String, String, Double, String?, String?, String, FixedArray[String]) -> @domain_policies.MbtPostgresObservabilityPoint?
+
+pub fn domain_policies__build_encoded_human_presence_index(FixedArray[@domain_policies.MbtLiveHumanSession]) -> FixedArray[@domain_policies.MbtHumanMemberPresence]
+
+pub fn domain_policies__build_human_member_presence_for_channel(FixedArray[String], FixedArray[@domain_policies.MbtLiveHumanSession], String) -> FixedArray[@domain_policies.MbtHumanMemberPresence]
+
+pub fn domain_policies__build_memory_organizer_request_id(String, String, Double, Double, String?, String?, String, Bool) -> String
+
+pub fn domain_policies__build_postgres_query_point(@domain_policies.MbtPostgresQueryPointInput) -> @domain_policies.MbtPostgresObservabilityPoint?
+
+pub fn domain_policies__build_postgres_readiness_point(String, String, Double, String?, String, FixedArray[String]) -> @domain_policies.MbtPostgresObservabilityPoint
+
+pub fn domain_policies__build_postgres_session_point(@domain_policies.MbtPostgresSessionPointInput) -> @domain_policies.MbtPostgresObservabilityPoint?
+
+pub fn domain_policies__canonical_edit_wake_mention_scope(Bool, Bool, FixedArray[String]) -> String
+
+pub fn domain_policies__canonicalize_attachment_refs_by_list(String, FixedArray[String]) -> String
+
+pub fn domain_policies__channel_message_delivery_intent(Bool, Bool, Bool) -> String
+
+pub fn domain_policies__commit_group_sha_for_workflow_run(String?, String?, String?, String?, String?, Bool) -> String?
+
+pub fn domain_policies__compile_x_article_markdown(@domain_policies.MbtCompileXArticleInput) -> @domain_policies.MbtCompileXArticleResult
+
+pub fn domain_policies__effective_edit_mention_scope(String, Bool, Bool, Bool, FixedArray[String], FixedArray[String], String?) -> @domain_policies.MbtEditMentionScope
+
+pub fn domain_policies__extract_json_object_string(String) -> String?
+
+pub fn domain_policies__filter_online_human_user_ids(FixedArray[String], FixedArray[String]) -> FixedArray[String]
+
+pub fn domain_policies__finalize_pr_status_transition(String, String, Bool, Int32, String?, Bool, String) -> String
+
+pub fn domain_policies__finalize_workflow_run_group_transition(String, String, Bool, String) -> String
+
+pub fn domain_policies__find_matching_memory_section_block(FixedArray[String], FixedArray[Int32], FixedArray[String], String, String?) -> @domain_policies.MbtMatchedSectionBlock?
+
+pub fn domain_policies__flow_activity_window(FixedArray[String], FixedArray[String]) -> @domain_policies.MbtFlowActivityWindow
+
+pub fn domain_policies__format_memory_organizer_tree(FixedArray[@domain_policies.MbtMemoryTreePage], Int32, Int32) -> String
+
+pub fn domain_policies__format_page_for_reconcile(String, String, String, String, FixedArray[@domain_policies.MbtReconcileOutlineItem], FixedArray[@domain_policies.MbtReconcileBlockItem], Int32) -> String
+
+pub fn domain_policies__github_delivery_excepted(String, FixedArray[String]) -> Bool
+
+pub fn domain_policies__github_feature_for_webhook_event(String, String) -> String?
+
+pub fn domain_policies__github_issue_source_ref(String, Int32) -> String
+
+pub fn domain_policies__github_issue_unsubscribe_features_from_command(String) -> FixedArray[String]
+
+pub fn domain_policies__github_repository_is_public(Bool, Bool, String) -> Bool
+
+pub fn domain_policies__github_repository_webhook_event_spec(String, String, String, String, String) -> @domain_policies.MbtGitHubWebhookEventSpec?
+
+pub fn domain_policies__github_subscription_anchor(FixedArray[String]) -> @domain_policies.MbtGitHubSubscriptionAnchor?
+
+pub fn domain_policies__github_subscription_anchor_token(String?, String?) -> String?
+
+pub fn domain_policies__github_subscription_block_message_id(FixedArray[String]) -> String?
+
+pub fn domain_policies__github_subscription_block_token(String?) -> String?
+
+pub fn domain_policies__github_subscription_exceptions(FixedArray[String]) -> FixedArray[String]
+
+pub fn domain_policies__github_subscription_selection_from_command(String) -> @domain_policies.MbtGitHubSubscriptionSelection
+
+pub fn domain_policies__github_subscription_subscriber_token(String?) -> String?
+
+pub fn domain_policies__github_subscription_subscribers(FixedArray[String]) -> FixedArray[String]
+
+pub fn domain_policies__github_webhook_message_body(String, String, String, String, String) -> String
+
+pub fn domain_policies__github_webhook_repository_identity(String, String, String, String) -> @domain_policies.MbtGitHubRepoIdentity?
+
+pub fn domain_policies__has_new_unresolved_attachment_ref(String, String) -> Bool
+
+pub fn domain_policies__is_h1_markdown_body(String) -> Bool
+
+pub fn domain_policies__is_memory_organizer_excluded_channel(String?, String?) -> Bool
+
+pub fn domain_policies__is_structural_context_message(Bool, String, String, Bool, Bool) -> Bool
+
+pub fn domain_policies__memory_organizer_request(String) -> @domain_policies.MbtParsedMemoryOrganizerRequest?
+
+pub fn domain_policies__next_github_repository_features(FixedArray[String], FixedArray[String], String, FixedArray[String]) -> FixedArray[String]
+
+pub fn domain_policies__normalize_channel_message_fields(@domain_policies.MbtChannelMessageFieldsInput) -> @domain_policies.MbtChannelMessageFieldsResult?
+
+pub fn domain_policies__normalize_memory_organizer_title(String) -> String
+
+pub fn domain_policies__parse_agent_host_trace_legacy_cursor(String) -> @domain_policies.MbtParsedLegacyTraceCursor?
+
+pub fn domain_policies__postgres_sample_rate(String?, Int32) -> Int32
+
+pub fn domain_policies__prepare_memory_organizer_answer(String) -> @domain_policies.MbtPreparedTriageAnswer?
+
+pub fn domain_policies__prepare_memory_organizer_create(String?, String?, String, FixedArray[@domain_policies.MbtMemoryTreePage], FixedArray[@domain_policies.MbtMemoryLinkedPage], Bool, Double) -> @domain_policies.MbtPreparedCreateCheck
+
+pub fn domain_policies__prepare_memory_organizer_reconcile_answer(String) -> @domain_policies.MbtPreparedReconcileAnswer?
+
+pub fn domain_policies__prepare_pr_status_transition(String?, String) -> @domain_policies.MbtPrTransitionPrep
+
+pub fn domain_policies__prepare_workflow_run_group_transition(String?, String) -> @domain_policies.MbtWorkflowGroupPrep
+
+pub fn domain_policies__reconcile_unresolved_attachment_refs(String, String, String) -> String
+
+pub fn domain_policies__remap_attachment_slot_refs(String, FixedArray[Int32], FixedArray[Int32], Int32, Int32) -> String
+
+pub fn domain_policies__remove_page_section_slice(String, Int32, Int32, Int32) -> String?
+
+pub fn domain_policies__sanitize_agent_host_trace_history(@domain_policies.MbtTraceSanitizeInput) -> @domain_policies.MbtTraceSanitizeResult
+
+pub fn domain_policies__should_resolve_default_work_target(@domain_policies.MbtDefaultWorkTargetInput) -> Bool
+
+pub fn domain_policies__visible_human_user_ids(FixedArray[String]) -> FixedArray[String]
+
+pub fn domain_policies__with_github_subscription_anchor(FixedArray[String], String?, String?) -> FixedArray[String]
+
+pub fn domain_policies__with_github_subscription_subscribers(FixedArray[String], FixedArray[String]) -> FixedArray[String]
+
+pub fn domain_policies__work_target_instance_id_of(String?) -> String?
+
+pub fn domain_policies__work_target_metadata_value(String, String?) -> String
+
+pub fn domain_policies__workflow_run_conclusion_status(String) -> String
+
+pub fn http_routes_core__analyze_page_comment_create_anchor(String) -> String
+
+pub fn http_routes_core__build_append_command_json(String) -> String
+
+pub fn http_routes_core__build_append_commit_plan_json(String) -> String
+
+pub fn http_routes_core__build_cli_login_redirect_url(String, String, String, String) -> String
+
+pub fn http_routes_core__build_document_comment_payload(String, Int32, Bool, String, String, String, String, String) -> @http_routes_core.RoutePlan
+
+pub fn http_routes_core__build_document_cursor_plan_json(String, String, String) -> String
+
+pub fn http_routes_core__build_document_session_ticket_json(String) -> String
+
+pub fn http_routes_core__build_inline_append_command_json(String) -> String
+
+pub fn http_routes_core__build_inline_post_commit_plan_json(String) -> String
+
+pub fn http_routes_core__build_page_awareness_json(String, Int32, String, String, String, String, String, String) -> String
+
+pub fn http_routes_core__build_page_file_headers_json(String, String, String, Bool, String, String) -> String
+
+pub fn http_routes_core__build_root_health_payload(String, String, String, String) -> String
+
+pub fn http_routes_core__check_crystallize_audience_containment(Bool, Bool, String, String) -> @http_routes_core.RoutePlan
+
+pub fn http_routes_core__check_page_media_holding(Bool, Bool, Bool, Bool) -> Bool
+
+pub fn http_routes_core__check_run_checkout_binding(String, String, String, String) -> @http_routes_core.RoutePlan
+
+pub fn http_routes_core__classify_better_auth_route_error(String, Int32, String, Bool, Bool, String, String) -> String
+
+pub fn http_routes_core__classify_github_mint_error(String) -> @http_routes_core.RoutePlan
+
+pub fn http_routes_core__collect_page_subtree_ids(String, String) -> FixedArray[String]
+
+pub fn http_routes_core__etag_matches_if_none_match(Bool, String, String) -> Bool
+
+pub fn http_routes_core__expand_settled_op_ids(FixedArray[String]) -> FixedArray[String]
+
+pub fn http_routes_core__filter_sort_page_changes_revisions(String, Int32) -> String
+
+pub fn http_routes_core__format_request_location(String, String) -> String
+
+pub fn http_routes_core__merge_and_sort_document_comments_json(String, String) -> String
+
+pub fn http_routes_core__merge_page_comment_anchor_json(String, String, Bool, Bool) -> String
+
+pub fn http_routes_core__normalize_append_message_body(String, Bool) -> @http_routes_core.RoutePlan
+
+pub fn http_routes_core__normalize_enrolled_daemon_json(String) -> @http_routes_core.RoutePlan
+
+pub fn http_routes_core__parse_channels_list_query(String, String) -> @http_routes_core.RoutePlan
+
+pub fn http_routes_core__parse_document_get_query(String) -> @http_routes_core.RoutePlan
+
+pub fn http_routes_core__parse_machine_daemon_repo_body(String) -> String
+
+pub fn http_routes_core__parse_memory_cursor_trail_limit(String) -> Int32
+
+pub fn http_routes_core__parse_optional_inline_request_json(String, String) -> @http_routes_core.RoutePlan
+
+pub fn http_routes_core__parse_page_error_payload(String, Int32) -> @http_routes_core.RoutePlan
+
+pub fn http_routes_core__parse_placement_anchors_json(String, Bool) -> @http_routes_core.RoutePlan
+
+pub fn http_routes_core__parse_positive_int_query(String) -> Int32
+
+pub fn http_routes_core__parse_positive_revision_param(String) -> @http_routes_core.RoutePlan
+
+pub fn http_routes_core__pick_history_attention_block(String, String, String) -> String
+
+pub fn http_routes_core__plan_annotation_create(String, String) -> @http_routes_core.RoutePlan
+
+pub fn http_routes_core__plan_channel_create_post_space(String, String, String) -> @http_routes_core.RoutePlan
+
+pub fn http_routes_core__plan_channel_create_pre_space(String) -> @http_routes_core.RoutePlan
+
+pub fn http_routes_core__plan_channel_history_query(String) -> @http_routes_core.RoutePlan
+
+pub fn http_routes_core__plan_channel_patch(String) -> @http_routes_core.RoutePlan
+
+pub fn http_routes_core__plan_channel_read_post_ack(String, String, String) -> String
+
+pub fn http_routes_core__plan_collaborator_reconcile(String, Bool, String, String) -> @http_routes_core.RoutePlan
+
+pub fn http_routes_core__plan_daemon_control_poll(String, String, String) -> String
+
+pub fn http_routes_core__plan_daemon_control_result_post(String, String, Bool) -> String
+
+pub fn http_routes_core__plan_document_comment_update_guards(String, String, Bool, String) -> @http_routes_core.RoutePlan
+
+pub fn http_routes_core__plan_github_repo_token_request(String, Bool, String, String, Bool) -> @http_routes_core.RoutePlan
+
+pub fn http_routes_core__plan_inline_command_options(Bool, Bool, String, Bool) -> @http_routes_core.RoutePlan
+
+pub fn http_routes_core__plan_inline_message_precheck(Bool, Bool, Bool, Bool, String) -> @http_routes_core.RoutePlan
+
+pub fn http_routes_core__plan_ordered_window_query(Bool, Int32, Int32, Bool, Bool) -> String
+
+pub fn http_routes_core__plan_page_get_query(String, String) -> String
+
+pub fn http_routes_core__plan_page_live_ticket_request(String, Bool, Bool, Bool, String) -> @http_routes_core.RoutePlan
+
+pub fn http_routes_core__plan_page_patch_body(String) -> String
+
+pub fn http_routes_core__plan_space_flow_subscription(String, Bool, Bool, String, String) -> @http_routes_core.RoutePlan
+
+pub fn http_routes_core__resolve_attributed_agent_run(String, String, String, String, String) -> @http_routes_core.RoutePlan
+
+pub fn http_routes_core__resolve_collaborator_request_id(String, String) -> String
+
+pub fn http_routes_core__scope_crystallize_final_id(String, String, String) -> String
+
+pub fn http_routes_core__select_edited_history_block_ids(String) -> FixedArray[String]
+
+pub fn http_routes_core__shape_inline_crystallize_response(Bool, String, String, Bool, Bool, String, Double) -> String
+
+pub fn http_routes_core__shape_inline_thread_update_response(String, String, String) -> @http_routes_core.RoutePlan
+
+pub fn http_routes_core__shape_message_edit_content_json(String, String) -> String
+
+pub fn http_routes_core__validate_agent_append_identity(Bool, String, String, Bool, Bool) -> @http_routes_core.RoutePlan
+
+pub fn http_routes_core__validate_append_message_guards(String, Bool) -> @http_routes_core.RoutePlan
+
+pub fn http_routes_core__validate_block_yjs_request(Bool, String, String) -> @http_routes_core.RoutePlan
+
+pub fn http_routes_core__validate_block_yjs_ws_upgrade(String, String, String) -> @http_routes_core.RoutePlan
+
+pub fn http_routes_core__validate_channel_open_request(String) -> @http_routes_core.RoutePlan
+
+pub fn http_routes_core__validate_channel_read_ack_body(String) -> @http_routes_core.RoutePlan
+
+pub fn http_routes_core__validate_channel_tails_request(String) -> @http_routes_core.RoutePlan
+
+pub fn http_routes_core__validate_channel_view_preference_patch(String) -> @http_routes_core.RoutePlan
+
+pub fn http_routes_core__validate_daemon_lease_renew(String) -> @http_routes_core.RoutePlan
+
+pub fn http_routes_core__validate_delete_message_query(String, String) -> @http_routes_core.RoutePlan
+
+pub fn http_routes_core__validate_document_session_request(Bool, String, String) -> @http_routes_core.RoutePlan
+
+pub fn http_routes_core__validate_document_session_ws_upgrade(String, String, String, String) -> @http_routes_core.RoutePlan
+
+pub fn http_routes_core__validate_dream_proposal_state_body(String) -> @http_routes_core.RoutePlan
+
+pub fn http_routes_core__validate_dream_rules_body(String) -> @http_routes_core.RoutePlan
+
+pub fn http_routes_core__validate_launch_preview_request(String) -> @http_routes_core.RoutePlan
+
+pub fn http_routes_core__validate_legacy_link_query(String, String) -> @http_routes_core.RoutePlan
+
+pub fn http_routes_core__validate_live_overview_init_body(String) -> @http_routes_core.RoutePlan
+
+pub fn http_routes_core__validate_live_overview_put_body(String) -> @http_routes_core.RoutePlan
+
+pub fn http_routes_core__validate_locale_preference_patch(String) -> @http_routes_core.RoutePlan
+
+pub fn http_routes_core__validate_login_email_request(String) -> @http_routes_core.RoutePlan
+
+pub fn http_routes_core__validate_machine_daemon_cred_request(String, String, String, String, String) -> @http_routes_core.RoutePlan
+
+pub fn http_routes_core__validate_machine_daemon_migration_fence(String) -> @http_routes_core.RoutePlan
+
+pub fn http_routes_core__validate_message_edit_body(String, String, Bool) -> @http_routes_core.RoutePlan
+
+pub fn http_routes_core__validate_move_message_request(String, String, Bool) -> @http_routes_core.RoutePlan
+
+pub fn http_routes_core__validate_overview_briefing_body(String) -> String
+
+pub fn http_routes_core__validate_page_changes_query(String) -> @http_routes_core.RoutePlan
+
+pub fn http_routes_core__validate_page_comment_patch(String) -> @http_routes_core.RoutePlan
+
+pub fn http_routes_core__validate_page_edits_query(String) -> @http_routes_core.RoutePlan
+
+pub fn http_routes_core__validate_page_output_request(Bool, String, String, String, String) -> @http_routes_core.RoutePlan
+
+pub fn http_routes_core__validate_page_ws_upgrade(String, String, String) -> @http_routes_core.RoutePlan
+
+pub fn http_routes_core__validate_pre_review_request(Bool, String) -> @http_routes_core.RoutePlan
+
+pub fn http_routes_core__validate_revision_moment_query(String, String) -> @http_routes_core.RoutePlan
+
+pub fn http_routes_core__validate_run_checkout_request(String, String, String, String) -> @http_routes_core.RoutePlan
+
+pub fn http_routes_core__validate_unlink_page_query(String, String) -> @http_routes_core.RoutePlan
+
+pub fn message_authority__build_agent_sender_presentation_json(String, String?) -> String
+
+pub fn message_authority__build_app_fact_initial_delivery_payload_json(String, String, String, String, String, String, String, String, String) -> String
+
+pub fn message_authority__build_bounded_request_id(String, String, Int32) -> String
+
+pub fn message_authority__build_card_answered_command_id(String, String, String) -> String
+
+pub fn message_authority__build_delivery_share_request_json(String, String, Bool, Bool, String, String, Bool, Bool) -> String
+
+pub fn message_authority__build_edit_mutation_envelope_json(String, String, String, String, String) -> String
+
+pub fn message_authority__build_fallback_work_payload_json(String, String, String) -> String
+
+pub fn message_authority__build_history_response_meta_json(String, Bool, Int32, Int32, Double, Double, String, String) -> String
+
+pub fn message_authority__build_imported_sender_snapshot_json(String, String) -> @message_authority.MbtAuthorityDecision
+
+pub fn message_authority__build_moved_product_update_json(String, String, String, String?) -> String
+
+pub fn message_authority__build_postgres_sender_snapshot_json(String, String, String?, String?) -> String
+
+pub fn message_authority__build_prepare_append_work_target_json(String, String, String, String?, String?) -> String
+
+pub fn message_authority__build_recovery_op_conflict_details_json(String, Int32, String, String) -> String
+
+pub fn message_authority__build_targeted_agent_work_payload_json(String, String, Double, String, String, String, String, String) -> String
+
+pub fn message_authority__build_tombstone_product_message_json(String, String, String) -> String
+
+pub fn message_authority__classify_app_fact_append_error(Bool, String, Bool, Int32) -> String
+
+pub fn message_authority__classify_append_coordination_error_code(Bool, String, Bool, String) -> String
+
+pub fn message_authority__classify_postgres_message_failure(Bool, Bool, Bool, Bool, Int32, String, String, Bool, Bool, String?, Bool, Bool, String, String) -> @message_authority.MbtFailureClassification
+
+pub fn message_authority__evaluate_block_access_json(String) -> @message_authority.MbtAuthorityDecision
+
+pub fn message_authority__extract_batch_tail_agent_message_ids(String) -> FixedArray[String]
+
+pub fn message_authority__extract_content_authority_json(String) -> String
+
+pub fn message_authority__extract_external_edit_route_context_json(String) -> String
+
+pub fn message_authority__extract_questionnaire_route_json(String, String, Bool) -> String
+
+pub fn message_authority__extract_yjs_edit_sync_context_json(String, String?) -> String
+
+pub fn message_authority__filter_launchable_edit_summons(FixedArray[String], FixedArray[String]) -> FixedArray[String]
+
+pub fn message_authority__finalize_append_result_json(String, String, String, String?, String, String, String, String) -> String
+
+pub fn message_authority__github_fact_attempt_command_id(String, Int32) -> String
+
+pub fn message_authority__is_collaboratively_editable_block(String, String, String, String) -> Bool
+
+pub fn message_authority__is_committed_work_target_json(String) -> Bool
+
+pub fn message_authority__is_live_routing_json(String) -> Bool
+
+pub fn message_authority__is_stale_channel_route(Bool, Bool, Int32, String?) -> Bool
+
+pub fn message_authority__is_streaming_block_metadata_json(String) -> Bool
+
+pub fn message_authority__match_search_candidate_json(String, String, String?) -> String
+
+pub fn message_authority__parse_space_attention_subject_json(String) -> String
+
+pub fn message_authority__plan_acknowledge_json(String, String, String) -> @message_authority.MbtAuthorityDecision
+
+pub fn message_authority__plan_app_fact_about_schedule_kind(Bool, Bool, Bool, String, Bool, Int32) -> String
+
+pub fn message_authority__plan_app_fact_append_fields_json(String, Bool, String?, String?) -> String
+
+pub fn message_authority__plan_app_fact_work_audience_json(Bool, FixedArray[String]) -> String
+
+pub fn message_authority__plan_append_commit_json(String) -> @message_authority.MbtAuthorityDecision
+
+pub fn message_authority__plan_append_preflight_json(String, String, String) -> @message_authority.MbtAuthorityDecision
+
+pub fn message_authority__plan_batch_tail_byte_trims_json(String, Int32, Int32) -> String
+
+pub fn message_authority__plan_batch_tails_fold_phase2(Int32, Int32, Int32) -> @message_authority.MbtBatchFoldPhase2Plan
+
+pub fn message_authority__plan_block_placement_fanout_json(Bool, String?, String, String?, String?, String) -> String
+
+pub fn message_authority__plan_broadcast_update_frames_json(String, Bool, FixedArray[String], Bool, FixedArray[String], String) -> String
+
+pub fn message_authority__plan_channel_command_meta_sync_json(String, String, Bool) -> String
+
+pub fn message_authority__plan_channel_edit_command_context_json(String, String, String, Bool, Bool, Bool) -> String
+
+pub fn message_authority__plan_channel_live_delivery_json(String, String, Bool, Bool) -> String
+
+pub fn message_authority__plan_channel_move_updates_json(String, String) -> String
+
+pub fn message_authority__plan_collection_mutation_json(String, String, String, String) -> @message_authority.MbtAuthorityDecision
+
+pub fn message_authority__plan_deliver_channel_message_json(String, String, String, Bool, Bool, Bool, String?) -> String
+
+pub fn message_authority__plan_document_patch_edit_op_json(String, Bool, Int32, Bool, Bool, String, String, Int32, Bool, Bool) -> String
+
+pub fn message_authority__plan_document_patch_post_effects_json(String, String, String, FixedArray[Bool], String, String?, String) -> String
+
+pub fn message_authority__plan_document_patch_recall_op(Int32, Bool, Int32, Bool, Bool) -> @message_authority.MbtAuthorityDecision
+
+pub fn message_authority__plan_document_patch_restore_fields_json(String, String, String, String, String, String, Bool, Bool) -> String
+
+pub fn message_authority__plan_document_patch_targets_json(String) -> @message_authority.MbtAuthorityDecision
+
+pub fn message_authority__plan_document_work_json(Bool, Bool, String, String, String?, String, FixedArray[String]) -> String
+
+pub fn message_authority__plan_edit_candidate_preflight_json(String) -> @message_authority.MbtAuthorityDecision
+
+pub fn message_authority__plan_edit_metadata_and_residual_json(String) -> @message_authority.MbtAuthorityDecision
+
+pub fn message_authority__plan_edit_update_dispatch_json(String) -> @message_authority.MbtAuthorityDecision
+
+pub fn message_authority__plan_evaluation_trace_upsert_json(String, String, String, String) -> @message_authority.MbtAuthorityDecision
+
+pub fn message_authority__plan_external_edit_route_decision_json(String, Bool, Bool, String, Bool, Bool, Bool, String?, String?) -> String
+
+pub fn message_authority__plan_history_request(Bool, Bool, String?, Bool, Int32, Bool, Double, Int32) -> @message_authority.MbtHistoryRequestPlan
+
+pub fn message_authority__plan_mark_card_answered_result_json(String) -> String
+
+pub fn message_authority__plan_message_move_json(String, String, String, String) -> @message_authority.MbtAuthorityDecision
+
+pub fn message_authority__plan_message_search_query(String, Bool, Bool, Bool) -> @message_authority.MbtSearchQueryPlan
+
+pub fn message_authority__plan_search_loop_step(Int32, Int32, Int32, Int32, Int32, Int32, Int32, Bool) -> @message_authority.MbtSearchStepDecision
+
+pub fn message_authority__plan_sender_repair_request_json(String, String) -> @message_authority.MbtAuthorityDecision
+
+pub fn message_authority__plan_system_notice_update_json(String, Bool, String, String, Bool, String, String, String, String) -> @message_authority.MbtAuthorityDecision
+
+pub fn message_authority__plan_work_activity_update_json(String, Bool, String, String, String, Bool) -> @message_authority.MbtAuthorityDecision
+
+pub fn message_authority__project_message_outline_entries_json(String) -> String
+
+pub fn message_authority__project_product_message_json(String) -> String
+
+pub fn message_authority__reduce_delivery_agent_responses_json(String, Bool, Bool, Bool, Bool, Bool, String?) -> String
+
+pub fn message_authority__resolve_attachment_owner_user_id_json(String) -> @message_authority.MbtAuthorityDecision
+
+pub fn message_authority__select_agent_run_work_block_id(String, String, FixedArray[Bool]) -> String?
+
+pub fn message_authority__select_history_page_by_budget(FixedArray[Int32], Bool, Int32) -> @message_authority.MbtHistoryPageBudgetResult
+
+pub fn message_authority__select_idlest_live_instance_index(String) -> Int32
+
+pub fn message_authority__select_resting_wake_plan_json(String, Bool, Bool, Bool, FixedArray[String]) -> String
+
+pub fn message_authority__should_reanchor_inline_comment(Bool, String, String, String, Bool) -> Bool
+
+pub fn message_authority__should_retry_message_mutation_conflict(Bool, Bool, String, Int32, Int32) -> Bool
+
+pub fn message_authority__should_scan_inline_comments(String, String, Bool, Bool) -> Bool
+
+pub fn message_authority__strip_caller_origin_json(String) -> @message_authority.MbtAuthorityDecision
+
+pub fn message_authority__validate_app_fact_candidate(Bool, String, String, String, Bool) -> @message_authority.MbtAuthorityDecision
+
+pub fn message_authority__validate_block_undo_preflight(String, Bool, Bool, Int32, Int32, Bool, Int32, Bool, Int32, Bool, Int32, Bool) -> @message_authority.MbtAuthorityDecision
+
+pub fn message_authority__validate_bounded_text(String, Bool, String, Int32) -> @message_authority.MbtAuthorityDecision
+
+pub fn message_authority__validate_principal_json(String) -> @message_authority.MbtAuthorityDecision
+
+pub fn message_authority__validate_product_thread_summary_json(String) -> String
+
+pub fn message_authority__validate_sender_repair_candidate_json(String, String, String, Bool, String, String) -> @message_authority.MbtAuthorityDecision
+
+pub fn norn_core__build_connector_event_manifests_json(String) -> String
+
+pub fn norn_core__collect_ast_module_refs_json(String) -> String
+
+pub fn norn_core__collect_space_libraries_json(String, Bool, String, String) -> String
+
+pub fn norn_core__compact_norn_seen_events_json(String, Double, Double, Int32) -> String
+
+pub fn norn_core__delegation_refusal_str(Int32, String, Bool, Bool, Bool) -> String
+
+pub fn norn_core__extract_action_bindings_json(String) -> String
+
+pub fn norn_core__extract_app_request_effect_json(String, String, Bool, String) -> String
+
+pub fn norn_core__extract_body_bullet_lines_json(String) -> String
+
+pub fn norn_core__extract_gmail_event_data_json(String, String, Bool, String) -> String
+
+pub fn norn_core__finalize_norn_fact_blocks_json(String) -> String
+
+pub fn norn_core__finalize_norn_lib_blocks_json(String) -> String
+
+pub fn norn_core__finalize_norn_run_blocks_json(String) -> String
+
+pub fn norn_core__format_norn_reply_text_json(String, Bool, String, Bool) -> String
+
+pub fn norn_core__format_norn_reply_value_str(String) -> String
+
+pub fn norn_core__is_agent_holder(String, Int32) -> Bool
+
+pub fn norn_core__is_instance_holder(String) -> Bool
+
+pub fn norn_core__is_norn_stream_json(String) -> Bool
+
+pub fn norn_core__is_person_holder(String, Int32) -> Bool
+
+pub fn norn_core__matches_app_stream_json(String, String, String) -> Bool
+
+pub fn norn_core__matches_events_stream_json(String, String, String, Bool, String, Bool, String) -> Bool
+
+pub fn norn_core__matches_github_stream_json(String, String, String) -> Bool
+
+pub fn norn_core__norn_action_answer_json(String, Bool, String, Bool, String) -> String
+
+pub fn norn_core__norn_action_statement_json(String, String, String) -> String
+
+pub fn norn_core__norn_app_refusal_str(String, String) -> String
+
+pub fn norn_core__norn_app_store_connect_library() -> String
+
+pub fn norn_core__norn_asking_otherwise_json(String, Bool) -> String
+
+pub fn norn_core__norn_block_source(String, Bool, String) -> String
+
+pub fn norn_core__norn_delivery_json(String, String, String, String) -> String
+
+pub fn norn_core__norn_end_body_str(String, Bool) -> String
+
+pub fn norn_core__norn_end_delivery_json(Bool, String, Bool, String) -> String
+
+pub fn norn_core__norn_github_library() -> String
+
+pub fn norn_core__norn_gmail_library() -> String
+
+pub fn norn_core__norn_harness_question_build_json(String, String, String) -> String
+
+pub fn norn_core__norn_harness_question_prompt_json(String) -> String
+
+pub fn norn_core__norn_host_interface() -> String
+
+pub fn norn_core__norn_outcome_text_str(String, String, Bool, String) -> String
+
+pub fn norn_core__norn_page_end_json(String, String) -> String
+
+pub fn norn_core__norn_person_body_json(String, String, String) -> String
+
+pub fn norn_core__norn_programs_in_json(String, Int32) -> String
+
+pub fn norn_core__norn_question_build_json(String) -> String
+
+pub fn norn_core__norn_request_card_json(String, String, String, String) -> String
+
+pub fn norn_core__norn_request_resolution_json(String) -> String
+
+pub fn norn_core__norn_request_words_json(String, String) -> String
+
+pub fn norn_core__norn_step_abandoned_reason(Bool, String, Bool, String, Bool) -> String
+
+pub fn norn_core__norn_step_extract_v2_carryover_json(String) -> String
+
+pub fn norn_core__norn_step_plan_branches_json(String) -> String
+
+pub fn norn_core__norn_value_to_evaluated_value_json(String) -> String
+
+pub fn norn_core__norn_x_library() -> String
+
+pub fn norn_core__page_facts_key_json(String) -> String
+
+pub fn norn_core__plain_result_str(String) -> String
+
+pub fn norn_core__plan_build_ask_step_json(String, String, Bool) -> String
+
+pub fn norn_core__plan_build_wait_step_json(Bool, Double, String) -> String
+
+pub fn norn_core__plan_classify_end_json(String, Bool, String, Bool, String) -> String
+
+pub fn norn_core__plan_find_loop_return_json(String, String, String, Bool, Double) -> String
+
+pub fn norn_core__plan_group_outcomes_json(String, String) -> String
+
+pub fn norn_core__plan_pass_budget(Int32) -> Int32
+
+pub fn norn_core__plan_request_answers_json(String, String, Bool, String) -> String
+
+pub fn norn_core__plan_rounds_handled_json(String) -> String
+
+pub fn norn_core__plan_same_flow_json(String) -> String
+
+pub fn norn_core__plan_sample_value_json(String, String, Int32) -> String
+
+pub fn norn_core__plan_stream_text_json(String) -> String
+
+pub fn norn_core__plan_waits_begun_json(String) -> String
+
+pub fn norn_core__project_program_trace_and_bindings_json(String) -> String
+
+pub fn norn_core__project_program_trace_json(String) -> String
+
+pub fn norn_core__reserved_norn_library_names() -> FixedArray[String]
+
+pub fn norn_core__resolve_program_libraries_json(String, String, String, String) -> String
+
+pub fn norn_core__resolve_request_bindings_from_trace_json(String) -> String
+
+pub fn norn_core__summarize_norn_value_shape_json(String) -> String
+
+pub fn norn_core__summon_conditions_json(String) -> String
+
+pub fn routes_orchestration__apply_page_range_edits_json(String) -> String
+
+pub fn routes_orchestration__build_auto_summon_tags_json(String) -> String
+
+pub fn routes_orchestration__build_birthplace_delete_stop_actions_json(String, String) -> String
+
+pub fn routes_orchestration__build_birthplace_live_instances_json(String, String) -> String
+
+pub fn routes_orchestration__build_collaborator_machines_json(String) -> String
+
+pub fn routes_orchestration__build_dropped_wake_model_note_json(String, String, Double) -> String
+
+pub fn routes_orchestration__build_flow_receipt_and_inverses_json(String) -> String
+
+pub fn routes_orchestration__build_github_check_run_payload_json(String, String, String, String, String, String) -> String
+
+pub fn routes_orchestration__build_github_install_url_plan_json(String, String, String, String) -> String
+
+pub fn routes_orchestration__build_handoff_birthplace_update_mode_json(String) -> String
+
+pub fn routes_orchestration__build_launch_command_key(String, Bool, Int32) -> String
+
+pub fn routes_orchestration__build_placement_evidence_ranking_json(String, Int32) -> String
+
+pub fn routes_orchestration__build_reconfigure_effects_json(String) -> String
+
+pub fn routes_orchestration__build_reuse_result_entry_json(String) -> String
+
+pub fn routes_orchestration__build_space_launch_repo_cache_key_url(String, String, String, String, Int32) -> String?
+
+pub fn routes_orchestration__classify_auto_summon_preview_error(String, Int32, Bool, Bool) -> String
+
+pub fn routes_orchestration__classify_github_file_auth_error(String) -> String
+
+pub fn routes_orchestration__compare_joint_ranking_tie_break(Double, Double, Double, Double, Double, Double, Double, Double, Double, Int32, Double, Double, Double, Double, Double, Double, Double, Double, Double, Int32) -> Double
+
+pub fn routes_orchestration__compute_environment_headroom(Bool, Double, Bool, Double, Bool, Double, Bool, Double, Double, Double) -> @routes_orchestration.HeadroomResult
+
+pub fn routes_orchestration__compute_model_pairs_json(String, String) -> String
+
+pub fn routes_orchestration__document_actor_snapshot_json(String) -> String
+
+pub fn routes_orchestration__evaluate_github_commit_check_suites_json(String, String, String) -> String
+
+pub fn routes_orchestration__evaluate_github_commit_check_verdict_json(String, String, String) -> String
+
+pub fn routes_orchestration__extract_first_message_body_json(String, String, Int32) -> String?
+
+pub fn routes_orchestration__extract_pem_key_spec_json(String) -> String
+
+pub fn routes_orchestration__extract_reuse_envelope_json(String, String, String) -> String?
+
+pub fn routes_orchestration__extract_waiting_instances_page_json(String, String, Int32) -> String
+
+pub fn routes_orchestration__fit_routing_state_to_input_budget_json(String, String, Int32) -> String?
+
+pub fn routes_orchestration__format_unified_patch_response_json(String, String) -> String
+
+pub fn routes_orchestration__github_auth_has_capability(FixedArray[String], FixedArray[String], FixedArray[String], String) -> Bool
+
+pub fn routes_orchestration__github_connection_has_installation(String, String) -> Bool
+
+pub fn routes_orchestration__github_connection_installation_ids(String) -> FixedArray[String]
+
+pub fn routes_orchestration__github_connector_terminal_failure_json(String, Bool, Bool, String, String) -> String
+
+pub fn routes_orchestration__github_installation_capabilities(String) -> FixedArray[String]
+
+pub fn routes_orchestration__is_github_rate_limited(String, Bool, String) -> Bool
+
+pub fn routes_orchestration__merge_github_installation_repos_json(String) -> String
+
+pub fn routes_orchestration__needs_hashed_message_command_id(String, String) -> Bool
+
+pub fn routes_orchestration__normalize_authority_failure_json(String, Int32, String, String) -> String
+
+pub fn routes_orchestration__normalize_github_comment_json(String) -> String
+
+pub fn routes_orchestration__normalize_github_created_issue_json(String, String, String, String) -> String
+
+pub fn routes_orchestration__normalize_github_file_response_json(String, String, String, Bool, String, String, Bool, String, Int32) -> String
+
+pub fn routes_orchestration__normalize_github_import_open_issues_json(String) -> String
+
+pub fn routes_orchestration__normalize_github_installation_account_json(String) -> String?
+
+pub fn routes_orchestration__normalize_github_installation_repos_page_json(String) -> String
+
+pub fn routes_orchestration__normalize_github_issue_snapshot_json(String, String, String, String, String) -> String
+
+pub fn routes_orchestration__normalize_github_merge_json(String, String, String) -> String
+
+pub fn routes_orchestration__normalize_github_pull_request_for_review_json(Int32, String, String, String, String, Bool) -> String
+
+pub fn routes_orchestration__normalize_github_review_json(String) -> String
+
+pub fn routes_orchestration__normalize_github_updated_issue_json(String, String, String) -> String
+
+pub fn routes_orchestration__normalize_github_workflow_run_json(String) -> String
+
+pub fn routes_orchestration__normalize_github_workflow_runs_list_json(String) -> String
+
+pub fn routes_orchestration__normalize_interrupt_outcome_json(String, String, String) -> String
+
+pub fn routes_orchestration__normalize_switch_control_outcome_json(String, String, String, String) -> String
+
+pub fn routes_orchestration__normalize_undo_transaction_spans_json(String) -> String
+
+pub fn routes_orchestration__partition_automatic_text_task_indices_json(String) -> String
+
+pub fn routes_orchestration__plan_addressed_resting_wake_rejections_json(String, String) -> String
+
+pub fn routes_orchestration__plan_collaborator_handoff_json(String, Int32, String, String, String, String, String, String) -> String
+
+pub fn routes_orchestration__plan_collaborator_spawn_json(String, String, Int32) -> String
+
+pub fn routes_orchestration__plan_direct_collaborator_action_json(String, String, Bool, Bool, Bool) -> String
+
+pub fn routes_orchestration__plan_dispatch_rejections_json(String, String, Bool, String) -> String
+
+pub fn routes_orchestration__plan_document_transaction_prep_json(String) -> String
+
+pub fn routes_orchestration__plan_first_responder_options_json(String, String) -> String
+
+pub fn routes_orchestration__plan_flow_changed_chunks_json(String, String, String) -> String
+
+pub fn routes_orchestration__plan_flow_post_commit_raw_messages_json(String) -> String
+
+pub fn routes_orchestration__plan_github_administered_accounts_json(String, String) -> String
+
+pub fn routes_orchestration__plan_github_connector_action_json(String) -> String
+
+pub fn routes_orchestration__plan_launch_candidate_narrowing_json(String) -> String
+
+pub fn routes_orchestration__plan_launch_workspaces_and_waves_json(String) -> String
+
+pub fn routes_orchestration__plan_reuse_fallback_step_json(String, String) -> String
+
+pub fn routes_orchestration__plan_self_scope_diff_inputs_json(String, String, String) -> String
+
+pub fn routes_orchestration__plan_stop_all_birthplace_syncs_json(String, String) -> String
+
+pub fn routes_orchestration__project_github_repositories_json(String, String, String) -> String
+
+pub fn routes_orchestration__select_collaborator_stop_target_json(String, Int32, Bool, String, String, String) -> String
+
+pub fn routes_orchestration__select_github_import_markdown_paths(String, String) -> FixedArray[String]
+
+pub fn routes_orchestration__select_machine_wake_prompt_json(String, String, String) -> String?
+
+pub fn routes_orchestration__select_quota_recovery_model_json(String, String, String) -> String?
+
+pub fn routes_orchestration__status_for_anchor_error(String) -> Int32
+
+pub fn routes_orchestration__strip_collaborator_ordinal_suffix(String) -> String
+
+pub fn routes_orchestration__uses_runtime_defaults_json(String, String) -> Bool
+
+pub fn routes_orchestration__validate_flow_span_offsets_json(String) -> String
+
+pub fn routes_orchestration__weigh_joint_ranking_json(String) -> String
+
+pub fn routes_orchestration__wrap_pkcs1_rsa_private_key_in_pkcs8(Bytes) -> Bytes
+
+pub fn runtime_and_do_core__agent_history_build_query_json(String, Bool, Bool, Bool) -> String
+
+pub fn runtime_and_do_core__agent_history_is_excluded_editor_json(String, String, String, String, String) -> Bool
+
+pub fn runtime_and_do_core__agent_history_is_unseen_candidate(Double, Bool, Double, Bool, Double, Double, Bool) -> Bool
+
+pub fn runtime_and_do_core__agent_history_normalize_edited_by_json(String, String, String) -> String
+
+pub fn runtime_and_do_core__agent_history_patch_joined_frame_json(String, Int32, Bool, Bool, String) -> String
+
+pub fn runtime_and_do_core__agent_history_plan_edit_catchup_init_json(Double, Bool, Double, Bool, Double, Bool, Double, Bool, Double, Bool, Double, Bool, Double, Bool) -> String
+
+pub fn runtime_and_do_core__agent_history_plan_edit_entry_gate_json(Bool, Double, Double, Double, Bool, Double, Bool, Double, Bool, Bool, Double, Double, Double, Bool, Bool, Bool) -> String
+
+pub fn runtime_and_do_core__agent_history_plan_join_json(Int32, Bool, Double, Bool, Double, Double, Double) -> String
+
+pub fn runtime_and_do_core__agent_history_plan_replay_json(Int32, Bool, Double, Bool, Double, Double) -> String
+
+pub fn runtime_and_do_core__agent_history_plan_replay_metrics_json(String, Int32, Int32, String, Bool, Double, Double, String, Double, Double) -> String
+
+pub fn runtime_and_do_core__agent_history_validate_binding(String, String, String) -> String
+
+pub fn runtime_and_do_core__agent_history_validate_limit(Double, Bool) -> String
+
+pub fn runtime_and_do_core__agent_history_validate_page_json(String, Int32, String, String, Bool, Int32) -> String
+
+pub fn runtime_and_do_core__agent_history_validate_sequence(Bool, Double, String) -> String
+
+pub fn runtime_and_do_core__build_block_stream_create_command_json(String) -> String
+
+pub fn runtime_and_do_core__channel_block_alarm_retry_delay_ms(Double) -> Int32
+
+pub fn runtime_and_do_core__channel_block_build_tombstone_command_id(String, String, String, String) -> String
+
+pub fn runtime_and_do_core__channel_block_compute_dormant_drift_json(Double, Bool, Bool, Bool, String, String, Double, String) -> String
+
+pub fn runtime_and_do_core__channel_block_format_commit_receipt_json(String, String) -> String
+
+pub fn runtime_and_do_core__channel_block_format_submit_edit_error_json(String, String) -> String
+
+pub fn runtime_and_do_core__channel_block_merge_recovery_op_ids_json(String, String) -> String
+
+pub fn runtime_and_do_core__channel_block_plan_alarm_post_flush_json(String, String, Bool, Bool, Bool, Bool, Int32, Int32, Int32, Bool) -> String
+
+pub fn runtime_and_do_core__channel_block_plan_persist_state_json(Int32, Int32, Bool, String, String) -> String
+
+pub fn runtime_and_do_core__channel_block_plan_socket_message_alarm(Bool, Bool, Bool, Bool) -> String
+
+pub fn runtime_and_do_core__channel_block_plan_stream_close_create_json(String, String, String, String, String, String, Bool, String, String, String, String, String, String) -> String
+
+pub fn runtime_and_do_core__channel_block_route_request(String, String) -> String
+
+pub fn runtime_and_do_core__channel_block_validate_stream_open_json(String) -> String
+
+pub fn runtime_and_do_core__channel_block_validate_submit_edit_json(String) -> String
+
+pub fn runtime_and_do_core__channel_block_validate_sync_json(Bool, String) -> String
+
+pub fn runtime_and_do_core__channel_block_validate_ticket_json(String) -> String
+
+pub fn runtime_and_do_core__machine_daemon_clean_capabilities_json(String) -> String
+
+pub fn runtime_and_do_core__machine_daemon_compare_recency(Double, Double, Double, Double) -> Int32
+
+pub fn runtime_and_do_core__machine_daemon_plan_catalog_heal_json(Bool, Bool, Bool, Bool, Double, Double, Double) -> String
+
+pub fn runtime_and_do_core__machine_daemon_plan_deliver_prepared_gate(Bool, Bool, Double, Double) -> String
+
+pub fn runtime_and_do_core__machine_daemon_plan_dispatch_gate_json(Bool, String) -> String
+
+pub fn runtime_and_do_core__machine_daemon_plan_dispatch_post_json(Bool, String, Bool, Bool, String, Bool, String, Bool) -> String
+
+pub fn runtime_and_do_core__machine_daemon_plan_evict_silent_json(String, Double, Double) -> String
+
+pub fn runtime_and_do_core__machine_daemon_plan_rehydrate_route_json(Double, Double, String) -> String
+
+pub fn runtime_and_do_core__machine_daemon_plan_resolve_sole_route_json(String) -> String
+
+pub fn runtime_and_do_core__machine_daemon_plan_standby_slots_json(String, String, String) -> String
+
+pub fn runtime_and_do_core__machine_daemon_route_key(String, String) -> String
+
+pub fn runtime_and_do_core__machine_daemon_same_route_identity(String, String, String, String) -> Bool
+
+pub fn runtime_and_do_core__machine_daemon_should_persist_offline(Int32, Int32) -> Bool
+
+pub fn runtime_and_do_core__machine_daemon_validate_connect_binding(String, String, String, String, String, String, String, String, String) -> Bool
+
+pub fn runtime_and_do_core__norn_block_tag_str(String, String, Bool, String) -> String
+
+pub fn runtime_and_do_core__norn_classify_read_answer(String, Bool, String, String, String, Bool, String) -> String
+
+pub fn runtime_and_do_core__norn_format_diagnostics_str(String, String) -> String
+
+pub fn runtime_and_do_core__norn_guard_running_blocks_plan_json(String, String, String, String, Bool) -> String
+
+pub fn runtime_and_do_core__norn_normalize_option_obj_json(String) -> String
+
+pub fn runtime_and_do_core__norn_passes_undeliverable_reason(Bool, String, Bool, Bool, String, Bool, Int32, Bool, String, Int32, Int32) -> String
+
+pub fn runtime_and_do_core__norn_program_build_card_note_json(String, String, String, String, String, String, String) -> String
+
+pub fn runtime_and_do_core__norn_program_build_reopen_plan_json(String, String, String, Bool, String, String, Bool, String, String, String) -> String
+
+pub fn runtime_and_do_core__norn_program_build_say_payload_json(String) -> String
+
+pub fn runtime_and_do_core__norn_program_delegate_target_refusal(String, Bool, Int32, String, Bool, String, Bool, Bool, Bool) -> String
+
+pub fn runtime_and_do_core__norn_program_event_retry_delay_ms(Int32) -> Int32
+
+pub fn runtime_and_do_core__norn_program_extract_harness_answer_json(String) -> String
+
+pub fn runtime_and_do_core__norn_program_format_start_problems(Int32, String, Int32, String) -> String
+
+pub fn runtime_and_do_core__norn_program_plan_sync_diff_json(String, String) -> String
+
+pub fn runtime_and_do_core__norn_program_reply_to_id(String, Bool, String, String, String) -> String
+
+pub fn runtime_and_do_core__norn_program_validate_delegate_syntax_json(String) -> String
+
+pub fn runtime_and_do_core__norn_step_finalize_write_json(String, String, String, String, String, String, String, Int32) -> String
+
+pub fn runtime_and_do_core__norn_step_plan_draining_json(String, String, String) -> String
+
+pub fn runtime_and_do_core__page_principal_from_session_json(String) -> String
+
+pub fn runtime_and_do_core__page_session_build_attachment_json(String, String) -> String
+
+pub fn runtime_and_do_core__page_session_build_ticket_payload_json(String) -> String
+
+pub fn runtime_and_do_core__page_session_classify_commit_error(Bool, Int32, String) -> String
+
+pub fn runtime_and_do_core__page_session_plan_block_view_delivery_json(Bool, String, String, String) -> String
+
+pub fn runtime_and_do_core__page_session_plan_chunk_cleanup_json(Int32, Bool, String, Int32, Bool, String, Int32, Bool, String, Int32, Bool, String, Int32, Bool, String, Int32, Bool, String) -> String
+
+pub fn runtime_and_do_core__page_session_plan_commit_post_json(String, Bool, Int32, Int32, String, Bool, Bool, Bool, Int32) -> String
+
+pub fn runtime_and_do_core__page_session_plan_dirty_shard_json(String, Int32, Int32, Int32, Bool, String, Int32, String) -> String
+
+pub fn runtime_and_do_core__page_session_plan_edit_schedule_note_json(Bool, String, Bool, String, String, Bool) -> String
+
+pub fn runtime_and_do_core__page_session_plan_rehydrate_loader_json(Bool, Bool, String, Int32) -> String
+
+pub fn runtime_and_do_core__page_session_plan_revalidate_actions_json(String, String, String) -> String
+
+pub fn runtime_and_do_core__page_session_plan_revalidate_keys_json(String) -> String
+
+pub fn runtime_and_do_core__page_session_plan_settle_json(Int32, Bool, Bool, Int32, Bool) -> String
+
+pub fn runtime_and_do_core__page_session_plan_summary_due_json(Bool, Bool, Bool, Bool, Double, Double, Double) -> String
+
+pub fn runtime_and_do_core__page_session_plan_wake_missing_json(String, String, String) -> String
+
+pub fn runtime_and_do_core__page_session_programs_retry_delay_ms(Int32) -> Int32
+
+pub fn runtime_and_do_core__page_session_route_request(String, String) -> String
+
+pub fn runtime_and_do_core__page_session_validate_block_shard_sync_json(String) -> String
+
+pub fn runtime_and_do_core__relay_runtime_admit_cell(Bool, String, String) -> String
+
+pub fn runtime_and_do_core__relay_runtime_bounded_id(String, Int32) -> String
+
+pub fn runtime_and_do_core__relay_runtime_parse_agent_presence_query_json(Bool, String, Bool, String, Bool, String, Bool, String) -> String
+
+pub fn runtime_and_do_core__relay_runtime_plan_committed_event_json(Int32, String, Bool, Double, Bool, Double, String, Bool, Double, String, String) -> String
+
+pub fn runtime_and_do_core__relay_runtime_plan_human_fanout_json(String, Bool, String, Int32, Int32, Bool) -> String
+
+pub fn runtime_and_do_core__relay_runtime_validate_agent_trace_query_json(String, Double, Int32, Bool, String, Bool, Bool, Bool, Bool, Bool, Double, Int32) -> String
+
+pub fn runtime_and_do_core__relay_runtime_validate_control_switch_json(String) -> String
+
+pub fn runtime_and_do_core__relay_runtime_validate_inbox_wake_json(String) -> String
+
+pub fn runtime_and_do_core__relay_runtime_validate_machine_control_json(String, String) -> String
+
+pub fn runtime_and_do_core__relay_runtime_validate_observable_event_json(Bool, String) -> String
+
+pub fn runtime_and_do_core__relay_runtime_validate_switch_continuation_json(String) -> String
+
+pub fn runtime_and_do_core__relay_runtime_validate_turn_interrupt_json(String) -> String
+
+pub fn runtime_and_do_core__relay_runtime_validate_turn_retry_json(String) -> Bool
+
+pub fn runtime_policies__admin_user_deletion_blocker_failure(String, String?, String?) -> @runtime_policies.MbtDeletionBlockerFailure
+
+pub fn runtime_policies__admission_retry_delay_ms(Double, Int32, Double) -> Double
+
+pub fn runtime_policies__admission_stripe(String, Int32) -> Int32
+
+pub fn runtime_policies__apply_select_projection_json(String, String) -> @runtime_policies.MbtSelectApplyResult
+
+pub fn runtime_policies__background_admission_acquire(FixedArray[@runtime_policies.MbtBackgroundPermitHolder], Int32, Int32, Double, String, String, Double) -> @runtime_policies.MbtBackgroundAcquireResult
+
+pub fn runtime_policies__background_admission_budget(String?, String?) -> @runtime_policies.MbtBackgroundAdmissionBudget
+
+pub fn runtime_policies__build_admin_user_deletion_preview(@runtime_policies.MbtDeletionPolicyInput) -> @runtime_policies.MbtDeletionPreview
+
+pub fn runtime_policies__build_agent_launch_coordinator_point(String, Double, Double, Double, Double, Double, Double, String?) -> @runtime_policies.MbtAnalyticsPoint
+
+pub fn runtime_policies__build_approval_preview_json(String?, String, String, String?, String?, Bool, String, Bool, String) -> String
+
+pub fn runtime_policies__build_channel_open_observation_point(String, String?, Double, Double, @runtime_policies.MbtChannelOpenPhaseMetrics) -> @runtime_policies.MbtAnalyticsPoint
+
+pub fn runtime_policies__build_channel_reservation_cleanup_point(String, Double, Double, Double, Double, String?) -> @runtime_policies.MbtAnalyticsPoint
+
+pub fn runtime_policies__build_connector_ingress_url(String, String, String, String) -> String
+
+pub fn runtime_policies__build_message_coordination_point(String, String?, @runtime_policies.MbtMessageCoordinationDurations, String?, String?, String?, Bool) -> @runtime_policies.MbtAnalyticsPoint?
+
+pub fn runtime_policies__build_postgres_admin_overview_query(String) -> String
+
+pub fn runtime_policies__build_slow_message_coordination_log(String, String?, @runtime_policies.MbtMessageCoordinationDurations) -> @runtime_policies.MbtSlowCoordinationLog
+
+pub fn runtime_policies__compute_live_overlay_fields(@runtime_policies.MbtLiveOverlayInput) -> @runtime_policies.MbtLiveOverlayFields
+
+pub fn runtime_policies__compute_serialize_agent_fields(@runtime_policies.MbtSerializeAgentFieldsInput) -> @runtime_policies.MbtSerializeAgentFields
+
+pub fn runtime_policies__connector_app_policy_db_config(String?, String?, Bool) -> @runtime_policies.MbtConnectorAppPolicyDbConfig
+
+pub fn runtime_policies__coordination_sample_rate(String?) -> Int32
+
+pub fn runtime_policies__coordination_slow_ms(String?) -> Int32
+
+pub fn runtime_policies__create_channel_open_phase_metrics(String) -> @runtime_policies.MbtChannelOpenPhaseMetrics
+
+pub fn runtime_policies__describe_resource_diff_json(String, Bool, String, Bool, String) -> String
+
+pub fn runtime_policies__earliest_iso_timestamp(FixedArray[String], String) -> String
+
+pub fn runtime_policies__encode_connector_secret_base64url(Bytes) -> String
+
+pub fn runtime_policies__find_forbidden_object_key_json(String, Int32) -> String?
+
+pub fn runtime_policies__format_live_run_admission_mismatch(String, FixedArray[@runtime_policies.MbtLiveRunFieldEntry]) -> String?
+
+pub fn runtime_policies__format_openapi_operation_list(String, FixedArray[String], String, Int32) -> String
+
+pub fn runtime_policies__format_openapi_output_text(Bool, String, String) -> String
+
+pub fn runtime_policies__has_secret_key_name_json(String, Int32) -> Bool
+
+pub fn runtime_policies__inflate_at(Bytes, Int32) -> @runtime_policies.MbtInflateResult
+
+pub fn runtime_policies__is_connector_secret_key(String) -> Bool
+
+pub fn runtime_policies__is_forbidden_object_key(String) -> Bool
+
+pub fn runtime_policies__is_live_run_status(String) -> Bool
+
+pub fn runtime_policies__is_openapi_secret_key(String) -> Bool
+
+pub fn runtime_policies__is_recoverable_launch_failure(String) -> Bool
+
+pub fn runtime_policies__is_substantive_channel_edit(String, String, Bool, Int32) -> Bool
+
+pub fn runtime_policies__live_run_admission_mismatches(FixedArray[@runtime_policies.MbtLiveRunFieldEntry]) -> FixedArray[String]
+
+pub fn runtime_policies__okf_agent_name_slug_raw(String) -> String
+
+pub fn runtime_policies__okf_concept_document(@runtime_policies.MbtOkfPageConcept, FixedArray[String], FixedArray[String]) -> String
+
+pub fn runtime_policies__okf_format_actor(String, String, String) -> String
+
+pub fn runtime_policies__okf_frontmatter_title(String?) -> String?
+
+pub fn runtime_policies__okf_index_document(String, FixedArray[@runtime_policies.MbtOkfIndexEntry], Bool) -> String
+
+pub fn runtime_policies__okf_is_reserved_file(String) -> Bool
+
+pub fn runtime_policies__okf_link_pages(String, FixedArray[String], FixedArray[String]) -> String
+
+pub fn runtime_policies__okf_page_description(String) -> String?
+
+pub fn runtime_policies__okf_resolve_bundle_path(String, String) -> String?
+
+pub fn runtime_policies__okf_split_frontmatter(String) -> @runtime_policies.MbtOkfFrontmatterSplit
+
+pub fn runtime_policies__okf_unlink_pages(String, String, FixedArray[String], FixedArray[String]) -> String
+
+pub fn runtime_policies__parse_agent_channel_live_delivery_json(String, String, Bool, String) -> String?
+
+pub fn runtime_policies__parse_agent_instance_hibernation_attachment_json(String, Double, String?, Bool, String?, Bool, Bool, Bool, String?) -> String?
+
+pub fn runtime_policies__parse_human_channel_live_delivery_json(String, String, Bool, String) -> String?
+
+pub fn runtime_policies__parse_select_projection_json(String) -> @runtime_policies.MbtSelectParseResult
+
+pub fn runtime_policies__postgres_admin_overview_rolled_facts_sql(String) -> String
+
+pub fn runtime_policies__postgres_admin_overview_state_query() -> String
+
+pub fn runtime_policies__postgres_admin_overview_unrolled_facts_sql(String) -> String
+
+pub fn runtime_policies__sanitize_run_launch_context_watermark_json(String) -> String?
+
+pub fn runtime_policies__scrub_connector_secrets_json(String, Int32) -> String
+
+pub fn runtime_policies__select_lightweight_text_task_options(FixedArray[@runtime_policies.MbtTextTaskModelOption], FixedArray[@runtime_policies.MbtTextTaskHarnessParam], String?) -> @runtime_policies.MbtLightweightTextTaskSelection
+
+pub fn runtime_policies__split_openapi_schema_selector(String?) -> FixedArray[String]
+
+pub fn runtime_policies__strip_openapi_secrets_json(String, Bool, Int32) -> String
+
+pub fn runtime_policies__validate_openapi_no_secrets_json(String, String, Int32) -> String?
+
+pub fn runtime_transport_tail__allows_section_yjs_update(String, String, Bool, Bool, Bool) -> Bool
+
+pub fn runtime_transport_tail__attempt_window_of_storage_key(String, Double, Double) -> Double
+
+pub fn runtime_transport_tail__build_agent_disconnected_observable_json(String, String, String, String, String, String, String) -> String
+
+pub fn runtime_transport_tail__build_agent_lifecycle_offline_frame_json(String, String, String, String, String, String) -> String
+
+pub fn runtime_transport_tail__build_client_network_sample_event_json(String, String, String, String, String, String, String) -> String
+
+pub fn runtime_transport_tail__build_comment_move_result_json(String, Bool, Int32, String, String, String, Int32, Int32, String, Int32, Bool, Bool, String, Bool, String) -> String
+
+pub fn runtime_transport_tail__build_committed_notices_json(String, String, String) -> String
+
+pub fn runtime_transport_tail__build_covered_committed_notice_json(String, String, Int32, String, String, String) -> String
+
+pub fn runtime_transport_tail__build_device_describe_json(String) -> String
+
+pub fn runtime_transport_tail__build_device_token_approved_json(String, String, String) -> String
+
+pub fn runtime_transport_tail__build_document_comment_view_json(String, Int32, Int32, Int32, String, Bool, String, Int32, Int32, String) -> String
+
+pub fn runtime_transport_tail__build_dream_flow_link_json(String, Bool, Int32, String, String, String, Bool) -> String
+
+pub fn runtime_transport_tail__build_dream_proposal_resolution_json(String, String, String, String, String) -> String
+
+pub fn runtime_transport_tail__build_dream_reuse_entry_json(String, String, String, String, String) -> String
+
+pub fn runtime_transport_tail__build_external_sync_notice_json(String, Int32, String, String, String, Bool) -> String
+
+pub fn runtime_transport_tail__build_failure_notice_json(Bool, String, String, String, String) -> String
+
+pub fn runtime_transport_tail__build_human_runtime_session_json(String, String, String, String, String) -> String
+
+pub fn runtime_transport_tail__build_inferred_app_mention_json(String, String, String, String, String, String, String) -> String
+
+pub fn runtime_transport_tail__build_live_agent_signal_message_json(String, String, String, String, Bool) -> String
+
+pub fn runtime_transport_tail__build_machine_connect_command_json(String, String, String, String, String) -> String
+
+pub fn runtime_transport_tail__build_machine_session_command_json(String, String, String, String, Bool, String, Bool, String) -> String
+
+pub fn runtime_transport_tail__build_product_command_id(String, String, String, String, String) -> String
+
+pub fn runtime_transport_tail__build_resolved_anchor_json(String, Int32, String, Int32, Int32, Int32, Bool, Bool, String, String, Int32) -> String
+
+pub fn runtime_transport_tail__build_running_dream_read_json(String) -> String
+
+pub fn runtime_transport_tail__build_session_notice_json(String, String, Bool, Bool, Int32, Bool, String, String, String) -> String
+
+pub fn runtime_transport_tail__build_setup_intent_read_json(String, Bool, String) -> String
+
+pub fn runtime_transport_tail__build_space_dream_input_json(String, String, String) -> String
+
+pub fn runtime_transport_tail__build_space_invite_email_json(String) -> String
+
+pub fn runtime_transport_tail__build_spawn_launch_update_json(String, String, String, Bool, String, String, String, Bool) -> String
+
+pub fn runtime_transport_tail__can_reanchor_stale_append(String, Bool, Bool, Int32, Int32, FixedArray[String], FixedArray[String]) -> Bool
+
+pub fn runtime_transport_tail__claim_lease_ms(FixedArray[String]) -> Int32
+
+pub fn runtime_transport_tail__compute_declined_expiry_ms(Double, Double) -> Double
+
+pub fn runtime_transport_tail__compute_dream_schedule_inputs(Bool, Double, String, String, String, Double, Double, Int32, Double, Double, Double, Double) -> @runtime_transport_tail.DreamScheduleInputs
+
+pub fn runtime_transport_tail__compute_effective_claim_command_types(FixedArray[String], FixedArray[String]) -> FixedArray[String]
+
+pub fn runtime_transport_tail__compute_flush_gate_inputs(String, Bool, Bool, Bool, String, String, Bool, Bool, Int32, Int32, Int32, Bool, Bool, Bool, Bool, Bool, Bool, Bool) -> @runtime_transport_tail.FlushPlanGateInputs
+
+pub fn runtime_transport_tail__dedupe_capped_owners(FixedArray[String], Int32) -> FixedArray[String]
+
+pub fn runtime_transport_tail__derive_window_token_json(Bool, Int32, String, String, Int32) -> String
+
+pub fn runtime_transport_tail__evaluate_agent_run_http_route(String, String, Bool) -> String
+
+pub fn runtime_transport_tail__extract_offline_instance_record_ids(String) -> FixedArray[String]
+
+pub fn runtime_transport_tail__extract_probe_changed_harnesses_json(String, String) -> String
+
+pub fn runtime_transport_tail__extract_raw_comment_annotations_json(String) -> String
+
+pub fn runtime_transport_tail__extract_recipient_user_ids(String) -> FixedArray[String]
+
+pub fn runtime_transport_tail__extract_route_report_ids_json(String) -> String
+
+pub fn runtime_transport_tail__find_dream_proposal_json(String, String) -> String
+
+pub fn runtime_transport_tail__format_agent_actor_name(String, String) -> String
+
+pub fn runtime_transport_tail__format_count(Bool, Double, String) -> String
+
+pub fn runtime_transport_tail__format_locate_text_error(String) -> String
+
+pub fn runtime_transport_tail__format_user_code_from_bytes(FixedArray[Int32]) -> String
+
+pub fn runtime_transport_tail__has_current_quota_reading(String) -> Bool
+
+pub fn runtime_transport_tail__human_compatibility_component(String) -> String
+
+pub fn runtime_transport_tail__human_live_frame_deliverable(Bool, String, Int32, String, String) -> Bool
+
+pub fn runtime_transport_tail__human_session_accepts_frame(Int32, String) -> Bool
+
+pub fn runtime_transport_tail__is_enclosing_rewrite_edit(Int32, Int32, Int32, Int32, Int32) -> Bool
+
+pub fn runtime_transport_tail__is_loopback_host(String) -> Bool
+
+pub fn runtime_transport_tail__is_mobile_global_attention_event(String) -> Bool
+
+pub fn runtime_transport_tail__is_mobile_human_platform(String) -> Bool
+
+pub fn runtime_transport_tail__is_product_hibernation_attachment_domain(String) -> Bool
+
+pub fn runtime_transport_tail__is_relay_runtime_product_connect_path(String) -> Bool
+
+pub fn runtime_transport_tail__is_supported_runtime_signal_type(String) -> Bool
+
+pub fn runtime_transport_tail__is_valid_blob_visibility_scope(String) -> Bool
+
+pub fn runtime_transport_tail__is_valid_hex_id(String, Int32) -> Bool
+
+pub fn runtime_transport_tail__is_valid_relay_channel_id(String) -> Bool
+
+pub fn runtime_transport_tail__legacy_app_connector_action_label(String, String) -> String
+
+pub fn runtime_transport_tail__machine_lease_key(String, String, String, String) -> String
+
+pub fn runtime_transport_tail__map_dream_proposal_guard_error(String) -> @runtime_transport_tail.DreamGuardError
+
+pub fn runtime_transport_tail__match_known_app_mention(String, String, String) -> Bool
+
+pub fn runtime_transport_tail__merge_vary_header(String, String) -> String
+
+pub fn runtime_transport_tail__normalize_agent_channel_history_json(String) -> String
+
+pub fn runtime_transport_tail__normalize_control_result_json(String) -> String
+
+pub fn runtime_transport_tail__normalize_device_user_code(String) -> String
+
+pub fn runtime_transport_tail__normalize_dream_rules_page_id(String) -> String
+
+pub fn runtime_transport_tail__normalize_edited_since_entries_json(String) -> String
+
+pub fn runtime_transport_tail__normalize_invite_emails_json(String) -> String
+
+pub fn runtime_transport_tail__normalize_presentable_sender_json(String) -> String
+
+pub fn runtime_transport_tail__parse_activation_receipt_json(String, String) -> String
+
+pub fn runtime_transport_tail__parse_dream_append_header_json(String, String) -> @runtime_transport_tail.DreamAppendHeaderParsed
+
+pub fn runtime_transport_tail__parse_human_connect_device_json(String) -> String
+
+pub fn runtime_transport_tail__parse_leading_app_mention_token(String) -> @runtime_transport_tail.LeadingAppMentionParsed
+
+pub fn runtime_transport_tail__parse_serialized_daemon_json(String) -> String
+
+pub fn runtime_transport_tail__plan_agent_presence_live_output_action(String, String, String, Bool, Bool, String, Bool) -> String
+
+pub fn runtime_transport_tail__plan_app_sign_in_answer_json(Bool, String, Double, Double, String, String, Bool, String, String) -> String
+
+pub fn runtime_transport_tail__plan_app_sign_in_authorize_json(Bool, Bool, String, String, String, String, String, String, String, String, String, String, String) -> String
+
+pub fn runtime_transport_tail__plan_app_sign_in_start_json(String, String, String, String) -> String
+
+pub fn runtime_transport_tail__plan_apply_dream_proposal_precheck_json(String) -> String
+
+pub fn runtime_transport_tail__plan_attempt_admit_json(String, Double, Double) -> String
+
+pub fn runtime_transport_tail__plan_audience_quota_decision(Bool, Bool, Double, Double, Double, Double, Double) -> String
+
+pub fn runtime_transport_tail__plan_auth_cors_headers_json(String, String, String) -> String
+
+pub fn runtime_transport_tail__plan_channel_agent_presence_delivery_json(Bool, Bool, Bool, Bool, String) -> String
+
+pub fn runtime_transport_tail__plan_channel_doc_patch_prelim_json(Bool, Int32, Bool, Int32, String, Int32, String) -> String
+
+pub fn runtime_transport_tail__plan_deliver_to_user_activity_split_json(String, Bool, String) -> String
+
+pub fn runtime_transport_tail__plan_device_approve_gate_response_json(String, Int32, Bool) -> String
+
+pub fn runtime_transport_tail__plan_device_auth_route(String, String) -> @runtime_transport_tail.DeviceAuthRoutePlan
+
+pub fn runtime_transport_tail__plan_device_start_response_json(String, String, String, String, Int32, Int32) -> String
+
+pub fn runtime_transport_tail__plan_device_start_session_json(String, String, String, String, String, String) -> String
+
+pub fn runtime_transport_tail__plan_device_token_step_json(Bool, Bool, Bool, Bool, Bool, String, String) -> String
+
+pub fn runtime_transport_tail__plan_disconnect_presence_json(String, String, String, String, String, String, String, String) -> String
+
+pub fn runtime_transport_tail__plan_dream_apply_mutation_json(String, String, Bool, String) -> String
+
+pub fn runtime_transport_tail__plan_external_sync_sections_json(Int32, Int32, String, String, String, String) -> String
+
+pub fn runtime_transport_tail__plan_fast_presence_recipients_json(String, FixedArray[String]) -> String
+
+pub fn runtime_transport_tail__plan_flush_verdict(String, Bool, Bool, Bool, Bool) -> @runtime_transport_tail.FlushVerdictPlan
+
+pub fn runtime_transport_tail__plan_full_presence_recipients_json(FixedArray[String], String, String, Bool, Bool) -> String
+
+pub fn runtime_transport_tail__plan_human_channel_delivery_frame_json(String, String, Bool, String) -> String
+
+pub fn runtime_transport_tail__plan_human_commit_draft_clear_json(String) -> String
+
+pub fn runtime_transport_tail__plan_human_connect_failure_close(String, String, Int32, Bool) -> @runtime_transport_tail.ConnectFailureClosePlan
+
+pub fn runtime_transport_tail__plan_human_deliver_records_filter_json(String, Bool, String) -> String
+
+pub fn runtime_transport_tail__plan_human_live_block_draft_error(String) -> String
+
+pub fn runtime_transport_tail__plan_intent_machine_validation(Bool, String, Bool) -> String
+
+pub fn runtime_transport_tail__plan_machine_execute_route(String, FixedArray[String], String, String, Bool, Int32, Int32) -> @runtime_transport_tail.MachineExecutePlan
+
+pub fn runtime_transport_tail__plan_positive_int_or_fallback(Bool, Double, Int32) -> Int32
+
+pub fn runtime_transport_tail__plan_post_execute_ack_json(String, String, String, String, String, Bool, String) -> String
+
+pub fn runtime_transport_tail__plan_private_upload_scope_check(String, String) -> String
+
+pub fn runtime_transport_tail__plan_product_fetch_route(String, String, String) -> @runtime_transport_tail.ProductFetchRoutePlan
+
+pub fn runtime_transport_tail__plan_prune_device_auth_keys_json(String) -> String
+
+pub fn runtime_transport_tail__plan_read_space_dream_json(String) -> String
+
+pub fn runtime_transport_tail__plan_record_agent_attention_json(String, String, String, String) -> String
+
+pub fn runtime_transport_tail__plan_relay_r2_private_error_json(Int32, String, String) -> String
+
+pub fn runtime_transport_tail__plan_request_failure_json(String, String, String) -> String
+
+pub fn runtime_transport_tail__plan_run_lifecycle_post_action(Bool, Bool, Bool, Bool, String, String) -> String
+
+pub fn runtime_transport_tail__plan_session_connect_action(Bool, FixedArray[String], Int32, Bool, FixedArray[String], Int32) -> String
+
+pub fn runtime_transport_tail__plan_setup_intent_attach_error_json(Int32) -> String
+
+pub fn runtime_transport_tail__plan_setup_intent_create_json(String, String, String, String) -> String
+
+pub fn runtime_transport_tail__plan_snapshot_channels_json(String, FixedArray[String], Bool, Bool, Int32, Int32, String, String) -> String
+
+pub fn runtime_transport_tail__plan_tail_append_final_json(String, Int32, Bool, Bool, String) -> String
+
+pub fn runtime_transport_tail__plan_tail_append_validation_json(String, Int32) -> String
+
+pub fn runtime_transport_tail__plan_waiting_request_error_json(Int32) -> String
+
+pub fn runtime_transport_tail__plan_watch_grant_flags(Bool, Bool, Bool, Bool) -> FixedArray[Bool]
+
+pub fn runtime_transport_tail__plan_whole_block_conflict(Bool, String, String, Bool, Int32, Int32, Int32, Int32, String, String) -> Bool
+
+pub fn runtime_transport_tail__plan_window_token_align_verdict_json(String, Bool, Bool, Int32, Int32, Int32) -> String
+
+pub fn runtime_transport_tail__redact_audit_payload_json(String) -> String
+
+pub fn runtime_transport_tail__refused_client_fields_json(String) -> String
+
+pub fn runtime_transport_tail__resolve_client_key(String, String) -> String
+
+pub fn runtime_transport_tail__resolve_flush_launch_option(Bool, Bool, Bool, Bool, Bool) -> Int32
+
+pub fn runtime_transport_tail__resolve_presence_shown_status(String, String, Bool, Bool) -> @runtime_transport_tail.PresenceShownStatus
+
+pub fn runtime_transport_tail__route_identity_key(String, String, String) -> String
+
+pub fn runtime_transport_tail__select_first_undeleted_channel_id(FixedArray[String], FixedArray[String]) -> String
+
+pub fn runtime_transport_tail__shield_leading_mention_token(String) -> String
+
+pub fn runtime_transport_tail__strip_setup_intent_device_code_json(String) -> String
+
+pub fn runtime_transport_tail__transform_zero_span_comment_edit(Int32, Bool, Bool, Int32, Int32, Int32, Bool) -> @runtime_transport_tail.ZeroSpanEditTransform
+
+pub fn runtime_transport_tail__trim_hub_origin(String) -> String
+
+pub fn runtime_transport_tail__validate_dream_rules_page_open(String, Bool) -> Bool
+
+pub fn runtime_transport_tail__validate_focus_channel_message_json(String) -> @runtime_transport_tail.FocusChannelValidation
+
+pub fn runtime_transport_tail__validate_human_authentication(String, String, String, String, String, String) -> Bool
+
+pub fn runtime_transport_tail__validate_human_channel_id(String) -> String
+
+pub fn runtime_transport_tail__validate_terminal_instance_ids_json(String) -> String
+
+pub fn session_core__block_stream_keyframe_due(Int32, Int32) -> Bool
+
+pub fn session_core__build_agent_awareness_payload_json(String) -> String
+
+pub fn session_core__build_bloat_hygiene_warnings_json(String) -> String
+
+pub fn session_core__build_channel_block_notice_json(String) -> String
+
+pub fn session_core__build_page_notice_json(String) -> String
+
+pub fn session_core__build_page_schedule_problems_json(String) -> String
+
+pub fn session_core__build_presync_text_ranges_json(String) -> String
+
+pub fn session_core__build_presync_xml_node_json(String) -> String
+
+pub fn session_core__build_revoked_restore_context_json(String) -> String
+
+pub fn session_core__build_streaming_state_frame_json(String) -> String
+
+pub fn session_core__classify_page_update_lineage(String) -> String
+
+pub fn session_core__classify_yjs_recovery_ops_json(String) -> String
+
+pub fn session_core__clear_settled_recovery_op_ids_json(String) -> String
+
+pub fn session_core__collect_live_recovery_op_ids_json(String) -> String
+
+pub fn session_core__combine_agent_stream_body(String, String, String) -> String
+
+pub fn session_core__compute_page_present_json(String) -> String
+
+pub fn session_core__decode_recovery_anchor_candidates_json(String) -> String
+
+pub fn session_core__evaluate_agent_stream_guard_json(String) -> String
+
+pub fn session_core__extract_unlockable_pending_indices_json(String) -> String
+
+pub fn session_core__filter_page_people_json(String) -> String
+
+pub fn session_core__filter_persisted_page_agents_json(String) -> String
+
+pub fn session_core__filter_revoked_deleted_ranges_json(String) -> String
+
+pub fn session_core__format_bloat_growth_error_message_json(String) -> String
+
+pub fn session_core__format_program_guard_message_json(String) -> String
+
+pub fn session_core__hydrate_persisted_recovery_state_json(String) -> String
+
+pub fn session_core__is_agent_stream_expired(Double, Double) -> Bool
+
+pub fn session_core__is_cowriter_unchanged_reconnect(Bool, Double, String, Double, String) -> Bool
+
+pub fn session_core__is_native_output_connection_json(String) -> Bool
+
+pub fn session_core__is_permanent_flush_error(Bool, Bool, Bool, Bool, Int32) -> Bool
+
+pub fn session_core__merge_agent_awareness_state_json(String) -> String
+
+pub fn session_core__merge_saved_with_recorded_xml_node_json(String) -> String
+
+pub fn session_core__next_agent_awareness_clock(Double, Double) -> Double
+
+pub fn session_core__page_agent_client_id(String) -> Int32
+
+pub fn session_core__page_co_writer_run_key(String, String, Bool, String, String, Bool, String) -> String
+
+pub fn session_core__page_markdown_fingerprint(String) -> String
+
+pub fn session_core__page_principal_key(String, String) -> String
+
+pub fn session_core__partition_integrated_candidates_json(String) -> String
+
+pub fn session_core__plan_agent_stream_close_pre_json(String) -> String
+
+pub fn session_core__plan_agent_stream_delta_json(String) -> String
+
+pub fn session_core__plan_agent_stream_open_json(String) -> String
+
+pub fn session_core__plan_agent_stream_rollback_json(String) -> String
+
+pub fn session_core__plan_cowriter_disconnect_awareness_json(String) -> String
+
+pub fn session_core__plan_cowriter_send_json(String) -> String
+
+pub fn session_core__plan_delete_yjs_range_json(String) -> String
+
+pub fn session_core__plan_drop_outdated_awareness_json(String) -> String
+
+pub fn session_core__plan_excise_yjs_items_json(String) -> String
+
+pub fn session_core__plan_external_metadata_json(String) -> String
+
+pub fn session_core__plan_flush_commit_error_json(String) -> String
+
+pub fn session_core__plan_flush_policy_json(String) -> String
+
+pub fn session_core__plan_ooo_queue_admission_json(String) -> String
+
+pub fn session_core__plan_page_commit_attribution_json(String) -> String
+
+pub fn session_core__plan_page_output_apply_pre_json(String) -> String
+
+pub fn session_core__plan_page_output_precheck_json(String) -> String
+
+pub fn session_core__plan_page_persist_chunking_json(String) -> String
+
+pub fn session_core__plan_page_pg_head_reconcile(Bool, String, Int32, Int32, Bool, Bool) -> String
+
+pub fn session_core__plan_page_reload_json(String) -> String
+
+pub fn session_core__plan_page_restore_migration(Bool, Bool, Bool, Int32, Bool) -> String
+
+pub fn session_core__plan_page_shard_restore_json(String) -> String
+
+pub fn session_core__plan_page_submit_edit_bloat_json(String) -> String
+
+pub fn session_core__plan_page_sync_receive_json(String) -> String
+
+pub fn session_core__plan_post_sync_write_transition_json(String) -> String
+
+pub fn session_core__plan_renew_agents_json(String) -> String
+
+pub fn session_core__plan_restore_dropped_children_json(String) -> String
+
+pub fn session_core__plan_restore_element_attrs_json(String) -> String
+
+pub fn session_core__plan_restore_text_formats_json(String) -> String
+
+pub fn session_core__plan_restore_text_insertions_json(String) -> String
+
+pub fn session_core__plan_sync_frame_flags_json(String) -> String
+
+pub fn session_core__principal_subject_to_write_budget(String, String) -> Bool
+
+pub fn session_core__read_yjs_range_text_json(String) -> String
+
+pub fn session_core__resolve_incoming_revoked_anchor_matches_json(String) -> String
+
+pub fn session_core__should_delete_legacy_fallback_anchor(Bool, Bool, Bool, Bool, Bool, String, String) -> Bool
+
+pub fn session_core__should_dispatch_cowriter_socket_reply(Bool, String) -> Bool
+
+pub fn session_core__should_hibernate_after_settle(Int32, Bool, String, Bool, Bool, Bool) -> Bool
+
+pub fn session_core__update_seen_co_writers_json(String) -> String
+
+// Errors
+
+// Types and methods
+
+// Type aliases
+
+// Traits

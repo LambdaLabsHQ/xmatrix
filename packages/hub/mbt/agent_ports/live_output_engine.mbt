@@ -224,7 +224,6 @@ pub(all) struct MbtAttentionRouteEffect {
 }
 
 ///|
-#export_name("liveOutputCreate")
 pub fn live_output_create() -> LiveOutputEngine {
   {
     human_presence: Map([]),
@@ -239,7 +238,6 @@ pub fn live_output_create() -> LiveOutputEngine {
 }
 
 ///|
-#export_name("liveOutputForgetBlockState")
 pub fn live_output_forget_block_state(
   engine : LiveOutputEngine,
   channel_id : String,
@@ -259,7 +257,6 @@ pub fn live_output_forget_block_state(
 }
 
 ///|
-#export_name("liveOutputProbeBlockState")
 pub fn live_output_probe_block_state(
   engine : LiveOutputEngine,
   channel_id : String,
@@ -320,7 +317,6 @@ fn build_block_state_snapshot_json(
 }
 
 ///|
-#export_name("liveOutputApplyBlockStateJson")
 pub fn live_output_apply_block_state_json(
   engine : LiveOutputEngine,
   watches : LiveWatchesEngine,
@@ -467,7 +463,6 @@ pub fn live_output_apply_block_state_json(
 }
 
 ///|
-#export_name("liveOutputBlockStateSnapshotsJson")
 pub fn live_output_block_state_snapshots_json(
   engine : LiveOutputEngine,
   channel_id : String,
@@ -514,7 +509,6 @@ fn prune_human_presence_for_channel(
 }
 
 ///|
-#export_name("liveOutputActiveHumanPresenceJson")
 pub fn live_output_active_human_presence_json(
   engine : LiveOutputEngine,
   channel_id : String,
@@ -529,7 +523,6 @@ pub fn live_output_active_human_presence_json(
 }
 
 ///|
-#export_name("liveOutputListDraftsForExpiry")
 pub fn live_output_list_drafts_for_expiry(
   engine : LiveOutputEngine,
   channel_id : String,
@@ -571,7 +564,6 @@ fn prune_expired_drafts_by_keys(
 }
 
 ///|
-#export_name("liveOutputActiveDraftsJson")
 pub fn live_output_active_drafts_json(
   engine : LiveOutputEngine,
   channel_id : String,
@@ -586,7 +578,6 @@ pub fn live_output_active_drafts_json(
 }
 
 ///|
-#export_name("liveOutputActiveHumanEditingBlockIds")
 pub fn live_output_active_human_editing_block_ids(
   engine : LiveOutputEngine,
   channel_id : String,
@@ -619,7 +610,6 @@ pub fn live_output_active_human_editing_block_ids(
 }
 
 ///|
-#export_name("liveOutputProbePrevHumanPresence")
 pub fn live_output_probe_prev_human_presence(
   engine : LiveOutputEngine,
   channel_id : String,
@@ -663,7 +653,6 @@ fn build_agent_actor_json(instance_id : String, actor_name : String) -> Json {
 }
 
 ///|
-#export_name("liveOutputApplyHumanPresenceJson")
 pub fn live_output_apply_human_presence_json(
   engine : LiveOutputEngine,
   watches : LiveWatchesEngine,
@@ -751,7 +740,6 @@ pub fn live_output_apply_human_presence_json(
 }
 
 ///|
-#export_name("liveOutputApplyHumanDraftJson")
 pub fn live_output_apply_human_draft_json(
   engine : LiveOutputEngine,
   watches : LiveWatchesEngine,
@@ -903,7 +891,6 @@ fn build_cleared_draft_frame_json(
 }
 
 ///|
-#export_name("liveOutputClearHumanDrafts")
 pub fn live_output_clear_human_drafts(
   engine : LiveOutputEngine,
   user_id : String,
@@ -952,7 +939,6 @@ pub fn live_output_clear_human_drafts(
 }
 
 ///|
-#export_name("liveOutputClearHumanDraftForCommit")
 pub fn live_output_clear_human_draft_for_commit(
   engine : LiveOutputEngine,
   watches : LiveWatchesEngine,
@@ -1018,7 +1004,6 @@ pub fn live_output_clear_human_draft_for_commit(
 }
 
 ///|
-#export_name("liveOutputShouldReleaseEditing")
 pub fn live_output_should_release_editing(
   engine : LiveOutputEngine,
   channel_id : String,
@@ -1056,7 +1041,6 @@ pub fn live_output_should_release_editing(
 }
 
 ///|
-#export_name("liveOutputSetAgentHostChannel")
 pub fn live_output_set_agent_host_channel(
   engine : LiveOutputEngine,
   instance_id : String,
@@ -1066,7 +1050,6 @@ pub fn live_output_set_agent_host_channel(
 }
 
 ///|
-#export_name("liveOutputGetAgentHostChannel")
 pub fn live_output_get_agent_host_channel(
   engine : LiveOutputEngine,
   instance_id : String,
@@ -1075,7 +1058,6 @@ pub fn live_output_get_agent_host_channel(
 }
 
 ///|
-#export_name("liveOutputSyncAgentLocus")
 pub fn live_output_sync_agent_locus(
   engine : LiveOutputEngine,
   instance_id : String,
@@ -1104,7 +1086,6 @@ pub fn live_output_sync_agent_locus(
 }
 
 ///|
-#export_name("liveOutputGetAgentAnchor")
 pub fn live_output_get_agent_anchor(
   engine : LiveOutputEngine,
   instance_id : String,
@@ -1147,7 +1128,6 @@ pub fn live_output_get_agent_anchor(
 }
 
 ///|
-#export_name("liveOutputRouteAttentionEventJson")
 pub fn live_output_route_attention_event_json(
   engine : LiveOutputEngine,
   watches : LiveWatchesEngine,
@@ -1224,7 +1204,6 @@ pub fn live_output_route_attention_event_json(
 }
 
 ///|
-#export_name("liveOutputPrePlanFrameJson")
 pub fn live_output_pre_plan_frame_json(
   engine : LiveOutputEngine,
   source_json : String,
@@ -1308,7 +1287,6 @@ pub fn live_output_pre_plan_frame_json(
 }
 
 ///|
-#export_name("liveOutputSanitizeFrameJson")
 pub fn live_output_sanitize_frame_json(
   engine : LiveOutputEngine,
   source_json : String,
@@ -1388,7 +1366,6 @@ pub fn live_output_sanitize_frame_json(
 }
 
 ///|
-#export_name("liveOutputBuildFrameAttention")
 pub fn live_output_build_frame_attention(
   preserve_waiting : Bool,
   prev_same_channel : Bool,
@@ -1459,7 +1436,6 @@ pub fn live_output_build_frame_attention(
 }
 
 ///|
-#export_name("liveOutputBuildInstanceLiveJson")
 pub fn live_output_build_instance_live_json(
   effective_frame_json : String,
   instance_id : String,
@@ -1479,7 +1455,6 @@ pub fn live_output_build_instance_live_json(
 }
 
 ///|
-#export_name("liveOutputPlanSeedResting")
 pub fn live_output_plan_seed_resting(
   engine : LiveOutputEngine,
   instance_id : String,
@@ -1524,7 +1499,6 @@ pub fn live_output_plan_seed_resting(
 }
 
 ///|
-#export_name("liveOutputPlanClearAgent")
 pub fn live_output_plan_clear_agent(
   engine : LiveOutputEngine,
   instance_id : String,
@@ -1570,7 +1544,6 @@ pub fn live_output_plan_clear_agent(
 }
 
 ///|
-#export_name("liveOutputPlanHydrateAttention")
 pub fn live_output_plan_hydrate_attention(
   entries_json : FixedArray[String],
   parsed_records_json : FixedArray[String],
@@ -1691,7 +1664,6 @@ pub fn live_output_plan_hydrate_attention(
 }
 
 ///|
-#export_name("liveOutputRecordDrop")
 pub fn live_output_record_drop(
   engine : LiveOutputEngine,
   reason : String,
@@ -1714,7 +1686,6 @@ pub fn live_output_record_drop(
 }
 
 ///|
-#export_name("liveOutputBuildAgentFocusJson")
 pub fn live_output_build_agent_focus_json(
   engine : LiveOutputEngine,
   instance_id : String,
@@ -1755,7 +1726,6 @@ pub fn live_output_build_agent_focus_json(
 }
 
 ///|
-#export_name("liveOutputMergeRecipients")
 pub fn live_output_merge_recipients(
   watchers : FixedArray[String],
   extra : FixedArray[String],

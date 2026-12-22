@@ -35,7 +35,6 @@ fn sanitize_rejection_code(
 }
 
 ///|
-#export_name("planDispatchRejectionsJson")
 pub fn plan_dispatch_rejections_json(
   rejected_json : String,
   known_codes_json : String,
@@ -110,7 +109,6 @@ pub fn plan_dispatch_rejections_json(
 }
 
 ///|
-#export_name("buildAutoSummonTagsJson")
 pub fn build_auto_summon_tags_json(selection_json : String) -> String {
   let sel = parse_json_obj_opt(selection_json).unwrap_or(Map([]))
   let tags : Map[String, Json] = Map([])
@@ -135,7 +133,6 @@ pub fn build_auto_summon_tags_json(selection_json : String) -> String {
 }
 
 ///|
-#export_name("classifyAutoSummonPreviewError")
 pub fn classify_auto_summon_preview_error(
   code : String,
   status : Int,
@@ -163,7 +160,6 @@ pub fn classify_auto_summon_preview_error(
 }
 
 ///|
-#export_name("planAddressedRestingWakeRejectionsJson")
 pub fn plan_addressed_resting_wake_rejections_json(
   matched_pairs_json : String,
   known_codes_json : String,
@@ -205,7 +201,6 @@ pub fn plan_addressed_resting_wake_rejections_json(
 }
 
 ///|
-#export_name("buildDroppedWakeModelNoteJson")
 pub fn build_dropped_wake_model_note_json(
   instance_id : String,
   model : String,
@@ -224,7 +219,6 @@ pub fn build_dropped_wake_model_note_json(
 }
 
 ///|
-#export_name("selectMachineWakePromptJson")
 pub fn select_machine_wake_prompt_json(
   rows_json : String,
   instance_id : String,
@@ -315,7 +309,6 @@ pub fn select_machine_wake_prompt_json(
 }
 
 ///|
-#export_name("needsHashedMessageCommandId")
 pub fn needs_hashed_message_command_id(
   prefix : String,
   message_id : String,
@@ -324,7 +317,6 @@ pub fn needs_hashed_message_command_id(
 }
 
 ///|
-#export_name("buildLaunchCommandKey")
 pub fn build_launch_command_key(
   message_id : String,
   has_source_revision : Bool,
@@ -338,7 +330,6 @@ pub fn build_launch_command_key(
 }
 
 ///|
-#export_name("extractWaitingInstancesPageJson")
 pub fn extract_waiting_instances_page_json(
   rows_json : String,
   owner_user_id : String,
@@ -377,7 +368,6 @@ pub fn extract_waiting_instances_page_json(
 }
 
 ///|
-#export_name("buildReuseResultEntryJson")
 pub fn build_reuse_result_entry_json(confirmed_reused_json : String) -> String {
   let out_items : Array[Json] = []
   match parse_json_opt(confirmed_reused_json) {
@@ -405,7 +395,6 @@ pub fn build_reuse_result_entry_json(confirmed_reused_json : String) -> String {
 }
 
 ///|
-#export_name("planReuseFallbackStepJson")
 pub fn plan_reuse_fallback_step_json(
   fallback_json : String,
   attempted_ids_json : String,
@@ -458,7 +447,6 @@ pub fn plan_reuse_fallback_step_json(
 }
 
 ///|
-#export_name("extractFirstMessageBodyJson")
 pub fn extract_first_message_body_json(
   messages_json : String,
   message_id : String,
@@ -492,7 +480,6 @@ pub fn extract_first_message_body_json(
 }
 
 ///|
-#export_name("extractReuseEnvelopeJson")
 pub fn extract_reuse_envelope_json(
   messages_json : String,
   message_id : String,

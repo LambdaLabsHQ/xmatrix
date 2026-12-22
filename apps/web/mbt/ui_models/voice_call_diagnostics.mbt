@@ -10,7 +10,6 @@ fn normalize_candidate_type(raw : String?) -> String {
 }
 
 ///|
-#export_name("voiceNormalizePeerStateTag")
 pub fn voice_normalize_peer_state_tag(raw : String?) -> String? {
   match raw {
     Some("new")
@@ -80,7 +79,6 @@ fn min_opt_double(a : Double?, b : Double?) -> Double? {
 }
 
 ///|
-#export_name("voiceExtractTrackSettingsJson")
 pub fn voice_extract_track_settings_json(
   raw_json : String,
   content_hint : String?,
@@ -114,7 +112,6 @@ pub fn voice_extract_track_settings_json(
 }
 
 ///|
-#export_name("voiceClassifyDataChannelEventJson")
 pub fn voice_classify_dc_event_json(raw : String) -> String? {
   let parsed : Json = @json.parse(raw) catch { _ => return None }
   let obj = match parsed {
@@ -164,7 +161,6 @@ pub fn voice_classify_dc_event_json(raw : String) -> String? {
 }
 
 ///|
-#export_name("voiceClassifySidebandEvent")
 pub fn voice_classify_sideband_event(kind : String) -> String? {
   match kind {
     "user_done" => Some("sideband_user_done")
@@ -192,7 +188,6 @@ fn is_audio_stats_record(rec : Map[String, Json]) -> Bool {
 }
 
 ///|
-#export_name("voiceSamplePeerStatsJson")
 pub fn voice_sample_peer_stats_json(
   entries_json : String,
   seq : Int,
@@ -602,7 +597,6 @@ pub fn voice_sample_peer_stats_json(
 }
 
 ///|
-#export_name("voiceCollectorReduceEventJson")
 pub fn voice_collector_reduce_event_json(
   agg_json : String,
   kind : String,
@@ -720,7 +714,6 @@ pub fn voice_collector_reduce_event_json(
 }
 
 ///|
-#export_name("voiceCollectorReduceSampleJson")
 pub fn voice_collector_reduce_sample_json(
   agg_json : String,
   sample_json : String,
@@ -872,7 +865,6 @@ fn opt_str_or(m : Map[String, Json], key : String, fallback : String) -> String 
 }
 
 ///|
-#export_name("voiceFormatDiagnosticsSummaryJson")
 pub fn voice_format_diagnostics_summary_json(snapshot_json : String) -> String {
   let root = match parse_sentinel_root(snapshot_json) {
     Some(v) => as_plain_obj(v).unwrap_or(Map([]))

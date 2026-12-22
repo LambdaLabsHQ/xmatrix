@@ -1,5 +1,4 @@
 ///|
-#export_name("sessionCombineStagedAppend")
 pub fn session_combine_staged_append(
   base_md : String,
   append_md : String,
@@ -20,7 +19,6 @@ pub(all) struct StagedAppendImePlan {
 }
 
 ///|
-#export_name("sessionPlanStagedAppendAfterIme")
 pub fn session_plan_staged_append_after_ime(
   pending_append : String,
   has_anchor : Bool,
@@ -50,7 +48,6 @@ pub(all) struct ConfirmedDraftReportPlan {
 }
 
 ///|
-#export_name("sessionPlanConfirmedDraftReport")
 pub fn session_plan_confirmed_draft_report(
   dismissed : Bool,
   is_destroyed : Bool,
@@ -84,7 +81,6 @@ pub(all) struct EarlyInputInsertPlan {
 }
 
 ///|
-#export_name("sessionPlanEarlyInputInsert")
 pub fn session_plan_early_input_insert(
   append_at_end : Bool,
   start_pos : Int,
@@ -128,7 +124,6 @@ pub(all) struct EmitDraftThrottlePlan {
 }
 
 ///|
-#export_name("sessionPlanEmitDraftThrottle")
 pub fn session_plan_emit_draft_throttle(
   suppress_presence : Bool,
   active : Bool,
@@ -167,7 +162,6 @@ pub(all) struct AttachmentPlaceMapResult {
 }
 
 ///|
-#export_name("sessionBuildAttachmentPlaceMap")
 pub fn session_build_attachment_place_map(
   existing_ids : FixedArray[String],
   committed_places : FixedArray[Int],
@@ -220,7 +214,6 @@ pub fn session_build_attachment_place_map(
 }
 
 ///|
-#export_name("sessionIsPositiveDecimalRef")
 pub fn session_is_positive_decimal_ref(ref_str : String) -> Bool {
   let len = ref_str.length()
   if len == 0 {
@@ -246,7 +239,6 @@ pub(all) struct CommitPrecheckPlan {
 }
 
 ///|
-#export_name("sessionPlanCommitPrecheck")
 pub fn session_plan_commit_precheck(
   dismissed : Bool,
   uploading_count : Int,
@@ -270,7 +262,6 @@ pub fn session_plan_commit_precheck(
 }
 
 ///|
-#export_name("sessionShouldRecordCommandLanding")
 pub fn session_should_record_command_landing(
   holds_commands : Bool,
   suppress_auto_summon : Bool,
@@ -296,7 +287,6 @@ pub(all) struct CommitTransportRoutePlan {
 }
 
 ///|
-#export_name("sessionPlanCommitTransportRoute")
 pub fn session_plan_commit_transport_route(
   append_at_tail : Bool,
   is_bound_insert : Bool,
@@ -360,7 +350,6 @@ pub(all) struct AutoCommitTriggerCheck {
 }
 
 ///|
-#export_name("sessionPlanAutoCommitTriggerCheck")
 pub fn session_plan_auto_commit_trigger_check(
   raw : String,
   has_trailing_incomplete : Bool,
@@ -399,7 +388,6 @@ pub(all) struct UnmountDirtyPlan {
 }
 
 ///|
-#export_name("sessionPlanUnmountDirty")
 pub fn session_plan_unmount_dirty(
   has_user_doc_change : Bool,
   baseline_md : String,
@@ -477,7 +465,6 @@ pub(all) struct UnmountTeardownPlan {
 }
 
 ///|
-#export_name("sessionPlanUnmountTeardown")
 pub fn session_plan_unmount_teardown(
   has_window_raf : Bool,
   has_crdt_session : Bool,
@@ -524,7 +511,6 @@ pub(all) struct BlurCommitPlan {
 }
 
 ///|
-#export_name("sessionPlanBlurCommit")
 pub fn session_plan_blur_commit(
   dismissed : Bool,
   is_destroyed : Bool,
@@ -558,7 +544,6 @@ pub fn session_plan_blur_commit(
 }
 
 ///|
-#export_name("sessionCanResumeConfirmation")
 pub fn session_can_resume_confirmation(
   has_pending : Bool,
   same_binding : Bool,
@@ -595,7 +580,6 @@ pub(all) struct CommitReceiptPlan {
 }
 
 ///|
-#export_name("sessionPlanCommitReceipt")
 pub fn session_plan_commit_receipt(
   mode : String,
   is_bound_insert : Bool,
@@ -632,7 +616,6 @@ pub(all) struct CommitFailurePlan {
 }
 
 ///|
-#export_name("sessionPlanCommitFailure")
 pub fn session_plan_commit_failure(
   mode : String,
   has_bound_block : Bool,
@@ -654,7 +637,6 @@ pub fn session_plan_commit_failure(
 }
 
 ///|
-#export_name("sessionCanAutoCommitPrecheck")
 pub fn session_can_auto_commit_precheck(
   dismissed : Bool,
   is_destroyed : Bool,
@@ -679,7 +661,6 @@ pub fn session_can_auto_commit_precheck(
 }
 
 ///|
-#export_name("sessionPlanEscapeEditing")
 pub fn session_plan_escape_editing(
   dropped_pending : Bool,
   has_user_doc_change : Bool,
@@ -703,7 +684,6 @@ pub(all) struct DeferCommitImePlan {
 }
 
 ///|
-#export_name("sessionPlanDeferCommitIme")
 pub fn session_plan_defer_commit_ime(
   reason : String,
   close_after : Bool,
@@ -716,7 +696,6 @@ pub fn session_plan_defer_commit_ime(
 }
 
 ///|
-#export_name("sessionCanFlushUnmountSnapshot")
 pub fn session_can_flush_unmount_snapshot(
   snapshot_md : String,
   baseline_md : String,

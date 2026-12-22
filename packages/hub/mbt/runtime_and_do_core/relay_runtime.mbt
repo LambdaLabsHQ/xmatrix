@@ -20,7 +20,6 @@ const CHANNEL_CATALOG_CHANNEL : String = "space-channel-catalog"
 const WORKSPACE_RESOURCE_CHANNEL : String = "workspace-resource"
 
 ///|
-#export_name("relayRuntimeAdmitCell")
 pub fn relay_runtime_admit_cell(
   has_owner_cell : Bool,
   owner_cell : String,
@@ -36,7 +35,6 @@ pub fn relay_runtime_admit_cell(
 }
 
 ///|
-#export_name("relayRuntimeBoundedId")
 pub fn relay_runtime_bounded_id(raw : String, max_len : Int) -> String {
   match bounded_id_str(raw, max_len) {
     Some(s) => s
@@ -53,7 +51,6 @@ fn json_bounded_id(m : Map[String, Json], key : String, max_len : Int) -> String
 }
 
 ///|
-#export_name("relayRuntimeParseAgentPresenceQueryJson")
 pub fn relay_runtime_parse_agent_presence_query_json(
   has_agent_id : Bool,
   raw_agent_id : String,
@@ -97,7 +94,6 @@ pub fn relay_runtime_parse_agent_presence_query_json(
 }
 
 ///|
-#export_name("relayRuntimeValidateAgentTraceQueryJson")
 pub fn relay_runtime_validate_agent_trace_query_json(
   raw_instance_id : String,
   max_events : Double,
@@ -132,7 +128,6 @@ pub fn relay_runtime_validate_agent_trace_query_json(
 }
 
 ///|
-#export_name("relayRuntimeValidateTurnRetryJson")
 pub fn relay_runtime_validate_turn_retry_json(body_json : String) -> Bool {
   let payload = match parse_json_obj(body_json) {
     Some(o) => o
@@ -160,7 +155,6 @@ pub fn relay_runtime_validate_turn_retry_json(body_json : String) -> Bool {
 }
 
 ///|
-#export_name("relayRuntimeValidateSwitchContinuationJson")
 pub fn relay_runtime_validate_switch_continuation_json(body_json : String) -> String {
   let out : Map[String, Json] = Map([])
   let payload = match parse_json_obj(body_json) {
@@ -209,7 +203,6 @@ pub fn relay_runtime_validate_switch_continuation_json(body_json : String) -> St
 }
 
 ///|
-#export_name("relayRuntimeValidateInboxWakeJson")
 pub fn relay_runtime_validate_inbox_wake_json(body_json : String) -> String {
   let out : Map[String, Json] = Map([])
   let payload = match parse_json_obj(body_json) {
@@ -270,7 +263,6 @@ pub fn relay_runtime_validate_inbox_wake_json(body_json : String) -> String {
 }
 
 ///|
-#export_name("relayRuntimeValidateControlSwitchJson")
 pub fn relay_runtime_validate_control_switch_json(body_json : String) -> String {
   let out : Map[String, Json] = Map([])
   let payload = match parse_json_obj(body_json) {
@@ -313,7 +305,6 @@ pub fn relay_runtime_validate_control_switch_json(body_json : String) -> String 
 }
 
 ///|
-#export_name("relayRuntimeValidateTurnInterruptJson")
 pub fn relay_runtime_validate_turn_interrupt_json(body_json : String) -> String {
   let out : Map[String, Json] = Map([])
   let payload = match parse_json_obj(body_json) {
@@ -359,7 +350,6 @@ pub fn relay_runtime_validate_turn_interrupt_json(body_json : String) -> String 
 }
 
 ///|
-#export_name("relayRuntimeValidateObservableEventJson")
 pub fn relay_runtime_validate_observable_event_json(
   is_channel : Bool,
   body_json : String,
@@ -421,7 +411,6 @@ pub fn relay_runtime_validate_observable_event_json(
 }
 
 ///|
-#export_name("relayRuntimeValidateMachineControlJson")
 pub fn relay_runtime_validate_machine_control_json(kind : String, body_json : String) -> String {
   let out : Map[String, Json] = Map([])
   let body = match parse_json_obj(body_json) {
@@ -605,7 +594,6 @@ fn parse_bounded_recipients(payload : Map[String, Json]) -> (String, Array[Strin
 }
 
 ///|
-#export_name("relayRuntimePlanCommittedEventJson")
 pub fn relay_runtime_plan_committed_event_json(
   byte_length : Int,
   payload_json : String,
@@ -752,7 +740,6 @@ pub fn relay_runtime_plan_committed_event_json(
 }
 
 ///|
-#export_name("relayRuntimePlanHumanFanoutJson")
 pub fn relay_runtime_plan_human_fanout_json(
   label : String,
   accepted : Bool,

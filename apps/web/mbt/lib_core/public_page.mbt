@@ -75,7 +75,6 @@ fn split_paragraph_blocks(body : String) -> Array[String] {
 }
 
 ///|
-#export_name("extractPublicPageSummaryCandidates")
 pub fn extract_public_page_summary_candidates(
   body : String,
 ) -> FixedArray[String] {
@@ -165,7 +164,6 @@ fn unwrap_summary_markdown_links(s : String) -> String {
 }
 
 ///|
-#export_name("finalizePublicPageSummaryParagraph")
 pub fn finalize_public_page_summary_paragraph(without_images : String) -> String {
   let unlinked = unwrap_summary_markdown_links(without_images)
   let buf = StringBuilder()
@@ -224,7 +222,6 @@ pub fn finalize_public_page_summary_paragraph(without_images : String) -> String
 }
 
 ///|
-#export_name("publicPageDescription")
 pub fn public_page_description(
   has_summary : Bool,
   summary : String,
@@ -244,7 +241,6 @@ pub fn public_page_description(
 }
 
 ///|
-#export_name("publicPageLanguage")
 pub fn public_page_language(title : String, body : String) -> String {
   let sample_body = if body.length() > 400 {
     body.unsafe_substring(start=0, end=400)
@@ -263,7 +259,6 @@ pub fn public_page_language(title : String, body : String) -> String {
 }
 
 ///|
-#export_name("extractRequestHost")
 pub fn extract_request_host(
   x_forwarded_host : String,
   host_header : String,
@@ -283,7 +278,6 @@ pub fn extract_request_host(
 }
 
 ///|
-#export_name("shouldRedirectNonPublicReader")
 pub fn should_redirect_non_public_reader(
   request_host_header : String,
   app_host : String,
@@ -305,7 +299,6 @@ pub fn should_redirect_non_public_reader(
 }
 
 ///|
-#export_name("publicPageLegacyCanonicalPath")
 pub fn public_page_legacy_canonical_path(
   space_id : String,
   page_id : String,
@@ -321,7 +314,6 @@ pub fn public_page_legacy_canonical_path(
 }
 
 ///|
-#export_name("publicPageMediaRoute")
 pub fn public_page_media_route(
   space_id : String,
   page_id : String,
@@ -344,7 +336,6 @@ pub fn public_page_media_route(
 }
 
 ///|
-#export_name("buildPublicPageOgCardPath")
 pub fn build_public_page_og_card_path(
   kind : String,
   public_id : String,
@@ -375,7 +366,6 @@ pub fn build_public_page_og_card_path(
 
 ///|
 /// Extracts Markdown images matching `/!\[([^[\]]*)\]\(([^)\s]+)(?:\s+"[^"]*")?\)/gu`.
-#export_name("extractPublicPageImageMatches")
 pub fn extract_public_page_image_matches(
   body : String,
 ) -> FixedArray[MbtMarkdownImageMatch] {
@@ -443,7 +433,6 @@ pub fn extract_public_page_image_matches(
 }
 
 ///|
-#export_name("isEligibleExternalOgImageUrl")
 pub fn is_eligible_external_og_image_url(raw_url : String) -> Bool {
   if !starts_with_ci(raw_url, "https://") {
     return false
@@ -483,7 +472,6 @@ fn escape_json_lt(raw : String) -> String {
 }
 
 ///|
-#export_name("buildPublicPageJsonLd")
 pub fn build_public_page_json_ld(
   title : String,
   description : String,

@@ -1,5 +1,4 @@
 ///|
-#export_name("postgresAdminOverviewRolledFactsSql")
 pub fn postgres_admin_overview_rolled_facts_sql(
   activityGroupsSql : String,
 ) -> String {
@@ -16,7 +15,6 @@ pub fn postgres_admin_overview_rolled_facts_sql(
 }
 
 ///|
-#export_name("postgresAdminOverviewUnrolledFactsSql")
 pub fn postgres_admin_overview_unrolled_facts_sql(
   activityGroupsSql : String,
 ) -> String {
@@ -27,7 +25,6 @@ pub fn postgres_admin_overview_unrolled_facts_sql(
 }
 
 ///|
-#export_name("buildPostgresAdminOverviewQuery")
 pub fn build_postgres_admin_overview_query(facts : String) -> String {
   "WITH " +
   facts +
@@ -165,7 +162,6 @@ pub fn build_postgres_admin_overview_query(facts : String) -> String {
 }
 
 ///|
-#export_name("postgresAdminOverviewStateQuery")
 pub fn postgres_admin_overview_state_query() -> String {
   "SELECT settled_through\n  FROM data.admin_activity_rollup WHERE singleton"
 }

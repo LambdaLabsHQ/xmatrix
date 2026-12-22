@@ -1,5 +1,4 @@
 ///|
-#export_name("docResolveBlockKind")
 pub fn doc_resolve_block_kind(
   has_list_item : Bool,
   item_checked_is_null : Bool,
@@ -40,7 +39,6 @@ pub(all) struct SetBlockKindPlan {
 }
 
 ///|
-#export_name("docPlanSetBlockKind")
 pub fn doc_plan_set_block_kind(
   target_kind : String,
   current_kind : String,
@@ -101,7 +99,6 @@ pub(all) struct SetLinkPlan {
 }
 
 ///|
-#export_name("docPlanSetLink")
 pub fn doc_plan_set_link(href : String, selection_empty : Bool) -> SetLinkPlan {
   let trimmed = trim_js(href)
   if selection_empty {
@@ -124,7 +121,6 @@ pub(all) struct PasteLinkPlan {
 }
 
 ///|
-#export_name("docPlanPasteLink")
 pub fn doc_plan_paste_link(
   raw_text : String,
   selection_empty : Bool,
@@ -149,7 +145,6 @@ pub(all) struct TaskShortcutPlan {
 }
 
 ///|
-#export_name("docPlanTaskShortcut")
 pub fn doc_plan_task_shortcut(
   in_list_item : Bool,
   already_checked : Bool,
@@ -176,7 +171,6 @@ pub(all) struct DeleteInlineAtomPlan {
 }
 
 ///|
-#export_name("docPlanDeleteAdjacentInlineAtom")
 pub fn doc_plan_delete_adjacent_inline_atom(
   selection_empty : Bool,
   has_node : Bool,
@@ -195,7 +189,6 @@ pub fn doc_plan_delete_adjacent_inline_atom(
 }
 
 ///|
-#export_name("docNormalizeTaskPreview")
 pub fn doc_normalize_task_preview(text : String) -> String {
   let len = text.length()
   let buf = StringBuilder()
@@ -226,7 +219,6 @@ pub fn doc_normalize_task_preview(text : String) -> String {
 }
 
 ///|
-#export_name("docResolveTaskPreviewText")
 pub fn doc_resolve_task_preview_text(
   has_active : Bool,
   active_index : Int,
@@ -249,7 +241,6 @@ pub fn doc_resolve_task_preview_text(
 }
 
 ///|
-#export_name("docHasRemoteAwarenessChange")
 pub fn doc_has_remote_awareness_change(
   added : FixedArray[Int],
   updated : FixedArray[Int],
@@ -300,7 +291,6 @@ pub(all) struct SharedYjsCursorDecoPlan {
 }
 
 ///|
-#export_name("docPlanSharedYjsCursorDeco")
 pub fn doc_plan_shared_yjs_cursor_deco(
   has_color : Bool,
   color_is_string : Bool,
@@ -358,7 +348,6 @@ pub(all) struct CursorPublishSchedulePlan {
 }
 
 ///|
-#export_name("docPlanLocalCursorPublishSchedule")
 pub fn doc_plan_local_cursor_publish_schedule(
   immediate : Bool,
   elapsed_ms : Int,
@@ -375,14 +364,12 @@ pub fn doc_plan_local_cursor_publish_schedule(
 }
 
 ///|
-#export_name("docIsLiveCursorActivity")
 pub fn doc_is_live_cursor_activity(activity : String, is_idle : Bool) -> Bool {
   !is_idle &&
   (activity == "editing" || activity == "writing" || activity == "thinking")
 }
 
 ///|
-#export_name("docPlanCursorGlidePrune")
 pub fn doc_plan_cursor_glide_prune(
   anchor_client_ids : FixedArray[Int],
   anchor_ages_ms : FixedArray[Int],
@@ -429,7 +416,6 @@ pub(all) struct RemoteChangeDecoPlan {
 }
 
 ///|
-#export_name("docPlanRemoteChangeDeco")
 pub fn doc_plan_remote_change_deco(
   age_ms : Int,
   remote_change_ms : Int,
@@ -487,7 +473,6 @@ pub(all) struct RemoteChangeExpiryPlan {
 }
 
 ///|
-#export_name("docPlanRemoteChangeExpiry")
 pub fn doc_plan_remote_change_expiry(
   ages_ms : FixedArray[Int],
   remote_change_ms : Int,
@@ -522,7 +507,6 @@ pub fn doc_plan_remote_change_expiry(
 }
 
 ///|
-#export_name("docPlanSharedYjsCursorApply")
 pub fn doc_plan_shared_yjs_cursor_apply(
   is_change_origin : Bool,
   awareness_updated : Bool,
@@ -545,7 +529,6 @@ pub(all) struct CursorMeasureResult {
 }
 
 ///|
-#export_name("docComputeCursorDocCoords")
 pub fn doc_compute_cursor_doc_coords(
   rect_width : Double,
   rect_height : Double,
@@ -579,7 +562,6 @@ pub(all) struct BulletListUpdatePlan {
 }
 
 ///|
-#export_name("docPlanBulletListUpdate")
 pub fn doc_plan_bullet_list_update(
   same_type : Bool,
   prev_is_task : Bool,

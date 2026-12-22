@@ -11,13 +11,11 @@ let voice_final_max_length : Int = 600
 let voice_goodbye_max_length : Int = 80
 
 ///|
-#export_name("isVoiceHandoffId")
 pub fn is_voice_handoff_id(id : String) -> Bool {
   is_strict_uuid(id)
 }
 
 ///|
-#export_name("parseVoiceHandoffJson")
 pub fn parse_voice_handoff_json(raw : String) -> String? {
   let root = match parse_sentinel_root(raw) {
     Some(v) => v
@@ -97,7 +95,6 @@ pub fn parse_voice_handoff_json(raw : String) -> String? {
 }
 
 ///|
-#export_name("parseVoiceActionJson")
 pub fn parse_voice_action_json(raw : String) -> String? {
   let root = match parse_sentinel_root(raw) {
     Some(v) => v
@@ -568,7 +565,6 @@ fn validate_streaming_voice_action_object(
 }
 
 ///|
-#export_name("projectStreamingVoiceFinalBody")
 pub fn project_streaming_voice_final_body(
   body : String,
 ) -> MbtStreamingVoiceFinalPreview {

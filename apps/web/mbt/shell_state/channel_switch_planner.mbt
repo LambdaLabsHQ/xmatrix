@@ -41,7 +41,6 @@ pub(all) struct MbtSwitchIntentPlan {
 }
 
 ///|
-#export_name("ssPlanChannelSwitchIntent")
 pub fn ss_plan_channel_switch_intent(
   input : MbtSwitchIntentInput,
 ) -> MbtSwitchIntentPlan {
@@ -140,7 +139,6 @@ pub(all) struct MbtSwitchCheckpointPlan {
 }
 
 ///|
-#export_name("ssPlanSwitchCheckpointArm")
 pub fn ss_plan_switch_checkpoint_arm(
   input : MbtSwitchCheckpointInput,
 ) -> MbtSwitchCheckpointPlan {
@@ -180,7 +178,6 @@ pub(all) struct MbtSwitchStalledStageResult {
 }
 
 ///|
-#export_name("ssPlanSwitchStalledStage")
 pub fn ss_plan_switch_stalled_stage(
   input : MbtSwitchStalledStageInput,
 ) -> MbtSwitchStalledStageResult {
@@ -209,7 +206,6 @@ pub(all) struct MbtSwitchApproxCountInput {
 }
 
 ///|
-#export_name("ssComputeSwitchApproxCount")
 pub fn ss_compute_switch_approx_count(input : MbtSwitchApproxCountInput) -> Double {
   let a = if input.hasCatalogMessageCount {
     input.catalogMessageCount
@@ -249,7 +245,6 @@ pub(all) struct MbtOpeningFrameState {
 }
 
 ///|
-#export_name("ssDeriveOpeningFrameState")
 pub fn ss_derive_opening_frame_state(
   input : MbtOpeningFrameStateInput,
 ) -> MbtOpeningFrameState {
@@ -304,7 +299,6 @@ pub(all) struct MbtPointerRowIntentPlan {
 }
 
 ///|
-#export_name("ssPlanPointerRowIntent")
 pub fn ss_plan_pointer_row_intent(
   input : MbtPointerRowIntentInput,
 ) -> MbtPointerRowIntentPlan {
@@ -363,7 +357,6 @@ pub(all) struct MbtFastSwitchEligibilityInput {
 }
 
 ///|
-#export_name("ssCanStageFastFrame0Switch")
 pub fn ss_can_stage_fast_frame0_switch(
   input : MbtFastSwitchEligibilityInput,
 ) -> Bool {
@@ -402,7 +395,6 @@ pub(all) struct MbtFastSwitchTargetMatchInput {
 }
 
 ///|
-#export_name("ssFastSwitchTargetMatchesTail")
 pub fn ss_fast_switch_target_matches_tail(
   input : MbtFastSwitchTargetMatchInput,
 ) -> Bool {
@@ -454,7 +446,6 @@ pub(all) struct MbtChannelNavigationPlan {
 }
 
 ///|
-#export_name("ssPlanChannelNavigation")
 pub fn ss_plan_channel_navigation(
   input : MbtChannelNavigationPlanInput,
 ) -> MbtChannelNavigationPlan {
@@ -535,7 +526,6 @@ pub(all) struct MbtStaleProvisionalCatalogRow {
 }
 
 ///|
-#export_name("ssFindStaleProvisionalChannels")
 pub fn ss_find_stale_provisional_channels(
   spaceId : String,
   cachedRows : FixedArray[MbtStaleProvisionalCatalogRow],
@@ -574,7 +564,6 @@ pub(all) struct MbtForgetDeletedChannelPlan {
 }
 
 ///|
-#export_name("ssPlanForgetDeletedChannel")
 pub fn ss_plan_forget_deleted_channel(
   input : MbtForgetDeletedChannelInput,
 ) -> MbtForgetDeletedChannelPlan {
@@ -627,7 +616,6 @@ pub(all) struct MbtPurgeRevokedSpacePlan {
 }
 
 ///|
-#export_name("ssPlanPurgeRevokedSpace")
 pub fn ss_plan_purge_revoked_space(
   input : MbtPurgeRevokedSpaceInput,
 ) -> MbtPurgeRevokedSpacePlan {
@@ -682,7 +670,6 @@ pub(all) struct MbtRevokeProvisionalChannelInput {
 }
 
 ///|
-#export_name("ssShouldClearSelectionOnProvisionalRevoke")
 pub fn ss_should_clear_selection_on_provisional_revoke(
   input : MbtRevokeProvisionalChannelInput,
 ) -> Bool {
@@ -706,7 +693,6 @@ pub(all) struct MbtPrepareFastSwitchInput {
 }
 
 ///|
-#export_name("ssCanPrepareFastChannelSwitch")
 pub fn ss_can_prepare_fast_channel_switch(
   input : MbtPrepareFastSwitchInput,
 ) -> Bool {

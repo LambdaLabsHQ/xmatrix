@@ -51,7 +51,6 @@ fn bg_bounded_integer(raw : String?, fallback : Int, min : Int, max : Int) -> In
 }
 
 ///|
-#export_name("admissionRetryDelayMs")
 pub fn admission_retry_delay_ms(
   retryAfterMs : Double,
   consecutiveRefusals : Int,
@@ -86,7 +85,6 @@ pub fn admission_retry_delay_ms(
 }
 
 ///|
-#export_name("backgroundAdmissionBudget")
 pub fn background_admission_budget(
   passLimitRaw : String?,
   stripesRaw : String?,
@@ -101,7 +99,6 @@ pub fn background_admission_budget(
 }
 
 ///|
-#export_name("admissionStripe")
 pub fn admission_stripe(channelId : String, stripes : Int) -> Int {
   let mut hash : UInt = 2166136261U
   let len = channelId.length()
@@ -113,7 +110,6 @@ pub fn admission_stripe(channelId : String, stripes : Int) -> Int {
 }
 
 ///|
-#export_name("backgroundAdmissionAcquire")
 pub fn background_admission_acquire(
   holders : FixedArray[MbtBackgroundPermitHolder],
   limit : Int,

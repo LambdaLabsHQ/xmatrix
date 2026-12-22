@@ -5,7 +5,6 @@ pub(all) struct SyncStartupBootPlan {
 }
 
 ///|
-#export_name("tailPlanSyncStartupBoot")
 pub fn tail_plan_sync_startup_boot(
   has_mobile_fixture : Bool,
   has_window : Bool,
@@ -37,7 +36,6 @@ pub(all) struct Render1BootPlan {
 }
 
 ///|
-#export_name("tailPlanRender1Boot")
 pub fn tail_plan_render1_boot(
   has_mobile_fixture : Bool,
   has_window : Bool,
@@ -76,7 +74,6 @@ pub(all) struct PreAuthResetPlan {
 }
 
 ///|
-#export_name("tailPlanPreAuthReset")
 pub fn tail_plan_pre_auth_reset(
   has_prev_store : Bool,
   prev_user_id : String,
@@ -93,7 +90,6 @@ pub fn tail_plan_pre_auth_reset(
 }
 
 ///|
-#export_name("tailComputeMaxSequence")
 pub fn tail_compute_max_sequence(sequences : FixedArray[Int]) -> Int {
   let mut max_seq = 0
   for i = 0; i < sequences.length(); i = i + 1 {
@@ -105,7 +101,6 @@ pub fn tail_compute_max_sequence(sequences : FixedArray[Int]) -> Int {
 }
 
 ///|
-#export_name("tailSelectSnapshotPreloadIndices")
 pub fn tail_select_snapshot_preload_indices(
   channel_ids : FixedArray[String],
   cached_ats : FixedArray[Double],
@@ -164,7 +159,6 @@ pub fn tail_select_snapshot_preload_indices(
 }
 
 ///|
-#export_name("tailShouldApplyPeerSnapshotMessages")
 pub fn tail_should_apply_peer_snapshot_messages(
   local_has_rev : Bool,
   local_rev : Int,
@@ -180,7 +174,6 @@ pub fn tail_should_apply_peer_snapshot_messages(
 }
 
 ///|
-#export_name("tailFilterNewPeerOutgoingIndices")
 pub fn tail_filter_new_peer_outgoing_indices(
   incoming_user_ids : FixedArray[String],
   incoming_client_ids : FixedArray[String],
@@ -234,7 +227,6 @@ pub(all) struct OutgoingUpsertMergePlan {
 }
 
 ///|
-#export_name("tailPlanOutgoingUpsertMerge")
 pub fn tail_plan_outgoing_upsert_merge(
   existing_ids : FixedArray[String],
   existing_statuses : FixedArray[String],
@@ -280,7 +272,6 @@ pub fn tail_plan_outgoing_upsert_merge(
 }
 
 ///|
-#export_name("tailPlanStaleStampInvalidations")
 pub fn tail_plan_stale_stamp_invalidations(
   stamp_channel_ids : FixedArray[String],
   stamp_revs : FixedArray[Int],
@@ -324,7 +315,6 @@ pub(all) struct CommitHydratedGuardPlan {
 }
 
 ///|
-#export_name("tailPlanCommitHydratedGuard")
 pub fn tail_plan_commit_hydrated_guard(
   has_current_held : Bool,
   current_held_provisional : Bool,
@@ -364,7 +354,6 @@ pub(all) struct PostHydrationUiPlan {
 }
 
 ///|
-#export_name("tailPlanPostHydrationUi")
 pub fn tail_plan_post_hydration_ui(
   hydrated : Bool,
   selected_channel_id : String,
@@ -389,7 +378,6 @@ pub(all) struct EvictCachedChannelPlan {
 }
 
 ///|
-#export_name("tailPlanEvictCachedChannel")
 pub fn tail_plan_evict_cached_channel(
   channel_id : String,
   explicit_space_id : String,
@@ -412,7 +400,6 @@ pub fn tail_plan_evict_cached_channel(
 }
 
 ///|
-#export_name("tailPlanCatalogSyncAction")
 pub fn tail_plan_catalog_sync_action(
   live_channels_len : Int,
   has_authoritative : Bool,
@@ -432,7 +419,6 @@ pub fn tail_plan_catalog_sync_action(
 }
 
 ///|
-#export_name("tailPlanCandidateAdmissionAction")
 pub fn tail_plan_candidate_admission_action(
   decision : String,
   has_existing : Bool,
@@ -450,7 +436,6 @@ pub fn tail_plan_candidate_admission_action(
 }
 
 ///|
-#export_name("tailHasPageBundleRefs")
 pub fn tail_has_page_bundle_refs(
   has_space_id : Bool,
   doc_id_count : Int,

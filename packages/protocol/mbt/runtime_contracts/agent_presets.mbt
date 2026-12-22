@@ -123,7 +123,6 @@ fn parse_preset_record(j : Json) -> AgentPresetRecord? {
 }
 
 ///|
-#export_name("initAgentPresetsJson")
 pub fn init_agent_presets_json(raw_json : String) -> Int {
   let out : Array[AgentPresetRecord] = []
   match parse_json_opt(raw_json) {
@@ -178,7 +177,6 @@ fn is_refused_zcode_stem(stem : String) -> Bool {
 }
 
 ///|
-#export_name("refusedAgentHarnessId")
 pub fn refused_agent_harness_id(runtime_or_type : String?) -> String? {
   let raw = match runtime_or_type {
     Some(s) => trim_js(s)
@@ -197,7 +195,6 @@ pub fn refused_agent_harness_id(runtime_or_type : String?) -> String? {
 }
 
 ///|
-#export_name("refusedAgentHarnessMessage")
 pub fn refused_agent_harness_message(runtime_or_type : String?) -> String? {
   match refused_agent_harness_id(runtime_or_type) {
     Some(_) =>
@@ -247,7 +244,6 @@ fn find_preset_index_for_launcher(raw_input : String) -> Int {
 }
 
 ///|
-#export_name("agentPresetIndexById")
 pub fn agent_preset_index_by_id(id : String?) -> Int {
   match id {
     Some(s) => find_preset_index_by_id(s)
@@ -256,7 +252,6 @@ pub fn agent_preset_index_by_id(id : String?) -> Int {
 }
 
 ///|
-#export_name("agentPresetIndexForLauncher")
 pub fn agent_preset_index_for_launcher(runtime_or_type : String?) -> Int {
   match runtime_or_type {
     Some(s) => find_preset_index_for_launcher(s)
@@ -265,7 +260,6 @@ pub fn agent_preset_index_for_launcher(runtime_or_type : String?) -> Int {
 }
 
 ///|
-#export_name("agentLaunchExecutable")
 pub fn agent_launch_executable(runtime : String) -> String {
   let list = preset_registry.val
   for p in list {
@@ -278,7 +272,6 @@ pub fn agent_launch_executable(runtime : String) -> String {
 }
 
 ///|
-#export_name("normalizeAgentPresetRuntime")
 pub fn normalize_agent_preset_runtime(runtime_or_type : String?) -> String? {
   let raw = match runtime_or_type {
     Some(s) => trim_js(s)
@@ -304,7 +297,6 @@ fn is_request_relaying_backend(backend : String) -> Bool {
 }
 
 ///|
-#export_name("agentAccessModesJson")
 pub fn agent_access_modes_json(preset_json : String) -> FixedArray[String] {
   match unwrap_sentinel_root(preset_json) {
     Some(j) =>
@@ -361,7 +353,6 @@ pub fn agent_access_modes_json(preset_json : String) -> FixedArray[String] {
 }
 
 ///|
-#export_name("registrationAccessAskCapability")
 pub fn registration_access_ask_capability(backend : String?) -> String {
   match backend {
     Some("codex-app") => "registration_access_ask_codex_v1"
@@ -370,7 +361,6 @@ pub fn registration_access_ask_capability(backend : String?) -> String {
 }
 
 ///|
-#export_name("agentAccessGrantJson")
 pub fn agent_access_grant_json(preset_json : String, mode : String) -> String {
   let args_json : Array[Json] = []
   let env_json : Map[String, Json] = Map([])
@@ -517,7 +507,6 @@ fn resolve_harness_spec_record(
 }
 
 ///|
-#export_name("agentHarnessSpecJson")
 pub fn agent_harness_spec_json(
   preset_id : String?,
   runtime : String?,
@@ -529,7 +518,6 @@ pub fn agent_harness_spec_json(
 }
 
 ///|
-#export_name("resolveMachineSpawnHarnessJson")
 pub fn resolve_machine_spawn_harness_json(command_json : String) -> String? {
   match unwrap_sentinel_root(command_json) {
     Some(j) =>

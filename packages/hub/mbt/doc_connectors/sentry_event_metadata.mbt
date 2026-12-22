@@ -633,7 +633,6 @@ fn dedupe_strings_in_order(items : Array[String]) -> Array[String] {
 }
 
 ///|
-#export_name("sentryEventMetadataJson")
 pub fn sentry_event_metadata_json(
   event_sentinel_json : String,
   aux_json : String,
@@ -958,7 +957,6 @@ fn is_digits_1_16(s : String) -> Bool {
 }
 
 ///|
-#export_name("sentryIssueMetadataJson")
 pub fn sentry_issue_metadata_json(issue_sentinel_json : String) -> String {
   let issue = match unwrap_sentinel_envelope(issue_sentinel_json) {
     Some(v) => j_obj(v).unwrap_or(Map([]))
@@ -994,7 +992,6 @@ pub fn sentry_issue_metadata_json(issue_sentinel_json : String) -> String {
 }
 
 ///|
-#export_name("sentryExceptionMechanismStr")
 pub fn sentry_exception_mechanism_str(value_sentinel_json : String) -> String {
   let value = match unwrap_sentinel_envelope(value_sentinel_json) {
     Some(v) => j_obj(v).unwrap_or(Map([]))

@@ -78,19 +78,16 @@ fn coord_version(raw : String?) -> String {
 }
 
 ///|
-#export_name("coordinationSampleRate")
 pub fn coordination_sample_rate(raw : String?) -> Int {
   coord_bounded_int(raw, 10, 10000)
 }
 
 ///|
-#export_name("coordinationSlowMs")
 pub fn coordination_slow_ms(raw : String?) -> Int {
   coord_bounded_int(raw, 1000, 60000)
 }
 
 ///|
-#export_name("buildMessageCoordinationPoint")
 pub fn build_message_coordination_point(
   outcome : String,
   errorCode : String?,
@@ -136,7 +133,6 @@ pub fn build_message_coordination_point(
 }
 
 ///|
-#export_name("buildChannelReservationCleanupPoint")
 pub fn build_channel_reservation_cleanup_point(
   outcome : String,
   deleted : Double,
@@ -164,7 +160,6 @@ pub fn build_channel_reservation_cleanup_point(
 }
 
 ///|
-#export_name("buildAgentLaunchCoordinatorPoint")
 pub fn build_agent_launch_coordinator_point(
   outcome : String,
   preparedToWakeMs : Double,
@@ -201,7 +196,6 @@ fn round_clamped_duration(v : Double) -> Double {
 }
 
 ///|
-#export_name("buildSlowMessageCoordinationLog")
 pub fn build_slow_message_coordination_log(
   outcome : String,
   errorCode : String?,

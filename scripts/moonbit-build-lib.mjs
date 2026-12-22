@@ -82,6 +82,17 @@ export function discoverCoLocatedMoonBitPackages(repoRoot) {
       }
     }
   }
+  const scriptsMbtDir = path.join(repoRoot, "scripts", "mbt");
+  const scriptsModFile = path.join(scriptsMbtDir, "moon.mod");
+  if (fs.existsSync(scriptsModFile) && fs.statSync(scriptsModFile).isFile()) {
+    found.push({
+      relPkg: "scripts",
+      mbtDir: scriptsMbtDir,
+      relMbtDir: "scripts/mbt",
+      generatedDir: path.join(repoRoot, "scripts", "generated"),
+      relGeneratedDir: "scripts/generated",
+    });
+  }
   return found;
 }
 
@@ -94,6 +105,7 @@ const OUTPUT_LIMITS = {
   "packages/hub": { rawKiB: 8128, gzipKiB: 1120, jsonParsers: 11, numberTables: 11 },
   "packages/protocol": { rawKiB: 8256, gzipKiB: 1184, jsonParsers: 13, numberTables: 13 },
   "apps/web": { rawKiB: 4928, gzipKiB: 704, jsonParsers: 6, numberTables: 6 },
+  scripts: { rawKiB: 3072, gzipKiB: 512, jsonParsers: 2, numberTables: 2 },
 };
 
 /** Count mapped standard-library sources once per independently linked JS file. */
@@ -329,7 +341,11 @@ function safeTsParamName(name, idx) {
  * Translate a MoonBit `.mbti` type expression into its exact zero-copy JS/TS type
  * emitted by `moonc v1.0+` JS backend.
  */
-export function moonBitTypeToTs(rawType, knownTypeNames, { isReturn = false } = {}) {
+export function moonBitTypeToTs(
+  rawType,
+  knownTypeNames,
+  { isReturn = false, typeNameMap = null, localAlias = null } = {},
+) {
   const t = rawType.trim();
   if (t === "Unit") return isReturn ? "void" : "MoonBit.Unit";
   if (t === "Bool") return "boolean";
@@ -357,14 +373,14 @@ export function moonBitTypeToTs(rawType, knownTypeNames, { isReturn = false } = 
   if (optInner !== null) {
     // Single-level `T?` is unboxed (`T | undefined`) in MoonBit JS backend.
     if (!optInner.endsWith("?") && !optInner.startsWith("Option[")) {
-      return `${moonBitTypeToTs(optInner, knownTypeNames)} | undefined`;
+      return `${moonBitTypeToTs(optInner, knownTypeNames, { typeNameMap, localAlias })} | undefined`;
     }
     return "unknown";
   }
 
   const fixedArrMatch = t.match(/^FixedArray\[([\s\S]+)\]$/u);
   if (fixedArrMatch) {
-    const elemTs = moonBitTypeToTs(fixedArrMatch[1], knownTypeNames);
+    const elemTs = moonBitTypeToTs(fixedArrMatch[1], knownTypeNames, { typeNameMap, localAlias });
     const wrapped = elemTs.includes("|") ? `(${elemTs})` : elemTs;
     return isReturn ? `${wrapped}[]` : `readonly ${wrapped}[]`;
   }
@@ -373,7 +389,7 @@ export function moonBitTypeToTs(rawType, knownTypeNames, { isReturn = false } = 
   if (resMatch) {
     const args = splitTopLevel(resMatch[1], ",");
     if (args.length === 2) {
-      return `MoonBit.Result<${moonBitTypeToTs(args[0], knownTypeNames)}, ${moonBitTypeToTs(args[1], knownTypeNames)}>`;
+      return `MoonBit.Result<${moonBitTypeToTs(args[0], knownTypeNames, { typeNameMap, localAlias })}, ${moonBitTypeToTs(args[1], knownTypeNames, { typeNameMap, localAlias })}>`;
     }
   }
 
@@ -381,12 +397,19 @@ export function moonBitTypeToTs(rawType, knownTypeNames, { isReturn = false } = 
     const elems = splitTopLevel(t.slice(1, -1), ",");
     if (elems.length >= 2) {
       const fields = elems.map(
-        (el, idx) => `readonly _${idx}: ${moonBitTypeToTs(el, knownTypeNames, { isReturn })}`,
+        (el, idx) =>
+          `readonly _${idx}: ${moonBitTypeToTs(el, knownTypeNames, { isReturn, typeNameMap, localAlias })}`,
       );
       return `{ ${fields.join("; ")} }`;
     }
   }
 
+  if (typeNameMap) {
+    if (typeNameMap.has(t)) return typeNameMap.get(t);
+    if (localAlias && typeNameMap.has(`@${localAlias}.${t}`)) {
+      return typeNameMap.get(`@${localAlias}.${t}`);
+    }
+  }
   if (knownTypeNames.has(t)) return t;
   return "unknown";
 }
@@ -400,6 +423,7 @@ export function synthesizeRichMoonBitDts({
   rawDts,
   mbtiText,
   exportMappings,
+  importedMbtiByAlias = null,
   moonbitDtsImportPath = "./moonbit.d.ts",
 }) {
   const normalizedRaw = normalizeLf(rawDts);
@@ -411,32 +435,73 @@ export function synthesizeRichMoonBitDts({
   }
 
   const { structs, enums, functions } = parseMbtiDeclarations(mbtiText);
-  const knownTypeNames = new Set([...structs.keys(), ...enums.keys()]);
+  const typeNameCounts = new Map();
+  const bumpTypeCount = (name) => typeNameCounts.set(name, (typeNameCounts.get(name) ?? 0) + 1);
+  for (const name of structs.keys()) bumpTypeCount(name);
+  for (const name of enums.keys()) bumpTypeCount(name);
 
-  const typeBlocks = [];
-  for (const [structName, fields] of structs.entries()) {
+  const importedParsed = [];
+  if (importedMbtiByAlias) {
+    for (const [alias, subText] of [...importedMbtiByAlias.entries()].sort((a, b) => a[0].localeCompare(b[0]))) {
+      const parsedSub = parseMbtiDeclarations(subText);
+      for (const name of parsedSub.structs.keys()) bumpTypeCount(name);
+      for (const name of parsedSub.enums.keys()) bumpTypeCount(name);
+      importedParsed.push({ alias, ...parsedSub });
+    }
+  }
+
+  const typeNameMap = new Map();
+  const knownTypeNames = new Set([...structs.keys(), ...enums.keys()]);
+  for (const { alias, structs: subStructs, enums: subEnums } of importedParsed) {
+    for (const name of [...subStructs.keys(), ...subEnums.keys()]) {
+      const tsName = (typeNameCounts.get(name) ?? 0) > 1 ? `${alias}__${name}` : name;
+      typeNameMap.set(`@${alias}.${name}`, tsName);
+      knownTypeNames.add(tsName);
+    }
+  }
+
+  const emitStruct = (tsName, fields, localAlias = null) => {
     const fieldLines = fields.map((f) => {
       const isOptional =
         (f.type.endsWith("?") && !f.type.slice(0, -1).endsWith("?")) ||
         (f.type.startsWith("Option[") && !f.type.slice(7, -1).startsWith("Option["));
-      const tsType = moonBitTypeToTs(f.type, knownTypeNames, { isReturn: true });
+      const tsType = moonBitTypeToTs(f.type, knownTypeNames, { isReturn: true, typeNameMap, localAlias });
       const mod = f.mutable ? "" : "readonly ";
       return `  ${mod}${f.name}${isOptional ? "?" : ""}: ${tsType};`;
     });
-    typeBlocks.push(`export interface ${structName} {\n${fieldLines.join("\n")}\n}`);
-  }
+    return `export interface ${tsName} {\n${fieldLines.join("\n")}\n}`;
+  };
 
-  for (const [enumName, variants] of enums.entries()) {
+  const emitEnum = (tsName, variants, localAlias = null) => {
     const arms = variants.map((v, tagIdx) => {
       if (v.payloadTypes.length === 0) {
         return `  | /* ${v.name} */ { readonly $tag: ${tagIdx} }`;
       }
       const payloadFields = v.payloadTypes.map(
-        (pt, pIdx) => `readonly _${pIdx}: ${moonBitTypeToTs(pt, knownTypeNames, { isReturn: true })}`,
+        (pt, pIdx) =>
+          `readonly _${pIdx}: ${moonBitTypeToTs(pt, knownTypeNames, { isReturn: true, typeNameMap, localAlias })}`,
       );
       return `  | /* ${v.name} */ { readonly $tag: ${tagIdx}; ${payloadFields.join("; ")} }`;
     });
-    typeBlocks.push(`export type ${enumName} =\n${arms.join("\n")};`);
+    return `export type ${tsName} =\n${arms.join("\n")};`;
+  };
+
+  const typeBlocks = [];
+  for (const [structName, fields] of structs.entries()) {
+    typeBlocks.push(emitStruct(structName, fields, null));
+  }
+  for (const [enumName, variants] of enums.entries()) {
+    typeBlocks.push(emitEnum(enumName, variants, null));
+  }
+  for (const { alias, structs: subStructs, enums: subEnums } of importedParsed) {
+    for (const [structName, fields] of subStructs.entries()) {
+      const tsName = typeNameMap.get(`@${alias}.${structName}`) ?? structName;
+      typeBlocks.push(emitStruct(tsName, fields, alias));
+    }
+    for (const [enumName, variants] of subEnums.entries()) {
+      const tsName = typeNameMap.get(`@${alias}.${enumName}`) ?? enumName;
+      typeBlocks.push(emitEnum(tsName, variants, alias));
+    }
   }
 
   // Rewrite `export function <jsName>(...): ...;` declarations when `.mbti` signature is known.
@@ -452,10 +517,10 @@ export function synthesizeRichMoonBitDts({
       if (!fnSig) return full;
       const paramsTs = fnSig.params.map((p, idx) => {
         const pName = safeTsParamName(mapped?.paramNames?.[idx] ?? p.name, idx);
-        const pType = moonBitTypeToTs(p.type, knownTypeNames, { isReturn: false });
+        const pType = moonBitTypeToTs(p.type, knownTypeNames, { isReturn: false, typeNameMap });
         return `${pName}: ${pType}`;
       });
-      const retTs = moonBitTypeToTs(fnSig.returnType, knownTypeNames, { isReturn: true });
+      const retTs = moonBitTypeToTs(fnSig.returnType, knownTypeNames, { isReturn: true, typeNameMap });
       return `export function ${jsName}(${paramsTs.join(", ")}): ${retTs};`;
     });
 
@@ -511,23 +576,15 @@ export function normalizeGeneratedSourceMap(
   return `${JSON.stringify(normalized)}\n`;
 }
 
-function collectForeignLibraryPackages(mbtDir) {
+function collectAllMoonBitPackages(mbtDir) {
   const results = [];
   function walk(currentDir, relSubPath) {
     const entries = fs.readdirSync(currentDir, { withFileTypes: true }).sort((a, b) =>
       a.name.localeCompare(b.name),
     );
     const pkgContent = readOptionalUtf8(path.join(currentDir, "moon.pkg"));
-    if (pkgContent !== null && /pkgtype\s*\(\s*kind\s*:\s*"foreign_library"\s*\)/u.test(pkgContent)) {
-      const modText = fs.readFileSync(path.join(mbtDir, "moon.mod"), "utf8");
-      const modNameMatch = modText.match(/^\s*name\s*=\s*"([^"]+)"/mu);
-      const modBase = modNameMatch ? path.posix.basename(modNameMatch[1]) : "core";
-      const leafName = relSubPath ? path.posix.basename(relSubPath) : modBase;
-      results.push({
-        pkgDir: currentDir,
-        relSubPath,
-        leafName,
-      });
+    if (pkgContent !== null) {
+      results.push({ pkgDir: currentDir, relSubPath, pkgContent });
     }
     for (const ent of entries) {
       if (!ent.isDirectory()) continue;
@@ -538,6 +595,38 @@ function collectForeignLibraryPackages(mbtDir) {
   }
   walk(mbtDir, "");
   return results;
+}
+
+function loadImportedLocalMbtiByAlias(mbtDir, pkgDir) {
+  const modText = readOptionalUtf8(path.join(mbtDir, "moon.mod")) ?? "";
+  const modName = modText.match(/^\s*name\s*=\s*"([^"]+)"/mu)?.[1] ?? "";
+  if (!modName) return null;
+  const pkgText = readOptionalUtf8(path.join(pkgDir, "moon.pkg")) ?? "";
+  const imported = new Map();
+  const importRe = /"([^"]+)"(?:\s+as\s+@?([A-Za-z_][A-Za-z0-9_]*))?/gu;
+  const importBlock = pkgText.match(/import\s*\{([\s\S]*?)\}/u)?.[1] ?? "";
+  for (const m of importBlock.matchAll(importRe)) {
+    const fullPkg = m[1];
+    if (!fullPkg.startsWith(`${modName}/`)) continue;
+    const relSub = fullPkg.slice(modName.length + 1);
+    const alias = m[2] ?? path.posix.basename(relSub);
+    const subMbti = readOptionalUtf8(path.join(mbtDir, relSub, "pkg.generated.mbti"));
+    if (subMbti !== null) imported.set(alias, subMbti);
+  }
+  return imported.size > 0 ? imported : null;
+}
+
+function collectForeignLibraryPackages(mbtDir) {
+  const modText = fs.readFileSync(path.join(mbtDir, "moon.mod"), "utf8");
+  const modNameMatch = modText.match(/^\s*name\s*=\s*"([^"]+)"/mu);
+  const modBase = modNameMatch ? path.posix.basename(modNameMatch[1]) : "core";
+  return collectAllMoonBitPackages(mbtDir)
+    .filter(({ pkgContent }) => /pkgtype\s*\(\s*kind\s*:\s*"foreign_library"\s*\)/u.test(pkgContent))
+    .map(({ pkgDir, relSubPath }) => ({
+      pkgDir,
+      relSubPath,
+      leafName: relSubPath ? path.posix.basename(relSubPath) : modBase,
+    }));
 }
 
 function hasAnyMoonBitTests(mbtDir) {
@@ -614,10 +703,12 @@ function syncOrCheckCoLocatedGeneratedArtifacts(repoRoot, pkgInfo, foreignPkgs, 
     const mbtiPath = path.join(fp.pkgDir, "pkg.generated.mbti");
     const mbtiText = readOptionalUtf8(mbtiPath) ?? "";
     const exportMappings = parseMoonBitExportMappings(fp.pkgDir);
+    const importedMbtiByAlias = loadImportedLocalMbtiByAlias(mbtDir, fp.pkgDir);
     const richDts = synthesizeRichMoonBitDts({
       rawDts: fs.readFileSync(srcDts, "utf8"),
       mbtiText,
       exportMappings,
+      importedMbtiByAlias,
       moonbitDtsImportPath: "./moonbit.d.ts",
     });
     expectedFiles.set(dstDtsRel, `${banner}${richDts}`);
@@ -706,7 +797,8 @@ export async function verifyOrBuildCoLocatedMoonBitPackage(
   }
 
   const foreignPkgs = collectForeignLibraryPackages(mbtDir);
-  const preInfoMbti = writeMode ? null : snapshotMbtiFiles(foreignPkgs);
+  const allPkgs = collectAllMoonBitPackages(mbtDir);
+  const preInfoMbti = writeMode ? null : snapshotMbtiFiles(allPkgs);
   await run(["info"]);
   const drifted = writeMode ? [] : checkMbtiDriftAndRestore(repoRoot, preInfoMbti);
 

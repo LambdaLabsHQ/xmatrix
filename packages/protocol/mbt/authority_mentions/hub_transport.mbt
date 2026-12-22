@@ -234,7 +234,6 @@ fn build_hub_transport_index() -> Map[String, Array[IndexedHubRoute]] {
 }
 
 ///|
-#export_name("hubTransportRoutes")
 pub fn hub_transport_routes() -> FixedArray[HubTransportRouteEntry] {
   FixedArray::makei(hub_transport_route_table.length(), fn(i) {
     let (http_method, transport, path) = hub_transport_route_table[i]
@@ -243,7 +242,6 @@ pub fn hub_transport_routes() -> FixedArray[HubTransportRouteEntry] {
 }
 
 ///|
-#export_name("webProxyHubPath")
 pub fn web_proxy_hub_path(url : String) -> String? {
   if url == "/api/secret-requests/status" {
     return Some(url)
@@ -292,7 +290,6 @@ fn is_all_digits(s : String) -> Bool {
 }
 
 ///|
-#export_name("matchesHubTransportSegment")
 pub fn matches_hub_transport_segment(segment : String, actual : String) -> Bool {
   if !segment.has_prefix(":") {
     return segment == actual
@@ -335,7 +332,6 @@ fn matching_hub_routes(pathname : String) -> Array[IndexedHubRoute] {
 }
 
 ///|
-#export_name("hubTransport")
 pub fn hub_transport(http_method : String, pathname : String) -> String? {
   let routes = matching_hub_routes(pathname)
   for i = 0; i < routes.length(); i = i + 1 {
@@ -347,7 +343,6 @@ pub fn hub_transport(http_method : String, pathname : String) -> String? {
 }
 
 ///|
-#export_name("isEdgeHubRouteAllowed")
 pub fn is_edge_hub_route_allowed(
   http_method : String,
   pathname : String,
@@ -359,7 +354,6 @@ pub fn is_edge_hub_route_allowed(
 }
 
 ///|
-#export_name("directHubMethods")
 pub fn direct_hub_methods(pathname : String) -> FixedArray[String] {
   let routes = matching_hub_routes(pathname)
   FixedArray::makei(routes.length(), fn(i) { routes[i].http_method })

@@ -217,13 +217,11 @@ fn drain_co_write(
 }
 
 ///|
-#export_name("coWriteParserInit")
 pub fn co_write_parser_init() -> CoWriteParserState {
   { buffer: "", open: false, fresh: false }
 }
 
 ///|
-#export_name("coWriteParserPush")
 pub fn co_write_parser_push(
   state : CoWriteParserState,
   text : String,
@@ -238,7 +236,6 @@ pub fn co_write_parser_push(
 }
 
 ///|
-#export_name("coWriteParserFinish")
 pub fn co_write_parser_finish(state : CoWriteParserState) -> CoWriteStepResult {
   let (next_state, events) = drain_co_write(
     state.buffer,
@@ -264,7 +261,6 @@ fn is_js_safe_integer(d : Double) -> Bool {
 }
 
 ///|
-#export_name("parsePageCoWriteReplyJson")
 pub fn parse_page_co_write_reply_json(raw_json : String) -> RawCoWriteReply? {
   if raw_json.length() == 0 {
     return None

@@ -1,0 +1,21 @@
+import {
+  "xmatrix/web_mbt/cache_history_models",
+  "xmatrix/web_mbt/dashboard_models",
+  "xmatrix/web_mbt/editor_bridge_models",
+  "xmatrix/web_mbt/lib_core",
+  "xmatrix/web_mbt/memory_selection",
+  "xmatrix/web_mbt/shell_state",
+  "xmatrix/web_mbt/ui_models",
+  "xmatrix/web_mbt/voice_workspace_models",
+  "xmatrix/web_mbt/workspace_view_models",
+}
+
+pkgtype(kind: "foreign_library")
+
+options(
+  link: {
+    "js": {
+      "format": "esm",
+    },
+  },
+)

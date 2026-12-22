@@ -41,7 +41,6 @@ fn parse_ymd_day_number(date : String) -> Int? {
 }
 
 ///|
-#export_name("adminActivityUtcWindowMbt")
 pub fn admin_activity_utc_window_mbt(
   now_ms : Double,
   days : Double,
@@ -69,7 +68,6 @@ pub fn admin_activity_utc_window_mbt(
 }
 
 ///|
-#export_name("adminDayNumberMbt")
 pub fn admin_day_number_mbt(date : String) -> AdminDayNumberResult {
   match parse_ymd_day_number(date) {
     Some(day) => { ok: true, day }
@@ -78,7 +76,6 @@ pub fn admin_day_number_mbt(date : String) -> AdminDayNumberResult {
 }
 
 ///|
-#export_name("adminDayAfterMbt")
 pub fn admin_day_after_mbt(date : String) -> AdminDayAfterResult {
   match parse_ymd_day_number(date) {
     Some(day) => { ok: true, date: format_ymd_from_days(day + 1) }
@@ -105,7 +102,6 @@ fn empty_admin_totals_map() -> Map[String, Json] {
 }
 
 ///|
-#export_name("emptyAdminPlatformTotalsJson")
 pub fn empty_admin_platform_totals_json() -> String {
   Json::object(empty_admin_totals_map()).stringify()
 }
@@ -138,7 +134,6 @@ fn cover_active_window(
 }
 
 ///|
-#export_name("withActiveUsersJson")
 pub fn with_active_users_json(
   overview_json : String,
   user_days_json : String,
@@ -303,7 +298,6 @@ pub fn with_active_users_json(
 }
 
 ///|
-#export_name("withSignupsJson")
 pub fn with_signups_json(overview_json : String) -> String {
   let overview_obj = match parse_json_opt(overview_json) {
     Some(Object(m)) => m
@@ -403,7 +397,6 @@ fn pick_max_nonempty_str(a : String?, b : String?) -> String? {
 }
 
 ///|
-#export_name("mergeAdminOverviewPartitionsJson")
 pub fn merge_admin_overview_partitions_json(
   now : String,
   space_limit : Int,

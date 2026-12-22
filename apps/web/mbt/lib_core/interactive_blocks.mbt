@@ -189,7 +189,6 @@ fn trim_non_empty_lines(raw : String) -> Array[String] {
 }
 
 ///|
-#export_name("parseCompareBlock")
 pub fn parse_compare_block(raw : String) -> MbtCompareBlockData? {
   let lines = trim_non_empty_lines(raw)
   let mut title : String? = None
@@ -300,7 +299,6 @@ fn strip_list_bullet_prefix(line : String) -> String? {
 }
 
 ///|
-#export_name("parseChecklistBlock")
 pub fn parse_checklist_block(raw : String) -> MbtChecklistBlockData? {
   let lines = trim_non_empty_lines(raw)
   let mut title : String? = None
@@ -598,7 +596,6 @@ fn eval_calc_formula_map(expr : String, vars : Map[String, Double]) -> Double? {
 }
 
 ///|
-#export_name("evaluateCalcFormula")
 pub fn evaluate_calc_formula(
   expr : String,
   vars : FixedArray[MbtCalcVar],
@@ -853,7 +850,6 @@ fn parse_calc_output_line(line : String) -> MbtCalcOutputDef? {
 }
 
 ///|
-#export_name("parseCalcBlock")
 pub fn parse_calc_block(raw : String) -> MbtCalcBlockData? {
   let lines = trim_non_empty_lines(raw)
   let mut title : String? = None
@@ -936,7 +932,6 @@ fn extract_qa_value(line : String, letter_lower : UInt16) -> String? {
 }
 
 ///|
-#export_name("parseFaqBlock")
 pub fn parse_faq_block(raw : String) -> MbtFaqBlockData? {
   let lines = split_lines_crlf(raw)
   let mut title : String? = None
@@ -998,7 +993,6 @@ pub fn parse_faq_block(raw : String) -> MbtFaqBlockData? {
 }
 
 ///|
-#export_name("extractPublicPageFaqs")
 pub fn extract_public_page_faqs(body : String) -> FixedArray[MbtFaqItemData] {
   let all : Array[MbtFaqItemData] = []
   let len = body.length()
@@ -1049,7 +1043,6 @@ fn stable_poll_id(question : String) -> String {
 }
 
 ///|
-#export_name("parsePollBlock")
 pub fn parse_poll_block(raw : String) -> MbtPollBlockData? {
   let lines = trim_non_empty_lines(raw)
   let mut id = ""

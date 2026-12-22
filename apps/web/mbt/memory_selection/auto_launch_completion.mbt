@@ -99,13 +99,11 @@ fn alc_is_mention_open_before_cu(cu : Int) -> Bool {
 }
 
 ///|
-#export_name("alcHasLeadingHorizontalSpace")
 pub fn alc_has_leading_horizontal_space(text : String) -> Bool {
   text.length() > 0 && is_horizontal_space_cu(text.code_unit_at(0).to_int())
 }
 
 ///|
-#export_name("alcSelectSummonAtCompletion")
 pub fn alc_select_summon_at_completion(
   body : String,
   token_start : Int,
@@ -250,7 +248,6 @@ fn alc_match_field_or_bare_before(
 }
 
 ///|
-#export_name("alcMatchLaunchFieldCandidate")
 pub fn alc_match_launch_field_candidate(
   body : String,
   cursor : Int,
@@ -301,7 +298,6 @@ pub fn alc_match_launch_field_candidate(
 }
 
 ///|
-#export_name("alcLaunchFieldPrefix")
 pub fn alc_launch_field_prefix(word : String) -> Bool {
   if str_contains(word, ":") {
     return true
@@ -425,7 +421,6 @@ fn alc_unquote_query_value(raw : String) -> String {
 }
 
 ///|
-#export_name("alcFilterLaunchCandidateIndices")
 pub fn alc_filter_launch_candidate_indices(
   candidates : FixedArray[MbtLaunchCandidateFilterInput],
   query : String,
@@ -482,7 +477,6 @@ pub fn alc_filter_launch_candidate_indices(
 }
 
 ///|
-#export_name("alcLaunchFieldCandidateIndices")
 pub fn alc_launch_field_candidate_indices(
   candidates : FixedArray[MbtLaunchCandidateFilterInput],
   query : String,
@@ -527,7 +521,6 @@ pub fn alc_launch_field_candidate_indices(
 }
 
 ///|
-#export_name("alcInterleaveFieldIndices")
 pub fn alc_interleave_field_indices(
   keys : FixedArray[String],
 ) -> FixedArray[Int] {
@@ -558,7 +551,6 @@ pub fn alc_interleave_field_indices(
 }
 
 ///|
-#export_name("alcSummonStartIndices")
 pub fn alc_summon_start_indices(
   candidates : FixedArray[MbtLaunchCandidateFilterInput],
 ) -> FixedArray[Int] {
@@ -573,7 +565,6 @@ pub fn alc_summon_start_indices(
 }
 
 ///|
-#export_name("alcSummonConditionIndices")
 pub fn alc_summon_condition_indices(
   candidates : FixedArray[MbtLaunchCandidateFilterInput],
   query : String,
@@ -620,7 +611,6 @@ pub fn alc_summon_condition_indices(
 }
 
 ///|
-#export_name("alcCompleteLaunchFragment")
 pub fn alc_complete_launch_fragment(
   body : String,
   active_start : Int,
@@ -679,7 +669,6 @@ pub fn alc_complete_launch_fragment(
 }
 
 ///|
-#export_name("alcIsSummonAlreadyLanded")
 pub fn alc_is_summon_already_landed(
   summon_start : Int,
   summon_end : Int,

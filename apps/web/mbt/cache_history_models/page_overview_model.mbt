@@ -22,7 +22,6 @@ pub(all) struct MbtNormalizedSystemMachine {
 }
 
 ///|
-#export_name("pomFindSuggestedActionsIndex")
 pub fn pom_find_suggested_actions_index(
   is_written : FixedArray[Bool],
   call_counts : FixedArray[Int],
@@ -41,7 +40,6 @@ pub fn pom_find_suggested_actions_index(
 }
 
 ///|
-#export_name("pomVisibleHarnessesCount")
 pub fn pom_visible_harnesses_count(total : Int, limit : Int) -> MbtVisibleCount {
   let clamped_limit = if limit < 0 { 0 } else { limit }
   if total <= clamped_limit {
@@ -52,7 +50,6 @@ pub fn pom_visible_harnesses_count(total : Int, limit : Int) -> MbtVisibleCount 
 }
 
 ///|
-#export_name("pomFindResultAgentIndex")
 pub fn pom_find_result_agent_index(author_kinds : FixedArray[String]) -> Int {
   for i = 0; i < author_kinds.length(); i = i + 1 {
     if author_kinds[i] == "agent" {
@@ -63,7 +60,6 @@ pub fn pom_find_result_agent_index(author_kinds : FixedArray[String]) -> Int {
 }
 
 ///|
-#export_name("pomPlanPhoneSummary")
 pub fn pom_plan_phone_summary(
   has_live_digest : Bool,
   has_briefing : Bool,
@@ -87,7 +83,6 @@ pub fn pom_plan_phone_summary(
 }
 
 ///|
-#export_name("pomNormalizeSystemMachine")
 pub fn pom_normalize_system_machine(
   is_online : Bool,
   is_stalled : Bool,

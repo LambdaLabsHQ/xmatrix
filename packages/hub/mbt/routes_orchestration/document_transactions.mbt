@@ -3,7 +3,6 @@
 /// and response assemblers for `packages/hub/src/document-transactions.ts`.
 
 ///|
-#export_name("statusForAnchorError")
 pub fn status_for_anchor_error(code : String) -> Int {
   if code == "document_readonly" {
     403
@@ -15,7 +14,6 @@ pub fn status_for_anchor_error(code : String) -> Int {
 }
 
 ///|
-#export_name("normalizeAuthorityFailureJson")
 pub fn normalize_authority_failure_json(
   kind : String,
   status : Int,
@@ -67,7 +65,6 @@ pub fn normalize_authority_failure_json(
 }
 
 ///|
-#export_name("documentActorSnapshotJson")
 pub fn document_actor_snapshot_json(actor_json : String) -> String {
   let actor = parse_json_obj_opt(actor_json).unwrap_or(Map([]))
   let principal = j_get_obj(actor, "principal").unwrap_or(Map([]))
@@ -139,7 +136,6 @@ fn tx_http_error_json(
 }
 
 ///|
-#export_name("planDocumentTransactionPrepJson")
 pub fn plan_document_transaction_prep_json(input_json : String) -> String {
   let obj = parse_json_obj_opt(input_json).unwrap_or(Map([]))
   let host_channel_id = j_get_str(obj, "hostChannelId").unwrap_or("")
@@ -320,7 +316,6 @@ pub fn plan_document_transaction_prep_json(input_json : String) -> String {
 }
 
 ///|
-#export_name("validateFlowSpanOffsetsJson")
 pub fn validate_flow_span_offsets_json(input_json : String) -> String {
   let obj = parse_json_obj_opt(input_json).unwrap_or(Map([]))
   let actual_rev = j_get_num(obj, "actualRevision").unwrap_or(0.0)
@@ -454,7 +449,6 @@ pub fn validate_flow_span_offsets_json(input_json : String) -> String {
 }
 
 ///|
-#export_name("applyPageRangeEditsJson")
 pub fn apply_page_range_edits_json(input_json : String) -> String {
   let obj = parse_json_obj_opt(input_json).unwrap_or(Map([]))
   let head_body = j_get_str(obj, "headBody").unwrap_or("")
@@ -593,7 +587,6 @@ pub fn apply_page_range_edits_json(input_json : String) -> String {
 }
 
 ///|
-#export_name("planFlowPostCommitRawMessagesJson")
 pub fn plan_flow_post_commit_raw_messages_json(input_json : String) -> String {
   let obj = parse_json_obj_opt(input_json).unwrap_or(Map([]))
   let raw_messages = j_get_arr(obj, "rawMessages").unwrap_or([])
@@ -689,7 +682,6 @@ pub fn plan_flow_post_commit_raw_messages_json(input_json : String) -> String {
 }
 
 ///|
-#export_name("planFlowChangedChunksJson")
 pub fn plan_flow_changed_chunks_json(
   prior_chunks_json : String,
   next_chunks_json : String,
@@ -759,7 +751,6 @@ pub fn plan_flow_changed_chunks_json(
 }
 
 ///|
-#export_name("normalizeUndoTransactionSpansJson")
 pub fn normalize_undo_transaction_spans_json(request_json : String) -> String {
   let req = parse_json_obj_opt(request_json).unwrap_or(Map([]))
   let undo = j_get_obj(req, "undo").unwrap_or(Map([]))
@@ -832,7 +823,6 @@ pub fn normalize_undo_transaction_spans_json(request_json : String) -> String {
 }
 
 ///|
-#export_name("formatUnifiedPatchResponseJson")
 pub fn format_unified_patch_response_json(
   mode : String,
   tx_response_json : String,
@@ -868,7 +858,6 @@ pub fn format_unified_patch_response_json(
 }
 
 ///|
-#export_name("buildFlowReceiptAndInversesJson")
 pub fn build_flow_receipt_and_inverses_json(input_json : String) -> String {
   let obj = parse_json_obj_opt(input_json).unwrap_or(Map([]))
   let source = obj.get("source").unwrap_or(Json::object(Map([])))

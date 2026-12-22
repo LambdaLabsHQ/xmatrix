@@ -84,7 +84,6 @@ pub(all) struct MbtProviderUsageExtract {
 }
 
 ///|
-#export_name("routingModelOptionNamed")
 pub fn routing_model_option_named(
   model : String,
   names : FixedArray[String]?,
@@ -111,7 +110,6 @@ pub fn routing_model_option_named(
 }
 
 ///|
-#export_name("routingModelEffortOptions")
 pub fn routing_model_effort_options(
   catalog : FixedArray[MbtRoutingModelOption],
   current_model : String?,
@@ -186,7 +184,6 @@ fn has_ws(s : String) -> Bool {
 }
 
 ///|
-#export_name("routingModelWrittenName")
 pub fn routing_model_written_name(
   option : MbtRoutingModelOption,
   catalog : FixedArray[MbtRoutingModelOption],
@@ -214,7 +211,6 @@ pub fn routing_model_written_name(
 }
 
 ///|
-#export_name("routingDefaultCatalogIndices")
 pub fn routing_default_catalog_indices(
   catalog : FixedArray[MbtRoutingModelOption],
   parameter_model : String?,
@@ -248,7 +244,6 @@ fn plain_routing_text(text : String?) -> String {
 }
 
 ///|
-#export_name("routingModelOptionsJson")
 pub fn routing_model_options_json(cleaned_json : String) -> String {
   let entries = match parse_sentinel_envelope(cleaned_json) {
     Some(v) => match json_as_arr(v) { Some(a) => a; None => [] }
@@ -331,7 +326,6 @@ pub fn routing_model_options_json(cleaned_json : String) -> String {
 }
 
 ///|
-#export_name("routingHostObservedRequirements")
 pub fn routing_host_observed_requirements(
   required : FixedArray[String],
 ) -> FixedArray[String] {
@@ -444,7 +438,6 @@ fn normalize_machine_resource_obj(
 }
 
 ///|
-#export_name("routingParseMachineResourcesJson")
 pub fn routing_parse_machine_resources_json(
   value_json : String,
   now : Double,
@@ -461,7 +454,6 @@ pub fn routing_parse_machine_resources_json(
 }
 
 ///|
-#export_name("routingBoundedLabel")
 pub fn routing_bounded_label(value : String) -> String? {
   let replaced = replace_control_chars(value, " ")
   let len = replaced.length()
@@ -489,7 +481,6 @@ pub fn routing_bounded_label(value : String) -> String? {
 }
 
 ///|
-#export_name("routingHarnessLabel")
 pub fn routing_harness_label(
   harness : String,
   known : FixedArray[MbtHarnessLabelEntry],
@@ -538,7 +529,6 @@ fn is_valid_exclusion(reason : String) -> Bool {
 }
 
 ///|
-#export_name("routingExclusionText")
 pub fn routing_exclusion_text(reasons : FixedArray[String]) -> String {
   let parts : Array[String] = []
   for i = 0; i < reasons.length(); i = i + 1 {
@@ -548,7 +538,6 @@ pub fn routing_exclusion_text(reasons : FixedArray[String]) -> String {
 }
 
 ///|
-#export_name("routingChoiceIdentity")
 pub fn routing_choice_identity(
   label : String?,
   harness : String,
@@ -572,7 +561,6 @@ pub fn routing_choice_identity(
 }
 
 ///|
-#export_name("routingQuotaText")
 pub fn routing_quota_text(
   has_remaining : Bool,
   remaining : Double,
@@ -583,7 +571,6 @@ pub fn routing_quota_text(
 }
 
 ///|
-#export_name("routingFailureTextEntries")
 pub fn routing_failure_text_entries() -> FixedArray[MbtLocaleEntry] {
   [
     { code: "timeout", text: "xMatrix did not answer within the decision budget." },
@@ -601,7 +588,6 @@ pub fn routing_failure_text_entries() -> FixedArray[MbtLocaleEntry] {
 }
 
 ///|
-#export_name("routingLookupFailureText")
 pub fn routing_lookup_failure_text(code : String) -> String? {
   let entries = routing_failure_text_entries()
   for i = 0; i < entries.length(); i = i + 1 {
@@ -611,7 +597,6 @@ pub fn routing_lookup_failure_text(code : String) -> String? {
 }
 
 ///|
-#export_name("routingFailureText")
 pub fn routing_failure_text(code : String?) -> String {
   match code {
     None => "Cause: not recorded."
@@ -627,13 +612,11 @@ pub fn routing_failure_text(code : String?) -> String {
 }
 
 ///|
-#export_name("routingIsValidFailureCodeShape")
 pub fn routing_is_valid_failure_code_shape(value : String) -> Bool {
   is_lower_underscore_only(value, 64)
 }
 
 ///|
-#export_name("routingDecisionCopyJson")
 pub fn routing_decision_copy_json(
   source : String,
   rows_json : String,
@@ -725,7 +708,6 @@ fn presented_ts(row : Map[String, Json], key : String) -> String? {
 }
 
 ///|
-#export_name("routingParsePresentedDecisionJson")
 pub fn routing_parse_presented_decision_json(value_json : String) -> String? {
   let evidence = match parse_sentinel_envelope(value_json) {
     Some(v) => match json_as_obj(v) { Some(m) => m; None => return None }
@@ -947,7 +929,6 @@ fn json_val_err(msg : String) -> MbtJsonValidationResult {
 }
 
 ///|
-#export_name("routingParseDeclarationJson")
 pub fn routing_parse_declaration_json(row_json : String) -> MbtJsonValidationResult {
   let row = match parse_sentinel_envelope(row_json) {
     Some(v) => match json_as_obj(v) { Some(m) => m; None => return json_val_err("Invalid routing declaration") }
@@ -1070,7 +1051,6 @@ pub fn routing_parse_declaration_json(row_json : String) -> MbtJsonValidationRes
 }
 
 ///|
-#export_name("routingParseRequirementsJson")
 pub fn routing_parse_requirements_json(value_json : String) -> MbtJsonValidationResult {
   let row = match parse_sentinel_envelope(value_json) {
     Some(v) => match json_as_obj(v) { Some(m) => m; None => return json_val_err("Invalid routing object") }
@@ -1198,7 +1178,6 @@ fn parse_quota_reset_time_json_val(v : Json) -> Double? {
 }
 
 ///|
-#export_name("routingQuotaResetTimeJson")
 pub fn routing_quota_reset_time_json(value_json : String) -> Double {
   match parse_sentinel_envelope(value_json) {
     Some(v) =>
@@ -1211,7 +1190,6 @@ pub fn routing_quota_reset_time_json(value_json : String) -> Double {
 }
 
 ///|
-#export_name("routingQuotaScopeConstrains")
 pub fn routing_quota_scope_constrains(
   scope : String?,
   model_quota_scopes : FixedArray[String]?,
@@ -1262,7 +1240,6 @@ fn extract_raw_windows(
 }
 
 ///|
-#export_name("routingExtractProviderUsageJson")
 pub fn routing_extract_provider_usage_json(
   usage_json : String,
   now : Double,
@@ -1373,7 +1350,6 @@ fn round_to_bp(remaining : Double) -> Int {
 }
 
 ///|
-#export_name("routingComputeQuotaExpirySummary")
 pub fn routing_compute_quota_expiry_summary(
   allowed_is_true : Bool,
   account : FixedArray[MbtQuotaWindowReading],

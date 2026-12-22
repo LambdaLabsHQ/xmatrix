@@ -130,7 +130,6 @@ fn probe_plain_err(msg : String) -> MbtProbeParseResult {
 }
 
 ///|
-#export_name("quotaProbeFromPreScopeCursorJson")
 pub fn quota_probe_from_pre_scope_cursor_json(
   usage_json : String,
   harness : String,
@@ -211,7 +210,6 @@ fn read_quota_windows_arr(
 }
 
 ///|
-#export_name("quotaProbeReadWindowsJson")
 pub fn quota_probe_read_windows_json(
   value_json : String,
   now : Double,
@@ -225,7 +223,6 @@ pub fn quota_probe_read_windows_json(
 }
 
 ///|
-#export_name("quotaProbeWindowLengthMs")
 pub fn quota_probe_window_length_ms(label : String?) -> Double {
   let s = to_ascii_lower(trim_js(opt_str_or_empty(label)))
   let len = s.length()
@@ -248,7 +245,6 @@ pub fn quota_probe_window_length_ms(label : String?) -> Double {
 }
 
 ///|
-#export_name("quotaProbePaceJson")
 pub fn quota_probe_pace_json(
   remaining_percent : Double,
   windows_json : String,
@@ -309,7 +305,6 @@ pub fn quota_probe_pace_json(
 }
 
 ///|
-#export_name("quotaProbeAnalyzeRefusalCandidates")
 pub fn quota_probe_analyze_refusal_candidates(
   items : FixedArray[MbtRefusalCandidateInput],
   wanted_scope : String?,
@@ -361,7 +356,6 @@ pub fn quota_probe_analyze_refusal_candidates(
 }
 
 ///|
-#export_name("quotaProbeMergeWindowHighWater")
 pub fn quota_probe_merge_window_high_water(
   incoming_percent : Double,
   incoming_refused : Bool,
@@ -381,7 +375,6 @@ pub fn quota_probe_merge_window_high_water(
 }
 
 ///|
-#export_name("quotaProbeWindowMatchSameBucket")
 pub fn quota_probe_window_match_same_bucket(
   old_label : String?,
   new_label : String?,
@@ -505,7 +498,6 @@ fn parse_probe_request_val(val : Json) -> Result[ParsedProbeRequest, MbtProbePar
 }
 
 ///|
-#export_name("quotaProbeParseRequestJson")
 pub fn quota_probe_parse_request_json(value_json : String) -> MbtProbeParseResult {
   let val = match parse_sentinel_envelope(value_json) {
     Some(v) => v
@@ -700,7 +692,6 @@ fn parse_probe_account_val(
 }
 
 ///|
-#export_name("quotaProbeParseResponseJson")
 pub fn quota_probe_parse_response_json(
   value_json : String,
   expected_json : String,

@@ -5,7 +5,6 @@ pub(all) struct UnescapePreprocessResult {
 }
 
 ///|
-#export_name("pageDocOriginalOffsets")
 pub fn page_doc_original_offsets(markdown : String) -> FixedArray[Int] {
   let len = markdown.length()
   let out : Array[Int] = []
@@ -43,7 +42,6 @@ fn is_fence_open_prefix(source : String, start : Int, end : Int) -> Bool {
 }
 
 ///|
-#export_name("computePageSourceTextSpans")
 pub fn compute_page_source_text_spans(
   source : String,
   node_type : String,
@@ -133,7 +131,6 @@ pub fn compute_page_source_text_spans(
 /// - `>= 0`: `target.child(op)`
 /// - `-(idx + 1)` (in `-1..-999999999`): `before.child(idx)`
 /// - `-1000000000`: create a fresh empty paragraph
-#export_name("planPreserveLiveEmptyParagraphs")
 pub fn plan_preserve_live_empty_paragraphs(
   before_empty : FixedArray[Bool],
   target_empty : FixedArray[Bool],
@@ -363,7 +360,6 @@ fn has_ascii_punct_escape(line : String) -> Bool {
 }
 
 ///|
-#export_name("pageDocLineRunsFlat")
 pub fn page_doc_line_runs_flat(lines : FixedArray[String]) -> FixedArray[Int] {
   let runs : Array[Int] = []
   let mut fence = 0
@@ -399,7 +395,6 @@ pub fn page_doc_line_runs_flat(lines : FixedArray[String]) -> FixedArray[Int] {
 }
 
 ///|
-#export_name("pageDocProtectedInlineSpansFlat")
 pub fn page_doc_protected_inline_spans_flat(line : String) -> FixedArray[Int] {
   let spans : Array[Int] = []
   let len = line.length()
@@ -474,7 +469,6 @@ pub fn page_doc_protected_inline_spans_flat(line : String) -> FixedArray[Int] {
 }
 
 ///|
-#export_name("pageDocIsOffsetProtected")
 pub fn page_doc_is_offset_protected(
   spans_flat : FixedArray[Int],
   offset : Int,
@@ -571,19 +565,16 @@ fn strip_unprotected_escapes_mode(line : String, drop_all : Bool) -> String {
 }
 
 ///|
-#export_name("pageDocDropPlainEscapes")
 pub fn page_doc_drop_plain_escapes(line : String) -> String {
   strip_unprotected_escapes_mode(line, false)
 }
 
 ///|
-#export_name("pageDocDropAllUnprotectedEscapes")
 pub fn page_doc_drop_all_unprotected_escapes(line : String) -> String {
   strip_unprotected_escapes_mode(line, true)
 }
 
 ///|
-#export_name("pageDocIsMarkupEscapeAt")
 pub fn page_doc_is_markup_escape_at(line : String, at : Int) -> Bool {
   at >= 0 &&
   at + 1 < line.length() &&
@@ -592,7 +583,6 @@ pub fn page_doc_is_markup_escape_at(line : String, at : Int) -> Bool {
 }
 
 ///|
-#export_name("pageDocBlockKey")
 pub fn page_doc_block_key(line : String) -> String {
   let len = line.length()
   let mut i = 0
@@ -667,7 +657,6 @@ fn is_link_or_footnote_def(line : String) -> Bool {
 }
 
 ///|
-#export_name("pageDocRunAllowsLocal")
 pub fn page_doc_run_allows_local(
   lines : FixedArray[String],
   start : Int,
@@ -714,7 +703,6 @@ fn is_local_boundary_line(line : String) -> Bool {
 }
 
 ///|
-#export_name("pageDocSpanStarts")
 pub fn page_doc_span_starts(
   lines : FixedArray[String],
   run_start : Int,
@@ -732,7 +720,6 @@ pub fn page_doc_span_starts(
 }
 
 ///|
-#export_name("pageDocPreprocessUnescapeLines")
 pub fn page_doc_preprocess_unescape_lines(
   lines : FixedArray[String],
 ) -> UnescapePreprocessResult {
@@ -782,7 +769,6 @@ pub fn page_doc_preprocess_unescape_lines(
 }
 
 ///|
-#export_name("canSerializeTopLevelBlocksIndependently")
 pub fn can_serialize_top_level_blocks_independently(
   type_names : FixedArray[String],
 ) -> Bool {
@@ -809,7 +795,6 @@ pub fn can_serialize_top_level_blocks_independently(
 }
 
 ///|
-#export_name("pageDocBlockAtIndex")
 pub fn page_doc_block_at_index(positions : FixedArray[Int], pos : Int) -> Int {
   let len = positions.length()
   if len == 0 || pos < positions[0] {
@@ -829,7 +814,6 @@ pub fn page_doc_block_at_index(positions : FixedArray[Int], pos : Int) -> Int {
 }
 
 ///|
-#export_name("pageDocRemovedTextFromTokens")
 pub fn page_doc_removed_text_from_tokens(texts : FixedArray[String]) -> String {
   let buf = StringBuilder()
   let mut in_ws = false
@@ -852,7 +836,6 @@ pub fn page_doc_removed_text_from_tokens(texts : FixedArray[String]) -> String {
 }
 
 ///|
-#export_name("pageDocTrimCommonStringSpan")
 pub fn page_doc_trim_common_string_span(
   a : FixedArray[String],
   b : FixedArray[String],
@@ -872,7 +855,6 @@ pub fn page_doc_trim_common_string_span(
 }
 
 ///|
-#export_name("pageDocMergeWordHunksFlat")
 pub fn page_doc_merge_word_hunks_flat(
   raw_hunks_flat : FixedArray[Int],
   prefix : Int,
@@ -913,7 +895,6 @@ pub fn page_doc_merge_word_hunks_flat(
 }
 
 ///|
-#export_name("pageDocBuildWordHunkChangesJson")
 pub fn page_doc_build_word_hunk_changes_json(
   a_texts : FixedArray[String],
   b_texts : FixedArray[String],
@@ -1012,7 +993,6 @@ pub fn page_doc_build_word_hunk_changes_json(
 }
 
 ///|
-#export_name("planPageDocHunksFlat")
 pub fn plan_page_doc_hunks_flat(
   raw_hunks_flat : FixedArray[Int],
   now_pos : FixedArray[Int],

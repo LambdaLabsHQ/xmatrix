@@ -8,13 +8,11 @@ pub(all) struct MbtLiveRunFieldEntry {
 }
 
 ///|
-#export_name("isLiveRunStatus")
 pub fn is_live_run_status(status : String) -> Bool {
   status == "starting" || status == "running"
 }
 
 ///|
-#export_name("liveRunAdmissionMismatches")
 pub fn live_run_admission_mismatches(
   entries : FixedArray[MbtLiveRunFieldEntry],
 ) -> FixedArray[String] {
@@ -43,7 +41,6 @@ pub fn live_run_admission_mismatches(
 }
 
 ///|
-#export_name("formatLiveRunAdmissionMismatch")
 pub fn format_live_run_admission_mismatch(
   prefix : String,
   entries : FixedArray[MbtLiveRunFieldEntry],
@@ -112,7 +109,6 @@ fn has_status_50x(text : String) -> Bool {
 }
 
 ///|
-#export_name("isRecoverableLaunchFailure")
 pub fn is_recoverable_launch_failure(detail : String) -> Bool {
   let text = ascii_to_lower(trim_js(detail))
   if text.length() == 0 {

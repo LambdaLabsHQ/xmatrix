@@ -684,7 +684,6 @@ fn combine_transition_note(
 }
 
 ///|
-#export_name("appStoreConnectEventCard")
 pub fn app_store_connect_event_card(
   input : MbtAppStoreCardInput,
 ) -> MbtEventCard {
@@ -1182,7 +1181,6 @@ fn is_generic_source_noise(lower : String) -> Bool {
 }
 
 ///|
-#export_name("genericConnectorEventCard")
 pub fn generic_connector_event_card(
   providerId : String?,
   providerName : String?,
@@ -1646,7 +1644,6 @@ fn extract_sender_provider_id(sender_id : String?) -> String? {
 }
 
 ///|
-#export_name("legacyConnectorEventFactIdentity")
 pub fn legacy_connector_event_fact_identity(
   senderId : String?,
   providerName : String?,
@@ -1825,7 +1822,6 @@ fn parse_asc_product_id(detail : String) -> String? {
 }
 
 ///|
-#export_name("legacyConnectorEventCard")
 pub fn legacy_connector_event_card(
   senderId : String?,
   providerName : String?,

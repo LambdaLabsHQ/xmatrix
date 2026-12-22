@@ -16,7 +16,6 @@ pub(all) struct MbtSummonLabels {
 }
 
 ///|
-#export_name("vscBuildHandoffSurface")
 pub fn vsc_build_handoff_surface(
   mode : String,
   surface_kind : String,
@@ -65,7 +64,6 @@ fn is_mention_boundary(c : Int) -> Bool {
 }
 
 ///|
-#export_name("vscHasExplicitMention")
 pub fn vsc_has_explicit_mention(task : String) -> Bool {
   let len = task.length()
   for i = 0; i < len; i = i + 1 {
@@ -81,7 +79,6 @@ pub fn vsc_has_explicit_mention(task : String) -> Bool {
 }
 
 ///|
-#export_name("vscParseSummonLabels")
 pub fn vsc_parse_summon_labels(summon : String) -> MbtSummonLabels {
   let trimmed = vw_trim(summon)
   if trimmed.length() == 0 {
@@ -153,7 +150,6 @@ pub fn vsc_parse_summon_labels(summon : String) -> MbtSummonLabels {
 }
 
 ///|
-#export_name("vscSelectBackingAgentIndexJson")
 pub fn vsc_select_backing_agent_index_json(
   registrations_json : String,
   user_id : String,
@@ -248,7 +244,6 @@ fn has_any_ws(s : String) -> Bool {
 }
 
 ///|
-#export_name("vscSelectChannelActiveAgentSummonJson")
 pub fn vsc_select_channel_active_agent_summon_json(messages_json : String) -> String? {
   let arr = match vw_parse_sentinel(messages_json) {
     Some(Array(items)) => items
@@ -278,7 +273,6 @@ pub fn vsc_select_channel_active_agent_summon_json(messages_json : String) -> St
 }
 
 ///|
-#export_name("vscFormatTranscriptBlockJson")
 pub fn vsc_format_transcript_block_json(turns_json : String, max_chars : Int) -> String {
   let header = "**Voice transcript**"
   let arr = match vw_parse_sentinel(turns_json) {
@@ -321,7 +315,6 @@ pub fn vsc_format_transcript_block_json(turns_json : String, max_chars : Int) ->
 }
 
 ///|
-#export_name("vscFormatChannelTaskBody")
 pub fn vsc_format_channel_task_body(summon : String, task : String) -> String {
   let intent = vw_trim(task)
   let clean_summon = vw_trim(summon)
@@ -333,7 +326,6 @@ pub fn vsc_format_channel_task_body(summon : String, task : String) -> String {
 }
 
 ///|
-#export_name("vscStripCodeFences")
 pub fn vsc_strip_code_fences(raw_body : String) -> String {
   let buf = StringBuilder()
   let len = raw_body.length()
@@ -362,7 +354,6 @@ fn is_md_decor_char(c : Int) -> Bool {
 }
 
 ///|
-#export_name("vscCleanSpeechText")
 pub fn vsc_clean_speech_text(unwrapped_text : String, max_chars : Int) -> String {
   // 1. Strip leading markdown headings `^#{1,6}\s+` per line
   let step1 = StringBuilder()
@@ -446,7 +437,6 @@ pub fn vsc_clean_speech_text(unwrapped_text : String, max_chars : Int) -> String
 }
 
 ///|
-#export_name("vscIsTargetChannelWriteAllowed")
 pub fn vsc_is_target_channel_write_allowed(
   mode : String,
   channel_is_restricted : Bool,
@@ -456,7 +446,6 @@ pub fn vsc_is_target_channel_write_allowed(
 }
 
 ///|
-#export_name("vscIsBlockedByRestricted")
 pub fn vsc_is_blocked_by_restricted(
   mode : String,
   channel_is_restricted : Bool,
@@ -471,13 +460,11 @@ pub fn vsc_is_blocked_by_restricted(
 }
 
 ///|
-#export_name("vscIsConflictError")
 pub fn vsc_is_conflict_error(status : Int, code : String) -> Bool {
   status == 409 || code == "message_version_conflict" || code == "message_edit_conflict"
 }
 
 ///|
-#export_name("vscShouldBufferOpeningGreeting")
 pub fn vsc_should_buffer_opening_greeting(
   role : String,
   has_user_spoken : Bool,
@@ -493,7 +480,6 @@ pub fn vsc_should_buffer_opening_greeting(
 }
 
 ///|
-#export_name("vscSupersedeHandoffIndices")
 pub fn vsc_supersede_handoff_indices(
   handoff_ids : FixedArray[String],
   statuses : FixedArray[String],
@@ -511,7 +497,6 @@ pub fn vsc_supersede_handoff_indices(
 }
 
 ///|
-#export_name("vscEvaluateReceiptJson")
 pub fn vsc_evaluate_receipt_json(
   receipt_json : String,
   task_id : String,
@@ -594,7 +579,6 @@ pub fn vsc_evaluate_receipt_json(
 }
 
 ///|
-#export_name("vscClassifyObservedMessageJson")
 pub fn vsc_classify_observed_message_json(input_json : String) -> String {
   let root = match vw_parse_sentinel(input_json) {
     Some(v) =>

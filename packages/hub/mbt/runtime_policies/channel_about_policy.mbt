@@ -46,7 +46,6 @@ fn string_to_codepoints(s : String) -> Array[Int] {
 }
 
 ///|
-#export_name("isSubstantiveChannelEdit")
 pub fn is_substantive_channel_edit(
   previousBody : String,
   nextBody : String,
@@ -204,7 +203,6 @@ fn pick_lowest_observed_effort(options : FixedArray[String]) -> String? {
 }
 
 ///|
-#export_name("selectLightweightTextTaskOptions")
 pub fn select_lightweight_text_task_options(
   catalog : FixedArray[MbtTextTaskModelOption],
   parameters : FixedArray[MbtTextTaskHarnessParam],

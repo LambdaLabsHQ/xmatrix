@@ -239,7 +239,6 @@ fn dss_normalize_active_candidates(
 }
 
 ///|
-#export_name("dssCollaboratorKeyOf")
 pub fn dss_collaborator_key_of(
   collaborator : MbtStandbyCollaborator,
 ) -> MbtStandbyCollaboratorKey {
@@ -251,7 +250,6 @@ pub fn dss_collaborator_key_of(
 }
 
 ///|
-#export_name("dssParseResponseJson")
 pub fn dss_parse_response_json(raw_json : String) -> MbtParsedStandbyResponse {
   let fail : MbtParsedStandbyResponse = {
     ok: false,
@@ -305,7 +303,6 @@ pub fn dss_parse_response_json(raw_json : String) -> MbtParsedStandbyResponse {
 }
 
 ///|
-#export_name("dssSummarizeRegistrations")
 pub fn dss_summarize_registrations(
   is_success : Bool,
   is_error : Bool,
@@ -362,7 +359,6 @@ pub fn dss_summarize_registrations(
 }
 
 ///|
-#export_name("dssBuildStandbyQuerySnapshot")
 pub fn dss_build_standby_query_snapshot(
   collaborator : MbtStandbyCollaborator?,
   candidates : FixedArray[MbtStandbyCollaborator],
@@ -393,7 +389,6 @@ pub fn dss_build_standby_query_snapshot(
 }
 
 ///|
-#export_name("dssProjectCollaboratorHint")
 pub fn dss_project_collaborator_hint(
   collaborator : MbtStandbyCollaborator?,
 ) -> MbtStandbyCollaboratorHint? {
@@ -435,7 +430,6 @@ fn dss_simple_panel_state(kind : String) -> MbtDraftStandbyPanelState {
 }
 
 ///|
-#export_name("dssResolvePanelState")
 pub fn dss_resolve_panel_state(
   standby : MbtStandbyQuerySnapshot,
   catalog : MbtSpaceAgentCatalogSnapshot,
@@ -494,7 +488,6 @@ pub fn dss_resolve_panel_state(
 }
 
 ///|
-#export_name("dssSnapshotHasReadySlot")
 pub fn dss_snapshot_has_ready_slot(
   collaborator : MbtStandbyCollaborator?,
   candidates : FixedArray[MbtStandbyCollaborator],
@@ -512,7 +505,6 @@ pub fn dss_snapshot_has_ready_slot(
 }
 
 ///|
-#export_name("dssIsReadyExpired")
 pub fn dss_is_ready_expired(
   has_ready_observed_at : Bool,
   ready_observed_at : Double,
@@ -542,7 +534,6 @@ fn dss_with_state(
 }
 
 ///|
-#export_name("dssDowngradeExpiredReady")
 pub fn dss_downgrade_expired_ready(
   collaborator : MbtStandbyCollaborator?,
   candidates : FixedArray[MbtStandbyCollaborator],
@@ -563,7 +554,6 @@ pub fn dss_downgrade_expired_ready(
 }
 
 ///|
-#export_name("dssResolveCommittedRollback")
 pub fn dss_resolve_committed_rollback(
   committed : MbtCommittedStandbySnapshot,
   now_ms : Double,
@@ -591,7 +581,6 @@ pub fn dss_resolve_committed_rollback(
 }
 
 ///|
-#export_name("dssApplyOptimisticSwitch")
 pub fn dss_apply_optimistic_switch(
   candidate : MbtStandbyCollaborator,
   candidates : FixedArray[MbtStandbyCollaborator],
@@ -624,7 +613,6 @@ pub fn dss_apply_optimistic_switch(
 }
 
 ///|
-#export_name("dssDecodeStandbyCommitJson")
 pub fn dss_decode_standby_commit_json(
   raw_json : String,
   requested_preferred : MbtStandbyCollaboratorKey?,
@@ -670,7 +658,6 @@ pub fn dss_decode_standby_commit_json(
 }
 
 ///|
-#export_name("dssCreateEmptyScopedView")
 pub fn dss_create_empty_scoped_view(
   scope_key : String,
   loading : Bool,
@@ -688,7 +675,6 @@ pub fn dss_create_empty_scoped_view(
 }
 
 ///|
-#export_name("dssProjectScopedView")
 pub fn dss_project_scoped_view(
   view : MbtScopedStandbyView,
   scope_key : String,

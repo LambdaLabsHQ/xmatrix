@@ -243,7 +243,6 @@ fn is_code_id_list_item(s : String, start : Int, end : Int) -> Bool {
 }
 
 ///|
-#export_name("isCodeIdentifierListJson")
 pub fn is_code_identifier_list_json(raw_json : String) -> Bool {
   let s = match unwrap_sentinel_root(raw_json) {
     Some(String(v)) => v
@@ -270,7 +269,6 @@ fn is_not_slash_q_hash(c : Int) -> Bool {
 }
 
 ///|
-#export_name("redactAppShellLocation")
 pub fn redact_app_shell_location(location : String) -> String {
   let mut cur = location
   // Pass 1: /^((?:[a-z][a-z0-9+.-]*:\/\/[^/?#]+)?)(\/?)app\/[^/?#]+/iu -> "$1$2app/*"
@@ -1304,7 +1302,6 @@ fn scrub_long_mixed_tokens(text : String) -> String {
 }
 
 ///|
-#export_name("scrubDiagnosticText")
 pub fn scrub_diagnostic_text(text : String) -> String {
   let s1 = scrub_quoted_values(text)
   let s2 = scrub_pg_key_details(s1)
@@ -1720,7 +1717,6 @@ fn rebuild_error_report(
 }
 
 ///|
-#export_name("clientErrorReportJson")
 pub fn client_error_report_json(
   event_json : String,
   original_code : String?,
@@ -1756,7 +1752,6 @@ pub fn client_error_report_json(
 }
 
 ///|
-#export_name("serverErrorReportJson")
 pub fn server_error_report_json(event_json : String) -> String {
   let m = match unwrap_sentinel_root(event_json) {
     Some(j) =>

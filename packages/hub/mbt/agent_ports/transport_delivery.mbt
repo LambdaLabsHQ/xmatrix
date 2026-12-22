@@ -192,13 +192,11 @@ pub(all) struct MbtDocWindowRecipientsInput {
 }
 
 ///|
-#export_name("editWakeTrackerCreate")
 pub fn edit_wake_tracker_create() -> EditWakeTracker {
   { seen: Map([]), order: [] }
 }
 
 ///|
-#export_name("editWakeTrackerAccept")
 pub fn edit_wake_tracker_accept(
   tracker : EditWakeTracker,
   has_edited_at : Bool,
@@ -237,7 +235,6 @@ pub fn edit_wake_tracker_accept(
 }
 
 ///|
-#export_name("planCatchupEditDedup")
 pub fn plan_catchup_edit_dedup(
   tracker : EditWakeTracker,
   frames : FixedArray[MbtCatchupFrameMeta],
@@ -284,7 +281,6 @@ pub fn plan_catchup_edit_dedup(
 }
 
 ///|
-#export_name("classifyInboundFrameLane")
 pub fn classify_inbound_frame_lane(frame_type : String) -> String {
   if frame_type == "block_stream_open" ||
     frame_type == "block_stream_delta" ||
@@ -298,7 +294,6 @@ pub fn classify_inbound_frame_lane(frame_type : String) -> String {
 }
 
 ///|
-#export_name("shouldIgnoreDispatchFrame")
 pub fn should_ignore_dispatch_frame(
   msg_type : String,
   event_type : String,
@@ -307,7 +302,6 @@ pub fn should_ignore_dispatch_frame(
 }
 
 ///|
-#export_name("agentInstanceHasLiveReplacement")
 pub fn agent_instance_has_live_replacement(
   live_instance_ids : FixedArray[String],
   target_instance_id : String,
@@ -325,7 +319,6 @@ pub fn agent_instance_has_live_replacement(
 }
 
 ///|
-#export_name("hasNewerConnection")
 pub fn has_newer_connection(
   live_runs : FixedArray[MbtLiveRunVersion],
   target_instance_id : String,
@@ -344,7 +337,6 @@ pub fn has_newer_connection(
 }
 
 ///|
-#export_name("sameTraceHostSession")
 pub fn same_trace_host_session(
   left_instance_id : String,
   left_machine_id : String,
@@ -355,7 +347,6 @@ pub fn same_trace_host_session(
 }
 
 ///|
-#export_name("agentInstanceMentionTarget")
 pub fn agent_instance_mention_target(
   agent_name : String,
   channel_instance_id : String,
@@ -366,7 +357,6 @@ pub fn agent_instance_mention_target(
 }
 
 ///|
-#export_name("validateRunBindingJson")
 pub fn validate_run_binding_json(
   message_json : String,
   auth_json : String,
@@ -402,7 +392,6 @@ pub fn validate_run_binding_json(
 }
 
 ///|
-#export_name("deduplicateCatchupOutputJson")
 pub fn deduplicate_catchup_output_json(
   tracker : EditWakeTracker,
   output_json : String,
@@ -504,7 +493,6 @@ pub fn deduplicate_catchup_output_json(
 }
 
 ///|
-#export_name("validateRunBinding")
 pub fn validate_run_binding(
   input : MbtRunBindingCheckInput,
 ) -> MbtBindingValidationResult {
@@ -557,7 +545,6 @@ pub fn validate_run_binding(
 }
 
 ///|
-#export_name("validateSamePrincipal")
 pub fn validate_same_principal(
   expected : MbtPrincipalFields,
   actual : MbtPrincipalFields,
@@ -611,7 +598,6 @@ fn delivery_authored_by(
 }
 
 ///|
-#export_name("deliveryWasAuthoredBy")
 pub fn delivery_was_authored_by(
   from_kind : String,
   from_instance_id : String,
@@ -631,7 +617,6 @@ pub fn delivery_was_authored_by(
 }
 
 ///|
-#export_name("planDocumentWindowRecipients")
 pub fn plan_document_window_recipients(
   input : MbtDocWindowRecipientsInput,
 ) -> FixedArray[String] {
@@ -693,7 +678,6 @@ pub fn plan_document_window_recipients(
 }
 
 ///|
-#export_name("planChannelMessageFanout")
 pub fn plan_channel_message_fanout(
   input : MbtFanoutPlanInput,
 ) -> FixedArray[MbtFanoutRecipientPlan] {
@@ -868,7 +852,6 @@ pub fn plan_channel_message_fanout(
 }
 
 ///|
-#export_name("normalizeMessageSenderJson")
 pub fn normalize_message_sender_json(raw_json : String) -> String? {
   let obj = match parse_json_obj(raw_json) {
     Some(m) => m
@@ -926,7 +909,6 @@ let inline_join_allowed_keys : FixedArray[String] = [
 ]
 
 ///|
-#export_name("parseInlineJoinChannelJson")
 pub fn parse_inline_join_channel_json(
   input : MbtInlineJoinParseInput,
 ) -> MbtInlineJoinParseResult {

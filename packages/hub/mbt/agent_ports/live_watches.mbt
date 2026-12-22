@@ -112,7 +112,6 @@ pub(all) struct MbtParsedLiveOutputFrame {
 }
 
 ///|
-#export_name("liveWatchesCreate")
 pub fn live_watches_create() -> LiveWatchesEngine {
   { channels: Map([]) }
 }
@@ -232,7 +231,6 @@ fn serialize_watches_for_storage(
 }
 
 ///|
-#export_name("liveWatchesHydrateJson")
 pub fn live_watches_hydrate_json(
   engine : LiveWatchesEngine,
   stored_json : String,
@@ -354,7 +352,6 @@ pub fn live_watches_hydrate_json(
 }
 
 ///|
-#export_name("liveWatchesGrant")
 pub fn live_watches_grant(
   engine : LiveWatchesEngine,
   input : MbtWatchGrantInput,
@@ -450,7 +447,6 @@ pub fn live_watches_grant(
 }
 
 ///|
-#export_name("liveWatchesHas")
 pub fn live_watches_has(
   engine : LiveWatchesEngine,
   channel_id : String,
@@ -468,7 +464,6 @@ pub fn live_watches_has(
 }
 
 ///|
-#export_name("liveWatchesCanWrite")
 pub fn live_watches_can_write(
   engine : LiveWatchesEngine,
   channel_id : String,
@@ -486,7 +481,6 @@ pub fn live_watches_can_write(
 }
 
 ///|
-#export_name("liveWatchesCanRenewLocally")
 pub fn live_watches_can_renew_locally(
   engine : LiveWatchesEngine,
   channel_id : String,
@@ -513,7 +507,6 @@ pub fn live_watches_can_renew_locally(
 }
 
 ///|
-#export_name("liveWatchesWatchers")
 pub fn live_watches_watchers(
   engine : LiveWatchesEngine,
   channel_id : String,
@@ -523,7 +516,6 @@ pub fn live_watches_watchers(
 }
 
 ///|
-#export_name("liveWatchesRemainingMs")
 pub fn live_watches_remaining_ms(
   engine : LiveWatchesEngine,
   channel_id : String,
@@ -545,7 +537,6 @@ pub fn live_watches_remaining_ms(
 }
 
 ///|
-#export_name("liveWatchesForgetSpace")
 pub fn live_watches_forget_space(
   engine : LiveWatchesEngine,
   space_id : String,
@@ -579,13 +570,11 @@ pub fn live_watches_forget_space(
 }
 
 ///|
-#export_name("boundedTextCheck")
 pub fn bounded_text_check(value : String, limit : Int) -> Bool {
   bounded_text_str(value, limit)
 }
 
 ///|
-#export_name("parseChannelLiveWatchJson")
 pub fn parse_channel_live_watch_json(
   raw_json : String,
 ) -> MbtParsedChannelLiveWatch {
@@ -639,7 +628,6 @@ fn parse_optional_bounded_id(
 }
 
 ///|
-#export_name("parseLiveOutputFrameJson")
 pub fn parse_live_output_frame_json(
   input : MbtLiveOutputFrameParseInput,
 ) -> MbtParsedLiveOutputFrame {

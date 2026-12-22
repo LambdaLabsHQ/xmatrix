@@ -11,7 +11,6 @@ const MAX_EDIT_BODY_BYTES : Int = 65536
 ///|
 /// Evaluates Channel & block access gates for `loadAuthorizedChannelBlockBundle`
 /// and `postgresReadCollaborativeChannelBlock`.
-#export_name("evaluateBlockAccessJson")
 pub fn evaluate_block_access_json(input_json : String) -> MbtAuthorityDecision {
   let inp = match parse_json_obj(input_json) {
     Some(m) => m
@@ -163,7 +162,6 @@ fn check_same_last_writer_map(
 /// Preflight validation for `prepareEditedCandidate`: validates `incomingBody`
 /// type & 64 KiB UTF-8 limit, enforces non-author streaming/co-edit gates,
 /// and determines `isOriginalAuthor` and `sameLastWriter`.
-#export_name("planEditCandidatePreflightJson")
 pub fn plan_edit_candidate_preflight_json(
   input_json : String,
 ) -> MbtAuthorityDecision {
@@ -270,7 +268,6 @@ pub fn plan_edit_candidate_preflight_json(
 ///|
 /// Plans `residual`, `appMetadata`, `recordBlockRevision`, and `editedBy` for
 /// `prepareEditedCandidate` once the merged body & `editStart` have been computed.
-#export_name("planEditMetadataAndResidualJson")
 pub fn plan_edit_metadata_and_residual_json(
   input_json : String,
 ) -> MbtAuthorityDecision {
@@ -427,7 +424,6 @@ pub fn plan_edit_metadata_and_residual_json(
 
 ///|
 /// Validates voice-transcript checkpoint edit guards and plans edit-dispatch flags.
-#export_name("planEditUpdateDispatchJson")
 pub fn plan_edit_update_dispatch_json(
   input_json : String,
 ) -> MbtAuthorityDecision {
@@ -529,7 +525,6 @@ pub fn plan_edit_update_dispatch_json(
 /// Validates and builds the `messages.mutateCollection(...)` parameters for
 /// `message-reaction`, `document-comment-annotation`, `message-annotation`,
 /// and `message-attachment`.
-#export_name("planCollectionMutationJson")
 pub fn plan_collection_mutation_json(
   family : String,
   actor_kind : String,
@@ -697,7 +692,6 @@ pub fn plan_collection_mutation_json(
 ///|
 /// Validates and normalizes `postgresMessageMove` (`move-message` /
 /// `revert-message-move`) inputs and digest payload.
-#export_name("planMessageMoveJson")
 pub fn plan_message_move_json(
   kind : String,
   channel_id : String,
@@ -773,7 +767,6 @@ pub fn plan_message_move_json(
 ///|
 /// Plans `prepareDocumentPatchOperations` targets: validates each `chunkId` as
 /// bounded `messageId` and maps `op.kind` to repository mutation family.
-#export_name("planDocumentPatchTargetsJson")
 pub fn plan_document_patch_targets_json(
   operations_json : String,
 ) -> MbtAuthorityDecision {
@@ -813,7 +806,6 @@ pub fn plan_document_patch_targets_json(
 
 ///|
 /// Validates and plans `postgresMessageUpdateWorkActivity` in-place updates.
-#export_name("planWorkActivityUpdateJson")
 pub fn plan_work_activity_update_json(
   candidate_message_kind : String,
   candidate_recalled : Bool,
@@ -888,7 +880,6 @@ pub fn plan_work_activity_update_json(
 
 ///|
 /// Validates and plans `postgresMessageUpdateSystemNotice` in-place updates.
-#export_name("planSystemNoticeUpdateJson")
 pub fn plan_system_notice_update_json(
   candidate_message_kind : String,
   candidate_recalled : Bool,
@@ -965,7 +956,6 @@ pub fn plan_system_notice_update_json(
 ///|
 /// Validates candidate ownership and builds merged metadata/residual for
 /// `postgresMessageUpdateAppFact`.
-#export_name("validateAppFactCandidate")
 pub fn validate_app_fact_candidate(
   is_xmatrix_author : Bool,
   expected_app_author_id : String,
@@ -999,7 +989,6 @@ pub fn validate_app_fact_candidate(
 
 ///|
 /// Extracts `{ targetInstanceId, requestKey }` for `questionnaireRoute`.
-#export_name("extractQuestionnaireRouteJson")
 pub fn extract_questionnaire_route_json(
   metadata_json : String,
   sender_snapshot_json : String,
@@ -1043,7 +1032,6 @@ pub fn extract_questionnaire_route_json(
 ///|
 /// Validates `postgresMessageRepairSenderSnapshots` request shape, identity
 /// prefix, repair count (1..64), and unique messageIds.
-#export_name("planSenderRepairRequestJson")
 pub fn plan_sender_repair_request_json(
   actor_kind : String,
   input_json : String,
@@ -1191,7 +1179,6 @@ fn repair_field_compatible(
 ///|
 /// Validates one sender-repair candidate against canonical message authority
 /// and existing snapshot identity facts, returning the repaired `senderSnapshot`.
-#export_name("validateSenderRepairCandidateJson")
 pub fn validate_sender_repair_candidate_json(
   candidate_sender_kind : String,
   candidate_sender_id : String,
@@ -1272,7 +1259,6 @@ pub fn validate_sender_repair_candidate_json(
 ///|
 /// Validates `postgresBlockUndo` preflight conditions and returns exact
 /// `MessageAuthorityError` codes/messages on conflict or unrestorable targets.
-#export_name("validateBlockUndoPreflight")
 pub fn validate_block_undo_preflight(
   block_id : String,
   revisions_enabled : Bool,

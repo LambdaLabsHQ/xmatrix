@@ -84,7 +84,6 @@ pub(all) struct OpenBundlePrefetchPlan {
 }
 
 ///|
-#export_name("planConversationPages")
 pub fn plan_conversation_pages(
   accessible_page_ids : FixedArray[String],
   link_page_ids : FixedArray[String],
@@ -133,7 +132,6 @@ pub fn plan_conversation_pages(
 }
 
 ///|
-#export_name("checkBracketedEditWindowMatch")
 pub fn check_bracketed_edit_window_match(
   prev_revision : Double,
   prev_ids : FixedArray[String],
@@ -152,7 +150,6 @@ pub fn check_bracketed_edit_window_match(
 }
 
 ///|
-#export_name("planOpenBundlePrefetch")
 pub fn plan_open_bundle_prefetch(
   edited_ids : FixedArray[String],
   accessible_tree_ids : FixedArray[String],
@@ -183,7 +180,6 @@ pub fn plan_open_bundle_prefetch(
 }
 
 ///|
-#export_name("validateHumanReadActor")
 pub fn validate_human_read_actor(
   principal_id : String,
   principal_label : String?,
@@ -223,7 +219,6 @@ pub fn validate_human_read_actor(
 }
 
 ///|
-#export_name("decidePageAccessQuery")
 pub fn decide_page_access_query(
   principal_kind : String,
   has_run_proof : Bool,
@@ -236,7 +231,6 @@ pub fn decide_page_access_query(
 }
 
 ///|
-#export_name("validatePageSearchQuery")
 pub fn validate_page_search_query(raw : String) -> String? {
   let q = trim_js(raw)
   if q.length() == 0 || q.length() > 200 {
@@ -247,7 +241,6 @@ pub fn validate_page_search_query(raw : String) -> String? {
 }
 
 ///|
-#export_name("mergeSearchCandidatesJson")
 pub fn merge_search_candidates_json(
   sql_rows_json : String,
   extra_rows_json : String,
@@ -286,7 +279,6 @@ pub fn merge_search_candidates_json(
 }
 
 ///|
-#export_name("filterNornTaggedBlockBodiesJson")
 pub fn filter_norn_tagged_block_bodies_json(
   sql_rows_json : String,
   extra_bodies_json : String,
@@ -323,7 +315,6 @@ pub fn filter_norn_tagged_block_bodies_json(
 }
 
 ///|
-#export_name("validatePageCreateAccess")
 pub fn validate_page_create_access(
   access_mode : String,
   has_parent : Bool,
@@ -353,7 +344,6 @@ pub fn validate_page_create_access(
 }
 
 ///|
-#export_name("planCommitEdit")
 pub fn plan_commit_edit(
   conversation_ids : FixedArray[String],
   block_ids : FixedArray[String],
@@ -422,7 +412,6 @@ pub fn plan_commit_edit(
 }
 
 ///|
-#export_name("planCommitStorageMode")
 pub fn plan_commit_storage_mode(
   is_suggestion : Bool,
   blocks_enabled : Bool,
@@ -487,7 +476,6 @@ pub fn plan_commit_storage_mode(
 }
 
 ///|
-#export_name("planCommitEditTrailEntriesJson")
 pub fn plan_commit_edit_trail_entries_json(
   space_id : String,
   page_id : String,
@@ -535,7 +523,6 @@ pub fn plan_commit_edit_trail_entries_json(
 }
 
 ///|
-#export_name("planPromoteRevision")
 pub fn plan_promote_revision(
   is_agent : Bool,
   agent_suggest_only : Bool,
@@ -575,7 +562,6 @@ pub fn plan_promote_revision(
 }
 
 ///|
-#export_name("collectBlameNamedRevisions")
 pub fn collect_blame_named_revisions(runs : FixedArray[Double]) -> FixedArray[String] {
   let seen : Map[String, Bool] = Map([])
   let out : Array[String] = []
@@ -592,7 +578,6 @@ pub fn collect_blame_named_revisions(runs : FixedArray[Double]) -> FixedArray[St
 }
 
 ///|
-#export_name("collectBlameConversationIds")
 pub fn collect_blame_conversation_ids(
   revisions_conv_ids_json : String,
   max_conversations : Int,
@@ -623,7 +608,6 @@ pub fn collect_blame_conversation_ids(
 }
 
 ///|
-#export_name("validatePageUpdateInput")
 pub fn validate_page_update_input(
   has_before : Bool,
   has_after : Bool,
@@ -698,7 +682,6 @@ pub fn validate_page_update_input(
 }
 
 ///|
-#export_name("checkPageMoveCycle")
 pub fn check_page_move_cycle(
   ancestor_ids : FixedArray[String],
   page_id : String,
@@ -724,7 +707,6 @@ pub fn check_page_move_cycle(
 }
 
 ///|
-#export_name("planPagePublishTransition")
 pub fn plan_page_publish_transition(
   gate_status : Int,
   row_exists : Bool,
