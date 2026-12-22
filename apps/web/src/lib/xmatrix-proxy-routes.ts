@@ -39,14 +39,9 @@ function makeTargetFn(routeId: number, methodName: string): RouteTarget {
   return (params, url, rest) => {
     const paramPairs = Object.entries(params).map(([key, value]) => ({ key, value }));
     const queryPairs: { key: string; value: string }[] = [];
-    url.searchParams.forEach((value, key) => {
-      queryPairs.push({ key, value });
-    });
+    url.searchParams.forEach((value, key) => queryPairs.push({ key, value }));
     const res = resolveXMatrixProxyTarget(routeId, methodName, paramPairs, queryPairs, url.search, rest);
-    if (!res.ok) {
-      return Response.json({ error: res.errorMessage }, { status: res.errorStatus });
-    }
-    return res.route;
+    return res.ok ? res.route : Response.json({ error: res.errorMessage }, { status: res.errorStatus });
   };
 }
 
@@ -62,40 +57,23 @@ function compileRouteSpec(pattern: string): RouteSpec {
   if (!meta) throw new Error(`Unknown xMatrix proxy route pattern: ${pattern}`);
   const methods: Partial<Record<Method, true | MethodConfig>> = {};
   for (const m of meta.methods) {
-    const name = m.methodName as Method;
-    const hasOpts =
-      m.hasBodyFlag ||
-      m.binaryBody ||
-      m.fixedBody !== undefined ||
-      m.requestHeaders.length > 0 ||
-      m.streamResponse ||
-      m.responseHeaders.length > 0 ||
-      m.skipAuthorization ||
-      m.hasMethodTarget;
-    if (!hasOpts) {
-      methods[name] = true;
-    } else {
-      const cfg: MethodConfig = {};
-      if (m.hasBodyFlag) cfg.body = m.bodyFlag;
-      if (m.binaryBody) cfg.binaryBody = true;
-      if (m.fixedBody !== undefined) cfg.fixedBody = m.fixedBody;
-      if (m.requestHeaders.length > 0) cfg.requestHeaders = [...m.requestHeaders];
-      if (m.streamResponse) cfg.streamResponse = true;
-      if (m.responseHeaders.length > 0) cfg.responseHeaders = [...m.responseHeaders];
-      if (m.skipAuthorization) cfg.skipAuthorization = true;
-      if (m.hasMethodTarget) cfg.target = makeTargetFn(meta.routeId, m.methodName);
-      methods[name] = cfg;
-    }
+    const cfg: MethodConfig = {
+      ...(m.hasBodyFlag ? { body: m.bodyFlag } : {}),
+      ...(m.binaryBody ? { binaryBody: true } : {}),
+      ...(m.fixedBody !== undefined ? { fixedBody: m.fixedBody } : {}),
+      ...(m.requestHeaders.length > 0 ? { requestHeaders: [...m.requestHeaders] } : {}),
+      ...(m.streamResponse ? { streamResponse: true } : {}),
+      ...(m.responseHeaders.length > 0 ? { responseHeaders: [...m.responseHeaders] } : {}),
+      ...(m.skipAuthorization ? { skipAuthorization: true } : {}),
+      ...(m.hasMethodTarget ? { target: makeTargetFn(meta.routeId, m.methodName) } : {}),
+    };
+    methods[m.methodName as Method] = Object.keys(cfg).length > 0 ? cfg : true;
   }
   const target: RouteTarget = ADMIN_PARAM_TARGETS[pattern]
     ?? (meta.hasStaticTarget ? meta.staticTarget : makeTargetFn(meta.routeId, ""));
-  if (meta.webOnly.length === 0) {
-    return [pattern, methods, target];
-  }
+  if (meta.webOnly.length === 0) return [pattern, methods, target];
   const webOnly: Partial<Record<Method, WebReason>> = {};
-  for (const entry of meta.webOnly) {
-    webOnly[entry.key as Method] = entry.value as WebReason;
-  }
+  for (const entry of meta.webOnly) webOnly[entry.key as Method] = entry.value as WebReason;
   return [pattern, methods, target, webOnly];
 }
 

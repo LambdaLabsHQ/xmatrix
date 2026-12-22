@@ -1,4 +1,6 @@
 import {
+  "xmatrix/web_mbt/component_engines",
+  "xmatrix/web_mbt/relay_and_lib_models",
   "xmatrix/web_mbt/cache_history_models",
   "xmatrix/web_mbt/dashboard_models",
   "xmatrix/web_mbt/editor_bridge_models",
