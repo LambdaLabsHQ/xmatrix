@@ -358,6 +358,7 @@ test("flow linked memory ownership, message memory embeds, memory activity, and 
     `很长的前置背景说明文字用来触发裁切，包含关联频道 ${ref} 与更多上下文 新值 后续还有很长的未改内容提到 ${ref} 以及其他未变更条款与验收细则说明。`,
   );
   const compacted = compactRichDiffDoc(longEntry.doc);
+  assert.equal(compactRichDiffDoc(longEntry.doc), compacted, "default compactRichDiffDoc memoizes by doc reference");
   assert.ok(compacted.elidedChars > 0);
   for (const n of flattenInline(compacted.doc)) {
     if (n.type === "text") assert.doesNotMatch(n.text, /channel:[0-9a-f]{1,8}$/u);
@@ -365,6 +366,8 @@ test("flow linked memory ownership, message memory embeds, memory activity, and 
   const [clipEntry] = pageRichDiffBlocks(
     "This is a fairly long introductory sentence explaining **setup** before `alpha`.\n",
     "This is a fairly long introductory sentence explaining **setup** before `beta`.\n");
+  const defaultClipped = clipRichDiffPreviewDoc(clipEntry.doc);
+  assert.equal(clipRichDiffPreviewDoc(clipEntry.doc), defaultClipped, "default clipRichDiffPreviewDoc memoizes by doc reference");
   assert.equal(flattenInline(clipRichDiffPreviewDoc(clipEntry.doc, 24))[0].text, "…");
   assert.equal(shouldFoldRemovedRichDiff({ kind: "removed", plainText: "会话与共写底座：".repeat(20) }), true);
   assert.equal(formatFoldedTextPreview("a  b\nc", 10), "a b c");

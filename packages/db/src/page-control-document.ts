@@ -25,7 +25,7 @@ import { queryRestrictedSubtreePageIds, syncPagePublicationRoute } from "./page-
 import { deriveChangedBlocksForWrite, keepSectionChanges, readRevisionBodies, walkSectionChanges, type SectionRevisionRow } from "./page-section-changes.js";
 import { baseRevisionForChange, buildPageRecentChangeEntries, clampRecentChangesLimit } from "./page-recent-changes.js";
 import { keepBlames, walkBlame, type BlameRevisionRow } from "./page-blame.js";
-import type { BlockEvaluationTraceRecord, PageAuthor, PageBlame, PageBlockAwareness, PageCursorTrailEntry, PageCursorTrailScope, PageCursorTrailVerb, PageDocument, PageEditCursorAnchor, PageLatestResult, PageLink, PageMessageEdit, PageRecentChange, PageRecentChangesFeed, PageResultKind, PageRevision, PageRevisionMoment, PageSearchHit, PageSummary } from "@xmatrix/protocol";
+import type { PageAuthor, PageBlame, PageBlockAwareness, PageCursorTrailEntry, PageCursorTrailScope, PageCursorTrailVerb, PageDocument, PageEditCursorAnchor, PageLatestResult, PageLink, PageMessageEdit, PageRecentChange, PageRecentChangesFeed, PageResultKind, PageRevision, PageRevisionMoment, PageSearchHit, PageSummary } from "@xmatrix/protocol";
 import { insertPageCursorTrailInTx, listConversationCursorTrailCandidatePageIdsInTx, listConversationCursorTrailInTx, type InsertPageCursorTrailInput } from "./page-cursor-trail.js";
 import { activeSpaceContext } from "./active-space.js";
 import { reanchorPageCommentsInTx } from "./page-comments.js";
@@ -416,7 +416,7 @@ export class PostgresPageDocumentRepository extends PostgresPageRepositoryCore {
     entries: PageCursorTrailEntry[];
     links: PageLink[];
     memberRole?: string | null;
-    evaluationTraces?: BlockEvaluationTraceRecord[];
+    hasEvaluationTraces?: boolean;
     crossSpaceReadNotices?: CrossSpaceReadNoticeSeed[];
     hasPendingActionRequests?: boolean;
   }> {
