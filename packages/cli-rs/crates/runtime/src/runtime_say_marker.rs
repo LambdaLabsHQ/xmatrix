@@ -72,7 +72,7 @@ pub(crate) enum SayEvent {
 #[derive(Debug, Clone, PartialEq, Eq)]
 enum ActiveMarker {
     Say,
-    Doc,
+    Doc { is_patch: bool },
     Status(String),
     InvalidDoc { header: String, reason: String },
 }
@@ -81,7 +81,7 @@ impl ActiveMarker {
     fn close_tag(&self) -> &'static str {
         match self {
             ActiveMarker::Say => CLOSE,
-            ActiveMarker::Doc | ActiveMarker::InvalidDoc { .. } => DOC_CLOSE,
+            ActiveMarker::Doc { .. } | ActiveMarker::InvalidDoc { .. } => DOC_CLOSE,
             ActiveMarker::Status(_) => STATUS_CLOSE,
         }
     }
@@ -158,7 +158,7 @@ impl SayParser {
                 Scan::Text(len) => {
                     let slice = &rest[..len];
                     match self.active.as_mut() {
-                        Some(ActiveMarker::Say | ActiveMarker::Doc) => {
+                        Some(ActiveMarker::Say | ActiveMarker::Doc { .. }) => {
                             push_text(&mut events, true, slice);
                         }
                         Some(ActiveMarker::Status(buf)) => {
@@ -244,6 +244,18 @@ impl SayParser {
                             OpenMarker::Partial if !ended => return Scan::Hold,
                             OpenMarker::Partial | OpenMarker::No => {}
                         }
+                    } else if matches!(
+                        active,
+                        ActiveMarker::Say | ActiveMarker::Doc { is_patch: false }
+                    ) {
+                        match open_marker(rest) {
+                            OpenMarker::Whole(ActiveMarker::Doc { .. }, Some(_), _)
+                            | OpenMarker::Action(..) => {
+                                return Scan::Close(0);
+                            }
+                            OpenMarker::Partial if !ended => return Scan::Hold,
+                            OpenMarker::Partial | OpenMarker::No | OpenMarker::Whole(..) => {}
+                        }
                     }
                 } else {
                     match open_marker(rest) {
@@ -258,8 +270,10 @@ impl SayParser {
                 self.past_line_start = true;
                 Scan::Text(MARK_START.len_utf8())
             }
-            '<' if matches!(self.active, Some(ActiveMarker::Say | ActiveMarker::Doc))
-                && self.code == Code::None =>
+            '<' if matches!(
+                self.active,
+                Some(ActiveMarker::Say | ActiveMarker::Doc { .. })
+            ) && self.code == Code::None =>
             {
                 if let Some(sentinel) = GOAL_SENTINELS.iter().find(|s| rest.starts_with(**s)) {
                     return Scan::Skip(sentinel.len());
@@ -278,8 +292,10 @@ impl SayParser {
             _ => {
                 self.past_line_start = true;
                 let tail = &rest[first.len_utf8()..];
-                let plain = if matches!(self.active, Some(ActiveMarker::Say | ActiveMarker::Doc))
-                    && self.code == Code::None
+                let plain = if matches!(
+                    self.active,
+                    Some(ActiveMarker::Say | ActiveMarker::Doc { .. })
+                ) && self.code == Code::None
                 {
                     tail.find(['\n', '`', '~', MARK_START, '<'])
                 } else {
@@ -308,7 +324,7 @@ impl Code {
 
 fn finish_active_marker(active: Option<ActiveMarker>, closed: bool, events: &mut Vec<SayEvent>) {
     match active {
-        Some(ActiveMarker::Say | ActiveMarker::Doc) => {
+        Some(ActiveMarker::Say | ActiveMarker::Doc { .. }) => {
             events.push(if closed {
                 SayEvent::ReplyClosed
             } else {
@@ -424,7 +440,8 @@ fn doc_header(inner: &str) -> Option<(ActiveMarker, Option<SayAttrs>)> {
             None,
         ));
     }
-    Some((ActiveMarker::Doc, Some(attrs)))
+    let is_patch = attrs.patch.is_some();
+    Some((ActiveMarker::Doc { is_patch }, Some(attrs)))
 }
 
 /// Unified header attribute scanner for quoted and whitespace-delimited tokens.
@@ -2386,5 +2403,123 @@ mod tests {
             );
             assert!(prompt.contains(verb), "{verb}");
         }
+    }
+
+    #[test]
+    fn nested_valid_doc_block_auto_closes_outer_prose_without_breaking_code_or_patch() {
+        let ask_ctrl = MarkedControl::Question(MarkedQuestion {
+            verb: QuestionVerb::Ask,
+            who: "@Daniel".into(),
+            options: Vec::new(),
+            header: Some("这笔 $8 是哪张卡付的".into()),
+            multiple: false,
+            allow_other: false,
+            suggestions: Vec::new(),
+            by: None,
+            otherwise: None,
+        });
+        let outer_after = SayAttrs {
+            after: Some("#61".into()),
+            final_reply: true,
+            ..Default::default()
+        };
+
+        // Nested with two closing tags (inner + outer): outer prose closes cleanly,
+        // inner ask control opens & closes cleanly, extra trailing `⟦/doc⟧` stays local.
+        assert_however_cut(
+            "⟦doc after:#61 final⟧表单已打开。\n\n⟦doc ask @Daniel header:\"这笔 $8 是哪张卡付的\"⟧请回复后 4 位。⟦/doc⟧\n⟦/doc⟧",
+            &[
+                opened(outer_after.clone()),
+                reply("表单已打开。\n\n"),
+                ReplyClosed,
+                ctrl(ask_ctrl.clone()),
+                reply("请回复后 4 位。"),
+                ReplyClosed,
+                local("\n⟦/doc⟧"),
+            ],
+        );
+
+        // Nested with one closing tag (model forgot outer `⟦/doc⟧`): both blocks commit cleanly.
+        assert_however_cut(
+            "⟦doc after:#61 final⟧表单已打开。\n\n⟦doc ask @Daniel header:\"这笔 $8 是哪张卡付的\"⟧请回复后 4 位。⟦/doc⟧",
+            &[
+                opened(outer_after.clone()),
+                reply("表单已打开。\n\n"),
+                ReplyClosed,
+                ctrl(ask_ctrl.clone()),
+                reply("请回复后 4 位。"),
+                ReplyClosed,
+            ],
+        );
+
+        // Unclosed nested control at EOF: outer prose closes cleanly; unclosed inner control aborts.
+        assert_however_cut(
+            "⟦doc after:#61 final⟧表单已打开。\n\n⟦doc ask @Daniel header:\"这笔 $8 是哪张卡付的\"⟧未闭合",
+            &[
+                opened(outer_after.clone()),
+                reply("表单已打开。\n\n"),
+                ReplyClosed,
+                ctrl(ask_ctrl),
+                reply("未闭合"),
+                ReplyUnclosed,
+            ],
+        );
+
+        // Sibling prose blocks where the first omitted `⟦/doc⟧`.
+        assert_however_cut(
+            "⟦doc under:#1⟧Part 1\n⟦doc under:#2 final⟧Part 2⟦/doc⟧",
+            &[
+                opened(SayAttrs {
+                    under: Some("#1".into()),
+                    ..Default::default()
+                }),
+                reply("Part 1\n"),
+                ReplyClosed,
+                opened(SayAttrs {
+                    under: Some("#2".into()),
+                    final_reply: true,
+                    ..Default::default()
+                }),
+                reply("Part 2"),
+                ReplyClosed,
+            ],
+        );
+
+        // Quoted markers in inline code or fenced blocks remain literal text inside the outer block.
+        assert_however_cut(
+            "⟦doc after:#61 final⟧Use `⟦doc ask @Daniel⟧q⟦/doc⟧` or:\n```md\n⟦doc ask @Daniel⟧q⟦/doc⟧\n```\nDone.⟦/doc⟧",
+            &[
+                opened(outer_after.clone()),
+                reply(
+                    "Use `⟦doc ask @Daniel⟧q⟦/doc⟧` or:\n```md\n⟦doc ask @Daniel⟧q⟦/doc⟧\n```\nDone.",
+                ),
+                ReplyClosed,
+            ],
+        );
+
+        // Unquoted invalid/placeholder `⟦doc⟧` or `⟦doc <target> …⟧` stays literal prose.
+        assert_however_cut(
+            "⟦doc after:#61 final⟧Never emit bare ⟦doc⟧ or ⟦doc <target> …⟧.⟦/doc⟧",
+            &[
+                opened(outer_after),
+                reply("Never emit bare ⟦doc⟧ or ⟦doc <target> …⟧."),
+                ReplyClosed,
+            ],
+        );
+
+        // `patch:` hunks may literally match/replace leaked `⟦doc …⟧` text without splitting.
+        let patch_body = "<<<\n⟦doc ask @Daniel header:\"x\"⟧old\n===\nfixed\n>>>";
+        assert_however_cut(
+            &format!("⟦doc patch:#63 final⟧{patch_body}⟦/doc⟧"),
+            &[
+                opened(SayAttrs {
+                    patch: Some("#63".into()),
+                    final_reply: true,
+                    ..Default::default()
+                }),
+                reply(patch_body),
+                ReplyClosed,
+            ],
+        );
     }
 }

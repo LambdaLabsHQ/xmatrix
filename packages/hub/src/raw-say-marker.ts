@@ -1,16 +1,27 @@
+import { CHANNEL_CONTROL_CONTRACT } from "@xmatrix/protocol";
+
+const DOC_CONTROL_VERBS = CHANNEL_CONTROL_CONTRACT.markedDocControlVerbs.allowed
+  .map((verb) => verb.replace(/[.*+?^${}()|[\]\\]/gu, "\\$&"))
+  .join("|");
+const UNPAIRED_DOC_CONTROL_OR_TARGET_RE = new RegExp(
+  `⟦doc[ \\t]+(?:(?:${DOC_CONTROL_VERBS})(?:[ \\t:]|⟧)|(?:edit|patch|under|after|reply):\\S+|append(?:[ \\t]|⟧))[^\\n⟦⟧]*⟧`,
+  "u",
+);
+
 /**
- * Detects an unescaped top-level `⟦say …⟧ … ⟦/say⟧`, `⟦doc …⟧ … ⟦/doc⟧`, or
- * `⟦status⟧ … ⟦/status⟧` marker block outside inline code spans and fenced
- * code blocks.
+ * Detects an unescaped top-level `⟦say …⟧ … ⟦/say⟧`, `⟦doc …⟧ … ⟦/doc⟧`,
+ * `⟦status⟧ … ⟦/status⟧`, or unpaired valid `⟦doc <target|control> …⟧`
+ * marker outside inline code spans and fenced code blocks.
  *
  * A marker-capable runtime strips reply/doc/status markers before posting to
- * the Hub, so any Agent message arriving with raw top-level open+close tags is
- * an unstripped marker leak.
+ * the Hub, so any Agent message arriving with raw top-level markers (including
+ * a nested `⟦doc ask|confirm|choose …⟧` whose closing `⟦/doc⟧` was consumed by
+ * an outer block on an older CLI) is an unstripped marker leak.
  */
 export function containsRawSayMarker(body: string | undefined): boolean {
   if (!body || !body.includes("⟦")) return false;
   const mayHaveSay = body.includes("⟦say") && body.includes("⟦/say⟧");
-  const mayHaveDoc = body.includes("⟦doc") && body.includes("⟦/doc⟧");
+  const mayHaveDoc = body.includes("⟦doc");
   const mayHaveStatus = body.includes("⟦status") && body.includes("⟦/status⟧");
   if (!mayHaveSay && !mayHaveDoc && !mayHaveStatus) return false;
   let fenceChar = "";
@@ -56,6 +67,7 @@ export function containsRawSayMarker(body: string | undefined): boolean {
       plain += line[i]!;
       i += 1;
     }
+    if (UNPAIRED_DOC_CONTROL_OR_TARGET_RE.test(plain)) return true;
     if (/⟦say(?:[ \t][^\n⟦⟧]*|)?⟧/u.test(plain)) hasSayOpen = true;
     if (plain.includes("⟦/say⟧")) hasSayClose = true;
     if (/⟦doc(?:[ \t][^\n⟦⟧]*|)?⟧/u.test(plain)) hasDocOpen = true;
