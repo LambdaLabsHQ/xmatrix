@@ -11,12 +11,14 @@ use super::cli::{self, CliVersion};
 use super::grant::{GrantedRead, SignInReadGrant};
 use super::windows::{percent_window, used_limit_window};
 use crate::fields::{first_f64, first_string};
-use crate::host::{home_dir_path, provider_client};
+use crate::host::{home_dir_path, loopback_client};
 use crate::usage::{LlmQuotaUsage, LlmUsage};
 
 pub const MIN_USAGE_LIMITS_CLI_VERSION: CliVersion = (2, 2, 0);
 const OPENCODE_GO_USAGE_URL: &str = "https://opencode.ai/zen/go/v1/usage";
-const OPENCODE_USAGE_TIMEOUT: Duration = Duration::from_millis(4_500);
+/// Covers spawning `opencode serve`, waiting for the listening address, and
+/// reading `/api/experimental/usage/limits` (matching `PROBE_TARGET_BUDGET`).
+const OPENCODE_USAGE_TIMEOUT: Duration = Duration::from_secs(15);
 const USAGE_LIMITS_PATH: &str = "/api/experimental/usage/limits";
 const SERVER_USER: &str = "opencode";
 const MAX_SERVE_STDOUT_BYTES: u64 = 64 * 1024;
@@ -318,7 +320,19 @@ async fn read_opencode_usage_limits(
 
 fn resolve_opencode_program() -> Option<PathBuf> {
     let fallbacks: Vec<PathBuf> = home_dir_path()
-        .map(|h| vec![h.join(".opencode/bin/opencode")])
+        .map(|h| {
+            #[cfg(windows)]
+            {
+                vec![
+                    h.join(".opencode/bin/opencode.exe"),
+                    h.join(".opencode/bin/opencode"),
+                ]
+            }
+            #[cfg(not(windows))]
+            {
+                vec![h.join(".opencode/bin/opencode")]
+            }
+        })
         .unwrap_or_default();
     cli::resolve_program("opencode", &fallbacks)
 }
@@ -343,6 +357,10 @@ fn opencode_serve_command(
     command
         .args(["serve", "--hostname", "127.0.0.1", "--port", "0"])
         .env("OPENCODE_SERVER_PASSWORD", password)
+        // A short-lived quota probe never watches workspace files; disabling
+        // the watcher avoids Linux inotify EMFILE stalls and home-dir scans.
+        .env("OPENCODE_FILEWATCHER_DISABLE", "1")
+        .env("OPENCODE_DISABLE_FILEWATCHER", "1")
         .stderr(std::process::Stdio::null());
     command
 }
@@ -378,7 +396,7 @@ async fn ask_opencode_serve(
                 break url;
             }
         };
-        let response = provider_client()
+        let response = loopback_client()
             .get(format!("{url}{USAGE_LIMITS_PATH}"))
             .basic_auth(SERVER_USER, Some(&password))
             .header(reqwest::header::ACCEPT, "application/json")
@@ -545,11 +563,15 @@ mod tests {
             .map(|a| a.to_string_lossy().into_owned())
             .collect();
         assert_eq!(args, ["serve", "--hostname", "127.0.0.1", "--port", "0"]);
-        let has_pw = cmd
-            .as_std()
-            .get_envs()
-            .any(|(k, v)| k == "OPENCODE_SERVER_PASSWORD" && v == Some(pw.as_ref()));
-        assert!(has_pw);
+        let has_env = |key: &str, expected: &str| {
+            cmd.as_std()
+                .get_envs()
+                .any(|(k, v)| k == key && v == Some(expected.as_ref()))
+        };
+        assert!(has_env("OPENCODE_SERVER_PASSWORD", &pw));
+        assert!(has_env("OPENCODE_FILEWATCHER_DISABLE", "1"));
+        assert!(has_env("OPENCODE_DISABLE_FILEWATCHER", "1"));
+        assert_eq!(OPENCODE_USAGE_TIMEOUT, Duration::from_secs(15));
 
         let key = json!({ "opencode-go": { "type": "api", "key": "k" } });
         let tok = json!({ "opencode-go": { "type": "oauth", "access": "t", "expires": 2_000 } });
