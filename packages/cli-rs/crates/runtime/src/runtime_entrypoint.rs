@@ -58,6 +58,7 @@ async fn run_main() {
         error.exit();
     }
     let result = crate::run(cli).await;
+    crate::runtime_first_doc_gate::cleanup_process_gate();
 
     if let Err(e) = result {
         std::eprintln!("{} {e}", "error:".red().bold());

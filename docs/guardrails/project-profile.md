@@ -471,6 +471,9 @@ ACP, stream and headless adapters. Channel notices retain credential-redacted
 HTTP, upstream, WebSocket and process evidence when exposed, and explicitly mark
 missing HTTP evidence. A later message from that Agent settles the card. See
 [Agent turn failures](../operations/agent-turn-failures.md).
+The [first visible reply](../performance/agent-launch.md#first-visible-reply)
+uses session-local tool hooks where available, with no automatic publication
+of bare text or changes to a user's hook trust.
 The CLI [negotiates mid-turn steering](../architecture/harness-parameters.md#acp-mid-turn-steering)
 per ACP connection and queues explicitly refused user input for the next turn.
 On Linux, [OpenCode ACP launches](../performance/agent-launch.md#opencode-stalls-after-acp-initialization)

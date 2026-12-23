@@ -219,36 +219,50 @@ pub(crate) async fn run_claude_stream_turn(
             .await
         };
 
-        turn_completed = matches!(&outcome.status, ClaudeTurnStatus::Completed);
-        execution_state = match &outcome.status {
-            ClaudeTurnStatus::Completed => "completed",
-            ClaudeTurnStatus::Failed => "failed",
-            ClaudeTurnStatus::TransportFailed => "unknown",
-            ClaudeTurnStatus::Interrupted => "interrupted",
+        let gate_exhausted =
+            crate::runtime_first_doc_gate::exhausted_failure_detail("Claude", Some(&channel_id));
+        turn_completed =
+            matches!(&outcome.status, ClaudeTurnStatus::Completed) && gate_exhausted.is_none();
+        execution_state = if gate_exhausted.is_some() {
+            "failed"
+        } else {
+            match &outcome.status {
+                ClaudeTurnStatus::Completed => "completed",
+                ClaudeTurnStatus::Failed => "failed",
+                ClaudeTurnStatus::TransportFailed => "unknown",
+                ClaudeTurnStatus::Interrupted => "interrupted",
+            }
         };
         // This wrapper interrupted the turn because a newer channel message
         // superseded it; that message is the next turn. It closes as cancelled,
         // not failed: the channel gets no "could not complete" notice, and
         // Claude's abort diagnostics are not an error message.
-        turn_interrupted = matches!(&outcome.status, ClaudeTurnStatus::Interrupted);
+        turn_interrupted =
+            matches!(&outcome.status, ClaudeTurnStatus::Interrupted) && gate_exhausted.is_none();
         session.previous_turn_interrupted |= turn_interrupted;
         session.last_turn_interrupted = turn_interrupted;
-        let (step_body, turn_usage) = match outcome.status {
-            ClaudeTurnStatus::Completed if !outcome.answer.trim().is_empty() => {
-                (outcome.answer, outcome.usage)
+        let (step_body, turn_usage) = if let Some(detail) = gate_exhausted {
+            (detail, outcome.usage)
+        } else {
+            match outcome.status {
+                ClaudeTurnStatus::Completed if !outcome.answer.trim().is_empty() => {
+                    (outcome.answer, outcome.usage)
+                }
+                ClaudeTurnStatus::Completed if allow_empty_completion => {
+                    (String::new(), outcome.usage)
+                }
+                ClaudeTurnStatus::Completed => (
+                    "Claude returned an empty response.".to_string(),
+                    outcome.usage,
+                ),
+                // The persistent process died mid-turn; `answer` already carries a
+                // human-readable explanation (interrupted / indeterminate). Surface it
+                // verbatim — the session resumes from the saved id on the next turn.
+                ClaudeTurnStatus::Failed | ClaudeTurnStatus::TransportFailed => {
+                    (outcome.answer, outcome.usage)
+                }
+                ClaudeTurnStatus::Interrupted => (String::new(), outcome.usage),
             }
-            ClaudeTurnStatus::Completed if allow_empty_completion => (String::new(), outcome.usage),
-            ClaudeTurnStatus::Completed => (
-                "Claude returned an empty response.".to_string(),
-                outcome.usage,
-            ),
-            // The persistent process died mid-turn; `answer` already carries a
-            // human-readable explanation (interrupted / indeterminate). Surface it
-            // verbatim — the session resumes from the saved id on the next turn.
-            ClaudeTurnStatus::Failed | ClaudeTurnStatus::TransportFailed => {
-                (outcome.answer, outcome.usage)
-            }
-            ClaudeTurnStatus::Interrupted => (String::new(), outcome.usage),
         };
         body = step_body;
         latest_usage = merge_llm_usage(latest_usage, turn_usage);

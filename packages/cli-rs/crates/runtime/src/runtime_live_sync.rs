@@ -117,6 +117,7 @@ impl UnmarkedTurnSummary {
 pub(crate) struct LiveSyncWatchdog {
     active: bool,
     turn_started_at: Option<Instant>,
+    human_first_reply: bool,
     last_channel_say_at: Option<Instant>,
     channel_say_count: usize,
     had_prior_doc_in_execution: bool,
@@ -159,6 +160,10 @@ impl LiveSyncWatchdog {
             had_prior_doc_in_execution: true,
             ..Self::default()
         };
+    }
+
+    pub(crate) fn expect_first_reply(&mut self) {
+        self.human_first_reply = true;
     }
 
     fn has_channel_doc(&self) -> bool {
@@ -281,6 +286,24 @@ impl LiveSyncWatchdog {
         {
             return None;
         }
+        // A native pre-tool check may be unavailable or untrusted. For a
+        // human request use the first eligible live-sync tick after a tool.
+        if self.human_first_reply
+            && self.prose_doc_count == 0
+            && !self.had_prior_doc_in_execution
+            && !self.yielded_in_turn
+            && self.nudges_sent == 0
+            && self.tools_since_say > 0
+            && self.turn_started_at.is_some_and(|start| {
+                now.saturating_duration_since(start) >= LIVE_SYNC_CHECK_INTERVAL
+            })
+        {
+            self.record_nudge(now);
+            return Some(
+                "[xMatrix live-sync] The reader has no public reply yet. For a complete request, close a targeted `⟦doc …⟧…⟦/doc⟧` now with an answer or the specific check you are making. Keep inline replies in their comment. Skip drafts, duplicates and background events."
+                    .to_owned(),
+            );
+        }
         if bare_narration_due {
             self.record_nudge(now);
             return Some(
@@ -327,6 +350,30 @@ impl LiveSyncWatchdog {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn first_human_tool_gets_one_early_reminder_unless_prose_is_in_flight() {
+        let now = Instant::now();
+        let tick = now + LIVE_SYNC_CHECK_INTERVAL;
+        let mut w = LiveSyncWatchdog::default();
+        w.on_turn_started(now);
+        w.expect_first_reply();
+        assert!(w.take_nudge(tick, false, true).is_none());
+        w.on_tool();
+        assert!(w.take_nudge(now, false, true).is_none());
+        assert!(w.take_nudge(tick, true, true).is_none());
+        assert!(w.take_nudge(tick, false, false).is_none());
+        assert!(w.take_nudge(tick, false, true).unwrap().contains("public reply"));
+        w.on_tool();
+        assert!(w.take_nudge(tick + LIVE_SYNC_CHECK_INTERVAL, false, true).is_none());
+        w.on_turn_started(now);
+        w.on_tool();
+        assert!(w.take_nudge(tick, false, true).is_none());
+        w.expect_first_reply();
+        w.on_channel_say(now, false, true, false);
+        w.on_tool();
+        assert!(w.take_nudge(tick, false, true).is_none());
+    }
 
     #[test]
     fn nudge_thresholds_bare_narration_cooldown_caps_and_external_steer() {
