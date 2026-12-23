@@ -101,7 +101,7 @@ export function mountLiveBlockView(bindings: LiveBlockBindings, session: LiveBlo
   const {
     history, initialDoc, initialOpenBody, host, imeGuard, scheduleAutoCommit, isImeBusy, writeLoop, commitIfDirty,
     currentMarkdown, insertStagedAppendAtEnd, clearTimers, emitDraft, isPersistentEdit, settlePersistentIdle,
-    releaseBoundOwnership, landedMarkdown, dropPendingCommands, cancelAndRevertIfBuffered, escapeEditing,
+    releaseBoundOwnership, commandMarkdown, dropPendingCommands, cancelAndRevertIfBuffered, escapeEditing,
     landBaseline, canPublishDraft, ensureStagedAppendAnchor, attachActiveWindowListeners, ensureKeepaliveTimer,
     isInsideEditorSurface, scheduleBlurCommit,
   } = session;
@@ -356,7 +356,7 @@ export function mountLiveBlockView(bindings: LiveBlockBindings, session: LiveBlo
   let decoCache: { doc: DocNode; inputs: MentionDecorationInputs; landed: string; invocationScopeKey: string; revealedMask: string; commands: LiveBlockCommandState; invocationSpans: readonly LiveBlockInvocationSpan[]; set: DecorationSet } | null = null;
 
   const commandStateOf = (state: EditorState): LiveBlockCommandState => {
-    const landed = landedMarkdown();
+    const landed = commandMarkdown();
     return decoCache && decoCache.doc === state.doc && decoCache.landed === landed ? decoCache.commands : liveBlockCommandState(landed, editableMarkdownOf(state.doc));
   };
   const caretLineOf = (state: EditorState) => {
@@ -365,7 +365,7 @@ export function mountLiveBlockView(bindings: LiveBlockBindings, session: LiveBlo
   };
 
   const mentionDecorations = (state: EditorState): DecorationSet => {
-    const inputs = decorationInputsRef.current; const landed = landedMarkdown();
+    const inputs = decorationInputsRef.current; const landed = commandMarkdown();
     const editable = viewRef.current ? viewRef.current.editable : true; const docText = editableMarkdownOf(state.doc);
     const effectiveScope = /[@＠]/u.test(docText)
       ? (invocationScopeRef.current ?? (localLandedAtRef.current ? buildMentionReadMessageScope({ displayBody: docText, localLandedAt: localLandedAtRef.current }) : null)) : null;
@@ -820,6 +820,7 @@ export function mountLiveBlockView(bindings: LiveBlockBindings, session: LiveBlo
           updateMentionMenu(this); return;
         }
         if (plan.route === "idle_refresh") return;
+        session.onLocalChange(nextState.doc, nextMd);
         session.hasUserDocChange = true; session.lastUserInputAt = Date.now();
         if (session.deferComposingDraft(this, composingMentions.getState(nextState) ? before : undefined)) return;
         if (plan.notify_user_engaged) propsRef.current.onUserInputEngaged?.();
@@ -999,9 +1000,9 @@ export function mountLiveBlockView(bindings: LiveBlockBindings, session: LiveBlo
         return;
       }
       if (event.type === "flush_confirmed") {
-        const plan = viewPlanCrdtFlushConfirmed(event.opId, session.inlineFlushId ?? "", session.inFlightFlushMd !== null, session.hasUserDocChange);
+        const plan = viewPlanCrdtFlushConfirmed(event.opId, session.inlineFlushId ?? "", session.hasInFlightFlush, session.hasUserDocChange);
         if (plan.matches_inline) {
-          if (plan.land_in_flight && session.inFlightFlushMd !== null) { landBaseline(session.inFlightFlushMd); session.inFlightFlushMd = null; }
+          if (plan.land_in_flight) session.settleFlush(true);
           retryCommitRef.current = null; setCommitError((cur) => (cur?.flushId === event.opId ? null : cur));
         }
         if (plan.schedule_auto_commit) scheduleAutoCommit();
@@ -1010,7 +1011,7 @@ export function mountLiveBlockView(bindings: LiveBlockBindings, session: LiveBlo
       if (event.type === "error") {
         const plan = viewPlanCrdtErrorEvent(Boolean(event.opId), event.opId ?? "", session.inlineFlushId ?? "", session.crdtAttached, session.hasUserDocChange);
         if (plan.ignore) return;
-        session.inFlightFlushMd = null;
+        session.settleFlush(false);
         if (plan.set_fallback) { session.crdtFallback = true; view.dom.dataset.liveBlockCrdt = "fallback"; if (plan.schedule_auto_commit) scheduleAutoCommit(); }
         else if (plan.set_retryable_error) {
           session.hasUserDocChange = true;

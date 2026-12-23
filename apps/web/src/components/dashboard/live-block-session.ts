@@ -1,7 +1,7 @@
 "use client";
 
 import type { Node as DocNode } from "prosemirror-model";
-import { hasTrailingIncompleteTrigger, liveInsertAcceptsDraftChange, liveInsertCommitResolvedAction, liveInsertPostCommitAction, liveInsertUnmountFlushAction, liveMediaShouldClearEditorBuffer } from "@xmatrix/core-mbt";
+import { hasTrailingIncompleteTrigger, liveInsertAcceptsDraftChange, liveInsertCommitResolvedAction, liveInsertPostCommitAction, liveInsertUnmountFlushAction, liveMediaShouldClearEditorBuffer, trimTrailingNewlines } from "@xmatrix/core-mbt";
 import { channelPresenceInstances, parseBoundCollaboratorDeclarations, writtenBlockCommands, landedCommandProjection, resolveBlockFlushPlan, shouldBufferCollaborationDeclarationEdit, type LiveBlockDraftInput, type ChannelAttachment } from "@xmatrix/protocol";
 import { Selection, TextSelection, type EditorState } from "prosemirror-state";
 import { EditorView } from "prosemirror-view";
@@ -87,23 +87,45 @@ function openLiveBlockSession(bindings: LiveBlockBindings) {
   let composingDraft = false;
   let openingCommitNeedsRetry = false;
   let failedDoc: DocNode | undefined;
-  let pendingConfirmation: { binding: DocumentEditorBinding; doc: DocNode; landed: string; closeAfter: boolean } | null = null;
+  // A confirmation belongs to this editor. Its display can advance before
+  // the write, but autosave and resume must still compare against the baseline.
+  let pendingConfirmation: {
+    body: string; at: string; doc: DocNode; landed: string;
+    // A null binding waits for the preceding write in the serial queue.
+    binding: DocumentEditorBinding | null; closeAfter: boolean;
+  } | null = null;
+  let inFlightFlush: { body: string; at?: string } | null = null;
+  let landedAt: string | undefined;
   let view: EditorView;
   let scheduleCrdtAttach: () => void;
   let updateMentionMenu: (active: EditorView) => void;
 
   const landedMarkdown = (): string => (propsRef.current.mode === "edit" || session.boundBlockId !== null || committedOnce ? session.baselineMarkdown : "");
-  const syncLandedDraft = () => setLandedDraft(landedMarkdown());
-  const landBaseline = (next: string, targetView?: EditorView) => {
-    session.baselineMarkdown = next;
-    syncLandedDraft();
-    if (commandRefreshQueued) return;
+  const commandMarkdown = (): string => pendingConfirmation?.body ?? (inFlightFlush?.at ? inFlightFlush.body : landedMarkdown());
+  const syncLandedDraft = (targetView?: EditorView) => {
+    const at = pendingConfirmation?.at ?? inFlightFlush?.at ?? landedAt;
+    localLandedAtRef.current = at;
+    setLocalLandedAt(at);
+    setLandedDraft(commandMarkdown());
+    if (commandRefreshQueued || (!targetView && !viewRef.current)) return;
     commandRefreshQueued = true;
     queueMicrotask(() => {
       commandRefreshQueued = false;
       const cv = targetView ?? viewRef.current;
       if (cv && !cv.isDestroyed) cv.setProps({});
     });
+  };
+  const landBaseline = (next: string, targetView?: EditorView) => {
+    session.baselineMarkdown = next;
+    syncLandedDraft(targetView);
+  };
+  const settleFlush = (confirmed: boolean) => {
+    const sent = inFlightFlush;
+    inFlightFlush = null;
+    if (confirmed && sent) {
+      landedAt = sent.at ?? landedAt;
+      landBaseline(sent.body);
+    } else syncLandedDraft();
   };
   const canPublishDraft = () => liveInsertAcceptsDraftChange(session.dismissed, session.boundBlockId !== null || committedOnce);
   canPublishDraftRef.current = canPublishDraft;
@@ -442,7 +464,7 @@ function openLiveBlockSession(bindings: LiveBlockBindings) {
     const failPlan = sessionPlanCommitFailure(propsRef.current.mode, session.boundBlockId !== null, false, false, false);
     if (failPlan.clear_committed_once) committedOnce = false;
     failedDoc = view.state.doc; writeLoop.clearQueued();
-    localLandedAtRef.current = prevLocalLandedAt; setLocalLandedAt(prevLocalLandedAt);
+    pendingConfirmation = null; landedAt = prevLocalLandedAt;
     landBaseline(prevBaseline); session.hasUserDocChange = prevDirty || true; session.dismissed = false;
     if (restoreAttachments && restoreAttachments.length > 0) setAttachedFiles([...restoreAttachments]);
     if (restorePicks) updatePicks(restorePicks);
@@ -455,8 +477,28 @@ function openLiveBlockSession(bindings: LiveBlockBindings) {
     if (!view.isDestroyed) { if (canPublishDraft()) propsRef.current.onBodyChange?.(currentMarkdown(), attachedFilesRef.current); emitDraft(true, true); view.focus(); }
   };
 
+  const rememberConfirmation = (binding: DocumentEditorBinding | null, closeAfter: boolean) => {
+    pendingConfirmation = { binding, doc: view.state.doc, body: currentMarkdown(), at: new Date().toISOString(), landed: landedMarkdown(), closeAfter };
+    setCommitError(null);
+    syncLandedDraft();
+  };
+  const cancelConfirmation = () => {
+    if (!pendingConfirmation) return;
+    if (!pendingConfirmation.binding) writeLoop.clearQueued();
+    pendingConfirmation = null;
+    syncLandedDraft();
+  };
+  const onLocalChange = (doc: DocNode, body: string) => {
+    if (!pendingConfirmation) return;
+    // Enter can add an empty trailing paragraph without changing the submitted text.
+    if (trimTrailingNewlines(body) === trimTrailingNewlines(pendingConfirmation.body)) {
+      pendingConfirmation = { ...pendingConfirmation, doc };
+    } else cancelConfirmation();
+  };
   const resumeConfirmation = (beforeSync: DocNode): boolean => {
-    const pending = pendingConfirmation; pendingConfirmation = null;
+    const pending = pendingConfirmation;
+    if (pending?.binding === null) return false;
+    cancelConfirmation();
     if (!sessionCanResumeConfirmation(
       pending !== null, pending?.binding === session.crdtSession, isCrdtActive(), session.dismissed, view.isDestroyed,
       !view.isDestroyed && view.editable, !view.isDestroyed && view.hasFocus(), isImeBusy(),
@@ -467,6 +509,12 @@ function openLiveBlockSession(bindings: LiveBlockBindings) {
 
   const executeCommitRequest = (request: LiveBlockCommitRequest): boolean | Promise<void> => {
     const { reason } = request;
+    if (pendingConfirmation?.binding === null) {
+      const pending = pendingConfirmation;
+      cancelConfirmation();
+      if (view.isDestroyed || !view.editable || !view.hasFocus() || isImeBusy()
+        || !pending.doc.eq(view.state.doc) || pending.landed !== landedMarkdown()) return false;
+    }
     const pre = sessionPlanCommitPrecheck(session.dismissed, uploadingCountRef.current, view.isDestroyed, openingCommitNeedsRetry, reason, request.closeAfter, isPersistentEdit());
     if (!pre.allowed) return false;
     const closeAfter = pre.close_after;
@@ -511,11 +559,10 @@ function openLiveBlockSession(bindings: LiveBlockBindings) {
 
     const { body: md, holdsCommands, shouldCloseAfter, landsInPlace, suppressAutoSummon, hasPendingShortcutCommands } = decision;
     if (reason === "shortcut" && propsRef.current.completion?.enabled) completionRef.current.dismissCompletion();
-    const prevLocalLandedAt = localLandedAtRef.current;
-    const recordCommandLanding = (landedBody: string) => {
-      if (!sessionShouldRecordCommandLanding(holdsCommands, suppressAutoSummon, Boolean(decision.hasIncompleteCommands), Boolean(hasPendingShortcutCommands), landedBody)) return;
-      const landedAt = new Date().toISOString(); localLandedAtRef.current = landedAt; setLocalLandedAt(landedAt);
-    };
+    const prevLocalLandedAt = landedAt;
+    const commandTime = (body: string) => sessionShouldRecordCommandLanding(
+      holdsCommands, suppressAutoSummon, decision.hasIncompleteCommands, hasPendingShortcutCommands, body,
+    ) ? new Date().toISOString() : undefined;
     const hasReferenceBindings = Boolean(picksRef.current?.bindings.length);
     const addressed = attachments.every((file) => { const ref = documentFileReference(file); return ref && rawMd.includes(ref); });
     const transport = sessionPlanCommitTransportRoute(
@@ -525,10 +572,9 @@ function openLiveBlockSession(bindings: LiveBlockBindings) {
       isCrdtActive(), Boolean(hasPendingShortcutCommands), request.shortcutBody === rawMd.trim(),
     );
     if (transport.route === "wait_crdt") {
-      if (transport.should_queue_pending_confirm && session.crdtSession) pendingConfirmation = { binding: session.crdtSession, doc: view.state.doc, landed: landedMarkdown(), closeAfter: request.closeAfter };
+      if (transport.should_queue_pending_confirm && session.crdtSession) rememberConfirmation(session.crdtSession, request.closeAfter);
       return false;
     }
-    pendingConfirmation = null;
     if (transport.append_through_document && hasReferenceBindings) canonicalizeReferenceBindingsInDoc();
 
     if (transport.route === "crdt_flush") {
@@ -558,8 +604,17 @@ function openLiveBlockSession(bindings: LiveBlockBindings) {
         return undefined;
       };
       if (attachments.length === 0) {
-        if (!session.crdtSession!.flush({ reason: flushReason, commandId: flushId })) return false;
-        recordCommandLanding(flushMd); session.inFlightFlushMd = flushMd; session.hasUserDocChange = holdsCommands; setCommitError(null);
+        const previous = inFlightFlush;
+        inFlightFlush = { body: flushMd, at: commandTime(flushMd) };
+        if (inFlightFlush.at) syncLandedDraft();
+        if (!session.crdtSession!.flush({ reason: flushReason, commandId: flushId })) {
+          inFlightFlush = previous;
+          syncLandedDraft();
+          if (!hasPendingShortcutCommands) return false;
+          setCommitError(plainLiveBlockCommitError("The live editing connection dropped before saving. Try again."));
+          return true;
+        }
+        session.hasUserDocChange = holdsCommands; setCommitError(null);
         const { body, meta } = buildCommitPayload(flushMd, reason, attachments, landsInPlace);
         void finalizeCrdtFlush(body, meta); return true;
       }
@@ -567,7 +622,7 @@ function openLiveBlockSession(bindings: LiveBlockBindings) {
       const attachmentPlaceMap = buildAttachmentPlaceMap(attachments).placeById;
       const { body: builtBody, meta } = buildCommitPayload(flushMd, reason, attachments, landsInPlace);
       const wireBody = normalizeAttachmentRefs(builtBody, attachments);
-      recordCommandLanding(flushMd); landBaseline(flushMd); session.hasUserDocChange = holdsCommands; setCommitError(null);
+      landedAt = commandTime(flushMd) ?? landedAt; landBaseline(flushMd); session.hasUserDocChange = holdsCommands; setCommitError(null);
       return (async () => {
         try {
           if (!addressed) await propsRef.current.crdtSession!.onAttachAttachments!(attachments);
@@ -584,7 +639,7 @@ function openLiveBlockSession(bindings: LiveBlockBindings) {
     const effectiveMd = consumedStagedLead ? `${consumedStagedLead}${md}` : md;
     if (propsRef.current.mode === "edit") session.hasReceivedPostCommitSync = false;
     if (propsRef.current.mode === "insert" && !isBoundInsert) { emitDraft(false, true); committedOnce = true; }
-    recordCommandLanding(effectiveMd); landBaseline(effectiveMd); session.hasUserDocChange = holdsCommands; setCommitError(null);
+    landedAt = commandTime(effectiveMd) ?? landedAt; landBaseline(effectiveMd); session.hasUserDocChange = holdsCommands; setCommitError(null);
     if (shouldCloseAfter) { session.dismissed = true; clearTimers(); emitDraft(false, true); }
     const rawBuilt = buildCommitPayload(md, reason, attachments, landsInPlace, !holdsCommands ? rawMd : undefined);
     const builtBody = consumedStagedLead ? `${consumedStagedLead}${rawBuilt.body}` : rawBuilt.body;
@@ -690,7 +745,11 @@ function openLiveBlockSession(bindings: LiveBlockBindings) {
 
   const writeLoop = createLiveBlockWriteLoop({
     execute: executeCommitRequest,
-    onQueuedShortcut: () => { if (propsRef.current.completion?.enabled) completionRef.current.dismissCompletion(); },
+    onQueuedShortcut: () => {
+      if (propsRef.current.completion?.enabled) completionRef.current.dismissCompletion();
+      const plan = resolveBlockFlushPlan("shortcut", landedMarkdown(), currentMarkdown());
+      if (plan.action === "commit" && plan.diff.hasDraftCommandChanges) rememberConfirmation(null, writeLoop.hasQueuedClose());
+    },
     onIdle: reconcilePostCommit, onSettled: reconcilePostCommit,
   });
 
@@ -755,14 +814,15 @@ function openLiveBlockSession(bindings: LiveBlockBindings) {
 
   const session = {
     attachView(editor: EditorView, schedule: () => void, updateMenu: (active: EditorView) => void) { view = editor; scheduleCrdtAttach = schedule; updateMentionMenu = updateMenu; },
-    resumeConfirmation, cancelConfirmation() { pendingConfirmation = null; }, get awaitingConfirmationSync() { return pendingConfirmation !== null; },
+    resumeConfirmation, cancelConfirmation, onLocalChange, get awaitingConfirmationSync() { return pendingConfirmation !== null; },
+    get hasInFlightFlush() { return inFlightFlush !== null; }, settleFlush,
     deferComposingDraft, reportConfirmedDraft, scheduleAutoCommit, isImeBusy, writeLoop, commitIfDirty, currentMarkdown, insertStagedAppendAtEnd,
-    clearTimers, emitDraft, isPersistentEdit, settlePersistentIdle, releaseBoundOwnership, landedMarkdown, dropPendingCommands, history, cancelAndRevertIfBuffered, escapeEditing,
+    clearTimers, emitDraft, isPersistentEdit, settlePersistentIdle, releaseBoundOwnership, commandMarkdown, dropPendingCommands, history, cancelAndRevertIfBuffered, escapeEditing,
     landBaseline, initialOpenBody, canPublishDraft, initialDoc, imeGuard, ensureStagedAppendAnchor, attachActiveWindowListeners, ensureKeepaliveTimer, host, isInsideEditorSurface, scheduleBlurCommit,
     dismissed: false, hasUserDocChange: Boolean(propsRef.current.initialDirty),
     boundBlockId: propsRef.current.mode === "edit" ? (propsRef.current.blockId ?? null) : null as string | null,
     skipParkOnUnmount: false, crdtAttached: false, inlineFlushId: undefined as string | undefined, crdtSession: null as DocumentEditorBinding | null,
-    crdtFallback: false, baselineMarkdown: initialBaseline, inFlightFlushMd: null as string | null, hasLocalHttpCommit: false,
+    crdtFallback: false, baselineMarkdown: initialBaseline, hasLocalHttpCommit: false,
     preHttpCommitServerBody: initialBaseline, pendingCrdtAttach: false, lastConfirmedServerBody: initialBaseline,
     crdtSyncWaitTimer: null as number | null, lastUserInputAt: 0, hasReceivedPostCommitSync: false, crdtAttachTimer: null as number | null,
     crdtUnsubscribe: null as (() => void) | null, pointerDownActive: false,
@@ -772,7 +832,7 @@ function openLiveBlockSession(bindings: LiveBlockBindings) {
     tcbDomEnvelope: null as DomEnvelopeController | null, detachCrdtIfIdle: (() => {}) as () => void, flushedBeforeDestroy: false, blurCommitTimer: null as number | null,
   };
 
-  setBoundBlockIdState(session.boundBlockId); localLandedAtRef.current = undefined; setLocalLandedAt(undefined);
+  setBoundBlockIdState(session.boundBlockId);
   const initialPicks = updateComposerInvocationDraft(propsRef.current.initialInvocationDraft, initialOpenBody);
   const prevPicks = picksRef.current; picksRef.current = initialPicks;
   if (prevPicks !== initialPicks && !(prevPicks?.body === initialPicks?.body && prevPicks?.bindings.length === initialPicks?.bindings.length && initialPicks?.bindings.length === 0)) setPicks(initialPicks);

@@ -6,12 +6,89 @@ import * as awarenessProtocol from "y-protocols/awareness";
 import * as Y from "yjs";
 import { encodePageAwareness } from "../src/lib/pages/page-sync-codec";
 import { expect, test } from "./fixtures";
-import { fixtureRequestBodies, fixtureRequestRecords, fixtureRule } from "./in-page-api-fixtures";
+import { fixtureRequestBodies, fixtureRequestRecords, fixtureRule, releaseFixture } from "./in-page-api-fixtures";
 import { channelHistory, openWorkingAgentsSpace, workingAgentsSpace } from "./working-agents-fixtures";
 import { E2E_CHANNEL } from "./workspace-fixtures";
 
 test.describe("Track D2 Channel document Y.Doc CRDT client", () => {
   test.use({ deviceScaleFactor: 2, hasTouch: false, isMobile: false, viewport: { height: 860, width: 1280 } });
+
+  test("Enter highlights a summon before sync, cancels a changed draft and submits the reconfirmed draft once", async ({ page }) => {
+    const history = channelHistory(1, "connecting", () => "Previous paragraph");
+    let wire!: Awaited<ReturnType<typeof stubChannelBlockYjs>>;
+    await openWorkingAgentsSpace(page, workingAgentsSpace(1, "connecting"), history, history[0]!.body, {
+      fixtures: async () => {
+        wire = await stubChannelBlockYjs(page, {
+          channelId: E2E_CHANNEL.id, blockId: history[0]!.messageId, initialBody: history[0]!.body,
+          history, deferred: "slow-document",
+        });
+      },
+    });
+    await page.getByTestId("document-tail-trigger").click();
+    const tail = page.getByTestId("document-tail-slot").locator('[contenteditable="true"]').first();
+    await tail.click();
+    await expect(tail).toHaveAttribute("data-live-block-crdt", "connecting");
+    await page.keyboard.insertText("@antigravity 审查");
+    const hint = page.getByTestId("live-block-command-land-hint");
+    const chip = tail.locator(".app-mention-summon-written");
+    await expect(hint).toBeVisible();
+    await page.keyboard.press("Enter");
+    await expect(chip).toBeVisible();
+    await expect(hint).toHaveCount(0);
+    await expect(tail.locator("p")).toHaveCount(1);
+    await page.keyboard.insertText("修改");
+    await expect(hint).toBeVisible();
+    await expect(chip).toHaveCount(0);
+    await page.keyboard.press("Enter");
+    await expect(chip).toBeVisible();
+    await page.keyboard.press("Enter");
+    await expect(tail.locator("p")).toHaveCount(2);
+    await expect(chip).toBeVisible();
+    expect(wire.flushPayloads).toEqual([]);
+    await releaseFixture(page, "slow-document");
+    await expect.poll(() => wire.flushedBodies).toEqual(["@antigravity 审查修改"]);
+    expect(wire.flushPayloads).toMatchObject([{ reason: "shortcut", mode: "append", launch: true }]);
+    await expect(hint).toHaveCount(0);
+  });
+
+  test("Enter highlights a live summon before its receipt and restores editing on rejection", async ({ page }) => {
+    const history = channelHistory(1, "confirm", () => "Check this");
+    const blockId = history[0]!.messageId;
+    let shortcuts = 0;
+    let reject!: () => void;
+    await openWorkingAgentsSpace(page, workingAgentsSpace(1, "confirm"), history, history[0]!.body, {
+      fixtures: async () => {
+        await stubChannelBlockYjs(page, {
+          channelId: E2E_CHANNEL.id, blockId, initialBody: history[0]!.body, history,
+          interceptFlush: (payload, send) => {
+            if (payload.reason !== "shortcut") return false;
+            shortcuts++;
+            reject = () => send(encodeNotice({ type: "flush_error", opId: payload.opId,
+              outcome: "rejected", code: "invalid_body", message: "Edit rejected" }));
+            return true;
+          },
+        });
+      },
+    });
+    const row = page.locator('[id="message:confirm-1"]');
+    await row.locator(".rich-message").click();
+    const editor = row.locator('[data-live-block-editor="edit"]');
+    await expect(editor).toHaveAttribute("data-live-block-crdt", "active");
+    await page.keyboard.press("End");
+    await page.keyboard.insertText(" @antigravity 审查");
+    const hint = row.getByTestId("live-block-command-land-hint");
+    await expect(hint).toBeVisible();
+    await page.keyboard.press("Enter");
+    await expect.poll(() => shortcuts).toBe(1);
+    await expect(editor.locator(".app-mention-summon-written")).toBeVisible();
+    await expect(hint).toHaveCount(0);
+    await page.keyboard.press("Enter");
+    await expect(editor.locator("p")).toHaveCount(2);
+    reject();
+    await expect(hint).toBeVisible();
+    await expect(editor).toContainText("@antigravity 审查");
+    expect(shortcuts).toBe(1);
+  });
 
   test("co-edits same block over document Y.Doc CRDT with concentric cursor, per-user local undo, external_sync merge, and FLUSH handoff without duplicate PATCH", async ({ page }) => {
     const space = workingAgentsSpace(2, "live", { focusedInstances: 2 });
