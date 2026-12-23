@@ -176,7 +176,7 @@ pub enum Commands {
     /// Internal: evaluate the first-doc PreToolUse gate for an active Agent run.
     #[command(name = "first-doc-gate", hide = true)]
     FirstDocGate {
-        /// Hook payload output format: grok, agy, claude, codex, or raw.
+        /// Hook payload output format: grok, grok-post-tool, agy, claude, codex, or raw.
         #[arg(long, default_value = "raw")]
         format: String,
         /// Path to the gate state JSON file (defaults to XMATRIX_FIRST_DOC_GATE_PATH).
