@@ -158,3 +158,6 @@ xMatrix 不使用廣告 Cookie、跨站追蹤、工作階段錄影，也未整�
 - [Cookie 與本機儲存聲明（EN）](/cookies)
 - [子處理商清單（EN）](/subprocessors)
 - [服務條款（EN）](/terms)
+- [xMatrix 支援中心](/support)
+
+相關指南：[與 Agent 協作](agents.md)、[已連結應用程式](connectors.md)、[程式](programs.md)、[CLI 參考手冊](cli.md)。

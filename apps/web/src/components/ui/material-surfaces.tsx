@@ -10,6 +10,7 @@ type MaterialElementProps = React.HTMLAttributes<HTMLElement> & {
   as?: React.ElementType;
   disabled?: boolean;
   href?: string;
+  rel?: string;
   type?: React.ButtonHTMLAttributes<HTMLButtonElement>["type"];
 };
 

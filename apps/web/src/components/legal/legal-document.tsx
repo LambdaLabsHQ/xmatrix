@@ -2,7 +2,9 @@ import Link from "@/web/link";
 import type { ReactNode } from "react";
 
 import { BrandMark } from "@/components/shared/brand-mark";
+import { BreadcrumbJsonLd, Breadcrumbs, type BreadcrumbItem } from "@/components/shared/breadcrumbs";
 import { WoodPanel } from "@/components/ui/material-surfaces";
+import { siteUrl } from "@/lib/site-url";
 
 export const LEGAL_ENTITY = "MadeByRobot, LLC";
 export const LEGAL_CONTACT_EMAIL = "contact@madebyrobot.net";
@@ -19,18 +21,25 @@ const legalLinks = [
 export function LegalDocument({
   title,
   description,
+  href,
   version = LEGAL_VERSION,
   effectiveDate = LEGAL_EFFECTIVE_DATE,
   children,
 }: {
   title: string;
   description: string;
+  href?: string;
   version?: string;
   effectiveDate?: string;
   children: ReactNode;
 }) {
+  const breadcrumbs: readonly BreadcrumbItem[] = [
+    { label: "xMatrix", href: "/" },
+    { label: title, href: href ?? "/" },
+  ];
   return (
     <div className="site-page min-h-screen text-foreground">
+      {href && <BreadcrumbJsonLd items={breadcrumbs} origin={siteUrl} />}
       <header className="site-legal-header sticky top-0 z-20 border-b border-[var(--site-wood-line)] bg-[oklch(0.991_0.005_86/0.94)] pt-[env(safe-area-inset-top,0px)]">
         <div className="mx-auto flex min-h-16 max-w-5xl items-center justify-between gap-4 py-3 px-5 sm:px-8">
           <BrandMark href="/" />
@@ -50,6 +59,7 @@ export function LegalDocument({
 
       <main className="mx-auto max-w-5xl px-5 py-12 sm:px-8 sm:py-16">
         <div className="max-w-3xl">
+          <Breadcrumbs items={breadcrumbs} className="mb-4" />
           <p className="text-xs font-bold uppercase tracking-[0.18em] text-muted-foreground">Legal</p>
           <h1 className="mt-3 text-4xl font-black tracking-tight sm:text-5xl">{title}</h1>
           <p className="mt-4 max-w-2xl text-base leading-7 text-muted-foreground">{description}</p>

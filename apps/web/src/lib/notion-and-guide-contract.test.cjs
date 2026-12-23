@@ -483,6 +483,179 @@ test("docs/guide: parses all locales, caches pages, resolves slugs, metadata, an
   assert.equal(guide.guideLinkHref("index.md"), "/docs");
   assert.equal(guide.guideLinkHref("index.md#start", "zh"), "/zh/docs#start");
   assert.equal(guide.guideLinkHref("agents.md", "es"), "/es/docs/agents");
+  assert.equal(guide.guideLinkHref("/download", "ja"), "/ja/download");
+  assert.equal(guide.guideLinkHref("https://xmatrix.page/support", "ko"), "/ko/support");
+  assert.equal(guide.guideLinkHref("https://xmatrix.page", "zh-tw"), "/zh-tw");
+  assert.equal(guide.guideLinkHref("/raft-alternatives", "zh"), "/zh/raft-alternatives");
+  assert.equal(guide.guideLinkHref("/models/", "en"), "https://xmatrix.page/models/");
+  assert.equal(guide.guideLinkHref("/models/", "zh"), "https://xmatrix.page/models/zh/");
+  assert.equal(guide.guideLinkHref("/models/", "zh-tw"), "https://xmatrix.page/models/zh/");
   assert.equal(guide.guideLinkHref("https://xmatrix.page/app"), "https://xmatrix.page/app");
   assert.equal(guide.guideLinkHref("/app/space-1"), "/app/space-1");
+});
+
+test("docs/guide and landing-copy: every internal #fragment anchor resolves to a real heading and non-EN indexes avoid EN leakage", () => {
+  const { pageHeadingSlug } = require("@xmatrix/protocol");
+  const { landingCopy } = require("./landing-copy.ts");
+  const locales = ["en", "zh", "zh-tw", "ja", "ko", "es"];
+
+  function collectHeadingIds(markdown) {
+    const ids = new Set();
+    let inFence = false;
+    for (const line of markdown.split(/\r?\n/u)) {
+      if (/^(`{3,}|~{3,})/u.test(line.trim())) {
+        inFence = !inFence;
+        continue;
+      }
+      if (inFence) continue;
+      const match = /^#{1,6}\s+(.+?)\s*$/u.exec(line);
+      if (!match) continue;
+      const plain = match[1]
+        .replace(/`([^`]+)`/gu, "$1")
+        .replace(/\*\*([^*]+)\*\*/gu, "$1")
+        .replace(/\[([^\]]+)\]\([^)]+\)/gu, "$1");
+      ids.add(pageHeadingSlug(plain));
+    }
+    return ids;
+  }
+
+  for (const locale of locales) {
+    const pages = guide.guidePagesForLocale(locale);
+    const headingsByFile = new Map(
+      pages.map((p) => [`${p.file}.md`, collectHeadingIds(`# ${p.title}\n${p.body}`)]),
+    );
+
+    const indexPage = pages.find((p) => p.file === "index");
+    assert.ok(indexPage.body.includes("(privacy.md)"), `${locale}/index.md must link to privacy.md`);
+    for (const leaked of ["(https://xmatrix.page)", "(https://xmatrix.page/download)", "(https://xmatrix.page/support)"]) {
+      assert.equal(indexPage.body.includes(leaked), false, `${locale}/index.md must not hardcode ${leaked}`);
+    }
+
+    for (const page of pages) {
+      let inFence = false;
+      for (const line of page.body.split(/\r?\n/u)) {
+        if (/^(`{3,}|~{3,})/u.test(line.trim())) {
+          inFence = !inFence;
+          continue;
+        }
+        if (inFence) continue;
+        for (const match of line.matchAll(/\[[^\]]+\]\(([^)\s]+)\)/gu)) {
+          const href = match[1];
+          if (/^(?:https?:|mailto:)/u.test(href)) continue;
+          const hashIdx = href.indexOf("#");
+          if (hashIdx === -1) continue;
+          const targetFile = hashIdx === 0 ? `${page.file}.md` : href.slice(0, hashIdx);
+          const fragment = decodeURIComponent(href.slice(hashIdx + 1));
+          const targetIds = headingsByFile.get(targetFile);
+          assert.ok(
+            targetIds?.has(fragment),
+            `Broken doc fragment in ${locale}/${page.file}.md: ${href} (resolved target ${targetFile}#${fragment})`,
+          );
+        }
+      }
+    }
+
+    // Verify localized landing-copy doc links with fragments also resolve to real headings.
+    const prefix = locale === "en" ? "/docs/" : `/${locale}/docs/`;
+    for (const href of [landingCopy[locale].agents.refusedLink.href, landingCopy[locale].pricing.xCreditsLink.href]) {
+      assert.ok(href.startsWith(prefix), `${locale} landing doc link must stay in locale: ${href}`);
+      const [pathPart, rawFragment] = href.slice(prefix.length).split("#");
+      assert.ok(rawFragment, `${locale} landing doc link expected fragment: ${href}`);
+      const targetIds = headingsByFile.get(`${pathPart}.md`);
+      assert.ok(
+        targetIds?.has(decodeURIComponent(rawFragment)),
+        `Broken landing-copy fragment for ${locale}: ${href}`,
+      );
+    }
+  }
+});
+
+test("SEO internal linking chrome: visible breadcrumbs, nofollow app links, and localized public-page BrandMark", () => {
+  const React = require("react");
+  const { renderToStaticMarkup } = require("react-dom/server");
+  const { GuideDocument } = require("../components/docs/guide-document.tsx");
+  const { AlternativeDetailPage } = require("../components/alternatives/alternative-page.tsx");
+  const { DownloadPageView } = require("../components/landing/download-page-view.tsx");
+  const { SupportPageView } = require("../components/support/support-page.tsx");
+  const { LegalDocument } = require("../components/legal/legal-document.tsx");
+  const { Footer } = require("../components/landing/footer.tsx");
+  const { Navbar } = require("../components/shared/navbar.tsx");
+  const { Pricing } = require("../components/landing/pricing.tsx");
+  const { findAlternativePageByRouteSlug } = require("./alternatives/index.ts");
+
+  const docsHtml = renderToStaticMarkup(
+    React.createElement(GuideDocument, { page: guide.findGuidePage(["project-wiki"], "zh"), locale: "zh" }),
+  );
+  assert.match(docsHtml, /<nav aria-label="Breadcrumb"/u);
+  assert.match(docsHtml, /"@type":"BreadcrumbList"/u);
+  assert.match(docsHtml, /href="https:\/\/xmatrix\.page\/app" rel="nofollow"/u);
+
+  const altHtml = renderToStaticMarkup(
+    React.createElement(AlternativeDetailPage, { page: findAlternativePageByRouteSlug("seedmux-alternatives", "en"), locale: "en" }),
+  );
+  assert.match(altHtml, /<nav aria-label="Breadcrumb"/u);
+  assert.match(altHtml, /href="\/docs\/agents"/u);
+  assert.match(altHtml, /href="\/docs\/pages"/u);
+  assert.match(altHtml, /href="\/login" rel="nofollow"/u);
+
+  const dlHtml = renderToStaticMarkup(React.createElement(DownloadPageView, { locale: "ja" }));
+  assert.match(dlHtml, /<nav aria-label="Breadcrumb"/u);
+  assert.match(dlHtml, /"@type":"BreadcrumbList"/u);
+  assert.match(dlHtml, /href="\/ja\/docs"/u);
+  assert.match(dlHtml, /href="\/ja\/support"/u);
+  assert.match(dlHtml, /href="\/releases\?component=desktop&amp;channel=stable" rel="nofollow"/u);
+
+  const supHtml = renderToStaticMarkup(React.createElement(SupportPageView, { locale: "es" }));
+  assert.match(supHtml, /<nav aria-label="Breadcrumb"/u);
+  assert.match(supHtml, /"@type":"BreadcrumbList"/u);
+  assert.match(supHtml, /href="\/es\/docs\/agents"/u);
+  assert.match(supHtml, /href="\/es\/docs\/privacy"/u);
+  assert.match(supHtml, /href="\/es\/download"/u);
+
+  const legalHtml = renderToStaticMarkup(
+    React.createElement(LegalDocument, { title: "Privacy Policy", description: "Desc", href: "/privacy" }, "Body"),
+  );
+  assert.match(legalHtml, /<nav aria-label="Breadcrumb"/u);
+  assert.match(legalHtml, /"@type":"BreadcrumbList"/u);
+
+  const footerHtml = renderToStaticMarkup(React.createElement(Footer, { locale: "en" }));
+  assert.match(footerHtml, /href="\/seedmux-alternatives"[^>]*>Seedmux Alternatives</u);
+  assert.match(footerHtml, /href="\/everos-alternatives"[^>]*>EverOS Alternatives</u);
+  assert.match(footerHtml, /href="\/app" rel="nofollow"/u);
+  assert.match(footerHtml, /href="\/login" rel="nofollow"/u);
+  assert.match(footerHtml, /href="\/console" rel="nofollow"/u);
+
+  const navHtml = renderToStaticMarkup(React.createElement(Navbar, { locale: "en" }));
+  assert.match(navHtml, /href="\/app" rel="nofollow"/u);
+
+  const pricingHtml = renderToStaticMarkup(React.createElement(Pricing, { locale: "en" }));
+  assert.match(pricingHtml, /href="\/login" rel="nofollow"/u);
+  assert.match(pricingHtml, /href="\/login\?next=%2Fbilling" rel="nofollow"/u);
+
+  const { PublicPageDocument } = require("../app/(en)/p/[spaceId]/[pageId]/public-page-view.tsx");
+  const basePublicPage = {
+    spaceId: "sp-1",
+    spaceName: "Demo",
+    pageId: "pg-1",
+    publicId: "abc123def456",
+    publicSlug: "demo",
+    title: "中文页面",
+    body: "# 中文页面\n\n这是一段用于验证中文品牌链接的正文内容。",
+    updatedAt: "2026-12-20T00:00:00.000Z",
+    authors: [],
+    children: [],
+    openToJoin: false,
+  };
+  const zhPublicHtml = renderToStaticMarkup(
+    React.createElement(PublicPageDocument, { page: basePublicPage, present: [], live: null }),
+  );
+  assert.match(zhPublicHtml, /class="[^"]*public-page-brand[^"]*"[^>]*href="https:\/\/xmatrix\.page\/zh"|href="https:\/\/xmatrix\.page\/zh"[^>]*class="[^"]*public-page-brand[^"]*"/u);
+  const enPublicHtml = renderToStaticMarkup(
+    React.createElement(PublicPageDocument, {
+      page: { ...basePublicPage, title: "English page", body: "# English page\n\nEnglish body text." },
+      present: [],
+      live: null,
+    }),
+  );
+  assert.match(enPublicHtml, /class="[^"]*public-page-brand[^"]*"[^>]*href="https:\/\/xmatrix\.page\/"|href="https:\/\/xmatrix\.page\/"[^>]*class="[^"]*public-page-brand[^"]*"/u);
 });

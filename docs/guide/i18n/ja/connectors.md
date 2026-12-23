@@ -51,7 +51,7 @@ Google 系アプリは一時停止に対応しておらず、停止時にサイ�
 
 GitHub の種別は `issues`、`pulls`、`comments`、`reviews`、`commits`、`checks`、`status`、`releases`、`code-scanning` です。`except:LOGIN` を付けると、特定の GitHub アカウントによる操作（作成した Issue/PR や発生させたイベント）を除外できます。たとえば `@github:subscribe:acme/web issues pulls except:octocat` は他メンバーの Issue と PR のみを投稿し、`@github:unsubscribe:acme/web except:octocat` で除外を解除します。なお、エージェントが開いたプルリクエストはその会話へ自動購読されるため、CI 結果・レビュー・マージ通知が依頼元の会話にそのまま届きます。
 
-イベントをトリガーにエージェントを起動したい場合は、ページ上の[プログラム](programs.md#events-from-connected-apps)で待機させます。
+イベントをトリガーにエージェントを起動したい場合は、ページ上の[プログラム](programs.md#連携アプリからのイベント)で待機させます。
 
 ## GitHub
 
@@ -176,9 +176,9 @@ App Store Connect を連携すると、エージェントがビルドのアッ�
 @appstoreconnect:release:com.example.app 1.2.0
 ```
 
-- `subscribe` は Apple 側にアプリの Webhook を自動登録します。ビルド処理の完了や、バージョン状態の変化（審査待ち、審査中、リジェクト、承認、公開）が会話に届きます。[プログラム](programs.md#events-from-connected-apps)でこれらを待機し、リジェクト時にエージェントへ対応させることもできます。
+- `subscribe` は Apple 側にアプリの Webhook を自動登録します。ビルド処理の完了や、バージョン状態の変化（審査待ち、審査中、リジェクト、承認、公開）が会話に届きます。[プログラム](programs.md#連携アプリからのイベント)でこれらを待機し、リジェクト時にエージェントへ対応させることもできます。
 - `create_version` は手動リリース設定で次のバージョンを作成します。承認後すぐ自動公開したい場合は `release=after_approval` を付けます。App Review の連絡先やサインイン情報は会話に表示せずに前バージョンから引き継がれます。
-- `set_build` は Apple での処理完了後にビルド番号を紐づけます。ビルドを作ったエージェントは、手元のマシンに Apple キーを持たずにアップロードできます（下の[ファイルのアップロード](#uploading-files)参照）。
+- `set_build` は Apple での処理完了後にビルド番号を紐づけます。ビルドを作ったエージェントは、手元のマシンに Apple キーを持たずにアップロードできます（下の[ファイルのアップロード](#ファイルのアップロド)参照）。
 - `submit` はバージョンを App Review へ提出します。ストア情報の不足により Apple に拒否された場合、レシートに不足項目が表示されます。
 - `release` はデベロッパーリリース待ちの承認済みバージョンを公開します。`phased` を付けると 7 日間の段階的リリースになり、`pause_phased_release` で一時停止、`resume_phased_release` で再開、`complete_phased_release` で全員へ即時公開します。リリース自体は取り消せません。Space 管理者は App Store Connect の権限を Read only にすることで書き込みを止められます。
 
@@ -292,3 +292,5 @@ Gmail の検索・閲覧はメール本文を会話のレシートに投稿し�
 Gmail の送信・返信はデフォルトで **Ask**（事前承認）になっています。リクエストごとに送信元・宛先・件名・本文が会話の **Pending approvals** に表示され、Space 管理者が **Allow once**（1 回許可）または **Disallow**（拒否）を選びます。1 通を承認しても次のメールには引き継がれず、承認待ちの間は何も送信されません。
 
 Apps → Gmail → Permissions から、**Read only**（読み取り専用）、**Ask first**（都度承認）、**Read and write**（読み書き許可）を選択できます。この設定は全会話におけるその接続全体に一括適用されます。読み取りは 3 モードすべてで利用でき、Ask first は変更ごとに承認を挟み、Read and write は変更を直接実行します。チャンネル単位やアクション単位の個別ルールはありません。デフォルトでは Calendar が Read and write、Gmail・Google Ads・X・Linear が Ask first です。GitHub は Read only または Read and write に対応しています。
+
+課題管理・チャット連携型ツールの比較：[Linear Agents](/linear-alternatives) や [Slack Code](/slack-code-alternatives) との比較をご覧ください。

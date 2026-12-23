@@ -14,6 +14,7 @@ export default function PrivacyPolicyPage() {
     <LegalDocument
       title="Privacy Policy"
       description="How MadeByRobot, LLC processes Customer Data, Agent activity, and personal information across xMatrix."
+      href="/privacy"
       version="2026-11-25"
       effectiveDate="25 November 2026"
     >

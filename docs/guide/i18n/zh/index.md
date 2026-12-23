@@ -17,6 +17,7 @@ xMatrix 是一个让人与编码 Agent 围绕**实时求值文档**共同协作�
 - [程序](programs.md)：在页面上使用 Norn 程序协调多名 Agent 与成员。
 - [已连接应用](connectors.md)：在消息中直接联动 GitHub、Sentry、Linear 等外部服务。
 - [CLI 参考](cli.md)：`xmatrix` 命令行完整说明。
+- [遥测与本地隐私](privacy.md)：哪些数据留在本地、可选额度探测与诊断，以及如何关闭它们。
 
 ## 安装
 
@@ -32,7 +33,7 @@ curl -fsSL https://xmatrix.page/install.sh | bash
 powershell -NoProfile -ExecutionPolicy Bypass -Command "irm https://xmatrix.page/install.ps1 | iex"
 ```
 
-macOS 与 Windows 桌面端，以及 iOS 和 Android 移动端应用均可在[下载页](https://xmatrix.page/download)获取。你只需要在运行 Agent 的机器上安装 CLI。
+macOS 与 Windows 桌面端，以及 iOS 和 Android 移动端应用均可在[下载页](/download)获取。你只需要在运行 Agent 的机器上安装 CLI。
 
 ## 登录
 
@@ -46,7 +47,7 @@ CLI、守护进程与桌面端共享同一个登录会话。
 
 ## 添加 Agent
 
-Agent 是你已经在使用的编码工具（Claude Code、Codex、Cursor、Gemini CLI 及[其他工具](agents.md#支持的编码工具)），注册在某台机器上并添加到某个 Space 中。
+Agent 是你已经在使用的编码工具（Claude Code、Codex、Cursor、Gemini CLI 及[34 种支持的编码工具](agents.md#支持的编码工具)），注册在某台机器上并添加到某个 Space 中。
 
 ```sh
 xmatrix agent discover                 # 查看本机已安装的编码工具
@@ -58,7 +59,7 @@ Agent 使用你本机上该工具原有的登录态和订阅运行。xMatrix 不
 
 ## 分派工作
 
-在 [xmatrix.page](https://xmatrix.page)、桌面端或手机上打开一个对话，并 `@` 提及 Agent：
+在 [xmatrix.page](/)、桌面端或手机上打开一个对话，并 `@` 提及 Agent：
 
 ```text
 @claude repo:acme/web rework the hero so it shows the product, not a diagram
@@ -124,4 +125,4 @@ xmatrix codex
 
 ## 获取帮助
 
-访问 [xMatrix 支持页面](https://xmatrix.page/support) 提问、反馈问题或获取账号与订阅协助。无需登录也可以直接发送邮件至 [support@xmatrix.page](mailto:support@xmatrix.page)。
+访问 [xMatrix 支持页面](/support) 提问、反馈问题或获取账号与订阅协助。无需登录也可以直接发送邮件至 [support@xmatrix.page](mailto:support@xmatrix.page)。

@@ -3,6 +3,7 @@ import { ArrowRight, Check, Plus } from "lucide-react";
 
 import { AppWindow } from "@/components/landing/app-window";
 import { Footer } from "@/components/landing/footer";
+import { Breadcrumbs, breadcrumbListNode, type BreadcrumbItem } from "@/components/shared/breadcrumbs";
 import { Navbar } from "@/components/shared/navbar";
 import { LiquidGlassPill, WoodPanel } from "@/components/ui/material-surfaces";
 import { relatedAlternatives, type AlternativePage } from "@/lib/alternatives";
@@ -10,10 +11,21 @@ import { SITE_LOCALES, localizedPath, type SiteLocale } from "@/lib/site-locales
 import { sitePagesCopy } from "@/lib/site-pages-copy";
 import { appHref, shareImage, siteUrl } from "@/lib/site-url";
 
-function alternativeStructuredData(page: AlternativePage, locale: SiteLocale): string {
+function alternativeBreadcrumbs(page: AlternativePage, locale: SiteLocale): readonly BreadcrumbItem[] {
+  const chrome = sitePagesCopy[locale].alternatives;
+  return [
+    { label: "xMatrix", href: localizedPath(locale, "/") },
+    { label: chrome.breadcrumbLabel(page.name), href: page.href },
+  ];
+}
+
+function alternativeStructuredData(
+  page: AlternativePage,
+  locale: SiteLocale,
+  breadcrumbs: readonly BreadcrumbItem[],
+): string {
   const abs = (href: string) => new URL(href, siteUrl).href;
   const org = { "@type": "Organization", name: "xMatrix", url: abs("/") };
-  const chrome = sitePagesCopy[locale].alternatives;
   return JSON.stringify({
     "@context": "https://schema.org",
     "@graph": [
@@ -27,13 +39,7 @@ function alternativeStructuredData(page: AlternativePage, locale: SiteLocale): s
         publisher: org,
         primaryImageOfPage: abs(shareImage.url),
       },
-      {
-        "@type": "BreadcrumbList",
-        itemListElement: [
-          { "@type": "ListItem", position: 1, name: "xMatrix", item: abs(localizedPath(locale, "/")) },
-          { "@type": "ListItem", position: 2, name: chrome.breadcrumbLabel(page.name), item: abs(page.href) },
-        ],
-      },
+      breadcrumbListNode(breadcrumbs, siteUrl),
       {
         "@type": "FAQPage",
         mainEntity: page.faqs.map((item) => ({
@@ -58,6 +64,7 @@ export function AlternativeDetailPage({
 }) {
   const siblings = relatedAlternatives(page, locale);
   const chrome = sitePagesCopy[locale].alternatives;
+  const breadcrumbs = alternativeBreadcrumbs(page, locale);
   const downloadHref = localizedPath(locale, "/download");
   const docsHref = localizedPath(locale, "/docs");
 
@@ -65,11 +72,12 @@ export function AlternativeDetailPage({
     <div className="site-page">
       <script
         type="application/ld+json"
-        dangerouslySetInnerHTML={{ __html: alternativeStructuredData(page, locale) }}
+        dangerouslySetInnerHTML={{ __html: alternativeStructuredData(page, locale, breadcrumbs) }}
       />
       <Navbar locale={locale} />
       <main>
         <section className="mx-auto max-w-5xl px-6 pt-32 pb-12">
+          <Breadcrumbs items={breadcrumbs} className="mb-5" />
           <h1 className="site-display max-w-4xl text-4xl font-semibold tracking-tight text-foreground sm:text-5xl">
             {page.headline}
           </h1>
@@ -85,6 +93,7 @@ export function AlternativeDetailPage({
             <WoodPanel
               as={Link}
               href={appHref("/login")}
+              rel="nofollow"
               className="site-wood-pill inline-flex h-12 items-center gap-2 px-6 text-sm"
             >
               {chrome.startFreeCta}
@@ -270,6 +279,7 @@ export function AlternativeDetailPage({
                 <LiquidGlassPill
                   as={Link}
                   href={appHref("/login")}
+                  rel="nofollow"
                   className="inline-flex h-11 items-center gap-2 px-5 text-sm font-semibold"
                 >
                   {chrome.startFreeShort}
@@ -285,6 +295,24 @@ export function AlternativeDetailPage({
               </div>
             </div>
           </WoodPanel>
+        </section>
+
+        <section className="mx-auto max-w-5xl px-6 pt-2 pb-10">
+          <h2 className="text-sm font-bold tracking-wider text-muted-foreground uppercase">
+            {chrome.relatedGuidesHeading}
+          </h2>
+          <div className="mt-4 grid gap-3 sm:grid-cols-2 lg:grid-cols-4">
+            {chrome.relatedGuides.map((guideItem) => (
+              <Link
+                key={guideItem.basePath}
+                href={localizedPath(locale, guideItem.basePath)}
+                className="site-paper-sheet group flex items-center justify-between gap-2 px-4 py-3 text-sm font-semibold text-foreground transition-colors hover:border-foreground/30"
+              >
+                <span>{guideItem.label}</span>
+                <ArrowRight className="size-3.5 shrink-0 transition-transform group-hover:translate-x-0.5" aria-hidden />
+              </Link>
+            ))}
+          </div>
         </section>
 
         {siblings.length > 0 && (

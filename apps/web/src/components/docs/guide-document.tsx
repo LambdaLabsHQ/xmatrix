@@ -7,12 +7,13 @@ import { pageHeadingSlug } from "@xmatrix/protocol";
 import { Footer } from "@/components/landing/footer";
 import { MermaidMarkdownPre } from "@/components/document/mermaid-diagram";
 import { MathMarkdownCode } from "@/components/document/math-formula";
+import { Breadcrumbs, breadcrumbListNode, type BreadcrumbItem } from "@/components/shared/breadcrumbs";
 import { Navbar } from "@/components/shared/navbar";
 import { guideLinkHref, guidePagesForLocale, type GuidePage } from "@/lib/docs/guide";
 import { markdownRemarkPlugins } from "@/lib/markdown-plugins";
 import { SITE_LOCALES, localizedPath, type SiteLocale } from "@/lib/site-locales";
 import { sitePagesCopy } from "@/lib/site-pages-copy";
-import { shareImage, siteUrl } from "@/lib/site-url";
+import { appUrl, shareImage, shareSiteUrl, siteUrl } from "@/lib/site-url";
 import { REPOSITORY_URL } from "@/lib/star-prompt";
 
 function plainText(node: ReactNode): string {
@@ -31,12 +32,48 @@ function heading(Tag: "h2" | "h3") {
   };
 }
 
+const NOFOLLOW_APP_PREFIXES = ["/app", "/login", "/console"] as const;
+
+function isNoFollowAppHref(href: string): boolean {
+  try {
+    const parsed = new URL(href, siteUrl);
+    const sameParty =
+      href.startsWith("/") ||
+      parsed.origin === siteUrl.origin ||
+      parsed.origin === appUrl.origin ||
+      parsed.hostname === "xmatrix.page";
+    if (!sameParty) return false;
+    return NOFOLLOW_APP_PREFIXES.some(
+      (prefix) => parsed.pathname === prefix || parsed.pathname.startsWith(`${prefix}/`),
+    );
+  } catch {
+    return false;
+  }
+}
+
+function isFirstPartySiteHref(href: string): boolean {
+  try {
+    const parsed = new URL(href);
+    return parsed.origin === siteUrl.origin || parsed.origin === shareSiteUrl.origin;
+  } catch {
+    return false;
+  }
+}
+
 function guideComponents(locale: SiteLocale) {
   function GuideLink({ href = "", children }: ComponentPropsWithoutRef<"a">) {
     const target = guideLinkHref(href, locale);
-    return target.startsWith("/") || target.startsWith("#")
-      ? <Link href={target}>{children}</Link>
-      : <a href={target} rel="noreferrer">{children}</a>;
+    const nofollow = isNoFollowAppHref(target);
+    if (target.startsWith("/") || target.startsWith("#")) {
+      return <Link href={target} rel={nofollow ? "nofollow" : undefined}>{children}</Link>;
+    }
+    if (nofollow) {
+      return <a href={target} rel="nofollow">{children}</a>;
+    }
+    if (isFirstPartySiteHref(target)) {
+      return <a href={target}>{children}</a>;
+    }
+    return <a href={target} rel="noreferrer">{children}</a>;
   }
 
   return {
@@ -50,20 +87,24 @@ function guideComponents(locale: SiteLocale) {
   };
 }
 
+function guideBreadcrumbs(page: GuidePage, locale: SiteLocale): readonly BreadcrumbItem[] {
+  const chrome = sitePagesCopy[locale].docs;
+  return [
+    { label: "xMatrix", href: localizedPath(locale, "/") },
+    { label: chrome.docsBreadcrumb, href: localizedPath(locale, "/docs") },
+    ...(page.file === "index" ? [] : [{ label: page.title, href: page.href }]),
+  ];
+}
+
 /** What the page is, for search engines: an article of the guide, and where it sits in the site. */
-function guideStructuredData(page: GuidePage, locale: SiteLocale): string {
+function guideStructuredData(page: GuidePage, locale: SiteLocale, breadcrumbs: readonly BreadcrumbItem[]): string {
   const url = (href: string) => new URL(href, siteUrl).href;
   const publisher = { "@type": "Organization", name: "xMatrix", url: url("/") };
-  const chrome = sitePagesCopy[locale].docs;
   return JSON.stringify({ "@context": "https://schema.org", "@graph": [
     { "@type": "TechArticle", headline: page.title, description: page.description, url: url(page.href),
       mainEntityOfPage: url(page.href), inLanguage: SITE_LOCALES[locale].htmlLang, author: publisher, publisher,
       image: url(shareImage.url) },
-    { "@type": "BreadcrumbList", itemListElement: [
-      { "@type": "ListItem", position: 1, name: "xMatrix", item: url(localizedPath(locale, "/")) },
-      { "@type": "ListItem", position: 2, name: chrome.docsBreadcrumb, item: url(localizedPath(locale, "/docs")) },
-      ...(page.file === "index" ? [] : [{ "@type": "ListItem", position: 3, name: page.title, item: url(page.href) }]),
-    ] },
+    breadcrumbListNode(breadcrumbs, siteUrl),
   ] }).replace(/</gu, "\\u003c");
 }
 
@@ -81,11 +122,12 @@ export function GuideDocument({ page, locale = "en" }: { page: GuidePage; locale
   const previous = pages[position - 1];
   const next = pages[position + 1];
   const chrome = sitePagesCopy[locale].docs;
+  const breadcrumbs = guideBreadcrumbs(page, locale);
   const components = guideComponents(locale);
 
   return (
     <div className={DOCS_PAGE_CLASS}>
-      <script type="application/ld+json" dangerouslySetInnerHTML={{ __html: guideStructuredData(page, locale) }} />
+      <script type="application/ld+json" dangerouslySetInnerHTML={{ __html: guideStructuredData(page, locale, breadcrumbs) }} />
       <Navbar locale={locale} />
       <main className="docs-shell mx-auto block max-w-[76rem] px-5 pt-[5.5rem] pb-16 md:grid md:grid-cols-[13rem_minmax(0,1fr)] md:justify-between md:gap-12 md:px-6 md:pt-[7.5rem] md:pb-24 min-[1101px]:grid-cols-[13rem_minmax(0,46rem)_12rem]">
         <nav
@@ -100,6 +142,7 @@ export function GuideDocument({ page, locale = "en" }: { page: GuidePage; locale
           ))}
         </nav>
         <div className="docs-main">
+          <Breadcrumbs items={breadcrumbs} className="mb-4" />
           <article className={DOCS_ARTICLE_CLASS} data-editable="false">
             <h1>{page.title}</h1>
             <Markdown remarkPlugins={markdownRemarkPlugins} components={components}>{page.body}</Markdown>

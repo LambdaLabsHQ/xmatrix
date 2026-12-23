@@ -4,8 +4,9 @@ import { agentDocFiles, aiAskLinks } from "@/lib/agent-docs";
 import { footerAlternativePages } from "@/lib/alternatives";
 import { landingCopy, type LandingCopy, type Locale } from "@/lib/landing-copy";
 import { SITE_LOCALE_IDS, SITE_LOCALES, localizedPath } from "@/lib/site-locales";
+import { sitePagesCopy } from "@/lib/site-pages-copy";
 import { REPOSITORY_URL } from "@/lib/star-prompt";
-import { appHref, shareSiteUrl } from "@/lib/site-url";
+import { appHref, modelsHref } from "@/lib/site-url";
 
 // X verifies the organization by this link back to its account.
 export const X_ACCOUNT_URL = "https://x.com/xMatrix_hq";
@@ -14,23 +15,19 @@ export const X_ACCOUNT_URL = "https://x.com/xMatrix_hq";
 const STORE_MARKS = "Apple, the Apple logo, iPhone, iPad and Mac are trademarks of Apple Inc. App Store is a service mark of Apple Inc. "
   + "Google Play, the Google Play logo and Chrome Web Store are trademarks of Google LLC.";
 
-function modelsHref(locale: Locale) {
-  // The leaderboard Worker is mounted only on the production site.
-  const path = locale === "zh" || locale === "zh-tw" ? "/models/zh/" : "/models/";
-  return new URL(path, shareSiteUrl).href;
-}
+type FooterLink = { label: string; href: string; nofollow?: boolean };
 
-function footerColumns(copy: LandingCopy, locale: Locale) {
+function footerColumns(copy: LandingCopy, locale: Locale): readonly (readonly [string, readonly FooterLink[]])[] {
   const { links, legalLinks } = copy.footer;
   return [
     [copy.footer.product, [
-      { label: links.app, href: appHref("/app") },
+      { label: links.app, href: appHref("/app"), nofollow: true },
       { label: links.pricing, href: `${copy.home}#pricing` },
       { label: links.docs, href: localizedPath(locale, "/docs") },
       { label: links.models, href: modelsHref(locale) },
       { label: links.support, href: localizedPath(locale, "/support") },
-      { label: links.signIn, href: appHref("/login") },
-      { label: links.console, href: appHref("/console") },
+      { label: links.signIn, href: appHref("/login"), nofollow: true },
+      { label: links.console, href: appHref("/console"), nofollow: true },
     ]],
     [copy.footer.getApp, [
       { label: links.download, href: localizedPath(locale, "/download") },
@@ -44,7 +41,7 @@ function footerColumns(copy: LandingCopy, locale: Locale) {
       { label: legalLinks.cookies, href: "/cookies" },
       { label: legalLinks.subprocessors, href: "/subprocessors" },
     ]],
-  ] as const;
+  ];
 }
 
 /* Quiet ink that darkens under the pointer; a heading over each group of links. */
@@ -61,6 +58,7 @@ const ROW = "mt-11 grid gap-3 md:grid-cols-[7rem_minmax(0,1fr)] md:gap-x-8";
  */
 export function Footer({ locale = "en", basePath = "/" }: { locale?: Locale; basePath?: string }) {
   const copy = landingCopy[locale];
+  const altChrome = sitePagesCopy[locale].alternatives;
   return (
     <footer className="site-footer pt-[clamp(1.5rem,3vw,2.5rem)] pb-10 text-sm leading-[1.6] text-[var(--site-ink-muted)]">
       <div className="x-container">
@@ -73,7 +71,11 @@ export function Footer({ locale = "en", basePath = "/" }: { locale?: Locale; bas
             <div key={title}>
               <h4 className={HEADING}>{title}</h4>
               <ul className="mt-3.5 grid gap-2.5">
-                {items.map((item) => <li key={item.label}><a href={item.href} className={LINK}>{item.label}</a></li>)}
+                {items.map((item) => (
+                  <li key={item.label}>
+                    <a href={item.href} rel={item.nofollow ? "nofollow" : undefined} className={LINK}>{item.label}</a>
+                  </li>
+                ))}
               </ul>
             </div>
           ))}
@@ -83,7 +85,9 @@ export function Footer({ locale = "en", basePath = "/" }: { locale?: Locale; bas
           <h4 className={HEADING}>{copy.footer.compare}</h4>
           <ul className={INLINE}>
             {footerAlternativePages.map((page) => (
-              <li key={page.slug}><a href={localizedPath(locale, page.basePath)} className={LINK}>{page.name}</a></li>
+              <li key={page.slug}>
+                <a href={localizedPath(locale, page.basePath)} className={LINK}>{altChrome.linkLabel(page.name)}</a>
+              </li>
             ))}
           </ul>
         </div>

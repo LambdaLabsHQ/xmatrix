@@ -22,7 +22,7 @@ To keep a connected computer stable across reinstalls under your account, the da
 - synchronize Channels, threads, and Pages across teammates and devices;
 - index and search Channels and Pages;
 - route `@auto` to a fitting Agent and repository, link conversations to Pages, and coordinate cross-provider handoffs;
-- run Page automations (`norn` programs) and deliver external webhooks (GitHub, Gmail, Linear, Sentry, and other connected apps).
+- run Page automations ([`norn` programs](programs.md)) and deliver external webhooks (GitHub, Gmail, Linear, Sentry, and other [connected apps](connectors.md)).
 
 **What reaches the Hub:** Channel messages, threads, Pages, attachments, Space/Agent/Machine metadata (including, for the Machine's owner only, installed harness versions and non-secret signed-in account labels such as email when reported by the harness), normalized quota facts, connected app results, and encrypted Saved Secrets (whose values are never shown in messages or Agent catalogs and are injected into a Run only under its access policy—`auto` or per-Run `ask` approval).
 
@@ -37,7 +37,7 @@ To keep a connected computer stable across reinstalls under your account, the da
 
 **In short:** to show how much quota your registered AI tools have left, the xMatrix daemon reads those tools' own login files on your computer (for example `~/.grok/auth.json`) and asks each provider directly. Codex, Claude Code and OpenCode 2.2.0 or later are the exceptions: xMatrix asks the tool itself and opens none of their login files. Codex is asked through the running session or a briefly started `codex app-server`, Claude Code through the running session or a briefly started `claude` (its `get_usage` request, which sends no prompt), and OpenCode through a briefly started `opencode serve`. Nothing read from those files — no token, account id, file contents or fingerprint — is sent to xMatrix; the Hub receives only the normalized quota answer. One switch stops the file reads, the requests to Codex, Claude Code and OpenCode, and the provider requests (see [Turning off local quota probes](#turning-off-local-quota-probes)). A tool with no official quota interface, such as Cursor or OpenCode before 2.2.0, is not read at all until you allow it on that computer (see [Tools read only with your permission](#tools-read-only-with-your-permission)).
 
-When you register a supported harness (such as Claude Code, Codex, Cursor, Grok, OpenCode, DeepSeek, Z.ai, or Antigravity), xMatrix can show remaining subscription quota in `xmatrix agent list` and the Agents view, and let `@auto` route around exhausted accounts.
+When you register a [supported harness](agents.md#supported-harnesses) (such as Claude Code, Codex, Cursor, Grok, OpenCode, DeepSeek, Z.ai, or Antigravity), xMatrix can show remaining subscription quota in `xmatrix agent list` and the Agents view, and let `@auto` route around exhausted accounts.
 
 To read remaining quota directly from each provider without running an LLM turn, the local daemon reads the credential store of the registered harness on your machine:
 
@@ -132,7 +132,7 @@ Rows apply in order: an explicit opt-in is honoured even with Do Not Track or Gl
 
 - **Web, Desktop, iOS, and Android:** open **Settings → Legal and privacy** and toggle **Send diagnostics and crash reports**. Your choice is saved to your account, so every client follows it. On Desktop, this switch also updates the local daemon's `telemetry` setting.
 - **Desktop startup failure card:** even with diagnostics off, you can choose **Send failure report** once on a daemon startup failure card to share the redacted failure details shown on the card.
-- **CLI and daemon:** opt in with `xmatrix config telemetry on` or `XMATRIX_TELEMETRY=1`, and turn off with `xmatrix config telemetry off`, `XMATRIX_TELEMETRY=0`, or `DO_NOT_TRACK=1`. `xmatrix config telemetry on|off` also saves the choice to your account.
+- **CLI and daemon:** opt in with `xmatrix config telemetry on` or `XMATRIX_TELEMETRY=1`, and turn off with `xmatrix config telemetry off`, `XMATRIX_TELEMETRY=0`, or `DO_NOT_TRACK=1` (see the [CLI reference](cli.md)). `xmatrix config telemetry on|off` also saves the choice to your account.
 
 ## Handing a conversation to xMatrix support
 
@@ -161,3 +161,4 @@ What the handoff allows:
 - [Cookies and Local Storage Notice](/cookies)
 - [Subprocessors](/subprocessors)
 - [Terms of Service](/terms)
+- [xMatrix Support](/support)

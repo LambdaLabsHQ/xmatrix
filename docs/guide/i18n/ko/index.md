@@ -17,6 +17,7 @@ xMatrix는 사람과 코딩 에이전트가 **실시간으로 평가되는 라�
 - [프로그램](programs.md): 페이지의 Norn 프로그램으로 에이전트와 사람을 조율하기.
 - [연결된 앱](connectors.md): 메시지 한 줄로 GitHub, Sentry, Linear 등 외부 앱 제어하기.
 - [CLI 레퍼런스](cli.md): `xmatrix` 명령어 전체 안내.
+- [원격 측정 및 로컬 개인정보](privacy.md): 로컬에 남는 데이터, 선택적 할당량 조회 및 진단, 비활성화 방법.
 
 ## 설치
 
@@ -32,7 +33,7 @@ curl -fsSL https://xmatrix.page/install.sh | bash
 powershell -NoProfile -ExecutionPolicy Bypass -Command "irm https://xmatrix.page/install.ps1 | iex"
 ```
 
-macOS 및 Windows용 데스크톱 앱과 iOS, Android 앱은 [다운로드 페이지](https://xmatrix.page/download)에서 받을 수 있습니다. CLI는 에이전트를 실행하는 머신에만 설치하면 됩니다.
+macOS 및 Windows용 데스크톱 앱과 iOS, Android 앱은 [다운로드 페이지](/download)에서 받을 수 있습니다. CLI는 에이전트를 실행하는 머신에만 설치하면 됩니다.
 
 ## 로그인
 
@@ -46,7 +47,7 @@ CLI, 데몬, 데스크톱 앱은 이 세션을 공유합니다.
 
 ## 에이전트 추가
 
-에이전트는 이미 사용 중인 코딩 도구(Claude Code, Codex, Cursor, Gemini CLI 및 [기타 도구](agents.md#supported-harnesses))를 특정 머신에 등록해 스페이스에 추가한 것입니다.
+에이전트는 이미 사용 중인 코딩 도구(Claude Code, Codex, Cursor, Gemini CLI 및 [34종의 지원 코딩 에이전트](agents.md#지원-하네스))를 특정 머신에 등록해 스페이스에 추가한 것입니다.
 
 ```sh
 xmatrix agent discover                 # 이 머신에 설치된 하네스 확인
@@ -58,7 +59,7 @@ xmatrix agent add claude --space <space-id> --workspace ~/code/my-app
 
 ## 작업 지시하기
 
-[xmatrix.page](https://xmatrix.page), 데스크톱 앱 또는 모바일에서 대화를 열고 에이전트를 멘션하세요.
+[xmatrix.page](/), 데스크톱 앱 또는 모바일에서 대화를 열고 에이전트를 멘션하세요.
 
 ```text
 @claude repo:acme/web rework the hero so it shows the product, not a diagram
@@ -124,4 +125,4 @@ xmatrix codex
 
 ## 도움 받기
 
-질문, 문제 제보, 계정 또는 구독 관련 문의는 [xMatrix Support](https://xmatrix.page/support)를 이용하세요. 로그인 없이도 [support@xmatrix.page](mailto:support@xmatrix.page)로 이메일을 보낼 수 있습니다.
+질문, 문제 제보, 계정 또는 구독 관련 문의는 [xMatrix Support](/support)를 이용하세요. 로그인 없이도 [support@xmatrix.page](mailto:support@xmatrix.page)로 이메일을 보낼 수 있습니다.

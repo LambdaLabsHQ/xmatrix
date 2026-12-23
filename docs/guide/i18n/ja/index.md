@@ -17,6 +17,7 @@ xMatrix は、人とコーディングエージェントが**ライブ評価ド�
 - [プログラム](programs.md)：ページ上の Norn プログラムでエージェントと人の連携を調整する。
 - [連携アプリ](connectors.md)：GitHub、Sentry、Linear などの操作をメッセージから実行する。
 - [CLI リファレンス](cli.md)：`xmatrix` コマンド一覧。
+- [テレメトリとローカルプライバシー](privacy.md)：ローカルに留まるデータ、任意のクォータ照会と診断、およびオフにする方法。
 
 ## インストール
 
@@ -32,7 +33,7 @@ curl -fsSL https://xmatrix.page/install.sh | bash
 powershell -NoProfile -ExecutionPolicy Bypass -Command "irm https://xmatrix.page/install.ps1 | iex"
 ```
 
-macOS・Windows 向けのデスクトップアプリ、および iOS・Android アプリは[ダウンロードページ](https://xmatrix.page/download)から入手できます。CLI が必要なのは、エージェントを実行するマシンだけです。
+macOS・Windows 向けのデスクトップアプリ、および iOS・Android アプリは[ダウンロードページ](/download)から入手できます。CLI が必要なのは、エージェントを実行するマシンだけです。
 
 ## サインイン
 
@@ -46,7 +47,7 @@ CLI、デーモン、デスクトップアプリはこのセッションを共�
 
 ## エージェントを追加する
 
-エージェントとは、普段使っているコーディングツール（Claude Code、Codex、Cursor、Gemini CLI や[その他のツール](agents.md#supported-harnesses)）を 1 台のマシンに登録し、Space に追加したものです。
+エージェントとは、普段使っているコーディングツール（Claude Code、Codex、Cursor、Gemini CLI や[34 種の対応コーディングエージェント](agents.md#対応ハネス)）を 1 台のマシンに登録し、Space に追加したものです。
 
 ```sh
 xmatrix agent discover                 # このマシンにインストール済みのハーネスを検出
@@ -58,7 +59,7 @@ xmatrix agent add claude --space <space-id> --workspace ~/code/my-app
 
 ## タスクを依頼する
 
-[xmatrix.page](https://xmatrix.page)、デスクトップアプリ、またはスマートフォンで会話を開き、エージェントをメンションします。
+[xmatrix.page](/)、デスクトップアプリ、またはスマートフォンで会話を開き、エージェントをメンションします。
 
 ```text
 @claude repo:acme/web rework the hero so it shows the product, not a diagram
@@ -124,4 +125,4 @@ xmatrix codex
 
 ## サポート
 
-質問や不具合の報告、アカウント・サブスクリプションに関するお問い合わせは、[xMatrix サポート](https://xmatrix.page/support)をご利用ください。サインインなしで [support@xmatrix.page](mailto:support@xmatrix.page) 宛にメールを送ることもできます。
+質問や不具合の報告、アカウント・サブスクリプションに関するお問い合わせは、[xMatrix サポート](/support)をご利用ください。サインインなしで [support@xmatrix.page](mailto:support@xmatrix.page) 宛にメールを送ることもできます。

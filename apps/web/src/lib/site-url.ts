@@ -31,6 +31,15 @@ export function siteHref(path: `/${string}` = "/"): string {
   return new URL(path, publicSiteUrl).href;
 }
 
+/**
+ * URL for the AI Coding Model Leaderboard mounted on the production public site.
+ * Uses the Chinese edition for Simplified and Traditional Chinese locales.
+ */
+export function modelsHref(locale: string): string {
+  const path = locale === "zh" || locale === "zh-tw" ? "/models/zh/" : "/models/";
+  return new URL(path, shareSiteUrl).href;
+}
+
 function parseLegacyOrigins(raw: string | undefined): readonly URL[] {
   if (!raw?.trim()) return [];
   const parsed: URL[] = [];

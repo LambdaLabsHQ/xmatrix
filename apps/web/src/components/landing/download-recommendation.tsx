@@ -50,6 +50,7 @@ export function PostDownloadSignInLink({
       <p className={`text-sm leading-6 ${promptTone}`}>{prompt}</p>
       <Link
         href={href}
+        rel="nofollow"
         data-testid="post-download-sign-in-button"
         className={`inline-flex h-9 shrink-0 items-center justify-center gap-1.5 rounded-full px-4 text-sm font-[600] whitespace-nowrap transition-[background-color,box-shadow] duration-120 ease-in-out ${buttonTone}`}
       >
@@ -161,6 +162,7 @@ export function DownloadRecommendation({
         <WoodPanel
           as="a"
           href={download?.href ?? webApp(channel)}
+          rel={download ? undefined : "nofollow"}
           onClick={() => markDesktopDownload(download?.href)}
           className="site-wood-pill inline-flex h-12 w-full items-center justify-center gap-2 px-7 text-sm sm:w-auto"
         >

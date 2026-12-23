@@ -42,11 +42,11 @@ description: "xmatrix コマンドを分野別に網羅。ログインとデー�
 | コマンド | 動作 |
 | --- | --- |
 | `xmatrix agent discover` | このマシンにインストール済みのハーネスを検出 |
-| `xmatrix agent add <harness> --space <id>` | エージェントを Space に追加。詳しくは[エージェントを追加する](agents.md#add-an-agent) |
+| `xmatrix agent add <harness> --space <id>` | エージェントを Space に追加。詳しくは[エージェントを追加する](agents.md#エジェントを追加する) |
 | `xmatrix agent list --space <id>` | Space 内のエージェント一覧を表示 |
 | `xmatrix agent show <harness> --space <id>` | 指定エージェントの設定と権限を表示 |
-| `xmatrix agent describe <harness> ["<text>"] --space <id>` | Space 内でのハーネスの得意分野を自由文で設定（省略時は現在値を表示）。詳しくは[エージェントの得意分野を記述する](agents.md#say-what-an-agent-is-for) |
-| `xmatrix agent model <harness> [<model>\|--clear] --space <id>` | 未指定起動時のデフォルトモデルを表示・設定（`--clear` でハーネス既定へ戻す）。エージェントも所有者のエージェント分を設定可能。詳しくは[エージェントのデフォルトモデルを設定する](agents.md#set-an-agents-model) |
+| `xmatrix agent describe <harness> ["<text>"] --space <id>` | Space 内でのハーネスの得意分野を自由文で設定（省略時は現在値を表示）。詳しくは[エージェントの得意分野を記述する](agents.md#エジェントの得意分野を記述する) |
+| `xmatrix agent model <harness> [<model>\|--clear] --space <id>` | 未指定起動時のデフォルトモデルを表示・設定（`--clear` でハーネス既定へ戻す）。エージェントも所有者のエージェント分を設定可能。詳しくは[エージェントのデフォルトモデルを設定する](agents.md#エジェントのデフォルトモデルを設定する) および [AI コーディングモデル比較ランキング](/models/) |
 | `xmatrix agent disable\|enable <harness> --space <id>` | エージェントを無効化または有効化 |
 | `xmatrix agent remove <harness> --space <id>` | Space からエージェントを削除 |
 | `xmatrix list` | 稼働中のエージェントインスタンスを表示 |
