@@ -229,6 +229,9 @@ export class ChannelDocumentDoHost {
         }
         const { results } = await executeDocumentSessionChanges(this.env, {
           hostChannelId: channelId, authUser, actor, opId: input.opId, changes, treeEdits,
+          ...(typeof this.ctx.waitUntil === "function"
+            ? { scheduleBackground: (task: Promise<unknown>) => this.ctx.waitUntil(task.catch(() => undefined)) }
+            : {}),
           session: {
             ...(input.launch !== undefined ? { launch: input.launch } : {}),
             ...(input.wait !== undefined ? { wait: input.wait } : {}),

@@ -599,9 +599,14 @@ function openLiveBlockSession(bindings: LiveBlockBindings) {
     if (attachments.length > 0 && liveMediaShouldClearEditorBuffer(shouldCloseAfter, false)) setAttachedFiles((prev) => prev.filter((i) => !committedIds.has(i.id)));
     const activeBoundId = isBoundInsert ? session.boundBlockId : null;
     const appendThroughDocument = transport.append_through_document;
-    const onAppended = appendThroughDocument ? propsRef.current.crdtSession?.captureAppend?.() : undefined;
+    const runAppend = appendThroughDocument ? propsRef.current.crdtSession?.runAppend : undefined;
+    const onAppended = appendThroughDocument && !runAppend ? propsRef.current.crdtSession?.captureAppend?.() : undefined;
+    const appendViaSession = (clientMessageId?: string) =>
+      session.crdtSession!.append!(commitMeta.launch !== false, reason === "keepup" ? "pause" : reason, clientMessageId).then((u) => u.blockId);
     const commitPromise = appendThroughDocument
-      ? session.crdtSession!.append!(commitMeta.launch !== false, reason === "keepup" ? "pause" : reason).then((u) => u.blockId)
+      ? (runAppend
+          ? runAppend(commitMeta.reason === "pause" || commitMeta.reason === "keepup" || commitMeta.keepOpen === true, appendViaSession)
+          : appendViaSession())
       : activeBoundId && propsRef.current.onEditBoundBlock
       ? Promise.resolve(propsRef.current.onEditBoundBlock(activeBoundId, wireBody, commitMeta)).then((res) => res ?? activeBoundId)
       : Promise.resolve(propsRef.current.onCommit(wireBody, commitMeta));
