@@ -16,10 +16,12 @@ import { runBetterAuthHandlerWithObservedHookFailure } from "./better-auth-reque
 import { appOrigin, appOrigins, browserAuthBaseUrl, hubAuthBaseUrl, hubAuthOrigins } from "./deployment-origins";
 import { recordSignupDiagnosticsRegime, requestDiagnosticsRegime, requestFromPersonsConnection } from "./diagnostics-consent";
 import { EmailDeliveryConfigurationError, sendEmail } from "./email-delivery";
+import { failureResponse, transientFailure } from "./error-contract";
 import { mintHandleForNewAccount } from "./human-handle-mint";
 import { shieldJson, shieldText, unshieldValue } from "./mbt-json";
 import { mcpOAuthPlugins } from "./mcp-oauth";
-import { oauthStateDiagnostic } from "./oauth-state-diagnostic";
+import { logBetterAuthConsole, oauthStateDiagnostic } from "./oauth-state-diagnostic";
+import { postgresTransactionConflict, retryablePostgresFailure } from "./postgres-error-classification";
 import { TWO_FACTOR_REQUIRED, twoFactorPlugins } from "./two-factor";
 import type { Env } from "./types";
 
@@ -74,17 +76,45 @@ export function createAuth(env: Env): BetterAuthHandler {
 
 async function handleAuthWithDb(env: Env, request: Request, database: AuthDatabase, postgres: boolean): Promise<Response> {
   let emailOtpFailure: unknown;
+  let observedPostgresFailure: unknown;
   const behavior: AuthBehaviorHooks = {
     mintHandleForNewAccount: userId => mintHandleForNewAccount(env, userId),
     recordSignupDiagnosticsRegime: async userId => { if (requestFromPersonsConnection(request)) await recordSignupDiagnosticsRegime(env, userId, requestDiagnosticsRegime(request)); },
     sendLoginCode: (email, otp) => sendLoginCodeEmail(env, email, otp),
     sendPasswordReset: (email, url) => sendEmail(env, email, passwordResetEmail(url)),
   };
-  const auth = createAuthWithDatabase(env, database, postgres, behavior, e => { emailOtpFailure = e; }, mbt.betterAuthIsSocialCallbackPath(new URL(request.url).pathname));
-  return runBetterAuthHandlerWithObservedHookFailure(() => Promise.resolve(auth.handler(request)), () => emailOtpFailure);
+  const auth = createAuthWithDatabase(
+    env,
+    database,
+    postgres,
+    behavior,
+    e => { emailOtpFailure = e; },
+    mbt.betterAuthIsSocialCallbackPath(new URL(request.url).pathname),
+    e => { observedPostgresFailure ??= e; },
+  );
+  try {
+    const response = await runBetterAuthHandlerWithObservedHookFailure(() => Promise.resolve(auth.handler(request)), () => emailOtpFailure);
+    if (observedPostgresFailure && response.status >= 500) {
+      const failure = transientFailure(observedPostgresFailure);
+      if (failure) return failureResponse(failure);
+    }
+    return response;
+  } catch (error) {
+    const failure = transientFailure(observedPostgresFailure ?? error);
+    if (failure) return failureResponse(failure);
+    throw error;
+  }
 }
 
-function createAuthWithDatabase(env: Env, database: AuthDatabase, postgres: boolean, behavior: AuthBehaviorHooks, observeEmailOtpFailure?: (error: unknown) => void, socialCallback = false) {
+function createAuthWithDatabase(
+  env: Env,
+  database: AuthDatabase,
+  postgres: boolean,
+  behavior: AuthBehaviorHooks,
+  observeEmailOtpFailure?: (error: unknown) => void,
+  socialCallback = false,
+  observePostgresFailure?: (error: unknown) => void,
+) {
   if (!env.BETTER_AUTH_SECRET) throw new Error("BETTER_AUTH_SECRET is not configured");
   const authCookieDomain = resolveAuthCookieDomain(env), authCookiePrefix = resolveAuthCookiePrefix(env);
   const socialProviders = JSON.parse(mbt.betterAuthBuildSocialProvidersJson(
@@ -92,10 +122,32 @@ function createAuthWithDatabase(env: Env, database: AuthDatabase, postgres: bool
   )) as BetterAuthOptions["socialProviders"];
   const stateDiagnostic = socialCallback ? oauthStateDiagnostic() : undefined, browserBase = browserAuthBaseUrl(env);
   const trustedOrigins = JSON.parse(mbt.betterAuthDedupOriginsJson(JSON.stringify(appOrigins(env)), browserBase, JSON.stringify(hubAuthOrigins(env)))) as string[];
+  const logger: NonNullable<BetterAuthOptions["logger"]> = {
+    log(level, message, ...args: unknown[]) {
+      if (level === "error") {
+        // Better Auth catches DB errors inside its router and logs via console.error,
+        // which would raise an unstructured auto.core.capture_console event (HUB-FT)
+        // and return HTTP 500. Capture transient PostgreSQL outages here so
+        // handleAuthWithDb reports structured database_failure_* evidence once and
+        // responds with retryable 503.
+        const pgError = args.find(arg => retryablePostgresFailure(arg) || postgresTransactionConflict(arg));
+        if (pgError !== undefined) {
+          observePostgresFailure?.(pgError);
+          console.warn("Better Auth PostgreSQL failure", message, pgError);
+          return;
+        }
+      }
+      if (stateDiagnostic?.logger.log) {
+        stateDiagnostic.logger.log(level, message, ...args);
+        return;
+      }
+      logBetterAuthConsole(level, message, ...args);
+    },
+  };
   return betterAuth({
     appName: "xMatrix", baseURL: browserBase, basePath: "/api/auth", secret: env.BETTER_AUTH_SECRET,
     database, trustedOrigins, socialProviders,
-    ...(stateDiagnostic ? { logger: stateDiagnostic.logger } : {}),
+    logger,
     ...(socialCallback ? { onAPIError: { errorURL: `${appOrigin(env)}/login` } } : {}),
     emailAndPassword: {
       ...VERIFIED_PASSWORD_OPTIONS,
