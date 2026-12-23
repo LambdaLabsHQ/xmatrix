@@ -247,11 +247,17 @@ test("ci-cache-warm.yml shares cache actions and exact keys with ci.yml, stays r
   const rustToolchainRestore = findStep(setupRustKache.runs.steps, "id", "rust-toolchain-cache");
   assert.equal(rustToolchainRestore.uses, "actions/cache/restore@v6");
   assert.equal(rustToolchainRestore.if, "runner.environment == 'github-hosted' && runner.os == 'Linux'");
-  assert.equal(rustToolchainRestore.with.path, "~/.rustup/toolchains/1.96.0-*");
+  const rustBootstrapPaths = rustToolchainRestore.with.path.trim().split(/\r?\n/u);
+  assert.deepEqual(rustBootstrapPaths, [
+    "~/.rustup/toolchains/1.96.0-*",
+    "~/.local/accelerator-ci/kache/v2.5.1",
+  ]);
   assert.match(
     rustToolchainRestore.with.key,
     /hashFiles\('\.github\/actions\/setup-unix-rust-toolchain\/action\.yml', '\.github\/actions\/setup-rust-kache\/action\.yml'\)/u,
   );
+  const kacheBinRestore = findStep(setupRustKache.runs.steps, "uses", "./.github/actions/cache-kache-bin");
+  assert.match(kacheBinRestore.if, /steps\.rust-toolchain-cache\.outputs\.cache-hit != 'true'/u);
   assert.equal(setupRustKache.outputs["rust-toolchain-cache-hit"].value, "${{ steps.rust-toolchain-cache.outputs.cache-hit }}");
   assert.equal(setupRustKache.outputs["rust-toolchain-cache-key"].value, "${{ steps.rust-toolchain-cache.outputs.cache-primary-key }}");
   const setupUnixRust = readYaml(".github/actions/setup-unix-rust-toolchain/action.yml");
@@ -261,7 +267,7 @@ test("ci-cache-warm.yml shares cache actions and exact keys with ci.yml, stays r
   assert.match(findStep(setupUnixRust.runs.steps, "name", "Add Cargo to PATH on Unix").run, /rustup default 1\.96\.0 --force-non-host/u);
   const rustToolchainSave = findStep(warm.jobs["warm-rust"].steps, "name", "Save hosted Linux Rust toolchain cache");
   assert.equal(rustToolchainSave.uses, "actions/cache/save@v6");
-  assert.equal(rustToolchainSave.with.path, rustToolchainRestore.with.path);
+  assert.equal(rustToolchainSave.with.path.trim(), rustToolchainRestore.with.path.trim());
   assert.equal(rustToolchainSave.with.key, "${{ steps.rust-kache.outputs.rust-toolchain-cache-key }}");
   assert.match(rustToolchainSave.if, /steps\.rust-kache\.outputs\.rust-toolchain-cache-hit != 'true'/u);
   assert.equal(findStep(ci.jobs["rust-cli"].steps, "uses", "./.github/actions/setup-rust-kache").id, undefined);
