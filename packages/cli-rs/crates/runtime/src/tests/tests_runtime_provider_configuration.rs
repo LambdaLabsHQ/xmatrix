@@ -734,6 +734,37 @@ fn trusted_rules_vendor_capabilities_and_prompt_image_inlining() {
     assert!(ensure_runtime_supports_trusted_role("Codex", true, true).is_ok());
 }
 
+#[cfg(target_os = "linux")]
+#[test]
+fn acp_opencode_inotify_exhaustion_only_changes_the_affected_child() {
+    let launch = |tool: &str, inherited: Option<&str>, errno: Option<i32>| {
+        let mut command = tokio::process::Command::new(tool);
+        AcpVendorConfig::generic(tool).configure_acp_watcher(
+            &mut command,
+            |key| inherited == Some(key),
+            || errno.map_or(Ok(()), |code| Err(std::io::Error::from_raw_os_error(code))),
+        );
+        command
+            .as_std()
+            .get_envs()
+            .map(|(key, value)| (key.to_owned(), value.map(|v| v.to_owned())))
+            .collect::<Vec<_>>()
+    };
+    let oc = "/opt/bin/opencode";
+    let exhausted = Some(libc::EMFILE);
+    let flag = "OPENCODE_FILEWATCHER_DISABLE";
+    assert_eq!(
+        launch(oc, None, exhausted),
+        [(flag.into(), Some("1".into()))]
+    );
+    assert!(launch(oc, None, None).is_empty());
+    assert!(launch(oc, None, Some(libc::EACCES)).is_empty());
+    for key in [flag, "OPENCODE_DISABLE_FILEWATCHER"] {
+        assert!(launch(oc, Some(key), exhausted).is_empty());
+    }
+    assert!(launch("kimi", None, exhausted).is_empty());
+}
+
 #[test]
 fn acp_vendor_registry_and_presentation_adapter_matrix() {
     let _acp_env = EnvGuard::new().remove("XMATRIX_ACP_ARGS");

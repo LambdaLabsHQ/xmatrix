@@ -1,3 +1,43 @@
+// OpenCode 2.6.7 starts its watcher after ACP initialize. If the user has
+// exhausted Linux inotify instances, session/new can hang before the first
+// prompt. Probe once per launch so watching resumes as soon as capacity returns.
+#[cfg(target_os = "linux")]
+fn probe_inotify() -> std::io::Result<()> {
+    use std::os::fd::{FromRawFd, OwnedFd};
+
+    // SAFETY: no pointers, and a successful call returns a new, owned descriptor.
+    let fd = unsafe { libc::inotify_init1(libc::IN_CLOEXEC | libc::IN_NONBLOCK) };
+    if fd < 0 {
+        return Err(std::io::Error::last_os_error());
+    }
+    // SAFETY: this is the only owner of the fresh descriptor. Release it before spawn.
+    drop(unsafe { OwnedFd::from_raw_fd(fd) });
+    Ok(())
+}
+
+#[cfg(target_os = "linux")]
+impl AcpVendorConfig {
+    fn configure_acp_watcher(
+        &self,
+        command: &mut tokio::process::Command,
+        is_set: impl Fn(&str) -> bool,
+        probe: impl FnOnce() -> std::io::Result<()>,
+    ) {
+        const DISABLE: &str = "OPENCODE_FILEWATCHER_DISABLE";
+        if self.uses_opencode_watcher
+            && !is_set(DISABLE)
+            && !is_set("OPENCODE_DISABLE_FILEWATCHER")
+            && let Err(error) = probe()
+            && error.raw_os_error() == Some(libc::EMFILE)
+        {
+            command.env(DISABLE, "1");
+            eprintln!(
+                "OpenCode ACP: inotify unavailable (EMFILE), disabling file watching for this process"
+            );
+        }
+    }
+}
+
 impl AcpSession {
     /// Every ACP vendor, Grok included, speaks JSON-RPC over the child's
     /// stdio: no loopback port to wait on, no server key to pass.
@@ -31,6 +71,12 @@ impl AcpSession {
                 // desktop browser login tab (e.g. Cursor CLI `cursor_login` when
                 // signed out or when a cached session has expired).
                 command.env("NO_OPEN_BROWSER", "1");
+                #[cfg(target_os = "linux")]
+                config.configure_acp_watcher(
+                    command,
+                    |key| std::env::var_os(key).is_some(),
+                    probe_inotify,
+                );
                 if let Some(inbox) =
                     crate::bound_goal_inbox_path().or_else(crate::goal_inbox_path_of_this_run)
                 {
