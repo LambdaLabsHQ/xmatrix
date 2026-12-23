@@ -1,0 +1,4014 @@
+{
+  "version": "12",
+  "sha256": "8ea09991a9cb302fd13258c5598cf1a9592078274f703a2c49d31df747cedb49",
+  "sources": [
+    {
+      "file": "campaign-management-reference.md",
+      "url": "https://docs.x.com/x-ads-api/campaign-management/reference.md",
+      "sha256": "d5f61486093f2a089918cc10c5cc371a13a4b03f1c6c7a8333e7c452563369f3"
+    },
+    {
+      "file": "creatives-reference.md",
+      "url": "https://docs.x.com/x-ads-api/creatives/reference.md",
+      "sha256": "a187cb3313be3474783773b5301983842fc25c27bff83a104debaa543e7d36b5"
+    },
+    {
+      "file": "audiences-reference.md",
+      "url": "https://docs.x.com/x-ads-api/audiences/reference.md",
+      "sha256": "b0d33363c71d5a99cd29f0137b1ee9c1ccbbd0c0a158d5ecf4680d43434b52bd"
+    },
+    {
+      "file": "analytics.md",
+      "url": "https://docs.x.com/x-ads-api/analytics.md",
+      "sha256": "d56d32519eb188934b8a9c2cf28b38eee3be4b4762cc872d0eb7ef52b7338b51"
+    }
+  ],
+  "operations": {
+    "DELETE /12/5/accounts/{account_id}/tailored_audiences/{id}/permissions/{id}": {
+      "method": "DELETE",
+      "pattern": "/12/5/accounts/{account_id}/tailored_audiences/{id}/permissions/{id}",
+      "source": "audiences-reference.md",
+      "summary": "When revoked, we guarantee that the granted account (`granted_account_id`) will not be able to target the audience in future campaigns. Existing campaigns will continue to run with",
+      "params": {}
+    },
+    "DELETE /12/accounts/{account_id}/account_media/{id}": {
+      "method": "DELETE",
+      "pattern": "/12/accounts/{account_id}/account_media/{id}",
+      "source": "creatives-reference.md",
+      "summary": "Delete the specified account media object belonging to the current account.",
+      "params": {}
+    },
+    "DELETE /12/accounts/{account_id}/campaigns/{id}": {
+      "method": "DELETE",
+      "pattern": "/12/accounts/{account_id}/campaigns/{id}",
+      "source": "campaign-management-reference.md",
+      "summary": "Delete the specified campaign belonging to the current account.",
+      "params": {}
+    },
+    "DELETE /12/accounts/{account_id}/cards/image_conversation/{id}": {
+      "method": "DELETE",
+      "pattern": "/12/accounts/{account_id}/cards/image_conversation/{id}",
+      "source": "creatives-reference.md",
+      "summary": "Permanently delete the specified image conversation card belonging to the current account.",
+      "params": {}
+    },
+    "DELETE /12/accounts/{account_id}/cards/poll/{id}": {
+      "method": "DELETE",
+      "pattern": "/12/accounts/{account_id}/cards/poll/{id}",
+      "source": "creatives-reference.md",
+      "summary": "Note: This is a hard delete. As a result, it is not possible to retrieve deleted cards.",
+      "params": {}
+    },
+    "DELETE /12/accounts/{account_id}/cards/video_conversation/{id}": {
+      "method": "DELETE",
+      "pattern": "/12/accounts/{account_id}/cards/video_conversation/{id}",
+      "source": "creatives-reference.md",
+      "summary": "Permanently delete the specified video conversation card belonging to the current account.",
+      "params": {}
+    },
+    "DELETE /12/accounts/{account_id}/cards/{id}": {
+      "method": "DELETE",
+      "pattern": "/12/accounts/{account_id}/cards/{id}",
+      "source": "creatives-reference.md",
+      "summary": "Delete the specified card belonging to the current account.",
+      "params": {}
+    },
+    "DELETE /12/accounts/{account_id}/custom_audiences/{id}": {
+      "method": "DELETE",
+      "pattern": "/12/accounts/{account_id}/custom_audiences/{id}",
+      "source": "audiences-reference.md",
+      "summary": "Delete the specified Custom Audience belonging to the current account.",
+      "params": {}
+    },
+    "DELETE /12/accounts/{account_id}/custom_audiences/{id}/permissions/{id}": {
+      "method": "DELETE",
+      "pattern": "/12/accounts/{account_id}/custom_audiences/{id}/permissions/{id}",
+      "source": "audiences-reference.md",
+      "summary": "When revoked, we guarantee that the granted account (`granted_account_id`) will not be able to target the audience in future campaigns. Existing campaigns will continue to run with",
+      "params": {}
+    },
+    "DELETE /12/accounts/{account_id}/do_not_reach_lists/{id}": {
+      "method": "DELETE",
+      "pattern": "/12/accounts/{account_id}/do_not_reach_lists/{id}",
+      "source": "audiences-reference.md",
+      "summary": "Delete the specified Do Not Reach List belonging to the current account.",
+      "params": {}
+    },
+    "DELETE /12/accounts/{account_id}/draft_tweets/{id}": {
+      "method": "DELETE",
+      "pattern": "/12/accounts/{account_id}/draft_tweets/{id}",
+      "source": "creatives-reference.md",
+      "summary": "Permanently delete the specified Draft Tweet belonging to the current account.",
+      "params": {}
+    },
+    "DELETE /12/accounts/{account_id}/line_item_curated_categories/{id}": {
+      "method": "DELETE",
+      "pattern": "/12/accounts/{account_id}/line_item_curated_categories/{id}",
+      "source": "campaign-management-reference.md",
+      "summary": "Delete the specified line item curated category.",
+      "params": {}
+    },
+    "DELETE /12/accounts/{account_id}/line_items/{id}": {
+      "method": "DELETE",
+      "pattern": "/12/accounts/{account_id}/line_items/{id}",
+      "source": "campaign-management-reference.md",
+      "summary": "Delete the specified line item belonging to the current account.",
+      "params": {}
+    },
+    "DELETE /12/accounts/{account_id}/media_creatives/{id}": {
+      "method": "DELETE",
+      "pattern": "/12/accounts/{account_id}/media_creatives/{id}",
+      "source": "campaign-management-reference.md",
+      "summary": "Delete the specified media creative belonging to the current account.",
+      "params": {}
+    },
+    "DELETE /12/accounts/{account_id}/media_library/{id}": {
+      "method": "DELETE",
+      "pattern": "/12/accounts/{account_id}/media_library/{id}",
+      "source": "creatives-reference.md",
+      "summary": "Delete the specified media library object belonging to the current account.",
+      "params": {}
+    },
+    "DELETE /12/accounts/{account_id}/preroll_call_to_actions/{id}": {
+      "method": "DELETE",
+      "pattern": "/12/accounts/{account_id}/preroll_call_to_actions/{id}",
+      "source": "creatives-reference.md",
+      "summary": "Delete the specified preroll Call-to-Action (CTA) belonging to the current account.",
+      "params": {}
+    },
+    "DELETE /12/accounts/{account_id}/promoted_accounts/{id}": {
+      "method": "DELETE",
+      "pattern": "/12/accounts/{account_id}/promoted_accounts/{id}",
+      "source": "campaign-management-reference.md",
+      "summary": "Disassociate an account from the specified line item.",
+      "params": {}
+    },
+    "DELETE /12/accounts/{account_id}/promoted_tweets/{id}": {
+      "method": "DELETE",
+      "pattern": "/12/accounts/{account_id}/promoted_tweets/{id}",
+      "source": "campaign-management-reference.md",
+      "summary": "Disassociate a Tweet from the specified line item.",
+      "params": {}
+    },
+    "DELETE /12/accounts/{account_id}/scheduled_promoted_tweets/{id}": {
+      "method": "DELETE",
+      "pattern": "/12/accounts/{account_id}/scheduled_promoted_tweets/{id}",
+      "source": "campaign-management-reference.md",
+      "summary": "Disassociate a scheduled Tweet from the specified line item.",
+      "params": {}
+    },
+    "DELETE /12/accounts/{account_id}/scheduled_tweets/{id}": {
+      "method": "DELETE",
+      "pattern": "/12/accounts/{account_id}/scheduled_tweets/{id}",
+      "source": "creatives-reference.md",
+      "summary": "Permanently delete the specified Scheduled Tweet belonging to the current account.",
+      "params": {}
+    },
+    "DELETE /12/accounts/{account_id}/targeting_criteria/{id}": {
+      "method": "DELETE",
+      "pattern": "/12/accounts/{account_id}/targeting_criteria/{id}",
+      "source": "campaign-management-reference.md",
+      "summary": "Delete the specified targeting criterion belonging to the current account.",
+      "params": {}
+    },
+    "DELETE /12/accounts/{account_id}/tracking_tags/{id}": {
+      "method": "DELETE",
+      "pattern": "/12/accounts/{account_id}/tracking_tags/{id}",
+      "source": "campaign-management-reference.md",
+      "summary": "Disassociate a tracking tag from the specified line item.",
+      "params": {}
+    },
+    "GET /12/5/accounts/{account_id}/recommendations": {
+      "method": "GET",
+      "pattern": "/12/5/accounts/{account_id}/recommendations",
+      "source": "campaign-management-reference.md",
+      "summary": "Retrieve campaign recommendations associated with this ads account. Currently there is a limit of 1 recommendation per funding instrument.",
+      "params": {}
+    },
+    "GET /12/5/accounts/{account_id}/recommendations/{id}": {
+      "method": "GET",
+      "pattern": "/12/5/accounts/{account_id}/recommendations/{id}",
+      "source": "campaign-management-reference.md",
+      "summary": "The campaign recommendation contains a full set of changes suggested for the campaign structure represented as an object tree. The response tree is intended to work in conjunction ",
+      "params": {}
+    },
+    "GET /12/5/accounts/{account_id}/tailored_audiences/{id}/permissions": {
+      "method": "GET",
+      "pattern": "/12/5/accounts/{account_id}/tailored_audiences/{id}/permissions",
+      "source": "audiences-reference.md",
+      "summary": "Retrieve details for some or all permissions associated with the specified tailored audience.",
+      "params": {
+        "count": {
+          "type": "integer",
+          "note": "Specifies the number of records to try and retrieve per distinct request.\\\\"
+        },
+        "cursor": {
+          "type": "string",
+          "note": "Specifies a cursor to get the next page of results. See Pagination for more information."
+        },
+        "granted_account_ids": {
+          "type": "string",
+          "list": true,
+          "note": "Scope the response to just the desired accounts by specifying a comma-separated list of identifiers. Up to 200 IDs may be provided."
+        },
+        "sort_by": {
+          "type": "string",
+          "note": "Sorts by supported attribute in ascending or descending order. See Sorting for more information."
+        },
+        "tailored_audience_permission_ids": {
+          "type": "string",
+          "list": true,
+          "note": "Scope the response to just the desired tailored audience permissions by specifying a comma-separated list of identifiers. Up to 200 IDs may be provided."
+        },
+        "with_total_count": {
+          "type": "boolean",
+          "note": "Include the `total_count` response attribute.\\ \\\\"
+        }
+      }
+    },
+    "GET /12/accounts": {
+      "method": "GET",
+      "pattern": "/12/accounts",
+      "source": "campaign-management-reference.md",
+      "summary": "Retrieve details for some or all advertising-enabled accounts the authenticating user has access to.",
+      "params": {
+        "account_ids": {
+          "type": "string",
+          "list": true,
+          "note": "Scope the response to just the desired account IDs by specifying a comma-separated list of identifiers."
+        },
+        "count": {
+          "type": "integer",
+          "note": "Specifies the number of records to try and retrieve per distinct request. \\ Min: 1, Max: 1000"
+        },
+        "cursor": {
+          "type": "string",
+          "note": "Specifies a cursor to get the next page of results. See Pagination for more information."
+        },
+        "q": {
+          "type": "string",
+          "note": "An optional query to scope resource by `name`. Performs case-insensitive prefix matching."
+        },
+        "sort_by": {
+          "type": "string",
+          "note": "Sorts by supported attribute in ascending or descending order. See Sorting for more information."
+        },
+        "with_deleted": {
+          "type": "boolean",
+          "note": "Include deleted results in your request."
+        },
+        "with_total_count": {
+          "type": "boolean",
+          "note": "Include the `total_count` response attribute. \\ \\ **Note**: This parameter and `cursor` are exclusive. Requests which include `total_count` will have lower rate"
+        }
+      }
+    },
+    "GET /12/accounts/{account_id}": {
+      "method": "GET",
+      "pattern": "/12/accounts/{account_id}",
+      "source": "campaign-management-reference.md",
+      "summary": "Retrieve a specific account that the authenticating user has access to.",
+      "params": {
+        "with_deleted": {
+          "type": "boolean",
+          "note": "Include deleted results in your request."
+        }
+      }
+    },
+    "GET /12/accounts/{account_id}/account_apps": {
+      "method": "GET",
+      "pattern": "/12/accounts/{account_id}/account_apps",
+      "source": "campaign-management-reference.md",
+      "summary": "Retrieve details for all mobile apps that are associated with the specified ad account.",
+      "params": {
+        "count": {
+          "type": "integer",
+          "note": "Specifies the number of records to try and retrieve per distinct request. Min: 1, Max: 1000"
+        },
+        "cursor": {
+          "type": "string",
+          "note": "Specifies a cursor to get the next page of results. See Pagination for more information."
+        },
+        "sort_by": {
+          "type": "string",
+          "note": "Sorts by supported attribute in ascending or descending order. See Sorting for more information."
+        },
+        "with_deleted": {
+          "type": "boolean",
+          "note": "Include deleted results in your request."
+        },
+        "with_total_count": {
+          "type": "boolean",
+          "note": "Include the `total_count` response attribute. \\ \\ **Note**: This parameter and `cursor` are exclusive. Requests which include `total_count` will have lower rate"
+        }
+      }
+    },
+    "GET /12/accounts/{account_id}/account_history": {
+      "method": "GET",
+      "pattern": "/12/accounts/{account_id}/account_history",
+      "source": "campaign-management-reference.md",
+      "summary": "> [!NOTE] > > This endpoint is currently in beta and requires allowlisting.",
+      "params": {
+        "count": {
+          "type": "integer",
+          "note": "Specifies the number of records to try and retrieve per distinct request.\\\\"
+        },
+        "cursor": {
+          "type": "string",
+          "note": "Specifies a cursor to get the next page of results. See Pagination for more information."
+        },
+        "entity_type": {
+          "type": "string",
+          "required": true,
+          "enum": [
+            "CAMPAIGN",
+            "LINE_ITEM",
+            "PROMOTED_TWEET",
+            "TARGETING_CRITERIA",
+            "PROMOTED_ACCOUNT"
+          ],
+          "note": "The entity type to retrieve data for.\\ \\\\"
+        },
+        "entity_id": {
+          "type": "string",
+          "required": true,
+          "note": "The specific entity to retrieve data for."
+        },
+        "start_time": {
+          "type": "string",
+          "required": true,
+          "note": "Scopes the retrieved data to the specified start time, expressed in ISO 8601.\\ \\\\"
+        },
+        "end_time": {
+          "type": "string",
+          "required": true,
+          "note": "Scopes the retrieved data to the specified end time, expressed in ISO 8601.\\ \\\\"
+        },
+        "user_id": {
+          "type": "integer",
+          "note": "Scopes the response to a specific user."
+        }
+      }
+    },
+    "GET /12/accounts/{account_id}/account_media": {
+      "method": "GET",
+      "pattern": "/12/accounts/{account_id}/account_media",
+      "source": "creatives-reference.md",
+      "summary": "Retrieve details for some or all account media associated with the current account.",
+      "params": {
+        "account_media_ids": {
+          "type": "string",
+          "list": true,
+          "note": "Scope the response to just the desired account media by specifying a comma-separated list of identifiers. Up to 200 IDs may be provided."
+        },
+        "count": {
+          "type": "integer",
+          "note": "Specifies the number of records to try and retrieve per distinct request.\\\\"
+        },
+        "creative_types": {
+          "type": "string",
+          "enum": [
+            "BANNER",
+            "BANNER_TABLET",
+            "INTERSTITIAL",
+            "INTERSTITIAL_LANDSCAPE",
+            "INTERSTITIAL_LANDSCAPE_TABLET",
+            "INTERSTITIAL_TABLET",
+            "MEDIUM_RECTANGLE",
+            "PREROLL",
+            "VAST_PREROLL"
+          ],
+          "note": "Scope the response to just the account media that match the specified creative types. More than one creative type may be specified by comma-separating enum valu"
+        },
+        "cursor": {
+          "type": "string",
+          "note": "Specifies a cursor to get the next page of results. See Pagination for more information."
+        },
+        "sort_by": {
+          "type": "string",
+          "note": "Sorts by supported attribute in ascending or descending order. See Sorting for more information."
+        },
+        "with_deleted": {
+          "type": "boolean",
+          "note": "Include deleted results in your request."
+        },
+        "with_total_count": {
+          "type": "boolean",
+          "note": "Include the `total_count` response attribute.\\ \\\\"
+        }
+      }
+    },
+    "GET /12/accounts/{account_id}/account_media/{id}": {
+      "method": "GET",
+      "pattern": "/12/accounts/{account_id}/account_media/{id}",
+      "source": "creatives-reference.md",
+      "summary": "Retrieve a specific account media object associated with the current account.",
+      "params": {
+        "with_deleted": {
+          "type": "boolean",
+          "note": "Include deleted results in your request."
+        }
+      }
+    },
+    "GET /12/accounts/{account_id}/authenticated_user_access": {
+      "method": "GET",
+      "pattern": "/12/accounts/{account_id}/authenticated_user_access",
+      "source": "campaign-management-reference.md",
+      "summary": "In addition, the `TWEET_COMPOSER` permission indicates that the authenticated user can create nullcasted (or \"Promoted-only\") Tweets on behalf of the advertiser. This is only avail",
+      "params": {}
+    },
+    "GET /12/accounts/{account_id}/campaigns": {
+      "method": "GET",
+      "pattern": "/12/accounts/{account_id}/campaigns",
+      "source": "campaign-management-reference.md",
+      "summary": "Retrieve details for some or all campaigns associated with the current account.",
+      "params": {
+        "campaign_ids": {
+          "type": "string",
+          "list": true,
+          "note": "Scope the response to just the desired campaigns by specifying a comma-separated list of identifiers. Up to 200 IDs may be provided."
+        },
+        "count": {
+          "type": "integer",
+          "note": "Specifies the number of records to try and retrieve per distinct request.\\\\"
+        },
+        "cursor": {
+          "type": "string",
+          "note": "Specifies a cursor to get the next page of results. See Pagination for more information."
+        },
+        "funding_instrument_ids": {
+          "type": "string",
+          "list": true,
+          "note": "Scope the response to just the campaigns under specific funding instruments by specifying a comma-separated list of identifiers. Up to 200 IDs may be provided."
+        },
+        "q": {
+          "type": "string",
+          "note": "An optional query to scope resource by `name`."
+        },
+        "sort_by": {
+          "type": "string",
+          "note": "Sorts by supported attribute in ascending or descending order. See Sorting for more information."
+        },
+        "with_deleted": {
+          "type": "boolean",
+          "note": "Include deleted results in your request."
+        },
+        "with_draft": {
+          "type": "boolean",
+          "note": "Include draft campaigns results in your request."
+        },
+        "with_total_count": {
+          "type": "boolean",
+          "note": "Include the `total_count` response attribute.\\ \\\\"
+        }
+      }
+    },
+    "GET /12/accounts/{account_id}/campaigns/{id}": {
+      "method": "GET",
+      "pattern": "/12/accounts/{account_id}/campaigns/{id}",
+      "source": "campaign-management-reference.md",
+      "summary": "Retrieve a specific campaign associated with the current account.",
+      "params": {
+        "with_deleted": {
+          "type": "boolean",
+          "note": "Include deleted results in your request."
+        }
+      }
+    },
+    "GET /12/accounts/{account_id}/cards": {
+      "method": "GET",
+      "pattern": "/12/accounts/{account_id}/cards",
+      "source": "creatives-reference.md",
+      "summary": "Retrieve details for some or all cards associated with the current account.",
+      "params": {
+        "card_types": {
+          "type": "string",
+          "list": true,
+          "enum": [
+            "IMAGE_APP",
+            "IMAGE_CAROUSEL_APP",
+            "IMAGE_CAROUSEL_WEBSITE",
+            "IMAGE_MULTI_DEST_CAROUSEL_WEBSITE",
+            "IMAGE_WEBSITE",
+            "MIXED_MEDIA_MULTI_DEST_CAROUSEL_WEBSITE",
+            "MIXED_MEDIA_SINGLE_DEST_CAROUSEL_APP",
+            "MIXED_MEDIA_SINGLE_DEST_CAROUSEL_WEBSITE",
+            "VIDEO_APP",
+            "VIDEO_CAROUSEL_APP",
+            "VIDEO_CAROUSEL_WEBSITE",
+            "VIDEO_MULTI_DEST_CAROUSEL_WEBSITE",
+            "VIDEO_WEBSITE"
+          ],
+          "note": "Scope the response to just the desired card types by specifying a comma-separated list of enum values.\\ \\\\"
+        },
+        "card_id": {
+          "type": "string",
+          "list": true,
+          "note": "Scope the response to just the desired cards by specifying a comma-separated list of identifiers. Up to 200 card IDs may be provided."
+        },
+        "card_uris": {
+          "type": "string",
+          "list": true,
+          "note": "Scope the response to just the desired cards by specifying a comma-separated list of identifiers. Up to 200 card URI values may be provided."
+        },
+        "count": {
+          "type": "integer",
+          "note": "Specifies the number of records to try and retrieve per distinct request.\\\\"
+        },
+        "cursor": {
+          "type": "string",
+          "note": "Specifies a cursor to get the next page of results. See Pagination for more information."
+        },
+        "include_legacy_cards": {
+          "type": "boolean",
+          "note": "Include legacy website and app cards in the response. Legacy cards are those whose resource URL has the following format: accounts/:account_id/cards/:card_type."
+        },
+        "q": {
+          "type": "string",
+          "note": "An optional query to scope cards by `name`. Omit this parameter to retrieve all. Maximum length: 80 characters.\\ \\\\"
+        },
+        "sort_by": {
+          "type": "string",
+          "note": "Sorts by supported attribute in ascending or descending order. See Sorting for more information."
+        },
+        "with_deleted": {
+          "type": "boolean",
+          "note": "Include deleted results in your request."
+        }
+      }
+    },
+    "GET /12/accounts/{account_id}/cards/all": {
+      "method": "GET",
+      "pattern": "/12/accounts/{account_id}/cards/all",
+      "source": "creatives-reference.md",
+      "summary": "Retrieve multiple cards, by `card_uri`, associated with the current account.",
+      "params": {
+        "card_uris": {
+          "type": "string",
+          "required": true,
+          "list": true,
+          "note": "Scope the response to just the desired cards by specifying a comma-separated list of identifiers. Up to 200 card URI values may be provided."
+        },
+        "with_deleted": {
+          "type": "boolean",
+          "note": "Include deleted results in your request."
+        }
+      }
+    },
+    "GET /12/accounts/{account_id}/cards/all/{id}": {
+      "method": "GET",
+      "pattern": "/12/accounts/{account_id}/cards/all/{id}",
+      "source": "creatives-reference.md",
+      "summary": "Retrieve a specific card, by `card_id`, associated with the current account.",
+      "params": {
+        "with_deleted": {
+          "type": "boolean",
+          "note": "Include deleted results in your request."
+        }
+      }
+    },
+    "GET /12/accounts/{account_id}/cards/image_conversation": {
+      "method": "GET",
+      "pattern": "/12/accounts/{account_id}/cards/image_conversation",
+      "source": "creatives-reference.md",
+      "summary": "Retrieve details for some or all image conversation cards associated with the current account.",
+      "params": {
+        "card_ids": {
+          "type": "string",
+          "list": true,
+          "note": "Scope the response to just the desired image conversation cards by specifying a comma-separated list of identifiers. Up to 200 IDs may be provided."
+        },
+        "count": {
+          "type": "integer",
+          "note": "Specifies the number of records to try and retrieve per distinct request.\\\\"
+        },
+        "cursor": {
+          "type": "string",
+          "note": "Specifies a cursor to get the next page of results. See Pagination for more information."
+        },
+        "q": {
+          "type": "string",
+          "note": "An optional query to scope cards by `name`. Omit this parameter to retrieve all. Maximum length: 80 characters.\\ \\\\"
+        },
+        "sort_by": {
+          "type": "string",
+          "note": "Sorts by supported attribute in ascending or descending order. See Sorting for more information."
+        },
+        "with_deleted": {
+          "type": "boolean",
+          "note": "Include deleted results in your request."
+        },
+        "with_total_count": {
+          "type": "boolean",
+          "note": "Include the `total_count` response attribute.\\ \\\\"
+        }
+      }
+    },
+    "GET /12/accounts/{account_id}/cards/image_conversation/{id}": {
+      "method": "GET",
+      "pattern": "/12/accounts/{account_id}/cards/image_conversation/{id}",
+      "source": "creatives-reference.md",
+      "summary": "Retrieve a specific image conversation card associated with the current account.",
+      "params": {
+        "with_deleted": {
+          "type": "boolean",
+          "note": "Include deleted results in your request."
+        }
+      }
+    },
+    "GET /12/accounts/{account_id}/cards/poll": {
+      "method": "GET",
+      "pattern": "/12/accounts/{account_id}/cards/poll",
+      "source": "creatives-reference.md",
+      "summary": "Retrieve details for some or all poll cards associated with the current account.",
+      "params": {
+        "card_ids": {
+          "type": "string",
+          "list": true,
+          "note": "Scope the response to just the desired poll cards by specifying a comma-separated list of identifiers. Up to 200 IDs may be provided."
+        },
+        "count": {
+          "type": "integer",
+          "note": "Specifies the number of records to try and retrieve per distinct request.\\\\"
+        },
+        "cursor": {
+          "type": "string",
+          "note": "Specifies a cursor to get the next page of results. See Pagination for more information."
+        },
+        "q": {
+          "type": "string",
+          "note": "An optional query to scope cards by `name`. Omit this parameter to retrieve all. Maximum length: 80 characters.\\ \\\\"
+        },
+        "sort_by": {
+          "type": "string",
+          "note": "Sorts by supported attribute in ascending or descending order. See Sorting for more information."
+        },
+        "with_deleted": {
+          "type": "boolean",
+          "note": "Include deleted results in your request."
+        },
+        "with_total_count": {
+          "type": "boolean",
+          "note": "Include the `total_count` response attribute.\\ \\\\"
+        }
+      }
+    },
+    "GET /12/accounts/{account_id}/cards/poll/{id}": {
+      "method": "GET",
+      "pattern": "/12/accounts/{account_id}/cards/poll/{id}",
+      "source": "creatives-reference.md",
+      "summary": "Retrieve a specific poll card associated with the current account.",
+      "params": {
+        "with_deleted": {
+          "type": "boolean",
+          "note": "Include deleted results in your request."
+        }
+      }
+    },
+    "GET /12/accounts/{account_id}/cards/video_conversation": {
+      "method": "GET",
+      "pattern": "/12/accounts/{account_id}/cards/video_conversation",
+      "source": "creatives-reference.md",
+      "summary": "Retrieve details for some or all video conversation cards associated with the current account.",
+      "params": {
+        "card_ids": {
+          "type": "string",
+          "list": true,
+          "note": "Scope the response to just the desired video conversation cards by specifying a comma-separated list of identifiers. Up to 200 IDs may be provided."
+        },
+        "count": {
+          "type": "integer",
+          "note": "Specifies the number of records to try and retrieve per distinct request.\\\\"
+        },
+        "cursor": {
+          "type": "string",
+          "note": "Specifies a cursor to get the next page of results. See Pagination for more information."
+        },
+        "q": {
+          "type": "string",
+          "note": "An optional query to scope cards by `name`. Omit this parameter to retrieve all. Maximum length: 80 characters.\\ \\\\"
+        },
+        "sort_by": {
+          "type": "string",
+          "note": "Sorts by supported attribute in ascending or descending order. See Sorting for more information."
+        },
+        "with_deleted": {
+          "type": "boolean",
+          "note": "Include deleted results in your request."
+        },
+        "with_total_count": {
+          "type": "boolean",
+          "note": "Include the `total_count` response attribute.\\ \\\\"
+        }
+      }
+    },
+    "GET /12/accounts/{account_id}/cards/video_conversation/{id}": {
+      "method": "GET",
+      "pattern": "/12/accounts/{account_id}/cards/video_conversation/{id}",
+      "source": "creatives-reference.md",
+      "summary": "Retrieve a specific video conversation card associated with the current account.",
+      "params": {
+        "with_deleted": {
+          "type": "boolean",
+          "note": "Include deleted results in your request."
+        }
+      }
+    },
+    "GET /12/accounts/{account_id}/cards/{id}": {
+      "method": "GET",
+      "pattern": "/12/accounts/{account_id}/cards/{id}",
+      "source": "creatives-reference.md",
+      "summary": "Retrieve details for a single card associated with the current account.",
+      "params": {
+        "with_deleted": {
+          "type": "boolean",
+          "note": "Include deleted results in your request."
+        }
+      }
+    },
+    "GET /12/accounts/{account_id}/curated_categories": {
+      "method": "GET",
+      "pattern": "/12/accounts/{account_id}/curated_categories",
+      "source": "campaign-management-reference.md",
+      "summary": "Additional details can be found in the Video Views Pre-roll Objective Guide.",
+      "params": {
+        "country_codes": {
+          "type": "string",
+          "required": true,
+          "list": true,
+          "note": "Scope the response to just the desired countries by specifying a comma-separated list of two letter ISO country codes. Up to 200 IDs may be provided."
+        },
+        "cursor": {
+          "type": "string",
+          "note": "Specifies a cursor to get the next page of results. See Pagination for more information."
+        }
+      }
+    },
+    "GET /12/accounts/{account_id}/curated_categories/{id}": {
+      "method": "GET",
+      "pattern": "/12/accounts/{account_id}/curated_categories/{id}",
+      "source": "campaign-management-reference.md",
+      "summary": "Each `curated_category` is only available in specific countries specified by the `country_codes` in the response.",
+      "params": {}
+    },
+    "GET /12/accounts/{account_id}/custom_audiences": {
+      "method": "GET",
+      "pattern": "/12/accounts/{account_id}/custom_audiences",
+      "source": "audiences-reference.md",
+      "summary": "Retrieve details for some or all Custom Audiences associated with the current account.",
+      "params": {
+        "count": {
+          "type": "integer",
+          "note": "Specifies the number of records to try and retrieve per distinct request.\\\\"
+        },
+        "cursor": {
+          "type": "string",
+          "note": "Specifies a cursor to get the next page of results. See Pagination for more information."
+        },
+        "permission_scope": {
+          "type": "string",
+          "enum": [
+            "OWNER",
+            "SHARED"
+          ],
+          "note": "Allows filtering the response to lists you own or lists that have been shared with you. By default, without specifying this parameter you will only see audience"
+        },
+        "q": {
+          "type": "string",
+          "note": "An optional query to scope resource by `name`.\\ \\\\"
+        },
+        "sort_by": {
+          "type": "string",
+          "note": "Sorts by supported attribute in ascending or descending order. See Sorting for more information."
+        },
+        "custom_audience_ids": {
+          "type": "string",
+          "list": true,
+          "note": "Scope the response to just the desired custom audiences by specifying a comma-separated list of identifiers. Up to 200 IDs may be provided."
+        },
+        "with_deleted": {
+          "type": "boolean",
+          "note": "Include deleted results in your request."
+        },
+        "with_total_count": {
+          "type": "boolean",
+          "note": "Include the `total_count` response attribute.\\ \\\\"
+        }
+      }
+    },
+    "GET /12/accounts/{account_id}/custom_audiences/{id}": {
+      "method": "GET",
+      "pattern": "/12/accounts/{account_id}/custom_audiences/{id}",
+      "source": "audiences-reference.md",
+      "summary": "Retrieve specific Custom Audiences associated with the current account.",
+      "params": {
+        "with_deleted": {
+          "type": "boolean",
+          "note": "Include deleted results in your request."
+        }
+      }
+    },
+    "GET /12/accounts/{account_id}/custom_audiences/{id}/permissions": {
+      "method": "GET",
+      "pattern": "/12/accounts/{account_id}/custom_audiences/{id}/permissions",
+      "source": "audiences-reference.md",
+      "summary": "Retrieve details for some or all permissions associated with the specified custom audience.",
+      "params": {
+        "count": {
+          "type": "integer",
+          "note": "Specifies the number of records to try and retrieve per distinct request.\\\\"
+        },
+        "cursor": {
+          "type": "string",
+          "note": "Specifies a cursor to get the next page of results. See Pagination for more information."
+        },
+        "granted_account_ids": {
+          "type": "string",
+          "list": true,
+          "note": "Scope the response to just the desired accounts by specifying a comma-separated list of identifiers. Up to 200 IDs may be provided."
+        },
+        "sort_by": {
+          "type": "string",
+          "note": "Sorts by supported attribute in ascending or descending order. See Sorting for more information."
+        },
+        "custom_audience_permission_ids": {
+          "type": "string",
+          "list": true,
+          "note": "Scope the response to just the desired custom audience permissions by specifying a comma-separated list of identifiers. Up to 200 IDs may be provided."
+        },
+        "with_total_count": {
+          "type": "boolean",
+          "note": "Include the `total_count` response attribute.\\ \\\\"
+        }
+      }
+    },
+    "GET /12/accounts/{account_id}/do_not_reach_lists": {
+      "method": "GET",
+      "pattern": "/12/accounts/{account_id}/do_not_reach_lists",
+      "source": "audiences-reference.md",
+      "summary": "Retrieve details for some or all Do Not Reach List associated with the current account.",
+      "params": {
+        "with_deleted": {
+          "type": "boolean",
+          "note": "Include deleted results in your request."
+        }
+      }
+    },
+    "GET /12/accounts/{account_id}/draft_tweets": {
+      "method": "GET",
+      "pattern": "/12/accounts/{account_id}/draft_tweets",
+      "source": "creatives-reference.md",
+      "summary": "Retrieve details for some or all Draft Tweets associated with the current account.",
+      "params": {
+        "count": {
+          "type": "integer",
+          "note": "Specifies the number of records to try and retrieve per distinct request.\\\\"
+        },
+        "cursor": {
+          "type": "string",
+          "note": "Specifies a cursor to get the next page of results. See Pagination for more information."
+        },
+        "user_id": {
+          "type": "string",
+          "note": "Specify the user to retrieve Draft Tweets for. Defaults to the `FULL` promotable user on the account when not set."
+        }
+      }
+    },
+    "GET /12/accounts/{account_id}/draft_tweets/{id}": {
+      "method": "GET",
+      "pattern": "/12/accounts/{account_id}/draft_tweets/{id}",
+      "source": "creatives-reference.md",
+      "summary": "Retrieve a specific Draft Tweet associated with the current account.",
+      "params": {}
+    },
+    "GET /12/accounts/{account_id}/features": {
+      "method": "GET",
+      "pattern": "/12/accounts/{account_id}/features",
+      "source": "campaign-management-reference.md",
+      "summary": "Retrieve the collection of granted features accessible by this ads account. Features are indicated by a descriptive feature key and are only exposed on this endpoint if they are in",
+      "params": {
+        "feature_keys": {
+          "type": "string",
+          "list": true,
+          "enum": [
+            "REACH_AND_FREQUENCY_ANALYTICS",
+            "REACH_FREQUENCY_CAP",
+            "WEBSITE_CLICKS_CPM_BILLING"
+          ],
+          "note": "An optional parameter that enables querying for a specific feature key. Requests may include multiple comma-separated keys.\\ \\\\"
+        }
+      }
+    },
+    "GET /12/accounts/{account_id}/funding_instruments": {
+      "method": "GET",
+      "pattern": "/12/accounts/{account_id}/funding_instruments",
+      "source": "campaign-management-reference.md",
+      "summary": "Retrieve details for some or all funding instruments associated with the current account.",
+      "params": {
+        "count": {
+          "type": "integer",
+          "note": "Specifies the number of records to try and retrieve per distinct request. Min: 1, Max: 1000"
+        },
+        "cursor": {
+          "type": "string",
+          "note": "Specifies a cursor to get the next page of results. See Pagination for more information."
+        },
+        "funding_instrument_ids": {
+          "type": "string",
+          "list": true,
+          "note": "Scope the response to just the desired funding instruments by specifying a comma-separated list of identifiers. Up to 200 IDs may be provided."
+        },
+        "sort_by": {
+          "type": "string",
+          "note": "Sorts by supported attribute in ascending or descending order. See Sorting for more information."
+        },
+        "with_deleted": {
+          "type": "boolean",
+          "note": "Include deleted results in your request."
+        },
+        "with_total_count": {
+          "type": "boolean",
+          "note": "Include the `total_count` response attribute.\\ \\\\"
+        }
+      }
+    },
+    "GET /12/accounts/{account_id}/funding_instruments/{id}": {
+      "method": "GET",
+      "pattern": "/12/accounts/{account_id}/funding_instruments/{id}",
+      "source": "campaign-management-reference.md",
+      "summary": "Retrieve a specific funding instrument associated with the current account.",
+      "params": {
+        "funding_instrument_id": {
+          "type": "string",
+          "required": true,
+          "note": "A reference to the funding instrument you are operating with in the request."
+        },
+        "with_deleted": {
+          "type": "boolean",
+          "note": "Include deleted results in your request."
+        }
+      }
+    },
+    "GET /12/accounts/{account_id}/line_item_curated_categories": {
+      "method": "GET",
+      "pattern": "/12/accounts/{account_id}/line_item_curated_categories",
+      "source": "campaign-management-reference.md",
+      "summary": "Retrieve details for some or all line item curated categories associated with the current account.",
+      "params": {
+        "count": {
+          "type": "integer",
+          "note": "Specifies the number of records to try and retrieve per distinct request.\\\\"
+        },
+        "cursor": {
+          "type": "string",
+          "note": "Specifies a cursor to get the next page of results. See Pagination for more information."
+        },
+        "sort_by": {
+          "type": "string",
+          "note": "Sorts by supported attribute in ascending or descending order. See Sorting for more information."
+        },
+        "with_deleted": {
+          "type": "boolean",
+          "note": "Include deleted results in your request."
+        },
+        "with_total_count": {
+          "type": "boolean",
+          "note": "Include the `total_count` response attribute.\\ \\\\"
+        }
+      }
+    },
+    "GET /12/accounts/{account_id}/line_item_curated_categories/{id}": {
+      "method": "GET",
+      "pattern": "/12/accounts/{account_id}/line_item_curated_categories/{id}",
+      "source": "campaign-management-reference.md",
+      "summary": "Retrieves details for a specific line item curated category associated with the current account.",
+      "params": {
+        "with_deleted": {
+          "type": "boolean",
+          "note": "Include deleted results in your request."
+        }
+      }
+    },
+    "GET /12/accounts/{account_id}/line_items": {
+      "method": "GET",
+      "pattern": "/12/accounts/{account_id}/line_items",
+      "source": "campaign-management-reference.md",
+      "summary": "Retrieve details for some or all line items associated with the current account.",
+      "params": {
+        "campaign_ids": {
+          "type": "string",
+          "list": true,
+          "note": "Scope the response to just the line items under specific campaigns by specifying a comma-separated list of identifiers. Up to 200 IDs may be provided."
+        },
+        "count": {
+          "type": "integer",
+          "note": "Specifies the number of records to try and retrieve per distinct request.\\\\"
+        },
+        "cursor": {
+          "type": "string",
+          "note": "Specifies a cursor to get the next page of results. See Pagination for more information."
+        },
+        "funding_instrument_ids": {
+          "type": "string",
+          "list": true,
+          "note": "Scope the response to just the line items under specific funding instruments by specifying a comma-separated list of identifiers. Up to 200 IDs may be provided."
+        },
+        "line_item_ids": {
+          "type": "string",
+          "list": true,
+          "note": "Scope the response to just the desired line items by specifying a comma-separated list of identifiers. Up to 200 IDs may be provided."
+        },
+        "q": {
+          "type": "string",
+          "note": "An optional query to scope resource by `name`."
+        },
+        "sort_by": {
+          "type": "string",
+          "note": "Sorts by supported attribute in ascending or descending order. See Sorting for more information."
+        },
+        "with_deleted": {
+          "type": "boolean",
+          "note": "Include deleted results in your request."
+        },
+        "with_draft": {
+          "type": "boolean",
+          "note": "Include draft campaigns results in your request."
+        },
+        "with_total_count": {
+          "type": "boolean",
+          "note": "Include the `total_count` response attribute.\\ \\\\"
+        }
+      }
+    },
+    "GET /12/accounts/{account_id}/line_items/{id}": {
+      "method": "GET",
+      "pattern": "/12/accounts/{account_id}/line_items/{id}",
+      "source": "campaign-management-reference.md",
+      "summary": "Retrieve a specific line item associated with the current account.",
+      "params": {
+        "with_deleted": {
+          "type": "boolean",
+          "note": "Include deleted results in your request."
+        }
+      }
+    },
+    "GET /12/accounts/{account_id}/media_creatives": {
+      "method": "GET",
+      "pattern": "/12/accounts/{account_id}/media_creatives",
+      "source": "campaign-management-reference.md",
+      "summary": "Retrieve details for some or all media creatives associated with the current account.",
+      "params": {
+        "campaign_id": {
+          "type": "string",
+          "note": "Scope the response to just the media creatives associated with the specified campaign."
+        },
+        "count": {
+          "type": "integer",
+          "note": "Specifies the number of records to try and retrieve per distinct request.\\\\"
+        },
+        "cursor": {
+          "type": "string",
+          "note": "Specifies a cursor to get the next page of results. See Pagination for more information."
+        },
+        "line_item_ids": {
+          "type": "string",
+          "list": true,
+          "note": "Scope the response to just the media creatives associated with the specified line items by specifying a comma-separated list of identifiers. Up to 200 IDs may b"
+        },
+        "media_creative_ids": {
+          "type": "string",
+          "list": true,
+          "note": "Scope the response to just the desired media creatives by specifying a comma-separated list of identifiers. Up to 200 IDs may be provided."
+        },
+        "sort_by": {
+          "type": "string",
+          "note": "Sorts by supported attribute in ascending or descending order. See Sorting for more information."
+        },
+        "with_deleted": {
+          "type": "boolean",
+          "note": "Include deleted results in your request."
+        },
+        "with_total_count": {
+          "type": "boolean",
+          "note": "Include the `total_count` response attribute.\\ \\\\"
+        }
+      }
+    },
+    "GET /12/accounts/{account_id}/media_creatives/{id}": {
+      "method": "GET",
+      "pattern": "/12/accounts/{account_id}/media_creatives/{id}",
+      "source": "campaign-management-reference.md",
+      "summary": "Retrieves details for a specific media creative associated with the current account.",
+      "params": {
+        "with_deleted": {
+          "type": "boolean",
+          "note": "Include deleted results in your request."
+        }
+      }
+    },
+    "GET /12/accounts/{account_id}/media_library": {
+      "method": "GET",
+      "pattern": "/12/accounts/{account_id}/media_library",
+      "source": "creatives-reference.md",
+      "summary": "Retrieve details for some or all media library objects associated with the current account.",
+      "params": {
+        "count": {
+          "type": "integer",
+          "note": "Specifies the number of records to try and retrieve per distinct request.\\\\"
+        },
+        "cursor": {
+          "type": "string",
+          "note": "Specifies a cursor to get the next page of results. See Pagination for more information."
+        },
+        "media_type": {
+          "type": "string",
+          "enum": [
+            "GIF",
+            "IMAGE",
+            "VIDEO"
+          ],
+          "note": "Scope the response to just the desired media type.\\ \\\\"
+        },
+        "q": {
+          "type": "string",
+          "note": "An optional query to scope resource by `name`, `title`, `file_name`, and `description` fields.\\ \\\\"
+        }
+      }
+    },
+    "GET /12/accounts/{account_id}/media_library/{id}": {
+      "method": "GET",
+      "pattern": "/12/accounts/{account_id}/media_library/{id}",
+      "source": "creatives-reference.md",
+      "summary": "Retrieve a specific media library object associated with the current account.",
+      "params": {}
+    },
+    "GET /12/accounts/{account_id}/preroll_call_to_actions": {
+      "method": "GET",
+      "pattern": "/12/accounts/{account_id}/preroll_call_to_actions",
+      "source": "creatives-reference.md",
+      "summary": "Retrieve details for some or all preroll Call-To-Actions (CTAs) associated with line items under the current account.",
+      "params": {
+        "line_item_ids": {
+          "type": "string",
+          "list": true,
+          "note": "Scope the response to just the preroll CTAs associated with the specified line items by specifying a comma-separated list of identifiers. Up to 200 IDs may be p"
+        },
+        "count": {
+          "type": "integer",
+          "note": "Specifies the number of records to try and retrieve per distinct request.\\\\"
+        },
+        "cursor": {
+          "type": "string",
+          "note": "Specifies a cursor to get the next page of results. See Pagination for more information."
+        },
+        "preroll_call_to_action_ids": {
+          "type": "string",
+          "list": true,
+          "note": "Scope the response to just the desired preroll CTAs by specifying a comma-separated list of identifiers. Up to 200 IDs may be provided."
+        },
+        "sort_by": {
+          "type": "string",
+          "note": "Sorts by supported attribute in ascending or descending order. See Sorting for more information."
+        },
+        "with_deleted": {
+          "type": "boolean",
+          "note": "Include deleted results in your request."
+        },
+        "with_total_count": {
+          "type": "boolean",
+          "note": "Include the `total_count` response attribute.\\ \\\\"
+        }
+      }
+    },
+    "GET /12/accounts/{account_id}/preroll_call_to_actions/{id}": {
+      "method": "GET",
+      "pattern": "/12/accounts/{account_id}/preroll_call_to_actions/{id}",
+      "source": "creatives-reference.md",
+      "summary": "Retrieve a specific Call-to-Action (CTAs) associated with this account.",
+      "params": {
+        "with_deleted": {
+          "type": "boolean",
+          "note": "Include deleted results in your request."
+        }
+      }
+    },
+    "GET /12/accounts/{account_id}/promotable_users": {
+      "method": "GET",
+      "pattern": "/12/accounts/{account_id}/promotable_users",
+      "source": "campaign-management-reference.md",
+      "summary": "You do not have to retweet the target Tweet. When you promote a Tweet with this approach, the `tweet_id` that is returned will be different from the Tweet ID that was provided. Beh",
+      "params": {
+        "count": {
+          "type": "integer",
+          "note": "Specifies the number of records to try and retrieve per distinct request.\\\\"
+        },
+        "cursor": {
+          "type": "string",
+          "note": "Specifies a cursor to get the next page of results. See Pagination for more information."
+        },
+        "promotable_user_ids": {
+          "type": "string",
+          "list": true,
+          "note": "Scope the response to just the desired promotable users by specifying a comma-separated list of identifiers. Up to 200 IDs may be provided."
+        },
+        "sort_by": {
+          "type": "string",
+          "note": "Sorts by supported attribute in ascending or descending order. See Sorting for more information."
+        },
+        "with_deleted": {
+          "type": "boolean",
+          "note": "Include deleted results in your request."
+        },
+        "with_total_count": {
+          "type": "boolean",
+          "note": "Include the `total_count` response attribute.\\ \\\\"
+        }
+      }
+    },
+    "GET /12/accounts/{account_id}/promotable_users/{id}": {
+      "method": "GET",
+      "pattern": "/12/accounts/{account_id}/promotable_users/{id}",
+      "source": "campaign-management-reference.md",
+      "summary": "You do not have to retweet the target Tweet. When you promote a Tweet with this approach, the `tweet_id` that is returned will be different from the Tweet ID that was provided. Beh",
+      "params": {
+        "with_deleted": {
+          "type": "boolean",
+          "note": "Include deleted results in your request."
+        }
+      }
+    },
+    "GET /12/accounts/{account_id}/promoted_accounts": {
+      "method": "GET",
+      "pattern": "/12/accounts/{account_id}/promoted_accounts",
+      "source": "campaign-management-reference.md",
+      "summary": "An HTTP 400 will be returned if none of the specified line items are configured to contain promoted accounts.",
+      "params": {
+        "count": {
+          "type": "integer",
+          "note": "Specifies the number of records to try and retrieve per distinct request.\\\\"
+        },
+        "cursor": {
+          "type": "string",
+          "note": "Specifies a cursor to get the next page of results. See Pagination for more information."
+        },
+        "line_item_ids": {
+          "type": "string",
+          "list": true,
+          "note": "Scope the response to just the promoted accounts associated with the specified line items by specifying a comma-separated list of identifiers. Up to 200 IDs may"
+        },
+        "promoted_account_ids": {
+          "type": "string",
+          "list": true,
+          "note": "Scope the response to just the desired promoted accounts by specifying a comma-separated list of identifiers. Up to 200 IDs may be provided."
+        },
+        "sort_by": {
+          "type": "string",
+          "note": "Sorts by supported attribute in ascending or descending order. See Sorting for more information."
+        },
+        "with_deleted": {
+          "type": "boolean",
+          "note": "Include deleted results in your request."
+        },
+        "with_total_count": {
+          "type": "boolean",
+          "note": "Include the `total_count` response attribute.\\ \\\\"
+        }
+      }
+    },
+    "GET /12/accounts/{account_id}/promoted_accounts/{id}": {
+      "method": "GET",
+      "pattern": "/12/accounts/{account_id}/promoted_accounts/{id}",
+      "source": "campaign-management-reference.md",
+      "summary": "Retrieve a specific reference to an account associated with a line item under the current account.",
+      "params": {
+        "with_deleted": {
+          "type": "boolean",
+          "note": "Include deleted results in your request."
+        }
+      }
+    },
+    "GET /12/accounts/{account_id}/promoted_tweets": {
+      "method": "GET",
+      "pattern": "/12/accounts/{account_id}/promoted_tweets",
+      "source": "campaign-management-reference.md",
+      "summary": "Use the GET accounts/:account_id/tweets endpoint to fetch the Tweet objects. Use the `tweet_id` values for each promoted_tweets object.",
+      "params": {
+        "count": {
+          "type": "integer",
+          "note": "Specifies the number of records to try and retrieve per distinct request.\\\\"
+        },
+        "cursor": {
+          "type": "string",
+          "note": "Specifies a cursor to get the next page of results. See Pagination for more information."
+        },
+        "line_item_ids": {
+          "type": "string",
+          "list": true,
+          "note": "Scope the response to just the Tweets associated with specific line items by specifying a comma-separated list of identifiers. Up to 200 IDs may be provided."
+        },
+        "promoted_tweet_ids": {
+          "type": "string",
+          "list": true,
+          "note": "Scope the response to just the desired promoted Tweets by specifying a comma-separated list of identifiers. Up to 200 IDs may be provided."
+        },
+        "sort_by": {
+          "type": "string",
+          "note": "Sorts by supported attribute in ascending or descending order. See Sorting for more information."
+        },
+        "with_deleted": {
+          "type": "boolean",
+          "note": "Include deleted results in your request."
+        },
+        "with_total_count": {
+          "type": "boolean",
+          "note": "Include the `total_count` response attribute.\\ \\\\"
+        }
+      }
+    },
+    "GET /12/accounts/{account_id}/promoted_tweets/{id}": {
+      "method": "GET",
+      "pattern": "/12/accounts/{account_id}/promoted_tweets/{id}",
+      "source": "campaign-management-reference.md",
+      "summary": "Retrieve a specific reference to a Tweet associated with a line item under the current account.",
+      "params": {
+        "with_deleted": {
+          "type": "boolean",
+          "note": "Include deleted results in your request."
+        }
+      }
+    },
+    "GET /12/accounts/{account_id}/scheduled_promoted_tweets": {
+      "method": "GET",
+      "pattern": "/12/accounts/{account_id}/scheduled_promoted_tweets",
+      "source": "campaign-management-reference.md",
+      "summary": "Retrieve details for some or all scheduled promoted Tweets associated with the current account.",
+      "params": {
+        "count": {
+          "type": "integer",
+          "note": "Specifies the number of records to try and retrieve per distinct request.\\\\"
+        },
+        "cursor": {
+          "type": "string",
+          "note": "Specifies a cursor to get the next page of results. See Pagination for more information."
+        },
+        "line_item_ids": {
+          "type": "string",
+          "list": true,
+          "note": "Scope the response to just the scheduled Tweets associated with specific line items by specifying a comma-separated list of identifiers. Up to 200 IDs may be pr"
+        },
+        "scheduled_promoted_tweet_ids": {
+          "type": "string",
+          "list": true,
+          "note": "Scope the response to just the desired scheduled promoted Tweets by specifying a comma-separated list of identifiers. Up to 200 IDs may be provided."
+        },
+        "sort_by": {
+          "type": "string",
+          "note": "Sorts by supported attribute in ascending or descending order. See Sorting for more information."
+        },
+        "with_deleted": {
+          "type": "boolean",
+          "note": "Include deleted results in your request."
+        },
+        "with_total_count": {
+          "type": "boolean",
+          "note": "Include the `total_count` response attribute.\\ \\\\"
+        }
+      }
+    },
+    "GET /12/accounts/{account_id}/scheduled_promoted_tweets/{id}": {
+      "method": "GET",
+      "pattern": "/12/accounts/{account_id}/scheduled_promoted_tweets/{id}",
+      "source": "campaign-management-reference.md",
+      "summary": "Retrieve a specific scheduled promoted Tweet associated with the current account.",
+      "params": {
+        "with_deleted": {
+          "type": "boolean",
+          "note": "Include deleted results in your request."
+        }
+      }
+    },
+    "GET /12/accounts/{account_id}/scheduled_tweets": {
+      "method": "GET",
+      "pattern": "/12/accounts/{account_id}/scheduled_tweets",
+      "source": "creatives-reference.md",
+      "summary": "Retrieve details for some or all Scheduled Tweets associated with the current account.",
+      "params": {
+        "count": {
+          "type": "integer",
+          "note": "Specifies the number of records to try and retrieve per distinct request.\\\\"
+        },
+        "cursor": {
+          "type": "string",
+          "note": "Specifies a cursor to get the next page of results. See Pagination for more information."
+        },
+        "user_id": {
+          "type": "integer",
+          "note": "Specify the user to retrieve Scheduled Tweets for. Defaults to the `FULL` promotable user on the account when not set."
+        }
+      }
+    },
+    "GET /12/accounts/{account_id}/scheduled_tweets/{id}": {
+      "method": "GET",
+      "pattern": "/12/accounts/{account_id}/scheduled_tweets/{id}",
+      "source": "creatives-reference.md",
+      "summary": "Retrieve a specific Scheduled Tweet associated with the current account.",
+      "params": {}
+    },
+    "GET /12/accounts/{account_id}/targeting_criteria/{id}": {
+      "method": "GET",
+      "pattern": "/12/accounts/{account_id}/targeting_criteria/{id}",
+      "source": "campaign-management-reference.md",
+      "summary": "Retrieve a specific targeting criterion associated with the current account.",
+      "params": {
+        "lang": {
+          "type": "string",
+          "note": "An ISO-639-1 language code. When passed, an additional `localized_name` attribute will be returned in the response for objects where a localized name is availab"
+        },
+        "with_deleted": {
+          "type": "boolean",
+          "note": "Include deleted results in your request."
+        }
+      }
+    },
+    "GET /12/accounts/{account_id}/targeting_suggestions": {
+      "method": "GET",
+      "pattern": "/12/accounts/{account_id}/targeting_suggestions",
+      "source": "campaign-management-reference.md",
+      "summary": "Get up to 50 keyword or user targeting suggestions to complement your initial selection.",
+      "params": {
+        "suggestion_type": {
+          "type": "string",
+          "required": true,
+          "enum": [
+            "KEYWORD",
+            "USER_ID"
+          ],
+          "note": "Specify the type of suggestions to return.\\ \\\\"
+        },
+        "targeting_values": {
+          "type": "string",
+          "required": true,
+          "note": "Comma separated collection of either keywords or user IDs used to seed the suggestions.\\ \\\\"
+        },
+        "count": {
+          "type": "integer",
+          "note": "Specifies the number of records to try and retrieve per distinct request.\\\\"
+        }
+      }
+    },
+    "GET /12/accounts/{account_id}/tax_settings": {
+      "method": "GET",
+      "pattern": "/12/accounts/{account_id}/tax_settings",
+      "source": "campaign-management-reference.md",
+      "summary": "Retrieve tax setting details associated with the current account.",
+      "params": {}
+    },
+    "GET /12/accounts/{account_id}/tracking_tags": {
+      "method": "GET",
+      "pattern": "/12/accounts/{account_id}/tracking_tags",
+      "source": "campaign-management-reference.md",
+      "summary": "Retrieve details for some or all tracking tags associated with the current account.",
+      "params": {
+        "count": {
+          "type": "integer",
+          "note": "Specifies the number of records to try and retrieve per distinct request.\\\\"
+        },
+        "cursor": {
+          "type": "string",
+          "note": "Specifies a cursor to get the next page of results. See Pagination for more information."
+        },
+        "line_item_ids": {
+          "type": "string",
+          "list": true,
+          "note": "Scope the response to just the tracking tags associated with specific line items by specifying a comma-separated list of identifiers. Up to 200 IDs may be provi"
+        },
+        "sort_by": {
+          "type": "string",
+          "note": "Sorts by supported attribute in ascending or descending order. See Sorting for more information."
+        },
+        "tracking_tag_ids": {
+          "type": "string",
+          "list": true,
+          "note": "Scope the response to just the desired tracking tags by specifying a comma-separated list of identifiers. Up to 200 IDs may be provided."
+        },
+        "with_deleted": {
+          "type": "boolean",
+          "note": "Include deleted results in your request."
+        },
+        "with_total_count": {
+          "type": "boolean",
+          "note": "Include the `total_count` response attribute.\\ \\\\"
+        }
+      }
+    },
+    "GET /12/accounts/{account_id}/tracking_tags/{id}": {
+      "method": "GET",
+      "pattern": "/12/accounts/{account_id}/tracking_tags/{id}",
+      "source": "campaign-management-reference.md",
+      "summary": "Retrieve a specific tracking tag associated with the current account.",
+      "params": {
+        "with_deleted": {
+          "type": "boolean",
+          "note": "Include deleted results in your request."
+        }
+      }
+    },
+    "GET /12/accounts/{account_id}/tweet_previews": {
+      "method": "GET",
+      "pattern": "/12/accounts/{account_id}/tweet_previews",
+      "source": "creatives-reference.md",
+      "summary": "* Supports previewing *multiple* Tweets—up to 200—in a single API request * Accurate, up-to-date rendering of Tweet layout and style * Supports all the latest formats and card type",
+      "params": {
+        "tweet_ids": {
+          "type": "string",
+          "required": true,
+          "list": true,
+          "note": "A comma-separated list of identifiers. Up to 200 IDs may be provided.\\ \\\\"
+        },
+        "tweet_type": {
+          "type": "string",
+          "required": true,
+          "enum": [
+            "DRAFT",
+            "PUBLISHED",
+            "SCHEDULED"
+          ],
+          "note": "The Tweet type for the specified `tweet_ids`.\\ \\\\"
+        }
+      }
+    },
+    "GET /12/accounts/{account_id}/tweets": {
+      "method": "GET",
+      "pattern": "/12/accounts/{account_id}/tweets",
+      "source": "creatives-reference.md",
+      "summary": "Retrieve Tweet details for the account's full promotable user (default) or the user specified in the `user_id` parameter. This can be any of the promotable users under the account.",
+      "params": {
+        "tweet_type": {
+          "type": "string",
+          "required": true,
+          "enum": [
+            "DRAFT",
+            "PUBLISHED",
+            "SCHEDULED"
+          ],
+          "note": "The Tweet type for the specified `tweet_ids`.\\ \\\\"
+        },
+        "count": {
+          "type": "integer",
+          "note": "Specifies the number of records to try and retrieve per distinct request.\\\\"
+        },
+        "cursor": {
+          "type": "string",
+          "note": "Specifies a cursor to get the next page of results. See Pagination for more information."
+        },
+        "include_mentions_and_replies": {
+          "type": "boolean",
+          "note": "Whether to filter out mentions and replies from the list of available Tweets."
+        },
+        "name": {
+          "type": "string",
+          "note": "An optional query to scope Tweets by `name`. Omit this parameter to retrieve all. Maximum length: 80 characters.\\ \\\\"
+        },
+        "timeline_type": {
+          "type": "string",
+          "enum": [
+            "ALL",
+            "NULLCAST",
+            "ORGANIC"
+          ],
+          "note": "Whether to return nullcasted (a.k.a. \"Promoted-only\") Tweets, organic Tweets, or both.\\ \\\\"
+        },
+        "trim_user": {
+          "type": "boolean",
+          "note": "Whether to exclude the user object in the Tweet response. When enabled, the only part of the user object that will be returned is the Tweet's author's user ID."
+        },
+        "tweet_ids": {
+          "type": "string",
+          "list": true,
+          "note": "A comma-separated list of identifiers. Up to 200 IDs may be provided.\\ \\\\"
+        },
+        "user_id": {
+          "type": "integer",
+          "note": "Specifies the user to scope Tweets to. Defaults to the `FULL` promotable user on the account when not set."
+        }
+      }
+    },
+    "GET /12/accounts/{account_id}/user_settings/{id}": {
+      "method": "GET",
+      "pattern": "/12/accounts/{account_id}/user_settings/{id}",
+      "source": "campaign-management-reference.md",
+      "summary": "Retrieves user settings.",
+      "params": {}
+    },
+    "GET /12/advertiser_business_categories": {
+      "method": "GET",
+      "pattern": "/12/advertiser_business_categories",
+      "source": "campaign-management-reference.md",
+      "summary": "Additional details can be found in the Video Views Preroll Objective Guide",
+      "params": {}
+    },
+    "GET /12/bidding_rules": {
+      "method": "GET",
+      "pattern": "/12/bidding_rules",
+      "source": "campaign-management-reference.md",
+      "summary": "While these bidding rules change rarely, it is suggested that your systems refresh from these endpoints at least monthly.",
+      "params": {
+        "currency": {
+          "type": "string",
+          "note": "The type of a currency to filter results by, identified using ISO-4217. This is a three-letter string \"USD\" or \"EUR\". Omit this parameter to retrieve all biddin"
+        }
+      }
+    },
+    "GET /12/content_categories": {
+      "method": "GET",
+      "pattern": "/12/content_categories",
+      "source": "campaign-management-reference.md",
+      "summary": "Additional details can be found in the Video Views Pre-roll Objective Guide.",
+      "params": {}
+    },
+    "GET /12/iab_categories": {
+      "method": "GET",
+      "pattern": "/12/iab_categories",
+      "source": "campaign-management-reference.md",
+      "summary": "Request the valid app `categories` for ad groups (`line_items`).",
+      "params": {
+        "count": {
+          "type": "integer",
+          "note": "Specifies the number of records to try and retrieve per distinct request.\\\\"
+        },
+        "cursor": {
+          "type": "string",
+          "note": "Specifies a cursor to get the next page of categories. See Pagination for more information."
+        },
+        "with_total_count": {
+          "type": "boolean",
+          "note": "Include the `total_count` response attribute.\\ \\\\"
+        }
+      }
+    },
+    "GET /12/insights/keywords/search": {
+      "method": "GET",
+      "pattern": "/12/insights/keywords/search",
+      "source": "audiences-reference.md",
+      "summary": "Please note that results are scoped by a single geo (country).",
+      "params": {
+        "granularity": {
+          "type": "string",
+          "required": true,
+          "enum": [
+            "DAY",
+            "HOUR"
+          ],
+          "note": "Specifies the granularity of the data returned for the time range denoted by `start_time` and `end_time`. For instance, when set to `HOUR`, you will be presente"
+        },
+        "keywords": {
+          "type": "string",
+          "required": true,
+          "list": true,
+          "note": "A comma-separated string of keywords to narrow search by. All keywords are OR'ed with one another.\\ \\\\"
+        },
+        "start_time": {
+          "type": "string",
+          "required": true,
+          "note": "Scopes the retrieved data to data collected in the window of time between `start_time` and `end_time`. Expressed in ISO 8601."
+        },
+        "end_time": {
+          "type": "string",
+          "note": "Scopes the retrieved data to data collected in the window of time between `start_time` and `end_time`. Expressed in ISO 8601.\\ \\\\"
+        },
+        "location": {
+          "type": "string",
+          "note": "A targeting value you would get from the GET targeting_criteria/locations endpoint to narrow results in terms of where the user of the account is located. Note "
+        },
+        "negative_keywords": {
+          "type": "string",
+          "list": true,
+          "note": "A comma-separated string of keywords to exclude. All negative keywords are OR'ed with one another.\\ \\\\"
+        }
+      }
+    },
+    "GET /12/line_items/placements": {
+      "method": "GET",
+      "pattern": "/12/line_items/placements",
+      "source": "campaign-management-reference.md",
+      "summary": "Retrieve valid `placement` and `product_type` combinations.",
+      "params": {
+        "product_type": {
+          "type": "string",
+          "enum": [
+            "MEDIA",
+            "PROMOTED_ACCOUNT",
+            "PROMOTED_TWEETS"
+          ],
+          "note": "Scope the response to just the valid placements for the specified product type.\\ \\\\"
+        }
+      }
+    },
+    "GET /12/publishers": {
+      "method": "GET",
+      "pattern": "/12/publishers",
+      "source": "campaign-management-reference.md",
+      "summary": "Additional details can be found in the Video Views Preroll Objective Guide",
+      "params": {}
+    },
+    "GET /12/stats/accounts/{account_id}": {
+      "method": "GET",
+      "pattern": "/12/stats/accounts/{account_id}",
+      "source": "analytics.md",
+      "summary": "Retrieve synchronous analytics for the current account. A maximum time range (`end_time` - `start_time`) of 7 days is allowed.",
+      "params": {
+        "end_time": {
+          "type": "string",
+          "required": true,
+          "note": "Scopes the retrieved data to the specified end time, expressed in ISO 8601. **Note**: Must be expressed in whole hours (0 minutes and 0 seconds). Type: string E"
+        },
+        "entity": {
+          "type": "string",
+          "required": true,
+          "enum": [
+            "ACCOUNT",
+            "CAMPAIGN",
+            "FUNDING_INSTRUMENT",
+            "LINE_ITEM",
+            "PROMOTED_ACCOUNT",
+            "PROMOTED_TWEET"
+          ],
+          "note": "The entity type to retrieve data for. Type: enum Possible values: `ACCOUNT`, `CAMPAIGN`, `FUNDING_INSTRUMENT`, `LINE_ITEM`, `PROMOTED_ACCOUNT`, `PROMOTED_TWEET`"
+        },
+        "entity_ids": {
+          "type": "string",
+          "required": true,
+          "list": true,
+          "note": "The specific entities to retrieve data for. Specify a comma-separated list of entity IDs. **Note**: Up to 20 entity IDs may be provided. Type: string Example: `"
+        },
+        "granularity": {
+          "type": "string",
+          "required": true,
+          "enum": [
+            "DAY",
+            "HOUR",
+            "TOTAL"
+          ],
+          "note": "Specify how granular the retrieved data should be. Type: enum Possible values: `DAY`, `HOUR`, `TOTAL`"
+        },
+        "metric_groups": {
+          "type": "string",
+          "required": true,
+          "list": true,
+          "enum": [
+            "BILLING",
+            "ENGAGEMENT",
+            "LIFE_TIME_VALUE_MOBILE_CONVERSION",
+            "MOBILE_CONVERSION",
+            "VIDEO",
+            "WEB_CONVERSION"
+          ],
+          "note": "The specific metrics that should be returned. Specify a comma-separated list of metric groups. For more information see Metrics and Segmentation. **Note**: `MOB"
+        },
+        "placement": {
+          "type": "string",
+          "required": true,
+          "enum": [
+            "ALL_ON_TWITTER",
+            "SPOTLIGHT",
+            "TREND"
+          ],
+          "note": "Scopes the retrieved data to a particular placement. **Note**: Only a single value accepted per request. For entities with both X and X Audience Platform placem"
+        },
+        "start_time": {
+          "type": "string",
+          "required": true,
+          "note": "Scopes the retrieved data to the specified start time, expressed in ISO 8601. **Note**: Must be expressed in whole hours (0 minutes and 0 seconds). Type: string"
+        }
+      }
+    },
+    "GET /12/stats/accounts/{account_id}/active_entities": {
+      "method": "GET",
+      "pattern": "/12/stats/accounts/{account_id}/active_entities",
+      "source": "analytics.md",
+      "summary": "| | | | :- | :- | | Derived Metric | Exposed Metric Calculation | | `promoted_tweet_search_impressions + promoted_tweet_timeline_impressions + promoted_tweet_profile_impressions` |",
+      "params": {
+        "end_time": {
+          "type": "string",
+          "required": true,
+          "note": "Scopes the retrieved data to the specified end time, expressed in ISO 8601. **Note**: Must be expressed in whole hours (0 minutes and 0 seconds). Type: string E"
+        },
+        "entity": {
+          "type": "string",
+          "required": true,
+          "enum": [
+            "CAMPAIGN",
+            "FUNDING_INSTRUMENT",
+            "LINE_ITEM",
+            "PROMOTED_ACCOUNT",
+            "PROMOTED_TWEET"
+          ],
+          "note": "The entity type to retrieve data for. Type: enum Possible values: `CAMPAIGN`, `FUNDING_INSTRUMENT`, `LINE_ITEM`, `PROMOTED_ACCOUNT`, `PROMOTED_TWEET`"
+        },
+        "start_time": {
+          "type": "string",
+          "required": true,
+          "note": "Scopes the retrieved data to the specified start time, expressed in ISO 8601. **Note**: Must be expressed in whole hours (0 minutes and 0 seconds). Type: string"
+        }
+      }
+    },
+    "GET /12/stats/accounts/{account_id}/reach/campaigns": {
+      "method": "GET",
+      "pattern": "/12/stats/accounts/{account_id}/reach/campaigns",
+      "source": "analytics.md",
+      "summary": "Retrieve reach and average frequency analytics for specified campaigns. A maximum time range (`end_time` - `start_time`) of 7 days is allowed.",
+      "params": {
+        "campaign_ids": {
+          "type": "string",
+          "required": true,
+          "list": true,
+          "note": "Scope the response to just the desired campaigns by specifying a comma-separated list of identifiers. Up to 20 IDs may be provided. **Note**: Up to 20 campaign "
+        },
+        "end_time": {
+          "type": "string",
+          "required": true,
+          "note": "Scopes the retrieved data to the specified end time, expressed in ISO 8601. **Note**: Must be expressed in whole hours (0 minutes and 0 seconds). Type: string E"
+        },
+        "start_time": {
+          "type": "string",
+          "required": true,
+          "note": "Scopes the retrieved data to the specified start time, expressed in ISO 8601. **Note**: Must be expressed in whole hours (0 minutes and 0 seconds). Type: string"
+        }
+      }
+    },
+    "GET /12/stats/accounts/{account_id}/reach/funding_instruments": {
+      "method": "GET",
+      "pattern": "/12/stats/accounts/{account_id}/reach/funding_instruments",
+      "source": "analytics.md",
+      "summary": "Retrieve reach and average frequency analytics for specified funding instruments. A maximum time range (`end_time` - `start_time`) of 7 days is allowed.",
+      "params": {
+        "funding_instrument_ids": {
+          "type": "string",
+          "required": true,
+          "list": true,
+          "note": "Scope the response to just the desired funding instruments by specifying a comma-separated list of identifiers. Up to 20 IDs may be provided. **Note**: Up to 20"
+        },
+        "end_time": {
+          "type": "string",
+          "required": true,
+          "note": "Scopes the retrieved data to the specified end time, expressed in ISO 8601. **Note**: Must be expressed in whole hours (0 minutes and 0 seconds). Type: string E"
+        },
+        "start_time": {
+          "type": "string",
+          "required": true,
+          "note": "Scopes the retrieved data to the specified start time, expressed in ISO 8601. **Note**: Must be expressed in whole hours (0 minutes and 0 seconds). Type: string"
+        }
+      }
+    },
+    "GET /12/targeting_criteria/app_store_categories": {
+      "method": "GET",
+      "pattern": "/12/targeting_criteria/app_store_categories",
+      "source": "campaign-management-reference.md",
+      "summary": "Installed app category targeting allows targeting of users based on the categories of apps they have installed or have indicated interest in.",
+      "params": {
+        "q": {
+          "type": "string",
+          "note": "An optional query to scope a targeting criteria. Omit this parameter to retrieve all."
+        },
+        "os_type": {
+          "type": "string",
+          "enum": [
+            "ANDROID",
+            "IOS"
+          ],
+          "note": "Scope the results by a specific app store.\\ \\\\"
+        }
+      }
+    },
+    "GET /12/targeting_criteria/conversations": {
+      "method": "GET",
+      "pattern": "/12/targeting_criteria/conversations",
+      "source": "campaign-management-reference.md",
+      "summary": "Discover available conversation-based targeting criteria for Promoted Products.",
+      "params": {
+        "conversation_type": {
+          "type": "string",
+          "enum": [
+            "ACTORS",
+            "ATHLETES",
+            "BOOK_GENRES",
+            "BOOKS",
+            "BRAND_CATEGORIES",
+            "BRANDS",
+            "CELEBRITIES",
+            "COACHES",
+            "DIGITAL_CREATORS",
+            "ENTERTAINMENT_BRANDS",
+            "ENTERTAINMENT_PERSONALITIES",
+            "FICTIONAL_CHARACTERS",
+            "JOURNALISTS",
+            "LIFESTYLES",
+            "MOVIE_GENRES",
+            "MOVIES",
+            "MUSIC_GENRES",
+            "MUSICIANS",
+            "NEWS_STORIES",
+            "NEWS",
+            "PERSONS",
+            "PLACES",
+            "PODCASTS",
+            "POLITICAL_AFFILIATIONS",
+            "POLITICIANS",
+            "PRODUCTS",
+            "RADIO_STATIONS",
+            "SPORTS_LEAGUES",
+            "SPORTS_PERSONALITIES",
+            "SPORTS_TEAMS",
+            "SPORTS",
+            "TRENDS",
+            "TV_SHOWS",
+            "VIDEO_GAME_PLATFORMS",
+            "VIDEO_GAME_PUBLISHERS",
+            "VIDEO_GAMES"
+          ],
+          "note": "An optional query to scope to a certain conversation type.\\ \\\\"
+        },
+        "count": {
+          "type": "integer",
+          "note": "Specifies the number of records to try and retrieve per distinct request.\\\\"
+        },
+        "cursor": {
+          "type": "string",
+          "note": "Specifies a cursor to get the next page of results. See Pagination for more information."
+        }
+      }
+    },
+    "GET /12/targeting_criteria/devices": {
+      "method": "GET",
+      "pattern": "/12/targeting_criteria/devices",
+      "source": "campaign-management-reference.md",
+      "summary": "Discover available device-based targeting criteria for Promoted Products. Device targeting is available for Promoted Tweets.",
+      "params": {
+        "count": {
+          "type": "integer",
+          "note": "Specifies the number of records to try and retrieve per distinct request.\\\\"
+        },
+        "q": {
+          "type": "string",
+          "note": "An optional query to scope a targeting criteria. Omit this parameter to retrieve all."
+        }
+      }
+    },
+    "GET /12/targeting_criteria/events": {
+      "method": "GET",
+      "pattern": "/12/targeting_criteria/events",
+      "source": "campaign-management-reference.md",
+      "summary": "Discover available event-based targeting criteria for Promoted Products. Only one event can be targeted per line item.",
+      "params": {
+        "event_types": {
+          "type": "string",
+          "required": true,
+          "enum": [
+            "CONFERENCE",
+            "HOLIDAY",
+            "MUSIC_AND_ENTERTAINMENT",
+            "OTHER",
+            "POLITICS",
+            "RECURRING",
+            "SPORTS"
+          ],
+          "note": "An optional query to scope to certain event types.\\ \\\\"
+        },
+        "count": {
+          "type": "integer",
+          "note": "Specifies the number of records to try and retrieve per distinct request.\\\\"
+        },
+        "country_codes": {
+          "type": "string",
+          "note": "An optional query to scope a targeting criteria search to particular countries with the 2 letter ISO country code. If this parameter is not specified, all event"
+        },
+        "cursor": {
+          "type": "string",
+          "note": "Specifies a cursor to get the next page of results. See Pagination for more information."
+        },
+        "end_time": {
+          "type": "string",
+          "note": "The time, expressed in ISO 8601, that the campaign will end."
+        },
+        "start_time": {
+          "type": "string",
+          "note": "The time, expressed in ISO 8601, that the line item will begin serving.\\ \\\\"
+        }
+      }
+    },
+    "GET /12/targeting_criteria/interests": {
+      "method": "GET",
+      "pattern": "/12/targeting_criteria/interests",
+      "source": "campaign-management-reference.md",
+      "summary": "Discover available interest-based targeting criteria for Promoted Products. Interests change infrequently, however we suggest you refresh this list at least once weekly.",
+      "params": {
+        "count": {
+          "type": "integer",
+          "note": "Specifies the number of records to try and retrieve per distinct request.\\\\"
+        },
+        "cursor": {
+          "type": "string",
+          "note": "Specifies a cursor to get the next page of results. See Pagination for more information."
+        },
+        "q": {
+          "type": "string",
+          "note": "An optional query to scope a targeting criteria. Omit this parameter to retrieve all."
+        }
+      }
+    },
+    "GET /12/targeting_criteria/languages": {
+      "method": "GET",
+      "pattern": "/12/targeting_criteria/languages",
+      "source": "campaign-management-reference.md",
+      "summary": "Discover languages available for targeting.",
+      "params": {
+        "count": {
+          "type": "integer",
+          "note": "Specifies the number of records to try and retrieve per distinct request.\\\\"
+        },
+        "cursor": {
+          "type": "string",
+          "note": "Specifies a cursor to get the next page of results. See Pagination for more information."
+        },
+        "q": {
+          "type": "string",
+          "note": "An optional query to scope a targeting criteria. Omit this parameter to retrieve all."
+        }
+      }
+    },
+    "GET /12/targeting_criteria/locations": {
+      "method": "GET",
+      "pattern": "/12/targeting_criteria/locations",
+      "source": "campaign-management-reference.md",
+      "summary": "To target metro areas, use the `METROS` enum.",
+      "params": {
+        "count": {
+          "type": "integer",
+          "note": "Specifies the number of records to try and retrieve per distinct request.\\\\"
+        },
+        "country_code": {
+          "type": "string",
+          "note": "An optional query to scope a targeting criteria search to a specific country with the 2 letter ISO country code. Omit this parameter to retrieve results for all"
+        },
+        "cursor": {
+          "type": "string",
+          "note": "Specifies a cursor to get the next page of results. See Pagination for more information."
+        },
+        "location_type": {
+          "type": "string",
+          "enum": [
+            "COUNTRIES",
+            "REGIONS",
+            "METROS",
+            "CITIES",
+            "POSTAL_CODES"
+          ],
+          "note": "Scope the results by a specific kind of location. More granular targeting than `COUNTRIES` may not be available in all locations.\\ \\\\"
+        },
+        "q": {
+          "type": "string",
+          "note": "An optional query to scope a targeting criteria search. Omit this parameter to retrieve all results."
+        }
+      }
+    },
+    "GET /12/targeting_criteria/network_operators": {
+      "method": "GET",
+      "pattern": "/12/targeting_criteria/network_operators",
+      "source": "campaign-management-reference.md",
+      "summary": "This endpoint enables you to lookup targetingable carriers, such as AT\\&T, Verizon, Sprint, T-Mobile, etc., in multiple countries.",
+      "params": {
+        "account_id": {
+          "type": "string",
+          "required": true,
+          "note": "The identifier for the leveraged account. Appears within the resource's path and is generally a required parameter for all Advertiser API requests. The specifie"
+        },
+        "count": {
+          "type": "integer",
+          "note": "Specifies the number of records to try and retrieve per distinct request.\\\\"
+        },
+        "cursor": {
+          "type": "string",
+          "note": "Specifies a cursor to get the next page of results. See Pagination for more information."
+        },
+        "country_code": {
+          "type": "string",
+          "note": "An optional query to scope a targeting criteria search to a specific country with the 2 letter ISO country code. If this parameter is not specified only partner"
+        },
+        "q": {
+          "type": "string",
+          "note": "An optional query to scope a targeting criteria search. Omit this parameter to retrieve all results."
+        }
+      }
+    },
+    "GET /12/targeting_criteria/platform_versions": {
+      "method": "GET",
+      "pattern": "/12/targeting_criteria/platform_versions",
+      "source": "campaign-management-reference.md",
+      "summary": "Discover available mobile OS version-based targeting criteria for Promoted Products. Platform version targeting is available for Promoted Accounts and Promoted Tweets. This allows ",
+      "params": {
+        "q": {
+          "type": "string",
+          "note": "An optional query to scope a targeting criteria search. Omit this parameter to retrieve all results."
+        }
+      }
+    },
+    "GET /12/targeting_criteria/platforms": {
+      "method": "GET",
+      "pattern": "/12/targeting_criteria/platforms",
+      "source": "campaign-management-reference.md",
+      "summary": "Discover available platform-based targeting criteria for Promoted Products.",
+      "params": {
+        "count": {
+          "type": "integer",
+          "note": "Specifies the number of records to try and retrieve per distinct request.\\\\"
+        },
+        "q": {
+          "type": "string",
+          "note": "An optional query to scope a targeting criteria search. Omit this parameter to retrieve all results."
+        },
+        "lang": {
+          "type": "string",
+          "note": "Using a ISO-639-1 language code. When passed, an additional localized_name attribute will be returned in the response."
+        }
+      }
+    },
+    "GET /12/targeting_criteria/tv_markets": {
+      "method": "GET",
+      "pattern": "/12/targeting_criteria/tv_markets",
+      "source": "campaign-management-reference.md",
+      "summary": "Discover available TV markets where TV shows can be targeted. Returns markets by locale that can used to query the GET targeting_criteria/tv_shows endpoint.",
+      "params": {}
+    },
+    "GET /12/targeting_criteria/tv_shows": {
+      "method": "GET",
+      "pattern": "/12/targeting_criteria/tv_shows",
+      "source": "campaign-management-reference.md",
+      "summary": "Discover available TV show-based targeting criteria for Promoted Products. TV show targeting is available for Promoted Tweets in certain markets. See the GET targeting_criteria/tv_",
+      "params": {
+        "locale": {
+          "type": "string",
+          "required": true,
+          "note": "A required parameter that specifies the tv_market_locale to query for available TV shows. TV markets are queried based on `locale` returned from the GET targeti"
+        },
+        "count": {
+          "type": "integer",
+          "note": "Specifies the number of records to try and retrieve per distinct request.\\\\"
+        },
+        "cursor": {
+          "type": "string",
+          "note": "Specifies a cursor to get the next page of results. See Pagination for more information."
+        },
+        "q": {
+          "type": "string",
+          "note": "An optional query to scope a targeting criteria search. Omit this parameter to retrieve all results."
+        }
+      }
+    },
+    "POST /12/5/accounts/{account_id}/tailored_audiences/{id}/permissions": {
+      "method": "POST",
+      "pattern": "/12/5/accounts/{account_id}/tailored_audiences/{id}/permissions",
+      "source": "audiences-reference.md",
+      "summary": "Create a new permission object allowing the specified audience to be shared with a given account.",
+      "params": {
+        "granted_account_id": {
+          "type": "string",
+          "required": true,
+          "note": "The account you wish to grant the tailored audience permissions for."
+        },
+        "permission_level": {
+          "type": "string",
+          "required": true,
+          "enum": [
+            "READ_ONLY",
+            "READ_WRITE"
+          ],
+          "note": "The type of access to the tailored audience that the `granted_account_id` should have.\\ \\\\"
+        }
+      }
+    },
+    "POST /12/accounts/{account_id}/audience_estimate": {
+      "method": "POST",
+      "pattern": "/12/accounts/{account_id}/audience_estimate",
+      "source": "campaign-management-reference.md",
+      "summary": "This endpoint accepts an array of JSON objects containing the parameters for the targeting criteria objects. A list of required and optional targeting criteria parameters are avail",
+      "params": {
+        "targeting_criteria": {
+          "type": "array",
+          "required": true,
+          "note": "An array of targeting criteria objects. A list of required and optional targeting criteria parameters are available on the POST targeting criteria endpoint."
+        },
+        "operator_type": {
+          "type": "string",
+          "enum": [
+            "EQ",
+            "NE"
+          ],
+          "note": "Specify the relationship that the targeting criterion should have. For example, to set negated targeting, use `operator_type=NE`.\\ \\\\"
+        }
+      }
+    },
+    "POST /12/accounts/{account_id}/campaigns": {
+      "method": "POST",
+      "pattern": "/12/accounts/{account_id}/campaigns",
+      "source": "campaign-management-reference.md",
+      "summary": "Create a new campaign associated with the current account.",
+      "params": {
+        "funding_instrument_id": {
+          "type": "string",
+          "required": true,
+          "note": "The identifier for the funding instrument to create the campaign under."
+        },
+        "name": {
+          "type": "string",
+          "required": true,
+          "note": "The name for the campaign. Maximum length: 255 characters."
+        },
+        "budget_optimization": {
+          "type": "string",
+          "enum": [
+            "LINE_ITEM"
+          ],
+          "note": "Select the type of budget optimization to be applied.\\ \\\\"
+        },
+        "daily_budget_amount_local_micro": {
+          "type": "integer",
+          "note": "The daily budget amount to be allocated to the campaign. The currency associated with the specified funding instrument will be used. For USD, \\$5.50 is represen"
+        },
+        "entity_status": {
+          "type": "string",
+          "enum": [
+            "ACTIVE",
+            "DRAFT",
+            "PAUSED"
+          ],
+          "note": "The campaign status.\\ \\\\"
+        },
+        "purchase_order_number": {
+          "type": "string",
+          "note": "The booking reference number. Use this field to help with invoice reconciliation. Maximum length: 50 characters."
+        },
+        "standard_delivery": {
+          "type": "boolean",
+          "deprecated": true,
+          "note": "**Deprecated at the campaign level.** Since budget optimization is always `LINE_ITEM`, standard versus accelerated delivery is configured on the line item via i"
+        },
+        "total_budget_amount_local_micro": {
+          "type": "integer",
+          "note": "The total budget amount to be allocated to the campaign. The currency associated with the specified funding instrument will be used. For USD, \\$37.50 is represe"
+        }
+      }
+    },
+    "POST /12/accounts/{account_id}/cards": {
+      "method": "POST",
+      "pattern": "/12/accounts/{account_id}/cards",
+      "source": "creatives-reference.md",
+      "summary": "See our Carousels Guide for a detailed usage example.",
+      "params": {
+        "name": {
+          "type": "string",
+          "required": true,
+          "note": "The name for the card. Maximum length: 80 characters."
+        },
+        "components": {
+          "type": "array",
+          "note": "Describes the components to use to create the card. Additional information below. Cannot be specified along with `slides`.\\ \\\\"
+        },
+        "slides": {
+          "type": "array",
+          "note": "Use this array of array to create Multi-Destination Carousels. Describes each card as a grouping of components. Each slide should be a complete representation o"
+        }
+      }
+    },
+    "POST /12/accounts/{account_id}/cards/image_conversation": {
+      "method": "POST",
+      "pattern": "/12/accounts/{account_id}/cards/image_conversation",
+      "source": "creatives-reference.md",
+      "summary": "See Uploading Media for useful information on uploading images to our endpoints.",
+      "params": {
+        "first_cta": {
+          "type": "string",
+          "required": true,
+          "note": "The Call-To-Action (CTA) hashtag for the first option. Maximum length: 20 characters (not counting the #)."
+        },
+        "first_cta_tweet": {
+          "type": "string",
+          "required": true,
+          "note": "The Tweet text to be used when the first CTA is clicked."
+        },
+        "media_key": {
+          "type": "string",
+          "required": true,
+          "note": "The media key for an image to be used in this card.\\ \\\\"
+        },
+        "name": {
+          "type": "string",
+          "required": true,
+          "note": "The name for the card."
+        },
+        "thank_you_text": {
+          "type": "string",
+          "required": true,
+          "note": "The text to be displayed after the CTA is clicked. Maximum length: 23 characters."
+        },
+        "second_cta": {
+          "type": "string",
+          "note": "The Call-To-Action (CTA) hashtag for the second option. Maximum length: 20 characters (not counting the #).\\ \\\\"
+        },
+        "second_cta_tweet": {
+          "type": "string",
+          "note": "The Tweet text to be used when the second CTA is clicked.\\ \\\\"
+        },
+        "title": {
+          "type": "string",
+          "note": "The title for the card, which appears below the image and above the CTAs. Maximum length: 23 characters.\\ \\\\"
+        },
+        "third_cta": {
+          "type": "string",
+          "note": "The Call-To-Action (CTA) hashtag for the third option. Maximum length: 20 characters (not counting the #)."
+        },
+        "third_cta_tweet": {
+          "type": "string",
+          "note": "The Tweet text to be used when the third CTA is clicked.\\ \\\\"
+        },
+        "fourth_cta": {
+          "type": "string",
+          "note": "The Call-To-Action (CTA) hashtag for the fourth option. Maximum length: 20 characters (not counting the #)."
+        },
+        "fourth_cta_tweet": {
+          "type": "string",
+          "note": "The Tweet text to be used when the fourth CTA is clicked.\\ \\\\"
+        },
+        "unlocked_image_media_key": {
+          "type": "string",
+          "note": "A `media_key` of an image which will be used in the instant unlock scenario. This is a write-only field. In the response, the API will provide a X URL for this "
+        },
+        "thank_you_url": {
+          "type": "string",
+          "note": "The URL to be displayed with the thank you text."
+        }
+      }
+    },
+    "POST /12/accounts/{account_id}/cards/poll": {
+      "method": "POST",
+      "pattern": "/12/accounts/{account_id}/cards/poll",
+      "source": "creatives-reference.md",
+      "summary": "Create a new poll card associated with the specified account. This endpoint supports creating poll cards with either an image, a video, or no media. Polls with media are referred t",
+      "params": {
+        "duration_in_minutes": {
+          "type": "integer",
+          "required": true,
+          "note": "The amount of time (in minutes) the poll will remain open. After the specified `duration_in_minutes`, the poll will close and votes will no longer be accepted. "
+        },
+        "first_choice": {
+          "type": "string",
+          "required": true,
+          "note": "The first poll choice. Maximum length: 25 characters."
+        },
+        "name": {
+          "type": "string",
+          "required": true,
+          "note": "The name for the card."
+        },
+        "second_choice": {
+          "type": "string",
+          "required": true,
+          "note": "The second poll choice. Maximum length: 25 characters."
+        },
+        "fourth_choice": {
+          "type": "string",
+          "note": "The fourth poll choice. Maximum length: 25 characters.\\ \\\\"
+        },
+        "media_key": {
+          "type": "string",
+          "note": "The `media_key` of a media library image or video which will be used in this card. This is a write-only field. In the response, the API will provide a X URL for"
+        },
+        "third_choice": {
+          "type": "string",
+          "note": "The third poll choice. Maximum length: 25 characters.\\ \\\\"
+        }
+      }
+    },
+    "POST /12/accounts/{account_id}/cards/video_conversation": {
+      "method": "POST",
+      "pattern": "/12/accounts/{account_id}/cards/video_conversation",
+      "source": "creatives-reference.md",
+      "summary": "See Uploading Media for useful information on uploading images to our endpoints.",
+      "params": {
+        "first_cta": {
+          "type": "string",
+          "required": true,
+          "note": "The Call-To-Action (CTA) hashtag for the first option. Maximum length: 20 characters (not counting the #)."
+        },
+        "first_cta_tweet": {
+          "type": "string",
+          "required": true,
+          "note": "The Tweet text to be used when the first CTA is clicked."
+        },
+        "media_key": {
+          "type": "string",
+          "required": true,
+          "note": "The media key for a video to be used in this card.\\ \\\\"
+        },
+        "name": {
+          "type": "string",
+          "required": true,
+          "note": "The name for the card."
+        },
+        "thank_you_text": {
+          "type": "string",
+          "required": true,
+          "note": "The text to be displayed after the CTA is clicked. Maximum length: 23 characters."
+        },
+        "title": {
+          "type": "string",
+          "note": "The title for the card, which appears below the video and above the CTAs. Maximum length: 23 characters.\\ \\\\"
+        },
+        "second_cta": {
+          "type": "string",
+          "note": "The Call-To-Action (CTA) hashtag for the second option. Maximum length: 20 characters (not counting the #).\\ \\\\"
+        },
+        "second_cta_tweet": {
+          "type": "string",
+          "note": "The Tweet text to be used when the second CTA is clicked.\\ \\\\"
+        },
+        "poster_media_key": {
+          "type": "integer",
+          "note": "The media key for a poster image to be used in this card. If not specified, the first frame will be used.\\ \\\\"
+        },
+        "third_cta": {
+          "type": "string",
+          "note": "The Call-To-Action (CTA) hashtag for the third option. Maximum length: 20 characters (not counting the #)."
+        },
+        "third_cta_tweet": {
+          "type": "string",
+          "note": "The Tweet text to be used when the third CTA is clicked.\\ \\\\"
+        },
+        "fourth_cta": {
+          "type": "string",
+          "note": "The Call-To-Action (CTA) hashtag for the fourth option. Maximum length: 20 characters (not counting the #)."
+        },
+        "fourth_cta_tweet": {
+          "type": "string",
+          "note": "The Tweet text to be used when the fourth CTA is clicked.\\ \\\\"
+        },
+        "thank_you_url": {
+          "type": "string",
+          "note": "The URL to be displayed with the thank you text."
+        },
+        "unlocked_image_media_key": {
+          "type": "string",
+          "note": "A `media_key` of an image which will be used in the instant unlock scenario. This is a write-only field. In the response, the API will provide a X URL for this "
+        },
+        "unlocked_video_media_key": {
+          "type": "string",
+          "note": "The identifier of a video from the GET accounts/:account_id/media_library endpoint which will be used in the instant unlock scenario."
+        }
+      }
+    },
+    "POST /12/accounts/{account_id}/custom_audiences": {
+      "method": "POST",
+      "pattern": "/12/accounts/{account_id}/custom_audiences",
+      "source": "audiences-reference.md",
+      "summary": "Create a new placeholder Custom Audience associated with the current account.",
+      "params": {
+        "name": {
+          "type": "string",
+          "required": true,
+          "note": "The display name for this audience. Unique name value must be used. Failure to do so will result in an error."
+        },
+        "description": {
+          "type": "string",
+          "note": "A description for this audience."
+        }
+      }
+    },
+    "POST /12/accounts/{account_id}/custom_audiences/{id}/permissions": {
+      "method": "POST",
+      "pattern": "/12/accounts/{account_id}/custom_audiences/{id}/permissions",
+      "source": "audiences-reference.md",
+      "summary": "Create a new permission object allowing the specified audience to be shared with a given account.",
+      "params": {
+        "granted_account_id": {
+          "type": "string",
+          "required": true,
+          "note": "The account you wish to grant the custom audience permissions for."
+        },
+        "permission_level": {
+          "type": "string",
+          "required": true,
+          "enum": [
+            "READ_ONLY",
+            "READ_WRITE"
+          ],
+          "note": "The type of access to the custom audience that the `granted_account_id` should have.\\ \\\\"
+        }
+      }
+    },
+    "POST /12/accounts/{account_id}/custom_audiences/{id}/users": {
+      "method": "POST",
+      "pattern": "/12/accounts/{account_id}/custom_audiences/{id}/users",
+      "source": "audiences-reference.md",
+      "summary": "* Request-level errors (eg. max batch size exceeded) are shown in the response under the `errors` object. * Item-level errors (eg. missing required parameters) are show in the resp",
+      "params": {
+        "operation_type": {
+          "type": "string",
+          "required": true,
+          "enum": [
+            "Update",
+            "Delete"
+          ],
+          "note": "The per `users` group operation type being performed.\\ \\\\"
+        },
+        "params": {
+          "type": "object",
+          "required": true,
+          "note": "A JSON object containing the `users` array, the `effective_at` and `expires_at` timestamps."
+        },
+        "users": {
+          "type": "array",
+          "required": true,
+          "note": "An array of JSON objects containing all params for an individual user."
+        },
+        "effective_at": {
+          "type": "string",
+          "note": "The UTC time at which the custom audience association(s) should take effect. Expressed in ISO 8601. Defaults to the current date and time."
+        },
+        "expires_at": {
+          "type": "string",
+          "note": "The UTC time at which the custom audience association(s) should expire. The specified time must be later than the value of `effective_at`. Expressed in ISO 8601"
+        },
+        "email": {
+          "type": "array",
+          "note": "Email address(es) for the user."
+        },
+        "device_id": {
+          "type": "array",
+          "note": "IDFA/AdID/Android ID."
+        },
+        "handle": {
+          "type": "array",
+          "note": "The @handle(s) belonging to the user."
+        },
+        "twitter_id": {
+          "type": "array",
+          "note": "The X ID belonging to the user."
+        },
+        "phone_number": {
+          "type": "array",
+          "note": "Phone number(s) for the user."
+        },
+        "partner_user_id": {
+          "type": "array",
+          "note": "The user's ID in the partners' system."
+        }
+      }
+    },
+    "POST /12/accounts/{account_id}/do_not_reach_lists": {
+      "method": "POST",
+      "pattern": "/12/accounts/{account_id}/do_not_reach_lists",
+      "source": "audiences-reference.md",
+      "summary": "Create a new Do Not Reach List associated with the current account.",
+      "params": {
+        "description": {
+          "type": "string",
+          "note": "A description for this audience."
+        }
+      }
+    },
+    "POST /12/accounts/{account_id}/draft_tweets": {
+      "method": "POST",
+      "pattern": "/12/accounts/{account_id}/draft_tweets",
+      "source": "creatives-reference.md",
+      "summary": "Create a Draft Tweet for the account's full promotable user (default) or the user specified in the `as_user_id` parameter.",
+      "params": {
+        "as_user_id": {
+          "type": "string",
+          "required": true,
+          "note": "The user ID of the advertiser on behalf of whom you are posting the Tweet. The advertiser must grant your handle (or handles) access to their ads account via ad"
+        },
+        "text": {
+          "type": "string",
+          "note": "The text of your status update. Required if no `media_keys` are specified."
+        },
+        "card_uri": {
+          "type": "string",
+          "note": "Associate a card with the Tweet using the `card_uri` value from any cards response, if available."
+        },
+        "media_keys": {
+          "type": "string",
+          "list": true,
+          "note": "Associate media with the Tweet by specifying a comma-separated list of identifiers. Include up to 4 images, 1 animated GIF, or 1 video.\\ \\\\"
+        },
+        "nullcast": {
+          "type": "boolean",
+          "note": "Whether to create a nullcasted (or \"Promoted-only\") Tweet."
+        },
+        "name": {
+          "type": "string",
+          "note": "The name for the Draft Tweet. Maximum length: 80 characters."
+        }
+      }
+    },
+    "POST /12/accounts/{account_id}/draft_tweets/preview/{id}": {
+      "method": "POST",
+      "pattern": "/12/accounts/{account_id}/draft_tweets/preview/{id}",
+      "source": "creatives-reference.md",
+      "summary": "A successful request sends a notification to every device the authenticated user is logged in to. Clicking on the notification opens a timeline that allows the user to see and inte",
+      "params": {}
+    },
+    "POST /12/accounts/{account_id}/line_item_curated_categories": {
+      "method": "POST",
+      "pattern": "/12/accounts/{account_id}/line_item_curated_categories",
+      "source": "campaign-management-reference.md",
+      "summary": "Associate a curated category object with the specified line item.",
+      "params": {}
+    },
+    "POST /12/accounts/{account_id}/line_items": {
+      "method": "POST",
+      "pattern": "/12/accounts/{account_id}/line_items",
+      "source": "campaign-management-reference.md",
+      "summary": "Setting either `android_app_store_identifier` or `ios_app_store_identifier` will automatically add the targeting criteria for the line item matching the mobile app being promoted; ",
+      "params": {
+        "campaign_id": {
+          "type": "string",
+          "required": true,
+          "note": "The identifier for the campaign to create the line item under."
+        },
+        "end_time": {
+          "type": "string",
+          "required": true,
+          "note": "The time, expressed in ISO 8601, that the line item will stop serving."
+        },
+        "objective": {
+          "type": "string",
+          "required": true,
+          "enum": [
+            "APP_ENGAGEMENTS",
+            "APP_INSTALLS",
+            "REACH",
+            "FOLLOWERS",
+            "ENGAGEMENTS",
+            "VIDEO_VIEWS",
+            "PREROLL_VIEWS",
+            "WEBSITE_CLICKS"
+          ],
+          "note": "The campaign objective for this line item.\\ \\\\"
+        },
+        "placements": {
+          "type": "string",
+          "required": true,
+          "list": true,
+          "enum": [
+            "ALL_ON_TWITTER",
+            "PUBLISHER_NETWORK",
+            "TAP_BANNER",
+            "TAP_FULL",
+            "TAP_FULL_LANDSCAPE",
+            "TAP_NATIVE",
+            "TAP_MRECT",
+            "TWITTER_PROFILE",
+            "TWITTER_REPLIES",
+            "TWITTER_SEARCH",
+            "TWITTER_TIMELINE"
+          ],
+          "note": "The placement location(s) for this line item to display in. Specify a comma-separated list of placement values.\\ \\\\"
+        },
+        "product_type": {
+          "type": "string",
+          "required": true,
+          "enum": [
+            "MEDIA",
+            "PROMOTED_ACCOUNT",
+            "PROMOTED_TWEETS"
+          ],
+          "note": "The type of promoted product that this line item will contain.\\ \\\\"
+        },
+        "start_time": {
+          "type": "string",
+          "required": true,
+          "note": "The time, expressed in ISO 8601, that the line item will begin serving."
+        },
+        "advertiser_domain": {
+          "type": "string",
+          "note": "The website domain for this advertiser, without the protocol specification.\\ \\\\"
+        },
+        "android_app_store_identifier": {
+          "type": "string",
+          "note": "The Google App Store identifier for promoted applications.\\ \\\\"
+        },
+        "bid_amount_local_micro": {
+          "type": "integer",
+          "note": "The bid amount to be associated with this line item. The currency associated with the specified funding instrument will be used. For USD, \\$5.50 is represented "
+        },
+        "categories": {
+          "type": "string",
+          "list": true,
+          "note": "The relevant IAB categories for this advertiser. See GET iab_categories.\\ \\\\"
+        },
+        "ios_app_store_identifier": {
+          "type": "string",
+          "note": "The numeric portion of the Apple App Store identifier for promoted applications.\\ \\\\"
+        },
+        "primary_web_event_tag": {
+          "type": "string",
+          "note": "The identifier of the primary web event tag. Allows more accurate tracking of engagements for the campaign pertaining to this line item.\\ \\\\"
+        },
+        "advertiser_user_id": {
+          "type": "string",
+          "onlyForObjective": "PREROLL_VIEWS",
+          "note": "The X user identifier for the handle promoting a `PREROLL_VIEWS` ad. Only certain client applications may use this parameter."
+        },
+        "audience_expansion": {
+          "type": "string",
+          "enum": [
+            "BROAD",
+            "DEFINED",
+            "EXPANDED"
+          ],
+          "note": "Used to expand the reach of campaigns by targeting users similar to those already targeted.\\ \\\\"
+        },
+        "bid_strategy": {
+          "type": "string",
+          "enum": [
+            "AUTO",
+            "MAX",
+            "TARGET"
+          ],
+          "note": "The bidding mechanism.\\ \\\\"
+        },
+        "duration_in_days": {
+          "type": "integer",
+          "enum": [
+            "1",
+            "7",
+            "30"
+          ],
+          "note": "The time period within which the `frequency_cap` is achieved.\\ \\\\"
+        },
+        "entity_status": {
+          "type": "string",
+          "enum": [
+            "ACTIVE",
+            "DRAFT",
+            "PAUSED"
+          ],
+          "note": "The line item status.\\ \\\\"
+        },
+        "frequency_cap": {
+          "type": "integer",
+          "note": "The maximum number of times an ad could be delivered to a user.\\ \\\\"
+        },
+        "goal": {
+          "type": "string",
+          "enum": [
+            "APP_CLICKS",
+            "APP_INSTALLS",
+            "APP_PURCHASES",
+            "ENGAGEMENT",
+            "FOLLOWERS",
+            "LINK_CLICKS",
+            "MAX_REACH",
+            "PREROLL",
+            "PREROLL_STARTS",
+            "REACH_WITH_ENGAGEMENT",
+            "SITE_VISITS",
+            "VIDEO_VIEW",
+            "VIEW_3S_100PCT",
+            "VIEW_6S",
+            "VIEW_15S",
+            "WEBSITE_CONVERSIONS"
+          ],
+          "note": "The optimization setting to use with this line item.\\ \\\\"
+        },
+        "name": {
+          "type": "string",
+          "note": "The name for the line item.\\ \\\\"
+        },
+        "pay_by": {
+          "type": "string",
+          "enum": [
+            "APP_CLICK",
+            "IMPRESSION",
+            "LINK_CLICK"
+          ],
+          "note": "The unit to charge this line item by. This setting can only be modified for line items using the `APP_INSTALLS` objective.\\ \\\\"
+        },
+        "standard_delivery": {
+          "type": "boolean",
+          "note": "Enable standard or accelerated delivery. See Budget Pacing for more information on standard versus accelerated delivery. Only available when `budget_optimizatio"
+        },
+        "total_budget_amount_local_micro": {
+          "type": "integer",
+          "note": "The total budget amount to be allocated to the line item. The currency associated with the specified funding instrument will be used. For USD, \\$37.50 is repres"
+        },
+        "daily_budget_amount_local_micro": {
+          "type": "integer",
+          "note": "The daily budget amount to be allocated to the campaign. The currency associated with the specified funding instrument will be used. For USD, \\$5.50 is represen"
+        }
+      }
+    },
+    "POST /12/accounts/{account_id}/media_creatives": {
+      "method": "POST",
+      "pattern": "/12/accounts/{account_id}/media_creatives",
+      "source": "campaign-management-reference.md",
+      "summary": "Use this endpoint to promote in-stream ads (when the account media `creative_type` is `PREROLL`) or image ads (such as `BANNER` or `INTERSTITIAL`) on the Twitter Audience Platform.",
+      "params": {
+        "account_media_id": {
+          "type": "string",
+          "required": true,
+          "note": "A reference to the account media entity you are operating with in the request."
+        },
+        "line_item_id": {
+          "type": "string",
+          "required": true,
+          "note": "A reference to the line item you are operating with in the request."
+        },
+        "landing_url": {
+          "type": "string",
+          "note": "The URL of the website to direct a user to. This should only be used with TAP images (or \"display creatives\"). This value will be ignored if used with preroll a"
+        }
+      }
+    },
+    "POST /12/accounts/{account_id}/media_library": {
+      "method": "POST",
+      "pattern": "/12/accounts/{account_id}/media_library",
+      "source": "creatives-reference.md",
+      "summary": "Associate a media object with the current account. For additional details, please see our Media Library guide.",
+      "params": {
+        "media_key": {
+          "type": "string",
+          "required": true,
+          "note": "The `media_key` for the uploaded content. A `media_key` is returned in the POST media/upload response when a `media_category` is specified."
+        },
+        "description": {
+          "type": "string",
+          "note": "The description that appears under the video when Tweeted. Maximum length: 200 characters.\\ \\\\"
+        },
+        "file_name": {
+          "type": "string",
+          "note": "The file name for the media library object. Maximum length: 255.\\ \\\\"
+        },
+        "name": {
+          "type": "string",
+          "note": "The name for the media library object. Maximum length: 100.\\ \\\\"
+        },
+        "poster_media_key": {
+          "type": "string",
+          "note": "Specify a poster image for the video using the `media_key` of an uploaded image. If not specified, the first frame will be used.\\ \\\\"
+        },
+        "title": {
+          "type": "string",
+          "note": "The title (headline) that appears under the video when Tweeted. Maximum length: 70 characters.\\ \\\\"
+        }
+      }
+    },
+    "POST /12/accounts/{account_id}/preroll_call_to_actions": {
+      "method": "POST",
+      "pattern": "/12/accounts/{account_id}/preroll_call_to_actions",
+      "source": "creatives-reference.md",
+      "summary": "Set the optional Call-to-Action (CTA) for a `PREROLL_VIEWS` line item.",
+      "params": {
+        "call_to_action": {
+          "type": "string",
+          "required": true,
+          "enum": [
+            "GO_TO",
+            "SEE_MORE",
+            "SHOP",
+            "VISIT_SITE",
+            "WATCH_NOW"
+          ],
+          "note": "The CTA text for the displayed button within the ad.\\ \\\\"
+        },
+        "call_to_action_url": {
+          "type": "string",
+          "required": true,
+          "note": "The URL to redirect the user to when the CTA button is clicked."
+        },
+        "line_item_id": {
+          "type": "string",
+          "required": true,
+          "note": "A reference to the line item you are operating with in the request."
+        }
+      }
+    },
+    "POST /12/accounts/{account_id}/promoted_accounts": {
+      "method": "POST",
+      "pattern": "/12/accounts/{account_id}/promoted_accounts",
+      "source": "campaign-management-reference.md",
+      "summary": "For more information on Promoted Accounts, see our campaign management page.",
+      "params": {
+        "line_item_id": {
+          "type": "string",
+          "required": true,
+          "note": "A reference to the line item you are operating with in the request."
+        },
+        "user_id": {
+          "type": "integer",
+          "required": true,
+          "note": "A reference to the user you are operating with in the request. Use GET users/lookup to retrieve a user ID for a screen name."
+        }
+      }
+    },
+    "POST /12/accounts/{account_id}/promoted_tweets": {
+      "method": "POST",
+      "pattern": "/12/accounts/{account_id}/promoted_tweets",
+      "source": "campaign-management-reference.md",
+      "summary": "When using the `PROMOTED_ACCOUNT` product type, associating a Tweet with the `line_item` will add timeline placements on mobile in addition to the standard `PROMOTED_ACCOUNT` place",
+      "params": {
+        "line_item_id": {
+          "type": "string",
+          "required": true,
+          "note": "A reference to the line item you are operating with in the request."
+        },
+        "tweet_ids": {
+          "type": "string",
+          "required": true,
+          "list": true,
+          "note": "A comma-separated list of identifiers corresponding to specific Tweets. Up to 50 IDs may be provided."
+        }
+      }
+    },
+    "POST /12/accounts/{account_id}/scheduled_promoted_tweets": {
+      "method": "POST",
+      "pattern": "/12/accounts/{account_id}/scheduled_promoted_tweets",
+      "source": "campaign-management-reference.md",
+      "summary": "Associate a scheduled Tweet with the specified line item.",
+      "params": {
+        "line_item_id": {
+          "type": "string",
+          "required": true,
+          "note": "A reference to the line item you are operating with in the request."
+        },
+        "scheduled_tweet_id": {
+          "type": "integer",
+          "required": true,
+          "note": "A reference to the scheduled Tweet you are operating with in the request."
+        }
+      }
+    },
+    "POST /12/accounts/{account_id}/scheduled_tweets": {
+      "method": "POST",
+      "pattern": "/12/accounts/{account_id}/scheduled_tweets",
+      "source": "creatives-reference.md",
+      "summary": "Create a Scheduled Tweet for the account's full promotable user (default) or the user specified in the `as_user_id` parameter.",
+      "params": {
+        "scheduled_at": {
+          "type": "string",
+          "required": true,
+          "note": "The time, expressed in ISO 8601, that the Tweet should be published (or go live).\\ \\\\"
+        },
+        "as_user_id": {
+          "type": "integer",
+          "required": true,
+          "note": "The user ID of the advertiser on behalf of whom you are posting the Tweet. The advertiser must grant your handle (or handles) access to their ads account via ad"
+        },
+        "text": {
+          "type": "string",
+          "note": "The text of your status update. Required if no `media_keys` are specified."
+        },
+        "card_uri": {
+          "type": "string",
+          "note": "Associate a card with the Tweet using the `card_uri` value from any cards response, if available."
+        },
+        "media_keys": {
+          "type": "string",
+          "list": true,
+          "note": "Associate media with the Tweet by specifying a comma-separated list of identifiers. Include up to 4 images, 1 animated GIF, or 1 video.\\ \\\\"
+        },
+        "nullcast": {
+          "type": "boolean",
+          "note": "Whether to create a nullcasted (or \"Promoted-only\") Tweet."
+        },
+        "name": {
+          "type": "string",
+          "note": "The name for the Scheduled Tweet. Maximum length: 80 characters."
+        }
+      }
+    },
+    "POST /12/accounts/{account_id}/targeting_criteria": {
+      "method": "POST",
+      "pattern": "/12/accounts/{account_id}/targeting_criteria",
+      "source": "campaign-management-reference.md",
+      "summary": "Use the `BROAD_KEYWORD`, `EXACT_KEYWORD`, `PHRASE_KEYWORD`, or `UNORDERED_KEYWORD` targeting types with the keywords specified in the `targeting_value`. Exclude keywords by using t",
+      "params": {
+        "line_item_id": {
+          "type": "string",
+          "required": true,
+          "note": "A reference to the line item you are operating with in the request."
+        },
+        "operator_type": {
+          "type": "string",
+          "required": true,
+          "enum": [
+            "EQ",
+            "NE",
+            "GTE",
+            "LT"
+          ],
+          "note": "Specify the relationship that the targeting criterion should have. For example, to exclude keywords, use `operator_type=NE`.\\ \\\\"
+        },
+        "targeting_type": {
+          "type": "string",
+          "required": true,
+          "enum": [
+            "AGE",
+            "DEVICE",
+            "EVENT",
+            "CAMPAIGN_ENGAGEMENT",
+            "CAMPAIGN_ENGAGEMENT_LOOKALIKE",
+            "CONVERSATION",
+            "ENGAGEMENT_TYPE",
+            "FOLLOWERS_OF_USER",
+            "GENDER",
+            "INTEREST",
+            "LANGUAGE",
+            "LIVE_TV_EVENT",
+            "LOCATION",
+            "NETWORK_ACTIVATION_DURATION",
+            "NETWORK_OPERATOR",
+            "PLATFORM",
+            "PLATFORM_VERSION",
+            "SIMILAR_TO_FOLLOWERS_OF_USER",
+            "TV_SHOW",
+            "USER_ENGAGEMENT",
+            "USER_ENGAGEMENT_LOOKALIKE",
+            "WIFI_ONLY",
+            "BROAD_KEYWORD",
+            "EXACT_KEYWORD",
+            "PHRASE_KEYWORD",
+            "UNORDERED_KEYWORD"
+          ],
+          "note": "The type of targeting that will be applied to this line item.\\ \\\\"
+        },
+        "targeting_value": {
+          "type": "string",
+          "required": true,
+          "note": "Specify which user, which interest, which location, which event, which platform, which platform version, which device, which keyword or phrase, which gender, wh"
+        }
+      }
+    },
+    "POST /12/accounts/{account_id}/tracking_tags": {
+      "method": "POST",
+      "pattern": "/12/accounts/{account_id}/tracking_tags",
+      "source": "campaign-management-reference.md",
+      "summary": "Associate a tracking tag with the specified line item.",
+      "params": {
+        "line_item_id": {
+          "type": "string",
+          "required": true,
+          "note": "A reference to the line item you are operating with in the request."
+        },
+        "tracking_tag_type": {
+          "type": "string",
+          "required": true,
+          "note": "The type of tracking tag.\\ \\\\"
+        },
+        "tracking_tag_url": {
+          "type": "string",
+          "required": true,
+          "note": "The tracking tag url provided by the tracking partner."
+        }
+      }
+    },
+    "POST /12/accounts/{account_id}/tweet": {
+      "method": "POST",
+      "pattern": "/12/accounts/{account_id}/tweet",
+      "source": "creatives-reference.md",
+      "summary": "When using the upload.x.com endpoint for media, pass in the same `user_id` value for the `additional_owners` parameter as the `as_user_id` value that you pass in to this endpoint.",
+      "params": {
+        "as_user_id": {
+          "type": "integer",
+          "required": true,
+          "note": "The user ID of the advertiser on behalf of whom you are posting the Tweet. The advertiser must grant your handle (or handles) access to their ads account via ad"
+        },
+        "text": {
+          "type": "string",
+          "note": "The text of your status update. Required if no `media_keys` are specified."
+        },
+        "card_uri": {
+          "type": "string",
+          "note": "Associate a card with the Tweet using the `card_uri` value from any cards response, if available."
+        },
+        "conversation_settings": {
+          "type": "string",
+          "enum": [
+            "EVERYONE",
+            "FOLLOWING",
+            "MENTIONED_USERS"
+          ],
+          "note": "Choose who can reply to this Tweet. Anyone mentioned can always reply.\\ \\\\"
+        },
+        "media_keys": {
+          "type": "string",
+          "list": true,
+          "note": "Associate media with the Tweet by specifying a comma-separated list of identifiers. Include up to 4 images, 1 animated GIF, or 1 video."
+        },
+        "name": {
+          "type": "string",
+          "note": "The name for the Tweet. Maximum length: 80 characters."
+        },
+        "nullcast": {
+          "type": "boolean",
+          "note": "Whether to create a nullcasted (or \"Promoted-only\") Tweet.\\ \\\\"
+        },
+        "trim_user": {
+          "type": "boolean",
+          "note": "Whether to exclude the user object in the Tweet response. When enabled, the only part of the user object that will be returned is the Tweet's author's user ID."
+        },
+        "tweet_mode": {
+          "type": "string",
+          "enum": [
+            "compat",
+            "extended"
+          ],
+          "note": "Whether the response should be in compatibility or extended mode. See this for additional information.\\ \\\\"
+        },
+        "video_cta": {
+          "type": "string",
+          "enum": [
+            "VISIT_SITE",
+            "WATCH_NOW"
+          ],
+          "note": "The CTA for the video.\\ \\\\"
+        },
+        "video_cta_value": {
+          "type": "string",
+          "note": "The value for the corresponding CTA on the video."
+        },
+        "video_description": {
+          "type": "string",
+          "note": "The description that appears under the video. Maximum length: 200 characters."
+        },
+        "video_title": {
+          "type": "string",
+          "note": "The title (headline) that appears under the video. Maximum length: 70 characters."
+        }
+      }
+    },
+    "POST /12/batch/accounts/{account_id}/campaigns": {
+      "method": "POST",
+      "pattern": "/12/batch/accounts/{account_id}/campaigns",
+      "source": "campaign-management-reference.md",
+      "summary": "* Request-level errors (eg. max batch size exceeded) are shown in the response under the `errors` object. * Item-level errors (eg. missing required campaign parameter) are shown in",
+      "maxBatch": 40,
+      "params": {
+        "operation_type": {
+          "type": "string",
+          "required": true,
+          "enum": [
+            "Create",
+            "Delete",
+            "Update"
+          ],
+          "note": "The per item operation type being performed.\\ \\\\"
+        },
+        "params": {
+          "type": "object",
+          "required": true,
+          "note": "A JSON object containing all the parameters for the campaign objects. For a list of required and optional campaign parameters, see the single POST endpoint abov"
+        }
+      }
+    },
+    "POST /12/batch/accounts/{account_id}/custom_audiences": {
+      "method": "POST",
+      "pattern": "/12/batch/accounts/{account_id}/custom_audiences",
+      "source": "audiences-reference.md",
+      "summary": "* Flexible Audiences are immutable once created. * Custom Audiences are passed in a tree structure with boolean logic combinations to create Flexible Audiences * A maximum of 10 Cu",
+      "maxBatch": 10,
+      "params": {
+        "audience_type": {
+          "type": "string",
+          "required": true,
+          "enum": [
+            "FLEXIBLE",
+            "MOBILE_AUDIENCE"
+          ],
+          "note": "The type of audience to create.\\ \\\\"
+        },
+        "child_segments": {
+          "type": "array",
+          "required": true,
+          "note": "An array containing objects which define the subset of a Custom Audience's members that you would like to target. Each object should contain a `custom_audience_"
+        },
+        "name": {
+          "type": "string",
+          "required": true,
+          "note": "The display name for the audience. Unique name value must be used. Failure to do so will result in an error."
+        },
+        "operation_type": {
+          "type": "string",
+          "required": true,
+          "enum": [
+            "Create",
+            "Update",
+            "Delete"
+          ],
+          "note": "The per item operation type being performed.\\ \\\\"
+        },
+        "boolean_operator": {
+          "type": "string",
+          "enum": [
+            "AND",
+            "OR"
+          ],
+          "note": "The logical relationship between the child segments in its parent (containing) object. Required if child_segments is non-empty for the parent object.\\ \\\\"
+        },
+        "lookback_window": {
+          "type": "integer",
+          "enum": [
+            "1",
+            "7",
+            "14",
+            "30"
+          ],
+          "note": "An integer value specifying the range of days within which the user has taken the specific action and qualified for the given custom audience.\\ \\\\"
+        },
+        "segments": {
+          "type": "object",
+          "note": "An object containing a `boolean_operator` and `child_segments` which define the subset of a Custom Audience's members that you would like to target."
+        },
+        "custom_audience_id": {
+          "type": "string",
+          "note": "The id of the custom audience to use as a child segment."
+        },
+        "frequency": {
+          "type": "integer",
+          "note": "An integer value specifying the frequency within the lookback window that the user has taken the specific action and qualified for the given custom audience."
+        },
+        "frequency_comparator": {
+          "type": "string",
+          "enum": [
+            "NUM_GTE",
+            "NUM_GT",
+            "NUM_EQ",
+            "NUM_LTE",
+            "NUM_LT"
+          ],
+          "note": "The comparator to the `frequency` passed in the request.\\ \\\\"
+        },
+        "negate": {
+          "type": "boolean",
+          "note": "Negates the segment and thus is excluded in the combination."
+        }
+      }
+    },
+    "POST /12/batch/accounts/{account_id}/do_not_reach_lists/{id}/users": {
+      "method": "POST",
+      "pattern": "/12/batch/accounts/{account_id}/do_not_reach_lists/{id}/users",
+      "source": "audiences-reference.md",
+      "summary": "* Request-level errors (eg. max batch size exceeded) are shown in the response under the `errors` object. * Item-level errors (eg. missing required parameters) are show in the resp",
+      "params": {
+        "operation_type": {
+          "type": "string",
+          "required": true,
+          "enum": [
+            "Update",
+            "Delete"
+          ],
+          "note": "The per `users` group operation type being performed.\\ \\\\"
+        },
+        "params": {
+          "type": "object",
+          "required": true,
+          "note": "A JSON object containing the `emails` array and `expires_at` timestamp."
+        },
+        "emails": {
+          "type": "array",
+          "required": true,
+          "note": "An array of hashed email addresses."
+        },
+        "expires_at": {
+          "type": "string",
+          "note": "The UTC time at which the user association(s) should expire. The specified time must be later than the value of the current timestamp. Expressed in ISO 8601. De"
+        },
+        "users": {
+          "type": "array",
+          "required": true,
+          "note": "An array of JSON objects containing all params for an individual user."
+        },
+        "email": {
+          "type": "array",
+          "note": "Email address(es) for the user."
+        },
+        "phone_number": {
+          "type": "array",
+          "note": "Phone number(s) for the user."
+        }
+      }
+    },
+    "POST /12/batch/accounts/{account_id}/line_items": {
+      "method": "POST",
+      "pattern": "/12/batch/accounts/{account_id}/line_items",
+      "source": "campaign-management-reference.md",
+      "summary": "* Request-level errors (eg. max batch size exceeded) are shown in the response under the `errors` object. * Item-level errors (eg. missing required line item parameter) are shown i",
+      "maxBatch": 40,
+      "params": {
+        "operation_type": {
+          "type": "string",
+          "required": true,
+          "enum": [
+            "Create",
+            "Delete",
+            "Update"
+          ],
+          "note": "The per item operation type being performed.\\ \\\\"
+        },
+        "params": {
+          "type": "object",
+          "required": true,
+          "note": "A JSON object containing all the parameters for the line item objects. For a list of required and optional line item parameters, see the single POST endpoint ab"
+        }
+      }
+    },
+    "POST /12/batch/accounts/{account_id}/targeting_criteria": {
+      "method": "POST",
+      "pattern": "/12/batch/accounts/{account_id}/targeting_criteria",
+      "source": "campaign-management-reference.md",
+      "summary": "* Request-level errors (eg. max batch size exceeded) are shown in the response under the `errors` object. * Item-level errors (eg. missing required Targeting Criteria parameter) ar",
+      "maxBatch": 500,
+      "params": {
+        "operation_type": {
+          "type": "string",
+          "required": true,
+          "enum": [
+            "Create",
+            "Delete"
+          ],
+          "note": "The per item operation type being performed.\\ \\\\"
+        },
+        "params": {
+          "type": "object",
+          "required": true,
+          "note": "A JSON object containing all the parameters for the targeting criteria objects. For a list of required and optional targeting criteria parameters, see here.\\ \\\\"
+        }
+      }
+    },
+    "PUT /12/accounts/{account_id}": {
+      "method": "PUT",
+      "pattern": "/12/accounts/{account_id}",
+      "source": "campaign-management-reference.md",
+      "summary": "Updates the account name and/or industry type.",
+      "params": {
+        "name": {
+          "type": "string",
+          "note": "The name of the account."
+        },
+        "industry_type": {
+          "type": "string",
+          "enum": [
+            "AGENCY",
+            "BUSINESS_TO_BUSINESS",
+            "ONLINE_SERVICES",
+            "EDUCATION",
+            "FINANCIAL",
+            "HEALTH",
+            "GOVERNMENT",
+            "MEDIA",
+            "MOBILE",
+            "RESTAURANT",
+            "RETAIL",
+            "TECHNOLOGY",
+            "TRAVEL",
+            "OTHER"
+          ],
+          "note": "Industry that the account is associated with. \\ \\ Possible values: `AGENCY`, `BUSINESS_TO_BUSINESS`, `ONLINE_SERVICES`, `EDUCATION`, `FINANCIAL`, `HEALTH`, `GOV"
+        }
+      }
+    },
+    "PUT /12/accounts/{account_id}/campaigns/{id}": {
+      "method": "PUT",
+      "pattern": "/12/accounts/{account_id}/campaigns/{id}",
+      "source": "campaign-management-reference.md",
+      "summary": "Update the specified campaign associated with the current account.",
+      "params": {
+        "budget_optimization": {
+          "type": "string",
+          "enum": [
+            "LINE_ITEM"
+          ],
+          "note": "Select the type of budget optimization to be applied.\\ \\\\"
+        },
+        "daily_budget_amount_local_micro": {
+          "type": "integer",
+          "note": "The daily budget amount to be allocated to the campaign. The currency associated with the specified funding instrument will be used. For USD, \\$5.50 is represen"
+        },
+        "entity_status": {
+          "type": "string",
+          "enum": [
+            "ACTIVE",
+            "PAUSED"
+          ],
+          "note": "The campaign status.\\ \\\\"
+        },
+        "name": {
+          "type": "string",
+          "note": "The name for the campaign. Maximum length: 255 characters."
+        },
+        "purchase_order_number": {
+          "type": "string",
+          "note": "The booking reference number. Use this field to help with invoice reconciliation. Maximum length: 50 characters."
+        },
+        "standard_delivery": {
+          "type": "boolean",
+          "deprecated": true,
+          "note": "**Deprecated at the campaign level.** Since budget optimization is always `LINE_ITEM`, standard versus accelerated delivery is configured on the line item via i"
+        },
+        "total_budget_amount_local_micro": {
+          "type": "integer",
+          "note": "The total budget amount to be allocated to the campaign. The currency associated with the specified funding instrument will be used. For USD, \\$37.50 is represe"
+        }
+      }
+    },
+    "PUT /12/accounts/{account_id}/cards/image_conversation/{id}": {
+      "method": "PUT",
+      "pattern": "/12/accounts/{account_id}/cards/image_conversation/{id}",
+      "source": "creatives-reference.md",
+      "summary": "See Uploading Media for useful information on uploading images to our endpoints.",
+      "params": {
+        "first_cta": {
+          "type": "string",
+          "note": "The Call-To-Action (CTA) hashtag for the first option. Maximum length: 20 characters (not counting the #)."
+        },
+        "first_cta_tweet": {
+          "type": "string",
+          "note": "The Tweet text to be used when the first CTA is clicked."
+        },
+        "second_cta": {
+          "type": "string",
+          "note": "The Call-To-Action (CTA) hashtag for the second option. Maximum length: 20 characters (not counting the #).\\ \\\\"
+        },
+        "second_cta_tweet": {
+          "type": "string",
+          "note": "The Tweet text to be used when the second CTA is clicked.\\ \\\\"
+        },
+        "third_cta": {
+          "type": "string",
+          "note": "The Call-To-Action (CTA) hashtag for the third option. Maximum length: 20 characters (not counting the #)."
+        },
+        "third_cta_tweet": {
+          "type": "string",
+          "note": "The Tweet text to be used when the third CTA is clicked.\\ \\\\"
+        },
+        "fourth_cta": {
+          "type": "string",
+          "note": "The Call-To-Action (CTA) hashtag for the fourth option. Maximum length: 20 characters (not counting the #)."
+        },
+        "fourth_cta_tweet": {
+          "type": "string",
+          "note": "The Tweet text to be used when the fourth CTA is clicked.\\ \\\\"
+        },
+        "media_key": {
+          "type": "string",
+          "note": "The media key for an image to be used in this card.\\ \\\\"
+        },
+        "name": {
+          "type": "string",
+          "note": "The name for the card."
+        },
+        "thank_you_text": {
+          "type": "string",
+          "note": "The text to be displayed after the CTA is clicked. Maximum length: 23 characters."
+        },
+        "thank_you_url": {
+          "type": "string",
+          "note": "The URL to be displayed with the thank you text."
+        },
+        "title": {
+          "type": "string",
+          "note": "The title for the card, which appears below the image and above the CTAs. Maximum length: 23 characters.\\ \\\\"
+        },
+        "unlocked_image_media_key": {
+          "type": "string",
+          "note": "A `media_key` of an image which will be used in the instant unlock scenario. This is a write-only field. In the response, the API will provide a X URL for this "
+        }
+      }
+    },
+    "PUT /12/accounts/{account_id}/cards/video_conversation/{id}": {
+      "method": "PUT",
+      "pattern": "/12/accounts/{account_id}/cards/video_conversation/{id}",
+      "source": "creatives-reference.md",
+      "summary": "See Uploading Media for useful information on uploading images to our endpoints.",
+      "params": {
+        "first_cta": {
+          "type": "string",
+          "note": "The Call-To-Action (CTA) hashtag for the first option. Maximum length: 20 characters (not counting the #)."
+        },
+        "first_cta_tweet": {
+          "type": "string",
+          "note": "The Tweet text to be used when the first CTA is clicked."
+        },
+        "second_cta": {
+          "type": "string",
+          "note": "The Call-To-Action (CTA) hashtag for the second option. Maximum length: 20 characters (not counting the #).\\ \\\\"
+        },
+        "second_cta_tweet": {
+          "type": "string",
+          "note": "The Tweet text to be used when the second CTA is clicked.\\ \\\\"
+        },
+        "third_cta": {
+          "type": "string",
+          "note": "The Call-To-Action (CTA) hashtag for the third option. Maximum length: 20 characters (not counting the #)."
+        },
+        "third_cta_tweet": {
+          "type": "string",
+          "note": "The Tweet text to be used when the third CTA is clicked.\\ \\\\"
+        },
+        "fourth_cta": {
+          "type": "string",
+          "note": "The Call-To-Action (CTA) hashtag for the fourth option. Maximum length: 20 characters (not counting the #)."
+        },
+        "fourth_cta_tweet": {
+          "type": "string",
+          "note": "The Tweet text to be used when the fourth CTA is clicked.\\ \\\\"
+        },
+        "media_key": {
+          "type": "string",
+          "note": "The media key for a video to be used in this card.\\ \\\\"
+        },
+        "name": {
+          "type": "string",
+          "note": "The name for the card."
+        },
+        "poster_media_key": {
+          "type": "integer",
+          "note": "The media key for a poster image to be used in this card. If not specified, the first frame will be used.\\ \\\\"
+        },
+        "thank_you_text": {
+          "type": "string",
+          "note": "The text to be displayed after the CTA is clicked. Maximum length: 23 characters."
+        },
+        "thank_you_url": {
+          "type": "string",
+          "note": "The URL to be displayed with the thank you text."
+        },
+        "title": {
+          "type": "string",
+          "note": "The title for the card, which appears below the video and above the CTAs. Maximum length: 23 characters.\\ \\\\"
+        },
+        "unlocked_image_media_key": {
+          "type": "string",
+          "note": "A `media_key` of an image which will be used in the instant unlock scenario. This is a write-only field. In the response, the API will provide a X URL for this "
+        },
+        "unlocked_video_media_key": {
+          "type": "string",
+          "note": "The identifier of a video from the GET accounts/:account_id/media_library endpoint which will be used in the instant unlock scenario."
+        }
+      }
+    },
+    "PUT /12/accounts/{account_id}/cards/{id}": {
+      "method": "PUT",
+      "pattern": "/12/accounts/{account_id}/cards/{id}",
+      "source": "creatives-reference.md",
+      "summary": "Card edit requests only accept JSON POST bodies. The `Content-Type` must be set to `application/json`.",
+      "params": {
+        "name": {
+          "type": "string",
+          "note": "The name for the card. Maximum length: 80 characters."
+        },
+        "components": {
+          "type": "array",
+          "note": "Describes the components to use to update the card. Additional information below. Cannot be specified along with `slides`.\\ \\\\"
+        },
+        "slides": {
+          "type": "array",
+          "note": "Use this array of array to update Multi-Destination Carousels. Describes each card as a grouping of components. Each slide should be a complete representation o"
+        }
+      }
+    },
+    "PUT /12/accounts/{account_id}/custom_audiences/{id}": {
+      "method": "PUT",
+      "pattern": "/12/accounts/{account_id}/custom_audiences/{id}",
+      "source": "audiences-reference.md",
+      "summary": "Update the specific Custom Audience associated with the current account.",
+      "params": {
+        "name": {
+          "type": "string",
+          "note": "The display name for this audience. Unique name value must be used. Failure to do so will result in an error."
+        },
+        "description": {
+          "type": "string",
+          "note": "A description for this audience."
+        }
+      }
+    },
+    "PUT /12/accounts/{account_id}/draft_tweets/{id}": {
+      "method": "PUT",
+      "pattern": "/12/accounts/{account_id}/draft_tweets/{id}",
+      "source": "creatives-reference.md",
+      "summary": "Update the specified Draft Tweet belonging to the current account.",
+      "params": {
+        "card_uri": {
+          "type": "string",
+          "note": "Associate a card with the Tweet using the `card_uri` value from any cards response, if available.\\ \\\\"
+        },
+        "media_keys": {
+          "type": "string",
+          "list": true,
+          "note": "Associate media with the Tweet by specifying a comma-separated list of identifiers. Include up to 4 images, 1 animated GIF, or 1 video.\\ \\\\"
+        },
+        "nullcast": {
+          "type": "boolean",
+          "note": "Whether to create a nullcasted (or \"Promoted-only\") Tweet."
+        },
+        "text": {
+          "type": "string",
+          "note": "The text of your status update."
+        },
+        "name": {
+          "type": "string",
+          "note": "The name for the Draft Tweet. Maximum length: 80 characters."
+        }
+      }
+    },
+    "PUT /12/accounts/{account_id}/line_item_curated_categories/{id}": {
+      "method": "PUT",
+      "pattern": "/12/accounts/{account_id}/line_item_curated_categories/{id}",
+      "source": "campaign-management-reference.md",
+      "summary": "Update the specified line item curated category.",
+      "params": {}
+    },
+    "PUT /12/accounts/{account_id}/line_items/{id}": {
+      "method": "PUT",
+      "pattern": "/12/accounts/{account_id}/line_items/{id}",
+      "source": "campaign-management-reference.md",
+      "summary": "Update the specified line item associated with the current account.",
+      "params": {
+        "advertiser_domain": {
+          "type": "string",
+          "note": "The website domain for this advertiser, without the protocol specification.\\ \\\\"
+        },
+        "advertiser_user_id": {
+          "type": "string",
+          "onlyForObjective": "PREROLL_VIEWS",
+          "note": "The Twitter user identifier for the handle promoting a `PREROLL_VIEWS` ad. Only certain client applications may use this parameter."
+        },
+        "android_app_store_identifier": {
+          "type": "string",
+          "note": "The Google App Store identifier for the promoted application.\\ \\\\"
+        },
+        "audience_expansion": {
+          "type": "string",
+          "enum": [
+            "BROAD",
+            "DEFINED",
+            "EXPANDED"
+          ],
+          "note": "Used to expand the reach of campaigns by targeting users similar to those already targeted.\\ \\\\"
+        },
+        "bid_amount_local_micro": {
+          "type": "integer",
+          "note": "The bid amount to be associated with this line item. The currency associated with the specified funding instrument will be used. For USD, \\$5.50 is represented "
+        },
+        "bid_strategy": {
+          "type": "string",
+          "enum": [
+            "AUTO",
+            "MAX",
+            "TARGET"
+          ],
+          "note": "The bidding mechanism.\\ \\\\"
+        },
+        "categories": {
+          "type": "string",
+          "list": true,
+          "note": "The relevant IAB categories for this advertiser. See GET iab_categories.\\ \\\\"
+        },
+        "duration_in_days": {
+          "type": "integer",
+          "enum": [
+            "1",
+            "7",
+            "30"
+          ],
+          "note": "The time period within which the `frequency_cap` is achieved.\\ \\\\"
+        },
+        "entity_status": {
+          "type": "string",
+          "enum": [
+            "ACTIVE",
+            "PAUSED"
+          ],
+          "note": "The line item status.\\ \\\\"
+        },
+        "end_time": {
+          "type": "string",
+          "note": "The time, expressed in ISO 8601, that the line item will stop serving."
+        },
+        "frequency_cap": {
+          "type": "integer",
+          "note": "The maximum number of times an ad could be delivered to a user.\\ \\\\"
+        },
+        "goal": {
+          "type": "string",
+          "enum": [
+            "APP_CLICKS",
+            "APP_INSTALLS",
+            "APP_PURCHASES",
+            "ENGAGEMENT",
+            "FOLLOWERS",
+            "LINK_CLICKS",
+            "MAX_REACH",
+            "PREROLL",
+            "PREROLL_STARTS",
+            "REACH_WITH_ENGAGEMENT",
+            "VIDEO_VIEW",
+            "VIEW_3S_100PCT",
+            "VIEW_6S",
+            "VIEW_15S",
+            "WEBSITE_CONVERSIONS"
+          ],
+          "note": "The optimization setting to use with this line item. The `APP_PURCHASES` option is available for `APP_INSTALL`. The `APP_CLICKS` and `APP_INSTALLS` options are "
+        },
+        "ios_app_store_identifier": {
+          "type": "string",
+          "note": "The numeric portion of the Apple App Store identifier for promoted applications.\\ \\\\"
+        },
+        "name": {
+          "type": "string",
+          "note": "The name for the line item."
+        },
+        "pay_by": {
+          "type": "string",
+          "enum": [
+            "APP_CLICK",
+            "IMPRESSION",
+            "LINK_CLICK"
+          ],
+          "note": "The unit to charge this line item by. This setting can only be modified for line items using the `APP_INSTALLS` objective.\\ \\\\"
+        },
+        "start_time": {
+          "type": "string",
+          "note": "The time, expressed in ISO 8601, that the line item will begin serving."
+        },
+        "total_budget_amount_local_micro": {
+          "type": "integer",
+          "note": "The total budget amount to be allocated to the line item. The currency associated with the specified funding instrument will be used. For USD, \\$37.50 is repres"
+        },
+        "daily_budget_amount_local_micro": {
+          "type": "integer",
+          "note": "The daily budget amount to be allocated to the campaign. The currency associated with the specified funding instrument will be used. For USD, \\$5.50 is represen"
+        }
+      }
+    },
+    "PUT /12/accounts/{account_id}/media_library/{id}": {
+      "method": "PUT",
+      "pattern": "/12/accounts/{account_id}/media_library/{id}",
+      "source": "creatives-reference.md",
+      "summary": "Update the specified media library object belonging to the current account.",
+      "params": {
+        "description": {
+          "type": "string",
+          "note": "The description that appears under the video when Tweeted. Maximum length: 200 characters.\\ \\\\"
+        },
+        "file_name": {
+          "type": "string",
+          "note": "The file name for the media library object. Maximum length: 255.\\ \\\\"
+        },
+        "name": {
+          "type": "string",
+          "note": "The name for the media library object. Maximum length: 100.\\ \\\\"
+        },
+        "poster_media_key": {
+          "type": "string",
+          "note": "Specify a poster image for the video using the `media_key` of an uploaded image.\\ \\\\"
+        },
+        "title": {
+          "type": "string",
+          "note": "The title (headline) that appears under the video when Tweeted. Maximum length: 70 characters.\\ \\\\"
+        }
+      }
+    },
+    "PUT /12/accounts/{account_id}/preroll_call_to_actions/{id}": {
+      "method": "PUT",
+      "pattern": "/12/accounts/{account_id}/preroll_call_to_actions/{id}",
+      "source": "creatives-reference.md",
+      "summary": "Update the optional Call-to-Action (CTA) for a `PREROLL_VIEWS` line item.",
+      "params": {
+        "call_to_action": {
+          "type": "string",
+          "enum": [
+            "GO_TO",
+            "SEE_MORE",
+            "SHOP",
+            "VISIT_SITE",
+            "WATCH_NOW"
+          ],
+          "note": "The CTA text for the displayed button within the ad.\\ \\\\"
+        },
+        "call_to_action_url": {
+          "type": "string",
+          "note": "The URL to redirect the user to when the CTA button is clicked."
+        }
+      }
+    },
+    "PUT /12/accounts/{account_id}/scheduled_tweets/{id}": {
+      "method": "PUT",
+      "pattern": "/12/accounts/{account_id}/scheduled_tweets/{id}",
+      "source": "creatives-reference.md",
+      "summary": "Update the specified Scheduled Tweet belonging to the current account.",
+      "params": {
+        "card_uri": {
+          "type": "string",
+          "note": "Associate a card with the Tweet using the `card_uri` value from any cards response, if available.\\ \\\\"
+        },
+        "media_keys": {
+          "type": "string",
+          "list": true,
+          "note": "Associate media with the Tweet by specifying a comma-separated list of identifiers. Include up to 4 images, 1 animated GIF, or 1 video.\\ \\\\"
+        },
+        "nullcast": {
+          "type": "boolean",
+          "note": "Whether to create a nullcasted (or \"Promoted-only\") Tweet."
+        },
+        "scheduled_at": {
+          "type": "string",
+          "note": "The time, expressed in ISO 8601, that the Tweet should be published (or go live)."
+        },
+        "text": {
+          "type": "string",
+          "note": "The text of your status update."
+        },
+        "name": {
+          "type": "string",
+          "note": "The name for the Scheduled Tweet. Maximum length: 80 characters."
+        }
+      }
+    },
+    "PUT /12/accounts/{account_id}/tax_settings": {
+      "method": "PUT",
+      "pattern": "/12/accounts/{account_id}/tax_settings",
+      "source": "campaign-management-reference.md",
+      "summary": "Update the tax settings for the current account.",
+      "params": {
+        "address_city": {
+          "type": "string",
+          "note": "The city for the account owner's address."
+        },
+        "address_country": {
+          "type": "string",
+          "note": "The two-letter country code for the account owner's address."
+        },
+        "address_email": {
+          "type": "string",
+          "note": "The email associated with the account owner's address."
+        },
+        "address_first_name": {
+          "type": "string",
+          "note": "The first name for the account owner's address."
+        },
+        "address_last_name": {
+          "type": "string",
+          "note": "The last name for the account owner's address."
+        },
+        "address_name": {
+          "type": "string",
+          "note": "The company name for the account owner's address."
+        },
+        "address_postal_code": {
+          "type": "string",
+          "note": "The postal code for the account owner's address."
+        },
+        "address_region": {
+          "type": "string",
+          "note": "The region for the account owner's address."
+        },
+        "address_street1": {
+          "type": "string",
+          "note": "The street line for the account owner's address."
+        },
+        "address_street2": {
+          "type": "string",
+          "note": "The second street line for the account owner's address."
+        },
+        "bill_to": {
+          "type": "string",
+          "enum": [
+            "ADVERTISER",
+            "AGENCY"
+          ],
+          "note": "The entity that is billed.\\ \\\\"
+        },
+        "business_relationship": {
+          "type": "string",
+          "enum": [
+            "AGENCY",
+            "SELF"
+          ],
+          "note": "Whether the account is owned by the advertiser or by the agency.\\ \\\\"
+        },
+        "client_address_city": {
+          "type": "string",
+          "note": "The city for the advertiser's address.\\ \\\\"
+        },
+        "client_address_country": {
+          "type": "string",
+          "note": "The two-letter country code for the advertiser's address.\\ \\\\"
+        },
+        "client_address_email": {
+          "type": "string",
+          "note": "The email associated with the advertiser's address.\\ \\\\"
+        },
+        "client_address_first_name": {
+          "type": "string",
+          "note": "The first name for the advertiser's address.\\ \\\\"
+        },
+        "client_address_last_name": {
+          "type": "string",
+          "note": "The last name for the advertiser's address.\\ \\\\"
+        },
+        "client_address_name": {
+          "type": "string",
+          "note": "The company name for the advertiser's address.\\ \\\\"
+        },
+        "client_address_postal_code": {
+          "type": "string",
+          "note": "The postal code for the advertiser's address.\\ \\\\"
+        },
+        "client_address_region": {
+          "type": "string",
+          "note": "The region for the advertiser's address.\\ \\\\"
+        },
+        "client_address_street1": {
+          "type": "string",
+          "note": "The street line for the advertiser's address.\\ \\\\"
+        },
+        "client_address_street2": {
+          "type": "string",
+          "note": "The second street line for the advertiser's address.\\ \\\\"
+        },
+        "invoice_jurisdiction": {
+          "type": "string",
+          "enum": [
+            "LOI_SAPIN",
+            "NONE",
+            "NOT_SET"
+          ],
+          "note": "Invoice jurisdiction.\\ \\\\"
+        },
+        "tax_category": {
+          "type": "string",
+          "enum": [
+            "BUSINESS_NO_VAT",
+            "BUSINESS_WITH_VAT",
+            "INDIVIDUAL"
+          ],
+          "note": "Whether the taxation should be individual or business.\\ \\\\"
+        },
+        "tax_exemption_id": {
+          "type": "string",
+          "note": "VAT exemption ID."
+        },
+        "tax_id": {
+          "type": "string",
+          "note": "VAT registration ID."
+        }
+      }
+    },
+    "PUT /12/accounts/{account_id}/tracking_tags/{id}": {
+      "method": "PUT",
+      "pattern": "/12/accounts/{account_id}/tracking_tags/{id}",
+      "source": "campaign-management-reference.md",
+      "summary": "Associate a tracking tag with the specified line item.",
+      "params": {
+        "tracking_tag_url": {
+          "type": "string",
+          "required": true,
+          "note": "The tracking tag url provided by the tracking partner."
+        }
+      }
+    },
+    "PUT /12/accounts/{account_id}/tweets/{id}/name": {
+      "method": "PUT",
+      "pattern": "/12/accounts/{account_id}/tweets/{id}/name",
+      "source": "creatives-reference.md",
+      "summary": "Update the specified Tweet `name` belonging to the current account.",
+      "params": {
+        "name": {
+          "type": "string",
+          "note": "The name for the Tweet. Maximum length: 80 characters."
+        }
+      }
+    },
+    "PUT /12/accounts/{account_id}/user_settings/{id}": {
+      "method": "PUT",
+      "pattern": "/12/accounts/{account_id}/user_settings/{id}",
+      "source": "campaign-management-reference.md",
+      "summary": "Updates user settings. Requires user context. Not accessible by account admins.",
+      "params": {
+        "notification_email": {
+          "type": "string",
+          "note": "Email to use for account notifications."
+        },
+        "contact_phone": {
+          "type": "string",
+          "note": "Contact phone number."
+        },
+        "contact_phone_extension": {
+          "type": "string",
+          "note": "Extension for contact `contact_phone`."
+        }
+      }
+    }
+  }
+}

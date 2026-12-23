@@ -122,6 +122,18 @@ X identity. To check Ads access separately, run `@x:ads_accounts:<account>`
 and confirm the expected Ads account appears before reading campaigns,
 stats and funding. A denied Ads read leaves ordinary X posting enabled.
 
+### X Ads API v12 pinned spec and pre-flight validation
+
+The X Ads REPL gateway (`@x:api_schema`, `@x:api_read`, `@x:api_plan`,
+`@x:api_write`) compiles pinned official `docs.x.com` X Ads API v12 reference
+pages (`vendor/x-ads/`) into `packages/hub/src/connectors/generated/x-ads.json`
+(`pnpm xads:generate` / `pnpm xads:check`). Filtering `@x:api_schema:* <topic>`
+displays required/optional parameters, enum values, and batch limits directly
+from that pinned spec, and `api_plan` / `api_write` / `api_read` validate
+parameters locally (unknown keys, missing required fields, deprecated campaign
+fields, restricted `PREROLL_VIEWS`-only fields, enum values, and per-entity
+batch bounds) before issuing an approval request or calling `ads-api.x.com`.
+
 ### X Articles Markdown and media
 
 `draft_article` and `publish_article` compile Markdown into X's live Articles

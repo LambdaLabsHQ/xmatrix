@@ -54,7 +54,7 @@ const ADS_ALLOWED_PATHS: Readonly<Record<XAdsMethod, readonly RegExp[]>> = {
   GET: [
     /^\/12\/accounts$/u,
     new RegExp(`^/12/accounts/${ADS_ACCOUNT_ID}$`, "u"),
-    new RegExp(`^/12/accounts/${ADS_ACCOUNT_ID}/(?:authenticated_user_access|features|promotable_users|funding_instruments|campaigns|line_items|targeting_criteria|promoted_tweets|promoted_accounts|tweets|tweet/preview|draft_tweets|scheduled_tweets|cards|cards/all|media_library|account_media|preroll_call_to_actions|custom_audiences|web_event_tags|reach_estimate|targeting_suggestions)$`, "u"),
+    new RegExp(`^/12/accounts/${ADS_ACCOUNT_ID}/(?:authenticated_user_access|features|promotable_users|funding_instruments|campaigns|line_items|targeting_criteria|promoted_tweets|promoted_accounts|tweets|tweet_previews|tweet/preview|draft_tweets|scheduled_tweets|cards|cards/all|media_library|account_media|preroll_call_to_actions|custom_audiences|web_event_tags|reach_estimate|targeting_suggestions)$`, "u"),
     new RegExp(`^/12/accounts/${ADS_ACCOUNT_ID}/(?:funding_instruments|campaigns|line_items|targeting_criteria|promoted_tweets|promoted_accounts|tweet/preview|draft_tweets|scheduled_tweets|cards|media_library|account_media|preroll_call_to_actions|custom_audiences|web_event_tags)/${ADS_ENTITY_ID}$`, "u"),
     new RegExp(`^/12/accounts/${ADS_ACCOUNT_ID}/custom_audiences/${ADS_ENTITY_ID}/permissions$`, "u"),
     new RegExp(`^/12/targeting_criteria/${ADS_TARGETING_REF}$`, "u"),

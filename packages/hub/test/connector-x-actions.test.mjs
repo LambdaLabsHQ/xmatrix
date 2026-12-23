@@ -190,6 +190,7 @@ test("X Ads: allowlisted v12 paths, accounts/campaigns/funding, stats aggregatio
     ["GET", "/12/accounts?count=50"],
     ["GET", "/12/accounts/18ce55xxmpl/campaigns"],
     ["GET", "/12/accounts/18ce55xxmpl/campaigns?with_deleted=false&count=50"],
+    ["GET", "/12/accounts/18ce55xxmpl/tweet_previews?tweet_ids=2135487377716248979&tweet_type=PUBLISHED"],
     ["GET", "/12/targeting_criteria/locations?q=United+States"],
     ["POST", "/12/accounts/18ce55xxmpl/campaigns?entity_status=PAUSED&name=Launch"],
     ["PUT", "/12/accounts/18ce55xxmpl/campaigns/pun30?entity_status=ACTIVE"],
@@ -246,6 +247,9 @@ test("X Ads: allowlisted v12 paths, accounts/campaigns/funding, stats aggregatio
 test("X Ads gateway: api_schema, api_read, api_plan/api_write query & JSON routes, digest lock, and account freeze", async () => {
   const schema = await X_ACTIONS.api_schema.execute(adsFixture(() => ({})).context, parse("api_schema", "*", "cards"));
   assert.match(schema.summary, /POST\s+\/12\/accounts\/\{account_id\}\/cards/u);
+  const liSchema = await X_ACTIONS.api_schema.execute(adsFixture(() => ({})).context, parse("api_schema", "*", "line_items"));
+  assert.match(liSchema.summary, /Pinned X Ads API v12 parameters:[\s\S]*required:.*end_time.*start_time/u);
+  assert.match(liSchema.summary, /advertiser_user_id\[PREROLL_VIEWS\]/u);
 
   // Read with explicit account prefix and select= projection; missing prefix fails closed.
   const readFix = adsFixture((path) => ({ data: [{ id: "li1", campaign_id: "pun30", objective: "WEBSITE_CLICKS", path }] }));
@@ -267,14 +271,23 @@ test("X Ads gateway: api_schema, api_read, api_plan/api_write query & JSON route
   assert.equal(createFix.calls[0].body, undefined);
   assert.equal(createFix.calls[0].path, "/12/accounts/18ce55xxmpl/campaigns?entity_status=PAUSED&funding_instrument_id=fi123&name=Living+Docs+%2425&total_budget_amount_local_micro=25000000");
 
-  // Array scalar serialization on query-parameter route + duplicate/nested validation.
+  // Array scalar serialization on query-parameter route + duplicate/nested + pinned v12 spec validation.
   const liFix = adsFixture(() => ({ data: { id: "li_new" } }));
-  const liBody = JSON.stringify({ campaign_id: "cmp_new", objective: "WEBSITE_CLICKS", placements: ["ALL_ON_TWITTER", "TWITTER_TIMELINE"], product_type: "PROMOTED_TWEETS" });
+  const liBody = JSON.stringify({
+    campaign_id: "cmp_new", objective: "WEBSITE_CLICKS", placements: ["ALL_ON_TWITTER", "TWITTER_TIMELINE"],
+    product_type: "PROMOTED_TWEETS", start_time: "2026-12-23T14:15:00Z", end_time: "2026-12-27T14:15:00Z",
+  });
   const liPlan = await X_ACTIONS.api_plan.execute(liFix.context, parse("api_plan", "@xMatrix_hq:POST:/12/accounts/18ce55xxmpl/line_items", `intent="Add ad group"\n${liBody}`));
   await X_ACTIONS.api_write.execute(liFix.context, parse("api_write", "@xMatrix_hq:POST:/12/accounts/18ce55xxmpl/line_items", `digest=${liPlan.data.digest} intent="Add ad group"\n${liBody}`));
   assert.match(liFix.calls[0].path, /placements=ALL_ON_TWITTER%2CTWITTER_TIMELINE/u);
   await assert.rejects(X_ACTIONS.api_plan.execute(liFix.context, parse("api_plan", "@xMatrix_hq:POST:/12/accounts/18ce55xxmpl/campaigns?name=A", '{"name":"B"}')), /Duplicate parameter/u);
   await assert.rejects(X_ACTIONS.api_plan.execute(liFix.context, parse("api_plan", "@xMatrix_hq:POST:/12/accounts/18ce55xxmpl/campaigns", '{"nested":{"a":1}}')), /scalar or array of scalars/u);
+  // Pinned official v12 spec rejects bad params at api_plan before approval or provider calls.
+  await assert.rejects(X_ACTIONS.api_plan.execute(liFix.context, parse("api_plan", "@xMatrix_hq:POST:/12/accounts/18ce55xxmpl/campaigns", '{"name":"Bad","funding_instrument_id":"fi1","end_time":"2026-12-27T14:00:00Z"}')), /Unknown parameter "end_time"[\s\S]*line_items/u);
+  await assert.rejects(X_ACTIONS.api_plan.execute(liFix.context, parse("api_plan", "@xMatrix_hq:POST:/12/accounts/18ce55xxmpl/campaigns", '{"name":"Bad","funding_instrument_id":"fi1","standard_delivery":true}')), /deprecated/u);
+  await assert.rejects(X_ACTIONS.api_plan.execute(liFix.context, parse("api_plan", "@xMatrix_hq:POST:/12/accounts/18ce55xxmpl/line_items", '{"campaign_id":"c1","objective":"ENGAGEMENTS","product_type":"PROMOTED_TWEETS","placements":["TWITTER_TIMELINE"]}')), /Missing required parameter "end_time"|Missing required parameter "start_time"/u);
+  await assert.rejects(X_ACTIONS.api_plan.execute(liFix.context, parse("api_plan", "@xMatrix_hq:POST:/12/accounts/18ce55xxmpl/line_items", '{"campaign_id":"c1","objective":"ENGAGEMENTS","product_type":"PROMOTED_TWEETS","placements":["TWITTER_TIMELINE"],"start_time":"2026-12-23T14:15:00Z","end_time":"2026-12-27T14:15:00Z","advertiser_user_id":"2099857942833229824"}')), /only allowed when objective=PREROLL_VIEWS/u);
+  await assert.rejects(X_ACTIONS.api_plan.execute(liFix.context, parse("api_plan", "@xMatrix_hq:POST:/12/accounts/18ce55xxmpl/line_items", '{"campaign_id":"c1","objective":"ENGAGEMENTS","product_type":"PROMOTED_TWEETS","placements":["TWITTER_TIMELINE"],"start_time":"2026-12-23T14:15:00Z","end_time":"2026-12-27T14:15:00Z","pay_by":"ENGAGEMENT"}')), /Invalid value "ENGAGEMENT" for "pay_by"/u);
 
   // Snapshot + digest lock on PUT campaign update (before→after diff + concurrent mutation refusal).
   let liveStatus = "PAUSED";
@@ -297,10 +310,13 @@ test("X Ads gateway: api_schema, api_read, api_plan/api_write query & JSON route
   assert.equal(jsonFix.calls[0].path, "/12/accounts/18ce55xxmpl/cards");
 
   const batchOps = [{ operation_type: "Create", params: { line_item_id: "li1", targeting_type: "LANGUAGE", targeting_value: "en", operator_type: "EQ" } }];
-  const batchPlan = await X_ACTIONS.api_plan.execute(jsonFix.context, parse("api_plan", "@xMatrix_hq:POST:/12/batch/accounts/18ce55xxmpl/targeting_criteria", `intent="Set English targeting"\n${JSON.stringify(batchOps)}`));
-  await X_ACTIONS.api_write.execute(jsonFix.context, parse("api_write", "@xMatrix_hq:POST:/12/batch/accounts/18ce55xxmpl/targeting_criteria", `digest=${batchPlan.data.digest} intent="Set English targeting"\n${JSON.stringify(batchOps)}`));
-  assert.deepEqual(jsonFix.calls[1].body, batchOps);
-  await assert.rejects(X_ACTIONS.api_plan.execute(jsonFix.context, parse("api_plan", "@xMatrix_hq:POST:/12/batch/accounts/18ce55xxmpl/targeting_criteria", JSON.stringify(Array.from({ length: 21 }, () => batchOps[0])))), /1 to 20 operations/u);
+  const batch25 = Array.from({ length: 25 }, () => batchOps[0]);
+  const batchPlan = await X_ACTIONS.api_plan.execute(jsonFix.context, parse("api_plan", "@xMatrix_hq:POST:/12/batch/accounts/18ce55xxmpl/targeting_criteria", `intent="Set English targeting"\n${JSON.stringify(batch25)}`));
+  await X_ACTIONS.api_write.execute(jsonFix.context, parse("api_write", "@xMatrix_hq:POST:/12/batch/accounts/18ce55xxmpl/targeting_criteria", `digest=${batchPlan.data.digest} intent="Set English targeting"\n${JSON.stringify(batch25)}`));
+  assert.deepEqual(jsonFix.calls[1].body, batch25);
+  await assert.rejects(X_ACTIONS.api_plan.execute(jsonFix.context, parse("api_plan", "@xMatrix_hq:POST:/12/batch/accounts/18ce55xxmpl/targeting_criteria", JSON.stringify(Array.from({ length: 201 }, () => batchOps[0])))), /1 to 200 operations/u);
+  await assert.rejects(X_ACTIONS.api_plan.execute(jsonFix.context, parse("api_plan", "@xMatrix_hq:POST:/12/batch/accounts/18ce55xxmpl/campaigns", JSON.stringify(Array.from({ length: 41 }, () => ({ operation_type: "Create", params: { name: "x", funding_instrument_id: "fi1" } }))))), /1 to 40 operations/u);
+  await assert.rejects(X_ACTIONS.api_plan.execute(jsonFix.context, parse("api_plan", "@xMatrix_hq:POST:/12/batch/accounts/18ce55xxmpl/targeting_criteria", JSON.stringify([{ operation_type: "Create", params: { line_item_id: "li1", targeting_type: "BOGUS", targeting_value: "x", operator_type: "EQ" } }]))), /Invalid value "BOGUS"/u);
 
   // Security: rotated X account generation or missing authorizeWrite fails closed with 0 provider calls.
   const rotFix = adsFixture(() => ({ data: {} }));
