@@ -3392,21 +3392,41 @@ fn sync_acp_presentation_state(
     write_current_run_effort(latest_effort.as_deref());
 }
 
+/// Negotiated afresh after each initialize. A dedicated steer never starts
+/// another prompt, even if the current turn ends while the request is in flight.
+#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+enum AcpSteering {
+    Disabled,
+    QueuedPrompt,
+    InjectedPrompt,
+    Extension,
+}
+
+impl AcpSteering {
+    fn negotiate(initialized: &Value, config: &AcpVendorConfig) -> Self {
+        if initialized
+            .pointer("/_meta/steering/supported")
+            .and_then(Value::as_bool)
+            == Some(true)
+        {
+            Self::Extension
+        } else if !config.supports_mid_turn_steer {
+            Self::Disabled
+        } else if config.injects_mid_turn_steer {
+            Self::InjectedPrompt
+        } else {
+            Self::QueuedPrompt
+        }
+    }
+}
+
 #[derive(Clone)]
 struct AcpInterrupter {
     write: AppServerWrite,
     session_id: String,
     questions: crate::runtime_harness_questions::PendingQuestions<(Value, Value)>,
-    /// Shared tracker for mid-turn `session/prompt` steers across all ACP
-    /// sessions; automatically disables itself if this session rejects one.
     steered_prompts: AcpSteeredPrompts,
-    /// False for ACP vendors whose concurrent `session/prompt` destructively
-    /// cancels the active prompt and runs immediately (Cursor CLI), rather than
-    /// injecting, queueing, or rejecting with a JSON-RPC error.
-    supports_mid_turn_steer: bool,
-    /// True only for ACP vendors verified to inject concurrent `session/prompt`
-    /// mid-turn (Antigravity), not vendors that queue until turn end (Grok).
-    injects_mid_turn_steer: bool,
+    steering: AcpSteering,
     shared_goal: AcpSharedGoalState,
     goal_turn_input: Option<AcpGoalTurnInputHook>,
 }
@@ -3448,6 +3468,19 @@ impl AcpInterrupter {
         joined_source_message_id: Option<String>,
         rollback_goal: Option<Option<protocol::AgentGoalStatus>>,
     ) -> error::Result<bool> {
+        let mut params = serde_json::json!({
+            "sessionId": self.session_id,
+            "prompt": content_blocks,
+        });
+        let method = match self.steering {
+            AcpSteering::Disabled => return Ok(false),
+            AcpSteering::Extension => {
+                params["_meta"] =
+                    serde_json::json!({"steering": {"idleBehavior": "promptRequired"}});
+                "_session/steering"
+            }
+            AcpSteering::QueuedPrompt | AcpSteering::InjectedPrompt => "session/prompt",
+        };
         let id = format!("xmatrix-steer-{}", uuid::Uuid::new_v4());
         if !self.steered_prompts.open(AcpSteeredPromptEntry {
             id: id.clone(),
@@ -3457,14 +3490,7 @@ impl AcpInterrupter {
         }) {
             return Ok(false);
         }
-        let request = jsonrpc_request(
-            id.clone(),
-            "session/prompt",
-            Some(serde_json::json!({
-                "sessionId": self.session_id,
-                "prompt": content_blocks,
-            })),
-        );
+        let request = jsonrpc_request(id.clone(), method, Some(params));
         if let Err(err) = write_acp_message(&self.write, &request).await {
             self.steered_prompts.close(Some(&Value::String(id)));
             return Err(err);
@@ -3487,7 +3513,7 @@ impl AcpInterrupter {
         .await
     }
 
-    /// Join `text` to the running turn as another `session/prompt`. False once
+    /// Join `text` to the running turn via the negotiated method. False once
     /// this ACP session has rejected a mid-turn prompt.
     #[cfg(test)]
     pub(crate) async fn steer_active_turn(&self, text: &str) -> error::Result<bool> {
@@ -3498,7 +3524,7 @@ impl AcpInterrupter {
 
 impl ActiveTurnInterrupter for AcpInterrupter {
     fn can_steer(&self) -> bool {
-        self.supports_mid_turn_steer && self.steered_prompts.can_steer()
+        self.steering != AcpSteering::Disabled && self.steered_prompts.can_steer()
     }
 
     fn has_parked_questions(&self) -> bool {
@@ -3506,11 +3532,14 @@ impl ActiveTurnInterrupter for AcpInterrupter {
     }
 
     fn supports_live_sync_nudge(&self) -> bool {
-        self.injects_mid_turn_steer && self.can_steer()
+        matches!(
+            self.steering,
+            AcpSteering::Extension | AcpSteering::InjectedPrompt
+        ) && self.can_steer()
     }
 
     fn queues_edit_steer_until_turn_end(&self) -> bool {
-        self.supports_mid_turn_steer && !self.injects_mid_turn_steer
+        self.steering == AcpSteering::QueuedPrompt
     }
 
     async fn steer_live_sync_nudge(&self, text: &str) -> error::Result<bool> {
@@ -4001,6 +4030,7 @@ struct AcpSession {
     /// `promptCapabilities.image` from the initialize result. An agent that
     /// did not advertise it rejects image blocks with -32602.
     prompt_images: bool,
+    steering: AcpSteering,
     presentation: AgentPresentationFacts,
     config: AcpVendorConfig,
     /// elicitation/create requests parked until their card is answered: the
@@ -4208,7 +4238,7 @@ struct AcpSteeredPromptsInner {
     deferred: Vec<agent_instance_connection::AgentInstanceConnectionEvent>,
 }
 
-/// JSON-RPC ids and fallback state of the `session/prompt` requests a running
+/// JSON-RPC ids and fallback state of the steering requests a running
 /// ACP turn was steered with, shared by the turn loop and its interrupter.
 #[derive(Clone, Default)]
 pub(crate) struct AcpSteeredPrompts(Arc<std::sync::Mutex<AcpSteeredPromptsInner>>);
@@ -4294,10 +4324,10 @@ impl AcpSteeredPrompts {
         self.defer_entry(entry, true);
     }
 
-    /// Pause mid-turn steering for the rest of this cancelling turn and retain
+    /// Pause mid-turn steering for the rest of this turn and retain
     /// the rejected event for the next turn without permanently disabling
     /// mid-turn steering for the session.
-    fn defer_while_cancelling(&self, entry: AcpSteeredPromptEntry) {
+    fn defer_for_turn(&self, entry: AcpSteeredPromptEntry) {
         self.defer_entry(entry, false);
     }
 
@@ -4314,6 +4344,14 @@ impl AcpSteeredPrompts {
             }
         }
         rollbacks
+    }
+
+    /// Unconfirmed delivery is not proof of rejection. Downgrade this session
+    /// without automatically replaying a possibly accepted user action.
+    fn disable_unconfirmed_steering(&self) {
+        let mut inner = self.0.lock_unpoisoned();
+        inner.disabled = true;
+        inner.open.clear();
     }
 
     fn take_deferred(&self) -> Vec<agent_instance_connection::AgentInstanceConnectionEvent> {

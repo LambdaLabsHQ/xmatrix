@@ -1986,6 +1986,81 @@ async fn run_acp_mid_turn_events(
     (turn, pending)
 }
 
+fn versioned_steer(id: &str, body: &str) -> AgentInstanceConnectionEvent {
+    let mut m = test_channel_message(id, "channel-1", body);
+    m.entity_version = Some(1);
+    m.body_hash = Some("b".repeat(64));
+    channel_live_event(m, Some(true), Some(true))
+}
+
+async fn run_steer_case(
+    mode: &str,
+    tool: &str,
+    ev: AgentInstanceConnectionEvent,
+) -> (
+    AcpSession,
+    crate::AcpInterrupter,
+    Vec<String>,
+    crate::CodexTurnResult,
+    VecDeque<AgentInstanceConnectionEvent>,
+) {
+    let cwd = Some(env!("CARGO_MANIFEST_DIR"));
+    let mut s = spawn_generic_acp_fixture(mode, tool).await;
+    s.initialize(cwd, None, false, None).await.unwrap();
+    let int = s.interrupter().unwrap();
+    let rs = AgentRuntimeStateTracker::new(tool);
+    let _g = rs.begin_message_turn(
+        Some("channel-1"),
+        Some("m1"),
+        1,
+        vec![test_message_source("channel-1", "m1", 1, 1, "a")],
+    );
+    let (turn, pending) = Box::pin(run_acp_mid_turn_events(
+        &mut s,
+        &test_serialized_agent(tool),
+        &rs,
+        None,
+        vec![(Duration::from_millis(120), ev)],
+    ))
+    .await;
+    let srcs = active_execution_source_ids(&rs);
+    (s, int, srcs, turn, pending)
+}
+
+#[tokio::test]
+async fn acp_mid_turn_steering_extension_acknowledgements() {
+    tokio::time::timeout(Duration::from_secs(20), async {
+        // Dedicated ACP steering acknowledges delivery separately from finishing
+        // the prompt. A late refusal must undo the optimistic source join once.
+        for (mode, tool, output, deferred, still_supported) in [
+            ("acp-ext", "opencode", "joined", false, true),
+            ("acp-ext-late", "custom-agent", "done", false, true),
+            ("acp-ext-idle", "opencode", "done", true, true),
+            ("acp-ext-rejected", "opencode", "done", true, false),
+            ("acp-ext-unknown", "opencode", "done", false, false),
+            ("acp-ext-no-ack", "opencode", "done", false, false),
+        ] {
+            let (mut s, int, srcs, turn, pending) =
+                run_steer_case(mode, tool, versioned_steer("m2", "FOLLOW_UP")).await;
+            assert!(!turn.failed, "{mode}: {:?}", turn.failure_detail);
+            assert_eq!(turn.local_output, output, "{mode}");
+            assert_eq!(int.supports_live_sync_nudge(), still_supported, "{mode}");
+            assert!(!int.queues_edit_steer_until_turn_end(), "{mode}");
+            let expected = if deferred { vec!["m2"] } else { vec![] };
+            assert_eq!(pending_channel_message_ids(&pending), expected, "{mode}");
+            let joined = if deferred {
+                vec!["m1"]
+            } else {
+                vec!["m1", "m2"]
+            };
+            assert_eq!(srcs, joined, "{mode}");
+            s.shutdown().await;
+        }
+    })
+    .await
+    .expect("ACP steering response must not strand the prompt");
+}
+
 #[tokio::test]
 async fn acp_mid_turn_steering_goals_cancel_windows_and_retry_matrix() {
     tokio::time::timeout(Duration::from_secs(30), async {
@@ -2154,30 +2229,6 @@ async fn acp_mid_turn_steering_goals_cancel_windows_and_retry_matrix() {
         s.shutdown().await;
 
         // 3. Rejected steer, Cursor non-interrupt queue, and preemptive steer cancel.
-        let run_steer_case =
-            |mode: &'static str, tool: &'static str, ev: AgentInstanceConnectionEvent| async move {
-                let mut s = spawn_generic_acp_fixture(mode, tool).await;
-                s.initialize(cwd, None, false, None).await.unwrap();
-                let int = s.interrupter().unwrap();
-                let rs = AgentRuntimeStateTracker::new(tool);
-                let _g = rs.begin_message_turn(
-                    Some("channel-1"),
-                    Some("m1"),
-                    1,
-                    vec![test_message_source("channel-1", "m1", 1, 1, "a")],
-                );
-                let (turn, pending) = run_acp_mid_turn_events(
-                    &mut s,
-                    &test_serialized_agent(tool),
-                    &rs,
-                    None,
-                    vec![(Duration::from_millis(120), ev)],
-                )
-                .await;
-                let srcs = active_execution_source_ids(&rs);
-                (s, int, srcs, turn, pending)
-            };
-
         let (mut s, int, srcs, turn, pending) = run_steer_case(
             "acp-steer-rejected",
             "kimi",
@@ -2237,22 +2288,16 @@ async fn acp_mid_turn_steering_goals_cancel_windows_and_retry_matrix() {
             1,
             vec![test_message_source("channel-1", "m1", 1, 1, "a")],
         );
-        let ver_steer = |id, body| {
-            let mut m = test_channel_message(id, "channel-1", body);
-            m.entity_version = Some(1);
-            m.body_hash = Some("b".repeat(64));
-            channel_live_event(m, Some(true), Some(true))
-        };
         let (turn, pending) = run_acp_mid_turn_events(
             &mut s,
             &test_serialized_agent("agy"),
             &rs,
             None,
             vec![
-                (Duration::from_millis(80), ver_steer("m2", "first steer")),
+                (Duration::from_millis(80), versioned_steer("m2", "first steer")),
                 (
                     Duration::from_millis(80),
-                    ver_steer("m3", "second steer during cancel"),
+                    versioned_steer("m3", "second steer during cancel"),
                 ),
             ],
         )

@@ -581,6 +581,7 @@ function handleAcp(message) {
   switch (message.method) {
     case "initialize":
       response(message, {
+        ...(provider.startsWith("acp-ext") ? { _meta: { steering: { supported: true } } } : {}),
         protocolVersion: 1,
         agentCapabilities: {
           loadSession: true,
@@ -713,7 +714,42 @@ function handleAcp(message) {
       }
       response(message, { sessionId: "acp-fixture-session" });
       break;
+    case "_session/steering": {
+      const { sessionId, prompt, _meta } = message.params;
+      const primary = acpState.activePrompt;
+      if (!primary || sessionId !== primary.params.sessionId ||
+          _meta?.steering?.idleBehavior !== "promptRequired" ||
+          !prompt.some((block) => block.text?.includes("FOLLOW_UP"))) {
+        throw new Error("Unexpected extension request");
+      }
+      if (provider === "acp-ext") {
+        response(message, { outcome: "injected" });
+        completeAcpPrompt(primary, "joined");
+        break;
+      }
+      completeAcpPrompt(primary, "done");
+      if (provider === "acp-ext-no-ack") break;
+      if (provider === "acp-ext-unknown") {
+        response(message, { outcome: "unknown" });
+      } else if (provider === "acp-ext-rejected") {
+        send({ jsonrpc: "2.0", id: message.id, error: { code: -32601, message: "Not supported" } });
+      } else if (provider === "acp-ext-idle") {
+        response(message, { outcome: "promptRequired", reason: "noRunningTurn" });
+      } else {
+        response(message, { outcome: "injected" });
+      }
+      break;
+    }
     case "session/prompt": {
+      if (provider.startsWith("acp-ext")) {
+        if (acpState.activePrompt) {
+          completeAcpPrompt(acpState.activePrompt, "unexpected concurrent prompt");
+          response(message, { stopReason: "end_turn" });
+        } else {
+          acpState.activePrompt = message;
+        }
+        break;
+      }
       if (provider === "acp-standby") {
         acpState.prompts = (acpState.prompts ?? 0) + 1;
         completeAcpPrompt(message, `${message.params.sessionId} prompt ${acpState.prompts}`);
@@ -931,6 +967,12 @@ const handlers = {
   "acp-standby": handleAcp,
   "acp-browser-login": handleAcp,
   "acp-live-canary": handleAcp,
+  "acp-ext": handleAcp,
+  "acp-ext-late": handleAcp,
+  "acp-ext-idle": handleAcp,
+  "acp-ext-rejected": handleAcp,
+  "acp-ext-no-ack": handleAcp,
+  "acp-ext-unknown": handleAcp,
   "acp-steer": handleAcp,
   "acp-steer-goal": handleAcp,
   "acp-steer-queue": handleAcp,
