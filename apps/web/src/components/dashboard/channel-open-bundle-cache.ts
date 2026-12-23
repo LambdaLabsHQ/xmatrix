@@ -28,6 +28,8 @@ import { currentPageDocumentQuery, olderPageHead, pageReferenceSummaryQueryKey }
 import type { PersistedChannelOpenBundle } from "@/lib/relay-v2/product-tail-cache";
 import type { QueryClient } from "@tanstack/react-query";
 import {
+  isLiveOverviewTimeline,
+  isSpaceLiveSourceMetadata,
   MAX_FOLD_EXPANDED_HISTORY_LIMIT,
   messageReferenceSpans,
   pageEditRevisionNumbers,
@@ -803,21 +805,26 @@ function collectMissingEmbedPageIds(
   spaceId: string | null | undefined,
   messages: readonly ChannelMessage[],
 ): string[] {
-  if (!spaceId) return [];
+  if (!spaceId || isLiveOverviewTimeline(undefined, undefined, messages)) return [];
   const identity = { userId };
   const candidates: string[] = [];
   const cached: string[] = [];
   for (let index = messages.length - 1; index >= 0; index--) {
     const msg = messages[index]!;
-    if (msg.recalledAt || !msg.body || !msg.body.includes("page:")) continue;
+    if (msg.recalledAt || isSpaceLiveSourceMetadata(msg.metadata) || !msg.body || !msg.body.includes("page:")) continue;
     for (const span of messageReferenceSpans(msg.body)) {
-      if (span.kind !== "page" || !span.blockId?.trim()) continue;
+      if (span.kind !== "page") continue;
+      const blockId = span.blockId?.trim();
+      if (!blockId) continue;
       candidates.push(span.pageId);
       const key = xmatrixQueryKeys.domain(identity, "page-document", [spaceId, span.pageId]);
       const summary = queryClient.getQueryData<ChannelOpenBundlePageSummary>(
         pageReferenceSummaryQueryKey(userId, spaceId, span.pageId),
       );
-      if (pageReferenceSnapshot(queryClient.getQueryData<PageDocument>(key), summary).document) {
+      if (
+        pageReferenceSnapshot(queryClient.getQueryData<PageDocument>(key), summary).document
+        || Boolean(summary?.sections?.[blockId])
+      ) {
         cached.push(span.pageId);
       }
     }

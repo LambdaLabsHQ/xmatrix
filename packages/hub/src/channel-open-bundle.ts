@@ -2,6 +2,8 @@ import { PostgresPageRepository, type PostgresMessagePlacement } from "@xmatrix/
 import {
   CHANNEL_LOAD_PLAN_SPEC,
   hasOperationalAgentInvocation,
+  isLiveOverviewTimeline,
+  isSpaceLiveSourceMetadata,
   MAX_FOLD_EXPANDED_HISTORY_LIMIT,
   messageReferenceSpans,
   pageBlocks,
@@ -321,7 +323,7 @@ export function extractBundleWindowTargets(
         agentIds.push(id);
       }
     }
-    if (!message.recalledAt && rawBody.includes("page:")) {
+    if (!message.recalledAt && !isSpaceLiveSourceMetadata(message.metadata) && rawBody.includes("page:")) {
       for (const span of messageReferenceSpans(rawBody)) {
         if (span.kind !== "page") continue;
         if (span.blockId?.trim()) {
@@ -474,6 +476,9 @@ export async function finishChannelOpenBundle(
   // Merge pageEdits + PageDocuments + historical diff revisions + chip summaries
   // into ONE `readInConversation` PG session right after Wave-1 `memoryContext` lands,
   // running in parallel with `launchesPromise` and `privateConnectorResultsPromise`.
+  const liveOverview = !input.parallelReads.regionOnly
+    && isLiveOverviewTimeline(undefined, undefined, input.historyMessages);
+  const wireDocumentPageIds = new Set<string>();
   const memoryWaitStartedAt = input.parallelReads.memoryContextStartedAt ?? now();
   const editsAndPagesPromise = input.parallelReads.memoryContext.then((memoryContext) => {
     if (metrics && !input.parallelReads.regionOnly) {
@@ -484,28 +489,39 @@ export async function finishChannelOpenBundle(
     const trailBlockPageIds: string[] = [];
     const trailEditedPageIds: string[] = [];
     const linkedCandidates: Array<{ pageId: string; alwaysInclude: boolean }> = [];
-    if (!input.parallelReads.regionOnly) {
+    if (!input.parallelReads.regionOnly && !liveOverview) {
       for (const entry of memoryContext?.entries ?? []) {
-        if (entry.verb === "editing") trailEditedPageIds.push(entry.pageId);
-        if (entry.blockId.trim().length > 0) trailBlockPageIds.push(entry.pageId);
+        if (entry.verb === "editing") {
+          trailEditedPageIds.push(entry.pageId);
+          wireDocumentPageIds.add(entry.pageId);
+        }
+        if (entry.blockId.trim().length > 0) {
+          trailBlockPageIds.push(entry.pageId);
+          wireDocumentPageIds.add(entry.pageId);
+        }
       }
       for (const link of memoryContext?.links ?? []) {
+        const alwaysInclude = link.source !== "read" || Boolean(link.anchor?.quote);
         linkedCandidates.push({
           pageId: link.pageId,
-          alwaysInclude: link.source !== "read" || Boolean(link.anchor?.quote),
+          alwaysInclude,
         });
+        if (alwaysInclude) wireDocumentPageIds.add(link.pageId);
       }
     }
     const provenNoPageEdits =
-      !input.parallelReads.regionOnly
-      && memoryContext?.hasPageEdits === false
-      && input.historyContentRevision !== null
-      && memoryContext.contentRevision === input.historyContentRevision;
-    const provenEmptyPageEdits = provenNoPageEdits && agentMessageIds.length > 0
+      liveOverview
+      || (
+        !input.parallelReads.regionOnly
+        && memoryContext?.hasPageEdits === false
+        && input.historyContentRevision !== null
+        && memoryContext.contentRevision === input.historyContentRevision
+      );
+    const provenEmptyPageEdits = provenNoPageEdits && agentMessageIds.length > 0 && input.historyContentRevision !== null
       ? {
         spaceId: placement.spaceId,
         edits: [],
-        contentAuthority: { protocolVersion: 1 as const, contentRevision: input.historyContentRevision! },
+        contentAuthority: { protocolVersion: 1 as const, contentRevision: input.historyContentRevision },
       }
       : undefined;
     const queryAgentMessageIds = provenNoPageEdits ? [] : agentMessageIds;
@@ -534,7 +550,7 @@ export async function finishChannelOpenBundle(
       trailEditedPageIds,
       linkedCandidates,
       maxDocuments: MAX_BUNDLE_PAGE_DOCUMENTS,
-      maxRevisions: MAX_BUNDLE_PAGE_REVISIONS,
+      maxRevisions: liveOverview ? 0 : MAX_BUNDLE_PAGE_REVISIONS,
       maxSummaries: MAX_BUNDLE_PAGE_SUMMARIES,
       maxLinkedPages: MAX_BUNDLE_LINKED_PAGES,
     })
@@ -573,15 +589,23 @@ export async function finishChannelOpenBundle(
     ? editsAndPages.pageEdits
     : undefined;
 
-  const pageDocuments: Record<string, PageDocument> = editsAndPages.pageDocuments;
-  const pageRevisions: Record<string, PageDocument> = editsAndPages.pageRevisions;
+  if (!liveOverview) {
+    for (const edit of pageEditsResult?.edits ?? []) wireDocumentPageIds.add(edit.pageId);
+  }
   const pageSummaries: Record<string, ChannelOpenBundlePageSummary> = {};
   for (const summary of editsAndPages.summaries) {
     pageSummaries[summary.pageId] = summary;
   }
-  for (const [pageId, doc] of Object.entries(pageDocuments)) {
+  const pageDocuments: Record<string, PageDocument> = {};
+  for (const [pageId, doc] of Object.entries(editsAndPages.pageDocuments)) {
     pageSummaries[pageId] = pageSummaryOf(doc);
+    // Read-only `page:<id>#<section>` chips only need `{ title, headRevision, sections }`
+    // on Frame 0; omit full 20–55 KB PageDocument bodies unless an inline window or edit card needs them.
+    if (wireDocumentPageIds.has(pageId)) {
+      pageDocuments[pageId] = doc;
+    }
   }
+  const pageRevisions: Record<string, PageDocument> = liveOverview ? {} : editsAndPages.pageRevisions;
 
   if (metrics) {
     if (input.parallelReads.getSidecarsWallMs) {
@@ -725,7 +749,7 @@ export async function readBatchTailPageSummaries(
   const pageIds: string[] = [];
   for (const tail of input.tails) {
     for (const raw of tail.messages) {
-      if (raw.recalledAt || raw.deletedAt) continue;
+      if (raw.recalledAt || raw.deletedAt || isSpaceLiveSourceMetadata(raw.metadata)) continue;
       const body = typeof raw.body === "string" ? raw.body : "";
       if (!body || !body.includes("page:")) continue;
       for (const span of messageReferenceSpans(body)) {
