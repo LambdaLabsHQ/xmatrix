@@ -244,6 +244,42 @@ export function estimateOpeningTailRowCount(
   }
   return Math.min(rows.length, Math.max(6, rawSpan));
 }
+
+/**
+ * Conservative lower bound for the combined painted height of already-selected
+ * opening rows. Counts explicit non-empty newline breaks (at least 16 px each,
+ * capped so collapsed/long code blocks can never over-estimate) so multi-line
+ * rich messages with `hasOlderMessages` do not force a synchronous pre-paint
+ * `getBoundingClientRect()` layout reflow on Frame 0.
+ */
+export function estimateOpeningRowsLowerBoundPx(
+  rows: readonly {
+    readonly body?: string;
+    readonly isCompactRow: boolean;
+    readonly minAttachmentPx?: number;
+  }[],
+): number {
+  let total = 0;
+  for (const row of rows) {
+    if (row.isCompactRow) {
+      total += 28;
+      continue;
+    }
+    const body = row.body ?? "";
+    let nonEmptyLines = 0;
+    let start = 0;
+    while (start <= body.length && nonEmptyLines < 8) {
+      const nl = body.indexOf("\n", start);
+      const end = nl < 0 ? body.length : nl;
+      if (end > start) nonEmptyLines += 1;
+      if (nl < 0) break;
+      start = nl + 1;
+    }
+    const proseMinPx = Math.max(31, Math.min(160, nonEmptyLines * 16 + 14));
+    total += proseMinPx + (row.minAttachmentPx ?? 0);
+  }
+  return total;
+}
 /* Settling takes the list a few frames. One whose rows never stop changing
    size takes over as it is after this long: the tail does not scroll, and a
    jump to a message waits for the list. */

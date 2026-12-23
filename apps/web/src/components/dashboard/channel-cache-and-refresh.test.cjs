@@ -65,6 +65,7 @@ const {
   resetRecoveryTrackerForVisit,
 } = require("./use-opening-frame-recovery.ts");
 const { createFastChannelSwitchStore } = require("./fast-channel-switch-stage.tsx");
+const { estimateOpeningRowsLowerBoundPx } = require("./timeline-opening-tail.tsx");
 const { createChannelSidecarRefresh } = require("./channel-sidecar-refresh.ts");
 const {
   runIdempotentMutationFetchWithRetry,
@@ -341,6 +342,50 @@ test("channel-open-bundle-cache hydrates caches, enforces revision gates, snapsh
     assert.equal(hasOpeningMemory(qc2, userId, spaceId, channelId, overviewHeld), true);
     assert.equal(hasOpeningContext(qc2, userId, spaceId, channelId, overviewHeld), true);
     assert.equal(hasMissingWindowLayoutDeps({ queryClient: qc2, userId, spaceId, channelId, messages: liveOverviewMsgs }), false);
+
+    // Source block slid out of the tail window and Hub omitted `pageEdits` + `linkedPages` + `memoryCursorTrail`:
+    // channel metadata and space binding must still identify Live Overview without blocking warmup or opening.
+    const qcOverview = makeClient();
+    const outOfWindowId = "ch-overview-out-of-window";
+    const outOfWindowMsgs = [{
+      messageId: "m-overview-tail",
+      channelId: outOfWindowId,
+      sequence: 60,
+      body: `Digest page:${summaryOnlyPage}#s1`,
+      from: { kind: "agent" },
+      sentAt: "2026-12-05T00:00:00Z",
+    }];
+    const outOfWindowHeld = { messages: outOfWindowMsgs, hasOlderMessages: true, cachedAt: 1, contentRevision: 99 };
+    const channelMetaCtx = { channel: { id: outOfWindowId, metadata: { createdBy: "xmatrix-live-overview" } } };
+    const spaceBindCtx = { channel: { id: outOfWindowId, metadata: {} }, spaceMetadata: { liveOverviewChannelId: outOfWindowId } };
+    // Missing visible summary still returns false so the visible chip gets its label.
+    assert.equal(hasOpeningMemory(qcOverview, userId, spaceId, outOfWindowId, outOfWindowHeld, channelMetaCtx), false);
+    seedBundledPageSummaries(qcOverview, userId, spaceId, {
+      [summaryOnlyPage]: { pageId: summaryOnlyPage, title: "Summary Only", headRevision: 4, sections: { s1: "Status" } },
+    });
+    for (const ctx of [channelMetaCtx, spaceBindCtx]) {
+      assert.deepEqual(openingEditIds(outOfWindowHeld, ctx), []);
+      assert.equal(hasOpeningMemory(qcOverview, userId, spaceId, outOfWindowId, outOfWindowHeld, ctx), true);
+      assert.equal(hasOpeningContext(qcOverview, userId, spaceId, outOfWindowId, outOfWindowHeld, ctx), true);
+      assert.equal(hasMissingWindowLayoutDeps({
+        queryClient: qcOverview, userId, spaceId, channelId: outOfWindowId, messages: outOfWindowMsgs,
+        channel: ctx.channel, spaceMetadata: ctx.spaceMetadata,
+      }), false);
+    }
+    qcOverview.clear();
+
+    // Conservative multi-line lower bound avoids forcing synchronous Frame-0 layout measurement on rich tails.
+    assert.equal(estimateOpeningRowsLowerBoundPx([{ body: "one line", isCompactRow: false }]), 31);
+    assert.equal(estimateOpeningRowsLowerBoundPx([{ body: "fold", isCompactRow: true }]), 28);
+    const richRows = Array.from({ length: 8 }, () => ({
+      body: "Line 1\nLine 2\nLine 3\nLine 4\nLine 5\nLine 6\nLine 7",
+      isCompactRow: false,
+    }));
+    assert.ok(estimateOpeningRowsLowerBoundPx(richRows) >= 900);
+    assert.equal(
+      estimateOpeningRowsLowerBoundPx([{ body: "with media", isCompactRow: false, minAttachmentPx: 140 }]),
+      171,
+    );
 
     qc2.clear();
   } finally {

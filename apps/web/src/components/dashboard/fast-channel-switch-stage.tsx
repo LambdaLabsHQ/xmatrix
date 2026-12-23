@@ -2,7 +2,7 @@
 
 import type { ComponentProps, ComponentType, ReactNode } from "react";
 import { useMemo, useSyncExternalStore } from "react";
-import type { ChannelSnapshot } from "@xmatrix/protocol";
+import { isLiveOverviewTimeline, type ChannelSnapshot } from "@xmatrix/protocol";
 import { useConversationPages } from "@/components/pages/conversation-page-cards";
 import type { MessageTimeline, TimelineItem } from "./workspace-message-timeline";
 
@@ -146,10 +146,13 @@ export function FastConversationSwitchBoundary({
   const staged = useSyncExternalStore(store.subscribe, store.getSnapshot, store.getSnapshot);
   const activePreview = staged && staged.channel.id !== timelineProps.channel?.id ? staged : null;
 
+  const previewSuppressEmbeds = !activePreview
+    || isLiveOverviewTimeline(activePreview.channel, timelineProps.space?.metadata, activePreview.timeline);
   const { ready: previewLinkedPages, pending: previewPendingPages } = useConversationPages({
     spaceId: activePreview ? activePreview.channel.spaceId : "",
     conversationId: activePreview ? activePreview.channel.id : "",
     token: activePreview ? timelineProps.token : null,
+    suppressEmbeds: previewSuppressEmbeds,
   });
 
   const previewDocumentHeaderSlot = useMemo(() => {

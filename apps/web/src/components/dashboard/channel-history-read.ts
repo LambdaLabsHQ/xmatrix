@@ -6,6 +6,7 @@ import {
   prefetchChannelPrivateConnectorResults,
 } from "@/lib/private-connector-result";
 import type { ChannelMessage } from "@xmatrix/protocol";
+import type { OpeningChannelContext } from "./channel-opening-context";
 import type { SocketTransport } from "@/lib/connectivity/reconnecting-socket";
 import {
   earliestPositionCursor, resolveIncrementalCatchUpWatermark,
@@ -74,6 +75,7 @@ export interface ChannelHistoryReadContext {
   selectedChannelId: string | null;
   selectedChannelIdRef: React.RefObject<string | null>;
   selectedSpaceId: string | undefined;
+  getOpeningContext?: (channelId: string) => OpeningChannelContext | undefined;
   selectedChannelKnown: boolean;
   setHistoryError: React.Dispatch<React.SetStateAction<string | null>>;
   setLoadingHistory: React.Dispatch<React.SetStateAction<boolean>>;
@@ -235,7 +237,7 @@ export function startChannelHistoryRead(ctx: ChannelHistoryReadContext): (() => 
         hasPreload
         && canAdoptIncompletePreload
         && userId
-        && !hasOpeningContext(queryClient, userId, ctx.selectedSpaceId ?? "", channelId, historyBook.get(channelId)),
+        && !hasOpeningContext(queryClient, userId, ctx.selectedSpaceId ?? "", channelId, historyBook.get(channelId), ctx.getOpeningContext?.(channelId)),
       );
       const readPlan = decideChannelSwitchRead({
         forceRefresh,

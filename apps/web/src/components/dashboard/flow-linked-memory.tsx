@@ -1,13 +1,15 @@
 "use client";
 
 import { memo, useMemo, type ReactNode } from "react";
-import { useQuery } from "@tanstack/react-query";
+import { useQuery, useQueryClient } from "@tanstack/react-query";
 import { ArrowUpRight, X } from "lucide-react";
 import {
   sanitizePageTitle,
+  type ChannelOpenBundlePageSummary,
   type PageCursorTrailEntry,
   type PageMessageEdit,
 } from "@xmatrix/protocol";
+import { pageReferenceSummaryQueryKey } from "@/lib/pages/page-document-query";
 import { flowLayoutRetention } from "@/lib/query/flow-layout-retention";
 import { shouldRetryXMatrixQuery, xmatrixRetryDelayMs } from "@/lib/query/api-client";
 import { useAuth } from "@/lib/auth-context";
@@ -86,6 +88,7 @@ function useConversationMemoryCursorTrail(
 /** Computes updated-only inline `page:<id>#section` embeds, durable editing trail slices, quote anchors, and live editing windows. */
 export function useTimelineMemoryEmbeds({
   channelId,
+  spaceId,
   token,
   inPageMargin,
   suppressMemoryEmbeds = false,
@@ -98,6 +101,7 @@ export function useTimelineMemoryEmbeds({
   liveMemoryCursors = EMPTY_LIVE_CURSORS,
 }: {
   readonly channelId: string | null;
+  readonly spaceId?: string | null;
   readonly token?: string | null;
   readonly inPageMargin: boolean;
   readonly suppressMemoryEmbeds?: boolean;
@@ -109,6 +113,8 @@ export function useTimelineMemoryEmbeds({
   readonly pendingMemoryPages?: readonly FlowLinkedMemoryCandidate[] | null;
   readonly liveMemoryCursors?: readonly PlacedMemoryCursor[];
 }) {
+  const { user } = useAuth();
+  const queryClient = useQueryClient();
   const hideMemoryEmbeds = inPageMargin || suppressMemoryEmbeds;
   const { entries: trailEntries, loading: loadingMemoryTrail } = useConversationMemoryCursorTrail(hideMemoryEmbeds ? null : channelId, token ?? null);
 
@@ -176,11 +182,16 @@ export function useTimelineMemoryEmbeds({
   );
 
   // Use the same ownership rules before the document arrives. A pending
-  // offscreen discussion must not delay the visible tail.
+  // offscreen discussion must not delay the visible tail, and read-only links
+  // never render inline cards so they cannot hold the opening frame.
   const pendingPlacement = useMemo(() => {
     if (!pendingMemoryPages?.length || hideMemoryEmbeds) return null;
-    const legacy = assignFlowLinkedMemoryEntries(pendingMemoryPages, flowMessages, { hasOlderMessages });
-    const allowedTargetKeys = new Set(pendingMemoryPages.filter((entry) => entry.blockId)
+    const renderablePending = pendingMemoryPages.filter(
+      (entry) => Boolean(entry.quote) || !entry.source || entry.source === "edit" || entry.source === "manual",
+    );
+    if (!renderablePending.length) return null;
+    const legacy = assignFlowLinkedMemoryEntries(renderablePending, flowMessages, { hasOlderMessages });
+    const allowedTargetKeys = new Set(renderablePending.filter((entry) => entry.blockId)
       .map((entry) => memoryEmbedTargetKey(entry.pageId, entry.blockId)));
     const inline = selectLatestMessageMemoryEmbeds(flowMessages, { allowedTargetKeys });
     return {
@@ -194,8 +205,19 @@ export function useTimelineMemoryEmbeds({
     for (const page of linkedMemoryPages ?? []) {
       map.set(page.pageId, sanitizePageTitle(page.page.title) ?? "Untitled");
     }
+    if (spaceId && user?.id) {
+      for (const entry of trailEntries) {
+        if (map.has(entry.pageId)) continue;
+        const summary = queryClient.getQueryData<ChannelOpenBundlePageSummary>(
+          pageReferenceSummaryQueryKey(user.id, spaceId, entry.pageId),
+        );
+        if (summary?.title) {
+          map.set(entry.pageId, sanitizePageTitle(summary.title) ?? "Untitled");
+        }
+      }
+    }
     return map;
-  }, [linkedMemoryPages]);
+  }, [linkedMemoryPages, queryClient, spaceId, trailEntries, user?.id]);
 
   const editedWholePageIds = useMemo(() => {
     const ids = new Set<string>();
@@ -312,6 +334,7 @@ export function useTimelineMemoryEmbeds({
   }, [channelId, flowMessages, hasOlderMessages, linkedMemoryPages, suppressMemoryEmbeds, trailProjection]);
 
   return {
+    hideMemoryEmbeds,
     loadingMemoryTrail,
     pendingPlacement,
     inlineMemoryEmbedsByMessage: attributedInlineMemoryEmbedsByMessage,
