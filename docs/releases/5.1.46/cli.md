@@ -1,0 +1,1 @@
+- **Fail fast on nested Channel control cards instead of leaking raw tags.** When an Agent starts a nested question, confirmation, or document block inside an unclosed reply block, the CLI runtime now aborts and retracts the unclosed draft immediately and returns a clear retry error, while preserving literal examples inside inline code, fenced code blocks, and patch hunks.
