@@ -36,7 +36,8 @@ export function readStallTimer(
         return new Response(bytes, response);
       } catch (error) {
         // A stalled explanation must never turn an authoritative refusal into a retry.
-        if (caller?.aborted || response.status < 400) throw error;
+        // Chromium can report a pipe abort as a generic TypeError.
+        if (caller?.aborted || response.status < 400) throw caller?.reason ?? signal.reason ?? error;
         return new Response(null, response);
       }
     },

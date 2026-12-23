@@ -559,6 +559,20 @@ test("hub-transport-policy Cartesian laws and fetchWithHubTransport execution-tr
   assert.deepEqual(stopped.targets, ["edge"]);
   assert.ok(stopped.cancelled());
 
+  // A browser may surface an interrupted body pipe as TypeError. Keep the
+  // caller's reason even when that failure races the abort notification.
+  const leaving = new AbortController();
+  const broken = edgeStreamResponse(new ReadableStream());
+  t.mock.method(broken.body, "pipeThrough", () => new ReadableStream({
+    start(stream) {
+      leaving.signal.addEventListener("abort", () => stream.error(new TypeError("Failed to fetch")));
+    },
+  }));
+  const interrupted = runOpenStream(async () => broken, 3500, leaving.signal);
+  await new Promise(setImmediate);
+  leaving.abort(new DOMException("Navigated away", "AbortError"));
+  await assert.rejects(interrupted, error => error === leaving.signal.reason);
+
   const stalledStream = startStream();
   await stalledStream.chunk("partial");
   await stalledStream.chunk(""); // An empty chunk cannot renew the timer.
