@@ -82,7 +82,7 @@ type Lease = Pick<ChannelBlockYjsSession, "on" | "onPersistent" | "onEvict" | "f
   "hasPendingFlush" | "flush" | "flushDelete" | "bindComposingGate" | "bindInboundDeferGate" |
   "flushPendingIfReady" | "flushDeferredInbound">;
 export type DocumentEditorBinding = Lease & {
-  append?: (launch: boolean, reason: ChannelDocumentYjsFlushPayload["reason"]) => Promise<DocumentTransactionFlowBlockUpdate>;
+  append?: (launch: boolean, reason: ChannelDocumentYjsFlushPayload["reason"], opId?: string) => Promise<DocumentTransactionFlowBlockUpdate>;
 };
 
 type Flush = ChannelDocumentYjsFlushPayload & { readonly opId: string };
@@ -449,11 +449,11 @@ class Section implements DocumentEditorBinding {
     })) return null;
     return { settled: promise, commandId, expectedEntityVersion: this.entityVersion };
   }
-  append(launch: boolean, reason: ChannelDocumentYjsFlushPayload["reason"]) {
+  append(launch: boolean, reason: ChannelDocumentYjsFlushPayload["reason"], opId?: string) {
     const known = new Set(this.owner.blocks?.map(block => block.blockId));
     return new Promise<DocumentTransactionFlowBlockUpdate>((resolve, reject) => {
       if (!this.synced || this.id || !this.owner.submit({ section: this, reject,
-        payload: { ...this.payload(reason), launch, wait: true },
+        payload: { ...this.payload(reason, opId), launch, wait: true },
         accept: notice => {
           const added = notice.updatedBlocks.filter(block => notice.appendedBlockId
             ? block.blockId === notice.appendedBlockId : !known.has(block.blockId));

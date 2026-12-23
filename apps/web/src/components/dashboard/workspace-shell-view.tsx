@@ -3460,17 +3460,25 @@ export function WorkspaceShellView({ model }: { model: WorkspaceShellModel }) {
               crdtSession={documentEnd && session && boundChannelId ? {
                 ...session,
                 appendAtTail: true,
-                captureAppend: () => {
+                runAppend: (seamlessBind, append) => {
                   const key = channelKey(boundChannelId);
                   const submitted = composerDraftAtom.read(key);
                   const notify = session.captureAppend?.();
-                  return blockId => {
-                    rememberBoundTailChannel(blockId, boundChannelId);
-                    // The old socket can finish draining after another
-                    // editor has opened a fresh draft in the same Flow.
-                    if (composerDraftAtom.read(key) === submitted) clearTailDraftText(boundChannelId);
-                    notify?.(blockId);
-                  };
+                  return runTailInsertCommit(
+                    seamlessBind,
+                    () => dismissTailDraft(boundChannelId),
+                    async ({ clientMessageId }) => {
+                      const blockId = await append(clientMessageId);
+                      if (blockId) {
+                        rememberBoundTailChannel(blockId, boundChannelId);
+                        // The old socket can finish draining after another
+                        // editor has opened a fresh draft in the same Flow.
+                        if (composerDraftAtom.read(key) === submitted) clearTailDraftText(boundChannelId);
+                        notify?.(blockId);
+                      }
+                      return blockId;
+                    },
+                  );
                 },
               } : undefined}
               onStartComment={onStartComment}

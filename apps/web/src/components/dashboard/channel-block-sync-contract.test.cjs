@@ -37,6 +37,7 @@ const {
 } = require("./channel-block-yjs-client.ts");
 const { ChannelBlockYjsPool } = require("./channel-block-yjs-pool.ts");
 const { documentViewFactory } = require("./channel-document-window.ts");
+const { isTimelineItemSuppressedByLiveInsert, splitLiveTailRows } = require("./document-block-controls.tsx");
 const { encodePageAwareness, encodePageSync } = require("../../lib/pages/page-sync-codec.ts");
 const { XMatrixApiError } = require("../../lib/query/api-client.ts");
 const { describeError } = require("../../lib/user-facing-error.ts");
@@ -740,6 +741,26 @@ test("documentViewFactory shares one socket, isolates outcomes, promotes tails, 
     socket.receiveBinary(ack);
     assert.equal((await save).blockId, "new");
     assert.equal(events.filter((e) => e.type === "committed").length, 1);
+  });
+
+  // 2a) Caller-known clientMessageId as append opId suppresses real-time timeline row before committed ack arrives
+  await withTail("preflight-suppress", async ({ socket, tail, ticket }) => {
+    const clientMessageId = "11111111-2222-4333-8444-555555555555";
+    const suppressedIds = new Set([clientMessageId]);
+    const save = tail.append(true, "shortcut", clientMessageId);
+    const flush = lastDocFlush(socket);
+    assert.equal(flush.opId, clientMessageId);
+    assert.equal(flush.mode, "append");
+    assert.equal(flush.launch, true);
+    // Simulate Runtime Cell WS delivering the new summon row before the Document WS committed notice arrives.
+    const incomingRow = { id: `msg:${clientMessageId}`, messageId: clientMessageId, body: "@antigravity" };
+    assert.equal(isTimelineItemSuppressedByLiveInsert(incomingRow, suppressedIds), true);
+    const split = splitLiveTailRows([{ id: "msg:a", messageId: "a", body: "Earlier" }, incomingRow], suppressedIds);
+    assert.deepEqual(split.items.map((row) => row.messageId), ["a"]);
+    assert.equal(split.editorIndex, 1);
+    const app = { blockId: clientMessageId, entityVersion: 1, editable: true };
+    sendNotice(socket, docCommit(clientMessageId, [...ticket.blocks, app], [{ ...app, body: "@antigravity" }], 43, { appendedBlockId: clientMessageId }));
+    assert.equal((await save).blockId, clientMessageId);
   });
 
   await withTail("delayed", async ({ socket, edit, ticket }) => {
