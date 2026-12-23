@@ -254,6 +254,11 @@ test("ci-cache-warm.yml shares cache actions and exact keys with ci.yml, stays r
   );
   assert.equal(setupRustKache.outputs["rust-toolchain-cache-hit"].value, "${{ steps.rust-toolchain-cache.outputs.cache-hit }}");
   assert.equal(setupRustKache.outputs["rust-toolchain-cache-key"].value, "${{ steps.rust-toolchain-cache.outputs.cache-primary-key }}");
+  const setupUnixRust = readYaml(".github/actions/setup-unix-rust-toolchain/action.yml");
+  const installUnixRust = findStep(setupUnixRust.runs.steps, "name", "Install pinned Unix Rust toolchain");
+  assert.equal(installUnixRust.if, "inputs.cached-toolchain != 'true'");
+  assert.equal(findStep(setupRustKache.runs.steps, "uses", "./.github/actions/setup-unix-rust-toolchain").with["cached-toolchain"], "${{ steps.rust-toolchain-cache.outputs.cache-hit }}");
+  assert.match(findStep(setupUnixRust.runs.steps, "name", "Add Cargo to PATH on Unix").run, /rustup default 1\.96\.0 --force-non-host/u);
   const rustToolchainSave = findStep(warm.jobs["warm-rust"].steps, "name", "Save hosted Linux Rust toolchain cache");
   assert.equal(rustToolchainSave.uses, "actions/cache/save@v6");
   assert.equal(rustToolchainSave.with.path, rustToolchainRestore.with.path);
