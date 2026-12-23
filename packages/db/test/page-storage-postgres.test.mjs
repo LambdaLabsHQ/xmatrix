@@ -331,7 +331,7 @@ integration("mirrored block pages skip redundant batch block assembly while unmi
   }, { authority: false });
 });
 
-integration("page_bundle_pages_batch_read_v1 deduplicates block bodies across 16 revisions and reads 16x2000 active blocks", async () => {
+integration("page_bundle_pages_batch_read_v2 deduplicates block bodies across 16 revisions and reads 16x2000 active blocks", async (t) => {
   await withIsolatedDb("bundle_shared_blocks", async ({ client, db }) => {
     const suffix = randomUUID().slice(0, 8);
     const spaceId = `sp-shared-${suffix}`, userId = `u-shared-${suffix}`;
@@ -353,7 +353,7 @@ integration("page_bundle_pages_batch_read_v1 deduplicates block bodies across 16
     let envelope;
     for (const statsMode of ["stale", "fresh"]) {
       if (statsMode === "fresh") await client.query("ANALYZE data.pages, data.page_revisions, data.container_blocks, data.container_revisions, data.messages, data.block_revisions");
-      envelope = (await checkReadBudget(client, { queries: ["page_bundle_pages_batch_read_v1"], rows: 1, receivedBytes: 45_000, rowWork: 256 * 16 + 24 * (16 * 161), bufferAccesses: 6_000 }, (btx) => queryBundlePagesEnvelopeInTx(btx, { spaceId, pairs }))).result;
+      envelope = (await checkReadBudget(client, { queries: ["page_bundle_pages_batch_read_v2"], rows: 1, receivedBytes: 45_000, rowWork: 256 * 16 + 24 * (16 * 161), bufferAccesses: 6_000 }, (btx) => queryBundlePagesEnvelopeInTx(btx, { spaceId, pairs }))).result;
     }
     assert.deepEqual([envelope.blocks_json?.length, envelope.block_layouts_json?.length], [176, 16]);
     assert.ok(Buffer.byteLength(JSON.stringify(envelope), "utf8") < 45_000);
@@ -389,8 +389,27 @@ integration("page_bundle_pages_batch_read_v1 deduplicates block bodies across 16
         SELECT $1,$2,u.b,'page',$2,u.pos,NULL,'body',u.s,NULL,$3::timestamptz,$3::timestamptz,NULL FROM unnest($4::text[],$5::text[],$6::bigint[]) AS u(b,pos,s)`, [spaceId, pid, nowIso, blockIds, positions2000, seqs]);
       treeById.set(pid, { page_id: pid, title: `Large Page ${p}`, head_revision: 1, storage_mode: "blocks" });
     }
+    const before = client.connection.stream.bytesRead;
     const largeBatch = await readBatch(largePageIds, [], new Set());
+    const fullBytes = client.connection.stream.bytesRead - before;
     for (const pid of largePageIds) assert.equal(largeBatch.pageDocuments[pid]?.body, expectedLarge.get(pid));
+
+    // Compare actual PG traffic. Discarding prose after the query must fail the budget.
+    const { result: chips, cost } = await checkReadBudget(client, {
+      queries: ["page_bundle_pages_batch_read_v2"], rows: 1, receivedBytes: 12_000,
+      rowWork: 16 * 2_000 * 12, bufferAccesses: 16 * 2_000 * 6,
+    }, (btx) => readBundlePagesInTx({
+      tx: btx, spaceId, treeById, documentPageIds: [], summaryPageIds: largePageIds,
+      sectionSummaryPageIds: largePageIds, revisions: [], alwaysPrevRevisionPageIds: new Set(),
+      maxRevisions: 0,
+    }));
+    t.diagnostic(`16 × 2000 blocks, full PG bytes=${fullBytes}, section chips=${cost.receivedBytes}`);
+    assert.deepEqual(chips.pageDocuments, {});
+    assert.deepEqual(chips.pageRevisions, {});
+    assert.equal(chips.summaries.length, 16);
+    for (const [i, chip] of chips.summaries.entries()) {
+      assert.deepEqual(chip.sections, { [`large-page-${i}`]: `Large Page ${i}` });
+    }
   });
 });
 
@@ -586,11 +605,28 @@ integration("page message edits, cursor anchors, EXPLAIN plan, and open-bundle 2
     const reference = await pages.conversationPageEdits({ requestId: r(), principal: owner, conversationId: ids.open, messageIds });
     assert.equal(reference.edits.length, 2);
     const revision = reference.contentAuthority.contentRevision;
+    const context = () => pages.readConversationMemoryContext({
+      ...req(), conversationId: ids.open, includeChannelSidecars: true, includePrimaryActionRequestProbe: true,
+    });
+    assert.equal((await context()).liveOverview, false);
+    await client.query("UPDATE data.spaces SET metadata_json = COALESCE(metadata_json, '{}'::jsonb) || jsonb_build_object('liveOverviewChannelId', $2::text) WHERE space_id = $1", [ids.space, ids.open]);
+    const bound = await context();
+    assert.equal(bound.liveOverview, true);
+    assert.equal(bound.hasPageEdits, true);
+    assert.equal(bound.contentRevision, revision);
+    await client.query("UPDATE data.spaces SET metadata_json = metadata_json - 'liveOverviewChannelId' WHERE space_id = $1", [ids.space]);
     const read = (overrides = {}) => pages.readOpenBundleEditsAndPages({
       ...req(), conversationId: ids.open, agentMessageIds: messageIds, expectedContentRevision: revision,
       messageOrderIds: messageIds, inlineEmbedPageIds: [inline.pageId], inlineChipOnlyPageIds: pair.map((p) => p.pageId),
       trailBlockPageIds: [], trailEditedPageIds: [], linkedCandidates: [], maxDocuments: 1, maxRevisions: 1, maxSummaries: 2, maxLinkedPages: 1, ...overrides,
     });
+    const chipsOnly = { agentMessageIds: [], inlineEmbedPageIds: [], inlineChipOnlyPageIds: [],
+      sectionSummaryPageIds: [inline.pageId], maxDocuments: 0, maxRevisions: 0 };
+    const citation = await read(chipsOnly);
+    assert.deepEqual(citation.summaries, [{ pageId: inline.pageId, title: "Inline", headRevision: 1, sections: { inline: "Inline" } }]);
+    assert.deepEqual(citation.pageDocuments, {});
+    assert.equal(citation.pageEdits, undefined);
+    await assert.rejects(read({ ...chipsOnly, principal: viewer, conversationId: ids.closed }), code("channel_not_found"));
     for (const i of [1, 0]) {
       const { pageId, title } = pair[i];
       const queries = [];

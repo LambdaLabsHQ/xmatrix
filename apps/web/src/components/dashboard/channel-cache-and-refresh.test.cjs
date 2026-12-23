@@ -304,7 +304,14 @@ test("channel-open-bundle-cache hydrates caches, enforces revision gates, snapsh
       from: { kind: "agent" },
       sentAt: "2026-12-05T00:00:00Z",
     }];
-    assert.equal(hasMissingWindowLayoutDeps({ queryClient: qc2, userId, spaceId, channelId, messages: summaryMsgs }), false);
+    const deps = { queryClient: qc2, userId, spaceId, channelId, messages: summaryMsgs };
+    seedBundledPageSummaries(qc2, userId, spaceId, { [summaryOnlyPage]: makeSummary(summaryOnlyPage, 4) });
+    assert.equal(hasMissingWindowLayoutDeps(deps), false, "late title-only batch keeps same-revision headings");
+    assert.equal(hasMissingWindowLayoutDeps({ ...deps, messages: [
+      ...summaryMsgs, { ...summaryMsgs[0], body: `Check page:${summaryOnlyPage}#other` },
+    ] }), true, "a match on one section does not cover a missing one");
+    seedBundledPageSummaries(qc2, userId, spaceId, { [summaryOnlyPage]: makeSummary(summaryOnlyPage, 5) });
+    assert.equal(hasMissingWindowLayoutDeps(deps), true, "a newer title invalidates previous headings");
 
     // Live Overview timelines skip page edits and space-source feed page refs in opening context & layout deps.
     const liveOverviewMsgs = [

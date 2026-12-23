@@ -6,7 +6,7 @@ import {
   isSpaceLiveSourceMetadata,
   MAX_FOLD_EXPANDED_HISTORY_LIMIT,
   messageReferenceSpans,
-  pageBlocks,
+  pageSectionTitles,
   parseAgentStopInvocation,
   parseAutoLaunchMentions,
   parseConnectorInvocation,
@@ -71,6 +71,7 @@ export interface ChannelOpenParallelReads {
     readonly links: readonly PageLink[];
     readonly contentRevision?: number | null;
     readonly hasPageEdits?: boolean;
+    readonly liveOverview?: boolean;
   } | undefined>;
   readonly memoryContextStartedAt?: number;
   readonly getMemoryContextWallMs?: () => number;
@@ -177,6 +178,7 @@ export function startChannelOpenParallelReads(
         entries: res.entries,
         links: res.links,
         ...(res.contentRevision !== undefined ? { contentRevision: res.contentRevision } : {}),
+        liveOverview: res.liveOverview,
         ...(res.hasPageEdits !== undefined ? { hasPageEdits: res.hasPageEdits } : {}),
       }
       : undefined
@@ -353,18 +355,12 @@ export function extractBundleWindowTargets(
 }
 
 function pageSummaryOf(doc: PageDocument): ChannelOpenBundlePageSummary {
-  const blocks = pageBlocks(doc.body);
-  const sections: Record<string, string> = {};
-  for (const block of blocks) {
-    if (block.id && block.title.trim()) {
-      sections[block.id] = block.title.trim();
-    }
-  }
+  const sections = pageSectionTitles(doc.body);
   return {
     pageId: doc.pageId,
     title: doc.title,
     headRevision: doc.headRevision,
-    ...(Object.keys(sections).length > 0 ? { sections } : {}),
+    ...(sections ? { sections } : {}),
   };
 }
 
@@ -476,9 +472,6 @@ export async function finishChannelOpenBundle(
   // Merge pageEdits + PageDocuments + historical diff revisions + chip summaries
   // into ONE `readInConversation` PG session right after Wave-1 `memoryContext` lands,
   // running in parallel with `launchesPromise` and `privateConnectorResultsPromise`.
-  const liveOverview = !input.parallelReads.regionOnly
-    && isLiveOverviewTimeline(undefined, undefined, input.historyMessages);
-  const wireDocumentPageIds = new Set<string>();
   const memoryWaitStartedAt = input.parallelReads.memoryContextStartedAt ?? now();
   const editsAndPagesPromise = input.parallelReads.memoryContext.then((memoryContext) => {
     if (metrics && !input.parallelReads.regionOnly) {
@@ -486,37 +479,28 @@ export async function finishChannelOpenBundle(
         ? input.parallelReads.getMemoryContextWallMs()
         : Math.max(0, now() - memoryWaitStartedAt);
     }
+    const liveOverview = memoryContext?.liveOverview === true
+      || isLiveOverviewTimeline(undefined, undefined, input.historyMessages);
     const trailBlockPageIds: string[] = [];
     const trailEditedPageIds: string[] = [];
     const linkedCandidates: Array<{ pageId: string; alwaysInclude: boolean }> = [];
     if (!input.parallelReads.regionOnly && !liveOverview) {
       for (const entry of memoryContext?.entries ?? []) {
-        if (entry.verb === "editing") {
-          trailEditedPageIds.push(entry.pageId);
-          wireDocumentPageIds.add(entry.pageId);
-        }
-        if (entry.blockId.trim().length > 0) {
-          trailBlockPageIds.push(entry.pageId);
-          wireDocumentPageIds.add(entry.pageId);
-        }
+        if (entry.verb === "editing") trailEditedPageIds.push(entry.pageId);
+        if (entry.blockId.trim().length > 0) trailBlockPageIds.push(entry.pageId);
       }
       for (const link of memoryContext?.links ?? []) {
-        const alwaysInclude = link.source !== "read" || Boolean(link.anchor?.quote);
         linkedCandidates.push({
           pageId: link.pageId,
-          alwaysInclude,
+          alwaysInclude: link.source !== "read" || Boolean(link.anchor?.quote),
         });
-        if (alwaysInclude) wireDocumentPageIds.add(link.pageId);
       }
     }
     const provenNoPageEdits =
-      liveOverview
-      || (
-        !input.parallelReads.regionOnly
-        && memoryContext?.hasPageEdits === false
-        && input.historyContentRevision !== null
-        && memoryContext.contentRevision === input.historyContentRevision
-      );
+      !input.parallelReads.regionOnly
+      && memoryContext?.hasPageEdits === false
+      && input.historyContentRevision !== null
+      && memoryContext.contentRevision === input.historyContentRevision;
     const provenEmptyPageEdits = provenNoPageEdits && agentMessageIds.length > 0 && input.historyContentRevision !== null
       ? {
         spaceId: placement.spaceId,
@@ -524,7 +508,8 @@ export async function finishChannelOpenBundle(
         contentAuthority: { protocolVersion: 1 as const, contentRevision: input.historyContentRevision },
       }
       : undefined;
-    const queryAgentMessageIds = provenNoPageEdits ? [] : agentMessageIds;
+    // Suppressing cards is a layout choice, never evidence of a verified empty edit index.
+    const queryAgentMessageIds = liveOverview || provenNoPageEdits ? [] : agentMessageIds;
     const hasAnyTarget =
       queryAgentMessageIds.length > 0
       || inlineEmbedPageIds.length > 0
@@ -535,6 +520,8 @@ export async function finishChannelOpenBundle(
       return { pageDocuments: {}, pageRevisions: {}, summaries: [], pageEdits: provenEmptyPageEdits };
     }
     const editsStartedAt = now();
+    // Without links/trail (older region or failed sidecar), preserve the full layout fallback.
+    const sectionChips = liveOverview || memoryContext !== undefined;
     return pageRepo.readOpenBundleEditsAndPages({
       requestId: crypto.randomUUID(),
       spaceId: placement.spaceId,
@@ -544,12 +531,13 @@ export async function finishChannelOpenBundle(
       agentMessageIds: queryAgentMessageIds,
       expectedContentRevision: input.historyContentRevision,
       messageOrderIds,
-      inlineEmbedPageIds,
+      inlineEmbedPageIds: sectionChips ? [] : inlineEmbedPageIds,
+      sectionSummaryPageIds: sectionChips ? inlineEmbedPageIds : [],
       inlineChipOnlyPageIds,
       trailBlockPageIds,
       trailEditedPageIds,
       linkedCandidates,
-      maxDocuments: MAX_BUNDLE_PAGE_DOCUMENTS,
+      maxDocuments: liveOverview ? 0 : MAX_BUNDLE_PAGE_DOCUMENTS,
       maxRevisions: liveOverview ? 0 : MAX_BUNDLE_PAGE_REVISIONS,
       maxSummaries: MAX_BUNDLE_PAGE_SUMMARIES,
       maxLinkedPages: MAX_BUNDLE_LINKED_PAGES,
@@ -589,23 +577,14 @@ export async function finishChannelOpenBundle(
     ? editsAndPages.pageEdits
     : undefined;
 
-  if (!liveOverview) {
-    for (const edit of pageEditsResult?.edits ?? []) wireDocumentPageIds.add(edit.pageId);
-  }
   const pageSummaries: Record<string, ChannelOpenBundlePageSummary> = {};
   for (const summary of editsAndPages.summaries) {
     pageSummaries[summary.pageId] = summary;
   }
-  const pageDocuments: Record<string, PageDocument> = {};
-  for (const [pageId, doc] of Object.entries(editsAndPages.pageDocuments)) {
+  const { pageDocuments, pageRevisions } = editsAndPages;
+  for (const [pageId, doc] of Object.entries(pageDocuments)) {
     pageSummaries[pageId] = pageSummaryOf(doc);
-    // Read-only `page:<id>#<section>` chips only need `{ title, headRevision, sections }`
-    // on Frame 0; omit full 20–55 KB PageDocument bodies unless an inline window or edit card needs them.
-    if (wireDocumentPageIds.has(pageId)) {
-      pageDocuments[pageId] = doc;
-    }
   }
-  const pageRevisions: Record<string, PageDocument> = liveOverview ? {} : editsAndPages.pageRevisions;
 
   if (metrics) {
     if (input.parallelReads.getSidecarsWallMs) {

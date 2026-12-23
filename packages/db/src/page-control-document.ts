@@ -421,6 +421,7 @@ export class PostgresPageDocumentRepository extends PostgresPageRepositoryCore {
     hasPendingActionRequests?: boolean;
     contentRevision?: number | null;
     hasPageEdits?: boolean;
+    liveOverview?: boolean;
   }> {
     const spaceId = bounded(input.spaceId, "spaceId"), conversationId = bounded(input.conversationId, "conversationId");
     if (input.principal.kind === "user") {
@@ -451,7 +452,7 @@ export class PostgresPageDocumentRepository extends PostgresPageRepositoryCore {
     const agentMessageIds = [...new Set(input.agentMessageIds.map((id) => bounded(id, "messageId")))];
     if (agentMessageIds.length > MAX_PAGE_EDIT_MESSAGES) throw new PageControlError("invalid_request", 400, `at most ${MAX_PAGE_EDIT_MESSAGES} messages`);
     const staticCandidateIds = [...new Set([
-      ...input.inlineEmbedPageIds, ...input.inlineChipOnlyPageIds, ...input.trailBlockPageIds, ...input.linkedCandidates.map((l) => l.pageId),
+      ...input.inlineEmbedPageIds, ...(input.sectionSummaryPageIds ?? []), ...input.inlineChipOnlyPageIds, ...input.trailBlockPageIds, ...input.linkedCandidates.map((l) => l.pageId),
     ].map((id) => bounded(id, "pageId")))];
     if (agentMessageIds.length === 0 && staticCandidateIds.length === 0) return { pageDocuments: {}, pageRevisions: {}, summaries: [] };
     const runCombined = (tx: DatabaseTransaction, resolvedSpaceId: string, actor: Actor,
