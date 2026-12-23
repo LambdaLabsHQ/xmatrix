@@ -29,6 +29,8 @@
   "workspaces": {
     ".": {
       "entry": [
+        // Rust embeds the OpenCode plugin with include_str! and writes server.js at launch.
+        "packages/cli-rs/crates/runtime/src/first_doc_opencode.js!",
         // Script tests are entries in their own right; nothing else should
         // depend on a package script happening to run `node --test`.
         "scripts/**/*.test.mjs",

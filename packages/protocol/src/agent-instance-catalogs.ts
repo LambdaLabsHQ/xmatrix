@@ -15,6 +15,7 @@ function cleanCatalogIdentifier(value: unknown, maxLength: number): string | und
 export function cleanAgentModelCatalog(value: unknown): AgentModelInfo[] | undefined {
   if (!Array.isArray(value)) return undefined;
   const seen = new Map<string, AgentModelInfo>();
+  const seenDisplay = new Map<string, AgentModelInfo>();
   const models: AgentModelInfo[] = [];
   for (const candidate of value) {
     if (!record(candidate)) continue;
@@ -23,18 +24,23 @@ export function cleanAgentModelCatalog(value: unknown): AgentModelInfo[] | undef
     const id = rawId || model;
     if (!id || !model) continue;
     const displayName = cleanCatalogIdentifier(candidate.displayName, 160);
+    const description = cleanAgentPresentationText(candidate.description, 512);
     const rawAliases = (Array.isArray(candidate.aliases) ? candidate.aliases : [])
       .map(alias => cleanCatalogIdentifier(alias, 160))
       .filter((alias): alias is string => Boolean(alias));
-    // One entry per model; another selector for it is kept as that entry's alias.
-    const names = [id, displayName, ...rawAliases]
+    // One entry per model id. A later id with the same display name and the
+    // same description is the same product: keep the first id and record the
+    // later one as its alias. A shared name with a different description stays.
+    const names = [id, model, displayName, ...rawAliases]
       .filter((name): name is string => Boolean(name));
-    const known = seen.get(model.toLowerCase());
+    const displayKey = displayName ? `${displayName.toLowerCase()}\n${description ?? ""}` : undefined;
+    const known = seen.get(model.toLowerCase()) ?? (displayKey ? seenDisplay.get(displayKey) : undefined);
     if (known) {
       const aliases = [...new Set([...known.aliases ?? [], ...names])]
         .filter(name => name !== known.id && name !== known.model && name !== known.displayName);
       if (aliases.length) known.aliases = aliases;
       if (candidate.isDefault === true) known.isDefault = true;
+      seen.set(model.toLowerCase(), known);
       continue;
     }
     const efforts = Array.isArray(candidate.supportedReasoningEfforts)
@@ -54,7 +60,6 @@ export function cleanAgentModelCatalog(value: unknown): AgentModelInfo[] | undef
     const quotaScopes = (Array.isArray(candidate.quotaScopes) ? candidate.quotaScopes : [])
       .map(scope => cleanCatalogIdentifier(scope, 64))
       .filter((scope): scope is string => Boolean(scope));
-    const description = cleanAgentPresentationText(candidate.description, 512);
     const defaultReasoningEffort = cleanCatalogIdentifier(candidate.defaultReasoningEffort, 80);
     const inputModalities = cleanAgentPresentationTextList(candidate.inputModalities, 32);
     const upgrade = cleanCatalogIdentifier(candidate.upgrade, 160);
@@ -76,6 +81,7 @@ export function cleanAgentModelCatalog(value: unknown): AgentModelInfo[] | undef
       ...(quotaScopes.length ? { quotaScopes: [...new Set(quotaScopes)] } : {}),
     };
     seen.set(model.toLowerCase(), entry);
+    if (displayKey) seenDisplay.set(displayKey, entry);
     models.push(entry);
   }
   return models;

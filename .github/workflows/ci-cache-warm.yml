@@ -288,7 +288,8 @@ jobs:
       - id: kache-cache
         name: Restore hosted Linux Rust CLI kache
         uses: ./.github/actions/rust-cli-kache-restore
-      - uses: ./.github/actions/setup-rust-kache
+      - id: rust-kache
+        uses: ./.github/actions/setup-rust-kache
       - name: Warm Linux and Windows cross-Clippy kache store
         run: node scripts/ci.mjs rust-clippy
       - name: Save hosted Linux Rust CLI kache
@@ -297,6 +298,12 @@ jobs:
         with:
           cache-hit: ${{ steps.kache-cache.outputs.cache-hit }}
           cache-matched-key: ${{ steps.kache-cache.outputs.cache-matched-key }}
+      - name: Save hosted Linux Rust toolchain cache
+        if: success() && steps.rust-kache.outputs.rust-toolchain-cache-hit != 'true'
+        uses: actions/cache/save@v6
+        with:
+          path: ~/.rustup/toolchains/1.96.0-*
+          key: ${{ steps.rust-kache.outputs.rust-toolchain-cache-key }}
 
   # Keeps `beta`'s `turbo-Linux-hub-*`, `hub-typecheck-cache-*`, `pg17-seeded-*`,
   # and `test-pass-cache-Linux-hub-{packages,files}-*` warm via the exact same

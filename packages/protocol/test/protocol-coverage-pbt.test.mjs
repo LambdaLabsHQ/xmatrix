@@ -42,6 +42,20 @@ test("page-session-yjs, agent-instance-catalogs, and working-presence wire parse
   assert.equal(AIC.agentModelEntry(catalog, "flagship")?.id, "opus");
   assert.equal(AIC.agentModelEntry(catalog, "missing"), undefined);
   assert.equal(AIC.cleanAgentModelCatalog("bad"), undefined);
+  const fastCatalog = AIC.cleanAgentModelCatalog([
+    { id: "grok-4.7", model: "grok-4.7", displayName: "Grok 4.7", description: "SpaceXAI's latest frontier model" },
+    { id: "grok-4.7-build-fast", model: "grok-4.7-build-fast", displayName: "Grok 4.7 Fast", description: "Fast variant. 2x the price." },
+    { id: "grok-4.6", model: "grok-4.6", displayName: "Grok 4.6" },
+    { id: "grok-4.5", model: "grok-4.5", displayName: "Grok 4.5" },
+    { id: "grok-4.7-fast", model: "grok-4.7-fast", displayName: "Grok 4.7 Fast", description: "Fast variant. 2x the price." },
+    { id: "same-a", model: "same-a", displayName: "Same", description: "one" },
+    { id: "same-b", model: "same-b", displayName: "Same", description: "two" },
+  ]);
+  assert.equal(fastCatalog?.length, 6);
+  assert.equal(fastCatalog?.[1].model, "grok-4.7-build-fast");
+  assert.ok(fastCatalog?.[1].aliases?.includes("grok-4.7-fast"));
+  assert.equal(AIC.agentModelEntry(fastCatalog, "grok-4.7-fast")?.model, "grok-4.7-build-fast");
+  assert.equal(fastCatalog?.filter((entry) => entry.displayName === "Same").length, 2);
   assert.equal(AIC.cleanAgentPresentationText("  hi  ", 10), "hi");
   assert.deepEqual(AIC.cleanAgentPresentationTextList([" a ", "", "a", 1], 10), ["a"]);
 

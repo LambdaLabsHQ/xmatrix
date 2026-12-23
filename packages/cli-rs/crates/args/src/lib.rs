@@ -173,6 +173,19 @@ pub enum Commands {
     /// it when a run it hosts is behind; it is not for Agents or people.
     #[command(name = "update-self", hide = true)]
     UpdateSelf,
+    /// Internal: evaluate the first-doc PreToolUse gate for an active Agent run.
+    #[command(name = "first-doc-gate", hide = true)]
+    FirstDocGate {
+        /// Hook payload output format: grok, grok-post-tool, agy, claude, codex, or raw.
+        #[arg(long, default_value = "raw")]
+        format: String,
+        /// Path to the gate state JSON file (defaults to XMATRIX_FIRST_DOC_GATE_PATH).
+        #[arg(long)]
+        gate: Option<String>,
+        /// Maximum milliseconds to wait for an in-flight same-turn `⟦doc⟧` unlock.
+        #[arg(long, default_value_t = 350)]
+        grace_ms: u64,
+    },
     /// Register this machine's daemon with the login-session manager
     Setup {
         /// Choose the Machine name before starting a daemon for the signed-in owner.

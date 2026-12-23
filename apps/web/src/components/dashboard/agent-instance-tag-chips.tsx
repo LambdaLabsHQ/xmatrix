@@ -25,6 +25,7 @@ import { cn } from "@/lib/utils";
 import {
   agentInstancePendingTagValue,
   agentInstanceTagEdits,
+  agentInstanceTagOptionSelected,
   type AgentInstanceTagEdit,
 } from "./agent-instance-tag-edits";
 import { listenForOverlayDismissal } from "./use-overlay-dismiss";
@@ -195,7 +196,7 @@ export function AgentInstanceTagChips({
                   {openEdit.options.map((option) => {
                     const pending = agentInstancePendingTagValue(instance, openEdit.chipId);
                     const effectiveCurrent = (pending?.raw ?? openEdit.current ?? "").trim().toLowerCase();
-                    const isSelected = effectiveCurrent !== "" && effectiveCurrent === option.value.trim().toLowerCase();
+                    const isSelected = agentInstanceTagOptionSelected(option, effectiveCurrent);
                     const isSaving = savingValue === option.value;
                     return (
                       <button

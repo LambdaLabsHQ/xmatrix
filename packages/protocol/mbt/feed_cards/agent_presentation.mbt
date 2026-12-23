@@ -392,6 +392,28 @@ fn dedupe_strings(items : Array[String]) -> Array[String] {
   out
 }
 
+/// Two rows are one product when the display name is present and equal,
+/// ignoring case, and the description is the same text (both empty counts).
+/// The first id stays. A later id is recorded as its alias.
+fn model_display_signature(
+  display_name : String?,
+  description : String?,
+) -> String? {
+  match display_name {
+    None => None
+    Some(name) =>
+      if name.length() == 0 {
+        None
+      } else {
+        let desc = match description {
+          Some(text) => text
+          None => ""
+        }
+        Some(name.to_lower() + "\n" + desc)
+      }
+  }
+}
+
 ///|
 fn clean_model_catalog_val(v : Json?) -> FixedArray[MbtAgentModelInfo]? {
   let arr = match v {
@@ -399,6 +421,7 @@ fn clean_model_catalog_val(v : Json?) -> FixedArray[MbtAgentModelInfo]? {
     _ => return None
   }
   let seen : Map[String, Int] = Map([])
+  let seen_display : Map[String, Int] = Map([])
   let models : Array[MbtAgentModelInfo] = []
   for candidate_json in arr {
     let candidate = match j_record(candidate_json) {
@@ -434,10 +457,20 @@ fn clean_model_catalog_val(v : Json?) -> FixedArray[MbtAgentModelInfo]? {
         }
       _ => ()
     }
+    let description = clean_text_val(j_prop(candidate, "description"), 512)
     let key = model.to_lower()
-    match seen.get(key) {
-      Some(existing_idx) => {
-        let known = models[existing_idx]
+    let display_sig = model_display_signature(display_name, description)
+    let existing_idx = match seen.get(key) {
+      Some(idx) => Some(idx)
+      None =>
+        match display_sig {
+          Some(sig) => seen_display.get(sig)
+          None => None
+        }
+    }
+    match existing_idx {
+      Some(found) => {
+        let known = models[found]
         let combined : Array[String] = []
         match known.aliases {
           Some(ka) =>
@@ -447,6 +480,7 @@ fn clean_model_catalog_val(v : Json?) -> FixedArray[MbtAgentModelInfo]? {
           None => ()
         }
         combined.push(id)
+        combined.push(model)
         match display_name {
           Some(dn) => combined.push(dn)
           None => ()
@@ -473,7 +507,7 @@ fn clean_model_catalog_val(v : Json?) -> FixedArray[MbtAgentModelInfo]? {
           Some(True) => Some(true)
           _ => known.isDefault
         }
-        models[existing_idx] = {
+        models[found] = {
           id: known.id,
           model: known.model,
           aliases: next_aliases,
@@ -488,6 +522,7 @@ fn clean_model_catalog_val(v : Json?) -> FixedArray[MbtAgentModelInfo]? {
           upgrade: known.upgrade,
           quotaScopes: known.quotaScopes,
         }
+        seen[key] = found
         continue
       }
       None => ()
@@ -537,7 +572,6 @@ fn clean_model_catalog_val(v : Json?) -> FixedArray[MbtAgentModelInfo]? {
     } else {
       None
     }
-    let description = clean_text_val(j_prop(candidate, "description"), 512)
     let default_effort = clean_catalog_identifier(
       j_prop(candidate, "defaultReasoningEffort"),
       80,
@@ -583,7 +617,12 @@ fn clean_model_catalog_val(v : Json?) -> FixedArray[MbtAgentModelInfo]? {
       upgrade,
       quotaScopes: scopes_opt,
     }
-    seen[key] = models.length()
+    let idx = models.length()
+    seen[key] = idx
+    match display_sig {
+      Some(sig) => seen_display[sig] = idx
+      None => ()
+    }
     models.push(entry)
   }
   Some(FixedArray::from_array(models))

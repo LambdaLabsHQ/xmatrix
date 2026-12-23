@@ -4,6 +4,7 @@ import {
   type MbtModelLabelEntry, mergeAgentInstancePresentationJson,
   normalizeAgentInstanceDurablePresentationJson, sanitizeAgentInstancePresentationJson,
 } from "#mbt/feed_cards";
+import { agentModelEntry } from "./agent-instance-catalogs.js";
 import type { AgentInstancePresentation, AgentModelInfo, AgentRuntimeState, SerializedAgent } from "./authority-foundation.js";
 import type { AgentInstanceConnectMessage, AgentInstancePresenceUpdateMessage } from "./connections/agent-instance.js";
 import { encodeMbtSentinelJson as encodeJson } from "./plain-record.js";
@@ -70,8 +71,10 @@ export const compactAgentInstancePresentationForHibernation = (
 ): AgentInstancePresentation | undefined =>
   presentation ? parseOpt(compactAgentInstancePresentationForHibernationJson(encodeJson(presentation))) : undefined;
 
-export const agentModelLabel = (model: string, models?: readonly AgentModelInfo[], existingLabel?: string): string =>
-  mbtAgentModelLabel(model, models !== undefined, (models ?? []) as readonly MbtModelLabelEntry[], existingLabel);
+export const agentModelLabel = (model: string, models?: readonly AgentModelInfo[], existingLabel?: string): string => {
+  const canonical = model.trim() ? agentModelEntry(models, model)?.id ?? model : model;
+  return mbtAgentModelLabel(canonical, models !== undefined, (models ?? []) as readonly MbtModelLabelEntry[], existingLabel);
+};
 
 export const agentRuntimePresentation = (value: unknown): AgentRuntimeState | undefined =>
   parseOpt(agentRuntimePresentationJson(encodeJson(value)));

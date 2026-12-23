@@ -1,5 +1,17 @@
 # Release Updates
 
+## Unreleased — Measure the time to a first Channel reply
+
+The CLI records time to the first public text separately from internal activity and counts discarded narration without storing its text in metrics. The new-user report groups first replies, stops, failures and pending tasks by harness. Claude now applies the same initial request check as other clients. Grok can receive an unsent progress reminder when a tool finishes, independently of queued user messages.
+
+Ship beta CLI. Verify a silent stop stays in the ten-second denominator and the first Channel output excludes cursor updates. The report uses existing Hub fields. No migration is needed. Recover with a CI-validated CLI revert.
+
+## Unreleased — Ask for a visible first sentence before tools
+
+Human Channel requests now prompt agents to answer or describe a concrete check before using tools. Grok, Antigravity, Claude, OpenCode and Codex can enforce this with local hooks when supported and trusted. Agents with live steering also get an early reminder if their first tool runs without a public reply. Local narration stays private.
+
+Ship beta CLI. Verify an unmarked first tool is blocked with a working hook, a closed reply unlocks it, and an untrusted Codex hook stays inactive. No migration is needed. Disable local hooks with `XMATRIX_FIRST_DOC_GATE=0` or recover through a CI-validated CLI revert.
+
 ## Unreleased — Deliver follow-ups during a running ACP turn
 
 The CLI can now send edits, follow-up messages and live-sync reminders during a turn on OpenCode and other ACP agents that advertise steering. If the turn already ended, the CLI keeps the user message for the next turn and drops the reminder.
