@@ -21,10 +21,11 @@ import {
   CHANNEL_BLOCK_YJS_FRAGMENT, CHANNEL_BLOCK_YJS_MSG_AWARENESS, CHANNEL_BLOCK_YJS_MSG_FLUSH,
   CHANNEL_BLOCK_YJS_MSG_NOTICE, CHANNEL_BLOCK_YJS_MSG_SYNC, CHANNEL_BLOCK_YJS_RECOVERY_OPS_MAP,
   hasIncompleteAgentDeclaration, landedCommandProjection, mergePageConverging, parseChannelBlockYjsFlushPayload,
-  resolveBlockFlushPlan, shieldLoneSurrogatesInString, unshieldLoneSurrogatesInValue,
+  resolveBlockFlushPlan,
   type BlockFlushReason, type BlockStreamMode, type BlockStreamPlacement, type ChannelBlockYjsFlushReason,
   type ChannelBlockYjsNotice, type HumanChannelBlockStateMessage, type MessageSender,
 } from "@xmatrix/protocol";
+import { shieldJson, unshieldValue } from "./mbt-json";
 import * as Y from "yjs";
 import * as syncProtocol from "y-protocols/sync";
 import * as awarenessProtocol from "y-protocols/awareness";
@@ -37,9 +38,8 @@ const ORIGIN_HYDRATE = "channel-block-hydrate";
 const ORIGIN_EXTERNAL = "channel-block-external";
 
 const callBlockCore = <T>(fn: (raw: string) => string, input: unknown): T => {
-  let shielded = false;
-  const json = JSON.stringify(input, (_k, v) => { const r = typeof v === "string" ? shieldLoneSurrogatesInString(v) : null; if (r?.shielded) shielded = true; return r ? r.text : v; });
-  return shielded ? unshieldLoneSurrogatesInValue(JSON.parse(fn(json)) as T) : JSON.parse(fn(json)) as T;
+  const { json, shielded } = shieldJson(input);
+  return unshieldValue(JSON.parse(fn(json)) as T, shielded);
 };
 
 export interface ChannelBlockSessionPrincipal {
