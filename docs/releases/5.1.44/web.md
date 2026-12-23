@@ -1,0 +1,2 @@
+- **Faster desktop Flow switching for Flows with Memory edit cards.** The desktop sidebar warmup lane now prefetches capped historical Memory base revisions one at a time before you click, and foreground switches reuse any in-flight revision read instead of waiting for a cold round trip.
+- **Updated X connector documentation.** Connector guides across supported languages now document the expanded X Ads API v12 read and write actions available on the X connector.
