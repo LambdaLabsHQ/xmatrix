@@ -43,6 +43,7 @@ import { Face } from "./face";
 import { LIVE_DOING, workElapsed } from "./live-work-mark";
 import { registrationMachineBusy, registrationMachineName } from "./machine-name-presentation";
 import { buildRailAgentQuietMeta, type QuietMetaKind } from "./rail-agent-quiet-meta";
+import { registrationLiveQuotaUsage, resolveInstanceUsageWithRegistration } from "./registration-quota-patch";
 import { OpeningStandbyRow, useCollaboratorLaunches, type OpeningStandby } from "./opening-standby";
 import { useInstanceLiveProgress } from "./use-channel-live";
 import { useInvocationInspector } from "./invocation-inspector-context";
@@ -302,13 +303,18 @@ export const ChannelDetailsAgents = memo(function ChannelDetailsAgents({
     const { registration } = presence;
     const label = formatMember(channel, item.member);
     const { instance } = item;
+    const matchedReg = registration && registrations.find((e) =>
+      e.key.ownerUserId === registration.ownerUserId && e.key.machineId === registration.machineId && e.key.harness === registration.harness,
+    );
+    const effectiveUsage = resolveInstanceUsageWithRegistration(instance.usage, matchedReg?.live, now);
+    const effectiveInstance = effectiveUsage === instance.usage ? instance : { ...instance, usage: effectiveUsage };
     const workItem = workByInstanceId.get(instance.id);
     const owner = space?.members.find((m) => m.userId === registration?.ownerUserId);
     const machineId = instance.machineId ?? registration?.machineId;
     const machineLabel = registrationMachineName(registrations, machineId, registration?.ownerUserId) || "Unnamed machine";
     const displayLabel = instance.channelInstanceId ? `@${label}:${instance.channelInstanceId}` : `@${label}`;
     const mention = instance.channelInstanceId ? displayLabel : undefined;
-    const usageLimit = agentInstanceUsageLimit(presence, instance);
+    const usageLimit = agentInstanceUsageLimit(presence, effectiveInstance, registrationLiveQuotaUsage(matchedReg?.live, now));
     const displayStatus = workItem ? agentWorkDisplayStatus(workItem) : presenceDisplayStatus(instance);
     const waiting = displayStatus === "waiting" ? instance.runtimeState?.waiting : undefined;
     const issue = instance.runtimeState?.issue;
@@ -321,11 +327,11 @@ export const ChannelDetailsAgents = memo(function ChannelDetailsAgents({
       id: item.member, instanceId: instance.id, instanceIds: [instance.id], exactInstanceIds: [instance.id],
       instanceScoped: true, channelId: channel.id, connectedAt: instance.connectedAt, name: label,
       status: displayStatus, activity: presenceStatusLabel(instance), gitBranch: instance.gitBranch,
-      runtimeState: instance.runtimeState, usage: instance.usage,
+      runtimeState: instance.runtimeState, usage: effectiveInstance.usage,
     };
 
     rowActionsRef.current.set(instance.id, {
-      renderChips: (onAfterPrefill) => renderChips({ instance, usageLimit, mention, onAfterPrefill }),
+      renderChips: (onAfterPrefill) => renderChips({ instance: effectiveInstance, usageLimit, mention, onAfterPrefill }),
       onToggleExpand: () => setInspectedId(activeInspectedId === instance.id ? null : instance.id),
       onExpand: () => setInspectedId(instance.id),
       onCollapse: () => setInspectedId(null),
@@ -357,7 +363,7 @@ export const ChannelDetailsAgents = memo(function ChannelDetailsAgents({
       key: item.key,
       props: {
         face: { kind: "agent", name: label, harness: registration?.harness ?? null, id: instance.id },
-        instance,
+        instance: effectiveInstance,
         displayLabel,
         controlLabel: instance.label || displayLabel,
         presenceLabel,
