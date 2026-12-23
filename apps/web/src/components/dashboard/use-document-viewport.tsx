@@ -116,7 +116,7 @@ export function useDocumentViewport(model: ReturnType<typeof useFlowDocument>) {
     timelineUserGestureRef, postPrependWaitForUpwardGestureRef, olderSkeletonHostRef, prependSettlingRef,
     lastOlderRequestAtRef, prependSettleFramesRef, stableFoldKeyRef, openingFillHold, setOpeningFillHold,
     cancelAutoFillPin, cancelPrependSettle, hasTimelineContent, expandedAutoFoldIds, expandAutoFoldGroup,
-    rows, filteredBlockAliases, commentTargetsByBlockId, loadingMemoryTrail, pendingPlacement,
+    rows, filteredBlockAliases, commentTargetsByBlockId, hideMemoryEmbeds, loadingMemoryTrail, pendingPlacement,
     readingAnchor, tailDraftHostRef, virtuosoTailSlotRef, leadingSuppressedTail, editorAboveReplies,
     listRows, rowsAfterEditor, openingFillHoldActive, waitingForPreview, openingDecisionRef,
     initialOpeningAnchor, openingMeasure, setOpeningMeasure, openingMeasureRef, skipTailOpening,
@@ -378,7 +378,7 @@ export function useDocumentViewport(model: ReturnType<typeof useFlowDocument>) {
     sameOpening: (resolvedOpeningMeasure === null || resolvedOpeningMeasure.visitKey === openingVisitKey)
       && (!pendingPlacement || resolvedOpeningMeasure?.memoryPlacementKey === memoryPlacementKey),
     viewportReady: !awaitingViewportMeasure && !holdingForViewportFill && !openingNeedsLocalExpansion && !awaitingCapTailSpacer,
-    layoutPending: holdingOpeningLayout || loadingPageEdits || loadingMemoryTrail || pendingMemoryPages === null,
+    layoutPending: holdingOpeningLayout || loadingPageEdits || loadingMemoryTrail || (!hideMemoryEmbeds && pendingMemoryPages === null),
     alreadyRevealed: openingAlreadyRevealed,
   });
   const retryOpening = useOpeningFrameRecovery({

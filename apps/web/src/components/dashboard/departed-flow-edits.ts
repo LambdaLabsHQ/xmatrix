@@ -17,7 +17,7 @@ import {
   retryPageEdits,
   type VersionedPageEditsResult,
 } from "./page-message-edits-hold";
-import { openingEditIds } from "./channel-opening-context";
+import { openingEditIds, type OpeningChannelContext } from "./channel-opening-context";
 
 export const MAX_HOT_DEPARTED_FLOWS = 6;
 const DEPARTED_EDIT_SETTLE_MS = 150;
@@ -25,12 +25,13 @@ const DEPARTED_EDIT_SETTLE_MS = 150;
 export interface WatchDepartedFlowEditsOptions {
   readonly spaceId?: string | null;
   readonly onSynced?: (channelId: string) => void;
+  readonly openingContext?: OpeningChannelContext;
 }
 
-function openingScope(book: HistoryBook, userId: string, channelId: string) {
+function openingScope(book: HistoryBook, userId: string, channelId: string, openingContext?: OpeningChannelContext) {
   const held = book.get(channelId);
   if (held?.contentRevision === undefined) return;
-  const ids = openingEditIds(held);
+  const ids = openingEditIds(held, openingContext);
   if (!ids.length) return;
   const revision = held.contentRevision;
   return { revision, ids, queryKey: pageEditsQueryKey(userId, channelId, revision, ids) };
@@ -95,7 +96,7 @@ export function watchDepartedFlowEdits(
   options?: WatchDepartedFlowEditsOptions,
 ) {
   if (isMobilePowerClient()) return;
-  const prior = openingScope(book, userId, channelId);
+  const prior = openingScope(book, userId, channelId, options?.openingContext);
   if (!prior) return;
   if (!hasVerifiedOpeningPageEdits(client, userId, channelId, prior.revision, prior.ids)) return;
 
@@ -108,7 +109,7 @@ export function watchDepartedFlowEdits(
   const refresh = () => {
     const access = token();
     if (!access || Date.now() >= until || navigator.onLine === false || isUnderThermalPressure()) return;
-    const scope = openingScope(book, userId, channelId);
+    const scope = openingScope(book, userId, channelId, options?.openingContext);
     if (!scope) return;
     // Agent pushes invalidate the cursor trail as well. Only replace a
     // previously displayed trail, never a complete or in-flight one.
@@ -176,6 +177,7 @@ export function createRecentFlowEditSyncPool(input: {
       previousChannelId: string | null,
       nextChannelId: string | null,
       spaceIdForChannel?: (channelId: string) => string | null | undefined,
+      openingContextForChannel?: (channelId: string) => OpeningChannelContext | undefined,
     ) {
       if (nextChannelId) stopOne(nextChannelId);
       if (!previousChannelId || previousChannelId === nextChannelId) return;
@@ -189,6 +191,7 @@ export function createRecentFlowEditSyncPool(input: {
         {
           spaceId: spaceIdForChannel?.(previousChannelId),
           onSynced: input.onSynced,
+          openingContext: openingContextForChannel?.(previousChannelId),
         },
       );
       if (!stop) return;

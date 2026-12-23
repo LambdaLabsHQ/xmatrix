@@ -39,6 +39,7 @@ import {
   type ChannelMessage,
   type ChannelOpenBundle,
   type ChannelOpenBundlePageSummary,
+  type ChannelSnapshot,
   type PageCursorTrailEntry,
   type PageLink,
   type PageMessageEdit,
@@ -809,8 +810,10 @@ function collectMissingEmbedPageIds(
   userId: string,
   spaceId: string | null | undefined,
   messages: readonly ChannelMessage[],
+  channel?: Pick<ChannelSnapshot, "id" | "metadata"> | null,
+  spaceMetadata?: Record<string, unknown> | null,
 ): string[] {
-  if (!spaceId || isLiveOverviewTimeline(undefined, undefined, messages)) return [];
+  if (!spaceId || isLiveOverviewTimeline(channel, spaceMetadata, messages)) return [];
   const identity = { userId };
   const candidates: string[] = [];
   const cached: string[] = [];
@@ -841,14 +844,16 @@ interface WindowLayoutDepsBaseInput {
   readonly spaceId: string | null | undefined;
   readonly channelId: string;
   readonly messages: readonly ChannelMessage[];
+  readonly channel?: Pick<ChannelSnapshot, "id" | "metadata"> | null;
+  readonly spaceMetadata?: Record<string, unknown> | null;
 }
 
 /** Fast synchronous check: true only if any inline `page:<id>#<block>` embed or owned private connector result is missing from cache. */
 export function hasMissingWindowLayoutDeps(input: WindowLayoutDepsBaseInput): boolean {
-  const { queryClient, userId, spaceId, channelId, messages } = input;
+  const { queryClient, userId, spaceId, channelId, messages, channel, spaceMetadata } = input;
   if (!userId || messages.length === 0) return false;
   if (hasMissingPrivateConnectorResults(queryClient, userId, channelId, messages)) return true;
-  return collectMissingEmbedPageIds(queryClient, userId, spaceId, messages).length > 0;
+  return collectMissingEmbedPageIds(queryClient, userId, spaceId, messages, channel, spaceMetadata).length > 0;
 }
 
 /** Start fallback reads alongside the history window. */
@@ -860,11 +865,11 @@ export async function hydrateMissingWindowLayoutDeps(
     readonly prepending?: boolean;
   },
 ): Promise<void> {
-  const { queryClient, userId, spaceId, channelId, token, messages, signal } = input;
+  const { queryClient, userId, spaceId, channelId, token, messages, signal, channel, spaceMetadata } = input;
   if (!userId || !token || signal?.aborted || messages.length === 0) return;
 
   const identity = { userId };
-  const missingEmbedPageIds = collectMissingEmbedPageIds(queryClient, userId, spaceId, messages);
+  const missingEmbedPageIds = collectMissingEmbedPageIds(queryClient, userId, spaceId, messages, channel, spaceMetadata);
   const needsPrivateResults = hasMissingPrivateConnectorResults(queryClient, userId, channelId, messages);
   if (missingEmbedPageIds.length === 0 && !needsPrivateResults) return;
 

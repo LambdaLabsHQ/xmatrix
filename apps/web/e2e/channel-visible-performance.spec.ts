@@ -484,3 +484,172 @@ test("search prepares missing Memory while its Channel stays outside the sidebar
   await expect(row).not.toBeInViewport();
   expect((await batches()).filter(channelId => channelId === id)).toHaveLength(1);
 });
+
+test("Live Overview paints with links held, skips full-doc/edit reads, and stays a hit when source blocks scroll out", async ({ page }) => {
+  await routeHumanSocket(page);
+  const id = "channel-live-overview-fast";
+  const base = buildChannelRow(E2E_CHANNEL.id, "general", 0, 0, 1);
+  const overview = {
+    ...buildChannelRow(id, "live-overview", 30_000, 59, 5),
+    metadata: { createdBy: "xmatrix-live-overview" },
+  };
+  const pageIds = Array.from({ length: 12 }, (_, i) => `66666666-6666-4666-8666-${String(i).padStart(12, "0")}`);
+  const rows = Array.from({ length: 28 }, (_, i) => ({
+    ...buildSwitchMessages(id, "Latest overview summary.")[i === 27 ? 1 : 0]!,
+    sequence: 32 + i,
+    channelId: id,
+    messageId: `${id}-msg-${i}`,
+    body: i === 27
+      ? `Latest overview summary referencing \`page:${pageIds[0]}#status\`.`
+      : `Overview digest note ${i}`,
+    sentAt: E2E_NOW,
+  }));
+  const history = {
+    channelId: id, hasMore: true, historyHeadSequence: 59, contentAuthority: overview.contentAuthority, messages: rows,
+  };
+  // Hub omits `pageEdits` and `linkedPages` on Live Overview and only sends lightweight `pageSummaries`.
+  const openBundle = {
+    channelId: id,
+    spaceId: E2E_SPACE.id,
+    memoryCursorTrail: [],
+    pageSummaries: Object.fromEntries(pageIds.map((pid, idx) => [pid, {
+      pageId: pid, title: `Overview Page ${idx}`, headRevision: 2, sections: { status: "Status" },
+    }])),
+  };
+  await installWorkspaceStubs(page, { spaces: [E2E_SPACE], channels: [base, overview] });
+  await recordSwitchTiming(page);
+  await fixtureRule(page, { id: "overview-tails", pattern: "**/api/xmatrix/channels/tails", responder: { kind: "static", json: { tails: [] } } });
+  await fixtureRule(page, {
+    id: "general-open", pattern: "**/api/xmatrix/channels/open",
+    responder: { kind: "static", forChannelId: base.id, json: { history: { messages: [], hasMore: false, historyHeadSequence: 0, contentAuthority: base.contentAuthority } } },
+  });
+  await fixtureRule(page, {
+    id: "overview-open", pattern: "**/api/xmatrix/channels/open",
+    responder: { kind: "static", forChannelId: id, json: { history, openBundle } },
+  });
+  await fixtureRule(page, { id: "overview-links", pattern: `**/api/xmatrix/spaces/*/page-links*conversationId=${id}**`, responder: { kind: "deferred", json: { links: [] } } });
+  await fixtureRule(page, { id: "overview-docs", pattern: "**/api/xmatrix/spaces/*/pages/66666666-**", responder: { kind: "deferred", json: {} } });
+  await fixtureRule(page, { id: "overview-edits", pattern: `**/api/xmatrix/channels/${id}/page-edits/query`, responder: { kind: "deferred", json: { edits: [] } } });
+
+  await page.goto("/app/personal-sspaceperso/channels/general-cchannelgen", { waitUntil: "domcontentloaded" });
+  await expect(page.getByText("No messages yet.", { exact: true })).toBeVisible();
+  const row = page.locator(`[data-channel-row-id="${id}"]`);
+  await row.click();
+  // First frame must paint while `page-links`, `page-edits`, and `pages/*` remain completely blocked.
+  await expect(page.locator(`[id="message:${id}-msg-27"]`)).toBeInViewport({ timeout: 2000 });
+  await expect(page.getByText("Overview Page 0 › Status")).toBeVisible();
+  const initialOpens = (await fixtureRequestBodies(page, "overview-open"))
+    .filter((body) => body.beforeMessageId === undefined && body.afterSequence === undefined);
+  expect(initialOpens).toHaveLength(1);
+  expect(await fixtureRequests(page, "overview-links")).toHaveLength(0);
+  expect(await fixtureRequests(page, "overview-docs")).toHaveLength(0);
+  expect(await fixtureRequests(page, "overview-edits")).toHaveLength(0);
+  await expect.poll(() => fixtureRequestBodies(page, "sample-timing")).toEqual([
+    expect.objectContaining({ cache: "miss", visibleMs: expect.any(Number) }),
+  ]);
+
+  // Returning to the Live Overview with all network reads held must paint immediately as a cache hit.
+  await page.locator(`[data-channel-row-id="${base.id}"]`).click();
+  await expect(page.getByText("No messages yet.", { exact: true })).toBeVisible();
+  await deferAllChannelReads(page, id);
+  const elapsed = await switchTime(page, id, `${id}-msg-27`, "Overview digest note 26");
+  console.log("[channel-visible-ms]", JSON.stringify({ kind: "live-overview-hit", elapsed }));
+  expect(elapsed).toBeLessThan(120);
+  expect(await fixtureRequests(page, "overview-docs")).toHaveLength(0);
+  expect(await fixtureRequests(page, "overview-edits")).toHaveLength(0);
+  await expect.poll(() => fixtureRequestBodies(page, "sample-timing")).toEqual([
+    expect.objectContaining({ cache: "miss" }),
+    expect.objectContaining({ cache: "hit", messagesMs: 0 }),
+  ]);
+});
+
+test("normal Flow skips full-page reads for read-only links while preserving manual-link edits authored in this Flow", async ({ page }) => {
+  await routeHumanSocket(page);
+  const id = "channel-manual-and-readonly-links";
+  const base = buildChannelRow(E2E_CHANNEL.id, "general", 0, 0, 1);
+  const target = buildChannelRow(id, "manual-edit-flow", 30_000, 2, 3);
+  const manualPageId = "77777777-7777-4777-8777-000000000001";
+  const readPageIds = Array.from({ length: 8 }, (_, i) => `88888888-8888-4888-8888-${String(i).padStart(12, "0")}`);
+  const manualSliceText = "Manual link updated in this Flow.";
+  const manualDoc = {
+    pageId: manualPageId,
+    spaceId: E2E_SPACE.id,
+    parentPageId: null,
+    title: "Manual Spec",
+    position: "V",
+    accessMode: "open" as const,
+    revision: 2,
+    headRevision: 2,
+    agentSuggestOnly: false,
+    governance: false,
+    publishedAt: null,
+    body: `# Manual Spec\n\n## Status\n\n${manualSliceText}\n`,
+    canEdit: true,
+    updatedAt: E2E_NOW,
+    createdAt: E2E_NOW,
+    revisionInfo: {
+      revision: 2,
+      kind: "edit" as const,
+      basedOnRevision: 1,
+      createdAt: E2E_NOW,
+      authors: [{ kind: "agent" as const, id: "agent:antigravity", label: "antigravity" }],
+      conversationIds: [id],
+    },
+  };
+  const messages = [
+    {
+      channelId: id, messageId: `${id}-m1`, sequence: 1, entityVersion: 1,
+      from: E2E_USER_SENDER, sentAt: E2E_NOW, body: "Please update the manually linked spec.",
+    },
+    {
+      channelId: id, messageId: `${id}-m2`, sequence: 2, entityVersion: 1,
+      from: { kind: "agent" as const, identityId: "agent:antigravity", label: "antigravity", instanceId: "ins-1", channelInstanceId: "1", instanceLabel: "antigravity:1", userId: "e2e-user", email: "" },
+      sentAt: new Date(Date.parse(E2E_NOW) + 1_000).toISOString(),
+      body: `Updated summary alongside \`page:${readPageIds[0]}#status\`.`,
+    },
+  ];
+  const history = { channelId: id, hasMore: false, historyHeadSequence: 2, contentAuthority: target.contentAuthority, messages };
+  const openBundle = {
+    channelId: id,
+    spaceId: E2E_SPACE.id,
+    memoryCursorTrail: [],
+    linkedPages: [
+      { linkId: "link-manual", conversationId: id, pageId: manualPageId, blockId: "status", source: "manual", createdAt: E2E_NOW, lastSeenAt: E2E_NOW },
+      ...readPageIds.map((pid, idx) => ({
+        linkId: `link-read-${idx}`, conversationId: id, pageId: pid, blockId: "status", source: "read", createdAt: E2E_NOW, lastSeenAt: E2E_NOW,
+      })),
+    ],
+    pageSummaries: {
+      [manualPageId]: { pageId: manualPageId, title: "Manual Spec", headRevision: 2, sections: { status: "Status" } },
+      ...Object.fromEntries(readPageIds.map((pid, idx) => [pid, {
+        pageId: pid, title: `Read Page ${idx}`, headRevision: 2, sections: { status: "Status" },
+      }])),
+    },
+    pageEdits: { spaceId: E2E_SPACE.id, messageIds: [`${id}-m2`], edits: [] },
+  };
+  await installWorkspaceStubs(page, { spaces: [E2E_SPACE], channels: [base, target] });
+  await fixtureRule(page, { id: "no-tails", pattern: "**/api/xmatrix/channels/tails", responder: { kind: "static", json: { tails: [] } } });
+  await fixtureRule(page, {
+    id: "base-open", pattern: "**/api/xmatrix/channels/open",
+    responder: { kind: "static", forChannelId: base.id, json: { history: { messages: [], hasMore: false, historyHeadSequence: 0, contentAuthority: base.contentAuthority } } },
+  });
+  await fixtureRule(page, {
+    id: "manual-flow-open", pattern: "**/api/xmatrix/channels/open",
+    responder: { kind: "static", forChannelId: id, json: { history, openBundle } },
+  });
+  await fixtureJson(page, "manual-flow-links", `**/api/xmatrix/spaces/*/page-links*conversationId=${id}**`, {
+    links: openBundle.linkedPages,
+  });
+  // `manual` page document resolves normally; all 8 `read` page documents are held deferred and must NEVER be requested.
+  await fixtureJson(page, "manual-page-doc", `**/api/xmatrix/spaces/*/pages/${manualPageId}**`, { page: manualDoc });
+  await fixtureRule(page, { id: "readonly-page-docs", pattern: "**/api/xmatrix/spaces/*/pages/88888888-**", responder: { kind: "deferred", json: {} } });
+
+  await page.goto("/app/personal-sspaceperso/channels/general-cchannelgen", { waitUntil: "domcontentloaded" });
+  await expect(page.getByText("No messages yet.", { exact: true })).toBeVisible();
+  await page.locator(`[data-channel-row-id="${id}"]`).click();
+  await expect(page.locator(`[id="message:${id}-m2"]`)).toBeInViewport({ timeout: 3000 });
+  await expect(page.getByText(manualSliceText).first()).toBeVisible();
+  await expect(page.getByText("Read Page 0 › Status")).toBeVisible();
+  expect(await fixtureRequests(page, "manual-page-doc")).not.toHaveLength(0);
+  expect(await fixtureRequests(page, "readonly-page-docs")).toHaveLength(0);
+});

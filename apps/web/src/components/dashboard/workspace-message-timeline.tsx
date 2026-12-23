@@ -60,6 +60,7 @@ import {
 } from "./row-frames";
 import {
   adoptTimelineRowHost,
+  estimateOpeningRowsLowerBoundPx,
   TIMELINE_OPENING_ROW_ATTRIBUTE,
   TimelineOpeningTail,
   TimelineRowSlot,
@@ -799,7 +800,11 @@ export const MessageTimeline = memo(function MessageTimeline(props: Parameters<t
                       guaranteedViewportFilled={
                         openingViewportHeightPx > 0 && !pendingPlacement && !loadingPageEdits
                         && ((openingStart === 0 && !canFillOlderDuringOpening)
-                          || openingRows.reduce((sum, row) => sum + (row.autoFold || row.githubSlip || row.isEvent || isFoldOnlyTimelineRow(row) ? 28 : 31), 0) >= openingViewportHeightPx)
+                          || estimateOpeningRowsLowerBoundPx(openingRows.map((row) => ({
+                            body: row.body,
+                            isCompactRow: Boolean(row.autoFold || row.githubSlip || row.isEvent || isFoldOnlyTimelineRow(row)),
+                            ...(row.attachments?.length ? { minAttachmentPx: 140 } : {}),
+                          }))) >= openingViewportHeightPx)
                       }
                       measureKey={openingMeasureKey}
                       header={pendingPlacement?.header ? <><span

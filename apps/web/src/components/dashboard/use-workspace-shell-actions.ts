@@ -139,6 +139,8 @@ const referencedChannelsCache = new WeakMap<
   WeakMap<readonly ChannelSnapshot[], Map<string, ChannelSnapshot[]>>
 >();
 
+const lastReferencedChannelsByMessages = new WeakMap<readonly ChannelMessage[], Map<string, ChannelSnapshot[]>>();
+
 function resolveReferencedChannelsForMessages(
   targetId: string | undefined,
   messages: readonly ChannelMessage[],
@@ -171,7 +173,20 @@ function resolveReferencedChannelsForMessages(
       threadRootChannelId: metadataString(c.metadata, "threadRootChannelId"),
     })),
   );
-  const resolved = indices.length === 0 ? EMPTY_REFERENCED_CHANNELS : indices.map((idx) => allChannels[idx]!);
+  let resolved = indices.length === 0 ? EMPTY_REFERENCED_CHANNELS : indices.map((idx) => allChannels[idx]!);
+  if (resolved.length > 0) {
+    let lastByTarget = lastReferencedChannelsByMessages.get(messages);
+    if (!lastByTarget) {
+      lastByTarget = new Map();
+      lastReferencedChannelsByMessages.set(messages, lastByTarget);
+    }
+    const prev = lastByTarget.get(cacheKey);
+    if (prev && prev.length === resolved.length && prev.every((item, i) => item === resolved[i])) {
+      resolved = prev;
+    } else {
+      lastByTarget.set(cacheKey, resolved);
+    }
+  }
   byTarget.set(cacheKey, resolved);
   return resolved;
 }
