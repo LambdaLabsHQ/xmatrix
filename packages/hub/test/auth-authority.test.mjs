@@ -4,7 +4,13 @@ import { DatabaseSync } from "node:sqlite";
 import test from "node:test";
 import { exportJWK, generateKeyPair } from "jose";
 
+import {
+  ConnectivityBreaker,
+  DatabaseCircuitOpenError,
+  databaseFailureEvidence,
+} from "@xmatrix/db";
 import { ATTEMPT_WINDOW_MS, chargeAttempt } from "../src/auth-attempt-limit.ts";
+import { retryablePostgresFailure } from "../src/postgres-error-classification.ts";
 import {
   AUTH_POSTGRES_TYPES,
   authAuthority,
@@ -154,6 +160,60 @@ test("retryAuthAdapterReads recovers one lost SELECT/53300/slot timeout, never r
   // Callback query keeps original behaviour.
   const cbClient = await adapterPool([]).connect();
   assert.equal(await new Promise((res, rej) => cbClient.query('select "id" from "session"', [], (e) => e ? rej(e) : res("cb"))), "cb");
+
+  // Checkout failures recover once, exhausted SELECTs record structured evidence,
+  // and the shared shard ConnectivityBreaker fails fast / preserves cooldown (HUB-FT).
+  let connectAttempts = 0;
+  const connectRecovered = retryAuthAdapterReads({
+    async connect() {
+      connectAttempts += 1;
+      if (connectAttempts === 1) throw Object.assign(new Error("Egress connection severed outside of Hyperdrive"), { code: "58000" });
+      return { async query() { return { rows: [{ id: "ok" }], rowCount: 1 }; }, release() {} };
+    },
+  }, { shardId: "shard-0" });
+  const recoveredClient = await connectRecovered.connect();
+  assert.deepEqual((await recoveredClient.query('select "id" from "session"')).rows, [{ id: "ok" }]);
+  assert.equal(connectAttempts, 2);
+
+  const e1 = Object.assign(new Error("Egress connection severed outside of Hyperdrive"), { code: "58000" });
+  const e2 = Object.assign(new Error("Egress connection severed outside of Hyperdrive"), { code: "58000" });
+  const evidenced = adapterPool([e1, e2]);
+  const failed = await (await evidenced.connect()).query('select "id" from "session"').catch((e) => e);
+  assert.equal(failed, e2);
+  assert.equal(retryablePostgresFailure(failed), true);
+  assert.deepEqual(
+    databaseFailureEvidence(failed).map((item) => [item.operation, item.shardId, item.statement, item.phase, item.queryName, item.code, item.driverReason]),
+    [
+      ["auth.adapter.read", "shard-0", "single_read", "sql", "auth_adapter_read_v1", "CONNECTION_TERMINATED", "hyperdrive_egress_severed"],
+      ["auth.adapter.read", "shard-0", "single_read", "sql", "auth_adapter_read_v1", "CONNECTION_TERMINATED", "hyperdrive_egress_severed"],
+    ],
+  );
+
+  // Breaker already open fails fast before connecting.
+  const openBreaker = new ConnectivityBreaker("shard-0", () => 1_000);
+  for (let i = 0; i < 5; i += 1) openBreaker.failure("08006", "auth.adapter.read", "auth_adapter_read_v1");
+  let openConnects = 0;
+  const gatedOpen = retryAuthAdapterReads({ async connect() { openConnects += 1; throw new Error("should not connect"); } }, { shardId: "shard-0", connectivityBreaker: openBreaker });
+  const openErr = await gatedOpen.connect().catch((e) => e);
+  assert.ok(openErr instanceof DatabaseCircuitOpenError);
+  assert.equal(openConnects, 0);
+  assert.equal(databaseFailureEvidence(openErr)[0]?.code, "DATABASE_CIRCUIT_OPEN");
+
+  // Attempt 1 trips breaker -> attempt 2 refused fast, preserving first error + cooldown.
+  const trippingBreaker = new ConnectivityBreaker("shard-0", () => 1_000);
+  for (let i = 0; i < 4; i += 1) trippingBreaker.failure("08006", "auth.adapter.read", "auth_adapter_read_v1");
+  const tripErr = Object.assign(new Error("Egress connection severed outside of Hyperdrive"), { code: "58000" });
+  let tripConnects = 0;
+  const gatedTrip = retryAuthAdapterReads({
+    async connect() {
+      tripConnects += 1;
+      return { async query() { throw tripErr; }, release() {} };
+    },
+  }, { shardId: "shard-0", connectivityBreaker: trippingBreaker });
+  const tripCaught = await (await gatedTrip.connect()).query('select "id" from "session"').catch((e) => e);
+  assert.equal(tripCaught, tripErr);
+  assert.equal(tripConnects, 1);
+  assert.deepEqual(databaseFailureEvidence(tripCaught).map((i) => i.code), ["CONNECTION_TERMINATED", "DATABASE_CIRCUIT_OPEN"]);
 });
 
 test("D1 auth shadow outbox captures all 8 tables and write fence blocks insert/update/delete after cutover", () => {
@@ -232,6 +292,76 @@ test("JWKS cache isolates bindings, avoids coalescing unsettled reads, and skips
   await assert.rejects(getBetterAuthPublicKey(sBad.env, "bad"), SyntaxError);
   await assert.rejects(getBetterAuthPublicKey(sBad.env, "bad"), SyntaxError);
   assert.equal(sBad.reads(), 2);
+
+  // Stale-on-outage grace (HUB-FS): serves cached key during transient PG outage,
+  // backs off 15s, refreshes on recovery, evicts immediately on null, and fails closed
+  // on non-retryable errors or after 60m grace expires.
+  let now = 1_000_000;
+  let mode = "ok";
+  let graceReads = 0;
+  const keyA = await jwk();
+  const keyB = await jwk();
+  const graceEnv = {
+    AUTH_DB: {
+      prepare: () => ({
+        bind: (kid) => ({
+          first: async () => {
+            graceReads += 1;
+            if (mode === "outage") throw Object.assign(new Error("connection failure"), { code: "08006" });
+            if (mode === "sql_defect") throw Object.assign(new Error("relation missing"), { code: "42P01" });
+            if (mode === "missing") return null;
+            return { id: kid, publicKey: mode === "rotated" ? keyB : keyA };
+          },
+        }),
+      }),
+    },
+  };
+  const originalWarn = console.warn;
+  const warns = [];
+  console.warn = (...args) => warns.push(args);
+  try {
+    const initial = await getBetterAuthPublicKey(graceEnv, "kid-grace", { now: () => now });
+    assert.ok(initial);
+    assert.equal(graceReads, 1);
+
+    // After 5m TTL expires, transient outage serves cached key and backs off for 15s.
+    now += 5 * 60_000 + 1;
+    mode = "outage";
+    assert.equal(await getBetterAuthPublicKey(graceEnv, "kid-grace", { now: () => now }), initial);
+    assert.equal(graceReads, 2);
+    assert.equal(warns.length, 1);
+
+    now += 10_000;
+    assert.equal(await getBetterAuthPublicKey(graceEnv, "kid-grace", { now: () => now }), initial);
+    assert.equal(graceReads, 2);
+
+    // After 15s backoff, DB recovery refreshes the key cleanly.
+    now += 6_000;
+    mode = "rotated";
+    const refreshed = await getBetterAuthPublicKey(graceEnv, "kid-grace", { now: () => now });
+    assert.ok(refreshed && refreshed !== initial);
+    assert.equal(graceReads, 3);
+
+    // Non-retryable SQL defect propagates fail-closed even within stale grace.
+    now += 5 * 60_000 + 1;
+    mode = "sql_defect";
+    await assert.rejects(getBetterAuthPublicKey(graceEnv, "kid-grace", { now: () => now }), { code: "42P01" });
+
+    // Answered null evicts stale key immediately (rotation/revocation).
+    mode = "missing";
+    assert.equal(await getBetterAuthPublicKey(graceEnv, "kid-grace", { now: () => now }), null);
+    mode = "outage";
+    await assert.rejects(getBetterAuthPublicKey(graceEnv, "kid-grace", { now: () => now }), { code: "08006" });
+
+    // Past 60m stale grace, transient outage fails closed.
+    mode = "ok";
+    assert.ok(await getBetterAuthPublicKey(graceEnv, "kid-grace", { now: () => now }));
+    now += 60 * 60_000 + 1;
+    mode = "outage";
+    await assert.rejects(getBetterAuthPublicKey(graceEnv, "kid-grace", { now: () => now }), { code: "08006" });
+  } finally {
+    console.warn = originalWarn;
+  }
 });
 
 test("attempt limits (with property checks), cookie domains, error/lifecycle policies, observability, device redemption, and helper URLs", async (t) => {

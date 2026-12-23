@@ -1,8 +1,10 @@
 import assert from "node:assert/strict";
 import test from "node:test";
+import { Pool } from "pg";
 import { ConnectivityBreaker, createAuthorityDatabase } from "@xmatrix/db";
 import { sendErrorReports } from "@xmatrix/protocol/error-reporting";
 import { retryPool } from "../../db/test/retry-pool.fixture.mjs";
+import { createAuth } from "../src/better-auth.ts";
 import { transientFailure } from "../src/error-contract.ts";
 import { requestFailure } from "../src/index-shared.ts";
 import { postgresRetryAfterSeconds, postgresTransactionConflict, retryablePostgresFailure } from "../src/postgres-error-classification.ts";
@@ -236,4 +238,72 @@ test("stalled single-read wait diagnostics survive truncation and distinguish mi
   });
   assert.equal(sentryEventMetadata({ context: capEv.extra }).filter((l) => /^Database read wait [12]: capacity$/u.test(l)).length, 2);
   assert.doesNotMatch(JSON.stringify(capEv.extra), /private|xmatrix-read/u);
+});
+
+test("Better Auth /get-session converts exhausted Hyperdrive egress outages into retryable 503 with structured DB evidence instead of console.error (HUB-FT)", async (t) => {
+  const envelopes = captureErrorReports(t);
+  t.mock.method(console, "warn", () => {});
+  const errMock = t.mock.method(console, "error", () => {});
+
+  const makeEnv = (shardId) => ({
+    AUTH_AUTHORITY: "postgres",
+    RELAY_POSTGRES: { connectionString: "postgres://fixture@127.0.0.1:1/xmatrix" },
+    RELAY_POSTGRES_SHARD_ID: shardId,
+    BETTER_AUTH_SECRET: "isolated-hub-ft-test-secret-not-production",
+    APP_URL: "https://app.hubft.test",
+    HUB_URL: "https://hub.hubft.test",
+  });
+
+  // 1) Exhausted Hyperdrive egress sever on Better Auth findSession -> 503 + structured Sentry event, zero console.error.
+  let queryCalls = 0;
+  t.mock.method(Pool.prototype, "connect", async function () {
+    return {
+      async query() {
+        queryCalls += 1;
+        throw Object.assign(new Error("Egress connection severed outside of Hyperdrive"), { code: "58000" });
+      },
+      release() {},
+    };
+  });
+  t.mock.method(Pool.prototype, "end", async function () {});
+
+  const env = makeEnv("shard-hub-ft-outage");
+  const auth = createAuth(env);
+  const res = await auth.handler(new Request("https://hub.hubft.test/api/auth/get-session", {
+    headers: { authorization: "Bearer synthetic-session-token" },
+  }));
+  assert.equal(res.status, 503);
+  assert.equal(res.headers.get("retry-after"), "2");
+  assert.deepEqual(await res.json(), {
+    error: "xMatrix is briefly unavailable; try again",
+    code: "postgres_unavailable",
+    retryable: true,
+  });
+  assert.equal(queryCalls, 2);
+  assert.equal(errMock.mock.callCount(), 0);
+  await sendErrorReports();
+  const ev = exceptionEvents(envelopes).at(-1);
+  assert.equal(ev.tags.operation, "postgres.unavailable");
+  const md = sentryEventMetadata({ context: ev.extra });
+  assert.equal(md.filter((l) => l.startsWith("Database failure ")).length, 2);
+  assert.ok(md.some((l) => l.includes("auth.adapter.read") && l.includes("CONNECTION_TERMINATED")));
+  assert.ok(md.some((l) => l.includes("hyperdrive_egress_severed")));
+
+  // 2) Non-retryable SQL defect (42P01) is NOT masked as a 503 outage.
+  t.mock.restoreAll();
+  t.mock.method(console, "warn", () => {});
+  const defectErrMock = t.mock.method(console, "error", () => {});
+  t.mock.method(Pool.prototype, "connect", async function () {
+    return {
+      async query() { throw Object.assign(new Error('relation "control.auth_sessions" does not exist'), { code: "42P01" }); },
+      release() {},
+    };
+  });
+  t.mock.method(Pool.prototype, "end", async function () {});
+
+  const defectRes = await createAuth(makeEnv("shard-hub-ft-defect")).handler(new Request("https://hub.hubft.test/api/auth/get-session", {
+    headers: { authorization: "Bearer synthetic-session-token" },
+  }));
+  assert.equal(defectRes.status, 500);
+  assert.ok(defectErrMock.mock.callCount() >= 1);
 });
