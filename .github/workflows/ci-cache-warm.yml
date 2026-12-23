@@ -302,7 +302,9 @@ jobs:
         if: success() && steps.rust-kache.outputs.rust-toolchain-cache-hit != 'true'
         uses: actions/cache/save@v6
         with:
-          path: ~/.rustup/toolchains/1.96.0-*
+          path: |
+            ~/.rustup/toolchains/1.96.0-*
+            ~/.local/accelerator-ci/kache/v2.5.1
           key: ${{ steps.rust-kache.outputs.rust-toolchain-cache-key }}
 
   # Keeps `beta`'s `turbo-Linux-hub-*`, `hub-typecheck-cache-*`, `pg17-seeded-*`,
