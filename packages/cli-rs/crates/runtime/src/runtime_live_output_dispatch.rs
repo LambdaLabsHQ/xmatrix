@@ -603,6 +603,7 @@ pub(crate) fn observe_trace(
         }
         "turn_completed" | "turn_interrupted" | "turn_cancelled" | "turn_failed" => {
             crate::runtime_first_doc_gate::disarm_turn(channel_id);
+            crate::runtime_wake_metrics::flush_bare_local_chars();
             let (ends, summary) = report(relay, channel_id, Reporter::turn_ended_with_summary);
             set_default_reply_anchor(Some(channel_id), None);
             let human_turn = take_human_turn(channel_id);
