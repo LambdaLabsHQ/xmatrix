@@ -20,7 +20,7 @@ import { failureResponse, transientFailure } from "./error-contract";
 import { mintHandleForNewAccount } from "./human-handle-mint";
 import { shieldJson, shieldText, unshieldValue } from "./mbt-json";
 import { mcpOAuthPlugins } from "./mcp-oauth";
-import { oauthStateDiagnostic } from "./oauth-state-diagnostic";
+import { logBetterAuthConsole, oauthStateDiagnostic } from "./oauth-state-diagnostic";
 import { postgresTransactionConflict, retryablePostgresFailure } from "./postgres-error-classification";
 import { TWO_FACTOR_REQUIRED, twoFactorPlugins } from "./two-factor";
 import type { Env } from "./types";
@@ -141,9 +141,7 @@ function createAuthWithDatabase(
         stateDiagnostic.logger.log(level, message, ...args);
         return;
       }
-      if (level === "error") console.error(message, ...args);
-      else if (level === "warn") console.warn(message, ...args);
-      else console.log(message, ...args);
+      logBetterAuthConsole(level, message, ...args);
     },
   };
   return betterAuth({

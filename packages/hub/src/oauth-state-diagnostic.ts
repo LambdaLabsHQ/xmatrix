@@ -5,6 +5,12 @@ import { reportError } from "@xmatrix/protocol/error-reporting";
 const COOKIE_RESULTS = ["missing", "invalid", "different", "matching", "unavailable"] as const;
 type CookieResult = typeof COOKIE_RESULTS[number];
 
+export function logBetterAuthConsole(level: string, message: string, ...args: unknown[]): void {
+  if (level === "error") console.error(message, ...args);
+  else if (level === "warn") console.warn(message, ...args);
+  else console.log(message, ...args);
+}
+
 /** One instance per HTTP request; never retain state, cookie values or caller identities. */
 export function oauthStateDiagnostic(): { plugin: BetterAuthPlugin; logger: NonNullable<BetterAuthOptions["logger"]> } {
   let evidence: Record<string, string> | undefined;
@@ -63,9 +69,7 @@ export function oauthStateDiagnostic(): { plugin: BetterAuthPlugin; logger: NonN
           return;
         }
       }
-      if (level === "error") console.error(message, ...args);
-      else if (level === "warn") console.warn(message, ...args);
-      else console.log(message, ...args);
+      logBetterAuthConsole(level, message, ...args);
     } },
   };
 }
