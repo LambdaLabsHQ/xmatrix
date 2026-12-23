@@ -1,7 +1,7 @@
 /* eslint-disable no-restricted-properties -- inlined pre-bundle <head> bootstrap cannot import api-client (~716 KB). */
 import { getDesktopBridge } from "@/lib/desktop/bridge";
 import { extensionEmbedParent } from "@/lib/extension-embed-origins";
-import { HUB_READ_HOP_TIMEOUT_MS, type StartupRead } from "@/lib/query/read-hop";
+import { HUB_READ_TOTAL_MS, readStallTimer, type StartupRead } from "@/lib/query/read-hop";
 import { sharesAuthSite } from "@/lib/shares-auth-site";
 import { readScopedStorage } from "@/lib/user-space-local-state";
 
@@ -80,11 +80,18 @@ function extractDeepLinkedChannelId(pathname: string): string | null {
 // response can then wait in its slot even if booting React takes longer.
 function startWorkspaceRead(url: string, init: RequestInit): StartupRead {
   const controller = new AbortController();
-  const signal = AbortSignal.any([controller.signal, AbortSignal.timeout(HUB_READ_HOP_TIMEOUT_MS)]);
-  const promise = window.fetch(url, { ...init, signal }).then(async response =>
-    response.ok && response.body ? new Response(await response.arrayBuffer(), response) : response);
+  const signal = AbortSignal.any([controller.signal, AbortSignal.timeout(HUB_READ_TOTAL_MS)]);
+  const { clear, finish } = readStallTimer(controller, signal);
+  const promise = window.fetch(url, { ...init, signal }).then(finish).finally(clear);
   void promise.catch(() => undefined);
   return { controller, promise };
+}
+
+function keepSlot(key: string, entry: object, ttl = WORKSPACE_SLOT_TTL_MS): void {
+  Reflect.set(window, key, entry);
+  window.setTimeout(() => {
+    if (Reflect.get(window, key) === entry) Reflect.deleteProperty(window, key);
+  }, ttl);
 }
 
 function startPreReactWorkspacePrefetch(token: string, userId: string): void {
@@ -98,10 +105,7 @@ function startPreReactWorkspacePrefetch(token: string, userId: string): void {
       priority: "high",
     };
     const entry = { url, token, ...startWorkspaceRead(url, init) };
-    Reflect.set(window, CATALOG_SLOT, entry);
-    window.setTimeout(() => {
-      if (Reflect.get(window, CATALOG_SLOT) === entry) Reflect.deleteProperty(window, CATALOG_SLOT);
-    }, WORKSPACE_SLOT_TTL_MS);
+    keepSlot(CATALOG_SLOT, entry);
   }
 
   const channelId = extractDeepLinkedChannelId(window.location.pathname);
@@ -118,10 +122,7 @@ function startPreReactWorkspacePrefetch(token: string, userId: string): void {
       priority: "high",
     };
     const entry = { channelId, token, limit: INITIAL_OPEN_HISTORY_LIMIT, ...startWorkspaceRead(CHANNEL_OPEN_PATH, openInit) };
-    Reflect.set(window, CHANNEL_OPEN_SLOT, entry);
-    window.setTimeout(() => {
-      if (Reflect.get(window, CHANNEL_OPEN_SLOT) === entry) Reflect.deleteProperty(window, CHANNEL_OPEN_SLOT);
-    }, WORKSPACE_SLOT_TTL_MS);
+    keepSlot(CHANNEL_OPEN_SLOT, entry);
   }
 }
 
@@ -173,11 +174,8 @@ if (
         cache: "no-store",
         signal: AbortSignal.timeout(SESSION_TIMEOUT_MS),
       });
-      Reflect.set(window, SESSION_SLOT, promise);
+      keepSlot(SESSION_SLOT, promise, SESSION_TIMEOUT_MS);
       void promise.then(handleNativeSessionPrefetch).catch(() => undefined);
-      window.setTimeout(() => {
-        if (Reflect.get(window, SESSION_SLOT) === promise) Reflect.deleteProperty(window, SESSION_SLOT);
-      }, SESSION_TIMEOUT_MS);
     }
   } else if (!isSiteOnlyOrigin(window.location.origin) && !Reflect.get(window, BROWSER_SESSION_SLOT)) {
     const url = resolveBrowserSessionUrl();
@@ -187,10 +185,7 @@ if (
       signal: AbortSignal.timeout(SESSION_TIMEOUT_MS),
     });
     const entry: BrowserSessionPrefetchEntry = { url, promise };
-    Reflect.set(window, BROWSER_SESSION_SLOT, entry);
+    keepSlot(BROWSER_SESSION_SLOT, entry, SESSION_TIMEOUT_MS);
     void promise.then((res) => handleBrowserSessionPrefetch(res, entry)).catch(() => undefined);
-    window.setTimeout(() => {
-      if (Reflect.get(window, BROWSER_SESSION_SLOT) === entry) Reflect.deleteProperty(window, BROWSER_SESSION_SLOT);
-    }, SESSION_TIMEOUT_MS);
   }
 }

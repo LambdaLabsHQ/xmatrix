@@ -499,6 +499,73 @@ test("hub-transport-policy Cartesian laws and fetchWithHubTransport execution-tr
   };
   assert.deepEqual(await runRead(true), { seen: ["edge", "direct"], body: { via: "direct" } });
   assert.deepEqual(await runRead(false), { seen: ["direct"], body: { via: "direct" } });
+
+  // Active streaming body renews the per-hop inactivity timer instead of aborting healthy large responses;
+  // stalling mid-stream after an initial chunk still aborts and fails over.
+  const runOpenStream = (handler, readHopTimeoutMs, signal) =>
+    fetchWithHubTransport(
+      handler,
+      "/api/xmatrix/channels/open",
+      { method: "POST", headers: { Authorization: `Bearer ${activeToken}` }, body: "{}", signal },
+      undefined,
+      { readHopTimeoutMs },
+    );
+  const edgeStreamResponse = (body) =>
+    new Response(body, {
+      status: 200,
+      headers: { "content-type": "application/json", "x-xmatrix-edge-hub-proxy": "1" },
+    });
+
+  await admitBrowser(t);
+  t.mock.timers.enable({ apis: ["setTimeout"] });
+  const startStream = (signal, webOnly = false) => {
+    const targets = [];
+    let stream;
+    let cancelled = false;
+    const result = runOpenStream(async (u) => {
+      const hop = classify(String(u));
+      targets.push(hop);
+      if (webOnly && hop !== "web") throw new TypeError("offline");
+      if (!webOnly && hop !== "edge") return Response.json({ recoveredFrom: hop });
+      return edgeStreamResponse(new ReadableStream({
+        start(controller) { stream = controller; },
+        cancel() { cancelled = true; },
+      }));
+    }, 3500, signal);
+    return {
+      result, targets, cancelled: () => cancelled,
+      async chunk(text) {
+        await new Promise(setImmediate);
+        t.mock.timers.tick(2000);
+        stream.enqueue(new TextEncoder().encode(text));
+        await new Promise(setImmediate);
+      },
+      close: () => stream.close(),
+    };
+  };
+  for (const webOnly of [false, true]) {
+    const active = startStream(undefined, webOnly);
+    await active.chunk('{"ok":');
+    await active.chunk('true}');
+    active.close();
+    assert.deepEqual(await (await active.result).json(), { ok: true });
+    assert.deepEqual(active.targets, webOnly ? ["edge", "direct", "web"] : ["edge"]);
+  }
+  const caller = new AbortController();
+  const stopped = startStream(caller.signal);
+  await stopped.chunk("partial");
+  caller.abort();
+  await assert.rejects(stopped.result, { name: "AbortError" });
+  assert.deepEqual(stopped.targets, ["edge"]);
+  assert.ok(stopped.cancelled());
+
+  const stalledStream = startStream();
+  await stalledStream.chunk("partial");
+  await stalledStream.chunk(""); // An empty chunk cannot renew the timer.
+  t.mock.timers.tick(1500);
+  assert.deepEqual(await (await stalledStream.result).json(), { recoveredFrom: "direct" });
+  assert.deepEqual(stalledStream.targets, ["edge", "direct"]);
+  assert.ok(stalledStream.cancelled());
 });
 
 test("query-runtime bounds idle Flow layout, rotates queryMountKey, retries drops, and isolates aborts", async (t) => {

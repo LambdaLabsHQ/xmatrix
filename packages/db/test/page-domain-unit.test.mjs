@@ -377,7 +377,7 @@ test("readBundlePagesInTx batches head docs, historical block revisions, auto-di
   const tx = {
     async query(q) {
       queries.push(q);
-      assert.equal(q.name, "page_bundle_pages_batch_read_v1");
+      assert.equal(q.name, "page_bundle_pages_batch_read_v2");
       const [, ids, revs, isBlocks, isHead, isExplicit, isAlwaysPrev, autoDiffConv] = q.values;
       const headInFlow = new Map();
       ids.forEach((id, i) => {
@@ -421,7 +421,7 @@ test("readBundlePagesInTx batches head docs, historical block revisions, auto-di
     alwaysPrevRevisionPageIds: new Set(["pg-blocks"]), autoDiffConversationId: "ch-1", maxRevisions: 24,
     summaryOf: makeSummary, revisionInfoOf: makeRevInfo,
   });
-  assert.deepEqual(queries.map((q) => q.name), ["page_bundle_pages_batch_read_v1"]);
+  assert.deepEqual(queries.map((q) => q.name), ["page_bundle_pages_batch_read_v2"]);
   assert.equal(result.pageDocuments["pg-blocks"]?.body, "# Release Handbook\n\nStatus v3\n");
   assert.equal(result.pageDocuments["pg-legacy"]?.body, "# Spec\n\nCurrent");
   assert.equal(result.pageDocuments["pg-restricted"], undefined);
@@ -457,7 +457,7 @@ test("open bundle target planning, edits+pages execution, cursor trail candidate
   ]);
   const batchTx = {
     async query(q) {
-      assert.equal(q.name, "page_bundle_pages_batch_read_v1");
+      assert.equal(q.name, "page_bundle_pages_batch_read_v2");
       return [{
         revisions_json: q.values[1].map((pageId, idx) => ({
           page_id: pageId, revision: Number(q.values[2][idx]), kind: "edit", body: `Body ${pageId}@${q.values[2][idx]}`,
