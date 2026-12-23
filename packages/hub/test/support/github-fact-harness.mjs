@@ -69,12 +69,20 @@ export function createInMemoryGitHubFactStore({ wokenLiveInstanceIds = [], onUpd
       runtimeJsonRequest: (_url, payload) => payload,
     },
   };
-  const load = name => loadCommonJsSourceModule(new URL("../../src/" + name + ".ts", import.meta.url),
-    id => dependencies[id] ?? {});
+  const resolveDep = id => dependencies[id] ?? {};
   const ready = (async () => {
-    dependencies["./unified-block-wake"] = await load("unified-block-wake");
-    const messages = dependencies["./channel-messages"] = await load("channel-messages");
-    const product = await load("product-message-append");
+    dependencies["./unified-block-wake"] = await loadCommonJsSourceModule(
+      new URL("../../src/unified-block-wake.ts", import.meta.url),
+      resolveDep,
+    );
+    const messages = dependencies["./channel-messages"] = await loadCommonJsSourceModule(
+      new URL("../../src/channel-messages.ts", import.meta.url),
+      resolveDep,
+    );
+    const product = await loadCommonJsSourceModule(
+      new URL("../../src/product-message-append.ts", import.meta.url),
+      resolveDep,
+    );
     return { ...messages, ...product };
   })();
   const upsertFact = async (env, input) => {

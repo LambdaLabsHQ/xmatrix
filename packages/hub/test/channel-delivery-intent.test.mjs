@@ -1,8 +1,6 @@
 import assert from "node:assert/strict";
 import fs from "node:fs";
-import path from "node:path";
 import { test } from "node:test";
-import { fileURLToPath } from "node:url";
 import { renderAgentTurnMessage } from "../src/agent-turn-message.ts";
 import { connectorMessageWakeTarget } from "../src/connector-message-delivery.ts";
 import { serializedAgentsFromPresence } from "../src/live-agent-instance-read.ts";
@@ -18,9 +16,6 @@ import {
 } from "../src/runtime-transport/channel-message-frame.ts";
 import { humanChannelDeliveryFrame } from "../src/runtime-transport/human-port.ts";
 
-const hubDir = path.dirname(path.dirname(fileURLToPath(import.meta.url)));
-const protocolDir = path.join(path.dirname(hubDir), "protocol", "src");
-const protocolSource = (f) => fs.readFileSync(path.join(protocolDir, f), "utf8");
 const declaredFields = (src, decl) => {
   const start = src.indexOf(decl);
   assert.ok(start >= 0, decl);
@@ -125,8 +120,13 @@ test("channel delivery intent, interrupt, and steer rules across mentions, prove
 
 test("single ChannelMessage shape contract, live delivery parser bounds, and presence batching", async () => {
   // 1) Protocol single-shape guardrails & field completeness.
-  const MESSAGE_FIELDS = new Set(declaredFields(protocolSource("channel-message.ts"), "export interface ChannelMessage {"));
-  const authority = protocolSource("authority.ts"), human = protocolSource(path.join("connections", "human.ts")), agent = protocolSource(path.join("connections", "agent-instance.ts"));
+  const MESSAGE_FIELDS = new Set(declaredFields(
+    fs.readFileSync(new URL("../../protocol/src/channel-message.ts", import.meta.url), "utf8"),
+    "export interface ChannelMessage {",
+  ));
+  const authority = fs.readFileSync(new URL("../../protocol/src/authority.ts", import.meta.url), "utf8");
+  const human = fs.readFileSync(new URL("../../protocol/src/connections/human.ts", import.meta.url), "utf8");
+  const agent = fs.readFileSync(new URL("../../protocol/src/connections/agent-instance.ts", import.meta.url), "utf8");
   assert.equal(authority.includes("interface ChannelHistoryEntry"), false);
   for (const src of [human, agent, authority]) assert.equal(/extends ChannelMessage\b/u.test(src), false);
   assert.match(human, /type: "channel_message_received";\s*\n\s*message: ChannelMessage;/u);
