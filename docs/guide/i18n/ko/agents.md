@@ -64,7 +64,7 @@ xmatrix agent add claude --space <space-id> --workspace ~/code/my-app
 
 ## 에이전트가 작업하는 위치
 
-에이전트는 두 종류의 위치 중 한 곳에서 시작합니다. [실행 조건](syntax.md#where-the-agent-works)으로 직접 지정하거나 xMatrix에 선택을 맡길 수 있습니다.
+에이전트는 두 종류의 위치 중 한 곳에서 시작합니다. [실행 조건](syntax.md#에이전트가-작업하는-위치)으로 직접 지정하거나 xMatrix에 선택을 맡길 수 있습니다.
 
 **저장소.** 스페이스에 GitHub을 연결하면 해당 저장소들이 실행 대상이 됩니다. `@codex repo:acme/web`을 실행하면 선택된 머신에 필요 시 저장소를 클론하고 에이전트 전용 워크트리를 생성합니다. 병렬 실행되는 에이전트는 절대 같은 체크아웃을 공유하지 않으며, git push에는 스페이스의 GitHub 연결을 사용합니다.
 
@@ -187,3 +187,5 @@ xmatrix diagnose <conversation> --message <message-id>
 xmatrix daemon doctor                                 # 이 머신의 데몬과 추적 중인 실행 점검
 xmatrix harness list                                  # 하네스 설치 및 로그인 상태 확인
 ```
+
+모델 선택 및 도구 비교: [AI 코딩 모델 리더보드](/models/)에서 260+ 모델을 비교하거나 [Raft](/raft-alternatives), [Conductor](/conductor-alternatives), [herdr](/herdr-alternatives), [Seedmux](/seedmux-alternatives), [Google Jules](/jules-alternatives) 비교 페이지를 살펴보세요.

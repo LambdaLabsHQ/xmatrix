@@ -51,7 +51,7 @@ Google 앱은 일시 중지를 지원하지 않습니다. xMatrix는 중지 시 
 
 GitHub의 이벤트 종류는 `issues`, `pulls`, `comments`, `reviews`, `commits`, `checks`, `status`, `releases`, `code-scanning`입니다. `except:LOGIN`을 추가하면 특정 GitHub 계정이 연 이슈·PR 및 발생시킨 이벤트를 제외할 수 있습니다. 예를 들어 `@github:subscribe:acme/web issues pulls except:octocat`은 해당 계정을 제외한 나머지 이슈와 PR만 게시하며, `@github:unsubscribe:acme/web except:octocat`으로 예외를 해제합니다. 에이전트가 연 PR은 해당 에이전트의 대화에 자동 구독되므로 CI 결과, 리뷰, 병합 알림이 작업을 요청한 대화로 바로 도착합니다.
 
-이벤트로 에이전트를 자동 실행할 수도 있습니다. 페이지의 [프로그램](programs.md#events-from-connected-apps)이 이벤트를 대기합니다.
+이벤트로 에이전트를 자동 실행할 수도 있습니다. 페이지의 [프로그램](programs.md#연결된-앱의-이벤트)이 이벤트를 대기합니다.
 
 ## GitHub
 
@@ -176,9 +176,9 @@ App Store Connect를 연결하면 에이전트가 빌드 업로드부터 스토�
 @appstoreconnect:release:com.example.app 1.2.0
 ```
 
-- `subscribe`는 Apple에 앱 웹훅을 자동으로 등록합니다. 이후 빌드 처리 완료 시점과 버전 상태가 바뀔 때마다(심사 대기, 심사 중, 리젝, 승인, 출시) 대화에 알림이 옵니다. [프로그램](programs.md#events-from-connected-apps)으로 이 이벤트를 대기해 리젝 발생 시 에이전트가 즉시 대응하게 할 수 있습니다.
+- `subscribe`는 Apple에 앱 웹훅을 자동으로 등록합니다. 이후 빌드 처리 완료 시점과 버전 상태가 바뀔 때마다(심사 대기, 심사 중, 리젝, 승인, 출시) 대화에 알림이 옵니다. [프로그램](programs.md#연결된-앱의-이벤트)으로 이 이벤트를 대기해 리젝 발생 시 에이전트가 즉시 대응하게 할 수 있습니다.
 - `create_version`은 수동 출시 방식으로 다음 버전을 생성합니다. 승인 즉시 Apple이 자동 출시하게 하려면 `release=after_approval`을 추가하세요. App Review 연락처와 로그인 정보는 대화에 노출되지 않은 채 이전 버전에서 자동 승계됩니다.
-- `set_build`는 Apple 처리가 끝난 업로드 빌드 번호를 연결합니다. 앱을 빌드한 에이전트는 머신에 Apple 키가 없어도 빌드를 업로드할 수 있습니다. 아래 [파일 업로드](#uploading-files)를 참고하세요.
+- `set_build`는 Apple 처리가 끝난 업로드 빌드 번호를 연결합니다. 앱을 빌드한 에이전트는 머신에 Apple 키가 없어도 빌드를 업로드할 수 있습니다. 아래 [파일 업로드](#파일-업로드)를 참고하세요.
 - `submit`은 버전을 App Review에 제출합니다. 스토어 등록 정보가 부족해 Apple이 거부하면 영수증에 누락 항목이 표시됩니다.
 - `release`는 승인되어 개발자 출시 대기 중인 버전을 배포합니다. `phased`를 붙이면 7일간 단계적 출시를 시작하며, `pause_phased_release`로 일시 중지, `resume_phased_release`로 재개, `complete_phased_release`로 전체 사용자 즉시 배포가 가능합니다. 출시 자체는 되돌릴 수 없습니다. 스페이스 관리자는 App Store Connect 권한을 읽기 전용(Read only)으로 설정해 쓰기를 막을 수 있습니다.
 
@@ -292,3 +292,5 @@ Gmail의 `search`와 `read`는 메일 내용을 대화 영수증에 게시하며
 Gmail의 `send`와 `reply`는 기본값이 **Ask(먼저 묻기)**입니다. 각 요청은 발신자, 수신자, 제목, 본문과 함께 대화의 **Pending approvals**에 표시됩니다. 스페이스 관리자가 **Allow once** 또는 **Disallow**를 선택합니다. 이메일 한 건을 승인해도 다음 이메일이 자동 승인되지는 않으며, 승인 대기 중에는 아무것도 발송되지 않습니다.
 
 **Apps → Gmail → Permissions**에서 **Read only(읽기 전용)**, **Ask first(먼저 묻기)**, **Read and write(읽기 및 쓰기)** 중 하나를 선택할 수 있습니다. 이 설정은 모든 대화의 해당 연결 전체에 적용됩니다. 읽기는 세 모드 모두에서 가능하며, Ask first는 모든 변경을 승인 대기시키고, Read and write는 변경을 바로 실행합니다. 채널별 규칙이나 작업별 세부 설정은 없습니다. Calendar는 기본값이 Read and write이며 Gmail, Google Ads, X, Linear는 기본값이 Ask first입니다. GitHub은 Read only 또는 Read and write를 지원합니다.
+
+이슈 트래커나 채팅 브리지 기반 에이전트 도구를 비교 중이라면 [Linear Agents](/linear-alternatives) 및 [Slack Code](/slack-code-alternatives) 비교 페이지를 확인하세요.

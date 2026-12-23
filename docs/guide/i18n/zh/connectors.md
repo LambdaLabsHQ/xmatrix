@@ -292,3 +292,5 @@ Gmail 的搜索与读取会把邮件内容写入对话回执，且执行历史�
 Gmail 的发送与回复默认采用 **先询问（Ask）** 模式。每次请求都会进入对话的 **待审批（Pending approvals）**，清晰展示发件人、收件人、主题与正文，由 Space 管理员选择 **仅允许本次（Allow once）** 或 **拒绝（Disallow）**。批准一封邮件不会自动批准下一封；等待期间不会发出任何邮件。
 
 在 **应用 → Gmail → 权限（Apps → Gmail → Permissions）** 中，可选择 **只读（Read only）**、**先询问（Ask first）** 或 **读写（Read and write）**。这一设置对该连接在所有对话中统一生效：三种模式均允许读取，“先询问”会拦截每次变更等待审批，“读写”则直接执行变更。不设分频道规则或按单个动作细分设置。Calendar 默认为“读写”；Gmail、Google Ads、X 和 Linear 默认为“先询问”；GitHub 支持“只读”或“读写”。
+
+正在对比工单或聊天桥接型智能体方案？查看 xMatrix 与 [Linear Agents](/linear-alternatives) 和 [Slack Code](/slack-code-alternatives) 的对比。

@@ -3,10 +3,11 @@
 import { useEffect, useRef, useState, type KeyboardEvent, type ReactNode } from "react";
 import { Check, ChevronDown, Globe, Puzzle, Smartphone, Tablet } from "lucide-react";
 
+import Link from "@/web/link";
 import { MachineGlyph } from "@/components/dashboard/machine-glyph";
 import { PaperPopover } from "@/components/ui/material-surfaces";
 import { APP_STORE_URL, CHROME_WEB_STORE_URL, GOOGLE_PLAY_URL } from "@/lib/app-stores";
-import type { SiteLocale } from "@/lib/site-locales";
+import { localizedPath, type SiteLocale } from "@/lib/site-locales";
 import { sitePagesCopy, type DownloadPageCopy } from "@/lib/site-pages-copy";
 
 import {
@@ -18,7 +19,7 @@ import {
 } from "./download-recommendation";
 
 // `store` builds are the same in every channel, so they carry no Preview suffix.
-type Build = { label: string; href: string; store?: boolean };
+type Build = { label: string; href: string; store?: boolean; nofollow?: boolean };
 type PlatformRow = { name: string; icon: ReactNode; note: string; builds: Build[] };
 
 const desktop = (channel: Channel, file: string) => `/api/desktop/releases/${channel}/latest-${file}`;
@@ -65,15 +66,15 @@ function platforms(channel: Channel, copy: DownloadPageCopy): PlatformRow[] {
     },
     {
       name: "Web", icon: <Globe className="size-5" strokeWidth={1.75} aria-hidden />, note: copy.webNote,
-      builds: [{ label: copy.webBuild, href: webApp(channel) }],
+      builds: [{ label: copy.webBuild, href: webApp(channel), nofollow: true }],
     },
   ];
 }
 
 function more(channel: Channel, copy: DownloadPageCopy): Build[] {
   return [
-    { label: copy.desktopNotes, href: notes("desktop", channel) },
-    { label: copy.androidNotes, href: notes("android", channel) },
+    { label: copy.desktopNotes, href: notes("desktop", channel), nofollow: true },
+    { label: copy.androidNotes, href: notes("android", channel), nofollow: true },
     { label: copy.macZipArm, href: desktop(channel, "arm64.zip") },
     { label: copy.macZipIntel, href: desktop(channel, "x64.zip") },
   ];
@@ -187,7 +188,7 @@ export function DesktopDownload({ locale = "en" }: { locale?: SiteLocale }) {
                 </div>
                 <div className="flex shrink-0 flex-wrap justify-end gap-2">
                   {builds.map((build) => (
-                    <a key={build.href} href={build.href} onClick={() => onLinkClick(build.href)} className="download-build inline-flex h-9 items-center rounded-full bg-white px-4 text-sm font-[650] whitespace-nowrap text-[var(--site-ink)] shadow-[inset_0_0_0_1px_oklch(0.255_0.025_58/0.14)] transition-[background-color,box-shadow] duration-120 ease-in-out hover:bg-[var(--site-paper-soft)] hover:shadow-[inset_0_0_0_1px_oklch(0.255_0.025_58/0.26)]" aria-label={`${name} ${build.label}${build.store ? "" : suffix}`}>{build.label}</a>
+                    <a key={build.href} href={build.href} rel={build.nofollow ? "nofollow" : undefined} onClick={() => onLinkClick(build.href)} className="download-build inline-flex h-9 items-center rounded-full bg-white px-4 text-sm font-[650] whitespace-nowrap text-[var(--site-ink)] shadow-[inset_0_0_0_1px_oklch(0.255_0.025_58/0.14)] transition-[background-color,box-shadow] duration-120 ease-in-out hover:bg-[var(--site-paper-soft)] hover:shadow-[inset_0_0_0_1px_oklch(0.255_0.025_58/0.26)]" aria-label={`${name} ${build.label}${build.store ? "" : suffix}`}>{build.label}</a>
                   ))}
                 </div>
               </li>
@@ -196,8 +197,10 @@ export function DesktopDownload({ locale = "en" }: { locale?: SiteLocale }) {
 
           <p className="mt-5 flex flex-wrap gap-x-4 gap-y-1 text-[13px]">
             {more(channel, copy).map((link) => (
-              <a key={link.href} href={link.href} onClick={() => onLinkClick(link.href)} className={DOWNLOAD_QUIET_LINK_CLASS} aria-label={`${link.label}${suffix}`}>{link.label}</a>
+              <a key={link.href} href={link.href} rel={link.nofollow ? "nofollow" : undefined} onClick={() => onLinkClick(link.href)} className={DOWNLOAD_QUIET_LINK_CLASS} aria-label={`${link.label}${suffix}`}>{link.label}</a>
             ))}
+            <Link href={localizedPath(locale, "/docs")} className={DOWNLOAD_QUIET_LINK_CLASS}>{copy.docsLink}</Link>
+            <Link href={localizedPath(locale, "/support")} className={DOWNLOAD_QUIET_LINK_CLASS}>{copy.supportLink}</Link>
           </p>
         </div>
       </div>

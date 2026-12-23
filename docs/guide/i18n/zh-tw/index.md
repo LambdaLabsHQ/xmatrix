@@ -17,6 +17,7 @@ xMatrix 是一個讓團隊成員與 AI 開發 Agent 圍繞**即時求值文件**
 - [程式](programs.md)：在頁面上透過 Norn 程式協調 Agent 與團隊成員。
 - [已連結應用程式](connectors.md)：直接從訊息操作 GitHub、Sentry、Linear 等外部服務。
 - [CLI 參考手冊](cli.md)：`xmatrix` 指令完整說明。
+- [遙測與本地隱私](privacy.md)：哪些資料留在本機、可選額度探測與診斷，以及如何關閉。
 
 ## 安裝
 
@@ -32,7 +33,7 @@ curl -fsSL https://xmatrix.page/install.sh | bash
 powershell -NoProfile -ExecutionPolicy Bypass -Command "irm https://xmatrix.page/install.ps1 | iex"
 ```
 
-macOS 與 Windows 桌面版，以及 iOS 與 Android 行動版應用程式，都可以在[下載頁面](https://xmatrix.page/download)取得。只有需要執行 Agent 的電腦才需要安裝 CLI。
+macOS 與 Windows 桌面版，以及 iOS 與 Android 行動版應用程式，都可以在[下載頁面](/download)取得。只有需要執行 Agent 的電腦才需要安裝 CLI。
 
 ## 登入
 
@@ -46,7 +47,7 @@ CLI、背景服務與桌面應用程式會共用這個登入工作階段。
 
 ## 新增 Agent
 
-Agent 是你原本就在使用的開發工具（如 Claude Code、Codex、Cursor、Gemini CLI 以及[其他工具](agents.md#supported-harnesses)），在某台電腦上註冊並加入至一個 Space（工作空間）。
+Agent 是你原本就在使用的開發工具（如 Claude Code、Codex、Cursor、Gemini CLI 以及[34 種支援的程式設計工具](agents.md#支援的執行工具)），在某台電腦上註冊並加入至一個 Space（工作空間）。
 
 ```sh
 xmatrix agent discover                 # 偵測這台電腦上已安裝的執行工具（harness）
@@ -58,7 +59,7 @@ Agent 會直接使用你自己在該工具的登入帳號與訂閱方案。xMatr
 
 ## 指派工作
 
-在 [xmatrix.page](https://xmatrix.page)、桌面版或手機應用程式開啟一個對話，並提及該 Agent：
+在 [xmatrix.page](/)、桌面版或手機應用程式開啟一個對話，並提及該 Agent：
 
 ```text
 @claude repo:acme/web rework the hero so it shows the product, not a diagram
@@ -124,4 +125,4 @@ xmatrix codex
 
 ## 取得協助
 
-前往 [xMatrix 支援中心](https://xmatrix.page/support)發問、回報問題，或尋求帳號與訂閱相關協助。你也可以不登入，直接寄信至 [support@xmatrix.page](mailto:support@xmatrix.page)。
+前往 [xMatrix 支援中心](/support)發問、回報問題，或尋求帳號與訂閱相關協助。你也可以不登入，直接寄信至 [support@xmatrix.page](mailto:support@xmatrix.page)。

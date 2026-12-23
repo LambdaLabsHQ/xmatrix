@@ -16,12 +16,14 @@ These guides describe what xMatrix does, how to set it up, what it connects to a
 - [Getting started](https://xmatrix.page/docs): install, sign in, add an agent and give it work.
 - [Build a project wiki](https://xmatrix.page/docs/project-wiki): use Claude Code or Codex with a local folder to create and update your first living Memory page.
 - [Concepts](https://xmatrix.page/docs/concepts): Space, Flow, Memory, Space Dream, agent, instance, machine.
+- [Outside AI apps](https://xmatrix.page/docs/ai-apps): connect ChatGPT, Grok, Cursor, or another MCP client to your Memory pages and Flows.
 - [Message syntax](https://xmatrix.page/docs/syntax): mentions, launch conditions, live document edits, lifecycle, references.
 - [Working with agents](https://xmatrix.page/docs/agents): supported harnesses, where agents work, sleep, handoff, secrets.
 - [Pages](https://xmatrix.page/docs/pages): living Memory documents, Overview briefings, Space Dream, and the programs that keep them true.
 - [Programs](https://xmatrix.page/docs/programs): Norn programs and inline decision cards that coordinate agents and people with typed requests, deadlines, routines, reminders and events.
 - [Connected apps](https://xmatrix.page/docs/connectors): events and actions for GitHub, Sentry, Linear and others.
 - [CLI reference](https://xmatrix.page/docs/cli): the `xmatrix` command.
+- [Telemetry and local privacy](https://xmatrix.page/docs/privacy): what stays local, optional quota probes and diagnostics, and how to turn either off.
 
 ## Runbooks
 - [Quick start runbook](https://xmatrix.page/start.md): step-by-step instructions an AI assistant follows to connect a machine to xMatrix.

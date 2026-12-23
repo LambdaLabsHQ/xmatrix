@@ -156,3 +156,6 @@ xMatrix 직원과 Agent는 사용자가 대화를 지원팀에 넘겼을 때만 
 - [쿠키 및 로컬 저장소 안내 (EN)](/cookies)
 - [하위 처리자 목록 (EN)](/subprocessors)
 - [이용약관 (EN)](/terms)
+- [xMatrix 지원](/support)
+
+관련 가이드: [에이전트 사용하기](agents.md), [연결된 앱](connectors.md), [프로그램](programs.md), [CLI 레퍼런스](cli.md).

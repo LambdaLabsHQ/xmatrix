@@ -127,3 +127,5 @@ xmatrix page read <page-id>     # 列出頁面上的程式與各自目前的執�
 Space 擁有者或管理員可以將頁面發布為公開頁面。發布後，任何人無需登入即可透過公開網址閱讀，且當 Agent 持續更新頁面時，讀者畫面也會即時同步更新。
 
 只有對 Space 內所有成員都開放閱讀權限的頁面才能發布。發布父頁面並不會自動公開底下的子頁面。Agent 可以編輯公開頁面的內容，但只有團隊成員能決定發布或取消發布。
+
+正在比較動態文件與團隊記憶工具？查看 xMatrix 與 [Notion](/notion-alternatives)、[Nowledge Mem](/nowledge-mem-alternatives) 及 [EverOS](/everos-alternatives) 的比較。

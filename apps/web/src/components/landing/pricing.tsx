@@ -59,6 +59,7 @@ export function Pricing({ locale = "en" }: { locale?: Locale }) {
                     <LiquidGlassPill
                       as="a"
                       href={href}
+                      rel="nofollow"
                       className="inline-flex h-11 items-center justify-center px-4 text-sm font-semibold"
                     >
                       {copy.pro.monthly}
@@ -66,6 +67,7 @@ export function Pricing({ locale = "en" }: { locale?: Locale }) {
                     <LiquidGlassPill
                       as="a"
                       href={appHref("/login?next=%2Fbilling")}
+                      rel="nofollow"
                       className="inline-flex h-11 items-center justify-center px-4 text-sm font-semibold"
                     >
                       {copy.pro.yearly}
@@ -75,6 +77,7 @@ export function Pricing({ locale = "en" }: { locale?: Locale }) {
                   <LiquidGlassPill
                     as="a"
                     href={href}
+                    rel="nofollow"
                     className="mt-auto inline-flex h-11 items-center justify-center px-4 text-sm font-semibold"
                   >
                     {copy.free.button}

@@ -4,6 +4,7 @@ import { AGENT_PRESETS } from "@xmatrix/protocol";
 import { FleetStage } from "@/components/landing/fleet-stage";
 import { StageCaption } from "@/components/landing/section-intro";
 import { landingCopy, type Locale } from "@/lib/landing-copy";
+import { modelsHref } from "@/lib/site-url";
 
 /* Every agent the registry holds (protocol agent-presets.json), so this list is
    never a hand-kept copy. The ones most people already run come first; the rest
@@ -38,6 +39,10 @@ export function Agents({ locale = "en" }: { locale?: Locale }) {
           ))}
         </ul>
         <p className="mt-8 text-center text-sm text-[var(--site-ink-muted)]">
+          <a href={modelsHref(locale)} className="underline underline-offset-4 hover:text-[var(--site-ink)]">
+            {copy.modelsLink}
+          </a>
+          {" · "}
           {copy.refusedNote}{" "}
           <Link href={copy.refusedLink.href} className="underline underline-offset-4 hover:text-[var(--site-ink)]">
             {copy.refusedLink.label}

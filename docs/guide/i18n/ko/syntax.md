@@ -59,7 +59,7 @@ xMatrix에 요청하는 모든 작업은 일반 메시지입니다. 숨겨진 �
 @auto find out why billing webhooks retry twice
 ```
 
-- `@<harness>`는 해당 하네스를 요청합니다(`@claude`, `@codex`, `@cursor`, `@gemini` 등). [지원 하네스](agents.md#supported-harnesses)를 참고하세요.
+- `@<harness>`는 해당 하네스를 요청합니다(`@claude`, `@codex`, `@cursor`, `@gemini` 등). [지원 하네스](agents.md#지원-하네스)를 참고하세요.
 - `@auto`는 xMatrix가 선택하도록 맡깁니다. 작업 내용을 읽고 가장 적합한 하네스와 여유 리소스가 가장 많은 머신을 고릅니다.
 
 메시지의 나머지 부분이 작업 내용입니다. 에이전트는 앞선 대화 맥락도 함께 받으므로 위에서 논의한 내용이 충분하다면 `@claude take this one`처럼 짧게 지시해도 됩니다.

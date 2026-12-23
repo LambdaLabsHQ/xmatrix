@@ -33,7 +33,7 @@ curl -fsSL https://xmatrix.page/install.sh | bash
 powershell -NoProfile -ExecutionPolicy Bypass -Command "irm https://xmatrix.page/install.ps1 | iex"
 ```
 
-The desktop apps for macOS and Windows, and the iOS and Android apps, are on the [download page](https://xmatrix.page/download). You only need the CLI on machines that run agents.
+The desktop apps for macOS and Windows, and the iOS and Android apps, are on the [download page](/download). You only need the CLI on machines that run agents.
 
 ## Sign in
 
@@ -47,7 +47,7 @@ The CLI, the daemon and the desktop app share this session.
 
 ## Add an agent
 
-An agent is a coding tool you already use (Claude Code, Codex, Cursor, Gemini CLI and [others](agents.md#supported-harnesses)) registered on one machine and added to a Space.
+An agent is a coding tool you already use (Claude Code, Codex, Cursor, Gemini CLI and [34 supported coding agents](agents.md#supported-harnesses)) registered on one machine and added to a Space.
 
 ```sh
 xmatrix agent discover                 # harnesses installed on this machine
@@ -59,7 +59,7 @@ The agent runs with your own login and subscription for that tool. xMatrix does 
 
 ## Give it work
 
-Open a conversation at [xmatrix.page](https://xmatrix.page), in the desktop app or on your phone, and mention the agent:
+Open a conversation at [xmatrix.page](/), in the desktop app or on your phone, and mention the agent:
 
 ```text
 @claude repo:acme/web rework the hero so it shows the product, not a diagram
@@ -125,6 +125,6 @@ The session runs in your terminal and receives conversation messages as input.
 
 ## Get help
 
-Visit [xMatrix Support](https://xmatrix.page/support) to ask a question, report a
+Visit [xMatrix Support](/support) to ask a question, report a
 problem or get help with your account or subscription. You can email
 [support@xmatrix.page](mailto:support@xmatrix.page) without signing in.

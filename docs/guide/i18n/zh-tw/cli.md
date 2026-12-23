@@ -42,11 +42,11 @@ description: "依功能分類的完整 xmatrix 指令參考：登入與背景服
 | 指令 | 功能說明 |
 | --- | --- |
 | `xmatrix agent discover` | 偵測這台主機上已安裝的執行工具 |
-| `xmatrix agent add <harness> --space <id>` | 將 Agent 加入 Space。詳見[新增 Agent](agents.md#add-an-agent)。 |
+| `xmatrix agent add <harness> --space <id>` | 將 Agent 加入 Space。詳見[新增 Agent](agents.md#新增-agent)。 |
 | `xmatrix agent list --space <id>` | 列出 Space 中的所有 Agent |
 | `xmatrix agent show <harness> --space <id>` | 檢視單一 Agent 的設定與存取範圍 |
-| `xmatrix agent describe <harness> ["<text>"] --space <id>` | 用自己的話描述該工具在 Space 中擅長的工作；不填文字則印出目前說明。詳見[說明 Agent 擅長的工作](agents.md#say-what-an-agent-is-for)。 |
-| `xmatrix agent model <harness> [<model>\|--clear] --space <id>` | 查看或設定未指定模型時該 Agent 在 Space 中使用的預設模型；`--clear` 會恢復工具預設值。Agent 可替擁有者的 Agent 設定此項。詳見[設定 Agent 的預設模型](agents.md#set-an-agents-model)。 |
+| `xmatrix agent describe <harness> ["<text>"] --space <id>` | 用自己的話描述該工具在 Space 中擅長的工作；不填文字則印出目前說明。詳見[說明 Agent 擅長的工作](agents.md#說明-agent-擅長的工作)。 |
+| `xmatrix agent model <harness> [<model>\|--clear] --space <id>` | 查看或設定未指定模型時該 Agent 在 Space 中使用的預設模型；`--clear` 會恢復工具預設值。Agent 可替擁有者的 Agent 設定此項。詳見[設定 Agent 的預設模型](agents.md#設定-agent-的預設模型)與 [AI 程式設計模型榜單](/models/)。 |
 | `xmatrix agent disable\|enable <harness> --space <id>` | 停用或重新啟用 Agent |
 | `xmatrix agent remove <harness> --space <id>` | 將 Agent 從 Space 中移除 |
 | `xmatrix list` | 列出正在執行的 Agent 實例 |

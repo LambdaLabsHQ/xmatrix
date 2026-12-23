@@ -51,7 +51,7 @@ Las palabras tras el destino seleccionan qué tipos de eventos se publican. Sin 
 
 Los tipos de GitHub son `issues`, `pulls`, `comments`, `reviews`, `commits`, `checks`, `status`, `releases` y `code-scanning`. `except:LOGIN` excluye la actividad de una cuenta concreta de GitHub: issues y pull requests que abrió y otros eventos que originó. `@github:subscribe:acme/web issues pulls except:octocat` publica los issues y pull requests de todos los demás; `@github:unsubscribe:acme/web except:octocat` retira esa excepción. Todo pull request abierto por un agente queda suscrito automáticamente a la conversación del agente, así que su resultado de CI, revisiones y fusión llegan donde se pidió el trabajo.
 
-Un evento también puede iniciar un agente: un [programa](programs.md#events-from-connected-apps) en una página queda a la espera de recibirlo.
+Un evento también puede iniciar un agente: un [programa](programs.md#eventos-de-apps-conectadas) en una página queda a la espera de recibirlo.
 
 ## GitHub
 
@@ -186,9 +186,9 @@ Con App Store Connect conectado, un agente puede llevar una compilación desde l
 @appstoreconnect:release:com.example.app 1.2.0
 ```
 
-- `subscribe` registra por ti el webhook de la app en Apple. A partir de entonces la conversación se entera cuando termina de procesarse una compilación y cada vez que la versión cambia de estado: en espera de revisión, en revisión, rechazada, aprobada, publicada. Un [programa](programs.md#events-from-connected-apps) puede esperar estos eventos para que un agente atienda un rechazo.
+- `subscribe` registra por ti el webhook de la app en Apple. A partir de entonces la conversación se entera cuando termina de procesarse una compilación y cada vez que la versión cambia de estado: en espera de revisión, en revisión, rechazada, aprobada, publicada. Un [programa](programs.md#eventos-de-apps-conectadas) puede esperar estos eventos para que un agente atienda un rechazo.
 - `create_version` crea la siguiente versión con lanzamiento manual; añade `release=after_approval` para que Apple la publique en cuanto se apruebe. Los datos de contacto y de inicio de sesión para App Review se heredan de la versión anterior sin aparecer en la conversación.
-- `set_build` toma el número de compilación que subiste una vez que Apple la ha procesado. El agente que compiló la app puede subirla sin tener ninguna clave de Apple en su máquina: consulta [Subir archivos](#uploading-files) más abajo.
+- `set_build` toma el número de compilación que subiste una vez que Apple la ha procesado. El agente que compiló la app puede subirla sin tener ninguna clave de Apple en su máquina: consulta [Subir archivos](#subir-archivos) más abajo.
 - `submit` envía la versión a App Review. Si Apple la rechaza porque falta algún campo de la ficha, el comprobante indica qué falta.
 - `release` publica una versión aprobada que esperaba lanzamiento manual. Añade `phased` para desplegarla gradualmente durante 7 días; `pause_phased_release` pausa ese despliegue, `resume_phased_release` lo reanuda y `complete_phased_release` la publica para todos. Una vez lanzada, la publicación no se puede deshacer. Un administrador del Space puede impedir escrituras fijando el permiso de App Store Connect en Solo lectura.
 
@@ -335,3 +335,5 @@ conversaciones: las lecturas funcionan en los tres modos, Preguntar deja en espe
 y Lectura y escritura ejecuta los cambios directamente. No existen reglas por Canal ni
 ajustes por acción individual. Calendar usa Lectura y escritura por defecto; Gmail, Google Ads,
 X y Linear usan Preguntar primero por defecto. GitHub admite Solo lectura o Lectura y escritura.
+
+¿Comparando flujos de agentes en rastreadores de incidencias o chats? Consulta cómo se compara xMatrix con [Linear Agents](/linear-alternatives) y [Slack Code](/slack-code-alternatives).

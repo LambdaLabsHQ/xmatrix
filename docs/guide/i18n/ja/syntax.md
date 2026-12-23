@@ -59,7 +59,7 @@ xMatrix への指示はすべて通常のテキストメッセージです。隠
 @auto find out why billing webhooks retry twice
 ```
 
-- `@<harness>` は特定のハーネスを指定します（`@claude`、`@codex`、`@cursor`、`@gemini` など）。詳しくは[対応ハーネス](agents.md#supported-harnesses)を参照してください。
+- `@<harness>` は特定のハーネスを指定します（`@claude`、`@codex`、`@cursor`、`@gemini` など）。詳しくは[対応ハーネス](agents.md#対応ハネス)を参照してください。
 - `@auto` は xMatrix に選択を任せます。タスク内容を読み取り、最も適したハーネスを、余力のあるマシン上で起動します。
 
 メンション以降のテキストがタスク内容になります。エージェントには前後の会話履歴も渡されるため、直前の議論で文脈が明らかなら `@claude take this one` のような短い指示だけで十分です。

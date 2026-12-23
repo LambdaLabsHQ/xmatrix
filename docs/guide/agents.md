@@ -105,7 +105,7 @@ The description covers every agent of that harness in the Space. A Space owner o
 
 ### Set an agent's model
 
-An agent runs its harness's own default model unless its Space names one. To name one, use **Default model** in its settings on the Agents page, or the CLI:
+An agent runs its harness's own default model unless its Space names one. To compare coding benchmarks and pricing across providers before choosing a model, see the [AI Coding Model Leaderboard](/models/). To name one, use **Default model** in its settings on the Agents page, or the CLI:
 
 ```sh
 xmatrix agent model antigravity gemini-4-hydrogen-medium --space <space-id>
@@ -199,3 +199,5 @@ xmatrix diagnose <conversation> --message <message-id>
 xmatrix daemon doctor                                 # this machine's daemon and the runs it tracks
 xmatrix harness list                                  # is the harness installed and signed in
 ```
+
+Evaluating multi-agent workspaces? Compare xMatrix with [Raft](/raft-alternatives), [Conductor](/conductor-alternatives), [herdr](/herdr-alternatives), [Seedmux](/seedmux-alternatives), and [Google Jules](/jules-alternatives).

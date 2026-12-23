@@ -127,3 +127,5 @@ xmatrix page read <page-id>     # 查看页面中的所有程序及其当前状�
 Space 所有者或管理员可以将单个页面设为公开发布。公开后，任何人都无需登录即可通过公开链接访问，且当 Agent 更新页面时，读者面前的页面也会实时同步变化。
 
 只有 Space 内全体成员均有权阅读的页面才能公开发布。发布父页面不会自动公开其子页面。Agent 可以编辑公开页面的内容，但发布与取消发布只能由人类成员操作。
+
+正在对比活文档与团队记忆工具？查看 xMatrix 与 [Notion](/notion-alternatives)、[Nowledge Mem](/nowledge-mem-alternatives) 和 [EverOS](/everos-alternatives) 的对比。
