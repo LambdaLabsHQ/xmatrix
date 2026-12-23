@@ -72,7 +72,7 @@ pub(crate) enum SayEvent {
 #[derive(Debug, Clone, PartialEq, Eq)]
 enum ActiveMarker {
     Say,
-    Doc,
+    Doc { is_patch: bool },
     Status(String),
     InvalidDoc { header: String, reason: String },
 }
@@ -81,7 +81,7 @@ impl ActiveMarker {
     fn close_tag(&self) -> &'static str {
         match self {
             ActiveMarker::Say => CLOSE,
-            ActiveMarker::Doc | ActiveMarker::InvalidDoc { .. } => DOC_CLOSE,
+            ActiveMarker::Doc { .. } | ActiveMarker::InvalidDoc { .. } => DOC_CLOSE,
             ActiveMarker::Status(_) => STATUS_CLOSE,
         }
     }
@@ -113,6 +113,11 @@ enum Scan {
     Text(usize),
     Open(ActiveMarker, Option<SayAttrs>, usize),
     Control(Box<MarkedControl>, usize),
+    RejectNested {
+        invalid: ActiveMarker,
+        consume: usize,
+        immediate: bool,
+    },
     Close(usize),
 }
 
@@ -158,7 +163,7 @@ impl SayParser {
                 Scan::Text(len) => {
                     let slice = &rest[..len];
                     match self.active.as_mut() {
-                        Some(ActiveMarker::Say | ActiveMarker::Doc) => {
+                        Some(ActiveMarker::Say | ActiveMarker::Doc { .. }) => {
                             push_text(&mut events, true, slice);
                         }
                         Some(ActiveMarker::Status(buf)) => {
@@ -184,6 +189,21 @@ impl SayParser {
                     self.past_line_start = true;
                     events.push(SayEvent::Control(control));
                     at += len;
+                }
+                Scan::RejectNested {
+                    invalid,
+                    consume,
+                    immediate,
+                } => {
+                    finish_active_marker(self.active.take(), false, &mut events);
+                    self.code = Code::None;
+                    self.past_line_start = true;
+                    if immediate {
+                        finish_active_marker(Some(invalid), true, &mut events);
+                    } else {
+                        self.active = Some(invalid);
+                    }
+                    at += consume;
                 }
                 Scan::Close(len) => {
                     finish_active_marker(self.active.take(), true, &mut events);
@@ -244,6 +264,34 @@ impl SayParser {
                             OpenMarker::Partial if !ended => return Scan::Hold,
                             OpenMarker::Partial | OpenMarker::No => {}
                         }
+                    } else if matches!(
+                        active,
+                        ActiveMarker::Say | ActiveMarker::Doc { is_patch: false }
+                    ) {
+                        match open_marker(rest) {
+                            OpenMarker::Whole(ActiveMarker::Doc { .. }, Some(_), len) => {
+                                return Scan::RejectNested {
+                                    invalid: ActiveMarker::InvalidDoc {
+                                        header: rest[..len].to_string(),
+                                        reason: "Nested ⟦doc⟧ block inside an unclosed ⟦doc⟧ block is not allowed; nothing was sent. Close the outer block with ⟦/doc⟧ before opening another ⟦doc …⟧ block, or wrap literal markers in backticks.".to_string(),
+                                    },
+                                    consume: len,
+                                    immediate: false,
+                                };
+                            }
+                            OpenMarker::Action(_, len) => {
+                                return Scan::RejectNested {
+                                    invalid: ActiveMarker::InvalidDoc {
+                                        header: rest[..len].to_string(),
+                                        reason: "Nested ⟦move⟧ directive inside an unclosed ⟦doc⟧ block is not allowed; nothing was sent. Close the outer block with ⟦/doc⟧ before emitting a control, or wrap literal markers in backticks.".to_string(),
+                                    },
+                                    consume: len,
+                                    immediate: true,
+                                };
+                            }
+                            OpenMarker::Partial if !ended => return Scan::Hold,
+                            OpenMarker::Partial | OpenMarker::No | OpenMarker::Whole(..) => {}
+                        }
                     }
                 } else {
                     match open_marker(rest) {
@@ -258,8 +306,10 @@ impl SayParser {
                 self.past_line_start = true;
                 Scan::Text(MARK_START.len_utf8())
             }
-            '<' if matches!(self.active, Some(ActiveMarker::Say | ActiveMarker::Doc))
-                && self.code == Code::None =>
+            '<' if matches!(
+                self.active,
+                Some(ActiveMarker::Say | ActiveMarker::Doc { .. })
+            ) && self.code == Code::None =>
             {
                 if let Some(sentinel) = GOAL_SENTINELS.iter().find(|s| rest.starts_with(**s)) {
                     return Scan::Skip(sentinel.len());
@@ -278,8 +328,10 @@ impl SayParser {
             _ => {
                 self.past_line_start = true;
                 let tail = &rest[first.len_utf8()..];
-                let plain = if matches!(self.active, Some(ActiveMarker::Say | ActiveMarker::Doc))
-                    && self.code == Code::None
+                let plain = if matches!(
+                    self.active,
+                    Some(ActiveMarker::Say | ActiveMarker::Doc { .. })
+                ) && self.code == Code::None
                 {
                     tail.find(['\n', '`', '~', MARK_START, '<'])
                 } else {
@@ -308,7 +360,7 @@ impl Code {
 
 fn finish_active_marker(active: Option<ActiveMarker>, closed: bool, events: &mut Vec<SayEvent>) {
     match active {
-        Some(ActiveMarker::Say | ActiveMarker::Doc) => {
+        Some(ActiveMarker::Say | ActiveMarker::Doc { .. }) => {
             events.push(if closed {
                 SayEvent::ReplyClosed
             } else {
@@ -424,7 +476,8 @@ fn doc_header(inner: &str) -> Option<(ActiveMarker, Option<SayAttrs>)> {
             None,
         ));
     }
-    Some((ActiveMarker::Doc, Some(attrs)))
+    let is_patch = attrs.patch.is_some();
+    Some((ActiveMarker::Doc { is_patch }, Some(attrs)))
 }
 
 /// Unified header attribute scanner for quoted and whitespace-delimited tokens.
@@ -2386,5 +2439,124 @@ mod tests {
             );
             assert!(prompt.contains(verb), "{verb}");
         }
+    }
+
+    #[test]
+    fn nested_valid_doc_block_fails_fast_without_breaking_code_or_patch() {
+        let outer_after = SayAttrs {
+            after: Some("#61".into()),
+            final_reply: true,
+            ..Default::default()
+        };
+        let nested_header = "⟦doc ask @Daniel header:\"这笔 $8 是哪张卡付的\"⟧";
+
+        // Nested with two closing tags (inner + outer): fail fast — abort the outer block
+        // (ReplyUnclosed), discard the nested block body, report InvalidMarker on close,
+        // and leave any extra trailing `⟦/doc⟧` as local text.
+        for input in [
+            format!(
+                "⟦doc after:#61 final⟧表单已打开。\n\n{nested_header}请回复后 4 位。⟦/doc⟧\n⟦/doc⟧"
+            ),
+            format!("⟦doc after:#61 final⟧表单已打开。\n\n{nested_header}请回复后 4 位。⟦/doc⟧"),
+            format!("⟦doc after:#61 final⟧表单已打开。\n\n{nested_header}未闭合"),
+        ] {
+            for evs in [
+                parse(&[&input]),
+                parse(
+                    &input
+                        .chars()
+                        .map(|c| c.to_string())
+                        .collect::<Vec<_>>()
+                        .iter()
+                        .map(String::as_str)
+                        .collect::<Vec<_>>(),
+                ),
+            ] {
+                assert!(
+                    !evs.iter().any(|e| matches!(e, ReplyClosed)),
+                    "nested block must never commit: {input:?} -> {evs:?}"
+                );
+                assert_eq!(evs[0], opened(outer_after.clone()));
+                assert_eq!(evs[1], reply("表单已打开。\n\n"));
+                assert_eq!(evs[2], ReplyUnclosed);
+                assert!(
+                    matches!(
+                        &evs[3],
+                        SayEvent::InvalidMarker { header, reason }
+                            if header == nested_header && reason.contains("Nested ⟦doc⟧ block")
+                    ),
+                    "expected fail-fast InvalidMarker: {input:?} -> {evs:?}"
+                );
+            }
+        }
+
+        // Subsequent top-level sibling block after the rejected nested pair still parses cleanly.
+        let recovered = parse(&[
+            "⟦doc under:#1⟧Part 1\n⟦doc under:#2⟧Part 2⟦/doc⟧\n⟦doc under:#3 final⟧Part 3⟦/doc⟧",
+        ]);
+        assert_eq!(recovered[2], ReplyUnclosed);
+        assert!(matches!(
+            &recovered[3],
+            SayEvent::InvalidMarker { header, .. } if header == "⟦doc under:#2⟧"
+        ));
+        assert_eq!(
+            &recovered[4..],
+            &[
+                local("\n"),
+                opened(SayAttrs {
+                    under: Some("#3".into()),
+                    final_reply: true,
+                    ..Default::default()
+                }),
+                reply("Part 3"),
+                ReplyClosed,
+            ]
+        );
+
+        // Nested standalone `⟦move …⟧` inside an open doc block also fails fast immediately.
+        let nested_move = parse(&["⟦doc under:#1⟧Body\n⟦move msg-1 after:msg-2⟧"]);
+        assert_eq!(nested_move[2], ReplyUnclosed);
+        assert!(matches!(
+            &nested_move[3],
+            SayEvent::InvalidMarker { header, reason }
+                if header == "⟦move msg-1 after:msg-2⟧" && reason.contains("Nested ⟦move⟧")
+        ));
+
+        // Quoted markers in inline code or fenced blocks remain literal text inside the outer block.
+        assert_however_cut(
+            "⟦doc after:#61 final⟧Use `⟦doc ask @Daniel⟧q⟦/doc⟧` or:\n```md\n⟦doc ask @Daniel⟧q⟦/doc⟧\n```\nDone.⟦/doc⟧",
+            &[
+                opened(outer_after.clone()),
+                reply(
+                    "Use `⟦doc ask @Daniel⟧q⟦/doc⟧` or:\n```md\n⟦doc ask @Daniel⟧q⟦/doc⟧\n```\nDone.",
+                ),
+                ReplyClosed,
+            ],
+        );
+
+        // Unquoted invalid/placeholder `⟦doc⟧` or `⟦doc <target> …⟧` stays literal prose.
+        assert_however_cut(
+            "⟦doc after:#61 final⟧Never emit bare ⟦doc⟧ or ⟦doc <target> …⟧.⟦/doc⟧",
+            &[
+                opened(outer_after),
+                reply("Never emit bare ⟦doc⟧ or ⟦doc <target> …⟧."),
+                ReplyClosed,
+            ],
+        );
+
+        // `patch:` hunks may literally match/replace leaked `⟦doc …⟧` text without failing fast.
+        let patch_body = "<<<\n⟦doc ask @Daniel header:\"x\"⟧old\n===\nfixed\n>>>";
+        assert_however_cut(
+            &format!("⟦doc patch:#63 final⟧{patch_body}⟦/doc⟧"),
+            &[
+                opened(SayAttrs {
+                    patch: Some("#63".into()),
+                    final_reply: true,
+                    ..Default::default()
+                }),
+                reply(patch_body),
+                ReplyClosed,
+            ],
+        );
     }
 }

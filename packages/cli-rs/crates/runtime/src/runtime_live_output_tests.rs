@@ -506,6 +506,43 @@ fn cross_channel_edits_questions_status_placement_and_working_presence() {
         [ReplyEnd::Invalid { header, reason }] if header == "⟦doc⟧" && reason.contains("Missing required target")
     ));
 
+    // Nested valid `⟦doc ask …⟧` inside an open prose `⟦doc after:…⟧` fails fast: retracts the
+    // outer live preview without committing anything, never streams bytes of the nested opener,
+    // and reports an explicit `Invalid` error to the Agent.
+    r.turn_started();
+    let nested_stream = "⟦doc after:m-61 final⟧退款表单已打开。\n\n⟦doc ask @Daniel header:\"哪张卡\"⟧请回复后 4 位。⟦/doc⟧\n⟦/doc⟧";
+    let mut nested_ends = Vec::new();
+    let mut streamed_text = String::new();
+    let mut abandoned = false;
+    for ch in nested_stream.chars() {
+        let mut buf = [0u8; 4];
+        nested_ends.extend(r.text(ch.encode_utf8(&mut buf)));
+        for f in frames(&mut r) {
+            if let Some(append) = f.append {
+                streamed_text.push_str(&append);
+            }
+            if f.reply_abandoned == Some(true) {
+                abandoned = true;
+            }
+        }
+    }
+    assert!(
+        !streamed_text.contains("⟦doc"),
+        "nested opener leaked into live preview: {streamed_text:?}"
+    );
+    assert!(
+        abandoned,
+        "outer streamed draft must be retracted on nested opener"
+    );
+    assert_eq!(nested_ends.len(), 2);
+    assert_eq!(nested_ends[0], ReplyEnd::Unclosed);
+    assert!(matches!(
+        &nested_ends[1],
+        ReplyEnd::Invalid { header, reason }
+            if header == "⟦doc ask @Daniel header:\"哪张卡\"⟧"
+                && reason.contains("Nested ⟦doc⟧ block")
+    ));
+
     // Placement parity across after / under / tail / default under / default after.
     for (open, default_p, exp_after, exp_under, exp_explicit) in [
         ("⟦say after:b-1⟧A", None, Some("b-1"), None, true),
