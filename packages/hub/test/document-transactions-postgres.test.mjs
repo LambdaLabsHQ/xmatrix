@@ -543,7 +543,7 @@ integration(
       await assert.rejects(executeDocumentSessionChanges(env, invalid), DocumentFlushRejected);
       const receipt = await executeDocumentSessionChanges(env, append);
       assert.equal(receipt.opId, append.opId);
-      assert.equal(receipt.results[0].appendedBlockId, append.opId);
+      assert.equal(receipt.results[0].focusBlockId, append.opId);
       assert.equal(receipt.results[0].updatedBlocks.some((b) => b.blockId === append.opId), true);
       assert.equal((await executeDocumentSessionChanges(env, append)).reused, true);
       assert.equal((await readSession()).text, "First\n\nSecond\n\nAccepted");
@@ -563,7 +563,7 @@ integration(
           },
         ],
       });
-      assert.equal(bgReceipt.results[0].appendedBlockId, bgOpId);
+      assert.equal(bgReceipt.results[0].focusBlockId, bgOpId);
       assert.ok(bgTasks.length > 0, "expected background post-commit tasks to be scheduled instead of awaited inline");
       await Promise.allSettled(bgTasks);
       assert.equal((await readSession()).text, "First\n\nSecond\n\nAccepted\n\n@codex check");
