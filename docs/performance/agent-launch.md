@@ -41,6 +41,36 @@ WHERE blob1 = 'agent_launch_stage' AND timestamp > NOW() - INTERVAL '24' HOUR
 GROUP BY stage ORDER BY stage
 ```
 
+## First visible reply
+
+Measure from a complete human request to the first public Channel text. Track
+connections, tool activity and preview latency separately. A cursor change,
+a local narration or a model event does not count. Keep pre-reply stops in
+the denominator. No runtime should publish unmarked text to improve this metric.
+
+For a human turn with marked replies, the CLI asks for an answer or a useful
+first sentence before tools. A local check can hold tool calls until a closed
+Channel contribution arrives. It waits up to 350 ms for a sentence emitted in
+the same model step. Parallel denials in a one-second window count together.
+After two denied rounds, further calls remain blocked and the runtime can
+report a retryable failure. The check disarms on turn end. Background events,
+Page writes and continuations with prior text do not arm it.
+
+| Client | First-tool check |
+| --- | --- |
+| Grok | A process-local plugin with a `PreToolUse` hook |
+| Antigravity | A temporary additional directory containing the hook |
+| Claude | Session settings when the launch has no existing settings flag |
+| OpenCode | A process-local `execute.before` plugin on recognized 2.x versions from 2.6 onward. Invalid or incompatible inline settings are left intact. |
+| Codex | A session flag for a synchronous `PreToolUse` hook. The runtime checks `hooks/list` for the exact command, matcher and trusted status. Codex owns trust decisions. |
+
+Hook availability depends on the installed client, configuration and trust.
+The check never grants a tool permission. Set `XMATRIX_FIRST_DOC_GATE=0` to
+disable the local hook integration. The first eligible live-sync check after
+five seconds and one tool can prompt a steerable client for missing text.
+Other clients keep turn-end recovery. Neither mechanism guarantees a response
+deadline or changes which text the Channel accepts.
+
 ## OpenCode stalls after ACP initialization
 
 On Linux, OpenCode 2.6.7 can stall in `session/new` when
