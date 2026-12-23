@@ -478,9 +478,10 @@ function buildHubPoolTasks(files, workerFloor, history) {
   }
   const e2eSharedBatches = [];
   if (e2eShared.length > 0) {
-    // Share a single pre-warmed Workerd process across up to 4 shared smokes so
-    // CPU-bound 4-vCPU runners never pay duplicate Workerd cold boots.
-    const batchCount = Math.max(1, Math.min(e2eShared.length, workerFloor, Math.ceil(e2eShared.length / 4)));
+    // Share a pre-warmed Workerd process across at most 2 shared smokes per
+    // batch so 4 heavy Workerd E2Es run in 2 balanced parallel lanes (~17-20s)
+    // instead of serializing into a single 27-40s critical-path bottleneck.
+    const batchCount = Math.max(1, Math.min(e2eShared.length, workerFloor, Math.ceil(e2eShared.length / 2)));
     const bins = packBatchesByWeight(e2eShared, batchCount, (file) => knownDuration(file, 4_000));
     bins.forEach((bin, index) => {
       e2eSharedBatches.push({

@@ -2,7 +2,6 @@ import assert from "node:assert/strict";
 import { readFileSync } from "node:fs";
 import { DatabaseSync } from "node:sqlite";
 import { test } from "node:test";
-import { fileURLToPath } from "node:url";
 import {
   HUMAN_AVATAR_MAX_BYTES, humanAvatarBytesMatchMimeType, humanAvatarMimeType,
   humanAvatarMimeTypeForObjectKey, humanAvatarObjectKey, isHumanAvatarObjectPath,
@@ -186,7 +185,11 @@ test("human avatar validation, magic bytes, member presence overlay, and streame
 });
 
 test("human handle minting & idempotent backfill over real SQLite COLLATE NOCASE unique index", async () => {
-  const schemas = ["0001_better_auth_schema.sql", "0003_human_profile.sql", "0006_human_time_zone.sql"].map((f) => readFileSync(fileURLToPath(new URL(`../migrations/${f}`, import.meta.url)), "utf8"));
+  const schemas = [
+    readFileSync(new URL("../migrations/0001_better_auth_schema.sql", import.meta.url), "utf8"),
+    readFileSync(new URL("../migrations/0003_human_profile.sql", import.meta.url), "utf8"),
+    readFileSync(new URL("../migrations/0006_human_time_zone.sql", import.meta.url), "utf8"),
+  ];
   const NOW = "2026-08-19T00:00:00.000Z";
   const makeDb = () => {
     const db = new DatabaseSync(":memory:");

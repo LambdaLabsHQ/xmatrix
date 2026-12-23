@@ -263,8 +263,8 @@ modules, global or unresolvable
 lockfile changes, or PostgreSQL migration changes so unrelated edits do not
 trigger full-suite cache misses. All suites default to `skipOpaqueIo`. Non-`fs`
 `readFile` identifiers are ignored, static `__dirname`/`import.meta.url`/
-`require.resolve` reads, literal-only reader helpers, static `readdirSync`
-directory scans, static `loadTypeScriptModule`/`require` targets, verified
+`require.resolve` reads, `import.meta.dirname` static joins, literal-only reader helpers, static `readdirSync`
+directory scans, static `loadTypeScriptModule`/`require`/`commonjs-source-module` targets (verifying `preloadMbtFallbacks`'s `#mbt/*` dynamic import fail-closed so callers keep exact dependency hashes instead of falling back to whole-`packages/hub/src` hashing, and handling multiline static `import(...)` without regex backtracking), verified
 `workspace-shell-source-fixture.cjs`/`source-scan-fixture.cjs` callers, and
 pure `os.tmpdir()` fixture tests (such as `apps/web/scripts/run-check-ci.test.mjs`)
 are resolved when their inputs can be fully identified. A read following a
