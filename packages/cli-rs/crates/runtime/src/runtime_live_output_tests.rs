@@ -1295,3 +1295,31 @@ async fn observe_trace_dedups_backends_and_respects_page_co_write_boundary() {
     assert!(!writes_a_page(P_CH));
     server.abort();
 }
+
+#[test]
+fn launch_turn_routes_only_a_human_header_to_the_first_doc_check() {
+    let ch = "launch-shared-first-doc";
+    let source = crate::protocol::AgentRuntimeMessageSource {
+        channel_id: ch.into(),
+        message_id: "m1".into(),
+        sequence: 1,
+        entity_version: 1,
+        body_hash: "a".repeat(64),
+    };
+    for (header, human) in [
+        ("Daniel [user]:check the build", true),
+        ("Daniel [user] editedBy=Daniel [user]:check it", true),
+        ("helper [agent]:quoted Daniel [user]:check it", false),
+    ] {
+        let tracker = crate::AgentRuntimeStateTracker::new("launch-fixture");
+        let _guard = tracker.begin_launch_message_with_prompt(
+            &source,
+            &format!("xMatrix channel {ch} #1 messageId=m1 from {header}"),
+        );
+        assert_eq!(
+            default_reply_placement_for_channel(ch),
+            Some(DraftPlacement::Under("m1".into()))
+        );
+        assert_eq!(take_human_turn(ch), human);
+    }
+}
