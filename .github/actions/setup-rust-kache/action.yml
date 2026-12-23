@@ -25,12 +25,13 @@ runs:
         key: rust-toolchain-${{ runner.os }}-${{ runner.arch }}-${{ hashFiles('.github/actions/setup-unix-rust-toolchain/action.yml', '.github/actions/setup-rust-kache/action.yml') }}
 
     - name: Install pinned Unix Rust toolchain
-      if: runner.os != 'Windows'
+      if: runner.os != 'Windows' && inputs.cached-toolchain != 'true'
       uses: ./.github/actions/setup-unix-rust-toolchain
       with:
         components: clippy
         # The Linux Clippy job also checks the Windows target (scripts/ci.mjs).
         targets: x86_64-pc-windows-msvc
+        cached-toolchain: ${{ steps.rust-toolchain-cache.outputs.cache-hit }}
 
     - name: Install pinned Windows Rust toolchain
       if: runner.os == 'Windows'
