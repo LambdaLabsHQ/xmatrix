@@ -254,7 +254,7 @@ test("agent quota usage, balance readings, reset credits, problem rows, and regi
     undefined);
 
   // Catalog WS quota patch populates windows, scoped pools, balance, and non-zero expiry
-  const ocKey = { spaceId: "space", ownerUserId: "owner", machineId: "srv2006562", harness: "opencode" };
+  const ocKey = { spaceId: "space", ownerUserId: "owner", machineId: "machine-opencode", harness: "opencode" };
   const catalog = {
     capabilities: [],
     registrations: [
