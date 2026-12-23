@@ -492,7 +492,7 @@ test("startup fallback retries @auto/xmatrix summons and handoff successors whil
       },
       channel_capability_runtime_check_v3: [{ channel_id: "channel", space_id: "space", mode: "conversation", metadata_json: {}, version: 1 }],
       message_invocation_selections_source_check_v1: [{ author_kind: author.kind, author_id: author.id, timeline_sequence: 7, body_hash: bodyHash, input_version: 1, agent_invocation_targets_json: null }],
-      message_invocation_first_message_summon_v2: [{ present: 1 }],
+      message_invocation_first_message_summon_v3: [{ present: 1 }],
     }, (s) => { throw new Error(`Unexpected query ${s.name}`); });
     const repo = new PostgresRegistrationLaunchRepository(db, db, placement);
     return { reads, origin: () => repo.startupFallbackOrigin({ commandId: "startup-fallback:run-1", channelId: "channel", runId: "run-1", readBody: async (a, seq) => { reads.push([a, seq]); return body; } }) };

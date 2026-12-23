@@ -141,7 +141,7 @@ test("restricted channel payloads, decision listing, Agent decision roots, and b
     channel_space_directory_resolve_v2: [{ channel_id: "channel", space_id: "space", shard_id: "shard", placement_epoch: 1, entity_version: 1 }],
     space_placement_resolve_v1: [activePlacementRow("space", { shardId: "shard" })],
     channel_capability_content_history_read_v3: () => dAllowed ? [{ channel_id: "channel", space_id: "space", mode: "open", metadata_json: {}, version: 1 }] : [],
-    runtime_initial_message_source_v7: (q) => unchanged && q.values[3] === "author" ? [{ entity_version: 1, body_hash: "a".repeat(64), timeline_sequence: 1 }] : [],
+    runtime_initial_message_source_v8: (q) => unchanged && q.values[3] === "author" ? [{ entity_version: 1, body_hash: "a".repeat(64), timeline_sequence: 1 }] : [],
     content_summon_decision_refs_v1: (q) => {
       assert.deepEqual(q.values.slice(0, 3), ["space", "channel-user:channel:author", "message"]);
       assert.equal(q.values[6], 3);
@@ -173,7 +173,7 @@ test("restricted channel payloads, decision listing, Agent decision roots, and b
     const reg = registeredRunRows(q, { runId: "run", spaceId: "space", channelId: "birth", ownerUserId: "agent-owner" });
     if (reg) return reg;
     if (q.name === "content_decision_source_owner_v5") return [{ owner_user_id: "human-author" }];
-    if (q.name === "runtime_initial_message_source_v7") { assert.equal(q.values[3], "human-author"); return [{ entity_version: 1, body_hash: "a".repeat(64), timeline_sequence: 1 }]; }
+    if (q.name === "runtime_initial_message_source_v8") { assert.equal(q.values[3], "human-author"); return [{ entity_version: 1, body_hash: "a".repeat(64), timeline_sequence: 1 }]; }
     if (q.name === "content_summon_decision_refs_v1") { assert.equal(q.values[1], "channel-user:channel:human-author"); return [decisionRef("ref", q.values[1])]; }
     return [];
   });

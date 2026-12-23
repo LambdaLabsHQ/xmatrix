@@ -182,13 +182,17 @@ Jev and retried HTTP requests cannot write different successful choices.
 A settled `none` is never overwritten. A later deliberate request is a new
 publication; this increment does not invent a replacement generation.
 
-The choice captures the original input version/hash. The existing system summon
-is authorized by that durable choice; its prefix or reply target alone is not
+The choice captures the original input version/hash. The summon declaration is
+authorized by that durable choice; its prefix or reply target alone is not
 permission. Both launch ownership and initial-input provenance recheck the
-original publication. Admission also retains current Channel/registration
-checks. Edits, recall and deletion therefore fence late dispatch. A Channel stop
-fences pending Ask choices even before a Run exists; the cancelled choice cannot
-be replayed into a new launch. Already admitted work is stopped through the
+original publication. Before `xmatrix-summon:<first>` is appended, any edit,
+recall, deletion, or Channel stop fences the stale decision (and a newer live
+edit can supersede an unsummoned, un-materialized automatic start choice). Once
+the live `xmatrix-summon:<first>` declaration is committed, live-typing edits to
+the original message keep the committed declaration eligible for launch,
+coordinator recovery, and decision-evidence reads while both messages remain
+live, whereas recall, deletion, editing/deleting the summon block itself, or a
+Channel stop still fences dispatch. Already admitted work is stopped through the
 existing Run fence.
 
 The existing summon coordinator owns durable handover and transport replay.

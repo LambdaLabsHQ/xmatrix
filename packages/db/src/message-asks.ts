@@ -106,7 +106,7 @@ export class PostgresMessageAskRepository {
     if (!/^[a-z0-9][a-z0-9._-]{0,63}$/u.test(input.harness)) throw new RegistrationAccessError("invalid_launch_choice", 400);
     const hash = await digestCanonicalCloneCborV1(input.body);
     await this.transaction(input.requestId, "message-ask.claim", input.channelId, input.actorUserId, async tx => {
-      const [source] = await tx.query<QueryResultRow>({ name: "message_ask_claim_source_v3", text: `SELECT ask.input_version
+      const [source] = await tx.query<QueryResultRow>({ name: "message_ask_claim_source_v4", text: `SELECT ask.input_version
         FROM data.message_asks ask JOIN data.messages m USING (space_id,channel_id,message_id)
         JOIN data.channels c USING (space_id,channel_id)
         WHERE ask.space_id=$1 AND ask.channel_id=$2 AND ask.message_id=$3 AND ask.author_user_id=$4
@@ -170,7 +170,7 @@ export function serializeMessageAsk(channelId: string, row: QueryResultRow): Ser
 export async function readMessageAsks(tx: DatabaseTransaction, channelId: string, messageIds: readonly string[], actorUserId: string): Promise<SerializedMessageAsk[]> {
   if (!messageIds.length) return [];
   const rows = await tx.query<QueryResultRow>({
-    name: "message_ask_read_v3",
+    name: "message_ask_read_v4",
     text: messageAsksSelectSql("$1", "$2", "$3"),
     values: [channelId, messageIds, actorUserId],
     maxRows: 100,
