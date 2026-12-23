@@ -70,6 +70,77 @@ export function personKey(userId) {
   return createHash("sha256").update(String(userId)).digest("hex").slice(0, 10);
 }
 
+/** Nearest-rank percentile of sorted non-negative numbers. */
+function percentile(sorted, percent) {
+  if (sorted.length === 0) return null;
+  const rank = Math.max(1, Math.ceil((percent * sorted.length) / 100));
+  return sorted[rank - 1];
+}
+
+function msDistribution(values) {
+  const sorted = values.filter(v => Number.isFinite(v) && v >= 0).sort((a, b) => a - b);
+  return { samples: sorted.length, p50: percentile(sorted, 50), p90: percentile(sorted, 90) };
+}
+
+/**
+ * Outcome of a new user's first human-submitted task launch.
+ * Only committed Channel replies (`firstReplyAt`) count as replied; cursor,
+ * status, and internal provider events never count.
+ */
+export function classifyFirstTaskOutcome(task) {
+  if (!task) return null;
+  if (task.firstReplyAt) return "replied";
+  if (task.launchState === "failed" || task.runStatus === "failed") return "failed";
+  if (
+    task.launchState === "cancelled"
+    || task.runStatus === "stopped"
+    || task.runStatus === "exited"
+    || task.runStatus === "sleeping"
+    || Boolean(task.runFinishedAt)
+  ) {
+    return "stopped_before_reply";
+  }
+  return "still_no_reply";
+}
+
+function summarizeTaskGroup(tasks) {
+  const replied = tasks.filter(t => t.outcome === "replied");
+  const stoppedBeforeReply = tasks.filter(t => t.outcome === "stopped_before_reply").length;
+  const failedBeforeReply = tasks.filter(t => t.outcome === "failed").length;
+  const stillNoReply = tasks.filter(t => t.outcome === "still_no_reply").length;
+  return {
+    tasks: tasks.length,
+    replied: replied.length,
+    stoppedBeforeReply,
+    failedBeforeReply,
+    stillNoReply,
+    firstReplyMs: msDistribution(replied.map(t => t.firstReplyMs)),
+  };
+}
+
+/**
+ * Summarizes first-task response latency (request submission -> first committed
+ * visible Channel reply) and non-reply outcomes across newly registered users,
+ * excluding team Spaces when `team` is marked.
+ */
+export function summarizeFirstTaskResponses(people) {
+  const tasks = people
+    .filter(person => !person.team && person.firstTask)
+    .map(person => person.firstTask);
+  const byHarnessMap = new Map();
+  for (const task of tasks) {
+    const key = task.harness || "unknown";
+    if (!byHarnessMap.has(key)) byHarnessMap.set(key, []);
+    byHarnessMap.get(key).push(task);
+  }
+  const byHarness = Object.fromEntries(
+    [...byHarnessMap.entries()]
+      .sort(([a], [b]) => a.localeCompare(b))
+      .map(([harness, group]) => [harness, summarizeTaskGroup(group)]),
+  );
+  return { ...summarizeTaskGroup(tasks), byHarness };
+}
+
 /** The furthest step a person reached, and the per-stage counts. */
 export function summarizeFunnel(people) {
   const reached = Object.fromEntries(STAGES.map(stage => [stage, 0]));
@@ -91,7 +162,7 @@ function stageOf(fact) {
   return "registered";
 }
 
-export async function readNewUserFunnel(from, to, shardUrlEnvs = [], env = process.env) {
+export async function readNewUserFunnel(from, to, shardUrlEnvs = [], env = process.env, internalSpaceIds = []) {
   const start = Date.parse(from), end = Date.parse(to);
   if (![from, to].every(value => typeof value === "string" && /T.*(?:Z|\+00:00)$/u.test(value)) ||
       !Number.isFinite(start) || !Number.isFinite(end) || end <= start || end - start > 31 * 86400000) {
@@ -113,12 +184,13 @@ export async function readNewUserFunnel(from, to, shardUrlEnvs = [], env = proce
     const ids = users.map(user => user.id);
     const facts = new Map(users.map(user => [user.id, {
       spaces: 0, machines: 0, daemonOnline: false, agents: [], agentLogin: {}, humanMessages: 0,
-      launches: 0, startupFailures: [], turnFailures: [], firstReplyAt: null, pages: 0,
+      launches: 0, startupFailures: [], turnFailures: [], firstReplyAt: null, firstTask: null, team: false, pages: 0,
     }]));
     for (const client of clients) {
       const rows = (await client.query(`WITH cohort AS (SELECT unnest($1::text[]) AS id),
         member AS (SELECT s.user_id, s.space_id FROM data.space_members s JOIN cohort c ON c.id=s.user_id)
       SELECT c.id,
+        EXISTS(SELECT 1 FROM member m WHERE m.user_id=c.id AND m.space_id=ANY($2::text[])) AS team,
         (SELECT count(*)::int FROM member m WHERE m.user_id=c.id) AS spaces,
         (SELECT count(*)::int FROM data.machines x WHERE x.owner_user_id=c.id AND x.retired_at IS NULL) AS machines,
         EXISTS(SELECT 1 FROM data.machine_daemons d WHERE d.owner_user_id=c.id AND d.status='online') AS daemon_online,
@@ -131,6 +203,24 @@ export async function readNewUserFunnel(from, to, shardUrlEnvs = [], env = proce
             AND m.message_id NOT LIKE 'scheduled-message:%' AND m.message_kind='xmatrix.message.text') AS human_messages,
         (SELECT count(*)::int FROM data.agent_launches l JOIN member s ON s.space_id=l.space_id AND s.user_id=c.id) AS launches,
         (SELECT min(l.first_reply_at) FROM data.agent_launches l JOIN member s ON s.space_id=l.space_id AND s.user_id=c.id) AS first_reply_at,
+        (SELECT json_build_object(
+            'submittedAt', m.sent_at,
+            'harness', coalesce(nullif(l.spawn_payload_json->'registration'->'key'->>'harness', ''), 'unknown'),
+            'launchState', l.state,
+            'runStatus', r.status,
+            'connectedAt', l.connected_at,
+            'firstReplyAt', l.first_reply_at,
+            'runFinishedAt', r.finished_at
+          )
+          FROM data.messages m
+          JOIN member s ON s.space_id=m.space_id AND s.user_id=c.id
+          JOIN data.agent_launches l ON l.space_id=m.space_id AND l.channel_id=m.channel_id AND l.trigger_id=m.message_id
+          LEFT JOIN data.runs r ON r.run_id=l.run_id
+          WHERE m.author_kind='user' AND m.author_id=c.id AND m.message_kind='xmatrix.message.text'
+            AND m.message_id NOT LIKE 'system:%' AND m.message_id NOT LIKE 'scheduled-message:%'
+            AND m.deleted_at IS NULL
+          ORDER BY m.sent_at ASC, l.created_at ASC, l.launch_id ASC
+          LIMIT 1) AS first_task,
         (SELECT coalesce(array_agg(coalesce(t.payload_json->'operationFailure'->>'code', t.payload_json->>'statusPhase')), '{}')
           FROM data.machine_run_terminal_reports t WHERE t.owner_user_id=c.id
             AND t.payload_json->>'statusPhase' IN ('wrapper_startup_failed','codex_app_starting','auth_resolving',
@@ -139,9 +229,10 @@ export async function readNewUserFunnel(from, to, shardUrlEnvs = [], env = proce
           JOIN member s ON s.space_id=m.space_id AND s.user_id=c.id WHERE m.message_id LIKE 'turn-failure:%') AS turn_failures,
         (SELECT count(*)::int FROM data.pages p JOIN member s ON s.space_id=p.space_id AND s.user_id=c.id
           WHERE p.created_by_user_id=c.id) AS pages
-      FROM cohort c`, [ids])).rows;
+      FROM cohort c`, [ids, internalSpaceIds])).rows;
       for (const row of rows) {
         const fact = facts.get(row.id);
+        fact.team ||= Boolean(row.team);
         fact.spaces += row.spaces;
         fact.machines += row.machines;
         fact.daemonOnline ||= row.daemon_online;
@@ -150,6 +241,9 @@ export async function readNewUserFunnel(from, to, shardUrlEnvs = [], env = proce
         fact.humanMessages += row.human_messages;
         fact.launches += row.launches;
         if (row.first_reply_at && (!fact.firstReplyAt || row.first_reply_at < fact.firstReplyAt)) fact.firstReplyAt = row.first_reply_at;
+        if (row.first_task && (!fact.firstTask || Date.parse(row.first_task.submittedAt) < Date.parse(fact.firstTask.submittedAt))) {
+          fact.firstTask = row.first_task;
+        }
         fact.startupFailures.push(...row.startup_failures);
         fact.turnFailures.push(...row.turn_failures.map(turnFailureClass));
         fact.pages += row.pages;
@@ -158,9 +252,23 @@ export async function readNewUserFunnel(from, to, shardUrlEnvs = [], env = proce
     const people = users.map((user) => {
       const fact = facts.get(user.id);
       const replyAfter = fact.firstReplyAt ? Math.round((Date.parse(fact.firstReplyAt) - Date.parse(user.created_at)) / 60000) : null;
+      const firstTask = fact.firstTask ? (() => {
+        const submitted = Date.parse(fact.firstTask.submittedAt);
+        const connectedMs = fact.firstTask.connectedAt && Number.isFinite(submitted)
+          ? Math.max(0, Math.round(Date.parse(fact.firstTask.connectedAt) - submitted)) : null;
+        const firstReplyMs = fact.firstTask.firstReplyAt && Number.isFinite(submitted)
+          ? Math.max(0, Math.round(Date.parse(fact.firstTask.firstReplyAt) - submitted)) : null;
+        return {
+          harness: fact.firstTask.harness || "unknown",
+          outcome: classifyFirstTaskOutcome(fact.firstTask),
+          connectedMs,
+          firstReplyMs,
+        };
+      })() : null;
       const { device, platform } = initialDeviceOf(user.initial_sessions);
       return {
         person: personKey(user.id),
+        team: fact.team,
         registeredAt: new Date(user.created_at).toISOString(),
         device,
         platform,
@@ -183,12 +291,19 @@ export async function readNewUserFunnel(from, to, shardUrlEnvs = [], env = proce
         humanMessages: fact.humanMessages,
         launches: fact.launches,
         minutesToFirstReply: replyAfter,
+        firstTask,
         startupFailures: fact.startupFailures,
         turnFailures: fact.turnFailures,
         pages: fact.pages,
       };
     });
-    return { from, to, ...summarizeFunnel(people), peopleDetail: people };
+    return {
+      from,
+      to,
+      ...summarizeFunnel(people),
+      firstTaskResponse: summarizeFirstTaskResponses(people),
+      peopleDetail: people,
+    };
   });
 }
 
@@ -288,7 +403,7 @@ export function parseArguments(args) {
 if (process.argv[1] && import.meta.url === pathToFileURL(process.argv[1]).href) {
   try {
     const { from, to, shardUrlEnvs, internalSpaceIds, active } = parseArguments(process.argv.slice(2));
-    const funnel = await readNewUserFunnel(from, to, shardUrlEnvs);
+    const funnel = await readNewUserFunnel(from, to, shardUrlEnvs, process.env, internalSpaceIds);
     console.log(JSON.stringify(active
       ? { ...funnel, active: await readActivePeople(to, shardUrlEnvs, internalSpaceIds) } : funnel, null, 2));
   } catch {

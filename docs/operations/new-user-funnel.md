@@ -20,9 +20,13 @@ Each person's `stage` is the furthest of `registered`, `space`, `machine`
 (a Machine was enrolled), `agents` (an agent registration exists), `message`
 (the person sent a message of their own), `reply` (a launch in their Space got
 a first reply) and `page` (they are credited with a Page). The output also
-gives `reached` (people at or past each stage) and `stoppedAt` (people whose
-furthest stage it is), their first device and platform, the agents installed
-on their Machine with each sign-in state, and the failures.
+gives `reached` (people at or past each stage), `stoppedAt` (people whose
+furthest stage it is), and `firstTaskResponse` (per-harness latency from a new
+user's first human task submission to first committed Channel reply, plus
+counts of `stoppedBeforeReply`, `failedBeforeReply`, and `stillNoReply`,
+excluding Spaces named via `--internal-space`), their first device and
+platform, the agents installed on their Machine with each sign-in state, and
+the failures.
 
 `source` says where the account came from: `host`, the domain of the site
 that sent the person (without `www.`), or `direct`; and `ref`, the `?ref=` tag

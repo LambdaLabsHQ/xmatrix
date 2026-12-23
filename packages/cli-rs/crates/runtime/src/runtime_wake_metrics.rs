@@ -17,6 +17,7 @@ use crate::{JsonExt, MutexExt};
 use std::collections::{BTreeMap, HashMap, VecDeque};
 use std::io::Write;
 use std::path::{Path, PathBuf};
+use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{Mutex, OnceLock};
 
 use serde::{Deserialize, Serialize};
@@ -55,6 +56,15 @@ pub(crate) struct RunWakeMetrics {
     /// First model output of the first turn (see `docs/instance-sleep.md` §8).
     #[serde(skip_serializing_if = "Option::is_none", default)]
     pub first_response_at_millis: Option<u64>,
+    /// First visible Channel document prose (`⟦doc …⟧` first non-empty text
+    /// chunk or closed prose block). Excludes internal events, cursor `⟦status⟧`,
+    /// bare local text, and non-prose controls.
+    #[serde(skip_serializing_if = "Option::is_none", default)]
+    pub first_channel_doc_at_millis: Option<u64>,
+    /// Non-whitespace bare local characters emitted outside `⟦doc …⟧` before
+    /// the Run's first visible Channel document prose.
+    #[serde(skip_serializing_if = "Option::is_none", default)]
+    pub dropped_bare_chars_before_doc: Option<u64>,
     #[serde(skip_serializing_if = "Option::is_none", default)]
     pub first_turn: Option<FirstTurnUsage>,
     /// Context compactions the provider reported during the Run; `None` when
@@ -148,6 +158,9 @@ pub(crate) struct WakeObserver {
     /// ACP: a prompt was sent, so session updates are this Run's output rather
     /// than a `session/load` history replay.
     acp_prompt_sent: bool,
+    /// Non-whitespace bare local chars accumulated in memory since the last
+    /// sidecar flush, while `first_channel_doc_at_millis` is still `None`.
+    pending_bare_chars: u64,
 }
 
 impl WakeObserver {
@@ -171,6 +184,7 @@ impl WakeObserver {
             codex_compactions: VecDeque::new(),
             codex_compactions_folded: 0,
             acp_prompt_sent: false,
+            pending_bare_chars: 0,
         }
     }
 
@@ -183,6 +197,49 @@ impl WakeObserver {
             return false;
         }
         self.metrics.first_response_at_millis = Some(now_millis);
+        true
+    }
+
+    /// Record the Run's first visible Channel document prose timestamp,
+    /// flushing any bare local narration chars dropped before it.
+    pub(crate) fn observe_first_channel_doc(&mut self, now_millis: u64) -> bool {
+        if self.metrics.first_channel_doc_at_millis.is_some() {
+            return false;
+        }
+        self.metrics.first_channel_doc_at_millis = Some(now_millis);
+        if self.pending_bare_chars > 0 {
+            let total = self
+                .metrics
+                .dropped_bare_chars_before_doc
+                .unwrap_or(0)
+                .saturating_add(self.pending_bare_chars);
+            self.metrics.dropped_bare_chars_before_doc = Some(total);
+            self.pending_bare_chars = 0;
+        }
+        true
+    }
+
+    /// Accumulate non-whitespace bare local characters emitted before the first
+    /// visible Channel document block (in memory only; flushed on first doc or
+    /// turn end to avoid per-chunk disk I/O).
+    pub(crate) fn note_bare_local_chars(&mut self, chars: u64) {
+        if self.metrics.first_channel_doc_at_millis.is_none() && chars > 0 {
+            self.pending_bare_chars = self.pending_bare_chars.saturating_add(chars);
+        }
+    }
+
+    /// Persist accumulated pre-doc bare local characters to the sidecar.
+    pub(crate) fn flush_bare_local_chars(&mut self) -> bool {
+        if self.pending_bare_chars == 0 {
+            return false;
+        }
+        let total = self
+            .metrics
+            .dropped_bare_chars_before_doc
+            .unwrap_or(0)
+            .saturating_add(self.pending_bare_chars);
+        self.metrics.dropped_bare_chars_before_doc = Some(total);
+        self.pending_bare_chars = 0;
         true
     }
 
@@ -464,6 +521,37 @@ pub(crate) fn record_acp_prompt_sent() {
     crate::runtime_turn_timing::record_prompt_sent();
 }
 
+static FIRST_CHANNEL_DOC_RECORDED: AtomicBool = AtomicBool::new(false);
+
+/// Record when the Run's first visible Channel document prose enters the
+/// live-output pipeline (streaming preview or closed prose block).
+pub(crate) fn record_first_channel_doc() {
+    if FIRST_CHANNEL_DOC_RECORDED.load(Ordering::Relaxed) {
+        return;
+    }
+    FIRST_CHANNEL_DOC_RECORDED.store(true, Ordering::Relaxed);
+    record(|observer, now| observer.observe_first_channel_doc(now));
+}
+
+/// Note non-whitespace bare local characters emitted outside `⟦doc …⟧` while
+/// waiting for the Run's first visible Channel document block (no disk I/O).
+pub(crate) fn note_bare_local_chars(chars: u64) {
+    if chars == 0 || FIRST_CHANNEL_DOC_RECORDED.load(Ordering::Relaxed) {
+        return;
+    }
+    let Some(recorder) = recorder() else {
+        return;
+    };
+    let mut observer = recorder.lock_unpoisoned();
+    observer.note_bare_local_chars(chars);
+}
+
+/// Flush any accumulated pre-doc bare local characters to the Run sidecar
+/// (called on turn end so runs that finish silently still record dropped text).
+pub(crate) fn flush_bare_local_chars() {
+    record(|observer, _| observer.flush_bare_local_chars());
+}
+
 // ---------------------------------------------------------------------------
 // Daemon JSONL records
 // ---------------------------------------------------------------------------
@@ -487,6 +575,14 @@ pub(crate) struct WakeMetricRecord {
     pub end: String,
     #[serde(skip_serializing_if = "Option::is_none", default)]
     pub first_response_ms: Option<u64>,
+    #[serde(skip_serializing_if = "Option::is_none", default)]
+    pub first_channel_doc_ms: Option<u64>,
+    /// True when the Run started with input and ended without producing any
+    /// visible Channel document prose.
+    #[serde(skip_serializing_if = "Option::is_none", default)]
+    pub no_channel_doc: Option<bool>,
+    #[serde(skip_serializing_if = "Option::is_none", default)]
+    pub dropped_bare_chars_before_doc: Option<u64>,
     #[serde(skip_serializing_if = "Option::is_none", default)]
     pub first_turn: Option<FirstTurnUsage>,
     #[serde(skip_serializing_if = "Option::is_none", default)]
@@ -567,6 +663,16 @@ pub(crate) fn append_ended_run(
         .flatten()
         .zip(run.wake.first_response_at_millis)
         .map(|(spawned, first)| first.saturating_sub(spawned));
+    let first_channel_doc_ms = run
+        .wake
+        .started_with_input
+        .then_some(run.wake.spawned_at_millis)
+        .flatten()
+        .zip(run.wake.first_channel_doc_at_millis)
+        .map(|(spawned, first)| first.saturating_sub(spawned));
+    let no_channel_doc = (run.wake.started_with_input
+        && run.wake.first_channel_doc_at_millis.is_none())
+    .then_some(true);
     let record = WakeMetricRecord {
         v: RECORD_SCHEMA_VERSION,
         recorded_at_millis: now_millis,
@@ -576,6 +682,12 @@ pub(crate) fn append_ended_run(
         launch: launch.into(),
         end: run.end.into(),
         first_response_ms,
+        first_channel_doc_ms,
+        no_channel_doc,
+        dropped_bare_chars_before_doc: run
+            .wake
+            .dropped_bare_chars_before_doc
+            .filter(|chars| *chars > 0),
         first_turn: run.wake.first_turn.clone(),
         compactions: run.wake.compactions,
     };
@@ -636,6 +748,9 @@ pub(crate) struct LaunchAggregate {
     pub launch: String,
     pub runs: usize,
     pub first_response_ms: Distribution,
+    pub first_channel_doc_ms: Distribution,
+    pub no_channel_doc_runs: usize,
+    pub dropped_bare_chars_before_doc: Distribution,
     pub total_input_tokens: Distribution,
     pub uncached_input_tokens: Distribution,
     pub cache_read_input_tokens: Distribution,
@@ -730,6 +845,22 @@ fn launch_aggregate(launch: &str, records: &[&WakeMetricRecord]) -> LaunchAggreg
                 .filter_map(|record| record.first_response_ms)
                 .collect(),
         ),
+        first_channel_doc_ms: Distribution::of(
+            records
+                .iter()
+                .filter_map(|record| record.first_channel_doc_ms)
+                .collect(),
+        ),
+        no_channel_doc_runs: records
+            .iter()
+            .filter(|record| record.no_channel_doc == Some(true))
+            .count(),
+        dropped_bare_chars_before_doc: Distribution::of(
+            records
+                .iter()
+                .filter_map(|record| record.dropped_bare_chars_before_doc)
+                .collect(),
+        ),
         total_input_tokens: turn_values(|turn| Some(turn.total_input_tokens)),
         uncached_input_tokens: turn_values(|turn| Some(turn.input_tokens)),
         cache_read_input_tokens: turn_values(|turn| turn.cache_read_input_tokens),
@@ -754,11 +885,13 @@ pub(crate) fn render_text(path: &Path, aggregates: &[HarnessAggregate]) -> Strin
         return out;
     }
     out.push_str(&format!(
-        "{:<12} {:<7} {:>5}  {:>21}  {:>21}  {:>11}  {:>11}  {:>11}\n",
+        "{:<12} {:<7} {:>5}  {:>21}  {:>20}  {:>6}  {:>21}  {:>11}  {:>11}  {:>11}\n",
         "harness",
         "launch",
         "runs",
         "first resp ms p50/p90",
+        "first doc ms p50/p90",
+        "no-doc",
         "input tokens p50/p90",
         "uncached p50",
         "cache rd p50",
@@ -767,7 +900,7 @@ pub(crate) fn render_text(path: &Path, aggregates: &[HarnessAggregate]) -> Strin
     for harness in aggregates {
         for launch in &harness.launches {
             out.push_str(&format!(
-                "{:<12} {:<7} {:>5}  {:>21}  {:>21}  {:>11}  {:>11}  {:>11}\n",
+                "{:<12} {:<7} {:>5}  {:>21}  {:>20}  {:>6}  {:>21}  {:>11}  {:>11}  {:>11}\n",
                 harness.harness,
                 launch.launch,
                 launch.runs,
@@ -776,6 +909,12 @@ pub(crate) fn render_text(path: &Path, aggregates: &[HarnessAggregate]) -> Strin
                     cell(launch.first_response_ms.p50),
                     cell(launch.first_response_ms.p90)
                 ),
+                format!(
+                    "{}/{}",
+                    cell(launch.first_channel_doc_ms.p50),
+                    cell(launch.first_channel_doc_ms.p90)
+                ),
+                launch.no_channel_doc_runs,
                 format!(
                     "{}/{}",
                     cell(launch.total_input_tokens.p50),
@@ -814,6 +953,8 @@ mod tests {
             started_with_input: true,
             spawned_at_millis: Some(1_000),
             first_response_at_millis: Some(1_000 + tokens / 10),
+            first_channel_doc_at_millis: Some(1_000 + tokens / 5),
+            dropped_bare_chars_before_doc: None,
             first_turn: Some(FirstTurnUsage {
                 input_tokens: tokens,
                 total_input_tokens: tokens,
@@ -839,6 +980,9 @@ mod tests {
             launch: launch.into(),
             end: "sleeping".into(),
             first_response_ms: Some(first_ms),
+            first_channel_doc_ms: Some(first_ms + 500),
+            no_channel_doc: None,
+            dropped_bare_chars_before_doc: None,
             first_turn: Some(FirstTurnUsage {
                 input_tokens: total / 10,
                 cache_read_input_tokens: Some(total - total / 10),
@@ -1179,5 +1323,117 @@ mod tests {
         ] {
             assert_eq!(harness_for_runtime(raw), exp);
         }
+    }
+
+    #[test]
+    fn first_channel_doc_and_pre_doc_bare_chars_stay_separate_from_internal_response() {
+        let dir = TempDir::new("wake-first-doc");
+        let path = metrics_path(&dir);
+
+        // Run 1: internal provider event arrives fast (1.5s), emits bare text
+        // while silent, and only produces visible Channel doc prose at 12.5s.
+        let mut obs = WakeObserver::new("opencode".into(), false, true, Some(1_000));
+        obs.note_acp_prompt_sent();
+        assert!(obs.observe_provider(
+            &json!({"method":"session/update","params":{"sessionId":"s","update":{"sessionUpdate":"tool_call","toolCallId":"t1"}}}),
+            2_500
+        ));
+        assert_eq!(obs.metrics().first_response_at_millis, Some(2_500));
+        assert_eq!(obs.metrics().first_channel_doc_at_millis, None);
+
+        obs.note_bare_local_chars(85);
+        obs.note_bare_local_chars(15);
+        assert!(obs.observe_first_channel_doc(13_500));
+        assert!(!obs.observe_first_channel_doc(15_000));
+        // Bare text after the first visible doc does not inflate pre-doc count.
+        obs.note_bare_local_chars(999);
+        assert!(!obs.flush_bare_local_chars());
+        assert_eq!(obs.metrics().dropped_bare_chars_before_doc, Some(100));
+
+        assert!(
+            append_ended_run(
+                &path,
+                &EndedRun {
+                    registry_key: "run:doc",
+                    pid: 10,
+                    resume_session_key: None,
+                    end: "exited",
+                    wake: obs.metrics(),
+                },
+                20_000,
+                METRICS_FILE_MAX_BYTES,
+            )
+            .unwrap()
+        );
+
+        // Run 2: started with input, produced internal events and bare text,
+        // but stopped before ever writing visible Channel doc prose.
+        let mut silent = WakeObserver::new("opencode".into(), false, true, Some(1_000));
+        silent.note_acp_prompt_sent();
+        assert!(silent.observe_provider(
+            &json!({"method":"session/update","params":{"sessionId":"s","update":{"sessionUpdate":"agent_thought_chunk","content":{"text":"..."}}}}),
+            2_200
+        ));
+        silent.note_bare_local_chars(240);
+        assert!(silent.flush_bare_local_chars());
+        assert!(
+            append_ended_run(
+                &path,
+                &EndedRun {
+                    registry_key: "run:silent",
+                    pid: 11,
+                    resume_session_key: None,
+                    end: "stopped",
+                    wake: silent.metrics(),
+                },
+                30_000,
+                METRICS_FILE_MAX_BYTES,
+            )
+            .unwrap()
+        );
+
+        // Run 3: idle standby run (started_with_input=false) never counts as no-doc.
+        let standby = WakeObserver::new("opencode".into(), false, false, Some(1_000));
+        assert!(
+            append_ended_run(
+                &path,
+                &EndedRun {
+                    registry_key: "run:standby",
+                    pid: 12,
+                    resume_session_key: None,
+                    end: "stopped",
+                    wake: standby.metrics(),
+                },
+                31_000,
+                METRICS_FILE_MAX_BYTES,
+            )
+            .unwrap()
+        );
+
+        let recs = read_records(&path);
+        assert_eq!(recs[0].first_response_ms, Some(1_500));
+        assert_eq!(recs[0].first_channel_doc_ms, Some(12_500));
+        assert_eq!(recs[0].no_channel_doc, None);
+        assert_eq!(recs[0].dropped_bare_chars_before_doc, Some(100));
+
+        assert_eq!(recs[1].first_response_ms, Some(1_200));
+        assert_eq!(recs[1].first_channel_doc_ms, None);
+        assert_eq!(recs[1].no_channel_doc, Some(true));
+        assert_eq!(recs[1].dropped_bare_chars_before_doc, Some(240));
+
+        assert_eq!(recs[2].no_channel_doc, None);
+
+        let agg = aggregate(&recs, Some("opencode"));
+        let cold = &agg[0].launches[0];
+        assert_eq!(cold.first_response_ms.p50, Some(1_200));
+        assert_eq!(cold.first_channel_doc_ms.samples, 1);
+        assert_eq!(cold.first_channel_doc_ms.p50, Some(12_500));
+        assert_eq!(cold.no_channel_doc_runs, 1);
+        assert_eq!(cold.dropped_bare_chars_before_doc.p50, Some(100));
+        assert_eq!(cold.dropped_bare_chars_before_doc.p90, Some(240));
+
+        let rendered = render_text(&path, &agg);
+        assert!(rendered.contains("first doc ms p50/p90"));
+        assert!(rendered.contains("12500/12500"));
     }
 }

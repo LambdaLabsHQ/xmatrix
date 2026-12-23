@@ -1471,6 +1471,10 @@ impl Reporter {
             match event {
                 SayEvent::LocalText(text) => {
                     self.live_sync.on_local_text(&text);
+                    let bare_chars = text.chars().filter(|ch| !ch.is_whitespace()).count();
+                    if bare_chars > 0 {
+                        crate::runtime_wake_metrics::note_bare_local_chars(bare_chars as u64);
+                    }
                     if !text.trim().is_empty() {
                         self.ensure_work_span();
                         self.set_state(LiveOutputState::Writing, None, None, None);
@@ -1504,6 +1508,16 @@ impl Reporter {
                         } else {
                             &text
                         });
+                        if !draft.text.is_empty()
+                            && draft.attrs.targets_channel(&self.channel_id)
+                            && draft
+                                .attrs
+                                .control
+                                .as_deref()
+                                .is_none_or(MarkedControl::counts_as_doc_contribution)
+                        {
+                            crate::runtime_wake_metrics::record_first_channel_doc();
+                        }
                         if let Some(bs) = draft.block_stream.as_mut() {
                             // The first words bypass the paced delta timer.
                             self.block_stream_outbox
@@ -1523,6 +1537,9 @@ impl Reporter {
                                 .control
                                 .as_deref()
                                 .is_none_or(MarkedControl::counts_as_doc_contribution);
+                            if is_prose_doc && !reply.body.trim().is_empty() {
+                                crate::runtime_wake_metrics::record_first_channel_doc();
+                            }
                             let yields_turn = reply.wait
                                 || reply.launch
                                 || reply
