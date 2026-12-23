@@ -115,11 +115,11 @@ function ChannelMenu({
         aria-haspopup="menu"
         aria-expanded={open}
         onClick={() => setOpen(!open)}
-        className="inline-flex h-11 items-center gap-1 rounded-md px-1 text-sm font-[550] text-[var(--site-ink-muted)] transition-colors hover:text-[var(--site-ink)] focus-visible:outline-2 focus-visible:outline-[var(--site-wood-deep)] aria-expanded:text-[var(--site-ink)]"
+        className="inline-flex h-11 items-center gap-1 whitespace-nowrap rounded-md px-1 text-sm font-[550] text-[var(--site-ink-muted)] transition-colors hover:text-[var(--site-ink)] focus-visible:outline-2 focus-visible:outline-[var(--site-wood-deep)] aria-expanded:text-[var(--site-ink)]"
       >
         <span className="sr-only">{copy.releaseChannelSr}</span>
         {channels.find(({ id }) => id === channel)!.label}
-        <ChevronDown className="size-4" strokeWidth={2} aria-hidden />
+        <ChevronDown className="size-4 shrink-0" strokeWidth={2} aria-hidden />
       </button>
       {open && (
         <PaperPopover role="menu" aria-label={copy.releaseChannelMenu} onKeyDown={keys}

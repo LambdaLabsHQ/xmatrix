@@ -11,6 +11,7 @@ require("../components/dashboard/typescript-require.cjs").installTypeScriptRequi
 
 const { createNativeWebWorker, handleWorkerApiRequest } = require("../../worker/api-router.mjs");
 const { parseLoopbackAppCallback } = require("../../worker/api/app-sign-in-handoff.mjs");
+const { DesktopDownload } = require("../components/landing/desktop-download.tsx");
 const {
   DownloadRecommendation,
   PostDownloadSignInLink,
@@ -573,6 +574,13 @@ test("signup-source BroadcastChannel relay, post-download sign-in prompt, and lo
   const visible = renderToStaticMarkup(createElement(DownloadRecommendation, { locale: "zh", downloadStarted: true }));
   assert.match(visible, /data-testid="post-download-sign-in"/u);
   assert.match(visible, /登录 xMatrix，以准备好连接电脑/u);
+
+  // Release channel menu beside the primary download button must keep CJK and multi-word labels on one line.
+  for (const locale of ["zh", "zh-tw", "ja", "ko", "es"]) {
+    const html = renderToStaticMarkup(createElement(DesktopDownload, { locale }));
+    assert.match(html, /sm:left-full[^"]*sm:whitespace-nowrap/u, `${locale} channelSwitch wrapper prevents min-content shrink wrap`);
+    assert.match(html, /aria-haspopup="menu"[^>]*class="[^"]*whitespace-nowrap[^"]*"/u, `${locale} channel trigger stays single-line`);
+  }
 
   // Loopback handoff route validation and response contract.
   const validCallback = "http://127.0.0.1:53682/callback?code=abc123&state=xyz&new_account=1";
