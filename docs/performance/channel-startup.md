@@ -48,13 +48,14 @@ plugins load with the editor. History replay, onboarding and file previews
 load when requested.
 
 Both native and browser sessions can start the catalog and exact deep-link
-reads in the inline script. Each read gets 3.5 seconds from dispatch through the last
-response byte. Its completed response stays available for a single matching
+reads in the inline script. The inline reader and every admitted Hub read
+(edge, direct and final Web fallback) allow 3.5 seconds for headers and
+restart the stall timer at headers and on each nonempty body chunk.
+All hops share a 10.5-second read budget. Caller cancellation can end it
+earlier. The inline script retains a completed response for a single matching
 claim for up to 20 seconds from dispatch. Cancelling a claim cancels the
 read. A stalled speculative connection falls back to the normal reader.
-For admitted Hub reads the edge, direct and final Web hops each have the
-same 3.5-second deadline, subject to the caller's overall deadline. A
-stalled error body preserves the returned HTTP status. Commands retain
+A stalled error body preserves the returned HTTP status. Commands retain
 their existing retry policy.
 
 The desktop launch frame and the live sidebar share their Flow pane geometry.
@@ -188,6 +189,20 @@ read completes can still incur the remaining network wait.
 An empty Memory index proves that the Channel has no links or cursor trail.
 An unedited Page citation can still need a label. For the newest 40 messages,
 check that the reader has the summary or current document in this Space.
+An opening bundle omits references inside folded Space source blocks.
+The first Memory read checks both the managed Channel marker and the Space
+binding so a Live Overview still skips cards when the sources scroll out of
+the tail. Skipping edit attribution leaves the index absent unless a matching
+history revision proves it empty.
+
+For section citations, the batch reads ordered heading blocks at the selected
+head. A concurrent head change falls back to that revision's manifest, and
+legacy pages use their stored Markdown. Only the resulting headings cross
+the wire for a read-only chip. Cards, linked windows and cursor slices keep
+their documents. If the Memory lookup fails, the opening retains the full
+layout fallback. A late title-only tail preserves same-revision headings.
+A newer head invalidates them.
+
 A diff card also needs the immutable endpoints of each continuous edit run,
 even if its index survived cache eviction. An absent endpoint or label
 disqualifies a local hit. The existing desktop lanes may complete the bundle

@@ -741,6 +741,7 @@ export async function queryBundlePagesEnvelopeInTx(
       readonly isHead: boolean;
       readonly isExplicit: boolean;
       readonly isAlwaysPrev: boolean;
+      readonly headingsOnly?: boolean;
     }>;
     readonly autoDiffConversationId?: string;
   },
@@ -749,13 +750,13 @@ export async function queryBundlePagesEnvelopeInTx(
   // A tree-selected head may have advanced since the previous statement.
   // Only use active blocks when this snapshot still has that exact head.
   const [envelope] = await tx.query<BundlePagesEnvelopeRow>({
-    name: "page_bundle_pages_batch_read_v1",
+    name: "page_bundle_pages_batch_read_v2",
     text: `WITH want AS (
-        SELECT w.page_id, w.revision, w.is_blocks, w.is_head, w.is_explicit, w.is_always_prev,
+        SELECT w.page_id, w.revision, w.is_blocks, w.is_head, w.is_explicit, w.is_always_prev, w.headings_only,
           p.page_id IS NOT NULL AS use_active_blocks
         FROM unnest(
-          $2::text[], $3::bigint[], $4::boolean[], $5::boolean[], $6::boolean[], $7::boolean[]
-        ) AS w(page_id, revision, is_blocks, is_head, is_explicit, is_always_prev)
+          $2::text[], $3::bigint[], $4::boolean[], $5::boolean[], $6::boolean[], $7::boolean[], $9::boolean[]
+        ) AS w(page_id, revision, is_blocks, is_head, is_explicit, is_always_prev, headings_only)
         LEFT JOIN data.pages p
           ON w.is_blocks AND w.is_head AND p.space_id = $1 AND p.page_id = w.page_id
           AND p.head_revision = w.revision AND p.storage_mode = 'blocks'
@@ -773,7 +774,7 @@ export async function queryBundlePagesEnvelopeInTx(
           r.page_id, r.revision, r.kind, r.authors_json, r.conversation_ids,
           r.based_on_revision, r.created_at,
           pr.kind AS result_kind, pr.text AS result_text,
-          w.is_blocks, w.use_active_blocks,
+          w.is_blocks, w.use_active_blocks, w.headings_only,
           cr.order_checkpoint_json, cr.block_revisions_json,
           (w.is_head OR w.is_explicit OR w.is_always_prev OR COALESCE(hf.in_flow, false)) AS should_keep,
           CASE
@@ -794,7 +795,7 @@ export async function queryBundlePagesEnvelopeInTx(
           AND cr.revision = r.revision AND cr.container_kind = 'page'
       ),
       block_head_pages AS (
-        SELECT DISTINCT page_id, revision FROM revs
+        SELECT DISTINCT page_id, revision, headings_only FROM revs
         WHERE should_keep AND use_active_blocks AND kind <> 'suggestion'
       ),
       active_blocks AS MATERIALIZED (
@@ -813,8 +814,9 @@ export async function queryBundlePagesEnvelopeInTx(
             m.entity_version AS block_rev,
             COALESCE(br.body, '') AS body
           FROM data.container_blocks cb
-          ${ACTIVE_PAGE_BLOCK_LATERALS_SQL("m.entity_version")}
+          ${ACTIVE_PAGE_BLOCK_LATERALS_SQL("m.entity_version, m.block_kind")}
           WHERE cb.space_id = $1 AND cb.container_id = bhp.page_id AND ${ACTIVE_PAGE_BLOCK_SCOPE_SQL}
+            AND (NOT bhp.headings_only OR m.block_kind = 'heading')
           ORDER BY cb.position COLLATE "C" ASC, cb.block_id COLLATE "C" ASC
           LIMIT ${MAX_PAGE_BLOCKS}
         ) ab
@@ -933,6 +935,7 @@ export async function queryBundlePagesEnvelopeInTx(
       pairs.map((p) => p.isExplicit),
       pairs.map((p) => p.isAlwaysPrev),
       autoDiffConversationId ?? null,
+      pairs.map((p) => p.headingsOnly === true),
     ],
     maxRows: 1,
   });
