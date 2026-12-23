@@ -579,11 +579,11 @@ pub(crate) fn observe_trace(
         "turn_started" if payload.bool_field("continued") != Some(true) => {
             set_pending_non_final_continuation(channel_id, None);
             let prior_doc_at = take_continuation_prior_doc_at(channel_id);
-            if prior_doc_at.is_none()
+            let needs_first_reply = prior_doc_at.is_none()
                 && is_human_turn(channel_id)
                 && !writes_a_page(channel_id)
-                && xmatrix_cli_core::bootstrap::marked_replies_enabled()
-            {
+                && xmatrix_cli_core::bootstrap::marked_replies_enabled();
+            if needs_first_reply {
                 let target_hint = match default_reply_placement_for_channel(channel_id) {
                     Some(DraftPlacement::Under(id)) => Some(format!("under:{id}")),
                     Some(DraftPlacement::After(id)) => Some(format!("after:{id}")),
@@ -594,7 +594,11 @@ pub(crate) fn observe_trace(
                 crate::runtime_first_doc_gate::disarm_turn(channel_id);
             }
             report_non_final(relay, agent, channel_id, |r| {
-                r.turn_started_with_prior_doc(prior_doc_at)
+                let ends = r.turn_started_with_prior_doc(prior_doc_at);
+                if needs_first_reply {
+                    r.live_sync.expect_first_reply();
+                }
+                ends
             });
         }
         "turn_completed" | "turn_interrupted" | "turn_cancelled" | "turn_failed" => {

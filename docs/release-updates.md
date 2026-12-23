@@ -1,5 +1,11 @@
 # Release Updates
 
+## Unreleased — Ask for a visible first sentence before tools
+
+Human Channel requests now prompt agents to answer or describe a concrete check before using tools. Grok, Antigravity, Claude, OpenCode and Codex can enforce this with local hooks when supported and trusted. Agents with live steering also get an early reminder if their first tool runs without a public reply. Local narration stays private.
+
+Ship beta CLI. Verify an unmarked first tool is blocked with a working hook, a closed reply unlocks it, and an untrusted Codex hook stays inactive. No migration is needed. Disable local hooks with `XMATRIX_FIRST_DOC_GATE=0` or recover through a CI-validated CLI revert.
+
 ## Unreleased — Deliver follow-ups during a running ACP turn
 
 The CLI can now send edits, follow-up messages and live-sync reminders during a turn on OpenCode and other ACP agents that advertise steering. If the turn already ended, the CLI keeps the user message for the next turn and drops the reminder.

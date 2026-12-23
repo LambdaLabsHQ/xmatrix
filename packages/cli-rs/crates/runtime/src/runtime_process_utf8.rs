@@ -668,6 +668,20 @@ pub async fn run(cli: Cli) -> error::Result<()> {
     {
         return Err(refusal);
     }
+    // Hooks inherit the run environment. They only check local state and
+    // must never bind the parent lifetime or start competing heartbeats.
+    if let Some(Commands::FirstDocGate {
+        format,
+        gate,
+        grace_ms,
+    }) = &cli.command
+    {
+        return crate::runtime_first_doc_gate::cmd_first_doc_gate(
+            format,
+            gate.as_deref(),
+            *grace_ms,
+        );
+    }
     if env_flag("XMATRIX_HEADLESS") || env_flag("XMATRIX_AGENT_SESSION") {
         http::mark_process_as_daemon();
     }
@@ -686,18 +700,6 @@ pub async fn run(cli: Cli) -> error::Result<()> {
     }
     if !xmatrix_cli_core::run_env::awaits_standby_run() {
         spawn_run_watchers();
-    }
-    if let Some(Commands::FirstDocGate {
-        format,
-        gate,
-        grace_ms,
-    }) = &cli.command
-    {
-        return crate::runtime_first_doc_gate::cmd_first_doc_gate(
-            format,
-            gate.as_deref(),
-            *grace_ms,
-        );
     }
     if matches!(&cli.command, Some(Commands::Star)) {
         // Starring talks to GitHub, not to a Hub, so it needs no profile or session.

@@ -60,6 +60,10 @@ impl AcpSession {
         let mut app_args = prefix_args.to_vec();
         app_args.extend(config.acp_spawn_args(cmd_args));
         let first_doc_gate_path = crate::runtime_first_doc_gate::ensure_process_gate_path();
+        let plugin = match &first_doc_gate_path {
+            Some(path) => crate::runtime_first_doc_clients::opencode_plugin(cmd, path).await,
+            None => None,
+        };
         if first_doc_gate_path.is_some() {
             if config.flavor == AcpVendorFlavor::Grok
                 && crate::runtime_first_doc_gate::is_real_vendor_launcher(cmd, "grok")
@@ -103,6 +107,9 @@ impl AcpSession {
                     crate::bound_goal_inbox_path().or_else(crate::goal_inbox_path_of_this_run)
                 {
                     command.env(crate::GOAL_INBOX_ENV, inbox);
+                }
+                if let Some((key, content)) = plugin {
+                    command.env(key, content);
                 }
                 if let Some(gate_path) = first_doc_gate_path.as_ref() {
                     command.env(crate::runtime_first_doc_gate::FIRST_DOC_GATE_ENV, gate_path);
@@ -1511,7 +1518,10 @@ impl AcpSession {
                     && self.steered_prompts.any_open()
                 {
                     self.steered_prompts.set_cancelling_busy(true);
-                    held_prompt = Some((Instant::now() + Duration::from_secs(3), message));
+                    // A short user-configured inactivity timeout must never
+                    // cancel a prompt which already returned successfully.
+                    let grace = turn_timeout.min(Duration::from_secs(3));
+                    held_prompt = Some((watch.last_event_at + grace, message));
                     continue;
                 }
             }

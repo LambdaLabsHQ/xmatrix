@@ -217,6 +217,7 @@ mod runtime_claude_turn;
 mod runtime_codex_turn_errors;
 mod runtime_connector;
 mod runtime_failure_detail;
+mod runtime_first_doc_clients;
 mod runtime_first_doc_gate;
 mod runtime_handoff_context;
 mod runtime_handoff_p2p;

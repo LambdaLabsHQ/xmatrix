@@ -5,7 +5,7 @@
 //! Channel. The wrapper owns a single per-process JSON state file exported via
 //! [`FIRST_DOC_GATE_ENV`], armed on human `turn_started`, unlocked immediately
 //! when `runtime_live_output` observes a valid closed Channel `⟦doc …⟧` (or
-//! Channel control), and disarmed when the turn ends.
+//! comment reply), and disarmed when the turn ends.
 //!
 //! Harness hooks are thin process-scoped shims that invoke
 //! `xmatrix first-doc-gate --format <grok|agy|claude|codex|raw>` without
@@ -114,35 +114,10 @@ pub(crate) enum GateDecision {
     Deny { reason: String, exhausted: bool },
 }
 
-/// Process-scoped temporary directory holding the harness hook bundle (deleted
-/// automatically when the child session drops).
-#[cfg(test)]
-#[derive(Debug)]
-pub(crate) struct FirstDocGateBundleGuard {
-    root: PathBuf,
-}
-
-#[cfg(test)]
-impl FirstDocGateBundleGuard {
-    pub(crate) fn path(&self) -> &Path {
-        &self.root
-    }
-}
-
-#[cfg(test)]
-impl Drop for FirstDocGateBundleGuard {
-    fn drop(&mut self) {
-        let _ = fs::remove_dir_all(&self.root);
-    }
-}
-
 #[derive(Debug)]
 struct ProcessGateHandle {
     dir: PathBuf,
     gate_path: PathBuf,
-    grok_plugin_dir: Option<PathBuf>,
-    agy_add_dir: Option<PathBuf>,
-    claude_settings_path: Option<PathBuf>,
 }
 
 static PROCESS_GATE: OnceLock<Mutex<Option<ProcessGateHandle>>> = OnceLock::new();
@@ -210,72 +185,67 @@ pub(crate) fn ensure_process_gate_path() -> Option<PathBuf> {
     *slot = Some(ProcessGateHandle {
         dir,
         gate_path: gate_path.clone(),
-        grok_plugin_dir: None,
-        agy_add_dir: None,
-        claude_settings_path: None,
     });
     Some(gate_path)
 }
 
-/// Returns a stable, process-scoped Grok `--plugin-dir` inside this wrapper's
-/// private gate directory (safe for both cold launches and standby slots).
+/// Return the launcher path. Reuse the same bundle across standby adoption.
+fn install_hook_bundle(dir: &Path, exe: &Path, format: GateHookFormat) -> Option<PathBuf> {
+    let (root, file, namespace, name) = match format {
+        GateHookFormat::Grok => ("grok-plugin", "hooks/hooks.json", "hooks", "grok"),
+        GateHookFormat::Antigravity => (
+            "agy-root",
+            ".agents/hooks.json",
+            "xmatrix-first-doc-gate",
+            "agy",
+        ),
+        GateHookFormat::Claude => ("claude-settings.json", "", "hooks", "claude"),
+        _ => return None,
+    };
+    let root = dir.join(root);
+    let path = if file.is_empty() {
+        root.clone()
+    } else {
+        root.join(file)
+    };
+    if !path.exists() {
+        fs::create_dir_all(path.parent()?).ok()?;
+        let payload = serde_json::json!({
+            (namespace): {
+                "PreToolUse": [{
+                    "matcher": "*",
+                    "hooks": [{
+                        "type": "command",
+                        "command": hook_command_line(exe, name),
+                        "timeout": 10,
+                    }],
+                }],
+            },
+        });
+        write_json_file(&path, &payload).ok()?;
+    }
+    Some(root)
+}
+
+fn process_bundle(format: GateHookFormat) -> Option<PathBuf> {
+    ensure_process_gate_path()?;
+    let exe = std::env::current_exe().ok()?;
+    let slot = process_gate_slot()
+        .lock()
+        .unwrap_or_else(|e| e.into_inner());
+    install_hook_bundle(&slot.as_ref()?.dir, &exe, format)
+}
+
 pub(crate) fn process_grok_plugin_dir() -> Option<PathBuf> {
-    let _ = ensure_process_gate_path()?;
-    let exe = current_xmatrix_exe()?;
-    let mut slot = process_gate_slot()
-        .lock()
-        .unwrap_or_else(|e| e.into_inner());
-    let handle = slot.as_mut()?;
-    if let Some(existing) = handle.grok_plugin_dir.as_ref() {
-        return Some(existing.clone());
-    }
-    let root = handle.dir.join("grok-plugin");
-    let hooks_dir = root.join("hooks");
-    fs::create_dir_all(&hooks_dir).ok()?;
-    let payload = grok_hooks_payload(&exe);
-    write_json_file(&hooks_dir.join("hooks.json"), &payload).ok()?;
-    handle.grok_plugin_dir = Some(root.clone());
-    Some(root)
+    process_bundle(GateHookFormat::Grok)
 }
 
-/// Returns a stable, process-scoped Antigravity `--add-dir` root inside this
-/// wrapper's private gate directory (contains only `.agents/hooks.json`).
 pub(crate) fn process_antigravity_add_dir() -> Option<PathBuf> {
-    let _ = ensure_process_gate_path()?;
-    let exe = current_xmatrix_exe()?;
-    let mut slot = process_gate_slot()
-        .lock()
-        .unwrap_or_else(|e| e.into_inner());
-    let handle = slot.as_mut()?;
-    if let Some(existing) = handle.agy_add_dir.as_ref() {
-        return Some(existing.clone());
-    }
-    let root = handle.dir.join("agy-root");
-    let agents_dir = root.join(".agents");
-    fs::create_dir_all(&agents_dir).ok()?;
-    let payload = antigravity_hooks_payload(&exe);
-    write_json_file(&agents_dir.join("hooks.json"), &payload).ok()?;
-    handle.agy_add_dir = Some(root.clone());
-    Some(root)
+    process_bundle(GateHookFormat::Antigravity)
 }
 
-/// Returns a stable, process-scoped Claude `--settings` JSON path inside this
-/// wrapper's private gate directory (deterministic across standby adoption).
 pub(crate) fn process_claude_settings_path() -> Option<PathBuf> {
-    let _ = ensure_process_gate_path()?;
-    let exe = current_xmatrix_exe()?;
-    let mut slot = process_gate_slot()
-        .lock()
-        .unwrap_or_else(|e| e.into_inner());
-    let handle = slot.as_mut()?;
-    if let Some(existing) = handle.claude_settings_path.as_ref() {
-        return Some(existing.clone());
-    }
-    let settings_path = handle.dir.join("claude-settings.json");
-    let payload = claude_settings_payload(&exe);
-    write_json_file(&settings_path, &payload).ok()?;
-    handle.claude_settings_path = Some(settings_path.clone());
-    Some(settings_path)
+    process_bundle(GateHookFormat::Claude)
 }
 
 /// Remove this wrapper process's temporary gate directory on exit.
@@ -317,53 +287,30 @@ pub(crate) fn arm_turn(channel_id: &str, target_hint: Option<String>) {
     let _ = with_gate_lock(&path, || write_state_atomic(&path, &next));
 }
 
-/// Immediately unlock the active turn once a valid closed Channel `⟦doc …⟧`
-/// (or Channel control) has been observed by `runtime_live_output`.
+/// A closed public contribution unlocks tools. Turn termination disarms
+/// the check even if the agent deliberately stayed silent.
 pub(crate) fn unlock_turn(channel_id: &str) {
-    let Some(path) = current_process_gate_path() else {
-        return;
-    };
-    let _ = with_gate_lock(&path, || {
-        let mut state = read_state(&path).unwrap_or_default();
-        if !state.active {
-            return Ok(());
-        }
-        if state
-            .channel_id
-            .as_deref()
-            .is_some_and(|id| id != channel_id)
-        {
-            return Ok(());
-        }
-        if state.unlocked && !state.exhausted {
-            return Ok(());
-        }
-        state.unlocked = true;
-        state.exhausted = false;
-        state.updated_at_ms = now_unix_ms();
-        write_state_atomic(&path, &state)
-    });
+    finish_gate(channel_id, true);
 }
 
-/// Disarm the gate when the turn finishes, cancels, interrupts, or fails.
 pub(crate) fn disarm_turn(channel_id: &str) {
+    finish_gate(channel_id, false);
+}
+
+fn finish_gate(channel_id: &str, unlocked: bool) {
     let Some(path) = current_process_gate_path() else {
         return;
     };
     let _ = with_gate_lock(&path, || {
-        let mut state = read_state(&path).unwrap_or_default();
-        if !state.active {
-            return Ok(());
-        }
-        if state
-            .channel_id
-            .as_deref()
-            .is_some_and(|id| id != channel_id)
+        let mut state = read_state(&path)?;
+        if !state.active
+            || state.channel_id.as_deref() != Some(channel_id)
+            || (unlocked && state.unlocked && !state.exhausted)
         {
             return Ok(());
         }
-        state.active = false;
-        state.unlocked = false;
+        state.active = unlocked;
+        state.unlocked = unlocked;
         state.exhausted = false;
         state.updated_at_ms = now_unix_ms();
         write_state_atomic(&path, &state)
@@ -430,6 +377,7 @@ pub(crate) fn evaluate_gate_file(gate_path: &Path, grace_ms: u64) -> error::Resu
         return Ok(GateDecision::Allow);
     }
 
+    let grace_ms = grace_ms.min(1_500);
     if grace_ms > 0 {
         let deadline = Instant::now() + Duration::from_millis(grace_ms);
         while Instant::now() < deadline {
@@ -541,10 +489,6 @@ pub(crate) fn cmd_first_doc_gate(
     Ok(())
 }
 
-fn current_xmatrix_exe() -> Option<PathBuf> {
-    std::env::current_exe().ok()
-}
-
 fn shell_quote_exe(exe: &Path) -> String {
     let raw = exe.to_string_lossy();
     #[cfg(windows)]
@@ -557,142 +501,11 @@ fn shell_quote_exe(exe: &Path) -> String {
     }
 }
 
-fn hook_command_line(exe: &Path, format_arg: &str) -> String {
+pub(crate) fn hook_command_line(exe: &Path, format_arg: &str) -> String {
     format!(
         "{} first-doc-gate --format {format_arg}",
         shell_quote_exe(exe)
     )
-}
-
-fn grok_hooks_payload(exe: &Path) -> serde_json::Value {
-    serde_json::json!({
-        "hooks": {
-            "PreToolUse": [
-                {
-                    "matcher": "*",
-                    "hooks": [
-                        {
-                            "type": "command",
-                            "command": hook_command_line(exe, "grok"),
-                            "timeout": 10
-                        }
-                    ]
-                }
-            ]
-        }
-    })
-}
-
-fn antigravity_hooks_payload(exe: &Path) -> serde_json::Value {
-    serde_json::json!({
-        "xmatrix-first-doc-gate": {
-            "PreToolUse": [
-                {
-                    "matcher": "*",
-                    "hooks": [
-                        {
-                            "type": "command",
-                            "command": hook_command_line(exe, "agy"),
-                            "timeout": 10
-                        }
-                    ]
-                }
-            ]
-        }
-    })
-}
-
-fn claude_settings_payload(exe: &Path) -> serde_json::Value {
-    serde_json::json!({
-        "hooks": {
-            "PreToolUse": [
-                {
-                    "matcher": "*",
-                    "hooks": [
-                        {
-                            "type": "command",
-                            "command": hook_command_line(exe, "claude"),
-                            "timeout": 10
-                        }
-                    ]
-                }
-            ]
-        }
-    })
-}
-
-/// Process-scoped Grok plugin directory (`--plugin-dir <dir>`) containing
-/// `hooks/hooks.json` with a `PreToolUse` command hook.
-#[cfg(test)]
-pub(crate) fn prepare_grok_plugin_bundle(
-    exe_override: Option<&Path>,
-) -> Option<FirstDocGateBundleGuard> {
-    if !gate_enabled() {
-        return None;
-    }
-    let exe = exe_override
-        .map(Path::to_path_buf)
-        .or_else(current_xmatrix_exe)?;
-    let root = create_private_temp_dir("xmatrix-grok-gate-plugin").ok()?;
-    let hooks_dir = root.join("hooks");
-    if fs::create_dir_all(&hooks_dir).is_err() {
-        let _ = fs::remove_dir_all(&root);
-        return None;
-    }
-    let payload = grok_hooks_payload(&exe);
-    if write_json_file(&hooks_dir.join("hooks.json"), &payload).is_err() {
-        let _ = fs::remove_dir_all(&root);
-        return None;
-    }
-    Some(FirstDocGateBundleGuard { root })
-}
-
-/// Process-scoped Antigravity customization root (`--add-dir <dir>`) containing
-/// `.agents/hooks.json` with a `PreToolUse` command hook.
-#[cfg(test)]
-pub(crate) fn prepare_antigravity_add_dir_bundle(
-    exe_override: Option<&Path>,
-) -> Option<FirstDocGateBundleGuard> {
-    if !gate_enabled() {
-        return None;
-    }
-    let exe = exe_override
-        .map(Path::to_path_buf)
-        .or_else(current_xmatrix_exe)?;
-    let root = create_private_temp_dir("xmatrix-agy-gate-root").ok()?;
-    let agents_dir = root.join(".agents");
-    if fs::create_dir_all(&agents_dir).is_err() {
-        let _ = fs::remove_dir_all(&root);
-        return None;
-    }
-    let payload = antigravity_hooks_payload(&exe);
-    if write_json_file(&agents_dir.join("hooks.json"), &payload).is_err() {
-        let _ = fs::remove_dir_all(&root);
-        return None;
-    }
-    Some(FirstDocGateBundleGuard { root })
-}
-
-/// Process-scoped Claude Code settings file (`--settings <path>`) with
-/// `hooks.PreToolUse`.
-#[cfg(test)]
-pub(crate) fn prepare_claude_settings_bundle(
-    exe_override: Option<&Path>,
-) -> Option<(FirstDocGateBundleGuard, PathBuf)> {
-    if !gate_enabled() {
-        return None;
-    }
-    let exe = exe_override
-        .map(Path::to_path_buf)
-        .or_else(current_xmatrix_exe)?;
-    let root = create_private_temp_dir("xmatrix-claude-gate-settings").ok()?;
-    let settings_path = root.join("settings.json");
-    let payload = claude_settings_payload(&exe);
-    if write_json_file(&settings_path, &payload).is_err() {
-        let _ = fs::remove_dir_all(&root);
-        return None;
-    }
-    Some((FirstDocGateBundleGuard { root }, settings_path))
 }
 
 /// Insert `--plugin-dir <dir>` before `stdio` (or append if absent) in Grok
@@ -844,10 +657,13 @@ fn with_gate_lock<T>(gate_path: &Path, f: impl FnOnce() -> error::Result<T>) -> 
             Err(_) => break,
         }
     }
-    let result = f();
-    if acquired {
-        let _ = fs::remove_file(&lock_path);
+    if !acquired {
+        return Err(CliError::Launch(
+            "First-doc gate lock unavailable".to_owned(),
+        ));
     }
+    let result = f();
+    let _ = fs::remove_file(&lock_path);
     result
 }
 
@@ -989,39 +805,34 @@ mod tests {
         );
 
         let fake_exe = Path::new("/usr/local/bin/xmatrix");
-        let grok_bundle = prepare_grok_plugin_bundle(Some(fake_exe)).unwrap();
-        let grok_hooks: serde_json::Value = serde_json::from_str(
-            &fs::read_to_string(grok_bundle.path().join("hooks/hooks.json")).unwrap(),
-        )
-        .unwrap();
-        assert!(
-            grok_hooks["hooks"]["PreToolUse"][0]["hooks"][0]["command"]
-                .as_str()
-                .unwrap()
-                .contains("first-doc-gate --format grok")
-        );
-
-        let agy_bundle = prepare_antigravity_add_dir_bundle(Some(fake_exe)).unwrap();
-        let agy_hooks: serde_json::Value = serde_json::from_str(
-            &fs::read_to_string(agy_bundle.path().join(".agents/hooks.json")).unwrap(),
-        )
-        .unwrap();
-        assert!(
-            agy_hooks["xmatrix-first-doc-gate"]["PreToolUse"][0]["hooks"][0]["command"]
-                .as_str()
-                .unwrap()
-                .contains("first-doc-gate --format agy")
-        );
-
-        let (_claude_guard, claude_path) = prepare_claude_settings_bundle(Some(fake_exe)).unwrap();
-        let claude_hooks: serde_json::Value =
-            serde_json::from_str(&fs::read_to_string(&claude_path).unwrap()).unwrap();
-        assert!(
-            claude_hooks["hooks"]["PreToolUse"][0]["hooks"][0]["command"]
-                .as_str()
-                .unwrap()
-                .contains("first-doc-gate --format claude")
-        );
+        let dir = create_private_temp_dir("gate-test").unwrap();
+        for (format, path, namespace, name) in [
+            (GateHookFormat::Grok, "hooks/hooks.json", "hooks", "grok"),
+            (
+                GateHookFormat::Antigravity,
+                ".agents/hooks.json",
+                "xmatrix-first-doc-gate",
+                "agy",
+            ),
+            (GateHookFormat::Claude, "", "hooks", "claude"),
+        ] {
+            let root = install_hook_bundle(&dir, fake_exe, format).unwrap();
+            assert_eq!(
+                install_hook_bundle(&dir, fake_exe, format),
+                Some(root.clone())
+            );
+            let file = if path.is_empty() {
+                root
+            } else {
+                root.join(path)
+            };
+            let doc: serde_json::Value = serde_json::from_slice(&fs::read(file).unwrap()).unwrap();
+            assert_eq!(
+                doc[namespace]["PreToolUse"][0]["hooks"][0]["command"],
+                hook_command_line(fake_exe, name)
+            );
+        }
+        let _ = fs::remove_dir_all(dir);
     }
 
     #[test]
