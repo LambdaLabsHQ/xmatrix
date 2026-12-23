@@ -1,4 +1,6 @@
 import assert from "node:assert/strict";
+import fs from "node:fs";
+import os from "node:os";
 import path from "node:path";
 import test from "node:test";
 import { fileURLToPath } from "node:url";
@@ -8,6 +10,7 @@ import {
   checkPreconditionVacuity,
   collectFormalCoverageReport,
   evaluateFormalRatchet,
+  loadFormalCoverageSlocCache,
   parseMoonBitPackage,
   parseMoonCoverageSummary,
 } from "./formal-coverage.mjs";
@@ -362,4 +365,57 @@ test("whole-repo formal verification coverage has zero tautologies, 100% struct 
     },
   }, { requireZ3: report.vacuity.z3Available });
   assert.deepEqual(ratchetFailures, []);
+});
+
+test("formal coverage SLOC cache reuses content-addressed counts and fails closed on drift or corruption", () => {
+  const dir = fs.mkdtempSync(path.join(os.tmpdir(), "xmatrix-formal-sloc-cache-"));
+  const cacheFile = path.join(dir, "formal-coverage-sloc.json");
+  const env = { XMATRIX_TEST_CONTENT_CACHE_DIR: dir };
+  const source = "export const alpha = 1;\n// comment\nexport function beta() { return alpha + 1; }\n";
+  try {
+    const cold = loadFormalCoverageSlocCache(repoRoot, env);
+    assert.ok(cold);
+    assert.equal(cold.entries.size, 0);
+    assert.equal(cold.dirty, false);
+    const sloc = cold.count(source);
+    assert.ok(sloc > 0);
+    assert.equal(cold.dirty, true);
+    cold.save();
+
+    const payload = JSON.parse(fs.readFileSync(cacheFile, "utf8"));
+    assert.equal(payload.schemaVersion, 1);
+    assert.match(payload.implementation, /^[a-f0-9]{64}$/u);
+    assert.equal(Object.keys(payload.entries).length, 1);
+    assert.equal(Object.values(payload.entries)[0], sloc);
+
+    const warm = loadFormalCoverageSlocCache(repoRoot, env);
+    assert.equal(warm.entries.size, 1);
+    assert.equal(warm.count(source), sloc);
+    assert.equal(warm.dirty, false);
+
+    const writeOnly = loadFormalCoverageSlocCache(repoRoot, { ...env, XMATRIX_TEST_CONTENT_CACHE_MODE: "write-only" });
+    assert.equal(writeOnly.entries.size, 0);
+    assert.equal(writeOnly.count(source), sloc);
+    assert.equal(writeOnly.dirty, true);
+
+    fs.writeFileSync(cacheFile, JSON.stringify({ ...payload, schemaVersion: 2 }), "utf8");
+    assert.equal(loadFormalCoverageSlocCache(repoRoot, env).entries.size, 0);
+    fs.writeFileSync(cacheFile, JSON.stringify({ ...payload, implementation: "0".repeat(64) }), "utf8");
+    assert.equal(loadFormalCoverageSlocCache(repoRoot, env).entries.size, 0);
+    fs.writeFileSync(cacheFile, "{not-json", "utf8");
+    assert.equal(loadFormalCoverageSlocCache(repoRoot, env).entries.size, 0);
+
+    const altRoot = fs.mkdtempSync(path.join(os.tmpdir(), "xmatrix-formal-sloc-root-"));
+    try {
+      fs.mkdirSync(path.join(altRoot, "scripts/generated"), { recursive: true });
+      fs.writeFileSync(path.join(altRoot, "scripts/generated/scripts_bundle.js"), "// replaced\n", "utf8");
+      const alt = loadFormalCoverageSlocCache(altRoot, env);
+      assert.ok(alt);
+      assert.equal(alt.count(source), sloc);
+    } finally {
+      fs.rmSync(altRoot, { recursive: true, force: true });
+    }
+  } finally {
+    fs.rmSync(dir, { recursive: true, force: true });
+  }
 });

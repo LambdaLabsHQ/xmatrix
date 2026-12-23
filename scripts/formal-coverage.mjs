@@ -7,7 +7,9 @@
  * evaluation, and report formatting to `scripts/mbt/ci_and_gates_core`.
  */
 import { execFileSync } from "node:child_process";
+import { createHash } from "node:crypto";
 import fs from "node:fs";
+import os from "node:os";
 import path from "node:path";
 import process from "node:process";
 import { fileURLToPath } from "node:url";
@@ -259,7 +261,95 @@ function runMoonProveCheck(repoRoot, { env = buildProverEnv() } = {}) {
   }
 }
 
-function analyzeCodebaseFormalShare(repoRoot) {
+const SLOC_CACHE_FILENAME = "formal-coverage-sloc.json";
+const SLOC_CACHE_SCHEMA_VERSION = 1;
+
+/**
+ * Content-addressed per-file executable SLOC cache stored in the same
+ * GitHub-hosted test-pass-cache directory as other test caches. The raw
+ * source digest is the key and the namespace includes the compiled SLOC
+ * counter, so a changed counter or corrupt entry fails closed to recompute.
+ * Write-only runs (release trains) do not trust existing entries.
+ */
+export function loadFormalCoverageSlocCache(repoRoot, env = process.env) {
+  const rawDir = env.XMATRIX_TEST_CONTENT_CACHE_DIR?.trim();
+  if (
+    !rawDir
+    || rawDir === "off"
+    || rawDir === "0"
+    || env.XMATRIX_TEST_CONTENT_CACHE === "0"
+    || env.XMATRIX_TEST_CONTENT_CACHE === "false"
+  ) {
+    return null;
+  }
+  let implementation;
+  try {
+    implementation = createHash("sha256")
+      .update(fs.readFileSync(path.join(repoRoot, "scripts/generated/scripts_bundle.js")))
+      .digest("hex");
+  } catch {
+    return null;
+  }
+  const dir = rawDir.startsWith("~/") ? path.join(os.homedir(), rawDir.slice(2)) : path.resolve(rawDir);
+  const file = path.join(dir, SLOC_CACHE_FILENAME);
+  const writeOnly = env.XMATRIX_TEST_CONTENT_CACHE_MODE === "write-only";
+  const entries = new Map();
+  if (!writeOnly && fs.existsSync(file)) {
+    try {
+      const parsed = JSON.parse(fs.readFileSync(file, "utf8"));
+      if (
+        parsed?.schemaVersion === SLOC_CACHE_SCHEMA_VERSION
+        && parsed?.implementation === implementation
+        && parsed?.entries
+        && typeof parsed.entries === "object"
+        && !Array.isArray(parsed.entries)
+      ) {
+        for (const [digest, value] of Object.entries(parsed.entries)) {
+          if (/^[a-f0-9]{64}$/u.test(digest) && typeof value === "number" && Number.isFinite(value) && value >= 0) {
+            entries.set(digest, value);
+          }
+        }
+      }
+    } catch {
+      entries.clear();
+    }
+  }
+  let dirty = false;
+  const cache = {
+    file,
+    entries,
+    count(source) {
+      const digest = createHash("sha256").update(source).digest("hex");
+      const cached = entries.get(digest);
+      if (cached !== undefined) return cached;
+      const sloc = countExecutableSloc(source);
+      entries.set(digest, sloc);
+      dirty = true;
+      return sloc;
+    },
+    save() {
+      try {
+        if (!dirty && fs.existsSync(file)) return;
+        fs.mkdirSync(path.dirname(file), { recursive: true });
+        const payload = JSON.stringify({
+          schemaVersion: SLOC_CACHE_SCHEMA_VERSION,
+          implementation,
+          entries: Object.fromEntries([...entries.entries()].sort(([left], [right]) => left.localeCompare(right))),
+        });
+        const tmp = `${file}.${process.pid}.tmp`;
+        fs.writeFileSync(tmp, payload, "utf8");
+        fs.renameSync(tmp, file);
+      } catch {
+        // Best-effort cache write; never fail a passing coverage check on cache I/O.
+      }
+    },
+  };
+  Object.defineProperty(cache, "dirty", { get: () => dirty });
+  return cache;
+}
+
+function analyzeCodebaseFormalShare(repoRoot, slocCache = null) {
+  const countSloc = slocCache ? (source) => slocCache.count(source) : countExecutableSloc;
   const packages = [
     { name: "@xmatrix/core-mbt", dir: "packages/core-mbt/mbt", extRe: /\.mbt$/u, formal: true },
     { name: "@xmatrix/core-mbt (bridge)", dir: "packages/core-mbt/src", extRe: /\.(?:ts|tsx)$/u, formal: false },
@@ -298,7 +388,7 @@ function analyzeCodebaseFormalShare(repoRoot) {
     for (const full of files) {
       const rel = path.relative(repoRoot, full).replace(/\\/gu, "/");
       const src = fs.readFileSync(full, "utf8");
-      const sloc = countExecutableSloc(src);
+      const sloc = countSloc(src);
       if (sloc === 0) continue;
       if (pkg.formal) {
         pkgFormal += sloc;
@@ -312,7 +402,7 @@ function analyzeCodebaseFormalShare(repoRoot) {
         }
       }
     }
-    for (const full of mbtFiles) pkgAppMbt += countExecutableSloc(fs.readFileSync(full, "utf8"));
+    for (const full of mbtFiles) pkgAppMbt += countSloc(fs.readFileSync(full, "utf8"));
     formalSloc += pkgFormal;
     applicationMbtSloc += pkgAppMbt;
     pureCandidateSloc += pkgPure;
@@ -350,14 +440,14 @@ export function roundPct(ratio) {
   return Math.round(ratio * 1000) / 10;
 }
 
-export function collectFormalCoverageReport(repoRoot, { withWitness = false, withProve = false } = {}) {
+export function collectFormalCoverageReport(repoRoot, { withWitness = false, withProve = false, slocCache = null } = {}) {
   const mbtDir = path.join(repoRoot, "packages/core-mbt/mbt");
   const testSrc = fs.readFileSync(path.join(mbtDir, "core_test.mbt"), "utf8");
   const parsedPkg = parseMoonBitPackage(mbtDir);
   const contracts = analyzeContractCompleteness(parsedPkg, testSrc);
   const vacuity = checkPreconditionVacuity(parsedPkg);
   const wiring = analyzeProductionWiring(repoRoot, parsedPkg);
-  const codebase = analyzeCodebaseFormalShare(repoRoot);
+  const codebase = analyzeCodebaseFormalShare(repoRoot, slocCache);
   const hygieneViolations = [];
   const structFieldsMap = new Map([...parsedPkg.structs.entries()].map(([k, fields]) => [k, fields.map((f) => f.name)]));
   for (const [fileName, src] of parsedPkg.fileSources.entries()) {
@@ -389,7 +479,9 @@ function main() {
   const withWitness = args.has("--with-witness");
   const withProve = args.has("--with-prove");
   const checkRatchet = args.has("--check-ratchet");
-  const report = collectFormalCoverageReport(repoRoot, { withWitness, withProve });
+  const slocCache = loadFormalCoverageSlocCache(repoRoot);
+  const report = collectFormalCoverageReport(repoRoot, { withWitness, withProve, slocCache });
+  slocCache?.save();
   if (jsonOut) process.stdout.write(`${JSON.stringify(report, null, 2)}\n`);
   else console.log(formalFormatHumanReport(JSON.stringify(report)));
 
