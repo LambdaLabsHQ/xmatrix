@@ -78,7 +78,7 @@ test("composite dispatch persists sanitized rejection, records stage timings, bo
     if (query.name === "channel_capability_runtime_new_work_v3") {
       return allowed ? [{ channel_id: "channel", space_id: "space", mode: "open", archived_at: null, space_role: "member" }] : [];
     }
-    if (query.name === "runtime_initial_message_source_v7") return [{ entity_version: 1, body_hash: bodyHash, timeline_sequence: 12 }];
+    if (query.name === "runtime_initial_message_source_v8") return [{ entity_version: 1, body_hash: bodyHash, timeline_sequence: 12 }];
     if (query.name === "routing_command_lock_v1" || query.name === "runtime_replay_read_v1") return [];
     if (query.name === "runtime_replay_upsert_v1") {
       writes.push(JSON.parse(query.values[5]));

@@ -683,7 +683,7 @@ test("xMatrix's own message is committed as system:xmatrix, authorized by the Hu
   const open = openAppendRows("channel-1");
   const database = agentAppendDatabase({ sequenceChannelId: "channel-1", rows(query) {
     if (query.name === "message_invocation_norn_delivery_v1") return [];
-    if (query.name !== "message_invocation_first_message_summon_v2") return open(query);
+    if (query.name !== "message_invocation_first_message_summon_v3") return open(query);
     assert.deepEqual(query.values, ["space-1", "channel-1", "xmatrix-summon:first", "author"]);
     return sourceCurrent ? [{ present: 1 }] : [];
   } });

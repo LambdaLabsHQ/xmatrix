@@ -630,26 +630,42 @@ integration("unaddressed message asks require one current author choice and seri
       await run("UPDATE data.first_message_launch_choices SET chosen_at=now()-interval '30 seconds' WHERE channel_id='failed'");
       assert.deepEqual(await tx((x) => readDueFirstMessageSummons(x, "failed")), [{ messageId: "failed", authorUserId: "owner", harness: "codex" }]);
 
-      for (const mode of ["manual", "automatic"]) for (const event of ["unchanged", "edit", "undo", "recall", "delete", "stop"]) {
-        const id = `${mode}-${event}`, mid = `xmatrix-summon:${id}`;
-        await channel(id, { sequence: 1 }); await observe(id);
-        if (mode === "manual") await pick(id);
-        else assert.equal((await choices.claimChannelAutoSummon(req(id, { harness: "codex" }))).claimed, true);
-        const src = { spaceId: "space", channelId: id, messageId: mid, actorUserId: "owner" };
-        await cloneMsg(id, mid, 2);
-        assert.ok(await tx((x) => initialMessageSource(x, src)), id);
-        if (event === "stop") await tx((x) => fenceChannelRunsForStop(x, { ...src, sourceMessageId: "stop", at: new Date().toISOString(), scope: { kind: "channel" } }));
-        if (event === "edit" || event === "undo") {
-          for (const text of event === "undo" ? ["changed", body] : ["changed"]) {
-            await run(`UPDATE data.messages SET entity_version=entity_version+1,invocation_input_version=entity_version+1,body_hash=$2,edited_at=now() WHERE message_id=$1`, [id, await digestCanonicalCloneCborV1(text)]);
+      // Pre-append vs post-append: before xmatrix-summon:<id> is appended, any edit/undo/recall/delete/stop
+      // fences the pending choice (and a newer edit can supersede an unsummoned un-materialized automatic start);
+      // once xmatrix-summon:<id> is committed, live-typing edits/undo on #1 keep it active while recall/delete/stop
+      // on #1 or deleting the summon itself still fence it.
+      for (const committed of [false, true]) for (const mode of ["manual", "automatic"]) {
+        const events = committed ? ["unchanged", "edit", "undo", "recall", "delete", "stop", "delete-summon"] : ["unchanged", "edit", "undo", "recall", "delete", "stop"];
+        for (const event of events) {
+          const id = `${committed ? "" : "pre-"}${mode}-${event}`, mid = `xmatrix-summon:${id}`;
+          await channel(id, { sequence: 1 }); await observe(id);
+          if (mode === "manual") await pick(id);
+          else assert.equal((await choices.claimChannelAutoSummon(req(id, { harness: "codex" }))).claimed, true);
+          const src = { spaceId: "space", channelId: id, messageId: mid, actorUserId: "owner" };
+          if (committed) {
+            await cloneMsg(id, mid, 2);
+            assert.ok(await tx((x) => initialMessageSource(x, src)), id);
+          }
+          if (event === "stop") await tx((x) => fenceChannelRunsForStop(x, { ...src, sourceMessageId: "stop", at: new Date().toISOString(), scope: { kind: "channel" } }));
+          if (event === "edit" || event === "undo") {
+            for (const text of event === "undo" ? ["changed", body] : ["changed"]) {
+              await run(`UPDATE data.messages SET entity_version=entity_version+1,invocation_input_version=entity_version+1,body_hash=$2,edited_at=now() WHERE message_id=$1`, [id, await digestCanonicalCloneCborV1(text)]);
+            }
+          }
+          if (event === "recall") await run("UPDATE data.messages SET recalled_at=now() WHERE message_id=$1", [id]);
+          if (event === "delete") await run("UPDATE data.messages SET deleted_at=now() WHERE message_id=$1", [id]);
+          if (event === "delete-summon") await run("UPDATE data.messages SET deleted_at=now() WHERE message_id=$1", [mid]);
+          const ok = event === "unchanged" || (committed && (event === "edit" || event === "undo"));
+          const checks = [await authored(id), await tx((x) => messageAuthoredForActor(x, { ...src, authorKind: "user", authorId: "owner" }))];
+          if (committed) checks.push(Boolean(await tx((x) => initialMessageSource(x, src))));
+          assert.deepEqual(checks, checks.map(() => ok), id);
+          await run(`UPDATE data.first_message_launch_choices SET chosen_at=now()-interval '30 seconds',created_at=now()-interval '30 seconds' WHERE channel_id=$1`, [id]);
+          assert.equal((await tx((x) => readDueFirstMessageSummons(x, id))).length, ok ? 1 : 0, id);
+          if (!committed && mode === "automatic" && event === "edit") {
+            assert.equal(await choices.isChannelEligibleForAutoSummon({ requestId: randomUUID(), channelId: id }), true, id);
+            assert.equal((await choices.claimChannelAutoSummon(req(id, { harness: "claude", body: "changed", inputVersion: 2 }))).claimed, true, id);
           }
         }
-        if (event === "recall") await run("UPDATE data.messages SET recalled_at=now() WHERE message_id=$1", [id]);
-        if (event === "delete") await run("UPDATE data.messages SET deleted_at=now() WHERE message_id=$1", [id]);
-        const ok = event === "unchanged";
-        assert.deepEqual([await authored(id), await tx((x) => messageAuthoredForActor(x, { ...src, authorKind: "user", authorId: "owner" })), Boolean(await tx((x) => initialMessageSource(x, src)))], [ok, ok, ok], id);
-        await run(`UPDATE data.first_message_launch_choices SET chosen_at=now()-interval '30 seconds',created_at=now()-interval '30 seconds' WHERE channel_id=$1`, [id]);
-        assert.equal((await tx((x) => readDueFirstMessageSummons(x, id))).length, ok ? 1 : 0, id);
       }
 
       await channel("revoked"); await observe("revoked");
