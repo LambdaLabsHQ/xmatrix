@@ -121,6 +121,7 @@ function runWranglerDryRun({ hubDir, configPath, outDir, entrypoint }) {
         configPath,
         "--dry-run",
         "--minify",
+        "--upload-source-maps=false",
         "--outdir",
         outDir,
         entrypoint,

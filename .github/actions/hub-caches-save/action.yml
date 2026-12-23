@@ -75,7 +75,7 @@ runs:
       uses: actions/cache/save@v6
       with:
         path: ~/.cache/xmatrix-test-postgres-seeded
-        key: pg17-seeded-${{ runner.os }}-${{ runner.arch }}-${{ hashFiles('scripts/setup-test-postgres.sh', 'scripts/test-postgres-apt.conf', 'scripts/run-auto-routing-repro.mjs', 'packages/db/migrations/**', 'packages/db/scripts/**', 'pnpm-lock.yaml') }}
+        key: pg17-seeded-${{ runner.os }}-${{ runner.arch }}-${{ hashFiles('scripts/setup-test-postgres.sh', 'scripts/test-postgres-apt.conf', 'scripts/run-auto-routing-repro.mjs', 'packages/db/migrations/**', 'packages/db/scripts/migrate.mjs', 'packages/db/scripts/online-index-migration.mjs', 'packages/db/scripts/sql-source.mjs', 'packages/db/scripts/cli.mjs', 'pnpm-lock.yaml') }}
     - name: Save Hub content-addressed test pass cache
       if: runner.environment == 'github-hosted' && inputs.save-test-pass-cache == 'true' && inputs.test-pass-cache-hit != 'true'
       uses: actions/cache/save@v6
