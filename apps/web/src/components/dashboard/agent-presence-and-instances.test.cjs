@@ -90,6 +90,7 @@ const {
   agentInstancePendingModelSummary,
   agentInstancePendingTagValue,
   agentInstanceTagEdits,
+  agentInstanceTagOptionSelected,
   buildCollaboratorAttributeUpdateDeclaration,
 } = require("./agent-instance-tag-edits.ts");
 const {
@@ -1047,6 +1048,18 @@ test("collaborators model, presence repair, agent status, tag edits, work view, 
   assert.deepEqual(agentInstanceTagEdits({ ...tagInst, model: "claude-opus-5" }).map((e) => e.chipId),
     ["model", "effort"]);
   assert.deepEqual(agentInstanceTagEdits({ ...tagInst, models: [] }), []);
+  const fastEdits = agentInstanceTagEdits({
+    ...tagInst,
+    model: "grok-4.7-fast",
+    models: [
+      { id: "grok-4.7-build-fast", model: "grok-4.7-build-fast", displayName: "Grok 4.7 Fast",
+        description: "Fast variant. 2x the price.", aliases: ["grok-4.7-fast"] },
+    ],
+  });
+  const fastOption = fastEdits.find((edit) => edit.chipId === "model").options[0];
+  assert.equal(fastOption.value, "grok-4.7-build-fast");
+  assert.equal(agentInstanceTagOptionSelected(fastOption, "grok-4.7-fast"), true);
+  assert.equal(agentInstanceTagOptionSelected(fastOption, "grok-4.7"), false);
   assert.equal(agentInstancePendingTagValue(tagInst, "model").label, "Opus 5");
   assert.equal(agentInstancePendingTagValue(tagInst, "effort").label, "high");
   assert.equal(agentInstancePendingModelSummary(tagInst).label, "Sonnet 5 → Opus 5");

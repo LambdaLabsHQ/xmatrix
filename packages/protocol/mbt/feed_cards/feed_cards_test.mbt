@@ -1412,6 +1412,28 @@ test "agent_presentation: durable normalization, model catalog, commands, parame
 }
 
 ///|
+test "agent_presentation: same display name and description keep the first model id" {
+  let raw = "{\"v\":{\"models\":[" +
+    "{\"id\":\"grok-4.7\",\"model\":\"grok-4.7\",\"displayName\":\"Grok 4.7\",\"description\":\"SpaceXAI's latest frontier model\"}," +
+    "{\"id\":\"grok-4.7-build-fast\",\"model\":\"grok-4.7-build-fast\",\"displayName\":\"Grok 4.7 Fast\",\"description\":\"Fast variant. 2x the price.\"}," +
+    "{\"id\":\"grok-4.6\",\"model\":\"grok-4.6\",\"displayName\":\"Grok 4.6\"}," +
+    "{\"id\":\"grok-4.5\",\"model\":\"grok-4.5\",\"displayName\":\"Grok 4.5\"}," +
+    "{\"id\":\"grok-4.7-fast\",\"model\":\"grok-4.7-fast\",\"displayName\":\"Grok 4.7 Fast\",\"description\":\"Fast variant. 2x the price.\"}," +
+    "{\"id\":\"same-a\",\"model\":\"same-a\",\"displayName\":\"Same\",\"description\":\"one\"}," +
+    "{\"id\":\"same-b\",\"model\":\"same-b\",\"displayName\":\"Same\",\"description\":\"two\"}" +
+    "]}}"
+  let norm = @feed_cards.normalize_agent_instance_durable_presentation_json(raw)
+  assert_true(norm.contains("\"model\":\"grok-4.7-build-fast\""))
+  assert_true(!norm.contains("\"model\":\"grok-4.7-fast\""))
+  assert_true(!norm.contains("\"id\":\"grok-4.7-fast\""))
+  assert_true(norm.contains("grok-4.7-fast"))
+  assert_true(norm.contains("\"model\":\"grok-4.6\""))
+  assert_true(norm.contains("\"model\":\"grok-4.5\""))
+  assert_true(norm.contains("\"model\":\"same-a\""))
+  assert_true(norm.contains("\"model\":\"same-b\""))
+}
+
+///|
 test "agent_presentation: sanitize, initial, message, hibernation, and merge flows" {
   // sanitize_agent_instance_presentation_json
   assert_true(@feed_cards.sanitize_agent_instance_presentation_json("") is None)
