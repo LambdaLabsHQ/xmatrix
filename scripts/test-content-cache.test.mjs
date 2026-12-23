@@ -1396,3 +1396,104 @@ test("consolidated MoonBit bundles slice per export across prototype.$tag, $rein
     assert.deepEqual(afterBad.uncachedFiles, files);
   }
 });
+
+test("verified Hub CJS loader preloadMbtFallbacks, multiline static import(), and import.meta.dirname stay scoped and fail closed on drift", async (t) => {
+  const { root, env } = await setupFixture(t, {
+    "package.json": JSON.stringify({ name: "root", private: true }),
+    "pnpm-lock.yaml": "lockfileVersion: '9.0'\nimporters:\n  .:\n    dependencies: {}\n  packages/hub:\n    dependencies: {}\n  packages/protocol:\n    dependencies: {}\n",
+    "packages/protocol/package.json": JSON.stringify({ name: "@xmatrix/protocol", exports: { ".": "./src/index.ts" } }),
+    "packages/protocol/src/index.ts": "export const proto = 1;\n",
+    "packages/hub/package.json": JSON.stringify({
+      name: "@xmatrix/hub",
+      imports: { "#mbt/alpha": "./src/generated/hub_bundle.js" },
+    }),
+    "packages/hub/src/generated/hub_bundle.js": "export function alphaFn() { return 1; }\nexport function betaFn() { return 2; }\n",
+    "packages/hub/src/target.ts": 'import { alphaFn } from "#mbt/alpha";\nexport const val = () => alphaFn();\n',
+    "packages/hub/src/unrelated.ts": "export const unrelated = 1;\n",
+    "packages/hub/test/support/commonjs-source-module.mjs": [
+      'import { readFile } from "node:fs/promises";',
+      'import path from "node:path";',
+      "async function preloadMbtFallbacks(sourcefile, source) {",
+      "  const specs = new Set();",
+      "  const re = /from\\s+[\"']([^\"']+)[\"']|require\\(\\s*[\"']([^\"']+)[\"']\\s*\\)/g;",
+      "  for (const match of source.matchAll(re)) {",
+      "    const spec = match[1] ?? match[2];",
+      "    if (!spec) continue;",
+      '    if (spec.startsWith("#mbt/") || spec === "./mbt-json" || spec === "../mbt-json" || spec.endsWith("/mbt-json")) {',
+      "      specs.add(spec);",
+      "    }",
+      "  }",
+      "  for (const spec of specs) {",
+      '    if (spec.startsWith("#mbt/")) {',
+      "      modPromise = import(spec);",
+      "    } else {",
+      '      const protocolMod = await import("@xmatrix/protocol");',
+      "      void protocolMod;",
+      "    }",
+      "  }",
+      "}",
+      "export async function loadCommonJsSourceModule(sourcefile) {",
+      '  return readFile(sourcefile, "utf8");',
+      "}",
+    ].join("\n"),
+    "packages/hub/test/cjs-caller.test.mjs": 'import { loadCommonJsSourceModule } from "./support/commonjs-source-module.mjs";\nawait loadCommonJsSourceModule(new URL("../src/target.ts", import.meta.url));\n',
+    "packages/hub/test/multiline-static.test.mjs": 'export async function run() {\n  const mod = await import(\n    "../src/target.ts"\n  );\n  return mod;\n}\n',
+    "packages/hub/test/multiline-dynamic.test.mjs": 'export async function run(p) {\n  const mod = await import(\n    p\n  );\n  return mod;\n}\n',
+    "packages/hub/test/meta-dirname.test.mjs": 'import { readFileSync } from "node:fs";\nimport { resolve } from "node:path";\nconst srcDir = resolve(import.meta.dirname, "../src");\nexport const txt = readFileSync(resolve(srcDir, "target.ts"), "utf8");\n',
+  });
+  const files = [
+    "packages/hub/test/cjs-caller.test.mjs",
+    "packages/hub/test/multiline-static.test.mjs",
+    "packages/hub/test/multiline-dynamic.test.mjs",
+    "packages/hub/test/meta-dirname.test.mjs",
+  ];
+
+  const first = partitionCachedTests({ rootDir: root, scope: "hub-cjs-verified", files, env });
+  assert.deepEqual(first.uncacheableFiles, []);
+  first.recordPassed();
+
+  // 1. Editing an unrelated Hub source file invalidates ONLY the true dynamic import test,
+  // NOT the verified CJS loader caller, multiline static import(), or import.meta.dirname test.
+  await writeFile(path.join(root, "packages/hub/src/unrelated.ts"), "export const unrelated = 2;\n");
+  const afterUnrelated = partitionCachedTests({ rootDir: root, scope: "hub-cjs-verified", files, env });
+  assert.deepEqual(afterUnrelated.cachedFiles, [
+    "packages/hub/test/cjs-caller.test.mjs",
+    "packages/hub/test/multiline-static.test.mjs",
+    "packages/hub/test/meta-dirname.test.mjs",
+  ]);
+  assert.deepEqual(afterUnrelated.uncachedFiles, ["packages/hub/test/multiline-dynamic.test.mjs"]);
+  afterUnrelated.recordPassed();
+
+  // 2. Editing the target's imported #mbt/alpha symbol invalidates cjs-caller & multiline-static,
+  // while meta-dirname (which only reads target.ts text) stays cached.
+  await writeFile(
+    path.join(root, "packages/hub/src/generated/hub_bundle.js"),
+    "export function alphaFn() { return 99; }\nexport function betaFn() { return 2; }\n",
+  );
+  const afterMbt = partitionCachedTests({ rootDir: root, scope: "hub-cjs-verified", files, env });
+  assert.deepEqual(afterMbt.cachedFiles, ["packages/hub/test/meta-dirname.test.mjs"]);
+  assert.deepEqual(afterMbt.uncachedFiles, [
+    "packages/hub/test/cjs-caller.test.mjs",
+    "packages/hub/test/multiline-static.test.mjs",
+    "packages/hub/test/multiline-dynamic.test.mjs",
+  ]);
+  afterMbt.recordPassed();
+
+  // 3. Adding an unverified dynamic import to commonjs-source-module.mjs fails closed:
+  // cjs-caller falls back to hashing packages/hub/src and invalidates on unrelated edits.
+  await writeFile(
+    path.join(root, "packages/hub/test/support/commonjs-source-module.mjs"),
+    [
+      'import { readFile } from "node:fs/promises";',
+      "export async function loadCommonJsSourceModule(sourcefile, extra) {",
+      "  if (extra) await import(extra);",
+      '  return readFile(sourcefile, "utf8");',
+      "}",
+    ].join("\n"),
+  );
+  const afterDrift = partitionCachedTests({ rootDir: root, scope: "hub-cjs-verified", files, env });
+  afterDrift.recordPassed();
+  await writeFile(path.join(root, "packages/hub/src/unrelated.ts"), "export const unrelated = 3;\n");
+  const afterDriftUnrelated = partitionCachedTests({ rootDir: root, scope: "hub-cjs-verified", files, env });
+  assert.ok(afterDriftUnrelated.uncachedFiles.includes("packages/hub/test/cjs-caller.test.mjs"));
+});

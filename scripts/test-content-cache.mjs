@@ -35,8 +35,8 @@ const GITHUB_LITERAL_RE = /["']((?:\.\.\/)*\.github\/[A-Za-z0-9_./-]*[A-Za-z0-9_
 const WRANGLER_LITERAL_RE = /["']((?:packages|apps)\/[A-Za-z0-9_./-]*wrangler[A-Za-z0-9_.-]*\.(?:toml|jsonc))["']/gu;
 const SCRIPT_NAME_LITERAL_RE = /["']([A-Za-z0-9_.-]+\.(?:mjs|js|sh))["']/gu;
 const CJS_SOURCE_RE = /compileCommonJsSourceModule\s*\([^,]+,\s*["']([^"']+)["']/gu;
-const DYNAMIC_IMPORT_RE = /\bimport\s*\(\s*(?!["'])/gu;
-const DYNAMIC_REQUIRE_RE = /\brequire\s*\(\s*(?!["'])/u;
+const DYNAMIC_IMPORT_RE = /\bimport\s*\(\s*(?!["'\s])/gu;
+const DYNAMIC_REQUIRE_RE = /\brequire\s*\(\s*(?!["'\s])/u;
 const OPAQUE_IO_ALWAYS_RE = /\b(?:readFileSync|readdirSync|existsSync|statSync|lstatSync|globSync|evalTypeScriptModule|loadTypeScriptModule)\b/u;
 const OPAQUE_READFILE_CALL_RE = /\breadFile\s*\(/u;
 const HAS_FS_IMPORT_RE = /(?:from|require\s*\()\s*["'](?:node:)?fs(?:\/promises)?["']|\bfs(?:\s*\.\s*promises)?\s*\.\s*readFile\b/u;
@@ -429,17 +429,33 @@ function isInsideImportOrRequireDestructure(commentStripped, idx) {
   return false;
 }
 
-function hasUnsafeDynamicImport(codeStripped, commentStripped) {
+function hasUnsafeDynamicImport(codeStripped, commentStripped, { allowVerifiedHubCjsLoader = false } = {}) {
   DYNAMIC_IMPORT_RE.lastIndex = 0;
+  const matches = [];
   let match;
   while ((match = DYNAMIC_IMPORT_RE.exec(codeStripped)) !== null) {
     const rawTail = commentStripped.slice(match.index);
     if (/^\bimport\s*\(\s*(?:`data:|pathToFileURL\s*\()/u.test(rawTail)) {
       continue;
     }
-    return true;
+    matches.push(rawTail);
   }
-  return false;
+  if (matches.length === 0) return false;
+  if (allowVerifiedHubCjsLoader && matches.length === 1) {
+    // `packages/hub/test/support/commonjs-source-module.mjs` preloads only
+    // `#mbt/*` and `*/mbt-json` specifiers parsed statically from the loaded
+    // `sourcefile` (which `verifyStaticModuleLoader` already adds to each
+    // caller's `relativeImports`, so target `#mbt/*` and `mbt-json` deps are
+    // tracked per caller). Fail closed if any other dynamic `import(...)` or
+    // relaxed specifier filter appears.
+    const verifiedMbtLoader = /^\bimport\s*\(\s*spec\s*\)/u.test(matches[0])
+      && /\bif\s*\(\s*spec\.startsWith\("#mbt\/"\)\s*\)\s*\{\s*modPromise\s*=\s*import\s*\(\s*spec\s*\)\s*;\s*\}/u.test(commentStripped)
+      && /\bif\s*\(\s*spec\.startsWith\("#mbt\/"\)\s*\|\|\s*spec\s*===\s*"\.\/mbt-json"\s*\|\|\s*spec\s*===\s*"\.\.\/mbt-json"\s*\|\|\s*spec\.endsWith\("\/mbt-json"\)\s*\)\s*\{\s*specs\.add\(\s*spec\s*\)\s*;\s*\}/u.test(commentStripped)
+      && /\bfor\s*\(\s*const\s+match\s+of\s+source\.matchAll\(\s*re\s*\)\s*\)/u.test(commentStripped)
+      && /\bawait\s+import\(\s*"@xmatrix\/protocol"\s*\)/u.test(commentStripped);
+    if (verifiedMbtLoader) return false;
+  }
+  return true;
 }
 
 function isWhitespaceOrSemicolons(text) {
@@ -2212,7 +2228,8 @@ function createTestHasher(rawRootDir) {
         if (!rawExpr || depth > 8) return null;
         const expr = unwrapParens(rawExpr);
         if (!expr) return null;
-        if (expr === "import.meta.url") return absFile;
+        if (expr === "import.meta.url" || expr === "import.meta.filename") return absFile;
+        if (expr === "import.meta.dirname") return path.dirname(absFile);
         if (/^[A-Za-z_$][A-Za-z0-9_$]*$/u.test(expr)) {
           return pathEnv.get(expr) ?? null;
         }
@@ -3072,7 +3089,9 @@ function createTestHasher(rawRootDir) {
       repoAssetDirsNoTest: [...repoAssetDirsNoTest].sort(),
       repoAssetDocsCorpus,
       unresolvedRelative,
-      dynamicImport: hasUnsafeDynamicImport(stripped, source),
+      dynamicImport: hasUnsafeDynamicImport(stripped, commentStripped, {
+        allowVerifiedHubCjsLoader: relFile === HUB_CJS_LOADER_REL,
+      }),
       opaqueIo,
       pureTmpdirTest,
       fullHub: WORKERD_OR_FULL_HUB_RE.test(source),
