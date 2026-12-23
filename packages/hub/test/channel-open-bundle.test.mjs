@@ -598,3 +598,94 @@ test("extractBundleWindowTargets filtering/caps, finishChannelOpenBundle single-
     }
   }
 });
+
+test("openBundle skips space live-source page refs, strips read-only section PageDocuments on the wire, and avoids full docs/edits on Live Overview", async () => {
+  const feedPageId = "aaaaaaaa-aaaa-4aaa-8aaa-aaaaaaaaaaaa";
+  const readOnlySecPageId = "bbbbbbbb-bbbb-4bbb-8bbb-bbbbbbbbbbbb";
+  const editedPageId = "cccccccc-cccc-4ccc-8ccc-cccccccccccc";
+  const liveSourceMeta = {
+    xmatrixSpacePageFeed: { version: 1, spaceId: "sp-1", scope: "open", updatedAt: "2026-12-23T12:00:00Z", items: [] },
+  };
+  const targets = extractBundleWindowTargets([
+    { messageId: "app:xmatrix:source:space-pages:ch-ov", from: { kind: "app", identityId: "system" }, body: `Feed page:${feedPageId}#sec`, metadata: liveSourceMeta },
+    { messageId: "m-summary", from: { kind: "agent", identityId: "agent:codex" }, body: `See page:${readOnlySecPageId}#status` },
+  ], "u1");
+  assert.deepEqual(targets.inlineEmbedPageIds, [readOnlySecPageId]);
+  assert.deepEqual(targets.inlineChipOnlyPageIds, []);
+
+  const baseParallelReads = () => ({
+    route: Promise.resolve({ placement: ACTIVE_PLACEMENT, fromCache: true }),
+    regionOnly: false,
+    evaluationTraces: Promise.resolve([]),
+    pendingCrossSpaceReads: Promise.resolve([]),
+    connectorActionRequests: Promise.resolve([]),
+    memoryContext: Promise.resolve({ entries: [], links: [] }),
+  });
+
+  // Live Overview skips pageEdits DB query, omits full pageDocuments/pageRevisions on the wire,
+  // and still preserves section titles in pageSummaries.
+  const overviewCalls = [];
+  const overviewBundle = await finishChannelOpenBundle({}, {
+    channelId: "ch-ov",
+    actorUserId: "u1",
+    historyContentRevision: 12410,
+    historyMessages: [
+      { messageId: "app:xmatrix:source:space-pages:ch-ov", from: { kind: "app", identityId: "system" }, body: `Feed page:${feedPageId}#sec`, metadata: liveSourceMeta },
+      { messageId: "m-summary", from: { kind: "agent", identityId: "agent:codex" }, body: `See page:${readOnlySecPageId}#status` },
+    ],
+    parallelReads: baseParallelReads(),
+  }, {
+    pageRepo: {
+      readOpenBundleEditsAndPages: async (args) => {
+        overviewCalls.push(args);
+        return {
+          pageDocuments: {
+            [readOnlySecPageId]: { pageId: readOnlySecPageId, spaceId: "sp-1", title: "Overview Spec", headRevision: 9, body: "# Overview Spec\n\n## Status\nGreen" },
+          },
+          pageRevisions: {
+            [`${readOnlySecPageId}:8`]: { pageId: readOnlySecPageId, spaceId: "sp-1", title: "Overview Spec", headRevision: 9, body: "# Overview Spec\n\n## Status\nOld" },
+          },
+          summaries: [],
+        };
+      },
+    },
+  });
+  assert.equal(overviewCalls.length, 1);
+  assert.deepEqual(overviewCalls[0].agentMessageIds, []);
+  assert.equal(overviewCalls[0].maxRevisions, 0);
+  assert.deepEqual(overviewBundle?.pageEdits, { messageIds: ["m-summary"], spaceId: "sp-1", edits: [] });
+  assert.equal(overviewBundle?.pageDocuments, undefined);
+  assert.equal(overviewBundle?.pageRevisions, undefined);
+  assert.equal(overviewBundle?.pageSummaries?.[readOnlySecPageId]?.sections?.status, "Status");
+
+  // Regular Flow keeps full PageDocuments for edited pages while sending only section-enriched pageSummaries
+  // for read-only page:<id>#<section> citations.
+  const regularBundle = await finishChannelOpenBundle({}, {
+    channelId: "ch-reg",
+    actorUserId: "u1",
+    historyContentRevision: 5,
+    historyMessages: [
+      { messageId: "m-1", from: { kind: "agent", identityId: "agent:codex" }, body: `Read page:${readOnlySecPageId}#status and edited page:${editedPageId}#notes` },
+    ],
+    parallelReads: baseParallelReads(),
+  }, {
+    pageRepo: {
+      readOpenBundleEditsAndPages: async () => ({
+        pageEdits: {
+          spaceId: "sp-1",
+          edits: [{ messageId: "m-1", pageId: editedPageId, title: "Edited", revisions: [{ revision: 2, basedOnRevision: 1 }] }],
+          contentAuthority: { protocolVersion: 1, contentRevision: 5 },
+        },
+        pageDocuments: {
+          [readOnlySecPageId]: { pageId: readOnlySecPageId, spaceId: "sp-1", title: "Ref Doc", headRevision: 4, body: "# Ref Doc\n\n## Status\nRead-only" },
+          [editedPageId]: { pageId: editedPageId, spaceId: "sp-1", title: "Edited", headRevision: 2, body: "# Edited\n\n## Notes\nUpdated" },
+        },
+        pageRevisions: {},
+        summaries: [],
+      }),
+    },
+  });
+  assert.deepEqual(Object.keys(regularBundle?.pageDocuments ?? {}), [editedPageId]);
+  assert.equal(regularBundle?.pageSummaries?.[readOnlySecPageId]?.sections?.status, "Status");
+  assert.equal(regularBundle?.pageSummaries?.[editedPageId]?.sections?.notes, "Notes");
+});

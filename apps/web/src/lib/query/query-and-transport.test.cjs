@@ -499,6 +499,59 @@ test("hub-transport-policy Cartesian laws and fetchWithHubTransport execution-tr
   };
   assert.deepEqual(await runRead(true), { seen: ["edge", "direct"], body: { via: "direct" } });
   assert.deepEqual(await runRead(false), { seen: ["direct"], body: { via: "direct" } });
+
+  // Active streaming body renews the per-hop inactivity timer instead of aborting healthy large responses;
+  // stalling mid-stream after an initial chunk still aborts and fails over.
+  const runOpenStream = (handler, readHopTimeoutMs) =>
+    fetchWithHubTransport(
+      handler,
+      "/api/xmatrix/channels/open",
+      { method: "POST", headers: { Authorization: `Bearer ${activeToken}` }, body: "{}" },
+      undefined,
+      { readHopTimeoutMs },
+    );
+  const edgeStreamResponse = (body) =>
+    new Response(body, {
+      status: 200,
+      headers: { "content-type": "application/json", "x-xmatrix-edge-hub-proxy": "1" },
+    });
+
+  await admitBrowser(t);
+  const streamTargets = [];
+  const streamed = await runOpenStream((u) => {
+    streamTargets.push(classify(String(u)));
+    const parts = ['{"chunk":1,', '"chunk2":2,', '"chunk3":3,', '"ok":true}'];
+    let idx = 0;
+    return Promise.resolve(edgeStreamResponse(new ReadableStream({
+      async pull(controller) {
+        if (idx >= parts.length) { controller.close(); return; }
+        await new Promise((r) => setTimeout(r, 12));
+        controller.enqueue(new TextEncoder().encode(parts[idx++]));
+      },
+    })));
+  }, 30);
+  assert.deepEqual(streamTargets, ["edge"]);
+  assert.deepEqual(await streamed.json(), { chunk: 1, chunk2: 2, chunk3: 3, ok: true });
+
+  await admitBrowser(t);
+  const midStallTargets = [];
+  let midStallCancelled = false;
+  const recoveredMidStall = await runOpenStream((u) => {
+    const k = classify(String(u));
+    midStallTargets.push(k);
+    if (k !== "edge") return Promise.resolve(Response.json({ recoveredFrom: k }));
+    let sent = false;
+    return Promise.resolve(edgeStreamResponse(new ReadableStream({
+      pull(controller) {
+        if (!sent) { sent = true; controller.enqueue(new TextEncoder().encode('{"partial":')); return; }
+        return new Promise(() => {});
+      },
+      cancel() { midStallCancelled = true; },
+    })));
+  }, 25);
+  assert.deepEqual(midStallTargets, ["edge", "direct"]);
+  assert.equal(midStallCancelled, true);
+  assert.deepEqual(await recoveredMidStall.json(), { recoveredFrom: "direct" });
 });
 
 test("query-runtime bounds idle Flow layout, rotates queryMountKey, retries drops, and isolates aborts", async (t) => {

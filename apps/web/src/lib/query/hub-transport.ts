@@ -52,18 +52,34 @@ function renewalAbortError(signal: AbortSignal | null | undefined): unknown {
   return new DOMException("The operation was aborted.", "AbortError");
 }
 
-/** Each eligible hop, including the final Web fallback, owns one deadline
- * through the last response byte. Caller cancellation always wins. */
+/** Each eligible hop, including the final Web fallback, owns an inactivity
+ * deadline through the last response byte: response headers and incoming body
+ * chunks renew the stall timer while caller cancellation always wins. */
 function readHopDeadline(timeoutMs: number, caller?: AbortSignal | null) {
   const controller = new AbortController();
-  const timer = setTimeout(() => controller.abort(new DOMException("Hub read hop timed out", "TimeoutError")), timeoutMs);
+  const abortTimeout = () => controller.abort(new DOMException("Hub read hop timed out", "TimeoutError"));
+  let timer: ReturnType<typeof setTimeout> | undefined;
+  const reset = () => {
+    if (timer !== undefined) clearTimeout(timer);
+    if (!controller.signal.aborted && !caller?.aborted) {
+      timer = setTimeout(abortTimeout, timeoutMs);
+    }
+  };
+  const clear = () => {
+    if (timer !== undefined) {
+      clearTimeout(timer);
+      timer = undefined;
+    }
+  };
+  reset();
   const signal = caller ? AbortSignal.any([caller, controller.signal]) : controller.signal;
   return {
     signal,
-    clear: () => clearTimeout(timer),
+    clear,
     async finish(response: Response) {
+      reset();
       try {
-        return await bufferResponseWithinSignal(response, signal);
+        return await bufferResponseWithinSignal(response, signal, reset);
       } catch (error) {
         // A refusal is authoritative even when its explanation never
         // arrives. Losing that body must not trigger a new transport.
@@ -76,7 +92,11 @@ function readHopDeadline(timeoutMs: number, caller?: AbortSignal | null) {
 
 const NULL_BODY_STATUSES = new Set([101, 204, 205, 304]);
 
-async function bufferResponseWithinSignal(response: Response, signal: AbortSignal): Promise<Response> {
+async function bufferResponseWithinSignal(
+  response: Response,
+  signal: AbortSignal,
+  onProgress?: () => void,
+): Promise<Response> {
   if (NULL_BODY_STATUSES.has(response.status) || response.body === null) {
     return response;
   }
@@ -104,7 +124,8 @@ async function bufferResponseWithinSignal(response: Response, signal: AbortSigna
       const next = await Promise.race([reader.read(), abortPromise]);
       if (signal.aborted) throw abortError();
       if (next.done) break;
-      if (next.value) {
+      if (next.value && next.value.byteLength > 0) {
+        onProgress?.();
         chunks.push(next.value);
         totalBytes += next.value.byteLength;
       }

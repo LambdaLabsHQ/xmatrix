@@ -1,5 +1,10 @@
 import type { QueryClient } from "@tanstack/react-query";
-import { pageEditRevisionNumbers, pageReferenceSpans } from "@xmatrix/protocol";
+import {
+  isLiveOverviewTimeline,
+  isSpaceLiveSourceMetadata,
+  pageEditRevisionNumbers,
+  pageReferenceSpans,
+} from "@xmatrix/protocol";
 import { pageReferenceSummaryQueryKey } from "@/lib/pages/page-document-query";
 import { xmatrixQueryKeys } from "@/lib/query/query-keys";
 import type { HistoryWindow } from "./channel-history-book";
@@ -15,7 +20,7 @@ function openingPageIds(messages: HistoryWindow["messages"]) {
   if (cached) return cached;
   const ids = new Set<string>();
   for (const message of messages.slice(-INITIAL_HISTORY_LIMIT)) {
-    if (message.recalledAt || !message.body || !/page:/iu.test(message.body)) continue;
+    if (message.recalledAt || isSpaceLiveSourceMetadata(message.metadata) || !message.body || !/page:/iu.test(message.body)) continue;
     for (const { pageId } of pageReferenceSpans(message.body)) ids.add(pageId);
   }
   openingReferences.set(messages, ids);
@@ -45,8 +50,10 @@ const openingEditIdsCache = new WeakMap<HistoryWindow["messages"], string[]>();
 export function openingEditIds(held: Pick<HistoryWindow, "messages">) {
   const cached = openingEditIdsCache.get(held.messages);
   if (cached) return cached;
-  const ids = expandPageEditsScope(held.messages.map(({ messageId, from }) =>
-    ({ messageId, senderKind: from.kind })), undefined, undefined);
+  const ids = isLiveOverviewTimeline(undefined, undefined, held.messages)
+    ? []
+    : expandPageEditsScope(held.messages.map(({ messageId, from }) =>
+      ({ messageId, senderKind: from.kind })), undefined, undefined);
   openingEditIdsCache.set(held.messages, ids);
   return ids;
 }
