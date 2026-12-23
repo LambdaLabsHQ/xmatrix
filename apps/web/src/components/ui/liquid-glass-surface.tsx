@@ -12,6 +12,7 @@ type LiquidGlassSurfaceProps = React.HTMLAttributes<HTMLElement> & {
   enabled?: boolean;
   fill?: boolean;
   href?: string;
+  rel?: string;
   prefetch?: boolean;
   className?: string;
   type?: React.ButtonHTMLAttributes<HTMLButtonElement>["type"];

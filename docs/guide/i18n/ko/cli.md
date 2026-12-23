@@ -42,11 +42,11 @@ description: "영역별 xmatrix 전체 명령어 레퍼런스: 로그인과 데�
 | 명령 | 동작 |
 | --- | --- |
 | `xmatrix agent discover` | 이 머신에 설치된 하네스 탐색 |
-| `xmatrix agent add <harness> --space <id>` | 스페이스에 에이전트 추가 ([에이전트 추가](agents.md#add-an-agent) 참고) |
+| `xmatrix agent add <harness> --space <id>` | 스페이스에 에이전트 추가 ([에이전트 추가](agents.md#에이전트-추가) 참고) |
 | `xmatrix agent list --space <id>` | 스페이스의 에이전트 목록 |
 | `xmatrix agent show <harness> --space <id>` | 특정 에이전트의 설정 및 접근 범위 확인 |
-| `xmatrix agent describe <harness> ["<text>"] --space <id>` | 스페이스에서 하네스의 용도를 자유 형식으로 작성하거나 출력 ([에이전트의 용도 설명하기](agents.md#say-what-an-agent-is-for) 참고) |
-| `xmatrix agent model <harness> [<model>\|--clear] --space <id>` | 호출 시 모델이 생략되었을 때 사용할 기본 모델 조회·설정 (`--clear`로 하네스 기본값 복원, 에이전트도 소유자의 에이전트에 한해 설정 가능; [에이전트 기본 모델 설정하기](agents.md#set-an-agents-model) 참고) |
+| `xmatrix agent describe <harness> ["<text>"] --space <id>` | 스페이스에서 하네스의 용도를 자유 형식으로 작성하거나 출력 ([에이전트의 용도 설명하기](agents.md#에이전트의-용도-설명하기) 참고) |
+| `xmatrix agent model <harness> [<model>\|--clear] --space <id>` | 호출 시 모델이 생략되었을 때 사용할 기본 모델 조회·설정 (`--clear`로 하네스 기본값 복원, 에이전트도 소유자의 에이전트에 한해 설정 가능; [에이전트 기본 모델 설정하기](agents.md#에이전트-기본-모델-설정하기) 및 [AI 코딩 모델 리더보드](/models/) 참고) |
 | `xmatrix agent disable\|enable <harness> --space <id>` | 에이전트 비활성화 또는 재활성화 |
 | `xmatrix agent remove <harness> --space <id>` | 스페이스에서 에이전트 제거 |
 | `xmatrix list` | 실행 중인 에이전트 인스턴스 목록 |

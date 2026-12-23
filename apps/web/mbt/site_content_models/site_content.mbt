@@ -294,7 +294,7 @@ pub fn sc_direct_competitors_json() -> String {
     #|      "linear",
     #|      "raft",
     #|      "paradev",
-    #|      "lody"
+    #|      "cumora"
     #|    ]
     #|  },
     #|  {
@@ -391,7 +391,7 @@ pub fn sc_direct_competitors_json() -> String {
     #|    "relatedSlugs": [
     #|      "conductor",
     #|      "orca",
-    #|      "lody",
+    #|      "jules",
     #|      "t3-code"
     #|    ]
     #|  },
@@ -585,7 +585,7 @@ pub fn sc_direct_competitors_json() -> String {
     #|      "t3-code",
     #|      "paradev",
     #|      "herdr",
-    #|      "lody"
+    #|      "seedmux"
     #|    ]
     #|  },
     #|  {
@@ -880,8 +880,8 @@ pub fn sc_control_planes_json() -> String {
     #|    "relatedSlugs": [
     #|      "orca",
     #|      "herdr",
-    #|      "multica",
-    #|      "lody"
+    #|      "seedmux",
+    #|      "multica"
     #|    ]
     #|  },
     #|  {
@@ -1070,7 +1070,7 @@ pub fn sc_control_planes_json() -> String {
     #|      "herdr",
     #|      "t3-code",
     #|      "orca",
-    #|      "lody"
+    #|      "conductor"
     #|    ]
     #|  }
     #|]
@@ -1176,7 +1176,7 @@ pub fn sc_adjacent_platforms_json() -> String {
     #|      "multica",
     #|      "notion",
     #|      "slack-code",
-    #|      "raft"
+    #|      "jules"
     #|    ]
     #|  },
     #|  {
@@ -1271,9 +1271,9 @@ pub fn sc_adjacent_platforms_json() -> String {
     #|    ],
     #|    "relatedSlugs": [
     #|      "nowledge-mem",
+    #|      "everos",
     #|      "linear",
-    #|      "youmind",
-    #|      "raft"
+    #|      "youmind"
     #|    ]
     #|  },
     #|  {
@@ -1561,7 +1561,7 @@ pub fn sc_adjacent_platforms_json() -> String {
     #|      "nowledge-mem",
     #|      "notion",
     #|      "lobehub",
-    #|      "raft"
+    #|      "youmind"
     #|    ]
     #|  },
     #|  {

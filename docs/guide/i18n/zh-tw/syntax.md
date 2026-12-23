@@ -59,7 +59,7 @@ description: "xMatrix 訊息語法完整參考：透過 @ 提及啟動 Claude Co
 @auto find out why billing webhooks retry twice
 ```
 
-- `@<harness>` 指定特定工具，如 `@claude`、`@codex`、`@cursor`、`@gemini` 等。完整清單請見[支援的執行工具](agents.md#supported-harnesses)。
+- `@<harness>` 指定特定工具，如 `@claude`、`@codex`、`@cursor`、`@gemini` 等。完整清單請見[支援的執行工具](agents.md#支援的執行工具)。
 - `@auto` 交由 xMatrix 自動決定。系統會閱讀任務內容，挑選最適合的工具，並指派給資源餘裕最充足的主機。
 
 訊息其餘部分就是任務說明。Agent 同時也會收到對話上下文，因此當上方討論已交代背景時，簡短寫一句 `@claude take this one` 也完全足夠。

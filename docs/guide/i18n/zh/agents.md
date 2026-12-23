@@ -187,3 +187,5 @@ xmatrix diagnose <conversation> --message <message-id>
 xmatrix daemon doctor                                 # 检查本机守护进程及其追踪的运行
 xmatrix harness list                                  # 检查编码工具是否已安装并登录
 ```
+
+选型与对比：在[AI 编程模型榜单](/models/)对比 260+ 模型，或查看 xMatrix 与 [Raft](/raft-alternatives)、[Conductor](/conductor-alternatives)、[herdr](/herdr-alternatives)、[Seedmux](/seedmux-alternatives) 和 [Google Jules](/jules-alternatives) 的对比。

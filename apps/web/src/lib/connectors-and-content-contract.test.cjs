@@ -508,7 +508,16 @@ test("markdown-plugins, notion/workspace ZIP imports, agent-materials, alternati
     }
   }
   assert.equal(LEGACY_ALTERNATIVE_REDIRECTS["claude-code-alternatives"], "/docs/agents");
-  assert.equal(footerAlternativePages.length, 10);
+  assert.equal(footerAlternativePages.length, alternativePages.length);
+  const inboundCounts = new Map(alternativePages.map((p) => [p.slug, 0]));
+  for (const page of alternativePages) {
+    for (const rel of page.relatedSlugs) {
+      inboundCounts.set(rel, (inboundCounts.get(rel) ?? 0) + 1);
+    }
+  }
+  for (const [slug, count] of inboundCounts) {
+    assert.ok(count >= 2, `alternative ${slug} must have >= 2 inbound sibling links (got ${count})`);
+  }
   for (const locale of SITE_LOCALE_IDS) {
     assert.ok(landingCopy[locale] && sitePagesCopy[locale]);
     assert.equal(localizedAlternates(locale, "/download").canonical, localizedPath(locale, "/download"));

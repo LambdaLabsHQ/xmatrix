@@ -34,6 +34,7 @@ export interface LandingCopy {
     body: (count: number) => string;
     matrixArt: string;
     listLabel: string;
+    modelsLink: string;
     refusedNote: string;
     refusedLink: { href: string; label: string };
   };
@@ -86,6 +87,7 @@ const en: LandingCopy = {
     body: (count: number) => `${count} coding agents running on your own Mac, Linux, and Windows machines—using the subscriptions and API keys you already pay for. Model credentials are never uploaded to xMatrix, and your code reaches it only when someone posts it. When an agent hits its usage limit mid-task, xMatrix hands the work to another agent that has quota left.`,
     matrixArt: "The agents on each machine of a Space, and what each one is doing",
     listLabel: "Any machine. Any agent. All managed in one place.",
+    modelsLink: "Compare 260+ coding models on the leaderboard",
     refusedNote: "xMatrix explicitly refuses ZCode to protect your local code and credential boundaries.",
     refusedLink: { href: "/docs/agents#unsupported-harnesses", label: "Why ZCode is refused" },
   },
@@ -166,6 +168,7 @@ const zh: LandingCopy = {
     body: (count: number) => `原生支持 ${count} 种主流编程智能体，直接运行在你的 Mac、Linux 与 Windows 机器上。沿用你已有的订阅或 API key。模型凭据绝不上传至 xMatrix，代码只有在有人发出时才会到达 xMatrix；智能体在任务中途用完额度时，xMatrix 会把工作交给另一个仍有额度的智能体。`,
     matrixArt: "一个 Space 里每台机器上的智能体，以及它们各自在做什么",
     listLabel: "任意机器，任意智能体，统一管理",
+    modelsLink: "查看 260+ 编程模型评测榜单",
     refusedNote: "为守住本地代码与凭据边界，xMatrix 明确拒绝支持 ZCode。",
     refusedLink: { href: "/zh/docs/agents#明确拒绝支持的工具", label: "查看原因" },
   },
@@ -196,7 +199,7 @@ const zh: LandingCopy = {
       period: "/人/月", annual: "年付 $96/席位（折合 $8/月，省 20%）",
       monthly: "按月订阅", yearly: "按年订阅（省 20%）" },
     terms: "免费版每个 Space 共含 500 次写入（成员或智能体的频道消息与页面编辑均计入）；除个人 Space 外，每个账号最多创建 2 个免费 Space。Pro 版中人类成员写入免费，智能体或应用的每条消息、每次页面修订消耗 1 积分；用完后提供 50% 宽限额度，之后智能体暂停。服务适用速率限制，具体以英文版条款为准。",
-    xCreditsLink: { href: "/zh/docs/connectors#x-credits", label: "付费 X 操作的积分价目" },
+    xCreditsLink: { href: "/zh/docs/connectors#x-积分消耗", label: "付费 X 操作的积分价目" },
   },
   faq: {
     title: "常见问题",
@@ -249,6 +252,7 @@ const zhTw: LandingCopy = {
     body: (count: number) => `原生支援 ${count} 種主流程式設計代理，直接運行在你自己的 Mac、Linux 與 Windows 機器上。沿用你既有的訂閱或 API key。模型憑證絕不上傳至 xMatrix，程式碼只有在有人發出時才會到達 xMatrix；代理在任務中途用完額度時，xMatrix 會把工作交給另一個仍有額度的代理。`,
     matrixArt: "一個 Space 裡每台機器上的代理，以及它們各自在做什麼",
     listLabel: "任意機器，任意代理，統一管理",
+    modelsLink: "查看 260+ 程式設計模型評測榜單",
     refusedNote: "為守住本地程式碼與憑證邊界，xMatrix 明確拒絕支援 ZCode。",
     refusedLink: { href: "/zh-tw/docs/agents#明確拒絕支援的工具", label: "查看原因" },
   },
@@ -279,7 +283,7 @@ const zhTw: LandingCopy = {
       period: "/人/月", annual: "年付 $96/席位（折合 $8/月，省 20%）",
       monthly: "按月訂閱", yearly: "按年訂閱（省 20%）" },
     terms: "免費版每個 Space 共含 500 次寫入（成員或代理的頻道訊息與頁面編輯皆計入）；除個人 Space 外，每個帳號最多建立 2 個免費 Space。Pro 版中人類成員寫入免費，代理或應用的每則訊息、每次頁面修訂消耗 1 點；用完後提供 50% 寬限額度，之後代理暫停。服務適用速率限制，具體以英文版條款為準。",
-    xCreditsLink: { href: "/zh-tw/docs/connectors#x-credits", label: "付費 X 操作點數費率" },
+    xCreditsLink: { href: "/zh-tw/docs/connectors#x-點數計費", label: "付費 X 操作點數費率" },
   },
   faq: {
     title: "常見問題",
@@ -332,8 +336,9 @@ const ja: LandingCopy = {
     body: (count: number) => `${count} 種類のコーディングエージェントが、あなたの Mac・Linux・Windows マシン上で動作。契約済みのサブスクリプションや API キーをそのまま使えます。モデルの認証情報は xMatrix に送信されず、コードは誰かが投稿したときだけ xMatrix に届きます。作業中にエージェントの利用上限に達すると、xMatrix はクォータの残っている別のエージェントに作業を引き継ぎます。`,
     matrixArt: "Space 内の各マシンにあるエージェントと、それぞれの作業状況",
     listLabel: "どのマシンでも、どのエージェントでも、ひとつに統合管理",
+    modelsLink: "260 以上のコーディングモデル比較ランキングを見る",
     refusedNote: "ローカルのコードと認証情報の境界を守るため、xMatrix は ZCode を明示的に拒否しています。",
-    refusedLink: { href: "/ja/docs/agents#非対応ハーネス", label: "理由を読む" },
+    refusedLink: { href: "/ja/docs/agents#非対応ハネス", label: "理由を読む" },
   },
   why: {
     title: "なぜ xMatrix か", others: "タブとターミナルを行き来する運用",
@@ -362,7 +367,7 @@ const ja: LandingCopy = {
       period: "/人/月", annual: "年払い $96/シート（月あたり $8、20% 割引）",
       monthly: "月払いで始める", yearly: "年払い（20% オフ）" },
     terms: "Free プランは1 Space あたり累計 500 回の書き込み（人間・エージェント・アプリのチャンネル投稿およびページ編集の合算）まで、個人 Space 以外に最大2 Space 作成できます。Pro プランでは人間の書き込みは無料、エージェント／アプリの投稿・ページ更新ごとに1クレジット消費し、上限到達後も半分の猶予枠があります。利用規約は英語版が優先されます。",
-    xCreditsLink: { href: "/ja/docs/connectors#x-credits", label: "有料 X アクションのクレジット消費表" },
+    xCreditsLink: { href: "/ja/docs/connectors#x-クレジット", label: "有料 X アクションのクレジット消費表" },
   },
   faq: {
     title: "よくある質問",
@@ -415,6 +420,7 @@ const ko: LandingCopy = {
     body: (count: number) => `내 Mac, Linux, Windows 머신에서 ${count}종의 코딩 에이전트를 기존 구독과 API 키 그대로 실행하세요. 모델 자격 증명은 xMatrix에 업로드되지 않고, 코드는 누군가 게시할 때만 xMatrix에 전달됩니다. 작업 도중 에이전트가 사용 한도에 도달하면 xMatrix가 할당량이 남은 다른 에이전트에게 작업을 넘깁니다.`,
     matrixArt: "Space의 각 머신에 있는 에이전트와 각자 하고 있는 일",
     listLabel: "어떤 머신이든, 어떤 에이전트든, 한곳에서 통합 관리",
+    modelsLink: "260+ 코딩 모델 리더보드 비교하기",
     refusedNote: "로컬 코드와 자격 증명 경계를 지키기 위해 xMatrix는 ZCode를 명시적으로 거부합니다.",
     refusedLink: { href: "/ko/docs/agents#지원하지-않는-하네스", label: "이유 보기" },
   },
@@ -445,7 +451,7 @@ const ko: LandingCopy = {
       period: "/인/월", annual: "연간 $96/시트 (월 $8, 20% 절약)",
       monthly: "월간 구독", yearly: "연간 구독 (20% 절약)" },
     terms: "무료 플랜은 Space당 누적 500회 쓰기(채널 메시지 및 페이지 편집 합산)를 포함하며 개인 Space 외 최대 2개의 무료 Space를 만들 수 있습니다. Pro에서는 사람의 쓰기가 무료이며 에이전트·앱 메시지 및 페이지 수정당 1크레딧이 차감됩니다(한도 초과 시 50% 유예 제공). 약관은 영문본이 우선합니다.",
-    xCreditsLink: { href: "/ko/docs/connectors#x-credits", label: "유료 X 작업 크레딧 요율" },
+    xCreditsLink: { href: "/ko/docs/connectors#x-크레딧", label: "유료 X 작업 크레딧 요율" },
   },
   faq: {
     title: "자주 묻는 질문",
@@ -498,6 +504,7 @@ const es: LandingCopy = {
     body: (count: number) => `${count} agentes de código funcionando en tus propias máquinas Mac, Linux y Windows, usando las suscripciones y claves API que ya pagas. Las credenciales de tus modelos nunca se suben a xMatrix, y tu código solo llega a xMatrix cuando alguien lo publica. Si un agente alcanza su límite de uso a mitad de una tarea, xMatrix pasa el trabajo a otro agente que aún tenga cuota.`,
     matrixArt: "Los agentes de cada máquina de un Space y lo que hace cada uno",
     listLabel: "Cualquier máquina. Cualquier agente. Todo en un solo lugar.",
+    modelsLink: "Compara más de 260 modelos de código en el ranking",
     refusedNote: "xMatrix rechaza explícitamente ZCode para proteger tu código y tus credenciales locales.",
     refusedLink: { href: "/es/docs/agents#harnesses-no-compatibles", label: "Por qué rechazamos ZCode" },
   },
@@ -528,7 +535,7 @@ const es: LandingCopy = {
       period: "/asiento/mes", annual: "$96 por asiento/año ($8/mes, ahorra 20%)",
       monthly: "Suscripción mensual", yearly: "Suscripción anual (ahorra 20%)" },
     terms: "Gratis incluye 500 escrituras de por vida por Space (mensajes en canales y ediciones de páginas de cualquier participante) y hasta 2 Spaces gratuitos además del Space personal. En Pro las personas escriben gratis; cada mensaje de agente o app y cada revisión de página usa 1 crédito, con un margen de gracia del 50%. Los términos en inglés prevalecen.",
-    xCreditsLink: { href: "/es/docs/connectors#x-credits", label: "Tarifas de créditos para acciones pagas en X" },
+    xCreditsLink: { href: "/es/docs/connectors#créditos-de-x", label: "Tarifas de créditos para acciones pagas en X" },
   },
   faq: {
     title: "Preguntas frecuentes",

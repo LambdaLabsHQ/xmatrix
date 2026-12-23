@@ -128,11 +128,15 @@ export function renderSitemapXml(env = {}, requestUrl = null) {
   ];
 
   for (const basePath of localizedBasePaths) {
-    const alternateLinks = SITE_LOCALE_IDS.map((id) => {
-      const hrefLang = SITE_LOCALES[id].hrefLang;
-      const href = new URL(localizedSitePath(id, basePath), siteOrigin).href;
-      return `<xhtml:link rel="alternate" hreflang="${escapeXml(hrefLang)}" href="${escapeXml(href)}" />`;
-    }).join("");
+    const defaultHref = new URL(localizedSitePath("en", basePath), siteOrigin).href;
+    const alternateLinks = [
+      ...SITE_LOCALE_IDS.map((id) => {
+        const hrefLang = SITE_LOCALES[id].hrefLang;
+        const href = new URL(localizedSitePath(id, basePath), siteOrigin).href;
+        return `<xhtml:link rel="alternate" hreflang="${escapeXml(hrefLang)}" href="${escapeXml(href)}" />`;
+      }),
+      `<xhtml:link rel="alternate" hreflang="x-default" href="${escapeXml(defaultHref)}" />`,
+    ].join("");
 
     for (const locale of SITE_LOCALE_IDS) {
       const loc = new URL(localizedSitePath(locale, basePath), siteOrigin).href;

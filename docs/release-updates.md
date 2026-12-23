@@ -1,5 +1,11 @@
 # Release Updates
 
+## Unreleased — Strengthen public site internal linking, breadcrumbs, and localized doc anchors
+
+All 18 competitor comparison pages are now surfaced in the site-wide footer with comparison-intent anchors and balanced sibling cross-links, while `/alternatives` remains 404. Non-English user guide index pages and Chinese public reader pages now keep site navigation within the active locale, all 52 broken localized `#fragment` anchors across the homepage and `zh-tw`/`ja`/`ko`/`es` guides are fixed and guarded by contract tests, visible breadcrumbs matching `BreadcrumbList` JSON-LD are rendered across docs, alternatives, download, support, and legal pages, `/app`/`/login`/`/console` and dynamic release-notes redirect links carry `rel="nofollow"`, and `/sitemap.xml` includes `hreflang="x-default"`.
+
+Ship beta Web. Verify localized docs, comparison pages, visible breadcrumbs, `rel="nofollow"` app links, and `sitemap.xml` `x-default` in Web unit tests and live on beta Web before promoting to stable. No migration is needed. Recover with a CI-validated Web revert.
+
 ## Unreleased — Keep live Flow editing intact while other Agents add or edit blocks
 
 Adding, inserting, or removing other blocks in a Flow no longer triggers a `4009 lineage_reset` across the shared `ChannelDocumentSession` `Y.Doc`. Hub now reconciles monotone block additions and removals in place inside the shared `Y.XmlFragment` (and auto-reconciles pure same-revision appends during scoped block edits), preserving surviving section identities and active human cursors/input; only true block reorders reset lineage. On Web, `LiveBlockEditor` now tracks in-flight CRDT flushes across `external_sync` and fallback resets so unconfirmed edits and character deletions are never overwritten with stale server prose on reconnect.

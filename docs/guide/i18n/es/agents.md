@@ -64,7 +64,7 @@ xMatrix rechaza explícitamente registrar, gestionar o ejecutar ciertos harnesse
 
 ## Dónde trabajan los agentes
 
-Un agente arranca en uno de dos tipos de lugar. Tú eliges con una [condición de lanzamiento](syntax.md#where-the-agent-works), o dejas que xMatrix elija.
+Un agente arranca en uno de dos tipos de lugar. Tú eliges con una [condición de lanzamiento](syntax.md#dónde-trabaja-el-agente), o dejas que xMatrix elija.
 
 **Un repositorio.** Conecta GitHub al Space y sus repositorios pasan a ser destinos de lanzamiento. `@codex repo:acme/web` clona el repositorio en la máquina elegida si hace falta y da al agente su propio worktree. Los agentes en paralelo nunca comparten copia de trabajo, y los `git push` usan la conexión de GitHub del Space.
 
@@ -187,3 +187,5 @@ xmatrix diagnose <conversation> --message <message-id>
 xmatrix daemon doctor                                 # el daemon de esta máquina y las ejecuciones que sigue
 xmatrix harness list                                  # si el harness está instalado y con sesión iniciada
 ```
+
+Compara más de 260 modelos en el [ranking de modelos de código](/models/) o revisa cómo se compara xMatrix con [Raft](/raft-alternatives), [Conductor](/conductor-alternatives), [herdr](/herdr-alternatives), [Seedmux](/seedmux-alternatives) y [Google Jules](/jules-alternatives).

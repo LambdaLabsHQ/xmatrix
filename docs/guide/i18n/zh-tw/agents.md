@@ -64,7 +64,7 @@ Agent 會以你的作業系統帳號及本機工具登入身分執行。Space �
 
 ## Agent 的工作位置
 
-Agent 會在兩種位置擇一啟動。你可以用[啟動條件](syntax.md#where-the-agent-works)明確指定，或交由 xMatrix 自動判斷。
+Agent 會在兩種位置擇一啟動。你可以用[啟動條件](syntax.md#agent-的工作位置)明確指定，或交由 xMatrix 自動判斷。
 
 **程式碼儲存庫（Repository）。** 將 GitHub 連結到 Space 後，底下的儲存庫都會成為啟動目標。輸入 `@codex repo:acme/web` 時，系統會在選中的主機上自動 clone 儲存庫（如尚未存在）並建立專屬的 git worktree。同時運作的多個 Agent 絕不會共用同一個簽出目錄，git push 則會使用 Space 的 GitHub 連線完成。
 
@@ -187,3 +187,5 @@ xmatrix diagnose <conversation> --message <message-id>
 xmatrix daemon doctor                                 # 檢查本機背景服務與追蹤中的執行任務
 xmatrix harness list                                  # 確認執行工具是否已安裝並登入
 ```
+
+選型與比較：在[AI 程式設計模型榜單](/models/)比較 260+ 模型，或查看 xMatrix 與 [Raft](/raft-alternatives)、[Conductor](/conductor-alternatives)、[herdr](/herdr-alternatives)、[Seedmux](/seedmux-alternatives) 與 [Google Jules](/jules-alternatives) 的比較。

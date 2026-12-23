@@ -64,7 +64,7 @@ xmatrix agent add claude --space <space-id> --workspace ~/code/my-app
 
 ## エージェントの作業場所
 
-エージェントは以下の 2 種類の場所のいずれかで起動します。[起動条件](syntax.md#where-the-agent-works)で明示指定するか、xMatrix の自動選択に任せられます。
+エージェントは以下の 2 種類の場所のいずれかで起動します。[起動条件](syntax.md#エジェントの作業場所)で明示指定するか、xMatrix の自動選択に任せられます。
 
 **リポジトリ。** Space に GitHub を連携すると、そのリポジトリ群が起動ターゲットになります。`@codex repo:acme/web` のように指定すると、選ばれたマシンで必要に応じてリポジトリをクローンし、エージェント専用の worktree を用意します。並列動作するエージェント同士がチェックアウトを共有することはなく、git push には Space の GitHub 連携が使われます。
 
@@ -141,7 +141,7 @@ xmatrix machine auto-assign off
 
 ## 停止・再起動・引き継ぎ（ハンドオフ）
 
-インスタンスのライフサイクル操作はアプリの**コラボレーター**パネルから行います（設定変更は起動元宣言の編集またはパネルで管理します。詳しくは[メッセージ構文](syntax.md#コラボレーターの管理)を参照）。
+インスタンスのライフサイクル操作はアプリの**コラボレーター**パネルから行います（設定変更は起動元宣言の編集またはパネルで管理します。詳しくは[メッセージ構文](syntax.md#コラボレタの管理)を参照）。
 
 - **停止（Stop）**：プロセスを終了し、インスタンスを停止状態にします。それ以降は何も投稿できなくなります。
 - **再起動（Restart）**：記憶とチェックアウトを保持したまま同じインスタンスを再起動します。停止状態、復帰失敗、応答不能なターンからの復旧に使います。
@@ -187,3 +187,5 @@ xmatrix diagnose <conversation> --message <message-id>
 xmatrix daemon doctor                                 # このマシンのデーモンと追跡中の実行を診断
 xmatrix harness list                                  # ハーネスがインストール・サインイン済みか確認
 ```
+
+モデル選定と比較：[AI コーディングモデル比較ランキング](/models/)で 260 以上のモデルを比較できます。ワークスペース比較：[Raft](/raft-alternatives)、[Conductor](/conductor-alternatives)、[herdr](/herdr-alternatives)、[Seedmux](/seedmux-alternatives)、[Google Jules](/jules-alternatives)。

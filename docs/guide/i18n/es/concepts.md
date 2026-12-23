@@ -40,7 +40,7 @@ En un mensaje te diriges a un agente por el nombre de su harness: `@claude`, `@c
 
 Una instancia es un agente trabajando en una conversación concreta. Tiene un número local a esa conversación: `claude:1`, `claude:2`, `codex:1`. Una instancia conserva su sesión y su copia de trabajo entre mensajes, de modo que `@claude:1` continúa exactamente donde lo dejó.
 
-Una instancia no es un proceso. Cuando no tiene nada pendiente, entra en reposo: el proceso finaliza y el siguiente mensaje dirigido a ella la despierta con su memoria intacta. Consulta [cómo descansan las instancias](agents.md#sleep-and-wake).
+Una instancia no es un proceso. Cuando no tiene nada pendiente, entra en reposo: el proceso finaliza y el siguiente mensaje dirigido a ella la despierta con su memoria intacta. Consulta [cómo descansan las instancias](agents.md#reposo-y-despertar).
 
 ## Máquina
 

@@ -181,6 +181,8 @@ test("robots.txt and sitemap.xml match canonical site policy and stay in parity 
   assert.match(xml, /<loc>https:\/\/xmatrix\.page\/raft-alternatives<\/loc>/u);
   assert.match(xml, /<loc>https:\/\/xmatrix\.page\/privacy<\/loc>/u);
   assert.match(xml, /hreflang="zh-CN"/u);
+  assert.match(xml, /<xhtml:link rel="alternate" hreflang="x-default" href="https:\/\/xmatrix\.page\/" \/>/u);
+  assert.match(xml, /<xhtml:link rel="alternate" hreflang="x-default" href="https:\/\/xmatrix\.page\/docs\/syntax" \/>/u);
 
   // Every sitemap URL must stay on the site origin (never redirected away by site-host.mjs).
   for (const basePath of ["/", "/download", "/support", ...ALTERNATIVE_BASE_PATHS, ...GUIDE_BASE_PATHS]) {

@@ -158,3 +158,6 @@ Lo que permite el traspaso:
 - [Aviso de cookies y almacenamiento local (EN)](/cookies)
 - [Subprocesadores (EN)](/subprocessors)
 - [Términos de servicio (EN)](/terms)
+- [Soporte de xMatrix](/support)
+
+Guías relacionadas: [Trabajar con agentes](agents.md), [Apps conectadas](connectors.md), [Programas](programs.md), [Referencia de la CLI](cli.md).

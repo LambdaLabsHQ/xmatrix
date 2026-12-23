@@ -34,3 +34,5 @@ Para desconectarla, abre tu perfil de xMatrix, elige **Apps de IA** y elimina
 la app. No podrá renovar su acceso tras eliminarla; su último token de acceso
 puede seguir siendo válido hasta 15 minutos. Los datos ya enviados al proveedor quedan
 sujetos a los términos y la configuración de privacidad de ese proveedor.
+
+Guías relacionadas: [Páginas (Memory)](pages.md), [Crear una wiki de proyecto](project-wiki.md), [Trabajar con agentes](agents.md) y [Telemetría y privacidad local](privacy.md).

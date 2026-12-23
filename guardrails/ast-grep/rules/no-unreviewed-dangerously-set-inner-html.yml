@@ -10,6 +10,7 @@ ignores:
   - apps/web/src/components/document/math-formula.tsx
   - apps/web/src/components/docs/guide-document.tsx
   - apps/web/src/components/alternatives/alternative-page.tsx
+  - apps/web/src/components/shared/breadcrumbs.tsx
   - apps/web/src/components/dashboard/norn-traced-code-block.tsx
   - apps/web/src/components/dashboard/connector-evaluation-cell.tsx
   - apps/web/src/components/dashboard/two-factor-settings.tsx

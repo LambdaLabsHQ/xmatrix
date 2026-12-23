@@ -161,3 +161,6 @@ xMatrix 不使用广告 Cookie、跨站追踪、会话录屏，也不集成 Post
 - [Cookie 与本地存储声明（EN）](/cookies)
 - [子处理商清单（EN）](/subprocessors)
 - [服务条款（EN）](/terms)
+- [xMatrix 支持](/support)
+
+相关指南：[使用 Agent](agents.md)、[已连接应用](connectors.md)、[程序](programs.md)、[CLI 参考](cli.md)。

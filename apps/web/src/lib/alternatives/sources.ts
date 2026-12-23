@@ -2,18 +2,26 @@ import type { AlternativeSlug, AlternativeSource } from "./types";
 
 export const ALTERNATIVE_VERIFIED_DATE_ISO = "2026-11-22";
 
-/** Direct competitors linked from the site-wide footer: multi-agent coordination products, plus Notion for Pages. */
+/** All competitor comparison pages linked from the site-wide footer so every comparison sits at click depth 1. */
 export const FOOTER_ALTERNATIVE_SLUGS: readonly AlternativeSlug[] = [
   "raft",
   "lody",
   "multica",
   "paradev",
   "conductor",
-  "lobehub",
-  "notion",
   "orca",
-  "t3-code",
+  "lobehub",
   "cumora",
+  "t3-code",
+  "herdr",
+  "seedmux",
+  "jules",
+  "notion",
+  "linear",
+  "slack-code",
+  "nowledge-mem",
+  "everos",
+  "youmind",
 ];
 
 const same = (label: string, href: string): readonly (readonly AlternativeSource[])[] => {
