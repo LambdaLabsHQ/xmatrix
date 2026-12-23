@@ -396,7 +396,7 @@ test.describe("Track D2 Channel document Y.Doc CRDT client", () => {
 
   test("deleting characters in a Flow heading survives concurrent Agent block appends and in-flight lineage_reset without reverting", async ({ page }) => {
     const space = workingAgentsSpace(2, "live", { focusedInstances: 2 });
-    const titleBlockBody = "# How xMatrixcds\n\n@antigravity:2 machine:srv2018194\n\nIf an agent is powerful enough, it will edit concurrently.";
+    const titleBlockBody = "# How xMatrixcds\n\n@antigravity:2 machine:e2e-host-1\n\nIf an agent is powerful enough, it will edit concurrently.";
     const rawHistory = channelHistory(1, "d2-title", () => titleBlockBody);
     const history = [{ ...rawHistory[0]!, messageId: "d2-title-block" }];
 
