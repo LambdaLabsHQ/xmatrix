@@ -52,6 +52,7 @@ struct CodexAppSession {
     next_id: u64,
     /// The Codex release that answered `initialize`, when it said.
     codex_version: Option<codex_quota::CodexVersion>,
+    first_doc_hook: Option<String>,
     thread_id: Option<String>,
     current_model: Option<String>,
     current_effort: Option<String>,
@@ -709,17 +710,49 @@ impl AgentRuntimeStateTracker {
     }
 
     fn begin_initial_turn(&self, channel_id: Option<&str>) -> AgentRuntimeTurnGuard {
-        let source = env_initial_message_source(channel_id);
-        if let Some(source) = source {
-            self.begin_message_turn(
-                channel_id,
-                Some(&source.message_id),
-                1,
-                vec![source.clone()],
-            )
+        if let Some(source) = env_initial_message_source(channel_id) {
+            self.begin_launch_message(&source)
         } else {
             self.begin_turn(channel_id, None)
         }
+    }
+
+    // Claude prepares the launch source separately from Codex and ACP. Apply
+    // the same first-turn routing before any backend emits turn_started.
+    fn begin_launch_message(
+        &self,
+        source: &protocol::AgentRuntimeMessageSource,
+    ) -> AgentRuntimeTurnGuard {
+        let prompt = xmatrix_cli_core::run_env::var("XMATRIX_INITIAL_MESSAGE").unwrap_or_default();
+        self.begin_launch_message_with_prompt(source, &prompt)
+    }
+
+    fn begin_launch_message_with_prompt(
+        &self,
+        source: &protocol::AgentRuntimeMessageSource,
+        prompt: &str,
+    ) -> AgentRuntimeTurnGuard {
+        let channel_id = Some(source.channel_id.as_str());
+        let guard = self.begin_message_turn(
+            channel_id,
+            Some(&source.message_id),
+            1,
+            vec![source.clone()],
+        );
+        crate::runtime_live_output::set_default_reply_anchor(
+            channel_id,
+            Some(crate::runtime_live_output::ReplyAnchor::Under(
+                &source.message_id,
+            )),
+        );
+        crate::runtime_live_output::set_human_turn(
+            channel_id,
+            crate::runtime_first_doc_gate::initial_message_is_human(
+                prompt,
+                Some(&source.message_id),
+            ),
+        );
+        guard
     }
 
     /// Open the launch message's turn, when the run starts with one, and
@@ -1192,8 +1225,10 @@ impl CodexAppSession {
         inbox: ProviderInbox,
         process_tree: process_tree::ProcessTreeGuard,
         child: Child,
+        first_doc_hook: Option<String>,
     ) -> Self {
         Self {
+            first_doc_hook,
             write,
             inbox,
             process_tree,
@@ -1250,6 +1285,7 @@ impl CodexAppSession {
     ) -> error::Result<Self> {
         let mut app_args = prefix_args.to_vec();
         app_args.extend(codex_app_spawn_args(CodexTransportKind::Stdio, None));
+        let first_doc_hook = crate::runtime_first_doc_clients::configure_codex(cmd, &mut app_args);
         let mut server = AppServerChild::spawn(
             cmd,
             &app_args,
@@ -1257,9 +1293,7 @@ impl CodexAppSession {
             Stdio::piped(),
             "codex app-server",
             |command| {
-                if let Some(agent) = agent {
-                    apply_codex_app_agent_env(command, agent);
-                }
+                apply_codex_app_agent_env(command, agent);
             },
         )?;
         let stdin = server.take_stdin()?;
@@ -1276,6 +1310,7 @@ impl CodexAppSession {
             inbox,
             process_tree,
             child,
+            first_doc_hook,
         ))
     }
 
@@ -1286,7 +1321,8 @@ impl CodexAppSession {
     ) -> error::Result<Self> {
         let bind = loopback_ws_bind_address("XMATRIX_CODEX_WS_BIND", "codex app-server")?;
         let listen = format!("ws://{bind}");
-        let app_args = codex_app_spawn_args(CodexTransportKind::WebSocket, Some(&listen));
+        let mut app_args = codex_app_spawn_args(CodexTransportKind::WebSocket, Some(&listen));
+        let first_doc_hook = crate::runtime_first_doc_clients::configure_codex(cmd, &mut app_args);
         let mut server = AppServerChild::spawn(
             cmd,
             &app_args,
@@ -1297,9 +1333,7 @@ impl CodexAppSession {
                 // Codex says why it stopped on stderr (signed out, a bad
                 // config): kept for the failure, still echoed to err.log.
                 command.stderr(Stdio::piped());
-                if let Some(agent) = agent {
-                    apply_codex_app_agent_env(command, agent);
-                }
+                apply_codex_app_agent_env(command, agent);
             },
         )?;
         let stderr_tail = server.tee_stderr();
@@ -1375,6 +1409,7 @@ impl CodexAppSession {
             inbox,
             process_tree,
             child,
+            first_doc_hook,
         ))
     }
 
@@ -1460,10 +1495,13 @@ fn codex_app_agent_env(agent: &protocol::SerializedAgent) -> Vec<(&'static str, 
 
 fn apply_codex_app_agent_env(
     command: &mut tokio::process::Command,
-    agent: &protocol::SerializedAgent,
+    agent: Option<&protocol::SerializedAgent>,
 ) {
-    for (key, value) in codex_app_agent_env(agent) {
-        command.env(key, value);
+    if let Some(agent) = agent {
+        command.envs(codex_app_agent_env(agent));
+    }
+    if let Some(gate_path) = crate::runtime_first_doc_gate::ensure_process_gate_path() {
+        command.env(crate::runtime_first_doc_gate::FIRST_DOC_GATE_ENV, gate_path);
     }
 }
 
@@ -2416,6 +2454,17 @@ impl CodexAppSession {
         resume_session_key: Option<&str>,
         resume_requested: bool,
     ) -> error::Result<()> {
+        if let Some(command) = self.first_doc_hook.clone() {
+            let params = serde_json::json!({"cwds": cwd.into_iter().collect::<Vec<_>>()});
+            let listed = tokio::time::timeout(
+                Duration::from_secs(1),
+                self.request("hooks/list", params),
+            )
+            .await;
+            let active = matches!(listed, Ok(Ok(ref list))
+                if crate::runtime_first_doc_clients::codex_hook_trusted(list, &command));
+            eprintln!("Codex first-doc gate active={active} (requires a trusted synchronous PreToolUse hook)");
+        }
         let resume_thread_id = resume_requested
             .then(|| load_codex_resume_session_id(resume_session_key))
             .flatten();
@@ -3206,6 +3255,14 @@ impl CodexAppSession {
                             false,
                             latest_goal,
                         ));
+                    }
+                    if let Some(detail) =
+                        crate::runtime_first_doc_gate::exhausted_failure_detail("Codex", trace_channel_id)
+                    {
+                        self.interrupter().cancel_questions().await;
+                        self.abandon_turn(trace, &thread_id, turn_id.as_deref(), &progress, &detail, false)
+                            .await;
+                        return Ok(progress.into_failure(detail, false, latest_goal));
                     }
                     let local_output =
                         codex_visible_output(&progress.primary_output, &progress.fallback_output)

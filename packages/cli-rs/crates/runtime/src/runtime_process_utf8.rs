@@ -668,6 +668,20 @@ pub async fn run(cli: Cli) -> error::Result<()> {
     {
         return Err(refusal);
     }
+    // Hooks inherit the run environment. They only check local state and
+    // must never bind the parent lifetime or start competing heartbeats.
+    if let Some(Commands::FirstDocGate {
+        format,
+        gate,
+        grace_ms,
+    }) = &cli.command
+    {
+        return crate::runtime_first_doc_gate::cmd_first_doc_gate(
+            format,
+            gate.as_deref(),
+            *grace_ms,
+        );
+    }
     if env_flag("XMATRIX_HEADLESS") || env_flag("XMATRIX_AGENT_SESSION") {
         http::mark_process_as_daemon();
     }
@@ -864,6 +878,9 @@ pub async fn run(cli: Cli) -> error::Result<()> {
             cmd_update(&release_api_url, force, &hub_url).await
         }
         Some(Commands::UpdateSelf) => cmd_update_self().await,
+        Some(Commands::FirstDocGate { .. }) => {
+            unreachable!("first-doc-gate returns before admission")
+        }
         Some(Commands::Setup {
             machine_name,
             command:
