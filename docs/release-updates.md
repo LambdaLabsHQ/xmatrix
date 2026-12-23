@@ -1,5 +1,11 @@
 # Release Updates
 
+## Unreleased — Fail fast on nested `⟦doc …⟧` blocks and reject unpaired raw control markers
+
+When an Agent writes a valid `⟦doc ask|confirm|choose …⟧`, sibling `⟦doc …⟧`, or `⟦move …⟧` directive inside an already-open non-`patch:` `⟦doc …⟧` (or `⟦say …⟧`) block without closing the outer block first, `SayParser` now fails fast: it aborts and retracts the outer draft (`ReplyUnclosed`) before any bytes of the nested opener stream out, drops the nested block body, and returns an explicit `InvalidMarker` error instructing the Agent to close the outer block with `⟦/doc⟧` first (while preserving literal markers inside inline code, fenced blocks, and `patch:` hunks). On the Hub, `containsRawSayMarker` also rejects unquoted unpaired `⟦doc <target|control> …⟧` openers so older CLI daemons cannot leak raw card tags into Channel bodies, and `channel-contract-marked.md` / `question-marker.md` explicitly instruct Agents never to nest `⟦doc …⟧` blocks.
+
+Ship Hub and beta CLI. Verify nested `ask`/`confirm`/`choose` fail-fast rejection, live-preview retraction, code-span preservation, and `patch:` preservation in `xmatrix-cli-runtime` (`runtime_say_marker`, `runtime_live_output`) and Hub (`summon-decision-content.test.mjs`). No migration is needed. Recover with a CI-validated Hub and CLI beta revert.
+
 ## Unreleased — Prepare missing edit history before desktop Channel switches
 
 Desktop sidebar and hover previews now fetch missing edit snapshots when a Channel opening includes the edit index but omits a historical revision. Selecting the Channel during that read reuses it and reports a preload. A completed read can supply the first frame.
