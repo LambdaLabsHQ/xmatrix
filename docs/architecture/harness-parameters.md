@@ -245,3 +245,21 @@ effort stays unknown, and metadata failure or the bounded 30-second wait never
 vetoes a message. Older markers and other harnesses require no wait. Message
 headers still come exclusively from Hub's accepted Run-bound snapshot; no
 model or effort is copied from the marker into an authored message.
+
+## ACP mid-turn steering
+
+The CLI checks each new ACP connection for a boolean `_meta.steering.supported`
+in the initialize result. When true, it uses the
+[steering extension](https://docker.github.io/docker-agent/features/acp/#steering)
+for follow-ups, edits and live-sync reminders. It requests `promptRequired` if
+the agent is idle, so a reminder cannot start a fresh turn. Otherwise the CLI
+keeps the existing adapter policy for concurrent prompts, including local
+queueing for adapters that would cancel the current turn.
+
+The original prompt owns completion, usage and errors. An explicit refusal
+returns the user event to the next turn once. A protocol rejection also turns
+off steering for that session. Once the primary response arrives, the CLI
+waits up to three seconds for outstanding acknowledgements. Unknown outcomes
+and timeouts disable steering without replaying work that may have run.
+Acceptance confirms receipt by the adapter. Whether the model sees it before
+its last tool finishes depends on that adapter.

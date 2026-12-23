@@ -5,9 +5,9 @@
 //! turns, models sometimes fall into silent tool loops, emit only ephemeral
 //! `⟦status⟧` cursor hints, or narrate status as bare local text outside `⟦doc⟧`.
 //! This pure state machine tracks per-turn Channel document sync health so:
-//! - runtimes that truly inject mid-turn steers (Antigravity ACP, Codex, Claude)
+//! - runtimes that truly inject mid-turn steers (negotiated ACP, Antigravity, Codex, Claude)
 //!   can send bounded, low-noise `[xMatrix live-sync]` nudges; and
-//! - any marked-reply runtime (including queued-prompt vendors such as Grok and
+//! - any marked-reply runtime (including fallback transports for Grok and
 //!   Cursor) can emit a single bounded recovery reminder if a multi-step turn
 //!   completes with zero Channel document blocks.
 

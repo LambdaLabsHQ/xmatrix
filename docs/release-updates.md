@@ -1,5 +1,11 @@
 # Release Updates
 
+## Unreleased — Deliver follow-ups during a running ACP turn
+
+The CLI can now send edits, follow-up messages and live-sync reminders during a turn on OpenCode and other ACP agents that advertise steering. If the turn already ended, the CLI keeps the user message for the next turn and drops the reminder.
+
+Ship beta CLI. Verify a follow-up appears once in the next model request and an idle refusal preserves the original answer. Older adapters keep their existing behavior. No migration is needed. Recover with a CI-validated CLI revert.
+
 ## Unreleased — Keep OpenCode launches moving when Linux runs out of inotify instances
 
 OpenCode ACP can time out before its first turn on busy Linux hosts. The CLI now checks for an available inotify instance before launch. On `EMFILE`, it disables file watching for that child only. Explicit watcher settings still take precedence. Each new launch checks again.

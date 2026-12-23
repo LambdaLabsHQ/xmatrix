@@ -116,6 +116,7 @@ impl AcpSession {
             goal_transcript,
             auth_method_ids: Vec::new(),
             prompt_images: false,
+            steering: AcpSteering::Disabled,
             presentation: AgentPresentationFacts::default(),
             config,
             questions: Default::default(),
@@ -414,8 +415,7 @@ impl AcpSession {
             write: self.write.clone(),
             questions: self.questions.clone(),
             steered_prompts: self.steered_prompts.clone(),
-            supports_mid_turn_steer: self.config.supports_mid_turn_steer,
-            injects_mid_turn_steer: self.config.injects_mid_turn_steer,
+            steering: self.steering,
             shared_goal: self.shared_goal.clone(),
             goal_turn_input: self.config.goal_turn_input,
             session_id: self.session_id_or_err()?,
@@ -668,6 +668,7 @@ impl AcpSession {
             .await?;
         self.auth_method_ids = acp_auth_method_ids(&initialized);
         self.prompt_images = acp_prompt_images(&initialized);
+        self.steering = AcpSteering::negotiate(&initialized, &self.config);
         self.notify("notifications/initialized", None).await?;
 
         if let Some(authenticate) = self.config.authenticate.clone() {
@@ -1189,6 +1190,7 @@ impl AcpSession {
         crate::runtime_wake_metrics::record_acp_prompt_sent();
         let mut prompt_answered = false;
         let mut last_ok_result: Option<Value> = None;
+        let mut held_prompt: Option<(Instant, Value)> = None;
         let mut cancelling_retry_started: Option<Instant> = None;
         let mut cancelling_retry_attempt: usize = 0;
         let mut awaiting_retry_acceptance = false;
@@ -1249,6 +1251,7 @@ impl AcpSession {
             );
             let turn_deadline = watch.last_event_at + turn_timeout;
             let wake_at = [
+                held_prompt.as_ref().map(|(deadline, _)| *deadline),
                 watch.tool_waits.deadline(now),
                 Some(watch.liveness_deadline(self)),
             ]
@@ -1266,6 +1269,17 @@ impl AcpSession {
                 continue;
             };
             let message = match result {
+                Err(_)
+                    if held_prompt
+                        .as_ref()
+                        .is_some_and(|(deadline, _)| Instant::now() >= *deadline) =>
+                {
+                    eprintln!(
+                        "{display_name} ACP steering acknowledgement timed out after turn end"
+                    );
+                    self.steered_prompts.disable_unconfirmed_steering();
+                    held_prompt.take().expect("checked deadline").1
+                }
                 Ok(Some(message)) => {
                     watch.note_activity((Instant::now(), unix_millis_now()));
                     message
@@ -1441,6 +1455,41 @@ impl AcpSession {
             }
 
             let mut closed_steer = self.steered_prompts.close(message.get("id"));
+            // Extension replies only acknowledge a steer. Always finish from
+            // the primary response, including its usage, errors and stop reason.
+            let mut message = message;
+            if self.steering == AcpSteering::Extension {
+                if let Some(entry) = closed_steer.take() {
+                    match message.pointer("/result/outcome").and_then(Value::as_str) {
+                        Some("injected" | "startedNewTurn") => {}
+                        Some("promptRequired") => {
+                            goals.rollback_steer(&entry.rollback());
+                            self.steered_prompts.defer_for_turn(entry);
+                        }
+                        _ if message.get("error").is_some() => {
+                            goals.rollback_steer(&entry.rollback());
+                            self.steered_prompts.reject_mid_turn(entry);
+                        }
+                        _ => {
+                            eprintln!("{display_name} ACP steering returned an unknown outcome");
+                            self.steered_prompts.disable_unconfirmed_steering();
+                        }
+                    }
+                    if self.steered_prompts.any_open() {
+                        continue;
+                    }
+                    let Some((_, primary)) = held_prompt.take() else {
+                        continue;
+                    };
+                    message = primary;
+                } else if acp_message_id_matches(message.get("id"), prompt_id)
+                    && self.steered_prompts.any_open()
+                {
+                    self.steered_prompts.set_cancelling_busy(true);
+                    held_prompt = Some((Instant::now() + Duration::from_secs(3), message));
+                    continue;
+                }
+            }
             let answers_steer = closed_steer.is_some();
             let answers_prompt = acp_message_id_matches(message.get("id"), prompt_id);
             prompt_answered |= answers_prompt;
@@ -1460,7 +1509,7 @@ impl AcpSession {
                             "{} {display_name} ACP rejected mid-turn prompt while cancelling ({detail}); deferring for next turn",
                             "⚠".yellow().bold()
                         );
-                        self.steered_prompts.defer_while_cancelling(steer_entry);
+                        self.steered_prompts.defer_for_turn(steer_entry);
                     } else {
                         eprintln!(
                             "{} {display_name} ACP rejected mid-turn prompt ({detail}); disabling mid-turn steer for this session and queuing for next turn",
@@ -1494,7 +1543,7 @@ impl AcpSession {
                 } else if cancelled {
                     if let Some(steer_entry) = closed_steer.take() {
                         goals.rollback_steer(&steer_entry.rollback());
-                        self.steered_prompts.defer_while_cancelling(steer_entry);
+                        self.steered_prompts.defer_for_turn(steer_entry);
                     }
                     continue;
                 } else {
