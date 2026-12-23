@@ -7,6 +7,16 @@ pub(crate) fn provider_client() -> reqwest::Client {
     reqwest::Client::new()
 }
 
+/// Loopback-only HTTP client (`127.0.0.1`) that bypasses system/env proxies
+/// so local proxy daemons never intercept local CLI servers like `opencode serve`.
+pub(crate) fn loopback_client() -> reqwest::Client {
+    let _ = rustls::crypto::ring::default_provider().install_default();
+    reqwest::Client::builder()
+        .no_proxy()
+        .build()
+        .unwrap_or_else(|_| reqwest::Client::new())
+}
+
 pub fn home_dir_path() -> Option<PathBuf> {
     std::env::var_os("USERPROFILE")
         .or_else(|| std::env::var_os("HOME"))

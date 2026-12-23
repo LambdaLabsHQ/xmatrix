@@ -77,7 +77,12 @@ const {
   registrationStatus,
   registrationSwitch,
 } = require("./my-agents-registrations.ts");
-const { patchChannelsRegistrationQuota } = require("./registration-quota-patch.ts");
+const {
+  patchChannelsRegistrationQuota,
+  patchRegistrationCatalogQuota,
+  registrationLiveQuotaUsage,
+  resolveInstanceUsageWithRegistration,
+} = require("./registration-quota-patch.ts");
 const {
   registrationEnvironmentCommand,
   registrationModelGrantCommand,
@@ -247,6 +252,101 @@ test("agent quota usage, balance readings, reset credits, problem rows, and regi
   assert.equal(firstChannelInstance(patchChannelsRegistrationQuota(patched, key,
     { quotaState: "unknown", quotaObservedAt: obs })[0]).usage.quotaUsages,
     undefined);
+
+  // Catalog WS quota patch populates windows, scoped pools, balance, and non-zero expiry
+  const ocKey = { spaceId: "space", ownerUserId: "owner", machineId: "machine-opencode", harness: "opencode" };
+  const catalog = {
+    capabilities: [],
+    registrations: [
+      { key: ocKey, state: "enabled", live: { machine: { online: true }, running: [] } },
+    ],
+  };
+  const ocPush = {
+    quotaState: "observed",
+    quotaSource: "provider_api",
+    quotaObservedAt: "2026-12-23T22:05:52.000Z",
+    quotaUsages: [
+      { label: "5h", percent: 0, resetAt: "2026-12-24T01:21:10.000Z" },
+      { label: "1w", percent: 12, resetAt: "2026-12-28T00:00:00.000Z" },
+      { label: "1mo", percent: 8, resetAt: "2027-01-14T20:57:54.000Z" },
+    ],
+  };
+  const ocPatched = patchRegistrationCatalogQuota(catalog, ocKey, ocPush);
+  assert.equal(ocPatched.matched, true);
+  const ocQuota = ocPatched.next.registrations[0].live.quota;
+  assert.equal(ocQuota.remainingPercent, 88);
+  assert.equal(ocQuota.windows.length, 3);
+  assert.deepEqual(ocQuota.windows.map((w) => [w.label, w.usedPercent]), [["5h", 0], ["1w", 12], ["1mo", 8]]);
+  assert.ok(Date.parse(ocQuota.expiresAt) > Date.parse(ocQuota.observedAt));
+
+  // Scoped-only WS push updates windows and picks the best available scope
+  const scopedPush = {
+    quotaState: "observed",
+    quotaSource: "provider_api",
+    quotaObservedAt: "2026-12-23T22:10:00.000Z",
+    quotaUsages: [],
+    scopedQuotaUsages: [
+      { scope: "Gemini", label: "1w", percent: 100 },
+      { scope: "Claude & GPT", label: "5h", percent: 39 },
+      { scope: "Claude & GPT", label: "1w", percent: 22 },
+    ],
+  };
+  const scopedPatched = patchRegistrationCatalogQuota(ocPatched.next, ocKey, scopedPush);
+  assert.equal(scopedPatched.next.registrations[0].live.quota.remainingPercent, 61);
+  assert.equal(scopedPatched.next.registrations[0].live.quota.windows.length, 3);
+
+  // Prepaid balance push switches from quota to balance, and unknown clears both
+  const balancePatched = patchRegistrationCatalogQuota(scopedPatched.next, ocKey, {
+    quotaState: "observed",
+    quotaSource: "provider_api",
+    quotaObservedAt: "2026-12-23T22:12:00.000Z",
+    quotaUsages: [],
+    quotaAccount: { allowed: true, credits: { balance: 19.19, currency: "CNY" } },
+  });
+  assert.equal(balancePatched.next.registrations[0].live.quota, undefined);
+  assert.equal(balancePatched.next.registrations[0].live.balance.amount, 19.19);
+  const clearedCatalog = patchRegistrationCatalogQuota(balancePatched.next, ocKey, {
+    quotaState: "unknown",
+    quotaObservedAt: "2026-12-23T22:13:00.000Z",
+  });
+  assert.equal(clearedCatalog.next.registrations[0].live.quota, undefined);
+  assert.equal(clearedCatalog.next.registrations[0].live.balance, undefined);
+
+  // Hover card fallback: fills missing/unknown instance quota from registration live.quota, preserves tokens & newer clears
+  const cardNow = Date.parse("2026-12-23T22:08:00.000Z");
+  const regLive = ocPatched.next.registrations[0].live;
+  const converted = registrationLiveQuotaUsage(regLive, cardNow);
+  assert.equal(converted.quotaSource, "provider_api");
+  assert.deepEqual(converted.quotaUsages.map((w) => [w.label, w.percent]), [["5h", 0], ["1w", 12], ["1mo", 8]]);
+  assert.equal(registrationLiveQuotaUsage(regLive, Date.parse("2026-12-23T22:30:00.000Z")), undefined);
+
+  const enrichedEmpty = resolveInstanceUsageWithRegistration({ totalTokens: 42 }, regLive, cardNow);
+  assert.equal(enrichedEmpty.totalTokens, 42);
+  assert.equal(enrichedEmpty.quotaUsages.length, 3);
+
+  const enrichedAfterUnknown = resolveInstanceUsageWithRegistration(
+    { quotaState: "unknown", totalTokens: 9 },
+    regLive,
+    cardNow,
+  );
+  assert.equal(enrichedAfterUnknown.totalTokens, 9);
+  assert.equal(enrichedAfterUnknown.quotaUsages.length, 3);
+
+  const keptNewerUnknown = resolveInstanceUsageWithRegistration(
+    { quotaState: "unknown", quotaObservedAt: "2026-12-23T22:07:00.000Z" },
+    regLive,
+    cardNow,
+  );
+  assert.equal(keptNewerUnknown.quotaState, "unknown");
+  assert.equal(keptNewerUnknown.quotaUsages, undefined);
+
+  const keptNewerInstance = resolveInstanceUsageWithRegistration(
+    { quotaSource: "provider_api", quotaState: "observed", quotaObservedAt: "2026-12-23T22:07:00.000Z",
+      quotaUsages: [{ label: "5h", percent: 25 }] },
+    regLive,
+    cardNow,
+  );
+  assert.equal(keptNewerInstance.quotaUsages[0].percent, 25);
 });
 
 test("usage-tags formatting, scoped pools, proto3 zero resets, model catalog lookup, and release version status",
