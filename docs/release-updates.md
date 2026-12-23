@@ -1,5 +1,11 @@
 # Release Updates
 
+## Unreleased — Prepare missing edit history before desktop Channel switches
+
+Desktop sidebar and hover previews now fetch missing edit snapshots when a Channel opening includes the edit index but omits a historical revision. Selecting the Channel during that read reuses it and reports a preload. A completed read can supply the first frame.
+
+Ship beta Web. Verify the completed and pending edit-base cases in the Channel visibility gate. No migration is needed. Recover with a CI-validated Web revert.
+
 ## Unreleased — Streamline new-user onboarding from Space start to first Agent reply
 
 New Desktop App users now stay in Welcome after creating their first Space instead of being auto-redirected to the legacy `view="local"` machine setup checklist, keeping them on the modern `BringAgentsIn` and `FoundAgentsList` flow. `ZeroSpaceStartScreen` keeps the explicit Start from scratch / Import choice while localizing copy in English and Chinese, marking workspace naming optional, and showing live Desktop connection status. Imported Spaces with no enabled Agents now render `BringAgentsIn` at the top of Overview, `connect-agents` onboarding enables selected Agents and immediately dispatches the author's unanswered message, and `harness_missing` startup failures in both standalone notices and launch chips offer an in-place Install & retry button for online machine owners.

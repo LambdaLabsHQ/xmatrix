@@ -75,7 +75,7 @@ export function prefetchVerifiedOpeningPageEdits(input: {
       }
       client.setQueryData(pageEditsScopeKey(userId, channelId), { revision, messageIds: [...ids] });
       if (spaceId && response.edits.length > 0) {
-        prefetchMissingPageEditSnapshots(client, userId, spaceId, token, response.edits, signal);
+        void prefetchMissingPageEditSnapshots(client, userId, spaceId, token, response.edits, signal);
       }
       onSynced?.(channelId);
       return { contentRevision, edits: response.edits };
