@@ -16,7 +16,7 @@ minute. A provider maintenance restart can reset it: the forced PostgreSQL
 pinned for 50 holding every slot, and it was set back on 2026-11-16.
 
 Both databases share one origin. `scripts/production-hyperdrive-prepare.mjs`
-sets the primary connection limit to **10** and shard 1 to **5** (the provider
+sets the primary connection limit to **20** and shard 1 to **5** (the provider
 minimum), and automatically targets PlanetScale's PgBouncer port **6432** while
 accepting direct `:5432` runtime URLs from `XMATRIX_POSTGRES_ORIGIN` (set
 `XMATRIX_POSTGRES_HYPERDRIVE_PORT=5432` only for an explicit emergency rollback).
@@ -33,11 +33,16 @@ At `2026-12-21T21:06Z` both production Hyperdrive configurations were switched
 to PlanetScale's built-in PgBouncer port (`:6432`, transaction pooling) while
 schema migrations and direct read-only inspection remain on `:5432`. With
 PgBouncer multiplexing Hyperdrive's idle edge connections onto local origin
-backends (`client_addr` local), steady-state origin backends dropped to ~9–10
+backends (`client_addr` local), steady-state origin backends dropped to ~6–10
 on primary and 0 on idle shard 1 with zero `53300`/`08006`/`08P01` errors
-across the next 96 minutes (68,895 sessions). Actual counts vary with traffic
-and pool distribution. A previous target of 8 left just one connection in each
-of several pools, making requests wait behind a single slow transaction.
+across the next full 24 hours (355k sessions). Keeping the primary target at 10
+split across 5 pool shards left only 2 connections per shard and pushed
+`waitingClients` to 9.9% of minutes (7.6% outside deploy cutovers, 31.7% during
+zero-deploy peak traffic; budget 5%), so on 2026-12-23 the primary target was
+restored to **20** (4 connections per shard) under PgBouncer `:6432`. Actual
+counts vary with traffic and pool distribution. A previous target of 8 left
+just one connection in each of several pools, making requests wait behind a
+single slow transaction.
 
 After a provider restart, check `max_connections` and reserved slots. After
 a pool change, check both connection use and [waiting clients](#watching-the-pool)
