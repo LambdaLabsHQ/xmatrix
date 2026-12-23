@@ -241,6 +241,27 @@ test("ci-cache-warm.yml shares cache actions and exact keys with ci.yml, stays r
   assert.match(findStep(nodeSave, "name", "Trim the Chrome extension React Compiler cache").run, /--max-mb 32/u);
   assert.match(findStep(rustSave, "name", "Save the kache store").if, /inputs\.cache-hit != 'true'/u);
 
+  // Hosted PR Clippy restores the pinned compiler directory; only the
+  // default-branch warm job may publish it into the beta cache scope.
+  const setupRustKache = readYaml(".github/actions/setup-rust-kache/action.yml");
+  const rustToolchainRestore = findStep(setupRustKache.runs.steps, "id", "rust-toolchain-cache");
+  assert.equal(rustToolchainRestore.uses, "actions/cache/restore@v6");
+  assert.equal(rustToolchainRestore.if, "runner.environment == 'github-hosted' && runner.os == 'Linux'");
+  assert.equal(rustToolchainRestore.with.path, "~/.rustup/toolchains/1.96.0-*");
+  assert.match(
+    rustToolchainRestore.with.key,
+    /hashFiles\('\.github\/actions\/setup-unix-rust-toolchain\/action\.yml', '\.github\/actions\/setup-rust-kache\/action\.yml'\)/u,
+  );
+  assert.equal(setupRustKache.outputs["rust-toolchain-cache-hit"].value, "${{ steps.rust-toolchain-cache.outputs.cache-hit }}");
+  assert.equal(setupRustKache.outputs["rust-toolchain-cache-key"].value, "${{ steps.rust-toolchain-cache.outputs.cache-primary-key }}");
+  const rustToolchainSave = findStep(warm.jobs["warm-rust"].steps, "name", "Save hosted Linux Rust toolchain cache");
+  assert.equal(rustToolchainSave.uses, "actions/cache/save@v6");
+  assert.equal(rustToolchainSave.with.path, rustToolchainRestore.with.path);
+  assert.equal(rustToolchainSave.with.key, "${{ steps.rust-kache.outputs.rust-toolchain-cache-key }}");
+  assert.match(rustToolchainSave.if, /steps\.rust-kache\.outputs\.rust-toolchain-cache-hit != 'true'/u);
+  assert.equal(findStep(ci.jobs["rust-cli"].steps, "uses", "./.github/actions/setup-rust-kache").id, undefined);
+  assert.equal(findStep(ci.jobs["rust-cli"].steps, "uses", "actions/cache/save@v6"), undefined);
+
   for (const [steps, stepName, stopScript, label] of [
     [rustSave, "Trim and stop the kache cache writer", "stop-kache-daemon.sh", "rust-cli-kache-save"],
     [cliReleaseSave, "Trim and stop the kache cache writer (Unix)", "stop-kache-daemon.sh", "cli-release-kache-save (Unix)"],

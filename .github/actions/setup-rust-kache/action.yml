@@ -1,5 +1,12 @@
 name: Setup Rust toolchain and kache
 description: Install the reviewed Rust toolchain, put cargo on PATH, and enable the pinned kache compile cache.
+outputs:
+  rust-toolchain-cache-hit:
+    description: Exact hit flag from the hosted Linux Rust toolchain restore
+    value: ${{ steps.rust-toolchain-cache.outputs.cache-hit }}
+  rust-toolchain-cache-key:
+    description: Primary key used by the hosted Linux Rust toolchain restore
+    value: ${{ steps.rust-toolchain-cache.outputs.cache-primary-key }}
 runs:
   using: composite
   steps:
@@ -7,6 +14,15 @@ runs:
       if: runner.os != 'Windows'
       shell: bash
       run: bash .github/scripts/cleanup-stale-actions-processes.sh
+
+    - name: Restore hosted Linux Rust toolchain cache
+      id: rust-toolchain-cache
+      if: runner.environment == 'github-hosted' && runner.os == 'Linux'
+      uses: actions/cache/restore@v6
+      with:
+        # Match only the pinned compiler, not a preinstalled runner toolchain.
+        path: ~/.rustup/toolchains/1.96.0-*
+        key: rust-toolchain-${{ runner.os }}-${{ runner.arch }}-${{ hashFiles('.github/actions/setup-unix-rust-toolchain/action.yml', '.github/actions/setup-rust-kache/action.yml') }}
 
     - name: Install pinned Unix Rust toolchain
       if: runner.os != 'Windows'
