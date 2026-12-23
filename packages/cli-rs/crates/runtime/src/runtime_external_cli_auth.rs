@@ -3735,6 +3735,9 @@ struct AcpVendorConfig {
     /// `authenticate` to activate already-cached credentials and honor
     /// `NO_OPEN_BROWSER=1` when signed out (Cursor's `cursor_login`).
     pub(crate) retries_auth_on_required: bool,
+    /// OpenCode can block session/new when Linux has no inotify instances left.
+    #[cfg(target_os = "linux")]
+    uses_opencode_watcher: bool,
     /// A URL of the vendor's sign-in service. When a credential retry hangs,
     /// a machine that cannot reach it is offline, not waiting for a sign-in.
     service_probe_url: Option<&'static str>,
@@ -3798,6 +3801,8 @@ impl AcpVendorConfig {
             injects_mid_turn_steer: false,
             tracks_child_process_waits: false,
             retries_auth_on_required: false,
+            #[cfg(target_os = "linux")]
+            uses_opencode_watcher: false,
             service_probe_url: None,
         }
     }
@@ -3856,6 +3861,8 @@ impl AcpVendorConfig {
             injects_mid_turn_steer: is_antigravity,
             tracks_child_process_waits: is_cursor,
             retries_auth_on_required: is_cursor,
+            #[cfg(target_os = "linux")]
+            uses_opencode_watcher: stem == "opencode",
             service_probe_url: matches!(stem.as_str(), "antigravity" | "gemini")
                 .then_some("https://oauth2.googleapis.com/"),
             ..Self::base(

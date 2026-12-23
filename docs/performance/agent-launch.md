@@ -41,6 +41,21 @@ WHERE blob1 = 'agent_launch_stage' AND timestamp > NOW() - INTERVAL '24' HOUR
 GROUP BY stage ORDER BY stage
 ```
 
+## OpenCode stalls after ACP initialization
+
+On Linux, OpenCode 2.6.7 can stall in `session/new` when
+`inotify_init1` fails with `EMFILE`. This can happen even with plenty of
+file descriptors left in the process. Check the user's inotify instance
+limit (`/proc/sys/fs/inotify/max_user_instances`) separately from the
+open-file limit.
+
+When an inotify probe returns `EMFILE`, the CLI logs the condition and
+sets `OPENCODE_FILEWATCHER_DISABLE=1` for the OpenCode ACP child. That
+process loses automatic file change notifications. Each launch probes
+again unless either that variable or `OPENCODE_DISABLE_FILEWATCHER` is
+already set. A successful probe does not reserve capacity for the child.
+Other causes of startup timeouts still need separate diagnosis.
+
 ## Baseline (2026-11-17)
 
 These are single `@claude` launches from a machine whose Cloudflare edge is EWR,
