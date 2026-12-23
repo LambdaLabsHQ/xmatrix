@@ -40,7 +40,7 @@ const X_ADS_OPERATIONS: ReadonlyArray<readonly [string, RegExp, string]> = [
   ["POST", /^\/12\/accounts\/[A-Za-z0-9]+\/targeting_criteria(?:\?|$)/u, "ads_targeting_write"],
   ["PUT", /^\/12\/accounts\/[A-Za-z0-9]+\/targeting_criteria(?:\?|$)/u, "ads_targeting_write"],
   ["DELETE", /^\/12\/accounts\/[A-Za-z0-9]+\/targeting_criteria\/[^?]+(?:\?|$)/u, "ads_targeting_write"],
-  ["GET", /^\/12\/accounts\/[A-Za-z0-9]+\/(?:promoted_tweets|promoted_accounts|tweets|tweet\/preview|draft_tweets|scheduled_tweets|cards|media_library|account_media|preroll_call_to_actions)(?:\/[^?]+)?(?:\?|$)/u, "ads_creatives_read"],
+  ["GET", /^\/12\/accounts\/[A-Za-z0-9]+\/(?:promoted_tweets|promoted_accounts|tweets|tweet_previews|tweet\/preview|draft_tweets|scheduled_tweets|cards|media_library|account_media|preroll_call_to_actions)(?:\/[^?]+)?(?:\?|$)/u, "ads_creatives_read"],
   ["POST", /^\/12\/accounts\/[A-Za-z0-9]+\/(?:promoted_tweets|promoted_accounts|tweet|draft_tweets|scheduled_tweets|cards|media_library|account_media|preroll_call_to_actions)(?:\?|$)/u, "ads_creatives_write"],
   ["PUT", /^\/12\/accounts\/[A-Za-z0-9]+\/(?:draft_tweets|scheduled_tweets|cards|media_library|preroll_call_to_actions)\/[^?]+(?:\?|$)/u, "ads_creatives_write"],
   ["DELETE", /^\/12\/accounts\/[A-Za-z0-9]+\/(?:promoted_tweets|promoted_accounts|draft_tweets|scheduled_tweets|cards|media_library|account_media|preroll_call_to_actions)\/[^?]+(?:\?|$)/u, "ads_creatives_write"],
