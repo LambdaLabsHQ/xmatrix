@@ -113,6 +113,11 @@ enum Scan {
     Text(usize),
     Open(ActiveMarker, Option<SayAttrs>, usize),
     Control(Box<MarkedControl>, usize),
+    RejectNested {
+        invalid: ActiveMarker,
+        consume: usize,
+        immediate: bool,
+    },
     Close(usize),
 }
 
@@ -185,6 +190,21 @@ impl SayParser {
                     events.push(SayEvent::Control(control));
                     at += len;
                 }
+                Scan::RejectNested {
+                    invalid,
+                    consume,
+                    immediate,
+                } => {
+                    finish_active_marker(self.active.take(), false, &mut events);
+                    self.code = Code::None;
+                    self.past_line_start = true;
+                    if immediate {
+                        finish_active_marker(Some(invalid), true, &mut events);
+                    } else {
+                        self.active = Some(invalid);
+                    }
+                    at += consume;
+                }
                 Scan::Close(len) => {
                     finish_active_marker(self.active.take(), true, &mut events);
                     self.code = Code::None;
@@ -249,9 +269,25 @@ impl SayParser {
                         ActiveMarker::Say | ActiveMarker::Doc { is_patch: false }
                     ) {
                         match open_marker(rest) {
-                            OpenMarker::Whole(ActiveMarker::Doc { .. }, Some(_), _)
-                            | OpenMarker::Action(..) => {
-                                return Scan::Close(0);
+                            OpenMarker::Whole(ActiveMarker::Doc { .. }, Some(_), len) => {
+                                return Scan::RejectNested {
+                                    invalid: ActiveMarker::InvalidDoc {
+                                        header: rest[..len].to_string(),
+                                        reason: "Nested ⟦doc⟧ block inside an unclosed ⟦doc⟧ block is not allowed; nothing was sent. Close the outer block with ⟦/doc⟧ before opening another ⟦doc …⟧ block, or wrap literal markers in backticks.".to_string(),
+                                    },
+                                    consume: len,
+                                    immediate: false,
+                                };
+                            }
+                            OpenMarker::Action(_, len) => {
+                                return Scan::RejectNested {
+                                    invalid: ActiveMarker::InvalidDoc {
+                                        header: rest[..len].to_string(),
+                                        reason: "Nested ⟦move⟧ directive inside an unclosed ⟦doc⟧ block is not allowed; nothing was sent. Close the outer block with ⟦/doc⟧ before emitting a control, or wrap literal markers in backticks.".to_string(),
+                                    },
+                                    consume: len,
+                                    immediate: true,
+                                };
                             }
                             OpenMarker::Partial if !ended => return Scan::Hold,
                             OpenMarker::Partial | OpenMarker::No | OpenMarker::Whole(..) => {}
@@ -2406,84 +2442,85 @@ mod tests {
     }
 
     #[test]
-    fn nested_valid_doc_block_auto_closes_outer_prose_without_breaking_code_or_patch() {
-        let ask_ctrl = MarkedControl::Question(MarkedQuestion {
-            verb: QuestionVerb::Ask,
-            who: "@Daniel".into(),
-            options: Vec::new(),
-            header: Some("这笔 $8 是哪张卡付的".into()),
-            multiple: false,
-            allow_other: false,
-            suggestions: Vec::new(),
-            by: None,
-            otherwise: None,
-        });
+    fn nested_valid_doc_block_fails_fast_without_breaking_code_or_patch() {
         let outer_after = SayAttrs {
             after: Some("#61".into()),
             final_reply: true,
             ..Default::default()
         };
+        let nested_header = "⟦doc ask @Daniel header:\"这笔 $8 是哪张卡付的\"⟧";
 
-        // Nested with two closing tags (inner + outer): outer prose closes cleanly,
-        // inner ask control opens & closes cleanly, extra trailing `⟦/doc⟧` stays local.
-        assert_however_cut(
-            "⟦doc after:#61 final⟧表单已打开。\n\n⟦doc ask @Daniel header:\"这笔 $8 是哪张卡付的\"⟧请回复后 4 位。⟦/doc⟧\n⟦/doc⟧",
-            &[
-                opened(outer_after.clone()),
-                reply("表单已打开。\n\n"),
-                ReplyClosed,
-                ctrl(ask_ctrl.clone()),
-                reply("请回复后 4 位。"),
-                ReplyClosed,
-                local("\n⟦/doc⟧"),
-            ],
-        );
+        // Nested with two closing tags (inner + outer): fail fast — abort the outer block
+        // (ReplyUnclosed), discard the nested block body, report InvalidMarker on close,
+        // and leave any extra trailing `⟦/doc⟧` as local text.
+        for input in [
+            format!(
+                "⟦doc after:#61 final⟧表单已打开。\n\n{nested_header}请回复后 4 位。⟦/doc⟧\n⟦/doc⟧"
+            ),
+            format!("⟦doc after:#61 final⟧表单已打开。\n\n{nested_header}请回复后 4 位。⟦/doc⟧"),
+            format!("⟦doc after:#61 final⟧表单已打开。\n\n{nested_header}未闭合"),
+        ] {
+            for evs in [
+                parse(&[&input]),
+                parse(
+                    &input
+                        .chars()
+                        .map(|c| c.to_string())
+                        .collect::<Vec<_>>()
+                        .iter()
+                        .map(String::as_str)
+                        .collect::<Vec<_>>(),
+                ),
+            ] {
+                assert!(
+                    !evs.iter().any(|e| matches!(e, ReplyClosed)),
+                    "nested block must never commit: {input:?} -> {evs:?}"
+                );
+                assert_eq!(evs[0], opened(outer_after.clone()));
+                assert_eq!(evs[1], reply("表单已打开。\n\n"));
+                assert_eq!(evs[2], ReplyUnclosed);
+                assert!(
+                    matches!(
+                        &evs[3],
+                        SayEvent::InvalidMarker { header, reason }
+                            if header == nested_header && reason.contains("Nested ⟦doc⟧ block")
+                    ),
+                    "expected fail-fast InvalidMarker: {input:?} -> {evs:?}"
+                );
+            }
+        }
 
-        // Nested with one closing tag (model forgot outer `⟦/doc⟧`): both blocks commit cleanly.
-        assert_however_cut(
-            "⟦doc after:#61 final⟧表单已打开。\n\n⟦doc ask @Daniel header:\"这笔 $8 是哪张卡付的\"⟧请回复后 4 位。⟦/doc⟧",
+        // Subsequent top-level sibling block after the rejected nested pair still parses cleanly.
+        let recovered = parse(&[
+            "⟦doc under:#1⟧Part 1\n⟦doc under:#2⟧Part 2⟦/doc⟧\n⟦doc under:#3 final⟧Part 3⟦/doc⟧",
+        ]);
+        assert_eq!(recovered[2], ReplyUnclosed);
+        assert!(matches!(
+            &recovered[3],
+            SayEvent::InvalidMarker { header, .. } if header == "⟦doc under:#2⟧"
+        ));
+        assert_eq!(
+            &recovered[4..],
             &[
-                opened(outer_after.clone()),
-                reply("表单已打开。\n\n"),
-                ReplyClosed,
-                ctrl(ask_ctrl.clone()),
-                reply("请回复后 4 位。"),
-                ReplyClosed,
-            ],
-        );
-
-        // Unclosed nested control at EOF: outer prose closes cleanly; unclosed inner control aborts.
-        assert_however_cut(
-            "⟦doc after:#61 final⟧表单已打开。\n\n⟦doc ask @Daniel header:\"这笔 $8 是哪张卡付的\"⟧未闭合",
-            &[
-                opened(outer_after.clone()),
-                reply("表单已打开。\n\n"),
-                ReplyClosed,
-                ctrl(ask_ctrl),
-                reply("未闭合"),
-                ReplyUnclosed,
-            ],
-        );
-
-        // Sibling prose blocks where the first omitted `⟦/doc⟧`.
-        assert_however_cut(
-            "⟦doc under:#1⟧Part 1\n⟦doc under:#2 final⟧Part 2⟦/doc⟧",
-            &[
+                local("\n"),
                 opened(SayAttrs {
-                    under: Some("#1".into()),
-                    ..Default::default()
-                }),
-                reply("Part 1\n"),
-                ReplyClosed,
-                opened(SayAttrs {
-                    under: Some("#2".into()),
+                    under: Some("#3".into()),
                     final_reply: true,
                     ..Default::default()
                 }),
-                reply("Part 2"),
+                reply("Part 3"),
                 ReplyClosed,
-            ],
+            ]
         );
+
+        // Nested standalone `⟦move …⟧` inside an open doc block also fails fast immediately.
+        let nested_move = parse(&["⟦doc under:#1⟧Body\n⟦move msg-1 after:msg-2⟧"]);
+        assert_eq!(nested_move[2], ReplyUnclosed);
+        assert!(matches!(
+            &nested_move[3],
+            SayEvent::InvalidMarker { header, reason }
+                if header == "⟦move msg-1 after:msg-2⟧" && reason.contains("Nested ⟦move⟧")
+        ));
 
         // Quoted markers in inline code or fenced blocks remain literal text inside the outer block.
         assert_however_cut(
@@ -2507,7 +2544,7 @@ mod tests {
             ],
         );
 
-        // `patch:` hunks may literally match/replace leaked `⟦doc …⟧` text without splitting.
+        // `patch:` hunks may literally match/replace leaked `⟦doc …⟧` text without failing fast.
         let patch_body = "<<<\n⟦doc ask @Daniel header:\"x\"⟧old\n===\nfixed\n>>>";
         assert_however_cut(
             &format!("⟦doc patch:#63 final⟧{patch_body}⟦/doc⟧"),
