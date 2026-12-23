@@ -27,6 +27,8 @@ export interface AgentInstanceTagOption {
   value: string;
   label: string;
   description?: string;
+  /** Other ids the catalog cleaner recorded for this same product. */
+  aliases?: string[];
 }
 
 export interface AgentInstanceTagEdit {
@@ -52,10 +54,14 @@ function tagOptions(
       options: (instance.models || []).flatMap((model) => {
         const value = model.model?.trim();
         if (!value || model.hidden) return [];
+        const aliases = [...new Set((model.aliases ?? [])
+          .map((alias) => alias.trim())
+          .filter((alias) => alias && alias.toLowerCase() !== value.toLowerCase()))];
         return [{
           value,
           label: model.displayName?.trim() || value,
           ...(model.description?.trim() ? { description: model.description.trim() } : {}),
+          ...(aliases.length ? { aliases } : {}),
         }];
       }),
     };
@@ -69,6 +75,17 @@ function tagOptions(
       ...(option.description ? { description: option.description } : {}),
     })),
   };
+}
+
+/** True when `current` is this row or an alias the catalog kept on it. */
+export function agentInstanceTagOptionSelected(
+  option: AgentInstanceTagOption,
+  current: string | undefined,
+): boolean {
+  const wanted = current?.trim().toLowerCase() ?? "";
+  if (!wanted) return false;
+  if (wanted === option.value.trim().toLowerCase()) return true;
+  return (option.aliases ?? []).some((alias) => alias.trim().toLowerCase() === wanted);
 }
 
 export function agentInstanceTagEdits(
