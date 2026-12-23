@@ -16,9 +16,13 @@ use crate::usage::{LlmQuotaUsage, LlmUsage};
 
 pub const MIN_USAGE_LIMITS_CLI_VERSION: CliVersion = (2, 2, 0);
 const OPENCODE_GO_USAGE_URL: &str = "https://opencode.ai/zen/go/v1/usage";
-/// Covers spawning `opencode serve`, waiting for the listening address, and
-/// reading `/api/experimental/usage/limits` (matching `PROBE_TARGET_BUDGET`).
+/// Total wall-clock budget for `opencode serve` quota probing (including up to
+/// `OPENCODE_SERVE_MAX_ATTEMPTS` attempts with exponential backoff), aligned
+/// with the daemon's `PROBE_TARGET_BUDGET`.
 const OPENCODE_USAGE_TIMEOUT: Duration = Duration::from_secs(15);
+const OPENCODE_SERVE_MAX_ATTEMPTS: usize = 3;
+const OPENCODE_SERVE_INITIAL_BACKOFF: Duration = Duration::from_millis(500);
+const OPENCODE_SERVE_MIN_ATTEMPT_BUDGET: Duration = Duration::from_millis(500);
 const USAGE_LIMITS_PATH: &str = "/api/experimental/usage/limits";
 const SERVER_USER: &str = "opencode";
 const MAX_SERVE_STDOUT_BYTES: u64 = 64 * 1024;
@@ -375,6 +379,128 @@ fn opencode_listening_url(line: &str) -> Option<String> {
     (!port.is_empty() && port.chars().all(|ch| ch.is_ascii_digit())).then_some(url)
 }
 
+#[derive(Debug, PartialEq)]
+enum ServeAttempt {
+    Observed(Value),
+    /// Terminal refusal or valid empty payload where retrying will not help.
+    Terminal,
+    /// Transient spawn, bind, transport, timeout, or 408/429/5xx failure.
+    Retryable,
+}
+
+fn is_retryable_serve_status(status: reqwest::StatusCode) -> bool {
+    status == reqwest::StatusCode::REQUEST_TIMEOUT
+        || status == reqwest::StatusCode::TOO_MANY_REQUESTS
+        || status.is_server_error()
+}
+
+fn serve_attempt_budget(remaining: Duration, total: Duration, attempt: usize) -> Duration {
+    match attempt {
+        0 => remaining.min(total / 3),
+        1 => remaining.min((total * 2) / 3),
+        _ => remaining,
+    }
+}
+
+async fn retry_serve_with_backoff<F, Fut>(
+    total_timeout: Duration,
+    initial_backoff: Duration,
+    max_attempts: usize,
+    mut run_attempt: F,
+) -> Option<Value>
+where
+    F: FnMut(Duration) -> Fut,
+    Fut: std::future::Future<Output = ServeAttempt>,
+{
+    let deadline = Instant::now() + total_timeout;
+    let attempts = max_attempts.max(1);
+    for attempt in 0..attempts {
+        let Some(remaining) = deadline.checked_duration_since(Instant::now()) else {
+            break;
+        };
+        if attempt > 0 && remaining < OPENCODE_SERVE_MIN_ATTEMPT_BUDGET {
+            break;
+        }
+        let budget = serve_attempt_budget(remaining, total_timeout, attempt);
+        match run_attempt(budget).await {
+            ServeAttempt::Observed(value) => return Some(value),
+            ServeAttempt::Terminal => return None,
+            ServeAttempt::Retryable => {
+                if attempt + 1 >= attempts {
+                    break;
+                }
+                let backoff = initial_backoff.saturating_mul(1u32 << attempt);
+                let Some(left) = deadline.checked_duration_since(Instant::now()) else {
+                    break;
+                };
+                if left <= backoff + OPENCODE_SERVE_MIN_ATTEMPT_BUDGET {
+                    break;
+                }
+                tokio::time::sleep(backoff).await;
+            }
+        }
+    }
+    None
+}
+
+async fn ask_opencode_serve_once(
+    program: &Path,
+    home: Option<&Path>,
+    timeout: Duration,
+) -> ServeAttempt {
+    let password = one_time_password();
+    let Ok(mut child) = opencode_serve_command(program, home, &password).spawn() else {
+        return ServeAttempt::Retryable;
+    };
+    let Some(stdout) = child.stdout.take() else {
+        cli::kill_and_wait(&mut child).await;
+        return ServeAttempt::Retryable;
+    };
+    let exchange = async {
+        let mut lines = BufReader::new(stdout.take(MAX_SERVE_STDOUT_BYTES)).lines();
+        let url = loop {
+            match lines.next_line().await {
+                Ok(Some(line)) => {
+                    if let Some(url) = opencode_listening_url(&line) {
+                        break url;
+                    }
+                }
+                Ok(None) | Err(_) => return ServeAttempt::Retryable,
+            }
+        };
+        let response = match loopback_client()
+            .get(format!("{url}{USAGE_LIMITS_PATH}"))
+            .basic_auth(SERVER_USER, Some(&password))
+            .header(reqwest::header::ACCEPT, "application/json")
+            .send()
+            .await
+        {
+            Ok(response) => response,
+            Err(_) => return ServeAttempt::Retryable,
+        };
+        let status = response.status();
+        if !status.is_success() {
+            return if is_retryable_serve_status(status) {
+                ServeAttempt::Retryable
+            } else {
+                ServeAttempt::Terminal
+            };
+        }
+        match response.json::<Value>().await {
+            Ok(body) => match body.get("data").cloned() {
+                Some(data) => ServeAttempt::Observed(data),
+                None => ServeAttempt::Terminal,
+            },
+            Err(_) => ServeAttempt::Retryable,
+        }
+    };
+    let outcome = tokio::time::timeout(timeout, exchange)
+        .await
+        .unwrap_or(ServeAttempt::Retryable);
+    cli::kill_and_wait(&mut child).await;
+    outcome
+}
+
 async fn ask_opencode_serve(
     program: &Path,
     home: Option<&Path>,
@@ -383,34 +509,13 @@ async fn ask_opencode_serve(
     if !cli::cli_at_least(program, home, MIN_USAGE_LIMITS_CLI_VERSION, "OpenCode").await {
         return None;
     }
-    let password = one_time_password();
-    let mut child = opencode_serve_command(program, home, &password)
-        .spawn()
-        .ok()?;
-    let stdout = child.stdout.take()?;
-    let exchange = async {
-        let mut lines = BufReader::new(stdout.take(MAX_SERVE_STDOUT_BYTES)).lines();
-        let url = loop {
-            let line = lines.next_line().await.ok()??;
-            if let Some(url) = opencode_listening_url(&line) {
-                break url;
-            }
-        };
-        let response = loopback_client()
-            .get(format!("{url}{USAGE_LIMITS_PATH}"))
-            .basic_auth(SERVER_USER, Some(&password))
-            .header(reqwest::header::ACCEPT, "application/json")
-            .send()
-            .await
-            .ok()?;
-        if !response.status().is_success() {
-            return None;
-        }
-        response.json::<Value>().await.ok()?.get("data").cloned()
-    };
-    let limits = tokio::time::timeout(timeout, exchange).await.ok().flatten();
-    cli::kill_and_wait(&mut child).await;
-    limits
+    retry_serve_with_backoff(
+        timeout,
+        OPENCODE_SERVE_INITIAL_BACKOFF,
+        OPENCODE_SERVE_MAX_ATTEMPTS,
+        |attempt_timeout| ask_opencode_serve_once(program, home, attempt_timeout),
+    )
+    .await
 }
 
 fn reset_from_millis(value: Option<&Value>) -> Option<String> {
@@ -572,6 +677,32 @@ mod tests {
         assert!(has_env("OPENCODE_FILEWATCHER_DISABLE", "1"));
         assert!(has_env("OPENCODE_DISABLE_FILEWATCHER", "1"));
         assert_eq!(OPENCODE_USAGE_TIMEOUT, Duration::from_secs(15));
+        assert_eq!(
+            serve_attempt_budget(Duration::from_secs(15), Duration::from_secs(15), 0),
+            Duration::from_secs(5)
+        );
+        assert_eq!(
+            serve_attempt_budget(Duration::from_millis(9_500), Duration::from_secs(15), 1),
+            Duration::from_millis(9_500)
+        );
+        assert_eq!(
+            serve_attempt_budget(Duration::from_secs(14), Duration::from_secs(15), 1),
+            Duration::from_secs(10)
+        );
+        assert!(is_retryable_serve_status(
+            reqwest::StatusCode::TOO_MANY_REQUESTS
+        ));
+        assert!(is_retryable_serve_status(
+            reqwest::StatusCode::REQUEST_TIMEOUT
+        ));
+        assert!(is_retryable_serve_status(
+            reqwest::StatusCode::SERVICE_UNAVAILABLE
+        ));
+        assert!(!is_retryable_serve_status(
+            reqwest::StatusCode::UNAUTHORIZED
+        ));
+        assert!(!is_retryable_serve_status(reqwest::StatusCode::FORBIDDEN));
+        assert!(!is_retryable_serve_status(reqwest::StatusCode::NOT_FOUND));
 
         let key = json!({ "opencode-go": { "type": "api", "key": "k" } });
         let tok = json!({ "opencode-go": { "type": "oauth", "access": "t", "expires": 2_000 } });
@@ -620,6 +751,56 @@ mod tests {
     }
 
     const NO_PROVIDER: &str = "http://127.0.0.1:9/never";
+
+    #[tokio::test]
+    async fn serve_retry_applies_exponential_backoff_and_stops_on_terminal() {
+        let mut calls = 0usize;
+        let mut timestamps = Vec::new();
+        let observed =
+            retry_serve_with_backoff(Duration::from_secs(5), Duration::from_millis(20), 3, |_| {
+                calls += 1;
+                timestamps.push(Instant::now());
+                let n = calls;
+                async move {
+                    if n < 3 {
+                        ServeAttempt::Retryable
+                    } else {
+                        ServeAttempt::Observed(json!({ "ok": true }))
+                    }
+                }
+            })
+            .await;
+        assert_eq!(observed, Some(json!({ "ok": true })));
+        assert_eq!(calls, 3);
+        let first_gap = timestamps[1].duration_since(timestamps[0]);
+        let second_gap = timestamps[2].duration_since(timestamps[1]);
+        assert!(first_gap >= Duration::from_millis(15));
+        assert!(second_gap >= Duration::from_millis(30));
+
+        let mut terminal_calls = 0usize;
+        let terminal =
+            retry_serve_with_backoff(Duration::from_secs(5), Duration::from_millis(20), 3, |_| {
+                terminal_calls += 1;
+                async { ServeAttempt::Terminal }
+            })
+            .await;
+        assert!(terminal.is_none());
+        assert_eq!(terminal_calls, 1);
+
+        let mut exhausted_calls = 0usize;
+        let exhausted = retry_serve_with_backoff(
+            Duration::from_millis(600),
+            Duration::from_millis(250),
+            3,
+            |_| {
+                exhausted_calls += 1;
+                async { ServeAttempt::Retryable }
+            },
+        )
+        .await;
+        assert!(exhausted.is_none());
+        assert_eq!(exhausted_calls, 1);
+    }
 
     #[tokio::test]
     async fn grant_gates_reject_other_provider_expired_or_changed_sign_in() {
