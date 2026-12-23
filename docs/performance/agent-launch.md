@@ -48,6 +48,14 @@ connections, tool activity and preview latency separately. A cursor change,
 a local narration or a model event does not count. Keep pre-reply stops in
 the denominator. No runtime should publish unmarked text to improve this metric.
 
+The local wake report separates the first provider event (`firstResponseMs`)
+from the first Channel prose entering a preview or closing a block
+(`firstChannelDocMs`). It counts runs ending with input but no such event
+(`noChannelDoc`) and non-whitespace characters outside markers before that
+event (`droppedBareCharsBeforeDoc`). It records counts only. The
+[new-user funnel](../operations/new-user-funnel.md) uses the Hub's first
+committed reply timestamp. Neither measure confirms browser paint.
+
 For a human turn with marked replies, the CLI asks for an answer or a useful
 first sentence before tools. A local check can hold tool calls until a closed
 Channel contribution arrives. It waits up to 350 ms for a sentence emitted in
@@ -68,7 +76,9 @@ Hook availability depends on the installed client, configuration and trust.
 The check never grants a tool permission. Set `XMATRIX_FIRST_DOC_GATE=0` to
 disable the local hook integration. The first eligible live-sync check after
 five seconds and one tool can prompt a steerable client for missing text.
-Other clients keep turn-end recovery. Neither mechanism guarantees a response
+On Grok without native steering, the next tool completion can deliver a
+pending live-sync reminder once. A public contribution or turn end clears it.
+User follow-ups stay in their own queue. Other clients keep turn-end recovery. Neither mechanism guarantees a response
 deadline or changes which text the Channel accepts.
 
 ## OpenCode stalls after ACP initialization

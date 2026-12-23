@@ -41,6 +41,7 @@ const LOCK_WAIT_LIMIT_MS: u64 = 1_500;
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub(crate) enum GateHookFormat {
     Grok,
+    GrokPostTool,
     Antigravity,
     Claude,
     Codex,
@@ -51,12 +52,13 @@ impl GateHookFormat {
     pub(crate) fn parse(raw: &str) -> error::Result<Self> {
         match raw.trim().to_ascii_lowercase().as_str() {
             "grok" => Ok(Self::Grok),
+            "grok-post-tool" | "grok_post_tool" => Ok(Self::GrokPostTool),
             "agy" | "antigravity" => Ok(Self::Antigravity),
             "claude" | "claude_code" | "claude-code" => Ok(Self::Claude),
             "codex" => Ok(Self::Codex),
             "raw" | "opencode" => Ok(Self::Raw),
             other => Err(CliError::Launch(format!(
-                "unsupported first-doc-gate format '{other}' (expected grok, agy, claude, codex, or raw)"
+                "unsupported first-doc-gate format '{other}' (expected grok, grok-post-tool, agy, claude, codex, or raw)"
             ))),
         }
     }
@@ -82,6 +84,11 @@ pub(crate) struct FirstDocGateState {
     pub(crate) max_deny_rounds: u32,
     #[serde(default)]
     pub(crate) exhausted: bool,
+    /// Pending ephemeral `[xMatrix live-sync]` reminder delivered once via
+    /// Grok's `PostToolUse` hook `additionalContext`. Never holds queued user
+    /// messages (those remain on the ACP prompt queue to avoid duplicates).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub(crate) pending_nudge: Option<String>,
     #[serde(default)]
     pub(crate) updated_at_ms: u64,
 }
@@ -103,6 +110,7 @@ impl Default for FirstDocGateState {
             last_deny_at_ms: 0,
             max_deny_rounds: DEFAULT_MAX_DENY_ROUNDS,
             exhausted: false,
+            pending_nudge: None,
             updated_at_ms: now_unix_ms(),
         }
     }
@@ -210,18 +218,32 @@ fn install_hook_bundle(dir: &Path, exe: &Path, format: GateHookFormat) -> Option
     };
     if !path.exists() {
         fs::create_dir_all(path.parent()?).ok()?;
-        let payload = serde_json::json!({
-            (namespace): {
-                "PreToolUse": [{
+        let mut events = serde_json::Map::new();
+        events.insert(
+            "PreToolUse".to_string(),
+            serde_json::json!([{
+                "matcher": "*",
+                "hooks": [{
+                    "type": "command",
+                    "command": hook_command_line(exe, name),
+                    "timeout": 10,
+                }],
+            }]),
+        );
+        if format == GateHookFormat::Grok {
+            events.insert(
+                "PostToolUse".to_string(),
+                serde_json::json!([{
                     "matcher": "*",
                     "hooks": [{
                         "type": "command",
-                        "command": hook_command_line(exe, name),
+                        "command": hook_command_line(exe, "grok-post-tool"),
                         "timeout": 10,
                     }],
-                }],
-            },
-        });
+                }]),
+            );
+        }
+        let payload = serde_json::json!({ (namespace): serde_json::Value::Object(events) });
         write_json_file(&path, &payload).ok()?;
     }
     Some(root)
@@ -282,9 +304,71 @@ pub(crate) fn arm_turn(channel_id: &str, target_hint: Option<String>) {
         last_deny_at_ms: 0,
         max_deny_rounds: DEFAULT_MAX_DENY_ROUNDS,
         exhausted: false,
+        pending_nudge: None,
         updated_at_ms: now_unix_ms(),
     };
     let _ = with_gate_lock(&path, || write_state_atomic(&path, &next));
+}
+
+/// Queue an ephemeral `[xMatrix live-sync]` reminder for Grok's next
+/// `PostToolUse` hook invocation (replaces any unconsumed prior reminder).
+/// Returns `false` if this process has no gate file or the text is empty.
+pub(crate) fn queue_post_tool_nudge(text: &str) -> bool {
+    current_process_gate_path().is_some_and(|path| queue_reminder(&path, text))
+}
+
+fn queue_reminder(path: &Path, text: &str) -> bool {
+    let trimmed = text.trim();
+    if !trimmed.starts_with("[xMatrix live-sync] ") {
+        return false;
+    }
+    with_gate_lock(path, || {
+        let mut state = read_state(path)?;
+        // A late timer must never recreate a gate or wake an unrelated turn.
+        if !state.active || state.channel_id.is_none() || state.exhausted {
+            return Ok(false);
+        }
+        state.pending_nudge = Some(trimmed.to_string());
+        state.updated_at_ms = now_unix_ms();
+        write_state_atomic(path, &state)?;
+        Ok(true)
+    })
+    .unwrap_or(false)
+}
+
+/// Atomically consume a queued Grok `PostToolUse` live-sync reminder so it is
+/// injected at most once.
+pub(crate) fn take_post_tool_nudge(gate_path: &Path) -> error::Result<Option<String>> {
+    let Ok(initial) = read_state(gate_path) else {
+        return Ok(None);
+    };
+    if !initial.active || initial.pending_nudge.is_none() {
+        return Ok(None);
+    }
+    with_gate_lock(gate_path, || {
+        let mut state = read_state(gate_path)?;
+        if !state.active || state.exhausted {
+            return Ok(None);
+        }
+        let taken = state
+            .pending_nudge
+            .take()
+            .filter(|s| s.starts_with("[xMatrix live-sync] "));
+        if taken.is_some() {
+            state.updated_at_ms = now_unix_ms();
+            write_state_atomic(gate_path, &state)?;
+        }
+        Ok(taken)
+    })
+}
+
+pub(crate) fn format_grok_post_tool_nudge_json(nudge: &str) -> serde_json::Value {
+    serde_json::json!({
+        "hookSpecificOutput": {
+            "hookEventName": "PostToolUse",
+            "additionalContext": nudge,
+        }
+    })
 }
 
 /// A closed public contribution unlocks tools. Turn termination disarms
@@ -303,15 +387,22 @@ fn finish_gate(channel_id: &str, unlocked: bool) {
     };
     let _ = with_gate_lock(&path, || {
         let mut state = read_state(&path)?;
-        if !state.active
-            || state.channel_id.as_deref() != Some(channel_id)
-            || (unlocked && state.unlocked && !state.exhausted)
-        {
+        let channel_matches = state.channel_id.as_deref() == Some(channel_id);
+        let gate_changes =
+            state.active && channel_matches && !(unlocked && state.unlocked && !state.exhausted);
+        let clear_nudge = state.pending_nudge.is_some()
+            && (!unlocked || state.channel_id.is_none() || channel_matches);
+        if !gate_changes && !clear_nudge {
             return Ok(());
         }
-        state.active = unlocked;
-        state.unlocked = unlocked;
-        state.exhausted = false;
+        if gate_changes {
+            state.active = unlocked;
+            state.unlocked = unlocked;
+            state.exhausted = false;
+        }
+        if clear_nudge {
+            state.pending_nudge = None;
+        }
         state.updated_at_ms = now_unix_ms();
         write_state_atomic(&path, &state)
     });
@@ -459,6 +550,7 @@ pub(crate) fn format_decision_json(
                 }
             })
         }
+        (GateHookFormat::GrokPostTool, _) => serde_json::json!({}),
         (GateHookFormat::Raw, GateDecision::Allow) => serde_json::json!({ "allow": true }),
         (GateHookFormat::Raw, GateDecision::Deny { reason, exhausted }) => serde_json::json!({
             "allow": false,
@@ -480,6 +572,17 @@ pub(crate) fn cmd_first_doc_gate(
         .filter(|value| !value.is_empty())
         .map(PathBuf::from)
         .or_else(|| std::env::var_os(FIRST_DOC_GATE_ENV).map(PathBuf::from));
+    if format == GateHookFormat::GrokPostTool {
+        let output = match gate_path
+            .as_deref()
+            .and_then(|path| take_post_tool_nudge(path).ok().flatten())
+        {
+            Some(nudge) => format_grok_post_tool_nudge_json(&nudge),
+            None => serde_json::json!({}),
+        };
+        println!("{output}");
+        return Ok(());
+    }
     let decision = match gate_path {
         Some(path) => evaluate_gate_file(&path, grace_ms)?,
         None => GateDecision::Allow,
@@ -835,8 +938,61 @@ mod tests {
                 doc[namespace]["PreToolUse"][0]["hooks"][0]["command"],
                 hook_command_line(fake_exe, name)
             );
+            if format == GateHookFormat::Grok {
+                assert_eq!(
+                    doc[namespace]["PostToolUse"][0]["hooks"][0]["command"],
+                    hook_command_line(fake_exe, "grok-post-tool")
+                );
+            }
         }
         let _ = fs::remove_dir_all(dir);
+    }
+
+    #[test]
+    fn grok_post_tool_nudge_delivers_once_and_formats_additional_context() {
+        let dir = create_private_temp_dir("xm-gate-unit-nudge").unwrap();
+        let path = dir.join("gate.json");
+        let state = FirstDocGateState {
+            active: true,
+            unlocked: true,
+            channel_id: Some("ch-grok".into()),
+
+            ..Default::default()
+        };
+        write_state_atomic(&path, &state).unwrap();
+
+        let reminder = "[xMatrix live-sync] share progress inside ⟦doc⟧";
+        assert!(!queue_reminder(&path, "ordinary queued follow-up"));
+        assert!(queue_reminder(&path, reminder));
+        let first = take_post_tool_nudge(&path).unwrap();
+        assert_eq!(
+            first.as_deref(),
+            Some("[xMatrix live-sync] share progress inside ⟦doc⟧")
+        );
+        // Second call sees empty state: delivered at most once.
+        assert_eq!(take_post_tool_nudge(&path).unwrap(), None);
+        // Gate active/unlocked state was preserved untouched.
+        let after = read_state(&path).unwrap();
+        assert!(after.active && after.unlocked && after.pending_nudge.is_none());
+
+        let inactive = FirstDocGateState {
+            active: false,
+            ..after
+        };
+        write_state_atomic(&path, &inactive).unwrap();
+        assert!(!queue_reminder(&path, reminder));
+        assert!(take_post_tool_nudge(&path).unwrap().is_none());
+        let payload = format_grok_post_tool_nudge_json("reminder text");
+        assert_eq!(
+            payload,
+            serde_json::json!({
+                "hookSpecificOutput": {
+                    "hookEventName": "PostToolUse",
+                    "additionalContext": "reminder text",
+                }
+            })
+        );
+        let _ = fs::remove_dir_all(&dir);
     }
 
     #[test]

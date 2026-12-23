@@ -21,11 +21,13 @@ import { PostgresSharedMemoryRepository, SharedMemoryControlError } from "../dis
 import { PostgresTraceAccessRepository, TraceAccessControlError } from "../dist/trace-access-control.js";
 import { readActivationReport, summarizeActivation } from "../scripts/activation-report.mjs";
 import {
+  classifyFirstTaskOutcome,
   deviceOf,
   initialDeviceOf,
   parseArguments,
   personKey,
   platformOf,
+  summarizeFirstTaskResponses,
   summarizeFunnel,
   turnFailureClass,
 } from "../scripts/new-user-funnel.mjs";
@@ -430,6 +432,41 @@ test("operational scripts: activation report, new-user funnel, shard readiness, 
   const funnel = summarizeFunnel([{ stage: "registered" }, { stage: "space" }, { stage: "reply" }, { stage: "page" }]);
   assert.deepEqual([funnel.people, funnel.reached, funnel.stoppedAt.space, funnel.stoppedAt.reply],
     [4, { registered: 4, space: 3, machine: 2, agents: 2, message: 2, reply: 2, page: 1 }, 1, 1]);
+  assert.deepEqual([
+    classifyFirstTaskOutcome({ firstReplyAt: "2026-12-23T00:00:10Z", launchState: "connected", runStatus: "running" }),
+    classifyFirstTaskOutcome({ firstReplyAt: null, launchState: "failed", runStatus: "failed" }),
+    classifyFirstTaskOutcome({ firstReplyAt: null, launchState: "connected", runStatus: "stopped", runFinishedAt: "2026-12-23T00:01:00Z" }),
+    classifyFirstTaskOutcome({ firstReplyAt: null, launchState: "connected", runStatus: "running", runFinishedAt: null }),
+  ], ["replied", "failed", "stopped_before_reply", "still_no_reply"]);
+  assert.equal(summarizeFirstTaskResponses([]).within10sRate, null);
+  assert.equal(summarizeFirstTaskResponses([10_000, 10_001, null, -1].map(firstReplyMs => ({
+    firstTask: { harness: "codex", outcome: "replied", firstReplyMs },
+  }))).within10s, 1);
+  const firstTaskSummary = summarizeFirstTaskResponses([
+    { team: true, firstTask: { harness: "opencode", outcome: "replied", firstReplyMs: 999_000 } },
+    { team: false, firstTask: { harness: "opencode", outcome: "replied", firstReplyMs: 12_000 } },
+    { team: false, firstTask: { harness: "opencode", outcome: "stopped_before_reply", firstReplyMs: null } },
+    { team: false, firstTask: { harness: "grok", outcome: "replied", firstReplyMs: 6_000 } },
+    { team: false, firstTask: { harness: "grok", outcome: "failed", firstReplyMs: null } },
+    { team: false, firstTask: { harness: "codex", outcome: "still_no_reply", firstReplyMs: null } },
+    { team: false, firstTask: null },
+  ]);
+  assert.deepEqual(
+    [
+      firstTaskSummary.tasks,
+      firstTaskSummary.replied,
+      firstTaskSummary.within10s,
+      firstTaskSummary.within10sRate,
+      firstTaskSummary.byHarness.grok.within10sRate,
+      firstTaskSummary.stoppedBeforeReply,
+      firstTaskSummary.failedBeforeReply,
+      firstTaskSummary.stillNoReply,
+      firstTaskSummary.firstReplyMs,
+      firstTaskSummary.byHarness.opencode.stoppedBeforeReply,
+      firstTaskSummary.byHarness.grok.firstReplyMs.p50,
+    ],
+    [5, 2, 1, 0.2, 0.5, 1, 1, 1, { samples: 2, p50: 6_000, p90: 12_000 }, 1, 6_000],
+  );
   assert.deepEqual(parseArguments(["2026-10-17T00:00:00Z", "2026-10-18T00:00:00Z", "POSTGRES_SHARD_1_RUNTIME_DATABASE_URL", "--active", "--internal-space", "space-team"]),
     { from: "2026-10-17T00:00:00Z", to: "2026-10-18T00:00:00Z", shardUrlEnvs: ["POSTGRES_SHARD_1_RUNTIME_DATABASE_URL"], internalSpaceIds: ["space-team"], active: true });
   assert.throws(() => parseArguments(["2026-10-17T00:00:00Z", "2026-10-18T00:00:00Z", "--everyone"]), /Unknown argument/u);
