@@ -74,7 +74,7 @@ function readback(binding) {
     },
     caching: { disabled: true },
     mtls: { sslmode: "require" },
-    origin_connection_limit: shard ? 5 : 10,
+    origin_connection_limit: shard ? 5 : 20,
   };
 }
 
@@ -185,7 +185,7 @@ test("every binding rejects provider drift against the reviewed production polic
       [["origin", "user"], "admin"],
       [["mtls", "sslmode"], "disable"],
       [["origin_connection_limit"], 1],
-      [["origin_connection_limit"], 20],
+      [["origin_connection_limit"], 10],
       [["caching", "disabled"], !readbacks[binding].caching.disabled],
     ]) {
       const changed = structuredClone(readbacks);

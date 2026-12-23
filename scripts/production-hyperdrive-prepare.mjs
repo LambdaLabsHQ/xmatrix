@@ -48,10 +48,15 @@ export function originUserMatches(actual, role) {
 
 // Credential-free expectations shared by preparation and release readback.
 // Both databases share 47 ordinary PostgreSQL slots, including the
-// provider's background sessions. Hyperdrive limits are soft. On 2026-12-21
-// a primary target of 20 yielded 38 connections, exhausting the instance
-// with shard 1 and provider sessions. Keep the observed production targets
-// in sync with docs/operations/postgres-hyperdrive-origin.md.
+// provider's background sessions. Hyperdrive limits are soft: on 2026-12-21
+// a primary target of 20 directly on :5432 held 38 connections and exhausted
+// the instance, so it was briefly lowered to 10 (#3904) before both pools
+// switched to PlanetScale's built-in PgBouncer (:6432, #3926). Under :6432,
+// idle edge connections are multiplexed onto ~6–10 origin backends with zero
+// 53300, whereas a limit of 10 left only 2 connections per pool shard and
+// pushed waiting minutes to 9.9% (7.6% steady-state; budget 5%). Keep the
+// observed production targets in sync with
+// docs/operations/postgres-hyperdrive-origin.md.
 export function productionHyperdrivePolicy(expectedOrigin = productionHyperdriveOrigin()) {
   const origin = {
     scheme: "postgresql", host: expectedOrigin.host, port: Number(expectedOrigin.port),
@@ -62,7 +67,7 @@ export function productionHyperdrivePolicy(expectedOrigin = productionHyperdrive
       name: "xmatrix-prod-fresh",
       origin: { ...origin },
       caching: { disabled: true }, mtls: { sslmode: "require" },
-      origin_connection_limit: 10,
+      origin_connection_limit: 20,
     },
     RELAY_POSTGRES_SHARD_1: {
       name: "xmatrix-prod-shard-1-fresh",
