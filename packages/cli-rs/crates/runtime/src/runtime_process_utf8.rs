@@ -687,6 +687,18 @@ pub async fn run(cli: Cli) -> error::Result<()> {
     if !xmatrix_cli_core::run_env::awaits_standby_run() {
         spawn_run_watchers();
     }
+    if let Some(Commands::FirstDocGate {
+        format,
+        gate,
+        grace_ms,
+    }) = &cli.command
+    {
+        return crate::runtime_first_doc_gate::cmd_first_doc_gate(
+            format,
+            gate.as_deref(),
+            *grace_ms,
+        );
+    }
     if matches!(&cli.command, Some(Commands::Star)) {
         // Starring talks to GitHub, not to a Hub, so it needs no profile or session.
         return crate::runtime_star::cmd_star().await;
@@ -864,6 +876,9 @@ pub async fn run(cli: Cli) -> error::Result<()> {
             cmd_update(&release_api_url, force, &hub_url).await
         }
         Some(Commands::UpdateSelf) => cmd_update_self().await,
+        Some(Commands::FirstDocGate { .. }) => {
+            unreachable!("first-doc-gate returns before admission")
+        }
         Some(Commands::Setup {
             machine_name,
             command:

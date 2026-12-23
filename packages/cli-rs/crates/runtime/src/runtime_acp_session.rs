@@ -59,6 +59,28 @@ impl AcpSession {
     ) -> error::Result<Self> {
         let mut app_args = prefix_args.to_vec();
         app_args.extend(config.acp_spawn_args(cmd_args));
+        let first_doc_gate_path = crate::runtime_first_doc_gate::ensure_process_gate_path();
+        if first_doc_gate_path.is_some() {
+            if config.flavor == AcpVendorFlavor::Grok
+                && crate::runtime_first_doc_gate::is_real_vendor_launcher(cmd, "grok")
+                && let Some(plugin_dir) =
+                    crate::runtime_first_doc_gate::process_grok_plugin_dir()
+            {
+                crate::runtime_first_doc_gate::inject_grok_plugin_dir_arg(
+                    &mut app_args,
+                    &plugin_dir,
+                );
+            } else if config.uses_antigravity_transcript
+                && crate::runtime_first_doc_gate::is_real_vendor_launcher(cmd, "antigravity")
+                && let Some(add_dir) =
+                    crate::runtime_first_doc_gate::process_antigravity_add_dir()
+            {
+                crate::runtime_first_doc_gate::inject_antigravity_add_dir_arg(
+                    &mut app_args,
+                    &add_dir,
+                );
+            }
+        }
         let mut server = AppServerChild::spawn(
             cmd,
             &app_args,
@@ -81,6 +103,9 @@ impl AcpSession {
                     crate::bound_goal_inbox_path().or_else(crate::goal_inbox_path_of_this_run)
                 {
                     command.env(crate::GOAL_INBOX_ENV, inbox);
+                }
+                if let Some(gate_path) = first_doc_gate_path.as_ref() {
+                    command.env(crate::runtime_first_doc_gate::FIRST_DOC_GATE_ENV, gate_path);
                 }
             },
         )?;
@@ -1646,6 +1671,12 @@ impl AcpSession {
                     .then(|| {
                         acp_turn_incomplete_detail(&display_name, &result)
                             .or_else(|| acp_account_refusal_detail(&display_name, &watch.output))
+                            .or_else(|| {
+                                crate::runtime_first_doc_gate::exhausted_failure_detail(
+                                    &display_name,
+                                    trace_channel_id,
+                                )
+                            })
                             .or_else(|| empty_turn_detail.clone())
                     })
                     .flatten();
@@ -1839,6 +1870,37 @@ impl AcpSession {
                             ),
                         )
                         .await;
+                    if let Some(detail) = crate::runtime_first_doc_gate::exhausted_failure_detail(
+                        &display_name,
+                        trace_channel_id,
+                    ) {
+                        let cancel_outcome = self
+                            .graceful_cancel_on_timeout(
+                                &session_id,
+                                prompt_id,
+                                &mut latest_usage,
+                                &mut latest_model,
+                            )
+                            .await;
+                        let restart_after_turn = !matches!(
+                            cancel_outcome,
+                            AcpTimeoutCancelOutcome::UnwoundCleanly
+                        );
+                        fail_turn(self, &mut goals, &mut watch, false);
+                        return Ok(acp_emit_failed_turn(
+                            &trace,
+                            &turn_ids,
+                            watch.output,
+                            restart_after_turn,
+                            detail.clone(),
+                            detail,
+                            latest_usage,
+                            goals.latest,
+                            latest_model,
+                            None,
+                        )
+                        .await);
+                    }
                 }
                 Some("agent_thought_chunk") => {
                     if let Some(delta) = update.str_at("/content/text") {
