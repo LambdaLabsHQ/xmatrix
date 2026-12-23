@@ -20,6 +20,7 @@ import {
   applyChannelOpenBundleToCaches,
   hydrateMissingWindowLayoutDeps,
   needsMoreOpeningRows,
+  prefetchMissingPageEditSnapshots,
   seedEmptyConversationMemory,
   seedBundledPageEdits,
   seedBundledPageSummaries,
@@ -29,7 +30,7 @@ import {
   canPrefetchInBackground,
   resolveChannelWarmupBudget,
 } from "./mobile-dock-policy";
-import { hasOpeningContext } from "./channel-opening-context";
+import { hasOpeningContext, openingTailEdits } from "./channel-opening-context";
 import {
   fetchChannelHistory,
   fetchChannelHistoryTailsBatch,
@@ -293,6 +294,21 @@ export function useChannelHistoryWarmup(input: Pick<ChannelHistoryReadContext, "
                 messages: bundlePage.messages,
                 signal,
               });
+              // The Hub caps historical revisions independently of the edit
+              // index. Complete missing bases in this same lane, never by
+              // fetching the entire opening window again.
+              const held = historyBook.get(task.id);
+              if (held && !held.provisional && held.contentRevision !== undefined && held.contentRevision === bundlePage.contentRevision
+                && bundlePage.openBundle?.pageEdits?.spaceId === task.spaceId) {
+                await prefetchMissingPageEditSnapshots(
+                  queryClient, userId, task.spaceId, queue.token,
+                  openingTailEdits(queryClient, userId, task.id, held), signal,
+                  () => canPrefetchInBackground() && navigator.onLine !== false && isListed(task.id, task.spaceId)
+                    && selectedChannelIdRef.current !== task.id && historyBook.get(task.id) === held
+                    && !historyBook.hasLocalChanges(task.id) && !isCachedHistoryStaleForChannel(held, getCatalogChannel(task.id)),
+                );
+              }
+              if (signal.aborted) return;
             }
             onWarmed(task.id);
           } catch {

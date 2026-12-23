@@ -297,6 +297,36 @@ test("channel-open-bundle-cache hydrates caches, enforces revision gates, snapsh
   }
 });
 
+test("one sidebar lane stops between edit revisions when the window leaves scope", async () => {
+  const client = makeClient();
+  const original = pageApi.read;
+  const requests = [];
+  let eligible = true;
+  const first = Promise.withResolvers();
+  pageApi.read = async (_spaceId, pageId, _token, revision) => {
+    requests.push(revision);
+    await first.promise;
+    return { page: makeDoc(pageId, revision) };
+  };
+  try {
+    const warm = prefetchMissingPageEditSnapshots(
+      client, "u1", "sp-1", "tok", [makeEdit("m1", "p1", 2, 3)], undefined, () => eligible,
+    );
+    assert.deepEqual(requests, [2]);
+    eligible = false;
+    first.resolve();
+    await warm;
+    assert.deepEqual(requests, [2]);
+    // Foreground intent reuses the completed base and fetches only the other endpoint.
+    await prefetchMissingPageEditSnapshots(client, "u1", "sp-1", "tok", [makeEdit("m1", "p1", 2, 3)]);
+    assert.deepEqual(requests, [2, 3]);
+  } finally {
+    first.resolve();
+    pageApi.read = original;
+    client.clear();
+  }
+});
+
 // ============================================================================
 // 2. Page Message Edits Hold & Departed Flow Edit Sync Pool
 // ============================================================================

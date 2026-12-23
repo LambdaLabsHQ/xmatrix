@@ -93,7 +93,7 @@ and cookies remain unchanged.
 Once admission and authentication are ready, exact-ID links start a bounded
 initial history prefetch while resolving metadata. The prefetch is private to one
 shell and keyed by user, token, Channel, and presentation epoch. It expires after
-15 seconds, aborts when superseded/unmounted, and is consumed through the normal
+7.5 seconds, aborts when superseded/unmounted, and is consumed through the normal
 history query. A newer known Channel head or changed identity discards it. Metadata
 and existing render-authority checks still gate display; a speculative response
 never grants permission to render or installs a verified local replica.
@@ -123,12 +123,12 @@ view and durably purging the Channel from IndexedDB (`channels`, `catalog`,
 The selected Channel keeps its in-flight open when the pointer moves on to
 another row. A second hover can supersede a speculative read. Only another
 consumer taking its own preload can displace the claimed read. Both slots
-expire after 15 seconds and are cancelled on teardown. Browser priority hints
+expire after 7.5 seconds and are cancelled on teardown. Browser priority hints
 favor the first catalog page, route resolution and foreground history over
 counts and background reads.
 
 The two sidebar workers expose their in-flight initial bundle reads to the
-same user, session and Channel. A hover or selection joins the matching read.
+same user, session and Channel. A hover or selection can join a matching read up to 2.5 seconds old.
 Leaving a hover cancels only its wait. The normal catalog and revision checks
 still apply. This is the browser-side obligation behind the cost model's
 `preservesCompleteBranch` assumption. The local cache race only applies when
@@ -143,7 +143,7 @@ For a half-warmed selection, check both Memory indexes in the selected Space
 and the Agent edits for the displayed revision. A cursor trail can survive
 eviction of the links or edits. In that case adopt the outstanding full
 window even if the cached rows have a sequence watermark. Skip the isolated
-preview and give the original bundle up to 50 ms from entering the shell
+preview and give the original bundle up to 500 ms from entering the shell
 before mounting independent layout readers. Settlement or cancellation ends
 the wait immediately. After the grace interval the fallback can race the
 original bundle. The load plan charges this grace to the fallback branch.
@@ -191,7 +191,16 @@ check that the reader has the summary or current document in this Space.
 A diff card also needs the immutable endpoints of each continuous edit run,
 even if its index survived cache eviction. An absent endpoint or label
 disqualifies a local hit. The existing desktop lanes may complete the bundle
-before the press. A hover can fill missing edit snapshots directly.
+before the press. When the opening response includes a verified index but
+hits the historical revision cap, fetch the remaining endpoints in the same
+desktop lane, one at a time, up to the existing 12-revision prefetch limit.
+Recheck eligibility before each read. A hover can also prepare these
+snapshots. On selection the card shares the pending revision query.
+
+For the load plan, an HTTP response alone cannot justify a ready preload.
+If the only missing dependencies are already fetching, record a preload,
+keep the actual message wait, and include the remaining revision latency
+in the pending branch. Unknown latency cannot certify the 50 ms target.
 A narrower edit query can inherit a verified superset at the same content
 revision for up to one hour. Preserve its age so it revalidates after one
 minute. Invalidation and cache eviction still take precedence.
@@ -269,6 +278,12 @@ arrival time even though the previous Channel is still selected. The citation
 case omits the reference summary from a batch with empty Memory. It requires
 one background open, holds all later reads and checks the first active frame
 and the resolved section label.
+
+The capped edit case returns the current Page and its edit index but omits
+the historical base. Verify one background read for the base. Hold all
+later reads and check the first active frame and diff. In a second case
+release that base on pointer up. Require a preload with zero message wait,
+the complete card, and no new window or revision request.
 
 A separate race selects a Channel
 with 18 messages and an Agent edit after the batch delivered the prose.

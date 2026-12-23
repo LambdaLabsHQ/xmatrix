@@ -42,7 +42,7 @@ export function hasOpeningMemory(
 }
 
 const openingEditIdsCache = new WeakMap<HistoryWindow["messages"], string[]>();
-export function openingEditIds(held: HistoryWindow) {
+export function openingEditIds(held: Pick<HistoryWindow, "messages">) {
   const cached = openingEditIdsCache.get(held.messages);
   if (cached) return cached;
   const ids = expandPageEditsScope(held.messages.map(({ messageId, from }) =>
@@ -51,18 +51,40 @@ export function openingEditIds(held: HistoryWindow) {
   return ids;
 }
 
+// The index can cover more messages than the first frame needs. Use the
+// same subset to warm immutable diff endpoints and to decide a hit.
+export function openingTailEdits(
+  client: QueryClient, userId: string, channelId: string, held: Pick<HistoryWindow, "messages" | "contentRevision">,
+) {
+  const edits = verifiedOpeningPageEdits(client, userId, channelId, held.contentRevision, openingEditIds(held));
+  if (!edits?.length || held.messages.length <= INITIAL_HISTORY_LIMIT) return edits;
+  const tail = new Set(held.messages.slice(-INITIAL_HISTORY_LIMIT).map(message => message.messageId));
+  return edits.filter(edit => tail.has(edit.messageId));
+}
+
 /** Shared by warmup, press classification, the preview and the entry read.
  * Message freshness and fold-aware row coverage are checked separately. */
-export function hasOpeningContext(
+export function openingContextStatus(
   client: QueryClient, userId: string, spaceId: string, channelId: string, held: HistoryWindow | undefined,
-): boolean {
-  if (!held || !hasOpeningMemory(client, userId, spaceId, channelId, held)) return false;
-  const edits = verifiedOpeningPageEdits(client, userId, channelId, held.contentRevision, openingEditIds(held));
-  if (!edits) return false;
-  // The edit index and immutable diff endpoints have independent lifetimes.
-  // Only check the opening tail, never demand an entire scrollback of diffs.
-  if (!edits.length) return true;
-  const tail = new Set(held.messages.slice(-INITIAL_HISTORY_LIMIT).map(message => message.messageId));
-  return edits.every(edit => !tail.has(edit.messageId) || pageEditRevisionNumbers(edit).every(revision =>
-    client.getQueryData(xmatrixQueryKeys.domain({ userId }, "page-document-revision", [spaceId, edit.pageId, revision])) !== undefined));
+): "ready" | "pending" | "missing" {
+  if (!held || !hasOpeningMemory(client, userId, spaceId, channelId, held)) return "missing";
+  const edits = openingTailEdits(client, userId, channelId, held);
+  if (!edits) return "missing";
+  // An in-flight revision can be joined by the card, but it cannot
+  // supply the preview until the immutable document actually arrives.
+  let pending = false;
+  for (const edit of edits) {
+    for (const revision of pageEditRevisionNumbers(edit)) {
+      const key = xmatrixQueryKeys.domain({ userId }, "page-document-revision", [spaceId, edit.pageId, revision]);
+      const state = client.getQueryState(key);
+      if (state?.data !== undefined) continue;
+      if (state?.fetchStatus !== "fetching") return "missing";
+      pending = true;
+    }
+  }
+  return pending ? "pending" : "ready";
+}
+
+export function hasOpeningContext(...args: Parameters<typeof openingContextStatus>): boolean {
+  return openingContextStatus(...args) === "ready";
 }

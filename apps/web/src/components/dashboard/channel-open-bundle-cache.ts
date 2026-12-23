@@ -675,14 +675,17 @@ const MAX_PREFETCHED_EDIT_REVISIONS = 12;
  * Background-prefetches immutable historical PageDocument snapshots referenced by newly
  * verified `PageMessageEdit`s so switching back to a Flow renders diff cards without Wave-2 waits.
  */
-export function prefetchMissingPageEditSnapshots(
+export async function prefetchMissingPageEditSnapshots(
   queryClient: QueryClient,
   userId: string | null | undefined,
   spaceId: string | null | undefined,
   token: string | null | undefined,
   edits: readonly PageMessageEdit[] | undefined,
   signal?: AbortSignal,
-): void {
+  // A sidebar lane owns one request at a time. A press can join the
+  // outstanding query and start the rest without waiting for the lane.
+  continueLane?: () => boolean,
+): Promise<void> {
   if (!userId || !spaceId || !token || !edits?.length || signal?.aborted) return;
   const identity = { userId };
   const candidatePageIds: string[] = [];
@@ -700,10 +703,10 @@ export function prefetchMissingPageEditSnapshots(
     }
   }
   const refs = cobcPlanPrefetchEditSnapshots(candidatePageIds, candidateRevs, cachedKeys, MAX_PREFETCHED_EDIT_REVISIONS);
-  for (const { pageId, revision } of refs) {
+  const fetchRevision = ({ pageId, revision }: typeof refs[number]) => {
     const revKey = xmatrixQueryKeys.domain(identity, "page-document-revision", [spaceId, pageId, revision]);
     const bodyKey = xmatrixQueryKeys.domain(identity, "page-document-revision-body", [spaceId, pageId, revision]);
-    void queryClient.prefetchQuery<PageDocument>({
+    return queryClient.prefetchQuery<PageDocument>({
       ...flowLayoutRetention,
       queryKey: revKey,
       staleTime: Infinity,
@@ -713,7 +716,15 @@ export function prefetchMissingPageEditSnapshots(
         queryClient.setQueryData<string>(bodyKey, page.body, { updatedAt: Date.now() });
         return page;
       },
-    }).catch(() => undefined);
+    });
+  };
+  if (!continueLane) {
+    await Promise.all(refs.map(fetchRevision));
+    return;
+  }
+  for (const ref of refs) {
+    if (signal?.aborted || !continueLane()) return;
+    await fetchRevision(ref);
   }
 }
 
