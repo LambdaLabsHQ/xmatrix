@@ -1994,8 +1994,10 @@ function createTestHasher(rawRootDir) {
     const extractStaticNamespaceSymbols = (starClause, matchStart, matchEnd, resolved) => {
       const aliasMatch = /^\*\s+as\s+([A-Za-z_$][A-Za-z0-9_$]*)$/u.exec(starClause.trim());
       if (!aliasMatch || resolved.kind !== "file") return null;
-      const pureGen = analyzePureGeneratedModule(resolved.target);
-      if (!pureGen) return null;
+      const barrel = analyzeBarrel(resolved.target);
+      const validBarrel = barrel && !barrel.hasUnresolvedExport ? barrel : null;
+      const pureGen = validBarrel ? null : analyzePureGeneratedModule(resolved.target);
+      if (!validBarrel && !pureGen) return null;
       if (codeOnlyStripped === null) {
         // Mask preserved module-specifier string literals (e.g. `"#mbt/..."`, `"@xmatrix/core-mbt"`)
         // so namespace aliases like `mbt` do not falsely match inside import path strings.
@@ -2017,7 +2019,9 @@ function createTestHasher(rawRootDir) {
         const propMatch = /^\s*\.\s*([A-Za-z_$][A-Za-z0-9_$]*)/u.exec(after);
         if (!propMatch) return null;
         const prop = propMatch[1];
-        if (!pureGen.exportsMap.has(prop)) {
+        if (validBarrel) {
+          if (!validBarrel.symbolToTargets.has(prop)) return null;
+        } else if (!pureGen.exportsMap.has(prop)) {
           const afterProp = after.slice(propMatch[0].length);
           if (
             isTypeScript
@@ -3107,6 +3111,33 @@ function createTestHasher(rawRootDir) {
   const hashLockfileForImporters = createLockfileHasher(lockfilePath, globalLockHash);
   const selfHash = hashFile(path.join(rootDir, "scripts/test-content-cache.mjs"));
 
+  let postgresMigrationScriptsCache;
+  function getPostgresMigrationScriptClosure() {
+    if (postgresMigrationScriptsCache !== undefined) return postgresMigrationScriptsCache;
+    const migrateAbs = path.join(rootDir, DB_MIGRATE_SCRIPT_REL);
+    if (!existsSync(migrateAbs)) {
+      postgresMigrationScriptsCache = null;
+      return null;
+    }
+    const files = new Set();
+    const stack = [migrateAbs];
+    while (stack.length > 0) {
+      const current = stack.pop();
+      if (files.has(current)) continue;
+      files.add(current);
+      const analysis = analyzeFile(current);
+      if (analysis.unresolvedRelative || analysis.dynamicImport) {
+        postgresMigrationScriptsCache = null;
+        return null;
+      }
+      for (const target of analysis.relativeImports) {
+        if (!files.has(target)) stack.push(target);
+      }
+    }
+    postgresMigrationScriptsCache = [...files];
+    return postgresMigrationScriptsCache;
+  }
+
   function computeTestInputHash(
     testRelPath,
     { extraFiles = [], forcePostgres = false, skipOpaqueIo = true, ignoreOpaqueFiles = [] } = {},
@@ -3266,9 +3297,16 @@ function createTestHasher(rawRootDir) {
     }
     if (needsPostgres) {
       parts.push(`pg-migrations:${hashDirectory(path.join(rootDir, "packages/db/migrations"))}`);
-      // PostgreSQL setup runs the CLI out of process. Include the scripts
-      // it loads even for tests that only connect to a prepared database.
-      repoAssetDirs.add(path.join(rootDir, "packages/db/scripts"));
+      // PostgreSQL setup runs `packages/db/scripts/migrate.mjs` out of process.
+      // Track its transitive local import closure (failing closed to the whole
+      // `packages/db/scripts` directory if `migrate.mjs` is missing or dynamic)
+      // so edits to unrelated ops/analytics scripts do not invalidate every PG test.
+      const migrationScripts = getPostgresMigrationScriptClosure();
+      if (migrationScripts) {
+        for (const scriptFile of migrationScripts) repoAssetFiles.add(scriptFile);
+      } else {
+        repoAssetDirs.add(path.join(rootDir, "packages/db/scripts"));
+      }
       for (const input of ["run-auto-routing-repro.mjs", "setup-test-postgres.sh", "test-postgres-apt.conf", "test-postgres-tools.mjs"]) {
         repoAssetFiles.add(path.join(rootDir, "scripts", input));
       }
