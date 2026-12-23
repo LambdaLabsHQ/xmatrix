@@ -130,6 +130,8 @@ export {
   ConnectivityBreaker,
   connectivityFailureCode,
   DatabaseCircuitOpenError,
+  SessionConnectivity,
+  shardConnectivityBreaker,
 } from "./connectivity-breaker.js";
 export {
   classifyDatabaseErrorCode,
@@ -549,6 +551,7 @@ export {
   databaseFailureExtras,
   linkDatabaseFailures,
   parseDatabaseFailureExtras,
+  recordDatabaseFailure,
 } from "./database-failure-evidence.js";
 
 export { PostgresMessageAskRepository, readMessageAsks } from "./message-asks.js";
