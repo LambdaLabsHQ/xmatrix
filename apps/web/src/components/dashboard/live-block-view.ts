@@ -810,7 +810,7 @@ export function mountLiveBlockView(bindings: LiveBlockBindings, session: LiveBlo
           Boolean(transaction.getMeta("liveBlockCrdtReconcile")), Boolean(transaction.getMeta("liveBlockIdleRefresh")),
           Boolean(transaction.getMeta("liveBlockExternal")), Boolean(transaction.getMeta("liveBlockSync")),
           Boolean(transaction.getMeta("liveBlockUndo")), Boolean(transaction.getMeta("liveBlockTaskToggle")),
-          session.hasUserDocChange, session.crdtAttached, session.pendingCrdtAttach, session.crdtFallback,
+          session.hasUserDocChange || session.hasInFlightFlush, session.crdtAttached, session.pendingCrdtAttach, session.crdtFallback,
           Boolean(session.crdtSession?.synced), isImeBusy(this), this.hasFocus(),
         );
         if (plan.route === "remote_or_reconcile") {
@@ -951,7 +951,10 @@ export function mountLiveBlockView(bindings: LiveBlockBindings, session: LiveBlo
       }
       if (event.type === "fallback" || event.type === "closed") session.cancelConfirmation();
       if (event.type === "fallback") {
-        const fb = viewPlanCrdtFallbackEvent(session.crdtAttached, event.reason, view.hasFocus(), session.hasUserDocChange, propsRef.current.mode, session.boundBlockId !== null);
+        const hadUnconfirmedLocalEdit = session.hasUserDocChange || session.hasInFlightFlush || currentMarkdown().trim() !== session.baselineMarkdown.trim();
+        session.settleFlush(false);
+        if (hadUnconfirmedLocalEdit) session.hasUserDocChange = true;
+        const fb = viewPlanCrdtFallbackEvent(session.crdtAttached, event.reason, view.hasFocus(), hadUnconfirmedLocalEdit, propsRef.current.mode, session.boundBlockId !== null);
         session.crdtFallback = true; session.pendingCrdtAttach = false;
         if (fb.recreate_base_state && !view.isDestroyed) {
           const doc = view.state.doc; const { from, to } = view.state.selection;
@@ -984,7 +987,7 @@ export function mountLiveBlockView(bindings: LiveBlockBindings, session: LiveBlo
       }
       if (event.type === "external_sync") {
         const syncedFragmentMd = !session.crdtAttached && session.crdtSession?.synced && session.crdtSession.fragment.length > 0 ? editableMarkdownOf(yXmlFragmentToProseMirrorRootNode(session.crdtSession.fragment, pageSchema)) : "";
-        const plan = viewPlanCrdtExternalSyncEvent(session.crdtAttached, session.hasUserDocChange, session.hasLocalHttpCommit, syncedFragmentMd, session.lastConfirmedServerBody, session.pendingCrdtAttach);
+        const plan = viewPlanCrdtExternalSyncEvent(session.crdtAttached, session.hasUserDocChange || session.hasInFlightFlush, session.hasLocalHttpCommit, syncedFragmentMd, session.lastConfirmedServerBody, session.pendingCrdtAttach);
         if (plan.land_current_as_baseline) { const syncedNow = currentMarkdown(); landBaseline(syncedNow); session.lastConfirmedServerBody = syncedNow; }
         if (plan.mark_post_commit_sync) session.hasReceivedPostCommitSync = true;
         if (plan.should_schedule_attach) scheduleCrdtAttach();
