@@ -1,6 +1,6 @@
 "use client";
 
-import { useEffect, useRef } from "react";
+import { useCallback, useEffect, useRef } from "react";
 import { useQuery } from "@tanstack/react-query";
 import { HUB_ROUTES, WEB_PROXY_ROUTES, type AgentCapabilitySummary, type AgentRegistrationSummary } from "@xmatrix/protocol";
 import { useAuth } from "@/lib/auth-context";
@@ -24,7 +24,7 @@ export function useAgentRegistrationCatalog(spaceId: string, token: string, enab
     enabled: enabled && Boolean(user?.id), retry: false, staleTime: 10_000,
     ...(live ? { refetchInterval: AGENT_USAGE_REFRESH_MS } : {}),
     queryFn: async ({ signal }) => {
-      const refreshQuota = live && readQuota.current;
+      const refreshQuota = readQuota.current;
       readQuota.current = false;
       const query = refreshQuota ? "?quota=refresh" : "";
       const result = await xmatrixHubRead<{ capabilities: AgentCapabilitySummary[]; registrations: AgentRegistrationSummary[] }>({
@@ -38,6 +38,11 @@ export function useAgentRegistrationCatalog(spaceId: string, token: string, enab
     },
   });
   const { refetch } = query;
+  const refreshQuota = useCallback(() => {
+    if (!enabled || !user?.id) return Promise.resolve();
+    readQuota.current = true;
+    return refetch();
+  }, [enabled, refetch, user?.id]);
   const wasLive = useRef(live);
   useEffect(() => {
     const resumed = live && !wasLive.current;
@@ -56,5 +61,5 @@ export function useAgentRegistrationCatalog(spaceId: string, token: string, enab
     document.addEventListener("visibilitychange", onVisible);
     return () => document.removeEventListener("visibilitychange", onVisible);
   }, [enabled, live, refetch, user?.id]);
-  return query;
+  return { ...query, refreshQuota };
 }

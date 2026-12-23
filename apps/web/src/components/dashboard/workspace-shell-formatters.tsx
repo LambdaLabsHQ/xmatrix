@@ -21,6 +21,7 @@ import {
 import type { AgentTraceTimelineBlock, AgentTraceTimelineField } from "@/components/dashboard/agent-trace-stream";
 import type { DesktopUpdateStatus } from "@/lib/desktop/bridge";
 import { isSafeMessageImageSrc, isSafeRichTextHref } from "./attachment-media-type";
+import { resolveQuotaUsage } from "./registration-quota-patch";
 import { textEditAt } from "./flow-preview";
 import { formatInstant, formatZonedDateTime } from "./time-display";
 import {
@@ -331,9 +332,12 @@ export function quotaResetHasPassed(quota: LlmQuotaUsage, now = Date.now()): boo
 export function agentInstanceUsageLimit(
   presence: ChannelMemberPresence,
   instance: SerializedAgentInstance,
+  fallbackUsage?: LlmUsage,
 ): UsageLimitSummary | undefined {
+  const memberQuota = accountQuotaUsage(agentMemberUsage(presence));
+  const quota = fallbackUsage ? accountQuotaUsage(resolveQuotaUsage(memberQuota, fallbackUsage)) : memberQuota;
   return usageLimitSummary(
-    mergeUsageAttributes(usageWithoutQuota(instance.usage), accountQuotaUsage(agentMemberUsage(presence))),
+    mergeUsageAttributes(usageWithoutQuota(instance.usage), quota),
     agentModelEntry(instance.models, instance.model),
   );
 }

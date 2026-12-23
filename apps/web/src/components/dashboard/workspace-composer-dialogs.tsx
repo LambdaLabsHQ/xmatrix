@@ -9,7 +9,7 @@ import { useActiveInvocationInspector } from "./invocation-inspector-context";
 import { InvocationInspectorPanel } from "./invocation-inspector-panel";
 import { DocumentDetailsDrawerFrame } from "@/components/document/document-details-drawer";
 import {
-  agentModelEntry, agentModelLabel, HUB_ROUTES, WEB_PROXY_ROUTES,
+  agentModelEntry, agentModelLabel, hasProviderQuotaReading, HUB_ROUTES, sameAgentRegistration, WEB_PROXY_ROUTES,
   type ChannelOutlineResponse, type ChannelSnapshot, type ChannelSummarySource,
   type CollaboratorReconcileResponse, type ObservabilityEvent, type SerializedAgentInstance,
   type SerializedAppConnectorChannelSubscription, type SerializedAppConnectorConnection,
@@ -28,8 +28,9 @@ import {
 } from "./workspace-shell-formatters";
 import {
   channelOnlineAgentAvatarItems, cleanStatusChips, GoalStatusBadge,
-  latestEventTimestampMs, relativeTime, shortId, traceEventChannelInstanceLabel,
+  latestEventTimestampMs, memberPresence, relativeTime, shortId, traceEventChannelInstanceLabel,
 } from "./workspace-shell-recovered";
+import { resolveInstanceUsageWithRegistration } from "./registration-quota-patch";
 import { memo, useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState } from "react";
 import { useQuery } from "@tanstack/react-query";
 import { createPortal } from "react-dom";
@@ -493,6 +494,38 @@ export const ChannelDetails = memo(function ChannelDetails({
   const runsOnlyOverlay = Boolean(mobileOverlayOpen && (mobileOverlayMode === "runs" || mobileOverlayMode === "collaborators"));
   const onlineAgentItems = useMemo(() => (channel ? channelOnlineAgentAvatarItems(channel) : []), [channel]);
   const hasInspectedAgent = Boolean(inspectedAgentId && onlineAgentItems.some((item) => item.instance.id === inspectedAgentId));
+  const { data: machineCatalogData, refreshQuota: refreshMachineCatalogQuota } = machineCatalog;
+  const refreshedInspectedQuotaKeyRef = useRef<string | null>(null);
+  useEffect(() => {
+    if (!hasInspectedAgent || !inspectedAgentId) {
+      refreshedInspectedQuotaKeyRef.current = null;
+      return;
+    }
+    if (!channel || !space?.id || !token || !machineCatalogData) return;
+    const item = onlineAgentItems.find((entry) => entry.instance.id === inspectedAgentId);
+    if (!item) return;
+    const presence = memberPresence(channel, item.member);
+    if (presence.kind !== "agent" || !presence.registration) return;
+    const matched = machineCatalogData.registrations.find((entry) =>
+      sameAgentRegistration(entry.key, presence.registration!),
+    );
+    if (!matched || matched.state !== "enabled" || !matched.live?.machine.online) return;
+    const effectiveUsage = resolveInstanceUsageWithRegistration(item.instance.usage, matched.live);
+    if (hasProviderQuotaReading(effectiveUsage) || effectiveUsage?.quotaState === "exhausted") return;
+    const key = `${space.id}:${inspectedAgentId}`;
+    if (refreshedInspectedQuotaKeyRef.current === key) return;
+    refreshedInspectedQuotaKeyRef.current = key;
+    void refreshMachineCatalogQuota();
+  }, [
+    channel,
+    hasInspectedAgent,
+    inspectedAgentId,
+    machineCatalogData,
+    onlineAgentItems,
+    refreshMachineCatalogQuota,
+    space?.id,
+    token,
+  ]);
 
   const channelOutlineQuery = useQuery({
     queryKey: channelOutlineQueryKey(currentUserMemberId || "anonymous", channelId ?? ""),
