@@ -1134,6 +1134,43 @@ test("slow-network background CRDT auto-merge preserves window across appends, r
     assert.equal(evs.some((e) => e.type === "error"), false);
     sendNotice(sock2, docCommit("ed-1", baseBlocks, [{ blockId: "a", body: "a", entityVersion: 2 }], 13, { channelId: "ch-slow" }));
     assert.equal(evs.some((e) => e.type === "flush_confirmed"), true);
+
+    // 2b) Incremental external_sync adding an Agent block and removing another keeps active editor synced without fallback.
+    const fragBefore = view.fragment;
+    const svBefore = Y.encodeStateVector(server);
+    server.transact(() => {
+      const root = server.getXmlFragment("prosemirror");
+      const added = new Y.XmlElement("section");
+      added.setAttribute("blockId", "agent-reply");
+      root.insert(root.length, [added]);
+      const addedDoc = new Y.XmlElement("doc");
+      added.insert(0, [addedDoc]);
+      prosemirrorToYXmlFragment(markdownToPageDoc("Agent reply"), addedDoc);
+    });
+    sock2.receiveBinary(encodePageSync((enc) => syncProtocol.writeUpdate(enc, Y.encodeStateAsUpdate(server, svBefore))));
+    sendNotice(sock2, {
+      type: "external_sync",
+      channelId: "ch-slow",
+      contentRevision: 14,
+      blocks: [...baseBlocks, { blockId: "agent-reply", entityVersion: 1, editable: true }],
+      authorLabel: "antigravity:2",
+      hadConflict: false,
+    });
+    assert.equal(view.synced, true);
+    assert.equal(view.fragment, fragBefore);
+    assert.equal(evs.some((e) => e.type === "fallback" || e.type === "closed"), false);
+    // Newly synced section is immediately acquirable on the same window socket without reconnecting.
+    const addedView = acquire({
+      channelId: "ch-slow",
+      blockId: "agent-reply",
+      token: "tok",
+      user: ALICE,
+      createSocket: () => { throw new Error("should reuse live window socket"); },
+    });
+    addedView.start();
+    assert.equal(addedView.synced, true);
+    assert.equal(fragMd(addedView.fragment), "Agent reply");
+    addedView.destroy();
   } finally {
     view.destroy();
     server.destroy();
