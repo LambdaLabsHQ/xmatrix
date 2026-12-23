@@ -76,7 +76,9 @@ Hook availability depends on the installed client, configuration and trust.
 The check never grants a tool permission. Set `XMATRIX_FIRST_DOC_GATE=0` to
 disable the local hook integration. The first eligible live-sync check after
 five seconds and one tool can prompt a steerable client for missing text.
-Other clients keep turn-end recovery. Neither mechanism guarantees a response
+On Grok without native steering, the next tool completion can deliver a
+pending live-sync reminder once. A public contribution or turn end clears it.
+User follow-ups stay in their own queue. Other clients keep turn-end recovery. Neither mechanism guarantees a response
 deadline or changes which text the Channel accepts.
 
 ## OpenCode stalls after ACP initialization

@@ -3533,11 +3533,12 @@ impl ActiveTurnInterrupter for AcpInterrupter {
     }
 
     fn supports_live_sync_nudge(&self) -> bool {
-        (matches!(
-            self.steering,
-            AcpSteering::Extension | AcpSteering::InjectedPrompt
-        ) && self.can_steer())
-            || self.grok_post_tool_nudge
+        self.can_steer()
+            && (self.grok_post_tool_nudge
+                || matches!(
+                    self.steering,
+                    AcpSteering::Extension | AcpSteering::InjectedPrompt
+                ))
     }
 
     fn queues_edit_steer_until_turn_end(&self) -> bool {

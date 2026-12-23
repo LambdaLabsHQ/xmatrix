@@ -2,7 +2,7 @@
 
 ## Unreleased — Measure the time to a first Channel reply
 
-The CLI records time to the first public text separately from internal activity and counts discarded narration without storing its text in metrics. The new-user report groups first replies, stops, failures and pending tasks by harness. Claude now applies the same initial request check as other clients.
+The CLI records time to the first public text separately from internal activity and counts discarded narration without storing its text in metrics. The new-user report groups first replies, stops, failures and pending tasks by harness. Claude now applies the same initial request check as other clients. Grok can receive an unsent progress reminder when a tool finishes, independently of queued user messages.
 
 Ship beta CLI. Verify a silent stop stays in the ten-second denominator and the first Channel output excludes cursor updates. The report uses existing Hub fields. No migration is needed. Recover with a CI-validated CLI revert.
 

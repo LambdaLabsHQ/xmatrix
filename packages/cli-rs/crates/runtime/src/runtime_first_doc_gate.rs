@@ -314,20 +314,26 @@ pub(crate) fn arm_turn(channel_id: &str, target_hint: Option<String>) {
 /// `PostToolUse` hook invocation (replaces any unconsumed prior reminder).
 /// Returns `false` if this process has no gate file or the text is empty.
 pub(crate) fn queue_post_tool_nudge(text: &str) -> bool {
+    current_process_gate_path().is_some_and(|path| queue_reminder(&path, text))
+}
+
+fn queue_reminder(path: &Path, text: &str) -> bool {
     let trimmed = text.trim();
-    if trimmed.is_empty() {
+    if !trimmed.starts_with("[xMatrix live-sync] ") {
         return false;
     }
-    let Some(path) = current_process_gate_path() else {
-        return false;
-    };
-    with_gate_lock(&path, || {
-        let mut state = read_state(&path).unwrap_or_default();
+    with_gate_lock(path, || {
+        let mut state = read_state(path)?;
+        // A late timer must never recreate a gate or wake an unrelated turn.
+        if !state.active || state.channel_id.is_none() || state.exhausted {
+            return Ok(false);
+        }
         state.pending_nudge = Some(trimmed.to_string());
         state.updated_at_ms = now_unix_ms();
-        write_state_atomic(&path, &state)
+        write_state_atomic(path, &state)?;
+        Ok(true)
     })
-    .is_ok()
+    .unwrap_or(false)
 }
 
 /// Atomically consume a queued Grok `PostToolUse` live-sync reminder so it is
@@ -336,22 +342,24 @@ pub(crate) fn take_post_tool_nudge(gate_path: &Path) -> error::Result<Option<Str
     let Ok(initial) = read_state(gate_path) else {
         return Ok(None);
     };
-    if initial.pending_nudge.is_none() {
+    if !initial.active || initial.pending_nudge.is_none() {
         return Ok(None);
     }
-    let mut taken = None;
     with_gate_lock(gate_path, || {
-        let Ok(mut state) = read_state(gate_path) else {
-            return Ok(());
-        };
-        taken = state.pending_nudge.take().filter(|s| !s.trim().is_empty());
+        let mut state = read_state(gate_path)?;
+        if !state.active || state.exhausted {
+            return Ok(None);
+        }
+        let taken = state
+            .pending_nudge
+            .take()
+            .filter(|s| s.starts_with("[xMatrix live-sync] "));
         if taken.is_some() {
             state.updated_at_ms = now_unix_ms();
             write_state_atomic(gate_path, &state)?;
         }
-        Ok(())
-    })?;
-    Ok(taken)
+        Ok(taken)
+    })
 }
 
 pub(crate) fn format_grok_post_tool_nudge_json(nudge: &str) -> serde_json::Value {
@@ -948,11 +956,14 @@ mod tests {
             active: true,
             unlocked: true,
             channel_id: Some("ch-grok".into()),
-            pending_nudge: Some("[xMatrix live-sync] share progress inside ⟦doc⟧".into()),
+
             ..Default::default()
         };
         write_state_atomic(&path, &state).unwrap();
 
+        let reminder = "[xMatrix live-sync] share progress inside ⟦doc⟧";
+        assert!(!queue_reminder(&path, "ordinary queued follow-up"));
+        assert!(queue_reminder(&path, reminder));
         let first = take_post_tool_nudge(&path).unwrap();
         assert_eq!(
             first.as_deref(),
@@ -964,6 +975,13 @@ mod tests {
         let after = read_state(&path).unwrap();
         assert!(after.active && after.unlocked && after.pending_nudge.is_none());
 
+        let inactive = FirstDocGateState {
+            active: false,
+            ..after
+        };
+        write_state_atomic(&path, &inactive).unwrap();
+        assert!(!queue_reminder(&path, reminder));
+        assert!(take_post_tool_nudge(&path).unwrap().is_none());
         let payload = format_grok_post_tool_nudge_json("reminder text");
         assert_eq!(
             payload,
