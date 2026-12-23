@@ -8,9 +8,16 @@ import {
 import {
   awaitPoolClientRemovals,
   capacityRejectedAtStart,
+  classifyDatabaseErrorCode,
   cloudflarePostgresStream,
   createAuthorityDatabase,
+  DatabaseCircuitOpenError,
+  linkDatabaseFailures,
   lostBeforeCommit,
+  recordDatabaseFailure,
+  SessionConnectivity,
+  shardConnectivityBreaker,
+  type ConnectivityBreaker,
   type DatabaseTransaction,
 } from "@xmatrix/db";
 import { Pool, types as pgTypes } from "pg";
@@ -105,16 +112,90 @@ type ConnectCallback = (
   release: (release?: boolean) => void,
 ) => void;
 
+export interface AuthAdapterRecoveryOptions {
+  shardId?: string;
+  connectivityBreaker?: ConnectivityBreaker;
+}
+
 /**
  * Better Auth's Kysely adapter runs its own node-postgres Pool, outside the
- * authority client's single_read recovery. A lost response on one of its
- * lock-free SELECTs gets the same bounded retry: the stalled checkout is
- * destroyed and the read runs once on a fresh connection. Writes, answered
- * database errors and callback-style calls are never replayed (HUB-DD).
+ * authority client's single_read recovery. A lost response or opening 53300 on
+ * one of its lock-free SELECTs or checkouts gets the same bounded retry,
+ * shared shard breaker admission, and structured database failure evidence: the
+ * stalled checkout is destroyed and the read runs once on a fresh connection.
+ * Writes, answered database errors and callback-style calls are never replayed
+ * (HUB-DD, HUB-FT).
  */
-export function retryAuthAdapterReads(pool: Pool): Pool {
+export function retryAuthAdapterReads(
+  pool: Pool,
+  options: AuthAdapterRecoveryOptions = {},
+): Pool {
+  const shardId = options.shardId?.trim() || "shard-0";
   const connect = pool.connect.bind(pool) as () => Promise<PoolClient>;
-  const wrap = (client: PoolClient): PoolClient => {
+  const recordFailure = (
+    error: unknown,
+    operation: string,
+    statement: "single_read" | "transaction",
+    phase: "pool_checkout" | "sql",
+    queryName: string,
+    startedAt: number,
+  ): string => {
+    const code = classifyDatabaseErrorCode(error);
+    recordDatabaseFailure(error, {
+      operation,
+      shardId,
+      statement,
+      phase,
+      queryName,
+      code,
+      durationMs: performance.now() - startedAt,
+    });
+    return code;
+  };
+  const admitAndConnect = async (
+    connectivity: SessionConnectivity | undefined,
+    operation: string,
+  ): Promise<PoolClient> => {
+    const startedAt = performance.now();
+    try {
+      connectivity?.admit();
+    } catch (error) {
+      recordFailure(error, operation, "single_read", "pool_checkout", "database_phase_pool_checkout_v1", startedAt);
+      throw error;
+    }
+    try {
+      return await connect();
+    } catch (error) {
+      const code = recordFailure(error, operation, "single_read", "pool_checkout", "database_phase_pool_checkout_v1", startedAt);
+      connectivity?.failed(code, operation, "database_phase_pool_checkout_v1");
+      throw error;
+    }
+  };
+  const connectWithRetry = async (): Promise<{ client: PoolClient; connectivity: SessionConnectivity | undefined }> => {
+    const connectivity = options.connectivityBreaker ? new SessionConnectivity(options.connectivityBreaker) : undefined;
+    try {
+      const client = await admitAndConnect(connectivity, "auth.adapter.connect");
+      return { client, connectivity };
+    } catch (error) {
+      if (!lostBeforeCommit(error) && !capacityRejectedAtStart(error)) {
+        connectivity?.close();
+        throw error;
+      }
+      try {
+        const client = await admitAndConnect(connectivity, "auth.adapter.connect");
+        return { client, connectivity };
+      } catch (retryError) {
+        connectivity?.close();
+        if (retryError instanceof DatabaseCircuitOpenError) {
+          linkDatabaseFailures(error, error, retryError);
+          throw error;
+        }
+        linkDatabaseFailures(retryError, error);
+        throw retryError;
+      }
+    }
+  };
+  const wrap = ({ client, connectivity }: { client: PoolClient; connectivity: SessionConnectivity | undefined }): PoolClient => {
     // pg-pool leases the same object again. Restore the original methods
     // before returning it so neither a later borrower nor the replay itself
     // inherits this checkout's recovery wrapper (HUB-FT).
@@ -124,22 +205,44 @@ export function retryAuthAdapterReads(pool: Pool): Pool {
     client.release = (reason) => {
       client.query = query;
       client.release = release;
+      connectivity?.close();
       release.call(client, broken ? true : reason);
     };
     client.query = (async (input: unknown, ...rest: unknown[]) => {
       if (rest.some((value) => typeof value === "function")) return run(input, ...rest);
       const text = adapterReadText(input);
+      const isRead = Boolean(text && AUTH_ADAPTER_READ.test(text));
+      const operation = isRead ? "auth.adapter.read" : "auth.adapter.write";
+      const statement = isRead ? "single_read" : "transaction";
+      const queryName = isRead ? "auth_adapter_read_v1" : "auth_adapter_write_v1";
+      const startedAt = performance.now();
       try {
-        return await run(input, ...rest);
+        const result = await run(input, ...rest);
+        connectivity?.reached();
+        return result;
       } catch (error) {
-        if (!text || !AUTH_ADAPTER_READ.test(text) || (!lostBeforeCommit(error) && !capacityRejectedAtStart(error))) throw error;
+        const code = recordFailure(error, operation, statement, "sql", queryName, startedAt);
+        connectivity?.failed(code, operation, queryName);
+        if (!isRead || (!lostBeforeCommit(error) && !capacityRejectedAtStart(error))) throw error;
         broken = true;
-        const fresh = await connect();
+        let fresh: PoolClient;
+        try {
+          fresh = await admitAndConnect(connectivity, operation);
+        } catch (checkoutError) {
+          linkDatabaseFailures(error, error, checkoutError);
+          throw error;
+        }
         let destroy = false;
+        const replayStartedAt = performance.now();
         try {
           const replay = fresh.query.bind(fresh) as (input: unknown, ...rest: unknown[]) => Promise<unknown>;
-          return await replay(input, ...rest);
+          const result = await replay(input, ...rest);
+          connectivity?.reached();
+          return result;
         } catch (retryError) {
+          const retryCode = recordFailure(retryError, operation, statement, "sql", queryName, replayStartedAt);
+          connectivity?.failed(retryCode, operation, queryName);
+          linkDatabaseFailures(retryError, error);
           destroy = lostBeforeCommit(retryError) || capacityRejectedAtStart(retryError);
           throw retryError;
         } finally {
@@ -150,10 +253,13 @@ export function retryAuthAdapterReads(pool: Pool): Pool {
     return client;
   };
   const patched = (callback?: unknown): unknown => {
-    if (typeof callback !== "function") return connect().then(wrap);
+    if (typeof callback !== "function") return connectWithRetry().then(wrap);
     const reply = callback as ConnectCallback;
-    void connect().then(
-      (client) => reply(undefined, wrap(client), (release) => client.release(release)),
+    void connectWithRetry().then(
+      (leased) => {
+        const client = wrap(leased);
+        reply(undefined, client, (release) => client.release(release));
+      },
       (error: Error) => reply(error, undefined, () => undefined),
     );
     return undefined;
@@ -188,7 +294,10 @@ export function createAuthPostgresPool(env: Env): Pool {
     connectionTimeoutMillis: 3_000,
     idleTimeoutMillis: 30_000,
     query_timeout: 5_000,
-  })));
+  })), {
+    shardId: settings.shardId,
+    connectivityBreaker: shardConnectivityBreaker(settings.shardId),
+  });
 }
 
 export async function withAuthPostgresPool<T>(
