@@ -765,10 +765,18 @@ export async function postgresBatchChannelHistoryTails(
     storeTail(tail, sel.messages as Record<string, unknown>[], tail.hasMore || sel.hasMoreFromScan);
   };
   const underfilledChannelIds: string[] = [];
+  const messageByteLengths = new Map<Record<string, unknown>, number>();
+  const messageByteLength = (entry: Record<string, unknown>): number => {
+    const cached = messageByteLengths.get(entry);
+    if (cached !== undefined) return cached;
+    const size = utf8ByteLength(JSON.stringify(entry));
+    messageByteLengths.set(entry, size);
+    return size;
+  };
   let phase1EstimatedBytes = 0;
   for (const tail of result.tails) {
     const decoded = tail.messages.map(postgresProductMessage);
-    for (const entry of decoded) phase1EstimatedBytes += utf8ByteLength(JSON.stringify(entry)) + 256;
+    for (const entry of decoded) phase1EstimatedBytes += messageByteLength(entry) + 256;
     if (tail.foldExpanded && expandCap > requestedLimit && decoded.length > 0) { storeFolded(tail, decoded); continue; }
     storeTail(tail, decoded, tail.hasMore);
     if (!tail.foldExpanded && !tail.byteTrimmed && expandCap > requestedLimit && tail.hasMore && decoded.length > 0) {
@@ -788,7 +796,7 @@ export async function postgresBatchChannelHistoryTails(
   }
   const channelSpecs = result.tails.flatMap((tail) => {
     const r = decodedByChannel.get(tail.channelId);
-    return r ? [{ channelId: tail.channelId, hasMore: r.hasMore, messageBytes: r.messages.map((e) => utf8ByteLength(JSON.stringify(e))) }] : [];
+    return r ? [{ channelId: tail.channelId, hasMore: r.hasMore, messageBytes: r.messages.map(messageByteLength) }] : [];
   });
   const trims = JSON.parse(mbt.planBatchTailByteTrimsJson(
     JSON.stringify(channelSpecs), BATCH_TAILS_PER_CHANNEL_BYTE_BUDGET, BATCH_TAILS_TOTAL_BYTE_BUDGET,
@@ -799,7 +807,17 @@ export async function postgresBatchChannelHistoryTails(
     const resolved = decodedByChannel.get(trim.channelId);
     if (!resolved) continue;
     const kept = resolved.messages.slice(trim.keepStartIndex, trim.keepStartIndex + trim.keepCount);
-    const agentMessageIds = resolved.hasPageEdits === false ? mbt.extractBatchTailAgentMessageIds(shieldJson(kept).json) : undefined;
+    const agentMessageIds = resolved.hasPageEdits === false
+      ? mbt.extractBatchTailAgentMessageIds(
+          shieldJson(kept.map((entry) => {
+            const sender = plainRecord(entry.from);
+            return {
+              messageId: entry.messageId,
+              ...(sender ? { from: { kind: sender.kind } } : {}),
+            };
+          })).json,
+        )
+      : undefined;
     tails.push({
       channelId: trim.channelId, messages: kept, hasMore: trim.hasMore,
       historyHeadSequence: resolved.historyHeadSequence,
@@ -873,14 +891,18 @@ export function postgresProductMessage(message: Record<string, unknown>): Record
     ? productMessageSenderPresentation(payload.senderSnapshot, senderKind, senderId)
     : tombstoneSender && (senderKind === "user" || senderKind === "agent")
       ? productMessageSenderPresentation(tombstoneSender, senderKind, senderId) : undefined;
-  return callMbtJson<Record<string, unknown>>(mbt.projectProductMessageJson, {
-    message, payload, rich, publicationEvidence: payload ? messagePublicationEvidence(message) : undefined, from,
+  const publicationEvidence = payload ? messagePublicationEvidence(message) : undefined;
+  const thread = postgresProductThreadSummary(message.threadSummary);
+  const { payloadBundleBase64: _pb, fieldPresenceBase64: _fp, threadSummary: _ts, ...wireMessage } = message;
+  const projected = callMbtJson<Record<string, unknown>>(mbt.projectProductMessageJson, {
+    message: wireMessage, payload, rich, publicationEvidence, from,
     questionnaireState: questionnaireStateOf(message.annotations), commandResult: commandResultOf(message.annotations),
-    thread: postgresProductThreadSummary(message.threadSummary),
     attachmentKinds: Array.isArray(message.attachments)
       ? message.attachments.map((att: Record<string, unknown>) => attachmentKind(String(att?.mimeType ?? ""), String(att?.name ?? "")))
       : undefined,
   });
+  if (thread !== undefined) projected.thread = thread;
+  return projected;
 }
 
 export async function postgresMessageAcknowledge(
