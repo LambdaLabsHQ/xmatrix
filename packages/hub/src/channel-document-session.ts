@@ -476,7 +476,8 @@ export class ChannelDocumentSession {
             }
             if (!verdict.writeEdits || verdict.wantTailAppend || attempt >= 2) throw error;
             const fresh = await this.ports.loadHead(client.principal).catch(() => null);
-            if (!fresh || fresh.contentRevision <= attemptInput.expectedContentRevision) throw error;
+            const freshHash = fresh ? await computeChannelDocumentWindowScopeHash(fresh.sections.map((s) => s.blockId)) : "";
+            if (!fresh || fresh.contentRevision < attemptInput.expectedContentRevision || (fresh.contentRevision === attemptInput.expectedContentRevision && freshHash === this.currentWindowScopeHash)) throw error;
             const synced = await this.applyExternalSync({ head: fresh, authorLabel: "external" });
             if (synced.reset || !this.head || !this.doc || this.clients.get(client.id) !== client) throw error;
             latestSections = this.readAllSections().sections;
@@ -585,11 +586,65 @@ export class ChannelDocumentSession {
     const plan = unshieldValue(
       JSON.parse(planExternalSyncSectionsJson(this.head.contentRevision, input.head.contentRevision, this.currentWindowScopeHash, incomingHash, prevEnc.json, incEnc.json)) as
         | { action: "reset_lineage" } | { action: "noop" }
-        | { action: "apply"; steps: Array<{ blockId: string; mode: "direct" | "merge"; baseBody: string; liveBody: string; incomingBody: string }> },
+        | { action: "apply"; removedBlockIds?: string[]; addedBlockIds?: string[]; steps: Array<{ blockId: string; mode: "direct" | "merge"; baseBody: string; liveBody: string; incomingBody: string }> },
       prevEnc.shielded || incEnc.shielded,
     );
     if (plan.action === "reset_lineage") { this.resetLineage("window_scope_changed"); return { applied: true, reset: true }; }
     if (plan.action === "noop") return { applied: false };
+
+    const removedSet = new Set(plan.removedBlockIds ?? []);
+    const addedSet = new Set(plan.addedBlockIds ?? []);
+    const root = this.doc.getXmlFragment(CHANNEL_DOC_YJS_FRAGMENT);
+    const hasEditableChange = input.head.sections.some((sec) => !addedSet.has(sec.blockId) && this.editableByBlockId.get(sec.blockId) !== sec.editable);
+    if (removedSet.size > 0 || addedSet.size > 0 || hasEditableChange) {
+      const addedDocEls: Array<{ readonly sec: ChannelDocumentSectionSnapshot; readonly docEl: Y.XmlElement }> = [];
+      this.doc.transact(() => {
+        if (removedSet.size > 0) {
+          for (let i = root.length - 1; i >= 0; i -= 1) {
+            const child = root.get(i);
+            if (child instanceof Y.XmlElement && child.nodeName === CHANNEL_DOC_YJS_SECTION_NODE) {
+              const bid = String(child.getAttribute(CHANNEL_DOC_YJS_SECTION_BLOCK_ID_ATTR) ?? "");
+              if (bid !== CHANNEL_DOC_YJS_TAIL_BLOCK_ID && removedSet.has(bid)) {
+                root.delete(i, 1);
+                this.identities.delete(bid);
+              }
+            }
+          }
+        }
+        for (let i = 0; i < input.head.sections.length; i += 1) {
+          const sec = input.head.sections[i]!;
+          if (addedSet.has(sec.blockId)) {
+            if (!this.findSectionElement(sec.blockId)) {
+              const el = new Y.XmlElement(CHANNEL_DOC_YJS_SECTION_NODE);
+              el.setAttribute(CHANNEL_DOC_YJS_SECTION_BLOCK_ID_ATTR, sec.blockId);
+              el.setAttribute(CHANNEL_DOC_YJS_SECTION_EDITABLE_ATTR, sec.editable ? "true" : "false");
+              const insertAt = Math.min(i, Math.max(0, root.length - 1));
+              root.insert(insertAt, [el]);
+              const docEl = new Y.XmlElement(CHANNEL_DOC_YJS_SECTION_DOC_NODE);
+              el.insert(0, [docEl]);
+              addedDocEls.push({ sec, docEl });
+            }
+          } else {
+            const existing = this.findSectionElement(sec.blockId);
+            const nextAttr = sec.editable ? "true" : "false";
+            if (existing && existing.getAttribute(CHANNEL_DOC_YJS_SECTION_EDITABLE_ATTR) !== nextAttr) {
+              existing.setAttribute(CHANNEL_DOC_YJS_SECTION_EDITABLE_ATTR, nextAttr);
+            }
+          }
+        }
+        for (const { sec, docEl } of addedDocEls) {
+          writeShardFragment(docEl, sec.body, ORIGIN_EXTERNAL);
+        }
+      }, ORIGIN_EXTERNAL);
+      if (root.length !== input.head.sections.length + 1) {
+        this.resetLineage("window_scope_changed");
+        return { applied: true, reset: true };
+      }
+      for (const { sec, docEl } of addedDocEls) {
+        this.projections.set(sec, readShardFragment(docEl));
+        this.identities.set(sec.blockId, liveIdentity(docEl));
+      }
+    }
 
     let hadConflict = false;
     for (const step of plan.steps) {
@@ -600,6 +655,7 @@ export class ChannelDocumentSession {
       writeShardFragment(docEl, merged.text, ORIGIN_EXTERNAL);
       this.identities.set(step.blockId, liveIdentity(docEl));
     }
+    this.currentWindowScopeHash = incomingHash;
     this.editBases.clear();
     this.head = input.head;
     this.editableByBlockId = new Map(input.head.sections.map((s) => [s.blockId, s.editable]));

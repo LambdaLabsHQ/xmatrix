@@ -393,4 +393,128 @@ test.describe("Track D2 Channel document Y.Doc CRDT client", () => {
 
     serverDoc.destroy();
   });
+
+  test("deleting characters in a Flow heading survives concurrent Agent block appends and in-flight lineage_reset without reverting", async ({ page }) => {
+    const space = workingAgentsSpace(2, "live", { focusedInstances: 2 });
+    const titleBlockBody = "# How xMatrixcds\n\n@antigravity:2 machine:e2e-host-1\n\nIf an agent is powerful enough, it will edit concurrently.";
+    const rawHistory = channelHistory(1, "d2-title", () => titleBlockBody);
+    const history = [{ ...rawHistory[0]!, messageId: "d2-title-block" }];
+
+    const serverDoc = new Y.Doc();
+    const flushPayloads: ChannelDocumentYjsFlushPayload[] = [];
+    let sendToClient: ((bytes: Uint8Array) => void) | null = null;
+    let entityVersion = 1;
+    let holdNextFlush = false;
+
+    await openWorkingAgentsSpace(page, space, history, "How xMatrixcds", {
+      fixtures: async () => {
+        await stubChannelBlockYjs(page, {
+          channelId: E2E_CHANNEL.id,
+          blockId: "d2-title-block",
+          initialBody: titleBlockBody,
+          serverDoc,
+          history,
+          flushPayloads,
+          onConnect: (send) => { sendToClient = send; },
+          onDisconnect: () => { sendToClient = null; },
+          getVersion: () => entityVersion,
+          bumpVersion: () => {
+            entityVersion += 1;
+            return entityVersion;
+          },
+          interceptFlush: (payload) => {
+            if (holdNextFlush && payload.mode === "edit") {
+              holdNextFlush = false;
+              return true;
+            }
+            return false;
+          },
+        });
+        await fixtureRule(page, {
+          id: "d2-title-patch-fallback",
+          pattern: `**/api/xmatrix/channels/${E2E_CHANNEL.id}/messages/d2-title-block`,
+          method: "PATCH",
+          responder: { kind: "messageEdit", message: history[0]! },
+        });
+      },
+    });
+
+    const row = page.locator('[id="message:d2-title-block"]');
+    await row.locator(".rich-message h1").click();
+    const editor = row.locator('[data-live-block-editor="edit"]');
+    await expect(editor).toBeFocused();
+    await expect(editor).toHaveAttribute("data-live-block-crdt", "active");
+    const editorHandleBefore = await editor.elementHandle();
+
+    // Place caret at end of heading and delete "cds" while another Agent appends a new block via incremental external_sync.
+    await editor.locator("h1").click({ position: { x: 240, y: 12 } });
+    await page.keyboard.press("End");
+    await page.keyboard.press("Backspace");
+
+    // Simulate Agent appending a new block in the shared document window while human edits the heading.
+    serverDoc.transact(() => {
+      const root = serverDoc.getXmlFragment("prosemirror");
+      const agentSection = new Y.XmlElement("section");
+      agentSection.setAttribute("blockId", "agent-block-2");
+      root.insert(Math.max(0, root.length - 1), [agentSection]);
+      const agentDoc = new Y.XmlElement("doc");
+      agentSection.insert(0, [agentDoc]);
+      const p = new Y.XmlElement("paragraph");
+      p.insert(0, [new Y.XmlText("Agent reply block")]);
+      agentDoc.insert(0, [p]);
+    }, "external-agent");
+    entityVersion += 1;
+    sendToClient?.(encodeNotice({
+      type: "external_sync",
+      channelId: E2E_CHANNEL.id,
+      contentRevision: entityVersion,
+      blocks: [
+        { blockId: "d2-title-block", editable: true, entityVersion: 1 },
+        { blockId: "agent-block-2", editable: false, entityVersion: 1 },
+      ],
+      authorLabel: "antigravity:2",
+      hadConflict: false,
+    }));
+
+    const headingText = () =>
+      editor.locator("h1").evaluate((el) => {
+        const clone = el.cloneNode(true) as HTMLElement;
+        clone.querySelectorAll(".ProseMirror-widget, [data-working-cursor-caret]").forEach((n) => n.remove());
+        return (clone.textContent ?? "").replace(/\u2060/g, "").trim();
+      });
+
+    // Continue deleting the remaining "cd" — must stay active, focused, and never revert.
+    await page.keyboard.press("Backspace");
+    await page.keyboard.press("Backspace");
+    await expect.poll(headingText).toBe("How xMatrix");
+    await expect(editor).toBeFocused();
+    await expect(editor).toHaveAttribute("data-live-block-crdt", "active");
+    const sameDomNode = await editor.evaluate((el, prev) => el === prev, editorHandleBefore);
+    expect(sameDomNode, "Agent block append external_sync must keep active heading editor intact").toBe(true);
+    await expect.poll(() => serverMarkdown(serverDoc, "d2-title-block")).toContain("# How xMatrix\n");
+
+    // Even if a genuine lineage_reset interrupts an in-flight CRDT flush, local deletion must NEVER revert to stale server text.
+    holdNextFlush = true;
+    const flushesBefore = flushPayloads.length;
+    await page.keyboard.type("!");
+    await expect.poll(() => flushPayloads.length).toBeGreaterThan(flushesBefore);
+    // Revert serverDoc back to before "!" and force lineage_reset to simulate a killed in-flight flush.
+    serverDoc.transact(() => {
+      const titleDoc = sectionDoc(serverDoc, "d2-title-block");
+      const h1 = titleDoc.get(0) as Y.XmlElement;
+      const t = h1.get(0) as Y.XmlText;
+      if (t.toString().endsWith("!")) t.delete(t.length - 1, 1);
+    }, "external-reset");
+    sendToClient?.(encodeNotice({ type: "closed", reason: "lineage_reset" }));
+
+    // Heading must keep "How xMatrix!" (not revert to "How xMatrix") and persist via HTTP fallback or reconnect.
+    await expect.poll(headingText).toBe("How xMatrix!");
+    await expect.poll(async () => {
+      const patches = await fixtureRequestBodies(page, "d2-title-patch-fallback");
+      return patches.some((p) => typeof p.body === "string" && p.body.startsWith("# How xMatrix!"));
+    }, { timeout: 6_000 }).toBe(true);
+    await expect.poll(headingText).toBe("How xMatrix!");
+
+    serverDoc.destroy();
+  });
 });
