@@ -2,12 +2,13 @@ import {
   flmAssignEntries,
   flmResolveOwnerMessageId,
 } from "#mbt/memory_selection";
-import { messageReferenceSpans } from "@xmatrix/protocol";
+import { messageReferenceSpans, type PageLink } from "@xmatrix/protocol";
 import { memoryEmbedTargetKey } from "./message-memory-embeds-model";
 
 export interface FlowLinkedMemoryCandidate {
   readonly pageId: string;
   readonly blockId: string;
+  readonly source?: PageLink["source"];
   readonly quote: string | null;
   readonly createdAt: string;
   readonly lastSeenAt: string;

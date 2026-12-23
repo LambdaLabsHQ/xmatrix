@@ -794,18 +794,16 @@ export function WorkspaceShellView({ model }: { model: WorkspaceShellModel }) {
   const resolvingConversation = onboardingVm.resolvingConversation;
   const showSpaceAgentSetup = onboardingVm.showSpaceAgentSetup;
   const showSpaceFirstTask = onboardingVm.showSpaceFirstTask;
-  const { ready: linkedConversationPages, pending: pendingConversationPages } = useConversationPages({
-    spaceId: selectedChannel?.spaceId ?? "",
-    conversationId: selectedChannel?.id ?? "",
-    token: !model.awaitingOpeningMemory && canUseSelectedChannel && selectedChannel && !composingConversation
-      ? (token ?? null)
-      : null,
+  const { ready: linkedConversationPages, pending: pendingConversationPages, linkedPageIds: conversationLinkedPageIds } = useConversationPages({
+    spaceId: selectedChannel?.spaceId ?? "", conversationId: selectedChannel?.id ?? "",
+    channel: selectedChannel, spaceMetadata: currentSpace?.metadata, timeline,
+    token: !model.awaitingOpeningMemory && canUseSelectedChannel && selectedChannel && !composingConversation ? (token ?? null) : null,
   });
   const linkedMemoryPageIds = useMemo(
-    () => (!isMobileViewport && view === "messages" && linkedConversationPages.length > 0
-      ? new Set(linkedConversationPages.map((p) => p.pageId))
+    () => (!isMobileViewport && view === "messages" && conversationLinkedPageIds.length > 0
+      ? new Set(conversationLinkedPageIds)
       : undefined),
-    [isMobileViewport, linkedConversationPages, view],
+    [conversationLinkedPageIds, isMobileViewport, view],
   );
   const selectedPageLinksQuery = useQuery({
     ...pageLinksQuery(user?.id ?? null, currentSpaceId ?? "", selectedPageId ?? "", token ?? ""),

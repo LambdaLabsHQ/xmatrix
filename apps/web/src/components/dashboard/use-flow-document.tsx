@@ -807,6 +807,7 @@ export function useFlowDocument(rawProps: FlowDocumentProps) {
   );
   const memoryEmbeds = useTimelineMemoryEmbeds({
     channelId: channel?.id ?? null,
+    spaceId: channel?.spaceId ?? space?.id ?? null,
     token,
     inPageMargin,
     suppressMemoryEmbeds: isLiveOverviewFlow,

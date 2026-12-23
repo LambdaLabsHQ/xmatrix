@@ -53,6 +53,7 @@ export function useChannelHistoryWarmup(input: Pick<ChannelHistoryReadContext, "
   /** Signed in and past the startup critical path. */
   ready: boolean;
   spaceId: string | null;
+  spaceMetadata?: Record<string, unknown> | null;
   channels: readonly ChannelSnapshot[];
   selectedChannelId: string | null;
   selectedChannelIdRef: RefObject<string | null>;
@@ -73,7 +74,7 @@ export function useChannelHistoryWarmup(input: Pick<ChannelHistoryReadContext, "
   getCatalogChannel?: (channelId: string) => ChannelCatalogVersion | undefined;
 }) {
   const {
-    token, userId, queryClient, ready, spaceId, channels, selectedChannelId, selectedChannelIdRef, historyBook,
+    token, userId, queryClient, ready, spaceId, spaceMetadata, channels, selectedChannelId, selectedChannelIdRef, historyBook,
     socketConnection, historyPreloadRef, historyPreloadKey,
   } = input;
   const socketLive = useStableCallback(input.socketLive);
@@ -265,7 +266,7 @@ export function useChannelHistoryWarmup(input: Pick<ChannelHistoryReadContext, "
           && (prev.contentRevision ?? 0) >= held.contentRevision) continue;
         if (isCachedHistoryStaleForChannel(held, getCatalogChannel(id) ?? row)) continue;
         if (!(held.hasOlderMessages && needsMoreOpeningRows(held.messages))
-          && hasOpeningContext(queryClient, userId, spaceId, id, held)) continue;
+          && hasOpeningContext(queryClient, userId, spaceId, id, held, { channel: row, spaceMetadata })) continue;
         return { id, spaceId, head, contentRevision: held.contentRevision, socketConnection };
       }
     };
@@ -285,6 +286,8 @@ export function useChannelHistoryWarmup(input: Pick<ChannelHistoryReadContext, "
             if (!bundlePage || signal.aborted || selectedChannelIdRef.current === task.id) continue;
             if (!commitWarmedPage(task.spaceId, task.id, bundlePage, markRead)) continue;
             if (userId && bundlePage.messages.length > 0) {
+              const targetChannel = channelById.get(task.id);
+              const openingContext = { channel: targetChannel, spaceMetadata };
               await hydrateMissingWindowLayoutDeps({
                 queryClient,
                 userId,
@@ -292,6 +295,8 @@ export function useChannelHistoryWarmup(input: Pick<ChannelHistoryReadContext, "
                 channelId: task.id,
                 token: queue.token,
                 messages: bundlePage.messages,
+                channel: targetChannel,
+                spaceMetadata,
                 signal,
               });
               // The Hub caps historical revisions independently of the edit
@@ -302,7 +307,7 @@ export function useChannelHistoryWarmup(input: Pick<ChannelHistoryReadContext, "
                 && bundlePage.openBundle?.pageEdits?.spaceId === task.spaceId) {
                 await prefetchMissingPageEditSnapshots(
                   queryClient, userId, task.spaceId, queue.token,
-                  openingTailEdits(queryClient, userId, task.id, held), signal,
+                  openingTailEdits(queryClient, userId, task.id, held, openingContext), signal,
                   () => canPrefetchInBackground() && navigator.onLine !== false && isListed(task.id, task.spaceId)
                     && selectedChannelIdRef.current !== task.id && historyBook.get(task.id) === held
                     && !historyBook.hasLocalChanges(task.id) && !isCachedHistoryStaleForChannel(held, getCatalogChannel(task.id)),
@@ -431,7 +436,7 @@ export function useChannelHistoryWarmup(input: Pick<ChannelHistoryReadContext, "
     queue.trigger = schedule;
     schedule();
   }, [beginHistoryTailRead, channels, getCatalogChannel, historyBook, historyPreloadKey, historyPreloadRef, historyTailContiguous, isListed, noteAuthoritativeHistoryHead, onWarmed, queryClient,
-    ready, selectedChannelId, selectedChannelIdRef, socketConnection, socketLive, spaceId, token, userId]);
+    ready, selectedChannelId, selectedChannelIdRef, socketConnection, socketLive, spaceId, spaceMetadata, token, userId]);
 
   const warmChannels = useCallback((rows: readonly ChannelSnapshot[], first = 0) => {
     sidebar.current = { rows, first };
