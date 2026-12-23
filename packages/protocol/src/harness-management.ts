@@ -283,7 +283,8 @@ export function parseHarnessActionResult(value: unknown, issued: HarnessActionRe
 /**
  * Whether a preset has any official recipe for the action on some platform.
  * Automatic updating is available through a native control, or through xMatrix
- * running the update recipe on a schedule when the harness has no updater.
+ * running the update recipe. An upstream harness with no switch still gets one
+ * when it has a recipe.
  */
 export function harnessActionAvailable(management: HarnessManagement | undefined, action: HarnessAction): boolean {
   return management ? tailHarnessActionAvailableJson(encodeMbtSentinelJson(management), action) : false;
