@@ -1508,7 +1508,8 @@ impl Reporter {
                         } else {
                             &text
                         });
-                        if !draft.text.is_empty()
+                        if (draft.block_stream.is_some() || draft.streamed || draft.streamed_edit)
+                            && !draft.text.trim().is_empty()
                             && draft.attrs.targets_channel(&self.channel_id)
                             && draft
                                 .attrs

@@ -176,6 +176,8 @@ impl WakeObserver {
                 resumed,
                 started_with_input,
                 spawned_at_millis,
+                // Zero distinguishes a measured silent run from a pre-instrumentation sidecar.
+                dropped_bare_chars_before_doc: Some(0),
                 ..RunWakeMetrics::default()
             },
             codex_first_turn: None,
@@ -207,15 +209,7 @@ impl WakeObserver {
             return false;
         }
         self.metrics.first_channel_doc_at_millis = Some(now_millis);
-        if self.pending_bare_chars > 0 {
-            let total = self
-                .metrics
-                .dropped_bare_chars_before_doc
-                .unwrap_or(0)
-                .saturating_add(self.pending_bare_chars);
-            self.metrics.dropped_bare_chars_before_doc = Some(total);
-            self.pending_bare_chars = 0;
-        }
+        self.flush_bare_local_chars();
         true
     }
 
@@ -526,10 +520,9 @@ static FIRST_CHANNEL_DOC_RECORDED: AtomicBool = AtomicBool::new(false);
 /// Record when the Run's first visible Channel document prose enters the
 /// live-output pipeline (streaming preview or closed prose block).
 pub(crate) fn record_first_channel_doc() {
-    if FIRST_CHANNEL_DOC_RECORDED.load(Ordering::Relaxed) {
+    if recorder().is_none() || FIRST_CHANNEL_DOC_RECORDED.swap(true, Ordering::Relaxed) {
         return;
     }
-    FIRST_CHANNEL_DOC_RECORDED.store(true, Ordering::Relaxed);
     record(|observer, now| observer.observe_first_channel_doc(now));
 }
 
@@ -671,6 +664,7 @@ pub(crate) fn append_ended_run(
         .zip(run.wake.first_channel_doc_at_millis)
         .map(|(spawned, first)| first.saturating_sub(spawned));
     let no_channel_doc = (run.wake.started_with_input
+        && run.wake.dropped_bare_chars_before_doc.is_some()
         && run.wake.first_channel_doc_at_millis.is_none())
     .then_some(true);
     let record = WakeMetricRecord {

@@ -24,9 +24,16 @@ gives `reached` (people at or past each stage), `stoppedAt` (people whose
 furthest stage it is), and `firstTaskResponse` (per-harness latency from a new
 user's first human task submission to first committed Channel reply, plus
 counts of `stoppedBeforeReply`, `failedBeforeReply`, and `stillNoReply`,
-excluding Spaces named via `--internal-space`), their first device and
+excluding members of Spaces named via `--internal-space`), their first device and
 platform, the agents installed on their Machine with each sign-in state, and
 the failures.
+
+The first task uses the earliest launch tied to the person's first eligible
+message, even when it summons multiple agents. `within10s` counts first replies
+in 0–10,000 ms inclusive. `within10sRate` divides by all first tasks, including
+stops, failures and pending replies. Empty cohorts have a null rate. Latency
+percentiles cover replies with valid timing only. Submission can precede the
+last edit. The Hub timestamp measures persistence, not browser paint.
 
 `source` says where the account came from: `host`, the domain of the site
 that sent the person (without `www.`), or `direct`; and `ref`, the `?ref=` tag

@@ -103,14 +103,23 @@ export function classifyFirstTaskOutcome(task) {
   return "still_no_reply";
 }
 
+function elapsedMs(start, end) {
+  const elapsed = Date.parse(end) - Date.parse(start);
+  return Number.isFinite(elapsed) && elapsed >= 0 ? elapsed : null;
+}
+
 function summarizeTaskGroup(tasks) {
   const replied = tasks.filter(t => t.outcome === "replied");
+  const within10s = replied.filter(({ firstReplyMs }) =>
+    Number.isFinite(firstReplyMs) && firstReplyMs >= 0 && firstReplyMs <= 10_000).length;
   const stoppedBeforeReply = tasks.filter(t => t.outcome === "stopped_before_reply").length;
   const failedBeforeReply = tasks.filter(t => t.outcome === "failed").length;
   const stillNoReply = tasks.filter(t => t.outcome === "still_no_reply").length;
   return {
     tasks: tasks.length,
     replied: replied.length,
+    within10s,
+    within10sRate: tasks.length ? within10s / tasks.length : null,
     stoppedBeforeReply,
     failedBeforeReply,
     stillNoReply,
@@ -252,19 +261,13 @@ export async function readNewUserFunnel(from, to, shardUrlEnvs = [], env = proce
     const people = users.map((user) => {
       const fact = facts.get(user.id);
       const replyAfter = fact.firstReplyAt ? Math.round((Date.parse(fact.firstReplyAt) - Date.parse(user.created_at)) / 60000) : null;
-      const firstTask = fact.firstTask ? (() => {
-        const submitted = Date.parse(fact.firstTask.submittedAt);
-        const connectedMs = fact.firstTask.connectedAt && Number.isFinite(submitted)
-          ? Math.max(0, Math.round(Date.parse(fact.firstTask.connectedAt) - submitted)) : null;
-        const firstReplyMs = fact.firstTask.firstReplyAt && Number.isFinite(submitted)
-          ? Math.max(0, Math.round(Date.parse(fact.firstTask.firstReplyAt) - submitted)) : null;
-        return {
-          harness: fact.firstTask.harness || "unknown",
-          outcome: classifyFirstTaskOutcome(fact.firstTask),
-          connectedMs,
-          firstReplyMs,
-        };
-      })() : null;
+      const task = fact.firstTask;
+      const firstTask = task ? {
+        harness: task.harness || "unknown",
+        outcome: classifyFirstTaskOutcome(task),
+        connectedMs: elapsedMs(task.submittedAt, task.connectedAt),
+        firstReplyMs: elapsedMs(task.submittedAt, task.firstReplyAt),
+      } : null;
       const { device, platform } = initialDeviceOf(user.initial_sessions);
       return {
         person: personKey(user.id),
