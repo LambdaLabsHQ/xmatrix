@@ -9,7 +9,7 @@ import type { DatabasePlacementContext } from "./context.js";
 import { RegistrationAccessError } from "./agent-registration-errors.js";
 import { requireChannelCapability } from "./channel-capability-policy.js";
 import { messageAuthoredForActor } from "./message-invocation-selections.js";
-import { messageChoiceSourceCurrentSql } from "./message-choice-source.js";
+import { messageChoiceSourceActiveSql, messageChoiceSourceCurrentSql } from "./message-choice-source.js";
 import { compact, optStr } from "./row-codec.js";
 import { retryTransactionBeforeCommit } from "./transaction-recovery.js";
 
@@ -168,9 +168,14 @@ export class PostgresFirstMessageLaunchChoiceRepository {
         text: `SELECT 1 AS present FROM data.first_message_launch_choices choice WHERE ${START_OWNS_CHANNEL_SQL} LIMIT 1`,
         values: [input.channelId], maxRows: 1 });
       if (priorStart[0]) return { claimed: false };
-      if (expected > 1) await tx.query({ name: "channel_auto_summon_supersede_preview_v1",
-        text: `DELETE FROM data.first_message_launch_choices WHERE channel_id=$1 AND message_id=$2 AND space_id=$3 AND author_user_id=$4
-          AND choice IS NULL AND preview_until IS NOT NULL AND failure_code IS NULL AND source_input_version < $5`,
+      if (expected > 1) await tx.query({ name: "channel_auto_summon_supersede_stale_v2",
+        text: `DELETE FROM data.first_message_launch_choices choice
+          WHERE choice.channel_id=$1 AND choice.message_id=$2 AND choice.space_id=$3 AND choice.author_user_id=$4
+            AND choice.failure_code IS NULL AND choice.summoned_at IS NULL AND choice.source_input_version < $5
+            AND ((choice.choice IS NULL AND choice.preview_until IS NOT NULL)
+              OR (choice.choice='start' AND NOT EXISTS (SELECT 1 FROM data.messages declaration
+                WHERE declaration.space_id=choice.space_id AND declaration.channel_id=choice.channel_id
+                  AND declaration.message_id='xmatrix-summon:'||choice.message_id)))`,
         values: [input.channelId, input.messageId, this.placement.spaceId, input.actorUserId, expected], maxRows: 0 });
       if (!chosen) {
         if (source.author_kind !== "user" || !("offline" in input)) return { claimed: false };
@@ -218,12 +223,12 @@ export class PostgresFirstMessageLaunchChoiceRepository {
 const FIRST_MESSAGE_SUMMON_GRACE_SECONDS = 20;
 const FIRST_MESSAGE_SUMMON_GIVE_UP_SECONDS = 15 * 60;
 
-export const FIRST_MESSAGE_SUMMON_PENDING_SQL = `choice.summoned_at IS NULL AND ${messageChoiceSourceCurrentSql("choice")}
+export const FIRST_MESSAGE_SUMMON_PENDING_SQL = `choice.summoned_at IS NULL AND ${messageChoiceSourceActiveSql("choice")}
   AND choice.choice IS DISTINCT FROM 'none'
   AND (choice.preview_until IS NULL OR choice.choice IS NOT NULL OR (
     NOT EXISTS (SELECT 1 FROM data.instances live WHERE live.channel_id=choice.channel_id)
     AND NOT EXISTS (SELECT 1 FROM data.first_message_launch_choices active
-      WHERE active.channel_id=choice.channel_id AND active.choice='start' AND ${messageChoiceSourceCurrentSql("active")})))
+      WHERE active.channel_id=choice.channel_id AND active.choice='start' AND ${messageChoiceSourceActiveSql("active")})))
   AND (choice.preview_until IS NOT NULL OR
     COALESCE(choice.chosen_at,choice.created_at)>clock_timestamp()-make_interval(secs => ${FIRST_MESSAGE_SUMMON_GIVE_UP_SECONDS}))`;
 export const FIRST_MESSAGE_SUMMON_DUE_AT_SQL = `CASE WHEN choice.choice IS NULL AND choice.preview_until IS NOT NULL
@@ -236,7 +241,7 @@ export interface PendingFirstMessageSummon {
 }
 
 export async function readDueFirstMessageSummons(tx: DatabaseTransaction, channelId: string): Promise<PendingFirstMessageSummon[]> {
-  const rows = await tx.query<FirstMessageLaunchChoiceRow>({ name: "first_message_summon_due_v1", text: `SELECT
+  const rows = await tx.query<FirstMessageLaunchChoiceRow>({ name: "first_message_summon_due_v2", text: `SELECT
     choice.message_id,choice.author_user_id,choice.chosen_harness,choice.routed_declaration,
     choice.source_input_version,choice.preview_machines,choice.preview_until<=clock_timestamp() AS expired,
     CASE WHEN choice.preview_until IS NOT NULL AND choice.choice IS NULL THEN
@@ -255,7 +260,7 @@ export async function readDueFirstMessageSummons(tx: DatabaseTransaction, channe
 
 export async function reserveOfflinePreview(tx: DatabaseTransaction, channelId: string,
   messageId: string, inputVersion: number, expired: boolean): Promise<boolean> {
-  const rows = await tx.query({ name: "first_message_preview_reserve_v1", text: `UPDATE data.first_message_launch_choices choice
+  const rows = await tx.query({ name: "first_message_preview_reserve_v2", text: `UPDATE data.first_message_launch_choices choice
     SET deadline_at=CASE WHEN $4 THEN clock_timestamp()+interval '30 seconds'
       ELSE LEAST(preview_until,clock_timestamp()+interval '6 seconds') END
     WHERE choice.channel_id=$1 AND choice.message_id=$2 AND choice.source_input_version=$3

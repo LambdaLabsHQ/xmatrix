@@ -136,7 +136,7 @@ export async function messageAuthoredForActor(tx: DatabaseTransaction, input: {
 }): Promise<boolean> {
   const scopeValues = [input.spaceId, input.channelId, input.messageId, input.actorUserId];
   const isFirstSummon = () => queryRowExists(
-    tx, "message_invocation_first_message_summon_v2", `SELECT 1 AS present WHERE ${CURRENT_SUMMON_SQL}`, scopeValues,
+    tx, "message_invocation_first_message_summon_v3", `SELECT 1 AS present WHERE ${CURRENT_SUMMON_SQL}`, scopeValues,
   );
   if (input.authorKind === "user") {
     return input.authorId === input.actorUserId && (!input.messageId.startsWith(firstMessageSummonId("")) || await isFirstSummon());

@@ -24,7 +24,7 @@ export interface InitialMessageSourceRecord {
  * expected input version or body hash no longer matches. */
 export async function readInitialMessageSource(tx: DatabaseTransaction, input: InitialMessageSourceInput):
   Promise<InitialMessageSourceRecord | undefined> {
-  const row = await queryOne(tx, "runtime_initial_message_source_v7", `SELECT
+  const row = await queryOne(tx, "runtime_initial_message_source_v8", `SELECT
       message.entity_version,
       COALESCE(message.invocation_input_version,message.entity_version) AS input_version,
       message.body_hash,message.timeline_sequence

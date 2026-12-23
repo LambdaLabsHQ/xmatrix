@@ -869,7 +869,7 @@ export class PostgresRuntimeRepository {
         authorized: boolean; launches: QueryResultRow[]; outcomes: QueryResultRow[]; continuations: QueryResultRow[];
         executions: QueryResultRow[]; targets: QueryResultRow[]; launch_choices: QueryResultRow[]; asks: QueryResultRow[]; stops: QueryResultRow[];
       }>({
-        name: "runtime_agent_launches_envelope_v2",
+        name: "runtime_agent_launches_envelope_v3",
         text: `WITH launch_input AS (SELECT $1::text AS space_id, $2::text AS channel_id, 'user'::text AS principal_kind, $3::text AS principal_id),
           ${channelCapabilityCte({ capability: "runtime_history_read", inputCte: "launch_input" })},
           launches_cte AS (

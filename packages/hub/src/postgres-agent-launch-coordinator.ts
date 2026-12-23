@@ -95,7 +95,7 @@ export async function channelsWithWork(database: AuthorityDatabase, shardId: str
   afterChannelId: string, limit: number): Promise<string[]> {
   return database.transaction({ requestId: `agent-launch:channels-with-work:${shardId}`,
     operation: "launch.coordinator.channels-with-work", statement: "single_read" }, async (tx) =>
-    (await tx.query<{ channel_id: string }>({ name: "agent_launch_channels_with_work_v9", text: `SELECT channel_id FROM (
+    (await tx.query<{ channel_id: string }>({ name: "agent_launch_channels_with_work_v10", text: `SELECT channel_id FROM (
         SELECT launch.channel_id FROM data.agent_launches launch
           WHERE ${ACTIVE_LAUNCH_SQL} AND ${CLAIMABLE_LAUNCH_SQL.replace("$3", "$1")}
         UNION SELECT intent.channel_id FROM data.agent_reborn_intents intent
@@ -149,7 +149,7 @@ export async function nextChannelStepDue(database: AuthorityDatabase, shardId: s
     operation: "launch.coordinator.next-due", statement: "single_read" }, async (tx) => {
     const rows = await tx.query<Record<"launch_due" | "reborn_due" | "report_due" | "preparation_due" | "stop_due"
       | "retry_due" | "quota_due" | "idle_sleep_due" | "summon_due" | "norn_due" | "about_due", string | Date | null>>({
-      name: "agent_launch_channel_step_due_v9",
+      name: "agent_launch_channel_step_due_v10",
       text: `SELECT LEAST(
         (SELECT MIN(${attemptAt("launch")}) FROM data.agent_launches launch
           WHERE launch.channel_id=$1 AND ${ACTIVE_LAUNCH_SQL} AND ${CLAIMABLE_LAUNCH_SQL.replace("$3", "$2")}),

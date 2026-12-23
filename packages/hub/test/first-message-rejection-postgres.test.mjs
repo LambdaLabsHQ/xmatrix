@@ -1,6 +1,7 @@
 import assert from "node:assert/strict";
 import { integration, isolatedPostgres, seedMessageSpace } from "../../db/test/postgres-database.fixture.mjs";
-import { PostgresFirstMessageLaunchChoiceRepository } from "@xmatrix/db";
+import { PostgresFirstMessageLaunchChoiceRepository, readMessageInvocationSelections } from "@xmatrix/db";
+import { initialMessageSource } from "../../db/dist/runtime-initial-input.js";
 import { summonFirstMessageHarness, dispatchProductMessageLaunches } from "../src/product-message-post-commit.ts";
 import { dispatchProductAgentSystemNotice } from "../src/product-agent-mention-authority-adapter.ts";
 import { postgresMessageAppend, postgresMessageHistory } from "../src/postgres-message-authority.ts";
@@ -66,6 +67,15 @@ integration("a refused first-message summon posts one receipt and finishes acros
     const summon = history.messages.find(message => message.messageId === "xmatrix-summon:first");
     assert.ok(summon);
     assert.equal(summon.from.kind, "user");
+    // Once xmatrix-summon:first is committed, live-typing edits to the first
+    // message must not invalidate launch staging/commit or decision provenance.
+    await f.run("UPDATE data.messages SET invocation_input_version=2,entity_version=2,body_hash='live-edited',edited_at=now() WHERE message_id=$1", [first]);
+    const postEditSelection = await f.session.transaction({ requestId: "post-edit-sel", operation: "test", placement }, tx =>
+      readMessageInvocationSelections(tx, { spaceId: space, channelId, messageId: "xmatrix-summon:first", actorUserId, body: summon.body, deriveFromText: true }));
+    assert.equal(postEditSelection?.selections.length, 1);
+    const postEditSource = await f.session.transaction({ requestId: "post-edit-src", operation: "test", placement }, tx =>
+      initialMessageSource(tx, { spaceId: space, channelId, messageId: "xmatrix-summon:first", actorUserId }));
+    assert.equal(postEditSource?.sequence, summon.sequence);
     const notice = history.messages.find(message => message.body.startsWith("Agent launch failed:"));
     assert.ok(notice);
     assert.match(notice.body, /registration_quota_exhausted/);
