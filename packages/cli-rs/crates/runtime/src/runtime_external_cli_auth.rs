@@ -3427,6 +3427,7 @@ struct AcpInterrupter {
     questions: crate::runtime_harness_questions::PendingQuestions<(Value, Value)>,
     steered_prompts: AcpSteeredPrompts,
     steering: AcpSteering,
+    grok_post_tool_nudge: bool,
     shared_goal: AcpSharedGoalState,
     goal_turn_input: Option<AcpGoalTurnInputHook>,
 }
@@ -3532,10 +3533,11 @@ impl ActiveTurnInterrupter for AcpInterrupter {
     }
 
     fn supports_live_sync_nudge(&self) -> bool {
-        matches!(
+        (matches!(
             self.steering,
             AcpSteering::Extension | AcpSteering::InjectedPrompt
-        ) && self.can_steer()
+        ) && self.can_steer())
+            || self.grok_post_tool_nudge
     }
 
     fn queues_edit_steer_until_turn_end(&self) -> bool {
@@ -3543,6 +3545,14 @@ impl ActiveTurnInterrupter for AcpInterrupter {
     }
 
     async fn steer_live_sync_nudge(&self, text: &str) -> error::Result<bool> {
+        if self.grok_post_tool_nudge
+            && !matches!(
+                self.steering,
+                AcpSteering::Extension | AcpSteering::InjectedPrompt
+            )
+        {
+            return Ok(crate::runtime_first_doc_gate::queue_post_tool_nudge(text));
+        }
         self.steer_with_fallback(vec![acp_text_block(text)], None, None, None)
             .await
     }
@@ -4031,6 +4041,7 @@ struct AcpSession {
     /// did not advertise it rejects image blocks with -32602.
     prompt_images: bool,
     steering: AcpSteering,
+    grok_post_tool_nudge: bool,
     presentation: AgentPresentationFacts,
     config: AcpVendorConfig,
     /// elicitation/create requests parked until their card is answered: the

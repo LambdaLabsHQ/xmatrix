@@ -64,6 +64,7 @@ impl AcpSession {
             Some(path) => crate::runtime_first_doc_clients::opencode_plugin(cmd, path).await,
             None => None,
         };
+        let mut grok_post_tool_nudge = false;
         if first_doc_gate_path.is_some() {
             if config.flavor == AcpVendorFlavor::Grok
                 && crate::runtime_first_doc_gate::is_real_vendor_launcher(cmd, "grok")
@@ -74,6 +75,7 @@ impl AcpSession {
                     &mut app_args,
                     &plugin_dir,
                 );
+                grok_post_tool_nudge = true;
             } else if config.uses_antigravity_transcript
                 && crate::runtime_first_doc_gate::is_real_vendor_launcher(cmd, "antigravity")
                 && let Some(add_dir) =
@@ -149,6 +151,7 @@ impl AcpSession {
             auth_method_ids: Vec::new(),
             prompt_images: false,
             steering: AcpSteering::Disabled,
+            grok_post_tool_nudge,
             presentation: AgentPresentationFacts::default(),
             config,
             questions: Default::default(),
@@ -448,6 +451,7 @@ impl AcpSession {
             questions: self.questions.clone(),
             steered_prompts: self.steered_prompts.clone(),
             steering: self.steering,
+            grok_post_tool_nudge: self.grok_post_tool_nudge,
             shared_goal: self.shared_goal.clone(),
             goal_turn_input: self.config.goal_turn_input,
             session_id: self.session_id_or_err()?,
