@@ -36,7 +36,7 @@ const selected = requested.length > 0 ? requested : partitionNames;
 // Authoritative CI check catalog (mirrors root `package.json` `check:*` / `*:check`
 // and matches MoonBit `ci_planner_core.mbt` static & executable gates):
 //   "moon:check" | oxlint | scripts/formal-coverage.mjs | scripts/check-hub-db-write-ports.mjs
-//   scripts/version.mjs | scripts/google-play-discovery.mjs | scripts/app-store-connect-openapi.mjs
+//   scripts/version.mjs | scripts/google-play-discovery.mjs | scripts/app-store-connect-openapi.mjs | scripts/x-ads-spec.mjs
 //   "check:duplicates" | "check:reachability" | "check:unused-imports" | "check:problem-surface"
 //   "check:ast-grep" | "check:declarative-controls" | "check:module-boundaries" | "check:db-sql-schema"
 //   "catalogs:check" | "check:ifc-dsl" | "check:css-duplicate-rules" | "check:sql-migrations"

@@ -681,6 +681,18 @@ pub fn ci_build_stage_plan_json(input_json : String) -> String {
           "static-guards-b",
         ),
       )
+      dup_steps.push(
+        ci_make_step(
+          "Check pinned X Ads API v12 operation catalog",
+          node_exec,
+          ["scripts/x-ads-spec.mjs", "--check"],
+          "",
+          Map([]),
+          "",
+          node_parallel_group,
+          "static-guards-b",
+        ),
+      )
     }
   }
 
