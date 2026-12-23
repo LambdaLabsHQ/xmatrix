@@ -48,6 +48,14 @@ connections, tool activity and preview latency separately. A cursor change,
 a local narration or a model event does not count. Keep pre-reply stops in
 the denominator. No runtime should publish unmarked text to improve this metric.
 
+The local wake report separates the first provider event (`firstResponseMs`)
+from the first Channel prose entering a preview or closing a block
+(`firstChannelDocMs`). It counts runs ending with input but no such event
+(`noChannelDoc`) and non-whitespace characters outside markers before that
+event (`droppedBareCharsBeforeDoc`). It records counts only. The
+[new-user funnel](../operations/new-user-funnel.md) uses the Hub's first
+committed reply timestamp. Neither measure confirms browser paint.
+
 For a human turn with marked replies, the CLI asks for an answer or a useful
 first sentence before tools. A local check can hold tool calls until a closed
 Channel contribution arrives. It waits up to 350 ms for a sentence emitted in

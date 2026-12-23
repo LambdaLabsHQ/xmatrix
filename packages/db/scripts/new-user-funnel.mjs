@@ -227,7 +227,7 @@ export async function readNewUserFunnel(from, to, shardUrlEnvs = [], env = proce
           LEFT JOIN data.runs r ON r.run_id=l.run_id
           WHERE m.author_kind='user' AND m.author_id=c.id AND m.message_kind='xmatrix.message.text'
             AND m.message_id NOT LIKE 'system:%' AND m.message_id NOT LIKE 'scheduled-message:%'
-            AND m.deleted_at IS NULL
+            AND m.deleted_at IS NULL AND m.recalled_at IS NULL
           ORDER BY m.sent_at ASC, l.created_at ASC, l.launch_id ASC
           LIMIT 1) AS first_task,
         (SELECT coalesce(array_agg(coalesce(t.payload_json->'operationFailure'->>'code', t.payload_json->>'statusPhase')), '{}')
