@@ -135,6 +135,12 @@ export function pageBlocks(markdown: string): PageBlock[] {
   }));
 }
 
+/** Chip labels for a page or its ordered heading blocks, with the same duplicate slugs as the editor. */
+export function pageSectionTitles(markdown: string): Record<string, string> | undefined {
+  const headings = pageBlocks(markdown).filter(block => block.id && block.title.trim());
+  return headings.length ? Object.fromEntries(headings.map(block => [block.id, block.title.trim()])) : undefined;
+}
+
 /**
  * The titles of the top sections (heading depth 1 or 2) in `before` that
  * `after` no longer has, in page order.

@@ -5,7 +5,7 @@ import { noteRejectedToken, renewLiveSessionToken, resolveLiveSessionToken } fro
 import { accessTokenNeedsRefresh } from "../auth-session-policy";
 import { extensionEmbedParent } from "../extension-embed-origins";
 import { appUrl } from "../site-url";
-import { HUB_READ_HOP_TIMEOUT_MS } from "./read-hop";
+import { HUB_READ_HOP_TIMEOUT_MS, HUB_READ_TOTAL_MS, readStallTimer } from "./read-hop";
 import {
   decideHubHopError,
   decideHubHopResponse,
@@ -52,78 +52,14 @@ function renewalAbortError(signal: AbortSignal | null | undefined): unknown {
   return new DOMException("The operation was aborted.", "AbortError");
 }
 
-/** Each eligible hop, including the final Web fallback, owns one deadline
- * through the last response byte. Caller cancellation always wins. */
-function readHopDeadline(timeoutMs: number, caller?: AbortSignal | null) {
+/** Each eligible hop, including the final Web fallback, owns an inactivity
+ * deadline through the last response byte: response headers and incoming body
+ * chunks renew the stall timer while caller cancellation always wins. */
+function readHopDeadline(timeoutMs: number, budget: AbortSignal, caller?: AbortSignal | null) {
+  budget.throwIfAborted();
   const controller = new AbortController();
-  const timer = setTimeout(() => controller.abort(new DOMException("Hub read hop timed out", "TimeoutError")), timeoutMs);
-  const signal = caller ? AbortSignal.any([caller, controller.signal]) : controller.signal;
-  return {
-    signal,
-    clear: () => clearTimeout(timer),
-    async finish(response: Response) {
-      try {
-        return await bufferResponseWithinSignal(response, signal);
-      } catch (error) {
-        // A refusal is authoritative even when its explanation never
-        // arrives. Losing that body must not trigger a new transport.
-        if (caller?.aborted || response.status < 400) throw error;
-        return new Response(null, response);
-      }
-    },
-  };
-}
-
-const NULL_BODY_STATUSES = new Set([101, 204, 205, 304]);
-
-async function bufferResponseWithinSignal(response: Response, signal: AbortSignal): Promise<Response> {
-  if (NULL_BODY_STATUSES.has(response.status) || response.body === null) {
-    return response;
-  }
-  const abortError = () =>
-    signal.reason ?? new DOMException("Hub read hop timed out", "TimeoutError");
-  if (signal.aborted) {
-    void response.body.cancel().catch(() => undefined);
-    throw abortError();
-  }
-  const reader = response.body.getReader();
-  const chunks: Uint8Array[] = [];
-  let totalBytes = 0;
-  let abortedReject: ((reason?: unknown) => void) | undefined;
-  const abortPromise = new Promise<never>((_resolve, reject) => {
-    abortedReject = reject;
-  });
-  void abortPromise.catch(() => undefined);
-  const onAbort = () => {
-    abortedReject?.(abortError());
-    void reader.cancel().catch(() => undefined);
-  };
-  signal.addEventListener("abort", onAbort, { once: true });
-  try {
-    for (;;) {
-      const next = await Promise.race([reader.read(), abortPromise]);
-      if (signal.aborted) throw abortError();
-      if (next.done) break;
-      if (next.value) {
-        chunks.push(next.value);
-        totalBytes += next.value.byteLength;
-      }
-    }
-  } finally {
-    signal.removeEventListener("abort", onAbort);
-    reader.releaseLock();
-  }
-  const merged = new Uint8Array(totalBytes);
-  let offset = 0;
-  for (const chunk of chunks) {
-    merged.set(chunk, offset);
-    offset += chunk.byteLength;
-  }
-  return new Response(merged, {
-    status: response.status,
-    statusText: response.statusText,
-    headers: response.headers,
-  });
+  const signal = AbortSignal.any(caller ? [caller, budget, controller.signal] : [budget, controller.signal]);
+  return { signal, ...readStallTimer(controller, signal, timeoutMs, caller) };
 }
 
 /**
@@ -176,10 +112,11 @@ export async function fetchWithHubTransport(
   });
   const readHopTimeoutMs = plan.mode === "hub" && plan.transport === "read"
     ? options?.readHopTimeoutMs ?? HUB_READ_HOP_TIMEOUT_MS : 0;
+  const budget = readHopTimeoutMs > 0 ? AbortSignal.timeout(HUB_READ_TOTAL_MS) : undefined;
   const web = async () => {
     const request = webInit(token);
-    if (readHopTimeoutMs <= 0) return send(input, request);
-    const deadline = readHopDeadline(readHopTimeoutMs, init.signal);
+    if (!budget) return send(input, request);
+    const deadline = readHopDeadline(readHopTimeoutMs, budget, init.signal);
     try {
       const response = await send(input, { ...request, signal: deadline.signal });
       return await deadline.finish(response);
@@ -220,7 +157,7 @@ export async function fetchWithHubTransport(
   for (const hop of plan.hops) {
     const origin = hop === "edge" ? EDGE_HUB_PROXY_PREFIX : direct.origin;
     for (let attempt = 0; attempt < 2; attempt += 1) {
-      const deadline = readHopTimeoutMs > 0 ? readHopDeadline(readHopTimeoutMs, init.signal) : undefined;
+      const deadline = budget ? readHopDeadline(readHopTimeoutMs, budget, init.signal) : undefined;
       try {
         const hopInit = buildHop(token);
         if (deadline) hopInit.signal = deadline.signal;
@@ -260,6 +197,7 @@ export async function fetchWithHubTransport(
         }
         return response;
       } catch (cause) {
+        budget?.throwIfAborted();
         const hopTimedOut = Boolean(deadline?.signal.aborted && !init.signal?.aborted);
         const aborted = Boolean(init.signal?.aborted) || (!hopTimedOut && cause instanceof DOMException && cause.name === "AbortError");
         if (decideHubHopError({ transport: plan.transport, aborted }) === "rethrow") throw cause;

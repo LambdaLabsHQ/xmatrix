@@ -28,6 +28,8 @@ import { currentPageDocumentQuery, olderPageHead, pageReferenceSummaryQueryKey }
 import type { PersistedChannelOpenBundle } from "@/lib/relay-v2/product-tail-cache";
 import type { QueryClient } from "@tanstack/react-query";
 import {
+  isLiveOverviewTimeline,
+  isSpaceLiveSourceMetadata,
   MAX_FOLD_EXPANDED_HISTORY_LIMIT,
   messageReferenceSpans,
   pageEditRevisionNumbers,
@@ -514,7 +516,12 @@ export function seedBundledPageSummaries(
     ensureFlowSeededQueryRetention(queryClient, summaryKey);
     const accepted = queryClient.setQueryData<ChannelOpenBundlePageSummary>(
       summaryKey,
-      (held) => olderPageHead(held, summary) ? undefined : summary,
+      (held) => {
+        if (olderPageHead(held, summary)) return undefined;
+        // A title-only batch tail can arrive after the full opening bundle.
+        // Preserve headings only when both reads describe exactly the same head.
+        return held?.headRevision === summary.headRevision && held.sections && !summary.sections ? held : summary;
+      },
       { updatedAt: now },
     );
     if (!accepted) continue;
@@ -803,20 +810,23 @@ function collectMissingEmbedPageIds(
   spaceId: string | null | undefined,
   messages: readonly ChannelMessage[],
 ): string[] {
-  if (!spaceId) return [];
+  if (!spaceId || isLiveOverviewTimeline(undefined, undefined, messages)) return [];
   const identity = { userId };
   const candidates: string[] = [];
   const cached: string[] = [];
   for (let index = messages.length - 1; index >= 0; index--) {
     const msg = messages[index]!;
-    if (msg.recalledAt || !msg.body || !msg.body.includes("page:")) continue;
+    if (msg.recalledAt || isSpaceLiveSourceMetadata(msg.metadata) || !msg.body || !msg.body.includes("page:")) continue;
     for (const span of messageReferenceSpans(msg.body)) {
-      if (span.kind !== "page" || !span.blockId?.trim()) continue;
-      candidates.push(span.pageId);
+      if (span.kind !== "page") continue;
+      const blockId = span.blockId?.trim();
+      if (!blockId) continue;
       const key = xmatrixQueryKeys.domain(identity, "page-document", [spaceId, span.pageId]);
       const summary = queryClient.getQueryData<ChannelOpenBundlePageSummary>(
         pageReferenceSummaryQueryKey(userId, spaceId, span.pageId),
       );
+      if (typeof summary?.sections?.[blockId] === "string") continue;
+      candidates.push(span.pageId);
       if (pageReferenceSnapshot(queryClient.getQueryData<PageDocument>(key), summary).document) {
         cached.push(span.pageId);
       }
@@ -928,7 +938,7 @@ export function snapshotPersistedOpenBundleFromCaches(input: {
   readonly channelId: string;
   readonly contentRevision: number;
   readonly tailSequence: number;
-  readonly messages: readonly Pick<ChannelMessage, "messageId" | "body" | "recalledAt">[];
+  readonly messages: readonly Pick<ChannelMessage, "messageId" | "body" | "recalledAt" | "metadata">[];
 }): OpenBundleDiskSnapshot | null {
   const { queryClient, userId, spaceId, channelId, contentRevision, tailSequence, messages } = input;
   if (!userId || !spaceId || !channelId) return null;
@@ -970,7 +980,7 @@ export function snapshotPersistedOpenBundleFromCaches(input: {
   const msgNeedsDoc: boolean[] = [];
   for (let i = messages.length - 1; i >= 0; i -= 1) {
     const msg = messages[i]!;
-    if (msg.recalledAt || !msg.body || !msg.body.includes("page:")) continue;
+    if (msg.recalledAt || isSpaceLiveSourceMetadata(msg.metadata) || !msg.body || !msg.body.includes("page:")) continue;
     for (const span of messageReferenceSpans(msg.body)) {
       if (span.kind !== "page") continue;
       msgPageIds.push(span.pageId);

@@ -1,9 +1,12 @@
 import type { QueryResultRow } from "pg";
 import {
   COMMAND_RESULT_ANNOTATION_NAMESPACE,
+  isLiveOverviewChannel,
   isPlainRecord,
   normalizeCursorAnchorExcerpt,
   pageEditRevisionNumbers,
+  pageSectionTitles,
+  type ChannelOpenBundlePageSummary,
   reassemblePageMarkdownFromBlocks,
   type PageAuthor,
   type PageDocument,
@@ -52,6 +55,7 @@ export interface ReadBundlePagesInTxInput<Row extends BundleBatchPageRow> {
   readonly treeById: ReadonlyMap<string, Row>;
   readonly documentPageIds: readonly string[];
   readonly summaryPageIds: readonly string[];
+  readonly sectionSummaryPageIds?: readonly string[];
   readonly revisions: ReadonlyArray<{ readonly pageId: string; readonly revision: number }>;
   readonly alwaysPrevRevisionPageIds: ReadonlySet<string>;
   readonly autoDiffConversationId?: string;
@@ -63,12 +67,13 @@ export interface ReadBundlePagesInTxInput<Row extends BundleBatchPageRow> {
 export interface ReadBundlePagesBatchResult {
   readonly pageDocuments: Record<string, PageDocument>;
   readonly pageRevisions: Record<string, PageDocument>;
-  readonly summaries: Array<{ pageId: string; title: string; headRevision: number }>;
+  readonly summaries: ChannelOpenBundlePageSummary[];
 }
 
 export interface OpenBundlePageTargetOptions {
   readonly messageOrderIds: readonly string[];
   readonly inlineEmbedPageIds: readonly string[];
+  readonly sectionSummaryPageIds?: readonly string[];
   readonly inlineChipOnlyPageIds: readonly string[];
   readonly trailBlockPageIds: readonly string[];
   readonly trailEditedPageIds: readonly string[];
@@ -117,6 +122,7 @@ export interface HumanMemoryContextSeed {
   readonly hasPendingActionRequests?: boolean;
   readonly contentRevision?: number | null;
   readonly hasPageEdits?: boolean;
+  readonly liveOverview?: boolean;
 }
 
 export interface RawOpenBundleTreeRow extends QueryResultRow {
@@ -386,6 +392,12 @@ export async function readHumanMemoryContextSeedInTx(
   const includeActionRequestProbe = includeChannelSidecars && input.includePrimaryActionRequestProbe === true;
   const sidecarSelectSql = includeChannelSidecars
     ? `,
+        CASE WHEN (SELECT ok FROM auth_channel) THEN (
+          SELECT metadata_json->>'createdBy' FROM data.channels WHERE space_id = $1 AND channel_id = $2
+        ) END AS channel_created_by,
+        CASE WHEN (SELECT ok FROM auth_channel) THEN (
+          SELECT metadata_json->>'liveOverviewChannelId' FROM data.spaces WHERE space_id = $1
+        ) END AS overview_channel_id,
         CASE WHEN (SELECT ok FROM auth_channel) THEN EXISTS (
           SELECT 1 FROM data.block_evaluation_traces
           WHERE space_id = $1 AND channel_id = $2
@@ -424,13 +436,15 @@ export async function readHumanMemoryContextSeedInTx(
     has_evaluation_traces?: boolean;
     content_revision?: string | number | null;
     has_page_edits?: boolean;
+    channel_created_by?: string | null;
+    overview_channel_id?: string | null;
     cross_space_notices_json?: Array<{ grant_id?: unknown; grant_space_id?: unknown }> | null;
     has_pending_action_requests?: boolean;
   }>({
     name: includeActionRequestProbe
-      ? "page_conversation_memory_context_seed_v10"
+      ? "page_conversation_memory_context_seed_v12"
       : includeChannelSidecars
-        ? "page_conversation_memory_context_seed_v9"
+        ? "page_conversation_memory_context_seed_v11"
         : "page_conversation_memory_context_seed_v6",
     text: `WITH RECURSIVE ${HUMAN_OPEN_BUNDLE_GATE_HEAD_CTES_SQL},
       links_cte AS MATERIALIZED (
@@ -492,7 +506,11 @@ export async function readHumanMemoryContextSeedInTx(
     hasEvaluationTraces: row?.has_evaluation_traces === true,
     crossSpaceReadNotices,
     contentRevision,
-    hasPageEdits: row?.has_page_edits === true,
+    hasPageEdits: row?.has_page_edits,
+    liveOverview: isLiveOverviewChannel(
+      { id: input.conversationId, metadata: { createdBy: row?.channel_created_by } },
+      { liveOverviewChannelId: row?.overview_channel_id },
+    ),
     ...(includeActionRequestProbe ? { hasPendingActionRequests: row?.has_pending_action_requests === true } : {}),
   };
 }
@@ -577,6 +595,12 @@ export async function readHumanOpenBundleGateAndEditsInTx(
 ): Promise<HumanOpenBundleGateAndEdits> {
   const staticCandidateIds = input.staticCandidateIds ? [...input.staticCandidateIds] : [];
   const agentMessageIds = input.agentMessageIds ? [...input.agentMessageIds] : [];
+  if (!agentMessageIds.length) {
+    // No attribution requested. Check the same membership, capability and
+    // ancestor permissions, without scanning links or unrelated edited pages.
+    const gate = await readHumanOpenBundleGateInTx(tx, { ...input, maxLinks: 0 });
+    return { ...gate, editRows: [] };
+  }
   const maxPages = input.maxPages ?? 5_000;
   const [row] = await tx.query<RawHumanOpenBundleGateRow>({
     name: "page_open_bundle_human_gate_edits_v2",
@@ -636,6 +660,7 @@ export async function executeHumanMemoryContextInTx<Row extends BundleBatchPageR
   hasPendingActionRequests?: boolean;
   contentRevision?: number | null;
   hasPageEdits?: boolean;
+  liveOverview?: boolean;
 }> {
   const trailLimit = clampCursorTrailLimit(input.trailLimit);
   const seed = await readHumanMemoryContextSeedInTx(input.tx, {
@@ -655,7 +680,8 @@ export async function executeHumanMemoryContextInTx<Row extends BundleBatchPageR
         hasEvaluationTraces: seed.hasEvaluationTraces === true,
         crossSpaceReadNotices: seed.crossSpaceReadNotices ?? [],
         contentRevision: seed.contentRevision ?? null,
-        hasPageEdits: seed.hasPageEdits === true,
+        hasPageEdits: seed.hasPageEdits,
+        liveOverview: seed.liveOverview,
         ...(seed.hasPendingActionRequests !== undefined ? { hasPendingActionRequests: seed.hasPendingActionRequests } : {}),
       }
     : {};
@@ -753,6 +779,7 @@ export async function executeOpenBundleEditsAndPagesInTx<Row extends BundleBatch
     treeById,
     documentPageIds: targets.documentPageIds,
     summaryPageIds: targets.summaryPageIds,
+    sectionSummaryPageIds: input.sectionSummaryPageIds,
     revisions: targets.revisions,
     alwaysPrevRevisionPageIds: new Set(targets.alwaysPrevRevisionPageIds),
     autoDiffConversationId: input.conversationId,
@@ -824,7 +851,9 @@ export function planOpenBundlePageBatchTargets(
     }
   }
 
-  const summaryPageIds = input.inlineChipOnlyPageIds
+  // Only real embeds consume the document budget. A citation to the same page
+  // as a card or cursor gets its headings from that full document instead.
+  const summaryPageIds = [...new Set([...(input.sectionSummaryPageIds ?? []), ...input.inlineChipOnlyPageIds])]
     .filter((pageId) => !fullDocIds.has(pageId))
     .slice(0, input.maxSummaries);
 
@@ -984,7 +1013,7 @@ export async function readBundlePagesInTx<Row extends BundleBatchPageRow>(
     revisionInfoOf,
   } = input;
 
-  const summaries: Array<{ pageId: string; title: string; headRevision: number }> = [];
+  const summaries: ChannelOpenBundlePageSummary[] = [];
   for (const pageId of summaryPageIds) {
     const row = treeById.get(pageId);
     if (!row) continue;
@@ -995,6 +1024,7 @@ export async function readBundlePagesInTx<Row extends BundleBatchPageRow>(
     });
   }
 
+  const sectionIds = new Set(input.sectionSummaryPageIds);
   const accessibleDocIds: string[] = [];
   const docIdSet = new Set<string>();
   const wantedRevPairs = new Map<string, WantedRevisionPair>();
@@ -1032,7 +1062,7 @@ export async function readBundlePagesInTx<Row extends BundleBatchPageRow>(
     const head = Number(row.head_revision);
     addWanted(pageId, head, row, { isHead: true });
     const alwaysPrev = alwaysPrevRevisionPageIds.has(pageId);
-    if (head > 1 && (alwaysPrev || Boolean(autoDiffConversationId))) {
+    if (maxRevisions > 0 && head > 1 && (alwaysPrev || Boolean(autoDiffConversationId))) {
       addWanted(pageId, head - 1, row, { isAlwaysPrev: alwaysPrev });
     }
   }
@@ -1049,11 +1079,21 @@ export async function readBundlePagesInTx<Row extends BundleBatchPageRow>(
     addWanted(target.pageId, target.revision, row, { isExplicit: true });
   }
 
+  // Never project a partial body into a PageDocument or a diff. A request for
+  // the same revision as an explicit diff endpoint takes precedence.
+  for (const { pageId, headRevision } of summaries) {
+    if (!sectionIds.has(pageId) || wantedRevPairs.has(`${pageId}:${headRevision}`)) continue;
+    addWanted(pageId, headRevision, treeById.get(pageId)!, { isHead: true });
+  }
+
   if (wantedRevPairs.size === 0) {
     return { pageDocuments: {}, pageRevisions: {}, summaries };
   }
 
-  const pairs = [...wantedRevPairs.values()];
+  const pairs = [...wantedRevPairs.values()].map(pair => ({
+    ...pair,
+    headingsOnly: pair.isHead && sectionIds.has(pair.pageId) && !docIdSet.has(pair.pageId) && !pair.isExplicit,
+  }));
   const envelope = await queryBundlePagesEnvelopeInTx(tx, { spaceId, pairs, autoDiffConversationId });
 
   const revRows = Array.isArray(envelope?.revisions_json) ? envelope.revisions_json as BundleBatchRevisionRow[] : [];
@@ -1118,6 +1158,14 @@ export async function readBundlePagesInTx<Row extends BundleBatchPageRow>(
     }
     return revRow.body ?? "";
   };
+
+  for (const summary of summaries) {
+    if (!sectionIds.has(summary.pageId)) continue;
+    const headRev = revByKey.get(`${summary.pageId}:${summary.headRevision}`);
+    if (!headRev) continue;
+    const sections = pageSectionTitles(resolveBody(treeById.get(summary.pageId)!, summary.headRevision, headRev));
+    if (sections) summary.sections = sections;
+  }
 
   const pageDocuments: Record<string, PageDocument> = {};
   for (const { pageId, row, head, headRev } of headEntries) {

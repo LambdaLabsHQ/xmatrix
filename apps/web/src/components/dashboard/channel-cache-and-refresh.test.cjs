@@ -290,6 +290,58 @@ test("channel-open-bundle-cache hydrates caches, enforces revision gates, snapsh
     assert.ok(fetchedRevs.some(([pid]) => pid === missingPage));
     prefetchMissingPageEditSnapshots(qc2, userId, spaceId, "tok", [makeEdit("m2", missingPage, 1, 2)]);
     await flushMicrotasks(15);
+
+    // A section-enriched page summary satisfies read-only `page:<id>#<section>` chips without full-doc fallback.
+    const summaryOnlyPage = "33333333-3333-4333-8333-333333333333";
+    seedBundledPageSummaries(qc2, userId, spaceId, {
+      [summaryOnlyPage]: { pageId: summaryOnlyPage, title: "Summary Only", headRevision: 4, sections: { s1: "Status" } },
+    });
+    const summaryMsgs = [{
+      messageId: "m3",
+      channelId,
+      sequence: 3,
+      body: `Check page:${summaryOnlyPage}#s1`,
+      from: { kind: "agent" },
+      sentAt: "2026-12-05T00:00:00Z",
+    }];
+    const deps = { queryClient: qc2, userId, spaceId, channelId, messages: summaryMsgs };
+    seedBundledPageSummaries(qc2, userId, spaceId, { [summaryOnlyPage]: makeSummary(summaryOnlyPage, 4) });
+    assert.equal(hasMissingWindowLayoutDeps(deps), false, "late title-only batch keeps same-revision headings");
+    assert.equal(hasMissingWindowLayoutDeps({ ...deps, messages: [
+      ...summaryMsgs, { ...summaryMsgs[0], body: `Check page:${summaryOnlyPage}#other` },
+    ] }), true, "a match on one section does not cover a missing one");
+    seedBundledPageSummaries(qc2, userId, spaceId, { [summaryOnlyPage]: makeSummary(summaryOnlyPage, 5) });
+    assert.equal(hasMissingWindowLayoutDeps(deps), true, "a newer title invalidates previous headings");
+
+    // Live Overview timelines skip page edits and space-source feed page refs in opening context & layout deps.
+    const liveOverviewMsgs = [
+      {
+        messageId: `app:xmatrix:source:space-pages:${channelId}`,
+        channelId,
+        sequence: 4,
+        body: "Feed page:44444444-4444-4444-8444-444444444444#sec",
+        from: { kind: "app" },
+        metadata: {
+          xmatrixSpacePageFeed: { version: 1, spaceId, scope: "open", updatedAt: "2026-12-05T00:00:00Z", items: [] },
+        },
+        sentAt: "2026-12-05T00:00:00Z",
+      },
+      {
+        messageId: "m-overview-summary",
+        channelId,
+        sequence: 5,
+        body: `Summary page:${summaryOnlyPage}#s1`,
+        from: { kind: "agent" },
+        sentAt: "2026-12-05T00:00:00Z",
+      },
+    ];
+    const overviewHeld = { messages: liveOverviewMsgs, hasOlderMessages: false, cachedAt: 1, contentRevision: 12410 };
+    seedEmptyConversationMemory(qc2, userId, spaceId, channelId);
+    assert.deepEqual(openingEditIds(overviewHeld), []);
+    assert.equal(hasOpeningMemory(qc2, userId, spaceId, channelId, overviewHeld), true);
+    assert.equal(hasOpeningContext(qc2, userId, spaceId, channelId, overviewHeld), true);
+    assert.equal(hasMissingWindowLayoutDeps({ queryClient: qc2, userId, spaceId, channelId, messages: liveOverviewMsgs }), false);
+
     qc2.clear();
   } finally {
     pageApi.read = origRead;
