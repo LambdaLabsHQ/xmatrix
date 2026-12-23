@@ -4,6 +4,7 @@ import { randomUUID } from "node:crypto";
 import test from "node:test";
 import { promisify } from "node:util";
 import { setTimeout } from "node:timers/promises";
+import { fileURLToPath } from "node:url";
 import { Client, Pool } from "pg";
 import { createAuthorityDatabase } from "../dist/index.js";
 
@@ -225,11 +226,10 @@ export async function isolatedPostgres(
     const url = new URL(connectionString);
     url.pathname = `/${name}`;
     let applied;
-    // Run the CLI in its own directory. The test cache tracks the whole
-    // script tree (including CLI helpers) and the PostgreSQL migration tree.
+    // Run the migration CLI directly by file URL so the test cache tracks only
+    // `migrate.mjs` and its transitive imports instead of unrelated ops scripts.
     if (migrate && !cleanTemplate) applied = JSON.parse((await promisify(execFile)(process.execPath,
-      ["migrate.mjs", "apply", "--revision=local", "--allow-contract"], {
-        cwd: new URL("../scripts/", import.meta.url),
+      [fileURLToPath(new URL("../scripts/migrate.mjs", import.meta.url)), "apply", "--revision=local", "--allow-contract"], {
         timeout: 120_000, env: { ...process.env, DATABASE_URL: url.toString(), POSTGRES_RUNTIME_ROLE: role },
       })).stdout);
     client = new Client({ connectionString: url.toString() });

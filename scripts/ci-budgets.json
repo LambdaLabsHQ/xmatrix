@@ -25,7 +25,7 @@
       "web-build": 55,
       "web-check": 45,
       "rust-clippy": 55,
-      "hub (static)": 60,
+      "hub (static)": 55,
       "hub (packages)": 50,
       "hub (tests)": 80
     }
