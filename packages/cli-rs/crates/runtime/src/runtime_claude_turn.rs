@@ -47,12 +47,7 @@ pub(crate) async fn run_claude_stream_turn(
     let sources = sources.unwrap_or_default();
     let mut execution =
         if let Some(source) = initial_source.filter(|source| source.channel_id == channel_id) {
-            session.runtime_state.begin_message_turn(
-                Some(&channel_id),
-                Some(&source.message_id),
-                1,
-                vec![source.clone()],
-            )
+            session.runtime_state.begin_launch_message(source)
         } else {
             session.runtime_state.begin_message_turn(
                 Some(&channel_id),

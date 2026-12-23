@@ -561,8 +561,12 @@ pub(crate) fn initial_message_is_human(prompt: &str, message_id: Option<&str>) -
         .lines()
         .find(|line| !line.trim().is_empty())
         .unwrap_or("");
+    // A quoted user header inside an agent's body must not arm the check.
     first_line.starts_with("xMatrix channel ")
-        && (first_line.contains(" [user]:") || first_line.contains(" [user] editedBy="))
+        && first_line
+            .split_once(" from ")
+            .and_then(|(_, author)| author.split_once(" ["))
+            .is_some_and(|(_, tag)| tag.starts_with("user]:") || tag.starts_with("user] editedBy="))
 }
 
 fn read_state(path: &Path) -> error::Result<FirstDocGateState> {

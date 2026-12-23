@@ -363,9 +363,16 @@ mod tests {
         assert!(w.take_nudge(now, false, true).is_none());
         assert!(w.take_nudge(tick, true, true).is_none());
         assert!(w.take_nudge(tick, false, false).is_none());
-        assert!(w.take_nudge(tick, false, true).unwrap().contains("public reply"));
+        assert!(
+            w.take_nudge(tick, false, true)
+                .unwrap()
+                .contains("public reply")
+        );
         w.on_tool();
-        assert!(w.take_nudge(tick + LIVE_SYNC_CHECK_INTERVAL, false, true).is_none());
+        assert!(
+            w.take_nudge(tick + LIVE_SYNC_CHECK_INTERVAL, false, true)
+                .is_none()
+        );
         w.on_turn_started(now);
         w.on_tool();
         assert!(w.take_nudge(tick, false, true).is_none());
