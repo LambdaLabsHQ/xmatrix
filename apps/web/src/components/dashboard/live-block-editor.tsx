@@ -138,6 +138,10 @@ export interface LiveBlockOpeningReceipt {
 export interface LiveBlockCrdtSessionConfig {
   readonly appendAtTail?: boolean;
   readonly captureAppend?: () => (blockId: string) => void;
+  readonly runAppend?: (
+    seamlessBind: boolean,
+    append: (clientMessageId?: string) => Promise<string | null>,
+  ) => Promise<string | null>;
   readonly channelId: string;
   readonly token: string;
   readonly expectedEntityVersion?: number;

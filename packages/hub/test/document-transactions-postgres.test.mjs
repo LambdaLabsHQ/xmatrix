@@ -543,8 +543,30 @@ integration(
       await assert.rejects(executeDocumentSessionChanges(env, invalid), DocumentFlushRejected);
       const receipt = await executeDocumentSessionChanges(env, append);
       assert.equal(receipt.opId, append.opId);
+      assert.equal(receipt.results[0].focusBlockId, append.opId);
+      assert.equal(receipt.results[0].updatedBlocks.some((b) => b.blockId === append.opId), true);
       assert.equal((await executeDocumentSessionChanges(env, append)).reused, true);
       assert.equal((await readSession()).text, "First\n\nSecond\n\nAccepted");
+
+      // Session append with scheduleBackground hands live delivery + post-commit dispatch to background without blocking receipt.
+      const headAfterAppend = await readSession();
+      const bgTasks = [];
+      const bgOpId = randomUUID();
+      const bgReceipt = await executeDocumentSessionChanges(env, {
+        ...flush,
+        opId: bgOpId,
+        scheduleBackground: (task) => { bgTasks.push(task); },
+        changes: [
+          {
+            span: { ...base, expectedRevision: headAfterAppend.contentRevision, windowToken: headAfterAppend.windowToken, from: headAfterAppend.totalChars, to: headAfterAppend.totalChars, appendAtTail: true, expectedText: "" },
+            insertText: "@codex check",
+          },
+        ],
+      });
+      assert.equal(bgReceipt.results[0].focusBlockId, bgOpId);
+      assert.ok(bgTasks.length > 0, "expected background post-commit tasks to be scheduled instead of awaited inline");
+      await Promise.allSettled(bgTasks);
+      assert.equal((await readSession()).text, "First\n\nSecond\n\nAccepted\n\n@codex check");
     } finally {
       await f.close();
     }
