@@ -168,7 +168,7 @@ export function DownloadRecommendation({
           {download ? download.label : copy.openWebApp}
         </WoodPanel>
         {/* Beside the button on desktop, without moving it off the page's centre line. */}
-        {channelSwitch && <div className="sm:absolute sm:left-full sm:top-1/2 sm:ml-4 sm:-translate-y-1/2">{channelSwitch}</div>}
+        {channelSwitch && <div className="sm:absolute sm:left-full sm:top-1/2 sm:ml-4 sm:-translate-y-1/2 sm:whitespace-nowrap">{channelSwitch}</div>}
       </div>
       {downloadStarted && !signedInUserId && (
         <div className="mt-4 w-full sm:w-auto">
