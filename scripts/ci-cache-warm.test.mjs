@@ -309,7 +309,19 @@ test("ci-cache-warm.yml shares cache actions and exact keys with ci.yml, stays r
   const saveSeed = findStep(hubSave, "name", "Save pre-migrated PostgreSQL 17 template cluster").with;
   assert.equal(saveSeed.key, restoreSeed.key);
   assert.equal(restoreSeed["restore-keys"], undefined, "a previous schema must never seed a different migration tree");
-  for (const input of ["packages/db/scripts/**", "packages/db/migrations/**", "scripts/run-auto-routing-repro.mjs", "pnpm-lock.yaml"]) {
+  const migrationScripts = new Set();
+  const migrationStack = [path.join(rootDir, "packages/db/scripts/migrate.mjs")];
+  while (migrationStack.length > 0) {
+    const current = migrationStack.pop();
+    const rel = path.relative(rootDir, current).replaceAll("\\", "/");
+    if (migrationScripts.has(rel)) continue;
+    migrationScripts.add(rel);
+    const source = fs.readFileSync(current, "utf8");
+    for (const match of source.matchAll(/\bfrom\s+["'](\.[^"']+)["']/gu)) {
+      migrationStack.push(path.resolve(path.dirname(current), match[1]));
+    }
+  }
+  for (const input of [...migrationScripts, "packages/db/migrations/**", "scripts/run-auto-routing-repro.mjs", "pnpm-lock.yaml"]) {
     assert.ok(restoreSeed.key.includes(`'${input}'`), `PostgreSQL seed must invalidate on ${input}`);
   }
   assert.match(findStep(hubSave, "name", "Save pre-migrated PostgreSQL 17 template cluster").if, /inputs\.pg-seed-cache-hit != 'true'/u);

@@ -36,7 +36,8 @@ async function preloadMbtFallbacks(sourcefile, source) {
       } else {
         const tsPath = cacheKey.endsWith(".ts") ? cacheKey : `${cacheKey}.ts`;
         modPromise = (async () => {
-          const protocolMod = await import("@xmatrix/protocol");
+          const { shieldLoneSurrogatesInString, unshieldLoneSurrogatesInValue } = await import("@xmatrix/protocol");
+          const protocolMod = { shieldLoneSurrogatesInString, unshieldLoneSurrogatesInValue };
           const loadMod = await compileCommonJsSourceModule(tsPath);
           return loadMod((dep) => (dep === "@xmatrix/protocol" ? protocolMod : {}));
         })();

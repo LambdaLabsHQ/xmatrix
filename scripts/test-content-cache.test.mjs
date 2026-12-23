@@ -51,7 +51,9 @@ test("fails closed when a test uses dynamic imports or PostgreSQL migrations cha
   const { root, env } = await setupFixture(t, {
     "packages/db/package.json": JSON.stringify({ name: "@xmatrix/db" }),
     "packages/db/migrations/0001.sql": "CREATE TABLE t(id int);\n",
-    "packages/db/scripts/migrate.mjs": "export const migrate = 1;\n",
+    "packages/db/scripts/migrate.mjs": "import './online-index-migration.mjs';\nexport const migrate = 1;\n",
+    "packages/db/scripts/online-index-migration.mjs": "export const online = false;\n",
+    "packages/db/scripts/new-user-funnel.mjs": "export const report = 1;\n",
     "packages/hub/package.json": JSON.stringify({ name: "@xmatrix/hub" }),
     "packages/hub/src/dynamic-target.ts": "export const value = 1;\n",
     "packages/hub/test/dyn.test.mjs": "const p = './x'; await import(p);\n",
@@ -68,6 +70,11 @@ test("fails closed when a test uses dynamic imports or PostgreSQL migrations cha
   assert.deepEqual(afterSrc.uncachedFiles, ["packages/hub/test/dyn.test.mjs"]);
   assert.deepEqual(afterSrc.cachedFiles, ["packages/hub/test/pg.test.mjs"]);
   afterSrc.recordPassed();
+
+  // Unrelated ops/analytics scripts under packages/db/scripts do not invalidate PG tests.
+  await writeFile(path.join(root, "packages/db/scripts/new-user-funnel.mjs"), "export const report = 2;\n");
+  const afterUnrelatedScript = partitionCachedTests({ rootDir: root, scope: "hub", files, env });
+  assert.deepEqual(afterUnrelatedScript.cachedFiles, files);
 
   // The database is prepared by the CLI before the test imports anything.
   await writeFile(path.join(root, "packages/db/scripts/online-index-migration.mjs"), "export const online = true;");
@@ -1496,4 +1503,63 @@ test("verified Hub CJS loader preloadMbtFallbacks, multiline static import(), an
   await writeFile(path.join(root, "packages/hub/src/unrelated.ts"), "export const unrelated = 3;\n");
   const afterDriftUnrelated = partitionCachedTests({ rootDir: root, scope: "hub-cjs-verified", files, env });
   assert.ok(afterDriftUnrelated.uncachedFiles.includes("packages/hub/test/cjs-caller.test.mjs"));
+});
+
+test("static namespace imports on pure barrels slice by accessed member and fail closed on escapes", async (t) => {
+  const { root, env } = await setupFixture(t, {
+    "packages/protocol/package.json": JSON.stringify({ name: "@xmatrix/protocol", exports: { ".": "./dist/index.js" } }),
+    "packages/protocol/src/index.ts": 'export * from "./alpha.js";\nexport * from "./beta.js";\n',
+    "packages/protocol/src/alpha.ts": "export function alpha() { return 1; }\n",
+    "packages/protocol/src/beta.ts": "export function beta() { return 2; }\n",
+    "packages/hub/package.json": JSON.stringify({ name: "@xmatrix/hub" }),
+    "packages/hub/test/ns-static.test.mjs": 'import * as proto from "@xmatrix/protocol";\nexport const v = proto.alpha();\n',
+    "packages/hub/test/ns-escape.test.mjs": 'import * as proto from "@xmatrix/protocol";\nexport const v = Object.keys(proto);\n',
+    "packages/hub/test/ns-dynamic.test.mjs": 'import * as proto from "@xmatrix/protocol";\nexport const v = (k) => proto[k];\n',
+    "packages/hub/test/ns-shadow.test.mjs": 'import * as proto from "@xmatrix/protocol";\nconst f = () => { const proto = { alpha: 1 }; return proto.alpha; };\nexport { f };\n',
+  });
+  const files = [
+    "packages/hub/test/ns-static.test.mjs",
+    "packages/hub/test/ns-escape.test.mjs",
+    "packages/hub/test/ns-dynamic.test.mjs",
+    "packages/hub/test/ns-shadow.test.mjs",
+  ];
+  const first = partitionCachedTests({ rootDir: root, scope: "barrel-ns", files, env });
+  first.recordPassed();
+
+  // Editing beta.ts must NOT invalidate ns-static (which only accesses proto.alpha),
+  // while escape, dynamic indexing, and shadowed namespace bindings fail closed.
+  await writeFile(path.join(root, "packages/protocol/src/beta.ts"), "export function beta() { return 99; }\n");
+  const afterBeta = partitionCachedTests({ rootDir: root, scope: "barrel-ns", files, env });
+  assert.deepEqual(afterBeta.cachedFiles, ["packages/hub/test/ns-static.test.mjs"]);
+  assert.deepEqual(afterBeta.uncachedFiles, [
+    "packages/hub/test/ns-escape.test.mjs",
+    "packages/hub/test/ns-dynamic.test.mjs",
+    "packages/hub/test/ns-shadow.test.mjs",
+  ]);
+  afterBeta.recordPassed();
+
+  // Editing alpha.ts invalidates all four.
+  await writeFile(path.join(root, "packages/protocol/src/alpha.ts"), "export function alpha() { return 42; }\n");
+  const afterAlpha = partitionCachedTests({ rootDir: root, scope: "barrel-ns", files, env });
+  assert.deepEqual(afterAlpha.cachedFiles, []);
+  assert.deepEqual(afterAlpha.uncachedFiles, files);
+});
+
+test("PostgreSQL migration script closure fails closed to packages/db/scripts on dynamic import", async (t) => {
+  const { root, env } = await setupFixture(t, {
+    "packages/db/package.json": JSON.stringify({ name: "@xmatrix/db" }),
+    "packages/db/migrations/0001.sql": "CREATE TABLE t(id int);\n",
+    "packages/db/scripts/migrate.mjs": "const p = './helper.mjs'; await import(p);\n",
+    "packages/db/scripts/unrelated.mjs": "export const x = 1;\n",
+    "packages/hub/package.json": JSON.stringify({ name: "@xmatrix/hub" }),
+    "packages/hub/test/pg.test.mjs": "import pg from 'pg'; console.log(pg);\n",
+  });
+  const files = ["packages/hub/test/pg.test.mjs"];
+  const first = partitionCachedTests({ rootDir: root, scope: "pg-fallback", files, env });
+  first.recordPassed();
+
+  // Because migrate.mjs has a dynamic import, cache falls back to hashing all of packages/db/scripts.
+  await writeFile(path.join(root, "packages/db/scripts/unrelated.mjs"), "export const x = 2;\n");
+  const afterUnrelated = partitionCachedTests({ rootDir: root, scope: "pg-fallback", files, env });
+  assert.deepEqual(afterUnrelated.uncachedFiles, files);
 });

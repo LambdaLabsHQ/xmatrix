@@ -18,7 +18,7 @@ import {
   queryAgentInstanceRun,
   RuntimeControlError,
   runtimeOperationFailure,
-} from "./support/runtime-run-read-recovery.ts";
+} from "./support/runtime-run-read-recovery.mjs";
 import { FakeSocket } from "./support/runtime-transport.mjs";
 
 function deferred() {

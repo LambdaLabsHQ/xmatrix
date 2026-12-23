@@ -519,16 +519,29 @@ function buildHubPoolTasks(files, workerFloor, history) {
       kind: "pg-batch",
       label: `pg-error-batch (${pgErrorBatched.length} files)`,
       files: pgErrorBatched,
-      estimatedMs: 3_000 + pgErrorBatched.reduce((sum, file) => sum + knownDuration(file, 3_000), 0),
+      // Match `pg-batch` boot cost (Node + pretranspiled ESM graph + PG pool)
+      // so `pg-error-batch` (~14-16s) launches in Wave 2 instead of tailing
+      // alone at workers=1..2.
+      estimatedMs: 8_000 + pgErrorBatched.reduce((sum, file) => sum + knownDuration(file, 3_000), 0),
     });
   }
   const errorReportingBatches = [];
   if (errorReportingBatched.length > 0) {
-    errorReportingBatches.push({
-      kind: "pure-batch",
-      label: `error-reporting-batch (${errorReportingBatched.length} files)`,
-      files: errorReportingBatched,
-      estimatedMs: 5_000 + errorReportingBatched.reduce((sum, file) => sum + knownDuration(file, 500), 0),
+    // Split 6+ captureErrorReports files into 2 weight-balanced batches so a
+    // monolithic 12-13 file error-reporting batch (~18-25s) cannot tail alone
+    // at workers=1, and include ESM graph boot weight so both batches start
+    // alongside Wave 1/2 instead of queuing behind every shorter task.
+    const batchCount = Math.max(1, Math.min(errorReportingBatched.length, errorReportingBatched.length >= 6 ? 2 : 1));
+    const bins = packBatchesByWeight(errorReportingBatched, batchCount, (file) => knownDuration(file, 500));
+    bins.forEach((bin, index) => {
+      errorReportingBatches.push({
+        kind: "pure-batch",
+        label: batchCount > 1
+          ? `error-reporting-batch#${index + 1} (${bin.files.length} files)`
+          : `error-reporting-batch (${bin.files.length} files)`,
+        files: bin.files,
+        estimatedMs: 11_000 + bin.weight,
+      });
     });
   }
   const pureBatches = [];
@@ -582,6 +595,7 @@ function buildHubPoolTasks(files, workerFloor, history) {
     pgBatchFileCount: pgBatched.length + pgErrorBatched.length,
     pgBatchCount: pgBatches.length,
     errorReportingFileCount: errorReportingBatched.length,
+    errorReportingBatchCount: errorReportingBatches.length,
     processBatchFileCount: processBatched.length,
     processBatchCount: processBatches.length,
     pureCount: pure.length,
@@ -657,7 +671,7 @@ const scheduledFiles = telemetry.orderFiles(filesToRun);
 const poolPlan = buildHubPoolTasks(scheduledFiles, resourcePlan.concurrency, timingHistory);
 console.log(
   `[hub-tests] schedule: longest-first adaptive pool, workers=${resourcePlan.concurrency}..${resourcePlan.maxConcurrency}, `
-  + `files=${scheduledFiles.length} (${poolPlan.isolatedCount} isolated + ${poolPlan.inProcessE2eFileCount} http-inproc in ${poolPlan.inProcessE2eBatchCount} batches + ${poolPlan.e2eSharedFileCount} shared-e2e in ${poolPlan.e2eSharedBatchCount} batches + ${poolPlan.pgBatchFileCount} pg-batched in ${poolPlan.pgBatchCount} batches + ${poolPlan.errorReportingFileCount} error-batched + ${poolPlan.processBatchFileCount} unit-batched in ${poolPlan.processBatchCount} batches + ${poolPlan.pureCount} pure in ${poolPlan.pureBatchCount} batches)`,
+  + `files=${scheduledFiles.length} (${poolPlan.isolatedCount} isolated + ${poolPlan.inProcessE2eFileCount} http-inproc in ${poolPlan.inProcessE2eBatchCount} batches + ${poolPlan.e2eSharedFileCount} shared-e2e in ${poolPlan.e2eSharedBatchCount} batches + ${poolPlan.pgBatchFileCount} pg-batched in ${poolPlan.pgBatchCount} batches + ${poolPlan.errorReportingFileCount} error-batched in ${poolPlan.errorReportingBatchCount} batches + ${poolPlan.processBatchFileCount} unit-batched in ${poolPlan.processBatchCount} batches + ${poolPlan.pureCount} pure in ${poolPlan.pureBatchCount} batches)`,
 );
 const slotDirectory = process.env.XMATRIX_HUB_TEST_SLOT_DIR || HUB_TEST_SLOT_DIRECTORY;
 const acquireSlot = hostSlotsEnabled

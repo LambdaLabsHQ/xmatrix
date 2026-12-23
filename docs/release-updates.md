@@ -6,6 +6,12 @@ All 18 competitor comparison pages are now surfaced in the site-wide footer with
 
 Ship beta Web. Verify localized docs, comparison pages, visible breadcrumbs, `rel="nofollow"` app links, and `sitemap.xml` `x-default` in Web unit tests and live on beta Web before promoting to stable. No migration is needed. Recover with a CI-validated Web revert.
 
+## Unreleased — Keep live Flow editing intact while other Agents add or edit blocks
+
+Adding, inserting, or removing other blocks in a Flow no longer triggers a `4009 lineage_reset` across the shared `ChannelDocumentSession` `Y.Doc`. Hub now reconciles monotone block additions and removals in place inside the shared `Y.XmlFragment` (and auto-reconciles pure same-revision appends during scoped block edits), preserving surviving section identities and active human cursors/input; only true block reorders reset lineage. On Web, `LiveBlockEditor` now tracks in-flight CRDT flushes across `external_sync` and fallback resets so unconfirmed edits and character deletions are never overwritten with stale server prose on reconnect.
+
+Ship Hub and beta Web. Verify concurrent heading edits/deletions during Agent block appends, mid-document inserts, pure same-revision appends, and interrupted CRDT flushes in Hub (`channel-document-adapter.test.mjs`) and Web (`channel-block-sync-contract.test.cjs`, `track-d2-channel-block-yjs.spec.ts`). No migration is needed. Recover with a CI-validated Hub and Web revert.
+
 ## Unreleased — Measure the time to a first Channel reply
 
 The CLI records time to the first public text separately from internal activity and counts discarded narration without storing its text in metrics. The new-user report groups first replies, stops, failures and pending tasks by harness. Claude now applies the same initial request check as other clients. Grok can receive an unsent progress reminder when a tool finishes, independently of queued user messages.

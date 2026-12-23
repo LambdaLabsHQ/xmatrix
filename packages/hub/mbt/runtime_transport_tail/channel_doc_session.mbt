@@ -15,6 +15,38 @@ fn same_string_list(a : FixedArray[String], b : FixedArray[String]) -> Bool {
 }
 
 ///|
+fn is_monotone_reconcile(
+  prev_ids : FixedArray[String],
+  inc_ids : FixedArray[String],
+) -> Bool {
+  let seen_inc : Map[String, Bool] = Map([])
+  for i = 0; i < inc_ids.length(); i = i + 1 {
+    let bid = inc_ids[i]
+    if bid.length() == 0 || seen_inc.contains(bid) {
+      return false
+    }
+    seen_inc.set(bid, true)
+  }
+  let prev_idx : Map[String, Int] = Map([])
+  for i = 0; i < prev_ids.length(); i = i + 1 {
+    prev_idx.set(prev_ids[i], i)
+  }
+  let mut last_idx = -1
+  for i = 0; i < inc_ids.length(); i = i + 1 {
+    match prev_idx.get(inc_ids[i]) {
+      Some(idx) => {
+        if idx <= last_idx {
+          return false
+        }
+        last_idx = idx
+      }
+      None => ()
+    }
+  }
+  true
+}
+
+///|
 pub fn plan_session_connect_action(
   has_head : Bool,
   head_ids : FixedArray[String],
@@ -31,6 +63,9 @@ pub fn plan_session_connect_action(
   }
   if !same_string_list(head_ids, prefetched_ids) {
     if prefetched_rev >= head_rev {
+      if is_monotone_reconcile(head_ids, prefetched_ids) {
+        return "external_sync"
+      }
       return "close_4009"
     }
     return "admit_existing"
@@ -188,65 +223,96 @@ pub fn plan_external_sync_sections_json(
   prev_json : String,
   incoming_json : String,
 ) -> String {
-  if incoming_hash != current_hash {
-    return "{\"action\":\"reset_lineage\"}"
-  }
-  if incoming_rev <= head_rev {
+  if incoming_rev < head_rev ||
+    (incoming_rev == head_rev && incoming_hash == current_hash) {
     return "{\"action\":\"noop\"}"
   }
   let prev_arr = parse_json_arr(prev_json).unwrap_or([])
   let prev_by_id : Map[String, Map[String, Json]] = Map([])
+  let prev_id_list : Array[String] = []
   for item in prev_arr {
     match item {
-      Object(m) => prev_by_id.set(obj_str_or(m, "blockId", ""), m)
+      Object(m) => {
+        let bid = obj_str_or(m, "blockId", "")
+        prev_by_id.set(bid, m)
+        prev_id_list.push(bid)
+      }
       _ => ()
     }
   }
   let inc_arr = parse_json_arr(incoming_json).unwrap_or([])
+  let inc_by_id : Map[String, Bool] = Map([])
+  let inc_id_list : Array[String] = []
+  for item in inc_arr {
+    match item {
+      Object(m) => {
+        let bid = obj_str_or(m, "blockId", "")
+        inc_by_id.set(bid, true)
+        inc_id_list.push(bid)
+      }
+      _ => ()
+    }
+  }
+  let prev_ids = FixedArray::from_array(prev_id_list)
+  let inc_ids = FixedArray::from_array(inc_id_list)
+  if incoming_hash != current_hash &&
+    (
+      (prev_ids.length() == 0 && inc_ids.length() == 0) ||
+      !is_monotone_reconcile(prev_ids, inc_ids)
+    ) {
+    return "{\"action\":\"reset_lineage\"}"
+  }
+  let removed_ids : Array[Json] = []
+  for bid in prev_id_list {
+    if !inc_by_id.contains(bid) {
+      removed_ids.push(j_str(bid))
+    }
+  }
+  let added_ids : Array[Json] = []
   let steps : Array[Json] = []
   for item in inc_arr {
     match item {
       Object(inc) => {
         let bid = obj_str_or(inc, "blockId", "")
-        let inc_raw = obj_str_or(inc, "body", "")
-        let inc_proj = obj_str_or(inc, "projected", "")
-        let live_body = obj_str_or(inc, "liveBody", "")
-        let has_doc_el = obj_bool_or(inc, "hasDocEl", false)
         let prior = prev_by_id.get(bid)
-        let prior_raw = match prior {
-          Some(p) => obj_str_or(p, "body", "")
-          None => ""
+        match prior {
+          None => {
+            added_ids.push(j_str(bid))
+            continue
+          }
+          Some(p) => {
+            let inc_raw = obj_str_or(inc, "body", "")
+            let inc_proj = obj_str_or(inc, "projected", "")
+            let live_body = obj_str_or(inc, "liveBody", "")
+            let has_doc_el = obj_bool_or(inc, "hasDocEl", false)
+            let prior_raw = obj_str_or(p, "body", "")
+            if prior_raw == inc_raw {
+              continue
+            }
+            let base_proj = obj_str_or(p, "projected", "")
+            if base_proj == inc_proj || !has_doc_el || live_body == inc_proj {
+              continue
+            }
+            let step : Map[String, Json] = Map([])
+            step.set("blockId", j_str(bid))
+            step.set(
+              "mode",
+              j_str(if live_body == base_proj { "direct" } else { "merge" }),
+            )
+            step.set("baseBody", j_str(base_proj))
+            step.set("liveBody", j_str(live_body))
+            step.set("incomingBody", j_str(inc_proj))
+            steps.push(j_obj(step))
+          }
         }
-        let has_prior = match prior {
-          Some(_) => true
-          None => false
-        }
-        if has_prior && prior_raw == inc_raw {
-          continue
-        }
-        let base_proj = match prior {
-          Some(p) => obj_str_or(p, "projected", "")
-          None => ""
-        }
-        if base_proj == inc_proj || !has_doc_el || live_body == inc_proj {
-          continue
-        }
-        let step : Map[String, Json] = Map([])
-        step.set("blockId", j_str(bid))
-        step.set(
-          "mode",
-          j_str(if live_body == base_proj { "direct" } else { "merge" }),
-        )
-        step.set("baseBody", j_str(base_proj))
-        step.set("liveBody", j_str(live_body))
-        step.set("incomingBody", j_str(inc_proj))
-        steps.push(j_obj(step))
       }
       _ => ()
     }
   }
   let out : Map[String, Json] = Map([])
   out.set("action", j_str("apply"))
+  out.set("removedBlockIds", j_arr(removed_ids))
+  out.set("addedBlockIds", j_arr(added_ids))
   out.set("steps", j_arr(steps))
   j_obj(out).stringify()
 }
