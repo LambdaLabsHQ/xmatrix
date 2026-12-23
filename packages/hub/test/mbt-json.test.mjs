@@ -3,6 +3,7 @@ import test from "node:test";
 
 import { shieldJson, shieldText, unshieldText, unshieldValue } from "../src/mbt-json.ts";
 import { postgresProductMessage } from "../src/postgres-message-authority.ts";
+import { base64UrlEncodeBytes } from "../src/relay-v2-primitives.ts";
 import {
   prepareRelayV2MessageRecord,
   RELAY_V2_MESSAGE_PAYLOAD_SCHEMA_VERSION,
@@ -91,8 +92,8 @@ test("postgresProductMessage projects payload and nested threadSummary without r
     annotations: [],
     attachments: [],
     payloadSchemaVersion: prepared.payloadSchemaVersion,
-    fieldPresenceBase64: prepared.fieldPresenceBase64,
-    payloadBundleBase64: prepared.payloadBundleBase64,
+    fieldPresenceBase64: base64UrlEncodeBytes(prepared.fieldPresenceBytes),
+    payloadBundleBase64: base64UrlEncodeBytes(prepared.payloadBundleBytes),
     bodyHash: prepared.bodyHash,
     senderSnapshotDigest: prepared.senderSnapshotDigest,
     recordDigest: prepared.recordDigest,
@@ -114,8 +115,8 @@ test("postgresProductMessage projects payload and nested threadSummary without r
         annotations: [],
         attachments: [],
         payloadSchemaVersion: replyPrepared.payloadSchemaVersion,
-        fieldPresenceBase64: replyPrepared.fieldPresenceBase64,
-        payloadBundleBase64: replyPrepared.payloadBundleBase64,
+        fieldPresenceBase64: base64UrlEncodeBytes(replyPrepared.fieldPresenceBytes),
+        payloadBundleBase64: base64UrlEncodeBytes(replyPrepared.payloadBundleBytes),
         bodyHash: replyPrepared.bodyHash,
         senderSnapshotDigest: replyPrepared.senderSnapshotDigest,
         recordDigest: replyPrepared.recordDigest,
