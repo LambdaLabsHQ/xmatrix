@@ -1,0 +1,1 @@
+- **Fixed vertical wrapping on the `/download` release channel switcher for CJK and multi-word locales.** The release channel menu trigger beside the primary download button on `/zh/download`, `/zh-tw/download`, `/ja/download`, `/ko/download`, and `/es/download` now stays cleanly on a single line on desktop viewports.
