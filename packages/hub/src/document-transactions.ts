@@ -109,11 +109,14 @@ export function documentActorSnapshot(actor: DocumentWriteActor): Record<string,
   return decodeMbt<Record<string, unknown>>(mbt.documentActorSnapshotJson(sActor.json), sActor.shielded);
 }
 
+const SESSION_APPEND_UUID_RE = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/iu;
+
 interface UnifiedTransactionExecutionInput {
   readonly patch?: { readonly request: Exclude<ChannelDocumentPatchRequest, { mode: "append" }>; readonly snapshot: LoadedFlowSnapshot };
   readonly hostChannelId: string; readonly authUser: AuthUser; readonly actor: DocumentWriteActor; readonly opId: string;
   readonly spans: readonly NormalizedSourceEdit[];
   readonly session?: { readonly launch?: boolean; readonly wait?: boolean; readonly invocationSelections?: unknown };
+  readonly scheduleBackground?: (task: Promise<unknown>) => void;
   readonly treeEdits?: ReadonlyMap<string, readonly TreeEdit[]>; readonly incomingClearProofPrefix?: string; readonly authorityDatabase?: AuthorityDatabase;
 }
 
@@ -305,7 +308,7 @@ async function runUnifiedTransactionCore(env: Env, input: UnifiedTransactionExec
 
               let appendedBlockId: string | undefined;
               if (append) {
-                const channelId = group.source.channelId, messageId = crypto.randomUUID(), body = append.body;
+                const channelId = group.source.channelId, messageId = input.session && SESSION_APPEND_UUID_RE.test(opId) ? opId : crypto.randomUUID(), body = append.body;
                 const { committed, afterCommit } = await appendDocumentSectionInTx(env, db, tx, route.placement, channelId, {
                   commandId: `doc-tx-append:${opId}`, messageId, channelId, body, sender: actorSnapshot, principal: actor.principal, ...input.session,
                 });
@@ -316,15 +319,24 @@ async function runUnifiedTransactionCore(env: Env, input: UnifiedTransactionExec
                 updatedBlocks.push({ blockId: messageId, sequence, position, body, entityVersion: 1, editedAt });
                 nextRawMessages.push({ messageId, sequence, position, body, authorKind: actor.principal.kind, entityVersion: 1 });
                 effects.publishAppend = async () => {
-                  const tasks: Promise<unknown>[] = [];
-                  const scheduleBackground = (task: Promise<unknown>) => { tasks.push(task); };
-                  scheduleChannelLiveDelivery(env, scheduleBackground, channelId, { messageId, channelId, sequence, position, body, sentAt: editedAt, from: actor.from, entityVersion: 1 }, committedLiveRouting(committed));
-                  tasks.push(afterCommit(), dispatchProductMessagePostCommit({
-                    env, channelId, messageId, body, sequence, committedAt: editedAt, scheduleBackground,
+                  const livePayload = { messageId, channelId, sequence, position, body, sentAt: editedAt, from: actor.from, entityVersion: 1 };
+                  const postCommitInput = {
+                    env, channelId, messageId, body, sequence, committedAt: editedAt,
                     actorUserId: authUser.id, senderKind: actor.principal.kind, senderId: actor.principal.id,
                     skipFirstMessageAutoStart: input.session?.launch === false,
                     hasInvocationSelections: input.session?.invocationSelections !== undefined, workTarget: committedWorkTarget(committed),
-                  }));
+                  };
+                  if (input.scheduleBackground) {
+                    const runBg = input.scheduleBackground;
+                    scheduleChannelLiveDelivery(env, runBg, channelId, livePayload, committedLiveRouting(committed));
+                    runBg(afterCommit().catch(() => undefined));
+                    runBg(dispatchProductMessagePostCommit({ ...postCommitInput, scheduleBackground: runBg }).catch(() => undefined));
+                    return;
+                  }
+                  const tasks: Promise<unknown>[] = [];
+                  const scheduleBackground = (task: Promise<unknown>) => { tasks.push(task); };
+                  scheduleChannelLiveDelivery(env, scheduleBackground, channelId, livePayload, committedLiveRouting(committed));
+                  tasks.push(afterCommit(), dispatchProductMessagePostCommit({ ...postCommitInput, scheduleBackground }));
                   while (tasks.length) await Promise.allSettled(tasks.splice(0));
                 };
               }
@@ -460,7 +472,12 @@ async function runUnifiedTransactionCore(env: Env, input: UnifiedTransactionExec
             env, effects.flowChannelId, { ...effects.flowCommitResult, reanchoredCommentMessages },
             actor.principal, scope, ...(input.session?.launch === false ? [{ skipLaunchDispatch: true }] : []),
           ).then(async ({ editPostCommits }) => {
-            if (editPostCommits.length) await Promise.all(editPostCommits.map((epc) => dispatchProductMessageEditPostCommit({ env, ...epc }).catch(() => undefined)));
+            if (!editPostCommits.length) return;
+            if (input.scheduleBackground) {
+              for (const epc of editPostCommits) input.scheduleBackground(dispatchProductMessageEditPostCommit({ env, ...epc }).catch(() => undefined));
+            } else {
+              await Promise.all(editPostCommits.map((epc) => dispatchProductMessageEditPostCommit({ env, ...epc }).catch(() => undefined)));
+            }
           }),
         );
         if (actor.principal.kind === "user" && effects.flowRecalledChunkIds?.length) {
@@ -502,7 +519,7 @@ export async function executeUnifiedDocumentPatch(
 
 export function executeDocumentSessionChanges(
   env: Env,
-  input: Pick<UnifiedTransactionExecutionInput, "hostChannelId" | "authUser" | "actor" | "opId" | "session" | "authorityDatabase" | "treeEdits"> & { changes: readonly { span: DocumentTransactionSpan; insertText: string }[] },
+  input: Pick<UnifiedTransactionExecutionInput, "hostChannelId" | "authUser" | "actor" | "opId" | "session" | "scheduleBackground" | "authorityDatabase" | "treeEdits"> & { changes: readonly { span: DocumentTransactionSpan; insertText: string }[] },
 ) {
   if (!input.changes.length) throw new Error("Empty document flush");
   return runUnifiedTransactionCore(env, { ...input, spans: input.changes.map((c, spanIndex) => ({ ...c, spanIndex })) });
