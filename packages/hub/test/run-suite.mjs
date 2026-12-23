@@ -488,7 +488,10 @@ function buildHubPoolTasks(files, workerFloor, history) {
         kind: "e2e-shared",
         label: `e2e-shared#${index + 1} (${bin.files.length} files)`,
         files: bin.files,
-        estimatedMs: 9_000 + bin.weight,
+        // Account for Workerd boot + post-batch cleanup under 6-worker
+        // contention so split e2e-shared batches start early instead of tailing
+        // alone at workers=1.
+        estimatedMs: 15_000 + bin.weight,
       });
     });
   }
