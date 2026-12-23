@@ -16,10 +16,11 @@ import {
   PAGE_MESSAGE_CO_WRITE, PAGE_MESSAGE_NOTICE, PAGE_MESSAGE_SYNC, PAGE_SESSION_LINEAGE_RESET_CLOSE_CODE,
   PAGE_SESSION_META_MAP, PAGE_WRITE_BUDGET, isDuplicatedFullPageCorruption, measurePageWriteBudget,
   mergePageConverging, mergePageText, mergePageWords, pageAuthorColor, pageChangedBlocks,
-  pageRemovedSections, pageSchedules, parsePageCoWriteReply, shieldLoneSurrogatesInString,
-  unshieldLoneSurrogatesInValue, utf8ByteLength, type PageCoWriteRequest, type PageEditCursorAnchor,
+  pageRemovedSections, pageSchedules, parsePageCoWriteReply,
+  utf8ByteLength, type PageCoWriteRequest, type PageEditCursorAnchor,
   type PageEditResult,
 } from "@xmatrix/protocol";
+import { shieldJson, unshieldValue } from "./mbt-json";
 import {
   DEFAULT_MONOLITHIC_UPDATE_LIMIT_BYTES, MAX_INLINE_BLOCK_MANIFEST_BYTES, PageBlockShardStore,
   concatByteChunks, splitBytesIntoChunks, type BlockShardManifest, type BlockShardPersistDelta,
@@ -55,10 +56,8 @@ const LEGACY_MARKDOWN_TEXT = "markdown";
 const AGENT_RENEW_MS = 15_000;
 
 function pageCoreCall<T>(fn: (s: string) => string, payload: unknown): T {
-  let s = false;
-  const out = JSON.parse(fn(JSON.stringify(payload, (_k, v) =>
-    typeof v === "string" ? (({ text, shielded }) => { if (shielded) s = true; return text; })(shieldLoneSurrogatesInString(v)) : v))) as T;
-  return s ? unshieldLoneSurrogatesInValue(out) : out;
+  const { json, shielded } = shieldJson(payload);
+  return unshieldValue(JSON.parse(fn(json)) as T, shielded);
 }
 
 export interface PageSessionPrincipal {
