@@ -283,11 +283,8 @@ async fn run_auto_update(preset: &'static AgentPreset) -> ActionReport {
     let Some(management) = preset.management.as_ref() else {
         return empty_report("skip", 0, Some("no management metadata".into()));
     };
-    let toggleable = !management.auto_update.controls.is_empty()
-        || (matches!(
-            management.auto_update.behavior,
-            AutoUpdateBehavior::Notify | AutoUpdateBehavior::Manual | AutoUpdateBehavior::Unknown
-        ) && management.update.current().is_some());
+    let toggleable = management.auto_update.behavior != AutoUpdateBehavior::Unsupported
+        && (!management.auto_update.controls.is_empty() || management.update.current().is_some());
     if !toggleable {
         return empty_report("skip", 0, Some("no controllable auto_update switch".into()));
     }
