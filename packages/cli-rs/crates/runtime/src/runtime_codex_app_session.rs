@@ -710,13 +710,28 @@ impl AgentRuntimeStateTracker {
 
     fn begin_initial_turn(&self, channel_id: Option<&str>) -> AgentRuntimeTurnGuard {
         let source = env_initial_message_source(channel_id);
+        let initial_prompt = xmatrix_cli_core::run_env::var("XMATRIX_INITIAL_MESSAGE").ok();
+        let is_human = initial_prompt.as_deref().is_some_and(|prompt| {
+            crate::runtime_first_doc_gate::initial_message_is_human(
+                prompt,
+                source.as_ref().map(|s| s.message_id.as_str()),
+            )
+        });
         if let Some(source) = source {
-            self.begin_message_turn(
+            let guard = self.begin_message_turn(
                 channel_id,
                 Some(&source.message_id),
                 1,
                 vec![source.clone()],
-            )
+            );
+            crate::runtime_live_output::set_default_reply_anchor(
+                channel_id,
+                Some(crate::runtime_live_output::ReplyAnchor::Under(
+                    &source.message_id,
+                )),
+            );
+            crate::runtime_live_output::set_human_turn(channel_id, is_human);
+            guard
         } else {
             self.begin_turn(channel_id, None)
         }
@@ -1260,6 +1275,9 @@ impl CodexAppSession {
                 if let Some(agent) = agent {
                     apply_codex_app_agent_env(command, agent);
                 }
+                if let Some(gate_path) = crate::runtime_first_doc_gate::ensure_process_gate_path() {
+                    command.env(crate::runtime_first_doc_gate::FIRST_DOC_GATE_ENV, gate_path);
+                }
             },
         )?;
         let stdin = server.take_stdin()?;
@@ -1299,6 +1317,9 @@ impl CodexAppSession {
                 command.stderr(Stdio::piped());
                 if let Some(agent) = agent {
                     apply_codex_app_agent_env(command, agent);
+                }
+                if let Some(gate_path) = crate::runtime_first_doc_gate::ensure_process_gate_path() {
+                    command.env(crate::runtime_first_doc_gate::FIRST_DOC_GATE_ENV, gate_path);
                 }
             },
         )?;

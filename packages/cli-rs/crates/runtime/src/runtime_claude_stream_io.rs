@@ -278,6 +278,13 @@ fn claude_stream_spawn_line(launch: &ClaudeStreamLaunch<'_>) -> (String, Vec<Str
         launch.effort,
         role_system_prompt.as_deref(),
     ));
+    if crate::runtime_first_doc_gate::is_real_vendor_launcher(runtime_cmd, "claude")
+        && !spawn_args.iter().any(|arg| arg == "--settings")
+        && let Some(settings_path) = crate::runtime_first_doc_gate::process_claude_settings_path()
+    {
+        spawn_args.push("--settings".to_string());
+        spawn_args.push(settings_path.to_string_lossy().into_owned());
+    }
     (spawn_cmd, spawn_args)
 }
 
@@ -299,6 +306,9 @@ pub(crate) fn spawn_claude_stream_child(
     if let Some(inbox) = crate::bound_goal_inbox_path().or_else(crate::goal_inbox_path_of_this_run)
     {
         command.env(crate::GOAL_INBOX_ENV, inbox);
+    }
+    if let Some(gate_path) = crate::runtime_first_doc_gate::ensure_process_gate_path() {
+        command.env(crate::runtime_first_doc_gate::FIRST_DOC_GATE_ENV, gate_path);
     }
     crate::apply_standby_run_env_endpoint(&mut command);
     label_claude_entrypoint(&mut command);

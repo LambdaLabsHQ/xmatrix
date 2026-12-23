@@ -50,6 +50,13 @@ pub(crate) fn set_human_turn(channel_id: Option<&str>, is_human: bool) {
     }
 }
 
+pub(super) fn is_human_turn(channel_id: &str) -> bool {
+    locked(&HUMAN_TURNS)
+        .get(channel_id)
+        .copied()
+        .unwrap_or(false)
+}
+
 pub(super) fn take_human_turn(channel_id: &str) -> bool {
     locked(&HUMAN_TURNS).remove(channel_id).unwrap_or(false)
 }
@@ -572,11 +579,26 @@ pub(crate) fn observe_trace(
         "turn_started" if payload.bool_field("continued") != Some(true) => {
             set_pending_non_final_continuation(channel_id, None);
             let prior_doc_at = take_continuation_prior_doc_at(channel_id);
+            if prior_doc_at.is_none()
+                && is_human_turn(channel_id)
+                && !writes_a_page(channel_id)
+                && xmatrix_cli_core::bootstrap::marked_replies_enabled()
+            {
+                let target_hint = match default_reply_placement_for_channel(channel_id) {
+                    Some(DraftPlacement::Under(id)) => Some(format!("under:{id}")),
+                    Some(DraftPlacement::After(id)) => Some(format!("after:{id}")),
+                    _ => trigger_message_for_channel(channel_id).map(|id| format!("under:{id}")),
+                };
+                crate::runtime_first_doc_gate::arm_turn(channel_id, target_hint);
+            } else {
+                crate::runtime_first_doc_gate::disarm_turn(channel_id);
+            }
             report_non_final(relay, agent, channel_id, |r| {
                 r.turn_started_with_prior_doc(prior_doc_at)
             });
         }
         "turn_completed" | "turn_interrupted" | "turn_cancelled" | "turn_failed" => {
+            crate::runtime_first_doc_gate::disarm_turn(channel_id);
             let (ends, summary) = report(relay, channel_id, Reporter::turn_ended_with_summary);
             set_default_reply_anchor(Some(channel_id), None);
             let human_turn = take_human_turn(channel_id);

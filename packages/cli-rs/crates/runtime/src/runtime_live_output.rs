@@ -1535,6 +1535,7 @@ impl Reporter {
                                 is_prose_doc,
                                 yields_turn,
                             );
+                            crate::runtime_first_doc_gate::unlock_turn(&self.channel_id);
                         }
                         ends.push(end);
                     }
@@ -1546,6 +1547,7 @@ impl Reporter {
                         false,
                         control.yields_turn(),
                     );
+                    crate::runtime_first_doc_gate::unlock_turn(&self.channel_id);
                     self.ensure_work_span();
                     ends.push(ReplyEnd::Closed(
                         self.unplaced_closed(String::new(), Some(control)),
