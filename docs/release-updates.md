@@ -1,5 +1,11 @@
 # Release Updates
 
+## Unreleased — Keep OpenCode launches moving when Linux runs out of inotify instances
+
+OpenCode ACP can time out before its first turn on busy Linux hosts. The CLI now checks for an available inotify instance before launch. On `EMFILE`, it disables file watching for that child only. Explicit watcher settings still take precedence. Each new launch checks again.
+
+Ship beta CLI. Verify OpenCode session creation with and without inotify capacity and check that an explicit watcher setting survives. No migration is needed. Recover with a CI-validated CLI revert.
+
 ## Unreleased — Highlight Flow summons immediately on Enter
 
 Flow now highlights a confirmed Agent summon even while the document connects or an earlier save is pending. A second Enter adds a line without repeating the summon. A rejected edit keeps the text available for correction.
