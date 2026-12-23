@@ -15672,21 +15672,21 @@ function _M0FP37xmatrix12scripts__mbt20ci__and__gates__core32uifc__solve__ifc__d
   const fn_file = _env._21;
   const _cur_file = _env._20;
   const fn_invokes_wc = _env._19;
-  const activated_file_set = _env._18;
-  const _env$2 = _env._17;
+  const _env$2 = _env._18;
+  const activated_file_set = _env._17;
   const assigned_fns = _env._16;
-  const _env$3 = _env._15;
-  const fn_param_obj_bindings = _env._14;
-  const fn_param_names = _env._13;
+  const fn_param_obj_bindings = _env._15;
+  const fn_param_names = _env._14;
+  const _env$3 = _env._13;
   const fn_params = _env._12;
   const use_demand = _env._11;
   const changed = _env._10;
   const _env$4 = _env._9;
   const write_cap_syms = _env._8;
-  const _env$5 = _env._7;
-  const _env$6 = _env._6;
-  const setter_to_getter = _env._5;
-  const write_cap_returns = _env._4;
+  const setter_to_getter = _env._7;
+  const _env$5 = _env._6;
+  const write_cap_returns = _env._5;
+  const _env$6 = _env._4;
   const target_set = _env._3;
   const tainted_returns = _env._2;
   const fn_exports = _env._1;
@@ -15731,7 +15731,7 @@ function _M0FP37xmatrix12scripts__mbt20ci__and__gates__core32uifc__solve__ifc__d
                   } else {
                     const _Some$3 = _bind$6;
                     const _c = _Some$3;
-                    const ct = _M0FP37xmatrix12scripts__mbt20ci__and__gates__core32uifc__solve__ifc__dataflow__jsonN11expr__taintS7009(_env$2, _c, 0);
+                    const ct = _M0FP37xmatrix12scripts__mbt20ci__and__gates__core32uifc__solve__ifc__dataflow__jsonN11expr__taintS7009(_env$4, _c, 0);
                     if (ct.length > 0) {
                       seq_pc = ct;
                     }
@@ -15785,7 +15785,7 @@ function _M0FP37xmatrix12scripts__mbt20ci__and__gates__core32uifc__solve__ifc__d
           }
         }
       }
-      const t = pc_taint.length > 0 ? pc_taint : _M0FP37xmatrix12scripts__mbt20ci__and__gates__core32uifc__solve__ifc__dataflow__jsonN11expr__taintS7009(_env$2, _init_e, 0);
+      const t = pc_taint.length > 0 ? pc_taint : _M0FP37xmatrix12scripts__mbt20ci__and__gates__core32uifc__solve__ifc__dataflow__jsonN11expr__taintS7009(_env$4, _init_e, 0);
       if (t.length > 0) {
         const _bind$4 = syms.len;
         const _bind$5 = syms.buf;
@@ -15794,7 +15794,7 @@ function _M0FP37xmatrix12scripts__mbt20ci__and__gates__core32uifc__solve__ifc__d
           const _ = _tmp;
           if (_ < _bind$4) {
             const sym = _bind$5[_];
-            if (_M0FP37xmatrix12scripts__mbt20ci__and__gates__core32uifc__solve__ifc__dataflow__jsonN9mark__symS7002(_env$6, _cur_file, sym, t)) {
+            if (_M0FP37xmatrix12scripts__mbt20ci__and__gates__core32uifc__solve__ifc__dataflow__jsonN9mark__symS7002(_env$2, _cur_file, sym, t)) {
               changed.val = true;
             }
             _tmp = _ + 1 | 0;
@@ -15879,7 +15879,7 @@ function _M0FP37xmatrix12scripts__mbt20ci__and__gates__core32uifc__solve__ifc__d
       }
       const var_sym = _M0FP37xmatrix12scripts__mbt20ci__and__gates__core13obj__get__int(m, "varSym", -1);
       if (var_sym >= 0) {
-        const _bind$4 = _M0FP37xmatrix12scripts__mbt20ci__and__gates__core32uifc__solve__ifc__dataflow__jsonN16resolve__calleesS7005(_env$4, _init_e, 0);
+        const _bind$4 = _M0FP37xmatrix12scripts__mbt20ci__and__gates__core32uifc__solve__ifc__dataflow__jsonN16resolve__calleesS7005(_env$3, _init_e, 0);
         const _bind$5 = _bind$4.len;
         const _bind$6 = _bind$4.buf;
         let _tmp = 0;
@@ -15933,8 +15933,8 @@ function _M0FP37xmatrix12scripts__mbt20ci__and__gates__core32uifc__solve__ifc__d
         } else {
           const _Some$2 = _bind$5;
           const _usi = _Some$2;
-          const ti = _M0FP37xmatrix12scripts__mbt20ci__and__gates__core32uifc__solve__ifc__dataflow__jsonN11expr__taintS7009(_env$2, _usi, 0);
-          if (ti.length > 0 && _M0FP37xmatrix12scripts__mbt20ci__and__gates__core32uifc__solve__ifc__dataflow__jsonN9mark__symS7002(_env$6, _cur_file, state_sym, ti)) {
+          const ti = _M0FP37xmatrix12scripts__mbt20ci__and__gates__core32uifc__solve__ifc__dataflow__jsonN11expr__taintS7009(_env$4, _usi, 0);
+          if (ti.length > 0 && _M0FP37xmatrix12scripts__mbt20ci__and__gates__core32uifc__solve__ifc__dataflow__jsonN9mark__symS7002(_env$2, _cur_file, state_sym, ti)) {
             changed.val = true;
           }
         }
@@ -15951,7 +15951,7 @@ function _M0FP37xmatrix12scripts__mbt20ci__and__gates__core32uifc__solve__ifc__d
       const _re = _Some;
       if (encl_fn >= 0) {
         if (!_M0MPB3Map8containsGisE(tainted_returns, encl_fn)) {
-          const t = pc_taint.length > 0 ? pc_taint : _M0FP37xmatrix12scripts__mbt20ci__and__gates__core32uifc__solve__ifc__dataflow__jsonN11expr__taintS7009(_env$2, _re, 0);
+          const t = pc_taint.length > 0 ? pc_taint : _M0FP37xmatrix12scripts__mbt20ci__and__gates__core32uifc__solve__ifc__dataflow__jsonN11expr__taintS7009(_env$4, _re, 0);
           if (t.length > 0) {
             _M0MPB3Map3setGisE(tainted_returns, encl_fn, t);
             changed.val = true;
@@ -15962,7 +15962,7 @@ function _M0FP37xmatrix12scripts__mbt20ci__and__gates__core32uifc__solve__ifc__d
               const _x = _Some$2;
               const _is_all = _x._0;
               const _names = _x._1;
-              _M0FP37xmatrix12scripts__mbt20ci__and__gates__core32uifc__solve__ifc__dataflow__jsonN23record__exported__taintS7001(_env$3, _cur_file, _is_all, _names);
+              _M0FP37xmatrix12scripts__mbt20ci__and__gates__core32uifc__solve__ifc__dataflow__jsonN23record__exported__taintS7001(_env$6, _cur_file, _is_all, _names);
             }
           }
         }
@@ -16000,7 +16000,7 @@ function _M0FP37xmatrix12scripts__mbt20ci__and__gates__core32uifc__solve__ifc__d
       } else {
         const _Some = c_node;
         const _c = _Some;
-        cond_t = _M0FP37xmatrix12scripts__mbt20ci__and__gates__core32uifc__solve__ifc__dataflow__jsonN11expr__taintS7009(_env$2, _c, 0);
+        cond_t = _M0FP37xmatrix12scripts__mbt20ci__and__gates__core32uifc__solve__ifc__dataflow__jsonN11expr__taintS7009(_env$4, _c, 0);
       }
     }
     if (c_node === undefined) {
@@ -16036,7 +16036,7 @@ function _M0FP37xmatrix12scripts__mbt20ci__and__gates__core32uifc__solve__ifc__d
       } else {
         const _Some = c_node;
         const _c = _Some;
-        cond_t = _M0FP37xmatrix12scripts__mbt20ci__and__gates__core32uifc__solve__ifc__dataflow__jsonN11expr__taintS7009(_env$2, _c, 0);
+        cond_t = _M0FP37xmatrix12scripts__mbt20ci__and__gates__core32uifc__solve__ifc__dataflow__jsonN11expr__taintS7009(_env$4, _c, 0);
       }
     }
     if (c_node === undefined) {
@@ -16089,7 +16089,7 @@ function _M0FP37xmatrix12scripts__mbt20ci__and__gates__core32uifc__solve__ifc__d
       } else {
         const _Some = c_node;
         const _c = _Some;
-        cond_t = _M0FP37xmatrix12scripts__mbt20ci__and__gates__core32uifc__solve__ifc__dataflow__jsonN11expr__taintS7009(_env$2, _c, 0);
+        cond_t = _M0FP37xmatrix12scripts__mbt20ci__and__gates__core32uifc__solve__ifc__dataflow__jsonN11expr__taintS7009(_env$4, _c, 0);
       }
     }
     if (c_node === undefined) {
@@ -16118,7 +16118,7 @@ function _M0FP37xmatrix12scripts__mbt20ci__and__gates__core32uifc__solve__ifc__d
               if (_bind$6.$tag === 1) {
                 const _Some$2 = _bind$6;
                 const _n = _Some$2._0;
-                if (_M0FP37xmatrix12scripts__mbt20ci__and__gates__core32uifc__solve__ifc__dataflow__jsonN9mark__symS7002(_env$6, _cur_file, _M0MPC16double6Double7to__int(_n), `${cond_t} -> loop item`)) {
+                if (_M0FP37xmatrix12scripts__mbt20ci__and__gates__core32uifc__solve__ifc__dataflow__jsonN9mark__symS7002(_env$2, _cur_file, _M0MPC16double6Double7to__int(_n), `${cond_t} -> loop item`)) {
                   changed.val = true;
                 }
               }
@@ -16164,7 +16164,7 @@ function _M0FP37xmatrix12scripts__mbt20ci__and__gates__core32uifc__solve__ifc__d
       const _Some = _bind$2;
       const _be = _Some;
       if (fid >= 0 && !_M0MPB3Map8containsGisE(tainted_returns, fid)) {
-        const t = pc_taint.length > 0 ? pc_taint : _M0FP37xmatrix12scripts__mbt20ci__and__gates__core32uifc__solve__ifc__dataflow__jsonN11expr__taintS7009(_env$2, _be, 0);
+        const t = pc_taint.length > 0 ? pc_taint : _M0FP37xmatrix12scripts__mbt20ci__and__gates__core32uifc__solve__ifc__dataflow__jsonN11expr__taintS7009(_env$4, _be, 0);
         if (t.length > 0) {
           _M0MPB3Map3setGisE(tainted_returns, fid, t);
           changed.val = true;
@@ -16175,7 +16175,7 @@ function _M0FP37xmatrix12scripts__mbt20ci__and__gates__core32uifc__solve__ifc__d
             const _x = _Some$2;
             const _is_all = _x._0;
             const _names = _x._1;
-            _M0FP37xmatrix12scripts__mbt20ci__and__gates__core32uifc__solve__ifc__dataflow__jsonN23record__exported__taintS7001(_env$3, _cur_file, _is_all, _names);
+            _M0FP37xmatrix12scripts__mbt20ci__and__gates__core32uifc__solve__ifc__dataflow__jsonN23record__exported__taintS7001(_env$6, _cur_file, _is_all, _names);
           }
         }
       }
@@ -16208,7 +16208,7 @@ function _M0FP37xmatrix12scripts__mbt20ci__and__gates__core32uifc__solve__ifc__d
       } else {
         const _Some = c_node;
         const _c = _Some;
-        cond_t = _M0FP37xmatrix12scripts__mbt20ci__and__gates__core32uifc__solve__ifc__dataflow__jsonN11expr__taintS7009(_env$2, _c, 0);
+        cond_t = _M0FP37xmatrix12scripts__mbt20ci__and__gates__core32uifc__solve__ifc__dataflow__jsonN11expr__taintS7009(_env$4, _c, 0);
       }
     }
     if (c_node === undefined) {
@@ -16246,7 +16246,7 @@ function _M0FP37xmatrix12scripts__mbt20ci__and__gates__core32uifc__solve__ifc__d
         } else {
           const _Some = _bind$2;
           const _l = _Some;
-          left_t = _M0FP37xmatrix12scripts__mbt20ci__and__gates__core32uifc__solve__ifc__dataflow__jsonN11expr__taintS7009(_env$2, _l, 0);
+          left_t = _M0FP37xmatrix12scripts__mbt20ci__and__gates__core32uifc__solve__ifc__dataflow__jsonN11expr__taintS7009(_env$4, _l, 0);
         }
       }
       const _bind$2 = _M0MPB3Map3getGsRPC14json4JsonE(m, "l");
@@ -16273,7 +16273,7 @@ function _M0FP37xmatrix12scripts__mbt20ci__and__gates__core32uifc__solve__ifc__d
       } else {
         const _Some = _bind$2;
         const _rhs = _Some;
-        const _bind$3 = _M0FP37xmatrix12scripts__mbt20ci__and__gates__core32uifc__solve__ifc__dataflow__jsonN16resolve__calleesS7005(_env$4, _rhs, 0);
+        const _bind$3 = _M0FP37xmatrix12scripts__mbt20ci__and__gates__core32uifc__solve__ifc__dataflow__jsonN16resolve__calleesS7005(_env$3, _rhs, 0);
         const _bind$4 = _bind$3.len;
         const _bind$5 = _bind$3.buf;
         let _tmp = 0;
@@ -16299,12 +16299,12 @@ function _M0FP37xmatrix12scripts__mbt20ci__and__gates__core32uifc__solve__ifc__d
             changed.val = true;
           }
         }
-        const t = pc_taint.length > 0 ? pc_taint : _M0FP37xmatrix12scripts__mbt20ci__and__gates__core32uifc__solve__ifc__dataflow__jsonN11expr__taintS7009(_env$2, _rhs, 0);
+        const t = pc_taint.length > 0 ? pc_taint : _M0FP37xmatrix12scripts__mbt20ci__and__gates__core32uifc__solve__ifc__dataflow__jsonN11expr__taintS7009(_env$4, _rhs, 0);
         if (t.length > 0) {
-          if (_M0FP37xmatrix12scripts__mbt20ci__and__gates__core32uifc__solve__ifc__dataflow__jsonN9mark__symS7002(_env$6, _cur_file, lhs_root_sym, t)) {
+          if (_M0FP37xmatrix12scripts__mbt20ci__and__gates__core32uifc__solve__ifc__dataflow__jsonN9mark__symS7002(_env$2, _cur_file, lhs_root_sym, t)) {
             changed.val = true;
           }
-          if (_M0FP37xmatrix12scripts__mbt20ci__and__gates__core32uifc__solve__ifc__dataflow__jsonN9mark__symS7002(_env$6, _cur_file, lhs_sym, t)) {
+          if (_M0FP37xmatrix12scripts__mbt20ci__and__gates__core32uifc__solve__ifc__dataflow__jsonN9mark__symS7002(_env$2, _cur_file, lhs_sym, t)) {
             changed.val = true;
           }
         }
@@ -16471,7 +16471,7 @@ function _M0FP37xmatrix12scripts__mbt20ci__and__gates__core32uifc__solve__ifc__d
           changed.val = true;
         }
       }
-      const callee_fns = _M0FP37xmatrix12scripts__mbt20ci__and__gates__core32uifc__solve__ifc__dataflow__jsonN16resolve__calleesS7005(_env$4, _callee, 0);
+      const callee_fns = _M0FP37xmatrix12scripts__mbt20ci__and__gates__core32uifc__solve__ifc__dataflow__jsonN16resolve__calleesS7005(_env$3, _callee, 0);
       const _bind$3 = callee_fns.len;
       const _bind$4 = callee_fns.buf;
       let _tmp = 0;
@@ -16538,7 +16538,7 @@ function _M0FP37xmatrix12scripts__mbt20ci__and__gates__core32uifc__solve__ifc__d
                     const _ = _tmp$3;
                     if (_ < _bind$8) {
                       const a = _bind$9[_];
-                      if (_M0FP37xmatrix12scripts__mbt20ci__and__gates__core32uifc__solve__ifc__dataflow__jsonN11expr__taintS7009(_env$2, a, 0).length > 0) {
+                      if (_M0FP37xmatrix12scripts__mbt20ci__and__gates__core32uifc__solve__ifc__dataflow__jsonN11expr__taintS7009(_env$4, a, 0).length > 0) {
                         has_t = true;
                         break;
                       }
@@ -16557,7 +16557,7 @@ function _M0FP37xmatrix12scripts__mbt20ci__and__gates__core32uifc__solve__ifc__d
                     const _x = _Some$2;
                     const _is_all = _x._0;
                     const _names = _x._1;
-                    _M0FP37xmatrix12scripts__mbt20ci__and__gates__core32uifc__solve__ifc__dataflow__jsonN23record__exported__taintS7001(_env$3, _cur_file, _is_all, _names);
+                    _M0FP37xmatrix12scripts__mbt20ci__and__gates__core32uifc__solve__ifc__dataflow__jsonN23record__exported__taintS7001(_env$6, _cur_file, _is_all, _names);
                   }
                 }
               }
@@ -16583,9 +16583,9 @@ function _M0FP37xmatrix12scripts__mbt20ci__and__gates__core32uifc__solve__ifc__d
                 if (0 >= args.len) {
                   $panic();
                 }
-                tv = _M0FP37xmatrix12scripts__mbt20ci__and__gates__core32uifc__solve__ifc__dataflow__jsonN11expr__taintS7009(_env$2, args.buf[0], 0);
+                tv = _M0FP37xmatrix12scripts__mbt20ci__and__gates__core32uifc__solve__ifc__dataflow__jsonN11expr__taintS7009(_env$4, args.buf[0], 0);
               }
-              if (tv.length > 0 && _M0FP37xmatrix12scripts__mbt20ci__and__gates__core32uifc__solve__ifc__dataflow__jsonN9mark__symS7002(_env$6, _cur_file, _state_sym, `${tv} -> setState()`)) {
+              if (tv.length > 0 && _M0FP37xmatrix12scripts__mbt20ci__and__gates__core32uifc__solve__ifc__dataflow__jsonN9mark__symS7002(_env$2, _cur_file, _state_sym, `${tv} -> setState()`)) {
                 changed.val = true;
               }
             }
@@ -16621,8 +16621,8 @@ function _M0FP37xmatrix12scripts__mbt20ci__and__gates__core32uifc__solve__ifc__d
                 const _ = _tmp$2;
                 if (_ < _bind$6) {
                   const a = _bind$7[_];
-                  const ta = pc_taint.length > 0 ? pc_taint : _M0FP37xmatrix12scripts__mbt20ci__and__gates__core32uifc__solve__ifc__dataflow__jsonN11expr__taintS7009(_env$2, a, 0);
-                  if (ta.length > 0 && _M0FP37xmatrix12scripts__mbt20ci__and__gates__core32uifc__solve__ifc__dataflow__jsonN9mark__symS7002(_env$6, _cur_file, recv_sym, `${ta} -> .${meth}()`)) {
+                  const ta = pc_taint.length > 0 ? pc_taint : _M0FP37xmatrix12scripts__mbt20ci__and__gates__core32uifc__solve__ifc__dataflow__jsonN11expr__taintS7009(_env$4, a, 0);
+                  if (ta.length > 0 && _M0FP37xmatrix12scripts__mbt20ci__and__gates__core32uifc__solve__ifc__dataflow__jsonN9mark__symS7002(_env$2, _cur_file, recv_sym, `${ta} -> .${meth}()`)) {
                     changed.val = true;
                   }
                   _tmp$2 = _ + 1 | 0;
@@ -16641,13 +16641,13 @@ function _M0FP37xmatrix12scripts__mbt20ci__and__gates__core32uifc__solve__ifc__d
             } else {
               const _Some$2 = _bind$5;
               const _o = _Some$2;
-              recv_t = _M0FP37xmatrix12scripts__mbt20ci__and__gates__core32uifc__solve__ifc__dataflow__jsonN11expr__taintS7009(_env$2, _o, 0);
+              recv_t = _M0FP37xmatrix12scripts__mbt20ci__and__gates__core32uifc__solve__ifc__dataflow__jsonN11expr__taintS7009(_env$4, _o, 0);
             }
             if (recv_t.length > 0) {
               if (0 >= args.len) {
                 $panic();
               }
-              const _bind$6 = _M0FP37xmatrix12scripts__mbt20ci__and__gates__core32uifc__solve__ifc__dataflow__jsonN16resolve__calleesS7005(_env$4, args.buf[0], 0);
+              const _bind$6 = _M0FP37xmatrix12scripts__mbt20ci__and__gates__core32uifc__solve__ifc__dataflow__jsonN16resolve__calleesS7005(_env$3, args.buf[0], 0);
               const _bind$7 = _bind$6.len;
               const _bind$8 = _bind$6.buf;
               let _tmp$2 = 0;
@@ -16668,7 +16668,7 @@ function _M0FP37xmatrix12scripts__mbt20ci__and__gates__core32uifc__solve__ifc__d
                       const _$2 = _tmp$3;
                       if (_$2 < _bind$10) {
                         const sym = _bind$11[_$2];
-                        if (_M0FP37xmatrix12scripts__mbt20ci__and__gates__core32uifc__solve__ifc__dataflow__jsonN9mark__symS7002(_env$6, _cur_file, sym, `${recv_t} -> .${meth}()`)) {
+                        if (_M0FP37xmatrix12scripts__mbt20ci__and__gates__core32uifc__solve__ifc__dataflow__jsonN9mark__symS7002(_env$2, _cur_file, sym, `${recv_t} -> .${meth}()`)) {
                           changed.val = true;
                         }
                         _tmp$3 = _$2 + 1 | 0;
@@ -16729,7 +16729,7 @@ function _M0FP37xmatrix12scripts__mbt20ci__and__gates__core32uifc__solve__ifc__d
                         const _Some$4 = _bind$8;
                         const _prop_entries = _Some$4;
                         handled_obj = true;
-                        const spread_t = _M0FP37xmatrix12scripts__mbt20ci__and__gates__core14obj__get__bool(_am, "hasSpread", false) ? _M0FP37xmatrix12scripts__mbt20ci__and__gates__core32uifc__solve__ifc__dataflow__jsonN11expr__taintS7009(_env$2, arg, 0) : "";
+                        const spread_t = _M0FP37xmatrix12scripts__mbt20ci__and__gates__core14obj__get__bool(_am, "hasSpread", false) ? _M0FP37xmatrix12scripts__mbt20ci__and__gates__core32uifc__solve__ifc__dataflow__jsonN11expr__taintS7009(_env$4, arg, 0) : "";
                         let arg_props;
                         _L$2: {
                           _L$3: {
@@ -16779,7 +16779,7 @@ function _M0FP37xmatrix12scripts__mbt20ci__and__gates__core32uifc__solve__ifc__d
                                       } else {
                                         const _Some$6 = _bind$14;
                                         const _ae = _Some$6;
-                                        pt = _M0FP37xmatrix12scripts__mbt20ci__and__gates__core32uifc__solve__ifc__dataflow__jsonN11expr__taintS7009(_env$2, _ae, 0);
+                                        pt = _M0FP37xmatrix12scripts__mbt20ci__and__gates__core32uifc__solve__ifc__dataflow__jsonN11expr__taintS7009(_env$4, _ae, 0);
                                         break;
                                       }
                                     }
@@ -16799,7 +16799,7 @@ function _M0FP37xmatrix12scripts__mbt20ci__and__gates__core32uifc__solve__ifc__d
                                 const _$3 = _tmp$5;
                                 if (_$3 < _bind$11) {
                                   const sym = _bind$12[_$3];
-                                  if (_M0FP37xmatrix12scripts__mbt20ci__and__gates__core32uifc__solve__ifc__dataflow__jsonN9mark__symS7002(_env$6, _cur_file, sym, `${pt} -> param '${_pkey}'`)) {
+                                  if (_M0FP37xmatrix12scripts__mbt20ci__and__gates__core32uifc__solve__ifc__dataflow__jsonN9mark__symS7002(_env$2, _cur_file, sym, `${pt} -> param '${_pkey}'`)) {
                                     changed.val = true;
                                   }
                                   _tmp$5 = _$3 + 1 | 0;
@@ -16820,7 +16820,7 @@ function _M0FP37xmatrix12scripts__mbt20ci__and__gates__core32uifc__solve__ifc__d
                   }
                 }
                 if (!handled_obj) {
-                  const t = pc_taint.length > 0 ? pc_taint : _M0FP37xmatrix12scripts__mbt20ci__and__gates__core32uifc__solve__ifc__dataflow__jsonN11expr__taintS7009(_env$2, arg, 0);
+                  const t = pc_taint.length > 0 ? pc_taint : _M0FP37xmatrix12scripts__mbt20ci__and__gates__core32uifc__solve__ifc__dataflow__jsonN11expr__taintS7009(_env$4, arg, 0);
                   if (t.length > 0) {
                     let pname;
                     if (idx < pnames.len) {
@@ -16842,7 +16842,7 @@ function _M0FP37xmatrix12scripts__mbt20ci__and__gates__core32uifc__solve__ifc__d
                       const _$2 = _tmp$4;
                       if (_$2 < _bind$9) {
                         const sym = _bind$10[_$2];
-                        if (_M0FP37xmatrix12scripts__mbt20ci__and__gates__core32uifc__solve__ifc__dataflow__jsonN9mark__symS7002(_env$6, _cur_file, sym, `${t} -> param '${pname}'`)) {
+                        if (_M0FP37xmatrix12scripts__mbt20ci__and__gates__core32uifc__solve__ifc__dataflow__jsonN9mark__symS7002(_env$2, _cur_file, sym, `${t} -> param '${pname}'`)) {
                           changed.val = true;
                         }
                         _tmp$4 = _$2 + 1 | 0;
@@ -16882,7 +16882,7 @@ function _M0FP37xmatrix12scripts__mbt20ci__and__gates__core32uifc__solve__ifc__d
                   }
                 }
               }
-              const cb_fns = _M0FP37xmatrix12scripts__mbt20ci__and__gates__core32uifc__solve__ifc__dataflow__jsonN16resolve__calleesS7005(_env$4, arg, 0);
+              const cb_fns = _M0FP37xmatrix12scripts__mbt20ci__and__gates__core32uifc__solve__ifc__dataflow__jsonN16resolve__calleesS7005(_env$3, arg, 0);
               let _tmp$4;
               if (cb_fns.len > 0) {
                 if (idx < 0 || idx >= psyms.len) {
@@ -16917,7 +16917,7 @@ function _M0FP37xmatrix12scripts__mbt20ci__and__gates__core32uifc__solve__ifc__d
                           if (cidx < 0 || cidx >= _bind$10.len) {
                             $panic();
                           }
-                          const ct = _M0FP37xmatrix12scripts__mbt20ci__and__gates__core32uifc__solve__ifc__dataflow__jsonN11expr__taintS7009(_env$2, _bind$10.buf[cidx], 0);
+                          const ct = _M0FP37xmatrix12scripts__mbt20ci__and__gates__core32uifc__solve__ifc__dataflow__jsonN11expr__taintS7009(_env$4, _bind$10.buf[cidx], 0);
                           if (ct.length > 0) {
                             const _bind$11 = cb_fns.len;
                             const _bind$12 = cb_fns.buf;
@@ -16939,7 +16939,7 @@ function _M0FP37xmatrix12scripts__mbt20ci__and__gates__core32uifc__solve__ifc__d
                                     const _$4 = _tmp$8;
                                     if (_$4 < _bind$14) {
                                       const sym = _bind$15[_$4];
-                                      if (_M0FP37xmatrix12scripts__mbt20ci__and__gates__core32uifc__solve__ifc__dataflow__jsonN9mark__symS7002(_env$6, _cur_file, sym, `${ct} -> callback`)) {
+                                      if (_M0FP37xmatrix12scripts__mbt20ci__and__gates__core32uifc__solve__ifc__dataflow__jsonN9mark__symS7002(_env$2, _cur_file, sym, `${ct} -> callback`)) {
                                         changed.val = true;
                                       }
                                       _tmp$8 = _$4 + 1 | 0;
@@ -17013,11 +17013,11 @@ function _M0FP37xmatrix12scripts__mbt20ci__and__gates__core32uifc__solve__ifc__d
   _M0MPC15array5Array4pushGRP37xmatrix12scripts__mbt20ci__and__gates__core7IfcSinkE(violations, _M0FP37xmatrix12scripts__mbt20ci__and__gates__core21uifc__make__violation(code, file, line, msg));
 }
 function _M0FP37xmatrix12scripts__mbt20ci__and__gates__core32uifc__solve__ifc__dataflow__jsonN11check__nodeS7012(_env, expr, pc_taint) {
-  const _env$2 = _env._7;
-  const fn_invokes_wc = _env._6;
-  const _cur_file = _env._5;
-  const _env$3 = _env._4;
-  const fn_param_to_sink = _env._3;
+  const fn_invokes_wc = _env._7;
+  const _cur_file = _env._6;
+  const _env$2 = _env._5;
+  const fn_param_to_sink = _env._4;
+  const _env$3 = _env._3;
   const fn_name_map = _env._2;
   const _env$4 = _env._1;
   const _env$5 = _env._0;
@@ -17061,7 +17061,7 @@ function _M0FP37xmatrix12scripts__mbt20ci__and__gates__core32uifc__solve__ifc__d
                   } else {
                     const _Some$3 = _bind$6;
                     const _c = _Some$3;
-                    const ct = _M0FP37xmatrix12scripts__mbt20ci__and__gates__core32uifc__solve__ifc__dataflow__jsonN11expr__taintS7009(_env$3, _c, 0);
+                    const ct = _M0FP37xmatrix12scripts__mbt20ci__and__gates__core32uifc__solve__ifc__dataflow__jsonN11expr__taintS7009(_env$4, _c, 0);
                     if (ct.length > 0) {
                       seq_pc = ct;
                     }
@@ -17116,7 +17116,7 @@ function _M0FP37xmatrix12scripts__mbt20ci__and__gates__core32uifc__solve__ifc__d
               } else {
                 const _Some = c_node;
                 const _c = _Some;
-                cond_t = _M0FP37xmatrix12scripts__mbt20ci__and__gates__core32uifc__solve__ifc__dataflow__jsonN11expr__taintS7009(_env$3, _c, 0);
+                cond_t = _M0FP37xmatrix12scripts__mbt20ci__and__gates__core32uifc__solve__ifc__dataflow__jsonN11expr__taintS7009(_env$4, _c, 0);
               }
             }
             if (c_node === undefined) {
@@ -17151,7 +17151,7 @@ function _M0FP37xmatrix12scripts__mbt20ci__and__gates__core32uifc__solve__ifc__d
                 } else {
                   const _Some = c_node;
                   const _c = _Some;
-                  cond_t = _M0FP37xmatrix12scripts__mbt20ci__and__gates__core32uifc__solve__ifc__dataflow__jsonN11expr__taintS7009(_env$3, _c, 0);
+                  cond_t = _M0FP37xmatrix12scripts__mbt20ci__and__gates__core32uifc__solve__ifc__dataflow__jsonN11expr__taintS7009(_env$4, _c, 0);
                 }
               }
               if (c_node === undefined) {
@@ -17203,7 +17203,7 @@ function _M0FP37xmatrix12scripts__mbt20ci__and__gates__core32uifc__solve__ifc__d
                   } else {
                     const _Some = c_node;
                     const _c = _Some;
-                    cond_t = _M0FP37xmatrix12scripts__mbt20ci__and__gates__core32uifc__solve__ifc__dataflow__jsonN11expr__taintS7009(_env$3, _c, 0);
+                    cond_t = _M0FP37xmatrix12scripts__mbt20ci__and__gates__core32uifc__solve__ifc__dataflow__jsonN11expr__taintS7009(_env$4, _c, 0);
                   }
                 }
                 if (c_node === undefined) {
@@ -17261,7 +17261,7 @@ function _M0FP37xmatrix12scripts__mbt20ci__and__gates__core32uifc__solve__ifc__d
       } else {
         const _Some = c_node;
         const _c = _Some;
-        cond_t = _M0FP37xmatrix12scripts__mbt20ci__and__gates__core32uifc__solve__ifc__dataflow__jsonN11expr__taintS7009(_env$3, _c, 0);
+        cond_t = _M0FP37xmatrix12scripts__mbt20ci__and__gates__core32uifc__solve__ifc__dataflow__jsonN11expr__taintS7009(_env$4, _c, 0);
       }
     }
     if (c_node === undefined) {
@@ -17299,7 +17299,7 @@ function _M0FP37xmatrix12scripts__mbt20ci__and__gates__core32uifc__solve__ifc__d
         } else {
           const _Some = _bind$2;
           const _l = _Some;
-          left_t = _M0FP37xmatrix12scripts__mbt20ci__and__gates__core32uifc__solve__ifc__dataflow__jsonN11expr__taintS7009(_env$3, _l, 0);
+          left_t = _M0FP37xmatrix12scripts__mbt20ci__and__gates__core32uifc__solve__ifc__dataflow__jsonN11expr__taintS7009(_env$4, _l, 0);
         }
       }
       const _bind$2 = _M0MPB3Map3getGsRPC14json4JsonE(m, "l");
@@ -17466,7 +17466,7 @@ function _M0FP37xmatrix12scripts__mbt20ci__and__gates__core32uifc__solve__ifc__d
       const _Some = _bind$2;
       const _callee = _Some;
       const direct_cap = _M0FP37xmatrix12scripts__mbt20ci__and__gates__core32uifc__solve__ifc__dataflow__jsonN16is__callable__wcS7007(_env$5, _callee, 0);
-      const callee_fns = _M0FP37xmatrix12scripts__mbt20ci__and__gates__core32uifc__solve__ifc__dataflow__jsonN16resolve__calleesS7005(_env$4, _callee, 0);
+      const callee_fns = _M0FP37xmatrix12scripts__mbt20ci__and__gates__core32uifc__solve__ifc__dataflow__jsonN16resolve__calleesS7005(_env$3, _callee, 0);
       let indirect_cap = "";
       const _bind$3 = callee_fns.len;
       const _bind$4 = callee_fns.buf;
@@ -17492,7 +17492,7 @@ function _M0FP37xmatrix12scripts__mbt20ci__and__gates__core32uifc__solve__ifc__d
         }
       }
       const effective_cap = direct_cap.length > 0 ? direct_cap : indirect_cap;
-      const callee_t = _M0FP37xmatrix12scripts__mbt20ci__and__gates__core32uifc__solve__ifc__dataflow__jsonN11expr__taintS7009(_env$3, _callee, 0);
+      const callee_t = _M0FP37xmatrix12scripts__mbt20ci__and__gates__core32uifc__solve__ifc__dataflow__jsonN11expr__taintS7009(_env$4, _callee, 0);
       if (effective_cap.length > 0 && callee_t.length > 0) {
         _M0FP37xmatrix12scripts__mbt20ci__and__gates__core32uifc__solve__ifc__dataflow__jsonN6add__vS7011(_env$2, "IMPLICIT_REVERSE_FLOW", _cur_file, line, `Downstream tainted expression (${callee_t}) selects write-capable callee '${effective_cap}'`);
       }
@@ -17503,11 +17503,11 @@ function _M0FP37xmatrix12scripts__mbt20ci__and__gates__core32uifc__solve__ifc__d
         const _ = _tmp$2;
         if (_ < _bind$5) {
           const a = _bind$6[_];
-          const at = _M0FP37xmatrix12scripts__mbt20ci__and__gates__core32uifc__solve__ifc__dataflow__jsonN11expr__taintS7009(_env$3, a, 0);
+          const at = _M0FP37xmatrix12scripts__mbt20ci__and__gates__core32uifc__solve__ifc__dataflow__jsonN11expr__taintS7009(_env$4, a, 0);
           if (at.length > 0) {
             let acap = _M0FP37xmatrix12scripts__mbt20ci__and__gates__core32uifc__solve__ifc__dataflow__jsonN16is__callable__wcS7007(_env$5, a, 0);
             if (acap.length === 0) {
-              const _bind$7 = _M0FP37xmatrix12scripts__mbt20ci__and__gates__core32uifc__solve__ifc__dataflow__jsonN16resolve__calleesS7005(_env$4, a, 0);
+              const _bind$7 = _M0FP37xmatrix12scripts__mbt20ci__and__gates__core32uifc__solve__ifc__dataflow__jsonN16resolve__calleesS7005(_env$3, a, 0);
               const _bind$8 = _bind$7.len;
               const _bind$9 = _bind$7.buf;
               let _tmp$3 = 0;
@@ -17553,7 +17553,7 @@ function _M0FP37xmatrix12scripts__mbt20ci__and__gates__core32uifc__solve__ifc__d
           const _ = _tmp$3;
           if (_ < _bind$7) {
             const a = _bind$8[_];
-            const at = _M0FP37xmatrix12scripts__mbt20ci__and__gates__core32uifc__solve__ifc__dataflow__jsonN11expr__taintS7009(_env$3, a, 0);
+            const at = _M0FP37xmatrix12scripts__mbt20ci__and__gates__core32uifc__solve__ifc__dataflow__jsonN11expr__taintS7009(_env$4, a, 0);
             if (at.length > 0) {
               _M0FP37xmatrix12scripts__mbt20ci__and__gates__core32uifc__solve__ifc__dataflow__jsonN6add__vS7011(_env$2, "EXPLICIT_REVERSE_FLOW", _cur_file, line, `Downstream tainted value (${at}) flows into write capability '${direct_cap}'`);
             }
@@ -17590,7 +17590,7 @@ function _M0FP37xmatrix12scripts__mbt20ci__and__gates__core32uifc__solve__ifc__d
                     if (_pidx < 0 || _pidx >= args.len) {
                       $panic();
                     }
-                    const at = _M0FP37xmatrix12scripts__mbt20ci__and__gates__core32uifc__solve__ifc__dataflow__jsonN11expr__taintS7009(_env$3, args.buf[_pidx], 0);
+                    const at = _M0FP37xmatrix12scripts__mbt20ci__and__gates__core32uifc__solve__ifc__dataflow__jsonN11expr__taintS7009(_env$4, args.buf[_pidx], 0);
                     if (at.length > 0) {
                       const fname = _M0MPC16option6Option10unwrap__orGUiiiEE(_M0MPB3Map3getGisE(fn_name_map, fid), "<fn>");
                       _M0FP37xmatrix12scripts__mbt20ci__and__gates__core32uifc__solve__ifc__dataflow__jsonN6add__vS7011(_env$2, "EXPLICIT_REVERSE_FLOW", _cur_file, line, `Downstream tainted value (${at}) flows via '${fname}' into write capability '${_cap_lbl}'`);
@@ -18470,7 +18470,7 @@ function _M0FP37xmatrix12scripts__mbt20ci__and__gates__core32uifc__solve__ifc__d
           const fpair = _bind$37[_];
           const _cur_file = fpair._0;
           const _file_body = fpair._1;
-          const _env$6 = { _0: fn_param_cb_calls, _1: fn_exports, _2: tainted_returns, _3: target_set, _4: write_cap_returns, _5: setter_to_getter, _6: _env$2, _7: _env$4, _8: write_cap_syms, _9: _env$3, _10: changed, _11: use_demand, _12: fn_params, _13: fn_param_names, _14: fn_param_obj_bindings, _15: _env, _16: assigned_fns, _17: _env$5, _18: activated_file_set, _19: fn_invokes_wc, _20: _cur_file, _21: fn_file, _22: newly_activated_files };
+          const _env$6 = { _0: fn_param_cb_calls, _1: fn_exports, _2: tainted_returns, _3: target_set, _4: _env, _5: write_cap_returns, _6: _env$4, _7: setter_to_getter, _8: write_cap_syms, _9: _env$5, _10: changed, _11: use_demand, _12: fn_params, _13: _env$3, _14: fn_param_names, _15: fn_param_obj_bindings, _16: assigned_fns, _17: activated_file_set, _18: _env$2, _19: fn_invokes_wc, _20: _cur_file, _21: fn_file, _22: newly_activated_files };
           _M0FP37xmatrix12scripts__mbt20ci__and__gates__core32uifc__solve__ifc__dataflow__jsonN10prop__nodeS7010(_env$6, _file_body, "", -1);
           _tmp$3 = _ + 1 | 0;
           continue;
@@ -18512,7 +18512,7 @@ function _M0FP37xmatrix12scripts__mbt20ci__and__gates__core32uifc__solve__ifc__d
         if (_M0IP016_24default__implPB2Eq10not__equalGObE(_M0MPB3Map3getGsbE(target_set, _cur_file), _M0FP37xmatrix12scripts__mbt20ci__and__gates__core32uifc__solve__ifc__dataflow__jsonN6constrS7017)) {
           break _L$2;
         }
-        const _env$7 = { _0: _env$4, _1: _env$3, _2: fn_name_map, _3: fn_param_to_sink, _4: _env$5, _5: _cur_file, _6: fn_invokes_wc, _7: _env$6 };
+        const _env$7 = { _0: _env$4, _1: _env$5, _2: fn_name_map, _3: _env$3, _4: fn_param_to_sink, _5: _env$6, _6: _cur_file, _7: fn_invokes_wc };
         _M0FP37xmatrix12scripts__mbt20ci__and__gates__core32uifc__solve__ifc__dataflow__jsonN11check__nodeS7012(_env$7, _file_body, "");
         break _L$2;
       }
@@ -34233,6 +34233,9 @@ function _M0FP37xmatrix12scripts__mbt20ci__and__gates__core28ci__build__stage__p
             const _tmp$31 = new _M0TPB5ArrayGsE(["scripts/app-store-connect-openapi.mjs", "--check"], 2);
             const _bind$39 = [];
             _M0MPC15array5Array4pushGRP37xmatrix12scripts__mbt20ci__and__gates__core7IfcSinkE(dup_steps, _M0FP37xmatrix12scripts__mbt20ci__and__gates__core14ci__make__step("Check pinned Apple API types and operation catalog", node_exec, _tmp$31, "", _M0MPB3Map3MapGsRPC14json4JsonE(new _M0TPB9ArrayViewGUsRPC14json4JsonEE(_bind$39, 0, 0), undefined), "", node_parallel_group, "static-guards-b"));
+            const _tmp$32 = new _M0TPB5ArrayGsE(["scripts/x-ads-spec.mjs", "--check"], 2);
+            const _bind$40 = [];
+            _M0MPC15array5Array4pushGRP37xmatrix12scripts__mbt20ci__and__gates__core7IfcSinkE(dup_steps, _M0FP37xmatrix12scripts__mbt20ci__and__gates__core14ci__make__step("Check pinned X Ads API v12 operation catalog", node_exec, _tmp$32, "", _M0MPB3Map3MapGsRPC14json4JsonE(new _M0TPB9ArrayViewGUsRPC14json4JsonEE(_bind$40, 0, 0), undefined), "", node_parallel_group, "static-guards-b"));
           }
         }
       }

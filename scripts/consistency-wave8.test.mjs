@@ -23,6 +23,7 @@ test("Wave 8 D8-F01: every root check:* and *:check script runs in CI", () => {
     "version:check": () => ciSrc.includes("scripts/version.mjs"),
     "asc:check": () => ciSrc.includes("scripts/app-store-connect-openapi.mjs"),
     "play:check": () => ciSrc.includes("scripts/google-play-discovery.mjs"),
+    "xads:check": () => ciSrc.includes("scripts/x-ads-spec.mjs"),
     "moon:check": () => ciSrc.includes('"moon:check"'),
     "lint:check": () => ciSrc.includes("oxlint"),
     "check:formal-coverage": () => ciSrc.includes("scripts/formal-coverage.mjs"),
