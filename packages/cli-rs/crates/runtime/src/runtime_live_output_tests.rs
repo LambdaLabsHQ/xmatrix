@@ -506,6 +506,44 @@ fn cross_channel_edits_questions_status_placement_and_working_presence() {
         [ReplyEnd::Invalid { header, reason }] if header == "⟦doc⟧" && reason.contains("Missing required target")
     ));
 
+    // Nested valid `⟦doc ask …⟧` inside an open prose `⟦doc after:…⟧` closes the prose block
+    // cleanly before any bytes of the nested opener stream out, then emits the question card.
+    r.turn_started();
+    let nested_stream = "⟦doc after:m-61 final⟧退款表单已打开。\n\n⟦doc ask @Daniel header:\"哪张卡\"⟧请回复后 4 位。⟦/doc⟧\n⟦/doc⟧";
+    let mut nested_ends = Vec::new();
+    let mut streamed_text = String::new();
+    for ch in nested_stream.chars() {
+        let mut buf = [0u8; 4];
+        nested_ends.extend(r.text(ch.encode_utf8(&mut buf)));
+        for f in frames(&mut r) {
+            if let Some(append) = f.append {
+                streamed_text.push_str(&append);
+            }
+        }
+    }
+    assert!(
+        !streamed_text.contains("⟦doc"),
+        "nested opener leaked into live preview: {streamed_text:?}"
+    );
+    assert_eq!(nested_ends.len(), 2);
+    let ReplyEnd::Closed(prose) = &nested_ends[0] else {
+        panic!("expected closed prose reply, got {:?}", nested_ends[0]);
+    };
+    let ReplyEnd::Closed(question) = &nested_ends[1] else {
+        panic!("expected closed question card, got {:?}", nested_ends[1]);
+    };
+    assert_eq!(prose.after.as_deref(), Some("m-61"));
+    assert!(prose.final_reply);
+    assert_eq!(prose.body, "退款表单已打开。");
+    assert!(matches!(
+        question.control.as_deref(),
+        Some(MarkedControl::Question(q))
+            if q.verb == xmatrix_cli_channel::QuestionVerb::Ask
+                && q.who == "@Daniel"
+                && q.header.as_deref() == Some("哪张卡")
+    ));
+    assert_eq!(question.body, "请回复后 4 位。");
+
     // Placement parity across after / under / tail / default under / default after.
     for (open, default_p, exp_after, exp_under, exp_explicit) in [
         ("⟦say after:b-1⟧A", None, Some("b-1"), None, true),

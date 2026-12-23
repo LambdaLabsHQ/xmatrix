@@ -248,10 +248,29 @@ test("first-message summon reconciliation, fresh-ink read fanout, and raw say/do
   assert.deepEqual(channelAttentionUpdatedEvent({ actorUserId: "u1", channelId: "ch-1", readSequence: 12, freshInkReadState }).metadata?.freshInkReadState, freshInkReadState);
   assert.equal(channelMemberReadEvent({ actorUserId: "u1", subjectId: "user:u1", channelId: "ch-1", readSequence: 12 }).metadata?.freshInkReadState, undefined);
 
-  for (const leaked of ["⟦say⟧hello⟦/say⟧", "⟦say reply:m-1 final⟧done⟦/say⟧", "⟦doc edit:#1 final⟧updated⟦/doc⟧", "⟦doc agent stop:@claude:1⟧⟦/doc⟧", "⟦status⟧running⟦/status⟧"]) {
+  for (const leaked of [
+    "⟦say⟧hello⟦/say⟧",
+    "⟦say reply:m-1 final⟧done⟦/say⟧",
+    "⟦doc edit:#1 final⟧updated⟦/doc⟧",
+    "⟦doc agent stop:@claude:1⟧⟦/doc⟧",
+    "⟦status⟧running⟦/status⟧",
+    "Summary.\n\n⟦doc ask @Daniel header:\"这笔 $8 是哪张卡付的\"⟧请回复付款卡后 4 位。",
+    "⟦doc confirm @Daniel header:\"提交退款申请吗\"⟧继续？",
+    "⟦doc choose @Daniel header:\"接下来怎么走\"⟧\n你选一个：",
+    "⟦doc after:#61 final⟧orphaned opener",
+  ]) {
     assert.equal(containsRawSayMarker(leaked), true, leaked);
   }
-  for (const safe of ["Write `⟦say⟧ hello ⟦/say⟧`.", "Use ``⟦say reply:m-1⟧ ok ⟦/say⟧``.", "```text\n⟦doc append⟧hi⟦/doc⟧\n```", "~~~md\n⟦status⟧wait⟦/status⟧\n~~~", "Plain text"]) {
+  for (const safe of [
+    "Write `⟦say⟧ hello ⟦/say⟧`.",
+    "Use ``⟦say reply:m-1⟧ ok ⟦/say⟧``.",
+    "Explain `⟦doc ask @Daniel header:\"x\"⟧` in code.",
+    "```text\n⟦doc append⟧hi⟦/doc⟧\n```",
+    "```md\n⟦doc ask @Daniel header:\"x\"⟧question\n```",
+    "~~~md\n⟦status⟧wait⟦/status⟧\n~~~",
+    "Never emit bare ⟦doc⟧ or ⟦doc <target> …⟧.",
+    "Plain text",
+  ]) {
     assert.equal(containsRawSayMarker(safe), false, safe);
   }
 });
