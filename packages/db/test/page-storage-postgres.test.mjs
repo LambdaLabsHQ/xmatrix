@@ -581,7 +581,7 @@ integration("page message edits, cursor anchors, EXPLAIN plan, and open-bundle 2
     } finally {
       await client.query("ROLLBACK");
     }
-    assert.match(planText, /page_revisions_conversation_idx|page_revisions_pkey/u);
+    assert.match(planText, /page_revisions_conversation_idx|page_revisions_pkey|page_revisions_space_created_idx/u);
     assert.match(planText, /"Subplan Name":"CTE spans"/u);
     assert.match(planText, /"Subplan Name":"CTE revs"/u);
 

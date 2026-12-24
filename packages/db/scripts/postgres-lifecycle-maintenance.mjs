@@ -59,19 +59,22 @@ const DELETE_STATEMENT_TIMEOUT = "5s";
 const MACHINE_COMMAND_GRACE = "interval '7 days'";
 
 const LIFECYCLE_RELATIONS = [
+  // now() is STABLE so PostgreSQL binds `expires_at<=now()` as an Index Cond on
+  // each expiry index; VOLATILE clock_timestamp() forced a full index/heap filter
+  // scan across all unexpired rows on the final partial batch and snapshot read.
   { relation: "idempotency", key: "idempotency", table: "data.idempotency_keys",
-    where: "expires_at<=clock_timestamp()", orderBy: "expires_at,space_id,idempotency_key",
+    where: "expires_at<=now()", orderBy: "expires_at,space_id,idempotency_key",
     snapshotCol: "idempotency_rows", snapshotField: "expiredIdempotencyRowsCapped" },
   { relation: "sequence-reservation", key: "sequenceReservation", table: "data.message_sequence_reservations",
-    where: "expires_at<=clock_timestamp()", orderBy: "expires_at,space_id,command_id",
+    where: "expires_at<=now()", orderBy: "expires_at,space_id,command_id",
     snapshotCol: "sequence_reservation_rows", snapshotField: "expiredSequenceReservationRowsCapped" },
   { relation: "message-execution", key: "messageExecution", table: "data.agent_message_executions",
-    where: "expires_at<=clock_timestamp()", orderBy: "expires_at,binding_id",
+    where: "expires_at<=now()", orderBy: "expires_at,binding_id",
     snapshotCol: "message_execution_rows", snapshotField: "expiredMessageExecutionRowsCapped" },
   { relation: "wecom-install-attempt", key: "wecomInstallAttempt", table: "data.app_wecom_install_attempts",
-    where: "expires_at<=clock_timestamp()", orderBy: "expires_at,state_digest" },
+    where: "expires_at<=now()", orderBy: "expires_at,state_digest" },
   { relation: "dingtalk-company-attempt", key: "dingtalkCompanyAttempt", table: "data.app_dingtalk_company_attempts",
-    where: "expires_at<=clock_timestamp()", orderBy: "expires_at,state_digest" },
+    where: "expires_at<=now()", orderBy: "expires_at,state_digest" },
   { relation: "retained-outbox", key: "retainedOutbox", table: "data.outbox", cte: "retained",
     where: "status='pending' AND attempts=0 AND lease_until IS NULL AND available_at<now()-interval '35 days' AND created_at<now()-interval '35 days' AND updated_at<now()-interval '35 days'",
     orderBy: "available_at,outbox_id", snapshotCol: "retained_outbox_rows", snapshotField: "retainedOutboxRowsCapped" },
@@ -168,8 +171,13 @@ async function deleteBatch(client, relation, limit) {
   ) DELETE FROM ${entry.table} target USING ${cte} WHERE target.ctid=${cte}.ctid RETURNING 1`;
   // One statement is its own transaction. The runner is an ocean away from the
   // origin, so a BEGIN and COMMIT around it would triple each batch's round trips.
-  const result = await client.query(statement, [limit]);
-  return result.rowCount ?? result.rows.length;
+  try {
+    const result = await client.query(statement, [limit]);
+    return result.rowCount ?? result.rows.length;
+  } catch (error) {
+    const message = error instanceof Error ? error.message : String(error);
+    throw new Error(`lifecycle delete ${relation}: ${message}`, { cause: error });
+  }
 }
 
 export async function runLifecycleMaintenance(client, options, dependencies = {}) {
