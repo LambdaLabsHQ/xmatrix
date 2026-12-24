@@ -67,6 +67,8 @@ export type SpaceCredits = {
   graceUsed: number;
   paused: boolean;
   packCredits: number;
+  baseIncluded?: number;
+  includedProrationWithheld?: number;
 };
 
 export function spaceBillingKey(userId: string, spaceId: string) {

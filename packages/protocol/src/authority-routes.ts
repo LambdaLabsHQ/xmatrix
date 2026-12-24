@@ -45,7 +45,7 @@ type SharedP1Key =
   | "push_device" | "space" | "space_restore" | "space_welcome"
   | "space_standby_prepare" | "space_standby_collaborator" | "setup_intent" | "setup_intent_approve"
   | "setup_intent_decline" | "space_billing" | "space_billing_redeem" | "space_billing_checkout"
-  | "space_billing_credit_checkout" | "space_billing_credit_reconcile" | "space_billing_portal" | "space_billing_reconcile"
+  | "space_billing_credit_checkout" | "space_billing_credit_reconcile" | "space_billing_portal" | "space_billing_seats" | "space_billing_reconcile"
   | "space_billing_apple" | "space_billing_google_play" | "space_billing_apple_prepare" | "space_billing_google_play_prepare"
   | "space_billing_apple_reconcile" | "space_billing_google_play_reconcile" | "space_channel_about" | "space_locale_preference"
   | "space_channel_view_preference" | "space_members" | "space_invites" | "space_join"
