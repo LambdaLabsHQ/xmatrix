@@ -65,6 +65,8 @@ pub fn routes_shared_catalog() -> FixedArray[MbtRouteDescriptor] {
     { key: "space_codex_voice_status", template: "/spaces/{0}/voice/codex/status", is_static: false, is_absolute: false },
     { key: "space_codex_voice_actions", template: "/spaces/{0}/voice/codex/actions", is_static: false, is_absolute: false },
     { key: "space_codex_voice_action", template: "/spaces/{0}/voice/codex/actions/{1}", is_static: false, is_absolute: false },
+    { key: "space_doc_ai_status", template: "/spaces/{0}/doc-ai/status", is_static: false, is_absolute: false },
+    { key: "space_doc_ai_turns", template: "/spaces/{0}/doc-ai/turns", is_static: false, is_absolute: false },
     { key: "agent_instances", template: "/agent-instances", is_static: true, is_absolute: false },
     { key: "space_norn_program", template: "/spaces/{0}/norn-programs/{1}", is_static: false, is_absolute: false },
     { key: "space_norn_request", template: "/spaces/{0}/norn-requests/{1}", is_static: false, is_absolute: false },

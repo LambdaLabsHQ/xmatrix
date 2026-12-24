@@ -144,6 +144,40 @@ async function pageFileResponse(c: PageCtx, input: { spaceId: string; pageId: st
   return r2ObjectResponse(object, ranged, new Headers(JSON.parse(mbt.buildPageFileHeadersJson(entry.file, entry.mimeType, entry.contentHash, qName !== undefined, qName ?? "", input.cacheControl)) as Record<string, string>));
 }
 
+export async function createProductPage(env: Env, input: {
+  readonly spaceId: string;
+  readonly authUser: AuthUser;
+  readonly title: string;
+  readonly body?: string;
+  readonly parentPageId?: string | null;
+}) {
+  const created = await repository(env).create({
+    requestId: crypto.randomUUID(),
+    spaceId: input.spaceId,
+    principal: runPrincipalOf(input.authUser),
+    title: input.title,
+    ...(input.body !== undefined ? { body: input.body } : {}),
+    ...(input.parentPageId !== undefined ? { parentPageId: input.parentPageId } : {}),
+  });
+  if (typeof input.body === "string") {
+    if (nornBlocks(input.body).length > 0) {
+      await syncPagePrograms(env, {
+        spaceId: input.spaceId,
+        pageId: created.page.pageId,
+        userId: input.authUser.agentRun?.ownerUserId ?? input.authUser.id,
+      });
+    }
+    if (nornFactBlocks(input.body).length > 0) {
+      await syncPageFacts(env, {
+        spaceId: input.spaceId,
+        pageId: created.page.pageId,
+        ...(input.authUser.agentRun?.channelId ? { editorConversationId: input.authUser.agentRun.channelId } : {}),
+      });
+    }
+  }
+  return created;
+}
+
 const MAX_STARTED_DOCUMENT_BYTES = 1024 * 1024;
 function startedDocument(encoded: string): { update: Uint8Array; markdown: string } {
   const invalid = () => new PageControlError("invalid_page_document", 400, "document is a page's Yjs document state");

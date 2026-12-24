@@ -16,7 +16,7 @@ import { getLocatedDurableObjectStub, type DurableNamespaceLike } from "./relay-
 
 /** Which allowance a request is counted against; see request-rate-limit.ts. */
 export type AllowanceClass = "credential" | "anonymous" | "human_connect" | "jev_evaluate"
-  | "search_rerank";
+  | "search_rerank" | "doc_ai";
 
 /** A sustained rate per minute, and how many requests may arrive at once. */
 export interface AllowanceRule {
@@ -37,6 +37,7 @@ export const ALLOWANCE_RULES: Readonly<Record<AllowanceClass, AllowanceRule>> = 
   human_connect: { perMinute: 30, burst: 30 },
   jev_evaluate: { perMinute: 10, burst: 10 },
   search_rerank: { perMinute: 30, burst: 30 },
+  doc_ai: { perMinute: 20, burst: 10 },
 };
 
 /** A token bucket: `take` answers 0 when admitted, else the seconds until a request fits. */

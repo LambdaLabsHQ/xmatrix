@@ -330,6 +330,8 @@ const ROUTE_PATTERNS: readonly (readonly [string, number])[] = [
   ["spaces/:spaceId/voice/codex/status", 0],
   ["spaces/:spaceId/voice/codex/actions", 0],
   ["spaces/:spaceId/voice/codex/actions/:controlId", 0],
+  ["spaces/:spaceId/doc-ai/status", 0],
+  ["spaces/:spaceId/doc-ai/turns", 0],
   ["spaces/:spaceId/locale-preference", 0],
   ["spaces/:spaceId/member-permissions", 0],
   ["spaces/:spaceId/members", 0],
