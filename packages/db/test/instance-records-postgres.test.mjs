@@ -277,8 +277,21 @@ describe("instance records and first-message launch choice postgres", { concurre
       assert.equal((await ordered(1, 5, "idle")).recorded, true);
       assert.equal((await read()).offlineReason, undefined);
 
+      // XMATRIX-HUB-KE regression: instance_connect promoting a starting Run settles its own
+      // prepared wake/reborn intent to 'spawned' and clears any coordinator lease.
+      await f.client.query("UPDATE data.runs SET status='starting' WHERE run_id=$1", [f.ids.run]);
+      await f.client.query(
+        `INSERT INTO data.agent_reborn_intents
+          (intent_id,space_id,channel_id,actor_user_id,owner_user_id,source_run_id,source_instance_id,
+           successor_run_id,stop_control_id,machine_id,stop_required,stop_payload_json,run_input_json,
+           instance_input_json,spawn_payload_json,state,lease_owner,lease_until,created_at,updated_at,expires_at,kind)
+         VALUES ($1,$2,$3,$4,$4,$5,$6,$1,$7,'machine-1',false,'{}','{}','{}','{}','prepared','coord-1',now()+interval '30 seconds',now(),now(),now()+interval '1 hour','wake')`,
+        [f.ids.run, f.ids.space, f.ids.channel, f.ids.owner, `${f.ids.run}:prev`, f.ids.instance, `stop:${f.ids.run}`],
+      );
       const connected = await runtime.mutate({ kind: "instance_connect", instanceId: f.ids.instance, actorUserId: f.ids.owner, commandId: randomUUID(), at: new Date().toISOString() });
       assert.equal(connected.entityVersion, 2);
+      const settledIntent = (await f.client.query("SELECT state,lease_owner,lease_until FROM data.agent_reborn_intents WHERE intent_id=$1", [f.ids.run])).rows[0];
+      assert.deepEqual([settledIntent.state, settledIntent.lease_owner, settledIntent.lease_until], ["spawned", null, null]);
       assert.deepEqual(await current(), { status: "online", revision: { version: 2, sequence: 0 } });
       assert.equal((await ordered(1, 4, "busy")).recorded, false);
       assert.equal((await report({ status: "idle", presentation: { model: "m", presenceVersion: 2, presenceSequence: 99 } })).recorded, true);
