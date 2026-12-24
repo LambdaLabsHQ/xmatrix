@@ -90,6 +90,7 @@ import { directMediaLink } from "./attachment-media-type";
 import { hasAttributedQuoteForHref } from "@/components/document/attributed-quote-model";
 import { AnimatedIcon } from "@/components/ui/animated-icon";
 import { openWebPageLink } from "@/lib/extension-embed";
+import { useReaderLocale } from "@/lib/onboarding-locale";
 import { useMountScope,useScopedEffect } from "@/lib/lifecycle/use-scope";
 import { isSupportableFailureNotice,supportHandoffCardOf,useSupportAccessNoteRefresh } from "@/lib/support-handoff";
 import { cn } from "@/lib/utils";
@@ -1409,6 +1410,7 @@ function FullMessageRow({
   const [rebornToolbarPosition, setRebornToolbarPosition] = useState<CSSProperties>({ left: 0, top: 0 });
   const blockStreamStore = useContext(ChannelBlockStreamContext);
   const flowSync = useContext(FlowSyncContext);
+  const readerLocale = useReaderLocale();
 
   const imageAttachments = useMemo(
     () => (message.attachments ?? []).filter((a) => presentationAttachmentKind(a) === "image"),
@@ -3459,7 +3461,7 @@ function FullMessageRow({
                 data-flow-save="syncing"
                 className="mt-1 flex items-center gap-2 text-xs text-muted-foreground"
               >
-                <span>正在后台合并同步…</span>
+                <span>{readerLocale === "zh" ? "正在后台合并同步…" : "Syncing merge in background…"}</span>
               </div>
             );
           }
