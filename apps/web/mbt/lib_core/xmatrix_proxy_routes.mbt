@@ -463,6 +463,8 @@ fn build_route_defs() -> Array[RouteEntryDef] {
     r_entry("spaces/:spaceId/voice/codex/status", g(), api_tmpl("spaces/:spaceId/voice/codex/status"), w_none),
     r_entry("spaces/:spaceId/voice/codex/actions", p(), api_tmpl("spaces/:spaceId/voice/codex/actions"), w_none),
     r_entry("spaces/:spaceId/voice/codex/actions/:controlId", g(), api_tmpl("spaces/:spaceId/voice/codex/actions/:controlId"), w_none),
+    r_entry("spaces/:spaceId/doc-ai/status", g(), api_tmpl("spaces/:spaceId/doc-ai/status"), w_none),
+    r_entry("spaces/:spaceId/doc-ai/turns", [{ ..plain_method("POST"), streamResponse: true }], api_tmpl("spaces/:spaceId/doc-ai/turns"), w_none),
     r_entry("spaces/:spaceId/locale-preference", gpa(), api_tmpl("spaces/:spaceId/locale-preference"), w_patch()),
     r_entry("spaces/:spaceId/member-permissions", [plain_method("PATCH")], api_tmpl("spaces/:spaceId/member-permissions"), w_patch()),
     r_entry("spaces/:spaceId/members", p(), api_tmpl("spaces/:spaceId/members"), w_post()),

@@ -173,6 +173,16 @@ export interface Env {
   STRIPE_PRO_ANNUAL_PRICE_ID?: string;
   /** Jev provider key remains inside the Worker; never returned to callers. */
   JEV_AI_GATEWAY_API_KEY?: string;
+  /** Optional Built-in Document AI commercial gateway origin; unset keeps Document AI cleanly disabled. */
+  XMATRIX_AI_GATEWAY_URL?: string;
+  /** Optional HMAC-SHA256 shared secret for signing Hub -> AI gateway requests. */
+  XMATRIX_AI_GATEWAY_SECRET?: string;
+  /** Optional Ed25519 PKCS8 private key (base64/PEM) for signing Hub -> AI gateway requests. */
+  XMATRIX_AI_GATEWAY_SIGNING_PRIVATE_KEY?: string;
+  /** Optional key id paired with XMATRIX_AI_GATEWAY_SIGNING_PRIVATE_KEY. */
+  XMATRIX_AI_GATEWAY_KEY_ID?: string;
+  /** Optional bearer transition token for Hub -> AI gateway requests. */
+  XMATRIX_AI_SERVICE_TOKEN?: string;
   /** Deployment-owned comma-separated Human ids allowed to use this key. */
   HUB_URL?: string;
   /**

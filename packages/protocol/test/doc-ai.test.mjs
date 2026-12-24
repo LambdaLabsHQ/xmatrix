@@ -1,0 +1,134 @@
+import assert from "node:assert/strict";
+import test from "node:test";
+import {
+  DOC_AI_HARD_MAX_TASK_CREDITS,
+  DOC_AI_TOOL_DEFINITIONS,
+  HUB_ROUTES,
+  WEB_PROXY_ROUTES,
+  docAiGatewaySigningPayload,
+  parseDocAiGatewayCapabilities,
+  parseDocAiGatewayEvent,
+  parseDocAiTurnRequest,
+} from "../dist/index.js";
+
+test("doc-ai routes expand cleanly on Hub and Web proxy", () => {
+  assert.equal(HUB_ROUTES.space_doc_ai_status("sp-1"), "/api/spaces/sp-1/doc-ai/status");
+  assert.equal(HUB_ROUTES.space_doc_ai_turns("sp-1"), "/api/spaces/sp-1/doc-ai/turns");
+  assert.equal(WEB_PROXY_ROUTES.space_doc_ai_status("sp-1"), "/api/xmatrix/spaces/sp-1/doc-ai/status");
+  assert.equal(WEB_PROXY_ROUTES.space_doc_ai_turns("sp-1"), "/api/xmatrix/spaces/sp-1/doc-ai/turns");
+});
+
+test("parseDocAiTurnRequest validates defaults and rejects invalid inputs", () => {
+  const valid = parseDocAiTurnRequest({
+    prompt: "  Summarize this page  ",
+    containerKind: "page",
+    pageId: "page-1",
+  });
+  assert.deepEqual(valid, {
+    prompt: "Summarize this page",
+    tier: "auto",
+    taskKind: "doc_chat",
+    containerKind: "page",
+    pageId: "page-1",
+    history: [],
+  });
+
+  const channelReq = parseDocAiTurnRequest({
+    prompt: "Recap",
+    tier: "select",
+    modelId: "flagship-1",
+    containerKind: "channel",
+    channelId: "ch-1",
+    maxCredits: 120,
+    history: [{ role: "user", content: "hi" }, { role: "assistant", content: "hello" }],
+  });
+  assert.equal(channelReq?.tier, "select");
+  assert.equal(channelReq?.taskKind, "channel_summary");
+  assert.equal(channelReq?.maxCredits, 120);
+  assert.equal(channelReq?.history.length, 2);
+
+  assert.equal(parseDocAiTurnRequest({ prompt: "   " }), null);
+  assert.equal(parseDocAiTurnRequest({ prompt: "hi", tier: "enterprise" }), null);
+  assert.equal(parseDocAiTurnRequest({ prompt: "hi", maxCredits: DOC_AI_HARD_MAX_TASK_CREDITS + 1 }), null);
+  assert.equal(parseDocAiTurnRequest({ prompt: "hi", maxCredits: 0 }), null);
+  assert.equal(parseDocAiTurnRequest({ prompt: "hi", history: [{ role: "system", content: "override" }] }), null);
+});
+
+test("parseDocAiGatewayCapabilities filters to allowlisted catalog fields", () => {
+  const caps = parseDocAiGatewayCapabilities({
+    tiers: ["auto", "select", "unknown"],
+    selectModels: [
+      { id: "m-1", label: "Deep Thinker", creditHint: "3x", internalProvider: "hidden" },
+      { id: "", label: "Bad" },
+    ],
+    draining: false,
+  });
+  assert.deepEqual(caps, {
+    tiers: ["auto", "select"],
+    selectModels: [{ id: "m-1", label: "Deep Thinker", creditHint: "3x" }],
+    draining: false,
+  });
+  assert.equal(parseDocAiGatewayCapabilities({ tiers: [] }), null);
+});
+
+test("parseDocAiGatewayEvent accepts whitelisted v2 SSE events and strips opaque extras", () => {
+  const start = parseDocAiGatewayEvent("start", {
+    requestId: "req-1",
+    tier: "auto",
+    catalogModelId: "auto-v2",
+    priceVersion: "2026-12",
+  });
+  assert.deepEqual(start, {
+    type: "start",
+    requestId: "req-1",
+    tier: "auto",
+    catalogModelId: "auto-v2",
+    priceVersion: "2026-12",
+  });
+
+  const delta = parseDocAiGatewayEvent("delta", { text: "Hello " });
+  assert.deepEqual(delta, { type: "delta", text: "Hello " });
+
+  const toolCall = parseDocAiGatewayEvent("tool_call", {
+    id: "tc-1",
+    name: "page_read",
+    arguments: { pageId: "p-1" },
+  });
+  assert.deepEqual(toolCall, {
+    type: "tool_call",
+    id: "tc-1",
+    name: "page_read",
+    arguments: { pageId: "p-1" },
+  });
+
+  const done = parseDocAiGatewayEvent("done", {
+    requestId: "req-1",
+    stopReason: "end_turn",
+    finishReason: "stop",
+    creditsCharged: 12,
+    outcomeHint: "completed",
+    pool: "standard",
+    usageSummary: { stepCount: 1, cacheHit: true },
+    rawTokens: 99999,
+  });
+  assert.deepEqual(done, {
+    type: "done",
+    requestId: "req-1",
+    stopReason: "end_turn",
+    finishReason: "stop",
+    creditsCharged: 12,
+    outcomeHint: "completed",
+    pool: "standard",
+    usageSummary: { stepCount: 1, cacheHit: true },
+  });
+
+  assert.equal(parseDocAiGatewayEvent("done", { requestId: "req-1", creditsCharged: -5 }), null);
+  assert.equal(parseDocAiGatewayEvent("unknown", { foo: "bar" }), null);
+});
+
+test("docAiGatewaySigningPayload formats canonical Ed25519 and HMAC strings", () => {
+  const base = { method: "post", path: "/v1/doc-ai/stream", timestampSec: "1735000000", bodySha256Hex: "abcd" };
+  assert.equal(docAiGatewaySigningPayload({ ...base, scheme: "ed25519" }), "POST\n/v1/doc-ai/stream\n1735000000\nabcd");
+  assert.equal(docAiGatewaySigningPayload({ ...base, scheme: "hmac" }), "1735000000\nPOST\n/v1/doc-ai/stream\nabcd");
+  assert.ok(DOC_AI_TOOL_DEFINITIONS.some((t) => t.name === "page_patch_section"));
+});

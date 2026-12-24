@@ -41,7 +41,7 @@ type SharedP1Key =
   | "space_app_connection_x_accounts" | "space_app_connection_google_picker" | "space_app_connection_teams_link" | "space_app_connection_googlechat_link"
   | "space_app_connection_github_installations" | "space_app_connection_feishu_link" | "space_app_connection_telegram_link" | "space_app_executions"
   | "space_launch_targets" | "space_launch_preview" | "space_member_permissions" | "machine_log_excerpt"
-  | "space_codex_voice_status" | "space_codex_voice_actions" | "space_norn_requests" | "space_admission_policy"
+  | "space_codex_voice_status" | "space_codex_voice_actions" | "space_doc_ai_status" | "space_doc_ai_turns" | "space_norn_requests" | "space_admission_policy"
   | "push_device" | "space" | "space_restore" | "space_welcome"
   | "space_standby_prepare" | "space_standby_collaborator" | "setup_intent" | "setup_intent_approve"
   | "setup_intent_decline" | "space_billing" | "space_billing_redeem" | "space_billing_checkout"
