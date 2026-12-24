@@ -2,6 +2,10 @@ import assert from "node:assert/strict";
 import { test } from "node:test";
 import { MessageAuthorityError, PostgresMachineControlRepository, PostgresSpaceControlRepository, RegistrationAccessError, RuntimeControlError } from "@xmatrix/db";
 import { sendErrorReports } from "@xmatrix/protocol/error-reporting";
+import {
+  MACHINE_TEXT_TASK_CAPABILITY, MACHINE_TEXT_TASK_EXTENDED_HARNESSES_CAPABILITY,
+  parseTextTaskRequest, parseTextTaskResult, TEXT_TASK_HARNESSES, textTaskRequiredCapability,
+} from "@xmatrix/protocol";
 import { AgentLaunchHandoverUnavailable } from "../src/agent-launch-coordinator-wake.ts";
 import { channelAboutAnswer, channelAboutBehind, channelAboutInput, channelAboutInstruction, channelAboutRequest } from "../src/channel-about.ts";
 import { channelAboutTriggerDelayMs, isSubstantiveChannelEdit, selectLightweightTextTaskOptions, shouldGenerateChannelName } from "../src/channel-about-policy.ts";
@@ -298,4 +302,17 @@ test("dispatchProductMessageLaunches: refusal notices, retries, auto-summon gati
   await summonFirstMessageHarness({ env: {}, channelId: "ch", messageId: "first", actorUserId: "author", harness: "codex", scheduleBackground: bg }, deps);
   assert.equal(appended[1].cmd.body, "@codex");
   await assert.rejects(summonFirstMessageHarness({ env: {}, channelId: "ch", messageId: "first", actorUserId: "author", harness: "codex" }, { ...deps, append: async () => new Response("{}", { status: 503 }) }), /append failed \(503\)/u);
+});
+
+test("text-task protocol supports extended harnesses with separate daemon capability gating", () => {
+  assert.deepEqual(TEXT_TASK_HARNESSES, ["claude", "codex", "antigravity", "grok"]);
+  assert.equal(textTaskRequiredCapability("claude"), MACHINE_TEXT_TASK_CAPABILITY);
+  assert.equal(textTaskRequiredCapability("codex"), MACHINE_TEXT_TASK_CAPABILITY);
+  assert.equal(textTaskRequiredCapability("antigravity"), MACHINE_TEXT_TASK_EXTENDED_HARNESSES_CAPABILITY);
+  assert.equal(textTaskRequiredCapability("grok"), MACHINE_TEXT_TASK_EXTENDED_HARNESSES_CAPABILITY);
+  for (const presetId of TEXT_TASK_HARNESSES) {
+    assert.equal(parseTextTaskRequest({ requestId: "req-1", presetId, instruction: "Summarize", input: "hello" }).presetId, presetId);
+    assert.equal(parseTextTaskResult({ presetId, status: "completed", text: "{\"summary\":\"ok\"}" }, { presetId }).status, "completed");
+  }
+  assert.throws(() => parseTextTaskRequest({ requestId: "req-1", presetId: "cursor", instruction: "Summarize", input: "hello" }), /one-shot harness/u);
 });

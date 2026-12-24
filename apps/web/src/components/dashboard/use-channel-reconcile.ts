@@ -17,6 +17,95 @@ export interface ChannelReconcileContext {
   user: AuthUser | null;
 }
 
+export interface InstanceReconcileGroup {
+  readonly spaceId: string;
+  readonly channelIds: readonly string[];
+  readonly knownInstanceIds: readonly string[];
+}
+
+/**
+ * Plans exact per-Space resolve requests for held Instance records, and always
+ * includes an explicitly targeted Channel even when zero local records are held
+ * so missed live `instance_records` frames self-heal from authoritative reads.
+ */
+export function planInstanceReconcileGroups(
+  records: ReadonlyArray<Pick<import("@xmatrix/protocol").InstanceRecord, "id" | "channelId">>,
+  lookupSpaceId: (channelId: string) => string | undefined,
+  onlyChannelId?: string,
+): InstanceReconcileGroup[] {
+  const bySpace = new Map<string, { channelIds: Set<string>; knownInstanceIds: string[] }>();
+  const ensureSpace = (spaceId: string) => {
+    let group = bySpace.get(spaceId);
+    if (!group) bySpace.set(spaceId, (group = { channelIds: new Set(), knownInstanceIds: [] }));
+    return group;
+  };
+  for (const record of records) {
+    if (onlyChannelId && record.channelId !== onlyChannelId) continue;
+    const spaceId = lookupSpaceId(record.channelId);
+    if (!spaceId) continue;
+    const group = ensureSpace(spaceId);
+    group.channelIds.add(record.channelId);
+    group.knownInstanceIds.push(record.id);
+  }
+  if (onlyChannelId) {
+    const spaceId = lookupSpaceId(onlyChannelId);
+    if (spaceId) ensureSpace(spaceId).channelIds.add(onlyChannelId);
+  }
+  return [...bySpace.entries()].map(([spaceId, group]) => ({
+    spaceId,
+    channelIds: [...group.channelIds],
+    knownInstanceIds: group.knownInstanceIds,
+  }));
+}
+
+const MISSING_INSTANCE_RECONCILE_DELAY_MS = 250;
+
+/**
+ * Schedules a debounced authoritative `reconcileInstances(channelId)` whenever
+ * live traffic proves an Agent Instance is active in a Channel whose local
+ * `InstanceRecord` is missing (e.g. missed `instance_records` push or DO cold cache).
+ */
+export function createMissingInstanceReconciler(input: {
+  realtimeChannels: Pick<RealtimeChannels, "get" | "instances">;
+  reconcileInstances: (onlyChannelId?: string) => Promise<void> | void;
+  delayMs?: number;
+  setTimer?: typeof setTimeout;
+  clearTimer?: typeof clearTimeout;
+}) {
+  const { realtimeChannels, reconcileInstances, delayMs = MISSING_INSTANCE_RECONCILE_DELAY_MS } = input;
+  const setTimer = input.setTimer ?? setTimeout;
+  const clearTimer = input.clearTimer ?? clearTimeout;
+  const timers = new Map<string, ReturnType<typeof setTimeout>>();
+
+  const schedule = (channelId: string | undefined) => {
+    if (!channelId || timers.has(channelId) || !realtimeChannels.get(channelId)) return;
+    timers.set(channelId, setTimer(() => {
+      timers.delete(channelId);
+      if (realtimeChannels.get(channelId)) void reconcileInstances(channelId);
+    }, delayMs));
+  };
+
+  return {
+    observeActivities(activities: ReadonlyArray<{ readonly instanceId: string; readonly channelId: string }>) {
+      for (const activity of activities) {
+        if (!realtimeChannels.instances.get(activity.instanceId)) schedule(activity.channelId);
+      }
+    },
+    observeAgentMessage(channelId: string | undefined, instanceId: string | undefined) {
+      if (channelId && instanceId && !realtimeChannels.instances.get(instanceId)) schedule(channelId);
+    },
+    observeInvocationsChanged(channelId: string | undefined, selectedChannelId: string | null) {
+      if (channelId && channelId === selectedChannelId && !(realtimeChannels.get(channelId)?.presence?.instances.size)) {
+        schedule(channelId);
+      }
+    },
+    dispose() {
+      for (const timer of timers.values()) clearTimer(timer);
+      timers.clear();
+    },
+  };
+}
+
 /**
  * What this reader's reads have brought into the Channels, and the exact reads
  * that reconcile held Instances after a transport gap.
@@ -60,33 +149,33 @@ export function useChannelReconcile(ctx: ChannelReconcileContext) {
   const reconcileInstances = useCallback(async (onlyChannelId?: string) => {
     const requestToken = tokenRef.current;
     if (!requestToken) return;
-    const groups = new Map<string, string[]>();
-    for (const record of realtimeChannels.instances.getSnapshot()) {
-      if (onlyChannelId && record.channelId !== onlyChannelId) continue;
-      const spaceId = realtimeChannels.get(record.channelId)?.spaceId;
-      if (!spaceId) continue;
-      const group = groups.get(spaceId);
-      if (group) group.push(record.id);
-      else groups.set(spaceId, [record.id]);
-    }
-    for (const [spaceId, ids] of groups) {
-      for (let offset = 0; offset < ids.length; offset += 100) {
+    const groups = planInstanceReconcileGroups(
+      realtimeChannels.instances.getSnapshot(),
+      (channelId) => realtimeChannels.get(channelId)?.spaceId,
+      onlyChannelId,
+    );
+    for (const { spaceId, channelIds: targetChannelIds, knownInstanceIds: ids } of groups) {
+      const batches = ids.length > 0
+        ? Array.from({ length: Math.ceil(ids.length / 100) }, (_, i) => ids.slice(i * 100, (i + 1) * 100))
+        : [[] as string[]];
+      for (const knownInstanceIds of batches) {
         if (tokenRef.current !== requestToken) return;
-        const knownInstanceIds = ids.slice(offset, offset + 100);
         const asked = new Map(knownInstanceIds.flatMap(id => {
           const record = realtimeChannels.instances.get(id);
           return record ? [[id, record] as const] : [];
         }));
-        const channelIds = [...new Set([...asked.values()].map(record => record.channelId))];
+        const channelIds = knownInstanceIds.length > 0
+          ? [...new Set([...asked.values()].map(record => record.channelId))]
+          : [...targetChannelIds];
         if (!channelIds.length) continue;
         try {
           const result = await fetchChannelCatalogResolve({ token: requestToken, spaceId, channelIds,
-            knownInstanceIds, includeParticipants: true, signal: AbortSignal.timeout(20_000) });
+            ...(knownInstanceIds.length > 0 ? { knownInstanceIds } : {}), includeParticipants: true, signal: AbortSignal.timeout(20_000) });
           if (tokenRef.current !== requestToken) return;
           for (const channel of result.channels) {
             if (!realtimeChannels.get(channel.id)) continue;
             if (channel.instanceRecords) realtimeChannels.instances.receive(channel.instanceRecords, channel.id);
-            if (channel.missingInstanceIds) realtimeChannels.instances.reconcileMissing(channel.missingInstanceIds, asked);
+            if (channel.missingInstanceIds && asked.size > 0) realtimeChannels.instances.reconcileMissing(channel.missingInstanceIds, asked);
           }
         } catch {
           // Retain known facts on an unanswered read. Reconnect/focus retries;

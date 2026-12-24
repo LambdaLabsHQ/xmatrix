@@ -172,6 +172,19 @@ test("Command issuance matrix validates capability, epoch, expiry, and payload s
     ),
     { code: "invalid_text_task", message: /Text task input is too long/u },
   );
+  const extendedDb = lockedDaemonDb({ machine_text_task_daemon_v1: [{}], machine_control_issue_v1: [{ command_id: "about-2" }] });
+  await runCmd(extendedDb, baseCmd({
+    commandId: "issue-text-task-antigravity", action: "issue", controlId: "about-2", commandType: "text_task",
+    principal: userPrincipal(), payload: { ...textPayload, requestId: "about-2", presetId: "antigravity" },
+  }));
+  assert.deepEqual(findCall(extendedDb, "machine_text_task_daemon_v1").values, ["user-1", "machine-1", "machine_text_task_extended_v1"]);
+  await assertControlError(
+    () => runCmd(lockedDaemonDb({ machine_text_task_daemon_v1: [] }), baseCmd({
+      commandId: "issue-text-task-antigravity-old-daemon", action: "issue", controlId: "about-3", commandType: "text_task",
+      principal: userPrincipal(), payload: { ...textPayload, requestId: "about-3", presetId: "antigravity" },
+    })),
+    { code: "text_task_unavailable" },
+  );
 });
 
 test("Quota and sleep completions validate every protocol check and record eligible pool readings", async () => {

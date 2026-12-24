@@ -521,3 +521,59 @@ test("machine-offline projection, daemon reachability edges, and edge heartbeat 
   }
   assert.equal(machine.shouldPersistMachineDaemonOfflineAfterEvict(machine.MACHINE_DAEMON_ROUTE_CLOSE.silentHeartbeat, 0), true);
 });
+
+test("onAgentPresenceChange update bypasses warm DO audience fast path when in-memory InstanceRecordCache is cold", async () => {
+  const stored = new Map();
+  const storage = {
+    get: async (k) => stored.get(k),
+    put: async (k, v) => { stored.set(k, v); },
+    delete: async (k) => stored.delete(k),
+    list: async () => new Map(stored),
+  };
+  const now = new Date().toISOString();
+  const instanceId = "ch-1:1";
+  const record = {
+    id: instanceId, channelId: "ch-1", channelInstanceId: "1", agentName: "antigravity", label: "antigravity:1",
+    status: "busy", connectedAt: now, lastSeenAt: now,
+    registration: { ownerUserId: "owner-1", machineId: "machine-1", harness: "antigravity" },
+    revision: { version: 2, sequence: 1 },
+  };
+  const catChan = {
+    id: "ch-1", spaceId: "space-1", name: "Flow", mode: "open", createdAt: now, updatedAt: now,
+    instanceRecords: [record],
+    memberPresence: { [instanceId]: { kind: "agent", label: "antigravity", registration: record.registration, instances: [{ id: instanceId, channelInstanceId: "1", label: "antigravity:1", status: "busy", connectedAt: now, lastSeenAt: now }] } },
+  };
+  const session = {
+    principal: { ownerUserId: "owner-1", spaceId: "space-1", channelId: "ch-1", agentId: "ag-1", agentName: "antigravity", runId: "ch-1:1#1", executionKey: "k1" },
+    run: { instanceId, runId: "ch-1:1#1", channelId: "ch-1", channelInstanceId: "1", machineId: "machine-1", hostId: "host-1", instanceStatus: "busy", connectionVersion: 2, presenceSequence: 1 },
+    connectedAt: now, lastSeenAt: now,
+  };
+  // Pre-seed persistent DO audience cache (simulating post-hibernation cold in-memory InstanceRecordCache).
+  stored.set(`presence-audience:${instanceId}`, { channelId: "ch-1", spaceId: "space-1", readAt: Date.now(), registration: record.registration, quotaCheckedThrough: 0 });
+  let reads = 0;
+  const delivered = [];
+  const factory = createProductionRelayRuntimeProductPortFactory({}, {
+    storage,
+    readChannel: async () => { reads += 1; return { channel: catChan, openChannelHumanMemberIdsBySpace: { "space-1": ["user:owner-1", "user:viewer-2"] } }; },
+    readViewers: async () => ["owner-1", "viewer-2"],
+    readOwnerQuota: async () => [],
+    readQuota: async () => undefined,
+    analytics: { writeDataPoint() {} },
+    readHistory: async () => { throw Error("unexpected"); },
+  });
+  const runUpdate = async () => {
+    delivered.length = 0;
+    await factory.onAgentPresenceChange({
+      reason: "update", session, status: "busy",
+      deliver: (userId, frame) => { delivered.push({ userId, type: frame.type, records: frame.records }); return true; },
+      deliverAgentPresence: () => true,
+      deliverPresenceChannel: () => true,
+    });
+    return delivered.filter((d) => d.type === "instance_records").map((d) => [d.userId, d.records.map((r) => r.id)]);
+  };
+  assert.deepEqual(await runUpdate(), [["owner-1", [instanceId]], ["viewer-2", [instanceId]]]);
+  assert.equal(reads, 1, "cold InstanceRecordCache must fall through to authoritative readChannel");
+  // Second update now hits the warm cache fast path without re-reading Postgres and still emits instance_records.
+  assert.deepEqual(await runUpdate(), [["owner-1", [instanceId]], ["viewer-2", [instanceId]]]);
+  assert.equal(reads, 1, "warm InstanceRecordCache uses fast path without extra DB read");
+});
