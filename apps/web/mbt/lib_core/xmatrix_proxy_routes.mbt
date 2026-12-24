@@ -440,6 +440,7 @@ fn build_route_defs() -> Array[RouteEntryDef] {
     r_entry("spaces/:spaceId/billing/credits/checkout", p(), api_tmpl("spaces/:spaceId/billing/credits/checkout"), w_post()),
     r_entry("spaces/:spaceId/billing/credits/reconcile", p(), api_tmpl("spaces/:spaceId/billing/credits/reconcile"), w_post()),
     r_entry("spaces/:spaceId/billing/portal", p(), api_tmpl("spaces/:spaceId/billing/portal"), w_post()),
+    r_entry("spaces/:spaceId/billing/seats", p(), api_tmpl("spaces/:spaceId/billing/seats"), w_post()),
     r_entry("spaces/:spaceId/billing/reconcile", p(), api_tmpl("spaces/:spaceId/billing/reconcile"), w_post()),
     r_entry("spaces/:spaceId/channel-about", p(), api_tmpl("spaces/:spaceId/channel-about"), w_post()),
     r_entry("spaces/:spaceId/channel-transfers", g(), TargetSpec::TemplateRawSearch("/api/spaces/:spaceId/channel-transfers"), w_none),

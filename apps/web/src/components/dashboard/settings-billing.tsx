@@ -15,6 +15,7 @@ import { noticeClass, statusChipClass } from "@/components/ui/status-tone";
 import { SegmentedTabs } from "@/components/ui/segmented-tabs";
 import { LiquidGlassCard, WoodPanel } from "@/components/ui/material-surfaces";
 import { PRO_PLAN_FEATURES, PRO_SEAT_PRICE_USD } from "@/lib/space-plans";
+import { prorateSeatCreditChange, utcMonthRemainingPermille } from "@xmatrix/core-mbt";
 import { billingCheckoutReturn } from "@/lib/billing-checkout-return";
 import { xmatrixApiRequest } from "@/lib/query/api-client";
 import { cn } from "@/lib/utils";
@@ -26,7 +27,7 @@ import { spaceBillingKey, useSpaceBilling, type SpaceBilling, type SpaceCredits 
 
 /** The return parameters `/billing` forwards; removed once they have been acted on. */
 const CHECKOUT_RETURN_PARAMS = ["checkout", "checkout_session_id", "ai_checkout", "ai_checkout_session_id", "credit_pack_checkout", "credit_pack_session_id"] as const;
-type BillingCommand = "checkout" | "portal" | "reconcile" | "apple-reconcile" | "credits/checkout" | "credits/reconcile";
+type BillingCommand = "checkout" | "portal" | "reconcile" | "seats" | "apple-reconcile" | "credits/checkout" | "credits/reconcile";
 
 function capitalized(value: string): string {
   return value ? value[0].toUpperCase() + value.slice(1).replace(/_/g, " ") : value;
@@ -74,6 +75,8 @@ function StripeSpaceBillingSection({ userId, space }: {
   const billing = billingQuery.data ?? null;
   const [interval, setInterval] = useState<"month" | "year">("month");
   const [seats, setSeats] = useState(1);
+  const [proSeats, setProSeats] = useState(1);
+  const [seatsUpdated, setSeatsUpdated] = useState(false);
   const returned = useCheckoutReturn();
   const [packSession] = useState(() => typeof window === "undefined" ? null : new URLSearchParams(window.location.search).get("credit_pack_session_id"));
   const [packConfirmed, setPackConfirmed] = useState(false);
@@ -94,7 +97,10 @@ function StripeSpaceBillingSection({ userId, space }: {
   const error = (command.error ?? billingQuery.error)?.message ?? "";
 
   useEffect(() => {
-    if (billing) setSeats(Math.max(1, billing.seats.used));
+    if (billing) {
+      setSeats(Math.max(1, billing.seats.used));
+      setProSeats(Math.max(1, billing.seats.used, billing.seats.limit));
+    }
   }, [billing]);
 
   const run = useCallback(async (kind: BillingCommand, body?: unknown) => {
@@ -150,6 +156,7 @@ function StripeSpaceBillingSection({ userId, space }: {
   ) : null;
   return (
     <div className="app-settings-section min-w-0 space-y-4" data-testid="space-billing">
+      {seatsUpdated && <p role="status" className={noticeClass("settled")}>Seats updated. Your Space&apos;s seat limit and prorated Agent credits are live.</p>}
       {packConfirmed && <p role="status" className={noticeClass("settled")}>Credit pack payment confirmed. Its credits were added to the Space.</p>}
       {returned.spaceNotice === "success" && (
         <p className={noticeClass("settled")}>
@@ -189,21 +196,34 @@ function StripeSpaceBillingSection({ userId, space }: {
               {upgradeCard}
             </div>
           ) : (
-            <div className="grid grid-cols-1 gap-2 sm:grid-cols-2">
-              {subscription?.billingProvider === "apple" ? <a className={actionClass({ variant: "secondary", size: "md" })} href="https://apps.apple.com/account/subscriptions">Manage in App Store</a>
-                : subscription?.billingProvider === "google" ? <a className={actionClass({ variant: "secondary", size: "md" })} href="https://play.google.com/store/account/subscriptions">Manage in Google Play</a> : <button type="button" className={actionClass({ variant: "secondary", size: "md" })} disabled={busy !== null} onClick={() => void run("portal")}>
-                {busy === "portal" ? <AnimatedIcon icon={Loader2} className="size-4 animate-spin" /> : <ExternalLink className="size-4" />}
-                Manage subscription
-              </button>}
-              {subscription?.billingProvider !== "google" && <button type="button" className={actionClass({ variant: "secondary", size: "md" })} disabled={busy !== null} onClick={() => void run(subscription?.billingProvider === "apple" ? "apple-reconcile" : "reconcile")}>
-                <AnimatedIcon icon={RefreshCw} className={cn("size-4", busy === "reconcile" && "animate-spin")} />
-                Refresh from {subscription?.billingProvider === "apple" ? "App Store" : "Stripe"}
-              </button>}
-              {billing.credits && <button type="button" className={actionClass({ variant: "secondary", size: "md" })}
-                disabled={busy !== null || subscription?.access === "read_only"} onClick={() => void run("credits/checkout")}>
-                {busy === "credits/checkout" && <AnimatedIcon icon={Loader2} className="size-4 animate-spin" />}
-                Buy {billing.credits.packCredits.toLocaleString("en-US")} credits · $10
-              </button>}
+            <div className="space-y-3">
+              {subscription?.billingProvider === "stripe" && subscription.access !== "read_only" && (
+                <StripeSeatAdjustment
+                  billing={billing}
+                  proSeats={proSeats}
+                  busy={busy}
+                  onSeatsChange={(next) => { setSeatsUpdated(false); setProSeats(next); }}
+                  onSubmit={() => void run("seats", { seatQuantity: proSeats }).then((payload) => {
+                    if (payload?.billing) setSeatsUpdated(true);
+                  })}
+                />
+              )}
+              <div className="grid grid-cols-1 gap-2 sm:grid-cols-2">
+                {subscription?.billingProvider === "apple" ? <a className={actionClass({ variant: "secondary", size: "md" })} href="https://apps.apple.com/account/subscriptions">Manage in App Store</a>
+                  : subscription?.billingProvider === "google" ? <a className={actionClass({ variant: "secondary", size: "md" })} href="https://play.google.com/store/account/subscriptions">Manage in Google Play</a> : <button type="button" className={actionClass({ variant: "secondary", size: "md" })} disabled={busy !== null} onClick={() => void run("portal")}>
+                  {busy === "portal" ? <AnimatedIcon icon={Loader2} className="size-4 animate-spin" /> : <ExternalLink className="size-4" />}
+                  Manage subscription
+                </button>}
+                {subscription?.billingProvider !== "google" && <button type="button" className={actionClass({ variant: "secondary", size: "md" })} disabled={busy !== null} onClick={() => void run(subscription?.billingProvider === "apple" ? "apple-reconcile" : "reconcile")}>
+                  <AnimatedIcon icon={RefreshCw} className={cn("size-4", busy === "reconcile" && "animate-spin")} />
+                  Refresh from {subscription?.billingProvider === "apple" ? "App Store" : "Stripe"}
+                </button>}
+                {billing.credits && <button type="button" className={actionClass({ variant: "secondary", size: "md" })}
+                  disabled={busy !== null || subscription?.access === "read_only"} onClick={() => void run("credits/checkout")}>
+                  {busy === "credits/checkout" && <AnimatedIcon icon={Loader2} className="size-4 animate-spin" />}
+                  Buy {billing.credits.packCredits.toLocaleString("en-US")} credits · $10
+                </button>}
+              </div>
             </div>
           )}
         </>
@@ -239,7 +259,9 @@ function BillingWarnings({ billing, spaceName }: { billing: SpaceBilling; spaceN
       )}
       {billing.seatAdjustmentRequired && (
         <p className={noticeClass("alert")}>
-          More members than purchased seats. Remove extra billable members before sending new messages.
+          More members than purchased seats. {billing.canManage && billing.subscription?.billingProvider === "stripe"
+            ? "Add seats below or remove extra billable members before sending new messages."
+            : "Remove extra billable members before sending new messages."}
         </p>
       )}
     </>
@@ -309,6 +331,8 @@ function SeatPips({ used, limit }: { used: number; limit: number }) {
 function CreditUsage({ billing, credits }: { billing: SpaceBilling; credits: SpaceCredits }) {
   const waived = billing.usage?.waived === true;
   const extra = waived ? `not charged · resets ${formatPlanDate(credits.resetsOn)}` : [
+    credits.baseIncluded && credits.baseIncluded > credits.included
+      ? `prorated this month (${credits.baseIncluded.toLocaleString()} next month)` : null,
     credits.packBalance > 0 || credits.packUsed > 0
       ? `${credits.packBalance.toLocaleString()} pack credits left` : null,
     credits.graceUsed > 0 ? `${credits.graceUsed.toLocaleString()} of ${credits.grace.toLocaleString()} grace used` : null,
@@ -378,6 +402,64 @@ function PlanCardSkeleton() {
         </div>
       </div>
     </section>
+  );
+}
+
+function StripeSeatAdjustment({ billing, proSeats, busy, onSeatsChange, onSubmit }: {
+  billing: SpaceBilling;
+  proSeats: number;
+  busy: string | null;
+  onSeatsChange: (next: number) => void;
+  onSubmit: () => void;
+}) {
+  const minSeats = Math.max(1, billing.seats.used);
+  const currentSeats = billing.seats.limit;
+  const unchanged = proSeats === currentSeats;
+  const increasing = proSeats > currentSeats;
+  const preview = useMemo(() => {
+    if (!increasing || !billing.credits) return null;
+    const cancelEnd = billing.subscription?.cancelAtPeriodEnd && billing.subscription.currentPeriodEnd
+      ? Date.parse(billing.subscription.currentPeriodEnd) : null;
+    return prorateSeatCreditChange({
+      oldSeats: currentSeats,
+      newSeats: proSeats,
+      remainingPermille: utcMonthRemainingPermille(Date.now(), cancelEnd),
+      priorIncludedWithheld: billing.credits.includedProrationWithheld ?? 0,
+      priorGraceWithheld: 0,
+      creditsPerSeat: billing.credits.packCredits,
+      gracePerSeat: Math.floor(billing.credits.packCredits / 2),
+    });
+  }, [billing.credits, billing.subscription?.cancelAtPeriodEnd, billing.subscription?.currentPeriodEnd, currentSeats, increasing, proSeats]);
+  return (
+    <div className="rounded-xl border border-border bg-card/60 p-3.5 space-y-2" data-testid="pro-seat-adjustment">
+      <div className="flex flex-wrap items-center justify-between gap-3">
+        <label className="flex items-center gap-3 text-sm font-medium">
+          Seats
+          <input
+            className="w-16 rounded-md border border-border bg-background px-2 py-1 text-right tabular-nums"
+            type="number"
+            min={minSeats}
+            max={99}
+            value={proSeats}
+            onChange={(event) => onSeatsChange(Math.min(99, Math.max(minSeats, Number(event.target.value) || minSeats)))}
+          />
+        </label>
+        <button
+          type="button"
+          className={actionClass({ variant: "primary", size: "sm" })}
+          disabled={busy !== null || unchanged}
+          onClick={onSubmit}
+        >
+          {busy === "seats" && <AnimatedIcon icon={Loader2} className="size-3.5 animate-spin" />}
+          {increasing ? `Add ${proSeats - currentSeats} seat${proSeats - currentSeats === 1 ? "" : "s"}` : "Update seats"}
+        </button>
+      </div>
+      <p className="text-xs text-muted-foreground">
+        {increasing
+          ? `Adds ~${(preview?.addedIncluded ?? 0).toLocaleString()} prorated Agent credits for the rest of this UTC month (${(proSeats * (billing.credits?.packCredits ?? 5000)).toLocaleString()} next month). Stripe charges the prorated seat difference now.`
+          : "Adjust seats for your team (1–99). Decreases apply proration credit to your next Stripe invoice."}
+      </p>
+    </div>
   );
 }
 

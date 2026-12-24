@@ -50,6 +50,54 @@ test("billing checkout creation is owner-scoped, idempotent, auditable, routes v
     (e) => e instanceof BillingControlError && e.code === "cached_authority_forbidden");
 });
 
+test("seatUpdateReference enforces owner, Stripe provider, active status, and billable seat floor", async () => {
+  const makeDb = (subRow, used = 2) => recordingDatabase((query) => publicationPlacement(query) ?? ({
+    billing_require_owner_v1: [{ user_id: "owner-1" }],
+    billing_seat_update_reference_v1: subRow ? [subRow] : [],
+    billing_seat_update_used_v1: [{ count: used }],
+  }[query.name] ?? []));
+
+  const ok = await new PostgresBillingRepository(makeDb({
+    billing_provider: "stripe", provider_customer_id: "cus_1", provider_subscription_id: "sub_1",
+    provider_price_id: "price_1", status: "active", seat_quantity: 2,
+  }, 2), "shard-0").seatUpdateReference({
+    requestId: "r-ok", spaceId: "space-1", actorUserId: "owner-1", seatQuantity: 5,
+  });
+  assert.deepEqual(ok, {
+    customerId: "cus_1", subscriptionId: "sub_1", priceId: "price_1", currentSeatQuantity: 2, usedSeats: 2,
+  });
+
+  await assert.rejects(
+    new PostgresBillingRepository(makeDb({
+      billing_provider: "stripe", provider_customer_id: "cus_1", provider_subscription_id: "sub_1",
+      provider_price_id: "price_1", status: "active", seat_quantity: 3,
+    }, 3), "shard-0").seatUpdateReference({
+      requestId: "r-low", spaceId: "space-1", actorUserId: "owner-1", seatQuantity: 2,
+    }),
+    (e) => e instanceof BillingControlError && e.code === "billing_seat_quantity_too_low",
+  );
+
+  await assert.rejects(
+    new PostgresBillingRepository(makeDb({
+      billing_provider: "apple", provider_customer_id: "tok", provider_subscription_id: "apple:Production:1",
+      provider_price_id: "p", status: "active", seat_quantity: 1,
+    }, 1), "shard-0").seatUpdateReference({
+      requestId: "r-apple", spaceId: "space-1", actorUserId: "owner-1", seatQuantity: 2,
+    }),
+    (e) => e instanceof BillingControlError && e.code === "apple_managed_subscription",
+  );
+
+  await assert.rejects(
+    new PostgresBillingRepository(makeDb({
+      billing_provider: "stripe", provider_customer_id: "cus_1", provider_subscription_id: "sub_1",
+      provider_price_id: "price_1", status: "past_due", seat_quantity: 2,
+    }, 1), "shard-0").seatUpdateReference({
+      requestId: "r-past-due", spaceId: "space-1", actorUserId: "owner-1", seatQuantity: 4,
+    }),
+    (e) => e instanceof BillingControlError && e.code === "billing_subscription_inactive",
+  );
+});
+
 test("XMATRIX-HUB-FZ: apple-commerce current and route run lock-free single_read and replay once on 08006", async () => {
   const sampleJob = {
     watchId: "watch-1", relationId: "rel-1", relationVersion: 1, spaceId: "space-1", channelId: "channel-1",

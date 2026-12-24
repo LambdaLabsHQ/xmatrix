@@ -116,6 +116,20 @@ export function tombstone_mutation_gate(is_original_author: MoonBit.Bool,
                                         actor_is_user: MoonBit.Bool,
                                         revisions_flag_enabled: MoonBit.Bool): any;
 
+export function billing_prorate_seat_change(old_seats: MoonBit.Int,
+                                            new_seats: MoonBit.Int,
+                                            remaining_permille: MoonBit.Int,
+                                            prior_included_withheld: MoonBit.Int,
+                                            prior_grace_withheld: MoonBit.Int,
+                                            credits_per_seat: MoonBit.Int,
+                                            grace_per_seat: MoonBit.Int): any;
+
+export function billing_effective_seat_allowance(seats: MoonBit.Int,
+                                                 credits_per_seat: MoonBit.Int,
+                                                 grace_per_seat: MoonBit.Int,
+                                                 included_withheld: MoonBit.Int,
+                                                 grace_withheld: MoonBit.Int): any;
+
 export function block_resolve_reply_intent(has_edit: MoonBit.Bool,
                                            has_coalesced: MoonBit.Bool,
                                            has_under: MoonBit.Bool,

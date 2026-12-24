@@ -101,6 +101,7 @@ pub fn routes_shared_catalog() -> FixedArray[MbtRouteDescriptor] {
     { key: "space_billing_credit_checkout", template: "/spaces/{0}/billing/credits/checkout", is_static: false, is_absolute: false },
     { key: "space_billing_credit_reconcile", template: "/spaces/{0}/billing/credits/reconcile", is_static: false, is_absolute: false },
     { key: "space_billing_portal", template: "/spaces/{0}/billing/portal", is_static: false, is_absolute: false },
+    { key: "space_billing_seats", template: "/spaces/{0}/billing/seats", is_static: false, is_absolute: false },
     { key: "space_billing_reconcile", template: "/spaces/{0}/billing/reconcile", is_static: false, is_absolute: false },
     { key: "space_billing_apple", template: "/spaces/{0}/billing/apple", is_static: false, is_absolute: false },
     { key: "space_billing_google_play", template: "/spaces/{0}/billing/google-play", is_static: false, is_absolute: false },
