@@ -7,7 +7,7 @@ import ts from "typescript";
 import { fileURLToPath } from "node:url";
 
 import { checkHistoryBookPorts } from "./check-history-book-ports.mjs";
-import { partitionCachedTests } from "./test-content-cache.mjs";
+import { inspectPureGeneratedModules, partitionCachedTests } from "./test-content-cache.mjs";
 
 const REPO_ROOT = path.resolve(path.dirname(fileURLToPath(import.meta.url)), "..");
 
@@ -85,6 +85,24 @@ test("test-content-cache defaults to fail-closed for opaque I/O and non-script w
     "packages/protocol/test/canonical-json.test.mjs",
     "packages/protocol/test/live-document-boundaries.test.mjs",
   ]);
+});
+
+test("all consolidated MoonBit generated bundles stay sliceable per export in test-content-cache", () => {
+  const bundles = [
+    "packages/core-mbt/generated/core.js",
+    "packages/db/src/generated/db_bundle.js",
+    "packages/hub/src/generated/hub_bundle.js",
+    "packages/protocol/src/generated/protocol_bundle.js",
+    "apps/web/src/generated/web_bundle.js",
+    "scripts/generated/scripts_bundle.js",
+  ];
+  const results = inspectPureGeneratedModules(REPO_ROOT, bundles);
+  const failed = bundles.filter((bundle) => !results[bundle]);
+  assert.deepEqual(
+    failed,
+    [],
+    `Generated MoonBit bundle(s) silently fell back to whole-file hashing: ${failed.join(", ")}`,
+  );
 });
 
 test("statement: 'single_read' transactions across packages/db/src and packages/hub/src execute at most one tx.query call per path", () => {
