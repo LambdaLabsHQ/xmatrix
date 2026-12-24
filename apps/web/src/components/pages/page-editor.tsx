@@ -1588,8 +1588,8 @@ export function PageEditor(props: PageEditorProps) {
         face={localCursorIdentity.face}
         editable={canEdit}
         hideFlag={Boolean(selectionMenu && selectionCaps?.hideLocalCursorFlag)}
-        typingStatusText="正在改"
-        idleStatusText="在看"
+        typingStatusText={readerLocale === "zh" ? "正在改" : "Editing"}
+        idleStatusText={readerLocale === "zh" ? "在看" : "Viewing"}
       />
       {selectionMenu && selectionCaps && toolbar && current && (
         <DocumentSelectionToolbar
