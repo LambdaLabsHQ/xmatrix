@@ -4,6 +4,7 @@ import { useCallback, useEffect, useMemo, useRef, useState } from "react";
 import { Check, Copy, Download, Loader2, Paperclip, X } from "lucide-react";
 import type { ChannelAttachment } from "@xmatrix/protocol";
 import { useMountScope, useScopedEffect } from "@/lib/lifecycle/use-scope";
+import { useReaderLocale } from "@/lib/onboarding-locale";
 import { cn } from "@/lib/utils";
 import {
   ImageGalleryLightbox,
@@ -199,6 +200,7 @@ export function PendingCommentAttachmentsStrip({
     [],
   );
 
+  const zh = useReaderLocale() === "zh";
   if (attachments.length === 0 && uploadingCount === 0) return null;
 
   return (
@@ -215,7 +217,7 @@ export function PendingCommentAttachmentsStrip({
               {isImage ? (
                 <button
                   type="button"
-                  aria-label={`Open ${attachment.name}`}
+                  aria-label={zh ? `查看 ${attachment.name}` : `Open ${attachment.name}`}
                   data-lightbox-origin={attachment.id}
                   data-comment-image-button="pending"
                   onClick={(event) => {
@@ -239,7 +241,7 @@ export function PendingCommentAttachmentsStrip({
                   if (openId === attachment.id) setOpenId(null);
                   onRemove(attachment.id);
                 }}
-                aria-label={`移除 ${attachment.name}`}
+                aria-label={zh ? `移除 ${attachment.name}` : `Remove ${attachment.name}`}
                 className="absolute top-1 right-1 inline-flex size-4 cursor-pointer items-center justify-center rounded-full bg-background/90 text-muted-foreground hover:bg-foreground/10 hover:text-foreground"
               >
                 <X aria-hidden="true" className="size-2.5" />
@@ -250,7 +252,7 @@ export function PendingCommentAttachmentsStrip({
         {uploadingCount > 0 && (
           <span className="inline-flex items-center gap-1 text-[11.5px] text-muted-foreground">
             <Loader2 aria-hidden="true" className="size-3 animate-spin" />
-            <span>上传中…</span>
+            <span>{zh ? "上传中…" : "Uploading…"}</span>
           </span>
         )}
       </div>

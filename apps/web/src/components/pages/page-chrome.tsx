@@ -20,6 +20,7 @@ import { ErrorSlip } from "@/components/ui/error-notice";
 import { LiquidGlassCard, PaperPopover } from "@/components/ui/material-surfaces";
 import { Switch } from "@/components/ui/switch";
 import { statusInkClass } from "@/components/ui/status-tone";
+import { useReaderLocale } from "@/lib/onboarding-locale";
 import { cn } from "@/lib/utils";
 import { agentState, type MarginConversation } from "./page-margin-model";
 import { userErrorMessage } from "@/lib/user-facing-error";
@@ -337,6 +338,7 @@ export function ConversationList({ conversations, blocks, onOpen, focusBlockId =
   /** Direct fallback to mark a link resolved without waiting for AI. */
   onForceResolve?: (linkId: string) => void;
 }) {
+  const zh = useReaderLocale() === "zh";
   const [filter, setFilter] = useState<"all" | "open" | "resolved">("all");
   const filtered = conversations.filter((item) => filter === "all" || (filter === "resolved" ? item.resolved : !item.resolved));
   const sections = [{ id: "", title: "This page" }, ...blocks.map((block) => ({ id: block.id, title: block.title }))];
@@ -393,18 +395,18 @@ export function ConversationList({ conversations, blocks, onOpen, focusBlockId =
                   {onResolve && !conversation.resolved && conversation.linkId && (
                     resolvingLinkIds?.has(conversation.linkId) ? (
                       <div className="mt-1.5 flex shrink-0 items-center gap-1" data-page-resolve-state="resolving">
-                        <span className="text-xs text-muted-foreground">结晶中…</span>
+                        <span className="text-xs text-muted-foreground">{zh ? "结晶中…" : "Crystallizing…"}</span>
                         {onForceResolve && (
-                          <Button variant="ghost" size="xs" title="不等待 AI，直接标记为已解决"
+                          <Button variant="ghost" size="xs" title={zh ? "不等待 AI，直接标记为已解决" : "Mark resolved without waiting for AI"}
                             onClick={() => onForceResolve(conversation.linkId!)}>
-                            直接关闭
+                            {zh ? "直接关闭" : "Close now"}
                           </Button>
                         )}
                       </div>
                     ) : (
-                      <Button variant="ghost" size="xs" className="mt-1.5 shrink-0" title="发起解决：让 AI 总结并结晶到页面"
+                      <Button variant="ghost" size="xs" className="mt-1.5 shrink-0" title={zh ? "发起解决：让 AI 总结并结晶到页面" : "Start resolving: let AI summarize and crystallize into the page"}
                         onClick={() => onResolve(conversation.linkId!)}>
-                        Resolve
+                        {zh ? "解决" : "Resolve"}
                       </Button>
                     )
                   )}
