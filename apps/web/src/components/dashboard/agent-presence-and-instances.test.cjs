@@ -1161,24 +1161,47 @@ test("planInstanceReconcileGroups and createMissingInstanceReconciler self-heal 
     [{ spaceId: "sp-1", channelIds: ["ch-1"], knownInstanceIds: ["ch-1:1"] }],
   );
 
-  // Missing-instance reconciler triggers on unknown agent message, unknown activity, and empty focused invocations.
+  // Missing-instance reconciler only reconciles the selected channel and enforces a cooldown;
+  // background channels with unknown instances never schedule extra catalog/resolve calls.
   const store = createRealtimeChannels([
     decodeChannelSnapshot({ id: "ch-1", spaceId: "sp-1", name: "Flow", mode: "open", instanceRecords: [] }),
+    decodeChannelSnapshot({ id: "ch-2", spaceId: "sp-1", name: "Background", mode: "open", instanceRecords: [] }),
   ]);
   const scheduled = [];
   const reconciled = [];
+  let selectedChannelId = "ch-1";
+  let clock = 10_000;
   const reconciler = createMissingInstanceReconciler({
     realtimeChannels: store,
     reconcileInstances: (ch) => reconciled.push(ch),
+    getSelectedChannelId: () => selectedChannelId,
+    now: () => clock,
     setTimer: (fn) => { scheduled.push(fn); return scheduled.length; },
     clearTimer: () => {},
   });
+  reconciler.observeAgentMessage("ch-2", "ch-2:1");
+  reconciler.observeActivities([{ instanceId: "ch-2:1", channelId: "ch-2" }]);
+  reconciler.observeInvocationsChanged("ch-2");
+  assert.equal(scheduled.length, 0, "unselected background channels must not trigger missing-instance resolves");
+
   reconciler.observeAgentMessage("ch-1", "ch-1:1");
   reconciler.observeActivities([{ instanceId: "ch-1:1", channelId: "ch-1" }]);
-  reconciler.observeInvocationsChanged("ch-1", "ch-1");
-  assert.equal(scheduled.length, 1, "coalesces multiple missing-instance triggers per channel");
+  reconciler.observeInvocationsChanged("ch-1");
+  assert.equal(scheduled.length, 1, "coalesces multiple missing-instance triggers per selected channel");
   scheduled.shift()();
   assert.deepEqual(reconciled, ["ch-1"]);
+
+  // Cooldown suppresses repeated resolves while an instance remains absent, then allows retry after cooldownMs.
+  reconciler.observeAgentMessage("ch-1", "ch-1:1");
+  assert.equal(scheduled.length, 0, "cooldown suppresses immediate repeat resolve on same channel");
+  clock += 5_000;
+  reconciler.observeAgentMessage("ch-1", "ch-1:1");
+  assert.equal(scheduled.length, 1);
+  // Switching away before timer fires cancels the stale reconcile cleanly.
+  selectedChannelId = "ch-2";
+  scheduled.shift()();
+  assert.deepEqual(reconciled, ["ch-1"]);
+  selectedChannelId = "ch-1";
 
   // Once the authoritative InstanceRecord arrives, no further reconcile is scheduled.
   store.instances.receive([{
@@ -1187,9 +1210,10 @@ test("planInstanceReconcileGroups and createMissingInstanceReconciler self-heal 
     registration: { ownerUserId: "u1", machineId: "m1", harness: "antigravity" },
     revision: { version: 1, sequence: 0 },
   }], "ch-1");
+  clock += 10_000;
   reconciler.observeAgentMessage("ch-1", "ch-1:1");
   reconciler.observeActivities([{ instanceId: "ch-1:1", channelId: "ch-1" }]);
-  reconciler.observeInvocationsChanged("ch-1", "ch-1");
+  reconciler.observeInvocationsChanged("ch-1");
   assert.equal(scheduled.length, 0);
   reconciler.dispose();
 });
