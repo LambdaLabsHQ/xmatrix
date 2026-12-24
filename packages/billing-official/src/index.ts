@@ -10,8 +10,30 @@
 import type {
   BillingNotice, BillingRejection, BillingTransaction, SpaceBillingPolicy,
 } from "@xmatrix/billing";
-import { CREDITS_PER_SEAT, GRACE_CREDITS_PER_SEAT } from "./credit-allowances.js";
-export { CREDITS_PER_SEAT, GRACE_CREDITS_PER_SEAT } from "./credit-allowances.js";
+import {
+  AI_BUSINESS_SELECT_CREDITS_PER_SEAT,
+  AI_BUSINESS_STANDARD_CREDITS_PER_SEAT,
+  AI_DEFAULT_TASK_CAP_CREDITS,
+  AI_MONTHLY_PACK_CREDITS,
+  AI_MONTHLY_PACK_PRICE_CENTS,
+  AI_PERMANENT_PACK_CREDITS,
+  AI_PERMANENT_PACK_PRICE_CENTS,
+  AI_TRIAL_LIFETIME_CREDITS,
+  CREDITS_PER_SEAT,
+  GRACE_CREDITS_PER_SEAT,
+} from "./credit-allowances.js";
+export {
+  AI_BUSINESS_SELECT_CREDITS_PER_SEAT,
+  AI_BUSINESS_STANDARD_CREDITS_PER_SEAT,
+  AI_DEFAULT_TASK_CAP_CREDITS,
+  AI_MONTHLY_PACK_CREDITS,
+  AI_MONTHLY_PACK_PRICE_CENTS,
+  AI_PERMANENT_PACK_CREDITS,
+  AI_PERMANENT_PACK_PRICE_CENTS,
+  AI_TRIAL_LIFETIME_CREDITS,
+  CREDITS_PER_SEAT,
+  GRACE_CREDITS_PER_SEAT,
+} from "./credit-allowances.js";
 
 export const FREE_SPACE_HUMAN_SEAT_LIMIT = 3;
 /** Per-account monthly Free Collaboration Credits shared across all Free Spaces owned by the account. */
@@ -355,6 +377,16 @@ export const spaceBilling: SpaceBillingPolicy = {
   id: "official",
   metered: true,
   credits: { perSeat: CREDITS_PER_SEAT, gracePerSeat: GRACE_CREDITS_PER_SEAT, packCredits: CREDIT_PACK_CREDITS },
+  aiCredits: {
+    businessStandardPerSeat: AI_BUSINESS_STANDARD_CREDITS_PER_SEAT,
+    businessSelectPerSeat: AI_BUSINESS_SELECT_CREDITS_PER_SEAT,
+    trialLifetimeCredits: AI_TRIAL_LIFETIME_CREDITS,
+    monthlyPackCredits: AI_MONTHLY_PACK_CREDITS,
+    monthlyPackPriceCents: AI_MONTHLY_PACK_PRICE_CENTS,
+    permanentPackCredits: AI_PERMANENT_PACK_CREDITS,
+    permanentPackPriceCents: AI_PERMANENT_PACK_PRICE_CENTS,
+    defaultTaskCapCredits: AI_DEFAULT_TASK_CAP_CREDITS,
+  },
 
   spaceCreation,
 
@@ -399,6 +431,11 @@ export const spaceBilling: SpaceBillingPolicy = {
         AND status IN ('pending','created') AND expires_at>$2 LIMIT 1`, values: [spaceId, now], maxRows: 1 });
     if (pendingPacks[0]) return { code: "conflict", status: 409,
       message: "Complete or let the active credit pack checkout expire before deletion" };
+    const pendingAiPacks = await transaction.query({ name: "official_space_delete_ai_credit_pack_v1",
+      text: `SELECT purchase_id FROM data.space_ai_credit_pack_purchases WHERE space_id=$1
+        AND status IN ('pending','created') AND expires_at>$2 LIMIT 1`, values: [spaceId, now], maxRows: 1 });
+    if (pendingAiPacks[0]) return { code: "conflict", status: 409,
+      message: "Complete or let the active AI credit pack checkout expire before deletion" };
     return null;
   },
 

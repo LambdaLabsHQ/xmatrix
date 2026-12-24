@@ -36,6 +36,38 @@ export function turn_retry_is_active(state: MoonBit.Int): MoonBit.Bool;
 
 export function turn_retry_delay_ms(used: MoonBit.Int): MoonBit.Int64;
 
+export function ai_dual_pool_finalize_plan(from_trial: MoonBit.Int,
+                                           from_included: MoonBit.Int,
+                                           from_monthly_pack: MoonBit.Int,
+                                           from_permanent_pack: MoonBit.Int,
+                                           actual_credits_charged: MoonBit.Int,
+                                           outcome_code: MoonBit.Int,
+                                           same_utc_month: MoonBit.Bool): any;
+
+export function ai_dual_pool_reserve_plan(is_business: MoonBit.Bool,
+                                          tier_is_select: MoonBit.Bool,
+                                          reserve_credits: MoonBit.Int,
+                                          max_task_cap: MoonBit.Int,
+                                          trial_remaining: MoonBit.Int,
+                                          included_remaining: MoonBit.Int,
+                                          monthly_pack_remaining: MoonBit.Int,
+                                          permanent_pack_remaining: MoonBit.Int): any;
+
+export function ai_dual_pool_snapshot(is_business: MoonBit.Bool,
+                                      seats: MoonBit.Int,
+                                      standard_per_seat: MoonBit.Int,
+                                      select_per_seat: MoonBit.Int,
+                                      stored_period_ym: MoonBit.Int,
+                                      current_period_ym: MoonBit.Int,
+                                      stored_standard_used: MoonBit.Int,
+                                      stored_select_used: MoonBit.Int,
+                                      stored_monthly_pack_balance: MoonBit.Int,
+                                      stored_monthly_pack_used: MoonBit.Int,
+                                      permanent_pack_balance: MoonBit.Int,
+                                      stored_permanent_pack_used: MoonBit.Int,
+                                      trial_limit: MoonBit.Int,
+                                      trial_used: MoonBit.Int): any;
+
 export function attention_live_frame_target_mode(has_structural_target: MoonBit.Bool,
                                                  has_working_presence_block: MoonBit.Bool,
                                                  has_attention_anchor: MoonBit.Bool,

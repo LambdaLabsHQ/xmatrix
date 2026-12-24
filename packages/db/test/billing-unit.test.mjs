@@ -24,7 +24,7 @@ test("billing checkout creation is owner-scoped, idempotent, auditable, routes v
     actorUserId: "owner-1", interval: "month", priceId: "price-1", seatQuantity: 2,
   });
   assert.equal(created.intent.spaceId, "space-1");
-  for (const name of ["billing_checkout_insert_v1", "billing_outbox_v1", "billing_idempotency_write_v1", "entity_space_route_publish_v1"]) {
+  for (const name of ["billing_checkout_insert_v3", "billing_outbox_v1", "billing_idempotency_write_v1", "entity_space_route_publish_v1"]) {
     assert.equal(db.calls.some((c) => c.name === name), true, name);
   }
 
