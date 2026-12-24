@@ -11,7 +11,7 @@ const SESSION_ERROR_NOTICES: Readonly<Record<string, string>> = {
   credits_exhausted:
     "This Space has used this month's Agent credits; an Agent's edit is saved once someone edits the page or credits return.",
   payment_required:
-    "This Free Space has used its 500 messages and page edits; edits on this page are kept and saved once the Space upgrades to Pro.",
+    "This account has used this month's Free Collaboration Credits; edits on this page are kept and saved once credits reset on the 1st (UTC) or the Space upgrades to Pro.",
   billing_grace_read_only:
     "This Space is read-only while a past-due payment is resolved; edits on this page are kept and saved once it is.",
   page_server_outdated: PAGE_SERVER_OUTDATED_NOTICE,

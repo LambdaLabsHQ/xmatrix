@@ -128,6 +128,8 @@ export interface SpaceBillingPolicy {
       spaceId: string; now: string; kind: DurableWriteKind; author: "person" | "agent"; creditsWaived?: boolean;
       /** The person, or the Agent's owner; and the Agent's registration name (empty for a person), as for messages. */
       ownerUserId: string; authorName: string;
+      /** Page identity when committing a page revision, enabling same-author edit-session coalescing. */
+      pageId?: string;
     },
   ): Promise<BillingRejection | null>;
   /**

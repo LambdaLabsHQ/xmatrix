@@ -262,17 +262,17 @@ const en = {
   otherMac: (name: string) => `${name} Mac`,
   /** Above the composer once a Space nears or passes the point its writes are refused (space-allowance-notice.tsx). */
   allowance: {
-    freeLow: (remaining: number, limit: number) =>
-      `${remaining} of ${limit} free writes left in this Space (messages and page edits, by people and Agents alike). When they run out, new messages and Agent replies can't be saved.`,
-    freeUsed: (limit: number | null) =>
-      `This Space has used all ${limit === null ? "its" : limit} free messages and page edits. New messages and Agent replies can't be saved until it upgrades to Pro.`,
+    freeLow: (remaining: number, limit: number, resetsOn: string | null, topSource: string | null) =>
+      `${remaining} of ${limit} monthly Collaboration Credits left (shared across your Free Spaces${resetsOn ? `, resets ${resetsOn}` : ""}${topSource ? `; top usage: ${topSource}` : ""}). When they run out, new messages and Agent replies pause until reset or Pro upgrade.`,
+    freeUsed: (limit: number | null, resetsOn: string | null, topSource: string | null) =>
+      `This account has used all ${limit === null ? "its" : limit} monthly Free Collaboration Credits${resetsOn ? ` (resets ${resetsOn})` : ""}${topSource ? ` — top usage: ${topSource}` : ""}. New messages and Agent replies pause until reset or upgrading to Pro.`,
     creditsPaused: (resetsOn: string | null) =>
       `This Space's Agent credits are used up for this month, so Agent replies are paused${resetsOn ? ` until ${resetsOn}` : ""}. Your own messages still go through.`,
     kind: "Plan",
     runningLow: "Running low",
-    stopped: "Writes stopped",
-    freeLowTitle: (remaining: number) => `${remaining} free writes left`,
-    freeUsedTitle: "This Space's free allowance is used up",
+    stopped: "Writes paused",
+    freeLowTitle: (remaining: number) => `${remaining} Collaboration Credits left`,
+    freeUsedTitle: "Monthly Free Collaboration Credits used up",
     creditsPausedTitle: "Agent replies are paused",
     upgrade: "Upgrade to Pro",
     hide: "Hide",
@@ -552,17 +552,17 @@ const zh: OnboardingCopy = {
   openWebApp: "打开网页版",
   otherMac: (name) => name === "Intel" ? "Intel 芯片的 Mac" : "Apple 芯片的 Mac",
   allowance: {
-    freeLow: (remaining, limit) =>
-      `这个 Space 的免费额度还剩 ${remaining} / ${limit} 次（消息和页面编辑合计，人和 Agent 都算）。用完后，新消息和 Agent 回复都无法保存。`,
-    freeUsed: (limit) =>
-      `这个 Space 的${limit === null ? "" : ` ${limit} 次`}免费额度已用完，新消息和 Agent 回复都无法保存。升级到 Pro 即可继续使用。`,
+    freeLow: (remaining, limit, resetsOn, topSource) =>
+      `本月账号共享免费协作额度还剩 ${remaining} / ${limit} 点（名下免费 Space 共用${resetsOn ? `，${resetsOn} 重置` : ""}${topSource ? `；主要消耗：${topSource}` : ""}）。用完后新消息和 Agent 回复会暂停，直到下月重置或升级到 Pro。`,
+    freeUsed: (limit, resetsOn, topSource) =>
+      `本账号本月${limit === null ? "" : ` ${limit} 点`}免费协作额度已用完${resetsOn ? `（${resetsOn} 重置）` : ""}${topSource ? `，主要消耗：${topSource}` : ""}。新消息和 Agent 回复将暂停，可等待下月重置或升级到 Pro 继续使用。`,
     creditsPaused: (resetsOn) =>
       `这个 Space 本月的 Agent credit 已用完，Agent 回复已暂停${resetsOn ? `，${resetsOn} 恢复` : ""}。你自己发的消息不受影响。`,
     kind: "套餐",
     runningLow: "即将用完",
-    stopped: "已停止写入",
-    freeLowTitle: (remaining) => `免费额度还剩 ${remaining} 次`,
-    freeUsedTitle: "这个 Space 的免费额度已用完",
+    stopped: "已暂停写入",
+    freeLowTitle: (remaining) => `本月协作额度还剩 ${remaining} 点`,
+    freeUsedTitle: "本月免费协作额度已用完",
     creditsPausedTitle: "Agent 回复已暂停",
     upgrade: "升级到 Pro",
     hide: "隐藏",

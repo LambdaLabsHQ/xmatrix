@@ -1,3 +1,4 @@
+import { freeAllowanceSnapshot } from "@xmatrix/core-mbt";
 import { XMatrixApiError } from "../../lib/query/api-client";
 
 /** The Space plan mark.
@@ -27,9 +28,17 @@ export interface SpacePlanBilling {
     cancelAtPeriodEnd?: boolean;
     access?: "full" | "read_only";
   } | null;
-  /** Present on every summary, including Pro's — the lifetime Free allowance is
-   * counted whatever the plan, so it only describes a Space that is on Free. */
-  freeUsage?: { acceptedMessages?: number; limit?: number; remaining?: number } | null;
+  /** Present on every summary, including Pro's — reflects the owner's monthly
+   * account-shared Free Collaboration Credits, so it only describes a Space on Free. */
+  freeUsage?: {
+    acceptedMessages?: number;
+    used?: number;
+    limit?: number;
+    remaining?: number;
+    periodStart?: string;
+    resetsOn?: string;
+    scope?: "account" | "space";
+  } | null;
   /** A Pro Space's Agent credits this month; `paused` once Agent writes are refused. */
   credits?: { paused?: boolean; resetsOn?: string } | null;
 }
@@ -88,17 +97,17 @@ function proMark(billing: SpacePlanBilling): SpacePlanMark {
 function freeMark(billing: SpacePlanBilling): SpacePlanMark {
   const remaining = countOrNull(billing.freeUsage?.remaining);
   const limit = countOrNull(billing.freeUsage?.limit);
+  const resetsOn = nonEmptyString(billing.freeUsage?.resetsOn);
 
-  // The Free allowance is a lifetime cap, not a window that resets, so running
-  // it out is a terminal state for the Space rather than a bad month.
   if (remaining === 0) {
+    const resetSuffix = resetsOn ? ` (resets ${resetsOn})` : "";
     return {
       plan: "free",
       label: "Free",
       state: "blocked",
       title: limit === null
-        ? "Free — the allowance is used up, this Space cannot send messages or edit pages until it upgrades"
-        : `Free — all ${limit} messages and page edits used, this Space cannot write until it upgrades`,
+        ? `Free — monthly Collaboration Credits used up${resetSuffix}; upgrade to continue now`
+        : `Free — all ${limit} monthly Collaboration Credits used${resetSuffix}; upgrade to continue now`,
     };
   }
 
@@ -108,7 +117,7 @@ function freeMark(billing: SpacePlanBilling): SpacePlanMark {
     state: "active",
     title: remaining === null || limit === null
       ? "This Space is on Free"
-      : `Free — ${remaining} of ${limit} messages and page edits left`,
+      : `Free — ${remaining} of ${limit} monthly Collaboration Credits left${resetsOn ? ` (resets ${resetsOn})` : ""}`,
   };
 }
 
@@ -118,26 +127,33 @@ function freeMark(billing: SpacePlanBilling): SpacePlanMark {
  * (user 2026-10-25: a Space ran out of Free mid-task and its owner kept coming
  * back to Agents that had gone quiet, without ever seeing why). */
 export type SpaceAllowanceNotice =
-  | { kind: "free-low"; remaining: number; limit: number }
-  | { kind: "free-used"; limit: number | null }
+  | { kind: "free-low"; remaining: number; limit: number; resetsOn: string | null }
+  | { kind: "free-used"; limit: number | null; resetsOn: string | null }
   | { kind: "credits-paused"; resetsOn: string | null };
-
-/** The share of the Free allowance left at which the composer starts warning. */
-export const FREE_ALLOWANCE_WARNING_SHARE = 0.2;
 
 export function spaceAllowanceNotice(billing: SpacePlanBilling | null | undefined): SpaceAllowanceNotice | null {
   if (billing?.plan === "pro") {
     if (billing.credits?.paused !== true) return null;
-    const resetsOn = billing.credits.resetsOn;
-    return { kind: "credits-paused", resetsOn: typeof resetsOn === "string" && resetsOn ? resetsOn : null };
+    return { kind: "credits-paused", resetsOn: nonEmptyString(billing.credits.resetsOn) };
   }
   if (billing?.plan !== "free") return null;
   const remaining = countOrNull(billing.freeUsage?.remaining);
   const limit = countOrNull(billing.freeUsage?.limit);
+  const resetsOn = nonEmptyString(billing.freeUsage?.resetsOn);
   if (remaining === null) return null;
-  if (remaining <= 0) return { kind: "free-used", limit };
-  if (limit === null || remaining > limit * FREE_ALLOWANCE_WARNING_SHARE) return null;
-  return { kind: "free-low", remaining, limit };
+  if (remaining <= 0) return { kind: "free-used", limit, resetsOn };
+  if (limit === null || limit <= 0) return null;
+  const used = Math.max(0, limit - remaining);
+  const period = nonEmptyString(billing.freeUsage?.periodStart) ?? "2026-01-01";
+  const snapshot = freeAllowanceSnapshot({
+    storedPeriodStart: period,
+    currentPeriodStart: period,
+    storedUsed: used,
+    monthlyLimit: limit,
+  });
+  if (snapshot.warning === "used") return { kind: "free-used", limit, resetsOn };
+  if (snapshot.warning !== "low") return null;
+  return { kind: "free-low", remaining: snapshot.remaining, limit, resetsOn };
 }
 
 /** The counter arrives over the wire, so a missing or malformed one must read
@@ -145,4 +161,8 @@ export function spaceAllowanceNotice(billing: SpacePlanBilling | null | undefine
  * for a limit it has not hit. */
 function countOrNull(value: unknown): number | null {
   return typeof value === "number" && Number.isFinite(value) ? value : null;
+}
+
+function nonEmptyString(value: unknown): string | null {
+  return typeof value === "string" && value.trim() ? value.trim() : null;
 }

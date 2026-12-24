@@ -3196,6 +3196,54 @@ test "document work delivery, targeted receipt exclusivity, and mention resoluti
 }
 
 ///|
+test "free monthly collaboration credits snapshot and cross-space attribution" {
+  // Prior UTC month resets cleanly to 0 used and full limit.
+  let rolled = @core.free_allowance_snapshot(202611, 202612, 500, 500)
+  assert_eq(rolled.used, 0)
+  assert_eq(rolled.remaining, 500)
+  assert_eq(rolled.exhausted, false)
+  assert_eq(rolled.warning_level, 0)
+
+  // Missing row (period 0) also starts fresh.
+  let fresh = @core.free_allowance_snapshot(0, 202612, 0, 500)
+  assert_eq(fresh.used, 0)
+  assert_eq(fresh.remaining, 500)
+  assert_eq(fresh.warning_level, 0)
+
+  // Healthy (> 20% remaining).
+  let healthy = @core.free_allowance_snapshot(202612, 202612, 399, 500)
+  assert_eq(healthy.used, 399)
+  assert_eq(healthy.remaining, 101)
+  assert_eq(healthy.exhausted, false)
+  assert_eq(healthy.warning_level, 0)
+
+  // Low warning boundary (exactly 20% remaining: 100 * 5 <= 500).
+  let low = @core.free_allowance_snapshot(202612, 202612, 400, 500)
+  assert_eq(low.used, 400)
+  assert_eq(low.remaining, 100)
+  assert_eq(low.exhausted, false)
+  assert_eq(low.warning_level, 1)
+
+  // Exhausted at and above limit.
+  let full = @core.free_allowance_snapshot(202612, 202612, 500, 500)
+  assert_eq(full.remaining, 0)
+  assert_eq(full.exhausted, true)
+  assert_eq(full.warning_level, 2)
+  let over = @core.free_allowance_snapshot(202612, 202612, 520, 500)
+  assert_eq(over.remaining, 0)
+  assert_eq(over.exhausted, true)
+  assert_eq(over.warning_level, 2)
+
+  // Attribution split conserves total across Spaces and clamps read skew.
+  let split = @core.free_usage_attribution_split(120, 45)
+  assert_eq(split.this_space_used, 45)
+  assert_eq(split.other_spaces_used, 75)
+  let skewed = @core.free_usage_attribution_split(10, 15)
+  assert_eq(skewed.this_space_used, 15)
+  assert_eq(skewed.other_spaces_used, 0)
+}
+
+///|
 test "billing_proration: mid-month seat expansion conservation and clamping" {
   // Effective allowance subtracts withholding and clamps at zero.
   let eff_normal = @core.billing_effective_seat_allowance(3, 5000, 2500, 4000, 2000)

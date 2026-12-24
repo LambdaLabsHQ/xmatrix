@@ -87,6 +87,7 @@ export const SPACE_PURGE_STEPS: readonly PurgeStep[] = Object.freeze([
     "data.space_agent_registration_access", "data.space_agent_registrations",
     "data.space_billing_checkout_intents", "data.space_harness_profiles",
     "data.space_billing_subscriptions", "data.space_billing_usage", "data.space_billing_webhook_events",
+    "data.free_page_edit_sessions",
     "data.space_credit_state", "data.space_credit_usage",
     "data.space_credit_purchases",
     "data.space_dreams",
@@ -294,6 +295,7 @@ export const PAGE_REMOVE_DIRECT_TABLES: readonly string[] = Object.freeze([
   "data.page_result_marks",
   "data.page_results",
   "data.page_revisions",
+  "data.free_page_edit_sessions",
 ]);
 
 /**
