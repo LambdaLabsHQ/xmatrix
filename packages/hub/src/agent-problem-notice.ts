@@ -49,7 +49,7 @@ export async function updateAgentProblem(env: Env, source: Source, update: Updat
         if ("handoff" in update) {
           replay = sameProblemHandoff(current.handoff, update.handoff);
           if (replay) return null;
-          if (current.handoff?.status === "handed_off" && update.handoff.status === "handing_off") {
+          if (current.handoff?.status === "handed_off" && update.handoff.status !== "handed_off") {
             replay = true;
             return null;
           }
