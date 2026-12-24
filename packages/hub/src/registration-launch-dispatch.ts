@@ -1,4 +1,5 @@
 import { listPendingAgentInboxWakes } from "./agent-inbox";
+import { updateAgentProblem } from "./agent-problem-notice";
 import { recordCommandResult } from "./command-result";
 import { deliverTargetedAgentWorkMessage } from "./channel-messages";
 import { targetedLiveAttemptFromDelivery, withTargetedDeliveryFallback } from "./document-work-dispatch";
@@ -137,7 +138,16 @@ export async function executeRegistrationLaunchDispatch(input: {
   return { ...result, rejected: rejected as unknown as typeof result.rejected & Array<{ quotaRetryId?: string }>, quotaRefusals: planned.quotaRefusals, shardId: placement.shardId, channelId: input.channelId };
 }
 
-interface RegistrationInputLaunch { runId: string; instanceId: string; launchId: string; agentName: string; hostId: string; reused: boolean; }
+interface RegistrationInputLaunch {
+  runId: string;
+  instanceId: string;
+  launchId: string;
+  agentName: string;
+  hostId: string;
+  harness?: string;
+  machineName?: string;
+  reused: boolean;
+}
 interface RegistrationInputRequest {
   excludeSourceInstanceId?: string; excludeRegistrations?: readonly SpaceAgentRegistrationKey[]; commandId: string; actorUserId: string; channelId: string; body: string;
   runMetadata?: Record<string, unknown>; runId?: string; instanceId?: string; initialMessageId?: string; presentationMessageId?: string;
@@ -464,11 +474,20 @@ export async function dispatchRegistrationInput(input: RegistrationInputRequest 
   if (!evaluatorFor) throw new RegistrationAccessError("registration_selection_unconfigured", 503);
   const result = await executeRegistrationInputDispatch({ ...runtimePlacement(env), evaluatorFor, ...request }) as RegistrationInputLaunch & { shardId?: string };
   await dispatchPreparedAgentLaunches({ env, channelId: request.channelId, launchIds: [result.launchId], ...(typeof result.shardId === "string" ? { shardId: result.shardId } : {}) });
-  return { runId: result.runId, instanceId: result.instanceId, launchId: result.launchId, agentName: result.agentName, hostId: result.hostId, reused: result.reused };
+  return {
+    runId: result.runId,
+    instanceId: result.instanceId,
+    launchId: result.launchId,
+    agentName: result.agentName,
+    hostId: result.hostId,
+    ...(result.harness ? { harness: result.harness } : {}),
+    ...(result.machineName ? { machineName: result.machineName } : {}),
+    reused: result.reused,
+  };
 }
 
-async function tryFallbackDispatch(dispatch: typeof dispatchRegistrationInput, request: RegistrationInputRequest & { env: Env }): Promise<{ agentName: string } | undefined> {
-  try { return { agentName: (await dispatch(request)).agentName }; } catch (e) {
+async function tryFallbackDispatch(dispatch: typeof dispatchRegistrationInput, request: RegistrationInputRequest & { env: Env }): Promise<RegistrationInputLaunch | undefined> {
+  try { return await dispatch(request); } catch (e) {
     if (e instanceof RegistrationAccessError) return undefined;
     throw e;
   }
@@ -486,20 +505,41 @@ export async function dispatchStartupFallback(env: Env, input: { channelId: stri
     },
   });
   if (origin) {
-    return tryFallbackDispatch(dispatch, {
+    const launched = await tryFallbackDispatch(dispatch, {
       env, commandId, actorUserId: origin.actorUserId, channelId: input.channelId, body: origin.body, tags: origin.tags,
       excludeRegistrations: [origin.failed], initialMessageId: origin.sourceMessageId, presentationMessageId: origin.sourceMessageId, runMetadata: { sourceMention: origin.sourceMention },
     });
+    return launched ? { agentName: launched.agentName } : undefined;
   }
   const handoff = await repository.handoffFallbackOrigin({ commandId, channelId: input.channelId, runId: input.runId });
   if (!handoff) return undefined;
-  return tryFallbackDispatch(dispatch, {
+  const launched = await tryFallbackDispatch(dispatch, {
     env, commandId, actorUserId: handoff.actorUserId, channelId: input.channelId, body: handoff.body, tags: handoff.tags,
     excludeRegistrations: handoff.failed, excludeSourceInstanceId: handoff.sourceInstanceId,
     ...(handoff.handoffContext ? { handoffContext: handoff.handoffContext } : {}), ...(handoff.handoffPackage ? { handoffPackage: handoff.handoffPackage } : {}),
     ...(handoff.presentationMessageId ? { presentationMessageId: handoff.presentationMessageId } : {}),
-    runMetadata: { handoffSourceInstanceId: handoff.sourceInstanceId, handoffFallbackFailed: handoff.failed, ...(handoff.sourceMention ? { sourceMention: handoff.sourceMention } : {}) },
+    runMetadata: {
+      handoffSourceInstanceId: handoff.sourceInstanceId,
+      handoffFallbackFailed: handoff.failed,
+      ...(handoff.usageLimitFailureMessageId ? { usageLimitFailureMessageId: handoff.usageLimitFailureMessageId } : {}),
+      ...(handoff.sourceMention ? { sourceMention: handoff.sourceMention } : {}),
+    },
   });
+  if (launched && handoff.usageLimitFailureMessageId) {
+    await updateAgentProblem(env, { channelId: input.channelId, messageId: handoff.usageLimitFailureMessageId }, {
+      handoff: {
+        status: "handed_off",
+        mode: "auto",
+        ...(handoff.sourceMention ? { source: handoff.sourceMention } : {}),
+        successorName: launched.agentName,
+        ...(launched.harness ? { successorHarness: launched.harness } : {}),
+        ...(launched.instanceId ? { successorInstanceId: launched.instanceId } : {}),
+        ...(launched.machineName ? { successorMachine: launched.machineName } : {}),
+        at: new Date().toISOString(),
+      },
+    }).catch(() => undefined);
+  }
+  return launched ? { agentName: launched.agentName } : undefined;
 }
 
 async function placedRebornRepository(input: { env?: AppConnectorEnv; database: AuthorityDatabase; directory: AuthorityDatabase; commandId: string; channelId: string }, operation: "reborn" | "handoff") {

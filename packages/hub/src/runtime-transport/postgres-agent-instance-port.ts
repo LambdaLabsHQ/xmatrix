@@ -8,7 +8,7 @@ import {
 import { containsRawSayMarker } from "../raw-say-marker";
 import { createChannelCollaboratorReconcilePort, reconcileChannelCollaboratorAction } from "../channel-collaborators-reconcile";
 import { USAGE_LIMIT_RECOVERY_REFUSAL_CODES } from "../handoff-successor";
-import { recordRepeatedAgentProblem } from "../agent-problem-notice";
+import { recordRepeatedAgentProblem, updateAgentProblem } from "../agent-problem-notice";
 import { patchCommandResultControls, recordCommandResult, settleQuestionnaireInPlace } from "../command-result";
 import { consumeActiveInstancePendingSwitch, holdRegistrationUsageLimit } from "../registration-launch-dispatch";
 import { publishChannelInvocationsChanged } from "../channel-live-judgment";
@@ -240,6 +240,11 @@ export class PostgresAgentInstancePort implements AgentInstanceSocketBackend {
       recordRepeat: (n) => recordRepeatedAgentProblem(input.env, n),
       offerUsageLimitRetry: (r) => offerUsageLimitRecovery(input.env, r),
       handoffUsageLimitedInstance: async (h) => {
+        const problemSource = { channelId: h.channelId, messageId: h.sourceMessageId };
+        const sourceLabel = `@${h.target}`;
+        await updateAgentProblem(input.env, problemSource, {
+          handoff: { status: "handing_off", mode: "auto", source: sourceLabel, at: new Date().toISOString() },
+        }).catch(() => undefined);
         const result = await reconcileChannelCollaboratorAction({
           action: { kind: "handoff", target: h.target, ordinal: h.ordinal, instanceId: h.instanceId, to: { agent: "auto", ordinal: h.ordinal } },
           port: createChannelCollaboratorReconcilePort({
@@ -247,15 +252,40 @@ export class PostgresAgentInstancePort implements AgentInstanceSocketBackend {
             usageLimitFailureMessageId: h.sourceMessageId,
           }),
         });
-        if (result.status !== 200 || !result.body.ok) {
-          const errors = result.body.applied.filter((item) => item.status === "error");
-          const onlyExpectedNoSuccessor = result.status === 200 && errors.length > 0 && errors.every((item) => item.code !== undefined && USAGE_LIMIT_RECOVERY_REFUSAL_CODES.has(item.code));
-          const log = onlyExpectedNoSuccessor ? console.warn : console.error;
-          log("Agent usage-limit handoff did not launch a successor", {
-            channelId: h.channelId, instanceId: h.instanceId, target: h.target,
-            sourceMessageId: h.sourceMessageId, status: result.status, error: result.body.error, applied: result.body.applied,
-          });
+        const handoffEntry = result.body.applied.find((item) => item.kind === "handoff");
+        if (result.status === 200 && result.body.ok && handoffEntry && handoffEntry.status !== "error") {
+          await updateAgentProblem(input.env, problemSource, {
+            handoff: {
+              status: "handed_off",
+              mode: "auto",
+              source: sourceLabel,
+              ...(handoffEntry.detail ? { successorName: handoffEntry.detail } : {}),
+              ...(handoffEntry.successorHarness ? { successorHarness: handoffEntry.successorHarness } : {}),
+              ...(handoffEntry.successorInstanceId ? { successorInstanceId: handoffEntry.successorInstanceId } : {}),
+              ...(handoffEntry.successorMachine ? { successorMachine: handoffEntry.successorMachine } : {}),
+              at: new Date().toISOString(),
+            },
+          }).catch(() => undefined);
+          return;
         }
+        const errors = result.body.applied.filter((item) => item.status === "error");
+        const firstCode = errors.find((item) => typeof item.code === "string" && item.code.trim())?.code
+          ?? (typeof result.body.code === "string" && result.body.code.trim() ? result.body.code : undefined);
+        await updateAgentProblem(input.env, problemSource, {
+          handoff: {
+            status: "failed",
+            mode: "auto",
+            source: sourceLabel,
+            ...(firstCode ? { reasonCode: firstCode } : {}),
+            at: new Date().toISOString(),
+          },
+        }).catch(() => undefined);
+        const onlyExpectedNoSuccessor = result.status === 200 && errors.length > 0 && errors.every((item) => item.code !== undefined && USAGE_LIMIT_RECOVERY_REFUSAL_CODES.has(item.code));
+        const log = onlyExpectedNoSuccessor ? console.warn : console.error;
+        log("Agent usage-limit handoff did not launch a successor", {
+          channelId: h.channelId, instanceId: h.instanceId, target: h.target,
+          sourceMessageId: h.sourceMessageId, status: result.status, error: result.body.error, applied: result.body.applied,
+        });
       },
       holdsNornRequest: async (s) => (await openNornRequests(input.env, { channelId: s.run.channelId, runId: s.principal.runId, instanceId: s.run.instanceId })).some((r) => r.held),
       signedOutTurn: (s) => signedOutTurn(input.env, { runId: s.principal.runId, channelId: s.run.channelId, ownerUserId: s.principal.ownerUserId }),

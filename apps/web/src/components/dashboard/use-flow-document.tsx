@@ -1042,6 +1042,7 @@ export function useFlowDocument(rawProps: FlowDocumentProps) {
     prewarmBlockCrdt,
     liveEditCrdtConfig,
     continuedTurnFailures: precomputedBase.continuedTurnFailures,
+    handoffSuccessorReplies: precomputedBase.handoffSuccessorReplies,
     ...attention,
     memoryOwnerEligibleIds,
     ...memoryEmbeds,

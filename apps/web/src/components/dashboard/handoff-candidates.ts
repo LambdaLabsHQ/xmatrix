@@ -12,6 +12,9 @@ export interface HandoffActionResult {
   readonly error?: string;
   readonly code?: string;
   readonly agentName?: string;
+  readonly successorInstanceId?: string;
+  readonly successorHarness?: string;
+  readonly successorMachine?: string;
 }
 
 export interface HandoffSuccessorOption {
