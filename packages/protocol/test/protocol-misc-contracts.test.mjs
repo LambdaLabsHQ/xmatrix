@@ -105,6 +105,20 @@ test("text, HTML, naming, media, faces, identity, onboarding, and release contra
   assert.ok(P.cleanRepositoryBaseline({ baseRef: "origin/main", baseOid: "a".repeat(40), confirmedAt: "2026-01-01T00:00:00Z" }));
   const ttReq = P.parseTextTaskRequest({ requestId: `text:${"a".repeat(8)}-1111-4111-a111-${"b".repeat(12)}`, presetId: "codex", instruction: "Summarize", input: "Hello" });
   assert.equal(P.parseTextTaskResult({ presetId: "codex", status: "completed", text: "Hi" }, ttReq).status, "completed");
+  for (const presetId of ["claude", "codex", "antigravity", "grok", "opencode", "cursor", "kimi", "gemini", "deepseek", "future-acp-harness"]) {
+    assert.equal(P.parseTextTaskRequest({ requestId: `text:${presetId}`, presetId, instruction: "Summarize", input: "Hi" }).presetId, presetId);
+  }
+  assert.equal(P.textTaskHarnessCapability("claude"), P.MACHINE_TEXT_TASK_CAPABILITY);
+  assert.equal(P.textTaskHarnessCapability("codex"), P.MACHINE_TEXT_TASK_CAPABILITY);
+  for (const presetId of ["antigravity", "grok", "opencode", "cursor", "kimi", "gemini", "deepseek"]) {
+    assert.equal(P.textTaskHarnessCapability(presetId), P.MACHINE_TEXT_TASK_EXTENDED_CAPABILITY);
+  }
+  assert.equal(P.textTaskSupportsPreset("custom"), false);
+  assert.equal(P.textTaskSupportsPreset("zcode"), false);
+  assert.equal(P.textTaskSupportsPreset("kimi"), true);
+  assert.equal(P.textTaskSupportsPreset("deepseek"), true);
+  assert.throws(() => P.parseTextTaskRequest({ requestId: "text:bad", presetId: "custom", instruction: "Summarize", input: "Hi" }), /no supported harness/u);
+  assert.throws(() => P.parseTextTaskRequest({ requestId: "text:refused", presetId: "zcode", instruction: "Summarize", input: "Hi" }), /no supported harness/u);
   assert.ok(P.stableMachineDaemonId("u1", "m1", "host-1").length > 0);
   assert.equal(P.publicMachineStartupFailure("repository_access_unavailable")?.code, "repository_access_unavailable");
   assert.equal(P.channelVisibilityScope({ mode: "closed", spaceId: "s1", channelId: "c1" }), "channel:c1");
