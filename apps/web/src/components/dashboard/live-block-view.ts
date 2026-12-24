@@ -134,12 +134,17 @@ export function mountLiveBlockView(bindings: LiveBlockBindings, session: LiveBlo
   };
   removeInlineImageBySrcRef.current = removeInlineImageBySrc;
 
-  const insertInlineMediaAtCaret = (items: ReadonlyArray<{ src: string; alt: string }>, at: number | null = null) => {
+  const insertInlineMediaAtCaret = (items: ReadonlyArray<{ src: string; alt: string }>, at: number | null = null, focusAfter = true) => {
     if (view.isDestroyed || items.length === 0) return;
     const tr = buildLiveBlockMediaInsertTransaction(view.state, items, at);
     if (!tr) return;
     view.dispatch(sealKernelTransaction(tr.scrollIntoView()));
     updateInlineImageIds(view.state.doc);
+    if (focusAfter && !view.isDestroyed && view.editable) {
+      if (!view.hasFocus()) { view.dom.focus({ preventScroll: true }); view.focus(); }
+      recommitFocusedSelection(view.dom);
+      localCursorSyncRef.current?.();
+    }
   };
 
   const selectionOrder = new WeakMap<ChannelAttachment, number>();
@@ -214,7 +219,7 @@ export function mountLiveBlockView(bindings: LiveBlockBindings, session: LiveBlo
           if (found) {
             view.dispatch(sealKernelTransaction(view.state.tr.setNodeMarkup(found.pos, undefined, { ...found.node.attrs, src: ref || `attachment:${mergedUploaded.id}`, alt }).setMeta("liveBlockSync", true)));
             updateInlineImageIds(view.state.doc);
-          } else { insertInlineMediaAtCaret([{ src: ref || `attachment:${mergedUploaded.id}`, alt }]); }
+          } else { insertInlineMediaAtCaret([{ src: ref || `attachment:${mergedUploaded.id}`, alt }], null, view.hasFocus()); }
         } else if (ref && !view.isDestroyed) {
           const label = pageSchema.text(mergedUploaded.name || "Download", [pageSchema.marks.link.create({ href: ref })]);
           view.dispatch(sealKernelTransaction(view.state.tr.replaceSelectionWith(pageSchema.nodes.paragraph.create(null, label), false).scrollIntoView()));
