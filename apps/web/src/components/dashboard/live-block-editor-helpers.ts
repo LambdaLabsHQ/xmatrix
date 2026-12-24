@@ -108,6 +108,7 @@ export interface CrdtAttachReconcileInput {
   readonly syncedMd: string;
   readonly hasUserDocChange: boolean;
   readonly hasLocalHttpCommit: boolean;
+  readonly hasLocalSessionEdits?: boolean;
   readonly hasStructuralLocalDiff?: boolean;
 }
 
@@ -120,10 +121,12 @@ export function reconcileCrdtAttachBody(input: CrdtAttachReconcileInput): CrdtAt
   const preTrim = input.preSyncMd.trim();
   const syncedTrim = input.syncedMd.trim();
   if (!syncedTrim && preTrim) return { action: "restore_local", body: input.preSyncMd };
-  const hasLocalEdits = input.hasLocalHttpCommit || (
-    input.hasUserDocChange
-    && (input.preSyncMd !== input.preSyncBaseline || input.preSyncMd !== input.initialOpenBody || Boolean(input.hasStructuralLocalDiff))
-  );
+  const hasLocalEdits = input.hasLocalHttpCommit
+    || Boolean(input.hasLocalSessionEdits && (input.preSyncMd !== input.syncedMd || Boolean(input.hasStructuralLocalDiff)))
+    || (
+      input.hasUserDocChange
+      && (input.preSyncMd !== input.preSyncBaseline || input.preSyncMd !== input.initialOpenBody || Boolean(input.hasStructuralLocalDiff))
+    );
   if (!hasLocalEdits) return { action: "keep_synced" };
   if (preTrim === syncedTrim) {
     return input.preSyncMd !== input.syncedMd || input.hasStructuralLocalDiff
@@ -137,7 +140,12 @@ export function reconcileCrdtAttachBody(input: CrdtAttachReconcileInput): CrdtAt
   ) {
     return { action: "restore_local", body: input.preSyncMd };
   }
-  const base = `${input.initialOpenBody}\n`;
+  const baseBody = input.hasLocalHttpCommit && input.preHttpCommitServerBody.trim().length > 0
+    ? input.preHttpCommitServerBody
+    : input.preSyncBaseline.trim().length > 0 && input.preSyncBaseline.trim() !== preTrim
+      ? input.preSyncBaseline
+      : input.initialOpenBody;
+  const base = `${baseBody}\n`;
   const ours = `${input.preSyncMd}\n`;
   const theirs = `${input.syncedMd}\n`;
   const wordMerge = mergePageWords(base, ours, theirs);

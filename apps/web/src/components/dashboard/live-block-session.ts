@@ -309,6 +309,7 @@ function openLiveBlockSession(bindings: LiveBlockBindings) {
   const syncUiAfterIme = (activeView: EditorView) => {
     syncMentionDecorations(activeView);
     if (isImeBusy(activeView)) return;
+    if (session.pendingCrdtFallbackDetach) session.completePendingCrdtFallbackDetach?.();
     if (composingDraft) {
       composingDraft = false; activeView.setProps({});
       const confirmed = currentMarkdown(activeView);
@@ -821,6 +822,9 @@ function openLiveBlockSession(bindings: LiveBlockBindings) {
     clearTimers, emitDraft, isPersistentEdit, settlePersistentIdle, releaseBoundOwnership, commandMarkdown, dropPendingCommands, history, cancelAndRevertIfBuffered, escapeEditing,
     landBaseline, initialOpenBody, canPublishDraft, initialDoc, imeGuard, ensureStagedAppendAnchor, attachActiveWindowListeners, ensureKeepaliveTimer, host, isInsideEditorSurface, scheduleBlurCommit,
     dismissed: false, hasUserDocChange: Boolean(propsRef.current.initialDirty),
+    hasLocalSessionEdits: Boolean(propsRef.current.initialDirty),
+    pendingCrdtFallbackDetach: null as { readonly retryEnsure: boolean; readonly scheduleCommit: boolean } | null,
+    completePendingCrdtFallbackDetach: null as (() => void) | null,
     boundBlockId: propsRef.current.mode === "edit" ? (propsRef.current.blockId ?? null) : null as string | null,
     skipParkOnUnmount: false, crdtAttached: false, inlineFlushId: undefined as string | undefined, crdtSession: null as DocumentEditorBinding | null,
     crdtFallback: false, baselineMarkdown: initialBaseline, hasLocalHttpCommit: false,
