@@ -594,4 +594,39 @@ test.describe("desktop", () => {
         Math.round(timeline.scrollHeight - timeline.clientHeight - timeline.scrollTop))).toBe(0);
     }
   });
+
+  test("scrolling immediately after switching Flows yields handover without freezing or snapping back", async ({ page }) => {
+    const newestRowId = await openUnevenGeneral(page, 60);
+    const cdp = await page.context().newCDPSession(page);
+    await cdp.send("Emulation.setCPUThrottlingRate", { rate: 4 });
+
+    // Single immediate wheel gesture right after switching must release the
+    // opening overlay and move the newest row downward instead of swallowing it.
+    await openQuietConversation(page);
+    const timelineBox = await page.locator(".app-message-timeline").boundingBox();
+    if (!timelineBox) throw new Error("Missing .app-message-timeline");
+    await clickConversationRow(page, "channel-general");
+    await page.mouse.move(timelineBox.x + timelineBox.width / 2, timelineBox.y + timelineBox.height / 2);
+    const initialTop = await page.locator(`[id="${newestRowId}"]`).evaluate((el) => el.getBoundingClientRect().top);
+    await page.mouse.wheel(0, -400);
+    await expect(page.locator(".app-message-timeline-opening-tail")).toHaveCount(0);
+    await expect.poll(async () => page.locator(`[id="${newestRowId}"]`).evaluate((el) => Math.round(el.getBoundingClientRect().top)))
+      .toBeGreaterThan(Math.round(initialTop + 200));
+
+    // Continuous fast wheeling right after switching must keep scrolling upward
+    // instead of retrying initialTopMostItemIndex and snapping scrollTop back to bottom.
+    await openQuietConversation(page);
+    await clickConversationRow(page, "channel-general");
+    await page.mouse.move(timelineBox.x + timelineBox.width / 2, timelineBox.y + timelineBox.height / 2);
+    for (let step = 0; step < 6; step += 1) {
+      await page.mouse.wheel(0, -450);
+      await page.waitForTimeout(30);
+    }
+    await expect(page.locator(".app-message-timeline-opening-tail")).toHaveCount(0);
+    const scrollState = await page.locator(".app-message-timeline").evaluate((el) => ({
+      distanceFromBottom: Math.round(el.scrollHeight - el.clientHeight - el.scrollTop),
+      scrollTop: Math.round(el.scrollTop),
+    }));
+    expect(scrollState.distanceFromBottom).toBeGreaterThan(1_200);
+  });
 });

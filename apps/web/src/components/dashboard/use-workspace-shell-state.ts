@@ -471,6 +471,7 @@ export function useWorkspaceShellState({ children }: { children?: React.ReactNod
   const previousTimelineLengthRef = useRef(0);
   const lastTimelineScrollTargetRef = useRef<{ channelId: string | null; itemId: string }>({ channelId: null, itemId: "" });
   const pendingChannelScrollRef = useRef<{ channelId: string } | null>(null);
+  const earlyScrollGestureChannelIdRef = useRef<string | null>(null);
   const desktopCliSessionSyncTokenRef = useRef("");
   const previousRouteSelectionRef = useRef<{ routeChannelId: string | null; routeSpaceId: string | null; view: AppView }>({
     routeChannelId: null, routeSpaceId: null, view: "messages",
@@ -1163,7 +1164,19 @@ export function useWorkspaceShellState({ children }: { children?: React.ReactNod
   useEffect(() => { if (view === "activity" && eventsRef.current !== events) setEventsState(eventsRef.current); }, [view, events]);
   useLayoutEffect(() => {
     timelineBottomStickCleanupRef.current?.();
-    if (!selectedChannelId) { pendingChannelScrollRef.current = null; return; }
+    if (!selectedChannelId) {
+      pendingChannelScrollRef.current = null;
+      earlyScrollGestureChannelIdRef.current = null;
+      return;
+    }
+    if (earlyScrollGestureChannelIdRef.current === selectedChannelId) {
+      earlyScrollGestureChannelIdRef.current = null;
+      pendingChannelScrollRef.current = null;
+      timelineBottomStickUntilRef.current = 0;
+      previousTimelineLengthRef.current = 0;
+      return;
+    }
+    earlyScrollGestureChannelIdRef.current = null;
     queueChannelTimelineScroll(selectedChannelId);
     previousTimelineLengthRef.current = 0;
   }, [queueChannelTimelineScroll, selectedChannelId]);
@@ -2044,7 +2057,7 @@ export function useWorkspaceShellState({ children }: { children?: React.ReactNod
     selectedChannelIdRef, historyChannelIdRef, viewRef, agentTraceHistoryBootstrapRef, accessTokenRef: tokenRef,
     channelsRef, spacesRef, historyRefreshInFlightRef, timelineScrollRef, messagesEndRef, timelineActiveRef,
     timelinePinnedToBottomRef, timelineScrollTopRef, timelineBottomStickUntilRef, timelineBottomStickCleanupRef,
-    previousTimelineLengthRef, lastTimelineScrollTargetRef, pendingChannelScrollRef, pendingMessageJumpRef,
+    previousTimelineLengthRef, lastTimelineScrollTargetRef, pendingChannelScrollRef, earlyScrollGestureChannelIdRef, pendingMessageJumpRef,
     openingJumpTarget: openingTarget, messageJumpRevision, bumpMessageJumpRevision, beginMessageJumpSeek, finishMessageJumpSeek,
     desktopCliSessionSyncTokenRef, composerDraftAtom, view, setView, browserHash, setBrowserHash, timelineJumpRef,
     landMessageJump, isTimelineTailMessage, settleMessageJump, highlightedMessageId, armMessageJumpHighlight,

@@ -694,10 +694,10 @@ export const MessageTimeline = memo(function MessageTimeline(props: Parameters<t
                   onPointerDown={handleTimelinePointerDown}
                   onKeyDown={handleTimelineKeyDown}
                   onTouchStart={handleTimelineScrollGesture}
-                  onTouchMove={handleTimelineScrollStart}
-                  onWheel={() => {
+                  onTouchMove={() => handleTimelineScrollStart()}
+                  onWheel={(event) => {
                     handleTimelineScrollGesture();
-                    handleTimelineScrollStart();
+                    handleTimelineScrollStart(event.deltaY);
                   }}
                   onScroll={(event) => {
                     const scrollTop = event.currentTarget.scrollTop;

@@ -31,7 +31,7 @@ patchedDependencies:
   electron-updater@6.8.3: f59866458d4a1e10d3392883da221dea149dbb3520c42377b67238577ca62540
   knip@6.12.2: f322b5d46c210284d9500b4033b48eb1b06225eeea6faa86c1feb28ce085b3d0
   kysely@0.29.2: 1b860e5867e14a115d0f57c23e0e48b586ddb9a275f99db98918404fc7a2d566
-  react-virtuoso@4.18.11: b5910c83ac55e48d031141a06ceebee335f99c4a0df50c3c056a54b2ab0bdb94
+  react-virtuoso@4.18.11: c5067059b7e57100a6d473f434c2722adb49dd5f1180477ffeaca28035ec3dc2
   wrangler@4.79.0: 8a9cf0b639075cd40bda130b2c94712dcd4921aa5d6948e8f6f9274531bf216b
   y-prosemirror@1.3.7: 01ccce1f6b921f9cd4d19dfbd51a440a93090a23bc9620e239a15d7d6ccf7d9a
 
@@ -222,7 +222,7 @@ importers:
         version: 10.1.0(@types/react@19.2.14)(react@19.2.4)
       react-virtuoso:
         specifier: 4.18.11
-        version: 4.18.11(patch_hash=b5910c83ac55e48d031141a06ceebee335f99c4a0df50c3c056a54b2ab0bdb94)(react-dom@19.2.4(react@19.2.4))(react@19.2.4)
+        version: 4.18.11(patch_hash=c5067059b7e57100a6d473f434c2722adb49dd5f1180477ffeaca28035ec3dc2)(react-dom@19.2.4(react@19.2.4))(react@19.2.4)
       remark-gfm:
         specifier: 4.0.1
         version: 4.0.1
@@ -13874,7 +13874,7 @@ snapshots:
     transitivePeerDependencies:
       - supports-color
 
-  react-virtuoso@4.18.11(patch_hash=b5910c83ac55e48d031141a06ceebee335f99c4a0df50c3c056a54b2ab0bdb94)(react-dom@19.2.4(react@19.2.4))(react@19.2.4):
+  react-virtuoso@4.18.11(patch_hash=c5067059b7e57100a6d473f434c2722adb49dd5f1180477ffeaca28035ec3dc2)(react-dom@19.2.4(react@19.2.4))(react@19.2.4):
     dependencies:
       react: 19.2.4
       react-dom: 19.2.4(react@19.2.4)

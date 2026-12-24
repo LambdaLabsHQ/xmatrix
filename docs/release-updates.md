@@ -1,5 +1,11 @@
 # Release Updates
 
+## Unreleased — Keep Flows immediately scrollable right after switching
+
+Switching Flows no longer freezes vertical scrolling during the opening-tail to virtual-list handover. `react-virtuoso` now cancels its post-landing retry loop on user scroll intent (and always resolves `scrollTargetReached` on bounded retries/timeout instead of leaving the list `visibility: hidden` or snapping `scrollTop` back to the bottom), `useDocumentViewport` mounts the virtual list immediately on early scroll gestures (without `startTransition` starvation or `inPageMargin` exclusion) while preserving early wheel deltas across `FastConversationSwitchBoundary` commits, and `TimelineOpeningTail` preserves user scroll interaction across layout updates, observes `childList` during landing, and releases on `OverlayScrollbars` thumb drags.
+
+Ship beta Web. Verify immediate single-wheel and continuous fast-wheel scrolling after Flow switches under 4x CPU throttling alongside the existing first-frame zero-jitter and upward-pagination E2E suites. No migration is needed. Recover with a CI-validated Web revert.
+
 ## Unreleased — Stop standby slots from orphaning pre-started harnesses
 
 Releasing a standby slot now closes the wrapper's stdin and waits briefly for its graceful harness shutdown before terminating the wrapper's process tree, including descendants that detached into a new session. Explicit app-server shutdown also sweeps descendants that created their own session. Previously a bare wrapper kill could leave pre-started Codex app-servers and OpenCode `serve --stdio` processes orphaned, consuming memory and Linux inotify instances until launches timed out.
