@@ -20,6 +20,9 @@ const MAX_INSTRUCTION_BYTES: usize = 4 * 1024;
 const MAX_INPUT_BYTES: usize = 256 * 1024;
 /// An answer is a line or a short paragraph; more than this is not one.
 const MAX_OUTPUT_BYTES: usize = 16 * 1024;
+/// Structured NDJSON event streams (e.g. Antigravity `stream-json`) carry envelope metadata
+/// and streaming deltas ahead of the final `result.response` text (still capped at `MAX_OUTPUT_BYTES`).
+const MAX_STREAM_OUTPUT_BYTES: usize = 256 * 1024;
 
 fn outcome(
     preset_id: &str,
@@ -55,6 +58,21 @@ pub(crate) fn one_shot_args(preset_id: &str) -> Option<Vec<&'static str>> {
             "read-only",
             "-",
         ]),
+        "antigravity" => Some(vec![
+            "--input-format",
+            "stream-json",
+            "--output-format",
+            "stream-json",
+        ]),
+        "grok" => Some(vec![
+            "-p",
+            "--output-format",
+            "plain",
+            "--max-turns",
+            "1",
+            "--tools",
+            "",
+        ]),
         _ => None,
     }
 }
@@ -78,6 +96,20 @@ fn detectable_flags(preset_id: &str) -> &'static [&'static str] {
             "--config",
             "-c",
         ],
+        "antigravity" => &[
+            "--disable-slash-commands",
+            "--sandbox",
+            "--model",
+            "--effort",
+        ],
+        "grok" => &[
+            "--no-memory",
+            "--disable-web-search",
+            "--model",
+            "-m",
+            "--reasoning-effort",
+            "--effort",
+        ],
         _ => &[],
     }
 }
@@ -94,6 +126,8 @@ fn stateless_flags(preset_id: &str) -> &'static [&'static str] {
             "--strict-mcp-config",
         ],
         "codex" => &["--ephemeral", "--ignore-user-config"],
+        "antigravity" => &["--disable-slash-commands", "--sandbox"],
+        "grok" => &["--no-memory", "--disable-web-search"],
         _ => &[],
     }
 }
@@ -134,7 +168,7 @@ pub(crate) fn optional_override_args(
         .map(str::trim)
         .filter(|v| is_safe_option_value(v, 40));
     match preset_id {
-        "claude" => {
+        "claude" | "antigravity" => {
             push_opt(&["--model"], model);
             push_opt(&["--effort"], effort.map(str::to_string));
         }
@@ -144,6 +178,10 @@ pub(crate) fn optional_override_args(
                 &["-c", "--config"],
                 effort.map(|e| format!("model_reasoning_effort=\"{e}\"")),
             );
+        }
+        "grok" => {
+            push_opt(&["-m", "--model"], model);
+            push_opt(&["--reasoning-effort", "--effort"], effort.map(str::to_string));
         }
         _ => {}
     }
@@ -328,6 +366,78 @@ pub(crate) async fn execute(
     }
 }
 
+pub(crate) fn stdin_payload(preset_id: &str, formatted_prompt: &str) -> String {
+    if preset_id == "antigravity" {
+        let mut line = serde_json::json!({
+            "event": "user",
+            "message": {
+                "role": "user",
+                "content": formatted_prompt,
+            }
+        })
+        .to_string();
+        line.push('\n');
+        line
+    } else {
+        formatted_prompt.to_string()
+    }
+}
+
+pub(crate) fn parse_harness_output(preset_id: &str, raw_output: &[u8]) -> Result<String, String> {
+    let text = String::from_utf8_lossy(raw_output);
+    if preset_id != "antigravity" {
+        let trimmed = text.trim().to_string();
+        if trimmed.is_empty() {
+            return Err("the harness answered nothing".to_string());
+        }
+        if trimmed.len() > MAX_OUTPUT_BYTES {
+            return Err("the answer is too long".to_string());
+        }
+        return Ok(trimmed);
+    }
+    let mut final_result: Option<serde_json::Value> = None;
+    for line in text.lines() {
+        let trimmed = line.trim();
+        if !trimmed.starts_with('{') {
+            continue;
+        }
+        if let Ok(value) = serde_json::from_str::<serde_json::Value>(trimmed)
+            && value.get("event").and_then(serde_json::Value::as_str) == Some("result")
+        {
+            final_result = Some(value);
+        }
+    }
+    let Some(envelope) = final_result else {
+        return Err("the harness answered nothing".to_string());
+    };
+    let result = envelope.get("result").unwrap_or(&envelope);
+    let status = result
+        .get("status")
+        .and_then(serde_json::Value::as_str)
+        .unwrap_or("");
+    if status != "SUCCESS" {
+        let detail = result
+            .get("error")
+            .and_then(serde_json::Value::as_str)
+            .map(str::trim)
+            .filter(|s| !s.is_empty())
+            .unwrap_or("the harness returned an error");
+        return Err(detail.to_string());
+    }
+    let response = result
+        .get("response")
+        .and_then(serde_json::Value::as_str)
+        .map(str::trim)
+        .unwrap_or("");
+    if response.is_empty() {
+        return Err("the harness answered nothing".to_string());
+    }
+    if response.len() > MAX_OUTPUT_BYTES {
+        return Err("the answer is too long".to_string());
+    }
+    Ok(response.to_string())
+}
+
 async fn run(
     preset_id: &str,
     program: &std::path::Path,
@@ -356,11 +466,17 @@ async fn run(
         .map_err(|error| format!("could not guard the harness: {error}"))?;
     let mut stdin = child.stdin.take().ok_or("the harness took no input")?;
     let mut stdout = child.stdout.take().ok_or("the harness gave no output")?;
-    let prompt = prompt.to_string();
+    let payload = stdin_payload(preset_id, prompt);
+    let max_raw_bytes = if preset_id == "antigravity" {
+        MAX_STREAM_OUTPUT_BYTES
+    } else {
+        MAX_OUTPUT_BYTES
+    };
+    let preset_owned = preset_id.to_string();
     let work = async move {
         // Written and closed before reading: the harness answers only at end of input.
         stdin
-            .write_all(prompt.as_bytes())
+            .write_all(payload.as_bytes())
             .await
             .map_err(|error| format!("could not hand over the task: {error}"))?;
         drop(stdin);
@@ -375,7 +491,7 @@ async fn run(
                 break;
             }
             output.extend_from_slice(&chunk[..read]);
-            if output.len() > MAX_OUTPUT_BYTES {
+            if output.len() > max_raw_bytes {
                 return Err("the answer is too long".to_string());
             }
         }
@@ -386,11 +502,7 @@ async fn run(
         if !status.success() {
             return Err(format!("the harness exited with {status}"));
         }
-        let text = String::from_utf8_lossy(&output).trim().to_string();
-        if text.is_empty() {
-            return Err("the harness answered nothing".to_string());
-        }
-        Ok(text)
+        parse_harness_output(&preset_owned, &output)
     };
     match tokio::time::timeout(TASK_TIMEOUT, work).await {
         Ok(result) => result,
@@ -409,6 +521,8 @@ mod tests {
     async fn one_shot_args_flags_fencing_overrides_and_validation() {
         assert!(one_shot_args("claude").is_some_and(|a| a.contains(&"--print")));
         assert!(one_shot_args("codex").is_some_and(|a| a.first() == Some(&"exec")));
+        assert!(one_shot_args("antigravity").is_some_and(|a| a.contains(&"stream-json")));
+        assert!(one_shot_args("grok").is_some_and(|a| a.contains(&"-p")));
         assert!(one_shot_args("cursor").is_none());
 
         let claude_help =
@@ -512,6 +626,46 @@ mod tests {
             )
             .is_empty()
         );
+        assert_eq!(
+            optional_override_args(
+                "antigravity",
+                &["--model", "--effort"],
+                Some("gemini-4-carbon-low"),
+                Some("low")
+            ),
+            ["--model", "gemini-4-carbon-low", "--effort", "low"]
+        );
+        assert_eq!(
+            optional_override_args(
+                "grok",
+                &["-m", "--reasoning-effort"],
+                Some("grok-fast"),
+                Some("low")
+            ),
+            ["-m", "grok-fast", "--reasoning-effort", "low"]
+        );
+
+        let agy_in = stdin_payload("antigravity", "hello\nworld");
+        let agy_parsed: serde_json::Value = serde_json::from_str(agy_in.trim()).unwrap();
+        assert_eq!(agy_parsed["event"], "user");
+        assert_eq!(agy_parsed["message"]["role"], "user");
+        assert_eq!(agy_parsed["message"]["content"], "hello\nworld");
+
+        let ndjson = concat!(
+            "{\"event\":\"init\",\"conversation_id\":\"c1\"}\n",
+            "{\"event\":\"step_update\",\"step_update\":{\"text_delta\":\"hi\"}}\n",
+            "{\"event\":\"result\",\"result\":{\"status\":\"SUCCESS\",\"response\":\"{\\\"summary\\\":\\\"Ok\\\"}\\n\"}}\n"
+        );
+        assert_eq!(
+            parse_harness_output("antigravity", ndjson.as_bytes()).unwrap(),
+            "{\"summary\":\"Ok\"}"
+        );
+        let ndjson_err = "{\"event\":\"result\",\"result\":{\"status\":\"ERROR\",\"error\":\"quota exceeded\"}}\n";
+        assert_eq!(
+            parse_harness_output("antigravity", ndjson_err.as_bytes()).unwrap_err(),
+            "quota exceeded"
+        );
+        assert!(parse_harness_output("antigravity", b"{\"event\":\"init\"}\n").is_err());
     }
 
     #[cfg(unix)]
@@ -540,6 +694,28 @@ mod tests {
                 .unwrap()
                 .trim(),
             "xmatrix"
+        );
+        let agy_ok = dir.join("fake-agy-ok");
+        std::fs::write(
+            &agy_ok,
+            "#!/bin/sh\ninput=$(cat)\nprintf '%s\\n' '{\"event\":\"init\"}' '{\"event\":\"result\",\"result\":{\"status\":\"SUCCESS\",\"response\":\"{\\\"summary\\\":\\\"ok\\\"}\"}}'\n",
+        )
+        .unwrap();
+        std::fs::set_permissions(&agy_ok, std::fs::Permissions::from_mode(0o755)).unwrap();
+        assert_eq!(
+            run("antigravity", &agy_ok, &[], &dir, "hi").await.unwrap(),
+            "{\"summary\":\"ok\"}"
+        );
+        let agy_err = dir.join("fake-agy-err");
+        std::fs::write(
+            &agy_err,
+            "#!/bin/sh\ncat >/dev/null\nprintf '%s\\n' '{\"event\":\"result\",\"result\":{\"status\":\"ERROR\",\"error\":\"rate limited\"}}'\n",
+        )
+        .unwrap();
+        std::fs::set_permissions(&agy_err, std::fs::Permissions::from_mode(0o755)).unwrap();
+        assert_eq!(
+            run("antigravity", &agy_err, &[], &dir, "hi").await.unwrap_err(),
+            "rate limited"
         );
         let _ = std::fs::remove_dir_all(&dir);
     }
