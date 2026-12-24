@@ -1085,17 +1085,24 @@ test("slow-network background CRDT auto-merge preserves window across appends, r
   let ticketCalls = 0;
   const sock1 = createFakeWebSocket();
   const sock2 = createFakeWebSocket();
+  const sock3 = createFakeWebSocket();
   const server = makeWindowDoc(["a"]);
-  const acquire = documentViewFactory(async () => (++ticketCalls === 1
-    ? baseTicket
-    : makeDocTicket("ch-slow", [...baseBlocks, { blockId: "b-new", entityVersion: 1, editable: true }], 11)));
+  const acquire = documentViewFactory(async () => {
+    ticketCalls += 1;
+    if (ticketCalls === 1) return baseTicket;
+    if (ticketCalls === 2) return makeDocTicket("ch-slow", [...baseBlocks, { blockId: "b-new", entityVersion: 1, editable: true }], 11);
+    return makeDocTicket("ch-slow", baseBlocks, 16);
+  });
   let socketIndex = 0;
   const view = acquire({
     channelId: "ch-slow",
     blockId: "a",
     token: "tok",
     user: ALICE,
-    createSocket: () => (++socketIndex === 1 ? sock1 : sock2),
+    createSocket: () => {
+      socketIndex += 1;
+      return socketIndex === 1 ? sock1 : socketIndex === 2 ? sock2 : sock3;
+    },
   });
   const evs = [];
   view.onPersistent((e) => evs.push(e));
@@ -1167,9 +1174,35 @@ test("slow-network background CRDT auto-merge preserves window across appends, r
       user: ALICE,
       createSocket: () => { throw new Error("should reuse live window socket"); },
     });
+    const addedEvents = [];
+    addedView.onPersistent((e) => addedEvents.push(e));
     addedView.start();
     assert.equal(addedView.synced, true);
     assert.equal(fragMd(addedView.fragment), "Agent reply");
+    const addedFragBefore = addedView.fragment;
+    // Reordering blocks via external_sync preserves both active sections' Yjs identities with zero fallback.
+    sendNotice(sock2, {
+      type: "external_sync",
+      channelId: "ch-slow",
+      contentRevision: 15,
+      blocks: [{ blockId: "agent-reply", entityVersion: 1, editable: true }, ...baseBlocks],
+      authorLabel: "antigravity:2",
+      hadConflict: false,
+    });
+    assert.equal(view.synced, true);
+    assert.equal(addedView.synced, true);
+    assert.equal(view.fragment, fragBefore);
+    assert.equal(addedView.fragment, addedFragBefore);
+    // Reconnecting when agent-reply disappears invalidates only addedView and keeps sibling view live.
+    sock2.close(1013);
+    await flushMicrotasks(700);
+    assert.equal(addedEvents.some((e) => e.type === "fallback"), true);
+    assert.equal(evs.some((e) => e.type === "fallback" || e.type === "closed"), false);
+    sock3.open();
+    sendNotice(sock3, { ...baseTicket, contentRevision: 16, type: "session", crdtEpoch: "e1" });
+    exchangeSync(sock3, server);
+    assert.equal(view.synced, true);
+    assert.equal(view.fragment, fragBefore);
     addedView.destroy();
   } finally {
     view.destroy();
