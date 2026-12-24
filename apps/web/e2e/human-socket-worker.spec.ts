@@ -127,7 +127,7 @@ test("native Worker preserves state before live messages and control frames", as
   owner.send({ type: "channel_message_received", message: incoming,
     notification: { reason: "mention", attention: attention(other.id, 3, 41) } });
   await expect(row.getByTitle(`Unread mention in #${other.name}`)).toHaveText("3");
-  await expect(row).toContainText("待处理 3 项");
+  await expect(row).toContainText("3 pending");
 
   const stateTopic = "Deferred state before the topic control";
   const controlTopic = "The later topic control wins";

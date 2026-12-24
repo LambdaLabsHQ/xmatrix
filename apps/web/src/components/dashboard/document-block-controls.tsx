@@ -16,6 +16,7 @@ import { WorkspaceHistoryNav } from "./workspace-nav-controls";
 import { PaperPopover } from "@/components/ui/material-surfaces";
 import { SearchGlyph } from "@/components/ui/search-glyph";
 import { CodexVoiceControl } from "@/components/voice/codex-voice-control";
+import { useReaderLocale } from "@/lib/onboarding-locale";
 import { cn } from "@/lib/utils";
 import { Face } from "./face";
 import type {
@@ -600,13 +601,15 @@ export const DocumentJumpToTail = memo(function DocumentJumpToTail({
   preserveEditor: boolean;
   onClick: () => void;
 }) {
+  const locale = useReaderLocale();
+  const label = locale === "zh" ? "回到文末" : "Jump to end";
   return (
     <PaperPopover
       as="button"
       type="button"
       data-testid="timeline-jump-to-tail"
-      aria-label="Jump to end"
-      title="回到文末继续输入"
+      aria-label={label}
+      title={locale === "zh" ? "回到文末继续输入" : "Jump to end to keep typing"}
       // Keep an empty draft at the end, but let an earlier question blur.
       onMouseDown={preserveEditor ? (event) => event.preventDefault() : undefined}
       onClick={onClick}
@@ -614,7 +617,7 @@ export const DocumentJumpToTail = memo(function DocumentJumpToTail({
       className="pointer-events-auto inline-flex h-7 items-center gap-1 px-2.5 text-xs font-medium text-foreground/85 transition-colors hover:text-foreground animate-in fade-in-0 slide-in-from-bottom-1 duration-150 motion-reduce:animate-none"
     >
       <ArrowDown className="size-3.5 text-muted-foreground" aria-hidden="true" />
-      <span>Jump to end</span>
+      <span>{label}</span>
     </PaperPopover>
   );
 });
