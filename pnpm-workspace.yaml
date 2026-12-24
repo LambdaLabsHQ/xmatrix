@@ -59,5 +59,7 @@ patchedDependencies:
   # Upward-scroll compensation counted rows below the viewport and on iPhone
   # held that as a blank top margin. List measurement also walked parentElement
   # to data-virtuoso-scroller and threw once that marker was no longer an ancestor.
+  # Initial scrollToIndex retries also fought early user wheel/touch scrolling
+  # and could strand initialItemFinalLocationReached (visibility: hidden) on timeout.
   "react-virtuoso@4.18.11": "patches/react-virtuoso+4.18.11.patch"
   y-prosemirror@1.3.7: patches/y-prosemirror@1.3.7.patch

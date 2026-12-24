@@ -254,6 +254,8 @@ export function useWorkspaceShellActions(s: WorkspaceShellState) {
 
   const handleTimelineScrollGesture = useStableCallback(() => {
     if (!s.timelineScrollRef.current) return;
+    const stagedChannelId = s.fastChannelSwitchStore.getSnapshot()?.channel.id ?? null;
+    if (stagedChannelId) s.earlyScrollGestureChannelIdRef.current = stagedChannelId;
     s.timelineBottomStickUntilRef.current = 0;
     s.timelineBottomStickCleanupRef.current?.();
     s.pendingChannelScrollRef.current = null;
