@@ -689,13 +689,14 @@ function openLiveBlockSession(bindings: LiveBlockBindings) {
         const resolvedPlaceMap = (propsRef.current.mode === "edit" || isBoundInsert)
           ? attachmentPlaceMap : (committedLocalAttachments.length > 0 ? buildAttachmentPlaceMap(committedLocalAttachments).placeById : null);
         recordCommittedAttachments(committedLocalAttachments, resolvedPlaceMap, propsRef.current.mode === "edit" && liveMediaShouldClearEditorBuffer(shouldCloseAfter, true), propsRef.current.mode === "edit" || isBoundInsert);
-        if (propsRef.current.mode === "edit") { session.hasLocalHttpCommit = true; session.hasReceivedPostCommitSync = false; }
+        if (propsRef.current.mode === "edit" || isBoundInsert) { session.hasLocalHttpCommit = true; session.hasReceivedPostCommitSync = false; }
         if (activeBoundId) return;
         const resolvedAction = liveInsertCommitResolvedAction({
           isInsert: propsRef.current.mode === "insert", closeAfter: shouldCloseAfter, dismissed: session.dismissed,
           queuedCloseAfter: recPlan.queued_close_clean, hasBlockId: recPlan.has_block_id, hasBindHandler: Boolean(propsRef.current.onEditBoundBlock),
         });
         if (resolvedAction === "bind_in_place" && recPlan.has_block_id) {
+          session.hasLocalHttpCommit = true; session.hasReceivedPostCommitSync = false;
           session.boundBlockId = recPlan.committed_id; setBoundBlockIdState(recPlan.committed_id); syncLandedDraft();
           if (!view.isDestroyed) { view.dom.setAttribute("data-live-block-editor", "edit"); view.dom.setAttribute("data-live-block-id", recPlan.committed_id); }
           propsRef.current.onBindBlock?.(recPlan.committed_id); emitDraft(true, true);

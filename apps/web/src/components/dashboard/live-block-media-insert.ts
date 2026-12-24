@@ -1,11 +1,31 @@
 import { pageSchema } from "@xmatrix/protocol/page-document";
 import { type Node as DocNode, type ResolvedPos } from "prosemirror-model";
-import { Selection, TextSelection, type EditorState, type Transaction } from "prosemirror-state";
+import { TextSelection, type EditorState, type Transaction } from "prosemirror-state";
 import { canSplit } from "prosemirror-transform";
 
 export interface LiveBlockMediaInsertItem {
   readonly src: string;
   readonly alt: string;
+}
+
+function isMediaOnlyParagraph(node: DocNode | null | undefined): boolean {
+  if (!node || node.type !== pageSchema.nodes.paragraph || node.childCount === 0) return false;
+  let hasImage = false;
+  for (let i = 0; i < node.childCount; i += 1) {
+    const child = node.child(i);
+    if (child.type === pageSchema.nodes.image) {
+      hasImage = true;
+    } else if (child.isText && (child.text ?? "").trim().length === 0) {
+      continue;
+    } else {
+      return false;
+    }
+  }
+  return hasImage;
+}
+
+function isEditableTextParagraph(node: DocNode | null | undefined): boolean {
+  return node?.type === pageSchema.nodes.paragraph && !isMediaOnlyParagraph(node);
 }
 
 function isAtBoundaryOfDepth($pos: ResolvedPos, containerDepth: number, edge: "start" | "end"): boolean {
@@ -32,7 +52,7 @@ function trySplitAndInsertMedia(
 
 function insertAfterTopLevel(tr: Transaction, insertPos: number, mediaPara: ReturnType<typeof pageSchema.nodes.paragraph.create>): Transaction {
   const next = tr.doc.nodeAt(insertPos);
-  if (next?.type === pageSchema.nodes.paragraph) {
+  if (isEditableTextParagraph(next)) {
     tr.insert(insertPos, mediaPara);
     tr.setSelection(TextSelection.create(tr.doc, insertPos + mediaPara.nodeSize + 1));
     return tr;
@@ -44,8 +64,15 @@ function insertAfterTopLevel(tr: Transaction, insertPos: number, mediaPara: Retu
 }
 
 function insertBeforeTopLevel(tr: Transaction, insertPos: number, mediaPara: ReturnType<typeof pageSchema.nodes.paragraph.create>): Transaction {
+  const next = tr.doc.nodeAt(insertPos);
+  if (!next || isMediaOnlyParagraph(next) || next.isLeaf) {
+    const emptyPara = pageSchema.nodes.paragraph.create();
+    tr.insert(insertPos, [mediaPara, emptyPara]);
+    tr.setSelection(TextSelection.create(tr.doc, insertPos + mediaPara.nodeSize + 1));
+    return tr;
+  }
   tr.insert(insertPos, mediaPara);
-  tr.setSelection(Selection.near(tr.doc.resolve(insertPos + mediaPara.nodeSize), 1));
+  tr.setSelection(TextSelection.near(tr.doc.resolve(insertPos + mediaPara.nodeSize), 1));
   return tr;
 }
 
@@ -106,7 +133,7 @@ export function buildLiveBlockMediaInsertTransaction(
 
     if (parent.type === paragraphType && parent.content.size === 0) {
       const next = tr.doc.nodeAt(blockEnd);
-      if (next?.type === paragraphType) {
+      if (isEditableTextParagraph(next)) {
         tr.replaceWith(blockStart, blockEnd, mediaPara);
         tr.setSelection(TextSelection.create(tr.doc, blockStart + mediaPara.nodeSize + 1));
       } else {

@@ -5,6 +5,7 @@ import type { Node as DocNode } from "prosemirror-model";
 import { Plugin } from "prosemirror-state";
 import type { EditorView, NodeView } from "prosemirror-view";
 import { getDesktopBridge } from "@/lib/desktop/bridge";
+import { recommitFocusedSelection } from "@/lib/recommit-focused-selection";
 import { sha256BlobWithPartStates, type PreparedBlobHash } from "@/lib/relay-v2/message-attachment-upload-client";
 import { sealDocumentCommand } from "../document/document-transaction";
 import { isMediaControlHit, resolveMediaPointerStopEvent } from "../document/flow-media-selection";
@@ -15,11 +16,12 @@ import {
 } from "../dashboard/native-clipboard-images";
 import {
   addPendingMediaPlaceholders, attachRemovePendingMediaMeta, buildPageMediaInsertTransaction,
-  buildPendingMediaDecorations, findPendingMediaPlaceholder, pageMediaOwnKey, pageMediaOwnSpec,
-  removePendingMediaPlaceholder, retainPageMedia, updatePendingMediaProgress,
-  type LocalMedia, type PendingMediaPlaceholder,
+  buildPendingMediaDecorations, findPendingMediaPlaceholder, isSelectionAtPendingMedia, pageMediaOwnKey,
+  pageMediaOwnSpec, removePendingMediaPlaceholder, resolvePendingMediaTarget, retainPageMedia,
+  updatePendingMediaProgress, type LocalMedia, type PendingMediaPlaceholder,
 } from "./page-media-own";
 
+export { pageMediaOwnKey };
 export type { LocalMedia };
 
 /**
@@ -269,18 +271,14 @@ export async function insertPageMediaFiles(
     return false;
   });
   if (!accepted.length || view.isDestroyed) return;
-  const anchorPos = at === "end"
-    ? view.state.doc.content.size
-    : at === null
-      ? view.state.selection.from
-      : Math.max(0, Math.min(at, view.state.doc.content.size));
+  const target = resolvePendingMediaTarget(view.state.doc, view.state.selection, at);
   const pendingItems = accepted.map((file) => {
     const id = crypto.randomUUID();
     const previewUrl = URL.createObjectURL(file);
     const placeholder: PendingMediaPlaceholder = {
       id,
-      pos: anchorPos,
-      ...(at === "end" ? { atEnd: true } : {}),
+      pos: target.pos,
+      ...(target.atEnd ? { atEnd: true } : {}),
       name: file.name || "",
       previewUrl,
       video: file.type.startsWith("video/"),
@@ -290,7 +288,14 @@ export async function insertPageMediaFiles(
   });
   // Keep unuploaded media strictly in local L0 decorations mapped through `tr.mapping`;
   // never mutate L3 `Y.Doc` until the upload succeeds.
-  view.dispatch(addPendingMediaPlaceholders(view.state, pendingItems.map((item) => item.placeholder)));
+  view.dispatch(addPendingMediaPlaceholders(view.state, pendingItems.map((item) => item.placeholder), target.selectionPos));
+  if (!view.isDestroyed && view.editable) {
+    if (!view.hasFocus()) {
+      view.dom.focus({ preventScroll: true });
+      view.focus();
+    }
+    recommitFocusedSelection(view.dom);
+  }
 
   await Promise.all(pendingItems.map(async ({ id, file, previewUrl }) => {
     let previewTransferred = false;
@@ -318,10 +323,14 @@ export async function insertPageMediaFiles(
       const targetAt: PageMediaInsertAt = mapped
         ? (mapped.atEnd ? "end" : mapped.pos)
         : at;
+      const preserveMovedSelection = Boolean(mapped) && !isSelectionAtPendingMedia(view.state, mapped!);
       const imageNode = pageSchema.nodes.image.create({ src, alt: file.name || "" });
-      const { tr } = buildPageMediaInsertTransaction(view.state, [imageNode], targetAt);
+      const { tr } = buildPageMediaInsertTransaction(view.state, [imageNode], targetAt, { preserveMovedSelection });
       attachRemovePendingMediaMeta(tr, id);
       view.dispatch(sealDocumentCommand(tr.scrollIntoView()));
+      if (!preserveMovedSelection && !view.isDestroyed && view.hasFocus()) {
+        recommitFocusedSelection(view.dom);
+      }
     } catch (error: unknown) {
       input.onFailure(`${file.name || "The file"} could not be uploaded${
         error instanceof Error && error.message ? `: ${error.message}` : "."}`);
