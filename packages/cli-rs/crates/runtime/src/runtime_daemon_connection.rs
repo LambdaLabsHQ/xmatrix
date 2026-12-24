@@ -1584,6 +1584,7 @@ pub(crate) const DAEMON_CAPABILITIES: &[&str] = &[
     "machine_harness_inventory_v1",
     "machine_harness_action_v1",
     "machine_text_task_v1",
+    "machine_text_task_v2",
     "machine_sleep_agent_v1",
     "machine_harness_cursor_launcher_v1",
     "machine_harness_uninstall_v1",

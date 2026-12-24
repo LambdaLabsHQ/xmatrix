@@ -20,6 +20,13 @@ const MAX_INSTRUCTION_BYTES: usize = 4 * 1024;
 const MAX_INPUT_BYTES: usize = 256 * 1024;
 /// An answer is a line or a short paragraph; more than this is not one.
 const MAX_OUTPUT_BYTES: usize = 16 * 1024;
+/// Raw stdout budget for structured NDJSON streams (`antigravity`, `opencode`), where
+/// event envelopes can exceed `MAX_OUTPUT_BYTES` even when the final answer is short.
+const MAX_STREAM_STDOUT_BYTES: usize = 512 * 1024;
+/// Built-in tools removed from `grok` one-shot tasks (web tools are disabled separately).
+const GROK_DISALLOWED_TOOLS: &str = "bash,read,write,edit,glob,grep,task";
+/// Inline OpenCode config that denies all tool permissions for isolated text tasks.
+const OPENCODE_DENY_ALL_CONFIG: &str = r#"{"permission":{"*":"deny"}}"#;
 
 fn outcome(
     preset_id: &str,
@@ -55,6 +62,22 @@ pub(crate) fn one_shot_args(preset_id: &str) -> Option<Vec<&'static str>> {
             "read-only",
             "-",
         ]),
+        "grok" => Some(vec!["-p", "--output-format", "plain", "--max-turns", "1"]),
+        "antigravity" => Some(vec![
+            "--input-format",
+            "stream-json",
+            "--output-format",
+            "stream-json",
+        ]),
+        "opencode" => Some(vec!["run", "--format", "json"]),
+        "cursor" => Some(vec![
+            "--print",
+            "--output-format",
+            "text",
+            "--mode",
+            "ask",
+            "--trust",
+        ]),
         _ => None,
     }
 }
@@ -78,6 +101,25 @@ fn detectable_flags(preset_id: &str) -> &'static [&'static str] {
             "--config",
             "-c",
         ],
+        "grok" => &[
+            "--no-memory",
+            "--no-subagents",
+            "--no-plan",
+            "--disable-web-search",
+            "--disallowed-tools",
+            "-m",
+            "--model",
+            "--reasoning-effort",
+            "--effort",
+        ],
+        "antigravity" => &[
+            "--disable-slash-commands",
+            "--sandbox",
+            "--model",
+            "--effort",
+        ],
+        "opencode" => &["--pure", "-m", "--model", "--variant"],
+        "cursor" => &["--model"],
         _ => &[],
     }
 }
@@ -94,7 +136,170 @@ fn stateless_flags(preset_id: &str) -> &'static [&'static str] {
             "--strict-mcp-config",
         ],
         "codex" => &["--ephemeral", "--ignore-user-config"],
+        "grok" => &[
+            "--no-memory",
+            "--no-subagents",
+            "--no-plan",
+            "--disable-web-search",
+        ],
+        "antigravity" => &["--disable-slash-commands", "--sandbox"],
+        "opencode" => &["--pure"],
+        "cursor" => &[],
         _ => &[],
+    }
+}
+
+fn extra_isolation_args(preset_id: &str, supported: &[&str]) -> Vec<&'static str> {
+    if preset_id == "grok" && supported.contains(&"--disallowed-tools") {
+        return vec!["--disallowed-tools", GROK_DISALLOWED_TOOLS];
+    }
+    Vec::new()
+}
+
+fn help_argv(preset_id: &str) -> &'static [&'static str] {
+    match preset_id {
+        "codex" => &["exec", "--help"],
+        "opencode" => &["run", "--help"],
+        _ => &["--help"],
+    }
+}
+
+fn uses_stream_json_stdout(preset_id: &str) -> bool {
+    matches!(preset_id, "antigravity" | "opencode")
+}
+
+pub(crate) fn stdin_payload(preset_id: &str, prompt: &str) -> String {
+    if preset_id == "antigravity" {
+        return format!(
+            "{}\n",
+            serde_json::json!({
+                "event": "user",
+                "message": { "role": "user", "content": prompt }
+            })
+        );
+    }
+    prompt.to_string()
+}
+
+pub(crate) fn extract_output(preset_id: &str, raw: &str) -> Result<String, String> {
+    match preset_id {
+        "antigravity" => {
+            let mut result_text: Option<String> = None;
+            let mut deltas = String::new();
+            let mut last_error: Option<String> = None;
+            for line in raw.lines() {
+                let trimmed = line.trim();
+                if trimmed.is_empty() {
+                    continue;
+                }
+                let Ok(value) = serde_json::from_str::<serde_json::Value>(trimmed) else {
+                    continue;
+                };
+                match value.get("event").and_then(serde_json::Value::as_str) {
+                    Some("result") => {
+                        if let Some(res) = value.get("result") {
+                            let status = res
+                                .get("status")
+                                .and_then(serde_json::Value::as_str)
+                                .unwrap_or("");
+                            if status.eq_ignore_ascii_case("error") {
+                                if let Some(err) = res
+                                    .get("error")
+                                    .and_then(serde_json::Value::as_str)
+                                    .map(str::trim)
+                                    .filter(|s| !s.is_empty())
+                                {
+                                    last_error = Some(err.to_string());
+                                }
+                            } else if let Some(resp) = res
+                                .get("response")
+                                .and_then(serde_json::Value::as_str)
+                                .map(str::trim)
+                                .filter(|s| !s.is_empty())
+                            {
+                                result_text = Some(resp.to_string());
+                            }
+                        }
+                    }
+                    Some("step_update") => {
+                        if let Some(step) = value.get("step_update")
+                            && step.get("step_type").and_then(serde_json::Value::as_str)
+                                == Some("agent_response")
+                            && let Some(delta) =
+                                step.get("text_delta").and_then(serde_json::Value::as_str)
+                        {
+                            deltas.push_str(delta);
+                        }
+                    }
+                    _ => {}
+                }
+            }
+            if let Some(text) = result_text {
+                return Ok(text);
+            }
+            let fallback = deltas.trim().to_string();
+            if !fallback.is_empty() {
+                return Ok(fallback);
+            }
+            if let Some(err) = last_error {
+                return Err(err);
+            }
+            Err("the harness answered nothing".to_string())
+        }
+        "opencode" => {
+            let mut text = String::new();
+            let mut last_error: Option<String> = None;
+            for line in raw.lines() {
+                let trimmed = line.trim();
+                if trimmed.is_empty() {
+                    continue;
+                }
+                let Ok(value) = serde_json::from_str::<serde_json::Value>(trimmed) else {
+                    continue;
+                };
+                match value.get("type").and_then(serde_json::Value::as_str) {
+                    Some("text") => {
+                        if let Some(chunk) = value
+                            .get("part")
+                            .and_then(|part| part.get("text"))
+                            .and_then(serde_json::Value::as_str)
+                        {
+                            text.push_str(chunk);
+                        }
+                    }
+                    Some("error") => {
+                        if let Some(err) = value
+                            .get("error")
+                            .and_then(|e| {
+                                e.as_str().or_else(|| {
+                                    e.get("message").and_then(serde_json::Value::as_str)
+                                })
+                            })
+                            .map(str::trim)
+                            .filter(|s| !s.is_empty())
+                        {
+                            last_error = Some(err.to_string());
+                        }
+                    }
+                    _ => {}
+                }
+            }
+            let trimmed = text.trim().to_string();
+            if !trimmed.is_empty() {
+                return Ok(trimmed);
+            }
+            if let Some(err) = last_error {
+                return Err(err);
+            }
+            Err("the harness answered nothing".to_string())
+        }
+        _ => {
+            let text = raw.trim().to_string();
+            if text.is_empty() {
+                return Err("the harness answered nothing".to_string());
+            }
+            Ok(text)
+        }
     }
 }
 
@@ -134,7 +339,7 @@ pub(crate) fn optional_override_args(
         .map(str::trim)
         .filter(|v| is_safe_option_value(v, 40));
     match preset_id {
-        "claude" => {
+        "claude" | "antigravity" => {
             push_opt(&["--model"], model);
             push_opt(&["--effort"], effort.map(str::to_string));
         }
@@ -144,6 +349,20 @@ pub(crate) fn optional_override_args(
                 &["-c", "--config"],
                 effort.map(|e| format!("model_reasoning_effort=\"{e}\"")),
             );
+        }
+        "grok" => {
+            push_opt(&["-m", "--model"], model);
+            push_opt(
+                &["--reasoning-effort", "--effort"],
+                effort.map(str::to_string),
+            );
+        }
+        "opencode" => {
+            push_opt(&["-m", "--model"], model);
+            push_opt(&["--variant"], effort.map(str::to_string));
+        }
+        "cursor" => {
+            push_opt(&["--model"], model);
         }
         _ => {}
     }
@@ -185,12 +404,7 @@ async fn supported_help_flags(program: &Path, preset_id: &str) -> Vec<&'static s
     if let Some(flags) = LISTED_FLAGS.lock_unpoisoned().get(program) {
         return flags.clone();
     }
-    let help_argv: &[&str] = if preset_id == "codex" {
-        &["exec", "--help"]
-    } else {
-        &["--help"]
-    };
-    let Some(help) = help_text(program, help_argv).await else {
+    let Some(help) = help_text(program, help_argv(preset_id)).await else {
         return Vec::new();
     };
     let flags = listed_flags(detectable_flags(preset_id), &help);
@@ -283,11 +497,12 @@ pub(crate) async fn execute(
         );
     }
     let supported = supported_help_flags(&program, preset_id).await;
-    let stateless: Vec<&str> = stateless_flags(preset_id)
+    let mut stateless: Vec<&str> = stateless_flags(preset_id)
         .iter()
         .copied()
         .filter(|flag| supported.contains(flag))
         .collect();
+    stateless.extend(extra_isolation_args(preset_id, &supported));
     let base_argv = one_shot_argv(&args, &stateless);
     let overrides = optional_override_args(preset_id, &supported, model, effort);
     let formatted_prompt = prompt(instruction, input);
@@ -343,8 +558,14 @@ async fn run(
         .stdout(Stdio::piped())
         .stderr(Stdio::null())
         .kill_on_drop(true);
+    if let Some(paths) = xmatrix_cli_agent::agent_spawn_path(None) {
+        command.env("PATH", paths);
+    }
     if preset_id == "claude" {
         crate::runtime_trusted_role_prompt::label_claude_entrypoint(&mut command);
+    }
+    if preset_id == "opencode" {
+        command.env("OPENCODE_CONFIG_CONTENT", OPENCODE_DENY_ALL_CONFIG);
     }
     #[cfg(windows)]
     command.creation_flags(0x0800_0000); // CREATE_NO_WINDOW
@@ -356,11 +577,17 @@ async fn run(
         .map_err(|error| format!("could not guard the harness: {error}"))?;
     let mut stdin = child.stdin.take().ok_or("the harness took no input")?;
     let mut stdout = child.stdout.take().ok_or("the harness gave no output")?;
-    let prompt = prompt.to_string();
+    let payload = stdin_payload(preset_id, prompt);
+    let raw_limit = if uses_stream_json_stdout(preset_id) {
+        MAX_STREAM_STDOUT_BYTES
+    } else {
+        MAX_OUTPUT_BYTES
+    };
+    let preset_owned = preset_id.to_string();
     let work = async move {
         // Written and closed before reading: the harness answers only at end of input.
         stdin
-            .write_all(prompt.as_bytes())
+            .write_all(payload.as_bytes())
             .await
             .map_err(|error| format!("could not hand over the task: {error}"))?;
         drop(stdin);
@@ -375,7 +602,7 @@ async fn run(
                 break;
             }
             output.extend_from_slice(&chunk[..read]);
-            if output.len() > MAX_OUTPUT_BYTES {
+            if output.len() > raw_limit {
                 return Err("the answer is too long".to_string());
             }
         }
@@ -386,9 +613,10 @@ async fn run(
         if !status.success() {
             return Err(format!("the harness exited with {status}"));
         }
-        let text = String::from_utf8_lossy(&output).trim().to_string();
-        if text.is_empty() {
-            return Err("the harness answered nothing".to_string());
+        let raw = String::from_utf8_lossy(&output);
+        let text = extract_output(&preset_owned, &raw)?;
+        if text.len() > MAX_OUTPUT_BYTES {
+            return Err("the answer is too long".to_string());
         }
         Ok(text)
     };
@@ -409,7 +637,11 @@ mod tests {
     async fn one_shot_args_flags_fencing_overrides_and_validation() {
         assert!(one_shot_args("claude").is_some_and(|a| a.contains(&"--print")));
         assert!(one_shot_args("codex").is_some_and(|a| a.first() == Some(&"exec")));
-        assert!(one_shot_args("cursor").is_none());
+        assert!(one_shot_args("grok").is_some_and(|a| a.contains(&"-p")));
+        assert!(one_shot_args("antigravity").is_some_and(|a| a.contains(&"stream-json")));
+        assert!(one_shot_args("opencode").is_some_and(|a| a.first() == Some(&"run")));
+        assert!(one_shot_args("cursor").is_some_and(|a| a.contains(&"--mode")));
+        assert!(one_shot_args("kimi").is_none());
 
         let claude_help =
             "  --no-session-persistence   Disable\n  --safe-mode   Safe\n  --strict-mcp-config\n";
@@ -428,7 +660,7 @@ mod tests {
             ),
             ["--strict-mcp-config"]
         );
-        assert!(listed_flags(stateless_flags("cursor"), claude_help).is_empty());
+        assert!(listed_flags(stateless_flags("kimi"), claude_help).is_empty());
 
         let codex = one_shot_args("codex").unwrap();
         assert_eq!(
@@ -468,7 +700,7 @@ mod tests {
         for (preset, instr, expected) in [
             ("claude", "  ", "failed"),
             ("nope", "Summarise.", "unavailable"),
-            ("cursor", "Summarise.", "unavailable"),
+            ("kimi", "Summarise.", "unavailable"),
         ] {
             assert_eq!(
                 execute("r", preset, instr, "text", None, None).await.status,
@@ -502,6 +734,61 @@ mod tests {
                 "-c",
                 "model_reasoning_effort=\"minimal\""
             ]
+        );
+        assert_eq!(
+            optional_override_args(
+                "grok",
+                &["-m", "--reasoning-effort"],
+                Some("grok-4-fast"),
+                Some("low")
+            ),
+            ["-m", "grok-4-fast", "--reasoning-effort", "low"]
+        );
+        assert_eq!(
+            optional_override_args(
+                "antigravity",
+                &["--model", "--effort"],
+                Some("gemini-4-carbon-low"),
+                Some("low")
+            ),
+            ["--model", "gemini-4-carbon-low", "--effort", "low"]
+        );
+        assert_eq!(
+            optional_override_args(
+                "opencode",
+                &["-m", "--variant"],
+                Some("deepseek/deepseek-flash"),
+                Some("low")
+            ),
+            ["-m", "deepseek/deepseek-flash", "--variant", "low"]
+        );
+        assert_eq!(
+            optional_override_args("cursor", &["--model"], Some("grok-4.7-low"), Some("low")),
+            ["--model", "grok-4.7-low"]
+        );
+        assert_eq!(
+            extra_isolation_args("grok", &["--disallowed-tools"]),
+            ["--disallowed-tools", GROK_DISALLOWED_TOOLS]
+        );
+        let agy_in: serde_json::Value =
+            serde_json::from_str(stdin_payload("antigravity", "hello").trim()).unwrap();
+        assert_eq!(agy_in["event"], "user");
+        assert_eq!(agy_in["message"]["content"], "hello");
+        assert_eq!(
+            extract_output(
+                "antigravity",
+                "{\"event\":\"init\"}\n{\"event\":\"result\",\"result\":{\"status\":\"SUCCESS\",\"response\":\"{\\\"summary\\\":\\\"ok\\\"}\\n\"}}\n"
+            )
+            .unwrap(),
+            r#"{"summary":"ok"}"#
+        );
+        assert_eq!(
+            extract_output(
+                "opencode",
+                "{\"type\":\"step_start\"}\n{\"type\":\"text\",\"part\":{\"type\":\"text\",\"text\":\"{\\\"summary\\\":\\\"ok\\\"}\"}}\n{\"type\":\"step_finish\"}\n"
+            )
+            .unwrap(),
+            r#"{"summary":"ok"}"#
         );
         assert!(
             optional_override_args(

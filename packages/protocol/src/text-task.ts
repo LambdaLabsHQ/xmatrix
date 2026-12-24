@@ -8,8 +8,28 @@ import { utf8ByteLength as bytes } from "./hex.js";
  */
 export const MACHINE_TEXT_TASK_CAPABILITY = "machine_text_task_v1";
 
-/** The harnesses with a one-shot mode a daemon knows how to start. */
-export const TEXT_TASK_HARNESSES: readonly string[] = ["claude", "codex"];
+/** Advertised by daemons that also support extended one-shot harnesses beyond Claude/Codex. */
+export const MACHINE_TEXT_TASK_EXTENDED_CAPABILITY = "machine_text_task_v2";
+
+/** Harnesses supported by every daemon carrying `machine_text_task_v1`. */
+export const TEXT_TASK_V1_HARNESSES: readonly string[] = ["claude", "codex"];
+
+/** All harnesses with a one-shot mode a daemon knows how to start. */
+export const TEXT_TASK_HARNESSES: readonly string[] = [
+  "claude",
+  "codex",
+  "antigravity",
+  "grok",
+  "opencode",
+  "cursor",
+];
+
+/** The daemon capability required to run one-shot text tasks on `harness`. */
+export function textTaskHarnessCapability(harness: string): string {
+  return TEXT_TASK_V1_HARNESSES.includes(harness)
+    ? MACHINE_TEXT_TASK_CAPABILITY
+    : MACHINE_TEXT_TASK_EXTENDED_CAPABILITY;
+}
 
 export const TEXT_TASK_INSTRUCTION_MAX_BYTES = 4 * 1024;
 export const TEXT_TASK_INPUT_MAX_BYTES = 256 * 1024;

@@ -139,7 +139,7 @@ integration("textTaskMachines reuses automatic routing exclusions, verified quot
     const owner = `text-task-${crypto.randomUUID()}`;
     await seedTextTaskSpace(client, { spaceId, owner: { id: owner }, member: { id: `${owner}-m` }, name: "Text task routing" });
     const machineId = name => `machine:${owner}:${name}`;
-    const seedRegistration = async ({ name, harness = "claude", autoAssign = null, metadata = {}, quota }) => {
+    const seedRegistration = async ({ name, harness = "claude", autoAssign = null, metadata = {}, quota, capabilities = [protocol.MACHINE_TEXT_TASK_CAPABILITY] }) => {
       const mId = machineId(name);
       await client.query(`INSERT INTO data.machines (owner_user_id,machine_id,name,auto_assign) VALUES ($1,$2,$3,$4)
         ON CONFLICT (owner_user_id,machine_id) DO NOTHING`, [owner, mId, name, autoAssign]);
@@ -148,7 +148,7 @@ integration("textTaskMachines reuses automatic routing exclusions, verified quot
         VALUES ($1,$2,'owner@example.test',$3,$4,'online',$5::jsonb,$6::jsonb,1,1,now(),now())
         ON CONFLICT (daemon_id) DO NOTHING`,
       [`daemon:${owner}:${name}`, owner, mId, name,
-        JSON.stringify([protocol.MACHINE_TEXT_TASK_CAPABILITY]), JSON.stringify(metadata)]);
+        JSON.stringify(capabilities), JSON.stringify(metadata)]);
       await client.query(`INSERT INTO data.agent_registrations (owner_user_id,machine_id,harness,version,created_at,updated_at)
         VALUES ($1,$2,$3,1,now(),now())`, [owner, mId, harness]);
       await client.query(`INSERT INTO data.space_agent_registrations
@@ -215,4 +215,20 @@ integration("textTaskMachines reuses automatic routing exclusions, verified quot
     [`ok:${crypto.randomUUID()}`, owner, machineId("5-healthy")]);
     assert.deepEqual(await list(), [machineId("5-healthy"), machineId("4-unmeasured")],
       "a newer completed text task clears the breaker");
+
+    // Extended harnesses (antigravity/grok/opencode/cursor) require machine_text_task_v2 so
+    // older daemons carrying only machine_text_task_v1 never receive unsupported one-shot tasks.
+    await seedRegistration({
+      name: "6-v1-antigravity", harness: "antigravity", quota: { remaining: 100 },
+      capabilities: [protocol.MACHINE_TEXT_TASK_CAPABILITY],
+    });
+    await seedRegistration({
+      name: "7-v2-antigravity", harness: "antigravity", quota: { remaining: 100 },
+      capabilities: [protocol.MACHINE_TEXT_TASK_CAPABILITY, protocol.MACHINE_TEXT_TASK_EXTENDED_CAPABILITY],
+    });
+    const chosenAfterExtended = await list();
+    assert.ok(chosenAfterExtended.includes(machineId("7-v2-antigravity")),
+      "v2-capable daemon offers extended text-task harnesses");
+    assert.equal(chosenAfterExtended.includes(machineId("6-v1-antigravity")), false,
+      "v1-only daemon is excluded for extended text-task harnesses");
   }));
