@@ -22,7 +22,7 @@ export function textTaskImports(database, { targets, commands, issue = () => {},
       constructor(_database, _directory, placement) { this.spaceId = placement.spaceId; }
       async textTaskCandidates(harnesses) {
         return targets()
-          .filter(target => harnesses.includes(target.harness))
+          .filter(target => (!harnesses || harnesses.includes(target.harness)) && protocol.textTaskSupportsPreset(target.harness))
           .map(target => ({
             key: { spaceId: this.spaceId, ownerUserId: target.ownerUserId, machineId: target.machineId, harness: target.harness },
             description: "", models: [], workspaceReferences: [], workspaces: [],

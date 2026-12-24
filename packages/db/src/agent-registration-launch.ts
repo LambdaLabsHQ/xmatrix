@@ -18,6 +18,7 @@ import {
   launchRefusal, validateHarnessParameterValues, currentRoutingQuotaWindows, RUN_PHASES_BEFORE_READY,
   MACHINE_TEXT_TASK_CAPABILITY,
   textTaskHarnessCapability,
+  textTaskSupportsPreset,
   type AgentQuotaRetryAdmission, type QuotaRetryRegistration, type SpaceAgentRegistrationKey,
   type RegistrationResourceLimits, type AgentRoutingRequirements, type RegistrationLaunchBinding,
   type MachineResourceObservation, type RoutingModelOption, type RoutingQuotaWindow,
@@ -1030,8 +1031,9 @@ export class PostgresRegistrationLaunchRepository extends RegistrationPreparatio
     return { ...launch, hostId: String(row?.hostname ?? "") };
   }
 
-  async textTaskCandidates(harnesses: readonly string[]): Promise<RegistrationLaunchCandidate[]> {
-    return harnesses.length ? (await this.candidatesFor({ harnesses, managedWorkspace: true, textTask: true })).offered : [];
+  async textTaskCandidates(harnesses?: readonly string[]): Promise<RegistrationLaunchCandidate[]> {
+    if (harnesses && harnesses.length === 0) return [];
+    return (await this.candidatesFor({ ...(harnesses ? { harnesses } : {}), managedWorkspace: true, textTask: true })).offered;
   }
 
   async standbyCandidates(): Promise<RegistrationLaunchCandidate[]> {
@@ -1218,6 +1220,7 @@ export class PostgresRegistrationLaunchRepository extends RegistrationPreparatio
       const catalogModels = !environment.models.length && candidate.models.length ? candidate.models : undefined;
       const models = candidate.models.filter((m) => environment.models.includes(m));
       if (!target.textTask && candidate.models.length && !models.length && !catalogModels) { drop(); continue; }
+      if (target.textTask && !textTaskSupportsPreset(candidate.key.harness)) { drop(); continue; }
       const requiredTextTaskCap = textTaskHarnessCapability(candidate.key.harness);
       const route = target.textTask
         ? (online.length === 1 && daemonCapable(online[0]!, MACHINE_TEXT_TASK_CAPABILITY) &&

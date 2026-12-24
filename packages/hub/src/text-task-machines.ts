@@ -1,5 +1,5 @@
 import { PostgresRegistrationLaunchRepository, PostgresSpacePlacementDirectory } from "@xmatrix/db";
-import { postgresJsonText, TEXT_TASK_HARNESSES } from "@xmatrix/protocol";
+import { postgresJsonText } from "@xmatrix/protocol";
 import { selectLightweightTextTaskOptions } from "./channel-about-policy";
 import { machineDaemonCommand } from "./machines";
 import { createPostgresAuthorityDatabase, createPostgresAuthorityFleet } from "./postgres-authority-fleet";
@@ -48,7 +48,7 @@ export async function* textTaskMachines(
   if (!placement || placement.state !== "active" || placement.targetShardId !== null || placement.spaceId !== spaceId) return;
   const repository = new PostgresRegistrationLaunchRepository(database, directory, {
     spaceId: placement.spaceId, shardId: placement.shardId, placementEpoch: placement.placementEpoch });
-  const candidates = await repository.textTaskCandidates(TEXT_TASK_HARNESSES);
+  const candidates = await repository.textTaskCandidates();
   for (const candidate of rankAutomaticTextTaskCandidates(candidates)) {
     const daemon = candidate.daemon;
     if (!daemon) continue;

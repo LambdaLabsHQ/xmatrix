@@ -1,10 +1,10 @@
 # Release Updates
 
-## Unreleased — Support Antigravity, Grok, OpenCode, and Cursor for background summaries and text tasks
+## Unreleased — Remove the Claude/Codex whitelist from background summaries and text tasks
 
-Background text tasks (`channel-about` auto-naming/summaries, `page-summary`, `page-briefing`, `memory-organizer`, and `space-dream`) now work on `antigravity`, `grok`, `opencode`, and `cursor` in addition to `claude` and `codex`, so Spaces whose Claude/Codex registrations are disabled or quota-exhausted keep generating summaries and automatic Flow titles. Protocol, DB candidate routing, command issuance, and daemon claim queries gate extended harnesses on `machine_text_task_v2`, ensuring older `machine_text_task_v1`-only daemons continue receiving only `claude` and `codex`. The Rust CLI advertises `machine_text_task_v2` and executes each new harness in isolated, stateless, tool-restricted one-shot mode (including NDJSON stdin/stdout framing for `antigravity` and `opencode` and `agent_spawn_path` enrichment).
+Background text tasks (`channel-about` auto-naming/summaries, `page-summary`, `page-briefing`, `memory-organizer`, and `space-dream`) no longer restrict execution to `claude` and `codex`. Protocol, DB candidate routing, and Hub text-task selection now accept every non-PTY, non-refused harness registered in the Space (including Antigravity, Grok, OpenCode, Cursor, DeepSeek, Kimi, Gemini, and future ACP harnesses from the Hub registry). Extended harnesses are gated on `machine_text_task_v2` across candidate routing, issuance, and daemon claim queries (`machine_control_claim_candidates_v17`) so older `machine_text_task_v1`-only daemons continue receiving only `claude` and `codex`. The Rust CLI advertises `machine_text_task_v2` and runs isolated, tool-denied single-turn tasks via native one-shot (`claude`, `codex`, `grok`) or a universal ACP stdio runner (`backend == "acp"` / `*-acp`) with empty client capabilities, zero MCP servers, and every permission/tool request rejected.
 
-Ship Hub and beta CLI. Verify protocol/DB capability gating, Hub `channel-about`/`page-summary-dispatch` tests, Rust `runtime_daemon_text_task` tests, and live Flow summary generation on a Space with only Antigravity/Grok/OpenCode active. No migration is needed. Recover with a CI-validated Hub and CLI revert.
+Ship Hub and beta CLI. Verify protocol/DB capability gating, Hub `channel-about`/`page-summary-dispatch` tests, Rust `runtime_daemon_text_task` unit & mock-ACP isolation tests, and live Flow summary generation on a Space with no active Claude/Codex quota. No migration is needed. Recover with a CI-validated Hub and CLI revert.
 
 ## Unreleased — Keep Flows immediately scrollable right after switching
 
