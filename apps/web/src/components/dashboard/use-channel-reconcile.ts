@@ -59,49 +59,71 @@ export function planInstanceReconcileGroups(
 }
 
 const MISSING_INSTANCE_RECONCILE_DELAY_MS = 250;
+const MISSING_INSTANCE_RECONCILE_COOLDOWN_MS = 5_000;
 
 /**
  * Schedules a debounced authoritative `reconcileInstances(channelId)` whenever
- * live traffic proves an Agent Instance is active in a Channel whose local
- * `InstanceRecord` is missing (e.g. missed `instance_records` push or DO cold cache).
+ * live traffic proves an Agent Instance is active in the currently selected
+ * Channel whose local `InstanceRecord` is missing (e.g. missed `instance_records`
+ * push). Background Channels are intentionally skipped so high-frequency traffic
+ * across hundreds of unopened Channels cannot multiply `catalog/resolve` calls.
  */
 export function createMissingInstanceReconciler(input: {
   realtimeChannels: Pick<RealtimeChannels, "get" | "instances">;
   reconcileInstances: (onlyChannelId?: string) => Promise<void> | void;
+  getSelectedChannelId: () => string | null;
   delayMs?: number;
+  cooldownMs?: number;
+  now?: () => number;
   setTimer?: typeof setTimeout;
   clearTimer?: typeof clearTimeout;
 }) {
-  const { realtimeChannels, reconcileInstances, delayMs = MISSING_INSTANCE_RECONCILE_DELAY_MS } = input;
+  const {
+    realtimeChannels,
+    reconcileInstances,
+    getSelectedChannelId,
+    delayMs = MISSING_INSTANCE_RECONCILE_DELAY_MS,
+    cooldownMs = MISSING_INSTANCE_RECONCILE_COOLDOWN_MS,
+    now = Date.now,
+  } = input;
   const setTimer = input.setTimer ?? setTimeout;
   const clearTimer = input.clearTimer ?? clearTimeout;
   const timers = new Map<string, ReturnType<typeof setTimeout>>();
+  const lastReconciledAt = new Map<string, number>();
 
   const schedule = (channelId: string | undefined) => {
-    if (!channelId || timers.has(channelId) || !realtimeChannels.get(channelId)) return;
+    if (!channelId || channelId !== getSelectedChannelId() || timers.has(channelId) || !realtimeChannels.get(channelId)) return;
+    const prev = lastReconciledAt.get(channelId);
+    if (prev !== undefined && now() - prev < cooldownMs) return;
     timers.set(channelId, setTimer(() => {
       timers.delete(channelId);
-      if (realtimeChannels.get(channelId)) void reconcileInstances(channelId);
+      if (channelId === getSelectedChannelId() && realtimeChannels.get(channelId)) {
+        lastReconciledAt.set(channelId, now());
+        void reconcileInstances(channelId);
+      }
     }, delayMs));
   };
 
   return {
     observeActivities(activities: ReadonlyArray<{ readonly instanceId: string; readonly channelId: string }>) {
+      const selected = getSelectedChannelId();
+      if (!selected) return;
       for (const activity of activities) {
-        if (!realtimeChannels.instances.get(activity.instanceId)) schedule(activity.channelId);
+        if (activity.channelId === selected && !realtimeChannels.instances.get(activity.instanceId)) schedule(activity.channelId);
       }
     },
     observeAgentMessage(channelId: string | undefined, instanceId: string | undefined) {
-      if (channelId && instanceId && !realtimeChannels.instances.get(instanceId)) schedule(channelId);
+      if (channelId && channelId === getSelectedChannelId() && instanceId && !realtimeChannels.instances.get(instanceId)) schedule(channelId);
     },
-    observeInvocationsChanged(channelId: string | undefined, selectedChannelId: string | null) {
-      if (channelId && channelId === selectedChannelId && !(realtimeChannels.get(channelId)?.presence?.instances.size)) {
+    observeInvocationsChanged(channelId: string | undefined) {
+      if (channelId && channelId === getSelectedChannelId() && !(realtimeChannels.get(channelId)?.presence?.instances.size)) {
         schedule(channelId);
       }
     },
     dispose() {
       for (const timer of timers.values()) clearTimer(timer);
       timers.clear();
+      lastReconciledAt.clear();
     },
   };
 }
