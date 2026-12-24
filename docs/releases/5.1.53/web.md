@@ -1,0 +1,1 @@
+- **Localized PR activity cards, live collaborator cursors, comment actions, and page drawer tooltips.** Pull-request activity cards, auto-folded timeline summaries, live human cursor badges, inline comment actions, and page details drawer tooltips now follow your active workspace locale cleanly without Chinese fallback text in English workspaces.
