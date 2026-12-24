@@ -1,6 +1,6 @@
 "use client";
 
-import { useCallback, useMemo, useState, type Dispatch, type MouseEvent as ReactMouseEvent, type ReactNode, type SetStateAction } from "react";
+import { useCallback, useEffect, useMemo, useState, type Dispatch, type MouseEvent as ReactMouseEvent, type ReactNode, type SetStateAction } from "react";
 import {
   channelVisibilityScope, formatChannelDocumentHash, parseChannelDocumentHash, WEB_PROXY_ROUTES,
   type ChannelAttachment, type ChannelDocumentCommentCreateRequest, type ChannelDocumentCommentUpdateRequest,
@@ -8,8 +8,10 @@ import {
 } from "@xmatrix/protocol";
 import { appAddressOrigin } from "@/lib/app-address";
 import { xmatrixApiRequest, xmatrixRawResponse } from "@/lib/query/api-client";
+import { hasLandedPendingCommentThread, type PendingCommentDraftSubmission } from "../document/document-comments";
 import { pinSourceComment } from "../document/document-range";
 import { readDocumentWindow } from "../document/use-document-transactions";
+import { useViewerCommentFace } from "@/components/ui/comment-thread-primitives";
 import { UserFacingProblem } from "@/lib/user-facing-error";
 import { absoluteChannelDocumentUrl, effectiveChannelShareState } from "./channel-links";
 import type { PlacedCommentCursor } from "./channel-attention-projection";
@@ -72,6 +74,8 @@ export function useChannelInlineComments(options: {
   }, [reportHumanCursor]);
 
   const [deliveryWarning, setDeliveryWarning] = useState<{ channelId: string; id: string }>();
+  const [inFlightDraft, setInFlightDraft] = useState<(PendingCommentDraftSubmission & { readonly draft: CommentDraftAnchor }) | null>(null);
+  const viewerFace = useViewerCommentFace();
   const canComment = Boolean(isJoined && !inPageMargin && token && channel?.id);
 
   const mutateComment = useCallback(async (thread: InlineCommentThread<TimelineItem>, payload: ChannelDocumentCommentUpdateRequest) => {
@@ -136,13 +140,27 @@ export function useChannelInlineComments(options: {
       request = pinSourceComment(view, sources, body);
     }
     if (!request) throw new UserFacingProblem("当前频道暂不支持发送评论。");
-    const result = await xmatrixApiRequest<{ deliveryFailed?: boolean; comment: ChannelDocumentCommentView }>({
-      url: WEB_PROXY_ROUTES.channel_document_comments(channel.id), method: "POST", token,
-      body: { ...request, ...uploadBindings(attachments) },
-    });
-    if (result.deliveryFailed && result.comment?.id) setDeliveryWarning({ channelId: channel.id, id: result.comment.id });
-    setActiveReductionComposer((current) => (current === draft ? null : current));
-    refreshSourceComments(result.comment);
+    const pending: PendingCommentDraftSubmission & { readonly draft: CommentDraftAnchor } = {
+      draft,
+      blockId: draft.blockId,
+      crossSource: Boolean(sources),
+      body: body.trim(),
+      attachmentCount: attachments?.length ?? 0,
+      authorUserId: viewerFace?.kind === "user" ? viewerFace.id : undefined,
+      existingIds: new Set(threadById.keys()),
+    };
+    setInFlightDraft(pending);
+    try {
+      const result = await xmatrixApiRequest<{ deliveryFailed?: boolean; comment: ChannelDocumentCommentView }>({
+        url: WEB_PROXY_ROUTES.channel_document_comments(channel.id), method: "POST", token,
+        body: { ...request, ...uploadBindings(attachments) },
+      });
+      if (result.deliveryFailed && result.comment?.id) setDeliveryWarning({ channelId: channel.id, id: result.comment.id });
+      setActiveReductionComposer((current) => (current === draft ? null : current));
+      refreshSourceComments(result.comment);
+    } finally {
+      setInFlightDraft((current) => (current?.draft === draft ? null : current));
+    }
   });
 
   const uploadCommentAttachment = useStableCallback(async (file: File) =>
@@ -184,13 +202,28 @@ export function useChannelInlineComments(options: {
     created?.open?.();
   });
 
+  const draftLanded = useMemo(
+    () => Boolean(
+      inFlightDraft
+      && inFlightDraft.draft === activeReductionComposer
+      && hasLandedPendingCommentThread(threadById.values(), inFlightDraft),
+    ),
+    [activeReductionComposer, inFlightDraft, threadById],
+  );
+
+  useEffect(() => {
+    if (draftLanded && inFlightDraft) {
+      setActiveReductionComposer((current) => (current === inFlightDraft.draft ? null : current));
+    }
+  }, [draftLanded, inFlightDraft, setActiveReductionComposer]);
+
   const openReductionAnchorsByTarget = useMemo(() => {
     const map = new Map<string, readonly ReductionAnchorReference[]>();
     const targetIds = new Set<string>(threadsByTarget.keys());
-    if (activeReductionComposer) targetIds.add(activeReductionComposer.blockId);
+    if (activeReductionComposer && !draftLanded) targetIds.add(activeReductionComposer.blockId);
     for (const targetId of targetIds) {
       const threads = threadsByTarget.get(targetId);
-      const draftAnchor = canComment && activeReductionComposer?.blockId === targetId
+      const draftAnchor = canComment && !draftLanded && activeReductionComposer?.blockId === targetId
         ? {
             commentMessageId: "__draft__", stableKey: "__draft__",
             ...(projectedDraft?.detached ? { detached: true } : {}),
@@ -209,7 +242,7 @@ export function useChannelInlineComments(options: {
       ]);
     }
     return map;
-  }, [activeReductionComposer, projectedDraft, canComment, threadsByTarget]);
+  }, [activeReductionComposer, draftLanded, projectedDraft, canComment, threadsByTarget]);
 
   const resolveRowCommentState = useCallback(
     (messageId: string | undefined, _rowCommentThreads: readonly InlineCommentThread<TimelineItem>[] | undefined) =>

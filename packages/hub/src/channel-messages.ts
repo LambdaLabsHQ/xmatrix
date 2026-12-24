@@ -159,14 +159,14 @@ export function planDocumentWork(
   scope: EditMentionScope | undefined, instances: readonly EditNotifyInstanceCandidate[],
   options: {
     body: string; explicitOnly?: boolean; excludeInstanceId?: string; surface?: "channel_edit" | "channel_comment";
-    actorKind?: "user" | "agent"; isCrystallize?: boolean; crossSourceRestricted?: boolean;
+    actorKind?: "user" | "agent"; isCrystallize?: boolean; crossSourceRestricted?: boolean; hasNewSummon?: boolean;
   },
 ) {
   const policy = planDocumentWorkPolicy({
     surface: options.surface ?? "channel_edit", actorKind: options.actorKind ?? (options.explicitOnly ? "agent" : "user"),
     isCrystallize: options.isCrystallize, isLifecycleControl: !allowsRestingWake(options.body),
     hasBroadcast: scope?.hasBroadcast === true, hasExactTarget: scope?.hasExact === true,
-    hasNewSummon: false, crossSourceRestricted: options.crossSourceRestricted,
+    hasNewSummon: options.hasNewSummon === true, crossSourceRestricted: options.crossSourceRestricted,
   });
   const matchedIds = scope && policy.liveAudience !== "none" && policy.liveAudience !== "all_eligible"
     ? instances.filter((r) => addressesInstance(scope.body, channelInstanceAddress(r))).map((r) => r.id) : [];

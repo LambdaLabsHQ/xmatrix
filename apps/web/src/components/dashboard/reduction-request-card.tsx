@@ -25,6 +25,7 @@ import {
 } from "@/components/ui/comment-thread-primitives";
 import { PaperPopover } from "@/components/ui/material-surfaces";
 import { statusInkClass } from "@/components/ui/status-tone";
+import { hasLandedPendingCommentReply, type PendingCommentSubmission } from "@/components/document/document-comments";
 import { useReaderLocale } from "@/lib/onboarding-locale";
 import type { PlacedCommentCursor } from "./channel-attention-projection";
 import {
@@ -461,6 +462,7 @@ export function InlineCommentThreadCard({
     [loadAttachment, documentCommentId],
   );
   const [replyText, setReplyText] = useState("");
+  const [pendingReply, setPendingReply] = useState<PendingCommentSubmission | null>(null);
   const [resolvedAttachments, setResolvedAttachments] = useState<ReadonlyMap<string, ChannelAttachment>>(() => new Map());
   const [openLightboxKey, setOpenLightboxKey] = useState<string | null>(null);
   const cardRef = useRef<HTMLDivElement | null>(null);
@@ -497,10 +499,21 @@ export function InlineCommentThreadCard({
     if (!canReply || !onReply) return;
     const bodyToSend = replyText.trim();
     const attachmentsToSend = paste.attachments.length > 0 ? paste.attachments : undefined;
+    const submission: PendingCommentSubmission = {
+      existingIds: new Set(entries.map((entry) => entry.id)),
+      body: bodyToSend,
+      attachmentCount: attachmentsToSend?.length ?? 0,
+      authorUserId: viewerFace?.kind === "user" ? viewerFace.id : undefined,
+    };
+    setPendingReply(submission);
     void actions.run("reply", async () => {
-      await onReply(bodyToSend, attachmentsToSend);
-      setReplyText("");
-      paste.clearAttachments();
+      try {
+        await onReply(bodyToSend, attachmentsToSend);
+        setReplyText("");
+        paste.clearAttachments();
+      } finally {
+        setPendingReply((current) => (current === submission ? null : current));
+      }
     }, zh ? "回复失败，请重试。" : "Couldn't post reply. Please try again.");
   };
 
@@ -560,7 +573,8 @@ export function InlineCommentThreadCard({
     </div>
   ) : null;
 
-  const threadWindow = useCommentThreadWindow(sendingReply ? [...entries, pendingCommentEntry(viewerFace, replyText, paste.attachments)] : entries);
+  const showPendingReply = sendingReply && !(pendingReply && hasLandedPendingCommentReply(entries, pendingReply));
+  const threadWindow = useCommentThreadWindow(showPendingReply ? [...entries, pendingCommentEntry(viewerFace, replyText, paste.attachments)] : entries);
   const galleryItems = useMemo(() => collectCommentGalleryItems(threadWindow.visibleEntries), [threadWindow.visibleEntries]);
   const activeLightboxKey = openLightboxKey && galleryItems.some((i) => i.key === openLightboxKey) ? openLightboxKey : null;
 
