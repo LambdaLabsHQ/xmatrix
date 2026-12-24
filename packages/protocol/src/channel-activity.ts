@@ -252,7 +252,7 @@ function mergeProblemHandoff(
 ): CommandResultProblemHandoff | undefined {
   if (!held) return incoming;
   if (!incoming) return held;
-  if (held.status === "handed_off" && incoming.status === "handing_off") return held;
+  if (held.status === "handed_off" && incoming.status !== "handed_off") return held;
   if (incoming.status === "handed_off" && held.status !== "handed_off") return incoming;
   const heldAt = Date.parse(held.at);
   const incAt = Date.parse(incoming.at);

@@ -64,6 +64,16 @@ export function formatAutoHandoffFailureCopy(
       ? "已尝试自动交接，但当前没有其他可接手的 Agent。"
       : "Tried handing off automatically, but no other agent was available to take over.";
   }
+  if (code === "handoff_source_stop_unavailable" || code === "lifecycle_source_not_found") {
+    return zh
+      ? "原 Agent 在自动交接前已停止，未能自动转交任务。"
+      : "The previous agent stopped before automatic handoff could run.";
+  }
+  if (code === "handoff_source_stop_pending") {
+    return zh
+      ? "等待原 Agent 停止超时，未能完成自动交接。"
+      : "Timed out waiting for the previous agent to stop before handing off.";
+  }
   if (code) {
     const translated = failureReasonCopy(code, locale, {
       en: "Tried handing off automatically, but another agent could not take over.",
