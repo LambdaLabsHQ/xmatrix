@@ -19,6 +19,10 @@ use crate::runtime_daemon_harness_policy::{HarnessPolicy, effective_auto_update}
 const PROBE_TIMEOUT: Duration = Duration::from_secs(15);
 #[cfg(not(windows))]
 const PROBE_TIMEOUT: Duration = Duration::from_secs(5);
+#[cfg(windows)]
+const OPENCODE_MODELS_TIMEOUT: Duration = Duration::from_secs(15);
+#[cfg(not(windows))]
+const OPENCODE_MODELS_TIMEOUT: Duration = Duration::from_secs(10);
 const MAX_OUTPUT: u64 = 16 * 1024;
 const LATEST_TIMEOUT: Duration = Duration::from_secs(5);
 /// npm `latest` documents carry the readme and PyPI JSON lists every release.
@@ -260,8 +264,15 @@ fn parse_version(output: &[u8], pattern: &str) -> Option<String> {
 }
 
 /// Bounded pipes and process lifetime; never persist stdout, stderr, or exception text.
-async fn probe_output(path: &Path, args: &[String]) -> Result<(Vec<u8>, Vec<u8>), &'static str> {
-    let mut child = harness_command(path, args).spawn().map_err(|_| "failed")?;
+async fn probe_output_with(
+    path: &Path,
+    args: &[String],
+    env: &[(&str, &str)],
+    timeout: Duration,
+) -> Result<(Vec<u8>, Vec<u8>), &'static str> {
+    let mut command = harness_command(path, args);
+    command.envs(env.iter().copied());
+    let mut child = command.spawn().map_err(|_| "failed")?;
     let _tree =
         crate::process_tree::ProcessTreeGuard::bind_tokio_child(&child).map_err(|_| "failed")?;
     let stdout = child.stdout.take().ok_or("failed")?;
@@ -286,9 +297,26 @@ async fn probe_output(path: &Path, args: &[String]) -> Result<(Vec<u8>, Vec<u8>)
         }
         Ok((out, err))
     };
-    tokio::time::timeout(PROBE_TIMEOUT, read)
+    tokio::time::timeout(timeout, read)
         .await
         .map_err(|_| "timeout")?
+}
+
+async fn probe_output(path: &Path, args: &[String]) -> Result<(Vec<u8>, Vec<u8>), &'static str> {
+    probe_output_with(path, args, &[], PROBE_TIMEOUT).await
+}
+
+/// OpenCode 2.x routes CLI subcommands through a shared background service
+/// unless `--standalone` is passed; an unresponsive service hangs `models`.
+fn opencode_models_args(version: Option<&str>) -> Vec<String> {
+    let standalone = version
+        .and_then(xmatrix_harness::quota::parse_cli_semver)
+        .is_none_or(|(major, _, _)| major >= 2);
+    if standalone {
+        vec!["models".into(), "--standalone".into()]
+    } else {
+        vec!["models".into()]
+    }
 }
 
 async fn version_output(path: &Path, args: &[String]) -> Result<Vec<u8>, &'static str> {
@@ -322,7 +350,16 @@ pub(crate) async fn probe(preset: &AgentPreset, policy: &HarnessPolicy) -> Inven
     if item.installed {
         if preset.id == "opencode"
             && let Some(path) = item.path.as_deref()
-            && let Ok((stdout, _)) = probe_output(Path::new(path), &["models".into()]).await
+            && let Ok((stdout, _)) = probe_output_with(
+                Path::new(path),
+                &opencode_models_args(item.version.as_deref()),
+                &[
+                    ("OPENCODE_FILEWATCHER_DISABLE", "1"),
+                    ("OPENCODE_DISABLE_FILEWATCHER", "1"),
+                ],
+                OPENCODE_MODELS_TIMEOUT,
+            )
+            .await
         {
             item.model_ids = opencode_model_ids(&stdout);
         }
@@ -903,6 +940,16 @@ mod tests {
             ["https://registry.npmjs.org/@cline%2fcli-windows-x64/3.0.76"]
         );
 
+        assert_eq!(
+            opencode_models_args(Some("2.6.7")),
+            ["models", "--standalone"]
+        );
+        assert_eq!(
+            opencode_models_args(Some("2.0.0")),
+            ["models", "--standalone"]
+        );
+        assert_eq!(opencode_models_args(None), ["models", "--standalone"]);
+        assert_eq!(opencode_models_args(Some("1.19.6")), ["models"]);
         assert_eq!(
             opencode_model_ids(b"p/one\r\np/sub/two:v2\r\n").unwrap(),
             ["p/one", "p/sub/two:v2"]
