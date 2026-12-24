@@ -4,7 +4,7 @@
 
 Remote OpenCode sign-in (`Sign in with OpenCode` and `Sign in with ChatGPT`), sign-in status checks (`Could not check`), and inventory model probes no longer hang when OpenCode 2.x's shared background service (`opencode serve --service`) is stale or unresponsive. The OpenCode login and status recipes in `packages/protocol/src/agent-presets.json` and the OpenCode 2.x `models` inventory probe in `packages/cli-rs/crates/runtime/src/runtime_daemon_harness_inventory.rs` now pass trailing `--standalone` (supported from OpenCode 2.0.0 through 2.6.7, writing to the same on-disk credential store) and disable OpenCode filewatchers (`OPENCODE_FILEWATCHER_DISABLE=1`, `OPENCODE_DISABLE_FILEWATCHER=1`) during short-lived auth/inventory probes.
 
-Ship Hub (which distributes the updated harness registry to connected daemons via `hub_harness_registry_v1`) and beta CLI. Verify OpenCode `--standalone` sign-in/status/models unit tests in `xmatrix-cli-runtime` and protocol tests in `@xmatrix/protocol`, plus live OpenCode sign-in status and prompt generation on `srv2018194`/`srv2006562`. No migration is needed. Recover with a CI-validated revert.
+Ship Hub (which distributes the updated harness registry to connected daemons via `hub_harness_registry_v1`) and beta CLI. Verify OpenCode `--standalone` sign-in/status/models unit tests in `xmatrix-cli-runtime` and protocol tests in `@xmatrix/protocol`, plus live OpenCode sign-in status and prompt generation on a machine with OpenCode 2.6.x. No migration is needed. Recover with a CI-validated revert.
 
 ## Unreleased — Always merge and never delete half-typed Flow text during CRDT sync, flush, and IME composition
 
