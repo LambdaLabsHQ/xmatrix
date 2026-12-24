@@ -245,7 +245,7 @@ export function startHumanRelay(ctx: HumanRelayContext): (() => void) | undefine
     window.setTimeout(() => { if (!realtimeChannels.get(channelId)?.presence?.instances.has(presenceInstanceId(instanceId))) repairPresenceConflict(error); }, UNPLACED_PRESENCE_GRACE_MS);
   };
 
-  const missingReconciler = createMissingInstanceReconciler({ realtimeChannels, reconcileInstances });
+  const missingReconciler = createMissingInstanceReconciler({ realtimeChannels, reconcileInstances, getSelectedChannelId: () => selectedChannelIdRef.current });
   const offlineReconcileTimers = new Map<string, ReturnType<typeof setTimeout>>();
   const offlineReconcilePending = new Map<string, Set<string>>();
   const scheduleOfflineReconcile = (channelId: string | undefined, instanceId: string | undefined) => {
@@ -378,7 +378,7 @@ export function startHumanRelay(ctx: HumanRelayContext): (() => void) | undefine
           void invalidateWorkspaceResources(queryClient);
           void queryClient.invalidateQueries({ queryKey: ["agent-launches"] });
         }
-        void reconcileInstances(); missingReconciler.observeInvocationsChanged(selectedChannelIdRef.current ?? undefined, selectedChannelIdRef.current); connectedBefore = true; reconcileUnconfirmedOnReconnectRef.current?.();
+        void reconcileInstances(); missingReconciler.observeInvocationsChanged(selectedChannelIdRef.current ?? undefined); connectedBefore = true; reconcileUnconfirmedOnReconnectRef.current?.();
         sendHumanChannelFocus({
           channelId: conversationViewOpen(viewRef.current) ? selectedChannelIdRef.current : null,
           socket: connection.current, connected: true, selectedChannelIdRef, historyChannelIdRef,
@@ -420,7 +420,7 @@ export function startHumanRelay(ctx: HumanRelayContext): (() => void) | undefine
         if (ev.type === "channel_document_comments_updated" && ev.channelId) publishSpaceLiveEvent({ kind: "channel_document_comments_updated", channelId: ev.channelId, at: Date.now() });
         if (ev.type === "channel_invocations_changed" && ev.channelId) {
           void queryClient.invalidateQueries({ queryKey: ["agent-launches", ev.channelId] });
-          missingReconciler.observeInvocationsChanged(ev.channelId, selectedChannelIdRef.current);
+          missingReconciler.observeInvocationsChanged(ev.channelId);
           const sid = realtimeChannels.get(ev.channelId)?.spaceId;
           publishSpaceLiveEvent({ kind: "channel_invocations_changed", ...(sid ? { spaceId: sid } : {}), channelId: ev.channelId, at: Date.now() });
         }
