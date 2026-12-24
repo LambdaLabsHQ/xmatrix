@@ -25,6 +25,7 @@ import {
   stripeCreditPackProduct,
   stripeSubscriptionFact,
   stripeWebhookSubscriptionId,
+  updateStripeSubscriptionSeats,
   verifyStripeWebhookSignature,
 } from "./billing-stripe";
 import { ControlError, PostgresBillingRepository } from "@xmatrix/db";
@@ -216,6 +217,42 @@ export function registerIndexRoutesBilling(app: Hono<{ Bindings: Env }>): void {
     returnUrl.searchParams.set("space", spaceId);
     const session = await createStripeBillingPortalSession({ secretKey: c.env.STRIPE_SECRET_KEY, customerId, returnUrl: returnUrl.toString() });
     return billingUrlResponse(c, "portalUrl", session.url);
+  });
+
+  r.post("/api/spaces/:spaceId/billing/seats", { auth: "human" }, async ({ c, user: authUser }) => {
+    if (!c.env.STRIPE_SECRET_KEY || !c.env.STRIPE_WEBHOOK_SECRET) return c.json(billingConfigurationError(), 503);
+    const body = await readBillingJson(c.req.raw);
+    const seatQuantity = Number(body.seatQuantity);
+    if (!Number.isSafeInteger(seatQuantity) || seatQuantity < 1 || seatQuantity > 99) {
+      return c.json({ error: "seatQuantity must be between 1 and 99", code: "invalid_billing_request" }, 400);
+    }
+    const spaceId = c.req.param("spaceId");
+    const commandId = productCommandId(c.req.raw, "billing-update-seats");
+    const reference = await billingRepository(c.env).seatUpdateReference({
+      requestId: commandId,
+      spaceId,
+      actorUserId: authUser.id,
+      seatQuantity,
+    });
+    const updated = await updateStripeSubscriptionSeats({
+      secretKey: c.env.STRIPE_SECRET_KEY,
+      subscriptionId: reference.subscriptionId,
+      seatQuantity,
+      idempotencyKey: commandId,
+    });
+    const facts = stripeSubscriptionFact(updated);
+    const payloadDigest = await sha256Hex(JSON.stringify(updated));
+    await applyStripeSubscription(c.env, {
+      id: `seat-update:${facts.id}:${payloadDigest}`,
+      type: "customer.subscription.updated",
+      createdAt: new Date().toISOString(),
+    }, updated, payloadDigest);
+    return billingRepository(c.env).readSpaceBilling({
+      requestId: crypto.randomUUID(),
+      spaceId,
+      actorUserId: authUser.id,
+      itemize: { creditsWaived: spaceId === platformAdminSpaceId(c.env) },
+    });
   });
 
   r.post("/api/spaces/:spaceId/billing/credits/checkout", { auth: "human" }, async ({ c, user }) => {

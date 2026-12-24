@@ -212,6 +212,48 @@ export async function retrieveStripeSubscription(secretKey: string, subscription
   return stripeRequest(secretKey, `/subscriptions/${encodeURIComponent(subscriptionId)}`);
 }
 
+/**
+ * Update the sole licensed seat item's quantity on an active Stripe subscription.
+ * Increases invoice and collect the prorated charge immediately (`always_invoice`
+ * + `error_if_incomplete`) so extra seats and prorated credits are never granted
+ * without confirmed payment; decreases apply proration credits on the next invoice.
+ */
+export async function updateStripeSubscriptionSeats(input: {
+  secretKey: string;
+  subscriptionId: string;
+  seatQuantity: number;
+  idempotencyKey: string;
+}): Promise<Record<string, unknown>> {
+  if (!Number.isSafeInteger(input.seatQuantity) || input.seatQuantity < 1 || input.seatQuantity > 99) {
+    throw new StripeBillingError("Stripe subscription quantity is invalid");
+  }
+  const current = await retrieveStripeSubscription(input.secretKey, input.subscriptionId);
+  const items = record(current.items, "Stripe subscription items");
+  const data = items.data;
+  if (!Array.isArray(data) || data.length !== 1) {
+    throw new StripeBillingError("Stripe subscription items are invalid");
+  }
+  const line = record(data[0], "Stripe subscription line item");
+  const itemId = text(line.id, "Stripe subscription item id");
+  const currentQuantity = Number(line.quantity);
+  if (!Number.isSafeInteger(currentQuantity) || currentQuantity < 1 || currentQuantity > 99) {
+    throw new StripeBillingError("Stripe subscription quantity is invalid");
+  }
+  if (currentQuantity === input.seatQuantity) return current;
+  const increasing = input.seatQuantity > currentQuantity;
+  const form = new URLSearchParams({
+    "items[0][id]": itemId,
+    "items[0][quantity]": String(input.seatQuantity),
+    proration_behavior: increasing ? "always_invoice" : "create_prorations",
+    payment_behavior: increasing ? "error_if_incomplete" : "allow_incomplete",
+  });
+  return stripeRequest(input.secretKey, `/subscriptions/${encodeURIComponent(input.subscriptionId)}`, {
+    method: "POST",
+    form,
+    idempotencyKey: input.idempotencyKey,
+  });
+}
+
 export async function retrieveStripeCheckoutSession(secretKey: string, sessionId: string): Promise<Record<string, unknown>> {
   return stripeRequest(secretKey, `/checkout/sessions/${encodeURIComponent(sessionId)}`);
 }

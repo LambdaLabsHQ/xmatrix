@@ -304,6 +304,7 @@ const ROUTE_PATTERNS: readonly (readonly [string, number])[] = [
   ["spaces/:spaceId/billing/credits/checkout", 0],
   ["spaces/:spaceId/billing/credits/reconcile", 0],
   ["spaces/:spaceId/billing/portal", 0],
+  ["spaces/:spaceId/billing/seats", 0],
   ["spaces/:spaceId/billing/reconcile", 0],
   ["spaces/:spaceId/channel-about", 0],
   ["spaces/:spaceId/channel-transfers", 0],
