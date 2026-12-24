@@ -156,10 +156,14 @@ test("document comment delivery persists durable inbox before fanout, enforces p
   assert.deepEqual(await d2.notify({ body: "@codex:99" }), { deliveryFailed: true });
   await d2.notify({ body: "@all" });
   assert.equal(d2.live[2].wake.payload.metadata.xmatrixDocumentCommentDelivery.interruptRequested, true);
-  await d2.notify({ body: "@auto repo:org/project check" });
+  assert.deepEqual(await d2.notify({ body: "@auto repo:org/project check" }), {});
   assert.equal(d2.launches.length, 1);
+  assert.deepEqual(await d2.notify({ body: "@antigravity" }), {});
+  assert.equal(d2.launches.length, 2);
+  assert.deepEqual(d2.launches[1].tags, { harness: "antigravity" });
   d2.instances[1].rest = "stopped";
   assert.deepEqual(await d2.notify({ body: "@codex:2" }), { deliveryFailed: true });
+  assert.deepEqual(await d2.notify({ body: "@codex:2 @antigravity" }), { deliveryFailed: true });
 
   // Human push mentions, quiet agent reply push, and cross-source body stripping.
   const d3 = await discussion(true);

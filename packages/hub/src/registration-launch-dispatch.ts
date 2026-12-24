@@ -472,7 +472,7 @@ export async function dispatchRegistrationInput(input: RegistrationInputRequest 
   const { env, ...request } = input;
   const evaluatorFor = jevEvaluator(env, { feature: "input_launch", actorUserId: request.actorUserId, channelId: request.channelId, sourceMessageId: request.commandId, invocationId: request.commandId });
   if (!evaluatorFor) throw new RegistrationAccessError("registration_selection_unconfigured", 503);
-  const result = await executeRegistrationInputDispatch({ ...runtimePlacement(env), evaluatorFor, ...request }) as RegistrationInputLaunch & { shardId?: string };
+  const result = await executeRegistrationInputDispatch({ ...runtimePlacement(env), env, evaluatorFor, ...request }) as RegistrationInputLaunch & { shardId?: string };
   await dispatchPreparedAgentLaunches({ env, channelId: request.channelId, launchIds: [result.launchId], ...(typeof result.shardId === "string" ? { shardId: result.shardId } : {}) });
   return {
     runId: result.runId,
