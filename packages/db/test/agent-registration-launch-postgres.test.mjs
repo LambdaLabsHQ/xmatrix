@@ -827,13 +827,21 @@ integration("launch, reborn, handoff, resting wake, managed cwd, native models, 
     // with 409 reborn_pending.
     await reborn.advance({ intentId: repoWakeId, actorUserId: "owner", channelId: "channel" });
     await sql("UPDATE data.agent_reborn_intents SET lease_owner='coord-1',lease_until=clock_timestamp()+interval '30 seconds' WHERE intent_id=$1", [repoWakeId]);
+    // Even if a Run already connected before this fix (status='online', rest_state=NULL while its
+    // own wake intent is still 'prepared'), stopRestingInstances must ignore its own birth intent.
+    await sql("UPDATE data.instances SET status='online',rest_state=NULL WHERE instance_id=$1 AND run_id=$2", [repoSleeper.instanceId, repoWakeId]);
     assert.deepEqual((await rt.stopRestingInstances({
       requestId: "handoff-own-prepared-wake", channelId: "channel", actorUserId: "caller",
       handoffSource: { instanceId: repoSleeper.instanceId, runId: repoWakeId },
     })).stopped, []);
+    await sql("UPDATE data.instances SET status='offline',rest_state='sleeping' WHERE instance_id=$1 AND run_id=$2", [repoSleeper.instanceId, repoWakeId]);
     await rt.mutate({ commandId: "connect-woken-repo", actorUserId: "owner", at: new Date().toISOString(), kind: "instance_connect", instanceId: repoSleeper.instanceId });
     const settledWake = (await sql("SELECT state,lease_owner,lease_until FROM data.agent_reborn_intents WHERE intent_id=$1", [repoWakeId])).rows[0];
     assert.deepEqual([settledWake.state, settledWake.lease_owner, settledWake.lease_until], ["spawned", null, null]);
+    assert.deepEqual((await rt.stopRestingInstances({
+      requestId: "handoff-after-connect-settled-wake", channelId: "channel", actorUserId: "caller",
+      handoffSource: { instanceId: repoSleeper.instanceId, runId: repoWakeId },
+    })).stopped, []);
     await sql("UPDATE data.runs SET status='exited' WHERE run_id=$1", [repoWakeId]);
     await sql("UPDATE data.instances SET status='offline',rest_state='sleeping' WHERE run_id=$1", [repoWakeId]);
 
