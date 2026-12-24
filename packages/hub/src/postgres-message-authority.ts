@@ -978,11 +978,11 @@ export async function postgresReadVoiceSource(env: Env, input: { channelId: stri
 
 export async function postgresReadChannelBlockText(
   env: Env, input: { channelId: string; blockId: string; principal: AuthorityPrincipal }, dependencies: PostgresMessageDependencies = {},
-): Promise<{ spaceId: string; channelId: string; blockId: string; body: string }> {
-  const { spaceId, channelId, blockId, bundle } = await loadAuthorizedChannelBlockBundle(
+): Promise<{ spaceId: string; channelId: string; blockId: string; body: string; entityVersion: number }> {
+  const { spaceId, channelId, blockId, candidate, bundle } = await loadAuthorizedChannelBlockBundle(
     env, { ...input, operation: "channel-block-text-read", requireWrite: false }, dependencies,
   );
-  return { spaceId, channelId, blockId, body: bundle.body };
+  return { spaceId, channelId, blockId, body: bundle.body, entityVersion: Number(candidate.entityVersion) };
 }
 
 export async function postgresReadCollaborativeChannelBlock(

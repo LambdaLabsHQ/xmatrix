@@ -2,7 +2,7 @@ import * as mbt from "#mbt/message_authority";
 import { shieldJson, shieldText, unshieldValue } from "./mbt-json";
 import { publishDocumentCommentsChanged } from "./channel-live-judgment";
 import {
-  MessageAuthorityError, PostgresNornProgramRepository, XMATRIX_SYSTEM_AUTHOR_ID,
+  ControlError, MessageAuthorityError, PostgresNornProgramRepository, XMATRIX_SYSTEM_AUTHOR_ID,
   type AuthorityDatabase, type DatabaseTransaction, type MessageLiveRouting,
   type PostgresMessagePlacement, type ResolvedMessageWorkTarget,
 } from "@xmatrix/db";
@@ -236,6 +236,10 @@ async function dispatchEditAddedSummons(
     env, channelId: input.channelId, messageId: input.messageId, body: input.editedBody,
     actorUserId: input.actorUserId, sourceRevision: input.entityVersion, allowedSummonTexts: [...launchableSummons],
   }).catch((error: unknown) => {
+    if (error instanceof ControlError && (error.code === "invocation_selection_stale" || error.code === "invocation_source_unavailable")) {
+      console.warn("Edit-added registration launch dispatch skipped because invocation source changed", { channelId: input.channelId, messageId: input.messageId, code: error.code });
+      return undefined;
+    }
     captureServerErrorDiagnostic("edit_message.agent_launch_dispatch", error, { channelId: input.channelId, messageId: input.messageId });
     return undefined;
   });
