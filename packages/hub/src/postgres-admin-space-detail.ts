@@ -100,7 +100,7 @@ async function readShard(
     if (!space) return null;
 
     const totals = (await transaction.query<TotalsRow>({
-      name: "postgres_admin_space_totals_v2",
+      name: "postgres_admin_space_totals_v3",
       text: `WITH space_messages AS (
           SELECT author_kind, created_at FROM data.messages
           WHERE space_id = $1 AND container_kind = 'channel' AND deleted_at IS NULL
@@ -116,8 +116,10 @@ async function readShard(
             AND (expires_at IS NULL OR expires_at > $2)) AS active_invites,
           (SELECT COUNT(*) FROM data.space_join_requests WHERE space_id = $1
             AND status = 'pending') AS pending_join_requests,
-          (SELECT COALESCE(MAX(free_message_count), 0) FROM data.space_billing_usage
-            WHERE space_id = $1) AS free_messages,
+          COALESCE((SELECT a.credits_used FROM data.account_free_credit_state a
+            JOIN data.spaces s ON s.owner_user_id = a.owner_user_id
+            WHERE s.space_id = $1 AND a.period_start = date_trunc('month', $2::timestamptz AT TIME ZONE 'UTC')::date
+            LIMIT 1), 0) AS free_messages,
           COUNT(*) AS messages,
           COUNT(*) FILTER (WHERE created_at >= $3) AS messages_last_7d,
           COUNT(*) FILTER (WHERE created_at >= $4) AS messages_last_30d,

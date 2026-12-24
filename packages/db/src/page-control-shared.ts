@@ -803,13 +803,15 @@ export class PostgresPageRepositoryCore {
   }
 
   /**
-   * A page revision counts toward a Free Space's allowance, whoever wrote it,
-   * and an Agent's uses a paid Space's credit (docs/design/agent-credits.md).
+   * A page revision counts toward a Free Space's monthly account Collaboration
+   * Credits (same-author edits on the same page within 10 minutes coalesce into
+   * 1 credit), and an Agent's uses a paid Space's credit (docs/design/agent-credits.md).
    */
-  protected async chargeRevision(tx: DatabaseTransaction, spaceId: string, actor: Actor, now: string): Promise<void> {
+  protected async chargeRevision(tx: DatabaseTransaction, spaceId: string, actor: Actor, now: string,
+    pageId?: string): Promise<void> {
     const rejection = await spaceBilling.durableWrite(tx, { spaceId, now, kind: "page_revision",
       author: actor.isAgent ? "agent" : "person", creditsWaived: spaceId === this.options.creditsWaivedSpaceId,
-      ownerUserId: actor.userId, authorName: actor.isAgent ? actor.author.label : "" });
+      ownerUserId: actor.userId, authorName: actor.isAgent ? actor.author.label : "", pageId });
     if (rejection) throw pageErr(rejection.code, rejection.status, rejection.message, rejection.details);
   }
 

@@ -72,6 +72,7 @@ export const MOVABLE_SPACE_TABLES = Object.freeze([
   "space_billing_checkout_intents",
   "space_billing_subscriptions",
   "space_billing_usage",
+  "free_page_edit_sessions",
   "space_billing_webhook_events",
   "space_control_heads",
   "space_credit_state",
@@ -155,6 +156,8 @@ export const GLOBAL_DATA_TABLES = Object.freeze([
   "admin_activity_rollup",
   // Identity admission fences stay on every physical shard, independent of Spaces.
   "account_deletion_fences",
+  // Per-account monthly Free Collaboration Credits are owner-scoped, independent of any single Space.
+  "account_free_credit_state",
   // Application-wide signed retirement survives removal of all Space bindings.
   // App connections themselves remain movement blockers on the primary shard.
   "app_sentry_installation_lifecycle",

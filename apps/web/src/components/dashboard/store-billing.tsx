@@ -166,11 +166,13 @@ export function StoreBillingFrame({ testId, storeName, provider, userId, space, 
 
 /** The allowance the Space is using and who used it, as Settings → Billing shows on the web. */
 function StoreAllowance({ billing, userId }: { billing: Billing; userId: string }) {
-  const limit = billing.plan === "pro" && billing.credits ? billing.credits.included : billing.freeUsage.limit;
+  const pro = billing.plan === "pro" && Boolean(billing.credits);
+  const limit = pro && billing.credits ? billing.credits.included : billing.freeUsage.limit;
+  const resetsOn = pro ? billing.credits?.resetsOn : billing.freeUsage.resetsOn;
   return <div className="space-y-3">
-    <p>{billing.plan === "pro" && billing.credits ? "Agent credits this month" : "Messages & page edits"}:{" "}
+    <p>{pro ? "Agent credits this month" : "Collaboration Credits this month"}:{" "}
       <span className="tabular-nums">{allowanceUsed(billing).toLocaleString()} of {limit.toLocaleString()}</span>
-      {billing.usage?.waived ? " (not charged)" : ""}</p>
+      {billing.usage?.waived ? " (not charged)" : ""}{resetsOn ? ` · resets ${resetsOn}` : ""}</p>
     <SpaceUsage billing={billing} userId={userId} />
   </div>;
 }

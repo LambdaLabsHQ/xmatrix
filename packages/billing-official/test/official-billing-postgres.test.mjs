@@ -35,47 +35,115 @@ const transaction = (client) => ({
   query: (query) => client.query({ text: query.text, values: query.values }).then((result) => result.rows),
 });
 
-integration("the Free allowance and seat limit hold against the real schema", async () => {
+async function raceConcurrentPublish(left, right, firstArgs, secondArgs, now, expectedRejectionCode) {
+  await left.query("BEGIN");
+  await right.query("BEGIN");
+  const first = await publish(left, ...firstArgs);
+  const second = publish(right, ...secondArgs);
+  await left.query("COMMIT");
+  const late = await second;
+  await right.query("COMMIT");
+  assert.deepEqual([first.accepted, late.accepted], [true, false]);
+  assert.equal(spaceBilling.message.rejection(late, { now })?.code, expectedRejectionCode);
+}
+
+integration("the per-account monthly Free allowance, cross-Space sharing, monthly reset, and 10-minute page edit coalescing hold against the real schema", async () => {
   const client = new Client({ connectionString });
   await client.connect();
-  const spaceId = `official-billing-${crypto.randomUUID()}`;
-  const now = new Date().toISOString();
+  const owner = `official-owner-${crypto.randomUUID()}`;
+  const spaceA = `official-billing-a-${crypto.randomUUID()}`;
+  const spaceB = `official-billing-b-${crypto.randomUUID()}`;
+  const now = "2026-12-15T12:00:00.000Z";
+  const periodStart = "2026-12-01";
   try {
     await client.query("BEGIN");
-    await client.query(`INSERT INTO data.spaces
-      (space_id,owner_user_id,name,search_rank_sequence,version,metadata_json,created_at,updated_at)
-      VALUES ($1,$1,'Official billing test',$1,1,'{}',now(),now())`, [spaceId]);
-    await spaceBilling.spaceCreated(transaction(client), { spaceId, now });
-    await client.query("UPDATE data.space_billing_usage SET free_message_count=$2 WHERE space_id=$1",
-      [spaceId, FREE_SPACE_MESSAGE_LIMIT - 2]);
-    // A page revision takes the same counter as messages, whoever writes it.
-    assert.equal(await durableWrite(client, { spaceId, now, kind: "page_revision", author: "person" }), null);
+    for (const spaceId of [spaceA, spaceB]) {
+      await client.query(`INSERT INTO data.spaces
+        (space_id,owner_user_id,name,search_rank_sequence,version,metadata_json,created_at,updated_at)
+        VALUES ($1,$2,'Official billing test',$1,1,'{}',$3,$3)`, [spaceId, owner, now]);
+      await spaceBilling.spaceCreated(transaction(client), { spaceId, now });
+    }
+    await client.query(`INSERT INTO data.account_free_credit_state
+      (owner_user_id,period_start,credits_used,version,created_at,updated_at)
+      VALUES ($1,$2,$3,1,$4,$4)`, [owner, periodStart, FREE_SPACE_MESSAGE_LIMIT - 2, now]);
 
-    const last = await publish(client, spaceId, true);
+    // A page revision in Space A takes 1 credit from the owner's monthly pool.
+    assert.equal(await durableWrite(client, { spaceId: spaceA, now, kind: "page_revision", author: "person", pageId: "page-1" }), null);
+    // Another revision by the same author on the same page within 10 minutes coalesces to 0 extra credits.
+    assert.equal(await durableWrite(client, { spaceId: spaceA, now: "2026-12-15T12:05:00.000Z", kind: "page_revision", author: "person", pageId: "page-1" }), null);
+    // A message in Space B draws the 500th (final) credit from the exact same owner pool.
+    const last = await publish(client, spaceB, true, "user", "2026-12-15T12:06:00.000Z");
     assert.equal(last.accepted, true);
-    assert.equal(spaceBilling.message.rejection(last, { now }), null);
-    const over = await publish(client, spaceId, true);
-    assert.equal((await durableWrite(client, { spaceId, now, kind: "page_revision", author: "person" }))?.code, "payment_required",
-    "a page revision after the 500th write is refused");
+    assert.equal(spaceBilling.message.rejection(last, { now: "2026-12-15T12:06:00.000Z" }), null);
+    // Even after hitting 500, an active 10-minute session on page-1 still coalesces for that same author.
+    assert.equal(await durableWrite(client, { spaceId: spaceA, now: "2026-12-15T12:09:59.000Z", kind: "page_revision", author: "person", pageId: "page-1" }), null);
+    // A different page, different author, or >= 10 minutes later requires a new credit and is refused with 402 + reset date.
+    const diffPage = await durableWrite(client, { spaceId: spaceA, now: "2026-12-15T12:09:59.000Z", kind: "page_revision", author: "person", pageId: "page-2" });
+    assert.equal(diffPage?.code, "payment_required");
+    assert.equal(diffPage?.details?.resetsOn, "2027-01-01");
+    const afterWindow = await durableWrite(client, { spaceId: spaceA, now: "2026-12-15T12:10:00.000Z", kind: "page_revision", author: "person", pageId: "page-1" });
+    assert.equal(afterWindow?.code, "payment_required");
+    const diffAuthor = await durableWrite(client, { spaceId: spaceA, now: "2026-12-15T12:05:00.000Z", kind: "page_revision", author: "agent", pageId: "page-1" });
+    assert.equal(diffAuthor?.code, "payment_required");
+    const over = await publish(client, spaceA, true, "user", "2026-12-15T12:07:00.000Z");
     assert.equal(over.accepted, false);
-    assert.equal(spaceBilling.message.rejection(over, { now })?.code, "payment_required");
-    assert.equal((await publish(client, spaceId, false)).accepted, true, "system messages are not billable");
-    assert.deepEqual(await ledger(client, spaceId), [
-      { meter: "free", author_kind: "user", owner_user_id: "owner-1", author_name: "", write_kind: "message", units: 1 },
+    assert.equal(spaceBilling.message.rejection(over, { now: "2026-12-15T12:07:00.000Z" })?.code, "payment_required");
+    assert.equal((await publish(client, spaceA, false, "user", "2026-12-15T12:07:00.000Z")).accepted, true, "system messages are not billable");
+    assert.deepEqual(await ledger(client, spaceA), [
       { meter: "free", author_kind: "user", owner_user_id: "owner-1", author_name: "", write_kind: "page_revision", units: 1 },
-    ], "each counted Free write is itemized against its author, a refused one is not");
+    ], "coalesced edits and refusals do not inflate the usage ledger");
+    assert.deepEqual(await ledger(client, spaceB), [
+      { meter: "free", author_kind: "user", owner_user_id: "owner-1", author_name: "", write_kind: "message", units: 1 },
+    ]);
+
+    // Next UTC month resets the owner's allowance atomically (and does not coalesce across month boundary).
+    const nextMonth = "2027-01-01T00:01:00.000Z";
+    const rolled = await publish(client, spaceA, true, "user", nextMonth);
+    assert.equal(rolled.accepted, true);
+    assert.equal(Number(rolled.free_message_count), 1);
 
     for (const [index, role] of ["owner", "member", "admin"].entries()) {
-      assert.equal(await spaceBilling.seatAdmission(transaction(client), { spaceId, now }), null, role);
+      assert.equal(await spaceBilling.seatAdmission(transaction(client), { spaceId: spaceA, now }), null, role);
       await client.query(`INSERT INTO data.space_members (space_id,user_id,role,version,created_at,updated_at)
-        VALUES ($1,$2,$3,1,now(),now())`, [spaceId, `user-${index}`, role]);
+        VALUES ($1,$2,$3,1,now(),now())`, [spaceA, `user-${index}`, role]);
     }
-    assert.equal((await spaceBilling.seatAdmission(transaction(client), { spaceId, now }))?.code,
+    assert.equal((await spaceBilling.seatAdmission(transaction(client), { spaceId: spaceA, now }))?.code,
       "billing_seat_limit");
-    assert.equal(await spaceBilling.spaceDeletion(transaction(client), { spaceId, now }), null);
+    assert.equal(await spaceBilling.spaceDeletion(transaction(client), { spaceId: spaceA, now }), null);
   } finally {
     await client.query("ROLLBACK");
     await client.end();
+  }
+});
+
+integration("two Free Spaces owned by the same account racing for the 500th monthly credit admit exactly one", async () => {
+  const setup = new Client({ connectionString });
+  const [left, right] = [new Client({ connectionString }), new Client({ connectionString })];
+  await Promise.all([setup.connect(), left.connect(), right.connect()]);
+  const owner = `official-free-race-owner-${crypto.randomUUID()}`;
+  const spaceA = `official-free-race-a-${crypto.randomUUID()}`;
+  const spaceB = `official-free-race-b-${crypto.randomUUID()}`;
+  const now = new Date().toISOString();
+  const periodStart = `${now.slice(0, 7)}-01`;
+  try {
+    for (const spaceId of [spaceA, spaceB]) {
+      await setup.query(`INSERT INTO data.spaces
+        (space_id,owner_user_id,name,search_rank_sequence,version,metadata_json,created_at,updated_at)
+        VALUES ($1,$2,'Free race',$1,1,'{}',now(),now())`, [spaceId, owner]);
+    }
+    await setup.query(`INSERT INTO data.account_free_credit_state
+      (owner_user_id,period_start,credits_used,version,created_at,updated_at)
+      VALUES ($1,$2,$3,1,now(),now())`, [owner, periodStart, FREE_SPACE_MESSAGE_LIMIT - 1]);
+
+    await raceConcurrentPublish(left, right, [spaceA, true, "user", now], [spaceB, true, "user", now], now, "payment_required");
+  } finally {
+    await setup.query("DELETE FROM data.account_free_credit_state WHERE owner_user_id=$1", [owner]);
+    for (const spaceId of [spaceA, spaceB]) {
+      for (const table of ["space_credit_usage", "spaces"]) {
+        await setup.query(`DELETE FROM data.${table} WHERE space_id=$1`, [spaceId]);
+      }
+    }
+    await Promise.all([setup.end(), left.end(), right.end()]);
   }
 });
 
@@ -96,8 +164,8 @@ integration("a past-due Space in its grace takes no page revision", async () => 
       VALUES ($1,'owner-1','cus_test',$1,'price_test','pro','past_due',1,now()+interval '1 day',now(),1,now(),now())`,
     [spaceId]);
     assert.equal((await durableWrite(client, { spaceId, now, kind: "page_revision", author: "person" }))?.code, "billing_grace_read_only");
-    const usage = await client.query("SELECT free_message_count FROM data.space_billing_usage WHERE space_id=$1", [spaceId]);
-    assert.equal(Number(usage.rows[0].free_message_count), 0, "a grace refusal takes nothing from the Free allowance");
+    const usage = await client.query("SELECT credits_used FROM data.account_free_credit_state WHERE owner_user_id=$1", [spaceId]);
+    assert.equal(usage.rows.length, 0, "a grace refusal takes nothing from the Free allowance");
   } finally {
     await client.query("ROLLBACK");
     await client.end();
@@ -228,15 +296,7 @@ integration("two Agent writes racing for the last credit admit exactly one", asy
       (space_id,period_start,included_used,grace_used,version,created_at,updated_at)
       VALUES ($1,$2,$3,$4,1,now(),now())`, [spaceId, periodStart, CREDITS_PER_SEAT, GRACE_CREDITS_PER_SEAT - 1]);
 
-    await left.query("BEGIN");
-    await right.query("BEGIN");
-    const first = await publish(left, spaceId, true, "agent", now);
-    const second = publish(right, spaceId, true, "agent", now); // waits on the Space's credit row
-    await left.query("COMMIT");
-    const late = await second;
-    await right.query("COMMIT");
-    assert.deepEqual([first.accepted, late.accepted], [true, false]);
-    assert.equal(spaceBilling.message.rejection(late, { now })?.code, "credits_exhausted");
+    await raceConcurrentPublish(left, right, [spaceId, true, "agent", now], [spaceId, true, "agent", now], now, "credits_exhausted");
   } finally {
     for (const table of ["space_credit_state", "space_billing_subscriptions", "space_members", "spaces"]) {
       await setup.query(`DELETE FROM data.${table} WHERE space_id=$1`, [spaceId]);

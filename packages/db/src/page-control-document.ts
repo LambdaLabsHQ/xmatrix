@@ -588,7 +588,7 @@ export class PostgresPageDocumentRepository extends PostgresPageRepositoryCore {
           values: [spaceId, pageId, actor.userId, now], maxRows: 0 });
         if (input.initialAccess?.length) await this.insertPageAccessSubjects(tx, spaceId, pageId, input.initialAccess.filter((e) => e.userId !== actor.userId), now);
       }
-      await this.chargeRevision(tx, spaceId, actor, now);
+      await this.chargeRevision(tx, spaceId, actor, now, pageId);
       if (storageMode === "blocks" && verifiedBlocks?.ok) {
         await seedPageBlocks(tx, { spaceId, pageId, revision: 1, kind: "edit", basedOnRevision: null, blocks: verifiedBlocks.blocks, authors: [actor.author], now });
       }
@@ -748,7 +748,7 @@ export class PostgresPageDocumentRepository extends PostgresPageRepositoryCore {
     const revision = Number(next!.next), now = new Date().toISOString();
     const authors = dedupeAuthors([actor.author, ...input.coAuthors.map(validAuthor)]);
     const changedBlocks = !suggestion && headBody !== null ? await deriveChangedBlocksForWrite(headBody, text) : null;
-    await this.chargeRevision(tx, spaceId, actor, now);
+    await this.chargeRevision(tx, spaceId, actor, now, pageId);
     const blocksEnabled = this.isBlocksEnabled(spaceId);
     const nextCheck = !suggestion && blocksEnabled ? await splitAndVerifyPageBlocks(text) : null;
     const headCheck = !suggestion && blocksEnabled && currentStorageMode === "legacy" ? await splitAndVerifyPageBlocks(headBody ?? "") : null;

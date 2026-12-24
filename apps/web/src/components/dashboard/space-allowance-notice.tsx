@@ -9,7 +9,7 @@ import { actionClass } from "@/components/ui/action-tone";
 import { statusChipClass } from "@/components/ui/status-tone";
 import { AskCard } from "./ask-card";
 import { spaceAllowanceNotice } from "./space-plan-mark";
-import { useSpaceBilling } from "./space-billing";
+import { useSpaceBilling, type SpaceUsage } from "./space-billing";
 
 /* Codes a write is refused with once its Space's plan cannot pay for it. */
 const PLAN_REFUSALS = new Set(["payment_required", "credits_exhausted", "billing_grace_read_only"]);
@@ -68,7 +68,24 @@ export function useSpaceAllowance(userId: string | undefined, spaceId: string | 
       return notice ? 30_000 : data?.plan === "free" ? 120_000 : 300_000;
     },
   });
-  return { notice: spaceAllowanceNotice(billing.data), canManage: billing.data?.canManage !== false };
+  return {
+    notice: spaceAllowanceNotice(billing.data),
+    canManage: billing.data?.canManage !== false,
+    usage: billing.data?.usage,
+  };
+}
+
+function topFreeUsageSource(usage: SpaceUsage | undefined, userId: string): string | null {
+  if (!usage || usage.meter !== "free") return null;
+  const top = usage.items[0];
+  const other = usage.otherSpacesUsed ?? 0;
+  if (!top && other <= 0) return null;
+  if (other > (top?.units ?? 0)) return `other Free Spaces (${other.toLocaleString()})`;
+  if (!top) return null;
+  const label = top.kind === "agent" ? top.name || "Agent"
+    : top.kind === "app" ? top.name || "App"
+    : top.ownerUserId === userId ? "You" : top.ownerName || "Member";
+  return `${label} (${top.units.toLocaleString()})`;
 }
 
 /* The Space is close to, or past, the point where its writes are refused
@@ -82,15 +99,17 @@ export function SpaceAllowanceNotice({ spaceId, token, userId, onOpenBilling, do
   onOpenBilling?: () => void;
   docked?: boolean;
 }) {
-  const { notice, canManage } = useSpaceAllowance(userId, spaceId);
+  const { notice, canManage, usage } = useSpaceAllowance(userId, spaceId);
   const copy = useOnboardingCopy(spaceId, token, userId).allowance;
   const hiddenKind = useHiddenKind(spaceId);
   if (!notice) return null;
   const blocked = notice.kind !== "free-low";
+  const topSource = notice.kind === "credits-paused" ? null : topFreeUsageSource(usage, userId);
   const question = notice.kind === "free-low" ? copy.freeLowTitle(notice.remaining)
     : notice.kind === "free-used" ? copy.freeUsedTitle : copy.creditsPausedTitle;
-  const detail = notice.kind === "free-low" ? copy.freeLow(notice.remaining, notice.limit)
-    : notice.kind === "free-used" ? copy.freeUsed(notice.limit) : copy.creditsPaused(notice.resetsOn);
+  const detail = notice.kind === "free-low" ? copy.freeLow(notice.remaining, notice.limit, notice.resetsOn, topSource)
+    : notice.kind === "free-used" ? copy.freeUsed(notice.limit, notice.resetsOn, topSource)
+    : copy.creditsPaused(notice.resetsOn);
   const action = notice.kind === "credits-paused" ? copy.buyCredits : copy.upgrade;
   const actionClassName = actionClass({ variant: "primary", size: "sm" });
   const status = { tone: blocked ? "alert" : "attention", label: blocked ? copy.stopped : copy.runningLow } as const;

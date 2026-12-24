@@ -304,6 +304,10 @@ pub fn flow_comment_edit_parity_holds(Bool, Bool, Bool, Bool, Bool) -> Bool
 
 pub fn flow_cross_block_delete_plan(Int32, Int32, Int32, Int32, Bool, Bool, Int32) -> FlowCrossBlockDeletePlan
 
+pub fn free_allowance_snapshot(Int32, Int32, Int32, Int32) -> FreeAllowanceSnapshot
+
+pub fn free_usage_attribution_split(Int32, Int32) -> FreeUsageAttribution
+
 pub fn gh_pr_ci_is_terminal(Bool, Bool) -> Bool
 
 pub fn gh_pr_ci_should_alert(Bool, Bool) -> Bool
@@ -1023,6 +1027,18 @@ pub struct FlowSelectionSpliceBounds {
   end : Int32
   next_len : Int32
   caret_offset : Int32
+}
+
+pub(all) struct FreeAllowanceSnapshot {
+  used : Int32
+  remaining : Int32
+  exhausted : Bool
+  warning_level : Int32
+}
+
+pub(all) struct FreeUsageAttribution {
+  this_space_used : Int32
+  other_spaces_used : Int32
 }
 
 pub(all) struct HandoffPrecheckDecision {
