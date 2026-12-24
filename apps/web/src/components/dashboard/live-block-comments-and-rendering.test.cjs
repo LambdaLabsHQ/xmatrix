@@ -16,7 +16,8 @@ const Y = require("yjs");
 const { markdownToPageJson } = require("@xmatrix/protocol");
 const { markdownToPageDoc, pageSchema } = require("@xmatrix/protocol/page-document");
 const { buildPageInlineCommentDecorations } = require("../pages/page-inline-comments.tsx");
-const { ChannelRowPreview, resolveChannelRowJumpTarget } = require("./channel-row-preview");
+const { ChannelRowPreview, channelLiveAttentionSummary, resolveChannelRowJumpTarget } = require("./channel-row-preview");
+const { ReaderLocaleContext } = require("../../lib/onboarding-locale");
 const { applyCollaborativeSelectionsToHast } = require("./collaborative-selection.ts");
 const {
   collectCommentGalleryItems,
@@ -81,9 +82,13 @@ function buildAnchoredHast(sample, selections) {
   return { hast, applied };
 }
 
-function renderPreview(channel, catalog = null) {
+function renderPreview(channel, catalog = null, locale = "en") {
   return ReactDOMServer.renderToStaticMarkup(
-    React.createElement(MessageReferenceCatalogProvider, { catalog }, React.createElement(ChannelRowPreview, { channel })),
+    React.createElement(
+      ReaderLocaleContext.Provider,
+      { value: locale },
+      React.createElement(MessageReferenceCatalogProvider, { catalog }, React.createElement(ChannelRowPreview, { channel })),
+    ),
   );
 }
 
@@ -557,6 +562,21 @@ test("inline-preview-markdown, channel-row-preview, and jump target resolution h
     undefined,
   );
   assert.equal(resolveChannelRowJumpTarget({ channel: { id: "c5" }, hasUnreadMention: false }), undefined);
+
+  const attentionOnly = { id: "c-att", attention: { unreadAttentionCount: 3 } };
+  const workingOnly = {
+    id: "c-work",
+    presence: { instances: new Map([["i1", { id: "i1", agentName: "codex", channelInstanceId: "2", status: "writing" }]]) },
+  };
+  const bothActive = { ...attentionOnly, ...workingOnly };
+  assert.equal(channelLiveAttentionSummary(attentionOnly), "3 pending");
+  assert.equal(channelLiveAttentionSummary(workingOnly), "codex:2 working…");
+  assert.equal(channelLiveAttentionSummary(bothActive), "3 pending · codex:2 working");
+  assert.equal(channelLiveAttentionSummary(attentionOnly, "zh"), "待处理 3 项");
+  assert.equal(channelLiveAttentionSummary(workingOnly, "zh"), "codex:2 正在工作…");
+  assert.equal(channelLiveAttentionSummary(bothActive, "zh"), "待处理 3 项 · codex:2 正在处理");
+  assert.match(renderPreview(attentionOnly, null, "en"), />3 pending</);
+  assert.match(renderPreview(attentionOnly, null, "zh"), />待处理 3 项</);
 });
 
 test("inline-attachments, comment-attachment-helpers, selection-discussion, and swipe-comment-gesture contracts", () => {
