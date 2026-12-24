@@ -1350,7 +1350,10 @@ export function useWorkspaceShellActions(s: WorkspaceShellState) {
       fastSwitchSnapshotChannelId: s.fastChannelSwitchStore.getSnapshot()?.channel.id, canStageFastFrame0,
     });
     if (navPlan.clearComposing) setComposingConversation(false);
-    if (navPlan.changingChannel) s.noteChannelSwitchIntent(channelId);
+    if (navPlan.changingChannel) {
+      const intentCache = s.noteChannelSwitchIntent(channelId);
+      if (intentCache && intentCache !== "hit") s.preloadChannelHistory(channelId);
+    }
 
     const commitNavigation = () => {
       sendHumanChannelFocus({
