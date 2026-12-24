@@ -340,6 +340,20 @@ test("applyDocumentTransaction receipts, queued cursor timers, IME guards, offse
   assert.deepEqual(reconcileCrdtAttachBody(rec("打字了", { syncedMd: "" })), { action: "restore_local", body: "打字了" });
   const merged = reconcileCrdtAttachBody(rec("p1\n\np2", { preSyncMd: "p1\n\np2-local", syncedMd: "p1-remote\n\np2", hasUserDocChange: true }));
   assert.equal(merged.action === "merge" && merged.body.includes("p1-remote") && merged.body.includes("p2-local"), true);
+  // After a CRDT flush cleared hasUserDocChange, reconnecting to a lagging/diverged snapshot must still preserve/merge local edits.
+  assert.deepEqual(
+    reconcileCrdtAttachBody(rec("旧", { preSyncBaseline: "旧+已发", preSyncMd: "旧+已发", syncedMd: "旧", hasUserDocChange: false, hasLocalSessionEdits: true })),
+    { action: "restore_local", body: "旧+已发" },
+  );
+  // Bound tail block (initialOpenBody === "") merges cleanly against preSyncBaseline rather than empty initialOpenBody.
+  const boundMerged = reconcileCrdtAttachBody(rec("", {
+    preSyncBaseline: "第一行\n\n第二行",
+    preSyncMd: "第一行\n\n第二行本地",
+    syncedMd: "第一行远端\n\n第二行",
+    hasUserDocChange: true,
+    hasLocalSessionEdits: true,
+  }));
+  assert.equal(boundMerged.action === "merge" && boundMerged.body.includes("第一行远端") && boundMerged.body.includes("第二行本地"), true);
 
   const docA = markdownToPageDoc("一\n\n二原文\n\n三");
   const st = EditorState.create({ schema: pageSchema, doc: docA });

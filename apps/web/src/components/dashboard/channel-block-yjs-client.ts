@@ -328,7 +328,9 @@ export class ChannelBlockYjsSession {
   private composingGate: (() => boolean) | null = null;
   private pendingLocalUpdates: Uint8Array[] = [];
   private readonly inboundDefer = createInboundSyncDeferBuffer();
+  private bufferedEpochSyncFrames: Uint8Array[] = [];
   private deferredSyncReplyOnSettle = false;
+  private deferredSyncServerStateVector: Uint8Array | null = null;
   private drainTimer: ReturnType<typeof setTimeout> | undefined;
   private hasSyncedOnce = false;
   private serverCrdtEpoch: string | null = null;
@@ -354,7 +356,7 @@ export class ChannelBlockYjsSession {
       },
       onMessage: (_socket, event) => { const bytes = toUint8Array(event.data); if (bytes) this.receiveBinary(bytes); },
       onDown: () => {
-        this.synced = false; this.awaitingEpochCheck = false;
+        this.synced = false; this.awaitingEpochCheck = false; this.bufferedEpochSyncFrames = [];
         clearRemoteAwareness(this.awareness, this.doc, this);
         if (this.draining) this.closeNow(); else if (!this.destroyed) this.emit({ type: "status", connected: false });
       },
@@ -453,7 +455,7 @@ export class ChannelBlockYjsSession {
     if (options?.drainFlush && isSocketOpen(this.connection.current) && !this.fallback && this.synced) {
       if (this.draining) return;
       this.composingGate = null; this.flushPendingLocalUpdates();
-      this.draining = true; this.pendingLocalUpdates = []; this.deferredSyncReplyOnSettle = false;
+      this.draining = true; this.pendingLocalUpdates = []; this.bufferedEpochSyncFrames = []; this.deferredSyncReplyOnSettle = false; this.deferredSyncServerStateVector = null;
       this.listeners.clear(); this.doc.off("update", this.handleLocalDocUpdate);
       awarenessProtocol.removeAwarenessStates(this.awareness, [this.doc.clientID], "local");
       this.awareness.off("update", this.handleLocalAwarenessUpdate);
@@ -476,8 +478,10 @@ export class ChannelBlockYjsSession {
   private flushPendingLocalUpdates(): void {
     if (!this.synced || !this.canTransmitSync() || !isSocketOpen(this.connection.current)) return;
     if (this.deferredSyncReplyOnSettle) {
-      this.deferredSyncReplyOnSettle = false; this.pendingLocalUpdates = [];
-      this.sendBinary(encodePageSync((enc) => syncProtocol.writeUpdate(enc, Y.encodeStateAsUpdate(this.doc))));
+      const sv = this.deferredSyncServerStateVector;
+      this.deferredSyncReplyOnSettle = false; this.deferredSyncServerStateVector = null; this.pendingLocalUpdates = [];
+      const diff = sv ? Y.encodeStateAsUpdate(this.doc, sv) : Y.encodeStateAsUpdate(this.doc);
+      if (diff.byteLength > 0) this.sendBinary(encodePageSync((enc) => syncProtocol.writeUpdate(enc, diff)));
       return;
     }
     const merged = drainMergedYjsUpdates(this.pendingLocalUpdates);
@@ -504,7 +508,8 @@ export class ChannelBlockYjsSession {
   private triggerFallback(reason: string): void {
     if (this.fallback || this.destroyed) return;
     this.fallback = true; this.synced = false; this.awaitingEpochCheck = false;
-    this.pendingLocalUpdates = []; this.inboundDefer.clear(); this.deferredSyncReplyOnSettle = false;
+    this.pendingLocalUpdates = []; this.bufferedEpochSyncFrames = []; this.inboundDefer.clear();
+    this.deferredSyncReplyOnSettle = false; this.deferredSyncServerStateVector = null;
     this.connection.stop(); this.emit({ type: "fallback", reason }); this.notifyEvicted();
   }
 
@@ -545,12 +550,23 @@ export class ChannelBlockYjsSession {
     const decoder = decoding.createDecoder(bytes);
     const kind = decoding.readVarUint(decoder);
     if (kind === CHANNEL_BLOCK_YJS_MSG_SYNC) {
-      if (this.draining || this.fallback || this.awaitingEpochCheck || this.inboundDefer.deferSyncFrameIfNeeded(decoder, bytes, this.synced)) return;
+      if (this.draining || this.fallback) return;
+      if (this.awaitingEpochCheck) { this.bufferedEpochSyncFrames.push(bytes.slice()); return; }
+      if (this.inboundDefer.deferSyncFrameIfNeeded(decoder, bytes, this.synced)) return;
+      let serverSvForDefer: Uint8Array | null = null;
+      if (this.isComposing() && decoding.peekVarUint(decoder) === syncProtocol.messageYjsSyncStep1) {
+        const peekDec = decoding.createDecoder(bytes);
+        decoding.readVarUint(peekDec);
+        decoding.readVarUint(peekDec);
+        serverSvForDefer = decoding.readVarUint8Array(peekDec);
+      }
       const { kind: syncKind, reply } = readPageSyncReply(decoder, this.doc, this);
       if (reply) {
         this.pendingLocalUpdates = [];
-        if (this.isComposing()) this.deferredSyncReplyOnSettle = true;
-        else this.sendBinary(reply);
+        if (this.isComposing()) {
+          this.deferredSyncReplyOnSettle = true;
+          this.deferredSyncServerStateVector = serverSvForDefer;
+        } else this.sendBinary(reply);
       }
       if (syncKind === syncProtocol.messageYjsSyncStep2 && !this.synced) {
         this.synced = true; this.hasSyncedOnce = true; this.connection.markHealthy();
@@ -603,6 +619,7 @@ export class ChannelBlockYjsSession {
       this.pendingLocalUpdates = [];
       const s = this.connection.current;
       if (isSocketOpen(s)) sendYjsInitialSync(s, this.doc, this.awareness, this.parked);
+      for (const frame of this.bufferedEpochSyncFrames.splice(0)) this.receiveBinary(frame);
     }
     return true;
   }
@@ -614,7 +631,8 @@ export class ChannelBlockYjsSession {
     this.draining = false; this.parked = false; this.pendingFlushCount = 0;
     this.settlePendingTombstones({ ok: false, error: new Error("tombstone_unconfirmed") });
     this.composingGate = null; this.inboundDefer.setGate(null);
-    this.pendingLocalUpdates = []; this.inboundDefer.clear(); this.deferredSyncReplyOnSettle = false;
+    this.pendingLocalUpdates = []; this.bufferedEpochSyncFrames = []; this.inboundDefer.clear();
+    this.deferredSyncReplyOnSettle = false; this.deferredSyncServerStateVector = null;
     if (this.drainTimer !== undefined) { clearTimeout(this.drainTimer); this.drainTimer = undefined; }
     this.listeners.clear(); this.persistentListeners.clear(); this.notifyEvicted();
     this.doc.off("update", this.handleLocalDocUpdate);

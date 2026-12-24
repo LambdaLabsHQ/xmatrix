@@ -470,7 +470,11 @@ async function runUnifiedTransactionCore(env: Env, input: UnifiedTransactionExec
         sideEffects.push(
           deliverDocumentPatchBatchSideEffects(
             env, effects.flowChannelId, { ...effects.flowCommitResult, reanchoredCommentMessages },
-            actor.principal, scope, ...(input.session?.launch === false ? [{ skipLaunchDispatch: true }] : []),
+            actor.principal, scope,
+            {
+              ...(input.session?.launch === false ? { skipLaunchDispatch: true } : {}),
+              ...(input.session ? { skipDocumentExternalSync: true } : {}),
+            },
           ).then(async ({ editPostCommits }) => {
             if (!editPostCommits.length) return;
             if (input.scheduleBackground) {
