@@ -142,7 +142,10 @@ test("browser-error-reporting scrubs crashes, buffers boot, bypasses boundary De
   assert.equal(await reporting.reportScreenRenderError(err), null);
   allowed = true;
   const [r1, r2] = await Promise.all([
-    reporting.reportScreenRenderError(err, { boundary: "route" }),
+    reporting.reportScreenRenderError(err, {
+      boundary: "route",
+      componentStack: "\n    at LiveBlockEditor (https://xmatrix.sh/assets/chunk.js:1:2)\n    at WorkspaceMessageRow",
+    }),
     reporting.reportScreenRenderError(err, { boundary: "route" }),
   ]);
   assert.equal(r1, r2);
@@ -161,6 +164,7 @@ test("browser-error-reporting scrubs crashes, buffers boot, bypasses boundary De
   );
   assert.equal(JSON.stringify(processed).includes("SENTINEL"), false);
   assert.equal(processed.tags.operation, "screen.route_error");
+  assert.equal(processed.extra.componentTrail, "LiveBlockEditor/WorkspaceMessageRow");
 
   // Boot buffering + Dedupe integration bypass for react.error_boundary
   const bootTarget = createFakeTarget();
@@ -438,9 +442,15 @@ test("error-noise, server-error-reporting, error-sign-in, user-facing-error, nor
     digest: "d1",
     stack: "TypeError: SENTINEL\n    at P (https://xmatrix.sh/app/s1/channels/c1:1:2)",
   });
-  const sf = screenFailureEventFacts(sfErr, "global");
+  const sf = screenFailureEventFacts(
+    sfErr,
+    "global",
+    "\n    at div\n    at LiveBlockEditor (https://beta.xmatrix.page/assets/chunk.js:1:2)\n    at WorkspaceMessageRow\n    at span\n    at WorkspaceMessageTimeline (https://beta.xmatrix.page/app/secret-space/channels/secret-ch:1:1)",
+  );
   assert.equal(sf.digest, "d1");
+  assert.equal(sf.componentTrail, "LiveBlockEditor/WorkspaceMessageRow/WorkspaceMessageTimeline");
   assert.equal(JSON.stringify(sf).includes("SENTINEL"), false);
+  assert.equal(JSON.stringify(sf).includes("secret-space"), false);
   assert.equal(isClientDisconnect(new Error("failed to pipe response", { cause: new Error("Network connection lost.") })), true);
 
   // server-error-reporting

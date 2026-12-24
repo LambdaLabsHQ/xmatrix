@@ -150,7 +150,24 @@ function withMockDom(run) {
       if (i >= 0) this.children.splice(i, 0, node);
       else this.children.push(node);
     }
-    replaceChildren(...nodes) { this.children = []; this.append(...nodes); }
+    replaceChildren(...nodes) {
+      for (const child of this.children) {
+        if (child && typeof child === "object" && child.parentNode === this) child.parentNode = null;
+      }
+      this.children = [];
+      this.append(...nodes);
+    }
+    removeChild(node) {
+      const i = this.children.indexOf(node);
+      if (i < 0) {
+        const err = new Error("Failed to execute 'removeChild' on 'Node': The node to be removed is not a child of this node.");
+        err.name = "NotFoundError";
+        throw err;
+      }
+      this.children.splice(i, 1);
+      if (node && typeof node === "object") node.parentNode = null;
+      return node;
+    }
     setAttribute(k, v) { this.attributes.set(k, String(v)); }
     getAttribute(k) { return this.attributes.get(k) ?? null; }
     removeAttribute(k) { this.attributes.delete(k); }
@@ -490,16 +507,48 @@ test("live-block node views cover autolinks, dedup bindings, code/mermaid/table 
 
     const mounted = new Map();
     const portals = { mount: (el, t) => mounted.set(el, t), unmount: (el) => mounted.delete(el) };
+    let allowPortal = true;
     const pv = liveBlockImageView(
-      () => ({ canRenderViaPortal: (id) => id === "1" || id === "2", canRenderMarkdownImageViaPortal: (u) => u.startsWith("https://"), resolve: () => null }),
+      () => ({
+        canRenderViaPortal: (id) => allowPortal && (id === "1" || id === "2"),
+        canRenderMarkdownImageViaPortal: (u) => allowPortal && u.startsWith("https://"),
+        resolve: () => ({ url: "blob:fallback", name: "d.png", kind: "image" }),
+      }),
       undefined,
       portals,
     )({ type: imgType, attrs: { src: "attachment:1", alt: "d" } }, { isDestroyed: false }, () => 0);
-    assert.deepEqual(mounted.get(pv.dom), { kind: "attachment", refId: "1" });
+    const firstPortalHost = pv.dom.children[0];
+    assert.notEqual(firstPortalHost, pv.dom);
+    assert.equal(firstPortalHost.dataset.liveBlockMediaPortalHost, "true");
+    assert.deepEqual(mounted.get(firstPortalHost), { kind: "attachment", refId: "1" });
     pv.update({ type: imgType, attrs: { src: "https://example.com/c.png", alt: "C" } });
-    assert.deepEqual(mounted.get(pv.dom), { kind: "markdown_image", src: "https://example.com/c.png", alt: "C" });
+    assert.equal(pv.dom.children[0], firstPortalHost);
+    assert.deepEqual(mounted.get(firstPortalHost), { kind: "markdown_image", src: "https://example.com/c.png", alt: "C" });
+
+    // XMATRIX-WEB-1Y regression: simulate React's portal-mounted child inside firstPortalHost, then
+    // transition synchronously to inline mode (resetBody -> dom.replaceChildren) before React's microtask
+    // commits the portal unmount. firstPortalHost must remain intact so React's removeChild succeeds.
+    const reactPortalChild = document.createElement("img");
+    firstPortalHost.append(reactPortalChild);
+    allowPortal = false;
+    pv.refresh();
+    assert.equal(mounted.has(firstPortalHost), false);
+    assert.equal(firstPortalHost.parentNode, null);
+    assert.equal(pv.dom.children[0].tagName, "IMG");
+    assert.doesNotThrow(() => firstPortalHost.removeChild(reactPortalChild));
+
+    // Re-entering portal mode allocates a fresh portalHost so delayed unmounts never collide.
+    allowPortal = true;
+    pv.refresh();
+    const secondPortalHost = pv.dom.children[0];
+    assert.notEqual(secondPortalHost, firstPortalHost);
+    assert.deepEqual(mounted.get(secondPortalHost), { kind: "markdown_image", src: "https://example.com/c.png", alt: "C" });
+    const reactPortalChild2 = document.createElement("img");
+    secondPortalHost.append(reactPortalChild2);
     pv.destroy();
     assert.equal(mounted.size, 0);
+    assert.equal(secondPortalHost.parentNode, null);
+    assert.doesNotThrow(() => secondPortalHost.removeChild(reactPortalChild2));
 
     let up = { name: "c.mov", kind: "video", url: "blob:v1", removable: true, progress: { label: "Uploading 10%", pct: 10, measured: true } };
     const meta = [];
