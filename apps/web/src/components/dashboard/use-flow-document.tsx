@@ -786,6 +786,7 @@ export function useFlowDocument(rawProps: FlowDocumentProps) {
     [channel?.id, crdtSessionPool, localCrdtUserColor, resolveCrdtCursorFace, token],
   );
 
+  const readerLocale = useReaderLocale();
   const evaluationTraces = useChannelEvaluationTraces(channel?.id, token, !draftChannelMode && postPaintSecondaryQueriesEnabled);
   const heldRowsRef = useRef<TimelineItem[]>([]);
   const attention = useMemo(
@@ -794,11 +795,12 @@ export function useFlowDocument(rawProps: FlowDocumentProps) {
       liveInsertSuppressedIds: inlineInsertOwner.suppressedIds, inPageMargin, workingCursors,
       evictedWorkingAgentIds, channel, rosterKnown, expandedAutoFoldIds, cursorDirectory,
       workingCursorColors, viewerUserId, hasOlderMessages, evaluationTraces, heldRowsRef,
+      locale: readerLocale,
     }),
     [
       timeline, precomputedBase, inlineComments, suppressedClientMessageIds, inlineInsertOwner.suppressedIds,
       inPageMargin, workingCursors, evictedWorkingAgentIds, channel, rosterKnown, expandedAutoFoldIds,
-      cursorDirectory, workingCursorColors, viewerUserId, hasOlderMessages, evaluationTraces,
+      cursorDirectory, workingCursorColors, viewerUserId, hasOlderMessages, evaluationTraces, readerLocale,
     ],
   );
   const { rows, editorIndex, filteredBlockAliases, agentCursorsByBlock, liveMemoryCursors } = attention;
@@ -831,7 +833,6 @@ export function useFlowDocument(rawProps: FlowDocumentProps) {
       : undefined),
     [activeLiveInsert, rows],
   );
-  const readerLocale = useReaderLocale();
   const openRedexes = useMemo(() => collectOpenRedexes(rows, {
     viewerUserId,
     pendingCrossSpaceGrantIds,

@@ -76,6 +76,17 @@ test("working-cursor-state formats actions, guards UUID labels, assigns collisio
   assert.equal(formatWorkingCursorAction(waitCi), "在等 build");
   assert.equal(formatWorkingCursorAction(waitAgent), "在等同伴");
 
+  // English locale action copy for English readers and public previews.
+  assert.equal(formatWorkingCursorAction(rec("editing", { object: "intro" }), null, "en"), "Editing · intro");
+  assert.equal(formatWorkingCursorAction(rec("writing"), null, "en"), "Writing");
+  assert.equal(formatWorkingCursorAction(rec("thinking"), null, "en"), "Thinking");
+  assert.equal(formatWorkingCursorAction(rec("reading", { object: "spec" }), null, "en"), "Viewing · spec");
+  assert.equal(formatWorkingCursorAction(waitMe, "u-me", "en"), "Waiting on you · approval");
+  assert.equal(formatWorkingCursorAction(waitOther, "u-me", "en"), "Waiting on others");
+  assert.equal(formatWorkingCursorAction(waitCi, null, "en"), "Waiting on build");
+  assert.equal(formatWorkingCursorAction(waitAgent, null, "en"), "Waiting on peer");
+  assert.equal(formatWorkingCursorAction(rec("idle"), null, "en"), "Idle");
+
   // Opaque UUID filtering prevents internal IDs from leaking to cursor flags.
   const uuid = "d2efd7ec-f81b-21e8-0d96-169886005dad:8";
   assert.equal(isOpaqueWorkingActorId(uuid), true);

@@ -59,6 +59,7 @@ import { commentableTableCell, DocumentTableToolbar, measureTableToolbarPosition
 import { APP_CONNECTORS } from "@/lib/app-connectors";
 import { useAuthToken } from "@/lib/auth-context";
 import { faceDirectory } from "@/lib/faces/face-directory";
+import { useReaderLocale } from "@/lib/onboarding-locale";
 import type { ChannelReference } from "@/components/dashboard/message-reference-catalog";
 import {
   channelReferenceCandidates, pageReferenceCandidates, sectionReferenceCandidates, type ReferenceCandidate,
@@ -522,12 +523,14 @@ export function PageEditor(props: PageEditorProps) {
   const localCursorSyncRef = useRef<(() => void) | null>(null);
   const spaceId = useContext(FaceSpaceContext);
   const authToken = useAuthToken();
+  const readerLocale = useReaderLocale();
 
   const live = {
     props,
     visible,
     spaceId,
     token: authToken,
+    readerLocale,
     parseRecentDiffDoc: (source: string) =>
       documentSessionPool?.pool.getOrParseDoc(source, markdownToPageDoc) ?? markdownToPageDoc(source),
     recentDiffInit: {
@@ -914,7 +917,7 @@ export function PageEditor(props: PageEditorProps) {
   useEffect(() => {
     const current = view.current;
     if (current && !current.isDestroyed) current.dispatch(current.state.tr.setMeta(yCursorPluginKey, { awarenessUpdated: true }));
-  }, [inlineCommentState.openCommentIds, cursorPresence, cursorFace]);
+  }, [inlineCommentState.openCommentIds, cursorPresence, cursorFace, readerLocale]);
 
   useLayoutEffect(() => {
     if (!host.current) return;
@@ -1033,6 +1036,7 @@ export function PageEditor(props: PageEditorProps) {
             focusConversation: (conversationId) => liveRef.current.props.onFocusConversation?.(conversationId),
             cursorPresence: () => liveRef.current.props.cursorPresence ?? (() => "active"),
             cursorAppearance: () => cursorAppearanceRef.current,
+            cursorLocale: () => liveRef.current.readerLocale,
             readGitHubFile: () => liveRef.current.props.readGitHubFile,
             references: () => referenceTargets.current,
             uploadMedia: () => liveRef.current.props.uploadMedia,
