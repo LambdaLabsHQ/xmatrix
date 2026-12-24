@@ -88,6 +88,7 @@ export const CursorInstancePopover = memo(function CursorInstancePopover({
   onHandoff?: (successorAgent: string) => Promise<HandoffActionResult> | HandoffActionResult | void;
 }) {
   const ref = useRef<HTMLDivElement>(null);
+  const locale = useReaderLocale();
   const controls = useContext(LiveWorkControlsContext);
   const liveChannel = useRealtimeChannel(null, channelId ?? "");
   const liveInstance = channelPresenceInstances(liveChannel?.presence).find(
@@ -199,7 +200,6 @@ export const CursorInstancePopover = memo(function CursorInstancePopover({
 
   if (typeof document === "undefined") return null;
 
-  const locale = useReaderLocale();
   const isHuman = details.actorKind === "user";
   const status = isHuman ? details.status : (liveInstance?.status ?? details.status);
   const isBusy = !isHuman && (status === "busy" || status === "waiting" || Boolean(progress) || Boolean(details.persistedWork?.inProgress && !movedOn));
