@@ -79,19 +79,28 @@ export async function updateAgentProblem(env: Env, source: Source, update: Updat
   return true;
 }
 
+type RecentChannelMessage = Record<string, unknown> & { messageId: string };
+
 async function readRecentChannelMessages(
   env: Env,
   channelId: string,
   actorUserId: string,
   dependencies: Dependencies,
-): Promise<readonly unknown[] | undefined> {
+): Promise<RecentChannelMessage[]> {
   const history = await (dependencies.history ?? channelMessageHistory)(env, {
     channelId,
     principal: { kind: "user", id: actorUserId },
     order: "sequence",
     limit: 24,
   }).catch(() => undefined);
-  return Array.isArray(history?.messages) ? history.messages : undefined;
+  if (!Array.isArray(history?.messages)) return [];
+  const out: RecentChannelMessage[] = [];
+  for (const row of history.messages.slice().reverse()) {
+    const message = plainRecord(row);
+    if (!message || message.recalledAt || typeof message.messageId !== "string") continue;
+    out.push(message as RecentChannelMessage);
+  }
+  return out;
 }
 
 /**
@@ -109,18 +118,12 @@ export async function recordProblemHandoffForInstance(
   },
   dependencies: Dependencies = {},
 ): Promise<boolean> {
-  const recent = await readRecentChannelMessages(env, input.channelId, input.actorUserId, dependencies);
-  if (!recent) return false;
-  for (const row of recent.slice().reverse()) {
-    const message = plainRecord(row);
-    if (!message || message.recalledAt || typeof message.messageId !== "string") continue;
+  for (const message of await readRecentChannelMessages(env, input.channelId, input.actorUserId, dependencies)) {
     const from = plainRecord(message.from);
-    const meta = plainRecord(message.metadata);
     if (from?.instanceId !== input.sourceInstanceId) continue;
+    const meta = plainRecord(message.metadata);
     if (!meta?.xmatrixProvenance) return false;
-    if (meta.xmatrixTurnFailure !== true) continue;
-    const evidence = plainRecord(meta.xmatrixFailureEvidence);
-    if (!evidence?.usageLimit) continue;
+    if (meta.xmatrixTurnFailure !== true || !plainRecord(meta.xmatrixFailureEvidence)?.usageLimit) continue;
     return updateAgentProblem(env, { channelId: input.channelId, messageId: message.messageId }, { handoff: input.handoff }, dependencies);
   }
   return false;
@@ -141,11 +144,7 @@ export async function recordRepeatedAgentProblem(env: Env, { ownerUserId, comman
     senderModelId: text(plainRecord(command.senderSnapshot)?.model) });
   const channelId = text(command.channelId), messageId = text(command.messageId);
   if (!identity?.instanceId || !metadata || !channelId || !messageId || typeof command.body !== "string") return false;
-  const recent = await readRecentChannelMessages(env, channelId, ownerUserId, dependencies);
-  if (!recent) return false;
-  for (const row of recent.slice().reverse()) {
-    const message = plainRecord(row);
-    if (!message || message.recalledAt || typeof message.messageId !== "string") continue;
+  for (const message of await readRecentChannelMessages(env, channelId, ownerUserId, dependencies)) {
     if (message.messageId === messageId) return false;
     const from = plainRecord(message.from), m = plainRecord(message.metadata);
     if (from?.instanceId === identity.instanceId && !m?.xmatrixProvenance) return false;
