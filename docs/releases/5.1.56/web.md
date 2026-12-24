@@ -1,0 +1,1 @@
+- **Richer Agents and System Overview fleet matrix cells.** Desktop matrix cells are now taller to display every active quota window stacked vertically—instead of only the tightest window—alongside a secondary activity detail line showing current channel work, blocking reasons, or offline last-seen status.
