@@ -1,0 +1,1 @@
+- **Localized sidebar activity summaries, collaborator tooltips, cursor popovers, and jump-to-tail controls.** Live attention and work summaries in the channel list, collaborator rail tooltips and stop/interrupt confirmations, cursor popovers, and the jump-to-end control now follow your active workspace locale cleanly without Chinese fallback text in English workspaces.
