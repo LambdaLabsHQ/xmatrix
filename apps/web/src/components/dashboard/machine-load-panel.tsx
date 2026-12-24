@@ -34,16 +34,16 @@ export function MachineLoadGlance({ machine, now }: { machine: MachineSummary; n
 }
 
 /** The glance bars themselves; the Machine tag's hover card shows the same ones. */
-export function MachineLoadGlanceBars({ glance, label, testId = "machine-load-glance", fullWidth = false, inverted = false }: {
+export function MachineLoadGlanceBars({ glance, label, testId = "machine-load-glance", fullWidth = false, inverted = false, stacked = false }: {
   glance: readonly { key: string; label: string; percent: number; detail?: string }[];
-  label?: string; testId?: string; fullWidth?: boolean; inverted?: boolean;
+  label?: string; testId?: string; fullWidth?: boolean; inverted?: boolean; stacked?: boolean;
 }) {
   if (!glance.length) return null;
   return (
-    <span role="img" className={cn("app-machine-load-glance flex shrink-0 items-end gap-2", fullWidth && "w-full max-w-[7.5rem]")} data-testid={testId}
+    <span role="img" className={cn("app-machine-load-glance flex shrink-0", stacked ? "w-full flex-col gap-1.5" : "items-end gap-2", fullWidth && "w-full max-w-[7.5rem]")} data-testid={testId}
       aria-label={label ?? glance.map((reading) => `${reading.label} ${reading.percent}%`).join(", ")}>
       {glance.map((reading) => (
-        <span key={reading.key} className={cn("app-machine-load-glance-item flex flex-col gap-1", fullWidth ? "w-full min-w-0" : "min-w-[50px]")} title={reading.detail} aria-hidden="true">
+        <span key={reading.key} className={cn("app-machine-load-glance-item flex flex-col gap-1", stacked || fullWidth ? "w-full min-w-0" : "min-w-[50px]")} title={reading.detail} aria-hidden="true">
           <span className={cn("app-machine-load-glance-label flex items-baseline justify-between gap-1.5 text-[10px] leading-[1.1] whitespace-nowrap",
             inverted ? "text-[color-mix(in_oklab,var(--background)_65%,transparent)]" : "text-[var(--app-panel-ink-faint,var(--muted-foreground))]")}>
             <span className="min-w-0 truncate">{reading.label}</span>

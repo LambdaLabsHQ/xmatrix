@@ -47,6 +47,16 @@ export function tightest(usage: Extract<FleetMatrixCell, { kind: "agent" }>["usa
   return usage.length ? [usage.reduce((worst, reading) => (reading.percent > worst.percent ? reading : worst))] : [];
 }
 
+/** The extra line under a cell's label when its activity says more than the label. */
+export function cellDetailLine(cell: Pick<Extract<FleetMatrixCell, { kind: "agent" }>, "label" | "detail" | "state" | "working">): string | null {
+  const detail = cell.detail.trim();
+  if (!detail) return null;
+  const working = /^(?:\d+ working|Working) in (.+)$/u.exec(detail);
+  if (working) return `in ${working[1]}`;
+  if (cell.state === "running" && cell.working === 0) return null;
+  return detail === cell.label.trim() ? null : detail;
+}
+
 export function FleetCellBusyReadout({ busy }: { busy: string }) {
   return (
     <span className="flex w-full min-w-0 items-center gap-1.5 text-xs font-semibold">
@@ -57,7 +67,7 @@ export function FleetCellBusyReadout({ busy }: { busy: string }) {
 }
 
 export function FleetCellAgentReadout({ cell }: { cell: Extract<FleetMatrixCell, { kind: "agent" }> }) {
-  const meter = tightest(cell.usage);
+  const detail = cellDetailLine(cell);
   return (
     <>
       <span className={cn(
@@ -78,11 +88,21 @@ export function FleetCellAgentReadout({ cell }: { cell: Extract<FleetMatrixCell,
           {cell.account}
         </span>
       )}
-      {meter.length > 0 && (
+      {detail && (
+        <span
+          data-testid="fleet-cell-detail"
+          className="block w-full truncate text-[11px] leading-tight text-muted-foreground"
+          title={cell.detail}
+        >
+          {detail}
+        </span>
+      )}
+      {cell.usage.length > 0 && (
         <MachineLoadGlanceBars
-          glance={meter}
+          glance={cell.usage}
           testId="agent-usage-glance"
           fullWidth
+          stacked
           label={cell.usage.map((r) => r.detail).join(", ")}
         />
       )}
