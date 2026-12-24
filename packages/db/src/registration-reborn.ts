@@ -30,7 +30,7 @@ import { commitRuntime, expireInstanceTraceAccess, runtimeChannelCapability } fr
 import { prepareReborn, prepareHandoff, advanceReborn } from "./runtime-reborn.js";
 import { naturalInstanceOrdinal, reserveNaturalKey } from "./natural-keys.js";
 import { readContinuationSource } from "./runtime-continuation-source.js";
-import { initialMessageSource, withInitialMessageSource } from "./runtime-initial-input.js";
+import { readInitialMessageSource, withInitialMessageSource } from "./runtime-initial-input.js";
 import { handoffResumeSource } from "./handoff-resume-source.js";
 import { currentRegistrationQuotaJoin, isRegistrationBillingRefusalRow, modelQuotaScopes, recordRegistrationUsageLimit, REGISTRATION_QUOTA_POOL_SQL,
   registrationQuotaColumns, registrationQuotaReading, registrationQuotaUsage, registrationQuotaVerdict,
@@ -760,15 +760,19 @@ export class PostgresRegistrationRebornRepository extends RegistrationPreparatio
     // fresh launch: without it the turn's execution names no message, and the
     // Hub cannot tell which program request the Run is working on (the
     // admission policy's `work`).
-    const messageSource = await initialMessageSource(tx, { spaceId, channelId: input.channelId,
+    const messageSourceRecord = await readInitialMessageSource(tx, { spaceId, channelId: input.channelId,
       messageId: input.sourceMessageId, actorUserId: input.actorUserId });
+    const messageSource = messageSourceRecord?.source;
+    const spawnContext = messageSourceRecord?.authorKind
+      ? { ...context, initialMessageAuthorKind: messageSourceRecord.authorKind }
+      : context;
     const spawn = withInitialMessageSource({ type: "machine_spawn_agent", requestId: `reborn:1-spawn:${suffix}`, spaceId, channelId: input.channelId,
       runId, instanceId: input.sourceInstanceId, executionKey, identityId: input.sourceInstanceId,
       resumeInstanceId: input.sourceInstanceId, resume: true, resumeSessionKey: source.resumeSessionKey,
       ...(source.handedOff && source.remoteRepo && source.repoPool ? { handoffTransfer: true, ...legacyHandoff } : {}),
       ...registrationLaunchSpawnFields(launch, key.harness),
       agentName: displayName, prompt: input.prompt, sourceMessageId: input.sourceMessageId,
-      resumeWorktreeBootstrap: true, context,
+      resumeWorktreeBootstrap: true, context: spawnContext,
       ...continuationSpawnWorkspace(source, key, hostId, physical, at) }, messageSource);
     return { source, successor: { run, instance, spawn } };
   }

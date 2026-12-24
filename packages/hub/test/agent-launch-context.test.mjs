@@ -77,6 +77,25 @@ test("launch context rendering, pagination, linked pages, peer hints, watermarks
 
   const wmCtx = await readLaunchContext({ channelId: "c1", readAt: READ_AT, startedForId: "xmatrix-summon:m1", history: async () => ({ messages: [msg("m1", 1, "D", "draft", { entityVersion: 1 }), msg("m2", 2, "D", "rev", { entityVersion: 3, editedAt: READ_AT }), msg("xmatrix-summon:m1", 3, "x", "@ag", { from: { kind: "system", label: "x" } })], hasMore: false, contentRevision: 5 }), about: async () => null });
   assert.deepEqual([wmCtx.throughSequence, wmCtx.contentRevision, wmCtx.snapshotFromSequence, wmCtx.editedVersions], [3, 5, 1, { m2: 3 }]);
+  assert.match(wmCtx.startedForPrompt, /from D \[user\]:draft[\s\S]*under:xmatrix-summon:m1/);
+  assert.ok(!wmCtx.text.includes("[messageId=m1]"));
+
+  // First-message auto-summon carries the Flow's actual body & attachments directly into turn 1 (without edit-diff wording or duplicate history).
+  const firstWithShot = msg("m1", 1, "Daniel", "summary missing", {
+    entityVersion: 2, editedAt: READ_AT,
+    attachments: [{ id: "att-1", kind: "image", name: "shot.png", mimeType: "image/png", size: 123 }],
+  });
+  const firstSummon = msg("xmatrix-summon:m1", 2, "Daniel", "@opencode machine:test-box", { afterMessageId: "m1" });
+  const summonCtx = renderLaunchContext({ channelId: "c1", complete: true, readAt: READ_AT, startedForId: "xmatrix-summon:m1", messages: [firstWithShot, firstSummon] });
+  assert.equal(summonCtx.text, undefined);
+  assert.deepEqual(summonCtx.editedVersions, { m1: 2 });
+  assert.equal(summonCtx.startedFor.body, "@opencode machine:test-box");
+  assert.deepEqual(summonCtx.startedFor.attachments, [{ id: "att-1", kind: "image", name: "shot.png", mimeType: "image/png", size: 123, channelId: "c1", messageId: "m1" }]);
+  assert.match(summonCtx.startedForPrompt, /from Daniel \[user\]:summary missing[\s\S]*Attachments:\n- image shot\.png[\s\S]*under:xmatrix-summon:m1/);
+  assert.doesNotMatch(summonCtx.startedForPrompt, /changed v2/);
+  const recalledSummonCtx = renderLaunchContext({ channelId: "c1", complete: true, readAt: READ_AT, startedForId: "xmatrix-summon:m1", messages: [{ ...firstWithShot, recalledAt: READ_AT }, firstSummon] });
+  assert.equal(recalledSummonCtx.startedFor.attachments, undefined);
+  assert.match(recalledSummonCtx.startedForPrompt, /@opencode machine:test-box/);
 
   const early = msg("early", 1, "Ana", "Changed", { entityVersion: 3, parentMessageId: "root" });
   const restartCtx = await readLaunchContext({ channelId: "c1", startedForId: "early", readAt: READ_AT, history: async () => ({ messages: [msg("later", 320, "Bob", "X".repeat(200_000))], hasMore: true }), about: async () => null, documentWindow: async () => [early, msg("adj", 2, "Bo", "Existing")] });

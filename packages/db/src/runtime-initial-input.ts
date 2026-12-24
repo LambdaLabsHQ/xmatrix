@@ -13,9 +13,16 @@ export interface InitialMessageSourceInput {
   expectedBodyHash?: string;
 }
 
+export type InitialMessageAuthorKind = "user" | "agent" | "system";
+
 export interface InitialMessageSourceRecord {
   source: AgentRuntimeMessageSource;
   inputVersion: number;
+  authorKind?: InitialMessageAuthorKind;
+}
+
+function parseInitialMessageAuthorKind(value: unknown): InitialMessageAuthorKind | undefined {
+  return value === "user" || value === "agent" || value === "system" ? value : undefined;
 }
 
 /** Caller has authorized Channel launch creation in this same transaction.
@@ -24,11 +31,20 @@ export interface InitialMessageSourceRecord {
  * expected input version or body hash no longer matches. */
 export async function readInitialMessageSource(tx: DatabaseTransaction, input: InitialMessageSourceInput):
   Promise<InitialMessageSourceRecord | undefined> {
-  const row = await queryOne(tx, "runtime_initial_message_source_v8", `SELECT
+  const row = await queryOne(tx, "runtime_initial_message_source_v9", `SELECT
       message.entity_version,
       COALESCE(message.invocation_input_version,message.entity_version) AS input_version,
-      message.body_hash,message.timeline_sequence
-    FROM data.messages message WHERE message.space_id=$1 AND message.channel_id=$2 AND message.message_id=$3
+      message.body_hash,message.timeline_sequence,
+      COALESCE(summoned_target.author_kind,message.author_kind) AS effective_author_kind
+    FROM data.messages message
+    LEFT JOIN data.messages summoned_target
+      ON message.message_id LIKE 'xmatrix-summon:%'
+      AND summoned_target.space_id=message.space_id
+      AND summoned_target.channel_id=message.channel_id
+      AND summoned_target.message_id=substring(message.message_id from 16)
+      AND summoned_target.deleted_at IS NULL
+      AND summoned_target.recalled_at IS NULL
+    WHERE message.space_id=$1 AND message.channel_id=$2 AND message.message_id=$3
       AND message.deleted_at IS NULL AND message.recalled_at IS NULL
       AND ((COALESCE(message.invocation_input_version,message.entity_version)=1 AND message.edited_at IS NULL)
         OR COALESCE(message.invocation_input_version,message.entity_version)>1)
@@ -54,7 +70,12 @@ export async function readInitialMessageSource(tx: DatabaseTransaction, input: I
   if (!publication || !Number.isSafeInteger(sequence) || sequence <= 0 || !Number.isSafeInteger(inputVersion) || inputVersion <= 0) {
     return undefined;
   }
-  return { source: { ...publication, channelId: input.channelId, messageId: input.messageId, sequence }, inputVersion };
+  const authorKind = parseInitialMessageAuthorKind(row.effective_author_kind);
+  return {
+    source: { ...publication, channelId: input.channelId, messageId: input.messageId, sequence },
+    inputVersion,
+    ...(authorKind ? { authorKind } : {}),
+  };
 }
 
 export async function initialMessageSource(tx: DatabaseTransaction, input: InitialMessageSourceInput):

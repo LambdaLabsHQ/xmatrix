@@ -50,7 +50,7 @@ import { REGISTRATION_KEY_SQL, registrationKeyValues } from "./agent-registratio
 import { currentRegistrationQuotaJoin, isRegistrationBillingRefusalRow, registrationQuotaColumns, registrationQuotaReading,
   registrationQuotaUsage, registrationQuotaWindows, type RegistrationQuotaUsage } from "./agent-registration-quota-probe.js";
 import { firstMessageSummonId, messageAuthoredForActor, readMessageInvocationSelections } from "./message-invocation-selections.js";
-import { initialMessageSource, withInitialMessageSource } from "./runtime-initial-input.js";
+import { readInitialMessageSource, withInitialMessageSource } from "./runtime-initial-input.js";
 import { MessageAuthorityError } from "./message-authority-error.js";
 import { lockChannelLifecycle } from "./channel-capability-policy.js";
 import { instanceOrdinalFor, reserveNaturalKey } from "./natural-keys.js";
@@ -562,9 +562,10 @@ export class PostgresRegistrationLaunchRepository extends RegistrationPreparatio
       const at = new Date().toISOString(), configuration = parseSpaceAgentConfiguration(row!.configuration_json);
       const initialMessageId = input.sourceMessageId ?? input.initialMessageId;
       const expectedInputVersion = input.sourceMessageId !== undefined && row!.source_revision != null ? Number(row!.source_revision) : undefined;
-      const messageSource = initialMessageId === undefined ? undefined : await initialMessageSource(tx, {
+      const messageSourceRecord = initialMessageId === undefined ? undefined : await readInitialMessageSource(tx, {
         spaceId: input.key.spaceId, channelId: input.channelId, messageId: initialMessageId, actorUserId: input.actorUserId,
         ...(expectedInputVersion !== undefined ? { expectedInputVersion, expectedBodyHash: String(row!.source_body_hash) } : {}) });
+      const messageSource = messageSourceRecord?.source;
       if (input.sourceMessageId !== undefined && (!messageSource || messageSource.bodyHash !== row!.source_body_hash)) {
         throw new RegistrationAccessError("registration_source_changed", 409);
       }
@@ -580,7 +581,8 @@ export class PostgresRegistrationLaunchRepository extends RegistrationPreparatio
         managementSpaceId: workspace.managed_key && !workspace.remote_repo ? workspace.managed_key : undefined, sourceMessageId: initialMessageId,
         context: compact({ requestedModel: !input.useRuntimeDefaultModel ? allocation.runtimeModel : undefined,
           preferredModel: input.useRuntimeDefaultModel && input.preferredModel ? input.preferredModel : undefined,
-          requestedEffort: input.requirements.effort || undefined, requestedParameters: input.requirements.parameters, checkoutRepo }),
+          requestedEffort: input.requirements.effort || undefined, requestedParameters: input.requirements.parameters, checkoutRepo,
+          initialMessageAuthorKind: messageSourceRecord?.authorKind }),
         ...registrationInstructionsSpawnFields(configuration), ...spaceRules, ...connectedApps,
         remoteRepo: workspace.remote_repo || undefined, runWorktree: workspace.remote_repo ? true : undefined,
         workspace: compact({ managedKey: workspace.managed_key || undefined, metadata: workspace.managed_key ? workspace.metadata_json : undefined,
