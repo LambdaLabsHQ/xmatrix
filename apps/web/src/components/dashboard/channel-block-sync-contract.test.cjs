@@ -1277,4 +1277,50 @@ test("slow-network background CRDT auto-merge preserves window across appends, r
     steps.slice(1).map((s) => [s.action, s.change.messageId]),
     [["acknowledge", "m-same"], ["acknowledge", "m-recalled"]],
   );
+
+  // 4) Reconnect SYNC frame arriving before session notice is buffered & replayed after epoch check,
+  // and IME-deferred SyncStep1 reply sends minimal delta against server state vector on settle.
+  {
+    const ticket = makeDocTicket("ch-epoch-buf", [{ blockId: "a", entityVersion: 1, editable: true }], 20);
+    const sock1 = createFakeWebSocket();
+    const sock2 = createFakeWebSocket();
+    const server = makeWindowDoc(["a"]);
+    let sockIdx = 0;
+    const acquire = documentViewFactory(async () => ticket);
+    const view = acquire({
+      channelId: "ch-epoch-buf",
+      blockId: "a",
+      token: "tok",
+      user: ALICE,
+      createSocket: () => (++sockIdx === 1 ? sock1 : sock2),
+    });
+    try {
+      view.start();
+      await flushMicrotasks();
+      sock1.open();
+      sendNotice(sock1, { ...ticket, type: "session", crdtEpoch: "ep-1" });
+      exchangeSync(sock1, server);
+      assert.equal(view.synced, true);
+
+      // Disconnect, edit locally while composing, then reconnect where SyncStep1 arrives BEFORE session notice.
+      sock1.close(1013);
+      await flushMicrotasks(700);
+      view.bindComposingGate(() => true);
+      prosemirrorToYXmlFragment(markdownToPageDoc("半截输入"), view.fragment);
+      sock2.open();
+      const serverStep1 = encodePageSync((enc) => syncProtocol.writeSyncStep1(enc, server));
+      sock2.receiveBinary(serverStep1);
+      sendNotice(sock2, { ...ticket, type: "session", crdtEpoch: "ep-1" });
+      exchangeSync(sock2, server);
+      assert.equal(view.synced, true);
+      // While composing, local update is still deferred; releasing composition flushes minimal diff and merges into server.
+      view.bindComposingGate(null);
+      exchangeSync(sock2, server);
+      const serverSecA = server.getXmlFragment("prosemirror").get(0).get(0);
+      assert.equal(fragMd(serverSecA), "半截输入");
+    } finally {
+      view.destroy();
+      server.destroy();
+    }
+  }
 });

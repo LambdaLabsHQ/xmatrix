@@ -130,6 +130,7 @@ export class ChannelDocumentSession {
   private currentWindowScopeHash: string;
   private crdtEpoch: string = crypto.randomUUID();
   private flushing: Promise<void> | null = null;
+  private externalSyncing: Promise<unknown> | null = null;
   private preview: Y.Doc | null = null;
   private readonly editBases = new Map<string, number>();
   private readonly pendingResyncCounts = new Map<string, number>();
@@ -281,7 +282,17 @@ export class ChannelDocumentSession {
       Boolean(this.head), this.head ? this.head.sections.map((s) => s.blockId) : [], this.head?.contentRevision ?? 0,
       Boolean(prefetchedHead), prefetchedHead ? prefetchedHead.sections.map((s) => s.blockId) : [], prefetchedHead?.contentRevision ?? 0,
     );
-    if (action === "external_sync" && prefetchedHead) await this.applyExternalSync({ head: prefetchedHead, authorLabel: client.principal.label });
+    const staleSameRevPrefetch = Boolean(
+      this.head && prefetchedHead
+      && prefetchedHead.contentRevision === this.head.contentRevision
+      && (() => {
+        const prefIds = new Set(prefetchedHead.sections.map((s) => s.blockId));
+        return this.head!.sections.some((s) => !prefIds.has(s.blockId));
+      })(),
+    );
+    if (action === "external_sync" && prefetchedHead && !staleSameRevPrefetch) {
+      await this.applyExternalSync({ head: prefetchedHead, authorLabel: client.principal.label });
+    }
     if (!this.head) {
       const loaded = prefetchedHead ?? (await this.ports.loadHead(client.principal));
       const scopeHash = await computeChannelDocumentWindowScopeHash(loaded.sections.map((s) => s.blockId));
@@ -310,7 +321,7 @@ export class ChannelDocumentSession {
     this.editBases.delete(connectionId);
     this.pendingResyncCounts.delete(connectionId);
     if (ownedIds && ownedIds.size > 0 && this.awareness) awarenessProtocol.removeAwarenessStates(this.awareness, [...ownedIds], connectionId);
-    while (this.clients.size === 0 && this.flushing) await this.flushing;
+    while (this.clients.size === 0 && (this.flushing || this.externalSyncing)) await (this.flushing ?? this.externalSyncing);
     if (this.clients.size === 0) this.destroy();
   }
 
@@ -429,7 +440,7 @@ export class ChannelDocumentSession {
     const snapshot = this.readAllSections();
     const expectedContentRevision = options.expectedContentRevision ?? this.head?.contentRevision;
     const draft = this.draft;
-    while (this.flushing) await this.flushing;
+    while (this.flushing || this.externalSyncing) await (this.flushing ?? this.externalSyncing);
     const task = this.runFlush(client, { ...options, expectedContentRevision }, snapshot, draft).finally(() => { this.flushing = null; });
     this.flushing = task;
     await task;
@@ -533,7 +544,7 @@ export class ChannelDocumentSession {
                 options.mode ?? "", Boolean(options.opId), error.staleWindow, attemptInput.expectedContentRevision,
                 fresh.contentRevision, this.head.sections.map((s) => s.blockId), fresh.sections.map((s) => s.blockId),
               )) throw error;
-              await this.applyExternalSync({ head: fresh, authorLabel: "external" });
+              await this.applyExternalSyncLocked({ head: fresh, authorLabel: "external" });
               if (!this.head || this.clients.get(client.id) !== client || this.head.contentRevision !== fresh.contentRevision || planAt(fresh.contentRevision) !== "append") throw error;
               attemptInput = { ...attemptInput, expectedContentRevision: fresh.contentRevision, windowToken: fresh.windowToken };
               continue;
@@ -547,7 +558,7 @@ export class ChannelDocumentSession {
               ),
             );
             if (!fresh || fresh.contentRevision < attemptInput.expectedContentRevision || (fresh.contentRevision === attemptInput.expectedContentRevision && !blockListChanged)) throw error;
-            await this.applyExternalSync({ head: fresh, authorLabel: "external" });
+            await this.applyExternalSyncLocked({ head: fresh, authorLabel: "external" });
             if (!this.head || !this.doc || this.clients.get(client.id) !== client) throw error;
             latestSections = this.readAllSections().sections;
             edits = collectEdits(latestSections);
@@ -584,19 +595,23 @@ export class ChannelDocumentSession {
       if (verdict.wantTailAppend || committed.removedBlockIds.length) this.tail = { since: committed.contentRevision };
       this.coveredDraft = verdict.writeEdits ? { draft, blockId: options.blockId } : undefined;
       for (const [id, base] of this.editBases) if (base !== this.head.contentRevision) this.editBases.delete(id);
-      this.head = { contentRevision: committed.contentRevision, hasOlder: this.head.hasOlder, windowToken: committed.windowToken, blocks: committed.blocks, sections: committed.sections };
-      this.currentWindowScopeHash = nextScopeHash;
+      if (committed.contentRevision >= this.head.contentRevision) {
+        this.head = { contentRevision: committed.contentRevision, hasOlder: this.head.hasOlder, windowToken: committed.windowToken, blocks: committed.blocks, sections: committed.sections };
+        this.currentWindowScopeHash = nextScopeHash;
+        this.editableByBlockId = new Map(committed.sections.map((s) => [s.blockId, s.editable]));
+      }
       for (const sec of latestSections) if (sec.identity && edits.some((e) => e.blockId === sec.blockId)) this.identities.set(sec.blockId, sec.identity);
-      this.editableByBlockId = new Map(committed.sections.map((s) => [s.blockId, s.editable]));
 
       const committedIds = new Set(committed.sections.map((s) => s.blockId));
       const root = this.doc.getXmlFragment(CHANNEL_DOC_YJS_FRAGMENT);
       const addedCommitDocs: Array<{ readonly sec: ChannelDocumentSectionSnapshot; readonly docEl: Y.XmlElement }> = [];
       let needEmptyFreshTail = false;
       this.doc.transact(() => {
+        let promotedTailEl: Y.XmlElement | null = null;
         if (verdict.wantTailAppend && committed.appendedBlockId) {
           const tailEl = this.findSectionElement(CHANNEL_DOC_YJS_TAIL_BLOCK_ID);
           if (tailEl) {
+            promotedTailEl = tailEl;
             tailEl.setAttribute(CHANNEL_DOC_YJS_SECTION_BLOCK_ID_ATTR, committed.appendedBlockId);
             tailEl.setAttribute(CHANNEL_DOC_YJS_SECTION_EDITABLE_ATTR, "true");
             const freshTail = new Y.XmlElement(CHANNEL_DOC_YJS_SECTION_NODE);
@@ -608,6 +623,7 @@ export class ChannelDocumentSession {
           }
         }
         const seenInRoot = new Set<string>();
+        if (promotedTailEl && committed.appendedBlockId) seenInRoot.add(committed.appendedBlockId);
         let hasTail = false;
         for (let i = root.length - 1; i >= 0; i -= 1) {
           const child = root.get(i);
@@ -621,6 +637,7 @@ export class ChannelDocumentSession {
             else hasTail = true;
             continue;
           }
+          if (child === promotedTailEl) continue;
           if (!committedIds.has(bid) || seenInRoot.has(bid)) {
             root.delete(i, 1);
             if (!committedIds.has(bid)) this.identities.delete(bid);
@@ -676,7 +693,7 @@ export class ChannelDocumentSession {
     if (!this.head || !this.doc) return;
     try {
       const freshHead = await this.ports.loadHead(principal);
-      await this.applyExternalSync({ head: freshHead, authorLabel: "external" });
+      await this.applyExternalSyncLocked({ head: freshHead, authorLabel: "external" });
     } catch {
       // Transient reload failure must never tear down an active Y.Doc session;
       // the rejected flush already received its flush_error notice.
@@ -684,6 +701,15 @@ export class ChannelDocumentSession {
   }
 
   async applyExternalSync(input: { readonly head: ChannelDocumentLoadedHead; readonly authorLabel: string }): Promise<{ readonly applied: boolean; readonly hadConflict?: boolean }> {
+    while (this.flushing || this.externalSyncing) await (this.flushing ?? this.externalSyncing);
+    const task = this.applyExternalSyncLocked(input).finally(() => {
+      if (this.externalSyncing === task) this.externalSyncing = null;
+    });
+    this.externalSyncing = task;
+    return await task;
+  }
+
+  private async applyExternalSyncLocked(input: { readonly head: ChannelDocumentLoadedHead; readonly authorLabel: string }): Promise<{ readonly applied: boolean; readonly hadConflict?: boolean }> {
     // Precompute scope hash BEFORE reading head or mutating this.doc so the entire
     // reconciliation (plan + Y.Doc mutation + head/editableByBlockId update) runs atomically.
     const nextScopeHash = await computeChannelDocumentWindowScopeHash(input.head.sections.map((s) => s.blockId));
@@ -700,6 +726,11 @@ export class ChannelDocumentSession {
       prevEnc.shielded || incEnc.shielded,
     );
     if (plan.action === "noop") return { applied: false };
+    // At the same contentRevision only pure appends can extend the window;
+    // a same-revision snapshot missing already-known blocks is stale and must never delete them.
+    if (input.head.contentRevision === this.head.contentRevision && (plan.removedBlockIds?.length ?? 0) > 0) {
+      return { applied: false };
+    }
 
     // Y.XmlFragment("prosemirror") stores <section blockId="..."> slots keyed by blockId
     // independently of block display order (which lives in PG / head.blocks), so additions,
@@ -766,9 +797,12 @@ export class ChannelDocumentSession {
     for (const step of plan.steps) {
       const docEl = this.findSectionDocElement(step.blockId);
       if (!docEl) continue;
-      const merged = step.mode === "direct" ? { text: step.incomingBody, overlaps: 0 } : mergePageConverging(step.baseBody, step.liveBody, step.incomingBody);
+      const merged = step.mode === "direct"
+        ? { text: step.incomingBody, overlaps: 0 }
+        : mergePageConverging(`${step.baseBody}\n`, `${step.liveBody}\n`, `${step.incomingBody}\n`, "ours");
+      const mergedText = step.mode === "direct" ? merged.text : normalizeBlockBody(merged.text);
       if (merged.overlaps > 0) hadConflict = true;
-      writeShardFragment(docEl, merged.text, ORIGIN_EXTERNAL);
+      writeShardFragment(docEl, mergedText, ORIGIN_EXTERNAL);
       this.identities.set(step.blockId, liveIdentity(docEl));
     }
     this.currentWindowScopeHash = nextScopeHash;
