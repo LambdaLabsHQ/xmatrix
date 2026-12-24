@@ -8,6 +8,7 @@ import {
   encodeMbtSentinelJson,
   unshieldLoneSurrogatesInValue,
   type GitHubPullRequestPendingReview,
+  type OnboardingLocale,
 } from "@xmatrix/protocol";
 import {
   timelineExtractCommitSha,
@@ -127,16 +128,55 @@ export function collectPrReviewStates(items: readonly TimelineItem[]): ReadonlyM
   return states;
 }
 
+export function formatPrLifecycleStatusLabel(
+  status: PrLifecycleStatus,
+  releaseLabel?: string,
+  locale: OnboardingLocale = "en",
+): string {
+  const rel = releaseLabel?.trim();
+  if (locale === "zh") {
+    switch (status) {
+      case "opened": return "已打开";
+      case "ci_passed": return "CI 通过";
+      case "ci_failed": return "CI 失败";
+      case "merged": return "已合并";
+      case "closed": return "已关闭";
+      case "released": return rel ? `已发布 ${rel}` : "已发布";
+    }
+  }
+  switch (status) {
+    case "opened": return "Opened";
+    case "ci_passed": return "CI passed";
+    case "ci_failed": return "CI failed";
+    case "merged": return "Merged";
+    case "closed": return "Closed";
+    case "released": return rel ? `Released ${rel}` : "Released";
+  }
+}
+
 export function prReviewBadgeCopy(
   reviewState: PrReviewState,
   pendingCount = 0,
+  locale: OnboardingLocale = "en",
 ): { label: string; tone: "attention" | "settled" } | null {
   const kind = prReviewBadgeKind(reviewState, pendingCount);
   if (!kind) return null;
   const raw = timelinePrReviewBadgeCopyJson(kind, pendingCount);
-  return raw !== undefined
-    ? (JSON.parse(raw) as { label: string; tone: "attention" | "settled" })
-    : null;
+  if (raw === undefined) return null;
+  const parsed = JSON.parse(raw) as { label: string; tone: "attention" | "settled" };
+  if (locale === "zh") return parsed;
+  switch (kind) {
+    case "changes_with_count":
+      return { label: `Changes requested · ${pendingCount} pending`, tone: parsed.tone };
+    case "changes_requested":
+      return { label: "Changes requested", tone: parsed.tone };
+    case "pending_review":
+      return { label: "Pending review", tone: parsed.tone };
+    case "approved":
+      return { label: "Approved", tone: parsed.tone };
+    default:
+      return parsed;
+  }
 }
 
 function extractCommitSha(item: TimelineItem): string | undefined {

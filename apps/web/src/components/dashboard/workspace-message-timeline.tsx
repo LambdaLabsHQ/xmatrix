@@ -953,7 +953,10 @@ export const MessageTimeline = memo(function MessageTimeline(props: Parameters<t
                     }}
                   >
                     <SelectionToolbarPopover primaryAction={{
-                      label: "Comment", ariaLabel: "评论", dataAction: "start-reduction-request",
+                      label: readerLocale === "zh" ? "评论" : "Comment",
+                      ariaLabel: readerLocale === "zh" ? "评论" : "Comment",
+                      title: readerLocale === "zh" ? "评论" : "Comment",
+                      dataAction: "start-reduction-request",
                       onMouseDown: (event) => event.preventDefault(),
                       onClick: () => {
                         const { anchor, focus, quote } = rangeComment.range;

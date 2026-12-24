@@ -2,6 +2,7 @@
 
 import type { RefObject } from "react";
 import type { FaceOf } from "@xmatrix/protocol";
+import { useReaderLocale } from "@/lib/onboarding-locale";
 import {
   useLocalHumanCursorController,
   type LocalHumanCursorMeasuredCaret,
@@ -109,8 +110,10 @@ export function LocalHumanInputCursor({
   color,
   face,
   editable = true,
-  statusText = "正在写",
+  statusText,
 }: LocalHumanInputCursorProps) {
+  const locale = useReaderLocale();
+  const resolvedStatusText = statusText ?? (locale === "zh" ? "正在写" : "Writing");
   return useLocalHumanCursorController({
     containerRef,
     label,
@@ -118,8 +121,8 @@ export function LocalHumanInputCursor({
     face,
     editable,
     hideFlag: false,
-    typingStatusText: statusText,
-    idleStatusText: statusText,
+    typingStatusText: resolvedStatusText,
+    idleStatusText: resolvedStatusText,
     adapterDeps: [inputRef],
     adapterFactory: () => {
       const input = inputRef.current;
