@@ -5,6 +5,7 @@ import { tableCanScrollHorizontally } from "@xmatrix/core-mbt";
 import type { FaceOf } from "@xmatrix/protocol";
 import type { EditorView } from "prosemirror-view";
 import { cn } from "@/lib/utils";
+import { useReaderLocale } from "@/lib/onboarding-locale";
 import { useAnimationVisibility } from "@/components/ui/animation-visibility";
 import { collaborativeSelectionBackground } from "../dashboard/collaborative-selection";
 import { findEnclosingTablePos } from "../dashboard/live-block-node-views";
@@ -666,9 +667,12 @@ export function LocalHumanEditorCursor({
   face,
   editable = true,
   hideFlag = false,
-  typingStatusText = "正在改",
-  idleStatusText = "在看",
+  typingStatusText,
+  idleStatusText,
 }: LocalHumanEditorCursorProps) {
+  const locale = useReaderLocale();
+  const resolvedTypingStatusText = typingStatusText ?? (locale === "zh" ? "正在改" : "Editing");
+  const resolvedIdleStatusText = idleStatusText ?? (locale === "zh" ? "在看" : "Viewing");
   return useLocalHumanCursorController({
     containerRef,
     syncRef,
@@ -678,8 +682,8 @@ export function LocalHumanEditorCursor({
     face,
     editable,
     hideFlag,
-    typingStatusText,
-    idleStatusText,
+    typingStatusText: resolvedTypingStatusText,
+    idleStatusText: resolvedIdleStatusText,
     adapterDeps: [view],
     adapterFactory: () => {
       if (!view || view.isDestroyed) return null;

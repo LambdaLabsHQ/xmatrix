@@ -19,6 +19,7 @@ const {
   applyAutoFoldToTimelineRows,
   collectPrReviewStates,
   foldCompletedTimeline,
+  formatPrLifecycleStatusLabel,
   prFactKey,
   prReviewBadgeCopy,
 } = require("./timeline-auto-fold.ts");
@@ -162,10 +163,17 @@ test("timeline-auto-fold collapses non-contiguous PR events in place, tracks rev
 
   assert.equal(prFactKey({ repository: "Org/Repo", number: 42 }), "org/repo#42");
   assert.equal(collectPrReviewStates([opened, review]).get("org/repo#42"), "changes_requested");
-  assert.equal(prReviewBadgeCopy("changes_requested", 2)?.label, "待修改 · 2 项待定");
-  assert.equal(prReviewBadgeCopy("pending_review")?.label, "待评审");
+  assert.equal(prReviewBadgeCopy("changes_requested", 2)?.label, "Changes requested · 2 pending");
+  assert.equal(prReviewBadgeCopy("pending_review")?.label, "Pending review");
+  assert.equal(prReviewBadgeCopy("changes_requested", 2, "zh")?.label, "待修改 · 2 项待定");
+  assert.equal(prReviewBadgeCopy("pending_review", 0, "zh")?.label, "待评审");
   assert.equal(prReviewBadgeCopy("approved")?.tone, "settled");
+  assert.equal(prReviewBadgeCopy("approved")?.label, "Approved");
   assert.equal(prReviewBadgeCopy("settled"), null);
+  assert.equal(formatPrLifecycleStatusLabel("released", "v2.1.0", "en"), "Released v2.1.0");
+  assert.equal(formatPrLifecycleStatusLabel("released", "v2.1.0", "zh"), "已发布 v2.1.0");
+  assert.equal(formatPrLifecycleStatusLabel("ci_passed", undefined, "en"), "CI passed");
+  assert.equal(formatPrLifecycleStatusLabel("ci_failed", undefined, "zh"), "CI 失败");
 
   // Full lifecycle (opened -> ci_failed -> merged -> release matched by SHA) collapses at first-seen index 0.
   const entries = foldCompletedTimeline([opened, prose, review, ciFail, merged, releaseRun], { lastReadSequence: 10 });

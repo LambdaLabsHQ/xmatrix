@@ -130,7 +130,7 @@ for (const mobile of [false, true]) {
       },
     ]);
 
-    const reviewChip = page.locator('.app-status-chip').filter({ hasText: '待评审' }).first();
+    const reviewChip = page.locator('.app-status-chip').filter({ hasText: 'Pending review' }).first();
     await expect(reviewChip).toBeVisible();
     const chipStyle = await reviewChip.evaluate((el) => {
       const cs = getComputedStyle(el);
