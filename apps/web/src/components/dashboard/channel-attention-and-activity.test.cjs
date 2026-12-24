@@ -287,17 +287,21 @@ test("projectChannelAttention routes comment threads, live Memory edits, folded 
   const hostSel = selectProjectedRowCursors(proj, proj.visibleRows[1]);
   assert.equal(hostSel.agentCursors?.length, 1);
   assert.equal(selectProjectedRowCursors(proj, proj.visibleRows[1], { insideFold: true }).agentCursors, undefined);
-  const assigned = resolveBlockCursorAssignment({
+  const baseAssignmentInput = {
     row: { ...proj.visibleRows[1], writing: true, senderInstanceId: "inst-3" },
     agentCursors: hostSel.agentCursors,
     humanRecords: [cursorRec({ kind: "user", id: "user-4", name: "Carol" }, "reading", { blockId: "m2" })],
     workingCursorColors: COLORS,
     cursorDirectory: DIR,
-  });
+  };
+  const assigned = resolveBlockCursorAssignment(baseAssignmentInput);
   assert.equal(assigned.hasWorkingCursor, true);
   assert.equal(assigned.primaryWorkingCursor?.actorId, "inst-3");
   assert.equal(assigned.extraActiveCursors?.length, 1);
   assert.equal(assigned.readingRecord?.actor.id, "inst-3");
+
+  const assignedEn = resolveBlockCursorAssignment({ ...baseAssignmentInput, locale: "en" });
+  assert.equal(assignedEn.extraActiveCursors?.[0]?.verbText, "Viewing");
 });
 
 test("projectChannelAttention handles split GitHub slips, sequential human store frames, and PBT Exact-1 invariant", () => {
