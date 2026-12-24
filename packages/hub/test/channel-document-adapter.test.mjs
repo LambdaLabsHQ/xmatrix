@@ -419,7 +419,7 @@ test("ChannelDocumentSession hydrates sections, refuses readonly edits, appends 
   assert.equal(findSectionDoc(s1.yDoc, "ro-tail"), null);
   assert.equal(findSectionDoc(s1.yDoc, "b-new"), null);
   assert.deepEqual(closed.map((c) => c.code), [4003]);
-  // Reordering surviving sections still resets lineage with 4009.
+  // Reordering surviving sections (e.g., move:) reconciles in-place without 4009 or replacing section identities.
   await s1.applyExternalSync({
     authorLabel: "codex",
     head: {
@@ -429,16 +429,22 @@ test("ChannelDocumentSession hydrates sections, refuses readonly edits, appends 
       sections: [{ blockId: "b1", body: "* Old", editable: true }, { blockId: "b2", body: "Two", editable: true }],
     },
   });
-  assert.equal((await s1.applyExternalSync({
+  const b2ElBefore = findSectionDoc(s1.yDoc, "b2");
+  const reorderOut = await s1.applyExternalSync({
     authorLabel: "codex",
     head: {
       ...baseHead,
       contentRevision: 11,
       blocks: [{ blockId: "b2", start: 0, end: 3, entityVersion: 1, editable: true, hasAttachments: false }, baseHead.blocks[0]],
-      sections: [{ blockId: "b2", body: "Two", editable: true }, { blockId: "b1", body: "* Old", editable: true }],
+      sections: [{ blockId: "b2", body: "Two", editable: true }, { blockId: "b1", body: "* Old updated", editable: true }],
     },
-  })).reset, true);
-  assert.deepEqual(closed.map((c) => c.code), [4003, 4009]);
+  });
+  assert.equal(reorderOut.applied, true);
+  assert.equal(findSectionDoc(s1.yDoc, "b1"), b1ElBefore);
+  assert.equal(findSectionDoc(s1.yDoc, "b2"), b2ElBefore);
+  assert.deepEqual(s1.currentHead.sections.map((sec) => sec.blockId), ["b2", "b1"]);
+  assert.equal(readShardFragment(findSectionDoc(s1.yDoc, "b1")).trim(), "- Old updated");
+  assert.deepEqual(closed.map((c) => c.code), [4003]);
 
   // 2) Two editors saving one shared draft without executing the peer's unfinished launch.
   const blocks2 = ["a", "b"].map((blockId, idx) => ({ blockId, start: idx * 3, end: idx * 3 + 1, entityVersion: 1, editable: true, hasAttachments: false }));
@@ -681,19 +687,20 @@ test("ChannelDocumentSession hydrates sections, refuses readonly edits, appends 
     assert.equal(readShardFragment(findSectionDoc(sess.yDoc, "agent-mid")).trim(), "Mid note");
     assert.equal(readShardFragment(findSectionDoc(sess.yDoc, "agent-1")).trim(), "Agent finished.");
 
-    // A second client connecting with an even newer prefetchedHead (another appended block) reconciles in place without 4009.
+    // A second client connecting with an even newer prefetchedHead (reordered + appended block) reconciles in place without 4009.
     await sess.connect(
       { id: "peer", principal: { kind: "user", id: "u2", label: "Bob" }, canEdit: true, canAppend: true },
       makeSnap(23, [
+        makeSec("agent-1", "Agent finished.", false, 2),
         makeSec("b1", "# How xMatrix", true, 2),
         makeSec("agent-mid", "Mid note", false, 1),
-        makeSec("agent-1", "Agent finished.", false, 2),
         makeSec("agent-2", "Follow-up", false, 1),
       ]),
     );
     assert.equal(closed7.length, 0);
     assert.equal(sess.hasClient("peer"), true);
     assert.equal(findSectionDoc(sess.yDoc, "b1"), titleDocEl);
+    assert.deepEqual(sess.currentHead.sections.map((sec) => sec.blockId), ["agent-1", "b1", "agent-mid", "agent-2"]);
     assert.equal(readShardFragment(findSectionDoc(sess.yDoc, "agent-2")).trim(), "Follow-up");
   }
 });

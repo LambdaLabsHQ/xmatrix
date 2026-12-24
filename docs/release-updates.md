@@ -6,6 +6,12 @@ Releasing a standby slot now closes the wrapper's stdin and waits briefly for it
 
 Ship beta CLI. Verify the standby release tests cover stdin EOF and detached descendants and that an idle slot leaves no child processes behind. No migration is needed. Recover with a CI-validated CLI revert.
 
+## Unreleased — Remove full ChannelDocumentSession lineage resets on block reorders and stale reloads
+
+`ChannelDocumentSession` no longer contains a `resetLineage("window_scope_changed")` / `4009` path for business-level block changes. The shared `Y.XmlFragment("prosemirror")` now reconciles `<section blockId="...">` slots as an order-independent set keyed by `blockId` while authoritative display order remains in `head.blocks`, so additions, removals, `move:` reorders, second-client prefetched connects, and transient stale-commit reload failures never tear down active CRDT sessions. On Web, `DocumentWindow` reconnects isolate missing blocks to their individual `Section` instead of dropping sibling active editors on the same window.
+
+Ship Hub and beta Web. Verify order-independent block reconciliation, reorder connects, and isolated sibling section survival in MoonBit whitebox tests, Hub (`channel-document-adapter.test.mjs`), and Web (`channel-block-sync-contract.test.cjs`). No migration is needed. Recover with a CI-validated Hub and Web revert.
+
 ## Unreleased — Strengthen public site internal linking, breadcrumbs, and localized doc anchors
 
 All 18 competitor comparison pages are now surfaced in the site-wide footer with comparison-intent anchors and balanced sibling cross-links, while `/alternatives` remains 404. Non-English user guide index pages and Chinese public reader pages now keep site navigation within the active locale, all 52 broken localized `#fragment` anchors across the homepage and `zh-tw`/`ja`/`ko`/`es` guides are fixed and guarded by contract tests, visible breadcrumbs matching `BreadcrumbList` JSON-LD are rendered across docs, alternatives, download, support, and legal pages, `/app`/`/login`/`/console` and dynamic release-notes redirect links carry `rel="nofollow"`, and `/sitemap.xml` includes `hreflang="x-default"`.
