@@ -247,8 +247,8 @@ export function createProductionRelayRuntimeProductPortFactory(
         const { quota: accountQuota, read } = await audienceQuota(instanceId, known, session);
         if (read && known.registration) publishQuota(ownerUserId, known.registration, accountQuota, deliver);
         const card = humanEnhancedPresenceFrame(session, status, offlineReason, accountQuota);
-        const record = instanceRecords.get(instanceId);
-        const facts = factsOf(record);
+        const cachedRecord = instanceRecords.get(instanceId) ?? (known.record ? instanceRecords.remember(known.record) : undefined);
+        const facts = factsOf(cachedRecord);
         const fastPlan = JSON.parse(planFastPresenceRecipientsJson(ownerUserId, viewers)) as { userIds: string[]; recipients: ChannelAgentPresenceRecipient[] };
         for (const userId of fastPlan.userIds) {
           for (const frame of facts) deliver(userId, frame);
@@ -256,7 +256,7 @@ export function createProductionRelayRuntimeProductPortFactory(
         }
         scheduleAgentPresenceAcrossCells({
           env, scheduleBackground: options.scheduleBackground, runtimeSelf: options.runtimeSelf, channelId: session.run.channelId,
-          reason, card: card.agent, recipients: fastPlan.recipients, ...(record ? { records: [record] } : {}), ...(activity ? { activities: [activity] } : {}),
+          reason, card: card.agent, recipients: fastPlan.recipients, ...(cachedRecord ? { records: [cachedRecord] } : {}), ...(activity ? { activities: [activity] } : {}),
         });
         return;
       }
@@ -317,6 +317,7 @@ export function createProductionRelayRuntimeProductPortFactory(
         await audiences.remember(instanceId, {
           channelId: session.run.channelId, spaceId: payload.channel.spaceId, readAt: Date.now(),
           ...(registration ? { registration } : {}), quotaCheckedThrough: reportedQuotaAt(session),
+          ...(record ? { record } : {}),
         });
       }
       const channel = channelForSharedPresenceFanout(payload.channel);

@@ -1,5 +1,5 @@
 import { registrationQuotaKey } from "@xmatrix/db";
-import type { AgentRegistrationKey, LlmUsage } from "@xmatrix/protocol";
+import type { AgentRegistrationKey, InstanceRecord, LlmUsage } from "@xmatrix/protocol";
 import { transientDurableObjectFailure } from "../durable-object-failure";
 import { warnErrorCode } from "./relay-socket-port-shared";
 
@@ -9,6 +9,7 @@ export interface PresenceAudience {
   readAt: number;
   registration?: AgentRegistrationKey;
   quotaCheckedThrough: number;
+  record?: InstanceRecord;
 }
 
 export interface HeldQuota {
