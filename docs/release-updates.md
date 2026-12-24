@@ -1,5 +1,11 @@
 # Release Updates
 
+## Unreleased — Support Antigravity, Grok, OpenCode, and Cursor for background summaries and text tasks
+
+Background text tasks (`channel-about` auto-naming/summaries, `page-summary`, `page-briefing`, `memory-organizer`, and `space-dream`) now work on `antigravity`, `grok`, `opencode`, and `cursor` in addition to `claude` and `codex`, so Spaces whose Claude/Codex registrations are disabled or quota-exhausted keep generating summaries and automatic Flow titles. Protocol, DB candidate routing, command issuance, and daemon claim queries gate extended harnesses on `machine_text_task_v2`, ensuring older `machine_text_task_v1`-only daemons continue receiving only `claude` and `codex`. The Rust CLI advertises `machine_text_task_v2` and executes each new harness in isolated, stateless, tool-restricted one-shot mode (including NDJSON stdin/stdout framing for `antigravity` and `opencode` and `agent_spawn_path` enrichment).
+
+Ship Hub and beta CLI. Verify protocol/DB capability gating, Hub `channel-about`/`page-summary-dispatch` tests, Rust `runtime_daemon_text_task` tests, and live Flow summary generation on a Space with only Antigravity/Grok/OpenCode active. No migration is needed. Recover with a CI-validated Hub and CLI revert.
+
 ## Unreleased — Keep Flows immediately scrollable right after switching
 
 Switching Flows no longer freezes vertical scrolling during the opening-tail to virtual-list handover. `react-virtuoso` now cancels its post-landing retry loop on user scroll intent (and always resolves `scrollTargetReached` on bounded retries/timeout instead of leaving the list `visibility: hidden` or snapping `scrollTop` back to the bottom), `useDocumentViewport` mounts the virtual list immediately on early scroll gestures (without `startTransition` starvation or `inPageMargin` exclusion) while preserving early wheel deltas across `FastConversationSwitchBoundary` commits, and `TimelineOpeningTail` preserves user scroll interaction across layout updates, observes `childList` during landing, and releases on `OverlayScrollbars` thumb drags.
