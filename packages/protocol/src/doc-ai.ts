@@ -1,0 +1,611 @@
+/**
+ * Public, vendor-neutral contract for Built-in Document AI:
+ *   1. Hub <-> Private AI Gateway (`XMatrix-AI-Protocol: 2`, HTTP/SSE)
+ *   2. Hub <-> Dual-Pool AI Credit Ledger (`DocAiLedger`: reserve / finalize)
+ *   3. Web <-> Hub Built-in Document AI API (`/api/spaces/:spaceId/doc-ai/*`)
+ *
+ * No upstream provider names, internal model mappings, or credit multipliers
+ * ever cross this public boundary.
+ */
+
+export const XMATRIX_AI_PROTOCOL_HEADER = "XMatrix-AI-Protocol";
+export const XMATRIX_AI_PROTOCOL_VERSION = "2";
+export const XMATRIX_AI_SIGNATURE_HEADER = "XMatrix-AI-Signature";
+export const XMATRIX_AI_HMAC_TIMESTAMP_HEADER = "x-xmatrix-ai-timestamp";
+export const XMATRIX_AI_HMAC_SIGNATURE_HEADER = "x-xmatrix-ai-signature";
+
+export const DOC_AI_GATEWAY_CAPABILITIES_PATH = "/v1/capabilities";
+export const DOC_AI_GATEWAY_STREAM_PATH = "/v1/doc-ai/stream";
+
+export const DOC_AI_TIERS = ["auto", "select"] as const;
+export type DocAiCreditTier = (typeof DOC_AI_TIERS)[number];
+
+export const DOC_AI_PLANS = ["free", "pro", "business"] as const;
+export type DocAiPlan = (typeof DOC_AI_PLANS)[number];
+
+export const DOC_AI_POOLS = ["trial", "standard", "select", "space_shared"] as const;
+export type DocAiCreditPool = (typeof DOC_AI_POOLS)[number];
+
+export const DOC_AI_TASK_KINDS = [
+  "doc_chat",
+  "doc_edit",
+  "channel_summary",
+  "search_qa",
+  "connector_action",
+] as const;
+export type DocAiTaskKind = (typeof DOC_AI_TASK_KINDS)[number];
+
+export const DOC_AI_RESERVATION_OUTCOMES = [
+  "completed",
+  "failed_refundable",
+  "aborted_ambiguous",
+] as const;
+export type DocAiReservationOutcome = (typeof DOC_AI_RESERVATION_OUTCOMES)[number];
+
+export const DOC_AI_CREDIT_ERROR_CODES = [
+  "ai_trial_exhausted",
+  "ai_business_required",
+  "ai_credits_exhausted",
+] as const;
+export type DocAiCreditErrorCode = (typeof DOC_AI_CREDIT_ERROR_CODES)[number];
+
+export const DOC_AI_STOP_REASONS = [
+  "end_turn",
+  "tool_use",
+  "max_tokens",
+  "budget_cap",
+] as const;
+export type DocAiStopReason = (typeof DOC_AI_STOP_REASONS)[number];
+
+/** Default per-turn reservation hard caps (prevents tool-loop credit drain). */
+export const DOC_AI_DEFAULT_MAX_TASK_CREDITS: Readonly<Record<DocAiCreditTier, number>> = {
+  auto: 50,
+  select: 150,
+};
+export const DOC_AI_HARD_MAX_TASK_CREDITS = 500;
+export const DOC_AI_MAX_TOOL_STEPS = 8;
+export const DOC_AI_MAX_PROMPT_CHARS = 32_000;
+export const DOC_AI_MAX_HISTORY_MESSAGES = 24;
+
+export interface DocAiCatalogModel {
+  readonly id: string;
+  readonly label: string;
+  readonly creditHint?: string;
+}
+
+export interface DocAiGatewayCapabilities {
+  readonly tiers: readonly DocAiCreditTier[];
+  readonly selectModels: readonly DocAiCatalogModel[];
+  readonly draining: boolean;
+}
+
+export interface DocAiGatewayToolDefinition {
+  readonly name: string;
+  readonly description: string;
+  readonly inputSchema: Record<string, unknown>;
+}
+
+export type DocAiGatewayMessage =
+  | { readonly role: "system" | "user" | "assistant"; readonly content: string }
+  | {
+    readonly role: "assistant";
+    readonly content: string;
+    readonly toolCalls: readonly {
+      readonly id: string;
+      readonly name: string;
+      readonly arguments: Record<string, unknown>;
+    }[];
+  }
+  | {
+    readonly role: "tool";
+    readonly toolCallId: string;
+    readonly name: string;
+    readonly content: string;
+    readonly isError?: boolean;
+  };
+
+export interface DocAiGatewayStreamRequest {
+  readonly requestId: string;
+  readonly idempotencyKey: string;
+  readonly runRef: string;
+  readonly spaceId: string;
+  readonly spaceRef: string;
+  readonly actorUserId: string;
+  readonly accountRef: string;
+  readonly plan: DocAiPlan;
+  readonly tier: DocAiCreditTier;
+  readonly modelId?: string;
+  readonly modelHint?: string;
+  readonly taskKind: DocAiTaskKind;
+  readonly maxCreditsBudget: number;
+  readonly budget: {
+    readonly reservedCredits: number;
+    readonly maxCredits: number;
+    readonly pool: DocAiCreditPool;
+  };
+  readonly messages: readonly DocAiGatewayMessage[];
+  readonly tools?: readonly DocAiGatewayToolDefinition[];
+  readonly cacheKey?: string;
+  readonly contextHints?: {
+    readonly cacheKey?: string;
+    readonly locale?: string;
+    readonly stepIndex?: number;
+  };
+  readonly maxOutputTokens?: number;
+}
+
+export type DocAiGatewayEvent =
+  | {
+    readonly type: "start";
+    readonly requestId: string;
+    readonly tier: DocAiCreditTier;
+    readonly catalogModelId: string;
+    readonly priceVersion: string;
+  }
+  | {
+    readonly type: "delta";
+    readonly text: string;
+  }
+  | {
+    readonly type: "tool_call";
+    readonly id: string;
+    readonly name: string;
+    readonly arguments: Record<string, unknown>;
+  }
+  | {
+    readonly type: "done";
+    readonly requestId: string;
+    readonly stopReason: DocAiStopReason;
+    readonly finishReason: string;
+    readonly creditsCharged: number;
+    readonly outcomeHint: "completed";
+    readonly pool?: DocAiCreditPool;
+    readonly priceVersion?: string;
+    readonly usageSummary?: {
+      readonly stepCount?: number;
+      readonly cacheHit?: boolean;
+    };
+  }
+  | {
+    readonly type: "error";
+    readonly code: string;
+    readonly message: string;
+    readonly retryable: boolean;
+    readonly creditsCharged: number;
+    readonly outcomeHint: "failed_refundable" | "aborted_ambiguous";
+  };
+
+/** Shared contract between Hub Built-in Document AI and the Dual-Pool AI Credit Ledger. */
+export interface DocAiReserveInput {
+  readonly requestId: string;
+  readonly commandId: string;
+  readonly spaceId: string;
+  readonly ownerUserId: string;
+  readonly actorUserId: string;
+  readonly tier: DocAiCreditTier;
+  readonly reserveCredits: number;
+  readonly maxTaskCapCredits: number;
+  readonly now?: string;
+}
+
+export interface DocAiReserveResult {
+  readonly reservationId: string;
+  readonly plan: DocAiPlan;
+  readonly tier: DocAiCreditTier;
+  readonly pool: DocAiCreditPool;
+  readonly reservedCredits: number;
+  readonly remainingCredits: number;
+}
+
+export interface DocAiFinalizeInput {
+  readonly requestId: string;
+  readonly spaceId: string;
+  readonly reservationId: string;
+  readonly actualCreditsCharged: number;
+  readonly outcome: DocAiReservationOutcome;
+  readonly now?: string;
+}
+
+export interface DocAiFinalizeResult {
+  readonly settledCredits: number;
+  readonly refundedCredits: number;
+  readonly remainingCredits: number;
+  readonly replayed: boolean;
+}
+
+export interface DocAiLedger {
+  reserve(input: DocAiReserveInput): Promise<DocAiReserveResult>;
+  finalize(input: DocAiFinalizeInput): Promise<DocAiFinalizeResult>;
+}
+
+/** Hub <-> Web Built-in Document AI status payload. */
+export interface DocAiStatusResponse {
+  readonly enabled: boolean;
+  readonly draining: boolean;
+  readonly tiers: readonly DocAiCreditTier[];
+  readonly selectModels: readonly DocAiCatalogModel[];
+  readonly defaultMaxTaskCredits: Readonly<Record<DocAiCreditTier, number>>;
+  readonly maxToolSteps: number;
+}
+
+export interface DocAiTurnHistoryMessage {
+  readonly role: "user" | "assistant";
+  readonly content: string;
+}
+
+export interface DocAiTurnRequest {
+  readonly prompt: string;
+  readonly tier: DocAiCreditTier;
+  readonly modelId?: string;
+  readonly taskKind: DocAiTaskKind;
+  readonly containerKind?: "page" | "channel";
+  readonly pageId?: string;
+  readonly channelId?: string;
+  readonly maxCredits?: number;
+  readonly locale?: string;
+  readonly history: readonly DocAiTurnHistoryMessage[];
+}
+
+export interface DocAiPageEditReceipt {
+  readonly pageId: string;
+  readonly sectionId?: string;
+  readonly revision?: number;
+}
+
+export type DocAiTurnEvent =
+  | {
+    readonly type: "start";
+    readonly requestId: string;
+    readonly tier: DocAiCreditTier;
+    readonly plan: DocAiPlan;
+    readonly pool: DocAiCreditPool;
+    readonly reservedCredits: number;
+  }
+  | {
+    readonly type: "delta";
+    readonly text: string;
+  }
+  | {
+    readonly type: "tool_start";
+    readonly callId: string;
+    readonly name: string;
+  }
+  | {
+    readonly type: "tool_result";
+    readonly callId: string;
+    readonly name: string;
+    readonly ok: boolean;
+    readonly summary: string;
+  }
+  | {
+    readonly type: "done";
+    readonly requestId: string;
+    readonly stopReason: DocAiStopReason;
+    readonly settledCredits: number;
+    readonly refundedCredits: number;
+    readonly remainingCredits: number;
+    readonly toolCallsCount: number;
+    readonly pageEdits: readonly DocAiPageEditReceipt[];
+  }
+  | {
+    readonly type: "error";
+    readonly code: string;
+    readonly message: string;
+    readonly retryable: boolean;
+    readonly settledCredits?: number;
+    readonly refundedCredits?: number;
+    readonly remainingCredits?: number;
+  };
+
+/** Whitelisted Built-in Document AI tool catalog exposed to the gateway. */
+export const DOC_AI_TOOL_DEFINITIONS: readonly DocAiGatewayToolDefinition[] = [
+  {
+    name: "page_list",
+    description: "List pages in the current Space (id, title, parentPageId, headRevision).",
+    inputSchema: { type: "object", properties: {}, additionalProperties: false },
+  },
+  {
+    name: "page_search",
+    description: "Search pages in the current Space by keyword query.",
+    inputSchema: {
+      type: "object",
+      properties: { query: { type: "string", minLength: 1, maxLength: 200 } },
+      required: ["query"],
+      additionalProperties: false,
+    },
+  },
+  {
+    name: "page_read",
+    description: "Read a page's markdown, outline, or a specific section in the current Space.",
+    inputSchema: {
+      type: "object",
+      properties: {
+        pageId: { type: "string", minLength: 1, maxLength: 120 },
+        sectionId: { type: "string", minLength: 1, maxLength: 200 },
+        outlineOnly: { type: "boolean" },
+      },
+      required: ["pageId"],
+      additionalProperties: false,
+    },
+  },
+  {
+    name: "page_patch_section",
+    description: "Replace one markdown section (including its heading line) on a page at a known baseRevision.",
+    inputSchema: {
+      type: "object",
+      properties: {
+        pageId: { type: "string", minLength: 1, maxLength: 120 },
+        baseRevision: { type: "integer", minimum: 1 },
+        sectionId: { type: "string", minLength: 1, maxLength: 200 },
+        body: { type: "string", minLength: 1, maxLength: 60000 },
+      },
+      required: ["pageId", "baseRevision", "sectionId", "body"],
+      additionalProperties: false,
+    },
+  },
+  {
+    name: "page_create",
+    description: "Create a new page in the current Space.",
+    inputSchema: {
+      type: "object",
+      properties: {
+        title: { type: "string", minLength: 1, maxLength: 200 },
+        body: { type: "string", maxLength: 60000 },
+        parentPageId: { type: "string", maxLength: 120 },
+      },
+      required: ["title"],
+      additionalProperties: false,
+    },
+  },
+  {
+    name: "channel_read_recent",
+    description: "Read recent messages from a Channel in the current Space.",
+    inputSchema: {
+      type: "object",
+      properties: {
+        channelId: { type: "string", minLength: 1, maxLength: 120 },
+        limit: { type: "integer", minimum: 1, maximum: 40 },
+      },
+      required: ["channelId"],
+      additionalProperties: false,
+    },
+  },
+  {
+    name: "channel_post_message",
+    description: "Post a markdown message to a Channel in the current Space.",
+    inputSchema: {
+      type: "object",
+      properties: {
+        channelId: { type: "string", minLength: 1, maxLength: 120 },
+        body: { type: "string", minLength: 1, maxLength: 24000 },
+        underMessageId: { type: "string", maxLength: 120 },
+      },
+      required: ["channelId", "body"],
+      additionalProperties: false,
+    },
+  },
+  {
+    name: "connector_list",
+    description: "List connected external apps available in the current Space.",
+    inputSchema: { type: "object", properties: {}, additionalProperties: false },
+  },
+  {
+    name: "connector_read",
+    description: "Run a read-only command against a connected app in the current Space (e.g. `@github:issue ...`).",
+    inputSchema: {
+      type: "object",
+      properties: {
+        channelId: { type: "string", minLength: 1, maxLength: 120 },
+        command: { type: "string", minLength: 2, maxLength: 2000 },
+      },
+      required: ["channelId", "command"],
+      additionalProperties: false,
+    },
+  },
+];
+
+export const DOC_AI_TOOL_NAMES: ReadonlySet<string> = new Set(
+  DOC_AI_TOOL_DEFINITIONS.map((tool) => tool.name),
+);
+
+function isRecord(value: unknown): value is Record<string, unknown> {
+  return Boolean(value) && typeof value === "object" && !Array.isArray(value);
+}
+
+function boundedString(value: unknown, maxLen: number): string | undefined {
+  if (typeof value !== "string") return undefined;
+  const trimmed = value.trim();
+  if (!trimmed || trimmed.length > maxLen) return undefined;
+  return trimmed;
+}
+
+export function isDocAiCreditTier(value: unknown): value is DocAiCreditTier {
+  return value === "auto" || value === "select";
+}
+
+export function isDocAiTaskKind(value: unknown): value is DocAiTaskKind {
+  return typeof value === "string" && (DOC_AI_TASK_KINDS as readonly string[]).includes(value);
+}
+
+export function isDocAiCreditPool(value: unknown): value is DocAiCreditPool {
+  return typeof value === "string" && (DOC_AI_POOLS as readonly string[]).includes(value);
+}
+
+export function isDocAiCreditErrorCode(value: unknown): value is DocAiCreditErrorCode {
+  return typeof value === "string" && (DOC_AI_CREDIT_ERROR_CODES as readonly string[]).includes(value);
+}
+
+export function isDocAiStopReason(value: unknown): value is DocAiStopReason {
+  return typeof value === "string" && (DOC_AI_STOP_REASONS as readonly string[]).includes(value);
+}
+
+export function parseDocAiTurnRequest(raw: unknown): DocAiTurnRequest | null {
+  if (!isRecord(raw)) return null;
+  const prompt = boundedString(raw.prompt, DOC_AI_MAX_PROMPT_CHARS);
+  if (!prompt) return null;
+  const tier: DocAiCreditTier = raw.tier === undefined ? "auto" : isDocAiCreditTier(raw.tier) ? raw.tier : (null as never);
+  if (!tier) return null;
+  const modelId = raw.modelId === undefined ? undefined : boundedString(raw.modelId, 120);
+  if (raw.modelId !== undefined && !modelId) return null;
+  const containerKind = raw.containerKind === undefined
+    ? undefined
+    : raw.containerKind === "page" || raw.containerKind === "channel"
+      ? raw.containerKind
+      : null;
+  if (containerKind === null) return null;
+  const pageId = raw.pageId === undefined ? undefined : boundedString(raw.pageId, 120);
+  if (raw.pageId !== undefined && !pageId) return null;
+  const channelId = raw.channelId === undefined ? undefined : boundedString(raw.channelId, 120);
+  if (raw.channelId !== undefined && !channelId) return null;
+  const defaultTaskKind: DocAiTaskKind = containerKind === "channel" ? "channel_summary" : "doc_chat";
+  const taskKind = raw.taskKind === undefined
+    ? defaultTaskKind
+    : isDocAiTaskKind(raw.taskKind)
+      ? raw.taskKind
+      : null;
+  if (!taskKind) return null;
+  let maxCredits: number | undefined;
+  if (raw.maxCredits !== undefined) {
+    if (
+      typeof raw.maxCredits !== "number"
+      || !Number.isSafeInteger(raw.maxCredits)
+      || raw.maxCredits < 1
+      || raw.maxCredits > DOC_AI_HARD_MAX_TASK_CREDITS
+    ) {
+      return null;
+    }
+    maxCredits = raw.maxCredits;
+  }
+  const locale = raw.locale === undefined ? undefined : boundedString(raw.locale, 32);
+  if (raw.locale !== undefined && !locale) return null;
+  const history: DocAiTurnHistoryMessage[] = [];
+  if (raw.history !== undefined) {
+    if (!Array.isArray(raw.history) || raw.history.length > DOC_AI_MAX_HISTORY_MESSAGES) return null;
+    for (const item of raw.history) {
+      if (!isRecord(item)) return null;
+      if (item.role !== "user" && item.role !== "assistant") return null;
+      const content = boundedString(item.content, DOC_AI_MAX_PROMPT_CHARS);
+      if (!content) return null;
+      history.push({ role: item.role, content });
+    }
+  }
+  return {
+    prompt,
+    tier,
+    ...(modelId ? { modelId } : {}),
+    taskKind,
+    ...(containerKind ? { containerKind } : {}),
+    ...(pageId ? { pageId } : {}),
+    ...(channelId ? { channelId } : {}),
+    ...(maxCredits !== undefined ? { maxCredits } : {}),
+    ...(locale ? { locale } : {}),
+    history,
+  };
+}
+
+export function parseDocAiGatewayCapabilities(raw: unknown): DocAiGatewayCapabilities | null {
+  if (!isRecord(raw) || !Array.isArray(raw.tiers)) return null;
+  const tiers = raw.tiers.filter(isDocAiCreditTier);
+  if (tiers.length === 0) return null;
+  const selectModels: DocAiCatalogModel[] = [];
+  if (Array.isArray(raw.selectModels)) {
+    for (const entry of raw.selectModels) {
+      if (!isRecord(entry)) continue;
+      const id = boundedString(entry.id, 120);
+      const label = boundedString(entry.label, 120);
+      if (!id || !label) continue;
+      const creditHint = boundedString(entry.creditHint, 64);
+      selectModels.push({ id, label, ...(creditHint ? { creditHint } : {}) });
+    }
+  }
+  return {
+    tiers,
+    selectModels,
+    draining: raw.draining === true,
+  };
+}
+
+/** Allowlisted parser for one gateway SSE event payload (`event: <name>` + JSON data). */
+export function parseDocAiGatewayEvent(eventName: string, raw: unknown): DocAiGatewayEvent | null {
+  if (!isRecord(raw)) return null;
+  const kind = eventName || (typeof raw.type === "string" ? raw.type : "");
+  if (kind === "start") {
+    const requestId = boundedString(raw.requestId, 160);
+    const tier = isDocAiCreditTier(raw.tier) ? raw.tier : null;
+    const catalogModelId = boundedString(raw.catalogModelId, 120) ?? "auto";
+    const priceVersion = boundedString(raw.priceVersion, 64) ?? "v1";
+    if (!requestId || !tier) return null;
+    return { type: "start", requestId, tier, catalogModelId, priceVersion };
+  }
+  if (kind === "delta") {
+    if (typeof raw.text !== "string") return null;
+    return { type: "delta", text: raw.text };
+  }
+  if (kind === "tool_call") {
+    const id = boundedString(raw.id, 120);
+    const name = boundedString(raw.name, 80);
+    if (!id || !name) return null;
+    const args = isRecord(raw.arguments) ? raw.arguments : {};
+    return { type: "tool_call", id, name, arguments: args };
+  }
+  if (kind === "done") {
+    const requestId = boundedString(raw.requestId, 160) ?? "";
+    const creditsCharged = typeof raw.creditsCharged === "number"
+      && Number.isSafeInteger(raw.creditsCharged)
+      && raw.creditsCharged >= 0
+      ? raw.creditsCharged
+      : null;
+    if (creditsCharged === null) return null;
+    const rawStop = typeof raw.stopReason === "string" ? raw.stopReason : raw.finishReason;
+    const stopReason: DocAiStopReason = isDocAiStopReason(rawStop) ? rawStop : "end_turn";
+    const finishReason = boundedString(raw.finishReason, 64) ?? stopReason;
+    const pool = isDocAiCreditPool(raw.pool) ? raw.pool : undefined;
+    const priceVersion = boundedString(raw.priceVersion, 64);
+    const usage = isRecord(raw.usageSummary)
+      ? {
+        ...(typeof raw.usageSummary.stepCount === "number" && Number.isSafeInteger(raw.usageSummary.stepCount)
+          ? { stepCount: raw.usageSummary.stepCount }
+          : {}),
+        ...(typeof raw.usageSummary.cacheHit === "boolean" ? { cacheHit: raw.usageSummary.cacheHit } : {}),
+      }
+      : undefined;
+    return {
+      type: "done",
+      requestId,
+      stopReason,
+      finishReason,
+      creditsCharged,
+      outcomeHint: "completed",
+      ...(pool ? { pool } : {}),
+      ...(priceVersion ? { priceVersion } : {}),
+      ...(usage ? { usageSummary: usage } : {}),
+    };
+  }
+  if (kind === "error") {
+    const code = boundedString(raw.code, 80) ?? "gateway_error";
+    const message = boundedString(raw.message, 400) ?? "Document AI request failed";
+    const retryable = raw.retryable === true;
+    const creditsCharged = typeof raw.creditsCharged === "number"
+      && Number.isSafeInteger(raw.creditsCharged)
+      && raw.creditsCharged >= 0
+      ? raw.creditsCharged
+      : 0;
+    const outcomeHint = raw.outcomeHint === "aborted_ambiguous" ? "aborted_ambiguous" : "failed_refundable";
+    return { type: "error", code, message, retryable, creditsCharged, outcomeHint };
+  }
+  return null;
+}
+
+/** Build the canonical signing string for both Ed25519 and HMAC-SHA256 gateway auth. */
+export function docAiGatewaySigningPayload(input: {
+  readonly method: string;
+  readonly path: string;
+  readonly timestampSec: string;
+  readonly bodySha256Hex: string;
+  readonly scheme: "ed25519" | "hmac";
+}): string {
+  const method = input.method.toUpperCase();
+  return input.scheme === "ed25519"
+    ? `${method}\n${input.path}\n${input.timestampSec}\n${input.bodySha256Hex}`
+    : `${input.timestampSec}\n${method}\n${input.path}\n${input.bodySha256Hex}`;
+}
