@@ -104,6 +104,15 @@ describe("index and migration postgres", { concurrency: 2 }, () => {
         expectedIndexes: ["page_revisions_space_created_idx"],
         maxBuffers: 60,
       });
+      await checkPlans(f.client, `SELECT r.space_id, r.page_id, r.revision, r.based_on_revision, r.created_at, r.authors_json
+        FROM data.page_revisions r
+        WHERE r.space_id=$1 AND r.page_id = ANY($2::text[]) AND r.conversation_ids @> ARRAY[$3::text]
+          AND r.kind IN ('edit','accepted','restore')`,
+      ["sp-1", ["page-1"], "conv-1"], {
+        name: "page_message_edits_revs_no_regression",
+        noSeqScan: ["page_revisions"],
+        forbiddenIndexes: ["page_revisions_space_created_idx"],
+      });
 
       // 2. page_briefings_reader_done_updated_idx for page_briefing_earlier_v3.
       await f.client.query(`

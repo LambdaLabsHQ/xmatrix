@@ -232,16 +232,21 @@ test("the oldest outbox row comes from the per-status scan", async () => {
   assert.deepEqual(result.before.oldest.outbox_oldest_at, new Date("2026-09-09T00:00:00Z"));
 });
 
-test("a snapshot failure names the read that failed and rolls back", async () => {
+function clientFailingOn(needle, message = "canceling statement due to statement timeout") {
   const fake = client();
   const original = fake.query;
   fake.query = async (text, values) => {
-    if (text.includes("FROM data.outbox GROUP BY")) {
+    if (text.includes(needle)) {
       fake.calls.push({ text, values });
-      throw new Error("canceling statement due to statement timeout");
+      throw new Error(message);
     }
     return original(text, values);
   };
+  return fake;
+}
+
+test("a snapshot failure names the read that failed and rolls back", async () => {
+  const fake = clientFailingOn("FROM data.outbox GROUP BY");
   await assert.rejects(runLifecycleMaintenance(fake, parseLifecycleOptions([])),
     /lifecycle snapshot outbox by status: canceling statement due to statement timeout/u);
   assert.equal(fake.calls.at(-1).text, "ROLLBACK");
@@ -249,15 +254,7 @@ test("a snapshot failure names the read that failed and rolls back", async () =>
 });
 
 test("a delete failure names the relation that failed", async () => {
-  const fake = client();
-  const original = fake.query;
-  fake.query = async (text, values) => {
-    if (text.includes("DELETE FROM data.idempotency_keys")) {
-      fake.calls.push({ text, values });
-      throw new Error("canceling statement due to statement timeout");
-    }
-    return original(text, values);
-  };
+  const fake = clientFailingOn("DELETE FROM data.idempotency_keys");
   await assert.rejects(runLifecycleMaintenance(fake, parseLifecycleOptions([])),
     /lifecycle delete idempotency: canceling statement due to statement timeout/u);
 });
