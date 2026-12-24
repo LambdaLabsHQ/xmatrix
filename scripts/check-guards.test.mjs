@@ -573,5 +573,37 @@ test("check-reachability SHA-256 Knip cache survives mtime drift, evicts edited 
     } finally {
       coldConfig.cleanup();
     }
+
+    // 6. Symlinked config files are skipped via O_NOFOLLOW without failing closed,
+    // and persistVerifiedKnipCache tolerates missing work directories without existsSync.
+    let fpAfterSymlinkCheck = fpConfig;
+    if (process.platform !== "win32") {
+      const externalConfig = path.join(dir, "external-tsconfig.json");
+      fs.writeFileSync(externalConfig, '{"compilerOptions":{}}\n');
+      fs.symlinkSync(externalConfig, path.join(repo, "tsconfig.symlink.json"));
+      fs.symlinkSync(path.join(dir, "dangling-target.json"), path.join(repo, "tsconfig.dangling.json"));
+      const fpWithSymlinks = computeKnipCacheFingerprint(repo, "6.12.2");
+      assert.ok(fpWithSymlinks);
+      assert.equal(fpWithSymlinks.configDigest, fpConfig.configDigest);
+      fs.writeFileSync(externalConfig, '{"compilerOptions":{"strict":true}}\n');
+      fpAfterSymlinkCheck = computeKnipCacheFingerprint(repo, "6.12.2");
+      assert.equal(fpAfterSymlinkCheck.configDigest, fpWithSymlinks.configDigest);
+    }
+
+    const missingWorkDir = path.join(dir, "missing-work-dir");
+    persistVerifiedKnipCache({
+      cacheDir,
+      fingerprint: fpAfterSymlinkCheck,
+      workDefaultDir: workDef,
+      workProdDir: missingWorkDir,
+    });
+    const warmMissingDir = prepareVerifiedKnipWorkDirs({ cacheDir, fingerprint: fpAfterSymlinkCheck });
+    try {
+      assert.equal(warmMissingDir.seeded, true);
+      assert.equal(warmMissingDir.verifiedCount, 2);
+      assert.equal(warmMissingDir.evictedCount, 0);
+    } finally {
+      warmMissingDir.cleanup();
+    }
   });
 });
