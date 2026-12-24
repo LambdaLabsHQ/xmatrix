@@ -220,6 +220,11 @@ pub(crate) fn initial_message_turn(body: &str) -> String {
     )
 }
 
+#[cfg(test)]
+pub(crate) fn remember_started_for_for_test(message: ChannelMessage) {
+    let _ = STARTED_FOR.set(message);
+}
+
 /// Attachments on the message this run was started for, with owner coordinates
 /// backfilled from that message so the runtime can materialize them even when
 /// the spawn command itself omitted `attachments`.

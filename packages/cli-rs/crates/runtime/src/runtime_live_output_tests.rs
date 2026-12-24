@@ -1323,3 +1323,39 @@ fn launch_turn_routes_only_a_human_header_to_the_first_doc_check() {
         assert_eq!(take_human_turn(ch), human);
     }
 }
+
+#[test]
+fn launch_summon_frames_raw_initial_message_before_deciding_it_is_human() {
+    let _env = crate::tests::test_process_env_lock();
+    let key = "XMATRIX_INITIAL_MESSAGE";
+    let prior = std::env::var_os(key);
+    unsafe { std::env::set_var(key, "@opencode machine:test-box") };
+    let ch = "launch-summon-first-doc";
+    let summon: crate::protocol::ChannelMessage = serde_json::from_value(json!({
+        "messageId": "xmatrix-summon:m1",
+        "channelId": ch,
+        "sequence": 2,
+        "from": { "kind": "user", "label": "Daniel", "userId": "user-1", "email": "" },
+        "body": "@opencode machine:test-box",
+        "sentAt": "2026-12-24T12:08:25.963Z",
+    }))
+    .unwrap();
+    crate::runtime_channel_history_bootstrap::remember_started_for_for_test(summon);
+    let source = crate::protocol::AgentRuntimeMessageSource {
+        channel_id: ch.into(),
+        message_id: "xmatrix-summon:m1".into(),
+        sequence: 2,
+        entity_version: 1,
+        body_hash: "a".repeat(64),
+    };
+    let tracker = crate::AgentRuntimeStateTracker::new("launch-fixture");
+    let _guard = tracker.begin_launch_message(&source);
+    let human = take_human_turn(ch);
+    unsafe {
+        match prior {
+            Some(value) => std::env::set_var(key, value),
+            None => std::env::remove_var(key),
+        }
+    }
+    assert!(human, "a person's summon must arm the first-doc gate");
+}
