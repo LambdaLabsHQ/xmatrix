@@ -17,6 +17,7 @@ import {
   harnessParameterObservation, launchHarnessParameters, launchReusePolicy, daemonOfflineRefusal,
   launchRefusal, validateHarnessParameterValues, currentRoutingQuotaWindows, RUN_PHASES_BEFORE_READY,
   MACHINE_TEXT_TASK_CAPABILITY,
+  textTaskHarnessCapability,
   type AgentQuotaRetryAdmission, type QuotaRetryRegistration, type SpaceAgentRegistrationKey,
   type RegistrationResourceLimits, type AgentRoutingRequirements, type RegistrationLaunchBinding,
   type MachineResourceObservation, type RoutingModelOption, type RoutingQuotaWindow,
@@ -1217,8 +1218,11 @@ export class PostgresRegistrationLaunchRepository extends RegistrationPreparatio
       const catalogModels = !environment.models.length && candidate.models.length ? candidate.models : undefined;
       const models = candidate.models.filter((m) => environment.models.includes(m));
       if (!target.textTask && candidate.models.length && !models.length && !catalogModels) { drop(); continue; }
+      const requiredTextTaskCap = textTaskHarnessCapability(candidate.key.harness);
       const route = target.textTask
-        ? (online.length === 1 && daemonCapable(online[0]!, MACHINE_TEXT_TASK_CAPABILITY) ? { daemon: online[0]!, workspaceReferences: [] as string[] } : undefined)
+        ? (online.length === 1 && daemonCapable(online[0]!, MACHINE_TEXT_TASK_CAPABILITY) &&
+            daemonCapable(online[0]!, requiredTextTaskCap)
+          ? { daemon: online[0]!, workspaceReferences: [] as string[] } : undefined)
         : routableRegistrationLaunch((online.length ? online : reconnecting).filter((r) => daemonCapable(r, "registration_launch_v3")),
           { runtimeDefaultOnly: !models.length, workspaceReferences: candidate.workspaceReferences, managedWorkspace: target.managedWorkspace === true, registeredWorkspaceIds: new Set(workspaces.map((r) => String(r.workspace_id))) });
       if (!route) { routeDropped = true; drop(); continue; }
