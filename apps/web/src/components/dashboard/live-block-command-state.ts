@@ -94,24 +94,19 @@ export interface LiveBlockCaretLine {
 
 /**
  * Whether `↵` lands the block instead of splitting it: the caret stands in a
- * text line (never inside a code block, where `↵` writes a new line) and either
- * an inline command on that line has not landed or a landed command was deleted
- * outright and awaits explicit confirmation. Offsets are mapped by `posOf`.
+ * text line (never inside a code block, where `↵` writes a new line) and the
+ * block holds an unlanded inline command or a landed command that was deleted
+ * outright and awaits explicit confirmation — matching the block-footer
+ * `Press Enter to confirm` hint.
  */
 export function caretLineHoldsEditingCommand(
   caret: LiveBlockCaretLine,
   inline: readonly WrittenBlockCommand[],
-  posOf: (offset: number) => number,
+  _posOf?: (offset: number) => number,
   hasDeletedCommand = false,
 ): boolean {
   if (caret.inCode) return false;
-  if (hasDeletedCommand) return true;
-  if (inline.length === 0) return false;
-  return inline.some((command) => {
-    const from = posOf(command.start);
-    const to = posOf(command.end);
-    return from <= caret.lineEnd && caret.lineStart <= to;
-  });
+  return hasDeletedCommand || inline.length > 0;
 }
 
 export interface PendingCommandAction {
