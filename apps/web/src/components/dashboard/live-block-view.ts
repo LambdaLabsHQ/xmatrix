@@ -96,7 +96,7 @@ export function mountLiveBlockView(bindings: LiveBlockBindings, session: LiveBlo
     localCursorSyncRef, notifyCommentDocChangedRef, cancelPendingUpload, updatePicks, picksRef, syncedProgramsRef,
     syncedReferenceTargetsRef, syncedInlineEmbedsRef, syncedCollabCursorRef, syncedCollabSelectionsRef,
     syncedExternalCursorsRef, syncedExternalBodyRef, applyExternalDraftRef, mentionQueryRef, focusEditorAtRef,
-    syncExternalBodyRef, docCacheRef,
+    syncExternalBodyRef, docCacheRef, readerLocaleRef,
   } = bindings;
   const {
     history, initialDoc, initialOpenBody, host, imeGuard, scheduleAutoCommit, isImeBusy, writeLoop, commitIfDirty,
@@ -496,7 +496,7 @@ export function mountLiveBlockView(bindings: LiveBlockBindings, session: LiveBlo
         createLiveBlockCollaborativeOverlayPlugin(() => ({ cursor: propsRef.current.collaborativeCursor, selections: propsRef.current.collaborativeSelections }), collabCursorRegistry, () => session.crdtSession?.awareness),
         taskPlanLivePlugin((doc) => resolveLiveBlockTaskPlanState(doc, propsRef.current.collaborativeCursor, propsRef.current.externalCursors)),
         externalWorkingCursorsPlugin({ getCursors: () => propsRef.current.externalCursors, getMarkdown: (doc) => editableMarkdownOf(doc), getOnClick: () => propsRef.current.onExternalCursorClick, getYjsAwareness: () => session.crdtSession?.awareness }),
-        programChips((cid) => propsRef.current.onOpenConversation?.(cid), () => {}, (a) => propsRef.current.onAnswerOpenCard?.(a) ?? Promise.resolve(undefined)),
+        programChips((cid) => propsRef.current.onOpenConversation?.(cid), () => {}, (a) => propsRef.current.onAnswerOpenCard?.(a) ?? Promise.resolve(undefined), () => readerLocaleRef.current),
       ],
     }),
   ];
