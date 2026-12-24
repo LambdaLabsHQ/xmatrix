@@ -240,8 +240,63 @@ impl StandbySlotMeta {
     }
 }
 
-fn kill_and_wait_child(child: &mut std::process::Child) {
-    let _ = child.kill();
+/// How long a released standby wrapper gets to shut its harness down after
+/// its stdin closes, before its whole process tree is terminated.
+const STANDBY_RELEASE_GRACE: Duration = Duration::from_secs(5);
+
+/// Stop a standby wrapper and everything it pre-started.
+///
+/// Closing the wrapper's stdin is its release signal, and a waiting wrapper
+/// responds by shutting its harness down. Give that path a moment: OpenCode's
+/// dedicated `serve --stdio` exits when ACP closes it, and Codex's app-server
+/// is terminated by the wrapper. If the wrapper does not exit in time,
+/// terminate its process tree too — including descendants that called
+/// `setsid()` (OpenCode's `serve --stdio`), which a bare kill of the wrapper
+/// would orphan to keep consuming memory and inotify instances.
+fn stop_standby_process(
+    child: &mut std::process::Child,
+    stdin: Option<std::process::ChildStdin>,
+) {
+    stop_standby_process_within(child, stdin, STANDBY_RELEASE_GRACE);
+}
+
+fn stop_standby_process_within(
+    child: &mut std::process::Child,
+    stdin: Option<std::process::ChildStdin>,
+    grace: Duration,
+) {
+    drop(stdin);
+    let deadline = Instant::now() + grace;
+    let mut exited = false;
+    loop {
+        match child.try_wait() {
+            Ok(Some(_)) => {
+                exited = true;
+                break;
+            }
+            Ok(None) if Instant::now() < deadline => {
+                std::thread::sleep(Duration::from_millis(25));
+            }
+            _ => break,
+        }
+    }
+    let pid = child.id();
+    // Capture detached sessions before the root dies: once it exits they
+    // reparent to init/systemd and no longer appear under `pid`.
+    let detached: std::collections::HashSet<u32> = if exited {
+        std::collections::HashSet::new()
+    } else {
+        process_tree::live_descendant_pids(pid)
+    };
+    let _ = process_tree::terminate_process_tree(pid);
+    for detached_pid in detached {
+        if process_tree::process_alive(detached_pid) {
+            let _ = process_tree::terminate_process_tree(detached_pid);
+        }
+    }
+    if child.try_wait().ok().flatten().is_none() {
+        let _ = child.kill();
+    }
     let _ = child.wait();
 }
 
@@ -251,7 +306,7 @@ struct StandbySlot {
     /// The xMatrix-managed directory the slot works in, and its Run will.
     cwd: PathBuf,
     child: std::process::Child,
-    stdin: std::process::ChildStdin,
+    stdin: Option<std::process::ChildStdin>,
     files: DaemonRunFiles,
     started: Instant,
     #[cfg(windows)]
@@ -260,8 +315,7 @@ struct StandbySlot {
 
 impl StandbySlot {
     fn stop_and_cleanup(mut self) {
-        drop(self.stdin);
-        kill_and_wait_child(&mut self.child);
+        stop_standby_process(&mut self.child, self.stdin.take());
         let _ = std::fs::remove_dir_all(&self.cwd);
     }
 }
@@ -515,10 +569,8 @@ fn prune_standby_slots(slots: &mut Vec<StandbySlot>) {
     slots.retain_mut(|slot| {
         let alive = matches!(slot.child.try_wait(), Ok(None));
         let fresh = now.duration_since(slot.started) < STANDBY_SLOT_IDLE_LIMIT;
-        if alive && !fresh {
-            kill_and_wait_child(&mut slot.child);
-        }
         if !(alive && fresh) {
+            stop_standby_process(&mut slot.child, slot.stdin.take());
             let _ = std::fs::remove_dir_all(&slot.cwd);
         }
         alive && fresh
@@ -551,16 +603,19 @@ fn claim_standby_slot(
     run_env.insert(run_worktree::SPAWN_WORKSPACE_CWD_ENV.into(), cwd);
     let mut line = serde_json::to_string(&run_env).ok()?;
     line.push('\n');
-    if slot
-        .stdin
+    let Some(mut stdin) = slot.stdin.take() else {
+        stop_standby_process(&mut slot.child, None);
+        return None;
+    };
+    if stdin
         .write_all(line.as_bytes())
-        .and_then(|()| slot.stdin.flush())
+        .and_then(|()| stdin.flush())
         .is_err()
     {
-        kill_and_wait_child(&mut slot.child);
+        stop_standby_process(&mut slot.child, Some(stdin));
         return None;
     }
-    drop(slot.stdin);
+    drop(stdin);
     // The wrapper now writes its status where the Run's are read; its output
     // keeps going to the slot's logs, which take the Run's names.
     if let Some(files) = run_files {
@@ -578,7 +633,7 @@ fn claim_standby_slot(
             run_files,
         );
         let (Some(run_id), Some(execution_key), Some(instance_id), Some(files)) = ids else {
-            kill_and_wait_child(&mut slot.child);
+            stop_standby_process(&mut slot.child, None);
             return None;
         };
         match runtime_windows_run_adoption::authorize_spawned_wrapper(
@@ -593,7 +648,7 @@ fn claim_standby_slot(
             Ok(evidence) => Some(evidence),
             Err(err) => {
                 daemon_warn!("standby slot not authorized: {err}");
-                kill_and_wait_child(&mut slot.child);
+                stop_standby_process(&mut slot.child, None);
                 return None;
             }
         }
@@ -728,7 +783,7 @@ fn start_standby_slot(
     #[cfg(windows)]
     bootstrap.0.release_child_handles();
     let Some(stdin) = child.stdin.take() else {
-        kill_and_wait_child(&mut child);
+        stop_standby_process(&mut child, None);
         return Err(CliError::Launch("standby slot has no stdin".into()));
     };
     let mut pool = STANDBY_POOL.lock_unpoisoned();
@@ -737,8 +792,7 @@ fn start_standby_slot(
     }
     if STANDBY_POOL_GENERATION.load(std::sync::atomic::Ordering::SeqCst) != generation {
         drop(pool);
-        drop(stdin);
-        kill_and_wait_child(&mut child);
+        stop_standby_process(&mut child, Some(stdin));
         let _ = std::fs::remove_dir_all(&cwd);
         return Ok(());
     }
@@ -748,7 +802,7 @@ fn start_standby_slot(
         meta,
         cwd,
         child,
-        stdin,
+        stdin: Some(stdin),
         files,
         started: Instant::now(),
         #[cfg(windows)]
@@ -1009,7 +1063,7 @@ mod standby_pool_tests {
             meta: StandbySlotMeta::from_shape(&shape),
             cwd: dir.join("slot-cwd"),
             child,
-            stdin,
+            stdin: Some(stdin),
             files: files.clone(),
             started: Instant::now(),
         });
@@ -1189,5 +1243,123 @@ mod standby_pool_tests {
             }
         }
         assert_eq!(guards.len(), STANDBY_POOL_LIMIT);
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn standby_release_closes_stdin_for_a_graceful_wrapper_exit() {
+        let dir = xmatrix_test_support::TempDir::new("standby-grace");
+        let released = dir.join("released");
+        let mut child = std::process::Command::new("/bin/sh")
+            .args([
+                "-c",
+                &format!("read line; printf released > '{}'", released.display()),
+            ])
+            .stdin(std::process::Stdio::piped())
+            .spawn()
+            .unwrap();
+        let stdin = child.stdin.take().unwrap();
+        stop_standby_process_within(&mut child, Some(stdin), Duration::from_secs(3));
+        assert!(
+            released.exists(),
+            "wrapper must receive stdin EOF before any forced termination"
+        );
+    }
+
+    #[cfg(unix)]
+    #[test]
+    #[ignore = "subprocess helper for detached standby descendant"]
+    fn standby_detached_helper() {
+        let Ok(pid_file) = std::env::var("XMATRIX_TEST_DETACHED_PID_FILE") else {
+            return;
+        };
+        unsafe {
+            libc::setsid();
+        }
+        std::fs::write(&pid_file, std::process::id().to_string()).unwrap();
+        std::thread::sleep(Duration::from_secs(60));
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn standby_release_sweeps_a_descendant_that_detached_into_its_own_session() {
+        let dir = xmatrix_test_support::TempDir::new("standby-detached");
+        let pid_file = dir.join("detached.pid");
+        let exe = std::env::current_exe().unwrap();
+        let mut child = std::process::Command::new("/bin/sh")
+            .args([
+                "-c",
+                &format!(
+                    "'{}' --exact standby_pool_tests::standby_detached_helper --ignored & wait",
+                    exe.display()
+                ),
+            ])
+            .env("XMATRIX_TEST_DETACHED_PID_FILE", pid_file.display().to_string())
+            .stdin(std::process::Stdio::piped())
+            .spawn()
+            .unwrap();
+        let stdin = child.stdin.take().unwrap();
+        let deadline = Instant::now() + Duration::from_secs(5);
+        while !pid_file.exists() && Instant::now() < deadline {
+            std::thread::sleep(Duration::from_millis(20));
+        }
+        let detached: u32 = std::fs::read_to_string(&pid_file)
+            .unwrap()
+            .trim()
+            .parse()
+            .unwrap();
+        assert!(process_tree::process_alive(detached));
+        let sid = unsafe { libc::getsid(detached as libc::pid_t) };
+        assert_eq!(sid, detached as libc::pid_t, "helper must lead its own session");
+        stop_standby_process_within(&mut child, Some(stdin), Duration::from_millis(100));
+        let deadline = Instant::now() + Duration::from_secs(5);
+        while process_tree::process_alive(detached) && Instant::now() < deadline {
+            std::thread::sleep(Duration::from_millis(20));
+        }
+        assert!(
+            !process_tree::process_alive(detached),
+            "a wrapper's detached descendant must not be left orphaned"
+        );
+    }
+
+    #[cfg(unix)]
+    #[tokio::test]
+    async fn app_server_shutdown_sweeps_a_detached_descendant() {
+        let dir = xmatrix_test_support::TempDir::new("app-server-detached");
+        let pid_file = dir.join("detached.pid");
+        let exe = std::env::current_exe().unwrap();
+        let mut command = tokio::process::Command::new("/bin/sh");
+        command
+            .args([
+                "-c",
+                &format!(
+                    "'{}' --exact standby_pool_tests::standby_detached_helper --ignored & wait",
+                    exe.display()
+                ),
+            ])
+            .env("XMATRIX_TEST_DETACHED_PID_FILE", pid_file.display().to_string())
+            .stdin(std::process::Stdio::piped());
+        process_tree::configure_tokio_process_tree(&mut command);
+        let mut child = command.spawn().unwrap();
+        let mut tree = process_tree::guard_tokio_child(&mut child).unwrap();
+        let deadline = Instant::now() + Duration::from_secs(5);
+        while !pid_file.exists() && Instant::now() < deadline {
+            tokio::time::sleep(Duration::from_millis(20)).await;
+        }
+        let detached: u32 = std::fs::read_to_string(&pid_file)
+            .unwrap()
+            .trim()
+            .parse()
+            .unwrap();
+        assert!(process_tree::process_alive(detached));
+        super::terminate_app_server(&mut tree, &mut child).await;
+        let deadline = Instant::now() + Duration::from_secs(5);
+        while process_tree::process_alive(detached) && Instant::now() < deadline {
+            tokio::time::sleep(Duration::from_millis(20)).await;
+        }
+        assert!(
+            !process_tree::process_alive(detached),
+            "shutdown must sweep a descendant that detached into its own session"
+        );
     }
 }

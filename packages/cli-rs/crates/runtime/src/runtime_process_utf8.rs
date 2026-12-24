@@ -401,13 +401,27 @@ fn app_server_workspace_path(cwd: Option<&str>) -> error::Result<String> {
 }
 
 /// Stop an app-server child and its process tree, then reap it.
+///
+/// Descendants may create their own session (OpenCode ACP's `serve --stdio`
+/// calls `setsid()`), which `terminate()` deliberately stops before. Snapshot
+/// those descendants while the child is still alive and sweep any that
+/// outlive it, so an explicit shutdown cannot orphan a wedged harness.
 async fn terminate_app_server(
     process_tree: &mut process_tree::ProcessTreeGuard,
     child: &mut tokio::process::Child,
 ) {
+    let descendants = child
+        .id()
+        .map(process_tree::live_descendant_pids)
+        .unwrap_or_default();
     let _ = process_tree.terminate();
     let _ = child.kill().await;
     let _ = child.wait().await;
+    for pid in descendants {
+        if process_tree::process_alive(pid) {
+            let _ = process_tree::terminate_process_tree(pid);
+        }
+    }
 }
 
 /// The loopback address an app-server serves its WebSocket on: `bind_env`
