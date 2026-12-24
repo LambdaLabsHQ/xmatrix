@@ -412,13 +412,20 @@ pub(crate) async fn execute(
     }
 }
 
-async fn run_native_one_shot(
+fn spawn_isolated_text_task_child(
     preset_id: &str,
     program: &Path,
-    args: &[&str],
+    args: &[impl AsRef<std::ffi::OsStr>],
     directory: &Path,
-    prompt: &str,
-) -> Result<String, String> {
+) -> Result<
+    (
+        tokio::process::Child,
+        crate::process_tree::ProcessTreeGuard,
+        tokio::process::ChildStdin,
+        tokio::process::ChildStdout,
+    ),
+    String,
+> {
     let mut command = Command::new(program);
     command
         .args(args)
@@ -434,16 +441,33 @@ async fn run_native_one_shot(
     if preset_id == "claude" {
         crate::runtime_trusted_role_prompt::label_claude_entrypoint(&mut command);
     }
+    if preset_id == "opencode" {
+        command.env("OPENCODE_CONFIG_CONTENT", OPENCODE_DENY_ALL_CONFIG);
+        #[cfg(target_os = "linux")]
+        command.env("OPENCODE_FILEWATCHER_DISABLE", "1");
+    }
     #[cfg(windows)]
     command.creation_flags(0x0800_0000); // CREATE_NO_WINDOW
     crate::process_tree::configure_tokio_process_tree(&mut command);
     let mut child = command
         .spawn()
         .map_err(|error| format!("could not start the harness: {error}"))?;
-    let mut tree = crate::process_tree::ProcessTreeGuard::bind_tokio_child(&child)
+    let tree = crate::process_tree::ProcessTreeGuard::bind_tokio_child(&child)
         .map_err(|error| format!("could not guard the harness: {error}"))?;
-    let mut stdin = child.stdin.take().ok_or("the harness took no input")?;
-    let mut stdout = child.stdout.take().ok_or("the harness gave no output")?;
+    let stdin = child.stdin.take().ok_or("the harness took no input")?;
+    let stdout = child.stdout.take().ok_or("the harness gave no output")?;
+    Ok((child, tree, stdin, stdout))
+}
+
+async fn run_native_one_shot(
+    preset_id: &str,
+    program: &Path,
+    args: &[&str],
+    directory: &Path,
+    prompt: &str,
+) -> Result<String, String> {
+    let (mut child, mut tree, mut stdin, mut stdout) =
+        spawn_isolated_text_task_child(preset_id, program, args, directory)?;
     let prompt = prompt.to_string();
     let work = async move {
         // Written and closed before reading: the harness answers only at end of input.
@@ -670,36 +694,8 @@ pub(crate) async fn run_acp_text_task(
     model: Option<&str>,
     effort: Option<&str>,
 ) -> Result<String, String> {
-    let mut command = Command::new(program);
-    command
-        .args(args)
-        .current_dir(directory)
-        .stdin(Stdio::piped())
-        .stdout(Stdio::piped())
-        .stderr(Stdio::null())
-        .env("NO_OPEN_BROWSER", "1")
-        .kill_on_drop(true);
-    if let Some(paths) = xmatrix_cli_agent::agent_spawn_path(None) {
-        command.env("PATH", paths);
-    }
-    if preset_id == "opencode" {
-        command.env("OPENCODE_CONFIG_CONTENT", OPENCODE_DENY_ALL_CONFIG);
-        #[cfg(target_os = "linux")]
-        command.env("OPENCODE_FILEWATCHER_DISABLE", "1");
-    }
-    #[cfg(windows)]
-    command.creation_flags(0x0800_0000); // CREATE_NO_WINDOW
-    crate::process_tree::configure_tokio_process_tree(&mut command);
-    let mut child = command
-        .spawn()
-        .map_err(|error| format!("could not start the ACP harness: {error}"))?;
-    let mut tree = crate::process_tree::ProcessTreeGuard::bind_tokio_child(&child)
-        .map_err(|error| format!("could not guard the ACP harness: {error}"))?;
-    let mut stdin = child.stdin.take().ok_or("the ACP harness took no input")?;
-    let stdout = child
-        .stdout
-        .take()
-        .ok_or("the ACP harness gave no output")?;
+    let (mut child, mut tree, mut stdin, stdout) =
+        spawn_isolated_text_task_child(preset_id, program, args, directory)?;
     let mut lines = BufReader::new(stdout).lines();
     let cwd = directory.to_string_lossy().into_owned();
     let prompt_owned = prompt.to_string();
