@@ -132,7 +132,8 @@ test("execution token admission, cached db refusal, router shard routing, instan
 
   const promoDb = connectDb({ instance_status: "offline", instance_version: 1, run_status: "starting", run_version: 1, launch_state: "spawned" }, 1);
   assert.equal((await new PostgresRuntimeRepository(promoDb).mutate({ commandId: "connect-1", actorUserId: "user-1", at: "2026-09-04T00:00:00.000Z", kind: "instance_connect", instanceId: "instance-1" })).launchState, "connected");
-  for (const n of ["runtime_instance_connect_online_v2", "runtime_instance_connect_run_v1", "runtime_instance_connect_launch_v1"]) assert.ok(hasCall(promoDb, n), n);
+  for (const n of ["runtime_instance_connect_online_v2", "runtime_instance_connect_run_v1", "runtime_instance_connect_reborn_v1", "runtime_instance_connect_launch_v1"]) assert.ok(hasCall(promoDb, n), n);
+  assert.deepEqual(findCall(promoDb, "runtime_instance_connect_reborn_v1").values, ["run-1", "2026-09-04T00:00:00.000Z"]);
 
   for (const runStatus of ["stopping", "stopped", "failed", "cancelled"]) {
     for (const expectedVersion of [2, 1]) {
