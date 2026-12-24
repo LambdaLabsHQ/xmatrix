@@ -9,6 +9,7 @@ import type {
 } from "@xmatrix/protocol";
 import { useAuthToken } from "@/lib/auth-context";
 import { Button } from "@/components/ui/button";
+import { GlassSelect } from "@/components/ui/glass-select";
 import { PaperPopover } from "@/components/ui/material-surfaces";
 import { cn } from "@/lib/utils";
 import { DocAiClientError, readDocAiStatus, streamDocAiTurn } from "./doc-ai-client";
@@ -292,18 +293,17 @@ export const DocAiControl = memo(function DocAiControl({
 
           {tier === "select" && status.selectModels.length > 0 && (
             <div className="border-b border-border/50 px-3 py-1.5">
-              <select
+              <GlassSelect
                 aria-label="Select AI model"
                 value={modelId}
-                onChange={(e) => setModelId(e.target.value)}
-                className="w-full rounded border border-border/70 bg-transparent px-2 py-1 text-xs text-foreground"
-              >
-                {status.selectModels.map((model) => (
-                  <option key={model.id} value={model.id}>
-                    {model.label}{model.creditHint ? ` (${model.creditHint})` : ""}
-                  </option>
-                ))}
-              </select>
+                onChange={setModelId}
+                options={status.selectModels.map((model) => ({
+                  value: model.id,
+                  label: model.label,
+                  hint: model.creditHint,
+                }))}
+                className="w-full text-xs"
+              />
             </div>
           )}
 

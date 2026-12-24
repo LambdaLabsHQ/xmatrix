@@ -101,7 +101,7 @@ test("parseDocAiGatewayEvent accepts whitelisted v2 SSE events and strips opaque
     arguments: { pageId: "p-1" },
   });
 
-  const done = parseDocAiGatewayEvent("done", {
+  const donePayload = {
     requestId: "req-1",
     stopReason: "end_turn",
     finishReason: "stop",
@@ -109,18 +109,9 @@ test("parseDocAiGatewayEvent accepts whitelisted v2 SSE events and strips opaque
     outcomeHint: "completed",
     pool: "standard",
     usageSummary: { stepCount: 1, cacheHit: true },
-    rawTokens: 99999,
-  });
-  assert.deepEqual(done, {
-    type: "done",
-    requestId: "req-1",
-    stopReason: "end_turn",
-    finishReason: "stop",
-    creditsCharged: 12,
-    outcomeHint: "completed",
-    pool: "standard",
-    usageSummary: { stepCount: 1, cacheHit: true },
-  });
+  };
+  const done = parseDocAiGatewayEvent("done", { ...donePayload, rawTokens: 99999 });
+  assert.deepEqual(done, { type: "done", ...donePayload });
 
   assert.equal(parseDocAiGatewayEvent("done", { requestId: "req-1", creditsCharged: -5 }), null);
   assert.equal(parseDocAiGatewayEvent("unknown", { foo: "bar" }), null);
