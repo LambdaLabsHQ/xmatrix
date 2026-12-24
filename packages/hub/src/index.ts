@@ -105,6 +105,7 @@ import { registerIndexRoutesGooglePlayBilling } from "./index-routes-google-play
 import { registerIndexRoutesPush } from "./index-routes-push";
 import { registerIndexRoutesBilling } from "./index-routes-billing";
 import { registerIndexRoutesJev } from "./index-routes-jev";
+import { registerDocAiRoutes } from "./index-routes-doc-ai";
 import { registerSearchRerankRoutes } from "./index-routes-search-rerank";
 import { registerClientCompatibilityGate } from "./client-compatibility-gate";
 import { registerDirectReadCors } from "./direct-read-cors";
@@ -139,6 +140,7 @@ registerIndexRoutesAppleBilling(app);
 registerIndexRoutesGooglePlayBilling(app);
 registerIndexRoutesPush(app);
 registerIndexRoutesJev(app);
+registerDocAiRoutes(app);
 registerSearchRerankRoutes(app);
 registerIndexRoutesAutomation(app);
 registerCliCommandRoutes(app);

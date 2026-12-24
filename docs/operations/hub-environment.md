@@ -96,6 +96,11 @@ Leave unset to keep the feature off.
 | `STRIPE_PRO_MONTHLY_PRICE_ID` | var | Stripe price for the monthly Pro seat. |
 | `STRIPE_SECRET_KEY` | secret | Stripe API key for paid plans. Unset with the webhook secret: checkout and the billing portal answer 503. |
 | `STRIPE_WEBHOOK_SECRET` | secret | Stripe webhook signing secret. |
+| `XMATRIX_AI_GATEWAY_KEY_ID` | secret | Key identifier (`kid`) paired with XMATRIX_AI_GATEWAY_SIGNING_PRIVATE_KEY. |
+| `XMATRIX_AI_GATEWAY_SECRET` | secret | HMAC-SHA256 shared secret for signing Hub -> Built-in Document AI gateway requests. |
+| `XMATRIX_AI_GATEWAY_SIGNING_PRIVATE_KEY` | secret | Optional Ed25519 PKCS8 private key (base64 or PEM) for signing Hub -> Built-in Document AI gateway requests. |
+| `XMATRIX_AI_GATEWAY_URL` | secret | Origin URL of the stateless Built-in Document AI gateway (`XMatrix-AI-Protocol: 2`). Unset: Built-in Document AI falls back to disabled/noop. |
+| `XMATRIX_AI_SERVICE_TOKEN` | secret | Optional bearer transition token for Hub -> Built-in Document AI gateway requests. |
 | `XMATRIX_USAGE_COST_AE` | binding | Analytics Engine dataset metering operator-paid Jev, Composio and X calls per Space. Unset: metering is off. |
 
 ## Tuning
