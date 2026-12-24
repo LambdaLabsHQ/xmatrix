@@ -236,7 +236,7 @@ async function runVisualWalkthrough(page: Page, viewport: ViewportSpec): Promise
     await expect(mobileRailActor).toBeVisible();
     await expect(mobileRailActor).toHaveAttribute("data-mobile-cursor-rail-direction", "in");
   } else {
-    await expect(liveRow.getByRole("status", { name: "Writing" })).toBeVisible();
+    await expect(liveRow.getByRole("status", { name: "Writing", exact: true })).toBeVisible();
   }
   await capture("streaming-caret", "流式插入符");
 
@@ -266,7 +266,7 @@ async function runVisualWalkthrough(page: Page, viewport: ViewportSpec): Promise
     },
   });
   await expect(liveRow).toContainText("caret clarity.");
-  await expect(liveRow.getByRole("status", { name: "Writing" })).toHaveCount(0);
+  await expect(liveRow.getByRole("status", { name: "Writing", exact: true })).toHaveCount(0);
 
   // 2. Live work folded into pure solid-color cursor + steps popover (`work-row`)
   emitLive({ segmentId: "vr-work", state: "tool", toolName: "Bash", toolDetail: "pnpm --filter @xmatrix/web test:e2e:visual-review" });
