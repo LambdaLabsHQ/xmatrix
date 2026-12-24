@@ -253,6 +253,22 @@ integration("a paid Space's Agent credits run included, packs, grace, then refus
     await state({ included: CREDITS_PER_SEAT, grace: GRACE_CREDITS_PER_SEAT });
     assert.equal(await durableWrite(client, { spaceId, now: next, kind: "page_revision", author: "agent", creditsWaived: true }), null);
     assert.equal(Number((await credits()).grace_used), GRACE_CREDITS_PER_SEAT);
+
+    // Mid-month seat increase withholding bounds effective included/grace and clears on UTC month rollover.
+    await client.query("UPDATE data.space_billing_subscriptions SET seat_quantity=2 WHERE space_id=$1", [spaceId]);
+    await client.query(`UPDATE data.space_credit_state
+      SET included_used=5999, grace_used=0, pack_balance=0,
+          included_proration_withheld=4000, grace_proration_withheld=2000
+      WHERE space_id=$1`, [spaceId]);
+    assert.equal((await publish(client, spaceId, true, "agent", next)).accepted, true);
+    assert.equal(Number((await credits()).included_used), 6000);
+    // Next credit spills into prorated grace (effective included = 10000 - 4000 = 6000).
+    assert.equal((await publish(client, spaceId, true, "agent", next)).accepted, true);
+    assert.equal(Number((await credits()).grace_used), 1);
+    const monthAfter = new Date(Date.UTC(new Date(next).getUTCFullYear(), new Date(next).getUTCMonth() + 1, 2)).toISOString();
+    assert.equal((await publish(client, spaceId, true, "agent", monthAfter)).accepted, true);
+    const cleared = await credits();
+    assert.deepEqual([Number(cleared.included_proration_withheld), Number(cleared.grace_proration_withheld)], [0, 0]);
   } finally {
     await client.query("ROLLBACK");
     await client.end();

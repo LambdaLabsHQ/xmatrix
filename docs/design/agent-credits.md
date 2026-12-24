@@ -255,11 +255,18 @@ API behavior follows [Stripe Checkout](https://docs.stripe.com/api/checkout/sess
 
 ## Seat changes
 
-The official Stripe portal currently disables subscription updates. New Pro
-checkout can choose 1–99 seats, but existing subscriptions cannot self-serve a
-mid-cycle increase. Credit exhaustion therefore points to a pack or the next
-month, rather than promising an unavailable seat-upgrade action. Keep portal
-updates disabled until included credits follow a defined proration/settlement
-contract: granting a whole calendar month's extra credits for a small
-end-of-period seat supplement would break the cost bound. A provider-side seat
-change remains an operator billing operation, not a public quota shortcut.
+Owners of an active or trialing Stripe Pro Space can self-serve mid-cycle seat
+changes (1–99 seats, at least current billable members) via
+`POST /api/spaces/:spaceId/billing/seats` in Settings → Billing. Increases
+update the sole Stripe subscription item with `proration_behavior=always_invoice`
+and `payment_behavior=error_if_incomplete` so extra seats and credits are never
+granted without confirmed payment; decreases use `create_prorations`.
+
+To protect the monthly cost bound, mid-month seat increases grant extra included
+and grace credits proportional to the remaining fraction of the UTC calendar
+month (`billing_prorate_seat_change` in `packages/core-mbt`), storing the
+unearned remainder in `data.space_credit_state.included_proration_withheld` and
+`grace_proration_withheld`. Both withholdings reset to zero automatically on the
+next UTC month rollover, giving the Space the full allowance for its new seat
+count. The official Stripe billing portal keeps subscription updates disabled so
+all self-serve seat changes go through the Hub's validated boundary.

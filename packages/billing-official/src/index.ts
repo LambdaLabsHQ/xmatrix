@@ -107,11 +107,19 @@ function paidSeatsCte(space: string): string {
 }
 
 /** The month's allowance when this write is charged a credit: a paid Space
- * within its seats, and `charged` true. No row means no credit is charged. */
-function creditMeterCte(now: string, charged: string): string {
+ * within its seats, and `charged` true. Mid-month seat increases withhold the
+ * unearned portion of the added seats for the remainder of the UTC month and
+ * reset automatically on month rollover. No row means no credit is charged. */
+function creditMeterCte(space: string, now: string, charged: string): string {
   return `credit_meter AS MATERIALIZED (
-        SELECT seat_quantity*${CREDITS_PER_SEAT} AS included,
-          seat_quantity*${GRACE_CREDITS_PER_SEAT} AS grace,
+        SELECT GREATEST(0::bigint,seat_quantity*${CREDITS_PER_SEAT}-COALESCE((
+            SELECT CASE WHEN cs.period_start=date_trunc('month',${now} AT TIME ZONE 'UTC')::date
+              THEN cs.included_proration_withheld ELSE 0 END
+            FROM data.space_credit_state cs WHERE cs.space_id=${space}),0)) AS included,
+          GREATEST(0::bigint,seat_quantity*${GRACE_CREDITS_PER_SEAT}-COALESCE((
+            SELECT CASE WHEN cs.period_start=date_trunc('month',${now} AT TIME ZONE 'UTC')::date
+              THEN cs.grace_proration_withheld ELSE 0 END
+            FROM data.space_credit_state cs WHERE cs.space_id=${space}),0)) AS grace,
           date_trunc('month',${now} AT TIME ZONE 'UTC')::date AS period_start
         FROM paid_seats WHERE ${charged} AND seat_count<=seat_quantity
       )`;
@@ -136,7 +144,7 @@ function creditChargeCte(space: string, now: string, announces: boolean): string
   const includedAfter = `(${current("included_used")}+CASE WHEN ${toIncluded} THEN 1 ELSE 0 END)`;
   const level = `(CASE WHEN ${toGrace} AND ${current("grace_used")}+1>=${grace} THEN 3
           WHEN ${includedAfter}>=${included} THEN 2
-          WHEN ${includedAfter}*5>=${included}*4 THEN 1 ELSE 0 END)`;
+          WHEN ${included}>0 AND ${includedAfter}*5>=${included}*4 THEN 1 ELSE 0 END)`;
   return `credit AS (
         INSERT INTO data.space_credit_state AS s
           (space_id,period_start,included_used,pack_used,grace_used,pack_balance,
@@ -148,6 +156,8 @@ function creditChargeCte(space: string, now: string, announces: boolean): string
           pack_used=${current("pack_used")}+CASE WHEN ${toPack} THEN 1 ELSE 0 END,
           pack_balance=s.pack_balance-CASE WHEN ${toPack} THEN 1 ELSE 0 END,
           grace_used=${current("grace_used")}+CASE WHEN ${toGrace} THEN 1 ELSE 0 END,
+          included_proration_withheld=COALESCE(${current("included_proration_withheld")},0),
+          grace_proration_withheld=COALESCE(${current("grace_proration_withheld")},0),
           notice_level=${announces ? `GREATEST(${current("notice_level")},${level})` : current("notice_level")},
           notice_version=${announces ? `CASE WHEN ${level}>${current("notice_level")} THEN s.version+1
             ELSE s.notice_version END` : "s.notice_version"},
@@ -406,7 +416,7 @@ export const spaceBilling: SpaceBillingPolicy = {
     // in the publishing statement itself, so row locks are never held across
     // another round trip.
     ctes: `${subscriptionCte("$2", "$6::timestamptz")}, ${paidSeatsCte("$2")},
-      ${creditMeterCte("$6::timestamptz", "$10 AND $13 IN ('agent','app') AND NOT $14")},
+      ${creditMeterCte("$2", "$6::timestamptz", "$10 AND $13 IN ('agent','app') AND NOT $14")},
       ${creditChargeCte("$2", "$6::timestamptz", true)},
       ${spaceOwnerCte("$2")}, ${freeMeterCte("$6::timestamptz", "$10")},
       ${freePriorUsageCte("$6::timestamptz")}, ${freeChargeCte("$6::timestamptz")},
@@ -440,7 +450,7 @@ export const spaceBilling: SpaceBillingPolicy = {
     const row = (await transaction.query({
       name: "official_space_durable_write_v4",
       text: `WITH ${subscriptionCte("$1", "$2::timestamptz")}, ${paidSeatsCte("$1")},
-        ${creditMeterCte("$2::timestamptz", "NOT $3 AND $4='agent'")}, ${creditChargeCte("$1", "$2::timestamptz", false)},
+        ${creditMeterCte("$1", "$2::timestamptz", "NOT $3 AND $4='agent'")}, ${creditChargeCte("$1", "$2::timestamptz", false)},
         ${spaceOwnerCte("$1")}, ${freeMeterCte("$2::timestamptz", "TRUE")},
         ${freePriorUsageCte("$2::timestamptz")},
         free_edit_coalesced AS (

@@ -3242,3 +3242,40 @@ test "free monthly collaboration credits snapshot and cross-space attribution" {
   assert_eq(skewed.this_space_used, 15)
   assert_eq(skewed.other_spaces_used, 0)
 }
+
+///|
+test "billing_proration: mid-month seat expansion conservation and clamping" {
+  // Effective allowance subtracts withholding and clamps at zero.
+  let eff_normal = @core.billing_effective_seat_allowance(3, 5000, 2500, 4000, 2000)
+  assert_eq(eff_normal.included, 11000)
+  assert_eq(eff_normal.grace, 5500)
+  let eff_clamped = @core.billing_effective_seat_allowance(1, 5000, 2500, 9999, 9999)
+  assert_eq(eff_clamped.included, 0)
+  assert_eq(eff_clamped.grace, 0)
+
+  // Mid-month increase: 1 -> 3 seats with 50% of UTC month left grants +5000 included, +2500 grace.
+  let mid_inc = @core.billing_prorate_seat_change(1, 3, 500, 0, 0, 5000, 2500)
+  assert_eq(mid_inc.added_included, 5000)
+  assert_eq(mid_inc.added_grace, 2500)
+  assert_eq(mid_inc.next_included_withheld, 5000)
+  assert_eq(mid_inc.next_grace_withheld, 2500)
+
+  // Increase with over-large prior withholding clamps prior before adding unearned delta.
+  let clamped_inc = @core.billing_prorate_seat_change(1, 2, 200, 9000, 5000, 5000, 2500)
+  assert_eq(clamped_inc.added_included, 1000)
+  assert_eq(clamped_inc.added_grace, 500)
+  assert_eq(clamped_inc.next_included_withheld, 9000)
+  assert_eq(clamped_inc.next_grace_withheld, 4500)
+
+  // Decrease or unchanged seat count adds 0 and clamps withholding to new raw cap.
+  let dec_keep = @core.billing_prorate_seat_change(3, 2, 500, 2000, 1000, 5000, 2500)
+  assert_eq(dec_keep.added_included, 0)
+  assert_eq(dec_keep.added_grace, 0)
+  assert_eq(dec_keep.next_included_withheld, 2000)
+  assert_eq(dec_keep.next_grace_withheld, 1000)
+  let dec_clamp = @core.billing_prorate_seat_change(3, 1, 500, 12000, 6000, 5000, 2500)
+  assert_eq(dec_clamp.added_included, 0)
+  assert_eq(dec_clamp.added_grace, 0)
+  assert_eq(dec_clamp.next_included_withheld, 5000)
+  assert_eq(dec_clamp.next_grace_withheld, 2500)
+}
