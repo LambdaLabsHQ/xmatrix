@@ -1,19 +1,45 @@
 "use client";
-import { useEffect, useRef, useState, type ReactNode } from "react";
+import { useContext, useEffect, useRef, useState, type ReactNode } from "react";
 import { useMutation } from "@tanstack/react-query";
 import { Clock } from "lucide-react";
-import { WEB_PROXY_ROUTES, type AgentQuotaRetry, type AgentQuotaRetryChoice } from "@xmatrix/protocol";
+import {
+  WEB_PROXY_ROUTES,
+  type AgentQuotaRetry,
+  type AgentQuotaRetryChoice,
+  type CommandResultProblemHandoff,
+} from "@xmatrix/protocol";
 import { actionClass } from "@/components/ui/action-tone";
 import { useOnboardingLocale } from "@/lib/onboarding-locale";
+import { PROBLEM_COPY } from "@/lib/problem-copy";
 import { xmatrixRawResponse } from "@/lib/query/api-client";
+import { LiveWorkControlsContext } from "./live-work-mark";
 import { ProblemCard } from "./problem-card";
-import { turnFailureSummary } from "./turn-failure";
+import {
+  cleanProviderFailureSummary,
+  turnFailureSummary,
+  type UsageLimitHandoffLiveState,
+} from "./turn-failure";
+import {
+  InlineHandoffAction,
+  UsageLimitHandoffNotice,
+  formatAutoHandoffFailureCopy,
+  formatQuotaResetUtc,
+} from "./usage-limit-handoff";
 /** Mounting only reads the offer. The author explicitly selects waiting;
  * the Hub's durable coordinator works even while every browser is closed. */
 export function QuotaRetryNotice({
   id,
   channelId,
   body,
+  handoff,
+  handoffLiveState,
+  sourceInstanceId,
+  sourceAgent,
+  sourceHarness,
+  sourceMachineId,
+  sourceOwnerUserId,
+  resetsAt,
+  onJumpToMessage,
   spaceId,
   token,
   userId,
@@ -22,17 +48,33 @@ export function QuotaRetryNotice({
   id: string;
   channelId: string;
   body: string;
+  handoff?: CommandResultProblemHandoff;
+  handoffLiveState?: UsageLimitHandoffLiveState;
+  sourceInstanceId?: string;
+  sourceAgent?: string;
+  sourceHarness?: string;
+  sourceMachineId?: string;
+  sourceOwnerUserId?: string;
+  resetsAt?: string;
+  onJumpToMessage?: (messageId: string) => void;
   spaceId: string | null;
   token: string | null;
   userId: string;
   footerAction?: ReactNode;
 }) {
-  const zh = useOnboardingLocale(spaceId, token, userId) === "zh";
+  const locale = useOnboardingLocale(spaceId, token, userId);
+  const zh = locale === "zh";
+  const copy = PROBLEM_COPY[locale];
+  const controls = useContext(LiveWorkControlsContext);
   const [retry, setRetry] = useState<AgentQuotaRetry | null>(null);
+  const [manualHandoff, setManualHandoff] = useState<CommandResultProblemHandoff | null>(null);
   const [readFailed, setFailed] = useState(false);
   const [readRevision, setReadRevision] = useState(0);
   const version = useRef(0);
   const url = WEB_PROXY_ROUTES.channel_quota_retry(channelId, id);
+  const effectiveHandoff = handoff?.status === "handed_off" ? handoff : (manualHandoff ?? handoff);
+  const reset = formatQuotaResetUtc(resetsAt, locale);
+  const resetLabel = reset ? copy.quotaResets(reset) : undefined;
   useEffect(() => {
     let disposed = false;
     let timer: ReturnType<typeof setTimeout> | undefined;
@@ -91,6 +133,22 @@ export function QuotaRetryNotice({
     setFailed(false);
     choice.mutate(action);
   };
+  if (effectiveHandoff && (effectiveHandoff.status === "handing_off" || effectiveHandoff.status === "handed_off")) {
+    return (
+      <UsageLimitHandoffNotice
+        handoff={effectiveHandoff}
+        liveState={handoffLiveState}
+        agent={sourceAgent || effectiveHandoff.source || (zh ? "原 Agent" : "Agent")}
+        sourceHarness={sourceHarness}
+        body={body}
+        resetLabel={resetLabel}
+        locale={locale}
+        detailsLabel={zh ? "详情" : "Details"}
+        footerAction={footerAction}
+        onJumpToMessage={onJumpToMessage}
+      />
+    );
+  }
   const state = retry?.state;
   const waiting = state === "waiting" || state === "dispatching";
   const labels = {
@@ -102,16 +160,21 @@ export function QuotaRetryNotice({
     expired: zh ? "等待已过期，请重新检查任务" : "Waiting expired. Check the task before retrying",
     failed: zh ? "自动重试未能启动，请查看详情" : "Automatic retry could not start. Check Details",
   };
+  const handoffFailureLine = effectiveHandoff?.status === "failed"
+    ? formatAutoHandoffFailureCopy(effectiveHandoff.reasonCode, locale)
+    : undefined;
+  const baseExplanation = zh
+    ? "立即重查会向供应商获取最新额度。有可用额度时继续任务，否则自动等待，最长 35 天。关掉网页后仍然有效，可随时取消等待。"
+    : "Check now to get fresh quota from the provider. If quota is available, the task resumes. Otherwise it waits for up to 35 days, even with this page closed. You can cancel waiting.";
+  const explanationParts = [handoffFailureLine, resetLabel, baseExplanation].filter(Boolean);
+  const canInlineHandoff = Boolean(sourceInstanceId && sourceAgent && controls?.handoff && state !== "dispatched");
+  const hasRetryActions = Boolean((retry?.canChoose && (state === "offered" || waiting)) || failed);
   return (
     <ProblemCard
       icon={<Clock className="size-[15px]" />}
       tone={state === "failed" ? "alert" : "attention"}
-      title={turnFailureSummary(body) || (zh ? "供应商账号已达到用量上限" : "Provider account usage limit reached")}
-      explanation={
-        zh
-          ? "立即重查会向供应商获取最新额度。有可用额度时继续任务，否则自动等待，最长 35 天。关掉网页后仍然有效，可随时取消等待。"
-          : "Check now to get fresh quota from the provider. If quota is available, the task resumes. Otherwise it waits for up to 35 days, even with this page closed. You can cancel waiting."
-      }
+      title={cleanProviderFailureSummary(turnFailureSummary(body)) || (zh ? "供应商账号已达到用量上限" : "Provider account usage limit reached")}
+      explanation={explanationParts.join(" ")}
       status={
         state
           ? {
@@ -121,12 +184,25 @@ export function QuotaRetryNotice({
           : undefined
       }
       actions={
-        (retry?.canChoose && (state === "offered" || waiting)) || failed ? (
+        hasRetryActions || canInlineHandoff ? (
           <>
+            {canInlineHandoff && sourceInstanceId && sourceAgent ? (
+              <InlineHandoffAction
+                sourceInstanceId={sourceInstanceId}
+                sourceAgent={sourceAgent}
+                sourceHarness={sourceHarness}
+                sourceMachineId={sourceMachineId}
+                sourceOwnerUserId={sourceOwnerUserId}
+                channelId={channelId}
+                locale={locale}
+                variant={state === "offered" ? "primary" : "secondary"}
+                onHandedOff={(next) => setManualHandoff(next)}
+              />
+            ) : null}
             {retry?.canChoose && (state === "offered" || state === "waiting") && (
               <button
                 type="button"
-                className={actionClass({ variant: "primary", size: "sm" })}
+                className={actionClass({ variant: canInlineHandoff && state === "offered" ? "secondary" : "primary", size: "sm" })}
                 disabled={pending}
                 onClick={() => choose("check")}
               >

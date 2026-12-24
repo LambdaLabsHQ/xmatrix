@@ -2,16 +2,23 @@
 
 import { createContext } from "react";
 import type { AgentRegistrationSummary } from "@xmatrix/protocol";
+import type { HandoffActionResult } from "./handoff-candidates";
 
 /**
- * Stops an Instance from its cursor popover or details surface. Provided by the
- * workspace shell, which owns lifecycle requests; absent elsewhere, and then
- * no Stop button is offered.
+ * Stops or hands off an Instance from its cursor popover, problem card, or
+ * details surface. Provided by the workspace shell, which owns lifecycle
+ * requests; absent elsewhere, and then those controls are omitted.
  */
 export type LiveWorkControls = Readonly<{
   stop: (instanceId: string) => void;
   stopping: ReadonlySet<string>;
   openTrace?: (instanceId: string) => void;
+  handoff?: (
+    instanceId: string,
+    name: string,
+    channelId?: string,
+    successorAgent?: string,
+  ) => Promise<HandoffActionResult> | HandoffActionResult | void;
   registrations?: readonly AgentRegistrationSummary[];
 }>;
 

@@ -1,4 +1,9 @@
-import { quotaRetryOfferId, type AgentFailureEvidence } from "@xmatrix/protocol";
+import {
+  quotaRetryOfferId,
+  type AgentFailureEvidence,
+  type CommandResult,
+  type CommandResultProblemHandoff,
+} from "@xmatrix/protocol";
 
 export type TurnProblem = "usage_limited" | "rate_limited" | "provider_refused" | "turn_stalled" | "unreachable" | "process_exited" | "no_status" | "unknown";
 
@@ -53,6 +58,16 @@ export function isUpstreamTurnProblem(evidence: AgentFailureEvidence): boolean {
   return UPSTREAM_TURN_PROBLEMS.has(turnProblem(evidence));
 }
 
+/** Strip redundant leading warning glyphs so ProblemCard never shows double warning icons. */
+export function cleanProviderFailureSummary(summary: string | undefined): string | undefined {
+  if (!summary) return undefined;
+  const cleaned = summary
+    .replace(/^(?:[⚠❗❌]\uFE0F?\s*)+/gu, "")
+    .replace(/:\s*(?:[⚠❗❌]\uFE0F?\s*)+/gu, ": ")
+    .trim();
+  return cleaned || undefined;
+}
+
 /** A later message from this Agent, enough to tell that a failed turn was followed. */
 export type TurnFailureSpeaker = {
   id: string;
@@ -64,7 +79,125 @@ export type TurnFailureSpeaker = {
   sendStatus?: string;
   provenance?: string;
   metadata?: Record<string, unknown>;
+  problemUpdate?: CommandResult["problem"];
+  problem?: { latest?: { problemUpdate?: CommandResult["problem"] } };
 };
+
+export type SuccessorLivePhase = "starting" | "working" | "idle" | "replied" | "offline";
+
+export interface UsageLimitHandoffLiveState {
+  readonly phase: SuccessorLivePhase;
+  readonly successorInstanceId?: string;
+  readonly successorDisplayName?: string;
+  readonly successorHarness?: string;
+  readonly successorMachine?: string;
+  readonly replyMessageId?: string;
+  readonly canOpenTrace?: boolean;
+}
+
+export interface LiveHandoffPresenceLike {
+  readonly id?: string;
+  readonly agentName?: string;
+  readonly harness?: string | null;
+  readonly machineName?: string | null;
+  readonly channelInstanceId?: string | null;
+  readonly status?: string | null;
+  readonly runtimeState?: string | { readonly status?: string | null; readonly workStatus?: string | null } | null;
+}
+
+/**
+ * Map each handed-off turn-failure item id to the messageId (or id) of the
+ * first subsequent real message sent by its handoff successor instance.
+ */
+export function turnFailureHandoffSuccessorReplies(
+  items: readonly TurnFailureSpeaker[],
+): ReadonlyMap<string, string> {
+  const waitingBySuccessor = new Map<string, string[]>();
+  const replied = new Map<string, string>();
+  for (const item of items) {
+    if (item.recalledAt) continue;
+    if (item.sendStatus === "pending" || item.sendStatus === "unconfirmed" || item.sendStatus === "failed") continue;
+    const handoff = item.problem?.latest?.problemUpdate?.handoff ?? item.problemUpdate?.handoff;
+    if (handoff?.status === "handed_off" && handoff.successorInstanceId) {
+      const list = waitingBySuccessor.get(handoff.successorInstanceId) ?? [];
+      list.push(item.id);
+      waitingBySuccessor.set(handoff.successorInstanceId, list);
+      continue;
+    }
+    if (item.senderKind !== "agent" || !item.senderInstanceId) continue;
+    if (item.provenance || item.metadata?.xmatrixProvenance) continue;
+    const matched = waitingBySuccessor.get(item.senderInstanceId);
+    if (!matched?.length) continue;
+    const replyTarget = item.messageId || item.id;
+    for (const failureId of matched) replied.set(failureId, replyTarget);
+    waitingBySuccessor.delete(item.senderInstanceId);
+  }
+  return replied;
+}
+
+/** Combine persisted handoff metadata with live presence and successor replies. */
+export function resolveUsageLimitHandoffLiveState(
+  handoff: CommandResultProblemHandoff | undefined,
+  liveInstance: LiveHandoffPresenceLike | undefined,
+  replyMessageId: string | undefined,
+  now = Date.now(),
+): UsageLimitHandoffLiveState | undefined {
+  if (!handoff || handoff.status !== "handed_off") return undefined;
+  const successorDisplayName = liveInstance?.agentName?.trim() || handoff.successorName;
+  const successorHarness = liveInstance?.harness?.trim() || handoff.successorHarness;
+  const successorMachine = liveInstance?.machineName?.trim() || handoff.successorMachine;
+  const successorInstanceId = liveInstance?.id?.trim() || handoff.successorInstanceId;
+  if (replyMessageId) {
+    return {
+      phase: "replied",
+      ...(successorInstanceId ? { successorInstanceId } : {}),
+      ...(successorDisplayName ? { successorDisplayName } : {}),
+      ...(successorHarness ? { successorHarness } : {}),
+      ...(successorMachine ? { successorMachine } : {}),
+      replyMessageId,
+      canOpenTrace: Boolean(liveInstance && successorInstanceId),
+    };
+  }
+  if (liveInstance) {
+    const rtRaw = typeof liveInstance.runtimeState === "string"
+      ? liveInstance.runtimeState
+      : (liveInstance.runtimeState?.workStatus || liveInstance.runtimeState?.status || "");
+    const rt = rtRaw.toLowerCase();
+    const st = (liveInstance.status || "").toLowerCase();
+    let phase: SuccessorLivePhase = "idle";
+    if (st === "starting" || rt === "starting" || rt === "connecting" || rt === "initializing") {
+      phase = "starting";
+    } else if (
+      st === "busy"
+      || rt === "busy"
+      || rt === "running"
+      || rt === "working"
+      || rt === "thinking"
+      || rt === "streaming"
+      || rt === "turn_running"
+    ) {
+      phase = "working";
+    }
+    return {
+      phase,
+      ...(successorInstanceId ? { successorInstanceId } : {}),
+      ...(successorDisplayName ? { successorDisplayName } : {}),
+      ...(successorHarness ? { successorHarness } : {}),
+      ...(successorMachine ? { successorMachine } : {}),
+      canOpenTrace: Boolean(successorInstanceId),
+    };
+  }
+  const handedAt = Date.parse(handoff.at);
+  const recentlyDispatched = Number.isFinite(handedAt) && Math.abs(now - handedAt) < 90_000;
+  return {
+    phase: recentlyDispatched ? "starting" : "offline",
+    ...(successorInstanceId ? { successorInstanceId } : {}),
+    ...(successorDisplayName ? { successorDisplayName } : {}),
+    ...(successorHarness ? { successorHarness } : {}),
+    ...(successorMachine ? { successorMachine } : {}),
+    canOpenTrace: false,
+  };
+}
 
 export interface StalledTurnNoticeInfo {
   readonly instanceId?: string;
