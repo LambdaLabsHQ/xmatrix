@@ -6,6 +6,7 @@
  * When unconfigured, falls back cleanly to a noop disabled gateway so public
  * deployments and CI stay completely self-contained.
  */
+import { ControlError } from "@xmatrix/db";
 import {
   DOC_AI_GATEWAY_CAPABILITIES_PATH,
   DOC_AI_GATEWAY_STREAM_PATH,
@@ -40,16 +41,19 @@ export interface DocAiGateway {
   streamTurn(request: DocAiGatewayStreamRequest, signal?: AbortSignal): AsyncIterable<DocAiGatewayEvent>;
 }
 
-export class DocAiGatewayError extends Error {
+export class DocAiGatewayError extends ControlError {
+  readonly refundable: boolean;
+
   constructor(
-    readonly code: string,
+    code: string,
     message: string,
-    readonly retryable: boolean,
-    readonly refundable: boolean,
-    readonly status = 502,
+    retryable: boolean,
+    refundable: boolean,
+    status = 502,
   ) {
-    super(message);
+    super(code, status, message, retryable);
     this.name = "DocAiGatewayError";
+    this.refundable = refundable;
   }
 }
 
@@ -68,7 +72,9 @@ function normalizeGatewayOrigin(raw: string | undefined): string | null {
   try {
     const parsed = new URL(trimmed);
     if (parsed.protocol !== "https:" && parsed.protocol !== "http:") return null;
-    return parsed.origin + parsed.pathname.replace(/\/+$/u, "");
+    let pathname = parsed.pathname;
+    while (pathname.endsWith("/")) pathname = pathname.slice(0, -1);
+    return parsed.origin + pathname;
   } catch {
     return null;
   }

@@ -1,6 +1,6 @@
 const assert = require("node:assert/strict");
 const test = require("node:test");
-const { DocAiClientError, parseDocAiTurnSseChunk, streamDocAiTurn } = require("./doc-ai-client.ts");
+const { DocAiClientError, consumeDocAiTurnResponse, parseDocAiTurnSseChunk } = require("./doc-ai-sse.ts");
 
 test("parseDocAiTurnSseChunk handles partial frames across chunk boundaries", () => {
   const seen = [];
@@ -14,18 +14,15 @@ test("parseDocAiTurnSseChunk handles partial frames across chunk boundaries", ()
   assert.equal(seen[1].text, "there");
 });
 
-test("streamDocAiTurn surfaces structured 402 upgrade errors", async () => {
+test("consumeDocAiTurnResponse surfaces structured 402 upgrade errors", async () => {
   await assert.rejects(
-    () => streamDocAiTurn({
-      spaceId: "sp-1",
-      token: "tok",
-      request: { prompt: "Summarize", tier: "select", taskKind: "doc_chat", history: [] },
-      onEvent: () => {},
-      fetchImpl: async () => new Response(JSON.stringify({
+    () => consumeDocAiTurnResponse(
+      new Response(JSON.stringify({
         code: "ai_business_required",
         error: "Business plan required",
       }), { status: 402, headers: { "content-type": "application/json" } }),
-    }),
+      () => {},
+    ),
     (err) => err instanceof DocAiClientError && err.status === 402 && err.requiresBusinessUpgrade === true && err.code === "ai_business_required",
   );
 });

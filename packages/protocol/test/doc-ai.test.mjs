@@ -127,25 +127,8 @@ test("parseDocAiGatewayEvent accepts whitelisted v2 SSE events and strips opaque
 });
 
 test("docAiGatewaySigningPayload formats canonical Ed25519 and HMAC strings", () => {
-  assert.equal(
-    docAiGatewaySigningPayload({
-      method: "post",
-      path: "/v1/doc-ai/stream",
-      timestampSec: "1735000000",
-      bodySha256Hex: "abcd",
-      scheme: "ed25519",
-    }),
-    "POST\n/v1/doc-ai/stream\n1735000000\nabcd",
-  );
-  assert.equal(
-    docAiGatewaySigningPayload({
-      method: "post",
-      path: "/v1/doc-ai/stream",
-      timestampSec: "1735000000",
-      bodySha256Hex: "abcd",
-      scheme: "hmac",
-    }),
-    "1735000000\nPOST\n/v1/doc-ai/stream\nabcd",
-  );
+  const base = { method: "post", path: "/v1/doc-ai/stream", timestampSec: "1735000000", bodySha256Hex: "abcd" };
+  assert.equal(docAiGatewaySigningPayload({ ...base, scheme: "ed25519" }), "POST\n/v1/doc-ai/stream\n1735000000\nabcd");
+  assert.equal(docAiGatewaySigningPayload({ ...base, scheme: "hmac" }), "1735000000\nPOST\n/v1/doc-ai/stream\nabcd");
   assert.ok(DOC_AI_TOOL_DEFINITIONS.some((t) => t.name === "page_patch_section"));
 });

@@ -11,8 +11,9 @@ import {
   type DocAiStatusResponse,
   type DocAiTurnEvent,
 } from "@xmatrix/protocol";
-import type { Hono } from "hono";
+import type { Context, Hono } from "hono";
 import type { ContentfulStatusCode } from "hono/utils/http-status";
+import type { AuthUser } from "./auth";
 import { createDocAiGateway, DocAiGatewayError, type DocAiGateway } from "./doc-ai-gateway";
 import { createDefaultDocAiLedger, DocAiLedgerError } from "./doc-ai-ledger";
 import { prepareDocAiTurn } from "./doc-ai-orchestrator";
@@ -55,6 +56,22 @@ function encodeSseEvent(event: DocAiTurnEvent): Uint8Array {
   return new TextEncoder().encode(`event: ${event.type}\ndata: ${JSON.stringify(event)}\n\n`);
 }
 
+async function authorizeDocAiMember(
+  c: Context<{ Bindings: Env }>,
+  resolveOwner: (env: Env, spaceId: string, actorUserId: string) => Promise<string | null>,
+): Promise<{ authUser: AuthUser; spaceId: string; ownerUserId: string } | Response> {
+  const authUser = await requireAuth(c.req.raw, c.env);
+  if (authUser.agentRun) {
+    return c.json({ error: "Built-in Document AI is for signed-in Space members", code: "human_required" }, 403, PRIVATE_NO_STORE);
+  }
+  const spaceId = c.req.param("spaceId")!;
+  const ownerUserId = await resolveOwner(c.env, spaceId, authUser.id);
+  if (!ownerUserId) {
+    return c.json({ error: "You do not have access to this Space", code: "forbidden" }, 403, PRIVATE_NO_STORE);
+  }
+  return { authUser, spaceId, ownerUserId };
+}
+
 export function registerDocAiRoutes(
   app: Hono<{ Bindings: Env }>,
   deps: DocAiRouteDependencies = {},
@@ -65,15 +82,8 @@ export function registerDocAiRoutes(
 
   app.get("/api/spaces/:spaceId/doc-ai/status", async (c) => {
     try {
-      const authUser = await requireAuth(c.req.raw, c.env);
-      if (authUser.agentRun) {
-        return c.json({ error: "Built-in Document AI is for signed-in Space members", code: "human_required" }, 403, PRIVATE_NO_STORE);
-      }
-      const spaceId = c.req.param("spaceId");
-      const ownerUserId = await resolveOwner(c.env, spaceId, authUser.id);
-      if (!ownerUserId) {
-        return c.json({ error: "You do not have access to this Space", code: "forbidden" }, 403, PRIVATE_NO_STORE);
-      }
+      const member = await authorizeDocAiMember(c, resolveOwner);
+      if (member instanceof Response) return member;
       const gateway = gatewayFactory(c.env);
       if (!gateway.enabled) {
         const disabled: DocAiStatusResponse = {
@@ -103,15 +113,9 @@ export function registerDocAiRoutes(
 
   app.post("/api/spaces/:spaceId/doc-ai/turns", async (c) => {
     try {
-      const authUser = await requireAuth(c.req.raw, c.env);
-      if (authUser.agentRun) {
-        return c.json({ error: "Built-in Document AI is for signed-in Space members", code: "human_required" }, 403, PRIVATE_NO_STORE);
-      }
-      const spaceId = c.req.param("spaceId");
-      const ownerUserId = await resolveOwner(c.env, spaceId, authUser.id);
-      if (!ownerUserId) {
-        return c.json({ error: "You do not have access to this Space", code: "forbidden" }, 403, PRIVATE_NO_STORE);
-      }
+      const member = await authorizeDocAiMember(c, resolveOwner);
+      if (member instanceof Response) return member;
+      const { authUser, spaceId, ownerUserId } = member;
       if (
         !(await admitRequest(c.env, "doc_ai", authUser.id, { spaceId }))
         || !(await admitRequest(c.env, "doc_ai", `space:${spaceId}`, { spaceId }))

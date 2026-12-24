@@ -8,6 +8,7 @@
  *   deployments can never execute unbilled AI inference.
  */
 import { spaceBilling } from "@xmatrix/billing";
+import { ControlError } from "@xmatrix/db";
 import type {
   DocAiCreditErrorCode,
   DocAiFinalizeInput,
@@ -17,15 +18,18 @@ import type {
   DocAiReserveResult,
 } from "@xmatrix/protocol";
 
-export class DocAiLedgerError extends Error {
+export class DocAiLedgerError extends ControlError {
+  readonly details?: Record<string, unknown>;
+
   constructor(
-    readonly code: DocAiCreditErrorCode | "ai_ledger_not_configured" | "invalid_ai_reservation",
-    readonly status: 400 | 402 | 409 | 503,
+    code: DocAiCreditErrorCode | "ai_ledger_not_configured" | "invalid_ai_reservation",
+    status: 400 | 402 | 409 | 503,
     message: string,
-    readonly details?: Record<string, unknown>,
+    details?: Record<string, unknown>,
   ) {
-    super(message);
+    super(code, status, message, status === 503);
     this.name = "DocAiLedgerError";
+    this.details = details;
   }
 }
 

@@ -238,65 +238,44 @@ test("prepareDocAiTurn executes multi-step tool loop, clamps credits, and finali
 
 test("prepareDocAiTurn refunds full reserve on pre-inference 4xx and retains on ambiguous 5xx", async () => {
   const outcomes = [];
-  const makeLedger = () => {
+  async function runFailureCase(id, err) {
     const base = createUnmeteredDocAiLedger();
-    return {
-      reserve: (input) => base.reserve(input),
-      async finalize(input) {
-        outcomes.push(input);
-        return base.finalize(input);
+    const prepared = await prepareDocAiTurn({
+      requestId: `req-${id}`,
+      commandId: `cmd-${id}`,
+      spaceId: "sp-1",
+      ownerUserId: "o-1",
+      actorUserId: "u-1",
+      request: { prompt: "Hi", tier: "auto", taskKind: "doc_chat", maxCredits: 25, history: [] },
+      gateway: {
+        enabled: true,
+        async capabilities() { return { tiers: ["auto"], selectModels: [], draining: false }; },
+        streamTurn: () => ({ [Symbol.asyncIterator]: () => ({ next: () => Promise.reject(err) }) }),
       },
-    };
-  };
+      ledger: {
+        reserve: (input) => base.reserve(input),
+        async finalize(input) {
+          outcomes.push(input);
+          return base.finalize(input);
+        },
+      },
+      executeTool: async () => ({ ok: true, summary: "", content: "{}" }),
+    });
+    const evts = [];
+    for await (const evt of prepared.stream()) evts.push(evt);
+    return evts.at(-1);
+  }
 
-  const refundablePrepared = await prepareDocAiTurn({
-    requestId: "req-4xx",
-    commandId: "cmd-4xx",
-    spaceId: "sp-1",
-    ownerUserId: "o-1",
-    actorUserId: "u-1",
-    request: { prompt: "Hi", tier: "auto", taskKind: "doc_chat", maxCredits: 25, history: [] },
-    gateway: {
-      enabled: true,
-      async capabilities() { return { tiers: ["auto"], selectModels: [], draining: false }; },
-      streamTurn() {
-        const err = new DocAiGatewayError("bad_request", "Rejected before inference", false, true, 400);
-        return { [Symbol.asyncIterator]: () => ({ next: () => Promise.reject(err) }) };
-      },
-    },
-    ledger: makeLedger(),
-    executeTool: async () => ({ ok: true, summary: "", content: "{}" }),
-  });
-  const evts4xx = [];
-  for await (const evt of refundablePrepared.stream()) evts4xx.push(evt);
-  assert.equal(evts4xx.at(-1).type, "error");
-  assert.equal(evts4xx.at(-1).settledCredits, 0);
-  assert.equal(evts4xx.at(-1).refundedCredits, 25);
+  const last4xx = await runFailureCase("4xx", new DocAiGatewayError("bad_request", "Rejected before inference", false, true, 400));
+  assert.equal(last4xx.type, "error");
+  assert.equal(last4xx.settledCredits, 0);
+  assert.equal(last4xx.refundedCredits, 25);
   assert.equal(outcomes[0].outcome, "failed_refundable");
 
-  const ambiguousPrepared = await prepareDocAiTurn({
-    requestId: "req-5xx",
-    commandId: "cmd-5xx",
-    spaceId: "sp-1",
-    ownerUserId: "o-1",
-    actorUserId: "u-1",
-    request: { prompt: "Hi", tier: "auto", taskKind: "doc_chat", maxCredits: 25, history: [] },
-    gateway: {
-      enabled: true,
-      async capabilities() { return { tiers: ["auto"], selectModels: [], draining: false }; },
-      streamTurn() {
-        const err = new DocAiGatewayError("upstream_timeout", "Timed out mid-flight", true, false, 504);
-        return { [Symbol.asyncIterator]: () => ({ next: () => Promise.reject(err) }) };
-      },
-    },
-    ledger: makeLedger(),
-    executeTool: async () => ({ ok: true, summary: "", content: "{}" }),
-  });
-  const evts5xx = [];
-  for await (const evt of ambiguousPrepared.stream()) evts5xx.push(evt);
-  assert.equal(evts5xx.at(-1).type, "error");
-  assert.equal(evts5xx.at(-1).settledCredits, 25);
-  assert.equal(evts5xx.at(-1).refundedCredits, 0);
+  const last5xx = await runFailureCase("5xx", new DocAiGatewayError("upstream_timeout", "Timed out mid-flight", true, false, 504));
+  assert.equal(last5xx.type, "error");
+  assert.equal(last5xx.settledCredits, 25);
+  assert.equal(last5xx.refundedCredits, 0);
   assert.equal(outcomes[1].outcome, "aborted_ambiguous");
 });
 
@@ -307,6 +286,14 @@ test("registerDocAiRoutes surfaces structured 402 before opening SSE and 503 whe
     XMATRIX_MOCK_AUTH_EMAIL: "u1@example.test",
     XMATRIX_MOCK_AUTH_NAME: "User One",
   };
+  const postTurn = (app) => app.fetch(
+    new Request("https://hub.example.test/api/spaces/sp-1/doc-ai/turns", {
+      method: "POST",
+      headers: { authorization: "Bearer mock-secret", "content-type": "application/json" },
+      body: JSON.stringify({ prompt: "Summarize" }),
+    }),
+    mockEnv,
+  );
 
   // Disabled deployment returns enabled: false and 503 on turns.
   const appDisabled = new Hono();
@@ -324,14 +311,7 @@ test("registerDocAiRoutes surfaces structured 402 before opening SSE and 503 whe
   assert.equal(statusRes.status, 200);
   assert.equal((await statusRes.json()).enabled, false);
 
-  const disabledTurnRes = await appDisabled.fetch(
-    new Request("https://hub.example.test/api/spaces/sp-1/doc-ai/turns", {
-      method: "POST",
-      headers: { authorization: "Bearer mock-secret", "content-type": "application/json" },
-      body: JSON.stringify({ prompt: "Summarize" }),
-    }),
-    mockEnv,
-  );
+  const disabledTurnRes = await postTurn(appDisabled);
   assert.equal(disabledTurnRes.status, 503);
   assert.equal((await disabledTurnRes.json()).code, "doc_ai_not_configured");
 
@@ -357,14 +337,7 @@ test("registerDocAiRoutes surfaces structured 402 before opening SSE and 503 whe
     }),
     resolveSpaceOwner: async () => "owner-1",
   });
-  const exhaustedRes = await appExhausted.fetch(
-    new Request("https://hub.example.test/api/spaces/sp-1/doc-ai/turns", {
-      method: "POST",
-      headers: { authorization: "Bearer mock-secret", "content-type": "application/json" },
-      body: JSON.stringify({ prompt: "Summarize" }),
-    }),
-    mockEnv,
-  );
+  const exhaustedRes = await postTurn(appExhausted);
   assert.equal(exhaustedRes.status, 402);
   assert.equal((await exhaustedRes.json()).code, "ai_trial_exhausted");
   assert.equal(gatewayCalled, false);
