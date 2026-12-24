@@ -32,7 +32,7 @@ import { isTimelineItemSuppressedByLiveInsert, splitLiveTailRows } from "./docum
 import { collectInlineCommentThreads, isHostedCommentItem } from "./reduction-request";
 import { applyAutoFoldToTimelineRows, collectPrReviewStates } from "./timeline-auto-fold";
 import { assignStableTimelineRowKeys, expandPageEditsScope } from "./timeline-view-model";
-import { turnFailuresContinuedByLaterSpeech } from "./turn-failure";
+import { turnFailureHandoffSuccessorReplies, turnFailuresContinuedByLaterSpeech } from "./turn-failure";
 import { isOpaqueWorkingActorId } from "./working-cursor-state";
 import { pemMayStartCommand } from "#mbt/page_editor_models";
 import type { TimelineItem } from "./workspace-shell-message-model";
@@ -78,6 +78,7 @@ export interface PrecomputedTimelineBase {
   readonly inlineComments: ReturnType<typeof collectInlineCommentThreads<TimelineItem>>;
   readonly messageById: Map<string, TimelineItem>;
   readonly continuedTurnFailures: ReadonlySet<string>;
+  readonly handoffSuccessorReplies: ReadonlyMap<string, string>;
   readonly visibleTimeline: readonly TimelineItem[];
   readonly loadedMessageIds: ReadonlySet<string>;
   readonly blockAliases: ReadonlyMap<string, string>;
@@ -147,6 +148,7 @@ export function getPrecomputedTimelineBase(timeline: readonly TimelineItem[]): P
     }
   }
   const continuedTurnFailures = turnFailuresContinuedByLaterSpeech(timeline);
+  const handoffSuccessorReplies = turnFailureHandoffSuccessorReplies(timeline);
   const { visibleTimeline, loadedMessageIds, blockAliases, commentTargetsByBlockId } = filterTimelineForAttention({
     timeline: timeline as TimelineItem[],
     hostedThreads: inlineComments.threadById.values(),
@@ -221,6 +223,7 @@ export function getPrecomputedTimelineBase(timeline: readonly TimelineItem[]): P
     inlineComments,
     messageById,
     continuedTurnFailures,
+    handoffSuccessorReplies,
     visibleTimeline,
     loadedMessageIds,
     blockAliases,

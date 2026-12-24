@@ -46,7 +46,8 @@ function handoffFixture({ targets, stop, dispatch, precheck, harness, site = { r
 test("launchHandoffSuccessor coordinates P2P stop, retries, context/package forwarding, site upgrades, and quota prechecks", async () => {
   // 1. Happy path P2P handoff without pushing GitHub branch.
   const f1 = handoffFixture({ harness: "claude" });
-  assert.deepEqual(await launchHandoffSuccessor({}, f1.input, f1.dependencies), { agentName: "claude" });
+  f1.input.recoverySourceMessageId = "turn-fail-1";
+  assert.deepEqual(await launchHandoffSuccessor({}, f1.input, f1.dependencies), { agentName: "claude", instanceId: "instance-2", runId: "run-2" });
   assert.deepEqual(f1.calls.map((c) => c[0]), ["precheck", "intervention", "list", "stop", "dispatch"]);
   const stop1 = f1.calls.find((c) => c[0] === "stop");
   assert.equal(stop1[2], "handoff-stop:run-1");
@@ -54,6 +55,7 @@ test("launchHandoffSuccessor coordinates P2P stop, retries, context/package forw
   const disp1 = f1.calls.find((c) => c[0] === "dispatch")[1];
   assert.deepEqual(disp1.tags, { repo: "acme/app", harness: "claude" });
   assert.equal(disp1.excludeSourceInstanceId, "instance-1");
+  assert.equal(disp1.runMetadata.usageLimitFailureMessageId, "turn-fail-1");
   assert.match(disp1.body, /xmatrix repo checkout acme\/app.*finish the review/su);
   assert.doesNotMatch(disp1.body, /xmatrix\/handoff\/|git fetch origin/u);
 
@@ -166,7 +168,7 @@ test("launchHandoffSuccessor coordinates P2P stop, retries, context/package forw
   fDeclOk.input.sourceMessageId = "xmatrix-summon:birthplace-2";
   fDeclOk.input.usageLimitHandoff = true;
   fDeclOk.input.recoverySourceMessageId = "turn-failure:notice-2";
-  assert.deepEqual(await launchHandoffSuccessor({}, fDeclOk.input, fDeclOk.dependencies), { agentName: "claude" });
+  assert.deepEqual(await launchHandoffSuccessor({}, fDeclOk.input, fDeclOk.dependencies), { agentName: "claude", instanceId: "instance-2", runId: "run-2" });
   assert.equal(fDeclOk.calls.find((c) => c[0] === "dispatch")[1].presentationMessageId, "xmatrix-summon:birthplace-2");
 });
 

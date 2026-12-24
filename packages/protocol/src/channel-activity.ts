@@ -25,7 +25,7 @@ import {
   CONNECTOR_RECEIPT_FIXES_KEY,
   connectorReceiptFixesOf,
 } from "./connector-receipt.js";
-import type { CommandResult } from "./command-result.js";
+import type { CommandResult, CommandResultProblemHandoff } from "./command-result.js";
 import { parseNornRequestResolution } from "./norn-request-card.js";
 import { encodeMbtSentinelJson, unshieldLoneSurrogatesInValue } from "./plain-record.js";
 
@@ -215,9 +215,73 @@ export function commandResultOf(annotations: unknown): CommandResult | undefined
     : undefined;
 }
 
+function boundedHandoffString(value: unknown, max: number): string | undefined {
+  if (typeof value !== "string") return undefined;
+  const trimmed = value.trim();
+  return trimmed.length > 0 && trimmed.length <= max ? trimmed : undefined;
+}
+
+function normalizeProblemHandoff(raw: unknown): CommandResultProblemHandoff | undefined {
+  if (!raw || typeof raw !== "object" || Array.isArray(raw)) return undefined;
+  const rec = raw as Record<string, unknown>;
+  const status = rec.status;
+  if (status !== "handing_off" && status !== "handed_off" && status !== "failed") return undefined;
+  const at = boundedHandoffString(rec.at, 80);
+  if (!at) return undefined;
+  const mode = rec.mode === "auto" || rec.mode === "manual" ? rec.mode : undefined;
+  const source = boundedHandoffString(rec.source, 160);
+  const successorName = boundedHandoffString(rec.successorName, 160);
+  const successorHarness = boundedHandoffString(rec.successorHarness, 80);
+  const successorInstanceId = boundedHandoffString(rec.successorInstanceId, 200);
+  const successorMachine = boundedHandoffString(rec.successorMachine, 160);
+  const reasonCode = boundedHandoffString(rec.reasonCode, 120);
+  return {
+    status,
+    ...(mode ? { mode } : {}),
+    ...(source ? { source } : {}),
+    ...(successorName ? { successorName } : {}),
+    ...(successorHarness ? { successorHarness } : {}),
+    ...(successorInstanceId ? { successorInstanceId } : {}),
+    ...(successorMachine ? { successorMachine } : {}),
+    ...(reasonCode ? { reasonCode } : {}),
+    at,
+  };
+}
+
+function mergeProblemHandoff(
+  held: CommandResultProblemHandoff | undefined,
+  incoming: CommandResultProblemHandoff | undefined,
+): CommandResultProblemHandoff | undefined {
+  if (!held) return incoming;
+  if (!incoming) return held;
+  if (held.status === "handed_off" && incoming.status === "handing_off") return held;
+  if (incoming.status === "handed_off" && held.status !== "handed_off") return incoming;
+  const heldAt = Date.parse(held.at);
+  const incAt = Date.parse(incoming.at);
+  if (Number.isFinite(heldAt) && Number.isFinite(incAt)) {
+    return incAt >= heldAt ? incoming : held;
+  }
+  return incoming;
+}
+
+function withMergedProblemHandoff(
+  merged: CommandResult,
+  heldHandoff: CommandResultProblemHandoff | undefined,
+  incomingHandoff: CommandResultProblemHandoff | undefined,
+): CommandResult {
+  const handoff = mergeProblemHandoff(heldHandoff, incomingHandoff);
+  if (!handoff || !merged.problem) return merged;
+  return { ...merged, problem: { ...merged.problem, handoff } };
+}
+
 export function mergeCommandResults(held: CommandResult | undefined, incoming: CommandResult): CommandResult {
-  return unshieldLoneSurrogatesInValue(
+  const merged = unshieldLoneSurrogatesInValue(
     JSON.parse(activityMergeCommandResultsJson(encodeMbtSentinelJson(held), encodeMbtSentinelJson(incoming))) as CommandResult,
+  );
+  return withMergedProblemHandoff(
+    merged,
+    normalizeProblemHandoff(held?.problem?.handoff),
+    normalizeProblemHandoff(incoming?.problem?.handoff),
   );
 }
 
@@ -233,7 +297,7 @@ export function mergeCommandResult(result: CommandResult | undefined, annotation
   const nornResolution = note ? parseNornRequestResolution(note.nornResolution) : undefined;
   const singleFixes = rec?.connectorReceipt !== undefined ? receiptFixesForRaw(rec.connectorReceipt) : undefined;
   const listFixes = Array.isArray(rec?.connectorReceipts) ? rec.connectorReceipts.map(receiptFixesForRaw) : undefined;
-  return unshieldLoneSurrogatesInValue(
+  const merged = unshieldLoneSurrogatesInValue(
     JSON.parse(
       activityMergeCommandResultJson(
         encodeMbtSentinelJson(result),
@@ -244,6 +308,14 @@ export function mergeCommandResult(result: CommandResult | undefined, annotation
         listFixes !== undefined ? encodeMbtSentinelJson(listFixes) : undefined,
       ),
     ) as CommandResult,
+  );
+  const incomingProblem = rec?.problem && typeof rec.problem === "object" && !Array.isArray(rec.problem)
+    ? rec.problem as Record<string, unknown>
+    : undefined;
+  return withMergedProblemHandoff(
+    merged,
+    normalizeProblemHandoff(result?.problem?.handoff),
+    normalizeProblemHandoff(incomingProblem?.handoff),
   );
 }
 

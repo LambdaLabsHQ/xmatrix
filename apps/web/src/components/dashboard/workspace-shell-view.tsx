@@ -2153,14 +2153,6 @@ export function WorkspaceShellView({ model }: { model: WorkspaceShellModel }) {
     });
   });
   const spaceRegistrations = registrationCatalog.data?.registrations;
-  const liveWorkControls = useMemo<LiveWorkControls>(
-    () => ({
-      stop: stopLiveWorkInstance,
-      stopping: stoppingAgentInstanceIds,
-      openTrace: openLiveWorkTrace,
-      registrations: spaceRegistrations,
-    }),
-    [stopLiveWorkInstance, stoppingAgentInstanceIds, openLiveWorkTrace, spaceRegistrations]);
   const rebornDockInstance = useStableCallback((...args: Parameters<typeof rebornAgentInstance>) =>
     void rebornAgentInstance(...args));
   const interruptDockInstance = useStableCallback((target: string, instanceId?: string, ordinal?: number) =>
@@ -2214,6 +2206,15 @@ export function WorkspaceShellView({ model }: { model: WorkspaceShellModel }) {
       },
     );
   });
+  const liveWorkControls = useMemo<LiveWorkControls>(
+    () => ({
+      stop: stopLiveWorkInstance,
+      stopping: stoppingAgentInstanceIds,
+      openTrace: openLiveWorkTrace,
+      handoff: handoffCursorInstance,
+      registrations: spaceRegistrations,
+    }),
+    [stopLiveWorkInstance, stoppingAgentInstanceIds, openLiveWorkTrace, handoffCursorInstance, spaceRegistrations]);
   const [tailDraftState, setTailDraftState] = useState<{
     readonly channelId: string;
     readonly initialDirty: boolean;

@@ -10,7 +10,7 @@ import {
   renderLaunchContext,
   renderLinkedPages,
 } from "../src/agent-launch-context.ts";
-import { recordRepeatedAgentProblem, updateAgentProblem } from "../src/agent-problem-notice.ts";
+import { recordProblemHandoffForInstance, recordRepeatedAgentProblem, updateAgentProblem } from "../src/agent-problem-notice.ts";
 import { signedOutTurn } from "../src/agent-signed-out-turn.ts";
 import { machineRunFailureNoticeCommand, signedOutStartNoticeCommand } from "../src/machine-run-failure-notice.ts";
 import { appendNoticeWithReplyFallback, stalledTurnNotice } from "../src/runtime-transport/agent-stalled-turn-notice.ts";
@@ -122,6 +122,46 @@ test("repeated problem notices, turn-failure notices, signed-out turns, and stal
   assert.deepEqual([await pf.attach("a".repeat(64)), await pf.attach("b".repeat(64))], [true, false]);
   assert.deepEqual(mergeCommandResults(pf.pushes.at(-1), pf.pushes[0]), pf.anchor.commandResult);
   assert.equal(await pf.repeat(turnCmd("four", { detail: "Different" })), false);
+
+  // Problem handoff transitions: handing_off -> idempotent -> handed_off, non-regressing, and manual instance lookup.
+  const usageCmd = agentTurnFailureAppendCommand({
+    ...fBase,
+    detail: "Individual quota reached",
+    reason: "usage_limited",
+    resetsAt: "2026-12-27T00:00:00Z",
+    noticeId: "quota-1",
+  }).payload;
+  const hf = mkProbFixture(usageCmd);
+  const hSrc = { channelId: "channel", messageId: usageCmd.messageId };
+  const handing = { status: "handing_off", mode: "auto", source: "@antigravity:1", at: "2026-12-24T16:00:00Z" };
+  const handed = {
+    status: "handed_off",
+    mode: "auto",
+    source: "@antigravity:1",
+    successorName: "Codex",
+    successorHarness: "codex",
+    successorInstanceId: "channel:2",
+    successorMachine: "Workstation",
+    at: "2026-12-24T16:00:04Z",
+  };
+  assert.equal(await updateAgentProblem({}, hSrc, { handoff: handing }, hf.deps), true);
+  assert.equal(await updateAgentProblem({}, hSrc, { handoff: handing }, hf.deps), true);
+  assert.equal(hf.pushes.length, 1);
+  assert.equal(await updateAgentProblem({}, hSrc, { handoff: handed }, hf.deps), true);
+  assert.equal(hf.anchor.commandResult.problem.handoff.successorName, "Codex");
+  // Stale handing_off never downgrades handed_off.
+  assert.equal(await updateAgentProblem({}, hSrc, { handoff: handing }, hf.deps), true);
+  assert.equal(hf.anchor.commandResult.problem.handoff.status, "handed_off");
+  // Manual handoff via recordProblemHandoffForInstance updates open usage_limited card in place.
+  const hfManual = mkProbFixture(usageCmd);
+  assert.equal(await recordProblemHandoffForInstance({}, {
+    channelId: "channel",
+    actorUserId: "owner",
+    sourceInstanceId: "instance-1",
+    handoff: { ...handed, mode: "manual" },
+  }, hfManual.deps), true);
+  assert.equal(hfManual.anchor.commandResult.problem.handoff.mode, "manual");
+  assert.equal(hfManual.anchor.commandResult.problem.handoff.successorInstanceId, "channel:2");
 
   const startCmd = (runId) => machineRunFailureNoticeCommand({ ...fBase, runId, detail: "wrapper_startup_failed" });
   const mf = mkProbFixture(await startCmd("instance-1#1"));

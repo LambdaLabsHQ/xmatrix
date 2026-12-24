@@ -114,7 +114,13 @@ export function handoffSuccessorPrompt(input: { channelId: string; sourceAddress
  * Only the source's own registration is excluded.
  */
 export async function launchHandoffSuccessor(env: Env, input: HandoffSuccessor,
-  dependencies: Dependencies = {}): Promise<{ agentName: string }> {
+  dependencies: Dependencies = {}): Promise<{
+  agentName: string;
+  instanceId?: string;
+  runId?: string;
+  harness?: string;
+  machineName?: string;
+}> {
   const { repository, directory } = input;
   const hasSourceSite = Boolean(repository || directory);
   // A handoff transfers an existing repository or registered directory intact;
@@ -171,8 +177,11 @@ export async function launchHandoffSuccessor(env: Env, input: HandoffSuccessor,
     // The pick is a registration launch, not a continuation. Drawing it on the
     // handoff message is what lets `@auto` show the parameters Jev chose.
     presentationMessageId: input.sourceMessageId,
-    runMetadata: { handoffSourceInstanceId: input.sourceInstanceId,
-      ...(input.sourceMention ? { sourceMention: input.sourceMention } : {}) },
+    runMetadata: {
+      handoffSourceInstanceId: input.sourceInstanceId,
+      ...(input.recoverySourceMessageId ? { usageLimitFailureMessageId: input.recoverySourceMessageId } : {}),
+      ...(input.sourceMention ? { sourceMention: input.sourceMention } : {}),
+    },
   }).catch(async (error: unknown) => {
     const code = error && typeof error === "object" && "code" in error ? error.code : undefined;
     if (!input.harness && USAGE_LIMIT_RECOVERY_REFUSAL_CODES.has(String(code))) {
@@ -182,7 +191,13 @@ export async function launchHandoffSuccessor(env: Env, input: HandoffSuccessor,
     }
     throw error;
   });
-  return { agentName: launched.agentName };
+  return {
+    agentName: launched.agentName,
+    ...(launched.instanceId ? { instanceId: launched.instanceId } : {}),
+    ...(launched.runId ? { runId: launched.runId } : {}),
+    ...(launched.harness ? { harness: launched.harness } : {}),
+    ...(launched.machineName ? { machineName: launched.machineName } : {}),
+  };
 }
 
 /** Codes for which an automatic `@auto` handoff with no successor offers quota recovery on the source. */
