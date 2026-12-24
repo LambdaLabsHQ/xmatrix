@@ -41,7 +41,7 @@ function singleReadEnforcingDatabase(handler) {
 
 test("PostgresPublicEngagementRepository.read executes strictly one query under single_read", async () => {
   const db = singleReadEnforcingDatabase((query) => {
-    assert.equal(query.name, "public_engagement_read_v1");
+    assert.equal(query.name, "public_engagement_read_v2");
     return [{
       reactions_json: [{ reaction: "helpful", cnt: 3 }, { reaction: "insightful", cnt: 2 }],
       viewer_reactions_json: ["helpful"],
