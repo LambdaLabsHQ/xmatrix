@@ -21,6 +21,12 @@ import path from "node:path";
 import process from "node:process";
 import { fileURLToPath } from "node:url";
 import ts from "typescript";
+import {
+  isStaticCacheReadOnly,
+  openStaticFileCache,
+  resolveStaticCacheDir,
+  sha256Text,
+} from "./static-file-cache.mjs";
 
 const defaultRootDir = path.resolve(path.dirname(fileURLToPath(import.meta.url)), "..");
 
@@ -178,7 +184,10 @@ function extractAllSpecifiersFast(sourceText) {
   return importedFiles.map((entry) => ({ specifier: entry.fileName, isTypeOnly: false }));
 }
 
-export function checkModuleBoundaries(rootDir = defaultRootDir) {
+export function checkModuleBoundaries(rootDir = defaultRootDir, {
+  cacheDir = resolveStaticCacheDir(),
+  readOnly = isStaticCacheReadOnly(),
+} = {}) {
   const roots = ["packages", "apps"];
   const files = [];
   for (const top of roots) {
@@ -190,16 +199,33 @@ export function checkModuleBoundaries(rootDir = defaultRootDir) {
     }
   }
 
+  const cache = openStaticFileCache({
+    scriptPath: fileURLToPath(import.meta.url),
+    name: "module-boundaries",
+    cacheDir,
+    readOnly,
+    extraParts: [ts.version],
+  });
   const violations = [];
   const graph = new Map();
 
   for (const { full, rel } of files) {
     const text = fs.readFileSync(full, "utf8");
     const checkCycles = rel.startsWith("packages/core-mbt/src/") || rel.startsWith("packages/protocol/src/");
+    const digest = cache.enabled ? sha256Text(text) : null;
+    const hit = digest ? cache.cached.get(rel) : null;
     // `isTypeOnly` is only needed for runtime cycle exclusion in core-mbt and
     // protocol. All other layers check boundary rules and src/ reach-ins on
     // every import/re-export/dynamic import/require via fast `ts.preProcessFile`.
-    const imports = checkCycles ? extractImports(text, rel) : extractAllSpecifiersFast(text);
+    let imports;
+    if (hit && hit.sha256 === digest && hit.checkCycles === checkCycles && Array.isArray(hit.imports)) {
+      imports = hit.imports;
+    } else {
+      imports = checkCycles ? extractImports(text, rel) : extractAllSpecifiersFast(text);
+    }
+    if (digest) {
+      cache.nextEntries.set(rel, { sha256: digest, checkCycles, imports });
+    }
     const owner = packageOwnerOf(rel);
     const runtimeEdges = [];
 
@@ -273,6 +299,8 @@ export function checkModuleBoundaries(rootDir = defaultRootDir) {
   for (const node of [...graph.keys()].sort()) {
     if ((state.get(node) ?? 0) === 0) dfs(node);
   }
+
+  if (violations.length === 0) cache.save();
 
   return { filesChecked: files.length, violations };
 }
