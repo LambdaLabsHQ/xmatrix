@@ -238,16 +238,16 @@ export function createProductionRelayRuntimeProductPortFactory(
         ...(record ? [{ type: "instance_records" as const, records: [record] }] : []),
         ...(activity ? [{ type: "instance_activity" as const, activities: [activity] }] : []),
       ];
-      const cachedRecord = reason === "update" ? instanceRecords.get(instanceId) : undefined;
-      const known = reason === "update" && cachedRecord ? await audiences.audience(instanceId) : undefined;
+      const known = reason === "update" ? await audiences.audience(instanceId) : undefined;
       if (reason === "disconnect") await audiences.forget(instanceId);
-      if (known && known.channelId === session.run.channelId && Date.now() - known.readAt < PRESENCE_AUDIENCE_TTL_MS && cachedRecord) {
+      if (known && known.channelId === session.run.channelId && Date.now() - known.readAt < PRESENCE_AUDIENCE_TTL_MS) {
         const viewers = await readViewers(session.run.channelId).catch((e: unknown) => {
           console.warn("Agent presence viewers could not be read", { errorCode: e instanceof Error ? e.name : "unknown" }); return [] as readonly string[];
         });
         const { quota: accountQuota, read } = await audienceQuota(instanceId, known, session);
         if (read && known.registration) publishQuota(ownerUserId, known.registration, accountQuota, deliver);
         const card = humanEnhancedPresenceFrame(session, status, offlineReason, accountQuota);
+        const cachedRecord = instanceRecords.get(instanceId) ?? (known.record ? instanceRecords.remember(known.record) : undefined);
         const facts = factsOf(cachedRecord);
         const fastPlan = JSON.parse(planFastPresenceRecipientsJson(ownerUserId, viewers)) as { userIds: string[]; recipients: ChannelAgentPresenceRecipient[] };
         for (const userId of fastPlan.userIds) {
@@ -256,7 +256,7 @@ export function createProductionRelayRuntimeProductPortFactory(
         }
         scheduleAgentPresenceAcrossCells({
           env, scheduleBackground: options.scheduleBackground, runtimeSelf: options.runtimeSelf, channelId: session.run.channelId,
-          reason, card: card.agent, recipients: fastPlan.recipients, records: [cachedRecord], ...(activity ? { activities: [activity] } : {}),
+          reason, card: card.agent, recipients: fastPlan.recipients, ...(cachedRecord ? { records: [cachedRecord] } : {}), ...(activity ? { activities: [activity] } : {}),
         });
         return;
       }
@@ -317,6 +317,7 @@ export function createProductionRelayRuntimeProductPortFactory(
         await audiences.remember(instanceId, {
           channelId: session.run.channelId, spaceId: payload.channel.spaceId, readAt: Date.now(),
           ...(registration ? { registration } : {}), quotaCheckedThrough: reportedQuotaAt(session),
+          ...(record ? { record } : {}),
         });
       }
       const channel = channelForSharedPresenceFanout(payload.channel);

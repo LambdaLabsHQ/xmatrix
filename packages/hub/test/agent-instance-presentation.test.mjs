@@ -522,12 +522,12 @@ test("machine-offline projection, daemon reachability edges, and edge heartbeat 
   assert.equal(machine.shouldPersistMachineDaemonOfflineAfterEvict(machine.MACHINE_DAEMON_ROUTE_CLOSE.silentHeartbeat, 0), true);
 });
 
-test("onAgentPresenceChange update bypasses warm DO audience fast path when in-memory InstanceRecordCache is cold", async () => {
+test("onAgentPresenceChange update rehydrates InstanceRecord from DO storage after hibernation with zero DB reads", async () => {
   const stored = new Map();
   const storage = {
     get: async (k) => stored.get(k),
-    put: async (k, v) => { stored.set(k, v); },
-    delete: async (k) => stored.delete(k),
+    put: async (k, v) => { stored.set(k, structuredClone(v)); },
+    delete: async (k) => { for (const key of [k].flat()) stored.delete(key); },
     list: async () => new Map(stored),
   };
   const now = new Date().toISOString();
@@ -548,11 +548,8 @@ test("onAgentPresenceChange update bypasses warm DO audience fast path when in-m
     run: { instanceId, runId: "ch-1:1#1", channelId: "ch-1", channelInstanceId: "1", machineId: "machine-1", hostId: "host-1", instanceStatus: "busy", connectionVersion: 2, presenceSequence: 1 },
     connectedAt: now, lastSeenAt: now,
   };
-  // Pre-seed persistent DO audience cache (simulating post-hibernation cold in-memory InstanceRecordCache).
-  stored.set(`presence-audience:${instanceId}`, { channelId: "ch-1", spaceId: "space-1", readAt: Date.now(), registration: record.registration, quotaCheckedThrough: 0 });
   let reads = 0;
-  const delivered = [];
-  const factory = createProductionRelayRuntimeProductPortFactory({}, {
+  const makeFactory = () => createProductionRelayRuntimeProductPortFactory({}, {
     storage,
     readChannel: async () => { reads += 1; return { channel: catChan, openChannelHumanMemberIdsBySpace: { "space-1": ["user:owner-1", "user:viewer-2"] } }; },
     readViewers: async () => ["owner-1", "viewer-2"],
@@ -561,19 +558,20 @@ test("onAgentPresenceChange update bypasses warm DO audience fast path when in-m
     analytics: { writeDataPoint() {} },
     readHistory: async () => { throw Error("unexpected"); },
   });
-  const runUpdate = async () => {
-    delivered.length = 0;
+  const emit = async (factory, reason) => {
+    const delivered = [];
     await factory.onAgentPresenceChange({
-      reason: "update", session, status: "busy",
+      reason, session, status: "busy",
       deliver: (userId, frame) => { delivered.push({ userId, type: frame.type, records: frame.records }); return true; },
       deliverAgentPresence: () => true,
       deliverPresenceChannel: () => true,
     });
     return delivered.filter((d) => d.type === "instance_records").map((d) => [d.userId, d.records.map((r) => r.id)]);
   };
-  assert.deepEqual(await runUpdate(), [["owner-1", [instanceId]], ["viewer-2", [instanceId]]]);
-  assert.equal(reads, 1, "cold InstanceRecordCache must fall through to authoritative readChannel");
-  // Second update now hits the warm cache fast path without re-reading Postgres and still emits instance_records.
-  assert.deepEqual(await runUpdate(), [["owner-1", [instanceId]], ["viewer-2", [instanceId]]]);
-  assert.equal(reads, 1, "warm InstanceRecordCache uses fast path without extra DB read");
+  // Initial connect reads Postgres once and persists InstanceRecord inside DO PresenceAudience storage.
+  assert.deepEqual(await emit(makeFactory(), "connect"), [["owner-1", [instanceId]], ["viewer-2", [instanceId]]]);
+  assert.equal(reads, 1);
+  // Fresh factory (simulating post-hibernation cold in-memory InstanceRecordCache) restores InstanceRecord from DO storage without re-reading Postgres.
+  assert.deepEqual(await emit(makeFactory(), "update"), [["owner-1", [instanceId]], ["viewer-2", [instanceId]]]);
+  assert.equal(reads, 1, "post-hibernation update must rehydrate InstanceRecord from DO storage with zero extra DB reads");
 });
