@@ -1,5 +1,11 @@
 # Release Updates
 
+## Unreleased — Stop standby slots from orphaning pre-started harnesses
+
+Releasing a standby slot now closes the wrapper's stdin and waits briefly for its graceful harness shutdown before terminating the wrapper's process tree, including descendants that detached into a new session. Explicit app-server shutdown also sweeps descendants that created their own session. Previously a bare wrapper kill could leave pre-started Codex app-servers and OpenCode `serve --stdio` processes orphaned, consuming memory and Linux inotify instances until launches timed out.
+
+Ship beta CLI. Verify the standby release tests cover stdin EOF and detached descendants and that an idle slot leaves no child processes behind. No migration is needed. Recover with a CI-validated CLI revert.
+
 ## Unreleased — Strengthen public site internal linking, breadcrumbs, and localized doc anchors
 
 All 18 competitor comparison pages are now surfaced in the site-wide footer with comparison-intent anchors and balanced sibling cross-links, while `/alternatives` remains 404. Non-English user guide index pages and Chinese public reader pages now keep site navigation within the active locale, all 52 broken localized `#fragment` anchors across the homepage and `zh-tw`/`ja`/`ko`/`es` guides are fixed and guarded by contract tests, visible breadcrumbs matching `BreadcrumbList` JSON-LD are rendered across docs, alternatives, download, support, and legal pages, `/app`/`/login`/`/console` and dynamic release-notes redirect links carry `rel="nofollow"`, and `/sitemap.xml` includes `hreflang="x-default"`.
