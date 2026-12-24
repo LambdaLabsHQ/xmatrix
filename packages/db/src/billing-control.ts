@@ -354,6 +354,18 @@ export class PostgresBillingRepository {
     }
   }
 
+  private assertStripeManagedProvider(billingProvider: unknown, complimentaryMessage: string): void {
+    if (billingProvider === "apple") {
+      throw new BillingControlError("apple_managed_subscription", 409, "Manage this subscription in the App Store");
+    }
+    if (billingProvider === "google") {
+      throw new BillingControlError("google_play_managed_subscription", 409, "Manage this subscription in Google Play");
+    }
+    if (billingProvider === GRANT_PROVIDER) {
+      throw new BillingControlError("complimentary_subscription", 409, complimentaryMessage);
+    }
+  }
+
   async portalReference(input: { requestId: string; spaceId: string; actorUserId: string }) {
     const { requestId, spaceId, actorUserId } = ownerRequest(input);
     return this.spaces.transaction(requestId, "billing.portal-reference", spaceId, async (tx) => {
@@ -363,12 +375,10 @@ export class PostgresBillingRepository {
           FROM data.space_billing_subscriptions WHERE space_id = $1 LIMIT 1`,
         [spaceId],
         () => new BillingControlError("billing_subscription_not_found", 404, "This Space has no billing subscription"));
-      if (row.billing_provider === "apple") throw new BillingControlError(
-        "apple_managed_subscription", 409, "Manage this subscription in the App Store");
-      if (row.billing_provider === "google") throw new BillingControlError(
-        "google_play_managed_subscription", 409, "Manage this subscription in Google Play");
-      if (row.billing_provider === GRANT_PROVIDER) throw new BillingControlError(
-        "complimentary_subscription", 409, "This Space has complimentary Pro; it ends on its own and is never charged");
+      this.assertStripeManagedProvider(
+        row.billing_provider,
+        "This Space has complimentary Pro; it ends on its own and is never charged",
+      );
       return { customerId: row.provider_customer_id, subscriptionId: row.provider_subscription_id };
     });
   }
@@ -389,12 +399,10 @@ export class PostgresBillingRepository {
           FROM data.space_billing_subscriptions WHERE space_id = $1 LIMIT 1`,
         [spaceId],
         () => new BillingControlError("billing_subscription_not_found", 404, "This Space has no billing subscription"));
-      if (row.billing_provider === "apple") throw new BillingControlError(
-        "apple_managed_subscription", 409, "Manage this subscription in the App Store");
-      if (row.billing_provider === "google") throw new BillingControlError(
-        "google_play_managed_subscription", 409, "Manage this subscription in Google Play");
-      if (row.billing_provider === GRANT_PROVIDER) throw new BillingControlError(
-        "complimentary_subscription", 409, "Upgrade to a paid Pro subscription to adjust seats");
+      this.assertStripeManagedProvider(
+        row.billing_provider,
+        "Upgrade to a paid Pro subscription to adjust seats",
+      );
       if (row.status !== "active" && row.status !== "trialing") throw new BillingControlError(
         "billing_subscription_inactive", 409, "Resolve the subscription status before changing seats");
       const usedSeats = await billableSeatCount(tx, "billing_seat_update_used_v1", spaceId);
