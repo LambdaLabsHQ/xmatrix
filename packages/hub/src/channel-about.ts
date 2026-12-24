@@ -270,6 +270,56 @@ export async function nameDiscussionByFirstMessage(env: Env, input: {
   }
 }
 
+/**
+ * Live Flows create the conversation on the user's first typing pause, so the initial provisional
+ * title often captures only a partial prefix (for example "我们" or a typo before correction).
+ * While the channel is still automatically named and Channel About has not yet written an AI
+ * title/summary, keep that provisional title synchronized with edits to message #1.
+ */
+export async function syncAutomaticNameByFirstMessageEdit(env: Env, input: {
+  channelId: string;
+  messageId: string;
+  entityVersion?: number;
+  previousBody?: string;
+  body: string;
+  actorUserId: string;
+  spaceId?: string;
+}, dependencies: SpacesDependencies = {}): Promise<void> {
+  if (splitDiscussionHead(input.body) && !withoutDiscussionHeads(input.body)) return;
+  const nextName = automaticConversationName(input.body);
+  if (!nextName || nextName === "New conversation") return;
+  if (input.previousBody !== undefined && automaticConversationName(input.previousBody) === nextName) return;
+  const { channel } = await getChannel(env, {
+    channelId: input.channelId,
+    ...(input.spaceId ? { spaceId: input.spaceId } : {}),
+    principal: { kind: "user", id: input.actorUserId },
+    purpose: "first-message-edit-name",
+  }, dependencies);
+  const record = channel as { name?: unknown; metadata?: Record<string, unknown> };
+  const metadata = record.metadata;
+  if (metadata?.autoName !== true) return;
+  if (metadata.autoNameSettled === true || metadata.summarySource !== undefined) return;
+  if (typeof record.name === "string" && record.name === nextName) return;
+  const currentRevision = Number(metadata.metadataRevision ?? 0);
+  const versionKey = Number.isSafeInteger(input.entityVersion) && (input.entityVersion ?? 0) > 0
+    ? `${input.messageId}:v${input.entityVersion}`
+    : input.messageId;
+  try {
+    await configureChannel(env, {
+      commandId: await boundedMessageCommandId("first-message-name", versionKey),
+      actorUserId: input.actorUserId,
+      at: new Date().toISOString(),
+      channelId: input.channelId,
+      name: nextName,
+      automaticName: true,
+      ...(Number.isSafeInteger(currentRevision) && currentRevision >= 0 ? { expectedRevision: currentRevision } : {}),
+    }, dependencies);
+  } catch (error) {
+    if (error instanceof ControlError && (error.status === 409 || error.status === 403)) return;
+    throw error;
+  }
+}
+
 function historyContentRevision(history: Record<string, unknown>, fallback = 0): number {
   const authority = history.contentAuthority;
   if (authority && typeof authority === "object" && !Array.isArray(authority)) {
