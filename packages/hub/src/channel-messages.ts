@@ -27,6 +27,7 @@ import { recordCommandResult } from "./command-result";
 import type { AuthorityPrincipal } from "./product-message-command";
 import type { Env } from "./types";
 import { mayBlockPlacementsBeEnabled } from "./block-placements-flag";
+import { syncAutomaticNameByFirstMessageEdit } from "./channel-about";
 import { isSubstantiveChannelEdit } from "./channel-about-policy";
 import { scheduleChannelAbout } from "./channel-about-schedule";
 import { fanoutBlockUpdatedToNonHomeContainers } from "./block-placement-fanout";
@@ -343,6 +344,19 @@ export async function channelMessageCommand(
           }).then((rejected) => { if (rejected.length > 0) launchRejections.push(...rejected); }),
         );
       }
+      if (ctx.editedSequence === 1 && ctx.actorUserId && ctx.editedMessageId) {
+        postWakeTasks.push(syncAutomaticNameByFirstMessageEdit(env, {
+          channelId,
+          ...(typeof fanoutSpaceId === "string" && fanoutSpaceId ? { spaceId: fanoutSpaceId } : {}),
+          messageId: ctx.editedMessageId,
+          entityVersion: ctx.entityVersion,
+          previousBody: storedPrevBody,
+          body: ctx.editedBody,
+          actorUserId: ctx.actorUserId,
+        }).catch((error: unknown) => {
+          captureServerErrorDiagnostic("edit_message.first_message_name_sync", error, { channelId, messageId: ctx.editedMessageId });
+        }));
+      }
       if (isSubstantiveChannelEdit({ previousBody: storedPrevBody, nextBody: ctx.editedBody, sequence: ctx.editedSequence })) {
         postWakeTasks.push(scheduleChannelAbout(env, {
           channelId, ...(typeof fanoutSpaceId === "string" && fanoutSpaceId ? { spaceId: fanoutSpaceId } : {}),
@@ -473,6 +487,23 @@ export async function deliverDocumentPatchBatchSideEffects(
         }).then((rejected) => { if (rejected.length > 0) entry.launchRejections.push(...rejected); }),
       );
     }
+  }
+  const firstMessageEdit = actorUserId
+    ? edits.find(({ message }) => message.sequence === 1 && typeof message.messageId === "string" && typeof message.body === "string")
+    : undefined;
+  if (firstMessageEdit && actorUserId) {
+    const msg = firstMessageEdit.message;
+    postTasks.push(syncAutomaticNameByFirstMessageEdit(env, {
+      channelId,
+      ...(typeof fanoutSpaceId === "string" && fanoutSpaceId ? { spaceId: fanoutSpaceId } : {}),
+      messageId: msg.messageId as string,
+      ...(typeof msg.entityVersion === "number" ? { entityVersion: msg.entityVersion } : {}),
+      previousBody: firstMessageEdit.previousBody,
+      body: msg.body as string,
+      actorUserId,
+    }).catch((error: unknown) => {
+      captureServerErrorDiagnostic("document_patch.first_message_name_sync", error, { channelId, messageId: String(msg.messageId) });
+    }));
   }
   if (postPlan.substantivePatchEdit) {
     postTasks.push(scheduleChannelAbout(env, {
