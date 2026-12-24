@@ -498,7 +498,9 @@ export function buildOffscreenActivityItems(params: {
           actorId: update.actorId,
           name: resolved.name,
           face: resolved.face,
-          action: update.kind === "edited" ? "刚改了内容" : "刚发了消息",
+          action: locale === "en"
+            ? (update.kind === "edited" ? "Just edited" : "Just posted")
+            : (update.kind === "edited" ? "刚改了内容" : "刚发了消息"),
           blockId: update.blockId,
           color,
           waitingOnViewer: false,

@@ -439,3 +439,22 @@ test("projectMemoryCursorTrail projects only editing trails and live edits, dedu
   assert.equal(proj.activeLiveItems[0].pageTitle, "Live Plan");
   assert.equal(MAX_TRAIL_SLICES_PER_MESSAGE, 6);
 });
+
+test("buildOffscreenActivityItems localizes recent-update fallback action for en and zh", () => {
+  const recentUpdates = [
+    { actorKey: "agent:a1", actorKind: "agent", actorId: "a1", name: "claude:1", kind: "edited", direction: "above", blockId: "m1", anchorX: 120, updatedAt: 1000 },
+    { actorKey: "agent:a2", actorKind: "agent", actorId: "a2", name: "codex:1", kind: "posted", direction: "above", blockId: "m2", anchorX: 140, updatedAt: 900 },
+  ];
+  const buildFor = (locale) => buildOffscreenActivityItems({
+    records: [],
+    direction: "above",
+    resolveActor: (a) => ({ name: a.id, face: { kind: "agent", id: a.id, name: a.id } }),
+    actorColors: new Map(),
+    recentUpdates,
+    locale,
+  });
+  const enItems = buildFor("en");
+  assert.deepEqual(enItems.map((i) => i.action), ["Just edited", "Just posted"]);
+  assert.ok(enItems.every((i) => !/[\u4e00-\u9fff]/u.test(i.action)));
+  assert.deepEqual(buildFor("zh").map((i) => i.action), ["刚改了内容", "刚发了消息"]);
+});
