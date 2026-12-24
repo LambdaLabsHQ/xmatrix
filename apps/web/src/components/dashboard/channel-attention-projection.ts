@@ -176,15 +176,16 @@ function buildRemoteHumanDescriptor(params: {
   readonly workingCursorColors: ReadonlyMap<string, string>;
   readonly cursorDirectory: CursorDirectoryLike;
   readonly insideComment?: boolean;
+  readonly locale?: "en" | "zh";
 }): InlineRowCursorDescriptor {
-  const { record, viewerUserId, workingCursorColors, cursorDirectory, insideComment = false } = params;
+  const { record, viewerUserId, workingCursorColors, cursorDirectory, insideComment = false, locale = "zh" } = params;
   const actorKey = workingPresenceActorKey(record.actor);
   const label = resolveWorkingActorDisplayName(record, (r) => cursorDirectory.names.get(workingPresenceActorKey(r.actor)));
   const effective = insideComment && record.object?.trim() === "评论" ? { ...record, object: undefined } : record;
   return {
     actorKind: "user", actorId: record.actor.id, label,
     color: resolveWorkingCursorColor({ kind: "user", id: record.actor.id, name: label }, workingCursorColors),
-    verbText: formatWorkingCursorAction(effective, viewerUserId),
+    verbText: formatWorkingCursorAction(effective, viewerUserId, locale),
     showCaret: record.verb === "editing" || record.verb === "writing",
     face: cursorDirectory.faces.get(actorKey) ?? { kind: "user", id: record.actor.id, name: label },
     ...(record.charOffset !== undefined ? { charOffset: record.charOffset } : {}),
@@ -203,6 +204,31 @@ function extractWorkTraceMeta(trace: TimelineItem, sourceKind: string, rowIndex:
   };
 }
 
+function formatAgentVerbText(
+  active: boolean,
+  record: WorkingPresenceRecord,
+  viewerUserId: string | null | undefined,
+  isCommentThread: boolean,
+  locale: "en" | "zh",
+): string {
+  if (!active) return "";
+  if (locale === "en") {
+    const eff = isCommentThread && record.object?.trim() === "评论"
+      ? { ...record, object: undefined }
+      : record;
+    return formatWorkingCursorAction(eff, viewerUserId, "en");
+  }
+  return capAgentVerbText(
+    true,
+    record.verb,
+    record.object ?? "",
+    record.waitingOn?.kind ?? "",
+    record.waitingOn?.id ?? "",
+    viewerUserId ?? "",
+    isCommentThread,
+  );
+}
+
 export function projectChannelAttention(params: {
   readonly foldedRows: readonly TimelineItem[];
   readonly workingCursors: readonly WorkingPresenceRecord[];
@@ -217,11 +243,12 @@ export function projectChannelAttention(params: {
   readonly commentTargetsByBlockId?: ReadonlyMap<string, HostedCommentCursorTarget>;
   readonly loadedMessageIds?: ReadonlySet<string>;
   readonly evaluationTraces?: readonly BlockEvaluationTraceRecord[];
+  readonly locale?: "en" | "zh";
 }): ChannelAttentionProjection {
   const {
     foldedRows, workingCursors, onlineInstances, evictedAgentIds, rosterKnown, cursorDirectory,
     workingCursorColors, viewerUserId, hasOlderMessages = false, blockAliases, commentTargetsByBlockId,
-    loadedMessageIds, evaluationTraces = [],
+    loadedMessageIds, evaluationTraces = [], locale = "zh",
   } = params;
 
   const indexed = capIndexTimelineHosts(foldedRows.map((row, rowIndex) => {
@@ -392,13 +419,13 @@ export function projectChannelAttention(params: {
       const d = resolveAgentDisplay(p.instanceId, record, onlineById, cursorDirectory, workingCursorColors);
       return {
         instanceId: p.instanceId, ...(p.resolvedBlockId ? { blockId: p.resolvedBlockId } : {}), record, resting: p.resting,
-        descriptor: { actorKind: "agent", actorId: p.instanceId, color: d.color, label: d.label, verbText: fb.isRunning ? formatWorkingCursorAction(record, viewerUserId) : "", showCaret: p.showCaret, face: d.face, ...(fb.isRunning ? { liveInstanceId: p.instanceId } : {}) },
+        descriptor: { actorKind: "agent", actorId: p.instanceId, color: d.color, label: d.label, verbText: fb.isRunning ? formatWorkingCursorAction(record, viewerUserId, locale) : "", showCaret: p.showCaret, face: d.face, ...(fb.isRunning ? { liveInstanceId: p.instanceId } : {}) },
       };
     }
     const rawRec = workingCursors[p.cursorIndex!]!;
     const effRec = remapPresenceRecord(rawRec, Boolean(p.remapped), p.resolvedBlockId);
     const d = resolveAgentDisplay(p.instanceId, rawRec, onlineById, cursorDirectory, workingCursorColors);
-    const verbText = capAgentVerbText(!p.resting, rawRec.verb, rawRec.object ?? "", rawRec.waitingOn?.kind ?? "", rawRec.waitingOn?.id ?? "", viewerUserId ?? "", false);
+    const verbText = formatAgentVerbText(!p.resting, rawRec, viewerUserId, false, locale);
     return {
       instanceId: p.instanceId, ...(p.resolvedBlockId ? { blockId: p.resolvedBlockId } : {}), record: effRec, resting: p.resting,
       descriptor: {
@@ -423,7 +450,7 @@ export function projectChannelAttention(params: {
       instanceId: lp.instanceId, pageId: lp.pageId, blockId: lp.blockId, record: rec,
       descriptor: {
         actorKind: "agent", actorId: lp.instanceId, color: d.color, label: d.label, showCaret: true, face: d.face, liveInstanceId: lp.instanceId,
-        verbText: capAgentVerbText(true, rec.verb, rec.object ?? "", rec.waitingOn?.kind ?? "", rec.waitingOn?.id ?? "", viewerUserId ?? "", false),
+        verbText: formatAgentVerbText(true, rec, viewerUserId, false, locale),
         ...(rec.charOffset !== undefined ? { charOffset: rec.charOffset } : {}),
         ...(rec.charEnd !== undefined ? { charEnd: rec.charEnd } : {}),
       },
@@ -434,7 +461,7 @@ export function projectChannelAttention(params: {
     const placed: PlacedCommentCursor = cp.kind === "user"
       ? {
           actorKind: "user", actorId: rawRec.actor.id, threadId: cp.threadId, ...(cp.entryId ? { entryId: cp.entryId } : {}),
-          descriptor: buildRemoteHumanDescriptor({ record: rawRec, viewerUserId, workingCursorColors, cursorDirectory, insideComment: true }),
+          descriptor: buildRemoteHumanDescriptor({ record: rawRec, viewerUserId, workingCursorColors, cursorDirectory, insideComment: true, locale }),
           record: rawRec, resting: false,
         }
       : (() => {
@@ -446,7 +473,7 @@ export function projectChannelAttention(params: {
             record: eff, resting: cp.resting,
             descriptor: {
               actorKind: "agent" as const, actorId: cp.instanceId!, color: d.color, label: d.label, showCaret, face: d.face,
-              verbText: capAgentVerbText(!cp.resting, rawRec.verb, rawRec.object ?? "", rawRec.waitingOn?.kind ?? "", rawRec.waitingOn?.id ?? "", viewerUserId ?? "", true),
+              verbText: formatAgentVerbText(!cp.resting, rawRec, viewerUserId, true, locale),
               ...(showCaret && rawRec.verb !== "waiting" ? { liveInstanceId: cp.instanceId! } : {}),
               ...(!cp.remapped && rawRec.charOffset !== undefined ? { charOffset: rawRec.charOffset } : {}),
               ...(!cp.remapped && rawRec.charEnd !== undefined ? { charEnd: rawRec.charEnd } : {}),

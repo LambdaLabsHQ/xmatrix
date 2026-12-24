@@ -514,6 +514,7 @@ export function editorPlugins(input: {
   focusConversation: (conversationId: string) => void;
   cursorPresence: () => CursorPresence;
   cursorAppearance?: () => CursorAppearanceResolver | undefined;
+  cursorLocale?: () => "en" | "zh";
   readGitHubFile: () => ReadGitHubFile | undefined;
   references: () => PageReferenceTargets | undefined;
   uploadMedia: () => UploadPageMedia | undefined;
@@ -526,6 +527,7 @@ export function editorPlugins(input: {
     ...buildSharedYjsCursorPlugins(input.fragment, input.awareness, {
       cursorPresence: input.cursorPresence,
       cursorAppearance: input.cursorAppearance,
+      cursorLocale: input.cursorLocale,
       openCommentIds: input.openCommentIds,
     }),
     ...pageUndo(input.fragment, input.session, input.awareness, input.onChanges),

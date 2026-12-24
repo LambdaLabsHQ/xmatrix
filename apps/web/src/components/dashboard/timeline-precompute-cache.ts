@@ -262,12 +262,13 @@ export function computeTimelineRowsAndAttention(input: {
   readonly hasOlderMessages: boolean;
   readonly evaluationTraces: readonly BlockEvaluationTraceRecord[] | undefined;
   readonly heldRowsRef: { current: TimelineItem[] };
+  readonly locale?: "en" | "zh";
 }) {
   const {
     timeline, precomputedBase, inlineComments, suppressedClientMessageIds, liveInsertSuppressedIds,
     inPageMargin, workingCursors, evictedWorkingAgentIds, channel, rosterKnown,
     expandedAutoFoldIds, cursorDirectory, workingCursorColors, viewerUserId,
-    hasOlderMessages, evaluationTraces, heldRowsRef,
+    hasOlderMessages, evaluationTraces, heldRowsRef, locale,
   } = input;
   const onlineInstances = channel && channel.presence && "instances" in channel.presence
     ? channelPresenceInstances(channel.presence).filter((instance) => isLiveAgentStatus(instance.status))
@@ -347,6 +348,7 @@ export function computeTimelineRowsAndAttention(input: {
     commentTargetsByBlockId,
     loadedMessageIds,
     evaluationTraces,
+    locale,
   });
   const { items, editorIndex } = splitLiveTailRows(projection.visibleRows, suppressedClientMessageIds);
   const sharedRows = (heldRowsRef.current = shareByKey(heldRowsRef.current, items, (row) => row.id));
