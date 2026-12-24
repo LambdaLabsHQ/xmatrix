@@ -1058,6 +1058,101 @@ fn auggie_local_login(
     ("signed_out", None)
 }
 
+fn codebuddy_env_disabled(env: &dyn Fn(&str) -> Option<String>, name: &str) -> bool {
+    env(name)
+        .is_some_and(|value| matches!(value.trim().to_ascii_lowercase().as_str(), "1" | "true"))
+}
+
+fn codebuddy_settings_configured(
+    path: &std::path::Path,
+    api_key_disabled: bool,
+    helper_disabled: bool,
+) -> bool {
+    let Some(settings) = read_login_json(path) else {
+        return false;
+    };
+    configured_string(&settings["env"]["CODEBUDDY_AUTH_TOKEN"])
+        || (!api_key_disabled && configured_string(&settings["env"]["CODEBUDDY_API_KEY"]))
+        || (!helper_disabled && configured_string(&settings["apiKeyHelper"]))
+}
+
+fn codebuddy_auth_info_account(path: &std::path::Path) -> Option<Option<String>> {
+    let value = read_login_json(path)?;
+    let has_token = value["auth"]
+        .first_trimmed_str(&[
+            "accessToken",
+            "refreshToken",
+            "token",
+            "authToken",
+            "apiKey",
+        ])
+        .is_some()
+        || value
+            .first_trimmed_str(&["accessToken", "refreshToken", "token", "authToken"])
+            .is_some();
+    if !has_token {
+        return None;
+    }
+    let account = value["account"]
+        .first_trimmed_str(&["email", "nickname", "name", "uid", "id"])
+        .or_else(|| value.first_trimmed_str(&["email", "nickname", "uid"]))
+        .and_then(sanitize_login_account);
+    Some(account)
+}
+
+fn codebuddy_local_login(
+    home: Option<&std::path::Path>,
+    env: &dyn Fn(&str) -> Option<String>,
+) -> (&'static str, Option<String>) {
+    let api_key_disabled = codebuddy_env_disabled(env, "CODEBUDDY_API_KEY_DISABLED");
+    let helper_disabled = codebuddy_env_disabled(env, "CODEBUDDY_API_KEY_HELPER_DISABLED");
+    if non_empty_env(env, "CODEBUDDY_AUTH_TOKEN")
+        || (!api_key_disabled && non_empty_env(env, "CODEBUDDY_API_KEY"))
+    {
+        return ("signed_in", None);
+    }
+
+    let config_dirs = env_dir(env, home, "CODEBUDDY_CONFIG_DIR")
+        .into_iter()
+        .chain(home.map(|base| base.join(".codebuddy")));
+    for dir in config_dirs {
+        for file in ["settings.json", "settings.local.json"] {
+            if codebuddy_settings_configured(&dir.join(file), api_key_disabled, helper_disabled) {
+                return ("signed_in", None);
+            }
+        }
+    }
+
+    let auth_dirs = env_dir(env, home, "LOCALAPPDATA")
+        .into_iter()
+        .chain(env_dir(env, home, "XDG_DATA_HOME"))
+        .map(|dir| dir.join("CodeBuddyExtension/Data/Public/auth"))
+        .chain(home.into_iter().flat_map(|base| {
+            [
+                base.join("Library/Application Support/CodeBuddyExtension/Data/Public/auth"),
+                base.join("AppData/Local/CodeBuddyExtension/Data/Public/auth"),
+                base.join(".local/share/CodeBuddyExtension/Data/Public/auth"),
+            ]
+        }));
+    for dir in auth_dirs {
+        let Ok(entries) = std::fs::read_dir(&dir) else {
+            continue;
+        };
+        let mut paths: Vec<std::path::PathBuf> = entries
+            .flatten()
+            .map(|entry| entry.path())
+            .filter(|path| path.extension().and_then(|ext| ext.to_str()) == Some("info"))
+            .collect();
+        paths.sort();
+        for path in paths {
+            if let Some(account) = codebuddy_auth_info_account(&path) {
+                return ("signed_in", account);
+            }
+        }
+    }
+    ("signed_out", None)
+}
+
 fn configured_login(
     preset_id: &str,
     home: Option<&std::path::Path>,
@@ -1070,7 +1165,6 @@ fn configured_login(
     if let Some((_, key)) = [
         ("amp", "AMP_API_KEY"),
         ("junie", "JUNIE_API_KEY"),
-        ("codebuddy", "CODEBUDDY_API_KEY"),
         ("cline", "CLINE_API_KEY"),
         ("droid", "FACTORY_API_KEY"),
         ("prime", "PRIME_API_KEY"),
@@ -1238,6 +1332,7 @@ fn local_login_observation_with(
         "copilot" => Some(copilot_local_login(home, env)),
         "kimi" => Some(kimi_local_login(home, env)),
         "auggie" => Some(auggie_local_login(home, env)),
+        "codebuddy" => Some(codebuddy_local_login(home, env)),
         _ => configured_login(preset_id, home, env).then_some(("signed_in", None)),
     }
 }
@@ -2064,7 +2159,6 @@ mod tests {
             ("droid", "FACTORY_API_KEY"),
             ("cline", "CLINE_API_KEY"),
             ("prime", "PRIME_API_KEY"),
-            ("codebuddy", "CODEBUDDY_API_KEY"),
             ("vibe", "MISTRAL_API_KEY"),
         ] {
             assert_eq!(
@@ -2076,6 +2170,68 @@ mod tests {
                 Some(("signed_in", None))
             );
         }
+
+        // CodeBuddy reports signed_out cleanly until env token/key, settings, or
+        // persisted OAuth `.info` session credentials exist.
+        let cb_home = TempDir::new("codebuddy-login");
+        assert_eq!(
+            local_login_observation_with("codebuddy", Some(&cb_home), &|_| None),
+            Some(("signed_out", None))
+        );
+        assert_eq!(
+            local_login_observation_with("codebuddy", Some(&cb_home), &|k| {
+                (k == "CODEBUDDY_AUTH_TOKEN").then(|| "tok".into())
+            }),
+            Some(("signed_in", None))
+        );
+        assert_eq!(
+            local_login_observation_with("codebuddy", Some(&cb_home), &|k| {
+                (k == "CODEBUDDY_API_KEY").then(|| "key".into())
+            }),
+            Some(("signed_in", None))
+        );
+        assert_eq!(
+            local_login_observation_with("codebuddy", Some(&cb_home), &|k| match k {
+                "CODEBUDDY_API_KEY" => Some("key".into()),
+                "CODEBUDDY_API_KEY_DISABLED" => Some("1".into()),
+                _ => None,
+            }),
+            Some(("signed_out", None))
+        );
+        write_rel(
+            &cb_home,
+            ".codebuddy/settings.json",
+            r#"{"apiKeyHelper":"get-key"}"#,
+        );
+        assert_eq!(
+            local_login_observation_with("codebuddy", Some(&cb_home), &|_| None),
+            Some(("signed_in", None))
+        );
+        assert_eq!(
+            local_login_observation_with("codebuddy", Some(&cb_home), &|k| {
+                (k == "CODEBUDDY_API_KEY_HELPER_DISABLED").then(|| "true".into())
+            }),
+            Some(("signed_out", None))
+        );
+        let _ = std::fs::remove_file(cb_home.join(".codebuddy/settings.json"));
+        write_rel(
+            &cb_home,
+            "AppData/Local/CodeBuddyExtension/Data/Public/auth/empty.info",
+            r#"{"auth":{},"account":{"email":"ignored@example.com"}}"#,
+        );
+        assert_eq!(
+            local_login_observation_with("codebuddy", Some(&cb_home), &|_| None),
+            Some(("signed_out", None))
+        );
+        write_rel(
+            &cb_home,
+            "AppData/Local/CodeBuddyExtension/Data/Public/auth/session.info",
+            r#"{"auth":{"accessToken":"secret"},"account":{"email":"dev@example.com"}}"#,
+        );
+        assert_eq!(
+            local_login_observation_with("codebuddy", Some(&cb_home), &|_| None),
+            Some(("signed_in", Some("dev@example.com".into())))
+        );
         assert!(!configured_login("goose", None, &|k| (k
             == "GOOSE_PROVIDER__API_KEY")
             .then(|| "x".into())));
