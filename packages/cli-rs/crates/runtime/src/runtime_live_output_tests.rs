@@ -1329,14 +1329,14 @@ fn launch_summon_frames_raw_initial_message_before_deciding_it_is_human() {
     let _env = crate::tests::test_process_env_lock();
     let key = "XMATRIX_INITIAL_MESSAGE";
     let prior = std::env::var_os(key);
-    unsafe { std::env::set_var(key, "@opencode machine:srv2018194") };
+    unsafe { std::env::set_var(key, "@opencode machine:test-box") };
     let ch = "launch-summon-first-doc";
     let summon: crate::protocol::ChannelMessage = serde_json::from_value(json!({
         "messageId": "xmatrix-summon:m1",
         "channelId": ch,
         "sequence": 2,
         "from": { "kind": "user", "label": "Daniel", "userId": "user-1", "email": "" },
-        "body": "@opencode machine:srv2018194",
+        "body": "@opencode machine:test-box",
         "sentAt": "2026-12-24T12:08:25.963Z",
     }))
     .unwrap();
