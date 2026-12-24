@@ -9,6 +9,7 @@ import { paragraphJoin } from "@/components/document/document-range";
 import { useDocumentTransactions } from "@/components/document/use-document-transactions";
 import { useFlowAllSelection } from "@/components/document/use-flow-all-selection";
 import { ErrorSlip } from "@/components/ui/error-notice";
+import { useReaderLocale } from "@/lib/onboarding-locale";
 import { cn } from "@/lib/utils";
 import {
   type FaceOf,
@@ -531,6 +532,7 @@ export function useDocumentRows(
     return { name, face };
   }, [cursorDirectory]);
 
+  const readerLocale = useReaderLocale();
   const offscreenItemsFor = useCallback((direction: "above" | "below") => buildOffscreenActivityItems({
     records: direction === "above" ? cursorPartition.above : cursorPartition.below,
     recentUpdates: recentOffscreenUpdates,
@@ -539,7 +541,8 @@ export function useDocumentRows(
     actorColors: workingCursorColors,
     anchorXByActor: cursorPartition.anchorXByActor,
     resolveActor: resolveOffscreenActor,
-  }), [cursorPartition.above, cursorPartition.below, cursorPartition.anchorXByActor, recentOffscreenUpdates, viewerUserId, workingCursorColors, resolveOffscreenActor]);
+    locale: readerLocale,
+  }), [cursorPartition.above, cursorPartition.below, cursorPartition.anchorXByActor, readerLocale, recentOffscreenUpdates, viewerUserId, workingCursorColors, resolveOffscreenActor]);
   const aboveOffscreenItems = useMemo(() => offscreenItemsFor("above"), [offscreenItemsFor]);
   const belowOffscreenItems = useMemo(() => offscreenItemsFor("below"), [offscreenItemsFor]);
 
@@ -559,6 +562,7 @@ export function useDocumentRows(
   const mobileCursorRailItems = useMemo<readonly MobileCursorRailItem[]>(() => buildTimelineMobileCursorRailItems({
     enabled: mobileCursorRailEnabled,
     viewerUserId,
+    locale: readerLocale,
     aboveOffscreenItems,
     belowOffscreenItems,
     agentCursorsByBlock,
@@ -572,7 +576,7 @@ export function useDocumentRows(
     localCrdtUserColor,
     resolveOffscreenActor,
     resolveRemoteDraftPresentation,
-  }), [aboveOffscreenItems, agentCursorsByBlock, belowOffscreenItems, commentCursorsByThread, cursorDirectory, humanCursorsByBlock, liveBlockDrafts, localCrdtUserColor, mobileCaretPositions, mobileCursorRailEnabled, resolveOffscreenActor, resolveRemoteDraftPresentation, tailAgentCursors, viewerUserId, workingCursorColors]);
+  }), [aboveOffscreenItems, agentCursorsByBlock, belowOffscreenItems, commentCursorsByThread, cursorDirectory, humanCursorsByBlock, liveBlockDrafts, localCrdtUserColor, mobileCaretPositions, mobileCursorRailEnabled, readerLocale, resolveOffscreenActor, resolveRemoteDraftPresentation, tailAgentCursors, viewerUserId, workingCursorColors]);
 
   const handleMobileRailJump = useCallback((item: MobileCursorRailItem) => {
     closeCursorPopover();
@@ -601,6 +605,7 @@ export function useDocumentRows(
     readonly humanRecords: ReturnType<typeof humanCursorsByBlock.get>;
     readonly row: TimelineItem;
     readonly viewerUserId: string | null | undefined;
+    readonly readerLocale: "en" | "zh";
     readonly workingCursorColors: typeof workingCursorColors;
     readonly cursorDirectory: typeof cursorDirectory;
     readonly cursorAssignment: ReturnType<typeof resolveBlockCursorAssignment> | undefined;
@@ -617,7 +622,7 @@ export function useDocumentRows(
     const cached = cursorAssignmentCacheRef.current.get(message.id);
     if (
       cached && cached.agentCursors === blockAgentSlots && cached.humanRecords === blockHumanRecords
-      && cached.row === message && cached.viewerUserId === viewerUserId
+      && cached.row === message && cached.viewerUserId === viewerUserId && cached.readerLocale === readerLocale
       && cached.workingCursorColors === workingCursorColors && cached.cursorDirectory === cursorDirectory
     ) {
       return {
@@ -628,7 +633,7 @@ export function useDocumentRows(
     }
     const cursorAssignment = resolveBlockCursorAssignment({
       row: message, agentCursors: blockAgentSlots, humanRecords: blockHumanRecords,
-      viewerUserId, workingCursorColors, cursorDirectory,
+      viewerUserId, workingCursorColors, cursorDirectory, locale: readerLocale,
     });
     const blockSelections = cursorAssignment.blockPresenceRecords?.length
       ? collaborativeSelectionsForBlock(cursorAssignment.blockPresenceRecords, {
@@ -644,13 +649,14 @@ export function useDocumentRows(
       humanRecords: blockHumanRecords,
       row: message,
       viewerUserId,
+      readerLocale,
       workingCursorColors,
       cursorDirectory,
       cursorAssignment: stableAssignment,
       blockSelections: stableSelections,
     });
     return { messageKey, cursorAssignment: stableAssignment, blockSelections: stableSelections };
-  }, [agentCursorsByBlock, cursorDirectory, hostRowIdByBlockKey, humanCursorsByBlock, resolveCursorActorName, viewerUserId, workingCursorColors]);
+  }, [agentCursorsByBlock, cursorDirectory, hostRowIdByBlockKey, humanCursorsByBlock, readerLocale, resolveCursorActorName, viewerUserId, workingCursorColors]);
 
   const handleTimelineAttachedCursorClick = useCallback(
     (cursor: BlockAttachedCursorItem, event: ReactMouseEvent<HTMLButtonElement>) => handleCursorFlagClick(toCursorFlagActor(cursor), event),

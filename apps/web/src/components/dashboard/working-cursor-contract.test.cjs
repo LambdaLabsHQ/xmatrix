@@ -195,6 +195,18 @@ test("working-cursor-state partitions viewports, lays out offscreen pills, and m
   });
   assert.equal(items.length, 2);
 
+  const enItems = buildOffscreenActivityItems({
+    records: [
+      { actor: { kind: "agent", id: "a-en", name: "codex:1" }, verb: "thinking", blockId: "b-top", since: 100 },
+    ],
+    direction: "below",
+    viewerUserId: "u-me",
+    resolveActor: (a) => ({ name: a.name ?? a.id, face: { kind: a.kind, id: a.id, name: a.name ?? a.id } }),
+    locale: "en",
+  });
+  assert.equal(enItems.length, 1);
+  assert.equal(enItems[0].action, "Thinking");
+
   // Offscreen horizontal layout resolves overlaps inside trackWidth and falls back when overflowing.
   const packed = layoutOffscreenCursorOffsets(
     [{ key: "a", anchorX: 100, width: 80 }, { key: "b", anchorX: 110, width: 80 }],

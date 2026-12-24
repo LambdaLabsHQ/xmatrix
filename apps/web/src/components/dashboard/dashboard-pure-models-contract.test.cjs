@@ -377,6 +377,11 @@ test("timeline-mobile-cursor-rail builds signatures and projects rail items", ()
   assert.equal(byKey.get("user:u-de")?.statusText, "正在改");
   assert.equal(byKey.get("user:u-di")?.statusText, "正在写");
   assert.equal(byKey.get("user:u-self")?.name, "You");
+
+  const enByKey = new Map(buildTimelineMobileCursorRailItems({ ...input, locale: "en" }).map((item) => [item.actorKey, item]));
+  assert.equal(enByKey.get("user:u-de")?.statusText, "Editing");
+  assert.equal(enByKey.get("user:u-di")?.statusText, "Writing");
+  assert.equal(enByKey.get("user:u-self")?.statusText, "Editing");
 });
 
 // ============================================================================
