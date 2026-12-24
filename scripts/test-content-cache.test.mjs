@@ -1862,3 +1862,167 @@ test("test-telemetry/resources and unidirectional-ifc-redteam verify fail-closed
   });
   assert.deepEqual(afterDrift.uncacheableFiles, ["scripts/telemetry.test.mjs"]);
 });
+
+test("template literal interpolations stay synchronized for nested templates, track inner calls, and fail closed on opaque I/O", async (t) => {
+  const { root, env } = await setupFixture(t, {
+    "packages/hub/package.json": JSON.stringify({ name: "@xmatrix/hub", type: "module" }),
+    "packages/hub/src/generated/bundle.js": [
+      "function _helperA(x) { return `prefix:${x}`; }",
+      "function _helperB(cursor) {",
+      "  const suffix = cursor ? ` Incomplete.${cursor.length > 0 ? ` Continue with cursor:${cursor}` : \"\"}` : \"\";",
+      "  return `Result:${_helperA(suffix)}`;",
+      "}",
+      "function _helperC() { return 42; }",
+      "var _decode = ((a, b) => function(bytes, keep) {",
+      "  return (keep ? a : b).decode(bytes);",
+      "})(",
+      '  new TextDecoder("utf-8", { fatal: true, ignoreBOM: true }),',
+      '  new TextDecoder("utf-8", { fatal: true, ignoreBOM: false }),',
+      ");",
+      "function _usesDecode(bytes) { return _decode(bytes, true); }",
+      "export { _helperB as formatList, _helperC as independentVal, _usesDecode as decodeUtf8 };",
+    ].join("\n"),
+    "packages/hub/test/list.test.mjs": 'import { formatList } from "../src/generated/bundle.js"; void formatList;\n',
+    "packages/hub/test/indep.test.mjs": 'import { independentVal } from "../src/generated/bundle.js"; void independentVal;\n',
+    "packages/hub/test/decode.test.mjs": 'import { decodeUtf8 } from "../src/generated/bundle.js"; void decodeUtf8;\n',
+    "packages/hub/test/opaque-interp.test.mjs": [
+      'import { readFileSync } from "node:fs";',
+      'export const x = `val=${readFileSync(process.env.DYN_PATH, "utf8")}`;',
+    ].join("\n"),
+  });
+
+  const files = [
+    "packages/hub/test/list.test.mjs",
+    "packages/hub/test/indep.test.mjs",
+    "packages/hub/test/decode.test.mjs",
+    "packages/hub/test/opaque-interp.test.mjs",
+  ];
+  const first = partitionCachedTests({ rootDir: root, scope: "tpl-interp", files, env });
+  // Dynamic readFileSync inside `${...}` must fail closed as uncacheable.
+  assert.deepEqual(first.uncacheableFiles, ["packages/hub/test/opaque-interp.test.mjs"]);
+  first.recordPassed();
+
+  // Editing _helperA (referenced ONLY inside `${_helperA(suffix)}`) must invalidate
+  // list.test.mjs while leaving indep.test.mjs and decode.test.mjs cached (proving both
+  // nested template literal parsing AND `${...}` dependency tracking).
+  await writeFile(
+    path.join(root, "packages/hub/src/generated/bundle.js"),
+    [
+      "function _helperA(x) { return `changed-prefix:${x}`; }",
+      "function _helperB(cursor) {",
+      "  const suffix = cursor ? ` Incomplete.${cursor.length > 0 ? ` Continue with cursor:${cursor}` : \"\"}` : \"\";",
+      "  return `Result:${_helperA(suffix)}`;",
+      "}",
+      "function _helperC() { return 42; }",
+      "var _decode = ((a, b) => function(bytes, keep) {",
+      "  return (keep ? a : b).decode(bytes);",
+      "})(",
+      '  new TextDecoder("utf-8", { fatal: true, ignoreBOM: true }),',
+      '  new TextDecoder("utf-8", { fatal: true, ignoreBOM: false }),',
+      ");",
+      "function _usesDecode(bytes) { return _decode(bytes, true); }",
+      "export { _helperB as formatList, _helperC as independentVal, _usesDecode as decodeUtf8 };",
+    ].join("\n"),
+  );
+  const afterHelperA = partitionCachedTests({
+    rootDir: root,
+    scope: "tpl-interp",
+    files: [
+      "packages/hub/test/list.test.mjs",
+      "packages/hub/test/indep.test.mjs",
+      "packages/hub/test/decode.test.mjs",
+    ],
+    env,
+  });
+  assert.deepEqual(afterHelperA.cachedFiles, [
+    "packages/hub/test/indep.test.mjs",
+    "packages/hub/test/decode.test.mjs",
+  ]);
+  assert.deepEqual(afterHelperA.uncachedFiles, ["packages/hub/test/list.test.mjs"]);
+
+  // Unknown TextDecoder option must fail closed (whole-file fallback invalidates all exports).
+  await writeFile(
+    path.join(root, "packages/hub/src/generated/bundle.js"),
+    [
+      "function _helperA(x) { return `changed-prefix:${x}`; }",
+      "function _helperB(cursor) { return _helperA(cursor); }",
+      "function _helperC() { return 42; }",
+      "var _decode = ((a) => function(bytes) { return a.decode(bytes); })(",
+      '  new TextDecoder("utf-8", { fatal: true, unknownOpt: true }),',
+      ");",
+      "function _usesDecode(bytes) { return _decode(bytes); }",
+      "export { _helperB as formatList, _helperC as independentVal, _usesDecode as decodeUtf8 };",
+    ].join("\n"),
+  );
+  const afterBadOpt = partitionCachedTests({
+    rootDir: root,
+    scope: "tpl-interp",
+    files: ["packages/hub/test/indep.test.mjs", "packages/hub/test/decode.test.mjs"],
+    env,
+  });
+  assert.deepEqual(afterBadOpt.cachedFiles, []);
+  assert.deepEqual(afterBadOpt.uncachedFiles, [
+    "packages/hub/test/indep.test.mjs",
+    "packages/hub/test/decode.test.mjs",
+  ]);
+});
+
+test("pnpm-lock.yaml patchedDependencies scopes per workspace closure and fails closed on unmapped keys", async (t) => {
+  const makeLock = ({ webPatchHash, extraPatchLine = "" }) => [
+    "lockfileVersion: '9.0'",
+    "settings:",
+    "  autoInstallPeers: true",
+    "patchedDependencies:",
+    `  web-only-pkg@1.0.0: ${webPatchHash}`,
+    ...(extraPatchLine ? [extraPatchLine] : []),
+    "importers:",
+    "  .:",
+    "    devDependencies: {}",
+    "  apps/web:",
+    "    dependencies:",
+    "      web-only-pkg:",
+    "        specifier: 1.0.0",
+    `        version: 1.0.0(patch_hash=${webPatchHash})`,
+    "  packages/hub:",
+    "    dependencies:",
+    "      hub-only-pkg:",
+    "        specifier: 2.0.0",
+    "        version: 2.0.0",
+    "packages:",
+    "  web-only-pkg@1.0.0:",
+    "    resolution: {integrity: sha512-web}",
+    "  hub-only-pkg@2.0.0:",
+    "    resolution: {integrity: sha512-hub}",
+    "snapshots:",
+    `  web-only-pkg@1.0.0(patch_hash=${webPatchHash}): {}`,
+    "  hub-only-pkg@2.0.0: {}",
+    "",
+  ].join("\n");
+
+  const { root, env } = await setupFixture(t, {
+    "pnpm-lock.yaml": makeLock({ webPatchHash: "aaaa1111" }),
+    "apps/web/package.json": JSON.stringify({ name: "@xmatrix/web", type: "module" }),
+    "apps/web/src/a.test.mjs": "export const w = 1;\n",
+    "packages/hub/package.json": JSON.stringify({ name: "@xmatrix/hub", type: "module" }),
+    "packages/hub/test/b.test.mjs": "export const h = 1;\n",
+  });
+
+  const files = ["apps/web/src/a.test.mjs", "packages/hub/test/b.test.mjs"];
+  partitionCachedTests({ rootDir: root, scope: "lock-patch", files, env }).recordPassed();
+
+  // Changing a web-only patch hash invalidates apps/web but leaves packages/hub cached.
+  await writeFile(path.join(root, "pnpm-lock.yaml"), makeLock({ webPatchHash: "bbbb2222" }));
+  const afterWebPatch = partitionCachedTests({ rootDir: root, scope: "lock-patch", files, env });
+  assert.deepEqual(afterWebPatch.cachedFiles, ["packages/hub/test/b.test.mjs"]);
+  assert.deepEqual(afterWebPatch.uncachedFiles, ["apps/web/src/a.test.mjs"]);
+  afterWebPatch.recordPassed();
+
+  // An unmapped patchedDependencies key (bare name without exact packages entry) fails closed globally.
+  await writeFile(
+    path.join(root, "pnpm-lock.yaml"),
+    makeLock({ webPatchHash: "bbbb2222", extraPatchLine: "  unmapped-pkg: cccc3333" }),
+  );
+  const afterUnmapped = partitionCachedTests({ rootDir: root, scope: "lock-patch", files, env });
+  assert.deepEqual(afterUnmapped.cachedFiles, []);
+  assert.deepEqual(afterUnmapped.uncachedFiles, files);
+});
