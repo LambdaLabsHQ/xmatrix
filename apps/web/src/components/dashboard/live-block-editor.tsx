@@ -600,6 +600,8 @@ function useLiveBlockBindings(props: LiveBlockEditorProps) {
   const [mentionFacePortals] = useState(() => new LiveBlockPortalRegistry<FaceOf>("live-mention-face", faceIdentityKey));
   const mentionFacePortalEntries = useSyncExternalStore(mentionFacePortals.subscribe, mentionFacePortals.snapshot, mentionFacePortals.snapshot);
   const readerLocale = useReaderLocale();
+  const readerLocaleRef = useRef(readerLocale);
+  readerLocaleRef.current = readerLocale;
   const [armedDelete, setArmedDelete] = useState<LiveBlockArmedDeleteState | null>(null);
   const armedDeleteRef = useRef<LiveBlockArmedDeleteState | null>(null);
   const setArmedDeleteState = (next: LiveBlockArmedDeleteState | null) => {
@@ -1012,6 +1014,7 @@ function useLiveBlockBindings(props: LiveBlockEditorProps) {
     mentionFacePortals,
     mentionFacePortalEntries,
     readerLocale,
+    readerLocaleRef,
     armedDelete,
     armedDeleteRef,
     setArmedDeleteState,

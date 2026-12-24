@@ -177,6 +177,8 @@ export function NornRequestCard({
     composerOpen: false,
   });
   const [delegateDraft, setDelegateDraft] = useState({ open: false, to: "", why: "" });
+  const readerLocale = useReaderLocale();
+  const zh = readerLocale === "zh";
   const [revise, setRevise] = useState({ open: false, selected: [] as string[], text: "", reason: "" });
   const [showUnselected, setShowUnselected] = useState(false);
   const field = useRef<HTMLTextAreaElement>(null);
@@ -560,7 +562,7 @@ export function NornRequestCard({
           {open && !delegateDraft.open && (
             <div className="mt-2.5 flex flex-col gap-2">
               {isMultiQuestionForm && (
-                <MultiQuestionForm questions={formQuestions} busy={busy} render={render} submitLabel="确认提交"
+                <MultiQuestionForm questions={formQuestions} busy={busy} render={render} submitLabel={zh ? "确认提交" : "Submit"}
                   onSubmit={(text, values, answers) => send("answered", text, values, answers, { kind: "form" })} />
               )}
 
@@ -614,7 +616,7 @@ export function NornRequestCard({
                       <PaperOtherInput
                         value={answer.other}
                         disabled={busy}
-                        placeholder="其他，直接输入你的想法…"
+                        placeholder={zh ? "其他，直接输入你的想法…" : "Other, type your thoughts…"}
                         ariaLabel="Other answer"
                         wrapperClassName="cursor-text"
                         onChange={(other) => setAnswer((cur) => ({ ...cur, other }))}
@@ -633,7 +635,9 @@ export function NornRequestCard({
                   {isMultiple && (
                     <div className="mt-2.5 flex items-center gap-2">
                       <ActionButton busy={busy} disabled={busy || !canSubmitMulti} icon={Check} onClick={submitMulti}>
-                        {answer.multi.length > 0 ? `确认选择 (${answer.multi.length})` : "确认提交"}
+                        {answer.multi.length > 0
+                          ? (zh ? `确认选择 (${answer.multi.length})` : `Confirm (${answer.multi.length})`)
+                          : (zh ? "确认提交" : "Submit")}
                       </ActionButton>
                     </div>
                   )}
@@ -805,7 +809,7 @@ export function NornRequestCard({
                   initialSelections={effectiveResolution?.formAnswers}
                   busy={busy}
                   render={render}
-                  submitLabel="保存修订"
+                  submitLabel={zh ? "保存修订" : "Save revision"}
                   onCancel={() => setRevise((cur) => ({ ...cur, open: false }))}
                   onSubmit={(text, values, answers) => submitRevision(text, values, answers)}
                 />
@@ -817,7 +821,7 @@ export function NornRequestCard({
                       multiple={isMultiple}
                       inlineColStyle={inlineColStyle}
                       inlineGrid={Boolean(inlineColCh)}
-                      ariaLabel={`修订：${asked}`}
+                      ariaLabel={zh ? `修订：${asked}` : `Revise: ${asked}`}
                       busy={busy}
                       render={render}
                       isChecked={(option) => revise.selected.includes(option.value)}
@@ -838,7 +842,9 @@ export function NornRequestCard({
                         event.preventDefault();
                         handleSubmitRevision();
                       }}
-                      placeholder={options.length > 0 ? "其他回答（可选）" : "输入修订后的回答…"}
+                      placeholder={options.length > 0
+                        ? (zh ? "其他回答（可选）" : "Other answer (optional)")
+                        : (zh ? "输入修订后的回答…" : "Type your revised answer…")}
                       aria-label="Revised answer"
                       className="rounded-[8px] bg-[var(--app-panel-paper,oklch(0.976_0.005_85))] px-3 py-2 text-[13.5px] text-foreground placeholder:text-muted-foreground focus:outline-none"
                     />
@@ -853,16 +859,16 @@ export function NornRequestCard({
                       event.preventDefault();
                       handleSubmitRevision();
                     }}
-                    placeholder="修订原因（可选，将同步通知提问的 Agent）"
+                    placeholder={zh ? "修订原因（可选，将同步通知提问的 Agent）" : "Reason for revision (optional; notifies the asking Agent)"}
                     aria-label="Revision reason"
                     className="h-8 rounded-md border border-border bg-transparent px-2.5 text-[13px] text-foreground placeholder:text-muted-foreground"
                   />
                   <div className="flex items-center gap-2">
                     <ActionButton busy={busy} disabled={!canSubmitRevision} icon={Check} onClick={handleSubmitRevision}>
-                      保存修订
+                      {zh ? "保存修订" : "Save revision"}
                     </ActionButton>
                     <ActionButton variant="quiet" disabled={busy} onClick={() => setRevise((cur) => ({ ...cur, open: false }))}>
-                      取消
+                      {zh ? "取消" : "Cancel"}
                     </ActionButton>
                   </div>
                 </>
@@ -891,6 +897,7 @@ function ProgramTaskPrompt({
   settled: boolean;
   render: (text: string) => ReactNode;
 }) {
+  const zh = useReaderLocale() === "zh";
   const hasExtra = Boolean(more || context || delegatedBy);
   const collapsible = hasExtra || visualWidthCh(asked) > 96;
 
@@ -922,7 +929,7 @@ function ProgramTaskPrompt({
           {render(asked)}
         </span>
         <span className="hidden text-[12px] font-medium text-foreground/75 group-open/prompt:inline">
-          任务指令
+          {zh ? "任务指令" : "Task prompt"}
         </span>
       </summary>
       <div className={cn("mt-1.5 space-y-1.5 pl-5", PROGRAM_PROMPT_COMPACT_CLASS)}>
@@ -964,6 +971,7 @@ function splitLongOutcomeText(text: string): { lead: string; rest: string } | nu
 }
 
 function ProgramTaskOutcomeBody({ text, render }: { text: string; render: (text: string) => ReactNode }) {
+  const zh = useReaderLocale() === "zh";
   const split = splitLongOutcomeText(text);
   if (!split) {
     return (
@@ -978,8 +986,8 @@ function ProgramTaskOutcomeBody({ text, render }: { text: string; render: (text:
       <details className="group/outcome mt-2">
         <summary className="inline-flex cursor-pointer list-none items-center gap-1 text-[12px] font-medium text-[var(--app-panel-ink-faint,var(--muted-foreground))] transition-colors hover:text-foreground [&::-webkit-details-marker]:hidden">
           <ChevronRight aria-hidden="true" className="size-3 shrink-0 transition-transform group-open/outcome:rotate-90" />
-          <span className="group-open/outcome:hidden">展开完整报告</span>
-          <span className="hidden group-open/outcome:inline">收起</span>
+          <span className="group-open/outcome:hidden">{zh ? "展开完整报告" : "Show full report"}</span>
+          <span className="hidden group-open/outcome:inline">{zh ? "收起" : "Collapse"}</span>
         </summary>
         <div className={cn("mt-2", PROGRAM_OUTCOME_PROSE_CLASS)}>{render(split.rest)}</div>
       </details>
@@ -1092,7 +1100,7 @@ function RedexOptionRow({
   const readerLocale = useReaderLocale();
   const savingTag = (className?: string) => (
     <span data-redex-option-saving="true" className={cn("text-[11px] font-medium text-[var(--app-ask-ink)]", className)}>
-      保存中…
+      {readerLocale === "zh" ? "保存中…" : "Saving…"}
     </span>
   );
   return (
@@ -1169,6 +1177,7 @@ function ResolutionActorBadge({ resolution, fallbackKind, actorLabel, isTimeoutD
   actorLabel: string;
   isTimeoutDefault: boolean;
 }) {
+  const zh = useReaderLocale() === "zh";
   const actorKind = resolution?.actorKind ?? fallbackKind;
   const isAi = actorKind === "agent";
   return (
@@ -1180,12 +1189,14 @@ function ResolutionActorBadge({ resolution, fallbackKind, actorLabel, isTimeoutD
         )}
         data-actor-kind={actorKind}
       >
-        {isTimeoutDefault ? "到期默认" : isAi ? `${actorLabel} (AI)` : actorLabel}
-        {resolution?.delegatedBy ? ` · 受 ${resolution.delegatedBy.replace(/^@/u, "")} 委托` : ""}
+        {isTimeoutDefault ? (zh ? "到期默认" : "Default on timeout") : isAi ? `${actorLabel} (AI)` : actorLabel}
+        {resolution?.delegatedBy
+          ? (zh ? ` · 受 ${resolution.delegatedBy.replace(/^@/u, "")} 委托` : ` · delegated by ${resolution.delegatedBy.replace(/^@/u, "")}`)
+          : ""}
       </span>
       {resolution?.revised ? (
         <span className="text-[11px] font-normal text-[var(--app-panel-ink-faint,var(--muted-foreground))]" data-redex-revised="true">
-          · 已修订
+          {zh ? "· 已修订" : "· Revised"}
         </span>
       ) : null}
     </>
@@ -1207,14 +1218,20 @@ function SettledFooter({
   proofMessageId?: string;
   onJumpToMessage?: (messageId: string) => void;
 }) {
+  const zh = useReaderLocale() === "zh";
   const showPrevious = Boolean(previousText && previousText !== currentText);
   const actions: Array<{ label: string; onClick: () => void }> = [
     ...(collapseUnselected && onToggleUnselected
-      ? [{ label: showUnselected ? "收起备选" : `其余 ${unselectedCount} 个备选`, onClick: onToggleUnselected }]
+      ? [{
+        label: showUnselected
+          ? (zh ? "收起备选" : "Hide other options")
+          : (zh ? `其余 ${unselectedCount} 个备选` : `${unselectedCount} more ${unselectedCount === 1 ? "option" : "options"}`),
+        onClick: onToggleUnselected,
+      }]
       : []),
-    ...(canRevise ? [{ label: "修订选择", onClick: onRevise }] : []),
+    ...(canRevise ? [{ label: zh ? "修订选择" : "Revise choice", onClick: onRevise }] : []),
     ...(proofMessageId && onJumpToMessage
-      ? [{ label: "查看 AI 依据 ↗", onClick: () => onJumpToMessage(proofMessageId) }]
+      ? [{ label: zh ? "查看 AI 依据 ↗" : "View AI rationale ↗", onClick: () => onJumpToMessage(proofMessageId) }]
       : []),
   ];
   if (!showPrevious && actions.length === 0) return null;
@@ -1222,7 +1239,7 @@ function SettledFooter({
     <>
       {showPrevious && (
         <div className="text-[12px] text-[var(--app-panel-ink-faint,var(--muted-foreground))] [overflow-wrap:anywhere]">
-          原选择：{previousText}
+          {zh ? `原选择：${previousText}` : `Previous choice: ${previousText}`}
         </div>
       )}
       {actions.length > 0 && (
@@ -1247,6 +1264,7 @@ function MultiQuestionForm({ questions, initialSelections, busy, render, submitL
   onCancel?: () => void;
   onSubmit: (text: string, selectedValues: string[], answers: Record<string, string[]>) => void;
 }) {
+  const zh = useReaderLocale() === "zh";
   const { selected, other, toggle, setOtherValue } = useMultiQuestionAnswers(initialSelections);
 
   function valuesFor(question: NornRequestFormQuestion): string[] {
@@ -1301,7 +1319,7 @@ function MultiQuestionForm({ questions, initialSelections, busy, render, submitL
                 <PaperOtherInput
                   value={other[question.id] ?? ""}
                   disabled={busy}
-                  placeholder="其他，直接输入…"
+                  placeholder={zh ? "其他，直接输入…" : "Other, type directly…"}
                   ariaLabel={`${question.header ?? question.label} other`}
                   inputClassName="text-[13px]"
                   onChange={(value) => setOtherValue(question.id, value)}
@@ -1316,7 +1334,7 @@ function MultiQuestionForm({ questions, initialSelections, busy, render, submitL
         <ActionButton busy={busy} disabled={busy || !allAnswered} icon={Check} onClick={submitForm}>
           {`${submitLabel} (${answeredCount}/${questions.length})`}
         </ActionButton>
-        {onCancel && <ActionButton variant="quiet" disabled={busy} onClick={onCancel}>取消</ActionButton>}
+        {onCancel && <ActionButton variant="quiet" disabled={busy} onClick={onCancel}>{zh ? "取消" : "Cancel"}</ActionButton>}
       </div>
     </div>
   );

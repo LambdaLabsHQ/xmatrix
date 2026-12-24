@@ -1008,4 +1008,24 @@ test("reduction-request round-trips annotations, computes placement, hosts threa
   assert.equal(checkReplyLanded(replyEntries.slice(0, 2), ["root"]), false);
   assert.deepEqual(commentThreadVisibleWindow({ totalEntries: 6, expanded: false }), { visibleStart: 4, visibleCount: 2, hiddenCount: 4 });
   assert.deepEqual(commentThreadVisibleWindow({ totalEntries: 6, expanded: true }), { visibleStart: 0, visibleCount: 6, hiddenCount: 0 });
+
+  const fallbackBlocks = new Map([["m1", { messageId: "m1", body: "Edited paragraph" }]]);
+  const emptyQuoteAnn = [{
+    id: "ann-empty-quote",
+    version: 1,
+    startBlockId: "m1",
+    startCharOffset: 0,
+    endBlockId: "m1",
+    endCharOffset: 0,
+    quote: "",
+    body: "Detached note",
+    status: "open",
+    authorKind: "user",
+    authorLabel: "Daniel",
+    authorUserId: "u1",
+    replies: [],
+  }];
+  const baseEmpty = { threadById: new Map(), threadsByTarget: new Map(), hiddenMessageIds: new Set() };
+  assert.equal(projectDocumentComments(baseEmpty, fallbackBlocks, emptyQuoteAnn, "en").threadById.get("ann-empty-quote")?.quote, "(Original text edited)");
+  assert.equal(projectDocumentComments(baseEmpty, fallbackBlocks, emptyQuoteAnn, "zh").threadById.get("ann-empty-quote")?.quote, "（原文已修改）");
 });

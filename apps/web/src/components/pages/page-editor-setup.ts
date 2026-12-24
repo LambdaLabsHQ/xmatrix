@@ -553,7 +553,7 @@ export function editorPlugins(input: {
     discussionOverlay(input.fragment, input.openConversation, input.focusConversation),
     ...(input.extraPlugins ?? []),
     documentRemoteChanges(input.fragment, input.awareness),
-    programChips(input.openConversation, input.onProgramsPresent, input.onAnswerOpenCard),
+    programChips(input.openConversation, input.onProgramsPresent, input.onAnswerOpenCard, input.cursorLocale),
     githubFileEmbeds(input.readGitHubFile),
   ];
 }

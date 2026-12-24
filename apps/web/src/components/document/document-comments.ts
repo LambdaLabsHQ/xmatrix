@@ -88,6 +88,7 @@ export function projectDocumentComments(
   base: InlineCommentCollection<TimelineItem>,
   blocks: ReadonlyMap<string, TimelineItem>,
   comments: readonly ChannelDocumentCommentView[],
+  locale: "en" | "zh" = "en",
 ): InlineCommentCollection<TimelineItem> {
   if (!comments.length) return base;
   const threadById = new Map(base.threadById);
@@ -109,7 +110,7 @@ export function projectDocumentComments(
       : undefined;
     const end = pageId ? placement?.end : endBlockId && endBlockId !== blockId ? host.body.length : endCharOffset;
     const quote = comment.sourceSpans?.map(span => span.quote).join(CHANNEL_DOCUMENT_SEPARATOR)
-      || comment.quote || "（原文已修改）";
+      || comment.quote || (locale === "zh" ? "（原文已修改）" : "(Original text edited)");
     const range = start !== undefined && end !== undefined && start >= 0 && end > start
       ? { start, end } : undefined;
     // The editor resolves its anchor inside the first block only. Keep the
