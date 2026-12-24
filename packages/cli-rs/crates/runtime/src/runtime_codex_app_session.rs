@@ -723,7 +723,11 @@ impl AgentRuntimeStateTracker {
         &self,
         source: &protocol::AgentRuntimeMessageSource,
     ) -> AgentRuntimeTurnGuard {
-        let prompt = xmatrix_cli_core::run_env::var("XMATRIX_INITIAL_MESSAGE").unwrap_or_default();
+        let body = xmatrix_cli_core::run_env::var("XMATRIX_INITIAL_MESSAGE").unwrap_or_default();
+        // The launch env carries only the message body; the first turn gets
+        // the channel-framed turn message (`initial_runtime_turn`), and that
+        // same framing is what tells a person's summon from an Agent's body.
+        let prompt = crate::runtime_channel_history_bootstrap::initial_message_turn(&body);
         self.begin_launch_message_with_prompt(source, &prompt)
     }
 
