@@ -32,16 +32,24 @@ pub(crate) fn is_shutdown_requested_event(event: &ConnectionEvent) -> bool {
     )
 }
 
+fn has_queued_event(
+    rx: &mut mpsc::UnboundedReceiver<ConnectionEvent>,
+    pending: &mut VecDeque<ConnectionEvent>,
+    predicate: impl FnMut(&ConnectionEvent) -> bool,
+) -> bool {
+    while let Ok(event) = rx.try_recv() {
+        pending.push_back(event);
+    }
+    pending.iter().any(predicate)
+}
+
 /// Drains already-arrived relay events into `pending` and reports whether a
 /// `ShutdownRequested` frame is already waiting.
 pub(crate) fn has_queued_shutdown(
     rx: &mut mpsc::UnboundedReceiver<ConnectionEvent>,
     pending: &mut VecDeque<ConnectionEvent>,
 ) -> bool {
-    while let Ok(event) = rx.try_recv() {
-        pending.push_back(event);
-    }
-    pending.iter().any(is_shutdown_requested_event)
+    has_queued_event(rx, pending, is_shutdown_requested_event)
 }
 
 /// Drains already-arrived relay events into `pending` and reports whether any
@@ -52,12 +60,7 @@ pub(crate) fn has_queued_interactive_channel_delivery(
     rx: &mut mpsc::UnboundedReceiver<ConnectionEvent>,
     pending: &mut VecDeque<ConnectionEvent>,
 ) -> bool {
-    while let Ok(event) = rx.try_recv() {
-        pending.push_back(event);
-    }
-    pending
-        .iter()
-        .any(is_interactive_channel_delivery_connection_event)
+    has_queued_event(rx, pending, is_interactive_channel_delivery_connection_event)
 }
 
 /// A runtime whose model, effort and harness parameters the channel controls.
