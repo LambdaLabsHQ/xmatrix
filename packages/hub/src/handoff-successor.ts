@@ -52,6 +52,10 @@ export interface HandoffSuccessor {
   selectionIndex?: number;
   /** Admission proving this handoff is an authorized quota-retry replay. */
   quotaRetry?: AgentQuotaRetryAdmission;
+  /** True when Hub itself initiated this handoff because the source hit a provider usage limit. */
+  usageLimitHandoff?: boolean;
+  /** Turn-failure notice id to attach quota-retry recovery onto when no successor can start. */
+  recoverySourceMessageId?: string;
 }
 
 type Dependencies = {
@@ -171,15 +175,21 @@ export async function launchHandoffSuccessor(env: Env, input: HandoffSuccessor,
       ...(input.sourceMention ? { sourceMention: input.sourceMention } : {}) },
   }).catch(async (error: unknown) => {
     const code = error && typeof error === "object" && "code" in error ? error.code : undefined;
-    if (!input.harness && ["registration_quota_exhausted", "registration_not_found", "registration_daemon_offline", "registration_harness_unavailable"].includes(String(code))) {
+    if (!input.harness && USAGE_LIMIT_RECOVERY_REFUSAL_CODES.has(String(code))) {
       await (dependencies.recover ?? offerUsageLimitRecovery)(env, { channelId: input.channelId, actorUserId: input.actorUserId,
-        sourceMessageId: input.sourceMessageId, sourceMention: input.sourceMention ?? input.sourceAddress,
+        sourceMessageId: input.recoverySourceMessageId ?? input.sourceMessageId, sourceMention: input.sourceMention ?? input.sourceAddress,
         sourceRunId: input.sourceRunId, sourceInstanceId: input.sourceInstanceId });
     }
     throw error;
   });
   return { agentName: launched.agentName };
 }
+
+/** Codes for which an automatic `@auto` handoff with no successor offers quota recovery on the source. */
+export const USAGE_LIMIT_RECOVERY_REFUSAL_CODES = new Set([
+  "registration_quota_exhausted", "registration_not_found", "registration_daemon_offline",
+  "registration_harness_unavailable", "registration_machine_not_auto_assigned", "registration_directory_unavailable",
+]);
 
 /** Codes that say no registration can take the work now; anything else is a fault, not an answer. */
 const NO_SUCCESSOR_CODES = new Set(["registration_quota_exhausted", "registration_not_found", "registration_daemon_offline",
@@ -217,7 +227,7 @@ async function successorConditions(env: Env, input: HandoffSuccessor, body: stri
     const decision = classifyHandoffPrecheckRefusal({
       refusalCode: error.code,
       hasExplicitPlacement: Boolean(authored.machine || authored.pwd),
-      isUsageLimitHandoff: isUsageLimitHandoffMessage(input.sourceMessageId),
+      isUsageLimitHandoff: input.usageLimitHandoff === true || isUsageLimitHandoffMessage(input.sourceMessageId),
     });
     if (decision.action === "proceed_stop_then_offer") return authored;
 
