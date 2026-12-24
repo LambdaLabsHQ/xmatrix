@@ -5,7 +5,7 @@ import { platformAdminSpaceId } from "./admin-platform-access";
 import { Hono, type Context } from "hono";
 import type { Env } from "./types";
 import { billingReadSubject, agentSpaceStatus } from "./billing-read-access";
-import { creditPackRepository, settleCreditPack } from "./billing-credit-packs";
+import { aiCreditPackRepository, creditPackRepository, settleAiCreditPack, settleCreditPack } from "./billing-credit-packs";
 import {
   productCommandId,
   readBoundedRequestBody,
@@ -25,10 +25,12 @@ import {
   stripeCreditPackProduct,
   stripeSubscriptionFact,
   stripeWebhookSubscriptionId,
+  updateStripeSubscriptionPlan,
   updateStripeSubscriptionSeats,
   verifyStripeWebhookSignature,
 } from "./billing-stripe";
-import { ControlError, PostgresBillingRepository } from "@xmatrix/db";
+import { ControlError, PostgresBillingRepository, type AiCreditPackKind } from "@xmatrix/db";
+import type { PaidBillingPlan } from "@xmatrix/billing";
 import { sha256Hex } from "@xmatrix/protocol";
 import { createPostgresAuthorityDatabase } from "./postgres-authority-fleet";
 import { POSTGRES_AUTHORITY_TIMEOUTS, postgresAuthorityShardId, postgresControlErrorResponse } from "./postgres-authority-http";
@@ -45,9 +47,31 @@ function billingRepository(env: Env): PostgresBillingRepository {
   }), shardId);
 }
 
-function configuredPrice(env: Env, interval: unknown): string | undefined {
+function configuredPrice(env: Env, plan: PaidBillingPlan, interval: unknown): string | undefined {
+  if (plan === "business") {
+    return interval === "month" ? env.STRIPE_BUSINESS_MONTHLY_PRICE_ID?.trim() :
+      interval === "year" ? env.STRIPE_BUSINESS_ANNUAL_PRICE_ID?.trim() : undefined;
+  }
   return interval === "month" ? env.STRIPE_PRO_MONTHLY_PRICE_ID?.trim() :
     interval === "year" ? env.STRIPE_PRO_ANNUAL_PRICE_ID?.trim() : undefined;
+}
+
+function resolveStripePlanFromPriceId(env: Env, priceId: string): PaidBillingPlan | null {
+  const proPrices = new Set([
+    env.STRIPE_PRO_MONTHLY_PRICE_ID?.trim(),
+    env.STRIPE_PRO_ANNUAL_PRICE_ID?.trim(),
+  ].filter((value): value is string => Boolean(value)));
+  if (proPrices.has(priceId)) return "pro";
+  const businessPrices = new Set([
+    env.STRIPE_BUSINESS_MONTHLY_PRICE_ID?.trim(),
+    env.STRIPE_BUSINESS_ANNUAL_PRICE_ID?.trim(),
+  ].filter((value): value is string => Boolean(value)));
+  if (businessPrices.has(priceId)) return "business";
+  return null;
+}
+
+function businessPlanConfigured(env: Env): boolean {
+  return Boolean(env.STRIPE_BUSINESS_MONTHLY_PRICE_ID?.trim() || env.STRIPE_BUSINESS_ANNUAL_PRICE_ID?.trim());
 }
 
 function billingConfigurationError() {
@@ -113,14 +137,12 @@ async function applyStripeSubscription(
   subscription: Record<string, unknown>,
   payloadDigest: string,
 ) {
-  const facts = stripeSubscriptionFact(subscription);
-  const enabledPrices = new Set([
-    env.STRIPE_PRO_MONTHLY_PRICE_ID?.trim(),
-    env.STRIPE_PRO_ANNUAL_PRICE_ID?.trim(),
-  ].filter((value): value is string => Boolean(value)));
-  if (!enabledPrices.has(facts.priceId)) {
+  const rawFacts = stripeSubscriptionFact(subscription);
+  const resolvedPlan = resolveStripePlanFromPriceId(env, rawFacts.priceId);
+  if (!resolvedPlan) {
     throw new StripeBillingError("Stripe subscription uses an unapproved price");
   }
+  const facts = { ...rawFacts, plan: resolvedPlan };
   return billingRepository(env).applyProviderEvent({
     requestId: crypto.randomUUID(),
     commandId: `stripe-event:${event.id}`.slice(0, 200),
@@ -140,10 +162,16 @@ export function registerIndexRoutesBilling(app: Hono<{ Bindings: Env }>): void {
   r.get("/api/spaces/:spaceId/billing", { auth: "any", errors: "json" }, async ({ c, user: authUser }) => {
     const spaceId = c.req.param("spaceId");
     const subject = await billingReadSubject(authUser, () => requireLiveAgentRun(c.env, authUser), spaceId);
-    const billing = await billingRepository(c.env).readSpaceBilling({ requestId: crypto.randomUUID(),
+    const result = await billingRepository(c.env).readSpaceBilling({ requestId: crypto.randomUUID(),
       spaceId, actorUserId: subject.userId,
       ...(subject.agentRun ? {} : { itemize: { creditsWaived: spaceId === platformAdminSpaceId(c.env) } }) });
-    return subject.agentRun ? c.json(agentSpaceStatus(billing), 200, PRIVATE_NO_STORE) : billing;
+    if (subject.agentRun) return c.json(agentSpaceStatus(result), 200, PRIVATE_NO_STORE);
+    return {
+      billing: {
+        ...result.billing,
+        availablePlans: { business: businessPlanConfigured(c.env) },
+      },
+    };
   });
 
   r.post("/api/spaces/:spaceId/billing/redeem", {
@@ -166,16 +194,19 @@ export function registerIndexRoutesBilling(app: Hono<{ Bindings: Env }>): void {
     let checkoutIntentId: string | undefined;
     try {
       const body = await readBillingJson(c.req.raw);
+      const plan: PaidBillingPlan = body.plan === undefined ? "pro" : body.plan === "business" ? "business" : body.plan === "pro" ? "pro" : (() => {
+        throw new StripeBillingError("plan is invalid");
+      })();
       const interval = body.interval;
       const seatQuantity = body.seatQuantity;
-      const priceId = configuredPrice(c.env, interval);
+      const priceId = configuredPrice(c.env, plan, interval);
       const publicAppOrigin = billingAppOrigin(c.env);
       if (!c.env.STRIPE_SECRET_KEY || !c.env.STRIPE_WEBHOOK_SECRET || !priceId || !publicAppOrigin) return c.json(billingConfigurationError(), 503);
       const spaceId = c.req.param("spaceId");
       if (interval !== "month" && interval !== "year") return c.json({ error: "interval is invalid", code: "invalid_billing_checkout" }, 400);
       const commandId = productCommandId(c.req.raw, "billing-create-checkout-intent");
       const intent = await billingRepository(c.env).createCheckoutIntent({
-        requestId: commandId, commandId, spaceId, actorUserId: authUser.id, interval, priceId,
+        requestId: commandId, commandId, spaceId, actorUserId: authUser.id, plan, interval, priceId,
         seatQuantity: Number(seatQuantity),
       });
       const checkoutIntent = intent.intent as Record<string, unknown> | undefined;
@@ -253,6 +284,116 @@ export function registerIndexRoutesBilling(app: Hono<{ Bindings: Env }>): void {
       actorUserId: authUser.id,
       itemize: { creditsWaived: spaceId === platformAdminSpaceId(c.env) },
     });
+  });
+
+  r.post("/api/spaces/:spaceId/billing/plan", { auth: "human" }, async ({ c, user: authUser }) => {
+    if (!c.env.STRIPE_SECRET_KEY || !c.env.STRIPE_WEBHOOK_SECRET) return c.json(billingConfigurationError(), 503);
+    const body = await readBillingJson(c.req.raw);
+    const targetPlan = body.plan;
+    const interval = body.interval;
+    if (targetPlan !== "pro" && targetPlan !== "business") {
+      return c.json({ error: "plan must be pro or business", code: "invalid_billing_request" }, 400);
+    }
+    if (interval !== "month" && interval !== "year") {
+      return c.json({ error: "interval must be month or year", code: "invalid_billing_request" }, 400);
+    }
+    const targetPriceId = configuredPrice(c.env, targetPlan, interval);
+    if (!targetPriceId) return c.json(billingConfigurationError(), 503);
+    const spaceId = c.req.param("spaceId");
+    const commandId = productCommandId(c.req.raw, "billing-update-plan");
+    const reference = await billingRepository(c.env).planUpdateReference({
+      requestId: commandId,
+      spaceId,
+      actorUserId: authUser.id,
+      targetPlan,
+    });
+    const updated = await updateStripeSubscriptionPlan({
+      secretKey: c.env.STRIPE_SECRET_KEY,
+      subscriptionId: reference.subscriptionId,
+      targetPriceId,
+      upgrade: reference.currentPlan !== "business" && targetPlan === "business",
+      idempotencyKey: commandId,
+    });
+    const facts = stripeSubscriptionFact(updated);
+    const payloadDigest = await sha256Hex(JSON.stringify(updated));
+    await applyStripeSubscription(c.env, {
+      id: `plan-update:${facts.id}:${payloadDigest}`,
+      type: "customer.subscription.updated",
+      createdAt: new Date().toISOString(),
+    }, updated, payloadDigest);
+    const refreshed = await billingRepository(c.env).readSpaceBilling({
+      requestId: crypto.randomUUID(),
+      spaceId,
+      actorUserId: authUser.id,
+      itemize: { creditsWaived: spaceId === platformAdminSpaceId(c.env) },
+    });
+    return { billing: { ...refreshed.billing, availablePlans: { business: businessPlanConfigured(c.env) } } };
+  });
+
+  r.post("/api/spaces/:spaceId/billing/ai-credits/checkout", { auth: "human" }, async ({ c, user }) => {
+    const origin = billingAppOrigin(c.env);
+    const productPriceId = c.env.STRIPE_BUSINESS_MONTHLY_PRICE_ID?.trim() || c.env.STRIPE_PRO_MONTHLY_PRICE_ID?.trim();
+    if (!c.env.STRIPE_SECRET_KEY || !c.env.STRIPE_WEBHOOK_SECRET || !productPriceId || !origin) return c.json(billingConfigurationError(), 503);
+    const body = await readBillingJson(c.req.raw);
+    const packKind = body.packKind;
+    if (packKind !== "monthly" && packKind !== "permanent") {
+      return c.json({ error: "packKind must be monthly or permanent", code: "invalid_ai_credit_purchase" }, 400);
+    }
+    const spaceId = c.req.param("spaceId");
+    const repository = aiCreditPackRepository(c.env);
+    const purchase = await repository.create({
+      requestId: crypto.randomUUID(),
+      commandId: productCommandId(c.req.raw, "ai-credit-pack-checkout"),
+      spaceId,
+      actorUserId: user.id,
+      packKind: packKind as AiCreditPackKind,
+    });
+    const urls = stripeCheckoutReturnUrls(origin, spaceId);
+    const session = await createStripeCheckoutSession({
+      secretKey: c.env.STRIPE_SECRET_KEY,
+      priceId: `ai-credit-pack-${packKind}`,
+      seatQuantity: 1,
+      spaceId,
+      billingOwnerUserId: user.id,
+      checkoutIntentId: String(purchase.purchase_id),
+      expiresAt: new Date(purchase.expires_at as string | Date).toISOString(),
+      successUrl: urls.successUrl.replace("checkout=success", "ai_checkout=success")
+        .replace("checkout_session_id=", "ai_checkout_session_id="),
+      cancelUrl: urls.cancelUrl.replace("checkout=cancelled", "ai_checkout=cancelled"),
+      allowPromotionCodes: false,
+      aiCreditPack: {
+        packKind: packKind as AiCreditPackKind,
+        credits: Number(purchase.credits),
+        amountCents: Number(purchase.amount_cents),
+        productId: await stripeCreditPackProduct(c.env.STRIPE_SECRET_KEY, productPriceId),
+      },
+    });
+    await repository.record({
+      requestId: crypto.randomUUID(),
+      spaceId,
+      purchaseId: String(purchase.purchase_id),
+      sessionId: session.id,
+    });
+    return billingUrlResponse(c, "checkoutUrl", session.url);
+  });
+
+  r.post("/api/spaces/:spaceId/billing/ai-credits/reconcile", { auth: "human" }, async ({ c, user }) => {
+    if (!c.env.STRIPE_SECRET_KEY || !c.env.STRIPE_WEBHOOK_SECRET) return c.json(billingConfigurationError(), 503);
+    const spaceId = c.req.param("spaceId");
+    const status = await billingRepository(c.env).readSpaceBilling({ requestId: crypto.randomUUID(), spaceId, actorUserId: user.id });
+    if (!status.billing.canManage) return c.json({ error: "Space owner permission is required for billing" }, 403);
+    const body = await readBillingJson(c.req.raw);
+    if (typeof body.sessionId !== "string" || !/^cs_[A-Za-z0-9_]{1,240}$/.test(body.sessionId)) {
+      return c.json({ error: "Checkout session is invalid" }, 400);
+    }
+    await settleAiCreditPack(c.env, body.sessionId, { spaceId, userId: user.id });
+    const refreshed = await billingRepository(c.env).readSpaceBilling({
+      requestId: crypto.randomUUID(),
+      spaceId,
+      actorUserId: user.id,
+      itemize: { creditsWaived: spaceId === platformAdminSpaceId(c.env) },
+    });
+    return { billing: { ...refreshed.billing, availablePlans: { business: businessPlanConfigured(c.env) } } };
   });
 
   r.post("/api/spaces/:spaceId/billing/credits/checkout", { auth: "human" }, async ({ c, user }) => {
@@ -343,6 +484,12 @@ export function registerIndexRoutesBilling(app: Hono<{ Bindings: Env }>): void {
         (event.object.metadata as Record<string, unknown> | undefined)?.xmatrix_purchase_kind === "credit_pack") {
         if (typeof event.object.id !== "string") throw new StripeBillingError("Checkout session is invalid");
         await settleCreditPack(c.env, event.object.id);
+        return c.json({ received: true });
+      }
+      if (event.type === "checkout.session.completed" && event.object.mode === "payment" &&
+        (event.object.metadata as Record<string, unknown> | undefined)?.xmatrix_purchase_kind === "ai_credit_pack") {
+        if (typeof event.object.id !== "string") throw new StripeBillingError("Checkout session is invalid");
+        await settleAiCreditPack(c.env, event.object.id);
         return c.json({ received: true });
       }
       if (event.type !== "customer.subscription.created" && event.type !== "customer.subscription.updated" &&

@@ -92,6 +92,8 @@ Leave unset to keep the feature off.
 | `RELAY_REQUEST_ALLOWANCE` | binding | Exact request allowances, one Durable Object per counted key: bearer credential, anonymous client IP, Human socket sign-ins per user, and the always-refused Jev allowances (`POST /api/ai/jev/evaluate` per owning Human and Space, `POST /api/search/rerank` per Human). Unset: nothing is counted. |
 | `SLACK_CLIENT_ID` | secret | Slack OAuth client id for the Slack connector. Unset: the Slack connector cannot be connected. |
 | `SLACK_CLIENT_SECRET` | secret | Slack OAuth client secret. |
+| `STRIPE_BUSINESS_ANNUAL_PRICE_ID` | var | Stripe price for the annual Business seat (optional until Business checkout is enabled). |
+| `STRIPE_BUSINESS_MONTHLY_PRICE_ID` | var | Stripe price for the monthly Business seat (optional until Business checkout is enabled). |
 | `STRIPE_PRO_ANNUAL_PRICE_ID` | var | Stripe price for the annual Pro seat. |
 | `STRIPE_PRO_MONTHLY_PRICE_ID` | var | Stripe price for the monthly Pro seat. |
 | `STRIPE_SECRET_KEY` | secret | Stripe API key for paid plans. Unset with the webhook secret: checkout and the billing portal answer 503. |

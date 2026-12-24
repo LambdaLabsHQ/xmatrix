@@ -15,7 +15,7 @@ import type { SpaceBilling, SpaceUsageItem } from "./space-billing";
 /** What the allowance meter shows as used: the counters, or the ledger when credits are not charged. */
 export function allowanceUsed(billing: SpaceBilling): number {
   const usage = billing.usage;
-  if (billing.plan === "pro" && billing.credits) {
+  if ((billing.plan === "pro" || billing.plan === "business") && billing.credits) {
     const counted = billing.credits.includedUsed + billing.credits.packUsed + billing.credits.graceUsed;
     return usage?.waived ? itemizedTotal(usage.items) : counted;
   }
