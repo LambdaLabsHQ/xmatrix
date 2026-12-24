@@ -987,50 +987,25 @@ test("reduction-request round-trips annotations, computes placement, hosts threa
   );
   assert.equal(projected.threadById.get("ann-1")?.annotationVersion, 3);
   assert.equal(projected.threadById.get("ann-1")?.replies[0].face.id, "i1");
-  assert.equal(hasLandedPendingCommentThread(projected.threadById.values(), {
-    blockId: "m1",
-    body: "Check both",
-    attachmentCount: 0,
-    authorUserId: "u1",
-    existingIds: new Set(["old-ann"]),
-  }), true);
-  assert.equal(hasLandedPendingCommentThread(projected.threadById.values(), {
-    blockId: "m1",
-    body: "Check both",
-    attachmentCount: 0,
-    authorUserId: "u1",
-    existingIds: new Set(["ann-1"]),
-  }), false);
-  assert.equal(hasLandedPendingCommentThread(projected.threadById.values(), {
-    blockId: "m1",
-    body: "Check both",
-    attachmentCount: 0,
-    authorUserId: "other-user",
-    existingIds: new Set(),
-  }), false);
+  const checkDraftLanded = (authorUserId, existingIds) => hasLandedPendingCommentThread(
+    projected.threadById.values(),
+    { blockId: "m1", body: "Check both", attachmentCount: 0, authorUserId, existingIds: new Set(existingIds) },
+  );
+  assert.equal(checkDraftLanded("u1", ["old-ann"]), true);
+  assert.equal(checkDraftLanded("u1", ["ann-1"]), false);
+  assert.equal(checkDraftLanded("other-user", []), false);
   const replyEntries = [
     { id: "root", body: "Root", senderKind: "user", senderId: "u1" },
     { id: "rep-agent", body: "@antigravity", senderKind: "agent", senderId: "i1" },
     { id: "rep-user", body: "@antigravity", senderKind: "user", senderId: "u1" },
   ];
-  assert.equal(hasLandedPendingCommentReply(replyEntries, {
-    body: "@antigravity",
-    attachmentCount: 0,
-    authorUserId: "u1",
-    existingIds: new Set(["root", "rep-agent"]),
-  }), true);
-  assert.equal(hasLandedPendingCommentReply(replyEntries, {
-    body: "@antigravity",
-    attachmentCount: 0,
-    authorUserId: "u1",
-    existingIds: new Set(["root", "rep-agent", "rep-user"]),
-  }), false);
-  assert.equal(hasLandedPendingCommentReply(replyEntries.slice(0, 2), {
-    body: "@antigravity",
-    attachmentCount: 0,
-    authorUserId: "u1",
-    existingIds: new Set(["root"]),
-  }), false);
+  const checkReplyLanded = (entries, existingIds) => hasLandedPendingCommentReply(
+    entries,
+    { body: "@antigravity", attachmentCount: 0, authorUserId: "u1", existingIds: new Set(existingIds) },
+  );
+  assert.equal(checkReplyLanded(replyEntries, ["root", "rep-agent"]), true);
+  assert.equal(checkReplyLanded(replyEntries, ["root", "rep-agent", "rep-user"]), false);
+  assert.equal(checkReplyLanded(replyEntries.slice(0, 2), ["root"]), false);
   assert.deepEqual(commentThreadVisibleWindow({ totalEntries: 6, expanded: false }), { visibleStart: 4, visibleCount: 2, hiddenCount: 4 });
   assert.deepEqual(commentThreadVisibleWindow({ totalEntries: 6, expanded: true }), { visibleStart: 0, visibleCount: 6, hiddenCount: 0 });
 });
