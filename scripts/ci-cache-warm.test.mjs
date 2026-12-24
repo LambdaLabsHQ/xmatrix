@@ -36,6 +36,8 @@ test("cacheWarmTargets selects only the fast-tier cache scopes affected by a mai
     [["packages/protocol/src/channel-document.ts"], ["node", "web", "hubTypecheck", "hubPackages", "hubFiles"]],
     [["pnpm-lock.yaml"], ["node", "web", "hubTypecheck", "hubPackages", "hubFiles"]],
     [["scripts/ci-budget.mjs"], ["node"]],
+    [["knip.jsonc"], ["node"]],
+    [[".jscpd.json"], ["node"]],
     [["scripts/check-hub-db-write-ports.mjs"], ["node", "hubTypecheck"]],
     [["scripts/generated/scripts_bundle.js"], ["node", "web", "hubTypecheck"]],
     [["packages/db/src/message-control.ts"], ["node", "hubTypecheck", "hubPackages", "hubFiles"]],
@@ -135,6 +137,20 @@ test("ci-cache-warm.yml shares cache actions and exact keys with ci.yml, stays r
   assert.match(restore.if, /inputs\.ref == ''/u);
   assert.match(restore.if, /tier == 'fast'/u);
   assert.match(ciNodeRun.env.XMATRIX_JSCPD_CACHE_READ_ONLY, /matrix\.partitions == 'duplicates' && '1'/u);
+  assert.equal(ciNodeRun.env.XMATRIX_STATIC_CACHE_DIR, ciNodeRun.env.XMATRIX_JSCPD_CACHE_DIR);
+  assert.match(ciNodeRun.env.XMATRIX_STATIC_CACHE_READ_ONLY, /matrix\.partitions == 'duplicates' && '1'/u);
+  const warmStatic = findStep(warm.jobs["warm-node"].steps, "name", "Warm duplicate scan tokens and static check caches");
+  assert.equal(warmStatic.env.XMATRIX_STATIC_CACHE_DIR, warmStatic.env.XMATRIX_JSCPD_CACHE_DIR);
+  for (const script of [
+    "scripts/check-duplicates.mjs",
+    "scripts/check-reachability.mjs",
+    "scripts/check-unused-imports.mjs",
+    "scripts/check-problem-surface.mjs",
+    "scripts/check-module-boundaries.mjs",
+    "scripts/check-db-sql-schema.mjs",
+  ]) {
+    assert.ok(warmStatic.run.includes(script), `warm-node warms ${script}`);
+  }
 
   const turbo = JSON.parse(readRepoFile("turbo.json"));
   for (const [taskName, envVars] of [
