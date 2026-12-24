@@ -11,7 +11,7 @@ import { XMatrixApiError } from "../../lib/query/api-client";
  * same way.
  */
 
-export type SpacePlan = "free" | "pro";
+export type SpacePlan = "free" | "pro" | "business";
 
 /** `ending` still spends but stops at a known date; `blocked` cannot spend now.
  * The distinction is the whole point of the mark: both are "not healthy", and
@@ -45,7 +45,7 @@ export interface SpacePlanBilling {
 
 export interface SpacePlanMark {
   plan: SpacePlan;
-  label: "Pro" | "Free";
+  label: "Business" | "Pro" | "Free";
   state: SpacePlanMarkState;
   /** Hover text: the mark is a status, so it must say *which* status. */
   title: string;
@@ -62,36 +62,41 @@ export function spacePlansAbsent(error: unknown): boolean {
 export function spacePlanMark(
   billing: SpacePlanBilling | null | undefined,
 ): SpacePlanMark | null {
-  if (billing?.plan === "pro") return proMark(billing);
+  if (billing?.plan === "business") return paidMark(billing, "business", "Business");
+  if (billing?.plan === "pro") return paidMark(billing, "pro", "Pro");
   if (billing?.plan === "free") return freeMark(billing);
   return null;
 }
 
-function proMark(billing: SpacePlanBilling): SpacePlanMark {
+function paidMark(
+  billing: SpacePlanBilling,
+  plan: "pro" | "business",
+  label: "Pro" | "Business",
+): SpacePlanMark {
   const subscription = billing.subscription ?? null;
 
-  // Past due is shown, not hidden: the entitlement is still Pro, but the Space
+  // Past due is shown, not hidden: the entitlement is still active, but the Space
   // is read-only until payment resolves, and the mark is where someone looking
   // at "why can I not send" would look first.
   if (subscription?.access === "read_only") {
     return {
-      plan: "pro",
-      label: "Pro",
+      plan,
+      label,
       state: "blocked",
-      title: "Pro — payment past due, this Space is read-only until it is resolved",
+      title: `${label} — payment past due, this Space is read-only until it is resolved`,
     };
   }
 
   if (subscription?.cancelAtPeriodEnd === true) {
     return {
-      plan: "pro",
-      label: "Pro",
+      plan,
+      label,
       state: "ending",
-      title: "Pro — cancels at the end of the current period",
+      title: `${label} — cancels at the end of the current period`,
     };
   }
 
-  return { plan: "pro", label: "Pro", state: "active", title: "This Space is on Pro" };
+  return { plan, label, state: "active", title: `This Space is on ${label}` };
 }
 
 function freeMark(billing: SpacePlanBilling): SpacePlanMark {
@@ -132,7 +137,7 @@ export type SpaceAllowanceNotice =
   | { kind: "credits-paused"; resetsOn: string | null };
 
 export function spaceAllowanceNotice(billing: SpacePlanBilling | null | undefined): SpaceAllowanceNotice | null {
-  if (billing?.plan === "pro") {
+  if (billing?.plan === "pro" || billing?.plan === "business") {
     if (billing.credits?.paused !== true) return null;
     return { kind: "credits-paused", resetsOn: nonEmptyString(billing.credits.resetsOn) };
   }
